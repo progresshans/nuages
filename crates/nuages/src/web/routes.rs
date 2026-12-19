@@ -13,12 +13,13 @@ use axum::{
 use super::{Context, Response, dispatch};
 use crate::{
     Error, Result,
-    app::{Catalog, Runtime},
+    app::Runtime,
+    route::{Contract, PathKind},
     spec::Operation,
 };
 
-pub(crate) type Handler =
-    Arc<dyn Fn(Context) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> + Send + Sync>;
+pub(crate) type Handler<V = Context> =
+    Arc<dyn Fn(V) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> + Send + Sync>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -53,6 +54,13 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
+    pub(crate) fn service(&self) -> Option<&Arc<Contract>> {
+        match &self.spec {
+            Some(Operation::Service(contract)) => Some(contract),
+            _ => None,
+        }
+    }
+
     pub(crate) fn new<F, Fut>(
         name: impl Into<String>,
         method: Method,
@@ -119,6 +127,16 @@ fn route_shape(path: &str) -> Result<String> {
     Ok(shape.join("/"))
 }
 
+#[derive(Default)]
+pub(crate) struct Catalog {
+    paths: BTreeMap<String, NamedPath>,
+}
+
+struct NamedPath {
+    pattern: String,
+    service: Option<Arc<Contract>>,
+}
+
 impl Catalog {
     pub(crate) fn index(&mut self, endpoints: &[Endpoint]) -> Result<()> {
         let mut shapes = BTreeMap::new();
@@ -126,7 +144,13 @@ impl Catalog {
         for ep in endpoints {
             if self
                 .paths
-                .insert(ep.name.clone(), ep.path.clone())
+                .insert(
+                    ep.name.clone(),
+                    NamedPath {
+                        pattern: ep.path.clone(),
+                        service: ep.service().cloned(),
+                    },
+                )
                 .is_some()
                 || ep.name.is_empty()
             {
@@ -155,18 +179,24 @@ impl Catalog {
     }
 
     pub(crate) fn path(&self, name: &str, args: &[(&str, &str)]) -> Result<String> {
-        let mut path = self
-            .paths
-            .get(name)
-            .ok_or(Error::Invalid("route name"))?
-            .clone();
-        for (key, value) in args {
+        self.link(name, args, &[])
+    }
+
+    pub(crate) fn link(
+        &self,
+        name: &str,
+        args: &[(&str, &str)],
+        query: &[(&str, &str)],
+    ) -> Result<String> {
+        let target = self.paths.get(name).ok_or(Error::Invalid("route name"))?;
+        let service = target.service.as_deref();
+        let mut path = target.pattern.clone();
+        for &(key, value) in args {
             let needle = format!("{{{key}}}");
-            if !path.contains(&needle)
-                || value.is_empty()
-                || matches!(*value, "." | "..")
-                || value.contains(['/', '\\'])
-                || value.chars().any(char::is_control)
+            let kind = service.map_or(PathKind::Segment, |c| c.path_kind(key));
+            if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                || !path.contains(&needle)
+                || !kind.accepts(value)
             {
                 return Err(Error::Invalid("route parameter"));
             }
@@ -175,6 +205,24 @@ impl Catalog {
         }
         if path.contains('{') {
             return Err(Error::Invalid("missing route parameter"));
+        }
+        if let Some(contract) = service {
+            let pairs = query
+                .iter()
+                .map(|&(key, value)| Ok((key.to_owned(), value.to_owned())));
+            let mut values = crate::input::fields_from(pairs, |name| contract.repeated(name))?;
+            if let Some(lang) = values.remove("lang")
+                && !matches!(lang.as_str(), Some("ko" | "en"))
+            {
+                return Err(Error::Invalid("language"));
+            }
+            contract.bind_query(&mut values)?;
+            if !query.is_empty() {
+                path.push('?');
+                path.push_str(&super::encode(query.iter().copied()));
+            }
+        } else if !query.is_empty() {
+            return Err(Error::Invalid("expected service route"));
         }
         Ok(path)
     }

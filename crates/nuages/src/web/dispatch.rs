@@ -179,6 +179,21 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
     finish(result, &id, ko)
 }
 
+// Axum decodes route captures. Reject malformed escapes before extraction
+// so a literal '%' and a valid escape cannot denote the same segment.
+fn valid_escapes(path: &str) -> bool {
+    let mut bytes = path.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%'
+            && !(bytes.next().is_some_and(|c| c.is_ascii_hexdigit())
+                && bytes.next().is_some_and(|c| c.is_ascii_hexdigit()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 async fn prepare(
     state: &Arc<Runtime>,
     ep: &Endpoint,
@@ -187,7 +202,10 @@ async fn prepare(
     ko: &mut bool,
 ) -> Result<(Context, Option<String>, bool)> {
     check_host(&req, state)?;
-    let mut query = input::encoded(req.uri().query().unwrap_or("").as_bytes(), None)?;
+    let service = ep.service();
+    let mut query = input::encoded_with(req.uri().query().unwrap_or("").as_bytes(), |name| {
+        service.is_some_and(|c| c.repeated(name))
+    })?;
     let lang = query.remove("lang");
     let preference = lang
         .as_ref()
@@ -238,9 +256,18 @@ async fn prepare(
     };
     let (mut parts, body) = req.into_parts();
     let params = if ep.path.contains('{') {
+        if service.is_some() && !valid_escapes(parts.uri.path()) {
+            return Err(Error::NotFound);
+        }
         Path::<BTreeMap<String, String>>::from_request_parts(&mut parts, &())
             .await
-            .map_err(|_| Error::Invalid("path"))?
+            .map_err(|_| {
+                if service.is_some() {
+                    Error::NotFound
+                } else {
+                    Error::Invalid("path")
+                }
+            })?
             .0
     } else {
         BTreeMap::new()
@@ -259,12 +286,18 @@ async fn prepare(
         #[cfg(feature = "images")]
         upload: None,
     };
-    if let Some(crate::spec::Operation::Service(contract)) = ep.spec {
-        ctx.require_user()?;
-        input::only(&ctx.query, if contract.paged { &["page"] } else { &[] })?;
-        for id in ctx.params.values() {
-            input::positive_int(id).map_err(|_| Error::NotFound)?;
+    if let Some(contract) = service {
+        if !contract.public {
+            ctx.require_user()?;
         }
+        if ctx
+            .params
+            .iter()
+            .any(|(name, value)| !contract.path_kind(name).accepts(value))
+        {
+            return Err(Error::NotFound);
+        }
+        contract.bind_query(&mut ctx.query)?;
     }
     if mutation {
         timeout(

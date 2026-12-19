@@ -96,15 +96,37 @@ fn decode(s: &[u8]) -> Result<String> {
 
 /// Only explicitly declared collection inputs accept more than one value.
 pub(crate) fn encoded(bytes: &[u8], repeated: Option<&str>) -> Result<Fields> {
+    encoded_with(bytes, |name| Some(name) == repeated)
+}
+
+pub(crate) fn encoded_with(bytes: &[u8], repeated: impl Fn(&str) -> bool) -> Result<Fields> {
+    let pairs = bytes
+        .split(|b| *b == b'&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let mut parts = pair.splitn(2, |b| *b == b'=');
+            Ok((
+                decode(parts.next().unwrap_or_default())?,
+                decode(parts.next().unwrap_or_default())?,
+            ))
+        });
+    fields_from(pairs, repeated)
+}
+
+/// Use the same duplicate and collection semantics when validating a named
+/// link. Its arguments are already decoded, including literal '%' and '+'.
+pub(crate) fn fields_from(
+    pairs: impl IntoIterator<Item = Result<(String, String)>>,
+    repeated: impl Fn(&str) -> bool,
+) -> Result<Fields> {
     let mut fields = Fields::new();
-    for pair in bytes.split(|b| *b == b'&').filter(|pair| !pair.is_empty()) {
-        let mut parts = pair.splitn(2, |b| *b == b'=');
-        let key = decode(parts.next().unwrap_or_default())?;
+    for pair in pairs {
+        let (key, raw) = pair?;
         if key.is_empty() || key.contains('\0') {
             return Err(Error::Invalid("field name"));
         }
-        let value = Value::String(decode(parts.next().unwrap_or_default())?);
-        if Some(key.as_str()) == repeated {
+        let value = Value::String(raw);
+        if repeated(&key) {
             fields
                 .entry(key)
                 .or_insert_with(|| Value::Array(vec![]))
@@ -125,6 +147,16 @@ pub(crate) fn positive_int(value: &str) -> Result<i64> {
     value
         .parse()
         .map_err(|_| Error::Invalid("positive integer"))
+}
+
+pub(crate) fn page(query: &Fields) -> Result<u32> {
+    match query.get("page") {
+        Some(Value::String(s)) => {
+            u32::try_from(positive_int(s)?).map_err(|_| Error::Invalid("page"))
+        }
+        Some(_) => Err(Error::Invalid("page")),
+        None => Ok(1),
+    }
 }
 
 pub(crate) fn only(input: &Fields, keys: &[&str]) -> Result<()> {

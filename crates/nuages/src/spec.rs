@@ -1,6 +1,6 @@
 //! OpenAPI is produced from the routes installed by the app. The path prefix
 //! does not decide the transport, request fields or authentication policy.
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use axum::http::Method;
 use serde_json::{Map, Value, json};
@@ -9,6 +9,7 @@ use crate::{
     Error, Result,
     auth::{self, Accounts},
     data::{Field, Kind, Revision},
+    route::{Contract, PathKind, QueryKind, QueryParam},
     web::{BodyKind, Endpoint, Format},
 };
 
@@ -22,7 +23,7 @@ impl Fields {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Operation {
     Session,
     Login,
@@ -48,8 +49,7 @@ pub(crate) enum Operation {
     CoverDelete,
     #[cfg(feature = "images")]
     Image,
-    Custom(Fields),
-    Service(crate::route::Contract),
+    Service(Arc<Contract>),
 }
 
 pub(crate) fn document(
@@ -61,15 +61,13 @@ pub(crate) fn document(
     let mut paths = json!({});
     let mut names = BTreeSet::new();
     for route in routes {
-        let Some(operation) = route.spec else {
-            if route.format == Format::Api {
-                return Err(Error::Schema(format!(
-                    "missing API description for {}",
-                    route.name
-                )));
-            }
+        if route.format != Format::Api {
             continue;
-        };
+        }
+        let operation = route
+            .spec
+            .as_ref()
+            .ok_or_else(|| Error::Schema(format!("missing API description for {}", route.name)))?;
         let method = route.method.as_str().to_ascii_lowercase();
         if !names.insert(&route.name) || paths[&route.path][&method] != Value::Null {
             return Err(Error::Schema(format!(
@@ -278,10 +276,44 @@ fn parameter(name: &str, location: &str, required: bool, schema: Value) -> Value
     json!({"name":name,"in":location,"required":required,"schema":schema})
 }
 
+fn service_path(kind: PathKind) -> Value {
+    match kind {
+        PathKind::Key => key(),
+        PathKind::Slug => json!({"type":"string","pattern":"^[A-Za-z0-9_-]+$"}),
+        PathKind::Segment => json!({
+            "type":"string",
+            "pattern":r"^[^/\\\u0000-\u001F\u007F-\u009F]+$",
+            "not":{"enum":[".",".."]}
+        }),
+    }
+}
+
+fn service_query(query: &QueryParam) -> Value {
+    let item = match query.kind {
+        QueryKind::Text => json!({"type":"string"}),
+        QueryKind::Integer => json!({
+            "type":"integer","format":"int64","minimum":i64::MIN,"maximum":i64::MAX
+        }),
+        QueryKind::Bool => json!({"type":"boolean"}),
+    };
+    if !query.repeated {
+        return parameter(query.name, "query", query.required, item);
+    }
+    let mut param = parameter(
+        query.name,
+        "query",
+        query.required,
+        json!({"type":"array","items":item,"minItems":1}),
+    );
+    param["style"] = "form".into();
+    param["explode"] = true.into();
+    param
+}
+
 impl Operation {
-    fn method(self) -> Method {
+    fn method(&self) -> Method {
         match self {
-            Self::Session | Self::List { .. } | Self::Detail(_) | Self::Custom(_) => Method::GET,
+            Self::Session | Self::List { .. } | Self::Detail(_) => Method::GET,
             Self::Service(api) if api.input.is_none() => Method::GET,
             Self::Delete(_) => Method::DELETE,
             #[cfg(feature = "images")]
@@ -293,7 +325,7 @@ impl Operation {
         }
     }
 
-    fn credentials(self, accounts: &Accounts) -> Value {
+    fn credentials(&self, accounts: &Accounts) -> Value {
         let mut fields = Map::new();
         if matches!(self, Self::Confirm) {
             fields.insert(
@@ -321,7 +353,7 @@ impl Operation {
         json!({"type":"object","additionalProperties":false,"properties":fields,"required":fields.keys().collect::<Vec<_>>()})
     }
 
-    fn responses(self) -> Value {
+    fn responses(&self) -> Value {
         match self {
             Self::Session | Self::Login => success(
                 "200",
@@ -331,11 +363,14 @@ impl Operation {
                 }),
             ),
             Self::Service(api) => {
-                #[cfg(feature = "images")]
-                if api.image {
-                    return Self::Image.responses();
-                }
-                let schema = (api.output)();
+                use crate::route::Output;
+                let schema = match api.output {
+                    Output::Json(generate) => generate(),
+                    Output::List(fields) => page(fields),
+                    Output::Html => return Value::Null,
+                    #[cfg(feature = "images")]
+                    Output::Image => return Self::Image.responses(),
+                };
                 let mut responses = success("200", schema.clone());
                 if api.created {
                     responses["201"] = success("201", schema)["201"].take();
@@ -348,10 +383,10 @@ impl Operation {
             Self::Logout | Self::Reset | Self::Confirm | Self::Delete(_) => {
                 json!({"204":{"description":"No content"}})
             }
-            Self::List { fields, .. } | Self::Custom(fields) => success("200", page(fields)),
-            Self::Create(fields) => success("201", record(fields, Shape::Read)),
+            Self::List { fields, .. } => success("200", page(*fields)),
+            Self::Create(fields) => success("201", record(*fields, Shape::Read)),
             Self::Detail(fields) | Self::Update(fields) | Self::Action(fields) => {
-                success("200", record(fields, Shape::Read))
+                success("200", record(*fields, Shape::Read))
             }
             #[cfg(feature = "images")]
             Self::CoverGet | Self::CoverUpload => success(
@@ -371,7 +406,7 @@ impl Operation {
         }
     }
 
-    fn describe(self, route: &Endpoint, accounts: Option<&Accounts>) -> Result<Value> {
+    fn describe(&self, route: &Endpoint, accounts: Option<&Accounts>) -> Result<Value> {
         let mut operation = json!({"operationId":route.name});
         let mut params = vec![parameter(
             "lang",
@@ -381,10 +416,10 @@ impl Operation {
         )];
         for part in route.path.split('/') {
             if let Some(name) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                let schema = match name {
-                    _ if matches!(self, Self::Service(_)) => key(),
-                    "id" => key(),
-                    "file_id" => file_id(),
+                let schema = match (self, name) {
+                    (Self::Service(api), _) => service_path(api.path_kind(name)),
+                    (_, "id") => key(),
+                    (_, "file_id") => file_id(),
                     _ => {
                         return Err(Error::Schema(format!(
                             "missing OpenAPI path type for {name}"
@@ -396,7 +431,8 @@ impl Operation {
         }
         let write = route.method != Method::GET;
         if accounts.is_some() {
-            operation["security"] = if write || matches!(self, Self::Custom(_) | Self::Service(_)) {
+            let session_required = write || matches!(self, Self::Service(api) if !api.public);
+            operation["security"] = if session_required {
                 json!([{"session":[]}])
             } else {
                 json!([{},{"session":[]}])
@@ -411,9 +447,7 @@ impl Operation {
                 json!({"type":"string","format":"uri"}),
             ));
         }
-        if matches!(self, Self::List { .. } | Self::Custom(_))
-            || matches!(self,Self::Service(api) if api.paged)
-        {
+        if matches!(self, Self::List { .. }) || matches!(self,Self::Service(api) if api.paged) {
             params.push(parameter(
                 "page",
                 "query",
@@ -423,6 +457,7 @@ impl Operation {
         }
         match self {
             Self::Service(api) => {
+                params.extend(api.query.iter().map(service_query));
                 if let Some(input) = api.input {
                     let schema = input();
                     operation["requestBody"] = body("application/json", schema.clone());
@@ -439,7 +474,7 @@ impl Operation {
                 }
             }
             Self::List { search, flag, .. } => {
-                if search {
+                if *search {
                     params.push(parameter(
                         "q",
                         "query",
@@ -447,8 +482,8 @@ impl Operation {
                         json!({"type":"string","description":"Literal substring search"}),
                     ));
                 }
-                if let Some(name) = flag {
-                    if matches!(name, "lang" | "page") || (search && name == "q") {
+                if let Some(name) = *flag {
+                    if matches!(name, "lang" | "page") || (*search && name == "q") {
                         return Err(Error::Schema(format!("ambiguous query parameter {name}")));
                     }
                     params.push(parameter(name, "query", false, json!({"type":"boolean"})));
@@ -467,13 +502,13 @@ impl Operation {
                 operation["requestBody"] = body("application/json", self.credentials(accounts));
             }
             Self::Create(fields) => {
-                operation["requestBody"] = body("application/json", record(fields, Shape::Create))
+                operation["requestBody"] = body("application/json", record(*fields, Shape::Create))
             }
             Self::Update(fields) => {
-                operation["requestBody"] = body("application/json", record(fields, Shape::Patch))
+                operation["requestBody"] = body("application/json", record(*fields, Shape::Patch))
             }
             Self::Action(fields) => {
-                operation["requestBody"] = body("application/json", record(fields, Shape::Action))
+                operation["requestBody"] = body("application/json", record(*fields, Shape::Action))
             }
             #[cfg(feature = "images")]
             Self::CoverUpload => {

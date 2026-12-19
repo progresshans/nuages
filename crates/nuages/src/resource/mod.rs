@@ -125,8 +125,6 @@ impl<M> Admin<M> {
     }
 }
 
-type ViewFactory<M, Site> =
-    Box<dyn FnOnce(Arc<Resource<M, Site>>) -> crate::web::Endpoint + Send + Sync>;
 type Scope<M> = fn(Option<&Actor>) -> Filter<M>;
 type Transition<M> = fn(&M) -> Result<Vec<Assignment<M>>>;
 
@@ -151,7 +149,7 @@ pub struct Resource<M, Site = ()> {
     notify: Option<Action>,
     projection: Option<&'static [&'static str]>,
     restrictions: Vec<Scope<M>>,
-    lists: Vec<ViewFactory<M, Site>>,
+    views: Vec<crate::Route<ListView<M, Site>>>,
     read_only: bool,
     detail: &'static str,
     presentation: presentation::Layout,
@@ -182,7 +180,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             notify: None,
             projection: None,
             restrictions: Vec::new(),
-            lists: vec![],
+            views: vec![],
             read_only: false,
             detail: "detail.html",
             presentation: presentation::Layout::Fields,
@@ -221,42 +219,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
     /// Register an authenticated JSON list view on this resource. The schema,
     /// scope, projection and page size all come from the same declaration.
-    pub fn list_view<F, Fut>(mut self, name: &'static str, path: &str, handler: F) -> Self
+    pub fn list_view<F, Fut>(self, name: &'static str, path: &str, handler: F) -> Self
     where
         F: Fn(ListView<M, Site>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<crate::Response>> + Send + 'static,
     {
-        use crate::{
-            spec,
-            web::{BodyKind, Endpoint, Format},
-        };
-        let path = path.to_owned();
-        self.lists.push(Box::new(move |resource| {
-            let schema = spec::Fields(M::FIELDS, resource.projection);
-            let handler = Arc::new(handler);
-            Endpoint::new(
-                name,
-                axum::http::Method::GET,
-                path,
-                Format::Api,
-                BodyKind::Empty,
-                Some(spec::Operation::Custom(schema)),
-                move |ctx| {
-                    let handler = handler.clone();
-                    let resource = resource.clone();
-                    async move {
-                        ctx.require_user()?;
-                        crate::input::only(&ctx.query, &["page"])?;
-                        handler(ListView {
-                            ctx,
-                            resource,
-                            items: Default::default(),
-                        })
-                        .await
-                    }
-                },
-            )
-        }));
+        self.view(crate::Route::list(name, path, handler))
+    }
+
+    /// Mount a read-only service handler with the current resource's policy
+    /// and projection. The view can narrow the scope, never replace it.
+    pub fn view(mut self, route: crate::Route<ListView<M, Site>>) -> Self {
+        self.views.push(route);
         self
     }
     pub fn page_size(mut self, size: u32) -> Self {
@@ -388,8 +362,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.size == 0 {
             return Err(fail("page size must be positive"));
         }
+        // A read-only projection can expose just its named views. Do not
+        // require an extra generated collection or detail route for it.
         if self.pages.is_none() && self.api.is_none() && self.admin.is_none() {
-            return Err(fail("register a page, API or admin path"));
+            if self.views.is_empty() {
+                return Err(fail("register a page, API, admin path or read-only view"));
+            }
+            if !self.read_only {
+                return Err(fail(
+                    "select read_only or a read schema for a view-only resource",
+                ));
+            }
         }
         if let Some(selected) = self.projection {
             let mut seen = BTreeSet::new();
@@ -492,11 +475,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if !registry.resources.insert(self.name) {
             return Err(Error::Schema(format!("duplicate resource {}", self.name)));
         }
-        let lists = std::mem::take(&mut self.lists);
-        registry.requires_accounts |= !lists.is_empty() || !self.read_only;
+        let views = std::mem::take(&mut self.views);
+        registry.requires_accounts |= !self.read_only;
         let resource = Arc::new(self);
-        for view in lists {
-            registry.endpoints.push(view(resource.clone()));
+        for mut route in views {
+            route.projection(resource.projection);
+            let bound = resource.clone();
+            route.bind(registry, move |ctx| ListView {
+                ctx,
+                resource: bound.clone(),
+                items: Default::default(),
+            })?;
         }
         resource.register_routes(registry)
     }

@@ -16,18 +16,13 @@ use crate::{
     effects::{self, Jobs},
     resource::{Policy, Resource},
     spec,
-    web::{self, BodyKind, Endpoint, Format, Response},
+    web::{self, BodyKind, Catalog, Endpoint, Format, Response},
 };
 use axum::{
     Router,
     http::{Method, Uri},
 };
 use serde_json::Value;
-
-#[derive(Default)]
-pub(crate) struct Catalog {
-    pub paths: BTreeMap<String, String>,
-}
 
 struct ModelPlan {
     rust_type: TypeId,
@@ -157,7 +152,7 @@ impl App {
     }
 
     pub fn route(mut self, route: crate::Route) -> Self {
-        if let Err(e) = route.install(&mut self.registry) {
+        if let Err(e) = route.bind(&mut self.registry, std::convert::identity) {
             self.failure = Some(e)
         }
         self
@@ -261,12 +256,18 @@ impl App {
             ));
         }
         let mut reg = self.registry;
-        if reg.requires_accounts && self.accounts.is_none() {
-            return Err(Error::Schema("this resource requires accounts".into()));
-        }
         if self.api_only {
             reg.endpoints.retain(|e| e.format != Format::Html);
             reg.home = None;
+        }
+        if self.accounts.is_none()
+            && (reg.requires_accounts
+                || reg
+                    .endpoints
+                    .iter()
+                    .any(|ep| ep.service().is_some_and(|s| !s.public)))
+        {
+            return Err(Error::Schema("this resource requires accounts".into()));
         }
         let html = reg.endpoints.iter().any(|r| r.format == Format::Html);
         if html && !cfg!(feature = "html") {

@@ -19,7 +19,7 @@ use crate::{
     input::{self, Fields},
 };
 pub use response::Response;
-pub(crate) use routes::{BodyKind, Endpoint, Format, router, valid_base};
+pub(crate) use routes::{BodyKind, Catalog, Endpoint, Format, Handler, router, valid_base};
 
 /// Context handed to an application view. The raw SQL pool and request body
 /// are private. A view can only select one of the registered resources.
@@ -58,13 +58,7 @@ impl Context {
             .ok_or(Error::NotFound)
     }
     pub fn page(&self) -> Result<u32> {
-        match self.query.get("page") {
-            Some(Value::String(s)) => {
-                u32::try_from(input::positive_int(s)?).map_err(|_| Error::Invalid("page"))
-            }
-            Some(_) => Err(Error::Invalid("page")),
-            None => Ok(1),
-        }
+        input::page(&self.query)
     }
     pub fn json<T: Serialize>(&self, value: T) -> Result<Response> {
         Response::json(200, value)
@@ -72,6 +66,26 @@ impl Context {
     pub fn url_for(&self, name: &str, parameters: &[(&str, &str)]) -> Result<String> {
         self.state.catalog.path(name, parameters)
     }
+    /// Reverse a named service route using decoded argument values. Declared
+    /// parameters are validated before the URL is returned.
+    pub fn url_for_query(
+        &self,
+        name: &str,
+        path: &[(&str, &str)],
+        query: &[(&str, &str)],
+    ) -> Result<String> {
+        self.state.catalog.link(name, path, query)
+    }
+    /// Render a registered HTML template using the app layout and escaped
+    /// page data under `page`. User data never replaces the session or links.
+    pub fn template(&self, name: &'static str, data: impl Serialize) -> Result<Response> {
+        // Only a service template sees the full, declared query. Built-in
+        // forms keep a narrow allowlist (never forward account reset tokens).
+        let mut base = self.layout(|_| true);
+        base["page"] = serde_json::to_value(data)?;
+        self.render(name, base, 200)
+    }
+
     pub(crate) fn auth(&self) -> Result<&Auth> {
         self.state.auth.as_ref().ok_or(Error::NotFound)
     }
@@ -84,8 +98,12 @@ impl Context {
 
     /// Reuse the authenticated identity and local URLs across every partial.
     pub(crate) fn base(&self) -> Value {
+        self.layout(|key| matches!(key, "q" | "page"))
+    }
+
+    fn layout(&self, keep: impl Fn(&str) -> bool) -> Value {
         let url = |name: &str| self.url_for(name, &[]).ok();
-        let lang = |code| self.language_url(code, None);
+        let lang = |code| self.language_url(code, &keep);
         json!({
             "lang":self.language(),"site":self.state.title,"generic":true,
             "user":self.actor(),"csrf":self.session.as_ref().map(Session::csrf),
@@ -96,19 +114,33 @@ impl Context {
         })
     }
 
-    fn language_url(&self, code: &str, flag: Option<&str>) -> String {
-        let params = self
-            .query
-            .iter()
-            .filter(|(k, _)| matches!(k.as_str(), "q" | "page") || Some(k.as_str()) == flag)
-            .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or("")))
-            .chain([("lang", code)]);
-        format!("{}?{}", self.path, encode(params))
+    fn language_url(&self, code: &str, keep: impl Fn(&str) -> bool) -> String {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        for (key, value) in &self.query {
+            if !keep(key) {
+                continue;
+            }
+            let parts = match value {
+                Value::Array(values) => values.as_slice(),
+                _ => std::slice::from_ref(value),
+            };
+            for part in parts {
+                match part {
+                    Value::String(s) => query.append_pair(key, s),
+                    Value::Number(_) | Value::Bool(_) => query.append_pair(key, &part.to_string()),
+                    _ => continue,
+                };
+            }
+        }
+        query.append_pair("lang", code);
+        format!("{}?{}", self.path, query.finish())
     }
 
     pub(crate) fn list_language_links(&self, layout: &mut Value, flag: &str) {
         for lang in ["ko", "en"] {
-            layout["urls"][lang] = self.language_url(lang, Some(flag)).into();
+            layout["urls"][lang] = self
+                .language_url(lang, |key| matches!(key, "q" | "page") || key == flag)
+                .into();
         }
     }
 

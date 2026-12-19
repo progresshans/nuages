@@ -22,7 +22,7 @@ mod resource;
 mod route;
 mod service;
 mod spec;
-pub use route::Route;
+pub use route::{QueryParam, Route};
 pub use service::Command;
 #[cfg(feature = "images")]
 pub use service::StagedImage;
@@ -40,7 +40,7 @@ pub mod prelude {
     };
     pub use crate::{
         Action, Admin, App, Application, Command, Context, Database, FieldAccess, ListView, Policy,
-        Resource, Response, Route, User,
+        QueryParam, Resource, Response, Route, User,
     };
     pub use crate::{Error, FieldError, Result};
     #[cfg(feature = "images")]

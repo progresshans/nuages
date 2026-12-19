@@ -4,75 +4,206 @@
 use crate::{
     Context, Error, Response, Result,
     app::Registry,
-    spec::Operation,
-    web::{BodyKind, Endpoint, Format},
+    spec::{Fields, Operation},
+    web::{BodyKind, Endpoint, Format, Handler},
 };
+mod params;
+pub use params::QueryParam;
+pub(crate) use params::{PathKind, QueryKind};
+
 use axum::http::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Returns an OpenAPI 3.1 schema at application assembly, never per request.
 pub type SchemaFn = fn() -> Value;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Contract {
-    pub input: Option<SchemaFn>,
-    pub output: SchemaFn,
-    pub paged: bool,
-    pub created: bool,
+pub(crate) enum Output {
+    Json(SchemaFn),
+    List(Fields),
+    Html,
     #[cfg(feature = "images")]
-    pub image: bool,
+    Image,
 }
 
-/// Authenticated JSON service view. Dynamic path segments are typed as
-/// positive record keys. Application code authorizes the selected objects.
-pub struct Route {
-    endpoint: Endpoint,
+pub(crate) struct Contract {
+    pub public: bool,
+    pub query: Vec<QueryParam>,
+    path: Vec<(&'static str, PathKind)>,
+    pub input: Option<SchemaFn>,
+    pub output: Output,
+    pub paged: bool,
+    pub created: bool,
+}
+
+/// Application service view. All services require a session by default.
+/// Opt into anonymous reads with [`Route::public`]. Dynamic parameters are
+/// positive record keys unless explicitly declared otherwise. Your handler
+/// remains responsible for authorizing the selected objects.
+pub struct Route<V = Context> {
+    name: String,
+    path: String,
+    body: BodyKind,
+    handler: Handler<V>,
     contract: Contract,
 }
 
-impl Route {
-    fn view<F, Fut>(name: &str, path: &str, input: Option<SchemaFn>, output: SchemaFn, f: F) -> Self
+impl<V: 'static> Route<V> {
+    fn view<F, Fut>(name: &str, path: &str, input: Option<SchemaFn>, output: Output, f: F) -> Self
     where
-        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        F: Fn(V) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        let (method, body) = if input.is_some() {
-            (Method::POST, BodyKind::Json)
-        } else {
-            (Method::GET, BodyKind::Empty)
-        };
-        let endpoint = Endpoint::new(name, method, path, Format::Api, body, None, f);
         Self {
-            endpoint,
+            name: name.into(),
+            path: path.into(),
+            body: if input.is_some() {
+                BodyKind::Json
+            } else {
+                BodyKind::Empty
+            },
+            handler: Arc::new(move |ctx| Box::pin(f(ctx))),
             contract: Contract {
+                public: false,
+                query: vec![],
+                path: vec![],
                 input,
                 output,
                 paged: false,
                 created: false,
-                #[cfg(feature = "images")]
-                image: false,
             },
         }
     }
+    /// Allow anonymous GET and HEAD requests. Never relaxes a write route.
+    pub fn public(mut self) -> Self {
+        self.contract.public = true;
+        self
+    }
+
+    /// Match one nonempty ASCII slug of letters, digits, '_' and '-'.
+    pub fn slug(mut self, name: &'static str) -> Self {
+        self.contract.path.push((name, PathKind::Slug));
+        self
+    }
+
+    /// Match one decoded UTF-8 path segment, excluding dot segments,
+    /// path separators and control characters.
+    pub fn segment(mut self, name: &'static str) -> Self {
+        self.contract.path.push((name, PathKind::Segment));
+        self
+    }
+
+    /// Declare a query field. `.query("q")` is optional, single-valued text.
+    pub fn query(mut self, param: impl Into<QueryParam>) -> Self {
+        self.contract.query.push(param.into());
+        self
+    }
+
+    /// Expose the page parameter in the route's query and OpenAPI.
+    pub fn paged(mut self) -> Self {
+        self.contract.paged = true;
+        self
+    }
+
+    pub(crate) fn bind(
+        self,
+        registry: &mut Registry,
+        view: impl Fn(Context) -> V + Send + Sync + 'static,
+    ) -> Result<()> {
+        let write = self.contract.input.is_some();
+        if (self.contract.created && !write)
+            || (self.contract.paged && write)
+            || !self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(Error::Schema(format!(
+                "invalid service route {}",
+                self.name
+            )));
+        }
+        #[cfg(feature = "images")]
+        if !write && self.body == BodyKind::CommandImage {
+            return Err(Error::Schema(
+                "an image upload requires a POST endpoint".into(),
+            ));
+        }
+        if self.contract.public && write {
+            return Err(Error::Schema(format!(
+                "{}: only GET routes may be public",
+                self.name
+            )));
+        }
+        self.contract.validate_params(&self.path)?;
+        let format = if matches!(self.contract.output, Output::Html) {
+            Format::Html
+        } else {
+            Format::Api
+        };
+        registry.endpoints.push(Endpoint {
+            path: self.path,
+            name: self.name,
+            format,
+            method: if write { Method::POST } else { Method::GET },
+            body: self.body,
+            spec: Some(Operation::Service(Arc::new(self.contract))),
+            handler: Arc::new(move |ctx| (self.handler)(view(ctx))),
+        });
+        Ok(())
+    }
+}
+
+impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
+    /// Describe a paginated JSON view using its mounted resource's projection.
+    pub fn list<F, Fut>(name: &str, path: &str, f: F) -> Self
+    where
+        F: Fn(crate::ListView<M, Site>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(name, path, None, Output::List(Fields(M::FIELDS, None)), f).paged()
+    }
+    /// Bind an HTML guide to the same policy and projection as a JSON list.
+    pub fn list_page<F, Fut>(name: &str, path: &str, f: F) -> Self
+    where
+        F: Fn(crate::ListView<M, Site>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(name, path, None, Output::Html, f).paged()
+    }
+
+    pub(crate) fn projection(&mut self, projection: Option<&'static [&'static str]>) {
+        if let Output::List(fields) = &mut self.contract.output {
+            fields.1 = projection;
+        }
+    }
+}
+
+impl Route {
     pub fn get<F, Fut>(name: &str, path: &str, output: SchemaFn, f: F) -> Self
     where
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, None, output, f)
+        Self::view(name, path, None, Output::Json(output), f)
     }
+    /// Register an HTML GET page. API-only apps omit this route entirely.
+    pub fn page<F, Fut>(name: &str, path: &str, f: F) -> Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(name, path, None, Output::Html, f)
+    }
+
     pub fn post<F, Fut>(name: &str, path: &str, input: SchemaFn, output: SchemaFn, f: F) -> Self
     where
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, Some(input), output, f)
-    }
-    /// Expose the page parameter in the route's query and OpenAPI.
-    pub fn paged(mut self) -> Self {
-        self.contract.paged = true;
-        self
+        Self::view(name, path, Some(input), Output::Json(output), f)
     }
     /// The first delivery can return 201 while an idempotent replay uses 200.
     pub fn created(mut self) -> Self {
@@ -82,7 +213,7 @@ impl Route {
     /// Require a multipart file and a JSON object in the "data" part.
     #[cfg(feature = "images")]
     pub fn with_image(mut self) -> Self {
-        self.endpoint.body = BodyKind::CommandImage;
+        self.body = BodyKind::CommandImage;
         self
     }
     #[cfg(feature = "images")]
@@ -91,40 +222,20 @@ impl Route {
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        let mut view = Self::get(name, path, || Value::Null, f);
-        view.contract.image = true;
-        view
-    }
-
-    pub(crate) fn install(mut self, registry: &mut Registry) -> Result<()> {
-        let write = self.contract.input.is_some();
-        if (self.contract.created && !write)
-            || (self.contract.paged && write)
-            || !self
-                .endpoint
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            return Err(Error::Schema(format!(
-                "invalid service route {}",
-                self.endpoint.name
-            )));
-        }
-        #[cfg(feature = "images")]
-        if !write && self.endpoint.body == BodyKind::CommandImage {
-            return Err(Error::Schema(
-                "an image upload requires a POST endpoint".into(),
-            ));
-        }
-        registry.requires_accounts = true;
-        self.endpoint.spec = Some(Operation::Service(self.contract));
-        registry.endpoints.push(self.endpoint);
-        Ok(())
+        Self::view(name, path, None, Output::Image, f)
     }
 }
 
 impl Context {
+    /// Read a declared service parameter, e.g. `ctx.query::<&str>("q")?`.
+    /// Repeated fields deserialize as a list. A missing optional key is None.
+    pub fn query<'a, T: serde::Deserialize<'a>>(&'a self, name: &str) -> Result<Option<T>> {
+        self.query
+            .get(name)
+            .map(|value| T::deserialize(value).map_err(|_| Error::Invalid("query type")))
+            .transpose()
+    }
+
     /// Consume a parsed JSON object without reading the body again.
     pub fn input<T: DeserializeOwned>(&mut self) -> Result<T> {
         serde_json::from_value(Value::Object(std::mem::take(&mut self.data)))
