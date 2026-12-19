@@ -517,6 +517,23 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     Ok(())
 }
 
+mod batch;
+pub(super) use batch::insert_many;
+
+fn prepare_insert<M: Model>(
+    values: &mut Vec<Assignment<M>>,
+    organization: Option<Scope>,
+) -> Result<()> {
+    if let Some((field, key)) = restriction::<M>(organization)? {
+        match values.iter().find(|a| a.0.name == field.name) {
+            None => values.push(Assignment(field, Scalar::Integer(key), PhantomData)),
+            Some(Assignment(_, Scalar::Integer(value), _)) if *value == key => {}
+            Some(_) => return Err(Error::Forbidden),
+        }
+    }
+    validate(values, true)
+}
+
 pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>) -> Result<M> {
     insert_scoped(conn, values, None).await
 }
@@ -526,14 +543,7 @@ pub(super) async fn insert_scoped<M: Model>(
     mut values: Vec<Assignment<M>>,
     organization: Option<Scope>,
 ) -> Result<M> {
-    if let Some((field, key)) = restriction::<M>(organization)? {
-        match values.iter().find(|a| a.0.name == field.name) {
-            None => values.push(Assignment(field, Scalar::Integer(key), PhantomData)),
-            Some(Assignment(_, Scalar::Integer(value), _)) if *value == key => {}
-            Some(_) => return Err(Error::Forbidden),
-        }
-    }
-    validate(&values, true)?;
+    prepare_insert(&mut values, organization)?;
     let mut sql = db::query("INSERT INTO ");
     sql.push(ident(M::TABLE));
     if values.is_empty() {

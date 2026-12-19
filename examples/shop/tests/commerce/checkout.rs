@@ -279,8 +279,8 @@ async fn failures(
         .insert::<Product>(product("LIMIT", 2, i64::MAX, "KRW"))
         .await?;
     tx.commit().await?;
-    // Each second product is ordered after the notebook by key. Its failure
-    // happens after the first stock update, so a partial commit is observable.
+    // The first product would qualify on its own. A failing second product
+    // must leave both the inventory and all order records unchanged.
     for (id, quantity, status, code) in [
         (sold.id, "1", 409, "insufficient_stock"),
         (usd.id, "1", 409, "currency_mismatch"),

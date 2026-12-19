@@ -217,3 +217,84 @@ async fn integer_assignments_preserve_precision_and_reject_invalid_values_before
     app.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn batch_changes_keep_scope_and_roll_back_earlier_chunks() -> Result<()> {
+    let (_root, app, a, b) = setup().await?;
+    let all = Query::<Item>::new(Filter::all());
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    let mut rows = Vec::new();
+    for n in 0..325 {
+        let mut row = values(&format!("item-{n}"), 5);
+        if n % 2 != 0 {
+            row.reverse()
+        }
+        rows.push(row);
+    }
+    assert_eq!(tx.insert_many::<Item>(rows).await?, 325);
+    let keys = tx.keys(&all).await?;
+    let last = *keys.last().unwrap();
+    tx.commit().await?;
+
+    let mut tx = app.transaction().await?;
+    tx.scope(b)?;
+    let foreign = tx.insert(values("foreign", 4)).await?.id;
+    tx.commit().await?;
+
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    assert!(matches!(
+        tx.lock_many(&all, &[foreign]).await,
+        Err(Error::NotFound)
+    ));
+    let mut changes = keys.iter().map(|k| (*k, 1)).collect::<Vec<_>>();
+    changes.push((foreign, 4));
+    assert!(matches!(
+        tx.set_many(&all, Item::STOCK, changes).await,
+        Err(Error::NotFound)
+    ));
+    // Even if the caller catches the error, the first chunk cannot commit.
+    assert!(tx.commit().await.is_err());
+
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    let reversed = [last, keys[0]];
+    let rows = tx
+        .lock_many(&all.clone().order_by(Item::ID.desc()), &reversed)
+        .await?;
+    assert_eq!(
+        rows.iter().map(|r| (r.id, r.stock)).collect::<Vec<_>>(),
+        [(keys[0], 5), (last, 5)]
+    );
+    let assignments = keys.iter().map(|k| (*k, 7)).collect();
+    assert_eq!(
+        tx.set_many(&all, Item::STOCK, assignments).await?,
+        keys.len()
+    );
+    tx.set_many(&all, Item::BALANCE, vec![(keys[0], Some(-2)), (last, None)])
+        .await?;
+    tx.commit().await?;
+
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    let rows = tx.all(&all).await?;
+    assert!(rows.iter().all(|item| item.stock == 7));
+    assert_eq!(rows[0].balance, Some(-2));
+    assert!(rows.last().unwrap().balance.is_none());
+    let mut duplicate = (0..325)
+        .map(|n| values(&format!("more-{n}"), 1))
+        .collect::<Vec<_>>();
+    duplicate.push(values("item-1", 99));
+    assert!(matches!(
+        tx.insert_many::<Item>(duplicate).await,
+        Err(Error::Duplicate)
+    ));
+    assert!(tx.commit().await.is_err());
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    assert_eq!(tx.count(&all).await?, 325);
+    tx.rollback().await?;
+    app.close().await;
+    Ok(())
+}

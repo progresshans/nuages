@@ -141,34 +141,41 @@ pub async fn place(
         return Ok((receipt, false));
     }
 
+    // Normalization deduplicates and sorts the keys before taking any
+    // product locks. Validate every locked snapshot before the stock write.
     let products = Query::<Product>::new(Filter::all());
-    let mut reserved = Vec::with_capacity(intent.quantities.len());
+    let keys = intent
+        .quantities
+        .keys()
+        .copied()
+        .map(Key::<Product>::new)
+        .collect::<Result<Vec<_>>>()?;
+    let locked = cmd.lock_many(&products, &keys).await?;
+    if locked.len() != keys.len() {
+        return Err(Error::Storage);
+    }
+    let currency = locked.first().ok_or(Error::Storage)?.currency.clone();
+    let mut stocks = Vec::with_capacity(keys.len());
     let mut total = 0_i64;
-    let mut currency = None;
-    for (id, quantity) in intent.quantities {
-        let product = cmd.lock(&products, Key::new(id)?).await?;
+    for (product, (&id, &quantity)) in locked.iter().zip(&intent.quantities) {
+        if product.id.get() != id || product.organization.id() != org {
+            return Err(Error::Storage);
+        }
         if product.stock < quantity {
             return Err(Error::Conflict("insufficient_stock"));
         }
-        if !valid_currency(&product.currency)
-            || currency.as_ref().is_some_and(|c| c != &product.currency)
-        {
+        if !valid_currency(&product.currency) || product.currency != currency {
             return Err(Error::Conflict("currency_mismatch"));
         }
-        currency.get_or_insert_with(|| product.currency.clone());
         total = product
             .price_minor
             .checked_mul(quantity)
             .and_then(|amount| total.checked_add(amount))
             .ok_or(Error::Conflict("amount_overflow"))?;
-        cmd.update(
-            &products,
-            product.id,
-            None,
-            vec![Product::STOCK.set(product.stock - quantity)],
-        )
-        .await?;
-        reserved.push((product, quantity));
+        stocks.push((product.id, product.stock - quantity));
+    }
+    if cmd.set_many(&products, Product::STOCK, stocks).await? != keys.len() {
+        return Err(Error::Storage);
     }
 
     let purchase = cmd
@@ -176,15 +183,16 @@ pub async fn place(
             Purchase::BUYER.set(member.user),
             Purchase::KEY_HASH.set(intent.key_hash),
             Purchase::REQUEST_HASH.set(intent.request_hash),
-            Purchase::CURRENCY.set(currency.ok_or(Error::Internal)?),
+            Purchase::CURRENCY.set(currency),
             Purchase::TOTAL_MINOR.set(total),
             Purchase::HAS_IMAGE.set(image.is_some()),
         ])
         .await?;
-    let mut lines = Vec::with_capacity(reserved.len());
-    for (product, quantity) in reserved {
-        lines.push(
-            cmd.insert::<Line>(vec![
+    let mut rows = locked
+        .into_iter()
+        .zip(intent.quantities.into_values())
+        .map(|(product, quantity)| {
+            vec![
                 Line::PURCHASE.set(Ref::new(purchase.id)),
                 Line::PRODUCT.set(Ref::new(product.id)),
                 Line::CODE.set(product.code),
@@ -192,16 +200,31 @@ pub async fn place(
                 Line::CURRENCY.set(product.currency),
                 Line::UNIT_PRICE_MINOR.set(product.price_minor),
                 Line::QUANTITY.set(quantity),
-            ])
-            .await?,
-        );
+            ]
+        })
+        .collect::<Vec<_>>();
+
+    // A single insert already returns its stored row. For a batch, read all
+    // snapshots by the new purchase key, never infer generated line IDs.
+    let receipt = if rows.len() == 1 {
+        let line = cmd
+            .insert::<Line>(rows.pop().ok_or(Error::Storage)?)
+            .await?;
+        receipt(purchase, vec![line])?
+    } else {
+        if cmd.insert_many::<Line>(rows).await? != keys.len() {
+            return Err(Error::Storage);
+        }
+        read_receipt(&mut cmd, purchase).await?
+    };
+    if !receipt.lines.iter().map(|line| line.product_id).eq(keys) {
+        return Err(Error::Storage);
     }
     let mut changed = vec!["buyer", "currency", "total_minor", "lines", "stock"];
     if let Some(image) = image {
-        cmd.attach(purchase.id, image).await?;
+        cmd.attach(receipt.id, image).await?;
         changed.push("image");
     }
-    let receipt = receipt(purchase, lines)?;
     cmd.record(receipt.id, "shop.order_placed", &changed, 1, true)
         .await?;
     cmd.commit().await?;

@@ -1,7 +1,7 @@
 use std::{any::TypeId, borrow::Cow, collections::HashSet, sync::Arc};
 
 use super::{
-    Assignment, Key, Model, Page, Query, Revision,
+    Assignment, Column, Key, Model, Page, Query, Revision, Store,
     query::{self, Scope},
 };
 use crate::{
@@ -90,6 +90,41 @@ impl Transaction {
         self.prepare(query)?
             .get_for_update(&mut self.inner, id)
             .await
+    }
+
+    /// Lock each selected row by ascending key on this connection. Missing
+    /// and out-of-scope keys produce the same error.
+    pub async fn lock_many<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        ids: &[Key<M>],
+    ) -> Result<Vec<M>> {
+        self.prepare(query)?.lock_many(&mut self.inner, ids).await
+    }
+
+    /// Write a single column on unversioned rows. A partial match or any
+    /// failed chunk poisons the transaction, including when the future is dropped.
+    pub async fn set_many<M: Model, T: Store>(
+        &mut self,
+        query: &Query<M>,
+        column: Column<M, T>,
+        changes: Vec<(Key<M>, T)>,
+    ) -> Result<usize> {
+        let query = self.prepare(query)?;
+        self.rollback_only = true;
+        let n = query.set_many(&mut self.inner, column, changes).await?;
+        self.rollback_only = false;
+        Ok(n)
+    }
+
+    /// Insert rows in input order without guessing generated keys. Read the
+    /// results with an application key where a receipt needs those values.
+    pub async fn insert_many<M: Model>(&mut self, rows: Vec<Vec<Assignment<M>>>) -> Result<usize> {
+        self.authorize::<M>()?;
+        self.rollback_only = true;
+        let n = query::insert_many(&mut self.inner, rows, self.scope).await?;
+        self.rollback_only = false;
+        Ok(n)
     }
 
     /// Lock the single matching row, rejecting an empty or ambiguous result.

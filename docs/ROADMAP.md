@@ -2,7 +2,7 @@
 
 ## 지금
 
-**P2 · 세 DB에서 Board와 Shop을 실행할 수 있다.** [첫 앱 만들기](../README.md#run-your-first-app)로 만든 프로젝트에서 회원가입, 초안 작성, 직원 승인과 공개 조회가 연결된다. [Board](../examples/board/src)가 CLI의 원본 예제다. [라이선스](../README.md#license)는 `MIT OR Apache-2.0`이다. crates.io 패키지, 원격 CI와 운영 환경 지원은 후속 범위다.
+**P3 · 세 DB에서 Board와 Shop을 실행할 수 있다.** [첫 앱 만들기](../README.md#run-your-first-app)로 만든 프로젝트에서 회원가입, 초안 작성, 직원 승인과 공개 조회가 연결된다. [Board](../examples/board/src)가 CLI의 원본 예제다. [라이선스](../README.md#license)는 `MIT OR Apache-2.0`이다. crates.io 패키지, 원격 CI와 운영 환경 지원은 후속 범위다.
 
 | 어디서 확인할까 | 지금 확인할 수 있는 동작 |
 | --- | --- |
@@ -15,7 +15,9 @@
 
 **P2에서 확인한 범위** · [Shop](../examples/shop/README.md)의 조직 간 참조 차단, 주문 재전송, 마지막 재고 경합, 가격 스냅샷과 첨부, 감사와 알림 롤백을 SQLite·PostgreSQL·MySQL에서 확인했다. [기존 주문과 자식행을 보존하는 이름 변경과 값 채우기](../crates/nuages/src/data/migration/upgrade_tests.rs)는 명시적으로 요청한다.
 
-**다음 작업은 P3의 구매 처리 개선이다.** [주문 품목 수 비교](../examples/shop/tests/commerce/workload.rs)에서 1개에서 20개로 늘리면 주문 목록의 쿼리 수는 같지만 새 주문의 쿼리 수가 증가한다. 주문을 묶어 저장할 때의 효과를 동일한 앱과 DB에서 확인한다.
+**P3에서 확인한 범위** · [품목 수에 따른 실측](DELIVERY.md#shop-주문-처리-비교)으로 여러 품목을 새로 주문할 때 쿼리가 증가하는 경로를 확인했다. 조직·행 조건을 유지하면서 잠금, 재고 변경과 항목 삽입을 묶었다. 20품목에서 쿼리 이벤트가 SQLite 69 → 13, PostgreSQL 72 → 16, MySQL 114 → 18로 줄었다. SQLx를 유지한다.
+
+**다음 작업은 P4의 안정 API 후보 검토다.** CLI에서 만든 프로젝트의 설치와 업그레이드, 다른 크레이트의 모델에 앱별 권한과 템플릿을 적용하는 방법과 문서를 확인한다.
 
 ## P0. 한 게시판으로 첫 풀스택 흐름 완성
 
