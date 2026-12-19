@@ -42,9 +42,12 @@ pub struct ProductView {
 pub(crate) async fn membership(cmd: &mut Command, org: Key<Organization>) -> Result<Membership> {
     let user = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
     cmd.scope(org)?;
-    let member = cmd
-        .lock_one(&Query::new(Membership::USER.belongs_to(user)))
-        .await?;
+    let query = Query::new(Membership::USER.belongs_to(user));
+    let member = if cmd.is_read_only() {
+        cmd.one(&query).await?
+    } else {
+        cmd.lock_one(&query).await?
+    };
     if !member.active {
         return Err(Error::NotFound);
     }

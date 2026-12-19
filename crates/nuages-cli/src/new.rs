@@ -4,30 +4,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Cargo packages the targets of these in-crate links. The checkout keeps
+// one authoritative copy of Board and of the license texts.
 const FILES: &[(&str, &str)] = &[
-    (
-        "src/main.rs",
-        include_str!("../../../examples/board/src/main.rs"),
-    ),
-    (
-        "src/lib.rs",
-        include_str!("../../../examples/board/src/lib.rs"),
-    ),
+    ("src/main.rs", include_str!("../templates/board/main.rs")),
+    ("src/lib.rs", include_str!("../templates/board/lib.rs")),
     (
         "src/articles.rs",
-        include_str!("../../../examples/board/src/articles.rs"),
+        include_str!("../templates/board/articles.rs"),
     ),
-    (
-        "src/views.rs",
-        include_str!("../../../examples/board/src/views.rs"),
-    ),
+    ("src/views.rs", include_str!("../templates/board/views.rs")),
     (
         "licenses/nuages/LICENSE-APACHE",
-        include_str!("../../../LICENSE-APACHE"),
+        include_str!("../LICENSE-APACHE"),
     ),
     (
         "licenses/nuages/LICENSE-MIT",
-        include_str!("../../../LICENSE-MIT"),
+        include_str!("../LICENSE-MIT"),
     ),
     (
         "licenses/nuages/NOTICE.md",
@@ -35,7 +28,7 @@ const FILES: &[(&str, &str)] = &[
 # Nuages Board template
 
 The original generated Rust source files come from the
-[Nuages Board example](https://github.com/progresshans/nuages/tree/main/examples/board).
+Board example in [Nuages](https://github.com/progresshans/nuages) (examples/board).
 The example is available under MIT OR Apache-2.0. The corresponding license
 texts are included here. This notice covers the Nuages template only.
 ",
@@ -103,20 +96,48 @@ The original Board template comes with [Nuages notices](licenses/nuages/NOTICE.m
     ),
 ];
 
-fn runtime() -> io::Result<PathBuf> {
-    let checkout = env::var_os("NUAGES_SOURCE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    let path = checkout.join("crates/nuages");
-    if checkout.as_os_str().is_empty()
-        || !path.join("Cargo.toml").is_file()
-        || !path.join("src/lib.rs").is_file()
+fn checkout(root: &Path) -> Option<PathBuf> {
+    if root.as_os_str().is_empty()
+        || !root.join("Cargo.toml").is_file()
+        || !["nuages", "nuages-derive"].iter().all(|name| {
+            let package = root.join("crates").join(name);
+            package.join("Cargo.toml").is_file() && package.join("src/lib.rs").is_file()
+        })
     {
+        return None;
+    }
+    Some(root.join("crates/nuages"))
+}
+
+fn find_runtime(explicit: Option<&Path>, built: &Path, cwd: &Path) -> io::Result<PathBuf> {
+    let runtime = match explicit {
+        // A bad override must never choose a different checkout silently.
+        Some(path) => checkout(path),
+        None => checkout(built).or_else(|| cwd.ancestors().find_map(checkout)),
+    };
+    runtime.ok_or_else(|| io::Error::other(
+        "set NUAGES_SOURCE to a Nuages checkout containing the workspace, crates/nuages and crates/nuages-derive",
+    ))?.canonicalize()
+}
+
+fn runtime() -> io::Result<PathBuf> {
+    let explicit = env::var_os("NUAGES_SOURCE").map(PathBuf::from);
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    find_runtime(explicit.as_deref(), &built, &env::current_dir()?)
+}
+
+fn check_templates(files: &[(&str, &str)]) -> io::Result<()> {
+    // Git with core.symlinks=false writes the relative target as a one-line
+    // file. Reject this before creating the project or any parent directory.
+    if files.iter().any(|(_, text)| {
+        let text = text.trim_end();
+        text.starts_with("../") && !text.contains(['\r', '\n'])
+    }) {
         return Err(io::Error::other(
-            "set NUAGES_SOURCE to a Nuages checkout containing crates/nuages",
+            "the Nuages CLI contains unresolved template links. Enable symbolic links (Windows Developer Mode if needed), use `git -c core.symlinks=true clone <repository>`, then reinstall the CLI",
         ));
     }
-    path.canonicalize()
+    Ok(())
 }
 
 fn relative_path(project: &Path, source: &Path) -> io::Result<String> {
@@ -183,6 +204,7 @@ fn manifest(name: &str, path: &str) -> String {
 name = "{name}"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 publish = false
 
 [workspace]
@@ -209,6 +231,7 @@ debug = "line-tables-only"
 
 pub(super) fn create(destination: &Path) -> io::Result<()> {
     let name = package_name(destination)?;
+    check_templates(FILES)?;
     let source = runtime()?;
     let parent = destination
         .parent()
@@ -238,4 +261,46 @@ pub(super) fn create(destination: &Path) -> io::Result<()> {
     fs::create_dir(root.join("migrations"))?;
     let _ = project.keep();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_falls_back_to_ancestors_only_for_a_missing_build_checkout() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let workspace = |root: &Path| -> io::Result<PathBuf> {
+            fs::create_dir_all(root)?;
+            fs::write(root.join("Cargo.toml"), "[workspace]\n")?;
+            for name in ["nuages", "nuages-derive"] {
+                let dir = root.join("crates").join(name);
+                fs::create_dir_all(dir.join("src"))?;
+                fs::write(
+                    dir.join("Cargo.toml"),
+                    format!("[package]\nname = \"{name}\"\n"),
+                )?;
+                fs::write(dir.join("src/lib.rs"), "")?;
+            }
+            root.join("crates/nuages").canonicalize()
+        };
+        let local = tmp.path().join("local");
+        let compiled = tmp.path().join("compiled");
+        let missing = tmp.path().join("removed");
+        let expected = workspace(&local)?;
+        let preferred = workspace(&compiled)?;
+        let cwd = local.join("crates/nuages/src");
+        assert_eq!(find_runtime(None, &missing, &cwd)?, expected);
+        assert_eq!(find_runtime(None, &compiled, &cwd)?, preferred);
+        assert_eq!(find_runtime(Some(&local), &compiled, &cwd)?, expected);
+        assert!(find_runtime(Some(&missing), &compiled, &cwd).is_err());
+        assert!(find_runtime(Some(Path::new("")), &compiled, &cwd).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_links_fail_before_an_application_can_be_created() {
+        assert!(check_templates(&[("template", "../../source.rs\r\n")]).is_err());
+        assert!(check_templates(&[("template", "fn main() {}\n")]).is_ok());
+    }
 }

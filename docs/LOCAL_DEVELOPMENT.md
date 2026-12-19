@@ -1,6 +1,6 @@
 # Nuages 로컬 개발과 DB 테스트
 
-[첫 앱](../README.md#run-your-first-app)은 로컬 Rust와 SQLite로 실행한다. Rust·Cargo 1.100.1을 설치한 Apple Silicon Mac에서 개발했다. 아직 최소 지원 버전을 확정하지 않았다. OrbStack은 PostgreSQL이나 MySQL이 필요한 개발을 위한 선택 도구다.
+[첫 앱](../README.md#run-your-first-app)은 로컬 Rust와 SQLite로 실행한다. 최소 Rust 버전은 1.95다. Linux ARM64에서 1.95.0, Apple Silicon Mac에서 1.100.1로 확인했다. [CLI 설치](../crates/nuages-cli/README.md) · [기존 앱 전환](UPGRADING.md) OrbStack은 PostgreSQL이나 MySQL이 필요한 개발을 위한 선택 도구다.
 
 ## 앱을 실행할 때
 

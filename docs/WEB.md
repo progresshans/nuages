@@ -9,10 +9,10 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 프레임워크가 등록을 끝낸 뒤 Axum 라우터와 미들웨어를 구성한다. 정책 적용 뒤에 경로를 덧붙여 일부만 다른 규칙으로 실행되지 않게 한다. 라우트가 어느 리소스·작업에 속하는지 기록한다. 직접 만든 뷰는 필요한 리소스를 명시적으로 선택한다. [라우터 적용 순서](https://docs.rs/axum/latest/axum/struct.Router.html#method.layer)
 
 - 중복 이름과 메서드·패턴 충돌은 [라우트 등록](../crates/nuages/src/web/routes.rs)에서 거부한다. 기존 작업을 덮어쓰지 않는다.
-- 정적 경로를 타입이 있는 동적 경로보다 우선한다. P0의 경로는 정적 세그먼트와 이름 있는 인자를 사용한다. 세그먼트를 한 번만 디코딩하며 디코딩 결과가 새로운 경계나 경로 순회를 만들지 않게 한다.
+- 정적 경로가 동적 경로보다 우선한다. 동적 인자는 `{id}`처럼 한 세그먼트 전체를 차지한다. 같은 패턴의 인자 이름만 바꿔 등록하면 충돌로 처리한다.
 - 전송 형식은 등록 정보로 정한다. `/api/` 여부, 쿼리 문자열, 확장자로 판단하지 않는다. `/v1/posts/`로 이동해도 같은 요청이 HTML 입력으로 오인되지 않아야 한다.
 - `Context::url_for`는 등록한 이름과 인자로 URL을 만든다. 이름이 없거나 인자가 부족하면 진단한다. 기본 템플릿에는 허용된 작업의 주소만 전달한다. 별도 하위 경로 배포와 이름 공간은 후속 범위다.
-- 선언한 끝 슬래시가 기본 경로다. 이름 생성은 그 주소를 사용한다. 일치하지 않는 경로는 기본 404다. 선택적 정규화에서 변경 메서드를 GET으로 바꾸거나 임의로 재전송하지 않는다.
+- 끝 슬래시까지 등록한 경로와 일치해야 한다. 예를 들어 Board에서 `/api/articles/`는 목록이고 `/api/articles`는 404다.
 
 ### 게시판의 기본 경로
 
@@ -30,7 +30,7 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 | `/admin/articles/{id}/publish/` | POST | 승인 명령 후 목록으로 이동 |
 | `/admin/articles/publish-selected/` | POST | 일괄 승인 선택 시 항목별 결과를 알리고 303 이동 |
 | `/api/session/` | GET | 현재 사용자와 브라우저용 CSRF 정보 |
-| `/api/auth/signup/`, `/api/auth/login/`, `/api/auth/logout/` | POST | 생성 201, 로그인 200, 종료 204 |
+| `/api/auth/signup/`, `/api/auth/login/`, `/api/auth/logout/` | POST | 가입 201, 로그인 200, 본문 없이 요청한 로그아웃 204 |
 | `/api/auth/password/reset/`, `/api/auth/password/confirm/` | POST | 복구 요청·확인 성공 시 204 |
 | `/api/articles/` | GET, POST | 목록 200, 새 글 201 |
 | `/api/articles/{id}/` | GET, PATCH, DELETE | 상세·부분 수정 200, 삭제 204 |
@@ -38,15 +38,39 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 | `/api/mine/` | GET | 로그인한 작성자의 글 200 |
 | `/api/cards/`, `/api/cards/{id}/` | GET | 게시된 글의 ID·제목·작성자만 조회 |
 
-주소는 예제의 선택이다. 앱이 등록하지 않은 관리자·HTML·기본 인증은 공개하지 않는다. JSON 목록의 기본 정렬은 ID 내림차순이고 `page`는 1부터 시작한다. `q`는 제목 리터럴 검색이다. 허용하지 않은 정렬과 필터를 조용히 무시하지 않는다. 기본 Board에 등록한 `board.cards`는 작성자와 직원도 공개 글만 볼 수 있다. 원래 경로의 쓰기 권한이나 관리 작업이 카드 리소스에 전파되지 않는다.
+위 경로는 [기본 Board 등록](../examples/board/src/lib.rs)을 기준으로 한다. HTML, 관리자, 계정 복구는 앱에서 활성화한 경우에만 제공한다. 목록의 기본 정렬은 ID 내림차순이고 `page`는 1부터 시작한다.
+
+- 게시글 목록과 관리 목록은 `q`로 제목의 일부를 검색하고 `published=true`나 `published=false`로 상태를 고른다. 검색은 대소문자를 구분하고 `%`와 `_`도 문자 그대로 찾는다.
+- `/api/mine/`과 `/api/cards/`의 목록 입력은 `page`만 허용한다. 공통 언어 선택용 `lang`은 별도로 처리한다. 허용하지 않은 필터나 정렬을 보내면 400을 반환한다.
+- `board.cards`는 작성자와 직원에게도 공개 글만 보여 준다. `schema`로 선택한 열만 응답에 담고 쓰기 경로를 등록하지 않는다.
 
 대표 이미지를 등록하면 [첨부와 축소본 경로](FILES.md)가 추가된다. 파일 전송은 multipart, 일반 게시글 생성·수정은 기존 입력 형식을 유지한다. 선택 기능을 등록하지 않은 앱의 라우트와 OpenAPI에 사용하지 않는 경로를 노출하지 않는다.
 
 ### 앱이 작성한 API 경로
 
-[Shop 라우트](../examples/shop/src/routes.rs)는 `App::route`에 로그인한 사용자의 `Route::get`, `Route::post`, `Route::image`를 등록한다. `.paged()`로 페이지 입력, `.created()`로 201 생성과 200 재전송, `.with_image()`로 파일과 JSON을 함께 받는 경로를 선택한다. 같은 등록 정보에서 경로, 요청 형식, 응답과 보안 명세를 만든다. 경로 인자는 양의 레코드 키이며 `Context::path_key`로 읽는다.
+[Shop 라우트](../examples/shop/src/routes.rs)는 `App::route`로 [서비스 경로](../crates/nuages/src/route.rs)를 등록한다. `Route::get`, `Route::post`, `Route::image`는 로그인한 사용자에게만 열리며 동적 경로 인자는 양의 정수 키다. `ctx.path_key::<Product>("id")?`처럼 대상 모델을 지정해 읽는다.
 
-입력은 `Context::input`으로 가져온다. 같은 이름의 JSON 키가 중첩된 객체에서 두 번 등장해도 거부한다. DTO의 필드 검사를 통과한 다음 [앱 명령](../crates/nuages/src/service.rs)이 회원 자격·주문 권한과 재고를 확인한다. 응답은 `Response::json` 또는 `Response::image`로 반환한다. [실제 요청 예시](../examples/shop/README.md)
+| 선언 | 입력과 응답 |
+| --- | --- |
+| `Route::get` | JSON 조회다. `.paged()`를 붙이면 쿼리와 OpenAPI에 `page`가 추가된다. |
+| `Route::image` | PNG 또는 JPEG를 `Response::image`로 반환하는 GET 경로다. `images` 기능이 필요하다. |
+| `Route::post` | JSON 객체를 받는다. `.created()`는 최초 생성 201과 재전송 200을 명세에 표시한다. 실제 중복 판정과 응답 상태 선택은 앱이 맡는다. |
+| `Route::post(...).with_image()` | multipart의 `data`에 JSON 객체를, `file`에 이미지 한 장을 받는다. `App::command_images`로 저장 전용 소유 모델 하나를 등록해야 한다. |
+
+JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없이 400을 반환한다. `ctx.input::<PlaceOrder>()?`는 파싱한 입력을 꺼내 앱의 요청 타입으로 변환한다. 타입 변환에 실패하면 422와 `invalid_input` 필드 오류를 반환한다. OpenAPI에 제공한 스키마만으로 앱의 업무 규칙을 검사하지는 않는다. [실제 요청 예시](../examples/shop/README.md)
+
+### 서비스 명령의 읽기와 쓰기
+
+앱에서 `App::commands()`를 켜면 핸들러가 `ctx.command().await?`로 현재 세션에 연결된 명령을 시작할 수 있다. 이미지 명령을 등록해도 이 기능이 켜진다. [요청 처리기](../crates/nuages/src/web/dispatch.rs)가 HTTP 메서드로 읽기 전용 여부를 결정한다. [명령](../crates/nuages/src/service.rs)은 트랜잭션을 시작한 뒤 세션과 계정 권한을 다시 확인한다.
+
+| 요청 | 명령에서 가능한 작업 | Shop의 권한 확인 |
+| --- | --- | --- |
+| GET, HEAD | `cmd.is_read_only()`가 참이다. `scope`를 선택하고 조회·집계할 수 있다. | 상품과 주문을 읽기 전에 해당 조직에서 `cmd.one(&query)`로 활성 회원인지 확인한다. 주문과 첨부는 구매자만 조회한다. |
+| POST | 출처와 세션별 CSRF 검사를 통과하면 쓰기 가능한 명령을 열 수 있다. | `cmd.lock_one(&query)`로 회원 자격을 잠그고 구매 권한을 확인한다. 상품의 조직·재고·금액도 검사한 뒤 변경한다. |
+
+읽기 전용 명령에서 `lock`, `lock_one`, `lock_many`, `insert`, `insert_many`, `update`, `set_many`, `delete`, `record`, `attach`는 `Error::Forbidden`을 반환한다. 이 오류를 핸들러가 그대로 전달하면 HTTP 403이다. 읽기 전용 제한은 [서비스 트랜잭션](../crates/nuages/src/data/transaction.rs)에 적용한다. HTML 폼이나 `/api/session/`을 열 때 필요한 세션 발급·갱신은 별도로 처리한다.
+
+조직을 선택해도 접근 권한이 자동으로 생기지 않는다. 앱은 `cmd.actor()`를 기준으로 대상에 대한 권한을 검사한다. `Application::command(user)`는 신뢰하는 로컬 관리 코드가 쓰는 진입점이다. HTTP 요청에서는 세션에 연결된 `Context::command`를 사용한다. [GET·HEAD 권한 테스트](../crates/nuages/tests/storage/tag_app.rs) · [주문 작성 과정](API.md#7-주문과-재고를-함께-저장할-때)
 
 ## 2. 요청 수명
 
@@ -57,7 +81,7 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 5. 요청에 정한 스키마와 서비스 명령을 실행한다. 실제 객체 접근과 저장은 [정책](SECURITY.md)을 통과해야 한다.
 6. 응답 표현, 캐시·보안 헤더, 감사 결과와 추적을 마무리한다. 예외·취소·스트림 종료 경로에서도 임시 파일과 연결의 수명을 정리한다.
 
-`GET`이 있는 경로는 기본적으로 `HEAD`를 처리한다. 동일한 권한과 상태·관련 헤더를 적용하고 본문을 보내지 않는다. `OPTIONS`와 405의 `Allow`는 등록한 메서드에서 계산한다. P0에서 `OPTIONS`는 204로 응답한다. 교차 출처 자격 증명 사용을 자동으로 허용하지 않는다. [HTTP 의미](https://www.rfc-editor.org/rfc/rfc9110.html#name-head)
+`GET`이 있는 경로는 기본적으로 `HEAD`를 처리한다. 동일한 권한과 상태·관련 헤더를 적용하고 본문을 보내지 않는다. `OPTIONS`와 405의 `Allow`는 등록한 메서드에서 계산한다. 등록된 경로의 `OPTIONS`는 204로 응답한다. 교차 출처 자격 증명 사용을 자동으로 허용하지 않는다. [HTTP 의미](https://www.rfc-editor.org/rfc/rfc9110.html#name-head)
 
 ### 본문 한도와 파일
 
@@ -94,7 +118,7 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 | 없는 경로·키 또는 범위 밖의 객체 | 404 | `not_found` |
 | 경로는 있으나 메서드 미지원 | 405 | `method_not_allowed` |
 | 본문을 읽는 시간 초과 | 408 | `request_timeout` |
-| 중복 키, 기대 버전 충돌 | 409 | `duplicate`, `stale_version` |
+| 중복 키, 제약 위반, 기대 버전 충돌, 앱의 업무 충돌 | 409 | `duplicate`, `constraint`, `stale_version`, `insufficient_stock` |
 | 요청 크기 초과 또는 지원하지 않는 형식 | 413, 415 | `body_limit`, `unsupported_media` |
 | 필드·객체 검증 실패 | 422 | `validation_failed` |
 | 요청 빈도 제한 | 429 | `rate_limited` |
@@ -114,21 +138,24 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 }
 ```
 
-401 응답에는 해당 경로에서 실제 사용할 수 있는 인증 방식의 `WWW-Authenticate`가 필요하다. 로그인 화면으로 이동하는 HTML과 API 인증 오류를 구분한다. 204 응답에는 본문이 없다. [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#name-401-unauthorized) 세션 로그인만 제공하는 앱에서 지원하지 않는 Bearer 인증을 광고하지 않는다. 작업 결과가 조회 범위를 벗어날 수 있다면 성공 응답을 영수증 또는 204로 등록하고, 커밋 후 새로 조회할 권한을 가정하지 않는다. 요청 빈도 제한은 해당 동작에서 적용한 기준과 재시도 시점을 안내한다. 알 수 있으면 `Retry-After`를 전달한다. [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+로그인이 필요한 경로에서 401을 반환할 때는 `WWW-Authenticate: Session realm="Nuages"`를 보낸다. 변경 요청에서 유효한 세션 쿠키나 CSRF 토큰이 누락되면 403이 먼저 발생할 수 있다. 요청 횟수를 초과하면 429와 함께 `Retry-After`에 남은 대기 시간(초)을 전달한다. [오류 응답 구현](../crates/nuages/src/web/response.rs) · [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#name-401-unauthorized) · [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
 
-게시판의 수정·승인은 JSON 본문, HTML 변경은 숨은 입력에 `version`을 제출한다. API 삭제는 `DELETE /api/articles/17/?version=2`처럼 쿼리에 기대 버전을 담는다. 중간 서버마다 본문 처리 방식이 다를 수 있어 DELETE 본문에 의존하지 않는다. 이 예시에서 기대 버전을 생략하면 422, 수정 권한이 있는 대상의 버전이 다르면 409다. 나중에 `If-Match`를 지원하면 표현별 강한 ETag와 HTTP 전제조건 실패 412를 별도로 처리한다. [DELETE 의미](https://www.rfc-editor.org/rfc/rfc9110.html#name-delete) · [If-Match](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-match)
+리소스를 변경한 뒤 현재 사용자의 조회 범위에서 대상이 사라지면 JSON 경로는 204로 응답한다. 204 응답에는 본문이 없다. HTML 경로는 허용된 화면으로 303 이동한다.
 
-[기존 실험](RESEARCH.md)의 단일 `code`·`field` 오류와 숫자 ID 형식은 새 안정 계약과 다르다.
+게시판의 수정·승인은 JSON 본문, HTML 변경은 숨은 입력에 `version`을 제출한다. API 삭제는 `DELETE /api/articles/17/?version=2`처럼 쿼리에 기대 버전을 담는다. 중간 서버마다 본문 처리 방식이 다를 수 있어 DELETE 본문에 의존하지 않는다. 이 예시에서 기대 버전을 생략하면 422, 수정 권한이 있는 대상의 버전이 다르면 409다. 현재 기대 버전은 `If-Match` 헤더로 받지 않는다. [DELETE 의미](https://www.rfc-editor.org/rfc/rfc9110.html#name-delete) · [If-Match](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-match)
+
+키와 참조는 JSON에서 십진 문자열이다. 모델의 일반 `i64` 필드도 전체 정밀도를 유지하도록 정규 십진 문자열로 주고받는다. 낙관적 잠금용 `Revision`은 JSON 정수다. [저장 값의 계약](DATABASES.md)
 
 ## 4. 화면과 관리자
 
-- 기본 HTML은 안전한 자동 이스케이프, 템플릿 상속·부분 교체, 이름 기반 URL, 번역 가능한 레이블과 폼 오류를 제공한다. 안전 표시를 임의 콘텐츠 전체에 적용하지 않는다. HTML 렌더러는 이스케이프 모드를 명시하거나 HTML 파일명 규칙을 검사한다. 임의의 템플릿 이름에 같은 기본값을 기대하지 않는다. 메일·일반 텍스트는 별도 표현이다. [MiniJinja 기본 동작](https://docs.rs/minijinja/2.24.0/minijinja/fn.default_auto_escape_callback.html)
+- [HTML 렌더러](../crates/nuages/src/ui/mod.rs)는 확장자가 없는 프로젝트 템플릿까지 HTML 자동 이스케이프를 적용한다. `Resource::detail_template`으로 이름을 선택하고 `App::template`으로 내용을 등록한다. HTML을 켠 앱에서 선택한 상세 템플릿이 없거나 문법이 잘못되면 앱 구성 단계에서 실패한다.
+- 외부 모델에 `Policy<MySite>`를 구현한 앱은 `Resource::<Article, MySite>`와 `ListView<Article, MySite>`로 같은 정책을 선택한다. `narrow`는 호출할 때마다 기존 조건에 AND로 추가된다. HTML과 JSON은 행·필드 정책을 통과한 데이터만 받는다. [Press 정책과 템플릿](API.md#다른-크레이트의-모델에-프로젝트-정책-적용하기)
 - 폼은 초기값과 제출값, 권한으로 허용한 입력, 위젯, 필드·객체 오류를 묶는다. 검증 실패는 원래 화면에서 수정할 수 있게 하고 비밀번호와 접근 토큰을 다시 채우지 않는다.
 - 체크박스 누락은 서버가 해당 폼에서 편집 가능하게 제공한 경우에만 해제로 처리한다. 숨겨졌거나 비활성인 입력은 유지한다. 복수 선택·목록 오류는 위치를 보존한다. 레이블 연결, 키보드 이동, 오류 요약과 해당 입력으로 이동하는 경로를 기본 위젯에 둔다. [레이블](https://www.w3.org/WAI/tutorials/forms/labels/) · [오류 안내](https://www.w3.org/WAI/tutorials/forms/notifications/)
 - 서버가 Unicode scalar로 정한 길이를 HTML `maxlength`에 그대로 복사하지 않는다. UTF-16과의 차이를 고려하고 한글 입력 조합 도중 잘라내지 않는다. 한국어·영어의 메시지가 달라도 필드 경로와 오류 코드는 같다. [문자열 길이와 HTML](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#attr-fe-maxlength)
-- 관리자는 명시적으로 등록한 리소스만 연다. P0의 범위는 목록, 검색, 필터, 생성·수정과 권한 있는 작업이다. 감사 기록을 탐색하는 전용 화면은 후속 범위다. 관리자가 숨긴 값이 검색어, 목록의 툴팁, 관계 자동완성, 내보내기에서 보이지 않게 한다.
-- 초기 일괄 승인은 선택한 항목마다 ID와 기대 버전을 제출한다. 중복 ID를 거부하고 개별 승인 명령과 같은 권한·버전·감사·알림 처리를 호출한다. 항목별 트랜잭션과 성공·거부·충돌을 구분하며 숨겨진 대상의 존재를 알리지 않는다. 선택 전체를 한 SQL로 갱신하지 않는다.
-- 직접 작성한 뷰와 자동 뷰 모두 동일한 `Result`와 검증 오류를 반환한다. 렌더러만 HTML의 오류 표시·이동과 JSON의 상태·본문을 선택한다.
+- 관리 화면은 등록한 리소스의 목록, 검색, 필터, 생성·수정과 허용된 작업을 제공한다. 직원 자격과 `can_admin`이 모두 필요하다. 관리 목록은 정책으로 허용된 열을 표시하고, `Admin::column`으로 열을 지정하면 선언한 순서대로 보여 준다. 감사 기록 전용 화면은 아직 없다.
+- 일괄 승인은 선택한 항목마다 `selected=id:version`을 반복해 제출한다. 중복 ID를 거부하고 개별 승인 명령과 같은 권한·버전·감사·알림 처리를 호출한다. 항목별 트랜잭션과 성공·거부·충돌을 구분하며 숨겨진 대상의 존재를 알리지 않는다. 선택 전체를 한 SQL로 갱신하지 않는다.
+- `ListView::get`과 `ctx.objects().page(...)`는 등록한 리소스의 허용 필드를 선택한다. 직접 만든 응답을 `ctx.json`에 전달할 때는 앱이 공개할 값을 먼저 선별한다.
 
 ### 첫 화면과 테스트 클라이언트
 

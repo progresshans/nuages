@@ -53,6 +53,7 @@ impl Runtime {
         id: i64,
         session: Option<&Session>,
         request_id: String,
+        read_only: bool,
     ) -> Result<Command> {
         if !self.commands {
             return Err(Error::Schema(
@@ -60,10 +61,18 @@ impl Runtime {
             ));
         }
         let auth = self.auth.as_ref().ok_or(Error::LoginRequired)?;
-        let mut tx = self.transaction().await?;
+        let mut tx = if read_only {
+            Transaction::begin_read(&self.pool, self.storage.clone()).await?
+        } else {
+            self.transaction().await?
+        };
         let conn = tx.connection_mut();
         let actor = if let Some(session) = session {
-            auth.actor_on(conn, session).await?
+            if read_only {
+                auth.reader_on(conn, session).await?
+            } else {
+                auth.actor_on(conn, session).await?
+            }
         } else {
             auth.lock_active(conn, id)
                 .await?
@@ -88,7 +97,7 @@ impl Application {
     pub async fn command<M: Entity>(&self, user: Key<M>) -> Result<Command> {
         let command = self
             .state
-            .command(user.get(), None, crate::web::request_id())
+            .command(user.get(), None, crate::web::request_id(), false)
             .await?;
         if command.actor.key_for::<M>() != Some(user) {
             return Err(Error::Forbidden);
@@ -103,7 +112,7 @@ impl Context {
     pub async fn command(&self) -> Result<Command> {
         let id = self.require_user()?.id;
         self.state
-            .command(id, Some(self.session()?), self.id.clone())
+            .command(id, Some(self.session()?), self.id.clone(), self.read_only)
             .await
     }
 }
@@ -126,6 +135,9 @@ impl Command {
         version: i64,
         notify: bool,
     ) -> Result<()> {
+        if self.tx.is_read_only() {
+            return Err(Error::Forbidden);
+        }
         if action.trim().is_empty() || version < 1 {
             self.tx.rollback_only = true;
             return Err(Error::Invalid("audit action or revision"));
@@ -268,6 +280,9 @@ mod images {
     }
     impl Command {
         pub async fn attach<M: Model>(&mut self, id: Key<M>, image: StagedImage) -> Result<()> {
+            if self.tx.is_read_only() {
+                return Err(Error::Forbidden);
+            }
             if !Arc::ptr_eq(&self.state, &image.state)
                 || self.state.command_image != Some(TypeId::of::<M>())
             {

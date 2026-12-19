@@ -32,6 +32,7 @@ pub struct Context {
     pub(crate) path: String,
     pub(crate) id: String,
     pub(crate) form: bool,
+    pub(crate) read_only: bool,
     pub(crate) ko: bool,
     #[cfg(feature = "images")]
     pub(crate) upload: Option<tempfile::NamedTempFile>,

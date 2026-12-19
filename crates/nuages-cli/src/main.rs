@@ -20,7 +20,7 @@ Nuages — create and run a Rust web application
   nuages describe                  Describe the registered application
   nuages schema init <model>       Print a read-only schema draft
   nuages migrations make           Record storage changes
-  nuages migrations plan           Review pending SQLite statements
+  nuages migrations plan           Review pending database statements
   nuages migrations apply          Apply pending migrations
   nuages migrations status         Compare installed and recorded migrations
   nuages manage staff <user> <permission>
@@ -33,8 +33,9 @@ Nuages — create and run a Rust web application
   nuages run                       Start the server
   nuages --help | --version
 
-Run application commands in the project root. For a relocated checkout set
-NUAGES_SOURCE to the Nuages checkout directory before creating a project.
+Run application commands in the project root. Project creation requires a
+local Nuages checkout. Set NUAGES_SOURCE to choose it explicitly. Otherwise
+the CLI checks its build checkout, then the current directory and its parents.
 NUAGES_BIND defaults to 127.0.0.1:8000. NUAGES_ORIGIN defaults to HTTP on
 that address.";
 

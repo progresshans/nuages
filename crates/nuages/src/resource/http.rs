@@ -28,7 +28,7 @@ enum View {
     Cover(super::covers::Route),
 }
 
-impl<M: Policy> Resource<M> {
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn prefix(&self) -> &'static str {
         self.name.rsplit('.').next().unwrap_or(self.name)
     }

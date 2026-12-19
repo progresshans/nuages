@@ -2,7 +2,8 @@
 mod articles;
 mod views;
 
-use articles::{Article, PUBLISH, publish};
+pub use articles::Article;
+use articles::{PUBLISH, publish};
 use nuages::prelude::*;
 
 schema!(ArticleCard for Article, fields(id, title, author), read_only);

@@ -19,6 +19,7 @@ pub struct Transaction {
     inner: Tx,
     storage: Arc<HashSet<TypeId>>,
     scope: Option<Scope>,
+    read_only: bool,
     #[cfg(feature = "images")]
     pub(crate) media: Option<crate::media::Media>,
     pub(crate) rollback_only: bool,
@@ -26,15 +27,36 @@ pub struct Transaction {
 
 impl Transaction {
     pub(crate) async fn begin(pool: &Pool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
-        let inner = pool.begin_write().await?;
-        Ok(Self {
+        Ok(Self::new(pool.begin_write().await?, storage, false))
+    }
+
+    pub(crate) async fn begin_read(pool: &Pool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
+        Ok(Self::new(pool.begin().await?, storage, true))
+    }
+
+    fn new(inner: Tx, storage: Arc<HashSet<TypeId>>, read_only: bool) -> Self {
+        Self {
             inner,
             storage,
             scope: None,
+            read_only,
             #[cfg(feature = "images")]
             media: None,
             rollback_only: false,
-        })
+        }
+    }
+
+    /// A read-only service operation permits queries and scope selection.
+    /// Writes and explicit row locks return [`Error::Forbidden`].
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn require_write(&self) -> Result<()> {
+        if self.read_only {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
     }
 
     pub(crate) fn connection_mut(&mut self) -> &mut Conn {
@@ -76,6 +98,7 @@ impl Transaction {
     }
 
     pub async fn insert<M: Model>(&mut self, values: Vec<Assignment<M>>) -> Result<M> {
+        self.require_write()?;
         self.authorize::<M>()?;
         query::insert_scoped(&mut self.inner, values, self.scope).await
     }
@@ -87,6 +110,7 @@ impl Transaction {
     /// Read a matching row while retaining the write lock until this
     /// transaction ends. SQLite already reserved the writer at begin.
     pub async fn lock<M: Model>(&mut self, query: &Query<M>, id: Key<M>) -> Result<M> {
+        self.require_write()?;
         self.prepare(query)?
             .get_for_update(&mut self.inner, id)
             .await
@@ -99,6 +123,7 @@ impl Transaction {
         query: &Query<M>,
         ids: &[Key<M>],
     ) -> Result<Vec<M>> {
+        self.require_write()?;
         self.prepare(query)?.lock_many(&mut self.inner, ids).await
     }
 
@@ -110,6 +135,7 @@ impl Transaction {
         column: Column<M, T>,
         changes: Vec<(Key<M>, T)>,
     ) -> Result<usize> {
+        self.require_write()?;
         let query = self.prepare(query)?;
         self.rollback_only = true;
         let n = query.set_many(&mut self.inner, column, changes).await?;
@@ -120,6 +146,7 @@ impl Transaction {
     /// Insert rows in input order without guessing generated keys. Read the
     /// results with an application key where a receipt needs those values.
     pub async fn insert_many<M: Model>(&mut self, rows: Vec<Vec<Assignment<M>>>) -> Result<usize> {
+        self.require_write()?;
         self.authorize::<M>()?;
         self.rollback_only = true;
         let n = query::insert_many(&mut self.inner, rows, self.scope).await?;
@@ -129,6 +156,7 @@ impl Transaction {
 
     /// Lock the single matching row, rejecting an empty or ambiguous result.
     pub async fn lock_one<M: Model>(&mut self, query: &Query<M>) -> Result<M> {
+        self.require_write()?;
         self.prepare(query)?.single(&mut self.inner, true).await
     }
 
@@ -174,6 +202,7 @@ impl Transaction {
         expected: Option<Revision>,
         values: Vec<Assignment<M>>,
     ) -> Result<M> {
+        self.require_write()?;
         self.prepare(query)?
             .update(&mut self.inner, id, expected, values)
             .await
@@ -185,6 +214,7 @@ impl Transaction {
         id: Key<M>,
         expected: Option<Revision>,
     ) -> Result<()> {
+        self.require_write()?;
         let query = self.prepare(query)?;
         #[cfg(feature = "images")]
         if let Some(media) = &self.media {
@@ -212,4 +242,53 @@ impl Transaction {
     pub async fn rollback(self) -> Result<()> {
         Ok(self.inner.rollback().await?)
     }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+#[tokio::test]
+async fn read_only_transactions_reject_writes_and_locks_while_a_writer_is_active() -> Result<()> {
+    use crate::data::Filter;
+
+    #[derive(Model)]
+    #[model(name = "catalog.Item", table = "catalog_item")]
+    struct Item {
+        id: Key<Self>,
+        quantity: i64,
+    }
+
+    let root = tempfile::tempdir()?;
+    let project = crate::App::new("Catalog")
+        .model::<Item>()
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut tx = app.transaction().await?;
+    assert!(!tx.is_read_only());
+    let item = tx.insert(vec![Item::QUANTITY.set(5)]).await?;
+    tx.commit().await?;
+
+    let writer = app.transaction().await?;
+    let mut tx = Transaction::begin_read(&app.state.pool, app.state.storage.clone()).await?;
+    let all = Query::<Item>::new(Filter::all());
+    let id = item.id;
+    let values = || vec![Item::QUANTITY.set(9)];
+    fn forbidden<T>(result: Result<T>) {
+        assert!(matches!(result, Err(Error::Forbidden)));
+    }
+    assert!(tx.is_read_only());
+    assert_eq!(tx.one(&all).await?.quantity, 5);
+    forbidden(tx.lock(&all, id).await);
+    forbidden(tx.lock_one(&all).await);
+    forbidden(tx.lock_many(&all, &[id]).await);
+    forbidden(tx.insert(values()).await);
+    forbidden(tx.insert_many(vec![values()]).await);
+    forbidden(tx.update(&all, id, None, values()).await);
+    forbidden(tx.set_many(&all, Item::QUANTITY, vec![(id, 9)]).await);
+    forbidden(tx.delete(&all, id, None).await);
+    assert_eq!(tx.get(&all, id).await?.quantity, 5);
+    tx.commit().await?;
+    writer.rollback().await?;
+    app.close().await;
+    Ok(())
 }

@@ -14,9 +14,16 @@ pub(super) struct Visible<M> {
     username: Option<String>,
 }
 
-impl<M: Policy> Visible<M> {
-    pub fn project(&self, resource: &Resource<M>, actor: Option<&Actor>) -> Value {
-        let fields = Resource::<M>::access(actor, Some(&self.row));
+impl<M> Visible<M> {
+    pub fn project<Site: 'static>(
+        &self,
+        resource: &Resource<M, Site>,
+        actor: Option<&Actor>,
+    ) -> Value
+    where
+        M: Policy<Site>,
+    {
+        let fields = Resource::<M, Site>::access(actor, Some(&self.row));
         let mut out = json!({});
         for field in M::FIELDS {
             if !field.readable || !resource.includes(field) || !fields.permits(field) {
@@ -46,8 +53,15 @@ pub(super) struct Rows<M> {
     pub page: u32,
 }
 
-impl<M: Policy> Rows<M> {
-    pub fn project(&self, resource: &Resource<M>, actor: Option<&Actor>) -> Value {
+impl<M> Rows<M> {
+    pub fn project<Site: 'static>(
+        &self,
+        resource: &Resource<M, Site>,
+        actor: Option<&Actor>,
+    ) -> Value
+    where
+        M: Policy<Site>,
+    {
         let items: Vec<_> = self
             .items
             .iter()
@@ -57,7 +71,7 @@ impl<M: Policy> Rows<M> {
     }
 }
 
-impl<M: Policy> Resource<M> {
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) async fn one(
         &self,
         conn: &mut Conn,
@@ -159,13 +173,13 @@ impl<M: Policy> Resource<M> {
 
 /// Read operations remain bound to both the registered resource and the current
 /// request. A view can add filters, never replace the original scope.
-pub struct Objects<'a, M: Policy> {
-    resource: &'a Resource<M>,
+pub struct Objects<'a, M: Policy<Site>, Site = ()> {
+    resource: &'a Resource<M, Site>,
     ctx: &'a Context,
     extra: Filter<M>,
 }
 
-impl<M: Policy> ListView<M> {
+impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
     /// Look up a fully authorized, already projected item at most once per request.
     pub async fn get(&mut self, id: Key<M>) -> Result<&Value> {
         let actor = self.ctx.actor();
@@ -180,7 +194,7 @@ impl<M: Policy> ListView<M> {
         };
         Ok(result)
     }
-    pub fn objects(&self) -> Objects<'_, M> {
+    pub fn objects(&self) -> Objects<'_, M, Site> {
         Objects {
             resource: &self.resource,
             ctx: &self.ctx,
@@ -189,7 +203,7 @@ impl<M: Policy> ListView<M> {
     }
 }
 
-impl<M: Policy> Objects<'_, M> {
+impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     pub fn filter(mut self, extra: Filter<M>) -> Self {
         self.extra = self.extra.and(extra);
         self

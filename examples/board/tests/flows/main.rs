@@ -6,3 +6,4 @@ mod html;
 mod policy;
 #[cfg(all(feature = "html", feature = "images"))]
 mod portability;
+mod reuse;

@@ -135,6 +135,7 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
             path: "/".into(),
             id: id.clone(),
             form: true,
+            read_only: true,
             ko: lang,
             #[cfg(feature = "images")]
             upload: None,
@@ -247,6 +248,7 @@ async fn prepare(
         path: parts.uri.path().to_owned(),
         id: id.to_owned(),
         form,
+        read_only: !mutation,
         ko: *ko,
         #[cfg(feature = "images")]
         upload: None,

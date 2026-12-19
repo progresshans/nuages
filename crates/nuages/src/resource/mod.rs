@@ -62,7 +62,12 @@ impl<M> FieldAccess<M> {
 
 /// Scope is mandatory, including for automatically generated views. An app
 /// explicitly opts into each type of change. Staff status alone grants nothing.
-pub trait Policy: Model {
+///
+/// A project can implement `Policy<MySite>` for a model from another crate
+/// by declaring its own marker type `MySite`. Mount that model with
+/// `Resource::<ModelType, MySite>::new()`. Every resource for the same model
+/// in one app must select the same policy. The marker holds no runtime data.
+pub trait Policy<Site = ()>: Model {
     fn scope(actor: Option<&Actor>) -> Filter<Self>;
     fn fields(_actor: Option<&Actor>) -> FieldAccess<Self> {
         FieldAccess::schema()
@@ -111,7 +116,8 @@ impl<M> Admin<M> {
     }
 }
 
-type ViewFactory<M> = Box<dyn FnOnce(Arc<Resource<M>>) -> crate::web::Endpoint + Send + Sync>;
+type ViewFactory<M, Site> =
+    Box<dyn FnOnce(Arc<Resource<M, Site>>) -> crate::web::Endpoint + Send + Sync>;
 type Scope<M> = fn(Option<&Actor>) -> Filter<M>;
 type Transition<M> = fn(&M) -> Result<Vec<Assignment<M>>>;
 
@@ -121,7 +127,8 @@ struct Operation<M> {
     apply: Transition<M>,
 }
 
-pub struct Resource<M> {
+pub struct Resource<M, Site = ()> {
+    _site: PhantomData<fn() -> Site>,
     name: &'static str,
     pages: Option<String>,
     api: Option<String>,
@@ -134,8 +141,8 @@ pub struct Resource<M> {
     extra_action: bool,
     notify: Option<Action>,
     projection: Option<&'static [&'static str]>,
-    narrow: Option<Scope<M>>,
-    lists: Vec<ViewFactory<M>>,
+    restrictions: Vec<Scope<M>>,
+    lists: Vec<ViewFactory<M, Site>>,
     read_only: bool,
     detail: &'static str,
     editorial: bool,
@@ -143,15 +150,16 @@ pub struct Resource<M> {
     image: Option<crate::ImageOptions>,
 }
 
-impl<M: Policy> Default for Resource<M> {
+impl<M: Policy<Site>, Site: 'static> Default for Resource<M, Site> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<M: Policy> Resource<M> {
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub fn new() -> Self {
         Self {
+            _site: PhantomData,
             name: M::NAME,
             pages: None,
             api: None,
@@ -164,7 +172,7 @@ impl<M: Policy> Resource<M> {
             extra_action: false,
             notify: None,
             projection: None,
-            narrow: None,
+            restrictions: Vec::new(),
             lists: vec![],
             read_only: false,
             detail: "detail.html",
@@ -206,7 +214,7 @@ impl<M: Policy> Resource<M> {
     /// scope, projection and page size all come from the same declaration.
     pub fn list_view<F, Fut>(mut self, name: &'static str, path: &str, handler: F) -> Self
     where
-        F: Fn(ListView<M>) -> Fut + Send + Sync + 'static,
+        F: Fn(ListView<M, Site>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<crate::Response>> + Send + 'static,
     {
         use crate::{
@@ -262,8 +270,9 @@ impl<M: Policy> Resource<M> {
         self.read_only = true;
         self
     }
+    /// Intersect the policy scope and every earlier restriction with this one.
     pub fn narrow(mut self, predicate: fn(Option<&Actor>) -> Filter<M>) -> Self {
-        self.narrow = Some(predicate);
+        self.restrictions.push(predicate);
         self
     }
     fn includes(&self, field: &Field) -> bool {
@@ -336,12 +345,12 @@ impl<M: Policy> Resource<M> {
         if !M::fields(actor).permits(order.field()) {
             return Err(Error::Forbidden);
         }
-        let scope = M::scope(actor);
-        let scope = if let Some(narrow) = self.narrow {
-            scope.and(narrow(actor))
-        } else {
-            scope
-        };
+        let scope = self
+            .restrictions
+            .iter()
+            .fold(M::scope(actor), |scope, predicate| {
+                scope.and(predicate(actor))
+            });
         Ok(Query::new(scope).order_by(order))
     }
 
@@ -469,7 +478,7 @@ impl<M: Policy> Resource<M> {
 
     pub(crate) fn install(mut self, registry: &mut Registry) -> Result<()> {
         self.validate()?;
-        registry.mount::<M>()?;
+        registry.mount::<M, Site>()?;
         if M::FIELDS
             .iter()
             .any(|f| f.from_actor || !f.related.is_empty())
@@ -500,13 +509,13 @@ impl<M: Policy> Resource<M> {
 
 /// A typed view cannot swap a projected resource for a more permissive one.
 /// The optional item cache lives only as long as this single read request.
-pub struct ListView<M> {
+pub struct ListView<M, Site = ()> {
     ctx: Context,
-    resource: Arc<Resource<M>>,
+    resource: Arc<Resource<M, Site>>,
     items: std::collections::HashMap<i64, serde_json::Value>,
 }
 
-impl<M> std::ops::Deref for ListView<M> {
+impl<M, Site> std::ops::Deref for ListView<M, Site> {
     type Target = Context;
     fn deref(&self) -> &Context {
         &self.ctx

@@ -66,8 +66,19 @@ fn verifier(token: &str) -> [u8; 32] {
     digest("session-verifier", token)
 }
 
+// Use the same DB clock and absolute limit when comparing the deadline and
+// when renewing it. A changed configuration may shorten an existing session.
+fn idle_deadline(dialect: Dialect) -> String {
+    let minimum = if dialect == Dialect::Sqlite {
+        "MIN"
+    } else {
+        "LEAST"
+    };
+    format!("{minimum}(expires_at, {} + ?)", dialect.now())
+}
+
 impl Auth {
-    async fn resolve(&self, conn: &mut Conn, cookie: &str) -> Result<Option<Session>> {
+    async fn resolve(&self, conn: &mut Conn, cookie: &str) -> Result<Option<(Session, bool)>> {
         if cookie.len() != 64 || !cookie.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(None);
         }
@@ -80,26 +91,30 @@ impl Auth {
             Option<String>,
             Option<bool>,
             Option<String>,
+            bool,
         )>(format!(
-            "SELECT s.verifier, u.id, u.username, u.staff, p.permission
+            "SELECT s.verifier, u.id, u.username, u.staff, p.permission, s.idle_until <> {}
              FROM nuages_session s
              LEFT JOIN {} u ON u.id = s.user_id
              LEFT JOIN nuages_membership m ON m.user_id = u.id
              LEFT JOIN nuages_permission p ON p.{group} = m.{group}
              WHERE s.selector = ? AND s.idle_until > {}
                AND (s.user_id IS NULL OR u.active = 1)",
+            idle_deadline(dialect),
             self.users.name(),
             dialect.now(),
         ))
+        .bind(i64::from(self.config.idle))
         .bind(selector(cookie).as_slice())
         .fetch_all(&mut *conn)
         .await?;
-        let Some((proof, id, username, staff, _)) = rows.first() else {
+        let Some((proof, id, username, staff, _, refresh)) = rows.first() else {
             return Ok(None);
         };
         if !bool::from(proof.as_slice().ct_eq(&verifier(cookie))) {
             return Ok(None);
         }
+        let refresh = *refresh;
         let actor = match (id, username, staff) {
             (Some(id), Some(username), Some(staff)) => Some(self.actor(
                 *id,
@@ -110,7 +125,7 @@ impl Auth {
             (None, None, None) => None,
             _ => return Err(Error::Storage),
         };
-        Ok(Some(Session::new(cookie.to_owned(), actor)))
+        Ok(Some((Session::new(cookie.to_owned(), actor), refresh)))
     }
 
     /// A missing, expired or revoked cookie never supplies an identity or a
@@ -129,22 +144,24 @@ impl Auth {
     /// inserting an anonymous row for invalid, expired or revoked credentials.
     pub async fn existing_session(&self, token: &str) -> Result<Option<Session>> {
         let mut conn = self.pool.acquire().await?;
-        let Some(session) = self.resolve(&mut conn, token).await? else {
+        let Some((session, refresh)) = self.resolve(&mut conn, token).await? else {
             return Ok(None);
         };
+        // A repeated request in the same second or at the absolute cap
+        // needs no writer. The snapshot has already verified this cookie.
+        if !refresh {
+            return Ok(Some(session));
+        }
         let dialect = conn.dialect();
-        let minimum = if dialect == Dialect::Sqlite {
-            "MIN"
-        } else {
-            "LEAST"
-        };
-        let now = dialect.now();
         let refreshed = db::query(format!(
-            "UPDATE nuages_session SET idle_until = {minimum}(expires_at, {now} + ?)
-             WHERE selector = ? AND idle_until > {now}"
+            "UPDATE nuages_session SET idle_until = {}
+             WHERE selector = ? AND verifier = ? AND idle_until > {}",
+            idle_deadline(dialect),
+            dialect.now(),
         ))
         .bind(i64::from(self.config.idle))
         .bind(selector(token).as_slice())
+        .bind(verifier(token).as_slice())
         .execute(&mut conn)
         .await?;
         if refreshed.rows_affected() == 1 {
@@ -153,7 +170,10 @@ impl Auth {
         // MySQL may report zero changed rows for a same-second refresh.
         // The recheck also distinguishes concurrent logout or revocation.
         if dialect == Dialect::MySql {
-            return self.resolve(&mut conn, token).await;
+            return Ok(self
+                .resolve(&mut conn, token)
+                .await?
+                .map(|(session, _)| session));
         }
         Ok(None)
     }
@@ -200,9 +220,16 @@ impl Auth {
             .await?
             .ok_or(Error::LoginRequired)?;
         }
+        self.reader_on(conn, session).await
+    }
+
+    /// Recheck this session and its grants in the caller's read transaction.
+    /// Writers must use actor_on to acquire the user and session locks first.
+    pub(crate) async fn reader_on(&self, conn: &mut Conn, session: &Session) -> Result<Actor> {
+        let id = session.actor().ok_or(Error::LoginRequired)?.id;
         self.resolve(conn, session.token())
             .await?
-            .and_then(|s| s.actor)
+            .and_then(|(s, _)| s.actor)
             .filter(|a| a.id == id)
             .ok_or(Error::LoginRequired)
     }

@@ -85,7 +85,7 @@ fn decode(field: &Field, value: &Value, form: bool) -> std::result::Result<Value
     Ok(value.clone())
 }
 
-impl<M: Policy> Resource<M> {
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// An unauthorized name fails the *whole* change before we validate values.
     /// A submitted secret or a hidden column never appears in a field error.
     pub(super) fn bind(

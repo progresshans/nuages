@@ -149,3 +149,76 @@ async fn direct_storage_rejects_unregistered_mounted_and_audited_types_even_in_s
     app.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn authenticated_safe_methods_never_grant_a_service_write() -> Result<()> {
+    use serde_json::json;
+
+    let dir = tempfile::Builder::new().rand_bytes(24).tempdir()?;
+    let project = App::new("Read boundary")
+        .model::<Tag>()
+        .commands()
+        .accounts(Accounts::username())
+        .route(Route::get(
+            "tags.read",
+            "/tags/{id}/",
+            || json!({"type":"string"}),
+            |ctx| async move {
+                let mut cmd = ctx.command().await?;
+                let id = ctx.path_key::<Tag>("id")?;
+                let value = cmd.get(&Query::new(Filter::all()), id).await?;
+                assert!(cmd.is_read_only());
+                assert!(matches!(
+                    cmd.record(id, "test.note", &[], 1, true).await,
+                    Err(Error::Forbidden)
+                ));
+                assert!(matches!(
+                    cmd.insert::<Tag>(vec![Tag::NAME.set("unexpected".into())])
+                        .await,
+                    Err(Error::Forbidden)
+                ));
+                cmd.commit().await?;
+                ctx.json(value.name)
+            },
+        ))
+        .project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let password = dir.path().file_name().unwrap().to_str().unwrap();
+    app.auth()?.create_user("viewer", password).await?;
+    let mut tx = app.transaction().await?;
+    let tg = tx
+        .insert::<Tag>(vec![Tag::NAME.set("visible".into())])
+        .await?;
+    tx.commit().await?;
+
+    let mut client = app.client();
+    let path = format!("/tags/{}/", tg.id);
+    client.get(&path).await?.expect_status(401);
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"viewer","password":password}),
+        )
+        .await?
+        .expect_status(200);
+    assert_eq!(
+        client.get(&path).await?.expect_status(200).json()?,
+        "visible"
+    );
+    assert!(
+        client
+            .raw("HEAD", &path, &[], &[])
+            .await?
+            .expect_status(200)
+            .bytes()
+            .is_empty()
+    );
+    assert!(app.audit("catalog.Tag", tg.id.get()).await?.is_empty());
+    let mut tx = app.transaction().await?;
+    assert_eq!(tx.count(&Query::<Tag>::new(Filter::all())).await?, 1);
+    tx.rollback().await?;
+    app.close().await;
+    Ok(())
+}

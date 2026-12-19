@@ -10,7 +10,23 @@ fn cli(cwd: &Path) -> Command {
 #[test]
 fn creates_a_standalone_project_with_a_relative_dependency() {
     let tmp = tempdir().unwrap();
+    // Exercise relocation from outside the checkout, including when these
+    // tests are run against the unpacked CLI without its original workspace.
+    let source = tmp.path().join("relocated");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("Cargo.toml"), "[workspace]\n").unwrap();
+    for name in ["nuages", "nuages-derive"] {
+        let package = source.join("crates").join(name);
+        fs::create_dir_all(package.join("src")).unwrap();
+        fs::write(
+            package.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\n"),
+        )
+        .unwrap();
+        fs::write(package.join("src/lib.rs"), "").unwrap();
+    }
     let result = cli(tmp.path())
+        .env("NUAGES_SOURCE", "relocated")
         .args(["new", "apps/my-board"])
         .output()
         .unwrap();
@@ -31,14 +47,12 @@ fn creates_a_standalone_project_with_a_relative_dependency() {
     assert!(Path::new(dependency).is_relative());
     assert_eq!(
         dir.join(dependency).canonicalize().unwrap(),
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../nuages")
-            .canonicalize()
-            .unwrap()
+        source.join("crates/nuages").canonicalize().unwrap()
     );
     assert!(dir.join("src/main.rs").is_file());
     assert!(dir.join("migrations").is_dir());
     assert!(dir.join("licenses/nuages/LICENSE-MIT").is_file());
+    assert!(dir.join("licenses/nuages/LICENSE-APACHE").is_file());
     assert!(!dir.join("LICENSE").exists());
     assert!(!dir.join(".local").exists());
     assert!(

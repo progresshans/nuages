@@ -1,0 +1,1 @@
+../../../../examples/board/src/views.rs

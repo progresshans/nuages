@@ -91,6 +91,42 @@ async fn signup_validates_and_rolls_back_on_required_audit_failure() -> Result<(
     Ok(())
 }
 
+async fn reader(auth: &Auth, session: &Session) -> Result<Actor> {
+    let mut tx = auth.pool.begin().await?;
+    auth.reader_on(&mut tx, session).await
+}
+
+#[tokio::test]
+async fn unchanged_session_deadline_needs_no_writer_but_an_earlier_idle_limit_is_renewed()
+-> Result<()> {
+    // Equal lifetimes exercise the same no-op as two requests in one second
+    // without depending on the wall clock at a second boundary.
+    let (_dir, auth) = fixture(Accounts::username().session_lifetime(3600, 3600)).await?;
+    let live = auth.session(None).await?;
+    let writer = auth.pool.begin_write().await?;
+    let resumed = auth
+        .existing_session(live.token())
+        .await?
+        .ok_or(Error::LoginRequired)?;
+    resumed.verify_csrf(live.csrf())?;
+    writer.rollback().await?;
+
+    let shorter = Auth::new(
+        auth.pool.clone(),
+        auth.config().clone().session_lifetime(600, 3600),
+    )?;
+    assert!(shorter.existing_session(live.token()).await?.is_some());
+    let deadlines = || {
+        sqlx::query_as::<_, (i64, i64)>("SELECT idle_until, expires_at FROM nuages_session")
+            .fetch_one(auth.pool.sqlite())
+    };
+    let (early, absolute) = deadlines().await?;
+    assert!(early < absolute);
+    assert!(auth.existing_session(live.token()).await?.is_some());
+    assert_eq!(deadlines().await?, (absolute, absolute));
+    Ok(())
+}
+
 #[tokio::test]
 async fn session_rotation_and_live_group_revocation() -> Result<()> {
     let (_dir, auth) = fixture(Accounts::username()).await?;
@@ -145,10 +181,17 @@ async fn session_rotation_and_live_group_revocation() -> Result<()> {
         .await?;
     let after = actor(&auth, &editor).await?;
     assert!(after.is_staff() && after.can("board.publish"));
+    let writer = auth.pool.begin_write().await?;
+    assert!(reader(&auth, &editor).await?.can("board.publish"));
+    writer.rollback().await?;
     auth.set_permission("editors", "board.publish", false)
         .await?;
     assert!(matches!(
         actor(&auth, &editor).await,
+        Err(Error::LoginRequired)
+    ));
+    assert!(matches!(
+        reader(&auth, &editor).await,
         Err(Error::LoginRequired)
     ));
     auth.set_staff(id, false).await?;
@@ -266,6 +309,10 @@ async fn reset_only_reaches_verified_recipient_and_consumes_once_across_connecti
         actor(&auth, &second).await,
         Err(Error::LoginRequired)
     ));
+    assert!(matches!(
+        reader(&auth, &second).await,
+        Err(Error::LoginRequired)
+    ));
     let anon = auth.session(None).await?;
     check_field(
         auth.login(&anon, "author", &old).await,
@@ -279,6 +326,10 @@ async fn reset_only_reaches_verified_recipient_and_consumes_once_across_connecti
         .await?;
     assert!(matches!(
         actor(&auth, &logged_in).await,
+        Err(Error::LoginRequired)
+    ));
+    assert!(matches!(
+        reader(&auth, &logged_in).await,
         Err(Error::LoginRequired)
     ));
     assert!(

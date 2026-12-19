@@ -219,8 +219,8 @@ impl Accounts {
     }
 }
 
-/// A request snapshot. Writes must re-read this on their own transaction via
-/// [`Auth::actor_on`]. Only the public identity is serializable.
+/// A request snapshot. [`crate::Context::command`] rechecks the actor inside
+/// the service transaction. Only the public identity is serializable.
 #[derive(Clone, Debug, Serialize)]
 pub struct Actor {
     #[serde(skip)]

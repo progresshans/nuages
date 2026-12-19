@@ -29,7 +29,7 @@ type Definition = (
     Route,
 );
 
-impl<M: Policy> Resource<M> {
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn media<'a>(&self, ctx: &'a Context) -> Result<&'a Media> {
         ctx.state.media.get(self.name).ok_or(Error::NotFound)
     }

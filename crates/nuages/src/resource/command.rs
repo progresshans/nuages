@@ -29,7 +29,7 @@ pub(super) struct Changed {
     pub revision: Option<crate::data::Revision>,
 }
 
-impl<M: Policy> Resource<M> {
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// Reserve the SQLite writer first, then authorize against the newest
     /// account, scope, object and field policy on the very same connection.
     pub(super) async fn change(

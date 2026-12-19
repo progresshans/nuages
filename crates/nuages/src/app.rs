@@ -32,7 +32,7 @@ pub(crate) struct Catalog {
 struct ModelPlan {
     rust_type: TypeId,
     rust_name: &'static str,
-    mounted: bool,
+    policy_site: Option<TypeId>,
     fields: &'static [Field],
     register: fn(Migrations) -> Migrations,
     audit: bool,
@@ -56,9 +56,17 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
-    pub(crate) fn mount<M: Model>(&mut self) -> Result<()> {
+    pub(crate) fn mount<M: Policy<Site>, Site: 'static>(&mut self) -> Result<()> {
         self.model::<M>()?;
-        self.models.get_mut(M::NAME).ok_or(Error::Internal)?.mounted = true;
+        let model = self.models.get_mut(M::NAME).ok_or(Error::Internal)?;
+        let site = TypeId::of::<Site>();
+        if model.policy_site.is_some_and(|active| active != site) {
+            return Err(Error::Schema(format!(
+                "{} cannot use different policy sites within one application",
+                M::NAME
+            )));
+        }
+        model.policy_site = Some(site);
         Ok(())
     }
     pub(crate) fn model<M: Model>(&mut self) -> Result<()> {
@@ -73,7 +81,7 @@ impl Registry {
             ModelPlan {
                 rust_type: TypeId::of::<M>(),
                 rust_name: M::RUST_NAME,
-                mounted: false,
+                policy_site: None,
                 fields: M::FIELDS,
                 register: Migrations::model::<M>,
                 audit: M::AUDIT_REQUIRED,
@@ -197,7 +205,7 @@ impl App {
         }
         self
     }
-    pub fn mount<M: Policy>(mut self, resource: Resource<M>) -> Self {
+    pub fn mount<M: Policy<Site>, Site: 'static>(mut self, resource: Resource<M, Site>) -> Self {
         if let Err(e) = resource.install(&mut self.registry) {
             self.failure = Some(e)
         }
@@ -271,7 +279,7 @@ impl App {
         let mut migrations = Migrations::new(root.join("migrations"));
         let mut storage = HashSet::new();
         for m in reg.models.values() {
-            if !m.mounted && !m.audit {
+            if m.policy_site.is_none() && !m.audit {
                 storage.insert(m.rust_type);
             } else if m.fields.iter().any(|f| {
                 matches!(

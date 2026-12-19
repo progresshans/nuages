@@ -61,6 +61,12 @@ SQLite는 쓰기 예약 후 권한을 다시 읽는다. PostgreSQL과 MySQL에�
 
 글 변경과 필수 감사는 함께 커밋한다. `nuages_audit`에는 요청 ID, 행위자 키, 리소스와 대상 키, 작업명, 변경 필드 이름, 버전과 시각이 남는다. 승인 시 [로컬 알림 대기 기록](../crates/nuages/src/effects.rs)도 함께 저장한다. 계정 생성·권한 변경·비밀번호 재설정은 `nuages_account_audit`에 별도 작업 ID와 대상·작업을 기록한다. 감사 저장 실패는 해당 변경을 롤백한다. `commit_unknown`이면 상태를 확인하기 전에 쓰기를 반복하지 않는다.
 
+## 서비스의 읽기와 쓰기
+
+`Context::command()`는 GET과 HEAD 요청에서 읽기 전용 트랜잭션을 연다. 세션과 현재 계정 상태, 권한과 만료를 DB에서 다시 확인한다. 조회·집계와 조직 선택은 가능하고, 쓰기·명시적인 행 잠금·성공 감사와 파일 연결은 거부한다. POST에서는 출처와 CSRF를 먼저 검사한 뒤 현재 주체를 잠그고 업무별 권한을 확인한다. 같은 초에 기존 세션 만료 시각이 이미 목표와 같다면 별도 UPDATE를 보내지 않는다. [세션 코드](../crates/nuages/src/auth/session.rs) · [실제 라우터 검사](../crates/nuages/tests/storage/tag_app.rs)
+
+신뢰하는 CLI가 사용하는 `Application::transaction`과 `Application::command`는 별도 관리 경로다. 사용자 정의 뷰에서 임의의 외부 연결을 열거나 사용자가 보낸 키를 신뢰하는 계정 키로 넘기면 프레임워크의 요청별 검사 범위를 벗어난다.
+
 ## 조직과 주문
 
 [Shop의 가입자 확인](../examples/shop/src/catalog.rs)은 요청의 조직 ID로 `cmd.scope(org)`를 선택한 후 세션 주체의 조직 가입 상태를 검사한다. 범위를 선택해도 회원 자격이 부여되지는 않는다. 상품은 활성 회원에게, 주문과 이미지는 해당 구매자에게만 보인다. 구매 시에는 `can_order`도 확인한다. 조직이나 회원 자격과 연결된 행을 읽을 수 없으면 404다.

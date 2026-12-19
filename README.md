@@ -16,7 +16,7 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 ## Run your first app
 
-Rust와 Cargo를 준비하고 이 저장소 루트에서 실행한다. 새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
+Rust와 Cargo 1.95 이상을 준비하고 이 저장소 루트에서 실행한다. [CLI 설치 안내](crates/nuages-cli/README.md) · [기존 앱 업그레이드](docs/UPGRADING.md) 새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
 
 ```sh
 cargo build --locked -p nuages-cli
@@ -108,6 +108,7 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 | --- | --- |
 | 결정된 범위, 미정 항목과 첫 릴리스 목표 | [제품 결정](docs/DECISIONS.md) |
 | 개발 준비와 서버 DB 선택, 테스트 명령 | [로컬 개발 환경](docs/LOCAL_DEVELOPMENT.md) |
+| 기존 앱의 설정·DB·API 전환 | [업그레이드](docs/UPGRADING.md) |
 | 다음 개발 세션의 출발점 | [구현 순서와 완료 기준](docs/ROADMAP.md) |
 | 사용자 코드와 패키지 경계 | [공개 API](docs/API.md) · [아키텍처](docs/ARCHITECTURE.md) |
 | 모델·ORM·스키마·폼 | [모델과 데이터 표현](docs/MODELS.md) |
