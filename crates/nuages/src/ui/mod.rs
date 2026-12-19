@@ -121,15 +121,20 @@ fn bind_form(context: &Value) -> Result<Value> {
         )?;
     }
     let english = context["lang"] == "en";
+    let kind = context["kind"].as_str();
+    let account = matches!(kind, Some("login" | "signup" | "reset" | "confirm"));
+    let generic = context["generic"] == true && !account;
     let submitted = context["values"].as_object();
     let mut safe_values = serde_json::Map::new();
     for field in form["fields"].as_array_mut().ok_or(Error::Internal)? {
         let name = field["name"].as_str().ok_or(Error::Internal)?.to_owned();
-        // A project can declare one of the built-in labels in either
-        // language. Keep other custom field labels exactly as supplied.
-        if field["label"] == labels::text(&name, !english) {
-            field["label"] = labels::text(&name, english).into();
-        }
+        let label_key = if kind == Some("confirm") && name == "password" {
+            "new_password"
+        } else {
+            &name
+        };
+        field["label"] =
+            labels::label_for(label_key, field["label"].as_str(), english, generic).into();
         if field["widget"] == "password"
             || matches!(name.as_str(), "password" | "password_confirm" | "token")
         {

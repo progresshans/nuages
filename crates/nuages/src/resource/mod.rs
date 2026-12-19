@@ -5,6 +5,7 @@ mod command;
 #[cfg(feature = "images")]
 mod covers;
 mod http;
+mod presentation;
 mod read;
 
 use std::{collections::BTreeSet, marker::PhantomData, sync::Arc};
@@ -89,6 +90,7 @@ pub struct Admin<M> {
     columns: Vec<&'static Field>,
     action: Option<Action>,
     bulk: Option<Action>,
+    action_label: Option<&'static str>,
     _model: PhantomData<fn() -> M>,
 }
 
@@ -99,6 +101,7 @@ impl<M> Admin<M> {
             columns: vec![],
             action: None,
             bulk: None,
+            action_label: None,
             _model: PhantomData,
         }
     }
@@ -108,6 +111,12 @@ impl<M> Admin<M> {
     }
     pub fn action(mut self, a: Action) -> Self {
         self.action = Some(a);
+        self
+    }
+    /// Human-readable label for the registered transition in this admin.
+    /// Without an override a generic resource displays the action slug.
+    pub fn action_label(mut self, label: &'static str) -> Self {
+        self.action_label = Some(label);
         self
     }
     pub fn bulk_action(mut self, a: Action) -> Self {
@@ -145,7 +154,7 @@ pub struct Resource<M, Site = ()> {
     lists: Vec<ViewFactory<M, Site>>,
     read_only: bool,
     detail: &'static str,
-    editorial: bool,
+    presentation: presentation::Layout,
     #[cfg(feature = "images")]
     image: Option<crate::ImageOptions>,
 }
@@ -176,7 +185,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             lists: vec![],
             read_only: false,
             detail: "detail.html",
-            editorial: false,
+            presentation: presentation::Layout::Fields,
             #[cfg(feature = "images")]
             image: None,
         }
@@ -252,12 +261,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
     pub fn page_size(mut self, size: u32) -> Self {
         self.size = size;
-        self
-    }
-    /// Opt in to the built-in article layout for a title and a body of text.
-    /// Other resources render their selected fields as labeled values.
-    pub fn article_layout(mut self) -> Self {
-        self.editorial = true;
         self
     }
     pub fn detail_template(mut self, name: &'static str) -> Self {
@@ -362,7 +365,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             ));
         }
         if self.extra_action {
-            return Err(fail("P0 supports one named transition per resource"));
+            return Err(fail("register only one named transition per resource"));
         }
         if self.name.is_empty()
             || !self
@@ -372,15 +375,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             return Err(fail("invalid resource name"));
         }
-        if self.editorial
-            && !["title", "content"].iter().all(|n| {
-                M::field(n).is_ok_and(|f| f.kind == Kind::Text && f.readable && self.includes(f))
-            })
-        {
-            return Err(fail(
-                "article layout needs readable title and content fields",
-            ));
-        }
+        self.validate_presentation()?;
         if let Some(admin) = &self.admin {
             if admin.bulk.is_some() && Self::revision().is_none() {
                 return Err(fail("bulk changes require a revision"));

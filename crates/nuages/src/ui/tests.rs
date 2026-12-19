@@ -87,9 +87,10 @@ fn approval_forms_keep_revisions_and_csrf_per_action() -> Result<()> {
     let renderer = Renderer::new(&BTreeMap::new())?;
     let html = renderer.render("admin.html", &json!({
         "urls":{"admin":"/admin/","bulk":"/admin/bulk/"}, "csrf":"csrf-value",
+        "generic":false, "publishing":true, "action_label":"publish",
         "columns":[{"name":"title"},{"name":"author"},{"name":"published"}],
         "items":[
-            {"id":"7","version":4,"selectable":true,"detail_url":"/7/","publish_url":"/7/publish/",
+            {"id":"7","version":4,"selectable":true,"detail_url":"/7/","action_url":"/7/publish/",
              "display_fields":[{"name":"title","value":"<draft>"},{"name":"author","value":{"username":"writer"}},{"name":"published","value":false}]},
             {"id":"2","version":5,"selectable":false,"detail_url":"/2/",
              "display_fields":[{"name":"title","value":"Public"},{"name":"published","value":true}]}
@@ -101,6 +102,7 @@ fn approval_forms_keep_revisions_and_csrf_per_action() -> Result<()> {
     assert_eq!(html.matches(r#"name="csrf" value="csrf-value""#).count(), 2);
     assert!(html.contains("&lt;draft&gt;") && !html.contains("<draft>"));
     assert!(html.contains("writer") && html.contains("게시됨"));
+    assert!(html.contains("게시 승인") && html.contains("선택한 초안 게시"));
     Ok(())
 }
 
@@ -124,11 +126,12 @@ fn account_policy_controls_confirmation_and_password_help() -> Result<()> {
         "form.html",
         &json!({
             "urls": {}, "kind": "signup", "action": "/join/", "csrf": "csrf-value",
-            "confirmation_required": false, "min_password": 23, "lang": "en"
+            "confirmation_required": false, "min_password": 23, "lang": "en", "generic": true
         }),
     )?;
     assert!(html.contains(r#"name="password""#));
     assert!(!html.contains("password_confirm"));
+    assert!(html.contains("Username") && html.contains("Password"));
     assert!(html.contains("23 characters"));
     Ok(())
 }
@@ -154,6 +157,8 @@ fn admin_uses_only_configured_columns_and_keeps_actions_independent() -> Result<
     let html = renderer.render("admin.html", &json!({
         "lang":"en", "generic":true, "urls":{"admin":"/catalog/","bulk":"/catalog/bulk/"},
         "filter_name":"available", "filter_value":"false", "searchable":false,
+        "publishing":false, "action_label":"Archive <stock> & wait",
+        "results":[{"id":"1","code":"stale_version"},{"id":"2","code":"completed"}],
         "columns":[{"name":"owner","label":"Contact"},{"name":"available","label":"In stock"},{"name":"slug","label":"Code"}],
         "items":[
             {"id":"1","version":2,"selectable":true,"edit_url":"/catalog/1/edit/",
@@ -164,7 +169,7 @@ fn admin_uses_only_configured_columns_and_keeps_actions_independent() -> Result<
                {"name":"title","value":"hidden-column"},
                {"name":"available","value":false}
              ]},
-            {"id":"2","version":9,"selectable":false,"publish_url":"/catalog/2/publish/",
+            {"id":"2","version":9,"selectable":false,"action_url":"/catalog/2/archive/",
              "display_fields":[{"name":"slug","value":"second"}]}
         ]
     }))?;
@@ -179,6 +184,10 @@ fn admin_uses_only_configured_columns_and_keeps_actions_independent() -> Result<
     assert!(html.contains(r#"name="selected" value="1:2""#));
     assert!(!html.contains("2:9"));
     assert!(html.contains(r#"name="version" value="9""#));
+    assert!(html.contains("Archive &lt;stock&gt; &amp; wait"));
+    assert!(!html.contains("<stock>"));
+    assert!(html.contains("Completed") && html.contains("View latest record"));
+    assert!(!html.contains("Publish") && !html.contains("draft"));
     Ok(())
 }
 
@@ -205,5 +214,51 @@ fn generic_list_and_detail_escape_supplied_fields_without_repeating_the_heading(
         assert!(!html.contains("unconfigured"));
         assert!(!html.contains("role=\"search\""));
     }
+    Ok(())
+}
+
+#[test]
+fn generic_field_names_and_action_slugs_are_not_translation_keys() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut view = json!({
+        "generic":true, "publishing":false, "lang":"ko", "urls":{"list":"/catalog/"},
+        "search_name":"title", "searchable":true, "filter_name":"publish",
+        "items":[], "csrf":"csrf-value", "kind":"change", "action":"/catalog/2/edit/",
+        "fields":[{"name":"publish","widget":"checkbox"}],
+        "errors":[{"path":["publish"],"code":"invalid_value"}],
+        "article":{"id":"2","version":3, "display_label":"Sample",
+            "action_url":"/catalog/2/resolve/", "cover_url":"/catalog/2/cover/"}
+    });
+    let list = renderer.render("list.html", &view)?;
+    assert!(list.contains(r#"name="publish""#));
+    assert!(list.contains("아직 항목이 없습니다"));
+    assert!(!list.contains("제목으로 검색") && !list.contains("게시"));
+    let edit = renderer.render("form.html", &view)?;
+    assert!(edit.contains("이미지 첨부") && !edit.contains("글 수정"));
+    assert!(edit.contains("publish") && !edit.contains("게시"));
+    view["errors"] = json!([]);
+    let detail = renderer.render("detail.html", &view)?;
+    assert!(detail.contains("실행"));
+    assert!(!detail.contains("게시"));
+    // A supplied slug is literal, even when it collides with an internal key.
+    view["action_label"] = "publish".into();
+    let named = renderer.render("detail.html", &view)?;
+    assert!(named.contains("publish") && !named.contains("게시"));
+    Ok(())
+}
+
+#[test]
+fn editorial_layout_keeps_the_resource_action_when_it_is_not_publishing() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let html = renderer.render(
+        "detail.html",
+        &json!({
+            "generic":false, "publishing":false, "action_label":"보관 <완료>",
+            "urls":{}, "csrf":"csrf-value",
+            "article":{"id":"4", "title":"Story","published":false, "action_url":"/4/archive/"}
+        }),
+    )?;
+    assert!(html.contains("초안") && html.contains("보관 &lt;완료&gt;"));
+    assert!(!html.contains("게시 승인"));
     Ok(())
 }

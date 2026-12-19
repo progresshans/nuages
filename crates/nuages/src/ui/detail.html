@@ -6,7 +6,7 @@
     {% if urls.list %}<a class="back" href="{{ urls.list|local_url }}">{{ ui.icon("back") }}{{ t("back") }}</a>{% endif %}
     <div class="actions">
       {% if article.edit_url %}<a class="button secondary small" href="{{ article.edit_url|local_url }}">{{ ui.icon("pen") }}{{ t("edit") }}</a>{% endif %}
-      {{ ui.publish(article) }}
+      {{ ui.action(article) }}
     </div>
   </div>
   {{ ui.problems() }}

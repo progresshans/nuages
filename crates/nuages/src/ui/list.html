@@ -47,7 +47,7 @@
   </svg>
   <h2>{{ t("empty_title") }}</h2>
   {% if user and urls.new %}
-  {% if not generic %}<p>{{ t("empty_start") }}</p>{% endif %}
+  <p>{{ t("empty_start") }}</p>
   <a class="button" href="{{ urls.new|local_url }}">{{ ui.icon("pen") }}{{ t("new") }}</a>
   {% elif not generic and not user and urls.login %}
   <p>{{ t("empty_login") }}</p>

@@ -10,23 +10,27 @@ fn generic(state: &State<'_, '_>) -> bool {
     state.lookup("generic").is_some_and(|v| v.is_true())
 }
 
-/// Application labels take precedence. A built-in label can be declared in
-/// either language without fixing the interface language of every request.
+/// Only the editorial layout gives built-in meanings to article fields.
+/// Generic resources can freely name a field after an action or status.
 pub(super) fn field_label(state: &State<'_, '_>, name: &str, label: Option<&str>) -> String {
-    let en = english(state);
-    if let Some(label) = label
-        && !label.is_empty()
-        && label != name
-        && label != text(name, !en)
-    {
-        return label.to_owned();
+    label_for(name, label, english(state), generic(state))
+}
+
+pub(super) fn label_for(name: &str, label: Option<&str>, en: bool, generic: bool) -> String {
+    let label = label.filter(|value| !value.is_empty() && *value != name);
+    if generic {
+        let default = match name {
+            "id" | "name" | "username" | "email" | "version" => text(name, en),
+            _ => name,
+        };
+        return label.unwrap_or(default).to_owned();
     }
-    let key = if name == "published" && !generic(state) {
-        "status"
-    } else {
-        name
-    };
-    text(key, en).to_owned()
+    if let Some(custom) = label
+        && custom != text(name, !en)
+    {
+        return custom.to_owned();
+    }
+    text(if name == "published" { "status" } else { name }, en).to_owned()
 }
 
 pub(super) fn translate(state: &State<'_, '_>, key: &str) -> String {
@@ -47,7 +51,16 @@ pub(super) fn translate(state: &State<'_, '_>, key: &str) -> String {
         "save_draft" => ("저장", "Save"),
         "back" => ("목록으로", "Back to list"),
         "empty_title" => ("아직 항목이 없습니다", "No records yet"),
-        "select_drafts" => ("게시할 항목을 선택하세요.", "Select records to publish."),
+        "empty_start" => ("첫 항목을 추가해 보세요.", "Add the first record."),
+        "cover" => ("첨부 이미지", "Attached image"),
+        "attach" => ("이미지 첨부", "Attach image"),
+        "replace" => ("이미지 교체", "Replace image"),
+        "remove_confirm" => ("이미지 삭제 확인", "Confirm image removal"),
+        "separate_save" => (
+            "이미지를 변경하기 전에 수정 내용을 저장하세요.",
+            "Save your changes before updating the image.",
+        ),
+        "reload" => ("최신 항목 보기", "View latest record"),
         "no_results" => ("조건에 맞는 항목이 없습니다", "No matching records"),
         "stale_version" => (
             "항목이 변경되었습니다. 최신 내용을 확인하세요.",
@@ -62,7 +75,7 @@ pub(super) fn translate(state: &State<'_, '_>, key: &str) -> String {
     }
 }
 
-pub(super) fn text(key: &str, english: bool) -> &str {
+fn text(key: &str, english: bool) -> &str {
     let (ko, en) = match key {
         "skip" => ("본문 바로가기", "Skip to content"),
         "navigation" => ("주 메뉴", "Main navigation"),
@@ -105,11 +118,19 @@ pub(super) fn text(key: &str, english: bool) -> &str {
         "drafts" => ("초안", "Drafts"),
         "published" => ("게시됨", "Published"),
         "publish" => ("게시 승인", "Publish"),
-        "bulk" => ("선택한 초안 게시", "Publish selected"),
+        "publish_selected" => ("선택한 초안 게시", "Publish selected"),
+        "run" => ("실행", "Run"),
+        "run_selected" => ("선택 항목 실행", "Run on selected records"),
+        "selected" => ("선택한 항목", "Selected records"),
+        "select_records" => (
+            "작업할 항목을 선택하세요.",
+            "Select records for this action.",
+        ),
+        "action_results" => ("작업 결과", "Action results"),
+        "completed" => ("처리 완료", "Completed"),
         "select" => ("선택", "Select"),
         "select_drafts" => ("게시할 초안을 선택하세요.", "Select drafts to publish."),
-        "results" => ("게시 처리 결과", "Publishing results"),
-        "success" | "ok" => ("게시 완료", "Published"),
+        "publishing_results" => ("게시 처리 결과", "Publishing results"),
         "version" => ("버전", "Version"),
         "empty_title" => ("아직 게시글이 없습니다", "No posts yet"),
         "empty_start" => (

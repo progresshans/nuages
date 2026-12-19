@@ -8,7 +8,11 @@
 </div>
 {% if results %}
 <section class="receipt" role="status" aria-labelledby="receipt-title">
-  <h2 id="receipt-title">{{ t("results") }}</h2>
+  <h2 id="receipt-title">
+    {% if publishing and not generic %}{{ t("publishing_results") }}
+    {% else %}{{ t("action_results") }}{% if action_label %} · {{ action_label }}{% endif %}
+    {% endif %}
+  </h2>
   <ul>
     {% for result in results %}
     {% set current = items|selectattr("id", "equalto", result.id)|first %}
@@ -34,7 +38,7 @@
 {% if items %}
 {% set bulk = urls.bulk and items|selectattr("selectable") %}
 {% set standard = not generic and columns and columns|map(attribute="name")|list == ['title', 'author', 'published'] %}
-{% set actions = items|selectattr("edit_url") or items|selectattr("publish_url") or not columns %}
+{% set actions = items|selectattr("edit_url") or items|selectattr("action_url") or not columns %}
 <table class="records {{ 'standard' if standard else 'custom' }}">
   <caption class="sr-only">{{ heading or t("admin") }}</caption>
   <thead>
@@ -75,7 +79,7 @@
         <div class="actions">
           {% if not columns and item.detail_url %}<a href="{{ item.detail_url|local_url }}">{{ t("view") }} #{{ item.id }}</a>{% endif %}
           {% if item.edit_url %}<a href="{{ item.edit_url|local_url }}">{{ t("edit") }}<span class="sr-only"> #{{ item.id }}</span></a>{% endif %}
-          {{ ui.publish(item) }}
+          {{ ui.action(item) }}
         </div>
       </td>
       {% endif %}
@@ -86,8 +90,8 @@
 {% if bulk %}
 <form id="bulk" class="bulk" method="post" action="{{ urls.bulk|local_url }}">
   {{ ui.csrf_input() }}
-  <span>{{ t("select_drafts") }}</span>
-  <button class="button" type="submit">{{ ui.icon("check") }}{{ t("bulk") }}</button>
+  <span>{{ t("select_drafts" if publishing and not generic else "select_records") }}</span>
+  <button class="button" type="submit">{{ ui.action_name(true) }}</button>
 </form>
 {% endif %}
 {% else %}

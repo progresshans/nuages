@@ -16,7 +16,15 @@ impl Entity for Member {
 
 #[derive(Model)]
 #[model(name="notes.Memo",table="notes_entry",audit=Required)]
-#[schema(fields(id, name, editor(fields(id, username)), resolved, internal, seq))]
+#[schema(fields(
+    id,
+    name,
+    editor(fields(id, username)),
+    resolved,
+    internal,
+    seq,
+    action_url
+))]
 struct Entry {
     id: Key<Self>,
     #[column(label = "Summary", max_len = 64)]
@@ -27,7 +35,11 @@ struct Entry {
     resolved: bool,
     internal: Option<String>,
     seq: Revision,
+    action_url: Option<String>,
 }
+
+#[cfg(feature = "html")]
+const RESOLVE: Action = Action::named("notes.resolve");
 
 impl Policy for Entry {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
@@ -37,7 +49,15 @@ impl Policy for Entry {
         actor.key_for::<Member>().is_some()
     }
     fn allows(&self, actor: &Actor, action: Action) -> bool {
-        matches!(action, Action::Edit | Action::Delete) && Some(self.editor.id()) == actor.key_for()
+        if Some(self.editor.id()) != actor.key_for() {
+            return false;
+        }
+        match action {
+            Action::Edit | Action::Delete => true,
+            #[cfg(feature = "html")]
+            RESOLVE => actor.is_staff() && !self.resolved,
+            _ => false,
+        }
     }
     fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
         let mut fields = FieldAccess::schema();
@@ -69,7 +89,14 @@ fn app(accounts: Accounts) -> App {
     #[cfg(feature = "html")]
     let items = items
         .pages("/notes/")
-        .admin(Admin::at("/staff/").column(Entry::NAME));
+        .action(RESOLVE, "resolve", |_| Ok(vec![Entry::RESOLVED.set(true)]))
+        .admin(
+            Admin::at("/staff/")
+                .column(Entry::NAME)
+                .action(RESOLVE)
+                .bulk_action(RESOLVE)
+                .action_label("Resolve note"),
+        );
     App::new("Notebook")
         .connections(1)
         .accounts(accounts)
@@ -134,7 +161,7 @@ async fn alternate_account_and_projected_views_share_one_storage_model() -> Resu
         .await?
         .expect_status(200);
     let mut reader = site.client();
-    let entries = |name: &str| json!({"name":name});
+    let entries = |name: &str| json!({"name":name,"action_url":"/user-supplied/"});
     let created = owner
         .post_json("/work/", entries("First memo"))
         .await?
@@ -142,6 +169,14 @@ async fn alternate_account_and_projected_views_share_one_storage_model() -> Resu
         .json()?;
     assert_eq!(created["editor"]["username"], "lark");
     assert_eq!(created["seq"], 1);
+    assert_eq!(created["action_url"], "/user-supplied/");
+    #[cfg(feature = "html")]
+    {
+        let page = reader.get("/notes/1/").await?.expect_status(200);
+        let markup = page.text()?.replace("&#x2f;", "/");
+        assert!(markup.contains("/user-supplied/"));
+        assert!(!markup.contains(r#"action="/user-supplied/""#));
+    }
     let measure = |c: &Arc<AtomicUsize>| c.swap(0, Ordering::SeqCst);
     measure(&count);
     reader.get("/work/").await?.expect_status(200);
@@ -211,6 +246,80 @@ async fn alternate_account_and_projected_views_share_one_storage_model() -> Resu
         Value::Bool(true)
     );
     owner.delete("/work/1/?seq=3").await?.expect_status(204);
+
+    #[cfg(feature = "html")]
+    {
+        // Resolve one note and rename another. The filtered view should
+        // exclude the first by state and the second by its search term.
+        owner
+            .post_form("/staff/2/publish/", &[("version", "1")])
+            .await?
+            .expect_status(404);
+        owner
+            .post_form("/staff/2/resolve/", &[("version", "1")])
+            .await?
+            .expect_status(303);
+        owner
+            .post_form(
+                "/staff/3/change/",
+                &[("version", "1"), ("name", "Calendar")],
+            )
+            .await?
+            .expect_status(303);
+        let list = owner
+            .get("/staff/?resolved=false&q=Note")
+            .await?
+            .expect_status(200);
+        let html = list.text()?.replace("&#x2f;", "/").replace("&amp;", "&");
+        let bulk = "/staff/resolve-selected/";
+        for target in ["/staff/4/resolve/", bulk] {
+            let (_, form) = html
+                .split_once(&format!(r#"action="{target}""#))
+                .expect("resolve form");
+            assert!(
+                form.split_once("</form>")
+                    .unwrap()
+                    .0
+                    .contains("Resolve note")
+            );
+        }
+        for lang in ["ko", "en"] {
+            let link = html
+                .split(r#"href=""#)
+                .skip(1)
+                .filter_map(|s| s.split_once('"').map(|(url, _)| url))
+                .find(|url| url.starts_with("/staff/?") && url.contains(&format!("lang={lang}")))
+                .expect("language link");
+            let translated = owner.get(link).await?.expect_status(200);
+            assert_eq!(translated.header("content-language"), Some(lang));
+            let text = translated.text()?;
+            assert!(
+                text.contains("Note 4") && !text.contains("Note 2") && !text.contains("Calendar")
+            );
+        }
+
+        // The old selection of the renamed note is stale. The next note
+        // still completes, using the same transition as the individual form.
+        let redirect = owner
+            .post_form(bulk, &[("selected", "3:1"), ("selected", "4:1")])
+            .await?
+            .expect_status(303);
+        let receipt = owner
+            .get(redirect.header("location").unwrap())
+            .await?
+            .expect_status(200);
+        assert!(receipt.text()?.contains(r#"data-code="stale_version""#));
+        assert!(receipt.text()?.contains(r#"data-code="completed""#));
+        assert_eq!(
+            reader.get("/pending/3/").await?.expect_status(200).json()?["name"],
+            "Calendar"
+        );
+        for path in ["/work/2/", "/work/4/"] {
+            let entry = reader.get(path).await?.expect_status(200).json()?;
+            assert_eq!(entry["resolved"], true);
+            assert_eq!(entry["seq"], 2);
+        }
+    }
     site.close().await;
     Ok(())
 }

@@ -85,23 +85,31 @@ impl Context {
     /// Reuse the authenticated identity and local URLs across every partial.
     pub(crate) fn base(&self) -> Value {
         let url = |name: &str| self.url_for(name, &[]).ok();
-        let lang = |code: &str| {
-            let params = self
-                .query
-                .iter()
-                .filter(|(k, _)| matches!(k.as_str(), "page" | "q" | "published"))
-                .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or("")))
-                .chain([("lang", code)]);
-            format!("{}?{}", self.path, encode(params))
-        };
+        let lang = |code| self.language_url(code, None);
         json!({
-            "lang":self.language(),"site":self.state.title,
+            "lang":self.language(),"site":self.state.title,"generic":true,
             "user":self.actor(),"csrf":self.session.as_ref().map(Session::csrf),
             "urls":{"css":url("nuages_css"),"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
               "ko":lang("ko"),"en":lang("en")},
             "request_id":self.id,
         })
+    }
+
+    fn language_url(&self, code: &str, flag: Option<&str>) -> String {
+        let params = self
+            .query
+            .iter()
+            .filter(|(k, _)| matches!(k.as_str(), "q" | "page") || Some(k.as_str()) == flag)
+            .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or("")))
+            .chain([("lang", code)]);
+        format!("{}?{}", self.path, encode(params))
+    }
+
+    pub(crate) fn list_language_links(&self, layout: &mut Value, flag: &str) {
+        for lang in ["ko", "en"] {
+            layout["urls"][lang] = self.language_url(lang, Some(flag)).into();
+        }
     }
 
     pub(crate) fn render(&self, name: &str, view: Value, status: u16) -> Result<Response> {

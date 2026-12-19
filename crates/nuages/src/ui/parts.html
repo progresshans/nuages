@@ -64,11 +64,20 @@
 {% endif %}
 {% endmacro %}
 
-{% macro publish(item) %}
-{% if item.publish_url %}
-<form method="post" action="{{ item.publish_url|local_url }}">
+{% macro action_name(multiple=false) -%}
+{% if publishing and not generic %}
+  {{ icon("check") }}{{ t("publish_selected" if multiple else "publish") }}
+{% else %}
+  {% set label = action_label|trim if action_label else '' %}
+  {% if multiple and label %}{{ t("selected") }} · {% endif %}{{ label or t("run_selected" if multiple else "run") }}
+{% endif %}
+{%- endmacro %}
+
+{% macro action(item) %}
+{% if item.action_url %}
+<form method="post" action="{{ item.action_url|local_url }}">
   {{ csrf_input(item.version) }}
-  <button type="submit" class="button small secondary">{{ icon("check") }}{{ t("publish") }}<span class="sr-only"> #{{ item.id }}</span></button>
+  <button type="submit" class="button small secondary">{{ action_name() }}<span class="sr-only"> #{{ item.id }}</span></button>
 </form>
 {% endif %}
 {% endmacro %}
@@ -77,7 +86,7 @@
 {% if searchable or filter_name %}
 <form class="search" role="search" method="get" action="{{ url|local_url }}">
   {% if searchable %}
-  {% set prompt = t("search_title") if search_name == 'title' else t("search") %}
+  {% set prompt = t("search_title") if not generic and search_name == 'title' else t("search") %}
   <label class="sr-only" for="search">{{ prompt }}</label>
   <input id="search" type="search" name="q" placeholder="{{ prompt }}" value="{{ q or '' }}">
   {% endif %}
@@ -121,7 +130,7 @@
     <li data-code="{{ error.code }}" data-path="{{ error.path|join('.') if error.path else '' }}">
     {% if target and target in inputs|map(attribute='name') %}
       {% set field = inputs|selectattr('name', 'equalto', target)|first %}
-      <a href="#field-{{ target }}">{{ field.label or t(target) }} · {{ message(error) }}</a>
+      <a href="#field-{{ target }}">{{ field.label or field_label(target, none) }} · {{ message(error) }}</a>
     {% else %}
       {{ message(error) }}
     {% endif %}

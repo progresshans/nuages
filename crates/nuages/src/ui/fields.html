@@ -4,14 +4,13 @@
 {% set value = values[name] %}
 {% set issues = errors|selectattr('path')|selectattr('path.0', 'equalto', name) if errors else [] %}
 {% set password_help = name == 'password' and kind in ['signup','confirm'] and min_password %}
-{% set label = field.label or t('new_password' if kind == 'confirm' and name == 'password' else name) %}
 {% set attrs -%}
 id="{{ id }}" name="{{ name }}"{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help %} aria-describedby="{{ id }}-info"{% endif %}
 {%- endset %}
 <div class="field">
-  <label for="{{ id }}">{{ label }}{% if not field.required %} <small>{{ t("optional") }}</small>{% endif %}</label>
+  <label for="{{ id }}">{{ field.label }}{% if not field.required %} <small>{{ t("optional") }}</small>{% endif %}</label>
   {% if field.widget == 'textarea' %}
-  <textarea {{ attrs }} rows="{{ field.rows or (10 if name == 'content' else 4) }}" dir="auto">
+  <textarea {{ attrs }} rows="{{ field.rows or (10 if not generic and name == 'content' else 4) }}" dir="auto">
 {{ value if value is not none else '' }}</textarea>
   {% elif field.widget == 'checkbox' %}
   <input type="checkbox" {{ attrs }} value="1"{% if value %} checked{% endif %}>

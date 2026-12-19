@@ -304,7 +304,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     pub(super) fn layout(&self, ctx: &Context) -> Result<Value> {
         let mut layout = ctx.base();
-        layout["generic"] = (!self.editorial).into();
+        self.present_actions(&mut layout);
         let urls = &mut layout["urls"];
         if self.pages.is_some() {
             urls["list"] = self.link(ctx, "page", "list", None)?.into();
@@ -332,8 +332,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         mut out: Value,
     ) -> Result<Value> {
         let id = Some(model.id().get());
-        if self.editorial && !admin {
-            out["display_label"] = out.get("title").cloned().unwrap_or_default();
+        if let Some(title) = self.presentation.caption(&out, admin) {
+            out["display_label"] = title;
         } else {
             let selected = self.columns(ctx.actor(), admin);
             let fields = selected
@@ -355,6 +355,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     .unwrap_or_else(|| json!(format!("#{}", model.id())));
             }
             out["display_fields"] = fields.into();
+        }
+        // Links and controls belong to the renderer. A projected column
+        // with the same name may appear as a display value, never as a
+        // form target, an attachment URL or an authorization decision.
+        if let Some(object) = out.as_object_mut() {
+            for key in [
+                "action_url",
+                "edit_url",
+                "delete_url",
+                "detail_url",
+                "cover_url",
+                "cover_delete_url",
+                "cover",
+                "selectable",
+                "version",
+            ] {
+                object.remove(key);
+            }
         }
         if let Some(f) = Self::revision()
             && self.includes(f)
@@ -396,7 +414,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .and_then(|cfg| cfg.action)
                 .is_some_and(|op| model.allows(actor, op))
         {
-            out["publish_url"] = self.link(ctx, "admin", "action", id)?.into();
+            out["action_url"] = self.link(ctx, "admin", "action", id)?.into();
         }
         Ok(out)
     }
@@ -491,12 +509,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         layout["q"] = ctx.query.get("q").cloned().unwrap_or_default();
         if let Some(flag) = flag {
             layout["filter_value"] = ctx.query.get(flag.name).cloned().unwrap_or_default();
-            if admin && self.editorial {
-                let drafts = self
-                    .query(ctx.actor())?
-                    .filter(crate::data::Filter::eq(flag, json!(false))?);
-                layout["draft_count"] = drafts.count(&mut db).await?.into();
+            if admin {
+                self.present_summary(&mut layout, ctx, flag, &mut db)
+                    .await?;
             }
+        }
+        if let Some(flag) = flag {
+            ctx.list_language_links(&mut layout, flag.name);
         }
         drop(db);
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
@@ -603,7 +622,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .change(ctx, Some(id), Mutation::Bulk(&input), true)
                 .await
             {
-                Ok(_) => "published",
+                Ok(_) => self.success_code(),
                 Err(e) => e.code(),
             };
             results.push(json!({"id":id,"code":code}));
