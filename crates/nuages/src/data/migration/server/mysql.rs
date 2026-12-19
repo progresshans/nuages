@@ -127,7 +127,13 @@ impl Step {
 // Bind the DDL marker to the full pre-operation digest and to the unchanged
 // part of the catalog. That proof survives an implicit commit and reconnect.
 impl Step {
-    fn transform_marker(&self, catalog: &Catalog, before: &str, edit: &Edit) -> Result<String> {
+    fn transform_marker(
+        &self,
+        catalog: &Catalog,
+        before: &str,
+        edit: &Edit,
+        next: i64,
+    ) -> Result<String> {
         let destination = edit.destination();
         let source = match edit {
             Edit::Rename { from, .. } => from.as_str(),
@@ -147,8 +153,21 @@ impl Step {
                     }
             })
             .collect();
-        let guard = super::digest(&serde_json::to_vec(&(before, retained))?);
-        Ok(format!("{}:{guard}", self.marker))
+        let guard = super::digest(&serde_json::to_vec(&(before, retained, next))?);
+        Ok(format!("{}:{guard}:{next}", self.marker))
+    }
+
+    fn saved_key(&self, catalog: &Catalog, edit: &Edit) -> Option<i64> {
+        let column = catalog.0.iter().find(|f| {
+            f.table == self.table && f.kind == "column" && f.name == edit.destination()
+        })?;
+        column
+            .stamp
+            .rsplit_once(':')?
+            .1
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n > 0)
     }
 
     fn transformed(
@@ -158,7 +177,10 @@ impl Step {
         edit: &Edit,
         nullable: bool,
     ) -> Result<bool> {
-        let marker = self.transform_marker(catalog, before, edit)?;
+        let Some(next) = self.saved_key(catalog, edit) else {
+            return Ok(false);
+        };
+        let marker = self.transform_marker(catalog, before, edit, next)?;
         let name = edit.destination();
         let check = constraint(&self.table, name);
         let mut column = false;
@@ -188,6 +210,9 @@ impl Step {
 }
 
 async fn next_key(conn: &mut MySqlConnection, table: &str) -> Result<i64> {
+    sqlx::query("SET SESSION information_schema_stats_expiry=0")
+        .execute(&mut *conn)
+        .await?;
     let next: Option<i64> = sqlx::query_scalar(
         "SELECT CAST(AUTO_INCREMENT AS SIGNED) FROM information_schema.tables
          WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
@@ -199,6 +224,19 @@ async fn next_key(conn: &mut MySqlConnection, table: &str) -> Result<i64> {
         .ok_or_else(|| Error::Schema(format!("missing key sequence on {table}")))
 }
 
+async fn verify_fill(conn: &mut MySqlConnection, step: &Step, id: i64) -> Result<()> {
+    if let Some((_, check, value)) = step.backfill(Dialect::MySql)
+        && sqlx::query(AssertSqlSafe(check))
+            .bind(value)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some()
+    {
+        return Err(mismatch(id, "MySQL backfill verification failed"));
+    }
+    Ok(())
+}
+
 pub(super) async fn execute_step(
     conn: &mut MySqlConnection,
     step: &Step,
@@ -207,30 +245,20 @@ pub(super) async fn execute_step(
     id: i64,
     index: usize,
 ) -> Result<()> {
-    if let Some((update, check, value)) = step.backfill(Dialect::MySql) {
+    if let Some((update, _, value)) = step.backfill(Dialect::MySql) {
         // If the process stops here, the next attempt only fills remaining
         // NULLs. Never overwrite another writer's non-null value.
         sqlx::query(AssertSqlSafe(update))
             .bind(value)
             .execute(&mut *conn)
             .await?;
-        if sqlx::query(AssertSqlSafe(check))
-            .bind(value)
-            .fetch_optional(&mut *conn)
-            .await?
-            .is_some()
-        {
-            return Err(mismatch(id, "MySQL backfill verification failed"));
-        }
+        verify_fill(conn, step, id).await?;
     }
     let mut sql = step.sql.clone();
     let mut high = None;
     if let Target::Transform { edit, .. } = &step.target {
-        sqlx::query("SET SESSION information_schema_stats_expiry=0")
-            .execute(&mut *conn)
-            .await?;
         let next = next_key(conn, &step.table).await?;
-        let guarded = step.transform_marker(current, before, edit)?;
+        let guarded = step.transform_marker(current, before, edit, next)?;
         let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
         sql = format!("{start}{guarded}{end}, AUTO_INCREMENT={next}");
         high = Some(next);
@@ -261,6 +289,19 @@ async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Cata
         Vec::new()
     };
     let state = plan.state(&records, &current)?;
+    if state.observed > state.recorded {
+        // The DDL committed but the caller may have lost its session before
+        // checking either the preserved key or the fill. Repeat both checks.
+        let batch = &plan.batches[state.applied];
+        let step = &batch.steps[state.recorded];
+        if let Target::Transform { edit, .. } = &step.target {
+            let previous = step.saved_key(&current, edit).ok_or(Error::Internal)?;
+            if next_key(conn, &step.table).await? < previous {
+                return Err(mismatch(batch.id, "key sequence moved backwards"));
+            }
+            verify_fill(conn, step, batch.id).await?;
+        }
+    }
     verify_references(conn, plan, &current).await?;
     Ok((state, current))
 }
@@ -387,7 +428,7 @@ impl Migrations {
     }
 }
 
-async fn advance(
+pub(super) async fn advance(
     conn: &mut MySqlConnection,
     id: i64,
     done: usize,

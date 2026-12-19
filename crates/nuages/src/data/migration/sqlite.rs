@@ -57,7 +57,7 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
     Ok(script)
 }
 
-// SQLite 3.37 cannot add NOT NULL without a lasting default. Follow the
+// SQLite 3.38 cannot add NOT NULL without a lasting default. Follow the
 // documented create-copy-drop-rename order in a single writer transaction.
 fn rebuild(
     script: &mut Vec<Statement>,
@@ -92,17 +92,28 @@ fn rebuild(
     ));
     // The projection includes the unique id, so equal counts and an empty
     // difference verify every preserved value before the old table is dropped.
-    script.push(Statement{
-        sql:format!("SELECT 1 WHERE (SELECT COUNT(*) FROM main.{source}) <> (SELECT COUNT(*) FROM main.{destination}) OR EXISTS ({select} EXCEPT SELECT {targets} FROM main.{destination})"),
-        values,check:true,
+    script.push(Statement {
+        sql: format!(
+            "SELECT 1 WHERE (SELECT COUNT(*) FROM main.{source}) <>
+                 (SELECT COUNT(*) FROM main.{destination})
+             OR EXISTS ({select} EXCEPT SELECT {targets} FROM main.{destination})"
+        ),
+        values,
+        check: true,
     });
     // Preserve the issuance high-water mark even when the table is empty.
     script.push(Statement::bind(
-        "INSERT INTO main.sqlite_sequence(name,seq) SELECT ?,seq FROM main.sqlite_sequence WHERE name=? AND NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name=?)",
-        vec![temp.clone(),original.clone(),temp.clone()]));
+        "INSERT INTO main.sqlite_sequence(name,seq)
+         SELECT ?,seq FROM main.sqlite_sequence
+         WHERE name=? AND NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name=?)",
+        vec![temp.clone(), original.clone(), temp.clone()],
+    ));
     script.push(Statement::bind(
-        "UPDATE main.sqlite_sequence SET seq=MAX(seq,COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name=?),seq)) WHERE name=?",
-        vec![original.clone(),temp]));
+        "UPDATE main.sqlite_sequence
+         SET seq=MAX(seq,COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name=?),seq))
+         WHERE name=?",
+        vec![original.clone(), temp],
+    ));
     script.push(Statement::new(format!("DROP TABLE main.{source}")));
     script.push(Statement::new(format!(
         "ALTER TABLE main.{destination} RENAME TO {source}"
@@ -133,9 +144,9 @@ impl History {
             .take(2)
             .filter_map(|v| v.parse::<u32>().ok())
             .collect();
-        if parts.as_slice() < &[3, 37] {
+        if parts.as_slice() < &[3, 38] {
             return Err(Error::Schema(
-                "SQLite 3.37 or later is required for STRICT tables".into(),
+                "SQLite 3.38 or later is required for STRICT tables and unixepoch()".into(),
             ));
         }
         let latest = self.latest.catalog()?;

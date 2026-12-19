@@ -140,8 +140,21 @@ pub(super) async fn verify(
                 .is_err()
         );
     }
-    assert!(db::query("INSERT INTO upgrade_purchase(org_id,code,reference,amount) SELECT id,'missing','test',1 FROM upgrade_org").execute(pool).await.is_err());
-    db::query("INSERT INTO upgrade_purchase(org_id,code,reference,currency,amount) SELECT id,'new','test','USD',1 FROM upgrade_org").execute(pool).await?;
+    assert!(
+        db::query(
+            "INSERT INTO upgrade_purchase(org_id,code,reference,amount)
+             SELECT id,'missing','test',1 FROM upgrade_org"
+        )
+        .execute(pool)
+        .await
+        .is_err()
+    );
+    db::query(
+        "INSERT INTO upgrade_purchase(org_id,code,reference,currency,amount)
+         SELECT id,'new','test','USD',1 FROM upgrade_org",
+    )
+    .execute(pool)
+    .await?;
     let id: i64 = db::query_scalar("SELECT id FROM upgrade_purchase WHERE code='new'")
         .fetch_one(pool)
         .await?;
@@ -181,5 +194,55 @@ async fn rebuilds_parent_with_children_and_replays_on_empty_database() -> Result
     pool.migrate(next.migrations(), "apply").await?;
     pool.migrate(next.migrations(), "check").await?;
     pool.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn rolls_back_a_failed_rewrite_and_preserves_an_empty_tables_sequence() -> Result<()> {
+    use sqlx::{Connection, SqliteConnection};
+    let root = tempfile::tempdir()?;
+    let mut conn = SqliteConnection::connect("sqlite::memory:").await?;
+    let migrations = || Migrations::new(root.path()).model::<Organization>();
+    let initial = migrations().model::<Initial>();
+    initial.make()?;
+    initial.apply(&mut conn).await?;
+    sqlx::raw_sql(
+        "INSERT INTO upgrade_org(slug) VALUES ('a');
+         INSERT INTO upgrade_purchase(id,org_id,code,old_reference,amount)
+             VALUES (41,1,'first','existing',1);
+         CREATE VIEW external_report AS SELECT old_reference FROM upgrade_purchase;",
+    )
+    .execute(&mut conn)
+    .await?;
+    let next = migrations().model::<Purchase>();
+    author(&next)?;
+    // The external view becomes invalid during DROP + RENAME. SQLite must
+    // restore the source, sequence and history, including FK enforcement.
+    assert!(next.apply(&mut conn).await.is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA foreign_keys")
+            .fetch_one(&mut conn)
+            .await?,
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT * FROM external_report")
+            .fetch_one(&mut conn)
+            .await?,
+        "existing"
+    );
+    assert!(next.status(&mut conn).await?.contains("000002 pending"));
+    sqlx::raw_sql("DROP VIEW external_report; DELETE FROM upgrade_purchase;")
+        .execute(&mut conn)
+        .await?;
+    assert_eq!(next.apply(&mut conn).await?, 1);
+    let inserted = sqlx::query(
+        "INSERT INTO upgrade_purchase(org_id,code,reference,currency,amount)
+         VALUES (1,'new','ref','USD',2)",
+    )
+    .execute(&mut conn)
+    .await?;
+    assert!(inserted.last_insert_rowid() > 41);
     Ok(())
 }

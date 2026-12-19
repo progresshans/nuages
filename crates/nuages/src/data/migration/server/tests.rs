@@ -285,6 +285,75 @@ async fn interrupt_transform(pool: &Pool, migrations: &super::Migrations) -> Res
                     .await?
                     .contains("observed=1/")
             );
+
+            // Interrupt again after adding the nullable column. A different
+            // writer's non-null value must survive an attempted resume.
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            super::mysql::advance(&mut conn, batch.id, 1, false, &current).await?;
+            super::mysql::execute_step(
+                &mut conn,
+                &batch.steps[1],
+                &current,
+                &current.hash()?,
+                batch.id,
+                1,
+            )
+            .await?;
+            drop(conn);
+            raw(pool, "UPDATE upgrade_purchase SET currency='USD'").await?;
+            assert!(matches!(
+                pool.migrate(migrations, "apply").await,
+                Err(Error::Schema(_))
+            ));
+            let saved: String = sqlx::query_scalar("SELECT currency FROM upgrade_purchase")
+                .fetch_one(p)
+                .await?;
+            assert_eq!(saved, "USD");
+            raw(pool, "UPDATE upgrade_purchase SET currency=NULL").await?;
+
+            // Simulate a disconnect between the durable UPDATE and ALTER.
+            let final_step = &batch.steps[2];
+            let (update, _, value) = final_step.backfill(Dialect::MySql).unwrap();
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            sqlx::query(AssertSqlSafe(update))
+                .bind(value)
+                .execute(&mut *conn)
+                .await?;
+            drop(conn);
+            assert!(
+                pool.migrate(migrations, "status")
+                    .await?
+                    .contains("observed=2/3")
+            );
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            super::mysql::execute_step(
+                &mut conn,
+                final_step,
+                &current,
+                &current.hash()?,
+                batch.id,
+                2,
+            )
+            .await?;
+            drop(conn);
+            // After ALTER committed but before completion was recorded,
+            // recovery must check the values again before advancing.
+            raw(pool, "UPDATE upgrade_purchase SET currency='USD'").await?;
+            assert!(matches!(
+                pool.migrate(migrations, "apply").await,
+                Err(Error::Schema(_))
+            ));
+            raw(pool, "UPDATE upgrade_purchase SET currency='KRW'").await?;
+            assert!(
+                pool.migrate(migrations, "status")
+                    .await?
+                    .contains("observed=3/3")
+            );
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(_) => return Err(Error::Internal),

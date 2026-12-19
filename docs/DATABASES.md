@@ -34,7 +34,7 @@ Apple Silicon Mac에서 SQLite와 [격리된 PostgreSQL 17·MySQL 8.4](LOCAL_DEV
 
 ## 2. 실행기와 DB 능력
 
-현재 [쿼리 구현](../crates/nuages/src/data/query.rs)은 모델에서 식별자를 가져와 인용하고 값을 바인딩한다. SQLite·PostgreSQL에서는 `RETURNING`, MySQL에서는 같은 트랜잭션과 연결의 INSERT 결과 키 및 재조회로 저장한 행을 회수한다. 변경으로 기존 조회 범위를 벗어났다면 응답 직전 다시 허용 범위를 적용한다. [마이그레이션](../crates/nuages/src/data/migration/mod.rs)은 모델의 `STRICT` 테이블에 필요한 SQLite 3.37 이상과 연결의 외래키 검사 설정을 확인한다.
+현재 [쿼리 구현](../crates/nuages/src/data/query.rs)은 모델에서 식별자를 가져와 인용하고 값을 바인딩한다. SQLite·PostgreSQL에서는 `RETURNING`, MySQL에서는 같은 트랜잭션과 연결의 INSERT 결과 키 및 재조회로 저장한 행을 회수한다. 변경으로 기존 조회 범위를 벗어났다면 응답 직전 다시 허용 범위를 적용한다. [마이그레이션](../crates/nuages/src/data/migration/mod.rs)은 SQLite 3.38 이상과 연결의 외래키 검사 설정을 확인한다. `STRICT` 테이블은 3.37에서 도입됐고, 이력·계정·감사 시각에 쓰는 `unixepoch()`는 [3.38에서 추가됐다](https://www.sqlite.org/releaselog/3_38_0.html).
 
 | 책임 | 입력 | 출력 |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ Apple Silicon Mac에서 SQLite와 [격리된 PostgreSQL 17·MySQL 8.4](LOCAL_DEV
 | 세션 기본값 | 선택한 격리 수준과 시간대 확인 | READ COMMITTED를 공통 서버 기본 후보로 명시하고 실제 적용 확인. 기본값 차이를 문서화 | 외래키 검사·잠금 대기·등록 함수는 연결마다 설정. 파일 상태와 WAL은 별도 설정 |
 | 문자열 길이 | 문자 길이 함수 | CHAR_LENGTH. LENGTH는 바이트 길이 | 텍스트 길이 함수. NUL과 멀티바이트의 엔진 차이 검사 |
 | FK | 명시적 FK와 삭제 규칙 | 테이블 수준 FOREIGN KEY 사용 후 카탈로그 확인 | 연결별 FK 검사 활성화와 재작성 후 검증 |
-| DDL | 트랜잭션 가능 연산과 외부 수행 연산을 구분 | 단계별 암묵적 커밋을 전제로 복구 계획 수립 | 지원하지 않는 변경은 중단. 테이블 재작성은 후속 설계 |
+| DDL | 트랜잭션 가능 연산과 외부 수행 연산을 구분 | 단계별 암묵적 커밋을 전제로 복구 계획 수립 | 명시한 문자열 이름 변경·필수 열 추가는 트랜잭션에서 재작성하고 검증 |
 
 MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해당 제약을 생성한다. 따라서 문장이 성공했다는 사실 대신 카탈로그와 실제 잘못된 참조의 거부를 본다. [MySQL 8.4](https://dev.mysql.com/doc/refman/8.4/en/ansi-diff-foreign-keys.html) · [MySQL 9.7](https://dev.mysql.com/doc/refman/9.7/en/ansi-diff-foreign-keys.html) · [SQLite 트랜잭션](https://sqlite.org/lang_transaction.html)
 
@@ -140,7 +140,7 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 
 ### 자동 감지 범위
 
-- [저장 상태 비교](../crates/nuages/src/data/migration/schema.rs)는 모델·모듈 생성과 기본값 및 고유성 제약이 없는 NULL 허용 열 추가를 지원한다. 필수 열 추가, 이름 변경, 삭제와 기존 타입·제약 변경은 중단한다. 열의 선언 순서, 레이블과 공개 필드 목록만 바꾸면 새 파일이 생기지 않는다.
+- [저장 상태 비교](../crates/nuages/src/data/migration/schema.rs)는 모델·모듈 생성과 기본값 및 고유성 제약이 없는 NULL 허용 열 추가를 지원한다. 필수 열 추가와 이름 변경은 아래의 명시적 변경만 지원한다. 열 삭제와 기존 타입·제약 변경은 중단한다. 열의 선언 순서, 레이블과 공개 필드 목록만 바꾸면 새 파일이 생기지 않는다.
 - [Tag 예제](../crates/nuages/src/data/tests.rs)에서 `slug: Option<String>`을 추가하면 기존 키와 이름은 유지되고 새 값은 NULL이다. [서버 DB 검사](../crates/nuages/src/data/migration/server/tests.rs)는 같은 이력의 동시 적용, 중단 후 재개, 기존 행과 키 발급 이력, 참조·고유성 제약 및 재시작을 다룬다.
 - [게시판](../examples/board/src/lib.rs)의 계정·세션·권한·감사·글과 선택한 이미지·알림 모듈은 한 이력에 들어간다. 여러 리소스에서 같은 모델을 사용해도 테이블은 한 번 만든다. 새 모듈을 추가할 수 있지만 이미 기록된 모듈의 SQL 변경과 제거는 지원하지 않는다. 계정 테이블 이름도 첫 설치 전에 정한다.
 - [서버 SQL 생성기](../crates/nuages/src/data/migration/server/plan.rs)는 참조 대상 테이블을 만든 뒤 모델의 외래키를 별도 제약으로 추가한다. PostgreSQL의 모델 문자열은 `COLLATE "C"`, MySQL은 `utf8mb4_0900_bin`을 사용한다. [정렬과 후행 공백](https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html)
@@ -158,9 +158,32 @@ MySQL의 일반·고유 인덱스에 들어가는 문자열에는 `max_len`이 �
 
 현재 복합 제약은 새 테이블에 설치한다. 기존 테이블의 조직 기준·키·인덱스·정수 하한 변경이나 복합 외래키 열 추가에는 별도 전환이 필요하다. [세 DB의 공통 검사](../crates/nuages/src/data/migration/composite.rs)는 직접 SQL로 조직 간 연결, 코드 중복, 하한 위반의 거부와 인덱스 열 순서를 확인한다.
 
+### 기존 주문의 열 이름 변경과 통화 채우기
+
+과거 주문이 모두 원화였음을 확인한 앱에서 `Purchase.old_reference`를 `reference`로 바꾸고, `#[column(max_len = 3)] currency: String`을 추가하는 예다. 모델의 등록 이름과 테이블 이름은 유지한다. 변경한 모델을 등록한 프로젝트에서 이력을 **만들 때 한 번** 다음 코드를 실행한다.
+
+```rust
+use nuages::prelude::Upgrade;
+
+project.migrations().make_with(&[
+    Upgrade::rename::<Purchase>("old_reference", "reference"),
+    Upgrade::fill::<Purchase>("currency", "KRW"),
+])?;
+```
+
+- [명시적 변경](../crates/nuages/src/data/migration/upgrade.rs)은 일반 문자열 필드에만 사용한다. 이름은 변경 전후의 Rust 필드명이다. 기본값·고유성·인덱스가 있는 열은 대상에서 제외한다. 이름을 바꿀 때 길이·NULL 허용 여부 등 다른 속성을 함께 변경할 수 없다.
+- `fill`은 새 필수 문자열 열에 기존 행이 사용할 값을 지정한다. 길이 제한을 확인하고 NUL 문자를 거부한다. 값은 이력 파일과 `plan`에 표시되므로 비밀을 넣지 않는다. DB에 기본값이 남지 않아 새 주문마다 통화를 명시해야 한다. 여러 통화가 섞인 기존 주문은 행마다 근거에 따라 통화를 구별하는 별도 전환이 필요하다.
+- 같은 테이블의 다른 변경은 별도 파일로 나눈다. 생성한 파일을 검토해 모델 변경과 함께 저장한다. 이후 빈 DB 설치와 기존 DB 업그레이드에서는 같은 파일로 `plan`, `apply`, `status`를 사용한다. 앱을 시작할 때 `make_with`를 반복 호출하지 않는다.
+
+**적용 전에는 쓰기를 중지하고 백업과 임시 공간을 확보한다.** 기존 행의 키·관계와 감사 참조를 유지하고 과거에 발급한 키가 삭제된 경우에도 다음 번호가 뒤로 가지 않도록 한다. [주문·상세 행 업그레이드 검사](../crates/nuages/src/data/migration/upgrade_tests.rs)
+
+- SQLite 3.38 이상에서는 [테이블 재작성 절차](https://www.sqlite.org/lang_altertable.html#making_other_kinds_of_table_schema_changes)를 따른다. 전용 연결에서만 외래키 동작을 잠시 끄고, 새 테이블로 복사한 행 수와 전체 값을 원본과 대조한다. 과거 키 발급 이력인 `sqlite_sequence`를 보존한 뒤 테이블을 교체하고 관리 인덱스를 다시 만든다. 커밋 전 `foreign_key_check`를 실행하고 연결의 외래키 설정을 복원한다. [외래키 동작](https://www.sqlite.org/foreignkeys.html#fk_schemacommands) 사용자가 별도로 설치한 뷰·트리거의 재작성은 지원하지 않는다.
+- PostgreSQL은 [열과 제약 이름 변경](https://www.postgresql.org/docs/17/sql-altertable.html), NULL 허용 열 추가, 값 채우기와 대사, 필수·길이 제약 적용을 한 트랜잭션에서 수행한다.
+- MySQL은 [열과 CHECK 변경](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)을 같은 DDL로 처리한다. 먼저 NULL 허용 열을 추가하고 비어 있는 행만 채운다. 지정한 값과 다른 행이 남으면 중단한다. 전체 값이 일치하면 필수·길이 제약을 설치한다. 기존 열을 바꿀 때는 [다음 발급 번호](https://dev.mysql.com/doc/refman/8.4/en/innodb-auto-increment-handling.html)를 유지한다. DDL 완료와 이력 갱신 사이에 중단되면 실제 구조, 다음 발급 번호와 값 채우기 결과를 재검사한다.
+
 ### 파일과 적용 기록
 
-[새 파일 형식 v2](../crates/nuages/src/data/migration/mod.rs)는 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 두 형식 모두 저장 상태에서 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
+[이력 파일](../crates/nuages/src/data/migration/mod.rs)은 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. 자동 변경은 v2로 기록하고 명시적 이름 변경·값 채우기는 v3에 변경 지시와 함께 기록한다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 모든 형식에서 저장 상태와 명시한 지시로 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
 
 각 DB의 `nuages_migrations`에는 번호·파일 지문·상태·완료한 단계 수·적용 시각을 기록한다. 서버 DB에서는 대상별 실행 SQL과 실제 카탈로그의 지문도 보관한다. 이력 검사에는 열·기본값·인덱스·제약 등 저장 동작을 바꾸는 정의를 포함한다. 행 수나 현재 시퀀스 값은 기록 지문에 포함하지 않는다.
 
@@ -178,7 +201,7 @@ MySQL의 일반·고유 인덱스에 들어가는 문자열에는 `max_len`이 �
 
 ### 후속 설계
 
-SQLite 테이블 재작성은 제약·인덱스·뷰·트리거와 과거 키 발급 이력을 보존할 수 있을 때만 도입한다. 복사·교체 후 의존 객체, FK, 기존 데이터와 다음 번호를 확인한다. [SQLite 변경 절차](https://www.sqlite.org/lang_altertable.html)
+인덱스에 포함된 열의 이름 변경, 타입 변환과 행마다 다른 값 채우기는 후속 범위다. SQLite에서는 외부 뷰와 트리거 의존성까지 확인할 수 있을 때 재작성 범위를 넓힌다.
 
 운영 중 필드 변경은 열 추가 → 호환 가능한 앱 배포 → 값 채우기와 대사 → 제약 적용 → 후속 정리로 나눈다. 단계별로 중단·재개 가능성을 확인하고 빈 설치와 실제 업그레이드에서 최종 구조와 후속 삽입을 대조한다. 기존 행에 근거 없는 기본값을 자동 주입하지 않는다.
 

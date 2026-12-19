@@ -219,6 +219,10 @@ impl Plan {
                 ));
             }
             for step in &batch.steps[skip..] {
+                if self.dialect == Dialect::MySql && matches!(step.target, Target::Transform { .. })
+                {
+                    text.push_str("-- Preserve current AUTO_INCREMENT and stamp the verified catalog at apply time.\n");
+                }
                 if let Some((_, _, value)) = step.backfill(self.dialect) {
                     text.push_str(&format!(
                         "-- Bind {:?} to update and verify existing rows\n",

@@ -42,7 +42,11 @@ pub(super) enum Target {
     Table,
     Column(String),
     Index(String),
-    Transform { edit: Edit, nullable: bool },
+    Transform {
+        edit: Edit,
+        #[cfg(feature = "mysql")]
+        nullable: bool,
+    },
 }
 
 impl Plan {
@@ -446,6 +450,7 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
     let new = ident(&column.name);
     let target = Target::Transform {
         edit: edit.clone(),
+        #[cfg(feature = "mysql")]
         nullable: column.nullable,
     };
     let (definition, check) = definition(dialect, t, column)?;
