@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, error::Error as _, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, error::Error as _, sync::Arc};
 
 use axum::{
     body::to_bytes,
@@ -95,6 +95,7 @@ pub(super) async fn other(
     options: bool,
 ) -> HttpResponse {
     let id = request_id();
+    let observation = state.metrics.start();
     let mut res = if let Err(e) = check_host(&req, &state) {
         problem(&e, &id, true, None)
     } else if options {
@@ -116,11 +117,14 @@ pub(super) async fn other(
     {
         res.0.headers_mut().insert(header::ALLOW, value);
     }
+    let status = res.0.status().as_u16();
+    let elapsed_us = observation.finish(status);
+    tracing::info!(request_id=%id,route="fallback",status,elapsed_us,"response");
     finish(res, &id, true)
 }
 
 pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request) -> HttpResponse {
-    let start = Instant::now();
+    let observation = state.metrics.start();
     let id = request_id();
     let mut ko = true;
     let failure = |e: &Error, lang: bool| {
@@ -169,7 +173,9 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
         }
         Err(error) => failure(&error, ko),
     };
-    tracing::info!(request_id=%id,route=%ep.name,status=result.0.status().as_u16(),elapsed_us=start.elapsed().as_micros() as u64,"response");
+    let status = result.0.status().as_u16();
+    let elapsed_us = observation.finish(status);
+    tracing::info!(request_id=%id,route=%ep.name,status,elapsed_us,"response");
     finish(result, &id, ko)
 }
 

@@ -162,6 +162,15 @@ impl App {
         }
         self
     }
+    /// Register optional GET and HEAD probes under a static path prefix.
+    /// Liveness never uses the database. Readiness includes pool acquisition
+    /// and a small database query, bounded by the configured timeout.
+    pub fn health_checks(mut self, base: &str, timeout: Duration) -> Self {
+        if let Err(e) = crate::operations::register(&mut self.registry, base, timeout) {
+            self.failure = Some(e);
+        }
+        self
+    }
     pub fn api_only(mut self) -> Self {
         self.api_only = true;
         self
@@ -583,6 +592,7 @@ impl Project {
             media
         };
         let state = Arc::new(Runtime {
+            metrics: Default::default(),
             definition: self.definition.clone(),
             pool,
             auth,
@@ -596,6 +606,7 @@ impl Project {
 }
 
 pub(crate) struct Runtime {
+    pub metrics: crate::Metrics,
     receipts: std::sync::Mutex<HashMap<(i64, &'static str), Receipt>>,
     definition: Arc<Definition>,
     pub pool: Pool,
@@ -651,6 +662,7 @@ impl Application {
         Client::new(self.router.clone(), &self.state.origin)
     }
     pub async fn close(self) {
+        self.state.metrics.drain();
         self.state.pool.close().await
     }
     pub async fn cleanup(&self) -> Result<usize> {
@@ -673,8 +685,12 @@ impl Application {
             socket.local_addr()?
         );
         let jobs = self.jobs();
+        let metrics = self.metrics();
         let serve = axum::serve(socket, self.router.clone())
-            .with_graceful_shutdown(shutdown())
+            .with_graceful_shutdown(async move {
+                shutdown().await;
+                metrics.drain();
+            })
             .into_future();
         // Poll the accept loop even while SQLite is busy. A worker that
         // already owns a delivery finishes it before we close the pool.

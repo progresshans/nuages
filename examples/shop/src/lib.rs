@@ -5,11 +5,13 @@ pub mod orders;
 mod routes;
 
 use nuages::prelude::*;
+use std::time::Duration;
 
 pub fn app() -> App {
     let app = App::new("Shop")
         .accounts(Accounts::username().signup().password_confirmation())
         .commands()
+        .health_checks("/ops/", Duration::from_secs(2))
         .command_images::<models::Purchase>(ImageOptions::default());
     routes::register(models::register(app))
 }

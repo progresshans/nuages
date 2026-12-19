@@ -222,3 +222,44 @@ async fn authenticated_safe_methods_never_grant_a_service_write() -> Result<()> 
     app.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn readiness_observes_pool_starvation_and_recovers_without_opening_a_session() -> Result<()> {
+    use std::time::Duration;
+    let dir = tempdir()?;
+    let project = App::new("Catalog")
+        .connections(1)
+        .accounts(Accounts::username())
+        .model::<Tag>()
+        .health_checks("/ops/", Duration::from_millis(250))
+        .project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut probe = app.client();
+    let counters = app.metrics();
+
+    let held = app.transaction().await?;
+    let live = probe.get("/ops/live/").await?.expect_status(204);
+    assert!(live.header("set-cookie").is_none());
+    let blocked = probe.get("/ops/ready/").await?.expect_status(503);
+    assert_eq!(blocked.json()?["code"], "unavailable");
+    assert!(blocked.header("set-cookie").is_none());
+    held.rollback().await?;
+    probe
+        .raw("HEAD", "/ops/ready/", &[], &[])
+        .await?
+        .expect_status(204);
+    probe.get("/ops/metrics/").await?.expect_status(404);
+    let sample = counters.snapshot();
+    assert_eq!(
+        (sample.responses, sample.client_errors, sample.server_errors),
+        (4, 1, 1)
+    );
+    assert_eq!(sample.in_flight, 0);
+    assert!(!sample.draining);
+    app.close().await;
+    assert!(counters.snapshot().draining);
+    probe.get("/ops/ready/").await?.expect_status(503);
+    Ok(())
+}
