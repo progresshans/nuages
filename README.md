@@ -12,7 +12,9 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+
+**현재 제한** · 자동 HTML 폼에서 선택 정수를 비우면 저장이 거부될 수 있고, 입력하지 않은 미결정 불리언이 거짓으로 바뀔 수 있다. 사용자 정의 서비스 경로는 로그인과 숫자 키를 전제로 한다. 기존 테이블의 타입·제약 변경도 제한된다. [실제로 확인한 사례](docs/RESEARCH.md#p5-범용성-검토)와 [다음 구현](docs/ROADMAP.md#지금)을 먼저 확인할 수 있다.
 
 ## Run your first app
 
@@ -108,10 +110,11 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 | --- | --- |
 | 지원 환경과 후보 검토 결과 | [배포 검토](docs/RELEASE.md) · [기동과 복구](docs/OPERATIONS.md) |
 | 보안 문제와 의존성 | [비공개 제보 안내](SECURITY.md) · [의존성 공지와 라이선스](docs/DEPENDENCIES.md) |
-| 결정된 범위, 미정 항목과 첫 릴리스 목표 | [제품 결정](docs/DECISIONS.md) |
+| 현재 범위와 범용 풀스택의 완성 기준 | [제품 결정](docs/DECISIONS.md) |
 | 개발 준비와 서버 DB 선택, 테스트 명령 | [로컬 개발 환경](docs/LOCAL_DEVELOPMENT.md) |
 | 기존 앱의 설정·DB·API 전환 | [업그레이드](docs/UPGRADING.md) |
-| 다음 개발 세션의 출발점 | [구현 순서와 완료 기준](docs/ROADMAP.md) |
+| 다음 개발 세션의 출발점 | [구현 순서와 완료 기준](docs/ROADMAP.md) · [AI 병렬 분담](docs/DELIVERY.md#p6부터-나누는-작업) |
+| Django와 비교한 지원 범위 | [행사·예약 사례와 업무별 차이](docs/RESEARCH.md#django와-비교한-업무) |
 | 사용자 코드와 패키지 경계 | [공개 API](docs/API.md) · [아키텍처](docs/ARCHITECTURE.md) |
 | 모델·ORM·스키마·폼 | [모델과 데이터 표현](docs/MODELS.md) |
 | PostgreSQL·MySQL·SQLite, 트랜잭션과 마이그레이션 | [다중 DB 설계](docs/DATABASES.md) |
