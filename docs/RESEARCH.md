@@ -1,6 +1,6 @@
 # 설계 근거와 확인 범위
 
-이 문서는 2026-12-19 설계 시점의 표본이다. 원자료 요약을 이 저장소에 두어 임시 작업 경로나 과거 대화 없이 읽을 수 있게 했다. **모든 실행 수치는 이전 실험 앱 또는 GoDj에서 얻었다.** 새 저장소의 제품·호스팅 CI가 통과했다는 뜻이 아니다. 매 작업마다 이 문서를 갱신할 필요는 없다.
+2026-12-19 설계와 구현 전 검토의 표본이다. 과거 GoDj, 별도 게시판, 한 가지 가정을 확인한 작은 예제의 결과를 구분한다. **이 저장소의 제품 구현이나 Hosted CI 결과는 없다.** 실험의 모든 조합을 개발 절차로 채택하지 않는다. 실제 지원 범위는 [제품 결정](DECISIONS.md)을 따른다.
 
 ## 1. 검증 비용을 줄여야 하는 이유
 
@@ -15,7 +15,7 @@ GoDj의 [실행 기록](https://github.com/progresshans/godj/blob/d459e187347b20
 
 이전 검증 계약이 바뀌었는데 과거 행렬을 계속 요구한 테스트가 실제 실패 원인이 된 사례도 있었다. 그래서 새 프로젝트에서는 검사의 목적과 책임을 명시하고 시험의 내부 모양이나 옛 작업 개수를 제품 계약으로 고정하지 않는다. [실행 정책](DELIVERY.md)
 
-## 2. 이번 설계용 빌드 실험
+## 2. 게시판의 빌드 폴더 공유 실험
 
 질문은 세 DB 기능을 각각 빌드할 때 같은 작업 공간의 산출물을 재사용하는 편이 유리한지였다. 2026-12-19에 로컬 macOS의 별도 Linux arm64 컨테이너에서 이전 Rust 게시판 소스를 빌드했다. CPU 할당은 4개, 컨테이너 메모리 설정은 4400m, Cargo 병렬 작업 수는 4개다. Rust·Cargo 1.100.1, SQLx 0.9.1, 잠금 파일과 소스를 고정했다.
 
@@ -57,11 +57,11 @@ CARGO_TARGET_DIR="$target" cargo build --offline --locked \
 - 두 MySQL 모두 `가`를 120회 반복한 결과의 LENGTH는 360, CHAR_LENGTH는 120이었다. 별도 DDL 앞의 INSERT가 ROLLBACK 뒤에도 남았다.
 - Café를 CAFÉ로 찾았을 때 기본 LOWER 비교는 SQLite에서만 실패했다. 한글 완성형과 분해형 비교는 네 환경에서 모두 실패했다. 고정한 Unicode 16.0.0의 NFC → casefold → NFC 키를 따로 만들어 비교한 8개 사례는 일치했다. 실제 게시판의 검색 동작을 바꾼 결과는 아니다. [검색 대조 데이터](reference/search.csv) · [SQLite의 유니코드 처리](https://www.sqlite.org/quirks.html#sqlite_does_not_do_full_unicode_case_folding_by_default)
 
-### 라이브러리 교체와 외부 소비자
+### 라이브러리 교체와 앱의 공개 API 의존성
 
 | 변경 | 관측 | 반영한 설계 |
 | --- | --- | --- |
-| DB 실행기와 비공개 응답 변환 변경 | 기존 앱 소스는 컴파일. 외부 impl에 의존한 별도 소비자는 E0277 | 일반 API와 외부 연동을 분리한다. |
+| DB 실행기와 비공개 응답 변환 변경 | 일반 앱 소스는 컴파일. 외부 impl에 의존한 별도 소비자는 E0277 | 일반 앱 API에서 실행기의 구체 타입을 요구하지 않는다. |
 | 크레이트 이름을 소비자가 변경 | 매크로의 고정 경로 때문에 E0433 | P0에서 실제 별칭 import 검사 |
 | 업무 작업 enum에 Archive 추가 | 기존 match에서 E0004 | 사용자 정의 작업을 등록하고 알 수 없는 작업은 기본 거부 |
 | Tag 선언 | 작성자와 버전을 요구한 실험 매크로가 거부 | 기본 모델과 추가 기능 분리 |
@@ -80,3 +80,72 @@ CARGO_TARGET_DIR="$target" cargo build --offline --locked \
 - SQLx 0.9.1의 SQLite 기능과 rusqlite 0.44.0은 libsqlite3-sys 요구 버전 때문에 조합되지 않았다. SQLx에 PostgreSQL만 켠 조합은 소형 프로젝트의 컴파일 검사를 통과했다. 같은 네이티브 라이브러리를 붙이는 변경은 [Cargo links](https://doc.rust-lang.org/cargo/reference/resolver.html#links) 호환성도 확인한다.
 
 이 근거로 초기의 세 DB 실행기를 SQLx로 통일한다. 실제 전환은 [교체 기준](ARCHITECTURE.md)을 따른다. 이전 이식성 실험 전체 묶음의 SHA-256은 `ca351d01c71bfeeaabad8da48b8cca18d6dd2b4bc39d00c5228a32c5c9939f92`다. 이 저장소에는 해당 실험의 구현체와 전체 로그 대신 위 선택을 이해하는 데 필요한 요약과 작은 원자료만 보관한다.
+
+## 5. 구현 전 검토에서 확인한 동작
+
+아래는 `bf5e64a` 시점의 예시를 검토한 독립 실험이다. 이전 검토서에서 제안한 외부 서버용 ORM 단독 사용은 제품 범위에서 제외했다. 별도 크레이트 실험은 한 프레임워크 프로젝트에서도 생기는 타입·이름·권한 문제를 보여 준다. 실제 제품이 아래 결함이나 해결책을 그대로 가지고 있다는 뜻은 없다.
+
+### Rust와 데이터 표현
+
+| 조건 | 관측 | 설계에 반영한 점 |
+| --- | --- | --- |
+| Rust 1.100.1에서 앱이 외부 trait을 외부 모델에 구현 | E0117. 같은 모델과 trait의 중복 구현은 E0119. 앱 소유 정책 타입 두 개는 컴파일·실행 성공 | 앱이 이름 있는 사용처에 로컬 정책 타입을 제공한다. |
+| `Key<M>`에 단순 파생 Copy·Clone, 모델은 String 소유 | 키를 두 번 전달할 때 E0382. 정수 표현에 맞춘 수동 구현은 성공, 타 모델 키 혼용은 E0308 | 모델 전체의 Copy 제약을 피한다. |
+| Serde 1.0.230, serde_json 1.0.157 | 기본 `Option<Option<String>>`에서 누락·null 모두 None. 키 존재 여부를 먼저 처리하면 Keep·Set(None)·빈 문자열·일반 값을 구분 | 변경 입력 상태를 따로 둔다. |
+| 중첩 중복 키와 비공개 멤버 | 해당 구조체로 직접 읽으면 중복 오류, Value를 통하면 마지막 값만 남음. 파생 Serialize는 비공개 멤버까지 포함 | 키가 지워지기 전에 확인하고 정책을 통과한 표현만 직렬화한다. |
+| Node 24.11.1 | 😀 61개가 UTF-16 122단위, scalar 61개, UTF-8 244바이트. 한글 `가`는 분해 시 scalar 2개. 숫자 9007199254740992와 그 다음 수가 같게 읽히지만 문자열은 구별 | 길이 규칙과 입력 위젯을 구분하고 공개 ID는 문자열을 쓴다. |
+
+[Rust 구현 규칙](https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules) · [Serde 기본 처리](https://serde.rs/field-attrs.html) · [JSON 중복 키](https://www.rfc-editor.org/rfc/rfc8259.html#section-4) · [문자열 길이](https://infra.spec.whatwg.org/#string-length)
+
+### SQL, 관계와 발급 이력
+
+SQLite 3.49.2와 3.54.0에서 작성자 9의 글 1·2를 만든 뒤 글 2를 삭제했다. 같은 작성자가 다른 글을 쓴 다음 과거 편집 화면의 `id=2 AND owner=9 AND rev=1` 조건으로 변경했다. 이전 게시판은 이미 AUTOINCREMENT를 썼다. 이 실험은 테이블 재작성까지 포함해 무엇을 보존해야 하는지를 보여 준다.
+
+| SQLite 키와 교체 방식 | 새 ID | 과거 조건으로 변경된 행 |
+| --- | ---: | ---: |
+| INTEGER PRIMARY KEY | 2 | 1 |
+| AUTOINCREMENT | 3 | 0 |
+| AUTOINCREMENT, 남은 행만 복사해 테이블 교체 | 2 | 1 |
+| 해당 사례에서 교체 전 최대 발급 번호까지 보존 | 3 | 0 |
+
+다음 비교는 SQLite 3.49.2, PostgreSQL 16.15, MySQL 9.7.0의 빈 DB에서 실행한 SQL이다. 제품 ORM으로 생성한 쿼리는 아니다.
+
+| 사례 | SQLite | PostgreSQL | MySQL |
+| --- | ---: | ---: | ---: |
+| Cafe·Café·CAFE·끝 공백이 있는 Cafe의 기본 DISTINCT 개수 | 4 | 4 | 2 |
+| 비교 규칙을 각각 BINARY·C·utf8mb4_0900_bin으로 지정 | 4 | 4 | 4 |
+| 타 조직의 상품을 참조한 행 수. 상품 ID만 FK로 지정 | 1 | 1 | 1 |
+| 동일한 입력에 조직·상품 복합 FK 적용 | 0 | 0 | 0 |
+| LEFT JOIN에서 하위 조회 조건을 ON에 둔 경우 남은 부모 수 | 2 | 2 | 2 |
+| 같은 조건을 WHERE로 옮긴 경우 | 0 | 0 | 0 |
+| 수량 5인 항목 둘과 태그 셋을 조인한 합계 | 30 | 30 | 30 |
+| 같은 조인에 SUM(DISTINCT 수량) 적용 | 5 | 5 | 5 |
+| 태그 유무를 EXISTS로 분리한 합계 | 10 | 10 | 10 |
+
+기본 비교는 각각 BINARY, en_US.utf8, utf8mb4_0900_ai_ci였다. 네 문자열로 유니코드 전체 동등성을 보장할 수 없다. [MySQL 비교 규칙](https://dev.mysql.com/doc/refman/9.7/en/charset-collation-names.html) · [외부 조인](https://www.postgresql.org/docs/16/queries-table-expressions.html) · [발급 번호](https://sqlite.org/autoinc.html)
+
+### HTTP와 템플릿
+
+- Axum 0.8.9, Tower 0.5.3에서 특정 경로의 본문 한도를 시험용 3 MiB로 정했다. 2,097,152바이트는 세 경로 모두 200이었다. 2,097,153바이트는 원 요청에서 200, 본문만 새 요청에 옮긴 경로와 레이어 적용 뒤 등록한 경로에서 각각 413이었다. 이 수치를 제품 상한으로 채택하지 않는다.
+- GET 경로의 HEAD는 200, OPTIONS·POST는 405였으며 Allow는 GET과 HEAD였다. 자동 OPTIONS와 CORS 처리는 자체 등록 정보로 확인한다.
+- MiniJinja 2.24.0의 `A & B` 출력은 `detail.html`과 `detail.html.j2`에서 `A &amp; B`, `detail.tpl`과 확장자 없는 이름에서 원문이었다. [기본 동작](https://docs.rs/minijinja/2.24.0/minijinja/fn.default_auto_escape_callback.html)
+
+## 6. 실제 연결과 통합 빌드 실험
+
+이전 실험과 같은 SQLx 0.9.1의 기본 기능 해제·Tokio·DB 기능만 사용한 별도 예제에서 신규 MySQL 9.7.0 계정의 첫 TCP 연결은 인증 기능 구성 오류로 실패했다. 컴파일과 테스트 목록 확인은 성공한 상태였다. 이전 게시판의 성공 당시 캐시 상태는 알 수 없다. [MySQL 인증 캐시](https://dev.mysql.com/doc/refman/9.7/en/caching-sha2-pluggable-authentication.html) · [해당 드라이버의 처리](https://raw.githubusercontent.com/launchbadge/sqlx/30f4eae0793ecaafbf6808623c84ff57e8001222/sqlx-mysql/src/connection/auth.rs)
+
+서버용 드라이버에 `tls-rustls-ring-webpki`를 포함한 별도 시험에서 임시 CA와 서버 인증서를 사용했다. PostgreSQL 16.15는 `verify-full`, MySQL 8.4.13과 9.7.0은 `VERIFY_IDENTITY`를 사용하고 활성 TLS 세션을 확인했다. 서버와 메모리 SQLite에서 바인딩한 41을 트랜잭션 안에 삽입·조회하고 롤백 뒤 행이 없는 것을 확인했다. 개별·통합 빌드 모두 실제 실행했다. 전체 게시판 통합 바이너리, 잘못된 인증서·주소 거절과 운영 중 교체·장애 복구는 미검증이다.
+
+### 이미 출력 폴더를 공유한다면
+
+소형 테스트 앱에서 DB별로 기능을 바꿔 순차 빌드 세 번을 한 경우와, 같은 세 테스트를 한 번에 빌드한 경우를 비교했다. Linux arm64, Rust·Cargo 1.100.1, CPU 4개, 컨테이너 메모리 3250m, 작업 수 4개였다. 의존성을 미리 받고 테스트 프로필 디버그 정보와 증분 빌드를 껐다. `cargo test --lib --no-run --offline --locked` 호출부터 반환까지 측정했다. 방법별·회차별 빈 target으로 시작해 개별 세 빌드끼리는 공유했다. 빌드 순서와 DB 순서를 바꿨고 OS 캐시는 비우지 않았다.
+
+| 비교 범위 | 개별 순차 평균 | 통합 평균 | 평균 시간 감소율 |
+| --- | ---: | ---: | ---: |
+| 첫 4쌍. 마지막 통합 빌드에 이미지 다운로드가 겹침 | 13.333초 | 11.033초 | 17.25% |
+| 다운로드가 끝난 뒤 재측정 4쌍 | 15.966초 | 11.052초 | 30.78% |
+| 전체 8쌍 | 14.650초 | 11.043초 | 24.62% |
+
+[회차별 결과](reference/driver-test-builds.csv)의 `first`는 먼저 빌드한 방식, `driver_order`는 개별 빌드 순서, `overlap=1`은 다른 다운로드와 겹친 경우다. 8쌍 중 7쌍에서 통합이 빨랐다. 새 산출물 이벤트는 161개에서 149개로, 테스트 파일 합계는 30,390,408바이트에서 18,714,360바이트로 줄었다. 실행할 파일과 실제 테스트 이름을 대조했다. 제어용 빈 구성과 TLS 미포함 실패 구성은 이 비교에 넣지 않았다.
+
+이 표에 서비스 준비·실제 테스트 실행·원격 캐시·큐 대기 시간은 포함되지 않는다. 이전 게시판의 폴더 공유 실험과 합산하지 않는다. 제품 앱의 빌드 시간이나 원격 CI 절감률은 아직 모른다. [검사 선택](DELIVERY.md)에 이 결과를 적용하되, 실험 도구와 반복 횟수를 정규 CI 의무로 옮기지 않는다.

@@ -48,7 +48,9 @@ fn main() -> Result<()> {
 }
 ```
 
-`pages`·`api`·`admin`은 독립적으로 선택한다. JSON 전용 앱은 `api`만 등록할 수 있다. 일반 읽기 전용 리소스는 쓰기 명령을 제공하지 않는다. 업무 작업은 이름으로 등록하며 `publish` 같은 단어가 코어에 필수인 것은 아니다. URL은 [웹 계약](WEB.md)에 따른다.
+`pages`·`api`·`admin`은 독립적으로 선택한다. JSON 전용 앱도 같은 `App`에서 시작한다. 사용할 화면과 미들웨어만 등록한다. 읽기 전용 리소스는 쓰기 경로를 만들지 않는다. 업무 작업은 이름으로 등록하며 `publish`는 이 앱에서 정의한다. URL과 명세는 [웹 계약](WEB.md)에 따른다.
+
+`.get("/api/mine/", views::mine)`은 개발자가 추가한 뷰다. 경로의 문자열만으로 인증·응답 형태를 유추하지 않는다. 5절처럼 타입 정보나 뷰 메타데이터를 함께 등록해 생성 명세에 포함한다.
 
 ## 2. 회원가입
 
@@ -66,9 +68,11 @@ schema!(Signup for User,
 
 `username`의 타입은 모델에서 가져온다. 두 비밀번호는 비교하고 확인값을 제거한다. 나머지 비밀번호는 인증 모듈에 전달하고 초대 코드는 앱 서비스에서 소모한다. 초대 소모, 계정 생성, 필수 감사가 한 업무라면 같은 트랜잭션에서 처리한다. 회원가입 명령은 사용자가 보낸 직원 여부·소속·업무 권한을 그대로 저장하지 않는다. 생성 응답은 이 스키마에서 허용한 계정 식별자와 사용자명만 보낸다.
 
+여기서 `User`는 프로젝트가 선택한 계정 타입을 가리킨다. 기본 사용자와 사용자 정의 계정에 모두 고정된 테이블명을 요구하지 않는다. 사용자명·표시 이름 등 필요한 공개 필드의 매핑은 계정 등록 시 확인한다.
+
 ## 3. 일반 모델과 게시글
 
-먼저 작성자·권한·시간·버전을 요구하지 않는 모델이다. 모델을 정의해도 라우트가 자동 공개되지는 않는다.
+첫 예시인 Tag에는 작성자·시간·버전이 없다. 프레임워크 프로젝트에 등록하면 선언과 스키마를 검사할 수 있다. 모델을 정의해도 HTTP 경로가 공개되지는 않는다.
 
 ```rust
 #[derive(Model)]
@@ -84,7 +88,7 @@ pub struct Tag {
 
 ```rust
 #[derive(Model)]
-#[model(name = "board.Article", table = "board_article")]
+#[model(name = "board.Article", table = "board_article", audit = Required)]
 #[schema(fields(
     id, title, content,
     author(fields(id, username)),
@@ -109,9 +113,12 @@ pub struct Article {
 - 일반 수정은 `published`를 받지 않는다. 별도 승인 작업만 게시 상태를 바꾼다.
 - `review_note`는 입력 가능한 후보이지만 정책에 따라 읽기와 쓰기를 함께 제거한다.
 - `version`은 변경을 허가하기 위한 기대 버전이다. 사용자가 다음 버전을 정하지 않는다.
+- `audit = Required`는 이 앱에서 게시글 변경과 성공 감사를 한 트랜잭션으로 처리한다는 선택이다. 일반 모델 전체에 강제하지 않는다.
 - 120자는 이 게시판의 제목 제약이다. 모든 문자열이나 DB 함수에 적용하는 한도가 아니다.
 
 ### 스키마가 더 필요할 때
+
+`fw schema init Article`의 조회용 결과에는 스키마 수준의 `read_only`가 들어간다. 공개할 필드를 검토한 뒤 카드용으로 줄인 예가 `ArticleCard`다. 외부 데이터 가져오기처럼 쓰기 목적이 다르면 `ImportRow`처럼 별도 입력을 둔다.
 
 ```rust
 schema!(ArticleCard for Article,
@@ -128,7 +135,7 @@ schema!(ImportRow for Article,
 
 ## 4. 권한
 
-아래는 단일 사이트 예시다. 조직이 있는 경우 정책 호출 전에 필수 조직 범위를 적용한다.
+단일 사이트에서는 모델에 기본 정책 한 개를 두는 것으로 충분하다. 목표 문법에서 `Policy<M = Self>`의 `M`은 대상 모델이다. 정책 구현 타입과 대상 모델을 다르게 지정할 수도 있다. 조직이 있는 경우 정책 호출 전에 필수 조직 범위를 적용한다.
 
 ```rust
 pub const PUBLISH: Action = Action::named("board.publish");
@@ -147,12 +154,12 @@ impl Policy for Article {
         user.is_authenticated()
     }
 
-    fn allows(&self, user: &Actor, action: Action) -> bool {
+    fn allows(row: &Self, user: &Actor, action: Action) -> bool {
         let editor = user.can(PUBLISH);
-        let own_draft = self.author.is(user) && !self.published;
+        let own_draft = row.author.is(user) && !row.published;
         match action {
             Action::Edit | Action::Delete => editor || own_draft,
-            PUBLISH => editor && !self.published,
+            PUBLISH => editor && !row.published,
             _ => false,
         }
     }
@@ -171,14 +178,39 @@ impl Policy for Article {
 }
 ```
 
-`scope` 안의 `all()`은 현재 필수 조직 범위 안의 모든 글을 뜻한다. 직접 만든 뷰도 권한 있는 조회에서 시작한다. 역할에 더해 행별 표시 차이가 있을 때는 `fields_for(user, row)`에서 추가로 좁힌다. 객체 변경 권한과 필드 권한은 각각 통과해야 한다.
+`scope` 안의 `all()`은 현재 필수 조직 범위 안의 모든 글을 뜻한다. 행별 표시 차이가 있으면 `fields_for(user, row)`에서 허용 필드를 더 좁힌다. 객체 변경 권한과 필드 권한은 각각 통과해야 한다.
+
+### 같은 모델에 두 번째 사용처를 추가할 때
+
+기존 `board.articles`와 별개로 게시된 글만 보이는 카드 목록을 추가할 수 있다. 앱이 소유한 정책 타입을 사용하면 재사용 모듈이 제공한 모델에도 적용할 수 있다.
+
+```rust
+struct PublishedOnly;
+
+impl Policy<Article> for PublishedOnly {
+    fn scope(_user: &Actor) -> Filter<Article> {
+        Article::PUBLISHED.eq(true)
+    }
+    // 생략한 생성·변경·관리 권한은 거부된다.
+}
+
+let cards = Resource::<Article>::new()
+    .name("board.cards")
+    .policy::<PublishedOnly>()
+    .schema::<ArticleCard>()
+    .api("/api/cards/");
+```
+
+`App`에 `.mount(cards)`를 추가한다. 두 리소스는 테이블과 마이그레이션을 공유한다. 카드 목록에는 작성자 자신의 초안도 나오지 않고 수정·승인 주소는 생기지 않는다. 기존 정책이 있으면 추가 정책으로 그 허용 범위를 넓힐 수 없다. 기본 정책이 없는 모델은 명시적 리소스 정책이 있어야 공개할 수 있다. [권한 결합 규칙](SECURITY.md)
 
 ## 5. ORM, 자동 처리와 직접 작성한 뷰
 
 ```rust
+#[endpoint(auth = "session", response = Page<Article>)]
 pub async fn mine(ctx: Context) -> Result<Response> {
     let me = ctx.require_user()?;
-    let page = Article::objects(&ctx)
+    let articles = ctx.resource::<Article>("board.articles")?;
+    let page = articles.objects()
         .filter(Article::AUTHOR.belongs_to(me))
         .order_by(Article::ID.desc())
         .page(ctx.page()?, 10)
@@ -187,7 +219,7 @@ pub async fn mine(ctx: Context) -> Result<Response> {
 }
 ```
 
-`objects`에서 왔던 조건을 이후 필터가 제거할 수 없다. `page`가 DB 실행 지점이다. 직접 작성한 생성과 부분 수정 뷰도 같은 명령을 호출한다.
+일반 리소스 경로에는 선택한 리소스가 묶여 있다. 그 안에서는 `Article::objects(&ctx)`처럼 줄여 쓸 수 있다. 별도 뷰인 `mine`에서는 코드에 등록한 리소스를 명시한다. 외부 요청에서 정책 이름을 받지 않는다. `objects`의 필수 조건은 뒤의 필터가 제거할 수 없고 `page`에서 DB에 접근한다. `Page<Article>`은 해당 리소스에서 허용한 항목의 페이지다. 다음 두 뷰는 `board.articles`의 생성과 수정을 직접 대체하는 경우다.
 
 ```rust
 async fn create(ctx: Context) -> Result<Response> {
@@ -198,7 +230,7 @@ async fn create(ctx: Context) -> Result<Response> {
 
 async fn edit(ctx: Context, id: Key<Article>) -> Result<Response> {
     let (version, change): (Revision, ArticlePatch) =
-        ctx.bind_patch::<Article>(id)?;
+        ctx.bind_patch::<Article>(&id)?;
     let article = Article::patch(&ctx, id, version, change).await?;
     ctx.json(article)
 }
@@ -224,6 +256,8 @@ pub async fn publish(
 
 이 명령은 HTTP 응답을 직접 만들지 않는다. 라우트는 요청의 기대 버전을 읽어 서비스 컨텍스트와 함께 전달한다. 이 명령은 정책상 승인 가능한 행에서만 실행된다. 등록한 작업과 변경 가능한 상태 필드를 연결하고, 요청에서 임의 열 이름을 받지 않는다. 관리자는 같은 명령을 실행한 뒤 목록으로 이동하고 JSON API는 변경 결과를 반환한다. 공개 작업의 이름은 감사 이벤트에도 사용한다. [상태 전이와 감사](SECURITY.md)
 
+편집자는 승인한 글을 계속 읽을 수 있으므로 이 명령은 `Item<Article>`을 돌려준다. 반면 다른 조직에 작업을 이관하는 등 변경 후 자신의 읽기 권한이 사라지면, 본문 없는 완료 응답이나 허용된 작업 영수증을 사용한다. 성공 응답 형식을 정하기 위해 권한 없는 행을 다시 조회하지 않는다.
+
 ### 승인과 수정이 겹치는 예
 
 작성자 A와 편집자 E가 초안 17번의 버전 2를 열었다. 작성자가 제목을 바꾸는 동안 편집자가 게시를 승인한다. 아래는 각 요청에 유효한 인증과 CSRF 정보가 있고 편집자의 커밋이 먼저 끝난 경우다.
@@ -237,7 +271,26 @@ pub async fn publish(
 
 동시에 들어온 두 요청이 변경 전 검사를 모두 통과할 수도 있다. 이때는 쓰기 조건이나 잠금으로 한 건만 반영한다. 조건부 변경이 0건이면 범위와 권한을 다시 확인하고, 여전히 변경 가능한 대상일 때만 버전 충돌을 알린다. 승인 감사 삽입에 실패하면 게시 상태와 버전도 변경 전으로 돌아간다.
 
-## 7. 상세 템플릿
+## 7. 주문과 재고를 함께 저장할 때
+
+다음은 주문 앱의 서비스 예시다. `reserve_stock` 등은 이 앱의 함수다. 프레임워크는 한 트랜잭션에 참여할 실행 문맥을 전달한다.
+
+```rust
+async fn place_order(ctx: &ServiceContext, input: OrderInput) -> Result<Receipt> {
+    ctx.transaction(async |tx| {
+        let order = create_order(tx, &input).await?;
+        reserve_stock(tx, &input.lines).await?;
+        add_lines(tx, &order, &input.lines).await?;
+        record_order_audit(tx, &order).await?;
+        enqueue_confirmation(tx, &order).await?;
+        Ok(Receipt::for_order(&order))
+    }).await
+}
+```
+
+각 함수는 같은 주체·조직·연결 안에서 현재 권한과 재고 조건을 확인한다. `record_order_audit`는 이 업무의 필수 감사 한 건을 맡고, `enqueue_confirmation`은 보낼 이벤트를 DB에 기록한다. 커밋 성공 뒤 별도 전달자가 메일을 보낸다. 재고 부족이나 감사 실패 때는 주문부터 이벤트까지 함께 되돌린다. 상세한 재전송과 실패 처리는 [저장 계약](DATABASES.md)을 따른다.
+
+## 8. 상세 템플릿
 
 ```html
 <article>
@@ -257,15 +310,15 @@ pub async fn publish(
 
 필드 정책을 통과한 데이터만 렌더러에 전달한다. HTML은 기본 이스케이프가 적용된다. 템플릿에서 버튼을 숨겨도 실제 요청 권한은 서버에서 확인한다. 사용자 정의 JSON 뷰와 React에는 같은 원칙을 적용한다.
 
-## 8. 확장 순서
+## 9. 확장 순서
 
 | 필요한 작업 | 첫 선택 | 커질 때 확장 |
 | --- | --- | --- |
 | 단순 CRUD | Model + Schema + Policy + Resource | 사용자 정의 작업과 뷰 |
 | 사용자 정의 입력 | 모델 필드 선택과 추가 입력 | 독립 Input, 여러 모델을 다루는 명령 |
 | 관계 조회 | 타입 있는 키와 하위 필드 선택 | 명시적 JOIN, prefetch와 집계 |
-| API 전용 앱 | API와 인증만 등록 | 토큰 공급자, 버전별 스키마와 클라이언트 생성 |
+| API 전용 앱 | 해당 앱에서 API와 필요한 인증만 등록 | 토큰 공급자, 버전별 스키마와 클라이언트 생성 |
 | 관리 기능 | 권한 공유, 목록·검색·폼·작업 등록 | 필터·인라인·대량 작업·이력 조회 |
 | 전용 DB 기능 | 공통 쿼리와 능력 확인 | DB별 확장 모듈. 이식성 비용을 호출부에 드러냄 |
 
-계약을 고정하기 전 외부 소비자 앱 형태로 이 예시들을 검증한다. 매크로가 생성한 코드의 문자열이나 보조 타입 개수를 테스트의 기준으로 삼지 않는다.
+계약을 고정하기 전 프레임워크의 공개 진입점만 쓰는 앱에서 해당 기능의 예시를 확인한다. 매크로가 생성한 코드의 문자열이나 보조 타입 개수를 테스트의 기준으로 삼지 않는다.
