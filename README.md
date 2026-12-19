@@ -8,11 +8,11 @@ Nuages is an independent, open-source web framework for Rust. Start with a Rust 
 
 Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust 풀스택 웹 프레임워크**다. Rust 구조체에 필드와 관계를 한 번 정의하고, 같은 모델에 폼과 API, 관리 화면을 연결한다. 앱이 커지면 필요한 화면이나 동작만 직접 작성할 수 있도록 설계한다.
 
-**Development preview** · Run Board on SQLite, PostgreSQL or MySQL from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
+**Development preview · 0.1.0-dev** · Run Board and Shop on SQLite, PostgreSQL or MySQL from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[실행 예제](examples/board) · [공개 API](docs/API.md) · [로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
 ## Run your first app
 
@@ -106,6 +106,8 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 | 목적 | 읽을 문서 |
 | --- | --- |
+| 지원 환경과 후보 검토 결과 | [배포 검토](docs/RELEASE.md) · [기동과 복구](docs/OPERATIONS.md) |
+| 보안 문제와 의존성 | [비공개 제보 안내](SECURITY.md) · [의존성 공지와 라이선스](docs/DEPENDENCIES.md) |
 | 결정된 범위, 미정 항목과 첫 릴리스 목표 | [제품 결정](docs/DECISIONS.md) |
 | 개발 준비와 서버 DB 선택, 테스트 명령 | [로컬 개발 환경](docs/LOCAL_DEVELOPMENT.md) |
 | 기존 앱의 설정·DB·API 전환 | [업그레이드](docs/UPGRADING.md) |

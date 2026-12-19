@@ -1,0 +1,45 @@
+# 의존성 공지와 재배포 조건
+
+2026-12-19 15:20 UTC에 받은 공개 공지를 [잠금 버전별 목록](reference/dependency-licenses.csv)의 외부 의존성 317개와 로컬에서 대조했다. **취약점 공지와 일치한 버전은 없었고, 유지보수 중단 공지 한 건이 일치했다.** 검사 뒤에 공개된 문제나 애플리케이션 자체의 안전성은 이 결과로 판단할 수 없다.
+
+## 이미지 기능을 사용할 때
+
+`nuages/images` → `object_store 0.14.3` (`fs`) → `chrono 0.4.46`이 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)에 해당한다. 공지에 수정 버전이 없다. 이미지 저장소를 배포할 때는 `object_store`의 의존성 변경과 유지보수되는 대체 경로를 다시 확인한다.
+
+- Board는 기본으로 이미지를 켠다. 이미지가 필요 없으면 `--no-default-features --features sqlite,html`로 제외할 수 있다. Shop은 주문 첨부를 위해 항상 켠다.
+- `nuages` 기본 구성(`sqlite,html`), 각 DB 기능만 선택한 구성, `nuages-cli`와 `nuages-derive` 자체에는 이 경로가 없다. CLI가 생성한 Board 앱에는 Board의 설정이 적용된다.
+
+## 검사 범위와 갱신 방법
+
+| 잠금 파일 | 외부 패키지·버전 수 | 파일 SHA-256 |
+| --- | ---: | --- |
+| [Cargo.lock](../Cargo.lock) | 272 | `25babf77ad8c893600c44ec8eb928062e5e15f8ca1d0899914afed42a2dd91a1` |
+| [React 예제의 package-lock.json](../examples/react/package-lock.json) | 45 | `23f896690907c7248cead2f0a6608a82ec8c658fecfc2d94652aaefa5eacb48a` |
+
+[당시 RustSec 자료](https://github.com/RustSec/advisory-db/tree/c5d0516f42507460e57f18636b3dccc07e4344cb) 1,643건과 [OSV 생태계별 자료](https://google.github.io/osv.dev/data/#per-ecosystem-downloads) 중 crates.io 3,328건과 npm 234,594건을 사용했다. OSV 파일의 마지막 변경 시각은 각각 12월 18일 23:18, 19일 10:34 UTC였다. 대조 과정에서 외부 서비스에 의존성 목록을 보내지 않았다.
+
+철회된 공지를 제외하고 생태계와 패키지 이름을 맞춘 뒤 RustSec의 수정·비영향 범위와 OSV의 버전 목록·SemVer 구간을 잠금 버전별로 비교했다. 같은 공지 ID는 한 번만 셌다. 파싱 오류와 해석하지 못한 후보 범위는 없었다. 잠금 파일이나 배포 구성이 바뀌면 새 공개 자료로 다시 대조하고, 해석하지 못한 항목은 따로 확인한다.
+
+CSV에는 패키지 버전마다 원본 주소와 라이선스 선언을 기록했다. 라이선스 표기는 원본을 유지했다.
+
+- `macos_arm64_all`과 `linux_arm64_all`은 아래 명령으로 확인한 워크스페이스 전체 기능의 선택 여부다. 개발 의존성을 포함해 각각 232개와 230개, 중복을 빼면 233개다. 나머지 39개도 잠금 파일 기준 공지 검사에 포함했다.
+- `macos_arm64_defaults`는 각 패키지의 기본 기능에서 해당 의존성을 사용하는 워크스페이스 패키지 이름을 `|`로 나열한다. 일반·빌드 의존성을 포함하므로 최종 실행 파일에 들어갈지는 별도로 확인한다.
+- Cargo 메타데이터에 없는 39개는 [crates.io 공개 자료](https://static.crates.io/db-dump.tar.gz)에서 이름·버전과 압축 파일 SHA-256을 맞춰 라이선스를 확인했다. 전체 272개 중 271개가 이 자료와 일치했다. 자료에 없던 `smallvec 1.16.7`은 로컬 원본의 SHA-256과 Cargo 메타데이터로 확인했다.
+- npm은 잠금 파일의 `license`, `dev`, `optional`을 사용했다. 실행 의존성은 MIT 조건의 `react`, `react-dom`, `scheduler` 3개다. 나머지 42개는 플랫폼별 선택 패키지를 포함한 개발 의존성이다.
+
+```sh
+cargo metadata --offline --locked --format-version 1 --all-features --filter-platform aarch64-apple-darwin
+cargo metadata --offline --locked --format-version 1 --all-features --filter-platform aarch64-unknown-linux-gnu
+cargo tree --offline --locked --target aarch64-apple-darwin -e normal,build -p board
+```
+
+마지막 명령의 `-p`에 `nuages`, `nuages-cli`, `nuages-derive`, `shop`을 각각 지정하면 해당 패키지의 기본 구성을 볼 수 있다.
+
+## 재배포 전에 확인할 것
+
+로컬에서 확인한 `nuages`, `nuages-derive`, `nuages-cli`의 `0.1.0-dev` 소스 패키지는 각 크레이트의 소스·테스트·README·Cargo 파일과 프로젝트의 [MIT](../LICENSE-MIT) 및 [Apache-2.0](../LICENSE-APACHE) 원문을 담는다. CLI는 Board의 `articles.rs`, `lib.rs`, `main.rs`, `views.rs`도 템플릿 파일로 담는다. 예제 프로젝트 전체, React 번들, 의존성 소스 일체와 이 CSV는 포함하지 않는다. 최종 배포본을 만들 때는 실제 압축 파일과 실행 파일, JS 번들, 함께 제공하는 원본을 기준으로 고지를 준비한다.
+
+1. `OR`는 적용할 조건을 선택하고 `AND`는 양쪽을 충족한다. 과거의 `/` 표기나 선언과 동봉 파일의 차이는 원본을 확인한다. 예를 들어 `object_store`의 선언은 `MIT/Apache-2.0`이며 `LICENSE.txt`와 `NOTICE.txt`에는 Apache 조건과 humantime 출처가 있다. [Apache-2.0 제4조](https://www.apache.org/licenses/LICENSE-2.0#redistribution)와 각 의존성의 저작권·허가·변경 고지를 적용한다.
+2. `matchit`의 `LICENSE.httprouter`, `encoding_rs`의 `LICENSE-WHATWG`, [Unicode-3.0](https://spdx.org/licenses/Unicode-3.0.html) 조건이 붙은 데이터처럼 별도 고지가 있는 부분을 확인한다.
+3. SQLite 구성의 `libsqlite3-sys`는 SQLite를 함께 빌드한다. 서버 DB의 TLS 구성은 `ring`의 ISC·BoringSSL 등 별도 원문과 `webpki-roots` 인증서 데이터의 [CDLA-Permissive-2.0](https://cdla.dev/permissive-2-0/) 조건도 확인한다.
+4. Vite 개발 의존성인 `lightningcss`와 플랫폼별 패키지를 함께 배포한다면 [MPL-2.0 제3조](https://www.mozilla.org/en-US/MPL/2.0/)에 따라 해당 소스 제공과 안내 방법을 확인한다. CSV만으로 최종 배포본의 고지 의무를 충족할 수는 없다.

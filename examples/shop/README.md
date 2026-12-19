@@ -2,6 +2,8 @@
 
 Shop은 Nuages의 [모델](src/models.rs), [상품 조회](src/catalog.rs), [주문 명령](src/orders.rs)을 연결한 JSON API 예제다. 같은 상품 코드를 여러 조직에서 사용하고, 주문 시점의 가격·수량·통화를 확인하며, 응답을 받지 못해 재전송한 주문도 한 번만 처리한다. 결제 승인이나 실제 배송은 다루지 않는다.
 
+[상태 확인](../../docs/OPERATIONS.md#상태-확인과-경보)을 위해 `GET /ops/live/`와 `GET /ops/ready/`도 등록한다. 앱 내부에서 DB 연결과 응답을 확인할 준비 상태 기한은 이 예제에서 2초다. 서버가 준비되면 두 경로 모두 본문 없이 204를 돌려준다.
+
 ## 로컬에서 주문 한 건 만들기
 
 저장소 루트에서 다음 명령을 실행한다. 기본 DB는 `examples/shop/.local/nuages.sqlite3`이다. 별도 서버를 선택할 때는 [DB 설정](../../docs/LOCAL_DEVELOPMENT.md)을 참고하고, 서버와 관리 명령에 같은 Cargo 기능과 `DATABASE_URL`을 사용한다.

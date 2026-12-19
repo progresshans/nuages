@@ -2,12 +2,13 @@
 
 ## 지금
 
-**P4 · 세 DB에서 Board와 Shop을 실행할 수 있다.** [첫 앱 만들기](../README.md#run-your-first-app)로 만든 프로젝트에서 회원가입, 초안 작성, 직원 승인과 공개 조회가 연결된다. [Board](../examples/board/src)가 CLI의 원본 예제다. [라이선스](../README.md#license)는 `MIT OR Apache-2.0`이다. crates.io 패키지, 원격 CI와 운영 환경 지원은 후속 범위다.
+**P5 배포 검토를 마쳤다.** [Nuages 0.1.0-dev](RELEASE.md)는 소스 체크아웃에서 실행할 수 있는 개발 버전이다. [첫 앱 만들기](../README.md#run-your-first-app)로 만든 프로젝트에서 회원가입, 초안 작성, 직원 승인과 공개 조회가 연결된다. [Board](../examples/board/src)가 CLI의 원본 예제다. [라이선스](../README.md#license)는 `MIT OR Apache-2.0`이다. 공개 패키지 발행과 운영 서비스 지원은 별도 결정이다.
 
 | 어디서 확인할까 | 지금 확인할 수 있는 동작 |
 | --- | --- |
 | [사용자 흐름](../examples/board/tests/flows) | 로그인과 권한 회수, 폼과 API, 게시와 일괄 처리, 두 세션의 충돌, 실패 시 감사·예약 작업 롤백, 복구 메일과 이미지 교체 |
 | [저장 사례](../crates/nuages/src/data/tests.rs)와 [앱](../crates/nuages/tests/storage) | 작성자가 없는 Tag의 CRUD와 열 추가 후 데이터 보존, 재적용, 관계 조건과 집계 |
+| [상품·주문](../examples/shop/README.md) | 조직별 상품과 재고, 중복 요청과 동시 주문, 첨부·감사·알림 |
 | [다른 앱](../crates/nuages/tests/custom_app.rs) | 사용자 정의 계정과 모델, 이름이 다른 버전 필드, 읽기 전용 표현, 요청 안의 캐시와 관계 조회 횟수 |
 | [React 예제](../examples/react/README.md) | API 명세를 읽어 로그인, 글 목록과 부분 수정, 두 탭에서 충돌한 필드의 선택과 재저장 |
 
@@ -19,7 +20,9 @@
 
 **P4에서 확인한 범위** · [설치한 CLI](../crates/nuages-cli/README.md)로 기본 앱과 API 전용 앱을 각각 만들어 기동하고 가입·세션 갱신·게시를 확인했다. [P0 앱](UPGRADING.md)은 SQLite 기능을 선택한 뒤 기존 이력과 첨부를 유지했다. [다른 크레이트의 게시글 모델](../examples/board/tests/flows/reuse.rs)에는 사이트별 정책과 상세 템플릿을 연결했다.
 
-**다음 작업은 P5 배포 검토다.** 사용자 앱의 실행 환경, 복원과 장애 대처, 릴리스 파일과 의존성, 공개 전 남은 결정을 정리한다. 실제 발행은 별도 결정이다.
+**P5에서 확인한 범위** · [로컬 패키지와 환경별 검증](RELEASE.md), [서버 종료·인증서 교체·세 DB 복원](OPERATIONS.md), [보안 제보](../SECURITY.md)와 [의존성 검토](DEPENDENCIES.md)를 정리했다. 원격 CI나 외부 배포를 실행하지 않았다.
+
+**다음 결정** · 첫 공개 버전을 발행하려면 [발행 전 결정 사항](RELEASE.md#발행하기-전에-남은-결정)을 확인한다. 프레임워크 기능은 실제 앱에서 확인한 다음 요구에 맞춰 우선순위를 정한다. 아래 표의 후속 기능 전체를 초기 개발 버전에서 제공한다는 뜻은 아니다.
 
 ## P0. 한 게시판으로 첫 풀스택 흐름 완성
 

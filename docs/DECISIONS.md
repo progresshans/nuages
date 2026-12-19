@@ -119,10 +119,12 @@ Nuages는 **`MIT OR Apache-2.0`**을 채택했다. Rust 생태계에서 익숙�
 
 ### 저장소와 배포 책임
 
-- 개인 GitHub 계정에서 하나의 공개 저장소를 운영한다. 기본 브랜치는 `main`이다. 라이브러리·derive·CLI·Board는 같은 Cargo 작업 공간에서 관리한다. React 예제는 별도 디렉터리에 둔다. 저장소 공개와 패키지 발행은 구분한다.
+- 개인 GitHub 계정에서 하나의 공개 저장소를 운영한다. 기본 브랜치는 `main`이다. 라이브러리·derive·CLI·Board·Shop은 같은 Cargo 작업 공간에서 관리한다. React 예제는 별도 디렉터리에 둔다. 저장소 공개와 패키지 발행은 구분한다.
 - 공동 유지관리자에게 이슈 분류·코드 관리·배포 권한을 나누거나 여러 저장소를 한 팀이 운영할 때 조직으로의 이전을 검토한다. 소유자 계정명을 제품 API·생성 코드에 넣지 않는다. 조직을 바꾸더라도 앱의 import와 CLI는 그대로 유지한다. [조직 역할](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization) · [저장소 이전](https://docs.github.com/en/repositories/creating-and-managing-repositories/transferring-a-repository)
 - 패키지를 발행하기 전에 소유자와 배포 권한, 보안 제보 창구, 버전 정책과 지원 종료 기준을 정한다.
 - 외부 설치 안내 전에는 목표 Rust 버전과 지원 환경을 명시한다. 실제 지원 OS·CPU와 DB 버전 범위, 성능 목표는 릴리스 후보로 확인한 것만 보장한다. [실험 버전](RESEARCH.md)은 지원 범위를 자동으로 정하지 않는다.
+
+[현재 배포 검토](RELEASE.md)에 버전, 실행한 조합, [보안 제보](../SECURITY.md)와 미결정을 기록한다. 정식 버전 발행과 저장소의 개발 상태는 구분한다.
 
 ## 변경 방법
 

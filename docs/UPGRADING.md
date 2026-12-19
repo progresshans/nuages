@@ -50,6 +50,7 @@ cargo run -- describe
 - 기존 `Policy` 구현과 `Resource::<Article>::new()`는 그대로 쓴다. 다른 크레이트에서 제공하는 모델에 앱 고유의 권한을 적용할 때는 [정책 타입](../examples/board/tests/flows/reuse.rs)을 고른다. 여러 번 추가한 `narrow`는 이전 조건과 AND로 연결된다.
 - 화면이 없는 기존 앱도 첨부를 유지할 수 있다. 저장 이력을 유지한 채 화면만 제거하려면 `App::api_only()`로 HTML 경로를 비활성화한다.
 - GET과 HEAD에서 받은 `Command`는 읽기 전용이다. 변경을 수행하는 뷰에서는 POST, CSRF 및 업무별 권한을 사용한다.
+- 기본 템플릿을 복사해 관리 동작을 직접 표시했다면 `publish_url`을 `action_url`로, `ui.publish(item)`을 `ui.action(item)`으로 바꾼다. 일반 리소스의 일괄 성공은 `completed`이며 게시판의 기존 승인 동작은 `published`를 유지한다. [예시](WEB.md#모델별-관리-작업과-표시)
 - 매크로와 런타임은 같은 버전을 사용한다. 생성된 내부 경로와 SQLx 타입은 앱이 직접 호출할 공개 API에 포함하지 않는다.
 
 ## 되돌리기

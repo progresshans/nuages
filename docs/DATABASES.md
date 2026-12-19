@@ -191,6 +191,8 @@ project.migrations().make_with(&[
 
 ### 중단과 재개
 
+PostgreSQL 17에서 `pg_dump`로 기존 미디어 테이블을 복원하면 배열 전체에 붙은 `varchar[]` → `text[]` 변환이 각 원소에 붙은 표기로 바뀔 수 있다. [카탈로그 비교](../crates/nuages/src/data/migration/server/postgres.rs)는 Nuages가 만든 `status`, `role`, `mime` 세 제약의 동등한 표기만 원래 지문으로 비교한다. 허용값 추가·제약 삭제는 [복원 회귀 검사](../crates/nuages/src/data/migration/server/tests.rs)에서 계속 거부한다. 복원 실패 시 저장된 지문을 직접 덮어쓰지 않는다. [백업 복원 절차](OPERATIONS.md#백업과-복원)
+
 | DB | 동시 실행과 중단 처리 |
 | --- | --- |
 | [SQLite](../crates/nuages/src/data/migration/sqlite.rs) | `BEGIN IMMEDIATE`로 쓰기를 예약한다. DDL과 이력 기록을 같은 트랜잭션 안에서 처리하며 실행 또는 최종 검사 실패 시 함께 롤백한다. |
