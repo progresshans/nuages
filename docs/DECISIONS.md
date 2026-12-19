@@ -83,7 +83,7 @@
 | 이미지 | image의 JPEG·PNG 디코딩·방향 보정·축소·재인코딩 | 초기 사진 사례에 필요한 포맷만 선택한다 | 대표 앱에서 변환 CPU·메모리·품질 차이가 반복될 때 |
 | 진단 | tracing 계열을 첫 후보로 평가 | 요청·DB·작업 간 연계 | 개인정보 제거, 검색과 수집 비용, 운영 환경 호환성 |
 
-파일·이미지의 구현은 [파일 관리 설계](FILES.md)와 [라이브러리 조사](RESEARCH.md)를 따른다. 여기에 적은 초기 선택은 설계 결정이다. 실제 의존성·버전은 구현 단계에서 잠근다.
+파일·이미지의 구현은 [파일 관리 설계](FILES.md)와 [라이브러리 조사](RESEARCH.md)를 따른다. 여기에 적은 초기 선택은 설계 결정이다. P0의 실제 의존성 및 기능은 [라이브러리 설정](../crates/nuages/Cargo.toml), 해석한 버전은 [잠금 파일](../Cargo.lock)에 있다. 현재 SQLx의 SQLite 경로를 제공한다.
 
 구현할 때 보안 공지·호환 버전·최소 Rust 버전·라이선스를 확인한다. 기본은 외부 라이브러리를 그대로 사용하는 것이다. 실제 한계가 확인되면 얇은 변환 계층, 업스트림 기여, 포크, 자체 구현 순으로 유지 비용과 효과를 비교한다. 코드를 가져오면 원본 버전·수정 내역·라이선스와 고지·업데이트 담당·대체 가능성을 남긴다.
 
@@ -115,11 +115,11 @@ Nuages는 **`MIT OR Apache-2.0`**을 채택했다. Rust 생태계에서 익숙�
 - **제3자 자료와 의존성**은 각 라이선스를 유지한다. 외부 코드를 복사하거나 템플릿·자산을 포함하면 출처와 수정 내역, 필요한 고지와 재배포 조건을 확인한다. 프로젝트의 라이선스가 외부 코드의 조건을 바꾸지 않는다.
 - **사용자 앱**의 독자적인 코드에는 앱 작성자가 라이선스를 정한다. CLI가 앱 프로젝트를 생성할 때 Nuages의 라이선스를 앱 전체의 기본값으로 지정하지 않는다. 생성물에 포함되는 템플릿 코드나 배포 자산에 필요한 고지는 함께 제공한다.
 
-Cargo 패키지를 만들 때 공개 크레이트의 `[package]`에 `license = "MIT OR Apache-2.0"`을 설정한다. 작업 공간에서 값을 상속해도 각 배포본에 두 라이선스 원문과 필요한 제3자 고지가 들어가야 한다. 첫 발행이나 패키지 구성 변경 때 [배포 파일](DELIVERY.md#공개-저장소와-패키지)을 확인한다. [Cargo 라이선스 표현](https://doc.rust-lang.org/cargo/reference/manifest.html#the-license-and-license-file-fields)
+현재 각 패키지는 [작업 공간](../Cargo.toml)의 `license = "MIT OR Apache-2.0"`을 상속하고 `publish = false`를 지정한다. 작업 공간에서 값을 상속해도 각 배포본에 두 라이선스 원문과 필요한 제3자 고지가 들어가야 한다. 첫 발행이나 패키지 구성 변경 때 [배포 파일](DELIVERY.md#공개-저장소와-패키지)을 확인한다. [Cargo 라이선스 표현](https://doc.rust-lang.org/cargo/reference/manifest.html#the-license-and-license-file-fields)
 
 ### 저장소와 배포 책임
 
-- 개인 GitHub 계정에서 하나의 공개 저장소를 운영한다. 기본 브랜치는 `main`이다. 라이브러리·derive·CLI·예제 앱은 같은 작업 공간에서 관리할 계획이다. 저장소 공개와 패키지 발행은 구분한다.
+- 개인 GitHub 계정에서 하나의 공개 저장소를 운영한다. 기본 브랜치는 `main`이다. 라이브러리·derive·CLI·Board는 같은 Cargo 작업 공간에서 관리한다. React 예제는 별도 디렉터리에 둔다. 저장소 공개와 패키지 발행은 구분한다.
 - 공동 유지관리자에게 이슈 분류·코드 관리·배포 권한을 나누거나 여러 저장소를 한 팀이 운영할 때 조직으로의 이전을 검토한다. 소유자 계정명을 제품 API·생성 코드에 넣지 않는다. 조직을 바꾸더라도 앱의 import와 CLI는 그대로 유지한다. [조직 역할](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization) · [저장소 이전](https://docs.github.com/en/repositories/creating-and-managing-repositories/transferring-a-repository)
 - 패키지를 발행하기 전에 소유자와 배포 권한, 보안 제보 창구, 버전 정책과 지원 종료 기준을 정한다.
 - 외부 설치 안내 전에는 목표 Rust 버전과 지원 환경을 명시한다. 실제 지원 OS·CPU와 DB 버전 범위, 성능 목표는 릴리스 후보로 확인한 것만 보장한다. [실험 버전](RESEARCH.md)은 지원 범위를 자동으로 정하지 않는다.

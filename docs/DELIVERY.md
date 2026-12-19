@@ -1,6 +1,25 @@
 # Nuages 개발 피드백과 CI
 
-**바뀐 동작의 실패를 잡는 가장 작은 검사부터 실행한다.** 예를 들어 폼과 JSON이 공유하는 검증 조건은 한 곳에서 확인한다. HTML의 오류 위치나 JSON의 필드 경로, DB의 저장 제약도 바뀌었다면 해당 경로를 추가로 본다. 이 문서는 기능별 선택 기준이다. 표 전체를 PR 체크리스트로 사용하지 않는다. 지금 실행할 수 있는 것은 [로컬 DB 도구](LOCAL_DEVELOPMENT.md)다. Nuages 본체와 원격 CI는 아직 없다.
+**바뀐 동작의 실패를 잡는 가장 작은 검사부터 실행한다.** 예를 들어 폼과 JSON이 공유하는 검증 조건은 한 곳에서 확인한다. HTML의 오류 위치나 JSON의 필드 경로, DB의 저장 제약도 바뀌었다면 해당 경로를 추가로 본다. 이 문서는 기능별 선택 기준이다. 표 전체를 PR 체크리스트로 사용하지 않는다. 지금은 Cargo로 SQLite 앱을 확인한다. 원격 워크플로는 아직 등록하지 않았다. [로컬 DB 도구](LOCAL_DEVELOPMENT.md)는 서버 DB가 필요한 작업에서 사용한다.
+
+## P0에서 검사 고르기
+
+저장소 루트에서 바꾼 기능에 맞는 명령을 고른다. 공통 코드를 고쳐 작업 공간 전체를 실행할 때는 앞의 개별 검사를 차례로 반복할 필요가 없다.
+
+| 변경 | 예시 |
+| --- | --- |
+| 모델·마이그레이션 | `cargo test --locked -p nuages --test storage` |
+| 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
+| 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
+| 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
+| CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new` |
+| 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --test flows` |
+| React의 요청과 충돌 처리 | `examples/react`에서 처음 한 번 `npm ci` 후 `npm test`. 묶음이 달라지면 `npm run build` |
+| 앱과 공유 API의 통합 | `cargo test --locked --workspace` |
+
+P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모듈로 묶었다. Cargo 메타데이터의 통합 테스트 대상이 9개에서 4개로 줄었다. 개별 사례는 모듈 필터로 실행한다. SQL 횟수를 관측하는 앱은 다른 테스트의 이벤트와 섞이지 않게 별도 실행 파일에 둔다. 이 수치는 링크 대상 수의 변화다. 원격 대기 시간이나 절감률은 아직 측정하지 않았다.
+
+실제 생성 앱은 독립된 Cargo 작업 공간이다. 같은 앱에서 명령을 반복할 때 빌드 캐시를 유지한다. 템플릿이나 CLI 전달 방식이 바뀌었으면 새 앱 하나를 생성해 실제 호출까지 확인한다. 매 변경마다 새 프로젝트·캐시·데이터베이스를 전부 만들지 않는다.
 
 ## AI와 병렬로 개발할 때
 
@@ -69,13 +88,13 @@
 ### 공개 저장소와 패키지
 
 - 공개 PR에는 변경한 동작과 확인 결과를 남긴다. [로컬 접속 정보와 원본 로그](LOCAL_DEVELOPMENT.md#공개-파일과-로컬-설정)는 제외한다. [기여 조건](../README.md#contributing)과 다른 조건이나 제3자 자료가 있으면 해당 변경에서 출처와 배포 권한을 확인한다.
-- 패키지가 생기면 첫 발행과 패키징 변경 시 해당 크레이트의 `license` 값이 `MIT OR Apache-2.0`인지 확인한다. [`cargo package --list`](https://doc.rust-lang.org/cargo/commands/cargo-package.html#option-cargo-package---list)로 포함 파일을 살피고 실제 배포본의 두 라이선스 원문과 필요한 제3자 고지를 확인한다. [라이선스와 기여](DECISIONS.md#라이선스와-기여)
+- 첫 발행과 패키징 변경 시 해당 크레이트의 `license` 값이 `MIT OR Apache-2.0`인지 확인한다. [`cargo package --list`](https://doc.rust-lang.org/cargo/commands/cargo-package.html#option-cargo-package---list)로 포함 파일을 살피고 실제 배포본의 두 라이선스 원문과 필요한 제3자 고지를 확인한다. [라이선스와 기여](DECISIONS.md#라이선스와-기여)
 - 저장소 공개만으로 크레이트를 발행하지 않는다. 일반 문서 변경에 패키지 빌드를 추가하거나 모든 PR에서 라이선스 문구를 고정하는 검사를 실행하지 않는다.
 
 ### 일상적인 DB 검사
 
 - 기본 루프는 Mac의 네이티브 Rust와 SQLite다. SQLite는 외부 DB 서버가 필요 없다. 매번 `./db test sqlite`를 선행 명령으로 붙이지 않는다.
-- `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 제품 테스트가 생기면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
+- `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 서버 DB 제품 테스트가 생기면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
 - DB 한 종류에서만 달라지는 동작은 그 엔진에서 재현한다. 공통 저장 동작을 세 엔진에 구현한 뒤에는 같은 구성의 테스트 파일을 재사용한다. DB 서버 버전이 추가돼도 매번 빌드하지 않는다. 인증 캐시·최초 설치·서버 설정을 보는 경우에만 별도의 새 환경을 준비한다.
 - 로컬에서 지나간 대표 사례를 근거로 실행하지 않은 Linux, 다른 서버 버전이나 다른 기능 구성을 성공으로 표시하지 않는다. 원격에서는 해당 러너의 서비스와 접속 설정을 사용하고 macOS용 OrbStack을 요구하지 않는다.
 
