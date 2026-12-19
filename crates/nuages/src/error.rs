@@ -1,0 +1,139 @@
+//! Errors shared by the runtime, storage and HTTP layers.
+//! Never use an error from a driver or an operating system as a client message.
+use serde::Serialize;
+use serde_json::{Value, json};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FieldError {
+    pub path: Vec<String>,
+    pub code: &'static str,
+    pub params: Value,
+}
+
+impl FieldError {
+    pub fn new(field: &str, code: &'static str) -> Self {
+        Self {
+            path: if field.is_empty() {
+                vec![]
+            } else {
+                vec![field.into()]
+            },
+            code,
+            params: json!({}),
+        }
+    }
+
+    pub fn with_params(mut self, params: Value) -> Self {
+        self.params = params;
+        self
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("invalid schema or configuration: {0}")]
+    Schema(String),
+    #[error("invalid request: {0}")]
+    Invalid(&'static str),
+    #[error("login required")]
+    LoginRequired,
+    #[error("invalid session or request origin")]
+    Csrf,
+    #[error("access denied")]
+    Forbidden,
+    #[error("not found")]
+    NotFound,
+    #[error("multiple results for a single-object query")]
+    MultipleObjects,
+    #[error("method not allowed")]
+    Method,
+    #[error("unique constraint violated")]
+    Duplicate,
+    #[error("reference or constraint conflict")]
+    Constraint,
+    #[error("a newer revision exists")]
+    StaleVersion,
+    #[error("request body too large")]
+    BodyLimit,
+    #[error("unsupported media type")]
+    UnsupportedMedia,
+    #[error("validation failed")]
+    Validation(Vec<FieldError>),
+    #[error("too many attempts; retry in {0}s")]
+    RateLimited(u64),
+    #[error("request timed out")]
+    Timeout,
+    #[error("temporarily unavailable")]
+    Unavailable,
+    #[error("the commit result is unknown; check the operation before retrying")]
+    CommitUnknown,
+    #[error("storage error")]
+    Storage,
+    #[error("internal error")]
+    Internal,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid structured data: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl Error {
+    pub fn field(name: &str, code: &'static str) -> Self {
+        Self::Validation(vec![FieldError::new(name, code)])
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.problem().1
+    }
+
+    pub fn status(&self) -> u16 {
+        self.problem().0
+    }
+
+    fn problem(&self) -> (u16, &'static str) {
+        match self {
+            Self::Invalid(_) => (400, "invalid_request"),
+            Self::LoginRequired => (401, "login_required"),
+            Self::Forbidden => (403, "forbidden"),
+            Self::Csrf => (403, "csrf_failed"),
+            Self::NotFound => (404, "not_found"),
+            Self::Method => (405, "method_not_allowed"),
+            Self::Timeout => (408, "request_timeout"),
+            Self::Duplicate => (409, "duplicate"),
+            Self::Constraint => (409, "constraint"),
+            Self::StaleVersion => (409, "stale_version"),
+            Self::BodyLimit => (413, "body_limit"),
+            Self::UnsupportedMedia => (415, "unsupported_media"),
+            Self::Validation(_) => (422, "validation_failed"),
+            Self::RateLimited(_) => (429, "rate_limited"),
+            Self::CommitUnknown => (500, "commit_unknown"),
+            Self::Unavailable => (503, "unavailable"),
+            _ => (500, "internal"),
+        }
+    }
+}
+
+impl From<sqlx::Error> for Error {
+    fn from(err: sqlx::Error) -> Self {
+        match &err {
+            sqlx::Error::RowNotFound => Self::NotFound,
+            sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => Self::Unavailable,
+            sqlx::Error::Database(e) if e.is_unique_violation() => Self::Duplicate,
+            sqlx::Error::Database(e) if e.is_foreign_key_violation() || e.is_check_violation() => {
+                Self::Constraint
+            }
+            // SQLite extended result codes keep SQLITE_BUSY/LOCKED in their low byte.
+            sqlx::Error::Database(e)
+                if e.code()
+                    .and_then(|c| c.parse::<u32>().ok())
+                    .is_some_and(|c| matches!(c & 255, 5 | 6)) =>
+            {
+                Self::Unavailable
+            }
+            _ => Self::Storage,
+        }
+    }
+}

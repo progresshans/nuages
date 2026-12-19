@@ -1,0 +1,39 @@
+{% for field in fields %}
+{% set name = field.name %}
+{% set id = 'field-' ~ name %}
+{% set value = values[name] %}
+{% set issues = errors|selectattr('path')|selectattr('path.0', 'equalto', name) if errors else [] %}
+{% set password_help = name == 'password' and kind in ['signup','confirm'] and min_password %}
+{% set label = field.label or t('new_password' if kind == 'confirm' and name == 'password' else name) %}
+{% set attrs -%}
+id="{{ id }}" name="{{ name }}"{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help %} aria-describedby="{{ id }}-info"{% endif %}
+{%- endset %}
+<div class="field">
+  <label for="{{ id }}">{{ label }}{% if not field.required %} <small>{{ t("optional") }}</small>{% endif %}</label>
+  {% if field.widget == 'textarea' %}
+  <textarea {{ attrs }} rows="{{ field.rows or (10 if name == 'content' else 4) }}" dir="auto">
+{{ value if value is not none else '' }}</textarea>
+  {% elif field.widget == 'checkbox' %}
+  <input type="checkbox" {{ attrs }} value="1"{% if value %} checked{% endif %}>
+  {% elif field.widget == 'select' %}
+  <select {{ attrs }}{% if field.multiple %} multiple{% endif %}>
+    {% for option in field.options %}
+    <option value="{{ option.value }}"{% if (field.multiple and value and option.value in value) or option.value == value %} selected{% endif %}>{{ option.label }}</option>
+    {% endfor %}
+  </select>
+  {% elif field.widget == 'password' %}
+  <input type="password" {{ attrs }}>
+  {% else %}
+  <input type="{{ 'email' if field.widget == 'email' else 'text' }}" {{ attrs }} value="{{ value if value is not none else '' }}" dir="auto"{% if name == 'username' %} autocapitalize="none" spellcheck="false"{% endif %}>
+  {% endif %}
+  {% if issues or field.help or password_help %}
+  <div id="{{ id }}-info">
+    {% if field.help %}<span class="help">{{ field.help }}</span>
+    {% elif password_help %}
+    <span class="help">{% if lang == 'en' %}Use at least {{ min_password }} characters.{% else %}{{ min_password }}자 이상 입력하세요.{% endif %}</span>
+    {% endif %}
+    {% for issue in issues %}<span class="invalid" data-code="{{ issue.code }}" data-path="{{ issue.path|join('.') }}">{{ ui.message(issue) }}</span>{% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endfor %}

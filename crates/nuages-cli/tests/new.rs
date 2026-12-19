@@ -1,0 +1,154 @@
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+
+fn cli(cwd: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nuages"));
+    command.current_dir(cwd).env_remove("NUAGES_SOURCE");
+    command
+}
+
+#[test]
+fn creates_a_standalone_project_with_a_relative_dependency() {
+    let tmp = tempdir().unwrap();
+    let result = cli(tmp.path())
+        .args(["new", "apps/my-board"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let dir = tmp.path().join("apps/my-board");
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    let dependency = manifest
+        .split("path = \"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(Path::new(dependency).is_relative());
+    assert_eq!(
+        dir.join(dependency).canonicalize().unwrap(),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../nuages")
+            .canonicalize()
+            .unwrap()
+    );
+    assert!(dir.join("src/main.rs").is_file());
+    assert!(dir.join("migrations").is_dir());
+    assert!(dir.join("licenses/nuages/LICENSE-MIT").is_file());
+    assert!(!dir.join("LICENSE").exists());
+    assert!(!dir.join(".local").exists());
+    assert!(
+        fs::read_to_string(dir.join(".gitignore"))
+            .unwrap()
+            .contains(".local/")
+    );
+}
+
+#[test]
+fn refuses_existing_paths_bad_names_and_missing_runtime() {
+    let tmp = tempdir().unwrap();
+    let board = tmp.path().join("board");
+    fs::create_dir(&board).unwrap();
+    fs::write(board.join("Cargo.toml"), "local data").unwrap();
+    for name in ["board", "bad name", "..", "-bad", "0invalid", ""] {
+        assert!(
+            !cli(tmp.path())
+                .args(["new", name])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(board.join("Cargo.toml")).unwrap(),
+        "local data"
+    );
+    let result = cli(tmp.path())
+        .env("NUAGES_SOURCE", tmp.path())
+        .args(["new", "newapp"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("NUAGES_SOURCE"));
+    assert!(!tmp.path().join("newapp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn forwards_arguments_verbatim_and_preserves_exit_status() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let cargo = tmp.path().join("cargo");
+    fs::write(&cargo, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\nexit 23\n").unwrap();
+    fs::set_permissions(cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(tmp.path().join("Cargo.toml"), "").unwrap();
+    let output = cli(tmp.path())
+        .env("PATH", tmp.path())
+        .args(["manage", "staff", "A B"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(23));
+    assert_eq!(
+        output.stdout,
+        b"<run>\n<--quiet>\n<-->\n<manage>\n<staff>\n<A B>\n"
+    );
+}
+
+#[test]
+fn subcommand_help_does_not_require_a_project_or_cargo() {
+    let tmp = tempdir().unwrap();
+    for args in [
+        &["run", "--help"][..],
+        &["check", "-h"],
+        &["manage", "staff", "--help"],
+        &["migrations", "apply", "-h"],
+        &["schema", "init", "--help"],
+        &["jobs", "--help"],
+        &["cleanup", "-h"],
+    ] {
+        let output = cli(tmp.path())
+            .env("PATH", tmp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(args[0]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn forwarding_to_another_copy_of_the_cli_stops_before_the_next_cargo_call() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let other = tmp.path().join("other-nuages");
+    fs::copy(env!("CARGO_BIN_EXE_nuages"), &other).unwrap();
+    fs::write(tmp.path().join("Cargo.toml"), "").unwrap();
+    let cargo = tmp.path().join("cargo");
+    // A second call exits immediately so a regression cannot loop the test.
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+if [ "$CARGO_CALLED" = yes ]; then exit 77; fi
+export CARGO_CALLED=yes
+shift 3
+exec "$OTHER_CLI" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = cli(tmp.path())
+        .env("PATH", tmp.path())
+        .env("OTHER_CLI", other)
+        .env_remove("CARGO_CALLED")
+        .arg("check")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("application directory"));
+}

@@ -1,0 +1,24 @@
+[package]
+name = "board"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = ["html", "images"]
+html = ["nuages/html"]
+images = ["nuages/images"]
+
+[dependencies]
+nuages.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+tokio.workspace = true
+serde_json.workspace = true
+
+[lib]
+name = "board_app"

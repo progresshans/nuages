@@ -1,0 +1,59 @@
+{% import "parts.html" as ui %}
+<!doctype html>
+<html lang="{{ 'en' if lang == 'en' else 'ko' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ heading }}{% endblock %} · {{ site or 'Nuages' }}</title>
+  {% if urls.css %}<link rel="stylesheet" href="{{ urls.css|local_url }}">{% endif %}
+  {% block head %}{% endblock %}
+</head>
+<body>
+<a class="skip" href="#main">{{ t("skip") }}</a>
+<header class="masthead">
+  <nav class="wrap bar" aria-label="{{ t('navigation') }}">
+    {% block brand %}
+    <a class="brand"{% if urls.list %} href="{{ urls.list|local_url }}"{% endif %}>
+      {{ ui.mark() }}<span>Nuages</span>
+    </a>
+    {% endblock %}
+    <div class="links">
+      {% if urls.list %}<a href="{{ urls.list|local_url }}"{% if section == 'list' %} aria-current="page"{% endif %}>{{ site or t("posts") }}</a>{% endif %}
+      {% if user and urls.admin %}<a href="{{ urls.admin|local_url }}"{% if section == 'admin' %} aria-current="page"{% endif %}>{{ t("admin") }}</a>{% endif %}
+    </div>
+    <div class="account">
+      {% if user %}
+        <bdi class="username">{{ user.username }}</bdi>
+        {% if urls.logout %}
+        <form method="post" action="{{ urls.logout|local_url }}">
+          {{ ui.csrf_input() }}
+          <button class="quiet" type="submit">{{ t("logout") }}</button>
+        </form>
+        {% endif %}
+        {% if urls.new and kind != 'new' and section != 'admin' and (section != 'list' or items or q or prev_url) %}
+        <a class="button" href="{{ urls.new|local_url }}">{{ ui.icon("pen") }}{{ t("new") }}</a>
+        {% endif %}
+      {% else %}
+        {% if urls.login and not account %}<a class="quiet" href="{{ urls.login|local_url }}">{{ t("login") }}</a>{% endif %}
+        {% if urls.signup and not account %}<a class="button" href="{{ urls.signup|local_url }}">{{ t("signup") }}</a>{% endif %}
+      {% endif %}
+    </div>
+  </nav>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+  {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+  {% block main %}{% endblock %}
+</main>
+<footer class="wrap footer">
+  {% block footer %}
+  <span>{{ ui.mark() }}Nuages</span>
+  {% if (urls.ko or urls.en) and not token %}
+  <div class="language">
+    {% if urls.ko %}<a lang="ko" hreflang="ko" href="{{ urls.ko|local_url }}"{% if lang != 'en' %} aria-current="true"{% endif %}>한국어</a>{% endif %}
+    {% if urls.en %}<a lang="en" hreflang="en" href="{{ urls.en|local_url }}"{% if lang == 'en' %} aria-current="true"{% endif %}>English</a>{% endif %}
+  </div>
+  {% endif %}
+  {% endblock %}
+</footer>
+</body>
+</html>

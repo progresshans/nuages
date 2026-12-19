@@ -1,0 +1,681 @@
+use std::{
+    any::TypeId,
+    collections::{BTreeMap, HashMap, HashSet},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    http::{Method, Uri},
+};
+use serde_json::Value;
+use sqlx::{
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+};
+
+use crate::{
+    Error, Result,
+    auth::{Accounts, Auth},
+    client::Client,
+    data::{Field, Migrations, Model},
+    effects::{self, Jobs},
+    resource::{Policy, Resource},
+    spec,
+    web::{self, BodyKind, Endpoint, Format, Response},
+};
+
+#[derive(Default)]
+pub(crate) struct Catalog {
+    pub paths: BTreeMap<String, String>,
+}
+
+struct ModelPlan {
+    rust_type: TypeId,
+    rust_name: &'static str,
+    mounted: bool,
+    fields: &'static [Field],
+    register: fn(Migrations) -> Migrations,
+    audit: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Registry {
+    models: BTreeMap<&'static str, ModelPlan>,
+    pub catalog: Catalog,
+    pub detail_templates: HashSet<&'static str>,
+    pub resources: HashSet<&'static str>,
+    pub endpoints: Vec<Endpoint>,
+    pub home: Option<String>,
+    pub requires_accounts: bool,
+    pub jobs: bool,
+    #[cfg(feature = "images")]
+    pub image_options: HashMap<&'static str, crate::ImageOptions>,
+}
+
+impl Registry {
+    pub(crate) fn mount<M: Model>(&mut self) -> Result<()> {
+        self.model::<M>()?;
+        self.models.get_mut(M::NAME).ok_or(Error::Internal)?.mounted = true;
+        Ok(())
+    }
+    pub(crate) fn model<M: Model>(&mut self) -> Result<()> {
+        if let Some(old) = self.models.get(M::NAME) {
+            if old.rust_type != TypeId::of::<M>() {
+                return Err(Error::Schema(format!("duplicate model {}", M::NAME)));
+            }
+            return Ok(());
+        }
+        self.models.insert(
+            M::NAME,
+            ModelPlan {
+                rust_type: TypeId::of::<M>(),
+                rust_name: M::RUST_NAME,
+                mounted: false,
+                fields: M::FIELDS,
+                register: Migrations::model::<M>,
+                audit: M::AUDIT_REQUIRED,
+            },
+        );
+        Ok(())
+    }
+}
+
+/// Configuration is owned per application; no global model or route inventory.
+pub struct App {
+    title: String,
+    accounts: Option<Accounts>,
+    registry: Registry,
+    failure: Option<Error>,
+    origin: Option<String>,
+    templates: BTreeMap<String, String>,
+    api_only: bool,
+    body_limit: usize,
+    read_timeout: Duration,
+    connections: u32,
+}
+
+impl App {
+    pub fn new(title: &str) -> Self {
+        Self {
+            title: title.to_owned(),
+            accounts: None,
+            registry: Registry::default(),
+            failure: None,
+            origin: None,
+            templates: BTreeMap::new(),
+            api_only: false,
+            body_limit: 2 * 1024 * 1024,
+            read_timeout: Duration::from_secs(30),
+            connections: 4,
+        }
+    }
+    pub fn accounts(mut self, accounts: Accounts) -> Self {
+        self.accounts = Some(accounts);
+        self
+    }
+    pub fn api_only(mut self) -> Self {
+        self.api_only = true;
+        self
+    }
+    pub fn origin(mut self, origin: &str) -> Self {
+        self.origin = Some(origin.trim_end_matches('/').to_owned());
+        self
+    }
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        self.body_limit = bytes;
+        self
+    }
+    pub fn read_timeout(mut self, duration: Duration) -> Self {
+        self.read_timeout = duration;
+        self
+    }
+    pub fn connections(mut self, count: u32) -> Self {
+        self.connections = count;
+        self
+    }
+    pub fn template(mut self, name: &str, source: &str) -> Self {
+        self.templates.insert(name.to_owned(), source.to_owned());
+        self
+    }
+    pub fn model<M: Model>(mut self) -> Self {
+        if let Err(e) = self.registry.model::<M>() {
+            self.failure = Some(e)
+        }
+        self
+    }
+    pub fn mount<M: Policy>(mut self, resource: Resource<M>) -> Self {
+        if let Err(e) = resource.install(&mut self.registry) {
+            self.failure = Some(e)
+        }
+        self
+    }
+    pub(crate) fn listener_origin(mut self, addr: SocketAddr) -> Self {
+        self.origin.get_or_insert_with(|| format!("http://{addr}"));
+        self
+    }
+    pub(crate) fn for_cli(mut self, dir: PathBuf) -> Self {
+        self.accounts = self.accounts.map(|a| a.for_cli(dir));
+        self
+    }
+
+    /// Create the application definition without touching the database.
+    pub fn project(mut self, root: impl Into<PathBuf>) -> Result<Project> {
+        if let Some(e) = self.failure.take() {
+            return Err(e);
+        }
+        let root = root.into();
+        if self.title.trim().is_empty()
+            || self.connections == 0
+            || self.body_limit == 0
+            || self.read_timeout.is_zero()
+        {
+            return Err(Error::Invalid("invalid application settings"));
+        }
+        let public_origin = self
+            .origin
+            .unwrap_or_else(|| "http://127.0.0.1:8000".to_owned());
+        let origin: Uri = public_origin
+            .parse()
+            .map_err(|_| Error::Invalid("origin"))?;
+        let authority = origin.authority().ok_or(Error::Invalid("origin"))?;
+        let secure = origin.scheme_str() == Some("https");
+        let local = matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]");
+        if !(secure || (origin.scheme_str() == Some("http") && local))
+            || authority.as_str().contains('@')
+            || origin.query().is_some()
+            || origin.path() != "/"
+        {
+            return Err(Error::Schema(
+                "use an HTTPS origin or a loopback HTTP origin without a path".into(),
+            ));
+        }
+        let mut reg = self.registry;
+        if reg.requires_accounts && self.accounts.is_none() {
+            return Err(Error::Schema("this resource requires accounts".into()));
+        }
+        if self.api_only {
+            reg.endpoints.retain(|e| e.format != Format::Html);
+            reg.home = None;
+        }
+        let html = reg.endpoints.iter().any(|r| r.format == Format::Html);
+        if html && !cfg!(feature = "html") {
+            return Err(Error::Schema(
+                "enable the html feature or select api_only".into(),
+            ));
+        }
+        #[cfg(feature = "html")]
+        let renderer = if html {
+            let templates = crate::ui::Renderer::new(&self.templates)?;
+            for name in &reg.detail_templates {
+                templates.check(name)?;
+            }
+            Some(templates)
+        } else {
+            None
+        };
+
+        let mut migrations = Migrations::new(root.join("migrations"));
+        let mut storage = HashSet::new();
+        for m in reg.models.values() {
+            if !m.mounted && !m.audit {
+                storage.insert(m.rust_type);
+            } else if m.fields.iter().any(|f| {
+                matches!(
+                    f.on_delete,
+                    Some(crate::data::OnDelete::Cascade | crate::data::OnDelete::SetNull)
+                )
+            }) {
+                return Err(Error::Schema("a mounted or audited child must use Restrict until cascades can run its policy".into()));
+            }
+        }
+        self.accounts = self.accounts.map(|a| a.for_web(html));
+        if let Some(accounts) = &self.accounts {
+            accounts.validate()?;
+            for m in reg.models.values() {
+                for f in m
+                    .fields
+                    .iter()
+                    .filter(|f| f.from_actor || !f.related.is_empty())
+                {
+                    if f.target != Some(accounts.user_table()) {
+                        return Err(Error::Schema(format!(
+                            "{} must refer to the configured account model",
+                            f.name
+                        )));
+                    }
+                }
+            }
+            migrations = migrations.module("accounts", accounts.schema()?);
+            web::register_accounts(&mut reg.endpoints, accounts, html);
+        }
+        if reg.models.values().any(|m| m.audit) {
+            migrations = migrations.module("audit", effects::AUDIT_SCHEMA);
+        }
+        if reg.jobs {
+            migrations = migrations.module("outbox", effects::JOB_SCHEMA);
+        }
+        #[cfg(feature = "images")]
+        if !reg.image_options.is_empty() {
+            migrations = migrations.module("media", crate::media::SCHEMA);
+        }
+        for info in reg.models.values() {
+            migrations = (info.register)(migrations)
+        }
+        #[cfg(feature = "html")]
+        if html {
+            reg.endpoints.push(Endpoint::new(
+                "nuages_css",
+                Method::GET,
+                "/static/nuages.css",
+                Format::Static,
+                BodyKind::Empty,
+                None,
+                |_| async { Ok(Response::bytes(crate::ui::CSS, "text/css; charset=utf-8")) },
+            ));
+        }
+        if let Some(ref home) = reg.home
+            && home != "/"
+            && !reg.endpoints.iter().any(|e| e.path == "/")
+        {
+            reg.endpoints.push(Endpoint::new(
+                "home",
+                Method::GET,
+                "/",
+                Format::Static,
+                BodyKind::Empty,
+                None,
+                |ctx| async move {
+                    Response::redirect(ctx.state.home.as_deref().ok_or(Error::NotFound)?)
+                },
+            ));
+        }
+        reg.endpoints.push(Endpoint::new(
+            "openapi",
+            Method::GET,
+            "/openapi.json",
+            Format::Static,
+            BodyKind::Empty,
+            None,
+            |ctx| async move {
+                Ok(Response::bytes(
+                    ctx.state.openapi.clone(),
+                    "application/json",
+                ))
+            },
+        ));
+        reg.catalog.index(&reg.endpoints)?;
+        let api = spec::document(&self.title, secure, self.accounts.as_ref(), &reg.endpoints)?;
+        let project = Project {
+            root,
+            migrations,
+            models: reg.models,
+            accounts: self.accounts,
+            routes: reg.endpoints,
+            connections: self.connections,
+            #[cfg(feature = "images")]
+            image_options: reg.image_options,
+            definition: Definition {
+                title: self.title,
+                home: reg.home,
+                catalog: reg.catalog,
+                storage: Arc::new(storage),
+                body_limit: self.body_limit,
+                read_timeout: self.read_timeout,
+                origin: public_origin,
+                host: authority.as_str().to_owned(),
+                secure,
+                openapi: serde_json::to_vec(&api)?.into(),
+                api,
+                jobs: reg.jobs,
+                #[cfg(feature = "html")]
+                renderer,
+            }
+            .into(),
+        };
+        project.check()?;
+        Ok(project)
+    }
+
+    pub fn run(self) -> Result<()> {
+        crate::commands::run(self)
+    }
+}
+
+pub(crate) struct Definition {
+    pub title: String,
+    storage: Arc<HashSet<TypeId>>,
+    pub catalog: Catalog,
+    pub home: Option<String>,
+    pub body_limit: usize,
+    pub read_timeout: Duration,
+    pub origin: String,
+    pub host: String,
+    pub secure: bool,
+    pub openapi: axum::body::Bytes,
+    api: Value,
+    jobs: bool,
+    #[cfg(feature = "html")]
+    renderer: Option<crate::ui::Renderer>,
+}
+
+pub struct Project {
+    root: PathBuf,
+    models: BTreeMap<&'static str, ModelPlan>,
+    accounts: Option<Accounts>,
+    migrations: Migrations,
+    routes: Vec<Endpoint>,
+    connections: u32,
+    definition: Arc<Definition>,
+    #[cfg(feature = "images")]
+    image_options: HashMap<&'static str, crate::ImageOptions>,
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)?;
+    if !std::fs::symlink_metadata(path)?.is_dir() {
+        return Err(Error::Schema(
+            "local data must reside in a real directory".into(),
+        ));
+    }
+    Ok(())
+}
+
+impl Project {
+    pub fn check(&self) -> Result<()> {
+        self.migrations.validate()
+    }
+    pub fn describe(&self) -> Value {
+        self.definition.api.clone()
+    }
+    pub fn migrations(&self) -> &Migrations {
+        &self.migrations
+    }
+    pub fn database_path(&self) -> PathBuf {
+        self.root.join(".local/nuages.sqlite3")
+    }
+
+    pub fn schema(&self, name: &str) -> Result<String> {
+        let mut matching = self
+            .models
+            .iter()
+            .filter(|(n, _)| **n == name || n.rsplit('.').next() == Some(name));
+        let Some((label, info)) = matching.next() else {
+            return Err(Error::NotFound);
+        };
+        if matching.next().is_some() {
+            return Err(Error::MultipleObjects);
+        }
+        let fields = info
+            .fields
+            .iter()
+            .filter(|f| f.readable)
+            .map(|f| f.name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if fields.is_empty() {
+            return Err(Error::Schema(format!(
+                "{label}: no readable schema declared"
+            )));
+        }
+        let ty = info.rust_name;
+        Ok(format!(
+            "schema!({ty}View for {ty}, fields({fields}), read_only);"
+        ))
+    }
+
+    async fn connect(&self, create: bool) -> Result<SqlitePool> {
+        let path = self.database_path();
+        if create {
+            private_dir(&self.root.join(".local"))?
+        }
+        if !create && !path.is_file() {
+            return Err(Error::Schema(
+                "run nuages migrations apply before starting the app".into(),
+            ));
+        }
+        let db = SqliteConnectOptions::new()
+            .filename(path)
+            .foreign_keys(true)
+            .create_if_missing(create)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5));
+        Ok(SqlitePoolOptions::new()
+            .max_connections(self.connections)
+            .connect_with(db)
+            .await?)
+    }
+
+    pub async fn migration_command(&self, name: &str) -> Result<String> {
+        if name == "make" {
+            return Ok(self
+                .migrations
+                .make()?
+                .map(|p| {
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .unwrap_or_else(|| "No changes.".into()));
+        }
+        if !matches!(name, "plan" | "apply" | "status") {
+            return Err(Error::Invalid("migration command"));
+        }
+        // Planning an uninstalled app must not create a project database.
+        let pool = if name != "apply" && !self.database_path().try_exists()? {
+            SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await?
+        } else {
+            self.connect(name == "apply").await?
+        };
+        let result = async {
+            let mut conn = pool.acquire().await?;
+            match name {
+                "apply" => Ok(format!(
+                    "Applied {} migration(s).",
+                    self.migrations.apply(&mut conn).await?
+                )),
+                "plan" => self.migrations.plan(&mut conn).await,
+                _ => self.migrations.status(&mut conn).await,
+            }
+        }
+        .await;
+        pool.close().await;
+        result
+    }
+
+    pub async fn start(&self) -> Result<Application> {
+        let pool = self.connect(false).await?;
+        {
+            let mut conn = pool.acquire().await?;
+            self.migrations.check(&mut conn).await?;
+        }
+        let auth = self
+            .accounts
+            .clone()
+            .map(|a| Auth::new(pool.clone(), a))
+            .transpose()?;
+        #[cfg(feature = "images")]
+        let media = {
+            let mut media = HashMap::new();
+            for (&name, options) in &self.image_options {
+                media.insert(
+                    name,
+                    crate::media::Media::new(
+                        pool.clone(),
+                        self.root.join(".local/media"),
+                        options.clone(),
+                    )?,
+                );
+            }
+            media
+        };
+        let state = Arc::new(Runtime {
+            definition: self.definition.clone(),
+            pool,
+            auth,
+            receipts: Default::default(),
+            #[cfg(feature = "images")]
+            media,
+        });
+        let router = web::router(state.clone(), &self.routes)?;
+        Ok(Application { state, router })
+    }
+}
+
+pub(crate) struct Runtime {
+    receipts: std::sync::Mutex<HashMap<(i64, &'static str), Receipt>>,
+    definition: Arc<Definition>,
+    pub pool: SqlitePool,
+    pub auth: Option<Auth>,
+    #[cfg(feature = "images")]
+    pub media: HashMap<&'static str, crate::media::Media>,
+}
+impl std::ops::Deref for Runtime {
+    type Target = Definition;
+    fn deref(&self) -> &Definition {
+        &self.definition
+    }
+}
+impl Runtime {
+    #[cfg(feature = "html")]
+    pub fn render(&self, name: &str, data: &Value, status: u16) -> Result<Response> {
+        let html = self
+            .renderer
+            .as_ref()
+            .ok_or(Error::NotFound)?
+            .render(name, data)?;
+        Response::html(status, html)
+    }
+    #[cfg(not(feature = "html"))]
+    pub fn render(&self, _: &str, _: &Value, _: u16) -> Result<Response> {
+        Err(Error::NotFound)
+    }
+}
+
+pub struct Application {
+    state: Arc<Runtime>,
+    router: Router,
+}
+
+impl Application {
+    pub fn auth(&self) -> Result<&Auth> {
+        self.state.auth.as_ref().ok_or(Error::NotFound)
+    }
+    pub fn jobs(&self) -> Option<Jobs> {
+        self.state.jobs.then(|| Jobs(self.state.pool.clone()))
+    }
+    /// Trusted local operations for registered storage-only models. Resources
+    /// exposed through HTTP and mandatory audit models cannot be accessed here.
+    pub async fn transaction(&self) -> Result<crate::data::Transaction> {
+        crate::data::Transaction::begin(&self.state.pool, self.state.storage.clone()).await
+    }
+    pub fn client(&self) -> Client {
+        Client::new(self.router.clone(), &self.state.origin)
+    }
+    pub async fn close(self) {
+        self.state.pool.close().await
+    }
+    pub async fn cleanup(&self) -> Result<usize> {
+        #[cfg(feature = "images")]
+        if let Some(media) = self.state.media.values().next() {
+            return media.cleanup().await;
+        }
+        Ok(0)
+    }
+
+    pub async fn serve(self, addr: SocketAddr) -> Result<()> {
+        self.serve_on(tokio::net::TcpListener::bind(addr).await?)
+            .await
+    }
+
+    pub(crate) async fn serve_on(self, socket: tokio::net::TcpListener) -> Result<()> {
+        println!(
+            "{} listening on http://{}",
+            self.state.title,
+            socket.local_addr()?
+        );
+        let jobs = self.jobs();
+        let serve = axum::serve(socket, self.router.clone())
+            .with_graceful_shutdown(shutdown())
+            .into_future();
+        tokio::pin!(serve);
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let result = loop {
+            tokio::select! {
+                result=&mut serve=>break result,
+                _=tick.tick(), if jobs.is_some() => {
+                    if let Some(jobs)=&jobs {
+                        for _ in 0..16 {
+                            match jobs.deliver_one().await {
+                                Ok(true)=>{},
+                                Ok(false)=>break,
+                                Err(e)=>{tracing::warn!(code=e.code(),"notification delivery deferred");break}
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        self.close().await;
+        result.map_err(Error::from)
+    }
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+struct Receipt {
+    at: std::time::Instant,
+    request: String,
+    results: Value,
+}
+impl Runtime {
+    pub fn remember(
+        &self,
+        actor: i64,
+        resource: &'static str,
+        id: &str,
+        results: Value,
+    ) -> Result<()> {
+        let mut receipts = self.receipts.lock().map_err(|_| Error::Internal)?;
+        receipts.retain(|_, v| v.at.elapsed() < Duration::from_secs(300));
+        receipts.insert(
+            (actor, resource),
+            Receipt {
+                at: std::time::Instant::now(),
+                request: id.to_owned(),
+                results,
+            },
+        );
+        Ok(())
+    }
+    pub fn results(&self, actor: i64, resource: &'static str, id: &str) -> Result<Value> {
+        let receipts = self.receipts.lock().map_err(|_| Error::Internal)?;
+        Ok(receipts
+            .get(&(actor, resource))
+            .filter(|v| v.request == id && v.at.elapsed() < Duration::from_secs(300))
+            .map(|v| v.results.clone())
+            .unwrap_or(Value::Null))
+    }
+}

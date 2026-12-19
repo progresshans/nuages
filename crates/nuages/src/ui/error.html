@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ status }} · {{ t("error") }}{% endblock %}
+{% block main %}
+<div class="failure" data-code="{{ code }}">
+  <strong>{{ status }}</strong>
+  <h1>{{ message or t(code) }}</h1>
+  {{ ui.problems() }}
+  {% if request_id %}<p>{{ t("request_id") }} <code>{{ request_id }}</code></p>{% endif %}
+  {% if status == 401 and urls.login %}
+  <a class="button" href="{{ urls.login|local_url }}">{{ t("login") }}</a>
+  {% elif urls.list %}
+  <a class="button secondary" href="{{ urls.list|local_url }}">{{ ui.icon("back") }}{{ t("back") }}</a>
+  {% endif %}
+</div>
+{% endblock %}

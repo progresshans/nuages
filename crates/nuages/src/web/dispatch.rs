@@ -1,0 +1,315 @@
+use std::{collections::BTreeMap, error::Error as _, sync::Arc, time::Instant};
+
+use axum::{
+    body::to_bytes,
+    extract::{FromRequestParts, Path, Request},
+    http::{HeaderMap, HeaderValue, Method, header},
+    response::Response as HttpResponse,
+};
+use http_body_util::LengthLimitError;
+use rand::{RngCore, rngs::OsRng};
+use tokio::time::timeout;
+
+use super::{BodyKind, Context, Endpoint, Format, Response, response::problem};
+use crate::{Error, Result, app::Runtime, auth, input};
+
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .map(|v| v.to_str())
+        .transpose()
+        .map_err(|_| Error::Invalid("header"))?;
+    if values.next().is_some() {
+        return Err(Error::Invalid("duplicate header"));
+    }
+    Ok(value)
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
+    let mut token = None;
+    for value in headers.get_all(header::COOKIE) {
+        for pair in value
+            .to_str()
+            .map_err(|_| Error::Invalid("cookie"))?
+            .split(';')
+        {
+            if let Some((k, v)) = pair.trim().split_once('=')
+                && k == name
+                && token.replace(v).is_some()
+            {
+                return Err(Error::Invalid("duplicate cookie"));
+            }
+        }
+    }
+    Ok(token)
+}
+
+fn check_host(req: &Request, state: &Runtime) -> Result<()> {
+    let host = single(req.headers(), "host")?.or_else(|| req.uri().authority().map(|a| a.as_str()));
+    if host.is_none_or(|h| !h.eq_ignore_ascii_case(&state.host))
+        || req
+            .uri()
+            .authority()
+            .is_some_and(|a| !a.as_str().eq_ignore_ascii_case(&state.host))
+    {
+        return Err(Error::Invalid("untrusted host"));
+    }
+    Ok(())
+}
+
+fn request_id() -> String {
+    let mut id = [0; 16];
+    OsRng.fill_bytes(&mut id);
+    hex::encode(id)
+}
+
+fn finish(mut response: Response, id: &str, ko: bool) -> HttpResponse {
+    let h = response.0.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(id) {
+        h.insert("x-request-id", value);
+    }
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    h.insert(
+        header::CONTENT_LANGUAGE,
+        HeaderValue::from_static(if ko { "ko" } else { "en" }),
+    );
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    // Native form POSTs need an Origin. Do not transmit path/query values
+    // (including reset links), or null the Origin with no-referrer.
+    h.insert("referrer-policy", HeaderValue::from_static("strict-origin"));
+    h.insert("content-security-policy",HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"));
+    response.0
+}
+
+pub(super) async fn other(
+    state: Arc<Runtime>,
+    req: Request,
+    allow: Option<Arc<str>>,
+    options: bool,
+) -> HttpResponse {
+    let id = request_id();
+    let mut res = if let Err(e) = check_host(&req, &state) {
+        problem(&e, &id, true, None)
+    } else if options {
+        Response::empty()
+    } else {
+        problem(
+            &if allow.is_some() {
+                Error::Method
+            } else {
+                Error::NotFound
+            },
+            &id,
+            true,
+            None,
+        )
+    };
+    if let Some(allow) = allow
+        && let Ok(value) = HeaderValue::from_str(&allow)
+    {
+        res.0.headers_mut().insert(header::ALLOW, value);
+    }
+    finish(res, &id, true)
+}
+
+pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request) -> HttpResponse {
+    let start = Instant::now();
+    let id = request_id();
+    let mut ko = true;
+    let failure = |e: &Error, lang: bool| {
+        // Keep even malformed form submissions in the HTML flow. No submitted
+        // body, cookie or request-derived location is passed to this template.
+        let context = (ep.format == Format::Html).then(|| Context {
+            state: state.clone(),
+            params: BTreeMap::new(),
+            session: None,
+            query: input::Fields::new(),
+            data: input::Fields::new(),
+            path: "/".into(),
+            id: id.clone(),
+            form: true,
+            ko: lang,
+            #[cfg(feature = "images")]
+            upload: None,
+        });
+        problem(e, &id, lang, context.as_ref())
+    };
+    let result = match prepare(&state, &ep, req, &id, &mut ko).await {
+        Ok((ctx, fresh, lang)) => {
+            let form = ctx.form;
+            let mut response = match (ep.handler)(ctx).await {
+                Ok(res) => res,
+                Err(e) => failure(&e, ko),
+            };
+            if let Some(new) = fresh
+                && !response.0.headers().contains_key(header::SET_COOKIE)
+                && let Ok(value) = HeaderValue::from_str(&new)
+            {
+                response.0.headers_mut().append(header::SET_COOKIE, value);
+            }
+            if lang && form {
+                let flag = if state.secure { "; Secure" } else { "" };
+                let value = format!(
+                    "nuages_lang={}; Path=/; HttpOnly; SameSite=Lax{flag}",
+                    if ko { "ko" } else { "en" }
+                );
+                if let Ok(value) = HeaderValue::from_str(&value) {
+                    response.0.headers_mut().append(header::SET_COOKIE, value);
+                }
+            }
+            response
+        }
+        Err(error) => failure(&error, ko),
+    };
+    tracing::info!(request_id=%id,route=%ep.name,status=result.0.status().as_u16(),elapsed_us=start.elapsed().as_micros() as u64,"response");
+    finish(result, &id, ko)
+}
+
+async fn prepare(
+    state: &Arc<Runtime>,
+    ep: &Endpoint,
+    req: Request,
+    id: &str,
+    ko: &mut bool,
+) -> Result<(Context, Option<String>, bool)> {
+    check_host(&req, state)?;
+    let mut query = input::encoded(req.uri().query().unwrap_or("").as_bytes(), None)?;
+    let lang = query.remove("lang");
+    let preference = lang
+        .as_ref()
+        .and_then(|s| s.as_str())
+        .or(cookie(req.headers(), "nuages_lang")?);
+    *ko = match preference {
+        Some("ko") => true,
+        Some("en") => false,
+        Some(_) if lang.is_some() => return Err(Error::Invalid("language")),
+        _ => !req
+            .headers()
+            .get(header::ACCEPT_LANGUAGE)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().starts_with("en")),
+    };
+    let mutation = !matches!(*req.method(), Method::GET | Method::HEAD);
+    let form = ep.format == Format::Html;
+    if mutation && single(req.headers(), "origin")? != Some(&state.origin) {
+        return Err(Error::Csrf);
+    }
+    let raw_cookie = cookie(req.headers(), auth::cookie_name(state.secure))?;
+    let mut fresh = None;
+    let session = if let Some(auth) = &state.auth
+        && ep.format != Format::Static
+    {
+        if mutation {
+            let session = auth
+                .existing_session(raw_cookie.ok_or(Error::Csrf)?)
+                .await?
+                .ok_or(Error::Csrf)?;
+            if !form {
+                session.verify_csrf(single(req.headers(), "x-csrf-token")?.ok_or(Error::Csrf)?)?;
+            }
+            Some(session)
+        } else if form || ep.name == "session" {
+            let session = auth.session(raw_cookie).await?;
+            if raw_cookie != Some(session.token()) {
+                fresh = Some(auth::cookie_value(Some(&session), state.secure))
+            }
+            Some(session)
+        } else if let Some(cookie) = raw_cookie {
+            auth.existing_session(cookie).await?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let (mut parts, body) = req.into_parts();
+    let params = if ep.path.contains('{') {
+        Path::<BTreeMap<String, String>>::from_request_parts(&mut parts, &())
+            .await
+            .map_err(|_| Error::Invalid("path"))?
+            .0
+    } else {
+        BTreeMap::new()
+    };
+    let mut ctx = Context {
+        state: state.clone(),
+        params,
+        session,
+        query,
+        data: input::Fields::new(),
+        path: parts.uri.path().to_owned(),
+        id: id.to_owned(),
+        form,
+        ko: *ko,
+        #[cfg(feature = "images")]
+        upload: None,
+    };
+    if mutation {
+        timeout(
+            state.read_timeout,
+            read(&mut ctx, ep.body, Request::from_parts(parts, body)),
+        )
+        .await
+        .map_err(|_| Error::Timeout)??;
+        if form {
+            let token = ctx.data.remove("csrf").ok_or(Error::Csrf)?;
+            ctx.session()?
+                .verify_csrf(token.as_str().ok_or(Error::Csrf)?)?;
+        }
+    }
+    Ok((ctx, fresh, lang.is_some()))
+}
+
+async fn read(ctx: &mut Context, kind: BodyKind, req: Request) -> Result<()> {
+    #[cfg(feature = "images")]
+    if let BodyKind::Upload { limit } = kind {
+        let (data, file) = super::upload::receive(req, limit, ctx.form).await?;
+        ctx.data = data;
+        ctx.upload = Some(file);
+        return Ok(());
+    }
+    let expected = match kind {
+        BodyKind::Empty => None,
+        BodyKind::Form | BodyKind::Selection => Some("application/x-www-form-urlencoded"),
+        BodyKind::Json => Some("application/json"),
+        #[cfg(feature = "images")]
+        BodyKind::Upload { .. } => return Err(Error::Internal),
+    };
+    if let Some(mime) = expected
+        && single(req.headers(), "content-type")?
+            .and_then(|s| s.split(';').next())
+            .is_none_or(|s| !s.trim().eq_ignore_ascii_case(mime))
+    {
+        return Err(Error::UnsupportedMedia);
+    }
+    let bytes = to_bytes(req.into_body(), ctx.state.body_limit)
+        .await
+        .map_err(|e| {
+            if e.source().is_some_and(|s| s.is::<LengthLimitError>()) {
+                Error::BodyLimit
+            } else {
+                Error::Invalid("body interrupted")
+            }
+        })?;
+    ctx.data = match kind {
+        BodyKind::Json => input::json(&bytes)?,
+        BodyKind::Form | BodyKind::Selection => input::encoded(
+            &bytes,
+            if kind == BodyKind::Selection {
+                Some("selected")
+            } else {
+                None
+            },
+        )?,
+        _ if bytes.is_empty() => input::Fields::new(),
+        _ => return Err(Error::Invalid("unexpected body")),
+    };
+    Ok(())
+}

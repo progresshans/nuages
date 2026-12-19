@@ -1,0 +1,50 @@
+//! A user application. All framework imports come from the public facade.
+mod articles;
+mod views;
+
+use articles::{Article, PUBLISH, publish};
+use nuages::prelude::*;
+
+schema!(ArticleCard for Article, fields(id, title, author), read_only);
+
+pub fn app() -> App {
+    let posts = Resource::<Article>::new()
+        .name("board.articles")
+        .api("/api/articles/")
+        .list_view("mine", "/api/mine/", views::mine)
+        .search(Article::TITLE)
+        .filter_by(Article::PUBLISHED)
+        .order_by(Article::ID.desc())
+        .page_size(10)
+        .action(PUBLISH, "publish", publish)
+        .notify(PUBLISH);
+
+    #[cfg(feature = "html")]
+    let posts = posts.pages("/articles/").article_layout().admin(
+        Admin::at("/admin/articles/")
+            .column(Article::TITLE)
+            .column(Article::AUTHOR)
+            .column(Article::PUBLISHED)
+            .action(PUBLISH)
+            .bulk_action(PUBLISH),
+    );
+
+    #[cfg(feature = "images")]
+    let posts = posts.cover(ImageOptions::default());
+
+    let cards = Resource::<Article>::new()
+        .name("board.cards")
+        .schema::<ArticleCard>()
+        .narrow(|_| Article::PUBLISHED.eq(true))
+        .api("/api/cards/");
+
+    App::new("Board")
+        .accounts(
+            Accounts::username()
+                .signup()
+                .password_confirmation()
+                .local_mailbox(),
+        )
+        .mount(posts)
+        .mount(cards)
+}

@@ -1,0 +1,150 @@
+//! A storage-only consumer needs the application facade and no database driver.
+use nuages::prelude::*;
+use tempfile::tempdir;
+
+#[derive(Model)]
+#[model(name = "catalog.Tag", table = "catalog_tag")]
+struct Tag {
+    id: Key<Tag>,
+    #[column(unique, max_len = 60)]
+    name: String,
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Link", table = "catalog_link")]
+struct Link {
+    id: Key<Link>,
+    #[column(on_delete=Restrict)]
+    tag: Ref<Tag>,
+}
+
+async fn duplicate(app: &Application) -> Result<()> {
+    let mut tx = app.transaction().await?;
+    for _ in 0..2 {
+        tx.insert::<Tag>(vec![Tag::NAME.set("already used".into())])
+            .await?;
+    }
+    tx.commit().await
+}
+
+#[tokio::test]
+async fn one_application_connection_for_typed_crud_and_rollback() -> Result<()> {
+    let root = tempdir()?;
+    let project = App::new("Catalog")
+        .connections(1)
+        .model::<Tag>()
+        .model::<Link>()
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    assert!(matches!(duplicate(&app).await, Err(Error::Duplicate)));
+    let all = Query::<Tag>::new(Filter::all()).order_by(Tag::ID.desc());
+    let mut tx = app.transaction().await?;
+    assert!(!tx.exists(&all).await?);
+    let tag = tx
+        .insert::<Tag>(
+            TagCreate {
+                name: "news".into(),
+            }
+            .into_assignments(),
+        )
+        .await?;
+    let link = tx
+        .insert::<Link>(vec![Link::TAG.set(Ref::new(tag.id))])
+        .await?;
+    let linked = all
+        .clone()
+        .filter(Filter::related(Link::TAG, Filter::all()));
+    assert_eq!(tx.keys(&linked).await?, vec![tag.id]);
+    assert_eq!(tx.get(&all, tag.id).await?.name, "news");
+    assert_eq!(tx.page(&all, 1, 10).await?.items[0].id, tag.id);
+    let patch = TagPatch {
+        name: Change::Set("events".into()),
+    };
+    tx.update(&all, tag.id, None, patch.into_assignments())
+        .await?;
+    tx.commit().await?;
+
+    let mut tx = app.transaction().await?;
+    assert_eq!(tx.one(&linked).await?.name, "events");
+    let links = Query::<Link>::new(Filter::all());
+    tx.delete(&links, link.id, None).await?;
+    tx.delete(&all, tag.id, None).await?;
+    assert_eq!(tx.count(&all).await?, 0);
+    tx.rollback().await?;
+    app.close().await;
+
+    let restarted = project.start().await?;
+    let mut tx = restarted.transaction().await?;
+    assert_eq!(tx.first(&linked).await?.unwrap().id, tag.id);
+    assert_eq!(tx.all(&links).await?.len(), 1);
+    tx.commit().await?;
+    restarted.close().await;
+    Ok(())
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Resource", table = "catalog_resource")]
+#[schema(fields(id))]
+struct Mounted {
+    id: Key<Mounted>,
+    #[column(on_delete=Restrict)]
+    link: Ref<Link>,
+}
+
+impl Policy for Mounted {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::none()
+    }
+}
+
+#[derive(Model)]
+#[model(name="catalog.Log",table="catalog_log",audit=Required)]
+struct Audited {
+    id: Key<Audited>,
+    text: String,
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Shadow", table = "catalog_resource")]
+struct Shadow {
+    id: Key<Shadow>,
+}
+
+#[tokio::test]
+async fn direct_storage_rejects_unregistered_mounted_and_audited_types_even_in_subqueries()
+-> Result<()> {
+    let root = tempdir()?;
+    let resource = Resource::<Mounted>::new().api("/entries/").read_only();
+    let project = App::new("Catalog")
+        .model::<Tag>()
+        .model::<Link>()
+        .model::<Audited>()
+        .model::<Mounted>()
+        .mount(resource)
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut tx = app.transaction().await?;
+    assert!(matches!(
+        tx.count(&Query::<Mounted>::new(Filter::all())).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        tx.exists(&Query::<Shadow>::new(Filter::all())).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        tx.insert::<Audited>(vec![Audited::TEXT.set("no".into())])
+            .await,
+        Err(Error::Forbidden)
+    ));
+    let probe = Filter::related(Link::TAG, Filter::related(Mounted::LINK, Filter::all()));
+    let nested = Query::<Tag>::new(Filter::all()).filter(Filter::none().or(!probe));
+    assert!(matches!(tx.exists(&nested).await, Err(Error::Forbidden)));
+    tx.rollback().await?;
+    app.close().await;
+    Ok(())
+}

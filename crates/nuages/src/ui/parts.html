@@ -1,0 +1,136 @@
+{% macro mark() %}
+<svg class="mark" viewBox="0 0 50 34" fill="currentColor" aria-hidden="true">
+  <path d="M11 29A10.5 10.5 0 0 1 11 8C15-1 30-3 36 9c8 0 13 5 13 12a11 11 0 0 1-11 11H18c-2 0-3-2-2-4l9-13a2.3 2.3 0 1 0-4-2L11 29Z"/>
+  <path fill="#86baff" d="M1 32c6-1 8-6 12-12L20 9a3 3 0 0 1 5 3l-9 14c-3 5-8 8-15 6Z"/>
+</svg>
+{% endmacro %}
+
+{% macro icon(name) %}
+<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  {% if name == 'pen' %}<path d="m4 15 12-12 5 5L9 20l-6 1 1-6ZM14 5l5 5M4 15l5 5"/>
+  {% elif name == 'back' %}<path d="M20 12H4m7 7-7-7 7-7"/>
+  {% elif name == 'next' %}<path d="M4 12h16m-7-7 7 7-7 7"/>
+  {% elif name == 'check' %}<path d="m4 12 5 5L20 6"/>
+  {% elif name == 'image' %}<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m6 20 9-9 6 6"/>
+  {% elif name == 'search' %}<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+  {% endif %}
+</svg>
+{% endmacro %}
+
+{% macro csrf_input(expected=none) %}
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% if expected is not none and expected is defined %}<input type="hidden" name="version" value="{{ expected }}">{% endif %}
+{% endmacro %}
+
+{% macro status(value) %}
+{% if value is boolean %}
+<span class="status {{ 'live' if value else 'draft' }}">{{ t("published") if value else t("draft") }}</span>
+{% endif %}
+{% endmacro %}
+
+{% macro author(person) %}
+{% if person and person.username %}
+<span class="author"><span class="initial" aria-hidden="true">{{ person.username[:1]|upper }}</span><bdi>{{ person.username }}</bdi></span>
+{% endif %}
+{% endmacro %}
+
+{% macro field_value(field) %}
+{% if field and field.value is mapping and field.value.username %}
+  {{ author(field.value) }}
+{% elif field and field.value is mapping and field.value.id %}
+  <bdi>#{{ field.value.id }}</bdi>
+{% elif field and field.value is boolean %}
+  {% if field.name == 'published' and not generic %}{{ status(field.value) }}
+  {% else %}<span>{{ t("yes") if field.value else t("no") }}</span>{% endif %}
+{% elif field and (field.value is string or field.value is number) and field.value != '' %}
+  <bdi>{{ field.value }}</bdi>
+{% else %}
+  <span aria-hidden="true">—</span><span class="sr-only">{{ t("empty_value") }}</span>
+{% endif %}
+{% endmacro %}
+
+{% macro attributes(item) %}
+{% if item.display_fields %}
+<dl class="attributes">
+  {% for field in item.display_fields %}
+  {% if field.value != item.display_label and not (field.name == 'id' and item.display_label == '#' ~ field.value) %}
+  <div>
+    <dt>{{ field_label(field.name, field.label) }}</dt>
+    <dd>{{ field_value(field) }}</dd>
+  </div>
+  {% endif %}
+  {% endfor %}
+</dl>
+{% endif %}
+{% endmacro %}
+
+{% macro publish(item) %}
+{% if item.publish_url %}
+<form method="post" action="{{ item.publish_url|local_url }}">
+  {{ csrf_input(item.version) }}
+  <button type="submit" class="button small secondary">{{ icon("check") }}{{ t("publish") }}<span class="sr-only"> #{{ item.id }}</span></button>
+</form>
+{% endif %}
+{% endmacro %}
+
+{% macro search(url) %}
+{% if searchable or filter_name %}
+<form class="search" role="search" method="get" action="{{ url|local_url }}">
+  {% if searchable %}
+  {% set prompt = t("search_title") if search_name == 'title' else t("search") %}
+  <label class="sr-only" for="search">{{ prompt }}</label>
+  <input id="search" type="search" name="q" placeholder="{{ prompt }}" value="{{ q or '' }}">
+  {% endif %}
+  {% if filter_name %}
+  {% set board_status = filter_name == 'published' and not generic %}
+  {% set filter_column = columns|selectattr('name', 'equalto', filter_name)|first if columns else none %}
+  {% set filter_label = field_label(filter_name, filter_column.label if filter_column else none) %}
+  <label class="sr-only" for="status">{{ filter_label }}</label>
+  <select name="{{ filter_name }}" id="status">
+    <option value="">{{ t("all") if board_status else filter_label ~ ' · ' ~ t("all_values") }}</option>
+    <option value="false"{% if filter_value == 'false' or filter_value is false %} selected{% endif %}>{{ t("draft") if board_status else t("no") }}</option>
+    <option value="true"{% if filter_value == 'true' or filter_value is true %} selected{% endif %}>{{ t("published") if board_status else t("yes") }}</option>
+  </select>
+  {% endif %}
+  <button type="submit" aria-label="{{ t('search') }}">{{ icon("search") }}</button>
+</form>
+{% endif %}
+{% endmacro %}
+
+{% macro pager() %}
+{% if prev_url or next_url %}
+<nav class="pager" aria-label="{{ t('page') }}">
+  {% if prev_url %}<a rel="prev" href="{{ prev_url|local_url }}">{{ icon("back") }}{{ t("prev") }}</a>{% endif %}
+  <span aria-current="page">{{ t("page") }} {{ page }}</span>
+  {% if next_url %}<a rel="next" href="{{ next_url|local_url }}">{{ t("next") }}{{ icon("next") }}</a>{% endif %}
+</nav>
+{% endif %}
+{% endmacro %}
+
+{% macro message(problem) -%}
+{{ problem.message or t(problem.code) }}{% if not problem.message and problem.params and problem.params.max %} ({{ problem.params.max }}){% endif %}
+{%- endmacro %}
+
+{% macro problems(inputs=[]) %}
+{% if errors %}
+<div class="errors" role="alert" tabindex="-1" autofocus>
+  <h2>{{ t("validation_failed") }}</h2>
+  <ul>
+  {% for error in errors %}
+    {% set target = error.path[0] if error.path else none %}
+    <li data-code="{{ error.code }}" data-path="{{ error.path|join('.') if error.path else '' }}">
+    {% if target and target in inputs|map(attribute='name') %}
+      {% set field = inputs|selectattr('name', 'equalto', target)|first %}
+      <a href="#field-{{ target }}">{{ field.label or t(target) }} · {{ message(error) }}</a>
+    {% else %}
+      {{ message(error) }}
+    {% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  {% if errors|selectattr('code', 'equalto', 'stale_version') and article and article.detail_url %}
+  <a href="{{ article.detail_url|local_url }}">{{ t("reload") }}</a>
+  {% endif %}
+</div>
+{% endif %}
+{% endmacro %}

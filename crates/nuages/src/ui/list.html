@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% set section = "list" %}
+{% set filtered = q or filter_value is boolean or filter_value in ['true', 'false'] %}
+{% block title %}{{ heading or t("latest") }}{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>{{ heading or t("latest") }}</h1>
+  {% if urls.list %}{{ ui.search(urls.list) }}{% endif %}
+</div>
+{% if filtered %}<a class="clear" href="{{ urls.list|local_url }}">{{ t("clear") }}</a>{% endif %}
+{% for item in items %}
+<article class="entry">
+  <div>
+    {% if not generic %}
+    <div class="byline">{{ ui.author(item.author) }}{% if user %}{{ ui.status(item.published) }}{% endif %}</div>
+    {% endif %}
+    <h2><a href="{{ item.detail_url|local_url }}" dir="auto">{{ item.display_label or ('#' ~ item.id if generic else item.title) }}</a></h2>
+    {% if generic %}{{ ui.attributes(item) }}
+    {% elif item.content %}<p class="excerpt" dir="auto">{{ item.content[:180] }}{% if item.content|length > 180 %}…{% endif %}</p>{% endif %}
+  </div>
+  {% if item.cover and item.cover.thumbnail_url %}
+  <img class="thumb" alt="" src="{{ item.cover.thumbnail_url|local_url }}" loading="lazy">
+  {% endif %}
+</article>
+{% else %}
+<div class="empty">
+  {% if filtered or prev_url %}
+  <h2>{{ t("no_results") }}</h2>
+  {% if not filtered and urls.list %}<a href="{{ urls.list|local_url }}">{{ t("back") }}</a>{% endif %}
+  {% else %}
+  <svg class="landscape" viewBox="0 0 360 142" fill="none" aria-hidden="true">
+    <defs>
+      <pattern id="hatch" patternUnits="userSpaceOnUse" width="5" height="5" patternTransform="rotate(35)">
+        <path stroke="#86a8da" d="M1 0v5"/>
+      </pattern>
+    </defs>
+    <circle cx="231" cy="58" r="34" fill="#ffd489"/>
+    <g stroke="#355e99" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+      <path fill="#f8fafc" d="M45 64h124q-3-11-21-10c-1-26-33-35-47-12-12-9-27-2-28 11Q50 51 45 64Zm218-25h56q-4-7-14-6c-4-14-23-13-25 1q-9-2-17 5Z"/>
+      <path d="M31 73h34m46-1h33M89 57h9m145-6h53M165 25q7-2 11 4 2-6 10-7m-2 19q5-1 7 3 3-4 8-4"/>
+      <path fill="#deebfc" d="M25 119q61-54 128-26 30-29 62-11 32 15 83-4l44 41Z"/>
+      <path fill="url(#hatch)" d="M89 119q81-45 130-29 25-15 53-12 42 0 70 41Z"/>
+      <path fill="#a7c8f6" d="M19 119q80-48 209 0Zm129 0q118-34 194 0Z"/>
+      <path fill="#355e99" d="m83 95 6-26 6 26Zm-15 0 4-17 5 17Zm212 8 6-22 6 22Z"/>
+      <path d="M89 95v5m-17-5v5m214 3v6M9 119h342m-286 8h28m31 0h29m102 0h38"/>
+    </g>
+  </svg>
+  <h2>{{ t("empty_title") }}</h2>
+  {% if user and urls.new %}
+  {% if not generic %}<p>{{ t("empty_start") }}</p>{% endif %}
+  <a class="button" href="{{ urls.new|local_url }}">{{ ui.icon("pen") }}{{ t("new") }}</a>
+  {% elif not generic and not user and urls.login %}
+  <p>{{ t("empty_login") }}</p>
+  <a class="button" href="{{ urls.login|local_url }}">{{ t("login_write") }}{{ ui.icon("next") }}</a>
+  {% endif %}
+  {% endif %}
+</div>
+{% endfor %}
+{{ ui.pager() }}
+{% endblock %}
