@@ -611,27 +611,45 @@ impl Application {
         let serve = axum::serve(socket, self.router.clone())
             .with_graceful_shutdown(shutdown())
             .into_future();
-        tokio::pin!(serve);
-        let mut tick = tokio::time::interval(Duration::from_secs(2));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let result = loop {
-            tokio::select! {
-                result=&mut serve=>break result,
-                _=tick.tick(), if jobs.is_some() => {
-                    if let Some(jobs)=&jobs {
-                        for _ in 0..16 {
-                            match jobs.deliver_one().await {
-                                Ok(true)=>{},
-                                Ok(false)=>break,
-                                Err(e)=>{tracing::warn!(code=e.code(),"notification delivery deferred");break}
-                            }
-                        }
-                    }
-                }
-            }
+        // Poll the accept loop even while SQLite is busy. A worker that
+        // already owns a delivery finishes it before we close the pool.
+        let result = if let Some(jobs) = jobs {
+            let (stop, done) = tokio::sync::oneshot::channel();
+            let http = async {
+                let result = serve.await;
+                let _ = stop.send(());
+                result
+            };
+            tokio::join!(http, deliver_pending(jobs, done)).0
+        } else {
+            serve.await
         };
         self.close().await;
         result.map_err(Error::from)
+    }
+}
+
+async fn deliver_pending(jobs: Jobs, mut done: tokio::sync::oneshot::Receiver<()>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = &mut done => return,
+            _ = tick.tick() => {}
+        }
+        for _ in 0..16 {
+            if done.try_recv().is_ok() {
+                return;
+            }
+            match jobs.deliver_one().await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    tracing::warn!(code = error.code(), "notification delivery deferred");
+                    break;
+                }
+            }
+        }
     }
 }
 

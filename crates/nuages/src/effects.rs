@@ -49,7 +49,7 @@ pub(crate) struct Event<'a> {
 }
 
 impl Event<'_> {
-    pub async fn record(
+    pub(crate) async fn record(
         &self,
         conn: &mut SqliteConnection,
         audit: bool,
@@ -102,6 +102,17 @@ impl Jobs {
     /// Deliver one pending notice. The worker and receipt share a short SQLite
     /// transaction. A remote sink would have to deduplicate using the event id.
     pub async fn deliver_one(&self) -> Result<bool> {
+        // The usual idle poll is a read. Only reserve the SQLite writer
+        // when a notice may be due, then choose it again under the lock.
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM nuages_outbox
+             WHERE delivered_at IS NULL AND ready_at <= unixepoch())",
+        )
+        .fetch_one(&self.0)
+        .await?;
+        if !pending {
+            return Ok(false);
+        }
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let next = sqlx::query_as::<_, (i64, i64)>(
             "SELECT id, attempts FROM nuages_outbox WHERE delivered_at IS NULL
@@ -169,6 +180,32 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_empty_queue_can_be_polled_during_an_unrelated_write() -> Result<()> {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+
+        let dir = tempfile::tempdir()?;
+        let pool = sqlx::SqlitePool::connect_with(
+            SqliteConnectOptions::new()
+                .filename(dir.path().join("jobs.db"))
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .busy_timeout(std::time::Duration::ZERO),
+        )
+        .await?;
+        sqlx::raw_sql(JOB_SCHEMA).execute(&pool).await?;
+        let jobs = Jobs(pool.clone());
+        let mut writer = pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("INSERT INTO nuages_outbox(resource,object_id,action,version) VALUES('blog',1,'notify',2)")
+            .execute(&mut *writer).await?;
+        // The unfinished event is invisible and the worker takes no write lock.
+        assert!(!jobs.deliver_one().await?);
+        writer.commit().await?;
+        assert!(jobs.deliver_one().await?);
+        pool.close().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn worker_persists_retry_and_deduplicates_receipts() -> Result<()> {
