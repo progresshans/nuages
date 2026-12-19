@@ -1,0 +1,92 @@
+# Use ./db. Each service is opt-in. No container starts on an unrelated project up.
+x-service: &service
+  restart: "no"
+  entrypoint: ["sh", "/opt/rwf/boot.sh"]
+  tmpfs:
+    - /run/rwf
+  healthcheck:
+    test: ["CMD-SHELL", "echo 'SELECT 1;' | sh /opt/rwf/client.sh"]
+    interval: 10s
+    start_period: 45s
+    start_interval: 2s
+    timeout: 5s
+    retries: 5
+
+x-pg: &pg
+  <<: *service
+  environment:
+    POSTGRES_DB: rwf
+    POSTGRES_PASSWORD_FILE: /run/rwf/admin
+    POSTGRES_INITDB_ARGS: "--encoding=UTF8 --auth-host=scram-sha-256"
+  command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/run/rwf/server.crt",
+            "-c", "ssl_key_file=/run/rwf/server.key"]
+
+x-mysql: &mysql
+  <<: *service
+  environment:
+    MYSQL_DATABASE: rwf
+    MYSQL_USER: rwf
+    MYSQL_PASSWORD_FILE: /run/rwf/password
+    MYSQL_ROOT_PASSWORD_FILE: /run/rwf/admin
+    MYSQL_ROOT_HOST: localhost
+  command: ["mysqld", "--mysqlx=OFF", "--require-secure-transport=ON",
+            "--ssl-ca=/run/rwf/ca.pem", "--ssl-cert=/run/rwf/server.crt",
+            "--ssl-key=/run/rwf/server.key", "--transaction-isolation=READ-COMMITTED"]
+
+services:
+  pg16:
+    <<: *pg
+    profiles: [pg16]
+    image: postgres:16.16-alpine
+    ports: ["127.0.0.1:${RWF_PG16_PORT:-15432}:5432"]
+    volumes:
+      - &helpers ./db:/opt/rwf:ro
+      - &pg_init ./db/init-pg.sh:/docker-entrypoint-initdb.d/rwf.sh:ro
+      - ../.local/db/pg16:/seed:ro
+      - pg16:/var/lib/postgresql/data
+  pg17:
+    <<: *pg
+    profiles: [pg17]
+    image: postgres:17.12-alpine
+    ports: ["127.0.0.1:${RWF_PG17_PORT:-15433}:5432"]
+    volumes:
+      - *helpers
+      - *pg_init
+      - ../.local/db/pg17:/seed:ro
+      - pg17:/var/lib/postgresql/data
+  pg18:
+    <<: *pg
+    profiles: [pg18]
+    image: postgres:18.7-alpine
+    ports: ["127.0.0.1:${RWF_PG18_PORT:-15434}:5432"]
+    volumes:
+      - *helpers
+      - *pg_init
+      - ../.local/db/pg18:/seed:ro
+      # PostgreSQL 18 stores its versioned data directory below this mount.
+      - pg18:/var/lib/postgresql
+  mysql84:
+    <<: *mysql
+    profiles: [mysql84]
+    image: mysql:8.4.13
+    ports: ["127.0.0.1:${RWF_MYSQL84_PORT:-13306}:3306"]
+    volumes:
+      - *helpers
+      - ../.local/db/mysql84:/seed:ro
+      - mysql84:/var/lib/mysql
+  mysql97:
+    <<: *mysql
+    profiles: [mysql97]
+    image: mysql:9.7.4
+    ports: ["127.0.0.1:${RWF_MYSQL97_PORT:-13307}:3306"]
+    volumes:
+      - *helpers
+      - ../.local/db/mysql97:/seed:ro
+      - mysql97:/var/lib/mysql
+
+volumes:
+  pg16:
+  pg17:
+  pg18:
+  mysql84:
+  mysql97:

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Local development only. The framework itself does not depend on Python."""
+import os
+import re
+import secrets
+import signal
+import subprocess as sp
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parent
+STATE = ROOT / ".local" / "db"
+PROJECT = STATE / "project"
+SERVERS = ("pg16", "pg17", "pg18", "mysql84", "mysql97")
+ALIASES = {"pg": "pg17", "mysql": "mysql84"}
+HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 준비까지 대기
+./db status                      현재 프로젝트 상태와 포트
+./db url    pg                    개발용 DATABASE_URL 출력 (비밀번호 포함)
+./db shell  pg                    개발 DB 콘솔
+./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
+./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
+./db stop   all                   이 프로젝트의 DB만 모두 종료
+
+pg = pg17, mysql = mysql84. pg16, pg18, mysql97도 선택 가능.
+./db test sqlite 는 Docker 없이 실행. 서버 테스트 전에는 ./db up 으로 시작하세요."""
+
+
+def compose(*args, **options):
+    project = PROJECT.read_text().strip()
+    if not re.fullmatch(r"rwf-[0-9a-f]{12}", project):
+        raise SystemExit("잘못된 로컬 프로젝트 식별자입니다.")
+    return sp.run(["docker", "--context", "orbstack", "compose",
+                   "--env-file", os.devnull, "-p", project,
+                   "-f", str(ROOT / "dev/compose.yaml"), *args],
+                  check=True, text=True, **options)
+
+
+def prepare(name):
+    """Keep credentials as long as the named volume, even if the checkout moves."""
+    dest = STATE / name
+    if dest.is_dir():
+        if not all((dest / f).is_file() for f in ("admin", "password", "ca.pem", "server.crt", "server.key")):
+            raise SystemExit(f"{dest}의 인증 파일이 누락됐습니다. 기존 파일을 복원하세요.")
+        return
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        result = sp.run(["sh", str(ROOT / "dev/db/tls.sh")], cwd=tmp, capture_output=True, text=True)
+        if result.returncode:
+            raise SystemExit("로컬 인증서 생성 실패\n" + result.stderr[-500:])
+        for filename in ("admin", "password"):
+            (Path(tmp) / filename).write_text(secrets.token_hex(24) + "\n")
+        Path(tmp).rename(dest)
+
+
+def endpoint(name):
+    pg = name.startswith("pg")
+    value = compose("port", name, "5432" if pg else "3306", stdout=sp.PIPE).stdout.strip()
+    if not re.fullmatch(r"127\.0\.0\.1:\d+", value):
+        raise SystemExit(f"{name}의 로컬 포트를 확인할 수 없습니다. ./db up {name}")
+    tls = "sslmode=verify-full&sslrootcert=" if pg else "ssl-mode=VERIFY_IDENTITY&ssl-ca="
+    return value, tls + quote(str(STATE / name / "ca.pem"))
+
+
+def url(name, addr, user, password):
+    host, query = addr
+    scheme = "postgresql" if name.startswith("pg") else "mysql"
+    return f"{scheme}://{user}:{password}@{host}/{user}?{query}"
+
+
+def sql(name, role, statement):
+    return compose("exec", "-T", name, "sh", "/opt/rwf/client.sh", role,
+                   input=statement + "\n", stdout=sp.PIPE).stdout
+
+
+@contextmanager
+def isolated(name):
+    if name == "sqlite":
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.sqlite3"
+            yield "sqlite://" + quote(str(path)) + "?mode=rwc", path, None
+        return
+
+    # Never take a database name or administrative URL from the caller.
+    addr = endpoint(name)
+    user = "rwft" + secrets.token_hex(10)
+    password = secrets.token_hex(24)
+    pg = name.startswith("pg")
+    if pg:
+        sql(name, "admin", f"CREATE ROLE {user} LOGIN PASSWORD '{password}';")
+    else:
+        sql(name, "admin", f"CREATE USER '{user}'@'%' IDENTIFIED BY '{password}';")
+    try:
+        sql(name, "admin", f"CREATE DATABASE {user}" + (f" OWNER {user};" if pg else ";"))
+        try:
+            if pg:
+                sql(name, "admin", f"REVOKE CONNECT ON DATABASE {user} FROM PUBLIC;")
+            else:
+                sql(name, "admin", f"GRANT ALL ON {user}.* TO '{user}'@'%';")
+            yield url(name, addr, user, password), user, password
+        finally:
+            sql(name, "admin", f"DROP DATABASE {user}" + (" WITH (FORCE);" if pg else ";"))
+    finally:
+        sql(name, "admin", f"DROP ROLE {user};" if pg else f"DROP USER '{user}'@'%';")
+
+
+SMOKE = """
+CREATE TABLE tag (id INTEGER PRIMARY KEY, name VARCHAR(60) NOT NULL UNIQUE);
+INSERT INTO tag VALUES (1, '처음');
+ALTER TABLE tag ADD COLUMN slug VARCHAR(60);
+UPDATE tag SET slug = 'first' WHERE id = 1;
+BEGIN;
+UPDATE tag SET name = '취소' WHERE id = 1;
+ROLLBACK;
+SELECT 'rwf_ok' FROM tag WHERE id = 1 AND name = '처음' AND slug = 'first';
+"""
+
+
+def test(name, command):
+    with isolated(name) as (dsn, target, password):
+        if command:
+            code = sp.run(command, env={**os.environ, "DATABASE_URL": dsn}).returncode
+            return code if code >= 0 else 128 - code
+        if name == "sqlite":
+            result = sp.run(["sqlite3", "-batch", "-bail", "-init", os.devnull, str(target)],
+                            input=SMOKE, text=True, check=True, stdout=sp.PIPE).stdout
+        else:
+            result = sql(name, "test", f"{target}\n{password}\n{SMOKE}")
+        if "rwf_ok" not in result.split():
+            raise SystemExit(f"{name} 데이터 보존 또는 롤백 확인 실패")
+    print(f"{name} 생성·열 추가·기존 값·롤백 확인 완료")
+
+
+def main(args):
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(HELP)
+        return
+    action, *names = args
+    command = []
+    if action == "test" and len(names) >= 3 and names[1] == "--":
+        names, command = names[:1], names[2:]
+    names = [ALIASES.get(n, n) for n in names]
+    if action == "test" and names == ["sqlite"]:
+        return test("sqlite", command)
+    stop_all = action == "stop" and names == ["all"]
+    if stop_all:
+        names = []
+    if (action not in ("up", "stop", "status", "url", "shell", "test")
+            or not set(names).issubset(SERVERS)
+            or (action == "status" and names)
+            or (not names and action != "status" and not stop_all)
+            or (action in ("url", "shell", "test") and len(names) != 1)):
+        print(HELP, file=sys.stderr)
+        return 2
+    names = list(dict.fromkeys(names))
+    if action == "up":
+        STATE.mkdir(parents=True, exist_ok=True)
+        if not PROJECT.exists():
+            with PROJECT.open("x") as f:
+                f.write("rwf-" + secrets.token_hex(6) + "\n")
+        for name in names:
+            prepare(name)
+        compose("up", "-d", "--wait", "--wait-timeout", "120", "--no-deps", *names)
+        for name in names:
+            print(f"{name}  {endpoint(name)[0]}  ./db test {name}")
+    elif not PROJECT.is_file():
+        if action in ("status", "stop"):
+            print("이 프로젝트에서 시작한 DB가 없습니다.")
+            return
+        raise SystemExit(f"먼저 ./db up {names[0]} 을 실행하세요.")
+    elif action == "status":
+        compose("--profile", "*", "ps", "-a")
+    elif action == "stop":
+        compose("--profile", "*", "stop", *names)
+    elif action == "shell":
+        flags = [] if sys.stdin.isatty() and sys.stdout.isatty() else ["-T"]
+        compose("exec", *flags, names[0], "sh", "/opt/rwf/client.sh")
+    elif action == "url":
+        name = names[0]
+        print(url(name, endpoint(name), "rwf", (STATE / name / "password").read_text().strip()))
+    elif action == "test":
+        return test(names[0], command)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    # Let the temporary database context clean up on termination as well.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except sp.CalledProcessError as exc:
+        sys.exit(exc.returncode)
+    except (OSError, KeyboardInterrupt) as exc:
+        sys.exit(str(exc) or "중단됨")

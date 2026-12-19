@@ -1,0 +1,103 @@
+# 로컬 개발과 DB 테스트
+
+현재 실행 가능한 도구는 저장소 루트의 `./db`다. Rust 프레임워크와 `fw migrations` 같은 제품 명령은 설계 단계다. 이 문서의 개발 환경은 팀의 기본 선택이며, 사용자 앱에 OrbStack을 요구하지 않는다.
+
+## 1. 필요한 것만 켜기
+
+프로젝트 루트에서 실행한다. 평소에는 첫 줄만으로 SQLite 환경을 확인할 수 있다. 서버 DB를 쓰지 않는 변경에는 이 검사도 필요 없다.
+
+```sh
+./db test sqlite
+
+./db status
+./db up pg
+./db test pg
+./db shell pg
+./db stop pg
+```
+
+- `./db` 또는 `./db help`로 사용법을 본다. `shell`은 컨테이너의 클라이언트를 사용한다. PostgreSQL은 `\q`, MySQL은 `exit`로 빠져나온다.
+- `./db up mysql`은 MySQL만 추가로 시작한다. `./db up pg mysql`처럼 여러 개도 선택할 수 있다. 이미 실행 중인 동일 구성은 재사용한다. 시작 명령은 앱 계정의 TLS 쿼리가 성공할 때까지 기다린다.
+- `./db stop mysql`은 선택한 서버만 멈춘다. `./db stop all`은 **이 작업 폴더에서 만든 프로젝트의 서버 전부**를 멈춘다. 다른 작업이 같은 폴더를 쓴다면 `status`에서 확인한 뒤 자신이 시작한 서비스만 종료한다. 중지는 컨테이너와 볼륨을 보존한다.
+- 대상을 생략한 시작·종료는 거부한다. 모든 버전을 한꺼번에 켜는 기본 동작은 없다. `./db test pg`는 꺼진 서버를 자동으로 시작하지 않는다.
+
+| 이름 | 이미지 | Mac에서 접속할 기본 주소 | 포트 변경 변수 |
+| --- | --- | --- | --- |
+| `pg16` | `postgres:16.16-alpine` | `127.0.0.1:15432` | `RWF_PG16_PORT` |
+| `pg` 또는 `pg17` | `postgres:17.12-alpine` | `127.0.0.1:15433` | `RWF_PG17_PORT` |
+| `pg18` | `postgres:18.7-alpine` | `127.0.0.1:15434` | `RWF_PG18_PORT` |
+| `mysql` 또는 `mysql84` | `mysql:8.4.13` | `127.0.0.1:13306` | `RWF_MYSQL84_PORT` |
+| `mysql97` | `mysql:9.7.4` | `127.0.0.1:13307` | `RWF_MYSQL97_PORT` |
+
+버전은 재현할 개발 표본이다. 출시 지원 범위와 최신 버전 보장은 별도 결정이다. 포트가 겹치면 예를 들어 `RWF_PG17_PORT=25433 ./db up pg`를 사용한다. 다음 시작에도 같은 값을 쓰려면 현재 셸에서 해당 변수를 export한다. 이미 사용 중인 호스트의 PostgreSQL이나 MySQL을 중지할 필요는 없다.
+
+## 2. 개발 환경
+
+| 작업 | 기본 실행 위치 | 이유 |
+| --- | --- | --- |
+| Rust·Cargo·IDE, 빠른 유형 검사 | Mac 네이티브 | 로컬 편집·디버깅과 기존 빌드 캐시를 재사용 |
+| SQLite | Mac의 SQLite, 앱에서는 선택한 드라이버 | 서버 기동 없이 기본 CRUD와 파일 기반 변경 이력 확인 |
+| PostgreSQL·MySQL | OrbStack의 Linux 컨테이너 | 앱 환경과 계정을 분리하고 원하는 버전으로 같은 사례를 재현 |
+| Linux 호환성 | 해당 Linux 환경이나 CI | macOS 실행만으로 다른 플랫폼의 동작을 보장하지 않음 |
+| 성능 비교 | 앱과 DB의 위치·네트워크 조건을 통일한 환경 | 로컬 포트 전달 비용과 드라이버 비용을 구분. 최종 수치는 배포 대상에서 재확인 |
+
+개발에는 네이티브 Rust·Cargo가 필요하다. `./db`는 Python 3 표준 라이브러리를 사용하며 패키지 설치가 없다. 기본 SQLite 확인에는 `sqlite3`가 필요하다. 서버는 OrbStack의 `orbstack` Docker 컨텍스트, Compose의 프로필·`--wait`·시작 간격 지원과 `openssl`을 사용한다. 첫 기동 때만 누락된 이미지가 내려받아진다. 별도 네이티브 PostgreSQL·MySQL 서버나 클라이언트는 필요 없다.
+
+```sh
+rustc -Vv
+cargo -V
+docker --context orbstack compose version
+```
+
+제어 도구는 Docker의 전역 컨텍스트를 바꾸지 않는다. Compose 정의는 `dev/compose.yaml`, 초기화와 TLS 처리는 `dev/db/`에 있다. 서비스별 프로필을 두고 지정한 서비스만 시작한다. [Compose 프로필](https://docs.docker.com/compose/how-tos/profiles/) · [준비 완료 대기](https://docs.docker.com/reference/cli/docker/compose/up/)
+
+## 3. 개발 데이터와 접속 정보
+
+앱의 개발용 DB 이름과 일반 사용자명은 `rwf`다. 앱에서 쓰는 연결 문자열은 `./db url pg` 또는 `./db url mysql`로 얻는다. **출력에는 비밀번호가 있으므로 로그·커밋·메신저에 남기지 않는다.** 한 프로세스에서만 필요하면 아래처럼 사용한다. `my-app`은 실제 실행 파일로 바꾼다.
+
+```sh
+url="$(./db url pg)" && DATABASE_URL="$url" ./my-app
+unset url
+```
+
+- `url`은 실행 중인 서비스의 실제 포트를 읽는다. 과거에 쓰던 기본 `DATABASE_URL`이나 호스트 DB로 임의 연결하지 않는다. 앱의 일반 사용자에게 서버 관리자 암호를 제공하지 않는다.
+- 각 작업 폴더의 `.local/db/`에 고유 Compose 프로젝트 식별자, 버전별 난수 암호와 로컬 서버 인증서가 생긴다. Git에서 제외되며 시스템 신뢰 저장소는 바꾸지 않는다. 연결 문자열은 로컬 CA 경로를 가리키고 서버 주소를 검증한다. 다른 컴퓨터·프로덕션용으로 재사용하지 않는다.
+- DB 원본 파일은 서비스별 Docker named volume에 저장한다. PostgreSQL 16·17은 `/var/lib/postgresql/data`, 18은 `/var/lib/postgresql`, MySQL은 `/var/lib/mysql`을 사용한다. 다른 주 버전의 데이터 폴더를 그대로 재사용하지 않는다. [OrbStack 볼륨](https://docs.orbstack.dev/docker/file-sharing) · [PostgreSQL 이미지](https://hub.docker.com/_/postgres)
+- 프로젝트의 `.local/db/`는 단순 캐시가 아니다. 삭제하면 볼륨이 남아도 기존 프로젝트와 자격 증명을 잃을 수 있다. 다른 체크아웃에 복사하면 같은 DB를 제어하게 된다. 데이터가 필요하면 별도 백업한다. `stop`은 삭제나 백업을 수행하지 않는다. [Compose 중지](https://docs.docker.com/reference/cli/docker/compose/stop/)
+
+## 4. 테스트와 마이그레이션
+
+**개발 DB와 테스트 DB를 분리한다.** 기본 검사는 빈 테스트 DB에서 테이블 생성 → 기존 행 삽입 → 열 추가와 값 채움 → 수정 후 롤백 → 원래 이름과 새 열 값 재조회까지 확인한다. 이 검사는 원시 SQL을 사용한다. 제품의 모델 파생·ORM·마이그레이션 구현은 [첫 Tag 앱](ROADMAP.md)에서 별도로 확인한다.
+
+| 명령 | 격리 단위와 확인 범위 |
+| --- | --- |
+| `./db test sqlite` | Mac의 임시 파일 하나. Docker나 서버 연결이 필요 없다. |
+| `./db test pg` 또는 `./db test mysql` | 준비된 서버에 새 DB와 계정을 만들고 컨테이너 내부 클라이언트로 기초 SQL을 확인한다. |
+| `./db test pg -- 명령 인자...` | 같은 격리 방식으로 자식 프로세스의 `DATABASE_URL`을 설정한다. 지정한 명령만 실행하고 종료 코드를 돌려준다. |
+| `./db test sqlite -- 명령 인자...` | 독립 파일용 SQLx URL을 전달한다. 실제 열기와 초기화는 지정한 프로그램이 맡는다. |
+
+서버 버전 이름도 그대로 쓴다. 아래는 같은 작업을 두 MySQL 버전에서 비교할 때의 예다. 실제 테스트 바이너리가 생기면 동일한 파일을 `--` 뒤에 지정한다. 기본 검사와 제품 테스트를 매번 모두 실행할 필요는 없다.
+
+```sh
+./db up mysql84 mysql97
+./db test mysql84
+./db test mysql97
+./db stop mysql84 mysql97
+```
+
+- 호출마다 별도 DB 또는 파일을 사용한다. **한 번의 호출 안에서** v1 적용·데이터 추가·v2 적용·재조회까지 끝낸다. 재호출하면 빈 환경이다. 여러 테스트를 한 프로세스로 실행할 때는 그 안에서 데이터 충돌을 막아야 한다.
+- 지정한 프로그램은 전달된 URL을 사용해야 한다. 실행 도구는 URL을 무시하는 프로그램까지 격리하지 못한다. 테스트가 끝나기 전에 풀과 하위 작업을 닫고, 개발용 `url` 결과에 데이터 삭제·마이그레이션 테스트를 실행하지 않는다.
+- 정상 완료나 명령 실패 시 임시 DB와 계정을 정리한다. 강제 종료나 DB 장애로 정리하지 못하면 `rwft`로 시작하는 임시 항목이 남을 수 있다. 다른 테스트가 사용 중인지 확인 없이 일괄 삭제하지 않는다.
+- 빠른 단위 검사는 DB를 켜지 않는다. 공통 SQL·저장 의미가 바뀌면 구현된 세 엔진에서 해당 경로만 실행한다. 단일 엔진 차이는 해당 엔진, 버전별 차이는 관련 버전만 고른다. 플랫폼 조합을 반복하지 않는다. [CI와 검증 범위](DELIVERY.md)
+
+## 5. 문제가 생겼을 때
+
+- **서비스가 없거나 중지됨** · OrbStack을 실행하고 `./db status`와 대상 이름을 확인한 뒤 `./db up pg`처럼 시작한다. 일반 Docker Desktop이나 원격 컨텍스트로 자동 전환하지 않는다.
+- **포트 사용 중** · 다른 프로세스를 내리지 말고 표의 변수로 비어 있는 포트를 선택한다. 포트 변경으로 컨테이너가 다시 만들어질 수 있으므로 진행 중인 테스트부터 끝낸다.
+- **인증서 또는 인증 실패** · 이전에 저장한 URL 대신 현재 `url` 출력을 사용하고, 원래 `.local/db/`의 프로젝트와 인증 파일이 맞는지 확인한다. 인증서 확인을 끄거나 데이터 볼륨을 지우지 않는다.
+- **기동 실패 원인 조회** · 프로젝트 루트에서 아래 명령의 마지막 서비스명만 바꾼다. 로그를 공유하기 전에 민감한 내용을 제거한다.
+
+```sh
+docker --context orbstack compose --env-file /dev/null \
+  -p "$(cat .local/db/project)" -f dev/compose.yaml logs --tail 40 pg17
+```
