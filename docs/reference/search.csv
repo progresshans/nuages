@@ -1,0 +1,9 @@
+input,search,16.15,3.54.1,8.4.13,9.7.0,NFC-casefold-NFC
+Café,CAFÉ,True,False,True,True,True
+Café,cafe,False,False,False,False,False
+Café,café,False,False,False,False,True
+Straße,STRASSE,False,False,False,False,True
+학교,학교,False,False,False,False,True
+Kit,kit,True,True,True,True,True
+기록_100%!,_100%!,True,True,True,True,True
+X-1000!,_100%!,False,False,False,False,False
