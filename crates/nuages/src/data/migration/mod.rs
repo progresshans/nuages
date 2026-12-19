@@ -1,19 +1,25 @@
 //! One append-only logical history. Engines compile their own DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
 mod schema;
+mod upgrade;
+pub use upgrade::Upgrade;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 
 #[cfg(test)]
+mod composite;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upgrade_tests;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::PathBuf};
 
-use super::{Field, Model};
+use super::Model;
 use crate::error::{Error, Result};
 use schema::{Change, Schema, Table};
 
@@ -29,10 +35,12 @@ struct Migration {
     after: Schema,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     operations: Vec<Change>,
-    // P0 stored SQLite SQL. Check these exact statements for v1, and
-    // reconstruct the same representation for SQLite when reading v2.
+    // Only P0 stored SQLite SQL. Verify its exact spelling before replay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     statements: Vec<String>,
+    #[cfg(feature = "sqlite")]
+    #[serde(skip)]
+    script: Vec<sqlite::Statement>,
     reversible: bool,
 }
 
@@ -58,10 +66,12 @@ impl History {
     }
 }
 
+type TableFactory = fn() -> Result<Table>;
+
 pub struct Migrations {
     path: PathBuf,
     modules: Vec<(String, String)>,
-    models: Vec<(&'static str, &'static str, &'static [Field])>,
+    models: Vec<(&'static str, TableFactory)>,
 }
 
 impl Migrations {
@@ -82,7 +92,7 @@ impl Migrations {
     }
 
     pub fn model<M: Model>(mut self) -> Self {
-        self.models.push((M::NAME, M::TABLE, M::FIELDS));
+        self.models.push((M::NAME, Table::from_model::<M>));
         self
     }
 
@@ -97,12 +107,8 @@ impl Migrations {
                 return Err(Error::Schema(format!("duplicate module {name}")));
             }
         }
-        for &(name, table, fields) in &self.models {
-            if schema
-                .models
-                .insert(name.into(), Table::from_model(table, fields)?)
-                .is_some()
-            {
+        for &(name, table) in &self.models {
+            if schema.models.insert(name.into(), table()?).is_some() {
                 return Err(Error::Schema(format!("duplicate model {name}")));
             }
         }
@@ -133,13 +139,21 @@ impl Migrations {
                 Error::Schema(format!("invalid migration {}: {err}", path.display()))
             })?;
             let id = history.entries.len() + 1;
-            let operations = entry.after.changes_from(&history.latest)?;
+            let operations = if entry.version == 3 {
+                std::mem::take(&mut entry.operations)
+            } else {
+                entry.after.changes_from(&history.latest)?
+            };
             let valid = match entry.version {
                 1 => {
                     entry.operations.is_empty()
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
                 2 => entry.statements.is_empty() && entry.operations == operations,
+                3 => {
+                    entry.statements.is_empty()
+                        && upgrade::replay(&history.latest, &entry.after, &operations)?
+                }
                 _ => false,
             };
             if !valid
@@ -159,7 +173,7 @@ impl Migrations {
             // Never execute text from a file without regenerating it.
             #[cfg(feature = "sqlite")]
             {
-                entry.statements = entry.after.sqlite_steps(&entry.operations)?;
+                entry.script = sqlite::compile(&entry)?;
             }
             history.latest = entry.after.clone();
             history
@@ -188,19 +202,34 @@ impl Migrations {
     }
 
     pub fn make(&self) -> Result<Option<PathBuf>> {
-        let (history, after, operations) = self.pending()?;
+        self.make_with(&[])
+    }
+
+    /// Author explicit data changes once. Applying or replaying the resulting
+    /// history needs no Rust callback and never infers renames or data values.
+    pub fn make_with(&self, upgrades: &[Upgrade]) -> Result<Option<PathBuf>> {
+        let (history, after, operations) = if upgrades.is_empty() {
+            self.pending()?
+        } else {
+            let history = self.history()?;
+            let mut after = self.schema()?;
+            let changes = upgrade::requested(&history.latest, &mut after, upgrades)?;
+            (history, after, changes)
+        };
         if operations.is_empty() {
             return Ok(None);
         }
         let id = history.entries.len() + 1;
         let file = Migration {
-            version: 2,
+            version: if upgrades.is_empty() { 2 } else { 3 },
             id,
             parent: history.previous(),
             before: history.latest,
             after,
             operations,
             statements: Vec::new(),
+            #[cfg(feature = "sqlite")]
+            script: Vec::new(),
             reversible: false,
         };
         fs::create_dir_all(&self.path)?;

@@ -1,7 +1,7 @@
 //! InnoDB DDL implicitly commits. The durable journal describes the last
 //! verified prefix. A session lock spans commits, and an operation marker
 //! is installed atomically with each table, column or index.
-use super::super::schema::ident;
+use super::super::{schema::ident, upgrade::Edit};
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 use std::collections::BTreeMap;
 
@@ -42,7 +42,7 @@ const METADATA:&[(&str,&str)]=&[
         FROM information_schema.triggers WHERE TRIGGER_SCHEMA=DATABASE()"),
 ];
 
-async fn catalog(conn: &mut MySqlConnection, plan: &Plan) -> Result<Catalog> {
+pub(super) async fn catalog(conn: &mut MySqlConnection, plan: &Plan) -> Result<Catalog> {
     let mut catalog = Catalog::default();
     for &(kind, query) in METADATA {
         let rows: Vec<(String, String, String, String)> =
@@ -97,6 +97,9 @@ impl Step {
                 continue;
             }
             let (primary, effect) = match &self.target {
+                Target::Transform { edit, nullable } => {
+                    return self.transformed(catalog, before, edit, *nullable);
+                }
                 Target::Table => (fact.kind == "table", true),
                 Target::Column(name) => (
                     fact.kind == "column" && fact.name == *name,
@@ -118,6 +121,133 @@ impl Step {
         }
         Ok(found && super::digest(&serde_json::to_vec(&previous)?) == before)
     }
+}
+
+// Replacing an existing column changes both its definition and CHECK.
+// Bind the DDL marker to the full pre-operation digest and to the unchanged
+// part of the catalog. That proof survives an implicit commit and reconnect.
+impl Step {
+    fn transform_marker(&self, catalog: &Catalog, before: &str, edit: &Edit) -> Result<String> {
+        let destination = edit.destination();
+        let source = match edit {
+            Edit::Rename { from, .. } => from.as_str(),
+            Edit::Fill { .. } => destination,
+        };
+        let old_check = constraint(&self.table, source);
+        let new_check = constraint(&self.table, destination);
+        let retained: Vec<_> = catalog
+            .0
+            .iter()
+            .filter(|f| {
+                f.table != self.table
+                    || !match f.kind {
+                        "column" => f.name == source || f.name == destination,
+                        "constraint" => f.name == old_check || f.name == new_check,
+                        _ => false,
+                    }
+            })
+            .collect();
+        let guard = super::digest(&serde_json::to_vec(&(before, retained))?);
+        Ok(format!("{}:{guard}", self.marker))
+    }
+
+    fn transformed(
+        &self,
+        catalog: &Catalog,
+        before: &str,
+        edit: &Edit,
+        nullable: bool,
+    ) -> Result<bool> {
+        let marker = self.transform_marker(catalog, before, edit)?;
+        let name = edit.destination();
+        let check = constraint(&self.table, name);
+        let mut column = false;
+        let mut constraint_found = false;
+        for f in catalog.0.iter().filter(|f| f.table == self.table) {
+            if let Edit::Rename { from, .. } = edit
+                && f.kind == "column"
+                && f.name == *from
+            {
+                return Ok(false);
+            }
+            if f.kind == "column" && f.name == name {
+                let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
+                column = f.stamp == marker
+                    && meta[0] == "longtext"
+                    && meta[1] == if nullable { "YES" } else { "NO" }
+                    && meta[3].is_null()
+                    && meta[4] == "utf8mb4_0900_bin";
+            }
+            if f.kind == "constraint" && f.name == check {
+                let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
+                constraint_found = meta[0] == "CHECK" && meta[1] == "YES";
+            }
+        }
+        Ok(column && constraint_found)
+    }
+}
+
+async fn next_key(conn: &mut MySqlConnection, table: &str) -> Result<i64> {
+    let next: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(AUTO_INCREMENT AS SIGNED) FROM information_schema.tables
+         WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
+    )
+    .bind(table)
+    .fetch_one(conn)
+    .await?;
+    next.filter(|v| *v > 0)
+        .ok_or_else(|| Error::Schema(format!("missing key sequence on {table}")))
+}
+
+pub(super) async fn execute_step(
+    conn: &mut MySqlConnection,
+    step: &Step,
+    current: &Catalog,
+    before: &str,
+    id: i64,
+    index: usize,
+) -> Result<()> {
+    if let Some((update, check, value)) = step.backfill(Dialect::MySql) {
+        // If the process stops here, the next attempt only fills remaining
+        // NULLs. Never overwrite another writer's non-null value.
+        sqlx::query(AssertSqlSafe(update))
+            .bind(value)
+            .execute(&mut *conn)
+            .await?;
+        if sqlx::query(AssertSqlSafe(check))
+            .bind(value)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some()
+        {
+            return Err(mismatch(id, "MySQL backfill verification failed"));
+        }
+    }
+    let mut sql = step.sql.clone();
+    let mut high = None;
+    if let Target::Transform { edit, .. } = &step.target {
+        sqlx::query("SET SESSION information_schema_stats_expiry=0")
+            .execute(&mut *conn)
+            .await?;
+        let next = next_key(conn, &step.table).await?;
+        let guarded = step.transform_marker(current, before, edit)?;
+        let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
+        sql = format!("{start}{guarded}{end}, AUTO_INCREMENT={next}");
+        high = Some(next);
+    }
+    sqlx::query(AssertSqlSafe(sql))
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| match err {
+            sqlx::Error::Database(_) => ddl_error(id, index, err),
+            _ => Error::CommitUnknown,
+        })?;
+    if let Some(expected) = high
+        && next_key(conn, &step.table).await? < expected
+    {
+        return Err(mismatch(id, "key sequence moved backwards"));
+    }
+    Ok(())
 }
 
 async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Catalog)> {
@@ -324,13 +454,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan) -> Result<usize> {
         };
         for (index, step) in batch.steps.iter().enumerate().skip(skip) {
             let before = current.hash()?;
-            sqlx::query(AssertSqlSafe(step.sql.as_str()))
-                .execute(&mut *conn)
-                .await
-                .map_err(|err| match err {
-                    sqlx::Error::Database(_) => ddl_error(batch.id, index, err),
-                    _ => Error::CommitUnknown,
-                })?;
+            execute_step(conn, step, &current, &before, batch.id, index).await?;
             current = catalog(conn, plan).await?;
             if !step.completed(&current, &before)? {
                 return Err(mismatch(batch.id, "DDL completion could not be verified"));

@@ -77,6 +77,12 @@ pub fn app() -> App {
 
 [Tag 예제](crates/nuages/src/data/tests.rs)는 작성자가 없는 모델의 스키마 변경 뒤 기존 행과 키가 보존되는지 확인한다. Board에서는 대표 이미지, 로컬 복구 메일과 한·영 오류 표시도 사용해 볼 수 있다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
 
+## 여러 모델을 함께 저장하기
+
+[Shop](examples/shop/README.md)은 조직별 상품을 조회하고, 한 주문에서 여러 상품의 재고·단가·수량·선택한 사진을 함께 저장하는 API 예제다. 같은 주문을 다시 보내도 이전 영수증을 돌려준다. 주문 뒤 상품 가격을 바꿔도 당시 구매 금액은 유지된다.
+
+[조직별 모델](examples/shop/src/models.rs) · [주문 처리](examples/shop/src/orders.rs) · [HTTP와 OpenAPI](examples/shop/src/routes.rs) · [재고 경합 검사](examples/shop/tests/commerce/concurrency.rs)
+
 ## 이름의 유래
 
 [Django](https://docs.djangoproject.com/en/6.1/faq/general/)는 재즈 기타리스트 장고 라인하르트의 이름을 땄다. Nuages는 그가 연주한 곡 [*Nuages*](https://catalogue.bnf.fr/ark:/12148/cb38072431s)에서 이름을 가져왔다. 프랑스어로 [구름들](https://www.larousse.fr/dictionnaires/francais-anglais/nuage/54792)이라는 뜻이다. Django에서 익숙한 개발 경험을 Rust의 타입, 컴파일 진단과 비동기 실행 방식에 맞게 설계하는 독립 프로젝트다.
@@ -114,7 +120,7 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 ## 개발 원칙
 
-- 한 앱의 실제 사용 흐름을 작게 연결한다. 독립된 작업은 병행하고 공유하는 타입·권한·저장 의미의 담당은 한 곳으로 정한다. 두 번째 앱인 상품·주문에서 범용성을 확인한다.
+- 한 앱의 실제 사용 흐름을 작게 연결한다. 독립된 작업은 병행하고 공유하는 타입·권한·저장 의미의 담당은 한 곳으로 정한다. Board와 Shop에서 바뀐 공통 동작을 확인한다.
 - 작은 변경은 작은 검사로 끝낸다. 수정할 때마다 모든 DB·운영체제·빌드 모드를 실행하지 않는다. 권한 우회, 데이터 손상, 롤백 실패 위험은 해당 실제 환경에서 확인한다.
 - 앱 코드, HTTP 동작, 저장 데이터와 운영 방식의 호환성을 함께 본다. 내부 구현은 근거가 있으면 바꾼다.
 - 문서상 채택, 실험에서 확인한 동작, 이 저장소에서 구현한 기능, 배포를 서로 구분한다.

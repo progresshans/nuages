@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use super::super::{
     HISTORY, History,
     schema::{Change, Column, Table, ident, module_object},
+    upgrade::Edit,
 };
 use super::digest;
 use crate::{
@@ -41,6 +42,7 @@ pub(super) enum Target {
     Table,
     Column(String),
     Index(String),
+    Transform { edit: Edit, nullable: bool },
 }
 
 impl Plan {
@@ -53,6 +55,12 @@ impl Plan {
             let mut foreign_keys = Vec::new();
             for op in &entry.operations {
                 match op {
+                    Change::Transform { model, edits } => {
+                        let table = &schema.models[model];
+                        for edit in edits {
+                            transform(dialect, table, edit, &mut steps)?;
+                        }
+                    }
                     Change::AddModule { name } => {
                         let module = module_ddl(dialect, name, &schema.modules[name])?;
                         if module.is_empty() {
@@ -82,6 +90,9 @@ impl Plan {
                     }
                     Change::CreateTable { model } => {
                         let t = &schema.models[model];
+                        if dialect == Dialect::MySql {
+                            validate_mysql_keys(t)?;
+                        }
                         let mut fields = Vec::new();
                         let mut checks = Vec::new();
                         for c in &t.columns {
@@ -89,10 +100,16 @@ impl Plan {
                             fields.push(definition);
                             checks.extend(check);
                             if c.kind == Kind::Ref {
-                                foreign_keys.push(foreign(dialect, t, c)?);
+                                foreign_keys.push(foreign(
+                                    dialect,
+                                    t,
+                                    c,
+                                    schema.scope_pair(t, c)?,
+                                )?);
                             }
                         }
                         fields.extend(checks);
+                        fields.extend(t.unique_sql());
                         let engine = if dialect == Dialect::MySql {
                             INNODB
                         } else {
@@ -104,6 +121,17 @@ impl Plan {
                             fields.join(", ")
                         );
                         steps.push(Step::new(dialect, &t.name, Target::Table, &sql, ""));
+                        for (index, sql) in t.index_sql() {
+                            // MySQL installs an exact supporting index and FK
+                            // atomically. Avoid creating a second copy here.
+                            if dialect == Dialect::MySql && foreign_keys.iter().any(|step| {
+                                step.table == t.name
+                                    && matches!(&step.target,Target::Index(name) if name==&index)
+                            }) {
+                                continue;
+                            }
+                            steps.push(Step::new(dialect, &t.name, Target::Index(index), &sql, ""));
+                        }
                     }
                     Change::AddColumn { model, column } => {
                         let t = &schema.models[model];
@@ -122,7 +150,7 @@ impl Plan {
                             &tail,
                         ));
                         if c.kind == Kind::Ref {
-                            foreign_keys.push(foreign(dialect, t, c)?);
+                            foreign_keys.push(foreign(dialect, t, c, schema.scope_pair(t, c)?)?);
                         }
                     }
                 }
@@ -146,7 +174,10 @@ impl Plan {
                     _ => {}
                 }
             }
-            let sql = steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>();
+            let sql = steps
+                .iter()
+                .flat_map(|s| s.statements(dialect))
+                .collect::<Vec<_>>();
             let ddl_checksum = digest(&serde_json::to_vec(&sql)?);
             batches.push(Batch {
                 id: entry.id as i64,
@@ -164,6 +195,35 @@ impl Plan {
 }
 
 impl Step {
+    pub fn backfill(&self, dialect: Dialect) -> Option<(String, String, &str)> {
+        let Target::Transform {
+            edit: Edit::Fill { field, value },
+            ..
+        } = &self.target
+        else {
+            return None;
+        };
+        let table = ident(&self.table);
+        let column = ident(field);
+        let parameter = if dialect == Dialect::Postgres {
+            "$1"
+        } else {
+            "?"
+        };
+        let update = format!("UPDATE {table} SET {column}={parameter} WHERE {column} IS NULL");
+        let check = format!(
+            "SELECT 1 FROM {table} WHERE {column} IS NULL OR {column}<>{parameter} LIMIT 1"
+        );
+        Some((update, check, value))
+    }
+
+    pub fn statements(&self, dialect: Dialect) -> impl Iterator<Item = String> {
+        self.backfill(dialect)
+            .into_iter()
+            .flat_map(|(update, check, _)| [update, check])
+            .chain(std::iter::once(self.sql.clone()))
+    }
+
     fn new(dialect: Dialect, table: &str, target: Target, head: &str, tail: &str) -> Self {
         // MySQL atomically installs this marker with its DDL. It allows a
         // restart to tell a completed operation from a same-name collision.
@@ -205,6 +265,39 @@ pub(super) fn constraint(table: &str, column: &str) -> String {
     format!("nuages_{}", &hash[..32])
 }
 
+// InnoDB indexes are limited by total key bytes, including all leading
+// organization and relation columns. Never replace a key with a prefix.
+fn validate_mysql_keys(table: &Table) -> Result<()> {
+    for key in table.unique.iter().chain(&table.indexes) {
+        let mut width = 0usize;
+        for name in key {
+            let column = table.column(name)?;
+            let bytes = if column.kind == Kind::Text {
+                column
+                    .max_len
+                    .and_then(|n| n.checked_mul(4))
+                    .ok_or_else(|| {
+                        Error::Schema(format!(
+                            "MySQL indexed text needs a bounded max_len on {}.{name}",
+                            table.name
+                        ))
+                    })?
+            } else {
+                8
+            };
+            width = width.saturating_add(bytes);
+        }
+        if width > 3072 || key.len() > 16 {
+            return Err(Error::Schema(format!(
+                "MySQL key {}({}) exceeds 3072 bytes or 16 columns",
+                table.name,
+                key.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn definition(dialect: Dialect, t: &Table, c: &Column) -> Result<(String, Option<String>)> {
     validate_name(&c.name, dialect)?;
     let name = ident(&c.name);
@@ -226,6 +319,12 @@ fn definition(dialect: Dialect, t: &Table, c: &Column) -> Result<(String, Option
             checks.push(format!("{name} IN (0, 1)"));
             "BIGINT".into()
         }
+        Kind::Integer => {
+            if let Some(min) = c.min {
+                checks.push(format!("{name} >= {min}"));
+            }
+            "BIGINT".into()
+        }
         Kind::Ref => "BIGINT".into(),
         Kind::Text => {
             if let Some(n) = c.max_len {
@@ -233,7 +332,12 @@ fn definition(dialect: Dialect, t: &Table, c: &Column) -> Result<(String, Option
             }
             if mysql {
                 checks.push(format!("INSTR({name}, X'00') = 0"));
-                if c.unique {
+                if c.unique
+                    || t.unique
+                        .iter()
+                        .chain(&t.indexes)
+                        .any(|key| key.contains(&c.name))
+                {
                     // The full utf8mb4 key must fit InnoDB's 3072-byte index.
                     // A prefix index would change the meaning of equality.
                     let n = c.max_len.filter(|n| *n <= 768).ok_or_else(|| {
@@ -271,7 +375,7 @@ fn definition(dialect: Dialect, t: &Table, c: &Column) -> Result<(String, Option
     Ok((definition, check))
 }
 
-fn foreign(dialect: Dialect, t: &Table, c: &Column) -> Result<Step> {
+fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>) -> Result<Step> {
     let target = c
         .target
         .as_deref()
@@ -288,18 +392,35 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column) -> Result<Step> {
             )));
         }
     };
-    let key = constraint(&t.name, &c.name);
+    let supporting = t.indexes.iter().find(|key| {
+        if dialect != Dialect::MySql || c.unique {
+            return false;
+        }
+        match (scope, key.as_slice()) {
+            (Some((local, _)), [scope, name]) => scope == local && name == &c.name,
+            (None, [name]) => name == &c.name,
+            _ => false,
+        }
+    });
+    let key = supporting.map_or_else(|| constraint(&t.name, &c.name), |key| t.index_name(key));
     let name = ident(&key);
     let field = ident(&c.name);
     let table = ident(&t.name);
+    let (source, parent) = match scope {
+        Some((src, dst)) => (
+            format!("{}, {field}", ident(src)),
+            format!("{}, id", ident(dst)),
+        ),
+        None => (field.clone(), "id".into()),
+    };
     let fk = format!(
-        "ADD CONSTRAINT {name} FOREIGN KEY ({field}) REFERENCES {} (id) ON DELETE {delete}",
+        "ADD CONSTRAINT {name} FOREIGN KEY ({source}) REFERENCES {} ({parent}) ON DELETE {delete}",
         ident(target)
     );
     let (head, tail) = if dialect == Dialect::MySql {
         let unique = if c.unique { "UNIQUE " } else { "" };
         (
-            format!("ALTER TABLE {table} ADD {unique}INDEX {name} ({field})"),
+            format!("ALTER TABLE {table} ADD {unique}INDEX {name} ({source})"),
             format!(", {fk}"),
         )
     } else {
@@ -317,4 +438,68 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column) -> Result<Step> {
         &head,
         &tail,
     ))
+}
+
+fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) -> Result<()> {
+    let table = ident(&t.name);
+    let column = t.column(edit.destination())?;
+    let new = ident(&column.name);
+    let target = Target::Transform {
+        edit: edit.clone(),
+        nullable: column.nullable,
+    };
+    let (definition, check) = definition(dialect, t, column)?;
+    let tail = check.map(|c| format!(", ADD {c}")).unwrap_or_default();
+    match edit {
+        Edit::Rename { from, .. } => {
+            let old = ident(from);
+            let previous = ident(&constraint(&t.name, from));
+            if dialect == Dialect::Postgres {
+                let sql = format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}");
+                steps.push(Step::new(dialect, &t.name, target, &sql, ""));
+                if column.max_len.is_some() {
+                    let constraint = constraint(&t.name, &column.name);
+                    let sql = format!(
+                        "ALTER TABLE {table} RENAME CONSTRAINT {previous} TO {}",
+                        ident(&constraint)
+                    );
+                    steps.push(Step::new(
+                        dialect,
+                        &t.name,
+                        Target::Index(constraint),
+                        &sql,
+                        "",
+                    ));
+                }
+            } else {
+                // MySQL requires the old CHECK to be dropped in this same DDL.
+                let head = format!(
+                    "ALTER TABLE {table} DROP CHECK {previous}, CHANGE COLUMN {old} {definition}"
+                );
+                steps.push(Step::new(dialect, &t.name, target, &head, &tail));
+            }
+        }
+        Edit::Fill { field, .. } => {
+            let (ty, algorithm) = if dialect == Dialect::Postgres {
+                ("TEXT COLLATE \"C\"", "")
+            } else {
+                ("LONGTEXT COLLATE utf8mb4_0900_bin", ", ALGORITHM=INSTANT")
+            };
+            let add = format!("ALTER TABLE {table} ADD COLUMN {new} {ty}");
+            steps.push(Step::new(
+                dialect,
+                &t.name,
+                Target::Column(field.clone()),
+                &add,
+                algorithm,
+            ));
+            let enforce = if dialect == Dialect::Postgres {
+                format!("ALTER TABLE {table} ALTER COLUMN {new} SET NOT NULL")
+            } else {
+                format!("ALTER TABLE {table} MODIFY COLUMN {definition}")
+            };
+            steps.push(Step::new(dialect, &t.name, target, &enforce, &tail));
+        }
+    }
+    Ok(())
 }

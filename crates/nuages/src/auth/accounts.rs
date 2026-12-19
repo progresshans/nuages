@@ -75,7 +75,7 @@ impl Auth {
             .and_then(|(id, stored)| stored.eq_ignore_ascii_case(name).then_some(id)))
     }
 
-    pub(super) async fn actor_by_id(&self, conn: &mut Conn, id: i64) -> Result<Actor> {
+    pub(crate) async fn actor_by_id(&self, conn: &mut Conn, id: i64) -> Result<Actor> {
         let group = group_column(conn.dialect());
         let rows = db::query_as::<(String, bool, Option<String>)>(format!(
             "SELECT u.username, u.staff, p.permission
@@ -99,7 +99,7 @@ impl Auth {
 
     /// Every write requiring an actor, including a login following a slow
     /// password check, locks this user before any session or recovery row.
-    pub(super) async fn lock_active(&self, conn: &mut Conn, id: i64) -> Result<Option<i64>> {
+    pub(crate) async fn lock_active(&self, conn: &mut Conn, id: i64) -> Result<Option<i64>> {
         Ok(db::query_scalar::<i64>(format!(
             "SELECT auth_version FROM {} WHERE id = ? AND active = 1{}",
             self.users.name(),

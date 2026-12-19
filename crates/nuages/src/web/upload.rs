@@ -22,9 +22,25 @@ use crate::{
 const ENVELOPE: usize = 64 * 1024;
 
 pub(super) async fn receive(
+    req: Request,
+    limit: usize,
+    token_in_form: bool,
+) -> Result<(Fields, NamedTempFile)> {
+    parse(req, limit, token_in_form, None).await
+}
+
+pub(super) async fn command(
+    req: Request,
+    limit: usize,
+    body_limit: usize,
+) -> Result<(Fields, NamedTempFile)> {
+    parse(req, limit, false, Some(body_limit)).await
+}
+async fn parse(
     mut req: Request,
     limit: usize,
     token_in_form: bool,
+    json_limit: Option<usize>,
 ) -> Result<(Fields, NamedTempFile)> {
     let mut types = req.headers().get_all(header::CONTENT_TYPE).iter();
     let media = types
@@ -42,7 +58,10 @@ pub(super) async fn receive(
     if !media.eq_ignore_ascii_case("multipart/form-data") {
         return Err(Error::UnsupportedMedia);
     }
-    let total = limit.checked_add(ENVELOPE).ok_or(Error::BodyLimit)?;
+    let total = limit
+        .checked_add(ENVELOPE)
+        .and_then(|n| n.checked_add(json_limit.unwrap_or(0)))
+        .ok_or(Error::BodyLimit)?;
     if let Some(length) = req.headers().get(header::CONTENT_LENGTH) {
         let length = length
             .to_str()
@@ -61,7 +80,7 @@ pub(super) async fn receive(
         .map_err(|_| Error::Invalid("multipart boundary"))?;
     let mut fields = Fields::new();
     let mut file = None;
-    let mut remaining = ENVELOPE;
+    let mut remaining = json_limit.unwrap_or(ENVELOPE);
     while let Some(mut part) = multipart.next_field().await.map_err(parse_error)? {
         if part
             .headers()
@@ -78,11 +97,12 @@ pub(super) async fn receive(
                 continue;
             }
             Some("file") => return Err(Error::Invalid("duplicate file")),
-            Some("version") => "version",
+            Some("data") if json_limit.is_some() => "data",
+            Some("version") if json_limit.is_none() => "version",
             Some("csrf") if token_in_form => "csrf",
             _ => return Err(Error::Invalid("unknown multipart field")),
         };
-        if fields.contains_key(key) || part.file_name().is_some() {
+        if fields.contains_key(key) || (json_limit.is_none() && part.file_name().is_some()) {
             return Err(Error::Invalid("invalid multipart field"));
         }
         let mut bytes = Vec::new();
@@ -92,6 +112,10 @@ pub(super) async fn receive(
         }
         let value = String::from_utf8(bytes).map_err(|_| Error::Invalid("multipart utf8"))?;
         fields.insert(key.into(), value.into());
+    }
+    if json_limit.is_some() {
+        let data = input::json(input::required(&fields, "data")?.as_bytes())?;
+        return Ok((data, file.ok_or_else(|| Error::field("file", "required"))?));
     }
     if token_in_form && input::required(&fields, "csrf").is_err() {
         return Err(Error::Csrf);

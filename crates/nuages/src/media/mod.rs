@@ -94,6 +94,9 @@ pub(crate) struct Staged {
 }
 
 impl Media {
+    pub(crate) fn max_upload_bytes(&self) -> usize {
+        self.options.max_upload_bytes
+    }
     pub(crate) fn new(pool: Pool, root: PathBuf, opts: ImageOptions) -> Result<Self> {
         opts.validate()?;
         let workers = usize::from(opts.max_concurrent);

@@ -1,4 +1,5 @@
 //! Run exactly once in a fresh database supplied by ./db test.
+use super::super::{composite, upgrade_tests};
 use super::{
     super::tests::{Extended, Tag, legacy},
     Dialect, Error, Plan, Result,
@@ -144,13 +145,18 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     );
     a?;
     b?;
-    let installed = App::new("P1")
-        .database(database.clone())
-        .model::<Extended>()
-        .model::<Link>()
-        .project(root.path())?;
+    let base = || {
+        composite::register(
+            App::new("P2")
+                .database(database.clone())
+                .model::<Extended>()
+                .model::<Link>(),
+        )
+    };
+    let installed = upgrade_tests::original(base()).project(root.path())?;
     installed.migrations().make()?;
     installed.migration_command("apply").await?;
+    composite::exercise(&pool, installed.migrations()).await?;
     let app = installed.start().await?;
     let mut tx = app.transaction().await?;
     let tags = Query::<Extended>::new(Filter::all());
@@ -190,6 +196,11 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     );
     tx.commit().await?;
     app.close().await;
+    let ids = upgrade_tests::seed(&pool).await?;
+    let installed = upgrade_tests::upgraded(base()).project(root.path())?;
+    upgrade_tests::author(installed.migrations())?;
+    interrupt_transform(&pool, installed.migrations()).await?;
+    upgrade_tests::verify(&pool, &installed, ids).await?;
     raw(
         &pool,
         "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
@@ -202,5 +213,82 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
         ));
     }
     pool.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "mysql")]
+#[test]
+fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "test.Large", table = "large_key", unique(group_id, code))]
+    struct Large {
+        id: Key<Large>,
+        group_id: i64,
+        #[column(max_len = 767)]
+        code: String,
+    }
+    let dir = tempdir()?;
+    let m = super::Migrations::new(dir.path()).model::<Large>();
+    m.make()?;
+    assert!(matches!(
+        Plan::compile(m.ready()?, Dialect::MySql),
+        Err(Error::Schema(_))
+    ));
+    Ok(())
+}
+
+async fn interrupt_transform(pool: &Pool, migrations: &super::Migrations) -> Result<()> {
+    let plan = Plan::compile(migrations.ready()?, pool.dialect())?;
+    let batch = plan.batches.last().unwrap();
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => {
+            let mut tx = p.begin().await?;
+            for step in &batch.steps {
+                if let Some((update, _, value)) = step.backfill(Dialect::Postgres) {
+                    sqlx::query(AssertSqlSafe(update))
+                        .bind(value)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(AssertSqlSafe(step.sql.as_str()))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.rollback().await?;
+            sqlx::query("SELECT old_reference FROM upgrade_purchase")
+                .fetch_one(p)
+                .await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p) => {
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            let before = current.hash()?;
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
+                VALUES (?,?,?,'applying',0,?)",
+            )
+            .bind(batch.id)
+            .bind(&batch.checksum)
+            .bind(&batch.ddl_checksum)
+            .bind(&before)
+            .execute(&mut *conn)
+            .await?;
+            super::mysql::execute_step(&mut conn, &batch.steps[0], &current, &before, batch.id, 0)
+                .await?;
+            drop(conn);
+            assert!(
+                pool.migrate(migrations, "status")
+                    .await?
+                    .contains("observed=1/")
+            );
+        }
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => return Err(Error::Internal),
+    }
+    assert!(pool.migrate(migrations, "check").await.is_err());
     Ok(())
 }

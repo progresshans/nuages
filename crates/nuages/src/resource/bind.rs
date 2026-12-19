@@ -65,6 +65,9 @@ fn decode(field: &Field, value: &Value, form: bool) -> std::result::Result<Value
                 return Err(fail("too_long").with_params(json!({"max":limit})));
             }
         }
+        Kind::Integer => {
+            field.parse_integer(value)?;
+        }
         Kind::Bool if form => {
             return match value.as_str() {
                 Some("on" | "true" | "1") => Ok(Value::Bool(true)),

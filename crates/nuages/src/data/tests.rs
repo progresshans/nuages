@@ -648,3 +648,36 @@ async fn default_rows_nullable_sort_and_updates_that_leave_the_scope() -> Result
     app.close().await;
     Ok(())
 }
+
+#[cfg(feature = "images")]
+#[tokio::test]
+async fn failed_cover_detach_prevents_committing_a_caught_delete_error() -> Result<()> {
+    let dir = tempdir()?;
+    let project = crate::App::new("Catalog")
+        .accounts(crate::auth::Accounts::username())
+        .model::<Tag>()
+        .command_images::<Tag>(crate::ImageOptions::default())
+        .project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut tx = app.transaction().await?;
+    let saved = tx.insert::<Tag>(vec![Tag::NAME.set("keep".into())]).await?;
+    tx.commit().await?;
+
+    let all = Query::<Tag>::new(Filter::all());
+    let mut tx = app.transaction().await?;
+    // Within only this SQLite test transaction, fail the lookup made after
+    // deleting the owner. The failed commit must undo the entire transaction.
+    crate::db::query("ALTER TABLE nuages_cover RENAME TO unavailable_cover")
+        .execute(tx.connection_mut())
+        .await?;
+    assert!(tx.delete(&all, saved.id, None).await.is_err());
+    assert!(matches!(tx.commit().await, Err(Error::Storage)));
+    let mut tx = app.transaction().await?;
+    assert_eq!(tx.get(&all, saved.id).await?.name, "keep");
+    tx.delete(&all, saved.id, None).await?;
+    tx.commit().await?;
+    app.close().await;
+    Ok(())
+}

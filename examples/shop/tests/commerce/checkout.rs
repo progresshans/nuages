@@ -1,0 +1,360 @@
+use image::{ColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
+use nuages::{Client, TestResponse, prelude::*};
+use serde_json::{Value, json};
+use shop_app::{catalog, models::*, orders};
+
+use super::{Fixture, ORIGIN, product};
+
+fn png(red: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    let pixels = RgbaImage::from_pixel(3, 2, Rgba([red, 11, 7, 255]));
+    PngEncoder::new(&mut out)
+        .write_image(pixels.as_raw(), 3, 2, ColorType::Rgba8.into())
+        .unwrap();
+    out
+}
+
+async fn upload(
+    browser: &mut Client,
+    path: &str,
+    data: &Value,
+    bytes: &[u8],
+) -> Result<TestResponse> {
+    let csrf = browser.csrf().await?;
+    let mut body = format!(
+        "--shop\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\n{data}\r\n\
+         --shop\r\nContent-Disposition: form-data; name=\"file\"; filename=\"slip.png\"\r\n\
+         Content-Type: image/png\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(b"\r\n--shop--\r\n");
+    browser
+        .raw(
+            "POST",
+            path,
+            &[
+                ("origin", ORIGIN),
+                ("x-csrf-token", &csrf),
+                ("content-type", "multipart/form-data; boundary=shop"),
+            ],
+            &body,
+        )
+        .await
+}
+
+pub(super) struct Saved {
+    path: String,
+    data: Value,
+    photo: Vec<u8>,
+    receipt: Value,
+    id: Key<Purchase>,
+}
+
+impl Saved {
+    pub(super) async fn replay(
+        &self,
+        app: &Application,
+        fixture: &Fixture,
+        browser: &mut Client,
+    ) -> Result<()> {
+        let before = fixture.counts(app).await?;
+        let stock = fixture.stock(app, fixture.notebook).await?;
+        let response = upload(browser, &self.path, &self.data, &self.photo)
+            .await?
+            .expect_status(200);
+        assert_eq!(response.json()?, self.receipt);
+        assert_eq!(fixture.counts(app).await?, before);
+        assert_eq!(fixture.stock(app, fixture.notebook).await?, stock);
+        assert_eq!(app.audit("shop.Purchase", self.id.get()).await?.len(), 1);
+        let image = orders::image(
+            app.command(fixture.buyer).await?,
+            fixture.org,
+            self.id,
+            false,
+        )
+        .await?;
+        assert_eq!(image.1, "image/png");
+        assert_eq!(
+            image::load_from_memory(&image.0)
+                .unwrap()
+                .to_rgba8()
+                .get_pixel(0, 0)[0],
+            42
+        );
+        Ok(())
+    }
+}
+
+pub(super) async fn check(
+    app: &Application,
+    f: &Fixture,
+    buyer: &mut Client,
+    peer: &mut Client,
+    foreign: Key<Product>,
+) -> Result<Saved> {
+    let path = format!("/api/organizations/{}/orders/", f.org);
+    let with_image = format!("{path}with-image/");
+    let line =
+        |product: Key<Product>, quantity: &str| json!({"product_id":product,"quantity":quantity});
+    let key = "stationery-cart";
+    let data = json!({"idempotency_key":key, "lines":[line(f.pen,"2"),line(f.notebook,"1"),line(f.notebook,"2")]});
+    let normalized = json!({"idempotency_key":key, "lines":[line(f.notebook,"3"),line(f.pen,"2")]});
+    let photo = png(42);
+    let invalid = json!({"idempotency_key":key, "lines":[line(f.notebook,"0")]});
+    let response = buyer.post_json(&path, invalid).await?.expect_status(422);
+    assert_eq!(
+        response.json()?["errors"][0]["path"],
+        json!(["lines", "0", "quantity"])
+    );
+    let mut forged = normalized.clone();
+    forged["buyer"] = json!(f.peer);
+    buyer.post_json(&path, forged).await?.expect_status(422);
+    upload(buyer, &with_image, &data, b"<svg/>")
+        .await?
+        .expect_status(415);
+    assert_eq!(f.counts(app).await?, (0, 0));
+
+    let result = upload(buyer, &with_image, &data, &photo)
+        .await?
+        .expect_status(201);
+    let receipt = result.json()?;
+    let id: Key<Purchase> = receipt["id"].as_str().unwrap().parse()?;
+    assert_eq!(receipt["total_minor"], "16800");
+    assert_eq!(receipt["currency"], "KRW");
+    assert_eq!(receipt["organization_id"], f.org.to_string());
+    assert_eq!(receipt["has_image"], true);
+    assert_eq!(receipt["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(receipt["lines"][0]["quantity"], "3");
+    assert_eq!(receipt["lines"][0]["subtotal_minor"], "14400");
+    assert_eq!(receipt["lines"][1]["subtotal_minor"], "2400");
+    assert!(!result.text()?.contains(key));
+    assert_eq!(f.counts(app).await?, (1, 2));
+    let _ = catalog::seed(app, "buyer").await?;
+    assert_eq!(f.stock(app, f.notebook).await?, 5);
+    assert_eq!(f.stock(app, f.pen).await?, 10);
+
+    let detail = format!("{path}{id}/");
+    assert_eq!(
+        buyer.get(&detail).await?.expect_status(200).json()?,
+        receipt
+    );
+    let listed = buyer.get(&path).await?.expect_status(200).json()?;
+    assert_eq!(listed["items"], json!([receipt]));
+    assert_eq!(
+        peer.get(&path).await?.expect_status(200).json()?["items"],
+        json!([])
+    );
+    peer.get(&detail).await?.expect_status(404);
+    for kind in ["image", "thumb"] {
+        let url = format!("{detail}{kind}/");
+        peer.get(&url).await?.expect_status(404);
+        let view = buyer.get(&url).await?.expect_status(200);
+        assert_eq!(view.header("content-type"), Some("image/png"));
+        assert!(
+            view.header("cache-control")
+                .is_some_and(|s| s.contains("no-store"))
+        );
+        assert_eq!(
+            image::load_from_memory(view.bytes())
+                .unwrap()
+                .to_rgba8()
+                .get_pixel(0, 0)[0],
+            42
+        );
+    }
+    for mismatch in [
+        buyer.post_json(&path, normalized.clone()).await?,
+        upload(buyer, &with_image, &normalized, &png(99)).await?,
+        upload(
+            buyer,
+            &with_image,
+            &json!({"idempotency_key":key,"lines":[line(f.pen,"1")]}),
+            &photo,
+        )
+        .await?,
+    ] {
+        assert_eq!(
+            mismatch.expect_status(409).json()?["code"],
+            "idempotency_conflict"
+        );
+    }
+
+    let audit = app.audit("shop.Purchase", id.get()).await?;
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].actor_id, f.buyer.to_string());
+    assert_eq!(audit[0].action, "shop.order_placed");
+    assert_eq!(audit[0].version, Some(1));
+    assert_eq!(
+        result.header("x-request-id"),
+        Some(audit[0].request_id.as_str())
+    );
+    let jobs = app.jobs().ok_or(Error::Internal)?;
+    assert!(jobs.deliver_one().await?);
+    assert!(!jobs.deliver_one().await?);
+    let notices = jobs.notifications().await?;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].object_id, id.to_string());
+    assert_eq!(notices[0].action, "shop.order_placed");
+
+    // Exercise the real FK rather than relying only on the HTTP scope.
+    let mut tx = f.tx(app).await?;
+    let cross = tx
+        .insert::<Line>(vec![
+            Line::PURCHASE.set(Ref::new(id)),
+            Line::PRODUCT.set(Ref::new(foreign)),
+            Line::NAME.set("foreign".into()),
+            Line::CODE.set("OTHER".into()),
+            Line::CURRENCY.set("KRW".into()),
+            Line::QUANTITY.set(1),
+            Line::UNIT_PRICE_MINOR.set(1),
+        ])
+        .await;
+    assert!(matches!(cross, Err(Error::Constraint)));
+    tx.rollback().await?;
+
+    // Reusing a delivered event's unique identity fails after the audit
+    // insert. Even if a caller catches that error, it cannot commit the
+    // attempted stock change or replace the original attachment.
+    let image = app.stage_image(&png(100)).await?;
+    let mut cmd = app.command(f.buyer).await?;
+    cmd.scope(f.org)?;
+    cmd.update(
+        &Query::new(Filter::all()),
+        f.notebook,
+        None,
+        vec![Product::STOCK.set(0)],
+    )
+    .await?;
+    cmd.attach(id, image).await?;
+    assert!(matches!(
+        cmd.record(id, "shop.order_placed", &["stock"], 1, true)
+            .await,
+        Err(Error::Duplicate)
+    ));
+    assert!(cmd.commit().await.is_err());
+    assert_eq!(f.stock(app, f.notebook).await?, 5);
+    assert_eq!(app.audit("shop.Purchase", id.get()).await?.len(), 1);
+
+    let mut tx = f.tx(app).await?;
+    tx.update(
+        &Query::new(Filter::all()),
+        f.notebook,
+        None,
+        vec![
+            Product::NAME.set("New notebook".into()),
+            Product::PRICE_MINOR.set(1100),
+        ],
+    )
+    .await?;
+    tx.commit().await?;
+    let saved = Saved {
+        path: with_image,
+        data: normalized,
+        photo,
+        receipt,
+        id,
+    };
+    saved.replay(app, f, buyer).await?;
+    assert_eq!(
+        buyer.get(&detail).await?.expect_status(200).json()?,
+        saved.receipt
+    );
+    failures(app, f, buyer, &path, foreign).await?;
+    check_membership(app, f, buyer, &saved, &detail).await?;
+    Ok(saved)
+}
+
+async fn failures(
+    app: &Application,
+    f: &Fixture,
+    buyer: &mut Client,
+    path: &str,
+    foreign: Key<Product>,
+) -> Result<()> {
+    let mut tx = f.tx(app).await?;
+    let sold = tx.insert::<Product>(product("SOLD", 0, 1, "KRW")).await?;
+    let usd = tx.insert::<Product>(product("USD", 3, 10, "USD")).await?;
+    let big = tx
+        .insert::<Product>(product("LIMIT", 2, i64::MAX, "KRW"))
+        .await?;
+    tx.commit().await?;
+    // Each second product is ordered after the notebook by key. Its failure
+    // happens after the first stock update, so a partial commit is observable.
+    for (id, quantity, status, code) in [
+        (sold.id, "1", 409, "insufficient_stock"),
+        (usd.id, "1", 409, "currency_mismatch"),
+        (big.id, "1", 409, "amount_overflow"),
+        (big.id, "2", 409, "amount_overflow"),
+        (foreign, "1", 404, "not_found"),
+    ] {
+        let data = json!({"idempotency_key":"retry-after-rejection","lines":[
+            {"product_id":f.notebook,"quantity":"1"}, {"product_id":id,"quantity":quantity}
+        ]});
+        let response = buyer
+            .post_json(path, data)
+            .await?
+            .expect_status(status)
+            .json()?;
+        assert_eq!(response["code"], code);
+        assert_eq!(f.stock(app, f.notebook).await?, 5);
+        assert_eq!(f.counts(app).await?, (1, 2));
+    }
+    assert!(!app.jobs().ok_or(Error::Internal)?.deliver_one().await?);
+    Ok(())
+}
+
+async fn check_membership(
+    app: &Application,
+    f: &Fixture,
+    buyer: &mut Client,
+    saved: &Saved,
+    detail: &str,
+) -> Result<()> {
+    let members = Query::new(Membership::USER.belongs_to(f.buyer));
+    let mut tx = f.tx(app).await?;
+    let member = tx.one(&members).await?;
+    tx.update(
+        &members,
+        member.id,
+        None,
+        vec![Membership::CAN_ORDER.set(false)],
+    )
+    .await?;
+    tx.commit().await?;
+    // A retry still requires current ordering permission. Invalid bytes
+    // must not reach the image decoder before that authorization.
+    upload(buyer, &saved.path, &saved.data, b"<svg/>")
+        .await?
+        .expect_status(403);
+    upload(buyer, &saved.path, &saved.data, &saved.photo)
+        .await?
+        .expect_status(403);
+    buyer.get(detail).await?.expect_status(200);
+    let mut tx = f.tx(app).await?;
+    tx.update(
+        &members,
+        member.id,
+        None,
+        vec![Membership::ACTIVE.set(false)],
+    )
+    .await?;
+    tx.commit().await?;
+    buyer.get(detail).await?.expect_status(404);
+    buyer
+        .get(&format!("{detail}thumb/"))
+        .await?
+        .expect_status(404);
+    let mut tx = f.tx(app).await?;
+    tx.update(
+        &members,
+        member.id,
+        None,
+        vec![
+            Membership::ACTIVE.set(true),
+            Membership::CAN_ORDER.set(true),
+        ],
+    )
+    .await?;
+    tx.commit().await
+}

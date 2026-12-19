@@ -2,7 +2,7 @@
 
 ## 지금
 
-**P1 · SQLite, PostgreSQL, MySQL에서 실행하는 개발 버전.** [첫 앱 만들기](../README.md#run-your-first-app)로 만든 프로젝트에서 회원가입, 초안 작성, 직원 승인과 공개 조회가 연결된다. [Board](../examples/board/src)가 CLI의 원본 예제다. [라이선스](../README.md#license)는 `MIT OR Apache-2.0`이다. crates.io 패키지, 원격 CI와 운영 환경 지원은 후속 범위다.
+**P2 · 세 DB에서 Board와 Shop을 실행할 수 있다.** [첫 앱 만들기](../README.md#run-your-first-app)로 만든 프로젝트에서 회원가입, 초안 작성, 직원 승인과 공개 조회가 연결된다. [Board](../examples/board/src)가 CLI의 원본 예제다. [라이선스](../README.md#license)는 `MIT OR Apache-2.0`이다. crates.io 패키지, 원격 CI와 운영 환경 지원은 후속 범위다.
 
 | 어디서 확인할까 | 지금 확인할 수 있는 동작 |
 | --- | --- |
@@ -13,7 +13,9 @@
 
 **P1에서 확인한 범위** · PostgreSQL 17과 MySQL 8.4의 인증서와 TLS 연결, 같은 변경 이력 적용 및 재적용, 세 엔진의 [Tag와 Board 사용자 경로](../examples/board/tests/flows/portability), [서버의 충돌·중단·이어 적용](../crates/nuages/src/data/migration/server/tests.rs)을 확인했다. 기존 P0 이력을 읽고 새 파일에는 논리 변경을 기록한다. 다른 엔진으로 이전할 기존 데이터와 운영 환경의 지원 범위는 별도 판단이다. [재현 방법](LOCAL_DEVELOPMENT.md#4-테스트와-마이그레이션)
 
-**다음 작업은 P2 상품과 주문이다.** 한 조직의 상품과 재고를 주문 항목·금액·첨부와 연결하고, 같은 요청의 재전송과 재고 경합을 실제 DB에서 확인한다. 여러 모델이 장기간 같은 의미로 사용하는 제약과 작업만 공용화한다.
+**P2에서 확인한 범위** · [Shop](../examples/shop/README.md)의 조직 간 참조 차단, 주문 재전송, 마지막 재고 경합, 가격 스냅샷과 첨부, 감사와 알림 롤백을 SQLite·PostgreSQL·MySQL에서 확인했다. [기존 주문과 자식행을 보존하는 이름 변경과 값 채우기](../crates/nuages/src/data/migration/upgrade_tests.rs)는 명시적으로 요청한다.
+
+**다음 작업은 P3의 구매 처리 개선이다.** [주문 품목 수 비교](../examples/shop/tests/commerce/workload.rs)에서 1개에서 20개로 늘리면 주문 목록의 쿼리 수는 같지만 새 주문의 쿼리 수가 증가한다. 주문을 묶어 저장할 때의 효과를 동일한 앱과 DB에서 확인한다.
 
 ## P0. 한 게시판으로 첫 풀스택 흐름 완성
 

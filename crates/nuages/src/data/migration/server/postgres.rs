@@ -139,6 +139,23 @@ async fn apply(conn: &mut PgConnection, plan: &Plan) -> Result<usize> {
     }
     for batch in &plan.batches[state.applied..] {
         for (i, step) in batch.steps.iter().enumerate() {
+            if let Some((update, check, value)) = step.backfill(plan.dialect) {
+                sqlx::query(AssertSqlSafe(update))
+                    .bind(value)
+                    .execute(&mut *conn)
+                    .await?;
+                if sqlx::query(AssertSqlSafe(check))
+                    .bind(value)
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    .is_some()
+                {
+                    return Err(mismatch(
+                        batch.id,
+                        "PostgreSQL backfill verification failed",
+                    ));
+                }
+            }
             sqlx::query(AssertSqlSafe(step.sql.as_str()))
                 .execute(&mut *conn)
                 .await

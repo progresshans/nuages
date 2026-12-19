@@ -61,10 +61,19 @@ SQLite는 쓰기 예약 후 권한을 다시 읽는다. PostgreSQL과 MySQL에�
 
 글 변경과 필수 감사는 함께 커밋한다. `nuages_audit`에는 요청 ID, 행위자 키, 리소스와 대상 키, 작업명, 변경 필드 이름, 버전과 시각이 남는다. 승인 시 [로컬 알림 대기 기록](../crates/nuages/src/effects.rs)도 함께 저장한다. 계정 생성·권한 변경·비밀번호 재설정은 `nuages_account_audit`에 별도 작업 ID와 대상·작업을 기록한다. 감사 저장 실패는 해당 변경을 롤백한다. `commit_unknown`이면 상태를 확인하기 전에 쓰기를 반복하지 않는다.
 
+## 조직과 주문
+
+[Shop의 가입자 확인](../examples/shop/src/catalog.rs)은 요청의 조직 ID로 `cmd.scope(org)`를 선택한 후 세션 주체의 조직 가입 상태를 검사한다. 범위를 선택해도 회원 자격이 부여되지는 않는다. 상품은 활성 회원에게, 주문과 이미지는 해당 구매자에게만 보인다. 구매 시에는 `can_order`도 확인한다. 조직이나 회원 자격과 연결된 행을 읽을 수 없으면 404다.
+
+- [저장 트랜잭션](../crates/nuages/src/data/transaction.rs)은 같은 범위를 조회, 관련 행의 존재, 집계, 쓰기와 삭제에 적용한다. 일반 관리 리소스에 조직 모델을 바로 연결할 수 없다. 명시적으로 주체와 조직을 확인한 서비스에서 처리한다.
+- DB도 조직별 고유 키와 복합 외래키로 다른 조직의 행을 참조하지 못하게 한다. 이는 개별 DB 사용자의 행 수준 권한 설정과 구별된다. 직접 SQL을 실행할 수 있는 운영자와 관리 명령은 신뢰 경계 안에 있다.
+- HTTP는 URL의 사용자 키로 주체를 바꾸지 않는다. `Context::command`가 쓰기 전에 세션을 다시 확인하고 앱은 조직별 회원 자격을 재확인한다. 로컬 `Application::command`에는 호스트 앱이 신뢰하는 계정 키만 넘긴다. `Application::audit`의 원본 이력을 일반 조회 API로 공개하지 않는다.
+- 상품 구매의 권한과 승인 감사 정책은 예제 코드가 결정한다. 저장 전용 모델을 사용한 임의의 사용자 코드에 감사가 자동 적용되지는 않는다. [권한 경계 검사](../examples/shop/tests/commerce/isolation.rs)
+
 ## 로그와 남은 범위
 
 서버가 만든 요청 ID를 `X-Request-ID`로 돌려준다. [CLI의 기본 로그](../crates/nuages/src/commands.rs)는 등록 경로 이름, 요청 ID, 상태, 소요 시간과 작업 오류 코드 등 허용한 항목만 기록한다. URL 원문·쿼리·본문·세션·CSRF·인증 헤더·DB 오류 원문을 요청 로그에 넣지 않는다. 별도 로거와 프록시의 접근 로그는 운영자가 따로 점검해야 한다. 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
 
-현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 조직 격리, 복합 외래키, 서비스 계정, UUID 계정, 외부 인증, 관리자 MFA와 운영 복구는 후속 범위다. 조직 기능을 추가할 때는 조회·검색·집계·관계·파일·캐시에 같은 조직 범위를 적용하고 조직 간 참조를 DB에서도 차단해야 한다.
+현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 서비스 계정, UUID 계정, 외부 인증, 관리자 MFA와 운영 복구 자동화는 후속 범위다.
 
 관련 검사는 [엔진별 계정 경합](../examples/board/tests/flows/portability/accounts.rs), [계정 API](../examples/board/tests/flows/accounts.rs), [HTML 폼과 관리자](../examples/board/tests/flows/html.rs), [행·필드 정책](../examples/board/tests/flows/policy.rs), [복구·권한 회수](../crates/nuages/src/auth/tests.rs)에서 확인할 수 있다.

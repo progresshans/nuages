@@ -119,6 +119,7 @@ fn selections(attr: &syn::Attribute) -> Result<BTreeMap<String, (Span, Selection
 struct Column {
     label: Option<LitStr>,
     max_len: Option<usize>,
+    min: Option<i64>,
     unique: bool,
     multiline: bool,
     from_actor: bool,
@@ -142,6 +143,7 @@ impl Column {
                         }
                         col.max_len = Some(n);
                     }
+                    "min" => col.min = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?),
                     "unique" => col.unique = true,
                     "multiline" => col.multiline = true,
                     "from_actor" => col.from_actor = true,
@@ -186,14 +188,50 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     };
     let (mut name, mut table, mut path, mut schema) = (None, None, None, None);
     let mut audit = false;
+    let mut scope: Option<Ident> = None;
+    let mut unique = Vec::new();
+    let mut indexes = Vec::new();
+    let has_field = |key: &Ident| fields.named.iter().any(|f| f.ident.as_ref() == Some(key));
     let mut seen = BTreeSet::new();
     for attr in &input.attrs {
         if attr.path().is_ident("model") {
             attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("unique") || meta.path.is_ident("index") {
+                    let mut keys = Vec::new();
+                    let mut included = BTreeSet::new();
+                    meta.parse_nested_meta(|part| {
+                        let key = part.path.require_ident()?;
+                        if !has_field(key) {
+                            return Err(part.error("unknown model field"));
+                        }
+                        keys.push(option_name(&part, &mut included)?);
+                        Ok(())
+                    })?;
+                    if keys.is_empty() {
+                        return Err(meta.error("select at least one model field"));
+                    }
+                    let out = if meta.path.is_ident("unique") {
+                        &mut unique
+                    } else {
+                        &mut indexes
+                    };
+                    if out.contains(&keys) {
+                        return Err(meta.error("duplicate key definition"));
+                    }
+                    out.push(keys);
+                    return Ok(());
+                }
                 match option_name(&meta, &mut seen)?.as_str() {
                     "name" => name = Some(meta.value()?.parse::<LitStr>()?),
                     "table" => table = Some(meta.value()?.parse::<LitStr>()?),
                     "crate" => path = Some(meta.value()?.parse::<LitStr>()?.parse()?),
+                    "scope" => {
+                        let field: Ident = meta.value()?.parse()?;
+                        if !has_field(&field) {
+                            return Err(Error::new_spanned(field, "unknown scope field"));
+                        }
+                        scope = Some(field);
+                    }
                     "audit" => {
                         let value = meta.value()?.parse::<Ident>()?;
                         if value != "Required" {
@@ -277,6 +315,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         let Column {
             label,
             max_len,
+            min,
             unique,
             multiline,
             from_actor,
@@ -304,7 +343,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         let is_id = ident == "id";
         has_id |= is_id;
         let is_revision = matches!(ty,Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="Revision"));
-        let server = is_id || is_revision || from_actor || !related.is_empty();
+        let is_scope = scope.as_ref() == Some(ident);
+        let server = is_id || is_revision || from_actor || is_scope || !related.is_empty();
         if server && (write_only || create_only || update_only) {
             return Err(Error::new_spanned(
                 ident,
@@ -333,6 +373,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         };
         let text_options = multiline || max_len.is_some();
         let has_default = default.is_some();
+        let has_min = min.is_some();
         let has_relation = !related.is_empty() || from_actor || on_delete.is_some();
         let set_null = on_delete.as_ref().is_some_and(|id| id == "SetNull");
         let has_delete = on_delete.is_some();
@@ -340,6 +381,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const _: () = {
                 assert!(#is_id == matches!(#store::KIND,#rt::Kind::Key), "only id may be Key<Self>");
                 assert!(!#text_options || matches!(#store::KIND,#rt::Kind::Text), "max_len and multiline require text");
+                assert!(!#has_min || matches!(#store::KIND,#rt::Kind::Integer), "min requires an integer field");
+                assert!(!#is_scope || (matches!(#store::KIND,#rt::Kind::Ref) && !#store::NULLABLE && !#from_actor), "scope requires a non-null reference supplied by the transaction");
                 assert!(!#has_default || matches!(#store::KIND,#rt::Kind::Bool), "boolean default requires bool");
                 assert!(!#has_relation || matches!(#store::KIND,#rt::Kind::Ref), "relation options require Ref<T>");
                 assert!(#has_delete || !matches!(#store::KIND,#rt::Kind::Ref), "Ref<T> requires on_delete");
@@ -347,6 +390,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 assert!(!matches!(#store::KIND,#rt::Kind::Revision) || !#store::NULLABLE, "Revision cannot be nullable");
             };
         });
+        let min = min.map_or(quote!(None), |n| quote!(Some(#n)));
         let max_len = max_len.map_or(quote!(None), |n| quote!(Some(#n)));
         let default = default.map_or(quote!(None), |b| quote!(Some(#b)));
         let on_delete =
@@ -354,7 +398,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         descriptors.push(quote! {
             #rt::Field {
                 name:#key, column:#column, kind:#store::KIND, nullable:#store::NULLABLE,
-                unique:#unique, default:#default, max_len:#max_len, target:#store::TARGET,
+                unique:#unique, default:#default, max_len:#max_len, min:#min, target:#store::TARGET,
                 target_columns:#store::TARGET_COLUMNS, on_delete:#on_delete, from_actor:#from_actor,
                 label:#label, multiline:#multiline, readable:#exposed && !#write_only,
                 create:#exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision),
@@ -382,6 +426,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     if let Some((key, (span, _))) = schema.as_ref().and_then(|s| s.first_key_value()) {
         return Err(Error::new(*span, format!("unknown schema field `{key}`")));
     }
+    let scope = scope.map_or(quote!(None), |name| quote!(Some(stringify!(#name))));
+    let unique = unique.iter().map(|names| quote!(&[#(#names),*]));
+    let indexes = indexes.iter().map(|names| quote!(&[#(#names),*]));
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
     Ok(quote! {
@@ -395,6 +442,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const RUST_NAME: &'static str = stringify!(#model);
             const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
             const AUDIT_REQUIRED: bool = #audit;
+            const SCOPE: Option<&'static str> = #scope;
+            const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
+            const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
             fn id(&self) -> #rt::Key<Self> { self.id }
             fn revision(&self) -> Option<#rt::Revision> { None #(#revisions)* }
             fn value(&self, field: &#rt::Field) -> #rt::Json {

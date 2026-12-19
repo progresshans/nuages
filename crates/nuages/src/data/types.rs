@@ -211,6 +211,21 @@ impl Store for String {
         Json::String(self.clone())
     }
 }
+// A signed storage value is distinct from an object key or a revision.
+// JSON consumers must be able to round-trip the entire i64 range.
+impl Store for i64 {
+    const KIND: Kind = Kind::Integer;
+    fn read(row: &Row, column: &str) -> Result<Self> {
+        Ok(row.0.try_get(column)?)
+    }
+    fn scalar(self) -> Scalar {
+        Scalar::Integer(self)
+    }
+    fn json(&self) -> Json {
+        Json::String(self.to_string())
+    }
+}
+
 impl Store for bool {
     const KIND: Kind = Kind::Bool;
     fn read(row: &Row, column: &str) -> Result<Self> {

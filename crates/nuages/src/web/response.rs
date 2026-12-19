@@ -64,6 +64,10 @@ fn title(error: &Error, ko: bool) -> &'static str {
         Error::Invalid(_) => ("잘못된 요청입니다.", "Invalid request"),
         Error::Validation(_) => ("입력을 확인하세요.", "Check your input"),
         Error::Duplicate => ("이미 사용 중입니다.", "Already in use"),
+        Error::Conflict(_) => (
+            "요청을 현재 상태에 적용할 수 없습니다.",
+            "Request conflicts with the current state",
+        ),
         Error::StaleVersion => (
             "다른 변경이 있습니다. 새로고침 후 다시 시도하세요.",
             "This item has changed. Reload and try again.",

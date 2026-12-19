@@ -5,6 +5,7 @@ use std::{
     any::TypeId,
     collections::{BTreeSet, HashSet},
     marker::PhantomData,
+    sync::Arc,
 };
 
 use super::{Entity, Field, Json, Key, Kind, Model, Ref, Revision, Row, Store, types::Scalar};
@@ -90,6 +91,10 @@ fn scalar(field: &Field, value: Json) -> Result<Scalar> {
             Ok(Scalar::Text(text))
         }
         (Kind::Bool, Json::Bool(b)) => Ok(Scalar::Bool(b)),
+        (Kind::Integer, value) => field
+            .parse_integer(&value)
+            .map(Scalar::Integer)
+            .map_err(|_| Error::Invalid(field.name)),
         (Kind::Revision, Json::Number(n)) => {
             Ok(Revision::new(n.as_i64().ok_or(Error::Invalid(field.name))?)?.scalar())
         }
@@ -137,34 +142,67 @@ impl<M: Model> Order<M> {
     }
 }
 
-#[derive(Clone)]
+/// One trusted scope key carried by the transaction. The field *name* may
+/// differ between models. Match the registered target table, not just an id.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Scope {
+    table: &'static str,
+    key: i64,
+}
+
+impl Scope {
+    pub(super) fn new<M: Model>(key: Key<M>) -> Self {
+        Self {
+            table: M::TABLE,
+            key: key.get(),
+        }
+    }
+}
+
+type Restriction = Option<(&'static Field, i64)>;
+
+fn restriction<M: Model>(scope: Option<Scope>) -> Result<Restriction> {
+    let Some(name) = M::SCOPE else {
+        return Ok(None);
+    };
+    let scope = scope.ok_or(Error::Forbidden)?;
+    let field = M::field(name)?;
+    if field.kind != Kind::Ref || field.nullable || field.target != Some(scope.table) {
+        return Err(Error::Forbidden);
+    }
+    Ok(Some((field, scope.key)))
+}
+
 enum Expr {
     Constant(bool),
     Eq(&'static Field, Scalar),
     In(&'static Field, Vec<Scalar>),
     Contains(&'static Field, String),
-    And(Box<Expr>, Box<Expr>),
-    Or(Box<Expr>, Box<Expr>),
-    Not(Box<Expr>),
+    And(Arc<Expr>, Arc<Expr>),
+    Or(Arc<Expr>, Arc<Expr>),
+    Not(Arc<Expr>),
     Related {
         model: TypeId,
         table: &'static str,
         via: &'static Field,
-        predicate: Box<Expr>,
+        restriction: fn(Option<Scope>) -> Result<Restriction>,
+        predicate: Arc<Expr>,
     },
 }
 
-pub struct Filter<M>(Expr, Marker<M>);
+// Binding a shared query to a transaction must not copy large IN lists or
+// mutate the caller's predicate tree. Nodes are immutable and shared.
+pub struct Filter<M>(Arc<Expr>, Marker<M>);
 
 impl<M> Clone for Filter<M> {
     fn clone(&self) -> Self {
-        Self::new(self.0.clone())
+        Self(self.0.clone(), PhantomData)
     }
 }
 
 impl<M> Filter<M> {
     fn new(expr: Expr) -> Self {
-        Self(expr, PhantomData)
+        Self(Arc::new(expr), PhantomData)
     }
 
     pub fn all() -> Self {
@@ -174,10 +212,10 @@ impl<M> Filter<M> {
         Self::new(Expr::Constant(false))
     }
     pub fn and(self, other: Self) -> Self {
-        Self::new(Expr::And(Box::new(self.0), Box::new(other.0)))
+        Self::new(Expr::And(self.0, other.0))
     }
     pub fn or(self, other: Self) -> Self {
-        Self::new(Expr::Or(Box::new(self.0), Box::new(other.0)))
+        Self::new(Expr::Or(self.0, other.0))
     }
 
     /// Keep each parent once if any child in the supplied scope exists.
@@ -186,7 +224,8 @@ impl<M> Filter<M> {
             model: TypeId::of::<Child>(),
             table: Child::TABLE,
             via: via.0,
-            predicate: Box::new(scope.0),
+            restriction: restriction::<Child>,
+            predicate: scope.0,
         })
     }
 }
@@ -195,7 +234,7 @@ impl<M> std::ops::Not for Filter<M> {
     type Output = Self;
 
     fn not(self) -> Self {
-        Self::new(Expr::Not(Box::new(self.0)))
+        Self::new(Expr::Not(self.0))
     }
 }
 
@@ -222,6 +261,7 @@ pub struct Page<T> {
 /// The mandatory scope is always ANDed with subsequent predicates. The
 /// builder owns its conditions and never caches rows or borrows a connection.
 pub struct Query<M> {
+    organization: Option<Scope>,
     scope: Filter<M>,
     filters: Vec<Filter<M>>,
     order: Vec<Order<M>>,
@@ -230,6 +270,7 @@ pub struct Query<M> {
 impl<M> Clone for Query<M> {
     fn clone(&self) -> Self {
         Self {
+            organization: self.organization,
             scope: self.scope.clone(),
             filters: self.filters.clone(),
             order: self.order.clone(),
@@ -240,6 +281,7 @@ impl<M> Clone for Query<M> {
 impl<M: Entity> Query<M> {
     pub fn new(scope: Filter<M>) -> Self {
         Self {
+            organization: None,
             scope,
             filters: Vec::new(),
             order: Vec::new(),
@@ -271,10 +313,10 @@ impl<M: Entity> Query<M> {
 
     fn predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" WHERE ");
-        predicate(sql, dialect, &self.scope.0, 0)?;
+        predicate(sql, dialect, self.organization, &self.scope.0, 0)?;
         for filter in &self.filters {
             sql.push(" AND ");
-            predicate(sql, dialect, &filter.0, 0)?;
+            predicate(sql, dialect, self.organization, &filter.0, 0)?;
         }
         Ok(())
     }
@@ -341,7 +383,14 @@ fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
     match value {
         Scalar::Null if field.kind == Kind::Text => sql.push_bind(None::<String>),
         Scalar::Null => sql.push_bind(None::<i64>),
-        Scalar::Integer(n) => sql.push_bind(*n),
+        Scalar::Integer(n) => {
+            if field.kind == Kind::Integer {
+                field
+                    .validate_integer(*n)
+                    .map_err(|_| Error::Invalid(field.name))?;
+            }
+            sql.push_bind(*n)
+        }
         Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(field.name)),
         Scalar::Text(s) => sql.push_bind(s.as_str()),
         Scalar::Bool(b) => sql.push_bind(i64::from(*b)),
@@ -349,7 +398,13 @@ fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
     Ok(())
 }
 
-fn predicate(sql: &mut Sql, dialect: Dialect, expr: &Expr, level: usize) -> Result<()> {
+fn predicate(
+    sql: &mut Sql,
+    dialect: Dialect,
+    organization: Option<Scope>,
+    expr: &Expr,
+    level: usize,
+) -> Result<()> {
     let col = |field: &Field| format!("q{level}.{}", ident(field.column));
     sql.push("(");
     match expr {
@@ -389,21 +444,22 @@ fn predicate(sql: &mut Sql, dialect: Dialect, expr: &Expr, level: usize) -> Resu
             sql.push(",").push_bind(value.as_str()).push(") > 0");
         }
         Expr::And(a, b) | Expr::Or(a, b) => {
-            predicate(sql, dialect, a, level)?;
+            predicate(sql, dialect, organization, a, level)?;
             sql.push(if matches!(expr, Expr::And(..)) {
                 " AND "
             } else {
                 " OR "
             });
-            predicate(sql, dialect, b, level)?;
+            predicate(sql, dialect, organization, b, level)?;
         }
         Expr::Not(child) => {
             sql.push("NOT ");
-            predicate(sql, dialect, child, level)?;
+            predicate(sql, dialect, organization, child, level)?;
         }
         Expr::Related {
             table,
             via,
+            restriction,
             predicate: child,
             ..
         } => {
@@ -414,7 +470,12 @@ fn predicate(sql: &mut Sql, dialect: Dialect, expr: &Expr, level: usize) -> Resu
                     " AS q{next} WHERE q{next}.{} = q{level}.id AND ",
                     ident(via.column)
                 ));
-            predicate(sql, dialect, child, next)?;
+            if let Some((field, key)) = restriction(organization)? {
+                sql.push(format!("q{next}.{} = ", ident(field.column)))
+                    .push_bind(key)
+                    .push(" AND ");
+            }
+            predicate(sql, dialect, organization, child, next)?;
             sql.push(")");
         }
     }
@@ -426,6 +487,9 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     let mut seen = BTreeSet::new();
     for Assignment(field, value, _) in values {
         registered::<M>(field)?;
+        if !insert && M::SCOPE == Some(field.name) {
+            return Err(Error::Forbidden);
+        }
         if !seen.insert(field.name) || matches!(field.kind, Kind::Key | Kind::Revision) {
             return Err(Error::Invalid(field.name));
         }
@@ -433,6 +497,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             (_, Scalar::Null) if field.nullable => (),
             (Kind::Text, Scalar::Text(text)) => field.validate_text(text)?,
             (Kind::Bool, Scalar::Bool(_)) => (),
+            (Kind::Integer, Scalar::Integer(_)) => (),
             (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
             _ => return Err(Error::Invalid(field.name)),
         }
@@ -453,6 +518,21 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
 }
 
 pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>) -> Result<M> {
+    insert_scoped(conn, values, None).await
+}
+
+pub(super) async fn insert_scoped<M: Model>(
+    conn: &mut Conn,
+    mut values: Vec<Assignment<M>>,
+    organization: Option<Scope>,
+) -> Result<M> {
+    if let Some((field, key)) = restriction::<M>(organization)? {
+        match values.iter().find(|a| a.0.name == field.name) {
+            None => values.push(Assignment(field, Scalar::Integer(key), PhantomData)),
+            Some(Assignment(_, Scalar::Integer(value), _)) if *value == key => {}
+            Some(_) => return Err(Error::Forbidden),
+        }
+    }
     validate(&values, true)?;
     let mut sql = db::query("INSERT INTO ");
     sql.push(ident(M::TABLE));
@@ -486,7 +566,7 @@ pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>
             return Err(Error::Storage);
         }
         let id = Key::new(result.last_insert_id().ok_or(Error::Storage)?)?;
-        return read_written(conn, id).await;
+        return read_written(conn, id, organization).await;
     }
     sql.push(" RETURNING *");
     M::decode(&Row(sql.fetch_one(conn).await?))
@@ -496,8 +576,15 @@ pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>
 // successful write on this transaction's connection. Use its known key:
 // applying the original predicate again could reject the row just changed.
 // The service separately projects the result under the current read policy.
-async fn read_written<M: Model>(conn: &mut Conn, id: Key<M>) -> Result<M> {
-    Query::new(Filter::all()).get_for_update(conn, id).await
+async fn read_written<M: Model>(
+    conn: &mut Conn,
+    id: Key<M>,
+    organization: Option<Scope>,
+) -> Result<M> {
+    Query::new(Filter::all())
+        .in_scope(organization)?
+        .get_for_update(conn, id)
+        .await
 }
 
 fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
@@ -511,6 +598,17 @@ fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
 }
 
 impl<M: Model> Query<M> {
+    /// Bind at execution so the same plan can be used in different transactions.
+    /// Scope is a separate AND term, never inside the caller's OR or NOT.
+    pub(super) fn in_scope(mut self, organization: Option<Scope>) -> Result<Self> {
+        self.organization = organization;
+        if let Some((field, key)) = restriction::<M>(organization)? {
+            self.filters
+                .push(Filter::new(Expr::Eq(field, Scalar::Integer(key))));
+        }
+        Ok(self)
+    }
+
     fn rows(
         &self,
         dialect: Dialect,
@@ -590,10 +688,15 @@ impl<M: Model> Query<M> {
     }
 
     pub(crate) async fn one(&self, conn: &mut Conn) -> Result<M> {
-        let mut rows = self
-            .rows(conn.dialect(), None, None, Some((2, 0)))?
-            .fetch_all(conn)
-            .await?;
+        self.single(conn, false).await
+    }
+
+    pub(super) async fn single(&self, conn: &mut Conn, lock: bool) -> Result<M> {
+        let mut sql = self.rows(conn.dialect(), None, None, Some((2, 0)))?;
+        if lock {
+            sql.push(conn.dialect().for_update());
+        }
+        let mut rows = sql.fetch_all(conn).await?;
         if rows.len() > 1 {
             return Err(Error::MultipleObjects);
         }
@@ -727,7 +830,7 @@ impl<M: Model> Query<M> {
             // all assigned values were already equal.
             return match sql.execute(&mut *conn).await?.rows_affected() {
                 0 => self.missing(conn, id, expected).await,
-                1 => read_written(conn, id).await,
+                1 => read_written(conn, id, self.organization).await,
                 _ => Err(Error::Storage),
             };
         }

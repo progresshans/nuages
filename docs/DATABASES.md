@@ -143,11 +143,24 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 - [저장 상태 비교](../crates/nuages/src/data/migration/schema.rs)는 모델·모듈 생성과 기본값 및 고유성 제약이 없는 NULL 허용 열 추가를 지원한다. 필수 열 추가, 이름 변경, 삭제와 기존 타입·제약 변경은 중단한다. 열의 선언 순서, 레이블과 공개 필드 목록만 바꾸면 새 파일이 생기지 않는다.
 - [Tag 예제](../crates/nuages/src/data/tests.rs)에서 `slug: Option<String>`을 추가하면 기존 키와 이름은 유지되고 새 값은 NULL이다. [서버 DB 검사](../crates/nuages/src/data/migration/server/tests.rs)는 같은 이력의 동시 적용, 중단 후 재개, 기존 행과 키 발급 이력, 참조·고유성 제약 및 재시작을 다룬다.
 - [게시판](../examples/board/src/lib.rs)의 계정·세션·권한·감사·글과 선택한 이미지·알림 모듈은 한 이력에 들어간다. 여러 리소스에서 같은 모델을 사용해도 테이블은 한 번 만든다. 새 모듈을 추가할 수 있지만 이미 기록된 모듈의 SQL 변경과 제거는 지원하지 않는다. 계정 테이블 이름도 첫 설치 전에 정한다.
-- [서버 SQL 생성기](../crates/nuages/src/data/migration/server/plan.rs)는 참조 대상 테이블을 만든 뒤 모델의 외래키를 별도 제약으로 추가한다. PostgreSQL의 모델 문자열은 `COLLATE "C"`, MySQL은 `utf8mb4_0900_bin`을 사용한다. MySQL에서 문자열 전체에 고유 인덱스를 만들려면 `max_len`이 필요하다. utf8mb4 한 문자에 최대 4바이트, InnoDB 인덱스 키에 최대 3,072바이트를 적용해 768자를 넘는 선언을 미리 거부한다. 서버 설정에 따라 더 작은 한도가 적용될 수 있다. [InnoDB 제한](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html) · [정렬과 후행 공백](https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html)
+- [서버 SQL 생성기](../crates/nuages/src/data/migration/server/plan.rs)는 참조 대상 테이블을 만든 뒤 모델의 외래키를 별도 제약으로 추가한다. PostgreSQL의 모델 문자열은 `COLLATE "C"`, MySQL은 `utf8mb4_0900_bin`을 사용한다. [정렬과 후행 공백](https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html)
+
+### 조직별 복합 제약
+
+[상품 모델](../examples/shop/src/models.rs)의 `scope = organization`, `unique(organization, code)`, `index(organization, category)`에는 Rust 필드명을 순서대로 적는다. 마이그레이션은 참조 필드를 실제 저장 열로 해석하고 세 DB에서 다음 규칙을 적용한다.
+
+- `UNIQUE(organization_id, code)`로 같은 조직 안의 코드 중복을 막는다. 다른 조직은 같은 코드를 쓸 수 있다. `(organization_id, category_id)`에는 선언한 순서대로 인덱스를 만든다.
+- 조직별 모델마다 `UNIQUE(organization_id, id)`를 자동으로 만든다. 상품의 `(organization_id, category_id)`는 분류의 `(organization_id, id)`를 참조한다. 분류를 지정하지 않으면 `category_id`만 NULL이고, 지정했다면 다른 조직의 분류를 연결할 수 없다. 양쪽 모델의 조직 필드명이 달라도 같은 조직 테이블을 참조해야 한다.
+- 조직 기준 필드는 별도의 조직 모델을 가리키는 필수 참조다. 조직별 모델에서 범위 없는 대상으로 연결할 수 있는 경우는 이 조직 참조와 등록한 계정 참조다. 범위 없는 모델에서 조직별 모델을 직접 참조할 수 없다. 조직별 모델의 참조는 `on_delete = Restrict`를 사용한다.
+- `i64`는 SQLite의 `INTEGER`, 서버 DB의 부호 있는 `BIGINT`에 저장한다. 예를 들어 `#[column(min = 0)]`은 재고나 최소 통화 단위 금액에 음수를 저장하지 못하도록 DB에 `CHECK`를 만든다.
+
+MySQL의 일반·고유 인덱스에 들어가는 문자열에는 `max_len`이 필요하다. 열마다 utf8mb4 문자는 최대 4바이트, 정수와 참조는 8바이트로 계산해 키 하나가 3,072바이트 또는 16열을 넘으면 적용 전에 중단한다. 예를 들어 조직 키와 상품 코드를 함께 쓰면 코드의 최대 길이는 766자다. 접두사만 비교하는 인덱스로 바꾸지 않는다. 페이지 크기와 행 형식에 따라 실제 DB 한도가 더 작을 수 있다. [InnoDB 제한](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html)
+
+현재 복합 제약은 새 테이블에 설치한다. 기존 테이블의 조직 기준·키·인덱스·정수 하한 변경이나 복합 외래키 열 추가에는 별도 전환이 필요하다. [세 DB의 공통 검사](../crates/nuages/src/data/migration/composite.rs)는 직접 SQL로 조직 간 연결, 코드 중복, 하한 위반의 거부와 인덱스 열 순서를 확인한다.
 
 ### 파일과 적용 기록
 
-[새 파일 형식 v2](../crates/nuages/src/data/migration/mod.rs)는 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 두 형식 모두 저장 상태에서 변경을 다시 계산한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
+[새 파일 형식 v2](../crates/nuages/src/data/migration/mod.rs)는 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 두 형식 모두 저장 상태에서 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
 
 각 DB의 `nuages_migrations`에는 번호·파일 지문·상태·완료한 단계 수·적용 시각을 기록한다. 서버 DB에서는 대상별 실행 SQL과 실제 카탈로그의 지문도 보관한다. 이력 검사에는 열·기본값·인덱스·제약 등 저장 동작을 바꾸는 정의를 포함한다. 행 수나 현재 시퀀스 값은 기록 지문에 포함하지 않는다.
 

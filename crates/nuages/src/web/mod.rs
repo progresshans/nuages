@@ -1,6 +1,7 @@
 mod account;
 pub(crate) use account::register_accounts;
 mod dispatch;
+pub(crate) use dispatch::request_id;
 pub(crate) mod response;
 mod routes;
 #[cfg(feature = "images")]

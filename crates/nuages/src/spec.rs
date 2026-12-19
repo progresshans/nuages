@@ -49,6 +49,7 @@ pub(crate) enum Operation {
     #[cfg(feature = "images")]
     Image,
     Custom(Fields),
+    Service(crate::route::Contract),
 }
 
 pub(crate) fn document(
@@ -85,7 +86,9 @@ pub(crate) fn document(
             BodyKind::Empty => media.is_null(),
             BodyKind::Json => media["application/json"].is_object(),
             #[cfg(feature = "images")]
-            BodyKind::Upload { .. } => media["multipart/form-data"].is_object(),
+            BodyKind::Upload { .. } | BodyKind::CommandImage => {
+                media["multipart/form-data"].is_object()
+            }
             _ => false,
         };
         if !compatible {
@@ -176,6 +179,14 @@ fn field_type(field: &Field, read: bool) -> Value {
         Kind::Ref if read && !field.related.is_empty() => account(field.related),
         Kind::Ref | Kind::Key => key(),
         Kind::Bool => json!({"type":"boolean"}),
+        Kind::Integer => {
+            let mut schema =
+                json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","format":"int64-decimal"});
+            if let Some(min) = field.min {
+                schema["x-minimum"] = min.to_string().into();
+            }
+            schema
+        }
         Kind::Revision => revision(),
         Kind::Text => {
             let mut text = json!({"type":"string"});
@@ -271,6 +282,7 @@ impl Operation {
     fn method(self) -> Method {
         match self {
             Self::Session | Self::List { .. } | Self::Detail(_) | Self::Custom(_) => Method::GET,
+            Self::Service(api) if api.input.is_none() => Method::GET,
             Self::Delete(_) => Method::DELETE,
             #[cfg(feature = "images")]
             Self::CoverGet | Self::Image => Method::GET,
@@ -318,6 +330,18 @@ impl Operation {
                     "properties":{"user":{"anyOf":[account(&["id","username"]),{"type":"null"}]},"csrf":{"type":"string"}}
                 }),
             ),
+            Self::Service(api) => {
+                #[cfg(feature = "images")]
+                if api.image {
+                    return Self::Image.responses();
+                }
+                let schema = (api.output)();
+                let mut responses = success("200", schema.clone());
+                if api.created {
+                    responses["201"] = success("201", schema)["201"].take();
+                }
+                responses
+            }
             Self::Signup => success("201", account(&["id", "username"])),
             #[cfg(feature = "images")]
             Self::CoverDelete => json!({"204":{"description":"No content"}}),
@@ -358,6 +382,7 @@ impl Operation {
         for part in route.path.split('/') {
             if let Some(name) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                 let schema = match name {
+                    _ if matches!(self, Self::Service(_)) => key(),
                     "id" => key(),
                     "file_id" => file_id(),
                     _ => {
@@ -371,7 +396,7 @@ impl Operation {
         }
         let write = route.method != Method::GET;
         if accounts.is_some() {
-            operation["security"] = if write || matches!(self, Self::Custom(_)) {
+            operation["security"] = if write || matches!(self, Self::Custom(_) | Self::Service(_)) {
                 json!([{"session":[]}])
             } else {
                 json!([{},{"session":[]}])
@@ -386,7 +411,9 @@ impl Operation {
                 json!({"type":"string","format":"uri"}),
             ));
         }
-        if matches!(self, Self::List { .. } | Self::Custom(_)) {
+        if matches!(self, Self::List { .. } | Self::Custom(_))
+            || matches!(self,Self::Service(api) if api.paged)
+        {
             params.push(parameter(
                 "page",
                 "query",
@@ -395,6 +422,22 @@ impl Operation {
             ));
         }
         match self {
+            Self::Service(api) => {
+                if let Some(input) = api.input {
+                    let schema = input();
+                    operation["requestBody"] = body("application/json", schema.clone());
+                    #[cfg(feature = "images")]
+                    if route.body == BodyKind::CommandImage {
+                        let mut multipart = body(
+                            "multipart/form-data",
+                            json!({"type":"object","required":["file","data"],"additionalProperties":false,
+                            "properties":{"file":{"type":"string","format":"binary"},"data":schema}}),
+                        );
+                        multipart["content"]["multipart/form-data"]["encoding"] = json!({"file":{"contentType":"image/jpeg, image/png"},"data":{"contentType":"application/json"}});
+                        operation["requestBody"] = multipart;
+                    }
+                }
+            }
             Self::List { search, flag, .. } => {
                 if search {
                     params.push(parameter(

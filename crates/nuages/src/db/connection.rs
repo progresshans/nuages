@@ -430,8 +430,9 @@ impl Pool {
         macro_rules! apply {
             ($p:expr,$apply:ident,$status:ident,$plan:ident,$check:ident) => {{
                 let mut c = $p.acquire().await?;
-                if self.dialect() == Dialect::MySql {
-                    // Its advisory lock lives for the entire session.
+                if self.dialect() == Dialect::MySql || command == "apply" {
+                    // A cancelled SQLite rewrite may still have foreign keys
+                    // disabled. MySQL's advisory lock lives for the session.
                     c.close_on_drop();
                 }
                 match command {

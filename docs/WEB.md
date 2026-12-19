@@ -42,6 +42,12 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 
 대표 이미지를 등록하면 [첨부와 축소본 경로](FILES.md)가 추가된다. 파일 전송은 multipart, 일반 게시글 생성·수정은 기존 입력 형식을 유지한다. 선택 기능을 등록하지 않은 앱의 라우트와 OpenAPI에 사용하지 않는 경로를 노출하지 않는다.
 
+### 앱이 작성한 API 경로
+
+[Shop 라우트](../examples/shop/src/routes.rs)는 `App::route`에 로그인한 사용자의 `Route::get`, `Route::post`, `Route::image`를 등록한다. `.paged()`로 페이지 입력, `.created()`로 201 생성과 200 재전송, `.with_image()`로 파일과 JSON을 함께 받는 경로를 선택한다. 같은 등록 정보에서 경로, 요청 형식, 응답과 보안 명세를 만든다. 경로 인자는 양의 레코드 키이며 `Context::path_key`로 읽는다.
+
+입력은 `Context::input`으로 가져온다. 같은 이름의 JSON 키가 중첩된 객체에서 두 번 등장해도 거부한다. DTO의 필드 검사를 통과한 다음 [앱 명령](../crates/nuages/src/service.rs)이 회원 자격·주문 권한과 재고를 확인한다. 응답은 `Response::json` 또는 `Response::image`로 반환한다. [실제 요청 예시](../examples/shop/README.md)
+
 ## 2. 요청 수명
 
 1. 경로와 메서드를 결정하고 요청 ID를 발급한다. 허용된 Host를 확인한다.

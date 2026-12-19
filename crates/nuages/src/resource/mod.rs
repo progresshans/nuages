@@ -347,6 +347,11 @@ impl<M: Policy> Resource<M> {
 
     fn validate(&self) -> Result<()> {
         let fail = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
+        if M::SCOPE.is_some() {
+            return Err(fail(
+                "scoped models need a service command with verified membership",
+            ));
+        }
         if self.extra_action {
             return Err(fail("P0 supports one named transition per resource"));
         }

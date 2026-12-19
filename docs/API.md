@@ -1,6 +1,6 @@
 # Nuages 공개 API와 게시판 예제
 
-아래 예제는 [Board](../examples/board/src)와 `nuages new`로 생성하는 프로젝트의 코드다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [주문과 재고](#7-주문과-재고를-함께-저장할-때)는 다음 앱에서 검토할 설계다. 크레이트 발행과 API 안정화는 [후속 단계](ROADMAP.md)다.
+아래 예제는 [Board](../examples/board/src)와 `nuages new`로 생성하는 프로젝트의 코드다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [주문과 재고](#7-주문과-재고를-함께-저장할-때)는 별도 Shop 앱을 예로 든다. 크레이트 발행과 API 안정화는 [후속 단계](ROADMAP.md)다.
 
 ## 1. 기본 앱
 
@@ -230,22 +230,46 @@ pub fn publish(_row: &Article) -> Result<Vec<Assignment<Article>>> {
 
 ## 7. 주문과 재고를 함께 저장할 때
 
-**P2에서 검토할 의사 코드다.** 아래의 `ServiceContext`와 주문용 API는 P0에서 제공하지 않는다. `reserve_stock` 등은 이 앱의 함수다. 프레임워크는 한 트랜잭션에 참여할 실행 문맥을 전달한다.
+[Shop](../examples/shop/README.md)은 같은 계정·권한 시스템을 쓰는 별도 JSON 앱이다. [모델](../examples/shop/src/models.rs)은 조직, 회원 자격, 분류, 상품, 태그, 주문, 주문 항목을 선언한다. 앱이 상품을 등록하고 재고를 차감할 때는 이름 있는 조직 범위를 한 번 적용한다.
 
 ```rust
-async fn place_order(ctx: &ServiceContext, input: OrderInput) -> Result<Receipt> {
-    ctx.transaction(async |tx| {
-        let order = create_order(tx, &input).await?;
-        reserve_stock(tx, &input.lines).await?;
-        add_lines(tx, &order, &input.lines).await?;
-        record_order_audit(tx, &order).await?;
-        enqueue_confirmation(tx, &order).await?;
-        Ok(Receipt::for_order(&order))
-    }).await
+#[derive(Model)]
+#[model(name = "shop.Product", table = "shop_product",
+        scope = organization, unique(organization, code),
+        index(organization, category))]
+pub struct Product {
+    pub id: Key<Product>,
+    #[column(on_delete = Restrict)]
+    pub organization: Ref<Organization>,
+    #[column(max_len = 128)]
+    pub code: String,
+    pub name: String,
+    #[column(on_delete = Restrict)]
+    pub category: Option<Ref<Category>>,
+    #[column(max_len = 3)]
+    pub currency: String,
+    #[column(min = 0)]
+    pub price_minor: i64,
+    #[column(min = 0)]
+    pub stock: i64,
 }
 ```
 
-각 함수는 같은 주체·조직·연결 안에서 현재 권한과 재고 조건을 확인한다. `record_order_audit`는 이 업무의 필수 감사 한 건을 맡고, `enqueue_confirmation`은 보낼 이벤트를 DB에 기록한다. 커밋 성공 뒤 별도 전달자가 메일을 보낸다. 재고 부족이나 감사 실패 때는 주문부터 이벤트까지 함께 되돌린다. 상세한 재전송과 실패 처리는 [저장 계약](DATABASES.md)을 따른다.
+[라우팅](../examples/shop/src/routes.rs)에서 `Route::post`로 JSON을 받고, `.with_image()`를 붙인 경로는 multipart 안의 `data`와 `file`을 받는다. `ctx.input::<PlaceOrder>()`는 같은 타입을 읽는다. DB에 연결하기 전 경로와 입출력 타입에서 OpenAPI를 만든다. 사용자 정의 DTO의 JSON Schema를 만드는 `schemars`는 Shop이 선택한 의존성이다.
+
+```json
+{
+  "idempotency_key": "basket-014",
+  "lines": [{"product_id": "17", "quantity": "3"}]
+}
+```
+
+1. [주문 명령](../examples/shop/src/orders.rs)은 `ctx.command().await?`로 넘겨받은 주체와 트랜잭션을 사용한다. `cmd.scope(org)?`로 대상을 고정하고 로그인한 사용자의 회원 자격과 구매 권한을 확인한다. 계정·가격·현재 재고·조직은 장바구니에서 받지 않는다.
+2. 주문의 동일성은 조직·구매자·요청 키 단위다. 같은 상품의 수량을 합치고 상품순으로 정리해 이미지 해시와 함께 저장한 요청과 비교한다. 첫 성공은 201, 동일 내용의 재전송은 200, 같은 키로 다른 주문을 보내면 `409 idempotency_conflict`다.
+3. 잔여 재고와 금액을 확인하고, 계산할 때마다 정수 넘침을 확인한다. 통화가 다른 상품을 한 주문에 담지 않는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다.
+4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. `cmd.commit().await?`까지 성공해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
+
+[실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
 
 ## 8. 상세 템플릿
 

@@ -7,10 +7,10 @@ mod tests;
 mod transaction;
 mod types;
 
-use crate::error::Error;
 #[doc(hidden)]
 pub use crate::error::Result;
-pub use migration::Migrations;
+use crate::error::{Error, FieldError};
+pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
 pub use query::{Assignment, Column, Filter, Order, Page, Query};
@@ -37,6 +37,7 @@ pub enum Kind {
     Ref,
     Text,
     Bool,
+    Integer,
     Revision,
 }
 
@@ -58,6 +59,7 @@ pub struct Field {
     pub unique: bool,
     pub default: Option<bool>,
     pub max_len: Option<usize>,
+    pub min: Option<i64>,
     pub target: Option<&'static str>,
     pub target_columns: &'static [&'static str],
     pub on_delete: Option<OnDelete>,
@@ -74,6 +76,29 @@ impl Field {
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
         !self.nullable && self.default.is_none()
+    }
+
+    /// JSON and form input both use canonical decimal strings, including
+    /// signed values outside the exact integer range of JavaScript numbers.
+    pub(crate) fn parse_integer(&self, value: &Json) -> std::result::Result<i64, FieldError> {
+        let fail = |code| FieldError::new(self.name, code);
+        let raw = value.as_str().ok_or_else(|| fail("invalid_type"))?;
+        let number = raw.parse::<i64>().map_err(|_| fail("invalid_value"))?;
+        if raw != number.to_string() {
+            return Err(fail("invalid_value"));
+        }
+        self.validate_integer(number)?;
+        Ok(number)
+    }
+
+    fn validate_integer(&self, number: i64) -> std::result::Result<(), FieldError> {
+        if let Some(min) = self.min
+            && number < min
+        {
+            return Err(FieldError::new(self.name, "too_small")
+                .with_params(serde_json::json!({"min": min.to_string()})));
+        }
+        Ok(())
     }
 
     pub fn validate_text(&self, text: &str) -> Result<()> {
@@ -117,6 +142,11 @@ pub trait Model: Entity + Sized {
     const RUST_NAME: &'static str = Self::NAME;
     const FIELDS: &'static [Field];
     const AUDIT_REQUIRED: bool;
+    /// A mandatory typed scope foreign key, resolved on storage operations.
+    const SCOPE: Option<&'static str> = None;
+    /// Ordered groups of logical field names, independent of SQL identifiers.
+    const UNIQUE: &'static [&'static [&'static str]] = &[];
+    const INDEXES: &'static [&'static [&'static str]] = &[];
 
     fn id(&self) -> Key<Self>;
     fn revision(&self) -> Option<Revision>;

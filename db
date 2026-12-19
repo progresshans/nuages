@@ -24,6 +24,8 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db shell  pg                    개발 DB 콘솔
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
 ./db verify pg [mysql ...]        한 번 빌드한 제품 검사로 격리 DB 비교
+           [--board] [--shop] [--migrations]  필요한 검사만 선택
+           [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
 ./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
 ./db stop   all                   이 프로젝트의 DB만 모두 종료
 
@@ -137,18 +139,29 @@ def test(name, command):
 
 def verify(names):
     """Compile one set of product tests and run each on disposable databases."""
-    names = list(dict.fromkeys(names))
+    choices = {"--board": ("board", "flows", "portability::"),
+               "--shop": ("shop", "commerce", "shop_on_isolated_database"),
+               "--migrations": ("nuages", "nuages", "data::migration::")}
+    default = list(choices.values())
+    choices["--workload"] = ("shop", "commerce", "workload::")
+    selected = [choices[key] for key in choices if key in names] or default
+    names = list(dict.fromkeys(n for n in names if n not in choices))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...]")
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations]")
     engines = {n: "pg" if n.startswith("pg") else "mysql" if n.startswith("mysql")
                else "sqlite" for n in names}
-    features = {"pg": "board/postgres", "mysql": "board/mysql", "sqlite": "board/sqlite"}
     for name in names:
         if name != "sqlite":
             endpoint(name)
-    args = ["cargo", "test", "--locked", "-p", "board", "-p", "nuages", "--lib",
-            "--test", "flows", "--no-run", "--message-format=json-render-diagnostics",
-            "--features", ",".join(sorted({features[e] for e in engines.values()}))]
+    args = ["cargo", "test", "--locked", "--no-run", "--message-format=json-render-diagnostics"]
+    features = set()
+    for package, binary in dict.fromkeys((p,t) for p,t,_ in selected):
+        args.extend(["-p", package])
+        args.extend(["--lib"] if binary == "nuages" else ["--test", binary])
+        for engine in engines.values():
+            driver = "postgres" if engine == "pg" else engine
+            features.add(f"{package}/{driver}")
+    args.extend(["--features", ",".join(sorted(features))])
     data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, check=True)
     binaries = {}
     for line in data.stdout.splitlines():
@@ -156,19 +169,28 @@ def verify(names):
         if item.get("executable") and item.get("profile", {}).get("test"):
             binaries[item["target"]["name"]] = item["executable"]
 
+    def passed(name, binary, result):
+        print(f"[{name} {binary}]\n{result.stdout.rstrip()}", flush=True)
+        return not result.returncode and re.search(r"test result: ok\. [1-9]\d* passed", result.stdout)
+
     def run_one(name):
         engine = engines[name]
-        cases = [("flows", "portability::")]
-        if engine != "sqlite":
-            cases.append(("nuages", "data::migration::"))
-        for binary, selected in cases:
-            command = [binaries[binary], "--ignored", selected]
+        for _, binary, group in selected:
+            if binary == "nuages" and engine == "sqlite":
+                # The SQLite migration unit creates its own private file.
+                result = sp.run([binaries[binary], "data::migration::"], cwd=ROOT,
+                                stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+                if not passed(name, binary, result):
+                    return False
+                continue
+            command = [binaries[binary], "--ignored", group]
+            if group == "workload::":
+                command.append("--nocapture")
             with isolated(name) as (url, _, _):
                 result = sp.run(command, cwd=ROOT, text=True, stdout=sp.PIPE,
                                 stderr=sp.STDOUT, env={**os.environ, "DATABASE_URL": url,
                                 "NUAGES_TEST_ENGINE": engine})
-            print(f"[{name} {binary}]\n{result.stdout.rstrip()}", flush=True)
-            if result.returncode or not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
+            if not passed(name, binary, result):
                 return False
         return True
 

@@ -56,6 +56,8 @@ pub enum Error {
     Constraint,
     #[error("a newer revision exists")]
     StaleVersion,
+    #[error("application conflict: {0}")]
+    Conflict(&'static str),
     #[error("request body too large")]
     BodyLimit,
     #[error("unsupported media type")]
@@ -104,6 +106,7 @@ impl Error {
             Self::Timeout => (408, "request_timeout"),
             Self::Duplicate => (409, "duplicate"),
             Self::Constraint => (409, "constraint"),
+            Self::Conflict(code) => (409, code),
             Self::StaleVersion => (409, "stale_version"),
             Self::BodyLimit => (413, "body_limit"),
             Self::UnsupportedMedia => (415, "unsupported_media"),

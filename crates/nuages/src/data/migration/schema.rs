@@ -1,9 +1,10 @@
 //! Only persisted attributes belong in migration history. A form label, input
 //! rule, or resource policy cannot turn into a database change.
-use super::super::{Field, Kind, OnDelete, Revision};
+use super::super::{Kind, Model, OnDelete, Revision};
 use super::HISTORY;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn ident(name: &str) -> String {
@@ -15,9 +16,20 @@ pub(super) fn ident(name: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Change {
-    AddModule { name: String },
-    CreateTable { model: String },
-    AddColumn { model: String, column: String },
+    AddModule {
+        name: String,
+    },
+    CreateTable {
+        model: String,
+    },
+    AddColumn {
+        model: String,
+        column: String,
+    },
+    Transform {
+        model: String,
+        edits: Vec<super::upgrade::Edit>,
+    },
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +44,14 @@ pub(super) struct Schema {
 pub(super) struct Table {
     pub name: String,
     pub columns: Vec<Column>,
+    // All names below are physical. Optional metadata keeps P0/P1 snapshots
+    // and their exact generated SQL unchanged when these features are absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<Vec<String>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,12 +63,14 @@ pub(super) struct Column {
     pub unique: bool,
     pub default: Option<bool>,
     pub max_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
     pub target: Option<String>,
     pub on_delete: Option<OnDelete>,
 }
 
 impl Column {
-    fn sqlite_sql(&self) -> Result<String> {
+    fn sqlite_sql(&self, composite: bool) -> Result<String> {
         let name = ident(&self.name);
         let mut sql = match self.kind {
             Kind::Key => format!("{name} INTEGER PRIMARY KEY AUTOINCREMENT CHECK ({name} > 0)"),
@@ -64,6 +86,11 @@ impl Column {
                 format!("{name} TEXT COLLATE BINARY CHECK (instr({name}, char(0)) = 0{length})")
             }
             Kind::Bool => format!("{name} INTEGER CHECK ({name} IN (0, 1))"),
+            Kind::Integer => match self.min {
+                Some(min) => format!("{name} INTEGER CHECK ({name} >= {min})"),
+                None => format!("{name} INTEGER"),
+            },
+            Kind::Ref if composite => format!("{name} INTEGER"),
             Kind::Ref => {
                 let Some(target) = &self.target else {
                     return Err(Error::Schema(format!("missing target for {name}")));
@@ -101,7 +128,40 @@ impl Table {
             .ok_or_else(|| Error::Schema(format!("missing column {}.{name}", self.name)))
     }
 
-    pub(super) fn from_model(name: &str, fields: &[Field]) -> Result<Self> {
+    pub(super) fn from_model<M: Model>() -> Result<Self> {
+        let name = M::TABLE;
+        let fields = M::FIELDS;
+        let physical = |field: &str| -> Result<String> {
+            fields
+                .iter()
+                .find(|f| f.name == field)
+                .map(|f| f.column.to_owned())
+                .ok_or_else(|| Error::Schema(format!("unknown field {name}.{field}")))
+        };
+        let groups = |groups: &[&[&str]]| -> Result<Vec<Vec<String>>> {
+            let mut keys = Vec::new();
+            for group in groups {
+                keys.push(
+                    group
+                        .iter()
+                        .map(|n| physical(n))
+                        .collect::<Result<Vec<_>>>()?,
+                );
+            }
+            // Declaration order between constraints is immaterial. The order
+            // of columns within each key is part of its storage semantics.
+            keys.sort();
+            Ok(keys)
+        };
+        let scope = M::SCOPE.map(physical).transpose()?;
+        let mut unique = groups(M::UNIQUE)?;
+        if let Some(scope) = &scope {
+            let parent = vec![scope.clone(), "id".into()];
+            if let Err(i) = unique.binary_search(&parent) {
+                unique.insert(i, parent);
+            }
+        }
+        let indexes = groups(M::INDEXES)?;
         let mut names = BTreeSet::new();
         let mut columns = Vec::new();
         if fields
@@ -139,6 +199,7 @@ impl Table {
                 unique: field.unique,
                 default: field.default,
                 max_len: field.max_len,
+                min: field.min,
                 target: field.target.map(Into::into),
                 on_delete: field.on_delete,
             });
@@ -146,21 +207,125 @@ impl Table {
         Ok(Self {
             name: name.into(),
             columns,
+            scope,
+            unique,
+            indexes,
         })
     }
 
-    fn sqlite_sql(&self) -> Result<String> {
-        let columns = self
-            .columns
-            .iter()
-            .map(Column::sqlite_sql)
-            .collect::<Result<Vec<_>>>()?;
+    fn validate_keys(&self) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for key in self.unique.iter().chain(&self.indexes) {
+            if key.is_empty() || !seen.insert(key) {
+                return Err(Error::Schema(format!(
+                    "duplicate or empty key on {}",
+                    self.name
+                )));
+            }
+            let mut columns = BTreeSet::new();
+            for name in key {
+                self.column(name)?;
+                if !columns.insert(name) {
+                    return Err(Error::Schema(format!(
+                        "repeated key column {}.{name}",
+                        self.name
+                    )));
+                }
+            }
+        }
+        if let Some(scope) = &self.scope {
+            let field = self.column(scope)?;
+            if field.kind != Kind::Ref
+                || field.nullable
+                || field.on_delete != Some(OnDelete::Restrict)
+                || !self.unique.contains(&vec![scope.clone(), "id".into()])
+            {
+                return Err(Error::Schema(format!(
+                    "{}.{scope} must be a required restricted scope reference",
+                    self.name
+                )));
+            }
+        }
+        for column in &self.columns {
+            if column.min.is_some() && column.kind != Kind::Integer {
+                return Err(Error::Schema(format!(
+                    "min requires an integer column ({}.{})",
+                    self.name, column.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn unique_sql(&self) -> impl Iterator<Item = String> + '_ {
+        self.unique.iter().map(|key| {
+            format!(
+                "CONSTRAINT {} UNIQUE ({})",
+                ident(&self.key_name("uq", key)),
+                column_list(key)
+            )
+        })
+    }
+
+    pub fn index_name(&self, key: &[String]) -> String {
+        self.key_name("ix", key)
+    }
+
+    pub fn index_sql(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.indexes.iter().map(|key| {
+            let name = self.index_name(key);
+            let sql = format!(
+                "CREATE INDEX {} ON {} ({})",
+                ident(&name),
+                ident(&self.name),
+                column_list(key)
+            );
+            (name, sql)
+        })
+    }
+
+    fn key_name(&self, kind: &str, columns: &[String]) -> String {
+        let hash = Sha256::digest(format!("{}.{}", self.name, columns.join(",")));
+        format!("nuages_{kind}_{}", hex::encode(&hash[..16]))
+    }
+
+    fn sqlite_sql(&self, schema: &Schema) -> Result<String> {
+        self.sqlite_create_as(schema, &self.name)
+    }
+
+    pub(super) fn sqlite_create_as(&self, schema: &Schema, name: &str) -> Result<String> {
+        let mut columns = Vec::new();
+        let mut relations = Vec::new();
+        for c in &self.columns {
+            let pair = schema.scope_pair(self, c)?;
+            columns.push(c.sqlite_sql(pair.is_some())?);
+            if let Some((scope, parent)) = pair {
+                let target = c.target.as_deref().ok_or(Error::Internal)?;
+                relations.push(format!(
+                    "FOREIGN KEY ({}, {}) REFERENCES {} ({}, id) ON DELETE RESTRICT",
+                    ident(scope),
+                    ident(&c.name),
+                    ident(target),
+                    ident(parent)
+                ));
+            }
+        }
+        columns.extend(self.unique_sql());
+        columns.extend(relations);
         Ok(format!(
             "CREATE TABLE {} ({}) STRICT",
-            ident(&self.name),
+            ident(name),
             columns.join(", ")
         ))
     }
+}
+
+fn column_list(columns: &[String]) -> String {
+    columns
+        .iter()
+        .map(|name| ident(name))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn statements(module: &str) -> impl Iterator<Item = &str> {
@@ -198,6 +363,62 @@ pub(super) fn module_object(sql: &str) -> Result<(&str, bool)> {
 }
 
 impl Schema {
+    fn table(&self, name: &str) -> Option<&Table> {
+        self.models.values().find(|t| t.name == name)
+    }
+
+    /// A scoped FK has two ordered column pairs. The scope field names may
+    /// differ on the two models; only the organization table must coincide.
+    pub(super) fn scope_pair<'a>(
+        &'a self,
+        source: &'a Table,
+        field: &Column,
+    ) -> Result<Option<(&'a str, &'a str)>> {
+        let Some(target) = field.target.as_deref() else {
+            return Ok(None);
+        };
+        let target_model = self.table(target);
+        let parent = target_model.and_then(|t| t.scope.as_deref());
+        let fail = || {
+            Error::Schema(format!(
+                "incompatible scope on {}.{} -> {target}",
+                source.name, field.name
+            ))
+        };
+        let Some(scope) = source.scope.as_deref() else {
+            if parent.is_some() {
+                return Err(fail());
+            }
+            return Ok(None);
+        };
+        if field.on_delete != Some(OnDelete::Restrict) {
+            return Err(fail());
+        }
+        let root = source.column(scope)?.target.as_deref().ok_or_else(fail)?;
+        if self.table(root).is_none_or(|t| t.scope.is_some()) {
+            return Err(fail());
+        }
+        if field.name == scope {
+            return Ok(None);
+        }
+        if let (Some(t), Some(parent)) = (target_model, parent) {
+            if t.column(parent)?.target.as_deref() != Some(root) {
+                return Err(fail());
+            }
+            return Ok(Some((scope, parent)));
+        }
+        let account = self
+            .modules
+            .get("accounts")
+            .and_then(|sql| statements(sql).next())
+            .map(module_object)
+            .transpose()?;
+        if account != Some((target, true)) {
+            return Err(fail());
+        }
+        Ok(None)
+    }
+
     /// SQLite appends new columns. Ignore declaration-only reorderings while
     /// retaining physical order for exact catalog checks on every replay.
     pub fn align(&mut self, old: &Self) {
@@ -243,7 +464,11 @@ impl Schema {
             if name.is_empty() {
                 return Err(Error::Schema("empty model name".into()));
             }
-            register(&table.name, table.sqlite_sql()?, true)?;
+            table.validate_keys()?;
+            register(&table.name, table.sqlite_sql(self)?, true)?;
+            for (index, sql) in table.index_sql() {
+                register(&index, sql, false)?;
+            }
         }
         for table in self.models.values() {
             for target in table.columns.iter().filter_map(|c| c.target.as_ref()) {
@@ -280,6 +505,14 @@ impl Schema {
                     "model removal or rename is ambiguous for {name}"
                 )));
             };
+            if before.scope != after.scope
+                || before.unique != after.unique
+                || before.indexes != after.indexes
+            {
+                return Err(Error::Schema(format!(
+                    "changing scope, unique keys or indexes on {name} needs an explicit migration"
+                )));
+            }
             if before.name != after.name || !after.columns.starts_with(&before.columns) {
                 return Err(Error::Schema(format!(
                     "renaming, changing or removing columns on {name} needs an explicit migration"
@@ -289,6 +522,12 @@ impl Schema {
         for (name, after) in &self.models {
             if let Some(before) = old.models.get(name) {
                 for col in &after.columns[before.columns.len()..] {
+                    if self.scope_pair(after, col)?.is_some() {
+                        return Err(Error::Schema(format!(
+                            "adding a composite foreign key on {name}.{} requires an explicit migration",
+                            col.name
+                        )));
+                    }
                     if !col.nullable
                         || col.unique
                         || col.default.is_some()
@@ -319,17 +558,26 @@ impl Schema {
         let mut sql = Vec::new();
         for change in changes {
             match change {
+                Change::Transform { .. } => {
+                    return Err(Error::Schema(
+                        "explicit transformations require migration format 3".into(),
+                    ));
+                }
                 Change::AddModule { name } => {
                     sql.extend(statements(&self.modules[name]).map(str::to_owned))
                 }
-                Change::CreateTable { model } => sql.push(self.models[model].sqlite_sql()?),
+                Change::CreateTable { model } => {
+                    let table = &self.models[model];
+                    sql.push(table.sqlite_sql(self)?);
+                    sql.extend(table.index_sql().map(|(_, sql)| sql));
+                }
                 Change::AddColumn { model, column } => {
                     let table = &self.models[model];
                     let col = table.column(column)?;
                     sql.push(format!(
                         "ALTER TABLE {} ADD COLUMN {}",
                         ident(&table.name),
-                        col.sqlite_sql()?
+                        col.sqlite_sql(false)?
                     ));
                 }
             }

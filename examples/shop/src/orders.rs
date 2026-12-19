@@ -1,0 +1,306 @@
+//! A single authorized command owns stock, purchase, lines, the optional
+//! attachment, audit and notification. An idempotent replay only reads them.
+use std::collections::{BTreeMap, HashMap};
+
+use nuages::prelude::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    catalog::{List, PAGE_SIZE, membership},
+    models::{Line, Membership, Organization, Product, Purchase},
+};
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceOrder {
+    #[schemars(length(min = 1))]
+    pub idempotency_key: String,
+    #[schemars(length(min = 1))]
+    pub lines: Vec<RequestedLine>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RequestedLine {
+    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
+    pub product_id: Key<Product>,
+    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    pub quantity: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct Receipt {
+    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
+    pub id: Key<Purchase>,
+    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
+    pub organization_id: Key<Organization>,
+    pub currency: String,
+    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    pub total_minor: String,
+    pub has_image: bool,
+    pub lines: Vec<ReceiptLine>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct ReceiptLine {
+    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
+    pub product_id: Key<Product>,
+    pub code: String,
+    pub name: String,
+    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    pub unit_price_minor: String,
+    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    pub quantity: String,
+    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    pub subtotal_minor: String,
+}
+
+struct Intent {
+    key_hash: String,
+    request_hash: String,
+    quantities: BTreeMap<i64, i64>,
+}
+
+impl PlaceOrder {
+    fn normalize(self, image: Option<&StagedImage>) -> Result<Intent> {
+        let key = self.idempotency_key;
+        if key.is_empty() || key.trim() != key || key.chars().any(char::is_control) {
+            return Err(Error::field("idempotency_key", "invalid_key"));
+        }
+        if self.lines.is_empty() {
+            return Err(Error::field("lines", "required"));
+        }
+        // One line per product. A stable key order is also our stock lock
+        // order, even when competing clients send their carts in reverse.
+        let mut quantities = BTreeMap::<i64, i64>::new();
+        for (index, line) in self.lines.into_iter().enumerate() {
+            let invalid = || {
+                let mut field = FieldError::new("lines", "invalid_quantity");
+                field.path.extend([index.to_string(), "quantity".into()]);
+                Error::Validation(vec![field])
+            };
+            if line.quantity.starts_with('0') || !line.quantity.bytes().all(|c| c.is_ascii_digit())
+            {
+                return Err(invalid());
+            }
+            let quantity = line.quantity.parse::<i64>().map_err(|_| invalid())?;
+            let count = quantities.entry(line.product_id.get()).or_default();
+            *count = count.checked_add(quantity).ok_or_else(invalid)?;
+        }
+        let normalized = serde_json::to_vec(&(&quantities, image.map(StagedImage::digest)))?;
+        Ok(Intent {
+            key_hash: hex::encode(Sha256::digest(key.as_bytes())),
+            request_hash: hex::encode(Sha256::digest(normalized)),
+            quantities,
+        })
+    }
+}
+
+fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
+    Query::new(Purchase::BUYER.eq(buyer))
+}
+
+fn valid_currency(code: &str) -> bool {
+    code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+async fn buyer(cmd: &mut Command, org: Key<Organization>) -> Result<Membership> {
+    let member = membership(cmd, org).await?;
+    if !member.can_order {
+        return Err(Error::Forbidden);
+    }
+    Ok(member)
+}
+
+/// Close the preflight transaction before transforming or storing an image.
+/// The actual order repeats this authorization under its own membership lock.
+pub async fn authorize_upload(mut cmd: Command, org: Key<Organization>) -> Result<()> {
+    buyer(&mut cmd, org).await?;
+    cmd.commit().await
+}
+
+/// The boolean distinguishes a fresh creation from a successful replay.
+pub async fn place(
+    mut cmd: Command,
+    org: Key<Organization>,
+    input: PlaceOrder,
+    image: Option<StagedImage>,
+) -> Result<(Receipt, bool)> {
+    let member = buyer(&mut cmd, org).await?;
+    let intent = input.normalize(image.as_ref())?;
+    // The membership lock serializes requests by this buyer in this org.
+    // The unique constraint independently protects the persisted receipt.
+    let previous = owned_by(member.user).filter(Purchase::KEY_HASH.eq(intent.key_hash.clone()));
+    if let Some(order) = cmd.first(&previous).await? {
+        if order.request_hash != intent.request_hash {
+            return Err(Error::Conflict("idempotency_conflict"));
+        }
+        let receipt = read_receipt(&mut cmd, order).await?;
+        cmd.commit().await?;
+        return Ok((receipt, false));
+    }
+
+    let products = Query::<Product>::new(Filter::all());
+    let mut reserved = Vec::with_capacity(intent.quantities.len());
+    let mut total = 0_i64;
+    let mut currency = None;
+    for (id, quantity) in intent.quantities {
+        let product = cmd.lock(&products, Key::new(id)?).await?;
+        if product.stock < quantity {
+            return Err(Error::Conflict("insufficient_stock"));
+        }
+        if !valid_currency(&product.currency)
+            || currency.as_ref().is_some_and(|c| c != &product.currency)
+        {
+            return Err(Error::Conflict("currency_mismatch"));
+        }
+        currency.get_or_insert_with(|| product.currency.clone());
+        total = product
+            .price_minor
+            .checked_mul(quantity)
+            .and_then(|amount| total.checked_add(amount))
+            .ok_or(Error::Conflict("amount_overflow"))?;
+        cmd.update(
+            &products,
+            product.id,
+            None,
+            vec![Product::STOCK.set(product.stock - quantity)],
+        )
+        .await?;
+        reserved.push((product, quantity));
+    }
+
+    let purchase = cmd
+        .insert::<Purchase>(vec![
+            Purchase::BUYER.set(member.user),
+            Purchase::KEY_HASH.set(intent.key_hash),
+            Purchase::REQUEST_HASH.set(intent.request_hash),
+            Purchase::CURRENCY.set(currency.ok_or(Error::Internal)?),
+            Purchase::TOTAL_MINOR.set(total),
+            Purchase::HAS_IMAGE.set(image.is_some()),
+        ])
+        .await?;
+    let mut lines = Vec::with_capacity(reserved.len());
+    for (product, quantity) in reserved {
+        lines.push(
+            cmd.insert::<Line>(vec![
+                Line::PURCHASE.set(Ref::new(purchase.id)),
+                Line::PRODUCT.set(Ref::new(product.id)),
+                Line::CODE.set(product.code),
+                Line::NAME.set(product.name),
+                Line::CURRENCY.set(product.currency),
+                Line::UNIT_PRICE_MINOR.set(product.price_minor),
+                Line::QUANTITY.set(quantity),
+            ])
+            .await?,
+        );
+    }
+    let mut changed = vec!["buyer", "currency", "total_minor", "lines", "stock"];
+    if let Some(image) = image {
+        cmd.attach(purchase.id, image).await?;
+        changed.push("image");
+    }
+    let receipt = receipt(purchase, lines)?;
+    cmd.record(receipt.id, "shop.order_placed", &changed, 1, true)
+        .await?;
+    cmd.commit().await?;
+    Ok((receipt, true))
+}
+
+/// Recompute solely from immutable line snapshots. A mismatched or incomplete
+/// record is a storage error and must never be returned as a valid receipt.
+fn receipt(purchase: Purchase, mut lines: Vec<Line>) -> Result<Receipt> {
+    if lines.is_empty() || !valid_currency(&purchase.currency) {
+        return Err(Error::Storage);
+    }
+    lines.sort_unstable_by_key(|line| line.product.id().get());
+    let mut total = 0_i64;
+    let mut items = Vec::with_capacity(lines.len());
+    for line in lines {
+        if line.purchase.id() != purchase.id
+            || line.organization != purchase.organization
+            || line.currency != purchase.currency
+            || line.quantity < 1
+            || line.unit_price_minor < 0
+        {
+            return Err(Error::Storage);
+        }
+        let subtotal = line
+            .unit_price_minor
+            .checked_mul(line.quantity)
+            .ok_or(Error::Storage)?;
+        total = total.checked_add(subtotal).ok_or(Error::Storage)?;
+        items.push(ReceiptLine {
+            product_id: line.product.id(),
+            code: line.code,
+            name: line.name,
+            unit_price_minor: line.unit_price_minor.to_string(),
+            quantity: line.quantity.to_string(),
+            subtotal_minor: subtotal.to_string(),
+        });
+    }
+    if total != purchase.total_minor {
+        return Err(Error::Storage);
+    }
+    Ok(Receipt {
+        id: purchase.id,
+        organization_id: purchase.organization.id(),
+        currency: purchase.currency,
+        total_minor: total.to_string(),
+        has_image: purchase.has_image,
+        lines: items,
+    })
+}
+
+async fn read_receipt(cmd: &mut Command, order: Purchase) -> Result<Receipt> {
+    let query = Query::new(Line::PURCHASE.belongs_to(order.id));
+    receipt(order, cmd.all(&query).await?)
+}
+
+pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) -> Result<Receipt> {
+    let member = membership(&mut cmd, org).await?;
+    let order = cmd.get(&owned_by(member.user), id).await?;
+    let receipt = read_receipt(&mut cmd, order).await?;
+    cmd.commit().await?;
+    Ok(receipt)
+}
+
+pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<List<Receipt>> {
+    let member = membership(&mut cmd, org).await?;
+    let query = owned_by(member.user).order_by(Purchase::ID.desc());
+    let purchases = cmd.page(&query, page, PAGE_SIZE).await?;
+    let mut grouped = HashMap::<Key<Purchase>, Vec<Line>>::new();
+    if !purchases.items.is_empty() {
+        let ids = purchases.items.iter().map(|row| Ref::new(row.id));
+        let query = Query::new(Line::PURCHASE.is_in(ids));
+        for line in cmd.all(&query).await? {
+            grouped.entry(line.purchase.id()).or_default().push(line);
+        }
+    }
+    let mut items = Vec::with_capacity(purchases.items.len());
+    for purchase in purchases.items {
+        let lines = grouped.remove(&purchase.id).ok_or(Error::Storage)?;
+        items.push(receipt(purchase, lines)?);
+    }
+    cmd.commit().await?;
+    Ok(List {
+        items,
+        page,
+        has_next: purchases.has_next,
+    })
+}
+
+pub async fn image(
+    mut cmd: Command,
+    org: Key<Organization>,
+    id: Key<Purchase>,
+    thumbnail: bool,
+) -> Result<(Vec<u8>, &'static str)> {
+    let member = membership(&mut cmd, org).await?;
+    let order = cmd.get(&owned_by(member.user), id).await?;
+    if !order.has_image {
+        return Err(Error::NotFound);
+    }
+    cmd.image(order.id, thumbnail).await
+}

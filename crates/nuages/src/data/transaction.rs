@@ -1,6 +1,9 @@
-use std::{any::TypeId, collections::HashSet, sync::Arc};
+use std::{any::TypeId, borrow::Cow, collections::HashSet, sync::Arc};
 
-use super::{Assignment, Key, Model, Page, Query, Revision, query};
+use super::{
+    Assignment, Key, Model, Page, Query, Revision,
+    query::{self, Scope},
+};
 use crate::{
     db::{Conn, Pool, Tx},
     error::{Error, Result},
@@ -15,48 +18,95 @@ use crate::{
 pub struct Transaction {
     inner: Tx,
     storage: Arc<HashSet<TypeId>>,
+    scope: Option<Scope>,
+    #[cfg(feature = "images")]
+    pub(crate) media: Option<crate::media::Media>,
+    pub(crate) rollback_only: bool,
 }
 
 impl Transaction {
     pub(crate) async fn begin(pool: &Pool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
         let inner = pool.begin_write().await?;
-        Ok(Self { inner, storage })
+        Ok(Self {
+            inner,
+            storage,
+            scope: None,
+            #[cfg(feature = "images")]
+            media: None,
+            rollback_only: false,
+        })
+    }
+
+    pub(crate) fn connection_mut(&mut self) -> &mut Conn {
+        &mut self.inner
     }
 
     fn authorize<M: Model>(&self) -> Result<()> {
+        if self.rollback_only {
+            return Err(Error::Storage);
+        }
         if M::AUDIT_REQUIRED || !self.storage.contains(&TypeId::of::<M>()) {
             return Err(Error::Forbidden);
         }
         Ok(())
     }
 
-    fn connection<M: Model>(&mut self, query: &Query<M>) -> Result<&mut Conn> {
+    /// Select the organization key once for this transaction. The caller
+    /// verifies membership before selecting it. A scope is required even for
+    /// reads through an EXISTS filter on an otherwise unscoped parent.
+    pub fn scope<M: Model>(&mut self, key: Key<M>) -> Result<()> {
+        self.authorize::<M>()?;
+        let selected = Scope::new(key);
+        if M::SCOPE.is_some() || self.scope.is_some_and(|active| active != selected) {
+            return Err(Error::Forbidden);
+        }
+        self.scope = Some(selected);
+        Ok(())
+    }
+
+    fn prepare<'q, M: Model>(&self, query: &'q Query<M>) -> Result<Cow<'q, Query<M>>> {
         self.authorize::<M>()?;
         if !query.permits_relations(&self.storage) {
             return Err(Error::Forbidden);
         }
-        Ok(&mut self.inner)
+        if self.scope.is_none() && M::SCOPE.is_none() {
+            return Ok(Cow::Borrowed(query));
+        }
+        Ok(Cow::Owned(query.clone().in_scope(self.scope)?))
     }
 
     pub async fn insert<M: Model>(&mut self, values: Vec<Assignment<M>>) -> Result<M> {
         self.authorize::<M>()?;
-        query::insert(&mut self.inner, values).await
+        query::insert_scoped(&mut self.inner, values, self.scope).await
     }
 
     pub async fn get<M: Model>(&mut self, query: &Query<M>, id: Key<M>) -> Result<M> {
-        query.get(self.connection(query)?, id).await
+        self.prepare(query)?.get(&mut self.inner, id).await
+    }
+
+    /// Read a matching row while retaining the write lock until this
+    /// transaction ends. SQLite already reserved the writer at begin.
+    pub async fn lock<M: Model>(&mut self, query: &Query<M>, id: Key<M>) -> Result<M> {
+        self.prepare(query)?
+            .get_for_update(&mut self.inner, id)
+            .await
+    }
+
+    /// Lock the single matching row, rejecting an empty or ambiguous result.
+    pub async fn lock_one<M: Model>(&mut self, query: &Query<M>) -> Result<M> {
+        self.prepare(query)?.single(&mut self.inner, true).await
     }
 
     pub async fn one<M: Model>(&mut self, query: &Query<M>) -> Result<M> {
-        query.one(self.connection(query)?).await
+        self.prepare(query)?.one(&mut self.inner).await
     }
 
     pub async fn first<M: Model>(&mut self, query: &Query<M>) -> Result<Option<M>> {
-        query.first(self.connection(query)?).await
+        self.prepare(query)?.first(&mut self.inner).await
     }
 
     pub async fn all<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<M>> {
-        query.all(self.connection(query)?).await
+        self.prepare(query)?.all(&mut self.inner).await
     }
 
     pub async fn page<M: Model>(
@@ -65,19 +115,21 @@ impl Transaction {
         number: u32,
         size: u32,
     ) -> Result<Page<M>> {
-        query.page(self.connection(query)?, number, size).await
+        self.prepare(query)?
+            .page(&mut self.inner, number, size)
+            .await
     }
 
     pub async fn keys<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<Key<M>>> {
-        query.keys(self.connection(query)?).await
+        self.prepare(query)?.keys(&mut self.inner).await
     }
 
     pub async fn count<M: Model>(&mut self, query: &Query<M>) -> Result<i64> {
-        query.count(self.connection(query)?).await
+        self.prepare(query)?.count(&mut self.inner).await
     }
 
     pub async fn exists<M: Model>(&mut self, query: &Query<M>) -> Result<bool> {
-        query.exists(self.connection(query)?).await
+        self.prepare(query)?.exists(&mut self.inner).await
     }
 
     pub async fn update<M: Model>(
@@ -87,8 +139,8 @@ impl Transaction {
         expected: Option<Revision>,
         values: Vec<Assignment<M>>,
     ) -> Result<M> {
-        query
-            .update(self.connection(query)?, id, expected, values)
+        self.prepare(query)?
+            .update(&mut self.inner, id, expected, values)
             .await
     }
 
@@ -98,10 +150,27 @@ impl Transaction {
         id: Key<M>,
         expected: Option<Revision>,
     ) -> Result<()> {
-        query.delete(self.connection(query)?, id, expected).await
+        let query = self.prepare(query)?;
+        #[cfg(feature = "images")]
+        if let Some(media) = &self.media {
+            // A caller can cancel or catch an error between the two writes.
+            // Never let it commit a deletion with the attachment still live.
+            self.rollback_only = true;
+            let result = query.delete(&mut self.inner, id, expected).await;
+            if result.is_ok() {
+                media.detach(&mut self.inner, M::TABLE, id.get()).await?;
+            }
+            self.rollback_only = false;
+            return result;
+        }
+        query.delete(&mut self.inner, id, expected).await
     }
 
     pub async fn commit(self) -> Result<()> {
+        if self.rollback_only {
+            self.inner.rollback().await?;
+            return Err(Error::Storage);
+        }
         self.inner.commit().await.map_err(|_| Error::CommitUnknown)
     }
 

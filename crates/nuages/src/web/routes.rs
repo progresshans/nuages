@@ -34,6 +34,8 @@ pub(crate) enum BodyKind {
     Form,
     Selection,
     #[cfg(feature = "images")]
+    CommandImage,
+    #[cfg(feature = "images")]
     Upload {
         limit: usize,
     },

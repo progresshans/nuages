@@ -4,7 +4,7 @@
 
 ## 앱의 실제 진입점
 
-[Cargo 작업 공간](../Cargo.toml)은 네 패키지를 관리한다. [라이브러리](../crates/nuages/src/lib.rs)가 사용자 API를 내보내고, [derive](../crates/nuages-derive/src/lib.rs)가 모델과 타입이 있는 열을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 [Board](../examples/board/src/lib.rs)를 새 프로젝트에 복사한다. 나머지 명령은 해당 프로젝트의 실행 파일로 전달해 앱 등록과 설정을 공유한다.
+[Cargo 작업 공간](../Cargo.toml)은 프레임워크·derive·CLI와 [Board](../examples/board/src)·[Shop](../examples/shop/src)을 관리한다. [라이브러리](../crates/nuages/src/lib.rs)가 사용자 API를 내보내고, [derive](../crates/nuages-derive/src/lib.rs)가 모델과 타입이 있는 열을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 [Board](../examples/board/src/lib.rs)를 새 프로젝트에 복사한다. 나머지 명령은 해당 프로젝트의 실행 파일로 전달해 앱 등록과 설정을 공유한다.
 
 [App](../crates/nuages/src/app.rs)은 선언을 모은다. `App::project`가 경로·모델·옵션을 검사하고 변경 이력과 OpenAPI를 구성한다. 이 단계에는 DB가 필요 없다. `Project::start`가 선택한 DB의 실제 이력을 확인하고 연결 풀, 인증, 로컬 저장소와 라우터를 열어 `Application`을 돌려준다. `Application::client`로 같은 라우터를 직접 호출할 수 있다. [앱 명령](../crates/nuages/src/commands.rs)의 `run`은 한 번 바인딩한 리스너로 서버를 시작한다.
 
@@ -106,7 +106,7 @@ ORM은 앱 내부의 모델·쿼리 계층이다. 모델 선언과 쿼리 조립
          → 커밋 결과와 허용된 표현 확인 → HTML·JSON·기타 응답
 ```
 
-여러 모델이 참여하는 P2 업무에서는 요청의 `Context`에서 실행할 업무에 필요한 `ServiceContext`를 얻는 방안을 검토한다. 앱은 리소스와 작업, 신원·조직, DB 연결 이름, 기한·취소 신호, 로케일과 요청 ID를 전달한다. ORM은 원본 요청과 헤더를 보지 않는다. 관리 명령도 앱이 승인한 주체와 리소스를 선택한다. 가짜 요청이나 암묵적 관리자 권한을 만들지 않는다.
+여러 모델이 참여하는 [Shop](../examples/shop/src/orders.rs)은 HTTP 요청에서 `Context::command`, 신뢰하는 로컬 코드에서는 `Application::command`를 사용한다. [Command](../crates/nuages/src/service.rs)가 재확인한 계정, 요청 ID와 트랜잭션 하나를 소유한다. 앱은 조직 범위와 업무별 권한을 확인한다. ORM은 원본 요청과 헤더를 보지 않는다. 관리 명령도 앱이 승인한 주체와 리소스를 선택한다. 가짜 요청이나 암묵적 관리자 권한을 만들지 않는다.
 
 서비스가 시작한 트랜잭션에 하위 명령을 참여시킬 때는 풀로 돌아가 새 연결을 얻지 않는다. 트랜잭션에 묶인 실행 문맥은 그 수명 안에서만 쓴다. 외부로 보내는 응답, 비동기 작업에 빌린 행·연결을 남기지 않는다. 핸들러의 `Send` 조건과 수명은 앱이 실제로 호출하는 코드에서 확인한다.
 

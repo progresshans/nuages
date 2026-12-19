@@ -2,7 +2,7 @@
 
 Nuages의 [게시판 예시](API.md)에서는 `Article.title`의 타입과 길이를 한 번만 선언한다. ORM과 마이그레이션은 열 정의를, 폼과 JSON은 입력 검증 규칙을, 관리자는 제목 레이블을 같은 선언에서 얻는다. 저장할 수 있는 값, 클라이언트가 제출할 수 있는 값, 현재 사용자가 볼 수 있는 값은 구분한다.
 
-**현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. 다중 관계·사용자 정의 타입은 후속 설계다.
+**현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 중간 모델을 통한 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
 
 ## 1. 모델 정보의 원본
 
@@ -69,6 +69,22 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 - 조직 내부 참조에는 여러 열이 참여할 수 있다. 관계와 제약의 설명자는 순서가 있는 원본·대상 열 쌍을 보존한다. 이 기능을 위해 첫 모델부터 범용 복합 기본 키 문법 전체를 만들 필요는 없다.
 - `Restrict`, `Cascade`, `SetNull`과 서비스 수준 보호를 구분한다. `SetNull`은 nullable 외래키에서만 가능하다. DB 전파 삭제와 앱의 이벤트·감사 대상이 다르면 계획 단계에서 드러낸다.
 - 일반 모델에 작성자, 게시 여부, 버전, 생성·수정 시각, 소프트 삭제를 요구하지 않는다. 그중 하나를 켰을 때 기본 조회·고유성·복구·감사에 어떤 영향을 주는지 해당 기능이 설명해야 한다.
+
+### 조직 범위와 복합 참조
+
+`#[model(scope = organization, unique(organization, code), index(organization, category))]`에서 이름은 Rust 필드명이다. 첫 필드는 등록된 조직 모델을 가리키는 필수 참조다. 각 상품은 한 조직에 속하고 같은 상품 코드를 서로 다른 조직에서 사용할 수 있다. [Shop 상품·분류·중간 모델](../examples/shop/src/models.rs)
+
+```rust
+let mut tx = app.transaction().await?;
+tx.scope(org)?;
+let rows = tx.page(&Query::new(Filter::all()).order_by(Product::ID.asc()), 1, 20).await?;
+tx.commit().await?;
+```
+
+- `scope`는 신뢰하는 앱이 한 트랜잭션에 고정한다. HTTP 서비스에서는 해당 조직에서 현재 사용자의 권한도 확인해야 한다. [회원 자격 검사](../examples/shop/src/catalog.rs)
+- 조직 범위가 없거나 다른 타입의 조직 키를 사용하면 거부한다. `OR`·부정 조건으로 범위가 넓어지지 않고 관련 행의 존재 검사에도 같은 조직 조건을 적용한다. [범위 검사](../crates/nuages/tests/storage/scoped.rs)
+- 생성할 때 조직 열은 선택한 범위에서 주입한다. 다른 조직을 지정하거나 수정으로 조직을 바꿀 수 없다. `lock`과 `lock_one`은 같은 트랜잭션에서 변경할 행을 잠근다.
+- `i64`와 `#[column(min = 0)]`을 재고나 금액에 쓸 수 있다. 정수는 숫자 정밀도 손실을 피하려고 JSON에서 부호와 숫자로 된 십진 문자열로 주고받는다. `-0`, 양수 부호, 불필요한 선행 0과 지수 표기는 받지 않는다. 환산·반올림이나 통화 변환은 앱에서 결정한다.
 
 ## 3. 스키마를 만드는 규칙
 

@@ -1,0 +1,15 @@
+//! A multi-organization catalog and ordering API.
+pub mod catalog;
+pub mod models;
+pub mod orders;
+mod routes;
+
+use nuages::prelude::*;
+
+pub fn app() -> App {
+    let app = App::new("Shop")
+        .accounts(Accounts::username().signup().password_confirmation())
+        .commands()
+        .command_images::<models::Purchase>(ImageOptions::default());
+    routes::register(models::register(app))
+}

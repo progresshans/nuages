@@ -17,7 +17,13 @@ mod client;
 mod commands;
 pub mod data;
 mod resource;
+mod route;
+mod service;
 mod spec;
+pub use route::Route;
+pub use service::Command;
+#[cfg(feature = "images")]
+pub use service::StagedImage;
 mod web;
 
 pub use app::{App, Application, Project};
@@ -25,18 +31,18 @@ pub use client::{Client, TestResponse};
 pub use resource::{Action, Admin, FieldAccess, ListView, Objects, Policy, Resource};
 pub use web::{Context, Response};
 pub mod prelude {
-    #[cfg(feature = "images")]
-    pub use crate::ImageOptions;
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
         Assignment, Change, Column, Entity, Field, Filter, Key, Kind, Migrations, Model, Order,
-        Page, Query, ReadSchema, Ref, Revision, Transaction, schema,
+        Page, Query, ReadSchema, Ref, Revision, Transaction, Upgrade, schema,
     };
     pub use crate::{
-        Action, Admin, App, Application, Context, Database, FieldAccess, ListView, Policy,
-        Resource, Response, User,
+        Action, Admin, App, Application, Command, Context, Database, FieldAccess, ListView, Policy,
+        Resource, Response, Route, User,
     };
     pub use crate::{Error, FieldError, Result};
+    #[cfg(feature = "images")]
+    pub use crate::{ImageOptions, StagedImage};
 }
 
 /// The default account relation. Credential fields are never projectable.

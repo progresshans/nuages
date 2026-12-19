@@ -219,8 +219,16 @@ impl Plan {
                 ));
             }
             for step in &batch.steps[skip..] {
-                text.push_str(&step.sql);
-                text.push_str(";\n");
+                if let Some((_, _, value)) = step.backfill(self.dialect) {
+                    text.push_str(&format!(
+                        "-- Bind {:?} to update and verify existing rows\n",
+                        value
+                    ));
+                }
+                for statement in step.statements(self.dialect) {
+                    text.push_str(&statement);
+                    text.push_str(";\n");
+                }
             }
         }
         text

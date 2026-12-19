@@ -9,6 +9,7 @@
 | 변경 | 예시 |
 | --- | --- |
 | 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 앱에서 `cargo test --locked -p nuages --test storage` |
+| 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
 | 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
 | 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
 | 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
@@ -16,6 +17,8 @@
 | 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --features sqlite --test flows` |
 | React의 요청과 충돌 처리 | `examples/react`에서 처음 한 번 `npm ci` 후 `npm test`. 묶음이 달라지면 `npm run build` |
 | 앱과 공유 API의 통합 | `cargo test --locked --workspace` |
+
+`./db verify sqlite pg mysql --workload`는 Shop에서 한 품목과 20품목의 주문·재전송, 첫 페이지의 주문 한 건과 20건을 같은 연결 수로 비교한다. 쿼리와 요청 시간은 개별 요청을 기준으로 기록한다. 이 선택 검사는 일반 개발이나 DB 이식성 검사의 선행 조건이 아니다.
 
 P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모듈로 묶었다. Cargo 메타데이터의 통합 테스트 대상이 9개에서 4개로 줄었다. 개별 사례는 모듈 필터로 실행한다. SQL 횟수를 관측하는 앱은 다른 테스트의 이벤트와 섞이지 않게 별도 실행 파일에 둔다. 이 수치는 링크 대상 수의 변화다. 원격 대기 시간이나 절감률은 아직 측정하지 않았다.
 
@@ -95,7 +98,7 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 
 - 기본 루프는 Mac의 네이티브 Rust와 SQLite다. SQLite는 외부 DB 서버가 필요 없다. 매번 `./db test sqlite`를 선행 명령으로 붙이지 않는다.
 - `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 특정 프로그램 하나를 실행하려면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
-- `./db verify sqlite pg mysql`은 필요한 드라이버를 합친 Cargo 테스트를 한 번 빌드하고 [앱 흐름](../examples/board/tests/flows/portability/mod.rs)과 [서버 DDL 복구](../crates/nuages/src/data/migration/server/tests.rs)를 실행한다. `cargo test`만으로는 운영 DB 안전을 위해 두 격리 검사를 실행하지 않는다. 실행할 검사가 발견되지 않거나 하나라도 실패하면 `verify`가 실패한다.
+- `./db verify sqlite pg mysql`은 필요한 드라이버를 합친 Cargo 테스트를 한 번 빌드하고 [Board](../examples/board/tests/flows/portability/mod.rs), [Shop](../examples/shop/tests/commerce/main.rs), [서버 DDL 복구](../crates/nuages/src/data/migration/server/tests.rs)를 실행한다. `--board`·`--shop`·`--migrations`로 필요한 묶음만 고른다. 일반 `cargo test`는 격리 DB용 검사를 생략한다. 실행할 검사가 발견되지 않거나 하나라도 실패하면 `verify`가 실패한다.
 - DB 한 종류에서만 달라지는 동작은 그 엔진에서 재현한다. 공통 저장 동작을 세 엔진에 구현한 뒤에는 같은 구성의 테스트 파일을 재사용한다. DB 서버 버전이 추가돼도 매번 빌드하지 않는다. 인증 캐시·최초 설치·서버 설정을 보는 경우에만 별도의 새 환경을 준비한다.
 - 로컬에서 지나간 대표 사례를 근거로 실행하지 않은 Linux, 다른 서버 버전이나 다른 기능 구성을 성공으로 표시하지 않는다. 원격에서는 해당 러너의 서비스와 접속 설정을 사용하고 macOS용 OrbStack을 요구하지 않는다.
 

@@ -58,7 +58,7 @@ fn check_host(req: &Request, state: &Runtime) -> Result<()> {
     Ok(())
 }
 
-fn request_id() -> String {
+pub(crate) fn request_id() -> String {
     let mut id = [0; 16];
     OsRng.fill_bytes(&mut id);
     hex::encode(id)
@@ -251,6 +251,13 @@ async fn prepare(
         #[cfg(feature = "images")]
         upload: None,
     };
+    if let Some(crate::spec::Operation::Service(contract)) = ep.spec {
+        ctx.require_user()?;
+        input::only(&ctx.query, if contract.paged { &["page"] } else { &[] })?;
+        for id in ctx.params.values() {
+            input::positive_int(id).map_err(|_| Error::NotFound)?;
+        }
+    }
     if mutation {
         timeout(
             state.read_timeout,
@@ -275,12 +282,20 @@ async fn read(ctx: &mut Context, kind: BodyKind, req: Request) -> Result<()> {
         ctx.upload = Some(file);
         return Ok(());
     }
+    #[cfg(feature = "images")]
+    if kind == BodyKind::CommandImage {
+        let limit = ctx.state.command_media()?.max_upload_bytes();
+        let (data, file) = super::upload::command(req, limit, ctx.state.body_limit).await?;
+        ctx.data = data;
+        ctx.upload = Some(file);
+        return Ok(());
+    }
     let expected = match kind {
         BodyKind::Empty => None,
         BodyKind::Form | BodyKind::Selection => Some("application/x-www-form-urlencoded"),
         BodyKind::Json => Some("application/json"),
         #[cfg(feature = "images")]
-        BodyKind::Upload { .. } => return Err(Error::Internal),
+        BodyKind::Upload { .. } | BodyKind::CommandImage => return Err(Error::Internal),
     };
     if let Some(mime) = expected
         && single(req.headers(), "content-type")?

@@ -48,6 +48,9 @@ pub(crate) struct Registry {
     pub home: Option<String>,
     pub requires_accounts: bool,
     pub jobs: bool,
+    pub commands: bool,
+    #[cfg(feature = "images")]
+    pub command_image: Option<TypeId>,
     #[cfg(feature = "images")]
     pub image_options: HashMap<&'static str, crate::ImageOptions>,
 }
@@ -113,6 +116,42 @@ impl App {
     }
     pub fn accounts(mut self, accounts: Accounts) -> Self {
         self.accounts = Some(accounts);
+        self
+    }
+    /// Enable authenticated multi-model operations with audit and outbox.
+    pub fn commands(mut self) -> Self {
+        self.registry.commands = true;
+        self.registry.jobs = true;
+        self.registry.requires_accounts = true;
+        self
+    }
+    /// Store an optional image with a typed service record. Like a web
+    /// cover it is linked atomically and requires explicit read authority.
+    #[cfg(feature = "images")]
+    pub fn command_images<M: Model>(mut self, options: crate::ImageOptions) -> Self {
+        if self
+            .registry
+            .command_image
+            .replace(TypeId::of::<M>())
+            .is_some()
+        {
+            self.failure = Some(Error::Schema(
+                "only one command image owner may be declared".into(),
+            ));
+        }
+        if let Err(error) = options.validate() {
+            self.failure = Some(error)
+        }
+        self.registry
+            .image_options
+            .insert(crate::service::SLOT, options);
+        self.commands()
+    }
+
+    pub fn route(mut self, route: crate::Route) -> Self {
+        if let Err(e) = route.install(&mut self.registry) {
+            self.failure = Some(e)
+        }
         self
     }
     pub fn api_only(mut self) -> Self {
@@ -263,7 +302,24 @@ impl App {
             migrations = migrations.module("accounts", accounts.schema()?);
             web::register_accounts(&mut reg.endpoints, accounts, html);
         }
-        if reg.models.values().any(|m| m.audit) {
+        #[cfg(feature = "images")]
+        if reg.command_image.is_some_and(|ty| !storage.contains(&ty)) {
+            return Err(Error::Schema(
+                "command image owner must be a registered storage model".into(),
+            ));
+        }
+        #[cfg(feature = "images")]
+        if reg.command_image.is_none()
+            && reg
+                .endpoints
+                .iter()
+                .any(|ep| ep.body == BodyKind::CommandImage)
+        {
+            return Err(Error::Schema(
+                "register an image owner for multipart service views".into(),
+            ));
+        }
+        if reg.commands || reg.models.values().any(|m| m.audit) {
             migrations = migrations.module("audit", effects::AUDIT_SCHEMA);
         }
         if reg.jobs {
@@ -343,6 +399,9 @@ impl App {
                 openapi: serde_json::to_vec(&api)?.into(),
                 api,
                 jobs: reg.jobs,
+                commands: reg.commands,
+                #[cfg(feature = "images")]
+                command_image: reg.command_image,
                 #[cfg(feature = "html")]
                 renderer,
             }
@@ -359,7 +418,10 @@ impl App {
 
 pub(crate) struct Definition {
     pub title: String,
-    storage: Arc<HashSet<TypeId>>,
+    pub storage: Arc<HashSet<TypeId>>,
+    pub commands: bool,
+    #[cfg(feature = "images")]
+    pub command_image: Option<TypeId>,
     pub catalog: Catalog,
     pub home: Option<String>,
     pub body_limit: usize,
@@ -556,7 +618,7 @@ impl Runtime {
 }
 
 pub struct Application {
-    state: Arc<Runtime>,
+    pub(crate) state: Arc<Runtime>,
     router: Router,
 }
 
@@ -575,7 +637,7 @@ impl Application {
     /// Trusted local operations for registered storage-only models. Resources
     /// exposed through HTTP and mandatory audit models cannot be accessed here.
     pub async fn transaction(&self) -> Result<crate::data::Transaction> {
-        crate::data::Transaction::begin(&self.state.pool, self.state.storage.clone()).await
+        self.state.transaction().await
     }
     pub fn client(&self) -> Client {
         Client::new(self.router.clone(), &self.state.origin)
