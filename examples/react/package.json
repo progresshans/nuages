@@ -1,0 +1,19 @@
+{
+  "name": "nuages-board-client",
+  "private": true,
+  "version": "0.1.0-dev",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test api.test.js"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "vite": "8.4.4"
+  }
+}
