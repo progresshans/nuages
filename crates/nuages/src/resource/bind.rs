@@ -4,7 +4,7 @@ use super::{FieldAccess, Policy, Resource};
 use crate::{
     Error, FieldError, Result,
     auth::Actor,
-    data::{Assignment, Field, Kind, Revision},
+    data::{Assignment, Field, Kind, Model, Revision},
     input::{self, Fields},
 };
 
@@ -28,6 +28,10 @@ fn accepts<M>(field: &Field, fields: &FieldAccess<M>, create: bool) -> bool {
     fields.permits(field) && (if create { field.create } else { field.update })
 }
 
+fn blank_choice(field: &Field) -> bool {
+    field.kind == Kind::Text && field.nullable && field.readable
+}
+
 // Browsers normalize textarea line endings during form submission. Compare
 // logical breaks without losing a trailing newline or allocating a second copy.
 fn form_chars(text: &str) -> impl Iterator<Item = char> {
@@ -41,7 +45,54 @@ fn form_chars(text: &str) -> impl Iterator<Item = char> {
     })
 }
 
-fn decode(field: &Field, value: &Value, form: bool) -> std::result::Result<Value, FieldError> {
+// Only HTML controls encode null as an empty string. JSON null, empty text
+// and booleans are already distinct and go straight to the scalar decoder.
+fn decode_form<M: Model>(
+    field: &Field,
+    value: &Value,
+    input: &Fields,
+    row: Option<&M>,
+) -> std::result::Result<Value, FieldError> {
+    let invalid_type = || FieldError::new(field.name, "invalid_type");
+    let text = value.as_str().ok_or_else(invalid_type)?;
+    if blank_choice(field) {
+        let name = format!("{}:blank", field.name);
+        let clear = match input.get(&name) {
+            Some(mode) if mode == "null" => true,
+            Some(mode) if mode == "empty" => false,
+            Some(_) => return Err(FieldError::new(&name, "invalid_value")),
+            // Older forms have just the text control. Preserve an existing
+            // NULL, while clearing an existing string to the empty string.
+            None => text.is_empty() && row.is_none_or(|m| m.value(field).is_null()),
+        };
+        if text.is_empty() && clear {
+            return Ok(Value::Null);
+        }
+    } else if field.nullable && text.is_empty() {
+        return Ok(Value::Null);
+    }
+    if field.kind == Kind::Bool {
+        return match text {
+            "on" | "true" | "1" => Ok(Value::Bool(true)),
+            "false" | "0" => Ok(Value::Bool(false)),
+            _ => Err(invalid_type()),
+        };
+    }
+    // Compare logical line breaks before enforcing the stored length limit.
+    if field.readable
+        && field.kind == Kind::Text
+        && text.contains(['\r', '\n'])
+        && let Some(original) = row.map(|m| m.value(field))
+        && original
+            .as_str()
+            .is_some_and(|old| form_chars(old).eq(form_chars(text)))
+    {
+        return decode(field, &original);
+    }
+    decode(field, value)
+}
+
+fn decode(field: &Field, value: &Value) -> std::result::Result<Value, FieldError> {
     let fail = |code| FieldError::new(field.name, code);
     if value.is_null() {
         return if field.nullable {
@@ -68,13 +119,6 @@ fn decode(field: &Field, value: &Value, form: bool) -> std::result::Result<Value
         Kind::Integer => {
             field.parse_integer(value)?;
         }
-        Kind::Bool if form => {
-            return match value.as_str() {
-                Some("on" | "true" | "1") => Ok(Value::Bool(true)),
-                Some("false" | "0") => Ok(Value::Bool(false)),
-                _ => Err(fail("invalid_type")),
-            };
-        }
         Kind::Bool if value.is_boolean() => {}
         Kind::Ref
             if value
@@ -97,11 +141,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let create = row.is_none();
         let fields = Self::access(Some(actor), row);
         if input.keys().any(|key| {
+            let blank = key.strip_suffix(":blank").filter(|_| form);
             !M::FIELDS.iter().any(|f| {
                 if !create && f.kind == Kind::Revision {
                     key == if form { "version" } else { f.name }
                 } else {
-                    f.name == key && accepts(f, &fields, create)
+                    f.name == blank.unwrap_or(key)
+                        && accepts(f, &fields, create)
+                        && (blank.is_none() || (blank_choice(f) && input.contains_key(f.name)))
                 }
             })
         }) {
@@ -117,28 +164,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 continue;
             }
             let Some(value) = input.get(f.name) else {
-                if form && f.kind == Kind::Bool {
+                if form && f.kind == Kind::Bool && !f.nullable {
                     values.push(M::assignment(f, Value::Bool(false))?);
                 } else if (create || form) && f.required_on_create() {
                     errors.push(FieldError::new(f.name, "required"));
                 }
                 continue;
             };
-            // Preserve the stored bytes before length validation. A value at
-            // max_len must not become invalid just because LF became CRLF.
-            let original = if form
-                && f.readable
-                && f.kind == Kind::Text
-                && let Some(text) = value.as_str().filter(|s| s.contains(['\r', '\n']))
-            {
-                row.map(|model| model.value(f)).filter(|old| {
-                    old.as_str()
-                        .is_some_and(|s| form_chars(s).eq(form_chars(text)))
-                })
+            // An unreadable optional value cannot populate an edit control.
+            // A blank control keeps it. JSON null still clears it explicitly.
+            if form && !create && !f.readable && f.nullable && value == "" {
+                continue;
+            }
+            let decoded = if form {
+                decode_form(f, value, input, row)
             } else {
-                None
+                decode(f, value)
             };
-            match decode(f, original.as_ref().unwrap_or(value), form) {
+            match decoded {
                 Ok(v) => values.push(M::assignment(f, v)?),
                 Err(e) => errors.push(e),
             }
@@ -170,14 +213,50 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         .and_then(Value::as_str)
                         .is_some_and(|text| text.contains(['\r', '\n']));
                 let widget = match f.kind {
+                    Kind::Bool if f.nullable => "tristate",
                     Kind::Bool => "checkbox",
                     _ if !f.readable => "password",
                     Kind::Text if multiline => "textarea",
                     _ => "text",
                 };
-                json!({"name":f.name, "widget":widget,"label":(f.label!=f.name).then_some(f.label),
-                "initial":initial, "required":f.required_on_create() && f.kind!=Kind::Bool})
+                let mut field = json!({
+                    "name":f.name, "widget":widget, "label":(f.label!=f.name).then_some(f.label),
+                    "initial":initial, "nullable":f.nullable, "write_only":!f.readable,
+                    "required":f.required_on_create() && f.kind!=Kind::Bool,
+                });
+                if blank_choice(f) {
+                    field["blank_name"] = format!("{}:blank", f.name).into();
+                    field["blank_mode"] = if field["initial"].is_null() {
+                        "null"
+                    } else {
+                        "empty"
+                    }
+                    .into();
+                }
+                field
             })
             .collect()
     }
+}
+
+#[test]
+fn optional_reference_clears_on_empty_form_input_and_still_requires_a_positive_key() {
+    use crate::data::{Key, Ref};
+
+    #[derive(Model)]
+    #[model(name = "agenda.Event", table = "agenda_event")]
+    #[schema(fields(id, host))]
+    struct Event {
+        id: Key<Self>,
+        #[column(on_delete = SetNull)]
+        host: Option<Ref<crate::User>>,
+    }
+
+    let host = Event::HOST.field();
+    let form = |text: &str| decode_form::<Event>(host, &json!(text), &Fields::new(), None);
+    assert_eq!(form("").unwrap(), Value::Null);
+    assert_eq!(form("7").unwrap(), "7");
+    assert!(form("0").is_err());
+    assert!(decode(host, &json!("")).is_err());
+    assert_eq!(decode(host, &Value::Null).unwrap(), Value::Null);
 }

@@ -150,11 +150,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         }
                         _ => return Err(Error::Invalid("operation")),
                     };
-                    let mut fields = values.iter().map(|v| v.field().name).collect::<Vec<_>>();
-                    if action_name.starts_with("cover.") {
-                        fields.push("cover")
-                    }
+                    // HTML posts every displayed control. Report only differences
+                    // between the locked row and the values actually stored.
+                    let submitted = values.iter().map(|v| v.field()).collect::<Vec<_>>();
                     let updated = query.update(&mut tx, id, version, values).await?;
+                    let mut fields = Vec::new();
+                    if M::AUDIT_REQUIRED {
+                        for field in submitted {
+                            if current.value(field) != updated.value(field) {
+                                fields.push(field.name);
+                            }
+                        }
+                        #[cfg(feature = "images")]
+                        if media_changed {
+                            fields.push("cover");
+                        }
+                    }
                     (id, action_name, fields, updated.revision(), false, notify)
                 }
             }

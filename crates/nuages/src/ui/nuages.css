@@ -173,7 +173,7 @@ details p { margin-bottom: .75rem; color: var(--muted); }
 .switch a { font-weight: 600; }
 .forgot { font-size: .9rem; align-self: start; }
 .fields { display: flex; flex-direction: column; gap: 1.3rem; margin-top: 2rem; }
-.field { display: grid; gap: .45rem; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: .45rem; }
 label { font-size: .94rem; font-weight: 600; }
 label small { margin-left: .45rem; }
 .field :is(input:not([type="checkbox"]), textarea, select) {
@@ -181,6 +181,10 @@ label small { margin-left: .45rem; }
   padding: .68rem .85rem; background: white;
 }
 .field textarea { resize: vertical; min-height: 7rem; line-height: 1.8; }
+.blank-mode { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; }
+.blank-mode label { color: var(--muted); font-size: .87rem; }
+.field .blank-mode select { width: auto; max-width: 100%; min-height: 2.75rem; padding: .45rem .7rem; }
+.blank-mode > div { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
 [type="checkbox"] { width: 1.21rem; height: 1.21rem; margin: 0; }
 .form-actions { margin-top: .3rem; gap: 1.5rem; }
 .auth .button { width: 100%; min-height: 3rem; }
