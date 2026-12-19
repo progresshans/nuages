@@ -1,6 +1,6 @@
-# 로컬 개발과 DB 테스트
+# Nuages 로컬 개발과 DB 테스트
 
-현재 실행 가능한 도구는 저장소 루트의 `./db`다. Rust 프레임워크와 `fw migrations` 같은 제품 명령은 설계 단계다. 이 문서의 개발 환경은 팀의 기본 선택이며, 사용자 앱에 OrbStack을 요구하지 않는다.
+현재 실행 가능한 도구는 `nuages` 저장소 루트의 `./db`다. [제품 CLI](API.md)의 `nuages new board`나 `nuages migrations plan`은 설계 단계다. 이 문서의 개발 환경은 팀의 기본 선택이며, 사용자 앱에 OrbStack을 요구하지 않는다.
 
 ## 1. 필요한 것만 켜기
 
@@ -53,7 +53,7 @@ docker --context orbstack compose version
 
 ## 3. 개발 데이터와 접속 정보
 
-앱의 개발용 DB 이름과 일반 사용자명은 `rwf`다. 앱에서 쓰는 연결 문자열은 `./db url pg` 또는 `./db url mysql`로 얻는다. **출력에는 비밀번호가 있으므로 로그·커밋·메신저에 남기지 않는다.** 한 프로세스에서만 필요하면 아래처럼 사용한다. `my-app`은 실제 실행 파일로 바꾼다.
+앱의 개발용 DB 이름과 일반 사용자명은 `rwf`다. `rwf`, Compose 프로젝트 식별자와 `RWF_*_PORT`는 기존 데이터와 설정을 유지하기 위한 로컬 도구의 이름이다. 앱에서 쓰는 연결 문자열은 `./db url pg` 또는 `./db url mysql`로 얻는다. **출력에는 비밀번호가 있으므로 로그·커밋·메신저에 남기지 않는다.** 한 프로세스에서만 필요하면 아래처럼 사용한다. `my-app`은 실제 실행 파일로 바꾼다.
 
 ```sh
 url="$(./db url pg)" && DATABASE_URL="$url" ./my-app
@@ -62,6 +62,7 @@ unset url
 
 - `url`은 실행 중인 서비스의 실제 포트를 읽는다. 과거에 쓰던 기본 `DATABASE_URL`이나 호스트 DB로 임의 연결하지 않는다. 앱의 일반 사용자에게 서버 관리자 암호를 제공하지 않는다.
 - 각 작업 폴더의 `.local/db/`에 고유 Compose 프로젝트 식별자, 버전별 난수 암호와 로컬 서버 인증서가 생긴다. Git에서 제외되며 시스템 신뢰 저장소는 바꾸지 않는다. 연결 문자열은 로컬 CA 경로를 가리키고 서버 주소를 검증한다. 다른 컴퓨터·프로덕션용으로 재사용하지 않는다.
+- 폴더 이름이나 위치가 바뀌면 `.local/db/`를 그대로 둔다. 새 루트에서 `./db status`를 확인하고, 다음 사용 시 `./db up pg`처럼 필요한 서버만 시작한다. Compose는 파일 마운트 경로가 바뀐 컨테이너를 다시 만들면서 기존 데이터 볼륨을 사용한다. CA 경로가 바뀌므로 이전에 저장한 연결 문자열은 `./db url pg` 등으로 다시 얻는다.
 - DB 원본 파일은 서비스별 Docker named volume에 저장한다. PostgreSQL 16·17은 `/var/lib/postgresql/data`, 18은 `/var/lib/postgresql`, MySQL은 `/var/lib/mysql`을 사용한다. 다른 주 버전의 데이터 폴더를 그대로 재사용하지 않는다. [OrbStack 볼륨](https://docs.orbstack.dev/docker/file-sharing) · [PostgreSQL 이미지](https://hub.docker.com/_/postgres)
 - 프로젝트의 `.local/db/`는 단순 캐시가 아니다. 삭제하면 볼륨이 남아도 기존 프로젝트와 자격 증명을 잃을 수 있다. 다른 체크아웃에 복사하면 같은 DB를 제어하게 된다. 데이터가 필요하면 별도 백업한다. `stop`은 삭제나 백업을 수행하지 않는다. [Compose 중지](https://docs.docker.com/reference/cli/docker/compose/stop/)
 

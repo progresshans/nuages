@@ -1,6 +1,8 @@
-# 개발자가 작성할 코드
+# Nuages 공개 API와 게시판 예제
 
-**목표 API의 사용 예시다.** 이 저장소에서 아직 컴파일하거나 배포한 API는 없다. `fw`는 설명용 별칭이다. 이전 실험에서 실행한 문법과 변경한 이유는 [연구 근거](RESEARCH.md)에서 구분한다. 구현 중 실제 Rust 타입·수명·컴파일 진단을 확인해 조정하되 아래 업무 결과를 보존한다.
+**Nuages로 만들 앱의 목표 API다.** `nuages`는 공개 크레이트와 CLI에 사용할 이름이다. 아직 설치하거나 실행할 제품 패키지는 없다. [이전 실험](RESEARCH.md)과 구분하고 실제 Rust 타입·수명·컴파일 진단을 확인하면서 문법을 조정한다.
+
+이 예제에서 개발자는 `Article`의 필드 타입을 한 번 적고 공개할 필드와 권한을 선택한다. HTML 폼, JSON API와 기본 관리자가 같은 선언을 쓴다. 내 글 목록과 게시 승인처럼 앱에 고유한 동작은 Rust 함수로 추가한다. [제품 컨셉](DECISIONS.md#제품-컨셉과-소개-문구)
 
 ## 1. 기본 앱
 
@@ -11,14 +13,14 @@
 아래는 개발할 CLI의 목표 사용법이다. 현재 실행 가능한 [로컬 DB 도구](LOCAL_DEVELOPMENT.md)와 구분한다. `new`가 만든 프로젝트에 아래 게시판 선언을 추가한 뒤 변경 이력을 만든다.
 
 ```sh
-fw new board
+nuages new board
 cd board
 # 계정, Article과 리소스를 등록한 뒤 실행
-fw check
-fw migrations make
-fw migrations plan
-fw migrations apply
-fw run
+nuages check
+nuages migrations make
+nuages migrations plan
+nuages migrations apply
+nuages run
 ```
 
 개발자는 로컬 전용 관리 명령에서 직원 계정을 준비하고 게시 권한을 가진 그룹에 넣을 수 있어야 한다. 기본 계정과 비밀번호를 프로젝트 소스에 남기지 않는다. 일반 가입에는 직원·게시 권한이 없다.
@@ -38,7 +40,7 @@ migrations/             검토한 변경 이력
 ```rust
 mod articles;
 mod views;
-use fw::prelude::*;
+use nuages::prelude::*;
 use articles::{Article, PUBLISH, publish};
 
 fn main() -> Result<()> {
@@ -153,7 +155,7 @@ pub struct Article {
 
 ### 스키마가 더 필요할 때
 
-`fw schema init Article`의 조회용 결과에는 스키마 수준의 `read_only`가 들어간다. 공개할 필드를 검토한 뒤 카드용으로 줄인 예가 `ArticleCard`다. 외부 데이터 가져오기처럼 쓰기 목적이 다르면 `ImportRow`처럼 별도 입력을 둔다.
+`nuages schema init Article`의 조회용 결과에는 스키마 수준의 `read_only`가 들어간다. 공개할 필드를 검토한 뒤 카드용으로 줄인 예가 `ArticleCard`다. 외부 데이터 가져오기처럼 쓰기 목적이 다르면 `ImportRow`처럼 별도 입력을 둔다.
 
 ```rust
 schema!(ArticleCard for Article,

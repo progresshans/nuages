@@ -1,20 +1,68 @@
-# Rust Web Framework
+# Nuages
 
-Rust 모델 하나에서 시작해 HTML 화면, JSON API, 관리자 기능을 함께 만들 수 있는 오픈소스 **풀스택 웹 프레임워크**를 설계한다. 앱은 필요한 화면과 API를 선택한다. 자동 생성한 화면, 직접 작성한 뷰, 관리 명령은 같은 앱의 조회·권한·저장 규칙을 쓴다.
+**The full-stack web framework Rust deserves.**
 
-**현재는 프레임워크 설계 단계다.** 로컬 DB 도구 `./db`는 지금 실행할 수 있다. 프레임워크 본체와 Cargo 패키지, 제품 CLI와 원격 CI는 아직 없다. 이전 게시판은 별도 실험이다. 정식 영문 이름은 보류했으며 `fw`는 목표 API의 예시용 별칭이다.
+*Inspired by Django. Built for Rust.*
 
-**지원할 범위**는 프레임워크로 만든 앱이다. React를 별도로 운영하면서 우리 서버에서 JSON만 제공해도 된다. 기존 Axum 서버에 ORM만 설치하는 방식이나 독립 ORM 패키지는 지원 범위에서 제외한다. [이유와 비용](docs/DECISIONS.md)
+Nuages is an independent Rust web framework in development. Start with a Rust model and use it to build HTML pages, a JSON API, and an admin site that share validation and permissions.
 
-## 첫 목표는 작동하는 게시판
+Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust 풀스택 웹 프레임워크**다. Rust 구조체에 필드와 관계를 한 번 정의하고, 같은 모델에 폼과 API, 관리 화면을 연결한다. 앱이 커지면 필요한 화면이나 동작만 직접 작성할 수 있도록 설계한다.
 
-**작성자가 웹 폼에서 글을 만들고, 직원이 관리자 화면에서 승인한 글을 다른 사용자가 JSON으로 읽는다.** 같은 프로젝트에서 CLI·마이그레이션·ORM·인증·폼·API·관리자를 함께 연결한다. 작성자 없는 `Tag`의 스키마 변경도 병행한다. 대표 이미지, 비밀번호 복구 메일, 번역과 React 예제는 준비된 부분부터 같은 앱에 붙인다.
+> **설계 단계** · 오픈소스 배포를 목표로 한다. 현재 실행할 수 있는 도구는 저장소의 `./db`다. 아래 Rust 코드와 `nuages` CLI는 목표 API다. 프레임워크 본체, Cargo 패키지, 원격 CI와 릴리스는 아직 없다.
 
-[첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [AI 병렬 분담과 합류 순서](docs/DELIVERY.md) · [파일과 이미지 처리](docs/FILES.md)
+[공개 API 예시](docs/API.md) · [구현 로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [제품 결정](docs/DECISIONS.md)
 
-## 로컬에서 바로 시작하기
+## Start with a model. Build the whole app.
 
-기본은 Mac의 Rust·Cargo와 SQLite다. 서버 DB가 필요한 경우에만 OrbStack에서 해당 버전을 켠다. 기존 PostgreSQL `5432`와 MySQL `3306`은 사용하지 않는다.
+첫 앱은 게시판이다. **작성자가 HTML 폼으로 초안을 저장하고, 직원이 관리 화면에서 승인하면 독자가 JSON API로 글을 읽는다.** 세 경로가 모두 `Article` 모델과 같은 접근 정책을 쓴다.
+
+다음은 [게시판 앱](docs/API.md)의 등록 코드를 줄인 예다. `Article`에는 모델과 접근 정책이, `publish`에는 게시 승인 절차가 정의되어 있다.
+
+```rust
+mod articles;
+mod views;
+
+use nuages::prelude::*;
+use articles::{Article, PUBLISH, publish};
+
+fn main() -> Result<()> {
+    App::new("Board")
+        .accounts(Accounts::username().signup().password_confirmation())
+        .mount(
+            Resource::<Article>::new()
+                .name("board.articles")
+                .pages("/articles/")
+                .api("/api/articles/")
+                .action(PUBLISH, "publish", publish)
+                .admin(Admin::at("/admin/articles/").action(PUBLISH)),
+        )
+        .get("/api/mine/", views::mine)
+        .run()
+}
+```
+
+`/api/mine/`은 개발자가 직접 작성한 뷰다. 자동으로 만든 목록과 같은 조회 권한을 적용한 뒤 내 글만 고른다. 일반 독자에게는 초안과 검토 메모가 보이지 않는다. 게시 권한이 있는 직원이 승인하면 글의 변경과 감사 기록을 같은 트랜잭션에 저장한다.
+
+## Build more. Repeat less.
+
+| 개발자가 정할 것 | Nuages가 연결할 것 |
+| --- | --- |
+| Rust 모델의 타입, 키, 관계와 제약 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. SQLite·PostgreSQL·MySQL을 지원 목표로 둔다. |
+| 공개할 필드와 생성·수정 시의 예외 | HTML 폼, JSON 입력·출력과 OpenAPI. 새 DB 열을 추가해도 기존 응답에 저절로 노출되지 않는다. |
+| 계정, 접근 정책과 업무 명령 | 기본 화면, 직접 만든 뷰, 관리자와 관리 명령이 공유하는 권한 검사와 저장 절차 |
+| 필요한 사용자 경험 | 서버에서 렌더링하는 HTML과 기본 관리자, JSON 전용 앱 또는 두 방식의 조합. React는 선택 사항이다. |
+
+기본 HTML 앱과 관리자에는 Node.js가 필요 없도록 설계한다. 별도 프런트엔드가 있다면 같은 Nuages 앱에서 JSON API만 열 수 있다. ORM과 마이그레이션은 앱의 설정과 등록 정보를 공유하며 독립 ORM 배포는 지원 범위에서 제외한다. [지원 범위와 이유](docs/DECISIONS.md#어디까지-지원할까)
+
+첫 게시판에서는 작성자가 없는 `Tag` 모델로 스키마 변경 뒤의 데이터 보존도 확인한다. 대표 이미지, 비밀번호 복구 메일, 번역과 React 예제는 같은 앱에서 병행한다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
+
+## 이름의 유래
+
+[Django](https://docs.djangoproject.com/en/6.1/faq/general/)는 재즈 기타리스트 장고 라인하르트의 이름을 땄다. Nuages는 그가 연주한 곡 [*Nuages*](https://catalogue.bnf.fr/ark:/12148/cb38072431s)에서 이름을 가져왔다. 프랑스어로 [구름들](https://www.larousse.fr/dictionnaires/francais-anglais/nuage/54792)이라는 뜻이다. Django에서 익숙한 개발 경험을 Rust의 타입, 컴파일 진단과 비동기 실행 방식에 맞게 설계하는 독립 프로젝트다.
+
+## 지금 실행할 수 있는 로컬 DB 도구
+
+Nuages 저장소 루트에서 실행한다. 기본 개발 환경은 Mac의 Rust·Cargo와 SQLite다. 서버 DB가 필요한 경우에만 OrbStack에서 해당 버전을 켠다. 기존 PostgreSQL `5432`와 MySQL `3306`은 사용하지 않는다.
 
 ```sh
 ./db test sqlite          # 서버 없이 바로 확인
@@ -25,28 +73,7 @@ Rust 모델 하나에서 시작해 HTML 화면, JSON API, 관리자 기능을 �
 ./db stop pg             # 개발 데이터 보존
 ```
 
-MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up pg mysql`로 시작하고 `./db stop all`로 이 프로젝트의 서버만 종료한다. [버전 선택·접속·격리 테스트](docs/LOCAL_DEVELOPMENT.md) · [첫 풀스택 앱](docs/ROADMAP.md)
-
-## 사용자가 작성하게 될 코드
-
-다음은 목표 문법의 일부다. [회원가입과 게시판 전체 흐름](docs/API.md)에는 모델, 폼, 쿼리, 사용자별 권한, 직접 작성한 뷰, 게시 승인과 관리 화면을 연결해 두었다.
-
-```rust
-App::new("Board")
-    .accounts(Accounts::username().signup().password_confirmation())
-    .mount(
-        Resource::<Article>::new()
-            .name("board.articles")
-            .pages("/articles/")
-            .api("/api/articles/")
-            .action(PUBLISH, "publish", publish)
-            .admin(Admin::at("/admin/articles/").action(PUBLISH)),
-    )
-    .get("/api/mine/", views::mine)
-    .run()
-```
-
-한 글을 쓰는 세 경로가 있어도 작성자 결정, 필드 접근, 버전 검사와 감사 저장은 한 곳에서 처리한다. 기본 앱의 코드는 DB 드라이버나 HTTP 실행기의 구체 타입을 요구하지 않는다.
+MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up pg mysql`로 시작하고 `./db stop all`로 이 프로젝트의 서버만 종료한다. [버전 선택·접속·격리 테스트](docs/LOCAL_DEVELOPMENT.md)
 
 ## 어디서 시작할까
 
