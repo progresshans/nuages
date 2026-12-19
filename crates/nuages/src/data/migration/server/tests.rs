@@ -201,6 +201,11 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     upgrade_tests::author(installed.migrations())?;
     interrupt_transform(&pool, installed.migrations()).await?;
     upgrade_tests::verify(&pool, &installed, ids).await?;
+    #[cfg(feature = "postgres")]
+    #[allow(irrefutable_let_patterns)]
+    if let Pool::Postgres(pg) = &pool {
+        restored_media_checks(pg).await?;
+    }
     raw(
         &pool,
         "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
@@ -213,6 +218,91 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
         ));
     }
     pool.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+async fn restored_media_checks(pg: &sqlx::PgPool) -> Result<()> {
+    use sqlx::Acquire;
+
+    // Use the existing disposable DB, with its own history for this schema.
+    let mut db = pg.begin().await?;
+    sqlx::raw_sql("CREATE SCHEMA media_restore; SET LOCAL search_path TO media_restore;")
+        .execute(&mut *db)
+        .await?;
+    let dir = tempdir()?;
+    let migrations = super::Migrations::new(dir.path())
+        .module("media", include_str!("../../../media/schema.sql"));
+    migrations.make()?;
+    migrations.apply_pg(&mut db).await?;
+    let installed = migrations.status_pg(&mut db).await?;
+
+    // Like pg_dump, feed PostgreSQL its own rendered definitions. In PG 17
+    // this can move the array cast onto its elements on the second parse.
+    let checks: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT c.conrelid::regclass::text, quote_ident(c.conname),
+                pg_get_constraintdef(c.oid), pg_get_expr(c.conbin,c.conrelid)
+           FROM pg_constraint c JOIN pg_attribute a
+             ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
+          WHERE c.contype='c'
+            AND ((c.conrelid='nuages_media'::regclass AND a.attname='status')
+              OR (c.conrelid='nuages_variant'::regclass AND a.attname IN ('role','mime')))",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    assert_eq!(checks.len(), 3);
+    for (table, name, definition, _) in &checks {
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER TABLE {table} DROP CONSTRAINT {name}, ADD CONSTRAINT {name} {definition}"
+        )))
+        .execute(&mut *db)
+        .await?;
+    }
+    migrations.check_pg(&mut db).await?;
+    assert_eq!(migrations.status_pg(&mut db).await?, installed);
+
+    let insert = "INSERT INTO nuages_media(id,status,expires_at)
+                  VALUES ('sample','archived',0) RETURNING status";
+    let mut probe = db.begin().await?;
+    assert!(matches!(
+        sqlx::query(insert)
+            .execute(&mut *probe)
+            .await
+            .map_err(Error::from),
+        Err(Error::Constraint)
+    ));
+    probe.rollback().await?;
+
+    let (_, name, _, expression) = checks.iter().find(|row| row.0 == "nuages_media").unwrap();
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER TABLE nuages_media DROP CONSTRAINT {name}"
+    )))
+    .execute(&mut *db)
+    .await?;
+    assert!(matches!(
+        migrations.check_pg(&mut db).await,
+        Err(Error::Schema(_))
+    ));
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER TABLE nuages_media ADD CONSTRAINT {name} CHECK (({expression}) OR status='archived')"
+    )))
+    .execute(&mut *db)
+    .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(insert)
+            .fetch_one(&mut *db)
+            .await?,
+        "archived"
+    );
+    assert!(matches!(
+        migrations.check_pg(&mut db).await,
+        Err(Error::Schema(_))
+    ));
+    assert!(matches!(
+        migrations.status_pg(&mut db).await,
+        Err(Error::Schema(_))
+    ));
+    db.rollback().await?;
     Ok(())
 }
 

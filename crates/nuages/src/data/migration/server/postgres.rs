@@ -32,6 +32,45 @@ FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
 WHERE (n.nspname=current_schema() OR n.oid=pg_my_temp_schema()) AND t.relname::text=ANY($1)
 "#;
 
+// pg_dump replays the server's deparsed constraint, which can distribute a
+// varchar[] -> text[] cast to each member. Preserve the original fingerprint
+// only for that exact equivalence in the framework's finite media enums.
+// Match whole JSON strings. Do not drop casts, reorder items or ignore any
+// constraint, name, validation flag or user expression.
+fn stable_checks(table: &str, mut detail: String) -> String {
+    let checks: &[(&str, &[&str])] = match table {
+        "nuages_media" => &[(
+            "status",
+            &["writing", "staged", "linked", "retired", "deleting"],
+        )],
+        "nuages_variant" => &[
+            ("role", &["display", "thumb"]),
+            ("mime", &["image/jpeg", "image/png"]),
+        ],
+        _ => return detail,
+    };
+    for &(column, values) in checks {
+        let literals = values
+            .iter()
+            .map(|value| format!("'{value}'::character varying"))
+            .collect::<Vec<_>>();
+        let individual = literals
+            .iter()
+            .map(|v| format!("({v})::text"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let restored = format!(r#""CHECK ((({column})::text = ANY (ARRAY[{individual}])))""#);
+        if detail.contains(&restored) {
+            let original = format!(
+                r#""CHECK ((({column})::text = ANY ((ARRAY[{}])::text[])))""#,
+                literals.join(", ")
+            );
+            detail = detail.replace(&restored, &original);
+        }
+    }
+    detail
+}
+
 async fn catalog(conn: &mut PgConnection, plan: &Plan) -> Result<Catalog> {
     let names = plan.tables.iter().cloned().collect::<Vec<_>>();
     let facts: Vec<(String, String, bool, String)> =
@@ -43,6 +82,7 @@ async fn catalog(conn: &mut PgConnection, plan: &Plan) -> Result<Catalog> {
                 "unexpected PostgreSQL object at {table}"
             )));
         }
+        let detail = stable_checks(&table, detail);
         catalog.0.insert(Fact {
             table,
             kind: "table",
