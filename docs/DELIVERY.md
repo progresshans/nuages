@@ -1,6 +1,6 @@
 # Nuages 개발 피드백과 CI
 
-**바뀐 동작의 실패를 잡는 가장 작은 검사부터 실행한다.** 예를 들어 폼과 JSON이 공유하는 검증 조건은 한 곳에서 확인한다. HTML의 오류 위치나 JSON의 필드 경로, DB의 저장 제약도 바뀌었다면 해당 경로를 추가로 본다. 이 문서는 기능별 선택 기준이다. 표 전체를 PR 체크리스트로 사용하지 않는다. 지금은 Cargo로 SQLite 앱을 확인한다. 원격 워크플로는 아직 등록하지 않았다. [로컬 DB 도구](LOCAL_DEVELOPMENT.md)는 서버 DB가 필요한 작업에서 사용한다.
+**바뀐 동작의 실패를 잡는 가장 작은 검사부터 실행한다.** 예를 들어 폼과 JSON이 공유하는 검증 조건은 한 곳에서 확인한다. HTML의 오류 위치나 JSON의 필드 경로, DB의 저장 제약도 바뀌었다면 해당 경로를 추가로 본다. 이 문서는 기능별 선택 기준이다. 표 전체를 PR 체크리스트로 사용하지 않는다. 보통 Cargo로 SQLite 앱을 확인한다. 엔진 경계를 바꿀 때만 `./db verify`로 필요한 DB를 고른다. 원격 워크플로는 아직 등록하지 않았다. [로컬 DB 도구](LOCAL_DEVELOPMENT.md)는 서버 DB가 필요한 작업에서 사용한다.
 
 ## P0에서 검사 고르기
 
@@ -13,7 +13,7 @@
 | 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
 | 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
 | CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new` |
-| 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --test flows` |
+| 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --features sqlite --test flows` |
 | React의 요청과 충돌 처리 | `examples/react`에서 처음 한 번 `npm ci` 후 `npm test`. 묶음이 달라지면 `npm run build` |
 | 앱과 공유 API의 통합 | `cargo test --locked --workspace` |
 
@@ -94,7 +94,8 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 ### 일상적인 DB 검사
 
 - 기본 루프는 Mac의 네이티브 Rust와 SQLite다. SQLite는 외부 DB 서버가 필요 없다. 매번 `./db test sqlite`를 선행 명령으로 붙이지 않는다.
-- `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 서버 DB 제품 테스트가 생기면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
+- `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 특정 프로그램 하나를 실행하려면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
+- `./db verify sqlite pg mysql`은 필요한 드라이버를 합친 Cargo 테스트를 한 번 빌드하고 [앱 흐름](../examples/board/tests/flows/portability/mod.rs)과 [서버 DDL 복구](../crates/nuages/src/data/migration/server/tests.rs)를 실행한다. `cargo test`만으로는 운영 DB 안전을 위해 두 격리 검사를 실행하지 않는다. 실행할 검사가 발견되지 않거나 하나라도 실패하면 `verify`가 실패한다.
 - DB 한 종류에서만 달라지는 동작은 그 엔진에서 재현한다. 공통 저장 동작을 세 엔진에 구현한 뒤에는 같은 구성의 테스트 파일을 재사용한다. DB 서버 버전이 추가돼도 매번 빌드하지 않는다. 인증 캐시·최초 설치·서버 설정을 보는 경우에만 별도의 새 환경을 준비한다.
 - 로컬에서 지나간 대표 사례를 근거로 실행하지 않은 Linux, 다른 서버 버전이나 다른 기능 구성을 성공으로 표시하지 않는다. 원격에서는 해당 러너의 서비스와 접속 설정을 사용하고 macOS용 OrbStack을 요구하지 않는다.
 

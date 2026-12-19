@@ -8,7 +8,10 @@ description = "Model-driven web applications in Rust"
 publish = false
 
 [features]
-default = ["html"]
+default = ["sqlite", "html"]
+sqlite = ["sqlx/sqlite"]
+postgres = ["sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
+mysql = ["sqlx/mysql", "sqlx/tls-rustls-ring-webpki"]
 html = ["dep:minijinja"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
@@ -18,7 +21,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 thiserror = "2"
 tokio.workspace = true
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio"] }
+url = "2"
+percent-encoding = "2"
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1", "json"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

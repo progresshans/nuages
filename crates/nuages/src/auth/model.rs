@@ -3,9 +3,9 @@
 
 use std::{any::TypeId, borrow::Cow, sync::Arc};
 
-use sqlx::AssertSqlSafe;
-
 use super::{Accounts, Error, Result, SCHEMA};
+#[cfg(any(test, feature = "postgres", feature = "mysql"))]
+use crate::db::Dialect;
 use crate::{User, data::Entity};
 
 #[derive(Clone, Copy)]
@@ -26,9 +26,9 @@ impl UserModel {
 }
 
 impl Accounts {
-    /// Choose the project's account marker before creating migrations. P0
-    /// supports a positive integer key and the public username. Application
-    /// profile data belongs in a related model, outside the credential table.
+    /// Choose the project's account marker before creating migrations.
+    /// The public columns are a positive integer key and the username.
+    /// Profile data belongs in a related model, outside the credential table.
     #[must_use]
     pub fn user_model<M: Entity>(mut self) -> Self {
         self.model = UserModel::of::<M>();
@@ -40,12 +40,12 @@ impl Accounts {
     }
 
     pub(crate) fn schema(&self) -> Result<String> {
-        Ok(UserTable::new(self)?.render(SCHEMA).into_owned())
+        Ok(UserTable::new(self)?.sql(SCHEMA).into_owned())
     }
 }
 
-/// Only a validated, quoted table identifier may replace the default
-/// identifier in the framework's own static SQL. No value enters this path.
+/// Identifiers entering runtime SQL must come from this checked descriptor.
+/// Double quotes are also identifiers in the configured MySQL ANSI_QUOTES mode.
 #[derive(Clone)]
 pub(super) struct UserTable(Option<Arc<str>>);
 
@@ -63,7 +63,10 @@ impl UserTable {
                 "the account entity must expose only id and username".into(),
             ));
         }
-        let name = model.table;
+        Self::custom(model.table)
+    }
+
+    fn custom(name: &str) -> Result<Self> {
         let lower = name.to_ascii_lowercase();
         let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
@@ -83,14 +86,83 @@ impl UserTable {
         Ok(Self(Some(format!("\"{name}\"").into())))
     }
 
-    fn render(&self, source: &'static str) -> Cow<'static, str> {
+    pub fn name(&self) -> &str {
+        self.0.as_deref().unwrap_or(User::TABLE)
+    }
+
+    pub fn sql(&self, source: &'static str) -> Cow<'static, str> {
         match &self.0 {
             Some(name) => Cow::Owned(source.replace(User::TABLE, name)),
             None => Cow::Borrowed(source),
         }
     }
+}
 
-    pub fn sql(&self, source: &'static str) -> AssertSqlSafe<Cow<'static, str>> {
-        AssertSqlSafe(self.render(source))
+/// Keep the P0 history portable. An on-disk SQL body is never a server query:
+/// extract the identity, validate the whole known source and render a trusted
+/// per-engine template. Unknown module versions need an explicit migration.
+#[cfg(any(test, feature = "postgres", feature = "mysql"))]
+pub(crate) fn module_ddl(dialect: Dialect, sqlite_source: &str) -> Result<Vec<String>> {
+    let unknown = || Error::Schema("unknown account migration definition".into());
+    let source = sqlite_source.trim();
+    let token = source
+        .strip_prefix("CREATE TABLE ")
+        .and_then(|s| s.split_once(" ("))
+        .map(|(name, _)| name)
+        .ok_or_else(unknown)?;
+    let users = if token == User::TABLE {
+        UserTable(None)
+    } else {
+        let name = token
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or_else(unknown)?;
+        if (dialect == Dialect::Postgres && name.len() > 63)
+            || (dialect == Dialect::MySql && name.len() > 64)
+        {
+            return Err(Error::Schema(
+                "account identifier exceeds the database limit".into(),
+            ));
+        }
+        UserTable::custom(name)?
+    };
+    if users.sql(SCHEMA).trim() != source {
+        return Err(unknown());
+    }
+    let ddl = match dialect {
+        Dialect::Sqlite => SCHEMA,
+        Dialect::Postgres => include_str!("schema_postgres.sql"),
+        Dialect::MySql => include_str!("schema_mysql.sql"),
+    };
+    Ok(users
+        .sql(ddl)
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_history_rejects_unknown_sql_or_untrusted_identifiers() {
+        for dialect in [Dialect::Postgres, Dialect::MySql] {
+            let source = SCHEMA.replace(User::TABLE, "\"member_accounts\"");
+            assert!(module_ddl(dialect, &source).is_ok());
+            for unsupported in [
+                format!("{source} SELECT 1"),
+                SCHEMA.replace(User::TABLE, "\"invalid.name\""),
+                SCHEMA.replace(User::TABLE, "\"nuages_session\""),
+                SCHEMA.replace(User::TABLE, &format!("\"{}\"", "x".repeat(65))),
+            ] {
+                assert!(matches!(
+                    module_ddl(dialect, &unsupported),
+                    Err(Error::Schema(_))
+                ));
+            }
+        }
     }
 }

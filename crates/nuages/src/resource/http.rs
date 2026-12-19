@@ -404,7 +404,7 @@ impl<M: Policy> Resource<M> {
     async fn show(
         &self,
         ctx: &Context,
-        db: &mut sqlx::SqliteConnection,
+        db: &mut crate::db::Conn,
         item: &super::read::Visible<M>,
         admin: bool,
     ) -> Result<Value> {

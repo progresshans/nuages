@@ -43,7 +43,7 @@ impl<M: Policy> Resource<M> {
             return Err(Error::Method);
         }
         ctx.require_user()?;
-        let mut tx = ctx.state.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = ctx.state.pool.begin_write().await?;
         let actor = ctx.auth()?.actor_on(&mut tx, ctx.session()?).await?;
         if admin && !self.admin_allows(Some(&actor)) {
             return Err(Error::Forbidden);
@@ -63,7 +63,7 @@ impl<M: Policy> Resource<M> {
             }
             _ => {
                 let id = id.ok_or(Error::Invalid("id"))?;
-                let current = query.get(&mut tx, id).await?;
+                let current = query.get_for_update(&mut tx, id).await?;
                 let action = match mutation {
                     Mutation::Delete => Action::Delete,
                     Mutation::Transition | Mutation::Bulk(_) => {

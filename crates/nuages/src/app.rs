@@ -7,16 +7,7 @@ use std::{
     time::Duration,
 };
 
-use axum::{
-    Router,
-    http::{Method, Uri},
-};
-use serde_json::Value;
-use sqlx::{
-    SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
-};
-
+use crate::db::{Database, Open, Pool};
 use crate::{
     Error, Result,
     auth::{Accounts, Auth},
@@ -27,6 +18,11 @@ use crate::{
     spec,
     web::{self, BodyKind, Endpoint, Format, Response},
 };
+use axum::{
+    Router,
+    http::{Method, Uri},
+};
+use serde_json::Value;
 
 #[derive(Default)]
 pub(crate) struct Catalog {
@@ -96,6 +92,7 @@ pub struct App {
     body_limit: usize,
     read_timeout: Duration,
     connections: u32,
+    database: Database,
 }
 
 impl App {
@@ -111,6 +108,7 @@ impl App {
             body_limit: 2 * 1024 * 1024,
             read_timeout: Duration::from_secs(30),
             connections: 4,
+            database: Database::default(),
         }
     }
     pub fn accounts(mut self, accounts: Accounts) -> Self {
@@ -131,6 +129,19 @@ impl App {
     }
     pub fn read_timeout(mut self, duration: Duration) -> Self {
         self.read_timeout = duration;
+        self
+    }
+    /// Select a driver from a checked server URL or explicit SQLite file.
+    /// This value is scoped to this app and never saved in its migrations.
+    pub fn database_url(mut self, url: &str) -> Self {
+        match Database::from_url(url) {
+            Ok(db) => self.database = db,
+            Err(e) => self.failure = Some(e),
+        }
+        self
+    }
+    pub fn database(mut self, database: Database) -> Self {
+        self.database = database;
         self
     }
     pub fn connections(mut self, count: u32) -> Self {
@@ -316,6 +327,7 @@ impl App {
             accounts: self.accounts,
             routes: reg.endpoints,
             connections: self.connections,
+            database: self.database,
             #[cfg(feature = "images")]
             image_options: reg.image_options,
             definition: Definition {
@@ -369,6 +381,7 @@ pub struct Project {
     migrations: Migrations,
     routes: Vec<Endpoint>,
     connections: u32,
+    database: Database,
     definition: Arc<Definition>,
     #[cfg(feature = "images")]
     image_options: HashMap<&'static str, crate::ImageOptions>,
@@ -400,8 +413,9 @@ impl Project {
     pub fn migrations(&self) -> &Migrations {
         &self.migrations
     }
-    pub fn database_path(&self) -> PathBuf {
-        self.root.join(".local/nuages.sqlite3")
+    /// SQLite's file location, or None for a server database.
+    pub fn database_path(&self) -> Option<PathBuf> {
+        self.database.sqlite_path(&self.root).ok()
     }
 
     pub fn schema(&self, name: &str) -> Result<String> {
@@ -433,26 +447,13 @@ impl Project {
         ))
     }
 
-    async fn connect(&self, create: bool) -> Result<SqlitePool> {
-        let path = self.database_path();
-        if create {
-            private_dir(&self.root.join(".local"))?
+    async fn connect(&self, mode: Open) -> Result<Pool> {
+        if matches!(mode, Open::Apply) && self.database.is_local_default() {
+            private_dir(&self.root.join(".local"))?;
         }
-        if !create && !path.is_file() {
-            return Err(Error::Schema(
-                "run nuages migrations apply before starting the app".into(),
-            ));
-        }
-        let db = SqliteConnectOptions::new()
-            .filename(path)
-            .foreign_keys(true)
-            .create_if_missing(create)
-            .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
-        Ok(SqlitePoolOptions::new()
-            .max_connections(self.connections)
-            .connect_with(db)
-            .await?)
+        self.database
+            .connect(&self.root, self.connections, mode)
+            .await
     }
 
     pub async fn migration_command(&self, name: &str) -> Result<String> {
@@ -471,36 +472,25 @@ impl Project {
         if !matches!(name, "plan" | "apply" | "status") {
             return Err(Error::Invalid("migration command"));
         }
-        // Planning an uninstalled app must not create a project database.
-        let pool = if name != "apply" && !self.database_path().try_exists()? {
-            SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await?
+        let mode = if name == "apply" {
+            Open::Apply
         } else {
-            self.connect(name == "apply").await?
+            Open::Inspect
         };
-        let result = async {
-            let mut conn = pool.acquire().await?;
-            match name {
-                "apply" => Ok(format!(
-                    "Applied {} migration(s).",
-                    self.migrations.apply(&mut conn).await?
-                )),
-                "plan" => self.migrations.plan(&mut conn).await,
-                _ => self.migrations.status(&mut conn).await,
-            }
-        }
-        .await;
+        let pool = self.connect(mode).await?;
+        let result = pool.migrate(&self.migrations, name).await;
         pool.close().await;
         result
     }
 
     pub async fn start(&self) -> Result<Application> {
-        let pool = self.connect(false).await?;
-        {
-            let mut conn = pool.acquire().await?;
-            self.migrations.check(&mut conn).await?;
+        let pool = self.connect(Open::Start).await?;
+        if let Err(e) = pool.migrate(&self.migrations, "check").await {
+            pool.close().await;
+            return Err(e);
+        }
+        if self.accounts.is_some() || cfg!(feature = "images") {
+            private_dir(&self.root.join(".local"))?;
         }
         let auth = self
             .accounts
@@ -538,7 +528,7 @@ impl Project {
 pub(crate) struct Runtime {
     receipts: std::sync::Mutex<HashMap<(i64, &'static str), Receipt>>,
     definition: Arc<Definition>,
-    pub pool: SqlitePool,
+    pub pool: Pool,
     pub auth: Option<Auth>,
     #[cfg(feature = "images")]
     pub media: HashMap<&'static str, crate::media::Media>,
@@ -573,6 +563,11 @@ pub struct Application {
 impl Application {
     pub fn auth(&self) -> Result<&Auth> {
         self.state.auth.as_ref().ok_or(Error::NotFound)
+    }
+    /// Operator-side history lookup. Only expose this to a caller after
+    /// enforcing the application's policy for audit access.
+    pub async fn audit(&self, resource: &str, id: i64) -> Result<Vec<effects::AuditEntry>> {
+        effects::history(&self.state.pool, resource, id).await
     }
     pub fn jobs(&self) -> Option<Jobs> {
         self.state.jobs.then(|| Jobs(self.state.pool.clone()))

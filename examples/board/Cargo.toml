@@ -6,7 +6,10 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["html", "images"]
+default = ["sqlite", "html", "images"]
+sqlite = ["nuages/sqlite"]
+postgres = ["nuages/postgres"]
+mysql = ["nuages/mysql"]
 html = ["nuages/html"]
 images = ["nuages/images"]
 

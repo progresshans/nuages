@@ -125,11 +125,36 @@ impl From<sqlx::Error> for Error {
             sqlx::Error::Database(e) if e.is_foreign_key_violation() || e.is_check_violation() => {
                 Self::Constraint
             }
-            // SQLite extended result codes keep SQLITE_BUSY/LOCKED in their low byte.
+            // SQLite implements ON DELETE RESTRICT with an internal
+            // trigger (1811), unlike deferred foreign key checks (787).
+            // Never disguise an unrelated trigger failure as an FK conflict.
+            #[cfg(feature = "sqlite")]
             sqlx::Error::Database(e)
-                if e.code()
-                    .and_then(|c| c.parse::<u32>().ok())
-                    .is_some_and(|c| matches!(c & 255, 5 | 6)) =>
+                if e.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some()
+                    && e.code().as_deref() == Some("1811")
+                    && e.message() == "FOREIGN KEY constraint failed" =>
+            {
+                Self::Constraint
+            }
+            #[cfg(feature = "sqlite")]
+            sqlx::Error::Database(e)
+                if e.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some()
+                    && e.code()
+                        .and_then(|c| c.parse::<u32>().ok())
+                        .is_some_and(|c| matches!(c & 255, 5 | 6)) =>
+            {
+                Self::Unavailable
+            }
+            #[cfg(feature = "postgres")]
+            sqlx::Error::Database(e)
+                if matches!(e.code().as_deref(), Some("55P03" | "40P01" | "40001")) =>
+            {
+                Self::Unavailable
+            }
+            #[cfg(feature = "mysql")]
+            sqlx::Error::Database(e)
+                if e.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                    .is_some_and(|v| matches!(v.number(), 1205 | 1213)) =>
             {
                 Self::Unavailable
             }

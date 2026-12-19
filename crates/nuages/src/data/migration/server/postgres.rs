@@ -1,0 +1,168 @@
+use super::{
+    Catalog, Dialect, Error, Fact, Migrations, Plan, READ_HISTORY, Result, State, Target,
+    ddl_error, mismatch,
+};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
+
+// PostgreSQL deparses expressions and constraints itself. Do not guess from
+// SQL spelling or include changing row counts, physical OIDs or sequence values.
+const CATALOG: &str = r#"
+SELECT t.relname::text, t.relkind::text, n.oid = pg_my_temp_schema(),
+    json_build_array(t.relpersistence, t.relrowsecurity, t.relforcerowsecurity,
+        (SELECT json_agg(json_build_array(a.attname,a.attnum,format_type(a.atttypid,a.atttypmod),
+            a.attnotnull,a.attidentity,a.attgenerated,cl.collname,pg_get_expr(d.adbin,d.adrelid))
+            ORDER BY a.attnum)
+         FROM pg_attribute a
+         LEFT JOIN pg_collation cl ON cl.oid=a.attcollation
+         LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+         WHERE a.attrelid=t.oid AND a.attnum>0 AND NOT a.attisdropped),
+        (SELECT json_agg(json_build_array(c.conname,c.convalidated,pg_get_constraintdef(c.oid))
+            ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid=t.oid),
+        (SELECT json_agg(json_build_array(i.indisvalid,i.indisready,pg_get_indexdef(i.indexrelid))
+            ORDER BY pg_get_indexdef(i.indexrelid)) FROM pg_index i WHERE i.indrelid=t.oid),
+        (SELECT json_agg(json_build_array(g.tgenabled,pg_get_triggerdef(g.oid)) ORDER BY g.tgname)
+         FROM pg_trigger g WHERE g.tgrelid=t.oid AND NOT g.tgisinternal),
+        (SELECT json_agg(json_build_array(d.refobjsubid,s.seqstart,s.seqincrement,s.seqmin,s.seqmax,
+            s.seqcycle,s.seqcache) ORDER BY d.refobjsubid)
+         FROM pg_depend d JOIN pg_sequence s ON s.seqrelid=d.objid
+         WHERE d.refobjid=t.oid AND d.classid='pg_class'::regclass
+           AND d.refclassid='pg_class'::regclass AND d.deptype IN ('a','i'))
+    )::text
+FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+WHERE (n.nspname=current_schema() OR n.oid=pg_my_temp_schema()) AND t.relname::text=ANY($1)
+"#;
+
+async fn catalog(conn: &mut PgConnection, plan: &Plan) -> Result<Catalog> {
+    let names = plan.tables.iter().cloned().collect::<Vec<_>>();
+    let facts: Vec<(String, String, bool, String)> =
+        sqlx::query_as(CATALOG).bind(&names).fetch_all(conn).await?;
+    let mut catalog = Catalog::default();
+    for (table, kind, temp, detail) in facts {
+        if kind != "r" || temp {
+            return Err(Error::Schema(format!(
+                "unexpected PostgreSQL object at {table}"
+            )));
+        }
+        catalog.0.insert(Fact {
+            table,
+            kind: "table",
+            name: String::new(),
+            stamp: String::new(),
+            detail,
+        });
+    }
+    Ok(catalog)
+}
+
+async fn inspect(conn: &mut PgConnection, plan: &Plan) -> Result<State> {
+    let (version, encoding): (i32, String) = sqlx::query_as(
+        "SELECT current_setting('server_version_num')::int, current_setting('server_encoding')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if version < 120000 || encoding != "UTF8" {
+        return Err(Error::Schema(
+            "PostgreSQL needs UTF8 and generated-column catalog support".into(),
+        ));
+    }
+    let current = catalog(conn, plan).await?;
+    let records = if current.has_history() {
+        sqlx::query_as(READ_HISTORY)
+            .fetch_all(conn)
+            .await
+            .map_err(|_| mismatch(0, "cannot read history"))?
+    } else {
+        Vec::new()
+    };
+    plan.state(&records, &current)
+}
+
+async fn lock(conn: &mut PgConnection, write: bool) -> Result<()> {
+    let sql = if write {
+        "SELECT pg_advisory_xact_lock(hashtext('nuages_migrations'),hashtext(current_schema()::text))"
+    } else {
+        "SELECT pg_advisory_xact_lock_shared(hashtext('nuages_migrations'),hashtext(current_schema()::text))"
+    };
+    sqlx::query(sql).execute(conn).await?;
+    Ok(())
+}
+
+impl Migrations {
+    async fn inspect_pg(&self, conn: &mut PgConnection) -> Result<(Plan, State)> {
+        let plan = Plan::compile(self.ready()?, Dialect::Postgres)?;
+        let mut tx = conn.begin().await?;
+        lock(&mut tx, false).await?;
+        let state = inspect(&mut tx, &plan).await?;
+        tx.rollback().await?;
+        Ok((plan, state))
+    }
+
+    pub(crate) async fn check_pg(&self, conn: &mut PgConnection) -> Result<()> {
+        let (plan, state) = self.inspect_pg(conn).await?;
+        plan.check(&state)
+    }
+    pub(crate) async fn status_pg(&self, conn: &mut PgConnection) -> Result<String> {
+        let (plan, state) = self.inspect_pg(conn).await?;
+        Ok(plan.status(&state))
+    }
+    pub(crate) async fn plan_pg(&self, conn: &mut PgConnection) -> Result<String> {
+        let (plan, state) = self.inspect_pg(conn).await?;
+        Ok(plan.plan(&state))
+    }
+    pub(crate) async fn apply_pg(&self, conn: &mut PgConnection) -> Result<usize> {
+        let plan = Plan::compile(self.ready()?, Dialect::Postgres)?;
+        let mut tx = conn.begin().await?;
+        let result = apply(&mut tx, &plan).await;
+        match result {
+            Ok(count) => {
+                tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+                Ok(count)
+            }
+            Err(err) => {
+                tx.rollback().await?;
+                Err(err)
+            }
+        }
+    }
+}
+
+async fn apply(conn: &mut PgConnection, plan: &Plan) -> Result<usize> {
+    lock(conn, true).await?;
+    let state = inspect(conn, plan).await?;
+    if state.applied == plan.batches.len() {
+        return Ok(0);
+    }
+    if !state.installed {
+        sqlx::query(AssertSqlSafe(plan.history_ddl()))
+            .execute(&mut *conn)
+            .await?;
+    }
+    for batch in &plan.batches[state.applied..] {
+        for (i, step) in batch.steps.iter().enumerate() {
+            sqlx::query(AssertSqlSafe(step.sql.as_str()))
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| ddl_error(batch.id, i, err))?;
+        }
+        let current = catalog(conn, plan).await?;
+        if !current.has_history()
+            || batch.steps.iter().any(|step| {
+                matches!(step.target, Target::Table)
+                    && !current.0.iter().any(|f| f.table == step.table)
+            })
+        {
+            return Err(mismatch(
+                batch.id,
+                "PostgreSQL did not create the expected tables",
+            ));
+        }
+        sqlx::query("INSERT INTO nuages_migrations
+            (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
+            VALUES ($1,$2,$3,'applied',$4,$5,CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp())) AS BIGINT))")
+            .bind(batch.id).bind(&batch.checksum).bind(&batch.ddl_checksum)
+            .bind(batch.steps.len() as i64).bind(current.hash()?).execute(&mut *conn).await?;
+    }
+    let installed = inspect(conn, plan).await?;
+    plan.check(&installed)?;
+    Ok(plan.batches.len() - state.applied)
+}

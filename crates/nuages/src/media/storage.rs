@@ -10,6 +10,7 @@ use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 
 use super::{Error, Media, Result, Staged, transform::Variant};
+use crate::db;
 
 pub(super) fn open(root: &Path) -> Result<LocalFileSystem> {
     // LocalFileSystem can follow symlinks. Keep its namespace private and
@@ -122,17 +123,18 @@ impl Media {
 
         // Commit the exact recovery inventory before the first object write.
         // A dropped request can leave an unlinked stage, never an attachment.
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query(
+        let mut tx = self.pool.begin_write().await?;
+        db::query(format!(
             "INSERT INTO nuages_media (id, status, expires_at)
-             VALUES (?, 'writing', unixepoch() + ?)",
-        )
+             VALUES (?, 'writing', {now} + ?)",
+            now = self.pool.dialect().now()
+        ))
         .bind(&stage.id)
         .bind(i64::from(self.options.staging_ttl_secs))
         .execute(&mut *tx)
         .await?;
         for (variant, key) in variants.iter().zip(keys.iter()) {
-            sqlx::query(
+            db::query(
                 "INSERT INTO nuages_variant (file_id, role, storage_key, mime, width, height, size, digest)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )
@@ -155,10 +157,11 @@ impl Media {
                 return Err(err);
             }
         }
-        let ready = sqlx::query(
-            "UPDATE nuages_media SET status = 'staged', expires_at = unixepoch() + ?
+        let ready = db::query(format!(
+            "UPDATE nuages_media SET status = 'staged', expires_at = {now} + ?
              WHERE id = ? AND status = 'writing'",
-        )
+            now = self.pool.dialect().now()
+        ))
         .bind(i64::from(self.options.staging_ttl_secs))
         .bind(&stage.id)
         .execute(&self.pool)
@@ -193,7 +196,7 @@ impl Media {
             if matches!(result, Err(object_store::Error::AlreadyExists { .. })) {
                 // The final object belongs to someone else. Forget only our
                 // reservation and remove our locked, completed write.
-                sqlx::query("DELETE FROM nuages_variant WHERE file_id = ? AND storage_key = ?")
+                db::query("DELETE FROM nuages_variant WHERE file_id = ? AND storage_key = ?")
                     .bind(&stage.id)
                     .bind(key.as_slice())
                     .execute(&self.pool)
@@ -213,10 +216,8 @@ impl Media {
             tokio::select! {
                 result = &mut write => return result,
                 _ = tokio::time::sleep(heartbeat) => {
-                    let renewed = sqlx::query(
-                        "UPDATE nuages_media SET expires_at = unixepoch() + ?
-                         WHERE id = ? AND status = 'writing'",
-                    )
+                    let renewed = db::query(format!("UPDATE nuages_media SET expires_at = {now} + ?
+                         WHERE id = ? AND status = 'writing'", now=self.pool.dialect().now()))
                     .bind(ttl).bind(&stage.id).execute(&self.pool).await?;
                     if renewed.rows_affected() != 1 {
                         return Err(Error::Unavailable);
@@ -227,7 +228,7 @@ impl Media {
     }
 
     pub(crate) async fn abort(&self, stage: &Staged) -> Result<()> {
-        sqlx::query(
+        db::query(
             "UPDATE nuages_media SET status = 'retired'
              WHERE id = ? AND status IN ('writing', 'staged')
              AND NOT EXISTS (SELECT 1 FROM nuages_cover WHERE file_id = nuages_media.id)",
@@ -241,7 +242,7 @@ impl Media {
     /// Caller checks article visibility and the current field link. Check the
     /// link again here, including after object I/O that could race replacement.
     pub(crate) async fn read(&self, id: &str, variant: &str) -> Result<(Vec<u8>, &'static str)> {
-        let (key, mime, size, digest) = sqlx::query_as::<_, (Vec<u8>, String, i64, Vec<u8>)>(
+        let (key, mime, size, digest) = db::query_as::<(Vec<u8>, String, i64, Vec<u8>)>(
             "SELECT v.storage_key, v.mime, v.size, v.digest FROM nuages_variant v
              JOIN nuages_cover c ON c.file_id = v.file_id
              WHERE v.file_id = ? AND v.role = ?",
@@ -257,7 +258,7 @@ impl Media {
         };
         let bytes = self.contents(&key, size, &digest).await?;
         let linked: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM nuages_cover WHERE file_id = ?)")
+            db::query_scalar("SELECT EXISTS (SELECT 1 FROM nuages_cover WHERE file_id = ?)")
                 .bind(id)
                 .fetch_one(&self.pool)
                 .await?;
@@ -304,21 +305,23 @@ impl Media {
     /// can enter deletion. An expired deletion claim can be resumed after a
     /// process crash. The link FK is an additional guard against row deletion.
     pub(crate) async fn cleanup(&self) -> Result<usize> {
-        let ids: Vec<String> = sqlx::query_scalar(
+        let ids: Vec<String> = db::query_scalar(format!(
             "SELECT id FROM nuages_media WHERE status = 'retired'
-             OR (status IN ('writing', 'staged', 'deleting') AND expires_at <= unixepoch())",
-        )
+             OR (status IN ('writing', 'staged', 'deleting') AND expires_at <= {now})",
+            now = self.pool.dialect().now()
+        ))
         .fetch_all(&self.pool)
         .await?;
         let mut count = 0;
         let mut error = None;
         for id in ids {
-            let claimed = sqlx::query(
-                "UPDATE nuages_media SET status = 'deleting', expires_at = unixepoch() + ?
+            let claimed = db::query(format!(
+                "UPDATE nuages_media SET status = 'deleting', expires_at = {now} + ?
                  WHERE id = ? AND (status = 'retired'
-                 OR (status IN ('writing', 'staged', 'deleting') AND expires_at <= unixepoch()))
+                 OR (status IN ('writing', 'staged', 'deleting') AND expires_at <= {now}))
                  AND NOT EXISTS (SELECT 1 FROM nuages_cover WHERE file_id = nuages_media.id)",
-            )
+                now = self.pool.dialect().now()
+            ))
             .bind(i64::from(self.options.staging_ttl_secs))
             .bind(&id)
             .execute(&self.pool)
@@ -329,7 +332,7 @@ impl Media {
             match self.delete_claim(&id).await {
                 Ok(removed) => count += removed,
                 Err(err) => {
-                    sqlx::query("UPDATE nuages_media SET status = 'retired' WHERE id = ? AND status = 'deleting'")
+                    db::query("UPDATE nuages_media SET status = 'retired' WHERE id = ? AND status = 'deleting'")
                         .bind(&id).execute(&self.pool).await?;
                     error.get_or_insert(err);
                 }
@@ -339,7 +342,7 @@ impl Media {
     }
 
     async fn delete_claim(&self, id: &str) -> Result<usize> {
-        let rows = sqlx::query_as::<_, (Vec<u8>, i64, Vec<u8>)>(
+        let rows = db::query_as::<(Vec<u8>, i64, Vec<u8>)>(
             "SELECT storage_key, size, digest FROM nuages_variant WHERE file_id = ?",
         )
         .bind(id)
@@ -366,7 +369,7 @@ impl Media {
                 }
             }
         }
-        let removed = sqlx::query(
+        let removed = db::query(
             "DELETE FROM nuages_media WHERE id = ? AND status = 'deleting'
              AND NOT EXISTS (SELECT 1 FROM nuages_cover WHERE file_id = nuages_media.id)",
         )

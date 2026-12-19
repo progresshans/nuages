@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Local development only. The framework itself does not depend on Python."""
+import json
 import os
 import re
 import secrets
@@ -7,6 +8,7 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -21,6 +23,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db url    pg                    개발용 DATABASE_URL 출력 (비밀번호 포함)
 ./db shell  pg                    개발 DB 콘솔
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
+./db verify pg [mysql ...]        한 번 빌드한 제품 검사로 격리 DB 비교
 ./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
 ./db stop   all                   이 프로젝트의 DB만 모두 종료
 
@@ -132,6 +135,48 @@ def test(name, command):
     print(f"{name} 생성·열 추가·기존 값·롤백 확인 완료")
 
 
+def verify(names):
+    """Compile one set of product tests and run each on disposable databases."""
+    names = list(dict.fromkeys(names))
+    if not names or not set(names).issubset((*SERVERS, "sqlite")):
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...]")
+    engines = {n: "pg" if n.startswith("pg") else "mysql" if n.startswith("mysql")
+               else "sqlite" for n in names}
+    features = {"pg": "board/postgres", "mysql": "board/mysql", "sqlite": "board/sqlite"}
+    for name in names:
+        if name != "sqlite":
+            endpoint(name)
+    args = ["cargo", "test", "--locked", "-p", "board", "-p", "nuages", "--lib",
+            "--test", "flows", "--no-run", "--message-format=json-render-diagnostics",
+            "--features", ",".join(sorted({features[e] for e in engines.values()}))]
+    data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, check=True)
+    binaries = {}
+    for line in data.stdout.splitlines():
+        item = json.loads(line)
+        if item.get("executable") and item.get("profile", {}).get("test"):
+            binaries[item["target"]["name"]] = item["executable"]
+
+    def run_one(name):
+        engine = engines[name]
+        cases = [("flows", "portability::")]
+        if engine != "sqlite":
+            cases.append(("nuages", "data::migration::"))
+        for binary, selected in cases:
+            command = [binaries[binary], "--ignored", selected]
+            with isolated(name) as (url, _, _):
+                result = sp.run(command, cwd=ROOT, text=True, stdout=sp.PIPE,
+                                stderr=sp.STDOUT, env={**os.environ, "DATABASE_URL": url,
+                                "NUAGES_TEST_ENGINE": engine})
+            print(f"[{name} {binary}]\n{result.stdout.rstrip()}", flush=True)
+            if result.returncode or not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
+                return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=len(names)) as workers:
+        results = list(workers.map(run_one, names))
+    return 0 if all(results) else 1
+
+
 def main(args):
     if not args or args[0] in ("-h", "--help", "help"):
         print(HELP)
@@ -141,6 +186,8 @@ def main(args):
     if action == "test" and len(names) >= 3 and names[1] == "--":
         names, command = names[:1], names[2:]
     names = [ALIASES.get(n, n) for n in names]
+    if action == "verify":
+        return verify(names)
     if action == "test" and names == ["sqlite"]:
         return test("sqlite", command)
     stop_all = action == "stop" and names == ["all"]

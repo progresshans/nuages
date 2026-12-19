@@ -1,9 +1,10 @@
 use std::{any::TypeId, collections::HashSet, sync::Arc};
 
-use sqlx::{Sqlite, SqliteConnection, SqlitePool};
-
 use super::{Assignment, Key, Model, Page, Query, Revision, query};
-use crate::error::{Error, Result};
+use crate::{
+    db::{Conn, Pool, Tx},
+    error::{Error, Result},
+};
 
 /// Application-owned storage transaction. Only models registered for direct
 /// storage are accessible, including inside relationship predicates. Mounted
@@ -12,13 +13,13 @@ use crate::error::{Error, Result};
 /// Call `commit` after all steps succeed. Returning early with `?` drops the
 /// transaction and rolls it back. Use `rollback` to wait for explicit rollback.
 pub struct Transaction {
-    inner: sqlx::Transaction<'static, Sqlite>,
+    inner: Tx,
     storage: Arc<HashSet<TypeId>>,
 }
 
 impl Transaction {
-    pub(crate) async fn begin(pool: &SqlitePool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
-        let inner = pool.begin_with("BEGIN IMMEDIATE").await?;
+    pub(crate) async fn begin(pool: &Pool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
+        let inner = pool.begin_write().await?;
         Ok(Self { inner, storage })
     }
 
@@ -29,7 +30,7 @@ impl Transaction {
         Ok(())
     }
 
-    fn connection<M: Model>(&mut self, query: &Query<M>) -> Result<&mut SqliteConnection> {
+    fn connection<M: Model>(&mut self, query: &Query<M>) -> Result<&mut Conn> {
         self.authorize::<M>()?;
         if !query.permits_relations(&self.storage) {
             return Err(Error::Forbidden);

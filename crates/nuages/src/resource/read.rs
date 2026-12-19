@@ -1,5 +1,5 @@
+use crate::db::Conn;
 use serde_json::{Value, json};
-use sqlx::SqliteConnection;
 
 use super::{ListView, Policy, Resource};
 use crate::{
@@ -60,7 +60,7 @@ impl<M: Policy> Rows<M> {
 impl<M: Policy> Resource<M> {
     pub(super) async fn one(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         actor: Option<&Actor>,
         id: Key<M>,
     ) -> Result<Visible<M>> {
@@ -81,7 +81,7 @@ impl<M: Policy> Resource<M> {
 
     pub(super) async fn rows(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         query: &Query<M>,
         page: u32,
     ) -> Result<Rows<M>> {

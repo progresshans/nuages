@@ -1,7 +1,7 @@
 use super::insert;
 use crate as cloud;
 use cloud::data::{Change, Entity, Filter, Key, Migrations, Model as Record, Query, Ref, Revision};
-use cloud::{Error, Result};
+use cloud::{Error, Result, db::Conn};
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::tempdir;
@@ -44,13 +44,13 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     let opts = SqliteConnectOptions::new()
         .filename(dir.path().join("tags.db"))
         .create_if_missing(true);
-    let mut db = SqliteConnection::connect_with(&opts).await?;
+    let mut db = Conn::from(SqliteConnection::connect_with(&opts).await?);
     let first = Migrations::new(dir.path()).model::<Tag>();
     assert!(first.make()?.is_some());
-    assert!(first.plan(&mut db).await?.contains("AUTOINCREMENT"));
-    assert!(first.status(&mut db).await?.contains("pending"));
-    assert_eq!(first.apply(&mut db).await?, 1);
-    assert_eq!(first.apply(&mut db).await?, 0);
+    assert!(first.plan(db.sqlite()).await?.contains("AUTOINCREMENT"));
+    assert!(first.status(db.sqlite()).await?.contains("pending"));
+    assert_eq!(first.apply(db.sqlite()).await?, 1);
+    assert_eq!(first.apply(db.sqlite()).await?, 0);
     assert!(!Tag::NAME.field().readable);
     let all = Query::<Tag>::new(Filter::all());
     let text = "한😀".repeat(30);
@@ -72,7 +72,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
         assert!(
             sqlx::query("INSERT INTO catalog_tag(name) VALUES (?)")
                 .bind(invalid)
-                .execute(&mut db)
+                .execute(db.sqlite())
                 .await
                 .is_err()
         );
@@ -110,15 +110,15 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
         all.get(&mut db, updated.id).await,
         Err(Error::NotFound)
     ));
-    db.close().await?;
+    drop(db);
 
-    let mut db = SqliteConnection::connect_with(&opts).await?;
+    let mut db = Conn::from(SqliteConnection::connect_with(&opts).await?);
     let next = Migrations::new(dir.path()).model::<v2::Tag>();
     assert!(next.make()?.is_some());
-    let plan = next.plan(&mut db).await?;
+    let plan = next.plan(db.sqlite()).await?;
     assert!(plan.contains("ADD COLUMN"));
     assert!(!plan.contains("DROP TABLE"));
-    assert_eq!(next.apply(&mut db).await?, 1);
+    assert_eq!(next.apply(db.sqlite()).await?, 1);
     let tags = Query::<v2::Tag>::new(Filter::all());
     let kept = tags.one(&mut db).await?;
     assert_eq!(
@@ -137,10 +137,10 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     );
     let new = insert::<v2::Tag>(&mut db, vec![v2::Tag::NAME.set("fresh".into())]).await?;
     assert!(new.id.get() > highest);
-    assert_eq!(next.apply(&mut db).await?, 0);
+    assert_eq!(next.apply(db.sqlite()).await?, 0);
     let display = Migrations::new(dir.path()).model::<Relabeled>();
     assert!(display.make()?.is_none());
-    display.check(&mut db).await?;
+    display.check(db.sqlite()).await?;
     assert_eq!(Relabeled::NAME.field().label, "새 이름");
     assert!(!Relabeled::SLUG.field().update);
 
@@ -153,30 +153,30 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
 #[tokio::test]
 async fn history_tampering_drift_and_unsupported_changes_stop_without_data_loss() -> Result<()> {
     let dir = tempdir()?;
-    let mut db = SqliteConnection::connect(":memory:").await?;
+    let mut db = Conn::from(SqliteConnection::connect(":memory:").await?);
     let initial = Migrations::new(dir.path()).model::<v2::Tag>();
     let file = initial.make()?.unwrap();
-    initial.apply(&mut db).await?;
+    initial.apply(db.sqlite()).await?;
     let saved = insert::<v2::Tag>(&mut db, vec![v2::Tag::NAME.set("safe".into())]).await?;
     let original = std::fs::read_to_string(&file)?;
     std::fs::write(&file, format!("{original}\n"))?;
     assert!(matches!(
-        initial.apply(&mut db).await,
+        initial.apply(db.sqlite()).await,
         Err(Error::Schema(_))
     ));
     std::fs::write(&file, &original)?;
-    initial.check(&mut db).await?;
+    initial.check(db.sqlite()).await?;
     let downgrade = Migrations::new(dir.path()).model::<Tag>();
     assert!(matches!(downgrade.make(), Err(Error::Schema(_))));
     sqlx::query("ALTER TABLE catalog_tag ADD COLUMN surprise TEXT")
-        .execute(&mut db)
+        .execute(db.sqlite())
         .await?;
     assert!(matches!(
-        initial.status(&mut db).await,
+        initial.status(db.sqlite()).await,
         Err(Error::Schema(_))
     ));
     assert!(matches!(
-        initial.apply(&mut db).await,
+        initial.apply(db.sqlite()).await,
         Err(Error::Schema(_))
     ));
     assert_eq!(
@@ -258,7 +258,7 @@ struct Article {
 #[tokio::test]
 async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()> {
     let dir = tempdir()?;
-    let mut db = SqliteConnection::connect(":memory:").await?;
+    let mut db = Conn::from(SqliteConnection::connect(":memory:").await?);
     assert!(
         Migrations::new(dir.path())
             .model::<Article>()
@@ -267,9 +267,9 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     );
     let schema = Migrations::new(dir.path()).module("accounts","CREATE TABLE author (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, secret TEXT);").model::<Article>();
     schema.make()?;
-    schema.apply(&mut db).await?;
+    schema.apply(db.sqlite()).await?;
     sqlx::query("INSERT INTO author(username) VALUES ('A'),('B'),('C')")
-        .execute(&mut db)
+        .execute(db.sqlite())
         .await?;
     let a = Key::<Author>::new(1)?;
     let b = Key::<Author>::new(2)?;
@@ -291,7 +291,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     ));
     assert!(
         sqlx::query("DELETE FROM author WHERE id=1")
-            .execute(&mut db)
+            .execute(db.sqlite())
             .await
             .is_err()
     );
@@ -337,6 +337,14 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert!(joined.has_next);
     assert_eq!(joined.items[0].0.id, public.id);
     assert_eq!(joined.items[0].1, "B");
+    let (row, author_id) = visible
+        .get_with(&mut db, draft.id, Article::AUTHOR.field(), "id")
+        .await?;
+    assert_eq!((row.id, author_id), (draft.id, a.to_string()));
+    assert_eq!(
+        visible.get_for_update(&mut db, public.id).await?.version,
+        touched.version
+    );
     assert!(
         visible
             .get_with(&mut db, draft.id, Article::AUTHOR.field(), "secret")
@@ -410,6 +418,22 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
             .await?,
         0
     );
+    assert!(
+        !visible
+            .clone()
+            .filter(Article::TITLE.contains("draft"))
+            .exists(&mut db)
+            .await?
+    );
+    for invalid in [
+        Article::TITLE.contains("a\0b"),
+        Article::TITLE.eq("a\0b".to_owned()),
+    ] {
+        assert!(matches!(
+            visible.clone().filter(invalid).count(&mut db).await,
+            Err(Error::Invalid("title"))
+        ));
+    }
     assert_eq!(visible.first(&mut db).await?.unwrap().id, public.id);
     assert!(!approved.title.is_empty());
     assert_eq!(visible.count(&mut db).await?, 2);
@@ -426,48 +450,51 @@ async fn managed_tables_reject_modified_behavior_and_broken_account_references()
         )
         .model::<Article>();
     history.make()?;
-    let mut db = SqliteConnection::connect(":memory:").await?;
-    history.apply(&mut db).await?;
+    let mut db = Conn::from(SqliteConnection::connect(":memory:").await?);
+    history.apply(db.sqlite()).await?;
     sqlx::raw_sql("CREATE TABLE elsewhere(x TEXT); CREATE INDEX other ON elsewhere(x);")
-        .execute(&mut db)
+        .execute(db.sqlite())
         .await?;
-    history.check(&mut db).await?;
+    history.check(db.sqlite()).await?;
 
     sqlx::query("CREATE UNIQUE INDEX changed ON board_article(title)")
-        .execute(&mut db)
+        .execute(db.sqlite())
         .await?;
-    assert!(matches!(history.plan(&mut db).await, Err(Error::Schema(_))));
+    assert!(matches!(
+        history.plan(db.sqlite()).await,
+        Err(Error::Schema(_))
+    ));
     sqlx::raw_sql("DROP INDEX changed;
         CREATE TRIGGER unexpected BEFORE DELETE ON author BEGIN SELECT RAISE(ABORT,'blocked'); END;")
-        .execute(&mut db).await?;
+        .execute(db.sqlite()).await?;
     assert!(matches!(
-        history.status(&mut db).await,
+        history.status(db.sqlite()).await,
         Err(Error::Schema(_))
     ));
     sqlx::raw_sql("DROP TRIGGER unexpected; CREATE TEMP TABLE author (id INTEGER);")
-        .execute(&mut db)
+        .execute(db.sqlite())
         .await?;
     assert!(matches!(
-        history.apply(&mut db).await,
+        history.apply(db.sqlite()).await,
         Err(Error::Schema(_))
     ));
     sqlx::raw_sql("DROP TABLE temp.author; PRAGMA foreign_keys = OFF;")
-        .execute(&mut db)
+        .execute(db.sqlite())
         .await?;
     assert!(matches!(
-        history.check(&mut db).await,
+        history.check(db.sqlite()).await,
         Err(Error::Schema(_))
     ));
     sqlx::raw_sql("INSERT INTO board_article(author_id,title,content) VALUES (7,'old','orphan'); PRAGMA foreign_keys = ON;")
-        .execute(&mut db).await?;
+        .execute(db.sqlite()).await?;
     assert!(matches!(
-        history.apply(&mut db).await,
+        history.apply(db.sqlite()).await,
         Err(Error::Schema(_))
     ));
     sqlx::query("INSERT INTO author(id,username) VALUES (7,'restored')")
-        .execute(&mut db)
+        .execute(db.sqlite())
         .await?;
-    history.check(&mut db).await?;
+    history.check(db.sqlite()).await?;
     assert_eq!(
         Query::<Article>::new(Filter::all())
             .one(&mut db)
@@ -555,4 +582,69 @@ async fn a_configured_module_retains_its_original_definition() -> Result<()> {
         Err(Error::Schema(_))
     ));
     current.check(&mut db).await
+}
+
+#[derive(Record)]
+#[model(name = "catalog.Slot", table = "catalog_slot")]
+struct Slot {
+    id: Key<Slot>,
+    label: Option<String>,
+    visible: Option<bool>,
+    #[column(on_delete=Restrict)]
+    tag: Option<Ref<Tag>>,
+    #[column(default = true)]
+    enabled: bool,
+}
+
+#[tokio::test]
+async fn default_rows_nullable_sort_and_updates_that_leave_the_scope() -> Result<()> {
+    let dir = tempdir()?;
+    let project = crate::App::new("Catalog")
+        .model::<Tag>()
+        .model::<Slot>()
+        .project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut tx = app.transaction().await?;
+    let tag = tx.insert::<Tag>(vec![Tag::NAME.set("blue".into())]).await?;
+    let first = tx.insert::<Slot>(vec![]).await?;
+    assert!(first.enabled);
+    assert_eq!((first.label, first.visible, first.tag), (None, None, None));
+    let a = tx
+        .insert::<Slot>(vec![
+            Slot::LABEL.set(Some("a".into())),
+            Slot::TAG.set(Some(Ref::new(tag.id))),
+            Slot::VISIBLE.set(Some(true)),
+        ])
+        .await?;
+    let b = tx
+        .insert::<Slot>(vec![Slot::LABEL.set(Some("b".into()))])
+        .await?;
+    let last = tx
+        .insert::<Slot>(vec![
+            Slot::TAG.set(None),
+            Slot::VISIBLE.set(None),
+            Slot::LABEL.set(None),
+        ])
+        .await?;
+    let all = Query::<Slot>::new(Filter::all());
+    for (order, ids) in [
+        (Slot::LABEL.asc(), [a.id, b.id, first.id, last.id]),
+        (Slot::LABEL.desc(), [b.id, a.id, first.id, last.id]),
+    ] {
+        assert_eq!(tx.keys(&all.clone().order_by(order)).await?, ids);
+    }
+    let tagged = Query::new(Slot::TAG.eq(Some(Ref::new(tag.id))));
+    let clear = || vec![Slot::TAG.set(None), Slot::VISIBLE.set(None)];
+    let changed = tx.update(&tagged, a.id, None, clear()).await?;
+    assert_eq!(
+        (changed.id, changed.tag, changed.visible),
+        (a.id, None, None)
+    );
+    assert!(matches!(tx.get(&tagged, a.id).await, Err(Error::NotFound)));
+    assert_eq!(tx.update(&all, a.id, None, clear()).await?.id, a.id);
+    tx.commit().await?;
+    app.close().await;
+    Ok(())
 }

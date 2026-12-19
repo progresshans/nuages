@@ -1,15 +1,17 @@
-//! Model-scoped predicates are independent of SQL. Only the SQLite compiler
-//! below turns them into quoted identifiers, SQL operators and bind values.
+//! Predicates are model-scoped and independent of SQL. The compiler selects
+//! expressions for the active connection; the executor owns placeholders and
+//! driver-specific binds.
 use std::{
     any::TypeId,
     collections::{BTreeSet, HashSet},
     marker::PhantomData,
 };
 
-use sqlx::{QueryBuilder, Row as _, Sqlite, SqliteConnection};
-
 use super::{Entity, Field, Json, Key, Kind, Model, Ref, Revision, Row, Store, types::Scalar};
-use crate::error::{Error, Result};
+use crate::{
+    db::{self, Conn, Dialect, Statement as Sql},
+    error::{Error, Result},
+};
 
 type Marker<M> = PhantomData<fn() -> M>;
 
@@ -267,23 +269,27 @@ impl<M: Entity> Query<M> {
         allowed(&self.scope.0, storage) && self.filters.iter().all(|f| allowed(&f.0, storage))
     }
 
-    fn predicates(&self, sql: &mut Sql) {
+    fn predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" WHERE ");
-        predicate(sql, &self.scope.0, 0);
+        predicate(sql, dialect, &self.scope.0, 0)?;
         for filter in &self.filters {
             sql.push(" AND ");
-            predicate(sql, &filter.0, 0);
+            predicate(sql, dialect, &filter.0, 0)?;
         }
+        Ok(())
     }
 
-    fn order(&self, sql: &mut Sql) {
+    fn order(&self, sql: &mut Sql, dialect: Dialect) {
         sql.push(" ORDER BY ");
         for Order(field, desc, _) in &self.order {
-            sql.push("q0.").push(ident(field.column)).push(if *desc {
-                " DESC NULLS LAST"
-            } else {
-                " ASC NULLS LAST"
-            });
+            let column = format!("q0.{}", ident(field.column));
+            if field.nullable && dialect == Dialect::MySql {
+                sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
+            }
+            sql.push(column).push(if *desc { " DESC" } else { " ASC" });
+            if field.nullable && dialect != Dialect::MySql {
+                sql.push(" NULLS LAST");
+            }
             if field.kind == Kind::Key {
                 return;
             }
@@ -292,34 +298,31 @@ impl<M: Entity> Query<M> {
         sql.push("q0.id ASC");
     }
 
-    fn select(&self, projection: &'static str) -> Sql {
-        let mut sql = Sql::new(projection);
+    fn select(&self, dialect: Dialect, projection: &'static str) -> Result<Sql> {
+        let mut sql = db::query(projection);
         sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
-        self.predicates(&mut sql);
-        sql
+        self.predicates(&mut sql, dialect)?;
+        Ok(sql)
     }
 
-    pub(crate) async fn count(&self, conn: &mut SqliteConnection) -> Result<i64> {
+    pub(crate) async fn count(&self, conn: &mut Conn) -> Result<i64> {
         Ok(self
-            .select("SELECT COUNT(*)")
-            .build_query_scalar()
+            .select(conn.dialect(), "SELECT COUNT(*)")?
+            .scalar::<i64>()
             .fetch_one(conn)
             .await?)
     }
 
-    pub(crate) async fn exists(&self, conn: &mut SqliteConnection) -> Result<bool> {
-        Ok(self
-            .select("SELECT EXISTS(SELECT 1")
-            .push(")")
-            .build_query_scalar()
-            .fetch_one(conn)
-            .await?)
+    pub(crate) async fn exists(&self, conn: &mut Conn) -> Result<bool> {
+        let mut sql = self.select(conn.dialect(), "SELECT 1")?;
+        sql.push(" LIMIT 1");
+        Ok(sql.fetch_optional(conn).await?.is_some())
     }
 
-    pub(crate) async fn keys(&self, conn: &mut SqliteConnection) -> Result<Vec<Key<M>>> {
-        let mut sql = self.select("SELECT q0.id");
-        self.order(&mut sql);
-        sql.build_query_scalar()
+    pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<Key<M>>> {
+        let mut sql = self.select(conn.dialect(), "SELECT q0.id")?;
+        self.order(&mut sql, conn.dialect());
+        sql.scalar::<i64>()
             .fetch_all(conn)
             .await?
             .into_iter()
@@ -328,68 +331,75 @@ impl<M: Entity> Query<M> {
     }
 }
 
-type Sql = QueryBuilder<Sqlite>;
-
 pub(super) fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn bind(sql: &mut Sql, value: &Scalar) {
+fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
+    // PostgreSQL checks parameter types even for a NULL. References and
+    // booleans share the signed integer storage representation.
     match value {
-        Scalar::Null => sql.push_bind(None::<String>),
+        Scalar::Null if field.kind == Kind::Text => sql.push_bind(None::<String>),
+        Scalar::Null => sql.push_bind(None::<i64>),
         Scalar::Integer(n) => sql.push_bind(*n),
+        Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(field.name)),
         Scalar::Text(s) => sql.push_bind(s.as_str()),
-        Scalar::Bool(b) => sql.push_bind(*b),
+        Scalar::Bool(b) => sql.push_bind(i64::from(*b)),
     };
+    Ok(())
 }
 
-fn predicate(sql: &mut Sql, expr: &Expr, level: usize) {
+fn predicate(sql: &mut Sql, dialect: Dialect, expr: &Expr, level: usize) -> Result<()> {
     let col = |field: &Field| format!("q{level}.{}", ident(field.column));
     sql.push("(");
     match expr {
         Expr::Constant(b) => {
-            sql.push(if *b { "1" } else { "0" });
+            sql.push(if *b { "1 = 1" } else { "1 = 0" });
         }
         Expr::Eq(field, Scalar::Null) => {
             sql.push(col(field)).push(" IS NULL");
         }
         Expr::Eq(field, value) => {
             sql.push(col(field)).push(" = ");
-            bind(sql, value);
+            bind(sql, field, value)?;
         }
         Expr::In(_, values) if values.is_empty() => {
-            sql.push("0");
+            sql.push("1 = 0");
         }
         Expr::In(field, values) => {
             sql.push(col(field)).push(" IN (");
-            for (i, v) in values.iter().enumerate() {
+            for (i, value) in values.iter().enumerate() {
                 if i > 0 {
                     sql.push(",");
                 }
-                bind(sql, v);
+                bind(sql, field, value)?;
             }
             sql.push(")");
         }
         Expr::Contains(field, value) => {
-            // instr is a literal, case-sensitive substring operation, including '%' and '_'.
-            sql.push("instr(")
-                .push(col(field))
-                .push(",")
-                .push_bind(value.as_str())
-                .push(") > 0");
+            // Avoid LIKE escaping and case-folding, including for '%' and '_'.
+            if value.contains('\0') {
+                return Err(Error::Invalid(field.name));
+            }
+            match dialect {
+                Dialect::Sqlite => sql.push("instr(").push(col(field)),
+                Dialect::Postgres => sql.push("strpos(").push(col(field)),
+                Dialect::MySql => sql.push("instr(CAST(").push(col(field)).push(" AS BINARY)"),
+            };
+            sql.push(",").push_bind(value.as_str()).push(") > 0");
         }
         Expr::And(a, b) | Expr::Or(a, b) => {
-            predicate(sql, a, level);
+            predicate(sql, dialect, a, level)?;
             sql.push(if matches!(expr, Expr::And(..)) {
                 " AND "
             } else {
                 " OR "
             });
-            predicate(sql, b, level);
+            predicate(sql, dialect, b, level)?;
         }
         Expr::Not(child) => {
             sql.push("NOT ");
-            predicate(sql, child, level);
+            predicate(sql, dialect, child, level)?;
         }
         Expr::Related {
             table,
@@ -404,11 +414,12 @@ fn predicate(sql: &mut Sql, expr: &Expr, level: usize) {
                     " AS q{next} WHERE q{next}.{} = q{level}.id AND ",
                     ident(via.column)
                 ));
-            predicate(sql, child, next);
+            predicate(sql, dialect, child, next)?;
             sql.push(")");
         }
     }
     sql.push(")");
+    Ok(())
 }
 
 fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
@@ -441,15 +452,16 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn insert<M: Model>(
-    conn: &mut SqliteConnection,
-    values: Vec<Assignment<M>>,
-) -> Result<M> {
+pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>) -> Result<M> {
     validate(&values, true)?;
-    let mut sql = Sql::new("INSERT INTO ");
+    let mut sql = db::query("INSERT INTO ");
     sql.push(ident(M::TABLE));
     if values.is_empty() {
-        sql.push(" DEFAULT VALUES");
+        sql.push(if conn.dialect() == Dialect::MySql {
+            " () VALUES ()"
+        } else {
+            " DEFAULT VALUES"
+        });
     } else {
         sql.push(" (")
             .push(
@@ -464,12 +476,28 @@ pub(crate) async fn insert<M: Model>(
             if i > 0 {
                 sql.push(",");
             }
-            bind(&mut sql, &value.1);
+            bind(&mut sql, value.0, &value.1)?;
         }
         sql.push(")");
     }
+    if conn.dialect() == Dialect::MySql {
+        let result = sql.execute(&mut *conn).await?;
+        if result.rows_affected() != 1 {
+            return Err(Error::Storage);
+        }
+        let id = Key::new(result.last_insert_id().ok_or(Error::Storage)?)?;
+        return read_written(conn, id).await;
+    }
     sql.push(" RETURNING *");
-    M::decode(&Row(sql.build().fetch_one(conn).await?))
+    M::decode(&Row(sql.fetch_one(conn).await?))
+}
+
+// MySQL has no RETURNING. This lookup is valid only after exactly one
+// successful write on this transaction's connection. Use its known key:
+// applying the original predicate again could reject the row just changed.
+// The service separately projects the result under the current read policy.
+async fn read_written<M: Model>(conn: &mut Conn, id: Key<M>) -> Result<M> {
+    Query::new(Filter::all()).get_for_update(conn, id).await
 }
 
 fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
@@ -485,11 +513,12 @@ fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
 impl<M: Model> Query<M> {
     fn rows(
         &self,
+        dialect: Dialect,
         join: Option<(&Field, &str)>,
         id: Option<Key<M>>,
         limit: Option<(i64, i64)>,
     ) -> Result<Sql> {
-        let mut sql = Sql::new("SELECT ");
+        let mut sql = db::query("SELECT ");
         sql.push(
             M::FIELDS
                 .iter()
@@ -506,15 +535,11 @@ impl<M: Model> Query<M> {
             {
                 return Err(Error::Invalid("projection"));
             }
-            // Decode the extra cell by position. An alias outside the model
-            // identifier grammar prevents a related name from shadowing the
-            // model's own column in SQLx's lookup by column name.
-            if projection == "id" {
-                sql.push(", CAST(rel.id AS TEXT)");
-            } else {
-                sql.push(", rel.").push(ident(projection));
-            }
-            sql.push(r#" AS "$relation""#);
+            // Decode the extra cell by position. The alias cannot collide
+            // with a model column during lookup by name.
+            sql.push(", rel.")
+                .push(ident(projection))
+                .push(r#" AS "$relation""#);
         }
         sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
         if let Some((field, _)) = join {
@@ -525,11 +550,11 @@ impl<M: Model> Query<M> {
                 .push(ident(field.column))
                 .push(" = rel.id");
         }
-        self.predicates(&mut sql);
+        self.predicates(&mut sql, dialect)?;
         if let Some(id) = id {
             sql.push(" AND q0.id = ").push_bind(id.get());
         } else {
-            self.order(&mut sql);
+            self.order(&mut sql, dialect);
         }
         if let Some((n, offset)) = limit {
             sql.push(" LIMIT ")
@@ -540,29 +565,33 @@ impl<M: Model> Query<M> {
         Ok(sql)
     }
 
-    pub(crate) async fn get(&self, conn: &mut SqliteConnection, id: Key<M>) -> Result<M> {
-        M::decode(&Row(self
-            .rows(None, Some(id), None)?
-            .build()
-            .fetch_one(conn)
-            .await?))
+    pub(crate) async fn get(&self, conn: &mut Conn, id: Key<M>) -> Result<M> {
+        let sql = self.rows(conn.dialect(), None, Some(id), None)?;
+        M::decode(&Row(sql.fetch_one(conn).await?))
+    }
+
+    /// Lock a scoped row before checking the policy for a write. SQLite's
+    /// equivalent protection is its transaction-wide write reservation.
+    pub(crate) async fn get_for_update(&self, conn: &mut Conn, id: Key<M>) -> Result<M> {
+        let mut sql = self.rows(conn.dialect(), None, Some(id), None)?;
+        sql.push(conn.dialect().for_update());
+        M::decode(&Row(sql.fetch_one(conn).await?))
     }
 
     pub(crate) async fn get_with(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         id: Key<M>,
         relation: &Field,
         projection: &str,
     ) -> Result<(M, String)> {
-        let mut sql = self.rows(Some((relation, projection)), Some(id), None)?;
-        decode_join(&Row(sql.build().fetch_one(conn).await?))
+        let sql = self.rows(conn.dialect(), Some((relation, projection)), Some(id), None)?;
+        decode_join(&Row(sql.fetch_one(conn).await?), projection)
     }
 
-    pub(crate) async fn one(&self, conn: &mut SqliteConnection) -> Result<M> {
+    pub(crate) async fn one(&self, conn: &mut Conn) -> Result<M> {
         let mut rows = self
-            .rows(None, None, Some((2, 0)))?
-            .build()
+            .rows(conn.dialect(), None, None, Some((2, 0)))?
             .fetch_all(conn)
             .await?;
         if rows.len() > 1 {
@@ -571,18 +600,16 @@ impl<M: Model> Query<M> {
         M::decode(&Row(rows.pop().ok_or(Error::NotFound)?))
     }
 
-    pub(crate) async fn first(&self, conn: &mut SqliteConnection) -> Result<Option<M>> {
-        self.rows(None, None, Some((1, 0)))?
-            .build()
+    pub(crate) async fn first(&self, conn: &mut Conn) -> Result<Option<M>> {
+        self.rows(conn.dialect(), None, None, Some((1, 0)))?
             .fetch_optional(conn)
             .await?
             .map(|row| M::decode(&Row(row)))
             .transpose()
     }
 
-    pub(crate) async fn all(&self, conn: &mut SqliteConnection) -> Result<Vec<M>> {
-        self.rows(None, None, None)?
-            .build()
+    pub(crate) async fn all(&self, conn: &mut Conn) -> Result<Vec<M>> {
+        self.rows(conn.dialect(), None, None, None)?
             .fetch_all(conn)
             .await?
             .into_iter()
@@ -590,43 +617,34 @@ impl<M: Model> Query<M> {
             .collect()
     }
 
-    pub(crate) async fn page(
-        &self,
-        conn: &mut SqliteConnection,
-        number: u32,
-        size: u32,
-    ) -> Result<Page<M>> {
+    pub(crate) async fn page(&self, conn: &mut Conn, number: u32, size: u32) -> Result<Page<M>> {
         self.read_page(conn, number, size, None, M::decode).await
     }
 
     pub(crate) async fn page_with(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         number: u32,
         size: u32,
         relation: &Field,
         projection: &str,
     ) -> Result<Page<(M, String)>> {
-        self.read_page(
-            conn,
-            number,
-            size,
-            Some((relation, projection)),
-            decode_join::<M>,
-        )
+        self.read_page(conn, number, size, Some((relation, projection)), |row| {
+            decode_join::<M>(row, projection)
+        })
         .await
     }
 
     async fn read_page<T>(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         number: u32,
         size: u32,
         join: Option<(&Field, &str)>,
-        decode: fn(&Row) -> Result<T>,
+        decode: impl Fn(&Row) -> Result<T>,
     ) -> Result<Page<T>> {
-        let mut sql = self.rows(join, None, Some(paging(number, size)?))?;
-        let rows = sql.build().fetch_all(conn).await?;
+        let sql = self.rows(conn.dialect(), join, None, Some(paging(number, size)?))?;
+        let rows = sql.fetch_all(conn).await?;
         let has_next = rows.len() > size as usize;
         let items = rows
             .into_iter()
@@ -636,8 +654,14 @@ impl<M: Model> Query<M> {
         Ok(Page { items, has_next })
     }
 
-    fn mutation(&self, sql: &mut Sql, id: Key<M>, expected: Option<Revision>) -> Result<()> {
-        self.predicates(sql);
+    fn mutation(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        id: Key<M>,
+        expected: Option<Revision>,
+    ) -> Result<()> {
+        self.predicates(sql, dialect)?;
         sql.push(" AND q0.id = ").push_bind(id.get());
         match (
             M::FIELDS.iter().find(|f| f.kind == Kind::Revision),
@@ -657,12 +681,12 @@ impl<M: Model> Query<M> {
 
     async fn missing<T>(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         id: Key<M>,
         expected: Option<Revision>,
     ) -> Result<T> {
         if let Some(rev) = expected {
-            let current = self.get(conn, id).await?;
+            let current = self.get_for_update(conn, id).await?;
             if current.revision() != Some(rev) {
                 return Err(Error::StaleVersion);
             }
@@ -672,20 +696,20 @@ impl<M: Model> Query<M> {
 
     pub(crate) async fn update(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         id: Key<M>,
         expected: Option<Revision>,
         values: Vec<Assignment<M>>,
     ) -> Result<M> {
         validate(&values, false)?;
-        let mut sql = Sql::new("UPDATE ");
+        let mut sql = db::query("UPDATE ");
         sql.push(ident(M::TABLE)).push(" AS q0 SET ");
         for (i, Assignment(field, value, _)) in values.iter().enumerate() {
             if i > 0 {
                 sql.push(",");
             }
             sql.push(ident(field.column)).push(" = ");
-            bind(&mut sql, value);
+            bind(&mut sql, field, value)?;
         }
         if let Some(v) = M::FIELDS.iter().find(|f| f.kind == Kind::Revision) {
             if expected.is_some_and(|r| r.get() == Revision::MAX) {
@@ -697,9 +721,18 @@ impl<M: Model> Query<M> {
             }
             sql.push(format!("{column} = {column} + 1"));
         }
-        self.mutation(&mut sql, id, expected)?;
+        self.mutation(&mut sql, conn.dialect(), id, expected)?;
+        if conn.dialect() == Dialect::MySql {
+            // CLIENT_FOUND_ROWS counts a matched unversioned row even if
+            // all assigned values were already equal.
+            return match sql.execute(&mut *conn).await?.rows_affected() {
+                0 => self.missing(conn, id, expected).await,
+                1 => read_written(conn, id).await,
+                _ => Err(Error::Storage),
+            };
+        }
         sql.push(" RETURNING *");
-        match sql.build().fetch_optional(&mut *conn).await? {
+        match sql.fetch_optional(&mut *conn).await? {
             Some(row) => M::decode(&Row(row)),
             None => self.missing(conn, id, expected).await,
         }
@@ -707,20 +740,27 @@ impl<M: Model> Query<M> {
 
     pub(crate) async fn delete(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         id: Key<M>,
         expected: Option<Revision>,
     ) -> Result<()> {
-        let mut sql = Sql::new("DELETE FROM ");
+        let mut sql = db::query("DELETE FROM ");
         sql.push(ident(M::TABLE)).push(" AS q0");
-        self.mutation(&mut sql, id, expected)?;
-        if sql.build().execute(&mut *conn).await?.rows_affected() == 0 {
-            return self.missing(conn, id, expected).await;
+        self.mutation(&mut sql, conn.dialect(), id, expected)?;
+        match sql.execute(&mut *conn).await?.rows_affected() {
+            0 => self.missing(conn, id, expected).await,
+            1 => Ok(()),
+            _ => Err(Error::Storage),
         }
-        Ok(())
     }
 }
 
-fn decode_join<M: Model>(row: &Row) -> Result<(M, String)> {
-    Ok((M::decode(row)?, row.0.try_get(M::FIELDS.len())?))
+fn decode_join<M: Model>(row: &Row, projection: &str) -> Result<(M, String)> {
+    let index = M::FIELDS.len();
+    let value = if projection == "id" {
+        row.0.try_get::<i64>(index)?.to_string()
+    } else {
+        row.0.try_get::<String>(index)?
+    };
+    Ok((M::decode(row)?, value))
 }

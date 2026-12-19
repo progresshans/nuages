@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{Auth, Error, Result, accounts, digest, random_bytes, token};
+use super::{Auth, Error, Result, accounts, db, digest, random_bytes, token};
 
 /// Development mailbox contents are sensitive. Deliberately no Debug,
 /// Serialize, web route or logging implementation.
@@ -179,26 +179,31 @@ impl Auth {
         let name = (self.config.identifier)(username);
         self.attempt("reset-request", &name).await?;
         let secret = token()?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let recipient: Option<String> = sqlx::query_scalar(self.users.sql(
+        let mut tx = self.pool.begin_write().await?;
+        let id = self.lookup_id(&mut tx, &name, true).await?;
+        let recipient: Option<String> = db::query_scalar::<String>(self.users.sql(
             "SELECT verified_email FROM nuages_user
-             WHERE username = ? AND active = 1 AND verified_email IS NOT NULL",
+             WHERE id = ? AND active = 1 AND verified_email IS NOT NULL",
         ))
-        .bind(&name)
+        .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
-        // A later request supersedes the previous link. No raw secret is
-        // stored in the database, in audit events or in an outbox.
-        sqlx::query(self.users.sql(
+        // The user lock serializes replacement with other requests, address
+        // changes and confirmation. A missing user binds NULL and changes no row.
+        db::query("DELETE FROM nuages_reset WHERE user_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        db::query(format!(
             "INSERT INTO nuages_reset (user_id, token_hash, expires_at)
-             SELECT id, ?, unixepoch() + ? FROM nuages_user
-             WHERE username = ? AND active = 1 AND verified_email IS NOT NULL
-             ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash,
-             expires_at = excluded.expires_at",
+             SELECT id, ?, {} + ? FROM {}
+             WHERE id = ? AND active = 1 AND verified_email IS NOT NULL",
+            tx.dialect().now(),
+            self.users.name(),
         ))
         .bind(digest("recovery", &secret).as_slice())
         .bind(i64::from(self.config.reset_ttl))
-        .bind(&name)
+        .bind(id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
@@ -222,21 +227,27 @@ impl Auth {
 
     /// Check a GET link without consuming it or disclosing any account data.
     pub(crate) async fn check_reset_token(&self, token: &str) -> Result<()> {
+        self.reset_account(token).await.map(|_| ())
+    }
+
+    async fn reset_account(&self, token: &str) -> Result<i64> {
         if !self.config.recovery_enabled()
             || token.len() != 64
             || !token.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(invalid_link());
         }
-        let valid: bool = sqlx::query_scalar(self.users.sql(
-            "SELECT EXISTS (SELECT 1 FROM nuages_reset r JOIN nuages_user u ON u.id = r.user_id
-             WHERE r.token_hash = ? AND r.expires_at > unixepoch()
-             AND u.active = 1 AND u.verified_email IS NOT NULL)",
+        db::query_scalar::<i64>(format!(
+            "SELECT r.user_id FROM nuages_reset r JOIN {} u ON u.id = r.user_id
+             WHERE r.token_hash = ? AND r.expires_at > {}
+             AND u.active = 1 AND u.verified_email IS NOT NULL",
+            self.users.name(),
+            self.pool.dialect().now(),
         ))
         .bind(digest("recovery", token).as_slice())
-        .fetch_one(&self.pool)
-        .await?;
-        if valid { Ok(()) } else { Err(invalid_link()) }
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(invalid_link)
     }
 
     pub async fn reset_password(
@@ -267,18 +278,24 @@ impl Auth {
             .check_password(password, Some(password_confirm))?;
         // Do not spend Argon2 resources on arbitrary submitted tokens.
         // Consumption inside the transaction is authoritative.
-        self.check_reset_token(token).await?;
-        let key = digest("recovery", token);
+        let id = self.reset_account(token).await?;
         let hash = self.passwords.hash(password).await?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let id = sqlx::query_scalar::<_, i64>(
-            "DELETE FROM nuages_reset WHERE token_hash = ? AND expires_at > unixepoch() RETURNING user_id",
-        )
-        .bind(key.as_slice())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(invalid_link)?;
-        let result = sqlx::query(self.users.sql(
+        let mut tx = self.pool.begin_write().await?;
+        self.lock_active(&mut tx, id)
+            .await?
+            .ok_or_else(invalid_link)?;
+        let consumed = db::query(format!(
+            "DELETE FROM nuages_reset WHERE user_id = ? AND token_hash = ? AND expires_at > {}",
+            tx.dialect().now()
+        ))
+        .bind(id)
+        .bind(digest("recovery", token).as_slice())
+        .execute(&mut *tx)
+        .await?;
+        if consumed.rows_affected() != 1 {
+            return Err(invalid_link());
+        }
+        let result = db::query(self.users.sql(
             "UPDATE nuages_user SET password_hash = ?
              WHERE id = ? AND active = 1 AND verified_email IS NOT NULL",
         ))

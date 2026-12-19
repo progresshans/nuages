@@ -12,12 +12,14 @@ mod session;
 
 use std::{any::TypeId, collections::BTreeSet, path::PathBuf, sync::Arc};
 
+use crate::db::{self, Conn, Dialect, Pool};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
-use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::error::{Error, FieldError, Result};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(crate) use model::module_ddl;
 use model::{UserModel, UserTable};
 use password::Passwords;
 pub use recovery::ResetMail;
@@ -28,7 +30,7 @@ pub(crate) const SCHEMA: &str = include_str!("schema.sql");
 pub(crate) const CONFIRM_PATH: &str = "/auth/password/confirm/";
 
 /// Defaults for a standalone app. Enable recovery explicitly in development.
-/// Durations are in whole seconds and enforced by the shared SQLite database.
+/// Durations are in whole seconds and enforced by the shared database.
 #[derive(Clone)]
 pub struct Accounts {
     model: UserModel,
@@ -54,8 +56,7 @@ impl Default for Accounts {
 }
 
 impl Accounts {
-    /// Start with local account provisioning only. SQLite NOCASE folds ASCII
-    /// letters. All other characters compare literally after normalization.
+    /// Start with local account provisioning only. Only ASCII letter case is folded. All other characters compare literally after normalization.
     pub fn username() -> Self {
         Self {
             model: UserModel::of::<crate::User>(),
@@ -258,14 +259,14 @@ impl Actor {
 #[derive(Clone)]
 pub struct Auth {
     users: UserTable,
-    pool: SqlitePool,
+    pool: Pool,
     config: Arc<Accounts>,
     passwords: Passwords,
     mailbox: Option<Mailbox>,
 }
 
 impl Auth {
-    pub(crate) fn new(pool: SqlitePool, config: Accounts) -> Result<Self> {
+    pub(crate) fn new(pool: Pool, config: Accounts) -> Result<Self> {
         config.validate()?;
         Ok(Self {
             users: UserTable::new(&config)?,
@@ -299,33 +300,60 @@ impl Auth {
         &self.config
     }
 
-    /// The conditional upsert consumes a slot before expensive work, even
-    /// when the caller drops the request. Never persist the submitted name.
+    /// Reserve and lock a per-subject row before checking the budget. MySQL
+    /// can report a matched row even when an upsert made no change. Only the
+    /// locked count and clock decide whether this attempt is allowed.
     async fn attempt(&self, action: &'static str, username: &str) -> Result<()> {
         let key = digest(action, &username.to_ascii_lowercase());
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM nuages_attempt WHERE retry_at <= unixepoch()")
-            .execute(&mut *tx)
-            .await?;
-        let accepted = sqlx::query(
-            "INSERT INTO nuages_attempt (subject, attempts, retry_at)
-             VALUES (?, 1, unixepoch() + ?)
-             ON CONFLICT(subject) DO UPDATE SET attempts = attempts + 1 WHERE attempts < ?",
-        )
-        .bind(key.as_slice())
-        .bind(i64::from(self.config.window))
-        .bind(i64::from(self.config.attempts))
+        let dialect = self.pool.dialect();
+        let mut tx = self.pool.begin_write().await?;
+        db::query(format!(
+            "DELETE FROM nuages_attempt WHERE retry_at <= {}",
+            dialect.now()
+        ))
         .execute(&mut *tx)
         .await?;
-        if accepted.rows_affected() == 0 {
-            let retry: i64 = sqlx::query_scalar(
-                "SELECT MAX(1, retry_at - unixepoch()) FROM nuages_attempt WHERE subject = ?",
-            )
+        let reserve = match dialect {
+            Dialect::MySql => {
+                "INSERT INTO nuages_attempt (subject, attempts, retry_at)
+                VALUES (?, 0, 0) ON DUPLICATE KEY UPDATE subject = subject"
+            }
+            Dialect::Postgres => {
+                // Hold the existing row through the following clock read,
+                // even if a concurrent cleanup crosses the expiry boundary.
+                "INSERT INTO nuages_attempt (subject, attempts, retry_at)
+                VALUES (?, 0, 0) ON CONFLICT(subject) DO UPDATE SET subject = EXCLUDED.subject"
+            }
+            Dialect::Sqlite => {
+                "INSERT INTO nuages_attempt (subject, attempts, retry_at)
+                VALUES (?, 0, 0) ON CONFLICT(subject) DO NOTHING"
+            }
+        };
+        db::query(reserve)
             .bind(key.as_slice())
-            .fetch_one(&mut *tx)
+            .execute(&mut *tx)
             .await?;
-            return Err(Error::RateLimited(retry as u64));
-        }
+        let (count, end, now) = db::query_as::<(i64, i64, i64)>(format!(
+            "SELECT attempts, retry_at, {} FROM nuages_attempt WHERE subject = ?{}",
+            dialect.now(),
+            dialect.for_update(),
+        ))
+        .bind(key.as_slice())
+        .fetch_one(&mut *tx)
+        .await?;
+        let (next, deadline) = if now >= end {
+            (1, now + i64::from(self.config.window))
+        } else if count >= i64::from(self.config.attempts) {
+            return Err(Error::RateLimited((end - now) as u64));
+        } else {
+            (count + 1, end)
+        };
+        db::query("UPDATE nuages_attempt SET attempts = ?, retry_at = ? WHERE subject = ?")
+            .bind(next)
+            .bind(deadline)
+            .bind(key.as_slice())
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
 }
@@ -374,5 +402,5 @@ pub fn message(code: &str, korean: bool) -> Option<&'static str> {
     Some(if korean { ko } else { en })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests;

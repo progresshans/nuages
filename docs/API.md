@@ -1,6 +1,6 @@
 # Nuages 공개 API와 게시판 예제
 
-아래 예제는 [Board](../examples/board/src)와 `nuages new`로 생성하는 프로젝트의 P0 코드다. 이 버전은 로컬 SQLite에서 실행한다. [주문과 재고](#7-주문과-재고를-함께-저장할-때)는 다음 앱에서 검토할 설계다. 크레이트 발행과 API 안정화는 [후속 단계](ROADMAP.md)다.
+아래 예제는 [Board](../examples/board/src)와 `nuages new`로 생성하는 프로젝트의 코드다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [주문과 재고](#7-주문과-재고를-함께-저장할-때)는 다음 앱에서 검토할 설계다. 크레이트 발행과 API 안정화는 [후속 단계](ROADMAP.md)다.
 
 ## 1. 기본 앱
 
@@ -14,7 +14,7 @@
 | 읽기 스키마 초안 | `nuages schema init Article` | 읽을 수 있는 필드를 바탕으로 Rust 선언을 출력한다. 기존 코드를 수정하지 않는다. |
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
 | 반영 전 확인 | `nuages migrations plan` | 적용할 SQL을 검토한다. 빈 프로젝트에 DB를 남기지 않는다. |
-| 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | `.local/nuages.sqlite3`에 적용하고 이력을 확인한다. |
+| 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | 선택한 DB에 적용하고 이력을 확인한다. 기본은 `.local/nuages.sqlite3`다. |
 | HTTP 시작 | `nuages run` | 기본 포트는 8000이다. `NUAGES_BIND=127.0.0.1:0 nuages run`은 빈 포트를 고르고 실제 주소를 출력한다. |
 | 로컬 유지 관리 | `nuages jobs`, `nuages cleanup` | 준비된 로컬 알림을 처리하거나 미참조 파일을 정리한다. |
 
@@ -77,7 +77,7 @@ pub fn app() -> App {
 
 [실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
-`app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
+`app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 
 ## 2. 회원가입
 
@@ -284,6 +284,8 @@ let page = visitor.get("/api/articles/").await?.expect_status(200).json()?;
 assert_eq!(page["items"].as_array().unwrap().len(), 0);
 app.close().await;
 ```
+
+앱 관리 코드에서 `app.audit("board.articles", id).await?`로 작업·행위자·변경한 필드 이름·버전·요청 ID를 확인할 수 있다. 필드 값은 저장하지 않는다. 직접 HTTP에 노출할 때는 앱이 감사 조회 권한을 확인해야 한다.
 
 `app.client()`는 호출마다 독립된 쿠키를 보관한다. `post_form`, `post_json`과 `patch_json`은 세션에서 CSRF 토큰을 얻고, `raw`는 출처와 토큰을 직접 지정할 때 쓴다. 리다이렉트는 자동으로 따라가지 않는다. 이 클라이언트는 실제 앱 라우터와 SQLite를 사용하며 별도 포트를 열지 않는다.
 

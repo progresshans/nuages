@@ -19,7 +19,7 @@ async fn fixture(accounts: Accounts) -> Result<(TempDir, Auth)> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(accounts.schema()?))
         .execute(&pool)
         .await?;
-    Ok((dir, Auth::new(pool, accounts)?))
+    Ok((dir, Auth::new(pool.into(), accounts)?))
 }
 
 fn check_field<T>(result: Result<T>, field: &str, code: &str) {
@@ -30,7 +30,7 @@ fn check_field<T>(result: Result<T>, field: &str, code: &str) {
 }
 
 async fn actor(auth: &Auth, session: &Session) -> Result<Actor> {
-    let mut tx = auth.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = auth.pool.begin_write().await?;
     auth.actor_on(&mut tx, session).await
 }
 
@@ -57,7 +57,7 @@ async fn signup_validates_and_rolls_back_on_required_audit_failure() -> Result<(
         Err(Error::NotFound)
     ));
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nuages_account_audit")
-        .fetch_one(&auth.pool)
+        .fetch_one(auth.pool.sqlite())
         .await?;
     assert_eq!(total, 0);
 
@@ -68,7 +68,7 @@ async fn signup_validates_and_rolls_back_on_required_audit_failure() -> Result<(
         serde_json::json!({"username":"writer", "id":account.id.to_string()})
     );
     let stored: String = sqlx::query_scalar("SELECT password_hash FROM nuages_user")
-        .fetch_one(&auth.pool)
+        .fetch_one(auth.pool.sqlite())
         .await?;
     assert!(stored.starts_with("$argon2id$") && !stored.contains(&password));
     assert!(matches!(
@@ -79,7 +79,7 @@ async fn signup_validates_and_rolls_back_on_required_audit_failure() -> Result<(
         "CREATE TRIGGER reject_audit BEFORE INSERT ON nuages_account_audit
                  BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END",
     )
-    .execute(&auth.pool)
+    .execute(auth.pool.sqlite())
     .await?;
     assert!(auth.signup("other", &password, &password).await.is_err());
     assert!(matches!(
@@ -196,7 +196,7 @@ async fn shared_attempt_budget_does_not_distinguish_missing_accounts() -> Result
         ));
     }
     sqlx::query("UPDATE nuages_attempt SET retry_at = unixepoch()")
-        .execute(&auth.pool)
+        .execute(auth.pool.sqlite())
         .await?;
     let (one, two) = tokio::join!(auth.request_reset("known"), other.request_reset("KNOWN"));
     assert!(matches!(
@@ -234,7 +234,7 @@ async fn reset_only_reaches_verified_recipient_and_consumes_once_across_connecti
     let expired = auth.take_mail().expect("verified recipient");
     assert_eq!(expired.to, "author@example.test");
     sqlx::query("UPDATE nuages_reset SET expires_at = unixepoch()")
-        .execute(&auth.pool)
+        .execute(auth.pool.sqlite())
         .await?;
     let new = token()?;
     check_field(
@@ -245,7 +245,7 @@ async fn reset_only_reaches_verified_recipient_and_consumes_once_across_connecti
     auth.request_reset("author").await?;
     let mail = auth.take_mail().expect("second request");
     let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM nuages_reset")
-        .fetch_one(&auth.pool)
+        .fetch_one(auth.pool.sqlite())
         .await?;
     assert!(hex::encode(stored) != mail.token);
     let (one, two) = tokio::join!(
@@ -259,7 +259,7 @@ async fn reset_only_reaches_verified_recipient_and_consumes_once_across_connecti
     let events: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM nuages_account_audit WHERE action = 'password.reset'",
     )
-    .fetch_one(&auth.pool)
+    .fetch_one(auth.pool.sqlite())
     .await?;
     assert_eq!(events, 1);
     assert!(matches!(
@@ -275,7 +275,7 @@ async fn reset_only_reaches_verified_recipient_and_consumes_once_across_connecti
     let logged_in = auth.login(&anon, "author", &new).await?;
     sqlx::query("UPDATE nuages_session SET idle_until = unixepoch() WHERE user_id = ?")
         .bind(id)
-        .execute(&auth.pool)
+        .execute(auth.pool.sqlite())
         .await?;
     assert!(matches!(
         actor(&auth, &logged_in).await,
@@ -327,7 +327,7 @@ async fn provisioning_failure_does_not_leave_a_staff_or_group_grant() -> Result<
         "CREATE TRIGGER reject_membership BEFORE INSERT ON nuages_membership
                  BEGIN SELECT RAISE(ABORT, 'membership unavailable'); END",
     )
-    .execute(&auth.pool)
+    .execute(auth.pool.sqlite())
     .await?;
     assert!(
         auth.provision_staff(id, "editors", "board.publish")
@@ -336,11 +336,11 @@ async fn provisioning_failure_does_not_leave_a_staff_or_group_grant() -> Result<
     );
     assert!(!auth.find_user("editor").await?.is_staff());
     let grants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nuages_permission")
-        .fetch_one(&auth.pool)
+        .fetch_one(auth.pool.sqlite())
         .await?;
     assert_eq!(grants, 0);
     sqlx::query("DROP TRIGGER reject_membership")
-        .execute(&auth.pool)
+        .execute(auth.pool.sqlite())
         .await?;
     auth.provision_staff(id, "editors", "board.publish").await?;
     let user = auth.find_user("editor").await?;
@@ -368,7 +368,7 @@ async fn alternate_identity_applies_to_sessions_grants_and_recovery() -> Result<
     let default_table: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = ?)")
             .bind(crate::User::TABLE)
-            .fetch_one(&auth.pool)
+            .fetch_one(auth.pool.sqlite())
             .await?;
     assert!(!default_table);
     let name = "Kim's nuages_user";

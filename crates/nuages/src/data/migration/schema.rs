@@ -1,10 +1,24 @@
 //! Only persisted attributes belong in migration history. A form label, input
 //! rule, or resource policy cannot turn into a database change.
-use super::super::{Field, Kind, OnDelete, Revision, query::ident};
+use super::super::{Field, Kind, OnDelete, Revision};
 use super::HISTORY;
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Operations refer to objects in the immutable after-state, in dependency
+/// order within each group. No engine-specific SQL appears in these steps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Change {
+    AddModule { name: String },
+    CreateTable { model: String },
+    AddColumn { model: String, column: String },
+}
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,25 +30,25 @@ pub(super) struct Schema {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Table {
-    name: String,
-    columns: Vec<Column>,
+    pub name: String,
+    pub columns: Vec<Column>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Column {
-    name: String,
-    kind: Kind,
-    nullable: bool,
-    unique: bool,
-    default: Option<bool>,
-    max_len: Option<usize>,
-    target: Option<String>,
-    on_delete: Option<OnDelete>,
+pub(super) struct Column {
+    pub name: String,
+    pub kind: Kind,
+    pub nullable: bool,
+    pub unique: bool,
+    pub default: Option<bool>,
+    pub max_len: Option<usize>,
+    pub target: Option<String>,
+    pub on_delete: Option<OnDelete>,
 }
 
 impl Column {
-    fn sql(&self) -> Result<String> {
+    fn sqlite_sql(&self) -> Result<String> {
         let name = ident(&self.name);
         let mut sql = match self.kind {
             Kind::Key => format!("{name} INTEGER PRIMARY KEY AUTOINCREMENT CHECK ({name} > 0)"),
@@ -80,6 +94,13 @@ impl Column {
 }
 
 impl Table {
+    pub fn column(&self, name: &str) -> Result<&Column> {
+        self.columns
+            .iter()
+            .find(|c| c.name == name)
+            .ok_or_else(|| Error::Schema(format!("missing column {}.{name}", self.name)))
+    }
+
     pub(super) fn from_model(name: &str, fields: &[Field]) -> Result<Self> {
         let mut names = BTreeSet::new();
         let mut columns = Vec::new();
@@ -128,11 +149,11 @@ impl Table {
         })
     }
 
-    fn sql(&self) -> Result<String> {
+    fn sqlite_sql(&self) -> Result<String> {
         let columns = self
             .columns
             .iter()
-            .map(Column::sql)
+            .map(Column::sqlite_sql)
             .collect::<Result<Vec<_>>>()?;
         Ok(format!(
             "CREATE TABLE {} ({}) STRICT",
@@ -146,7 +167,7 @@ fn statements(module: &str) -> impl Iterator<Item = &str> {
     module.split(';').map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn module_object(sql: &str) -> Result<(&str, bool)> {
+pub(super) fn module_object(sql: &str) -> Result<(&str, bool)> {
     let (remaining, table) = if let Some(table) = sql.strip_prefix("CREATE TABLE ") {
         (table, true)
     } else if let Some(index) = sql
@@ -222,7 +243,7 @@ impl Schema {
             if name.is_empty() {
                 return Err(Error::Schema("empty model name".into()));
             }
-            register(&table.name, table.sql()?, true)?;
+            register(&table.name, table.sqlite_sql()?, true)?;
         }
         for table in self.models.values() {
             for target in table.columns.iter().filter_map(|c| c.target.as_ref()) {
@@ -239,7 +260,7 @@ impl Schema {
 
     /// No raw file SQL is trusted: each operation must be reproducible from
     /// the registered tables. Existing data is never dropped or rebuilt.
-    pub fn steps_from(&self, old: &Self) -> Result<Vec<String>> {
+    pub fn changes_from(&self, old: &Self) -> Result<Vec<Change>> {
         let mut steps = Vec::new();
         for (name, sql) in &old.modules {
             if self.modules.get(name) != Some(sql) {
@@ -248,9 +269,9 @@ impl Schema {
                 )));
             }
         }
-        for (name, sql) in &self.modules {
+        for name in self.modules.keys() {
             if !old.modules.contains_key(name) {
-                steps.extend(statements(sql).map(str::to_owned));
+                steps.push(Change::AddModule { name: name.clone() });
             }
         }
         for (name, before) in &old.models {
@@ -278,16 +299,41 @@ impl Schema {
                             col.name
                         )));
                     }
-                    steps.push(format!(
-                        "ALTER TABLE {} ADD COLUMN {}",
-                        ident(&after.name),
-                        col.sql()?
-                    ));
+                    steps.push(Change::AddColumn {
+                        model: name.clone(),
+                        column: col.name.clone(),
+                    });
                 }
             } else {
-                steps.push(after.sql()?);
+                steps.push(Change::CreateTable {
+                    model: name.clone(),
+                });
             }
         }
         Ok(steps)
+    }
+
+    /// SQLite v1 spelling is part of the on-disk format, even in a build
+    /// that only executes PostgreSQL or MySQL.
+    pub fn sqlite_steps(&self, changes: &[Change]) -> Result<Vec<String>> {
+        let mut sql = Vec::new();
+        for change in changes {
+            match change {
+                Change::AddModule { name } => {
+                    sql.extend(statements(&self.modules[name]).map(str::to_owned))
+                }
+                Change::CreateTable { model } => sql.push(self.models[model].sqlite_sql()?),
+                Change::AddColumn { model, column } => {
+                    let table = &self.models[model];
+                    let col = table.column(column)?;
+                    sql.push(format!(
+                        "ALTER TABLE {} ADD COLUMN {}",
+                        ident(&table.name),
+                        col.sqlite_sql()?
+                    ));
+                }
+            }
+        }
+        Ok(sql)
     }
 }

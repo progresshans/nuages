@@ -1,7 +1,8 @@
 use subtle::ConstantTimeEq;
 
 use super::{
-    Actor, Auth, Error, Result, SqliteConnection, digest, password::invalid_credentials, token,
+    Actor, Auth, Conn, Dialect, Error, Result, accounts::group_column, db, digest,
+    password::invalid_credentials, token,
 };
 
 /// A secret-bearing value. No Debug or Serialize implementation is provided.
@@ -66,28 +67,29 @@ fn verifier(token: &str) -> [u8; 32] {
 }
 
 impl Auth {
-    async fn resolve(&self, conn: &mut SqliteConnection, cookie: &str) -> Result<Option<Session>> {
+    async fn resolve(&self, conn: &mut Conn, cookie: &str) -> Result<Option<Session>> {
         if cookie.len() != 64 || !cookie.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(None);
         }
-        // One SQLite snapshot for expiry, account state and all group grants.
-        let rows = sqlx::query_as::<
-            _,
-            (
-                Vec<u8>,
-                Option<i64>,
-                Option<String>,
-                Option<bool>,
-                Option<String>,
-            ),
-        >(self.users.sql(
+        // One statement snapshot for expiry, account state and all grants.
+        let dialect = conn.dialect();
+        let group = group_column(dialect);
+        let rows = db::query_as::<(
+            Vec<u8>,
+            Option<i64>,
+            Option<String>,
+            Option<bool>,
+            Option<String>,
+        )>(format!(
             "SELECT s.verifier, u.id, u.username, u.staff, p.permission
-         FROM nuages_session s
-         LEFT JOIN nuages_user u ON u.id = s.user_id
-         LEFT JOIN nuages_membership m ON m.user_id = u.id
-         LEFT JOIN nuages_permission p ON p.group_name = m.group_name
-         WHERE s.selector = ? AND s.idle_until > unixepoch()
-           AND (s.user_id IS NULL OR u.active = 1)",
+             FROM nuages_session s
+             LEFT JOIN {} u ON u.id = s.user_id
+             LEFT JOIN nuages_membership m ON m.user_id = u.id
+             LEFT JOIN nuages_permission p ON p.{group} = m.{group}
+             WHERE s.selector = ? AND s.idle_until > {}
+               AND (s.user_id IS NULL OR u.active = 1)",
+            self.users.name(),
+            dialect.now(),
         ))
         .bind(selector(cookie).as_slice())
         .fetch_all(&mut *conn)
@@ -130,27 +132,45 @@ impl Auth {
         let Some(session) = self.resolve(&mut conn, token).await? else {
             return Ok(None);
         };
-        let refreshed = sqlx::query(
-            "UPDATE nuages_session SET idle_until = MIN(expires_at, unixepoch() + ?)
-             WHERE selector = ? AND idle_until > unixepoch()",
-        )
+        let dialect = conn.dialect();
+        let minimum = if dialect == Dialect::Sqlite {
+            "MIN"
+        } else {
+            "LEAST"
+        };
+        let now = dialect.now();
+        let refreshed = db::query(format!(
+            "UPDATE nuages_session SET idle_until = {minimum}(expires_at, {now} + ?)
+             WHERE selector = ? AND idle_until > {now}"
+        ))
         .bind(i64::from(self.config.idle))
         .bind(selector(token).as_slice())
-        .execute(&mut *conn)
+        .execute(&mut conn)
         .await?;
-        Ok((refreshed.rows_affected() == 1).then_some(session))
+        if refreshed.rows_affected() == 1 {
+            return Ok(Some(session));
+        }
+        // MySQL may report zero changed rows for a same-second refresh.
+        // The recheck also distinguishes concurrent logout or revocation.
+        if dialect == Dialect::MySql {
+            return self.resolve(&mut conn, token).await;
+        }
+        Ok(None)
     }
 
-    async fn issue(&self, conn: &mut SqliteConnection, actor: Option<Actor>) -> Result<Session> {
+    async fn issue(&self, conn: &mut Conn, actor: Option<Actor>) -> Result<Session> {
         let value = token()?;
         // idle_until is always bounded by the absolute expiry.
-        sqlx::query("DELETE FROM nuages_session WHERE idle_until <= unixepoch()")
-            .execute(&mut *conn)
-            .await?;
-        sqlx::query(
+        let now = conn.dialect().now();
+        db::query(format!(
+            "DELETE FROM nuages_session WHERE idle_until <= {now}"
+        ))
+        .execute(&mut *conn)
+        .await?;
+        db::query(format!(
             "INSERT INTO nuages_session (selector, verifier, user_id, idle_until, expires_at)
-             VALUES (?, ?, ?, unixepoch() + ?, unixepoch() + ?)",
-        )
+             VALUES (?, ?, ?, {now} + ?, {now} + ?)"
+        ))
         .bind(selector(&value).as_slice())
         .bind(verifier(&value).as_slice())
         .bind(actor.as_ref().map(|a| a.id))
@@ -163,14 +183,27 @@ impl Auth {
 
     /// Re-authorize inside the caller's write transaction. Do not trust the
     /// earlier request snapshot after parsing or waiting for the write lock.
-    pub(crate) async fn actor_on(
-        &self,
-        conn: &mut SqliteConnection,
-        session: &Session,
-    ) -> Result<Actor> {
+    pub(crate) async fn actor_on(&self, conn: &mut Conn, session: &Session) -> Result<Actor> {
+        let id = session.actor().ok_or(Error::LoginRequired)?.id;
+        if conn.dialect() != Dialect::Sqlite {
+            // Lock the user and session separately, before the outer-join
+            // snapshot. A concurrent revoke/logout cannot pass this boundary.
+            self.lock_active(conn, id)
+                .await?
+                .ok_or(Error::LoginRequired)?;
+            db::query_scalar::<i64>(
+                "SELECT user_id FROM nuages_session WHERE user_id = ? AND selector = ? FOR UPDATE",
+            )
+            .bind(id)
+            .bind(selector(session.token()).as_slice())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(Error::LoginRequired)?;
+        }
         self.resolve(conn, session.token())
             .await?
             .and_then(|s| s.actor)
+            .filter(|a| a.id == id)
             .ok_or(Error::LoginRequired)
     }
 
@@ -182,12 +215,16 @@ impl Auth {
     ) -> Result<Session> {
         let name = (self.config.identifier)(username);
         self.attempt("login", &name).await?;
-        let row = sqlx::query_as::<_, (i64, i64, bool, String)>(self.users.sql(
-            "SELECT id, auth_version, active, password_hash FROM nuages_user WHERE username = ?",
-        ))
-        .bind(&name)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = {
+            let mut conn = self.pool.acquire().await?;
+            let id = self.lookup_id(&mut conn, &name, false).await?;
+            db::query_as::<(i64, i64, bool, String)>(self.users.sql(
+                "SELECT id, auth_version, active, password_hash FROM nuages_user WHERE id = ?",
+            ))
+            .bind(id)
+            .fetch_optional(&mut conn)
+            .await?
+        };
         let (id, version, active, hash) = row
             .map(|(id, version, active, hash)| (id, version, active, Some(hash)))
             .unwrap_or_default();
@@ -196,22 +233,16 @@ impl Auth {
             return Err(invalid_credentials());
         }
 
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_write().await?;
         // A reset, suspension or privilege change during hashing invalidates
         // this authentication attempt. Do not promote a stale browser session.
-        let current: bool = sqlx::query_scalar(
-            self.users.sql("SELECT EXISTS (SELECT 1 FROM nuages_user WHERE id = ? AND active = 1 AND auth_version = ?)"),
-        )
-        .bind(id)
-        .bind(version)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !current {
+        if self.lock_active(&mut tx, id).await? != Some(version) {
             return Err(invalid_credentials());
         }
-        let consumed = sqlx::query(
-            "DELETE FROM nuages_session WHERE selector = ? AND verifier = ? AND idle_until > unixepoch()",
-        )
+        let consumed = db::query(format!(
+            "DELETE FROM nuages_session WHERE selector = ? AND verifier = ? AND idle_until > {}",
+            tx.dialect().now(),
+        ))
         .bind(selector(session.token()).as_slice())
         .bind(verifier(session.token()).as_slice())
         .execute(&mut *tx)
@@ -220,7 +251,7 @@ impl Auth {
             return Err(Error::Csrf);
         }
         if let Some(hash) = replacement {
-            sqlx::query(
+            db::query(
                 self.users
                     .sql("UPDATE nuages_user SET password_hash = ? WHERE id = ?"),
             )
@@ -237,7 +268,7 @@ impl Auth {
 
     /// Revoke only the current device. Repeated logout is idempotent.
     pub async fn logout(&self, session: &Session) -> Result<()> {
-        sqlx::query("DELETE FROM nuages_session WHERE selector = ? AND verifier = ?")
+        db::query("DELETE FROM nuages_session WHERE selector = ? AND verifier = ?")
             .bind(selector(session.token()).as_slice())
             .bind(verifier(session.token()).as_slice())
             .execute(&self.pool)

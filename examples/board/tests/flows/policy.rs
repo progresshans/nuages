@@ -22,7 +22,7 @@ impl Fixture {
         project.migration_command("apply").await?;
         let app = project.start().await?;
         let db = SqliteConnection::connect_with(
-            &SqliteConnectOptions::new().filename(project.database_path()),
+            &SqliteConnectOptions::new().filename(project.database_path().expect("local SQLite")),
         )
         .await?;
         Ok(Self {

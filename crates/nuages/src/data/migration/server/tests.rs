@@ -1,0 +1,206 @@
+//! Run exactly once in a fresh database supplied by ./db test.
+use super::{
+    super::tests::{Extended, Tag, legacy},
+    Dialect, Error, Plan, Result,
+};
+use crate::{
+    App,
+    data::{Filter, Key, Model, Query, Ref},
+    db::{Database, Open, Pool},
+};
+use sqlx::AssertSqlSafe;
+use std::env;
+use tempfile::tempdir;
+
+#[derive(Model)]
+#[model(name = "catalog.Link", table = "catalog_link")]
+struct Link {
+    id: Key<Link>,
+    #[column(on_delete=Restrict)]
+    tag: Ref<Extended>,
+}
+
+fn isolated() -> Result<Database> {
+    let invalid = || Error::Invalid("use ./db test with a disposable loopback database");
+    let raw = env::var("DATABASE_URL").map_err(|_| invalid())?;
+    let url = url::Url::parse(&raw).map_err(|_| invalid())?;
+    let database = url.path().strip_prefix('/').ok_or_else(invalid)?;
+    let suffix = database.strip_prefix("rwft").ok_or_else(invalid)?;
+    if url.host_str() != Some("127.0.0.1")
+        || suffix.len() != 20
+        || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        || url.username() != database
+    {
+        return Err(invalid());
+    }
+    let db = Database::from_url(&raw)?;
+    match (env::var("NUAGES_TEST_ENGINE").as_deref(), db.dialect()) {
+        (Ok("pg"), Dialect::Postgres) | (Ok("mysql"), Dialect::MySql) => Ok(db),
+        _ => Err(invalid()),
+    }
+}
+
+async fn raw(pool: &Pool, sql: &'static str) -> Result<()> {
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => {
+            sqlx::query(sql).execute(p).await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p) => {
+            sqlx::query(sql).execute(p).await?;
+        }
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => return Err(Error::Internal),
+    }
+    Ok(())
+}
+
+async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
+    let next = &plan.batches[1];
+    let ddl = &next.steps[0].sql;
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => {
+            let mut tx = p.begin().await?;
+            sqlx::query(AssertSqlSafe(ddl.as_str()))
+                .execute(&mut *tx)
+                .await?;
+            // No completion record and no commit, as on connection loss.
+            tx.rollback().await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p) => {
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            // Leave durable intent and the first committed DDL, but no
+            // progress update. Recovery uses a different physical session.
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
+                SELECT 2,?,?,'applying',0,catalog_checksum FROM nuages_migrations WHERE id=1",
+            )
+            .bind(&next.checksum)
+            .bind(&next.ddl_checksum)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(AssertSqlSafe(ddl.as_str()))
+                .execute(&mut *conn)
+                .await?;
+        }
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => return Err(Error::Internal),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL or MySQL database via ./db test"]
+async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
+    let database = isolated()?;
+    let root = tempdir()?;
+    let migrations = root.path().join("migrations");
+    std::fs::create_dir(&migrations)?;
+    legacy(&migrations)?;
+    let project = App::new("P1")
+        .database(database.clone())
+        .model::<Tag>()
+        .project(root.path())?;
+    let pool = database.connect(root.path(), 3, Open::Apply).await?;
+    let first = project.migrations();
+    let (a, b) = tokio::join!(pool.migrate(first, "apply"), pool.migrate(first, "apply"));
+    let mut results = [a?, b?];
+    results.sort();
+    assert!(results[0].contains("0 migration") && results[1].contains("1 migration"));
+    let app = project.start().await?;
+    let mut tx = app.transaction().await?;
+    let row = tx.insert::<Tag>(vec![Tag::NAME.set("Café".into())]).await?;
+    let later = tx.insert::<Tag>(vec![Tag::NAME.set("café".into())]).await?;
+    let highest = tx
+        .insert::<Tag>(vec![Tag::NAME.set("Café ".into())])
+        .await?;
+    let tags = Query::new(Filter::all());
+    tx.delete(&tags, later.id, None).await?;
+    tx.delete(&tags, highest.id, None).await?;
+    tx.commit().await?;
+    app.close().await;
+    let next = App::new("P1")
+        .database(database.clone())
+        .model::<Extended>()
+        .project(root.path())?;
+    next.migrations().make()?;
+    let plan = Plan::compile(next.migrations().ready()?, database.dialect())?;
+    interrupt(&pool, &plan).await?;
+    assert!(pool.migrate(next.migrations(), "check").await.is_err());
+    let status = pool.migrate(next.migrations(), "status").await?;
+    if database.dialect() == Dialect::MySql {
+        assert!(status.contains("applying") && status.contains("observed=1/2"));
+    } else {
+        assert!(status.contains("pending"));
+    }
+    let (a, b) = tokio::join!(
+        pool.migrate(next.migrations(), "apply"),
+        pool.migrate(next.migrations(), "apply")
+    );
+    a?;
+    b?;
+    let installed = App::new("P1")
+        .database(database.clone())
+        .model::<Extended>()
+        .model::<Link>()
+        .project(root.path())?;
+    installed.migrations().make()?;
+    installed.migration_command("apply").await?;
+    let app = installed.start().await?;
+    let mut tx = app.transaction().await?;
+    let tags = Query::<Extended>::new(Filter::all());
+    let preserved = tx.one(&tags).await?;
+    assert_eq!(preserved.id.get(), row.id.get());
+    assert_eq!(preserved.name, row.name);
+    assert!(preserved.slug.is_none() && preserved.note.is_none());
+    let fresh = tx
+        .insert::<Extended>(vec![Extended::NAME.set("new".into())])
+        .await?;
+    assert!(fresh.id.get() > highest.id.get());
+    tx.update(
+        &tags,
+        preserved.id,
+        None,
+        vec![Extended::SLUG.set(Some("stored".into()))],
+    )
+    .await?;
+    tx.insert::<Link>(vec![Link::TAG.set(Ref::new(preserved.id))])
+        .await?;
+    tx.commit().await?;
+    app.close().await;
+    assert!(matches!(
+        raw(&pool, "INSERT INTO catalog_link(tag_id) VALUES (-1)").await,
+        Err(Error::Constraint)
+    ));
+    assert!(matches!(
+        raw(&pool, "INSERT INTO catalog_tag(name) VALUES ('Café')").await,
+        Err(Error::Duplicate)
+    ));
+    installed.migration_command("apply").await?;
+    let app = installed.start().await?;
+    let mut tx = app.transaction().await?;
+    assert_eq!(
+        tx.get(&tags, preserved.id).await?.slug.as_deref(),
+        Some("stored")
+    );
+    tx.commit().await?;
+    app.close().await;
+    raw(
+        &pool,
+        "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
+    )
+    .await?;
+    for command in ["status", "plan", "check", "apply"] {
+        assert!(matches!(
+            pool.migrate(installed.migrations(), command).await,
+            Err(Error::Schema(_))
+        ));
+    }
+    pool.close().await;
+    Ok(())
+}

@@ -89,8 +89,14 @@ The same commands are available through `cargo run -- <command>`.
 For API-only development, append `.api_only()` to the App builder in
 `src/lib.rs`. This keeps the same storage and disables the HTML routes.
 To omit both HTML and image dependencies, start a fresh project and use
-`cargo run --no-default-features -- <command>` from the first migration
+`cargo run --no-default-features --features sqlite -- <command>` from the first migration
 onward. Existing image tables are never dropped automatically.
+
+For a server database, enable the `postgres` or `mysql` Cargo feature and
+set `DATABASE_URL` in your process. For instance, `cargo run --features
+postgres -- migrations plan` shows the target SQL. Use the same feature
+selection with `apply` and `run`. Both server drivers verify TLS. Keep
+credentials and CA files out of version control.
 
 The original Board template comes with [Nuages notices](licenses/nuages/NOTICE.md).
 ",
@@ -185,7 +191,10 @@ publish = false
 name = "board_app"
 
 [features]
-default = ["html", "images"]
+default = ["sqlite", "html", "images"]
+sqlite = ["nuages/sqlite"]
+postgres = ["nuages/postgres"]
+mysql = ["nuages/mysql"]
 html = ["nuages/html"]
 images = ["nuages/images"]
 

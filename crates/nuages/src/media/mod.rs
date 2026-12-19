@@ -6,8 +6,8 @@ mod transform;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+use crate::db::{self, Conn, Pool};
 use object_store::local::LocalFileSystem;
-use sqlx::{Connection, SqliteConnection, SqlitePool};
 use tempfile::NamedTempFile;
 use tokio::sync::Semaphore;
 
@@ -82,7 +82,7 @@ impl ImageOptions {
 
 #[derive(Clone)]
 pub(crate) struct Media {
-    pool: SqlitePool,
+    pool: Pool,
     store: LocalFileSystem,
     options: ImageOptions,
     capacity: Arc<Semaphore>,
@@ -94,7 +94,7 @@ pub(crate) struct Staged {
 }
 
 impl Media {
-    pub(crate) fn new(pool: SqlitePool, root: PathBuf, opts: ImageOptions) -> Result<Self> {
+    pub(crate) fn new(pool: Pool, root: PathBuf, opts: ImageOptions) -> Result<Self> {
         opts.validate()?;
         let workers = usize::from(opts.max_concurrent);
         Ok(Self {
@@ -133,16 +133,17 @@ impl Media {
     /// revision in this transaction. Roll back the whole command on failure.
     pub(crate) async fn attach(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         owner_table: &str,
         object: i64,
         stage: &Staged,
     ) -> Result<()> {
         require_transaction(conn)?;
-        let claimed = sqlx::query(
+        let claimed = db::query(format!(
             "UPDATE nuages_media SET status = 'linked', expires_at = 0
-             WHERE id = ? AND status = 'staged' AND expires_at > unixepoch()",
-        )
+             WHERE id = ? AND status = 'staged' AND expires_at > {}",
+            conn.dialect().now()
+        ))
         .bind(&stage.id)
         .execute(&mut *conn)
         .await?;
@@ -150,7 +151,7 @@ impl Media {
             return Err(Error::StaleVersion);
         }
         self.detach(conn, owner_table, object).await?;
-        sqlx::query("INSERT INTO nuages_cover (owner_table, object_id, file_id) VALUES (?, ?, ?)")
+        db::query("INSERT INTO nuages_cover (owner_table, object_id, file_id) VALUES (?, ?, ?)")
             .bind(owner_table)
             .bind(object)
             .bind(&stage.id)
@@ -161,20 +162,31 @@ impl Media {
 
     pub(crate) async fn detach(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         owner_table: &str,
         object: i64,
     ) -> Result<bool> {
         require_transaction(conn)?;
-        let id: Option<String> = sqlx::query_scalar(
-            "DELETE FROM nuages_cover WHERE owner_table = ? AND object_id = ? RETURNING file_id",
-        )
+        let id: Option<String> = db::query_scalar(format!(
+            "SELECT file_id FROM nuages_cover WHERE owner_table = ? AND object_id = ?{}",
+            conn.dialect().for_update()
+        ))
         .bind(owner_table)
         .bind(object)
         .fetch_optional(&mut *conn)
         .await?;
         let Some(id) = id else { return Ok(false) };
-        let retired = sqlx::query(
+        let deleted =
+            db::query("DELETE FROM nuages_cover WHERE owner_table=? AND object_id=? AND file_id=?")
+                .bind(owner_table)
+                .bind(object)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await?;
+        if deleted.rows_affected() != 1 {
+            return Err(Error::StaleVersion);
+        }
+        let retired = db::query(
             "UPDATE nuages_media SET status = 'retired' WHERE id = ? AND status = 'linked'",
         )
         .bind(id)
@@ -188,11 +200,11 @@ impl Media {
 
     pub(crate) async fn current(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         owner_table: &str,
         object: i64,
     ) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar(
+        Ok(db::query_scalar(
             "SELECT file_id FROM nuages_cover WHERE owner_table = ? AND object_id = ?",
         )
         .bind(owner_table)
@@ -204,26 +216,32 @@ impl Media {
     /// Request only the IDs that have already passed the resource scope.
     pub(crate) async fn current_many(
         &self,
-        conn: &mut SqliteConnection,
+        conn: &mut Conn,
         owner_table: &str,
         objects: &[i64],
     ) -> Result<HashMap<i64, String>> {
-        if objects.is_empty() {
-            return Ok(HashMap::new());
+        // Bind bounded batches of visible IDs. There is no per-article
+        // query, and the statement does not depend on any JSON SQL extension.
+        let mut found = HashMap::new();
+        for ids in objects.chunks(512) {
+            let mut sql = db::query(
+                "SELECT object_id,file_id FROM nuages_cover WHERE owner_table=? AND object_id IN (",
+            )
+            .bind(owner_table);
+            for (i, id) in ids.iter().enumerate() {
+                if i != 0 {
+                    sql.push(",");
+                }
+                sql.push_bind(*id);
+            }
+            sql.push(")");
+            found.extend(sql.scalar::<(i64, String)>().fetch_all(&mut *conn).await?);
         }
-        let rows = sqlx::query_as::<_, (i64, String)>(
-            "SELECT object_id, file_id FROM nuages_cover WHERE owner_table = ?
-             AND object_id IN (SELECT value FROM json_each(?))",
-        )
-        .bind(owner_table)
-        .bind(serde_json::to_string(objects)?)
-        .fetch_all(conn)
-        .await?;
-        Ok(rows.into_iter().collect())
+        Ok(found)
     }
 }
 
-fn require_transaction(conn: &SqliteConnection) -> Result<()> {
+fn require_transaction(conn: &Conn) -> Result<()> {
     if !conn.is_in_transaction() {
         return Err(Error::Invalid(
             "attachment changes require a write transaction",
@@ -232,5 +250,5 @@ fn require_transaction(conn: &SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests;

@@ -135,13 +135,17 @@ async fn open_media(dir: &TempDir) -> Result<Media> {
         .max_connections(4)
         .connect_with(opts)
         .await?;
-    Media::new(pool, dir.path().join("media"), ImageOptions::default())
+    Media::new(
+        pool.into(),
+        dir.path().join("media"),
+        ImageOptions::default(),
+    )
 }
 
 async fn fixture() -> Result<(TempDir, Media)> {
     let dir = tempfile::tempdir()?;
     let media = open_media(&dir).await?;
-    sqlx::raw_sql(SCHEMA).execute(&media.pool).await?;
+    sqlx::raw_sql(SCHEMA).execute(media.pool.sqlite()).await?;
     Ok((dir, media))
 }
 
@@ -150,7 +154,7 @@ async fn paths(media: &Media, id: &str) -> Result<Vec<PathBuf>> {
         "SELECT storage_key FROM nuages_variant WHERE file_id = ? ORDER BY role",
     )
     .bind(id)
-    .fetch_all(&media.pool)
+    .fetch_all(media.pool.sqlite())
     .await?;
     Ok(keys
         .into_iter()
@@ -169,7 +173,7 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
         media.read(&old.id, "thumb").await,
         Err(Error::NotFound)
     ));
-    let mut tx = media.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = media.pool.begin_write().await?;
     media.attach(&mut tx, "articles", 7, &old).await?;
     tx.commit().await?;
     let old_paths = paths(&media, &old.id).await?;
@@ -183,7 +187,7 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
     assert_eq!(media.cleanup().await?, 0);
 
     let lost = media.stage(upload(&jpeg())?).await?;
-    let mut tx = media.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = media.pool.begin_write().await?;
     media.attach(&mut tx, "articles", 7, &lost).await?;
     tx.rollback().await?;
     media.abort(&lost).await?;
@@ -192,7 +196,7 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
     assert!(old_paths.iter().all(|p| p.is_file()));
 
     let new = media.stage(upload(&jpeg())?).await?;
-    let mut tx = media.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = media.pool.begin_write().await?;
     media.attach(&mut tx, "articles", 7, &new).await?;
     assert_eq!(
         media.current(&mut tx, "articles", 7).await?.as_ref(),
@@ -214,7 +218,7 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
     assert!(old_paths.iter().all(|p| !p.exists()));
     assert_eq!(media.read(&new.id, "thumb").await?.1, "image/jpeg");
 
-    let mut tx = media.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = media.pool.begin_write().await?;
     assert!(media.detach(&mut tx, "articles", 7).await?);
     assert!(!media.detach(&mut tx, "articles", 7).await?);
     tx.commit().await?;
@@ -236,12 +240,12 @@ async fn interrupted_upload_is_reconciled_without_deleting_foreign_files() -> Re
     std::fs::remove_file(&paths[1])?;
     sqlx::query("UPDATE nuages_media SET status = 'writing' WHERE id = ?")
         .bind(&stage.id)
-        .execute(&media.pool)
+        .execute(media.pool.sqlite())
         .await?;
     assert_eq!(media.cleanup().await?, 0);
     sqlx::query("UPDATE nuages_media SET expires_at = unixepoch() WHERE id = ?")
         .bind(&stage.id)
-        .execute(&media.pool)
+        .execute(media.pool.sqlite())
         .await?;
     let foreign = paths[0].with_file_name("foreign");
     std::fs::write(&foreign, b"untracked")?;
@@ -260,7 +264,7 @@ async fn interrupted_upload_is_reconciled_without_deleting_foreign_files() -> Re
 async fn restart_recovers_only_the_reserved_unpublished_paths() -> Result<()> {
     let (dir, media) = fixture().await?;
     let linked = media.stage(upload(&png())?).await?;
-    let mut tx = media.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = media.pool.begin_write().await?;
     media.attach(&mut tx, "articles", 7, &linked).await?;
     tx.commit().await?;
 
@@ -294,7 +298,7 @@ async fn restart_recovers_only_the_reserved_unpublished_paths() -> Result<()> {
     assert_eq!(media.cleanup().await?, 0);
     sqlx::query("UPDATE nuages_media SET expires_at=0 WHERE id=?")
         .bind(&stage.id)
-        .execute(&media.pool)
+        .execute(media.pool.sqlite())
         .await?;
     media.pool.close().await;
     drop(media);
@@ -321,7 +325,7 @@ async fn recovery_preserves_locked_and_unrecognized_entries() -> Result<()> {
     let active = storage::start_write(&path, &keys[0], size as u64)?;
     sqlx::query("UPDATE nuages_media SET expires_at=0 WHERE id=?")
         .bind(&stage.id)
-        .execute(&media.pool)
+        .execute(media.pool.sqlite())
         .await?;
     assert!(matches!(media.cleanup().await, Err(Error::Unavailable)));
     assert!(path.is_file());

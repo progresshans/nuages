@@ -18,6 +18,7 @@ Run with cargo run -- <command> in the project root.
   cleanup    Remove eligible unused attachments.
   run        Start the development server. This is the default command.
 
+DATABASE_URL selects a configured server or SQLite file.
 NUAGES_BIND defaults to 127.0.0.1:8000. NUAGES_ORIGIN takes precedence
 over App::origin and defaults to HTTP on the bound address. Set the trusted
 public origin explicitly behind a proxy.";
@@ -89,6 +90,22 @@ pub(crate) fn run(app: App) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     let args: Vec<_> = argv.iter().map(String::as_str).collect();
+    // Only commands that interact with the live app read a database URL.
+    // Declarations, schema drafts and migration files need no credentials.
+    let app = if matches!(
+        args.as_slice(),
+        [] | ["run"]
+            | ["migrations", "apply" | "plan" | "status"]
+            | ["manage", ..]
+            | ["jobs" | "cleanup" | "check"]
+    ) {
+        match option("DATABASE_URL")? {
+            Some(url) => app.database_url(&url),
+            None => app,
+        }
+    } else {
+        app
+    };
     match args.as_slice() {
         ["-h" | "--help" | "help"] | [_, "--help" | "-h"] => {
             println!("{HELP}")

@@ -2,13 +2,13 @@
 
 이 문서는 첫 구현에서 모듈 사이에 오갈 정보와, 이후 실행 도구를 교체해도 유지할 계약을 정한다. [선택한 제품 방향](DECISIONS.md)과 [사용자 코드](API.md)를 함께 기준으로 삼는다. 아래 모듈명은 논리적 책임을 구분한다. 모듈 하나마다 크레이트나 저장소를 만들 필요는 없다.
 
-## P0의 실제 진입점
+## 앱의 실제 진입점
 
 [Cargo 작업 공간](../Cargo.toml)은 네 패키지를 관리한다. [라이브러리](../crates/nuages/src/lib.rs)가 사용자 API를 내보내고, [derive](../crates/nuages-derive/src/lib.rs)가 모델과 타입이 있는 열을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 [Board](../examples/board/src/lib.rs)를 새 프로젝트에 복사한다. 나머지 명령은 해당 프로젝트의 실행 파일로 전달해 앱 등록과 설정을 공유한다.
 
-[App](../crates/nuages/src/app.rs)은 선언을 모은다. `App::project`가 경로·모델·옵션을 검사하고 변경 이력과 OpenAPI를 구성한다. 이 단계에는 DB가 필요 없다. `Project::start`가 실제 SQLite 이력을 확인하고 연결 풀, 인증, 로컬 저장소와 라우터를 열어 `Application`을 돌려준다. `Application::client`로 같은 라우터를 직접 호출할 수 있다. [앱 명령](../crates/nuages/src/commands.rs)의 `run`은 한 번 바인딩한 리스너로 서버를 시작한다.
+[App](../crates/nuages/src/app.rs)은 선언을 모은다. `App::project`가 경로·모델·옵션을 검사하고 변경 이력과 OpenAPI를 구성한다. 이 단계에는 DB가 필요 없다. `Project::start`가 선택한 DB의 실제 이력을 확인하고 연결 풀, 인증, 로컬 저장소와 라우터를 열어 `Application`을 돌려준다. `Application::client`로 같은 라우터를 직접 호출할 수 있다. [앱 명령](../crates/nuages/src/commands.rs)의 `run`은 한 번 바인딩한 리스너로 서버를 시작한다.
 
-현재 HTTP 경로는 [입력과 세션 처리](../crates/nuages/src/web/dispatch.rs) → [리소스의 조회·수정](../crates/nuages/src/resource) → [SQLx와 SQLite](../crates/nuages/src/data)로 이어진다. PostgreSQL·MySQL, 여러 모델의 업무 트랜잭션, 외부 작업 큐는 아래 구조를 바탕으로 확장할 영역이다.
+현재 HTTP 경로는 [입력과 세션 처리](../crates/nuages/src/web/dispatch.rs) → [리소스의 조회·수정](../crates/nuages/src/resource) → [공통 ORM](../crates/nuages/src/data)과 [드라이버 실행](../crates/nuages/src/db)으로 이어진다. `Pool`과 `Conn`은 선택한 DB만 사용한다. SQL 구조와 값은 분리하며, PostgreSQL의 번호 매개변수와 서버의 키 회수 방식은 앱 안쪽에서 변환한다.
 
 ## 1. 의존성 방향
 

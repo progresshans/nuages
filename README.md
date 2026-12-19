@@ -8,9 +8,9 @@ Nuages is an independent, open-source web framework for Rust. Start with a Rust 
 
 Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust 풀스택 웹 프레임워크**다. Rust 구조체에 필드와 관계를 한 번 정의하고, 같은 모델에 폼과 API, 관리 화면을 연결한다. 앱이 커지면 필요한 화면이나 동작만 직접 작성할 수 있도록 설계한다.
 
-**Development preview** · Run the SQLite Board from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
+**Development preview** · Run Board on SQLite, PostgreSQL or MySQL from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
 
-**P0 개발 버전** · 지금은 Rust와 SQLite로 게시판을 실행할 수 있다. PostgreSQL과 MySQL은 다음 단계다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
+**개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
 [실행 예제](examples/board) · [공개 API](docs/API.md) · [로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
@@ -68,7 +68,7 @@ pub fn app() -> App {
 
 | 개발자가 정할 것 | Nuages가 연결할 것 |
 | --- | --- |
-| Rust 모델의 타입, 키, 관계와 제약 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. SQLite·PostgreSQL·MySQL을 지원 목표로 둔다. |
+| Rust 모델의 타입, 키, 관계와 제약 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. 같은 이력을 SQLite·PostgreSQL·MySQL에 적용한다. |
 | 공개할 필드와 생성·수정 시의 예외 | HTML 폼, JSON 입력·출력과 OpenAPI. 새 DB 열을 추가해도 기존 응답에 저절로 노출되지 않는다. |
 | 계정, 접근 정책과 업무 명령 | 기본 화면, 직접 만든 뷰, 관리자와 관리 명령이 공유하는 권한 검사와 저장 절차 |
 | 필요한 사용자 경험 | 서버에서 렌더링하는 HTML과 기본 관리자, JSON 전용 앱 또는 두 방식의 조합. React는 선택 사항이다. |
@@ -81,15 +81,15 @@ pub fn app() -> App {
 
 [Django](https://docs.djangoproject.com/en/6.1/faq/general/)는 재즈 기타리스트 장고 라인하르트의 이름을 땄다. Nuages는 그가 연주한 곡 [*Nuages*](https://catalogue.bnf.fr/ark:/12148/cb38072431s)에서 이름을 가져왔다. 프랑스어로 [구름들](https://www.larousse.fr/dictionnaires/francais-anglais/nuage/54792)이라는 뜻이다. Django에서 익숙한 개발 경험을 Rust의 타입, 컴파일 진단과 비동기 실행 방식에 맞게 설계하는 독립 프로젝트다.
 
-## 별도 DB 환경 점검
+## DB 환경과 이식성 확인
 
-아래 명령은 개발 환경을 확인하는 독립 도구다. Board의 SQLite 파일과 마이그레이션은 앱의 `nuages` 명령으로 관리한다. Nuages 저장소 루트에서 실행한다. 서버 DB가 필요한 경우에만 OrbStack에서 해당 버전을 켠다. 기존 PostgreSQL `5432`와 MySQL `3306`은 사용하지 않는다.
+`./db test`는 기본 SQL을 점검하고 `./db verify`는 실제 Nuages 앱과 마이그레이션을 확인한다. Board의 SQLite 파일과 마이그레이션은 앱의 `nuages` 명령으로 관리한다. Nuages 저장소 루트에서 실행한다. 서버 DB가 필요한 경우에만 OrbStack에서 해당 버전을 켠다. 기존 PostgreSQL `5432`와 MySQL `3306`은 사용하지 않는다.
 
 ```sh
 ./db test sqlite          # 서버 없이 바로 확인
 
 ./db up pg               # PostgreSQL 17만 시작
-./db test pg             # 임시 DB에서 테이블 변경과 롤백 확인
+./db verify sqlite pg    # 한 번 빌드한 앱을 두 임시 DB에서 확인
 ./db status
 ./db stop pg             # 개발 데이터 보존
 ```

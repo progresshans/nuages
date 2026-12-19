@@ -153,7 +153,7 @@ async fn api_only_serves_its_description_and_omits_html_routes() -> Result<()> {
     let project = board_app::app().api_only().project(root.path())?;
     project.migrations().make()?;
     project.migration_command("plan").await?;
-    assert!(!project.database_path().exists());
+    assert!(!project.database_path().expect("local SQLite").exists());
     project.migration_command("apply").await?;
     let application = project.start().await?;
     let mut client = application.client();

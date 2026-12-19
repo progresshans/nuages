@@ -6,7 +6,6 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sqlx::{Row as _, ValueRef};
 
 use super::{Entity, Json, Kind};
 use crate::error::{Error, Result};
@@ -176,7 +175,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Change<T> {
     }
 }
 
-pub struct Row(pub(super) sqlx::sqlite::SqliteRow);
+pub struct Row(pub(super) crate::db::Row);
 
 #[derive(Clone)]
 pub enum Scalar {
@@ -277,7 +276,7 @@ impl<T: Store> Store for Option<T> {
     const TARGET: Option<&'static str> = T::TARGET;
     const TARGET_COLUMNS: &'static [&'static str] = T::TARGET_COLUMNS;
     fn read(row: &Row, column: &str) -> Result<Self> {
-        if row.0.try_get_raw(column)?.is_null() {
+        if row.0.is_null(column)? {
             Ok(None)
         } else {
             T::read(row, column).map(Some)

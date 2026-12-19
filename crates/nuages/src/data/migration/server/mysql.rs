@@ -1,0 +1,351 @@
+//! InnoDB DDL implicitly commits. The durable journal describes the last
+//! verified prefix. A session lock spans commits, and an operation marker
+//! is installed atomically with each table, column or index.
+use super::super::schema::ident;
+use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
+use std::collections::BTreeMap;
+
+use super::{
+    Catalog, Dialect, Error, Fact, HISTORY, Migrations, Plan, READ_HISTORY, Result, State, Step,
+    Target, ddl_error, mismatch, plan::constraint,
+};
+
+// Omit AUTO_INCREMENT position, row counts and index statistics. These change
+// during normal writes. Include effects that change constraints or comparison.
+const METADATA:&[(&str,&str)]=&[
+    ("table","SELECT TABLE_NAME,TABLE_NAME,TABLE_COMMENT,
+        CAST(JSON_ARRAY(TABLE_TYPE,ENGINE,TABLE_COLLATION,ROW_FORMAT,CREATE_OPTIONS) AS CHAR)
+        FROM information_schema.tables WHERE TABLE_SCHEMA=DATABASE()"),
+    ("column","SELECT TABLE_NAME,COLUMN_NAME,COLUMN_COMMENT,
+        CAST(JSON_ARRAY(COLUMN_TYPE,IS_NULLABLE,ORDINAL_POSITION,COLUMN_DEFAULT,COLLATION_NAME,
+                        EXTRA,GENERATION_EXPRESSION) AS CHAR)
+        FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE()"),
+    ("index","SELECT TABLE_NAME,INDEX_NAME,INDEX_COMMENT,
+        CAST(JSON_ARRAY(NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,COLLATION,SUB_PART,INDEX_TYPE,
+                        IS_VISIBLE,EXPRESSION) AS CHAR)
+        FROM information_schema.statistics WHERE TABLE_SCHEMA=DATABASE()"),
+    ("constraint","SELECT t.TABLE_NAME,t.CONSTRAINT_NAME,'',
+        CAST(JSON_ARRAY(t.CONSTRAINT_TYPE,t.ENFORCED,c.CHECK_CLAUSE) AS CHAR)
+        FROM information_schema.table_constraints t
+        LEFT JOIN information_schema.check_constraints c
+        ON t.CONSTRAINT_TYPE='CHECK' AND t.CONSTRAINT_SCHEMA=c.CONSTRAINT_SCHEMA
+            AND t.CONSTRAINT_NAME=c.CONSTRAINT_NAME
+        WHERE t.TABLE_SCHEMA=DATABASE()"),
+    ("member","SELECT TABLE_NAME,CONSTRAINT_NAME,'',
+        CAST(JSON_ARRAY(ORDINAL_POSITION,COLUMN_NAME,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,
+                        IF(REFERENCED_TABLE_SCHEMA=DATABASE(),1,0)) AS CHAR)
+        FROM information_schema.key_column_usage WHERE TABLE_SCHEMA=DATABASE()"),
+    ("foreign","SELECT TABLE_NAME,CONSTRAINT_NAME,'',
+        CAST(JSON_ARRAY(UPDATE_RULE,DELETE_RULE,REFERENCED_TABLE_NAME,UNIQUE_CONSTRAINT_NAME) AS CHAR)
+        FROM information_schema.referential_constraints WHERE CONSTRAINT_SCHEMA=DATABASE()"),
+    ("trigger","SELECT EVENT_OBJECT_TABLE,TRIGGER_NAME,'',ACTION_STATEMENT
+        FROM information_schema.triggers WHERE TRIGGER_SCHEMA=DATABASE()"),
+];
+
+async fn catalog(conn: &mut MySqlConnection, plan: &Plan) -> Result<Catalog> {
+    let mut catalog = Catalog::default();
+    for &(kind, query) in METADATA {
+        let rows: Vec<(String, String, String, String)> =
+            sqlx::query_as(query).fetch_all(&mut *conn).await?;
+        for (table, name, stamp, detail) in rows {
+            if !plan.tables.contains(&table) {
+                continue;
+            }
+            if kind == "trigger" {
+                return Err(Error::Schema(format!("unexpected trigger on {table}")));
+            }
+            if kind == "table" {
+                let fields: serde_json::Value = serde_json::from_str(&detail)?;
+                if fields[0] != "BASE TABLE"
+                    || fields[1] != "InnoDB"
+                    || fields[2] != "utf8mb4_0900_bin"
+                {
+                    return Err(Error::Schema(format!(
+                        "expected InnoDB with utf8mb4_0900_bin at {table}"
+                    )));
+                }
+                if table == HISTORY && stamp != "nuages:history:1" {
+                    return Err(mismatch(0, "unexpected history table"));
+                }
+            }
+            catalog.0.insert(Fact {
+                table,
+                kind,
+                name,
+                stamp,
+                detail,
+            });
+        }
+    }
+    Ok(catalog)
+}
+
+impl Step {
+    // A prior snapshot must match exactly once we remove the *one* declared
+    // operation. Never skip DDL just because an object with its name exists.
+    pub(super) fn completed(&self, catalog: &Catalog, before: &str) -> Result<bool> {
+        let mut found = false;
+        let mut previous = Vec::new();
+        let extra = if let Target::Column(name) = &self.target {
+            Some(constraint(&self.table, name))
+        } else {
+            None
+        };
+        for fact in &catalog.0 {
+            if fact.table != self.table {
+                previous.push(fact);
+                continue;
+            }
+            let (primary, effect) = match &self.target {
+                Target::Table => (fact.kind == "table", true),
+                Target::Column(name) => (
+                    fact.kind == "column" && fact.name == *name,
+                    fact.kind == "constraint" && extra.as_ref() == Some(&fact.name),
+                ),
+                Target::Index(name) => (
+                    fact.kind == "index" && fact.name == *name,
+                    matches!(fact.kind, "constraint" | "member" | "foreign") && fact.name == *name,
+                ),
+            };
+            if primary {
+                if fact.stamp != self.marker {
+                    return Ok(false);
+                }
+                found = true;
+            } else if !effect {
+                previous.push(fact);
+            }
+        }
+        Ok(found && super::digest(&serde_json::to_vec(&previous)?) == before)
+    }
+}
+
+async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Catalog)> {
+    let current = catalog(conn, plan).await?;
+    let records = if current.has_history() {
+        sqlx::query_as(READ_HISTORY)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|_| mismatch(0, "cannot read history"))?
+    } else {
+        Vec::new()
+    };
+    let state = plan.state(&records, &current)?;
+    verify_references(conn, plan, &current).await?;
+    Ok((state, current))
+}
+
+// Enabling foreign_key_checks on a new session does not recheck existing
+// data. Check each managed relationship as a whole, including composite keys.
+async fn verify_references(
+    conn: &mut MySqlConnection,
+    plan: &Plan,
+    catalog: &Catalog,
+) -> Result<()> {
+    let mut relations = BTreeMap::new();
+    for fact in catalog.0.iter().filter(|fact| fact.kind == "member") {
+        let row: serde_json::Value = serde_json::from_str(&fact.detail)?;
+        let Some(parent) = row[2].as_str() else {
+            continue;
+        };
+        if row[4] != 1 || !plan.tables.contains(parent) {
+            return Err(Error::Schema(format!(
+                "unregistered reference from {}",
+                fact.table
+            )));
+        }
+        let column = ident(row[1].as_str().ok_or(Error::Storage)?);
+        let target = ident(row[3].as_str().ok_or(Error::Storage)?);
+        let pair = relations
+            .entry((&fact.table, &fact.name, parent.to_owned()))
+            .or_insert_with(|| (Vec::new(), Vec::new()));
+        pair.0.push(format!("child.{column} IS NOT NULL"));
+        pair.1.push(format!("parent.{target}=child.{column}"));
+    }
+    for ((table, name, parent), (present, pairs)) in relations {
+        let sql = format!(
+            "SELECT 1 FROM {} AS child WHERE {} AND NOT EXISTS (SELECT 1 FROM {} AS parent WHERE {}) LIMIT 1",
+            ident(table),
+            present.join(" AND "),
+            ident(&parent),
+            pairs.join(" AND ")
+        );
+        if sqlx::query(AssertSqlSafe(sql))
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some()
+        {
+            return Err(Error::Schema(format!("broken foreign key {table}.{name}")));
+        }
+    }
+    Ok(())
+}
+
+// A lock is scoped to the current database on this server, with a maximum
+// name length of 64. The app discards the migration connection on cancellation.
+async fn acquire(conn: &mut MySqlConnection) -> Result<()> {
+    if conn.is_in_transaction() {
+        return Err(Error::Schema(
+            "MySQL DDL needs a dedicated connection outside a transaction".into(),
+        ));
+    }
+    let (version, settings): (String, i64) = sqlx::query_as(
+        "SELECT VERSION(), CAST(@@foreign_key_checks AND @@autocommit
+            AND FIND_IN_SET('ANSI_QUOTES',@@sql_mode)>0
+            AND FIND_IN_SET('STRICT_ALL_TABLES',@@sql_mode)>0 AS SIGNED)",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let numbers = version
+        .split(['.', '-'])
+        .take(3)
+        .map(|n| n.parse::<u32>().unwrap_or_default())
+        .collect::<Vec<_>>();
+    if numbers.as_slice() < &[8, 0, 19] || version.contains("MariaDB") || settings != 1 {
+        return Err(Error::Schema("MySQL requires utf8mb4_0900_bin, strict mode, ANSI quotes, FK/check enforcement and autocommit".into()));
+    }
+    let acquired: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(GET_LOCK(SHA2(CONCAT('nuages:',DATABASE()),256),5) AS SIGNED)",
+    )
+    .fetch_one(conn)
+    .await?;
+    if acquired != Some(1) {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+async fn release<T>(conn: &mut MySqlConnection, result: Result<T>) -> Result<T> {
+    let released = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT CAST(RELEASE_LOCK(SHA2(CONCAT('nuages:',DATABASE()),256)) AS SIGNED)",
+    )
+    .fetch_one(conn)
+    .await;
+    let value = result?;
+    if released? != Some(1) {
+        return Err(Error::Unavailable);
+    }
+    Ok(value)
+}
+
+impl Migrations {
+    async fn inspect_mysql(&self, conn: &mut MySqlConnection) -> Result<(Plan, State)> {
+        let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
+        acquire(conn).await?;
+        let result = inspect(conn, &plan).await;
+        let (state, _) = release(conn, result).await?;
+        Ok((plan, state))
+    }
+
+    pub(crate) async fn check_mysql(&self, conn: &mut MySqlConnection) -> Result<()> {
+        let (plan, state) = self.inspect_mysql(conn).await?;
+        plan.check(&state)
+    }
+    pub(crate) async fn status_mysql(&self, conn: &mut MySqlConnection) -> Result<String> {
+        let (plan, state) = self.inspect_mysql(conn).await?;
+        Ok(plan.status(&state))
+    }
+    pub(crate) async fn plan_mysql(&self, conn: &mut MySqlConnection) -> Result<String> {
+        let (plan, state) = self.inspect_mysql(conn).await?;
+        Ok(plan.plan(&state))
+    }
+    pub(crate) async fn apply_mysql(&self, conn: &mut MySqlConnection) -> Result<usize> {
+        let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
+        acquire(conn).await?;
+        let result = apply(conn, &plan).await;
+        release(conn, result).await
+    }
+}
+
+async fn advance(
+    conn: &mut MySqlConnection,
+    id: i64,
+    done: usize,
+    last: bool,
+    catalog: &Catalog,
+) -> Result<()> {
+    let result = sqlx::query(
+        "UPDATE nuages_migrations SET status=?,completed_steps=?,catalog_checksum=?,
+            applied_at=IF(?,UNIX_TIMESTAMP(),NULL)
+        WHERE id=? AND status='applying' AND completed_steps=?",
+    )
+    .bind(if last { "applied" } else { "applying" })
+    .bind(done as i64)
+    .bind(catalog.hash()?)
+    .bind(last)
+    .bind(id)
+    .bind(done as i64 - 1)
+    .execute(conn)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Err(mismatch(id, "journal changed during apply"));
+    }
+    Ok(())
+}
+
+async fn apply(conn: &mut MySqlConnection, plan: &Plan) -> Result<usize> {
+    let (state, mut current) = inspect(conn, plan).await?;
+    if state.applied == plan.batches.len() {
+        return Ok(0);
+    }
+    if !state.installed {
+        sqlx::query(AssertSqlSafe(plan.history_ddl()))
+            .execute(&mut *conn)
+            .await?;
+        current = catalog(conn, plan).await?;
+    }
+    for (i, batch) in plan.batches.iter().enumerate().skip(state.applied) {
+        let skip = if i == state.applied && state.running {
+            if state.observed > state.recorded {
+                // Crash between a successful DDL and its completion update.
+                advance(
+                    conn,
+                    batch.id,
+                    state.observed,
+                    state.observed == batch.steps.len(),
+                    &current,
+                )
+                .await?;
+            }
+            state.observed
+        } else {
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
+                VALUES (?,?,?,'applying',0,?)",
+            )
+            .bind(batch.id)
+            .bind(&batch.checksum)
+            .bind(&batch.ddl_checksum)
+            .bind(current.hash()?)
+            .execute(&mut *conn)
+            .await?;
+            0
+        };
+        for (index, step) in batch.steps.iter().enumerate().skip(skip) {
+            let before = current.hash()?;
+            sqlx::query(AssertSqlSafe(step.sql.as_str()))
+                .execute(&mut *conn)
+                .await
+                .map_err(|err| match err {
+                    sqlx::Error::Database(_) => ddl_error(batch.id, index, err),
+                    _ => Error::CommitUnknown,
+                })?;
+            current = catalog(conn, plan).await?;
+            if !step.completed(&current, &before)? {
+                return Err(mismatch(batch.id, "DDL completion could not be verified"));
+            }
+            advance(
+                conn,
+                batch.id,
+                index + 1,
+                index + 1 == batch.steps.len(),
+                &current,
+            )
+            .await?;
+        }
+    }
+    let (installed, _) = inspect(conn, plan).await?;
+    plan.check(&installed)?;
+    Ok(plan.batches.len() - state.applied)
+}

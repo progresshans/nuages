@@ -2,7 +2,7 @@
 //! belong to the service that owns the transaction, never to a SQL column.
 mod migration;
 mod query;
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests;
 mod transaction;
 mod types;

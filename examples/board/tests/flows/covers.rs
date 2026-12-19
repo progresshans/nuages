@@ -287,7 +287,7 @@ async fn a_cover_survives_route_renames_and_retires_on_delete_through_another_ro
     app.close().await;
     let db = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(renamed.database_path())
+            .filename(renamed.database_path().expect("local SQLite"))
             .read_only(true),
     )
     .await?;
