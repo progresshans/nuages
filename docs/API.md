@@ -6,6 +6,25 @@
 
 작성자는 자기 초안을 수정·삭제할 수 있다. 편집자는 전체 글을 검토하고 게시를 승인한다. 일반 독자에게 내부 메모가 노출되지 않는다. 브라우저 화면과 외부 프런트엔드에서 같은 계정과 게시글을 사용한다.
 
+### 첫 프로젝트에서 사용할 명령
+
+아래는 개발할 CLI의 목표 사용법이다. 현재 실행 가능한 [로컬 DB 도구](LOCAL_DEVELOPMENT.md)와 구분한다. `new`가 만든 프로젝트에 아래 게시판 선언을 추가한 뒤 변경 이력을 만든다.
+
+```sh
+fw new board
+cd board
+# 계정, Article과 리소스를 등록한 뒤 실행
+fw check
+fw migrations make
+fw migrations plan
+fw migrations apply
+fw run
+```
+
+개발자는 로컬 전용 관리 명령에서 직원 계정을 준비하고 게시 권한을 가진 그룹에 넣을 수 있어야 한다. 기본 계정과 비밀번호를 프로젝트 소스에 남기지 않는다. 일반 가입에는 직원·게시 권한이 없다.
+
+### 게시판 구성
+
 ```text
 src/
   main.rs               앱·계정·경로 등록
@@ -52,6 +71,22 @@ fn main() -> Result<()> {
 
 `.get("/api/mine/", views::mine)`은 개발자가 추가한 뷰다. 경로의 문자열만으로 인증·응답 형태를 유추하지 않는다. 5절처럼 타입 정보나 뷰 메타데이터를 함께 등록해 생성 명세에 포함한다.
 
+### 같은 게시판에 선택 기능을 연결하는 예
+
+다음은 별도 기능을 켰을 때의 추가 선언이다. 위의 `board.articles` 등록을 교체하는 코드 일부다. 같은 주소를 두 번 등록하지 않는다. `cover`는 모델의 일반 쓰기 필드에 추가하지 않는다.
+
+```rust
+let articles = Resource::<Article>::new()
+    .name("board.articles")
+    .pages("/articles/")
+    .api("/api/articles/")
+    .action(PUBLISH, "publish", publish)
+    .attachment("cover", ImageSlot::new().thumbnail("thumb"))
+    .admin(Admin::at("/admin/articles/").action(PUBLISH).bulk_action(PUBLISH));
+```
+
+앱은 [대표 이미지 사용법](FILES.md)에서 정한 저장 위치와 변환 정책을 설정한다. HTTP 업로드 타입이나 이미지 코덱을 일반 모델에 넣지 않는다. 승인 알림을 켤 때는 `board.publish`의 성공 결과를 사용한다. 뷰가 직접 메일을 보내거나 관리자 작업이 승인 규칙을 복제하지 않는다.
+
 ## 2. 회원가입
 
 표준 사용자명 가입은 `Accounts::username().signup().password_confirmation()`으로 켠다. 기본 정책은 가입 후 별도 로그인이다. 이메일 로그인을 쓸 앱은 고유성·정규화·주소 소유 확인을 첫 마이그레이션 전에 선택한다.
@@ -72,7 +107,7 @@ schema!(Signup for User,
 
 ## 3. 일반 모델과 게시글
 
-첫 예시인 Tag에는 작성자·시간·버전이 없다. 프레임워크 프로젝트에 등록하면 선언과 스키마를 검사할 수 있다. 모델을 정의해도 HTTP 경로가 공개되지는 않는다.
+게시판과 동시에 사용할 작은 저장 예제인 Tag에는 작성자·시간·버전이 없다. 앱에 등록해 최초 설치와 열 추가 후 데이터 보존을 확인한다. 모델만 정의해도 HTTP 경로가 공개되지는 않는다.
 
 ```rust
 #[derive(Model)]
@@ -310,7 +345,42 @@ async fn place_order(ctx: &ServiceContext, input: OrderInput) -> Result<Receipt>
 
 필드 정책을 통과한 데이터만 렌더러에 전달한다. HTML은 기본 이스케이프가 적용된다. 템플릿에서 버튼을 숨겨도 실제 요청 권한은 서버에서 확인한다. 사용자 정의 JSON 뷰와 React에는 같은 원칙을 적용한다.
 
-## 9. 확장 순서
+## 9. 실제 사용자 흐름을 확인하는 코드
+
+다음은 프레임워크가 제공할 테스트 클라이언트의 사용 예다. `BoardFixture`는 게시판 예제의 준비 코드다. 새 임시 DB에 제품 이력을 적용하고 편집자 E만 준비한다. 사용자 A와 B는 실제 가입·로그인 경로를 호출한다.
+
+```rust
+let app = BoardFixture::new().await?;
+let mut a = app.browser();
+let mut b = app.browser();
+let mut editor = app.editor_browser().await?;
+
+a.signup_and_login("writer").await?;
+b.signup_and_login("reader").await?;
+a.form("/articles/new/")
+    .field("title", "첫 글")
+    .field("content", "안녕하세요")
+    .submit().await?.expect_status(303);
+
+let draft = a.get("/api/mine/").await?.first_item()?;
+let detail = app.article_api(&draft.id)?;
+b.get(&detail).await?.expect_status(404);
+
+editor.form(app.admin_publish(&draft.id)?)
+    .field("version", draft.version)
+    .submit().await?.expect_status(303);
+
+let visible = b.get(&detail).await?.json()?;
+assert_eq!(visible["id"], draft.id);
+assert_eq!(visible["published"], true);
+assert!(visible.get("review_note").is_none());
+```
+
+세 클라이언트는 쿠키를 서로 공유하지 않는다. 폼 도우미는 실제 화면이나 세션 경로에서 CSRF 값을 얻고, 응답 상태를 확인하기 전에 리다이렉트를 자동으로 따라가지 않는다. 사용자가 제출하지 않은 직원·작성자·버전을 테스트 코드에서 임의 주입하지 않는다. 테스트용 URL 도우미도 실제 등록에서 역방향 주소를 만든다.
+
+이 예시는 첫 통합 경로 하나다. 버전 경합·감사 실패·파일 교체처럼 다른 위험은 관련 명령에서 추가로 확인한다. 동일한 성공 시나리오를 화면별·DB별로 반복할 의무는 없다.
+
+## 10. 확장 순서
 
 | 필요한 작업 | 첫 선택 | 커질 때 확장 |
 | --- | --- | --- |
@@ -318,7 +388,7 @@ async fn place_order(ctx: &ServiceContext, input: OrderInput) -> Result<Receipt>
 | 사용자 정의 입력 | 모델 필드 선택과 추가 입력 | 독립 Input, 여러 모델을 다루는 명령 |
 | 관계 조회 | 타입 있는 키와 하위 필드 선택 | 명시적 JOIN, prefetch와 집계 |
 | API 전용 앱 | 해당 앱에서 API와 필요한 인증만 등록 | 토큰 공급자, 버전별 스키마와 클라이언트 생성 |
-| 관리 기능 | 권한 공유, 목록·검색·폼·작업 등록 | 필터·인라인·대량 작업·이력 조회 |
+| 관리 기능 | 권한 공유, 목록·검색·필터·폼·업무별 일괄 작업 | 관계 인라인 편집과 고급 이력 조회 |
 | 전용 DB 기능 | 공통 쿼리와 능력 확인 | DB별 확장 모듈. 이식성 비용을 호출부에 드러냄 |
 
 계약을 고정하기 전 프레임워크의 공개 진입점만 쓰는 앱에서 해당 기능의 예시를 확인한다. 매크로가 생성한 코드의 문자열이나 보조 타입 개수를 테스트의 기준으로 삼지 않는다.

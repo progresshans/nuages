@@ -6,6 +6,12 @@ Rust 모델 하나에서 시작해 HTML 화면, JSON API, 관리자 기능을 �
 
 **지원할 범위**는 프레임워크로 만든 앱이다. React를 별도로 운영하면서 우리 서버에서 JSON만 제공해도 된다. 기존 Axum 서버에 ORM만 설치하는 방식이나 독립 ORM 패키지는 지원 범위에서 제외한다. [이유와 비용](docs/DECISIONS.md)
 
+## 첫 목표는 작동하는 게시판
+
+**작성자가 웹 폼에서 글을 만들고, 직원이 관리자 화면에서 승인한 글을 다른 사용자가 JSON으로 읽는다.** 같은 프로젝트에서 CLI·마이그레이션·ORM·인증·폼·API·관리자를 함께 연결한다. 작성자 없는 `Tag`의 스키마 변경도 병행한다. 대표 이미지, 비밀번호 복구 메일, 번역과 React 예제는 준비된 부분부터 같은 앱에 붙인다.
+
+[첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [AI 병렬 분담과 합류 순서](docs/DELIVERY.md) · [파일과 이미지 처리](docs/FILES.md)
+
 ## 로컬에서 바로 시작하기
 
 기본은 Mac의 Rust·Cargo와 SQLite다. 서버 DB가 필요한 경우에만 OrbStack에서 해당 버전을 켠다. 기존 PostgreSQL `5432`와 MySQL `3306`은 사용하지 않는다.
@@ -19,7 +25,7 @@ Rust 모델 하나에서 시작해 HTML 화면, JSON API, 관리자 기능을 �
 ./db stop pg             # 개발 데이터 보존
 ```
 
-MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up pg mysql`로 시작하고 `./db stop all`로 이 프로젝트의 서버만 종료한다. [버전 선택·접속·격리 테스트](docs/LOCAL_DEVELOPMENT.md) · [ORM과 마이그레이션의 첫 구현](docs/ROADMAP.md)
+MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up pg mysql`로 시작하고 `./db stop all`로 이 프로젝트의 서버만 종료한다. [버전 선택·접속·격리 테스트](docs/LOCAL_DEVELOPMENT.md) · [첫 풀스택 앱](docs/ROADMAP.md)
 
 ## 사용자가 작성하게 될 코드
 
@@ -33,7 +39,8 @@ App::new("Board")
             .name("board.articles")
             .pages("/articles/")
             .api("/api/articles/")
-            .admin(Admin::at("/admin/articles/")),
+            .action(PUBLISH, "publish", publish)
+            .admin(Admin::at("/admin/articles/").action(PUBLISH)),
     )
     .get("/api/mine/", views::mine)
     .run()
@@ -52,13 +59,14 @@ App::new("Board")
 | 모델·ORM·스키마·폼 | [모델과 데이터 표현](docs/MODELS.md) |
 | PostgreSQL·MySQL·SQLite, 트랜잭션과 마이그레이션 | [다중 DB 설계](docs/DATABASES.md) |
 | 라우팅·뷰·HTML·API·관리자·React | [웹 인터페이스](docs/WEB.md) |
+| 첨부 권한·저장·이미지 변환과 정리 | [파일과 이미지](docs/FILES.md) |
 | 인증·권한·조직·감사 | [접근 제어와 무결성](docs/SECURITY.md) |
-| 개발 중 피드백, PR 검사, 비용과 성능 | [검증과 CI](docs/DELIVERY.md) |
+| 병렬 작업, 변경별 검사와 CI 비용 | [개발과 CI](docs/DELIVERY.md) |
 | 이전 실험 결과, 한계와 원자료 | [연구 근거](docs/RESEARCH.md) |
 
 ## 개발 원칙
 
-- 첫 모델인 Tag에서 ORM으로 저장한 데이터가 스키마 변경 후에도 유지되는지 확인한다. 이후 게시판과 상품·주문에서 관계·권한·트랜잭션을 확장한다. 각 작업에서는 이미 구현한 기능 중 영향받는 경로를 선택한다.
+- 한 앱의 실제 사용 흐름을 작게 연결한다. 독립된 작업은 병행하고 공유하는 타입·권한·저장 의미의 담당은 한 곳으로 정한다. 두 번째 앱인 상품·주문에서 범용성을 확인한다.
 - 작은 변경은 작은 검사로 끝낸다. 수정할 때마다 모든 DB·운영체제·빌드 모드를 실행하지 않는다. 권한 우회, 데이터 손상, 롤백 실패 위험은 해당 실제 환경에서 확인한다.
 - 앱 코드, HTTP 동작, 저장 데이터와 운영 방식의 호환성을 함께 본다. 내부 구현은 근거가 있으면 바꾼다.
 - 문서상 채택, 실험에서 확인한 동작, 이 저장소에서 구현한 기능, 배포를 서로 구분한다.

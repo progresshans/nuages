@@ -20,12 +20,14 @@ HTML 페이지, JSON API와 관리 화면은 같은 리소스를 사용하는 �
 | --- | --- | --- |
 | `/auth/signup/`, `/auth/login/` | GET, POST | 폼 표시와 처리. 성공하면 다음 화면으로 303 |
 | `/auth/logout/` | POST | 세션 종료 후 이동 |
+| `/auth/password/reset/`, `/auth/password/confirm/` | GET, POST | 복구 기능 선택 시 요청·확인 폼. 변경은 POST에서만 실행 |
 | `/articles/`, `/articles/{id}/` | GET | 허용 범위 목록과 상세 |
 | `/articles/new/`, `/articles/{id}/edit/` | GET, POST | 폼 표시와 저장 |
 | `/articles/{id}/delete/` | POST | 기대 버전 검사 후 삭제 |
 | `/admin/articles/` | GET | 관리 목록과 검색 |
 | `/admin/articles/add/`, `/admin/articles/{id}/change/` | GET, POST | 관리 폼 |
 | `/admin/articles/{id}/publish/` | POST | 승인 명령 후 목록으로 이동 |
+| `/admin/articles/publish-selected/` | POST | 일괄 승인 선택 시 항목별 결과를 알리고 303 이동 |
 | `/api/session/` | GET | 현재 사용자와 브라우저용 CSRF 정보 |
 | `/api/auth/signup/`, `/api/auth/login/`, `/api/auth/logout/` | POST | 생성 201, 로그인 200, 종료 204 |
 | `/api/articles/` | GET, POST | 목록 200, 새 글 201 |
@@ -34,6 +36,8 @@ HTML 페이지, JSON API와 관리 화면은 같은 리소스를 사용하는 �
 | `/api/mine/` | GET | 로그인한 작성자의 글 200 |
 
 주소는 예제의 선택이다. 앱이 등록하지 않은 관리자·HTML·기본 인증은 공개하지 않는다. JSON 목록의 기본 정렬은 ID 내림차순이고 `page`는 1부터 시작한다. `q`는 제목 리터럴 검색이다. 허용하지 않은 정렬과 필터를 조용히 무시하지 않는다. 별도 예시의 `board.cards`를 등록한 경우에만 `/api/cards/`에 게시된 글의 카드 목록이 추가된다. 원래 경로의 쓰기 권한이나 관리 작업이 카드 리소스에 전파되지 않는다.
+
+대표 이미지를 등록하면 [첨부와 축소본 경로](FILES.md)가 추가된다. 파일 전송은 multipart, 일반 게시글 생성·수정은 기존 입력 형식을 유지한다. 선택 기능을 등록하지 않은 앱의 라우트와 OpenAPI에 사용하지 않는 경로를 노출하지 않는다.
 
 ## 2. 요청 수명
 
@@ -50,7 +54,7 @@ HTML 페이지, JSON API와 관리 화면은 같은 리소스를 사용하는 �
 
 - 본문을 읽을 때는 원래 요청의 메서드·헤더·확장 정보와 경로별 한도를 보존한다. 본문만 새 요청으로 감싸면 사용자가 지정한 제한이 사라질 수 있다. 특정 추출기의 기본값을 전체 서버나 제품의 공통 상한으로 설명하지 않는다. [Axum 기본 한도](https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html) · [관련 실험](RESEARCH.md)
 - 길이 초과, 전송 중단, 형식 불일치, 구문 오류를 구분한다. 모든 읽기 오류를 413으로 바꾸지 않는다. 파일 업로드는 요청 전체, 개별 파일, 개수, 압축 해제 후 용량과 임시 공간의 책임을 구분한다. 실제 노출 경로에서 적용 위치와 조정 방법을 밝힌다. [파일 업로드 지침](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
-- 첨부파일은 공개 URL과 저장 키를 분리한다. 업로드·다운로드 주체를 확인하고, 업무 롤백이나 전송 취소 때 임시 파일과 이미 저장한 객체를 어떻게 정리할지 정한다. 공급자 자체는 수요가 생길 때 선택한다.
+- 대표 이미지의 수신은 Axum, 임시 보관은 tempfile, 변환은 image, 로컬 저장은 object_store를 우선 사용한다. 전체 본문을 메모리에 올리지 않고 원래 요청의 필드와 한도 정보를 유지한다. [구현 경계와 실패 처리](FILES.md)
 
 ## 3. 응답과 오류
 
@@ -81,6 +85,7 @@ JSON 목록의 목표 형식이다. 작성자와 게시글 ID는 문자열이고
 | 중복 키, 기대 버전 충돌 | 409 | `duplicate`, `stale_version` |
 | 요청 크기 초과 또는 지원하지 않는 형식 | 413, 415 | `body_limit`, `unsupported_media` |
 | 필드·객체 검증 실패 | 422 | `validation_failed` |
+| 요청 빈도 제한 | 429 | `rate_limited` |
 | 내부 오류, 커밋 결과 불명 | 500 | `internal`, `commit_unknown` |
 | 일시적인 과부하·풀 대기 기한 초과 | 503 | `unavailable` |
 
@@ -97,7 +102,7 @@ JSON 목록의 목표 형식이다. 작성자와 게시글 ID는 문자열이고
 }
 ```
 
-401 응답에는 해당 경로에서 실제 사용할 수 있는 인증 방식의 `WWW-Authenticate`가 필요하다. 로그인 화면으로 이동하는 HTML과 API 인증 오류를 구분한다. 204 응답에는 본문이 없다. [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#name-401-unauthorized) 세션 로그인만 제공하는 앱에서 지원하지 않는 Bearer 인증을 광고하지 않는다. 작업 결과가 조회 범위를 벗어날 수 있다면 성공 응답을 영수증 또는 204로 등록하고, 커밋 후 새로 조회할 권한을 가정하지 않는다.
+401 응답에는 해당 경로에서 실제 사용할 수 있는 인증 방식의 `WWW-Authenticate`가 필요하다. 로그인 화면으로 이동하는 HTML과 API 인증 오류를 구분한다. 204 응답에는 본문이 없다. [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#name-401-unauthorized) 세션 로그인만 제공하는 앱에서 지원하지 않는 Bearer 인증을 광고하지 않는다. 작업 결과가 조회 범위를 벗어날 수 있다면 성공 응답을 영수증 또는 204로 등록하고, 커밋 후 새로 조회할 권한을 가정하지 않는다. 요청 빈도 제한은 해당 동작에서 적용한 기준과 재시도 시점을 안내한다. 알 수 있으면 `Retry-After`를 전달한다. [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
 
 게시판의 수정·승인은 JSON 본문, HTML 변경은 숨은 입력에 `version`을 제출한다. API 삭제는 `DELETE /api/articles/17/?version=2`처럼 쿼리에 기대 버전을 담는다. 중간 서버마다 본문 처리 방식이 다를 수 있어 DELETE 본문에 의존하지 않는다. 이 예시에서 기대 버전을 생략하면 422, 수정 권한이 있는 대상의 버전이 다르면 409다. 나중에 `If-Match`를 지원하면 표현별 강한 ETag와 HTTP 전제조건 실패 412를 별도로 처리한다. [DELETE 의미](https://www.rfc-editor.org/rfc/rfc9110.html#name-delete) · [If-Match](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-match)
 
@@ -110,8 +115,14 @@ JSON 목록의 목표 형식이다. 작성자와 게시글 ID는 문자열이고
 - 체크박스 누락은 서버가 해당 폼에서 편집 가능하게 제공한 경우에만 해제로 처리한다. 숨겨졌거나 비활성인 입력은 유지한다. 복수 선택·목록 오류는 위치를 보존한다. 레이블 연결, 키보드 이동, 오류 요약과 해당 입력으로 이동하는 경로를 기본 위젯에 둔다. [레이블](https://www.w3.org/WAI/tutorials/forms/labels/) · [오류 안내](https://www.w3.org/WAI/tutorials/forms/notifications/)
 - 서버가 Unicode scalar로 정한 길이를 HTML `maxlength`에 그대로 복사하지 않는다. UTF-16과의 차이를 고려하고 한글 입력 조합 도중 잘라내지 않는다. 한국어·영어의 메시지가 달라도 필드 경로와 오류 코드는 같다. [문자열 길이와 HTML](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#attr-fe-maxlength)
 - 관리자는 명시적으로 등록한 리소스만 연다. 기본 범위는 목록, 검색, 필터, 항목 조회·수정, 권한 있는 작업과 단순 이력이다. 관리자가 숨긴 값이 검색어, 목록의 툴팁, 관계 자동완성, 내보내기에서 보이지 않게 한다.
-- 대량 변경은 전체 원자성 또는 항목별 성공 규칙을 작업별로 명시한다. 각 대상의 범위와 변경 권한을 다시 확인하고 부분 성공을 전체 성공으로 보고하지 않는다.
+- 초기 일괄 승인은 선택한 항목마다 ID와 기대 버전을 제출한다. 중복 ID를 거부하고 개별 승인 명령과 같은 권한·버전·감사·알림 처리를 호출한다. 항목별 트랜잭션과 성공·거부·충돌을 구분하며 숨겨진 대상의 존재를 알리지 않는다. 선택 전체를 한 SQL로 갱신하지 않는다.
 - 직접 작성한 뷰와 자동 뷰 모두 동일한 `Result`와 검증 오류를 반환한다. 렌더러만 HTML의 오류 표시·이동과 JSON의 상태·본문을 선택한다.
+
+### 첫 화면과 테스트 클라이언트
+
+A가 HTML로 작성한 초안을 JSON에서 조회하고 E가 관리자 화면에서 승인하는 [통합 예시](API.md)를 먼저 연결한다. 앱의 실제 라우터·미들웨어·쿠키·CSRF·DB를 사용한다. 키보드 이동, 입력 조합, 이미지 선택처럼 브라우저에서만 확인할 수 있는 동작에는 해당 화면만 추가로 본다.
+
+영어와 한국어로 같은 필드 오류를 렌더링한다. 오류 코드, 필드 경로, 원래 입력과 번역 전 매개변수는 일치해야 한다. 언어에 따라 사용자 범위나 저장 값이 바뀌지 않게 한다.
 
 ## 5. 클라이언트와 개발 서버
 
@@ -120,6 +131,8 @@ JSON 목록의 목표 형식이다. 작성자와 게시글 ID는 문자열이고
 | 서버 화면 | HTML, 폼, 관리, 정적 파일, 인증 | 별도 JS 도구 없이 시작 |
 | API 전용 | 같은 앱에서 JSON, 명세, 인증, 권한과 저장. 화면 템플릿 및 관리자 자산을 요구하지 않음 | 외부 React·Next.js·다른 클라이언트 |
 | 혼합 | HTML 관리와 JSON 리소스, 빌드된 정적 자산 | React 컴포넌트 또는 전용 어댑터 |
+
+초기 React 예제는 실제 앱의 세션, OpenAPI, 글 목록과 수정 요청을 사용한다. 별도 클라이언트에서 로그인 후 세션 정보를 갱신하고 409가 오면 최신 글을 다시 읽을 수 있게 한다. 간단한 연결 사례를 위해 프레임워크 전용 브리지, SSR, 전용 번들러를 먼저 구축하지 않는다.
 
 기본 개발 서버는 백엔드와 기본 HTML을 한 주소에서 제공한다. React HMR은 별도 도구가 필요한 경우 선택적으로 프록시한다. 브라우저 주소 하나와 실제 리스닝 포트 하나, Node 런타임 미사용은 각각 다른 요구다. 세 가지를 모두 제공하는 실시간 번들러는 첫 릴리스 범위에 포함하지 않는다.
 
