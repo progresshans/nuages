@@ -265,7 +265,7 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn new(pool: SqlitePool, config: Accounts) -> Result<Self> {
+    pub(crate) fn new(pool: SqlitePool, config: Accounts) -> Result<Self> {
         config.validate()?;
         Ok(Self {
             users: UserTable::new(&config)?,

@@ -8,7 +8,7 @@
 
 | 변경 | 예시 |
 | --- | --- |
-| 모델·마이그레이션 | `cargo test --locked -p nuages --test storage` |
+| 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 앱에서 `cargo test --locked -p nuages --test storage` |
 | 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
 | 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
 | 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |

@@ -75,7 +75,7 @@ pub fn app() -> App {
 
 기본 HTML 앱과 관리자는 Rust 서버에서 렌더링한다. 별도 프런트엔드가 있다면 같은 Nuages 앱에서 JSON API만 열 수 있다. ORM과 마이그레이션은 앱의 설정과 등록 정보를 공유하며 독립 ORM 배포는 지원 범위에서 제외한다. [지원 범위와 이유](docs/DECISIONS.md#어디까지-지원할까)
 
-[Tag 예제](crates/nuages/tests/storage/tag.rs)는 작성자가 없는 모델의 스키마 변경 뒤 기존 행과 키가 보존되는지 확인한다. Board에서는 대표 이미지, 로컬 복구 메일과 한·영 오류 표시도 사용해 볼 수 있다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
+[Tag 예제](crates/nuages/src/data/tests.rs)는 작성자가 없는 모델의 스키마 변경 뒤 기존 행과 키가 보존되는지 확인한다. Board에서는 대표 이미지, 로컬 복구 메일과 한·영 오류 표시도 사용해 볼 수 있다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
 
 ## 이름의 유래
 

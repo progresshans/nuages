@@ -1,3 +1,2 @@
-// One integration binary for related scenarios. Select cases by module name.
-mod tag;
+//! Exercise only the public storage API from an application crate.
 mod tag_app;

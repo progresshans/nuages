@@ -1,9 +1,10 @@
 //! A storage-only consumer needs the application facade and no database driver.
-use nuages::prelude::*;
+use cloud::{data::Model as Record, prelude::*};
+use nuages as cloud;
 use tempfile::tempdir;
 
-#[derive(Model)]
-#[model(name = "catalog.Tag", table = "catalog_tag")]
+#[derive(Record)]
+#[model(name = "catalog.Tag", table = "catalog_tag", crate = "cloud")]
 struct Tag {
     id: Key<Tag>,
     #[column(unique, max_len = 60)]

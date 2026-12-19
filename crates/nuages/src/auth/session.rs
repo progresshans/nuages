@@ -163,7 +163,11 @@ impl Auth {
 
     /// Re-authorize inside the caller's write transaction. Do not trust the
     /// earlier request snapshot after parsing or waiting for the write lock.
-    pub async fn actor_on(&self, conn: &mut SqliteConnection, session: &Session) -> Result<Actor> {
+    pub(crate) async fn actor_on(
+        &self,
+        conn: &mut SqliteConnection,
+        session: &Session,
+    ) -> Result<Actor> {
         self.resolve(conn, session.token())
             .await?
             .and_then(|s| s.actor)

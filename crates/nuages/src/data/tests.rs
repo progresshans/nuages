@@ -1,6 +1,7 @@
+use super::insert;
+use crate as cloud;
 use cloud::data::{Change, Entity, Filter, Key, Migrations, Model as Record, Query, Ref, Revision};
 use cloud::{Error, Result};
-use nuages as cloud;
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::tempdir;
@@ -54,17 +55,17 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     let all = Query::<Tag>::new(Filter::all());
     let text = "한😀".repeat(30);
     let existing =
-        Tag::insert(&mut db, TagCreate { name: text.clone() }.into_assignments()).await?;
+        insert::<Tag>(&mut db, TagCreate { name: text.clone() }.into_assignments()).await?;
     let id = existing.id;
     assert_eq!(serde_json::to_value(id)?, json!(id.to_string()));
     assert_eq!(existing.name, text);
     assert!(matches!(
-        Tag::insert(&mut db, vec![Tag::NAME.set(text.clone())]).await,
+        insert::<Tag>(&mut db, vec![Tag::NAME.set(text.clone())]).await,
         Err(Error::Duplicate)
     ));
     for invalid in [format!("{text}!"), "nul\0value".into()] {
         assert!(
-            Tag::insert(&mut db, vec![Tag::NAME.set(invalid.clone())])
+            insert::<Tag>(&mut db, vec![Tag::NAME.set(invalid.clone())])
                 .await
                 .is_err()
         );
@@ -78,7 +79,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     }
     let mut highest = 0;
     for name in ["Cafe", "cafe", "café", "café "] {
-        let row = Tag::insert(&mut db, vec![Tag::NAME.set(name.into())]).await?;
+        let row = insert::<Tag>(&mut db, vec![Tag::NAME.set(name.into())]).await?;
         highest = row.id.get();
     }
     assert_eq!(
@@ -134,7 +135,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
         tags.get(&mut db, kept.id).await?.slug.as_deref(),
         Some("slug")
     );
-    let new = v2::Tag::insert(&mut db, vec![v2::Tag::NAME.set("fresh".into())]).await?;
+    let new = insert::<v2::Tag>(&mut db, vec![v2::Tag::NAME.set("fresh".into())]).await?;
     assert!(new.id.get() > highest);
     assert_eq!(next.apply(&mut db).await?, 0);
     let display = Migrations::new(dir.path()).model::<Relabeled>();
@@ -156,7 +157,7 @@ async fn history_tampering_drift_and_unsupported_changes_stop_without_data_loss(
     let initial = Migrations::new(dir.path()).model::<v2::Tag>();
     let file = initial.make()?.unwrap();
     initial.apply(&mut db).await?;
-    let saved = v2::Tag::insert(&mut db, vec![v2::Tag::NAME.set("safe".into())]).await?;
+    let saved = insert::<v2::Tag>(&mut db, vec![v2::Tag::NAME.set("safe".into())]).await?;
     let original = std::fs::read_to_string(&file)?;
     std::fs::write(&file, format!("{original}\n"))?;
     assert!(matches!(
@@ -282,10 +283,10 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         values.push(Article::AUTHOR.set(Ref::new(author)));
         values
     };
-    let draft = Article::insert(&mut db, values(a, "Draft %_")).await?;
-    let hidden = Article::insert(&mut db, values(b, "Draft 22")).await?;
+    let draft = insert::<Article>(&mut db, values(a, "Draft %_")).await?;
+    let hidden = insert::<Article>(&mut db, values(b, "Draft 22")).await?;
     assert!(matches!(
-        Article::insert(&mut db, values(Key::new(9)?, "orphan")).await,
+        insert::<Article>(&mut db, values(Key::new(9)?, "orphan")).await,
         Err(Error::Constraint)
     ));
     assert!(
@@ -294,7 +295,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
             .await
             .is_err()
     );
-    let public = Article::insert(&mut db, values(b, "News")).await?;
+    let public = insert::<Article>(&mut db, values(b, "News")).await?;
     assert!(!Article::AUTHOR.field().create);
     assert!(!Article::PUBLISHED.field().update);
     assert!(!Article::VERSION.field().create);

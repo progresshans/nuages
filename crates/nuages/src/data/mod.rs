@@ -2,6 +2,8 @@
 //! belong to the service that owns the transaction, never to a SQL column.
 mod migration;
 mod query;
+#[cfg(test)]
+mod tests;
 mod transaction;
 mod types;
 
@@ -10,6 +12,7 @@ use crate::error::Error;
 pub use crate::error::Result;
 pub use migration::Migrations;
 pub use nuages_derive::{Model, schema};
+pub(crate) use query::insert;
 pub use query::{Assignment, Column, Filter, Order, Page, Query};
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};
@@ -20,7 +23,6 @@ pub use serde_json::Value as Json;
 pub use types::{Row, Store};
 
 use serde::{Deserialize, Serialize};
-use sqlx::SqliteConnection;
 
 /// A foreign key may point to a framework table with only a few selectable
 /// columns. Listing a column here does not expose it through a resource.
@@ -132,12 +134,5 @@ pub trait Model: Entity + Sized {
 
     fn assignment(field: &Field, value: Json) -> Result<Assignment<Self>> {
         Assignment::from_json(field, value)
-    }
-
-    fn insert(
-        conn: &mut SqliteConnection,
-        values: Vec<Assignment<Self>>,
-    ) -> impl Future<Output = Result<Self>> + Send {
-        query::insert(conn, values)
     }
 }

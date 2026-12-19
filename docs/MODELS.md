@@ -52,7 +52,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 
 매크로는 타입이 있는 열 `Tag::ID`와 `Tag::NAME`, 생성용 `TagCreate`, 수정용 `TagPatch`를 만든다. `TagPatch::default()`의 각 필드는 `Change::Keep`이다. 값을 바꾸려면 `Change::Set(value)`, NULL로 지우려면 NULL을 허용하는 필드에 `Change::Set(None)`을 쓴다.
 
-`Model`을 다른 이름으로 가져올 수 있고 Cargo 의존성 별칭도 해석한다. [Tag 테스트](../crates/nuages/tests/storage/tag.rs)는 `Model as Record`로 가져온 매크로와 `#[model]`의 `crate = "cloud"` 옵션으로 직접 지정한 런타임 경로를 함께 사용한다.
+`Model`을 다른 이름으로 가져올 수 있고 Cargo 의존성 별칭도 해석한다. [Tag 테스트](../crates/nuages/tests/storage/tag_app.rs)는 `Model as Record`로 가져온 매크로와 `#[model]`의 `crate = "cloud"` 옵션으로 직접 지정한 런타임 경로를 함께 사용한다.
 
 [`Transaction`](../crates/nuages/src/data/transaction.rs)은 앱에 등록한 저장 전용 모델만 다룬다. HTTP 리소스에 연결했거나 필수 감사를 선언한 모델은 중첩된 관계 존재 조건에서도 직접 조회할 수 없다. 게시판의 변경은 [권한과 감사를 적용하는 리소스 명령](../crates/nuages/src/resource/command.rs)을 거친다.
 
@@ -166,7 +166,7 @@ let page = tx.page(&query, 1, 10).await?;
 - SQL 식별자는 등록된 모델과 열에서만 얻고 방언에 맞게 인용한다. 값은 바인딩한다. 임의 쿼리 문자열을 필터 문법이나 SQL 식별자로 사용하지 않는다.
 - `get`은 기본 키가 범위 안에 없으면 `Error::NotFound`를 반환한다. 조건으로 한 건을 요구하는 `one`은 결과가 둘 이상이면 `Error::MultipleObjects`를 반환한다. `first`는 안정 정렬 후 선택값을 반환한다.
 - `page`는 범위·필터를 적용한 뒤 유일한 보조 정렬 키를 더한다. 기본은 한 행을 더 읽어 다음 페이지 유무를 얻는다. 전체 건수는 요청 시에만 조회한다. 깊은 페이지를 위해 정렬·방향·필터 범위에 묶인 커서를 별도로 설계한다.
-- 게시판은 작성자 이름을 JOIN으로 함께 읽고 권한 범위 안의 초안 수를 집계한다. 작성자별로 보이는 글이 있는지 확인하는 EXISTS는 [ORM 테스트](../crates/nuages/tests/storage/tag.rs)에 있다.
+- 게시판은 작성자 이름을 JOIN으로 함께 읽고 권한 범위 안의 초안 수를 집계한다. 작성자별로 보이는 글이 있는지 확인하는 EXISTS는 [ORM 테스트](../crates/nuages/src/data/tests.rs)에 있다.
 
 다중 관계·고급 집계·커서는 다음 기준으로 확장한다.
 

@@ -39,7 +39,7 @@ impl Accounts {
         self.model.table
     }
 
-    pub fn schema(&self) -> Result<String> {
+    pub(crate) fn schema(&self) -> Result<String> {
         Ok(UserTable::new(self)?.render(SCHEMA).into_owned())
     }
 }

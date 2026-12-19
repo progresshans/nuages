@@ -7,7 +7,7 @@
 | 어디서 확인할까 | 지금 확인할 수 있는 동작 |
 | --- | --- |
 | [사용자 흐름](../examples/board/tests/flows) | 로그인과 권한 회수, 폼과 API, 게시와 일괄 처리, 두 세션의 충돌, 실패 시 감사·예약 작업 롤백, 복구 메일과 이미지 교체 |
-| [저장 사례](../crates/nuages/tests/storage) | 작성자가 없는 Tag의 CRUD와 열 추가 후 데이터 보존, 재적용, 관계 조건과 집계 |
+| [저장 사례](../crates/nuages/src/data/tests.rs)와 [앱](../crates/nuages/tests/storage) | 작성자가 없는 Tag의 CRUD와 열 추가 후 데이터 보존, 재적용, 관계 조건과 집계 |
 | [다른 앱](../crates/nuages/tests/custom_app.rs) | 사용자 정의 계정과 모델, 이름이 다른 버전 필드, 읽기 전용 표현, 요청 안의 캐시와 관계 조회 횟수 |
 | [React 예제](../examples/react/README.md) | API 명세를 읽어 로그인, 글 목록과 부분 수정, 두 탭에서 충돌한 필드의 선택과 재저장 |
 

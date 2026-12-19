@@ -299,7 +299,7 @@ impl<M: Entity> Query<M> {
         sql
     }
 
-    pub async fn count(&self, conn: &mut SqliteConnection) -> Result<i64> {
+    pub(crate) async fn count(&self, conn: &mut SqliteConnection) -> Result<i64> {
         Ok(self
             .select("SELECT COUNT(*)")
             .build_query_scalar()
@@ -307,7 +307,7 @@ impl<M: Entity> Query<M> {
             .await?)
     }
 
-    pub async fn exists(&self, conn: &mut SqliteConnection) -> Result<bool> {
+    pub(crate) async fn exists(&self, conn: &mut SqliteConnection) -> Result<bool> {
         Ok(self
             .select("SELECT EXISTS(SELECT 1")
             .push(")")
@@ -316,7 +316,7 @@ impl<M: Entity> Query<M> {
             .await?)
     }
 
-    pub async fn keys(&self, conn: &mut SqliteConnection) -> Result<Vec<Key<M>>> {
+    pub(crate) async fn keys(&self, conn: &mut SqliteConnection) -> Result<Vec<Key<M>>> {
         let mut sql = self.select("SELECT q0.id");
         self.order(&mut sql);
         sql.build_query_scalar()
@@ -441,7 +441,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn insert<M: Model>(
+pub(crate) async fn insert<M: Model>(
     conn: &mut SqliteConnection,
     values: Vec<Assignment<M>>,
 ) -> Result<M> {
@@ -540,7 +540,7 @@ impl<M: Model> Query<M> {
         Ok(sql)
     }
 
-    pub async fn get(&self, conn: &mut SqliteConnection, id: Key<M>) -> Result<M> {
+    pub(crate) async fn get(&self, conn: &mut SqliteConnection, id: Key<M>) -> Result<M> {
         M::decode(&Row(self
             .rows(None, Some(id), None)?
             .build()
@@ -548,7 +548,7 @@ impl<M: Model> Query<M> {
             .await?))
     }
 
-    pub async fn get_with(
+    pub(crate) async fn get_with(
         &self,
         conn: &mut SqliteConnection,
         id: Key<M>,
@@ -559,7 +559,7 @@ impl<M: Model> Query<M> {
         decode_join(&Row(sql.build().fetch_one(conn).await?))
     }
 
-    pub async fn one(&self, conn: &mut SqliteConnection) -> Result<M> {
+    pub(crate) async fn one(&self, conn: &mut SqliteConnection) -> Result<M> {
         let mut rows = self
             .rows(None, None, Some((2, 0)))?
             .build()
@@ -571,7 +571,7 @@ impl<M: Model> Query<M> {
         M::decode(&Row(rows.pop().ok_or(Error::NotFound)?))
     }
 
-    pub async fn first(&self, conn: &mut SqliteConnection) -> Result<Option<M>> {
+    pub(crate) async fn first(&self, conn: &mut SqliteConnection) -> Result<Option<M>> {
         self.rows(None, None, Some((1, 0)))?
             .build()
             .fetch_optional(conn)
@@ -580,7 +580,7 @@ impl<M: Model> Query<M> {
             .transpose()
     }
 
-    pub async fn all(&self, conn: &mut SqliteConnection) -> Result<Vec<M>> {
+    pub(crate) async fn all(&self, conn: &mut SqliteConnection) -> Result<Vec<M>> {
         self.rows(None, None, None)?
             .build()
             .fetch_all(conn)
@@ -590,7 +590,7 @@ impl<M: Model> Query<M> {
             .collect()
     }
 
-    pub async fn page(
+    pub(crate) async fn page(
         &self,
         conn: &mut SqliteConnection,
         number: u32,
@@ -599,7 +599,7 @@ impl<M: Model> Query<M> {
         self.read_page(conn, number, size, None, M::decode).await
     }
 
-    pub async fn page_with(
+    pub(crate) async fn page_with(
         &self,
         conn: &mut SqliteConnection,
         number: u32,
@@ -670,7 +670,7 @@ impl<M: Model> Query<M> {
         Err(Error::NotFound)
     }
 
-    pub async fn update(
+    pub(crate) async fn update(
         &self,
         conn: &mut SqliteConnection,
         id: Key<M>,
@@ -705,7 +705,7 @@ impl<M: Model> Query<M> {
         }
     }
 
-    pub async fn delete(
+    pub(crate) async fn delete(
         &self,
         conn: &mut SqliteConnection,
         id: Key<M>,

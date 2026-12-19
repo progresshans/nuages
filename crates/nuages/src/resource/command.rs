@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::{Action, Policy, Resource, bind::expected};
 use crate::{
     Error, Result,
-    data::Key,
+    data::{Key, insert},
     effects::Event,
     input::{self, Fields},
     web::Context,
@@ -58,7 +58,7 @@ impl<M: Policy> Resource<M> {
                 }
                 let values = Self::bind(&actor, None, &ctx.data, ctx.form)?;
                 let fields = values.iter().map(|v| v.field().name).collect::<Vec<_>>();
-                let row = M::insert(&mut tx, values).await?;
+                let row = insert(&mut tx, values).await?;
                 (row.id(), "create", fields, row.revision(), false, false)
             }
             _ => {

@@ -354,7 +354,7 @@ impl Migrations {
         Ok((history, applied?))
     }
 
-    pub async fn status(&self, conn: &mut SqliteConnection) -> Result<String> {
+    pub(crate) async fn status(&self, conn: &mut SqliteConnection) -> Result<String> {
         let (history, applied) = self.inspect(conn).await?;
         let mut output = String::new();
         for (entry, checksum) in history.entries {
@@ -368,7 +368,7 @@ impl Migrations {
         Ok(output)
     }
 
-    pub async fn plan(&self, conn: &mut SqliteConnection) -> Result<String> {
+    pub(crate) async fn plan(&self, conn: &mut SqliteConnection) -> Result<String> {
         let (history, applied) = self.inspect(conn).await?;
         if applied == history.entries.len() {
             return Ok("No pending migrations.".into());
@@ -389,7 +389,7 @@ impl Migrations {
         Ok(output)
     }
 
-    pub async fn check(&self, conn: &mut SqliteConnection) -> Result<()> {
+    pub(crate) async fn check(&self, conn: &mut SqliteConnection) -> Result<()> {
         let (history, applied) = self.inspect(conn).await?;
         if applied < history.entries.len() {
             return Err(Error::Schema(
@@ -399,7 +399,7 @@ impl Migrations {
         Ok(())
     }
 
-    pub async fn apply(&self, conn: &mut SqliteConnection) -> Result<usize> {
+    pub(crate) async fn apply(&self, conn: &mut SqliteConnection) -> Result<usize> {
         let history = self.ready()?;
         let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
         let result = Self::execute(&history, &mut tx).await;

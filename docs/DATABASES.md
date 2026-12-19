@@ -17,7 +17,7 @@ PostgreSQL과 MySQL InnoDB는 [P1](ROADMAP.md)의 이식성 목표다. 아래의
 | 범용 배포 | 포함된 드라이버 중 시작 시 설정으로 하나 선택 | DB 종류와 주소가 맞지 않거나 드라이버가 빠졌으면 명확한 오류로 시작을 중단한다. |
 | 여러 DB 동시 사용 | 연결 이름을 예약하고 후속 구현 | 요청 도중 암묵적 전환 금지. DB 간 FK·JOIN·분산 커밋을 자동 제공하지 않는다. |
 
-현재 빌드는 SQLx의 SQLite 드라이버를 사용한다. 여러 DB를 지원할 때는 내부 실행기에서 풀과 연결을 선택하고 `postgres`, `mysql`, `sqlite` 기능을 합쳐 켤 수 있게 설계한다. 어댑터가 한 전역 타입 별칭을 서로 다르게 정의하면 기능 조합이 깨진다. 공통 인터페이스는 풀별로 구현하고 필요하면 시작 시 enum으로 선택한다. [Cargo의 기능 결합](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification)
+현재 빌드는 SQLx의 SQLite 드라이버를 사용한다. 앱에서 저장 전용 모델은 `Application::transaction`, 이력 적용은 `Project::migration_command`로 실행한다. SQLx 연결을 받는 실행 메서드는 크레이트 내부에 둔다. 웹에서 사용하는 모델은 [공통 쓰기 명령](../crates/nuages/src/resource/command.rs)으로 권한과 감사를 처리한다. 여러 DB를 지원할 때는 내부 실행기에서 풀과 연결을 선택하고 `postgres`, `mysql`, `sqlite` 기능을 합쳐 켤 수 있게 설계한다. 어댑터가 한 전역 타입 별칭을 서로 다르게 정의하면 기능 조합이 깨진다. 공통 인터페이스는 풀별로 구현하고 필요하면 시작 시 enum으로 선택한다. [Cargo의 기능 결합](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification)
 
 앱은 논리적 연결 이름과 필요한 트랜잭션 수준을 전달한다. 설정에는 드라이버, 주소, TLS와 인증서, 풀 대기, 최대 연결, 연결 수명, 세션 초기화, 질의 시간 제한을 분리한다. 운영 설정이 누락되거나 연결이 실패하면 임의의 로컬 파일로 대체하지 않는다. 로그와 진단에서 URL 내부 비밀번호를 제거한다.
 
@@ -137,7 +137,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 
 ### 자동 감지 범위
 
-- [Tag v1에서 v2로 변경하는 예](../crates/nuages/tests/storage/tag.rs)에서는 `id`와 고유한 `name`으로 만든 테이블에 `slug: Option<String>`을 추가한다. `ALTER TABLE ... ADD COLUMN`을 적용한 뒤에도 키와 이름이 유지되고 기존 행의 `slug`는 NULL이다. 레이블·입력 설정·표시 필드만 바꾸면 새 파일이 생기지 않는다.
+- [Tag v1에서 v2로 변경하는 예](../crates/nuages/src/data/tests.rs)에서는 `id`와 고유한 `name`으로 만든 테이블에 `slug: Option<String>`을 추가한다. `ALTER TABLE ... ADD COLUMN`을 적용한 뒤에도 키와 이름이 유지되고 기존 행의 `slug`는 NULL이다. 레이블·입력 설정·표시 필드만 바꾸면 새 파일이 생기지 않는다.
 - [현재 변경 계산](../crates/nuages/src/data/migration/schema.rs)은 새 모델·모듈 생성과 기본값 및 고유성 제약이 없는 NULL 허용 열 추가를 지원한다. 필수 열 추가, 이름 변경, 삭제, 타입·제약 변경은 중단한다. 적용된 이력을 고치거나 테이블을 재생성해 우회하지 않는다.
 - 같은 선행 상태에서 여러 사람이 변경했다면 이미 적용된 파일은 보존한다. 미적용 변경은 선언을 합친 뒤 순서와 의존성을 다시 확인한다. 같은 번호의 파일을 자동으로 덮어쓰지 않는다.
 
