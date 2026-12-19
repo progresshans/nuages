@@ -12,6 +12,8 @@
 | 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
 | 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
 | 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
+| 선택값·행사 안내 | `cargo test --locked -p agenda --test agenda` |
+| 독립 서비스의 경로·조회 인자 | `cargo test --locked -p nuages --test storage routes::` |
 | 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
 | CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new` |
 | 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --features sqlite --test flows` |

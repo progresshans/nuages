@@ -4,7 +4,7 @@
 
 ## 앱의 실제 진입점
 
-[Cargo 작업 공간](../Cargo.toml)은 프레임워크·derive·CLI와 [Board](../examples/board/src)·[Shop](../examples/shop/src)을 관리한다. [라이브러리](../crates/nuages/src/lib.rs)가 사용자 API를 내보내고, [derive](../crates/nuages-derive/src/lib.rs)가 모델과 타입이 있는 열을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 [Board](../examples/board/src/lib.rs)를 새 프로젝트에 복사한다. 나머지 명령은 해당 프로젝트의 실행 파일로 전달해 앱 등록과 설정을 공유한다.
+[Cargo 작업 공간](../Cargo.toml)은 프레임워크·derive·CLI와 [Board](../examples/board/src)·[Shop](../examples/shop/src)·[Agenda](../examples/agenda/src)를 관리한다. [라이브러리](../crates/nuages/src/lib.rs)가 사용자 API를 내보내고, [derive](../crates/nuages-derive/src/lib.rs)가 모델과 타입이 있는 열을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 [Board](../examples/board/src/lib.rs)를 새 프로젝트에 복사한다. 나머지 명령은 해당 프로젝트의 실행 파일로 전달해 앱 등록과 설정을 공유한다.
 
 [App](../crates/nuages/src/app.rs)은 선언을 모은다. `App::project`가 경로·모델·옵션을 검사하고 변경 이력과 OpenAPI를 구성한다. 이 단계에는 DB가 필요 없다. `Project::start`가 선택한 DB의 실제 이력을 확인하고 연결 풀, 인증, 로컬 저장소와 라우터를 열어 `Application`을 돌려준다. `Application::client`로 같은 라우터를 직접 호출할 수 있다. [앱 명령](../crates/nuages/src/commands.rs)의 `run`은 한 번 바인딩한 리스너로 서버를 시작한다.
 
@@ -119,7 +119,7 @@ ORM은 앱 내부의 모델·쿼리 계층이다. 모델 선언과 쿼리 조립
 | 사용처 | P5에서 가능한 경로 | 확장 시 유지할 책임 |
 | --- | --- | --- |
 | 단일 모델의 화면·API | [리소스](../crates/nuages/src/resource/mod.rs)가 필드·표시·정책과 생성·수정을 연결한다. | 폼·JSON은 전송 형식을 해석한다. 필드 변환과 업무 검증은 같은 입력 정의를 쓰고 저장 명령이 버전·권한·감사를 소유한다. |
-| 직접 작성한 뷰 | 등록된 목록에서 [ListView](../crates/nuages/src/resource/read.rs)로 허용된 결과를 읽는다. | [P10 작업별 교체](API.md#p10-자동-처리를-교체하는-경계)에서 직접 작성한 생성·수정 뷰도 허용된 작업만 받는다. |
+| 직접 작성한 뷰 | 등록된 목록에서 [ListView](../crates/nuages/src/resource/read.rs)로 허용된 결과를 읽는다. P6부터 [공개 HTML과 JSON](API.md#등록된-모델로-공개-안내-만들기)에도 바인딩할 수 있다. | [P10 작업별 교체](API.md#p10-자동-처리를-교체하는-경계)에서 직접 작성한 생성·수정 뷰도 허용된 작업만 받는다. |
 | 여러 모델의 업무 | [Command](../crates/nuages/src/service.rs)가 트랜잭션과 주체를 제공한다. 앱에서 회원 자격과 입력·응답·필수 기록을 조합한다. | 트랜잭션의 주인을 하나로 둔다. 조직과 감사 정보를 하위 작업에 전달하고, 업무 중 독립 커밋이나 임의 권한 상승을 허용하지 않는다. |
 | 새 도구·공급자 | 외부 패키지의 타입은 해당 기능 구현 안에 둔다. | 새 앱의 차이는 앱 설정에 두고 로그인 이름·조직·통화·파일 종류를 공통 모델의 필수 열로 만들지 않는다. |
 

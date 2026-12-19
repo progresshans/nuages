@@ -8,13 +8,13 @@ Nuages is an independent, open-source web framework for Rust. Start with a Rust 
 
 Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust 풀스택 웹 프레임워크**다. Rust 구조체에 필드와 관계를 한 번 정의하고, 같은 모델에 폼과 API, 관리 화면을 연결한다. 앱이 커지면 필요한 화면이나 동작만 직접 작성할 수 있도록 설계한다.
 
-**Development preview · 0.1.0-dev** · Run Board and Shop on SQLite, PostgreSQL or MySQL from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
+**Development preview · 0.1.0-dev** · Try Agenda with SQLite, or run Board and Shop on SQLite, PostgreSQL or MySQL from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-**현재 제한** · 자동 HTML 폼에서 선택 정수를 비우면 저장이 거부될 수 있고, 입력하지 않은 미결정 불리언이 거짓으로 바뀔 수 있다. 사용자 정의 서비스 경로는 로그인과 숫자 키를 전제로 한다. 기존 테이블의 타입·제약 변경도 제한된다. [실제로 확인한 사례](docs/RESEARCH.md#p5-범용성-검토)와 [다음 구현](docs/ROADMAP.md#지금)을 먼저 확인할 수 있다.
+**P6에서 추가한 기능** · [Agenda](examples/agenda/README.md)에서 선택 입력을 보존하는 일반·관리 폼과 로그인 없이 읽는 행사 안내를 사용해 볼 수 있다. [공개 주소와 검색](docs/WEB.md#p6-공개-경로와-입력-선언)을 명시하면 이전 로그인 경로는 그대로 유지된다. [기존 테이블 변경](docs/DATABASES.md#자동-감지-범위)과 [향후 구현할 타입](docs/DATABASES.md#p7-타입별-왕복과-호환)에는 아직 제한이 있다.
 
 ## Run your first app
 
@@ -126,7 +126,7 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 ## 개발 원칙
 
-- 한 앱의 실제 사용 흐름을 작게 연결한다. 독립된 작업은 병행하고 공유하는 타입·권한·저장 의미의 담당은 한 곳으로 정한다. Board와 Shop에서 바뀐 공통 동작을 확인한다.
+- 한 앱의 실제 사용 흐름을 작게 연결한다. 독립된 작업은 병행하고 공유하는 타입·권한·저장 의미의 담당은 한 곳으로 정한다. Board·Shop·Agenda 중 영향받는 경로를 확인한다.
 - 작은 변경은 작은 검사로 끝낸다. 수정할 때마다 모든 DB·운영체제·빌드 모드를 실행하지 않는다. 권한 우회, 데이터 손상, 롤백 실패 위험은 해당 실제 환경에서 확인한다.
 - 앱 코드, HTTP 동작, 저장 데이터와 운영 방식의 호환성을 함께 본다. 내부 구현은 근거가 있으면 바꾼다.
 - 문서상 채택, 실험에서 확인한 동작, 이 저장소에서 구현한 기능, 배포를 서로 구분한다.

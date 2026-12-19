@@ -8,7 +8,7 @@ Nuages는 Django에서 영감을 받은 독립 Rust 풀스택 웹 프레임워�
 
 ## 시작과 범위
 
-1. [현재 위치](docs/ROADMAP.md)에서 이번에 완성할 사용자 동작을 하나 고르고 관련 문서만 읽는다. [Board](examples/board/src)는 HTML·JSON·관리자가 같은 글을 처리하는 앱이고 [Tag](crates/nuages/tests/storage)는 저장 동작을 따로 확인하는 사례다. P5 검토에서 드러난 제약과 [P6 이후 계획](docs/ROADMAP.md#p6-이후-개발-순서)을 구분한다. 배경이 필요할 때만 [연구 근거](docs/RESEARCH.md)를 연다.
+1. [현재 위치](docs/ROADMAP.md)에서 이번에 완성할 사용자 동작을 하나 고르고 관련 문서만 읽는다. [Board](examples/board/src)는 HTML·JSON·관리자가 같은 글을 처리하는 앱이고 [Tag](crates/nuages/tests/storage)는 저장 동작을 따로 확인하는 사례다. [Agenda](examples/agenda/src)는 선택 입력과 공개 경로 예제다. P5 검토와 [현재 구현·후속 계획](docs/ROADMAP.md#p6-이후-개발-순서)을 구분한다. 배경이 필요할 때만 [연구 근거](docs/RESEARCH.md)를 연다.
 2. 요청한 결과와 영향을 받는 공개 동작을 정한다. 설계·리서치 요청과 구현·배포 요청을 구분한다. 사용자 변경을 보존한다.
 3. 작업이 끝나면 변경한 공개 동작과 관련된 문서만 갱신한다. 다음 사람이 시작할 지점이 바뀌었을 때만 로드맵을 바꾼다. 현재 후보의 환경과 제한은 [배포 검토](docs/RELEASE.md)에서 확인한다.
 

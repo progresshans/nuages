@@ -48,7 +48,7 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 
 ### 앱이 작성한 API 경로
 
-[Shop 라우트](../examples/shop/src/routes.rs)는 `App::route`로 [서비스 경로](../crates/nuages/src/route.rs)를 등록한다. `Route::get`, `Route::post`, `Route::image`는 로그인한 사용자에게만 열리며 동적 경로 인자는 양의 정수 키다. `ctx.path_key::<Product>("id")?`처럼 대상 모델을 지정해 읽는다.
+[Shop 라우트](../examples/shop/src/routes.rs)는 `App::route`로 [서비스 경로](../crates/nuages/src/route.rs)를 등록한다. Shop은 모든 서비스에 기본 인증과 양의 정수 키를 사용한다. 새로운 조회 경로는 공개 여부와 인자 종류를 직접 선택할 수 있다. `ctx.path_key::<Product>("id")?`처럼 대상 모델을 지정해 읽는다.
 
 | 선언 | 입력과 응답 |
 | --- | --- |
@@ -61,18 +61,46 @@ JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없
 
 ### P6 공개 경로와 입력 선언
 
-**현재** · 위 서비스 경로의 [요청 검사](../crates/nuages/src/web/dispatch.rs)는 인증, 양의 정수 인자, 정해진 조회 변수만 허용한다. 이름을 `{slug}`로 바꿔도 문자열을 받을 수 없다. [검토 사례](RESEARCH.md#p5-범용성-검토)의 401·404·400은 실제 계약과 일치한다. 공개 게시글을 읽는 자동 리소스와 구분한다.
+[P5에서 확인한 제약](RESEARCH.md#p5-범용성-검토)을 줄이기 위해 [서비스 경로](../crates/nuages/src/route.rs)에 공개 여부와 [인자 규칙](../crates/nuages/src/route/params.rs)을 선언한다. 아래 앱은 계정 등록 없이 동작한다. 프로젝트의 DB 준비는 다른 앱처럼 `migrations apply`로 한다.
 
-**목표** · 계정 없는 앱에도 공개 안내 페이지를 등록할 수 있도록 공개 여부, 경로 인자의 타입, 허용하는 쿼리 이름·반복 여부와 응답 형식을 명시한다. 기존 `Route::get`과 `Route::post`의 인증 요구와 정수 키는 유지한다. 명시한 공개 GET 한 건이 다른 경로나 쓰기를 열지 않는다.
+```rust
+use nuages::prelude::*;
+use serde_json::json;
 
-| 선언 의도 | 사용자에게 보일 결과 |
+pub fn app() -> App {
+    App::new("Guide").route(
+        Route::get(
+            "guide",
+            "/guide/{slug}/",
+            || json!({"type": "object"}),
+            |ctx| async move {
+                let slug = ctx.param("slug")?;
+                let q = ctx.query::<&str>("q")?.unwrap_or("");
+                let url = ctx.url_for_query("guide", &[("slug", slug)], &[("q", q)])?;
+                ctx.json(json!({"slug": slug, "q": q, "url": url}))
+            },
+        )
+        .public()
+        .slug("slug")
+        .query("q"),
+    )
+}
+```
+
+위 경로에 `GET /guide/jazz/?q=live`를 보내면 `slug`는 `jazz`, `q`는 `live`이고 생성한 URL은 요청 주소와 같다. [독립 라우트 검사](../crates/nuages/tests/storage/routes.rs)는 계정 없는 앱, 한글과 특수문자 왕복, 언어 전환과 인증 기본값을 확인한다.
+
+| 선언 | 동작 |
 | --- | --- |
-| 공개 행사 안내 · 문자열 slug, 선택 검색어 q | 비로그인 `GET /guide/jazz/?q=live`가 200을 반환하고 뷰는 검증한 두 값을 받는다. 역방향 URL은 인자를 한 번만 인코딩한다. |
-| 선언과 맞지 않는 값 | 경로 인자 불일치는 404, 잘못된 쿼리 타입·허용하지 않은 중복은 400으로 구분한다. 선언하지 않은 쿼리를 무시하지 않는다. |
-| 기존 로그인 서비스 | 익명 요청은 계속 401이다. 양의 정수 키 제약, 읽기 전용 명령과 쿠키 기반 변경의 CSRF 검사를 유지한다. |
-| HTML·JSON·명세 | 이름·경로·메서드·입력·정책을 한 번 등록한다. HTML은 템플릿과 역방향 URL, API는 OpenAPI와 실제 처리에 같은 선언을 사용한다. |
+| 기본값과 `.public()` | 기본은 로그인 필요다. 명시한 GET과 그 HEAD만 익명으로 열 수 있다. POST에서 공개 설정은 구성 오류다. 공개 조회도 사용자별 데이터 정책을 유지하고 기존 쿠키 변경 요청에는 CSRF 검사가 적용된다. |
+| `.slug("slug")`, `.segment("name")` | slug는 영문자·숫자·하이픈·밑줄, segment는 UTF-8 한 구간이다. 빈 구간·점 경로·구분자·제어 문자는 허용하지 않는다. 명시하지 않은 동적 인자는 양의 정수 키다. 불일치 시 404다. |
+| `.query("q")` | 선택 문자열 한 개다. `QueryParam::text`·`integer`·`boolean`은 문자열·부호 있는 64비트 정수·`true` 또는 `false`를 받는다. `.required()`는 키를 요구한다. 빈 문자열도 제출된 텍스트다. |
+| `.query(QueryParam::text("tag").repeated())` | 반복 키 순서를 유지한다. `ctx.query::<Vec<&str>>("tag")?`로 읽는다. 한 건이어도 목록이다. 선택 키 누락은 `None`이다. 형식 오류·필수 키 누락·미등록 키·허용하지 않은 중복은 400이다. |
+| `.paged()`와 언어 | `page`는 1부터 시작하는 페이지, `lang`은 `ko`·`en` 전용이다. 둘을 일반 조회 인자로 재등록할 수 없다. 커스텀 HTML 템플릿은 언어 전환 시 선언된 조회값을 보존한다. |
+| `ctx.url_for_query` | 서비스 경로 이름과 디코딩된 경로·조회 쌍을 받는다. 입력과 같은 규칙을 적용하고 한 번 인코딩한다. 조회값이 필요 없으면 `ctx.url_for`를 쓴다. |
+| `Route::page` | HTML GET을 등록한다. `ctx.template("guide.html", data)`는 등록된 템플릿에 `page`로 값을 제공한다. HTML은 OpenAPI와 API 전용 앱의 경로에서 제외한다. |
+| `Resource::view` | [Agenda](../examples/agenda/src/lib.rs)의 `Route::list`와 `Route::list_page`는 같은 `ListView` 정책과 조회 스키마를 사용한다. 두 경로에 페이지 처리가 기본으로 포함된다. 읽기 전용 리소스는 자동 목록·상세 경로 없이도 등록할 수 있다. |
 
-정적 경로와 동적 인자의 우선순위, 이름 충돌, HEAD·OPTIONS·405 처리는 기존 규칙을 따른다. 주소를 문자열로 조합하는 앱별 우회나 모든 경로에서의 무조건적인 익명 허용을 피한다.
+경로 이름과 패턴, 중복 인자, 공개 설정은 앱을 구성할 때 검사한다. [OpenAPI](../crates/nuages/src/spec.rs)는 JSON 경로에서 같은 선언을 읽는다. 계정 모듈이 있으면 공개 API에는 익명과 세션 두 경우를, 보호된 API에는 세션을 표시한다. 입력 포맷과 인증의 기본 원칙은 [요청 수명](#2-요청-수명)을 따른다.
 
 ### 서비스 명령의 읽기와 쓰기
 
@@ -166,7 +194,7 @@ JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없
 - [HTML 렌더러](../crates/nuages/src/ui/mod.rs)는 확장자가 없는 프로젝트 템플릿까지 HTML 자동 이스케이프를 적용한다. `Resource::detail_template`으로 이름을 선택하고 `App::template`으로 내용을 등록한다. HTML을 켠 앱에서 선택한 상세 템플릿이 없거나 문법이 잘못되면 앱 구성 단계에서 실패한다.
 - 외부 모델에 `Policy<MySite>`를 구현한 앱은 `Resource::<Article, MySite>`와 `ListView<Article, MySite>`로 같은 정책을 선택한다. `narrow`는 호출할 때마다 기존 조건에 AND로 추가된다. HTML과 JSON은 행·필드 정책을 통과한 데이터만 받는다. [Press 정책과 템플릿](API.md#다른-크레이트의-모델에-프로젝트-정책-적용하기)
 - 폼은 초기값과 제출값, 권한으로 허용한 입력, 위젯, 필드·객체 오류를 묶는다. 검증 실패는 원래 화면에서 수정할 수 있게 하고 비밀번호와 접근 토큰을 다시 채우지 않는다.
-- P5에서는 선택 불리언을 이진 체크박스로 표시해 미결정 상태를 잃을 수 있다. 빈 선택 정수와 메모도 [P6 저장 규칙](MODELS.md#p6-선택-입력의-저장-의미)을 따른 수정이 필요하다. 복수 선택·목록 입력을 추가할 때는 오류 위치를 보존한다. 레이블 연결, 키보드 이동, 오류 요약과 해당 입력으로 이동하는 경로를 기본 위젯에 둔다. [레이블](https://www.w3.org/WAI/tutorials/forms/labels/) · [오류 안내](https://www.w3.org/WAI/tutorials/forms/notifications/)
+- [선택 입력의 저장 규칙](MODELS.md#p6-선택-입력의-저장-의미)에 따라 미결정·예·아니요를 별도로 표시하고, 빈 메모는 값 없음과 빈 문자열을 구별한다. 복수 선택·목록 입력을 추가할 때는 오류 위치를 보존한다. 레이블 연결, 키보드 이동, 오류 요약과 해당 입력으로 이동하는 경로를 기본 위젯에 둔다. [레이블](https://www.w3.org/WAI/tutorials/forms/labels/) · [오류 안내](https://www.w3.org/WAI/tutorials/forms/notifications/)
 - 서버가 Unicode scalar로 정한 길이를 HTML `maxlength`에 그대로 복사하지 않는다. UTF-16과의 차이를 고려하고 한글 입력 조합 도중 잘라내지 않는다. 한국어·영어의 메시지가 달라도 필드 경로와 오류 코드는 같다. [문자열 길이와 HTML](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#attr-fe-maxlength)
 - 관리 화면은 등록한 리소스의 목록, 검색, 필터, 생성·수정과 허용된 작업을 제공한다. 직원 자격과 `can_admin`이 모두 필요하다. 관리 목록은 정책으로 허용된 열을 표시하고, `Admin::column`으로 열을 지정하면 선언한 순서대로 보여 준다. 감사 기록 전용 화면은 아직 없다.
 - 일괄 승인은 선택한 항목마다 `selected=id:version`을 반복해 제출한다. 중복 ID를 거부하고 개별 승인 명령과 같은 권한·버전·감사·알림 처리를 호출한다. 항목별 트랜잭션과 성공·거부·충돌을 구분하며 숨겨진 대상의 존재를 알리지 않는다. 선택 전체를 한 SQL로 갱신하지 않는다.

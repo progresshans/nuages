@@ -1,0 +1,305 @@
+//! Interactions between generated forms, the admin, a public guide and its API.
+//! All requests use the application's own router and a private SQLite file.
+#![cfg(feature = "sqlite")]
+
+use nuages::{Application, Client, Result};
+#[cfg(feature = "html")]
+use serde_json::Value;
+use serde_json::json;
+use tempfile::TempDir;
+
+async fn fixture() -> Result<(TempDir, Application, Client)> {
+    let root = tempfile::Builder::new().rand_bytes(24).tempdir()?;
+    let p = agenda::app().project(root.path())?;
+    p.migration_command("make").await?;
+    p.migration_command("apply").await?;
+    let app = p.start().await?;
+    let password = root.path().file_name().unwrap().to_str().unwrap();
+    let staff = app.auth()?.create_user("organizer", password).await?;
+    app.auth()?
+        .provision_staff(staff.id, "organizers", "agenda.manage")
+        .await?;
+    let mut client = app.client();
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"organizer","password":password}),
+        )
+        .await?
+        .expect_status(200);
+    Ok((root, app, client))
+}
+
+#[cfg(feature = "html")]
+async fn record(c: &mut Client) -> Result<Value> {
+    c.get("/api/events/1/").await?.expect_status(200).json()
+}
+#[cfg(feature = "html")]
+fn edit<'a>(title: &'a str, version: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("title", title),
+        ("version", version),
+        ("room", "A"),
+        ("track", "jazz"),
+    ]
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn form_admin_and_json_keep_empty_null_zero_and_false_distinct() -> Result<()> {
+    let (_root, app, mut c) = fixture().await?;
+    let form = c.get("/events/new/").await?.expect_status(200);
+    for name in ["approved", "note:blank"] {
+        assert!(form.text()?.contains(&format!("name=\"{name}\"")));
+    }
+    c.post_form(
+        "/events/new/",
+        &[
+            ("title", "First"),
+            ("room", "A"),
+            ("track", "jazz"),
+            ("seats", ""),
+            ("note", ""),
+            ("note:blank", "null"),
+            ("approved", ""),
+        ],
+    )
+    .await?
+    .expect_status(303);
+    let first = record(&mut c).await?;
+    assert_eq!(
+        first,
+        json!({"id":"1","title":"First","room":"A","track":"jazz",
+        "seats":null,"note":null,"approved":null,"version":1})
+    );
+
+    let url = "/events/1/edit/";
+    let admin = "/admin/events/1/change/";
+    // Also accept an old form without the new controls.
+    let mut fields = edit("Renamed", "1");
+    fields.extend([("seats", ""), ("note", "")]);
+    c.post_form(url, &fields).await?.expect_status(303);
+    let mut expected = first;
+    expected["title"] = "Renamed".into();
+    expected["version"] = 2.into();
+    assert_eq!(record(&mut c).await?, expected);
+
+    let mut fields = edit("Renamed", "2");
+    fields.extend([
+        ("seats", "0"),
+        ("approved", "0"),
+        ("note", ""),
+        ("note:blank", "empty"),
+    ]);
+    c.post_form(admin, &fields).await?.expect_status(303);
+    let state = record(&mut c).await?;
+    assert_eq!(state["seats"], "0");
+    assert_eq!(state["note"], "");
+    assert_eq!(state["approved"], false);
+    assert_eq!(state["version"], 3);
+
+    // JSON omission preserves the other fields. A stale form cannot undo the change.
+    c.patch_json("/api/events/1/", json!({"version":3,"note":"private"}))
+        .await?
+        .expect_status(200);
+    c.post_form(url, &fields).await?.expect_status(409);
+    let before = record(&mut c).await?;
+    assert_eq!(before["approved"], false);
+    assert_eq!(before["seats"], "0");
+    assert_eq!(before["note"], "private");
+    let mut fields = edit("Changed", "4");
+    fields.extend([
+        ("seats", "-2"),
+        ("approved", "1"),
+        ("note", ""),
+        ("note:blank", "empty"),
+    ]);
+    let invalid = c.post_form(admin, &fields).await?.expect_status(422);
+    assert!(invalid.text()?.contains("data-code=\"too_small\""));
+    assert!(invalid.text()?.contains("value=\"empty\" selected"));
+    assert_eq!(record(&mut c).await?, before);
+
+    let mut fields = edit("Changed", "4");
+    fields.extend([
+        ("seats", "50"),
+        ("approved", "1"),
+        ("note", ""),
+        ("note:blank", "null"),
+    ]);
+    c.post_form(url, &fields).await?.expect_status(303);
+    let row = record(&mut c).await?;
+    assert_eq!(row["seats"], "50");
+    assert_eq!(row["approved"], true);
+    assert!(row["note"].is_null());
+    let mut fields = edit("Changed", "5");
+    fields.extend([
+        ("seats", ""),
+        ("approved", ""),
+        ("note", "memo"),
+        ("note:blank", "null"),
+    ]);
+    c.post_form(admin, &fields).await?.expect_status(303);
+    let row = record(&mut c).await?;
+    assert!(row["seats"].is_null() && row["approved"].is_null());
+    assert_eq!(row["note"], "memo");
+    c.patch_json(
+        "/api/events/1/",
+        json!({"version":6,"note":null,"approved":false}),
+    )
+    .await?
+    .expect_status(200);
+    let row = record(&mut c).await?;
+    assert_eq!(row["approved"], false);
+    assert!(row["note"].is_null());
+    let audit = app.audit("agenda.events", 1).await?;
+    assert_eq!(audit.len(), 7);
+    assert_eq!(audit[1].fields, ["title"]);
+    assert_eq!(audit[2].fields, ["seats", "note", "approved"]);
+    assert_eq!(audit[3].fields, ["note"]);
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn blank_choice_is_scoped_to_a_present_editable_text_field() -> Result<()> {
+    let (_root, app, mut c) = fixture().await?;
+    c.post_json(
+        "/api/events/",
+        json!({"title":"Morning","room":"A","track":"jazz","note":null}),
+    )
+    .await?
+    .expect_status(201);
+    let url = "/events/1/edit/";
+    // The legacy form with an empty text control must not change a JSON null.
+    let mut fields = edit("Noon", "1");
+    fields.extend([("note", ""), ("seats", "50")]);
+    c.post_form(url, &fields).await?.expect_status(303);
+    let state = record(&mut c).await?;
+    assert!(state["note"].is_null());
+    assert!(state["approved"].is_null());
+    for extra in [
+        [("title:blank", "null"), ("note", "")],
+        [("note:blank", "null"), ("seats", "1")],
+    ] {
+        let mut fields = edit("Rejected", "2");
+        fields.extend(extra);
+        c.post_form(url, &fields).await?.expect_status(403);
+    }
+    let mut fields = edit("Rejected", "2");
+    fields.extend([("note", ""), ("note:blank", "unexpected")]);
+    let response = c.post_form(url, &fields).await?.expect_status(422);
+    assert!(response.text()?.contains("href=\"#field-note-blank\""));
+    c.patch_json(
+        "/api/events/1/",
+        json!({"version":2,"note":"","note:blank":"null"}),
+    )
+    .await?
+    .expect_status(403);
+    c.patch_json("/api/events/1/", json!({"version":2,"seats":""}))
+        .await?
+        .expect_status(422);
+    assert_eq!(record(&mut c).await?, state);
+    assert_eq!(app.audit("agenda.events", 1).await?.len(), 2);
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
+    let (_root, app, mut c) = fixture().await?;
+    let mut guest = app.client();
+    for (title, track, approved) in [
+        ("live & <blue>", "jazz", Some(true)),
+        ("live pending", "jazz", None),
+        ("live rejected", "jazz", Some(false)),
+        ("live folk", "folk", Some(true)),
+        ("recording", "jazz", Some(true)),
+    ] {
+        c.post_json(
+            "/api/events/",
+            json!({
+                "title":title,"track":track,"room":"A","approved":approved,"note":"staff only"
+            }),
+        )
+        .await?
+        .expect_status(201);
+    }
+    let api = "/api/guide/jazz/?q=live";
+    let list = guest.get(api).await?.expect_status(200).json()?;
+    assert_eq!(
+        list["items"],
+        json!([{"title":"live & <blue>","id":"1","room":"A","seats":null}])
+    );
+    assert_eq!(c.get(api).await?.json()?, list);
+    assert_eq!(c.get("/api/events/2/").await?.status(), 200);
+    guest.get("/api/events/2/").await?.expect_status(404);
+    guest
+        .get("/api/guide/jazz/?q=one&q=two")
+        .await?
+        .expect_status(400);
+    guest
+        .get("/api/guide/jazz/?unknown=something")
+        .await?
+        .expect_status(400);
+    guest.get("/api/guide/jazz.trio/").await?.expect_status(404);
+    let spec = guest
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert!(spec["paths"].get("/guide/{slug}/").is_none());
+    assert!(spec["paths"].get("/api/program/").is_none());
+    guest.get("/api/program/1/").await?.expect_status(404);
+    let operation = &spec["paths"]["/api/guide/{slug}/"]["get"];
+    assert_eq!(operation["security"], json!([{},{"session":[]}]));
+    let schema = &operation["responses"]["200"]["content"]["application/json"]["schema"];
+    let props = schema["properties"]["items"]["items"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(props.contains_key("seats"));
+    assert!(!props.contains_key("note") && !props.contains_key("approved"));
+    #[cfg(feature = "html")]
+    {
+        let guide = guest.get("/guide/jazz/?q=live").await?.expect_status(200);
+        let text = guide.text()?;
+        assert!(text.contains("live &amp; &lt;blue&gt;"));
+        assert!(
+            text.contains("/api/guide/jazz/?q=live&amp;page=1")
+                || text.contains("q=live&amp;page=1")
+        );
+        for hidden in [
+            "staff only",
+            "pending",
+            "rejected",
+            "live folk",
+            "recording",
+        ] {
+            assert!(!text.contains(hidden), "{hidden}");
+        }
+        let failure = guest
+            .get("/guide/jazz/?q=one&q=two")
+            .await?
+            .expect_status(400);
+        assert!(
+            failure
+                .header("content-type")
+                .unwrap()
+                .starts_with("text/html")
+        );
+        guest.get("/guide/..%2Fjazz/").await?.expect_status(404);
+        guest
+            .get("/guide/jazz/?q=live&page=0")
+            .await?
+            .expect_status(400);
+    }
+    #[cfg(not(feature = "html"))]
+    guest.get("/guide/jazz/").await?.expect_status(404);
+    // An editorial decision takes effect immediately even for a returning visitor.
+    c.patch_json("/api/events/1/", json!({"version":1,"approved":null}))
+        .await?
+        .expect_status(200);
+    assert_eq!(guest.get(api).await?.json()?["items"], json!([]));
+    app.close().await;
+    Ok(())
+}

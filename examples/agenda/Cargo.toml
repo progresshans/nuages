@@ -1,0 +1,22 @@
+[package]
+name = "agenda"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = ["sqlite", "html"]
+sqlite = ["nuages/sqlite"]
+postgres = ["nuages/postgres"]
+mysql = ["nuages/mysql"]
+html = ["nuages/html"]
+
+[dependencies]
+nuages.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

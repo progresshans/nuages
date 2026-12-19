@@ -306,6 +306,12 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 
 입력용 타입, `Filter::related`와 집계, 저장 전용 트랜잭션은 [모델과 쿼리](MODELS.md) 및 [Tag 예제](../crates/nuages/tests/storage/tag_app.rs)를 참고한다. 웹에 등록했거나 필수 감사가 있는 모델은 저장 전용 트랜잭션의 대상에서 제외한다.
 
+### 등록된 모델로 공개 안내 만들기
+
+[Agenda 앱](../examples/agenda/src/lib.rs)은 `Resource::view`로 `Route::list`와 `Route::list_page`를 등록한다. 두 핸들러 모두 `ListView<Event>`를 받는다. `ctx.param("slug")?`와 `ctx.query::<&str>("q")?`를 읽어 `ctx.objects()`에 조건을 추가한다. [공개 경로 선언](WEB.md#p6-공개-경로와-입력-선언)은 로그인 필요 여부만 바꾸며 행·필드 조건을 제거하지 않는다.
+
+직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 `schema!(Program for Event, fields(id, title, room, seats), read_only)`와 `narrow`로 승인된 항목의 네 필드만 제공한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
+
 ### P10 자동 처리를 교체하는 경계
 
 **현재** · [생성된 입력 타입](../crates/nuages-derive/src/lib.rs)은 저장할 변경값을 만들 수 있다. 그러나 [리소스 변경](../crates/nuages/src/resource/command.rs)은 프레임워크 내부에 있고 [저장 트랜잭션](../crates/nuages/src/data/transaction.rs)은 웹에 등록한 모델과 필수 감사 모델의 직접 접근을 거부한다. `ListView`로 조회를 바꿀 수 있어도 생성·수정만 교체하는 공개 호출은 없다. [Shop](../examples/shop/src/routes.rs)은 저장 전용 모델과 별도 요청·응답, 회원 자격 확인과 감사 명령을 직접 조합한다.
@@ -446,7 +452,7 @@ app.close().await;
 | 모델 CRUD | Model + Schema + Policy + Resource | [작업별 뷰 교체](#p10-자동-처리를-교체하는-경계) |
 | 사용자 정의 입력 | 모델 필드와 작업 방향, 별도 서비스의 입력 타입 | [추가 입력·독립 폼과 변환](MODELS.md#p10-스키마-확장) |
 | 관계 조회 | 키와 계정 하위 필드, 직접 구성한 묶음 조회 | [관계 사전 조회와 일반 집계](MODELS.md#p9-복합-조회와-집계) |
-| 직접 만든 웹 경로 | 등록한 리소스의 목록 뷰, 인증된 GET·POST 서비스 | [공개 URL](WEB.md#p6-공개-경로와-입력-선언)과 [HTTP 확장](WEB.md#p10-앱별-화면과-api) |
+| 직접 만든 웹 경로 | [공개·보호 조회](WEB.md#p6-공개-경로와-입력-선언)와 인증된 POST 서비스 | [HTTP 확장](WEB.md#p10-앱별-화면과-api) |
 | 관리 기능 | 목록·검색·불리언 필터·개별 편집·한 전이의 일괄 작업 | [조직·관계·이력과 복수 작업](WEB.md#p12-조직별-관리자) |
 | 전용 DB 기능 | 공통 연산과 지원 여부 검사 | 방언별 확장 시 이식성 비용을 호출부에 드러낸다. |
 
