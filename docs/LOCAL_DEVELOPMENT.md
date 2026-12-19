@@ -66,6 +66,12 @@ unset url
 - DB 원본 파일은 서비스별 Docker named volume에 저장한다. PostgreSQL 16·17은 `/var/lib/postgresql/data`, 18은 `/var/lib/postgresql`, MySQL은 `/var/lib/mysql`을 사용한다. 다른 주 버전의 데이터 폴더를 그대로 재사용하지 않는다. [OrbStack 볼륨](https://docs.orbstack.dev/docker/file-sharing) · [PostgreSQL 이미지](https://hub.docker.com/_/postgres)
 - 프로젝트의 `.local/db/`는 단순 캐시가 아니다. 삭제하면 볼륨이 남아도 기존 프로젝트와 자격 증명을 잃을 수 있다. 다른 체크아웃에 복사하면 같은 DB를 제어하게 된다. 데이터가 필요하면 별도 백업한다. `stop`은 삭제나 백업을 수행하지 않는다. [Compose 중지](https://docs.docker.com/reference/cli/docker/compose/stop/)
 
+### 공개 파일과 로컬 설정
+
+- [`.gitignore`](../.gitignore)는 `.local/`, 실제 `.env` 설정과 환경별 파일, 키·인증서, SQLite DB와 저널, 빌드 출력과 로컬 로그를 제외한다. `.env.example`, `.env.sample`, `.env.template`에는 가짜 값이나 빈 값만 넣는다. 예제 파일은 커밋할 수 있다.
+- 스키마 변경을 공유할 때는 검토한 마이그레이션 소스를 올린다. 실제 데이터나 DB 파일은 각자 로컬에서 만든다. 재현용 CSV를 추가한다면 개인 경로나 접속 정보가 없는지 확인한다.
+- `.gitignore`는 이미 추적 중인 파일이나 이력을 지우지 않는다. 공개 전에는 `git diff --cached`로 제출할 내용을 확인한다. `./db url`의 출력에는 비밀번호와 로컬 CA 경로가 포함되므로 이슈나 PR에 붙이지 않는다. [GitHub 파일 제외 안내](https://docs.github.com/en/get-started/git-basics/ignoring-files)
+
 ## 4. 테스트와 마이그레이션
 
 **개발 DB와 테스트 DB를 분리한다.** 기본 검사는 빈 테스트 DB에서 테이블 생성 → 기존 행 삽입 → 열 추가와 값 채움 → 수정 후 롤백 → 원래 이름과 새 열 값 재조회까지 확인한다. 이 검사는 원시 SQL을 사용한다. 제품의 모델 파생·ORM·마이그레이션 구현은 [첫 Tag 앱](ROADMAP.md)에서 별도로 확인한다.

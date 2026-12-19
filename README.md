@@ -4,13 +4,15 @@
 
 *Inspired by Django. Built for Rust.*
 
-Nuages is an independent Rust web framework in development. Start with a Rust model and use it to build HTML pages, a JSON API, and an admin site that share validation and permissions.
+Nuages is an independent, open-source web framework for Rust. Start with a Rust model and use it to build HTML pages, a JSON API, and an admin site that share validation and permissions.
 
 Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust 풀스택 웹 프레임워크**다. Rust 구조체에 필드와 관계를 한 번 정의하고, 같은 모델에 폼과 API, 관리 화면을 연결한다. 앱이 커지면 필요한 화면이나 동작만 직접 작성할 수 있도록 설계한다.
 
-> **설계 단계** · 오픈소스 배포를 목표로 한다. 현재 실행할 수 있는 도구는 저장소의 `./db`다. 아래 Rust 코드와 `nuages` CLI는 목표 API다. 프레임워크 본체, Cargo 패키지, 원격 CI와 릴리스는 아직 없다.
+> **Design stage** · The design and local database tools are available. The framework and CLI have not been released.
+>
+> **설계 단계** · 지금 실행할 수 있는 도구는 저장소의 `./db`다. 아래 Rust 코드와 `nuages` CLI는 목표 API다. 프레임워크 본체, Cargo 패키지, 원격 CI와 릴리스는 아직 없다.
 
-[공개 API 예시](docs/API.md) · [구현 로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [제품 결정](docs/DECISIONS.md)
+[공개 API 예시](docs/API.md) · [구현 로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [제품 결정](docs/DECISIONS.md) · [License](#license)
 
 ## Start with a model. Build the whole app.
 
@@ -97,3 +99,15 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 - 작은 변경은 작은 검사로 끝낸다. 수정할 때마다 모든 DB·운영체제·빌드 모드를 실행하지 않는다. 권한 우회, 데이터 손상, 롤백 실패 위험은 해당 실제 환경에서 확인한다.
 - 앱 코드, HTTP 동작, 저장 데이터와 운영 방식의 호환성을 함께 본다. 내부 구현은 근거가 있으면 바꾼다.
 - 문서상 채택, 실험에서 확인한 동작, 이 저장소에서 구현한 기능, 배포를 서로 구분한다.
+
+## License
+
+Nuages is dual-licensed under the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option (`MIT OR Apache-2.0`).
+
+Nuages 프로젝트의 코드·문서·예제는 두 라이선스 중 하나를 선택해 사용할 수 있다. 제3자 자료에는 해당 자료의 라이선스와 고지가 적용된다. [적용 범위와 패키지 배포](docs/DECISIONS.md#라이선스와-기여)
+
+## Contributing
+
+Unless you explicitly specify different terms, contributions you intentionally submit for inclusion in Nuages are offered under both licenses so users can choose either one. Please identify any third-party material and its terms in your pull request.
+
+다른 조건을 명시하지 않는 한 프로젝트에 포함할 목적으로 제출하는 기여에도 위의 두 라이선스를 적용한다. 외부 코드나 자료를 포함하면 출처와 이용 조건을 함께 적는다. PR에는 변경 이유, 직접 확인한 동작과 남은 한계를 간단히 적으면 된다. [개발과 검증](docs/DELIVERY.md) · [로컬 환경과 공개 파일](docs/LOCAL_DEVELOPMENT.md#공개-파일과-로컬-설정)

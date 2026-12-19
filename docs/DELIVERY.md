@@ -66,6 +66,12 @@
 - 테스트를 실행할 경로에서 `check → build → test`를 매번 모두 수행하지 않는다. `cargo test -p <패키지> <사례>`가 컴파일과 실행을 담당하면 앞선 두 단계는 생략한다. 링크나 실제 DB 실패를 컴파일만으로 판정하지 않는다. [Cargo test](https://doc.rust-lang.org/cargo/commands/cargo-test.html) · [Cargo check](https://doc.rust-lang.org/cargo/commands/cargo-check.html)
 - 작은 작업은 해당 파일, 필요한 테스트, 달라진 의미만 갱신한다. 실행 로그는 실행 위치에 남기고 결과에는 변경·검증·남은 위험을 요약한다. 매 작업별 ADR, 검증 일지, 이전 실험 재현, 문구·파일 수·테스트명 고정 검사는 만들지 않는다.
 
+### 공개 저장소와 패키지
+
+- 공개 PR에는 변경한 동작과 확인 결과를 남긴다. [로컬 접속 정보와 원본 로그](LOCAL_DEVELOPMENT.md#공개-파일과-로컬-설정)는 제외한다. [기여 조건](../README.md#contributing)과 다른 조건이나 제3자 자료가 있으면 해당 변경에서 출처와 배포 권한을 확인한다.
+- 패키지가 생기면 첫 발행과 패키징 변경 시 해당 크레이트의 `license` 값이 `MIT OR Apache-2.0`인지 확인한다. [`cargo package --list`](https://doc.rust-lang.org/cargo/commands/cargo-package.html#option-cargo-package---list)로 포함 파일을 살피고 실제 배포본의 두 라이선스 원문과 필요한 제3자 고지를 확인한다. [라이선스와 기여](DECISIONS.md#라이선스와-기여)
+- 저장소 공개만으로 크레이트를 발행하지 않는다. 일반 문서 변경에 패키지 빌드를 추가하거나 모든 PR에서 라이선스 문구를 고정하는 검사를 실행하지 않는다.
+
 ### 일상적인 DB 검사
 
 - 기본 루프는 Mac의 네이티브 Rust와 SQLite다. SQLite는 외부 DB 서버가 필요 없다. 매번 `./db test sqlite`를 선행 명령으로 붙이지 않는다.

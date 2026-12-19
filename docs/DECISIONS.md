@@ -104,13 +104,24 @@
 
 - **제품명은 Nuages로 확정했다.** Django의 이름이 된 장고 라인하르트의 곡에서 따온 이름이다. [이름의 유래](../README.md#이름의-유래)와 영문 소개에는 Django에서 얻은 영감과 독립 프로젝트라는 점을 함께 밝힌다.
 - **로컬 폴더, 저장소, 목표 공개 크레이트와 CLI에는 소문자 `nuages`를 쓴다.** [사용 예시](API.md)에서 `nuages new board`로 사용자 앱 `board`를 만들고 `use nuages::prelude::*;`로 공개 API를 가져온다. 앱의 리소스 이름과 DB 식별자는 프레임워크 이름과 독립적이다.
-- 제품명 결정과 외부 이름 확보는 구분한다. 외부 패키지명·도메인·상표 등록이나 설치 가능성을 가정하지 않는다. 첫 발행 때 실제 사용할 배포 경로를 확인한다. 별도 호스팅 제품을 낼 때는 그 서비스명을 따로 판단한다. 이름 검토를 일상 개발이나 CI의 선행 조건으로 두지 않는다.
+- 공개 저장소는 [progresshans/nuages](https://github.com/progresshans/nuages)다. crates.io 패키지 발행, 도메인·상표 등록은 각각 별도로 판단한다. 첫 발행 때 실제 사용할 배포 경로를 확인한다. 별도 호스팅 제품을 낼 때는 그 서비스명을 따로 판단한다. 이름 검토를 일상 개발이나 CI의 선행 조건으로 두지 않는다.
+
+### 라이선스와 기여
+
+Nuages는 **`MIT OR Apache-2.0`**을 채택했다. Rust 생태계에서 익숙한 선택권을 제공하고, 간결한 고지 조건을 선호하는 사용자와 명시적인 특허 허여 조건이 필요한 사용자 모두가 도입할 수 있게 한다. [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/necessities.html#c-permissive)
+
+- **사용자**는 프로젝트 자체의 코드·개발 도구·문서·예제에 [MIT](../LICENSE-MIT) 또는 [Apache-2.0](../LICENSE-APACHE) 중 하나를 선택한다. 상업적 이용과 수정이 가능하며, 재배포할 때는 선택한 라이선스의 조건을 따른다. MIT는 저작권과 허가 고지를 보존한다. Apache-2.0은 원문 제공, 변경 파일 표시와 해당 고지 보존 등을 요구한다. 특허 허여 범위와 종료 조건은 제3조, 재배포 조건은 제4조에 명시돼 있다.
+- **기여자**가 프로젝트에 포함할 목적으로 제출한 변경은 별도 명시가 없으면 두 라이선스로 제공한다. 다른 조건을 제시한 경우 병합 전에 사용 권한과 적용 범위를 확인한다. [기여 안내](../README.md#contributing)
+- **제3자 자료와 의존성**은 각 라이선스를 유지한다. 외부 코드를 복사하거나 템플릿·자산을 포함하면 출처와 수정 내역, 필요한 고지와 재배포 조건을 확인한다. 프로젝트의 라이선스가 외부 코드의 조건을 바꾸지 않는다.
+- **사용자 앱**의 독자적인 코드에는 앱 작성자가 라이선스를 정한다. CLI가 앱 프로젝트를 생성할 때 Nuages의 라이선스를 앱 전체의 기본값으로 지정하지 않는다. 생성물에 포함되는 템플릿 코드나 배포 자산에 필요한 고지는 함께 제공한다.
+
+Cargo 패키지를 만들 때 공개 크레이트의 `[package]`에 `license = "MIT OR Apache-2.0"`을 설정한다. 작업 공간에서 값을 상속해도 각 배포본에 두 라이선스 원문과 필요한 제3자 고지가 들어가야 한다. 첫 발행이나 패키지 구성 변경 때 [배포 파일](DELIVERY.md#공개-저장소와-패키지)을 확인한다. [Cargo 라이선스 표현](https://doc.rust-lang.org/cargo/reference/manifest.html#the-license-and-license-file-fields)
 
 ### 저장소와 배포 책임
 
-- 초기 운영안은 개인 GitHub 계정 아래의 `nuages` 저장소 하나다. 라이브러리·derive·CLI·예제 앱을 같은 작업 공간에서 관리한다. 원격 생성, 공개 범위, 패키지 소유자와 발행은 별도로 결정한다.
+- 개인 GitHub 계정에서 하나의 공개 저장소를 운영한다. 기본 브랜치는 `main`이다. 라이브러리·derive·CLI·예제 앱은 같은 작업 공간에서 관리할 계획이다. 저장소 공개와 패키지 발행은 구분한다.
 - 공동 유지관리자에게 이슈 분류·코드 관리·배포 권한을 나누거나 여러 저장소를 한 팀이 운영할 때 조직으로의 이전을 검토한다. 소유자 계정명을 제품 API·생성 코드에 넣지 않는다. 조직을 바꾸더라도 앱의 import와 CLI는 그대로 유지한다. [조직 역할](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization) · [저장소 이전](https://docs.github.com/en/repositories/creating-and-managing-repositories/transferring-a-repository)
-- 오픈소스 배포가 목표다. `MIT OR Apache-2.0`은 우선 후보이며 라이선스 허여는 아직 확정되지 않았다. 발행 전 권리·제3자 고지·보안 제보 창구·지원 종료와 버전 정책을 정한다. [Cargo의 라이선스 표현](https://doc.rust-lang.org/cargo/reference/manifest.html#the-license-and-license-file-fields)
+- 패키지를 발행하기 전에 소유자와 배포 권한, 보안 제보 창구, 버전 정책과 지원 종료 기준을 정한다.
 - 외부 설치 안내 전에는 목표 Rust 버전과 지원 환경을 명시한다. 실제 지원 OS·CPU와 DB 버전 범위, 성능 목표는 릴리스 후보로 확인한 것만 보장한다. [실험 버전](RESEARCH.md)은 지원 범위를 자동으로 정하지 않는다.
 
 ## 변경 방법

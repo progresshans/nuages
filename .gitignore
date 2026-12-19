@@ -1,3 +1,47 @@
-# Private local DB state and build output
-/.local/
-/target/
+# Local DB credentials, certificates and checkout-specific state
+.local/
+
+# Local environment overrides. Keep sanitized examples in Git.
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+
+# Private keys and local TLS material
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+*.crt
+*.cer
+*.csr
+id_ed25519
+id_rsa
+
+# Local SQLite databases and their journals
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
+
+# Rust builds and local tooling
+target/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+*.swp
+*.swo
+*~
