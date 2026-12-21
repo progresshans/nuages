@@ -7,8 +7,9 @@ use super::{Action, Policy, Resource, command::Mutation};
 use crate::{
     Error, Result,
     app::Registry,
-    data::Key,
+    data::{Kind, ObjectId, RecordKey},
     input,
+    route::PathKind,
     spec::Operation,
     web::{BodyKind, Context, Endpoint, Format, Response, response},
 };
@@ -37,6 +38,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         use BodyKind::{Empty, Form, Json, Selection};
         use Method as H;
         use View as V;
+        let key_kind = match M::KEY_KIND {
+            Kind::Key => PathKind::Key,
+            Kind::UuidKey => PathKind::Uuid,
+            _ => {
+                return Err(Error::Schema(format!(
+                    "invalid primary key for {}",
+                    M::NAME
+                )));
+            }
+        };
         let attach = |base: &str, format: Format, admin: bool| {
             let base = base.to_owned();
             move |method: Method,
@@ -54,7 +65,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ""
                 };
                 let name = format!("{group}{}_{name}", self.prefix());
-                Endpoint::new(
+                let mut endpoint = Endpoint::new(
                     name,
                     method,
                     format!("{base}{path}"),
@@ -65,7 +76,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         let resource = resource.clone();
                         async move { resource.handle(ctx, view, admin).await }
                     },
-                )
+                );
+                endpoint.resource_key = Some(key_kind);
+                endpoint
             }
         };
         if let Some(base) = &self.api {
@@ -274,7 +287,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx: &Context,
         area: &str,
         view: &str,
-        id: Option<i64>,
+        id: Option<ObjectId>,
     ) -> Result<String> {
         let name = format!("{area}_{}_{view}", self.prefix());
         match id {
@@ -331,7 +344,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
         mut out: Value,
     ) -> Result<Value> {
-        let id = Some(model.id().get());
+        let id = Some(model.id().object_id());
         if let Some(title) = self.presentation.caption(&out, admin) {
             out["display_label"] = title;
         } else {
@@ -434,12 +447,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.has_cover()
             && let Some(file) = self
                 .media(ctx)?
-                .current(&mut *db, M::TABLE, item.row.id().get())
+                .current(&mut *db, M::TABLE, item.row.id().object_id())
                 .await?
         {
             let mut out = out;
             out["cover"] =
-                self.cover_metadata(ctx, item.row.id().get(), &file, item.row.revision())?;
+                self.cover_metadata(ctx, item.row.id().object_id(), &file, item.row.revision())?;
             return Ok(out);
         }
         #[cfg(not(feature = "images"))]
@@ -447,7 +460,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(out)
     }
 
-    async fn detail(&self, ctx: &Context, id: Key<M>) -> Result<Response> {
+    async fn detail(&self, ctx: &Context, id: M::Id) -> Result<Response> {
         let mut db = ctx.state.pool.acquire().await?;
         let row = self.one(&mut db, ctx.actor(), id).await?;
         if !ctx.form {
@@ -473,7 +486,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let ids = rows
                 .items
                 .iter()
-                .map(|i| i.row.id().get())
+                .map(|i| i.row.id().object_id())
                 .collect::<Vec<_>>();
             self.media(ctx)?
                 .current_many(&mut db, M::TABLE, &ids)
@@ -497,10 +510,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         for item in rows.items {
             let out = self.decorate(ctx, &item.row, admin, item.project(self, ctx.actor()))?;
             #[cfg(feature = "images")]
-            let out = if let Some(file) = covers.get(&item.row.id().get()) {
+            let out = if let Some(file) = covers.get(&item.row.id().object_id()) {
                 let mut out = out;
                 out["cover"] =
-                    self.cover_metadata(ctx, item.row.id().get(), file, item.row.revision())?;
+                    self.cover_metadata(ctx, item.row.id().object_id(), file, item.row.revision())?;
                 out
             } else {
                 out
@@ -550,7 +563,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     async fn form(
         &self,
         ctx: &Context,
-        id: Option<Key<M>>,
+        id: Option<M::Id>,
         admin: bool,
         error: Option<&Error>,
     ) -> Result<Response> {
@@ -610,8 +623,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .as_str()
                 .and_then(|s| s.split_once(':'))
                 .ok_or(Error::Invalid("selection"))?;
-            let id = id.parse::<Key<M>>()?;
-            if !ids.insert(id.get()) {
+            let id = id.parse::<M::Id>()?;
+            if !ids.insert(id.object_id()) {
                 return Err(Error::Invalid("duplicate selection"));
             }
             input::positive_int(version)?;

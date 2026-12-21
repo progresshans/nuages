@@ -1,4 +1,4 @@
-//! Standalone service routes, without a model, resource or custom router.
+//! Service routes and named links, including links to a mounted resource.
 use nuages::prelude::*;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -157,6 +157,65 @@ fn guide() -> Route {
     .query(QueryParam::text("tag").required().repeated())
 }
 
+#[tokio::test]
+async fn uuid_links_reject_noncanonical_keys_for_services_and_resources() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "festival.Pass", table = "festival_pass")]
+    #[schema(fields(id))]
+    struct Pass {
+        id: UuidKey<Self>,
+    }
+    impl Policy for Pass {
+        fn scope(_: Option<&Actor>) -> Filter<Self> {
+            Filter::all()
+        }
+    }
+
+    // Reverse both routes using decoded input, without parsing the candidate
+    // in the handler. The registered destination owns the key constraint.
+    let links = Route::get(
+        "links",
+        "/links/{ticket}/",
+        || json!({"type":"array"}),
+        |ctx: Context| async move {
+            let key = ctx
+                .query::<&str>("candidate")?
+                .unwrap_or(ctx.param("ticket")?);
+            ctx.json([
+                ctx.url_for("links", &[("ticket", key)]).ok(),
+                ctx.url_for("passes_detail", &[("id", key)]).ok(),
+            ])
+        },
+    )
+    .public()
+    .uuid("ticket")
+    .query("candidate");
+    let passes = Resource::<Pass>::new()
+        .name("passes")
+        .api("/passes/")
+        .read_only();
+    let (_root, app) = start(App::new("Festival").mount(passes).route(links)).await?;
+    let mut guest = app.client();
+    let id = "ed05a5ef-746c-44d8-a02c-2b312a1a214b";
+    let url = format!("/links/{id}/");
+    assert_eq!(
+        guest.get(&url).await?.expect_status(200).json()?,
+        json!([url, format!("/passes/{id}/")])
+    );
+    for candidate in [id.to_uppercase(), id.replace('-', ""), "7".to_owned()] {
+        assert_eq!(
+            guest
+                .get(&format!("{url}?candidate={candidate}"))
+                .await?
+                .expect_status(200)
+                .json()?,
+            json!([null, null])
+        );
+    }
+    app.close().await;
+    Ok(())
+}
+
 #[cfg(feature = "html")]
 #[tokio::test]
 async fn changing_the_page_language_preserves_required_and_repeated_filters() -> Result<()> {
@@ -254,6 +313,9 @@ fn ambiguous_arguments_and_public_writes_are_rejected_during_registration() -> R
         show().query("lang"),
         show().segment("festival"),
         show().slug("missing"),
+        show().uuid("stage"),
+        show().uuid("id").uuid("id"),
+        show().uuid("missing"),
     ] {
         let result = App::new("Festival")
             .accounts(Accounts::username())

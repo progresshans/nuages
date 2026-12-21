@@ -92,7 +92,7 @@ impl Context {
     pub(crate) fn session(&self) -> Result<&Session> {
         self.session.as_ref().ok_or(Error::LoginRequired)
     }
-    pub(crate) fn key<M: Model>(&self) -> Result<crate::data::Key<M>> {
+    pub(crate) fn key<M: Model>(&self) -> Result<M::Id> {
         self.param("id")?.parse().map_err(|_| Error::NotFound)
     }
 

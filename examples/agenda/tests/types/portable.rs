@@ -6,6 +6,8 @@ use serde_json::json;
 
 #[path = "../../../testing/isolated.rs"]
 mod isolated;
+#[path = "reservations.rs"]
+mod reservations;
 
 #[derive(Model)]
 #[model(
@@ -407,6 +409,8 @@ async fn exercise(url: Option<String>) -> Result<()> {
     calendar(&app, &mut c, key).await?;
     fees(&app, &mut c, key).await?;
     documents(&app, &mut c, &detail).await?;
+    let booking =
+        reservations::exercise(&app, &mut c, first["id"].as_str().unwrap(), password).await?;
     app.close().await;
     p.migration_command("apply").await?;
     let reopened = p.start().await?;
@@ -421,6 +425,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     let payload = tx.one(&Query::new(Packet::NOTE.is_null())).await?.payload;
     assert_eq!(payload.to_string(), "null");
     tx.rollback().await?;
+    reservations::reopen(&reopened, booking, user.id, password).await?;
     reopened.close().await;
     Ok(())
 }

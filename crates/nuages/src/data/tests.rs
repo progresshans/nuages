@@ -180,7 +180,10 @@ async fn history_tampering_drift_and_unsupported_changes_stop_without_data_loss(
         Err(Error::Schema(_))
     ));
     assert_eq!(
-        Query::new(Filter::all()).get(&mut db, saved.id).await?.name,
+        Query::<v2::Tag>::new(Filter::all())
+            .get(&mut db, saved.id)
+            .await?
+            .name,
         "safe"
     );
     Ok(())
