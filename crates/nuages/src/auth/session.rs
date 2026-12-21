@@ -87,6 +87,25 @@ impl Auth {
     // Index the first 128 bits. Cookies minted while username login
     // was enabled cannot cross the switch to email login.
     fn selector(&self, token: &str) -> [u8; 32] {
+        #[cfg(feature = "mfa")]
+        if let Some(settings) = &self.config.staff_factor {
+            let mode = if self.config.email_login() {
+                "email"
+            } else {
+                "username"
+            };
+            // Do not accept a pre-MFA session or one issued under a longer
+            // reauthentication interval. Validate the full verifier as usual.
+            return digest(
+                "staff-mfa-session",
+                &format!(
+                    "{mode}:{}:{}:{}",
+                    settings.lifetime,
+                    self.config.user_table(),
+                    &token[..32]
+                ),
+            );
+        }
         let purpose = if self.config.email_login() {
             "email-session-selector"
         } else {
@@ -197,6 +216,12 @@ impl Auth {
 
     async fn issue(&self, conn: &mut Conn, actor: Option<Actor>) -> Result<Session> {
         let value = token()?;
+        let absolute = self.config.absolute;
+        #[cfg(feature = "mfa")]
+        let absolute = match &self.config.staff_factor {
+            Some(mfa) if actor.as_ref().is_some_and(Actor::is_staff) => absolute.min(mfa.lifetime),
+            _ => absolute,
+        };
         // idle_until is always bounded by the absolute expiry.
         let now = conn.dialect().now();
         db::query(format!(
@@ -211,8 +236,8 @@ impl Auth {
         .bind(self.selector(&value).as_slice())
         .bind(verifier(&value).as_slice())
         .bind(actor.as_ref().map(|a| a.id))
-        .bind(i64::from(self.config.idle))
-        .bind(i64::from(self.config.absolute))
+        .bind(i64::from(self.config.idle.min(absolute)))
+        .bind(i64::from(absolute))
         .execute(&mut *conn)
         .await?;
         Ok(Session::new(value, actor))
@@ -256,6 +281,19 @@ impl Auth {
         session: &Session,
         identifier: &str,
         password: &str,
+    ) -> Result<Session> {
+        self.login_with_factor(session, identifier, password, "")
+            .await
+    }
+
+    /// Sign in locally, optionally supplying the staff authenticator or
+    /// one-time recovery code. The existing attempt budget covers both.
+    pub async fn login_with_factor(
+        &self,
+        session: &Session,
+        identifier: &str,
+        password: &str,
+        factor: &str,
     ) -> Result<Session> {
         let name = self.login_name(identifier);
         self.attempt("login", &name).await?;
@@ -311,6 +349,29 @@ impl Auth {
             .await?;
         }
         let user = self.actor_by_id(&mut tx, id).await?;
+        #[cfg(feature = "mfa")]
+        if self.config.staff_mfa_enabled() && user.is_staff() {
+            let recovered = self.verify_staff(&mut tx, id, factor).await?;
+            self.consume_session(&mut tx, session).await?;
+            let event = if recovered {
+                self.invalidate(&mut tx, id).await?;
+                Some(
+                    super::accounts::audit(&mut tx, Some(id), None, None, "staff.factor_recovered")
+                        .await?,
+                )
+            } else {
+                None
+            };
+            let session = self.issue(&mut tx, Some(user)).await?;
+            tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+            if let Some(event) = event {
+                event.committed();
+            }
+            return Ok(session);
+        }
+        if !factor.is_empty() {
+            return Err(Error::field("factor", "invalid_factor"));
+        }
         let session = self.rotate_session(&mut tx, session, user).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(session)
@@ -324,6 +385,15 @@ impl Auth {
         session: &Session,
         user: Actor,
     ) -> Result<Session> {
+        // Login methods without a local second factor cannot mint privileged sessions.
+        if user.is_staff() && self.config.staff_mfa_enabled() {
+            return Err(Error::Forbidden);
+        }
+        self.consume_session(conn, session).await?;
+        self.issue(conn, Some(user)).await
+    }
+
+    async fn consume_session(&self, conn: &mut Conn, session: &Session) -> Result<()> {
         let consumed = db::query(format!(
             "DELETE FROM nuages_session WHERE selector = ? AND verifier = ? AND idle_until > {}",
             conn.dialect().now(),
@@ -335,7 +405,7 @@ impl Auth {
         if consumed.rows_affected() != 1 {
             return Err(Error::Csrf);
         }
-        self.issue(conn, Some(user)).await
+        Ok(())
     }
 
     /// Do the expensive verification before taking any write lock. The

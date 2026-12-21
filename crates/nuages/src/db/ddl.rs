@@ -46,6 +46,23 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
         }
     };
     match module {
+        "staff_mfa" if source.trim() == crate::auth::STAFF_MFA_SCHEMA.trim() => {
+            let sealed = if mysql { "VARBINARY(48)" } else { "BYTEA" };
+            table(
+                "nuages_staff_device",
+                format!(
+                    "user_id BIGINT PRIMARY KEY, sealed {sealed}, last_counter BIGINT NOT NULL"
+                ),
+                None,
+            );
+            table(
+                "nuages_staff_recovery",
+                format!(
+                    "user_id BIGINT NOT NULL, verifier {binary} NOT NULL, PRIMARY KEY(user_id,verifier), FOREIGN KEY(user_id) REFERENCES nuages_staff_device(user_id) ON DELETE CASCADE"
+                ),
+                None,
+            );
+        }
         "api_tokens" if source.trim() == crate::auth::TOKEN_SCHEMA.trim() => {
             table(
                 "nuages_api_token",

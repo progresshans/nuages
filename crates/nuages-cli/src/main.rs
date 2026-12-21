@@ -36,6 +36,7 @@ Nuages — create and run a Rust web application
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
   nuages manage verify <user> <email>
+  nuages manage mfa <user>      Enroll a staff authenticator when configured
       Set a verified recovery address for an existing local account.
   nuages jobs                      Process local notifications
   nuages cleanup                   Clean up local files

@@ -21,6 +21,7 @@ Run with cargo run -- <command> in the project root.
   manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
+  manage mfa <user>   Enroll or replace a staff authenticator in a trusted terminal
   manage verify <user> <email>
       Set a verified recovery address for an existing local account.
   jobs       Deliver ready local notifications.
@@ -282,7 +283,7 @@ pub(crate) fn run(app: App) -> Result<()> {
                 project.start().await?.serve_on(listener).await
             });
         }
-        ["manage", "staff" | "verify", _, _] | ["jobs" | "cleanup"] => {
+        ["manage", "staff" | "verify", _, _] | ["manage", "mfa", _] | ["jobs" | "cleanup"] => {
             operator_log();
             return execute(async {
                 let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
@@ -304,6 +305,31 @@ pub(crate) fn run(app: App) -> Result<()> {
 
 async fn manage(application: &Application, args: &[&str]) -> Result<()> {
     match args {
+        #[cfg(feature = "mfa")]
+        ["manage", "mfa", username] => {
+            let auth = application.auth()?;
+            let actor = auth.find_user(username).await?;
+            let pending = auth.begin_staff_mfa(actor.id).await?;
+            println!(
+                "Private. Add this account in your authenticator and enter the current code.\n{}",
+                pending.provisioning_uri()?
+            );
+            let mut input = String::new();
+            std::io::stdin().read_line(&mut input)?;
+            let codes = auth.confirm_staff_mfa(pending, input.trim()).await?;
+            println!(
+                "Previous sessions revoked. Keep the following single-use recovery codes offline."
+            );
+            for code in codes.codes() {
+                println!("{code}");
+            }
+        }
+        #[cfg(not(feature = "mfa"))]
+        ["manage", "mfa", _] => {
+            return Err(Error::Schema(
+                "enable the mfa feature and configure staff_mfa first".into(),
+            ));
+        }
         ["manage", "staff", username, permission] => {
             let auth = application.auth()?;
             let actor = auth.find_user(username).await?;

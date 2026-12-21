@@ -7,6 +7,8 @@ use super::*;
 
 mod api_tokens;
 mod email_login;
+#[cfg(feature = "mfa")]
+mod staff_mfa;
 
 async fn fixture(accounts: Accounts) -> Result<(TempDir, Auth)> {
     let dir = tempfile::tempdir()?;

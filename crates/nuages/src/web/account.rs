@@ -241,9 +241,24 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             }
         }
         Form::Login => {
-            input::only(fields, &[login, "password"])?;
+            let factor = if service.config().staff_mfa_enabled() {
+                input::only(fields, &[login, "password", "factor"])?;
+                match fields.get("factor") {
+                    Some(Value::String(s)) => s.as_str(),
+                    Some(_) => return Err(Error::field("factor", "invalid_factor")),
+                    None => "",
+                }
+            } else {
+                input::only(fields, &[login, "password"])?;
+                ""
+            };
             let session = service
-                .login(ctx.session()?, required(login)?, required("password")?)
+                .login_with_factor(
+                    ctx.session()?,
+                    required(login)?,
+                    required("password")?,
+                    factor,
+                )
                 .await?;
             let response = if ctx.form {
                 home(ctx)?
@@ -317,6 +332,7 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
     view["action"] = ctx.url_for(&format!("page_{name}_post"), &[])?.into();
     view["confirmation_required"] = config.confirmation_required().into();
     view["email_login"] = config.email_login().into();
+    view["staff_mfa"] = config.staff_mfa_enabled().into();
     if matches!(form, Form::Signup | Form::Confirm) {
         view["min_password"] = config.minimum_password_chars().into();
     }

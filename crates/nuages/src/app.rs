@@ -441,6 +441,10 @@ impl App {
                 }
             }
             migrations = migrations.module("accounts", accounts.schema()?);
+            #[cfg(feature = "mfa")]
+            if accounts.staff_mfa_enabled() {
+                migrations = migrations.module("staff_mfa", crate::auth::STAFF_MFA_SCHEMA);
+            }
             if accounts.api_tokens_enabled() {
                 migrations = migrations.module("api_tokens", crate::auth::TOKEN_SCHEMA);
             }

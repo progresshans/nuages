@@ -502,7 +502,12 @@ impl Operation {
                 fields.insert("password_confirm".into(), password);
             }
         }
-        json!({"type":"object","additionalProperties":false,"properties":fields,"required":fields.keys().collect::<Vec<_>>()})
+        let required = fields.keys().cloned().collect::<Vec<_>>();
+        if matches!(self, Self::Login) && accounts.staff_mfa_enabled() {
+            fields.insert("factor".into(),json!({"type":"string","format":"password","writeOnly":true,
+               "description":"Staff must supply a fresh authenticator code or one unused recovery code."}));
+        }
+        json!({"type":"object","additionalProperties":false,"properties":fields,"required":required})
     }
 
     fn responses(&self) -> Value {

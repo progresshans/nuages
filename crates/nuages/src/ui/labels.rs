@@ -111,6 +111,10 @@ fn text(key: &str, english: bool) -> &str {
         "all_values" => ("전체", "All"),
         "empty_value" => ("값 없음", "No value"),
         "actions" => ("작업", "Actions"),
+        "factor" => (
+            "직원용 인증 코드 또는 복구 코드",
+            "Staff authenticator or recovery code",
+        ),
         "history" => ("변경 이력", "History"),
         "no_history" => ("표시할 변경 이력이 없습니다.", "No visible changes."),
         "operator" => ("처리자", "Actor"),

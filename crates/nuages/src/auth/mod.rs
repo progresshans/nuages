@@ -6,7 +6,13 @@
 
 mod accounts;
 mod email;
+#[cfg(feature = "mfa")]
+mod mfa;
 mod model;
+#[cfg(feature = "mfa")]
+pub use mfa::{RecoveryCodes, StaffEnrollment};
+#[cfg(any(feature = "mfa", feature = "postgres", feature = "mysql"))]
+pub(crate) const STAFF_MFA_SCHEMA: &str = include_str!("mfa.sql");
 mod password;
 mod recovery;
 mod session;
@@ -41,6 +47,8 @@ pub(crate) const TOKEN_SCHEMA: &str = include_str!("tokens.sql");
 #[derive(Clone)]
 pub struct Accounts {
     model: UserModel,
+    #[cfg(feature = "mfa")]
+    staff_factor: Option<Arc<mfa::Settings>>,
     signup: bool,
     confirm: bool,
     email_login: bool,
@@ -71,6 +79,8 @@ impl Accounts {
     pub fn username() -> Self {
         Self {
             model: UserModel::of::<crate::User>(),
+            #[cfg(feature = "mfa")]
+            staff_factor: None,
             signup: false,
             confirm: false,
             email_login: false,
@@ -205,7 +215,22 @@ impl Accounts {
 
     /// Validate settings without starting a runtime, opening the mailbox or
     /// acquiring a database connection.
+    pub fn staff_mfa_enabled(&self) -> bool {
+        #[cfg(feature = "mfa")]
+        {
+            self.staff_factor.is_some()
+        }
+        #[cfg(not(feature = "mfa"))]
+        {
+            false
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
+        #[cfg(feature = "mfa")]
+        if let Some(staff) = &self.staff_factor {
+            staff.validate()?;
+        }
         if let Some(tokens) = &self.tokens {
             tokens.validate()?;
         }
@@ -371,6 +396,8 @@ impl Actor {
 
 #[derive(Clone)]
 pub struct Auth {
+    #[cfg(feature = "mfa")]
+    enrollment_owner: Arc<()>,
     users: UserTable,
     pool: Pool,
     config: Arc<Accounts>,
@@ -383,6 +410,8 @@ impl Auth {
         config.validate()?;
         Ok(Self {
             users: UserTable::new(&config)?,
+            #[cfg(feature = "mfa")]
+            enrollment_owner: Arc::new(()),
             pool,
             passwords: Passwords::new(config.hash_workers, config.hash_queue),
             mailbox: config.mailbox.as_ref().map(Mailbox::open).transpose()?,
@@ -505,6 +534,10 @@ pub fn message(code: &str, korean: bool) -> Option<&'static str> {
         "invalid_email_token" => (
             "인증 링크를 사용할 수 없습니다. 다시 요청하세요.",
             "This verification link cannot be used. Request a new one.",
+        ),
+        "invalid_factor" => (
+            "인증 앱의 새 코드 또는 사용하지 않은 복구 코드를 입력하세요.",
+            "Enter a fresh authenticator code or an unused recovery code.",
         ),
         "invalid_current_password" => (
             "현재 비밀번호가 올바르지 않습니다.",
