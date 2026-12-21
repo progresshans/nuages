@@ -35,9 +35,17 @@ struct ModelPlan {
     audit: bool,
 }
 
+struct MembershipPlan {
+    root: TypeId,
+    member: TypeId,
+    account: TypeId,
+    name: &'static str,
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     models: BTreeMap<&'static str, ModelPlan>,
+    memberships: Vec<MembershipPlan>,
     middleware: Vec<web::Middleware>,
     cors: web::Cors,
     pub catalog: Catalog,
@@ -56,6 +64,24 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    pub(crate) fn membership<Root: Model, Member: Model, Account: crate::data::Entity>(
+        &mut self,
+    ) -> Result<()> {
+        self.requires_accounts = true;
+        self.model::<Root>()?;
+        self.model::<Member>()?;
+        self.memberships.push(MembershipPlan {
+            root: TypeId::of::<Root>(),
+            member: TypeId::of::<Member>(),
+            account: TypeId::of::<crate::data::Ref<Account>>(),
+            name: Member::NAME,
+        });
+        Ok(())
+    }
+    pub(crate) fn require_audit_scopes(&mut self) {
+        self.audit_scopes = true;
+    }
+
     pub(crate) fn mount<M: Policy<Site>, Site: 'static>(&mut self) -> Result<()> {
         self.model::<M>()?;
         let model = self.models.get_mut(M::NAME).ok_or(Error::Internal)?;
@@ -384,6 +410,17 @@ impl App {
         self.accounts = self.accounts.map(|a| a.for_web(html));
         if let Some(accounts) = &mut self.accounts {
             accounts.validate()?;
+            for plan in &reg.memberships {
+                if !storage.contains(&plan.root)
+                    || !storage.contains(&plan.member)
+                    || accounts.reference_type(false) != plan.account
+                {
+                    return Err(Error::Schema(format!(
+                        "{} requires a storage-only organization and membership using the configured account type",
+                        plan.name
+                    )));
+                }
+            }
             accounts.bind_tokens(&public_origin, &reg.endpoints)?;
             for m in reg.models.values() {
                 for f in m
@@ -818,7 +855,7 @@ impl Project {
 
 pub(crate) struct Runtime {
     pub metrics: crate::Metrics,
-    receipts: std::sync::Mutex<HashMap<(i64, &'static str), Receipt>>,
+    receipts: std::sync::Mutex<HashMap<ReceiptKey, Receipt>>,
     definition: Arc<Definition>,
     pub pool: Pool,
     pub auth: Option<Auth>,
@@ -993,6 +1030,8 @@ async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+type ReceiptKey = (i64, &'static str, Option<ObjectId>);
+
 struct Receipt {
     at: std::time::Instant,
     request: String,
@@ -1001,7 +1040,7 @@ struct Receipt {
 impl Runtime {
     pub fn remember(
         &self,
-        actor: i64,
+        actor: &crate::auth::Actor,
         resource: &'static str,
         id: &str,
         results: Value,
@@ -1009,7 +1048,11 @@ impl Runtime {
         let mut receipts = self.receipts.lock().map_err(|_| Error::Internal)?;
         receipts.retain(|_, v| v.at.elapsed() < Duration::from_secs(300));
         receipts.insert(
-            (actor, resource),
+            (
+                actor.id,
+                resource,
+                actor.selected_organization().map(|(_, id)| id),
+            ),
             Receipt {
                 at: std::time::Instant::now(),
                 request: id.to_owned(),
@@ -1018,10 +1061,19 @@ impl Runtime {
         );
         Ok(())
     }
-    pub fn results(&self, actor: i64, resource: &'static str, id: &str) -> Result<Value> {
+    pub fn results(
+        &self,
+        actor: &crate::auth::Actor,
+        resource: &'static str,
+        id: &str,
+    ) -> Result<Value> {
         let receipts = self.receipts.lock().map_err(|_| Error::Internal)?;
         Ok(receipts
-            .get(&(actor, resource))
+            .get(&(
+                actor.id,
+                resource,
+                actor.selected_organization().map(|(_, id)| id),
+            ))
             .filter(|v| v.request == id && v.at.elapsed() < Duration::from_secs(300))
             .map(|v| v.results.clone())
             .unwrap_or(Value::Null))

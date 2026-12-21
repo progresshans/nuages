@@ -6,7 +6,7 @@ use super::{Assignment, Model, Policy, Query, Resource};
 use crate::{
     Error, Result, Values,
     auth::Actor,
-    data::{ObjectId, RecordKey, Revision, Transaction, insert},
+    data::{ObjectId, RecordKey, Revision, Transaction},
 };
 
 type Handler<M> = Box<
@@ -128,7 +128,7 @@ async fn apply<M: Model>(
                 .update(tx.connection_mut(), id, version, changes)
                 .await
         }
-        None => insert(tx.connection_mut(), changes).await,
+        None => tx.insert_resource(changes).await,
     }
 }
 

@@ -20,6 +20,7 @@ mod isolated;
 mod login;
 mod nested;
 mod nested_reads;
+mod organization_routes;
 mod query_flow;
 mod relations;
 mod reports;

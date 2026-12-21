@@ -165,6 +165,29 @@ fn restrict(&self, _: Option<&Actor>, mask: &mut FieldAccess<Self>) {
 
 Shop은 `ctx.snapshot()`에서 계정·회원 자격·목록·첨부를 같은 시점에 조회한다. 이미 시작한 읽기 스냅샷의 시점은 유지된다. 새 명령은 철회된 조직에서 이전 세션의 권한을 재사용하지 않는다. 신뢰하는 로컬 초기 설정용 `scope`는 회원 자격 검사 없이 조직 조건만 지정한다.
 
+## 조직별 자동 리소스
+
+[두 지점의 기사 편집 예제](../crates/nuages/tests/storage/organization_routes.rs)는 조직의 UUID와 기사 번호를 별도 경로 인자로 받는다. `Story`와 `Member`는 `#[model(scope = office)]`를 선언하고, 회원은 지점과 계정 조합이 고유하다.
+
+```rust
+let stories = Resource::<Story>::new()
+    .membership(Story::OFFICE, Member::USER, Member::ACTIVE, |member| {
+        Some(if member.manager { "manager" } else { "reader" })
+    })
+    .api("/api/places/{org}/stories/")
+    .pages("/places/{org}/stories/")
+    .admin(Admin::at("/review/{org}/stories/"));
+```
+
+[조직 선택](../crates/nuages/src/resource/organization.rs)은 URL의 `{org}`를 후보로 사용한다. 활성 계정과 그 지점의 활성 회원을 확인한 뒤 역할을 정한다. 역할 함수가 `None`을 반환하면 접근할 수 없다. `actor.organization::<Office>()`와 `actor.organization_role::<Office>()`는 해당 요청의 정책에서만 사용한다. [행·필드 정책](#읽기와-쓰기-권한을-따로-제한하기)과 관리자 자격은 별도로 적용된다. 역할이 계정 전체 권한으로 저장되지 않는다.
+
+- 앱에 등록한 조직 루트와 회원 모델은 저장 전용이어야 한다. 회원 계정의 Rust 타입은 사이트 계정과 일치해야 한다. 업무 모델의 조직 열은 제출할 수 없다. URL에 잘못된 키 형식이나 확인되지 않은 소속을 보내면 `404`, 로그인이 없으면 `401`이다.
+- 읽기는 세션·회원·목록·집계·중첩 관계에 같은 스냅샷을 사용한다. 사용자 지정 목록은 `{org}`와 같은 키 타입을 선언하고 로그인을 요구한다. `ListView::get`과 `objects().page/count`는 그 조회의 연결을 공유한다. 핸들러에서 별도의 `ctx.command()`를 열면 다른 연결이 필요하다.
+- 변경은 쓰기 트랜잭션에서 회원 자격을 다시 검사한다. 선택한 조직은 자동 생성과 `WriteView`의 범위 모델에 주입된다. 감사가 필수인 조직 리소스는 `audit_scope` 모듈을 자동으로 포함한다. 기존 앱은 먼저 이력을 생성·검토하고 적용한다.
+- 관리자 일괄 결과는 사용자·조직·리소스에 연결하며 개별 변경마다 권한을 다시 확인한다. 이미지 URL과 일반 폼의 복귀 주소에도 조직 키를 유지한다. 새 요청은 이미 열린 폼이나 브라우저 세션만으로 이전 권한을 재사용할 수 없다.
+
+직접 작성한 일반 서비스에서 조직을 선택할 때는 `cmd.membership(...)`을 사용한다. 경로 인자나 다른 리소스가 고른 역할을 그대로 넘겨 권한을 얻을 수 없다.
+
 ## P11 계정과 조직별 업무 권한
 
 **현재 경계** · [자동 리소스](../crates/nuages/src/resource/command.rs)는 변경 명령에서 주체와 행을 재확인한다. [Shop](../examples/shop/src/orders.rs)은 회원 자격과 업무별 허용 여부를 앱이 확인하고 `cmd.record`를 호출한다. [기본 감사](../crates/nuages/src/effects.rs)는 리소스와 대상 키를 기준으로 남긴다. 조직 구분이 필요하면 `App::audit_scopes()`를 사용한다. 앱에서 수동으로 요청한 감사와 프레임워크가 강제하는 감사를 구분한다.

@@ -194,15 +194,44 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 }
 
+// Keep the role check and all subsequent list queries in the same view.
+// Concurrent page/count calls serialize on this request's connection.
+pub(super) type MemberSnapshot = tokio::sync::Mutex<crate::data::Transaction>;
+
+async fn read_on<T>(
+    ctx: &Context,
+    member: Option<&MemberSnapshot>,
+    read: impl AsyncFnOnce(&mut Conn) -> Result<T>,
+) -> Result<T> {
+    if let Some(snapshot) = member {
+        let mut tx = snapshot.lock().await;
+        read(tx.connection_mut()).await
+    } else {
+        let mut db = ctx.state.pool.acquire().await?;
+        read(&mut db).await
+    }
+}
+
 /// Read operations remain bound to both the registered resource and the current
 /// request. A view can add filters, never replace the original scope.
 pub struct Objects<'a, M: Policy<Site>, Site = ()> {
     resource: &'a Resource<M, Site>,
     ctx: &'a Context,
+    member: Option<&'a MemberSnapshot>,
     extra: Filter<M>,
 }
 
 impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
+    pub(crate) async fn authorize(&mut self) -> Result<()> {
+        let tx = self
+            .resource
+            .member_snapshot(&mut self.ctx, false)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        self.member = Some(Box::new(MemberSnapshot::new(tx)));
+        Ok(())
+    }
+
     /// Look up a fully authorized, already projected item at most once per request.
     pub async fn get(&mut self, id: M::Id) -> Result<&Value> {
         let actor = self.ctx.actor();
@@ -210,8 +239,11 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
         let result = match entry {
             std::collections::hash_map::Entry::Occupied(hit) => hit.into_mut(),
             std::collections::hash_map::Entry::Vacant(miss) => {
-                let mut db = self.ctx.state.pool.acquire().await?;
-                let row = self.resource.one(&mut db, actor, id).await?;
+                let resource = &self.resource;
+                let row = read_on(&self.ctx, self.member.as_deref(), async |db| {
+                    resource.one(db, actor, id).await
+                })
+                .await?;
                 miss.insert(row.project(&self.resource, actor))
             }
         };
@@ -221,6 +253,7 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
         Objects {
             resource: &self.resource,
             ctx: &self.ctx,
+            member: self.member.as_deref(),
             extra: Filter::all(),
         }
     }
@@ -234,17 +267,15 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
 
     pub async fn page(self, page: u32) -> Result<Value> {
         let query = self.resource.query(self.ctx.actor())?.filter(self.extra);
-        let mut db = self.ctx.state.pool.acquire().await?;
-        let response = self
-            .resource
-            .rows(&mut db, self.ctx.actor(), &query, page)
-            .await?;
+        let response = read_on(self.ctx, self.member, async |db| {
+            self.resource.rows(db, self.ctx.actor(), &query, page).await
+        })
+        .await?;
         Ok(response.project(self.resource, self.ctx.actor()))
     }
 
     pub async fn count(self) -> Result<i64> {
         let query = self.resource.query(self.ctx.actor())?.filter(self.extra);
-        let mut db = self.ctx.state.pool.acquire().await?;
-        query.count(&mut db).await
+        read_on(self.ctx, self.member, async |db| query.count(db).await).await
     }
 }

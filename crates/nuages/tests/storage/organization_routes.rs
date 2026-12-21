@@ -1,0 +1,627 @@
+//! A UUID office owns integer stories. One staff member edits office A
+//! and reads B in the same session. Policy never supplies the tenant filter.
+use nuages::{Client, prelude::*};
+use serde_json::{Value, json};
+
+const API: &str = "/api/places/{org}/stories/";
+const CUSTOM: &str = "/api/places/{org}/brief/{id}/";
+const EDITOR: &str = "district_editor";
+
+#[derive(Model)]
+#[model(name = "district.Office", table = "district_office")]
+struct Office {
+    id: UuidKey<Self>,
+    name: String,
+}
+
+#[derive(Model)]
+#[model(name = "district.Member", table = "district_member", scope = office, unique(office, user))]
+struct Member {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    office: UuidRef<Office>,
+    #[column(on_delete = Restrict)]
+    user: Ref<User>,
+    #[column(default = true)]
+    active: bool,
+    manager: bool,
+}
+
+#[derive(Model)]
+#[model(name = "district.Story", table = "district_story", scope = office, audit = Required)]
+#[schema(fields(id, title, memo, live, version))]
+struct Story {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    office: UuidRef<Office>,
+    title: String,
+    memo: Option<String>,
+    #[column(default = false)]
+    live: bool,
+    version: Revision,
+}
+
+#[derive(Model)]
+#[model(name = "district.Edit", table = "district_edit", scope = office)]
+struct Edit {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    office: UuidRef<Office>,
+    #[column(on_delete = Restrict)]
+    story: Ref<Story>,
+    previous: i64,
+}
+
+// A second read-only presentation embeds an existing scoped story.
+// A foreign key for an article in another office must not be accepted.
+#[derive(Model)]
+#[model(name="district.Feature",table="district_feature",scope=office)]
+#[schema(fields(id, story))]
+struct Feature {
+    id: UuidKey<Self>,
+    #[column(on_delete=Restrict)]
+    office: UuidRef<Office>,
+    #[column(on_delete=Restrict)]
+    story: Ref<Story>,
+}
+impl Policy for Feature {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn can_create(actor: &Actor) -> bool {
+        manager(actor)
+    }
+}
+schema!(Headline for Story,fields(title,memo),read_only);
+
+fn features() -> Resource<Feature> {
+    Resource::new().membership(Feature::OFFICE, Member::USER, Member::ACTIVE, |m| {
+        Some(if m.manager { "manager" } else { "reader" })
+    })
+}
+
+fn manager(actor: &Actor) -> bool {
+    actor.organization_role::<Office>() == Some("manager")
+}
+
+impl Policy for Story {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if !actor.is_some_and(manager) {
+            fields.hide(Self::MEMO);
+        }
+        fields
+    }
+    fn can_create(actor: &Actor) -> bool {
+        manager(actor)
+    }
+    fn allows(&self, actor: &Actor, _: Action) -> bool {
+        manager(actor)
+    }
+    fn can_admin(actor: &Actor) -> bool {
+        manager(actor)
+    }
+}
+
+async fn record_edit(mut view: WriteView<Story>) -> Result<Saved<Story>> {
+    let office = view
+        .actor()
+        .organization::<Office>()
+        .ok_or(Error::Forbidden)?;
+    let id = Key::<Story>::from_object_id(view.id().ok_or(Error::Internal)?)?;
+    let version = view.expected().ok_or(Error::Internal)?;
+    let log = view
+        .insert(vec![
+            Edit::STORY.set(Ref::new(id)),
+            Edit::PREVIOUS.set(version.get()),
+        ])
+        .await?;
+    if log.office.id() != office {
+        return Err(Error::Forbidden);
+    }
+    view.save().await
+}
+
+fn stories() -> Resource<Story> {
+    Resource::new().name("district.stories").membership(
+        Story::OFFICE,
+        Member::USER,
+        Member::ACTIVE,
+        |m| Some(if m.manager { "manager" } else { "reader" }),
+    )
+}
+
+async fn brief(mut view: ListView<Story>) -> Result<Response> {
+    let org = view.path_uuid::<Office>("org")?;
+    let id = view.path_key::<Story>("id")?;
+    if view.require_user()?.organization::<Office>() != Some(org) {
+        return Err(Error::Forbidden);
+    }
+    let count = view.objects().count().await?;
+    let page = view.objects().page(1).await?;
+    let item = view.get(id).await?.clone();
+    if count != 1 || page["items"] != json!([item]) || view.get(id).await? != &item {
+        return Err(Error::Internal);
+    }
+    view.json(page)
+}
+
+async fn reverse(ctx: Context) -> Result<Response> {
+    let org = ctx.param("org")?;
+    let id = ctx.param("id")?;
+    let target = "stories_detail";
+    for params in [
+        &[("id", id)][..],
+        &[("org", org)],
+        &[("org", "1"), ("id", id)],
+        &[("org", org), ("id", org)],
+        &[("org", org), ("id", id), ("org", org)],
+    ] {
+        if ctx.url_for(target, params).is_ok() {
+            return Err(Error::Internal);
+        }
+    }
+    ctx.json(ctx.url_for(target, &[("id", id), ("org", org)])?)
+}
+
+pub(super) fn register(app: App) -> App {
+    let resource = stories()
+        .api(API)
+        .search(Story::TITLE)
+        .filter_by(Story::LIVE)
+        .on_update(record_edit)
+        .view(Route::list("district.brief", CUSTOM, brief).uuid("org"))
+        // Even a handler that issues no query requires active membership.
+        .view(
+            Route::list("district.empty", "/brief/{org}/", |view| async move {
+                view.json(json!({"items":[],"page":1,"has_next":false}))
+            })
+            .uuid("org"),
+        );
+    #[cfg(feature = "html")]
+    let resource = resource.pages("/places/{org}/stories/").admin(
+        Admin::at("/review/{org}/stories/")
+            .column(Story::TITLE)
+            .column(Story::MEMO),
+    );
+    #[cfg(feature = "images")]
+    let resource = resource.cover(ImageOptions::default());
+    app.model::<Office>()
+        .model::<Member>()
+        .model::<Edit>()
+        .mount(resource)
+        .mount(
+            features()
+                .api("/api/places/{org}/features/")
+                .narrow(|actor| {
+                    if actor.is_some_and(manager) {
+                        Filter::all()
+                    } else {
+                        Filter::none()
+                    }
+                }),
+        )
+        .mount(
+            features()
+                .name("district.headlines")
+                .read_only()
+                .api("/api/places/{org}/headlines/")
+                .nested(
+                    Feature::STORY,
+                    Resource::<Story>::new().schema::<Headline>(),
+                ),
+        )
+        .route(
+            Route::get(
+                "district.link",
+                "/story-links/{org}/{id}/",
+                || json!({"type":"string"}),
+                reverse,
+            )
+            .uuid("org"),
+        )
+}
+
+#[test]
+fn every_entry_point_requires_the_declared_organization_key() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = |r| {
+        App::new("Offices")
+            .accounts(Accounts::username())
+            .audit_scopes()
+            .model::<Office>()
+            .model::<Member>()
+            .mount(r)
+            .api_only()
+            .project(root.path())
+    };
+    project(stories().api(API))?;
+    for invalid in [
+        stories().api("/stories/"),
+        stories().api("/places/{org}/{org}/"),
+        stories().api("/places/{org}-stories/"),
+        stories().api("/places/{org}/{id}/"),
+        stories().api(API).pages("/places/{office}/stories/"),
+        stories().api(API).admin(Admin::at("/review/")),
+        stories().api(API).view(Route::list("wrong", CUSTOM, brief)),
+        stories()
+            .api(API)
+            .view(Route::list("wrong", CUSTOM, brief).slug("org")),
+        stories()
+            .api(API)
+            .view(Route::list("wrong", CUSTOM, brief).uuid("org").public()),
+        stories()
+            .api(API)
+            .view(Route::list("wrong", "/brief/{id}/", brief)),
+    ] {
+        assert!(matches!(project(invalid), Err(Error::Schema(_))));
+    }
+    Ok(())
+}
+
+async fn login(app: &Application, name: &str, password: &str) -> Result<Client> {
+    let mut client = app.client();
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":name,"password":password}),
+        )
+        .await?
+        .expect_status(200);
+    Ok(client)
+}
+
+fn api(org: UuidKey<Office>) -> String {
+    format!("/api/places/{org}/stories/")
+}
+
+fn spec(doc: &Value) {
+    let paths = &doc["paths"];
+    for (path, method) in [
+        (API, "get"),
+        (API, "post"),
+        ("/api/places/{org}/stories/{id}/", "get"),
+        (CUSTOM, "get"),
+    ] {
+        let action = &paths[path][method];
+        assert_eq!(action["security"], json!([{"session":[]}]));
+        let param = |key: &str| {
+            action["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["in"] == "path" && p["name"] == key)
+                .unwrap()
+        };
+        assert_eq!(param("org")["schema"]["format"], "uuid");
+        if path.contains("{id}") {
+            assert_eq!(param("id")["schema"]["pattern"], "^[1-9][0-9]*$");
+        }
+    }
+    let fields =
+        &paths[API]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"];
+    assert!(fields.get("office").is_none() && fields.get("org").is_none());
+}
+
+pub(super) struct Offices {
+    password: String,
+    a: UuidKey<Office>,
+    b: UuidKey<Office>,
+    reader: Value,
+}
+
+impl Offices {
+    pub(super) async fn reopen(self, app: &Application) -> Result<()> {
+        let mut user = login(app, EDITOR, &self.password).await?;
+        user.get(&format!("/places/{}/stories/", self.b))
+            .await?
+            .expect_status(404);
+        user.get(&format!("/review/{}/stories/", self.b))
+            .await?
+            .expect_status(404);
+        user.get(&api(self.a)).await?.expect_status(404);
+        assert_eq!(
+            user.get(&api(self.b)).await?.expect_status(200).json()?["items"],
+            json!([self.reader])
+        );
+        spec(&user.get("/openapi.json").await?.expect_status(200).json()?);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "html")]
+async fn pages(
+    client: &mut Client,
+    a: UuidKey<Office>,
+    b: UuidKey<Office>,
+    id: &str,
+) -> Result<()> {
+    let list = format!("/places/{a}/stories/");
+    let detail = format!("{list}{id}/");
+    let admin = format!("/review/{a}/stories/");
+    let change = format!("{admin}{id}/change/");
+    let page = client
+        .get(&format!("{list}?q=North&live=false"))
+        .await?
+        .expect_status(200);
+    let html = page.text()?.replace("&#x2f;", "/").replace("&amp;", "&");
+    assert!(html.contains(&detail) && html.contains(&admin));
+    assert!(html.contains(&format!("{list}new/")) && !html.contains("{org}"));
+    let language = html
+        .split("href=\"")
+        .filter_map(|s| s.split('"').next())
+        .find(|url| {
+            url.starts_with(&list)
+                && url.contains("lang=en")
+                && url.contains("live=false")
+                && url.contains("q=North")
+        })
+        .unwrap();
+    client.get(language).await?.expect_status(200);
+    let admin_page = client.get(&admin).await?.expect_status(200);
+    assert!(admin_page.text()?.replace("&#x2f;", "/").contains(&change));
+    client
+        .get(&format!("/review/{b}/stories/"))
+        .await?
+        .expect_status(403);
+    let update = client
+        .post_form(&change, &[("title", "North edition"), ("version", "2")])
+        .await?
+        .expect_status(303);
+    assert_eq!(update.header("location"), Some(admin.as_str()));
+    let edit = format!("{detail}edit/");
+    let result = client
+        .post_form(&edit, &[("title", "North amended"), ("version", "3")])
+        .await?
+        .expect_status(303);
+    assert_eq!(result.header("location"), Some(detail.as_str()));
+    Ok(())
+}
+
+#[cfg(feature = "images")]
+async fn image(
+    client: &mut Client,
+    a: UuidKey<Office>,
+    b: UuidKey<Office>,
+    detail: &str,
+    version: i64,
+) -> Result<String> {
+    use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
+    let mut png = vec![];
+    PngEncoder::new(&mut png)
+        .write_image(&[19, 37, 71, 255], 1, 1, ColorType::Rgba8.into())
+        .unwrap();
+    let cover = format!("{detail}cover/");
+    let saved = client
+        .upload(&cover, version, &png, "image/png")
+        .await?
+        .expect_status(200)
+        .json()?;
+    for key in ["display_url", "thumbnail_url"] {
+        let url = saved[key].as_str().unwrap();
+        assert!(url.contains(&format!("/places/{a}/stories/")));
+        client.get(url).await?.expect_status(200);
+        client
+            .get(&url.replace(&a.to_string(), &b.to_string()))
+            .await?
+            .expect_status(404);
+    }
+    Ok(saved["display_url"].as_str().unwrap().to_owned())
+}
+
+pub(super) async fn exercise(app: &Application) -> Result<Offices> {
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let alice = app.auth()?.create_user(EDITOR, &password).await?;
+    app.auth()?.set_staff(alice.id, true).await?;
+    let bob = app.auth()?.create_user("district_peer", &password).await?;
+    let mut tx = app.transaction().await?;
+    let a = tx.insert(vec![Office::NAME.set("North".into())]).await?.id;
+    let b = tx.insert(vec![Office::NAME.set("South".into())]).await?.id;
+    tx.scope(a)?;
+    let me = alice.key_for::<User>().unwrap();
+    let member = tx
+        .insert(vec![
+            Member::USER.set(Ref::new(me)),
+            Member::MANAGER.set(true),
+        ])
+        .await?;
+    tx.commit().await?;
+    let mut tx = app.transaction().await?;
+    tx.scope(b)?;
+    for (user, manager) in [(me, false), (bob.key_for::<User>().unwrap(), true)] {
+        tx.insert(vec![
+            Member::USER.set(Ref::new(user)),
+            Member::MANAGER.set(manager),
+        ])
+        .await?;
+    }
+    tx.commit().await?;
+
+    let mut guest = app.client();
+    spec(
+        &guest
+            .get("/openapi.json")
+            .await?
+            .expect_status(200)
+            .json()?,
+    );
+    guest.get(&api(a)).await?.expect_status(401);
+    guest.get(&format!("/brief/{b}/")).await?.expect_status(401);
+    let mut user = login(app, EDITOR, &password).await?;
+    let mut peer = login(app, "district_peer", &password).await?;
+    for invalid in [
+        "1",
+        "disabled",
+        "00000000-0000-0000-0000-00000000000A",
+        "%FF",
+    ] {
+        user.get(&format!("/api/places/{invalid}/stories/"))
+            .await?
+            .expect_status(404);
+    }
+    let north = user
+        .post_json(&api(a), json!({"title":"North","memo":"A-private"}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    let south = peer
+        .post_json(&api(b), json!({"title":"South","memo":"B-private"}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    let id = north["id"].as_str().unwrap();
+    let outside = south["id"].as_str().unwrap();
+    let detail = format!("{}{id}/", api(a));
+    let remote = format!("{}{outside}/", api(b));
+    assert_eq!(
+        user.get(&format!("/story-links/{a}/{id}/"))
+            .await?
+            .expect_status(200)
+            .json()?,
+        detail
+    );
+    assert_eq!(north["memo"], "A-private");
+    assert!(north.get("office").is_none());
+    user.get(&format!("{}{a}/", api(a)))
+        .await?
+        .expect_status(404);
+    let wrong = format!("{}{outside}/", api(a));
+    user.get(&wrong).await?.expect_status(404);
+    user.patch_json(&wrong, json!({"title":"cross","version":1}))
+        .await?
+        .expect_status(404);
+    user.post_json(&api(a), json!({"title":"wrong","office":b}))
+        .await?
+        .expect_status(403);
+    user.post_json(&api(b), json!({"title":"no"}))
+        .await?
+        .expect_status(403);
+    user.patch_json(&remote, json!({"title":"no","version":1}))
+        .await?
+        .expect_status(403);
+    let reader = user.get(&remote).await?.expect_status(200).json()?;
+    assert_eq!(
+        reader,
+        json!({"id":outside,"title":"South","version":1,"live":false})
+    );
+    assert_eq!(
+        user.get(&format!("{}?q=South&live=false", api(a)))
+            .await?
+            .json()?["items"],
+        json!([])
+    );
+    for (org, key, expected) in [(a, id, &north), (b, outside, &reader)] {
+        let custom = format!("/api/places/{org}/brief/{key}/");
+        assert_eq!(
+            user.get(&custom).await?.expect_status(200).json()?["items"],
+            json!([expected])
+        );
+    }
+    user.get(&format!("/api/places/{a}/brief/{outside}/"))
+        .await?
+        .expect_status(404);
+    let links = |org: UuidKey<Office>| format!("/api/places/{org}/features/");
+    let headlines = |org: UuidKey<Office>| format!("/api/places/{org}/headlines/");
+    user.post_json(&links(a), json!({"story":outside}))
+        .await?
+        .expect_status(409);
+    user.post_json(&links(a), json!({"story":id}))
+        .await?
+        .expect_status(201);
+    peer.post_json(&links(b), json!({"story":outside}))
+        .await?
+        .expect_status(201);
+    for (org, nested) in [
+        (a, json!({"title":"North","memo":"A-private"})),
+        (b, json!({"title":"South"})),
+    ] {
+        let list = user.get(&headlines(org)).await?.expect_status(200).json()?;
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["story"], nested);
+    }
+    let edited = user
+        .patch_json(&detail, json!({"title":"North revised","version":1}))
+        .await?
+        .expect_status(200);
+    let history = app.audit("district.stories", id.parse().unwrap()).await?;
+    assert_eq!(history.len(), 2);
+    for entry in &history {
+        assert_eq!(entry.actor_id, alice.id.to_string());
+        assert_eq!(
+            entry.scope,
+            AuditScope::Organization {
+                table: Office::TABLE.into(),
+                key: a.into()
+            }
+        );
+    }
+    assert_eq!(
+        history[1].request_id,
+        edited.header("x-request-id").unwrap()
+    );
+    assert_eq!(history[1].fields, ["title"]);
+    let mut read = app.snapshot().await?;
+    read.scope(a)?;
+    let log = read.one(&Query::new(Edit::PREVIOUS.eq(1))).await?;
+    assert_eq!(log.story.id().to_string(), id);
+    read.commit().await?;
+    #[cfg(feature = "html")]
+    pages(&mut user, a, b, id).await?;
+    #[cfg(feature = "images")]
+    let photo = image(
+        &mut user,
+        a,
+        b,
+        &detail,
+        if cfg!(feature = "html") { 4 } else { 2 },
+    )
+    .await?;
+
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    tx.update(
+        &Query::new(Member::USER.belongs_to(me)),
+        member.id,
+        None,
+        vec![Member::ACTIVE.set(false)],
+    )
+    .await?;
+    tx.commit().await?;
+    user.get(&api(a)).await?.expect_status(404);
+    user.get(&detail).await?.expect_status(404);
+    user.get(&headlines(a)).await?.expect_status(404);
+    user.get(&headlines(b)).await?.expect_status(200);
+    user.get(&format!("/brief/{a}/")).await?.expect_status(404);
+    user.get(&format!("/brief/{b}/")).await?.expect_status(200);
+    user.patch_json(&detail, json!({"title":"retained","version":1}))
+        .await?
+        .expect_status(404);
+    #[cfg(feature = "html")]
+    {
+        user.get(&format!("/review/{a}/stories/"))
+            .await?
+            .expect_status(404);
+        user.post_form(
+            &format!("/places/{a}/stories/{id}/edit/"),
+            &[("title", "Blocked"), ("version", "3")],
+        )
+        .await?
+        .expect_status(404);
+    }
+    #[cfg(feature = "images")]
+    user.get(&photo).await?.expect_status(404);
+    assert_eq!(user.get(&remote).await?.expect_status(200).json()?, reader);
+    user.patch_json(&remote, json!({"title":"no","version":1}))
+        .await?
+        .expect_status(403);
+    Ok(Offices {
+        password,
+        a,
+        b,
+        reader,
+    })
+}

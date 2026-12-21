@@ -120,6 +120,51 @@ impl Transaction {
         self.scope = None;
     }
 
+    /// Check the same declaration at resource assembly and for ad-hoc commands.
+    pub(crate) fn validate_membership<Root: Model, Member: Model, Account: Entity>(
+        user: Column<Member, Ref<Account>>,
+        active: Column<Member, bool>,
+    ) -> Result<()> {
+        if Root::AUDIT_REQUIRED || Member::AUDIT_REQUIRED {
+            return Err(Error::Invalid("membership requires storage-only models"));
+        }
+        let scope = Member::SCOPE.ok_or(Error::Invalid("membership scope"))?;
+        let root = Member::field(scope)?;
+        if Root::SCOPE.is_some()
+            || root.target != Some(Root::TABLE)
+            || root.nullable
+            || !matches!(
+                (root.kind, Root::KEY_KIND),
+                (Kind::Ref, Kind::Key) | (Kind::UuidRef, Kind::UuidKey)
+            )
+        {
+            return Err(Error::Invalid("membership scope"));
+        }
+        let identity = query::registered::<Member>(user.field())?;
+        let enabled = query::registered::<Member>(active.field())?;
+        if Account::KEY_KIND != Kind::Key
+            || identity.kind != Kind::Ref
+            || identity.nullable
+            || identity.target != Some(Account::TABLE)
+            || identity.target_columns != Account::COLUMNS
+            || identity.name == scope
+            || enabled.kind != Kind::Bool
+            || enabled.nullable
+        {
+            return Err(Error::Invalid("membership columns"));
+        }
+        if !identity.unique
+            && !Member::UNIQUE
+                .iter()
+                .any(|key| key.len() == 2 && key.contains(&scope) && key.contains(&identity.name))
+        {
+            return Err(Error::Invalid(
+                "membership requires a unique organization and user pair",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn membership<Root: Model, Member: Model, Account: Entity>(
         &mut self,
         actor: &crate::auth::Actor,
@@ -136,27 +181,7 @@ impl Transaction {
         self.deny_membership();
         let candidate = candidate?;
         let account = actor.key_for::<Account>().ok_or(Error::Forbidden)?;
-        let scope = Member::SCOPE.ok_or(Error::Invalid("membership scope"))?;
-        let identity = query::registered::<Member>(user.field())?;
-        let enabled = query::registered::<Member>(active.field())?;
-        if identity.kind != Kind::Ref
-            || identity.nullable
-            || identity.target != Some(Account::TABLE)
-            || identity.name == scope
-            || enabled.kind != Kind::Bool
-            || enabled.nullable
-        {
-            return Err(Error::Invalid("membership columns"));
-        }
-        if !identity.unique
-            && !Member::UNIQUE
-                .iter()
-                .any(|key| key.len() == 2 && key.contains(&scope) && key.contains(&identity.name))
-        {
-            return Err(Error::Invalid(
-                "membership requires a unique organization and user pair",
-            ));
-        }
+        Self::validate_membership::<Root, Member, Account>(user, active)?;
         let query = Query::new(user.belongs_to(account))
             .filter(active.eq(true))
             .in_scope(Some(candidate))?;
@@ -183,12 +208,30 @@ impl Transaction {
         if self.scope.is_none() && M::SCOPE.is_none() {
             return Ok(Cow::Borrowed(query));
         }
-        Ok(Cow::Owned(query.clone().in_scope(self.scope)?))
+        Ok(Cow::Owned(
+            query.clone().for_organization(self.organization())?,
+        ))
     }
 
     pub async fn insert<M: Model>(&mut self, values: Vec<Assignment<M>>) -> Result<M> {
         self.require_write()?;
         self.authorize::<M>()?;
+        query::insert_scoped(&mut self.inner, values, self.scope).await
+    }
+
+    /// The resource owns authorization and the audit. Even trusted hooks
+    /// cannot supply the scope column or substitute a raw storage selection.
+    pub(crate) async fn insert_resource<M: Model>(
+        &mut self,
+        values: Vec<Assignment<M>>,
+    ) -> Result<M> {
+        self.require_write()?;
+        if let Some(scope) = M::SCOPE
+            && (self.membership != MembershipState::Verified
+                || values.iter().any(|v| v.field().name == scope))
+        {
+            return Err(Error::Forbidden);
+        }
         query::insert_scoped(&mut self.inner, values, self.scope).await
     }
 
@@ -423,6 +466,7 @@ async fn read_only_transactions_reject_writes_and_locks_while_a_writer_is_active
     forbidden(tx.lock_one(&all).await);
     forbidden(tx.lock_many(&all, &[id]).await);
     forbidden(tx.insert(values()).await);
+    forbidden(tx.insert_resource(values()).await);
     forbidden(tx.insert_many(vec![values()]).await);
     forbidden(tx.update(&all, id, None, values()).await);
     forbidden(tx.set_many(&all, Item::QUANTITY, vec![(id, 9)]).await);

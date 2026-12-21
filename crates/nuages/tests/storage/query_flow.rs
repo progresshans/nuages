@@ -7,6 +7,7 @@ use super::expr_update;
 use super::isolated;
 use super::nested;
 use super::nested_reads;
+use super::organization_routes;
 use super::relations;
 use super::reports;
 use super::seek;
@@ -25,6 +26,11 @@ async fn run(url: Option<String>) -> Result<()> {
         let app = expr_update::register(app);
         let app = nested::register(app);
         let app = nested_reads::register(app, published);
+        let app = if published {
+            organization_routes::register(app)
+        } else {
+            app
+        };
         let app = relations::register(app);
         let app = reports::register(app);
         let app = seek::register(app);
@@ -65,7 +71,17 @@ async fn run(url: Option<String>) -> Result<()> {
     app.close().await;
     let reopened = project.start().await?;
     audit_scope::verify(&reopened, &prior).await?;
+    let offices = organization_routes::exercise(&reopened).await?;
     reopened.close().await;
+    let api = definition(true)
+        .0
+        .audit_scopes()
+        .api_only()
+        .project(root.path())?
+        .start()
+        .await?;
+    offices.reopen(&api).await?;
+    api.close().await;
     super::login::exercise(|| definition(true).0.audit_scopes(), root.path()).await?;
     super::tokens::exercise(|| definition(true).0.audit_scopes(), root.path()).await?;
     Ok(())

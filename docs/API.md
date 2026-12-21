@@ -411,7 +411,7 @@ pub fn publish(_row: &Article) -> Result<Vec<Assignment<Article>>> {
 
 ## 7. 주문과 재고를 함께 저장할 때
 
-[Shop](../examples/shop/README.md)은 같은 계정·권한 시스템을 쓰는 별도 JSON 앱이다. [모델](../examples/shop/src/models.rs)은 조직, 회원 자격, 분류, 상품, 태그, 주문, 주문 항목을 선언한다. 조직에 속한 모델은 `App::model`로 등록하고 서비스 명령에서 `cmd.membership(org, Membership::USER, Membership::ACTIVE).await?`로 회원 자격과 범위를 확인한다. `Resource`로 바로 등록하면 앱을 구성할 때 오류가 발생한다.
+[Shop](../examples/shop/README.md)은 같은 계정·권한 시스템을 쓰는 별도 JSON 앱이다. [모델](../examples/shop/src/models.rs)은 조직, 회원 자격, 분류, 상품, 태그, 주문, 주문 항목을 선언한다. 조직에 속한 모델은 `App::model`로 등록하고 서비스 명령에서 `cmd.membership(org, Membership::USER, Membership::ACTIVE).await?`로 회원 자격과 범위를 확인한다. 자동 리소스에는 [`Resource::membership`](SECURITY.md#조직별-자동-리소스)을 사용한다. 조직 범위만 있는 모델을 회원 자격 확인 없이 웹에 등록할 수 없다.
 
 ```rust
 #[derive(Model)]

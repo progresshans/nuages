@@ -586,7 +586,9 @@ impl Operation {
         if route.api_token() {
             operation["security"] = json!([{"apiToken":[]}]);
         } else if accounts.is_some() {
-            let session_required = write || matches!(self, Self::Service(api) if !api.public);
+            let session_required = write
+                || route.organization_kind().is_some()
+                || matches!(self, Self::Service(api) if !api.public);
             operation["security"] = if session_required {
                 json!([{"session":[]}])
             } else {

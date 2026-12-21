@@ -25,6 +25,16 @@ impl Session {
         self.actor.as_ref()
     }
 
+    // The refreshed identity belongs to the request only. Never persist an
+    // organization or its role in a session or browser credential.
+    pub(crate) fn set_request_actor(&mut self, actor: Actor) -> Result<()> {
+        if self.actor().is_none_or(|first| first.id != actor.id) {
+            return Err(Error::LoginRequired);
+        }
+        self.actor = Some(actor);
+        Ok(())
+    }
+
     pub fn csrf(&self) -> &str {
         &self.csrf
     }
