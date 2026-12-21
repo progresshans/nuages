@@ -74,3 +74,6 @@ pub(super) fn probe(table: &str, column: &str, public: &str) -> String {
         WHERE src.{column} IS NOT NULL AND mapped.id IS NULL LIMIT 1"
     )
 }
+
+#[cfg(test)]
+pub(super) mod tests;
