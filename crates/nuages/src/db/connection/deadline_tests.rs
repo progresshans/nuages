@@ -132,7 +132,40 @@ async fn timeout_in_the_visitor_stops_before_the_next_row() -> Result<()> {
         .await;
     assert!(matches!(result, Err(Error::Timeout)));
     assert_eq!(count, 1);
+    limit.cancel();
+    assert!(matches!(tx.check_deadline(), Err(Stop::Timeout)));
     assert!(matches!(stopped(tx.commit().await), Error::Timeout));
+    pool.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn expiry_before_a_callback_frees_the_only_slot_and_stays_a_timeout() -> Result<()> {
+    let (_root, pool) = open(1).await?;
+    let limit = Deadline::after(Duration::from_millis(250))?;
+    let mut tx = Transaction::begin(&pool, Default::default(), TxMode::Write, Some(&limit)).await?;
+    query("INSERT INTO sample VALUES (42)")
+        .execute(tx.connection_mut())
+        .await?;
+    assert!(matches!(
+        limit.wait(std::future::pending::<()>()).await,
+        Err(Stop::Timeout)
+    ));
+    assert!(matches!(tx.after_commit(|| {}), Err(Error::Timeout)));
+    limit.cancel();
+    let child = tx.savepoint(async |_| Ok(())).await;
+    assert!(matches!(child, Err(Error::Timeout)));
+    let mut replacement = tokio::time::timeout(Duration::from_secs(5), pool.begin_write())
+        .await
+        .expect("expired transaction retained its slot")?;
+    assert_eq!(
+        query_scalar::<i64>("SELECT COUNT(*) FROM sample")
+            .fetch_one(&mut replacement)
+            .await?,
+        0
+    );
+    replacement.rollback().await?;
+    assert!(matches!(tx.commit().await, Err(Error::Timeout)));
     pool.close().await;
     Ok(())
 }

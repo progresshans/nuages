@@ -402,18 +402,8 @@ struct Flight<'a> {
 
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
-        let Some(reason) = self.interrupted else {
-            return;
-        };
-        let stopped = Conn::Interrupted(self.conn.dialect(), reason);
-        match std::mem::replace(self.conn, stopped) {
-            #[cfg(feature = "sqlite")]
-            Conn::Sqlite(c) => c.discard(),
-            #[cfg(feature = "postgres")]
-            Conn::Postgres(c) => c.discard(),
-            #[cfg(feature = "mysql")]
-            Conn::MySql(c) => c.discard(),
-            Conn::Interrupted(..) => {}
+        if let Some(reason) = self.interrupted {
+            self.conn.interrupt(reason);
         }
     }
 }
@@ -509,7 +499,7 @@ impl Tx {
             })
             .await
     }
-    pub(crate) async fn commit(self) -> SqlResult<()> {
+    pub(crate) async fn commit(mut self) -> SqlResult<()> {
         self.ensure_active()?;
         self.finish(true).await
     }
@@ -519,6 +509,44 @@ impl Tx {
 }
 
 impl Conn {
+    // The first observed interruption belongs to the lease. Repeated calls
+    // must keep that reason, even after the deadline's owner cancels it.
+    pub(crate) fn interrupt(&mut self, reason: Stop) -> Stop {
+        if let Self::Interrupted(_, first) = self {
+            return *first;
+        }
+        // Dropping an enclosing future can preempt the driver's own timer.
+        // Never replace an uncertain COMMIT with a known cancellation.
+        let reason = match reason {
+            Stop::Cancelled => self
+                .transaction_state()
+                .and_then(|s| s.deadline.as_ref())
+                .and_then(Deadline::stopped)
+                .unwrap_or(reason),
+            _ => reason,
+        };
+        let stopped = Self::Interrupted(self.dialect(), reason);
+        match std::mem::replace(self, stopped) {
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(c) => c.discard(),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(c) => c.discard(),
+            #[cfg(feature = "mysql")]
+            Self::MySql(c) => c.discard(),
+            Self::Interrupted(..) => {}
+        }
+        reason
+    }
+
+    // Some public operations do no I/O. Discard a stopped lease and free
+    // its pool slot here too, even if the caller keeps the handle.
+    pub(crate) fn check_deadline(&mut self) -> std::result::Result<(), Stop> {
+        if let Some(reason) = self.deadline()?.and_then(Deadline::stopped) {
+            return Err(self.interrupt(reason));
+        }
+        Ok(())
+    }
+
     // SQLite's deferred BEGIN and PostgreSQL's REPEATABLE READ take
     // their read view at the first query. A local snapshot has no session
     // lookup, so establish that view before returning it to the caller.
@@ -549,7 +577,8 @@ impl Conn {
             .is_some_and(|s| s.aborted.load(Ordering::Acquire))
     }
 
-    pub(super) fn ensure_active(&self) -> SqlResult<()> {
+    pub(super) fn ensure_active(&mut self) -> SqlResult<()> {
+        self.check_deadline()?;
         if self.aborted() {
             return Err(sqlx::Error::Protocol("transaction already aborted".into()));
         }

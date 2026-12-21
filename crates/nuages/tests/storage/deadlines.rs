@@ -149,5 +149,96 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     let mut tx = app.transaction().await?;
     tx.scope(local)?;
     assert_eq!(tx.count(&items()).await?, 3);
-    tx.rollback().await
+    tx.rollback().await?;
+
+    stopped_handles(app, owner, local).await
+}
+
+async fn refuses_local_work(tx: &mut Transaction, team: Key<Team>) {
+    let parents = Query::<Team>::new(Filter::all());
+    let rows = items();
+    assert!(matches!(tx.scope(team), Err(Error::Cancelled)));
+    assert!(matches!(tx.after_commit(|| {}), Err(Error::Cancelled)));
+    assert!(matches!(
+        tx.lock_many(&rows, &[]).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        tx.insert_many::<Item>(vec![]).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        tx.set_many(&rows, Item::NUMBER, vec![]).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        tx.prefetch(&parents, &[], Item::TEAM, rows.project(Item::NUMBER))
+            .await,
+        Err(Error::Cancelled)
+    ));
+    let child = tx
+        .savepoint(async |_| -> Result<()> { panic!("cancelled work ran") })
+        .await;
+    assert!(matches!(child, Err(Error::Cancelled)));
+}
+
+async fn stopped_handles(app: &Application, owner: Key<User>, team: Key<Team>) -> Result<()> {
+    // Stop before the first operation which could observe the cancellation.
+    let budget = Deadline::cancellable();
+    let mut tx = app.transaction_with(&budget).await?;
+    tx.scope(team)?;
+    budget.cancel();
+    refuses_local_work(&mut tx, team).await;
+    assert!(matches!(tx.rollback().await, Err(Error::Cancelled)));
+
+    // No driver future is pending while the nested application work waits.
+    let budget = Deadline::cancellable();
+    let mut cmd = app.command_with(owner, &budget).await?;
+    cmd.scope(team)?;
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        cmd.savepoint(async |inner| {
+            inner.insert(vec![Item::NUMBER.set(20)]).await?;
+            inner.after_commit(move || flag.store(true, Ordering::SeqCst))?;
+            budget.cancel();
+            std::future::pending::<Result<()>>().await
+        }),
+    )
+    .await
+    .expect("savepoint ignored cancellation");
+    assert!(matches!(result, Err(Error::Cancelled)));
+    refuses_local_work(&mut cmd, team).await;
+    assert!(matches!(
+        cmd.record(team, "late", &[], 1, true).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(cmd.commit().await, Err(Error::Cancelled)));
+    assert!(!ran.load(Ordering::SeqCst));
+
+    // Dropping a cursor inside a savepoint both interrupts the driver and
+    // poisons the savepoint. Preserve the more specific interruption.
+    let mut tx = app.transaction().await?;
+    tx.scope(team)?;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let mut signal = Some(started);
+    let child = tx.savepoint(async |inner| {
+        inner
+            .stream(&items(), |_| {
+                signal.take().unwrap().send(()).unwrap();
+                std::future::pending::<Result<()>>()
+            })
+            .await
+    });
+    tokio::select! {
+        result = child => panic!("unexpected completion: {result:?}"),
+        result = ready => result.unwrap(),
+    }
+    refuses_local_work(&mut tx, team).await;
+    assert!(matches!(tx.commit().await, Err(Error::Cancelled)));
+    let mut verify = app.transaction().await?;
+    verify.scope(team)?;
+    assert_eq!(verify.count(&items()).await?, 3);
+    verify.rollback().await
 }

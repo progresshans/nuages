@@ -79,7 +79,7 @@ impl<C: Model> Query<C> {
 
 #[doc(hidden)]
 pub struct AnnotationList<'a> {
-    transaction: &'a Transaction,
+    transaction: &'a mut Transaction,
     dialect: Dialect,
     aliases: Vec<String>,
     names: BTreeSet<String>,

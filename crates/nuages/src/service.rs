@@ -248,9 +248,7 @@ impl Command {
         version: i64,
         notify: bool,
     ) -> Result<()> {
-        if self.tx.is_read_only() {
-            return Err(Error::Forbidden);
-        }
+        self.tx.require_write()?;
         if action.trim().is_empty() || version < 1 {
             self.tx.rollback_only = true;
             return Err(Error::Invalid("audit action or revision"));
@@ -395,9 +393,7 @@ mod images {
             id: impl RecordKey<M>,
             image: StagedImage,
         ) -> Result<()> {
-            if self.tx.is_read_only() {
-                return Err(Error::Forbidden);
-            }
+            self.tx.require_write()?;
             if !Arc::ptr_eq(&self.state, &image.state)
                 || self.state.command_image != Some(TypeId::of::<M>())
             {
