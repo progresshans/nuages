@@ -30,7 +30,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn validate_presentation(&self) -> Result<()> {
         if self.presentation == Layout::Article
             && !["title", "content"].iter().all(|n| {
-                M::field(n).is_ok_and(|f| f.kind == Kind::Text && f.readable && self.includes(f))
+                M::field(n).is_ok_and(|f| {
+                    f.kind == Kind::Text && self.readable(f) && self.rules.name(f) == f.name
+                })
             })
         {
             return Err(Error::Schema(format!(

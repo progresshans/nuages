@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{FieldAccess, Policy, Resource};
+use super::{Policy, Resource};
 use crate::{
     Error, FieldError, Result,
     auth::Actor,
@@ -24,10 +24,6 @@ pub(super) fn expected(input: &Fields, form: bool, name: Option<&str>) -> Result
     Ok(Some(version))
 }
 
-fn accepts<M>(field: &Field, fields: &FieldAccess<M>, create: bool) -> bool {
-    fields.permits(field) && (if create { field.create } else { field.update })
-}
-
 fn blank_choice(field: &Field) -> bool {
     field.kind == Kind::Text && field.nullable && field.readable
 }
@@ -49,6 +45,7 @@ fn form_chars(text: &str) -> impl Iterator<Item = char> {
 // and booleans are already distinct and go straight to the scalar decoder.
 fn decode_form<M: Model>(
     field: &Field,
+    wire: &str,
     value: &Value,
     input: &Fields,
     row: Option<&M>,
@@ -56,7 +53,7 @@ fn decode_form<M: Model>(
     let invalid_type = || FieldError::new(field.name, "invalid_type");
     let text = value.as_str().ok_or_else(invalid_type)?;
     if blank_choice(field) {
-        let name = format!("{}:blank", field.name);
+        let name = format!("{wire}:blank");
         let clear = match input.get(&name) {
             Some(mode) if mode == "null" => true,
             Some(mode) if mode == "empty" => false,
@@ -155,6 +152,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// An unauthorized name fails the *whole* change before we validate values.
     /// A submitted secret or a hidden column never appears in a field error.
     pub(super) fn bind(
+        &self,
         actor: &Actor,
         row: Option<&M>,
         input: &Fields,
@@ -162,15 +160,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Result<Vec<Assignment<M>>> {
         let create = row.is_none();
         let fields = Self::access(Some(actor), row);
+        let extra = self.rules.inputs(create);
+        let accepts = |f: &Field| fields.permits(f) && self.rules.options(f).writable(f, create);
         if input.keys().any(|key| {
+            if extra.is_some_and(|e| e.accepts(key)) {
+                return false;
+            }
             let blank = key.strip_suffix(":blank").filter(|_| form);
             !M::FIELDS.iter().any(|f| {
                 if !create && f.kind == Kind::Revision {
                     key == if form { "version" } else { f.name }
                 } else {
-                    f.name == blank.unwrap_or(key)
-                        && accepts(f, &fields, create)
-                        && (blank.is_none() || (blank_choice(f) && input.contains_key(f.name)))
+                    let name = self.rules.name(f);
+                    name == blank.unwrap_or(key)
+                        && accepts(f)
+                        && (blank.is_none()
+                            || (blank_choice(f)
+                                && self.rules.options(f).readable(f)
+                                && input.contains_key(name)))
                 }
             })
         }) {
@@ -178,44 +185,84 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let mut errors = vec![];
         let mut values = vec![];
+        let mut normalized = crate::Values::default();
         for f in M::FIELDS {
             if create && f.from_actor {
                 values.push(M::assignment(f, Value::String(actor.id.to_string()))?);
             }
-            if !accepts(f, &fields, create) {
+            let options = self.rules.options(f);
+            if !accepts(f) {
+                // A row policy cannot turn an explicit business requirement
+                // into an optional check just by hiding the control.
+                if options.required(create) {
+                    return Err(Error::Forbidden);
+                }
                 continue;
             }
-            let Some(value) = input.get(f.name) else {
-                if form && f.kind == Kind::Bool && !f.nullable {
-                    values.push(M::assignment(f, Value::Bool(false))?);
-                } else if (create || form) && f.required_on_create() {
-                    errors.push(FieldError::new(f.name, "required"));
+            let name = self.rules.name(f);
+            let field = options.descriptor(f, false);
+            let decoded = if let Some(submitted) = input.get(name) {
+                // An optional secret cannot populate an edit control. A blank
+                // control keeps it. Explicit JSON null can still clear it.
+                if form && !create && !field.readable && field.nullable && submitted == "" {
+                    if options.required(false) {
+                        errors.push(FieldError::new(name, "required"));
+                    }
+                    continue;
+                }
+                let trimmed;
+                let value = if options.trim
+                    && let Some(text) = submitted.as_str()
+                {
+                    trimmed = Value::String(text.trim().to_string());
+                    &trimmed
+                } else {
+                    submitted
+                };
+                if form {
+                    decode_form(&field, name, value, input, row)
+                } else {
+                    decode(&field, value)
+                }
+            } else if form && f.kind == Kind::Bool && !f.nullable && !options.required(create) {
+                Ok(Value::Bool(false))
+            } else {
+                if options.required(create) || (create || form) && f.required_on_create() {
+                    errors.push(FieldError::new(name, "required"));
                 }
                 continue;
             };
-            // An unreadable optional value cannot populate an edit control.
-            // A blank control keeps it. JSON null still clears it explicitly.
-            if form && !create && !f.readable && f.nullable && value == "" {
-                continue;
-            }
-            let decoded = if form {
-                decode_form(f, value, input, row)
-            } else {
-                decode(f, value)
-            };
             match decoded {
-                // Conversion is shared with dynamic ORM assignments. Keep the
-                // failing field on malformed wire values without parsing twice.
-                Ok(v) => match M::assignment(f, v) {
-                    Ok(change) => values.push(change),
-                    Err(Error::Invalid(_)) => errors.push(FieldError::new(f.name, "invalid_value")),
-                    Err(error) => return Err(error),
-                },
-                Err(e) => errors.push(e),
+                Ok(v) => {
+                    if extra.is_some() {
+                        normalized.0.insert(name.into(), v.clone());
+                    }
+                    // Only original model fields are assignable. Options never
+                    // change the identity used for SQL or business auditing.
+                    match M::assignment(f, v) {
+                        Ok(change) => values.push(change),
+                        Err(Error::Invalid(_)) => {
+                            errors.push(FieldError::new(name, "invalid_value"))
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(mut e) => {
+                    if e.path.first().is_some_and(|s| s == f.name) {
+                        e.path[0] = name.into();
+                    }
+                    errors.push(e)
+                }
             }
+        }
+        if let Some(extra) = extra {
+            extra.collect(input, form, &mut normalized, &mut errors);
         }
         if !errors.is_empty() {
             return Err(Error::Validation(errors));
+        }
+        if let Some(extra) = extra {
+            extra.finish(normalized)?;
         }
         if !create && values.is_empty() {
             return Err(Error::field("", "empty_change"));
@@ -223,12 +270,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(values)
     }
 
-    pub(super) fn form_fields(actor: &Actor, row: Option<&M>) -> Vec<Value> {
+    pub(super) fn form_fields(&self, actor: &Actor, row: Option<&M>) -> Vec<Value> {
         let mask = Self::access(Some(actor), row);
+        let create = row.is_none();
         M::FIELDS
             .iter()
-            .filter(|f| accepts(f, &mask, row.is_none()))
-            .map(|f| {
+            .filter(|f| mask.permits(f) && self.rules.options(f).writable(f, create))
+            .map(|model| {
+                let options = self.rules.options(model);
+                let name = self.rules.name(model);
+                let f = &options.descriptor(model, false);
                 let initial = if f.readable {
                     row.map(|m| m.value(f)).or_else(|| f.default_value())
                 } else {
@@ -241,7 +292,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         .and_then(Value::as_str)
                         .is_some_and(|text| text.contains(['\r', '\n']));
                 let widget = match f.kind {
-                    Kind::Bool if f.nullable => "tristate",
+                    Kind::Bool if f.nullable || options.required(create) => "tristate",
                     Kind::Bool => "checkbox",
                     _ if !f.readable => "password",
                     Kind::Document => "textarea",
@@ -249,11 +300,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     _ => "text",
                 };
                 let mut field = json!({
-                    "name":f.name, "widget":widget, "label":(f.label!=f.name).then_some(f.label),
+                    "name":name, "widget":widget, "label":(f.label!=name).then_some(f.label),
                     "initial":initial, "nullable":f.nullable, "write_only":!f.readable,
                     // A browser sends blank controls explicitly. Only an
                     // omitted key lets the database supply a default.
-                    "required":!f.nullable && f.kind!=Kind::Bool,
+                    "required":!f.nullable && (f.kind!=Kind::Bool || options.required(create)),
                 });
                 if f.literal_default.is_some() && f.readable {
                     field["defaulted"] = true.into();
@@ -275,7 +326,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     _ => {}
                 }
                 if blank_choice(f) {
-                    field["blank_name"] = format!("{}:blank", f.name).into();
+                    field["blank_name"] = format!("{name}:blank").into();
                     field["blank_mode"] = if field["initial"].is_null() {
                         "null"
                     } else {
@@ -285,6 +336,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 field
             })
+            .chain(
+                self.rules
+                    .inputs(create)
+                    .into_iter()
+                    .flat_map(crate::Form::widgets),
+            )
             .collect()
     }
 }
@@ -303,7 +360,7 @@ fn optional_reference_clears_on_empty_form_input_and_still_requires_a_positive_k
     }
 
     let host = Event::HOST.field();
-    let form = |text: &str| decode_form::<Event>(host, &json!(text), &Fields::new(), None);
+    let form = |text: &str| decode_form::<Event>(host, "host", &json!(text), &Fields::new(), None);
     assert_eq!(form("").unwrap(), Value::Null);
     assert_eq!(form("7").unwrap(), "7");
     assert!(form("0").is_err());

@@ -3,6 +3,8 @@
 mod assets;
 mod audit_scope;
 mod comparisons;
+#[cfg(feature = "sqlite")]
+mod contracts;
 mod deadlines;
 #[cfg(feature = "sqlite")]
 mod defaults;

@@ -111,13 +111,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let f = nested.via;
             let fail =
                 |message: &str| Error::Schema(format!("{}.{}: {message}", self.name, f.name));
-            if !nested.valid || !f.readable || f.from_actor || !f.related.is_empty() {
+            if !nested.valid
+                || !self.rules.options(f).readable(f)
+                || f.from_actor
+                || !f.related.is_empty()
+            {
                 return Err(fail("nested reads require a readable model reference"));
             }
             if !seen.insert(f.name) {
                 return Err(fail("duplicate nested read"));
             }
-            if !self.read_only && (f.create || f.update) {
+            if !self.read_only
+                && (self.rules.options(f).writable(f, true)
+                    || self.rules.options(f).writable(f, false))
+            {
                 return Err(fail("mark the reference read_only before nesting it"));
             }
             nested.child.register(registry)?;
@@ -128,6 +135,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn description(&self) -> Fields {
         Fields {
             model: M::FIELDS,
+            rules: self.rules.clone(),
             projection: self.projection,
             nested: Arc::new(
                 self.nested

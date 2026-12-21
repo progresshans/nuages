@@ -8,6 +8,9 @@ mod http;
 mod nested;
 mod presentation;
 mod read;
+mod schema;
+pub(crate) use schema::Rules;
+pub use schema::{FieldOptions, Schema};
 
 use std::{collections::BTreeSet, marker::PhantomData, sync::Arc};
 
@@ -164,6 +167,7 @@ pub struct Resource<M, Site = ()> {
     notify: Option<Action>,
     projection: Option<&'static [&'static str]>,
     nested: Vec<nested::Nested>,
+    rules: Arc<Rules>,
     restrictions: Vec<Scope<M>>,
     views: Vec<crate::Route<ListView<M, Site>>>,
     read_only: bool,
@@ -196,6 +200,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             notify: None,
             projection: None,
             nested: Vec::new(),
+            rules: Arc::default(),
             restrictions: Vec::new(),
             views: vec![],
             read_only: M::READ_ALL,
@@ -269,6 +274,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.restrictions.push(predicate);
         self
     }
+    fn readable(&self, f: &Field) -> bool {
+        self.includes(f) && self.rules.options(f).readable(f)
+    }
     fn includes(&self, field: &Field) -> bool {
         self.projection.is_none_or(|s| s.contains(&field.name))
     }
@@ -313,7 +321,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn relation(&self) -> Option<&'static Field> {
         M::FIELDS
             .iter()
-            .find(|f| self.includes(f) && !f.related.is_empty())
+            .find(|f| self.readable(f) && !f.related.is_empty())
     }
 
     fn admin_allows(&self, actor: Option<&Actor>) -> bool {
@@ -371,6 +379,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.order.is_some_and(|o| o.field().kind == Kind::Document) {
             return Err(fail("cannot order a resource by a JSON document"));
         }
+        self.validate_schema()?;
         self.validate_presentation()?;
         if let Some(admin) = &self.admin {
             if admin.bulk.is_some() && Self::revision().is_none() {
@@ -483,7 +492,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .chain(self.order.iter().map(|o| o.field()))
             .chain(self.admin.iter().flat_map(|a| a.columns.iter().copied()))
         {
-            if !f.readable || !self.includes(f) || M::field(f.name)? != f {
+            if !self.readable(f) || M::field(f.name)? != f {
                 return Err(fail(&format!("{} is not a readable column", f.name)));
             }
         }

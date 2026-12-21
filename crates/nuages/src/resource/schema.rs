@@ -1,0 +1,289 @@
+//! A resource may narrow an existing declaration. Storage identity and the
+//! model's upper bounds stay on the original typed column.
+use super::{Column, Field, Kind, Policy, Resource};
+use crate::{Error, Form, Result, forms::valid_name};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    marker::PhantomData,
+};
+
+/// Per-resource input and display options. They never modify stored metadata.
+#[derive(Default, Clone, Copy)]
+pub struct FieldOptions {
+    alias: Option<&'static str>,
+    label: Option<&'static str>,
+    max_len: Option<usize>,
+    pub(super) trim: bool,
+    multiline: bool,
+    no_read: bool,
+    no_create: bool,
+    no_update: bool,
+    require_create: bool,
+    require_update: bool,
+}
+impl FieldOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn alias(mut self, name: &'static str) -> Self {
+        self.alias = Some(name);
+        self
+    }
+    pub fn label(mut self, label: &'static str) -> Self {
+        self.label = Some(label);
+        self
+    }
+    pub fn max_len(mut self, limit: usize) -> Self {
+        self.max_len = Some(limit);
+        self
+    }
+    pub fn multiline(mut self) -> Self {
+        self.multiline = true;
+        self
+    }
+    pub fn trim(mut self) -> Self {
+        self.trim = true;
+        self
+    }
+    pub fn create_only(mut self) -> Self {
+        self.no_update = true;
+        self
+    }
+    pub fn update_only(mut self) -> Self {
+        self.no_create = true;
+        self
+    }
+    pub fn read_only(mut self) -> Self {
+        self.no_create = true;
+        self.no_update = true;
+        self
+    }
+    pub fn write_only(mut self) -> Self {
+        self.no_read = true;
+        self
+    }
+    pub fn required_on_create(mut self) -> Self {
+        self.require_create = true;
+        self
+    }
+    pub fn required_on_update(mut self) -> Self {
+        self.require_update = true;
+        self
+    }
+
+    pub(crate) fn trims(self) -> bool {
+        self.trim
+    }
+    pub(crate) fn readable(self, f: &Field) -> bool {
+        f.readable && !self.no_read
+    }
+    pub(crate) fn writable(self, f: &Field, create: bool) -> bool {
+        if create {
+            f.create && !self.no_create
+        } else {
+            f.update && !self.no_update
+        }
+    }
+    pub(crate) fn required(self, create: bool) -> bool {
+        if create {
+            self.require_create
+        } else {
+            self.require_update
+        }
+    }
+    // This copy is only used to validate/display external data. Keep the
+    // logical model name for value access and the original Field for SQL.
+    pub(crate) fn descriptor(self, f: &Field, read: bool) -> Field {
+        let mut field = f.clone();
+        field.readable = self.readable(f);
+        field.create = self.writable(f, true);
+        field.update = self.writable(f, false);
+        if !read {
+            field.max_len = self.max_len.or(f.max_len);
+        }
+        field.multiline |= self.multiline;
+        field.label = self.label.unwrap_or(f.label);
+        field
+    }
+}
+
+/// Optional refinements for a registered resource. A field that is not
+/// mentioned keeps the policy and directions declared by the model.
+pub struct Schema<M> {
+    pub(crate) rules: Rules,
+    marker: PhantomData<fn() -> M>,
+}
+impl<M> Default for Schema<M> {
+    fn default() -> Self {
+        Self {
+            rules: Rules::default(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<M> Schema<M> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn field<T>(mut self, column: Column<M, T>, options: FieldOptions) -> Self {
+        let field = column.field();
+        if self
+            .rules
+            .columns
+            .insert(field.name, (field, options))
+            .is_some()
+        {
+            self.rules.duplicate = Some(field.name);
+        }
+        self
+    }
+    pub fn create_inputs(mut self, form: Form) -> Self {
+        if self.rules.create.replace(form).is_some() {
+            self.rules.duplicate = Some("create inputs")
+        }
+        self
+    }
+    pub fn update_inputs(mut self, form: Form) -> Self {
+        if self.rules.update.replace(form).is_some() {
+            self.rules.duplicate = Some("update inputs")
+        }
+        self
+    }
+}
+#[derive(Default)]
+pub(crate) struct Rules {
+    declared: bool,
+    columns: BTreeMap<&'static str, (&'static Field, FieldOptions)>,
+    create: Option<Form>,
+    update: Option<Form>,
+    pub(super) duplicate: Option<&'static str>,
+}
+impl Rules {
+    pub(crate) fn options(&self, f: &Field) -> FieldOptions {
+        self.columns
+            .get(f.name)
+            .map(|(_, r)| *r)
+            .unwrap_or_default()
+    }
+    pub(crate) fn name(&self, f: &Field) -> &'static str {
+        self.options(f).alias.unwrap_or(f.name)
+    }
+    pub(crate) fn label(&self, f: &Field) -> &'static str {
+        self.options(f).label.unwrap_or(f.label)
+    }
+    pub(crate) fn inputs(&self, create: bool) -> Option<&Form> {
+        if create {
+            self.create.as_ref()
+        } else {
+            self.update.as_ref()
+        }
+    }
+}
+
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    /// Apply a model-bound schema to generated pages, the admin and JSON.
+    pub fn with_schema(mut self, schema: Schema<M>) -> Self {
+        let mut rules = schema.rules;
+        if self.rules.declared {
+            rules.duplicate = Some("schema");
+        }
+        rules.declared = true;
+        self.rules = std::sync::Arc::new(rules);
+        self
+    }
+    pub(super) fn validate_schema(&self) -> Result<()> {
+        let rules = &self.rules;
+        let invalid =
+            |name: &str, reason: &str| Error::Schema(format!("{}.{} {reason}", self.name, name));
+        if let Some(name) = rules.duplicate {
+            return Err(invalid(name, "has duplicate schema declarations"));
+        }
+        let mut names: BTreeSet<_> = M::FIELDS.iter().flat_map(|f| [f.name, f.column]).collect();
+        for &(field, options) in rules.columns.values() {
+            let f = M::field(field.name)?;
+            let bad = |why: &str| invalid(f.name, why);
+            if field != f || (!f.readable && !f.create && !f.update) || !self.includes(f) {
+                return Err(bad("must be selected on this model"));
+            }
+            let readable = options.readable(f);
+            let create = options.writable(f, true);
+            let update = options.writable(f, false);
+            if !readable && (self.read_only || !create && !update)
+                || options.require_create && !create
+                || options.require_update && !update
+            {
+                return Err(bad("has incompatible read and write directions"));
+            }
+            if !self.read_only && f.create && !create && f.required_on_create() {
+                return Err(bad("cannot omit a required insert value"));
+            }
+            if self.read_only && (options.require_create || options.require_update) {
+                return Err(bad("cannot require input on a read-only resource"));
+            }
+            if (f.kind.is_key() || f.kind == Kind::Revision) && !readable {
+                return Err(bad("cannot hide a key or version"));
+            }
+            if let Some(alias) = options.alias {
+                if f.kind.is_key()
+                    || f.kind == Kind::Revision
+                    || !valid_name(alias)
+                    || matches!(
+                        alias,
+                        "id" | "page"
+                            | "q"
+                            | "lang"
+                            | "result"
+                            | "display_fields"
+                            | "display_label"
+                            | "action_url"
+                            | "edit_url"
+                            | "delete_url"
+                            | "cover_url"
+                            | "cover"
+                            | "can_edit"
+                            | "can_delete"
+                    )
+                    || alias != f.name && !names.insert(alias)
+                {
+                    return Err(bad("has an invalid or colliding external name"));
+                }
+            }
+            if options.label.is_some_and(|s| s.trim().is_empty())
+                || (options.multiline || options.trim || options.max_len.is_some())
+                    && f.kind != Kind::Text
+                || (!readable && (options.trim || options.multiline))
+                || options
+                    .max_len
+                    .is_some_and(|n| n == 0 || f.max_len.is_some_and(|max| n > max))
+            {
+                return Err(bad(
+                    "has incompatible text options or would widen its storage bound",
+                ));
+            }
+        }
+        for create in [true, false] {
+            let Some(form) = rules.inputs(create) else {
+                continue;
+            };
+            if self.read_only {
+                return Err(invalid(
+                    "inputs",
+                    "cannot add inputs to a read-only resource",
+                ));
+            }
+            let sources = M::FIELDS
+                .iter()
+                .filter(|f| rules.options(f).writable(f, create))
+                .map(|f| (rules.name(f), f.kind))
+                .collect::<Vec<_>>();
+            for extra in &form.fields {
+                if names.contains(extra.field.name) {
+                    return Err(invalid(extra.field.name, "would shadow a model field"));
+                }
+            }
+            form.validate(&sources)?;
+        }
+        Ok(())
+    }
+}

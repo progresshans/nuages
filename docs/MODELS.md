@@ -131,11 +131,27 @@ schema!(ArticleCard for Article, fields(id, title, author), read_only);
 
 저장 전용 초안에 관계, JSON 문서, `private`과 흔한 비밀번호·토큰 이름을 제안하지 않는다. 이름만으로 민감한 값을 모두 알아낼 수 없으므로 해당 필드는 `#[column(private)]`로 표시하고 출력 전에 직접 검토한다. 짧은 이름이 모호하면 `archive.Note`처럼 등록 이름을 사용한다.
 
-**목표** · 공통 필드는 한 번 선택하고 읽기·생성·수정에 다른 부분만 덧붙인다. 기본 생성·수정은 같은 설명자를 쓰되 가져오기, 초대 가입처럼 입력이 크게 달라지면 별도 이름을 허용한다. 사용자가 모델의 타입과 제약을 반복해 적을 필요가 없어야 한다.
+### 등록과 수정에서 다른 입력 받기
 
-- 조회 초안은 공개 선언이 없는 모델에서도 검토할 수 있게 만든다. `private`·비밀값·관계 확장은 제외한다. 생성 결과를 소스에서 검토해 등록하기 전까지는 엔드포인트·입력 권한·기존 공개 목록이 바뀌지 않는다.
-- 생성 전용 초대 코드와 비밀번호 확인 같은 가상 필드, 작업별 필수 조건, 원본 필드 매핑과 외부 별칭을 지원한다. 모델의 허용 범위를 좁힐 수 있다. 예를 들어 변경 요청에서 초대 코드와 저장 가능한 필드를 함께 보내면 전체를 거부한다.
-- 저장 모델이 없는 검색·확인 폼도 같은 파서·필드 오류·번역·명세 변환을 재사용한다. 화면 입력과 API의 전송 형식은 각자 해석하고, 정규화한 값으로 같은 업무 규칙을 실행한다. [뷰 교체](API.md#p10-자동-처리를-교체하는-경계)
+먼저 모델의 `#[schema(fields(...))]`가 정한 읽기·쓰기 범위를 사용한다. 한 화면의 표시 이름이나 입력 조건만 다르면 [리소스별 스키마](../crates/nuages/src/resource/schema.rs)로 좁힌다.
+
+```rust
+let schema = Schema::new()
+    .field(Post::TITLE, FieldOptions::new().alias("headline").label("Headline").trim().max_len(8))
+    .field(Post::SERIES, FieldOptions::new().create_only().required_on_create())
+    .field(Post::EDITOR_NOTE, FieldOptions::new().alias("notes").multiline().update_only())
+    .create_inputs(Form::new()
+        .field(Input::text("invite").secret().required())
+        .field(Input::text("repeat").confirms("invite")))
+    .update_inputs(Form::new().field(Input::text("reason").required()));
+let posts = Resource::<Post>::new().api("/api/posts/").with_schema(schema);
+```
+
+[실제 입력과 응답](../crates/nuages/tests/storage/contracts.rs)에서 `headline`이 HTML·JSON·오류·OpenAPI의 이름이고 저장 열과 감사 필드 이름은 `title`이다. 별칭이 있으면 원래 이름으로 입력하지 못한다. 저장된 제목이 8자를 넘을 수 있으므로 응답 명세는 모델 한도를 쓴다. `trim`은 입력에만 적용한다. 모델에 공개하지 않은 열·다른 필드의 이름·더 넓은 길이 한도는 등록할 수 없다. 이 설정은 마이그레이션을 추가하지 않는다.
+
+- `create_only`와 `update_only`는 **쓰기 시점**을 정한다. 응답에서 숨기려면 `write_only`를 지정한다. 모든 입력에서 제외하려면 `read_only`를 사용한다. 필수 저장값을 누락하게 만드는 설정은 거부한다.
+- `required_on_create`와 `required_on_update`는 요청에 그 키가 있어야 한다는 뜻이다. 명시한 NULL은 열의 타입을 따른다. 명시적인 필수 입력을 정책이 숨기면 작업 자체를 거부한다. PATCH에는 버전과 가상 입력 외에 저장할 변경도 필요하다.
+- 가상 입력은 생성과 수정에서 각각 `Form`을 지정한다. 확인값은 비교 후 버린다. `validate_with`에서 선택한 입력끼리 비교할 수 있다. 금지된 키가 하나라도 섞이면 전체 요청을 거부한다. [초대 코드 사용처럼 저장이 필요한 검사](API.md#p10-자동-처리를-교체하는-경계)는 변경 명령에서 다시 확인한다.
 
 ### 발표자를 중첩해서 조회하기
 
