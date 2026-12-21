@@ -1,4 +1,5 @@
 //! Derive the storage description, typed handles and selected inputs together.
+mod check;
 mod projection;
 
 use proc_macro::TokenStream;
@@ -191,11 +192,24 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut scope: Option<Ident> = None;
     let mut unique = Vec::new();
     let mut indexes = Vec::new();
+    let mut rules = Vec::new();
     let has_field = |key: &Ident| fields.named.iter().any(|f| f.ident.as_ref() == Some(key));
     let mut seen = BTreeSet::new();
     for attr in &input.attrs {
         if attr.path().is_ident("model") {
             attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("check") {
+                    let content;
+                    syn::parenthesized!(content in meta.input);
+                    if content.is_empty() {
+                        return Err(meta.error("check(...) requires an expression"));
+                    }
+                    rules.push(content.parse::<syn::Expr>()?);
+                    if !content.is_empty() {
+                        return Err(content.error("expected one CHECK expression"));
+                    }
+                    return Ok(());
+                }
                 if meta.path.is_ident("unique") || meta.path.is_ident("index") {
                     let mut keys = Vec::new();
                     let mut included = BTreeSet::new();
@@ -277,6 +291,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
+    let model_checks = check::expand(&rules, model, fields, &rt, &mut checks)?;
     let mut create_fields = Vec::new();
     let mut patch_fields = Vec::new();
     let mut create_assign = Vec::new();
@@ -451,6 +466,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const SCOPE: Option<&'static str> = #scope;
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
+            #model_checks
             fn id(&self) -> Self::Id { self.id }
             fn revision(&self) -> Option<#rt::Revision> { None #(#revisions)* }
             fn value(&self, field: &#rt::Field) -> #rt::Json {

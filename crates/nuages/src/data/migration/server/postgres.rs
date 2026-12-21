@@ -237,7 +237,7 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             let tables = steps
                 .iter()
                 // The first inline-key removal also creates the name journal.
-                .filter(|s| reverse || !matches!(s.target, Target::Table))
+                .filter(|s| reverse || !matches!(s.target, Target::Table(_)))
                 .map(|s| super::super::schema::ident(&s.table))
                 .chain(
                     steps
@@ -315,7 +315,7 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
         let current = catalog(conn, plan).await?;
         if !current.has_history()
             || batch.steps.iter().any(|step| {
-                matches!(step.target, Target::Table)
+                matches!(step.target, Target::Table(_))
                     && !current.0.iter().any(|f| f.table == step.table)
             })
         {

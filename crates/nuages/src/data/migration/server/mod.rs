@@ -157,7 +157,7 @@ impl Plan {
                 if proof != *recorded_hash {
                     return Err(mismatch(
                         *id,
-                        "unexpected changes outside the index operation",
+                        "unexpected changes outside the constraint or index operation",
                     ));
                 }
                 state.observed += usize::from(changed);
@@ -273,10 +273,7 @@ impl Plan {
             };
             text.push_str(&format!("-- {:06} {mode}\n", batch.id));
             for check in batch.checks(reverse) {
-                text.push_str(&format!(
-                    "-- Stop if duplicate ids are found for {}\n{};\n",
-                    check.label, check.sql
-                ));
+                text.push_str(&check.preview());
             }
             let skip = if i == 0 { state.observed } else { 0 };
             if i == 0 && state.running {
@@ -292,9 +289,9 @@ impl Plan {
                 #[cfg(feature = "mysql")]
                 if let Target::Keys(keys) = &step.target {
                     text.push_str(if keys.auto_increment {
-                        "-- Preserve AUTO_INCREMENT and column comments. Verify the complete index set.\n"
+                        "-- Preserve AUTO_INCREMENT and column comments. Verify indexes and constraints.\n"
                     } else {
-                        "-- Preserve UUIDs and column comments. Verify the complete index set.\n"
+                        "-- Preserve UUIDs and column comments. Verify indexes and constraints.\n"
                     });
                 }
                 if step.added_reference().is_some() {

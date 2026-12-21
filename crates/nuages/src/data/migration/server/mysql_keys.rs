@@ -1,8 +1,8 @@
 //! One atomic InnoDB ALTER per table. Drops leave no object to stamp, so a
-//! running v4 step records the fingerprint of everything outside its exact
+//! running reversible step records the fingerprint of everything outside its exact
 //! edits. Both legal states are checked against the physical catalog.
 use super::super::{
-    Schema, Table,
+    CheckExpr, Schema, Table,
     keys::Key,
     schema::{column_list, ident},
 };
@@ -35,6 +35,34 @@ pub(super) struct Alter {
     new: Vec<Index>,
     parts: Vec<String>,
     text: Vec<Text>,
+    old_checks: Vec<String>,
+    new_checks: Vec<String>,
+}
+
+pub(super) fn compile_checks(
+    table: &Table,
+    add: &[CheckExpr],
+    remove: &[CheckExpr],
+) -> Result<Step> {
+    let mut alter = Alter {
+        auto_increment: table.column("id")?.kind == Kind::Key,
+        ..Alter::default()
+    };
+    for rule in remove {
+        let name = rule.name(table);
+        alter.parts.push(format!("DROP CHECK {}", ident(&name)));
+        alter.old_checks.push(name);
+    }
+    for rule in add {
+        alter.parts.push(format!("ADD {}", rule.declaration(table)));
+        alter.new_checks.push(rule.name(table));
+    }
+    Ok(Step {
+        sql: alter.statement(&table.name, None)?,
+        table: table.name.clone(),
+        target: Target::Keys(Box::new(alter)),
+        marker: String::new(),
+    })
 }
 
 fn supporting(schema: &Schema, t: &Table, key: &Key) -> Result<Option<String>> {
@@ -234,6 +262,16 @@ impl Alter {
                 untouched.push(std::borrow::Cow::Borrowed(f));
                 continue;
             }
+            // catalog() has already verified the enforcement flag and the
+            // entire predicate against the digest in the constraint name.
+            if f.kind == "constraint"
+                && (self.old_checks.contains(&f.name) || self.new_checks.contains(&f.name))
+            {
+                original &= self.old_checks.contains(&f.name);
+                changed &= self.new_checks.contains(&f.name);
+                count += 1;
+                continue;
+            }
             if f.kind == "column"
                 && let Some(c) = self.text.iter().find(|c| c.name == f.name)
             {
@@ -280,11 +318,11 @@ impl Alter {
                 })
                 .sum::<usize>()
         };
-        original &= count == expected(&self.old);
-        changed &= count == expected(&self.new);
+        original &= count == expected(&self.old) + self.old_checks.len();
+        changed &= count == expected(&self.new) + self.new_checks.len();
         if original == changed || modified.len() != self.text.len() {
             return Err(Error::Schema(format!(
-                "incomplete index change or schema drift on {table}"
+                "incomplete constraint or index change or schema drift on {table}"
             )));
         }
         supporting.sort();

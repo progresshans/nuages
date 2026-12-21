@@ -54,6 +54,8 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
     for op in &entry.operations {
         if let Change::Transform { model, edits } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], edits)?;
+        } else if let Change::AlterChecks { model, .. } = op {
+            rebuild(&mut script, &entry.after, &entry.after.models[model], &[])?;
         } else if let Change::AlterKeys { model, add, remove } = op {
             let table = &entry.after.models[model];
             if add.iter().chain(remove).any(|key| key.unique) {
@@ -177,7 +179,7 @@ fn rebuild(
 impl Migration {
     fn rebuilds(&self) -> bool {
         self.operations.iter().any(|op| match op {
-            Change::Transform { .. } => true,
+            Change::Transform { .. } | Change::AlterChecks { .. } => true,
             Change::AlterKeys { add, remove, .. } => add.iter().chain(remove).any(|key| key.unique),
             _ => false,
         })
@@ -218,10 +220,7 @@ impl Migration {
             ));
         }
         for check in self.checks(Dialect::Sqlite, false)? {
-            output.push_str(&format!(
-                "-- Stop if duplicate ids are found for {}\n{};\n",
-                check.label, check.sql
-            ));
+            output.push_str(&check.preview());
         }
         for step in &self.script {
             if !step.values.is_empty() {
