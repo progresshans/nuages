@@ -988,6 +988,89 @@ impl<M: Model> Query<M> {
         .await
     }
 
+    // A field that is readable for this actor can still be suppressed by
+    // a particular row. Rust policy functions cannot be translated to SQL.
+    // Keep SQL predicates and ordering, but apply visibility to the actual
+    // rows before computing a page or its lookahead.
+    pub(crate) async fn permitted_page(
+        &self,
+        conn: &mut Conn,
+        number: u32,
+        size: u32,
+        account: Option<&Field>,
+        allows: impl Fn(&M) -> bool,
+    ) -> Result<Page<(M, Option<String>)>> {
+        let (width, mut skip) = paging(number, size)?;
+        let mut offset = 0i64;
+        let mut take = width.saturating_add(skip);
+        let mut items = Vec::new();
+        let mut has_next = false;
+        // Include any previous pages in the first window. When rows are
+        // hidden, read additional windows rather than materializing all
+        // matches or exposing the raw row count as the next-page marker.
+        loop {
+            let sql = self.rows(
+                conn.dialect(),
+                account.map(|f| (f, "username")),
+                None,
+                Some((take, offset)),
+            )?;
+            let count = sql
+                .stream(
+                    conn,
+                    |raw| {
+                        let row = Row(raw);
+                        match account {
+                            Some(f) => decode_join::<M>(&row, f.kind, "username")
+                                .map(|(m, user)| (m, Some(user))),
+                            None => M::decode(&row).map(|m| (m, None)),
+                        }
+                    },
+                    |item| {
+                        if !has_next && allows(&item.0) {
+                            if skip > 0 {
+                                skip -= 1;
+                            } else if items.len() < size as usize {
+                                items.push(item);
+                            } else {
+                                has_next = true;
+                            }
+                        }
+                        std::future::ready(Ok(()))
+                    },
+                )
+                .await?;
+            if has_next || count < take as u64 {
+                break;
+            }
+            let first = offset == 0;
+            offset = offset.checked_add(take).ok_or(Error::Invalid("page"))?;
+            take = if first { width } else { take.saturating_mul(2) };
+        }
+        Ok(Page { items, has_next })
+    }
+
+    pub(crate) async fn permitted_count(
+        &self,
+        conn: &mut Conn,
+        allows: impl Fn(&M) -> bool,
+    ) -> Result<i64> {
+        let mut count = 0i64;
+        self.rows(conn.dialect(), None, None, None)?
+            .stream(
+                conn,
+                |row| M::decode(&Row(row)),
+                |row| {
+                    if allows(&row) {
+                        count += 1;
+                    }
+                    std::future::ready(Ok(()))
+                },
+            )
+            .await?;
+        Ok(count)
+    }
+
     async fn read_page<T>(
         &self,
         conn: &mut Conn,

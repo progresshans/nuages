@@ -163,7 +163,7 @@ impl Statement {
     pub(crate) async fn stream<M, F: Future<Output = crate::Result<()>>>(
         self,
         conn: &mut Conn,
-        decode: fn(Row) -> crate::Result<M>,
+        decode: impl Fn(Row) -> crate::Result<M>,
         mut visit: impl FnMut(M) -> F,
     ) -> crate::Result<u64> {
         conn.ensure_active()?;

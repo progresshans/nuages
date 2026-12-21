@@ -523,11 +523,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     async fn list(&self, ctx: &mut Context, admin: bool) -> Result<Response> {
         let member = self.member_snapshot(ctx, admin).await?;
-        let query = self.filtered(ctx, admin)?;
         let page = ctx.page()?;
         let mut read = Read::open(ctx, member).await?;
         let db = read.connection();
-        let rows = self.rows(db, ctx.actor(), &query, page).await?;
+        let rows = self.listed(db, ctx, admin, page).await?;
         if !ctx.form {
             return ctx.json(rows.project(self, ctx.actor()));
         }

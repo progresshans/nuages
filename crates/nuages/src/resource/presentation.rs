@@ -91,7 +91,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let query = self
                 .query(ctx.actor())?
                 .filter(Filter::eq(flag, json!(false))?);
-            layout["draft_count"] = query.count(db).await?.into();
+            layout["draft_count"] = query
+                .permitted_count(db, |row| Self::access(ctx.actor(), Some(row)).permits(flag))
+                .await?
+                .into();
         }
         Ok(())
     }

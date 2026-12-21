@@ -157,9 +157,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         })
     }
 
-    pub(super) fn filtered(&self, ctx: &Context, admin: bool) -> Result<Query<M>> {
+    pub(super) async fn listed(
+        &self,
+        db: &mut Conn,
+        ctx: &Context,
+        admin: bool,
+        page: u32,
+    ) -> Result<Rows<M>> {
         let mut query = self.query(ctx.actor())?;
         let access = M::fields(ctx.actor());
+        let mut inputs = Vec::new();
         for (key, value) in &ctx.query {
             let v = value.as_str().ok_or(Error::Invalid("query value"))?;
             match key.as_str() {
@@ -171,6 +178,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         return Err(Error::Forbidden);
                     }
                     if !v.is_empty() {
+                        inputs.push(f);
                         query = query.filter(Filter::contains(f, v)?)
                     }
                 }
@@ -182,6 +190,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     match v {
                         "" => {}
                         "true" | "false" => {
+                            inputs.push(f);
                             query = query.filter(Filter::eq(f, Value::Bool(v == "true"))?)
                         }
                         _ => return Err(Error::Invalid("boolean filter")),
@@ -190,7 +199,28 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 _ => return Err(Error::Invalid("unsupported list parameter")),
             }
         }
-        Ok(query)
+        let actor = ctx.actor();
+        if inputs.is_empty() {
+            return self.rows(db, actor, &query, page).await;
+        }
+        let account = self.relation().filter(|f| f.related.contains(&"username"));
+        let result = query
+            .permitted_page(db, page, self.size, account, |row| {
+                let fields = Self::access(actor, Some(row));
+                inputs.iter().all(|f| fields.permits(f))
+            })
+            .await?;
+        let mut items = result
+            .items
+            .into_iter()
+            .map(|(row, username)| Visible::new(row, username))
+            .collect::<Vec<_>>();
+        self.expand(db, actor, &mut items).await?;
+        Ok(Rows {
+            items,
+            has_next: result.has_next,
+            page,
+        })
     }
 }
 
