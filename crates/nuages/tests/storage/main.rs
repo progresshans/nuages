@@ -10,6 +10,8 @@ mod deadlines;
 mod defaults;
 mod drafts;
 mod expr_update;
+#[cfg(feature = "sqlite")]
+mod field_access;
 mod forms;
 #[cfg(feature = "sqlite")]
 mod http_contract;

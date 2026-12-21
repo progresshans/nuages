@@ -166,7 +166,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let create = row.is_none();
         let fields = Self::access(Some(actor), row);
         let extra = self.rules.inputs(create);
-        let accepts = |f: &Field| fields.permits(f) && self.rules.options(f).writable(f, create);
+        let accepts = |f: &Field| {
+            fields.permits_input(f, create) && self.rules.options(f).writable(f, create)
+        };
         if input.keys().any(|key| {
             if extra.is_some_and(|e| e.accepts(key)) {
                 return false;
@@ -199,7 +201,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !accepts(f) {
                 // A row policy cannot turn an explicit business requirement
                 // into an optional check just by hiding the control.
-                if options.required(create) {
+                if options.required(create)
+                    || (create && f.create && !f.from_actor && f.required_on_create())
+                {
                     return Err(Error::Forbidden);
                 }
                 continue;
@@ -283,7 +287,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let create = row.is_none();
         M::FIELDS
             .iter()
-            .filter(|f| mask.permits(f) && self.rules.options(f).writable(f, create))
+            .filter(|f| mask.permits_input(f, create) && self.rules.options(f).writable(f, create))
             .map(|model| {
                 let options = self.rules.options(model);
                 let name = self.rules.name(model);
