@@ -74,12 +74,14 @@
 {%- endmacro %}
 
 {% macro action(item) %}
-{% for option in item.action_options %}
-<form method="post" action="{{ option.url|local_url }}">
+{% if item.action_url %}
+{% for option in item.action_options or [none] %}
+<form method="post" action="{{ (option.url if option else item.action_url)|local_url }}">
   {{ csrf_input(item.version) }}
   <button type="submit" class="button small secondary">{{ action_name(false, option) }}<span class="sr-only"> #{{ item.id }}</span></button>
 </form>
 {% endfor %}
+{% endif %}
 {% endmacro %}
 
 {% macro search(url) %}
