@@ -95,6 +95,11 @@ impl Policy for Story {
         }
         fields
     }
+    fn restrict(&self, actor: Option<&Actor>, fields: &mut FieldAccess<Self>) {
+        if !actor.is_some_and(manager) && self.memo.is_some() {
+            fields.hide(Self::LIVE);
+        }
+    }
     fn can_create(actor: &Actor) -> bool {
         manager(actor)
     }
@@ -503,16 +508,19 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         .await?
         .expect_status(403);
     let reader = user.get(&remote).await?.expect_status(200).json()?;
-    assert_eq!(
-        reader,
-        json!({"id":outside,"title":"South","version":1,"live":false})
-    );
+    assert_eq!(reader, json!({"id":outside,"title":"South","version":1}));
     assert_eq!(
         user.get(&format!("{}?q=South&live=false", api(a)))
             .await?
             .json()?["items"],
         json!([])
     );
+    let private_flag = user
+        .get(&format!("{}?live=false", api(b)))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(private_flag, json!({"items":[],"page":1,"has_next":false}));
     for (org, key, expected) in [(a, id, &north), (b, outside, &reader)] {
         let custom = format!("/api/places/{org}/brief/{key}/");
         assert_eq!(

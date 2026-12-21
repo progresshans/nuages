@@ -26,6 +26,13 @@ impl Policy<MySite> for Article {
         if self.published {
             fields.hide(Self::REVIEW_NOTE);
         }
+        if self.title == "Sky draft" {
+            fields.hide(Self::PUBLISHED);
+        }
+    }
+
+    fn can_admin(actor: &Actor) -> bool {
+        actor.can(RELEASE.name())
     }
 
     fn can_create(actor: &Actor) -> bool {
@@ -50,6 +57,7 @@ fn press() -> App {
     let articles = Resource::<Article, MySite>::new()
         .name("press.stories")
         .api("/stories/")
+        .filter_by(Article::PUBLISHED)
         .list_view("press.released", "/released/", released)
         .action(RELEASE, "release", |_| {
             Ok(vec![Article::PUBLISHED.set(true)])
@@ -57,11 +65,14 @@ fn press() -> App {
     #[cfg(feature = "html")]
     let articles = articles
         .pages("/news/")
+        .article_layout()
+        .admin(Admin::at("/review/"))
         .detail_template("press/detail.html");
 
     App::new("Press")
         .accounts(Accounts::username())
         .mount(articles)
+        .template("admin.html", "{{ draft_count }}")
         .mount(
             Resource::<Article, MySite>::new()
                 .name("press.archive")
@@ -120,6 +131,17 @@ async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() 
     desk.post_json("/stories/", create("Sky draft"))
         .await?
         .expect_status(201);
+    // Two drafts exist. Only the status of the first is visible, so
+    // neither the boolean filter nor the admin count may include the other.
+    assert_eq!(
+        desk.get("/stories/?published=false")
+            .await?
+            .expect_status(200)
+            .json()?["items"],
+        json!([draft])
+    );
+    #[cfg(feature = "html")]
+    assert_eq!(desk.get("/review/").await?.expect_status(200).text()?, "1");
     // The desk can read drafts, but every archive restriction must hold.
     assert_eq!(
         desk.get("/archive/").await?.expect_status(200).json()?["items"],
@@ -155,6 +177,7 @@ async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() 
     );
     #[cfg(feature = "html")]
     {
+        assert_eq!(desk.get("/review/").await?.expect_status(200).text()?, "0");
         let page = reader
             .get(&format!("/news/{id}/"))
             .await?

@@ -1056,7 +1056,9 @@ impl<M: Model> Query<M> {
         allows: impl Fn(&M) -> bool,
     ) -> Result<i64> {
         let mut count = 0i64;
-        self.rows(conn.dialect(), None, None, None)?
+        // A count has no ordering requirement. Decode rows one at a time
+        // so the result only includes values the row policy discloses.
+        self.select(conn.dialect(), "SELECT q0.*")?
             .stream(
                 conn,
                 |row| M::decode(&Row(row)),

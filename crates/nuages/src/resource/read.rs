@@ -157,13 +157,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         })
     }
 
-    pub(super) async fn listed(
+    pub(super) fn filtered(
         &self,
-        db: &mut Conn,
         ctx: &Context,
         admin: bool,
-        page: u32,
-    ) -> Result<Rows<M>> {
+    ) -> Result<(Query<M>, Vec<&'static crate::data::Field>)> {
         let mut query = self.query(ctx.actor())?;
         let access = M::fields(ctx.actor());
         let mut inputs = Vec::new();
@@ -199,9 +197,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 _ => return Err(Error::Invalid("unsupported list parameter")),
             }
         }
-        let actor = ctx.actor();
+        Ok((query, inputs))
+    }
+
+    pub(super) async fn listed(
+        &self,
+        db: &mut Conn,
+        actor: Option<&Actor>,
+        query: &Query<M>,
+        inputs: &[&crate::data::Field],
+        page: u32,
+    ) -> Result<Rows<M>> {
         if inputs.is_empty() {
-            return self.rows(db, actor, &query, page).await;
+            return self.rows(db, actor, query, page).await;
         }
         let account = self.relation().filter(|f| f.related.contains(&"username"));
         let result = query

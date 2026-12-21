@@ -522,11 +522,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     async fn list(&self, ctx: &mut Context, admin: bool) -> Result<Response> {
-        let member = self.member_snapshot(ctx, admin).await?;
+        let mut snapshot = self.member_snapshot(ctx, admin).await?;
+        let (query, inputs) = self.filtered(ctx, admin)?;
         let page = ctx.page()?;
-        let mut read = Read::open(ctx, member).await?;
+        // Additional windows must observe the same matches and order.
+        if !inputs.is_empty() && snapshot.is_none() {
+            snapshot = Some(
+                ctx.state
+                    .transaction_for(crate::db::TxMode::Snapshot, None)
+                    .await?,
+            );
+        }
+        let mut read = Read::open(ctx, snapshot).await?;
         let db = read.connection();
-        let rows = self.listed(db, ctx, admin, page).await?;
+        let rows = self.listed(db, ctx.actor(), &query, &inputs, page).await?;
         if !ctx.form {
             return ctx.json(rows.project(self, ctx.actor()));
         }

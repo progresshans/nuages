@@ -189,23 +189,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 }
 
-/// Unscoped reads keep their normal pooled connection. Scoped reads use
+/// Simple reads keep their normal pooled connection. Scoped reads use
 /// exactly the snapshot that established the permissions for this request.
 pub(super) enum Read {
     Pool(Conn),
-    Verified(Box<Transaction>),
+    Snapshot(Box<Transaction>),
 }
 impl Read {
     pub(super) async fn open(ctx: &Context, member: Option<Transaction>) -> Result<Self> {
         Ok(match member {
-            Some(tx) => Self::Verified(Box::new(tx)),
+            Some(tx) => Self::Snapshot(Box::new(tx)),
             None => Self::Pool(ctx.state.pool.acquire().await?),
         })
     }
     pub(super) fn connection(&mut self) -> &mut Conn {
         match self {
             Self::Pool(db) => db,
-            Self::Verified(tx) => tx.connection_mut(),
+            Self::Snapshot(tx) => tx.connection_mut(),
         }
     }
 }
