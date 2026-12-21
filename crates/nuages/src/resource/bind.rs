@@ -120,6 +120,7 @@ fn decode(field: &Field, value: &Value) -> std::result::Result<Value, FieldError
             field.parse_integer(value)?;
         }
         Kind::Bool if value.is_boolean() => {}
+        Kind::Date | Kind::LocalTime | Kind::UtcDateTime if value.is_string() => {}
         Kind::Ref
             if value
                 .as_str()
@@ -182,7 +183,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 decode(f, value)
             };
             match decoded {
-                Ok(v) => values.push(M::assignment(f, v)?),
+                // Conversion is shared with dynamic ORM assignments. Keep the
+                // failing field on malformed wire values without parsing twice.
+                Ok(v) => match M::assignment(f, v) {
+                    Ok(change) => values.push(change),
+                    Err(Error::Invalid(_)) => errors.push(FieldError::new(f.name, "invalid_value")),
+                    Err(error) => return Err(error),
+                },
                 Err(e) => errors.push(e),
             }
         }
@@ -224,6 +231,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "initial":initial, "nullable":f.nullable, "write_only":!f.readable,
                     "required":f.required_on_create() && f.kind!=Kind::Bool,
                 });
+                match f.kind {
+                    Kind::Date => field["placeholder"] = "2027-05-03".into(),
+                    Kind::LocalTime => field["placeholder"] = "19:30:00".into(),
+                    Kind::UtcDateTime => field["placeholder"] = "2027-05-03T19:30:00+09:00".into(),
+                    _ => {}
+                }
                 if blank_choice(f) {
                     field["blank_name"] = format!("{}:blank", f.name).into();
                     field["blank_mode"] = if field["initial"].is_null() {

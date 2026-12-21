@@ -60,7 +60,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 
 - 기본 키는 양의 signed 64비트 자동 증가 값이다. UUID 모델을 허용하는 표현을 설계하고 숫자에만 가능한 산술을 공통 키에 노출하지 않는다. `Key<Article>`과 `Key<User>`는 타입이 다르다. 키의 복사 가능성과 비교는 저장 표현에 달려 있다. `String`을 갖는 모델 때문에 정수 키를 다시 전달할 수 없게 만들지 않는다. 공개 키의 재사용과 이전은 [발급 이력](DATABASES.md) 규칙을 따른다.
 - `Ref<T>`가 가진 식별자와 실제로 로딩한 객체를 구분한다. 관계 접근만으로 DB에 접속하지 않는다. 조회하지 않은 값은 허용된 null로 가장하지 않는다.
-- 현재 저장 타입은 `Key<M>`, `Ref<T>`, `String`, `bool`, `i64`, `Revision`과 일반 필드의 `Option<T>`다. `Ref<T>`에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 관계의 중첩 응답은 필수 계정 참조 한 개에서 명시한 `id`·`username`을 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
+- 현재 저장 타입은 `Key<M>`, `Ref<T>`, `String`, `bool`, `i64`, `Date`, `LocalTime`, `UtcDateTime`, `Revision`과 일반 필드의 `Option<T>`다. `Ref<T>`에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 관계의 중첩 응답은 필수 계정 참조 한 개에서 명시한 `id`·`username`을 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
 
 다음은 관계를 확장할 때도 적용할 규칙이다.
 

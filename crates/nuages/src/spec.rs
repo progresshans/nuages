@@ -185,6 +185,13 @@ fn field_type(field: &Field, read: bool) -> Value {
             }
             schema
         }
+        Kind::Date => json!({"type":"string","format":"date","example":"2027-05-03"}),
+        Kind::LocalTime => {
+            json!({"type":"string","pattern": r"^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,6})?)?$","example":"19:30:00"})
+        }
+        Kind::UtcDateTime => {
+            json!({"type":"string","format":"date-time","x-fractional-digits":6,"example":"2027-05-03T10:30:00Z"})
+        }
         Kind::Revision => revision(),
         Kind::Text => {
             let mut text = json!({"type":"string"});

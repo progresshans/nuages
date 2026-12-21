@@ -90,6 +90,10 @@ impl Column {
                 Some(min) => format!("{name} INTEGER CHECK ({name} >= {min})"),
                 None => format!("{name} INTEGER"),
             },
+            Kind::Date | Kind::LocalTime | Kind::UtcDateTime => {
+                let (min, max) = self.kind.encoded_range()?;
+                format!("{name} INTEGER CHECK ({name} BETWEEN {min} AND {max})")
+            }
             Kind::Ref if composite => format!("{name} INTEGER"),
             Kind::Ref => {
                 let Some(target) = &self.target else {

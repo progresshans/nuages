@@ -14,11 +14,11 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 [Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-**P6에서 추가한 기능** · [Agenda](examples/agenda/README.md)에서 선택 입력을 보존하는 일반·관리 폼과 로그인 없이 읽는 행사 안내를 사용해 볼 수 있다. [공개 주소와 검색](docs/WEB.md#p6-공개-경로와-입력-선언)을 명시하면 이전 로그인 경로는 그대로 유지된다. [기존 테이블 변경](docs/DATABASES.md#자동-감지-범위)과 [향후 구현할 타입](docs/DATABASES.md#p7-타입별-왕복과-호환)에는 아직 제한이 있다.
+**P6에서 추가한 기능** · [Agenda](examples/agenda/README.md)에서 선택 입력을 보존하는 일반·관리 폼과 로그인 없이 읽는 행사 안내를 사용해 볼 수 있다. [공개 주소와 검색](docs/WEB.md#p6-공개-경로와-입력-선언)을 명시하면 이전 로그인 경로는 그대로 유지된다. [기존 테이블 변경](docs/DATABASES.md#자동-감지-범위)과 [모델 타입별 지원 범위](docs/DATABASES.md#p7-타입별-왕복과-호환)에는 아직 제한이 있다.
 
 ## Run your first app
 
-Rust와 Cargo 1.95 이상을 준비하고 이 저장소 루트에서 실행한다. [CLI 설치 안내](crates/nuages-cli/README.md) · [기존 앱 업그레이드](docs/UPGRADING.md) 새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
+개발에는 최신 stable Rust와 Cargo를 권장한다. 최소 지원 버전은 1.95다. 이 저장소 루트에서 실행한다. [CLI 설치 안내](crates/nuages-cli/README.md) · [기존 앱 업그레이드](docs/UPGRADING.md) 새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
 
 ```sh
 cargo build --locked -p nuages-cli

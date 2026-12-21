@@ -1,6 +1,6 @@
 # Nuages 로컬 개발과 DB 테스트
 
-[첫 앱](../README.md#run-your-first-app)은 로컬 Rust와 SQLite로 실행한다. 최소 Rust 버전은 1.95다. Linux ARM64에서 1.95.0, Apple Silicon Mac에서 1.100.1로 확인했다. [CLI 설치](../crates/nuages-cli/README.md) · [기존 앱 전환](UPGRADING.md) OrbStack은 PostgreSQL이나 MySQL이 필요한 개발을 위한 선택 도구다.
+[첫 앱](../README.md#run-your-first-app)은 로컬 Rust와 SQLite로 실행한다. 개발은 최신 stable을 권장한다. `Cargo.toml`의 [rust-version](https://doc.rust-lang.org/cargo/reference/rust-version.html) 1.95는 이 소스를 사용할 수 있는 최소 Rust 버전이다. `rustup update stable`로 개발 도구를 최신화해도 이 값은 유지한다. Linux ARM64에서 1.95.0, Apple Silicon Mac에서 1.100.1로 확인했다. [CLI 설치](../crates/nuages-cli/README.md) · [기존 앱 전환](UPGRADING.md) OrbStack은 PostgreSQL이나 MySQL이 필요한 개발을 위한 선택 도구다.
 
 ## 앱을 실행할 때
 
@@ -103,7 +103,7 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 ./db stop pg mysql
 ```
 
-`verify`는 필요한 드라이버를 켜고 Cargo가 출력한 실제 실행 파일을 사용한다. DB별로 같은 Board와 Shop 앱을 실행해 이력 적용·업그레이드, 관계·조회, 계정·권한·동시 편집, 감사·알림, 첨부 교체와 재시작을 확인한다. 서버의 동시 설치·중단 복구는 별도의 임시 DB로 격리한다. 하나의 엔진만 확인하려면 `./db verify mysql`처럼 사용한다. 업무 변경에는 `./db verify pg mysql --shop`, 저장 이력 변경에는 `./db verify mysql --migrations`처럼 대상을 좁힐 수 있다. 이 명령은 프로젝트 루트에서 DB를 지우거나 개발 계정을 덮어쓰지 않는다.
+`verify`는 필요한 드라이버를 켜고 Cargo가 출력한 실제 실행 파일을 사용한다. DB별로 같은 Board와 Shop 앱을 실행해 이력 적용·업그레이드, 관계·조회, 계정·권한·동시 편집, 감사·알림, 첨부 교체와 재시작을 확인한다. 서버의 동시 설치·중단 복구는 별도의 임시 DB로 격리한다. 하나의 엔진만 확인하려면 `./db verify mysql`처럼 사용한다. 업무 변경에는 `./db verify pg mysql --shop`, 행사 앱의 타입별 저장 변경에는 `./db verify sqlite pg mysql --types`, 저장 이력 변경에는 `./db verify mysql --migrations`처럼 대상을 좁힐 수 있다. 이 명령은 프로젝트 루트에서 DB를 지우거나 개발 계정을 덮어쓰지 않는다.
 
 **개발 DB와 테스트 DB를 분리한다.** 기본 검사는 빈 테스트 DB에서 테이블 생성 → 기존 행 삽입 → 열 추가와 값 채움 → 수정 후 롤백 → 원래 이름과 새 열 값 재조회까지 확인한다. 이 검사는 원시 SQL을 사용한다. 제품의 모델 파생·ORM·마이그레이션 구현은 [첫 Tag 앱](ROADMAP.md)에서 별도로 확인한다.
 
