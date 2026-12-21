@@ -222,8 +222,8 @@ impl Flow<'_> {
 
     /// Only create a pending proof here. A GET can never link an identity
     /// or issue a signed-in cookie, even with a genuine authorization code.
-    pub(crate) async fn callback(&self, state: &str, code: Option<&str>) -> Result<()> {
-        let state = digest("github-state", state);
+    pub(crate) async fn callback(&self, state: String, code: Option<String>) -> Result<()> {
+        let state = digest("github-state", &state);
         let (verifier, owner) = self.claim(&state).await?;
         let code = code
             .filter(|c| !c.is_empty() && c.len() <= 512 && c.bytes().all(|b| b.is_ascii_graphic()))
@@ -233,7 +233,7 @@ impl Flow<'_> {
         }
         let profile = self
             .provider
-            .exchange(&self.callback, code.to_owned(), verifier)
+            .exchange(&self.callback, code, verifier)
             .await?;
         let mut tx = self.auth.pool.begin_write().await?;
         let id = match owner {

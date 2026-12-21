@@ -101,7 +101,7 @@ impl Provider {
             .client(callback)?
             .exchange_code(AuthorizationCode::new(code))
             .set_pkce_verifier(PkceCodeVerifier::new(verifier))
-            .request_async(&|req| token_request(&http, req))
+            .request_async(&|req| token_request(http.clone(), req))
             .await
             .map_err(|_| denied())?;
         if token.token_type() != &BasicTokenType::Bearer || token.access_token().secret().is_empty()
@@ -131,7 +131,7 @@ impl Provider {
     }
 }
 
-async fn token_request(client: &reqwest::Client, request: HttpRequest) -> Result<HttpResponse> {
+async fn token_request(client: reqwest::Client, request: HttpRequest) -> Result<HttpResponse> {
     let response = client
         .execute(request.try_into().map_err(|_| denied())?)
         .await

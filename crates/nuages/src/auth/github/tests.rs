@@ -1,3 +1,5 @@
+#[path = "../../../../../examples/testing/isolated.rs"]
+mod isolated;
 mod mock;
 
 use super::{Accounts, CALLBACK, Error, Result, token};
@@ -14,6 +16,15 @@ const UNLINK: &str = "/api/auth/github/unlink/";
 const SESSION: &str = "/api/session/";
 
 async fn start(root: &Path, accounts: Accounts, html: bool) -> Result<Application> {
+    start_on(root, accounts, html, None).await
+}
+
+async fn start_on(
+    root: &Path,
+    accounts: Accounts,
+    html: bool,
+    database: Option<&str>,
+) -> Result<Application> {
     let definition = App::new("Festival")
         .origin(ORIGIN)
         .accounts(accounts)
@@ -27,6 +38,11 @@ async fn start(root: &Path, accounts: Accounts, html: bool) -> Result<Applicatio
         definition
     } else {
         definition.api_only()
+    };
+    let definition = if let Some(url) = database {
+        definition.database_url(url)
+    } else {
+        definition
     };
     let project = definition.project(root)?;
     project.migrations().make()?;
@@ -81,10 +97,20 @@ async fn proof(server: &Mock, client: &mut Client, action: &str) -> Result<Value
 #[tokio::test]
 async fn verified_subject_needs_explicit_reauth_and_never_matches_by_handle_or_email() -> Result<()>
 {
+    login_flow(None).await
+}
+
+#[tokio::test]
+#[ignore = "use ./db test with a dedicated temporary database"]
+async fn isolated_github() -> Result<()> {
+    login_flow(Some(&isolated::database_url()?)).await
+}
+
+async fn login_flow(database: Option<&str>) -> Result<()> {
     let root = tempfile::tempdir()?;
     let server = Mock::new().await?;
     let password = token()?;
-    let previous = start(root.path(), Accounts::username(), false).await?;
+    let previous = start_on(root.path(), Accounts::username(), false, database).await?;
     previous.client().get(CALLBACK).await?.expect_status(404);
     let owner = previous.auth()?.create_user("Octo", &password).await?;
     previous
@@ -93,7 +119,7 @@ async fn verified_subject_needs_explicit_reauth_and_never_matches_by_handle_or_e
         .await?;
     previous.close().await;
 
-    let app = start(root.path(), server.accounts(), false).await?;
+    let app = start_on(root.path(), server.accounts(), false, database).await?;
     let mut guest = app.client();
     guest.get("/auth/github/").await?.expect_status(404);
     let spec = guest.get("/openapi.json").await?.json()?;
@@ -177,12 +203,13 @@ async fn verified_subject_needs_explicit_reauth_and_never_matches_by_handle_or_e
     pending.post_json(CONFIRM, stale).await?.expect_status(422);
     let disconnected = authorize(&server, &mut pending, "login").await?;
     callback(&mut pending, &disconnected, &denied).await?;
-    let audit: Vec<String> = sqlx::query_scalar(
+    let audit = crate::db::query_scalar::<String>(
         "SELECT action FROM nuages_account_audit WHERE action LIKE 'github.%' ORDER BY id",
     )
-    .fetch_all(app.auth()?.pool.sqlite())
+    .fetch_all(&app.auth()?.pool)
     .await?;
     assert_eq!(audit, ["github.linked", "github.login", "github.unlinked"]);
+    app.close().await;
     Ok(())
 }
 

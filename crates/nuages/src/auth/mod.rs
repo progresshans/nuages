@@ -6,10 +6,10 @@
 
 mod accounts;
 mod email;
-#[cfg(feature = "mfa")]
-mod mfa;
 #[cfg(feature = "github")]
 pub(crate) mod github;
+#[cfg(feature = "mfa")]
+mod mfa;
 mod model;
 #[cfg(feature = "mfa")]
 pub use mfa::{RecoveryCodes, StaffEnrollment};

@@ -105,7 +105,9 @@ async fn callback(ctx: Context) -> Result<Response> {
         } else {
             ctx.query.get("code").and_then(|v| v.as_str())
         };
-        flow(&ctx)?.callback(state, code).await
+        flow(&ctx)?
+            .callback(state.to_owned(), code.map(str::to_owned))
+            .await
     }
     .await;
     // Clear code and state from the address bar on success and denial.
