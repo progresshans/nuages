@@ -170,11 +170,11 @@ impl Context {
         format!("{}?{}", self.path, query.finish())
     }
 
-    pub(crate) fn list_language_links(&self, layout: &mut Value, flag: &str) {
+    /// Only called after validating this list's query. Receipt identifiers
+    /// belong to a single action result, not to the chosen list criteria.
+    pub(crate) fn list_language_links(&self, layout: &mut Value) {
         for lang in ["ko", "en"] {
-            layout["urls"][lang] = self
-                .language_url(lang, |key| matches!(key, "q" | "page") || key == flag)
-                .into();
+            layout["urls"][lang] = self.language_url(lang, |key| key != "result").into();
         }
     }
 

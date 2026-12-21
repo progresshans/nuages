@@ -1,0 +1,63 @@
+{% if listing.search or listing.filters or listing.sortable %}
+<form class="criteria" method="get" action="{{ urls.admin|local_url }}" aria-label="{{ t('list_filters') }}"{% if listing.search %} role="search"{% endif %}>
+  {% if listing.search %}
+  <div class="criterion query">
+    <label for="admin-query">{{ t("search") }} <small>{% for field in listing.search %}{{ field_label(field.name, field.label) }}{% if not loop.last %}, {% endif %}{% endfor %}</small></label>
+    <input id="admin-query" type="search" name="q" value="{{ q or '' }}" dir="auto">
+  </div>
+  {% endif %}
+  {% for field in listing.filters %}
+  {% set label = field_label(field.name, field.label) %}
+  {% set control = 'admin-filter-' ~ loop.index %}
+  <div class="criterion{% if field.blank_name %} with-mode{% endif %}">
+    <label for="{{ control }}">{{ label }}</label>
+    {% if field.kind == 'bool' %}
+    {% set status = field.name == 'published' and not generic %}
+    <select id="{{ control }}" name="{{ field.name }}">
+      <option value="">{{ t("all" if status else "all_values") }}</option>
+      <option value="true"{% if field.value == 'true' %} selected{% endif %}>{{ t("published" if status else "yes") }}</option>
+      <option value="false"{% if field.value == 'false' %} selected{% endif %}>{{ t("draft" if status else "no") }}</option>
+      {% if field.nullable %}<option value="null"{% if field.value == 'null' %} selected{% endif %}>{{ t("empty_value") }}</option>{% endif %}
+    </select>
+    {% else %}
+    <div class="criterion-value">
+      <input id="{{ control }}" type="{{ 'date' if field.kind == 'date' else 'text' }}" name="{{ field.name }}" value="{{ field.value or '' }}"
+        {% if field.kind == 'integer' %}inputmode="numeric"
+        {% elif field.kind == 'decimal' %}inputmode="decimal"
+        {% elif field.kind == 'time' %}placeholder="HH:MM"
+        {% elif field.kind == 'instant' %}placeholder="YYYY-MM-DDTHH:MM:SSZ"
+        {% elif field.kind == 'uuid' %}placeholder="UUID"
+        {% elif field.kind == 'text' %}placeholder="{{ t('exact_value') }}" dir="auto"{% endif %}>
+      {% if field.blank_name %}
+      <label class="sr-only" for="{{ control }}-mode">{{ label }} · {{ t("blank_filter") }}</label>
+      <select id="{{ control }}-mode" name="{{ field.blank_name }}" title="{{ t('blank_filter') }}">
+        <option value="">{{ t("all_values") }}</option>
+        {% if field.nullable %}<option value="null"{% if field.blank == 'null' %} selected{% endif %}>{{ t("empty_value") }}</option>{% endif %}
+        {% if field.kind == 'text' %}<option value="empty"{% if field.blank == 'empty' %} selected{% endif %}>{{ t("empty_string") }}</option>{% endif %}
+      </select>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if listing.sortable %}
+  <div class="criterion ordering">
+    <label for="admin-sort">{{ t("sort") }}</label>
+    <select id="admin-sort" name="sort">
+      <option value="">{{ t("default_order") }}</option>
+      {% for field in listing.sortable %}
+      {% set label = field_label(field.name, field.label) %}
+      <option value="{{ field.name }}"{% if listing.sort == field.name %} selected{% endif %}>{{ label }} · {{ t("ascending") }}</option>
+      <option value="-{{ field.name }}"{% if listing.sort == ('-' ~ field.name) %} selected{% endif %}>{{ label }} · {{ t("descending") }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <div class="actions">
+    <button type="submit" class="button">{{ t("apply_filters") }}</button>
+    {% if filtered %}<a class="quiet" href="{{ urls.admin|local_url }}">{{ t("clear") }}</a>{% endif %}
+    {% if draft_count is number and not generic %}<span class="count">{{ t("drafts") }} <strong>{{ draft_count }}</strong></span>{% endif %}
+  </div>
+  {% if listing.filters|selectattr("blank_name") %}<small class="criteria-hint">{{ t("blank_filter_help") }}</small>{% endif %}
+</form>
+{% endif %}
