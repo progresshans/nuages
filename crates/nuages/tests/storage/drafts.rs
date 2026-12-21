@@ -105,3 +105,87 @@ fn draft_never_recovers_a_hidden_or_write_only_value_from_storage() -> Result<()
     );
     Ok(())
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn opt_in_read_all_is_read_only_and_filtered_on_the_wire() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "archive.Public", table = "dynamic_notes")]
+    #[schema(read_all, exclude(draft))]
+    struct Public {
+        id: Key<Self>,
+        title: String,
+        draft: String,
+        #[column(private)]
+        password: String,
+        details: Option<JsonDocument>,
+        #[column(on_delete=Restrict)]
+        related: Option<Ref<Self>>,
+        hidden_by_policy: bool,
+    }
+    impl Policy for Public {
+        fn scope(_: Option<&Actor>) -> Filter<Self> {
+            Filter::all()
+        }
+        fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
+            let mut fields = FieldAccess::schema();
+            fields.hide(Self::HIDDEN_BY_POLICY);
+            fields
+        }
+        fn can_create(_: &Actor) -> bool {
+            true
+        }
+        fn allows(&self, _: &Actor, _: Action) -> bool {
+            true
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let db = App::new("Notes").model::<Public>().project(root.path())?;
+    db.migrations().make()?;
+    db.migration_command("apply").await?;
+    let app = db.start().await?;
+    let mut tx = app.transaction().await?;
+    let id = tx
+        .insert(vec![
+            Public::TITLE.set("One".into()),
+            Public::DRAFT.set("hidden".into()),
+            Public::PASSWORD.set("private".into()),
+            Public::HIDDEN_BY_POLICY.set(true),
+        ])
+        .await?
+        .id;
+    tx.commit().await?;
+    app.close().await;
+    let site = App::new("Notes")
+        .mount(Resource::<Public>::new().api("/notes/"))
+        .project(root.path())?;
+    assert!(site.migrations().make()?.is_none());
+    let spec = site.describe();
+    let paths = &spec["paths"];
+    assert!(paths["/notes/"].get("post").is_none());
+    assert!(paths["/notes/{id}/"].get("patch").is_none());
+    assert!(paths["/notes/{id}/"].get("delete").is_none());
+    let props = &paths["/notes/{id}/"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        ["properties"];
+    assert!(props["title"].is_object());
+    for name in ["draft", "password", "details", "related"] {
+        assert!(props.get(name).is_none());
+    }
+    let app = site.start().await?;
+    let mut c = app.client();
+    let path = format!("/notes/{id}/");
+    assert_eq!(
+        c.get(&path).await?.expect_status(200).json()?,
+        serde_json::json!({"id":id.to_string(),"title":"One"})
+    );
+    c.raw(
+        "POST",
+        "/notes/",
+        &[("Content-Type", "application/json")],
+        br#"{"title":"B"}"#,
+    )
+    .await?
+    .expect_status(405);
+    app.close().await;
+    Ok(())
+}

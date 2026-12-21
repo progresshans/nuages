@@ -67,12 +67,40 @@ fn option_name(
     Ok(name)
 }
 
-fn selections(attr: &syn::Attribute) -> Result<BTreeMap<String, (Span, Selection)>> {
+type Selections = BTreeMap<String, (Span, Selection)>;
+
+fn selections(attr: &syn::Attribute, model: &syn::FieldsNamed) -> Result<(Selections, bool)> {
     let mut fields = BTreeMap::new();
     let mut seen = BTreeSet::new();
+    let mut read_all = false;
+    let mut exclude = BTreeSet::new();
+    let mut options = BTreeSet::new();
     attr.parse_nested_meta(|meta| {
-        if !meta.path.is_ident("fields") || !fields.is_empty() {
-            return Err(meta.error("expected a single fields(...) selection"));
+        match option_name(&meta, &mut options)?.as_str() {
+            "read_all" => {
+                read_all = true;
+                return Ok(());
+            }
+            "exclude" => {
+                return meta.parse_nested_meta(|excluded| {
+                    let name = option_name(&excluded, &mut exclude)?;
+                    if name == "id"
+                        || !model
+                            .named
+                            .iter()
+                            .any(|f| f.ident.as_ref() == excluded.path.get_ident())
+                    {
+                        return Err(excluded.error("expected an existing field other than id"));
+                    }
+                    Ok(())
+                });
+            }
+            "fields" => {}
+            _ => {
+                return Err(
+                    meta.error("expected fields(...) or read_all with optional exclude(...)")
+                );
+            }
         }
         meta.parse_nested_meta(|field| {
             let name = option_name(&field, &mut seen)?;
@@ -107,13 +135,48 @@ fn selections(attr: &syn::Attribute) -> Result<BTreeMap<String, (Span, Selection
             Ok(())
         })
     })?;
+    if read_all == options.contains("fields") || (!read_all && options.contains("exclude")) {
+        return Err(Error::new_spanned(
+            attr,
+            "use either fields(...) or read_all with optional exclude(...)",
+        ));
+    }
+    if read_all {
+        for f in &model.named {
+            let ident = f.ident.as_ref().expect("named field");
+            let column = Column::parse(f)?;
+            if ident == "id" && column.private {
+                return Err(Error::new_spanned(
+                    ident,
+                    "a read_all model needs a public id",
+                ));
+            }
+            if column.private
+                || column.on_delete.is_some()
+                || column.from_actor
+                || exclude.contains(&ident.to_string())
+            {
+                continue;
+            }
+            fields.insert(
+                ident.to_string(),
+                (
+                    ident.span(),
+                    Selection {
+                        read_only: true,
+                        ..Selection::default()
+                    },
+                ),
+            );
+        }
+    }
     if fields.is_empty() {
         return Err(Error::new_spanned(
             attr,
             "schema must select at least one field",
         ));
     }
-    Ok(fields)
+    Ok((fields, read_all))
 }
 
 #[derive(Default)]
@@ -189,6 +252,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     };
     let (mut name, mut table, mut path, mut schema) = (None, None, None, None);
     let mut audit = false;
+    let mut read_all = false;
     let mut scope: Option<Ident> = None;
     let mut unique = Vec::new();
     let mut indexes = Vec::new();
@@ -261,7 +325,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             if schema.is_some() {
                 return Err(Error::new_spanned(attr, "duplicate schema"));
             }
-            schema = Some(selections(attr)?);
+            let (selected, all) = selections(attr, fields)?;
+            schema = Some(selected);
+            read_all = all;
         }
     }
 
@@ -368,7 +434,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 "server-managed fields cannot be writable",
             ));
         }
-        let writable = !server && !private && (schema.is_none() || exposed) && !read_only;
+        let writable =
+            !read_all && !server && !private && (schema.is_none() || exposed) && !read_only;
         let create = writable && !update_only;
         let update = writable && !create_only;
         if create {
@@ -444,7 +511,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 unique:#unique, default:#boolean, literal_default:#literal,
                 max_len:#max_len, min:#min, target:#store::TARGET,
                 target_columns:#store::TARGET_COLUMNS, on_delete:#on_delete, from_actor:#from_actor,
-                label:#label, multiline:#multiline, readable:#exposed && !#write_only,
+                label:#label, multiline:#multiline, readable:#exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document)),
                 create:#exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision),
                 update:#exposed && #update && !matches!(#store::KIND,#rt::Kind::Revision),
                 related:&[#(#related),*],
@@ -489,6 +556,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const RUST_NAME: &'static str = stringify!(#model);
             const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
             const AUDIT_REQUIRED: bool = #audit;
+            const READ_ALL: bool = #read_all;
             const SCOPE: Option<&'static str> = #scope;
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
@@ -543,6 +611,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn read_all_accepts_only_reviewed_exclusions() {
+        for args in [
+            "exclude(name)",
+            "fields(id),read_all",
+            "fields(id),exclude(name)",
+            "read_all,fields(id)",
+            "read_all,exclude(id)",
+            "read_all,exclude(missing)",
+            "read_all,exclude(name,name)",
+            "read_all,read_all",
+        ] {
+            let src = format!(
+                r#"#[model(name="items.Item", table="item", crate="nuages")]
+                #[schema({args})] struct Item {{ id:Key<Self>, name:String }}"#
+            );
+            assert!(expand(syn::parse_str(&src).unwrap()).is_err(), "{args}");
+        }
+    }
     #[test]
     fn diagnostics_point_at_the_declaration_that_needs_repair() {
         let source = r#"#[model(name = "catalog.Tag", table = "catalog_tag", crate = "cloud")]

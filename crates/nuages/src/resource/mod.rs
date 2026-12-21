@@ -195,7 +195,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             projection: None,
             restrictions: Vec::new(),
             views: vec![],
-            read_only: false,
+            read_only: M::READ_ALL,
             detail: "detail.html",
             presentation: presentation::Layout::Fields,
             #[cfg(feature = "images")]

@@ -238,6 +238,8 @@ pub trait Model: Entity + Sized {
     const RUST_NAME: &'static str = Self::NAME;
     const FIELDS: &'static [Field];
     const AUDIT_REQUIRED: bool;
+    /// Opt into a dynamic read selection. Never enables resource mutations.
+    const READ_ALL: bool = false;
     /// A mandatory typed scope foreign key, resolved on storage operations.
     const SCOPE: Option<&'static str> = None;
     /// Ordered groups of logical field names, independent of SQL identifiers.
