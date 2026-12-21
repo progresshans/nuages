@@ -122,7 +122,9 @@ async fn verified_primary_email_still_needs_our_mailbox_proof() -> Result<()> {
         .expect_status(201)
         .json()?;
 
-    // A denied optional permission must not disable the established method.
+    // The browser cannot identify the returning subject before authorization.
+    // Once /user supplies its id, a login needs no further profile request.
+    let reads = server.email_requests();
     server.email_response(None);
     let mut returning = app.client();
     let login = proof(&server, &mut returning, "login").await?;
@@ -132,7 +134,14 @@ async fn verified_primary_email_still_needs_our_mailbox_proof() -> Result<()> {
         .expect_status(200)
         .json()?;
     assert_eq!(signed["user"], registered["user"]);
-    assert_eq!(server.email_requests(), 4);
+    assert_eq!(server.email_requests(), reads);
+
+    // Same public handle and email, but a different subject is unlinked.
+    server.subject(320);
+    let step = begin(&server, &mut app.client()).await?;
+    assert_eq!(step["action"], "email");
+    assert!(step.get("email").is_none());
+    assert_eq!(server.email_requests(), reads + 1);
     app.close().await;
     Ok(())
 }
