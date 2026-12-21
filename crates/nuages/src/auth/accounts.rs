@@ -87,6 +87,16 @@ impl Auth {
         self.lookup(conn, name, lock, true).await
     }
 
+    /// Match a verified address independently of the current login field.
+    /// Suspended accounts keep their claim to the same unique address.
+    pub(super) async fn email_owner_on(
+        &self,
+        conn: &mut Conn,
+        canonical: &str,
+    ) -> Result<Option<i64>> {
+        self.lookup(conn, canonical, false, true).await
+    }
+
     async fn lookup(
         &self,
         conn: &mut Conn,
@@ -391,6 +401,15 @@ impl Auth {
         .bind(id)
         .fetch_one(&mut *conn)
         .await?;
+        // When staff must sign in locally, a social-only account would
+        // lose its last login method as soon as this transaction committed.
+        if matches!(change, Change::Staff(true))
+            && !staff
+            && self.config.staff_mfa_enabled()
+            && !self.local_login_on(conn, id).await?
+        {
+            return Err(Error::Conflict("local_login_required"));
+        }
         let (operation, group, query) = match change {
             Change::Staff(value) if value != staff => (
                 if value {

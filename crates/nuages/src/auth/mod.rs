@@ -5,6 +5,7 @@
 //! trusted local commands, never for binding arbitrary public request fields.
 
 mod accounts;
+mod credentials;
 mod email;
 #[cfg(feature = "github")]
 pub(crate) mod github;
