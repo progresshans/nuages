@@ -1,6 +1,9 @@
 //! Staff-only authentication. A trusted operator provisions the first
 //! device. New factors do not take effect until possession has been shown.
-use super::{Accounts, Auth, Conn, Error, Result, accounts, db, digest, random_bytes};
+use super::{
+    Accounts, Actor, Auth, Conn, Dialect, Error, Pool, Result, UserTable, accounts, db, digest,
+    email, password, random_bytes,
+};
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use std::sync::Arc;
 use totp_rs::{Builder, Secret, Totp};
@@ -25,6 +28,79 @@ impl Accounts {
             lifetime: seconds,
         }));
         self
+    }
+
+    /// Run before the first MFA migration, or when a site already using MFA
+    /// first switches to email login. Normal startup and repair commands must
+    /// remain available independently of any one staff member's credentials.
+    pub(crate) async fn check_staff_transition(&self, pool: &Pool) -> Result<()> {
+        if !self.staff_mfa_enabled() {
+            return Ok(());
+        }
+        let (name, source) = match pool.dialect() {
+            Dialect::Sqlite => ("name", "sqlite_schema WHERE type='table'"),
+            Dialect::Postgres => (
+                "table_name::text",
+                "information_schema.tables WHERE table_schema=current_schema()",
+            ),
+            Dialect::MySql => (
+                "table_name",
+                "information_schema.tables WHERE table_schema=DATABASE()",
+            ),
+        };
+        let tables = db::query_scalar::<String>(format!(
+            "SELECT {name} FROM {source} AND {name} IN (?, 'nuages_migrations',
+                'nuages_staff_device', 'nuages_staff_recovery', 'nuages_email_proof')"
+        ))
+        .bind(self.principal_table())
+        .fetch_all(pool)
+        .await?;
+        let has = |table: &str| tables.iter().any(|t| t.eq_ignore_ascii_case(table));
+        let existing = has("nuages_migrations") && has(self.principal_table());
+        let adding_mfa = !has("nuages_staff_device") || !has("nuages_staff_recovery");
+        let adding_email = self.email_login() && !has("nuages_email_proof");
+        if !(existing && (adding_mfa || adding_email)) {
+            return Ok(());
+        }
+
+        // Stream only active staff once. No credential hashing, lookup per
+        // member, mail delivery or identifier changes during preflight.
+        let table = UserTable::new(self)?;
+        let query = if self.email_login() {
+            "SELECT password_hash, verified_email FROM nuages_user WHERE active = 1 AND staff = 1"
+        } else {
+            "SELECT password_hash, username FROM nuages_user WHERE active = 1 AND staff = 1"
+        };
+        let mut conn = pool.acquire().await?;
+        db::query(table.sql(query))
+            .stream(
+                &mut conn,
+                |row| Ok((row.try_get::<String>(0)?, row.try_get::<Option<String>>(1)?)),
+                |(hash, login)| std::future::ready(self.check_staff_login(&hash, login.as_deref())),
+            )
+            .await?;
+        Ok(())
+    }
+
+    fn check_staff_login(&self, hash: &str, login: Option<&str>) -> Result<()> {
+        if !password::enabled(hash)? {
+            return Err(Error::Schema(
+                "An active staff account lacks a local password. Set it in the previous app before applying staff MFA.".into(),
+            ));
+        }
+        let usable = login.is_some_and(|name| {
+            if self.email_login() {
+                email::canonical(name).is_ok_and(|value| value.eq_ignore_ascii_case(name))
+            } else {
+                accounts::valid_name(name) && (self.identifier)(name).eq_ignore_ascii_case(name)
+            }
+        });
+        if !usable {
+            return Err(Error::Schema(
+                "An active staff account lacks a usable login identifier. Verify staff email addresses or restore the previous username rules before retrying.".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -148,6 +224,19 @@ impl Auth {
         ))?)
     }
 
+    // Called under the active principal lock, including device replacements.
+    // A factor must not invalidate the last usable way back into the account.
+    async fn staff_for_enrollment(&self, conn: &mut Conn, id: i64) -> Result<Actor> {
+        let actor = self.actor_by_id(conn, id).await?;
+        if !actor.is_staff() {
+            return Err(Error::Forbidden);
+        }
+        if !self.local_login_on(conn, id).await? {
+            return Err(Error::Conflict("local_login_required"));
+        }
+        Ok(actor)
+    }
+
     /// Trusted local provisioning, including replacement after device loss.
     /// No authentication endpoint accepts a user id to invoke this method.
     pub async fn begin_staff_mfa(&self, id: i64) -> Result<StaffEnrollment> {
@@ -157,10 +246,7 @@ impl Auth {
             .lock_active(&mut tx, id)
             .await?
             .ok_or(Error::NotFound)?;
-        let actor = self.actor_by_id(&mut tx, id).await?;
-        if !actor.is_staff() {
-            return Err(Error::Forbidden);
-        }
+        let actor = self.staff_for_enrollment(&mut tx, id).await?;
         let deadline = now(&mut tx).await? + i64::from(self.config.reset_ttl);
         tx.rollback().await?;
         let device = settings.authenticator(&actor.username, Secret::new_stack(random_bytes()?))?;
@@ -188,11 +274,10 @@ impl Auth {
         let id = pending.user;
         self.attempt("staff-setup", &id.to_string()).await?;
         let mut tx = self.pool.begin_write().await?;
-        if self.lock_active(&mut tx, id).await? != Some(pending.version)
-            || !self.actor_by_id(&mut tx, id).await?.is_staff()
-        {
+        if self.lock_active(&mut tx, id).await? != Some(pending.version) {
             return Err(Error::Forbidden);
         }
+        self.staff_for_enrollment(&mut tx, id).await?;
         let clock = now(&mut tx).await?;
         if clock >= pending.deadline {
             return Err(invalid());

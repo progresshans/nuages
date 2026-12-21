@@ -850,6 +850,12 @@ impl Project {
         };
         let pool = self.connect(mode).await?;
         let result = async {
+            #[cfg(feature = "mfa")]
+            if name == "apply"
+                && let Some(accounts) = &self.accounts
+            {
+                accounts.check_staff_transition(&pool).await?;
+            }
             let mut result = pool.migrate(&self.migrations, name).await?;
             if let Some(accounts) = &self.accounts
                 && let Some(plan) = accounts.identity_plan()
