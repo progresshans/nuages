@@ -143,7 +143,7 @@ impl Cors {
             headers.insert(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
                 HeaderValue::from_static(
-                    "X-Request-ID, Retry-After, API-Version, Deprecation, Sunset",
+                    "X-Request-ID, WWW-Authenticate, Retry-After, API-Version, Deprecation, Sunset",
                 ),
             );
         }

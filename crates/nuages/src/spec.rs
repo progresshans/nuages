@@ -80,6 +80,7 @@ pub(crate) fn document(
     accounts: Option<&Accounts>,
     routes: &[Endpoint],
 ) -> Result<Value> {
+    let components = components(secure, accounts, routes);
     let mut paths = json!({});
     let mut names = BTreeSet::new();
     for route in routes {
@@ -100,7 +101,12 @@ pub(crate) fn document(
         if operation.method() != route.method {
             return Err(Error::Schema(format!("method mismatch for {}", route.name)));
         }
-        let description = operation.describe(route, accounts)?;
+        let mut description = operation.describe(route, accounts)?;
+        if let Some(service) = route.service() {
+            service
+                .lifecycle
+                .describe(&mut description, &components["responses"])?;
+        }
         let media = &description["requestBody"]["content"];
         let compatible = match route.body {
             BodyKind::Empty => media.is_null(),
@@ -119,6 +125,15 @@ pub(crate) fn document(
         }
         paths[&route.path][&method] = description;
     }
+    Ok(json!({
+        "openapi":"3.1.1",
+        "info":{"title":title,"version":env!("CARGO_PKG_VERSION")},
+        "paths":paths,
+        "components":components
+    }))
+}
+
+fn components(secure: bool, accounts: Option<&Accounts>, routes: &[Endpoint]) -> Value {
     let mut components = json!({
         "schemas":{"Problem":{
             "type":"object",
@@ -165,12 +180,7 @@ pub(crate) fn document(
             });
         }
     }
-    Ok(json!({
-        "openapi":"3.1.1",
-        "info":{"title":title,"version":env!("CARGO_PKG_VERSION")},
-        "paths":paths,
-        "components":components
-    }))
+    components
 }
 
 fn key() -> Value {
@@ -688,7 +698,14 @@ impl Operation {
             responses["401"] = json!({"$ref":"#/components/responses/Unauthorized"});
         }
         if write {
-            for status in ["409", "413", "415", "422"] {
+            for status in ["413", "415"] {
+                responses[status] = json!({"$ref":"#/components/responses/Problem"});
+            }
+        }
+        // Custom read handlers can validate query values or reject a
+        // report that conflicts with the current business state.
+        if write || matches!(self, Self::Service(_)) {
+            for status in ["409", "422"] {
                 responses[status] = json!({"$ref":"#/components/responses/Problem"});
             }
         }
@@ -705,18 +722,16 @@ impl Operation {
             responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
         }
         operation["responses"] = responses;
-        if let Self::Service(api) = self {
-            api.lifecycle.describe(&mut operation);
-            if let Some((requests, window)) = api.rate_limit {
-                operation["responses"]["429"] =
-                    json!({"$ref":"#/components/responses/RateLimited"});
-                operation["x-rate-limit"] = json!({
-                    "requests": requests,
-                    "windowSeconds": window.as_secs_f64(),
-                    "scope": "account",
-                    "storage": "application-instance"
-                });
-            }
+        if let Self::Service(api) = self
+            && let Some((requests, window)) = api.rate_limit
+        {
+            operation["responses"]["429"] = json!({"$ref":"#/components/responses/RateLimited"});
+            operation["x-rate-limit"] = json!({
+                "requests": requests,
+                "windowSeconds": window.as_secs_f64(),
+                "scope": "account",
+                "storage": "application-instance"
+            });
         }
         Ok(operation)
     }

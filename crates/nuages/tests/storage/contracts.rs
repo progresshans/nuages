@@ -180,6 +180,45 @@ fn overrides_cannot_disclose_private_columns_or_reuse_input_names() -> Result<()
     }
     Ok(())
 }
+#[test]
+fn a_confirmation_requires_its_aliased_target_only_on_the_selected_operation() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let schema = Schema::new()
+        .field(Post::PIN, FieldOptions::new().write_only().alias("code"))
+        .update_inputs(Form::new().field(Input::text("repeat").confirms("code")));
+    let spec = app(posts().with_schema(schema))
+        .api_only()
+        .project(root.path())?
+        .describe();
+    let create = &spec["paths"]["/api/posts/"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    let item = &spec["paths"]["/api/posts/{id}/"];
+    let update = &item["patch"]["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(property(create, "code")["type"], json!(["string", "null"]));
+    assert!(
+        !create["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("code"))
+    );
+    for name in ["code", "repeat"] {
+        assert!(
+            update["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name))
+        );
+        let field = property(update, name);
+        assert_eq!(field["type"], "string");
+        assert_eq!(field["minLength"], 1);
+        assert_eq!(field["writeOnly"], true);
+    }
+    assert_eq!(update["minProperties"], 3);
+    let output = &item["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+    assert!(output["properties"].get("code").is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn aliases_and_operation_only_inputs_follow_the_same_policy_on_every_surface() -> Result<()> {
     let root = tempfile::tempdir()?;

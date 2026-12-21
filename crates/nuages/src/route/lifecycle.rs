@@ -101,9 +101,9 @@ impl Lifecycle {
         }
     }
 
-    pub(crate) fn describe(&self, operation: &mut Value) {
+    pub(crate) fn describe(&self, operation: &mut Value, shared: &Value) -> Result<()> {
         if self.headers.is_empty() {
-            return;
+            return Ok(());
         }
         if let Some(version) = &self.version {
             operation["x-api-version"] = version.as_str().into();
@@ -114,9 +114,15 @@ impl Lifecycle {
             operation["x-sunset"] = end.as_str().into();
         }
         if let Some(responses) = operation["responses"].as_object_mut() {
-            for (status, response) in responses {
-                if !status.starts_with('2') {
-                    continue;
+            for response in responses.values_mut() {
+                // Dispatch applies these headers even on authentication,
+                // validation and rate-limit failures. Materialize only this
+                // operation's response so shared headers stay unchanged.
+                if let Some(reference) = response["$ref"].as_str() {
+                    let key = reference
+                        .strip_prefix("#/components/responses/")
+                        .ok_or(Error::Internal)?;
+                    *response = shared.get(key).ok_or(Error::Internal)?.clone();
                 }
                 for name in ["API-Version", "Deprecation", "Sunset"] {
                     if let Some(value) = self.headers.get(name).and_then(|v| v.to_str().ok()) {
@@ -127,5 +133,6 @@ impl Lifecycle {
                 }
             }
         }
+        Ok(())
     }
 }

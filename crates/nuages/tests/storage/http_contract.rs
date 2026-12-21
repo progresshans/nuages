@@ -239,7 +239,8 @@ fn contract(document: &Value) {
 async fn versioned_json_methods_share_the_session_and_preserve_omissions() -> Result<()> {
     let root = tempfile::tempdir()?;
     let project = app().project(root.path())?;
-    contract(&project.describe());
+    let spec = project.describe();
+    contract(&spec);
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -273,6 +274,21 @@ async fn versioned_json_methods_share_the_session_and_preserve_omissions() -> Re
     problem(unsupported, 405, "method_not_allowed")?;
     let locked = guest.get(&path).await?;
     assert_eq!(locked.header("api-version"), Some("v1"));
+    let unauthorized = &spec["paths"][PATH]["get"]["responses"]["401"];
+    assert_eq!(
+        unauthorized["headers"]["WWW-Authenticate"]["required"],
+        true
+    );
+    assert_eq!(
+        unauthorized["content"]["application/problem+json"]["schema"]["$ref"],
+        "#/components/schemas/Problem"
+    );
+    for header in ["API-Version", "Sunset", "Deprecation"] {
+        assert_eq!(
+            unauthorized["headers"][header]["schema"]["const"].as_str(),
+            locked.header(header)
+        );
+    }
     problem(locked, 401, "login_required")?;
     guest
         .patch_json(&path, json!({"title":"Guest","version":1}))
@@ -339,10 +355,12 @@ async fn versioned_json_methods_share_the_session_and_preserve_omissions() -> Re
         replaced.json()?,
         json!({"title":"Concert","note":"Door","version":4})
     );
-    client
+    let stale = client
         .delete(&format!("{path}?version=3"))
         .await?
         .expect_status(409);
+    assert_eq!(spec["paths"][PATH]["delete"]["responses"]["409"]["headers"]["API-Version"]["schema"]["const"].as_str(),
+        stale.header("api-version"));
     let deleted = client
         .delete(&format!("{path}?version=4"))
         .await?

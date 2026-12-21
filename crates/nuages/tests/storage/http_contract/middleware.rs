@@ -97,8 +97,15 @@ async fn app_guards_run_in_order_and_observe_the_common_error_path() -> Result<(
                 "failed",
                 "/failed/",
                 || json!({"type":"object"}),
-                |_| async { Err(Error::Conflict("full")) },
+                |ctx| async move {
+                    if let Some(on) = ctx.query::<&str>("on")? {
+                        on.parse::<Date>()
+                            .map_err(|_| Error::field("on", "invalid_value"))?;
+                    }
+                    Err(Error::Conflict("full"))
+                },
             )
+            .query("on")
             .public(),
         );
     #[cfg(panic = "unwind")]
@@ -114,7 +121,14 @@ async fn app_guards_run_in_order_and_observe_the_common_error_path() -> Result<(
             )
             .public(),
         );
-    let project = app.project(root.path())?;
+    let project = app.api_only().project(root.path())?;
+    let api = project.describe();
+    for status in ["409", "422"] {
+        assert_eq!(
+            api["paths"]["/failed/"]["get"]["responses"][status]["$ref"],
+            "#/components/responses/Problem"
+        );
+    }
     project.migration_command("apply").await?;
     let app = project.start().await?;
     let mut client = app.client();
@@ -123,6 +137,7 @@ async fn app_guards_run_in_order_and_observe_the_common_error_path() -> Result<(
         ("HEAD", "/open/", 200, Some("open")),
         ("GET", "/openapi.json", 200, Some("openapi")),
         ("GET", "/failed/", 409, Some("failed")),
+        ("GET", "/failed/?on=2027-02-29", 422, Some("failed")),
         ("GET", "/missing/", 404, None),
         ("PUT", "/open/", 405, None),
         ("OPTIONS", "/open/", 204, None),

@@ -194,7 +194,7 @@ let booking = Form::new()
 ```
 
 - `json(bytes)`와 `encoded(bytes)`는 중복 키와 잘못된 입력을 거부하고 `Values`를 반환한다. `get`은 누락과 명시적 NULL을 구분한다. `text`·`integer`·`boolean`은 검증한 값을 읽는다. 키 생략은 기본 허용이며 `required`는 키를 요구한다. `nullable`은 명시적 NULL을 허용한다. HTML에서 비워 둔 일반 선택 입력은 생략으로, `nullable` 입력은 NULL로 해석한다. JSON에서 직접 보낸 빈 문자열은 해당 타입의 검증을 그대로 받는다.
-- `trim`은 지정한 일반 문자열에만 적용한다. `secret`과 `confirms`는 화면에 입력값을 다시 표시하지 않는다. `confirms`는 다른 문자열과 비교하고 성공한 경우에도 확인값을 버린다. `validate_with`에는 변환과 비교가 끝난 값만 전달한다.
+- `trim`은 지정한 일반 문자열에만 적용한다. `secret`과 `confirms`는 화면에 입력값을 다시 표시하지 않는다. `confirms`를 선언한 작업에서는 확인값과 비교 대상이 모두 비어 있지 않은 필수 문자열이다. 비교 대상은 별칭을 적용한 입력 이름으로 지정한다. 확인값은 비교 후 버리며 `validate_with`에는 변환과 비교가 끝난 값만 전달한다.
 - [실제 폼과 JSON 테스트](../crates/nuages/tests/storage/forms.rs)는 `FormView::new("booking.check", booking, output_schema, submit).page("/book/", "Check reservation").api("/api/book/")`을 `App::form`에 등록한다. HTML은 GET·POST, API는 POST를 처리한다. 로그인과 CSRF를 확인하고 같은 핸들러에 `Context`와 `Values`를 넘긴다. `ctx.is_form()`으로 성공 후 HTML 이동과 JSON 응답을 구분한다. `Error::field`를 반환하면 폼은 공개 입력을 유지하고 API는 필드 오류를 반환한다. 업무 권한은 해당 핸들러에서 확인한다.
 
 목록이나 승인 대상을 확인하고 폼을 그려야 할 때는 `.page(...)` 대신 `.submit_at("/review/{id}/")`을 사용한다. 같은 주소의 GET은 앱이 `Route::page`로 등록하고 이 폼은 POST만 처리한다. 실패하면 일반 오류 화면을 사용해 예전에 허용된 화면이나 제출값을 다시 보여 주지 않는다. POST 명령에서 현재 회원 자격과 승인 대상 버전을 다시 확인한다. `.api(...)`를 함께 등록해 JSON도 같은 명령에 연결할 수 있다.
