@@ -56,7 +56,8 @@ impl Transaction {
         self.read_only
     }
 
-    fn require_write(&self) -> Result<()> {
+    pub(crate) fn require_write(&mut self) -> Result<()> {
+        self.check_ready()?;
         if self.read_only {
             return Err(Error::Forbidden);
         }
@@ -71,10 +72,18 @@ impl Transaction {
         self.rollback_only || self.inner.aborted()
     }
 
-    fn authorize<M: Model>(&self) -> Result<()> {
+    // A stopped lease may also have an unfinished batch or savepoint.
+    // Preserve its reason before considering ordinary rollback-only state.
+    fn check_ready(&mut self) -> Result<()> {
+        self.inner.check_deadline()?;
         if self.requires_rollback() {
             return Err(Error::Storage);
         }
+        Ok(())
+    }
+
+    fn authorize<M: Model>(&mut self) -> Result<()> {
+        self.check_ready()?;
         if M::AUDIT_REQUIRED || !self.storage.contains(&TypeId::of::<M>()) {
             return Err(Error::Forbidden);
         }
@@ -94,7 +103,10 @@ impl Transaction {
         Ok(())
     }
 
-    pub(super) fn prepare<'q, M: Model>(&self, query: &'q Query<M>) -> Result<Cow<'q, Query<M>>> {
+    pub(super) fn prepare<'q, M: Model>(
+        &mut self,
+        query: &'q Query<M>,
+    ) -> Result<Cow<'q, Query<M>>> {
         self.authorize::<M>()?;
         if !query.permits_relations(&self.storage) {
             return Err(Error::Forbidden);

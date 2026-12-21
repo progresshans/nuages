@@ -218,6 +218,7 @@ cmd.commit().await?;
 ```
 
 - `app.transaction_with(&deadline)`, `app.command_with(user, &deadline)`와 `ctx.command_with(&deadline)`은 풀 대기와 시작, 사용자 재확인, 쿼리, 결과 수신과 커밋에 같은 남은 시간을 사용한다. 호출 전 본문 수신이나 사용자가 별도로 실행한 작업에 자동으로 적용되지는 않는다.
+- 기한이 지정된 저장점은 내부 비동기 작업을 기다리는 중에도 중단될 수 있다. 이때 전체 트랜잭션을 폐기하고 콜백도 실행하지 않는다. 이미 관측한 `Cancelled` 또는 `Timeout`은 조직 선택이나 빈 묶음, 콜백 등록처럼 SQL을 실행하지 않는 [후속 호출](../crates/nuages/tests/storage/deadlines.rs)에서도 유지한다. 저장점 밖에서 시작한 별도의 작업이나 외부 시스템의 부작용까지 되돌리지는 않는다.
 - `stream`은 정렬과 조직 조건을 적용해 한 행을 디코딩하고 콜백이 돌려준 future의 완료를 기다린다. 소비자에게 넘긴 행 수를 반환한다. CPU만 사용하는 긴 작업은 `deadline.check()?`로 중단을 확인하고 실행 기회를 양보해야 한다. 콜백의 외부 부작용은 DB 롤백으로 취소되지 않는다.
 - [HTTP와 실제 쿼리](../crates/nuages/tests/storage/deadlines.rs)에서 시간 만료는 `request_timeout`, 명시적 취소는 `request_cancelled`로 구분한다. 둘 다 408이다. 완료되지 않은 스트림과 취소된 드라이버 연산의 연결을 폐기한다. SQLite의 기한 있는 트랜잭션은 진행 콜백도 사용한다. PostgreSQL·MySQL의 연결 종료는 서버 계산의 즉각 중단까지 보장하지 않는다.
 - 커밋을 보내기 전에 중단하면 성공 콜백을 버린다. 이미 전송한 커밋을 기다리다 중단한 경우 `CommitUnknown`으로 처리하며 자동 재시도하지 않는다. [풀 대기·드롭·커밋 검사](../crates/nuages/src/db/connection/deadline_tests.rs)

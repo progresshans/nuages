@@ -13,7 +13,11 @@ struct Pending<'a, Owner> {
 impl<Owner> Drop for Pending<'_, Owner> {
     fn drop(&mut self) {
         if !self.finished {
-            (self.transaction)(self.owner).rollback_only = true;
+            let tx = (self.transaction)(self.owner);
+            tx.rollback_only = true;
+            // A dropped savepoint may have been suspended in application
+            // work with no driver flight to release the stopped lease.
+            let _ = tx.inner.check_deadline();
         }
     }
 }
@@ -24,6 +28,8 @@ impl Transaction {
     /// discards its callbacks, including those of successful children.
     ///
     /// The organization remains fixed for the transaction, even on rollback.
+    /// A transaction deadline covers the nested future. Cancellation drops
+    /// that future and stops the whole transaction.
     /// Dropping the future after it starts, unwinding, or failing to restore
     /// the savepoint prevents the outer transaction from committing. Call
     /// [Self::rollback] to wait for the whole transaction to roll back.
@@ -40,9 +46,8 @@ impl Transaction {
         work: impl AsyncFnOnce(&mut Owner) -> Result<T>,
     ) -> Result<T> {
         let tx = transaction(owner);
-        if tx.requires_rollback() {
-            return Err(Error::Storage);
-        }
+        tx.check_ready()?;
+        let deadline = tx.inner.deadline()?.cloned();
         let depth = tx
             .active_savepoint
             .as_deref()
@@ -59,8 +64,16 @@ impl Transaction {
             finished: false,
         };
         transaction(pending.owner).inner.savepoint(depth).await?;
-        let mut result = work(&mut *pending.owner).await;
+        let outcome = {
+            let operation = work(&mut *pending.owner);
+            match deadline {
+                Some(limit) => limit.wait(operation).await,
+                None => Ok(operation.await),
+            }
+        };
         let tx = transaction(pending.owner);
+        let mut result = outcome.map_err(|stop| Error::from(tx.inner.interrupt(stop)))?;
+        tx.inner.check_deadline()?;
 
         // An unfinished child, or a transaction exchanged during the call,
         // must never release a different savepoint at the same depth.
@@ -102,9 +115,6 @@ impl Transaction {
     /// stays successful and the remaining callbacks still run.
     pub fn after_commit(&mut self, callback: impl FnOnce() + Send + 'static) -> Result<()> {
         self.require_write()?;
-        if self.requires_rollback() {
-            return Err(Error::Storage);
-        }
         self.callbacks.push(Box::new(callback));
         Ok(())
     }
