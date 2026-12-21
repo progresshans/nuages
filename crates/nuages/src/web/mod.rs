@@ -19,7 +19,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::{
     Error, Result,
     app::Runtime,
-    auth::{Actor, Auth, Session},
+    auth::{Actor, Auth, Session, TokenAccess},
     data::Model,
     input::{self, Fields},
 };
@@ -31,12 +31,17 @@ pub(crate) use routes::{BodyKind, Catalog, Endpoint, Format, Handler, router, va
 #[derive(Clone)]
 pub(crate) struct VersionedAsset;
 
+pub(crate) enum Credential {
+    Session(Session),
+    Token(TokenAccess),
+}
+
 /// Context handed to an application view. The raw SQL pool and request body
 /// are private. A view can only select one of the registered resources.
 pub struct Context {
     pub(crate) state: Arc<Runtime>,
     pub(crate) params: BTreeMap<String, String>,
-    pub(crate) session: Option<Session>,
+    pub(crate) credential: Option<Credential>,
     pub(crate) query: Fields,
     pub(crate) data: Fields,
     pub(crate) path: String,
@@ -50,7 +55,10 @@ pub struct Context {
 
 impl Context {
     pub fn actor(&self) -> Option<&Actor> {
-        self.session.as_ref().and_then(Session::actor)
+        match self.credential.as_ref()? {
+            Credential::Session(session) => session.actor(),
+            Credential::Token(access) => Some(&access.actor),
+        }
     }
     pub fn require_user(&self) -> Result<&Actor> {
         self.actor().ok_or(Error::LoginRequired)
@@ -104,7 +112,10 @@ impl Context {
         self.state.auth.as_ref().ok_or(Error::NotFound)
     }
     pub(crate) fn session(&self) -> Result<&Session> {
-        self.session.as_ref().ok_or(Error::LoginRequired)
+        match &self.credential {
+            Some(Credential::Session(session)) => Ok(session),
+            _ => Err(Error::LoginRequired),
+        }
     }
     pub(crate) fn key<M: Model>(&self) -> Result<M::Id> {
         self.param("id")?.parse().map_err(|_| Error::NotFound)
@@ -120,7 +131,7 @@ impl Context {
         let lang = |code| self.language_url(code, &keep);
         json!({
             "lang":self.language(),"site":self.state.title,"generic":true,
-            "user":self.actor(),"csrf":self.session.as_ref().map(Session::csrf),
+            "user":self.actor(),"csrf":self.session().ok().map(Session::csrf),
             "urls":{"css":url("nuages_css"),"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
               "email_change": url("page_email_change"),

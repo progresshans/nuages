@@ -10,6 +10,7 @@ mod model;
 mod password;
 mod recovery;
 mod session;
+mod tokens;
 
 use std::{any::TypeId, collections::BTreeSet, path::PathBuf, sync::Arc};
 
@@ -26,11 +27,14 @@ use password::Passwords;
 pub use recovery::ResetMail;
 use recovery::{Mailbox, MailboxConfig};
 pub use session::{Session, cookie_name, cookie_value};
+pub use tokens::IssuedToken;
+pub(crate) use tokens::TokenAccess;
 
 pub(crate) const SCHEMA: &str = include_str!("schema.sql");
 pub(crate) const CONFIRM_PATH: &str = "/auth/password/confirm/";
 pub(crate) const VERIFY_PATH: &str = "/auth/email/confirm/";
 pub(crate) const EMAIL_SCHEMA: &str = include_str!("email.sql");
+pub(crate) const TOKEN_SCHEMA: &str = include_str!("tokens.sql");
 
 /// Defaults for a standalone app. Enable recovery explicitly in development.
 /// Durations are in whole seconds and enforced by the shared database.
@@ -53,6 +57,7 @@ pub struct Accounts {
     mailbox: Option<MailboxConfig>,
     reset_url: Option<String>,
     verification_url: Option<String>,
+    tokens: Option<tokens::Tokens>,
 }
 
 impl Default for Accounts {
@@ -82,6 +87,7 @@ impl Accounts {
             mailbox: None,
             reset_url: None,
             verification_url: None,
+            tokens: None,
         }
     }
 
@@ -200,6 +206,9 @@ impl Accounts {
     /// Validate settings without starting a runtime, opening the mailbox or
     /// acquiring a database connection.
     pub fn validate(&self) -> Result<()> {
+        if let Some(tokens) = &self.tokens {
+            tokens.validate()?;
+        }
         if self.min_password == 0
             || self.hash_workers == 0
             || self.idle == 0

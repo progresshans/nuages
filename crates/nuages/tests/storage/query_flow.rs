@@ -67,6 +67,7 @@ async fn run(url: Option<String>) -> Result<()> {
     audit_scope::verify(&reopened, &prior).await?;
     reopened.close().await;
     super::login::exercise(|| definition(true).0.audit_scopes(), root.path()).await?;
+    super::tokens::exercise(|| definition(true).0.audit_scopes(), root.path()).await?;
     Ok(())
 }
 

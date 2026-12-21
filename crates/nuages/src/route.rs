@@ -36,6 +36,7 @@ pub(crate) enum Output {
 pub(crate) struct Contract {
     pub method: Method,
     pub public: bool,
+    pub api_token: bool,
     pub query: Vec<QueryParam>,
     path: Vec<(&'static str, PathKind)>,
     pub input: Option<Value>,
@@ -48,7 +49,7 @@ pub(crate) struct Contract {
     pub created: bool,
 }
 
-/// Application service view. All services require a session by default.
+/// Application service view. Services require a session by default.
 /// Opt into anonymous reads with [`Route::public`]. Dynamic parameters are
 /// positive integer keys unless explicitly declared otherwise. Your handler
 /// remains responsible for authorizing the selected objects.
@@ -85,6 +86,7 @@ impl<V: 'static> Route<V> {
             contract: Contract {
                 method,
                 public: false,
+                api_token: false,
                 query: vec![],
                 path: vec![],
                 input: input.map(|schema| schema()),
@@ -163,8 +165,8 @@ impl<V: 'static> Route<V> {
         registry: &mut Registry,
         view: impl Fn(Context) -> V + Send + Sync + 'static,
     ) -> Result<()> {
-        // DELETE has no request body but always requires the same session
-        // and CSRF checks as the other writes.
+        // DELETE has no request body but uses the same credential
+        // requirements as the other writes.
         let write = self.contract.method != Method::GET;
         if (self.contract.created && self.contract.method != Method::POST)
             || (self.contract.paged && write)
@@ -187,6 +189,16 @@ impl<V: 'static> Route<V> {
         if self.contract.public && write {
             return Err(Error::Schema(format!(
                 "{}: only GET routes may be public",
+                self.name
+            )));
+        }
+        if self.contract.api_token
+            && (self.contract.public
+                || !matches!(self.contract.output, Output::Json(_) | Output::Empty)
+                || !matches!(self.body, BodyKind::Json | BodyKind::Empty))
+        {
+            return Err(Error::Schema(format!(
+                "{}: API tokens require a protected JSON service",
                 self.name
             )));
         }
@@ -254,6 +266,15 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
 }
 
 impl Route {
+    /// Require an opaque bearer token issued for this operation. This is
+    /// for non-browser clients, without cookies, Origin or CSRF headers.
+    /// The application still authorizes the command's actor and target.
+    #[must_use]
+    pub fn api_token(mut self) -> Self {
+        self.contract.api_token = true;
+        self
+    }
+
     pub fn get<F, Fut>(name: &str, path: &str, output: SchemaFn, f: F) -> Self
     where
         F: Fn(Context) -> Fut + Send + Sync + 'static,

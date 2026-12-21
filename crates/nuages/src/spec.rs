@@ -158,6 +158,12 @@ pub(crate) fn document(
         components["securitySchemes"] = json!({
             "session":{"type":"apiKey","in":"cookie","name":auth::cookie_name(secure)}
         });
+        if routes.iter().any(Endpoint::api_token) {
+            components["securitySchemes"]["apiToken"] = json!({
+                "type":"http","scheme":"bearer","bearerFormat":"opaque",
+                "description":"Issuer-bound token for this named operation. Send no Cookie, Origin or X-CSRF-Token."
+            });
+        }
     }
     Ok(json!({
         "openapi":"3.1.1",
@@ -559,7 +565,9 @@ impl Operation {
             }
         }
         let write = route.method != Method::GET;
-        if accounts.is_some() {
+        if route.api_token() {
+            operation["security"] = json!([{"apiToken":[]}]);
+        } else if accounts.is_some() {
             let session_required = write || matches!(self, Self::Service(api) if !api.public);
             operation["security"] = if session_required {
                 json!([{"session":[]}])
@@ -567,7 +575,7 @@ impl Operation {
                 json!([{},{"session":[]}])
             };
         }
-        if write {
+        if write && !route.api_token() {
             params.push(parameter("X-CSRF-Token","header",true,json!({"type":"string","description":"Use csrf from the current session response."})));
             params.push(parameter(
                 "Origin",

@@ -380,8 +380,9 @@ impl App {
             }
         }
         self.accounts = self.accounts.map(|a| a.for_web(html));
-        if let Some(accounts) = &self.accounts {
+        if let Some(accounts) = &mut self.accounts {
             accounts.validate()?;
+            accounts.bind_tokens(&public_origin, &reg.endpoints)?;
             for m in reg.models.values() {
                 for f in m
                     .fields
@@ -397,6 +398,9 @@ impl App {
                 }
             }
             migrations = migrations.module("accounts", accounts.schema()?);
+            if accounts.api_tokens_enabled() {
+                migrations = migrations.module("api_tokens", crate::auth::TOKEN_SCHEMA);
+            }
             if accounts.email_login() {
                 migrations = migrations.module("email_login", crate::auth::EMAIL_SCHEMA);
             }

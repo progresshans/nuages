@@ -5,6 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod api_tokens;
 mod email_login;
 
 async fn fixture(accounts: Accounts) -> Result<(TempDir, Auth)> {

@@ -35,6 +35,10 @@ impl<V: 'static> Route<V> {
 }
 
 impl Lifecycle {
+    pub(crate) fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
     pub(super) fn prepare(&mut self, route: &str, format: Format) -> Result<()> {
         if self.version.is_none() && self.dates.is_none() {
             return Ok(());

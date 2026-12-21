@@ -46,6 +46,28 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
         }
     };
     match module {
+        "api_tokens" if source.trim() == crate::auth::TOKEN_SCHEMA.trim() => {
+            table(
+                "nuages_api_token",
+                format!(
+                    "selector {binary} NOT NULL PRIMARY KEY,
+                         verifier {binary} NOT NULL,
+                         site_key {binary} NOT NULL,
+                         user_id BIGINT NOT NULL,
+                         auth_version BIGINT NOT NULL,
+                         expires_at BIGINT NOT NULL"
+                ),
+                Some(("nuages_token_expiry", "site_key, expires_at")),
+            );
+            table(
+                "nuages_api_grant",
+                format!("selector {binary} NOT NULL,
+                         operation_key {binary} NOT NULL,
+                         PRIMARY KEY (selector, operation_key),
+                         FOREIGN KEY (selector) REFERENCES nuages_api_token(selector) ON DELETE CASCADE"),
+                None,
+            );
+        }
         "email_login" if source.trim() == crate::auth::EMAIL_SCHEMA.trim() => {
             table(
                 "nuages_email_proof",

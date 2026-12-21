@@ -3,10 +3,11 @@
 use crate::{
     Application, Context, Deadline, Error, Result,
     app::Runtime,
-    auth::{Actor, Session},
+    auth::Actor,
     data::{Column, Entity, Filter, Key, Model, Query, RecordKey, Ref, Transaction},
     db::TxMode,
     effects::Event,
+    web::Credential,
 };
 use std::{
     ops::{Deref, DerefMut},
@@ -61,7 +62,7 @@ impl Runtime {
     async fn command(
         self: &Arc<Self>,
         id: i64,
-        session: Option<&Session>,
+        credential: Option<&Credential>,
         request_id: String,
         mode: TxMode,
         deadline: Option<&Deadline>,
@@ -74,19 +75,23 @@ impl Runtime {
         let auth = self.auth.as_ref().ok_or(Error::LoginRequired)?;
         let mut tx = self.transaction_for(mode, deadline).await?;
         let conn = tx.connection_mut();
-        let actor = if let Some(session) = session {
-            if mode == TxMode::Write {
-                auth.actor_on(conn, session).await?
-            } else {
-                // On a snapshot this lookup also pins the view used by all
-                // subsequent queries, including application policy checks.
-                auth.reader_on(conn, session).await?
+        // The credential lookup pins the same view used by subsequent
+        // snapshot queries. Writes additionally lock the current authority.
+        let actor = match credential {
+            Some(Credential::Token(access)) => {
+                auth.token_actor_on(conn, access, mode == TxMode::Write)
+                    .await?
             }
-        } else {
-            auth.lock_active(conn, id)
-                .await?
-                .ok_or(Error::LoginRequired)?;
-            auth.actor_by_id(conn, id).await?
+            Some(Credential::Session(session)) if mode == TxMode::Write => {
+                auth.actor_on(conn, session).await?
+            }
+            Some(Credential::Session(session)) => auth.reader_on(conn, session).await?,
+            None => {
+                auth.lock_active(conn, id)
+                    .await?
+                    .ok_or(Error::LoginRequired)?;
+                auth.actor_by_id(conn, id).await?
+            }
         };
         Ok(Command {
             tx,
@@ -130,7 +135,7 @@ impl Application {
     }
 
     /// Start a trusted local command for a real, active account. Network
-    /// callers must use Context::command to bind the current browser session.
+    /// callers must use Context::command to bind the current credential.
     pub async fn command<M: Entity>(&self, user: Key<M>) -> Result<Command> {
         self.local_command(user, None).await
     }
@@ -175,37 +180,38 @@ impl Context {
         }
     }
 
-    /// Recheck the session after acquiring the transaction, including any
+    /// Recheck the credential after acquiring the transaction, including any
     /// permission changes made while this request parsed its body.
     pub async fn command(&self) -> Result<Command> {
-        self.session_command(self.command_mode(), None).await
+        self.request_command(self.command_mode(), None).await
     }
 
     /// Start a service command with a caller-selected storage deadline.
-    /// The same session checks and safe-method restrictions still apply.
+    /// The same credential checks and safe-method restrictions still apply.
     pub async fn command_with(&self, deadline: &Deadline) -> Result<Command> {
-        self.session_command(self.command_mode(), Some(deadline))
+        self.request_command(self.command_mode(), Some(deadline))
             .await
     }
 
-    /// Recheck the session and read a report from one database snapshot.
+    /// Recheck the credential and read a report from one database snapshot.
     /// Use the returned command's actor for authorization. Grants and data
     /// reflect the same point in time until commit or rollback. This command
     /// is read-only even in a POST handler. Keep snapshots short and open
     /// a new command for later work.
     pub async fn snapshot(&self) -> Result<Command> {
-        self.session_command(TxMode::Snapshot, None).await
+        self.request_command(TxMode::Snapshot, None).await
     }
 
-    /// [Self::snapshot] with a shared deadline including session checks.
+    /// [Self::snapshot] with a shared deadline including credential checks.
     pub async fn snapshot_with(&self, deadline: &Deadline) -> Result<Command> {
-        self.session_command(TxMode::Snapshot, Some(deadline)).await
+        self.request_command(TxMode::Snapshot, Some(deadline)).await
     }
 
-    async fn session_command(&self, mode: TxMode, deadline: Option<&Deadline>) -> Result<Command> {
+    async fn request_command(&self, mode: TxMode, deadline: Option<&Deadline>) -> Result<Command> {
         let id = self.require_user()?.id;
+        let credential = self.credential.as_ref().ok_or(Error::LoginRequired)?;
         self.state
-            .command(id, Some(self.session()?), self.id.clone(), mode, deadline)
+            .command(id, Some(credential), self.id.clone(), mode, deadline)
             .await
     }
 }
