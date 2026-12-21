@@ -55,12 +55,17 @@
       {% if not account and back_url %}<a class="quiet" href="{{ back_url|local_url }}">{{ t("cancel") }}</a>{% endif %}
     </div>
   </form>
-  {% if kind == 'login' and urls.github_start and not user %}
-  <form method="post" action="{{ urls.github_start|local_url }}" class="fields">
-    {{ ui.csrf_input() }}
-    <input type="hidden" name="action" value="login">
-    <button class="button secondary" type="submit">{{ t("github_login") }}</button>
-  </form>
+  {% if kind == 'login' and social_providers and not user %}
+  <div class="social-logins" role="group" aria-labelledby="social-logins">
+    <p id="social-logins" class="help">{{ t("social_logins") }}</p>
+    {% for provider in social_providers %}
+    <form method="post" action="{{ provider.start|local_url }}">
+      {{ ui.csrf_input() }}
+      <input type="hidden" name="action" value="login">
+      <button class="button secondary" type="submit">{{ t("social_login", provider.label) }}</button>
+    </form>
+    {% endfor %}
+  </div>
   {% endif %}
   {% if kind == 'login' and urls.signup %}
   <p class="switch">{{ t("need_account") }} <a href="{{ urls.signup|local_url }}">{{ t("signup") }}</a></p>

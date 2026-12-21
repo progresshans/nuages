@@ -404,3 +404,57 @@ async fn provider_io_failure_is_sanitized_and_never_retries_the_callback() -> Re
     app.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn previously_linked_github_accounts_keep_their_identity_and_reject_a_wrong_issuer()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = Mock::new().await?;
+    let app = start(root.path(), server.accounts(), false).await?;
+    let auth = app.auth()?;
+    let user = auth.create_user("Existing", &token()?).await?;
+    // A previously installed github_login used only this tuple and the
+    // numeric GitHub subject. No new profile lookup should be needed to link.
+    let old_site = crate::auth::digest(
+        "github-site",
+        &serde_json::to_string(&(ORIGIN, "test-app", "nuages_user", false))?,
+    );
+    crate::db::query(
+        "INSERT INTO nuages_github_identity (site_key,subject_id,user_id) VALUES (?,?,?)",
+    )
+    .bind(old_site.as_slice())
+    .bind(319_i64)
+    .bind(user.id)
+    .execute(&auth.pool)
+    .await?;
+    let mut client = app.client();
+    let path = authorize(&server, &mut client, "login").await?;
+    let denied = format!("{PENDING}?denied=1");
+    callback(
+        &mut client,
+        &format!("{path}&iss=https%3A%2F%2Fother.example"),
+        &denied,
+    )
+    .await?;
+    callback(&mut client, &path, &denied).await?;
+    assert_eq!(server.exchanges(), 0);
+    let path = authorize(&server, &mut client, "login").await?;
+    callback(
+        &mut client,
+        &format!("{path}&iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth"),
+        PENDING,
+    )
+    .await?;
+    let pending = client.get(PENDING).await?.expect_status(200).json()?;
+    let login = client
+        .post_json(
+            CONFIRM,
+            json!({"action":"login","ticket":pending["ticket"]}),
+        )
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(login["user"], json!(user));
+    app.close().await;
+    Ok(())
+}

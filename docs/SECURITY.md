@@ -73,9 +73,11 @@ API 전용 앱도 브라우저 세션과 [일반 POST 보호](#브라우저-세�
 2. 콜백이 끝나면 `GET pending/` 또는 `.github_return_path("/client/continue/")`로 지정한 같은 출처의 화면으로 이동한다. 거절 시 `?denied=1`을 표시하고 다시 시작한다. 성공 시 `GET pending/`에서 `login`을 사용자에게 보여 주고 `action`과 `ticket`을 확인에 사용한다.
 3. 사용자가 확인하면 `POST confirm/`에 `action`, `ticket`을 보내며 연결 시 `password`를 추가한다. 로그인은 200과 새 세션 정보를, 연결은 204를 반환한다. `POST unlink/`는 `password`를 받아 해제하고 204를 반환한다.
 
-[인증 요청](../crates/nuages/src/auth/github/mod.rs)은 세션별로 마지막 한 건만 5분간 유효하다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용한다. DB에 상태값의 해시와 임시 검증값을 보관하고 코드 교환 전에 검증값을 한 번만 소진한다. 접근 토큰은 프로필 조회에만 사용하고 보관하지 않는다. 콜백의 코드와 상태값이 프록시 로그에 남지 않게 쿼리를 제외한다. [로컬 제공자 검사](../crates/nuages/src/auth/github/tests.rs)는 실제 GitHub 계정이나 운영 콜백 등록 상태를 검증하지 않는다.
+[공통 로그인 처리](../crates/nuages/src/auth/social/mod.rs)는 인증 제공자별로 같은 브라우저 세션에서 마지막으로 시작한 요청 한 건만 5분간 허용한다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용한다. DB에 상태값의 해시와 임시 검증값을 보관하고 코드 교환 전에 검증값을 한 번만 소진한다. 접근 토큰은 프로필 조회에만 사용하고 보관하지 않는다. 콜백의 코드와 상태값이 프록시 로그에 남지 않게 쿼리를 제외한다. [로컬 제공자 검사](../crates/nuages/src/auth/github/tests.rs)는 실제 GitHub 계정이나 운영 콜백 등록 상태를 검증하지 않는다.
 
-[제공자 통신](../crates/nuages/src/auth/github/provider.rs) 실패나 서버 장애는 `503 unavailable`로 응답한다. 원격 응답과 연결 오류 원문은 노출하지 않는다. 토큰과 프로필 요청은 자격 증명을 포함하므로 리디렉션을 따라가거나 코드를 자동 재전송하지 않는다. 제공자 응답을 기다리는 시간을 각 8초로 두고 예상 응답보다 지나치게 큰 문서를 전부 읽지 않도록 각 64 KiB까지만 처리한다. 인증을 다시 하려면 시작 단계부터 진행한다.
+[GitHub 어댑터](../crates/nuages/src/auth/github/provider.rs)는 제공자가 발급자(`iss`)를 보내면 `https://github.com/login/oauth`인지 대조한다. GitHub는 [사용자용 ID 토큰을 발급하지 않으므로](https://docs.github.com/en/apps/github-authentication-discovery-endpoints) 매번 `/user`로 계정을 확인한다. 기존 `github_login` 이력과 숫자 ID 연결은 유지한다.
+
+[제공자 통신](../crates/nuages/src/auth/social/transport.rs) 실패나 서버 장애는 `503 unavailable`로 응답한다. 원격 응답과 연결 오류 원문은 노출하지 않는다. 토큰과 프로필 요청은 자격 증명을 포함하므로 리디렉션을 따라가거나 코드를 자동 재전송하지 않는다. 제공자 응답을 기다리는 시간을 각 8초로 두고 예상 응답보다 지나치게 큰 문서를 전부 읽지 않도록 각 64 KiB까지만 처리한다. 인증을 다시 하려면 시작 단계부터 진행한다.
 
 ### 비밀번호와 시도 제한
 

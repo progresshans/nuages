@@ -1,8 +1,9 @@
 use super::{Operation, body, parameter, success};
+use crate::auth::social::Kind;
 use serde_json::{Value, json};
 
 #[derive(Copy, Clone)]
-pub(crate) enum Github {
+pub(crate) enum SocialStep {
     Start,
     Callback,
     Pending,
@@ -18,7 +19,7 @@ fn ticket() -> Value {
     json!({"type":"string","pattern":"^[0-9a-f]{64}$"})
 }
 
-impl Github {
+impl SocialStep {
     pub(super) fn responses(self, uuid_account: bool) -> Value {
         match self {
             Self::Start => success(
@@ -49,7 +50,7 @@ impl Github {
         }
     }
 
-    pub(super) fn describe(self, operation: &mut Value, responses: &mut Value) {
+    pub(super) fn describe(self, kind: Kind, operation: &mut Value, responses: &mut Value) {
         operation["security"] = json!([{"session":[]}]);
         let mut add_query = |name, required| {
             if let Some(items) = operation["parameters"].as_array_mut() {
@@ -59,11 +60,13 @@ impl Github {
         let password = json!({"type":"string","minLength":1,"format":"password","writeOnly":true});
         let input = match self {
             Self::Callback => {
-                add_query("state", true);
-                for name in ["code", "error", "error_description", "error_uri"] {
-                    add_query(name, false);
+                for &name in kind.parameters() {
+                    add_query(name, name == "state");
                 }
-                operation["description"] = "GitHub sends a code or an error with the original state. No sign-in or link occurs here.".into();
+                operation["description"] = format!(
+                    "{} sends a code or an error with the original state. Signing in or linking requires a separate confirmation.",
+                    kind.label()
+                ).into();
                 return;
             }
             Self::Pending => {

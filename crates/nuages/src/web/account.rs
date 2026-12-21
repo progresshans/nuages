@@ -53,8 +53,8 @@ impl Form {
 
 pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts, html: bool) {
     #[cfg(feature = "github")]
-    if accounts.github_enabled() {
-        super::github::register(routes, html);
+    for kind in accounts.social_providers() {
+        super::social::register(routes, html, kind);
     }
     routes.push(Endpoint::new(
         "session",

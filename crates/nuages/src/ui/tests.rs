@@ -153,6 +153,33 @@ fn account_policy_controls_confirmation_and_password_help() -> Result<()> {
 }
 
 #[test]
+fn compiled_social_pages_inherit_shared_overrides_or_extend_the_original() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::from([(
+        "social.html".into(),
+        "shared {{ provider.label }}".into(),
+    )]))?;
+    for (name, enabled) in [("github.html", cfg!(feature = "github"))] {
+        let builtin = format!("nuages/{name}");
+        if !enabled {
+            assert!(renderer.check(&builtin).is_err());
+            continue;
+        }
+        let ctx = json!({
+            "urls":{}, "provider":{"label":"Example","slug":"example","start":"/start/"},
+            "authorization_url":"https://provider.invalid/"
+        });
+        assert_eq!(renderer.render(name, &ctx)?, "shared Example");
+        let site = Renderer::new(&BTreeMap::from([(
+            name.into(),
+            format!(r#"{{% extends "{builtin}" %}}{{% block head %}}custom{{% endblock %}}"#),
+        )]))?;
+        let page = site.render(name, &ctx)?;
+        assert!(page.contains("custom") && page.contains("Example"));
+    }
+    Ok(())
+}
+
+#[test]
 fn nullable_fields_and_application_labels_survive_translation() -> Result<()> {
     let view = bind_form(&json!({
         "lang":"en", "kind":"change", "fields":[
