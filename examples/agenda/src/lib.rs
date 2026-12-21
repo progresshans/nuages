@@ -1,10 +1,12 @@
 //! Event editing and a public schedule. Only the editor sees internal notes.
 use nuages::prelude::*;
 mod performances;
+mod presentations;
 mod reservations;
 mod talks;
 mod workshops;
 pub use performances::Performance;
+pub use presentations::Presentation;
 pub use reservations::{Reservation, Ticket};
 pub use workshops::issue_invite;
 
@@ -32,6 +34,22 @@ fn editor(actor: &Actor) -> bool {
     actor.is_staff() && actor.can("agenda.manage")
 }
 
+fn schedule_staff(actor: &Actor) -> bool {
+    actor.is_staff() && (actor.can("agenda.manage") || actor.can("agenda.view"))
+}
+
+/// Provision a fresh viewer without changing any existing group's grants.
+/// This is a trusted local operator command, never a request parameter.
+pub async fn grant_viewer(app: &Application, username: &str) -> Result<()> {
+    let auth = app.auth()?;
+    let user = auth.find_user(username).await?;
+    if user.is_staff() || user.can("agenda.manage") || user.can("agenda.view") {
+        return Err(Error::Invalid("viewer requires a new non-staff account"));
+    }
+    let group = format!("agenda-view-{}", UuidKey::<()>::new_v4()?);
+    auth.provision_staff(user.id, &group, "agenda.view").await
+}
+
 fn editor_scope<M>(actor: Option<&Actor>) -> Filter<M> {
     if actor.is_some_and(editor) {
         Filter::all()
@@ -46,7 +64,7 @@ fn published(_: Option<&Actor>) -> Filter<Event> {
 
 impl Policy for Event {
     fn scope(actor: Option<&Actor>) -> Filter<Self> {
-        if actor.is_some_and(editor) {
+        if actor.is_some_and(schedule_staff) {
             Filter::all()
         } else {
             published(actor)
@@ -57,6 +75,8 @@ impl Policy for Event {
         let mut fields = FieldAccess::schema();
         if !actor.is_some_and(editor) {
             fields.hide(Self::NOTE);
+        }
+        if !actor.is_some_and(schedule_staff) {
             fields.hide(Self::APPROVED);
         }
         fields
@@ -71,7 +91,15 @@ impl Policy for Event {
     }
 
     fn can_admin(actor: &Actor) -> bool {
+        schedule_staff(actor)
+    }
+
+    fn can_manage(actor: &Actor) -> bool {
         editor(actor)
+    }
+
+    fn can_view_history(&self, actor: &Actor) -> bool {
+        schedule_staff(actor)
     }
 }
 
@@ -83,12 +111,36 @@ pub fn app() -> App {
         .api("/api/events/")
         .search(Event::TITLE);
     #[cfg(feature = "html")]
-    let events = events.pages("/events/").admin(
-        Admin::at("/admin/events/")
-            .column(Event::TITLE)
-            .column(Event::ROOM)
-            .column(Event::APPROVED),
-    );
+    let events = events
+        .pages("/events/")
+        .admin(
+            Admin::at("/admin/events/")
+                .label("행사 관리")
+                .column(Event::TITLE)
+                .column(Event::ROOM)
+                .column(Event::TRACK)
+                .column(Event::SEATS)
+                .column(Event::APPROVED)
+                .search(Event::TITLE)
+                .search(Event::ROOM)
+                .filter(Event::TRACK)
+                .filter(Event::SEATS)
+                .filter(Event::APPROVED)
+                .sortable(Event::TITLE)
+                .sortable(Event::ROOM)
+                .sortable(Event::SEATS)
+                .history()
+                .list_edit(Event::TITLE)
+                .inline("talks", Presentation::EVENT, presentations::resource(), 2),
+        )
+        .admin_page("pending", "승인 대기 행사 JSON", |view| async move {
+            let pending = view
+                .objects()
+                .filter(Event::APPROVED.is_null())
+                .page(view.page()?)
+                .await?;
+            Response::json_attachment("pending-events.json", pending)
+        });
 
     // Keep the guest program identical for editors and anonymous visitors.
     let guide = Resource::<Event>::new()
@@ -117,6 +169,9 @@ pub fn app() -> App {
         .mount(performances::resource())
         .mount(reservations::resource())
         .mount(reservations::tickets());
+    // The inline registration mounts all child routes in HTML builds.
+    #[cfg(not(feature = "html"))]
+    let app = app.mount(presentations::resource());
     workshops::register(talks::register(app))
 }
 
