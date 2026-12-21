@@ -88,9 +88,47 @@ fn standalone_fields_and_confirmations_share_types_without_a_model() -> Result<(
     Ok(())
 }
 
+fn reservation() -> FormView {
+    FormView::new(
+        "booking.reserve",
+        Form::new().field(Input::text("guest").required()),
+        || json!({"type":"object"}),
+        |ctx, values| async move {
+            if values.text("guest")? != "Jo" {
+                return Err(Error::field("guest", "invalid_value"));
+            }
+            if ctx.is_form() {
+                Response::redirect("/book/")
+            } else {
+                ctx.json(json!({}))
+            }
+        },
+    )
+}
+
+#[test]
+fn duplicate_form_bindings_fail_instead_of_replacing_a_route() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for form in [
+        reservation().page("/a/", "Book").submit_at("/b/"),
+        reservation().submit_at("/a/").page("/b/", "Book"),
+        reservation().submit_at("/a/").submit_at("/b/"),
+        reservation().api("/a/").api("/b/"),
+    ] {
+        let app = App::new("Guest list")
+            .accounts(Accounts::username())
+            .form(form);
+        assert!(matches!(
+            app.api_only().project(root.path()),
+            Err(Error::Schema(_))
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 fn site() -> App {
-    App::new("Guest list").accounts(Accounts::username()).form(
+    let app = App::new("Guest list").accounts(Accounts::username()).form(
         FormView::new(
             "booking.check",
             booking(),
@@ -108,7 +146,8 @@ fn site() -> App {
         )
         .page("/book/", "Check reservation")
         .api("/api/book/"),
-    )
+    );
+    app.form(reservation().submit_at("/reserve/").api("/api/reserve/"))
 }
 
 #[cfg(feature = "sqlite")]
@@ -157,6 +196,15 @@ async fn the_form_post_and_json_endpoint_execute_the_same_checks() -> Result<()>
     #[cfg(feature = "html")]
     {
         c.get("/book/").await?.expect_status(200);
+        c.get("/reserve/").await?.expect_status(405);
+        let error = c
+            .post_form("/reserve/", &[("guest", "do-not-replay")])
+            .await?
+            .expect_status(422);
+        assert!(!error.text()?.contains("do-not-replay"));
+        c.post_form("/reserve/", &[("guest", "Jo")])
+            .await?
+            .expect_status(303);
         for (first, second) in [("secret-mark", "wrong"), ("secret-mark", "secret-mark")] {
             let r = c
                 .post_form(
@@ -191,6 +239,9 @@ async fn the_form_post_and_json_endpoint_execute_the_same_checks() -> Result<()>
     let app = site().api_only().project(root.path())?.start().await?;
     let mut c = app.client();
     c.get("/book/").await?.expect_status(404);
+    c.post_form("/reserve/", &[("guest", "Jo")])
+        .await?
+        .expect_status(404);
     c.post_json(
         "/api/auth/login/",
         json!({"username":"staff","password":password}),
@@ -198,6 +249,9 @@ async fn the_form_post_and_json_endpoint_execute_the_same_checks() -> Result<()>
     .await?
     .expect_status(200);
     c.post_json("/api/book/", payload).await?.expect_status(200);
+    c.post_json("/api/reserve/", json!({"guest":"Jo"}))
+        .await?
+        .expect_status(200);
     app.close().await;
     Ok(())
 }
