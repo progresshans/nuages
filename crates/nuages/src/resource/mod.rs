@@ -132,10 +132,18 @@ pub trait Policy<Site = ()>: Model {
     fn can_admin(_actor: &Actor) -> bool {
         false
     }
+    /// Additional ceiling on every admin mutation. Staff status, can_admin
+    /// and the normal model action policy are still required.
+    fn can_manage(_actor: &Actor) -> bool {
+        true
+    }
 }
 
 pub struct Admin<M> {
     base: String,
+    read_only: bool,
+    detail: &'static str,
+    list: &'static str,
     columns: Vec<&'static Field>,
     action: Option<Action>,
     bulk: Option<Action>,
@@ -147,12 +155,28 @@ impl<M> Admin<M> {
     pub fn at(base: &str) -> Self {
         Self {
             base: base.to_owned(),
+            read_only: false,
+            detail: "admin_detail.html",
+            list: "admin.html",
             columns: vec![],
             action: None,
             bulk: None,
             action_label: None,
             _model: PhantomData,
         }
+    }
+    /// Install only the list and individual read pages on this admin.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
+    pub fn list_template(mut self, name: &'static str) -> Self {
+        self.list = name;
+        self
+    }
+    pub fn detail_template(mut self, name: &'static str) -> Self {
+        self.detail = name;
+        self
     }
     pub fn column<T>(mut self, f: Column<M, T>) -> Self {
         self.columns.push(f.field());
@@ -363,6 +387,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.admin.is_some() && actor.is_some_and(|a| a.is_staff() && M::can_admin(a))
     }
 
+    fn admin_writable(&self) -> bool {
+        !self.read_only && self.admin.as_ref().is_some_and(|a| !a.read_only)
+    }
+    fn manages(&self, actor: Option<&Actor>) -> bool {
+        self.admin_writable() && self.admin_allows(actor) && actor.is_some_and(M::can_manage)
+    }
+
     fn can_create(&self, actor: Option<&Actor>) -> bool {
         !self.read_only && actor.is_some_and(M::can_create)
     }
@@ -417,6 +448,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;
         if let Some(admin) = &self.admin {
+            if !self.admin_writable() && (admin.action.is_some() || admin.bulk.is_some()) {
+                return Err(fail("read-only admin cannot declare actions"));
+            }
             if admin.bulk.is_some() && Self::revision().is_none() {
                 return Err(fail("bulk changes require a revision"));
             }
@@ -432,6 +466,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // require an extra generated collection or detail route for it.
         if embedded {
             if self.projection.is_none()
+                || self.admin.is_some()
                 || self.pages.is_some()
                 || self.api.is_some()
                 || !self.views.is_empty()
@@ -470,8 +505,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             return Err(fail("the HTTP schema must include id and any revision"));
         }
-        if self.read_only && (self.transition.is_some() || self.admin.is_some() || self.has_cover())
-        {
+        if self.read_only && (self.transition.is_some() || self.has_cover()) {
             return Err(fail("read-only resource cannot declare write operations"));
         }
         if (self.has_cover() || self.notify.is_some() || self.writers.notifications())
@@ -565,6 +599,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);
         }
+        if let Some(admin) = &self.admin {
+            registry.detail_templates.extend([admin.list, admin.detail]);
+        }
         registry.jobs |= self.notify.is_some() || self.writers.notifications();
         #[cfg(feature = "images")]
         if let Some(options) = &self.image {
@@ -575,7 +612,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::Schema(format!("duplicate resource {}", self.name)));
         }
         let views = std::mem::take(&mut self.views);
-        registry.requires_accounts |= !self.read_only;
+        registry.requires_accounts |= !self.read_only || self.admin.is_some();
         let resource = Arc::new(self);
         for mut route in views {
             route.projection(resource.description(), resource.organization_kind())?;

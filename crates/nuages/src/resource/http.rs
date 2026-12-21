@@ -18,6 +18,7 @@ use crate::{
 enum View {
     List,
     Detail,
+    AdminDetail,
     New,
     Edit,
     Create,
@@ -171,11 +172,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let route = attach(&admin.base, Format::Html, true);
             registry.endpoints.extend([
                 route(H::GET, "", "list", Empty, None, V::List),
-                route(H::GET, "add/", "add", Empty, None, V::New),
-                route(H::POST, "add/", "create", Form, None, V::Create),
-                route(H::GET, "{id}/change/", "edit", Empty, None, V::Edit),
-                route(H::POST, "{id}/change/", "update", Form, None, V::Update),
+                route(H::GET, "{id}/", "detail", Empty, None, V::AdminDetail),
             ]);
+            if self.admin_writable() {
+                registry.endpoints.extend([
+                    route(H::GET, "add/", "add", Empty, None, V::New),
+                    route(H::POST, "add/", "create", Form, None, V::Create),
+                    route(H::GET, "{id}/change/", "edit", Empty, None, V::Edit),
+                    route(H::POST, "{id}/change/", "update", Form, None, V::Update),
+                ]);
+            }
             if let Some(op) = &self.transition {
                 if admin.action.is_some() {
                     registry.endpoints.push(route(
@@ -247,12 +253,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         };
         match view {
             View::List => self.list(&mut ctx, admin).await,
+            View::AdminDetail => {
+                self.admin_detail(&mut ctx, id.ok_or(Error::NotFound)?)
+                    .await
+            }
             View::Detail => self.detail(&mut ctx, id.ok_or(Error::NotFound)?).await,
             View::New | View::Edit => self.form(&mut ctx, id, admin, None).await,
             View::Bulk => {
                 // Check before rendering results. Each submitted change will
                 // check again under its own lock before touching the object.
                 drop(self.member_snapshot(&mut ctx, true).await?);
+                if !self.manages(ctx.actor()) {
+                    return Err(Error::Forbidden);
+                }
                 self.bulk(&ctx).await
             }
             #[cfg(feature = "images")]
@@ -360,10 +373,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         if self.admin_allows(ctx.actor()) {
             urls["admin"] = self.link(ctx, "admin", "list", None)?.into();
-            if self.can_create(ctx.actor()) {
+            if self.manages(ctx.actor()) && self.can_create(ctx.actor()) {
                 urls["add"] = self.link(ctx, "admin", "add", None)?.into();
             }
-            if self.admin.as_ref().is_some_and(|a| a.bulk.is_some()) {
+            if self.manages(ctx.actor()) && self.admin.as_ref().is_some_and(|a| a.bulk.is_some()) {
                 urls["bulk"] = self.link(ctx, "admin", "bulk", None)?.into();
             }
         }
@@ -443,7 +456,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             out["version"] = json!(model.revision());
         }
-        if self.pages.is_some() {
+        if admin {
+            out["detail_url"] = self.link(ctx, "admin", "detail", id)?.into();
+            if !self.manages(ctx.actor()) {
+                return Ok(out);
+            }
+        } else if self.pages.is_some() {
             out["detail_url"] = self.link(ctx, "page", "detail", id)?.into();
         }
         let Some(actor) = ctx.actor().filter(|_| !self.read_only) else {
@@ -461,7 +479,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.pages.is_some() && model.allows(actor, Action::Delete) {
             out["delete_url"] = self.link(ctx, "page", "delete", id)?.into();
         }
-        if self.admin_allows(Some(actor))
+        if self.manages(Some(actor))
             && self
                 .admin
                 .as_ref()
@@ -470,7 +488,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             out["selectable"] = true.into();
         }
-        if self.admin_allows(Some(actor))
+        if self.manages(Some(actor))
             && self
                 .admin
                 .as_ref()
@@ -505,6 +523,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         #[cfg(not(feature = "images"))]
         let _ = db;
         Ok(out)
+    }
+
+    async fn admin_detail(&self, ctx: &mut Context, id: M::Id) -> Result<Response> {
+        let cfg = self.admin.as_ref().ok_or(Error::NotFound)?;
+        let member = self.member_snapshot(ctx, true).await?;
+        let mut read = Read::open(ctx, member).await?;
+        let db = read.connection();
+        let row = self.one(db, ctx.actor(), id).await?;
+        let mut layout = self.layout(ctx)?;
+        layout["article"] = self.show(ctx, db, &row, true).await?;
+        drop(read);
+        ctx.render(cfg.detail, layout, 200)
     }
 
     async fn detail(&self, ctx: &mut Context, id: M::Id) -> Result<Response> {
@@ -615,7 +645,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             layout["next_url"] = url(next).into()
         }
-        ctx.render(if admin { "admin.html" } else { "list.html" }, layout, 200)
+        ctx.render(
+            if admin {
+                self.admin.as_ref().ok_or(Error::Internal)?.list
+            } else {
+                "list.html"
+            },
+            layout,
+            200,
+        )
     }
 
     async fn form(
@@ -627,6 +665,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Result<Response> {
         let member = self.member_snapshot(ctx, admin).await?;
         let actor = ctx.require_user()?;
+        if admin && !self.manages(Some(actor)) {
+            return Err(Error::Forbidden);
+        }
         let mut layout = self.layout(ctx)?;
         let row = if let Some(id) = id {
             let mut read = Read::open(ctx, member).await?;

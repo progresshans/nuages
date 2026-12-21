@@ -250,7 +250,14 @@ app.cors("http://127.0.0.1:5173", &["session", "count"], &[])
 
 ### P12 조직별 관리자
 
-P5는 [검색과 필터를 하나씩](../crates/nuages/src/resource/mod.rs) 보관한다. 두 번째 `search`는 앞의 설정을 바꾼다. 이름 있는 전이를 두 개 등록하거나 `read_only()`와 `admin(...)`을 함께 쓰면 구성 오류가 발생한다. 지금은 [회원 자격을 등록한 자동 리소스](SECURITY.md#조직별-자동-리소스)와 [별도 주문 서비스](SECURITY.md#조직과-주문) 양쪽에서 조직을 선택할 수 있다.
+P5는 [검색과 필터를 하나씩](../crates/nuages/src/resource/mod.rs) 보관한다. 두 번째 `search`는 앞의 설정을 바꾼다. 이름 있는 전이를 두 개 등록하면 구성 오류가 발생한다. 지금은 [회원 자격을 등록한 자동 리소스](SECURITY.md#조직별-자동-리소스)와 [별도 주문 서비스](SECURITY.md#조직과-주문) 양쪽에서 조직을 선택할 수 있다.
+
+#### 조회 전용 관리자
+
+[조회 권한 예제](../crates/nuages/tests/storage/admin.rs)는 `Admin::at("/office/").column(Request::TITLE)`로 목록과 `/office/{id}/` 상세를 제공한다. 둘 다 직원 자격, `Policy::can_admin`, 현재 행 범위와 필드 정책을 확인한다. `.list_template("desk/list.html")`과 `.detail_template("desk/card.html")`로 화면을 각각 교체할 수 있다. 상세 화면의 `article.display_fields`는 허용한 관리자 열로 제한한다.
+
+- `Admin::read_only()`는 해당 관리자에 조회 경로만 설치한다. `Resource::read_only()`나 이름 있는 읽기 스키마를 사용하면 관리자도 조회만 허용한다.
+- 같은 화면을 직원들이 공유할 때는 `Policy::can_manage`에서 관리자 변경 권한만 더 좁힌다. 이 권한이 없으면 주소를 직접 입력하거나 폼을 다시 보내도 저장할 수 없다. 자동 페이지와 JSON의 변경도 막으려면 공통 `can_create`와 `allows`에 같은 업무 규칙을 적용한다.
 
 | 확장할 동작 | 행사 앱에서 확인할 결과 |
 | --- | --- |

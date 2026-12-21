@@ -1,0 +1,181 @@
+//! A staff-only surface that shares policies with the public service.
+use nuages::{Client, prelude::*};
+use serde_json::json;
+
+#[derive(Model)]
+#[model(name="clinic.Request",table="clinic_request",audit=Required)]
+#[schema(fields(id, title, note, accepted, version))]
+struct Request {
+    id: Key<Self>,
+    title: String,
+    note: Option<String>,
+    #[column(default = false)]
+    accepted: bool,
+    version: Revision,
+}
+impl Policy for Request {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(Actor::is_staff) {
+            Filter::all()
+        } else {
+            Filter::none()
+        }
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut mask = FieldAccess::schema();
+        if !actor.is_some_and(Self::can_manage) {
+            mask.hide(Self::NOTE);
+        }
+        mask
+    }
+    fn can_admin(actor: &Actor) -> bool {
+        actor.is_staff()
+    }
+    fn can_manage(actor: &Actor) -> bool {
+        actor.can("clinic.edit")
+    }
+    fn can_create(actor: &Actor) -> bool {
+        Self::can_manage(actor)
+    }
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        Self::can_manage(actor) && action == Action::Edit
+    }
+}
+
+fn requests() -> Resource<Request> {
+    Resource::new()
+        .name("clinic.inbox")
+        .api("/api/requests/")
+        .admin(
+            Admin::at("/office/")
+                .column(Request::TITLE)
+                .column(Request::NOTE),
+        )
+}
+async fn start(dir: &std::path::Path, app: App) -> Result<Application> {
+    let project = app.accounts(Accounts::username()).project(dir)?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    project.start().await
+}
+async fn sign_in(app: &Application, name: &str, edit: bool) -> Result<Client> {
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let actor = app.auth()?.create_user(name, &password).await?;
+    if edit {
+        app.auth()?
+            .provision_staff(actor.id, "office", "clinic.edit")
+            .await?;
+    } else {
+        app.auth()?.set_staff(actor.id, true).await?;
+    }
+    let mut c = app.client();
+    c.post_json(
+        "/api/auth/login/",
+        json!({"username":name,"password":password}),
+    )
+    .await?
+    .expect_status(200);
+    Ok(c)
+}
+
+#[tokio::test]
+async fn read_pages_do_not_grant_edits_or_expose_unselected_columns() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let directory = Resource::<Request>::new()
+        .name("clinic.directory")
+        .read_only()
+        .admin(
+            Admin::at("/directory/")
+                .column(Request::TITLE)
+                .detail_template("desk/card.html"),
+        );
+    let other = Resource::<Request>::new()
+        .name("clinic.copy")
+        .api("/copy/")
+        .admin(
+            Admin::at("/copy-office/")
+                .read_only()
+                .list_template("desk/digest.html"),
+        );
+    let app=start(dir.path(), App::new("Clinic")
+        .template_in("desk","card.html","{{ article.display_fields|length }}:{{ article.display_fields[0].value }}{{ article.note }}")
+        .template_in("desk","digest.html","{{ items|length }} {{ items[0].edit_url }}")
+        .mount(requests()).mount(directory).mount(other)).await?;
+    let mut editor = sign_in(&app, "editor", true).await?;
+    let mut visitor = sign_in(&app, "observer", false).await?;
+    app.client().get("/office/1/").await?.expect_status(401);
+    editor
+        .post_json(
+            "/api/requests/",
+            json!({"title":"Visit <today>","note":"confidential"}),
+        )
+        .await?
+        .expect_status(201);
+    assert!(
+        editor
+            .get("/office/1/")
+            .await?
+            .text()?
+            .contains("confidential")
+    );
+    for path in ["/office/", "/office/1/"] {
+        let page = visitor.get(path).await?.expect_status(200);
+        let html = page.text()?.replace("&#x2f;", "/");
+        if path == "/office/" {
+            assert!(html.contains("/office/1/"));
+        }
+        assert!(html.contains("Visit &lt;today&gt;"));
+        for forbidden in ["confidential", "/change/", "/add/"] {
+            assert!(!html.contains(forbidden), "{forbidden}");
+        }
+    }
+    for path in ["/office/add/", "/office/1/change/"] {
+        visitor.get(path).await?.expect_status(403);
+        visitor
+            .post_form(path, &[("title", "blocked"), ("version", "1")])
+            .await?
+            .expect_status(403);
+    }
+    visitor
+        .patch_json("/api/requests/1/", json!({"title":"blocked","version":1}))
+        .await?
+        .expect_status(403);
+    assert_eq!(
+        editor
+            .get("/directory/1/")
+            .await?
+            .expect_status(200)
+            .text()?,
+        "1:Visit &lt;today&gt;"
+    );
+    assert_eq!(
+        editor
+            .get("/copy-office/")
+            .await?
+            .expect_status(200)
+            .text()?
+            .trim(),
+        "1"
+    );
+    for base in ["/directory/", "/copy-office/"] {
+        editor
+            .post_form(
+                &format!("{base}1/change/"),
+                &[("version", "1"), ("title", "blocked")],
+            )
+            .await?
+            .expect_status(404);
+        editor
+            .post_form(&format!("{base}add/"), &[("title", "blocked")])
+            .await?
+            .expect_status(405);
+    }
+    editor
+        .post_form("/office/1/change/", &[("version", "1"), ("title", "Done")])
+        .await?
+        .expect_status(303);
+    assert_eq!(editor.get("/copy/1/").await?.json()?["version"], 2);
+    assert_eq!(app.audit("clinic.inbox", 1).await?.len(), 2);
+    app.close().await;
+    Ok(())
+}

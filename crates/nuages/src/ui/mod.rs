@@ -17,6 +17,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("parts.html", include_str!("parts.html")),
     ("list.html", include_str!("list.html")),
     ("admin.html", include_str!("admin.html")),
+    ("admin_detail.html", include_str!("admin_detail.html")),
     ("detail.html", include_str!("detail.html")),
     ("cover.html", include_str!("cover.html")),
     ("form.html", include_str!("form.html")),
