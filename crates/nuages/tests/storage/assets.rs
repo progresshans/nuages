@@ -186,3 +186,85 @@ fn paths_are_checked_before_exposing_or_collecting_assets() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn collection_publishes_one_whole_release_without_touching_local_data() -> Result<()> {
+    use std::{fs, os::unix::fs::symlink, sync::Barrier, thread};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("site");
+    let outside = temp.path().join("other");
+    let media = root.join(".local/media");
+    fs::create_dir_all(&media)?;
+    fs::create_dir(&outside)?;
+    fs::write(media.join("private.jpg"), b"original upload")?;
+    fs::write(root.join("settings"), b"local configuration")?;
+    fs::create_dir(root.join("empty"))?;
+    symlink(&outside, root.join("link"))?;
+    symlink(temp.path().join("missing"), root.join("dangling"))?;
+    let active = site(b"first").project(&root)?;
+    let next = site(b"second").project(&root)?;
+    let api = site(b"first").api_only().project(&root)?;
+    assert!(api.collect_static("disabled").is_err());
+    for target in [
+        "",
+        ".",
+        "..",
+        ".local",
+        "nested/output",
+        "../other",
+        "settings",
+        "empty",
+        "link",
+        "dangling",
+    ] {
+        assert!(active.collect_static(target).is_err());
+    }
+    assert!(fs::read_dir(&outside)?.next().is_none());
+    assert_eq!(fs::read_link(root.join("link"))?, outside);
+    assert!(root.join("dangling").is_symlink());
+    assert!(fs::read_dir(root.join("empty"))?.next().is_none());
+    assert_eq!(fs::read(root.join("settings"))?, b"local configuration");
+    assert!(!root.join("disabled").exists());
+    assert!(!root.join("nested").exists());
+    let barrier = Barrier::new(2);
+    let (one, two) = thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            barrier.wait();
+            active.collect_static("release")
+        });
+        barrier.wait();
+        let second = next.collect_static("release");
+        (first.join().unwrap(), second)
+    });
+    let (winner, bytes, loser) = match (one, two) {
+        (Ok(4), Err(_)) => (&active, b"first".as_slice(), &next),
+        (Err(_), Ok(4)) => (&next, b"second".as_slice(), &active),
+        results => panic!("expected exactly one complete collection: {results:?}"),
+    };
+    let output = root.join("release");
+    let local = |project: &nuages::Project, asset| -> Result<_> {
+        Ok(output.join(project.asset_url(asset)?.strip_prefix("/static/").unwrap()))
+    };
+    assert_eq!(fs::read(local(winner, "venue/css/site.css")?)?, STYLE);
+    assert_eq!(fs::read(local(winner, "venue/icons/door.png")?)?, bytes);
+    assert_eq!(fs::read(local(winner, "press/css/site.css")?)?, b".press{}");
+    assert!(!fs::read(output.join("nuages.css"))?.is_empty());
+    assert!(!local(loser, "venue/icons/door.png")?.exists());
+    assert!(!output.join(".local").exists() && !output.join("settings").exists());
+    assert_eq!(fs::read(media.join("private.jpg"))?, b"original upload");
+    fs::write(output.join("nuages.css"), b"changed by operator")?;
+    assert!(winner.collect_static("release").is_err());
+    assert_eq!(fs::read(output.join("nuages.css"))?, b"changed by operator");
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn unsupported_platform_never_starts_publication() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = site(b"icon").project(root.path())?;
+    assert!(project.collect_static("release").is_err());
+    assert!(std::fs::read_dir(root.path())?.next().is_none());
+    Ok(())
+}

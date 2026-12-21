@@ -604,6 +604,21 @@ impl Project {
         self.definition.asset_url(name)
     }
 
+    /// Publish registered bytes below a new directory in the project root.
+    /// Mount that directory at /static/. No database or application server
+    /// is started. Requires atomic no-replace rename on Linux or macOS.
+    pub fn collect_static(&self, directory: &str) -> Result<usize> {
+        #[cfg(feature = "html")]
+        {
+            self.definition.assets.collect(&self.root, directory)
+        }
+        #[cfg(not(feature = "html"))]
+        {
+            let _ = directory;
+            Err(Error::Invalid("collectstatic requires the html feature"))
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         self.migrations.validate()
     }

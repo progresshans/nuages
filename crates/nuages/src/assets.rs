@@ -12,6 +12,9 @@ use crate::{
 
 const CSS: &str = "nuages/nuages.css";
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod collect;
+
 struct Asset {
     url: String,
     bytes: &'static [u8],
@@ -21,6 +24,28 @@ struct Asset {
 pub(crate) struct Assets(Arc<BTreeMap<String, Asset>>);
 
 impl Assets {
+    pub fn collect(&self, root: &std::path::Path, directory: &str) -> Result<usize> {
+        if self.0.is_empty() {
+            return Err(Error::Invalid("collectstatic requires an HTML application"));
+        }
+        if !portable(directory) || directory.starts_with('-') {
+            return Err(Error::Invalid(
+                "collectstatic expects a new directory name directly under the project root",
+            ));
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            collect::publish(self, root, directory)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = root;
+            Err(Error::Invalid(
+                "collectstatic cannot guarantee atomic no-replace publication on this platform",
+            ))
+        }
+    }
+
     pub fn new(entries: Vec<(String, String, &'static [u8])>) -> Result<Self> {
         let mut names = Names::default();
         let mut groups = BTreeMap::<String, BTreeMap<String, &'static [u8]>>::new();
