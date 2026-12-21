@@ -1,6 +1,6 @@
 //! One registered resource owns the model policy, allowed inputs and routes.
 //! The model and the app do not depend on a particular HTTP or SQL backend.
-mod bind;
+pub(crate) mod bind;
 mod command;
 #[cfg(feature = "images")]
 mod covers;

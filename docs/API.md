@@ -323,6 +323,10 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 
 직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 `schema!(Program for Event, fields(id, title, room, seats), read_only)`와 `narrow`로 승인된 항목의 네 필드만 제공한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
 
+### 저장 모델이 필요 없는 폼
+
+[독립 폼](MODELS.md#모델-없는-입력-폼)은 `FormView`에 페이지와 JSON 주소를 붙여 한 핸들러로 처리한다. 새 테이블을 만들 필요가 없다. `Form::schema()`를 통해 JSON 요청 명세를 만들고, 반환할 필드는 핸들러가 출력 명세와 함께 명시한다. HTML을 사용하지 않는 앱은 `.api(...)`만 지정하거나 `App::api_only()`로 모든 페이지를 닫을 수 있다.
+
 ### 직원용 보고서와 입장 처리
 
 [Agenda의 보고서](../examples/agenda/src/talks.rs)는 읽기 명령을 연 뒤 앱의 `management` 함수에서 직원 자격과 `agenda.manage`를 함께 확인한다. 다음은 해당 핸들러에서 세 가지 수치를 구하는 부분이다.
