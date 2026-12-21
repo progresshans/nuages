@@ -1,6 +1,8 @@
 //! Predicates are model-scoped and independent of SQL. The compiler selects
 //! expressions for the active connection; the executor owns placeholders and
 //! driver-specific binds.
+mod aggregate;
+pub use aggregate::{Grouped, Having, Measure, Measures, Summable};
 mod relations;
 pub use relations::{Projection, Selection};
 

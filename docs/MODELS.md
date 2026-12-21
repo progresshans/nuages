@@ -252,6 +252,27 @@ let matched = tx.update_where(&available, vec![
 - [열과 식](../crates/nuages/src/data/query/change.rs)은 `i64` 덧셈·뺄셈·곱셈, 같은 타입의 `Decimal` 덧셈·뺄셈과 `ValueExpr::when(condition, yes, no)`를 지원한다. `Column::expr()`는 현재 열을, `ValueExpr::literal(value)`는 상수를 뜻한다. 다른 행을 읽는 CASE 조건과 INSERT의 열 계산은 거부한다.
 - MySQL과 다른 DB에서 같은 결과를 얻기 위해 한 UPDATE 안에서 **함께 바꾸는 다른 열**을 참조하지 않는다. 자기 열을 기준으로 계산하는 것은 가능하다. 범위 초과를 반올림하거나 남은 수량을 자동으로 0에 맞추지 않는다.
 
+#### 그룹 집계
+
+[행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
+
+```rust
+let visible = Query::new(Talk::VISIBLE.eq(true));
+let totals = (
+    Talk::ID.count().named("talks"),
+    Talk::PRICE.sum().named("total"),
+    Talk::PRICE.max().named("highest"),
+);
+let groups = tx.grouped(
+    visible.group_by(Talk::EVENT).having(Talk::ID.count().gte(2)),
+    totals,
+).await?;
+```
+
+- 원래 필터와 조직 조건은 그룹을 만들기 전에 적용한다. `having`은 그룹을 만든 뒤 적용한다. 결과 순서는 그룹 키의 오름차순이며 NULL은 마지막이다.
+- `count`와 `count_distinct`는 NULL을 제외하고 센다. 행 수를 구하려면 기본 키를 센다. `sum`은 정수와 고정 소수점을, `min`과 `max`는 순서 비교가 가능한 열을 받는다. 합산할 값이 없으면 `None`이다.
+- 같은 금액을 가진 두 행은 따로 더한다. 고정 소수점은 저장 단위로 합산하며 최종 결과를 선언한 타입에 담을 수 없으면 `Error::Constraint`를 반환한다. SQLite 정수 합계가 계산 중 64비트 범위를 벗어나도 실패한다. 앱에서 가져온 전체 행을 부동 소수점으로 합산하지 않는다.
+
 **조회 사례** · 행사와 발표의 단일 관계 조인, 여러 참가자·태그의 묶음 조회, 행사별 수·금액·최고가 발표와 그룹별 순위를 다룬다. 선택한 열과 계산 결과에는 이름과 타입을 부여한다. 값이 같은 별도 결제도 합계에 포함하고, 자식이 없거나 권한으로 가려졌을 때의 결과를 구분한다. 여러 관계를 추가해도 부모 페이지와 합계가 변하지 않는지 확인한다.
 
 - 단일 관계는 필요 열만 JOIN한다. 다중 관계는 페이지의 상위 키를 먼저 정하고 묶음 조회한다. N:M JOIN으로 상위 행이 중복돼 페이지가 깨지지 않게 한다. 대량 키는 엔진 매개변수 한도를 고려해 분할한다.

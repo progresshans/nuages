@@ -4,6 +4,7 @@ mod expr_update;
 mod nested;
 mod query_flow;
 mod relations;
+mod reports;
 #[cfg(feature = "sqlite")]
 mod routes;
 mod scoped;
