@@ -220,6 +220,7 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
         restored_media_checks(pg).await?;
     }
     let current = super::super::key_tests::exercise(&pool, installed.migrations()).await?;
+    let current = super::super::foreign_tests::exercise(&pool, &current).await?;
     raw(
         &pool,
         "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
@@ -345,6 +346,14 @@ enum Stage {
     Purchase,
     Organization,
     Copy,
+    Foreign,
+}
+
+pub(in crate::data::migration) async fn interrupt_foreign(
+    pool: &Pool,
+    migrations: &super::Migrations,
+) -> Result<()> {
+    interrupt_transform(pool, migrations, Stage::Foreign).await
 }
 
 async fn interrupt_transform(
@@ -387,6 +396,21 @@ async fn interrupt_transform(
                 Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
                 Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
                 Stage::Copy => "SELECT amount FROM upgrade_total",
+                Stage::Foreign => {
+                    // The rolled-back ALTER must not have changed the constraint.
+                    if batch.steps[0].added_reference().is_some() {
+                        raw(pool, "UPDATE fk_event SET venue_id=987654 WHERE slot=2").await?;
+                        raw(pool, "UPDATE fk_event SET venue_id=NULL WHERE slot=2").await?;
+                    } else {
+                        let deleting = if batch.steps[0].table == "fk_pass" {
+                            "DELETE FROM fk_event WHERE slot=1"
+                        } else {
+                            "DELETE FROM fk_venue"
+                        };
+                        assert!(matches!(raw(pool, deleting).await, Err(Error::Constraint)));
+                    }
+                    return Ok(());
+                }
             })
             .fetch_one(p)
             .await?;
@@ -419,6 +443,24 @@ async fn interrupt_transform(
 
             if matches!(stage, Stage::Copy) {
                 return interrupt_copy(pool, migrations, &plan, batch).await;
+            }
+            if matches!(stage, Stage::Foreign) {
+                // A constraint with the right name but another rule must not
+                // be accepted as a successful, unrecorded DDL completion.
+                if let super::Target::Foreign { name, link } = &batch.steps[0].target
+                    && link.adding
+                {
+                    for (action, valid) in [("CASCADE", false), ("RESTRICT", true)] {
+                        let drop = format!("ALTER TABLE fk_event DROP FOREIGN KEY {name}");
+                        let add = format!(
+                            "ALTER TABLE fk_event ADD CONSTRAINT {name} FOREIGN KEY (venue_id) REFERENCES fk_venue (id) ON DELETE {action}"
+                        );
+                        sqlx::query(AssertSqlSafe(drop)).execute(p).await?;
+                        sqlx::query(AssertSqlSafe(add)).execute(p).await?;
+                        assert_eq!(pool.migrate(migrations, "status").await.is_ok(), valid);
+                    }
+                }
+                return Ok(());
             }
 
             if matches!(stage, Stage::Organization) {

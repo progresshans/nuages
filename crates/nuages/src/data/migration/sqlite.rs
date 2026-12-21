@@ -125,9 +125,13 @@ fn rebuild(
                 copies.push("CAST(? AS INTEGER)".into());
                 values.push(i64::from(*value).to_string());
             }
-            Some(Edit::Widen { .. } | Edit::Minimum { .. } | Edit::BoolDefault { .. }) | None => {
-                copies.push(ident(&column.name))
-            }
+            Some(
+                Edit::ForeignKey { .. }
+                | Edit::Widen { .. }
+                | Edit::Minimum { .. }
+                | Edit::BoolDefault { .. },
+            )
+            | None => copies.push(ident(&column.name)),
         }
     }
     let targets = targets.join(", ");
@@ -179,6 +183,13 @@ impl Migration {
     }
 
     async fn preflight(&self, conn: &mut SqliteConnection) -> Result<()> {
+        if let Some(link) = self.foreign_key()?.filter(|link| link.adding)
+            && let Some(id) = sqlx::query_scalar(AssertSqlSafe(link.probe()))
+                .fetch_optional(&mut *conn)
+                .await?
+        {
+            return Err(link.orphan(id));
+        }
         for check in self.checks(Dialect::Sqlite, false)? {
             if let Some((a, b)) = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(check.sql.as_str()))
                 .fetch_optional(&mut *conn)
@@ -201,6 +212,12 @@ impl Migration {
             output.push_str(
                 "-- Table rewrite on a dedicated connection, foreign_key_check before commit.\n",
             );
+        }
+        if let Some(link) = self.foreign_key()?.filter(|link| link.adding) {
+            output.push_str(&format!(
+                "-- Stop if any orphan row is found\n{};\n",
+                link.probe()
+            ));
         }
         for check in self.checks(Dialect::Sqlite, false)? {
             output.push_str(&format!(

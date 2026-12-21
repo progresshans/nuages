@@ -128,6 +128,18 @@ async fn lock(conn: &mut PgConnection, write: bool) -> Result<()> {
 }
 
 async fn preflight(conn: &mut PgConnection, batch: &Batch, reverse: bool) -> Result<()> {
+    for link in batch
+        .steps(reverse)
+        .iter()
+        .filter_map(|step| step.added_reference())
+    {
+        if let Some(id) = sqlx::query_scalar(AssertSqlSafe(link.probe()))
+            .fetch_optional(&mut *conn)
+            .await?
+        {
+            return Err(link.orphan(id));
+        }
+    }
     for check in batch.checks(reverse) {
         if let Some((a, b)) = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(check.sql.as_str()))
             .fetch_optional(&mut *conn)
@@ -211,11 +223,18 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
     }
     for batch in pending {
         let steps = batch.steps(reverse);
-        if !batch.inverse.is_empty() {
-            // A duplicate cannot appear between the preflight and ADD UNIQUE.
+        if !batch.inverse.is_empty() || steps.iter().any(|step| step.added_reference().is_some()) {
+            // Lock both ends of a new reference, so neither a child insert
+            // nor a parent deletion can introduce an orphan after the probe.
             let tables = steps
                 .iter()
                 .map(|s| super::super::schema::ident(&s.table))
+                .chain(
+                    steps
+                        .iter()
+                        .filter_map(|s| s.added_reference())
+                        .map(|link| super::super::schema::ident(&link.parent)),
+                )
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect::<Vec<_>>();

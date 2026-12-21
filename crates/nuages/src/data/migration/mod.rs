@@ -1,5 +1,6 @@
 //! One append-only logical history. Engines compile their own DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
+mod foreign;
 mod keys;
 mod merge;
 mod schema;
@@ -14,6 +15,8 @@ mod sqlite;
 mod check_tests;
 #[cfg(test)]
 mod composite;
+#[cfg(test)]
+mod foreign_tests;
 #[cfg(test)]
 mod key_tests;
 #[cfg(test)]

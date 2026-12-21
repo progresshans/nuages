@@ -1,6 +1,7 @@
 //! InnoDB DDL implicitly commits. The durable journal describes the last
 //! verified prefix. A session lock spans commits. Additions carry operation
 //! markers, while index edits also verify the unchanged catalog in key_journal.
+mod foreign;
 pub(super) mod key_journal;
 
 use super::super::{
@@ -104,6 +105,18 @@ impl Step {
             }
             let (primary, effect) = match &self.target {
                 Target::Keys(_) => return Err(Error::Internal),
+                Target::Foreign { link, .. } => {
+                    let Some(next) = self.saved_key(catalog) else {
+                        return Ok(false);
+                    };
+                    let expected = foreign::marker(self, catalog, before, next, true)?;
+                    return Ok(catalog.0.iter().any(|f| {
+                        f.table == self.table
+                            && f.kind == "column"
+                            && f.name == link.column
+                            && f.stamp == expected
+                    }));
+                }
                 Target::Transform { edit, column } => {
                     return self.transformed(catalog, before, edit, column);
                 }
@@ -296,10 +309,16 @@ impl Step {
         Ok(format!("{}:{guard}:{next}", self.marker))
     }
 
-    fn saved_key(&self, catalog: &Catalog, edit: &Edit) -> Option<i64> {
-        let column = catalog.0.iter().find(|f| {
-            f.table == self.table && f.kind == "column" && f.name == edit.destination()
-        })?;
+    fn saved_key(&self, catalog: &Catalog) -> Option<i64> {
+        let destination = match &self.target {
+            Target::Transform { edit, .. } => edit.destination(),
+            Target::Foreign { link, .. } => link.column.as_str(),
+            _ => return None,
+        };
+        let column = catalog
+            .0
+            .iter()
+            .find(|f| f.table == self.table && f.kind == "column" && f.name == destination)?;
         column
             .stamp
             .rsplit_once(':')?
@@ -316,7 +335,7 @@ impl Step {
         edit: &Edit,
         expected: &Column,
     ) -> Result<bool> {
-        let Some(next) = self.saved_key(catalog, edit) else {
+        let Some(next) = self.saved_key(catalog) else {
             return Ok(false);
         };
         let marker = self.transform_marker(catalog, before, edit, next, false)?;
@@ -444,9 +463,18 @@ pub(super) async fn execute_step(
             keys.statement(&step.table, Some(current))?
         );
         high = Some(next);
-    } else if let Target::Transform { edit, .. } = &step.target {
+    } else if matches!(
+        step.target,
+        Target::Transform { .. } | Target::Foreign { .. }
+    ) {
         let next = next_key(conn, &step.table).await?;
-        let guarded = step.transform_marker(current, before, edit, next, false)?;
+        let guarded = match &step.target {
+            Target::Transform { edit, .. } => {
+                step.transform_marker(current, before, edit, next, false)?
+            }
+            Target::Foreign { .. } => foreign::marker(step, current, before, next, false)?,
+            _ => return Err(Error::Internal),
+        };
         let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
         sql = format!("{start}{guarded}{end}, AUTO_INCREMENT={next}");
         high = Some(next);
@@ -487,8 +515,11 @@ async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Cata
         // checking either the preserved key or the fill. Repeat both checks.
         let batch = &plan.batches[state.applied];
         let step = &batch.steps(state.reversing)[state.recorded];
-        if let Target::Transform { edit, .. } = &step.target {
-            let previous = step.saved_key(&current, edit).ok_or(Error::Internal)?;
+        if matches!(
+            step.target,
+            Target::Transform { .. } | Target::Foreign { .. }
+        ) {
+            let previous = step.saved_key(&current).ok_or(Error::Internal)?;
             if next_key(conn, &step.table).await? < previous {
                 return Err(mismatch(batch.id, "key sequence moved backwards"));
             }
@@ -621,6 +652,7 @@ impl Migrations {
         let result = async {
             let (state, _) = inspect(conn, &plan).await?;
             if let Some(batch) = plan.pending(&state, reverse)?.first() {
+                foreign::preflight(conn, batch).await?;
                 key_journal::preflight(conn, batch, reverse).await?;
             }
             plan.plan(&state, reverse)
@@ -735,6 +767,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 )));
             }
         }
+        foreign::preflight(conn, batch).await?;
         let skip = if i == 0 && state.running {
             if state.observed > state.recorded {
                 // Crash between a successful DDL and its completion update.

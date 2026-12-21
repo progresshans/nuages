@@ -1,10 +1,11 @@
 //! Compile a verified sequence of logical changes into one engine's DDL.
 //! Foreign keys are installed after all referenced tables exist, including
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
     HISTORY, History,
+    foreign::Link,
     keys::DuplicateCheck,
     schema::{Change, Column, Table, ident, module_object},
     upgrade::{Edit, MinimumCheck, minimum_checks},
@@ -63,6 +64,11 @@ pub(super) enum Target {
     Index(String),
     #[cfg(feature = "mysql")]
     Keys(Box<super::mysql_keys::Alter>),
+    Foreign {
+        link: Link,
+        #[cfg(feature = "mysql")]
+        name: String,
+    },
     Transform {
         edit: Edit,
         column: Column,
@@ -73,6 +79,9 @@ impl Plan {
     pub fn compile(history: History, dialect: Dialect) -> Result<Self> {
         let mut tables = BTreeSet::from([HISTORY.to_owned()]);
         let mut batches = Vec::new();
+        // A v4 RENAME INDEX can rename the supporting MySQL index while
+        // leaving the original, explicitly named constraint in place.
+        let mut original_names = BTreeMap::new();
         for (entry, checksum) in history.entries {
             let schema = &entry.after;
             let mut steps = Vec::new();
@@ -95,6 +104,12 @@ impl Plan {
                     }
                     Change::Transform { model, edits } => {
                         let table = &schema.models[model];
+                        if let Some(link) = entry.foreign_key()? {
+                            let name =
+                                original_names.remove(&(table.name.clone(), link.column.clone()));
+                            steps.push(alter_foreign(dialect, table, link, name)?);
+                            continue;
+                        }
                         for edit in edits {
                             transform(
                                 dialect,
@@ -144,12 +159,14 @@ impl Plan {
                             fields.push(definition);
                             checks.extend(check);
                             if c.kind == Kind::Ref {
-                                foreign_keys.push(foreign(
-                                    dialect,
-                                    t,
-                                    c,
-                                    schema.scope_pair(t, c)?,
-                                )?);
+                                let step = foreign(dialect, t, c, schema.scope_pair(t, c)?)?;
+                                if let Target::Index(name) = &step.target
+                                    && *name != constraint(&t.name, &c.name)
+                                {
+                                    original_names
+                                        .insert((t.name.clone(), c.name.clone()), name.clone());
+                                }
+                                foreign_keys.push(step);
                             }
                         }
                         fields.extend(checks);
@@ -262,6 +279,13 @@ impl Plan {
 }
 
 impl Step {
+    pub fn added_reference(&self) -> Option<&Link> {
+        match &self.target {
+            Target::Foreign { link, .. } if link.adding => Some(link),
+            _ => None,
+        }
+    }
+
     pub fn backfill(&self, dialect: Dialect) -> Option<(String, String, &str)> {
         let Target::Transform { edit, .. } = &self.target else {
             return None;
@@ -332,9 +356,14 @@ impl Step {
     }
 
     pub fn statements(&self, dialect: Dialect) -> impl Iterator<Item = String> {
-        self.backfill(dialect)
+        self.added_reference()
+            .map(Link::probe)
             .into_iter()
-            .flat_map(|(update, check, _)| [update, check])
+            .chain(
+                self.backfill(dialect)
+                    .into_iter()
+                    .flat_map(|(update, check, _)| [update, check]),
+            )
             .chain(
                 self.row_copy(dialect)
                     .into_iter()
@@ -582,6 +611,56 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>)
     ))
 }
 
+fn alter_foreign(
+    dialect: Dialect,
+    t: &Table,
+    link: Link,
+    original: Option<String>,
+) -> Result<Step> {
+    let table = ident(&t.name);
+    let column = t.column(&link.column)?;
+    let field = ident(&link.column);
+    let index = constraint(&t.name, &link.column);
+    let name = original.unwrap_or_else(|| index.clone());
+    let fk = ident(&name);
+    let parent = ident(&link.parent);
+    let add = format!(
+        "ADD CONSTRAINT {fk} FOREIGN KEY ({field}) REFERENCES {parent} (id) ON DELETE RESTRICT"
+    );
+    let (head, tail) = if dialect == Dialect::MySql {
+        // Stamp the unchanged BIGINT in the same atomic ALTER. A dropped
+        // constraint cannot carry its own completion marker.
+        let definition = definition(dialect, t, column)?.0;
+        let index = ident(&index);
+        if link.adding {
+            (
+                format!("ALTER TABLE {table} MODIFY COLUMN {definition}"),
+                format!(", ADD INDEX {index} ({field}), {add}"),
+            )
+        } else {
+            (
+                format!(
+                    "ALTER TABLE {table} DROP FOREIGN KEY {fk}, DROP INDEX {index}, MODIFY COLUMN {definition}"
+                ),
+                String::new(),
+            )
+        }
+    } else {
+        let action = if link.adding {
+            add
+        } else {
+            format!("DROP CONSTRAINT {fk}")
+        };
+        (format!("ALTER TABLE {table} {action}"), String::new())
+    };
+    let target = Target::Foreign {
+        link,
+        #[cfg(feature = "mysql")]
+        name,
+    };
+    Ok(Step::new(dialect, &t.name, target, &head, &tail))
+}
+
 fn transform(
     dialect: Dialect,
     before: &Table,
@@ -603,6 +682,7 @@ fn transform(
         .map(|c| format!(", ADD {c}"))
         .unwrap_or_default();
     match edit {
+        Edit::ForeignKey { .. } => return Err(Error::Internal),
         Edit::Rename { from, .. } => {
             let old = ident(from);
             let previous = ident(&constraint(&t.name, from));

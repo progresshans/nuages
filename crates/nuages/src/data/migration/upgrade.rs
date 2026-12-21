@@ -18,6 +18,21 @@ pub struct Upgrade {
 }
 
 impl Upgrade {
+    /// Add or remove a restricted foreign key on an existing integer column.
+    /// Supply the physical column name, e.g. `"venue_id"` for a `venue: Ref<Venue>`.
+    /// Both models must already exist, use integer primary keys and have no
+    /// organization scope. Keep nullability unchanged and leave the column
+    /// out of indexes and other constraints. Record the change in its own
+    /// file. To remove the reference, declare an integer and call this again.
+    pub fn foreign_key<M: Model>(column: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::ForeignKey {
+                column: column.into(),
+            },
+        }
+    }
+
     /// Rename an ordinary text or integer column, preserving its values and rules.
     /// Both arguments are the Rust field names in their respective versions.
     pub fn rename<M: Model>(from: &str, to: &str) -> Self {
@@ -105,6 +120,7 @@ impl Upgrade {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Edit {
+    ForeignKey { column: String },
     Rename { from: String, to: String },
     Fill { field: String, value: String },
     FillBool { field: String, value: bool },
@@ -117,6 +133,7 @@ pub(super) enum Edit {
 impl Edit {
     pub fn destination(&self) -> &str {
         match self {
+            Self::ForeignKey { column } => column,
             Self::Rename { to, .. } | Self::Copy { to, .. } => to,
             Self::Fill { field, .. }
             | Self::FillBool { field, .. }
@@ -177,6 +194,7 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
         }
         let target = ordinary(after, dest)?;
         match edit {
+            Edit::ForeignKey { .. } => return Err(fail("record a foreign key change separately")),
             Edit::Rename { from, to } => {
                 ordinary(before, from)?;
                 if !matches!(target.kind, Kind::Text | Kind::Integer) {
@@ -352,6 +370,7 @@ fn compile<'a>(
     }
     let mut projected = before.clone();
     let mut operations = Vec::new();
+    let mut foreign_key = false;
     for (model, mut edits) in grouped {
         edits.sort();
         let old = before
@@ -362,7 +381,19 @@ fn compile<'a>(
             .models
             .get(model)
             .ok_or_else(|| invalid(model, "model is not registered"))?;
-        let mapped = transform(old, new, &edits)?;
+        let mapped = match edits.as_slice() {
+            [Edit::ForeignKey { column }] => {
+                foreign_key = true;
+                super::foreign::transform(before, old, new, column)?
+            }
+            _ if edits
+                .iter()
+                .any(|edit| matches!(edit, Edit::ForeignKey { .. })) =>
+            {
+                return Err(invalid(model, "record a foreign key change separately"));
+            }
+            _ => transform(old, new, &edits)?,
+        };
         if mapped.columns.len() != new.columns.len() {
             return Err(invalid(
                 model,
@@ -379,6 +410,11 @@ fn compile<'a>(
     // The ordinary differ rejects all undeclared changes and constraint edits.
     after.align(&projected);
     operations.extend(after.changes_from(&projected)?);
+    if foreign_key && operations.len() != 1 {
+        return Err(Error::Schema(
+            "record a foreign key change separately".into(),
+        ));
+    }
     if operations
         .iter()
         .any(|op| matches!(op, Change::AlterKeys { .. }))

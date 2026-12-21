@@ -291,7 +291,14 @@ impl Plan {
                 if matches!(step.target, Target::Keys(_)) {
                     text.push_str("-- Preserve AUTO_INCREMENT and column comments. Verify the complete index set.\n");
                 }
-                if self.dialect == Dialect::MySql && matches!(step.target, Target::Transform { .. })
+                if step.added_reference().is_some() {
+                    text.push_str("-- Stop if any orphan row is found.\n");
+                }
+                if self.dialect == Dialect::MySql
+                    && matches!(
+                        step.target,
+                        Target::Transform { .. } | Target::Foreign { .. }
+                    )
                 {
                     text.push_str("-- Preserve current AUTO_INCREMENT and stamp the verified catalog at apply time.\n");
                 }
