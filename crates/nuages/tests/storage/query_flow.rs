@@ -1,5 +1,6 @@
 //! One installation for related public storage scenarios. Live databases
 //! must be disposable targets provided by the repository's db tool.
+use super::audit_scope;
 use super::comparisons;
 use super::deadlines;
 use super::expr_update;
@@ -13,26 +14,39 @@ use nuages::prelude::*;
 
 async fn run(url: Option<String>) -> Result<()> {
     let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
-    let app = App::new("Sessions").accounts(Accounts::username());
-    let app = comparisons::register(app);
-    let app = expr_update::register(app);
-    let app = nested::register(app);
-    let app = relations::register(app);
-    let app = reports::register(app);
-    let app = seek::register(app);
-    let app = deadlines::register(app);
-    let (app, snapshot_gate) = snapshot::register(app);
     let engine = url
         .as_deref()
         .and_then(|s| s.split_once(':'))
         .map_or("sqlite", |(scheme, _)| scheme);
-    let app = if let Some(url) = url.as_deref() {
-        app.database_url(url)
-    } else {
-        app
+    let definition = || {
+        let app = App::new("Sessions").accounts(Accounts::username());
+        let app = comparisons::register(app);
+        let app = expr_update::register(app);
+        let app = nested::register(app);
+        let app = relations::register(app);
+        let app = reports::register(app);
+        let app = seek::register(app);
+        let app = deadlines::register(app);
+        let app = audit_scope::register(app);
+        let (app, snapshot_gate) = snapshot::register(app);
+        let app = if let Some(url) = url.as_deref() {
+            app.database_url(url)
+        } else {
+            app
+        };
+        (app, snapshot_gate)
     };
-    let project = app.project(root.path())?;
-    project.migrations().make()?;
+    let legacy = definition().0.project(root.path())?;
+    let first = legacy.migrations().make()?.unwrap();
+    let original = std::fs::read(&first)?;
+    legacy.migration_command("apply").await?;
+    let app = legacy.start().await?;
+    let prior = audit_scope::seed(&app).await?;
+    app.close().await;
+    let (app, snapshot_gate) = definition();
+    let project = app.audit_scopes().project(root.path())?;
+    assert!(project.migrations().make()?.is_some());
+    assert_eq!(std::fs::read(first)?, original);
     project.migration_command("apply").await?;
     let app = project.start().await?;
     comparisons::exercise(&app, root.path()).await?;
@@ -43,7 +57,11 @@ async fn run(url: Option<String>) -> Result<()> {
     seek::exercise(&app, root.path()).await?;
     deadlines::exercise(&app, root.path()).await?;
     snapshot::exercise(&app, snapshot_gate, project.database_path().is_some()).await?;
+    audit_scope::exercise(&app, &prior).await?;
     app.close().await;
+    let reopened = project.start().await?;
+    audit_scope::verify(&reopened, &prior).await?;
+    reopened.close().await;
     Ok(())
 }
 

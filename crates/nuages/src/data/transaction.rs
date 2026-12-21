@@ -103,6 +103,12 @@ impl Transaction {
         Ok(())
     }
 
+    /// The transaction's selected organization, independent of model-specific
+    /// scope field names. Selection alone does not establish membership.
+    pub fn organization(&self) -> Option<(&'static str, super::ObjectId)> {
+        self.scope.map(|scope| (scope.table, scope.key))
+    }
+
     pub(super) fn prepare<'q, M: Model>(
         &mut self,
         query: &'q Query<M>,

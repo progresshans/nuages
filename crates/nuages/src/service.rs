@@ -19,7 +19,6 @@ pub struct Command {
     tx: Transaction,
     actor: Actor,
     request_id: String,
-    #[cfg(feature = "images")]
     state: Arc<Runtime>,
     #[cfg(feature = "images")]
     attachments: Vec<StagedImage>,
@@ -93,7 +92,6 @@ impl Runtime {
             tx,
             actor,
             request_id,
-            #[cfg(feature = "images")]
             state: self.clone(),
             #[cfg(feature = "images")]
             attachments: vec![],
@@ -240,6 +238,8 @@ impl Command {
 
     /// Save a successful action on an in-scope object. An event is only
     /// deliverable after commit. A failed record poisons the transaction.
+    /// With [crate::App::audit_scopes], context comes from the transaction,
+    /// never from client form fields or a caller-provided audit label.
     pub async fn record<M: Model>(
         &mut self,
         id: impl RecordKey<M>,
@@ -252,6 +252,16 @@ impl Command {
         if action.trim().is_empty() || version < 1 {
             self.tx.rollback_only = true;
             return Err(Error::Invalid("audit action or revision"));
+        }
+        let scope = self.state.audit_scope(self.tx.organization());
+        // The root itself has no scope column. A command for one root
+        // cannot describe another root's row as belonging to this scope.
+        if let crate::AuditScope::Organization { table, key } = &scope
+            && table == M::TABLE
+            && *key != id.object_id()
+        {
+            self.tx.rollback_only = true;
+            return Err(Error::NotFound);
         }
         if let Err(e) = self.tx.get(&Query::<M>::new(Filter::all()), id).await {
             self.tx.rollback_only = true;
@@ -267,7 +277,7 @@ impl Command {
             fields,
             revision: Some(version),
         }
-        .record(self.tx.connection_mut(), true, notify)
+        .record(self.tx.connection_mut(), true, notify, scope)
         .await?;
         self.tx.rollback_only = false;
         Ok(())

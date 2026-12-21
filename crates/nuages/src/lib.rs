@@ -17,7 +17,7 @@ pub mod auth;
 mod effects;
 mod input;
 pub use db::Database;
-pub use effects::{AuditEntry, Jobs, Notification};
+pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 mod app;
 mod client;
 mod commands;
@@ -47,9 +47,9 @@ pub mod prelude {
         Upgrade, UuidKey, UuidRef, ValueExpr, schema,
     };
     pub use crate::{
-        Action, Admin, App, Application, Command, Context, Database, Date, Deadline, Decimal,
-        FieldAccess, JsonDocument, ListView, LocalTime, Policy, QueryParam, Resource, Response,
-        Rounding, Route, User, UtcDateTime,
+        Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
+        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Policy, QueryParam, Resource,
+        Response, Rounding, Route, User, UtcDateTime,
     };
     pub use crate::{Error, FieldError, Result};
     #[cfg(feature = "images")]
