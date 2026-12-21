@@ -242,6 +242,7 @@ pub(super) const CONTROLS: &[&str] = &[
     "edit_url",
     "delete_url",
     "detail_url",
+    "history_url",
     "cover_url",
     "cover_delete_url",
     "cover",

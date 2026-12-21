@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% set section = "admin" %}
+{% block title %}{{ t("history") }} #{{ object_id }}{% endblock %}
+{% block main %}
+<div class="reader-bar">
+  <a class="back" href="{{ detail_url|local_url }}">{{ ui.icon("back") }}{{ t("view") }} #{{ object_id }}</a>
+</div>
+<h1>{{ t("history") }}</h1>
+{% for event in events %}
+  <article class="reader" data-action="{{ event.action }}">
+    <div class="byline"><time datetime="{{ event.time }}">{{ event.time }}</time> · {{ t("operator") }} #{{ event.actor }}</div>
+    <h2>{{ event.action }}{% if event.version %} · {{ t("version") }} {{ event.version }}{% endif %}</h2>
+    {% if event.fields %}<p>{{ event.fields|join(", ") }}</p>{% endif %}
+    <small><code>{{ event.request_id }}</code></small>
+  </article>
+{% else %}
+  <p class="empty">{{ t("no_history") }}</p>
+{% endfor %}
+{{ ui.pager() }}
+{% endblock %}

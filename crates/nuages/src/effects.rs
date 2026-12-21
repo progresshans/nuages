@@ -143,7 +143,23 @@ pub(crate) async fn history(
     track_scope: bool,
 ) -> Result<Vec<AuditEntry>> {
     let mut conn = pool.acquire().await?;
-    let Some(id) = target::lookup(&mut conn, id).await? else {
+    history_on(&mut conn, resource, id, track_scope, None).await
+}
+
+pub(crate) struct HistoryPage {
+    pub scope: AuditScope,
+    pub number: u32,
+    pub size: u32,
+}
+
+pub(crate) async fn history_on(
+    conn: &mut Conn,
+    resource: &str,
+    id: ObjectId,
+    track_scope: bool,
+    page: Option<HistoryPage>,
+) -> Result<Vec<AuditEntry>> {
+    let Some(id) = target::lookup(conn, id).await? else {
         return Ok(vec![]);
     };
     let (scope, join) = if track_scope {
@@ -154,17 +170,37 @@ pub(crate) async fn history(
     } else {
         ("NULL, NULL, NULL", "")
     };
-    let rows = db::query_as::<(
+    // Operator lookups retain the whole chronological record. Admin pages
+    // only show events attributed to the currently verified scope.
+    let (predicate, order) = match page.as_ref().map(|p| &p.scope) {
+        None => ("", " ORDER BY a.id"),
+        Some(AuditScope::Organization { .. }) if track_scope => (
+            " AND s.root_table=? AND s.organization_key=?",
+            " ORDER BY a.id DESC LIMIT ? OFFSET ?",
+        ),
+        Some(AuditScope::Unscoped) if track_scope => (
+            " AND s.audit_id IS NOT NULL AND s.root_table IS NULL",
+            " ORDER BY a.id DESC LIMIT ? OFFSET ?",
+        ),
+        Some(AuditScope::Legacy) if !track_scope => ("", " ORDER BY a.id DESC LIMIT ? OFFSET ?"),
+        _ => return Err(Error::Forbidden),
+    };
+    let mut query = db::query_as::<(
         String, i64, String, String, Option<i64>, i64, Option<i64>, Option<String>, Option<String>,
     )>(format!(
         "SELECT a.request_id, a.actor_id, a.action, a.changed_fields, a.version, a.created_at, {scope}
-         FROM nuages_audit AS a {join} WHERE a.resource=? AND a.object_id=? ORDER BY a.id"
-    ))
-    .bind(resource)
-    .bind(id)
-    .fetch_all(&mut conn)
-    .await?;
-    drop(conn);
+         FROM nuages_audit AS a {join} WHERE a.resource=? AND a.object_id=?{predicate}{order}"
+    )).bind(resource).bind(id);
+    if let Some(page) = page {
+        if let AuditScope::Organization { table, key } = page.scope {
+            query = query.bind(table).bind(key.to_string());
+        }
+        let offset = i64::from(page.number.checked_sub(1).ok_or(Error::Invalid("page"))?)
+            .checked_mul(i64::from(page.size))
+            .ok_or(Error::Invalid("page"))?;
+        query = query.bind(i64::from(page.size) + 1).bind(offset);
+    }
+    let rows = query.fetch_all(conn).await?;
     rows.into_iter()
         .map(
             |(request_id, actor, action, fields, version, created_at, context, root, key)| {

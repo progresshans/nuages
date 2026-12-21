@@ -31,6 +31,9 @@ impl Policy for Request {
     fn can_admin(actor: &Actor) -> bool {
         actor.is_staff()
     }
+    fn can_view_history(&self, _: &Actor) -> bool {
+        self.title != "Sealed"
+    }
     fn can_manage(actor: &Actor) -> bool {
         actor.can("clinic.edit")
     }
@@ -48,6 +51,7 @@ fn requests() -> Resource<Request> {
         .api("/api/requests/")
         .admin(
             Admin::at("/office/")
+                .history()
                 .column(Request::TITLE)
                 .column(Request::NOTE),
         )
@@ -176,6 +180,71 @@ async fn read_pages_do_not_grant_edits_or_expose_unselected_columns() -> Result<
         .expect_status(303);
     assert_eq!(editor.get("/copy/1/").await?.json()?["version"], 2);
     assert_eq!(app.audit("clinic.inbox", 1).await?.len(), 2);
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_is_currently_authorized_and_uses_only_visible_change_names() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = start(
+        root.path(),
+        App::new("Clinic").mount(requests().page_size(1)),
+    )
+    .await?;
+    let mut editor = sign_in(&app, "editor", true).await?;
+    let mut visitor = sign_in(&app, "observer", false).await?;
+    let created = editor
+        .post_json(
+            "/api/requests/",
+            json!({"title":"Booking","note":"do-not-echo"}),
+        )
+        .await?
+        .expect_status(201);
+    let changed = editor
+        .patch_json(
+            "/api/requests/1/",
+            json!({"note":"private prior value","version":1}),
+        )
+        .await?
+        .expect_status(200);
+    let history = "/office/1/history/";
+    assert!(
+        visitor
+            .get("/office/1/")
+            .await?
+            .text()?
+            .replace("&#x2f;", "/")
+            .contains(history)
+    );
+    let page = visitor.get(history).await?.expect_status(200);
+    let text = page.text()?;
+    assert!(text.contains(changed.header("x-request-id").unwrap()));
+    assert!(!text.contains(created.header("x-request-id").unwrap()));
+    assert!(!text.contains(">note<"));
+    assert!(text.contains("page=2"));
+    let old = editor
+        .get(&format!("{history}?page=2"))
+        .await?
+        .expect_status(200);
+    assert!(
+        old.text()?
+            .contains(created.header("x-request-id").unwrap())
+    );
+    assert!(old.text()?.contains("note") && !old.text()?.contains("do-not-echo"));
+    editor
+        .patch_json("/api/requests/1/", json!({"title":"Sealed","version":2}))
+        .await?
+        .expect_status(200);
+    visitor.get(history).await?.expect_status(403);
+    assert!(
+        !visitor
+            .get("/office/1/")
+            .await?
+            .text()?
+            .replace("&#x2f;", "/")
+            .contains(history)
+    );
     app.close().await;
     Ok(())
 }

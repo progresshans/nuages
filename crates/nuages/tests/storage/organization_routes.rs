@@ -106,6 +106,9 @@ impl Policy for Story {
     fn allows(&self, actor: &Actor, _: Action) -> bool {
         manager(actor)
     }
+    fn can_view_history(&self, actor: &Actor) -> bool {
+        manager(actor)
+    }
     fn can_admin(actor: &Actor) -> bool {
         manager(actor)
     }
@@ -189,6 +192,7 @@ pub(super) fn register(app: App) -> App {
     #[cfg(feature = "html")]
     let resource = resource.pages("/places/{org}/stories/").admin(
         Admin::at("/review/{org}/stories/")
+            .history()
             .column(Story::TITLE)
             .column(Story::MEMO),
     );
@@ -572,6 +576,18 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         edited.header("x-request-id").unwrap()
     );
     assert_eq!(history[1].fields, ["title"]);
+    #[cfg(feature = "html")]
+    {
+        let metadata = user
+            .get(&format!("/review/{a}/stories/{id}/history/"))
+            .await?
+            .expect_status(200);
+        assert!(metadata.text()?.contains(&history[1].request_id));
+        assert!(!metadata.text()?.contains("A-private"));
+        user.get(&format!("/review/{a}/stories/{outside}/history/"))
+            .await?
+            .expect_status(404);
+    }
     let mut read = app.snapshot().await?;
     read.scope(a)?;
     let log = read.one(&Query::new(Edit::PREVIOUS.eq(1))).await?;
@@ -610,6 +626,9 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         .expect_status(404);
     #[cfg(feature = "html")]
     {
+        user.get(&format!("/review/{a}/stories/{id}/history/"))
+            .await?
+            .expect_status(404);
         user.get(&format!("/review/{a}/stories/"))
             .await?
             .expect_status(404);
