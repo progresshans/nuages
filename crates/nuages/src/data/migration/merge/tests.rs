@@ -219,3 +219,27 @@ fn duplicate_additions_in_one_branch_cannot_be_silently_coalesced() -> Result<()
     let app = Migrations::new(local.path()).model::<Extended>();
     reject(&app, source.path(), "catalog.Tag.slug")
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_module_index_must_not_overtake_its_table() -> Result<()> {
+    use sqlx::{Connection, SqliteConnection};
+    let local = branch::<Notes>()?;
+    let incoming = tempdir()?;
+    legacy(incoming.path())?;
+    let z = "CREATE TABLE z_parent (id INTEGER PRIMARY KEY)";
+    let a = "CREATE INDEX ix_parent ON z_parent(id)";
+    let source = Migrations::new(incoming.path())
+        .model::<super::super::tests::Tag>()
+        .module("z_table", z);
+    source.make()?;
+    let source = source.module("a_index", a);
+    source.make()?;
+    let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+    source.apply(&mut db).await?;
+    let app = Migrations::new(local.path())
+        .model::<Notes>()
+        .module("z_table", z)
+        .module("a_index", a);
+    reject(&app, incoming.path(), "a_index")
+}

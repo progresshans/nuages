@@ -81,6 +81,7 @@ impl Migrations {
             });
         }
 
+        ensure_module_order(&incoming.entries[common..], &operations)?;
         let id = local.entries.len() + 1;
         preview.push_str(&format!("Append {id:06}.json\n"));
         for op in &operations {
@@ -109,6 +110,38 @@ impl Migrations {
             file: Some(file),
         })
     }
+}
+
+// A v2 file runs modules in name order before model DDL. Do not move a
+// module ahead of a table, column or other module it may depend on. The
+// local prefix is already installed. No parsing of trusted module SQL is
+// necessary to decide whether collapsing this suffix preserves that order.
+fn ensure_module_order(incoming: &[(Migration, String)], pending: &[Change]) -> Result<()> {
+    if !pending
+        .iter()
+        .any(|op| matches!(op, Change::AddModule { .. }))
+    {
+        return Ok(());
+    }
+    let mut previous = None;
+    let mut model_change = false;
+    for op in incoming.iter().flat_map(|(m, _)| &m.operations) {
+        if !pending.contains(op) {
+            continue;
+        }
+        if let Change::AddModule { name } = op {
+            if model_change || previous.is_some_and(|last: &str| last > name.as_str()) {
+                return Err(conflict(
+                    name,
+                    "merging into one file would reorder module dependencies. Keep these changes in separate migrations",
+                ));
+            }
+            previous = Some(name.as_str());
+        } else {
+            model_change = true;
+        }
+    }
+    Ok(())
 }
 
 // A final schema alone cannot reproduce data edits, intermediate constraints
