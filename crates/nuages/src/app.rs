@@ -12,7 +12,7 @@ use crate::{
     Error, Result,
     auth::{Accounts, Auth},
     client::Client,
-    data::{Field, Migrations, Model},
+    data::{Field, Key, Kind, Migrations, Model, ObjectId, RecordKey},
     effects::{self, Jobs},
     resource::{Policy, Resource},
     spec,
@@ -309,7 +309,7 @@ impl App {
                     .iter()
                     .filter(|f| f.from_actor || !f.related.is_empty())
                 {
-                    if f.target != Some(accounts.user_table()) {
+                    if f.kind != Kind::Ref || f.target != Some(accounts.user_table()) {
                         return Err(Error::Schema(format!(
                             "{} must refer to the configured account model",
                             f.name
@@ -337,7 +337,22 @@ impl App {
                 "register an image owner for multipart service views".into(),
             ));
         }
-        if reg.commands || reg.models.values().any(|m| m.audit) {
+        // Only apps using a UUID and an effect ledger need the mapping.
+        // Model primary and foreign keys always store the UUID itself.
+        let audit = reg.commands || reg.models.values().any(|m| m.audit);
+        #[cfg(feature = "images")]
+        let attachments = !reg.image_options.is_empty();
+        #[cfg(not(feature = "images"))]
+        let attachments = false;
+        if (audit || reg.jobs || attachments)
+            && reg
+                .models
+                .values()
+                .any(|m| m.fields.iter().any(|f| f.kind == Kind::UuidKey))
+        {
+            migrations = migrations.module("uuid_target", effects::UUID_SCHEMA);
+        }
+        if audit {
             migrations = migrations.module("audit", effects::AUDIT_SCHEMA);
         }
         if reg.jobs {
@@ -652,7 +667,17 @@ impl Application {
     /// Operator-side history lookup. Only expose this to a caller after
     /// enforcing the application's policy for audit access.
     pub async fn audit(&self, resource: &str, id: i64) -> Result<Vec<effects::AuditEntry>> {
-        effects::history(&self.state.pool, resource, id).await
+        effects::history(&self.state.pool, resource, ObjectId::Integer(Key::new(id)?)).await
+    }
+
+    /// Operator-side audit lookup for a model-specific integer or UUID key.
+    /// The caller must authorize access before exposing these records.
+    pub async fn audit_key<M: Model>(
+        &self,
+        resource: &str,
+        id: impl RecordKey<M>,
+    ) -> Result<Vec<effects::AuditEntry>> {
+        effects::history(&self.state.pool, resource, id.object_id()).await
     }
     pub fn jobs(&self) -> Option<Jobs> {
         self.state.jobs.then(|| Jobs(self.state.pool.clone()))

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::{Action, Policy, Resource, bind, command::Mutation};
 use crate::{
     Error, Result,
-    data::{Key, Revision},
+    data::{ObjectId, RecordKey, Revision},
     media::{ImageOptions, Media},
     spec::Operation,
     web::{BodyKind, Context, Format, Response},
@@ -118,7 +118,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn cover_metadata(
         &self,
         ctx: &Context,
-        id: i64,
+        id: ObjectId,
         file: &str,
         rev: Option<Revision>,
     ) -> Result<Value> {
@@ -137,7 +137,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         mut ctx: Context,
         action: Route,
-        id: Key<M>,
+        id: M::Id,
     ) -> Result<Response> {
         let upload = ctx.upload.take();
         let media = self.media(&ctx)?;
@@ -163,7 +163,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 {
                     Ok(result) => ctx.json(self.cover_metadata(
                         &ctx,
-                        id.get(),
+                        id.object_id(),
                         &stage.id,
                         result.revision,
                     )?)?,
@@ -183,12 +183,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let mut tx = ctx.state.pool.begin().await?;
                 let row = self.query(ctx.actor())?.get(&mut tx, id).await?;
                 let file = media
-                    .current(&mut tx, M::TABLE, id.get())
+                    .current(&mut tx, M::TABLE, id.object_id())
                     .await?
                     .ok_or(Error::NotFound)?;
                 tx.rollback().await?;
                 if matches!(action, Route::Current) {
-                    return ctx.json(self.cover_metadata(&ctx, id.get(), &file, row.revision())?);
+                    return ctx.json(self.cover_metadata(
+                        &ctx,
+                        id.object_id(),
+                        &file,
+                        row.revision(),
+                    )?);
                 }
                 if ctx.param("file_id")? != file {
                     return Err(Error::NotFound);
@@ -203,7 +208,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
         };
         if ctx.form {
-            Response::redirect(&self.link(&ctx, "page", "detail", Some(id.get()))?)
+            Response::redirect(&self.link(&ctx, "page", "detail", Some(id.object_id()))?)
         } else {
             Ok(response)
         }

@@ -9,6 +9,18 @@
 - Board는 기본으로 이미지를 켠다. 이미지가 필요 없으면 `--no-default-features --features sqlite,html`로 제외할 수 있다. Shop은 주문 첨부를 위해 항상 켠다.
 - `nuages` 기본 구성(`sqlite,html`), 각 DB 기능만 선택한 구성, `nuages-cli`와 `nuages-derive` 자체에는 이 경로가 없다. CLI가 생성한 Board 앱에는 Board의 설정이 적용된다.
 
+## P7에서 추가한 Rust 의존성
+
+P5의 잠금 파일과 비교해 기존 외부 패키지 272개의 버전과 체크섬을 보존하고 7개를 추가했다. 아래는 [현재 Cargo.lock](../Cargo.lock)에 새로 들어간 항목이다. 패키지 원본의 SHA-256과 선언된 라이선스를 확인했다.
+
+| 패키지 | 용도 | 원본에 선언한 라이선스 |
+| --- | --- | --- |
+| `jiff`, `jiff-core`, `jiff-static` 1.1.1, `jiff-tzdb` 1.0.0 | 날짜·시각, IANA 규칙 | Unlicense OR MIT |
+| `portable-atomic` 1.15.0, `portable-atomic-util` 0.2.8 | Jiff의 플랫폼별 의존성 | Apache-2.0 OR MIT |
+| `uuid` 1.29.3 | UUID 구성·파싱·표기 | Apache-2.0 OR MIT |
+
+2026-12-21에 [RustSec 데이터](https://github.com/RustSec/advisory-db/tree/6fe4086e32f60eab01f048dee05c271c9b681994) 1,647건과 [OSV의 crates.io 공개 자료](https://google.github.io/osv.dev/data/) 3,336건을 로컬에서 대조했다. 이번에 추가한 일곱 이름과 일치하는 공지는 없었다. 아래의 배포 후보 전체 검사와 라이선스 CSV는 해당 검토 시점의 기록이다.
+
 ## 검사 범위와 갱신 방법
 
 아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.

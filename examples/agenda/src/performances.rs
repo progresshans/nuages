@@ -1,6 +1,6 @@
 //! A local program date and a door time are civil values. The opening
 //! instant, when confirmed, must include the UTC offset supplied by staff.
-use super::{Event, editor};
+use super::{Event, editor, editor_scope};
 use nuages::prelude::*;
 
 #[derive(Model)]
@@ -26,11 +26,7 @@ pub struct Performance {
 
 impl Policy for Performance {
     fn scope(actor: Option<&Actor>) -> Filter<Self> {
-        if actor.is_some_and(editor) {
-            Filter::all()
-        } else {
-            Filter::none()
-        }
+        editor_scope(actor)
     }
     fn can_create(actor: &Actor) -> bool {
         editor(actor)

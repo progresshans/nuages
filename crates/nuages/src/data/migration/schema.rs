@@ -79,6 +79,7 @@ impl Column {
         let name = ident(&self.name);
         let mut sql = match self.kind {
             Kind::Key => format!("{name} INTEGER PRIMARY KEY AUTOINCREMENT CHECK ({name} > 0)"),
+            Kind::UuidKey => format!("{} PRIMARY KEY", sqlite_uuid(&name)),
             Kind::Revision => format!(
                 "{name} INTEGER DEFAULT 1 CHECK ({name} BETWEEN 1 AND {})",
                 Revision::MAX
@@ -100,8 +101,12 @@ impl Column {
                 let (min, max) = self.kind.encoded_range()?;
                 format!("{name} INTEGER CHECK ({name} BETWEEN {min} AND {max})")
             }
-            Kind::Ref if composite => format!("{name} INTEGER"),
-            Kind::Ref => {
+            Kind::Ref | Kind::UuidRef => {
+                let storage = if self.kind == Kind::UuidRef {
+                    sqlite_uuid(&name)
+                } else {
+                    format!("{name} INTEGER")
+                };
                 let Some(target) = &self.target else {
                     return Err(Error::Schema(format!("missing target for {name}")));
                 };
@@ -111,10 +116,14 @@ impl Column {
                     Some(OnDelete::SetNull) if self.nullable => "SET NULL",
                     _ => return Err(Error::Schema(format!("invalid deletion rule for {name}"))),
                 };
-                format!(
-                    "{name} INTEGER REFERENCES {} (id) ON DELETE {action}",
-                    ident(target)
-                )
+                if composite {
+                    storage
+                } else {
+                    format!(
+                        "{storage} REFERENCES {} (id) ON DELETE {action}",
+                        ident(target)
+                    )
+                }
             }
         };
         if !self.nullable && self.kind != Kind::Key {
@@ -128,6 +137,15 @@ impl Column {
         }
         Ok(sql)
     }
+}
+
+fn sqlite_uuid(name: &str) -> String {
+    // GLOB matches the whole string case-sensitively. Explicitly exclude
+    // embedded NULs, which terminate SQLite text pattern matching early.
+    let pattern = [8, 4, 4, 4, 12].map(|n| "[0-9a-f]".repeat(n)).join("-");
+    format!(
+        "{name} TEXT COLLATE BINARY CHECK (instr({name}, char(0)) = 0 AND {name} GLOB '{pattern}')"
+    )
 }
 
 impl Table {
@@ -176,7 +194,7 @@ impl Table {
         let mut columns = Vec::new();
         if fields
             .iter()
-            .filter(|f| f.kind == Kind::Key && f.column == "id")
+            .filter(|f| f.kind.is_key() && f.column == "id")
             .count()
             != 1
             || fields.iter().filter(|f| f.kind == Kind::Revision).count() > 1
@@ -224,6 +242,16 @@ impl Table {
     }
 
     fn validate_keys(&self) -> Result<()> {
+        let id = self.column("id")?;
+        if !id.kind.is_key()
+            || id.nullable
+            || self.columns.iter().filter(|c| c.kind.is_key()).count() != 1
+        {
+            return Err(Error::Schema(format!(
+                "{} requires one non-null primary key named id",
+                self.name
+            )));
+        }
         let mut seen = BTreeSet::new();
         for key in self.unique.iter().chain(&self.indexes) {
             if key.is_empty() || !seen.insert(key) {
@@ -250,7 +278,7 @@ impl Table {
         }
         if let Some(scope) = &self.scope {
             let field = self.column(scope)?;
-            if field.kind != Kind::Ref
+            if !field.kind.is_ref()
                 || field.nullable
                 || field.on_delete != Some(OnDelete::Restrict)
                 || !self.unique.contains(&vec![scope.clone(), "id".into()])
@@ -262,6 +290,22 @@ impl Table {
             }
         }
         for column in &self.columns {
+            if column.kind.is_ref() != column.target.is_some()
+                || column.kind.is_ref() != column.on_delete.is_some()
+            {
+                return Err(Error::Schema(format!(
+                    "invalid reference metadata on {}.{}",
+                    self.name, column.name
+                )));
+            }
+            if matches!(column.kind, Kind::UuidKey | Kind::UuidRef)
+                && (column.default.is_some() || column.max_len.is_some())
+            {
+                return Err(Error::Schema(format!(
+                    "UUID storage is fixed on {}.{}",
+                    self.name, column.name
+                )));
+            }
             if column.kind == Kind::Document && column.unique {
                 return Err(Error::Schema(format!(
                     "{}.{}: JSON document uniqueness is not supported",
@@ -407,6 +451,27 @@ impl Schema {
             return Ok(None);
         };
         let target_model = self.table(target);
+        // Module tables such as the configured account table retain integer
+        // identities. UUID references require a registered UUID-keyed model.
+        let key = match target_model {
+            Some(table) => table.column("id")?.kind,
+            None if field.kind == Kind::UuidRef => {
+                return Err(Error::Schema(format!(
+                    "{}.{} requires a registered UUID-keyed model for {target}",
+                    source.name, field.name
+                )));
+            }
+            None => Kind::Key,
+        };
+        if !matches!(
+            (field.kind, key),
+            (Kind::Ref, Kind::Key) | (Kind::UuidRef, Kind::UuidKey)
+        ) {
+            return Err(Error::Schema(format!(
+                "incompatible key on {}.{} -> {target}.id",
+                source.name, field.name
+            )));
+        }
         let parent = target_model.and_then(|t| t.scope.as_deref());
         let fail = || {
             Error::Schema(format!(
@@ -534,6 +599,11 @@ impl Schema {
                     "model removal or rename is ambiguous for {name}"
                 )));
             };
+            if before.column("id")?.kind != after.column("id")?.kind {
+                return Err(Error::Schema(format!(
+                    "changing the primary key type of {name} requires a separate data migration"
+                )));
+            }
             if before.scope != after.scope {
                 return Err(Error::Schema(format!(
                     "changing scope on {name} needs an explicit migration"
@@ -560,7 +630,8 @@ impl Schema {
                     if !col.nullable
                         || col.unique
                         || col.default.is_some()
-                        || matches!(col.kind, Kind::Key | Kind::Revision)
+                        || col.kind.is_key()
+                        || col.kind == Kind::Revision
                     {
                         return Err(Error::Schema(format!(
                             "only nullable additions without a default or unique constraint are supported ({name}.{})",

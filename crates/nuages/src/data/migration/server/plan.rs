@@ -18,6 +18,8 @@ use crate::{
 };
 
 const INNODB: &str = " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin";
+const UUID_LENGTH: usize = 36;
+const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 pub(super) struct Plan {
     pub dialect: Dialect,
@@ -158,7 +160,7 @@ impl Plan {
                             let (definition, check) = definition(dialect, t, c)?;
                             fields.push(definition);
                             checks.extend(check);
-                            if c.kind == Kind::Ref {
+                            if c.kind.is_ref() {
                                 let step = foreign(dialect, t, c, schema.scope_pair(t, c)?)?;
                                 if let Target::Index(name) = &step.target
                                     && *name != constraint(&t.name, &c.name)
@@ -210,7 +212,7 @@ impl Plan {
                             &head,
                             &tail,
                         ));
-                        if c.kind == Kind::Ref {
+                        if c.kind.is_ref() {
                             foreign_keys.push(foreign(dialect, t, c, schema.scope_pair(t, c)?)?);
                         }
                     }
@@ -420,8 +422,8 @@ pub(super) fn validate_mysql_keys(table: &Table) -> Result<()> {
         let mut width = 0usize;
         for name in key {
             let column = table.column(name)?;
-            let bytes = if column.kind == Kind::Text {
-                column
+            let bytes = match column.kind {
+                Kind::Text => column
                     .max_len
                     .and_then(|n| n.checked_mul(4))
                     .ok_or_else(|| {
@@ -429,9 +431,9 @@ pub(super) fn validate_mysql_keys(table: &Table) -> Result<()> {
                             "MySQL indexed text needs a bounded max_len on {}.{name}",
                             table.name
                         ))
-                    })?
-            } else {
-                8
+                    })?,
+                Kind::UuidKey | Kind::UuidRef => UUID_LENGTH * 4,
+                _ => 8,
             };
             width = width.saturating_add(bytes);
         }
@@ -462,6 +464,27 @@ pub(super) fn definition(
         Kind::Key => {
             checks.push(format!("{name} > 0"));
             "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY".into()
+        }
+        Kind::UuidKey | Kind::UuidRef => {
+            let mut storage = if mysql {
+                // MySQL disallows CHECK on columns with cascading referential
+                // actions. The binary FK matches a checked parent key exactly.
+                if c.kind == Kind::UuidKey {
+                    checks.push(format!(
+                        "CHAR_LENGTH({name}) = {UUID_LENGTH} AND REGEXP_LIKE({name}, '{UUID_PATTERN}', 'c')"
+                    ));
+                }
+                format!("VARCHAR({UUID_LENGTH}) COLLATE utf8mb4_0900_bin")
+            } else {
+                checks.push(format!(
+                    "CHAR_LENGTH({name}) = {UUID_LENGTH} AND {name} ~ '{UUID_PATTERN}'"
+                ));
+                String::from("TEXT COLLATE \"C\"")
+            };
+            if c.kind == Kind::UuidKey {
+                storage.push_str(" PRIMARY KEY");
+            }
+            storage
         }
         Kind::Revision => {
             checks.push(format!("{name} BETWEEN 1 AND {}", Revision::MAX));
@@ -527,19 +550,25 @@ pub(super) fn definition(
         }
     };
     let mut definition = format!("{name} {ty}");
-    if !c.nullable && c.kind != Kind::Key {
+    if !c.nullable && !c.kind.is_key() {
         definition.push_str(" NOT NULL");
     }
     if let Some(value) = c.default {
         definition.push_str(if value { " DEFAULT 1" } else { " DEFAULT 0" });
     }
-    if c.unique && !matches!(c.kind, Kind::Key | Kind::Ref) {
+    if c.unique && !c.kind.is_key() && !c.kind.is_ref() {
         definition.push_str(" UNIQUE");
     }
     let check = (!checks.is_empty()).then(|| {
+        // PostgreSQL requires distinct names for this column's FK and CHECK.
+        let key = if c.kind == Kind::UuidRef {
+            constraint(&t.name, &format!("{}.format", c.name))
+        } else {
+            constraint(&t.name, &c.name)
+        };
         format!(
             "CONSTRAINT {} CHECK ({})",
-            ident(&constraint(&t.name, &c.name)),
+            ident(&key),
             checks.join(" AND ")
         )
     });

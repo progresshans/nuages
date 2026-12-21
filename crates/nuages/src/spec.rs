@@ -149,6 +149,13 @@ fn key() -> Value {
     json!({"type":"string","pattern":"^[1-9][0-9]*$","maxLength":19})
 }
 
+fn uuid() -> Value {
+    json!({
+        "type":"string","format":"uuid","minLength":36,"maxLength":36,
+        "pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    })
+}
+
 fn file_id() -> Value {
     json!({"type":"string","pattern":"^[0-9a-f]{32}$"})
 }
@@ -176,6 +183,7 @@ fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
         Kind::Ref if read && !field.related.is_empty() => account(field.related),
         Kind::Ref | Kind::Key => key(),
+        Kind::UuidRef | Kind::UuidKey => uuid(),
         Kind::Document if field.nullable => {
             json!({"type":"object","properties":{"value":{}},"additionalProperties":false,"required":["value"],"description":"null clears the column. An object with a single value member stores that JSON document."})
         }
@@ -300,9 +308,11 @@ fn parameter(name: &str, location: &str, required: bool, schema: Value) -> Value
     json!({"name":name,"in":location,"required":required,"schema":schema})
 }
 
-fn service_path(kind: PathKind) -> Value {
+fn path_schema(kind: PathKind) -> Value {
     match kind {
         PathKind::Key => key(),
+        PathKind::Uuid => uuid(),
+        PathKind::FileId => file_id(),
         PathKind::Slug => json!({"type":"string","pattern":"^[A-Za-z0-9_-]+$"}),
         PathKind::Segment => json!({
             "type":"string",
@@ -440,17 +450,10 @@ impl Operation {
         )];
         for part in route.path.split('/') {
             if let Some(name) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                let schema = match (self, name) {
-                    (Self::Service(api), _) => service_path(api.path_kind(name)),
-                    (_, "id") => key(),
-                    (_, "file_id") => file_id(),
-                    _ => {
-                        return Err(Error::Schema(format!(
-                            "missing OpenAPI path type for {name}"
-                        )));
-                    }
-                };
-                params.push(parameter(name, "path", true, schema));
+                let kind = route.path_kind(name).ok_or_else(|| {
+                    Error::Schema(format!("missing OpenAPI path type for {name}"))
+                })?;
+                params.push(parameter(name, "path", true, path_schema(kind)));
             }
         }
         let write = route.method != Method::GET;

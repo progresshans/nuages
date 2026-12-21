@@ -93,6 +93,12 @@ pub fn app() -> App {
 - `.local_mailbox()`를 켠 개발용 앱에서 `nuages manage verify reviewer reviewer@example.test`로 해당 계정의 복구 주소를 설정한다. 재설정 링크는 `.local/mail/`에 저장한다. API 전용 구성에 별도의 확인 화면이 없으면 복구 경로를 열지 않는다.
 - 사용자 정의 계정은 정수 키와 사용자명 계약 안에서 `Accounts::username().user_model::<Member>()`로 선언할 수 있다. [사용자 정의 앱](../crates/nuages/tests/custom_app.rs)과 [계정의 현재 범위](SECURITY.md)를 참고한다.
 
+### 예약과 티켓
+
+[Agenda 모델](../examples/agenda/src/reservations.rs)에는 정수 키를 쓰는 공연과 UUID 키를 쓰는 예약·티켓이 함께 있다. `UuidRef::new(reservation.id)`로 예약을 가리킨다. `price_usd: Decimal<18, 2>`와 `booked_at: UtcDateTime`은 각각 `"42.50"`, `"2027-01-01T12:05:15.000001Z"` 같은 문자열로 응답한다. [좌석 예약 따라 하기](../examples/agenda/README.md#좌석-하나를-예약하고-확인하기) · [저장 형식](DATABASES.md#p7-타입별-왕복과-호환)
+
+서비스 경로에서는 `.uuid("reservation")`을 선언하고 `ctx.path_uuid::<Reservation>("reservation")?`로 키를 읽는다. 계정 권한을 확인한 서비스 명령의 [첨부·감사 예제](../crates/nuages/tests/storage/uuid_service.rs)는 같은 키를 이미지, 이력과 알림까지 전달한다.
+
 ## 3. 일반 모델과 게시글
 
 작성자·버전·감사가 필요 없는 모델은 [저장 전용 Tag](MODELS.md#앱에-저장-전용-tag-등록하기)처럼 `App::model`로 등록한다. 웹에서 사용할 모델은 `Resource`를 통해 등록한다. 두 예제 모두 매크로가 읽은 필드와 키를 ORM 및 마이그레이션에 사용한다.

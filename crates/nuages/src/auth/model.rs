@@ -11,6 +11,7 @@ use crate::{User, data::Entity};
 #[derive(Clone, Copy)]
 pub(super) struct UserModel {
     pub id: TypeId,
+    key_kind: crate::data::Kind,
     table: &'static str,
     columns: &'static [&'static str],
 }
@@ -19,6 +20,7 @@ impl UserModel {
     pub fn of<M: Entity>() -> Self {
         Self {
             id: TypeId::of::<M>(),
+            key_kind: M::KEY_KIND,
             table: M::TABLE,
             columns: M::COLUMNS,
         }
@@ -54,6 +56,11 @@ impl UserTable {
         let model = config.model;
         if model.id == TypeId::of::<User>() {
             return Ok(Self(None));
+        }
+        if model.key_kind != crate::data::Kind::Key {
+            return Err(Error::Schema(
+                "the account entity requires an integer id".into(),
+            ));
         }
         if model.columns.len() != 2
             || !model.columns.contains(&"id")

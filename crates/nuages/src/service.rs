@@ -4,7 +4,7 @@ use crate::{
     Application, Context, Error, Result,
     app::Runtime,
     auth::{Actor, Session},
-    data::{Entity, Filter, Key, Model, Query, Transaction},
+    data::{Entity, Filter, Key, Model, Query, RecordKey, Transaction},
     effects::Event,
 };
 use std::{
@@ -129,7 +129,7 @@ impl Command {
     /// deliverable after commit. A failed record poisons the transaction.
     pub async fn record<M: Model>(
         &mut self,
-        id: Key<M>,
+        id: impl RecordKey<M>,
         action: &str,
         fields: &[&str],
         version: i64,
@@ -151,7 +151,7 @@ impl Command {
             request_id: &self.request_id,
             actor: self.actor.id,
             resource: M::NAME,
-            id: id.get(),
+            id: id.object_id(),
             action,
             fields,
             revision: Some(version),
@@ -279,7 +279,11 @@ mod images {
         }
     }
     impl Command {
-        pub async fn attach<M: Model>(&mut self, id: Key<M>, image: StagedImage) -> Result<()> {
+        pub async fn attach<M: Model>(
+            &mut self,
+            id: impl RecordKey<M>,
+            image: StagedImage,
+        ) -> Result<()> {
             if self.tx.is_read_only() {
                 return Err(Error::Forbidden);
             }
@@ -297,7 +301,7 @@ mod images {
             let stage = image.stage.as_ref().ok_or(Error::Storage)?;
             self.state
                 .command_media()?
-                .attach(self.tx.connection_mut(), M::TABLE, id.get(), stage)
+                .attach(self.tx.connection_mut(), M::TABLE, id.object_id(), stage)
                 .await?;
             self.attachments.push(image);
             self.tx.rollback_only = false;
@@ -309,7 +313,7 @@ mod images {
         /// single-connection pool.
         pub async fn image<M: Model>(
             mut self,
-            id: Key<M>,
+            id: impl RecordKey<M>,
             thumbnail: bool,
         ) -> Result<(Vec<u8>, &'static str)> {
             if self.state.command_image != Some(TypeId::of::<M>()) {
@@ -318,7 +322,7 @@ mod images {
             self.tx.get(&Query::<M>::new(Filter::all()), id).await?;
             let media = self.state.command_media()?.clone();
             let file = media
-                .current(self.tx.connection_mut(), M::TABLE, id.get())
+                .current(self.tx.connection_mut(), M::TABLE, id.object_id())
                 .await?
                 .ok_or(Error::NotFound)?;
             self.rollback().await?;

@@ -6,7 +6,11 @@ mod transform;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use crate::db::{self, Conn, Pool};
+use crate::{
+    data::{Key, ObjectId},
+    db::{self, Conn, Pool},
+    effects::target,
+};
 use object_store::local::LocalFileSystem;
 use tempfile::NamedTempFile;
 use tokio::sync::Semaphore;
@@ -138,7 +142,7 @@ impl Media {
         &self,
         conn: &mut Conn,
         owner_table: &str,
-        object: i64,
+        object: ObjectId,
         stage: &Staged,
     ) -> Result<()> {
         require_transaction(conn)?;
@@ -153,7 +157,8 @@ impl Media {
         if claimed.rows_affected() != 1 {
             return Err(Error::StaleVersion);
         }
-        self.detach(conn, owner_table, object).await?;
+        let object = target::register(conn, object).await?;
+        Self::retire_current(conn, owner_table, object).await?;
         db::query("INSERT INTO nuages_cover (owner_table, object_id, file_id) VALUES (?, ?, ?)")
             .bind(owner_table)
             .bind(object)
@@ -167,9 +172,16 @@ impl Media {
         &self,
         conn: &mut Conn,
         owner_table: &str,
-        object: i64,
+        object: ObjectId,
     ) -> Result<bool> {
         require_transaction(conn)?;
+        let Some(object) = target::lookup(conn, object).await? else {
+            return Ok(false);
+        };
+        Self::retire_current(conn, owner_table, object).await
+    }
+
+    async fn retire_current(conn: &mut Conn, owner_table: &str, object: i64) -> Result<bool> {
         let id: Option<String> = db::query_scalar(format!(
             "SELECT file_id FROM nuages_cover WHERE owner_table = ? AND object_id = ?{}",
             conn.dialect().for_update()
@@ -205,15 +217,12 @@ impl Media {
         &self,
         conn: &mut Conn,
         owner_table: &str,
-        object: i64,
+        object: ObjectId,
     ) -> Result<Option<String>> {
-        Ok(db::query_scalar(
-            "SELECT file_id FROM nuages_cover WHERE owner_table = ? AND object_id = ?",
-        )
-        .bind(owner_table)
-        .bind(object)
-        .fetch_optional(conn)
-        .await?)
+        Ok(self
+            .current_many(conn, owner_table, &[object])
+            .await?
+            .remove(&object))
     }
 
     /// Request only the IDs that have already passed the resource scope.
@@ -221,26 +230,60 @@ impl Media {
         &self,
         conn: &mut Conn,
         owner_table: &str,
-        objects: &[i64],
-    ) -> Result<HashMap<i64, String>> {
-        // Bind bounded batches of visible IDs. There is no per-article
-        // query, and the statement does not depend on any JSON SQL extension.
+        objects: &[ObjectId],
+    ) -> Result<HashMap<ObjectId, String>> {
+        // One query per key kind per batch. Ordinary models have only one
+        // kind, and integer-only projects have no UUID table to join.
+        const INTEGERS: &str =
+            "SELECT object_id,file_id FROM nuages_cover WHERE owner_table=? AND object_id IN (";
+        const UUIDS: &str = "SELECT t.object_uuid,c.file_id FROM nuages_uuid_target t
+             JOIN nuages_cover c ON c.object_id = -t.id
+             WHERE t.id > 0 AND c.owner_table=? AND t.object_uuid IN (";
         let mut found = HashMap::new();
         for ids in objects.chunks(512) {
-            let mut sql = db::query(
-                "SELECT object_id,file_id FROM nuages_cover WHERE owner_table=? AND object_id IN (",
-            )
-            .bind(owner_table);
-            for (i, id) in ids.iter().enumerate() {
-                if i != 0 {
-                    sql.push(",");
+            let mut integers = None;
+            let mut uuids = None;
+            for object in ids {
+                match object {
+                    ObjectId::Integer(id) => {
+                        batch(&mut integers, INTEGERS, owner_table).push_bind(id.get());
+                    }
+                    ObjectId::Uuid(id) => {
+                        batch(&mut uuids, UUIDS, owner_table).push_bind(id.to_string());
+                    }
                 }
-                sql.push_bind(*id);
             }
-            sql.push(")");
-            found.extend(sql.scalar::<(i64, String)>().fetch_all(&mut *conn).await?);
+            if let Some(mut sql) = integers {
+                sql.push(")");
+                for (id, file) in sql.scalar::<(i64, String)>().fetch_all(&mut *conn).await? {
+                    let id = Key::new(id).map_err(|_| Error::Storage)?;
+                    found.insert(ObjectId::Integer(id), file);
+                }
+            }
+            if let Some(mut sql) = uuids {
+                sql.push(")");
+                for (id, file) in sql
+                    .scalar::<(String, String)>()
+                    .fetch_all(&mut *conn)
+                    .await?
+                {
+                    let id = id.parse().map_err(|_| Error::Storage)?;
+                    found.insert(ObjectId::Uuid(id), file);
+                }
+            }
         }
         Ok(found)
+    }
+}
+
+fn batch<'a>(
+    statement: &'a mut Option<db::Statement>,
+    prefix: &'static str,
+    owner_table: &str,
+) -> &'a mut db::Statement {
+    match statement {
+        Some(sql) => sql.push(","),
+        None => statement.insert(db::query(prefix).bind(owner_table)),
     }
 }
 

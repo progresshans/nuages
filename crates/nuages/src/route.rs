@@ -40,7 +40,7 @@ pub(crate) struct Contract {
 
 /// Application service view. All services require a session by default.
 /// Opt into anonymous reads with [`Route::public`]. Dynamic parameters are
-/// positive record keys unless explicitly declared otherwise. Your handler
+/// positive integer keys unless explicitly declared otherwise. Your handler
 /// remains responsible for authorizing the selected objects.
 pub struct Route<V = Context> {
     name: String,
@@ -79,6 +79,13 @@ impl<V: 'static> Route<V> {
     /// Allow anonymous GET and HEAD requests. Never relaxes a write route.
     pub fn public(mut self) -> Self {
         self.contract.public = true;
+        self
+    }
+
+    /// Match a lowercase, hyphenated UUID. The same spelling is required
+    /// for named links. Read the typed key with [`Context::path_uuid`].
+    pub fn uuid(mut self, name: &'static str) -> Self {
+        self.contract.path.push((name, PathKind::Uuid));
         self
     }
 
@@ -146,6 +153,7 @@ impl<V: 'static> Route<V> {
         registry.endpoints.push(Endpoint {
             path: self.path,
             name: self.name,
+            resource_key: None,
             format,
             method: if write { Method::POST } else { Method::GET },
             body: self.body,
@@ -246,6 +254,11 @@ impl Context {
         crate::JsonDocument::from_value(Value::Object(std::mem::take(&mut self.data)))
     }
     pub fn path_key<M>(&self, name: &str) -> Result<crate::data::Key<M>> {
+        self.param(name)?.parse().map_err(|_| Error::NotFound)
+    }
+
+    /// Read a typed UUID key from a [`Route::uuid`] parameter.
+    pub fn path_uuid<M>(&self, name: &str) -> Result<crate::data::UuidKey<M>> {
         self.param(name)?.parse().map_err(|_| Error::NotFound)
     }
 }

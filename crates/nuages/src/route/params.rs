@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathKind {
     Key,
+    Uuid,
+    FileId,
     Slug,
     Segment,
 }
@@ -15,6 +17,10 @@ impl PathKind {
     pub(crate) fn accepts(self, s: &str) -> bool {
         match self {
             Self::Key => input::positive_int(s).is_ok(),
+            Self::Uuid => s.parse::<crate::data::UuidKey<()>>().is_ok(),
+            Self::FileId => {
+                s.len() == 32 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+            }
             Self::Slug => {
                 !s.is_empty()
                     && s.bytes()

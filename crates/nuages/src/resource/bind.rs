@@ -134,7 +134,7 @@ fn decode(field: &Field, value: &Value) -> std::result::Result<Value, FieldError
             field.parse_integer(value)?;
         }
         Kind::Bool if value.is_boolean() => {}
-        Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
+        Kind::UuidRef | Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
             if value.is_string() => {}
         Kind::Ref
             if value
@@ -249,6 +249,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "required":f.required_on_create() && f.kind!=Kind::Bool,
                 });
                 match f.kind {
+                    Kind::UuidRef => {
+                        field["placeholder"] = "123e4567-e89b-42d3-a456-426614174000".into()
+                    }
                     Kind::Decimal { scale, .. } => {
                         field["placeholder"] = if scale == 0 {
                             "0".into()

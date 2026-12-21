@@ -38,11 +38,7 @@ pub(super) struct Alter {
 
 fn supporting(schema: &Schema, t: &Table, key: &Key) -> Result<Option<String>> {
     if !key.unique {
-        for c in t
-            .columns
-            .iter()
-            .filter(|c| c.kind == Kind::Ref && !c.unique)
-        {
+        for c in t.columns.iter().filter(|c| c.kind.is_ref() && !c.unique) {
             let same = match (schema.scope_pair(t, c)?, key.columns.as_slice()) {
                 (Some((scope, _)), [parent, field]) => parent == scope && *field == c.name,
                 (None, [field]) => *field == c.name,

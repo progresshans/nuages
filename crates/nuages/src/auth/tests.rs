@@ -481,6 +481,16 @@ fn account_model_rejects_untrusted_names_framework_tables_and_secret_columns() {
     rejected!("pragma_foreign_key_list", PUBLIC);
     rejected!("members", &["id", "username", "password_hash"]);
     rejected!("members", &["id", "email"]);
+    struct UuidAccount;
+    impl crate::data::Entity for UuidAccount {
+        const TABLE: &'static str = "members";
+        const KEY_KIND: crate::data::Kind = crate::data::Kind::UuidKey;
+        const COLUMNS: &'static [&'static str] = PUBLIC;
+    }
+    assert!(matches!(
+        Accounts::default().user_model::<UuidAccount>().validate(),
+        Err(Error::Schema(_))
+    ));
 }
 
 #[test]

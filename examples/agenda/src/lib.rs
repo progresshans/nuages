@@ -1,7 +1,9 @@
 //! Event editing and a public schedule. Only the editor sees internal notes.
 use nuages::prelude::*;
 mod performances;
+mod reservations;
 pub use performances::Performance;
+pub use reservations::{Reservation, Ticket};
 
 #[derive(Model)]
 #[model(name = "agenda.Event", table = "agenda_event", audit = Required)]
@@ -25,6 +27,14 @@ pub struct Event {
 
 fn editor(actor: &Actor) -> bool {
     actor.is_staff() && actor.can("agenda.manage")
+}
+
+fn editor_scope<M>(actor: Option<&Actor>) -> Filter<M> {
+    if actor.is_some_and(editor) {
+        Filter::all()
+    } else {
+        Filter::none()
+    }
 }
 
 fn published(_: Option<&Actor>) -> Filter<Event> {
@@ -101,6 +111,8 @@ pub fn app() -> App {
     app.mount(events)
         .mount(guide)
         .mount(performances::resource())
+        .mount(reservations::resource())
+        .mount(reservations::tickets())
 }
 
 async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {

@@ -5,7 +5,10 @@
 compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 mod db;
 pub mod error;
-pub use data::{Date, Decimal, JsonDocument, LocalTime, Rounding, UtcDateTime};
+pub use data::{
+    Date, Decimal, JsonDocument, LocalTime, ObjectId, RecordKey, Rounding, UtcDateTime, UuidKey,
+    UuidRef,
+};
 pub use error::{Error, FieldError, Result};
 
 pub mod auth;
@@ -36,8 +39,9 @@ pub use web::{Context, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
-        Assignment, Change, Column, Entity, Field, Filter, Key, Kind, Migrations, Model, Order,
-        Page, Query, ReadSchema, Ref, Revision, Transaction, Upgrade, schema,
+        Assignment, Change, Column, Entity, Field, Filter, Key, Kind, Migrations, Model, ObjectId,
+        Order, Page, Query, ReadSchema, RecordKey, Ref, Revision, Transaction, Upgrade, UuidKey,
+        UuidRef, schema,
     };
     pub use crate::{
         Action, Admin, App, Application, Command, Context, Database, Date, Decimal, FieldAccess,

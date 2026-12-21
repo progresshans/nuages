@@ -513,7 +513,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 pub struct ListView<M, Site = ()> {
     ctx: Context,
     resource: Arc<Resource<M, Site>>,
-    items: std::collections::HashMap<i64, serde_json::Value>,
+    items: std::collections::HashMap<crate::data::ObjectId, serde_json::Value>,
 }
 
 impl<M, Site> std::ops::Deref for ListView<M, Site> {

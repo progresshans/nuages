@@ -5,7 +5,7 @@ use super::{ListView, Policy, Resource};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Filter, Key, Query},
+    data::{Filter, Query, RecordKey},
     web::Context,
 };
 
@@ -76,7 +76,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
-        id: Key<M>,
+        id: M::Id,
     ) -> Result<Visible<M>> {
         let query = self.query(actor)?;
         if let Some(f) = self.relation().filter(|f| f.related.contains(&"username")) {
@@ -181,9 +181,9 @@ pub struct Objects<'a, M: Policy<Site>, Site = ()> {
 
 impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
     /// Look up a fully authorized, already projected item at most once per request.
-    pub async fn get(&mut self, id: Key<M>) -> Result<&Value> {
+    pub async fn get(&mut self, id: M::Id) -> Result<&Value> {
         let actor = self.ctx.actor();
-        let entry = self.items.entry(id.get());
+        let entry = self.items.entry(id.object_id());
         let result = match entry {
             std::collections::hash_map::Entry::Occupied(hit) => hit.into_mut(),
             std::collections::hash_map::Entry::Vacant(miss) => {

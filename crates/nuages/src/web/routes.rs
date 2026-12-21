@@ -47,13 +47,35 @@ pub(crate) struct Endpoint {
     pub path: String,
     pub method: Method,
     pub name: String,
+    pub resource_key: Option<PathKind>,
     pub spec: Option<Operation>,
     pub format: Format,
     pub body: BodyKind,
     pub handler: Handler,
 }
 
+// Generated pages, API operations and image endpoints share the model's
+// key kind. A custom service declares each path parameter independently.
+fn path_kind(
+    service: Option<&Contract>,
+    resource_key: Option<PathKind>,
+    name: &str,
+) -> Option<PathKind> {
+    if let Some(contract) = service {
+        return Some(contract.path_kind(name));
+    }
+    match name {
+        "id" => resource_key,
+        "file_id" => Some(PathKind::FileId),
+        _ => None,
+    }
+}
+
 impl Endpoint {
+    pub(crate) fn path_kind(&self, name: &str) -> Option<PathKind> {
+        path_kind(self.service().map(Arc::as_ref), self.resource_key, name)
+    }
+
     pub(crate) fn service(&self) -> Option<&Arc<Contract>> {
         match &self.spec {
             Some(Operation::Service(contract)) => Some(contract),
@@ -78,6 +100,7 @@ impl Endpoint {
             path: path.into(),
             method,
             name: name.into(),
+            resource_key: None,
             spec,
             format,
             body,
@@ -135,6 +158,7 @@ pub(crate) struct Catalog {
 struct NamedPath {
     pattern: String,
     service: Option<Arc<Contract>>,
+    resource_key: Option<PathKind>,
 }
 
 impl Catalog {
@@ -149,6 +173,7 @@ impl Catalog {
                     NamedPath {
                         pattern: ep.path.clone(),
                         service: ep.service().cloned(),
+                        resource_key: ep.resource_key,
                     },
                 )
                 .is_some()
@@ -193,7 +218,8 @@ impl Catalog {
         let mut path = target.pattern.clone();
         for &(key, value) in args {
             let needle = format!("{{{key}}}");
-            let kind = service.map_or(PathKind::Segment, |c| c.path_kind(key));
+            let kind = path_kind(service, target.resource_key, key)
+                .ok_or(Error::Invalid("route parameter"))?;
             if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
                 || !path.contains(&needle)
                 || !kind.accepts(value)

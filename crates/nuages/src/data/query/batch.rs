@@ -11,10 +11,10 @@ impl<M: Model> Query<M> {
     pub(in crate::data) async fn lock_many(
         &self,
         conn: &mut Conn,
-        ids: &[Key<M>],
+        ids: &[M::Id],
     ) -> Result<Vec<M>> {
         let mut sorted = ids.to_vec();
-        sorted.sort_unstable_by_key(|k| k.get());
+        sorted.sort_unstable_by_key(|k| k.object_id());
         if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(Error::Invalid("duplicate lock key"));
         }
@@ -25,7 +25,7 @@ impl<M: Model> Query<M> {
             query.order.clear();
             query.filters.push(Filter::new(Expr::In(
                 M::field("id")?,
-                keys.iter().map(|k| Scalar::Integer(k.get())).collect(),
+                keys.iter().map(|k| k.scalar()).collect(),
             )));
             let mut sql = query.rows(conn.dialect(), None, None, None)?;
             sql.push(conn.dialect().for_update());
@@ -44,7 +44,7 @@ impl<M: Model> Query<M> {
         &self,
         conn: &mut Conn,
         column: Column<M, T>,
-        changes: Vec<(Key<M>, T)>,
+        changes: Vec<(M::Id, T)>,
     ) -> Result<usize> {
         let field = registered::<M>(column.field())?;
         if M::FIELDS.iter().any(|f| f.kind == Kind::Revision) {
@@ -56,7 +56,7 @@ impl<M: Model> Query<M> {
             validate(std::slice::from_ref(&assignment), false)?;
             rows.push((key, assignment.1));
         }
-        rows.sort_unstable_by_key(|(k, _)| k.get());
+        rows.sort_unstable_by_key(|(k, _)| k.object_id());
         if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err(Error::Invalid("duplicate update key"));
         }
@@ -68,7 +68,9 @@ impl<M: Model> Query<M> {
                 .push(&col)
                 .push(" = CASE q0.id");
             for (key, value) in group {
-                sql.push(" WHEN ").push_bind(key.get()).push(" THEN ");
+                sql.push(" WHEN ");
+                bind_key(&mut sql, key.object_id());
+                sql.push(" THEN ");
                 bind(&mut sql, field, value)?;
             }
             sql.push(" ELSE q0.").push(&col).push(" END");
@@ -78,7 +80,7 @@ impl<M: Model> Query<M> {
                 if i > 0 {
                     sql.push(",");
                 }
-                sql.push_bind(key.get());
+                bind_key(&mut sql, key.object_id());
             }
             sql.push(")");
             // The MySQL connection requests FOUND_ROWS, so assigning an
@@ -99,7 +101,7 @@ pub(in crate::data) async fn insert_many<M: Model>(
     // Preserve which columns are absent, including per-row DB defaults.
     // Adjacent rows with the same column set can share an INSERT.
     for row in &mut rows {
-        prepare_insert(row, organization)?;
+        let _ = prepare_insert(row, organization)?;
         row.sort_unstable_by_key(|v| v.0.name);
     }
     let total = rows.len();

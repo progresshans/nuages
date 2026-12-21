@@ -8,7 +8,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{Entity, Field, Json, Key, Kind, Model, Ref, Revision, Row, Store, types::Scalar};
+use super::{
+    Entity, Field, Json, Key, Kind, Model, ObjectId, RecordKey, Ref, Revision, Row, Store, UuidKey,
+    UuidRef, identity::Relation, types::Scalar,
+};
 use crate::{
     db::{self, Conn, Dialect, Statement as Sql},
     error::{Error, Result},
@@ -74,6 +77,12 @@ impl<M, T: Entity> Column<M, Ref<T>> {
     }
 }
 
+impl<M, T: Entity> Column<M, UuidRef<T>> {
+    pub fn belongs_to(self, key: UuidKey<T>) -> Filter<M> {
+        self.eq(UuidRef::new(key))
+    }
+}
+
 fn registered<M: Model>(field: &Field) -> Result<&'static Field> {
     let actual = M::field(field.name)?;
     if actual != field {
@@ -86,6 +95,9 @@ fn scalar(field: &Field, value: Json) -> Result<Scalar> {
     match (field.kind, value) {
         (_, Json::Null) if field.nullable => Ok(Scalar::Null),
         (Kind::Ref | Kind::Key, Json::String(id)) => Ok(id.parse::<Key<()>>()?.scalar()),
+        (Kind::UuidRef | Kind::UuidKey, Json::String(id)) => {
+            Ok(id.parse::<UuidKey<()>>()?.scalar())
+        }
         (Kind::Text, Json::String(text)) => {
             field.validate_text(&text)?;
             Ok(Scalar::Text(text))
@@ -118,7 +130,7 @@ pub struct Assignment<M>(&'static Field, Scalar, Marker<M>);
 impl<M: Model> Assignment<M> {
     pub(super) fn from_json(field: &Field, value: Json) -> Result<Self> {
         let field = registered::<M>(field)?;
-        if matches!(field.kind, Kind::Key | Kind::Revision) {
+        if field.kind.is_key() || field.kind == Kind::Revision {
             return Err(Error::Invalid(field.name));
         }
         Ok(Self(field, scalar(field, value)?, PhantomData))
@@ -156,19 +168,19 @@ impl<M: Model> Order<M> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Scope {
     table: &'static str,
-    key: i64,
+    key: ObjectId,
 }
 
 impl Scope {
-    pub(super) fn new<M: Model>(key: Key<M>) -> Self {
+    pub(super) fn new<M: Model>(key: impl RecordKey<M>) -> Self {
         Self {
             table: M::TABLE,
-            key: key.get(),
+            key: key.object_id(),
         }
     }
 }
 
-type Restriction = Option<(&'static Field, i64)>;
+type Restriction = Option<(&'static Field, ObjectId)>;
 
 fn restriction<M: Model>(scope: Option<Scope>) -> Result<Restriction> {
     let Some(name) = M::SCOPE else {
@@ -176,7 +188,12 @@ fn restriction<M: Model>(scope: Option<Scope>) -> Result<Restriction> {
     };
     let scope = scope.ok_or(Error::Forbidden)?;
     let field = M::field(name)?;
-    if field.kind != Kind::Ref || field.nullable || field.target != Some(scope.table) {
+    if !matches!(
+        (field.kind, scope.key),
+        (Kind::Ref, ObjectId::Integer(_)) | (Kind::UuidRef, ObjectId::Uuid(_))
+    ) || field.nullable
+        || field.target != Some(scope.table)
+    {
         return Err(Error::Forbidden);
     }
     Ok(Some((field, scope.key)))
@@ -228,7 +245,10 @@ impl<M> Filter<M> {
     }
 
     /// Keep each parent once if any child in the supplied scope exists.
-    pub fn related<Child: Model>(via: Column<Child, Ref<M>>, scope: Filter<Child>) -> Self {
+    pub fn related<Child: Model>(
+        via: Column<Child, impl Relation<M>>,
+        scope: Filter<Child>,
+    ) -> Self {
         Self::new(Expr::Related {
             model: TypeId::of::<Child>(),
             table: Child::TABLE,
@@ -344,7 +364,7 @@ impl<M: Entity> Query<M> {
             if field.nullable && dialect != Dialect::MySql {
                 sql.push(" NULLS LAST");
             }
-            if field.kind == Kind::Key {
+            if field.kind.is_key() {
                 return Ok(());
             }
             sql.push(", ");
@@ -374,14 +394,16 @@ impl<M: Entity> Query<M> {
         Ok(sql.fetch_optional(conn).await?.is_some())
     }
 
-    pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<Key<M>>> {
+    pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<M::Id>>
+    where
+        M: Model,
+    {
         let mut sql = self.select(conn.dialect(), "SELECT q0.id")?;
         self.order(&mut sql, conn.dialect())?;
-        sql.scalar::<i64>()
-            .fetch_all(conn)
+        sql.fetch_all(conn)
             .await?
             .into_iter()
-            .map(Key::new)
+            .map(|row| M::Id::read(&Row(row), "id"))
             .collect()
     }
 }
@@ -390,11 +412,22 @@ pub(super) fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+fn bind_key(sql: &mut Sql, key: ObjectId) {
+    match key {
+        ObjectId::Integer(key) => sql.push_bind(key.get()),
+        ObjectId::Uuid(key) => sql.push_bind(key.to_string()),
+    };
+}
+
 fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
-    // PostgreSQL checks parameter types even for a NULL. References and
-    // booleans share the signed integer storage representation.
+    // PostgreSQL checks the physical parameter type even for NULL.
     match value {
-        Scalar::Null if matches!(field.kind, Kind::Text | Kind::Document) => {
+        Scalar::Null
+            if matches!(
+                field.kind,
+                Kind::Text | Kind::Document | Kind::UuidRef | Kind::UuidKey
+            ) =>
+        {
             sql.push_bind(None::<String>)
         }
         Scalar::Null => sql.push_bind(None::<i64>),
@@ -491,9 +524,9 @@ fn predicate(
                     ident(via.column)
                 ));
             if let Some((field, key)) = restriction(organization)? {
-                sql.push(format!("q{next}.{} = ", ident(field.column)))
-                    .push_bind(key)
-                    .push(" AND ");
+                sql.push(format!("q{next}.{} = ", ident(field.column)));
+                bind_key(sql, key);
+                sql.push(" AND ");
             }
             predicate(sql, dialect, organization, child, next)?;
             sql.push(")");
@@ -510,7 +543,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         if !insert && M::SCOPE == Some(field.name) {
             return Err(Error::Forbidden);
         }
-        if !seen.insert(field.name) || matches!(field.kind, Kind::Key | Kind::Revision) {
+        if !seen.insert(field.name) || field.kind.is_key() || field.kind == Kind::Revision {
             return Err(Error::Invalid(field.name));
         }
         match (field.kind, value) {
@@ -528,6 +561,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
                 }
             }
             (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
+            (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
             _ => return Err(Error::Invalid(field.name)),
         }
     }
@@ -535,7 +569,8 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         for f in M::FIELDS {
             if !seen.contains(f.name)
                 && f.required_on_create()
-                && !matches!(f.kind, Kind::Key | Kind::Revision)
+                && !f.kind.is_key()
+                && f.kind != Kind::Revision
             {
                 return Err(Error::Invalid(f.name));
             }
@@ -552,15 +587,28 @@ pub(super) use batch::insert_many;
 fn prepare_insert<M: Model>(
     values: &mut Vec<Assignment<M>>,
     organization: Option<Scope>,
-) -> Result<()> {
+) -> Result<Option<M::Id>> {
     if let Some((field, key)) = restriction::<M>(organization)? {
+        let expected = key.scalar();
         match values.iter().find(|a| a.0.name == field.name) {
-            None => values.push(Assignment(field, Scalar::Integer(key), PhantomData)),
-            Some(Assignment(_, Scalar::Integer(value), _)) if *value == key => {}
+            None => values.push(Assignment(field, expected, PhantomData)),
+            Some(Assignment(_, value, _)) if *value == expected => {}
             Some(_) => return Err(Error::Forbidden),
         }
     }
-    validate(values, true)
+    // Reject caller-supplied primary keys before inserting our own. An
+    // integer key is left to the engine, including in multi-row inserts.
+    validate(values, true)?;
+    let id = M::field("id")?;
+    if id.kind != M::Id::KIND {
+        return Err(Error::Invalid("id"));
+    }
+    if id.kind == Kind::UuidKey {
+        let generated = M::Id::from_object_id(ObjectId::Uuid(UuidKey::new_v4()?))?;
+        values.push(Assignment(id, generated.scalar(), PhantomData));
+        return Ok(Some(generated));
+    }
+    Ok(None)
 }
 
 pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>) -> Result<M> {
@@ -572,7 +620,7 @@ pub(super) async fn insert_scoped<M: Model>(
     mut values: Vec<Assignment<M>>,
     organization: Option<Scope>,
 ) -> Result<M> {
-    prepare_insert(&mut values, organization)?;
+    let generated = prepare_insert(&mut values, organization)?;
     let mut sql = db::query("INSERT INTO ");
     sql.push(ident(M::TABLE));
     if values.is_empty() {
@@ -604,8 +652,13 @@ pub(super) async fn insert_scoped<M: Model>(
         if result.rows_affected() != 1 {
             return Err(Error::Storage);
         }
-        let id = Key::new(result.last_insert_id().ok_or(Error::Storage)?)?;
-        return read_written(conn, id, organization).await;
+        let id = match generated {
+            Some(id) => id,
+            None => M::Id::from_object_id(ObjectId::Integer(Key::new(
+                result.last_insert_id().ok_or(Error::Storage)?,
+            )?))?,
+        };
+        return read_written::<M>(conn, id, organization).await;
     }
     sql.push(" RETURNING *");
     M::decode(&Row(sql.fetch_one(conn).await?))
@@ -617,10 +670,10 @@ pub(super) async fn insert_scoped<M: Model>(
 // The service separately projects the result under the current read policy.
 async fn read_written<M: Model>(
     conn: &mut Conn,
-    id: Key<M>,
+    id: M::Id,
     organization: Option<Scope>,
 ) -> Result<M> {
-    Query::new(Filter::all())
+    Query::<M>::new(Filter::all())
         .in_scope(organization)?
         .get_for_update(conn, id)
         .await
@@ -643,7 +696,7 @@ impl<M: Model> Query<M> {
         self.organization = organization;
         if let Some((field, key)) = restriction::<M>(organization)? {
             self.filters
-                .push(Filter::new(Expr::Eq(field, Scalar::Integer(key))));
+                .push(Filter::new(Expr::Eq(field, key.scalar())));
         }
         Ok(self)
     }
@@ -652,7 +705,7 @@ impl<M: Model> Query<M> {
         &self,
         dialect: Dialect,
         join: Option<(&Field, &str)>,
-        id: Option<Key<M>>,
+        id: Option<M::Id>,
         limit: Option<(i64, i64)>,
     ) -> Result<Sql> {
         let mut sql = db::query("SELECT ");
@@ -665,7 +718,7 @@ impl<M: Model> Query<M> {
         );
         if let Some((field, projection)) = join {
             let field = registered::<M>(field)?;
-            if field.kind != Kind::Ref
+            if !field.kind.is_ref()
                 || field.nullable
                 || !field.related.contains(&projection)
                 || !field.target_columns.contains(&projection)
@@ -689,7 +742,8 @@ impl<M: Model> Query<M> {
         }
         self.predicates(&mut sql, dialect)?;
         if let Some(id) = id {
-            sql.push(" AND q0.id = ").push_bind(id.get());
+            sql.push(" AND q0.id = ");
+            bind_key(&mut sql, id.object_id());
         } else {
             self.order(&mut sql, dialect)?;
         }
@@ -702,14 +756,14 @@ impl<M: Model> Query<M> {
         Ok(sql)
     }
 
-    pub(crate) async fn get(&self, conn: &mut Conn, id: Key<M>) -> Result<M> {
+    pub(crate) async fn get(&self, conn: &mut Conn, id: M::Id) -> Result<M> {
         let sql = self.rows(conn.dialect(), None, Some(id), None)?;
         M::decode(&Row(sql.fetch_one(conn).await?))
     }
 
     /// Lock a scoped row before checking the policy for a write. SQLite's
     /// equivalent protection is its transaction-wide write reservation.
-    pub(crate) async fn get_for_update(&self, conn: &mut Conn, id: Key<M>) -> Result<M> {
+    pub(crate) async fn get_for_update(&self, conn: &mut Conn, id: M::Id) -> Result<M> {
         let mut sql = self.rows(conn.dialect(), None, Some(id), None)?;
         sql.push(conn.dialect().for_update());
         M::decode(&Row(sql.fetch_one(conn).await?))
@@ -718,12 +772,12 @@ impl<M: Model> Query<M> {
     pub(crate) async fn get_with(
         &self,
         conn: &mut Conn,
-        id: Key<M>,
+        id: M::Id,
         relation: &Field,
         projection: &str,
     ) -> Result<(M, String)> {
         let sql = self.rows(conn.dialect(), Some((relation, projection)), Some(id), None)?;
-        decode_join(&Row(sql.fetch_one(conn).await?), projection)
+        decode_join(&Row(sql.fetch_one(conn).await?), relation.kind, projection)
     }
 
     pub(crate) async fn one(&self, conn: &mut Conn) -> Result<M> {
@@ -772,7 +826,7 @@ impl<M: Model> Query<M> {
         projection: &str,
     ) -> Result<Page<(M, String)>> {
         self.read_page(conn, number, size, Some((relation, projection)), |row| {
-            decode_join::<M>(row, projection)
+            decode_join::<M>(row, relation.kind, projection)
         })
         .await
     }
@@ -800,11 +854,12 @@ impl<M: Model> Query<M> {
         &self,
         sql: &mut Sql,
         dialect: Dialect,
-        id: Key<M>,
+        id: M::Id,
         expected: Option<Revision>,
     ) -> Result<()> {
         self.predicates(sql, dialect)?;
-        sql.push(" AND q0.id = ").push_bind(id.get());
+        sql.push(" AND q0.id = ");
+        bind_key(sql, id.object_id());
         match (
             M::FIELDS.iter().find(|f| f.kind == Kind::Revision),
             expected,
@@ -824,7 +879,7 @@ impl<M: Model> Query<M> {
     async fn missing<T>(
         &self,
         conn: &mut Conn,
-        id: Key<M>,
+        id: M::Id,
         expected: Option<Revision>,
     ) -> Result<T> {
         if let Some(rev) = expected {
@@ -839,7 +894,7 @@ impl<M: Model> Query<M> {
     pub(crate) async fn update(
         &self,
         conn: &mut Conn,
-        id: Key<M>,
+        id: M::Id,
         expected: Option<Revision>,
         values: Vec<Assignment<M>>,
     ) -> Result<M> {
@@ -869,7 +924,7 @@ impl<M: Model> Query<M> {
             // all assigned values were already equal.
             return match sql.execute(&mut *conn).await?.rows_affected() {
                 0 => self.missing(conn, id, expected).await,
-                1 => read_written(conn, id, self.organization).await,
+                1 => read_written::<M>(conn, id, self.organization).await,
                 _ => Err(Error::Storage),
             };
         }
@@ -883,7 +938,7 @@ impl<M: Model> Query<M> {
     pub(crate) async fn delete(
         &self,
         conn: &mut Conn,
-        id: Key<M>,
+        id: M::Id,
         expected: Option<Revision>,
     ) -> Result<()> {
         let mut sql = db::query("DELETE FROM ");
@@ -897,12 +952,17 @@ impl<M: Model> Query<M> {
     }
 }
 
-fn decode_join<M: Model>(row: &Row, projection: &str) -> Result<(M, String)> {
+fn decode_join<M: Model>(row: &Row, kind: Kind, projection: &str) -> Result<(M, String)> {
     let index = M::FIELDS.len();
-    let value = if projection == "id" {
-        row.0.try_get::<i64>(index)?.to_string()
-    } else {
-        row.0.try_get::<String>(index)?
+    let value = match (projection, kind) {
+        ("id", Kind::Ref) => row.0.try_get::<i64>(index)?.to_string(),
+        ("id", Kind::UuidRef) => row
+            .0
+            .try_get::<String>(index)?
+            .parse::<UuidKey<()>>()
+            .map_err(|_| Error::Storage)?
+            .to_string(),
+        _ => row.0.try_get::<String>(index)?,
     };
     Ok((M::decode(row)?, value))
 }
