@@ -1,7 +1,7 @@
 //! A service operation owns one connection and a freshly authenticated actor.
 //! Business rules (including organization membership) remain in the app.
 use crate::{
-    Application, Context, Error, Result,
+    Application, Context, Deadline, Error, Result,
     app::Runtime,
     auth::{Actor, Session},
     data::{Entity, Filter, Key, Model, Query, RecordKey, Transaction},
@@ -38,11 +38,27 @@ impl DerefMut for Command {
 
 impl Runtime {
     pub(crate) async fn transaction(&self) -> Result<Transaction> {
-        let tx = Transaction::begin(&self.pool, self.storage.clone()).await?;
+        self.transaction_for(false, None).await
+    }
+
+    async fn transaction_for(
+        &self,
+        read_only: bool,
+        deadline: Option<&Deadline>,
+    ) -> Result<Transaction> {
+        let tx = if let Some(deadline) = deadline {
+            Transaction::begin_with(&self.pool, self.storage.clone(), read_only, deadline).await?
+        } else if read_only {
+            Transaction::begin_read(&self.pool, self.storage.clone()).await?
+        } else {
+            Transaction::begin(&self.pool, self.storage.clone()).await?
+        };
         #[cfg(feature = "images")]
         let tx = {
             let mut tx = tx;
-            tx.media = self.media.values().next().cloned();
+            if !read_only {
+                tx.media = self.media.values().next().cloned();
+            }
             tx
         };
         Ok(tx)
@@ -54,6 +70,7 @@ impl Runtime {
         session: Option<&Session>,
         request_id: String,
         read_only: bool,
+        deadline: Option<&Deadline>,
     ) -> Result<Command> {
         if !self.commands {
             return Err(Error::Schema(
@@ -61,11 +78,7 @@ impl Runtime {
             ));
         }
         let auth = self.auth.as_ref().ok_or(Error::LoginRequired)?;
-        let mut tx = if read_only {
-            Transaction::begin_read(&self.pool, self.storage.clone()).await?
-        } else {
-            self.transaction().await?
-        };
+        let mut tx = self.transaction_for(read_only, deadline).await?;
         let conn = tx.connection_mut();
         let actor = if let Some(session) = session {
             if read_only {
@@ -92,12 +105,35 @@ impl Runtime {
 }
 
 impl Application {
+    /// Start a write transaction with a shared cancellation and time budget.
+    /// The budget starts before pool acquisition and includes COMMIT.
+    pub async fn transaction_with(&self, deadline: &Deadline) -> Result<Transaction> {
+        self.state.transaction_for(false, Some(deadline)).await
+    }
+
     /// Start a trusted local command for a real, active account. Network
     /// callers must use Context::command to bind the current browser session.
     pub async fn command<M: Entity>(&self, user: Key<M>) -> Result<Command> {
+        self.local_command(user, None).await
+    }
+
+    /// Apply a deadline to a trusted local command, including actor validation.
+    pub async fn command_with<M: Entity>(
+        &self,
+        user: Key<M>,
+        deadline: &Deadline,
+    ) -> Result<Command> {
+        self.local_command(user, Some(deadline)).await
+    }
+
+    async fn local_command<M: Entity>(
+        &self,
+        user: Key<M>,
+        deadline: Option<&Deadline>,
+    ) -> Result<Command> {
         let command = self
             .state
-            .command(user.get(), None, crate::web::request_id(), false)
+            .command(user.get(), None, crate::web::request_id(), false, deadline)
             .await?;
         if command.actor.key_for::<M>() != Some(user) {
             return Err(Error::Forbidden);
@@ -110,9 +146,25 @@ impl Context {
     /// Recheck the session after acquiring the transaction, including any
     /// permission changes made while this request parsed its body.
     pub async fn command(&self) -> Result<Command> {
+        self.session_command(None).await
+    }
+
+    /// Start a service command with a caller-selected storage deadline.
+    /// The same session checks and safe-method restrictions still apply.
+    pub async fn command_with(&self, deadline: &Deadline) -> Result<Command> {
+        self.session_command(Some(deadline)).await
+    }
+
+    async fn session_command(&self, deadline: Option<&Deadline>) -> Result<Command> {
         let id = self.require_user()?.id;
         self.state
-            .command(id, Some(self.session()?), self.id.clone(), self.read_only)
+            .command(
+                id,
+                Some(self.session()?),
+                self.id.clone(),
+                self.read_only,
+                deadline,
+            )
             .await
     }
 }
@@ -341,10 +393,13 @@ mod images {
                 .current(self.tx.connection_mut(), M::TABLE, id.object_id())
                 .await?
                 .ok_or(Error::NotFound)?;
+            let limit = self.tx.connection_mut().deadline()?.cloned();
             self.rollback().await?;
-            media
-                .read(&file, if thumbnail { "thumb" } else { "display" })
-                .await
+            let read = media.read(&file, if thumbnail { "thumb" } else { "display" });
+            match limit {
+                Some(deadline) => deadline.wait(read).await?,
+                None => read.await,
+            }
         }
     }
 }

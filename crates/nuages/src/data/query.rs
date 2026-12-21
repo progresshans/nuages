@@ -807,7 +807,7 @@ impl<M: Model> Query<M> {
         Ok(self)
     }
 
-    fn rows(
+    pub(super) fn rows(
         &self,
         dialect: Dialect,
         join: Option<(&Field, &str)>,

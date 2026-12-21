@@ -1,9 +1,14 @@
 use super::Dialect;
-use crate::{Error, Result, data::Migrations};
+use crate::{Deadline, Error, Result, data::Migrations, deadline::Stop};
 use sqlx::pool::PoolConnection;
+use sqlx_core::transaction::TransactionManager;
+
+#[cfg(all(test, feature = "sqlite"))]
+mod deadline_tests;
 use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -260,7 +265,7 @@ pub(crate) enum Pool {
 
 pub(crate) enum Lease<D: sqlx::Database> {
     Connection(PoolConnection<D>),
-    Transaction(sqlx::Transaction<'static, D>),
+    Transaction(PoolConnection<D>, Option<Arc<Deadline>>),
     #[cfg(all(test, feature = "sqlite"))]
     Raw(D::Connection),
 }
@@ -268,18 +273,42 @@ impl<D: sqlx::Database> Lease<D> {
     pub(super) fn inner(&mut self) -> &mut D::Connection {
         match self {
             Self::Connection(c) => c,
-            Self::Transaction(t) => t,
+            Self::Transaction(t, _) => t,
             #[cfg(all(test, feature = "sqlite"))]
             Self::Raw(c) => c,
         }
     }
-    async fn finish(self, commit: bool) -> SqlResult<()> {
+    fn deadline(&self) -> Option<&Deadline> {
+        if let Self::Transaction(_, deadline) = self {
+            deadline.as_deref()
+        } else {
+            None
+        }
+    }
+    fn discard(self) {
         match self {
-            Self::Transaction(t) => {
+            Self::Connection(conn) | Self::Transaction(conn, _) => drop(conn.detach()),
+            #[cfg(all(test, feature = "sqlite"))]
+            Self::Raw(_) => {}
+        }
+    }
+    fn start_rollback(&mut self) {
+        if let Self::Transaction(c, _) = self
+            && D::TransactionManager::get_transaction_depth(c) > 0
+        {
+            D::TransactionManager::start_rollback(c);
+        }
+    }
+    async fn begin(&mut self, statement: Option<sqlx::SqlStr>) -> SqlResult<()> {
+        D::TransactionManager::begin(self.inner(), statement).await
+    }
+    async fn finish(&mut self, commit: bool) -> SqlResult<()> {
+        match self {
+            Self::Transaction(t, _) => {
                 if commit {
-                    t.commit().await
+                    D::TransactionManager::commit(t).await
                 } else {
-                    t.rollback().await
+                    D::TransactionManager::rollback(t).await
                 }
             }
             _ => Err(sqlx::Error::Protocol("missing active transaction".into())),
@@ -294,8 +323,67 @@ pub(crate) enum Conn {
     Postgres(Lease<sqlx::Postgres>),
     #[cfg(feature = "mysql")]
     MySql(Lease<sqlx::MySql>),
+    Interrupted(Dialect, Stop),
 }
 pub(crate) struct Tx(Conn);
+
+impl Drop for Tx {
+    fn drop(&mut self) {
+        match &mut self.0 {
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(c) => {
+                // An implicit drop cannot asynchronously remove a progress
+                // handler. Don't pass this worker on to the next borrower.
+                if let Lease::Transaction(pool, Some(_)) = c
+                    && sqlx::sqlite::SqliteTransactionManager::get_transaction_depth(pool) > 0
+                {
+                    pool.close_on_drop();
+                }
+                c.start_rollback();
+            }
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(c) => c.start_rollback(),
+            #[cfg(feature = "mysql")]
+            Conn::MySql(c) => c.start_rollback(),
+            Conn::Interrupted(..) => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Phase {
+    Begin,
+    Statement,
+    Stream,
+    Commit,
+    Rollback,
+}
+
+// While a driver future is pending the lease cannot safely be returned.
+// This guard also handles a caller dropping the future without signalling
+// cancellation. Detach before dropping the driver, releasing the pool slot.
+struct Flight<'a> {
+    conn: &'a mut Conn,
+    interrupted: Option<Stop>,
+}
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        let Some(reason) = self.interrupted else {
+            return;
+        };
+        let stopped = Conn::Interrupted(self.conn.dialect(), reason);
+        match std::mem::replace(self.conn, stopped) {
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(c) => c.discard(),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(c) => c.discard(),
+            #[cfg(feature = "mysql")]
+            Conn::MySql(c) => c.discard(),
+            Conn::Interrupted(..) => {}
+        }
+    }
+}
 impl Deref for Tx {
     type Target = Conn;
     fn deref(&self) -> &Conn {
@@ -309,20 +397,22 @@ impl DerefMut for Tx {
 }
 
 impl Tx {
-    // The SQLx transaction owns the outer BEGIN/COMMIT. Issue the three
-    // nested controls as text on that same connection, so dropping SQLx's
-    // transaction still rolls back everything even with an open savepoint.
+    // SQLx's transaction manager tracks the outer transaction. These local
+    // savepoints must not change its depth, so a drop rolls back everything.
     async fn control(&mut self, verb: &'static str, depth: u32) -> SqlResult<()> {
         use sqlx::Executor;
         let sql = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{verb} nuages_sp_{depth}")));
-        match &mut self.0 {
-            #[cfg(feature = "sqlite")]
-            Conn::Sqlite(c) => c.inner().execute(sql).await.map(drop),
-            #[cfg(feature = "postgres")]
-            Conn::Postgres(c) => c.inner().execute(sql).await.map(drop),
-            #[cfg(feature = "mysql")]
-            Conn::MySql(c) => c.inner().execute(sql).await.map(drop),
-        }
+        self.0
+            .run(Phase::Statement, async move |conn| match conn {
+                #[cfg(feature = "sqlite")]
+                Conn::Sqlite(c) => c.inner().execute(sql).await.map(drop),
+                #[cfg(feature = "postgres")]
+                Conn::Postgres(c) => c.inner().execute(sql).await.map(drop),
+                #[cfg(feature = "mysql")]
+                Conn::MySql(c) => c.inner().execute(sql).await.map(drop),
+                Conn::Interrupted(_, reason) => Err((*reason).into()),
+            })
+            .await
     }
 
     pub(crate) async fn savepoint(&mut self, depth: u32) -> SqlResult<()> {
@@ -355,15 +445,34 @@ impl Tx {
         }
     }
 
-    async fn finish(self, commit: bool) -> SqlResult<()> {
-        match self.0 {
-            #[cfg(feature = "sqlite")]
-            Conn::Sqlite(c) => c.finish(commit).await,
-            #[cfg(feature = "postgres")]
-            Conn::Postgres(c) => c.finish(commit).await,
-            #[cfg(feature = "mysql")]
-            Conn::MySql(c) => c.finish(commit).await,
+    async fn finish(mut self, commit: bool) -> SqlResult<()> {
+        #[cfg(feature = "sqlite")]
+        if matches!(&self.0, Conn::Sqlite(Lease::Transaction(_, Some(_)))) {
+            self.0
+                .run(Phase::Statement, async |conn| {
+                    if let Conn::Sqlite(c) = conn {
+                        c.inner().lock_handle().await?.remove_progress_handler();
+                    }
+                    Ok::<_, sqlx::Error>(())
+                })
+                .await?;
         }
+        let phase = if commit {
+            Phase::Commit
+        } else {
+            Phase::Rollback
+        };
+        self.0
+            .run(phase, async move |conn| match conn {
+                #[cfg(feature = "sqlite")]
+                Conn::Sqlite(c) => c.finish(commit).await,
+                #[cfg(feature = "postgres")]
+                Conn::Postgres(c) => c.finish(commit).await,
+                #[cfg(feature = "mysql")]
+                Conn::MySql(c) => c.finish(commit).await,
+                Conn::Interrupted(_, reason) => Err((*reason).into()),
+            })
+            .await
     }
     pub(crate) async fn commit(self) -> SqlResult<()> {
         self.finish(true).await
@@ -374,6 +483,69 @@ impl Tx {
 }
 
 impl Conn {
+    pub(crate) fn deadline(&self) -> std::result::Result<Option<&Deadline>, Stop> {
+        Ok(match self {
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(c) => c.deadline(),
+            #[cfg(feature = "postgres")]
+            Self::Postgres(c) => c.deadline(),
+            #[cfg(feature = "mysql")]
+            Self::MySql(c) => c.deadline(),
+            Self::Interrupted(_, reason) => return Err(*reason),
+        })
+    }
+
+    pub(super) async fn run<T, E: From<Stop>>(
+        &mut self,
+        phase: Phase,
+        work: impl AsyncFnOnce(&mut Self) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let deadline = self.deadline()?.cloned();
+        let mut flight = Flight {
+            conn: self,
+            interrupted: Some(Stop::Cancelled),
+        };
+        let mut started = false;
+        let result = {
+            let operation = std::pin::pin!(async {
+                started = true;
+                work(&mut *flight.conn).await
+            });
+            match &deadline {
+                Some(limit) => limit.wait(operation).await,
+                None => Ok(operation.await),
+            }
+        };
+        match result {
+            Ok(output) => {
+                // SQLite can report its progress interrupt before the timer
+                // wakes the task. Preserve the caller's reason on this path.
+                if phase != Phase::Commit
+                    && phase != Phase::Rollback
+                    && let Some(reason) = deadline.as_ref().and_then(Deadline::stopped)
+                {
+                    flight.interrupted = Some(reason);
+                    return Err(reason.into());
+                }
+                // A completed ordinary statement error can be recovered by
+                // the caller's savepoint. An unfinished cursor cannot.
+                if output.is_ok() || phase == Phase::Statement {
+                    flight.interrupted = None;
+                }
+                output
+            }
+            Err(stop) => {
+                let reason = if phase == Phase::Commit && started {
+                    Stop::CommitUnknown
+                } else {
+                    stop
+                };
+                flight.interrupted = Some(reason);
+                Err(reason.into())
+            }
+        }
+    }
+
     pub(crate) fn dialect(&self) -> Dialect {
         match self {
             #[cfg(feature = "sqlite")]
@@ -382,17 +554,19 @@ impl Conn {
             Self::Postgres(_) => Dialect::Postgres,
             #[cfg(feature = "mysql")]
             Self::MySql(_) => Dialect::MySql,
+            Self::Interrupted(dialect, _) => *dialect,
         }
     }
     #[cfg(feature = "images")]
     pub(crate) fn is_in_transaction(&self) -> bool {
         match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(c) => matches!(c, Lease::Transaction(_)),
+            Self::Sqlite(c) => matches!(c, Lease::Transaction(..)),
             #[cfg(feature = "postgres")]
-            Self::Postgres(c) => matches!(c, Lease::Transaction(_)),
+            Self::Postgres(c) => matches!(c, Lease::Transaction(..)),
             #[cfg(feature = "mysql")]
-            Self::MySql(c) => matches!(c, Lease::Transaction(_)),
+            Self::MySql(c) => matches!(c, Lease::Transaction(..)),
+            Self::Interrupted(..) => false,
         }
     }
     #[cfg(all(test, feature = "sqlite"))]
@@ -439,24 +613,68 @@ impl Pool {
         })
     }
     pub(crate) async fn begin(&self) -> SqlResult<Tx> {
-        Ok(Tx(match self {
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(p) => Conn::Sqlite(Lease::Transaction(p.begin().await?)),
-            #[cfg(feature = "postgres")]
-            Self::Postgres(p) => Conn::Postgres(Lease::Transaction(p.begin().await?)),
-            #[cfg(feature = "mysql")]
-            Self::MySql(p) => Conn::MySql(Lease::Transaction(p.begin().await?)),
-        }))
+        self.begin_with(false, None).await
     }
     pub(crate) async fn begin_write(&self) -> SqlResult<Tx> {
-        #[cfg(feature = "sqlite")]
-        #[allow(irrefutable_let_patterns)]
-        if let Self::Sqlite(p) = self {
-            return Ok(Tx(Conn::Sqlite(Lease::Transaction(
-                p.begin_with("BEGIN IMMEDIATE").await?,
-            ))));
-        }
-        self.begin().await
+        self.begin_with(true, None).await
+    }
+
+    pub(crate) async fn begin_with(
+        &self,
+        write: bool,
+        deadline: Option<&Deadline>,
+    ) -> SqlResult<Tx> {
+        let acquire = async {
+            Ok::<_, sqlx::Error>(match self {
+                #[cfg(feature = "sqlite")]
+                Self::Sqlite(p) => Conn::Sqlite(Lease::Transaction(
+                    p.acquire().await?,
+                    deadline.cloned().map(Arc::new),
+                )),
+                #[cfg(feature = "postgres")]
+                Self::Postgres(p) => Conn::Postgres(Lease::Transaction(
+                    p.acquire().await?,
+                    deadline.cloned().map(Arc::new),
+                )),
+                #[cfg(feature = "mysql")]
+                Self::MySql(p) => Conn::MySql(Lease::Transaction(
+                    p.acquire().await?,
+                    deadline.cloned().map(Arc::new),
+                )),
+            })
+        };
+        let mut conn = match deadline {
+            Some(limit) => limit.wait(acquire).await??,
+            None => acquire.await?,
+        };
+        let begin = (write && self.dialect() == Dialect::Sqlite)
+            .then(|| sqlx::SqlStr::from_static("BEGIN IMMEDIATE"));
+        conn.run(Phase::Begin, async move |conn| match conn {
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(c) => {
+                if let Lease::Transaction(pool, Some(limit)) = c {
+                    // SQLx drives SQLite on a worker thread. Dropping the
+                    // waiting future alone cannot stop a long sqlite3_step.
+                    // Only this lease holds the strong reference.
+                    let active = Arc::downgrade(limit);
+                    pool.lock_handle()
+                        .await?
+                        .set_progress_handler(1_000, move || {
+                            active
+                                .upgrade()
+                                .is_some_and(|limit| limit.stopped().is_none())
+                        });
+                }
+                c.begin(begin).await
+            }
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(c) => c.begin(begin).await,
+            #[cfg(feature = "mysql")]
+            Conn::MySql(c) => c.begin(begin).await,
+            Conn::Interrupted(_, reason) => Err((*reason).into()),
+        })
+        .await?;
+        Ok(Tx(conn))
     }
 
     pub(crate) async fn close(&self) {

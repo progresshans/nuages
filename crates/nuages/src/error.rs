@@ -68,6 +68,8 @@ pub enum Error {
     RateLimited(u64),
     #[error("request timed out")]
     Timeout,
+    #[error("request cancelled")]
+    Cancelled,
     #[error("temporarily unavailable")]
     Unavailable,
     #[error("the commit result is unknown; check the operation before retrying")]
@@ -104,6 +106,7 @@ impl Error {
             Self::NotFound => (404, "not_found"),
             Self::Method => (405, "method_not_allowed"),
             Self::Timeout => (408, "request_timeout"),
+            Self::Cancelled => (408, "request_cancelled"),
             Self::Duplicate => (409, "duplicate"),
             Self::Constraint => (409, "constraint"),
             Self::Conflict(code) => (409, code),
@@ -121,6 +124,9 @@ impl Error {
 
 impl From<sqlx::Error> for Error {
     fn from(err: sqlx::Error) -> Self {
+        if let Some(reason) = crate::deadline::interruption(&err) {
+            return reason;
+        }
         match &err {
             sqlx::Error::RowNotFound => Self::NotFound,
             sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => Self::Unavailable,

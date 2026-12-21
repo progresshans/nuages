@@ -92,6 +92,7 @@ fn title(error: &Error, ko: bool) -> &'static str {
         ),
         Error::Unavailable => ("잠시 후 다시 시도하세요.", "Service unavailable"),
         Error::Timeout => ("요청 시간이 초과되었습니다.", "Request timed out"),
+        Error::Cancelled => ("요청이 취소되었습니다.", "Request cancelled"),
         Error::Constraint => ("다른 데이터와 충돌합니다.", "Data conflict"),
         _ => (
             "요청을 처리하지 못했습니다.",

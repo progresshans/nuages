@@ -4,6 +4,8 @@
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
 compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 mod db;
+mod deadline;
+pub use deadline::Deadline;
 pub mod error;
 pub use data::{
     Date, Decimal, JsonDocument, LocalTime, ObjectId, RecordKey, Rounding, UtcDateTime, UuidKey,
@@ -44,9 +46,9 @@ pub mod prelude {
         RecordKey, Ref, Revision, Transaction, Upgrade, UuidKey, UuidRef, ValueExpr, schema,
     };
     pub use crate::{
-        Action, Admin, App, Application, Command, Context, Database, Date, Decimal, FieldAccess,
-        JsonDocument, ListView, LocalTime, Policy, QueryParam, Resource, Response, Rounding, Route,
-        User, UtcDateTime,
+        Action, Admin, App, Application, Command, Context, Database, Date, Deadline, Decimal,
+        FieldAccess, JsonDocument, ListView, LocalTime, Policy, QueryParam, Resource, Response,
+        Rounding, Route, User, UtcDateTime,
     };
     pub use crate::{Error, FieldError, Result};
     #[cfg(feature = "images")]

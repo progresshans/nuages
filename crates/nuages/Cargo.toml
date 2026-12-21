@@ -24,6 +24,8 @@ jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-b
 thiserror = "2"
 tokio.workspace = true
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio"] }
+sqlx-core = { version = "0.9.1", default-features = false }
+futures-util = { version = "0.3", default-features = false }
 url = "2"
 uuid = { version = "1", default-features = false }
 percent-encoding = "2"
