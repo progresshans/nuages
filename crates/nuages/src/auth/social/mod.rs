@@ -65,12 +65,12 @@ impl Provider {
         code: String,
         verifier: String,
         issuer: Option<String>,
-        _ask_email: bool,
+        #[cfg(feature = "github")] needs_contact: impl AsyncFnOnce(i64) -> Result<bool>,
     ) -> Result<Profile> {
         match self.kind {
             #[cfg(feature = "github")]
             Kind::Github => {
-                self.github_exchange(callback, code, verifier, issuer, _ask_email)
+                self.github_exchange(callback, code, verifier, issuer, needs_contact)
                     .await
             }
             #[cfg(any(feature = "google", feature = "microsoft"))]
@@ -321,9 +321,19 @@ impl Flow<'_> {
                 code,
                 verifier,
                 issuer,
-                self.ask_email(owner),
+                #[cfg(feature = "github")]
+                async |id| {
+                    if !self.ask_email(owner) {
+                        return Ok(false);
+                    }
+                    // This connection is returned before GitHub can be queried again.
+                    let mut conn = self.auth.pool.acquire().await?;
+                    Ok(self.subject(&mut conn, Key::Number(id)).await?.is_none())
+                },
             )
             .await?;
+        // The optional contact lookup cannot establish ownership. Resolve
+        // the current link again under the ordinary callback transaction.
         let mut tx = self.auth.pool.begin_write().await?;
         let subject = profile.subject.key()?;
         let flows = self.provider.kind.storage().flow();

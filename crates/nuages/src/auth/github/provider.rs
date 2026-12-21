@@ -119,7 +119,7 @@ impl Provider {
         code: String,
         verifier: String,
         issuer: Option<String>,
-        ask_email: bool,
+        needs_contact: impl AsyncFnOnce(i64) -> Result<bool>,
     ) -> Result<Profile> {
         if issuer.as_deref().is_some_and(|url| url != ISSUER) || code.len() > 512 {
             return Err(self.kind.denied());
@@ -160,10 +160,11 @@ impl Provider {
         {
             return Err(self.kind.denied());
         }
-        // /user's public email need not be verified. A missing grant or
-        // unavailable optional endpoint falls back to local collection.
+        // An existing link needs only the authenticated numeric subject.
+        // For signup, /user's public email need not be verified. A missing
+        // grant or unavailable endpoint falls back to local collection.
         // https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user
-        let contact = if ask_email {
+        let contact = if needs_contact(user.id).await? {
             self.github_get(&http, access, EMAILS)
                 .await
                 .ok()

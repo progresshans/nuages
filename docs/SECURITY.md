@@ -114,7 +114,7 @@ Nuages는 Microsoft 공개 클라우드의 v2.0만 지원한다. 기본 `common`
 
 - [Google](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)은 검증한 ID 토큰에서 `email_verified=true`인 Gmail 주소 또는 주소 도메인이 서명된 `hd`와 일치하는 경우만 바로 인정한다. 별칭 등은 메일로 확인한다.
 - [Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference)의 `email`은 제안값이다. `preferred_username`은 메일 주소로 대체 사용하지 않는다.
-- [GitHub](https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user)는 이메일 로그인과 소셜 가입을 모두 켠 앱의 익명 로그인에서만 `user:email` 권한을 요청한다. 확인된 기본 주소도 제안값이다. 조회 권한이 없어도 직접 입력할 수 있다.
+- [GitHub](https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user)는 이메일 로그인과 소셜 가입을 모두 켠 앱의 익명 로그인에서만 `user:email` 권한을 요청한다. 인가 요청 전에는 어느 계정이 돌아올지 알 수 없다. 콜백에서 숫자 ID가 이미 연결돼 있으면 `/user/emails` 조회를 생략한다. 처음 본 ID에서만 확인된 기본 주소를 제안하며 조회 권한이 없어도 직접 입력할 수 있다.
 - 사용자명 로그인에서는 메일 입력을 강제하지 않고 제공자 주소로 새 복구 주소를 자동 등록하지 않는다. Google이 확인한 주소가 기존 계정과 일치하면 연결을 제안한다. 미확인 주소와 표시 이름은 계정 검색에 쓰지 않는다.
 - API용 `verification_url`을 지정하면 소셜 확인 링크에는 `token`과 `provider`가 붙는다. 등록한 제공자만 선택하고 제출한 뒤 주소 표시줄과 방문 기록에서 값을 제거한다. 다른 브라우저나 다른 제공자에서 열었거나 5분을 넘겼다면 원래 브라우저에서 인증을 다시 시작한다. 메일을 다시 요청하면 이전 링크가 무효가 된다.
 
