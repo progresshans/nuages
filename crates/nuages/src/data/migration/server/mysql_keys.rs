@@ -12,6 +12,88 @@ use super::{
 };
 use crate::data::Kind;
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// InnoDB keeps an index's original comment when renaming it, and when
+/// dropping just the FK. Replay the actual physical steps, since neither
+/// the current index name nor the current column type identifies its origin.
+#[derive(Default)]
+pub(super) struct IndexOrigins(BTreeMap<String, BTreeMap<String, String>>);
+
+impl IndexOrigins {
+    pub fn resolve(&mut self, steps: &mut [Step], inverse: &mut [Step]) -> Result<()> {
+        for step in steps {
+            let table = &step.table;
+            let indexes = self.0.entry(table.clone()).or_default();
+            match &mut step.target {
+                Target::Index(name) => {
+                    // Includes CREATE INDEX and the atomic ALTER adding
+                    // both the supporting index and its foreign key.
+                    indexes.insert(name.clone(), step.marker.clone());
+                }
+                Target::Foreign {
+                    link,
+                    index: Some(name),
+                    ..
+                } => {
+                    // v3 stamps the column. A new implicit index has no
+                    // comment. A retained explicit index is left alone.
+                    if link.adding {
+                        indexes.insert(name.clone(), String::new());
+                    } else {
+                        indexes.remove(name);
+                    }
+                }
+                Target::Keys(alter) => {
+                    for old in alter.old.iter_mut().filter(|k| !k.unique) {
+                        let origin = indexes.remove(&old.name).ok_or(Error::Internal)?;
+                        let Some(comment) = &mut old.comment else {
+                            let renamed = alter
+                                .new
+                                .iter()
+                                .find(|k| k.comment.is_none() && k.columns == old.columns)
+                                .ok_or(Error::Internal)?;
+                            indexes.insert(renamed.name.clone(), origin);
+                            continue;
+                        };
+                        if *comment == origin {
+                            continue;
+                        }
+                        // Require the same marker before DROP and after
+                        // the inverse ADD. Never accept a catalog wildcard.
+                        let undo = inverse
+                            .iter_mut()
+                            .find(|s| s.table == *table)
+                            .ok_or(Error::Internal)?;
+                        let Target::Keys(restore) = &mut undo.target else {
+                            return Err(Error::Internal);
+                        };
+                        let added = restore
+                            .new
+                            .iter_mut()
+                            .find(|k| k.name == old.name)
+                            .ok_or(Error::Internal)?;
+                        comment.clone_from(&origin);
+                        added.comment = Some(origin);
+                        undo.sql = restore.statement(table, None)?;
+                    }
+                    for new in alter.new.iter().filter(|k| !k.unique) {
+                        if let Some(comment) = &new.comment {
+                            indexes.insert(new.name.clone(), comment.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+enum Clause {
+    Fixed(String),
+    AddIndex(usize),
+}
 
 struct Index {
     name: String,
@@ -33,7 +115,7 @@ pub(super) struct Alter {
     pub auto_increment: bool,
     old: Vec<Index>,
     new: Vec<Index>,
-    parts: Vec<String>,
+    parts: Vec<Clause>,
     text: Vec<Text>,
     old_checks: Vec<String>,
     new_checks: Vec<String>,
@@ -50,11 +132,15 @@ pub(super) fn compile_checks(
     };
     for rule in remove {
         let name = rule.name(table);
-        alter.parts.push(format!("DROP CHECK {}", ident(&name)));
+        alter
+            .parts
+            .push(Clause::Fixed(format!("DROP CHECK {}", ident(&name))));
         alter.old_checks.push(name);
     }
     for rule in add {
-        alter.parts.push(format!("ADD {}", rule.declaration(table)));
+        alter
+            .parts
+            .push(Clause::Fixed(format!("ADD {}", rule.declaration(table))));
         alter.new_checks.push(rule.name(table));
     }
     Ok(Step {
@@ -126,9 +212,11 @@ pub(super) fn compile(
                 } else {
                     (name, implicit)
                 };
-                alter
-                    .parts
-                    .push(format!("RENAME INDEX {} TO {}", ident(&old), ident(&new)));
+                alter.parts.push(Clause::Fixed(format!(
+                    "RENAME INDEX {} TO {}",
+                    ident(&old),
+                    ident(&new)
+                )));
                 let supporting = |name| Index {
                     name,
                     columns: key.columns.clone(),
@@ -150,14 +238,14 @@ pub(super) fn compile(
                 );
                 format!("nuages:{}", digest(sql.as_bytes()))
             };
-            let sql = if !adding {
-                format!("DROP INDEX {quoted}")
+            let clause = if !adding {
+                Clause::Fixed(format!("DROP INDEX {quoted}"))
             } else if key.unique {
-                format!("ADD CONSTRAINT {quoted} UNIQUE ({columns})")
+                Clause::Fixed(format!("ADD CONSTRAINT {quoted} UNIQUE ({columns})"))
             } else {
-                format!("ADD INDEX {quoted} ({columns}) COMMENT '{comment}'")
+                Clause::AddIndex(alter.new.len())
             };
-            alter.parts.push(sql);
+            alter.parts.push(clause);
             let indexes = if adding {
                 &mut alter.new
             } else {
@@ -215,7 +303,19 @@ pub(super) fn compile(
 
 impl Alter {
     pub fn statement(&self, table: &str, current: Option<&Catalog>) -> Result<String> {
-        let mut clauses = self.parts.clone();
+        let mut clauses = Vec::with_capacity(self.parts.len() + self.text.len());
+        for part in &self.parts {
+            clauses.push(match part {
+                Clause::Fixed(sql) => sql.clone(),
+                Clause::AddIndex(position) => {
+                    let index = &self.new[*position];
+                    let name = ident(&index.name);
+                    let columns = column_list(&index.columns);
+                    let marker = index.comment.as_deref().ok_or(Error::Internal)?;
+                    format!("ADD INDEX {name} ({columns}) COMMENT '{marker}'")
+                }
+            });
+        }
         for c in &self.text {
             let mut clause = format!("MODIFY COLUMN {}", c.definition);
             if let Some(catalog) = current {
