@@ -300,7 +300,7 @@ impl<M> Relation<M> for Option<Ref<M>> {}
 impl<M> Relation<M> for Option<UuidRef<M>> {}
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::data::Filter;
     use serde_json::json;
@@ -368,32 +368,37 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn generated_keys_round_trip_through_scopes_mixed_relations_and_batches() -> Result<()> {
-        use crate::data::{Query, Revision};
+    use crate::data::{Query, Revision};
+    #[derive(Model)]
+    #[model(name="venue.Pass",table="venue_pass",scope=room)]
+    struct Pass {
+        id: UuidKey<Self>,
+        #[column(on_delete=Restrict)]
+        room: UuidRef<Room>,
+        #[column(on_delete=Restrict)]
+        booking: Ref<Booking>,
+        label: String,
+        version: Revision,
+    }
 
-        #[derive(Model)]
-        #[model(name="venue.Pass",table="venue_pass",scope=room)]
-        struct Pass {
-            id: UuidKey<Self>,
-            #[column(on_delete=Restrict)]
-            room: UuidRef<Room>,
-            #[column(on_delete=Restrict)]
-            booking: Ref<Booking>,
-            label: String,
-            version: Revision,
-        }
-
-        let root = tempfile::tempdir()?;
-        let project = crate::App::new("venue")
-            .model::<Room>()
+    pub(in crate::data) fn register(app: crate::App) -> crate::App {
+        app.model::<Room>()
             .model::<Seat>()
             .model::<Booking>()
             .model::<Pass>()
-            .project(root.path())?;
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn generated_keys_round_trip_through_scopes_mixed_relations_and_batches() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = register(crate::App::new("venue")).project(root.path())?;
         project.migrations().make()?;
         project.migration_command("apply").await?;
+        exercise(&project).await
+    }
+
+    pub(in crate::data) async fn exercise(project: &crate::Project) -> Result<()> {
         let app = project.start().await?;
         let mut tx = app.transaction().await?;
         let create = |name: &str| vec![Room::NAME.set(name.to_owned())];
