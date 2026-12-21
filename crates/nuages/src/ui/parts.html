@@ -53,7 +53,7 @@
 {% if item.display_fields %}
 <dl class="attributes">
   {% for field in item.display_fields %}
-  {% if field.value != item.display_label and not (field.name == 'id' and item.display_label == '#' ~ field.value) %}
+  {% if not field.heading %}
   <div>
     <dt>{{ field_label(field.name, field.label) }}</dt>
     <dd>{{ field_value(field) }}</dd>
