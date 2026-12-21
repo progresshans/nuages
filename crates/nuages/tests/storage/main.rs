@@ -1,4 +1,5 @@
 //! Exercise only the public storage API from an application crate.
+mod account_identity;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod admin;
 #[cfg(all(feature = "sqlite", feature = "html"))]

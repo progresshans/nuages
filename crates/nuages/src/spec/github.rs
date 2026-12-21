@@ -19,7 +19,7 @@ fn ticket() -> Value {
 }
 
 impl Github {
-    pub(super) fn responses(self) -> Value {
+    pub(super) fn responses(self,uuid_account:bool) -> Value {
         match self {
             Self::Start => success(
                 "200",
@@ -40,7 +40,7 @@ impl Github {
                 }),
             ),
             Self::Confirm => {
-                let mut result = Operation::Session.responses();
+                let mut result = Operation::Session.responses(uuid_account);
                 result["200"]["description"] = "Sign-in succeeded. Use the new session.".into();
                 result["204"] = json!({"description":"Link installed. Sign in again."});
                 result

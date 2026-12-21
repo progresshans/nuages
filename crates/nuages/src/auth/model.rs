@@ -8,7 +8,7 @@ use super::{Accounts, Error, Result, SCHEMA};
 use crate::db::Dialect;
 use crate::{
     User,
-    data::{Entity, Ref},
+    data::{Entity, Kind, Ref, UuidRef},
 };
 
 #[derive(Clone, Copy)]
@@ -16,17 +16,25 @@ pub(super) struct UserModel {
     pub id: TypeId,
     reference: TypeId,
     optional_reference: TypeId,
-    key_kind: crate::data::Kind,
-    table: &'static str,
-    columns: &'static [&'static str],
+    pub(super) key_kind: Kind,
+    pub(super) table: &'static str,
+    pub(super) columns: &'static [&'static str],
 }
 
 impl UserModel {
     pub fn of<M: Entity>() -> Self {
+        let (reference, optional_reference) = if M::KEY_KIND == Kind::UuidKey {
+            (
+                TypeId::of::<UuidRef<M>>(),
+                TypeId::of::<Option<UuidRef<M>>>(),
+            )
+        } else {
+            (TypeId::of::<Ref<M>>(), TypeId::of::<Option<Ref<M>>>())
+        };
         Self {
             id: TypeId::of::<M>(),
-            reference: TypeId::of::<Ref<M>>(),
-            optional_reference: TypeId::of::<Option<Ref<M>>>(),
+            reference,
+            optional_reference,
             key_kind: M::KEY_KIND,
             table: M::TABLE,
             columns: M::COLUMNS,
@@ -44,15 +52,26 @@ impl Accounts {
         self
     }
 
+    /// The account table referenced by application models.
     pub fn user_table(&self) -> &'static str {
-        self.model.table
+        self.public_model().table
+    }
+
+    pub(crate) fn account_type(&self) -> TypeId {
+        self.public_model().id
+    }
+
+    fn public_model(&self) -> UserModel {
+        self.identity
+            .filter(|i| i.active)
+            .map_or(self.model, |i| i.public)
     }
 
     pub(crate) fn reference_type(&self, nullable: bool) -> TypeId {
         if nullable {
-            self.model.optional_reference
+            self.public_model().optional_reference
         } else {
-            self.model.reference
+            self.public_model().reference
         }
     }
 
@@ -63,7 +82,7 @@ impl Accounts {
 
 /// Identifiers entering runtime SQL must come from this checked descriptor.
 /// Double quotes are also identifiers in the configured MySQL ANSI_QUOTES mode.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct UserTable(Option<Arc<str>>);
 
 impl UserTable {
@@ -88,7 +107,7 @@ impl UserTable {
         Self::custom(model.table)
     }
 
-    fn custom(name: &str) -> Result<Self> {
+    pub(super) fn custom(name: &str) -> Result<Self> {
         let lower = name.to_ascii_lowercase();
         let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');

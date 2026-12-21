@@ -570,6 +570,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 number: page,
                 size: self.size,
             }),
+            Some(ctx.auth()?),
         )
         .await?;
         let more = events.len() > self.size as usize;

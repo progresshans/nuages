@@ -4,7 +4,9 @@ use crate::{
     Application, Context, Deadline, Error, Result,
     app::Runtime,
     auth::Actor,
-    data::{Column, Entity, Filter, Key, Model, Query, RecordKey, Ref, Transaction},
+    data::{
+        AccountRef, Column, Entity, Filter, Key, Model, Query, RecordKey, Transaction, UuidKey,
+    },
     db::TxMode,
     effects::Event,
     operations::log::LocalCommand,
@@ -157,13 +159,34 @@ impl Application {
         user: Key<M>,
         deadline: Option<&Deadline>,
     ) -> Result<Command> {
+        self.start_local(user.get(), deadline, |actor| {
+            actor.key_for::<M>() == Some(user)
+        })
+        .await
+    }
+
+    /// Start a trusted local command using a UUID account's public key.
+    /// Both the registered Rust marker and live mapping must still match
+    /// when the current account is locked.
+    pub async fn command_uuid<M: Entity>(&self, user: UuidKey<M>) -> Result<Command> {
+        let id = self.auth()?.uuid_principal(user).await?;
+        self.start_local(id, None, |actor| actor.uuid_key_for::<M>() == Some(user))
+            .await
+    }
+
+    async fn start_local(
+        &self,
+        principal: i64,
+        deadline: Option<&Deadline>,
+        matches: impl FnOnce(&Actor) -> bool,
+    ) -> Result<Command> {
         let mut local = LocalCommand::new();
         let mut command = self
             .state
-            .command(user.get(), None, local.id.clone(), TxMode::Write, deadline)
+            .command(principal, None, local.id.clone(), TxMode::Write, deadline)
             .await
             .inspect_err(|error| local.failed(error))?;
-        if command.actor.key_for::<M>() != Some(user) {
+        if !matches(&command.actor) {
             local.failed(&Error::Forbidden);
             return Err(Error::Forbidden);
         }
@@ -237,7 +260,7 @@ impl Command {
     pub async fn membership<Root: Model, Member: Model, Account: Entity>(
         &mut self,
         organization: impl RecordKey<Root>,
-        user: Column<Member, Ref<Account>>,
+        user: Column<Member, impl AccountRef<Account>>,
         active: Column<Member, bool>,
     ) -> Result<Member> {
         self.tx

@@ -469,6 +469,15 @@ impl Schema {
         self.models.values().find(|t| t.name == name)
     }
 
+    pub(super) fn uuid_identity(&self) -> Result<Option<&str>> {
+        self.modules
+            .get("uuid_identity")
+            .and_then(|sql| statements(sql).next())
+            .map(module_object)
+            .transpose()
+            .map(|entry| entry.and_then(|(name, table)| table.then_some(name)))
+    }
+
     /// A scoped FK has two ordered column pairs. The scope field names may
     /// differ on the two models; only the organization table must coincide.
     pub(super) fn scope_pair<'a>(
@@ -480,10 +489,10 @@ impl Schema {
             return Ok(None);
         };
         let target_model = self.table(target);
-        // Module tables such as the configured account table retain integer
-        // identities. UUID references require a registered UUID-keyed model.
+        let public_account = self.uuid_identity()?;
         let key = match target_model {
             Some(table) => table.column("id")?.kind,
+            None if public_account == Some(target) => Kind::UuidKey,
             None if field.kind == Kind::UuidRef => {
                 return Err(Error::Schema(format!(
                     "{}.{} requires a registered UUID-keyed model for {target}",
@@ -536,7 +545,7 @@ impl Schema {
             .and_then(|sql| statements(sql).next())
             .map(module_object)
             .transpose()?;
-        if account != Some((target, true)) {
+        if account != Some((target, true)) && public_account != Some(target) {
             return Err(fail());
         }
         Ok(None)

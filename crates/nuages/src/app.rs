@@ -73,7 +73,7 @@ impl Registry {
         self.memberships.push(MembershipPlan {
             root: TypeId::of::<Root>(),
             member: TypeId::of::<Member>(),
-            account: TypeId::of::<crate::data::Ref<Account>>(),
+            account: TypeId::of::<Account>(),
             name: Member::NAME,
         });
         Ok(())
@@ -413,7 +413,7 @@ impl App {
             for plan in &reg.memberships {
                 if !storage.contains(&plan.root)
                     || !storage.contains(&plan.member)
-                    || accounts.reference_type(false) != plan.account
+                    || accounts.account_type() != plan.account
                 {
                     return Err(Error::Schema(format!(
                         "{} requires a storage-only organization and membership using the configured account type",
@@ -423,12 +423,22 @@ impl App {
             }
             accounts.bind_tokens(&public_origin, &reg.endpoints)?;
             for m in reg.models.values() {
+                if accounts.uses_uuid()
+                    && m.fields
+                        .iter()
+                        .any(|f| f.target == Some(accounts.principal_table()))
+                {
+                    return Err(Error::Schema(format!(
+                        "{} must use UUID references to the public account table",
+                        m.rust_name
+                    )));
+                }
                 for f in m
                     .fields
                     .iter()
                     .filter(|f| f.from_actor || !f.related.is_empty())
                 {
-                    if f.kind != Kind::Ref
+                    if !f.kind.is_ref()
                         || f.target != Some(accounts.user_table())
                         || (m.account_reference)(f.name)
                             != Some(accounts.reference_type(f.nullable))
@@ -444,6 +454,9 @@ impl App {
             #[cfg(feature = "mfa")]
             if accounts.staff_mfa_enabled() {
                 migrations = migrations.module("staff_mfa", crate::auth::STAFF_MFA_SCHEMA);
+            }
+            if let Some(schema) = accounts.identity_schema()? {
+                migrations = migrations.module("uuid_identity", schema);
             }
             if accounts.api_tokens_enabled() {
                 migrations = migrations.module("api_tokens", crate::auth::TOKEN_SCHEMA);
@@ -788,6 +801,16 @@ impl Project {
             .await
     }
 
+    async fn account_identities(&self, pool: &Pool, apply: bool) -> Result<()> {
+        if let Some(accounts) = &self.accounts {
+            let audit = self.definition.commands
+                || self.definition.audit_scopes
+                || self.models.values().any(|m| m.audit);
+            accounts.reconcile_identity(pool, apply, audit).await?;
+        }
+        Ok(())
+    }
+
     pub async fn migration_command(&self, name: &str) -> Result<String> {
         if name == "make" {
             return Ok(self
@@ -813,7 +836,23 @@ impl Project {
             Open::Inspect
         };
         let pool = self.connect(mode).await?;
-        let result = pool.migrate(&self.migrations, name).await;
+        let result = async {
+            let mut result = pool.migrate(&self.migrations, name).await?;
+            if let Some(accounts) = &self.accounts
+                && let Some(plan) = accounts.identity_plan()
+            {
+                match name {
+                    "apply" => self.account_identities(&pool, true).await?,
+                    "plan" => result.push_str(&format!("\n-- {plan}\n")),
+                    "status" => {
+                        result.push_str(&format!("\n{}\n", accounts.identity_status(&pool).await?))
+                    }
+                    _ => {}
+                }
+            }
+            Ok(result)
+        }
+        .await;
         pool.close().await;
         result
     }
@@ -823,6 +862,10 @@ impl Project {
         if let Err(e) = pool.migrate(&self.migrations, "check").await {
             pool.close().await;
             return Err(e);
+        }
+        if let Err(error) = self.account_identities(&pool, false).await {
+            pool.close().await;
+            return Err(error);
         }
         if self.accounts.is_some() || cfg!(feature = "images") {
             private_dir(&self.root.join(".local"))?;
@@ -925,6 +968,7 @@ impl Application {
             resource,
             ObjectId::Integer(Key::new(id)?),
             self.state.audit_scopes,
+            self.state.auth.as_ref(),
         )
         .await
     }
@@ -941,6 +985,7 @@ impl Application {
             resource,
             id.object_id(),
             self.state.audit_scopes,
+            self.state.auth.as_ref(),
         )
         .await
     }

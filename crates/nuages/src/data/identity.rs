@@ -156,6 +156,9 @@ impl<'de> Deserialize<'de> for ObjectId {
 pub struct UuidKey<M>(Uuid, PhantomData<fn() -> M>);
 
 impl<M> UuidKey<M> {
+    pub(crate) fn typed<T>(self) -> UuidKey<T> {
+        UuidKey(self.0, PhantomData)
+    }
     pub fn new_v4() -> Result<Self> {
         let mut bytes = [0_u8; 16];
         OsRng
@@ -289,6 +292,22 @@ impl<M: Entity> Store for UuidRef<M> {
     }
     fn json(&self) -> Json {
         self.id().json()
+    }
+}
+
+// Both account key types resolve from a freshly authenticated actor.
+// Optional foreign keys cannot establish an organization membership.
+pub trait AccountRef<M: Entity>: Store + Send + Sync + 'static {
+    fn for_actor(actor: &crate::auth::Actor) -> Option<Self>;
+}
+impl<M: Entity> AccountRef<M> for Ref<M> {
+    fn for_actor(actor: &crate::auth::Actor) -> Option<Self> {
+        actor.key_for().map(Self::new)
+    }
+}
+impl<M: Entity> AccountRef<M> for UuidRef<M> {
+    fn for_actor(actor: &crate::auth::Actor) -> Option<Self> {
+        actor.uuid_key_for().map(Self::new)
     }
 }
 

@@ -17,7 +17,7 @@ use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use decimal::{Decimal, Rounding};
 pub use document::JsonDocument;
-pub(crate) use identity::Relation;
+pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use migration::{Backfill, BackfillPlan, BackfillStatus, BackfillStep, Migrations, Upgrade};
 #[doc(hidden)]

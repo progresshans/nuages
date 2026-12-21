@@ -123,7 +123,7 @@ impl Auth {
         let site = serde_json::to_string(&(
             origin,
             &provider.client_id,
-            self.config.user_table(),
+            self.config.principal_table(),
             self.config.email_login(),
         ))?;
         Ok(Flow {

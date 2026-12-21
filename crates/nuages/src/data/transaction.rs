@@ -1,7 +1,7 @@
 use std::{any::TypeId, borrow::Cow, collections::HashSet, sync::Arc};
 
 use super::{
-    Assignment, Column, Entity, Kind, Model, Page, Query, RecordKey, Ref, Revision, Store,
+    AccountRef, Assignment, Column, Entity, Kind, Model, Page, Query, RecordKey, Revision, Store,
     query::{self, Scope},
 };
 use crate::{
@@ -122,7 +122,7 @@ impl Transaction {
 
     /// Check the same declaration at resource assembly and for ad-hoc commands.
     pub(crate) fn validate_membership<Root: Model, Member: Model, Account: Entity>(
-        user: Column<Member, Ref<Account>>,
+        user: Column<Member, impl AccountRef<Account>>,
         active: Column<Member, bool>,
     ) -> Result<()> {
         if Root::AUDIT_REQUIRED || Member::AUDIT_REQUIRED {
@@ -142,9 +142,10 @@ impl Transaction {
         }
         let identity = query::registered::<Member>(user.field())?;
         let enabled = query::registered::<Member>(active.field())?;
-        if Account::KEY_KIND != Kind::Key
-            || identity.kind != Kind::Ref
-            || identity.nullable
+        if !matches!(
+            (identity.kind, Account::KEY_KIND),
+            (Kind::Ref, Kind::Key) | (Kind::UuidRef, Kind::UuidKey)
+        ) || identity.nullable
             || identity.target != Some(Account::TABLE)
             || identity.target_columns != Account::COLUMNS
             || identity.name == scope
@@ -169,7 +170,7 @@ impl Transaction {
         &mut self,
         actor: &crate::auth::Actor,
         organization: impl RecordKey<Root>,
-        user: Column<Member, Ref<Account>>,
+        user: Column<Member, impl AccountRef<Account>>,
         active: Column<Member, bool>,
     ) -> Result<Member> {
         let candidate = self.scope_for::<Root>(organization).and_then(|scope| {
@@ -180,9 +181,9 @@ impl Transaction {
         // leave a route able to keep working under its previous scope.
         self.deny_membership();
         let candidate = candidate?;
-        let account = actor.key_for::<Account>().ok_or(Error::Forbidden)?;
+        let account = AccountRef::<Account>::for_actor(actor).ok_or(Error::Forbidden)?;
         Self::validate_membership::<Root, Member, Account>(user, active)?;
-        let query = Query::new(user.belongs_to(account))
+        let query = Query::new(user.eq(account))
             .filter(active.eq(true))
             .in_scope(Some(candidate))?;
         let member = query.single(&mut self.inner, !self.read_only).await?;
