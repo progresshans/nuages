@@ -9,6 +9,8 @@ use crate::{
     error::{Error, Result},
 };
 
+mod savepoint;
+
 /// Application-owned storage transaction. Only models registered for direct
 /// storage are accessible, including inside relationship predicates. Mounted
 /// resources and audited models must use their policy-aware service commands.
@@ -20,6 +22,9 @@ pub struct Transaction {
     storage: Arc<HashSet<TypeId>>,
     scope: Option<Scope>,
     read_only: bool,
+    // Allocation identity distinguishes frames at the same nesting depth.
+    active_savepoint: Option<Arc<u32>>,
+    callbacks: Vec<Box<dyn FnOnce() + Send>>,
     #[cfg(feature = "images")]
     pub(crate) media: Option<crate::media::Media>,
     pub(crate) rollback_only: bool,
@@ -40,6 +45,8 @@ impl Transaction {
             storage,
             scope: None,
             read_only,
+            active_savepoint: None,
+            callbacks: Vec::new(),
             #[cfg(feature = "images")]
             media: None,
             rollback_only: false,
@@ -244,12 +251,23 @@ impl Transaction {
         query.delete(&mut self.inner, id, expected).await
     }
 
-    pub async fn commit(self) -> Result<()> {
-        if self.rollback_only {
+    pub async fn commit(mut self) -> Result<()> {
+        if self.rollback_only || self.active_savepoint.is_some() {
             self.inner.rollback().await?;
             return Err(Error::Storage);
         }
-        self.inner.commit().await.map_err(|_| Error::CommitUnknown)
+        if !self.callbacks.is_empty()
+            && let Err(error) = self.inner.check_for_hooks().await
+        {
+            self.inner.rollback().await?;
+            return Err(error.into());
+        }
+        self.inner
+            .commit()
+            .await
+            .map_err(|_| Error::CommitUnknown)?;
+        savepoint::run_callbacks(self.callbacks);
+        Ok(())
     }
 
     pub async fn rollback(self) -> Result<()> {
@@ -290,6 +308,13 @@ async fn read_only_transactions_reject_writes_and_locks_while_a_writer_is_active
         assert!(matches!(result, Err(Error::Forbidden)));
     }
     assert!(tx.is_read_only());
+    tx.savepoint(async |inner| {
+        assert!(inner.is_read_only());
+        forbidden(inner.after_commit(|| panic!("read-only hook")));
+        forbidden(inner.insert(values()).await);
+        Ok(())
+    })
+    .await?;
     assert_eq!(tx.one(&all).await?.quantity, 5);
     forbidden(tx.lock(&all, id).await);
     forbidden(tx.lock_one(&all).await);

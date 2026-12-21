@@ -99,6 +99,8 @@ pub fn app() -> App {
 
 서비스 경로에서는 `.uuid("reservation")`을 선언하고 `ctx.path_uuid::<Reservation>("reservation")?`로 키를 읽는다. 계정 권한을 확인한 서비스 명령의 [첨부·감사 예제](../crates/nuages/tests/storage/uuid_service.rs)는 같은 키를 이미지, 이력과 알림까지 전달한다.
 
+서비스는 [저장점과 커밋 후 처리](DATABASES.md#p9-트랜잭션과-취소)를 사용해 선택 작업을 분리할 수 있다. `cmd.savepoint(async |inner| …)` 안에서 등록한 `inner.after_commit(…)`은 최상위 커밋이 확인됐을 때만 실행된다.
+
 ## 3. 일반 모델과 게시글
 
 작성자·버전·감사가 필요 없는 모델은 [저장 전용 Tag](MODELS.md#앱에-저장-전용-tag-등록하기)처럼 `App::model`로 등록한다. 웹에서 사용할 모델은 `Resource`를 통해 등록한다. 두 예제 모두 매크로가 읽은 필드와 키를 ORM 및 마이그레이션에 사용한다.

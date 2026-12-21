@@ -125,6 +125,24 @@ impl Command {
         &self.request_id
     }
 
+    /// Run part of this command under a savepoint with the same actor,
+    /// request, access rules and organization. An error discards this
+    /// part's audits, notices, callbacks and staged attachments together.
+    /// See [Transaction::savepoint] for cancellation and rollback semantics.
+    pub async fn savepoint<T>(
+        &mut self,
+        work: impl AsyncFnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(feature = "images")]
+        let keep = self.attachments.len();
+        let result = Transaction::savepoint_for(self, |cmd| &mut cmd.tx, work).await;
+        #[cfg(feature = "images")]
+        if result.is_err() {
+            self.attachments.truncate(keep);
+        }
+        result
+    }
+
     /// Save a successful action on an in-scope object. An event is only
     /// deliverable after commit. A failed record poisons the transaction.
     pub async fn record<M: Model>(
