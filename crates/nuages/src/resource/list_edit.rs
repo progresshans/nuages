@@ -257,11 +257,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let done = Response::redirect(&self.listing_link(ctx, "list")?)?;
         let mut tx = ctx.state.transaction().await?;
         // Lock in primary-key order. The page snapshot never authorizes the
-        // actual mutation. stage_edit verifies current membership and row
+        // actual mutation. The command verifies current membership and row
         // access again under the write lock, including the submitted version.
         for (id, values) in changes {
             let key = M::Id::from_object_id(id)?;
-            match self.stage_edit(tx, ctx, key, &values, columns).await {
+            match self
+                .stage(
+                    tx,
+                    ctx,
+                    Some(key),
+                    super::command::Mutation::ListEdit(&values, columns),
+                    true,
+                )
+                .await
+            {
                 Ok((next, _)) => tx = next,
                 Err(
                     error @ (Error::Validation(_)

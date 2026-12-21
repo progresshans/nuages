@@ -13,6 +13,7 @@ use crate::{
 pub(super) enum Mutation<'a> {
     Create(&'a Fields),
     Edit(&'a Fields),
+    ListEdit(&'a Fields, &'a [&'static crate::data::Field]),
     Delete,
     Transition(Action, &'a Fields),
     #[cfg(feature = "images")]
@@ -112,7 +113,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 let mut is_text = ctx.form;
                 let incoming = match mutation {
-                    Mutation::Transition(_, item) | Mutation::Edit(item) => item,
+                    Mutation::Transition(_, item)
+                    | Mutation::Edit(item)
+                    | Mutation::ListEdit(item, _) => item,
                     Mutation::Delete if !ctx.form => {
                         is_text = true;
                         &ctx.query
@@ -138,7 +141,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     if ctx.form { "version" } else { field.name }
                 });
-                if !matches!(mutation, Mutation::Edit(_)) {
+                if !matches!(mutation, Mutation::Edit(_) | Mutation::ListEdit(..)) {
                     input::only(incoming, revision.as_slice())?;
                 }
                 let version = expected(incoming, is_text, revision)?;
@@ -159,8 +162,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     (id, "delete", vec![], version, true, false)
                 } else {
                     let (action_name, submitted, updated, notify) =
-                        if matches!(mutation, Mutation::Edit(_)) {
-                            let inputs = self.bind(&actor, Some(&current), incoming, ctx.form)?;
+                        if matches!(mutation, Mutation::Edit(_) | Mutation::ListEdit(..)) {
+                            let inputs = if let Mutation::ListEdit(_, columns) = mutation {
+                                if !admin || !self.list_editable(Some(&actor), Some(&current)) {
+                                    return Err(Error::Forbidden);
+                                }
+                                self.bind_selected(
+                                    &actor,
+                                    Some(&current),
+                                    incoming,
+                                    true,
+                                    Some(columns),
+                                )?
+                            } else {
+                                self.bind(&actor, Some(&current), incoming, ctx.form)?
+                            };
                             self.check_relations(tx.connection_mut(), &actor, &inputs)
                                 .await?;
                             let fields =

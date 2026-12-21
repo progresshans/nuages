@@ -163,11 +163,26 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         input: &Fields,
         form: bool,
     ) -> Result<Bound<M>> {
+        self.bind_selected(actor, row, input, form, None)
+    }
+
+    /// List editors submit a partial set of HTML controls. Missing values,
+    /// including booleans, must not rewrite unrelated columns.
+    pub(super) fn bind_selected(
+        &self,
+        actor: &Actor,
+        row: Option<&M>,
+        input: &Fields,
+        form: bool,
+        columns: Option<&[&Field]>,
+    ) -> Result<Bound<M>> {
         let create = row.is_none();
         let fields = Self::access(Some(actor), row);
         let extra = self.rules.inputs(create);
         let accepts = |f: &Field| {
-            fields.permits_input(f, create) && self.rules.options(f).writable(f, create)
+            columns.is_none_or(|allowed| allowed.contains(&f))
+                && fields.permits_input(f, create)
+                && self.rules.options(f).writable(f, create)
         };
         if input.keys().any(|key| {
             if extra.is_some_and(|e| e.accepts(key)) {
@@ -249,10 +264,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 } else {
                     decode(&field, value)
                 }
-            } else if form && f.kind == Kind::Bool && !f.nullable && !options.required(create) {
+            } else if form
+                && columns.is_none()
+                && f.kind == Kind::Bool
+                && !f.nullable
+                && !options.required(create)
+            {
                 Ok(Value::Bool(false))
             } else {
-                if options.required(create) || (create || form) && f.required_on_create() {
+                if options.required(create)
+                    || (create || (form && columns.is_none())) && f.required_on_create()
+                {
                     errors.push(FieldError::new(name, "required"));
                 }
                 continue;
