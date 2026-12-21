@@ -203,7 +203,7 @@ let page = tx.page(&query, 1, 10).await?;
 - 조건식은 참·거짓·비교·논리 조합·NULL 판정·관계 존재를 구분한다. 필수 범위는 외부 OR로 풀 수 없는 최상단 AND 조건이다. 빈 IN은 거짓으로 처리한다. 부정과 nullable 컬럼은 SQL의 세 값 논리를 임의로 뒤집지 않는다.
 - SQL 식별자는 등록된 모델과 열에서만 얻고 방언에 맞게 인용한다. 값은 바인딩한다. 임의 쿼리 문자열을 필터 문법이나 SQL 식별자로 사용하지 않는다.
 - `get`은 기본 키가 범위 안에 없으면 `Error::NotFound`를 반환한다. 조건으로 한 건을 요구하는 `one`은 결과가 둘 이상이면 `Error::MultipleObjects`를 반환한다. `first`는 안정 정렬 후 선택값을 반환한다.
-- `page`는 범위·필터를 적용한 뒤 유일한 보조 정렬 키를 더한다. 기본은 한 행을 더 읽어 다음 페이지 유무를 얻는다. 전체 건수는 요청 시에만 조회한다. 깊은 페이지를 위해 정렬·방향·필터 범위에 묶인 커서를 별도로 설계한다.
+- `page`는 범위·필터를 적용한 뒤 유일한 보조 정렬 키를 더한다. 기본은 한 행을 더 읽어 다음 페이지 유무를 얻는다. 전체 건수는 요청 시에만 조회한다. 깊은 페이지에는 [커서 조회](#커서로-다음-페이지-읽기)를 사용할 수 있다.
 - 게시판은 작성자 이름을 JOIN으로 함께 읽고 권한 범위 안의 초안 수를 집계한다. 작성자별로 보이는 글이 있는지 확인하는 EXISTS는 [ORM 테스트](../crates/nuages/src/data/tests.rs)에 있다.
 
 ### 한 트랜잭션에서 여러 행을 변경할 때
@@ -215,6 +215,14 @@ let page = tx.page(&query, 1, 10).await?;
 ### P9 복합 조회와 집계
 
 [조회 조건](../crates/nuages/src/data/query.rs)은 동등·IN·NULL·문자열 포함·참조·논리 조합·관계 EXISTS와 [순서·범위 비교](../crates/nuages/src/data/query/comparison.rs)를 제공한다. `Session::REMAINING.between(1, 5)`는 양끝을 포함한다. `lt`, `lte`, `gt`, `gte`는 값 하나를 받으며 `Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY)`는 같은 모델과 타입의 두 열을 비교한다. 선택 열의 비교에도 값 자체를 넘긴다. NULL은 `is_null()`과 `is_not_null()`로 확인한다. `ne`와 `!`는 SQL의 NULL 논리를 따른다. 저장 하한은 조회 경계값을 제한하지 않는다. [세 엔진 사용 예](../crates/nuages/tests/storage/comparisons.rs)
+
+#### 커서로 다음 페이지 읽기
+
+`tx.cursor_page(&query, &key, after, size).await?`는 OFFSET 없이 마지막 정렬값 뒤를 읽는다. 첫 요청은 `after = None`, 다음 요청은 받은 `page.next.as_deref()`를 넘긴다. `next`가 없으면 마지막 페이지다. 일반 페이지와 마찬가지로 한 행을 더 읽고 기본 키를 마지막 순서로 보완하며, NULL은 양방향 모두 마지막이다.
+
+[커서](../crates/nuages/src/data/query/cursor.rs)는 실제 필터·바인딩 값, 모델, 정렬 순서와 조직을 포함해 HMAC으로 인증한다. 이 키는 인가를 대신하지 않는다. 매번 호출자의 현재 권한으로 쿼리를 다시 만들고 조직을 확인한다. 변경된 조건에 예전 커서를 보내면 `Error::Invalid("cursor")`다. `CursorKey::new`에는 앱이 별도로 관리하는 32바이트 비밀을 사용한다. `CursorKey::generate()?`로 실행 시 준비한 키는 해당 인스턴스에서만 유효하다.
+
+토큰의 경계값은 암호화하지 않는다. 비공개 열이나 JSON 문서로 커서를 만들 수 없다. 클라이언트에게 정렬값을 보여 줄 수 없는 경우 서버 내부에서 커서를 보관한다. [경계 행 삭제와 삽입 검사](../crates/nuages/tests/storage/seek.rs)처럼 앞쪽 행의 위치가 달라져도 마지막 값에서 계속한다. 읽는 도중 정렬값 자체가 바뀌는 경우까지 고정하는 스냅샷은 아니다.
 
 #### 관계별 읽기와 페이지
 

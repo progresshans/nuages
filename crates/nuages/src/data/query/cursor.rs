@@ -1,0 +1,179 @@
+//! Forward-only keyset pagination. A cursor captures the last sort tuple,
+//! not the whole result set or a connection. Every call reapplies the query.
+use super::{
+    Field, Json, Kind, Model, Query, Scalar, Sql, bind, decode_page, ident, registered, scalar,
+};
+use crate::{Error, Result, data::Transaction};
+use hmac::{Hmac, KeyInit, Mac};
+use rand::{RngCore, rngs::OsRng};
+use sha2::{Digest, Sha256};
+
+/// An application-managed secret for authenticating pagination positions.
+/// Share it across replicas and keep it separate from other credentials.
+/// Tokens reveal the public sort values. They do not authorize a read.
+pub struct CursorKey([u8; 32]);
+
+impl CursorKey {
+    pub fn new(key: [u8; 32]) -> Self {
+        Self(key)
+    }
+    /// Useful for local apps. A restart invalidates tokens from this key.
+    pub fn generate() -> Result<Self> {
+        let mut bytes = [0; 32];
+        OsRng
+            .try_fill_bytes(&mut bytes)
+            .map_err(|_| Error::Unavailable)?;
+        Ok(Self(bytes))
+    }
+}
+
+pub struct CursorPage<M> {
+    pub items: Vec<M>,
+    pub next: Option<String>,
+}
+type Signer = Hmac<Sha256>;
+const INVALID: Error = Error::Invalid("cursor");
+type Sort = (&'static Field, bool);
+
+fn order<M: Model>(query: &Query<M>) -> Result<Vec<Sort>> {
+    let mut fields = Vec::new();
+    for sort in &query.order {
+        let field = registered::<M>(sort.field())?;
+        fields.push((field, sort.descending()));
+        if field.kind.is_key() {
+            break;
+        }
+    }
+    if fields.last().is_none_or(|(f, _)| !f.kind.is_key()) {
+        fields.push((M::field("id")?, false));
+    }
+    if fields
+        .iter()
+        .any(|(f, _)| !M::COLUMNS.contains(&f.column) || f.kind == Kind::Document)
+    {
+        return Err(Error::Invalid("cursor requires visible, ordered columns"));
+    }
+    Ok(fields)
+}
+
+fn signer<M: Model>(
+    key: &CursorKey,
+    query: &Query<M>,
+    sql: &Sql,
+    fields: &[Sort],
+) -> Result<Signer> {
+    let mut mac = Signer::new_from_slice(&key.0).map_err(|_| Error::Internal)?;
+    mac.update(b"nuages/page/v1");
+    mac.update(&sql.bound_digest()?);
+    let organization = query.organization.map(|scope| (scope.table, scope.key));
+    let sort = fields
+        .iter()
+        .map(|(f, d)| (f.column, f.kind, f.nullable, d))
+        .collect::<Vec<_>>();
+    mac.update(&Sha256::digest(serde_json::to_vec(&(
+        M::NAME,
+        M::TABLE,
+        organization,
+        sort,
+    ))?));
+    Ok(mac)
+}
+
+fn encode<M: Model>(mut mac: Signer, fields: &[Sort], row: &M) -> Result<String> {
+    let data = serde_json::to_vec(&fields.iter().map(|(f, _)| row.value(f)).collect::<Vec<_>>())?;
+    mac.update(&data);
+    Ok(format!(
+        "{}.{}",
+        hex::encode(mac.finalize().into_bytes()),
+        hex::encode(data)
+    ))
+}
+fn decode(mut mac: Signer, fields: &[Sort], token: &str) -> Result<Vec<Scalar>> {
+    let (tag, body) = token.split_once('.').ok_or(INVALID)?;
+    let mut signature = [0; 32];
+    hex::decode_to_slice(tag, &mut signature).map_err(|_| INVALID)?;
+    let bytes = hex::decode(body).map_err(|_| INVALID)?;
+    mac.update(&bytes);
+    mac.verify_slice(&signature).map_err(|_| INVALID)?;
+    let values: Vec<Json> = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    if fields.len() != values.len() {
+        return Err(INVALID);
+    }
+    fields
+        .iter()
+        .zip(values)
+        .map(|((f, _), v)| scalar(f, v).map_err(|_| INVALID))
+        .collect()
+}
+
+// Lexicographic comparison, using a linear number of bind parameters.
+// NULL sorts last in both directions and compares equal only to NULL here.
+fn seek(sql: &mut Sql, fields: &[Sort], values: &[Scalar]) -> Result<()> {
+    let mut close = 0;
+    for (i, ((field, desc), value)) in fields.iter().zip(values).enumerate() {
+        let column = format!("q0.{}", ident(field.column));
+        sql.push("(");
+        close += 1;
+        if matches!(value, Scalar::Null) {
+            // Only a later term can move beyond a NULL sort key. The last
+            // key is always a non-null primary key.
+            sql.push(column).push(" IS NULL AND ");
+        } else {
+            if field.nullable {
+                sql.push(&column).push(" IS NULL OR ");
+            }
+            sql.push(&column).push(if *desc { " < " } else { " > " });
+            bind(sql, field, value)?;
+            if i + 1 < fields.len() {
+                sql.push(" OR ").push(column).push(" = ");
+                bind(sql, field, value)?;
+                sql.push(" AND ");
+            }
+        }
+    }
+    sql.push(")".repeat(close));
+    Ok(())
+}
+
+impl Transaction {
+    /// Read a page after an authenticated position. The ordering is extended
+    /// with the primary key if necessary. A cursor can outlive its last row.
+    pub async fn cursor_page<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<CursorPage<M>> {
+        if size == 0 {
+            return Err(Error::Invalid("page"));
+        }
+        let query = self.prepare(query)?;
+        let fields = order(&query)?;
+        let conn = self.connection_mut();
+        let dialect = conn.dialect();
+        let mut sql = query.select(dialect, "SELECT q0.*")?;
+        let mac = signer(key, &query, &sql, &fields)?;
+        if let Some(token) = after {
+            let values = decode(mac.clone(), &fields, token)?;
+            sql.push(" AND ");
+            seek(&mut sql, &fields, &values)?;
+        }
+        query.order(&mut sql, dialect)?;
+        sql.push(" LIMIT ").push_bind(i64::from(size) + 1);
+        let page = decode_page(sql.fetch_all(conn).await?, size, M::decode)?;
+        let next = if page.has_next {
+            Some(encode(
+                mac,
+                &fields,
+                page.items.last().ok_or(Error::Internal)?,
+            )?)
+        } else {
+            None
+        };
+        Ok(CursorPage {
+            items: page.items,
+            next,
+        })
+    }
+}
