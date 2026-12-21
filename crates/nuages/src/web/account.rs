@@ -18,15 +18,26 @@ enum Form {
     Login,
     Reset,
     Confirm,
+    EmailChange,
+    EmailConfirm,
 }
 
 impl Form {
-    fn route(self) -> (&'static str, &'static str, Operation) {
+    fn route(self, accounts: &Accounts) -> (&'static str, &'static str, Operation) {
         match self {
+            Self::Signup if accounts.email_login() => {
+                ("signup", "/auth/signup/", Operation::EmailSignup)
+            }
             Self::Signup => ("signup", "/auth/signup/", Operation::Signup),
             Self::Login => ("login", "/auth/login/", Operation::Login),
             Self::Reset => ("reset", "/auth/password/reset/", Operation::Reset),
             Self::Confirm => ("confirm", auth::CONFIRM_PATH, Operation::Confirm),
+            Self::EmailChange => (
+                "email_change",
+                "/auth/email/change/",
+                Operation::EmailChange,
+            ),
+            Self::EmailConfirm => ("email_confirm", auth::VERIFY_PATH, Operation::EmailConfirm),
         }
     }
 
@@ -35,6 +46,7 @@ impl Form {
             Self::Login => true,
             Self::Signup => config.signup_enabled(),
             Self::Reset | Self::Confirm => config.recovery_enabled(),
+            Self::EmailChange | Self::EmailConfirm => config.verification_enabled(),
         }
     }
 }
@@ -72,11 +84,18 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
             logout,
         ));
     }
-    for form in [Form::Signup, Form::Login, Form::Reset, Form::Confirm] {
+    for form in [
+        Form::Signup,
+        Form::Login,
+        Form::Reset,
+        Form::Confirm,
+        Form::EmailChange,
+        Form::EmailConfirm,
+    ] {
         if !form.enabled(accounts) {
             continue;
         }
-        let (name, path, operation) = form.route();
+        let (name, path, operation) = form.route(accounts);
         routes.push(Endpoint::new(
             name,
             Method::POST,
@@ -140,13 +159,24 @@ async fn logout(ctx: Context) -> Result<Response> {
 }
 
 async fn page(ctx: Context, form: Form) -> Result<Response> {
-    let query = if form == Form::Confirm {
+    if form == Form::EmailChange {
+        ctx.require_user()?;
+    }
+    let query = if matches!(form, Form::Confirm | Form::EmailConfirm) {
         &["token"][..]
     } else {
         &[]
     };
     input::only(&ctx.query, query)?;
     render_form(&ctx, form, None).await
+}
+
+fn email_requested(ctx: &Context) -> Result<Response> {
+    if ctx.form {
+        ctx.render("email_sent.html", ctx.base(), 202)
+    } else {
+        Response::json(202, json!({"status":"pending"}))
+    }
 }
 
 async fn submit(ctx: Context, form: Form) -> Result<Response> {
@@ -169,28 +199,41 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
     let service = ctx.auth()?;
     let fields = &ctx.data;
     let required = |key| input::required(fields, key);
+    let login = service.config().login_field();
     match form {
         Form::Signup => {
             let confirm = service.config().confirmation_required();
-            let names = if confirm {
-                &["username", "password", "password_confirm"][..]
-            } else {
-                &["username", "password"]
-            };
+            let email = service.config().email_login();
+            let mut names = vec!["username", "password"];
+            if confirm {
+                names.push("password_confirm");
+            }
+            if email {
+                names.push("email");
+            }
             // A mixed submission with administrative fields must fail as a
             // whole, before doing any password work or creating the account.
-            input::only(fields, names).map_err(|_| Error::Forbidden)?;
-            let user = service
-                .signup(
-                    required("username")?,
-                    required("password")?,
-                    if confirm {
-                        required("password_confirm")?
-                    } else {
-                        ""
-                    },
-                )
-                .await?;
+            input::only(fields, &names).map_err(|_| Error::Forbidden)?;
+            let username = required("username")?;
+            let password = required("password")?;
+            let confirmation = if confirm {
+                required("password_confirm")?
+            } else {
+                ""
+            };
+            if email {
+                service
+                    .request_email_signup_from(
+                        username,
+                        required("email")?,
+                        password,
+                        confirmation,
+                        &ctx.state.origin,
+                    )
+                    .await?;
+                return email_requested(ctx);
+            }
+            let user = service.signup(username, password, confirmation).await?;
             if ctx.form {
                 login_page(ctx)
             } else {
@@ -198,9 +241,9 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             }
         }
         Form::Login => {
-            input::only(fields, &["username", "password"])?;
+            input::only(fields, &[login, "password"])?;
             let session = service
-                .login(ctx.session()?, required("username")?, required("password")?)
+                .login(ctx.session()?, required(login)?, required("password")?)
                 .await?;
             let response = if ctx.form {
                 home(ctx)?
@@ -210,9 +253,9 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             response.cookie(&auth::cookie_value(Some(&session), ctx.state.secure))
         }
         Form::Reset => {
-            input::only(fields, &["username"])?;
+            input::only(fields, &[login])?;
             service
-                .request_reset_from(required("username")?, &ctx.state.origin)
+                .request_reset_from(required(login)?, &ctx.state.origin)
                 .await?;
             if ctx.form {
                 login_page(ctx)
@@ -220,21 +263,41 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
                 Ok(Response::empty())
             }
         }
-        Form::Confirm => {
-            input::only(fields, &["token", "password", "password_confirm"])?;
-            let changed = service
-                .reset_password_for(
-                    required("token")?,
+        Form::EmailChange => {
+            ctx.require_user()?;
+            input::only(fields, &["email", "password"])?;
+            service
+                .request_email_change_from(
+                    ctx.session()?,
+                    required("email")?,
                     required("password")?,
-                    required("password_confirm")?,
+                    &ctx.state.origin,
                 )
                 .await?;
+            email_requested(ctx)
+        }
+        Form::Confirm | Form::EmailConfirm => {
+            let changed = if form == Form::EmailConfirm {
+                input::only(fields, &["token", "password"])?;
+                service
+                    .confirm_email_for(required("token")?, required("password")?)
+                    .await?
+            } else {
+                input::only(fields, &["token", "password", "password_confirm"])?;
+                service
+                    .reset_password_for(
+                        required("token")?,
+                        required("password")?,
+                        required("password_confirm")?,
+                    )
+                    .await?
+            };
             let response = if ctx.form {
                 login_page(ctx)?
             } else {
                 Response::empty()
             };
-            // All sessions of the recovered account have been revoked. Do not
+            // All sessions of the changed account have been revoked. Do not
             // sign a different account out of a shared browser.
             if ctx.actor().is_some_and(|actor| actor.id == changed) {
                 response.cookie(&auth::cookie_value(None, ctx.state.secure))
@@ -249,16 +312,17 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
     let service = ctx.auth()?;
     let config = service.config();
     let mut view = ctx.base();
-    let (name, _, _) = form.route();
+    let (name, _, _) = form.route(config);
     view["kind"] = name.into();
     view["action"] = ctx.url_for(&format!("page_{name}_post"), &[])?.into();
     view["confirmation_required"] = config.confirmation_required().into();
+    view["email_login"] = config.email_login().into();
     if matches!(form, Form::Signup | Form::Confirm) {
         view["min_password"] = config.minimum_password_chars().into();
     }
     // Do not pass the submitted map to any template, including overrides.
     view["values"] = json!({"username": ctx.data.get("username").and_then(Value::as_str)});
-    if form == Form::Confirm {
+    if matches!(form, Form::Confirm | Form::EmailConfirm) {
         // Only a live, already issued secret can occupy the dedicated hidden
         // field. Invalid and expired links are never reflected on error pages.
         let source = if error.is_some() {
@@ -267,7 +331,12 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
             &ctx.query
         };
         let token = source.get("token").and_then(Value::as_str).unwrap_or("");
-        if let Err(err) = service.check_reset_token(token).await {
+        let valid = if form == Form::EmailConfirm {
+            service.check_email_token(token).await
+        } else {
+            service.check_reset_token(token).await
+        };
+        if let Err(err) = valid {
             return Ok(response::problem(&err, ctx.request_id(), ctx.ko, Some(ctx)));
         }
         view["token"] = token.into();

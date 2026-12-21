@@ -351,6 +351,9 @@ impl App {
                 }
             }
             migrations = migrations.module("accounts", accounts.schema()?);
+            if accounts.email_login() {
+                migrations = migrations.module("email_login", crate::auth::EMAIL_SCHEMA);
+            }
             web::register_accounts(&mut reg.endpoints, accounts, html);
         }
         #[cfg(feature = "images")]

@@ -13,9 +13,35 @@ pub struct ResetMail {
     pub to: String,
     pub token: String,
     confirm_url: String,
+    verification: bool,
 }
 
 impl ResetMail {
+    pub(super) fn new(
+        to: String,
+        token: String,
+        origin: &str,
+        path: &str,
+        verification: bool,
+    ) -> Self {
+        let confirm_url = if path.starts_with('/') {
+            format!("{origin}{path}")
+        } else {
+            path.to_owned()
+        };
+        Self {
+            to,
+            token,
+            confirm_url,
+            verification,
+        }
+    }
+
+    /// True for address ownership, false for password recovery.
+    pub fn is_verification(&self) -> bool {
+        self.verification
+    }
+
     /// The actual destination supplied to both local delivery mechanisms.
     pub fn url(&self) -> String {
         self.link(&self.confirm_url)
@@ -49,7 +75,7 @@ impl Mailbox {
         }
     }
 
-    async fn deliver(&self, mail: Option<ResetMail>) -> Result<()> {
+    pub(super) async fn deliver(&self, mail: Option<ResetMail>) -> Result<()> {
         match self {
             Self::Memory(queue) => {
                 if let Some(mail) = mail {
@@ -95,7 +121,15 @@ fn write_mail(dir: &Path, mail: Option<ResetMail>) -> Result<()> {
     // Only publish a real message, after the reset transaction has committed.
     private_directory(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    let target = dir.join(format!("reset-{}.txt", hex::encode(random_bytes::<16>()?)));
+    let prefix = if mail.as_ref().is_some_and(ResetMail::is_verification) {
+        "verify"
+    } else {
+        "reset"
+    };
+    let target = dir.join(format!(
+        "{prefix}-{}.txt",
+        hex::encode(random_bytes::<16>()?)
+    ));
     if let Some(mail) = &mail {
         writeln!(file, "To: {}\n\n{}", mail.to, mail.url())?;
     }
@@ -155,6 +189,15 @@ fn invalid_link() -> Error {
 }
 
 impl Auth {
+    fn recovery_digest(&self, token: &str) -> [u8; 32] {
+        let purpose = if self.config.email_login() {
+            "email-recovery"
+        } else {
+            "recovery"
+        };
+        digest(purpose, token)
+    }
+
     /// Read messages from the in-process development mailbox. File mailboxes
     /// are consumed directly from the configured private directory.
     pub fn take_mail(&self) -> Option<ResetMail> {
@@ -168,19 +211,22 @@ impl Auth {
     }
 
     /// Always return the same public outcome for unknown, suspended and
-    /// unverified accounts. Only a local administrator can provision an address.
-    pub async fn request_reset(&self, username: &str) -> Result<()> {
-        self.request_reset_from(username, "").await
+    /// unverified accounts. This never accepts an override recipient.
+    pub async fn request_reset(&self, identifier: &str) -> Result<()> {
+        self.request_reset_from(identifier, "").await
     }
 
     /// The configured application origin is trusted. Never use the inbound Host.
-    pub(crate) async fn request_reset_from(&self, username: &str, origin: &str) -> Result<()> {
+    pub(crate) async fn request_reset_from(&self, identifier: &str, origin: &str) -> Result<()> {
+        if !self.config.recovery_enabled() {
+            return Err(Error::Forbidden);
+        }
         let mailbox = self.mailbox.as_ref().ok_or(Error::Forbidden)?;
-        let name = (self.config.identifier)(username);
+        let name = self.login_name(identifier);
         self.attempt("reset-request", &name).await?;
         let secret = token()?;
         let mut tx = self.pool.begin_write().await?;
-        let id = self.lookup_id(&mut tx, &name, true).await?;
+        let id = self.login_id(&mut tx, &name, true).await?;
         let recipient: Option<String> = db::query_scalar::<String>(self.users.sql(
             "SELECT verified_email FROM nuages_user
              WHERE id = ? AND active = 1 AND verified_email IS NOT NULL",
@@ -201,7 +247,7 @@ impl Auth {
             tx.dialect().now(),
             self.users.name(),
         ))
-        .bind(digest("recovery", &secret).as_slice())
+        .bind(self.recovery_digest(&secret).as_slice())
         .bind(i64::from(self.config.reset_ttl))
         .bind(id)
         .execute(&mut *tx)
@@ -212,16 +258,7 @@ impl Auth {
             .reset_url
             .as_deref()
             .unwrap_or(super::CONFIRM_PATH);
-        let confirm_url = if url.starts_with('/') {
-            format!("{origin}{url}")
-        } else {
-            url.to_owned()
-        };
-        let mail = recipient.map(|to| ResetMail {
-            to,
-            token: secret,
-            confirm_url,
-        });
+        let mail = recipient.map(|to| ResetMail::new(to, secret, origin, url, false));
         mailbox.deliver(mail).await
     }
 
@@ -244,7 +281,7 @@ impl Auth {
             self.users.name(),
             self.pool.dialect().now(),
         ))
-        .bind(digest("recovery", token).as_slice())
+        .bind(self.recovery_digest(token).as_slice())
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(invalid_link)
@@ -289,7 +326,7 @@ impl Auth {
             tx.dialect().now()
         ))
         .bind(id)
-        .bind(digest("recovery", token).as_slice())
+        .bind(self.recovery_digest(token).as_slice())
         .execute(&mut *tx)
         .await?;
         if consumed.rows_affected() != 1 {

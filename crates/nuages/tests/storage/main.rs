@@ -11,6 +11,7 @@ mod forms;
 mod http_contract;
 #[path = "../../../../examples/testing/isolated.rs"]
 mod isolated;
+mod login;
 mod nested;
 mod query_flow;
 mod relations;
