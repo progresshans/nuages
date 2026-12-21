@@ -18,7 +18,7 @@ pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use decimal::{Decimal, Rounding};
 pub use document::JsonDocument;
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
-pub use migration::{Migrations, Upgrade};
+pub use migration::{Backfill, BackfillPlan, BackfillStatus, BackfillStep, Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
 pub use query::{

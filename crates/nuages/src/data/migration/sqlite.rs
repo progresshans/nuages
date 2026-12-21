@@ -107,13 +107,11 @@ fn rebuild(
         match edits.iter().find(|edit| edit.destination() == column.name) {
             Some(Edit::Rename { from, .. }) => copies.push(ident(from)),
             Some(Edit::Copy { from, .. }) => {
-                let source = ident(from);
-                // The same expression participates in INSERT and EXCEPT.
-                copies.push(if column.kind == crate::data::Kind::Text {
-                    format!("CAST({source} AS TEXT)")
-                } else {
-                    source
-                });
+                copies.push(super::upgrade::copy_expression(
+                    Dialect::Sqlite,
+                    from,
+                    column.kind,
+                ));
             }
             Some(Edit::Fill { value, .. }) => {
                 copies.push("?".into());
@@ -252,6 +250,28 @@ impl History {
     }
 
     async fn applied(&self, conn: &mut SqliteConnection, rebuilding: bool) -> Result<usize> {
+        let (count, schema) = self.installed_schema(conn, rebuilding).await?;
+        verify_references(conn, &schema).await?;
+        Ok(count)
+    }
+
+    pub(super) async fn check_backfill_sqlite(&self, conn: &mut SqliteConnection) -> Result<()> {
+        // A copy never touches keys. Avoid scanning every child row on each
+        // chunk, but still check the full journal and all object definitions.
+        let (count, _) = self.installed_schema(conn, false).await?;
+        if count != self.entries.len() {
+            return Err(Error::Schema(
+                "apply pending migrations before backfilling".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn installed_schema(
+        &self,
+        conn: &mut SqliteConnection,
+        rebuilding: bool,
+    ) -> Result<(usize, BTreeMap<String, String>)> {
         let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&mut *conn)
             .await?;
@@ -348,8 +368,7 @@ impl History {
                 )));
             }
         }
-        verify_references(conn, &expected).await?;
-        Ok(count)
+        Ok((count, expected))
     }
 }
 

@@ -8,8 +8,8 @@ mod deadline;
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
-    Date, Decimal, JsonDocument, LocalTime, ObjectId, RecordKey, Rounding, UtcDateTime, UuidKey,
-    UuidRef,
+    Backfill, BackfillPlan, BackfillStatus, BackfillStep, Date, Decimal, JsonDocument, LocalTime,
+    ObjectId, RecordKey, Rounding, UtcDateTime, UuidKey, UuidRef,
 };
 pub use error::{Error, FieldError, Result};
 
@@ -41,9 +41,10 @@ pub use web::{Context, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
-        Assignment, Change, Column, Compare, CursorKey, CursorPage, Entity, Field, Filter, Key,
-        Kind, Migrations, Model, ObjectId, Order, Page, Query, Ranked, Ranking, ReadSchema,
-        RecordKey, Ref, Revision, Transaction, Upgrade, UuidKey, UuidRef, ValueExpr, schema,
+        Assignment, Backfill, BackfillPlan, BackfillStatus, BackfillStep, Change, Column, Compare,
+        CursorKey, CursorPage, Entity, Field, Filter, Key, Kind, Migrations, Model, ObjectId,
+        Order, Page, Query, Ranked, Ranking, ReadSchema, RecordKey, Ref, Revision, Transaction,
+        Upgrade, UuidKey, UuidRef, ValueExpr, schema,
     };
     pub use crate::{
         Action, Admin, App, Application, Command, Context, Database, Date, Deadline, Decimal,

@@ -27,6 +27,9 @@ Nuages — create and run a Rust web application
   nuages migrations status         Compare installed and recorded migrations
   nuages migrations plan --reverse Review undoing the last applied migration
   nuages migrations revert         Undo the last applied migration if reversible
+  nuages migrations backfill plan|status <model> <from> <to>
+  nuages migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
+      Copy only NULL destinations across all organizations, in one transaction per step.
   nuages manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
