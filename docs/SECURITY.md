@@ -9,7 +9,7 @@ Board의 계정 서비스는 SQLite, PostgreSQL 17, MySQL 8.4 InnoDB에 같은 �
 [Board의 설정](../examples/board/src/lib.rs)은 `Accounts::username().signup().password_confirmation().local_mailbox()`다. `Accounts::username()`만 등록하면 공개 가입은 꺼져 있다. 가입 성공 후 별도로 로그인한다. 공개 가입에 직원 자격이나 권한 필드가 섞이면 요청 전체를 거부한다. 가입 응답에는 문자열 `id`와 `username`만 보낸다.
 
 - 기본 계정은 `User`와 `nuages_user`다. 첫 마이그레이션 전에 [계정 타입과 테이블](../crates/nuages/src/auth/model.rs)을 바꾸려면 앱의 `Member`에 `Entity`를 구현하고 `Accounts::username().user_model::<Member>()`를 등록한다. 작성자 관계도 `Ref<Member>`로 선언한다. `Actor::key_for::<Member>()`는 실제 등록한 Rust 타입에만 키를 반환한다.
-- 앱에서 바꿀 수 있는 것은 타입과 테이블 이름이다. 양의 정수 키, 사용자명과 인증용 저장 구조는 공통이다. `Entity::COLUMNS`에는 `id`와 `username`만 선언하며 추가 프로필은 별도 관계로 둔다. 테이블 이름은 ASCII 식별자로 검증하고 예약된 이름을 거부한다. 값은 SQL 매개변수로 전달한다.
+- `user_model`은 내부 계정 타입과 테이블 이름을 바꾼다. 인증 저장소에는 공통으로 양의 정수 키와 사용자명이 남는다. 앱에 공개할 키는 [UUID로 선택](#uuid-계정-식별자)할 수 있다. `Entity::COLUMNS`에는 `id`와 `username`만 선언하며 추가 프로필은 별도 관계로 둔다. 테이블 이름은 ASCII 식별자로 검증하고 예약된 이름을 거부한다. 값은 SQL 매개변수로 전달한다.
 - `App::project`는 `#[column(from_actor)]`와 `editor(fields(username))` 같은 계정 조회에 등록된 Rust 타입을 확인한다. `type Editor = Member`는 쓸 수 있다. 같은 테이블과 열을 선언해도 별도의 `struct Editor`는 다른 계정 타입이므로 등록 단계에서 거부한다. 이 검사는 일반 외래키에 적용하지 않는다.
 - 기본 사용자명은 양끝 공백을 제거한다. 사용자명과 확인한 이메일 주소는 ASCII 대소문자만 무시한다. 예를 들어 `Guest`와 `guest`는 같은 이름이고 `Ä`와 `ä`는 다르다. `identifier`로 정규화 함수를 바꿀 때는 첫 계정 생성 전에 정하고, 반복해도 결과가 같은 함수를 쓴다. 가입·로그인·복구·시도 제한이 같은 규칙을 사용한다.
 
