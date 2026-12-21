@@ -205,7 +205,6 @@ pub use images::StagedImage;
 mod images {
     use super::*;
     use crate::media::{Media, Staged};
-    use sha2::{Digest, Sha256};
     use std::{
         any::TypeId,
         io::{Seek, Write},
@@ -254,11 +253,10 @@ mod images {
         async fn stage_image(self: &Arc<Self>, mut file: NamedTempFile) -> Result<StagedImage> {
             let media = self.command_media()?;
             let (digest, file) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let mut hash = Sha256::new();
                 file.rewind()?;
-                std::io::copy(&mut file, &mut hash)?;
+                let hash = crate::media::file_digest(&mut file)?;
                 file.rewind()?;
-                Ok((hex::encode(hash.finalize()), file))
+                Ok((hex::encode(hash), file))
             })
             .await
             .map_err(|_| Error::Internal)??;

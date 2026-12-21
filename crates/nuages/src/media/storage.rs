@@ -102,9 +102,7 @@ fn recover_write(path: &Path, key: &[u8], size: u64, digest: &[u8]) -> Result<()
     } else if len == size {
         // The process may have stopped after truncation, including between
         // the local store's hard link and removal of the temporary name.
-        let mut hash = Sha256::new();
-        io::copy(&mut file, &mut hash)?;
-        &hash.finalize()[..] == digest
+        super::file_digest(&mut file)?.as_slice() == digest
     } else {
         false
     };
