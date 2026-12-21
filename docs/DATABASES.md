@@ -492,6 +492,8 @@ project.migrations().make_with(&[
 
 기존 인덱스는 해당 열과 무관하거나 정확히 `(조직, 참조)` 순서로 선언한 경우만 보존한다. 예를 들어 `index(agency, venue_id)`를 `index(agency, venue)`로 바꿔 실제 열을 유지한다. 조직의 기준을 바꾸거나 전역 모델과 조직 모델 사이의 관계를 추론하지 않는다. [조직 간 참조와 제약 해제 검사](../crates/nuages/src/data/migration/foreign_tests/scoped.rs)
 
+MySQL에서 외래키를 제거해도 명시적으로 남긴 인덱스는 최초 생성 시의 주석을 유지한다. 이후 그 인덱스를 제거하거나 역적용할 때는 [기존 단계](../crates/nuages/src/data/migration/server/mysql_keys.rs)를 따라 생성 당시의 주석을 확인한다. 이름을 바꾼 인덱스도 같은 방식으로 처리한다.
+
 계획에서 고아 행 확인 쿼리를 검토한다. 참조 대상이 없거나 키가 양수가 아닌 경우 오류가 가리키는 행을 수정하고 이력을 다시 적용한다. PostgreSQL은 관련 테이블을 잠그고, SQLite는 테이블을 재작성한다. MySQL은 한 ALTER에서 참조와 보조 인덱스를 처리하고 중단 후 대상 테이블·열과 삭제 정책까지 확인한다. 저장된 값, 연결과 다음 발급 번호를 [같은 시나리오](../crates/nuages/src/data/migration/foreign_tests.rs)로 검증한다.
 
 관계를 제거할 때는 모델에 `venue_id: Option<i64>`를 복원하고 같은 호출로 새 전방 이력을 만든다. 데이터는 남지만 이후 대상 삭제를 DB가 막지 않는다. 관계 추가 시 폼과 API의 필드 이름은 `venue`로 달라지므로 이전 이름을 사용하는 클라이언트의 전환 순서를 먼저 정한다.

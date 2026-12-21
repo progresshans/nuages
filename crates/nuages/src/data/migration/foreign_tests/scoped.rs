@@ -154,7 +154,7 @@ async fn reject_cross_scope(
     Ok(())
 }
 
-async fn verify_index(pool: &Pool, history: &Migrations) -> Result<()> {
+async fn index_columns(pool: &Pool, history: &Migrations) -> Result<Vec<String>> {
     let schema = history.schema()?;
     let table = &schema.models[Raw::NAME];
     let name = table.index_name(&table.indexes[0]);
@@ -166,14 +166,42 @@ async fn verify_index(pool: &Pool, history: &Migrations) -> Result<()> {
         Dialect::MySql => "SELECT column_name FROM information_schema.statistics
             WHERE table_schema=DATABASE() AND table_name='sf_event' AND index_name=? ORDER BY seq_in_index",
     };
-    let columns: Vec<String> = db::query_scalar(sql).bind(name).fetch_all(pool).await?;
-    assert_eq!(columns, ["agency_id", "venue_id"]);
+    Ok(db::query_scalar(sql).bind(name).fetch_all(pool).await?)
+}
+
+// After detaching the FK, the index is an ordinary model index. Dropping
+// and restoring it must recover the entire predecessor catalog, including
+// its original InnoDB comment, even across a lost DDL acknowledgment.
+async fn drop_and_restore(pool: &Pool, indexed: &Migrations, bare: &Migrations) -> Result<()> {
+    let file = bare.make()?.unwrap();
+    let bytes = std::fs::read(&file)?;
+    assert_eq!(
+        index_columns(pool, indexed).await?,
+        ["agency_id", "venue_id"]
+    );
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    super::super::server::tests::interrupt_keys(pool, bare, false).await?;
+    pool.migrate(bare, "apply").await?;
+    assert!(index_columns(pool, indexed).await?.is_empty());
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    super::super::server::tests::interrupt_keys(pool, bare, true).await?;
+    pool.migrate(bare, "revert").await?;
+    assert_eq!(
+        index_columns(pool, indexed).await?,
+        ["agency_id", "venue_id"]
+    );
+    assert_eq!(bytes, std::fs::read(file)?);
+    pool.migrate(bare, "apply").await?;
+    pool.migrate(bare, "check").await?;
     Ok(())
 }
 
 async fn events(pool: &Pool, base: &Migrations) -> Result<()> {
     let original = history::<Raw, Imported>(base);
-    original.make()?;
+    let detached = history::<Detached, Imported>(base);
+    // The index and composite FK were installed together on a new table.
+    history::<Linked, Imported>(base).make()?;
+    original.make_with(&[Upgrade::foreign_key::<Raw>("venue_id")])?;
     // Replay creation and both edits in one call with no rows present.
     history::<Raw, Booking>(base).make_with(&[Upgrade::foreign_key::<Booking>("room_id")])?;
     original.make_with(&[Upgrade::foreign_key::<Imported>("room_id")])?;
@@ -204,6 +232,9 @@ async fn events(pool: &Pool, base: &Migrations) -> Result<()> {
         .bind(EVENT)
         .execute(pool)
         .await?;
+    drop_and_restore(pool, &original, &detached).await?;
+    original.make()?;
+    pool.migrate(&original, "apply").await?;
 
     let linked = history::<Linked, Imported>(base);
     let link = || Upgrade::foreign_key::<Linked>("venue_id");
@@ -224,7 +255,10 @@ async fn events(pool: &Pool, base: &Migrations) -> Result<()> {
     change(venue).execute(pool).await?;
     apply_edit(pool, &linked).await?;
     assert_eq!(std::fs::read(file)?, bytes);
-    verify_index(pool, &linked).await?;
+    assert_eq!(
+        index_columns(pool, &linked).await?,
+        ["agency_id", "venue_id"]
+    );
     for stmt in [
         change(wrong),
         db::query("DELETE FROM sf_venue WHERE id=?").bind(venue),
@@ -243,7 +277,10 @@ async fn events(pool: &Pool, base: &Migrations) -> Result<()> {
 
     original.make_with(&[Upgrade::foreign_key::<Raw>("venue_id")])?;
     apply_edit(pool, &original).await?;
-    verify_index(pool, &original).await?;
+    assert_eq!(
+        index_columns(pool, &original).await?,
+        ["agency_id", "venue_id"]
+    );
     change(wrong).execute(pool).await?;
     change(venue).execute(pool).await?;
 
@@ -253,9 +290,15 @@ async fn events(pool: &Pool, base: &Migrations) -> Result<()> {
     let implicit = history::<Unindexed, Imported>(base);
     implicit.make()?;
     pool.migrate(&implicit, "apply").await?;
-    let detached = history::<Detached, Imported>(base);
     detached.make_with(&[Upgrade::foreign_key::<Detached>("venue_id")])?;
     apply_edit(pool, &detached).await?;
+    // A v3 FK can also introduce an implicit index. v4 then renames
+    // that index without changing its comment. Keep it when detaching.
+    implicit.make_with(&[Upgrade::foreign_key::<Unindexed>("venue_id")])?;
+    linked.make()?;
+    original.make_with(&[Upgrade::foreign_key::<Raw>("venue_id")])?;
+    pool.migrate(&original, "apply").await?;
+    drop_and_restore(pool, &original, &detached).await?;
     let row: (i64, i64, i64) = db::query_as(
         "SELECT e.agency_id,e.venue_id,e.version FROM sf_event e JOIN sf_ticket t
          ON e.id=t.event_id AND e.agency_id=t.tenant_id WHERE e.id=?",

@@ -98,6 +98,8 @@ impl Plan {
         // A v4 RENAME INDEX can rename the supporting MySQL index while
         // leaving the original, explicitly named constraint in place.
         let mut original_names = BTreeMap::new();
+        #[cfg(feature = "mysql")]
+        let mut origins = super::mysql_keys::IndexOrigins::default();
         let mut names_installed = false;
         for (entry, checksum) in history.entries {
             let schema = &entry.after;
@@ -358,6 +360,13 @@ impl Plan {
             } else {
                 digest(&serde_json::to_vec(&sql)?)
             };
+            // Keep the original plan digest. As with retained column
+            // comments, resolve the physical index markers for execution
+            // and preview only after hashing the portable DDL sequence.
+            #[cfg(feature = "mysql")]
+            if dialect == Dialect::MySql {
+                origins.resolve(&mut steps, &mut inverse)?;
+            }
             batches.push(Batch {
                 id: entry.id as i64,
                 checksum,

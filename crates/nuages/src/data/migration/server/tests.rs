@@ -750,7 +750,8 @@ pub(in crate::data::migration) async fn interrupt_keys(
                 .await?;
             drop(conn);
             let status = pool.migrate(m, "status").await?;
-            assert!(status.contains("observed=1/2"), "{status}");
+            let total = batch.steps(reverse).len();
+            assert!(status.contains(&format!("observed=1/{total}")), "{status}");
             assert!(
                 pool.migrate(m, if reverse { "apply" } else { "revert" })
                     .await
