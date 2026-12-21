@@ -287,12 +287,22 @@ impl Accounts {
     }
 }
 
+#[derive(Clone, Debug)]
+struct OrganizationRole {
+    root: TypeId,
+    table: &'static str,
+    key: crate::ObjectId,
+    role: std::sync::Arc<str>,
+}
+
 /// A request snapshot. [`crate::Context::command`] rechecks the actor inside
 /// the service transaction. Only the public identity is serializable.
 #[derive(Clone, Debug, Serialize)]
 pub struct Actor {
     #[serde(skip)]
     model: TypeId,
+    #[serde(skip)]
+    organization: Option<OrganizationRole>,
     #[serde(serialize_with = "string_id")]
     pub id: i64,
     pub username: String,
@@ -307,6 +317,41 @@ fn string_id<S: Serializer>(id: &i64, serializer: S) -> std::result::Result<S::O
 }
 
 impl Actor {
+    /// The authenticated organization on a scoped resource, only for its
+    /// declared root type. Ordinary sessions and global roles have no scope.
+    pub fn organization<Root: crate::data::Model>(&self) -> Option<Root::Id> {
+        use crate::RecordKey;
+        let selected = self
+            .organization
+            .as_ref()
+            .filter(|o| o.root == TypeId::of::<Root>())?;
+        Root::Id::from_object_id(selected.key).ok()
+    }
+    /// The role assigned by the current verified membership. This does not
+    /// grant any account-wide permission.
+    pub fn organization_role<Root: crate::data::Model>(&self) -> Option<&str> {
+        self.organization
+            .as_ref()
+            .filter(|o| o.root == TypeId::of::<Root>())
+            .map(|o| o.role.as_ref())
+    }
+    pub(crate) fn select_organization<Root: crate::data::Model>(
+        &mut self,
+        key: Root::Id,
+        role: &str,
+    ) {
+        use crate::RecordKey;
+        self.organization = Some(OrganizationRole {
+            root: TypeId::of::<Root>(),
+            table: Root::TABLE,
+            key: key.object_id(),
+            role: role.into(),
+        });
+    }
+    pub(crate) fn selected_organization(&self) -> Option<(&'static str, crate::ObjectId)> {
+        self.organization.as_ref().map(|o| (o.table, o.key))
+    }
+
     /// A different entity with the same table name is still a different key.
     pub fn key_for<M: crate::data::Entity>(&self) -> Option<crate::data::Key<M>> {
         if self.model != TypeId::of::<M>() {
@@ -357,6 +402,7 @@ impl Auth {
         }
         Ok(Actor {
             model: self.config.model.id,
+            organization: None,
             id,
             username,
             staff,

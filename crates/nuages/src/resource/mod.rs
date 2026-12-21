@@ -6,6 +6,7 @@ mod command;
 mod covers;
 mod http;
 mod nested;
+mod organization;
 mod presentation;
 mod read;
 mod write_view;
@@ -199,6 +200,7 @@ pub struct Resource<M, Site = ()> {
     nested: Vec<nested::Nested>,
     rules: Arc<Rules>,
     writers: write_view::Writers<M>,
+    organization: Option<Box<dyn organization::Organization>>,
     restrictions: Vec<Scope<M>>,
     views: Vec<crate::Route<ListView<M, Site>>>,
     read_only: bool,
@@ -233,6 +235,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             nested: Vec::new(),
             rules: Arc::default(),
             writers: write_view::Writers::default(),
+            organization: None,
             restrictions: Vec::new(),
             views: vec![],
             read_only: M::READ_ALL,
@@ -389,16 +392,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if !M::fields(actor).permits(order.field()) {
             return Err(Error::Forbidden);
         }
-        Ok(Query::new(self.visibility(actor)).order_by(order))
+        Query::new(self.visibility(actor))
+            .order_by(order)
+            .for_organization(actor.and_then(Actor::selected_organization))
     }
 
     fn validate(&self, embedded: bool) -> Result<()> {
         let fail = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
-        if M::SCOPE.is_some() {
-            return Err(fail(
-                "scoped models need a service command with verified membership",
-            ));
-        }
         if self.extra_action {
             return Err(fail("register only one named transition per resource"));
         }
@@ -536,20 +536,26 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
-    fn register_models(&self, registry: &mut Registry, embedded: bool) -> Result<()> {
+    fn register_models(
+        &self,
+        registry: &mut Registry,
+        embedded: bool,
+        parent: Option<&'static str>,
+    ) -> Result<()> {
         self.validate(embedded)?;
         registry.mount::<M, Site>()?;
+        let root = self.register_organization(registry, embedded, parent)?;
         if M::FIELDS
             .iter()
             .any(|f| f.from_actor || !f.related.is_empty())
         {
             registry.requires_accounts = true;
         }
-        self.register_nested(registry)
+        self.register_nested(registry, root)
     }
 
     pub(crate) fn install(mut self, registry: &mut Registry) -> Result<()> {
-        self.register_models(registry, false)?;
+        self.register_models(registry, false, None)?;
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);
         }

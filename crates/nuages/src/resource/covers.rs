@@ -139,6 +139,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         action: Route,
         id: M::Id,
     ) -> Result<Response> {
+        let member = if matches!(action, Route::Detach) {
+            None // The write transaction performs the membership check.
+        } else {
+            self.member_snapshot(&mut ctx, false).await?
+        };
         let upload = ctx.upload.take();
         let media = self.media(&ctx)?;
         let response = match action {
@@ -147,8 +152,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 // No connection is held during an image transform. Authorization
                 // and expected version are checked again at the write boundary.
                 {
-                    let mut conn = ctx.state.pool.acquire().await?;
-                    let row = self.query(Some(actor))?.get(&mut conn, id).await?;
+                    let mut read = super::organization::Read::open(&ctx, member).await?;
+                    let row = self.query(Some(actor))?.get(read.connection(), id).await?;
                     if !row.allows(actor, Action::Edit) {
                         return Err(Error::Forbidden);
                     }
@@ -180,10 +185,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 Response::empty()
             }
             _ => {
-                let mut tx = ctx.state.pool.begin().await?;
-                let row = self.query(ctx.actor())?.get(&mut tx, id).await?;
+                let mut tx = match member {
+                    Some(tx) => tx,
+                    None => {
+                        ctx.state
+                            .transaction_for(crate::db::TxMode::Read, None)
+                            .await?
+                    }
+                };
+                let row = self
+                    .query(ctx.actor())?
+                    .get(tx.connection_mut(), id)
+                    .await?;
                 let file = media
-                    .current(&mut tx, M::TABLE, id.object_id())
+                    .current(tx.connection_mut(), M::TABLE, id.object_id())
                     .await?
                     .ok_or(Error::NotFound)?;
                 tx.rollback().await?;

@@ -44,7 +44,7 @@ impl Runtime {
         self.transaction_for(TxMode::Write, None).await
     }
 
-    async fn transaction_for(
+    pub(crate) async fn transaction_for(
         &self,
         mode: TxMode,
         deadline: Option<&Deadline>,

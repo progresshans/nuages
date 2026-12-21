@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use axum::http::Method;
 use serde_json::{Value, json};
 
-use super::{Action, Policy, Resource, command::Mutation};
+use super::{Action, Policy, Resource, command::Mutation, organization::Read};
 use crate::{
     Error, Result,
     app::Registry,
@@ -213,8 +213,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
-    async fn handle(&self, ctx: Context, view: View, admin: bool) -> Result<Response> {
-        if admin && !self.admin_allows(ctx.actor()) {
+    async fn handle(&self, mut ctx: Context, view: View, admin: bool) -> Result<Response> {
+        if admin && self.organization.is_none() && !self.admin_allows(ctx.actor()) {
             return if ctx.actor().is_none() {
                 Err(Error::LoginRequired)
             } else {
@@ -243,10 +243,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             None
         };
         match view {
-            View::List => self.list(&ctx, admin).await,
-            View::Detail => self.detail(&ctx, id.ok_or(Error::NotFound)?).await,
-            View::New | View::Edit => self.form(&ctx, id, admin, None).await,
-            View::Bulk => self.bulk(&ctx).await,
+            View::List => self.list(&mut ctx, admin).await,
+            View::Detail => self.detail(&mut ctx, id.ok_or(Error::NotFound)?).await,
+            View::New | View::Edit => self.form(&mut ctx, id, admin, None).await,
+            View::Bulk => {
+                // Check before rendering results. Each submitted change will
+                // check again under its own lock before touching the object.
+                drop(self.member_snapshot(&mut ctx, true).await?);
+                self.bulk(&ctx).await
+            }
             #[cfg(feature = "images")]
             View::Cover(route) => {
                 self.cover_command(ctx, route, id.ok_or(Error::NotFound)?)
@@ -265,7 +270,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Err(e @ (Error::Validation(_) | Error::StaleVersion | Error::Duplicate))
                         if ctx.form && matches!(view, View::Create | View::Update) =>
                     {
-                        self.form(&ctx, id, admin, Some(&e)).await
+                        self.form(&mut ctx, id, admin, Some(&e)).await
                     }
                     Err(e) => Err(e),
                     Ok(change) if ctx.form => {
@@ -484,23 +489,27 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(out)
     }
 
-    async fn detail(&self, ctx: &Context, id: M::Id) -> Result<Response> {
-        let mut db = ctx.state.pool.acquire().await?;
-        let row = self.one(&mut db, ctx.actor(), id).await?;
+    async fn detail(&self, ctx: &mut Context, id: M::Id) -> Result<Response> {
+        let member = self.member_snapshot(ctx, false).await?;
+        let mut read = Read::open(ctx, member).await?;
+        let db = read.connection();
+        let row = self.one(db, ctx.actor(), id).await?;
         if !ctx.form {
             return ctx.json(row.project(self, ctx.actor()));
         }
         let mut layout = self.layout(ctx)?;
-        layout["article"] = self.show(ctx, &mut db, &row, false).await?;
-        drop(db);
+        layout["article"] = self.show(ctx, db, &row, false).await?;
+        drop(read);
         ctx.render(self.detail, layout, 200)
     }
 
-    async fn list(&self, ctx: &Context, admin: bool) -> Result<Response> {
+    async fn list(&self, ctx: &mut Context, admin: bool) -> Result<Response> {
+        let member = self.member_snapshot(ctx, admin).await?;
         let query = self.filtered(ctx, admin)?;
         let page = ctx.page()?;
-        let mut db = ctx.state.pool.acquire().await?;
-        let rows = self.rows(&mut db, ctx.actor(), &query, page).await?;
+        let mut read = Read::open(ctx, member).await?;
+        let db = read.connection();
+        let rows = self.rows(db, ctx.actor(), &query, page).await?;
         if !ctx.form {
             return ctx.json(rows.project(self, ctx.actor()));
         }
@@ -512,9 +521,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .iter()
                 .map(|i| i.row.id().object_id())
                 .collect::<Vec<_>>();
-            self.media(ctx)?
-                .current_many(&mut db, M::TABLE, &ids)
-                .await?
+            self.media(ctx)?.current_many(db, M::TABLE, &ids).await?
         } else {
             Default::default()
         };
@@ -554,18 +561,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .cloned()
                 .unwrap_or_default();
             if admin {
-                self.present_summary(&mut layout, ctx, flag, &mut db)
-                    .await?;
+                self.present_summary(&mut layout, ctx, flag, db).await?;
             }
         }
         if let Some(flag) = flag {
             ctx.list_language_links(&mut layout, self.rules.name(flag));
         }
-        drop(db);
+        drop(read);
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
-            layout["results"] = ctx
-                .state
-                .results(ctx.require_user()?.id, self.name, receipt)?;
+            layout["results"] = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
         }
         let url = |page: u32| {
             let p = page.to_string();
@@ -590,20 +594,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     async fn form(
         &self,
-        ctx: &Context,
+        ctx: &mut Context,
         id: Option<M::Id>,
         admin: bool,
         error: Option<&Error>,
     ) -> Result<Response> {
+        let member = self.member_snapshot(ctx, admin).await?;
         let actor = ctx.require_user()?;
         let mut layout = self.layout(ctx)?;
         let row = if let Some(id) = id {
-            let mut db = ctx.state.pool.acquire().await?;
-            let visible = self.one(&mut db, Some(actor), id).await?;
+            let mut read = Read::open(ctx, member).await?;
+            let db = read.connection();
+            let visible = self.one(db, Some(actor), id).await?;
             if !visible.row.allows(actor, Action::Edit) {
                 return Err(Error::Forbidden);
             }
-            layout["article"] = self.show(ctx, &mut db, &visible, admin).await?;
+            layout["article"] = self.show(ctx, db, &visible, admin).await?;
             // A stale form must not silently acquire the newest revision.
             layout["version"] = ctx
                 .data
@@ -676,7 +682,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             results.push(json!({"id":id,"code":code}));
         }
         ctx.state.remember(
-            ctx.require_user()?.id,
+            ctx.require_user()?,
             self.name,
             &ctx.id,
             Value::Array(results),

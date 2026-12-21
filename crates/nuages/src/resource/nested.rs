@@ -30,7 +30,7 @@ type Read<'a> = Pin<Box<dyn Future<Output = Result<Batch>> + Send + 'a>>;
 // Different columns may target different models and policy sites. Erase
 // those types only after checking the typed relation at registration.
 trait Child: Send + Sync {
-    fn register(&self, registry: &mut Registry) -> Result<()>;
+    fn register(&self, registry: &mut Registry, parent: Option<&'static str>) -> Result<()>;
     fn contract(&self) -> Fields;
     fn read<'a>(
         &'a self,
@@ -41,8 +41,8 @@ trait Child: Send + Sync {
 }
 
 impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
-    fn register(&self, registry: &mut Registry) -> Result<()> {
-        self.register_models(registry, true)
+    fn register(&self, registry: &mut Registry, parent: Option<&'static str>) -> Result<()> {
+        self.register_models(registry, true, parent)
     }
 
     fn contract(&self) -> Fields {
@@ -58,7 +58,8 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
         Box::pin(async move {
             // An internal lookup does not require the id to be publicly
             // readable. Order and page bounds belong to the caller's list.
-            let query = Query::new(self.visibility(actor));
+            let query = Query::new(self.visibility(actor))
+                .for_organization(actor.and_then(Actor::selected_organization))?;
             let width = query.page_key_capacity(conn.dialect())?;
             let id = Column::<M, M::Id>::__new(M::field("id")?);
             let keys = ids
@@ -105,7 +106,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self
     }
 
-    pub(super) fn register_nested(&self, registry: &mut Registry) -> Result<()> {
+    pub(super) fn register_nested(
+        &self,
+        registry: &mut Registry,
+        parent: Option<&'static str>,
+    ) -> Result<()> {
         let mut seen = BTreeSet::new();
         for nested in &self.nested {
             let f = nested.via;
@@ -127,7 +132,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             {
                 return Err(fail("mark the reference read_only before nesting it"));
             }
-            nested.child.register(registry)?;
+            nested.child.register(registry, parent)?;
         }
         Ok(())
     }

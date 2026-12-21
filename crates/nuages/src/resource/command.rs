@@ -44,10 +44,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         ctx.require_user()?;
         let mut tx = ctx.state.transaction().await?;
-        let actor = ctx
-            .auth()?
-            .actor_on(tx.connection_mut(), ctx.session()?)
-            .await?;
+        let actor = self.authorize_write(ctx, &mut tx).await?;
         if admin && !self.admin_allows(Some(&actor)) {
             return Err(Error::Forbidden);
         }
