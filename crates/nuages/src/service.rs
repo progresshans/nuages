@@ -1,10 +1,10 @@
 //! A service operation owns one connection and a freshly authenticated actor.
-//! Business rules (including organization membership) remain in the app.
+//! The application chooses the membership model and its business permissions.
 use crate::{
     Application, Context, Deadline, Error, Result,
     app::Runtime,
     auth::{Actor, Session},
-    data::{Entity, Filter, Key, Model, Query, RecordKey, Transaction},
+    data::{Column, Entity, Filter, Key, Model, Query, RecordKey, Ref, Transaction},
     db::TxMode,
     effects::Event,
 };
@@ -216,6 +216,26 @@ impl Command {
     }
     pub fn request_id(&self) -> &str {
         &self.request_id
+    }
+
+    /// Select an organization through the current actor's active membership.
+    /// The model must be scoped to the organization and uniquely identify
+    /// this account in it. Check application-specific permissions on the
+    /// returned row, such as permission to approve or place an order.
+    ///
+    /// Call once at the start of an operation. Writes lock the membership
+    /// until the command finishes. Use [Context::snapshot] for a report whose
+    /// permissions and reads must share one point in time. A failed membership
+    /// check prevents further work and commit, including across savepoints.
+    pub async fn membership<Root: Model, Member: Model, Account: Entity>(
+        &mut self,
+        organization: impl RecordKey<Root>,
+        user: Column<Member, Ref<Account>>,
+        active: Column<Member, bool>,
+    ) -> Result<Member> {
+        self.tx
+            .membership(&self.actor, organization, user, active)
+            .await
     }
 
     /// Run part of this command under a savepoint with the same actor,

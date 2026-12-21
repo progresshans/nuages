@@ -27,7 +27,8 @@ impl Transaction {
     /// savepoint. Returning an error rolls back just this operation and
     /// discards its callbacks, including those of successful children.
     ///
-    /// The organization remains fixed for the transaction, even on rollback.
+    /// The organization remains fixed for the transaction. A membership
+    /// granted inside a rolled-back savepoint cannot authorize later work.
     /// A transaction deadline covers the nested future. Cancellation drops
     /// that future and stops the whole transaction.
     /// Dropping the future after it starts, unwinding, or failing to restore
@@ -57,6 +58,7 @@ impl Transaction {
             .ok_or(Error::Invalid("savepoint depth"))?;
         let token = Arc::new(depth);
         let previous = tx.active_savepoint.replace(token.clone());
+        let membership = tx.membership;
         let keep = tx.callbacks.len();
         let mut pending = Pending {
             owner,
@@ -99,6 +101,11 @@ impl Transaction {
                 return Err(error.into());
             }
             tx.callbacks.truncate(keep);
+            // PostgreSQL releases locks acquired inside the savepoint.
+            // Never continue with a membership whose row lock was undone.
+            if tx.membership != membership {
+                tx.deny_membership();
+            }
         }
         tx.active_savepoint = previous;
         tx.rollback_only = false;

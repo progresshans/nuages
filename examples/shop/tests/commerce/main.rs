@@ -4,6 +4,7 @@ mod concurrency;
 #[path = "../../../testing/isolated.rs"]
 mod isolated;
 mod isolation;
+mod membership;
 mod workload;
 
 use nuages::{Client, prelude::*};
@@ -99,8 +100,8 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let fixture = Fixture::seed(&app, password).await?;
     let mut buyer = login(&app, "buyer", password).await?;
     let mut peer = login(&app, "peer", password).await?;
-    let foreign = isolation::check(&app, &fixture, &mut buyer, &mut peer).await?;
-    let saved = checkout::check(&app, &fixture, &mut buyer, &mut peer, foreign).await?;
+    let (annex, foreign) = isolation::check(&app, &fixture, &mut buyer, &mut peer).await?;
+    let saved = checkout::check(&app, &fixture, &mut buyer, &mut peer, annex, foreign).await?;
     concurrency::check(&app, &fixture).await?;
     app.close().await;
 

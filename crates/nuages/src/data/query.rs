@@ -101,7 +101,7 @@ impl<M, T: Entity> Column<M, UuidRef<T>> {
     }
 }
 
-fn registered<M: Model>(field: &Field) -> Result<&'static Field> {
+pub(super) fn registered<M: Model>(field: &Field) -> Result<&'static Field> {
     let actual = M::field(field.name)?;
     if actual != field {
         return Err(Error::Invalid("field"));
