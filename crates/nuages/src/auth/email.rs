@@ -164,21 +164,7 @@ impl Auth {
         }
         let id = session.actor().ok_or(Error::LoginRequired)?.id;
         let address = canonical(email)?;
-        self.attempt("change-owner", &id.to_string()).await?;
-        let hash = db::query_scalar::<String>(
-            self.users
-                .sql("SELECT password_hash FROM nuages_user WHERE id = ? AND active = 1"),
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
-        self.passwords
-            .verify(password, hash)
-            .await
-            .map_err(|e| match e {
-                Error::Validation(_) => Error::field("password", "invalid_current_password"),
-                other => other,
-            })?;
+        self.verify_current_password(id, password).await?;
         self.attempt("change-address", &address).await?;
         let mut tx = self.pool.begin_write().await?;
         self.actor_on(&mut tx, session).await?;

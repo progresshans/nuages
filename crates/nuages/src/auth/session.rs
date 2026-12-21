@@ -300,17 +300,6 @@ impl Auth {
         {
             return Err(invalid());
         }
-        let consumed = db::query(format!(
-            "DELETE FROM nuages_session WHERE selector = ? AND verifier = ? AND idle_until > {}",
-            tx.dialect().now(),
-        ))
-        .bind(self.selector(session.token()).as_slice())
-        .bind(verifier(session.token()).as_slice())
-        .execute(&mut *tx)
-        .await?;
-        if consumed.rows_affected() != 1 {
-            return Err(Error::Csrf);
-        }
         if let Some(hash) = replacement {
             db::query(
                 self.users
@@ -322,9 +311,52 @@ impl Auth {
             .await?;
         }
         let user = self.actor_by_id(&mut tx, id).await?;
-        let session = self.issue(&mut tx, Some(user)).await?;
+        let session = self.rotate_session(&mut tx, session, user).await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(session)
+    }
+
+    /// The caller has locked the account and verified its generation and
+    /// admission policy. Consume the previous browser credential exactly once.
+    pub(super) async fn rotate_session(
+        &self,
+        conn: &mut Conn,
+        session: &Session,
+        user: Actor,
+    ) -> Result<Session> {
+        let consumed = db::query(format!(
+            "DELETE FROM nuages_session WHERE selector = ? AND verifier = ? AND idle_until > {}",
+            conn.dialect().now(),
+        ))
+        .bind(self.selector(session.token()).as_slice())
+        .bind(verifier(session.token()).as_slice())
+        .execute(&mut *conn)
+        .await?;
+        if consumed.rows_affected() != 1 {
+            return Err(Error::Csrf);
+        }
+        self.issue(conn, Some(user)).await
+    }
+
+    /// Do the expensive verification before taking any write lock. The
+    /// caller must still use actor_on to recheck this session before writing.
+    pub(super) async fn verify_current_password(&self, id: i64, password: &str) -> Result<()> {
+        self.attempt("change-owner", &id.to_string()).await?;
+        let hash = db::query_scalar::<String>(
+            self.users
+                .sql("SELECT password_hash FROM nuages_user WHERE id = ? AND active = 1"),
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        self.passwords
+            .verify(password, hash)
+            .await
+            .map_err(|e| match e {
+                Error::Validation(_) => Error::field("password", "invalid_current_password"),
+                other => other,
+            })?;
+        Ok(())
     }
 
     /// Revoke only the current device. Repeated logout is idempotent.
