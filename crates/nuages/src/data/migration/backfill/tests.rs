@@ -7,6 +7,8 @@ use crate::{
 };
 use std::path::Path;
 
+mod cutover;
+
 #[derive(Model)]
 #[model(name = "online.Price", table = "bf_price")]
 struct Original {
@@ -26,11 +28,19 @@ struct Price {
 }
 
 #[derive(Model)]
-#[model(name = "online.Seat", table = "bf_seat")]
+#[model(name = "online.Seat", table = "bf_seat", index(quantity))]
 struct Seat {
     id: UuidKey<Self>,
+    #[column(min = -9)]
     quantity: i64,
+    #[column(min = -9)]
     replacement: Option<i64>,
+    #[column(default = false)]
+    approved: Option<bool>,
+    #[column(default = "balcony")]
+    section: Option<String>,
+    #[column(default = -7)]
+    priority: Option<i64>,
 }
 
 pub(in crate::data::migration) fn register(app: App) -> App {
@@ -237,7 +247,8 @@ pub(in crate::data::migration) async fn exercise(
         .execute(pool)
         .await?;
     assert!(project.backfill_status(&plan).await?.is_complete());
-    uuid_pass(pool, &project, key).await
+    uuid_pass(pool, &project, key).await?;
+    cutover::exercise(pool, base, root, &project).await
 }
 
 async fn uuid_pass(pool: &Pool, project: &Project, integer: ObjectId) -> Result<()> {
@@ -290,9 +301,14 @@ async fn resumable_backfill_checks_the_installed_database_and_all_rows() -> Resu
         .connect(root.path(), 2, db::Open::Apply)
         .await?;
     exercise(&pool, &|| App::new("online"), root.path()).await?;
+    let project = register(App::new("online")).project(root.path())?;
+    // The same forward-only transitions must replay on an empty database.
+    use sqlx::Connection;
+    let mut empty = sqlx::SqliteConnection::connect("sqlite::memory:").await?;
+    project.migrations().apply(&mut empty).await?;
+    project.migrations().check(&mut empty).await?;
     // Force more than one bound IN list in a single operator step. The
     // final row conflicts, so the first window must also be rolled back.
-    let project = register(App::new("online")).project(root.path())?;
     let plan = project.backfill(&Backfill::copy::<Price>("amount", "decimal_text"))?;
     db::query(
         "WITH RECURSIVE amounts(n) AS (

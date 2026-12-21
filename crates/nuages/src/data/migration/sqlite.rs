@@ -133,6 +133,7 @@ fn rebuild(
                 Edit::ForeignKey { .. }
                 | Edit::Widen { .. }
                 | Edit::Minimum { .. }
+                | Edit::Nullability { .. }
                 | Edit::BoolDefault { .. }
                 | Edit::LiteralDefault { .. },
             )

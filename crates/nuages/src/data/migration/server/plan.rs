@@ -331,12 +331,16 @@ impl Plan {
                 }
             }
             let minimum_checks = minimum_checks(&entry)?;
-            let sql = minimum_checks
+            let checks = entry.checks(dialect, false)?;
+            // Forward-only probes are part of the v3 SQL sequence. Earlier
+            // v3 edits had none. Reversible files bind both directions below.
+            let sql = checks
                 .iter()
+                .filter(|_| !entry.reversible)
                 .map(|c| c.sql.clone())
+                .chain(minimum_checks.iter().map(|c| c.sql.clone()))
                 .chain(steps.iter().flat_map(|s| s.statements(dialect)))
                 .collect::<Vec<_>>();
-            let checks = entry.checks(dialect, false)?;
             let inverse_checks = if entry.reversible {
                 entry.checks(dialect, true)?
             } else {
@@ -946,7 +950,15 @@ fn transform(
             let head = format!("ALTER TABLE {table} ALTER COLUMN {new} {operation}");
             steps.push(Step::new(dialect, &t.name, target, &head, ""));
         }
-        Edit::Minimum { field } | Edit::BoolDefault { field } | Edit::LiteralDefault { field } => {
+        Edit::Nullability { .. } if dialect == Dialect::Postgres => {
+            let action = if column.nullable { "DROP" } else { "SET" };
+            let sql = format!("ALTER TABLE {table} ALTER COLUMN {new} {action} NOT NULL");
+            steps.push(Step::new(dialect, &t.name, target, &sql, ""));
+        }
+        Edit::Minimum { field }
+        | Edit::BoolDefault { field }
+        | Edit::Nullability { field }
+        | Edit::LiteralDefault { field } => {
             let previous = before.column(field)?;
             let drop = matches!(previous.kind, Kind::Bool | Kind::Text) || previous.min.is_some();
             let name = ident(&constraint(&t.name, field));
