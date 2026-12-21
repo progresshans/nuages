@@ -3,6 +3,8 @@
 //! short-lived display data for the explicit browser confirmation.
 
 mod provider;
+#[cfg(all(test, feature = "sqlite"))]
+mod tests;
 
 use super::{Accounts, Auth, Conn, Error, Result, Session, accounts, db, digest, token};
 pub(super) use provider::Provider;
