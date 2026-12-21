@@ -90,7 +90,18 @@ pub fn app() -> App {
 [조회 직원](examples/agenda/src/lib.rs)은 행사와 심사 이력, 승인 대기 중인 행사 자료를 볼 수 있다. 편집 권한이 없는 직원은 직접 주소를 호출해도 변경할 수 없다.
 
 - [정수 또는 UUID 계정](docs/SECURITY.md#uuid-계정-식별자) · [기존 앱 이전](docs/UPGRADING.md#계정-전환과-관리-화면)
-- 선택 기능인 [직원용 인증기와 복구 코드](docs/SECURITY.md#직원-다중-인증과-복구), [기존 계정에 연결하는 GitHub 로그인](docs/SECURITY.md#github로-로그인하기)은 기본 앱에 추가 설정을 요구하지 않는다.
+## 기존 계정에 소셜 로그인 연결하기
+
+GitHub, Google, Microsoft 중 필요한 제공자만 선택할 수 있다. [계정 설정 예제](docs/API.md#소셜-로그인-설정)처럼 앱의 서버 설정에서 클라이언트 ID와 비밀값을 읽어 등록한다.
+
+```rust
+let accounts = Accounts::username()
+    .github(github_id, github_secret)
+    .google(google_id, google_secret)
+    .microsoft(microsoft_id, microsoft_secret);
+```
+
+사용자는 먼저 로컬 계정으로 로그인해 외부 계정을 연결한다. 이메일이 같아도 자동으로 계정을 합치지 않는다. [직원용 인증기와 복구 코드](docs/SECURITY.md#직원-다중-인증과-복구)를 적용한 직원은 로컬 비밀번호와 추가 인증을 사용한다. [제공자 등록과 콜백](docs/SECURITY.md#google과-microsoft로-로그인하기) · [HTML·API 공통 절차](docs/SECURITY.md#소셜-로그인-연결과-확인)
 
 ## 초대로 워크숍 예약하기
 
