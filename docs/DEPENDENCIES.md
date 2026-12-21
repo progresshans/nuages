@@ -11,7 +11,7 @@
 
 ## P7에서 추가한 Rust 의존성
 
-P5의 잠금 파일과 비교해 기존 외부 패키지 272개의 버전과 체크섬을 보존하고 7개를 추가했다. 아래는 [현재 Cargo.lock](../Cargo.lock)에 새로 들어간 항목이다. 패키지 원본의 SHA-256과 선언된 라이선스를 확인했다.
+P5의 잠금 파일과 비교해 기존 외부 패키지 272개의 버전과 체크섬을 보존하고 7개를 추가했다. 아래는 P7에서 새로 들어간 항목이다. 패키지 원본의 SHA-256과 선언된 라이선스를 확인했다.
 
 | 패키지 | 용도 | 원본에 선언한 라이선스 |
 | --- | --- | --- |
@@ -27,9 +27,21 @@ P8·P9 시작 전과 비교했을 때 [Cargo.lock](../Cargo.lock)의 외부 패�
 
 P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접 사용한다. 이전 SHA-256 지문은 같은 입력에 같은 값으로 유지한다. 기한이 끝난 연결의 폐기와 행 단위 조회에는 기존 잠금 파일의 `sqlx-core`와 `futures-util`을 직접 사용한다.
 
-## P10과 P11의 의존성 변경
+## P10과 P11 초기 의존성 변경
 
-[P9 기준](https://github.com/progresshans/nuages/blob/c433febb1771a11759a1e902e5e39a98123260e0/Cargo.lock)과 [현재 잠금 파일](../Cargo.lock)의 외부 패키지 279개는 이름·버전·체크섬이 같다. [정적 파일 수집](../crates/nuages/src/assets/collect.rs)은 macOS·Linux에서 HTML을 선택할 때 `rustix`의 파일 시스템 API를 직접 사용한다. [Agenda 초대](../examples/agenda/src/workshops/bookings.rs)는 기존 `sha2`와 `hex`를 직접 참조한다. 이번 비교는 외부 패키지 변경 확인에 한정한다.
+[P9 기준](https://github.com/progresshans/nuages/blob/c433febb1771a11759a1e902e5e39a98123260e0/Cargo.lock)과 [P10과 P11 초기 잠금 파일](https://github.com/progresshans/nuages/blob/e0990a8eb786fdd39e969e9c7558acaf37584bd9/Cargo.lock)의 외부 패키지 279개는 이름·버전·체크섬이 같다. [정적 파일 수집](../crates/nuages/src/assets/collect.rs)은 macOS·Linux에서 HTML을 선택할 때 `rustix`의 파일 시스템 API를 직접 사용한다. [Agenda 초대](../examples/agenda/src/workshops/bookings.rs)는 기존 `sha2`와 `hex`를 직접 참조한다. 이번 비교는 외부 패키지 변경 확인에 한정한다.
+
+## P11 선택 인증 기능과 P12 관리자
+
+[이번 잠금 파일](../Cargo.lock)에는 기존 외부 Rust 패키지 279개의 버전과 체크섬을 유지한 채 23개가 추가됐다. `Cargo.lock`의 SHA-256은 `d5104ce3efc843e857e728322291c20390298a9acd64dd2f67d3115b52bb9ada`다. 모든 잠금 항목이 각 실행 파일에 포함되지는 않는다.
+
+| 기능 | 사용하는 라이브러리 | 원본의 라이선스 확인 |
+| --- | --- | --- |
+| `mfa` | [totp-rs 6.0.0](https://crates.io/crates/totp-rs/6.0.0)으로 인증 코드와 등록 URI를 처리한다. 기존 잠금 항목인 `ring`과 `zeroize`도 직접 선택한다. | `totp-rs`는 MIT다. `ring`의 추가 원문은 아래 재배포 항목을 따른다. |
+| `github` | [oauth2 5.0.0](https://crates.io/crates/oauth2/5.0.0)과 [reqwest 0.12.28](https://crates.io/crates/reqwest/0.12.28)의 rustls 구성을 사용한다. | 두 패키지는 MIT OR Apache-2.0이다. |
+| 관리 화면 | 기존 HTML 렌더러와 Rust 모델·쿼리를 사용한다. | 추가 클라이언트 런타임이나 npm 패키지가 없다. |
+
+2026-12-21 UTC에 추가 23개에 한해 로컬 패키지 원본의 SHA-256과 Cargo 메타데이터의 라이선스 선언을 확인했다. [RustSec 원본](https://github.com/RustSec/advisory-db/tree/6fe4086e32f60eab01f048dee05c271c9b681994) 1,647건과 [OSV crates.io 자료](https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip) 3,336건을 내려받아 이름과 수정·비영향 범위, 버전 목록과 해당 SemVer 구간을 대조했다. OSV 파일의 마지막 수정 시각은 2026-12-20 22:33 UTC다. 추가 버전에 일치한 공지는 없었다. 전체 의존성 재검사와 배포물별 고지 목록 갱신은 별도다. [기존 검토 기록](reference/dependency-licenses.csv)은 P5 기준이다.
 
 ## 검사 범위와 갱신 방법
 

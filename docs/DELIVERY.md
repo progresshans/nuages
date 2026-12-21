@@ -22,6 +22,12 @@
 | React의 요청과 충돌 처리 | `examples/react`에서 처음 한 번 `npm ci` 후 `npm test`. 묶음이 달라지면 `npm run build` |
 | 앱과 공유 API의 통합 | `cargo test --locked --workspace` |
 
+계정·관리 화면은 바뀐 위험에 따라 아래에서 고른다. 모든 PR에서 실행할 목록으로 사용하지 않는다.
+
+- **로그인** · 인증기만 바뀌면 `cargo test --locked -p nuages --features mfa --test storage staff_mfa::`를 사용한다. UUID 전환과 기존 연결의 연동은 `cargo test --locked -p nuages --lib --no-default-features --features sqlite,github,mfa auth::github::tests::uuid_transition`로 확인한다.
+- **관리자** · 화면별 입력·권한 문제는 `cargo test --locked -p nuages --test storage -- admin:: inline:: list_edit:: admin_relation::`에서 관련 필터만 선택한다. 조직 소속과 다른 조직의 자식 키는 `query_flow::`가, 신청 승인과 반려는 Agenda의 `portable::`가 맡는다.
+- **서버 DB 경계** · 계정과 기존 참조 변환은 `./db verify pg mysql --accounts --migrations=foreign`, 조직별 조회와 행사 변경은 `./db verify pg mysql --queries --types`처럼 묶는다. 함께 바뀌면 필요한 옵션만 한 명령에 모은다. 테스트 실행 파일은 한 번 만들고, 각 DB의 독립 이력은 임시 DB를 나누어 실행한다. 한쪽만 실패하면 해당 엔진과 관련 묶음부터 다시 확인한다.
+
 `./db verify sqlite pg mysql --workload`는 Shop에서 한 품목과 20품목의 주문·재전송, 첫 페이지의 주문 한 건과 20건을 같은 연결 수로 비교한다. 쿼리와 요청 시간은 개별 요청을 기준으로 기록한다. 이 선택 검사는 일반 개발이나 DB 이식성 검사의 선행 조건이 아니다.
 
 P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모듈로 묶었다. Cargo 메타데이터의 통합 테스트 대상이 9개에서 4개로 줄었다. 개별 사례는 모듈 필터로 실행한다. SQL 횟수를 관측하는 앱은 다른 테스트의 이벤트와 섞이지 않게 별도 실행 파일에 둔다. 이 수치는 링크 대상 수의 변화다. 원격 대기 시간이나 절감률은 아직 측정하지 않았다.

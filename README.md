@@ -81,6 +81,17 @@ pub fn app() -> App {
 
 [Tag 예제](crates/nuages/src/data/tests.rs)는 작성자가 없는 모델의 스키마 변경 뒤 기존 행과 키가 보존되는지 확인한다. Board에서는 대표 이미지, 로컬 복구 메일과 한·영 오류 표시도 사용해 볼 수 있다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
 
+## 행사와 발표 신청 관리하기
+
+[Agenda에서 발표 신청 검토하기](examples/agenda/README.md#발표-신청-검토하기) · [권한과 실패 처리](docs/WEB.md#p12-조직별-관리자)
+
+행사명과 장소를 함께 검색하고 행사와 발표 두 건을 한 화면에서 저장한다. 다른 사람이 발표를 먼저 수정하면 전체 변경이 취소되고 입력값과 충돌한 행이 표시된다. 여러 신청을 승인할 때는 성공한 항목을 유지하고, 일괄 반려할 때는 하나라도 실패하면 선택 전체를 취소한다. 앱이 작업별로 결정한 동작이다.
+
+[조회 직원](examples/agenda/src/lib.rs)은 행사와 심사 이력, 승인 대기 중인 행사 자료를 볼 수 있다. 편집 권한이 없는 직원은 직접 주소를 호출해도 변경할 수 없다.
+
+- [정수 또는 UUID 계정](docs/SECURITY.md#uuid-계정-식별자) · [기존 앱 이전](docs/UPGRADING.md#계정-전환과-관리-화면)
+- 선택 기능인 [직원용 인증기와 복구 코드](docs/SECURITY.md#직원-다중-인증과-복구), [기존 계정에 연결하는 GitHub 로그인](docs/SECURITY.md#github로-로그인하기)은 기본 앱에 추가 설정을 요구하지 않는다.
+
 ## 초대로 워크숍 예약하기
 
 [Agenda](examples/agenda/README.md#초대받은-워크숍-예약하기)에서는 공개 일정에 발표자가 동의한 이름만 표시한다. 등록할 때는 초대 코드를 받고, 좌석을 바꿀 때는 변경 사유와 버전을 받는다. [예약 모델과 두 핸들러](examples/agenda/src/workshops/bookings.rs)가 HTML과 JSON에서 함께 쓰인다. 좌석이 이미 찼다면 초대 코드도 사용 전 상태로 돌아간다.
