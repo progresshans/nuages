@@ -13,6 +13,7 @@
 | 선언과 계약 확인 | `nuages check`, `nuages describe` | `check`는 앱 선언과 설정을 검사하고 `describe`는 등록한 API의 OpenAPI 문서를 출력한다. 둘 다 DB에 접속하지 않는다. |
 | 읽기 스키마 초안 | `nuages schema init Article` | 읽을 수 있는 필드를 바탕으로 Rust 선언을 출력한다. 기존 코드를 수정하지 않는다. |
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
+| 분기한 이력 | `nuages migrations merge ../other/migrations` | [미적용 분기의 독립 추가](DATABASES.md#분기한-추가-이력-병합)를 확인한다. `--write`로 누락된 작업만 새 파일에 기록한다. |
 | 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL을 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
 | 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | 선택한 DB에 적용하고 이력을 확인한다. 기본은 `.local/nuages.sqlite3`다. |
 | 키 변경 복귀 | `nuages migrations plan --reverse`, `nuages migrations revert` | [검증된 역연산](DATABASES.md#되돌리기와-재개)이 있는 마지막 적용 파일 한 건을 검토하고 되돌린다. |

@@ -10,6 +10,8 @@ Run with cargo run -- <command> in the project root.
   check | describe | schema init <model>
   migrations make | plan [--reverse] | apply | revert | status
       Review and revert the last applied reversible index migration
+  migrations merge <incoming-migrations> [--write]
+      Preview additions from an unapplied branch, or append one new history file
   manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
@@ -125,6 +127,19 @@ pub(crate) fn run(app: App) -> Result<()> {
             );
         }
         ["schema", "init", model] => println!("{}", app.project(".")?.schema(model)?),
+        ["migrations", "merge", source] | ["migrations", "merge", source, "--write"]
+            if !source.starts_with('-') =>
+        {
+            let project = app.project(".")?;
+            if args.len() == 3 {
+                print!("{}", project.migrations().preview_merge(source)?);
+            } else {
+                match project.migrations().merge_from(source)? {
+                    Some(file) => println!("Created {}", file.display()),
+                    None => println!("No missing changes."),
+                }
+            }
+        }
         ["migrations", "make"] => {
             let project = app.project(".")?;
             match project.migrations().make()? {

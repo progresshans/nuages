@@ -20,6 +20,8 @@ Nuages — create and run a Rust web application
   nuages describe                  Describe the registered application
   nuages schema init <model>       Print a read-only schema draft
   nuages migrations make           Record storage changes
+  nuages migrations merge <incoming-migrations> [--write]
+      Preview an unapplied migration branch or append its missing additions
   nuages migrations plan           Review pending database statements
   nuages migrations apply          Apply pending migrations
   nuages migrations status         Compare installed and recorded migrations
