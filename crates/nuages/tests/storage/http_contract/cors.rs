@@ -25,6 +25,7 @@ fn app() -> App {
             ctx.json(total)
         },
     )
+    .version("v1")
     .rate_limit(1, WINDOW);
     let book = Route::post(
         "book",
@@ -237,6 +238,22 @@ async fn preflight_and_rejections_do_not_spend_the_callers_business_quota() -> R
         .expect_status(200);
     permitted(&spec, FRONT);
     let document = spec.json()?;
+    let unauthorized = client
+        .raw("GET", FIRST, &[("origin", FRONT)], &[])
+        .await?
+        .expect_status(401);
+    permitted(&unauthorized, FRONT);
+    assert_eq!(
+        unauthorized.header("www-authenticate"),
+        Some("Session realm=\"Nuages\"")
+    );
+    assert!(
+        unauthorized
+            .header("access-control-expose-headers")
+            .unwrap()
+            .split(',')
+            .any(|h| h.trim().eq_ignore_ascii_case("www-authenticate"))
+    );
     let operation = &document["paths"][PATH]["post"];
     assert_eq!(operation["x-rate-limit"]["requests"], 1);
     assert_eq!(
@@ -313,10 +330,17 @@ async fn preflight_and_rejections_do_not_spend_the_callers_business_quota() -> R
         .expect_status(200);
     permitted(&count, FRONT);
     assert_eq!(count.json()?, 1);
-    partner
+    let limited = partner
         .raw("HEAD", FIRST, &[], &[])
         .await?
         .expect_status(429);
+    let headers = &document["paths"][PATH]["get"]["responses"]["429"]["headers"];
+    assert_eq!(headers["Retry-After"]["required"], true);
+    assert!(limited.header("retry-after").is_some());
+    assert_eq!(
+        headers["API-Version"]["schema"]["const"].as_str(),
+        limited.header("api-version")
+    );
 
     let mut other = login(&app, "other", &password).await?;
     let saved = other.post_json(FIRST, json!({})).await?.expect_status(200);
