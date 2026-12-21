@@ -173,16 +173,27 @@ impl Step {
 // another ALTER as ">= -3". Only recognize the generated name and exact
 // expression. Never rewrite a file checksum or the generated DDL plan.
 pub(super) fn stable_minimum(fact: &Fact) -> Option<Fact> {
-    if fact.kind != "constraint" || !fact.detail.contains(" >= -(") {
+    minimum_spelling(fact, false)
+}
+
+fn minimum_spelling(fact: &Fact, initial: bool) -> Option<Fact> {
+    if fact.kind != "constraint" || !fact.detail.contains(" >= -") {
         return None;
     }
     let meta: serde_json::Value = serde_json::from_str(&fact.detail).ok()?;
-    if meta[0] != "CHECK" || meta[1] != "YES" {
+    let [kind, enforced, clause] = meta.as_array()?.as_slice() else {
+        return None;
+    };
+    if kind != "CHECK" || enforced != "YES" {
         return None;
     }
-    let expr = meta[2].as_str()?;
-    let (column, digits) = expr.strip_prefix("(`")?.split_once("` >= -(")?;
-    let magnitude = digits.strip_suffix("))")?;
+    let expr = clause.as_str()?;
+    let (column, literal) = expr.strip_prefix("(`")?.split_once("` >= -")?;
+    let magnitude = if initial {
+        literal.strip_suffix(')')?
+    } else {
+        literal.strip_prefix('(')?.strip_suffix("))")?
+    };
     let min: i64 = format!("-{magnitude}").parse().ok()?;
     if column.is_empty()
         || min >= 0
@@ -195,7 +206,12 @@ pub(super) fn stable_minimum(fact: &Fact) -> Option<Fact> {
         return None;
     }
     let mut stable = fact.clone();
-    stable.detail = fact.detail.replace(expr, &format!("(`{column}` >= {min})"));
+    let spelling = if initial {
+        format!("(`{column}` >= -({magnitude}))")
+    } else {
+        format!("(`{column}` >= {min})")
+    };
+    stable.detail = fact.detail.replacen(expr, &spelling, 1);
     Some(stable)
 }
 
@@ -231,6 +247,17 @@ fn reprinted_minimum_keeps_the_guard_but_changed_checks_do_not() -> Result<()> {
     assert!(!completed("(`units` >= -4)")?);
     assert!(!completed("(`other` >= -(3))")?);
     assert!(!completed("(`units` >= -(3)) or 1")?);
+    let original = minimum_spelling(&fact("(`units` >= -3)"), true).unwrap();
+    assert_eq!(original.detail, fact("(`units` >= -(3))").detail);
+    for other in [
+        "(`other` >= -3)",
+        "(`units` >= -03)",
+        "(`units` >= -0)",
+        "(`units` > -3)",
+        "(`units` >= -3) or 1",
+    ] {
+        assert!(minimum_spelling(&fact(other), true).is_none());
+    }
     assert_eq!(before, initial.hash()?);
     Ok(())
 }
@@ -519,13 +546,26 @@ async fn next_key(conn: &mut MySqlConnection, table: &str) -> Result<i64> {
     sqlx::query("SET SESSION information_schema_stats_expiry=0")
         .execute(&mut *conn)
         .await?;
-    let next: Option<i64> = sqlx::query_scalar(
-        "SELECT CAST(AUTO_INCREMENT AS SIGNED) FROM information_schema.tables
+    let counter = || {
+        sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT CAST(AUTO_INCREMENT AS SIGNED) FROM information_schema.tables
          WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",
-    )
-    .bind(table)
-    .fetch_one(conn)
-    .await?;
+        )
+        .bind(table)
+    };
+    let mut next = counter().fetch_one(&mut *conn).await?;
+    if next.is_none() {
+        // InnoDB can expose NULL for a newly created table until it is
+        // opened. A bounded read initializes metadata without allocating an
+        // ID. Never substitute MAX(id) + 1 or guess from the empty row set.
+        sqlx::query(AssertSqlSafe(format!(
+            "SELECT id FROM {} LIMIT 1",
+            ident(table)
+        )))
+        .fetch_optional(&mut *conn)
+        .await?;
+        next = counter().fetch_one(&mut *conn).await?;
+    }
     next.filter(|v| *v > 0)
         .ok_or_else(|| Error::Schema(format!("missing key sequence on {table}")))
 }
