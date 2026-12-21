@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% set section = "admin" %}
+{% block title %}{{ t("view") }} #{{ article.id }}{% endblock %}
+{% block main %}
+<article class="reader">
+  <div class="reader-bar">
+    <a class="back" href="{{ urls.admin|local_url }}">{{ ui.icon("back") }}{{ t("admin") }}</a>
+    <div class="actions">
+      {% if article.edit_url %}<a class="button secondary small" href="{{ article.edit_url|local_url }}">{{ ui.icon("pen") }}{{ t("edit") }}</a>{% endif %}
+      {{ ui.action(article) }}
+    </div>
+  </div>
+  <header><h1>{{ t("view") }} <bdi>#{{ article.id }}</bdi></h1></header>
+  <dl class="fields">
+    {% for field in article.display_fields %}
+    <dt>{{ field_label(field.name, field.label) }}</dt>
+    <dd dir="auto">{{ ui.field_value(field) }}</dd>
+    {% endfor %}
+  </dl>
+</article>
+{% endblock %}
