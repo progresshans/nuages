@@ -254,6 +254,13 @@ pub trait Model: Entity + Sized {
         Vec::new()
     }
 
+    /// Exact Rust type of a framework-managed account reference. This is
+    /// local to one application and never belongs in a schema snapshot.
+    #[doc(hidden)]
+    fn account_reference(_field: &str) -> Option<std::any::TypeId> {
+        None
+    }
+
     fn id(&self) -> Self::Id;
     fn revision(&self) -> Option<Revision>;
     fn value(&self, field: &Field) -> Json;

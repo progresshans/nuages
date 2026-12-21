@@ -6,11 +6,16 @@ use std::{any::TypeId, borrow::Cow, sync::Arc};
 use super::{Accounts, Error, Result, SCHEMA};
 #[cfg(any(test, feature = "postgres", feature = "mysql"))]
 use crate::db::Dialect;
-use crate::{User, data::Entity};
+use crate::{
+    User,
+    data::{Entity, Ref},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct UserModel {
     pub id: TypeId,
+    reference: TypeId,
+    optional_reference: TypeId,
     key_kind: crate::data::Kind,
     table: &'static str,
     columns: &'static [&'static str],
@@ -20,6 +25,8 @@ impl UserModel {
     pub fn of<M: Entity>() -> Self {
         Self {
             id: TypeId::of::<M>(),
+            reference: TypeId::of::<Ref<M>>(),
+            optional_reference: TypeId::of::<Option<Ref<M>>>(),
             key_kind: M::KEY_KIND,
             table: M::TABLE,
             columns: M::COLUMNS,
@@ -39,6 +46,14 @@ impl Accounts {
 
     pub fn user_table(&self) -> &'static str {
         self.model.table
+    }
+
+    pub(crate) fn reference_type(&self, nullable: bool) -> TypeId {
+        if nullable {
+            self.model.optional_reference
+        } else {
+            self.model.reference
+        }
     }
 
     pub(crate) fn schema(&self) -> Result<String> {
