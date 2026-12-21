@@ -22,6 +22,8 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("detail.html", include_str!("detail.html")),
     ("cover.html", include_str!("cover.html")),
     ("form.html", include_str!("form.html")),
+    #[cfg(feature = "github")]
+    ("github.html", include_str!("github.html")),
     ("email_sent.html", include_str!("email_sent.html")),
     ("fields.html", include_str!("fields.html")),
     ("error.html", include_str!("error.html")),

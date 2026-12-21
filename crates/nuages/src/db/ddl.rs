@@ -63,6 +63,37 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 None,
             );
         }
+        #[cfg(feature = "github")]
+        "github_login" if source.trim() == crate::auth::github::SCHEMA.trim() => {
+            table(
+                "nuages_github_identity",
+                format!(
+                    "site_key {binary} NOT NULL,
+                         subject_id BIGINT NOT NULL,
+                         user_id BIGINT NOT NULL,
+                         PRIMARY KEY (site_key, subject_id),
+                         UNIQUE (site_key, user_id)"
+                ),
+                None,
+            );
+            table(
+                "nuages_github_flow",
+                format!(
+                    "session_key {binary} NOT NULL PRIMARY KEY,
+                         site_key {binary} NOT NULL,
+                         state_hash {binary} NOT NULL UNIQUE,
+                         verifier {text},
+                         owner_id BIGINT,
+                         expires_at BIGINT NOT NULL,
+                         subject_id BIGINT,
+                         handle {text},
+                         target_id BIGINT,
+                         auth_version BIGINT,
+                         ticket {text}"
+                ),
+                Some(("nuages_github_expiry", "expires_at")),
+            );
+        }
         "api_tokens" if source.trim() == crate::auth::TOKEN_SCHEMA.trim() => {
             table(
                 "nuages_api_token",

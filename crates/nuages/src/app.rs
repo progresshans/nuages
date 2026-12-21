@@ -451,6 +451,10 @@ impl App {
             if accounts.email_login() {
                 migrations = migrations.module("email_login", crate::auth::EMAIL_SCHEMA);
             }
+            #[cfg(feature = "github")]
+            if accounts.github_enabled() {
+                migrations = migrations.module("github_login", crate::auth::github::SCHEMA);
+            }
             web::register_accounts(&mut reg.endpoints, accounts, html);
         }
         #[cfg(feature = "images")]

@@ -52,6 +52,10 @@ impl Form {
 }
 
 pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts, html: bool) {
+    #[cfg(feature = "github")]
+    if accounts.github_enabled() {
+        super::github::register(routes, html);
+    }
     routes.push(Endpoint::new(
         "session",
         Method::GET,
@@ -128,18 +132,18 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
     }
 }
 
-fn session_response(session: &Session) -> Result<Response> {
+pub(super) fn session_response(session: &Session) -> Result<Response> {
     Response::json(
         200,
         json!({"user": session.actor(), "csrf": session.csrf()}),
     )
 }
 
-fn login_page(ctx: &Context) -> Result<Response> {
+pub(super) fn login_page(ctx: &Context) -> Result<Response> {
     Response::redirect(&ctx.url_for("page_login", &[])?)
 }
 
-fn home(ctx: &Context) -> Result<Response> {
+pub(super) fn home(ctx: &Context) -> Result<Response> {
     match ctx.state.home.as_deref() {
         Some(path) => Response::redirect(path),
         None => login_page(ctx),

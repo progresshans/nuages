@@ -3,6 +3,8 @@ pub(crate) use account::register_accounts;
 mod cors;
 pub(crate) use cors::Cors;
 mod dispatch;
+#[cfg(feature = "github")]
+mod github;
 pub(crate) use dispatch::request_id;
 mod middleware;
 pub use middleware::{Middleware, RequestInfo};
@@ -129,12 +131,18 @@ impl Context {
     fn layout(&self, keep: impl Fn(&str) -> bool) -> Value {
         let url = |name: &str| self.url_for(name, &[]).ok();
         let lang = |code| self.language_url(code, &keep);
+        #[cfg(feature = "github")]
+        let github = self.auth().is_ok_and(|a| a.config().github_enabled());
+        #[cfg(not(feature = "github"))]
+        let github = false;
         json!({
             "lang":self.language(),"site":self.state.title,"generic":true,
             "user":self.actor(),"csrf":self.session().ok().map(Session::csrf),
             "urls":{"css":url("nuages_css"),"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
               "email_change": url("page_email_change"),
+              "github": if github { url("page_github") } else { None },
+              "github_start": if github { url("page_github_start") } else { None },
               "ko":lang("ko"),"en":lang("en")},
             "request_id":self.id,
         })

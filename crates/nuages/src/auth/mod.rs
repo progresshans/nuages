@@ -6,6 +6,8 @@
 
 mod accounts;
 mod email;
+#[cfg(feature = "github")]
+pub(crate) mod github;
 #[cfg(feature = "mfa")]
 mod mfa;
 mod model;
@@ -66,6 +68,10 @@ pub struct Accounts {
     reset_url: Option<String>,
     verification_url: Option<String>,
     tokens: Option<tokens::Tokens>,
+    #[cfg(feature = "github")]
+    github: Option<github::Provider>,
+    #[cfg(feature = "github")]
+    github_return_path: Option<String>,
 }
 
 impl Default for Accounts {
@@ -98,6 +104,10 @@ impl Accounts {
             reset_url: None,
             verification_url: None,
             tokens: None,
+            #[cfg(feature = "github")]
+            github: None,
+            #[cfg(feature = "github")]
+            github_return_path: None,
         }
     }
 
@@ -231,6 +241,8 @@ impl Accounts {
         if let Some(staff) = &self.staff_factor {
             staff.validate()?;
         }
+        #[cfg(feature = "github")]
+        self.validate_github()?;
         if let Some(tokens) = &self.tokens {
             tokens.validate()?;
         }
@@ -542,6 +554,16 @@ pub fn message(code: &str, korean: bool) -> Option<&'static str> {
         "invalid_current_password" => (
             "현재 비밀번호가 올바르지 않습니다.",
             "The current password is incorrect.",
+        ),
+        #[cfg(feature = "github")]
+        "github_denied" => (
+            "GitHub 인증을 완료할 수 없습니다. 로컬 계정으로 로그인하여 연결을 확인하세요.",
+            "GitHub authorization failed. Sign in locally to check the connection.",
+        ),
+        #[cfg(feature = "github")]
+        "github_local_mfa" => (
+            "직원 계정은 로컬 로그인에서 비밀번호와 추가 인증을 사용하세요.",
+            "Staff accounts must sign in locally with a password and second factor.",
         ),
         "password_too_short" => ("비밀번호가 너무 짧습니다.", "The password is too short."),
         "confirmation_mismatch" => (
