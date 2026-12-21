@@ -7,6 +7,8 @@ use crate::{
     spec::{Fields, Operation},
     web::{BodyKind, Endpoint, Format, Handler},
 };
+mod body;
+mod lifecycle;
 mod params;
 pub use params::QueryParam;
 pub(crate) use params::{PathKind, QueryKind};
@@ -22,6 +24,7 @@ pub type SchemaFn = fn() -> Value;
 #[derive(Clone, Copy)]
 pub(crate) enum Output {
     Json(SchemaFn),
+    Empty,
     List(Fields),
     Html,
     #[cfg(feature = "images")]
@@ -29,11 +32,13 @@ pub(crate) enum Output {
 }
 
 pub(crate) struct Contract {
+    pub method: Method,
     pub public: bool,
     pub query: Vec<QueryParam>,
     path: Vec<(&'static str, PathKind)>,
-    pub input: Option<SchemaFn>,
+    pub input: Option<Value>,
     pub output: Output,
+    pub lifecycle: lifecycle::Lifecycle,
     pub paged: bool,
     pub created: bool,
 }
@@ -51,7 +56,14 @@ pub struct Route<V = Context> {
 }
 
 impl<V: 'static> Route<V> {
-    fn view<F, Fut>(name: &str, path: &str, input: Option<SchemaFn>, output: Output, f: F) -> Self
+    fn view<F, Fut>(
+        name: &str,
+        path: &str,
+        method: Method,
+        input: Option<SchemaFn>,
+        output: Output,
+        f: F,
+    ) -> Self
     where
         F: Fn(V) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
@@ -66,11 +78,13 @@ impl<V: 'static> Route<V> {
             },
             handler: Arc::new(move |ctx| Box::pin(f(ctx))),
             contract: Contract {
+                method,
                 public: false,
                 query: vec![],
                 path: vec![],
-                input,
+                input: input.map(|schema| schema()),
                 output,
+                lifecycle: Default::default(),
                 paged: false,
                 created: false,
             },
@@ -115,12 +129,14 @@ impl<V: 'static> Route<V> {
     }
 
     pub(crate) fn bind(
-        self,
+        mut self,
         registry: &mut Registry,
         view: impl Fn(Context) -> V + Send + Sync + 'static,
     ) -> Result<()> {
-        let write = self.contract.input.is_some();
-        if (self.contract.created && !write)
+        // DELETE has no request body but always requires the same session
+        // and CSRF checks as the other writes.
+        let write = self.contract.method != Method::GET;
+        if (self.contract.created && self.contract.method != Method::POST)
             || (self.contract.paged && write)
             || !self
                 .name
@@ -133,7 +149,7 @@ impl<V: 'static> Route<V> {
             )));
         }
         #[cfg(feature = "images")]
-        if !write && self.body == BodyKind::CommandImage {
+        if self.contract.method != Method::POST && self.body == BodyKind::CommandImage {
             return Err(Error::Schema(
                 "an image upload requires a POST endpoint".into(),
             ));
@@ -145,17 +161,19 @@ impl<V: 'static> Route<V> {
             )));
         }
         self.contract.validate_params(&self.path)?;
+        self.contract.validate_input(&self.name)?;
         let format = if matches!(self.contract.output, Output::Html) {
             Format::Html
         } else {
             Format::Api
         };
+        self.contract.lifecycle.prepare(&self.name, format)?;
         registry.endpoints.push(Endpoint {
             path: self.path,
             name: self.name,
             resource_key: None,
             format,
-            method: if write { Method::POST } else { Method::GET },
+            method: self.contract.method.clone(),
             body: self.body,
             spec: Some(Operation::Service(Arc::new(self.contract))),
             handler: Arc::new(move |ctx| (self.handler)(view(ctx))),
@@ -171,7 +189,15 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
         F: Fn(crate::ListView<M, Site>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, None, Output::List(Fields(M::FIELDS, None)), f).paged()
+        Self::view(
+            name,
+            path,
+            Method::GET,
+            None,
+            Output::List(Fields(M::FIELDS, None)),
+            f,
+        )
+        .paged()
     }
     /// Bind an HTML guide to the same policy and projection as a JSON list.
     pub fn list_page<F, Fut>(name: &str, path: &str, f: F) -> Self
@@ -179,7 +205,7 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
         F: Fn(crate::ListView<M, Site>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, None, Output::Html, f).paged()
+        Self::view(name, path, Method::GET, None, Output::Html, f).paged()
     }
 
     pub(crate) fn projection(&mut self, projection: Option<&'static [&'static str]>) {
@@ -195,7 +221,7 @@ impl Route {
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, None, Output::Json(output), f)
+        Self::view(name, path, Method::GET, None, Output::Json(output), f)
     }
     /// Register an HTML GET page. API-only apps omit this route entirely.
     pub fn page<F, Fut>(name: &str, path: &str, f: F) -> Self
@@ -203,7 +229,7 @@ impl Route {
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, None, Output::Html, f)
+        Self::view(name, path, Method::GET, None, Output::Html, f)
     }
 
     pub fn post<F, Fut>(name: &str, path: &str, input: SchemaFn, output: SchemaFn, f: F) -> Self
@@ -211,7 +237,79 @@ impl Route {
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, Some(input), Output::Json(output), f)
+        Self::view(
+            name,
+            path,
+            Method::POST,
+            Some(input),
+            Output::Json(output),
+            f,
+        )
+    }
+
+    /// Accept a partial JSON object. Declare its writable `properties` and
+    /// `additionalProperties: false`. A handler can use `#[serde(default)]`
+    /// with [crate::data::Change] to distinguish omission from an explicit null.
+    pub fn patch<F, Fut>(name: &str, path: &str, input: SchemaFn, output: SchemaFn, f: F) -> Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(
+            name,
+            path,
+            Method::PATCH,
+            Some(input),
+            Output::Json(output),
+            f,
+        )
+    }
+
+    /// Explicitly register a whole-representation replacement. Supply a
+    /// closed JSON object schema whose `required` list contains every input
+    /// property, including nullable ones. The handler applies the replacement.
+    pub fn put_replace<F, Fut>(
+        name: &str,
+        path: &str,
+        input: SchemaFn,
+        output: SchemaFn,
+        f: F,
+    ) -> Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(
+            name,
+            path,
+            Method::PUT,
+            Some(input),
+            Output::Json(output),
+            f,
+        )
+    }
+
+    /// DELETE accepts no body and returns 204 on success. Declare any
+    /// expected revision with [Route::query].
+    pub fn delete<F, Fut>(name: &str, path: &str, f: F) -> Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        Self::view(
+            name,
+            path,
+            Method::DELETE,
+            None,
+            Output::Empty,
+            move |ctx| {
+                let work = f(ctx);
+                async move {
+                    work.await?;
+                    Ok(Response::empty())
+                }
+            },
+        )
     }
     /// The first delivery can return 201 while an idempotent replay uses 200.
     pub fn created(mut self) -> Self {
@@ -230,7 +328,7 @@ impl Route {
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, None, Output::Image, f)
+        Self::view(name, path, Method::GET, None, Output::Image, f)
     }
 }
 

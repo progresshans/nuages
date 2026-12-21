@@ -120,6 +120,11 @@ impl Client {
         self.json("PATCH", path, body).await
     }
 
+    /// Send a complete JSON replacement to a declared PUT operation.
+    pub async fn put_json(&mut self, path: &str, body: Value) -> Result<TestResponse> {
+        self.json("PUT", path, body).await
+    }
+
     async fn json(&mut self, method: &str, path: &str, body: Value) -> Result<TestResponse> {
         let csrf = self.csrf().await?;
         self.send(
