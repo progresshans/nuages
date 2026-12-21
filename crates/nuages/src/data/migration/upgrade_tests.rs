@@ -10,6 +10,26 @@ use crate::{
 struct Organization {
     id: Key<Self>,
     slug: String,
+    #[column(max_len = 40)]
+    title: Option<String>,
+    #[column(min = 0)]
+    old_limit: Option<i64>,
+    old_rank: Option<i64>,
+}
+
+#[derive(Model)]
+#[model(name = "orders.Organization", table = "upgrade_org")]
+struct Expanded {
+    id: Key<Self>,
+    slug: String,
+    #[column(max_len = 80)]
+    title: Option<String>,
+    #[column(min = 0)]
+    capacity: Option<i64>,
+    rank_order: Option<i64>,
+    #[column(default = false)]
+    verified: bool,
+    active: bool,
 }
 
 #[derive(Model)]
@@ -59,6 +79,12 @@ pub(super) fn original(app: App) -> App {
 }
 pub(super) fn upgraded(app: App) -> App {
     app.model::<Organization>()
+        .model::<Purchase>()
+        .model::<Detail>()
+}
+
+pub(super) fn expanded(app: App) -> App {
+    app.model::<Expanded>()
         .model::<Purchase>()
         .model::<Detail>()
 }
@@ -171,6 +197,118 @@ pub(super) async fn verify(
     Ok(())
 }
 
+fn field_edits() -> [Upgrade; 5] {
+    [
+        Upgrade::fill_bool::<Expanded>("verified", true),
+        Upgrade::rename::<Expanded>("old_limit", "capacity"),
+        Upgrade::rename::<Expanded>("old_rank", "rank_order"),
+        Upgrade::widen::<Expanded>("title"),
+        Upgrade::fill_bool::<Expanded>("active", false),
+    ]
+}
+
+#[test]
+fn replay_rejects_other_changes_hidden_in_a_field_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let before = Migrations::new(dir.path())
+        .model::<Organization>()
+        .schema()?;
+    let mut after = Migrations::new(dir.path()).model::<Expanded>().schema()?;
+    let changes = super::upgrade::requested(&before, &mut after, &field_edits())?;
+    assert!(super::upgrade::replay(&before, &after, &changes)?);
+    let rejects = |name: &str, change: fn(&mut super::schema::Column)| {
+        let mut altered = after.clone();
+        let table = altered.models.get_mut(Expanded::NAME).unwrap();
+        change(table.columns.iter_mut().find(|c| c.name == name).unwrap());
+        assert!(!matches!(
+            super::upgrade::replay(&before, &altered, &changes),
+            Ok(true)
+        ));
+    };
+    rejects("title", |c| c.max_len = Some(39));
+    rejects("title", |c| c.nullable = false);
+    rejects("capacity", |c| c.min = None);
+    rejects("verified", |c| c.nullable = true);
+    rejects("active", |c| c.unique = true);
+    Ok(())
+}
+
+pub(super) async fn expand(pool: &Pool, migrations: &Migrations) -> Result<i64> {
+    db::query("UPDATE upgrade_org SET title=?,old_limit=0,old_rank=-3 WHERE slug='a'")
+        .bind("공".repeat(40))
+        .execute(pool)
+        .await?;
+    db::query("INSERT INTO upgrade_org(slug) VALUES ('blank'), ('retired')")
+        .execute(pool)
+        .await?;
+    let high = db::query_scalar::<i64>("SELECT id FROM upgrade_org WHERE slug='retired'")
+        .fetch_one(pool)
+        .await?;
+    db::query("DELETE FROM upgrade_org WHERE id=?")
+        .bind(high)
+        .execute(pool)
+        .await?;
+    let edits = field_edits();
+    assert!(migrations.make().is_err());
+    // A model default cannot silently decide the value for existing rows.
+    assert!(migrations.make_with(&edits[1..]).is_err());
+    assert!(migrations.make_with(&edits)?.is_some());
+    assert!(migrations.make()?.is_none());
+    Ok(high)
+}
+
+pub(super) async fn verify_expanded(pool: &Pool, project: &Project, high: i64) -> Result<()> {
+    project.migration_command("apply").await?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let saved: (String, i64, i64, bool, bool) = db::query_as(
+        "SELECT o.title,o.capacity,o.rank_order,o.verified,o.active
+         FROM upgrade_org o JOIN upgrade_purchase p ON p.org_id=o.id
+         JOIN upgrade_detail d ON p.id=d.purchase_id AND d.org_id=o.id WHERE o.slug='a'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(saved, ("공".repeat(40), 0, -3, true, false));
+    let nulls: i64 = db::query_scalar(
+        "SELECT id FROM upgrade_org WHERE slug='blank' AND title IS NULL
+         AND capacity IS NULL AND rank_order IS NULL AND verified=1 AND active=0",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert!(nulls < high);
+    db::query("INSERT INTO upgrade_org(slug,title,active) VALUES ('new',?,1)")
+        .bind("음".repeat(80))
+        .execute(pool)
+        .await?;
+    let next: i64 =
+        db::query_scalar("SELECT id FROM upgrade_org WHERE slug='new' AND verified=0 AND active=1")
+            .fetch_one(pool)
+            .await?;
+    assert!(next > high);
+    for statement in [
+        "INSERT INTO upgrade_org(slug) VALUES ('missing')",
+        "UPDATE upgrade_org SET verified=2",
+        "UPDATE upgrade_org SET capacity=-1",
+        "DELETE FROM upgrade_org WHERE slug='a'",
+    ] {
+        assert!(
+            db::query(statement).execute(pool).await.is_err(),
+            "{statement}"
+        );
+    }
+    assert!(
+        db::query("UPDATE upgrade_org SET title=? WHERE id=?")
+            .bind("음".repeat(81))
+            .bind(next)
+            .execute(pool)
+            .await
+            .is_err()
+    );
+    app.close().await;
+    project.migration_command("status").await?;
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn rebuilds_parent_with_children_and_replays_on_empty_database() -> Result<()> {
@@ -185,6 +323,9 @@ async fn rebuilds_parent_with_children_and_replays_on_empty_database() -> Result
     let next = upgraded(App::new("orders")).project(root.path())?;
     author(next.migrations())?;
     verify(&pool, &next, ids).await?;
+    let next = expanded(App::new("orders")).project(root.path())?;
+    let high = expand(&pool, next.migrations()).await?;
+    verify_expanded(&pool, &next, high).await?;
     pool.close().await;
     let fresh = tempfile::tempdir()?;
     std::fs::create_dir(fresh.path().join(".local"))?;

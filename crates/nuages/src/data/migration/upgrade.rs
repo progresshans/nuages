@@ -3,7 +3,7 @@
 //! tell a fresh installation how to replay the transition.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Change, Model, Schema, Table};
+use super::{Change, Model, Schema, Table, schema::Column};
 use crate::{Error, Result, data::Kind};
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ pub struct Upgrade {
 }
 
 impl Upgrade {
-    /// Rename an ordinary text column while preserving its values and rules.
+    /// Rename an ordinary text or integer column, preserving its values and rules.
     /// Both arguments are the Rust field names in their respective versions.
     pub fn rename<M: Model>(from: &str, to: &str) -> Self {
         Self {
@@ -38,6 +38,29 @@ impl Upgrade {
             },
         }
     }
+
+    /// Populate a new required boolean on existing rows. A default for future
+    /// inserts, if desired, is declared separately on the model field.
+    pub fn fill_bool<M: Model>(field: &str, value: bool) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::FillBool {
+                field: field.into(),
+                value,
+            },
+        }
+    }
+
+    /// Increase the finite length limit of an unindexed text field.
+    /// The old and new limits are read from the two schema snapshots.
+    pub fn widen<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::Widen {
+                field: field.into(),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,13 +68,17 @@ impl Upgrade {
 pub(super) enum Edit {
     Rename { from: String, to: String },
     Fill { field: String, value: String },
+    FillBool { field: String, value: bool },
+    Widen { field: String },
 }
 
 impl Edit {
     pub fn destination(&self) -> &str {
         match self {
             Self::Rename { to, .. } => to,
-            Self::Fill { field, .. } => field,
+            Self::Fill { field, .. } | Self::FillBool { field, .. } | Self::Widen { field } => {
+                field
+            }
         }
     }
 }
@@ -60,12 +87,14 @@ fn invalid(model: &str, reason: &str) -> Error {
     Error::Schema(format!("invalid upgrade for {model}: {reason}"))
 }
 
-fn ordinary(table: &Table, name: &str) -> Result<()> {
+fn ordinary<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     let c = table.column(name)?;
-    if c.kind != Kind::Text
+    if !matches!(c.kind, Kind::Integer | Kind::Text | Kind::Bool)
         || c.unique
-        || c.default.is_some()
+        || (c.default.is_some() && c.kind != Kind::Bool)
         || c.target.is_some()
+        || c.on_delete.is_some()
+        || table.scope.as_deref() == Some(name)
         || table
             .unique
             .iter()
@@ -75,10 +104,10 @@ fn ordinary(table: &Table, name: &str) -> Result<()> {
     {
         return Err(invalid(
             &table.name,
-            "expected a text field outside keys and indexes",
+            "expected an ordinary field outside keys and indexes",
         ));
     }
-    Ok(())
+    Ok(c)
 }
 
 fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
@@ -87,18 +116,24 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
     let mut destinations = BTreeSet::new();
     for edit in edits {
         let dest = edit.destination();
-        if !destinations.insert(dest)
-            || before
+        if !destinations.insert(dest) {
+            return Err(fail("a field may only have one edit"));
+        }
+        if !matches!(edit, Edit::Widen { .. })
+            && before
                 .columns
                 .iter()
                 .any(|c| c.name.eq_ignore_ascii_case(dest))
         {
             return Err(fail("the destination must be a distinct new field"));
         }
-        ordinary(after, dest)?;
+        let target = ordinary(after, dest)?;
         match edit {
             Edit::Rename { from, to } => {
                 ordinary(before, from)?;
+                if !matches!(target.kind, Kind::Text | Kind::Integer) {
+                    return Err(fail("only text and integer fields can be renamed"));
+                }
                 if after.columns.iter().any(|c| c.name == *from) {
                     return Err(fail("the source of a rename must be removed"));
                 }
@@ -108,20 +143,42 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                     .find(|c| c.name == *from)
                     .ok_or_else(|| fail("a source may only be renamed once"))?;
                 column.name = to.clone();
-                if column != after.column(to)? {
+                if column != target {
                     return Err(fail("renaming cannot change the field definition"));
                 }
             }
-            Edit::Fill { field, value } => {
-                let column = after.column(field)?;
-                if column.nullable {
+            Edit::Fill { value, .. } => {
+                if target.kind != Kind::Text || target.nullable {
                     return Err(fail("a fill requires a new non-null text field"));
                 }
-                if value.contains('\0') || column.max_len.is_some_and(|n| value.chars().count() > n)
+                if value.contains('\0') || target.max_len.is_some_and(|n| value.chars().count() > n)
                 {
                     return Err(fail("the fill value violates the field constraints"));
                 }
-                mapped.columns.push(column.clone());
+                mapped.columns.push(target.clone());
+            }
+            Edit::FillBool { .. } => {
+                if target.kind != Kind::Bool || target.nullable {
+                    return Err(fail("a boolean fill requires a new non-null boolean field"));
+                }
+                mapped.columns.push(target.clone());
+            }
+            Edit::Widen { field } => {
+                ordinary(before, field)?;
+                let column = mapped
+                    .columns
+                    .iter_mut()
+                    .find(|c| c.name == *field)
+                    .ok_or_else(|| fail("widening requires an existing field"))?;
+                if target.kind != Kind::Text
+                    || !matches!((column.max_len, target.max_len), (Some(old), Some(new)) if new > old)
+                {
+                    return Err(fail("widening needs a larger finite text length"));
+                }
+                column.max_len = target.max_len;
+                if column != target {
+                    return Err(fail("widening cannot change other field rules"));
+                }
             }
         }
     }

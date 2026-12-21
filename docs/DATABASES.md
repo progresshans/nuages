@@ -52,7 +52,7 @@ Apple Silicon Mac에서 SQLite와 [격리된 PostgreSQL 17·MySQL 8.4](LOCAL_DEV
 | 세션 기본값 | 선택한 격리 수준과 시간대 확인 | READ COMMITTED를 공통 서버 기본 후보로 명시하고 실제 적용 확인. 기본값 차이를 문서화 | 외래키 검사·잠금 대기·등록 함수는 연결마다 설정. 파일 상태와 WAL은 별도 설정 |
 | 문자열 길이 | 문자 길이 함수 | CHAR_LENGTH. LENGTH는 바이트 길이 | 텍스트 길이 함수. NUL과 멀티바이트의 엔진 차이 검사 |
 | FK | 명시적 FK와 삭제 규칙 | 테이블 수준 FOREIGN KEY 사용 후 카탈로그 확인 | 연결별 FK 검사 활성화와 재작성 후 검증 |
-| DDL | 트랜잭션 가능 연산과 외부 수행 연산을 구분 | 단계별 암묵적 커밋을 전제로 복구 계획 수립 | 명시한 문자열 이름 변경·필수 열 추가는 트랜잭션에서 재작성하고 검증 |
+| DDL | 트랜잭션 가능 연산과 외부 수행 연산을 구분 | 단계별 암묵적 커밋을 전제로 복구 계획 수립 | 지정한 열 변경은 트랜잭션에서 테이블을 재작성하고 검증 |
 
 MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해당 제약을 생성한다. 따라서 문장이 성공했다는 사실 대신 카탈로그와 실제 잘못된 참조의 거부를 본다. [MySQL 8.4](https://dev.mysql.com/doc/refman/8.4/en/ansi-diff-foreign-keys.html) · [MySQL 9.7](https://dev.mysql.com/doc/refman/9.7/en/ansi-diff-foreign-keys.html) · [SQLite 트랜잭션](https://sqlite.org/lang_transaction.html)
 
@@ -173,7 +173,7 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 
 ### 자동 감지 범위
 
-- [저장 상태 비교](../crates/nuages/src/data/migration/schema.rs)는 모델·모듈 생성과 기본값 및 고유성 제약이 없는 NULL 허용 열 추가를 지원한다. 필수 열 추가와 이름 변경은 아래의 명시적 변경만 지원한다. 열 삭제와 기존 타입·제약 변경은 중단한다. 열의 선언 순서, 레이블과 공개 필드 목록만 바꾸면 새 파일이 생기지 않는다.
+- [저장 상태 비교](../crates/nuages/src/data/migration/schema.rs)는 모델·모듈 생성과 기본값 및 고유성 제약이 없는 NULL 허용 열 추가를 지원한다. 필수 열 추가, 이름 변경, 문자열 길이 확대는 아래의 명시적 변경으로 지원한다. 열 삭제와 기존 타입 변경은 자동으로 추론하지 않는다. 열의 선언 순서, 레이블과 공개 필드 목록만 바꾸면 새 파일이 생기지 않는다.
 - [Tag 예제](../crates/nuages/src/data/tests.rs)에서 `slug: Option<String>`을 추가하면 기존 키와 이름은 유지되고 새 값은 NULL이다. [서버 DB 검사](../crates/nuages/src/data/migration/server/tests.rs)는 같은 이력의 동시 적용, 중단 후 재개, 기존 행과 키 발급 이력, 참조·고유성 제약 및 재시작을 다룬다.
 - [게시판](../examples/board/src/lib.rs)의 계정·세션·권한·감사·글과 선택한 이미지·알림 모듈은 한 이력에 들어간다. 여러 리소스에서 같은 모델을 사용해도 테이블은 한 번 만든다. 새 모듈을 추가할 수 있지만 이미 기록된 모듈의 SQL 변경과 제거는 지원하지 않는다. 계정 테이블 이름도 첫 설치 전에 정한다.
 - [서버 SQL 생성기](../crates/nuages/src/data/migration/server/plan.rs)는 참조 대상 테이블을 만든 뒤 모델의 외래키를 별도 제약으로 추가한다. PostgreSQL의 모델 문자열은 `COLLATE "C"`, MySQL은 `utf8mb4_0900_bin`을 사용한다. [정렬과 후행 공백](https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html)
@@ -204,7 +204,9 @@ project.migrations().make_with(&[
 ])?;
 ```
 
-- [명시적 변경](../crates/nuages/src/data/migration/upgrade.rs)은 일반 문자열 필드에만 사용한다. 이름은 변경 전후의 Rust 필드명이다. 기본값·고유성·인덱스가 있는 열은 대상에서 제외한다. 이름을 바꿀 때 길이·NULL 허용 여부 등 다른 속성을 함께 변경할 수 없다.
+- [명시적 변경](../crates/nuages/src/data/migration/upgrade.rs)의 `rename`은 일반 문자열과 정수 `i64` 필드에 사용한다. 이름은 변경 전후의 Rust 필드명이다. 키·참조·고유성·인덱스에 참여하는 열은 대상에서 제외한다. 이름과 함께 하한·길이·NULL 허용 여부를 바꿀 수 없다.
+- `Upgrade::widen::<Event>("title")`은 일반 문자열의 `max_len`을 40에서 80처럼 더 큰 유한 길이로 늘린다. 이전 앱이 40자까지만 받는 동안은 긴 값 쓰기를 시작하지 않는다. 열 축소는 지원하지 않는다.
+- `Upgrade::fill_bool::<Event>("verified", true)`는 새 필수 불리언에 기존 행만 `true`로 채운다. `#[column(default = false)]`를 별도로 붙이면 이후 생략한 행은 `false`다. 기본값이 없으면 새 행을 넣을 때 값을 지정해야 한다.
 - `fill`은 새 필수 문자열 열에 기존 행이 사용할 값을 지정한다. 길이 제한을 확인하고 NUL 문자를 거부한다. 값은 이력 파일과 `plan`에 표시되므로 비밀을 넣지 않는다. DB에 기본값이 남지 않아 새 주문마다 통화를 명시해야 한다. 여러 통화가 섞인 기존 주문은 행마다 근거에 따라 통화를 구별하는 별도 전환이 필요하다.
 - 같은 테이블의 다른 변경은 별도 파일로 나눈다. 생성한 파일을 검토해 모델 변경과 함께 저장한다. 이후 빈 DB 설치와 기존 DB 업그레이드에서는 같은 파일로 `plan`, `apply`, `status`를 사용한다. 앱을 시작할 때 `make_with`를 반복 호출하지 않는다.
 
@@ -212,7 +214,7 @@ project.migrations().make_with(&[
 
 - SQLite 3.38 이상에서는 [테이블 재작성 절차](https://www.sqlite.org/lang_altertable.html#making_other_kinds_of_table_schema_changes)를 따른다. 전용 연결에서만 외래키 동작을 잠시 끄고, 새 테이블로 복사한 행 수와 전체 값을 원본과 대조한다. 과거 키 발급 이력인 `sqlite_sequence`를 보존한 뒤 테이블을 교체하고 관리 인덱스를 다시 만든다. 커밋 전 `foreign_key_check`를 실행하고 연결의 외래키 설정을 복원한다. [외래키 동작](https://www.sqlite.org/foreignkeys.html#fk_schemacommands) 사용자가 별도로 설치한 뷰·트리거의 재작성은 지원하지 않는다.
 - PostgreSQL은 [열과 제약 이름 변경](https://www.postgresql.org/docs/17/sql-altertable.html), NULL 허용 열 추가, 값 채우기와 대사, 필수·길이 제약 적용을 한 트랜잭션에서 수행한다.
-- MySQL은 [열과 CHECK 변경](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)을 같은 DDL로 처리한다. 먼저 NULL 허용 열을 추가하고 비어 있는 행만 채운다. 지정한 값과 다른 행이 남으면 중단한다. 전체 값이 일치하면 필수·길이 제약을 설치한다. 기존 열을 바꿀 때는 [다음 발급 번호](https://dev.mysql.com/doc/refman/8.4/en/innodb-auto-increment-handling.html)를 유지한다. DDL 완료와 이력 갱신 사이에 중단되면 실제 구조, 다음 발급 번호와 값 채우기 결과를 재검사한다.
+- MySQL은 [열과 CHECK 변경](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)을 같은 DDL로 처리한다. 먼저 NULL 허용 열을 추가하고 비어 있는 행만 채운다. 지정한 값과 다른 행이 남으면 중단한다. 암묵적 커밋 후 재개할 때 열의 타입·NULL 허용·기본값과 실제 검사식도 대조한다. 전체 값이 일치하면 필수·길이 제약을 설치한다. 기존 열을 바꿀 때는 [다음 발급 번호](https://dev.mysql.com/doc/refman/8.4/en/innodb-auto-increment-handling.html)를 유지한다. DDL 완료와 이력 갱신 사이에 중단되면 실제 구조, 다음 발급 번호와 값 채우기 결과를 재검사한다.
 
 ### 파일과 적용 기록
 
