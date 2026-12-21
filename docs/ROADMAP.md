@@ -109,10 +109,10 @@ P13에 앞서 [소셜 계정으로 시작하는 가입·연결·복구](#p11-소
 | 기본 앱의 의존성 유지 | 기본 기능에 소셜 로그인을 추가하지 않는다. GitHub만 쓸 때 OIDC 코드를 빌드하지 않고, 함께 쓸 때 Cargo가 같은 OAuth 클라이언트를 공유한다. [의존성 선택](DEPENDENCIES.md#openid-connect-의존성) |
 | 비밀번호 없이 가입 | [제공자별 확인과 경합](../crates/nuages/src/auth/social/oidc_tests/enrollment.rs), [승인·가입 조건과 롤백](../crates/nuages/src/auth/github/tests/enrollment.rs)에서 같은 주소·식별자로 동시 가입해도 계정이 하나만 남는다. |
 | 기존 주소에 연결 | [이미 연결된 다른 제공자](../crates/nuages/src/auth/social/oidc_tests/returning.rs)나 [기존 로그인과 직원 MFA](../crates/nuages/src/auth/github/tests/staff_connect.rs)로 소유자를 확인한다. 새 세션에서 승인하기 전까지는 연결하지 않는다. |
-| 로그인 수단 변경과 복구 | [비밀번호 추가와 마지막 수단 보호](../crates/nuages/src/auth/social/oidc_tests/management.rs), [일회용 키 동시 사용](../crates/nuages/src/auth/github/tests/access.rs), [확인된 메일로 복구](../crates/nuages/src/auth/credentials/tests.rs)를 확인한다. |
+| 로그인 수단 변경과 복구 | [비밀번호 없는 주소 변경](../crates/nuages/src/auth/github/tests/address.rs), [비밀번호 추가와 마지막 수단 보호](../crates/nuages/src/auth/social/oidc_tests/management.rs), [일회용 키 동시 사용](../crates/nuages/src/auth/github/tests/access.rs), [확인된 메일로 복구](../crates/nuages/src/auth/credentials/tests.rs)를 확인한다. |
 | 브라우저와 API | [가입과 복구](../crates/nuages/src/auth/github/tests/pages.rs), [이메일 확인과 연결](../crates/nuages/src/auth/github/tests/mail_pages.rs)이 [같은 API 규칙](WEB.md#소셜-로그인과-콜백)을 쓴다. |
 
-**확인 범위** · SQLite와 PostgreSQL 17, MySQL 8.4에서 기존 계정과 외부 식별자의 연결·로그인·해제에 더해 [이메일 소유 확인, 가입, 기존 계정의 승인, 첫 비밀번호와 키 복구](../crates/nuages/src/auth/social/oidc_tests/enrollment.rs)를 확인했다. 기본 화면의 제출과 추가 가입 조건, 직원 MFA와 타 제공자 로그인으로 이어지는 연결은 SQLite에서 확인했다. 테스트 제공자는 로컬에서 응답하며 OIDC에서는 실행 시 생성한 키로 서명한다. Google과 Microsoft의 공개 설정과 키 형식도 대조했다. 실제 사용자 동의와 운영 콜백은 배포할 앱의 등록 정보로 따로 확인해야 한다.
+**확인 범위** · SQLite와 PostgreSQL 17, MySQL 8.4에서 기존 계정과 외부 식별자의 연결·로그인·해제에 더해 [이메일 소유 확인과 변경, 가입, 기존 계정의 승인, 첫 비밀번호와 키 복구](../crates/nuages/src/auth/social/oidc_tests/enrollment.rs)와 [기존 직원의 MFA 도입과 재시도](../crates/nuages/src/auth/github/tests/staff_connect.rs)를 확인했다. 기본 화면의 제출과 추가 가입 조건, 직원 MFA와 타 제공자 로그인으로 이어지는 연결은 SQLite에서 확인했다. 테스트 제공자는 로컬에서 응답하며 OIDC에서는 실행 시 생성한 키로 서명한다. Google과 Microsoft의 공개 설정과 키 형식도 대조했다. 실제 사용자 동의와 운영 콜백은 배포할 앱의 등록 정보로 따로 확인해야 한다.
 
 **이후 검토** · 임의의 OIDC 제공자, Microsoft의 다른 클라우드 및 클라이언트 인증서 방식은 수요가 있을 때 별도로 설계한다. 릴리스 전에는 고정한 OIDC 소스를 수정이 반영된 레지스트리 버전으로 전환한다.
 
