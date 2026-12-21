@@ -104,26 +104,26 @@ pub fn app() -> App {
 | `Route::page` | HTML GET을 등록한다. `ctx.template("guide.html", data)`는 등록된 템플릿에 `page`로 값을 제공한다. HTML은 OpenAPI와 API 전용 앱의 경로에서 제외한다. |
 | `Resource::view` | [Agenda](../examples/agenda/src/lib.rs)의 `Route::list`와 `Route::list_page`는 같은 `ListView` 정책과 조회 스키마를 사용한다. 두 경로에 페이지 처리가 기본으로 포함된다. 읽기 전용 리소스는 자동 목록·상세 경로 없이도 등록할 수 있다. |
 
-경로 이름과 패턴, 중복 인자, 공개 설정은 앱을 구성할 때 검사한다. [OpenAPI](../crates/nuages/src/spec.rs)는 JSON 경로에서 같은 선언을 읽는다. 계정 모듈이 있으면 공개 API에는 익명과 세션 두 경우를, 보호된 API에는 세션을 표시한다. 입력 포맷과 인증의 기본 원칙은 [요청 수명](#2-요청-수명)을 따른다.
+경로 이름과 패턴, 중복 인자, 공개 설정은 앱을 구성할 때 검사한다. [OpenAPI](../crates/nuages/src/spec.rs)는 JSON 경로에서 같은 선언을 읽는다. 계정 모듈이 있으면 공개 API에는 익명과 세션 두 경우를, 보호된 API에는 기본적으로 세션을 표시한다. `.api_token()`을 선언한 [직접 작성한 서비스](SECURITY.md#독립-클라이언트용-api-토큰)는 `apiToken`만 표시한다. 입력 포맷과 인증의 기본 원칙은 [요청 수명](#2-요청-수명)을 따른다.
 
 ### 서비스 명령의 읽기와 쓰기
 
-앱에서 `App::commands()`를 켜면 핸들러가 `ctx.command().await?`로 현재 세션에 연결된 명령을 시작할 수 있다. 이미지 명령을 등록해도 이 기능이 켜진다. [요청 처리기](../crates/nuages/src/web/dispatch.rs)가 HTTP 메서드로 읽기 전용 여부를 결정한다. [명령](../crates/nuages/src/service.rs)은 트랜잭션을 시작한 뒤 세션과 계정 권한을 다시 확인한다.
+앱에서 `App::commands()`를 켜면 핸들러가 `ctx.command().await?`로 현재 인증 수단에 연결된 명령을 시작할 수 있다. 이미지 명령을 등록해도 이 기능이 켜진다. [요청 처리기](../crates/nuages/src/web/dispatch.rs)가 HTTP 메서드로 읽기 전용 여부를 결정한다. [명령](../crates/nuages/src/service.rs)은 트랜잭션을 시작한 뒤 세션 또는 API 토큰과 계정 권한을 다시 확인한다.
 
 | 요청 | 명령에서 가능한 작업 | Shop의 권한 확인 |
 | --- | --- | --- |
 | GET, HEAD | `cmd.is_read_only()`가 참이다. `scope`를 선택하고 조회·집계할 수 있다. | 상품과 주문을 읽기 전에 `ctx.snapshot()`의 `cmd.membership(...)`으로 활성 회원인지 확인한다. 주문과 첨부는 구매자만 조회한다. |
-| POST, PATCH, PUT, DELETE | 출처와 세션별 CSRF 검사를 통과하면 쓰기 가능한 명령을 열 수 있다. | 쓰기 명령의 `cmd.membership(...)`으로 회원 자격을 잠그고 구매 권한을 확인한다. 상품의 조직·재고·금액도 검사한 뒤 변경한다. |
+| POST, PATCH, PUT, DELETE | 브라우저는 출처와 세션별 CSRF 검사를, 토큰 전용 서비스는 작업별 인증을 거치면 쓰기 명령을 열 수 있다. | 쓰기 명령의 `cmd.membership(...)`으로 회원 자격을 잠그고 구매 권한을 확인한다. 상품의 조직·재고·금액도 검사한 뒤 변경한다. |
 
 읽기 전용 명령에서 `lock`, `lock_one`, `lock_many`, `insert`, `insert_many`, `update`, `set_many`, `delete`, `record`, `attach`는 `Error::Forbidden`을 반환한다. 이 오류를 핸들러가 그대로 전달하면 HTTP 403이다. 읽기 전용 제한은 [서비스 트랜잭션](../crates/nuages/src/data/transaction.rs)에 적용한다. HTML 폼이나 `/api/session/`을 열 때 필요한 세션 발급·갱신은 별도로 처리한다.
 
-조직을 선택해도 접근 권한이 자동으로 생기지 않는다. 앱은 `cmd.actor()`를 기준으로 대상에 대한 권한을 검사한다. `Application::command(user)`는 신뢰하는 로컬 관리 코드가 쓰는 진입점이다. HTTP 요청에서는 세션에 연결된 `Context::command`를 사용한다. [GET·HEAD 권한 테스트](../crates/nuages/tests/storage/tag_app.rs) · [주문 작성 과정](API.md#7-주문과-재고를-함께-저장할-때)
+조직을 선택해도 접근 권한이 자동으로 생기지 않는다. 앱은 `cmd.actor()`를 기준으로 대상에 대한 권한을 검사한다. `Application::command(user)`는 신뢰하는 로컬 관리 코드가 쓰는 진입점이다. HTTP 요청에서는 현재 인증 수단에 연결된 `Context::command`를 사용한다. [GET·HEAD 권한 테스트](../crates/nuages/tests/storage/tag_app.rs) · [주문 작성 과정](API.md#7-주문과-재고를-함께-저장할-때)
 
 ## 2. 요청 수명
 
 1. 경로와 메서드를 결정하고 요청 ID를 발급한다. 허용된 Host를 확인한다.
-2. `lang=ko` 또는 `lang=en`, 언어 쿠키와 요청 헤더 순서로 언어를 선택한다. 쿠키를 쓰는 변경 요청의 `Origin`은 앱의 공개 출처 또는 해당 API 작업에 허용한 출처와 일치해야 한다. `Origin: null`을 허용하지 않는다. 폼 제출 시 출처를 보존하고 복구 링크의 경로가 노출되지 않도록 `Referrer-Policy: strict-origin`을 보낸다.
-3. 계정 기능을 켠 앱에서 세션과 CSRF 토큰을 검사한다. JSON과 API 파일 업로드는 `X-CSRF-Token`을 본문보다 먼저 확인한다. `GET /api/session/`에서 받은 `csrf`와 쿠키를 사용하고 로그인 후 갱신한다.
+2. `lang=ko` 또는 `lang=en`, 언어 쿠키와 요청 헤더 순서로 언어를 선택한다. 브라우저의 변경 요청은 `Origin`이 앱의 공개 출처 또는 해당 작업에 허용한 출처와 일치해야 한다. `Origin: null`을 허용하지 않는다. 폼 제출 시 출처를 보존하고 복구 링크의 경로가 노출되지 않도록 `Referrer-Policy: strict-origin`을 보낸다.
+3. 계정 기능을 켠 앱에서 경로의 인증 방식을 검사한다. [API 토큰 전용 서비스](SECURITY.md#독립-클라이언트용-api-토큰)는 `Authorization: Bearer`만 허용하고 `Origin`, `Cookie`, `X-CSRF-Token`을 거부한다. OpenAPI에서는 `apiToken`으로 구분한다. 세션 기반 JSON과 API 파일 업로드는 `X-CSRF-Token`을 본문보다 먼저 확인한다. `GET /api/session/`에서 받은 `csrf`와 쿠키를 사용하고 로그인 후 갱신한다.
 4. 본문은 한 번만 읽는다. HTML 폼 내부의 CSRF 토큰은 크기를 제한한 파싱 과정에서 추출해 검증을 마친다. 이때까지 업무 명령을 호출하지 않는다. 입력 추출기가 요청을 소비하면 다른 추출기가 다시 전체 본문을 읽지 않는다. 스트리밍 업로드는 메모리·디스크·기한과 정리를 함께 관리한다.
 5. 요청에 정한 스키마와 서비스 명령을 실행한다. 실제 객체 접근과 저장은 [정책](SECURITY.md)을 통과해야 한다.
 6. 응답 표현, 캐시·보안 헤더, 감사 결과와 추적을 마무리한다. 예외·취소·스트림 종료 경로에서도 임시 파일과 연결의 수명을 정리한다.
@@ -194,7 +194,7 @@ pub fn app() -> App {
 }
 ```
 
-로그인이 필요한 경로에서 401을 반환할 때는 `WWW-Authenticate: Session realm="Nuages"`를 보낸다. 변경 요청에서 유효한 세션 쿠키나 CSRF 토큰이 누락되면 403이 먼저 발생할 수 있다. 요청 횟수를 초과하면 429와 함께 `Retry-After`에 남은 대기 시간(초)을 전달한다. [오류 응답 구현](../crates/nuages/src/web/response.rs) · [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#name-401-unauthorized) · [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+401 응답의 `WWW-Authenticate`는 세션 경로에서 `Session realm="Nuages"`, 토큰 전용 경로에서 `Bearer realm="Nuages"`다. 유효한 토큰에 해당 작업이 허용되지 않으면 403이다. 변경 요청에서 유효한 세션 쿠키나 CSRF 토큰이 누락되면 403이 먼저 발생할 수 있다. 요청 횟수를 초과하면 429와 함께 `Retry-After`에 남은 대기 시간(초)을 전달한다. [오류 응답 구현](../crates/nuages/src/web/response.rs) · [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#name-401-unauthorized) · [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
 
 리소스를 변경한 뒤 현재 사용자의 조회 범위에서 대상이 사라지면 JSON 경로는 204로 응답한다. 204 응답에는 본문이 없다. HTML 경로는 허용된 화면으로 303 이동한다.
 
@@ -215,7 +215,7 @@ pub fn app() -> App {
 
 ### P10 앱별 화면과 API
 
-[버전별 예약 API](../crates/nuages/tests/storage/http_contract.rs)는 같은 주소에 부분 수정, 전체 교체와 삭제를 등록한다. PATCH와 PUT의 입력은 `type: object`, 명시적 `properties`와 `additionalProperties: false`를 사용한다. PUT은 모든 필드를 `required`에 포함해야 한다. 핸들러 전에 키·필수값·항목 개수를 확인하고, 값의 타입과 업무 검사는 요청 타입 및 명령에서 처리한다. 쓰기에는 인증과 세션별 CSRF 검사가 적용된다.
+[버전별 예약 API](../crates/nuages/tests/storage/http_contract.rs)는 같은 주소에 부분 수정, 전체 교체와 삭제를 등록한다. PATCH와 PUT의 입력은 `type: object`, 명시적 `properties`와 `additionalProperties: false`를 사용한다. PUT은 모든 필드를 `required`에 포함해야 한다. 핸들러 전에 키·필수값·항목 개수를 확인하고, 값의 타입과 업무 검사는 요청 타입 및 명령에서 처리한다. 이 예제의 쓰기에는 인증과 세션별 CSRF 검사가 적용된다.
 
 경로에 `.version("v1").deprecated("2026-07-01", "2027-07-01")`을 붙이면 `API-Version`, `Deprecation`과 `Sunset` 헤더 및 OpenAPI에 버전과 일정이 표시된다. 날짜는 UTC 자정 기준이다. 버전마다 URL, 입력과 유지 기간을 앱이 정한다. 이 선언이 다른 URL을 등록하거나 종료일에 자동으로 요청을 거부하지 않는다.
 
@@ -284,7 +284,7 @@ OpenAPI는 같은 라우트와 스키마에서 생성한다. 생성·부분 수�
 
 `Response`만으로는 실제 타입·페이징·인증을 모두 알 수 없다. 자동 경로와 [직접 작성한 목록 뷰](../examples/board/src/views.rs)는 같은 리소스 등록을 사용한다. 실제 [명세 생성](../crates/nuages/src/spec.rs)과 [HTTP 응답](../examples/board/tests/flows/contract.rs)을 함께 확인한다. 동적 권한으로 가려진 키와 허용된 NULL도 구분한다.
 
-세션 기반 React는 세션 조회로 CSRF 값을 얻어 변경 요청에 보내고 로그인 후 갱신한다. 수정 가능한 필드 목록을 UI에 제공할 수 있지만 보안 판정은 서버에서 다시 수행한다. 독립 클라이언트용 토큰 인증은 후속 범위다. 별도 출처 연동은 실제 허용 출처·자격 증명, 로그인 후 세션 갱신, 시간·금액·ID 표현과 버전 충돌 처리를 확인한다. 브라우저 성능은 초기 표시, 내려받는 JS, 재방문 캐시와 실제 API 왕복을 함께 본다.
+세션 기반 React는 세션 조회로 CSRF 값을 얻어 변경 요청에 보내고 로그인 후 갱신한다. 수정 가능한 필드 목록을 UI에 제공할 수 있지만 보안 판정은 서버에서 다시 수행한다. 브라우저 밖의 클라이언트는 앱이 별도로 등록한 [토큰 전용 API](SECURITY.md#독립-클라이언트용-api-토큰)를 사용할 수 있다. 별도 출처 연동은 실제 허용 출처·자격 증명, 로그인 후 세션 갱신, 시간·금액·ID 표현과 버전 충돌 처리를 확인한다. 브라우저 성능은 초기 표시, 내려받는 JS, 재방문 캐시와 실제 API 왕복을 함께 본다.
 
 ### P13 현지화와 클라이언트
 
