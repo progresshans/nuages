@@ -21,6 +21,10 @@ P5의 잠금 파일과 비교해 기존 외부 패키지 272개의 버전과 체
 
 2026-12-21에 [RustSec 데이터](https://github.com/RustSec/advisory-db/tree/6fe4086e32f60eab01f048dee05c271c9b681994) 1,647건과 [OSV의 crates.io 공개 자료](https://google.github.io/osv.dev/data/) 3,336건을 로컬에서 대조했다. 이번에 추가한 일곱 이름과 일치하는 공지는 없었다. 아래의 배포 후보 전체 검사와 라이선스 CSV는 해당 검토 시점의 기록이다.
 
+## P8과 P9의 의존성 변경
+
+P8·P9 시작 전과 비교했을 때 [Cargo.lock](../Cargo.lock)의 외부 패키지 279개는 이름·버전·체크섬이 같다. [Agenda](../examples/agenda/Cargo.toml)는 발표 등록과 입장 영수증의 JSON 표현 및 공개 명세에 기존 `serde`와 `schemars`를 직접 사용한다.
+
 P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접 사용한다. 이전 SHA-256 지문은 같은 입력에 같은 값으로 유지한다. 기한이 끝난 연결의 폐기와 행 단위 조회에는 기존 잠금 파일의 `sqlx-core`와 `futures-util`을 직접 사용한다.
 
 ## 검사 범위와 갱신 방법

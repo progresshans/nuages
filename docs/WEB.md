@@ -161,7 +161,8 @@ pub fn app() -> App {
 | CSRF, 작업·필드 권한 위반 | 403 | `csrf_failed`, `forbidden` |
 | 없는 경로·키 또는 범위 밖의 객체 | 404 | `not_found` |
 | 경로는 있으나 메서드 미지원 | 405 | `method_not_allowed` |
-| 본문을 읽는 시간 초과 | 408 | `request_timeout` |
+| 본문 수신 시간 초과 또는 앱이 지정한 [저장 기한](DATABASES.md#서비스의-기한과-결과-스트리밍) 만료 | 408 | `request_timeout` |
+| 저장 작업의 명시적 취소 | 408 | `request_cancelled` |
 | 중복 키, 제약 위반, 기대 버전 충돌, 앱의 업무 충돌 | 409 | `duplicate`, `constraint`, `stale_version`, `insufficient_stock` |
 | 요청 크기 초과 또는 지원하지 않는 형식 | 413, 415 | `body_limit`, `unsupported_media` |
 | 필드·객체 검증 실패 | 422 | `validation_failed` |

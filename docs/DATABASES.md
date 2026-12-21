@@ -13,7 +13,7 @@ Apple Silicon Mac에서 SQLite와 [격리된 PostgreSQL 17·MySQL 8.4](LOCAL_DEV
 - SQLite URL은 `sqlite:///absolute/path`와 선택적인 `?mode=rwc` 형태다. 파일을 만드는 단계는 `migrations apply`다.
 - PostgreSQL은 `postgresql://` 또는 `postgres://`에 사용자·호스트·DB를 지정한다. 필요하면 `sslmode=verify-full&sslrootcert=...`을 붙인다.
 - MySQL은 `mysql://`에 사용자·호스트·DB와 필요에 따라 `ssl-mode=VERIFY_IDENTITY&ssl-ca=...`를 지정한다. 문법은 `ANSI_QUOTES`, 트랜잭션은 InnoDB·READ COMMITTED, 문자 집합은 utf8mb4로 맞춘다.
-- 서버는 신뢰 검증을 강제하고 연결마다 실제 TLS 세션인지 확인한다. 평문·검증 완화·중복 설정과 지원하지 않는 옵션은 거부한다. 서버의 트랜잭션 격리 수준은 두 드라이버 모두 READ COMMITTED다. 서버 풀 대기 한도는 10초다.
+- 서버는 신뢰 검증을 강제하고 연결마다 실제 TLS 세션인지 확인한다. 평문·검증 완화·중복 설정과 지원하지 않는 옵션은 거부한다. 서버의 기본 트랜잭션 격리 수준은 두 드라이버 모두 READ COMMITTED다. [읽기 전용 스냅샷](#p9-트랜잭션과-취소)은 해당 트랜잭션에만 다른 격리 수준을 적용한다. 서버 풀 대기 한도는 10초다.
 
 | 사용 방식 | 목표 | 구현 경계 |
 | --- | --- | --- |
@@ -119,7 +119,7 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 
 폼과 JSON은 `"12.3"`을 받아 `"12.30"`으로 돌려준다. 부호 없는 0, 음수와 양수를 지원하며 부동 소수점 입력, 지수 표기, 앞자리 0, `-0`, 초과 소수 자리는 거부한다. `from_scaled(1230)`의 단위는 위 예에서 센트다. 크기순 정렬과 동등 조건은 저장 정수에 적용된다.
 
-`checked_mul_int`는 수량을 곱한다. `checked_mul`은 정밀도 손실이 있으면 실패한다. 반올림할 때만 `checked_mul_rounded(rate, Rounding::HalfEven)` 또는 `HalfAwayFromZero`를 직접 선택한다. `checked_sum`은 같은 단위의 값을 앱에서 128비트 정수로 합산한 뒤 결과 범위를 검사한다. 여러 통화를 합치려면 앱이 먼저 환산해야 한다. DB 그룹 집계는 P9에서 다룬다.
+`checked_mul_int`는 수량을 곱한다. `checked_mul`은 정밀도 손실이 있으면 실패한다. 반올림할 때만 `checked_mul_rounded(rate, Rounding::HalfEven)` 또는 `HalfAwayFromZero`를 직접 선택한다. `checked_sum`은 같은 단위의 값을 앱에서 128비트 정수로 합산한 뒤 결과 범위를 검사한다. 여러 통화를 합치려면 앱이 먼저 환산해야 한다. DB에서 그룹별로 합산할 때는 [그룹 집계](MODELS.md#그룹-집계)를 사용한다.
 
 #### JSON 문서와 없는 값
 
