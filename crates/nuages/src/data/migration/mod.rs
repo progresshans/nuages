@@ -23,6 +23,8 @@ mod key_tests;
 mod tests;
 #[cfg(test)]
 mod upgrade_tests;
+#[cfg(test)]
+mod uuid_tests;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

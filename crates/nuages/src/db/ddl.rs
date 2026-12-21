@@ -46,6 +46,32 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
         }
     };
     match module {
+        "uuid_target" if source.trim() == effects::UUID_SCHEMA.trim() => {
+            let pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+            // InnoDB forbids CHECK on an AUTO_INCREMENT column. The common
+            // target decoder checks positivity on every engine.
+            let (check_id, ty, valid) = if mysql {
+                (
+                    "",
+                    "VARCHAR(36) COLLATE utf8mb4_0900_bin",
+                    format!("REGEXP_LIKE(object_uuid, '{pattern}', 'c')"),
+                )
+            } else {
+                (
+                    " CHECK (id > 0)",
+                    text,
+                    format!("object_uuid ~ '{pattern}'"),
+                )
+            };
+            table(
+                "nuages_uuid_target",
+                format!(
+                    "id {key}{check_id},
+                 object_uuid {ty} NOT NULL UNIQUE CHECK (CHAR_LENGTH(object_uuid)=36 AND {valid})"
+                ),
+                None,
+            );
+        }
         "audit" if source.trim() == effects::AUDIT_SCHEMA.trim() => {
             table(
                 "nuages_audit",

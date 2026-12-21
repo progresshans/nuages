@@ -3,6 +3,7 @@
 mod calendar;
 mod decimal;
 mod document;
+mod identity;
 mod migration;
 mod query;
 #[cfg(all(test, feature = "sqlite"))]
@@ -16,6 +17,7 @@ use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use decimal::{Decimal, Rounding};
 pub use document::JsonDocument;
+pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
@@ -33,6 +35,9 @@ use serde::{Deserialize, Serialize};
 /// A foreign key may point to a framework table with only a few selectable
 /// columns. Listing a column here does not expose it through a resource.
 pub trait Entity: Send + Sync + 'static {
+    /// Framework account tables and existing entity markers use integer keys.
+    /// Model derivation selects this from the declared id type.
+    const KEY_KIND: Kind = Kind::Key;
     const TABLE: &'static str;
     const COLUMNS: &'static [&'static str];
 }
@@ -41,6 +46,8 @@ pub trait Entity: Send + Sync + 'static {
 pub enum Kind {
     Key,
     Ref,
+    UuidKey,
+    UuidRef,
     Text,
     Document,
     Bool,
@@ -84,6 +91,13 @@ pub struct Field {
 }
 
 impl Kind {
+    pub const fn is_key(self) -> bool {
+        matches!(self, Self::Key | Self::UuidKey)
+    }
+    pub const fn is_ref(self) -> bool {
+        matches!(self, Self::Ref | Self::UuidRef)
+    }
+
     /// Inclusive storage bounds for values encoded as signed integers.
     /// Both schema editors use these limits when replaying history.
     pub(crate) fn encoded_range(self) -> Result<(i64, i64)> {
@@ -162,9 +176,11 @@ pub trait ReadSchema<M: Model> {
     const FIELDS: &'static [&'static str];
 }
 
-/// Derive on a struct with an `id: Key<Self>`. An omitted `#[schema]` opts
+/// Derive on a struct with an `id: Key<Self>` or `id: UuidKey<Self>`.
+/// An omitted `#[schema]` opts
 /// into storage only. The default HTTP field set is empty in this case.
 pub trait Model: Entity + Sized {
+    type Id: RecordKey<Self>;
     const NAME: &'static str;
     /// Rust identifier for generated declarations, independent of the storage label.
     const RUST_NAME: &'static str = Self::NAME;
@@ -176,7 +192,7 @@ pub trait Model: Entity + Sized {
     const UNIQUE: &'static [&'static [&'static str]] = &[];
     const INDEXES: &'static [&'static [&'static str]] = &[];
 
-    fn id(&self) -> Key<Self>;
+    fn id(&self) -> Self::Id;
     fn revision(&self) -> Option<Revision>;
     fn value(&self, field: &Field) -> Json;
 

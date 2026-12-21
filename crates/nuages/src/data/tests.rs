@@ -1,6 +1,6 @@
 use super::insert;
 use crate as cloud;
-use cloud::data::{Change, Entity, Filter, Key, Migrations, Model as Record, Query, Ref, Revision};
+use cloud::data::{Change, Filter, Key, Migrations, Model as Record, Query, Ref, Revision};
 use cloud::{Error, Result, db::Conn};
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -224,10 +224,13 @@ async fn simultaneous_appliers_observe_the_same_completed_history() -> Result<()
     history.check(&mut b).await
 }
 
-struct Author;
-impl Entity for Author {
-    const TABLE: &'static str = "author";
-    const COLUMNS: &'static [&'static str] = &["id", "username"];
+// The account table is installed by the module below. Querying its keys
+// directly uses a model projection of the two visible fields.
+#[derive(Record)]
+#[model(name = "board.Author", table = "author")]
+struct Author {
+    id: Key<Self>,
+    username: String,
 }
 
 #[derive(Record)]

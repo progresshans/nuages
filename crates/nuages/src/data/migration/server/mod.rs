@@ -11,6 +11,8 @@ mod postgres;
 
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod uuid_tests;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};

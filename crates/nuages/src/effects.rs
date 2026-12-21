@@ -1,5 +1,10 @@
 //! The caller owns the write transaction. Successful audits and event creation
 //! have exactly the same visibility as the model change.
+pub(crate) mod target;
+
+pub(crate) use target::UUID_SCHEMA;
+
+use crate::data::ObjectId;
 use crate::db::{self, Conn, Dialect, Pool};
 use serde::Serialize;
 
@@ -42,7 +47,7 @@ pub(crate) struct Event<'a> {
     pub request_id: &'a str,
     pub actor: i64,
     pub resource: &'a str,
-    pub id: i64,
+    pub id: ObjectId,
     pub action: &'a str,
     pub fields: &'a [&'a str],
     pub revision: Option<i64>,
@@ -50,22 +55,31 @@ pub(crate) struct Event<'a> {
 
 impl Event<'_> {
     pub(crate) async fn record(&self, conn: &mut Conn, audit: bool, notify: bool) -> Result<()> {
+        if !audit && !notify {
+            return Ok(());
+        }
+        let notification = if notify {
+            Some(
+                self.revision
+                    .ok_or(Error::Invalid("event requires revision"))?,
+            )
+        } else {
+            None
+        };
+        let object = target::register(conn, self.id).await?;
         if audit {
             db::query("INSERT INTO nuages_audit(request_id,actor_id,resource,object_id,action,changed_fields,version)
                          VALUES (?, ?, ?, ?, ?, ?, ?)")
                 .bind(self.request_id)
                 .bind(self.actor)
                 .bind(self.resource)
-                .bind(self.id)
+                .bind(object)
                 .bind(self.action)
                 .bind(serde_json::to_string(self.fields)?)
                 .bind(self.revision)
                 .execute(&mut *conn).await?;
         }
-        if notify {
-            let version = self
-                .revision
-                .ok_or(Error::Invalid("event requires revision"))?;
+        if let Some(version) = notification {
             let mysql = conn.dialect() == Dialect::MySql;
             let sql = if mysql {
                 "INSERT INTO nuages_outbox(resource,object_id,action,version,event_key) VALUES(?,?,?,?,?)"
@@ -74,12 +88,21 @@ impl Event<'_> {
             };
             let mut insert = db::query(sql)
                 .bind(self.resource)
-                .bind(self.id)
+                .bind(object)
                 .bind(self.action)
                 .bind(version);
             if mysql {
                 use sha2::{Digest, Sha256};
-                let identity = serde_json::to_vec(&(self.resource, self.id, self.action, version))?;
+                // Keep the original numeric encoding of integer events. UUID
+                // identities use the public UUID, independent of insertion order.
+                let identity = match self.id {
+                    ObjectId::Integer(id) => {
+                        serde_json::to_vec(&(self.resource, id.get(), self.action, version))?
+                    }
+                    ObjectId::Uuid(id) => {
+                        serde_json::to_vec(&(self.resource, id.to_string(), self.action, version))?
+                    }
+                };
                 insert = insert.bind(Sha256::digest(identity).as_slice());
             }
             insert.execute(conn).await?;
@@ -99,15 +122,20 @@ pub struct AuditEntry {
     pub version: Option<i64>,
     pub created_at: i64,
 }
-pub(crate) async fn history(pool: &Pool, resource: &str, id: i64) -> Result<Vec<AuditEntry>> {
+pub(crate) async fn history(pool: &Pool, resource: &str, id: ObjectId) -> Result<Vec<AuditEntry>> {
+    let mut conn = pool.acquire().await?;
+    let Some(id) = target::lookup(&mut conn, id).await? else {
+        return Ok(vec![]);
+    };
     let rows = db::query_as::<(String, i64, String, String, Option<i64>, i64)>(
         "SELECT request_id, actor_id, action, changed_fields, version, created_at
          FROM nuages_audit WHERE resource=? AND object_id=? ORDER BY id",
     )
     .bind(resource)
     .bind(id)
-    .fetch_all(pool)
+    .fetch_all(&mut conn)
     .await?;
+    drop(conn);
     rows.into_iter()
         .map(|(request_id, actor, action, fields, version, created_at)| {
             Ok(AuditEntry {
@@ -210,22 +238,99 @@ impl Jobs {
         )
         .fetch_all(&self.0)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(event_id, resource, id, action, version)| Notification {
-                event_id,
-                resource,
-                object_id: id.to_string(),
-                action,
-                version,
+        let uuids = target::restore(&self.0, rows.iter().map(|row| row.2)).await?;
+        rows.into_iter()
+            .map(|(event_id, resource, id, action, version)| {
+                let object_id = if id > 0 {
+                    id.to_string()
+                } else {
+                    uuids.get(&id).ok_or(Error::Storage)?.to_string()
+                };
+                Ok(Notification {
+                    event_id,
+                    resource,
+                    object_id,
+                    action,
+                    version,
+                })
             })
-            .collect())
+            .collect()
     }
 }
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn uuid_audits_and_notices_survive_deletion_without_exposing_storage_ids() -> Result<()> {
+        let sqlite = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        for schema in [AUDIT_SCHEMA, JOB_SCHEMA, UUID_SCHEMA] {
+            sqlx::raw_sql(schema).execute(&sqlite).await?;
+        }
+        let pool: Pool = sqlite.clone().into();
+        let jobs = Jobs(pool.clone());
+        let integer = "1".parse::<ObjectId>()?;
+        let uuid = "2434186b-d468-47a6-b9cd-ef162a918a98".parse::<ObjectId>()?;
+        let event = |id, action: &'static str, revision| Event {
+            request_id: "request",
+            actor: 7,
+            resource: "items",
+            id,
+            action,
+            fields: &[],
+            revision: Some(revision),
+        };
+
+        assert!(history(&pool, "items", uuid).await?.is_empty());
+        let mut tx = pool.begin_write().await?;
+        event(uuid, "create", 1)
+            .record(&mut tx, false, false)
+            .await?;
+        assert!(target::lookup(&mut tx, uuid).await?.is_none());
+        event(uuid, "create", 1).record(&mut tx, true, true).await?;
+        tx.rollback().await?;
+        assert!(history(&pool, "items", uuid).await?.is_empty());
+        assert!(!jobs.deliver_one().await?);
+
+        let mut tx = pool.begin_write().await?;
+        assert!(target::lookup(&mut tx, uuid).await?.is_none());
+        for id in [uuid, integer] {
+            event(id, "create", 1).record(&mut tx, true, true).await?;
+        }
+        event(uuid, "delete", 2).record(&mut tx, true, true).await?;
+        tx.commit().await?;
+        let records = history(&pool, "items", uuid).await?;
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].action, "delete");
+        assert_eq!(history(&pool, "items", integer).await?.len(), 1);
+        assert!(history(&pool, "other", uuid).await?.is_empty());
+        for _ in 0..3 {
+            assert!(jobs.deliver_one().await?);
+        }
+        assert!(!jobs.deliver_one().await?);
+        let ids: Vec<_> = jobs
+            .notifications()
+            .await?
+            .into_iter()
+            .map(|n| n.object_id)
+            .collect();
+        assert_eq!(
+            ids,
+            [uuid.to_string(), integer.to_string(), uuid.to_string()]
+        );
+
+        // A damaged ledger must fail closed instead of reporting a different
+        // object or returning the private token as a public identifier.
+        sqlx::query("DELETE FROM nuages_uuid_target")
+            .execute(&sqlite)
+            .await?;
+        assert!(matches!(jobs.notifications().await, Err(Error::Storage)));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn an_empty_queue_can_be_polled_during_an_unrelated_write() -> Result<()> {

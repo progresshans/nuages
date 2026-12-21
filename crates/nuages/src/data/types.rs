@@ -34,6 +34,10 @@ impl<M> Key<M> {
     pub const fn get(self) -> i64 {
         self.0
     }
+
+    pub(super) const fn erase(self) -> Key<()> {
+        Key(self.0, PhantomData)
+    }
 }
 
 impl<M> Copy for Key<M> {}
@@ -48,6 +52,16 @@ impl<M> PartialEq for Key<M> {
     }
 }
 impl<M> Eq for Key<M> {}
+impl<M> PartialOrd for Key<M> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl<M> Ord for Key<M> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
 impl<M> Hash for Key<M> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.hash(state)
@@ -177,7 +191,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Change<T> {
 
 pub struct Row(pub(super) crate::db::Row);
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Scalar {
     Null,
     Integer(i64),
@@ -302,7 +316,13 @@ impl<M> Store for Key<M> {
     }
 }
 impl<M: Entity> Store for Ref<M> {
-    const KIND: Kind = Kind::Ref;
+    const KIND: Kind = {
+        assert!(
+            matches!(M::KEY_KIND, Kind::Key),
+            "Ref requires an integer primary key"
+        );
+        Kind::Ref
+    };
     const TARGET: Option<&'static str> = Some(M::TABLE);
     const TARGET_COLUMNS: &'static [&'static str] = M::COLUMNS;
     fn read(row: &Row, column: &str) -> Result<Self> {

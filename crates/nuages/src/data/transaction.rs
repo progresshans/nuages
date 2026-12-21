@@ -1,7 +1,7 @@
 use std::{any::TypeId, borrow::Cow, collections::HashSet, sync::Arc};
 
 use super::{
-    Assignment, Column, Key, Model, Page, Query, Revision, Store,
+    Assignment, Column, Model, Page, Query, RecordKey, Revision, Store,
     query::{self, Scope},
 };
 use crate::{
@@ -76,9 +76,9 @@ impl Transaction {
     /// Select the organization key once for this transaction. The caller
     /// verifies membership before selecting it. A scope is required even for
     /// reads through an EXISTS filter on an otherwise unscoped parent.
-    pub fn scope<M: Model>(&mut self, key: Key<M>) -> Result<()> {
+    pub fn scope<M: Model>(&mut self, key: impl RecordKey<M>) -> Result<()> {
         self.authorize::<M>()?;
-        let selected = Scope::new(key);
+        let selected = Scope::new::<M>(key);
         if M::SCOPE.is_some() || self.scope.is_some_and(|active| active != selected) {
             return Err(Error::Forbidden);
         }
@@ -103,26 +103,22 @@ impl Transaction {
         query::insert_scoped(&mut self.inner, values, self.scope).await
     }
 
-    pub async fn get<M: Model>(&mut self, query: &Query<M>, id: Key<M>) -> Result<M> {
-        self.prepare(query)?.get(&mut self.inner, id).await
+    pub async fn get<M: Model>(&mut self, query: &Query<M>, id: impl RecordKey<M>) -> Result<M> {
+        self.prepare(query)?.get(&mut self.inner, id.into()).await
     }
 
     /// Read a matching row while retaining the write lock until this
     /// transaction ends. SQLite already reserved the writer at begin.
-    pub async fn lock<M: Model>(&mut self, query: &Query<M>, id: Key<M>) -> Result<M> {
+    pub async fn lock<M: Model>(&mut self, query: &Query<M>, id: impl RecordKey<M>) -> Result<M> {
         self.require_write()?;
         self.prepare(query)?
-            .get_for_update(&mut self.inner, id)
+            .get_for_update(&mut self.inner, id.into())
             .await
     }
 
     /// Lock each selected row by ascending key on this connection. Missing
     /// and out-of-scope keys produce the same error.
-    pub async fn lock_many<M: Model>(
-        &mut self,
-        query: &Query<M>,
-        ids: &[Key<M>],
-    ) -> Result<Vec<M>> {
+    pub async fn lock_many<M: Model>(&mut self, query: &Query<M>, ids: &[M::Id]) -> Result<Vec<M>> {
         self.require_write()?;
         self.prepare(query)?.lock_many(&mut self.inner, ids).await
     }
@@ -133,7 +129,7 @@ impl Transaction {
         &mut self,
         query: &Query<M>,
         column: Column<M, T>,
-        changes: Vec<(Key<M>, T)>,
+        changes: Vec<(M::Id, T)>,
     ) -> Result<usize> {
         self.require_write()?;
         let query = self.prepare(query)?;
@@ -183,7 +179,7 @@ impl Transaction {
             .await
     }
 
-    pub async fn keys<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<Key<M>>> {
+    pub async fn keys<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<M::Id>> {
         self.prepare(query)?.keys(&mut self.inner).await
     }
 
@@ -198,24 +194,25 @@ impl Transaction {
     pub async fn update<M: Model>(
         &mut self,
         query: &Query<M>,
-        id: Key<M>,
+        id: impl RecordKey<M>,
         expected: Option<Revision>,
         values: Vec<Assignment<M>>,
     ) -> Result<M> {
         self.require_write()?;
         self.prepare(query)?
-            .update(&mut self.inner, id, expected, values)
+            .update(&mut self.inner, id.into(), expected, values)
             .await
     }
 
     pub async fn delete<M: Model>(
         &mut self,
         query: &Query<M>,
-        id: Key<M>,
+        id: impl RecordKey<M>,
         expected: Option<Revision>,
     ) -> Result<()> {
         self.require_write()?;
         let query = self.prepare(query)?;
+        let id: M::Id = id.into();
         #[cfg(feature = "images")]
         if let Some(media) = &self.media {
             // A caller can cancel or catch an error between the two writes.
@@ -223,7 +220,9 @@ impl Transaction {
             self.rollback_only = true;
             let result = query.delete(&mut self.inner, id, expected).await;
             if result.is_ok() {
-                media.detach(&mut self.inner, M::TABLE, id.get()).await?;
+                media
+                    .detach(&mut self.inner, M::TABLE, id.object_id())
+                    .await?;
             }
             self.rollback_only = false;
             return result;
@@ -247,7 +246,7 @@ impl Transaction {
 #[cfg(all(test, feature = "sqlite"))]
 #[tokio::test]
 async fn read_only_transactions_reject_writes_and_locks_while_a_writer_is_active() -> Result<()> {
-    use crate::data::Filter;
+    use crate::data::{Filter, Key};
 
     #[derive(Model)]
     #[model(name = "catalog.Item", table = "catalog_item")]

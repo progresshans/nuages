@@ -175,6 +175,11 @@ fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
 
 fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
     let fail = |reason: &str| invalid(&before.name, reason);
+    if before.column("id")?.kind != Kind::Key || after.column("id")?.kind != Kind::Key {
+        return Err(fail(
+            "explicit transformations require integer primary keys",
+        ));
+    }
     let mut mapped = before.clone();
     let mut destinations = BTreeSet::new();
     for edit in edits {

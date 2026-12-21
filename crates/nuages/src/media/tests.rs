@@ -168,13 +168,14 @@ async fn paths(media: &Media, id: &str) -> Result<Vec<PathBuf>> {
 #[tokio::test]
 async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Result<()> {
     let (_dir, media) = fixture().await?;
+    let article = ObjectId::Integer(Key::new(7)?);
     let old = media.stage(upload(&png())?).await?;
     assert!(matches!(
         media.read(&old.id, "thumb").await,
         Err(Error::NotFound)
     ));
     let mut tx = media.pool.begin_write().await?;
-    media.attach(&mut tx, "articles", 7, &old).await?;
+    media.attach(&mut tx, "articles", article, &old).await?;
     tx.commit().await?;
     let old_paths = paths(&media, &old.id).await?;
     assert_eq!(old_paths.len(), 2);
@@ -188,7 +189,7 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
 
     let lost = media.stage(upload(&jpeg())?).await?;
     let mut tx = media.pool.begin_write().await?;
-    media.attach(&mut tx, "articles", 7, &lost).await?;
+    media.attach(&mut tx, "articles", article, &lost).await?;
     tx.rollback().await?;
     media.abort(&lost).await?;
     assert_eq!(media.cleanup().await?, 1);
@@ -197,16 +198,23 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
 
     let new = media.stage(upload(&jpeg())?).await?;
     let mut tx = media.pool.begin_write().await?;
-    media.attach(&mut tx, "articles", 7, &new).await?;
+    media.attach(&mut tx, "articles", article, &new).await?;
     assert_eq!(
-        media.current(&mut tx, "articles", 7).await?.as_ref(),
+        media.current(&mut tx, "articles", article).await?.as_ref(),
         Some(&new.id)
     );
     assert_eq!(
-        media.current_many(&mut tx, "articles", &[1, 7, 9]).await?,
-        HashMap::from([(7, new.id.clone())])
+        media
+            .current_many(&mut tx, "articles", &["1".parse()?, article, "9".parse()?])
+            .await?,
+        HashMap::from([(article, new.id.clone())])
     );
-    assert!(media.current_many(&mut tx, "other", &[7]).await?.is_empty());
+    assert!(
+        media
+            .current_many(&mut tx, "other", &[article])
+            .await?
+            .is_empty()
+    );
     tx.commit().await?;
     assert!(matches!(
         media.read(&old.id, "display").await,
@@ -219,8 +227,8 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
     assert_eq!(media.read(&new.id, "thumb").await?.1, "image/jpeg");
 
     let mut tx = media.pool.begin_write().await?;
-    assert!(media.detach(&mut tx, "articles", 7).await?);
-    assert!(!media.detach(&mut tx, "articles", 7).await?);
+    assert!(media.detach(&mut tx, "articles", article).await?);
+    assert!(!media.detach(&mut tx, "articles", article).await?);
     tx.commit().await?;
     assert_eq!(media.cleanup().await?, 1);
     assert_eq!(media.cleanup().await?, 0);
@@ -228,6 +236,44 @@ async fn replacement_retirement_and_rollback_are_atomic_with_the_caller() -> Res
         media.read(&new.id, "display").await,
         Err(Error::NotFound)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn uuid_links_share_the_transaction_and_never_alias_integer_owners() -> Result<()> {
+    let (_dir, media) = fixture().await?;
+    sqlx::raw_sql(crate::effects::UUID_SCHEMA)
+        .execute(media.pool.sqlite())
+        .await?;
+    let integer = "1".parse::<ObjectId>()?;
+    let uuid = "e96f4445-0bc1-4a19-921c-23dab46d892e".parse::<ObjectId>()?;
+    let missing = "e96f4445-0bc1-4a19-921c-23dab46d892f".parse::<ObjectId>()?;
+    let first = media.stage(upload(&png())?).await?;
+    let second = media.stage(upload(&jpeg())?).await?;
+    let mut tx = media.pool.begin_write().await?;
+    media.attach(&mut tx, "items", uuid, &second).await?;
+    tx.rollback().await?;
+
+    let mut tx = media.pool.begin_write().await?;
+    assert!(target::lookup(&mut tx, uuid).await?.is_none());
+    assert!(!media.detach(&mut tx, "items", missing).await?);
+    media.attach(&mut tx, "items", integer, &first).await?;
+    media.attach(&mut tx, "items", uuid, &second).await?;
+    let links = media
+        .current_many(&mut tx, "items", &[uuid, integer, missing])
+        .await?;
+    assert_eq!(
+        links,
+        HashMap::from([(integer, first.id.clone()), (uuid, second.id.clone())])
+    );
+    assert!(media.current(&mut tx, "other", uuid).await?.is_none());
+    assert!(target::lookup(&mut tx, missing).await?.is_none());
+    assert!(media.detach(&mut tx, "items", uuid).await?);
+    assert!(media.current(&mut tx, "items", uuid).await?.is_none());
+    assert!(target::lookup(&mut tx, uuid).await?.is_some());
+    tx.commit().await?;
+    assert_eq!(media.cleanup().await?, 1);
+    assert_eq!(media.read(&first.id, "thumb").await?.1, "image/png");
     Ok(())
 }
 
@@ -265,7 +311,9 @@ async fn restart_recovers_only_the_reserved_unpublished_paths() -> Result<()> {
     let (dir, media) = fixture().await?;
     let linked = media.stage(upload(&png())?).await?;
     let mut tx = media.pool.begin_write().await?;
-    media.attach(&mut tx, "articles", 7, &linked).await?;
+    media
+        .attach(&mut tx, "articles", "7".parse()?, &linked)
+        .await?;
     tx.commit().await?;
 
     let variants = transform::transform(upload(&jpeg())?, &media.options)?;

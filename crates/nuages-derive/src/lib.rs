@@ -295,7 +295,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             syn::visit_mut::visit_path_mut(self, path)
         }
     }
-    let mut has_id = false;
+    let mut id_type = None;
     for (index, field) in fields.named.iter().enumerate() {
         let ident = field.ident.as_ref().expect("named field");
         let mut concrete = field.ty.clone();
@@ -341,7 +341,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         let related: Vec<_> = related.iter().map(Ident::to_string).collect();
         let label = label.unwrap_or_else(|| LitStr::new(&key, ident.span()));
         let is_id = ident == "id";
-        has_id |= is_id;
+        if is_id {
+            id_type = Some(ty.clone());
+        }
         let is_revision = matches!(ty,Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="Revision"));
         let is_scope = scope.as_ref() == Some(ident);
         let server = is_id || is_revision || from_actor || is_scope || !related.is_empty();
@@ -369,7 +371,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
 
         let store = quote!(<#ty as #rt::Store>);
         let column = quote! {
-            if matches!(#store::KIND,#rt::Kind::Ref) { concat!(#key,"_id") } else { #key }
+            if #store::KIND.is_ref() { concat!(#key,"_id") } else { #key }
         };
         let text_options = multiline || max_len.is_some();
         let has_default = default.is_some();
@@ -379,14 +381,15 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         let has_delete = on_delete.is_some();
         checks.push(quote_spanned! {ty.span()=>
             const _: () = {
-                assert!(#is_id == matches!(#store::KIND,#rt::Kind::Key), "only id may be Key<Self>");
+                assert!(#is_id == #store::KIND.is_key(), "id must be the only Key<Self> or UuidKey<Self>");
                 assert!(!#text_options || matches!(#store::KIND,#rt::Kind::Text), "max_len and multiline require text");
                 assert!(!#has_min || matches!(#store::KIND,#rt::Kind::Integer), "min requires an integer field");
-                assert!(!#is_scope || (matches!(#store::KIND,#rt::Kind::Ref) && !#store::NULLABLE && !#from_actor), "scope requires a non-null reference supplied by the transaction");
+                assert!(!#is_scope || (#store::KIND.is_ref() && !#store::NULLABLE && !#from_actor), "scope requires a non-null reference supplied by the transaction");
                 assert!(!#has_default || matches!(#store::KIND,#rt::Kind::Bool), "boolean default requires bool");
-                assert!(!#has_relation || matches!(#store::KIND,#rt::Kind::Ref), "relation options require Ref<T>");
-                assert!(#has_delete || !matches!(#store::KIND,#rt::Kind::Ref), "Ref<T> requires on_delete");
-                assert!(!#set_null || #store::NULLABLE, "SetNull requires Option<Ref<T>>");
+                assert!(!#has_relation || #store::KIND.is_ref(), "relation options require Ref<T> or UuidRef<T>");
+                assert!(!#from_actor || matches!(#store::KIND,#rt::Kind::Ref), "from_actor requires an integer account reference");
+                assert!(#has_delete || !#store::KIND.is_ref(), "a reference requires on_delete");
+                assert!(!#set_null || #store::NULLABLE, "SetNull requires an optional reference");
                 assert!(!matches!(#store::KIND,#rt::Kind::Revision) || !#store::NULLABLE, "Revision cannot be nullable");
             };
         });
@@ -420,9 +423,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
     }
 
-    if !has_id {
-        return Err(Error::new_spanned(model, "missing id: Key<Self>"));
-    }
+    let id_type = id_type
+        .ok_or_else(|| Error::new_spanned(model, "missing id: Key<Self> or UuidKey<Self>"))?;
     if let Some((key, (span, _))) = schema.as_ref().and_then(|s| s.first_key_value()) {
         return Err(Error::new(*span, format!("unknown schema field `{key}`")));
     }
@@ -434,10 +436,12 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     Ok(quote! {
         #(#checks)*
         impl #rt::Entity for #model {
+            const KEY_KIND:#rt::Kind= <#id_type as #rt::Store>::KIND;
             const TABLE: &'static str = #table;
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
         }
         impl #rt::Model for #model {
+            type Id = #id_type;
             const NAME: &'static str = #name;
             const RUST_NAME: &'static str = stringify!(#model);
             const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
@@ -445,7 +449,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const SCOPE: Option<&'static str> = #scope;
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
-            fn id(&self) -> #rt::Key<Self> { self.id }
+            fn id(&self) -> Self::Id { self.id }
             fn revision(&self) -> Option<#rt::Revision> { None #(#revisions)* }
             fn value(&self, field: &#rt::Field) -> #rt::Json {
                 match field.name { #(#values,)* _ => #rt::Json::Null }
