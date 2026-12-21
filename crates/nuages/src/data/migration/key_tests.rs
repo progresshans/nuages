@@ -184,6 +184,20 @@ async fn initial_index(pool: &Pool, base: &Migrations) -> Result<Migrations> {
     verify_index(pool, "agenda_gate", "seats", true).await?;
     assert_eq!(original, gate_comments(pool).await?);
     pool.migrate(&bare, "apply").await?;
+    // Reusing the very same index name in later v4 files must leave
+    // the first DROP's backup intact until we undo that exact file.
+    indexed.make()?;
+    pool.migrate(&indexed, "apply").await?;
+    let recreated = gate_comments(pool).await?;
+    bare.make()?;
+    pool.migrate(&bare, "apply").await?;
+    pool.migrate(&bare, "revert").await?;
+    assert_eq!(recreated, gate_comments(pool).await?);
+    pool.migrate(&bare, "revert").await?;
+    verify_index(pool, "agenda_gate", "seats", false).await?;
+    pool.migrate(&bare, "revert").await?;
+    assert_eq!(original, gate_comments(pool).await?);
+    pool.migrate(&bare, "apply").await?;
     pool.migrate(&bare, "check").await?;
     verify_index(pool, "agenda_gate", "seats", false).await?;
     let seats: i64 = db::query_scalar("SELECT seats FROM agenda_gate")

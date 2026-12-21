@@ -365,7 +365,7 @@ impl Plan {
             // and preview only after hashing the portable DDL sequence.
             #[cfg(feature = "mysql")]
             if dialect == Dialect::MySql {
-                origins.resolve(&mut steps, &mut inverse)?;
+                origins.resolve(entry.id, schema, &mut steps, &mut inverse)?;
             }
             batches.push(Batch {
                 id: entry.id as i64,
