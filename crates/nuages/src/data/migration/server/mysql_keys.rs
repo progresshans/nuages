@@ -8,7 +8,7 @@ use super::super::{
 };
 use super::{
     Catalog, Dialect, Error, Result, Step, Target, digest,
-    plan::{constraint, definition, validate_mysql_keys},
+    plan::{column_definition, constraint, validate_mysql_keys},
 };
 use crate::data::Kind;
 use serde_json::Value;
@@ -53,6 +53,25 @@ fn supporting(schema: &Schema, t: &Table, key: &Key) -> Result<Option<String>> {
     Ok(None)
 }
 
+// MySQL uses the column name as the index name for an inline UNIQUE.
+// Do not guess a suffix if an existing or generated name would collide.
+fn inline_name(before: &Table, after: &Table, column: &str) -> Result<String> {
+    let same = |name: String| column.eq_ignore_ascii_case(&name);
+    if column.eq_ignore_ascii_case("primary")
+        || [before, after].iter().any(|t| {
+            t.indexes.iter().any(|k| same(t.index_name(k)))
+                || t.unique.iter().any(|k| same(t.key_name("uq", k)))
+                || t.columns.iter().any(|c| same(constraint(&t.name, &c.name)))
+        })
+    {
+        return Err(Error::Schema(format!(
+            "ambiguous MySQL UNIQUE index name on {}.{column}",
+            before.name
+        )));
+    }
+    Ok(column.into())
+}
+
 pub(super) fn compile(
     schema: &Schema,
     before: &Table,
@@ -68,7 +87,10 @@ pub(super) fn compile(
     for (adding, keys) in [(false, remove), (true, add)] {
         for key in keys {
             let columns = column_list(&key.columns);
-            let name = after.key_name(if key.unique { "uq" } else { "ix" }, &key.columns);
+            let name = match key.inline_column(before, after)? {
+                Some(column) => inline_name(before, after, column)?,
+                None => after.key_name(if key.unique { "uq" } else { "ix" }, &key.columns),
+            };
             let quoted = ident(&name);
             if let Some(implicit) = supporting(schema, after, key)? {
                 let (old, new) = if adding {
@@ -123,22 +145,24 @@ pub(super) fn compile(
     }
     // The original engine stores unindexed strings as LONGTEXT. Never use
     // prefix indexes; perform the lossless, bounded type change in this ALTER.
-    for c in after
-        .columns
-        .iter()
-        .filter(|c| c.kind == Kind::Text && !c.unique)
-    {
+    for c in after.columns.iter().filter(|c| c.kind == Kind::Text) {
         let indexed = |t: &Table| {
             t.unique
                 .iter()
                 .chain(&t.indexes)
                 .any(|k| k.contains(&c.name))
         };
-        let (was, now) = (indexed(before), indexed(after));
+        let was = before.column(&c.name)?.unique || indexed(before);
+        let now = c.unique || indexed(after);
         if was == now {
             continue;
         }
-        let n = c.max_len.ok_or(Error::Internal)?;
+        let n = c.max_len.filter(|n| *n <= 768).ok_or_else(|| {
+            Error::Schema(format!(
+                "MySQL needs max_len <= 768 for a full index on {}.{}",
+                after.name, c.name
+            ))
+        })?;
         let ty = |index| {
             if index {
                 format!("varchar({n})")
@@ -150,7 +174,7 @@ pub(super) fn compile(
             name: c.name.clone(),
             old: ty(was),
             new: ty(now),
-            definition: definition(Dialect::MySql, after, c)?.0,
+            definition: column_definition(Dialect::MySql, after, c)?.0,
         });
     }
     Ok(Step {
@@ -293,4 +317,34 @@ impl Index {
             _ => false,
         }
     }
+}
+
+#[test]
+fn adding_inline_uniqueness_requires_a_full_width_text_index() -> Result<()> {
+    use crate::data::{Key, Migrations, Model};
+
+    #[derive(Model)]
+    #[model(name = "codes.Entry", table = "entry_code")]
+    struct Entry {
+        id: Key<Self>,
+        code: String,
+    }
+    #[derive(Model)]
+    #[model(name = "codes.Entry", table = "entry_code")]
+    struct Distinct {
+        id: Key<Self>,
+        #[column(unique)]
+        code: String,
+    }
+    let dir = tempfile::tempdir()?;
+    let initial = Migrations::new(dir.path()).model::<Entry>();
+    initial.make()?;
+    super::Plan::compile(initial.ready()?, Dialect::MySql)?;
+    let changed = Migrations::new(dir.path()).model::<Distinct>();
+    changed.make()?;
+    assert!(matches!(
+        super::Plan::compile(changed.ready()?, Dialect::MySql),
+        Err(Error::Schema(_))
+    ));
+    Ok(())
 }

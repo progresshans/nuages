@@ -1,5 +1,6 @@
 //! A live event catalog with bookings. The same history is exercised on the
 //! local SQLite app and in the existing isolated server test.
+mod column;
 pub(super) mod uuid;
 
 use super::Migrations;
@@ -144,6 +145,8 @@ async fn duplicate(pool: &Pool, m: &Migrations, cmd: &str) -> Result<()> {
 }
 
 pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migrations> {
+    let current = column::exercise(pool, base).await?;
+    let base = &current;
     let old = with_events::<Event, Reservation>(base);
     old.make()?;
     pool.migrate(&old, "apply").await?;

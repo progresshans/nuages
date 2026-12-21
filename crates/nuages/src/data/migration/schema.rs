@@ -609,13 +609,8 @@ impl Schema {
                     "changing scope on {name} needs an explicit migration"
                 )));
             }
-            if before.unique != after.unique || before.indexes != after.indexes {
-                steps.push(after.key_change(name, before)?);
-            }
-            if before.name != after.name || !after.columns.starts_with(&before.columns) {
-                return Err(Error::Schema(format!(
-                    "renaming, changing or removing columns on {name} needs an explicit migration"
-                )));
+            if let Some(change) = after.key_change(name, before)? {
+                steps.push(change);
             }
         }
         for (name, after) in &self.models {

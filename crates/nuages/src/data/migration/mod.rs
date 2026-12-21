@@ -273,6 +273,7 @@ impl Migrations {
     }
 
     fn append(&self, file: &Migration) -> Result<PathBuf> {
+        file.check_key_declarations()?;
         fs::create_dir_all(&self.path)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.path)?;
         serde_json::to_writer_pretty(&mut temp, file)?;
