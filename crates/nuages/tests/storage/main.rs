@@ -5,6 +5,8 @@ mod deadlines;
 mod defaults;
 mod drafts;
 mod expr_update;
+#[cfg(feature = "sqlite")]
+mod http_contract;
 #[path = "../../../../examples/testing/isolated.rs"]
 mod isolated;
 mod nested;

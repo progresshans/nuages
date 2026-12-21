@@ -55,6 +55,9 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 | `Route::get` | JSON 조회다. `.paged()`를 붙이면 쿼리와 OpenAPI에 `page`가 추가된다. |
 | `Route::image` | PNG 또는 JPEG를 `Response::image`로 반환하는 GET 경로다. `images` 기능이 필요하다. |
 | `Route::post` | JSON 객체를 받는다. `.created()`는 최초 생성 201과 재전송 200을 명세에 표시한다. 실제 중복 판정과 응답 상태 선택은 앱이 맡는다. |
+| `Route::patch` | 일부 키만 받아 변경한다. `#[serde(default)]`와 `Change<Option<T>>`로 누락과 명시적 null을 구별한다. |
+| `Route::put_replace` | 전체 교체 대상 키를 모두 명시한다. NULL 허용 키도 생략할 수 없다. |
+| `Route::delete` | 요청 본문 없이 작업하고 성공하면 204를 반환한다. 기대 버전 등은 쿼리로 선언할 수 있다. |
 | `Route::post(...).with_image()` | multipart의 `data`에 JSON 객체를, `file`에 이미지 한 장을 받는다. `App::command_images`로 저장 전용 소유 모델 하나를 등록해야 한다. |
 
 JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없이 400을 반환한다. `ctx.input::<PlaceOrder>()?`는 파싱한 입력을 꺼내 앱의 요청 타입으로 변환한다. 타입 변환에 실패하면 422와 `invalid_input` 필드 오류를 반환한다. OpenAPI에 제공한 스키마만으로 앱의 업무 규칙을 검사하지는 않는다. [실제 요청 예시](../examples/shop/README.md)
@@ -110,7 +113,7 @@ pub fn app() -> App {
 | 요청 | 명령에서 가능한 작업 | Shop의 권한 확인 |
 | --- | --- | --- |
 | GET, HEAD | `cmd.is_read_only()`가 참이다. `scope`를 선택하고 조회·집계할 수 있다. | 상품과 주문을 읽기 전에 해당 조직에서 `cmd.one(&query)`로 활성 회원인지 확인한다. 주문과 첨부는 구매자만 조회한다. |
-| POST | 출처와 세션별 CSRF 검사를 통과하면 쓰기 가능한 명령을 열 수 있다. | `cmd.lock_one(&query)`로 회원 자격을 잠그고 구매 권한을 확인한다. 상품의 조직·재고·금액도 검사한 뒤 변경한다. |
+| POST, PATCH, PUT, DELETE | 출처와 세션별 CSRF 검사를 통과하면 쓰기 가능한 명령을 열 수 있다. | `cmd.lock_one(&query)`로 회원 자격을 잠그고 구매 권한을 확인한다. 상품의 조직·재고·금액도 검사한 뒤 변경한다. |
 
 읽기 전용 명령에서 `lock`, `lock_one`, `lock_many`, `insert`, `insert_many`, `update`, `set_many`, `delete`, `record`, `attach`는 `Error::Forbidden`을 반환한다. 이 오류를 핸들러가 그대로 전달하면 HTTP 403이다. 읽기 전용 제한은 [서비스 트랜잭션](../crates/nuages/src/data/transaction.rs)에 적용한다. HTML 폼이나 `/api/session/`을 열 때 필요한 세션 발급·갱신은 별도로 처리한다.
 
@@ -203,6 +206,10 @@ pub fn app() -> App {
 - `ListView::get`과 `ctx.objects().page(...)`는 등록한 리소스의 허용 필드를 선택한다. 직접 만든 응답을 `ctx.json`에 전달할 때는 앱이 공개할 값을 먼저 선별한다.
 
 ### P10 앱별 화면과 API
+
+[버전별 예약 API](../crates/nuages/tests/storage/http_contract.rs)는 같은 주소에 부분 수정, 전체 교체와 삭제를 등록한다. PATCH와 PUT의 입력은 `type: object`, 명시적 `properties`와 `additionalProperties: false`를 사용한다. PUT은 모든 필드를 `required`에 포함해야 한다. 핸들러 전에 키·필수값·항목 개수를 확인하고, 값의 타입과 업무 검사는 요청 타입 및 명령에서 처리한다. 쓰기에는 인증과 세션별 CSRF 검사가 적용된다.
+
+경로에 `.version("v1").deprecated("2026-07-01", "2027-07-01")`을 붙이면 `API-Version`, `Deprecation`과 `Sunset` 헤더 및 OpenAPI에 버전과 일정이 표시된다. 날짜는 UTC 자정 기준이다. 버전마다 URL, 입력과 유지 기간을 앱이 정한다. 이 선언이 다른 URL을 등록하거나 종료일에 자동으로 요청을 거부하지 않는다.
 
 [P6 경로](#p6-공개-경로와-입력-선언)와 [공통 명령](API.md#p10-자동-처리를-교체하는-경계)을 사용해 직접 작성한 폼·HTML·JSON 뷰를 확장한다. 다음은 P5 이후의 목표다.
 

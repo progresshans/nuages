@@ -146,7 +146,7 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
         });
         problem(e, &id, lang, context.as_ref())
     };
-    let result = match prepare(&state, &ep, req, &id, &mut ko).await {
+    let mut result = match prepare(&state, &ep, req, &id, &mut ko).await {
         Ok((ctx, fresh, lang)) => {
             let form = ctx.form;
             let mut response = match (ep.handler)(ctx).await {
@@ -173,6 +173,9 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
         }
         Err(error) => failure(&error, ko),
     };
+    if let Some(contract) = ep.service() {
+        contract.lifecycle.apply(result.0.headers_mut());
+    }
     let status = result.0.status().as_u16();
     let elapsed_us = observation.finish(status);
     tracing::info!(request_id=%id,route=%ep.name,status,elapsed_us,"response");
@@ -306,6 +309,9 @@ async fn prepare(
         )
         .await
         .map_err(|_| Error::Timeout)??;
+        if let Some(contract) = service {
+            contract.bind_input(&ctx.data)?;
+        }
         if form {
             let token = ctx.data.remove("csrf").ok_or(Error::Csrf)?;
             ctx.session()?

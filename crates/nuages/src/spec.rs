@@ -364,7 +364,7 @@ impl Operation {
     fn method(&self) -> Method {
         match self {
             Self::Session | Self::List { .. } | Self::Detail(_) => Method::GET,
-            Self::Service(api) if api.input.is_none() => Method::GET,
+            Self::Service(api) => api.method.clone(),
             Self::Delete(_) => Method::DELETE,
             #[cfg(feature = "images")]
             Self::CoverGet | Self::Image => Method::GET,
@@ -416,6 +416,7 @@ impl Operation {
                 use crate::route::Output;
                 let schema = match api.output {
                     Output::Json(generate) => generate(),
+                    Output::Empty => return json!({"204":{"description":"No content"}}),
                     Output::List(fields) => page(fields),
                     Output::Html => return Value::Null,
                     #[cfg(feature = "images")]
@@ -501,8 +502,7 @@ impl Operation {
         match self {
             Self::Service(api) => {
                 params.extend(api.query.iter().map(service_query));
-                if let Some(input) = api.input {
-                    let schema = input();
+                if let Some(schema) = &api.input {
                     operation["requestBody"] = body("application/json", schema.clone());
                     #[cfg(feature = "images")]
                     if route.body == BodyKind::CommandImage {
@@ -592,6 +592,9 @@ impl Operation {
             responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
         }
         operation["responses"] = responses;
+        if let Self::Service(api) = self {
+            api.lifecycle.describe(&mut operation);
+        }
         Ok(operation)
     }
 }
