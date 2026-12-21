@@ -18,7 +18,9 @@ nuages.workspace = true
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
 serde_json.workspace = true
+sha2 = "0.11"
+hex = "0.4"
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio.workspace = true

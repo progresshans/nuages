@@ -10,6 +10,8 @@ mod isolated;
 mod reservations;
 #[path = "talks.rs"]
 mod talks;
+#[path = "workshops.rs"]
+mod workshops;
 
 #[derive(Model)]
 #[model(
@@ -448,6 +450,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     tx.rollback().await?;
     reservations::reopen(&reopened, booking, user.id, password).await?;
     talks::exercise(&reopened, key, password).await?;
+    workshops::exercise(&reopened, password).await?;
     reopened.close().await;
     Ok(())
 }

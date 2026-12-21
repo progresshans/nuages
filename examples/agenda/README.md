@@ -1,6 +1,6 @@
 # Agenda · 행사 안내와 좌석 예약
 
-[행사 모델과 앱](src/lib.rs) 하나로 직원용 일반 폼, 관리자, JSON API와 방문자용 [공개 안내](src/guide.html)를 만든다. 직원이 공연의 좌석을 예약하고 티켓 수령인을 지정한 뒤 확정한다. 별도의 [발표 입장 접수](#발표-입장과-행사별-보고서)는 배지로 입장하고 행사별 인원과 매출을 확인하는 JSON API다. 이 예제에는 방문자의 직접 결제와 참가 신청은 없다.
+[행사 모델과 앱](src/lib.rs) 하나로 직원용 일반 폼, 관리자, JSON API와 방문자용 [공개 안내](src/guide.html)를 만든다. 직원이 공연의 좌석을 예약하고 티켓 수령인을 지정한 뒤 확정한다. [발표 입장 접수](#발표-입장과-행사별-보고서)는 배지로 입장하고 행사별 인원과 매출을 확인하는 JSON API다. [워크숍](#초대받은-워크숍-예약하기)에서는 초대받은 참가자가 직접 좌석을 예약하고 변경한다. 결제는 다루지 않는다.
 
 ## 빈 프로젝트에서 실행하기
 
@@ -37,6 +37,9 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 | `/reservations/`, `/api/reservations/`, `/admin/reservations/` | 편집자가 좌석을 예약하고 개별 또는 일괄 확정한다. 확정된 예약은 수정하거나 삭제할 수 없다. |
 | `/tickets/`, `/api/tickets/`, `/admin/tickets/` | 편집자는 예약 UUID로 수령인 한 명의 티켓을 등록한다. 연결한 예약을 다른 예약으로 바꿀 수 없다. |
 | `/api/events/{event}/talks/`, `/api/talks/{talk}/admissions/`, `/api/events/{event}/report/` | 편집자만 발표를 등록하고 배지를 접수하거나 입장 보고서를 읽는다. |
+| `/staff/speakers/`, `/staff/workshops/` | 편집자만 발표자와 워크숍을 관리한다. JSON은 같은 주소 앞에 `/api`를 붙인다. |
+| `/workshops/`, `/api/workshops/` | 공개 일정에서 이름 공개에 동의한 발표자만 보여 준다. |
+| `/bookings/`, `/api/bookings/` | 초대받은 계정으로 예약한다. 편집자도 본인 예약만 보고 좌석을 변경할 수 있다. |
 | `/openapi.json` | 명시적으로 등록한 JSON API의 경로·인증·입출력이다. HTML 안내와 내부 메모가 공개 안내 응답에 포함되지 않는다. |
 
 분야 코드는 안내 주소에서 영문자·숫자·하이픈·밑줄을 허용하는 `slug`다. 예제의 저장 열은 일반 문자열이므로 주소에 맞는 코드를 입력한다. 임의의 한글 경로 인자를 받는 방법은 [문자열 경로와 쿼리](../../docs/WEB.md#p6-공개-경로와-입력-선언)를 참고한다.
@@ -66,6 +69,17 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 
 [두 접수대 테스트](tests/types/talks.rs)에서 같은 배지로 각각 19.99달러인 두 발표에 입장하고, 다른 배지로 0.02달러인 발표에 입장하면 2명·3건·40.00달러다. 다른 행사와 실패·재시도분은 합계에 포함되지 않는다.
 
+## 초대받은 워크숍 예약하기
+
+1. 위의 마이그레이션을 적용하고 `organizer`로 로그인한다. [발표자 등록](http://127.0.0.1:18788/staff/speakers/new/)에서 이름과 비공개 프로필을 입력한다. 이름 공개 동의를 체크하고, 등록된 발표자 ID로 [워크숍 등록](http://127.0.0.1:18788/staff/workshops/new/)에서 이름과 진행일을 저장한다. [워크숍 안내](http://127.0.0.1:18788/workshops/)는 곧바로 공개된다.
+2. [공개 JSON](http://127.0.0.1:18788/api/workshops/)에서 `speaker`는 `{"name":"…"}`이며 `summary`는 워크숍과 발표자 이름을 합친다. 편집자에게도 공개 화면에는 프로필이 나오지 않는다. 동의를 해제하면 `speaker`는 `null`이 되고 `summary`는 생략된다. [공개 범위와 계산 필드](src/workshops.rs)
+3. 다른 브라우저에서 `participant`로 가입한다. 신뢰하는 운영자가 `examples/agenda`의 로컬 터미널에서 `cargo run --locked -- invite 1 participant`를 실행한다. `1`은 실제 워크숍 ID로 바꾼다. 한 번 출력되는 코드는 해당 참가자에게만 전달하고 공유 로그에 남기지 않는다. DB에는 코드의 SHA-256 해시와 워크숍·계정·사용 여부만 저장한다.
+4. 참가자가 로그인하고 [좌석 예약](http://127.0.0.1:18788/bookings/new/)에 워크숍 ID, 명찰 이름, 양의 좌석 번호, 초대 코드를 입력한다. 한 워크숍에서 계정당 한 자리만 예약할 수 있다. [내 예약](http://127.0.0.1:18788/bookings/)의 수정 화면에서 좌석과 변경 사유를 입력한다.
+
+JSON은 로그인 쿠키, `Origin`, `X-CSRF-Token`과 함께 `POST /api/bookings/`에 `{"workshop":"1","name":"Ari","seat":"2","invite":"…"}`를 보낸다. `PATCH /api/bookings/{id}/`에는 `{"seat":"3","reason":"통로 쪽","version":1}`처럼 현재 버전과 새 좌석·사유를 보낸다. 계정은 세션에서 정한다. 등록 이후 워크숍·명찰 이름은 고정된다.
+
+[등록과 변경](src/workshops/bookings.rs)은 같은 권한·버전·감사 규칙을 거친다. 유효하지 않거나 사용한 초대 코드는 422다. 좌석 충돌은 409이며 등록할 때는 코드 사용과 알림, 변경할 때는 비공개 사유 저장도 함께 취소된다. [HTML·JSON 검사](tests/types/workshops.rs)는 같은 코드로 동시에 예약하는 경우와 좌석 충돌 후 재시도를 포함한다.
+
 ## API 전용 앱
 
 저장한 SQLite 데이터와 이력은 그대로 두고 기본 서버를 중지한 뒤 `examples/agenda`에서 실행한다. HTML·관리 화면은 등록되지 않는다. 기본 서버와 API 전용 서버 모두 Node.js가 필요 없다.
@@ -74,4 +88,4 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 NUAGES_BIND=127.0.0.1:18788 cargo run --locked --no-default-features --features sqlite -- run
 ```
 
-[사용자 흐름 검사](tests/agenda.rs)는 임시 SQLite 파일과 실제 앱 라우터를 사용한다. 해당 동작만 확인할 때는 `cargo test --locked -p agenda --test agenda`를 사용한다.
+[사용자 흐름 검사](tests/agenda.rs)는 임시 SQLite 파일과 실제 앱 라우터를 사용한다. 기본 화면은 `cargo test --locked -p agenda --test agenda`, API 전용 구성은 `cargo test --locked -p agenda --no-default-features --features sqlite --test agenda`로 확인한다.

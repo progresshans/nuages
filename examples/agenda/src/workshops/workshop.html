@@ -1,0 +1,32 @@
+{% extends "detail.html" %}
+{% set en = lang == 'en' %}
+{% block title %}{{ article.summary or article.title }}{% endblock %}
+{% block content %}
+<dl class="attributes">
+  <div>
+    <dt>{{ 'Workshop ID' if en else '워크숍 ID' }}</dt>
+    <dd>{{ article.id }}</dd>
+  </div>
+  <div>
+    <dt>{{ 'Date' if en else '진행일' }}</dt>
+    <dd><time datetime="{{ article.day }}">{{ article.day }}</time></dd>
+  </div>
+  {% if article.speaker %}
+  <div>
+    <dt>{{ 'Speaker' if en else '발표자' }}</dt>
+    <dd><bdi>{{ article.speaker.name }}</bdi></dd>
+  </div>
+  {% endif %}
+</dl>
+<div class="fields">
+  <p>{{ 'Use your invitation code and the workshop ID above to reserve a seat.' if en else '초대 코드와 위의 워크숍 ID를 입력하면 좌석을 예약할 수 있습니다.' }}</p>
+  <div class="form-actions">
+    {% if user %}
+    <a class="button" href="/bookings/new/">{{ 'Reserve a seat' if en else '좌석 예약' }}</a>
+    <a class="quiet" href="/bookings/">{{ 'My bookings' if en else '내 예약' }}</a>
+    {% elif urls.login %}
+    <a class="button" href="{{ urls.login|local_url }}">{{ 'Sign in to book' if en else '로그인하고 예약하기' }}</a>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
