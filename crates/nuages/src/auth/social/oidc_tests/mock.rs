@@ -15,11 +15,15 @@ use axum::{
     routing::{get, post},
 };
 use openidconnect::{
-    AccessToken, AuthorizationCode, JsonWebKeyId, PkceCodeChallenge, PkceCodeVerifier,
-    PrivateSigningKey,
-    core::{CoreIdToken, CoreJsonWebKeySet, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+    AccessToken, AdditionalClaims, AuthorizationCode, IdToken, JsonWebKeyId, PkceCodeChallenge,
+    PkceCodeVerifier, PrivateSigningKey,
+    core::{
+        CoreGenderClaim, CoreJsonWebKeySet, CoreJweContentEncryptionAlgorithm,
+        CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
+    },
 };
 use rsa::{Generate, PrivateKey as TestKey, pkcs1::EncodeRsaPrivateKey};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -35,6 +39,22 @@ fn signing_key() -> CoreRsaPrivateSigningKey {
 }
 static SIGNER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
 static OTHER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TenantClaims {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ver: Option<String>,
+}
+impl AdditionalClaims for TenantClaims {}
+
+type SignedToken = IdToken<
+    TenantClaims,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJwsSigningAlgorithm,
+>;
 
 pub(super) enum Reply {
     Valid,
@@ -91,7 +111,12 @@ impl Mock {
     pub async fn new(provider: Provider) -> Result<Self> {
         let jwks = CoreJsonWebKeySet::new(vec![SIGNER.as_verification_key()]);
         let mut keys = serde_json::to_value(jwks)?;
-        keys["keys"][0]["alg"] = json!("RS256");
+        if let Some(issuer) = provider.key_issuer {
+            keys["keys"][0]["issuer"] = json!(issuer);
+        }
+        if provider.tenant.is_none() {
+            keys["keys"][0]["alg"] = json!("RS256");
+        }
         let server = Arc::new(Server {
             callback: format!("{ORIGIN}/auth/{}/callback/", provider.slug),
             secret: token()?,
@@ -151,6 +176,12 @@ impl Mock {
             "iat":now, "exp":now+300, "nonce":nonce,
             "email":DISPLAY, "email_verified":true, "name":"Festival guest"
         });
+        if let Some(tenant) = self.provider.tenant {
+            claims["tid"] = json!(tenant);
+            claims["ver"] = json!("2.0");
+            claims["preferred_username"] = json!(DISPLAY);
+            claims.as_object_mut().unwrap().remove("email_verified");
+        }
         let access = token()?;
         let code = token()?;
         let mut bound_access = access.clone();
@@ -177,7 +208,7 @@ impl Mock {
                 &*SIGNER
             }
         };
-        let id_token = CoreIdToken::new(
+        let id_token = SignedToken::new(
             serde_json::from_value(claims)?,
             signer,
             CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,

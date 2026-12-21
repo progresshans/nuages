@@ -2,6 +2,8 @@
 //! credentials, outbound requests or saved signing keys are needed.
 #[path = "../../../../../examples/testing/isolated.rs"]
 mod isolated;
+#[cfg(feature = "microsoft")]
+mod microsoft;
 mod mock;
 
 use super::Kind;
@@ -23,13 +25,18 @@ struct Provider {
     slug: &'static str,
     authorization: &'static str,
     issuer: &'static str,
+    tenant: Option<&'static str>,
+    key_issuer: Option<&'static str>,
     configure: fn(Accounts, String, String) -> Accounts,
 }
 
+#[cfg(feature = "google")]
 const GOOGLE: Provider = Provider {
     slug: "google",
     authorization: "https://accounts.google.com/o/oauth2/v2/auth",
     issuer: "https://accounts.google.com",
+    tenant: None,
+    key_issuer: None,
     configure: |accounts, secret, base| {
         accounts
             .google(CLIENT, secret)
@@ -37,7 +44,12 @@ const GOOGLE: Provider = Provider {
     },
 };
 
-const PROVIDERS: &[Provider] = &[GOOGLE];
+const PROVIDERS: &[Provider] = &[
+    #[cfg(feature = "google")]
+    GOOGLE,
+    #[cfg(feature = "microsoft")]
+    microsoft::MICROSOFT,
+];
 
 async fn start(
     dir: &Path,
@@ -111,7 +123,11 @@ impl Mock {
     }
 
     async fn proof(&self, c: &mut Client, action: &str) -> Result<Value> {
-        let path = self.begin(c, action, Reply::Valid).await?;
+        self.proof_for(c, action, Reply::Valid).await
+    }
+
+    async fn proof_for(&self, c: &mut Client, action: &str, reply: Reply) -> Result<Value> {
+        let path = self.begin(c, action, reply).await?;
         let pending = self.api("pending");
         callback(c, &path, &pending).await?;
         let count = self.exchanges();
