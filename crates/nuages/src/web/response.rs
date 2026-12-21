@@ -146,6 +146,10 @@ pub(crate) fn problem(error: &Error, id: &str, ko: bool, html: Option<&Context>)
         );
         Response(r)
     });
+    response
+        .0
+        .extensions_mut()
+        .insert(crate::operations::log::Failure::from_error(error));
     let headers = response.0.headers_mut();
     if status == 401 {
         headers.insert(

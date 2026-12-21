@@ -659,6 +659,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             batch.push((id, version));
         }
         let mut results = vec![];
+        let mut failures = crate::operations::log::Batch::default();
         for (id, version) in batch {
             let mut input = input::Fields::new();
             input.insert("version".into(), version.into());
@@ -667,7 +668,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .await
             {
                 Ok(_) => self.success_code(),
-                Err(e) => e.code(),
+                Err(e) => {
+                    failures.reject(&e);
+                    e.code()
+                }
             };
             results.push(json!({"id":id,"code":code}));
         }
@@ -677,10 +681,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             &ctx.id,
             Value::Array(results),
         )?;
-        Response::redirect(&format!(
+        let mut response = Response::redirect(&format!(
             "{}?result={}",
             self.link(ctx, "admin", "list", None)?,
             ctx.id
-        ))
+        ))?;
+        if failures.denied != 0 || failures.failed != 0 {
+            response.0.extensions_mut().insert(failures);
+        }
+        Ok(response)
     }
 }

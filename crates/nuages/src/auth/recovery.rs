@@ -344,8 +344,9 @@ impl Auth {
             return Err(invalid_link());
         }
         self.invalidate(&mut tx, id).await?;
-        accounts::audit(&mut tx, Some(id), None, None, "password.reset").await?;
+        let event = accounts::audit(&mut tx, Some(id), None, None, "password.reset").await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        event.committed();
         Ok(id)
     }
 }

@@ -7,6 +7,7 @@ use crate::{
     data::{Column, Entity, Filter, Key, Model, Query, RecordKey, Ref, Transaction},
     db::TxMode,
     effects::Event,
+    operations::log::LocalCommand,
     web::Credential,
 };
 use std::{
@@ -20,6 +21,7 @@ pub struct Command {
     tx: Transaction,
     actor: Actor,
     request_id: String,
+    local: Option<LocalCommand>,
     state: Arc<Runtime>,
     #[cfg(feature = "images")]
     attachments: Vec<StagedImage>,
@@ -97,6 +99,7 @@ impl Runtime {
             tx,
             actor,
             request_id,
+            local: None,
             state: self.clone(),
             #[cfg(feature = "images")]
             attachments: vec![],
@@ -154,19 +157,17 @@ impl Application {
         user: Key<M>,
         deadline: Option<&Deadline>,
     ) -> Result<Command> {
-        let command = self
+        let mut local = LocalCommand::new();
+        let mut command = self
             .state
-            .command(
-                user.get(),
-                None,
-                crate::web::request_id(),
-                TxMode::Write,
-                deadline,
-            )
-            .await?;
+            .command(user.get(), None, local.id.clone(), TxMode::Write, deadline)
+            .await
+            .inspect_err(|error| local.failed(error))?;
         if command.actor.key_for::<M>() != Some(user) {
+            local.failed(&Error::Forbidden);
             return Err(Error::Forbidden);
         }
+        command.local = Some(local);
         Ok(command)
     }
 }
@@ -242,6 +243,12 @@ impl Command {
         self.tx
             .membership(&self.actor, organization, user, active)
             .await
+            .inspect_err(|error| {
+                // A failed membership is terminal even across savepoints.
+                if let Some(local) = &mut self.local {
+                    local.failed(error);
+                }
+            })
     }
 
     /// Run part of this command under a savepoint with the same actor,
@@ -311,6 +318,9 @@ impl Command {
 
     pub async fn commit(self) -> Result<()> {
         let result = self.tx.commit().await;
+        if let Some(local) = self.local {
+            local.finish(&result);
+        }
         #[cfg(feature = "images")]
         if result.is_ok() || matches!(result, Err(Error::CommitUnknown)) {
             for mut file in self.attachments {
@@ -320,7 +330,11 @@ impl Command {
         result
     }
     pub async fn rollback(self) -> Result<()> {
-        self.tx.rollback().await
+        let result = self.tx.rollback().await;
+        if let Some(local) = self.local {
+            local.finish(&result);
+        }
+        result
     }
 }
 

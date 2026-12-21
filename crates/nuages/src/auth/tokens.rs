@@ -195,8 +195,9 @@ impl Auth {
                 .bind(selector.as_slice())
                 .fetch_one(&mut *tx)
                 .await?;
-        accounts::audit(&mut tx, Some(id), None, None, "token.issued").await?;
+        let event = accounts::audit(&mut tx, Some(id), None, None, "token.issued").await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        event.committed();
         Ok(IssuedToken {
             id: hex::encode(selector),
             expires_at,
@@ -230,8 +231,10 @@ impl Auth {
         if removed.rows_affected() != 1 {
             return Err(Error::NotFound);
         }
-        accounts::audit(&mut tx, Some(id), None, None, "token.revoked").await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
+        let event = accounts::audit(&mut tx, Some(id), None, None, "token.revoked").await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        event.committed();
+        Ok(())
     }
 
     pub(crate) async fn authenticate_token(

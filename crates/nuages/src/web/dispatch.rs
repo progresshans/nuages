@@ -17,7 +17,7 @@ use super::{
     rate::Limiter,
     response::problem,
 };
-use crate::{Error, Result, app::Runtime, auth, input};
+use crate::{Error, Result, app::Runtime, auth, input, operations::log};
 
 pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     let mut values = headers.get_all(name).iter();
@@ -68,6 +68,29 @@ pub(crate) fn request_id() -> String {
     let mut id = [0; 16];
     OsRng.fill_bytes(&mut id);
     hex::encode(id)
+}
+
+fn log_response(response: &Response, id: &str, route: &str, status: u16, elapsed_us: u64) {
+    let extensions = response.0.extensions();
+    let failures = extensions.get::<log::Batch>();
+    let outcome = if failures.is_some() {
+        "batch_errors"
+    } else {
+        log::outcome(status)
+    };
+    let route = log::label(route);
+    let code = extensions.get::<log::Failure>().map(|failure| failure.0);
+    tracing::info!(
+        request_id = %id,
+        route = %route,
+        status,
+        elapsed_us,
+        outcome,
+        code,
+        denied_items = failures.map(|batch| batch.denied),
+        failed_items = failures.map(|batch| batch.failed),
+        "response"
+    );
 }
 
 fn finish(mut response: Response, id: &str, ko: bool) -> HttpResponse {
@@ -157,7 +180,7 @@ pub(super) async fn other(
     }
     chain.finish(status);
     let elapsed_us = observation.finish(status);
-    tracing::info!(request_id=%id,route="fallback",status,elapsed_us,"response");
+    log_response(&res, &id, "fallback", status, elapsed_us);
     finish(res, &id, true)
 }
 
@@ -261,7 +284,7 @@ pub(super) async fn handle(
     let status = result.0.status().as_u16();
     chain.finish(status);
     let elapsed_us = observation.finish(status);
-    tracing::info!(request_id=%id,route=%ep.name,status,elapsed_us,"response");
+    log_response(&result, &id, &ep.name, status, elapsed_us);
     finish(result, &id, ko)
 }
 
