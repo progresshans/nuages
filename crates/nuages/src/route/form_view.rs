@@ -13,8 +13,10 @@ pub struct FormView {
     form: Form,
     output: SchemaFn,
     submit: Arc<Submit>,
-    page: Option<(&'static str, &'static str)>,
+    html: Option<&'static str>,
+    page_title: Option<&'static str>,
     api: Option<&'static str>,
+    duplicate: bool,
 }
 impl FormView {
     pub fn new<F, Fut>(name: &'static str, form: Form, output: SchemaFn, submit: F) -> Self
@@ -27,21 +29,38 @@ impl FormView {
             form,
             output,
             submit: Arc::new(move |ctx, values| Box::pin(submit(ctx, values))),
-            page: None,
+            html: None,
+            page_title: None,
             api: None,
+            duplicate: false,
         }
     }
     pub fn page(mut self, path: &'static str, title: &'static str) -> Self {
-        self.page = Some((path, title));
+        self.page_title = Some(title);
+        self.submit_at(path)
+    }
+    /// Accept an HTML form POST without generating a GET or redisplaying
+    /// submitted values on errors. Pair with a [Route::page] handler that
+    /// authorizes and renders the current object. Recheck permission when
+    /// submitting. Choose one of this and [Self::page] and optionally add
+    /// [Self::api] to share the same validation and handler with JSON.
+    pub fn submit_at(mut self, path: &'static str) -> Self {
+        self.duplicate |= self.html.replace(path).is_some();
         self
     }
     pub fn api(mut self, path: &'static str) -> Self {
-        self.api = Some(path);
+        self.duplicate |= self.api.replace(path).is_some();
         self
     }
 
     pub(crate) fn bind(self, registry: &mut Registry) -> Result<()> {
-        if self.name.is_empty() || self.api.is_none() && self.page.is_none() {
+        if self.duplicate {
+            return Err(Error::Schema(format!(
+                "{}: declare at most one API path and one HTML path (page or submit_at)",
+                self.name
+            )));
+        }
+        if self.name.is_empty() || self.api.is_none() && self.html.is_none() {
             return Err(Error::Schema(
                 "a standalone form requires a name and at least one path".into(),
             ));
@@ -62,13 +81,15 @@ impl FormView {
             api.contract.input = Some(schema);
             api.bind(registry, std::convert::identity)?;
         }
-        if let Some((path, _)) = this.page {
-            let view = this.clone();
-            Route::page(&format!("page_{}", this.name), path, move |ctx| {
-                let view = view.clone();
-                async move { ctx.render("form.html", view.layout(&ctx), 200) }
-            })
-            .bind(registry, std::convert::identity)?;
+        if let Some(path) = this.html {
+            if this.page_title.is_some() {
+                let view = this.clone();
+                Route::page(&format!("page_{}", this.name), path, move |ctx| {
+                    let view = view.clone();
+                    async move { ctx.render("form.html", view.layout(&ctx), 200) }
+                })
+                .bind(registry, std::convert::identity)?;
+            }
             let action = this.clone();
             let mut html = Route::view(
                 &format!("submit_{}", this.name),
@@ -87,7 +108,7 @@ impl FormView {
     fn layout(&self, ctx: &Context) -> Value {
         let mut layout = ctx.base();
         layout["kind"] = "standalone".into();
-        layout["heading"] = json!(self.page.map(|(_, title)| title));
+        layout["heading"] = json!(self.page_title);
         layout["action"] = ctx.path.clone().into();
         layout["fields"] = self.form.widgets().collect::<Vec<_>>().into();
         layout
@@ -96,7 +117,7 @@ impl FormView {
     async fn run(self: Arc<Self>, mut ctx: Context) -> Result<Response> {
         let fields = std::mem::take(&mut ctx.data);
         let values = self.form.bind(&fields, ctx.form);
-        if !ctx.form {
+        if !ctx.form || self.page_title.is_none() {
             return (self.submit)(ctx, values?).await;
         }
         // Preserve only declared, non-secret values, including for errors
