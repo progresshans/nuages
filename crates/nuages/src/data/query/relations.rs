@@ -68,7 +68,7 @@ pub(super) fn selected<M: Model, T: Store + 'static>(
     Ok(field)
 }
 
-fn reference<M: Model, T: Model>(
+pub(super) fn reference<M: Model, T: Model>(
     column: Column<M, impl Relation<T> + Store + 'static>,
 ) -> Result<&'static Field> {
     let field = selected(column)?;

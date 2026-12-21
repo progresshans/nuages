@@ -22,8 +22,8 @@ pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
 pub use query::{
-    Assignment, Column, Compare, Filter, Grouped, Having, Measure, Measures, Order, Ordered, Page,
-    Projection, Query, Selection, Summable, ValueExpr,
+    Annotations, Assignment, Column, Compare, Correlated, Filter, Grouped, Having, Measure,
+    Measures, Order, Ordered, Page, Projection, Query, Selection, Summable, ValueExpr,
 };
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};
