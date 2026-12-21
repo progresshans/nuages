@@ -91,6 +91,30 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
+    // Showing an editable link to a parent must respect the child's
+    // selector, even if its independent policy has a wider read scope.
+    pub(super) async fn parent_allowed(
+        &self,
+        db: &mut Conn,
+        actor: &Actor,
+        via: &Field,
+        parent: ObjectId,
+        locked: bool,
+    ) -> Result<bool> {
+        let Some(picker) = self.pickers().iter().find(|p| p.field == via) else {
+            return Ok(true);
+        };
+        if locked {
+            picker.choices.accepts(db, actor, parent).await
+        } else {
+            Ok(picker
+                .choices
+                .labels(db, Some(actor), BTreeSet::from([parent]))
+                .await?
+                .contains_key(&parent))
+        }
+    }
+
     /// Called only after authorization and binding, before executing an
     /// application override or the primary write. The row lock lives until
     /// the same transaction commits or rolls back.

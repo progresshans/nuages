@@ -1,8 +1,9 @@
 {% for group in inlines %}
-{% if group.rows %}
+{% if group.rows or group.more_url %}
 <section class="inline-group" aria-labelledby="inline-{{ group.name }}">
   <header>
     <h2 id="inline-{{ group.name }}" dir="auto">{{ group.label }}</h2>
+    {% if group.more_url %}<p class="help"><a href="{{ group.more_url|local_url }}">{{ t('more_inline') }}</a></p>{% endif %}
     {% if group.has_new %}<p class="help">{{ t('inline_hint') }}</p>{% endif %}
   </header>
   {% for row in group.rows %}

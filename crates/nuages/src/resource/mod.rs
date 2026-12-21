@@ -7,6 +7,7 @@ mod command;
 #[cfg(feature = "images")]
 mod covers;
 mod http;
+mod inline;
 mod list_edit;
 mod listing;
 mod nested;
@@ -156,6 +157,8 @@ pub struct Admin<M> {
     list: &'static str,
     columns: Vec<&'static Field>,
     list_edit: Vec<&'static Field>,
+    inline_plans: Vec<inline::Plan>,
+    inlines: Vec<Box<dyn inline::Group>>,
     listing: listing::Settings,
     pickers: Vec<picker::Picker>,
     actions: Vec<Action>,
@@ -175,6 +178,8 @@ impl<M> Admin<M> {
             list: "admin.html",
             columns: vec![],
             list_edit: vec![],
+            inline_plans: vec![],
+            inlines: vec![],
             listing: listing::Settings::default(),
             pickers: vec![],
             actions: vec![],
@@ -622,8 +627,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.register_nested(registry, root)
     }
 
-    pub(crate) fn install(mut self, registry: &mut Registry) -> Result<()> {
+    pub(crate) fn install(self, registry: &mut Registry) -> Result<()> {
+        self.install_shared(registry).map(|_| ())
+    }
+
+    fn install_shared(mut self, registry: &mut Registry) -> Result<Arc<Self>> {
         self.register_models(registry, false, None)?;
+        self.mount_inlines(registry)?;
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);
         }
@@ -648,7 +658,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             route.bind(registry, move |ctx| ListView::new(ctx, bound.clone()))?;
         }
         resource.register_admin_pages(registry)?;
-        resource.register_routes(registry)
+        resource.register_routes(registry)?;
+        Ok(resource)
     }
 }
 

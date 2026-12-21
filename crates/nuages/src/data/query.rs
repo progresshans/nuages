@@ -161,6 +161,12 @@ impl<M: Model> Assignment<M> {
     pub fn field(&self) -> &'static Field {
         self.0
     }
+
+    /// A browser posts every control in each existing inline. Compare
+    /// typed values, not string representations such as 1.0 versus 1.00.
+    pub(crate) fn unchanged(&self, row: &M) -> bool {
+        matches!(&self.1, Node::Literal(value) if scalar(self.0,row.value(self.0)).is_ok_and(|old|old==*value))
+    }
 }
 
 pub struct Order<M>(&'static Field, bool, Marker<M>);

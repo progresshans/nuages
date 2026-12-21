@@ -172,6 +172,10 @@ fn text(key: &str, english: bool) -> &str {
             "Select records for this action.",
         ),
         "action_results" => ("작업 결과", "Action results"),
+        "more_inline" => (
+            "나머지 항목은 전체 관리 목록에서 확인하세요.",
+            "Open the full list to view more records.",
+        ),
         "rolled_back" => (
             "함께 선택한 항목에서 오류가 발생해 저장하지 않았습니다.",
             "Not saved because another selection failed.",

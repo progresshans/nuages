@@ -13,6 +13,7 @@ use crate::{
 pub(super) enum Mutation<'a> {
     Create(&'a Fields),
     Edit(&'a Fields),
+    InlineEdit(&'a Fields, &'static crate::data::Field, ObjectId),
     ListEdit(&'a Fields, &'a [&'static crate::data::Field]),
     Delete,
     Transition(Action, &'a Fields),
@@ -20,6 +21,15 @@ pub(super) enum Mutation<'a> {
     Attach(&'a crate::media::Staged),
     #[cfg(feature = "images")]
     Detach,
+}
+
+impl Mutation<'_> {
+    fn is_edit(&self) -> bool {
+        matches!(
+            self,
+            Self::Edit(_) | Self::InlineEdit(..) | Self::ListEdit(..)
+        )
+    }
 }
 
 pub(super) struct Changed {
@@ -102,7 +112,28 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             _ => {
                 let id = id.ok_or(Error::Invalid("id"))?;
+                let query = if let Mutation::InlineEdit(_, via, parent) = mutation {
+                    if !admin
+                        || !self
+                            .parent_allowed(tx.connection_mut(), &actor, via, parent, true)
+                            .await?
+                    {
+                        return Err(Error::NotFound);
+                    }
+                    query.filter(crate::data::Filter::eq(via, parent.to_string().into())?)
+                } else {
+                    query
+                };
                 let current = query.get_for_update(tx.connection_mut(), id).await?;
+                if let Mutation::InlineEdit(_, via, _) = mutation {
+                    let access = Self::access(Some(&actor), Some(&current));
+                    if !access.permits(via)
+                        || !access.permits(M::field("id")?)
+                        || Self::revision().is_none_or(|f| !access.permits(f))
+                    {
+                        return Err(Error::Forbidden);
+                    }
+                }
                 let action = match mutation {
                     Mutation::Delete => Action::Delete,
                     Mutation::Transition(action, _) => action,
@@ -114,6 +145,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let mut is_text = ctx.form;
                 let incoming = match mutation {
                     Mutation::Transition(_, item)
+                    | Mutation::InlineEdit(item, _, _)
                     | Mutation::Edit(item)
                     | Mutation::ListEdit(item, _) => item,
                     Mutation::Delete if !ctx.form => {
@@ -141,7 +173,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     if ctx.form { "version" } else { field.name }
                 });
-                if !matches!(mutation, Mutation::Edit(_) | Mutation::ListEdit(..)) {
+                if !mutation.is_edit() {
                     input::only(incoming, revision.as_slice())?;
                 }
                 let version = expected(incoming, is_text, revision)?;
@@ -161,68 +193,82 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     query.delete(tx.connection_mut(), id, version).await?;
                     (id, "delete", vec![], version, true, false)
                 } else {
-                    let (action_name, submitted, updated, notify) =
-                        if matches!(mutation, Mutation::Edit(_) | Mutation::ListEdit(..)) {
-                            let inputs = if let Mutation::ListEdit(_, columns) = mutation {
-                                if !admin || !self.list_editable(Some(&actor), Some(&current)) {
-                                    return Err(Error::Forbidden);
-                                }
-                                self.bind_selected(
-                                    &actor,
-                                    Some(&current),
-                                    incoming,
-                                    true,
-                                    Some(columns),
-                                )?
-                            } else {
-                                self.bind(&actor, Some(&current), incoming, ctx.form)?
-                            };
-                            self.check_relations(tx.connection_mut(), &actor, &inputs)
-                                .await?;
-                            let fields =
-                                inputs.changes.iter().map(|v| v.field()).collect::<Vec<_>>();
-                            let updated;
-                            (tx, updated) = self
-                                .writers
-                                .write(tx, &actor, inputs, Some((&query, id, version)))
-                                .await?;
-                            ("edit", fields, updated, self.writers.notify_edit)
+                    let (action_name, submitted, updated, notify) = if mutation.is_edit() {
+                        let inputs = if let Mutation::ListEdit(_, columns) = mutation {
+                            if !admin || !self.list_editable(Some(&actor), Some(&current)) {
+                                return Err(Error::Forbidden);
+                            }
+                            self.bind_selected(
+                                &actor,
+                                Some(&current),
+                                incoming,
+                                true,
+                                Some(columns),
+                            )?
                         } else {
-                            let (action_name, values, notify) = match mutation {
-                                Mutation::Transition(_, _) => {
-                                    let op = self.operation(action)?;
-                                    (
-                                        action.name(),
-                                        (op.apply)(&current)?,
-                                        self.notify.contains(&action),
-                                    )
-                                }
-                                #[cfg(feature = "images")]
-                                Mutation::Attach(file) => {
-                                    self.media(ctx)?
-                                        .attach(tx.connection_mut(), M::TABLE, id.object_id(), file)
-                                        .await?;
-                                    ("cover.set", vec![], false)
-                                }
-                                #[cfg(feature = "images")]
-                                Mutation::Detach => {
-                                    if !self
-                                        .media(ctx)?
-                                        .detach(tx.connection_mut(), M::TABLE, id.object_id())
-                                        .await?
-                                    {
-                                        return Err(Error::NotFound);
-                                    }
-                                    ("cover.remove", vec![], false)
-                                }
-                                _ => return Err(Error::Invalid("operation")),
-                            };
-                            let submitted = values.iter().map(|v| v.field()).collect::<Vec<_>>();
-                            let updated = query
-                                .update(tx.connection_mut(), id, version, values)
-                                .await?;
-                            (action_name, submitted, updated, notify)
+                            self.bind(&actor, Some(&current), incoming, ctx.form)?
                         };
+                        self.check_relations(tx.connection_mut(), &actor, &inputs)
+                            .await?;
+                        if matches!(mutation, Mutation::InlineEdit(..))
+                            && self.rules.inputs(false).is_none()
+                            && inputs.changes.iter().all(|a| a.unchanged(&current))
+                        {
+                            return Ok((
+                                tx,
+                                Changed {
+                                    id: id.object_id(),
+                                    data: Value::Null,
+                                    #[cfg(feature = "images")]
+                                    media_changed: false,
+                                    #[cfg(feature = "images")]
+                                    revision: current.revision(),
+                                },
+                            ));
+                        }
+                        let fields = inputs.changes.iter().map(|v| v.field()).collect::<Vec<_>>();
+                        let updated;
+                        (tx, updated) = self
+                            .writers
+                            .write(tx, &actor, inputs, Some((&query, id, version)))
+                            .await?;
+                        ("edit", fields, updated, self.writers.notify_edit)
+                    } else {
+                        let (action_name, values, notify) = match mutation {
+                            Mutation::Transition(_, _) => {
+                                let op = self.operation(action)?;
+                                (
+                                    action.name(),
+                                    (op.apply)(&current)?,
+                                    self.notify.contains(&action),
+                                )
+                            }
+                            #[cfg(feature = "images")]
+                            Mutation::Attach(file) => {
+                                self.media(ctx)?
+                                    .attach(tx.connection_mut(), M::TABLE, id.object_id(), file)
+                                    .await?;
+                                ("cover.set", vec![], false)
+                            }
+                            #[cfg(feature = "images")]
+                            Mutation::Detach => {
+                                if !self
+                                    .media(ctx)?
+                                    .detach(tx.connection_mut(), M::TABLE, id.object_id())
+                                    .await?
+                                {
+                                    return Err(Error::NotFound);
+                                }
+                                ("cover.remove", vec![], false)
+                            }
+                            _ => return Err(Error::Invalid("operation")),
+                        };
+                        let submitted = values.iter().map(|v| v.field()).collect::<Vec<_>>();
+                        let updated = query
+                            .update(tx.connection_mut(), id, version, values)
+                            .await?;
+                        (action_name, submitted, updated, notify)
+                    };
                     // Compare the locked row against the actual stored values,
                     // including when a browser submits every control.
                     let mut fields = Vec::new();

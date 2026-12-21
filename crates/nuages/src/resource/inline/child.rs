@@ -1,0 +1,275 @@
+use super::*;
+
+pub(super) struct Children<M, Site> {
+    pub(super) name: &'static str,
+    pub(super) via: &'static Field,
+    pub(super) resource: Arc<Resource<M, Site>>,
+    pub(super) extra: usize,
+}
+
+impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
+    fn key(values: &Fields) -> Result<Option<M::Id>> {
+        values
+            .get("id")
+            .map(|id| id.as_str().ok_or(Error::Invalid("inline id"))?.parse())
+            .transpose()
+    }
+
+    fn controls(&self, actor: &Actor, row: Option<&M>) -> Vec<Value> {
+        let mut controls = self.resource.form_fields(actor, row);
+        let parent = self.resource.rules.name(self.via);
+        controls.retain(|f| f["name"] != parent);
+        controls
+    }
+
+    fn can_edit(&self, actor: &Actor, row: &M) -> Result<bool> {
+        let fields = Resource::<M, Site>::access(Some(actor), Some(row));
+        Ok(row.allows(actor, Action::Edit)
+            && fields.permits(self.via)
+            && fields.permits(M::field("id")?)
+            && fields.permits(Resource::<M, Site>::revision().ok_or(Error::Internal)?))
+    }
+
+    fn can_add(&self, actor: &Actor) -> bool {
+        self.resource.can_create(Some(actor))
+            && Resource::<M, Site>::access(Some(actor), None).permits_input(self.via, true)
+    }
+
+    /// Use the submitted identity, not its position in a newly sorted page.
+    /// The original revision is the only one the operator actually reviewed.
+    fn form(
+        &self,
+        actor: &Actor,
+        ctx: &Context,
+        index: usize,
+        row: Option<&M>,
+        draft: Option<&Fields>,
+        issue: Option<&Issue>,
+    ) -> Value {
+        let version = match draft {
+            Some(values) => values.get("version").cloned().unwrap_or_default(),
+            None => json!(row.and_then(Model::revision)),
+        };
+        let mut out = json!({"index":index,"fields":self.controls(actor,row),"id":row.map(|m|m.id().object_id().to_string()),"version":version,"values":draft});
+        if let Some(issue) = issue.filter(|e| e.row == Some((self.name, index))) {
+            out["errors"] = match &issue.error {
+                Error::Validation(_) => response::fields(&issue.error, ctx.ko),
+                e => json!([{"path":[],"code":e.code()}]),
+            };
+        }
+        out
+    }
+
+    async fn read(
+        &self,
+        tx: &mut Transaction,
+        ctx: &Context,
+        parent: Option<ObjectId>,
+        draft: Option<&Rows>,
+        issue: Option<&Issue>,
+    ) -> Result<Value> {
+        let r = &self.resource;
+        let mut actor = ctx.require_user()?.clone();
+        // A child's membership declaration may narrow the role even when
+        // the organization key is identical.
+        if let Some(org) = &r.organization {
+            org.admit(tx, &mut actor, ctx.param("org")?).await?;
+        }
+        if !r.manages(Some(&actor)) {
+            return Err(Error::Forbidden);
+        }
+        let mut forms = vec![];
+        let mut more = false;
+        let mut additions = 0;
+        let mut existing = BTreeMap::new();
+        let mut order = vec![];
+        if let Some(parent) = parent {
+            let db = tx.connection_mut();
+            if !r
+                .parent_allowed(db, &actor, self.via, parent, false)
+                .await?
+            {
+                return Err(Error::NotFound);
+            }
+            let query = r
+                .query(Some(&actor))?
+                .filter(Filter::eq(self.via, parent.to_string().into())?);
+            let items = if let Some(draft) = draft {
+                let key = Column::<M, M::Id>::__new(M::field("id")?);
+                let ids = draft
+                    .values()
+                    .map(Self::key)
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                if ids.len() > r.size as usize {
+                    return Err(Error::Invalid("inline page"));
+                }
+                let mut items = vec![];
+                for chunk in ids.chunks(query.page_key_capacity(db.dialect())?) {
+                    items.extend(
+                        query
+                            .clone()
+                            .filter(key.is_in(chunk.iter().copied()))
+                            .all(db)
+                            .await?,
+                    );
+                }
+                items
+            } else {
+                let page = query.page(db, 1, r.size).await?;
+                more = page.has_next;
+                page.items
+            };
+            for row in items {
+                if self.can_edit(&actor, &row)? && !self.controls(&actor, Some(&row)).is_empty() {
+                    let key = row.id().object_id();
+                    order.push(key);
+                    existing.insert(key, row);
+                }
+            }
+        }
+        let allow_add = self.can_add(&actor);
+        if let Some(draft) = draft {
+            let mut seen = BTreeSet::new();
+            for (&index, values) in draft {
+                let row = if let Some(key) = Self::key(values)? {
+                    if !seen.insert(key.object_id()) {
+                        return Err(Error::Invalid("duplicate inline row"));
+                    }
+                    Some(existing.get(&key.object_id()).ok_or(Error::NotFound)?)
+                } else {
+                    additions += 1;
+                    if !allow_add || additions > self.extra {
+                        return Err(Error::Forbidden);
+                    }
+                    None
+                };
+                forms.push(self.form(&actor, ctx, index, row, Some(values), issue));
+            }
+        } else {
+            for key in order {
+                forms.push(self.form(&actor, ctx, forms.len(), existing.get(&key), None, None));
+            }
+        }
+        if allow_add {
+            for _ in additions..self.extra {
+                forms.push(self.form(&actor, ctx, forms.len(), None, None, None));
+            }
+        }
+        let mut group = json!({"name":self.name,"label":self.name,"rows":forms});
+        if more {
+            group["more_url"] = r.link(ctx, "admin", "list", None)?.into();
+        }
+        Ok(group)
+    }
+
+    async fn write(
+        &self,
+        mut tx: Transaction,
+        ctx: &Context,
+        parent: ObjectId,
+        submitted: Rows,
+    ) -> std::result::Result<Transaction, Issue> {
+        let r = &self.resource;
+        let actor = r.authorize_write(ctx, &mut tx).await?;
+        if !r.manages(Some(&actor)) {
+            return Err(Error::Forbidden.into());
+        }
+        let parent_field = r.rules.name(self.via);
+        let mut ordered = vec![];
+        let mut seen = BTreeSet::new();
+        let mut additions = 0;
+        for (index, mut values) in submitted {
+            let key = Self::key(&values)?;
+            values.remove("id");
+            if values.contains_key(parent_field)
+                || values.contains_key(&format!("{parent_field}:q"))
+            {
+                return Err(Error::Forbidden.into());
+            }
+            if let Some(id) = key {
+                if !seen.insert(id.object_id()) {
+                    return Err(Error::Invalid("duplicate inline row").into());
+                }
+                if seen.len() > r.size as usize {
+                    return Err(Error::Invalid("inline page").into());
+                }
+            } else {
+                additions += 1;
+                if additions > self.extra || !self.can_add(&actor) || values.contains_key("version")
+                {
+                    return Err(Error::Forbidden.into());
+                }
+                // Empty extra rows are not insert commands. First check every
+                // submitted name, even for a field whose value is empty.
+                let fields = self.controls(&actor, None);
+                if values.keys().any(|k| {
+                    !fields
+                        .iter()
+                        .any(|f| f["name"] == *k || f["blank_name"] == *k)
+                }) {
+                    return Err(Error::Forbidden.into());
+                }
+                if values.iter().all(|(name, value)| {
+                    if name.ends_with(":blank") {
+                        value == "null"
+                    } else {
+                        value == ""
+                    }
+                }) {
+                    continue;
+                }
+                values.insert(parent_field.into(), parent.to_string().into());
+            }
+            ordered.push((key, index, values));
+        }
+        ordered.sort_by_key(|(key, _, _)| key.map(|id| id.object_id()));
+        for (id, index, values) in ordered {
+            let mutation = if id.is_some() {
+                Mutation::InlineEdit(&values, self.via, parent)
+            } else {
+                Mutation::Create(&values)
+            };
+            let result = r.stage(tx, ctx, id, mutation, true).await;
+            tx = result
+                .map_err(|error| Issue {
+                    error,
+                    row: Some((self.name, index)),
+                })?
+                .0;
+        }
+        Ok(tx)
+    }
+}
+
+impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn render<'a>(
+        &'a self,
+        tx: &'a mut Transaction,
+        ctx: &'a Context,
+        parent: Option<ObjectId>,
+        draft: Option<&'a Rows>,
+        issue: Option<&'a Issue>,
+    ) -> FormFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            match self.read(tx, ctx, parent, draft, issue).await {
+                Err(Error::Forbidden | Error::NotFound) if draft.is_none() => Ok(Value::Null),
+                other => other,
+            }
+        })
+    }
+    fn stage<'a>(
+        &'a self,
+        tx: Transaction,
+        ctx: &'a Context,
+        parent: ObjectId,
+        submitted: Rows,
+    ) -> FormFuture<'a, std::result::Result<Transaction, Issue>> {
+        Box::pin(self.write(tx, ctx, parent, submitted))
+    }
+}
