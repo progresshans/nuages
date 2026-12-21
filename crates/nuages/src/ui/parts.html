@@ -64,22 +64,22 @@
 {% endif %}
 {% endmacro %}
 
-{% macro action_name(multiple=false) -%}
-{% if publishing and not generic %}
+{% macro action_name(multiple=false, option=none) -%}
+{% if (option.publishing if option else publishing) and not generic %}
   {{ icon("check") }}{{ t("publish_selected" if multiple else "publish") }}
 {% else %}
-  {% set label = action_label|trim if action_label else '' %}
+  {% set label = option.label|trim if option else (action_label|trim if action_label else '') %}
   {% if multiple and label %}{{ t("selected") }} · {% endif %}{{ label or t("run_selected" if multiple else "run") }}
 {% endif %}
 {%- endmacro %}
 
 {% macro action(item) %}
-{% if item.action_url %}
-<form method="post" action="{{ item.action_url|local_url }}">
+{% for option in item.action_options %}
+<form method="post" action="{{ option.url|local_url }}">
   {{ csrf_input(item.version) }}
-  <button type="submit" class="button small secondary">{{ action_name() }}<span class="sr-only"> #{{ item.id }}</span></button>
+  <button type="submit" class="button small secondary">{{ action_name(false, option) }}<span class="sr-only"> #{{ item.id }}</span></button>
 </form>
-{% endif %}
+{% endfor %}
 {% endmacro %}
 
 {% macro search(url) %}

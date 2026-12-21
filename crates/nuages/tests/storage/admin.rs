@@ -1,5 +1,8 @@
 //! A staff-only surface that shares policies with the public service.
+mod actions;
 mod pages;
+const ACCEPT: Action = Action::named("clinic.accept");
+const REOPEN: Action = Action::named("clinic.reopen");
 use nuages::{Client, prelude::*};
 use serde_json::json;
 
@@ -47,7 +50,13 @@ impl Policy for Request {
         Self::can_manage(actor)
     }
     fn allows(&self, actor: &Actor, action: Action) -> bool {
-        Self::can_manage(actor) && action == Action::Edit
+        Self::can_manage(actor)
+            && match action {
+                Action::Edit => true,
+                ACCEPT => !self.accepted,
+                REOPEN => self.accepted,
+                _ => false,
+            }
     }
 }
 

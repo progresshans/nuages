@@ -16,8 +16,8 @@
 {% if results %}
 <section class="receipt" role="status" aria-labelledby="receipt-title">
   <h2 id="receipt-title">
-    {% if publishing and not generic %}{{ t("publishing_results") }}
-    {% else %}{{ t("action_results") }}{% if action_label %} · {{ action_label }}{% endif %}
+    {% if result_publishing and not generic %}{{ t("publishing_results") }}
+    {% else %}{{ t("action_results") }}{% if result_label %} · {{ result_label }}{% endif %}
     {% endif %}
   </h2>
   <ul>
@@ -112,7 +112,9 @@
 <form id="bulk" class="bulk" method="post" action="{{ urls.bulk|local_url }}">
   {{ ui.csrf_input() }}
   <span>{{ t("select_drafts" if publishing and not generic else "select_records") }}</span>
-  <button class="button" type="submit">{{ ui.action_name(true) }}</button>
+  {% for option in bulk_options %}
+  <button class="button" type="submit" formaction="{{ option.url|local_url }}">{{ ui.action_name(true, option) }}{% if option.atomic %} · {{ t("atomic") }}{% endif %}</button>
+  {% endfor %}
 </form>
 {% endif %}
 {% else %}

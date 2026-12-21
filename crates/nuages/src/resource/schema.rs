@@ -239,6 +239,7 @@ impl Rules {
 // or permission; the renderer fills them after evaluating the policy.
 pub(super) const CONTROLS: &[&str] = &[
     "action_url",
+    "action_options",
     "edit_url",
     "delete_url",
     "detail_url",

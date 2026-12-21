@@ -40,43 +40,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 self.name
             )));
         }
-        if let Some(admin) = &self.admin
-            && let Some(label) = admin.action_label
-            && (label.trim().is_empty() || (admin.bulk.is_none() && admin.action.is_none()))
-        {
-            return Err(Error::Schema(format!(
-                "{}: an action label needs text and a registered admin operation",
-                self.name
-            )));
-        }
         Ok(())
     }
 
-    fn publishing(&self) -> bool {
-        self.presentation == Layout::Article
-            && self
-                .admin
-                .as_ref()
-                .is_none_or(|cfg| cfg.action_label.is_none())
-            && self
-                .transition
-                .as_ref()
-                .is_some_and(|op| op.slug == "publish")
-    }
-
     pub(super) fn present_actions(&self, layout: &mut Value) {
-        let label = self.admin.as_ref().and_then(|cfg| cfg.action_label);
         layout["generic"] = json!(self.presentation == Layout::Fields);
-        layout["publishing"] = json!(self.publishing());
-        layout["action_label"] =
-            json!(label.or_else(|| self.transition.as_ref().map(|op| op.slug)));
-    }
-
-    pub(super) fn success_code(&self) -> &'static str {
-        if self.publishing() {
-            "published"
-        } else {
-            "completed"
+        if self.transitions.len() == 1 {
+            let op = &self.transitions[0];
+            layout["action_label"] = json!(self.action_label(op));
+            layout["publishing"] = self.publishing(op).into();
         }
     }
 

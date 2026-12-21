@@ -161,6 +161,11 @@ fn text(key: &str, english: bool) -> &str {
             "Select records for this action.",
         ),
         "action_results" => ("작업 결과", "Action results"),
+        "rolled_back" => (
+            "함께 선택한 항목에서 오류가 발생해 저장하지 않았습니다.",
+            "Not saved because another selection failed.",
+        ),
+        "atomic" => ("일괄 적용", "All or none"),
         "completed" => ("처리 완료", "Completed"),
         "select" => ("선택", "Select"),
         "select_drafts" => ("게시할 초안을 선택하세요.", "Select drafts to publish."),
