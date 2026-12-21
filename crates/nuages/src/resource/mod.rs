@@ -62,6 +62,8 @@ impl Action {
 
 pub struct FieldAccess<M> {
     hidden: BTreeSet<&'static str>,
+    no_create: BTreeSet<&'static str>,
+    no_update: BTreeSet<&'static str>,
     marker: PhantomData<fn() -> M>,
 }
 
@@ -69,11 +71,37 @@ impl<M> FieldAccess<M> {
     pub fn schema() -> Self {
         Self {
             hidden: BTreeSet::new(),
+            no_create: BTreeSet::new(),
+            no_update: BTreeSet::new(),
             marker: PhantomData,
         }
     }
+    /// Omit a field from responses and refuse both input operations.
     pub fn hide<T>(&mut self, column: Column<M, T>) {
         self.hidden.insert(column.field().name);
+    }
+
+    /// Refuse a supplied create value without hiding the stored result.
+    pub fn deny_create<T>(&mut self, column: Column<M, T>) {
+        self.no_create.insert(column.field().name);
+    }
+    /// Keep a visible value while refusing changes to it.
+    pub fn deny_update<T>(&mut self, column: Column<M, T>) {
+        self.no_update.insert(column.field().name);
+    }
+    /// Preserve visibility and reject both kinds of client assignments.
+    pub fn read_only<T>(&mut self, column: Column<M, T>) {
+        self.deny_create(column);
+        self.deny_update(column);
+    }
+
+    fn permits_input(&self, field: &Field, create: bool) -> bool {
+        let denied = if create {
+            &self.no_create
+        } else {
+            &self.no_update
+        };
+        self.permits(field) && !denied.contains(field.name)
     }
 
     pub(crate) fn permits(&self, field: &Field) -> bool {
@@ -341,7 +369,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(row) = row {
             let mut row_fields = FieldAccess::schema();
             row.restrict(actor, &mut row_fields);
-            fields.hidden.extend(row_fields.hidden)
+            fields.hidden.extend(row_fields.hidden);
+            fields.no_create.extend(row_fields.no_create);
+            fields.no_update.extend(row_fields.no_update);
         }
         fields
     }

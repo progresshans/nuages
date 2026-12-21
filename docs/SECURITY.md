@@ -109,6 +109,29 @@ let secret = issued.into_secret();
 
 글 변경과 필수 감사는 함께 커밋한다. `nuages_audit`에는 요청 ID, 행위자 키, 리소스와 대상 키, 작업명, 변경 필드 이름, 버전과 시각이 남는다. 승인 시 [로컬 알림 대기 기록](../crates/nuages/src/effects.rs)도 함께 저장한다. 계정 생성·권한 변경·비밀번호 재설정은 `nuages_account_audit`에 별도 작업 ID와 대상·작업을 기록한다. 감사 저장 실패는 해당 변경을 롤백한다. `commit_unknown`이면 상태를 확인하기 전에 쓰기를 반복하지 않는다.
 
+### 읽기와 쓰기 권한을 따로 제한하기
+
+[뉴스 편집 예제](../crates/nuages/tests/storage/field_access.rs)는 누구나 볼 수 있는 전면 노출 여부를 편집장만 지정할 수 있게 한다. 기자에게는 생성 시 담당 부서를 정하는 권한을 주지 않는다. 전면 노출이 확정된 기사는 편집장도 부서를 바꿀 수 없다.
+
+```rust
+fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+    let mut mask = FieldAccess::schema();
+    if !actor.is_some_and(Actor::is_staff) {
+        mask.read_only(Self::FEATURED);
+        mask.deny_create(Self::DESK);
+    }
+    mask
+}
+
+fn restrict(&self, _: Option<&Actor>, mask: &mut FieldAccess<Self>) {
+    if self.featured {
+        mask.deny_update(Self::DESK);
+    }
+}
+```
+
+`hide`는 조회와 양쪽 입력을 막는다. `read_only`는 입력만 막고 `deny_create`와 `deny_update`는 해당 동작만 막는다. 행 정책은 사용자 정책을 완화할 수 없다. 요청 시점의 폼에는 허용한 입력만 표시한다. 제출 시에는 잠근 행과 최신 계정을 사용해 다시 검사한다. 읽기 전용 값을 다른 값과 섞어 보내도 전체 변경을 거부한다. 행별 권한은 요청마다 다르므로 OpenAPI의 필드 목록만으로 권한을 판단하지 않는다.
+
 ## 서비스의 읽기와 쓰기
 
 기본 서비스는 로그인한 주체가 필요하다. [명시적 공개 조회](WEB.md#p6-공개-경로와-입력-선언)는 해당 GET·HEAD에서만 익명 접근을 허용한다. 로그인 세션을 가진 사용자도 방문할 수 있으며, `ctx.command()`는 여전히 활성 계정을 요구한다. [행사 안내](../examples/agenda/src/lib.rs)는 방문자용 읽기 스키마와 승인 조건을 추가해 직원과 비회원에게 같은 공개 결과를 제공한다.
