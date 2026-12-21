@@ -103,7 +103,19 @@ impl Provider {
             .set_pkce_verifier(PkceCodeVerifier::new(verifier))
             .request_async(&|req| token_request(http.clone(), req))
             .await
-            .map_err(|_| denied())?;
+            .map_err(|failure| match failure {
+                oauth2::RequestTokenError::Request(error) => error,
+                // A provider can send a normal OAuth denial as a 200 JSON
+                // error document. Never propagate its body or description.
+                oauth2::RequestTokenError::Parse(_, ref bytes)
+                    if serde_json::from_slice::<serde_json::Value>(bytes)
+                        .is_ok_and(|v| v["error"].is_string()) =>
+                {
+                    denied()
+                }
+                oauth2::RequestTokenError::ServerResponse(_) => denied(),
+                _ => Error::Unavailable,
+            })?;
         if token.token_type() != &BasicTokenType::Bearer || token.access_token().secret().is_empty()
         {
             return Err(denied());
@@ -114,9 +126,9 @@ impl Provider {
             .header(http::header::ACCEPT, "application/vnd.github+json")
             .send()
             .await
-            .map_err(|_| denied())?;
-        let user: Profile =
-            serde_json::from_slice(&bounded_body(response).await?).map_err(|_| denied())?;
+            .map_err(|_| Error::Unavailable)?;
+        let user: Profile = serde_json::from_slice(&bounded_body(response).await?)
+            .map_err(|_| Error::Unavailable)?;
         if user.id <= 0
             || user.login.is_empty()
             || user.login.len() > 100
@@ -133,9 +145,9 @@ impl Provider {
 
 async fn token_request(client: reqwest::Client, request: HttpRequest) -> Result<HttpResponse> {
     let response = client
-        .execute(request.try_into().map_err(|_| denied())?)
+        .execute(request.try_into().map_err(|_| Error::Internal)?)
         .await
-        .map_err(|_| denied())?;
+        .map_err(|_| Error::Unavailable)?;
     let mut result = HttpResponse::new(Vec::new());
     *result.headers_mut() = response.headers().clone();
     *result.body_mut() = bounded_body(response).await?;
@@ -143,13 +155,21 @@ async fn token_request(client: reqwest::Client, request: HttpRequest) -> Result<
 }
 
 async fn bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    if response.status().is_server_error()
+        || matches!(
+            response.status(),
+            http::StatusCode::TOO_MANY_REQUESTS | http::StatusCode::REQUEST_TIMEOUT
+        )
+    {
+        return Err(Error::Unavailable);
+    }
     if response.status() != http::StatusCode::OK {
         return Err(denied());
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| denied())? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
         if body.len() + chunk.len() > 64 * 1024 {
-            return Err(denied());
+            return Err(Error::Unavailable);
         }
         body.extend_from_slice(&chunk);
     }

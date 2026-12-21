@@ -67,6 +67,8 @@ API 전용 앱도 브라우저 세션과 [일반 POST 보호](#브라우저-세�
 
 [인증 요청](../crates/nuages/src/auth/github/mod.rs)은 세션별로 마지막 한 건만 5분간 유효하다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용한다. DB에 상태값의 해시와 임시 검증값을 보관하고 코드 교환 전에 검증값을 한 번만 소진한다. 접근 토큰은 프로필 조회에만 사용하고 보관하지 않는다. 콜백의 코드와 상태값이 프록시 로그에 남지 않게 쿼리를 제외한다. [로컬 제공자 검사](../crates/nuages/src/auth/github/tests.rs)는 실제 GitHub 계정이나 운영 콜백 등록 상태를 검증하지 않는다.
 
+[제공자 통신](../crates/nuages/src/auth/github/provider.rs) 실패나 서버 장애는 `503 unavailable`로 응답한다. 원격 응답과 연결 오류 원문은 노출하지 않는다. 토큰과 프로필 요청은 자격 증명을 포함하므로 리디렉션을 따라가거나 코드를 자동 재전송하지 않는다. 제공자 응답을 기다리는 시간을 각 8초로 두고 예상 응답보다 지나치게 큰 문서를 전부 읽지 않도록 각 64 KiB까지만 처리한다. 인증을 다시 하려면 시작 단계부터 진행한다.
+
 ### 비밀번호와 시도 제한
 
 새 비밀번호의 기본 최소 길이는 유니코드 스칼라 값 15개다. `min_password_chars`로 조정한다. 확인값은 저장하지 않고, 실패한 폼에는 사용자명만 다시 채운다. [비밀번호 처리](../crates/nuages/src/auth/password.rs)는 [RustCrypto Argon2](https://docs.rs/argon2/0.5.3/argon2/)로 무작위 솔트(salt)를 사용해 Argon2id v19 해시를 만든다. 기본 비용은 메모리 19 MiB, 반복 2회, 병렬도 1이다. 저장된 PHC 문자열의 알고리즘·형식·비용을 먼저 검사하고 지원하는 이전 설정은 로그인 성공 시 갱신한다. 임의의 외부 해시 가져오기는 지원하지 않는다. [OWASP 비밀번호 저장 지침](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

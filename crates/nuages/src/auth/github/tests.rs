@@ -380,3 +380,25 @@ async fn enabling_staff_mfa_closes_even_a_previously_linked_login_method() -> Re
     assert!(guest.get(SESSION).await?.json()?["user"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn provider_io_failure_is_sanitized_and_never_retries_the_callback() -> Result<()> {
+    let server = Mock::new().await?;
+    let root = tempfile::tempdir()?;
+    let app = start(root.path(), server.accounts(), false).await?;
+    let mut browser = app.client();
+    server.fail_profile();
+    let path = authorize(&server, &mut browser, "login").await?;
+    let failure = browser.get(&path).await?.expect_status(503);
+    assert!(!failure.text()?.contains("sensitive-upstream"));
+    assert_eq!(failure.json()?["code"], "unavailable");
+    callback(&mut browser, &path, &format!("{PENDING}?denied=1")).await?;
+    assert_eq!(server.exchanges(), 1);
+    let path = authorize(&server, &mut browser, "login").await?;
+    server.shutdown().await;
+    let failure = browser.get(&path).await?.expect_status(503);
+    assert!(!failure.text()?.contains("127.0.0.1"));
+    callback(&mut browser, &path, &format!("{PENDING}?denied=1")).await?;
+    app.close().await;
+    Ok(())
+}

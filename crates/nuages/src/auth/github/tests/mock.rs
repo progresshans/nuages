@@ -29,6 +29,7 @@ struct GitHub {
     codes: Mutex<HashMap<String, String>>,
     exchanges: AtomicUsize,
     subject: AtomicI64,
+    profile_failure: AtomicUsize,
 }
 
 async fn authorize(State(server): State<Arc<GitHub>>, uri: Uri) -> Redirect {
@@ -67,13 +68,25 @@ async fn exchange(State(server): State<Arc<GitHub>>, body: Bytes) -> Json<Value>
     Json(json!({"access_token":server.access,"token_type":"bearer","scope":""}))
 }
 
-async fn user(State(server): State<Arc<GitHub>>, headers: HeaderMap) -> Json<Value> {
+async fn user(
+    State(server): State<Arc<GitHub>>,
+    headers: HeaderMap,
+) -> impl axum::response::IntoResponse {
+    if server.profile_failure.load(SeqCst) > 0 {
+        return (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(json!({"detail":"sensitive-upstream"})),
+        );
+    }
     assert!(headers["authorization"] == format!("Bearer {}", server.access));
-    Json(json!({
-        "id":server.subject.load(SeqCst),
-        "login":"Octo",
-        "email":"owner@example.test"
-    }))
+    (
+        axum::http::StatusCode::OK,
+        Json(json!({
+            "id":server.subject.load(SeqCst),
+            "login":"Octo",
+            "email":"owner@example.test"
+        })),
+    )
 }
 
 pub(super) struct Mock {
@@ -95,6 +108,7 @@ impl Mock {
             access: token()?,
             codes: Mutex::new(HashMap::new()),
             exchanges: AtomicUsize::new(0),
+            profile_failure: AtomicUsize::new(0),
             subject: AtomicI64::new(319),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -116,6 +130,14 @@ impl Mock {
 
     pub(super) fn exchanges(&self) -> usize {
         self.state.exchanges.load(SeqCst)
+    }
+
+    pub(super) fn fail_profile(&self) {
+        self.state.profile_failure.store(1, SeqCst);
+    }
+    pub(super) async fn shutdown(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
     }
 
     pub(super) fn subject(&self, id: i64) {
