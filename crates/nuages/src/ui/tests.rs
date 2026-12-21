@@ -212,7 +212,7 @@ fn generic_list_and_detail_escape_supplied_fields_without_repeating_the_heading(
     let renderer = Renderer::new(&BTreeMap::new())?;
     let item = json!({
         "display_label":"<Cloud>", "detail_url":"/tags/8/",
-        "display_fields":[{"name":"name","label":"Name","value":"<Cloud>"},
+        "display_fields":[{"name":"name","label":"Name","value":"<Cloud>","heading":true},
                           {"name":"slug","label":"Slug <code>","value":"rain & sun"},
                           {"name":"active","label":"Active","value":true}],
         "content":"unconfigured text", "author":{"username":"unconfigured user"}

@@ -349,12 +349,28 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             out["display_label"] = title;
         } else {
             let selected = self.columns(ctx.actor(), admin);
+            // A wire string can be a key, date or document. Use only
+            // readable text for the caption, then skip just that one field.
+            let caption = selected
+                .iter()
+                .find(|f| {
+                    !admin
+                        && f.kind == Kind::Text
+                        && out
+                            .get(f.name)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                })
+                .map_or("id", |f| f.name);
             let fields = selected
                 .iter()
                 .filter_map(|f| {
                     out.get(f.name).map(|v| {
                         let mut field = json!({"name":f.name,"label":f.label});
                         field["value"] = super::html_value(f, v.clone());
+                        if !admin && f.name == caption {
+                            field["heading"] = true.into();
+                        }
                         field
                     })
                 })
@@ -363,12 +379,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 // An app-supplied admin template also only sees selected cells.
                 out = json!({"id":model.id()});
             } else {
-                let caption = fields
-                    .iter()
-                    .find(|v| v["name"] != "id" && v["value"].is_string());
-                out["display_label"] = caption
-                    .map(|v| v["value"].clone())
-                    .unwrap_or_else(|| json!(format!("#{}", model.id())));
+                out["display_label"] = if caption == "id" {
+                    json!(format!("#{}", model.id()))
+                } else {
+                    out[caption].clone()
+                };
             }
             out["display_fields"] = fields.into();
         }

@@ -363,7 +363,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     let event = c
         .post_json(
             "/api/events/",
-            json!({"title":"Night","room":"Blue","track":"jazz"}),
+            json!({"title":"Blue","room":"Blue","track":"jazz"}),
         )
         .await?
         .expect_status(201)
@@ -406,6 +406,25 @@ async fn exercise(url: Option<String>) -> Result<()> {
         Some(serde_json::Value::Null)
     );
     assert_eq!(upgraded, first);
+    #[cfg(feature = "html")]
+    {
+        // Both are 1 on a new database. The reference must still have a
+        // visible label when the row's own key supplies the heading.
+        let event_page = c.get(&format!("/events/{key}/")).await?.expect_status(200);
+        // The title and room have the same text. Neither label nor value
+        // should disappear from the room field.
+        let main = event_page.text()?.split_once("<main").unwrap().1;
+        assert!(main.contains("장소"));
+        assert_eq!(main.matches("Blue").count(), 2);
+        let own = first["id"].as_str().unwrap();
+        let page = format!("/performances/{own}/");
+        for url in ["/performances/", &page] {
+            let response = c.get(url).await?.expect_status(200);
+            let html = response.text()?;
+            assert!(html.contains(&format!("#{own}")));
+            assert!(html.contains("행사 ID"));
+        }
+    }
     calendar(&app, &mut c, key).await?;
     fees(&app, &mut c, key).await?;
     documents(&app, &mut c, &detail).await?;
