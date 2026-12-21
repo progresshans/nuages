@@ -285,7 +285,10 @@ pub(in crate::data::migration) async fn exercise(
         .await?;
     assert!(project.backfill_status(&plan).await?.is_complete());
     uuid_pass(pool, &project, key).await?;
-    expressions::exercise(pool, &project).await?;
+    // Keep the independent product and sum scenarios at the same depth.
+    // Nesting both retains a large debug future while opening a MySQL pool.
+    expressions::products(pool, &project).await?;
+    expressions::sums(pool, &project).await?;
     cutover::exercise(pool, base, root, &project).await
 }
 
