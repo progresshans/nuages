@@ -121,13 +121,13 @@ pub(super) fn run_callbacks(callbacks: Vec<Box<dyn FnOnce() + Send>>) {
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::db::{Pool, query};
+    use crate::db::{Pool, TxMode, query};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test]
     async fn an_unconfirmed_commit_does_not_fire_callbacks() -> Result<()> {
         let pool: Pool = sqlx::SqlitePool::connect("sqlite::memory:").await?.into();
-        let mut tx = Transaction::begin(&pool, Default::default()).await?;
+        let mut tx = Transaction::begin(&pool, Default::default(), TxMode::Write, None).await?;
         // A deferred foreign key error reaches the driver only on COMMIT.
         for sql in [
             "CREATE TABLE parent (id INTEGER PRIMARY KEY)",
@@ -149,7 +149,7 @@ mod tests {
     #[tokio::test]
     async fn a_panicking_callback_does_not_change_commit_or_stop_later_callbacks() -> Result<()> {
         let pool: Pool = sqlx::SqlitePool::connect("sqlite::memory:").await?.into();
-        let mut tx = Transaction::begin(&pool, Default::default()).await?;
+        let mut tx = Transaction::begin(&pool, Default::default(), TxMode::Write, None).await?;
         let ran = Arc::new(AtomicBool::new(false));
         let flag = ran.clone();
         tx.after_commit(|| panic!("unavailable local cache"))?;

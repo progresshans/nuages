@@ -8,6 +8,7 @@ use super::nested;
 use super::relations;
 use super::reports;
 use super::seek;
+use super::snapshot;
 use nuages::prelude::*;
 
 async fn run(url: Option<String>) -> Result<()> {
@@ -20,6 +21,7 @@ async fn run(url: Option<String>) -> Result<()> {
     let app = reports::register(app);
     let app = seek::register(app);
     let app = deadlines::register(app);
+    let (app, snapshot_gate) = snapshot::register(app);
     let app = if let Some(url) = url {
         app.database_url(&url)
     } else {
@@ -36,6 +38,7 @@ async fn run(url: Option<String>) -> Result<()> {
     reports::exercise(&app, root.path()).await?;
     seek::exercise(&app, root.path()).await?;
     deadlines::exercise(&app, root.path()).await?;
+    snapshot::exercise(&app, snapshot_gate, project.database_path().is_some()).await?;
     app.close().await;
     Ok(())
 }

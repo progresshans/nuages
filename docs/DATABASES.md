@@ -155,6 +155,11 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 
 ### P9 트랜잭션과 취소
 
+[여러 조회를 같은 시점으로 고정하기](../crates/nuages/tests/storage/snapshot.rs)는 `let mut cmd = ctx.snapshot().await?;`로 시작한다. 명령은 동일한 연결에서 세션과 권한을 다시 읽는다. 이 명령으로 잔여석을 읽은 뒤 다른 요청이 입장을 확정해도 같은 명령의 입장 인원 집계는 처음 기준과 일치한다. `cmd.commit().await?` 또는 `cmd.rollback().await?`로 읽기를 마치고 이후 요청은 새 시점을 사용한다.
+
+- 로컬 저장 서비스는 `app.snapshot().await?`로 읽기 전용 트랜잭션을 얻는다. 두 API 모두 `snapshot_with(&deadline)`으로 기한을 지정할 수 있다. 쓰기, 행 잠금, 감사, 첨부와 커밋 후 콜백 등록을 허용하지 않는다. 조직 선택과 업무 권한 확인은 그대로 필요하다.
+- PostgreSQL과 MySQL은 이 트랜잭션에만 읽기 전용 REPEATABLE READ를 사용한다. SQLite는 WAL의 읽기 시점을 고정한다. 일반 서버 명령의 READ COMMITTED는 유지한다. 요청 도중 철회된 권한은 새 시점에서 확인하므로 스냅샷을 오래 열어 두거나 여러 요청에 걸쳐 공유하지 않는다. 파일·외부 서비스·다음 페이지 요청은 같은 시점에 포함되지 않는다.
+
 [중첩 저장점](../crates/nuages/src/data/transaction/savepoint.rs)은 `Transaction`과 인증된 `Command`에서 같은 연결과 권한·조직 범위를 유지한다. 하위 작업이 `Ok`를 반환하면 저장점을 해제한다. `Err`이면 저장점까지 복원하고 하위 변경, 감사, 발송 대기 이벤트, 등록한 콜백과 첨부를 함께 취소한다. [저장점과 알림 검사](../crates/nuages/tests/storage/nested.rs)
 
 ```rust

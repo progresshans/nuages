@@ -391,6 +391,8 @@ pub struct Product {
 [앱 설정](../examples/shop/src/lib.rs)에서 계정과 `App::commands()`를 켜면 로그인한 사용자의 요청에서 `ctx.command().await?`로 [서비스 명령](../crates/nuages/src/service.rs)을 시작할 수 있다. `App::command_images::<Purchase>(...)`는 명령 기능을 함께 켜고 이미지 소유 모델을 지정한다.
 
 - GET과 HEAD에서는 `cmd.is_read_only()`가 참이다. [회원 자격 조회](../examples/shop/src/catalog.rs)는 `cmd.one(&query).await?`를 사용한다. 명시적 행 잠금, 데이터 변경, `record`와 `attach`는 `Error::Forbidden`을 반환한다.
+
+- 여러 조회로 한 보고서를 만들면 `ctx.snapshot().await?`로 [같은 시점에 권한과 업무 데이터를 읽는다](DATABASES.md#p9-트랜잭션과-취소). POST에서도 이 경로는 읽기 전용이다.
 - POST에서는 세션·출처·CSRF 검사 후 쓰기 가능한 명령을 시작한다. 명령은 트랜잭션 안에서 주체와 권한을 다시 확인한다. Shop은 `cmd.lock_one(&query).await?`로 회원 자격을 잠그고 주문에 필요한 `can_order`를 직접 검사한다. 조직 범위를 선택하는 것만으로 회원 자격이나 구매 권한이 생기지 않는다.
 
 [GET·HEAD 경계 검사](../crates/nuages/tests/storage/tag_app.rs)와 [HTTP 처리 순서](WEB.md#서비스-명령의-읽기와-쓰기)를 참고한다. 아래는 `POST /api/organizations/{org}/orders/`의 요청 본문이다.

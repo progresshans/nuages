@@ -5,6 +5,7 @@ use crate::{
     app::Runtime,
     auth::{Actor, Session},
     data::{Entity, Filter, Key, Model, Query, RecordKey, Transaction},
+    db::TxMode,
     effects::Event,
 };
 use std::{
@@ -38,25 +39,19 @@ impl DerefMut for Command {
 
 impl Runtime {
     pub(crate) async fn transaction(&self) -> Result<Transaction> {
-        self.transaction_for(false, None).await
+        self.transaction_for(TxMode::Write, None).await
     }
 
     async fn transaction_for(
         &self,
-        read_only: bool,
+        mode: TxMode,
         deadline: Option<&Deadline>,
     ) -> Result<Transaction> {
-        let tx = if let Some(deadline) = deadline {
-            Transaction::begin_with(&self.pool, self.storage.clone(), read_only, deadline).await?
-        } else if read_only {
-            Transaction::begin_read(&self.pool, self.storage.clone()).await?
-        } else {
-            Transaction::begin(&self.pool, self.storage.clone()).await?
-        };
+        let tx = Transaction::begin(&self.pool, self.storage.clone(), mode, deadline).await?;
         #[cfg(feature = "images")]
         let tx = {
             let mut tx = tx;
-            if !read_only {
+            if !tx.is_read_only() {
                 tx.media = self.media.values().next().cloned();
             }
             tx
@@ -69,7 +64,7 @@ impl Runtime {
         id: i64,
         session: Option<&Session>,
         request_id: String,
-        read_only: bool,
+        mode: TxMode,
         deadline: Option<&Deadline>,
     ) -> Result<Command> {
         if !self.commands {
@@ -78,13 +73,15 @@ impl Runtime {
             ));
         }
         let auth = self.auth.as_ref().ok_or(Error::LoginRequired)?;
-        let mut tx = self.transaction_for(read_only, deadline).await?;
+        let mut tx = self.transaction_for(mode, deadline).await?;
         let conn = tx.connection_mut();
         let actor = if let Some(session) = session {
-            if read_only {
-                auth.reader_on(conn, session).await?
-            } else {
+            if mode == TxMode::Write {
                 auth.actor_on(conn, session).await?
+            } else {
+                // On a snapshot this lookup also pins the view used by all
+                // subsequent queries, including application policy checks.
+                auth.reader_on(conn, session).await?
             }
         } else {
             auth.lock_active(conn, id)
@@ -108,7 +105,30 @@ impl Application {
     /// Start a write transaction with a shared cancellation and time budget.
     /// The budget starts before pool acquisition and includes COMMIT.
     pub async fn transaction_with(&self, deadline: &Deadline) -> Result<Transaction> {
-        self.state.transaction_for(false, Some(deadline)).await
+        self.state
+            .transaction_for(TxMode::Write, Some(deadline))
+            .await
+    }
+
+    /// Open one stable, read-only view of registered storage models for
+    /// trusted local reports. Network handlers should use [Context::snapshot]
+    /// to recheck session identity and permissions in the same view.
+    pub async fn snapshot(&self) -> Result<Transaction> {
+        self.local_snapshot(None).await
+    }
+
+    /// [Self::snapshot] with one budget for acquisition and all reads.
+    pub async fn snapshot_with(&self, deadline: &Deadline) -> Result<Transaction> {
+        self.local_snapshot(Some(deadline)).await
+    }
+
+    async fn local_snapshot(&self, deadline: Option<&Deadline>) -> Result<Transaction> {
+        let mut tx = self
+            .state
+            .transaction_for(TxMode::Snapshot, deadline)
+            .await?;
+        tx.connection_mut().pin_snapshot().await?;
+        Ok(tx)
     }
 
     /// Start a trusted local command for a real, active account. Network
@@ -133,7 +153,13 @@ impl Application {
     ) -> Result<Command> {
         let command = self
             .state
-            .command(user.get(), None, crate::web::request_id(), false, deadline)
+            .command(
+                user.get(),
+                None,
+                crate::web::request_id(),
+                TxMode::Write,
+                deadline,
+            )
             .await?;
         if command.actor.key_for::<M>() != Some(user) {
             return Err(Error::Forbidden);
@@ -143,28 +169,45 @@ impl Application {
 }
 
 impl Context {
+    fn command_mode(&self) -> TxMode {
+        if self.read_only {
+            TxMode::Read
+        } else {
+            TxMode::Write
+        }
+    }
+
     /// Recheck the session after acquiring the transaction, including any
     /// permission changes made while this request parsed its body.
     pub async fn command(&self) -> Result<Command> {
-        self.session_command(None).await
+        self.session_command(self.command_mode(), None).await
     }
 
     /// Start a service command with a caller-selected storage deadline.
     /// The same session checks and safe-method restrictions still apply.
     pub async fn command_with(&self, deadline: &Deadline) -> Result<Command> {
-        self.session_command(Some(deadline)).await
+        self.session_command(self.command_mode(), Some(deadline))
+            .await
     }
 
-    async fn session_command(&self, deadline: Option<&Deadline>) -> Result<Command> {
+    /// Recheck the session and read a report from one database snapshot.
+    /// Use the returned command's actor for authorization. Grants and data
+    /// reflect the same point in time until commit or rollback. This command
+    /// is read-only even in a POST handler. Keep snapshots short and open
+    /// a new command for later work.
+    pub async fn snapshot(&self) -> Result<Command> {
+        self.session_command(TxMode::Snapshot, None).await
+    }
+
+    /// [Self::snapshot] with a shared deadline including session checks.
+    pub async fn snapshot_with(&self, deadline: &Deadline) -> Result<Command> {
+        self.session_command(TxMode::Snapshot, Some(deadline)).await
+    }
+
+    async fn session_command(&self, mode: TxMode, deadline: Option<&Deadline>) -> Result<Command> {
         let id = self.require_user()?.id;
         self.state
-            .command(
-                id,
-                Some(self.session()?),
-                self.id.clone(),
-                self.read_only,
-                deadline,
-            )
+            .command(id, Some(self.session()?), self.id.clone(), mode, deadline)
             .await
     }
 }

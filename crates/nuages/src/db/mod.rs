@@ -14,6 +14,13 @@ pub(crate) use ddl::module_ddl;
 pub(crate) use row::Row;
 pub(crate) use statement::{Statement, query, query_as, query_scalar};
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum TxMode {
+    Read,
+    Write,
+    Snapshot,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(dead_code)] // All dialects exist even in a single-driver build.
 pub(crate) enum Dialect {
