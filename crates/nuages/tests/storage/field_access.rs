@@ -30,6 +30,10 @@ impl Policy for Story {
         if self.featured {
             mask.deny_update(Self::DESK);
         }
+        if self.desk.as_deref() == Some("Protected") {
+            mask.hide(Self::TITLE);
+            mask.hide(Self::FEATURED);
+        }
     }
     fn can_create(_: &Actor) -> bool {
         true
@@ -142,6 +146,91 @@ async fn readers_keep_the_value_but_cannot_assign_it_through_a_stale_form_or_api
     let audit = app.audit(Story::NAME, 1).await?;
     assert_eq!(audit.len(), 4);
     assert_eq!(audit[3].fields, ["title"]);
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_and_boolean_filters_never_match_a_hidden_value_even_at_page_boundaries()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let resource = Resource::<Story>::new()
+        .pages("/stories/")
+        .admin(Admin::at("/desk/"))
+        .api("/api/stories/")
+        .search(Story::TITLE)
+        .filter_by(Story::FEATURED)
+        .order_by(Story::ID.asc())
+        .page_size(1)
+        .with_schema(Schema::new().field(Story::FEATURED, FieldOptions::new().alias("front")));
+    let app = App::new("News")
+        .accounts(Accounts::username())
+        .mount(resource);
+    #[cfg(not(feature = "html"))]
+    let app = app.api_only();
+    let project = app.project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let editor = app.auth()?.create_user("editor", &password).await?;
+    app.auth()?.set_staff(editor.id, true).await?;
+    let mut client = app.client();
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"editor","password":password}),
+        )
+        .await?
+        .expect_status(200);
+    let base = "/api/stories/";
+    // Several hidden matches precede, separate and follow the public rows.
+    for (title, desk, front) in [
+        ("Event private", "Protected", true),
+        ("Event one", "News", true),
+        ("Event private", "Protected", false),
+        ("Event private", "Protected", true),
+        ("Event two", "News", true),
+        ("Event private", "Protected", true),
+    ] {
+        client
+            .post_json(base, json!({"title":title,"desk":desk,"front":front}))
+            .await?
+            .expect_status(201);
+    }
+    let first = client.get(base).await?.expect_status(200).json()?;
+    assert_eq!(
+        first["items"][0],
+        json!({"id":"1","desk":"Protected","version":1})
+    );
+    for needle in ["q=private", "front=false", "q=private&front=true"] {
+        let page = client
+            .get(&format!("{base}?{needle}"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(page, json!({"page":1,"items":[],"has_next":false}));
+    }
+    for needle in ["q=Event", "front=true", "q=Event&front=true"] {
+        for (number, id, next) in [(1, "2", true), (2, "5", false)] {
+            let page = client
+                .get(&format!("{base}?{needle}&page={number}"))
+                .await?
+                .expect_status(200)
+                .json()?;
+            assert_eq!(page["items"][0]["id"], id);
+            assert_eq!(page["has_next"], next);
+        }
+    }
+    #[cfg(feature = "html")]
+    for base in ["/stories/", "/desk/"] {
+        let html = client
+            .get(&format!("{base}?front=true&page=2"))
+            .await?
+            .expect_status(200);
+        assert!(html.text()?.contains("Event two"));
+        assert!(!html.text()?.contains("Protected"));
+    }
     app.close().await;
     Ok(())
 }
