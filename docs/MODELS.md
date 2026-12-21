@@ -187,7 +187,7 @@ let query = Query::<Tag>::new(Filter::all())
 let page = tx.page(&query, 1, 10).await?;
 ```
 
-`tx.count(&query).await?`와 `tx.exists(&query).await?`도 같은 조건을 쓴다. [쿼리 구현](../crates/nuages/src/data/query.rs)은 `eq`, `is_in`, `is_null`, `contains`, `belongs_to`, 논리 조합과 `Filter::related`를 지원한다. [Tag와 Link 조회](../crates/nuages/tests/storage/tag_app.rs)에서는 `Filter::related(Link::TAG, Filter::all())`로 연결이 하나라도 있는 태그를 찾는다.
+`tx.count(&query).await?`와 `tx.exists(&query).await?`도 같은 조건을 쓴다. [쿼리 구현](../crates/nuages/src/data/query.rs)은 동등·범위·열 비교, `is_in`, `is_null`, `contains`, `icontains`, `belongs_to`, 논리 조합과 `Filter::related`를 지원한다. [Tag와 Link 조회](../crates/nuages/tests/storage/tag_app.rs)에서는 `Filter::related(Link::TAG, Filter::all())`로 연결이 하나라도 있는 태그를 찾는다.
 
 ```text
 타입 열 또는 허용 목록을 통과한 동적 이름
@@ -208,7 +208,7 @@ let page = tx.page(&query, 1, 10).await?;
 
 ### 한 트랜잭션에서 여러 행을 변경할 때
 
-`tx.lock_many(&query, &ids)`는 겹치지 않는 키를 오름차순으로 잠근다. 누락된 키와 현재 조직 범위 밖의 키를 구분해 노출하지 않는다. `tx.set_many(&query, Product::STOCK, changes)`는 버전 필드가 없는 모델의 같은 열에 서로 다른 값을 기록한다. `changes`는 `(키, 새 값)`의 목록이다. 계산이 현재 행에 의존하면 먼저 잠근 값을 사용한다.
+`tx.lock_many(&query, &ids)`는 겹치지 않는 키를 오름차순으로 잠근다. 누락된 키와 현재 조직 범위 밖의 키를 구분해 노출하지 않는다. `tx.set_many(&query, Product::STOCK, changes)`는 버전 필드가 없는 모델의 같은 열에 서로 다른 값을 기록한다. `changes`는 `(키, 새 값)`의 목록이다. 현재 행을 기준으로 계산할 때는 아래의 조건부 갱신이나 잠근 값을 사용한다.
 
 `tx.insert_many::<Line>(rows)`는 같은 입력 열을 쓰는 연속 행을 묶어 저장하고 건수를 돌려준다. 누락한 열과 명시적인 NULL을 구분하고 자동 발급한 키가 연속이라고 가정하지 않는다. 각 메서드는 드라이버의 매개변수 수를 고려해 SQL을 나누되 트랜잭션은 유지한다. 저장 도중 일부 키가 누락되거나 제약이 실패하면 후속 커밋도 거부한다. [권한과 부분 실패 검사](../crates/nuages/tests/storage/scoped.rs) · [실제 주문](../examples/shop/src/orders.rs)
 
@@ -216,9 +216,21 @@ let page = tx.page(&query, 1, 10).await?;
 
 [조회 조건](../crates/nuages/src/data/query.rs)은 동등·IN·NULL·문자열 포함·참조·논리 조합·관계 EXISTS와 [순서·범위 비교](../crates/nuages/src/data/query/comparison.rs)를 제공한다. `Session::REMAINING.between(1, 5)`는 양끝을 포함한다. `lt`, `lte`, `gt`, `gte`는 값 하나를 받으며 `Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY)`는 같은 모델과 타입의 두 열을 비교한다. 선택 열의 비교에도 값 자체를 넘긴다. NULL은 `is_null()`과 `is_not_null()`로 확인한다. `ne`와 `!`는 SQL의 NULL 논리를 따른다. 저장 하한은 조회 경계값을 제한하지 않는다. [세 엔진 사용 예](../crates/nuages/tests/storage/comparisons.rs)
 
-[Shop 영수증](../examples/shop/src/orders.rs)은 품목을 묶어 읽어 Rust로 합계를 대조한다. 키별 일괄 설정으로 SQL 계산식 전체를 표현할 수는 없다.
+#### 현재 값으로 조건부 수정하기
 
-**추가할 표현** · 열 참조와 산술·조건식, 그룹·집계·집계 후 조건, 상관 서브쿼리와 윈도 함수를 필요한 업무 순서로 제공한다. 예를 들어 잔여 좌석이 양수인 행만 감소시키고 영향 행 수를 확인한다. 조직 조건·상태·버전·감사는 표현식을 써도 유지한다.
+[마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.
+
+```rust
+let available = Query::new(Event::ID.eq(event_id)).filter(Event::REMAINING.gt(0));
+let matched = tx.update_where(&available, vec![
+    Event::REMAINING.set_expr(Event::REMAINING.expr() - 1),
+    Event::USED.set_expr(Event::USED.expr() + 1),
+]).await?;
+```
+
+- `tx.update_where`는 직접 저장 모델의 일치한 행 수를 돌려준다. 기존 조직 조건은 항상 적용한다. 버전이 있으면 키와 기대 버전을 받는 `tx.update`를 사용한다. 관리 리소스와 감사가 필수인 모델은 기존 정책과 감사 명령을 거친다.
+- [열과 식](../crates/nuages/src/data/query/change.rs)은 `i64` 덧셈·뺄셈·곱셈, 같은 타입의 `Decimal` 덧셈·뺄셈과 `ValueExpr::when(condition, yes, no)`를 지원한다. `Column::expr()`는 현재 열을, `ValueExpr::literal(value)`는 상수를 뜻한다. 다른 행을 읽는 CASE 조건과 INSERT의 열 계산은 거부한다.
+- MySQL과 다른 DB에서 같은 결과를 얻기 위해 한 UPDATE 안에서 **함께 바꾸는 다른 열**을 참조하지 않는다. 자기 열을 기준으로 계산하는 것은 가능하다. 범위 초과를 반올림하거나 남은 수량을 자동으로 0에 맞추지 않는다.
 
 **조회 사례** · 행사와 발표의 단일 관계 조인, 여러 참가자·태그의 묶음 조회, 행사별 수·금액·최고가 발표와 그룹별 순위를 다룬다. 선택한 열과 계산 결과에는 이름과 타입을 부여한다. 값이 같은 별도 결제도 합계에 포함하고, 자식이 없거나 권한으로 가려졌을 때의 결과를 구분한다. 여러 관계를 추가해도 부모 페이지와 합계가 변하지 않는지 확인한다.
 
