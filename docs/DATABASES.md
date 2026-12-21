@@ -416,6 +416,20 @@ nuages migrations backfill step orders.Price amount decimal_text --plan "$PLAN" 
 
 **운영 전용 작업**이다. 모든 조직을 대상으로 실행하며 HTTP 권한, 버전 증가, 감사와 알림을 호출하지 않는다. 리소스·감사 모델에서는 앱의 읽기·입력 스키마에 드러나지 않는 대상만 허용한다. 자체 권한·화면도 복사 중인 대상에 의존하지 않도록 한다. 앱 코드에서는 `Backfill::copy::<Price>("amount", "decimal_text")`로 선언해 `project.backfill`, `backfill_step`, `backfill_status`를 사용한다. [구간 중단·동시 처리·값 손실 방지 검사](../crates/nuages/src/data/migration/backfill/tests.rs)
 
+#### 두 열로 금액 계산하기
+
+[계산식 예제](../crates/nuages/src/data/migration/backfill/tests/expressions.rs)는 필수 정수 두 개에서 선택 정수 하나를 채운다. 통화의 최소 단위와 수량의 의미는 앱이 결정한다. 고객이 결제한 단가와 수량을 함께 기록한 주문이라면 원본을 그대로 두고 다음과 같이 처리할 수 있다.
+
+```sh
+nuages migrations backfill plan online.Line --product unit_price quantity total
+nuages migrations backfill step online.Line --product unit_price quantity total --plan "$PLAN" --limit 500
+nuages migrations backfill status online.Line --product unit_price quantity total
+```
+
+합계는 `--sum opening_balance change_by balance`처럼 지정한다. 앱에서는 `Backfill::product::<Line>("unit_price", "quantity", "total")` 또는 `Backfill::sum`을 쓴다. 두 입력은 서로 다른 일반 정수 열이어야 한다. 곱과 합은 입력 순서와 대상 하한을 포함하는 v2 계획이다. 기존 단일 열 복사는 v1으로 유지한다.
+
+정수 범위를 벗어나거나 대상 하한보다 작으면 원래 행의 키를 알린다. 전체 구간의 변경을 롤백하므로 값을 바로잡고 같은 지점부터 재개한다. DB 계산을 부동 소수점으로 반올림하지 않는다. 영구적인 계산 열이나 임의의 SQL을 등록하는 기능은 제공하지 않는다.
+
 #### 구간 복사 후 필수 열로 전환하기
 
 [같은 행사 데이터로 전환하는 예](../crates/nuages/src/data/migration/backfill/tests/cutover.rs)에서는 `decimal_text: Option<String>`의 누락분을 채운 다음 `decimal_text: String`으로 바꾼다. `max_len` 등 다른 규칙은 그대로 둔다.
@@ -472,7 +486,7 @@ nuages migrations plan
 | 추가할 동작 | 계획에서 확인할 위험 | 완료 판단 |
 | --- | --- | --- |
 | 저장 단위와 타입 변경 | 기존 값 보존, 축소 시 손실, 새 쓰기와의 호환성 | 일반 열의 [명시적 변경](#기존-주문의-열-이름-변경과-통화-채우기)을 넘어 DB 기본값과 지원 가능한 값 변환을 기존 행으로 검증한다. |
-| 일반화한 데이터 이전 | 여러 원본 열, 업무 규칙과 동시 쓰기 | 지원하는 정수 복사 이외의 변환은 명시한 규칙과 재시작 지점으로 검증한다. |
+| 사용자 정의 데이터 이전 | 외부 데이터·여러 행·업무 규칙과 동시 쓰기 | 고정한 복사·합계·곱 이외의 연산은 별도의 재시도·대사 기준이 필요하다. |
 | 이력 충돌·역방향 변경 | 같은 선행 지문에서 갈라진 변경, 의존 관계, 복구할 수 없는 데이터 | 적용된 파일은 보존하고 미적용 분기의 충돌과 합칠 순서를 제시한다. 역연산이 검증된 경우에만 허용한다. 비가역 변경 전에는 [별도 복원](OPERATIONS.md#백업과-복원)과 복귀 시점을 명시한다. |
 
 데이터를 잃을 수 있는 열 삭제·축소·키 교체는 자동 추론하지 않는다. 계획에는 엔진별 SQL, 테이블 재작성·잠금, 호환 배포 구간, 검증과 취소·복구 방법을 표시한다. SQLite 외부 뷰·트리거를 보존할 수 없으면 작업 전에 거부한다. PostgreSQL의 트랜잭션 밖 연산과 MySQL의 암묵적 커밋은 재개 단위를 구분한다.

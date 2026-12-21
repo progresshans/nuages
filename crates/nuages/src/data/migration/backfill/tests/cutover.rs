@@ -35,7 +35,7 @@ struct FinalSeat {
 }
 
 fn required(app: App) -> App {
-    app.model::<FinalPrice>().model::<FinalSeat>()
+    super::expressions::register(app.model::<FinalPrice>().model::<FinalSeat>())
 }
 
 fn changes<P: Model, S: Model>() -> [Upgrade; 5] {

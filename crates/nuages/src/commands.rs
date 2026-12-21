@@ -14,7 +14,8 @@ Run with cargo run -- <command> in the project root.
       Preview additions from an unapplied branch, or append one new history file
   migrations backfill plan|status <model> <from> <to>
   migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
-      Copy only NULL destinations across all organizations, in one transaction per step.
+      For two integer inputs replace <from> with --sum <left> <right> or --product <left> <right>.
+      Fill only NULL destinations across all organizations, in one transaction per step.
   manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
@@ -89,6 +90,28 @@ fn execute(task: impl Future<Output = Result<()>>) -> Result<()> {
 
 // The CLI prints no connection details or copied values. A cursor is
 // exclusive and never implies that earlier keys have been reconciled.
+fn backfill_request<'a>(
+    model: &str,
+    fields: &'a [&'a str],
+) -> Result<(crate::Backfill, &'a [&'a str])> {
+    use crate::Backfill;
+    let (request, options) = match fields {
+        ["--sum", left, right, to, rest @ ..] => {
+            (Backfill::named_sum(model, left, right, to), rest)
+        }
+        ["--product", left, right, to, rest @ ..] => {
+            (Backfill::named_product(model, left, right, to), rest)
+        }
+        [from, to, rest @ ..] if !from.starts_with('-') => (Backfill::named(model, from, to), rest),
+        _ => {
+            return Err(Error::Invalid(
+                "expected backfill source and destination fields",
+            ));
+        }
+    };
+    Ok((request, options))
+}
+
 async fn backfill(
     project: &crate::Project,
     request: &crate::Backfill,
@@ -192,17 +215,9 @@ pub(crate) fn run(app: App) -> Result<()> {
                 }
             }
         }
-        [
-            "migrations",
-            "backfill",
-            operation,
-            model,
-            from,
-            to,
-            options @ ..,
-        ] => {
+        ["migrations", "backfill", operation, model, fields @ ..] => {
+            let (request, options) = backfill_request(model, fields)?;
             let project = app.project(".")?;
-            let request = crate::Backfill::named(model, from, to);
             return execute(async {
                 println!(
                     "{}",
@@ -301,6 +316,31 @@ mod tests {
     use super::*;
     use crate::prelude::*;
 
+    #[test]
+    fn a_backfill_operator_is_part_of_the_reviewed_request() -> Result<()> {
+        let model = "example.Line";
+        for (op, expected) in [
+            (
+                "--product",
+                Backfill::named_product(model, "price", "units", "total"),
+            ),
+            (
+                "--sum",
+                Backfill::named_sum(model, "price", "units", "total"),
+            ),
+        ] {
+            let args = [
+                op, "price", "units", "total", "--plan", "hash", "--limit", "7",
+            ];
+            let (request, options) = backfill_request(model, &args)?;
+            assert_eq!(request, expected);
+            assert_eq!(options, &args[4..]);
+            assert!(backfill_request(model, &args[..3]).is_err());
+        }
+        assert!(backfill_request(model, &["--sql", "price", "units", "total"]).is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn backfill_cli_checks_the_reviewed_plan_and_continuation() -> Result<()> {
         #[derive(Model)]
@@ -315,7 +355,8 @@ mod tests {
             .model::<Receipt>()
             .project(dir.path())?;
         p.migrations().make()?;
-        let task = Backfill::named("example.Receipt", "cents", "archived");
+        let (task, rest) = backfill_request(Receipt::NAME, &["cents", "archived"])?;
+        assert!(rest.is_empty());
         let preview = backfill(&p, &task, "plan", &[]).await?;
         assert!(!p.database_path().unwrap().exists());
         let hash = preview["plan"].as_str().unwrap();

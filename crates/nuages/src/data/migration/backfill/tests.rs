@@ -1,5 +1,6 @@
 //! Public project operations against the same persisted history and real
 //! application writes. Raw fixture SQL represents older and newer writers.
+
 use crate::{
     Project,
     db::{self, Dialect, Pool},
@@ -8,6 +9,7 @@ use crate::{
 use std::path::Path;
 
 mod cutover;
+mod expressions;
 
 #[derive(Model)]
 #[model(name = "online.Price", table = "bf_price")]
@@ -44,7 +46,7 @@ struct Seat {
 }
 
 pub(in crate::data::migration) fn register(app: App) -> App {
-    app.model::<Price>().model::<Seat>()
+    expressions::register(app.model::<Price>().model::<Seat>())
 }
 
 #[test]
@@ -55,6 +57,7 @@ fn planning_is_bound_to_the_registered_model_and_private_compatible_targets() ->
     struct Guarded {
         id: Key<Self>,
         amount: i64,
+        units: i64,
         public_copy: Option<i64>,
         private_copy: Option<i64>,
         #[column(max_len = 19)]
@@ -72,6 +75,40 @@ fn planning_is_bound_to_the_registered_model_and_private_compatible_targets() ->
     assert!(project.backfill(&copy("private_copy")).is_err());
     project.migrations().make()?;
     let plan = project.backfill(&copy("private_copy"))?;
+    assert_eq!(plan.version(), 1);
+    let product = project.backfill(&Backfill::product::<Guarded>(
+        "amount",
+        "units",
+        "private_copy",
+    ))?;
+    let sum = project.backfill(&Backfill::sum::<Guarded>("amount", "units", "private_copy"))?;
+    assert_eq!(product.version(), 2);
+    assert_eq!(sum.version(), 2);
+    assert_ne!(product.fingerprint(), sum.fingerprint());
+    assert_ne!(plan.fingerprint(), sum.fingerprint());
+    assert_eq!(
+        sum.fingerprint(),
+        project
+            .backfill(&Backfill::named_sum(
+                Guarded::NAME,
+                "amount",
+                "units",
+                "private_copy"
+            ))?
+            .fingerprint()
+    );
+    for invalid in [
+        Backfill::sum::<Guarded>("amount", "units", "public_copy"),
+        Backfill::sum::<Guarded>("amount", "amount", "private_copy"),
+        Backfill::product::<Guarded>("amount", "missing", "private_copy"),
+        Backfill::sum::<Guarded>("amount", "units", "too_short"),
+        Backfill::product::<Guarded>("amount", "units", "unique_copy"),
+        Backfill::sum::<Guarded>("amount", "units", "units"),
+        Backfill::product::<Guarded>("amount", "id", "private_copy"),
+        Backfill::sum::<Guarded>("amount", "narrower", "private_copy"),
+    ] {
+        assert!(matches!(project.backfill(&invalid), Err(Error::Schema(_))));
+    }
     assert_eq!(
         plan.fingerprint(),
         project
@@ -248,6 +285,7 @@ pub(in crate::data::migration) async fn exercise(
         .await?;
     assert!(project.backfill_status(&plan).await?.is_complete());
     uuid_pass(pool, &project, key).await?;
+    expressions::exercise(pool, &project).await?;
     cutover::exercise(pool, base, root, &project).await
 }
 
@@ -329,6 +367,7 @@ async fn resumable_backfill_checks_the_installed_database_and_all_rows() -> Resu
         Err(Error::Schema(ref message)) if message.contains(&before.first_mismatch.unwrap().to_string())
     ));
     assert_eq!(project.backfill_status(&plan).await?, before);
+    expressions::late_overflow(&pool, &project).await?;
     pool.close().await;
     Ok(())
 }

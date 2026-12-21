@@ -1,12 +1,15 @@
 //! Operator-only, restartable data expansion. A nullable destination is
 //! already part of installed history. The rows themselves record progress,
 //! so a lost cursor or an uncertain commit can be replayed without a ledger.
+mod arithmetic;
+
 use super::{History, diagnostic_id, schema::ident, upgrade};
 use crate::{
     Error, Project, Result,
     data::{Kind, Model, ObjectId},
     db::{self, Conn, Dialect, Pool, Statement, Tx},
 };
+use arithmetic::{Calculation, Operator};
 use sha2::{Digest, Sha256};
 use std::any::TypeId;
 
@@ -14,26 +17,46 @@ use std::any::TypeId;
 pub(super) mod tests;
 
 // Version the conversion and reconciliation rules independently of DDL.
-const VERSION: u32 = 1;
+const COPY_VERSION: u32 = 1;
+const ARITHMETIC_VERSION: u32 = 2;
+const DIALECTS: [Dialect; 3] = [Dialect::Sqlite, Dialect::Postgres, Dialect::MySql];
 // Keep each statement below even SQLite's historical 999 parameter limit.
 // Larger operator-selected batches use several statements in one transaction.
 const WINDOW: u32 = 900;
 
-/// A requested copy of a required integer to a nullable integer or decimal
-/// string on the same row. It never adds a column or removes the source.
+/// Populate an existing nullable column from one or two required integers
+/// on the same row. The source columns are never modified.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Backfill {
     model: String,
     from: String,
+    calculation: Option<(Operator, String)>,
     to: String,
     rust_type: Option<TypeId>,
 }
 
 impl Backfill {
+    /// Copy to an integer of sufficient range or its exact decimal spelling.
     pub fn copy<M: Model>(from: &str, to: &str) -> Self {
         Self {
             rust_type: Some(TypeId::of::<M>()),
             ..Self::named(M::NAME, from, to)
+        }
+    }
+
+    /// Add two distinct required integers into a nullable integer.
+    pub fn sum<M: Model>(left: &str, right: &str, to: &str) -> Self {
+        Self {
+            rust_type: Some(TypeId::of::<M>()),
+            ..Self::named_sum(M::NAME, left, right, to)
+        }
+    }
+
+    /// Multiply two distinct required integers into a nullable integer.
+    pub fn product<M: Model>(left: &str, right: &str, to: &str) -> Self {
+        Self {
+            rust_type: Some(TypeId::of::<M>()),
+            ..Self::named_product(M::NAME, left, right, to)
         }
     }
 
@@ -43,8 +66,25 @@ impl Backfill {
         Self {
             model: model.into(),
             from: from.into(),
+            calculation: None,
             to: to.into(),
             rust_type: None,
+        }
+    }
+
+    /// Resolve a sum by the registered model and field names.
+    pub fn named_sum(model: &str, left: &str, right: &str, to: &str) -> Self {
+        Self {
+            calculation: Some((Operator::Sum, right.into())),
+            ..Self::named(model, left, to)
+        }
+    }
+
+    /// Resolve a product by the registered model and field names.
+    pub fn named_product(model: &str, left: &str, right: &str, to: &str) -> Self {
+        Self {
+            calculation: Some((Operator::Product, right.into())),
+            ..Self::named(model, left, to)
         }
     }
 
@@ -80,29 +120,67 @@ impl Backfill {
             .ok_or(Error::Internal)?;
         let from = upgrade::non_key(table, source.column)?;
         let to = upgrade::non_key(table, target.column)?;
-        if !to.nullable || !upgrade::fits_copy(from, to) {
-            return Err(Error::Schema("copy needs a required integer and a nullable integer of sufficient range or text of at least 20 characters".into()));
-        }
         let key = table.column("id")?.kind;
         // The tip transitively identifies every predecessor. Bind the
-        // conversion expressions too, including canonical decimal spelling.
-        let expressions = [Dialect::Sqlite, Dialect::Postgres, Dialect::MySql]
-            .map(|driver| upgrade::copy_expression(driver, source.column, to.kind));
-        let rule = serde_json::to_vec(&(
-            "nuages.backfill.copy",
-            VERSION,
-            &previous,
-            (&self.model, &self.from, &self.to),
-            &table.name,
-            key,
-            from,
-            to,
-            expressions,
-        ))?;
+        // exact conversion and range checks on each supported engine.
+        let (calculation, rule) = if let Some((operator, right)) = &self.calculation {
+            let right_column = field(right)?.column;
+            let other = upgrade::non_key(table, right_column)?;
+            if from.name == other.name
+                || [from, other]
+                    .iter()
+                    .any(|c| c.kind != Kind::Integer || c.nullable)
+                || to.kind != Kind::Integer
+                || !to.nullable
+            {
+                return Err(Error::Schema("sum and product need two distinct required integer fields and a nullable integer destination".into()));
+            }
+            let calculation = Calculation {
+                operator: *operator,
+                right: right_column,
+                minimum: to.min.unwrap_or(i64::MIN),
+            };
+            let expressions = DIALECTS.map(|driver| calculation.sql(driver, source.column));
+            let rule = serde_json::to_vec(&(
+                "nuages.backfill.arithmetic",
+                ARITHMETIC_VERSION,
+                operator,
+                &previous,
+                (&self.model, &self.from, right, &self.to),
+                &table.name,
+                key,
+                from,
+                other,
+                to,
+                expressions,
+            ))?;
+            (Some(calculation), rule)
+        } else {
+            if !to.nullable || !upgrade::fits_copy(from, to) {
+                return Err(Error::Schema("copy needs a required integer and a nullable integer of sufficient range or text of at least 20 characters".into()));
+            }
+            // Preserve the original v1 serialization including the exact
+            // position and spelling of all copy expressions.
+            let expressions =
+                DIALECTS.map(|driver| upgrade::copy_expression(driver, source.column, to.kind));
+            let rule = serde_json::to_vec(&(
+                "nuages.backfill.copy",
+                COPY_VERSION,
+                &previous,
+                (&self.model, &self.from, &self.to),
+                &table.name,
+                key,
+                from,
+                to,
+                expressions,
+            ))?;
+            (None, rule)
+        };
         let plan = BackfillPlan {
             request: self.clone(),
             table: table.name.clone(),
             source: source.column,
+            calculation,
             target: target.column,
             key,
             kind: to.kind,
@@ -120,6 +198,7 @@ pub struct BackfillPlan {
     request: Backfill,
     table: String,
     source: &'static str,
+    calculation: Option<Calculation>,
     target: &'static str,
     key: Kind,
     kind: Kind,
@@ -158,7 +237,9 @@ impl Project {
 
     /// Visit at most `limit` rows in primary key order after an exclusive cursor.
     /// Each step is one transaction. Only NULL targets are populated. A row
-    /// with a different value aborts the whole step and reports its original key.
+    /// with a different value or an out-of-range result aborts the whole
+    /// step and reports the original key. Locks protect the source values
+    /// from the preflight check through the final comparison.
     ///
     /// This trusted operation covers every organization. Like a schema migration,
     /// it does not run request policy, increment revisions, audit or send notices.
@@ -188,7 +269,8 @@ impl Project {
 
     /// Reconcile all rows in one read snapshot. A late insert with a smaller
     /// UUID is still counted. Fix conflicts and restart a pass from None when
-    /// necessary. Retire any old writers before the cutover check.
+    /// necessary. Retire any old writers before the cutover check. A result
+    /// outside the destination range is an error, even for a non-NULL row.
     pub async fn backfill_status(&self, plan: &BackfillPlan) -> Result<BackfillStatus> {
         self.with_backfill(plan, false, async |tx| plan.status(tx).await)
             .await
@@ -276,10 +358,39 @@ impl BackfillPlan {
         &self.fingerprint
     }
     pub fn version(&self) -> u32 {
-        VERSION
+        if self.calculation.is_some() {
+            ARITHMETIC_VERSION
+        } else {
+            COPY_VERSION
+        }
     }
     pub fn migration_id(&self) -> usize {
         self.migration
+    }
+
+    fn expression(&self, dialect: Dialect) -> (String, Option<String>) {
+        match self.calculation {
+            Some(calculation) => {
+                let (value, invalid) = calculation.sql(dialect, self.source);
+                (value, Some(invalid))
+            }
+            None => (
+                upgrade::copy_expression(dialect, self.source, self.kind),
+                None,
+            ),
+        }
+    }
+
+    fn range_error(&self, id: ObjectId) -> Error {
+        let minimum = self
+            .calculation
+            .filter(|c| c.minimum != i64::MIN)
+            .map(|c| format!(" of at least {}", c.minimum))
+            .unwrap_or_default();
+        Error::Schema(format!(
+            "backfill overflow or range violation on {}.{} at id {id}. Expected a signed 64-bit integer{minimum}",
+            self.table, self.target
+        ))
     }
 
     async fn window(
@@ -287,8 +398,13 @@ impl BackfillPlan {
         tx: &mut Tx,
         after: Option<ObjectId>,
         limit: u32,
+        invalid: Option<&str>,
     ) -> Result<Vec<ObjectId>> {
-        let mut sql = db::query(format!("SELECT id FROM {}", ident(&self.table)));
+        let mut sql = db::query("SELECT id");
+        if let Some(invalid) = invalid {
+            sql.push(format!(", CASE WHEN {invalid} THEN id END"));
+        }
+        sql.push(" FROM ").push(ident(&self.table));
         if let Some(key) = after {
             sql.push(" WHERE id > ");
             bind_key(&mut sql, key);
@@ -301,7 +417,13 @@ impl BackfillPlan {
         sql.fetch_all(tx)
             .await?
             .iter()
-            .map(|row| diagnostic_id(row, 0, self.key))
+            .map(|row| {
+                let id = diagnostic_id(row, 0, self.key)?;
+                if invalid.is_some() && !row.is_null(1)? {
+                    return Err(self.range_error(id));
+                }
+                Ok(id)
+            })
             .collect()
     }
 
@@ -313,7 +435,7 @@ impl BackfillPlan {
     ) -> Result<BackfillStep> {
         let table = ident(&self.table);
         let target = ident(self.target);
-        let expression = upgrade::copy_expression(tx.dialect(), self.source, self.kind);
+        let (expression, invalid) = self.expression(tx.dialect());
         let update = format!("UPDATE {table} SET {target}={expression} WHERE {target} IS NULL");
         let check =
             format!("SELECT id FROM {table} WHERE ({target} IS NULL OR {target}<>{expression})");
@@ -321,7 +443,7 @@ impl BackfillPlan {
         let mut filled = 0;
         while scanned < limit {
             let size = WINDOW.min(limit - scanned);
-            let keys = self.window(tx, after, size).await?;
+            let keys = self.window(tx, after, size, invalid.as_deref()).await?;
             if !keys.is_empty() {
                 filled += selected(db::query(update.clone()), &keys)
                     .execute(&mut *tx)
@@ -331,9 +453,13 @@ impl BackfillPlan {
                 verify.push(" ORDER BY id LIMIT 1");
                 if let Some(row) = verify.fetch_optional(&mut *tx).await? {
                     let key = diagnostic_id(&row, 0, self.key)?;
+                    let mut sources = self.request.from.clone();
+                    if let Some((op, right)) = &self.request.calculation {
+                        sources.push_str(&format!(" {} {right}", op.symbol()));
+                    }
                     return Err(Error::Schema(format!(
-                        "backfill mismatch on {} at id {key}. Reconcile {} and {} before retrying",
-                        self.table, self.request.from, self.request.to
+                        "backfill mismatch on {} at id {key}. Reconcile {sources} and {} before retrying",
+                        self.table, self.request.to
                     )));
                 }
             }
@@ -353,17 +479,24 @@ impl BackfillPlan {
 
     async fn status(&self, tx: &mut Tx) -> Result<BackfillStatus> {
         let target = ident(self.target);
-        let expr = upgrade::copy_expression(tx.dialect(), self.source, self.kind);
+        let (expr, invalid) = self.expression(tx.dialect());
+        let preflight = invalid
+            .as_ref()
+            .map(|guard| format!(", MIN(CASE WHEN {guard} THEN id END)"))
+            .unwrap_or_default();
         let mut count = format!("COUNT(CASE WHEN {target} IS NULL THEN 1 END)");
         if tx.dialect() == Dialect::MySql {
             count = format!("CAST({count} AS SIGNED)");
         }
         let row = db::query(format!(
-            "SELECT {count}, MIN(CASE WHEN {target}<>{expr} THEN id END) FROM {}",
+            "SELECT {count}, MIN(CASE WHEN {target}<>{expr} THEN id END){preflight} FROM {}",
             ident(&self.table)
         ))
         .fetch_one(tx)
         .await?;
+        if invalid.is_some() && !row.is_null(2)? {
+            return Err(self.range_error(diagnostic_id(&row, 2, self.key)?));
+        }
         let pending = u64::try_from(row.try_get::<i64>(0)?).map_err(|_| Error::Storage)?;
         let first_mismatch = if row.is_null(1)? {
             None
