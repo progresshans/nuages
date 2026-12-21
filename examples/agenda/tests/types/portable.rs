@@ -6,6 +6,9 @@ use serde_json::json;
 
 #[path = "../../../testing/isolated.rs"]
 mod isolated;
+#[cfg(feature = "html")]
+#[path = "presentations.rs"]
+mod presentations;
 #[path = "reservations.rs"]
 mod reservations;
 #[path = "talks.rs"]
@@ -451,6 +454,8 @@ async fn exercise(url: Option<String>) -> Result<()> {
     reservations::reopen(&reopened, booking, user.id, password).await?;
     talks::exercise(&reopened, key, password).await?;
     workshops::exercise(&reopened, password).await?;
+    #[cfg(feature = "html")]
+    presentations::exercise(&reopened, password).await?;
     reopened.close().await;
     Ok(())
 }

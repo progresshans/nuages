@@ -297,7 +297,29 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
             .expect_status(400);
     }
     #[cfg(not(feature = "html"))]
-    guest.get("/guide/jazz/").await?.expect_status(404);
+    {
+        guest.get("/guide/jazz/").await?.expect_status(404);
+        // The submissions resource remains mounted without the inline admin.
+        c.get("/admin/presentations/").await?.expect_status(404);
+        let created = c
+            .post_json(
+                "/api/presentations/",
+                json!({"event":"2","title":"Special guest","speaker":"Kang"}),
+            )
+            .await?
+            .expect_status(201)
+            .json()?;
+        assert_eq!(created["status"], "pending");
+        let key = created["id"].as_str().unwrap();
+        guest
+            .get(&format!("/api/presentations/{key}/"))
+            .await?
+            .expect_status(404);
+        for action in ["approve", "reject"] {
+            let path = format!("/api/presentations/{{id}}/{action}/");
+            assert!(spec["paths"][&path]["post"].is_object());
+        }
+    }
     // An editorial decision takes effect immediately even for a returning visitor.
     c.patch_json("/api/events/1/", json!({"version":1,"approved":null}))
         .await?
