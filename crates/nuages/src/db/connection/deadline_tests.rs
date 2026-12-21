@@ -170,3 +170,84 @@ async fn cancellation_during_commit_is_unknown_and_never_fires_hooks_or_retries(
     pool.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn sqlite_automatic_rollback_cannot_escape_the_transaction_lease() -> Result<()> {
+    let (_root, pool) = open(1).await?;
+    let mut tx = pool.begin_write().await?;
+    query("CREATE TEMP TABLE marker(id INTEGER)")
+        .execute(&mut tx)
+        .await?;
+    tx.commit().await?;
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let mut tx = Transaction::begin(&pool, Default::default(), TxMode::Write, None).await?;
+    let hook = ran.clone();
+    tx.after_commit(move || hook.store(true, Ordering::SeqCst))?;
+    query("INSERT INTO sample VALUES(1)")
+        .execute(tx.connection_mut())
+        .await?;
+    let failure = query("INSERT OR ROLLBACK INTO sample VALUES(1)")
+        .execute(tx.connection_mut())
+        .await;
+    assert!(matches!(stopped(failure), Error::Duplicate));
+    let escaped = query("INSERT INTO sample VALUES(2)")
+        .execute(tx.connection_mut())
+        .await;
+    assert!(matches!(stopped(escaped), Error::Storage));
+    assert!(matches!(tx.commit().await, Err(Error::Storage)));
+    assert!(!ran.load(Ordering::SeqCst));
+
+    // The same physical connection must be usable after explicit and
+    // implicit rollback. Its next lease gets a fresh hook and state.
+    let marker = "SELECT COUNT(*) FROM sqlite_temp_master WHERE name='marker'";
+    let mut tx = pool.begin_write().await?;
+    assert_eq!(query_scalar::<i64>(marker).fetch_one(&mut tx).await?, 1);
+    query("INSERT INTO sample VALUES(3)")
+        .execute(&mut tx)
+        .await?;
+    drop(tx);
+    let mut tx = pool.begin_write().await?;
+    assert_eq!(query_scalar::<i64>(marker).fetch_one(&mut tx).await?, 1);
+    assert_eq!(
+        query_scalar::<i64>("SELECT COUNT(*) FROM sample")
+            .fetch_one(&mut tx)
+            .await?,
+        0
+    );
+    query("INSERT INTO sample VALUES(4)")
+        .execute(&mut tx)
+        .await?;
+    tx.commit().await?;
+    assert_eq!(
+        query_scalar::<i64>("SELECT id FROM sample")
+            .fetch_one(&pool)
+            .await?,
+        4
+    );
+
+    // A dedicated migration lease is deliberately closed. The pool must
+    // free its only slot and provide a clean replacement.
+    let mut tx = pool.begin_write().await?;
+    let Conn::Sqlite(lease) = &mut *tx else {
+        return Err(Error::Internal);
+    };
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(marker)
+            .fetch_one(lease.maintenance()?)
+            .await?,
+        1
+    );
+    tx.rollback().await?;
+    let mut tx = pool.begin_write().await?;
+    assert_eq!(query_scalar::<i64>(marker).fetch_one(&mut tx).await?, 0);
+    assert_eq!(
+        query_scalar::<i64>("SELECT id FROM sample")
+            .fetch_one(&mut tx)
+            .await?,
+        4
+    );
+    tx.commit().await?;
+    pool.close().await;
+    Ok(())
+}

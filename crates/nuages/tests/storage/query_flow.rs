@@ -22,8 +22,12 @@ async fn run(url: Option<String>) -> Result<()> {
     let app = seek::register(app);
     let app = deadlines::register(app);
     let (app, snapshot_gate) = snapshot::register(app);
-    let app = if let Some(url) = url {
-        app.database_url(&url)
+    let engine = url
+        .as_deref()
+        .and_then(|s| s.split_once(':'))
+        .map_or("sqlite", |(scheme, _)| scheme);
+    let app = if let Some(url) = url.as_deref() {
+        app.database_url(url)
     } else {
         app
     };
@@ -33,7 +37,7 @@ async fn run(url: Option<String>) -> Result<()> {
     let app = project.start().await?;
     comparisons::exercise(&app, root.path()).await?;
     expr_update::exercise(&app, root.path()).await?;
-    nested::exercise(&app, root.path()).await?;
+    nested::exercise(&app, root.path(), engine).await?;
     relations::exercise(&app, root.path()).await?;
     reports::exercise(&app, root.path()).await?;
     seek::exercise(&app, root.path()).await?;
