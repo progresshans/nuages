@@ -36,6 +36,18 @@ use schema::{Change, Schema, Table};
 
 const HISTORY: &str = "nuages_migrations";
 
+/// Read a row named by a preflight or verification query. Use the stored
+/// primary-key kind, never a cast that could truncate or coerce a UUID.
+fn diagnostic_id(row: &crate::db::Row, index: usize, kind: super::Kind) -> Result<super::ObjectId> {
+    use super::{Key, Kind, ObjectId};
+    match kind {
+        Kind::Key => Key::new(row.try_get(index)?).map(ObjectId::Integer),
+        Kind::UuidKey => row.try_get::<String>(index)?.parse().map(ObjectId::Uuid),
+        _ => return Err(Error::Internal),
+    }
+    .map_err(|_| Error::Storage)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Migration {

@@ -290,8 +290,12 @@ impl Plan {
             }
             for step in &batch.steps(reverse)[skip..] {
                 #[cfg(feature = "mysql")]
-                if matches!(step.target, Target::Keys(_)) {
-                    text.push_str("-- Preserve AUTO_INCREMENT and column comments. Verify the complete index set.\n");
+                if let Target::Keys(keys) = &step.target {
+                    text.push_str(if keys.auto_increment {
+                        "-- Preserve AUTO_INCREMENT and column comments. Verify the complete index set.\n"
+                    } else {
+                        "-- Preserve UUIDs and column comments. Verify the complete index set.\n"
+                    });
                 }
                 if step.added_reference().is_some() {
                     text.push_str("-- Stop if any orphan row is found.\n");

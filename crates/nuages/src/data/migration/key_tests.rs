@@ -1,5 +1,7 @@
 //! A live event catalog with bookings. The same history is exercised on the
 //! local SQLite app and in the existing isolated server test.
+pub(super) mod uuid;
+
 use super::Migrations;
 use crate::{
     Error, Result,
@@ -73,6 +75,31 @@ fn with_events<E: Model, R: Model>(base: &Migrations) -> Migrations {
     copy(base).model::<E>().model::<R>()
 }
 
+async fn verify_index(pool: &Pool, table: &str, column: &str, indexed: bool) -> Result<()> {
+    let sql = match pool.dialect() {
+        Dialect::Sqlite => {
+            "SELECT COUNT(*) FROM pragma_index_list(?) i,
+            pragma_index_info(i.name) c WHERE c.name=?"
+        }
+        Dialect::Postgres => {
+            "SELECT COUNT(*) FROM pg_index i JOIN pg_attribute a ON
+            a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
+            WHERE i.indrelid=to_regclass(?) AND a.attname=?"
+        }
+        Dialect::MySql => {
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.statistics
+            WHERE table_schema=DATABASE() AND table_name=? AND column_name=?"
+        }
+    };
+    let count: i64 = db::query_scalar(sql)
+        .bind(table)
+        .bind(column)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(count, i64::from(indexed));
+    Ok(())
+}
+
 async fn verify(pool: &Pool, indexed: bool, highest: i64) -> Result<i64> {
     let (id, title, seats): (i64, String, i64) = db::query_as(
         "SELECT e.id,e.title,e.seats FROM agenda_event e
@@ -89,23 +116,7 @@ async fn verify(pool: &Pool, indexed: bool, highest: i64) -> Result<i64> {
             .map_err(Error::from),
         Err(Error::Constraint)
     ));
-    let sql = match pool.dialect() {
-        Dialect::Sqlite => {
-            "SELECT COUNT(*) FROM pragma_index_list('agenda_event') i,
-            pragma_index_info(i.name) c WHERE c.name='seats'"
-        }
-        Dialect::Postgres => {
-            "SELECT COUNT(*) FROM pg_index i JOIN pg_attribute a ON
-            a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
-            WHERE i.indrelid='agenda_event'::regclass AND a.attname='seats'"
-        }
-        Dialect::MySql => {
-            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.statistics
-            WHERE table_schema=DATABASE() AND table_name='agenda_event' AND column_name='seats'"
-        }
-    };
-    let count: i64 = db::query_scalar(sql).fetch_one(pool).await?;
-    assert_eq!(count, i64::from(indexed));
+    verify_index(pool, "agenda_event", "seats", indexed).await?;
     db::query("INSERT INTO agenda_event(title,room,seats) VALUES ('new',NULL,0)")
         .execute(pool)
         .await?;

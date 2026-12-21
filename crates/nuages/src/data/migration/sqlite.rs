@@ -152,19 +152,22 @@ fn rebuild(
         values,
         violation: Some(format!("failed row verification on {original}")),
     });
-    // Preserve the issuance high-water mark even when the table is empty.
-    script.push(Statement::bind(
-        "INSERT INTO main.sqlite_sequence(name,seq)
+    // A database with only UUID keys has no sqlite_sequence at all.
+    if table.column("id")?.kind == crate::data::Kind::Key {
+        // Preserve the issuance high-water mark even when the table is empty.
+        script.push(Statement::bind(
+            "INSERT INTO main.sqlite_sequence(name,seq)
          SELECT ?,seq FROM main.sqlite_sequence
          WHERE name=? AND NOT EXISTS (SELECT 1 FROM main.sqlite_sequence WHERE name=?)",
-        vec![temp.clone(), original.clone(), temp.clone()],
-    ));
-    script.push(Statement::bind(
-        "UPDATE main.sqlite_sequence
+            vec![temp.clone(), original.clone(), temp.clone()],
+        ));
+        script.push(Statement::bind(
+            "UPDATE main.sqlite_sequence
          SET seq=MAX(seq,COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name=?),seq))
          WHERE name=?",
-        vec![original.clone(), temp],
-    ));
+            vec![original.clone(), temp],
+        ));
+    }
     script.push(Statement::new(format!("DROP TABLE main.{source}")));
     script.push(Statement::new(format!(
         "ALTER TABLE main.{destination} RENAME TO {source}"
@@ -191,12 +194,10 @@ impl Migration {
             return Err(link.orphan(id));
         }
         for check in self.checks(Dialect::Sqlite, false)? {
-            if let Some((a, b)) = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(check.sql.as_str()))
+            let conflict = sqlx::query(AssertSqlSafe(check.sql.as_str()))
                 .fetch_optional(&mut *conn)
-                .await?
-            {
-                return Err(check.duplicate(a, b));
-            }
+                .await?;
+            check.verify(conflict.map(crate::db::Row::Sqlite))?;
         }
         Ok(())
     }

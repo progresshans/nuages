@@ -33,10 +33,8 @@ impl Table {
     pub(super) fn key_change(&self, model: &str, before: &Self) -> Result<Change> {
         let add = self.keys_missing_from(before);
         let remove = before.keys_missing_from(self);
-        if (add.is_empty() && remove.is_empty()) || self.column("id")?.kind != Kind::Key {
-            return Err(Error::Schema(format!(
-                "expected a key change on an integer-keyed table ({model})"
-            )));
+        if add.is_empty() && remove.is_empty() {
+            return Err(Error::Schema(format!("expected a key change on {model}")));
         }
         Ok(Change::AlterKeys {
             model: model.to_owned(),
@@ -49,6 +47,7 @@ impl Table {
 pub(super) struct DuplicateCheck {
     pub sql: String,
     pub label: String,
+    primary: Kind,
 }
 
 impl DuplicateCheck {
@@ -85,14 +84,18 @@ impl DuplicateCheck {
                 group.join(", ")
             ),
             label: format!("{}({})", table.name, key.columns.join(", ")),
+            primary: table.column("id")?.kind,
         })
     }
 
-    pub fn duplicate(&self, first: i64, last: i64) -> Error {
-        Error::Schema(format!(
+    pub fn verify(&self, conflict: Option<crate::db::Row>) -> Result<()> {
+        let Some(row) = conflict else { return Ok(()) };
+        let first = super::diagnostic_id(&row, 0, self.primary)?;
+        let last = super::diagnostic_id(&row, 1, self.primary)?;
+        Err(Error::Schema(format!(
             "duplicate rows for UNIQUE {} (ids {first} and {last}). Resolve the conflicting rows and retry the migration",
             self.label
-        ))
+        )))
     }
 }
 

@@ -457,12 +457,12 @@ pub(super) async fn execute_step(
     let mut sql = step.sql.clone();
     let mut high = None;
     if let Target::Keys(keys) = &step.target {
-        let next = next_key(conn, &step.table).await?;
-        sql = format!(
-            "{}, AUTO_INCREMENT={next}",
-            keys.statement(&step.table, Some(current))?
-        );
-        high = Some(next);
+        sql = keys.statement(&step.table, Some(current))?;
+        if keys.auto_increment {
+            let next = next_key(conn, &step.table).await?;
+            sql.push_str(&format!(", AUTO_INCREMENT={next}"));
+            high = Some(next);
+        }
     } else if matches!(
         step.target,
         Target::Transform { .. } | Target::Foreign { .. }
