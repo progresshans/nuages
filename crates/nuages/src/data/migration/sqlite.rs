@@ -125,11 +125,16 @@ fn rebuild(
                 copies.push("CAST(? AS INTEGER)".into());
                 values.push(i64::from(*value).to_string());
             }
+            Some(Edit::FillInteger { value, .. }) => {
+                copies.push("CAST(? AS INTEGER)".into());
+                values.push(value.to_string());
+            }
             Some(
                 Edit::ForeignKey { .. }
                 | Edit::Widen { .. }
                 | Edit::Minimum { .. }
-                | Edit::BoolDefault { .. },
+                | Edit::BoolDefault { .. }
+                | Edit::LiteralDefault { .. },
             )
             | None => copies.push(ident(&column.name)),
         }

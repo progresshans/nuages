@@ -2,6 +2,7 @@
 //! recorded storage states. Files cannot supply executable server SQL.
 mod backfill;
 mod checks;
+mod defaults;
 mod foreign;
 mod keys;
 mod merge;
@@ -19,6 +20,8 @@ mod sqlite;
 mod check_tests;
 #[cfg(test)]
 mod composite;
+#[cfg(test)]
+mod default_tests;
 #[cfg(test)]
 mod foreign_tests;
 #[cfg(test)]

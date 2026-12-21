@@ -223,7 +223,7 @@ fn bind_form(context: &Value) -> Result<Value> {
         let nullable =
             field["nullable"] == true || widget == "tristate" || field["blank_name"].is_string();
         let value = match submitted {
-            Some(values) if widget == "checkbox" || !nullable => {
+            Some(values) if widget == "checkbox" || (!nullable && field["defaulted"] != true) => {
                 values.get(&name).unwrap_or(&Value::Null)
             }
             Some(values) => values.get(&name).unwrap_or(&field["initial"]),

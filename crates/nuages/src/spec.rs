@@ -37,7 +37,7 @@ pub(crate) enum Operation {
         flag: Option<&'static str>,
     },
     Detail(Fields),
-    Create(Fields),
+    Create(Fields, BTreeSet<&'static str>),
     Update(Fields),
     Delete(Fields),
     Action(Fields),
@@ -243,31 +243,47 @@ fn field_type(field: &Field, read: bool) -> Value {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Shape {
+enum Shape<'a> {
     Read,
-    Create,
+    Create(&'a BTreeSet<&'static str>),
     Patch,
     Action,
 }
 
-fn record(fields: Fields, shape: Shape) -> Value {
+fn record(fields: Fields, shape: Shape<'_>) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for f in fields.iter() {
         let token = f.kind == Kind::Revision;
         let include = match shape {
             Shape::Read => f.readable,
-            Shape::Create => f.create,
+            Shape::Create(_) => f.create,
             Shape::Patch => f.update || token,
             Shape::Action => token,
         };
         if !include {
             continue;
         }
-        properties.insert(f.name.into(), field_type(f, shape == Shape::Read));
+        let mut schema = field_type(f, shape == Shape::Read);
+        if let Shape::Create(hidden) = shape
+            && !hidden.contains(f.name)
+            && f.readable
+            && f.literal_default.is_some()
+            && let Some(value) = f.default_value()
+        {
+            // A stored empty string can be the implicit insert value even
+            // where the public schema rejects an explicit blank submission.
+            let key = if !f.nullable && value == "" {
+                "x-insert-default"
+            } else {
+                "default"
+            };
+            schema[key] = value;
+        }
+        properties.insert(f.name.into(), schema);
         // A policy can omit readable keys, even nullable ones. Only fields
         // supplied by the caller have unconditional input requirements.
-        if (shape == Shape::Create && f.required_on_create())
+        if (matches!(shape, Shape::Create(_)) && f.required_on_create())
             || (matches!(shape, Shape::Patch | Shape::Action) && token)
         {
             required.push(f.name);
@@ -418,7 +434,7 @@ impl Operation {
                 json!({"204":{"description":"No content"}})
             }
             Self::List { fields, .. } => success("200", page(*fields)),
-            Self::Create(fields) => success("201", record(*fields, Shape::Read)),
+            Self::Create(fields, _) => success("201", record(*fields, Shape::Read)),
             Self::Detail(fields) | Self::Update(fields) | Self::Action(fields) => {
                 success("200", record(*fields, Shape::Read))
             }
@@ -528,8 +544,9 @@ impl Operation {
                     .ok_or_else(|| Error::Schema("authentication route without accounts".into()))?;
                 operation["requestBody"] = body("application/json", self.credentials(accounts));
             }
-            Self::Create(fields) => {
-                operation["requestBody"] = body("application/json", record(*fields, Shape::Create))
+            Self::Create(fields, hidden) => {
+                operation["requestBody"] =
+                    body("application/json", record(*fields, Shape::Create(hidden)))
             }
             Self::Update(fields) => {
                 operation["requestBody"] = body("application/json", record(*fields, Shape::Patch))
@@ -554,7 +571,7 @@ impl Operation {
         }
         operation["parameters"] = params.into();
         let mut responses = self.responses();
-        if matches!(self, Self::Create(_) | Self::Update(_) | Self::Action(_)) {
+        if matches!(self, Self::Create(..) | Self::Update(_) | Self::Action(_)) {
             responses["204"] = json!({"description":"Operation committed; result is outside the caller's read scope"});
         }
         for status in ["400", "403", "404", "408", "500", "503"] {

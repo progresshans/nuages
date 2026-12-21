@@ -8,7 +8,7 @@ use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{format_ident, quote, quote_spanned};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
-    Data, DeriveInput, Error, Fields, Ident, LitBool, LitInt, LitStr, Path, Result, Type,
+    Data, DeriveInput, Error, Fields, Ident, Lit, LitInt, LitStr, Path, Result, Type,
     parse_macro_input, spanned::Spanned,
 };
 
@@ -124,7 +124,7 @@ struct Column {
     unique: bool,
     multiline: bool,
     from_actor: bool,
-    default: Option<bool>,
+    default: Option<Lit>,
     on_delete: Option<Ident>,
     private: bool,
 }
@@ -149,7 +149,7 @@ impl Column {
                     "multiline" => col.multiline = true,
                     "from_actor" => col.from_actor = true,
                     "private" => col.private = true,
-                    "default" => col.default = Some(meta.value()?.parse::<LitBool>()?.value),
+                    "default" => col.default = Some(meta.value()?.parse()?),
                     "on_delete" => {
                         let action = meta.value()?.parse::<Ident>()?;
                         if !matches!(
@@ -389,7 +389,34 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             if #store::KIND.is_ref() { concat!(#key,"_id") } else { #key }
         };
         let text_options = multiline || max_len.is_some();
-        let has_default = default.is_some();
+        let mut boolean = quote!(None);
+        let mut literal = quote!(None);
+        if let Some(default) = default {
+            let expected = match &default {
+                Lit::Bool(b) => {
+                    boolean = quote!(Some(#b));
+                    quote!(#rt::Kind::Bool)
+                }
+                Lit::Int(n) if matches!(n.suffix(), "" | "i64") => {
+                    let value = n.base10_parse::<i64>()?;
+                    literal = quote!(Some(#rt::LiteralDefault::Integer(#value)));
+                    quote!(#rt::Kind::Integer)
+                }
+                Lit::Str(s) if s.suffix().is_empty() => {
+                    literal = quote!(Some(#rt::LiteralDefault::Text(#s)));
+                    quote!(#rt::Kind::Text)
+                }
+                _ => {
+                    return Err(Error::new_spanned(
+                        default,
+                        "expected a bool, i64 or string literal",
+                    ));
+                }
+            };
+            checks.push(quote_spanned! {default.span()=>
+                const _: () = assert!(matches!(#store::KIND, #expected), "default must match the column type");
+            });
+        }
         let has_min = min.is_some();
         let has_relation = !related.is_empty() || from_actor || on_delete.is_some();
         let set_null = on_delete.as_ref().is_some_and(|id| id == "SetNull");
@@ -400,7 +427,6 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 assert!(!#text_options || matches!(#store::KIND,#rt::Kind::Text), "max_len and multiline require text");
                 assert!(!#has_min || matches!(#store::KIND,#rt::Kind::Integer), "min requires an integer field");
                 assert!(!#is_scope || (#store::KIND.is_ref() && !#store::NULLABLE && !#from_actor), "scope requires a non-null reference supplied by the transaction");
-                assert!(!#has_default || matches!(#store::KIND,#rt::Kind::Bool), "boolean default requires bool");
                 assert!(!#has_relation || #store::KIND.is_ref(), "relation options require Ref<T> or UuidRef<T>");
                 assert!(!#from_actor || matches!(#store::KIND,#rt::Kind::Ref), "from_actor requires an integer account reference");
                 assert!(#has_delete || !#store::KIND.is_ref(), "a reference requires on_delete");
@@ -410,13 +436,13 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         });
         let min = min.map_or(quote!(None), |n| quote!(Some(#n)));
         let max_len = max_len.map_or(quote!(None), |n| quote!(Some(#n)));
-        let default = default.map_or(quote!(None), |b| quote!(Some(#b)));
         let on_delete =
             on_delete.map_or(quote!(None), |action| quote!(Some(#rt::OnDelete::#action)));
         descriptors.push(quote! {
             #rt::Field {
                 name:#key, column:#column, kind:#store::KIND, nullable:#store::NULLABLE,
-                unique:#unique, default:#default, max_len:#max_len, min:#min, target:#store::TARGET,
+                unique:#unique, default:#boolean, literal_default:#literal,
+                max_len:#max_len, min:#min, target:#store::TARGET,
                 target_columns:#store::TARGET_COLUMNS, on_delete:#on_delete, from_actor:#from_actor,
                 label:#label, multiline:#multiline, readable:#exposed && !#write_only,
                 create:#exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision),
@@ -499,6 +525,23 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_require_in_range_literals() {
+        for value in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "1u64",
+            "0.5",
+            "make_value()",
+        ] {
+            let source = format!(
+                r#"#[model(name="notes.Row",table="note",crate="cloud")]
+                struct Row {{ id: Key<Row>, #[column(default = {value})] count: i64 }}"#
+            );
+            assert!(expand(syn::parse_str(&source).unwrap()).is_err(), "{value}");
+        }
+    }
 
     #[test]
     fn diagnostics_point_at_the_declaration_that_needs_repair() {

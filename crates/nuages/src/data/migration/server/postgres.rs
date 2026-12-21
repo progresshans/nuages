@@ -281,11 +281,11 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             }
             if let Some((update, check, value)) = step.backfill(plan.dialect) {
                 sqlx::query(AssertSqlSafe(update))
-                    .bind(value)
+                    .bind(value.as_ref())
                     .execute(&mut *conn)
                     .await?;
                 if sqlx::query(AssertSqlSafe(check))
-                    .bind(value)
+                    .bind(value.as_ref())
                     .fetch_optional(&mut *conn)
                     .await?
                     .is_some()

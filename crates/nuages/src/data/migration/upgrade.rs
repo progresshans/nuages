@@ -116,6 +116,29 @@ impl Upgrade {
             },
         }
     }
+
+    /// Add, replace or remove an integer or text insert default on an
+    /// existing ordinary column. No existing value is rewritten.
+    pub fn literal_default<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::LiteralDefault {
+                field: field.into(),
+            },
+        }
+    }
+
+    /// Populate a new required integer column on existing rows only.
+    /// A separate model default, if present, applies to later inserts.
+    pub fn fill_integer<M: Model>(field: &str, value: i64) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::FillInteger {
+                field: field.into(),
+                value,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -129,6 +152,8 @@ pub(super) enum Edit {
     Copy { from: String, to: String },
     Minimum { field: String },
     BoolDefault { field: String },
+    LiteralDefault { field: String },
+    FillInteger { field: String, value: i64 },
 }
 
 impl Edit {
@@ -140,7 +165,9 @@ impl Edit {
             | Self::FillBool { field, .. }
             | Self::Widen { field }
             | Self::Minimum { field }
-            | Self::BoolDefault { field } => field,
+            | Self::BoolDefault { field }
+            | Self::LiteralDefault { field }
+            | Self::FillInteger { field, .. } => field,
         }
     }
 }
@@ -207,7 +234,10 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
         }
         if !matches!(
             edit,
-            Edit::Widen { .. } | Edit::Minimum { .. } | Edit::BoolDefault { .. }
+            Edit::Widen { .. }
+                | Edit::Minimum { .. }
+                | Edit::BoolDefault { .. }
+                | Edit::LiteralDefault { .. }
         ) && before
             .columns
             .iter()
@@ -252,6 +282,17 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 }
                 mapped.columns.push(target.clone());
             }
+            Edit::FillInteger { value, .. } => {
+                if target.kind != Kind::Integer
+                    || target.nullable
+                    || target.min.is_some_and(|min| *value < min)
+                {
+                    return Err(fail(
+                        "an integer fill requires a new required integer field and a value within its range",
+                    ));
+                }
+                mapped.columns.push(target.clone());
+            }
             Edit::Copy { from, .. } => {
                 // A secondary index on the source is safe: only its value
                 // is read, and the original definition must stay identical.
@@ -269,7 +310,10 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 }
                 mapped.columns.push(target.clone());
             }
-            Edit::Widen { field } | Edit::Minimum { field } | Edit::BoolDefault { field } => {
+            Edit::Widen { field }
+            | Edit::Minimum { field }
+            | Edit::BoolDefault { field }
+            | Edit::LiteralDefault { field } => {
                 ordinary(before, field)?;
                 let column = mapped
                     .columns
@@ -292,6 +336,12 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                         if target.kind == Kind::Bool && column.default != target.default =>
                     {
                         column.default = target.default;
+                    }
+                    Edit::LiteralDefault { .. }
+                        if matches!(target.kind, Kind::Text | Kind::Integer)
+                            && column.literal_default != target.literal_default =>
+                    {
+                        column.literal_default.clone_from(&target.literal_default);
                     }
                     _ => {
                         return Err(fail(&format!(

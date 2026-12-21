@@ -72,6 +72,15 @@ pub enum OnDelete {
     SetNull,
 }
 
+/// A non-boolean insert default. Models borrow string literals and migration
+/// snapshots own the text, so replay never consults a newer model declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiteralDefault<T = &'static str> {
+    Integer(i64),
+    Text(T),
+}
+
 /// Storage and request metadata produced from one field declaration.
 /// The public read/write flags are upper bounds that policy may narrow.
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +91,7 @@ pub struct Field {
     pub nullable: bool,
     pub unique: bool,
     pub default: Option<bool>,
+    pub literal_default: Option<LiteralDefault>,
     pub max_len: Option<usize>,
     pub min: Option<i64>,
     pub target: Option<&'static str>,
@@ -123,7 +133,17 @@ impl Kind {
 impl Field {
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
-        !self.nullable && self.default.is_none()
+        !self.nullable && self.default.is_none() && self.literal_default.is_none()
+    }
+
+    /// The declared insert default in its wire representation. Respect field
+    /// access before exposing this metadata to an application user.
+    pub fn default_value(&self) -> Option<Json> {
+        match self.literal_default {
+            Some(LiteralDefault::Integer(n)) => Some(Json::String(n.to_string())),
+            Some(LiteralDefault::Text(s)) => Some(Json::String(s.into())),
+            None => self.default.map(Json::Bool),
+        }
     }
 
     /// JSON and form input both use canonical decimal strings, including

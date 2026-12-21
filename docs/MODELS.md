@@ -103,6 +103,8 @@ tx.commit().await?;
 
 표는 입력 가능성만 설명한다. 현재 생성 요청에서 쓰기 가능한 필드 중 NULL을 허용하지 않고 DB 기본값이 없으면 입력이 필수다. 작업별 필수 조건을 따로 지정하는 `required_on(create)`는 후속 설계다. `read_only`와 `write_only`, `create_only`와 `update_only`, 읽기 전용과 쓰기 시점 지정의 모순은 앱을 시작하기 전에 오류로 알린다.
 
+[기본값을 지정한 일반 열](DATABASES.md#일반-정수와-문자열의-기본값)은 `#[column(default = -7)]` 또는 `#[column(default = "draft")]`처럼 선언한다. 생성 시 키를 생략하면 DB 기본값이 적용된다. 선택 열에 명시한 `null`은 NULL로 저장하고 수정 시 생략한 열은 유지한다. [폼·JSON·OpenAPI 예제](../crates/nuages/tests/storage/defaults.rs)에서 읽을 수 있는 정수·문자열 기본값을 생성 폼의 초깃값으로 쓰고 공개 생성 요청 명세에 표시한다. 익명 사용자에게 숨긴 값과 쓰기 전용 값은 명세에 싣지 않는다. 필수 문자열은 폼에 빈 값을 직접 제출하면 검증 오류다. 생략한 경우에만 허용되는 빈 문자열 기본값은 `x-insert-default`로 표시한다.
+
 ### 읽기 전용 표현을 추가할 때
 
 `nuages schema init Article`은 모델에서 읽을 수 있는 필드로 `schema!(..., read_only)` 선언을 출력한다. 게시판은 이 목록을 줄여 카드용 [`ReadSchema<Article>`](../crates/nuages-derive/src/projection.rs)을 만든다.
