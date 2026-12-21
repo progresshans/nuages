@@ -383,11 +383,34 @@ impl<M: Entity> Query<M> {
         self.conditions(sql, dialect, 0)
     }
 
+    fn write_predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
+        sql.push(" WHERE ");
+        let target = (dialect != Dialect::Postgres).then_some(M::TABLE);
+        self.render_conditions(sql, dialect, 0, target)
+    }
+
     fn conditions(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
-        predicate(sql, dialect, self.organization, &self.scope.0, level)?;
+        self.render_conditions(sql, dialect, level, None)
+    }
+
+    fn render_conditions(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        level: usize,
+        target: Option<&str>,
+    ) -> Result<()> {
+        predicate(
+            sql,
+            dialect,
+            self.organization,
+            &self.scope.0,
+            level,
+            target,
+        )?;
         for filter in &self.filters {
             sql.push(" AND ");
-            predicate(sql, dialect, self.organization, &filter.0, level)?;
+            predicate(sql, dialect, self.organization, &filter.0, level, target)?;
         }
         Ok(())
     }
@@ -515,6 +538,7 @@ fn predicate(
     organization: Option<Scope>,
     expr: &Expr,
     level: usize,
+    target: Option<&str>,
 ) -> Result<()> {
     let col = |field: &Field| format!("q{level}.{}", ident(field.column));
     sql.push("(");
@@ -572,17 +596,17 @@ fn predicate(
             sql.push(",").push_bind(value.as_str()).push(") > 0");
         }
         Expr::And(a, b) | Expr::Or(a, b) => {
-            predicate(sql, dialect, organization, a, level)?;
+            predicate(sql, dialect, organization, a, level, target)?;
             sql.push(if matches!(expr, Expr::And(..)) {
                 " AND "
             } else {
                 " OR "
             });
-            predicate(sql, dialect, organization, b, level)?;
+            predicate(sql, dialect, organization, b, level, target)?;
         }
         Expr::Not(child) => {
             sql.push("NOT ");
-            predicate(sql, dialect, organization, child, level)?;
+            predicate(sql, dialect, organization, child, level, target)?;
         }
         Expr::Related {
             table,
@@ -592,18 +616,31 @@ fn predicate(
             ..
         } => {
             let next = level + 1;
-            sql.push("EXISTS (SELECT 1 FROM ")
-                .push(ident(table))
-                .push(format!(
-                    " AS q{next} WHERE q{next}.{} = q{level}.id AND ",
-                    ident(via.column)
-                ));
+            let reference = format!("q{next}.{}", ident(via.column));
+            let self_read = target == Some(*table);
+            if self_read {
+                // Keep parent IDs from the start of this statement. A
+                // correlated read can see earlier writes on SQLite, and
+                // MySQL rejects a direct read of the mutation target (1093).
+                // DISTINCT stops MySQL merging the derived table. Excluding
+                // NULL makes IN equivalent to EXISTS even under negation.
+                sql.push(format!("q{level}.id IN (SELECT matched.parent_id FROM (SELECT DISTINCT {reference} AS parent_id FROM "))
+                    .push(ident(table))
+                    .push(format!(" AS q{next} WHERE {reference} IS NOT NULL AND "));
+            } else {
+                sql.push("EXISTS (SELECT 1 FROM ")
+                    .push(ident(table))
+                    .push(format!(" AS q{next} WHERE {reference} = q{level}.id AND "));
+            }
             if let Some((field, key)) = restriction(organization)? {
                 sql.push(format!("q{next}.{} = ", ident(field.column)));
                 bind_key(sql, key);
                 sql.push(" AND ");
             }
-            predicate(sql, dialect, organization, child, next)?;
+            predicate(sql, dialect, organization, child, next, target)?;
+            if self_read {
+                sql.push(") AS matched");
+            }
             sql.push(")");
         }
     }
@@ -956,7 +993,7 @@ impl<M: Model> Query<M> {
         id: M::Id,
         expected: Option<Revision>,
     ) -> Result<()> {
-        self.predicates(sql, dialect)?;
+        self.write_predicates(sql, dialect)?;
         sql.push(" AND q0.id = ");
         bind_key(sql, id.object_id());
         match (

@@ -262,6 +262,8 @@ let matched = tx.update_where(&available, vec![
 - [열과 식](../crates/nuages/src/data/query/change.rs)은 `i64` 덧셈·뺄셈·곱셈, 같은 타입의 `Decimal` 덧셈·뺄셈과 `ValueExpr::when(condition, yes, no)`를 지원한다. `Column::expr()`는 현재 열을, `ValueExpr::literal(value)`는 상수를 뜻한다. 다른 행을 읽는 CASE 조건과 INSERT의 열 계산은 거부한다.
 - MySQL과 다른 DB에서 같은 결과를 얻기 위해 한 UPDATE 안에서 **함께 바꾸는 다른 열**을 참조하지 않는다. 자기 열을 기준으로 계산하는 것은 가능하다. 범위 초과를 반올림하거나 남은 수량을 자동으로 0에 맞추지 않는다.
 
+- [하위 폴더를 조건으로 부모 변경하기](../crates/nuages/tests/storage/expr_update.rs)처럼 변경 대상과 관계 필터의 테이블이 같을 수 있다. 이때 SQLite와 MySQL은 한 SQL 문장 안에서 조건을 만족하는 부모 키를 먼저 구한다. NULL 참조는 제외하므로 자식이 없는 행을 고르는 부정 조건도 유지된다. 여러 문장으로 나뉜 대량 변경은 각 문장이 실행될 때 조건을 다시 평가한다.
+
 #### 그룹 집계
 
 [행사별 보고서](../crates/nuages/tests/storage/reports.rs)는 저장 서비스에서 조직을 선택하고 공개된 발표만 집계한다. `tx.aggregate(&visible, totals)`는 전체 한 행을 반환하고 `tx.grouped`는 선택한 키와 지표를 튜플로 반환한다. 열 이름은 모델 선언에서 가져오고 지표에는 `named`로 중복되지 않는 별칭을 줄 수 있다.
