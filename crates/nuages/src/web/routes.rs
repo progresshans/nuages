@@ -296,11 +296,22 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
         let mut methods = MethodRouter::new();
         let mut allow = vec!["OPTIONS".to_owned()];
         let mut cross_origin = Vec::new();
+        // Axum handles HEAD by calling GET by default. A link preview must
+        // not redeem the browser's one-use authorization code.
+        #[cfg(feature = "github")]
+        let callback = routes.iter().any(|ep| {
+            matches!(
+                ep.spec,
+                Some(Operation::Github(crate::spec::Github::Callback))
+            )
+        });
+        #[cfg(not(feature = "github"))]
+        let callback = false;
         for ep in routes {
             let filter = MethodFilter::try_from(ep.method.clone())
                 .map_err(|_| Error::Invalid("HTTP method"))?;
             allow.push(ep.method.to_string());
-            if ep.method == Method::GET {
+            if ep.method == Method::GET && !callback {
                 allow.push("HEAD".to_owned())
             }
             if state.cors.configured(&ep.name) {
@@ -317,6 +328,12 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
             });
         }
         let allowed = Arc::<str>::from(allow.join(", "));
+        if callback {
+            let header = allowed.clone();
+            let state = state.clone();
+            methods = methods
+                .head(move |req| dispatch::other(state.clone(), req, Some(header.clone()), None));
+        }
         let cross_origin = super::cors::Preflight::from(cross_origin);
         let header = allowed.clone();
         let fallback_state = state.clone();

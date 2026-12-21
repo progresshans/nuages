@@ -24,6 +24,7 @@
     <div class="account">
       {% if user %}
         <bdi class="username">{{ user.username }}</bdi>
+        {% if urls.github %}<a class="quiet" href="{{ urls.github|local_url }}">{{ t("github_connection") }}</a>{% endif %}
         {% if urls.email_change and kind != 'email_change' %}
         <a class="quiet" href="{{ urls.email_change|local_url }}">{{ t("email_change") }}</a>
         {% endif %}

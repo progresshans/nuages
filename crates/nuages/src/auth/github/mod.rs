@@ -4,7 +4,7 @@
 
 mod provider;
 
-use super::{Accounts, Actor, Auth, Conn, Error, Result, Session, accounts, db, digest, token};
+use super::{Accounts, Auth, Conn, Error, Result, Session, accounts, db, digest, token};
 pub(super) use provider::Provider;
 use serde::Serialize;
 
@@ -133,15 +133,21 @@ impl Auth {
             key: digest("github-session", session.token()),
         })
     }
-
-    async fn github_owner(&self, conn: &mut Conn, session: &Session) -> Result<Actor> {
-        let actor = self.actor_on(conn, session).await?;
-        self.require_recent_staff(conn, session, &actor).await?;
-        Ok(actor)
-    }
 }
 
 impl Flow<'_> {
+    pub(crate) async fn linked(&self) -> Result<bool> {
+        let owner = self.session.actor().ok_or(Error::LoginRequired)?;
+        Ok(db::query_scalar::<i64>(
+            "SELECT user_id FROM nuages_github_identity WHERE site_key = ? AND user_id = ?",
+        )
+        .bind(self.site.as_slice())
+        .bind(owner.id)
+        .fetch_optional(&self.auth.pool)
+        .await?
+        .is_some())
+    }
+
     pub(crate) async fn begin(&self, action: Action) -> Result<String> {
         let owner = action.owner(self.session)?;
         self.auth
@@ -151,7 +157,7 @@ impl Flow<'_> {
         let mut tx = self.auth.pool.begin_write().await?;
         let now = tx.dialect().now();
         if owner.is_some() {
-            self.auth.github_owner(&mut tx, self.session).await?;
+            self.auth.actor_on(&mut tx, self.session).await?;
         }
         // One live intent per session. A second start also supersedes any
         // confirmation already displayed in another tab.
@@ -229,7 +235,7 @@ impl Flow<'_> {
             .await?;
         let mut tx = self.auth.pool.begin_write().await?;
         let id = match owner {
-            Some(_) => self.auth.github_owner(&mut tx, self.session).await?.id,
+            Some(_) => self.auth.actor_on(&mut tx, self.session).await?.id,
             None => self.subject(&mut tx, profile.id).await?,
         };
         let version = self
@@ -351,7 +357,7 @@ impl Flow<'_> {
                 (Some(session), "github.login")
             }
             Action::Link => {
-                self.auth.github_owner(&mut tx, self.session).await?;
+                self.auth.actor_on(&mut tx, self.session).await?;
                 let inserted = db::query(
                     "INSERT INTO nuages_github_identity (site_key, subject_id, user_id) VALUES (?, ?, ?)"
                 )
@@ -377,7 +383,7 @@ impl Flow<'_> {
         let id = self.session.actor().ok_or(Error::LoginRequired)?.id;
         self.auth.verify_current_password(id, password).await?;
         let mut tx = self.auth.pool.begin_write().await?;
-        self.auth.github_owner(&mut tx, self.session).await?;
+        self.auth.actor_on(&mut tx, self.session).await?;
         let deleted =
             db::query("DELETE FROM nuages_github_identity WHERE site_key = ? AND user_id = ?")
                 .bind(self.site.as_slice())
