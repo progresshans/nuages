@@ -4,12 +4,13 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess as sp
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,6 +27,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db verify pg [mysql ...]        한 번 빌드한 제품 검사로 격리 DB 비교
            [--board] [--shop] [--migrations] [--types] [--queries]  필요한 검사만 선택
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
+./db rehearse sqlite [pg mysql]   임시 앱의 비가역 변경 전 백업을 별도 DB에 복원
 ./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
 ./db stop   all                   이 프로젝트의 DB만 모두 종료
 
@@ -75,14 +77,21 @@ def url(name, addr, user, password):
 
 
 def sql(name, role, statement):
-    return compose("exec", "-T", name, "sh", "/opt/rwf/client.sh", role,
-                   input=statement + "\n", stdout=sp.PIPE).stdout
+    # An administrative diagnostic may include CREATE ROLE and its password.
+    try:
+        return compose("exec", "-T", name, "sh", "/opt/rwf/client.sh", role,
+                       input=statement + "\n", stdout=sp.PIPE,
+                       stderr=sp.PIPE if role == "admin" else None).stdout
+    except sp.CalledProcessError:
+        if role == "admin":
+            raise SystemExit(f"{name} 임시 DB 또는 계정 관리 실패") from None
+        raise
 
 
 @contextmanager
-def isolated(name):
+def isolated(name, *, sqlite_root=None):
     if name == "sqlite":
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=sqlite_root) as tmp:
             path = Path(tmp) / "test.sqlite3"
             yield "sqlite://" + quote(str(path)) + "?mode=rwc", path, None
         return
@@ -137,26 +146,17 @@ def test(name, command):
     print(f"{name} 생성·열 추가·기존 값·롤백 확인 완료")
 
 
-def verify(names):
-    """Compile one set of product tests and run each on disposable databases."""
-    choices = {"--board": ("board", "flows", "portability::"),
-               "--shop": ("shop", "commerce", "shop_on_isolated_database"),
-               "--migrations": ("nuages", "nuages", "data::migration::")}
-    default = list(choices.values())
-    choices["--queries"] = ("nuages", "storage", "query_flow::")
-    choices["--types"] = ("agenda", "agenda", "portable::")
-    choices["--workload"] = ("shop", "commerce", "workload::")
-    selected = [choices[key] for key in choices if key in names] or default
-    names = list(dict.fromkeys(n for n in names if n not in choices))
-    if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations] [--types] [--queries]")
+def build_tests(names, selected, extra_features=()):
+    """One Cargo invocation for every selected driver and test target."""
     engines = {n: "pg" if n.startswith("pg") else "mysql" if n.startswith("mysql")
                else "sqlite" for n in names}
     for name in names:
         if name != "sqlite":
+            if not PROJECT.is_file():
+                raise SystemExit(f"먼저 ./db up {name} 을 실행하세요.")
             endpoint(name)
     args = ["cargo", "test", "--locked", "--no-run", "--message-format=json-render-diagnostics"]
-    features = set()
+    features = set(extra_features)
     for package in dict.fromkeys(p for p,_,_ in selected):
         args.extend(["-p", package])
         for engine in engines.values():
@@ -171,6 +171,23 @@ def verify(names):
         item = json.loads(line)
         if item.get("executable") and item.get("profile", {}).get("test"):
             binaries[item["target"]["name"]] = item["executable"]
+    return engines, binaries
+
+
+def verify(names):
+    """Compile one set of product tests and run each on disposable databases."""
+    choices = {"--board": ("board", "flows", "portability::"),
+               "--shop": ("shop", "commerce", "shop_on_isolated_database"),
+               "--migrations": ("nuages", "nuages", "data::migration::")}
+    default = list(choices.values())
+    choices["--queries"] = ("nuages", "storage", "query_flow::")
+    choices["--types"] = ("agenda", "agenda", "portable::")
+    choices["--workload"] = ("shop", "commerce", "workload::")
+    selected = [choices[key] for key in choices if key in names] or default
+    names = list(dict.fromkeys(n for n in names if n not in choices))
+    if not names or not set(names).issubset((*SERVERS, "sqlite")):
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations] [--types] [--queries]")
+    engines, binaries = build_tests(names, selected)
 
     def passed(name, binary, result):
         print(f"[{name} {binary}]\n{result.stdout.rstrip()}", flush=True)
@@ -202,6 +219,104 @@ def verify(names):
     return 0 if all(results) else 1
 
 
+def sqlite_backup(source, destination):
+    import sqlite3
+    # Never open a missing source or silently replace an existing database.
+    destination.touch(mode=0o600, exist_ok=False)
+    try:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
+                closing(sqlite3.connect(destination.as_uri() + "?mode=rw", uri=True)) as dst:
+            src.backup(dst)
+            if (dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                    or dst.execute("PRAGMA foreign_key_check").fetchone() is not None):
+                raise SystemExit("SQLite 복사본의 무결성 또는 참조 검사 실패")
+    except sqlite3.Error:
+        raise SystemExit(f"SQLite {sqlite3.sqlite_version} 온라인 백업 또는 복원 실패") from None
+
+
+def transfer(name, db, mode, dump=""):
+    # The small synthetic SQL dump stays in memory. It contains password
+    # hashes. Neither its contents nor driver diagnostics go to the terminal.
+    _, user, password = db
+    try:
+        result = compose("exec", "-T", name, "sh", "/opt/rwf/client.sh", "test", mode,
+                         input=f"{user}\n{password}\n{dump}", stdout=sp.PIPE, stderr=sp.PIPE)
+    except sp.CalledProcessError as exc:
+        raise SystemExit(f"{name} {mode} 실패 (종료 코드 {exc.returncode})") from None
+    if mode == "dump" and not result.stdout.strip():
+        raise SystemExit(f"{name} 백업이 비어 있습니다.")
+    return result.stdout
+
+
+def copy_app(source, destination):
+    for directory in ("migrations", ".local/media"):
+        shutil.copytree(source / directory, destination / directory)
+
+
+def drill(name, engine, command, root):
+    password = secrets.token_hex(20)
+
+    def workspace(db):
+        if engine == "sqlite":
+            return db[1].parent
+        path = root / db[1]
+        path.mkdir(mode=0o700)
+        return path
+
+    def stage(step, db, cwd):
+        print(f"[{name}] {step}", flush=True)
+        result = sp.run(command, cwd=cwd, text=True, stdout=sp.PIPE, stderr=sp.STDOUT,
+                        env={**os.environ, "DATABASE_URL": db[0], "NUAGES_TEST_ENGINE": engine,
+                             "NUAGES_REHEARSE_STEP": step, "NUAGES_REHEARSE_PASSWORD": password})
+        if result.returncode or not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
+            # Only expose an assertion location or error category.
+            at = re.search(r"restore\.rs:\d+:\d+|^Error: [A-Z][A-Za-z]+", result.stdout, re.M)
+            location = f" ({at.group()})" if at else ""
+            raise SystemExit(f"{name} {step} 실패{location}")
+
+    with isolated(name, sqlite_root=root) as source:
+        original = workspace(source)
+        stage("seed", source, original)
+        # The app and job worker are stopped between stages.
+        snapshot = root / "snapshot"
+        copy_app(original, snapshot)
+        print(f"[{name}] backup", flush=True)
+        if engine == "sqlite":
+            sqlite_backup(source[1], snapshot / "backup.sqlite3")
+        else:
+            dump = transfer(name, source, "dump")
+        stage("upgrade", source, original)
+        try:
+            with isolated(name, sqlite_root=root) as target:
+                if source[1] == target[1]:
+                    raise SystemExit("복원 대상은 원본과 달라야 합니다.")
+                recovered = workspace(target)
+                copy_app(snapshot, recovered)
+                print(f"[{name}] restore", flush=True)
+                if engine == "sqlite":
+                    sqlite_backup(snapshot / "backup.sqlite3", target[1])
+                else:
+                    transfer(name, target, "restore", dump)
+                stage("check-restore", target, recovered)
+        finally:
+            # Dispose of only the target first, even after failed import.
+            # The advanced source must still work without it.
+            stage("check-source", source, original)
+
+
+def rehearse(names):
+    names = list(dict.fromkeys(names))
+    if not names or not set(names).issubset((*SERVERS, "sqlite")):
+        raise SystemExit("사용법  ./db rehearse sqlite [pg mysql ...]")
+    test = "restore::rehearse"
+    engines, binaries = build_tests(names, [("nuages", "storage", test)], ["nuages/images"])
+    command = [binaries["storage"], "--ignored", "--exact", test]
+    for name in names:
+        with tempfile.TemporaryDirectory(prefix="nuages-rehearse-") as tmp:
+            drill(name, engines[name], command, Path(tmp).resolve())
+        print(f"[{name}] 원래 앱 복원 및 변경 후 원본 보존 확인 완료", flush=True)
+
+
 def main(args):
     if not args or args[0] in ("-h", "--help", "help"):
         print(HELP)
@@ -213,6 +328,8 @@ def main(args):
     names = [ALIASES.get(n, n) for n in names]
     if action == "verify":
         return verify(names)
+    if action == "rehearse":
+        return rehearse(names)
     if action == "test" and names == ["sqlite"]:
         return test("sqlite", command)
     stop_all = action == "stop" and names == ["all"]

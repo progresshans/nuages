@@ -106,6 +106,8 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 - 기본 루프는 Mac의 네이티브 Rust와 SQLite다. SQLite는 외부 DB 서버가 필요 없다. 매번 `./db test sqlite`를 선행 명령으로 붙이지 않는다.
 - `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 특정 프로그램 하나를 실행하려면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
 - `./db verify sqlite pg mysql`은 필요한 드라이버를 합친 Cargo 테스트를 한 번 빌드하고 [Board](../examples/board/tests/flows/portability/mod.rs), [Shop](../examples/shop/tests/commerce/main.rs), [서버 DDL 복구](../crates/nuages/src/data/migration/server/tests.rs)를 실행한다. `--board`·`--shop`·`--migrations`로 필요한 묶음만 고른다. [Agenda 모델 타입](../examples/agenda/tests/types/portable.rs)은 `--types`, [조회·저장 서비스](../crates/nuages/tests/storage/query_flow.rs)는 `--queries`로 선택한다. 함께 필요하면 두 옵션을 한 명령에 넣는다. 일반 `cargo test`는 격리 DB용 검사를 생략한다. 실행할 검사가 발견되지 않거나 하나라도 실패하면 `verify`가 실패한다.
+
+- 백업·복원 절차를 바꿀 때는 [이전 버전 복원](OPERATIONS.md#이전-버전으로-복원하는-연습)을 `./db rehearse mysql`처럼 해당 엔진에서 실행한다. 일상적인 `verify`에는 포함하지 않는다.
 - DB 한 종류에서만 달라지는 동작은 그 엔진에서 재현한다. 공통 저장 동작을 세 엔진에 구현한 뒤에는 같은 구성의 테스트 파일을 재사용한다. DB 서버 버전이 추가돼도 매번 빌드하지 않는다. 인증 캐시·최초 설치·서버 설정을 보는 경우에만 별도의 새 환경을 준비한다.
 - 로컬에서 지나간 대표 사례를 근거로 실행하지 않은 Linux, 다른 서버 버전이나 다른 기능 구성을 성공으로 표시하지 않는다. 원격에서는 해당 러너의 서비스와 접속 설정을 사용하고 macOS용 OrbStack을 요구하지 않는다.
 
