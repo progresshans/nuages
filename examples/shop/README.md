@@ -70,12 +70,23 @@ print(post(root + "orders/", order))
 | `POST orders/with-image/` | `multipart/form-data`로 같은 JSON을 문자열 필드 `data`에, 정적 JPEG 또는 PNG 한 장을 `file`에 보낸다. |
 | `GET orders/?page=1`, `GET orders/{id}/` | 본인의 주문 목록과 상세 영수증 |
 | `GET orders/{id}/image/`, `GET orders/{id}/thumb/` | 본인 주문의 화면용 이미지와 축소본 |
+| `GET approvals/?page=1` | 승인 대기 건수와 주문별 금액 요약 |
+| `GET orders/{id}/approval/` | 주문 합계·통화, 승인 여부와 현재 사용자의 승인 가능 여부 |
+| `POST orders/{id}/approval/` | 앞서 본 `{"approval_version":"…"}`을 보내 주문 합계를 한 번 승인한다. |
 
 활성 회원만 해당 조직의 상품을 읽을 수 있다. 주문 생성과 재전송에는 `can_order`가 필요하다. 구매 권한만 회수된 회원은 기존 영수증을 계속 읽을 수 있다. 다른 조직의 상품이나 다른 회원의 주문·이미지는 404다. 조직은 경로에서 선택하고 구매자는 인증한 계정으로 정한다. 요청에 구매자·가격·합계를 지정할 수 없다.
 
 [회원 확인](src/catalog.rs)은 `cmd.membership(org, Membership::USER, Membership::ACTIVE)`로 현재 계정의 가입 행을 읽는다. GET은 `ctx.snapshot()`을 사용해 자격과 목록·관계·첨부 정보를 한 시점에서 확인한다. 쓰기는 가입 행을 잠근다. 그 잠금을 기다리던 주문은 먼저 커밋된 회원 자격 회수가 반영되면 404로 종료한다. 다른 조직의 자격은 별도로 확인한다. [두 조직의 권한·대기 중 주문 검사](tests/commerce/membership.rs)
 
 목록은 페이지마다 20건과 다음 페이지 유무를 반환한다. 상위 행을 먼저 조회한 뒤 해당 페이지의 키로 분류·태그 또는 주문 항목을 묶어 조회한다. 같은 조직 안에서 상품 코드는 고유해야 한다. 분류·태그·주문 항목의 조직 일치는 복합 외래키로도 검사한다. 색인에 쓰는 상품 코드·분류명·태그명·조직 슬러그에는 이 예제에서 128자 상한을 두었다. 전체 값을 복합 색인에 넣을 수 있도록 [모델 선언](src/models.rs)에서 조정한다.
+
+## 조직별 주문 승인
+
+기존 DB는 위의 마이그레이션 명령으로 `Membership.approval_role`과 `Purchase.approved_by`를 추가한다. 기존 회원에게 새 권한이 생기지 않는다. `viewer`와 `approver`만 해당 조직의 [승인 대기 목록과 금액](src/approval.rs)을 읽고, `approver`만 다른 사람이 만든 주문을 승인할 수 있다. 구매자 정보·항목·첨부는 검토용 응답에 포함하지 않는다.
+
+화면도 사용하려면 주문을 만든 뒤 `examples/shop`에서 서버를 `cargo run --features html -- run`으로 다시 실행한다. 브라우저에서 `/auth/signup/`으로 구매자와 다른 개발 계정 `reviewer`를 만들고 별도 터미널에서 `cargo run --features html -- seed-approver reviewer`를 실행한다. 이 로컬 명령은 `demo` 조직의 새 회원만 추가한다. 기존 회원의 권한을 바꾸거나 자격을 되살리지 않는다. `/auth/login/`에서 로그인한 뒤 출력된 `organization_id`를 넣어 `/organizations/{org}/approvals/`를 연다.
+
+[화면과 API](src/routes/approvals.rs)는 같은 제출 검증과 승인 명령을 쓴다. `approval_version`은 조직·주문·통화·합계·승인 상태를 비교하는 값이다. 쓰기 시 현재 회원과 주문을 잠가 권한과 값을 다시 확인한다. 자격을 회수하면 404, 조회자나 본인 주문의 승인은 403, 이전 화면이나 중복 승인은 409다. 응답이 유실되면 승인 상태를 다시 조회한다. 주문 생성 감사는 1회차이고 승인 감사는 2회차다. 조직과 담당자가 기록되고 알림 대기까지 함께 커밋된다.
 
 ## 금액, 재전송과 실패 처리
 
@@ -88,3 +99,5 @@ print(post(root + "orders/", order))
 ## 검사
 
 저장소 루트에서 `cargo test -p shop --test commerce`는 격리된 SQLite 파일을 사용한다. 서버 DB까지 확인할 때는 준비한 엔진을 골라 `./db verify sqlite pg mysql --shop`으로 [같은 사용자 흐름](tests/commerce/main.rs)을 실행한다. 각 실행은 별도 임시 DB를 사용한다. 시나리오에는 조직 간 참조 거부, 같은 키의 동시 재전송, 마지막 재고 경쟁, 거래 롤백과 재시작 후 영수증·첨부 조회가 포함된다.
+
+`cargo test -p shop --features html --test commerce`는 [두 조직의 승인 검사](tests/commerce/approval.rs)에 브라우저 폼을 포함한다. 한 조직에서 권한 회수 중 대기한 변경과 이전 폼이 거부된 후에도 다른 조직의 조회는 유지된다.

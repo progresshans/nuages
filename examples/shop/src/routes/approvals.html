@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block title %}{{ 'Pending orders' if en else '승인 대기 주문' }} · #{{ page.org }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <div>
+    <p class="byline">{{ 'Organization' if en else '조직' }} #{{ page.org }}</p>
+    <h1>{{ 'Pending orders' if en else '승인 대기 주문' }}</h1>
+  </div>
+  <span class="status draft">{{ page.count }}{{ ' pending' if en else '건 대기 중' }}</span>
+</header>
+{% for row in page.items %}
+<article class="entry">
+  <div>
+    <h2><a href="{{ row.url|local_url }}">{{ 'Order' if en else '주문' }} #{{ row.order.id }}</a></h2>
+    <p class="byline">{{ row.order.currency }} {{ row.order.total_minor }}
+      {% if row.order.currency != "KRW" %}{{ '(minor units)' if en else '(최소 단위)' }}{% endif %}
+    </p>
+  </div>
+  <small class="quiet">{{ ('Review' if en else '검토') if row.order.can_approve else ('View only' if en else '조회 전용') }} {{ ui.icon("next") }}</small>
+</article>
+{% else %}
+<div class="empty">
+  <h2>{{ 'No pending orders on this page.' if en else '이 페이지에 승인 대기 주문이 없습니다.' }}</h2>
+</div>
+{% endfor %}
+{% if page.prev or page.next %}
+<nav class="pager" aria-label="{{ 'Pages' if en else '페이지 이동' }}">
+  {% if page.prev %}<a href="{{ page.prev|local_url }}">{{ 'Previous' if en else '이전' }}</a>{% endif %}
+  <span aria-current="page">{{ page.number }}</span>
+  {% if page.next %}<a href="{{ page.next|local_url }}">{{ 'Next' if en else '다음' }}</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

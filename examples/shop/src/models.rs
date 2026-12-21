@@ -24,6 +24,9 @@ pub struct Membership {
     pub active: bool,
     #[column(default = false)]
     pub can_order: bool,
+    // Existing members keep only their previous catalog and order rights.
+    #[column(max_len = 8)]
+    pub approval_role: Option<String>,
 }
 
 #[derive(Model)]
@@ -99,6 +102,8 @@ pub struct Purchase {
     #[column(min = 0)]
     pub total_minor: i64,
     pub has_image: bool,
+    #[column(on_delete = Restrict)]
+    pub approved_by: Option<Ref<User>>,
 }
 
 #[derive(Model)]

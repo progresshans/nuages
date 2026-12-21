@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% set order = page.order %}
+{% block title %}{{ 'Order review' if en else '주문 검토' }} #{{ order.id }}{% endblock %}
+{% block main %}
+<article class="reader">
+  <div class="reader-bar">
+    <a class="back" href="{{ page.queue|local_url }}">{{ ui.icon("back") }}{{ 'Pending orders' if en else '승인 대기 주문' }}</a>
+    {% if order.approved %}
+    <span class="status live">{{ 'Approved' if en else '승인 완료' }}</span>
+    {% else %}
+    <span class="status draft">{{ 'Pending' if en else '승인 대기' }}</span>
+    {% endif %}
+  </div>
+  <header>
+    <h1>{{ 'Order' if en else '주문' }} #{{ order.id }}</h1>
+    <p class="byline">{{ 'Organization' if en else '조직' }} #{{ order.organization_id }}</p>
+  </header>
+  <dl class="attributes">
+    <div>
+      <dt>{{ 'Order total' if en else '주문 합계' }}</dt>
+      <dd><strong>{{ order.currency }} {{ order.total_minor }}</strong>
+        {% if order.currency != "KRW" %}{{ '(minor units)' if en else '(최소 단위)' }}{% endif %}
+      </dd>
+    </div>
+  </dl>
+  {% if order.can_approve %}
+  <form class="fields" method="post" action="{{ page.action|local_url }}">
+    {{ ui.csrf_input() }}
+    <input type="hidden" name="approval_version" value="{{ order.approval_version }}">
+    <p id="check">{{ 'Check the organization and order total. Approval is final.' if en else '조직과 주문 합계를 확인하세요. 승인한 주문은 되돌릴 수 없습니다.' }}</p>
+    <div class="form-actions">
+      <button class="button" type="submit" aria-describedby="check">{{ ui.icon("check") }}{{ 'Approve order' if en else '주문 승인' }}</button>
+      <a class="quiet" href="{{ page.queue|local_url }}">{{ 'Cancel' if en else '취소' }}</a>
+    </div>
+  </form>
+  {% elif not order.approved %}
+  <p class="notice">{{ 'You can view this order. Another reviewer must approve it.' if en else '조회만 가능한 주문입니다. 다른 승인 담당자가 승인할 수 있습니다.' }}</p>
+  {% endif %}
+</article>
+{% endblock %}
