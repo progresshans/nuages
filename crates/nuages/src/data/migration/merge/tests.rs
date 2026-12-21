@@ -9,6 +9,8 @@ use crate::{
 use std::{collections::BTreeMap, ffi::OsString, fs, path::Path};
 use tempfile::{TempDir, tempdir};
 
+mod constraints;
+
 #[derive(Model)]
 #[model(name = "catalog.Tag", table = "catalog_tag")]
 struct Notes {

@@ -11,7 +11,7 @@ Run with cargo run -- <command> in the project root.
   migrations make | plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
   migrations merge <incoming-migrations> [--write]
-      Preview additions from an unapplied branch, or append one new history file
+      Preview additions or one independent key or CHECK file, then append missing changes
   migrations backfill plan|status <model> <from> <to>
   migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
       For two integer inputs replace <from> with --sum <left> <right> or --product <left> <right>.
