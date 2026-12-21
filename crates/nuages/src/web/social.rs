@@ -1,5 +1,6 @@
-//! The router applies normal Origin and CSRF checks to all three POSTs.
+//! The router applies normal Origin and CSRF checks to every POST.
 //! The provider GET may leave a pending confirmation but never signs in.
+mod methods;
 use super::{BodyKind, Context, Endpoint, Format, Response, account};
 use crate::{
     Error, Result,
@@ -11,6 +12,7 @@ use crate::{
     spec::{Operation, SocialStep},
 };
 use axum::http::Method;
+pub(super) use methods::register_methods;
 use serde_json::{Value, json};
 
 pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind) {
@@ -186,11 +188,14 @@ async fn pending(ctx: Context, kind: Kind) -> Result<Response> {
 }
 
 fn action(ctx: &Context) -> Result<Action> {
-    match input::required(&ctx.data, "action")? {
-        "login" => Ok(Action::Login),
-        "link" => Ok(Action::Link),
-        _ => Err(Error::field("action", "invalid_input")),
-    }
+    Action::parse(input::required(&ctx.data, "action")?)
+}
+
+fn password(ctx: &Context) -> Result<Option<&str>> {
+    ctx.data
+        .contains_key("password")
+        .then(|| input::required(&ctx.data, "password"))
+        .transpose()
 }
 
 async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
@@ -212,21 +217,26 @@ async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
         SocialStep::Confirm => {
             let action = action(&ctx)?;
             let password = match action {
-                Action::Login => {
+                Action::Login | Action::Reauth => {
                     input::only(&ctx.data, &["action", "ticket"])?;
                     None
                 }
                 Action::Link => {
                     input::only(&ctx.data, &["action", "ticket", "password"])?;
-                    Some(input::required(&ctx.data, "password")?)
+                    password(&ctx)?
                 }
             };
-            flow.confirm(action, input::required(&ctx.data, "ticket")?, password)
-                .await?
+            let session = flow
+                .confirm(action, input::required(&ctx.data, "ticket")?, password)
+                .await?;
+            if matches!(action, Action::Reauth) {
+                return Ok(Response::empty());
+            }
+            session
         }
         SocialStep::Unlink => {
             input::only(&ctx.data, &["password"])?;
-            flow.unlink(input::required(&ctx.data, "password")?).await?;
+            flow.unlink(password(&ctx)?).await?;
             None
         }
         _ => return Err(Error::Internal),

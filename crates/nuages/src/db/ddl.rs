@@ -67,6 +67,39 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
             );
         }
         #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+        "social_access" if source.trim() == crate::auth::social::ACCESS_SCHEMA.trim() => {
+            table(
+                "nuages_social_intent",
+                format!(
+                    "state_hash {binary} NOT NULL PRIMARY KEY,
+                 purpose {text} NOT NULL,
+                 address {text},
+                 email_proof {binary} UNIQUE,
+                 expires_at BIGINT NOT NULL"
+                ),
+                Some(("nuages_intent_expiry", "expires_at")),
+            );
+            table(
+                "nuages_social_fresh",
+                format!(
+                    "session_key {binary} NOT NULL PRIMARY KEY,
+                 user_id BIGINT NOT NULL,
+                 auth_version BIGINT NOT NULL,
+                 expires_at BIGINT NOT NULL"
+                ),
+                Some(("nuages_fresh_expiry", "expires_at")),
+            );
+            table(
+                "nuages_social_recovery",
+                format!(
+                    "user_id BIGINT NOT NULL PRIMARY KEY,
+                 verifier {binary} NOT NULL UNIQUE,
+                 auth_version BIGINT NOT NULL"
+                ),
+                None,
+            );
+        }
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         "github_login" | "oidc_login" => {
             // A numeric GitHub ID is already part of installed histories.
             // Use a fixed binary key for the OIDC issuer/subject pair.

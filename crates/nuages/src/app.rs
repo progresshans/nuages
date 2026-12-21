@@ -472,6 +472,10 @@ impl App {
             if accounts.oidc_enabled() {
                 migrations = migrations.module("oidc_login", crate::auth::social::OIDC_SCHEMA);
             }
+            #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+            if accounts.social_providers().next().is_some() {
+                migrations = migrations.module("social_access", crate::auth::social::ACCESS_SCHEMA);
+            }
             web::register_accounts(&mut reg.endpoints, accounts, html);
         }
         #[cfg(feature = "images")]

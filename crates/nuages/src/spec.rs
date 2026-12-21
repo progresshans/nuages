@@ -3,7 +3,7 @@
 #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
 mod social;
 #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
-pub(crate) use social::SocialStep;
+pub(crate) use social::{MethodStep, SocialStep};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -50,6 +50,8 @@ impl Fields {
 pub(crate) enum Operation {
     #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
     Social(auth::social::Kind, SocialStep),
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+    Methods(MethodStep),
     Session,
     Login,
     Signup,
@@ -418,6 +420,17 @@ fn success(status: &str, schema: Value) -> Value {
     json!({(status):{"description":"Success","content":{"application/json":{"schema":schema}}}})
 }
 
+fn session(uuid_account: bool) -> Value {
+    json!({
+        "type":"object","required":["user","csrf"],"additionalProperties":false,
+        "properties":{"user":{"anyOf":[account(&["id","username"],uuid_account),{"type":"null"}]},"csrf":{"type":"string"}}
+    })
+}
+
+fn password_field(minimum: usize) -> Value {
+    json!({"type":"string","format":"password","writeOnly":true,"minLength":minimum})
+}
+
 fn parameter(name: &str, location: &str, required: bool, schema: Value) -> Value {
     json!({"name":name,"in":location,"required":required,"schema":schema})
 }
@@ -462,7 +475,8 @@ impl Operation {
     fn method(&self) -> Method {
         match self {
             #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
-            Self::Social(_, SocialStep::Pending | SocialStep::Callback) => Method::GET,
+            Self::Social(_, SocialStep::Pending | SocialStep::Callback)
+            | Self::Methods(MethodStep::List) => Method::GET,
             Self::Session | Self::List { .. } | Self::Detail(_) => Method::GET,
             Self::Service(api) => api.method.clone(),
             Self::Delete(_) => Method::DELETE,
@@ -502,8 +516,7 @@ impl Operation {
             } else {
                 accounts.minimum_password_chars()
             };
-            let password =
-                json!({"type":"string","format":"password","writeOnly":true,"minLength":min});
+            let password = password_field(min);
             fields.insert("password".into(), password.clone());
             if matches!(self, Self::Confirm)
                 || (matches!(self, Self::Signup | Self::EmailSignup)
@@ -520,17 +533,14 @@ impl Operation {
         json!({"type":"object","additionalProperties":false,"properties":fields,"required":required})
     }
 
-    fn responses(&self, uuid_account: bool) -> Value {
+    fn responses(&self, accounts: Option<&Accounts>) -> Value {
+        let uuid_account = accounts.is_some_and(Accounts::uses_uuid);
         match self {
             #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
             Self::Social(_, step) => step.responses(uuid_account),
-            Self::Session | Self::Login => success(
-                "200",
-                json!({
-                    "type":"object","required":["user","csrf"],"additionalProperties":false,
-                    "properties":{"user":{"anyOf":[account(&["id","username"],uuid_account),{"type":"null"}]},"csrf":{"type":"string"}}
-                }),
-            ),
+            #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+            Self::Methods(step) => step.responses(),
+            Self::Session | Self::Login => success("200", session(uuid_account)),
             Self::Service(api) => {
                 use crate::route::Output;
                 let schema = match &api.output {
@@ -539,7 +549,7 @@ impl Operation {
                     Output::List(fields) => page(fields),
                     Output::Html => return Value::Null,
                     #[cfg(feature = "images")]
-                    Output::Image => return Self::Image.responses(uuid_account),
+                    Output::Image => return Self::Image.responses(accounts),
                 };
                 let mut responses = success("200", schema.clone());
                 if api.created {
@@ -706,10 +716,16 @@ impl Operation {
             _ => {}
         }
         operation["parameters"] = params.into();
-        let mut responses = self.responses(accounts.is_some_and(Accounts::uses_uuid));
+        let mut responses = self.responses(accounts);
         #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
-        if let Self::Social(kind, step) = self {
-            step.describe(*kind, &mut operation, &mut responses);
+        match self {
+            Self::Social(kind, step) => step.describe(*kind, &mut operation, &mut responses),
+            Self::Methods(step) => step.describe(
+                accounts.ok_or(Error::Internal)?,
+                &mut operation,
+                &mut responses,
+            ),
+            _ => {}
         }
         if matches!(self, Self::Create(..) | Self::Update(_) | Self::Action(_)) {
             responses["204"] = json!({"description":"Operation committed; result is outside the caller's read scope"});
