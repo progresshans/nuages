@@ -262,8 +262,12 @@ fn require_table(model: &str, expected: &Table, actual: &Table, reason: &str) ->
         || expected.scope != actual.scope
         || expected.indexes != actual.indexes
         || expected.unique != actual.unique
+        || expected.checks != actual.checks
     {
-        return Err(conflict(model, "different table, scope or keys"));
+        return Err(conflict(
+            model,
+            "different table, scope, keys or CHECK constraints",
+        ));
     }
     for column in &expected.columns {
         let name = &column.name;

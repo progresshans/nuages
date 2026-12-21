@@ -1,7 +1,7 @@
 //! Only persisted attributes belong in migration history. A form label, input
 //! rule, or resource policy cannot turn into a database change.
 use super::super::{Kind, Model, OnDelete, Revision};
-use super::HISTORY;
+use super::{CheckExpr, HISTORY};
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,10 +31,25 @@ pub(super) enum Change {
         add: Vec<super::keys::Key>,
         remove: Vec<super::keys::Key>,
     },
+    AlterChecks {
+        model: String,
+        add: Vec<CheckExpr>,
+        remove: Vec<CheckExpr>,
+    },
     Transform {
         model: String,
         edits: Vec<super::upgrade::Edit>,
     },
+}
+
+impl Change {
+    pub(super) fn reversible_version(&self) -> Option<u32> {
+        match self {
+            Self::AlterKeys { .. } => Some(4),
+            Self::AlterChecks { .. } => Some(5),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +72,8 @@ pub(super) struct Table {
     pub unique: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckExpr>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +207,8 @@ impl Table {
             }
         }
         let indexes = groups(M::INDEXES)?;
+        let mut checks = M::checks();
+        checks.sort();
         let mut names = BTreeSet::new();
         let mut columns = Vec::new();
         if fields
@@ -238,6 +257,7 @@ impl Table {
             scope,
             unique,
             indexes,
+            checks,
         })
     }
 
@@ -384,6 +404,7 @@ impl Table {
             }
         }
         columns.extend(self.unique_sql());
+        columns.extend(self.check_sql());
         columns.extend(relations);
         Ok(format!(
             "CREATE TABLE {} ({}) STRICT",
@@ -559,6 +580,7 @@ impl Schema {
                 return Err(Error::Schema("empty model name".into()));
             }
             table.validate_keys()?;
+            table.validate_checks()?;
             register(&table.name, table.sqlite_sql(self)?, true)?;
             for (index, sql) in table.index_sql() {
                 register(&index, sql, false)?;
@@ -612,6 +634,9 @@ impl Schema {
             if let Some(change) = after.key_change(name, before)? {
                 steps.push(change);
             }
+            if before.checks != after.checks {
+                steps.push(after.check_change(name, before));
+            }
         }
         for (name, after) in &self.models {
             if let Some(before) = old.models.get(name) {
@@ -644,11 +669,13 @@ impl Schema {
                 });
             }
         }
-        if steps.iter().any(|c| matches!(c, Change::AlterKeys { .. }))
-            && !steps.iter().all(|c| matches!(c, Change::AlterKeys { .. }))
+        if let Some(version) = steps.iter().find_map(Change::reversible_version)
+            && steps
+                .iter()
+                .any(|step| step.reversible_version() != Some(version))
         {
             return Err(Error::Schema(
-                "record index and unique changes separately from table and column additions".into(),
+                "record model CHECK changes, key changes and table or column additions in separate migrations".into(),
             ));
         }
         Ok(steps)
@@ -660,6 +687,11 @@ impl Schema {
         let mut sql = Vec::new();
         for change in changes {
             match change {
+                Change::AlterChecks { .. } => {
+                    return Err(Error::Schema(
+                        "model CHECK changes require migration format 5".into(),
+                    ));
+                }
                 Change::AlterKeys { .. } => {
                     return Err(Error::Schema(
                         "key changes require migration format 4".into(),

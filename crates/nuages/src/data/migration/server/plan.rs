@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
-    HISTORY, History,
+    CheckExpr, HISTORY, History,
     foreign::Link,
-    keys::DuplicateCheck,
+    keys::ConstraintProbe,
     schema::{Change, Column, Table, ident, module_object},
     upgrade::{Edit, MinimumCheck, minimum_checks},
 };
@@ -41,9 +41,9 @@ pub(super) struct Batch {
     pub ddl_checksum: String,
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
-    pub checks: Vec<DuplicateCheck>,
+    pub checks: Vec<ConstraintProbe>,
     pub inverse: Vec<Step>,
-    pub inverse_checks: Vec<DuplicateCheck>,
+    pub inverse_checks: Vec<ConstraintProbe>,
 }
 
 impl Batch {
@@ -51,7 +51,7 @@ impl Batch {
         if reverse { &self.inverse } else { &self.steps }
     }
 
-    pub fn checks(&self, reverse: bool) -> &[DuplicateCheck] {
+    pub fn checks(&self, reverse: bool) -> &[ConstraintProbe] {
         if reverse {
             &self.inverse_checks
         } else {
@@ -69,7 +69,7 @@ pub(super) struct Step {
 }
 
 pub(super) enum Target {
-    Table,
+    Table(Vec<String>),
     Column(String),
     Index(String),
     #[cfg(feature = "mysql")]
@@ -103,6 +103,15 @@ impl Plan {
             let mut restoring_names = false;
             for op in &entry.operations {
                 match op {
+                    Change::AlterChecks { model, add, remove } => {
+                        steps.extend(check_steps(dialect, &schema.models[model], add, remove)?);
+                        inverse.extend(check_steps(
+                            dialect,
+                            &entry.before.models[model],
+                            remove,
+                            add,
+                        )?);
+                    }
                     Change::AlterKeys { model, add, remove } => {
                         let before = &entry.before.models[model];
                         let after = &entry.after.models[model];
@@ -160,7 +169,13 @@ impl Plan {
                             let sql = sql.trim().trim_end_matches(';').trim();
                             let (object, table) = module_object(sql)?;
                             if table {
-                                steps.push(Step::new(dialect, object, Target::Table, sql, ""));
+                                steps.push(Step::new(
+                                    dialect,
+                                    object,
+                                    Target::Table(vec![]),
+                                    sql,
+                                    "",
+                                ));
                             } else {
                                 let owner = sql
                                     .split_once(" ON ")
@@ -202,6 +217,7 @@ impl Plan {
                         }
                         fields.extend(checks);
                         fields.extend(t.unique_sql());
+                        fields.extend(t.check_sql());
                         let engine = if dialect == Dialect::MySql {
                             INNODB
                         } else {
@@ -212,7 +228,8 @@ impl Plan {
                             ident(&t.name),
                             fields.join(", ")
                         );
-                        steps.push(Step::new(dialect, &t.name, Target::Table, &sql, ""));
+                        let checks = t.checks.iter().map(|c| c.name(t)).collect();
+                        steps.push(Step::new(dialect, &t.name, Target::Table(checks), &sql, ""));
                         for (index, sql) in t.index_sql() {
                             // MySQL installs an exact supporting index and FK
                             // atomically. Avoid creating a second copy here.
@@ -260,14 +277,14 @@ impl Plan {
             // the first removal, and remove it on that exact inverse.
             if restoring_names && !names_installed {
                 names_installed = true;
-                steps.insert(0, Step::new(dialect, SAVED_KEYS, Target::Table,
+                steps.insert(0, Step::new(dialect, SAVED_KEYS, Target::Table(vec![]),
                     &format!("CREATE TABLE {SAVED_KEYS} (migration_id BIGINT NOT NULL,
                         table_name TEXT NOT NULL, column_name TEXT NOT NULL, original_name TEXT NOT NULL,
                         PRIMARY KEY (migration_id, table_name, column_name))"), ""));
                 inverse.push(Step::new(
                     dialect,
                     SAVED_KEYS,
-                    Target::Table,
+                    Target::Table(vec![]),
                     &format!("DROP TABLE {SAVED_KEYS}"),
                     "",
                 ));
@@ -276,8 +293,13 @@ impl Plan {
             for step in &steps {
                 validate_name(&step.table, dialect)?;
                 match &step.target {
-                    Target::Table if !tables.insert(step.table.clone()) => {
-                        return Err(Error::Schema(format!("duplicate table {}", step.table)));
+                    Target::Table(checks) => {
+                        if !tables.insert(step.table.clone()) {
+                            return Err(Error::Schema(format!("duplicate table {}", step.table)));
+                        }
+                        for check in checks {
+                            validate_name(check, dialect)?;
+                        }
                     }
                     Target::Index(name) | Target::Column(name) => {
                         validate_name(name, dialect)?;
@@ -938,6 +960,38 @@ BEGIN
 END;
 $nuages$"
     ))
+}
+
+fn check_steps(
+    dialect: Dialect,
+    table: &Table,
+    add: &[CheckExpr],
+    remove: &[CheckExpr],
+) -> Result<Vec<Step>> {
+    #[cfg(feature = "mysql")]
+    if dialect == Dialect::MySql {
+        return Ok(vec![super::mysql_keys::compile_checks(table, add, remove)?]);
+    }
+    let mut steps = Vec::new();
+    for (adding, rules) in [(false, remove), (true, add)] {
+        for rule in rules {
+            let name = rule.name(table);
+            let action = if adding {
+                format!("ADD {}", rule.declaration(table))
+            } else {
+                format!("DROP CONSTRAINT {}", ident(&name))
+            };
+            let sql = format!("ALTER TABLE {} {action}", ident(&table.name));
+            steps.push(Step::new(
+                dialect,
+                &table.name,
+                Target::Index(name),
+                &sql,
+                "",
+            ));
+        }
+    }
+    Ok(steps)
 }
 
 fn key_steps(

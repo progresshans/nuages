@@ -9,7 +9,7 @@ Run with cargo run -- <command> in the project root.
 
   check | describe | schema init <model>
   migrations make | plan [--reverse] | apply | revert | status
-      Review and revert the last applied reversible index migration
+      Review and revert the last reversible key or check migration
   migrations merge <incoming-migrations> [--write]
       Preview additions from an unapplied branch, or append one new history file
   migrations backfill plan|status <model> <from> <to>

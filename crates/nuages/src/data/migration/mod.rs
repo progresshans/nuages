@@ -1,12 +1,14 @@
 //! One append-only logical history. Engines compile their own DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
 mod backfill;
+mod checks;
 mod foreign;
 mod keys;
 mod merge;
 mod schema;
 mod upgrade;
 pub use backfill::{Backfill, BackfillPlan, BackfillStatus, BackfillStep};
+pub use checks::{CheckExpr, CheckOp, CheckValue};
 pub use upgrade::Upgrade;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;
@@ -172,9 +174,10 @@ impl Migrations {
             let valid = match entry.version {
                 1 => {
                     entry.operations.is_empty()
+                        && entry.after.models.values().all(|t| t.checks.is_empty())
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
-                2 | 4 => entry.statements.is_empty() && entry.operations == operations,
+                2 | 4 | 5 => entry.statements.is_empty() && entry.operations == operations,
                 3 => {
                     entry.statements.is_empty()
                         && upgrade::replay(&history.latest, &entry.after, &operations)?
@@ -186,10 +189,10 @@ impl Migrations {
                 || path != self.path.join(format!("{id:06}.json"))
                 || entry.parent != history.previous()
                 || entry.before != history.latest
-                || entry.reversible != (entry.version == 4)
+                || entry.reversible != matches!(entry.version, 4 | 5)
                 || operations
                     .iter()
-                    .any(|op| matches!(op, Change::AlterKeys { .. }) != entry.reversible)
+                    .any(|op| op.reversible_version() != entry.reversible.then_some(entry.version))
                 || operations.is_empty()
             {
                 return Err(Error::Schema(format!(
@@ -248,17 +251,9 @@ impl Migrations {
             return Ok(None);
         }
         let id = history.entries.len() + 1;
-        let reversible = operations
-            .iter()
-            .all(|op| matches!(op, Change::AlterKeys { .. }));
+        let reversible = operations[0].reversible_version();
         let file = Migration {
-            version: if reversible {
-                4
-            } else if upgrades.is_empty() {
-                2
-            } else {
-                3
-            },
+            version: reversible.unwrap_or(if upgrades.is_empty() { 2 } else { 3 }),
             id,
             parent: history.previous(),
             before: history.latest,
@@ -267,7 +262,7 @@ impl Migrations {
             statements: Vec::new(),
             #[cfg(feature = "sqlite")]
             script: Vec::new(),
-            reversible,
+            reversible: reversible.is_some(),
         };
         self.append(&file).map(Some)
     }
@@ -278,6 +273,16 @@ impl Migrations {
         let mut temp = tempfile::NamedTempFile::new_in(&self.path)?;
         serde_json::to_writer_pretty(&mut temp, file)?;
         temp.write_all(b"\n")?;
+        // A deeply nested expression can exceed the JSON reader's recursion
+        // limit. Never publish a history file that cannot be replayed.
+        if file.version == 5 || file.after.models.values().any(|t| !t.checks.is_empty()) {
+            use std::io::{BufReader, Seek};
+            temp.rewind()?;
+            let _: Migration =
+                serde_json::from_reader(BufReader::new(&mut temp)).map_err(|err| {
+                    Error::Schema(format!("cannot read generated CHECK history: {err}"))
+                })?;
+        }
         temp.as_file().sync_all()?;
         let path = self.path.join(format!("{:06}.json", file.id));
         temp.persist_noclobber(&path).map_err(|err| err.error)?;

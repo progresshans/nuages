@@ -3,6 +3,7 @@
 //! markers, while index edits also verify the unchanged catalog in key_journal.
 mod foreign;
 pub(super) mod key_journal;
+mod model_checks;
 
 use super::super::{
     schema::{Column, ident},
@@ -75,6 +76,11 @@ pub(super) async fn catalog(conn: &mut MySqlConnection, plan: &Plan) -> Result<C
                     return Err(mismatch(0, "unexpected history table"));
                 }
             }
+            let detail = if kind == "constraint" && name.starts_with("nuages_ck_") {
+                model_checks::canonical(&table, &name, &detail)?
+            } else {
+                detail
+            };
             catalog.0.insert(Fact {
                 table,
                 kind,
@@ -91,6 +97,20 @@ impl Step {
     // A prior snapshot must match exactly once we remove the *one* declared
     // operation. Never skip DDL just because an object with its name exists.
     pub(super) fn completed(&self, catalog: &Catalog, before: &str) -> Result<bool> {
+        if let Target::Table(checks) = &self.target {
+            let mut seen = 0;
+            for fact in catalog.0.iter().filter(|f| {
+                f.table == self.table && f.kind == "constraint" && f.name.starts_with("nuages_ck_")
+            }) {
+                if !checks.contains(&fact.name) {
+                    return Ok(false);
+                }
+                seen += 1;
+            }
+            if seen != checks.len() {
+                return Ok(false);
+            }
+        }
         let mut stamp = None;
         let mut previous = Vec::new();
         let extra = if let Target::Column(name) = &self.target {
@@ -118,7 +138,7 @@ impl Step {
                 Target::Transform { edit, column, .. } => {
                     return self.transformed(catalog, before, edit, column);
                 }
-                Target::Table => (fact.kind == "table", true),
+                Target::Table(_) => (fact.kind == "table", true),
                 Target::Column(name) => (
                     fact.kind == "column" && fact.name == *name,
                     fact.kind == "constraint" && extra.as_ref() == Some(&fact.name),

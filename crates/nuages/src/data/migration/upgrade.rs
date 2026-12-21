@@ -394,6 +394,20 @@ fn compile<'a>(
             .models
             .get(model)
             .ok_or_else(|| invalid(model, "model is not registered"))?;
+        for edit in &edits {
+            let modified = match edit {
+                Edit::Rename { from, .. } => from,
+                _ => edit.destination(),
+            };
+            if old.checks.iter().any(|check| check.uses(modified)) {
+                return Err(invalid(
+                    model,
+                    &format!(
+                        "remove the CHECK using {modified} in a separate migration before changing this column"
+                    ),
+                ));
+            }
+        }
         let mapped = match edits.as_slice() {
             [Edit::ForeignKey { column }] => {
                 foreign_key = true;
@@ -430,10 +444,10 @@ fn compile<'a>(
     }
     if operations
         .iter()
-        .any(|op| matches!(op, Change::AlterKeys { .. }))
+        .any(|op| op.reversible_version().is_some())
     {
         return Err(Error::Schema(
-            "record key changes separately from explicit column upgrades".into(),
+            "record key and CHECK changes separately from explicit column upgrades".into(),
         ));
     }
     Ok(operations)

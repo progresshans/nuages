@@ -27,7 +27,7 @@ fn checkpoint(step: &Step, current: &Catalog, completed: bool) -> Result<String>
     let (bound, changed) = keys.checkpoint(&step.table, current)?;
     if completed != changed {
         return Err(Error::Schema(format!(
-            "unexpected index state on {}",
+            "unexpected constraint or index state on {}",
             step.table
         )));
     }
@@ -109,7 +109,10 @@ pub(in crate::data::migration::server) async fn begin(
         .await?
     };
     if result.rows_affected() != 1 {
-        return Err(mismatch(batch.id, "journal changed before index operation"));
+        return Err(mismatch(
+            batch.id,
+            "journal changed before reversible operation",
+        ));
     }
     tx.commit().await.map_err(|_| Error::CommitUnknown)
 }
@@ -146,7 +149,7 @@ pub(super) async fn run(
             if checkpoint(step, current, true)? != before {
                 return Err(mismatch(
                     batch.id,
-                    "index change modified unrelated objects",
+                    "constraint or index change modified unrelated objects",
                 ));
             }
             verify_references(conn, plan, current).await?;
@@ -188,7 +191,10 @@ pub(super) async fn run(
             return super::advance(conn, batch.id, i + 1, true, current).await;
         };
         if result.rows_affected() != 1 {
-            return Err(mismatch(batch.id, "journal changed during index operation"));
+            return Err(mismatch(
+                batch.id,
+                "journal changed during reversible operation",
+            ));
         }
     }
     Ok(())

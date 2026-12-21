@@ -19,6 +19,8 @@ pub use decimal::{Decimal, Rounding};
 pub use document::JsonDocument;
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use migration::{Backfill, BackfillPlan, BackfillStatus, BackfillStep, Migrations, Upgrade};
+#[doc(hidden)]
+pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
 pub use query::{
@@ -186,8 +188,29 @@ pub trait ReadSchema<M: Model> {
 }
 
 /// Derive on a struct with an `id: Key<Self>` or `id: UuidKey<Self>`.
-/// An omitted `#[schema]` opts
-/// into storage only. The default HTTP field set is empty in this case.
+/// An omitted `#[schema]` opts into storage only. The default HTTP field set
+/// is empty in this case. Declare database constraints with `check(...)`.
+///
+/// ```
+/// use nuages::data::{Key, Model};
+/// #[derive(Model)]
+/// #[model(name="events.Room", table="room", crate="nuages",
+///         check(remaining >= 0 && remaining <= capacity),
+///         check(!closed || remaining.is_null() || remaining == 0))]
+/// struct Room {
+///     id: Key<Self>,
+///     capacity: i64,
+///     remaining: Option<i64>,
+///     closed: bool,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use nuages::data::{Key, Model};
+/// #[derive(Model)]
+/// #[model(name="events.Room", table="room", crate="nuages", check(remaining < closed))]
+/// struct Room { id: Key<Self>, remaining: i64, closed: bool }
+/// ```
 pub trait Model: Entity + Sized {
     type Id: RecordKey<Self>;
     const NAME: &'static str;
@@ -200,6 +223,13 @@ pub trait Model: Entity + Sized {
     /// Ordered groups of logical field names, independent of SQL identifiers.
     const UNIQUE: &'static [&'static [&'static str]] = &[];
     const INDEXES: &'static [&'static [&'static str]] = &[];
+
+    /// Model-level database constraints, declared with `#[model(check(...))]`.
+    /// The derive checks storage types, then each migration stores a typed tree.
+    #[doc(hidden)]
+    fn checks() -> Vec<CheckExpr> {
+        Vec::new()
+    }
 
     fn id(&self) -> Self::Id;
     fn revision(&self) -> Option<Revision>;

@@ -1,6 +1,6 @@
-//! Index edits have no user-provided SQL. The same diff, with the snapshots
-//! swapped, supplies the inverse. Only a whole batch of key edits is reversible.
-use super::{Change, Migration, Table, schema::ident};
+//! Reversible constraints use the same diff with swapped snapshots. Check
+//! existing data before attempting either direction.
+use super::{Change, CheckExpr, Migration, Table, schema::ident};
 use crate::{Error, Result, data::Kind, db::Dialect};
 use serde::{Deserialize, Serialize};
 
@@ -126,14 +126,20 @@ impl Table {
     }
 }
 
-pub(super) struct DuplicateCheck {
-    pub sql: String,
-    pub label: String,
-    primary: Kind,
+enum Violation {
+    Duplicate,
+    Check,
 }
 
-impl DuplicateCheck {
-    fn new(table: &Table, key: &Key, dialect: Dialect) -> Result<Self> {
+pub(super) struct ConstraintProbe {
+    pub sql: String,
+    label: String,
+    primary: Kind,
+    violation: Violation,
+}
+
+impl ConstraintProbe {
+    fn unique(table: &Table, key: &Key, dialect: Dialect) -> Result<Self> {
         // Unique keys with a NULL member do not collide on the three engines.
         // Never report the actual key contents (they may be private).
         let mut present = Vec::new();
@@ -167,12 +173,41 @@ impl DuplicateCheck {
             ),
             label: format!("{}({})", table.name, key.columns.join(", ")),
             primary: table.column("id")?.kind,
+            violation: Violation::Duplicate,
         })
+    }
+
+    fn check(table: &Table, expr: &CheckExpr) -> Result<Self> {
+        // CHECK accepts UNKNOWN. Only a false expression selects a bad row.
+        Ok(Self {
+            sql: format!(
+                "SELECT id FROM {} WHERE NOT {} ORDER BY id LIMIT 1",
+                ident(&table.name),
+                expr.sql()
+            ),
+            label: format!("{}.{} {}", table.name, expr.name(table), expr.sql()),
+            primary: table.column("id")?.kind,
+            violation: Violation::Check,
+        })
+    }
+
+    pub fn preview(&self) -> String {
+        let stop = match self.violation {
+            Violation::Duplicate => "duplicate ids are found for",
+            Violation::Check => "a row violates CHECK",
+        };
+        format!("-- Stop if {stop} {}\n{};\n", self.label, self.sql)
     }
 
     pub fn verify(&self, conflict: Option<crate::db::Row>) -> Result<()> {
         let Some(row) = conflict else { return Ok(()) };
         let first = super::diagnostic_id(&row, 0, self.primary)?;
+        if matches!(self.violation, Violation::Check) {
+            return Err(Error::Schema(format!(
+                "CHECK {} failed for row id {first}. Correct the row and retry the migration",
+                self.label
+            )));
+        }
         let last = super::diagnostic_id(&row, 1, self.primary)?;
         Err(Error::Schema(format!(
             "duplicate rows for UNIQUE {} (ids {first} and {last}). Resolve the conflicting rows and retry the migration",
@@ -195,17 +230,21 @@ impl Migration {
         Ok(())
     }
 
-    pub(super) fn checks(&self, dialect: Dialect, reverse: bool) -> Result<Vec<DuplicateCheck>> {
+    pub(super) fn checks(&self, dialect: Dialect, reverse: bool) -> Result<Vec<ConstraintProbe>> {
         let mut checks = Vec::new();
         for operation in &self.operations {
             if let Change::AlterKeys { model, add, remove } = operation {
                 let added = if reverse { remove } else { add };
                 for key in added.iter().filter(|k| k.unique) {
-                    checks.push(DuplicateCheck::new(
+                    checks.push(ConstraintProbe::unique(
                         &self.after.models[model],
                         key,
                         dialect,
                     )?);
+                }
+            } else if let Change::AlterChecks { model, add, remove } = operation {
+                for expr in if reverse { remove } else { add } {
+                    checks.push(ConstraintProbe::check(&self.after.models[model], expr)?);
                 }
             }
         }
