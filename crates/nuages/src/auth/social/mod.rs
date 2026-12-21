@@ -1,6 +1,8 @@
 //! Shared browser intent, explicit identity linking, session issuance and
 //! revocation. Only provider code translates an external proof to a subject.
+mod access;
 mod config;
+pub(crate) const ACCESS_SCHEMA: &str = include_str!("access.sql");
 #[cfg(any(feature = "google", feature = "microsoft"))]
 mod oidc;
 #[cfg(all(
@@ -73,15 +75,33 @@ impl Provider {
 pub(crate) enum Action {
     Login,
     Link,
+    Reauth,
 }
 
 impl Action {
+    fn purpose(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Link => "link",
+            Self::Reauth => "reauth",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Result<Self> {
+        match value {
+            "login" => Ok(Self::Login),
+            "link" => Ok(Self::Link),
+            "reauth" => Ok(Self::Reauth),
+            _ => Err(Error::field("action", "invalid_input")),
+        }
+    }
+
     fn owner(self, session: &Session, kind: Kind) -> Result<Option<i64>> {
         match (self, session.actor()) {
             (Self::Login, None) => Ok(None),
             (Self::Login, Some(_)) => Err(kind.denied()),
-            (Self::Link, Some(actor)) => Ok(Some(actor.id)),
-            (Self::Link, None) => Err(Error::LoginRequired),
+            (Self::Link | Self::Reauth, Some(actor)) => Ok(Some(actor.id)),
+            (Self::Link | Self::Reauth, None) => Err(Error::LoginRequired),
         }
     }
 }
@@ -97,6 +117,7 @@ pub(crate) struct Flow<'a> {
     auth: &'a Auth,
     provider: &'a Provider,
     session: &'a Session,
+    origin: &'a str,
     callback: String,
     site: [u8; 32],
     key: [u8; 32],
@@ -106,7 +127,7 @@ impl Auth {
     pub(crate) fn social<'a>(
         &'a self,
         kind: Kind,
-        origin: &str,
+        origin: &'a str,
         session: &'a Session,
     ) -> Result<Flow<'a>> {
         let provider = self.config.provider(kind).ok_or(Error::NotFound)?;
@@ -128,6 +149,7 @@ impl Auth {
             auth: self,
             provider,
             session,
+            origin,
             callback: format!("{origin}{}", kind.callback()),
             site: digest(kind.names().site, &site),
             key: digest(kind.names().session, session.token()),
@@ -138,15 +160,8 @@ impl Auth {
 impl Flow<'_> {
     pub(crate) async fn linked(&self) -> Result<bool> {
         let owner = self.session.actor().ok_or(Error::LoginRequired)?;
-        let table = self.provider.kind.storage().identity();
-        Ok(db::query_scalar::<i64>(format!(
-            "SELECT user_id FROM {table} WHERE site_key = ? AND user_id = ?"
-        ))
-        .bind(self.site.as_slice())
-        .bind(owner.id)
-        .fetch_optional(&self.auth.pool)
-        .await?
-        .is_some())
+        self.linked_on(&mut self.auth.pool.acquire().await?, owner.id)
+            .await
     }
 
     pub(crate) async fn begin(&self, action: Action) -> Result<String> {
@@ -165,10 +180,21 @@ impl Flow<'_> {
         };
         let mut tx = self.auth.pool.begin_write().await?;
         let now = tx.dialect().now();
-        if owner.is_some() {
+        if let Some(id) = owner {
             self.auth.actor_on(&mut tx, self.session).await?;
+            if matches!(action, Action::Reauth) && !self.linked_on(&mut tx, id).await? {
+                return Err(self.provider.kind.denied());
+            }
         }
         let flows = self.provider.kind.storage().flow();
+        let state = digest(self.provider.kind.names().state, &request.state);
+        db::query(format!(
+            "DELETE FROM nuages_social_intent WHERE expires_at <= {now}
+               OR state_hash IN (SELECT state_hash FROM {flows} WHERE session_key = ?)"
+        ))
+        .bind(self.key.as_slice())
+        .execute(&mut *tx)
+        .await?;
         // One live intent per provider and session. A second start also supersedes any
         // confirmation already displayed in another tab.
         db::query(format!(
@@ -183,9 +209,17 @@ impl Flow<'_> {
         ))
         .bind(self.key.as_slice())
         .bind(self.site.as_slice())
-        .bind(digest(self.provider.kind.names().state, &request.state).as_slice())
+        .bind(state.as_slice())
         .bind(verifier)
         .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+        db::query(format!(
+            "INSERT INTO nuages_social_intent (state_hash,purpose,expires_at)
+              SELECT state_hash,?,expires_at FROM {flows} WHERE state_hash = ?"
+        ))
+        .bind(action.purpose())
+        .bind(state.as_slice())
         .execute(&mut *tx)
         .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
@@ -293,25 +327,23 @@ impl Flow<'_> {
 
     pub(crate) async fn pending(&self) -> Result<Pending> {
         let flows = self.provider.kind.storage().flow();
-        let (owner, login, ticket) = db::query_as::<(Option<i64>, String, String)>(format!(
-            "SELECT owner_id, handle, ticket FROM {flows}
-             WHERE session_key = ? AND site_key = ? AND ticket IS NOT NULL AND expires_at > {}",
-            self.auth.pool.dialect().now()
-        ))
-        .bind(self.key.as_slice())
-        .bind(self.site.as_slice())
-        .fetch_optional(&self.auth.pool)
-        .await?
-        .ok_or_else(|| self.provider.kind.denied())?;
+        let (owner, login, ticket, purpose) =
+            db::query_as::<(Option<i64>, String, String, String)>(format!(
+                "SELECT owner_id, handle, ticket, purpose FROM {flows} f
+             JOIN nuages_social_intent i ON f.state_hash = i.state_hash
+             WHERE session_key = ? AND site_key = ? AND ticket IS NOT NULL AND f.expires_at > {}",
+                self.auth.pool.dialect().now()
+            ))
+            .bind(self.key.as_slice())
+            .bind(self.site.as_slice())
+            .fetch_optional(&self.auth.pool)
+            .await?
+            .ok_or_else(|| self.provider.kind.denied())?;
         if owner != self.session.actor().map(|a| a.id) {
             return Err(self.provider.kind.denied());
         }
         Ok(Pending {
-            action: if owner.is_some() {
-                Action::Link
-            } else {
-                Action::Login
-            },
+            action: Action::parse(&purpose)?,
             login,
             ticket,
         })
@@ -329,22 +361,26 @@ impl Flow<'_> {
         if ticket.len() != 64 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(self.provider.kind.denied());
         }
-        match (owner, password) {
-            (Some(id), Some(password)) => self.auth.verify_current_password(id, password).await?,
-            (None, None) => {}
-            _ => return Err(Error::Invalid("social confirmation fields")),
-        }
+        let verified = if matches!(action, Action::Link) {
+            self.access().verify(password).await?
+        } else if password.is_some() {
+            return Err(Error::Invalid("social confirmation fields"));
+        } else {
+            None
+        };
         let mut tx = self.auth.pool.begin_write().await?;
         let now = tx.dialect().now();
         let store = self.provider.kind.storage();
         let flows = store.flow();
         let row = db::query(format!(
-            "SELECT owner_id, subject_id, target_id, auth_version FROM {flows}
-             WHERE session_key = ? AND site_key = ? AND ticket = ? AND expires_at > {now}"
+            "SELECT owner_id, subject_id, target_id, auth_version, f.state_hash FROM {flows} f
+             JOIN nuages_social_intent i ON f.state_hash = i.state_hash
+             WHERE session_key = ? AND site_key = ? AND ticket = ? AND f.expires_at > {now} AND purpose = ?"
         ))
         .bind(self.key.as_slice())
         .bind(self.site.as_slice())
         .bind(ticket)
+        .bind(action.purpose())
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| self.provider.kind.denied())?;
@@ -372,7 +408,19 @@ impl Flow<'_> {
         if consumed.rows_affected() != 1 {
             return Err(self.provider.kind.denied());
         }
+        db::query("DELETE FROM nuages_social_intent WHERE state_hash = ?")
+            .bind(row.try_get::<Vec<u8>>("state_hash")?)
+            .execute(&mut *tx)
+            .await?;
         let (session, operation) = match action {
+            Action::Reauth => {
+                self.auth.actor_on(&mut tx, self.session).await?;
+                if self.subject(&mut tx, subject).await? != id {
+                    return Err(self.provider.kind.denied());
+                }
+                self.access().mark_recent(&mut tx, id, version).await?;
+                (None, "social.reauthenticated")
+            }
             Action::Login => {
                 if self.subject(&mut tx, subject).await? != id {
                     return Err(self.provider.kind.denied());
@@ -388,7 +436,7 @@ impl Flow<'_> {
                 (Some(session), self.provider.kind.names().login)
             }
             Action::Link => {
-                self.auth.actor_on(&mut tx, self.session).await?;
+                self.access().authorize_on(&mut tx, verified).await?;
                 let table = store.identity();
                 let insert = db::query(format!(
                     "INSERT INTO {table} (site_key, subject_id, user_id) VALUES (?, ?, ?)"
@@ -411,11 +459,14 @@ impl Flow<'_> {
         Ok(session)
     }
 
-    pub(crate) async fn unlink(&self, password: &str) -> Result<()> {
-        let id = self.session.actor().ok_or(Error::LoginRequired)?.id;
-        self.auth.verify_current_password(id, password).await?;
+    pub(crate) async fn unlink(&self, password: Option<&str>) -> Result<()> {
+        let access = self.access();
+        let verified = access.verify(password).await?;
         let mut tx = self.auth.pool.begin_write().await?;
-        self.auth.actor_on(&mut tx, self.session).await?;
+        let id = access.authorize_on(&mut tx, verified).await?;
+        access
+            .check_removal(&mut tx, id, self.provider.kind)
+            .await?;
         let table = self.provider.kind.storage().identity();
         let deleted = db::query(format!(
             "DELETE FROM {table} WHERE site_key = ? AND user_id = ?"

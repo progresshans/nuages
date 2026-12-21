@@ -99,6 +99,24 @@ Nuages는 Microsoft 공개 클라우드의 v2.0만 지원한다. 기본 `common`
 - [공통 인증 요청](../crates/nuages/src/auth/social/mod.rs)은 브라우저 세션과 제공자별로 마지막 한 건만 5분간 유효하다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용하며 상태값의 해시와 임시 검증값을 DB에 저장한다. 코드 교환 전에 검증값을 한 번만 소진한다. 프록시 로그에서 콜백 쿼리를 제외하고 대기 응답과 `ticket`을 캐시하거나 URL에 싣지 않는다.
 - [제공자 통신](../crates/nuages/src/auth/social/transport.rs)은 리디렉션을 따라가거나 인가 코드를 자동 재전송하지 않는다. 요청별 대기 시간은 8초, 응답 크기는 64 KiB로 제한한다. [OIDC 서명 검증용 공개 키 집합](../crates/nuages/src/auth/social/oidc/keys.rs)은 `Cache-Control`과 `Age`를 반영해 기본·최장 1시간 캐시하며 미등록 키를 만나면 갱신을 시도한다. 통신 장애는 원격 응답을 숨기고 `503 unavailable`로 알린다. 재시도는 시작 단계부터 진행한다.
 
+### 로그인 수단과 복구 키
+
+제공자를 하나라도 등록하면 [social_access](../crates/nuages/src/auth/social/access.sql)가 추가된다. 기존 앱도 마이그레이션을 만들어 적용한다. 기존 연결과 비밀번호는 유지되고, 배포 직전 시작한 인증은 다시 시작한다. 설정에서 제공자를 제거하거나 클라이언트 ID를 바꾸기 전에 다른 수단으로 로그인할 수 있는지 확인한다.
+
+모든 경로는 브라우저 세션 전용이다. JSON POST는 기존 Origin과 CSRF 검사를 거친다.
+
+| 요청 | 결과 |
+| --- | --- |
+| `GET /api/auth/methods/` | 현재 계정의 로컬 비밀번호·확인된 주소·복구 키 보유 여부, 본인 확인 상태와 제공자별 연결·해제 가능 여부 |
+| `POST /api/auth/{provider}/start/`와 `confirm/`에 `action=reauth` | 연결된 동일한 제공자 계정으로 인증한다. 콜백 후 새 `ticket`으로 확인하면 해당 세션에 한해 5분간 한 번 사용 가능하다. |
+| `POST /api/auth/password/set/` | 최근 본인 확인을 마친 사용자가 `password`와 `password_confirm`으로 첫 비밀번호를 등록한다. |
+| `POST /api/auth/recovery-key/` | 현재 비밀번호가 있으면 `password`를 보낸다. 비밀번호가 없으면 최근 본인 확인 후 빈 객체를 보낸다. 새 `recovery_key`는 발급한 응답에서만 보인다. |
+| `POST /api/auth/recover/` | 복구 키와 새 비밀번호·확인을 `recovery_key`, `password`, `password_confirm`으로 제출한다. 성공하면 다시 로그인한다. 직원 MFA는 그대로다. |
+
+비밀번호가 없으면 연결과 해제에도 동일한 최근 본인 확인이 필요하다. 마지막으로 사용할 수 있는 로그인 수단을 해제하려 하면 `409 last_login_method`를 반환한다. 복구 키와 비활성 제공자는 로그인 수단에 포함하지 않는다. 실패한 요청이 본인 확인이나 키를 소비하지 않도록 변경과 감사를 함께 커밋한다.
+
+[복구 키](../crates/nuages/src/auth/social/access/recovery.rs)는 비밀번호 관리자 등 별도 위치에 보관한다. 서버에는 검증값만 남는다. 재발급하면 이전 키가 즉시 폐기된다. 비밀번호 등록·복구, 소셜 연결·해제, 권한 변경 등으로 계정의 인증 버전이 바뀌면 이전 키도 사용할 수 없다. 새 키가 필요하면 다시 발급한다. 복구 후에는 로그인 수단을 점검해 더 이상 신뢰하지 않는 연결을 직접 해제한다.
+
 ### 비밀번호와 시도 제한
 
 새 비밀번호의 기본 최소 길이는 유니코드 스칼라 값 15개다. `min_password_chars`로 조정한다. 확인값은 저장하지 않고, 실패한 폼에는 사용자명만 다시 채운다. [비밀번호 처리](../crates/nuages/src/auth/password.rs)는 [RustCrypto Argon2](https://docs.rs/argon2/0.5.3/argon2/)로 무작위 솔트(salt)를 사용해 Argon2id v19 해시를 만든다. 기본 비용은 메모리 19 MiB, 반복 2회, 병렬도 1이다. 저장된 PHC 문자열의 알고리즘·형식·비용을 먼저 검사하고 지원하는 이전 설정은 로그인 성공 시 갱신한다. 임의의 외부 해시 가져오기는 지원하지 않는다. [OWASP 비밀번호 저장 지침](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

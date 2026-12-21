@@ -170,6 +170,16 @@ impl Accounts {
                         .execute(&mut *tx)
                         .await?;
                 }
+                #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+                if self.social_providers().next().is_some() {
+                    for sql in [
+                        "DELETE FROM nuages_social_intent",
+                        "DELETE FROM nuages_social_fresh",
+                        "DELETE FROM nuages_social_recovery",
+                    ] {
+                        db::query(sql).execute(&mut *tx).await?;
+                    }
+                }
                 if self.api_tokens_enabled() {
                     db::query("DELETE FROM nuages_api_token")
                         .execute(&mut *tx)

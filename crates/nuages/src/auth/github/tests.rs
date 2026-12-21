@@ -1,3 +1,4 @@
+mod access;
 #[path = "../../../../../examples/testing/isolated.rs"]
 mod isolated;
 mod mock;

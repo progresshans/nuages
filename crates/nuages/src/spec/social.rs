@@ -1,5 +1,5 @@
-use super::{Operation, body, parameter, success};
-use crate::auth::social::Kind;
+use super::{body, parameter, password_field, session, success};
+use crate::auth::{Accounts, social::Kind};
 use serde_json::{Value, json};
 
 #[derive(Copy, Clone)]
@@ -11,12 +11,46 @@ pub(crate) enum SocialStep {
     Unlink,
 }
 
-fn action() -> Value {
-    json!({"type":"string","enum":["login","link"]})
+#[derive(Copy, Clone)]
+pub(crate) enum MethodStep {
+    List,
+    SetPassword,
+    IssueKey,
+    Recover,
 }
+
+const ACTIONS: [&str; 3] = ["login", "link", "reauth"];
 
 fn ticket() -> Value {
     json!({"type":"string","pattern":"^[0-9a-f]{64}$"})
+}
+
+fn current_password() -> Value {
+    let mut field = password_field(1);
+    field["description"] = "Required when the account has a password. Otherwise reauthenticate with a linked provider first.".into();
+    field
+}
+
+fn owner_check() -> Value {
+    json!({"type":"object","additionalProperties":false,"properties":{"password":current_password()}})
+}
+
+fn issued_key() -> Value {
+    json!({"type":"string","readOnly":true,"description":"Shown once. Store this recovery key privately."})
+}
+
+fn confirmation(action: &str) -> Value {
+    let mut input = json!({"type":"object","additionalProperties":false,"required":["action","ticket"],
+        "properties":{"action":{"type":"string","const":action},"ticket":ticket()}});
+    if action == "link" {
+        input["properties"]["password"] = current_password();
+    }
+    input
+}
+
+fn request(operation: &mut Value, responses: &mut Value, schema: Value) {
+    operation["requestBody"] = body("application/json", schema);
+    responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
 }
 
 impl SocialStep {
@@ -37,13 +71,15 @@ impl SocialStep {
                 "200",
                 json!({
                     "type":"object","required":["action","login","ticket"],"additionalProperties":false,
-                    "properties":{"action":action(),"login":{"type":"string"},"ticket":ticket()}
+                    "properties":{"action":{"type":"string","enum":ACTIONS},
+                        "login":{"type":"string"},"ticket":ticket()}
                 }),
             ),
             Self::Confirm => {
-                let mut result = Operation::Session.responses(uuid_account);
+                let mut result = success("200", session(uuid_account));
                 result["200"]["description"] = "Sign-in succeeded. Use the new session.".into();
-                result["204"] = json!({"description":"Link installed. Sign in again."});
+                result["204"] =
+                    json!({"description":"Provider connection or reauthentication completed."});
                 result
             }
             Self::Unlink => json!({"204":{"description":"Link removed. Sign in again."}}),
@@ -57,7 +93,6 @@ impl SocialStep {
                 items.push(parameter(name, "query", required, json!({"type":"string"})));
             }
         };
-        let password = json!({"type":"string","minLength":1,"format":"password","writeOnly":true});
         let input = match self {
             Self::Callback => {
                 for &name in kind.parameters() {
@@ -76,20 +111,83 @@ impl SocialStep {
             }
             Self::Start => json!({
                 "type":"object","additionalProperties":false,"required":["action"],
-                "properties":{"action":action()}
+                "properties":{"action":{"type":"string","enum":ACTIONS}}
             }),
-            Self::Confirm => json!({"oneOf":[
-                {"type":"object","additionalProperties":false,"required":["action","ticket"],
-                 "properties":{"action":{"const":"login"},"ticket":ticket()}},
-                {"type":"object","additionalProperties":false,"required":["action","ticket","password"],
-                 "properties":{"action":{"const":"link"},"ticket":ticket(),"password":password}}
-            ]}),
-            Self::Unlink => json!({
-                "type":"object","additionalProperties":false,"required":["password"],
-                "properties":{"password":password}
-            }),
+            Self::Confirm => {
+                json!({"oneOf":ACTIONS.map(confirmation)})
+            }
+            Self::Unlink => owner_check(),
         };
-        operation["requestBody"] = body("application/json", input);
-        responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
+        request(operation, responses, input);
+    }
+}
+
+impl MethodStep {
+    pub(super) fn responses(self) -> Value {
+        match self {
+            Self::List => success(
+                "200",
+                json!({
+                    "type":"object","additionalProperties":false,
+                    "required":["has_password","recent","verified_email","providers","has_recovery_key"],
+                    "properties":{
+                        "has_password":{"type":"boolean"},"recent":{"type":"boolean"},
+                        "has_recovery_key":{"type":"boolean"},"verified_email":{"type":["string","null"]},
+                        "providers":{"type":"array","items":{
+                            "type":"object","additionalProperties":false,
+                            "required":["slug","label","linked","can_unlink"],
+                            "properties":{
+                                "slug":{"type":"string"},"label":{"type":"string"},
+                                "linked":{"type":"boolean"},"can_unlink":{"type":"boolean"}
+                            }
+                        }}
+                    }
+                }),
+            ),
+            Self::SetPassword => {
+                json!({"204":{"description":"First password set. Sign in again."}})
+            }
+            Self::IssueKey => success(
+                "200",
+                json!({
+                    "type":"object","additionalProperties":false,"required":["recovery_key"],
+                    "properties":{"recovery_key":issued_key()}
+                }),
+            ),
+            Self::Recover => json!({"204":{"description":"Account recovered. Sign in again."}}),
+        }
+    }
+
+    pub(super) fn describe(
+        self,
+        accounts: &Accounts,
+        operation: &mut Value,
+        responses: &mut Value,
+    ) {
+        operation["security"] = json!([{"session":[]}]);
+        let input = match self {
+            Self::List => {
+                operation["description"] =
+                    "List the signed-in account's available login and recovery methods.".into();
+                return;
+            }
+            Self::IssueKey => owner_check(),
+            Self::SetPassword | Self::Recover => {
+                let field = password_field(accounts.minimum_password_chars());
+                let mut input = json!({
+                    "type":"object","additionalProperties":false,"required":["password","password_confirm"],
+                    "properties":{"password":field,"password_confirm":field}
+                });
+                if matches!(self, Self::Recover) {
+                    input["required"] = json!(["recovery_key", "password", "password_confirm"]);
+                    input["properties"]["recovery_key"] = password_field(1);
+                } else {
+                    operation["description"] =
+                        "Set the first local password after recent provider authentication.".into();
+                }
+                input
+            }
+        };
+        request(operation, responses, input);
     }
 }
