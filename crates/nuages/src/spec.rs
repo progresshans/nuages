@@ -192,6 +192,19 @@ fn field_type(field: &Field, read: bool) -> Value {
         Kind::UtcDateTime => {
             json!({"type":"string","format":"date-time","x-fractional-digits":6,"example":"2027-05-03T10:30:00Z"})
         }
+        Kind::Decimal { precision, scale } => {
+            let whole = match precision.saturating_sub(scale) {
+                0 => "0".to_string(),
+                n => format!("(?:0|[1-9][0-9]{{0,{}}})", n - 1),
+            };
+            let fraction = match (scale, read) {
+                (0, _) => String::new(),
+                (s, true) => format!(r"\.[0-9]{{{s}}}"),
+                (s, false) => format!(r"(?:\.[0-9]{{1,{s}}})?"),
+            };
+            json!({"type":"string","format":"decimal","x-precision":precision,"x-scale":scale,
+                 "pattern":format!("^-?{whole}{fraction}$"),"not":{"type":"string","pattern":r"^-0(?:\.0+)?$"}})
+        }
         Kind::Revision => revision(),
         Kind::Text => {
             let mut text = json!({"type":"string"});

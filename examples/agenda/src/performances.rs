@@ -5,7 +5,7 @@ use nuages::prelude::*;
 
 #[derive(Model)]
 #[model(name="agenda.Performance", table="agenda_performance", audit=Required, index(event, day))]
-#[schema(fields(id, event, day, doors_at, starts_at, version))]
+#[schema(fields(id, event, day, doors_at, starts_at, fee_usd, version))]
 pub struct Performance {
     pub id: Key<Self>,
     #[column(label="행사 ID", on_delete=Restrict)]
@@ -17,6 +17,9 @@ pub struct Performance {
     #[column(label = "시작 일시 (UTC 오프셋 포함)")]
     pub starts_at: Option<UtcDateTime>,
     pub version: Revision,
+    /// A signed charge or credit per ticket, always denominated in USD.
+    #[column(label = "티켓당 요금 조정 (USD)")]
+    pub fee_usd: Option<Decimal<18, 2>>,
 }
 
 impl Policy for Performance {
@@ -48,7 +51,8 @@ pub(super) fn resource() -> Resource<Performance> {
         Admin::at("/admin/performances/")
             .column(Performance::DAY)
             .column(Performance::DOORS_AT)
-            .column(Performance::STARTS_AT),
+            .column(Performance::STARTS_AT)
+            .column(Performance::FEE_USD),
     );
     shows
 }
