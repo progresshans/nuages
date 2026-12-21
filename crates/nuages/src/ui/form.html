@@ -43,7 +43,12 @@
     {% if kind in ['confirm', 'email_confirm'] and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
     {% include "fields.html" %}
     {% if admin and inlines %}{% include "admin_inlines.html" %}{% endif %}
-    {% if kind == 'login' and urls.reset %}<a class="forgot" href="{{ urls.reset|local_url }}">{{ t("forgot") }}</a>{% endif %}
+    {% if kind == 'login' and urls.recover %}
+    <div class="login-help">
+      {% if urls.reset %}<a href="{{ urls.reset|local_url }}">{{ t("forgot") }}</a>{% endif %}
+      <a href="{{ urls.recover|local_url }}">{{ t("recover") }}</a>
+    </div>
+    {% elif kind == 'login' and urls.reset %}<a class="forgot" href="{{ urls.reset|local_url }}">{{ t("forgot") }}</a>{% endif %}
     <div class="form-actions">
       <button class="button" type="submit">
         {% if submit %}{{ submit }}
@@ -57,12 +62,12 @@
   </form>
   {% if kind == 'login' and social_providers and not user %}
   <div class="social-logins" role="group" aria-labelledby="social-logins">
-    <p id="social-logins" class="help">{{ t("social_logins") }}</p>
+    <p id="social-logins" class="help">{{ t("social_start" if social_providers|selectattr("signup") else "social_logins") }}</p>
     {% for provider in social_providers %}
     <form method="post" action="{{ provider.start|local_url }}">
       {{ ui.csrf_input() }}
       <input type="hidden" name="action" value="login">
-      <button class="button secondary" type="submit">{{ t("social_login", provider.label) }}</button>
+      <button class="button secondary" type="submit">{{ t("social_join" if provider.signup else "social_login", provider.label) }}</button>
     </form>
     {% endfor %}
   </div>

@@ -1,40 +1,85 @@
 {% extends "base.html" %}
 {% set account = true %}
-{% set title = t("social_connection", provider.label) if user else t("social_login", provider.label) %}
+{% set titles = {
+  "verify":"email_confirm", "sent":"email_sent", "email":"email_confirm",
+  "signup":"social_signup", "reauth":"reauth", "authenticate":"login", "connect":"connections"
+} %}
+{% if social_step in titles %}
+{% set title = t(titles[social_step]) %}
+{% else %}
+{% set title = t("social_connection" if user else "social_login", provider.label) %}
+{% endif %}
 {% block title %}{{ title }}{% endblock %}
 {% block main %}
 <div class="auth">
   <h1>{{ title }}</h1>
-  {% if authorization_url %}
+  {% if social_step == 'sent' %}
+  <p role="status">{{ t("social_sent") }}</p>
+  {% elif social_step == 'verify' %}
+  <p>{{ t("social_verify_help") }}</p>
+  {{ ui.problems() }}
+  <form method="post" action="{{ verify_url|local_url }}" class="fields">
+    {{ ui.csrf_input() }}
+    <input type="hidden" name="token" value="{{ verification_token }}">
+    <button class="button" type="submit">{{ t("email_confirm") }}</button>
+  </form>
+  {% elif social_step == 'authorize' %}
   <a class="button" rel="noreferrer" href="{{ authorization_url }}">{{ t("social_continue", provider.label) }}</a>
-  {% elif pending or linked %}
-  {% if pending %}
+  {% elif social_step == 'authenticate' %}
+  <p>{{ t("social_authenticate") }}</p>
+  {% if urls.login %}<a class="button" href="{{ urls.login|local_url }}">{{ t("login") }}</a>{% endif %}
+  {% elif social_step in ['locked', 'keep'] %}
+  <p>{{ t("reauth_required" if social_step == 'locked' else "keep_connection") }}</p>
+  {{ ui.problems() }}
+  {% if urls.methods %}<a class="button" href="{{ urls.methods|local_url }}">{{ t("methods") }}</a>{% endif %}
+  {% elif social_step == 'start' %}
+  {{ ui.problems() }}
+  <form method="post" action="{{ provider.start|local_url }}" class="fields">
+    {{ ui.csrf_input() }}
+    <input type="hidden" name="action" value="link">
+    <button type="submit" class="button">{{ t("social_link", provider.label) }}</button>
+  </form>
+  {% else %}
+  {% if pending and pending.login %}
   <p>{{ t("social_check", provider.label) }} <strong><bdi>{{ provider.login_prefix }}{{ pending.login }}</bdi></strong></p>
   {% endif %}
+  {% if social_step == 'signup' %}
+    {% if pending.email and pending.email != pending.login %}
+    <p class="account-email">{{ t("email") }} · <bdi>{{ pending.email }}</bdi></p>
+    {% endif %}
+  <p>{{ t("social_signup_help") }}</p>
+  {% elif social_step == 'email' %}
+  <p>{{ t("social_email_help") }}</p>
+  {% elif social_step == 'connect' %}
+  <p>{{ t("social_connect_target") }} <strong><bdi>{{ user.username }}</bdi></strong></p>
+  {% elif social_step == 'reauth' %}
+  <p>{{ t("reauth_help") }}</p>
+  {% endif %}
+  {{ ui.problems(fields) }}
   <form method="post" action="{{ (confirm if pending else unlink)|local_url }}" class="fields">
     {{ ui.csrf_input() }}
     {% if pending %}
     <input type="hidden" name="action" value="{{ pending.action }}">
     <input type="hidden" name="ticket" value="{{ pending.ticket }}">
     {% endif %}
-    {% if user %}
-    <p>{{ t("social_help") }}</p>
-    <label for="{{ provider.slug }}-password">{{ t("password") }}</label>
-    <input id="{{ provider.slug }}-password" type="password" name="password" autocomplete="current-password" required>
+    {% if social_step in ['link', 'unlink', 'connect'] %}
+    <p>{{ t("social_signout" if passwordless or social_step == 'connect' else "social_help") }}</p>
     {% endif %}
+    {% if fields %}{% include "fields.html" %}{% endif %}
     <button type="submit" class="button">
-      {% if linked %}{{ t("social_unlink", provider.label) }}
-      {% elif user %}{{ t("social_link", provider.label) }}
+      {% if social_step == 'signup' %}{{ t("social_create", provider.label) }}
+      {% elif social_step == 'email' %}{{ t("send_verification") }}
+      {% elif social_step == 'reauth' %}{{ t("reauth") }}
+      {% elif social_step == 'unlink' %}{{ t("social_unlink", provider.label) }}
+      {% elif social_step in ['connect', 'link'] %}{{ t("social_link", provider.label) }}
       {% else %}{{ t("social_login", provider.label) }}{% endif %}
     </button>
   </form>
-  {% else %}
-  <form method="post" action="{{ provider.start|local_url }}" class="fields">
-    {{ ui.csrf_input() }}
-    <input type="hidden" name="action" value="link">
-    <button type="submit" class="button">{{ t("social_link", provider.label) }}</button>
-  </form>
   {% endif %}
-  {% if not user and urls.login %}<p class="switch"><a href="{{ urls.login|local_url }}">{{ t("back_login") }}</a></p>{% endif %}
+  {% if not user and urls.login and social_step != 'authenticate' %}
+  <p class="switch"><a href="{{ urls.login|local_url }}">{{ t("back_login") }}</a></p>
+  {% elif user and urls.methods and social_step not in ['locked', 'keep'] %}
+  <p class="switch"><a href="{{ urls.methods|local_url }}">{{ t("methods") }}</a></p>
+  {% endif %}
 </div>
 {% endblock %}

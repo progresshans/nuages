@@ -596,6 +596,14 @@ pub fn message(code: &str, korean: bool) -> Option<&'static str> {
             "사용자 이름이나 비밀번호가 올바르지 않습니다.",
             "The username or password is incorrect.",
         ),
+        "invalid_recovery_key" => (
+            "사용할 수 없는 복구 키입니다. 가장 최근에 발급한 키를 확인하세요.",
+            "This recovery key cannot be used. Check your most recently issued key.",
+        ),
+        "reauth_required" => (
+            "로그인 수단에서 연결된 계정으로 본인 확인을 다시 진행하세요.",
+            "Verify your identity again with a connected account under sign-in methods.",
+        ),
         "invalid_reset_token" => (
             "유효하지 않거나 만료된 링크입니다.",
             "This reset link is invalid or has expired.",

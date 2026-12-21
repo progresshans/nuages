@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% set account = true %}
+{% block title %}{{ t("recover") }}{% endblock %}
+{% block main %}
+<div class="auth">
+  <h1>{{ t("recover") }}</h1>
+  <p>{{ t("recover_help") }}</p>
+  {{ ui.problems(fields) }}
+  <form method="post" action="{{ urls.recover|local_url }}" class="fields">
+    {{ ui.csrf_input() }}
+    {% include "fields.html" %}
+    <button class="button" type="submit">{{ t("recover_submit") }}</button>
+  </form>
+  {% if urls.login %}<p class="switch"><a href="{{ urls.login|local_url }}">{{ t("back_login") }}</a></p>{% endif %}
+</div>
+{% endblock %}
