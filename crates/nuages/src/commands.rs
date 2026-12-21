@@ -49,24 +49,38 @@ fn configured_app(app: App) -> Result<App> {
     })
 }
 
-fn server_log() {
+// Do not enable SQL, URI or body logging through an ambient RUST_LOG.
+pub(crate) fn operator_event(event: &tracing::Metadata<'_>) -> bool {
+    event.is_event()
+        && matches!(
+            event.target(),
+            "nuages::web::dispatch"
+                | "nuages::app"
+                | "nuages::resource::command"
+                | "nuages::operations::log"
+        )
+        && event.fields().iter().all(|field| {
+            matches!(
+                field.name(),
+                "message"
+                    | "request_id"
+                    | "route"
+                    | "status"
+                    | "elapsed_us"
+                    | "code"
+                    | "outcome"
+                    | "denied_items"
+                    | "failed_items"
+                    | "operation_id"
+                    | "action"
+            )
+        })
+}
+
+fn operator_log() {
     use tracing_subscriber::{filter::filter_fn, prelude::*};
 
-    // Do not enable SQL, URI or body logging through an ambient RUST_LOG.
-    // Only library events with the known request and worker fields are safe.
-    let allowed = filter_fn(|event| {
-        event.is_event()
-            && matches!(
-                event.target(),
-                "nuages::web::dispatch" | "nuages::app" | "nuages::resource::command"
-            )
-            && event.fields().iter().all(|field| {
-                matches!(
-                    field.name(),
-                    "message" | "request_id" | "route" | "status" | "elapsed_us" | "code"
-                )
-            })
-    });
+    let allowed = filter_fn(operator_event);
     // A caller that already installed a subscriber owns its policy.
     let _ = tracing_subscriber::registry()
         .with(allowed)
@@ -259,7 +273,7 @@ pub(crate) fn run(app: App) -> Result<()> {
                 .parse()
                 .map_err(|_| Error::Schema("NUAGES_BIND must be an IP address and port".into()))?;
             let app = configured_app(app)?.for_cli(PathBuf::from(".local/mail"));
-            server_log();
+            operator_log();
             return execute(async {
                 // Bind once so :0 gets the same port in the trusted origin,
                 // generated links and the actual listening socket.
@@ -269,13 +283,15 @@ pub(crate) fn run(app: App) -> Result<()> {
             });
         }
         ["manage", "staff" | "verify", _, _] | ["jobs" | "cleanup"] => {
-            let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
+            operator_log();
             return execute(async {
+                let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
                 let application = project.start().await?;
                 let result = manage(&application, &args).await;
                 application.close().await;
                 result
-            });
+            })
+            .inspect_err(crate::operations::log::management_failure);
         }
         _ => {
             return Err(Error::Invalid(

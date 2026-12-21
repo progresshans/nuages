@@ -342,13 +342,16 @@ impl Auth {
                     .await?
                     .id
             };
-            self.bind_verified(&mut tx, id, &proof.address).await?;
-            Ok(id)
+            let event = self.bind_verified(&mut tx, id, &proof.address).await?;
+            Ok((id, event))
         }
         .await;
         match result {
-            Ok(id) => {
+            Ok((id, event)) => {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+                if let Some(event) = event {
+                    event.committed();
+                }
                 Ok(id)
             }
             Err(Error::Duplicate) => {

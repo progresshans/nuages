@@ -17,6 +17,18 @@ fn lookup_key(field: &str, value: &str) -> Vec<u8> {
     digest(field, &value.to_ascii_lowercase()).to_vec()
 }
 
+// Carry only the independent audit id and the framework's action label to
+// the transaction owner. An uncommitted receipt must not emit an event.
+pub(super) struct SecurityChange {
+    operation_id: String,
+    action: &'static str,
+}
+impl SecurityChange {
+    pub(super) fn committed(self) {
+        crate::operations::log::account_change(&self.operation_id, self.action);
+    }
+}
+
 /// Trusted local changes are recorded by target and action. There is no
 /// authenticated human operator for a local command. Never persist credentials,
 /// mail addresses, recovery tokens or request payloads here.
@@ -26,19 +38,23 @@ pub(super) async fn audit(
     group: Option<&str>,
     permission: Option<&str>,
     action: &'static str,
-) -> Result<()> {
+) -> Result<SecurityChange> {
+    let operation_id = hex::encode(random_bytes::<16>()?);
     db::query(format!(
         "INSERT INTO nuages_account_audit (operation_id, user_id, group_name, permission, action, created_at)
          VALUES (?, ?, ?, ?, ?, {})", conn.dialect().now(),
     ))
-    .bind(hex::encode(random_bytes::<16>()?))
+    .bind(&operation_id)
     .bind(id)
     .bind(group)
     .bind(permission)
     .bind(action)
     .execute(conn)
     .await?;
-    Ok(())
+    Ok(SecurityChange {
+        operation_id,
+        action,
+    })
 }
 
 impl Auth {
@@ -263,8 +279,10 @@ impl Auth {
     pub async fn revoke_all(&self, id: i64) -> Result<()> {
         let mut tx = self.pool.begin_write().await?;
         self.invalidate(&mut tx, id).await?;
-        audit(&mut tx, Some(id), None, None, "sessions.revoked").await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
+        let event = audit(&mut tx, Some(id), None, None, "sessions.revoked").await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        event.committed();
+        Ok(())
     }
 
     pub async fn set_staff(&self, id: i64, staff: bool) -> Result<()> {
@@ -308,7 +326,7 @@ impl Auth {
         conn: &mut Conn,
         id: i64,
         address: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<SecurityChange>> {
         self.change_on(conn, id, Change::VerifiedEmail(Some(address)))
             .await
     }
@@ -322,12 +340,18 @@ impl Auth {
     /// a group permission as one operation. Every changed grant is audited.
     pub async fn provision_staff(&self, id: i64, group: &str, permission: &str) -> Result<()> {
         let mut tx = self.pool.begin_write().await?;
-        self.permission_on(&mut tx, group, permission, true, Some(id))
-            .await?;
-        self.change_on(&mut tx, id, Change::Staff(true)).await?;
-        self.change_on(&mut tx, id, Change::Membership(group, true))
-            .await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
+        let changes = [
+            self.permission_on(&mut tx, group, permission, true, Some(id))
+                .await?,
+            self.change_on(&mut tx, id, Change::Staff(true)).await?,
+            self.change_on(&mut tx, id, Change::Membership(group, true))
+                .await?,
+        ];
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        for change in changes.into_iter().flatten() {
+            change.committed();
+        }
+        Ok(())
     }
 
     async fn account_change(&self, id: i64, change: Change<'_>) -> Result<()> {
@@ -335,11 +359,20 @@ impl Auth {
         if let Change::Membership(group, _) = &change {
             lock_group(&mut tx, group).await?;
         }
-        self.change_on(&mut tx, id, change).await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
+        let event = self.change_on(&mut tx, id, change).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        if let Some(event) = event {
+            event.committed();
+        }
+        Ok(())
     }
 
-    async fn change_on(&self, conn: &mut Conn, id: i64, change: Change<'_>) -> Result<()> {
+    async fn change_on(
+        &self,
+        conn: &mut Conn,
+        id: i64,
+        change: Change<'_>,
+    ) -> Result<Option<SecurityChange>> {
         let dialect = conn.dialect();
         let (staff, active, email) = db::query_as::<(bool, bool, Option<String>)>(format!(
             "SELECT staff, active, verified_email FROM {} WHERE id = ?{}",
@@ -417,7 +450,7 @@ impl Auth {
                     exists.bind(key.as_slice())
                 };
                 if exists.fetch_optional(&mut *conn).await?.is_some() == member {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let statement = if member {
                     db::query(format!(
@@ -440,22 +473,29 @@ impl Auth {
                     statement,
                 )
             }
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         if query.execute(&mut *conn).await?.rows_affected() != 1 {
             return Err(Error::Storage);
         }
         self.invalidate(conn, id).await?;
-        audit(conn, Some(id), group, None, operation).await
+        audit(conn, Some(id), group, None, operation)
+            .await
+            .map(Some)
     }
 
     /// Changes apply to the entire group, revoking old sessions atomically.
     /// Staff status is independent of group membership and permissions.
     pub async fn set_permission(&self, group: &str, permission: &str, granted: bool) -> Result<()> {
         let mut tx = self.pool.begin_write().await?;
-        self.permission_on(&mut tx, group, permission, granted, None)
+        let event = self
+            .permission_on(&mut tx, group, permission, granted, None)
             .await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        if let Some(event) = event {
+            event.committed();
+        }
+        Ok(())
     }
 
     async fn permission_on(
@@ -465,7 +505,7 @@ impl Auth {
         permission: &str,
         granted: bool,
         new_member: Option<i64>,
-    ) -> Result<()> {
+    ) -> Result<Option<SecurityChange>> {
         if !valid_name(permission) {
             return Err(Error::Invalid("invalid permission"));
         }
@@ -486,7 +526,7 @@ impl Auth {
             return Err(Error::Constraint);
         }
         if existing.is_some() == granted {
-            return Ok(());
+            return Ok(None);
         }
         if dialect != Dialect::Sqlite {
             // Membership cannot change under our group lock. Acquire account
@@ -542,7 +582,9 @@ impl Auth {
         } else {
             "permission.revoked"
         };
-        audit(conn, None, Some(group), Some(permission), action).await
+        audit(conn, None, Some(group), Some(permission), action)
+            .await
+            .map(Some)
     }
 }
 

@@ -1,5 +1,7 @@
 //! Per-application health and aggregate request information.
 //! No request paths, identifiers, bodies, or labels come from user input.
+pub(crate) mod log;
+
 use crate::{
     Application, Error, Result,
     app::{Registry, Runtime},

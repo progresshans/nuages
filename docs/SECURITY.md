@@ -180,7 +180,13 @@ Shop은 `ctx.snapshot()`에서 계정·회원 자격·목록·첨부를 같은 �
 
 ## 로그와 남은 범위
 
-서버가 만든 요청 ID를 `X-Request-ID`로 돌려준다. [CLI의 기본 로그](../crates/nuages/src/commands.rs)는 등록 경로 이름, 요청 ID, 상태, 소요 시간과 작업 오류 코드 등 허용한 항목만 기록한다. URL 원문·쿼리·본문·세션·CSRF·인증 헤더·DB 오류 원문을 요청 로그에 넣지 않는다. 별도 로거와 프록시의 접근 로그는 운영자가 따로 점검해야 한다. 일반 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. 명시적으로 등록한 버전별 공개 자산은 쿠키가 없는 성공 응답만 공용 캐시에 저장할 수 있다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
+[CLI의 기본 로그](../crates/nuages/src/commands.rs)는 서버와 관리 명령에서 허용한 `tracing` 이벤트만 출력한다. URL 원문·쿼리·본문·쿠키·CSRF·인증 헤더·계정 정보·그룹명·권한명·DB 오류 원문은 기록하지 않는다. 앱에서 별도 로거를 설치한 경우와 프록시의 접근 로그는 운영자가 따로 점검한다.
+
+- 요청마다 서버가 만든 `X-Request-ID`와 등록 경로명, 상태, 소요 시간을 응답 이벤트 하나에 남긴다. `outcome`은 401·403이면 `denied`, 나머지 오류는 `failed`, 정상 응답은 `ok`다. 관리자 일괄 처리의 리디렉션에 거부나 실패가 있으면 `batch_errors`와 유형별 건수만 남긴다. 앱이 정한 충돌 코드는 `conflict`로 표시한다.
+- 로컬 `Application::command`는 시작·회원 확인·종료 실패를 기록한다. 명시적으로 커밋하거나 취소하지 않고 종료하면 `incomplete`다. 저장 여부가 불명확할 때 이 로그만으로 재시도 여부를 결정하지 않는다.
+- 권한·소속·계정 상태 변경과 세션 일괄 회수는 커밋을 확인한 뒤 작업명과 계정 감사의 무작위 `operation_id`를 기록한다. 같은 권한 재부여나 롤백은 성공 이벤트를 만들지 않는다. [운영 로그 검사](../crates/nuages/src/operations/log/tests.rs)처럼 실제 변경의 근거는 DB에 함께 저장한 감사 기록이다.
+
+일반 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. 명시적으로 등록한 버전별 공개 자산은 쿠키가 없는 성공 응답만 공용 캐시에 저장할 수 있다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
 
 현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 서비스 계정, UUID 계정, 외부 인증, 관리자 MFA와 운영 복구 자동화는 후속 범위다.
 
