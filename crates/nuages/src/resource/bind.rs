@@ -83,11 +83,7 @@ fn decode_form<M: Model>(
         });
     }
     if field.kind == Kind::Bool {
-        return match text {
-            "on" | "true" | "1" => Ok(Value::Bool(true)),
-            "false" | "0" => Ok(Value::Bool(false)),
-            _ => Err(invalid_type()),
-        };
+        return form_bool(field, value);
     }
     // Compare logical line breaks before enforcing the stored length limit.
     if field.readable
@@ -105,7 +101,15 @@ fn decode_form<M: Model>(
     decode(field, value)
 }
 
-fn decode(field: &Field, value: &Value) -> std::result::Result<Value, FieldError> {
+pub(crate) fn form_bool(field: &Field, value: &Value) -> std::result::Result<Value, FieldError> {
+    match value.as_str() {
+        Some("on" | "true" | "1") => Ok(Value::Bool(true)),
+        Some("false" | "0") => Ok(Value::Bool(false)),
+        _ => Err(FieldError::new(field.name, "invalid_type")),
+    }
+}
+
+pub(crate) fn decode(field: &Field, value: &Value) -> std::result::Result<Value, FieldError> {
     let fail = |code| FieldError::new(field.name, code);
     if field.kind == Kind::Document {
         return Ok(value.clone());

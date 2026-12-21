@@ -385,6 +385,10 @@ pub fn message(code: &str, korean: bool) -> Option<&'static str> {
         "invalid_username" => ("사용자 이름을 확인하세요.", "Enter a valid username."),
         "invalid_email" => ("이메일 주소를 확인하세요.", "Enter a valid email address."),
         "password_too_short" => ("비밀번호가 너무 짧습니다.", "The password is too short."),
+        "confirmation_mismatch" => (
+            "확인값이 일치하지 않습니다.",
+            "The confirmation does not match.",
+        ),
         "password_mismatch" => (
             "비밀번호가 일치하지 않습니다.",
             "The passwords do not match.",

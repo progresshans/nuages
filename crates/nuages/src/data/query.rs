@@ -109,7 +109,7 @@ fn registered<M: Model>(field: &Field) -> Result<&'static Field> {
     Ok(actual)
 }
 
-fn scalar(field: &Field, value: Json) -> Result<Scalar> {
+pub(crate) fn scalar(field: &Field, value: Json) -> Result<Scalar> {
     match (field.kind, value) {
         (_, Json::Null) if field.nullable => Ok(Scalar::Null),
         (Kind::Ref | Kind::Key, Json::String(id)) => Ok(id.parse::<Key<()>>()?.scalar()),

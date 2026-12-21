@@ -8,6 +8,8 @@ use crate::{
     web::{BodyKind, Endpoint, Format, Handler},
 };
 mod body;
+mod form_view;
+pub use form_view::FormView;
 mod lifecycle;
 mod params;
 pub use params::QueryParam;

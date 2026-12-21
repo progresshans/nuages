@@ -164,6 +164,14 @@ impl App {
         self.commands()
     }
 
+    /// Register a standalone form and its optional JSON endpoint.
+    pub fn form(mut self, view: crate::FormView) -> Self {
+        if let Err(err) = view.bind(&mut self.registry) {
+            self.failure = Some(err);
+        }
+        self
+    }
+
     pub fn route(mut self, route: crate::Route) -> Self {
         if let Err(e) = route.bind(&mut self.registry, std::convert::identity) {
             self.failure = Some(e)

@@ -22,12 +22,12 @@ pub use migration::{Backfill, BackfillPlan, BackfillStatus, BackfillStep, Migrat
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use nuages_derive::{Model, schema};
-pub(crate) use query::insert;
 pub use query::{
     Annotations, Assignment, Column, Compare, Correlated, CursorKey, CursorPage, Filter, Grouped,
     Having, Measure, Measures, Order, Ordered, Page, Projection, Query, Ranked, Ranking, Selection,
     Summable, ValueExpr, Window,
 };
+pub(crate) use query::{insert, scalar};
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};
 
@@ -83,7 +83,7 @@ pub enum LiteralDefault<T = &'static str> {
 
 /// Storage and request metadata produced from one field declaration.
 /// The public read/write flags are upper bounds that policy may narrow.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
     pub name: &'static str,
     pub column: &'static str,

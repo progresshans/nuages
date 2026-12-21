@@ -138,6 +138,22 @@ schema!(ArticleCard for Article, fields(id, title, author), read_only);
 - 하위 출력은 일반 관계에도 허용할 열과 깊이를 명시한다. 발표자의 공개 이름만 읽는 화면에서 비공개 프로필·접근할 수 없는 관계의 존재를 노출하지 않는다. 중첩 쓰기는 별도의 검증과 저장 명령을 요구한다.
 - 저장 모델이 없는 검색·확인 폼도 같은 파서·필드 오류·번역·명세 변환을 재사용한다. 화면 입력과 API의 전송 형식은 각자 해석하고, 정규화한 값으로 같은 업무 규칙을 실행한다. [뷰 교체](API.md#p10-자동-처리를-교체하는-경계)
 
+### 모델 없는 입력 폼
+
+[Form과 Input](../crates/nuages/src/forms.rs)은 모델에 저장하지 않는 값도 같은 스칼라 형식으로 검증한다. 예를 들어 방문자 이름, 인원과 재확인 코드를 한 번 선언한다.
+
+```rust
+let booking = Form::new()
+    .field(Input::text("guest").label("Guest name").trim().max_len(10).required())
+    .field(Input::integer("count").min(1).required())
+    .field(Input::text("entry").secret().required())
+    .field(Input::text("verify").confirms("entry"));
+```
+
+- `json(bytes)`와 `encoded(bytes)`는 중복 키와 잘못된 입력을 거부하고 `Values`를 반환한다. `get`은 누락과 명시적 NULL을 구분한다. `text`·`integer`·`boolean`은 검증한 값을 읽는다. 키 생략은 기본 허용이며 `required`는 키를 요구한다. `nullable`은 명시적 NULL을 허용한다. 선택 텍스트의 빈 폼 입력은 NULL이다.
+- `trim`은 지정한 일반 문자열에만 적용한다. `secret`과 `confirms`는 화면에 입력값을 다시 표시하지 않는다. `confirms`는 다른 문자열과 비교하고 성공한 경우에도 확인값을 버린다. `validate_with`에는 변환과 비교가 끝난 값만 전달한다.
+- [실제 폼과 JSON 테스트](../crates/nuages/tests/storage/forms.rs)는 `FormView::new("booking.check", booking, output_schema, submit).page("/book/", "Check reservation").api("/api/book/")`을 `App::form`에 등록한다. HTML은 GET·POST, API는 POST를 처리한다. 로그인과 CSRF를 확인하고 같은 핸들러에 `Context`와 `Values`를 넘긴다. `ctx.is_form()`으로 성공 후 HTML 이동과 JSON 응답을 구분한다. `Error::field`를 반환하면 폼은 공개 입력을 유지하고 API는 필드 오류를 반환한다. 업무 권한은 해당 핸들러에서 확인한다.
+
 ### 오버라이드와 추가 값
 
 현재는 `#[column(label = "제목", max_len = 120)]`과 `#[column(multiline)]`처럼 모델에 표시·검증 규칙을 지정한다. 다음은 스키마별 오버라이드와 추가 입력을 확장할 때의 규칙이다.

@@ -6,6 +6,7 @@ mod deadlines;
 mod defaults;
 mod drafts;
 mod expr_update;
+mod forms;
 #[cfg(feature = "sqlite")]
 mod http_contract;
 #[path = "../../../../examples/testing/isolated.rs"]

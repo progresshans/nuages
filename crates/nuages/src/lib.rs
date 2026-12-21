@@ -15,9 +15,12 @@ pub use error::{Error, FieldError, Result};
 
 pub mod auth;
 mod effects;
+mod forms;
 mod input;
 pub use db::Database;
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
+pub use forms::{Form, Input, Values};
+pub use route::FormView;
 mod app;
 mod client;
 mod commands;
@@ -51,7 +54,7 @@ pub mod prelude {
         Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Policy, QueryParam, Resource,
         Response, Rounding, Route, User, UtcDateTime,
     };
-    pub use crate::{Error, FieldError, Result};
+    pub use crate::{Error, FieldError, Form, FormView, Input, Result, Values};
     #[cfg(feature = "images")]
     pub use crate::{ImageOptions, StagedImage};
 }

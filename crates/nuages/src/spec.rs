@@ -179,7 +179,7 @@ fn account(names: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":names,"additionalProperties":false})
 }
 
-fn field_type(field: &Field, read: bool) -> Value {
+pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
         Kind::Ref if read && !field.related.is_empty() => account(field.related),
         Kind::Ref | Kind::Key => key(),
