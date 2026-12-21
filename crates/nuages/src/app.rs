@@ -37,6 +37,7 @@ struct ModelPlan {
 #[derive(Default)]
 pub(crate) struct Registry {
     models: BTreeMap<&'static str, ModelPlan>,
+    middleware: Vec<web::Middleware>,
     pub catalog: Catalog,
     pub detail_templates: HashSet<&'static str>,
     pub resources: HashSet<&'static str>,
@@ -169,6 +170,12 @@ impl App {
         if let Err(err) = view.bind(&mut self.registry) {
             self.failure = Some(err);
         }
+        self
+    }
+    /// Apply a guard to all routes in registration order, independent of
+    /// when the routes were added. Completed responses unwind in reverse.
+    pub fn middleware(mut self, layer: web::Middleware) -> Self {
+        self.registry.middleware.push(layer);
         self
     }
 
@@ -460,6 +467,7 @@ impl App {
             image_options: reg.image_options,
             definition: Definition {
                 title: self.title,
+                middleware: reg.middleware,
                 home: reg.home,
                 catalog: reg.catalog,
                 storage: Arc::new(storage),
@@ -491,6 +499,7 @@ impl App {
 
 pub(crate) struct Definition {
     pub title: String,
+    pub middleware: Vec<web::Middleware>,
     pub storage: Arc<HashSet<TypeId>>,
     pub commands: bool,
     audit_scopes: bool,

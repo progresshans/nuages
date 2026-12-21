@@ -18,7 +18,7 @@ pub(crate) use params::{PathKind, QueryKind};
 use axum::http::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// Returns an OpenAPI 3.1 schema at application assembly, never per request.
 pub type SchemaFn = fn() -> Value;
@@ -41,6 +41,8 @@ pub(crate) struct Contract {
     pub input: Option<Value>,
     pub output: Output,
     pub lifecycle: lifecycle::Lifecycle,
+    pub body_limit: Option<usize>,
+    pub read_timeout: Option<Duration>,
     pub paged: bool,
     pub created: bool,
 }
@@ -87,6 +89,8 @@ impl<V: 'static> Route<V> {
                 input: input.map(|schema| schema()),
                 output,
                 lifecycle: Default::default(),
+                body_limit: None,
+                read_timeout: None,
                 paged: false,
                 created: false,
             },
@@ -127,6 +131,19 @@ impl<V: 'static> Route<V> {
     /// Expose the page parameter in the route's query and OpenAPI.
     pub fn paged(mut self) -> Self {
         self.contract.paged = true;
+        self
+    }
+
+    /// Lower the application JSON byte limit for this operation. For a
+    /// multipart command this limits the data part. File limits are separate.
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        self.contract.body_limit = Some(bytes);
+        self
+    }
+
+    /// Lower the time budget for receiving this request's body.
+    pub fn read_timeout(mut self, duration: Duration) -> Self {
+        self.contract.read_timeout = Some(duration);
         self
     }
 

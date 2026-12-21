@@ -10,7 +10,11 @@ use http_body_util::LengthLimitError;
 use rand::{RngCore, rngs::OsRng};
 use tokio::time::timeout;
 
-use super::{BodyKind, Context, Endpoint, Format, Response, response::problem};
+use super::{
+    BodyKind, Context, Endpoint, Format, Response,
+    middleware::{Chain, guarded},
+    response::problem,
+};
 use crate::{Error, Result, app::Runtime, auth, input};
 
 fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
@@ -96,7 +100,12 @@ pub(super) async fn other(
 ) -> HttpResponse {
     let id = request_id();
     let observation = state.metrics.start();
-    let mut res = if let Err(e) = check_host(&req, &state) {
+    let mut chain = Chain::new(&state.middleware, req.method(), None, &id);
+    let admitted = match check_host(&req, &state) {
+        Ok(()) => chain.enter().await,
+        Err(error) => Err(error),
+    };
+    let mut res = if let Err(e) = admitted {
         problem(&e, &id, true, None)
     } else if options {
         Response::empty()
@@ -112,12 +121,14 @@ pub(super) async fn other(
             None,
         )
     };
-    if let Some(allow) = allow
+    let status = res.0.status().as_u16();
+    if matches!(status, 204 | 405)
+        && let Some(allow) = allow
         && let Ok(value) = HeaderValue::from_str(&allow)
     {
         res.0.headers_mut().insert(header::ALLOW, value);
     }
-    let status = res.0.status().as_u16();
+    chain.finish(status);
     let elapsed_us = observation.finish(status);
     tracing::info!(request_id=%id,route="fallback",status,elapsed_us,"response");
     finish(res, &id, true)
@@ -146,10 +157,17 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
         });
         problem(e, &id, lang, context.as_ref())
     };
-    let mut result = match prepare(&state, &ep, req, &id, &mut ko).await {
+    let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep.name), &id);
+    let prepared = async {
+        check_host(&req, &state)?;
+        chain.enter().await?;
+        prepare(&state, &ep, req, &id, &mut ko).await
+    }
+    .await;
+    let mut result = match prepared {
         Ok((ctx, fresh, lang)) => {
             let form = ctx.form;
-            let mut response = match (ep.handler)(ctx).await {
+            let mut response = match guarded(async { (ep.handler)(ctx).await }).await {
                 Ok(res) => res,
                 Err(e) => failure(&e, ko),
             };
@@ -177,6 +195,7 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
         contract.lifecycle.apply(result.0.headers_mut());
     }
     let status = result.0.status().as_u16();
+    chain.finish(status);
     let elapsed_us = observation.finish(status);
     tracing::info!(request_id=%id,route=%ep.name,status,elapsed_us,"response");
     finish(result, &id, ko)
@@ -204,7 +223,6 @@ async fn prepare(
     id: &str,
     ko: &mut bool,
 ) -> Result<(Context, Option<String>, bool)> {
-    check_host(&req, state)?;
     let service = ep.service();
     let mut query = input::encoded_with(req.uri().query().unwrap_or("").as_bytes(), |name| {
         service.is_some_and(|c| c.repeated(name))
@@ -303,9 +321,20 @@ async fn prepare(
         contract.bind_query(&mut ctx.query)?;
     }
     if mutation {
+        let body_limit = service
+            .and_then(|c| c.body_limit)
+            .map_or(state.body_limit, |limit| limit.min(state.body_limit));
+        let read_timeout = service
+            .and_then(|c| c.read_timeout)
+            .map_or(state.read_timeout, |limit| limit.min(state.read_timeout));
         timeout(
-            state.read_timeout,
-            read(&mut ctx, ep.body, Request::from_parts(parts, body)),
+            read_timeout,
+            read(
+                &mut ctx,
+                ep.body,
+                Request::from_parts(parts, body),
+                body_limit,
+            ),
         )
         .await
         .map_err(|_| Error::Timeout)??;
@@ -321,7 +350,7 @@ async fn prepare(
     Ok((ctx, fresh, lang.is_some()))
 }
 
-async fn read(ctx: &mut Context, kind: BodyKind, req: Request) -> Result<()> {
+async fn read(ctx: &mut Context, kind: BodyKind, req: Request, body_limit: usize) -> Result<()> {
     #[cfg(feature = "images")]
     if let BodyKind::Upload { limit } = kind {
         let (data, file) = super::upload::receive(req, limit, ctx.form).await?;
@@ -332,7 +361,7 @@ async fn read(ctx: &mut Context, kind: BodyKind, req: Request) -> Result<()> {
     #[cfg(feature = "images")]
     if kind == BodyKind::CommandImage {
         let limit = ctx.state.command_media()?.max_upload_bytes();
-        let (data, file) = super::upload::command(req, limit, ctx.state.body_limit).await?;
+        let (data, file) = super::upload::command(req, limit, body_limit).await?;
         ctx.data = data;
         ctx.upload = Some(file);
         return Ok(());
@@ -351,15 +380,13 @@ async fn read(ctx: &mut Context, kind: BodyKind, req: Request) -> Result<()> {
     {
         return Err(Error::UnsupportedMedia);
     }
-    let bytes = to_bytes(req.into_body(), ctx.state.body_limit)
-        .await
-        .map_err(|e| {
-            if e.source().is_some_and(|s| s.is::<LengthLimitError>()) {
-                Error::BodyLimit
-            } else {
-                Error::Invalid("body interrupted")
-            }
-        })?;
+    let bytes = to_bytes(req.into_body(), body_limit).await.map_err(|e| {
+        if e.source().is_some_and(|s| s.is::<LengthLimitError>()) {
+            Error::BodyLimit
+        } else {
+            Error::Invalid("body interrupted")
+        }
+    })?;
     ctx.data = match kind {
         BodyKind::Json => input::json(&bytes)?,
         BodyKind::Form | BodyKind::Selection => input::encoded(
