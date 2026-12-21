@@ -259,6 +259,43 @@ async fn lifecycle(database: Option<&str>) -> Result<()> {
 }
 
 #[tokio::test]
+async fn cached_keys_rotate_once_and_an_access_token_alone_cannot_sign_in() -> Result<()> {
+    for &provider in PROVIDERS {
+        let dir = tempfile::tempdir()?;
+        let mut server = Mock::new(provider).await?;
+        let app = start(dir.path(), server.enable(Accounts::username()), None, false).await?;
+        let password = token()?;
+        let owner = app.auth()?.create_user("Owner", &password).await?;
+        server.link(&app, "Owner", &password).await?;
+        assert_eq!(server.key_requests(), 1);
+        for _ in 0..2 {
+            assert_eq!(server.login(&mut app.client()).await?, json!(owner));
+            assert_eq!(server.key_requests(), 1);
+        }
+
+        // The initial set is still cacheable. A different kid prompts a
+        // single refresh, and later logins reuse that replacement key.
+        server.rotate()?;
+        for _ in 0..2 {
+            assert_eq!(server.login(&mut app.client()).await?, json!(owner));
+            assert_eq!(server.key_requests(), 2);
+        }
+
+        let mut guest = app.client();
+        let before = server.exchanges();
+        let path = server
+            .begin(&mut guest, "login", Reply::MissingIdToken)
+            .await?;
+        server.denied(&mut guest, &path).await?;
+        assert!(guest.get(SESSION).await?.json()?["user"].is_null());
+        assert_eq!(server.exchanges(), before + 1);
+        assert_eq!(server.key_requests(), 2);
+        app.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejected_claims_never_offer_a_link_or_allow_callback_reuse() -> Result<()> {
     for &provider in PROVIDERS {
         let dir = tempfile::tempdir()?;
