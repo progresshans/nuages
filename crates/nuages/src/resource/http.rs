@@ -19,6 +19,7 @@ enum View {
     List,
     Detail,
     AdminDetail,
+    History,
     New,
     Edit,
     Create,
@@ -174,6 +175,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 route(H::GET, "", "list", Empty, None, V::List),
                 route(H::GET, "{id}/", "detail", Empty, None, V::AdminDetail),
             ]);
+            if admin.history {
+                registry.endpoints.push(route(
+                    H::GET,
+                    "{id}/history/",
+                    "history",
+                    Empty,
+                    None,
+                    V::History,
+                ));
+            }
             if self.admin_writable() {
                 registry.endpoints.extend([
                     route(H::GET, "add/", "add", Empty, None, V::New),
@@ -236,6 +247,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 &ctx.query,
                 Self::revision().map(|f| self.rules.name(f)).as_slice(),
             )?;
+        } else if matches!(view, View::History) {
+            input::only(&ctx.query, &["page"])?;
         } else if !matches!(view, View::List) && !ctx.query.is_empty() {
             #[cfg(feature = "images")]
             if matches!(view, View::Cover(super::covers::Route::Detach)) && !ctx.form {
@@ -253,6 +266,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         };
         match view {
             View::List => self.list(&mut ctx, admin).await,
+            View::History => self.history(&mut ctx, id.ok_or(Error::NotFound)?).await,
             View::AdminDetail => {
                 self.admin_detail(&mut ctx, id.ok_or(Error::NotFound)?)
                     .await
@@ -458,6 +472,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         if admin {
             out["detail_url"] = self.link(ctx, "admin", "detail", id)?.into();
+            if self.admin.as_ref().is_some_and(|a| a.history)
+                && ctx
+                    .actor()
+                    .is_some_and(|actor| model.can_view_history(actor))
+            {
+                out["history_url"] = self.link(ctx, "admin", "history", id)?.into();
+            }
             if !self.manages(ctx.actor()) {
                 return Ok(out);
             }
@@ -523,6 +544,58 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         #[cfg(not(feature = "images"))]
         let _ = db;
         Ok(out)
+    }
+
+    async fn history(&self, ctx: &mut Context, id: M::Id) -> Result<Response> {
+        let page = ctx.page()?;
+        let mut tx = self
+            .member_snapshot(ctx, true)
+            .await?
+            .ok_or(Error::Forbidden)?;
+        let actor = ctx.require_user()?;
+        let db = tx.connection_mut();
+        let row = self.query(Some(actor))?.get(db, id).await?;
+        if !row.can_view_history(actor) {
+            return Err(Error::Forbidden);
+        }
+        let scope = ctx.state.audit_scope(tx.organization());
+        let track = scope != crate::AuditScope::Legacy;
+        let mut events = crate::effects::history_on(
+            tx.connection_mut(),
+            self.name,
+            id.object_id(),
+            track,
+            Some(crate::effects::HistoryPage {
+                scope,
+                number: page,
+                size: self.size,
+            }),
+        )
+        .await?;
+        let more = events.len() > self.size as usize;
+        events.truncate(self.size as usize);
+        let fields = Self::access(Some(actor), Some(&row));
+        let columns = self.columns(Some(actor), true);
+        let items=events.into_iter().map(|event|{
+            let changes=event.fields.iter().filter_map(|name|columns.iter().find(|f|f.name==name&&fields.permits(f)).map(|f|self.rules.name(f))).collect::<Vec<_>>();
+            let time=jiff::Timestamp::from_second(event.created_at).map_err(|_|Error::Storage)?;
+            Ok(json!({"time":time.to_string(),"action":event.action,"actor":event.actor_id,"fields":changes,"version":event.version,"request_id":event.request_id}))
+        }).collect::<Result<Vec<_>>>()?;
+        tx.rollback().await?;
+        let mut layout = self.layout(ctx)?;
+        layout["detail_url"] = self
+            .link(ctx, "admin", "detail", Some(id.object_id()))?
+            .into();
+        layout["object_id"] = id.object_id().to_string().into();
+        layout["events"] = items.into();
+        layout["page"] = page.into();
+        if page > 1 {
+            layout["prev_url"] = format!("{}?page={}", ctx.path, page - 1).into();
+        }
+        if more && let Some(next) = page.checked_add(1) {
+            layout["next_url"] = format!("{}?page={next}", ctx.path).into();
+        }
+        ctx.render("admin_history.html", layout, 200)
     }
 
     async fn admin_detail(&self, ctx: &mut Context, id: M::Id) -> Result<Response> {

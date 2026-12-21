@@ -166,18 +166,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx: &mut Context,
         admin: bool,
     ) -> Result<Option<Transaction>> {
-        let Some(organization) = &self.organization else {
+        if !admin && self.organization.is_none() {
             return Ok(None);
-        };
+        }
         ctx.require_user()?;
         let mut tx = ctx.state.transaction_for(TxMode::Snapshot, None).await?;
         let mut actor = ctx
             .auth()?
             .reader_on(tx.connection_mut(), ctx.session()?)
             .await?;
-        organization
-            .admit(&mut tx, &mut actor, ctx.param("org")?)
-            .await?;
+        if let Some(organization) = &self.organization {
+            organization
+                .admit(&mut tx, &mut actor, ctx.param("org")?)
+                .await?;
+        }
         if admin && !self.admin_allows(Some(&actor)) {
             return Err(Error::Forbidden);
         }

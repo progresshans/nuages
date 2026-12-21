@@ -132,6 +132,10 @@ pub trait Policy<Site = ()>: Model {
     fn can_admin(_actor: &Actor) -> bool {
         false
     }
+    /// Grant access to the history of this visible row. Requires Admin::history.
+    fn can_view_history(&self, _actor: &Actor) -> bool {
+        false
+    }
     /// Additional ceiling on every admin mutation. Staff status, can_admin
     /// and the normal model action policy are still required.
     fn can_manage(_actor: &Actor) -> bool {
@@ -143,6 +147,7 @@ pub struct Admin<M> {
     base: String,
     read_only: bool,
     detail: &'static str,
+    history: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
     action: Option<Action>,
@@ -157,6 +162,7 @@ impl<M> Admin<M> {
             base: base.to_owned(),
             read_only: false,
             detail: "admin_detail.html",
+            history: false,
             list: "admin.html",
             columns: vec![],
             action: None,
@@ -168,6 +174,11 @@ impl<M> Admin<M> {
     /// Install only the list and individual read pages on this admin.
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
+        self
+    }
+    /// Register a metadata-only history, independently authorized per row.
+    pub fn history(mut self) -> Self {
+        self.history = true;
         self
     }
     pub fn list_template(mut self, name: &'static str) -> Self {
@@ -448,6 +459,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;
         if let Some(admin) = &self.admin {
+            if admin.history && !M::AUDIT_REQUIRED {
+                return Err(fail("admin history requires an audited model"));
+            }
             if !self.admin_writable() && (admin.action.is_some() || admin.bulk.is_some()) {
                 return Err(fail("read-only admin cannot declare actions"));
             }
