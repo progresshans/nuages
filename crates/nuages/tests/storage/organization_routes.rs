@@ -196,12 +196,24 @@ pub(super) fn register(app: App) -> App {
             .uuid("org"),
         );
     #[cfg(feature = "html")]
-    let resource = resource.pages("/places/{org}/stories/").admin(
-        Admin::at("/review/{org}/stories/")
-            .history()
-            .column(Story::TITLE)
-            .column(Story::MEMO),
-    );
+    let resource = resource
+        .pages("/places/{org}/stories/")
+        .admin(
+            Admin::at("/review/{org}/stories/")
+                .history()
+                .column(Story::TITLE)
+                .column(Story::MEMO),
+        )
+        .admin_page("brief", "Office brief", |view| async move {
+            let org = view.path_uuid::<Office>("org")?;
+            let actor = view.require_user()?;
+            if actor.organization::<Office>() != Some(org) || !manager(actor) {
+                return Err(Error::Internal);
+            }
+            let count = view.objects().count().await?;
+            let page = view.objects().page(view.page()?).await?;
+            view.json(json!({"count":count, "rows":page["items"]}))
+        });
     #[cfg(feature = "images")]
     let resource = resource.cover(ImageOptions::default());
     app.model::<Office>()
@@ -337,6 +349,9 @@ impl Offices {
         user.get(&format!("/review/{}/stories/", self.b))
             .await?
             .expect_status(404);
+        user.get(&format!("/review/{}/stories/pages/brief/", self.b))
+            .await?
+            .expect_status(404);
         user.get(&api(self.a)).await?.expect_status(404);
         assert_eq!(
             user.get(&api(self.b)).await?.expect_status(200).json()?["items"],
@@ -377,7 +392,18 @@ async fn pages(
         .unwrap();
     client.get(language).await?.expect_status(200);
     let admin_page = client.get(&admin).await?.expect_status(200);
-    assert!(admin_page.text()?.replace("&#x2f;", "/").contains(&change));
+    let brief = format!("{admin}pages/brief/");
+    let html = admin_page.text()?.replace("&#x2f;", "/");
+    assert!(html.contains(&change) && html.contains(&brief));
+    let report = client.get(&brief).await?.expect_status(200).json()?;
+    assert_eq!(
+        report,
+        json!({"count":1, "rows":[{"title":"North revised","memo":"A-private"}]})
+    );
+    client
+        .get(&format!("/review/{b}/stories/pages/brief/"))
+        .await?
+        .expect_status(403);
     client
         .get(&format!("/review/{b}/stories/"))
         .await?
@@ -467,6 +493,11 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     guest.get(&format!("/brief/{b}/")).await?.expect_status(401);
     let mut user = login(app, EDITOR, &password).await?;
     let mut peer = login(app, "district_peer", &password).await?;
+    // A manager of B without staff status must not enter the handler either.
+    #[cfg(feature = "html")]
+    peer.get(&format!("/review/{b}/stories/pages/brief/"))
+        .await?
+        .expect_status(403);
     for invalid in [
         "1",
         "disabled",
@@ -638,6 +669,9 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
             .await?
             .expect_status(404);
         user.get(&format!("/review/{a}/stories/"))
+            .await?
+            .expect_status(404);
+        user.get(&format!("/review/{a}/stories/pages/brief/"))
             .await?
             .expect_status(404);
         user.post_form(

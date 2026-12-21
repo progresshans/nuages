@@ -284,7 +284,7 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
         self.handler = Arc::new(move |mut view| {
             let handler = handler.clone();
             Box::pin(async move {
-                view.authorize().await?;
+                view.authorize(false).await?;
                 handler(view).await
             })
         });

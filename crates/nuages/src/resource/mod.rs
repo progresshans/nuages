@@ -1,5 +1,6 @@
 //! One registered resource owns the model policy, allowed inputs and routes.
 //! The model and the app do not depend on a particular HTTP or SQL backend.
+mod admin_page;
 pub(crate) mod bind;
 mod command;
 #[cfg(feature = "images")]
@@ -241,6 +242,7 @@ pub struct Resource<M, Site = ()> {
     organization: Option<Box<dyn organization::Organization>>,
     restrictions: Vec<Scope<M>>,
     views: Vec<crate::Route<ListView<M, Site>>>,
+    admin_pages: Vec<admin_page::Page<M, Site>>,
     read_only: bool,
     detail: &'static str,
     presentation: presentation::Layout,
@@ -276,6 +278,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             organization: None,
             restrictions: Vec::new(),
             views: vec![],
+            admin_pages: vec![],
             read_only: M::READ_ALL,
             detail: "detail.html",
             presentation: presentation::Layout::Fields,
@@ -465,6 +468,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.validate_schema()?;
         self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;
+        self.validate_admin_pages()?;
         if let Some(admin) = &self.admin {
             if admin.history && !M::AUDIT_REQUIRED {
                 return Err(fail("admin history requires an audited model"));
@@ -639,13 +643,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         for mut route in views {
             route.projection(resource.description(), resource.organization_kind())?;
             let bound = resource.clone();
-            route.bind(registry, move |ctx| ListView {
-                ctx,
-                resource: bound.clone(),
-                items: Default::default(),
-                member: None,
-            })?;
+            route.bind(registry, move |ctx| ListView::new(ctx, bound.clone()))?;
         }
+        resource.register_admin_pages(registry)?;
         resource.register_routes(registry)
     }
 }
@@ -657,6 +657,7 @@ pub struct ListView<M, Site = ()> {
     resource: Arc<Resource<M, Site>>,
     items: std::collections::HashMap<crate::data::ObjectId, serde_json::Value>,
     member: Option<Box<read::MemberSnapshot>>,
+    admin_columns: Option<Vec<&'static Field>>,
 }
 
 impl<M, Site> std::ops::Deref for ListView<M, Site> {

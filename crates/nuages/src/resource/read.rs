@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::db::Conn;
 use serde_json::{Value, json};
@@ -7,7 +7,7 @@ use super::{ListView, Policy, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Filter, Query, RecordKey},
+    data::{Field, Filter, Query, RecordKey},
     web::Context,
 };
 
@@ -34,10 +34,25 @@ impl<M> Visible<M> {
     where
         M: Policy<Site>,
     {
+        self.select(resource, actor, None)
+    }
+
+    fn select<Site: 'static>(
+        &self,
+        resource: &Resource<M, Site>,
+        actor: Option<&Actor>,
+        columns: Option<&[&Field]>,
+    ) -> Value
+    where
+        M: Policy<Site>,
+    {
         let fields = Resource::<M, Site>::access(actor, Some(&self.row));
         let mut out = json!({});
         for field in M::FIELDS {
-            if !resource.readable(field) || !fields.permits(field) {
+            if !resource.readable(field)
+                || !fields.permits(field)
+                || columns.is_some_and(|allowed| !allowed.contains(&field))
+            {
                 continue;
             }
             if resource.is_nested(field) {
@@ -60,7 +75,11 @@ impl<M> Visible<M> {
             }
             out[resource.rules.name(field)] = relation;
         }
-        resource.rules.compute(&mut out);
+        // Admin::column names actual fields only. A computed value does not
+        // implicitly become an admin column, even if all its inputs appear.
+        if columns.is_none() {
+            resource.rules.compute(&mut out);
+        }
         out
     }
 }
@@ -76,6 +95,7 @@ impl<M> Rows<M> {
         &self,
         resource: &Resource<M, Site>,
         actor: Option<&Actor>,
+        columns: Option<&[&Field]>,
     ) -> Value
     where
         M: Policy<Site>,
@@ -83,7 +103,7 @@ impl<M> Rows<M> {
         let items: Vec<_> = self
             .items
             .iter()
-            .map(|item| item.project(resource, actor))
+            .map(|item| item.select(resource, actor, columns))
             .collect();
         json!({"items":items,"has_next":self.has_next,"page":self.page})
     }
@@ -210,19 +230,28 @@ async fn read_on<T>(
 /// Read operations remain bound to both the registered resource and the current
 /// request. A view can add filters, never replace the original scope.
 pub struct Objects<'a, M: Policy<Site>, Site = ()> {
-    resource: &'a Resource<M, Site>,
-    ctx: &'a Context,
-    member: Option<&'a MemberSnapshot>,
+    view: &'a ListView<M, Site>,
     extra: Filter<M>,
 }
 
 impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
-    pub(crate) async fn authorize(&mut self) -> Result<()> {
+    pub(super) fn new(ctx: Context, resource: Arc<Resource<M, Site>>) -> Self {
+        Self {
+            ctx,
+            resource,
+            member: None,
+            items: Default::default(),
+            admin_columns: None,
+        }
+    }
+
+    pub(crate) async fn authorize(&mut self, admin: bool) -> Result<()> {
         let tx = self
             .resource
-            .member_snapshot(&mut self.ctx, false)
+            .member_snapshot(&mut self.ctx, admin)
             .await?
             .ok_or(Error::Forbidden)?;
+        self.admin_columns = admin.then(|| self.resource.columns(self.ctx.actor(), true));
         self.member = Some(Box::new(MemberSnapshot::new(tx)));
         Ok(())
     }
@@ -239,16 +268,14 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
                     resource.one(db, actor, id).await
                 })
                 .await?;
-                miss.insert(row.project(&self.resource, actor))
+                miss.insert(row.select(&self.resource, actor, self.admin_columns.as_deref()))
             }
         };
         Ok(result)
     }
     pub fn objects(&self) -> Objects<'_, M, Site> {
         Objects {
-            resource: &self.resource,
-            ctx: &self.ctx,
-            member: self.member.as_deref(),
+            view: self,
             extra: Filter::all(),
         }
     }
@@ -261,16 +288,22 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     }
 
     pub async fn page(self, page: u32) -> Result<Value> {
-        let query = self.resource.query(self.ctx.actor())?.filter(self.extra);
-        let response = read_on(self.ctx, self.member, async |db| {
-            self.resource.rows(db, self.ctx.actor(), &query, page).await
+        let view = self.view;
+        let actor = view.actor();
+        let query = view.resource.query(actor)?.filter(self.extra);
+        let response = read_on(view, view.member.as_deref(), async |db| {
+            view.resource.rows(db, actor, &query, page).await
         })
         .await?;
-        Ok(response.project(self.resource, self.ctx.actor()))
+        Ok(response.project(&view.resource, actor, view.admin_columns.as_deref()))
     }
 
     pub async fn count(self) -> Result<i64> {
-        let query = self.resource.query(self.ctx.actor())?.filter(self.extra);
-        read_on(self.ctx, self.member, async |db| query.count(db).await).await
+        let view = self.view;
+        let query = view.resource.query(view.actor())?.filter(self.extra);
+        read_on(view, view.member.as_deref(), async |db| {
+            query.count(db).await
+        })
+        .await
     }
 }
