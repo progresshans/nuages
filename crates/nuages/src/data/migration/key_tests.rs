@@ -17,6 +17,7 @@ macro_rules! event {
             title: String,
             #[column(max_len = 32)]
             room: Option<String>,
+            #[column(min = -1)]
             seats: i64,
         }
     };

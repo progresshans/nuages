@@ -153,6 +153,8 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
                 .model::<Link>(),
         )
     };
+    super::super::check_tests::exercise(&pool, &base, root.path()).await?;
+    let base = || super::super::check_tests::register(base());
     let installed = upgrade_tests::original(base()).project(root.path())?;
     installed.migrations().make()?;
     installed.migration_command("apply").await?;

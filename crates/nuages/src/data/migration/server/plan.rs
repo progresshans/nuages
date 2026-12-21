@@ -7,7 +7,7 @@ use super::super::{
     HISTORY, History,
     keys::DuplicateCheck,
     schema::{Change, Column, Table, ident, module_object},
-    upgrade::Edit,
+    upgrade::{Edit, MinimumCheck, minimum_checks},
 };
 use super::digest;
 use crate::{
@@ -28,6 +28,7 @@ pub(super) struct Batch {
     pub id: i64,
     pub checksum: String,
     pub ddl_checksum: String,
+    pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
     pub checks: Vec<DuplicateCheck>,
     pub inverse: Vec<Step>,
@@ -95,7 +96,13 @@ impl Plan {
                     Change::Transform { model, edits } => {
                         let table = &schema.models[model];
                         for edit in edits {
-                            transform(dialect, table, edit, &mut steps)?;
+                            transform(
+                                dialect,
+                                &entry.before.models[model],
+                                table,
+                                edit,
+                                &mut steps,
+                            )?;
                         }
                     }
                     Change::AddModule { name } => {
@@ -211,9 +218,11 @@ impl Plan {
                     _ => {}
                 }
             }
-            let sql = steps
+            let minimum_checks = minimum_checks(&entry)?;
+            let sql = minimum_checks
                 .iter()
-                .flat_map(|s| s.statements(dialect))
+                .map(|c| c.sql.clone())
+                .chain(steps.iter().flat_map(|s| s.statements(dialect)))
                 .collect::<Vec<_>>();
             let checks = entry.checks(dialect, false)?;
             let inverse_checks = if entry.reversible {
@@ -237,6 +246,7 @@ impl Plan {
                 id: entry.id as i64,
                 checksum,
                 ddl_checksum,
+                minimum_checks,
                 steps,
                 inverse,
                 checks,
@@ -572,7 +582,13 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>)
     ))
 }
 
-fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) -> Result<()> {
+fn transform(
+    dialect: Dialect,
+    before: &Table,
+    t: &Table,
+    edit: &Edit,
+    steps: &mut Vec<Step>,
+) -> Result<()> {
     let table = ident(&t.name);
     let column = t.column(edit.destination())?;
     let new = ident(&column.name);
@@ -582,7 +598,10 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
     };
     let (definition, check) = definition(dialect, t, column)?;
     let checked = check.is_some();
-    let tail = check.map(|c| format!(", ADD {c}")).unwrap_or_default();
+    let tail = check
+        .as_ref()
+        .map(|c| format!(", ADD {c}"))
+        .unwrap_or_default();
     match edit {
         Edit::Rename { from, .. } => {
             let old = ident(from);
@@ -654,6 +673,35 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
                 format!("ALTER TABLE {table} MODIFY COLUMN {definition}")
             };
             steps.push(Step::new(dialect, &t.name, target, &enforce, &tail));
+        }
+        Edit::BoolDefault { .. } if dialect == Dialect::Postgres => {
+            let operation = match column.default {
+                Some(value) => format!("SET DEFAULT {}", i64::from(value)),
+                None => "DROP DEFAULT".into(),
+            };
+            let head = format!("ALTER TABLE {table} ALTER COLUMN {new} {operation}");
+            steps.push(Step::new(dialect, &t.name, target, &head, ""));
+        }
+        Edit::Minimum { field } | Edit::BoolDefault { field } => {
+            let previous = before.column(field)?;
+            let drop = previous.kind == Kind::Bool || previous.min.is_some();
+            let name = ident(&constraint(&t.name, field));
+            let mut head = format!("ALTER TABLE {table} ");
+            if dialect == Dialect::MySql {
+                if drop {
+                    head.push_str(&format!("DROP CHECK {name}, "));
+                }
+                // Reinstall the column marker, default and check atomically.
+                head.push_str(&format!("MODIFY COLUMN {definition}"));
+                steps.push(Step::new(dialect, &t.name, target, &head, &tail));
+            } else if drop {
+                head.push_str(&format!("DROP CONSTRAINT {name}"));
+                steps.push(Step::new(dialect, &t.name, target, &head, &tail));
+            } else {
+                let check = check.ok_or(Error::Internal)?;
+                head.push_str(&format!("ADD {check}"));
+                steps.push(Step::new(dialect, &t.name, target, &head, ""));
+            }
         }
     }
     Ok(())
