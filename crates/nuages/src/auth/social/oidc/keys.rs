@@ -35,6 +35,8 @@ struct SigningKey {
     #[serde(flatten)]
     jwk: CoreJsonWebKey,
     key_ops: Option<Vec<String>>,
+    #[cfg(feature = "microsoft")]
+    issuer: Option<String>,
 }
 
 impl Keys {
@@ -43,6 +45,12 @@ impl Keys {
             .keys
             .iter()
             .filter(|key| {
+                #[cfg(feature = "microsoft")]
+                if matches!(provider.kind, super::Kind::Microsoft)
+                    && !super::microsoft::allows_key(key.issuer.as_deref(), issuer)
+                {
+                    return false;
+                }
                 key.jwk.key_id().is_some_and(|id| !id.is_empty())
                     && key.jwk.key_use() == Some(&CoreJsonWebKeyUse::Signature)
                     && key
