@@ -73,6 +73,14 @@ button { padding: 0; border: 0; background: none; }
 .links a { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--muted); }
 .links [aria-current] { color: var(--blue); }
 .account { margin-left: auto; justify-content: flex-end; gap: 1.3rem; flex-shrink: 0; }
+.account:has(.connections) { flex-shrink: 1; }
+.connections { position: relative; padding: 0; border: 0; }
+.connections > div {
+  position: absolute; right: 0; z-index: 2; padding: .35rem; min-width: max-content;
+  background: white; border: 1px solid var(--line); border-radius: .6rem; box-shadow: 0 .4rem 1.3rem #14284412;
+}
+.connections a { display: block; padding: .65rem .85rem; font-size: .93rem; font-weight: 600; }
+.connections a:hover { background: var(--pale); border-radius: .35rem; }
 .username { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; font-weight: 600; }
 .footer {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
@@ -214,6 +222,9 @@ label small { margin-left: .45rem; }
 .inline-inputs .field { min-width: 0; overflow-wrap: anywhere; }
 .inline-inputs .field:has(textarea, .blank-mode) { grid-column: 1 / -1; }
 .auth .button { width: 100%; min-height: 3rem; }
+.auth h1 + .button { margin-top: 1.6rem; }
+.social-logins { display: grid; gap: .65rem; margin-top: 1.4rem; border-top: 1px solid var(--line); padding-top: 1.4rem; }
+.social-logins > p { text-align: center; }
 .help, .invalid { display: block; }
 .field [aria-invalid="true"] { border-color: var(--red) !important; }
 .invalid { color: var(--red); font-size: .93rem; }
@@ -287,6 +298,9 @@ label small { margin-left: .45rem; }
   .links { order: 3; width: 100%; }
   .username { max-width: 8rem; }
   .account { gap: .85rem; flex-shrink: 1; }
+  .bar:has(.connections) { position: relative; }
+  .connections { position: static; }
+  .connections > div { top: 100%; }
   .records, .records tbody { display: block; }
   .records thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   /* The sort select stays visible. Avoid a focus stop in the clipped header. */

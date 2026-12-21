@@ -123,9 +123,9 @@ impl Mock {
     }
 
     pub(super) fn accounts(&self) -> Accounts {
-        let mut accounts = Accounts::username().github("test-app", self.state.secret.clone());
-        accounts.github.as_mut().unwrap().local = Some(self.base.clone());
-        accounts
+        Accounts::username()
+            .github("test-app", self.state.secret.clone())
+            .social_test_origin(crate::auth::social::Kind::Github, self.base.clone())
     }
 
     pub(super) fn exchanges(&self) -> usize {

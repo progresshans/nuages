@@ -33,8 +33,11 @@ pub(super) fn label_for(name: &str, label: Option<&str>, en: bool, generic: bool
     text(if name == "published" { "status" } else { name }, en).to_owned()
 }
 
-pub(super) fn translate(state: &State<'_, '_>, key: &str) -> String {
+pub(super) fn translate(state: &State<'_, '_>, key: &str, provider: Option<&str>) -> String {
     let en = english(state);
+    if let Some(provider) = provider {
+        return text(key, en).replace("{provider}", provider);
+    }
     if !generic(state) {
         return text(key, en).to_owned();
     }
@@ -94,6 +97,18 @@ fn text(key: &str, english: bool) -> &str {
             "이 페이지에서 편집할 수 있는 항목이 없습니다.",
             "No records on this page can be edited.",
         ),
+        "connections" => ("계정 연결", "Connections"),
+        "social_logins" => ("연결한 계정으로 로그인", "Sign in with a linked account"),
+        "social_connection" => ("{provider} 연결", "{provider} connection"),
+        "social_login" => ("{provider}로 로그인", "Sign in with {provider}"),
+        "social_continue" => ("{provider}에서 계속", "Continue on {provider}"),
+        "social_link" => ("{provider} 계정 연결", "Connect a {provider} account"),
+        "social_unlink" => ("{provider} 연결 해제", "Disconnect {provider}"),
+        "social_check" => (
+            "본인의 {provider} 계정인지 확인하세요.",
+            "Check that this is your {provider} account.",
+        ),
+        // Existing GitHub template overrides use these keys directly.
         "github_connection" => ("GitHub 연결", "GitHub connection"),
         "github_login" => ("GitHub로 로그인", "Sign in with GitHub"),
         "github_continue" => ("GitHub에서 계속", "Continue on GitHub"),
@@ -103,9 +118,9 @@ fn text(key: &str, english: bool) -> &str {
             "본인의 GitHub 계정인지 확인하세요.",
             "Check that this is your GitHub account.",
         ),
-        "github_help" => (
-            "연결하거나 해제하면 모든 기기에서 로그아웃됩니다. 현재 비밀번호로 확인하세요.",
-            "Connecting or disconnecting signs you out on all devices. Confirm with your current password.",
+        "social_help" | "github_help" => (
+            "연결하거나 해제하면 모든 기기에서 로그아웃됩니다. 이 사이트의 비밀번호로 확인하세요.",
+            "Connecting or disconnecting signs you out on all devices. Confirm with your password for this site.",
         ),
         "logout" => ("로그아웃", "Sign out"),
         "signup" => ("회원가입", "Create account"),

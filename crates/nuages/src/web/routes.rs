@@ -302,7 +302,7 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
         let callback = routes.iter().any(|ep| {
             matches!(
                 ep.spec,
-                Some(Operation::Github(crate::spec::Github::Callback))
+                Some(Operation::Social(_, crate::spec::SocialStep::Callback))
             )
         });
         #[cfg(not(feature = "github"))]

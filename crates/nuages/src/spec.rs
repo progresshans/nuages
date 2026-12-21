@@ -1,9 +1,9 @@
 //! OpenAPI is produced from the routes installed by the app. The path prefix
 //! does not decide the transport, request fields or authentication policy.
 #[cfg(feature = "github")]
-mod github;
+mod social;
 #[cfg(feature = "github")]
-pub(crate) use github::Github;
+pub(crate) use social::SocialStep;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -49,7 +49,7 @@ impl Fields {
 #[derive(Clone)]
 pub(crate) enum Operation {
     #[cfg(feature = "github")]
-    Github(Github),
+    Social(auth::social::Kind, SocialStep),
     Session,
     Login,
     Signup,
@@ -462,7 +462,7 @@ impl Operation {
     fn method(&self) -> Method {
         match self {
             #[cfg(feature = "github")]
-            Self::Github(Github::Pending | Github::Callback) => Method::GET,
+            Self::Social(_, SocialStep::Pending | SocialStep::Callback) => Method::GET,
             Self::Session | Self::List { .. } | Self::Detail(_) => Method::GET,
             Self::Service(api) => api.method.clone(),
             Self::Delete(_) => Method::DELETE,
@@ -523,7 +523,7 @@ impl Operation {
     fn responses(&self, uuid_account: bool) -> Value {
         match self {
             #[cfg(feature = "github")]
-            Self::Github(op) => op.responses(uuid_account),
+            Self::Social(_, step) => step.responses(uuid_account),
             Self::Session | Self::Login => success(
                 "200",
                 json!({
@@ -708,8 +708,8 @@ impl Operation {
         operation["parameters"] = params.into();
         let mut responses = self.responses(accounts.is_some_and(Accounts::uses_uuid));
         #[cfg(feature = "github")]
-        if let Self::Github(op) = self {
-            op.describe(&mut operation, &mut responses);
+        if let Self::Social(kind, step) = self {
+            step.describe(*kind, &mut operation, &mut responses);
         }
         if matches!(self, Self::Create(..) | Self::Update(_) | Self::Action(_)) {
             responses["204"] = json!({"description":"Operation committed; result is outside the caller's read scope"});

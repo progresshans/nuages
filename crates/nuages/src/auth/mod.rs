@@ -19,6 +19,8 @@ pub(crate) const STAFF_MFA_SCHEMA: &str = include_str!("mfa.sql");
 mod password;
 mod recovery;
 mod session;
+#[cfg(feature = "github")]
+pub(crate) mod social;
 mod tokens;
 
 use std::{any::TypeId, collections::BTreeSet, path::PathBuf, sync::Arc};
@@ -73,9 +75,7 @@ pub struct Accounts {
     verification_url: Option<String>,
     tokens: Option<tokens::Tokens>,
     #[cfg(feature = "github")]
-    github: Option<github::Provider>,
-    #[cfg(feature = "github")]
-    github_return_path: Option<String>,
+    social: social::Settings,
 }
 
 impl Default for Accounts {
@@ -110,9 +110,7 @@ impl Accounts {
             verification_url: None,
             tokens: None,
             #[cfg(feature = "github")]
-            github: None,
-            #[cfg(feature = "github")]
-            github_return_path: None,
+            social: social::Settings::default(),
         }
     }
 
@@ -247,7 +245,7 @@ impl Accounts {
             staff.validate()?;
         }
         #[cfg(feature = "github")]
-        self.validate_github()?;
+        self.validate_social()?;
         if let Some(tokens) = &self.tokens {
             tokens.validate()?;
         }

@@ -13,6 +13,11 @@ use crate::error::{Error, Result};
 
 pub(crate) const CSS: &[u8] = include_bytes!("nuages.css");
 
+// Each provider can override its own page or inherit the shared design.
+// Extending nuages/<provider>.html still resolves the original shared page.
+#[cfg(feature = "github")]
+const PROVIDER_PAGE: &str = r#"{% extends "./social.html" %}"#;
+
 const TEMPLATES: &[(&str, &str)] = &[
     ("base.html", include_str!("base.html")),
     ("parts.html", include_str!("parts.html")),
@@ -27,7 +32,9 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("form.html", include_str!("form.html")),
     ("admin_inlines.html", include_str!("admin_inlines.html")),
     #[cfg(feature = "github")]
-    ("github.html", include_str!("github.html")),
+    ("social.html", include_str!("social.html")),
+    #[cfg(feature = "github")]
+    ("github.html", PROVIDER_PAGE),
     ("email_sent.html", include_str!("email_sent.html")),
     ("fields.html", include_str!("fields.html")),
     ("picker.html", include_str!("picker.html")),
