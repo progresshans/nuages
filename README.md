@@ -90,18 +90,23 @@ pub fn app() -> App {
 [조회 직원](examples/agenda/src/lib.rs)은 행사와 심사 이력, 승인 대기 중인 행사 자료를 볼 수 있다. 편집 권한이 없는 직원은 직접 주소를 호출해도 변경할 수 없다.
 
 - [정수 또는 UUID 계정](docs/SECURITY.md#uuid-계정-식별자) · [기존 앱 이전](docs/UPGRADING.md#계정-전환과-관리-화면)
-## 기존 계정에 소셜 로그인 연결하기
+## 소셜 계정으로 가입하고 로그인하기
 
-GitHub, Google, Microsoft 중 필요한 제공자만 선택할 수 있다. [계정 설정 예제](docs/API.md#소셜-로그인-설정)처럼 앱의 서버 설정에서 클라이언트 ID와 비밀값을 읽어 등록한다.
+GitHub, Google, Microsoft 중 필요한 제공자를 등록하고 [소셜 가입](docs/API.md#소셜-가입과-추가-입력)을 열면 같은 버튼에서 가입과 로그인이 이어진다. 아래 예시는 비밀번호가 없어도 가입할 수 있다.
 
 ```rust
 let accounts = Accounts::username()
+    .social_signup()
     .github(github_id, github_secret)
     .google(google_id, google_secret)
     .microsoft(microsoft_id, microsoft_secret);
 ```
 
-사용자는 먼저 로컬 계정으로 로그인해 외부 계정을 연결한다. 이메일이 같아도 자동으로 계정을 합치지 않는다. [직원용 인증기와 복구 코드](docs/SECURITY.md#직원-다중-인증과-복구)를 적용한 직원은 로컬 비밀번호와 추가 인증을 사용한다. [제공자 등록과 콜백](docs/SECURITY.md#google과-microsoft로-로그인하기) · [HTML·API 공통 절차](docs/SECURITY.md#소셜-로그인-연결과-확인)
+기존 사용자만 로그인할 수 있게 하려면 `.social_signup()`을 생략한다. 일반 비밀번호 가입은 `.signup()`으로 따로 선택한다. [이메일을 로그인에 쓰는 앱](docs/SECURITY.md#신규-가입과-같은-이메일의-계정-연결)은 동일한 주소를 확인해도 기존 계정으로 로그인하고 연결을 직접 승인해야 한다.
+
+가입 후 [로그인 수단](docs/SECURITY.md#로그인-수단과-복구-키)에서 비밀번호를 등록하거나 다른 제공자를 연결할 수 있다. 복구 키는 발급한 화면에서만 볼 수 있다. [직원 MFA](docs/SECURITY.md#직원-다중-인증과-복구)를 켠 직원은 로컬 비밀번호와 추가 인증을 사용한다.
+
+- [제공자 설정](docs/API.md#소셜-로그인-설정) · [HTML과 JSON 경로](docs/WEB.md#소셜-로그인과-콜백) · [기존 앱에 적용하기](docs/UPGRADING.md#소셜-로그인-제공자-추가)
 
 ## 초대로 워크숍 예약하기
 

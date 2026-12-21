@@ -25,7 +25,7 @@
 계정·관리 화면은 바뀐 위험에 따라 아래에서 고른다. 모든 PR에서 실행할 목록으로 사용하지 않는다.
 
 - **로그인** · 인증기만 바뀌면 `cargo test --locked -p nuages --features mfa --test storage staff_mfa::`를 사용한다. UUID 전환과 기존 연결의 연동은 `cargo test --locked -p nuages --lib --no-default-features --features sqlite,github,mfa auth::github::tests::uuid_transition`로 확인한다.
-- **소셜 로그인** · 공통 경로나 제공자 간 상호작용은 `cargo test --locked -p nuages --features github,google,microsoft,mfa --lib -- auth::social:: auth::github:: ui::tests::social_logins`로 확인한다. 제공자 하나만 바꾸면 해당 기능과 검사만 선택한다. API 전용 또는 단독 구성에 영향이 있으면 `--no-default-features --features sqlite,microsoft`처럼 그 경계를 확인한다. 실제 저장 모듈은 `./db verify pg mysql --social`을 사용한다. `--accounts`도 필요하다면 같은 명령에 넣는다. 테스트 제공자가 서명한 응답과 운영 서비스 계정 검증은 구분한다.
+- **소셜 로그인** · 공통 경로나 제공자 간 상호작용은 `cargo test --locked -p nuages --features github,google,microsoft,mfa --lib -- auth::social:: auth::github:: auth::credentials:: ui::social:: spec::social:: ui::tests::social_logins`로 확인한다. 제공자 하나만 바꾸면 해당 기능과 검사만 선택한다. API 전용 또는 단독 구성에 영향이 있으면 `--no-default-features --features sqlite,microsoft`처럼 그 경계를 확인한다. 화면·문구만 수정할 때는 해당 HTML 검사만 실행한다. 저장 동작 변경에는 `./db verify pg mysql --social`을 사용한다. 가입과 복구는 같은 바이너리를 사용하며 별도 빌드 행렬을 만들지 않는다. `--accounts`도 필요하다면 같은 명령에 넣는다. 테스트 제공자가 서명한 응답과 운영 서비스 계정 검증은 구분한다.
 
 - **관리자** · 화면별 입력·권한 문제는 `cargo test --locked -p nuages --test storage -- admin:: inline:: list_edit:: admin_relation::`에서 관련 필터만 선택한다. 조직 소속과 다른 조직의 자식 키는 `query_flow::`가, 신청 승인과 반려는 Agenda의 `portable::`가 맡는다.
 - **서버 DB 경계** · 계정과 기존 참조 변환은 `./db verify pg mysql --accounts --migrations=foreign`, 조직별 조회와 행사 변경은 `./db verify pg mysql --queries --types`처럼 묶는다. 함께 바뀌면 필요한 옵션만 한 명령에 모은다. 테스트 실행 파일은 한 번 만들고, 각 DB의 독립 이력은 임시 DB를 나누어 실행한다. 한쪽만 실패하면 해당 엔진과 관련 묶음부터 다시 확인한다.

@@ -49,7 +49,7 @@ P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접
 
 버전 문자열만으로 레지스트리의 4.1.0과 구별할 수 없으므로 `Cargo.lock`에서 Git 출처와 커밋도 확인한다. 체크아웃이나 OIDC 기능을 선언한 앱의 첫 의존성 해석에는 해당 Git 원본이 필요하다. 오프라인 환경에서는 미리 `cargo fetch --locked`로 준비한다. 공개 크레이트 발행 전에 수정이 포함된 레지스트리 버전으로 교체하고 라이선스와 선택 기능 구성을 다시 검토한다.
 
-Google과 Microsoft는 같은 `openidconnect`와 `oauth2 5.0.0`을 공유한다. GitHub만 선택한 앱은 OIDC 코드와 RSA 의존성을 컴파일하지 않는다. `microsoft`는 테넌트 후보를 읽기 위해 OIDC가 사용하는 `base64 0.22`도 직접 참조한다. 실제 신원은 [서명 검증 후에만](../crates/nuages/src/auth/social/oidc.rs) 사용한다.
+Google과 Microsoft는 같은 `openidconnect`와 `oauth2 5.0.0`을 공유한다. GitHub만 선택한 앱은 OIDC 코드와 RSA 의존성을 컴파일하지 않는다. `microsoft`는 테넌트 후보를 읽을 때, `google`은 검증한 토큰의 Workspace 도메인과 이메일을 대조할 때 OIDC가 사용하는 `base64 0.22`를 직접 참조한다. 실제 신원은 [서명 검증 후에만](../crates/nuages/src/auth/social/oidc.rs) 사용한다.
 
 2026-12-21 UTC에 [변경 전](https://github.com/progresshans/nuages/blob/916066dd56a449576ed9df3f10dd62eb6d3de2c0/Cargo.lock)의 레지스트리 패키지 302개가 모두 같은 버전·체크섬임을 확인했다. 추가 레지스트리 패키지 58개의 SHA-256과 라이선스 선언을 확인하고 앞 절과 같은 RustSec·OSV 자료에서 버전 범위에 일치하는 공지를 찾지 못했다. Git 원본 1개는 별도로 커밋과 MIT 선언을 확인했다. [갱신된 잠금 파일](../Cargo.lock)의 SHA-256은 `b89526881c1cba26b6519ae38e51497362868aaca273e25467ae42ad0249de7b`다.
 
