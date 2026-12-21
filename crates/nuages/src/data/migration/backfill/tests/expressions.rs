@@ -48,7 +48,7 @@ async fn rejects(project: &Project, plan: &BackfillPlan, id: &str) -> Result<()>
     Ok(())
 }
 
-pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
+pub(super) async fn products(pool: &Pool, project: &Project) -> Result<()> {
     let product = project.backfill(&Backfill::product::<Line>(
         "unit_price",
         "quantity",
@@ -160,10 +160,10 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
             .await?
             .is_none()
     );
-    sums(pool, project).await
+    Ok(())
 }
 
-async fn sums(pool: &Pool, project: &Project) -> Result<()> {
+pub(super) async fn sums(pool: &Pool, project: &Project) -> Result<()> {
     let early = "10b7f393-7242-4813-92b4-f379a2fcd5f9";
     let late = "acdb04e4-cd76-47c4-b47b-17ea3efb65b0";
     let sum = project.backfill(&Backfill::sum::<Adjustment>(
