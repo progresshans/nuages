@@ -179,14 +179,17 @@ impl ConstraintProbe {
     }
 
     fn check(table: &Table, expr: &CheckExpr) -> Result<Self> {
+        Self::condition(table, &expr.name(table), &expr.sql())
+    }
+
+    pub(super) fn condition(table: &Table, name: &str, condition: &str) -> Result<Self> {
         // CHECK accepts UNKNOWN. Only a false expression selects a bad row.
         Ok(Self {
             sql: format!(
-                "SELECT id FROM {} WHERE NOT {} ORDER BY id LIMIT 1",
+                "SELECT id FROM {} WHERE NOT {condition} ORDER BY id LIMIT 1",
                 ident(&table.name),
-                expr.sql()
             ),
-            label: format!("{}.{} {}", table.name, expr.name(table), expr.sql()),
+            label: format!("{}.{name} {condition}", table.name),
             primary: table.column("id")?.kind,
             violation: Violation::Check,
         })
@@ -275,6 +278,8 @@ impl Migration {
                         && !table.column(field)?.nullable
                     {
                         checks.push(ConstraintProbe::required(table, field)?);
+                    } else if let Some(check) = self.unit_check(model, edit)? {
+                        checks.push(check);
                     }
                 }
             }

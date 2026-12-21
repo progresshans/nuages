@@ -7,6 +7,7 @@ mod foreign;
 mod keys;
 mod merge;
 mod schema;
+mod units;
 mod upgrade;
 pub use backfill::{Backfill, BackfillPlan, BackfillStatus, BackfillStep};
 pub use checks::{CheckExpr, CheckOp, CheckValue};

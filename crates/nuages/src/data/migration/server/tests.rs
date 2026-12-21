@@ -159,6 +159,8 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     let base = || super::super::default_tests::register(base());
     super::super::check_tests::exercise(&pool, &base, root.path()).await?;
     let base = || super::super::check_tests::register(base());
+    super::super::units::tests::exercise(&pool, &base, root.path()).await?;
+    let base = || super::super::units::tests::register(base());
     let base = || crate::data::identity::tests::register(base());
     let installed = upgrade_tests::original(base()).project(root.path())?;
     installed.migrations().make()?;
@@ -353,6 +355,7 @@ fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result
 
 enum Stage {
     Defaults,
+    Units,
     Purchase,
     Organization,
     Copy,
@@ -366,6 +369,13 @@ pub(in crate::data::migration) async fn interrupt_nullability(
     migrations: &super::Migrations,
 ) -> Result<()> {
     interrupt_transform(pool, migrations, Stage::Nullability).await
+}
+
+pub(in crate::data::migration) async fn interrupt_units(
+    pool: &Pool,
+    migrations: &super::Migrations,
+) -> Result<()> {
+    interrupt_transform(pool, migrations, Stage::Units).await
 }
 
 pub(in crate::data::migration) async fn interrupt_defaults(
@@ -429,7 +439,7 @@ async fn interrupt_transform(
                 Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
                 Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
                 Stage::Copy => "SELECT amount FROM upgrade_total",
-                Stage::Nullability | Stage::Uuid | Stage::Defaults => {
+                Stage::Nullability | Stage::Uuid | Stage::Defaults | Stage::Units => {
                     // The previous catalog and journal must still agree.
                     assert!(
                         pool.migrate(migrations, "status")
@@ -538,7 +548,27 @@ async fn interrupt_transform(
                 return Ok(());
             }
 
-            if matches!(stage, Stage::Organization | Stage::Uuid | Stage::Defaults) {
+            if matches!(stage, Stage::Units)
+                && let super::Target::Transform { column, .. } = &batch.steps[0].target
+                && matches!(column.kind, crate::data::Kind::Decimal { .. })
+            {
+                // A completed ADD with a valid marker but a weakened CHECK
+                // cannot be accepted by a reader after a disconnect.
+                let schema = migrations.ready()?.latest;
+                let table = &schema.models["units.Slot"];
+                let name = super::plan::constraint(&table.name, &column.name);
+                let (_, original) = super::plan::definition(Dialect::MySql, table, column)?;
+                let wrong = format!("CONSTRAINT {name} CHECK (amount BETWEEN -99999 AND 100000)");
+                for (check, valid) in [(wrong, false), (original.unwrap(), true)] {
+                    let sql = format!("ALTER TABLE unit_slot DROP CHECK {name}, ADD {check}");
+                    sqlx::query(AssertSqlSafe(sql)).execute(p).await?;
+                    assert_eq!(pool.migrate(migrations, "status").await.is_ok(), valid);
+                }
+            }
+            if matches!(
+                stage,
+                Stage::Organization | Stage::Uuid | Stage::Defaults | Stage::Units
+            ) {
                 // Lose the connection at each DDL boundary. Each fresh reader
                 // must recognize exactly one step beyond the durable journal.
                 for (i, step) in batch.steps.iter().enumerate().skip(1) {

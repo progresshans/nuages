@@ -331,6 +331,20 @@ fn check_matches(column: &Column, expr: &str) -> bool {
             expr == format!("({col} >= {n})")
                 || (n < 0 && expr == format!("({col} >= -({}))", n.unsigned_abs()))
         }),
+        Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. } => {
+            // MySQL 8.4's CHECK_CLAUSE for the exact expressions emitted
+            // by plan::column_definition, including the DECIMAL cast.
+            column.kind.encoded_range().is_ok_and(|(min, max)| {
+                if min < 0 {
+                    expr == format!(
+                        "((({col} + cast({} as decimal(20,0))) >= 0) and ({col} <= {max}))",
+                        min.unsigned_abs()
+                    )
+                } else {
+                    expr == format!("({col} between {min} and {max})")
+                }
+            })
+        }
         Kind::Text => {
             let nul = format!("(locate(0x00,{col}) = 0)");
             match column.max_len {
@@ -380,22 +394,28 @@ impl Step {
                 }
             })
             .collect();
-        let proof = if matches!(edit, Edit::Nullability { .. }) {
-            // The comment stores this marker. Of the column attributes
-            // represented in METADATA, only IS_NULLABLE may change. Bind
-            // even the ordinal, collation and generation details on resume.
+        let proof = if matches!(
+            edit,
+            Edit::Nullability { .. } | Edit::FromUnits { .. } | Edit::ToUnits { .. }
+        ) {
+            // The column must retain its storage type, ordinal, collation and default.
             let column = catalog
                 .0
                 .iter()
                 .find(|f| f.table == self.table && f.kind == "column" && f.name == destination)
                 .ok_or(Error::Storage)?;
-            let mut metadata: serde_json::Value = serde_json::from_str(&column.detail)?;
-            let fields = metadata
-                .as_array_mut()
-                .filter(|f| f.len() == 7)
-                .ok_or(Error::Storage)?;
-            fields.remove(1);
-            serde_json::to_vec(&(before, retained, next, metadata))?
+            if matches!(edit, Edit::Nullability { .. }) {
+                // Ignore only IS_NULLABLE, the attribute changed in this edit.
+                let mut metadata: serde_json::Value = serde_json::from_str(&column.detail)?;
+                let fields = metadata
+                    .as_array_mut()
+                    .filter(|f| f.len() == 7)
+                    .ok_or(Error::Storage)?;
+                fields.remove(1);
+                serde_json::to_vec(&(before, retained, next, metadata))?
+            } else {
+                serde_json::to_vec(&(before, retained, next, &column.detail))?
+            }
         } else {
             serde_json::to_vec(&(before, retained, next))?
         };
@@ -463,7 +483,12 @@ impl Step {
                 let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
                 let storage = match expected.kind {
                     Kind::Text => meta[0] == "longtext" && meta[4] == "utf8mb4_0900_bin",
-                    Kind::Integer | Kind::Bool => meta[0] == "bigint" && meta[4].is_null(),
+                    Kind::Integer
+                    | Kind::Bool
+                    | Kind::Date
+                    | Kind::LocalTime
+                    | Kind::UtcDateTime
+                    | Kind::Decimal { .. } => meta[0] == "bigint" && meta[4].is_null(),
                     _ => false,
                 };
                 let default = expected.mysql_default_matches(&meta);
@@ -885,8 +910,8 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             }
         }
         foreign::preflight(conn, batch).await?;
-        // All required fields must be ready before the first implicit
-        // commit, including when resuming an unfinished migration.
+        // Validate all conversions before the first implicit commit, also
+        // when resuming an unfinished migration.
         key_journal::preflight(conn, batch, false).await?;
         let skip = if i == 0 && state.running {
             if state.observed > state.recorded {
@@ -912,7 +937,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             let before = current.hash()?;
             if let Err(error) = execute_step(conn, step, &current, &before, batch.id, index).await {
                 if matches!(error, Error::Schema(_)) {
-                    // A writer may have inserted a NULL after the probe.
+                    // A writer may have inserted an invalid value after the probe.
                     key_journal::preflight(conn, batch, false).await?;
                 }
                 return Err(error);

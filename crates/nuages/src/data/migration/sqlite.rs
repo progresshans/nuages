@@ -131,6 +131,8 @@ fn rebuild(
             }
             Some(
                 Edit::ForeignKey { .. }
+                | Edit::FromUnits { .. }
+                | Edit::ToUnits { .. }
                 | Edit::Widen { .. }
                 | Edit::Minimum { .. }
                 | Edit::Nullability { .. }

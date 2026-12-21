@@ -107,6 +107,33 @@ impl Upgrade {
         }
     }
 
+    /// Interpret an ordinary i64 as the new field's exact storage units.
+    /// Use only when the old values already represent scaled decimal units,
+    /// days since 1970-01-01, microseconds since midnight, or microseconds
+    /// since the Unix epoch (UTC). No scaling or time-zone conversion occurs.
+    /// The migration checks every value and preserves NULL. Remove indexes,
+    /// defaults and minimums separately before changing the field type.
+    pub fn from_units<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::FromUnits {
+                field: field.into(),
+            },
+        }
+    }
+
+    /// Expose a decimal, date, local time or UTC timestamp as its existing
+    /// i64 storage units. This forward migration removes the type's range
+    /// check. Pause writers until the application uses the new field type.
+    pub fn to_units<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::ToUnits {
+                field: field.into(),
+            },
+        }
+    }
+
     /// Change a boolean column's insert default. Existing values, including
     /// NULL, are preserved.
     pub fn bool_default<M: Model>(field: &str) -> Self {
@@ -173,6 +200,8 @@ pub(super) enum Edit {
     LiteralDefault { field: String },
     FillInteger { field: String, value: i64 },
     Nullability { field: String },
+    FromUnits { field: String },
+    ToUnits { field: String },
 }
 
 impl Edit {
@@ -187,6 +216,8 @@ impl Edit {
             | Self::Nullability { field }
             | Self::BoolDefault { field }
             | Self::LiteralDefault { field }
+            | Self::FromUnits { field }
+            | Self::ToUnits { field }
             | Self::FillInteger { field, .. } => field,
         }
     }
@@ -259,6 +290,8 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 | Edit::BoolDefault { .. }
                 | Edit::LiteralDefault { .. }
                 | Edit::Nullability { .. }
+                | Edit::FromUnits { .. }
+                | Edit::ToUnits { .. }
         ) && before
             .columns
             .iter()
@@ -266,9 +299,15 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
         {
             return Err(fail("the destination must be a distinct new field"));
         }
-        let target = ordinary(after, dest)?;
+        let target = match edit {
+            Edit::FromUnits { .. } | Edit::ToUnits { .. } => after.column(dest)?,
+            _ => ordinary(after, dest)?,
+        };
         match edit {
             Edit::ForeignKey { .. } => return Err(fail("record a foreign key change separately")),
+            Edit::FromUnits { .. } | Edit::ToUnits { .. } => {
+                super::units::transform(before, after, &mut mapped, edit)?;
+            }
             Edit::Rename { from, to } => {
                 ordinary(before, from)?;
                 if !matches!(target.kind, Kind::Text | Kind::Integer) {
