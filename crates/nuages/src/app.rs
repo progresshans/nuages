@@ -508,6 +508,23 @@ impl Project {
     pub fn migrations(&self) -> &Migrations {
         &self.migrations
     }
+
+    pub(crate) fn backfill_model(&self, name: &str) -> Result<(TypeId, bool, &'static [Field])> {
+        let model = self
+            .models
+            .get(name)
+            .ok_or_else(|| Error::Schema(format!("unregistered backfill model {name}")))?;
+        Ok((
+            model.rust_type,
+            !self.definition.storage.contains(&model.rust_type),
+            model.fields,
+        ))
+    }
+
+    pub(crate) async fn backfill_pool(&self) -> Result<Pool> {
+        self.connect(Open::Start).await
+    }
+
     /// SQLite's file location, or None for a server database.
     pub fn database_path(&self) -> Option<PathBuf> {
         self.database.sqlite_path(&self.root).ok()

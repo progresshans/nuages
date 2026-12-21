@@ -278,6 +278,21 @@ impl<D: sqlx::Database> Lease<D> {
             Self::Raw(c) => c,
         }
     }
+    // A backfill step holds the engine's migration lock and updates rows
+    // on this exact transaction. Session locks must not reach the next user.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub(crate) fn maintenance(&mut self) -> SqlResult<&mut D::Connection> {
+        match self {
+            Self::Transaction(c, None) => {
+                c.close_on_drop();
+                Ok(c)
+            }
+            _ => Err(sqlx::Error::Protocol(
+                "dedicated transaction required".into(),
+            )),
+        }
+    }
+
     fn deadline(&self) -> Option<&Deadline> {
         if let Self::Transaction(_, deadline) = self {
             deadline.as_deref()
@@ -397,6 +412,15 @@ impl DerefMut for Tx {
 }
 
 impl Tx {
+    #[cfg(feature = "mysql")]
+    pub(crate) async fn begin_locked_mysql(conn: PoolConnection<sqlx::MySql>) -> SqlResult<Self> {
+        // The caller acquired a session-scoped DDL lock on this dedicated
+        // connection before opening the data transaction.
+        let mut lease = Lease::Transaction(conn, None);
+        lease.begin(None).await?;
+        Ok(Self(Conn::MySql(lease)))
+    }
+
     // SQLx's transaction manager tracks the outer transaction. These local
     // savepoints must not change its depth, so a drop rolls back everything.
     async fn control(&mut self, verb: &'static str, depth: u32) -> SqlResult<()> {

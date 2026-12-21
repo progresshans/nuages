@@ -153,6 +153,8 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
                 .model::<Link>(),
         )
     };
+    super::super::backfill::tests::exercise(&pool, &base, root.path()).await?;
+    let base = || super::super::backfill::tests::register(base());
     super::super::check_tests::exercise(&pool, &base, root.path()).await?;
     let base = || super::super::check_tests::register(base());
     let base = || crate::data::identity::tests::register(base());

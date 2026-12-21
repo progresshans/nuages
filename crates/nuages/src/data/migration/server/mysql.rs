@@ -563,7 +563,26 @@ pub(super) async fn execute_step(
     Ok(())
 }
 
+impl super::super::History {
+    pub(in crate::data::migration) async fn check_backfill_mysql(
+        self,
+        conn: &mut MySqlConnection,
+    ) -> Result<()> {
+        let plan = Plan::compile(self, Dialect::MySql)?;
+        // The caller discards this dedicated session after one chunk.
+        acquire(conn).await?;
+        let (state, _) = installed_schema(conn, &plan).await?;
+        plan.check(&state)
+    }
+}
+
 async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Catalog)> {
+    let (state, current) = installed_schema(conn, plan).await?;
+    verify_references(conn, plan, &current).await?;
+    Ok((state, current))
+}
+
+async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Catalog)> {
     let current = catalog(conn, plan).await?;
     let records = if current.has_history() {
         sqlx::query_as(READ_HISTORY)
@@ -588,7 +607,6 @@ async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Cata
             verify_fill(conn, step, batch.id).await?;
         }
     }
-    verify_references(conn, plan, &current).await?;
     Ok((state, current))
 }
 

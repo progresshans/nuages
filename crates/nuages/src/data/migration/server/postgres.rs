@@ -127,6 +127,18 @@ async fn lock(conn: &mut PgConnection, write: bool) -> Result<()> {
     Ok(())
 }
 
+impl super::super::History {
+    pub(in crate::data::migration) async fn check_backfill_pg(
+        self,
+        conn: &mut PgConnection,
+    ) -> Result<()> {
+        let plan = Plan::compile(self, Dialect::Postgres)?;
+        // Hold the shared migration lock through the range update and check.
+        lock(conn, false).await?;
+        plan.check(&inspect(conn, &plan).await?)
+    }
+}
+
 async fn preflight(conn: &mut PgConnection, batch: &Batch, reverse: bool) -> Result<()> {
     for link in batch
         .steps(reverse)

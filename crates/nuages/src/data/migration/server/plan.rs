@@ -339,13 +339,7 @@ impl Step {
         let table = ident(&self.table);
         let source = ident(from);
         let target = ident(to);
-        let expression = match column.kind {
-            Kind::Text if dialect == Dialect::MySql => {
-                format!("CAST({source} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin")
-            }
-            Kind::Text => format!("CAST({source} AS TEXT)"),
-            _ => source.clone(),
-        };
+        let expression = super::super::upgrade::copy_expression(dialect, from, column.kind);
         let update = format!("UPDATE {table} SET {target}={expression} WHERE {target} IS NULL");
         let check = format!(
             "SELECT id FROM {table} WHERE {source} IS NULL OR {target} IS NULL OR {target}<>{expression} LIMIT 1"

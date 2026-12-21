@@ -12,6 +12,9 @@ Run with cargo run -- <command> in the project root.
       Review and revert the last applied reversible index migration
   migrations merge <incoming-migrations> [--write]
       Preview additions from an unapplied branch, or append one new history file
+  migrations backfill plan|status <model> <from> <to>
+  migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
+      Copy only NULL destinations across all organizations, in one transaction per step.
   manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
@@ -84,6 +87,54 @@ fn execute(task: impl Future<Output = Result<()>>) -> Result<()> {
         .block_on(task)
 }
 
+// The CLI prints no connection details or copied values. A cursor is
+// exclusive and never implies that earlier keys have been reconciled.
+async fn backfill(
+    project: &crate::Project,
+    request: &crate::Backfill,
+    op: &str,
+    args: &[&str],
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let plan = project.backfill(request)?;
+    let mut output =
+        json!({"plan":plan.fingerprint(),"version":plan.version(),"migration":plan.migration_id()});
+    match (op, args) {
+        ("plan", []) => {}
+        ("status", []) => {
+            let status = project.backfill_status(&plan).await?;
+            output["pending"] = status.pending.into();
+            output["first_mismatch"] = json!(status.first_mismatch);
+            output["complete"] = status.is_complete().into();
+        }
+        ("step", ["--plan", expected, "--limit", limit, rest @ ..]) => {
+            if *expected != plan.fingerprint() {
+                return Err(Error::Schema(
+                    "backfill plan changed. Review the new plan before continuing".into(),
+                ));
+            }
+            let limit = limit
+                .parse::<u32>()
+                .map_err(|_| Error::Invalid("backfill limit"))?;
+            let after = match rest {
+                [] => None,
+                ["--after", id] => Some(id.parse::<crate::ObjectId>()?),
+                _ => return Err(Error::Invalid("expected --after <id>")),
+            };
+            let step = project.backfill_step(&plan, after, limit).await?;
+            output["scanned"] = step.scanned.into();
+            output["filled"] = step.filled.into();
+            output["next"] = json!(step.next);
+        }
+        _ => {
+            return Err(Error::Invalid(
+                "expected backfill plan, status or step with --plan and --limit",
+            ));
+        }
+    }
+    Ok(output)
+}
+
 pub(crate) fn run(app: App) -> Result<()> {
     let argv = env::args_os()
         .skip(1)
@@ -100,6 +151,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         [] | ["run"]
             | ["migrations", "apply" | "plan" | "revert" | "status"]
             | ["migrations", "plan", "--reverse"]
+            | ["migrations", "backfill", "status" | "step", ..]
             | ["manage", ..]
             | ["jobs" | "cleanup" | "check"]
     ) {
@@ -139,6 +191,25 @@ pub(crate) fn run(app: App) -> Result<()> {
                     None => println!("No missing changes."),
                 }
             }
+        }
+        [
+            "migrations",
+            "backfill",
+            operation,
+            model,
+            from,
+            to,
+            options @ ..,
+        ] => {
+            let project = app.project(".")?;
+            let request = crate::Backfill::named(model, from, to);
+            return execute(async {
+                println!(
+                    "{}",
+                    backfill(&project, &request, operation, options).await?
+                );
+                Ok(())
+            });
         }
         ["migrations", "make"] => {
             let project = app.project(".")?;
@@ -223,4 +294,62 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
         _ => return Err(Error::Invalid("unknown management command")),
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+
+    #[tokio::test]
+    async fn backfill_cli_checks_the_reviewed_plan_and_continuation() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "example.Receipt", table = "example_receipt")]
+        struct Receipt {
+            id: UuidKey<Self>,
+            cents: i64,
+            archived: Option<String>,
+        }
+        let dir = tempfile::tempdir()?;
+        let p = App::new("receipts")
+            .model::<Receipt>()
+            .project(dir.path())?;
+        p.migrations().make()?;
+        let task = Backfill::named("example.Receipt", "cents", "archived");
+        let preview = backfill(&p, &task, "plan", &[]).await?;
+        assert!(!p.database_path().unwrap().exists());
+        let hash = preview["plan"].as_str().unwrap();
+        p.migration_command("apply").await?;
+        let app = p.start().await?;
+        let mut tx = app.transaction().await?;
+        tx.insert_many(vec![
+            vec![Receipt::CENTS.set(5)],
+            vec![Receipt::CENTS.set(-73)],
+        ])
+        .await?;
+        tx.commit().await?;
+        app.close().await;
+        for args in [
+            vec!["--plan", "stale", "--limit", "1"],
+            vec!["--plan", hash, "--limit", "0"],
+            vec!["--plan", hash, "--limit", "2", "--after", "1"],
+        ] {
+            assert!(backfill(&p, &task, "step", &args).await.is_err());
+        }
+        assert_eq!(backfill(&p, &task, "status", &[]).await?["pending"], 2);
+        let first = backfill(&p, &task, "step", &["--plan", hash, "--limit", "1"]).await?;
+        assert_eq!(first["filled"], 1);
+        let cursor = first["next"].as_str().unwrap();
+        let second = backfill(
+            &p,
+            &task,
+            "step",
+            &["--plan", hash, "--limit", "2", "--after", cursor],
+        )
+        .await?;
+        assert_eq!(second["filled"], 1);
+        assert!(second["next"].is_null());
+        assert_eq!(backfill(&p, &task, "status", &[]).await?["complete"], true);
+        Ok(())
+    }
 }

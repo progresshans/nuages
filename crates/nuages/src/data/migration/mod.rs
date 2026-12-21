@@ -1,10 +1,12 @@
 //! One append-only logical history. Engines compile their own DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
+mod backfill;
 mod foreign;
 mod keys;
 mod merge;
 mod schema;
 mod upgrade;
+pub use backfill::{Backfill, BackfillPlan, BackfillStatus, BackfillStep};
 pub use upgrade::Upgrade;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;

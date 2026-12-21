@@ -156,7 +156,7 @@ fn ordinary<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     non_key(table, name)
 }
 
-fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
+pub(super) fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     let c = table.column(name)?;
     if !matches!(c.kind, Kind::Integer | Kind::Text | Kind::Bool)
         || c.unique
@@ -172,6 +172,28 @@ fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
         ));
     }
     Ok(c)
+}
+
+pub(super) fn fits_copy(source: &Column, target: &Column) -> bool {
+    source.kind == Kind::Integer
+        && !source.nullable
+        && match target.kind {
+            Kind::Integer => target.min.unwrap_or(i64::MIN) <= source.min.unwrap_or(i64::MIN),
+            Kind::Text => target.max_len.is_none_or(|n| n >= 20),
+            _ => false,
+        }
+}
+
+// The v3 rewrite and online batches use the same exact decimal rendering.
+pub(super) fn copy_expression(driver: crate::db::Dialect, from: &str, kind: Kind) -> String {
+    let source = ident(from);
+    match kind {
+        Kind::Text if driver == crate::db::Dialect::MySql => {
+            format!("CAST({source} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin")
+        }
+        Kind::Text => format!("CAST({source} AS TEXT)"),
+        _ => source,
+    }
 }
 
 fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
@@ -240,14 +262,7 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 {
                     return Err(fail("copy needs an unchanged required integer source"));
                 }
-                let lossless = match target.kind {
-                    Kind::Integer => {
-                        target.min.unwrap_or(i64::MIN) <= source.min.unwrap_or(i64::MIN)
-                    }
-                    Kind::Text => target.max_len.is_none_or(|n| n >= 20),
-                    _ => false,
-                };
-                if target.nullable || !lossless {
+                if target.nullable || !fits_copy(source, target) {
                     return Err(fail(
                         "copy needs a required integer with sufficient range or text of at least 20 characters",
                     ));
