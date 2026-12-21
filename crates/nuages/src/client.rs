@@ -292,6 +292,51 @@ mod tests {
     };
     use serde_json::json;
 
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_stalled_body_obeys_the_selected_operation_timeout() -> Result<()> {
+        use crate::prelude::*;
+        use std::time::Duration;
+        let root = tempfile::tempdir()?;
+        let schema = || json!({"type":"object"});
+        let route = Route::post("receive", "/receive/", schema, schema, |ctx| async move {
+            ctx.json(json!({}))
+        })
+        .read_timeout(Duration::from_millis(20));
+        let project = App::new("Intake")
+            .accounts(Accounts::username())
+            .route(route)
+            .project(root.path())?;
+        project.migrations().make()?;
+        project.migration_command("apply").await?;
+        let app = project.start().await?;
+        let auth = app.auth()?;
+        let password = UuidKey::<()>::new_v4()?.to_string();
+        auth.create_user("slow", &password).await?;
+        let anonymous = auth.session(None).await?;
+        let session = auth.login(&anonymous, "slow", &password).await?;
+        let stream = futures_util::stream::pending::<std::io::Result<Bytes>>();
+        let request = Request::post("/receive/")
+            .header(header::HOST, "127.0.0.1:8000")
+            .header(header::ORIGIN, "http://127.0.0.1:8000")
+            .header(
+                header::COOKIE,
+                format!("{}={}", crate::auth::cookie_name(false), session.token()),
+            )
+            .header("x-csrf-token", session.csrf())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from_stream(stream))
+            .unwrap();
+        let response =
+            tokio::time::timeout(Duration::from_secs(5), app.client().router.oneshot(request))
+                .await
+                .expect("operation fell back to the application's 30 second deadline")
+                .unwrap();
+        assert_eq!(response.status().as_u16(), 408);
+        app.close().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn browser_state_follows_cookies_but_raw_headers_are_explicit() -> Result<()> {
         let router = Router::new()

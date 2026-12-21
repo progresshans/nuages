@@ -4,6 +4,8 @@ use nuages::{Client, TestResponse, prelude::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod middleware;
+
 const PATH: &str = "/v1/reservations/{id}/";
 const ORIGIN: &str = "http://127.0.0.1:8000";
 

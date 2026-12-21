@@ -130,6 +130,14 @@ pub fn app() -> App {
 
 `GET`이 있는 경로는 기본적으로 `HEAD`를 처리한다. 동일한 권한과 상태·관련 헤더를 적용하고 본문을 보내지 않는다. `OPTIONS`와 405의 `Allow`는 등록한 메서드에서 계산한다. 등록된 경로의 `OPTIONS`는 204로 응답한다. 교차 출처 자격 증명 사용을 자동으로 허용하지 않는다. [HTTP 의미](https://www.rfc-editor.org/rfc/rfc9110.html#name-head)
 
+### 앱 미들웨어와 경로별 예산
+
+`App::middleware(Middleware::new(before).after(observe))`를 추가할 수 있다. [요청 처리기](../crates/nuages/src/web/dispatch.rs)가 Host를 확인한 뒤 등록 순서대로 `before(RequestInfo)`를 기다린다. 요청 ID, 메서드, 등록된 작업 이름을 제공한다. URL 원문·쿠키·본문은 전달하지 않는다. 메서드가 없거나 일치하지 않는 요청과 자동 OPTIONS는 작업 이름이 없다.
+
+진입 중 오류를 반환하면 뒤의 미들웨어와 핸들러를 호출하지 않는다. 응답이 결정되면 진입한 미들웨어의 `observe(&RequestInfo, status)`를 역순으로 실행한다. 관찰자는 응답이나 커밋 결과를 바꾸지 않는다. unwind 빌드에서 처리기 패닉은 같은 요청 ID의 500 응답으로 바뀐다. [404·405·오류와 호출 순서](../crates/nuages/tests/storage/http_contract/middleware.rs)
+
+본문을 받는 앱 경로에는 `.body_limit(bytes)`와 `.read_timeout(duration)`으로 더 작은 한도를 지정할 수 있다. 앱의 전역 한도와 경로별 한도 중 작은 값이 적용된다. SQL과 외부 I/O는 각각의 [기한](DATABASES.md#서비스의-기한과-결과-스트리밍)을 사용한다.
+
 ### 본문 한도와 파일
 
 일반 JSON과 URL 인코딩 폼은 [요청 처리](../crates/nuages/src/web/dispatch.rs)에서 본문을 메모리에 모으므로 기본 한도를 2 MiB로 둔다. Axum의 기본 추출 한도와 같은 크기를 [앱 설정](../crates/nuages/src/app.rs)에서 직접 지정한다. `App::body_limit(bytes)`로 조정한다. 본문을 읽는 시간은 `App::read_timeout(duration)`으로 정하며 기본은 30초다. 초과하면 각각 413과 408을 반환한다. 이 값은 DB 문자열이나 응답 크기를 제한하지 않는다. multipart는 별도 [이미지 설정](FILES.md)을 사용한다.

@@ -40,7 +40,7 @@ mod web;
 pub use app::{App, Application, Project};
 pub use client::{Client, TestResponse};
 pub use resource::{Action, Admin, FieldAccess, ListView, Objects, Policy, Resource};
-pub use web::{Context, Response};
+pub use web::{Context, Middleware, RequestInfo, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
@@ -51,8 +51,8 @@ pub mod prelude {
     };
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
-        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Policy, QueryParam, Resource,
-        Response, Rounding, Route, User, UtcDateTime,
+        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, Policy, QueryParam,
+        RequestInfo, Resource, Response, Rounding, Route, User, UtcDateTime,
     };
     pub use crate::{Error, FieldError, Form, FormView, Input, Result, Values};
     #[cfg(feature = "images")]

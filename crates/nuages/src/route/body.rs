@@ -7,6 +7,14 @@ use std::collections::BTreeSet;
 
 impl Contract {
     pub(super) fn validate_input(&self, name: &str) -> Result<()> {
+        if self.body_limit == Some(0)
+            || self.read_timeout.is_some_and(|d| d.is_zero())
+            || (self.input.is_none() && (self.body_limit.is_some() || self.read_timeout.is_some()))
+        {
+            return Err(Error::Schema(format!(
+                "{name}: request limits require a declared input body and positive values"
+            )));
+        }
         if !matches!(self.method, Method::PATCH | Method::PUT) {
             return Ok(());
         }
