@@ -92,6 +92,7 @@ pub fn app() -> App {
 | 선언 | 동작 |
 | --- | --- |
 | 기본값과 `.public()` | 기본은 로그인 필요다. 명시한 GET과 그 HEAD만 익명으로 열 수 있다. POST에서 공개 설정은 구성 오류다. 공개 조회도 사용자별 데이터 정책을 유지하고 기존 쿠키 변경 요청에는 CSRF 검사가 적용된다. |
+| `.uuid("booking")` | UUID 경로 한 구간을 선언한다. `ctx.path_uuid::<Reservation>("booking")?`로 읽는다. 모델을 탑재한 자동 경로는 키 타입을 따른다. |
 | `.slug("slug")`, `.segment("name")` | slug는 영문자·숫자·하이픈·밑줄, segment는 UTF-8 한 구간이다. 빈 구간·점 경로·구분자·제어 문자는 허용하지 않는다. 명시하지 않은 동적 인자는 양의 정수 키다. 불일치 시 404다. |
 | `.query("q")` | 선택 문자열 한 개다. `QueryParam::text`·`integer`·`boolean`은 문자열·부호 있는 64비트 정수·`true` 또는 `false`를 받는다. `.required()`는 키를 요구한다. 빈 문자열도 제출된 텍스트다. |
 | `.query(QueryParam::text("tag").repeated())` | 반복 키 순서를 유지한다. `ctx.query::<Vec<&str>>("tag")?`로 읽는다. 한 건이어도 목록이다. 선택 키 누락은 `None`이다. 형식 오류·필수 키 누락·미등록 키·허용하지 않은 중복은 400이다. |
