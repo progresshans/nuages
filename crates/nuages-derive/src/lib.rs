@@ -416,7 +416,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             pub const #handle: #rt::Column<Self,#ty> =
                 #rt::Column::__new(&<Self as #rt::Model>::FIELDS[#index]);
         });
-        read.push(quote_spanned! {ty.span()=>
+        // Keep the decoder's local binding in the same hygiene context as
+        // its declaration, even when an outer macro supplied the field type.
+        read.push(quote! {
             #ident: #store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?
         });
         values.push(quote!(#key => #store::json(&self.#ident)));

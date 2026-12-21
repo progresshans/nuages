@@ -20,8 +20,9 @@ pub struct Upgrade {
 impl Upgrade {
     /// Add or remove a restricted foreign key on an existing integer column.
     /// Supply the physical column name, e.g. `"venue_id"` for a `venue: Ref<Venue>`.
-    /// Both models must already exist, use integer primary keys and have no
-    /// organization scope. Keep nullability unchanged and leave the column
+    /// Both models must already exist and have no organization scope. The
+    /// parent needs an integer key. The referencing table may have either
+    /// key kind. Keep nullability unchanged and leave the column
     /// out of indexes and other constraints. Record the change in its own
     /// file. To remove the reference, declare an integer and call this again.
     pub fn foreign_key<M: Model>(column: &str) -> Self {
@@ -175,11 +176,6 @@ fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
 
 fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
     let fail = |reason: &str| invalid(&before.name, reason);
-    if before.column("id")?.kind != Kind::Key || after.column("id")?.kind != Kind::Key {
-        return Err(fail(
-            "explicit transformations require integer primary keys",
-        ));
-    }
     let mut mapped = before.clone();
     let mut destinations = BTreeSet::new();
     for edit in edits {
@@ -238,14 +234,11 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 // A secondary index on the source is safe: only its value
                 // is read, and the original definition must stay identical.
                 let source = non_key(before, from)?;
-                if before.column("id")?.kind != Kind::Key
-                    || source.kind != Kind::Integer
+                if source.kind != Kind::Integer
                     || source.nullable
                     || source != after.column(from)?
                 {
-                    return Err(fail(
-                        "copy needs an unchanged required integer source and an integer primary key",
-                    ));
+                    return Err(fail("copy needs an unchanged required integer source"));
                 }
                 let lossless = match target.kind {
                     Kind::Integer => {

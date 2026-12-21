@@ -133,12 +133,10 @@ async fn preflight(conn: &mut PgConnection, batch: &Batch, reverse: bool) -> Res
         .iter()
         .filter_map(|step| step.added_reference())
     {
-        if let Some(id) = sqlx::query_scalar(AssertSqlSafe(link.probe()))
+        let orphan = sqlx::query(AssertSqlSafe(link.probe()))
             .fetch_optional(&mut *conn)
-            .await?
-        {
-            return Err(link.orphan(id));
-        }
+            .await?;
+        link.verify(orphan.map(crate::db::Row::Postgres))?;
     }
     for check in batch.checks(reverse) {
         let conflict = sqlx::query(AssertSqlSafe(check.sql.as_str()))
@@ -262,12 +260,10 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
                 sqlx::query(AssertSqlSafe(update))
                     .execute(&mut *conn)
                     .await?;
-                if let Some(id) = sqlx::query_scalar::<_, i64>(AssertSqlSafe(check))
+                let mismatch = sqlx::query(AssertSqlSafe(check))
                     .fetch_optional(&mut *conn)
-                    .await?
-                {
-                    return Err(step.copy_error(batch.id, id));
-                }
+                    .await?;
+                step.verify_copy(batch.id, mismatch.map(crate::db::Row::Postgres))?;
             }
             if let Some((update, check, value)) = step.backfill(plan.dialect) {
                 sqlx::query(AssertSqlSafe(update))

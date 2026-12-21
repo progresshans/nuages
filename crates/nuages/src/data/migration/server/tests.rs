@@ -224,6 +224,7 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     let current = super::super::key_tests::exercise(&pool, installed.migrations()).await?;
     let current = super::super::foreign_tests::exercise(&pool, &current).await?;
     let current = super::super::key_tests::uuid::exercise(&pool, &current).await?;
+    let current = super::super::uuid_tests::edits::exercise(&pool, &current).await?;
     raw(
         &pool,
         "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
@@ -350,6 +351,14 @@ enum Stage {
     Organization,
     Copy,
     Foreign,
+    Uuid,
+}
+
+pub(in crate::data::migration) async fn interrupt_uuid_edit(
+    pool: &Pool,
+    migrations: &super::Migrations,
+) -> Result<()> {
+    interrupt_transform(pool, migrations, Stage::Uuid).await
 }
 
 pub(in crate::data::migration) async fn interrupt_foreign(
@@ -399,6 +408,15 @@ async fn interrupt_transform(
                 Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
                 Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
                 Stage::Copy => "SELECT amount FROM upgrade_total",
+                Stage::Uuid => {
+                    // The previous catalog and journal must still agree.
+                    assert!(
+                        pool.migrate(migrations, "status")
+                            .await?
+                            .contains("pending")
+                    );
+                    return Ok(());
+                }
                 Stage::Foreign => {
                     // The rolled-back ALTER must not have changed the constraint.
                     if batch.steps[0].added_reference().is_some() {
@@ -447,16 +465,21 @@ async fn interrupt_transform(
             if matches!(stage, Stage::Copy) {
                 return interrupt_copy(pool, migrations, &plan, batch).await;
             }
-            if matches!(stage, Stage::Foreign) {
+            if matches!(batch.steps[0].target, super::Target::Foreign { .. }) {
                 // A constraint with the right name but another rule must not
                 // be accepted as a successful, unrecorded DDL completion.
                 if let super::Target::Foreign { name, link } = &batch.steps[0].target
                     && link.adding
                 {
                     for (action, valid) in [("CASCADE", false), ("RESTRICT", true)] {
-                        let drop = format!("ALTER TABLE fk_event DROP FOREIGN KEY {name}");
+                        use super::super::schema::ident;
+                        let table = ident(&link.table);
+                        let name = ident(name);
+                        let drop = format!("ALTER TABLE {table} DROP FOREIGN KEY {name}");
                         let add = format!(
-                            "ALTER TABLE fk_event ADD CONSTRAINT {name} FOREIGN KEY (venue_id) REFERENCES fk_venue (id) ON DELETE {action}"
+                            "ALTER TABLE {table} ADD CONSTRAINT {name} FOREIGN KEY ({}) REFERENCES {} (id) ON DELETE {action}",
+                            ident(&link.column),
+                            ident(&link.parent)
                         );
                         sqlx::query(AssertSqlSafe(drop)).execute(p).await?;
                         sqlx::query(AssertSqlSafe(add)).execute(p).await?;
@@ -466,7 +489,7 @@ async fn interrupt_transform(
                 return Ok(());
             }
 
-            if matches!(stage, Stage::Organization) {
+            if matches!(stage, Stage::Organization | Stage::Uuid) {
                 // Lose the connection at each DDL boundary. Each fresh reader
                 // must recognize exactly one step beyond the durable journal.
                 for (i, step) in batch.steps.iter().enumerate().skip(1) {
@@ -484,6 +507,23 @@ async fn interrupt_transform(
                     )
                     .await?;
                     drop(conn);
+                    if let super::Target::Transform { edit, .. } = &step.target
+                        && edit.destination() == "units_text"
+                    {
+                        // The UUID of the exact divergent row must survive
+                        // disconnect between the ALTER and its journal entry.
+                        let id: String =
+                            sqlx::query_scalar("SELECT id FROM ue_line WHERE units=-7")
+                                .fetch_one(p)
+                                .await?;
+                        raw(pool, "UPDATE ue_line SET units_text='-07' WHERE units=-7").await?;
+                        let Err(Error::Schema(message)) = pool.migrate(migrations, "apply").await
+                        else {
+                            panic!("expected a row copy mismatch");
+                        };
+                        assert!(message.contains(&id), "{message}");
+                        raw(pool, "UPDATE ue_line SET units_text='-7' WHERE units=-7").await?;
+                    }
                     if let super::Target::Transform { edit, .. } = &step.target
                         && edit.destination() == "verified"
                     {

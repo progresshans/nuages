@@ -106,9 +106,7 @@ impl Step {
             let (primary, effect) = match &self.target {
                 Target::Keys(_) => return Err(Error::Internal),
                 Target::Foreign { link, .. } => {
-                    let Some(next) = self.saved_key(catalog) else {
-                        return Ok(false);
-                    };
+                    let next = self.saved_counter(catalog)?;
                     let expected = foreign::marker(self, catalog, before, next, true)?;
                     return Ok(catalog.0.iter().any(|f| {
                         f.table == self.table
@@ -117,7 +115,7 @@ impl Step {
                             && f.stamp == expected
                     }));
                 }
-                Target::Transform { edit, column } => {
+                Target::Transform { edit, column, .. } => {
                     return self.transformed(catalog, before, edit, column);
                 }
                 Target::Table => (fact.kind == "table", true),
@@ -217,6 +215,62 @@ fn reprinted_minimum_keeps_the_guard_but_changed_checks_do_not() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn legacy_counter_proof_and_uuid_proof_cannot_be_interchanged() -> Result<()> {
+    let step = |primary| Step {
+        table: "line".into(),
+        sql: String::new(),
+        marker: "nuages:rename".into(),
+        target: Target::Transform {
+            primary,
+            edit: Edit::Rename {
+                from: "old_units".into(),
+                to: "units".into(),
+            },
+            column: Column {
+                name: "units".into(),
+                kind: Kind::Integer,
+                nullable: false,
+                unique: false,
+                default: None,
+                max_len: None,
+                min: None,
+                target: None,
+                on_delete: None,
+            },
+        },
+    };
+    let installed = |stamp: String| {
+        Catalog(
+            [Fact {
+                table: "line".into(),
+                kind: "column",
+                name: "units".into(),
+                stamp,
+                detail: serde_json::json!(["bigint", "NO", 2, null, null, "", ""]).to_string(),
+            }]
+            .into(),
+        )
+    };
+    let before = "previous";
+    // Earlier versions serialized an i64 directly into this proof and
+    // stored its exact decimal value in the column's comment.
+    let guard = super::digest(&serde_json::to_vec(&(before, Vec::<Fact>::new(), 42_i64))?);
+    let old = installed(format!("nuages:rename:{guard}:42"));
+    let integer = step(Kind::Key);
+    let uuid = step(Kind::UuidKey);
+    assert!(integer.completed(&old, before)?);
+    assert!(!uuid.completed(&old, before)?);
+    let Target::Transform { edit, .. } = &uuid.target else {
+        return Err(Error::Internal);
+    };
+    let current =
+        installed(uuid.transform_marker(&Catalog::default(), before, edit, None, false)?);
+    assert!(uuid.completed(&current, before)?);
+    assert!(!matches!(integer.completed(&current, before), Ok(true)));
+    Ok(())
+}
+
 impl Step {
     fn retained<'a>(&self, fact: &'a Fact) -> Cow<'a, Fact> {
         if fact.table == self.table
@@ -276,7 +330,7 @@ impl Step {
         catalog: &Catalog,
         before: &str,
         edit: &Edit,
-        next: i64,
+        next: Option<i64>,
         exact: bool,
     ) -> Result<String> {
         let destination = edit.destination();
@@ -306,26 +360,42 @@ impl Step {
             })
             .collect();
         let guard = super::digest(&serde_json::to_vec(&(before, retained, next))?);
-        Ok(format!("{}:{guard}:{next}", self.marker))
+        Ok(self.guard_marker(&guard, next))
     }
 
-    fn saved_key(&self, catalog: &Catalog) -> Option<i64> {
+    // serde serializes Some(n) as n. Both the guard hash and the marker
+    // spelling remain identical for in-flight integer-key migrations.
+    fn guard_marker(&self, guard: &str, next: Option<i64>) -> String {
+        match next {
+            Some(n) => format!("{}:{guard}:{n}", self.marker),
+            None => format!("{}:{guard}:uuid", self.marker),
+        }
+    }
+
+    fn saved_counter(&self, catalog: &Catalog) -> Result<Option<i64>> {
+        if self.edited_key_kind() == Some(Kind::UuidKey) {
+            // The exact :uuid marker is checked by the same catalog proof.
+            return Ok(None);
+        }
         let destination = match &self.target {
             Target::Transform { edit, .. } => edit.destination(),
             Target::Foreign { link, .. } => link.column.as_str(),
-            _ => return None,
+            _ => return Err(Error::Internal),
         };
-        let column = catalog
+        let next = catalog
             .0
             .iter()
-            .find(|f| f.table == self.table && f.kind == "column" && f.name == destination)?;
-        column
-            .stamp
-            .rsplit_once(':')?
-            .1
-            .parse::<i64>()
-            .ok()
+            .find(|f| f.table == self.table && f.kind == "column" && f.name == destination)
+            .and_then(|c| c.stamp.rsplit_once(':'))
+            .and_then(|(_, n)| n.parse::<i64>().ok())
             .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                Error::Schema(format!(
+                    "missing saved key sequence on {}.{destination}",
+                    self.table
+                ))
+            })?;
+        Ok(Some(next))
     }
 
     fn transformed(
@@ -335,9 +405,7 @@ impl Step {
         edit: &Edit,
         expected: &Column,
     ) -> Result<bool> {
-        let Some(next) = self.saved_key(catalog) else {
-            return Ok(false);
-        };
+        let next = self.saved_counter(catalog)?;
         let marker = self.transform_marker(catalog, before, edit, next, false)?;
         let name = edit.destination();
         let check = constraint(&self.table, name);
@@ -407,13 +475,10 @@ async fn verify_copy(conn: &mut MySqlConnection, step: &Step, id: i64, lock: boo
     if lock {
         check.push_str(" FOR UPDATE");
     }
-    if let Some(row) = sqlx::query_scalar::<_, i64>(AssertSqlSafe(check))
+    let mismatch = sqlx::query(AssertSqlSafe(check))
         .fetch_optional(&mut *conn)
-        .await?
-    {
-        return Err(step.copy_error(id, row));
-    }
-    Ok(())
+        .await?;
+    step.verify_copy(id, mismatch.map(crate::db::Row::MySql))
 }
 
 async fn verify_fill(conn: &mut MySqlConnection, step: &Step, id: i64) -> Result<()> {
@@ -459,30 +524,29 @@ pub(super) async fn execute_step(
     if let Target::Keys(keys) = &step.target {
         sql = keys.statement(&step.table, Some(current))?;
         if keys.auto_increment {
-            let next = next_key(conn, &step.table).await?;
-            sql.push_str(&format!(", AUTO_INCREMENT={next}"));
-            high = Some(next);
+            high = Some(next_key(conn, &step.table).await?);
         }
-    } else if matches!(
-        step.target,
-        Target::Transform { .. } | Target::Foreign { .. }
-    ) {
-        let next = next_key(conn, &step.table).await?;
+    } else if let Some(primary) = step.edited_key_kind() {
+        if primary == Kind::Key {
+            high = Some(next_key(conn, &step.table).await?);
+        }
         let guarded = match &step.target {
             Target::Transform { edit, .. } => {
-                step.transform_marker(current, before, edit, next, false)?
+                step.transform_marker(current, before, edit, high, false)?
             }
-            Target::Foreign { .. } => foreign::marker(step, current, before, next, false)?,
+            Target::Foreign { .. } => foreign::marker(step, current, before, high, false)?,
             _ => return Err(Error::Internal),
         };
         let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
-        sql = format!("{start}{guarded}{end}, AUTO_INCREMENT={next}");
-        high = Some(next);
+        sql = format!("{start}{guarded}{end}");
     } else if matches!(step.target, Target::Column(_) | Target::Index(_)) {
         let marker = step.addition_marker(current.0.iter(), before, false)?;
         if marker != step.marker {
             sql = sql.replacen(&step.marker, &marker, 1);
         }
+    }
+    if let Some(next) = high {
+        sql.push_str(&format!(", AUTO_INCREMENT={next}"));
     }
     sqlx::query(AssertSqlSafe(sql))
         .execute(&mut *conn)
@@ -515,12 +579,10 @@ async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Cata
         // checking either the preserved key or the fill. Repeat both checks.
         let batch = &plan.batches[state.applied];
         let step = &batch.steps(state.reversing)[state.recorded];
-        if matches!(
-            step.target,
-            Target::Transform { .. } | Target::Foreign { .. }
-        ) {
-            let previous = step.saved_key(&current).ok_or(Error::Internal)?;
-            if next_key(conn, &step.table).await? < previous {
+        if step.edited_key_kind().is_some() {
+            if let Some(previous) = step.saved_counter(&current)?
+                && next_key(conn, &step.table).await? < previous
+            {
                 return Err(mismatch(batch.id, "key sequence moved backwards"));
             }
             verify_fill(conn, step, batch.id).await?;

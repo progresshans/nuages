@@ -8,12 +8,10 @@ use std::collections::BTreeSet;
 
 pub(super) async fn preflight(conn: &mut MySqlConnection, batch: &Batch) -> Result<()> {
     for link in batch.steps.iter().filter_map(Step::added_reference) {
-        if let Some(id) = sqlx::query_scalar(AssertSqlSafe(link.probe()))
+        let orphan = sqlx::query(AssertSqlSafe(link.probe()))
             .fetch_optional(&mut *conn)
-            .await?
-        {
-            return Err(link.orphan(id));
-        }
+            .await?;
+        link.verify(orphan.map(crate::db::Row::MySql))?;
     }
     Ok(())
 }
@@ -22,7 +20,7 @@ pub(super) fn marker(
     step: &Step,
     catalog: &Catalog,
     before: &str,
-    next: i64,
+    next: Option<i64>,
     completed: bool,
 ) -> Result<String> {
     let Target::Foreign { link, name } = &step.target else {
@@ -97,5 +95,5 @@ pub(super) fn marker(
     }
     let column = column.ok_or_else(invalid)?;
     let guard = digest(&serde_json::to_vec(&(before, retained, column, next))?);
-    Ok(format!("{}:{guard}:{next}", step.marker))
+    Ok(step.guard_marker(&guard, next))
 }
