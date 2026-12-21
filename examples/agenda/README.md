@@ -1,6 +1,6 @@
 # Agenda · 행사 안내와 좌석 예약
 
-[행사 모델과 앱](src/lib.rs) 하나로 직원용 일반 폼, 관리자, JSON API와 방문자용 [공개 안내](src/guide.html)를 만든다. 직원이 공연의 좌석을 예약하고 티켓 수령인을 지정한 뒤 확정한다. 이 예제에는 방문자의 직접 결제와 참가 신청은 없다.
+[행사 모델과 앱](src/lib.rs) 하나로 직원용 일반 폼, 관리자, JSON API와 방문자용 [공개 안내](src/guide.html)를 만든다. 직원이 공연의 좌석을 예약하고 티켓 수령인을 지정한 뒤 확정한다. 별도의 [발표 입장 접수](#발표-입장과-행사별-보고서)는 배지로 입장하고 행사별 인원과 매출을 확인하는 JSON API다. 이 예제에는 방문자의 직접 결제와 참가 신청은 없다.
 
 ## 빈 프로젝트에서 실행하기
 
@@ -36,6 +36,7 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 | `/performances/`, `/api/performances/`, `/admin/performances/` | 편집자가 행사에 [공연](src/performances.rs)을 등록한다. 행사 ID, 공연일 `2028-02-29`, 현지 입장 시각 `17:50`을 입력하고 선택 시작 일시에는 `2028-02-29T18:30:00+09:00`처럼 오프셋을 붙인다. 응답은 UTC다. `fee_usd`는 티켓당 USD 요금 조정이다. `-1.50`은 1달러 50센트 할인이다. [좌석 배치](../../docs/DATABASES.md#json-문서와-없는-값) 폼에는 `{"row":"A"}`, API에는 `"seating":{"value":{"row":"A"}}`를 사용한다. |
 | `/reservations/`, `/api/reservations/`, `/admin/reservations/` | 편집자가 좌석을 예약하고 개별 또는 일괄 확정한다. 확정된 예약은 수정하거나 삭제할 수 없다. |
 | `/tickets/`, `/api/tickets/`, `/admin/tickets/` | 편집자는 예약 UUID로 수령인 한 명의 티켓을 등록한다. 연결한 예약을 다른 예약으로 바꿀 수 없다. |
+| `/api/events/{event}/talks/`, `/api/talks/{talk}/admissions/`, `/api/events/{event}/report/` | 편집자만 발표를 등록하고 배지를 접수하거나 입장 보고서를 읽는다. |
 | `/openapi.json` | 명시적으로 등록한 JSON API의 경로·인증·입출력이다. HTML 안내와 내부 메모가 공개 안내 응답에 포함되지 않는다. |
 
 분야 코드는 안내 주소에서 영문자·숫자·하이픈·밑줄을 허용하는 `slug`다. 예제의 저장 열은 일반 문자열이므로 주소에 맞는 코드를 입력한다. 임의의 한글 경로 인자를 받는 방법은 [문자열 경로와 쿼리](../../docs/WEB.md#p6-공개-경로와-입력-선언)를 참고한다.
@@ -48,6 +49,22 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 4. 개별 API에서는 `POST /api/reservations/{id}/confirm/`에 현재 버전(예: `{"version":1}`)을 보낸다. 확정과 감사·알림 기록은 함께 커밋된다. 서버가 실행 중이면 로컬 작업자가 대기 중인 알림을 처리한다. `cargo run --locked -- jobs`로 남은 알림을 직접 처리할 수도 있다. 이미 처리했다면 이 명령의 처리 건수는 0이다. 외부 메일은 발송하지 않는다.
 
 [공통 시나리오](tests/types/reservations.rs)는 권한이 없는 직원과 방문자, 중복 요청과 잘못된 UUID, 버전 충돌, 확정 후 재시작과 알림을 확인한다. 세 DB의 저장 경계를 바꿀 때만 저장소 루트에서 `./db verify sqlite pg mysql --types`를 실행한다.
+
+## 발표 입장과 행사별 보고서
+
+[발표와 입장](src/talks.rs)은 공연의 좌석 번호 예약과 독립적이다. 앞에서 만든 행사의 ID를 사용한다. `agenda.manage` 권한이 있는 직원으로 로그인하고 `GET /api/session/`에서 받은 `csrf`를 같은 출처의 POST에 `X-CSRF-Token`으로 보낸다. 모든 요청은 같은 로그인 쿠키를 사용한다.
+
+| 요청 | 본문 또는 결과 |
+| --- | --- |
+| `POST /api/events/{event}/talks/` | `{"title":"Opening","track":"main","price_usd":"19.99","capacity":2}`를 보내고 응답의 `id`를 다음 요청의 발표 ID로 쓴다. |
+| `POST /api/talks/{talk}/admissions/` | `{"badge":"desk-27"}`을 보내면 201과 입장 영수증이 돌아온다. 서버가 행사와 실제 단가를 결정한다. |
+| `GET /api/events/{event}/report/?page=1` | `attendees`는 고유 배지 수, `admissions`는 입장 건수, `total_usd`는 입장 당시 단가의 합계다. `highest`는 최고가 발표, `items`는 트랙별 가격 순위와 잔여석이다. |
+
+같은 발표에 같은 배지를 다시 접수하면 매진 후에도 200으로 기존 영수증을 반환한다. 남은 한 자리에 다른 배지가 동시에 들어오면 한 건만 201로 성공하고 다른 한 건은 409 `sold_out`이 된다. 성공한 요청의 좌석 차감, 입장, 감사와 알림 대기는 함께 커밋된다.
+
+보고서는 권한과 수치를 [한 시점에서 조회](../../docs/DATABASES.md#p9-트랜잭션과-취소)한다. 발표가 없으면 404다. 20개씩 보여 주며 같은 가격이면 같은 순위로 묶고 다음 가격은 바로 다음 순위다. 최고가 동점은 ID가 가장 작은 발표를 선택한다. 페이지별 요청 사이에는 새 입장이 반영될 수 있다.
+
+[두 접수대 테스트](tests/types/talks.rs)에서 같은 배지로 각각 19.99달러인 두 발표에 입장하고, 다른 배지로 0.02달러인 발표에 입장하면 2명·3건·40.00달러다. 다른 행사와 실패·재시도분은 합계에 포함되지 않는다.
 
 ## API 전용 앱
 

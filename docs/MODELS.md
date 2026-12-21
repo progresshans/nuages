@@ -216,6 +216,8 @@ let page = tx.page(&query, 1, 10).await?;
 
 ### P9 복합 조회와 집계
 
+[Agenda 발표 접수와 보고서](../examples/agenda/README.md#발표-입장과-행사별-보고서)는 직원 권한, 조건부 좌석 변경, 배지 중복 방지와 입장 감사, 행사별 인원·매출·발표 순위를 하나의 앱에서 사용한다. [실제 요청과 응답](../examples/agenda/tests/types/talks.rs)
+
 [조회 조건](../crates/nuages/src/data/query.rs)은 동등·IN·NULL·문자열 포함·참조·논리 조합·관계 EXISTS와 [순서·범위 비교](../crates/nuages/src/data/query/comparison.rs)를 제공한다. `Session::REMAINING.between(1, 5)`는 양끝을 포함한다. `lt`, `lte`, `gt`, `gte`는 값 하나를 받으며 `Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY)`는 같은 모델과 타입의 두 열을 비교한다. 선택 열의 비교에도 값 자체를 넘긴다. NULL은 `is_null()`과 `is_not_null()`로 확인한다. `ne`와 `!`는 SQL의 NULL 논리를 따른다. 저장 하한은 조회 경계값을 제한하지 않는다. [세 엔진 사용 예](../crates/nuages/tests/storage/comparisons.rs)
 
 #### 커서로 다음 페이지 읽기

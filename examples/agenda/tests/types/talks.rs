@@ -1,0 +1,237 @@
+//! Two staff members operate separate entry desks. Only a committed admission
+//! earns revenue and produces a notice, even on retries and oversubscription.
+use nuages::{Application, Client, Result};
+use serde_json::{Value, json};
+
+async fn login(app: &Application, name: &str, password: &str) -> Result<Client> {
+    let mut client = app.client();
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":name,"password":password}),
+        )
+        .await?
+        .expect_status(200);
+    client.csrf().await?;
+    Ok(client)
+}
+
+async fn talk(
+    client: &mut Client,
+    event: &str,
+    title: &str,
+    track: &str,
+    price: &str,
+    capacity: u32,
+) -> Result<String> {
+    let row = client
+        .post_json(
+            &format!("/api/events/{event}/talks/"),
+            json!({"title":title,"track":track,"price_usd":price,"capacity":capacity}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    Ok(row["id"].as_str().unwrap().to_owned())
+}
+
+fn gate(talk: &str) -> String {
+    format!("/api/talks/{talk}/admissions/")
+}
+
+async fn last_seat(
+    app: &Application,
+    first: &mut Client,
+    second: &mut Client,
+    talk: &str,
+) -> Result<Value> {
+    let url = gate(talk);
+    let (a, b) = tokio::join!(
+        first.post_json(&url, json!({"badge":"gate-a"})),
+        second.post_json(&url, json!({"badge":"gate-b"})),
+    );
+    let (a, b) = (a?, b?);
+    let (winner, loser, badge, other) = if a.status() == 201 {
+        (a, b, "gate-a", second)
+    } else {
+        (b, a, "gate-b", first)
+    };
+    assert_eq!(loser.expect_status(409).json()?["code"], "sold_out");
+    let receipt = winner.json()?;
+    assert_eq!(winner.status(), 201);
+    assert_eq!(receipt["paid_usd"], "0.02");
+    // A second desk can recover the same receipt after the room fills.
+    let retry = other
+        .post_json(&url, json!({"badge":badge}))
+        .await?
+        .expect_status(200);
+    assert_eq!(retry.json()?, receipt);
+    let audit = app.audit("agenda.Talk", talk.parse().unwrap()).await?;
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[1].fields, ["remaining"]);
+    assert_eq!(audit[1].request_id, winner.header("x-request-id").unwrap());
+    let sales = app
+        .audit(
+            "agenda.Admission",
+            receipt["id"].as_str().unwrap().parse().unwrap(),
+        )
+        .await?;
+    assert_eq!(sales.len(), 1);
+    assert_eq!(sales[0].request_id, audit[1].request_id);
+    Ok(receipt)
+}
+
+pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> Result<()> {
+    let report = format!("/api/events/{event}/report/");
+    let add = format!("/api/events/{event}/talks/");
+    let mut visitor = app.client();
+    visitor.get(&report).await?.expect_status(401);
+    let paths = visitor.get("/openapi.json").await?.json()?;
+    let posted = &paths["paths"]["/api/events/{event}/talks/"]["post"];
+    let schema = &posted["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["properties"]["price_usd"]["type"], "string");
+    assert!(posted["responses"]["201"].is_object());
+    let sales = &paths["paths"]["/api/talks/{talk}/admissions/"]["post"];
+    for code in ["200", "201"] {
+        assert!(sales["responses"][code]["content"]["application/json"]["schema"]["properties"]["paid_usd"].is_object());
+    }
+    assert_eq!(
+        paths["paths"]["/api/events/{event}/report/"]["get"]["security"],
+        json!([{"session":[]}])
+    );
+
+    let mut desk = login(app, "planner", password).await?;
+    desk.get(&report).await?.expect_status(404);
+    let invalid = json!({"title":"Demo","track":"main","price_usd":"-1.00","capacity":2});
+    desk.post_json(&add, invalid).await?.expect_status(422);
+    let intro = talk(&mut desk, event, "Opening", "main", "19.99", 2).await?;
+    let duet = talk(&mut desk, event, "Duet", "main", "19.99", 2).await?;
+    let late = talk(&mut desk, event, "Finale", "main", "0.02", 1).await?;
+    talk(&mut desk, event, "Practice", "studio", "8.00", 1).await?;
+    let empty = desk.get(&report).await?.expect_status(200).json()?;
+    assert_eq!(empty["attendees"], 0);
+    assert_eq!(empty["total_usd"], "0.00");
+
+    let staff = app.auth()?.create_user("gate_staff", password).await?;
+    app.auth()?.set_staff(staff.id, true).await?;
+    let mut other = login(app, "gate_staff", password).await?;
+    other.get(&report).await?.expect_status(403);
+    other
+        .post_json(
+            &add,
+            json!({"title":"Private","track":"main","price_usd":"10.00","capacity":1}),
+        )
+        .await?
+        .expect_status(403);
+    other
+        .post_json(&gate(&late), json!({"badge":"visitor"}))
+        .await?
+        .expect_status(403);
+    app.auth()?
+        .provision_staff(staff.id, "admission_editors", "agenda.manage")
+        .await?;
+    let mut second = login(app, "gate_staff", password).await?;
+
+    let badge = json!({"badge":"returning"});
+    let forged = json!({"badge":"returning","paid_usd":"0.00"});
+    desk.post_json(&gate(&intro), forged)
+        .await?
+        .expect_status(422);
+    // Two desks can scan the same badge at once. There is still room
+    // after one succeeds, so the second tentative decrement must roll back.
+    let door = gate(&intro);
+    let (a, b) = tokio::join!(
+        desk.post_json(&door, badge.clone()),
+        second.post_json(&door, badge.clone()),
+    );
+    let (a, b) = (a?, b?);
+    let mut statuses = [a.status(), b.status()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 201]);
+    let first = a.json()?;
+    assert_eq!(b.json()?, first);
+    let audit = app.audit("agenda.Talk", intro.parse().unwrap()).await?;
+    assert_eq!(audit.len(), 2);
+    let encore = desk
+        .post_json(&gate(&duet), badge.clone())
+        .await?
+        .expect_status(201)
+        .json()?;
+    let winner = last_seat(app, &mut desk, &mut second, &late).await?;
+
+    let separate = desk
+        .post_json(
+            "/api/events/",
+            json!({"title":"Other","room":"B","track":"workshop"}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    let foreign = talk(
+        &mut desk,
+        separate["id"].as_str().unwrap(),
+        "Other talk",
+        "main",
+        "99.99",
+        3,
+    )
+    .await?;
+    let independent = desk
+        .post_json(&gate(&foreign), badge)
+        .await?
+        .expect_status(201)
+        .json()?;
+
+    let stats = desk.get(&report).await?.expect_status(200).json()?;
+    assert_eq!(stats["attendees"], 2);
+    assert_eq!(stats["admissions"], 3);
+    assert_eq!(stats["total_usd"], "40.00");
+    assert_eq!(
+        stats["highest"],
+        json!({"id":intro,"title":"Opening","price_usd":"19.99"})
+    );
+    let rows = stats["items"].as_array().unwrap();
+    let ranks: Vec<_> = rows
+        .iter()
+        .map(|t| (&t["title"], &t["price_rank"], &t["remaining"]))
+        .collect();
+    assert_eq!(
+        json!(ranks),
+        json!([
+            ["Opening", 1, 1],
+            ["Duet", 1, 1],
+            ["Finale", 2, 0],
+            ["Practice", 1, 1]
+        ])
+    );
+    let next = desk
+        .get(&format!("{report}?page=2"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(next["items"], json!([]));
+    assert_eq!(next["total_usd"], stats["total_usd"]);
+    let jobs = app.jobs().unwrap();
+    for _ in 0..4 {
+        assert!(jobs.deliver_one().await?);
+    }
+    assert!(!jobs.deliver_one().await?);
+    let notices = jobs.notifications().await?;
+    let sales: Vec<_> = notices
+        .iter()
+        .filter(|n| n.resource == "agenda.Admission")
+        .collect();
+    assert_eq!(sales.len(), 4);
+    for receipt in [first, encore, winner, independent] {
+        let id = receipt["id"].as_str().unwrap();
+        assert_eq!(
+            sales
+                .iter()
+                .filter(|n| n.object_id == id && n.action == "admit" && n.version == 1)
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}

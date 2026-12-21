@@ -8,6 +8,8 @@ use serde_json::json;
 mod isolated;
 #[path = "reservations.rs"]
 mod reservations;
+#[path = "talks.rs"]
+mod talks;
 
 #[derive(Model)]
 #[model(
@@ -445,6 +447,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     assert_eq!(payload.to_string(), "null");
     tx.rollback().await?;
     reservations::reopen(&reopened, booking, user.id, password).await?;
+    talks::exercise(&reopened, key, password).await?;
     reopened.close().await;
     Ok(())
 }

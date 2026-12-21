@@ -2,6 +2,7 @@
 use nuages::prelude::*;
 mod performances;
 mod reservations;
+mod talks;
 pub use performances::Performance;
 pub use reservations::{Reservation, Ticket};
 
@@ -108,11 +109,13 @@ pub fn app() -> App {
             .slug("slug")
             .query("q"),
     );
-    app.mount(events)
+    let app = app
+        .mount(events)
         .mount(guide)
         .mount(performances::resource())
         .mount(reservations::resource())
-        .mount(reservations::tickets())
+        .mount(reservations::tickets());
+    talks::register(app)
 }
 
 async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {
