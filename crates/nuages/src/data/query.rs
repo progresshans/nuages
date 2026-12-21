@@ -17,6 +17,10 @@ use crate::{
     error::{Error, Result},
 };
 
+mod comparison;
+use comparison::Operand;
+pub use comparison::{Compare, Ordered};
+
 type Marker<M> = PhantomData<fn() -> M>;
 
 pub struct Column<M, T>(&'static Field, Marker<(M, T)>);
@@ -204,6 +208,8 @@ enum Expr {
     Eq(&'static Field, Scalar),
     In(&'static Field, Vec<Scalar>),
     Contains(&'static Field, String),
+    IContains(&'static Field, String),
+    Compare(&'static Field, Compare, Operand),
     And(Arc<Expr>, Arc<Expr>),
     Or(Arc<Expr>, Arc<Expr>),
     Not(Arc<Expr>),
@@ -270,7 +276,16 @@ impl<M> std::ops::Not for Filter<M> {
 impl<M: Model> Filter<M> {
     pub fn eq(field: &Field, value: Json) -> Result<Self> {
         let field = registered::<M>(field)?;
-        Ok(Self::new(Expr::Eq(field, scalar(field, value)?)))
+        let literal = match (field.kind, value) {
+            (Kind::Integer, Json::String(s)) => Scalar::Integer(
+                field
+                    .integer_literal(&Json::String(s))
+                    .map_err(|_| Error::Invalid(field.name))?,
+            ),
+            (Kind::Text, Json::String(s)) if !s.contains('\0') => Scalar::Text(s),
+            (_, v) => scalar(field, v)?,
+        };
+        Ok(Self::new(Expr::Eq(field, literal)))
     }
 
     pub fn contains(field: &Field, text: &str) -> Result<Self> {
@@ -334,7 +349,12 @@ impl<M: Entity> Query<M> {
                 } => storage.contains(model) && allowed(predicate, storage),
                 Expr::And(a, b) | Expr::Or(a, b) => allowed(a, storage) && allowed(b, storage),
                 Expr::Not(child) => allowed(child, storage),
-                Expr::Constant(_) | Expr::Eq(..) | Expr::In(..) | Expr::Contains(..) => true,
+                Expr::Constant(_)
+                | Expr::Eq(..)
+                | Expr::In(..)
+                | Expr::Contains(..)
+                | Expr::IContains(..)
+                | Expr::Compare(..) => true,
             }
         }
         allowed(&self.scope.0, storage) && self.filters.iter().all(|f| allowed(&f.0, storage))
@@ -431,14 +451,7 @@ fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
             sql.push_bind(None::<String>)
         }
         Scalar::Null => sql.push_bind(None::<i64>),
-        Scalar::Integer(n) => {
-            if field.kind == Kind::Integer {
-                field
-                    .validate_integer(*n)
-                    .map_err(|_| Error::Invalid(field.name))?;
-            }
-            sql.push_bind(*n)
-        }
+        Scalar::Integer(n) => sql.push_bind(*n),
         Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(field.name)),
         Scalar::Text(s) => sql.push_bind(s.as_str()),
         Scalar::Bool(b) => sql.push_bind(i64::from(*b)),
@@ -483,6 +496,18 @@ fn predicate(
                 bind(sql, field, value)?;
             }
             sql.push(")");
+        }
+        Expr::Compare(field, op, value) => {
+            sql.push(col(field)).push(op.sql());
+            match value {
+                Operand::Column(other) => {
+                    sql.push(col(other));
+                }
+                Operand::Value(scalar) => bind(sql, field, scalar)?,
+            }
+        }
+        Expr::IContains(field, value) => {
+            comparison::insensitive(sql, dialect, field, &col(field), value)?
         }
         Expr::Contains(field, value) => {
             // Avoid LIKE escaping and case-folding, including for '%' and '_'.
@@ -550,7 +575,9 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             (_, Scalar::Null) if field.nullable => (),
             (Kind::Text, Scalar::Text(text)) => field.validate_text(text)?,
             (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
-            (Kind::Integer, Scalar::Integer(_)) => (),
+            (Kind::Integer, Scalar::Integer(n)) => field
+                .validate_integer(*n)
+                .map_err(|_| Error::Invalid(field.name))?,
             (
                 Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
                 Scalar::Integer(n),

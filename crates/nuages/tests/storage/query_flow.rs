@@ -1,0 +1,36 @@
+//! One installation for related public storage scenarios. Live databases
+//! must be disposable targets provided by the repository's db tool.
+use super::comparisons;
+use nuages::prelude::*;
+#[path = "../../../../examples/testing/isolated.rs"]
+mod isolated;
+
+async fn run(url: Option<String>) -> Result<()> {
+    let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
+    let app = App::new("Sessions").accounts(Accounts::username());
+    let app = comparisons::register(app);
+    let app = if let Some(url) = url {
+        app.database_url(&url)
+    } else {
+        app
+    };
+    let project = app.project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    comparisons::exercise(&app, root.path()).await?;
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn on_local_sqlite() -> Result<()> {
+    run(None).await
+}
+
+#[tokio::test]
+#[ignore = "run ./db verify sqlite pg mysql --queries"]
+async fn on_isolated_database() -> Result<()> {
+    run(Some(isolated::database_url()?)).await
+}
