@@ -60,6 +60,19 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         out
     }
 
+    async fn admit(&self, tx: &mut Transaction, ctx: &Context) -> Result<Actor> {
+        let mut actor = ctx.require_user()?.clone();
+        // A child's membership declaration may narrow the role even when
+        // the organization key is identical.
+        if let Some(org) = &self.resource.organization {
+            org.admit(tx, &mut actor, ctx.param("org")?).await?;
+        }
+        if !self.resource.admin_allows(Some(&actor)) {
+            return Err(Error::Forbidden);
+        }
+        Ok(actor)
+    }
+
     async fn read(
         &self,
         tx: &mut Transaction,
@@ -69,12 +82,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         issue: Option<&Issue>,
     ) -> Result<Value> {
         let r = &self.resource;
-        let mut actor = ctx.require_user()?.clone();
-        // A child's membership declaration may narrow the role even when
-        // the organization key is identical.
-        if let Some(org) = &r.organization {
-            org.admit(tx, &mut actor, ctx.param("org")?).await?;
-        }
+        let actor = self.admit(tx, ctx).await?;
         if !r.manages(Some(&actor)) {
             return Err(Error::Forbidden);
         }
@@ -158,7 +166,12 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 forms.push(self.form(&actor, ctx, forms.len(), None, None, None));
             }
         }
-        let mut group = json!({"name":self.name,"label":self.name,"rows":forms});
+        let label = r
+            .admin
+            .as_ref()
+            .and_then(|admin| admin.label)
+            .unwrap_or(self.name);
+        let mut group = json!({"name":self.name,"label":label,"rows":forms});
         if more {
             group["more_url"] = r.link(ctx, "admin", "list", None)?.into();
         }
@@ -247,6 +260,24 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
 impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
     fn name(&self) -> &'static str {
         self.name
+    }
+    fn list_link<'a>(
+        &'a self,
+        tx: &'a mut Transaction,
+        ctx: &'a Context,
+    ) -> FormFuture<'a, Result<Option<Value>>> {
+        Box::pin(async move {
+            let Some(label) = self.resource.admin.as_ref().and_then(|a| a.label) else {
+                return Ok(None);
+            };
+            match self.admit(tx, ctx).await {
+                Ok(_) => Ok(Some(
+                    json!({"label":label,"url":self.resource.link(ctx,"admin","list",None)?}),
+                )),
+                Err(Error::Forbidden | Error::NotFound) => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
     }
     fn render<'a>(
         &'a self,

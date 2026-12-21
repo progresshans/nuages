@@ -152,10 +152,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         if let Some(base) = &self.pages {
             let route = attach(base, Format::Html, false);
-            // A global login or root redirect has no selected organization.
-            if organization.is_none() {
-                registry.home.get_or_insert_with(|| base.clone());
-            }
             registry.endpoints.extend([
                 route(H::GET, "", "list", Empty, None, V::List),
                 route(H::GET, "{id}/", "detail", Empty, None, V::Detail),
@@ -715,10 +711,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if admin && let Some(flag) = flag {
             self.present_summary(&mut layout, ctx, flag, db).await?;
         }
-        drop(read);
-        if admin && !self.admin_pages.is_empty() {
-            layout["admin_pages"] = self.admin_links(ctx)?.into();
+        if admin {
+            let config = self.admin.as_ref().ok_or(Error::Internal)?;
+            if let Some(label) = config.label {
+                layout["heading"] = label.into();
+            }
+            let mut links = self.admin_links(ctx)?;
+            if let Read::Snapshot(tx) = &mut read {
+                for group in self.inlines() {
+                    if let Some(link) = group.list_link(tx, ctx).await? {
+                        links.push(link);
+                    }
+                }
+            }
+            if !links.is_empty() {
+                layout["admin_pages"] = links.into();
+            }
         }
+        drop(read);
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
             let receipt = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
             if !receipt.is_null() {

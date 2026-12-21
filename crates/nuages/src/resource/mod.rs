@@ -151,6 +151,7 @@ pub trait Policy<Site = ()>: Model {
 
 pub struct Admin<M> {
     base: String,
+    label: Option<&'static str>,
     read_only: bool,
     detail: &'static str,
     history: bool,
@@ -172,6 +173,7 @@ impl<M> Admin<M> {
     pub fn at(base: &str) -> Self {
         Self {
             base: base.to_owned(),
+            label: None,
             read_only: false,
             detail: "admin_detail.html",
             history: false,
@@ -188,6 +190,12 @@ impl<M> Admin<M> {
             labels: Default::default(),
             _model: PhantomData,
         }
+    }
+    /// Title for this admin list and its inline section. A labeled child
+    /// also gets an authorized list link from the parent admin.
+    pub fn label(mut self, label: &'static str) -> Self {
+        self.label = Some(label);
+        self
     }
     /// Install only the list and individual read pages on this admin.
     pub fn read_only(mut self) -> Self {
@@ -497,6 +505,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.validate_presentation()?;
         self.validate_admin_pages()?;
         if let Some(admin) = &self.admin {
+            if admin.label.is_some_and(|s| s.trim().is_empty()) {
+                return Err(fail("admin labels need visible text"));
+            }
             if admin.history && !M::AUDIT_REQUIRED {
                 return Err(fail("admin history requires an audited model"));
             }
@@ -633,6 +644,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     fn install_shared(mut self, registry: &mut Registry) -> Result<Arc<Self>> {
         self.register_models(registry, false, None)?;
+        // Choose the first application page before installing a nested
+        // child's routes. A global login cannot select an organization.
+        if self.organization.is_none()
+            && let Some(base) = &self.pages
+        {
+            registry.home.get_or_insert_with(|| base.clone());
+        }
         self.mount_inlines(registry)?;
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);

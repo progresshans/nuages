@@ -45,6 +45,11 @@ impl From<Error> for Issue {
 
 pub(super) trait Group: Send + Sync {
     fn name(&self) -> &'static str;
+    fn list_link<'a>(
+        &'a self,
+        tx: &'a mut Transaction,
+        ctx: &'a Context,
+    ) -> FormFuture<'a, Result<Option<Value>>>;
     fn render<'a>(
         &'a self,
         tx: &'a mut Transaction,

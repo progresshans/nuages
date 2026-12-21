@@ -13,7 +13,7 @@
 <header class="masthead">
   <nav class="wrap bar" aria-label="{{ t('navigation') }}">
     {% block brand %}
-    <a class="brand"{% if urls.list %} href="{{ urls.list|local_url }}"{% endif %}>
+    <a class="brand"{% if urls.home or urls.list %} href="{{ (urls.home or urls.list)|local_url }}"{% endif %}>
       {{ ui.mark() }}<span>Nuages</span>
     </a>
     {% endblock %}

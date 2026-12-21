@@ -65,15 +65,19 @@ impl Policy for Line {
 }
 
 fn site(desk: Admin<Batch>) -> App {
-    App::new("Packing")
-        .accounts(Accounts::username())
-        .mount(Resource::<Batch>::new().api(BATCHES).admin(desk))
+    App::new("Packing").accounts(Accounts::username()).mount(
+        Resource::<Batch>::new()
+            .pages("/batches/")
+            .api(BATCHES)
+            .admin(desk),
+    )
 }
 
 fn definition() -> App {
     let lines = Resource::<Line>::new()
         .api(LINES)
-        .admin(Admin::at("/admin/lines/"))
+        .pages("/lines/")
+        .admin(Admin::at("/admin/lines/").label("Shipping lines"))
         .notify_on_create()
         .notify_on_update();
     site(Admin::at("/admin/batches/").inline("lines", Line::BATCH, lines, 2))
@@ -117,7 +121,14 @@ async fn read(c: &mut Client, path: &str) -> Result<Value> {
 async fn creating_a_batch_ignores_unused_rows_and_preserves_unchanged_lines() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (app, mut c, password) = setup(root.path(), true).await?;
+    assert_eq!(
+        c.get("/").await?.expect_status(303).header("location"),
+        Some("/batches/")
+    );
+    let desk = c.get("/admin/batches/").await?.expect_status(200);
+    assert!(desk.text()?.contains("Shipping lines"));
     let page = c.get(ADD).await?.expect_status(200);
+    assert!(page.text()?.contains("Shipping lines"));
     assert!(page.text()?.contains("inline.lines.1.title"));
     assert!(!page.text()?.contains("inline.lines.0.batch"));
     let mut form = [
