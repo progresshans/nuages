@@ -49,6 +49,9 @@ impl Policy for Session {
     fn can_create(a: &Actor) -> bool {
         manager(a)
     }
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        action == Action::Edit && manager(actor)
+    }
     fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
         let mut fields = FieldAccess::schema();
         if !actor.is_some_and(manager) {
@@ -94,6 +97,8 @@ pub(super) fn register(app: App) -> App {
         .column(Session::TITLE)
         .column(Session::ROOM)
         .column(Session::SEATS)
+        .list_edit(Session::ROOM)
+        .list_edit(Session::SEATS)
         .search(Session::TITLE)
         .search(Session::ROOM)
         .filter(Session::APPROVED)
@@ -117,6 +122,9 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
         Admin::at(ADMIN).filter(Session::INTERNAL),
         Admin::at(ADMIN).filter(Session::HOST),
         Admin::at(ADMIN).sortable(Session::DATA),
+        Admin::at(ADMIN).list_edit(Session::DATA),
+        Admin::at(ADMIN).list_edit(Session::HOST),
+        Admin::at(ADMIN).list_edit(Session::OFFICE),
     ] {
         assert!(matches!(
             site().mount(sessions().admin(invalid)).project(root.path()),
@@ -179,9 +187,9 @@ pub(super) async fn exercise(
         .await?
         .expect_status(201);
     }
-    peer.post_json(&API.replace("{org}", &b.to_string()),
+    let other_record = peer.post_json(&API.replace("{org}", &b.to_string()),
         json!({"title":"South","venue":SIGNAL,"capacity":"50","approved":false,"day":"2028-02-29","fee":PRICE})
-    ).await?.expect_status(201);
+    ).await?.expect_status(201).json()?;
 
     // The public API keeps its single search and flag. The desk's extra
     // parameters never become valid because the caller is staff.
@@ -289,5 +297,67 @@ pub(super) async fn exercise(
             .await?
             .expect_status(403);
     }
+    // The editor carries the original filters, sort and page, but not the
+    // one-time bulk receipt. Only this office's current match is eligible.
+    let editor = link(&first, &format!("{desk}edit-list/"), "sort=-capacity");
+    assert!(editor.contains(search) && !editor.contains("result="));
+    let controls = page(user, editor).await?;
+    assert!(controls.contains("Balcony") && !controls.contains("Studio"));
+    let language = link(&controls, &format!("{desk}edit-list/"), "lang=en");
+    assert!(language.contains(search) && language.contains("sort=-capacity"));
+    let selected = controls
+        .split_once("name=\"selected\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let (id, _) = selected.split_once(':').unwrap();
+    let field = format!("row:{id}:capacity");
+    assert!(controls.contains(&field) && controls.contains(&format!("row:{id}:venue:blank")));
+    let foreign = other_record["id"].as_str().unwrap();
+    user.post_form(
+        editor,
+        &[
+            ("selected", &format!("{foreign}:1")),
+            (&format!("row:{foreign}:capacity"), "13"),
+        ],
+    )
+    .await?
+    .expect_status(403);
+    for key in ["office", "host", "seats"] {
+        user.post_form(
+            editor,
+            &[
+                ("selected", selected),
+                (&field, "41"),
+                (&format!("row:{id}:{key}"), "1"),
+            ],
+        )
+        .await?
+        .expect_status(403);
+    }
+    let saved = user
+        .post_form(editor, &[("selected", selected), (&field, "41")])
+        .await?
+        .expect_status(303);
+    assert_eq!(
+        saved.header("location"),
+        Some(editor.replace("edit-list/", "").as_str())
+    );
+    let changed = user
+        .get(&format!("{api}{id}/"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(changed["capacity"], "41");
+    assert_eq!(changed["version"], 2);
+    assert_eq!(changed["venue"], SIGNAL);
+    user.get(&format!("{other}edit-list/"))
+        .await?
+        .expect_status(403);
+    peer.get(&format!("{other}edit-list/"))
+        .await?
+        .expect_status(403);
     Ok(())
 }

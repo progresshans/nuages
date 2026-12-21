@@ -22,6 +22,7 @@
     <legend>
       <label><input type="checkbox" name="selected" value="{{ row.id }}:{{ row.version }}"{% if row.checked %} checked{% endif %}>
         {{ t("select") }} <bdi>#{{ row.id }}</bdi>
+        {% if row.caption %}<bdi>{{ row.caption }}</bdi>{% endif %}
       </label>
     </legend>
     <div>

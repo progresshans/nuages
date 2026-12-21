@@ -24,6 +24,7 @@ impl<M> Admin<M> {
 struct Editor {
     id: ObjectId,
     version: Revision,
+    caption: Option<Value>,
     fields: Vec<Value>,
 }
 
@@ -41,7 +42,7 @@ impl EditPage {
             .get("selected")
             .and_then(Value::as_array)
             .filter(|entries| !entries.is_empty())
-            .ok_or_else(|| Error::field("selected", "required"))?;
+            .ok_or_else(|| Error::field("selected", "select_records"))?;
         let mut changes = Batch::new();
         for entry in selected {
             let (id, version) = entry
@@ -208,6 +209,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )
             .await?;
         drop(snapshot);
+        // A desk might edit seats and room while showing a read-only title.
+        // Never obtain that title from a hidden or unrelated model column.
+        let caption = self
+            .columns(Some(actor), true)
+            .into_iter()
+            .find(|f| f.kind == Kind::Text && !f.multiline && !columns.contains(f));
         let mut rows = Vec::new();
         for item in visible.items {
             let row = &item.row;
@@ -227,6 +234,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             rows.push(Editor {
                 id: row.id().object_id(),
                 version: row.revision().ok_or(Error::Internal)?,
+                caption: caption
+                    .filter(|f| Self::access(Some(actor), Some(row)).permits(f))
+                    .map(|field| row.value(field)),
                 fields,
             });
         }
@@ -278,6 +288,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         failure: Option<(ObjectId, Error)>,
     ) -> Result<Response> {
         let mut layout = self.layout(ctx)?;
+        ctx.list_language_links(&mut layout);
         layout["action"] = self.listing_link(ctx, "list_update")?.into();
         layout["back"] = self.listing_link(ctx, "list")?.into();
         layout["page"] = page.number.into();
@@ -304,6 +315,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         for row in page.rows {
             let mut form = json!({
                 "id":row.id, "version":row.version, "fields":row.fields,
+                "caption":row.caption,
                 "generic":layout["generic"], "lang":ctx.language(), "kind":"change"
             });
             if let Some(mut values) = selected.remove(&row.id) {

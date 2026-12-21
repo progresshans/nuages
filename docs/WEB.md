@@ -291,6 +291,27 @@ let desk = Resource::<Request>::new()
 - 화면 이름은 한 경로 조각으로 쓰는 ASCII 영숫자와 `-`, `_`만 허용한다. 위 다운로드의 경로 이름은 `admin_front_page_download`다. 조직이 있는 주소를 `url_for_query`로 만들 때는 현재 `org`를 넘긴다. `page`와 `lang`만 받으며 자동 목록의 검색 조건을 상속하지 않는다. 추가 필터와 별도 집계의 공개 범위는 핸들러가 정한다.
 - 읽기 전용 관리자에서도 허용한다. POST 경로를 만들지 않고 API 전용 앱과 OpenAPI에서는 제외한다. JSON 파일 이름은 영숫자·`-`·`_`로 된 ASCII 기본 이름과 `.json` 확장자를 합해 최대 255바이트다. [화면과 파일 예제](../crates/nuages/tests/storage/admin/pages.rs), [조직별 권한 검사](../crates/nuages/tests/storage/organization_routes.rs)
 
+#### 관리자 목록에서 여러 행 수정하기
+
+관리자에 `list_edit`로 수정할 열을 등록한다. 아래 예는 `/review/{org}/sessions/`의 제목을 보면서 장소와 정원만 바꾼다. `Session`은 조직 소속 검사와 `Revision` 열을 갖춘 모델이다.
+
+```rust
+let desk = Admin::at("/review/{org}/sessions/")
+    .column(Session::TITLE)
+    .column(Session::ROOM)
+    .column(Session::SEATS)
+    .list_edit(Session::ROOM)
+    .list_edit(Session::SEATS);
+```
+
+1. 관리자 목록에서 **목록 편집**을 열면 현재 검색·필터·정렬·페이지가 `edit-list/`에 유지된다. 편집 가능한 행과 열만 표시한다. 같은 페이지에서 수정할 행을 체크하고 **선택한 항목 저장**을 누른다. 체크하지 않은 행의 입력은 버려진다.
+2. 서버는 제출 시점에 같은 조건의 페이지를 다시 조회한다. 현재 화면에 없는 행이나 허용하지 않은 필드, 중복 선택을 보내면 전체 요청을 거부한다. 저장할 때 트랜잭션 안에서 직원 자격·조직 소속·수정 권한·행별 버전을 다시 확인한다. [조직별 목록 예제](../crates/nuages/tests/storage/admin_listing.rs)
+3. 선택한 행의 저장 훅, 감사, 알림 대기는 한 트랜잭션에서 처리한다. 한 행이라도 실패하면 모두 취소한다. 검증 오류는 처음 실패한 행과 해당 필드에 표시한다. 이전 버전이 거절되면 최신 내용을 다시 열어 확인한다. [버전 충돌과 롤백 검사](../crates/nuages/tests/storage/list_edit.rs)
+
+텍스트·정수·고정소수점·날짜와 시간·불리언 중 읽고 수정할 수 있는 열만 등록한다. 목록 열을 직접 골랐다면 그 안에서 선택한다. 관계·계정·조직·JSON 문서·쓰기 전용 값·별도 수정 입력이 필요한 폼은 제외한다. 수정 시 항상 필요한 열을 빼도 등록에 실패한다.
+
+기본 폼은 CSRF와 `selected=행키:버전`을 체크한 행마다 보내고, 각 입력의 이름은 `row:행키:응답이름`으로 만든다. nullable 텍스트는 뒤에 `:blank`를 붙인 선택기로 `null`과 `empty`를 구분한다. 별도 관리자 일괄 작업은 기존 경로를 계속 사용한다.
+
 #### 변경 이력
 
 감사가 필수인 모델에 `Admin::at("/office/").history()`를 지정하고 `Policy::can_view_history(&self, actor)`에서 허용한 행만 `/office/{id}/history/`로 열 수 있다. 기본값은 거부다. 목록의 현재 권한, 조직과 대상의 공개 범위를 한 스냅샷에서 다시 확인한다. 조직이 기록되지 않은 과거 항목은 조직별 화면에 포함하지 않는다.
