@@ -413,6 +413,15 @@ async fn interrupt_transform(
                     if let super::Target::Transform { edit, .. } = &step.target
                         && edit.destination() == "verified"
                     {
+                        // A constraint with the right name but a weaker
+                        // expression must not be certified after a disconnect.
+                        let name = super::plan::constraint("upgrade_org", "verified");
+                        for (allowed, valid) in [("0,1,2", false), ("0,1", true)] {
+                            sqlx::query(AssertSqlSafe(format!(
+                                "ALTER TABLE upgrade_org DROP CHECK {name}, ADD CONSTRAINT {name} CHECK (verified IN ({allowed}))"
+                            ))).execute(p).await?;
+                            assert_eq!(pool.migrate(migrations, "status").await.is_ok(), valid);
+                        }
                         raw(pool, "UPDATE upgrade_org SET verified=0").await?;
                         assert!(matches!(
                             pool.migrate(migrations, "apply").await,

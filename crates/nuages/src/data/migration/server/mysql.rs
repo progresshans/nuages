@@ -127,6 +127,28 @@ impl Step {
     }
 }
 
+fn check_matches(column: &Column, expr: &str) -> bool {
+    // information_schema exposes MySQL's canonical expression, with
+    // identifiers quoted and INSTR(column, X'00') rewritten as LOCATE.
+    // Names alone cannot certify a change after an implicit commit.
+    let col = format!("`{}`", column.name);
+    match column.kind {
+        Kind::Bool => expr == format!("({col} in (0,1))"),
+        Kind::Integer => column.min.is_some_and(|n| {
+            expr == format!("({col} >= {n})")
+                || (n < 0 && expr == format!("({col} >= -({}))", n.unsigned_abs()))
+        }),
+        Kind::Text => {
+            let nul = format!("(locate(0x00,{col}) = 0)");
+            match column.max_len {
+                Some(n) => expr == format!("((char_length({col}) <= {n}) and {nul})"),
+                None => expr == nul,
+            }
+        }
+        _ => false,
+    }
+}
+
 // Replacing an existing column changes both its definition and CHECK.
 // Bind the DDL marker to the full pre-operation digest and to the unchanged
 // part of the catalog. That proof survives an implicit commit and reconnect.
@@ -215,7 +237,10 @@ impl Step {
             }
             if f.kind == "constraint" && f.name == check {
                 let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
-                if meta[0] != "CHECK" || meta[1] != "YES" {
+                if meta[0] != "CHECK"
+                    || meta[1] != "YES"
+                    || !meta[2].as_str().is_some_and(|s| check_matches(expected, s))
+                {
                     return Ok(false);
                 }
                 constraint_found = true;
