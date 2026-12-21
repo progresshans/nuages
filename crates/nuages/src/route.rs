@@ -238,8 +238,12 @@ impl Context {
 
     /// Consume a parsed JSON object without reading the body again.
     pub fn input<T: DeserializeOwned>(&mut self) -> Result<T> {
-        serde_json::from_value(Value::Object(std::mem::take(&mut self.data)))
-            .map_err(|_| Error::field("", "invalid_input"))
+        crate::input::typed(std::mem::take(&mut self.data))
+    }
+    /// Take the parsed request object without deserializing it a second
+    /// time. This preserves arbitrary document keys and numeric precision.
+    pub fn input_document(&mut self) -> Result<crate::JsonDocument> {
+        crate::JsonDocument::from_value(Value::Object(std::mem::take(&mut self.data)))
     }
     pub fn path_key<M>(&self, name: &str) -> Result<crate::data::Key<M>> {
         self.param(name)?.parse().map_err(|_| Error::NotFound)

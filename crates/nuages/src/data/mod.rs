@@ -2,6 +2,7 @@
 //! belong to the service that owns the transaction, never to a SQL column.
 mod calendar;
 mod decimal;
+mod document;
 mod migration;
 mod query;
 #[cfg(all(test, feature = "sqlite"))]
@@ -14,6 +15,7 @@ pub use crate::error::Result;
 use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use decimal::{Decimal, Rounding};
+pub use document::JsonDocument;
 pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
@@ -40,6 +42,7 @@ pub enum Kind {
     Key,
     Ref,
     Text,
+    Document,
     Bool,
     Integer,
     Date,

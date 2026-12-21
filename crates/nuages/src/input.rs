@@ -1,76 +1,37 @@
-//! A single strict parser for forms, query strings and scalar JSON objects.
-use crate::{Error, Result};
-use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
+//! Strict parsing for forms, query strings and JSON object requests.
+use crate::{Error, Result, data::JsonDocument};
 use serde_json::{Map, Value};
-use std::fmt;
 
 pub(crate) type Fields = Map<String, Value>;
 
-/// Detect duplicate field names at every nesting depth during deserialization.
-/// Reading into serde_json::Value first would already have erased duplicates.
-struct Unique(Value);
-
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        d.deserialize_any(Checked)
-    }
-}
-
-struct Checked;
-
-impl<'de> Visitor<'de> for Checked {
-    type Value = Unique;
-    fn expecting(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt.write_str("JSON with unique object keys")
-    }
-    fn visit_unit<E>(self) -> std::result::Result<Unique, E> {
-        Ok(Unique(Value::Null))
-    }
-    fn visit_str<E>(self, s: &str) -> std::result::Result<Unique, E> {
-        Ok(Unique(s.into()))
-    }
-    fn visit_string<E>(self, s: String) -> std::result::Result<Unique, E> {
-        Ok(Unique(s.into()))
-    }
-    fn visit_bool<E>(self, b: bool) -> std::result::Result<Unique, E> {
-        Ok(Unique(b.into()))
-    }
-    fn visit_i64<E>(self, i: i64) -> std::result::Result<Unique, E> {
-        Ok(Unique(i.into()))
-    }
-    fn visit_u64<E>(self, u: u64) -> std::result::Result<Unique, E> {
-        Ok(Unique(u.into()))
-    }
-    fn visit_f64<E>(self, v: f64) -> std::result::Result<Unique, E> {
-        Ok(Unique(v.into()))
-    }
-    fn visit_seq<A: de::SeqAccess<'de>>(
-        self,
-        mut values: A,
-    ) -> std::result::Result<Unique, A::Error> {
-        let mut array = Vec::new();
-        while let Some(Unique(value)) = values.next_element()? {
-            array.push(value)
-        }
-        Ok(Unique(Value::Array(array)))
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> std::result::Result<Unique, A::Error> {
-        let mut fields = Fields::new();
-        while let Some(key) = input.next_key::<String>()? {
-            if fields.contains_key(&key) {
-                return Err(de::Error::custom("duplicate field"));
-            }
-            fields.insert(key, input.next_value::<Unique>()?.0);
-        }
-        Ok(Unique(Value::Object(fields)))
-    }
-}
-
 pub(crate) fn json(bytes: &[u8]) -> Result<Fields> {
-    match serde_json::from_slice::<Unique>(bytes) {
-        Ok(Unique(Value::Object(fields))) => Ok(fields),
+    match JsonDocument::from_slice(bytes).map(JsonDocument::into_value) {
+        Ok(Value::Object(fields)) => Ok(fields),
         _ => Err(Error::Invalid("expected a JSON object with unique keys")),
     }
+}
+
+// Typed service handlers can deserialize to serde_json::Value anywhere in
+// their input type. Its private keys would cause an ordinary object to be
+// silently reinterpreted as a number or raw JSON. Document inputs bypass
+// that second deserialization entirely.
+pub(crate) fn typed<T: serde::de::DeserializeOwned>(fields: Fields) -> Result<T> {
+    fn reserved(v: &Value) -> bool {
+        match v {
+            Value::Array(a) => a.iter().any(reserved),
+            Value::Object(m) => {
+                m.contains_key("$serde_json::private::Number")
+                    || m.contains_key("$serde_json::private::RawValue")
+                    || m.values().any(reserved)
+            }
+            _ => false,
+        }
+    }
+    let value = Value::Object(fields);
+    if reserved(&value) {
+        return Err(Error::field("", "invalid_input"));
+    }
+    serde_json::from_value(value).map_err(|_| Error::field("", "invalid_input"))
 }
 
 fn decode(s: &[u8]) -> Result<String> {
@@ -189,6 +150,29 @@ mod tests {
         assert_eq!(fields.get("d"), None);
         assert_eq!(fields["b"], false);
         assert_eq!(fields["c"], "");
+    }
+
+    #[test]
+    fn json_requests_preserve_precise_numbers_and_literal_keys() -> Result<()> {
+        let key = "$serde_json::private::Number";
+        let fields = json(
+            br#"{
+            "$serde_json::private::Number": "12",
+            "nested": [{"\u0024serde_json::private::Number": "13"}],
+            "price": 0.12345678901234567890123456789
+        }"#,
+        )?;
+        assert_eq!(fields[key], "12");
+        assert_eq!(fields["nested"][0][key], "13");
+        assert_eq!(
+            fields["price"].to_string(),
+            "0.12345678901234567890123456789"
+        );
+        assert!(typed::<Value>(fields).is_err());
+        let ok = typed::<Value>(json(br#"{"number":0.12345678901234567890123456789}"#)?)?;
+        assert_eq!(ok["number"].to_string(), "0.12345678901234567890123456789");
+        assert!(json(b"0.12345678901234567890123456789").is_err());
+        Ok(())
     }
 
     #[test]

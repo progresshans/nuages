@@ -90,6 +90,9 @@ fn scalar(field: &Field, value: Json) -> Result<Scalar> {
             field.validate_text(&text)?;
             Ok(Scalar::Text(text))
         }
+        (Kind::Document, value) => {
+            Ok(super::JsonDocument::unwrap_wire(value, field.nullable)?.scalar())
+        }
         (Kind::Bool, Json::Bool(b)) => Ok(Scalar::Bool(b)),
         (Kind::Date, Json::String(s)) => Ok(s.parse::<super::Date>()?.scalar()),
         (Kind::LocalTime, Json::String(s)) => Ok(s.parse::<super::LocalTime>()?.scalar()),
@@ -327,9 +330,12 @@ impl<M: Entity> Query<M> {
         Ok(())
     }
 
-    fn order(&self, sql: &mut Sql, dialect: Dialect) {
+    fn order(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" ORDER BY ");
         for Order(field, desc, _) in &self.order {
+            if field.kind == Kind::Document {
+                return Err(Error::Invalid("JSON document ordering"));
+            }
             let column = format!("q0.{}", ident(field.column));
             if field.nullable && dialect == Dialect::MySql {
                 sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
@@ -339,11 +345,12 @@ impl<M: Entity> Query<M> {
                 sql.push(" NULLS LAST");
             }
             if field.kind == Kind::Key {
-                return;
+                return Ok(());
             }
             sql.push(", ");
         }
         sql.push("q0.id ASC");
+        Ok(())
     }
 
     fn select(&self, dialect: Dialect, projection: &'static str) -> Result<Sql> {
@@ -369,7 +376,7 @@ impl<M: Entity> Query<M> {
 
     pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<Key<M>>> {
         let mut sql = self.select(conn.dialect(), "SELECT q0.id")?;
-        self.order(&mut sql, conn.dialect());
+        self.order(&mut sql, conn.dialect())?;
         sql.scalar::<i64>()
             .fetch_all(conn)
             .await?
@@ -387,7 +394,9 @@ fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
     // PostgreSQL checks parameter types even for a NULL. References and
     // booleans share the signed integer storage representation.
     match value {
-        Scalar::Null if field.kind == Kind::Text => sql.push_bind(None::<String>),
+        Scalar::Null if matches!(field.kind, Kind::Text | Kind::Document) => {
+            sql.push_bind(None::<String>)
+        }
         Scalar::Null => sql.push_bind(None::<i64>),
         Scalar::Integer(n) => {
             if field.kind == Kind::Integer {
@@ -419,6 +428,11 @@ fn predicate(
         }
         Expr::Eq(field, Scalar::Null) => {
             sql.push(col(field)).push(" IS NULL");
+        }
+        Expr::Eq(field, _) | Expr::In(field, _) | Expr::Contains(field, _)
+            if field.kind == Kind::Document =>
+        {
+            return Err(Error::Invalid("JSON document comparison"));
         }
         Expr::Eq(field, value) => {
             sql.push(col(field)).push(" = ");
@@ -502,7 +516,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         match (field.kind, value) {
             (_, Scalar::Null) if field.nullable => (),
             (Kind::Text, Scalar::Text(text)) => field.validate_text(text)?,
-            (Kind::Bool, Scalar::Bool(_)) => (),
+            (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
             (Kind::Integer, Scalar::Integer(_)) => (),
             (
                 Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
@@ -677,7 +691,7 @@ impl<M: Model> Query<M> {
         if let Some(id) = id {
             sql.push(" AND q0.id = ").push_bind(id.get());
         } else {
-            self.order(&mut sql, dialect);
+            self.order(&mut sql, dialect)?;
         }
         if let Some((n, offset)) = limit {
             sql.push(" LIMIT ")

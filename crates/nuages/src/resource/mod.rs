@@ -20,6 +20,20 @@ use crate::{
 
 pub use read::Objects;
 
+// Render the document text in both read views and edit controls. The API
+// envelope stays on the wire. Only a genuine SQL NULL appears empty.
+fn html_value(field: &Field, value: serde_json::Value) -> serde_json::Value {
+    if field.kind != Kind::Document || (field.nullable && value.is_null()) {
+        return value;
+    }
+    let document = if field.nullable {
+        &value["value"]
+    } else {
+        &value
+    };
+    serde_json::Value::String(document.to_string())
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Edit,
@@ -348,6 +362,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
         {
             return Err(fail("invalid resource name"));
+        }
+        if self.order.is_some_and(|o| o.field().kind == Kind::Document) {
+            return Err(fail("cannot order a resource by a JSON document"));
         }
         self.validate_presentation()?;
         if let Some(admin) = &self.admin {

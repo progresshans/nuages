@@ -60,7 +60,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 
 - 기본 키는 양의 signed 64비트 자동 증가 값이다. UUID 모델을 허용하는 표현을 설계하고 숫자에만 가능한 산술을 공통 키에 노출하지 않는다. `Key<Article>`과 `Key<User>`는 타입이 다르다. 키의 복사 가능성과 비교는 저장 표현에 달려 있다. `String`을 갖는 모델 때문에 정수 키를 다시 전달할 수 없게 만들지 않는다. 공개 키의 재사용과 이전은 [발급 이력](DATABASES.md) 규칙을 따른다.
 - `Ref<T>`가 가진 식별자와 실제로 로딩한 객체를 구분한다. 관계 접근만으로 DB에 접속하지 않는다. 조회하지 않은 값은 허용된 null로 가장하지 않는다.
-- 현재 저장 타입은 `Key<M>`, `Ref<T>`, `String`, `bool`, `i64`, `Date`, `LocalTime`, `UtcDateTime`, `Decimal<P, S>`, `Revision`과 일반 필드의 `Option<T>`다. `Ref<T>`에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 관계의 중첩 응답은 필수 계정 참조 한 개에서 명시한 `id`·`username`을 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
+- 현재 저장 타입은 `Key<M>`, `Ref<T>`, `String`, `bool`, `i64`, `Date`, `LocalTime`, `UtcDateTime`, `Decimal<P, S>`, [`JsonDocument`](DATABASES.md#json-문서와-없는-값), `Revision`과 일반 필드의 `Option<T>`다. `Ref<T>`에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 관계의 중첩 응답은 필수 계정 참조 한 개에서 명시한 `id`·`username`을 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
 
 다음은 관계를 확장할 때도 적용할 규칙이다.
 
@@ -145,7 +145,7 @@ schema!(ArticleCard for Article, fields(id, title, author), read_only);
 
 아래는 입력이 지켜야 할 의미다. JSON PATCH와 생성된 수정 타입에서는 누락과 명시적 null을 구별한다. HTML은 아래의 [P6 규칙](#p6-선택-입력의-저장-의미)으로 선택값을 처리한다. [P5의 문제](RESEARCH.md#p5-범용성-검토)와 [현행 회귀 검사](../examples/agenda/tests/agenda.rs)를 구분한다.
 
-1. 현재 [입력 파서](../crates/nuages/src/input.rs)는 최상위와 중첩 객체에서 같은 이름으로 해석되는 JSON 키의 중복을 거부하고 [리소스 바인더](../crates/nuages/src/resource/bind.rs)는 필드별 스칼라 값과 허용된 null을 받는다. 일반 텍스트에 줄바꿈이 이미 들어 있으면 단일행 필드도 편집할 때 여러 줄 입력으로 표시한다. 폼 제출로 줄바꿈 형식만 바뀌었다면 원래 저장한 값을 보존한다. 폼은 다중 값을 선언한 필드만 여러 값을 허용한다. 허용 목록 밖의 입력은 조용히 버리지 않는다.
+1. 현재 [입력 파서](../crates/nuages/src/input.rs)는 최상위와 중첩 객체에서 같은 이름으로 해석되는 JSON 키의 중복을 거부하고 [리소스 바인더](../crates/nuages/src/resource/bind.rs)는 필드별 스칼라 값, JSON 문서와 허용된 null을 받는다. 일반 텍스트에 줄바꿈이 이미 들어 있으면 단일행 필드도 편집할 때 여러 줄 입력으로 표시한다. 폼 제출로 줄바꿈 형식만 바뀌었다면 원래 저장한 값을 보존한다. 폼은 다중 값을 선언한 필드만 여러 값을 허용한다. 허용 목록 밖의 입력은 조용히 버리지 않는다.
 2. 누락·명시적 null·빈 값·거짓을 구분해 변환한다. PATCH에서 필드가 없으면 기존 값을 유지하고 있으면 해당 필드 타입을 읽어 변경한다. 생성된 Rust 수정 타입에서는 이를 `Keep`과 `Set`으로 구분한다. 기본 `Option<Option<T>>`만으로 이 구분을 기대하지 않는다. 공백 제거·빈 문자열 변환의 필드별 설정은 확장 목표다. 비밀번호를 임의로 trim하거나 정규화하지 않는다. [바인딩 실험](RESEARCH.md) · [Serde 필드 처리](https://serde.rs/field-attrs.html)
 3. 필드 규칙 → 필드 간 비교 → 업무 검사를 적용한다. 필요한 값의 변환에 실패했다면 그 값에 의존하는 검사는 수행하지 않는다. 외부에서 볼 수 없는 필드의 값과 존재 여부를 오류에 노출하지 않는다.
 4. 저장 시 서버 공급 값과 허용된 입력을 합치고 최신 권한·상태를 확인한다. 고유성 사전 검사는 사용자 피드백을 돕는다. 최종 무결성은 DB의 실제 제약으로 보장한다.

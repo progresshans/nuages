@@ -176,6 +176,10 @@ fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
         Kind::Ref if read && !field.related.is_empty() => account(field.related),
         Kind::Ref | Kind::Key => key(),
+        Kind::Document if field.nullable => {
+            json!({"type":"object","properties":{"value":{}},"additionalProperties":false,"required":["value"],"description":"null clears the column. An object with a single value member stores that JSON document."})
+        }
+        Kind::Document => json!({"description":"A JSON document, including JSON null."}),
         Kind::Bool => json!({"type":"boolean"}),
         Kind::Integer => {
             let mut schema =

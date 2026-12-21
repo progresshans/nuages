@@ -71,6 +71,17 @@ fn decode_form<M: Model>(
     } else if field.nullable && text.is_empty() {
         return Ok(Value::Null);
     }
+    if field.kind == Kind::Document {
+        let value = text
+            .parse::<crate::JsonDocument>()
+            .map_err(|_| FieldError::new(field.name, "invalid_value"))?
+            .into_value();
+        return Ok(if field.nullable {
+            crate::JsonDocument::wrap(value)
+        } else {
+            value
+        });
+    }
     if field.kind == Kind::Bool {
         return match text {
             "on" | "true" | "1" => Ok(Value::Bool(true)),
@@ -94,6 +105,9 @@ fn decode_form<M: Model>(
 
 fn decode(field: &Field, value: &Value) -> std::result::Result<Value, FieldError> {
     let fail = |code| FieldError::new(field.name, code);
+    if field.kind == Kind::Document {
+        return Ok(value.clone());
+    }
     if value.is_null() {
         return if field.nullable {
             Ok(Value::Null)
@@ -215,6 +229,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 } else {
                     None
                 };
+                let initial = initial.map(|v| super::html_value(f, v));
                 let multiline = f.multiline
                     || initial
                         .as_ref()
@@ -224,6 +239,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Kind::Bool if f.nullable => "tristate",
                     Kind::Bool => "checkbox",
                     _ if !f.readable => "password",
+                    Kind::Document => "textarea",
                     Kind::Text if multiline => "textarea",
                     _ => "text",
                 };
