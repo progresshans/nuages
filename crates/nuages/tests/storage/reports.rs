@@ -35,8 +35,22 @@ struct Talk {
     cost: i64,
 }
 
+#[derive(Model)]
+#[model(name="reports.Attendance",table="report_attendance",scope=team,index(team,event))]
+struct Attendance {
+    id: UuidKey<Self>,
+    #[column(on_delete=Restrict)]
+    team: Ref<Team>,
+    #[column(on_delete=Restrict)]
+    event: UuidRef<Event>,
+    checked_in: bool,
+}
+
 pub(super) fn register(app: App) -> App {
-    app.model::<Team>().model::<Event>().model::<Talk>()
+    app.model::<Team>()
+        .model::<Event>()
+        .model::<Talk>()
+        .model::<Attendance>()
 }
 
 pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<()> {
@@ -83,6 +97,53 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         add(blues, "Late", "9.99", None, true)?,
     ])
     .await?;
+    for checked_in in [true, true, false] {
+        tx.insert(vec![
+            Attendance::EVENT.set(UuidRef::new(jazz)),
+            Attendance::CHECKED_IN.set(checked_in),
+        ])
+        .await?;
+    }
+    let events = Query::new(Event::PUBLISHED.eq(true)).order_by(Event::TITLE.asc());
+    let checked = Query::new(Attendance::CHECKED_IN.eq(true));
+    let expensive = visible.clone().order_by(Talk::PRICE.desc());
+    let metrics = (
+        checked.related_measure(Attendance::EVENT, Attendance::ID.count()),
+        visible.related_measure(Talk::EVENT, Talk::PRICE.sum()),
+        expensive.related_first(Talk::EVENT, Talk::TITLE),
+    );
+    let select = events.project((Event::ID, Event::TITLE));
+    fn send<T: Send>(t: T) -> T {
+        t
+    }
+    let page = send(tx.annotate_page(select, metrics, 1, 2)).await?;
+    assert!(page.has_next);
+    assert_eq!(
+        page.items,
+        [
+            (
+                (blues, "Blues".to_string()),
+                (0, Some("9.99".parse()?), Some("Late".into()))
+            ),
+            (
+                (jazz, "Festival".to_string()),
+                (2, Some("40.00".parse()?), Some("Waltz".into()))
+            )
+        ]
+    );
+    let second = tx.annotate_page(select, metrics, 2, 2).await?;
+    assert!(!second.has_next);
+    assert_eq!(second.items[0].1, (0, None, None));
+    assert!(matches!(
+        tx.annotate_page(
+            select,
+            expensive.related_first(Talk::EVENT, Talk::COST),
+            1,
+            2
+        )
+        .await,
+        Err(Error::Forbidden)
+    ));
     let groups = tx
         .grouped(
             visible
@@ -138,6 +199,12 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     tx.commit().await?;
     let mut tx = app.transaction().await?;
     tx.scope(other)?;
+    assert!(
+        tx.annotate_page(select, metrics, 1, 2)
+            .await?
+            .items
+            .is_empty()
+    );
     assert_eq!(tx.aggregate(&visible, totals).await?, (0, None, None));
     let third = tx.insert(event("Other")).await?.id;
     tx.insert_many(vec![

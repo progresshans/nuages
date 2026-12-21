@@ -273,6 +273,22 @@ let groups = tx.grouped(
 - `count`와 `count_distinct`는 NULL을 제외하고 센다. 행 수를 구하려면 기본 키를 센다. `sum`은 정수와 고정 소수점을, `min`과 `max`는 순서 비교가 가능한 열을 받는다. 합산할 값이 없으면 `None`이다.
 - 같은 금액을 가진 두 행은 따로 더한다. 고정 소수점은 저장 단위로 합산하며 최종 결과를 선언한 타입에 담을 수 없으면 `Error::Constraint`를 반환한다. SQLite 정수 합계가 계산 중 64비트 범위를 벗어나도 실패한다. 앱에서 가져온 전체 행을 부동 소수점으로 합산하지 않는다.
 
+#### 여러 관계의 독립 집계
+
+[상관 서브쿼리](../crates/nuages/src/data/query/correlate.rs)는 부모 한 건마다 조건을 만족하는 자식의 값을 구한다. 여러 결과를 요청해도 부모 페이지 전체를 한 SQL 문으로 읽는다. 아래의 세 값은 출석한 사람 수, 보이는 발표의 총액, 가장 비싼 발표의 제목이다.
+
+```rust
+let expensive = visible.clone().order_by(Talk::PRICE.desc());
+let metrics = (
+    checked.related_measure(Attendance::EVENT, Attendance::ID.count()),
+    visible.related_measure(Talk::EVENT, Talk::PRICE.sum()),
+    expensive.related_first(Talk::EVENT, Talk::TITLE),
+);
+let page = tx.annotate_page(events.project((Event::ID, Event::TITLE)), metrics, 1, 20).await?;
+```
+
+각 서브쿼리는 자기 모델의 필터와 현재 조직을 다시 적용한다. 관련 행이 없거나 전부 필터에서 제외돼도 부모는 남고 결과는 `(0, None, None)`이다. 숨겨진 행의 존재 여부는 추가로 노출하지 않는다. `related_first`는 NULL이 아닌 공개 열을 선택하고 동점에서 기본 키로 순서를 확정한다. 발표가 3건이고 참석자가 2명이어도 합산되는 발표는 3건이다. 상관 조회의 비용은 데이터 분포와 자식의 외래키 인덱스에 따라 달라진다.
+
 **조회 사례** · 행사와 발표의 단일 관계 조인, 여러 참가자·태그의 묶음 조회, 행사별 수·금액·최고가 발표와 그룹별 순위를 다룬다. 선택한 열과 계산 결과에는 이름과 타입을 부여한다. 값이 같은 별도 결제도 합계에 포함하고, 자식이 없거나 권한으로 가려졌을 때의 결과를 구분한다. 여러 관계를 추가해도 부모 페이지와 합계가 변하지 않는지 확인한다.
 
 - 단일 관계는 필요 열만 JOIN한다. 다중 관계는 페이지의 상위 키를 먼저 정하고 묶음 조회한다. N:M JOIN으로 상위 행이 중복돼 페이지가 깨지지 않게 한다. 대량 키는 엔진 매개변수 한도를 고려해 분할한다.

@@ -1,0 +1,201 @@
+//! Independent correlated aggregates and top rows. Projecting a second
+//! collection cannot change the count or total of the first one.
+use super::{
+    Column, Field, Marker, Measure, Model, Page, Projection, Query, Relation, Row, Selection, Sql,
+    Store,
+    aggregate::{Term, aggregate_error},
+    db, decode_page, ident, paging, relations,
+};
+use crate::{Error, Result, data::Transaction, db::Dialect};
+use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
+
+#[derive(Clone, Copy)]
+enum Output {
+    Aggregate(Term),
+    First(&'static Field, fn(&'static Field) -> Result<()>),
+}
+
+/// A single result from the visible children of a parent. A scalar
+/// subquery is evaluated in the database alongside the parent page.
+pub struct Correlated<'q, P, C, T> {
+    query: &'q Query<C>,
+    via: &'static Field,
+    validate: fn(&'static Field) -> Result<()>,
+    output: Output,
+    read: fn(&Row, &str) -> Result<T>,
+    parent: Marker<P>,
+}
+impl<P, C, T> Copy for Correlated<'_, P, C, T> {}
+impl<P, C, T> Clone for Correlated<'_, P, C, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Model> Query<C> {
+    fn correlate<P: Model, T, R: Relation<P> + Store + 'static>(
+        &self,
+        via: Column<C, R>,
+        output: Output,
+        read: fn(&Row, &str) -> Result<T>,
+    ) -> Correlated<'_, P, C, T> {
+        Correlated {
+            query: self,
+            via: via.field(),
+            validate: |field| relations::reference::<C, P>(Column::<C, R>::__new(field)).map(drop),
+            output,
+            read,
+            parent: PhantomData,
+        }
+    }
+    /// Annotate each parent with a reduction over this child query.
+    pub fn related_measure<P: Model, T>(
+        &self,
+        via: Column<C, impl Relation<P> + Store + 'static>,
+        measure: Measure<C, T>,
+    ) -> Correlated<'_, P, C, T> {
+        self.correlate(via, Output::Aggregate(measure.term), measure.read)
+    }
+    /// Select a required child column using this query's order and its key
+    /// tie-breaker. A parent with no matching visible child receives None.
+    pub fn related_first<P: Model, T: Store + 'static>(
+        &self,
+        via: Column<C, impl Relation<P> + Store + 'static>,
+        column: Column<C, T>,
+    ) -> Correlated<'_, P, C, Option<T>> {
+        self.correlate(
+            via,
+            Output::First(column.field(), |field| {
+                relations::selected(Column::<C, T>::__new(field))?;
+                if T::NULLABLE {
+                    return Err(Error::Invalid("related_first needs a non-null column"));
+                }
+                Ok(())
+            }),
+            Option::<T>::read,
+        )
+    }
+}
+
+#[doc(hidden)]
+pub struct AnnotationList<'a> {
+    transaction: &'a Transaction,
+    dialect: Dialect,
+    aliases: Vec<String>,
+    names: BTreeSet<String>,
+    sql: &'a mut Sql,
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+pub trait Annotations<P>: sealed::Sealed + Copy + Send + Sync {
+    type Output: Send;
+    #[doc(hidden)]
+    fn append(self, list: &mut AnnotationList<'_>) -> Result<()>;
+    #[doc(hidden)]
+    fn decode(self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
+}
+
+impl<P, C, T> sealed::Sealed for Correlated<'_, P, C, T> {}
+impl<P: Model, C: Model, T: Send> Annotations<P> for Correlated<'_, P, C, T> {
+    type Output = T;
+    fn append(self, list: &mut AnnotationList<'_>) -> Result<()> {
+        let child = list.transaction.prepare(self.query)?;
+        (self.validate)(self.via)?;
+        let i = list.aliases.len();
+        let (projection, alias) = match self.output {
+            Output::Aggregate(term) => (term.sql(1, list.dialect, true)?, term.name(i)?),
+            Output::First(field, check) => {
+                check(field)?;
+                (format!("q1.{}", ident(field.column)), format!("$first{i}"))
+            }
+        };
+        if !list.names.insert(alias.to_ascii_lowercase()) {
+            return Err(Error::Invalid("duplicate annotation alias"));
+        }
+        let sql = &mut *list.sql;
+        sql.push(format!(
+            ", (SELECT {projection} FROM {} AS q1 WHERE q1.{} = q0.id AND ",
+            ident(C::TABLE),
+            ident(self.via.column)
+        ));
+        child.conditions(sql, list.dialect, 1)?;
+        if matches!(self.output, Output::First(..)) {
+            sql.push(" ORDER BY ");
+            child.order_terms(sql, list.dialect, 1)?;
+            sql.push(" LIMIT 1");
+        }
+        sql.push(") AS ").push(ident(&alias));
+        list.aliases.push(alias);
+        Ok(())
+    }
+    fn decode(self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
+        (self.read)(row, aliases.next().ok_or(Error::Internal)?)
+    }
+}
+macro_rules! annotations{
+    ($($t:ident:$index:tt),+) => {
+        impl<$($t:sealed::Sealed),+> sealed::Sealed for ($($t,)+) {}
+        impl<M,$($t:Annotations<M>),+> Annotations<M> for ($($t,)+) {
+            type Output=($($t::Output,)+);
+            fn append(self,list:&mut AnnotationList<'_>)->Result<()>{
+                $(self.$index.append(list)?;)+ Ok(())
+            }
+            fn decode(self,row:&Row,aliases:&mut Iter<'_,String>)->Result<Self::Output>{
+                Ok(($(self.$index.decode(row,aliases)?,)+))
+            }
+        }
+    }
+}
+annotations!(A:0);
+annotations!(A:0,B:1);
+annotations!(A:0,B:1,C:2);
+annotations!(A:0,B:1,C:2,D:3);
+annotations!(A:0,B:1,C:2,D:3,E:4);
+annotations!(A:0,B:1,C:2,D:3,E:4,F:5);
+
+impl Transaction {
+    /// Return one row per authorized parent, even when a child query is empty.
+    pub async fn annotate_page<M: Model, S: Selection<M>, A: Annotations<M>>(
+        &mut self,
+        source: Projection<'_, M, S>,
+        annotations: A,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<(S::Output, A::Output)>> {
+        let (limit, offset) = paging(number, size)?;
+        let parent = self.prepare(source.query)?;
+        let fields = relations::select::<M, S>(source.selection, 0, "parent")?;
+        let dialect = self.connection_mut().dialect();
+        let mut sql = db::query(format!("SELECT {}", fields.sql));
+        let aliases = {
+            let mut list = AnnotationList {
+                transaction: self,
+                sql: &mut sql,
+                dialect,
+                aliases: vec![],
+                names: BTreeSet::new(),
+            };
+            annotations.append(&mut list)?;
+            list.aliases
+        };
+        sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        parent.predicates(&mut sql, dialect)?;
+        parent.order(&mut sql, dialect)?;
+        sql.push(" LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
+        let rows = sql
+            .fetch_all(self.connection_mut())
+            .await
+            .map_err(aggregate_error)?;
+        decode_page(rows, size, |row| {
+            Ok((
+                fields.read(row)?,
+                annotations.decode(row, &mut aliases.iter())?,
+            ))
+        })
+    }
+}
