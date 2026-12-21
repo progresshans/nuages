@@ -1,4 +1,6 @@
 //! Exercise only the public storage API from an application crate.
+#[cfg(all(feature = "sqlite", feature = "html"))]
+mod assets;
 mod audit_scope;
 mod comparisons;
 mod deadlines;

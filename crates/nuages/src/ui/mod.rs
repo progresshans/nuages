@@ -31,6 +31,28 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
+    pub(crate) fn for_site(
+        overrides: BTreeMap<String, String>,
+        templates: Vec<(String, String, String)>,
+    ) -> Result<Self> {
+        let mut named = BTreeMap::new();
+        for (namespace, name, source) in templates {
+            if !valid_namespace(&namespace) {
+                return Err(Error::Schema(
+                    "invalid or reserved template namespace".into(),
+                ));
+            }
+            let qualified = format!("{namespace}/{name}");
+            if named.insert(qualified.clone(), source).is_some() {
+                return Err(Error::Schema(format!("duplicate template {qualified}")));
+            }
+        }
+        // Project overrides have the same priority regardless of which
+        // order reusable apps were installed in.
+        named.extend(overrides);
+        Self::new(&named)
+    }
+
     pub(crate) fn new(overrides: &BTreeMap<String, String>) -> Result<Self> {
         let mut env = Environment::new();
         // Every template in this environment emits HTML, even an override
@@ -41,12 +63,30 @@ impl Renderer {
         env.add_function("t", labels::translate);
         env.add_function("field_label", labels::field_label);
         env.add_filter("local_url", local_url);
+        env.set_path_join_callback(|name, parent| {
+            if let Some(local) = name.strip_prefix("./") {
+                if let Some((dir, _)) = parent.rsplit_once('/') {
+                    return format!("{dir}/{local}").into();
+                }
+                return local.into();
+            }
+            name.into()
+        });
 
         for &(name, source) in TEMPLATES {
             env.add_template(name, source)
                 .map_err(|err| Error::Schema(format!("template {name}: {err}")))?;
+            env.add_template_owned(format!("nuages/{name}"), source)
+                .map_err(|err| Error::Schema(format!("template nuages/{name}: {err}")))?;
         }
         for (name, source) in overrides {
+            if name.starts_with("nuages/")
+                || name.contains('\\')
+                || name.chars().any(char::is_control)
+                || name.split('/').any(|s| matches!(s, "" | "." | ".."))
+            {
+                return Err(Error::Schema("invalid or reserved template name".into()));
+            }
             env.add_template_owned(name.clone(), source.clone())
                 .map_err(|err| Error::Schema(format!("template {name}: {err}")))?;
         }
@@ -63,7 +103,7 @@ impl Renderer {
     pub(crate) fn render(&self, name: &str, context: &Value) -> Result<String> {
         let template = self.env.get_template(name).map_err(|_| Error::Internal)?;
         let form;
-        let context = if name == "form.html" {
+        let context = if matches!(name, "form.html" | "nuages/form.html") {
             form = bind_form(context)?;
             &form
         } else {
@@ -75,6 +115,14 @@ impl Renderer {
             .render(HtmlValue(context))
             .map_err(|_| Error::Internal)
     }
+}
+
+pub(crate) fn valid_namespace(name: &str) -> bool {
+    !name.is_empty()
+        && !name.eq_ignore_ascii_case("nuages")
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
 // serde_json's arbitrary-precision numbers serialize via an internal tagged
