@@ -72,6 +72,10 @@ fn path_kind(
 }
 
 impl Endpoint {
+    pub(crate) fn api_token(&self) -> bool {
+        self.service().is_some_and(|service| service.api_token)
+    }
+
     pub(crate) fn path_kind(&self, name: &str) -> Option<PathKind> {
         path_kind(self.service().map(Arc::as_ref), self.resource_key, name)
     }

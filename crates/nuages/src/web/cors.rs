@@ -82,6 +82,11 @@ impl Cors {
                 .find(|e| &e.name == name)
                 .filter(|e| e.format == Format::Api || e.name == "openapi")
                 .ok_or_else(|| Error::Schema(format!("unknown CORS API operation {name}")))?;
+            if ep.api_token() {
+                return Err(Error::Schema(format!(
+                    "{name}: API tokens do not accept browser credentials or CORS grants"
+                )));
+            }
             if ep.method != Method::GET {
                 for grant in grants.values() {
                     if !grant.headers.contains("x-csrf-token")

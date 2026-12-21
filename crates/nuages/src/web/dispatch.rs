@@ -11,7 +11,7 @@ use rand::{RngCore, rngs::OsRng};
 use tokio::time::timeout;
 
 use super::{
-    BodyKind, Context, Endpoint, Format, Response,
+    BodyKind, Context, Credential, Endpoint, Format, Response,
     cors::Preflight,
     middleware::{Chain, guarded},
     rate::Limiter,
@@ -176,7 +176,7 @@ pub(super) async fn handle(
         let context = (ep.format == Format::Html).then(|| Context {
             state: state.clone(),
             params: BTreeMap::new(),
-            session: None,
+            credential: None,
             query: input::Fields::new(),
             data: input::Fields::new(),
             path: "/".into(),
@@ -195,10 +195,24 @@ pub(super) async fn handle(
         check_host(&req, &state)?;
         // Resolve a grant even for a guard error, but report origin errors
         // through the ordinary language and credential validation path.
-        let origin = state
-            .cors
-            .check(&state.origin, &ep.name, req.method(), req.headers())
-            .map(|value| grant = value);
+        let origin = if ep.api_token() {
+            // These endpoints are exclusively for non-browser clients.
+            // Never downgrade a missing or bad bearer token to a cookie.
+            let headers = req.headers();
+            if headers.contains_key(header::ORIGIN)
+                || headers.contains_key(header::COOKIE)
+                || headers.contains_key("x-csrf-token")
+            {
+                Err(Error::Forbidden)
+            } else {
+                Ok(())
+            }
+        } else {
+            state
+                .cors
+                .check(&state.origin, &ep.name, req.method(), req.headers())
+                .map(|value| grant = value)
+        };
         chain.enter().await?;
         let prepared = prepare(&state, &ep, req, &id, &mut ko, origin).await?;
         if let Some(limiter) = limiter {
@@ -236,6 +250,12 @@ pub(super) async fn handle(
     };
     if let Some(contract) = ep.service() {
         contract.lifecycle.apply(result.0.headers_mut());
+    }
+    if ep.api_token() && result.0.status().as_u16() == 401 {
+        result.0.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"Nuages\""),
+        );
     }
     state.cors.finish(&ep.name, grant, result.0.headers_mut());
     let status = result.0.status().as_u16();
@@ -290,12 +310,24 @@ async fn prepare(
     let mutation = !matches!(*req.method(), Method::GET | Method::HEAD);
     let form = ep.format == Format::Html;
     origin?;
-    let raw_cookie = cookie(req.headers(), auth::cookie_name(state.secure))?;
     let mut fresh = None;
-    let session = if let Some(auth) = &state.auth
+    let credential = if ep.api_token() {
+        let auth = state.auth.as_ref().ok_or(Error::LoginRequired)?;
+        let (_, secret) = single(req.headers(), "authorization")?
+            .and_then(|header| header.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+            .ok_or(Error::LoginRequired)?;
+        Some(Credential::Token(
+            auth.authenticate_token(&ep.name, secret).await?,
+        ))
+    } else if let Some(auth) = &state.auth
         && ep.format != Format::Static
     {
-        if mutation {
+        if auth.config().api_tokens_enabled() && req.headers().contains_key(header::AUTHORIZATION) {
+            return Err(Error::Forbidden);
+        }
+        let raw_cookie = cookie(req.headers(), auth::cookie_name(state.secure))?;
+        let session = if mutation {
             let session = auth
                 .existing_session(raw_cookie.ok_or(Error::Csrf)?)
                 .await?
@@ -314,7 +346,8 @@ async fn prepare(
             auth.existing_session(cookie).await?
         } else {
             None
-        }
+        };
+        session.map(Credential::Session)
     } else {
         None
     };
@@ -339,7 +372,7 @@ async fn prepare(
     let mut ctx = Context {
         state: state.clone(),
         params,
-        session,
+        credential,
         query,
         data: input::Fields::new(),
         path: parts.uri.path().to_owned(),
