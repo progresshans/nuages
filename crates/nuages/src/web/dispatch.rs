@@ -375,14 +375,15 @@ async fn prepare(
         None
     };
     let (mut parts, body) = req.into_parts();
+    let scoped = ep.organization_kind().is_some();
     let params = if ep.path.contains('{') {
-        if service.is_some() && !valid_escapes(parts.uri.path()) {
+        if (service.is_some() || scoped) && !valid_escapes(parts.uri.path()) {
             return Err(Error::NotFound);
         }
         Path::<BTreeMap<String, String>>::from_request_parts(&mut parts, &())
             .await
             .map_err(|_| {
-                if service.is_some() {
+                if service.is_some() || scoped {
                     Error::NotFound
                 } else {
                     Error::Invalid("path")
@@ -418,6 +419,14 @@ async fn prepare(
             return Err(Error::NotFound);
         }
         contract.bind_query(&mut ctx.query)?;
+    } else if scoped
+        && (!ctx.params.contains_key("org")
+            || ctx
+                .params
+                .iter()
+                .any(|(name, value)| ep.path_kind(name).is_none_or(|kind| !kind.accepts(value))))
+    {
+        return Err(Error::NotFound);
     }
     if mutation {
         let body_limit = service

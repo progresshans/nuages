@@ -47,31 +47,65 @@ pub(crate) struct Endpoint {
     pub path: String,
     pub method: Method,
     pub name: String,
-    pub resource_key: Option<PathKind>,
+    pub resource_key: Option<ResourceKeys>,
     pub spec: Option<Operation>,
     pub format: Format,
     pub body: BodyKind,
     pub handler: Handler,
 }
 
-// Generated pages, API operations and image endpoints share the model's
-// key kind. A custom service declares each path parameter independently.
+// A generated record and its organization can use different key types.
+// Custom services declare each capture independently, even one called org.
+#[derive(Clone, Copy)]
+pub(crate) struct ResourceKeys {
+    id: PathKind,
+    organization: Option<PathKind>,
+}
+
 fn path_kind(
     service: Option<&Contract>,
-    resource_key: Option<PathKind>,
+    resource_key: Option<ResourceKeys>,
     name: &str,
 ) -> Option<PathKind> {
     if let Some(contract) = service {
         return Some(contract.path_kind(name));
     }
     match name {
-        "id" => resource_key,
+        "id" => Some(resource_key?.id),
+        "org" => resource_key?.organization,
         "file_id" => Some(PathKind::FileId),
         _ => None,
     }
 }
 
 impl Endpoint {
+    pub(crate) fn for_resource(mut self, id: PathKind, organization: Option<PathKind>) -> Self {
+        self.resource_key = Some(ResourceKeys { id, organization });
+        self
+    }
+
+    pub(crate) fn organization_kind(&self) -> Option<PathKind> {
+        self.resource_key?.organization
+    }
+
+    pub(crate) fn valid_resource_base(path: &str, org: Option<PathKind>) -> bool {
+        if !path.starts_with('/') || !path.ends_with('/') || path.contains("//") {
+            return false;
+        }
+        let mut captured = false;
+        for part in path.split('/') {
+            if part == "{org}" && !captured && matches!(org, Some(PathKind::Key | PathKind::Uuid)) {
+                captured = true;
+            } else if !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            {
+                return false;
+            }
+        }
+        captured == org.is_some()
+    }
+
     pub(crate) fn api_token(&self) -> bool {
         self.service().is_some_and(|service| service.api_token)
     }
@@ -114,13 +148,7 @@ impl Endpoint {
 }
 
 pub(crate) fn valid_base(path: &str) -> bool {
-    path.starts_with('/')
-        && path.ends_with('/')
-        && !path.contains("//")
-        && path.split('/').all(|p| {
-            p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-        })
+    Endpoint::valid_resource_base(path, None)
 }
 
 /// Only a complete path segment may be a parameter. Resolve ambiguous paths
@@ -162,7 +190,7 @@ pub(crate) struct Catalog {
 struct NamedPath {
     pattern: String,
     service: Option<Arc<Contract>>,
-    resource_key: Option<PathKind>,
+    resource_key: Option<ResourceKeys>,
 }
 
 impl Catalog {

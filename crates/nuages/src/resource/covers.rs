@@ -35,7 +35,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     fn variant_root(&self) -> &str {
-        self.pages.as_deref().or(self.api.as_deref()).unwrap_or("/")
+        self.pages
+            .as_deref()
+            .or(self.api.as_deref())
+            .or_else(|| {
+                self.organization_kind()?;
+                self.admin.as_ref().map(|admin| admin.base.as_str())
+            })
+            .unwrap_or("/")
     }
 
     pub(super) fn cover_routes(&self, options: &ImageOptions) -> Vec<Definition> {
@@ -123,7 +130,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         rev: Option<Revision>,
     ) -> Result<Value> {
         let url = |role| {
-            ctx.url_for(
+            self.resource_url(
+                ctx,
                 &format!("{}_{}", self.prefix(), role),
                 &[("id", &id.to_string()), ("file_id", file)],
             )

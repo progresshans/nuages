@@ -48,6 +48,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 )));
             }
         };
+        let organization = self.organization_kind();
         let attach = |base: &str, format: Format, admin: bool| {
             let base = base.to_owned();
             move |method: Method,
@@ -65,7 +66,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ""
                 };
                 let name = format!("{group}{}_{name}", self.prefix());
-                let mut endpoint = Endpoint::new(
+                Endpoint::new(
                     name,
                     method,
                     format!("{base}{path}"),
@@ -76,9 +77,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         let resource = resource.clone();
                         async move { resource.handle(ctx, view, admin).await }
                     },
-                );
-                endpoint.resource_key = Some(key_kind);
-                endpoint
+                )
+                .for_resource(key_kind, organization)
             }
         };
         if let Some(base) = &self.api {
@@ -149,7 +149,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         if let Some(base) = &self.pages {
             let route = attach(base, Format::Html, false);
-            registry.home.get_or_insert_with(|| base.clone());
+            // A global login or root redirect has no selected organization.
+            if organization.is_none() {
+                registry.home.get_or_insert_with(|| base.clone());
+            }
             registry.endpoints.extend([
                 route(H::GET, "", "list", Empty, None, V::List),
                 route(H::GET, "{id}/", "detail", Empty, None, V::Detail),
@@ -306,9 +309,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Result<String> {
         let name = format!("{area}_{}_{view}", self.prefix());
         match id {
-            Some(id) => ctx.url_for(&name, &[("id", &id.to_string())]),
-            None => ctx.url_for(&name, &[]),
+            Some(id) => self.resource_url(ctx, &name, &[("id", &id.to_string())]),
+            None => self.resource_url(ctx, &name, &[]),
         }
+    }
+
+    pub(super) fn resource_url(
+        &self,
+        ctx: &Context,
+        name: &str,
+        args: &[(&str, &str)],
+    ) -> Result<String> {
+        if self.organization_kind().is_none() {
+            return ctx.url_for(name, args);
+        }
+        let mut params = Vec::with_capacity(args.len() + 1);
+        params.push(("org", ctx.param("org")?));
+        params.extend_from_slice(args);
+        ctx.url_for(name, &params)
     }
 
     fn columns(

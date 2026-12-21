@@ -485,7 +485,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .chain(self.api.iter())
             .chain(self.admin.iter().map(|a| &a.base))
         {
-            if !crate::web::valid_base(base) {
+            let organization = self.organization_kind();
+            if !crate::web::Endpoint::valid_resource_base(base, organization) {
+                if organization.is_some() {
+                    return Err(fail(&format!(
+                        "invalid base path {base}: include exactly one complete {{org}} segment"
+                    )));
+                }
                 return Err(fail(&format!("invalid base path {base}")));
             }
         }
