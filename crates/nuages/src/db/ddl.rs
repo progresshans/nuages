@@ -100,6 +100,19 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
             );
         }
         #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+        "social_recovery_site"
+            if source.trim() == crate::auth::social::RECOVERY_SITE_SCHEMA.trim() =>
+        {
+            table(
+                "nuages_social_recovery_site",
+                format!(
+                    "user_id BIGINT NOT NULL PRIMARY KEY, site_key {binary} NOT NULL,
+                 FOREIGN KEY(user_id) REFERENCES nuages_social_recovery(user_id) ON DELETE CASCADE"
+                ),
+                None,
+            );
+        }
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         "github_login" | "oidc_login" => {
             // A numeric GitHub ID is already part of installed histories.
             // Use a fixed binary key for the OIDC issuer/subject pair.

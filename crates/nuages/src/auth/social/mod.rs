@@ -5,6 +5,7 @@ mod config;
 mod connect;
 mod enrollment;
 pub(crate) const ACCESS_SCHEMA: &str = include_str!("access.sql");
+pub(crate) const RECOVERY_SITE_SCHEMA: &str = include_str!("recovery_site.sql");
 #[cfg(any(feature = "google", feature = "microsoft"))]
 mod oidc;
 #[cfg(all(

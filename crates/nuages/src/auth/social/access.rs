@@ -182,7 +182,13 @@ impl Access<'_> {
     }
 
     pub(crate) async fn methods(&self) -> Result<Methods> {
-        let mut tx = self.auth.pool.begin().await?;
+        // The session, verified address and method status must describe one
+        // snapshot even if another browser changes credentials concurrently.
+        let mut tx = self
+            .auth
+            .pool
+            .begin_with(db::TxMode::Snapshot, None)
+            .await?;
         let actor = self.auth.reader_on(&mut tx, self.session).await?;
         let id = actor.id;
         let links = self.links(&mut tx, id).await?;
@@ -206,12 +212,15 @@ impl Access<'_> {
         let (recent, has_recovery_key) = db::query_as::<(bool, bool)>(format!(
             "SELECT EXISTS (SELECT 1 FROM nuages_social_fresh f WHERE f.session_key = ?
                       AND f.user_id = u.id AND f.auth_version = u.auth_version AND f.expires_at > {}),
-                    EXISTS (SELECT 1 FROM nuages_social_recovery r WHERE r.user_id = u.id AND r.auth_version = u.auth_version)
+                    EXISTS (SELECT 1 FROM nuages_social_recovery r
+                        JOIN nuages_social_recovery_site s ON s.user_id = r.user_id
+                        WHERE r.user_id = u.id AND r.auth_version = u.auth_version AND s.site_key = ?)
              FROM {} u WHERE u.id = ?",
             tx.dialect().now(),
             self.auth.users.name()
         ))
         .bind(self.selector()?.as_slice())
+        .bind(self.recovery_site()?.as_slice())
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;

@@ -21,6 +21,16 @@ impl Access<'_> {
         ))
     }
 
+    // Include the same relying-party coordinates in the status read. Never
+    // infer that a pre-metadata key works here just because the user ID matches.
+    pub(super) fn recovery_site(&self) -> Result<[u8; 32]> {
+        let config = &self.auth.config;
+        Ok(digest(
+            "social-recovery-site",
+            &serde_json::to_string(&(self.origin, config.principal_table(), config.email_login()))?,
+        ))
+    }
+
     /// The caller holds the principal lock. No other connection can rotate
     /// the same user's key between replacement and the required audit.
     pub(in crate::auth::social) async fn issue_on(
@@ -40,8 +50,13 @@ impl Access<'_> {
         .bind(id)
         .bind(self.verifier(&key)?.as_slice())
         .bind(version)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
+        db::query("INSERT INTO nuages_social_recovery_site (user_id, site_key) VALUES (?, ?)")
+            .bind(id)
+            .bind(self.recovery_site()?.as_slice())
+            .execute(conn)
+            .await?;
         Ok(key)
     }
 
@@ -61,7 +76,7 @@ impl Access<'_> {
         Ok(key)
     }
 
-    pub(crate) async fn recover(&self, key: &str, password: &str, confirm: &str) -> Result<()> {
+    pub(crate) async fn recover(&self, key: &str, password: &str, confirm: &str) -> Result<i64> {
         if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid());
         }
@@ -114,6 +129,6 @@ impl Access<'_> {
         let event = accounts::audit(&mut tx, Some(id), None, None, "recovery_key.used").await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         event.committed();
-        Ok(())
+        Ok(id)
     }
 }
