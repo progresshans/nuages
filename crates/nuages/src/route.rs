@@ -258,10 +258,37 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
         Self::view(name, path, Method::GET, None, Output::Html, f).paged()
     }
 
-    pub(crate) fn projection(&mut self, projection: Fields) {
+    pub(crate) fn projection(
+        &mut self,
+        projection: Fields,
+        organization: Option<PathKind>,
+    ) -> Result<()> {
         if let Output::List(fields) = &mut self.contract.output {
             *fields = projection;
         }
+        let Some(kind) = organization else {
+            return Ok(());
+        };
+        if self.contract.public
+            || !self.path.split('/').any(|part| part == "{org}")
+            || self.contract.path_kind("org") != kind
+        {
+            return Err(Error::Schema(format!(
+                "{}: an organization list requires a protected route with an {{org}} parameter matching the organization key",
+                self.name
+            )));
+        }
+        // Check membership before any application code, including handlers
+        // that return a constant response or never access objects().
+        let handler = self.handler.clone();
+        self.handler = Arc::new(move |mut view| {
+            let handler = handler.clone();
+            Box::pin(async move {
+                view.authorize().await?;
+                handler(view).await
+            })
+        });
+        Ok(())
     }
 }
 

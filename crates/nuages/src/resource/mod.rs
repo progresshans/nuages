@@ -578,12 +578,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         registry.requires_accounts |= !self.read_only;
         let resource = Arc::new(self);
         for mut route in views {
-            route.projection(resource.description());
+            route.projection(resource.description(), resource.organization_kind())?;
             let bound = resource.clone();
             route.bind(registry, move |ctx| ListView {
                 ctx,
                 resource: bound.clone(),
                 items: Default::default(),
+                member: None,
             })?;
         }
         resource.register_routes(registry)
@@ -596,6 +597,7 @@ pub struct ListView<M, Site = ()> {
     ctx: Context,
     resource: Arc<Resource<M, Site>>,
     items: std::collections::HashMap<crate::data::ObjectId, serde_json::Value>,
+    member: Option<Box<read::MemberSnapshot>>,
 }
 
 impl<M, Site> std::ops::Deref for ListView<M, Site> {
