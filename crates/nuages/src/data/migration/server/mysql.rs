@@ -268,6 +268,22 @@ async fn next_key(conn: &mut MySqlConnection, table: &str) -> Result<i64> {
         .ok_or_else(|| Error::Schema(format!("missing key sequence on {table}")))
 }
 
+async fn verify_copy(conn: &mut MySqlConnection, step: &Step, id: i64, lock: bool) -> Result<()> {
+    let Some((_, mut check)) = step.row_copy(Dialect::MySql) else {
+        return Ok(());
+    };
+    if lock {
+        check.push_str(" FOR UPDATE");
+    }
+    if let Some(row) = sqlx::query_scalar::<_, i64>(AssertSqlSafe(check))
+        .fetch_optional(&mut *conn)
+        .await?
+    {
+        return Err(step.copy_error(id, row));
+    }
+    Ok(())
+}
+
 async fn verify_fill(conn: &mut MySqlConnection, step: &Step, id: i64) -> Result<()> {
     if let Some((_, check, value)) = step.backfill(Dialect::MySql)
         && sqlx::query(AssertSqlSafe(check))
@@ -278,7 +294,7 @@ async fn verify_fill(conn: &mut MySqlConnection, step: &Step, id: i64) -> Result
     {
         return Err(mismatch(id, "MySQL backfill verification failed"));
     }
-    Ok(())
+    verify_copy(conn, step, id, false).await
 }
 
 pub(super) async fn execute_step(
@@ -289,6 +305,14 @@ pub(super) async fn execute_step(
     id: i64,
     index: usize,
 ) -> Result<()> {
+    if let Some((update, _)) = step.row_copy(Dialect::MySql) {
+        // Data committed before a disconnect must not be overwritten. On
+        // conflict roll back any rows just filled before attempting the DDL.
+        let mut tx = conn.begin().await?;
+        sqlx::query(AssertSqlSafe(update)).execute(&mut *tx).await?;
+        verify_copy(&mut tx, step, id, false).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+    }
     if let Some((update, _, value)) = step.backfill(Dialect::MySql) {
         // If the process stops here, the next attempt only fills remaining
         // NULLs. Never overwrite another writer's non-null value.
@@ -526,6 +550,41 @@ pub(super) async fn advance(
     Ok(())
 }
 
+// DDL commits between steps. Before marking the whole batch complete,
+// recheck *all* copied columns, including previously recorded ones. A full
+// locking scan at REPEATABLE READ holds InnoDB record and gap locks through
+// the journal update, preventing a writer slipping past the final check.
+async fn record_progress(
+    conn: &mut MySqlConnection,
+    batch: &super::plan::Batch,
+    done: usize,
+    current: &Catalog,
+) -> Result<()> {
+    let last = done == batch.steps.len();
+    if !last
+        || !batch.steps.iter().any(|s| {
+            matches!(
+                s.target,
+                Target::Transform {
+                    edit: Edit::Copy { .. },
+                    ..
+                }
+            )
+        })
+    {
+        return advance(conn, batch.id, done, last, current).await;
+    }
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *conn)
+        .await?;
+    let mut tx = conn.begin().await?;
+    for step in &batch.steps {
+        verify_copy(&mut tx, step, batch.id, true).await?;
+    }
+    advance(&mut tx, batch.id, done, true, current).await?;
+    tx.commit().await.map_err(|_| Error::CommitUnknown)
+}
+
 async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result<usize> {
     let (state, mut current) = inspect(conn, plan).await?;
     let pending = plan.pending(&state, reverse)?;
@@ -547,14 +606,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
         let skip = if i == 0 && state.running {
             if state.observed > state.recorded {
                 // Crash between a successful DDL and its completion update.
-                advance(
-                    conn,
-                    batch.id,
-                    state.observed,
-                    state.observed == batch.steps.len(),
-                    &current,
-                )
-                .await?;
+                record_progress(conn, batch, state.observed, &current).await?;
             }
             state.observed
         } else {
@@ -578,14 +630,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             if !step.completed(&current, &before)? {
                 return Err(mismatch(batch.id, "DDL completion could not be verified"));
             }
-            advance(
-                conn,
-                batch.id,
-                index + 1,
-                index + 1 == batch.steps.len(),
-                &current,
-            )
-            .await?;
+            record_progress(conn, batch, index + 1, &current).await?;
         }
     }
     let (installed, _) = inspect(conn, plan).await?;
