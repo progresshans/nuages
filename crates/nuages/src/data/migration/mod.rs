@@ -1,5 +1,6 @@
 //! One append-only logical history. Engines compile their own DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
+mod account;
 mod backfill;
 mod checks;
 mod defaults;

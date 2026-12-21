@@ -1,6 +1,7 @@
 //! InnoDB DDL implicitly commits. The durable journal describes the last
 //! verified prefix. A session lock spans commits. Additions carry operation
 //! markers, while index edits also verify the unchanged catalog in key_journal.
+mod account;
 mod foreign;
 pub(super) mod key_journal;
 mod model_checks;
@@ -125,6 +126,16 @@ impl Step {
             }
             let (primary, effect) = match &self.target {
                 Target::Keys(_) => return Err(Error::Internal),
+                Target::Account(op) => {
+                    let next = self.saved_counter(catalog)?;
+                    let expected = account::marker(self, catalog, before, next, true)?;
+                    return Ok(catalog.0.iter().any(|fact| {
+                        fact.table == self.table
+                            && fact.kind == "column"
+                            && fact.name == op.column
+                            && fact.stamp == expected
+                    }));
+                }
                 Target::Foreign { link, .. } => {
                     let next = self.saved_counter(catalog)?;
                     let expected = foreign::marker(self, catalog, before, next, true)?;
@@ -467,6 +478,7 @@ impl Step {
         let destination = match &self.target {
             Target::Transform { edit, .. } => edit.destination(),
             Target::Foreign { link, .. } => link.column.as_str(),
+            Target::Account(op) => op.column.as_str(),
             _ => return Err(Error::Internal),
         };
         let next = catalog
@@ -637,6 +649,7 @@ pub(super) async fn execute_step(
                 step.transform_marker(current, before, edit, high, false)?
             }
             Target::Foreign { .. } => foreign::marker(step, current, before, high, false)?,
+            Target::Account(_) => account::marker(step, current, before, high, false)?,
             _ => return Err(Error::Internal),
         };
         let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
@@ -706,7 +719,11 @@ async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(St
             {
                 return Err(mismatch(batch.id, "key sequence moved backwards"));
             }
-            verify_fill(conn, step, batch.id).await?;
+            // An account proof is checked before the final ALTER and then
+            // removed by that same DDL. The live FK is verified above.
+            if !matches!(step.target, Target::Account(_)) {
+                verify_fill(conn, step, batch.id).await?;
+            }
         }
     }
     Ok((state, current))
@@ -836,6 +853,7 @@ impl Migrations {
             if let Some(batch) = plan.pending(&state, reverse)?.first() {
                 super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
                 foreign::preflight(conn, batch).await?;
+                account::preflight(conn, batch, state.observed).await?;
                 key_journal::preflight(conn, batch, reverse).await?;
             }
             plan.plan(&state, reverse)
@@ -952,6 +970,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             }
         }
         foreign::preflight(conn, batch).await?;
+        account::preflight(conn, batch, if i == 0 { state.observed } else { 0 }).await?;
         // Validate all conversions before the first implicit commit, also
         // when resuming an unfinished migration.
         key_journal::preflight(conn, batch, false).await?;

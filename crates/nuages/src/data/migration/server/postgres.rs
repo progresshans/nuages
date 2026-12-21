@@ -140,6 +140,14 @@ impl super::super::History {
 }
 
 async fn preflight(conn: &mut PgConnection, batch: &Batch, reverse: bool) -> Result<()> {
+    for step in batch.steps(reverse) {
+        if let Some(probe) = step.account_probe() {
+            let mismatch = sqlx::query(AssertSqlSafe(probe))
+                .fetch_optional(&mut *conn)
+                .await?;
+            step.verify_copy(batch.id, mismatch.map(crate::db::Row::Postgres))?;
+        }
+    }
     for link in batch
         .steps(reverse)
         .iter()
@@ -233,7 +241,9 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
         let steps = batch.steps(reverse);
         if !batch.inverse.is_empty()
             || !batch.checks(reverse).is_empty()
-            || steps.iter().any(|step| step.added_reference().is_some())
+            || steps
+                .iter()
+                .any(|step| step.added_reference().is_some() || step.account_probe().is_some())
         {
             // Protect each probe from concurrent writes through the ALTER.
             // A forward-only batch may also create tables which do not yet
@@ -244,7 +254,10 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
                 .filter(|s| reverse || !matches!(s.target, Target::Table(_)))
                 .filter(|s| {
                     !batch.inverse.is_empty()
-                        || matches!(s.target, Target::Transform { .. } | Target::Foreign { .. })
+                        || matches!(
+                            s.target,
+                            Target::Transform { .. } | Target::Foreign { .. } | Target::Account(_)
+                        )
                 })
                 .map(|s| super::super::schema::ident(&s.table))
                 .chain(

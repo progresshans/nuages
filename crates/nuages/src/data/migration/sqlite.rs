@@ -107,6 +107,19 @@ fn rebuild(
     for column in &table.columns {
         targets.push(ident(&column.name));
         match edits.iter().find(|edit| edit.destination() == column.name) {
+            Some(Edit::AccountUuid { column }) => {
+                let public = schema.uuid_identity()?.ok_or(Error::Internal)?;
+                script.push(Statement {
+                    sql: super::account::probe(original, column, public),
+                    values: Vec::new(),
+                    violation: Some(format!("missing prepared UUID for {original}.{column}")),
+                });
+                copies.push(format!(
+                    "(SELECT mapped.id FROM main.{} AS mapped WHERE mapped.principal_id=src.{})",
+                    ident(public),
+                    ident(column)
+                ));
+            }
             Some(Edit::Rename { from, .. }) => copies.push(ident(from)),
             Some(Edit::Copy { from, .. }) => {
                 copies.push(super::upgrade::copy_expression(
@@ -143,7 +156,12 @@ fn rebuild(
         }
     }
     let targets = targets.join(", ");
-    let select = format!("SELECT {} FROM main.{source}", copies.join(", "));
+    let alias = if edits.iter().any(|e| matches!(e, Edit::AccountUuid { .. })) {
+        " AS src"
+    } else {
+        ""
+    };
+    let select = format!("SELECT {} FROM main.{source}{alias}", copies.join(", "));
     script.push(Statement::new(table.sqlite_create_as(schema, &temp)?));
     script.push(Statement::bind(
         format!("INSERT INTO main.{destination} ({targets}) {select}"),
