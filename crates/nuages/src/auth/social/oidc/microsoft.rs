@@ -11,7 +11,7 @@ const ROOT: &str = "https://login.microsoftonline.com/";
 const TEMPLATE: &str = "https://login.microsoftonline.com/{tenantid}/v2.0";
 const KEYS: &str = "https://login.microsoftonline.com/common/discovery/v2.0/keys";
 
-fn canonical(id: &str) -> bool {
+pub(in crate::auth::social) fn canonical(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|value| !value.is_nil() && value.to_string() == id)
 }
 

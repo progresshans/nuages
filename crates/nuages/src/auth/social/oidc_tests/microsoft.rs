@@ -162,3 +162,42 @@ async fn provider_callbacks_and_pending_tickets_cannot_be_interchanged() -> Resu
     app.close().await;
     Ok(())
 }
+
+#[test]
+fn tenant_settings_are_validated_before_installation_and_do_not_depend_on_builder_order()
+-> Result<()> {
+    for bad in [
+        "",
+        "common",
+        "not-a-guid",
+        "00000000-0000-0000-0000-000000000000",
+        "https://example.test/",
+    ] {
+        assert!(
+            Accounts::username()
+                .microsoft(CLIENT, token()?)
+                .microsoft_tenant(bad)
+                .validate()
+                .is_err()
+        );
+    }
+    assert!(
+        Accounts::username()
+            .microsoft_tenant(TENANT)
+            .validate()
+            .is_err()
+    );
+    let directory = "ABCDEFAB-1234-4000-8000-000000000003";
+    let account = Accounts::username()
+        .microsoft_tenant(directory)
+        .microsoft(CLIENT, token()?);
+    account.validate()?;
+    let provider = account.provider(Kind::Microsoft).unwrap();
+    let start =
+        super::super::oidc::authorize(provider, "https://example.test/auth/microsoft/callback/")?;
+    assert!(start.url.starts_with(&format!(
+        "https://login.microsoftonline.com/{}/oauth2/v2.0/authorize?",
+        directory.to_ascii_lowercase()
+    )));
+    Ok(())
+}

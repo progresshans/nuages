@@ -8,6 +8,8 @@ pub(crate) enum Kind {
     Github,
     #[cfg(feature = "google")]
     Google,
+    #[cfg(feature = "microsoft")]
+    Microsoft,
 }
 
 // Static strings serve the router, audit log and API together. Provider
@@ -57,6 +59,18 @@ impl Kind {
             Self::Github => names!("github", "GitHub", "@"),
             #[cfg(feature = "google")]
             Self::Google => names!("google", "Google", "", "scope", "authuser", "prompt", "hd"),
+            #[cfg(feature = "microsoft")]
+            Self::Microsoft => names!(
+                "microsoft",
+                "Microsoft",
+                "",
+                "session_state",
+                "client_info",
+                "error_codes",
+                "correlation_id",
+                "trace_id",
+                "timestamp"
+            ),
         }
     }
 
@@ -91,7 +105,9 @@ pub(in crate::auth) struct Provider {
     pub(in crate::auth) kind: Kind,
     pub(in crate::auth) client_id: String,
     pub(in crate::auth) secret: String,
-    #[cfg(feature = "google")]
+    #[cfg(feature = "microsoft")]
+    pub(super) tenant: Option<String>,
+    #[cfg(any(feature = "google", feature = "microsoft"))]
     pub(super) keys: super::oidc::KeyCache,
     #[cfg(test)]
     pub(in crate::auth) local: Option<String>,
@@ -101,6 +117,33 @@ pub(in crate::auth) struct Provider {
 pub(in crate::auth) struct Settings {
     providers: Vec<Provider>,
     returns: Vec<(Kind, String)>,
+}
+
+impl Settings {
+    // Both the tenant and the credentials are builder options. Specifying
+    // them in either order must preserve the directory restriction.
+    fn registration(&mut self, kind: Kind) -> &mut Provider {
+        let next = self.providers.len();
+        let at = self
+            .providers
+            .iter()
+            .position(|p| p.kind == kind)
+            .unwrap_or(next);
+        if at == next {
+            self.providers.push(Provider {
+                kind,
+                client_id: String::new(),
+                secret: String::new(),
+                #[cfg(feature = "microsoft")]
+                tenant: None,
+                #[cfg(any(feature = "google", feature = "microsoft"))]
+                keys: Default::default(),
+                #[cfg(test)]
+                local: None,
+            });
+        }
+        &mut self.providers[at]
+    }
 }
 
 impl Accounts {
@@ -125,9 +168,39 @@ impl Accounts {
         self.with_social_return(Kind::Google, path.into())
     }
 
-    #[cfg(feature = "google")]
+    /// Register an Entra v2 web client. By default both personal and work
+    /// accounts are eligible, subject to the application's registration.
+    #[cfg(feature = "microsoft")]
+    #[must_use]
+    pub fn microsoft(self, client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+        self.with_provider(Kind::Microsoft, client_id.into(), client_secret.into())
+    }
+
+    /// Require one Microsoft directory, identified by its tenant GUID.
+    /// This also restricts the expected token issuer and signing keys.
+    #[cfg(feature = "microsoft")]
+    #[must_use]
+    pub fn microsoft_tenant(mut self, tenant: impl Into<String>) -> Self {
+        self.social.registration(Kind::Microsoft).tenant = Some(tenant.into().to_ascii_lowercase());
+        self
+    }
+
+    /// Fixed same-origin page for the Microsoft confirmation step.
+    #[cfg(feature = "microsoft")]
+    #[must_use]
+    pub fn microsoft_return_path(self, path: impl Into<String>) -> Self {
+        self.with_social_return(Kind::Microsoft, path.into())
+    }
+
+    #[cfg(feature = "microsoft")]
+    pub fn microsoft_enabled(&self) -> bool {
+        self.provider(Kind::Microsoft).is_some()
+    }
+
+    #[cfg(any(feature = "google", feature = "microsoft"))]
     pub(crate) fn oidc_enabled(&self) -> bool {
-        self.google_enabled()
+        self.social_providers()
+            .any(|k| matches!(k.storage(), super::storage::Storage::Oidc))
     }
 
     pub(in crate::auth) fn provider(&self, kind: Kind) -> Option<&Provider> {
@@ -144,16 +217,9 @@ impl Accounts {
         client_id: String,
         secret: String,
     ) -> Self {
-        self.social.providers.retain(|p| p.kind != kind);
-        self.social.providers.push(Provider {
-            kind,
-            client_id,
-            secret,
-            #[cfg(feature = "google")]
-            keys: Default::default(),
-            #[cfg(test)]
-            local: None,
-        });
+        let registration = self.social.registration(kind);
+        registration.client_id = client_id;
+        registration.secret = secret;
         self
     }
 
@@ -178,6 +244,12 @@ impl Accounts {
 
     pub(in crate::auth) fn validate_social(&self) -> Result<()> {
         for provider in &self.social.providers {
+            #[cfg(feature = "microsoft")]
+            if let Some(id) = provider.tenant.as_deref()
+                && !super::oidc::valid_tenant(id)
+            {
+                return Err(Error::Schema("expected a Microsoft tenant GUID".into()));
+            }
             if [&provider.client_id, &provider.secret]
                 .into_iter()
                 .any(|s| {

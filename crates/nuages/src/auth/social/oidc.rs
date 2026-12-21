@@ -4,6 +4,8 @@ mod keys;
 pub(super) use keys::KeyCache;
 #[cfg(feature = "microsoft")]
 mod microsoft;
+#[cfg(feature = "microsoft")]
+pub(super) use microsoft::canonical as valid_tenant;
 
 use super::{Authorization, Kind, Profile, Provider, Subject, transport};
 use crate::{Error, Result};
@@ -108,6 +110,7 @@ pub(super) async fn exchange(
     let wrong_issuer = issuer.as_deref().is_some_and(|iss| match kind {
         #[cfg(feature = "microsoft")]
         Kind::Microsoft => !microsoft::accepts_issuer(provider.tenant.as_deref(), iss),
+        #[cfg(any(feature = "google", feature = "github"))]
         _ => iss != urls.issuer,
     });
     if nonce.is_empty() || wrong_issuer {

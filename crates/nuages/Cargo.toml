@@ -12,6 +12,7 @@ publish = false
 github = ["dep:oauth2"]
 oidc = ["dep:openidconnect", "dep:rsa"]
 google = ["oidc"]
+microsoft = ["oidc", "dep:base64"]
 mfa = ["dep:totp-rs", "dep:ring", "dep:zeroize"]
 default = ["sqlite", "html"]
 sqlite = ["sqlx/sqlite"]
@@ -21,6 +22,7 @@ html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
 # Upstream includes the RSA dependency update not yet released on crates.io.
 openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004", optional = true, default-features = false, features = ["reqwest", "rustls-tls"] }
 # The signed test issuer uses the same RSA dependency as openidconnect.

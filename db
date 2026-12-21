@@ -221,7 +221,7 @@ def verify(names):
         extra.add("nuages/github")
     if "--social" in names:
         account_suites["auth::social::oidc_tests::isolated_oidc"] = "oidc-login"
-        extra.add("nuages/google")
+        extra.update(("nuages/google","nuages/microsoft"))
     # Combine requested features in one Cargo invocation. Never run the
     # shared GitHub scenario twice. Each history gets a fresh database.
     selected.extend(("nuages", "nuages" if suite.startswith("auth::") else "storage", suite)

@@ -164,7 +164,7 @@ impl Accounts {
                         .execute(&mut *tx)
                         .await?;
                 }
-                #[cfg(feature = "google")]
+                #[cfg(any(feature = "google", feature = "microsoft"))]
                 if self.oidc_enabled() {
                     db::query("DELETE FROM nuages_oidc_flow")
                         .execute(&mut *tx)

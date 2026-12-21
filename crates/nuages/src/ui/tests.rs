@@ -152,6 +152,51 @@ fn account_policy_controls_confirmation_and_password_help() -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(feature = "google", feature = "microsoft"))]
+#[test]
+fn social_logins_submit_only_the_selected_action_and_show_the_pending_identity() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut ctx = json!({
+        "urls":{}, "kind":"login", "lang":"en", "action":"/auth/login/", "csrf":"local-token",
+        "social_providers":[
+            {"slug":"google","label":"Google","settings":"/google/","start":"/google/start/","login_prefix":""},
+            {"slug":"microsoft","label":"Microsoft","settings":"/microsoft/","start":"/microsoft/start/","login_prefix":""}
+        ]
+    });
+    let login = renderer.render("form.html", &ctx)?.replace("&#x2f;", "/");
+    for name in ["google", "microsoft"] {
+        let start = format!(r#"action="/{name}/start/""#);
+        let form = login
+            .split_once(&start)
+            .unwrap()
+            .1
+            .split_once("</form>")
+            .unwrap()
+            .0;
+        assert!(form.contains(r#"name="action" value="login""#));
+        assert!(form.contains(r#"name="csrf" value="local-token""#));
+        assert!(!form.contains("password"));
+    }
+    ctx["user"] = json!({"username":"local"});
+    ctx["provider"] = ctx["social_providers"][1].clone();
+    ctx["lang"] = "ko".into();
+    ctx["pending"] = json!({"action":"link","ticket":"one-use","login":"<display name>"});
+    ctx["confirm"] = "/microsoft/confirm/".into();
+    let page = renderer
+        .render("microsoft.html", &ctx)?
+        .replace("&#x2f;", "/");
+    for path in ["/google/", "/microsoft/"] {
+        assert!(page.contains(&format!(r#"href="{path}""#)));
+    }
+    assert!(page.contains("Microsoft 계정 연결"));
+    assert!(page.contains("&lt;display name&gt;") && !page.contains("<display name>"));
+    assert!(!page.contains("@&lt;"));
+    assert!(page.contains(r#"action="/microsoft/confirm/""#));
+    assert!(page.contains(r#"name="ticket" value="one-use""#));
+    assert!(page.contains(r#"autocomplete="current-password""#));
+    Ok(())
+}
+
 #[test]
 fn compiled_social_pages_inherit_shared_overrides_or_extend_the_original() -> Result<()> {
     let renderer = Renderer::new(&BTreeMap::from([(
@@ -161,6 +206,7 @@ fn compiled_social_pages_inherit_shared_overrides_or_extend_the_original() -> Re
     for (name, enabled) in [
         ("github.html", cfg!(feature = "github")),
         ("google.html", cfg!(feature = "google")),
+        ("microsoft.html", cfg!(feature = "microsoft")),
     ] {
         let builtin = format!("nuages/{name}");
         if !enabled {

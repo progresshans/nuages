@@ -1,13 +1,17 @@
 //! Shared browser intent, explicit identity linking, session issuance and
 //! revocation. Only provider code translates an external proof to a subject.
 mod config;
-#[cfg(feature = "google")]
+#[cfg(any(feature = "google", feature = "microsoft"))]
 mod oidc;
-#[cfg(all(test, feature = "sqlite", feature = "google"))]
+#[cfg(all(
+    test,
+    feature = "sqlite",
+    any(feature = "google", feature = "microsoft")
+))]
 mod oidc_tests;
 mod storage;
 use storage::Key;
-#[cfg(feature = "google")]
+#[cfg(any(feature = "google", feature = "microsoft"))]
 pub(crate) const OIDC_SCHEMA: &str = include_str!("oidc.sql");
 pub(in crate::auth) mod transport;
 use super::{Accounts, Auth, Conn, Error, Result, Session, accounts, db, digest, token};
@@ -19,7 +23,7 @@ pub(in crate::auth) struct Authorization {
     pub(in crate::auth) url: String,
     pub(in crate::auth) state: String,
     pub(in crate::auth) verifier: String,
-    #[cfg(feature = "google")]
+    #[cfg(any(feature = "google", feature = "microsoft"))]
     pub(in crate::auth) nonce: Option<String>,
 }
 
@@ -31,7 +35,7 @@ pub(in crate::auth) struct Profile {
 pub(in crate::auth) enum Subject {
     #[cfg(feature = "github")]
     Github(i64),
-    #[cfg(feature = "google")]
+    #[cfg(any(feature = "google", feature = "microsoft"))]
     Oidc { issuer: String, sub: String },
 }
 
@@ -40,8 +44,8 @@ impl Provider {
         match self.kind {
             #[cfg(feature = "github")]
             Kind::Github => self.github_authorize(callback),
-            #[cfg(feature = "google")]
-            Kind::Google => oidc::authorize(self, callback),
+            #[cfg(any(feature = "google", feature = "microsoft"))]
+            _ => oidc::authorize(self, callback),
         }
     }
     async fn exchange(
@@ -54,8 +58,8 @@ impl Provider {
         match self.kind {
             #[cfg(feature = "github")]
             Kind::Github => self.github_exchange(callback, code, verifier, issuer).await,
-            #[cfg(feature = "google")]
-            Kind::Google => {
+            #[cfg(any(feature = "google", feature = "microsoft"))]
+            _ => {
                 let (verifier, nonce): (String, String) =
                     serde_json::from_str(&verifier).map_err(|_| Error::Storage)?;
                 oidc::exchange(self, callback, code, verifier, nonce, issuer).await
@@ -112,6 +116,14 @@ impl Auth {
             self.config.principal_table(),
             self.config.email_login(),
         ))?;
+        // Keep the existing GitHub and Google namespaces byte-for-byte.
+        // A change of Microsoft directory invalidates any earlier approval.
+        #[cfg(feature = "microsoft")]
+        let site = if kind == Kind::Microsoft {
+            serde_json::to_string(&(site, &provider.tenant))?
+        } else {
+            site
+        };
         Ok(Flow {
             auth: self,
             provider,
@@ -148,10 +160,8 @@ impl Flow<'_> {
         let verifier = match self.provider.kind {
             #[cfg(feature = "github")]
             Kind::Github => request.verifier,
-            #[cfg(feature = "google")]
-            Kind::Google => {
-                serde_json::to_string(&(request.verifier, request.nonce.ok_or(Error::Internal)?))?
-            }
+            #[cfg(any(feature = "google", feature = "microsoft"))]
+            _ => serde_json::to_string(&(request.verifier, request.nonce.ok_or(Error::Internal)?))?,
         };
         let mut tx = self.auth.pool.begin_write().await?;
         let now = tx.dialect().now();
