@@ -10,7 +10,7 @@ const OTHER_ISSUER: &str =
 pub(super) const MICROSOFT: Provider = Provider {
     slug: "microsoft",
     authorization: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-    issuer: "https://login.microsoftonline.com/00000000-0000-4000-8000-000000000002/v2.0",
+    issuer: MICROSOFT_ISSUER,
     tenant: Some(TENANT),
     key_issuer: Some("https://login.microsoftonline.com/{tenantid}/v2.0"),
     configure: |accounts, secret, base| {
@@ -34,6 +34,14 @@ async fn identical_subjects_under_two_valid_tenants_retain_distinct_accounts() -
     let south = app.auth()?.create_user("South", &password).await?;
     server.link(&app, "North", &password).await?;
     let mut guest = app.client();
+    // The common endpoint accepts either tenant. Once it has the signed
+    // token, its issuer must still match the specific authorization response.
+    let path = server.begin(&mut guest, "login", Reply::Valid).await?;
+    let before = server.exchanges();
+    server
+        .denied(&mut guest, &format!("{path}&iss={OTHER_ISSUER}"))
+        .await?;
+    assert_eq!(server.exchanges(), before + 1);
     let path = server.begin(&mut guest, "login", another_tenant()).await?;
     server.denied(&mut guest, &path).await?;
 
@@ -64,7 +72,10 @@ async fn tenant_claim_signing_key_and_configured_directory_must_agree() -> Resul
     let single = Provider {
         authorization: "https://login.microsoftonline.com/00000000-0000-4000-8000-000000000002/oauth2/v2.0/authorize",
         configure: |accounts, secret, base| {
-            (MICROSOFT.configure)(accounts, secret, base).microsoft_tenant(TENANT)
+            accounts
+                .microsoft(CLIENT, secret)
+                .microsoft_tenant(TENANT)
+                .social_test_origin(Kind::Microsoft, base)
         },
         ..MICROSOFT
     };

@@ -58,6 +58,7 @@ type SignedToken = IdToken<
 
 pub(super) enum Reply {
     Valid,
+    BrowserReturn,
     Claims(Value),
     UnpublishedKey,
     OtherAccessToken,
@@ -183,11 +184,18 @@ impl Mock {
             claims.as_object_mut().unwrap().remove("email_verified");
         }
         let access = token()?;
-        let code = token()?;
+        let browser = matches!(reply, Reply::BrowserReturn);
+        // Exercise an opaque 2 KiB Microsoft code end to end, including
+        // the SDK's c_hash and the exact code presented to the token endpoint.
+        let code = if browser && self.provider.tenant.is_some() {
+            token()?.repeat(32)
+        } else {
+            token()?
+        };
         let mut bound_access = access.clone();
         let mut bound_code = code.clone();
         let signer = match reply {
-            Reply::Valid => &*SIGNER,
+            Reply::Valid | Reply::BrowserReturn => &*SIGNER,
             Reply::UnpublishedKey => &*OTHER,
             Reply::OtherAccessToken => {
                 bound_access = token()?;
@@ -220,10 +228,24 @@ impl Mock {
             challenge: params["code_challenge"].as_str().unwrap().to_owned(),
             response: json!({"id_token":id_token,"token_type":"Bearer","access_token":access,"expires_in":300}),
         });
-        let query = form_urlencoded::Serializer::new(String::new())
-            .append_pair("state", state)
-            .append_pair("code", &code)
-            .finish();
-        Ok(format!("/auth/{}/callback/?{query}", self.provider.slug))
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("state", state).append_pair("code", &code);
+        if browser {
+            if self.provider.tenant.is_some() {
+                query.append_pair("session_state", "00000000-0000-4000-8000-000000000004");
+            } else {
+                query
+                    .append_pair("iss", self.provider.issuer)
+                    .append_pair("scope", "openid email profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile")
+                    .append_pair("authuser", "0")
+                    .append_pair("prompt", "consent")
+                    .append_pair("hd", "example.test");
+            }
+        }
+        Ok(format!(
+            "/auth/{}/callback/?{}",
+            self.provider.slug,
+            query.finish()
+        ))
     }
 }
