@@ -214,6 +214,7 @@ def verify(names):
             "account_identity::isolated": "uuid-accounts",
             "account_identity::transition::isolated": "uuid-upgrade",
             "staff_mfa::isolated": "staff-mfa",
+            "auth::github::tests::staff_connect::isolated_staff_transition": "staff-transition",
         })
         extra.add("nuages/mfa")
     if "--accounts" in names or "--social" in names:

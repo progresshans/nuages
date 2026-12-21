@@ -57,6 +57,89 @@ async fn still_unlinked(browser: &mut Client) -> Result<()> {
 }
 
 #[tokio::test]
+async fn existing_social_staff_can_prepare_a_password_before_mfa_is_installed() -> Result<()> {
+    staff_transition(None).await
+}
+
+#[tokio::test]
+#[ignore = "use ./db test with an isolated database"]
+async fn isolated_staff_transition() -> Result<()> {
+    staff_transition(Some(&super::isolated::database_url()?)).await
+}
+
+async fn staff_transition(database: Option<&str>) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = Mock::new().await?;
+    let accounts = server.enable(Accounts::username().social_signup());
+    let previous = super::start_on(root.path(), accounts.clone(), false, database).await?;
+    let mut browser = previous.client();
+    let path = authorize(&server, &mut browser, "login").await?;
+    callback(&mut browser, &path, PENDING).await?;
+    let pending = browser.get(PENDING).await?.expect_status(200).json()?;
+    browser
+        .post_json(
+            CONFIRM,
+            json!({"action":"signup","ticket":pending["ticket"],"username":"Guide"}),
+        )
+        .await?
+        .expect_status(201);
+    let actor = previous.auth()?.find_user("Guide").await?;
+    previous.auth()?.set_staff(actor.id, true).await?;
+
+    let next = crate::App::new("Festival")
+        .origin(super::ORIGIN)
+        .accounts(accounts.staff_mfa("Festival", crate::auth::random_bytes()?, 900))
+        .api_only();
+    let next = match database {
+        Some(url) => next.database_url(url),
+        None => next,
+    }
+    .project(root.path())?;
+    next.migrations().make()?.unwrap();
+    assert!(matches!(next.migration_command("apply").await,
+        Err(Error::Schema(message)) if message.contains("local password")));
+    assert!(next.migration_command("status").await?.contains("pending"));
+
+    // The earlier app can still complete a provider login. The credential
+    // change needs a separate proof from this newly authenticated browser.
+    let mut browser = previous.client();
+    let login = proof(&server, &mut browser, "login").await?;
+    browser.post_json(CONFIRM, login).await?.expect_status(200);
+    let confirm = proof(&server, &mut browser, "reauth").await?;
+    browser
+        .post_json(CONFIRM, confirm)
+        .await?
+        .expect_status(204);
+    let password = token()?;
+    browser
+        .post_json(
+            "/api/auth/password/set/",
+            json!({"password":password,"password_confirm":password}),
+        )
+        .await?
+        .expect_status(204);
+    previous.close().await;
+
+    next.migration_command("apply").await?;
+    let upgraded = next.start().await?;
+    let (_, backup) = enroll(upgraded.auth()?, actor.id).await?;
+    let login = upgraded
+        .client()
+        .post_json(
+            LOGIN,
+            json!({
+                "username":"Guide", "password":password,"factor":backup.codes()[0]
+            }),
+        )
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(login["user"], json!(actor));
+    upgraded.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn staff_connection_requires_mfa_and_explicit_approval_after_session_rotation() -> Result<()>
 {
     let root = tempfile::tempdir()?;

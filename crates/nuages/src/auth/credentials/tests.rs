@@ -245,3 +245,56 @@ async fn a_staff_promotion_requires_a_working_local_identifier_and_password() ->
     ));
     Ok(())
 }
+
+#[cfg(feature = "mfa")]
+#[tokio::test]
+async fn email_cutover_checks_active_staff_only_and_allows_later_repairs() -> Result<()> {
+    let key = crate::auth::random_bytes()?;
+    let (root, previous) = site(Accounts::username().staff_mfa("Desk", key, 900)).await?;
+    let auth = previous.auth()?;
+    let password = token()?;
+    let active = auth.create_user("Editor", &password).await?;
+    auth.set_staff(active.id, true).await?;
+    // The username site's legacy recovery address is not a valid email login.
+    auth.set_verified_email(active.id, "desk@localhost").await?;
+    let inactive = auth.create_user("Retired", &password).await?;
+    auth.set_staff(inactive.id, true).await?;
+    auth.set_active(inactive.id, false).await?;
+    passwordless(auth, "Guest").await?;
+
+    let next = App::new("Accounts")
+        .accounts(Accounts::email().staff_mfa("Desk", key, 900))
+        .api_only()
+        .project(root.path())?;
+    next.migrations().make()?.unwrap();
+    assert!(
+        matches!(next.migration_command("apply").await, Err(Error::Schema(message))
+        if message.contains("login identifier"))
+    );
+    auth.set_verified_email(active.id, "Editor@Example.test")
+        .await?;
+    previous.close().await;
+    next.migration_command("apply").await?;
+    let app = next.start().await?;
+    let pending = app.auth()?.begin_staff_mfa(active.id).await?;
+    app.auth()?.clear_verified_email(active.id).await?;
+    assert!(matches!(
+        app.auth()?.confirm_staff_mfa(pending, "").await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        app.auth()?.begin_staff_mfa(active.id).await,
+        Err(Error::Conflict("local_login_required"))
+    ));
+    app.close().await;
+
+    // A later normal deployment cannot disable management for other users.
+    next.migration_command("apply").await?;
+    let app = next.start().await?;
+    app.auth()?
+        .set_verified_email(active.id, "restored@example.test")
+        .await?;
+    let _enrollment = app.auth()?.begin_staff_mfa(active.id).await?;
+    app.close().await;
+    Ok(())
+}
