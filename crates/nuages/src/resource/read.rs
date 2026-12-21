@@ -60,6 +60,7 @@ impl<M> Visible<M> {
             }
             out[resource.rules.name(field)] = relation;
         }
+        resource.rules.compute(&mut out);
         out
     }
 }

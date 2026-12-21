@@ -372,7 +372,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                             .is_some_and(|s| !s.trim().is_empty())
                 })
                 .map_or("id", |f| self.rules.name(f));
-            let fields = selected
+            let mut fields = selected
                 .iter()
                 .filter_map(|f| {
                     out.get(self.rules.name(f)).map(|v| {
@@ -394,6 +394,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 // An app-supplied admin template also only sees selected cells.
                 out = json!({"id":model.id()});
             } else {
+                fields.extend(self.rules.computed_texts().filter_map(|(name, label)| {
+                    out.get(name)
+                        .map(|value| json!({"name":name,"label":label,"value":value}))
+                }));
                 out["display_label"] = if caption == "id" {
                     json!(format!("#{}", model.id()))
                 } else {
@@ -406,17 +410,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // with the same name may appear as a display value, never as a
         // form target, an attachment URL or an authorization decision.
         if let Some(object) = out.as_object_mut() {
-            for key in [
-                "action_url",
-                "edit_url",
-                "delete_url",
-                "detail_url",
-                "cover_url",
-                "cover_delete_url",
-                "cover",
-                "selectable",
-                "version",
-            ] {
+            for &key in super::schema::CONTROLS {
                 object.remove(key);
             }
         }

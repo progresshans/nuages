@@ -96,6 +96,18 @@ pub(super) fn register(app: App, published: bool) -> App {
     }
     let talks = Resource::<Talk>::new()
         .api("/talks/")
+        .with_schema(Schema::new().computed_text(
+            "listing",
+            "Listing",
+            &["title", "speaker"],
+            |row| {
+                Some(format!(
+                    "{} · {}",
+                    row["title"].as_str()?,
+                    row["speaker"]["name"].as_str()?
+                ))
+            },
+        ))
         .nested(Talk::SPEAKER, speakers().schema::<NameOnly>());
     #[cfg(feature = "html")]
     let talks = talks
@@ -106,10 +118,17 @@ pub(super) fn register(app: App, published: bool) -> App {
         .schema::<Card>()
         .nested(
             Talk::SPEAKER,
-            speakers().schema::<Badge>().nested(
-                Speaker::OFFICE,
-                Resource::<Office>::new().schema::<Location>(),
-            ),
+            speakers()
+                .schema::<Badge>()
+                .with_schema(
+                    Schema::new().computed_text("contact", "Contact", &["phone"], |row| {
+                        Some(format!("Phone {}", row["phone"].as_str()?))
+                    }),
+                )
+                .nested(
+                    Speaker::OFFICE,
+                    Resource::<Office>::new().schema::<Location>(),
+                ),
         )
         .api("/badges/")
         .list_view("talk_cards", "/cards/", |ctx| async move {
@@ -143,6 +162,14 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
     );
     project(talks().nested(Talk::SPEAKER, names()))?;
     for invalid in [
+        talks()
+            .schema::<Title>()
+            .with_schema(Schema::new().computed_text("listing", "Listing", &["speaker"], |_| None)),
+        talks()
+            .nested(Talk::SPEAKER, names())
+            .with_schema(
+                Schema::new().computed_text("speaker_id", "Speaker", &["title"], |_| None),
+            ),
         talks().nested(Talk::SPEAKER, speakers().read_only()),
         talks().nested(Talk::SPEAKER, names().api("/people/")),
         talks()
@@ -239,6 +266,7 @@ fn output<'a>(paths: &'a Value, path: &str) -> &'a Value {
 fn check_spec(paths: &Value) {
     let detail = output(paths, "/talks/{id}/");
     let person = &detail["speaker"];
+    assert_eq!(detail["listing"]["readOnly"], true);
     assert_eq!(person["type"], json!(["object", "null"]));
     assert_eq!(person["readOnly"], true);
     assert_eq!(person["properties"].as_object().unwrap().len(), 1);
@@ -249,6 +277,8 @@ fn check_spec(paths: &Value) {
     }
     let cards = &output(paths, "/cards/")["items"]["items"]["properties"];
     assert_eq!(cards, output(paths, "/badges/{id}/"));
+    assert_eq!(cards["speaker"]["properties"]["contact"]["readOnly"], true);
+    assert!(cards.get("listing").is_none());
     let office = &cards["speaker"]["properties"]["office"]["properties"];
     assert!(office["label"].is_object() && office.get("id").is_none());
     assert!(output(paths, "/titles/{id}/").get("speaker").is_none());
@@ -283,10 +313,15 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     assert_eq!(items.len(), 7);
     for item in items {
         match item["title"].as_str().unwrap() {
-            "Opening" | "Closing" => assert_eq!(item["speaker"], json!({"name":"Leila"})),
+            title @ ("Opening" | "Closing") => {
+                assert_eq!(item["speaker"], json!({"name":"Leila"}));
+                assert_eq!(item["listing"], format!("{title} · Leila"));
+                continue;
+            }
             "Redacted" => assert!(item.get("speaker").is_none()),
             _ => assert_eq!(item.get("speaker"), Some(&Value::Null)),
         }
+        assert!(item.get("listing").is_none());
     }
     let titles = client.get("/titles/").await?.expect_status(200).json()?;
     assert!(titles["items"][0].get("speaker").is_none());
@@ -321,6 +356,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
         .find(|r| r["id"] == badge["id"])
         .unwrap();
     assert_eq!(card["speaker"]["phone"], "private-number");
+    assert_eq!(card["speaker"]["contact"], "Phone private-number");
     assert_eq!(card["speaker"]["office"], badge["speaker"]["office"]);
     assert!(!cards.to_string().contains(&id));
     for denied in [json!({"name":"Changed"}), json!(id)] {
@@ -335,6 +371,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
         .expect_status(200)
         .json()?;
     assert_eq!(changed["speaker"], json!({"name":"Leila"}));
+    assert_eq!(changed["listing"], "Introduction · Leila");
     assert_eq!(changed["version"], 2);
     assert_eq!(client.get(&url).await?.expect_status(200).json()?, changed);
     #[cfg(feature = "html")]
@@ -346,6 +383,7 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
         let response = client.get(path).await?.expect_status(200);
         let html = response.text()?;
         assert!(html.contains("Leila"));
+        assert_eq!(html.contains("Introduction · Leila"), path != "/directory/");
         assert!(!html.contains(&id) && !html.contains("private-number"));
     }
     Ok(())

@@ -40,6 +40,16 @@ impl Policy for Post {
 }
 fn rules() -> Schema<Post> {
     Schema::new()
+        .computed_text("summary", "Series label", &["headline", "series"], |row| {
+            let title = row["headline"].as_str()?;
+            let series = row["series"].as_str()?;
+            (title != "locked" && row.as_object()?.len() == 2)
+                .then(|| format!("<{title}> {series}"))
+        })
+        // A missing or null source must skip even an unconditional result.
+        .computed_text("has_note", "Editor note", &["notes"], |_| {
+            Some("Present".into())
+        })
         .field(
             Post::TITLE,
             FieldOptions::new()
@@ -101,6 +111,48 @@ fn property<'a>(object: &'a Value, name: &str) -> &'a Value {
 #[test]
 fn overrides_cannot_disclose_private_columns_or_reuse_input_names() -> Result<()> {
     let root = tempfile::tempdir()?;
+    for name in [
+        "id",
+        "csrf",
+        "selectable",
+        "cover_delete_url",
+        "detail_url",
+        "summary",
+        "headline",
+        "title",
+        "internal",
+        "invite",
+        "reason",
+    ] {
+        let invalid = rules().computed_text(name, "Conflict", &["headline"], |_| None);
+        assert!(
+            matches!(
+                app(posts().with_schema(invalid)).project(root.path()),
+                Err(Error::Schema(_))
+            ),
+            "{name}"
+        );
+    }
+    const INVALID_INPUTS: &[&[&str]] = &[
+        &["title"],
+        &["internal"],
+        &["pin"],
+        &["invite"],
+        &["summary"],
+        &["unknown"],
+        &[],
+        &["headline", "headline"],
+    ];
+    for &inputs in INVALID_INPUTS {
+        let invalid = rules().computed_text("other", "Other", inputs, |_| None);
+        assert!(
+            matches!(
+                app(posts().with_schema(invalid)).project(root.path()),
+                Err(Error::Schema(_))
+            ),
+            "{inputs:?}"
+        );
+    }
     for invalid in [
         Schema::new().field(Post::INTERNAL, FieldOptions::new().alias("safe")),
         Schema::new().field(Post::ID, FieldOptions::new().alias("post_id")),
@@ -143,6 +195,13 @@ async fn aliases_and_operation_only_inputs_follow_the_same_policy_on_every_surfa
     let result = &item["get"]["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!(property(create, "headline")["maxLength"], 8);
     assert_eq!(property(result, "headline")["maxLength"], 20);
+    assert_eq!(
+        property(result, "summary"),
+        &json!({"type":"string","readOnly":true,"title":"Series label"})
+    );
+    for input in [create, update] {
+        assert!(input["properties"].get("summary").is_none());
+    }
     assert_eq!(property(create, "headline")["x-trim"], true);
     assert_eq!(property(create, "repeat")["x-confirms"], "invite");
     assert_eq!(property(update, "pin")["writeOnly"], true);
@@ -188,7 +247,7 @@ async fn aliases_and_operation_only_inputs_follow_the_same_policy_on_every_surfa
     .expect_status(200);
     let base = "/api/posts/";
     let data = json!({"headline":"  Hello  ","series":"first","pin":"hidden","invite":"accept","repeat":"accept"});
-    for key in ["title", "internal", "notes", "reason"] {
+    for key in ["title", "internal", "notes", "reason", "summary"] {
         let mut mixed = data.clone();
         mixed[key] = json!("untrusted");
         c.post_json(base, mixed).await?.expect_status(403);
@@ -208,9 +267,23 @@ async fn aliases_and_operation_only_inputs_follow_the_same_policy_on_every_surfa
     let post = c.post_json(base, data).await?.expect_status(201).json()?;
     assert_eq!(
         post,
-        json!({"id":"1","headline":"Hello","series":"first","notes":null,"star":false,"version":1})
+        json!({"id":"1","headline":"Hello","series":"first","notes":null,"star":false,"version":1,
+            "summary":"<Hello> first"})
     );
     let url = "/api/posts/1/";
+    c.patch_json(
+        url,
+        json!({"version":1,"notes":"valid","reason":"valid","summary":"injected"}),
+    )
+    .await?
+    .expect_status(403);
+    #[cfg(feature = "html")]
+    for path in ["/posts/", "/posts/1/"] {
+        let response = c.get(path).await?.expect_status(200);
+        let html = response.text()?;
+        assert!(html.contains("Series label") && html.contains("&lt;Hello&gt; first"));
+        assert!(!html.contains("<Hello> first"));
+    }
     c.patch_json(
         url,
         json!({"headline":"denied","version":1,"notes":"x","reason":"y","invite":"accept"}),
@@ -253,6 +326,7 @@ async fn aliases_and_operation_only_inputs_follow_the_same_policy_on_every_surfa
     {
         let html = c.get("/posts/new/").await?.expect_status(200);
         assert!(html.text()?.contains("name=\"headline\""));
+        assert!(!html.text()?.contains("name=\"summary\""));
         assert!(!html.text()?.contains("name=\"notes\""));
         let invalid = c
             .post_form(
