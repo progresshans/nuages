@@ -41,7 +41,9 @@ mod web;
 
 pub use app::{App, Application, Project};
 pub use client::{Client, TestResponse};
-pub use resource::{Action, Admin, FieldAccess, ListView, Objects, Policy, Resource};
+pub use resource::{
+    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Policy, Resource, Schema,
+};
 pub use web::{Context, Middleware, RequestInfo, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
@@ -56,7 +58,9 @@ pub mod prelude {
         Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, Policy, QueryParam,
         RequestInfo, Resource, Response, Rounding, Route, User, UtcDateTime,
     };
-    pub use crate::{Error, FieldError, Form, FormView, Input, Result, Values};
+    pub use crate::{
+        Error, FieldError, FieldOptions, Form, FormView, Input, Result, Schema, Values,
+    };
     #[cfg(feature = "images")]
     pub use crate::{ImageOptions, StagedImage};
 }

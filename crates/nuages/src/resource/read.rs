@@ -37,17 +37,18 @@ impl<M> Visible<M> {
         let fields = Resource::<M, Site>::access(actor, Some(&self.row));
         let mut out = json!({});
         for field in M::FIELDS {
-            if !field.readable || !resource.includes(field) || !fields.permits(field) {
+            if !resource.readable(field) || !fields.permits(field) {
                 continue;
             }
             if resource.is_nested(field) {
                 // Never fall back to the FK when the related row is hidden.
-                out[field.name] = self.nested.get(field.name).cloned().unwrap_or(Value::Null);
+                out[resource.rules.name(field)] =
+                    self.nested.get(field.name).cloned().unwrap_or(Value::Null);
                 continue;
             }
             let value = self.row.value(field);
             if field.related.is_empty() {
-                out[field.name] = value;
+                out[resource.rules.name(field)] = value;
                 continue;
             }
             let mut relation = json!({});
@@ -57,7 +58,7 @@ impl<M> Visible<M> {
             if field.related.contains(&"username") {
                 relation["username"] = json!(self.username);
             }
-            out[field.name] = relation;
+            out[resource.rules.name(field)] = relation;
         }
         out
     }
@@ -172,7 +173,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         query = query.filter(Filter::contains(f, v)?)
                     }
                 }
-                k if self.flag.is_some_and(|f| f.name == k) => {
+                k if self.flag.is_some_and(|f| self.rules.name(f) == k) => {
                     let f = self.flag.ok_or(Error::Internal)?;
                     if !access.permits(f) {
                         return Err(Error::Forbidden);

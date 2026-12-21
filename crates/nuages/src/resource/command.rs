@@ -56,7 +56,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 if !self.can_create(Some(&actor)) {
                     return Err(Error::Forbidden);
                 }
-                let values = Self::bind(&actor, None, &ctx.data, ctx.form)?;
+                let values = self.bind(&actor, None, &ctx.data, ctx.form)?;
                 let fields = values.iter().map(|v| v.field().name).collect::<Vec<_>>();
                 let row = insert(&mut tx, values).await?;
                 (row.id(), "create", fields, row.revision(), false, false)
@@ -123,7 +123,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     let (action_name, values, notify) = match mutation {
                         Mutation::Edit => (
                             "edit",
-                            Self::bind(&actor, Some(&current), incoming, ctx.form)?,
+                            self.bind(&actor, Some(&current), incoming, ctx.form)?,
                             false,
                         ),
                         Mutation::Transition | Mutation::Bulk(_) => {

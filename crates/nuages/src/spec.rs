@@ -20,6 +20,7 @@ use crate::{
 pub(crate) struct Fields {
     pub model: &'static [Field],
     pub projection: Option<&'static [&'static str]>,
+    pub rules: Arc<crate::resource::Rules>,
     pub nested: Arc<BTreeMap<&'static str, Fields>>,
 }
 
@@ -28,6 +29,7 @@ impl Fields {
         Self {
             model,
             projection: None,
+            rules: Arc::default(),
             nested: Arc::default(),
         }
     }
@@ -273,7 +275,11 @@ enum Shape<'a> {
 fn record(fields: &Fields, shape: Shape<'_>) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
-    for f in fields.iter() {
+    let mut changes = Vec::new();
+    for source in fields.iter() {
+        let options = fields.rules.options(source);
+        let name = fields.rules.name(source);
+        let f = &options.descriptor(source, shape == Shape::Read);
         let token = f.kind == Kind::Revision;
         let include = match shape {
             Shape::Read => f.readable,
@@ -312,18 +318,46 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
             };
             schema[key] = value;
         }
-        properties.insert(f.name.into(), schema);
+        if shape == Shape::Patch && !token {
+            changes.push(name);
+        }
+        if shape != Shape::Read && options.trims() {
+            schema["x-trim"] = true.into();
+        }
+        properties.insert(name.into(), schema);
         // A policy can omit readable keys, even nullable ones. Only fields
         // supplied by the caller have unconditional input requirements.
-        if (matches!(shape, Shape::Create(_)) && f.required_on_create())
+        if (matches!(shape, Shape::Create(_)) && (f.required_on_create() || options.required(true)))
+            || (shape == Shape::Patch && options.required(false))
             || (matches!(shape, Shape::Patch | Shape::Action) && token)
         {
-            required.push(f.name);
+            required.push(name);
         }
+    }
+    let extras = match shape {
+        Shape::Create(_) => fields.rules.inputs(true),
+        Shape::Patch => fields.rules.inputs(false),
+        _ => None,
+    };
+    if let Some(extras) = extras {
+        extras.properties(&mut properties, &mut required);
     }
     let mut object = json!({"type":"object","properties":properties,"additionalProperties":false});
     if shape == Shape::Patch {
-        object["minProperties"] = (required.len() + 1).into();
+        let needs_change = !changes.iter().any(|name| required.contains(name));
+        object["minProperties"] = (required.len() + usize::from(needs_change)).into();
+        if needs_change && extras.is_some() && !changes.is_empty() {
+            // A request containing only the version and virtual inputs does
+            // not change the model even when it meets the property count.
+            object["anyOf"] = changes
+                .iter()
+                .map(|name| json!({"required":[name]}))
+                .collect::<Vec<_>>()
+                .into();
+        }
+        if changes.is_empty() {
+            object["not"] = json!({});
+        }
     }
     if !required.is_empty() {
         object["required"] = required.into();

@@ -87,7 +87,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let spec = Operation::List {
                 fields: fields.clone(),
                 search: self.search.is_some(),
-                flag: self.flag.map(|f| f.name),
+                flag: self.flag.map(|f| self.rules.name(f)),
             };
             registry.endpoints.extend([
                 route(H::GET, "", "list", Empty, Some(spec), V::List),
@@ -223,7 +223,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let deleting = matches!(view, View::Delete) && !ctx.form;
         if deleting {
-            input::only(&ctx.query, Self::revision().map(|f| f.name).as_slice())?;
+            input::only(
+                &ctx.query,
+                Self::revision().map(|f| self.rules.name(f)).as_slice(),
+            )?;
         } else if !matches!(view, View::List) && !ctx.query.is_empty() {
             #[cfg(feature = "images")]
             if matches!(view, View::Cover(super::covers::Route::Detach)) && !ctx.form {
@@ -318,7 +321,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .unwrap_or_else(|| M::FIELDS.iter().collect());
         columns
             .into_iter()
-            .filter(|f| f.readable && self.includes(f) && public.permits(f))
+            .filter(|f| self.readable(f) && public.permits(f))
             .collect()
     }
 
@@ -364,22 +367,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     !admin
                         && f.kind == Kind::Text
                         && out
-                            .get(f.name)
+                            .get(self.rules.name(f))
                             .and_then(Value::as_str)
                             .is_some_and(|s| !s.trim().is_empty())
                 })
-                .map_or("id", |f| f.name);
+                .map_or("id", |f| self.rules.name(f));
             let fields = selected
                 .iter()
                 .filter_map(|f| {
-                    out.get(f.name).map(|v| {
-                        let mut field = json!({"name":f.name,"label":f.label});
+                    out.get(self.rules.name(f)).map(|v| {
+                        let mut field =
+                            json!({"name":self.rules.name(f),"label":self.rules.label(f)});
                         field["value"] = if self.is_nested(f) {
                             super::nested::display(v)
                         } else {
                             super::html_value(f, v.clone())
                         };
-                        if !admin && f.name == caption {
+                        if !admin && self.rules.name(f) == caption {
                             field["heading"] = true.into();
                         }
                         field
@@ -526,12 +530,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         layout["columns"] = self
             .columns(ctx.actor(), admin)
             .iter()
-            .map(|f| json!({"name":f.name,"label":f.label}))
+            .map(|f| json!({"name":self.rules.name(f),"label":self.rules.label(f)}))
             .collect::<Vec<_>>()
             .into();
         layout["searchable"] = search.is_some().into();
-        layout["search_name"] = json!(search.map(|f| f.name));
-        layout["filter_name"] = json!(flag.map(|f| f.name));
+        layout["search_name"] = json!(search.map(|f| self.rules.name(f)));
+        layout["filter_name"] = json!(flag.map(|f| self.rules.name(f)));
         let mut items = Vec::with_capacity(rows.items.len());
         for item in rows.items {
             let out = self.decorate(ctx, &item.row, admin, item.project(self, ctx.actor()))?;
@@ -550,14 +554,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         layout["page"] = page.into();
         layout["q"] = ctx.query.get("q").cloned().unwrap_or_default();
         if let Some(flag) = flag {
-            layout["filter_value"] = ctx.query.get(flag.name).cloned().unwrap_or_default();
+            layout["filter_value"] = ctx
+                .query
+                .get(self.rules.name(flag))
+                .cloned()
+                .unwrap_or_default();
             if admin {
                 self.present_summary(&mut layout, ctx, flag, &mut db)
                     .await?;
             }
         }
         if let Some(flag) = flag {
-            ctx.list_language_links(&mut layout, flag.name);
+            ctx.list_language_links(&mut layout, self.rules.name(flag));
         }
         drop(db);
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
@@ -623,7 +631,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         .into();
         layout["action"] = ctx.path.clone().into();
-        layout["fields"] = Self::form_fields(actor, row.as_ref()).into();
+        layout["fields"] = self.form_fields(actor, row.as_ref()).into();
         if let Some(error) = error {
             layout["values"] = Value::Object(ctx.data.clone());
             layout["errors"] = match error {
