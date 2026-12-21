@@ -99,6 +99,7 @@ pub struct App {
     failure: Option<Error>,
     origin: Option<String>,
     templates: BTreeMap<String, String>,
+    app_templates: Vec<(String, String, String)>,
     api_only: bool,
     body_limit: usize,
     read_timeout: Duration,
@@ -115,6 +116,7 @@ impl App {
             failure: None,
             origin: None,
             templates: BTreeMap::new(),
+            app_templates: Vec::new(),
             api_only: false,
             body_limit: 2 * 1024 * 1024,
             read_timeout: Duration::from_secs(30),
@@ -239,8 +241,18 @@ impl App {
         self.connections = count;
         self
     }
+    /// Install a project override or a standalone template. An override
+    /// wins over the same qualified name registered through template_in.
     pub fn template(mut self, name: &str, source: &str) -> Self {
         self.templates.insert(name.to_owned(), source.to_owned());
+        self
+    }
+    /// Register a reusable app's template under namespace/name. Use
+    /// "./card.html" from a sibling template, or a fully qualified name
+    /// from any template. Framework originals live under "nuages/".
+    pub fn template_in(mut self, namespace: &str, name: &str, source: &str) -> Self {
+        self.app_templates
+            .push((namespace.into(), name.into(), source.into()));
         self
     }
     pub fn model<M: Model>(mut self) -> Self {
@@ -317,7 +329,7 @@ impl App {
         }
         #[cfg(feature = "html")]
         let renderer = if html {
-            let templates = crate::ui::Renderer::new(&self.templates)?;
+            let templates = crate::ui::Renderer::for_site(self.templates, self.app_templates)?;
             for name in &reg.detail_templates {
                 templates.check(name)?;
             }
