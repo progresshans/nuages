@@ -216,6 +216,26 @@ let page = tx.page(&query, 1, 10).await?;
 
 [조회 조건](../crates/nuages/src/data/query.rs)은 동등·IN·NULL·문자열 포함·참조·논리 조합·관계 EXISTS와 [순서·범위 비교](../crates/nuages/src/data/query/comparison.rs)를 제공한다. `Session::REMAINING.between(1, 5)`는 양끝을 포함한다. `lt`, `lte`, `gt`, `gte`는 값 하나를 받으며 `Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY)`는 같은 모델과 타입의 두 열을 비교한다. 선택 열의 비교에도 값 자체를 넘긴다. NULL은 `is_null()`과 `is_not_null()`로 확인한다. `ne`와 `!`는 SQL의 NULL 논리를 따른다. 저장 하한은 조회 경계값을 제한하지 않는다. [세 엔진 사용 예](../crates/nuages/tests/storage/comparisons.rs)
 
+#### 관계별 읽기와 페이지
+
+[관계 조회](../crates/nuages/src/data/query/relations.rs)는 저장 서비스에서 등록과 조직을 확인한 부모·자식 쿼리를 받는다. `project`에는 공개한 열이나 그 튜플을 넘긴다. 결과 타입도 같은 구조다. 모델 전체를 다시 만드는 과정이 없다.
+
+```rust
+let shows = Query::new(Show::OPEN.eq(true)).order_by(Show::PRIORITY.asc());
+let speakers = Query::new(Speaker::LISTED.eq(true));
+let page = tx.join_page(
+    shows.project((Show::ID, Show::NAME)),
+    Show::LEAD, speakers.project(Speaker::NAME), 1, 20,
+).await?;
+let ids: Vec<_> = page.items.iter().map(|((id, _), _)| *id).collect();
+let tickets = Query::new(Ticket::VALID.eq(true)).order_by(Ticket::SEAT.asc());
+let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT)).await?;
+```
+
+- `project_page`는 지정한 열로 한 페이지를 읽는다. `join_page`는 자식 조건을 LEFT JOIN의 ON에 넣는다. 참조가 비어 있거나 조건을 통과한 대상이 없으면 `None`이다. 대상은 있지만 선택한 열이 NULL이면 `Some(None)`이다.
+- `prefetch`의 결과는 부모 키를 기준으로 묶은 목록이다. 보이는 자식이 없는 키는 결과 맵에서 빠진다. 부모 조건을 다시 검사하므로 다른 조직의 키를 섞거나 페이지 조회 후 접근 권한이 바뀌어도 범위를 넓히지 않는다.
+- `prefetch_through`는 중간 모델의 필터와 정렬도 적용한다. 다중 관계마다 별도 목록을 얻으며 페이지를 증식시키지 않는다. 키를 중복 제거하고 기존 필터의 바인딩 수를 반영해 나눈다. [혼합 키와 조회 횟수 검사](../crates/nuages/tests/storage/relations.rs)는 1개, 20개, 905개의 부모를 읽는다.
+
 #### 현재 값으로 조건부 수정하기
 
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.

@@ -21,7 +21,10 @@ pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
-pub use query::{Assignment, Column, Compare, Filter, Order, Ordered, Page, Query, ValueExpr};
+pub use query::{
+    Assignment, Column, Compare, Filter, Order, Ordered, Page, Projection, Query, Selection,
+    ValueExpr,
+};
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};
 

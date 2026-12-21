@@ -1,6 +1,9 @@
 //! Predicates are model-scoped and independent of SQL. The compiler selects
 //! expressions for the active connection; the executor owns placeholders and
 //! driver-specific binds.
+mod relations;
+pub use relations::{Projection, Selection};
+
 use std::{
     any::TypeId,
     collections::{BTreeSet, HashSet},
@@ -369,21 +372,38 @@ impl<M: Entity> Query<M> {
 
     fn predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" WHERE ");
-        predicate(sql, dialect, self.organization, &self.scope.0, 0)?;
+        self.conditions(sql, dialect, 0)
+    }
+
+    fn conditions(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
+        predicate(sql, dialect, self.organization, &self.scope.0, level)?;
         for filter in &self.filters {
             sql.push(" AND ");
-            predicate(sql, dialect, self.organization, &filter.0, 0)?;
+            predicate(sql, dialect, self.organization, &filter.0, level)?;
         }
         Ok(())
     }
 
     fn order(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" ORDER BY ");
+        self.order_terms(sql, dialect, 0)
+    }
+
+    fn order_terms(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
+        if !self.explicit_order(sql, dialect, level)? {
+            sql.push(format!("q{level}.id ASC"));
+        }
+        Ok(())
+    }
+
+    // An explicit primary key makes all following order terms redundant.
+    // Otherwise leave room for the next table's terms or the key tie-breaker.
+    fn explicit_order(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<bool> {
         for Order(field, desc, _) in &self.order {
             if field.kind == Kind::Document {
                 return Err(Error::Invalid("JSON document ordering"));
             }
-            let column = format!("q0.{}", ident(field.column));
+            let column = format!("q{level}.{}", ident(field.column));
             if field.nullable && dialect == Dialect::MySql {
                 sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
             }
@@ -392,12 +412,11 @@ impl<M: Entity> Query<M> {
                 sql.push(" NULLS LAST");
             }
             if field.kind.is_key() {
-                return Ok(());
+                return Ok(true);
             }
             sql.push(", ");
         }
-        sql.push("q0.id ASC");
-        Ok(())
+        Ok(false)
     }
 
     fn select(&self, dialect: Dialect, projection: &'static str) -> Result<Sql> {
@@ -738,6 +757,20 @@ fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
     Ok((i64::from(size) + 1, offset))
 }
 
+fn decode_page<T>(
+    rows: Vec<db::Row>,
+    size: u32,
+    decode: impl Fn(&Row) -> Result<T>,
+) -> Result<Page<T>> {
+    let has_next = rows.len() > size as usize;
+    let items = rows
+        .into_iter()
+        .take(size as usize)
+        .map(|row| decode(&Row(row)))
+        .collect::<Result<_>>()?;
+    Ok(Page { items, has_next })
+}
+
 impl<M: Model> Query<M> {
     /// Bind at execution so the same plan can be used in different transactions.
     /// Scope is a separate AND term, never inside the caller's OR or NOT.
@@ -889,14 +922,7 @@ impl<M: Model> Query<M> {
         decode: impl Fn(&Row) -> Result<T>,
     ) -> Result<Page<T>> {
         let sql = self.rows(conn.dialect(), join, None, Some(paging(number, size)?))?;
-        let rows = sql.fetch_all(conn).await?;
-        let has_next = rows.len() > size as usize;
-        let items = rows
-            .into_iter()
-            .take(size as usize)
-            .map(|row| decode(&Row(row)))
-            .collect::<Result<_>>()?;
-        Ok(Page { items, has_next })
+        decode_page(sql.fetch_all(conn).await?, size, decode)
     }
 
     fn mutation(

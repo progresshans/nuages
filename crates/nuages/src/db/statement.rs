@@ -107,6 +107,10 @@ impl Outcome {
 }
 
 impl Statement {
+    pub(crate) fn bind_count(&self) -> usize {
+        self.values.len()
+    }
+
     pub(crate) fn new(sql: impl SqlText) -> Self {
         Self {
             text: sql.into_sql(),

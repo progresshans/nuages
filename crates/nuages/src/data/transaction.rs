@@ -93,7 +93,7 @@ impl Transaction {
         Ok(())
     }
 
-    fn prepare<'q, M: Model>(&self, query: &'q Query<M>) -> Result<Cow<'q, Query<M>>> {
+    pub(super) fn prepare<'q, M: Model>(&self, query: &'q Query<M>) -> Result<Cow<'q, Query<M>>> {
         self.authorize::<M>()?;
         if !query.permits_relations(&self.storage) {
             return Err(Error::Forbidden);
