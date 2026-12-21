@@ -501,7 +501,6 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 assert!(!#has_min || matches!(#store::KIND,#rt::Kind::Integer), "min requires an integer field");
                 assert!(!#is_scope || (#store::KIND.is_ref() && !#store::NULLABLE && !#from_actor), "scope requires a non-null reference supplied by the transaction");
                 assert!(!#has_relation || #store::KIND.is_ref(), "relation options require Ref<T> or UuidRef<T>");
-                assert!(!#from_actor || matches!(#store::KIND,#rt::Kind::Ref), "from_actor requires an integer account reference");
                 assert!(#has_delete || !#store::KIND.is_ref(), "a reference requires on_delete");
                 assert!(!#set_null || #store::NULLABLE, "SetNull requires an optional reference");
                 assert!(!matches!(#store::KIND,#rt::Kind::Revision) || !#store::NULLABLE, "Revision cannot be nullable");

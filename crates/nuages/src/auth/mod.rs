@@ -8,6 +8,7 @@ mod accounts;
 mod email;
 #[cfg(feature = "github")]
 pub(crate) mod github;
+mod identity;
 #[cfg(feature = "mfa")]
 mod mfa;
 mod model;
@@ -24,10 +25,12 @@ use std::{any::TypeId, collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use crate::db::{self, Conn, Dialect, Pool};
 use rand::{RngCore, rngs::OsRng};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, FieldError, Result};
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(crate) use identity::identity_ddl;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) use model::module_ddl;
 use model::{UserModel, UserTable};
@@ -51,6 +54,7 @@ pub struct Accounts {
     model: UserModel,
     #[cfg(feature = "mfa")]
     staff_factor: Option<Arc<mfa::Settings>>,
+    identity: Option<identity::Identity>,
     signup: bool,
     confirm: bool,
     email_login: bool,
@@ -87,6 +91,7 @@ impl Accounts {
             model: UserModel::of::<crate::User>(),
             #[cfg(feature = "mfa")]
             staff_factor: None,
+            identity: None,
             signup: false,
             confirm: false,
             email_login: false,
@@ -279,6 +284,7 @@ impl Accounts {
             return Err(Error::Schema("empty local mailbox directory".into()));
         }
         UserTable::new(self)?;
+        self.identity_schema()?;
         Ok(())
     }
 
@@ -340,17 +346,17 @@ pub struct Actor {
     model: TypeId,
     #[serde(skip)]
     organization: Option<OrganizationRole>,
-    #[serde(serialize_with = "string_id")]
+    /// Stable local principal for trusted Auth administration. Use
+    /// [Self::public_id] or a typed key in application data and responses.
+    #[serde(skip)]
     pub id: i64,
+    #[serde(rename = "id")]
+    public_id: crate::ObjectId,
     pub username: String,
     #[serde(skip)]
     staff: bool,
     #[serde(skip)]
     permissions: BTreeSet<String>,
-}
-
-fn string_id<S: Serializer>(id: &i64, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-    serializer.collect_str(id)
 }
 
 impl Actor {
@@ -391,7 +397,8 @@ impl Actor {
 
     /// A different entity with the same table name is still a different key.
     pub fn key_for<M: crate::data::Entity>(&self) -> Option<crate::data::Key<M>> {
-        if self.model != TypeId::of::<M>() {
+        if self.model != TypeId::of::<M>() || !matches!(self.public_id, crate::ObjectId::Integer(_))
+        {
             return None;
         }
         crate::data::Key::new(self.id).ok()
@@ -431,8 +438,9 @@ impl Auth {
         })
     }
 
-    fn actor(
+    async fn actor(
         &self,
+        conn: &mut Conn,
         id: i64,
         username: String,
         staff: bool,
@@ -442,9 +450,10 @@ impl Auth {
             return Err(Error::Storage);
         }
         Ok(Actor {
-            model: self.config.model.id,
+            model: self.config.account_type(),
             organization: None,
             id,
+            public_id: self.account_id(conn, id, &username).await?,
             username,
             staff,
             permissions,

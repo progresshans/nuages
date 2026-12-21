@@ -16,6 +16,9 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
     if module == "accounts" {
         return crate::auth::module_ddl(engine, source);
     }
+    if module == "uuid_identity" {
+        return crate::auth::identity_ddl(engine, source);
+    }
     let mysql = engine == Dialect::MySql;
     let suffix = if mysql {
         " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"

@@ -15,6 +15,14 @@ Board의 계정 서비스는 SQLite, PostgreSQL 17, MySQL 8.4 InnoDB에 같은 �
 
 SQLite는 기존 `NOCASE` 열을 유지한다. [PostgreSQL](../crates/nuages/src/auth/schema_postgres.sql)과 [MySQL](../crates/nuages/src/auth/schema_mysql.sql)에서는 사용자명·이메일의 원문을 보존하고, ASCII 대문자만 소문자로 바꾼 값의 SHA-256 조회 키에 고유 제약을 둔다. 긴 이름을 인덱스 길이에 맞추어 자르지 않는다. 사용자명 조회 시 찾은 원문도 다시 비교한다. 그룹명과 권한명은 대소문자를 구분한다. 직접 SQL로 계정 행을 바꾸면 조회 키와 세션 회수 규칙이 어긋날 수 있으므로 [계정 서비스](../crates/nuages/src/auth/accounts.rs)를 사용한다.
 
+### UUID 계정 식별자
+
+로그인 자격 증명을 저장하는 내부 계정과 앱이 참조하는 계정 키를 분리할 수 있다. [사용 예제](../crates/nuages/tests/storage/account_identity.rs)의 `Person`은 별도 테이블, `KEY_KIND = Kind::UuidKey`와 공개 열 `id`, `username`을 선언하는 `Entity`다. 처음부터 UUID를 쓰면 `Accounts::username().uuid_identity::<Person>()`을 선택하고 작성자를 `UuidRef<Person>`으로 선언한다.
+
+- UUID는 계정 식별자 테이블의 실제 기본 키다. 내부 로그인 번호와의 대응은 고유 외래키로 유지한다. `actor.uuid_key_for::<Person>()`은 이 앱이 선택한 Rust 타입에만 키를 돌려준다. `app.command_uuid(key)`는 신뢰하는 로컬 작업의 주체를 다시 확인한다.
+- 응답·계정 관계·조직 회원 자격과 공개 감사 행위자는 UUID를 쓴다. 직접 작성한 핸들러는 `actor.public_id()`를 사용한다. `actor.id`는 내부 인증 관리용 정수이며 사용자에게 직접 전달하지 않는다.
+- 준비 단계인 `prepare_uuid_identity`는 기존 정수 참조를 유지하면서 사용자별 UUID를 한 번씩 배정한다. 활성화 전 기존 외래키 전환이 필요하다. 최초 활성화가 세션·복구 링크·API 토큰과 대기 중인 외부 로그인 요청을 폐기한다. [인증기](#직원-다중-인증과-복구)와 이미 연결한 GitHub 계정은 내부 계정을 기준으로 유지한다.
+
 ### 기존 계정 앱을 바꾸기 전에
 
 - **Rust 타입 이름만 바꿀 때** 계정 등록, 작성자·회원 관계, `Actor::key_for`와 권한 검사를 함께 바꾼다. 같은 저장 정의라면 `nuages check`가 성공하고 `nuages migrations make`가 새 파일을 만들지 않아야 한다. [타입 교체 검사](../crates/nuages/tests/custom_app.rs)처럼 Rust 타입 이름과 `TypeId`는 이력에 저장하지 않는다.

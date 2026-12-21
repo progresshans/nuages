@@ -306,7 +306,7 @@ impl Auth {
             .bind(proof.operation.as_slice())
             .bind(proof.selector.as_slice())
             .bind(site.as_slice())
-            .fetch_all(conn)
+            .fetch_all(&mut *conn)
             .await?;
         let Some((verifier, id, username, staff, _, grant)) = rows.first() else {
             return Err(Error::LoginRequired);
@@ -318,10 +318,12 @@ impl Auth {
             return Err(Error::Forbidden);
         }
         self.actor(
+            conn,
             *id,
             username.clone(),
             *staff,
             rows.into_iter().filter_map(|r| r.4).collect(),
         )
+        .await
     }
 }

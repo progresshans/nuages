@@ -141,9 +141,10 @@ pub(crate) async fn history(
     resource: &str,
     id: ObjectId,
     track_scope: bool,
+    auth: Option<&crate::auth::Auth>,
 ) -> Result<Vec<AuditEntry>> {
     let mut conn = pool.acquire().await?;
-    history_on(&mut conn, resource, id, track_scope, None).await
+    history_on(&mut conn, resource, id, track_scope, None, auth).await
 }
 
 pub(crate) struct HistoryPage {
@@ -158,6 +159,7 @@ pub(crate) async fn history_on(
     id: ObjectId,
     track_scope: bool,
     page: Option<HistoryPage>,
+    auth: Option<&crate::auth::Auth>,
 ) -> Result<Vec<AuditEntry>> {
     let Some(id) = target::lookup(conn, id).await? else {
         return Ok(vec![]);
@@ -200,8 +202,9 @@ pub(crate) async fn history_on(
             .ok_or(Error::Invalid("page"))?;
         query = query.bind(i64::from(page.size) + 1).bind(offset);
     }
-    let rows = query.fetch_all(conn).await?;
-    rows.into_iter()
+    let rows = query.fetch_all(&mut *conn).await?;
+    let mut entries = rows
+        .into_iter()
         .map(
             |(request_id, actor, action, fields, version, created_at, context, root, key)| {
                 Ok(AuditEntry {
@@ -215,7 +218,11 @@ pub(crate) async fn history_on(
                 })
             },
         )
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(auth) = auth {
+        auth.public_audit_actors(conn, &mut entries).await?;
+    }
+    Ok(entries)
 }
 
 /// A local notice deliberately contains no request data or user-provided text.
@@ -353,7 +360,7 @@ mod tests {
             revision: Some(revision),
         };
 
-        assert!(history(&pool, "items", uuid, false).await?.is_empty());
+        assert!(history(&pool, "items", uuid, false, None).await?.is_empty());
         let mut tx = pool.begin_write().await?;
         event(uuid, "create", 1)
             .record(&mut tx, false, false, AuditScope::Legacy)
@@ -363,7 +370,7 @@ mod tests {
             .record(&mut tx, true, true, AuditScope::Legacy)
             .await?;
         tx.rollback().await?;
-        assert!(history(&pool, "items", uuid, false).await?.is_empty());
+        assert!(history(&pool, "items", uuid, false, None).await?.is_empty());
         assert!(!jobs.deliver_one().await?);
 
         let mut tx = pool.begin_write().await?;
@@ -377,11 +384,14 @@ mod tests {
             .record(&mut tx, true, true, AuditScope::Legacy)
             .await?;
         tx.commit().await?;
-        let records = history(&pool, "items", uuid, false).await?;
+        let records = history(&pool, "items", uuid, false, None).await?;
         assert_eq!(records.len(), 2);
         assert_eq!(records[1].action, "delete");
-        assert_eq!(history(&pool, "items", integer, false).await?.len(), 1);
-        assert!(history(&pool, "other", uuid, false).await?.is_empty());
+        assert_eq!(
+            history(&pool, "items", integer, false, None).await?.len(),
+            1
+        );
+        assert!(history(&pool, "other", uuid, false, None).await?.is_empty());
         for _ in 0..3 {
             assert!(jobs.deliver_one().await?);
         }

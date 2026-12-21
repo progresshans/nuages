@@ -132,15 +132,17 @@ impl Auth {
             self.users.name()
         ))
         .bind(id)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
         let (username, staff, _) = rows.first().ok_or(Error::NotFound)?;
         self.actor(
+            conn,
             id,
             username.clone(),
             *staff,
             rows.into_iter().filter_map(|row| row.2).collect(),
         )
+        .await
     }
 
     /// Every write requiring an actor, including a login following a slow
@@ -259,7 +261,12 @@ impl Auth {
         } else {
             statement.scalar::<i64>().fetch_one(&mut *conn).await?
         };
-        let actor = self.actor(id, username, false, Default::default())?;
+        if let Some(identity) = self.config.identity {
+            identity.insert(conn, id, &username).await?;
+        }
+        let actor = self
+            .actor(conn, id, username, false, Default::default())
+            .await?;
         audit(conn, Some(id), None, None, action).await?;
         Ok(actor)
     }

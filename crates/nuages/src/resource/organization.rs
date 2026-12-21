@@ -4,7 +4,7 @@ use super::{Column, Context, Model, Policy, Registry, Resource};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Entity, Ref, Relation, Store, Transaction},
+    data::{AccountRef, Entity, Relation, Store, Transaction},
     db::{Conn, TxMode},
     route::PathKind,
     web::Credential,
@@ -24,15 +24,17 @@ pub(super) trait Organization: Send + Sync {
     ) -> Admission<'a>;
 }
 
-struct Check<Root, Member, Account> {
-    root: PhantomData<fn() -> Root>,
+struct Check<Root, Member, Account, R> {
+    root: PhantomData<fn() -> (Root, Account)>,
     valid: bool,
-    user: Column<Member, Ref<Account>>,
+    user: Column<Member, R>,
     active: Column<Member, bool>,
     role: fn(&Member) -> Option<&str>,
 }
 
-impl<Root: Model, Member: Model, Account: Entity> Organization for Check<Root, Member, Account> {
+impl<Root: Model, Member: Model, Account: Entity, R: AccountRef<Account>> Organization
+    for Check<Root, Member, Account, R>
+{
     fn kind(&self) -> PathKind {
         if Root::KEY_KIND == crate::data::Kind::UuidKey {
             PathKind::Uuid
@@ -79,12 +81,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub fn membership<Root: Model, Member: Model, Account: Entity>(
         mut self,
         scope: Column<M, impl Relation<Root> + Store + 'static>,
-        user: Column<Member, Ref<Account>>,
+        user: Column<Member, impl AccountRef<Account>>,
         active: Column<Member, bool>,
         role: fn(&Member) -> Option<&str>,
     ) -> Self {
         let valid = self.organization.is_none() && scope.scopes::<Root>();
-        self.organization = Some(Box::new(Check::<Root, Member, Account> {
+        self.organization = Some(Box::new(Check::<Root, Member, Account, _> {
             root: PhantomData,
             valid,
             user,

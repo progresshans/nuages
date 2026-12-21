@@ -208,13 +208,13 @@ fn revision() -> Value {
     json!({"type":"integer","minimum":1,"maximum":Revision::MAX})
 }
 
-fn account(names: &[&str]) -> Value {
+fn account(names: &[&str], uuid_account: bool) -> Value {
     let mut properties = Map::new();
     for name in names {
         properties.insert(
             (*name).into(),
             if *name == "id" {
-                key()
+                if uuid_account { uuid() } else { key() }
             } else {
                 json!({"type":"string"})
             },
@@ -225,7 +225,9 @@ fn account(names: &[&str]) -> Value {
 
 pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
-        Kind::Ref if read && !field.related.is_empty() => account(field.related),
+        Kind::Ref | Kind::UuidRef if read && !field.related.is_empty() => {
+            account(field.related, field.kind == Kind::UuidRef)
+        }
         Kind::Ref | Kind::Key => key(),
         Kind::UuidRef | Kind::UuidKey => uuid(),
         Kind::Document if field.nullable => {
@@ -518,15 +520,15 @@ impl Operation {
         json!({"type":"object","additionalProperties":false,"properties":fields,"required":required})
     }
 
-    fn responses(&self) -> Value {
+    fn responses(&self, uuid_account: bool) -> Value {
         match self {
             #[cfg(feature = "github")]
-            Self::Github(op) => op.responses(),
+            Self::Github(op) => op.responses(uuid_account),
             Self::Session | Self::Login => success(
                 "200",
                 json!({
                     "type":"object","required":["user","csrf"],"additionalProperties":false,
-                    "properties":{"user":{"anyOf":[account(&["id","username"]),{"type":"null"}]},"csrf":{"type":"string"}}
+                    "properties":{"user":{"anyOf":[account(&["id","username"],uuid_account),{"type":"null"}]},"csrf":{"type":"string"}}
                 }),
             ),
             Self::Service(api) => {
@@ -537,7 +539,7 @@ impl Operation {
                     Output::List(fields) => page(fields),
                     Output::Html => return Value::Null,
                     #[cfg(feature = "images")]
-                    Output::Image => return Self::Image.responses(),
+                    Output::Image => return Self::Image.responses(uuid_account),
                 };
                 let mut responses = success("200", schema.clone());
                 if api.created {
@@ -545,7 +547,7 @@ impl Operation {
                 }
                 responses
             }
-            Self::Signup => success("201", account(&["id", "username"])),
+            Self::Signup => success("201", account(&["id", "username"], uuid_account)),
             Self::EmailSignup | Self::EmailChange => success(
                 "202",
                 json!({
@@ -704,7 +706,7 @@ impl Operation {
             _ => {}
         }
         operation["parameters"] = params.into();
-        let mut responses = self.responses();
+        let mut responses = self.responses(accounts.is_some_and(Accounts::uses_uuid));
         #[cfg(feature = "github")]
         if let Self::Github(op) = self {
             op.describe(&mut operation, &mut responses);

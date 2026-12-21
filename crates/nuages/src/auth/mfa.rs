@@ -142,7 +142,7 @@ impl Auth {
     fn device_scope(&self, user: i64) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
             "nuages-staff-v1",
-            self.config.user_table(),
+            self.config.principal_table(),
             &self.staff_factor()?.issuer,
             user,
         ))?)

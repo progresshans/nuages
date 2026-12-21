@@ -195,7 +195,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut normalized = crate::Values::default();
         for f in M::FIELDS {
             if create && f.from_actor {
-                values.push(M::assignment(f, Value::String(actor.id.to_string()))?);
+                values.push(M::assignment(
+                    f,
+                    Value::String(actor.public_id().to_string()),
+                )?);
             }
             let options = self.rules.options(f);
             if !accepts(f) {

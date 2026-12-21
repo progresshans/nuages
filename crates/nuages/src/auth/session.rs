@@ -152,12 +152,16 @@ impl Auth {
         }
         let refresh = *refresh;
         let actor = match (id, username, staff) {
-            (Some(id), Some(username), Some(staff)) => Some(self.actor(
-                *id,
-                username.clone(),
-                *staff,
-                rows.into_iter().filter_map(|row| row.4).collect(),
-            )?),
+            (Some(id), Some(username), Some(staff)) => Some(
+                self.actor(
+                    conn,
+                    *id,
+                    username.clone(),
+                    *staff,
+                    rows.into_iter().filter_map(|row| row.4).collect(),
+                )
+                .await?,
+            ),
             (None, None, None) => None,
             _ => return Err(Error::Storage),
         };
