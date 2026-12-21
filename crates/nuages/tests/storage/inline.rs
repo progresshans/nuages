@@ -1,5 +1,7 @@
 //! An integer line belongs to exactly one UUID batch. A staff member
 //! allowed to change the batch need not hold the line-management grant.
+mod controls;
+
 use nuages::{Client, prelude::*};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -80,7 +82,8 @@ fn definition() -> App {
         .admin(Admin::at("/admin/lines/").label("Shipping lines"))
         .notify_on_create()
         .notify_on_update();
-    site(Admin::at("/admin/batches/").inline("lines", Line::BATCH, lines, 2))
+    let desk = Admin::at("/admin/batches/").inline("lines", Line::BATCH, lines, 2);
+    site(controls::attach(desk))
 }
 
 async fn login(app: &Application, password: &str) -> Result<Client> {

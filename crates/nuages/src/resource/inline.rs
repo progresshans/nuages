@@ -205,13 +205,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .or_default()
                 .insert(field.to_owned(), value.clone());
         }
-        // Never grow an array to a client-provided index.
-        if groups
-            .values()
-            .any(|rows| !rows.keys().copied().eq(0..rows.len()))
-        {
-            return Err(Error::Invalid("inline sequence"));
-        }
         Ok(Draft { parent, groups })
     }
 

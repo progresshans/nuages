@@ -210,9 +210,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         };
                         self.check_relations(tx.connection_mut(), &actor, &inputs)
                             .await?;
+                        // Only a parent submission may carry a child with
+                        // no assignments after blank secrets were retained.
                         if matches!(mutation, Mutation::InlineEdit(..))
-                            && self.rules.inputs(false).is_none()
-                            && inputs.changes.iter().all(|a| a.unchanged(&current))
+                            && (inputs.changes.is_empty()
+                                || (self.rules.inputs(false).is_none()
+                                    && inputs.changes.iter().all(|a| a.unchanged(&current))))
                         {
                             return Ok((
                                 tx,
@@ -225,6 +228,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                                     revision: current.revision(),
                                 },
                             ));
+                        }
+                        if inputs.changes.is_empty() {
+                            return Err(Error::field("", "empty_change"));
                         }
                         let fields = inputs.changes.iter().map(|v| v.field()).collect::<Vec<_>>();
                         let updated;

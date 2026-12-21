@@ -8,6 +8,28 @@ pub(super) struct Children<M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
+    /// Unchecked HTML checkboxes are absent from the request. A blank
+    /// extra row can disappear entirely. Derive the available positions
+    /// from submitted identities and declared slots, never the largest
+    /// client-supplied index.
+    fn slots(&self, rows: &Rows, allow_add: bool) -> Result<usize> {
+        let existing = rows.values().filter(|v| v.contains_key("id")).count();
+        if existing > self.resource.size as usize {
+            return Err(Error::Invalid("inline page"));
+        }
+        let extra = if allow_add { self.extra } else { 0 };
+        if rows.len() - existing > extra {
+            return Err(Error::Forbidden);
+        }
+        let slots = existing
+            .checked_add(extra)
+            .ok_or(Error::Invalid("inline page"))?;
+        if rows.last_key_value().is_some_and(|(&i, _)| i >= slots) {
+            return Err(Error::Invalid("inline index"));
+        }
+        Ok(slots)
+    }
+
     fn key(values: &Fields) -> Result<Option<M::Id>> {
         values
             .get("id")
@@ -88,7 +110,8 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         }
         let mut forms = vec![];
         let mut more = false;
-        let mut additions = 0;
+        let allow_add = self.can_add(&actor);
+        let slots = draft.map(|rows| self.slots(rows, allow_add)).transpose()?;
         let mut existing = BTreeMap::new();
         let mut order = vec![];
         if let Some(parent) = parent {
@@ -111,9 +134,6 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>();
-                if ids.len() > r.size as usize {
-                    return Err(Error::Invalid("inline page"));
-                }
                 let mut items = vec![];
                 for chunk in ids.chunks(query.page_key_capacity(db.dialect())?) {
                     items.extend(
@@ -138,32 +158,29 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 }
             }
         }
-        let allow_add = self.can_add(&actor);
-        if let Some(draft) = draft {
+        if let (Some(draft), Some(slots)) = (draft, slots) {
             let mut seen = BTreeSet::new();
-            for (&index, values) in draft {
-                let row = if let Some(key) = Self::key(values)? {
+            for index in 0..slots {
+                let values = draft.get(&index);
+                let key = values.map(Self::key).transpose()?.flatten();
+                let row = if let Some(key) = key {
                     if !seen.insert(key.object_id()) {
                         return Err(Error::Invalid("duplicate inline row"));
                     }
                     Some(existing.get(&key.object_id()).ok_or(Error::NotFound)?)
                 } else {
-                    additions += 1;
-                    if !allow_add || additions > self.extra {
-                        return Err(Error::Forbidden);
-                    }
                     None
                 };
-                forms.push(self.form(&actor, ctx, index, row, Some(values), issue));
+                forms.push(self.form(&actor, ctx, index, row, values, issue));
             }
         } else {
             for key in order {
                 forms.push(self.form(&actor, ctx, forms.len(), existing.get(&key), None, None));
             }
-        }
-        if allow_add {
-            for _ in additions..self.extra {
-                forms.push(self.form(&actor, ctx, forms.len(), None, None, None));
+            if allow_add {
+                for _ in 0..self.extra {
+                    forms.push(self.form(&actor, ctx, forms.len(), None, None, None));
+                }
             }
         }
         let label = r
@@ -193,7 +210,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         let parent_field = r.rules.name(self.via);
         let mut ordered = vec![];
         let mut seen = BTreeSet::new();
-        let mut additions = 0;
+        self.slots(&submitted, self.can_add(&actor))?;
         for (index, mut values) in submitted {
             let key = Self::key(&values)?;
             values.remove("id");
@@ -206,13 +223,8 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 if !seen.insert(id.object_id()) {
                     return Err(Error::Invalid("duplicate inline row").into());
                 }
-                if seen.len() > r.size as usize {
-                    return Err(Error::Invalid("inline page").into());
-                }
             } else {
-                additions += 1;
-                if additions > self.extra || !self.can_add(&actor) || values.contains_key("version")
-                {
+                if values.contains_key("version") {
                     return Err(Error::Forbidden.into());
                 }
                 // Empty extra rows are not insert commands. First check every

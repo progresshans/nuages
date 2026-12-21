@@ -311,9 +311,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(extra) = extra {
             normalized = extra.finish(normalized)?;
         }
-        if !create && values.is_empty() {
-            return Err(Error::field("", "empty_change"));
-        }
         Ok(Bound {
             changes: values,
             input: normalized,
