@@ -81,7 +81,7 @@ let rows = tx.page(&Query::new(Filter::all()).order_by(Product::ID.asc()), 1, 20
 tx.commit().await?;
 ```
 
-- `scope`는 신뢰하는 앱이 한 트랜잭션에 고정한다. HTTP 서비스에서는 해당 조직에서 현재 사용자의 권한도 확인해야 한다. [회원 자격 검사](../examples/shop/src/catalog.rs)
+- `scope`는 신뢰하는 앱이 한 트랜잭션에 고정한다. HTTP 서비스는 `cmd.membership`으로 현재 회원 행을 확인한다. [조직별 자동 리소스](SECURITY.md#조직별-자동-리소스)는 `Resource::membership`을 명시한다. [회원 자격 검사](../examples/shop/src/catalog.rs)
 - 조직 범위가 없거나 다른 타입의 조직 키를 사용하면 거부한다. `OR`·부정 조건으로 범위가 넓어지지 않고 관련 행의 존재 검사에도 같은 조직 조건을 적용한다. [범위 검사](../crates/nuages/tests/storage/scoped.rs)
 - 생성할 때 조직 열은 선택한 범위에서 주입한다. 다른 조직을 지정하거나 수정으로 조직을 바꿀 수 없다. `lock`과 `lock_one`은 같은 트랜잭션에서 변경할 행을 잠근다.
 - `i64`와 `#[column(min = 0)]`을 재고나 금액에 쓸 수 있다. 정수는 숫자 정밀도 손실을 피하려고 JSON에서 부호와 숫자로 된 십진 문자열로 주고받는다. `-0`, 양수 부호, 불필요한 선행 0과 지수 표기는 받지 않는다. 환산·반올림이나 통화 변환은 앱에서 결정한다.
@@ -101,7 +101,7 @@ tx.commit().await?;
 | `write_only + update_only` | 제외 | 거부 | 허용 |
 | `private` 또는 해당 스키마에서 제외됨 | 제외 | 거부 | 거부 |
 
-표는 입력 가능성만 설명한다. 현재 생성 요청에서 쓰기 가능한 필드 중 NULL을 허용하지 않고 DB 기본값이 없으면 입력이 필수다. 작업별 필수 조건을 따로 지정하는 `required_on(create)`는 후속 설계다. `read_only`와 `write_only`, `create_only`와 `update_only`, 읽기 전용과 쓰기 시점 지정의 모순은 앱을 시작하기 전에 오류로 알린다.
+표는 입력 가능성만 설명한다. 현재 생성 요청에서 쓰기 가능한 필드 중 NULL을 허용하지 않고 DB 기본값이 없으면 입력이 필수다. 작업별로 필수 키를 추가하려면 [`required_on_create()`와 `required_on_update()`](#등록과-수정에서-다른-입력-받기)를 사용한다. `read_only`와 `write_only`, `create_only`와 `update_only`, 읽기 전용과 쓰기 시점 지정의 모순은 앱을 시작하기 전에 오류로 알린다.
 
 [기본값을 지정한 일반 열](DATABASES.md#일반-정수와-문자열의-기본값)은 `#[column(default = -7)]` 또는 `#[column(default = "draft")]`처럼 선언한다. 생성 시 키를 생략하면 DB 기본값이 적용된다. 선택 열에 명시한 `null`은 NULL로 저장하고 수정 시 생략한 열은 유지한다. [폼·JSON·OpenAPI 예제](../crates/nuages/tests/storage/defaults.rs)에서 읽을 수 있는 정수·문자열 기본값을 생성 폼의 초깃값으로 쓰고 공개 생성 요청 명세에 표시한다. 익명 사용자에게 숨긴 값과 쓰기 전용 값은 명세에 싣지 않는다. 필수 문자열은 폼에 빈 값을 직접 제출하면 검증 오류다. 생략한 경우에만 허용되는 빈 문자열 기본값은 `x-insert-default`로 표시한다.
 
@@ -113,11 +113,11 @@ tx.commit().await?;
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
 ```
 
-[게시판 등록 코드](../examples/board/src/lib.rs)에서 `.schema::<ArticleCard>()`가 응답 필드를 제한하고 `.narrow(|_| Article::PUBLISHED.eq(true))`가 기존 정책에 게시 조건을 추가한다. 카드에는 작성자 본인의 초안도 나오지 않는다. `author`의 하위 필드는 모델이 선택한 범위를 유지한다. 매크로는 알 수 없거나 중복된 필드와 읽을 수 없는 필드를 거부한다. HTTP용 선택에는 `id`를 포함해야 한다. 이 매크로는 현재 읽기 전용 선언만 지원한다.
+[게시판 등록 코드](../examples/board/src/lib.rs)에서 `.schema::<ArticleCard>()`가 응답 필드를 제한하고 `.narrow(|_| Article::PUBLISHED.eq(true))`가 기존 정책에 게시 조건을 추가한다. 카드에는 작성자 본인의 초안도 나오지 않는다. `author`의 하위 필드는 모델이 선택한 범위를 유지한다. 매크로는 알 수 없거나 중복된 필드와 읽을 수 없는 필드를 거부한다. 독립 HTTP 리소스에는 `id`를 포함한다. [중첩해서 표시할 하위 대상](#발표자를-중첩해서-조회하기)은 이름처럼 필요한 필드만 고를 수 있다. 이 매크로는 현재 읽기 전용 선언만 지원한다.
 
 ### 선택을 생략할 때
 
-- 모델 선언만으로 외부 엔드포인트가 생기지 않는다. `#[schema(fields(...))]`를 생략하면 공개 필드는 비어 있다. 모델에 열을 추가해도 기존 응답과 쓰기 목록은 그대로 유지된다.
+- 모델 선언만으로 외부 엔드포인트가 생기지 않는다. 스키마를 선언하지 않으면 공개 필드는 비어 있다. 모델에 열을 추가해도 기존 응답과 쓰기 목록은 그대로 유지된다.
 - **쓰기**는 앱이 편집을 허용할 필드를 검토해 한 번 선택하고 예외에만 방향을 지정한다. 스키마에 `fields`가 있어도 자동 키·생성값·`from_actor`·서버 관리 필드는 일반 입력에서 제외한다. `Revision`은 기대 버전으로만 받는다. 특정 전이에서 바꿀 수 있는 상태 열은 명령이 결정한다.
 - **동적 읽기**는 `#[schema(read_all, exclude(draft, notes))]`처럼 명시적으로 선택한다. 제외가 필요 없으면 `#[schema(read_all)]`을 사용한다. `private`, 참조와 JSON 문서는 자동 선택에서 빠진다. 현재 요청의 행·필드 정책을 계속 적용한다. 이 모델의 자동 리소스에는 생성·수정·삭제 경로가 생기지 않는다.
 - 동적 읽기에서는 **나중에 추가한 일반 열도 공개 후보**다. 이름만으로 비밀값을 걸러 내지 않는다. 비공개 정보에는 `#[column(private)]`를 명시한다. 고정된 외부 계약에는 `fields(...)`를 사용한다. `fields`와 `read_all`을 섞거나 `exclude`만 쓰는 선언, 기본 키 제외, 중복·미등록 이름은 거부한다. [실제 조회·명세 검사](../crates/nuages/tests/storage/drafts.rs)
