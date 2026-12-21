@@ -2,6 +2,9 @@
 //! All requests use the application's own router and a private SQLite file.
 #![cfg(feature = "sqlite")]
 
+#[path = "types/portable.rs"]
+mod portable;
+
 use nuages::{Application, Client, Result};
 #[cfg(feature = "html")]
 use serde_json::Value;

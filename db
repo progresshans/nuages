@@ -24,7 +24,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db shell  pg                    개발 DB 콘솔
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
 ./db verify pg [mysql ...]        한 번 빌드한 제품 검사로 격리 DB 비교
-           [--board] [--shop] [--migrations]  필요한 검사만 선택
+           [--board] [--shop] [--migrations] [--types]  필요한 검사만 선택
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
 ./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
 ./db stop   all                   이 프로젝트의 DB만 모두 종료
@@ -143,11 +143,12 @@ def verify(names):
                "--shop": ("shop", "commerce", "shop_on_isolated_database"),
                "--migrations": ("nuages", "nuages", "data::migration::")}
     default = list(choices.values())
+    choices["--types"] = ("agenda", "agenda", "portable::")
     choices["--workload"] = ("shop", "commerce", "workload::")
     selected = [choices[key] for key in choices if key in names] or default
     names = list(dict.fromkeys(n for n in names if n not in choices))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations]")
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations] [--types]")
     engines = {n: "pg" if n.startswith("pg") else "mysql" if n.startswith("mysql")
                else "sqlite" for n in names}
     for name in names:

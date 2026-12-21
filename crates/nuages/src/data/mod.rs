@@ -1,5 +1,6 @@
 //! Typed storage for application services. Request permissions and audit records
 //! belong to the service that owns the transaction, never to a SQL column.
+mod calendar;
 mod migration;
 mod query;
 #[cfg(all(test, feature = "sqlite"))]
@@ -10,6 +11,7 @@ mod types;
 #[doc(hidden)]
 pub use crate::error::Result;
 use crate::error::{Error, FieldError};
+pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
@@ -38,6 +40,9 @@ pub enum Kind {
     Text,
     Bool,
     Integer,
+    Date,
+    LocalTime,
+    UtcDateTime,
     Revision,
 }
 
@@ -70,6 +75,19 @@ pub struct Field {
     pub create: bool,
     pub update: bool,
     pub related: &'static [&'static str],
+}
+
+impl Kind {
+    /// Inclusive storage bounds for values encoded as signed integers.
+    /// Both schema editors use these limits when replaying history.
+    pub(crate) fn encoded_range(self) -> Result<(i64, i64)> {
+        match self {
+            Self::Date => Ok((Date::MIN_RAW, Date::MAX_RAW)),
+            Self::LocalTime => Ok((LocalTime::MIN_RAW, LocalTime::MAX_RAW)),
+            Self::UtcDateTime => Ok((UtcDateTime::MIN_RAW, UtcDateTime::MAX_RAW)),
+            _ => Err(Error::Internal),
+        }
+    }
 }
 
 impl Field {

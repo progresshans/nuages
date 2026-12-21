@@ -226,6 +226,27 @@ impl Store for i64 {
     }
 }
 
+// Epoch days or exact microseconds. No driver-specific timezone or float conversion.
+macro_rules! calendar_type {
+    ($ty:ident) => {
+        impl Store for super::$ty {
+            const KIND: Kind = Kind::$ty;
+            fn read(row: &Row, column: &str) -> Result<Self> {
+                Self::from_raw(row.0.try_get(column)?).map_err(|_| Error::Storage)
+            }
+            fn scalar(self) -> Scalar {
+                Scalar::Integer(self.raw())
+            }
+            fn json(&self) -> Json {
+                Json::String(self.to_string())
+            }
+        }
+    };
+}
+calendar_type!(Date);
+calendar_type!(LocalTime);
+calendar_type!(UtcDateTime);
+
 impl Store for bool {
     const KIND: Kind = Kind::Bool;
     fn read(row: &Row, column: &str) -> Result<Self> {

@@ -1,5 +1,7 @@
 //! Event editing and a public schedule. Only the editor sees internal notes.
 use nuages::prelude::*;
+mod performances;
+pub use performances::Performance;
 
 #[derive(Model)]
 #[model(name = "agenda.Event", table = "agenda_event", audit = Required)]
@@ -96,7 +98,9 @@ pub fn app() -> App {
             .slug("slug")
             .query("q"),
     );
-    app.mount(events).mount(guide)
+    app.mount(events)
+        .mount(guide)
+        .mount(performances::resource())
 }
 
 async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {

@@ -13,6 +13,7 @@
 | 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
 | 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
 | 선택값·행사 안내 | `cargo test --locked -p agenda --test agenda` |
+| 행사 앱의 타입별 저장·폼·API | `cargo test --locked -p agenda --test agenda portable::` 또는 DB 간 차이가 있으면 `./db verify sqlite pg mysql --types` |
 | 독립 서비스의 경로·조회 인자 | `cargo test --locked -p nuages --test storage routes::` |
 | 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
 | CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new` |
@@ -103,7 +104,7 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 
 - 기본 루프는 Mac의 네이티브 Rust와 SQLite다. SQLite는 외부 DB 서버가 필요 없다. 매번 `./db test sqlite`를 선행 명령으로 붙이지 않는다.
 - `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 특정 프로그램 하나를 실행하려면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
-- `./db verify sqlite pg mysql`은 필요한 드라이버를 합친 Cargo 테스트를 한 번 빌드하고 [Board](../examples/board/tests/flows/portability/mod.rs), [Shop](../examples/shop/tests/commerce/main.rs), [서버 DDL 복구](../crates/nuages/src/data/migration/server/tests.rs)를 실행한다. `--board`·`--shop`·`--migrations`로 필요한 묶음만 고른다. 일반 `cargo test`는 격리 DB용 검사를 생략한다. 실행할 검사가 발견되지 않거나 하나라도 실패하면 `verify`가 실패한다.
+- `./db verify sqlite pg mysql`은 필요한 드라이버를 합친 Cargo 테스트를 한 번 빌드하고 [Board](../examples/board/tests/flows/portability/mod.rs), [Shop](../examples/shop/tests/commerce/main.rs), [서버 DDL 복구](../crates/nuages/src/data/migration/server/tests.rs)를 실행한다. `--board`·`--shop`·`--migrations`로 필요한 묶음만 고른다. [Agenda 모델 타입](../examples/agenda/tests/types/portable.rs)은 `--types`를 지정할 때만 추가한다. 일반 `cargo test`는 격리 DB용 검사를 생략한다. 실행할 검사가 발견되지 않거나 하나라도 실패하면 `verify`가 실패한다.
 - DB 한 종류에서만 달라지는 동작은 그 엔진에서 재현한다. 공통 저장 동작을 세 엔진에 구현한 뒤에는 같은 구성의 테스트 파일을 재사용한다. DB 서버 버전이 추가돼도 매번 빌드하지 않는다. 인증 캐시·최초 설치·서버 설정을 보는 경우에만 별도의 새 환경을 준비한다.
 - 로컬에서 지나간 대표 사례를 근거로 실행하지 않은 Linux, 다른 서버 버전이나 다른 기능 구성을 성공으로 표시하지 않는다. 원격에서는 해당 러너의 서비스와 접속 설정을 사용하고 macOS용 OrbStack을 요구하지 않는다.
 

@@ -7,7 +7,7 @@
 {% set keep = field.write_only and field.nullable and kind in ['edit', 'change'] %}
 {% set keep_help = keep and field.widget != 'tristate' %}
 {% set attrs -%}
-id="{{ id }}" name="{{ name }}"{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help %} aria-describedby="{{ id }}-info"{% endif %}
+id="{{ id }}" name="{{ name }}"{% if field.placeholder %} placeholder="{{ field.placeholder }}"{% endif %}{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help %} aria-describedby="{{ id }}-info"{% endif %}
 {%- endset %}
 <div class="field">
   <label for="{{ id }}">{{ field.label }}{% if not field.required %} <small>{{ t("optional") }}</small>{% endif %}</label>
