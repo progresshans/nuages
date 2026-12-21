@@ -10,7 +10,7 @@ use axum::{
     routing::{MethodFilter, MethodRouter},
 };
 
-use super::{Context, Response, dispatch};
+use super::{Context, Response, dispatch, rate::Limiter};
 use crate::{
     Error, Result,
     app::Runtime,
@@ -263,6 +263,7 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
     for (path, routes) in grouped {
         let mut methods = MethodRouter::new();
         let mut allow = vec!["OPTIONS".to_owned()];
+        let mut cross_origin = Vec::new();
         for ep in routes {
             let filter = MethodFilter::try_from(ep.method.clone())
                 .map_err(|_| Error::Invalid("HTTP method"))?;
@@ -270,24 +271,37 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
             if ep.method == Method::GET {
                 allow.push("HEAD".to_owned())
             }
+            if state.cors.configured(&ep.name) {
+                cross_origin.push((ep.method.clone(), ep.name.clone()));
+            }
+            let limiter = ep
+                .service()
+                .and_then(|s| s.rate_limit)
+                .map(|(requests, window)| Arc::new(Limiter::new(requests, window)));
             let ep = Arc::new(ep.clone());
             let state = state.clone();
             methods = methods.on(filter, move |req| {
-                dispatch::handle(state.clone(), ep.clone(), req)
+                dispatch::handle(state.clone(), ep.clone(), limiter.clone(), req)
             });
         }
         let allowed = Arc::<str>::from(allow.join(", "));
+        let cross_origin = super::cors::Preflight::from(cross_origin);
         let header = allowed.clone();
         let fallback_state = state.clone();
         let options_state = state.clone();
         methods = methods
             .options(move |req| {
-                dispatch::other(options_state.clone(), req, Some(header.clone()), true)
+                dispatch::other(
+                    options_state.clone(),
+                    req,
+                    Some(header.clone()),
+                    Some(cross_origin.clone()),
+                )
             })
             .fallback(move |req| {
-                dispatch::other(fallback_state.clone(), req, Some(allowed.clone()), false)
+                dispatch::other(fallback_state.clone(), req, Some(allowed.clone()), None)
             });
         router = router.route(path, methods);
     }
-    Ok(router.fallback(move |req| dispatch::other(state.clone(), req, None, false)))
+    Ok(router.fallback(move |req| dispatch::other(state.clone(), req, None, None)))
 }

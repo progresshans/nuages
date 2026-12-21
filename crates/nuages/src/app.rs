@@ -38,6 +38,7 @@ struct ModelPlan {
 pub(crate) struct Registry {
     models: BTreeMap<&'static str, ModelPlan>,
     middleware: Vec<web::Middleware>,
+    cors: web::Cors,
     pub catalog: Catalog,
     pub detail_templates: HashSet<&'static str>,
     pub resources: HashSet<&'static str>,
@@ -176,6 +177,17 @@ impl App {
     /// when the routes were added. Completed responses unwind in reverse.
     pub fn middleware(mut self, layer: web::Middleware) -> Self {
         self.registry.middleware.push(layer);
+        self
+    }
+
+    /// Allow a specific browser origin to access named API operations with
+    /// credentials. Supply the exact origin and permitted request headers.
+    /// Each operation grants its registered method (GET includes HEAD).
+    /// Writes still require a session, Origin and a valid X-CSRF-Token.
+    pub fn cors(mut self, origin: &str, operations: &[&str], headers: &[&str]) -> Self {
+        if let Err(e) = self.registry.cors.add(origin, operations, headers) {
+            self.failure = Some(e);
+        }
         self
     }
 
@@ -454,6 +466,7 @@ impl App {
             },
         ));
         reg.catalog.index(&reg.endpoints)?;
+        reg.cors.validate(&reg.endpoints)?;
         let api = spec::document(&self.title, secure, self.accounts.as_ref(), &reg.endpoints)?;
         let project = Project {
             root,
@@ -468,6 +481,7 @@ impl App {
             definition: Definition {
                 title: self.title,
                 middleware: reg.middleware,
+                cors: reg.cors,
                 home: reg.home,
                 catalog: reg.catalog,
                 storage: Arc::new(storage),
@@ -500,6 +514,7 @@ impl App {
 pub(crate) struct Definition {
     pub title: String,
     pub middleware: Vec<web::Middleware>,
+    pub cors: web::Cors,
     pub storage: Arc<HashSet<TypeId>>,
     pub commands: bool,
     audit_scopes: bool,

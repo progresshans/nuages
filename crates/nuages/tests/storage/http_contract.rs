@@ -4,6 +4,7 @@ use nuages::{Client, TestResponse, prelude::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod cors;
 mod middleware;
 
 const PATH: &str = "/v1/reservations/{id}/";

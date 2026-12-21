@@ -12,12 +12,14 @@ use tokio::time::timeout;
 
 use super::{
     BodyKind, Context, Endpoint, Format, Response,
+    cors::Preflight,
     middleware::{Chain, guarded},
+    rate::Limiter,
     response::problem,
 };
 use crate::{Error, Result, app::Runtime, auth, input};
 
-fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
+pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     let mut values = headers.get_all(name).iter();
     let value = values
         .next()
@@ -96,7 +98,7 @@ pub(super) async fn other(
     state: Arc<Runtime>,
     req: Request,
     allow: Option<Arc<str>>,
-    options: bool,
+    options: Option<Preflight>,
 ) -> HttpResponse {
     let id = request_id();
     let observation = state.metrics.start();
@@ -107,8 +109,11 @@ pub(super) async fn other(
     };
     let mut res = if let Err(e) = admitted {
         problem(&e, &id, true, None)
-    } else if options {
-        Response::empty()
+    } else if let Some(operations) = &options {
+        state
+            .cors
+            .options(operations, req.headers())
+            .unwrap_or_else(|e| problem(&e, &id, true, None))
     } else {
         problem(
             &if allow.is_some() {
@@ -121,6 +126,14 @@ pub(super) async fn other(
             None,
         )
     };
+    if options.as_ref().is_some_and(|routes| !routes.is_empty()) {
+        res.0.headers_mut().append(
+            header::VARY,
+            HeaderValue::from_static(
+                "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+            ),
+        );
+    }
     let status = res.0.status().as_u16();
     if matches!(status, 204 | 405)
         && let Some(allow) = allow
@@ -134,7 +147,12 @@ pub(super) async fn other(
     finish(res, &id, true)
 }
 
-pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request) -> HttpResponse {
+pub(super) async fn handle(
+    state: Arc<Runtime>,
+    ep: Arc<Endpoint>,
+    limiter: Option<Arc<Limiter>>,
+    req: Request,
+) -> HttpResponse {
     let observation = state.metrics.start();
     let id = request_id();
     let mut ko = true;
@@ -158,10 +176,21 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
         problem(e, &id, lang, context.as_ref())
     };
     let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep.name), &id);
+    let mut grant = None;
     let prepared = async {
         check_host(&req, &state)?;
+        // Resolve a grant even for a guard error, but report origin errors
+        // through the ordinary language and credential validation path.
+        let origin = state
+            .cors
+            .check(&state.origin, &ep.name, req.method(), req.headers())
+            .map(|value| grant = value);
         chain.enter().await?;
-        prepare(&state, &ep, req, &id, &mut ko).await
+        let prepared = prepare(&state, &ep, req, &id, &mut ko, origin).await?;
+        if let Some(limiter) = limiter {
+            limiter.admit(prepared.0.require_user()?.id)?;
+        }
+        Ok::<_, Error>(prepared)
     }
     .await;
     let mut result = match prepared {
@@ -194,6 +223,7 @@ pub(super) async fn handle(state: Arc<Runtime>, ep: Arc<Endpoint>, req: Request)
     if let Some(contract) = ep.service() {
         contract.lifecycle.apply(result.0.headers_mut());
     }
+    state.cors.finish(&ep.name, grant, result.0.headers_mut());
     let status = result.0.status().as_u16();
     chain.finish(status);
     let elapsed_us = observation.finish(status);
@@ -222,6 +252,7 @@ async fn prepare(
     req: Request,
     id: &str,
     ko: &mut bool,
+    origin: Result<()>,
 ) -> Result<(Context, Option<String>, bool)> {
     let service = ep.service();
     let mut query = input::encoded_with(req.uri().query().unwrap_or("").as_bytes(), |name| {
@@ -244,9 +275,7 @@ async fn prepare(
     };
     let mutation = !matches!(*req.method(), Method::GET | Method::HEAD);
     let form = ep.format == Format::Html;
-    if mutation && single(req.headers(), "origin")? != Some(&state.origin) {
-        return Err(Error::Csrf);
-    }
+    origin?;
     let raw_cookie = cookie(req.headers(), auth::cookie_name(state.secure))?;
     let mut fresh = None;
     let session = if let Some(auth) = &state.auth
