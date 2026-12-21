@@ -35,6 +35,8 @@ mod routes;
 mod scoped;
 mod seek;
 mod snapshot;
+#[cfg(feature = "mfa")]
+mod staff_mfa;
 mod tag_app;
 mod tokens;
 #[cfg(all(feature = "sqlite", feature = "images"))]

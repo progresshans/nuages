@@ -9,6 +9,7 @@ description = "Model-driven web applications in Rust"
 publish = false
 
 [features]
+mfa = ["dep:totp-rs", "dep:ring", "dep:zeroize"]
 default = ["sqlite", "html"]
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
@@ -17,6 +18,9 @@ html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
+totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "zeroize"], optional = true }
+ring = { version = "0.17", optional = true }
+zeroize = { version = "1", optional = true }
 nuages-derive.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

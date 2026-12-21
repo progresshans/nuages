@@ -163,6 +163,9 @@ impl Auth {
             .lock_active(&mut tx, id)
             .await?
             .ok_or(Error::NotFound)?;
+        if self.config.staff_mfa_enabled() && self.actor_by_id(&mut tx, id).await?.is_staff() {
+            return Err(Error::Forbidden);
+        }
         let now = tx.dialect().now();
         db::query(format!(
             "DELETE FROM nuages_api_token WHERE site_key = ? AND expires_at <= {now}"
@@ -311,7 +314,7 @@ impl Auth {
         if !bool::from(verifier.as_slice().ct_eq(&proof.verifier)) {
             return Err(Error::LoginRequired);
         }
-        if grant.is_none() {
+        if grant.is_none() || (*staff && self.config.staff_mfa_enabled()) {
             return Err(Error::Forbidden);
         }
         self.actor(

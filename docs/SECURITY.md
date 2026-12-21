@@ -57,6 +57,23 @@ let accounts = Accounts::email()
 
 `attempt_limit(10, 300)`은 첫 시도부터 300초간 작업별로 10회를 허용한다. 로그인과 복구 요청은 각각 정규화한 로그인 식별자별로, 복구 확정은 형식에 맞는 토큰별로 센다. 같은 DB를 사용하는 프로세스가 횟수를 공유한다. 저장된 횟수와 DB 시각을 쓰기 트랜잭션에서 확인해 동시 요청에도 남은 횟수만 허용한다. 성공한 시도와 없는 계정도 포함한다. 제한을 넘으면 429와 남은 초를 나타내는 `Retry-After`를 보낸다. IP별 제한은 제공하지 않는다.
 
+### 직원 다중 인증과 복구
+
+앱에서 `nuages/mfa` 기능을 선택한 뒤 [직원용 인증기](../crates/nuages/src/auth/mfa.rs)를 등록한다. `key`는 해당 배포에서 만든 임의의 32바이트 키다. DB·소스·로그와 분리해 보관하고, 동일 사이트의 프로세스는 같은 키와 발급자 이름을 사용한다.
+
+```rust
+fn accounts(key: [u8; 32]) -> Accounts {
+    Accounts::username().staff_mfa("Clinic", key, 900)
+}
+```
+
+1. `migrations make`와 `plan`으로 `staff_mfa` 모듈을 확인하고 적용한다. 도입 시 이전 서버를 모두 중지한다. 다중 인증 설정이 다른 서버의 세션은 사용할 수 없다. 이 변경만으로 과거 세션 원본을 모두 삭제하지 않으므로 이전 설정으로 복귀하기 전에도 세션을 회수한다.
+2. 신뢰하는 운영자가 사용자의 신원을 확인하고 비공개 터미널에서 `nuages manage mfa <username>`을 실행한다. 표시된 `otpauth` URI를 인증 앱에 등록하고 현재 코드를 입력한다. 화면에는 복구 코드 8개가 한 번 표시된다. 터미널 녹화·로그·셸 인자에 넣지 않는다. 운영 코드에서는 `begin_staff_mfa`와 `confirm_staff_mfa`를 같은 인증 서비스에서 호출한다. 등록은 계정 세대와 복구 기한에 묶인다.
+3. 직원은 로그인할 때 비밀번호와 인증 앱의 새 6자리 코드를 제출한다. JSON은 `factor`를 사용한다. 예시의 900초는 직원 세션의 재인증 간격이다. 일반 세션의 절대 기한과 비교해 짧은 쪽을 적용하며 갱신으로 연장되지 않는다. 계정의 권한·그룹 변경은 기존 세션을 폐기한다. 이 설정에서 직원 계정은 외부 로그인이나 서비스 토큰으로 대체할 수 없다.
+4. 기기를 잃으면 비밀번호와 사용하지 않은 복구 코드 한 개로 로그인한다. 성공하면 다른 세션·초기화 링크와 분실한 인증기를 폐기한다. 운영자가 새 기기 등록을 마치면 기존 복구 코드도 모두 폐기한다. 복구 코드까지 잃으면 별도의 신원 확인 후 운영자 절차를 사용한다. 이메일로 비밀번호를 바꿔도 다중 인증을 해제하지 않는다.
+
+인증 앱은 [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238) 방식으로 30초 간격을 사용한다. 인접 한 구간씩의 시계 차이를 허용하며 [한 번 사용한 구간은 다시 허용하지 않는다](https://pages.nist.gov/800-63-4/sp800-63b.html). 등록 때의 코드도 소비된다. 앱 코드와 복구 코드에는 로그인 시도 제한도 적용한다. 인증기 비밀값은 `ring`의 ChaCha20-Poly1305로 계정과 발급자에 묶어 암호화한다. 복구 코드는 임의의 128비트 값이며 DB에는 검증용 해시만 저장한다. [동시 로그인과 복구](../crates/nuages/tests/storage/staff_mfa.rs) · [감사 실패 시 복구](../crates/nuages/src/auth/tests/staff_mfa.rs) · [OWASP 복구 지침](https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html)
+
 ## 브라우저 세션과 요청
 
 [서버 세션](../crates/nuages/src/auth/session.rs)은 DB에 쿠키 원문 대신 조회·검증용 해시를 저장한다. 유휴 만료 기본값은 30분이고 절대 만료는 12시간이다. `session_lifetime`에 초 단위로 지정한다. HTTPS에서는 `__Host-nuages` 쿠키에 `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`를 설정한다. 로컬 HTTP에서는 `nuages`라는 별도 쿠키를 사용한다.

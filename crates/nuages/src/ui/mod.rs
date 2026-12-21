@@ -249,6 +249,11 @@ fn bind_form(context: &Value) -> Result<Value> {
             form["confirmation_required"] != false,
             form["email_login"] == true,
         )?;
+        if form["kind"] == "login" && form["staff_mfa"] == true {
+            form["fields"].as_array_mut().ok_or(Error::Internal)?.push(json!({
+               "name":"factor","widget":"password","autocomplete":"one-time-code","required":false,"write_only":true
+            }));
+        }
     }
     let english = context["lang"] == "en";
     let kind = context["kind"].as_str();
