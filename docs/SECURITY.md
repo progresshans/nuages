@@ -49,6 +49,24 @@ let accounts = Accounts::email()
 2. 새 설정으로 `nuages migrations make`를 실행하고 `nuages migrations plan`에서 `email_login` 모듈의 `nuages_email_proof` 테이블 추가를 확인한다. 기존 프로세스를 종료하고 백업한 뒤 `nuages migrations apply`, `nuages migrations status`를 거쳐 새 서버에서 로그인과 복구를 확인한다.
 3. 새 모드에서는 이전 모드의 세션과 복구 링크를 받지 않는다. 전환만으로 기존 자격 증명이 모두 삭제되지는 않는다. 영구 회수가 필요한 계정에 `Auth::revoke_all`을 적용하고 백업을 복원할 때도 회수 상태를 확인한다.
 
+### GitHub로 로그인하기
+
+기존 로컬 계정에 GitHub.com 로그인을 선택적으로 연결할 수 있다. `github` 기능을 켜고 `Accounts::username().github(client_id, client_secret)` 또는 `Accounts::email().github(client_id, client_secret)`을 등록한다. 클라이언트 비밀값은 서버 설정에서 읽는다. GitHub OAuth 앱의 콜백 URL은 `App::origin`에 `/auth/github/callback/`을 붙인 정확한 주소다. `migrations make`와 `plan`에서 `github_login` 모듈 추가를 확인한 뒤 적용한다.
+
+로그인 전용 OAuth 앱을 등록한다. Nuages가 추가 권한을 요청하지 않아도 다른 용도와 공유한 앱에는 종전에 허용한 권한이 포함될 수 있다. [GitHub 인가 코드 흐름](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
+
+- **처음 연결할 때** 로컬 계정으로 로그인하고 `/auth/github/`에서 연결을 시작한다. GitHub가 확인한 계정을 화면에서 확인하고 현재 로컬 비밀번호를 제출한다. [인증된 사용자](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)의 숫자 ID로만 연결하며, 표시 이름이나 이메일이 같아도 계정을 만들거나 합치지 않는다.
+- **다음 로그인부터** 로그인 화면에서 GitHub를 선택한다. 인증 후 같은 브라우저에서 확인해야 새 세션을 발급한다. 직원 MFA가 켜진 직원은 로컬 비밀번호와 추가 인증으로만 로그인한다.
+- **연결 해제**는 로그인한 사용자가 같은 설정 화면에서 현재 비밀번호로 확인한다. 연결과 해제 모두 기존 세션·복구 링크·API 토큰을 무효화한다. GitHub 측의 앱 승인 취소는 별도로 관리한다. 연결은 출처·클라이언트 ID·계정 테이블·로그인 방식별로 구분한다. 설정을 바꾸기만 하면 이전 연결은 남으므로, 영구 해제하려면 전환 전에 해제한다.
+
+API 전용 앱도 브라우저 세션과 [일반 POST 보호](#브라우저-세션과-요청)를 사용한다. 아래 경로는 `/api/auth/github/` 기준이다.
+
+1. `POST start/`에 `{"action":"login"}` 또는 `{"action":"link"}`를 보낸 뒤 `authorization_url`로 이동한다. 로그인은 익명 세션에서, 연결은 로그인한 세션에서 시작한다.
+2. 콜백이 끝나면 `GET pending/` 또는 `.github_return_path("/client/continue/")`로 지정한 같은 출처의 화면으로 이동한다. 거절 시 `?denied=1`을 표시하고 다시 시작한다. 성공 시 `GET pending/`에서 `login`을 사용자에게 보여 주고 `action`과 `ticket`을 확인에 사용한다.
+3. 사용자가 확인하면 `POST confirm/`에 `action`, `ticket`을 보내며 연결 시 `password`를 추가한다. 로그인은 200과 새 세션 정보를, 연결은 204를 반환한다. `POST unlink/`는 `password`를 받아 해제하고 204를 반환한다.
+
+[인증 요청](../crates/nuages/src/auth/github/mod.rs)은 세션별로 마지막 한 건만 5분간 유효하다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용한다. DB에 상태값의 해시와 임시 검증값을 보관하고 코드 교환 전에 검증값을 한 번만 소진한다. 접근 토큰은 프로필 조회에만 사용하고 보관하지 않는다. 콜백의 코드와 상태값이 프록시 로그에 남지 않게 쿼리를 제외한다. [로컬 제공자 검사](../crates/nuages/src/auth/github/tests.rs)는 실제 GitHub 계정이나 운영 콜백 등록 상태를 검증하지 않는다.
+
 ### 비밀번호와 시도 제한
 
 새 비밀번호의 기본 최소 길이는 유니코드 스칼라 값 15개다. `min_password_chars`로 조정한다. 확인값은 저장하지 않고, 실패한 폼에는 사용자명만 다시 채운다. [비밀번호 처리](../crates/nuages/src/auth/password.rs)는 [RustCrypto Argon2](https://docs.rs/argon2/0.5.3/argon2/)로 무작위 솔트(salt)를 사용해 Argon2id v19 해시를 만든다. 기본 비용은 메모리 19 MiB, 반복 2회, 병렬도 1이다. 저장된 PHC 문자열의 알고리즘·형식·비용을 먼저 검사하고 지원하는 이전 설정은 로그인 성공 시 갱신한다. 임의의 외부 해시 가져오기는 지원하지 않는다. [OWASP 비밀번호 저장 지침](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
