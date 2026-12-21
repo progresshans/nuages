@@ -7,7 +7,7 @@ use argon2::{
 use subtle::ConstantTimeEq;
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
-use super::{Accounts, Error, FieldError, Result, random_bytes};
+use super::{Accounts, Error, FieldError, Result, credentials::NO_PASSWORD, random_bytes};
 
 // PHC strings carry their own algorithm, version and work factors. Rehash
 // older profiles after successful verification, never during a DB transaction.
@@ -59,17 +59,15 @@ impl Passwords {
             .await
     }
 
-    /// Never authenticate a missing account. A miss still incurs one Argon2
-    /// operation, just like a bad password for a known account.
+    /// Unknown and passwordless accounts both spend one Argon2 operation
+    /// and are denied, even if the caller submits the disabled marker.
     pub async fn verify(&self, password: &str, stored: Option<String>) -> Result<Option<String>> {
         let password = password.to_owned();
         self.run(move || {
-            let Some(stored) = stored else {
+            let Some((hash, upgrade)) = profile(stored.as_deref())? else {
                 encode(&password, MEMORY_KIB, ITERATIONS)?;
                 return Err(invalid_credentials());
             };
-            let hash = PasswordHash::new(&stored).map_err(|_| Error::Storage)?;
-            let upgrade = check_profile(&hash)?;
             match Argon2::default().verify_password(password.as_bytes(), &hash) {
                 Err(HashError::Password) => return Err(invalid_credentials()),
                 Err(_) => return Err(Error::Internal),
@@ -82,6 +80,21 @@ impl Passwords {
         })
         .await
     }
+}
+
+/// Only the exact reserved value disables a credential. Corrupt or unsupported
+/// PHC strings are never accepted as an opportunity to install a first password.
+fn profile(stored: Option<&str>) -> Result<Option<(PasswordHash<'_>, bool)>> {
+    let Some(value) = stored.filter(|value| *value != NO_PASSWORD) else {
+        return Ok(None);
+    };
+    let hash = PasswordHash::new(value).map_err(|_| Error::Storage)?;
+    let upgrade = check_profile(&hash)?;
+    Ok(Some((hash, upgrade)))
+}
+
+pub(super) fn enabled(stored: &str) -> Result<bool> {
+    Ok(profile(Some(stored))?.is_some())
 }
 
 // PasswordVerifier uses the parameters embedded in the database row. Check

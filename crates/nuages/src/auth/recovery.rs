@@ -332,19 +332,28 @@ impl Auth {
         if consumed.rows_affected() != 1 {
             return Err(invalid_link());
         }
-        let result = db::query(self.users.sql(
-            "UPDATE nuages_user SET password_hash = ?
-             WHERE id = ? AND active = 1 AND verified_email IS NOT NULL",
-        ))
-        .bind(hash)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        if result.rows_affected() != 1 {
-            return Err(invalid_link());
-        }
-        self.invalidate(&mut tx, id).await?;
-        let event = accounts::audit(&mut tx, Some(id), None, None, "password.reset").await?;
+        let event = if self.has_password_on(&mut tx, id).await? {
+            let result = db::query(self.users.sql(
+                "UPDATE nuages_user SET password_hash = ?
+                 WHERE id = ? AND active = 1 AND verified_email IS NOT NULL",
+            ))
+            .bind(hash)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            if result.rows_affected() != 1 {
+                return Err(invalid_link());
+            }
+            self.invalidate(&mut tx, id).await?;
+            accounts::audit(&mut tx, Some(id), None, None, "password.reset").await?
+        } else {
+            // A first password needs the same one-use mailbox proof. Neither
+            // path issues a session or changes a staff authenticator.
+            if self.verified_address_on(&mut tx, id).await?.is_none() {
+                return Err(invalid_link());
+            }
+            self.install_password_on(&mut tx, id, &hash).await?
+        };
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         event.committed();
         Ok(id)
