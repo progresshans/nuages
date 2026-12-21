@@ -199,8 +199,12 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     let ids = upgrade_tests::seed(&pool).await?;
     let installed = upgrade_tests::upgraded(base()).project(root.path())?;
     upgrade_tests::author(installed.migrations())?;
-    interrupt_transform(&pool, installed.migrations()).await?;
+    interrupt_transform(&pool, installed.migrations(), Stage::Purchase).await?;
     upgrade_tests::verify(&pool, &installed, ids).await?;
+    let installed = upgrade_tests::expanded(base()).project(root.path())?;
+    let high = upgrade_tests::expand(&pool, installed.migrations()).await?;
+    interrupt_transform(&pool, installed.migrations(), Stage::Organization).await?;
+    upgrade_tests::verify_expanded(&pool, &installed, high).await?;
     #[cfg(feature = "postgres")]
     #[allow(irrefutable_let_patterns)]
     if let Pool::Postgres(pg) = &pool {
@@ -327,7 +331,16 @@ fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result
     Ok(())
 }
 
-async fn interrupt_transform(pool: &Pool, migrations: &super::Migrations) -> Result<()> {
+enum Stage {
+    Purchase,
+    Organization,
+}
+
+async fn interrupt_transform(
+    pool: &Pool,
+    migrations: &super::Migrations,
+    stage: Stage,
+) -> Result<()> {
     let plan = Plan::compile(migrations.ready()?, pool.dialect())?;
     let batch = plan.batches.last().unwrap();
     match pool {
@@ -346,9 +359,12 @@ async fn interrupt_transform(pool: &Pool, migrations: &super::Migrations) -> Res
                     .await?;
             }
             tx.rollback().await?;
-            sqlx::query("SELECT old_reference FROM upgrade_purchase")
-                .fetch_one(p)
-                .await?;
+            sqlx::query(match stage {
+                Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
+                Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
+            })
+            .fetch_one(p)
+            .await?;
         }
         #[cfg(feature = "mysql")]
         Pool::MySql(p) => {
@@ -375,6 +391,41 @@ async fn interrupt_transform(pool: &Pool, migrations: &super::Migrations) -> Res
                     .await?
                     .contains("observed=1/")
             );
+
+            if matches!(stage, Stage::Organization) {
+                // Lose the connection at each DDL boundary. Each fresh reader
+                // must recognize exactly one step beyond the durable journal.
+                for (i, step) in batch.steps.iter().enumerate().skip(1) {
+                    let mut conn = p.acquire().await?;
+                    conn.close_on_drop();
+                    let current = super::mysql::catalog(&mut conn, &plan).await?;
+                    super::mysql::advance(&mut conn, batch.id, i, false, &current).await?;
+                    super::mysql::execute_step(
+                        &mut conn,
+                        step,
+                        &current,
+                        &current.hash()?,
+                        batch.id,
+                        i,
+                    )
+                    .await?;
+                    drop(conn);
+                    if let super::Target::Transform { edit, .. } = &step.target
+                        && edit.destination() == "verified"
+                    {
+                        raw(pool, "UPDATE upgrade_org SET verified=0").await?;
+                        assert!(matches!(
+                            pool.migrate(migrations, "apply").await,
+                            Err(Error::Schema(_))
+                        ));
+                        raw(pool, "UPDATE upgrade_org SET verified=1").await?;
+                    }
+                    let status = pool.migrate(migrations, "status").await?;
+                    assert!(status.contains(&format!("recorded={i}, observed={}/", i + 1)));
+                }
+                assert!(pool.migrate(migrations, "check").await.is_err());
+                return Ok(());
+            }
 
             // Interrupt again after adding the nullable column. A different
             // writer's non-null value must survive an attempted resume.

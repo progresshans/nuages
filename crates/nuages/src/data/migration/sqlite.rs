@@ -80,7 +80,13 @@ fn rebuild(
                 copies.push("?".into());
                 values.push(value.clone());
             }
-            None => copies.push(ident(&column.name)),
+            Some(Edit::FillBool { value, .. }) => {
+                // The bound values are strings. Compare as INTEGER in EXCEPT
+                // as well as inserting into the new STRICT table.
+                copies.push("CAST(? AS INTEGER)".into());
+                values.push(i64::from(*value).to_string());
+            }
+            Some(Edit::Widen { .. }) | None => copies.push(ident(&column.name)),
         }
     }
     let targets = targets.join(", ");

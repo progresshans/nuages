@@ -1,7 +1,11 @@
 //! InnoDB DDL implicitly commits. The durable journal describes the last
 //! verified prefix. A session lock spans commits, and an operation marker
 //! is installed atomically with each table, column or index.
-use super::super::{schema::ident, upgrade::Edit};
+use super::super::{
+    schema::{Column, ident},
+    upgrade::Edit,
+};
+use crate::data::Kind;
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 use std::collections::BTreeMap;
 
@@ -97,8 +101,8 @@ impl Step {
                 continue;
             }
             let (primary, effect) = match &self.target {
-                Target::Transform { edit, nullable } => {
-                    return self.transformed(catalog, before, edit, *nullable);
+                Target::Transform { edit, column } => {
+                    return self.transformed(catalog, before, edit, column);
                 }
                 Target::Table => (fact.kind == "table", true),
                 Target::Column(name) => (
@@ -137,7 +141,7 @@ impl Step {
         let destination = edit.destination();
         let source = match edit {
             Edit::Rename { from, .. } => from.as_str(),
-            Edit::Fill { .. } => destination,
+            _ => destination,
         };
         let old_check = constraint(&self.table, source);
         let new_check = constraint(&self.table, destination);
@@ -175,7 +179,7 @@ impl Step {
         catalog: &Catalog,
         before: &str,
         edit: &Edit,
-        nullable: bool,
+        expected: &Column,
     ) -> Result<bool> {
         let Some(next) = self.saved_key(catalog, edit) else {
             return Ok(false);
@@ -183,29 +187,41 @@ impl Step {
         let marker = self.transform_marker(catalog, before, edit, next)?;
         let name = edit.destination();
         let check = constraint(&self.table, name);
-        let mut column = false;
+        let mut column_found = false;
         let mut constraint_found = false;
+        let needs_check = expected.kind != Kind::Integer || expected.min.is_some();
         for f in catalog.0.iter().filter(|f| f.table == self.table) {
             if let Edit::Rename { from, .. } = edit
-                && f.kind == "column"
-                && f.name == *from
+                && ((f.kind == "column" && f.name == *from)
+                    || (f.kind == "constraint" && f.name == constraint(&self.table, from)))
             {
                 return Ok(false);
             }
             if f.kind == "column" && f.name == name {
                 let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
-                column = f.stamp == marker
-                    && meta[0] == "longtext"
-                    && meta[1] == if nullable { "YES" } else { "NO" }
-                    && meta[3].is_null()
-                    && meta[4] == "utf8mb4_0900_bin";
+                let storage = match expected.kind {
+                    Kind::Text => meta[0] == "longtext" && meta[4] == "utf8mb4_0900_bin",
+                    Kind::Integer | Kind::Bool => meta[0] == "bigint" && meta[4].is_null(),
+                    _ => false,
+                };
+                let default = match expected.default {
+                    Some(value) => meta[3] == if value { "1" } else { "0" },
+                    None => meta[3].is_null(),
+                };
+                column_found = f.stamp == marker
+                    && storage
+                    && default
+                    && meta[1] == if expected.nullable { "YES" } else { "NO" };
             }
             if f.kind == "constraint" && f.name == check {
                 let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
-                constraint_found = meta[0] == "CHECK" && meta[1] == "YES";
+                if meta[0] != "CHECK" || meta[1] != "YES" {
+                    return Ok(false);
+                }
+                constraint_found = true;
             }
         }
-        Ok(column && constraint_found)
+        Ok(column_found && constraint_found == needs_check)
     }
 }
 

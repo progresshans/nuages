@@ -45,7 +45,7 @@ pub(super) enum Target {
     Transform {
         edit: Edit,
         #[cfg(feature = "mysql")]
-        nullable: bool,
+        column: Column,
     },
 }
 
@@ -200,20 +200,26 @@ impl Plan {
 
 impl Step {
     pub fn backfill(&self, dialect: Dialect) -> Option<(String, String, &str)> {
-        let Target::Transform {
-            edit: Edit::Fill { field, value },
-            ..
-        } = &self.target
-        else {
+        let Target::Transform { edit, .. } = &self.target else {
             return None;
         };
-        let table = ident(&self.table);
-        let column = ident(field);
-        let parameter = if dialect == Dialect::Postgres {
-            "$1"
-        } else {
-            "?"
+        // The migration runner binds text. Cast the two boolean literals to
+        // the physical integer type for both the update and its verification.
+        let pg = dialect == Dialect::Postgres;
+        let (value, parameter) = match edit {
+            Edit::Fill { value, .. } => (value.as_str(), if pg { "$1" } else { "?" }),
+            Edit::FillBool { value, .. } => (
+                if *value { "1" } else { "0" },
+                if pg {
+                    "$1::text::bigint"
+                } else {
+                    "CAST(? AS SIGNED)"
+                },
+            ),
+            _ => return None,
         };
+        let table = ident(&self.table);
+        let column = ident(edit.destination());
         let update = format!("UPDATE {table} SET {column}={parameter} WHERE {column} IS NULL");
         let check = format!(
             "SELECT 1 FROM {table} WHERE {column} IS NULL OR {column}<>{parameter} LIMIT 1"
@@ -466,9 +472,10 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
     let target = Target::Transform {
         edit: edit.clone(),
         #[cfg(feature = "mysql")]
-        nullable: column.nullable,
+        column: column.clone(),
     };
     let (definition, check) = definition(dialect, t, column)?;
+    let checked = check.is_some();
     let tail = check.map(|c| format!(", ADD {c}")).unwrap_or_default();
     match edit {
         Edit::Rename { from, .. } => {
@@ -477,7 +484,7 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
             if dialect == Dialect::Postgres {
                 let sql = format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}");
                 steps.push(Step::new(dialect, &t.name, target, &sql, ""));
-                if column.max_len.is_some() {
+                if checked {
                     let constraint = constraint(&t.name, &column.name);
                     let sql = format!(
                         "ALTER TABLE {table} RENAME CONSTRAINT {previous} TO {}",
@@ -493,18 +500,33 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
                 }
             } else {
                 // MySQL requires the old CHECK to be dropped in this same DDL.
-                let head = format!(
-                    "ALTER TABLE {table} DROP CHECK {previous}, CHANGE COLUMN {old} {definition}"
-                );
+                let drop = if checked {
+                    format!("DROP CHECK {previous}, ")
+                } else {
+                    String::new()
+                };
+                let head = format!("ALTER TABLE {table} {drop}CHANGE COLUMN {old} {definition}");
                 steps.push(Step::new(dialect, &t.name, target, &head, &tail));
             }
         }
-        Edit::Fill { field, .. } => {
-            let (ty, algorithm) = if dialect == Dialect::Postgres {
-                ("TEXT COLLATE \"C\"", "")
+        Edit::Widen { field } => {
+            let previous = ident(&constraint(&t.name, field));
+            let head = if dialect == Dialect::Postgres {
+                format!("ALTER TABLE {table} DROP CONSTRAINT {previous}")
             } else {
-                ("LONGTEXT COLLATE utf8mb4_0900_bin", ", ALGORITHM=INSTANT")
+                // Keep the recovery marker and the replacement CHECK in one DDL.
+                format!("ALTER TABLE {table} DROP CHECK {previous}, MODIFY COLUMN {definition}")
             };
+            steps.push(Step::new(dialect, &t.name, target, &head, &tail));
+        }
+        Edit::Fill { field, .. } | Edit::FillBool { field, .. } => {
+            let pg = dialect == Dialect::Postgres;
+            let ty = match column.kind {
+                Kind::Bool => "BIGINT",
+                _ if pg => "TEXT COLLATE \"C\"",
+                _ => "LONGTEXT COLLATE utf8mb4_0900_bin",
+            };
+            let algorithm = if pg { "" } else { ", ALGORITHM=INSTANT" };
             let add = format!("ALTER TABLE {table} ADD COLUMN {new} {ty}");
             steps.push(Step::new(
                 dialect,
@@ -513,8 +535,15 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
                 &add,
                 algorithm,
             ));
-            let enforce = if dialect == Dialect::Postgres {
-                format!("ALTER TABLE {table} ALTER COLUMN {new} SET NOT NULL")
+            let enforce = if pg {
+                let mut sql = format!("ALTER TABLE {table} ALTER COLUMN {new} SET NOT NULL");
+                if let Some(value) = column.default {
+                    sql.push_str(&format!(
+                        ", ALTER COLUMN {new} SET DEFAULT {}",
+                        i64::from(value)
+                    ));
+                }
+                sql
             } else {
                 format!("ALTER TABLE {table} MODIFY COLUMN {definition}")
             };
