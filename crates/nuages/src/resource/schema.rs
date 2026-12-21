@@ -2,6 +2,7 @@
 //! model's upper bounds stay on the original typed column.
 use super::{Column, Field, Kind, Policy, Resource};
 use crate::{Error, Form, Result, forms::valid_name};
+use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     marker::PhantomData,
@@ -138,6 +139,27 @@ impl<M> Schema<M> {
         }
         self
     }
+
+    /// Add optional read-only text to this resource. Inputs are the selected
+    /// response names after aliases. The function receives just those values,
+    /// after row, field and nested policies. A missing or null input skips the
+    /// function. Return None to omit the result. Use a pure function of the
+    /// provided values, without I/O or side effects.
+    pub fn computed_text(
+        mut self,
+        name: &'static str,
+        label: &'static str,
+        inputs: &'static [&'static str],
+        compute: fn(&Value) -> Option<String>,
+    ) -> Self {
+        self.rules.computed.push(ComputedText {
+            name,
+            label,
+            inputs,
+            compute,
+        });
+        self
+    }
     pub fn create_inputs(mut self, form: Form) -> Self {
         if self.rules.create.replace(form).is_some() {
             self.rules.duplicate = Some("create inputs")
@@ -151,15 +173,47 @@ impl<M> Schema<M> {
         self
     }
 }
+
+struct ComputedText {
+    name: &'static str,
+    label: &'static str,
+    inputs: &'static [&'static str],
+    compute: fn(&Value) -> Option<String>,
+}
+
+impl ComputedText {
+    fn evaluate(&self, projected: &Value) -> Option<String> {
+        let mut selected = Map::new();
+        for &name in self.inputs {
+            let value = projected.get(name).filter(|v| !v.is_null())?;
+            selected.insert(name.into(), value.clone());
+        }
+        (self.compute)(&Value::Object(selected))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Rules {
     declared: bool,
     columns: BTreeMap<&'static str, (&'static Field, FieldOptions)>,
     create: Option<Form>,
     update: Option<Form>,
+    computed: Vec<ComputedText>,
     pub(super) duplicate: Option<&'static str>,
 }
 impl Rules {
+    pub(crate) fn computed_texts(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+        self.computed.iter().map(|c| (c.name, c.label))
+    }
+
+    pub(super) fn compute(&self, projected: &mut Value) {
+        for text in &self.computed {
+            if let Some(value) = text.evaluate(projected) {
+                projected[text.name] = Value::String(value);
+            }
+        }
+    }
+
     pub(crate) fn options(&self, f: &Field) -> FieldOptions {
         self.columns
             .get(f.name)
@@ -179,6 +233,36 @@ impl Rules {
             self.update.as_ref()
         }
     }
+}
+
+// HTML owns these keys. Projected values cannot supply a URL, revision
+// or permission; the renderer fills them after evaluating the policy.
+pub(super) const CONTROLS: &[&str] = &[
+    "action_url",
+    "edit_url",
+    "delete_url",
+    "detail_url",
+    "cover_url",
+    "cover_delete_url",
+    "cover",
+    "selectable",
+    "version",
+];
+
+fn output_name(name: &str) -> bool {
+    valid_name(name)
+        && !CONTROLS.contains(&name)
+        && !matches!(
+            name,
+            "id" | "page"
+                | "q"
+                | "lang"
+                | "result"
+                | "display_fields"
+                | "display_label"
+                | "can_edit"
+                | "can_delete"
+        )
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
@@ -227,23 +311,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if let Some(alias) = options.alias {
                 if f.kind.is_key()
                     || f.kind == Kind::Revision
-                    || !valid_name(alias)
-                    || matches!(
-                        alias,
-                        "id" | "page"
-                            | "q"
-                            | "lang"
-                            | "result"
-                            | "display_fields"
-                            | "display_label"
-                            | "action_url"
-                            | "edit_url"
-                            | "delete_url"
-                            | "cover_url"
-                            | "cover"
-                            | "can_edit"
-                            | "can_delete"
-                    )
+                    || !output_name(alias)
                     || alias != f.name && !names.insert(alias)
                 {
                     return Err(bad("has an invalid or colliding external name"));
@@ -259,6 +327,30 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             {
                 return Err(bad(
                     "has incompatible text options or would widen its storage bound",
+                ));
+            }
+        }
+        for text in &rules.computed {
+            if !output_name(text.name) || !names.insert(text.name) || text.label.trim().is_empty() {
+                return Err(invalid(
+                    text.name,
+                    "needs a distinct output name and nonempty label",
+                ));
+            }
+            // Only actual projected columns can be inputs. This excludes
+            // computed siblings, write-only extras and unselected columns.
+            let mut seen = BTreeSet::new();
+            if text.inputs.is_empty()
+                || text.inputs.iter().any(|&source| {
+                    !seen.insert(source)
+                        || !M::FIELDS
+                            .iter()
+                            .any(|f| self.readable(f) && rules.name(f) == source)
+                })
+            {
+                return Err(invalid(
+                    text.name,
+                    "needs distinct readable fields by their response names",
                 ));
             }
         }
@@ -279,7 +371,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .collect::<Vec<_>>();
             for extra in &form.fields {
                 if names.contains(extra.field.name) {
-                    return Err(invalid(extra.field.name, "would shadow a model field"));
+                    return Err(invalid(extra.field.name, "would shadow a resource field"));
                 }
             }
             form.validate(&sources)?;

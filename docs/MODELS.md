@@ -162,6 +162,10 @@ schema!(NameOnly for Speaker, fields(name), read_only);
 
 let talks = Resource::<Talk>::new()
     .api("/api/talks/")
+    .with_schema(Schema::new().computed_text(
+        "listing", "발표", &["title", "speaker"], |row| {
+            Some(format!("{} · {}", row["title"].as_str()?, row["speaker"]["name"].as_str()?))
+        }))
     .nested(Talk::SPEAKER, Resource::<Speaker>::new()
         .schema::<NameOnly>()
         .narrow(|_| Speaker::LISTED.eq(true)));
@@ -170,6 +174,12 @@ let talks = Resource::<Talk>::new()
 발표자가 보이면 `"speaker": {"name": "Jo"}`를 반환한다. 외래키가 없거나 자식의 행·필드 정책으로 공개할 내용이 없으면 `null`로 응답한다. 부모 정책에서 `speaker`를 숨기면 그 항목 자체를 생략한다. 자식에게 독립 URL이나 쓰기 권한이 생기지 않는다. 쓰기가 가능한 부모에서는 중첩하는 관계를 읽기 전용으로 선언한다.
 
 다음 단계가 필요하면 자식에 다시 `.nested(...)`를 등록한다. [읽기 구현](../crates/nuages/src/resource/nested.rs)은 각 단계의 키를 모아 같은 연결에서 DB 인자 한도에 맞춰 조회한다. 자동 HTML과 관리자, JSON, 사용자 지정 목록과 OpenAPI가 같은 공개 선언을 쓴다. 관계를 함께 변경하는 업무에는 별도 명령이 필요하다.
+
+### 공개한 값으로 텍스트 계산하기
+
+위 `computed_text`는 제목과 발표자 이름을 합쳐 `listing`을 만든다. 함수는 [행·필드 권한을 적용한 응답](../crates/nuages/src/resource/read.rs)에서 선언한 입력만 받는다. 별칭을 썼다면 `title` 대신 `headline`처럼 실제 응답 이름을 지정한다. 입력이 빠지거나 `null`이면 함수 호출을 건너뛴다. 중첩 객체에서 이름이 가려진 경우처럼 함수가 `None`을 반환해도 결과를 생략한다. 같은 입력에 같은 결과를 주도록 DB 조회나 외부 작업 없이 작성한다.
+
+결과는 해당 리소스의 일반 HTML 목록·상세와 JSON, 직접 작성한 목록에 적용된다. OpenAPI에는 선택적인 읽기 전용 문자열로 표시한다. 입력 폼, 저장 열, 관리자 열은 추가하지 않는다. [선언 검사](../crates/nuages/tests/storage/contracts.rs)는 저장 필드·별칭·추가 입력·화면 제어 키와 겹치는 이름, 비공개 열이나 다른 계산 필드에 의존하는 구성을 거부한다.
 
 ### 모델 없는 입력 폼
 

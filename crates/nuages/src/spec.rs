@@ -340,6 +340,14 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
             required.push(name);
         }
     }
+    if shape == Shape::Read {
+        for (name, label) in fields.rules.computed_texts() {
+            properties.insert(
+                name.into(),
+                json!({"type":"string","title":label,"readOnly":true}),
+            );
+        }
+    }
     let extras = match shape {
         Shape::Create(_) => fields.rules.inputs(true),
         Shape::Patch => fields.rules.inputs(false),
