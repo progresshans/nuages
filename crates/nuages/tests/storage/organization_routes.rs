@@ -352,6 +352,9 @@ impl Offices {
         user.get(&format!("/review/{}/stories/pages/brief/", self.b))
             .await?
             .expect_status(404);
+        user.get(&format!("/review/{}/sessions/edit-list/", self.b))
+            .await?
+            .expect_status(404);
         user.get(&api(self.a)).await?.expect_status(404);
         assert_eq!(
             user.get(&api(self.b)).await?.expect_status(200).json()?["items"],
@@ -674,6 +677,12 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         user.get(&format!("/review/{a}/stories/pages/brief/"))
             .await?
             .expect_status(404);
+        user.post_form(
+            &format!("/review/{a}/sessions/edit-list/"),
+            &[("selected", "1:1"), ("row:1:capacity", "12")],
+        )
+        .await?
+        .expect_status(404);
         user.post_form(
             &format!("/places/{a}/stories/{id}/edit/"),
             &[("title", "Blocked"), ("version", "3")],

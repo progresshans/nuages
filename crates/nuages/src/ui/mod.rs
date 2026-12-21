@@ -17,6 +17,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("parts.html", include_str!("parts.html")),
     ("list.html", include_str!("list.html")),
     ("admin.html", include_str!("admin.html")),
+    ("admin_edit_list.html", include_str!("admin_edit_list.html")),
     ("admin_history.html", include_str!("admin_history.html")),
     ("admin_detail.html", include_str!("admin_detail.html")),
     ("admin_filters.html", include_str!("admin_filters.html")),
@@ -125,6 +126,13 @@ impl Renderer {
         let form;
         let context = if matches!(name, "form.html" | "nuages/form.html") {
             form = bind_form(context)?;
+            &form
+        } else if matches!(name, "admin_edit_list.html" | "nuages/admin_edit_list.html") {
+            let mut list = context.clone();
+            for row in list["rows"].as_array_mut().ok_or(Error::Internal)? {
+                *row = bind_form(row)?;
+            }
+            form = list;
             &form
         } else {
             context

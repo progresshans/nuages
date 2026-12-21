@@ -24,6 +24,8 @@ mod hidden_controls;
 mod http_contract;
 #[path = "../../../../examples/testing/isolated.rs"]
 mod isolated;
+#[cfg(all(feature = "sqlite", feature = "html"))]
+mod list_edit;
 mod login;
 mod nested;
 mod nested_reads;

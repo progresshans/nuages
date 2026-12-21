@@ -83,6 +83,17 @@ fn text(key: &str, english: bool) -> &str {
         "latest" => ("최근 게시글", "Latest posts"),
         "admin" => ("글 관리", "Manage posts"),
         "login" => ("로그인", "Sign in"),
+        "list_edit" => ("목록 편집", "Edit records"),
+        "save_selected" => ("선택한 항목 저장", "Save selected records"),
+        "list_edit_help" => (
+            "이 페이지에서 저장할 항목을 선택하세요. 선택한 항목은 함께 저장됩니다. 선택하지 않은 항목의 입력은 버려집니다.",
+            "Select the records to save on this page. They will be saved together. Edits to unchecked records will be discarded.",
+        ),
+        "list_edit_failed" => ("저장된 항목이 없습니다.", "No records were saved."),
+        "no_list_edits" => (
+            "이 페이지에서 편집할 수 있는 항목이 없습니다.",
+            "No records on this page can be edited.",
+        ),
         "github_connection" => ("GitHub 연결", "GitHub connection"),
         "github_login" => ("GitHub로 로그인", "Sign in with GitHub"),
         "github_continue" => ("GitHub에서 계속", "Continue on GitHub"),

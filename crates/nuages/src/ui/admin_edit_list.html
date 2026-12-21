@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% set section = "admin" %}
+{% block title %}{{ t("list_edit") }}{% endblock %}
+{% block main %}
+<a class="back" href="{{ back|local_url }}">{{ ui.icon("back") }}{{ t("admin") }}</a>
+<h1>{{ t("list_edit") }}</h1>
+{% if failed %}
+<section class="errors" role="alert" tabindex="-1" autofocus>
+  <h2>{{ t("list_edit_failed") }}</h2>
+  <a href="#row-{{ failed }}">{{ t("edit") }} #{{ failed }}</a>
+  <ul>{% for error in errors %}<li data-code="{{ error.code }}">{{ ui.message(error) }}</li>{% endfor %}</ul>
+  <a href="{{ action|local_url }}">{{ t("reload") }}</a>
+</section>
+{% endif %}
+{% if rows %}
+<p id="edit-help">{{ t("list_edit_help") }}</p>
+{# The browser cannot limit required-field validation to checked rows. #}
+<form class="fields" method="post" action="{{ action|local_url }}" aria-describedby="edit-help" novalidate>
+  {{ ui.csrf_input() }}
+  {% for row in rows %}
+  <fieldset id="row-{{ row.id }}" class="record-edit" tabindex="-1">
+    <legend>
+      <label><input type="checkbox" name="selected" value="{{ row.id }}:{{ row.version }}"{% if row.checked %} checked{% endif %}>
+        {{ t("select") }} <bdi>#{{ row.id }}</bdi>
+        {% if row.caption %}<bdi>{{ row.caption }}</bdi>{% endif %}
+      </label>
+    </legend>
+    <div>
+      {% with fields = row.fields, values = row.values, errors = errors if row.id == failed else [], field_prefix = 'row:' ~ row.id ~ ':' %}
+      {% include "fields.html" %}
+      {% endwith %}
+    </div>
+  </fieldset>
+  {% endfor %}
+  <div class="form-actions">
+    <button class="button" type="submit">{{ t("save_selected") }}</button>
+    <a class="quiet" href="{{ back|local_url }}">{{ t("cancel") }}</a>
+  </div>
+</form>
+{% else %}
+<p class="empty">{{ t("no_list_edits") }}</p>
+{% endif %}
+{{ ui.pager() }}
+{% endblock %}

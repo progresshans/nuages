@@ -7,6 +7,7 @@ mod command;
 #[cfg(feature = "images")]
 mod covers;
 mod http;
+mod list_edit;
 mod listing;
 mod nested;
 mod organization;
@@ -154,6 +155,7 @@ pub struct Admin<M> {
     history: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
+    list_edit: Vec<&'static Field>,
     listing: listing::Settings,
     pickers: Vec<picker::Picker>,
     actions: Vec<Action>,
@@ -172,6 +174,7 @@ impl<M> Admin<M> {
             history: false,
             list: "admin.html",
             columns: vec![],
+            list_edit: vec![],
             listing: listing::Settings::default(),
             pickers: vec![],
             actions: vec![],
@@ -496,6 +499,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(fail("read-only admin cannot declare actions"));
             }
             self.validate_listing(admin)?;
+            self.validate_list_edit(admin)?;
             if !admin.bulk.is_empty() && Self::revision().is_none() {
                 return Err(fail("bulk changes require a revision"));
             }
