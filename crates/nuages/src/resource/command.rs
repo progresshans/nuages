@@ -11,20 +11,21 @@ use crate::{
 };
 
 pub(super) enum Mutation<'a> {
-    Create,
-    Edit,
+    Create(&'a Fields),
+    Edit(&'a Fields),
     Delete,
-    Transition,
+    Transition(Action, &'a Fields),
     #[cfg(feature = "images")]
     Attach(&'a crate::media::Staged),
     #[cfg(feature = "images")]
     Detach,
-    Bulk(&'a Fields),
 }
 
 pub(super) struct Changed {
     pub id: ObjectId,
     pub data: Value,
+    #[cfg(feature = "images")]
+    media_changed: bool,
     #[cfg(feature = "images")]
     pub revision: Option<crate::data::Revision>,
 }
@@ -39,11 +40,34 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         mutation: Mutation<'_>,
         admin: bool,
     ) -> Result<Changed> {
+        ctx.require_user()?;
+        let tx = ctx.state.transaction().await?;
+        let (tx, result) = self.stage(tx, ctx, id, mutation, admin).await?;
+        tx.commit().await?;
+        #[cfg(feature = "images")]
+        if result.media_changed
+            && let Some(media) = ctx.state.media.values().next()
+            && let Err(e) = media.cleanup().await
+        {
+            tracing::warn!(code = e.code(), "retired media cleanup deferred");
+        }
+        Ok(result)
+    }
+
+    /// Stage one complete authorized change without owning the commit. A
+    /// failed step drops the transaction and every previously staged effect.
+    pub(super) async fn stage(
+        &self,
+        mut tx: crate::data::Transaction,
+        ctx: &Context,
+        id: Option<M::Id>,
+        mutation: Mutation<'_>,
+        admin: bool,
+    ) -> Result<(crate::data::Transaction, Changed)> {
         if self.read_only {
             return Err(Error::Method);
         }
         ctx.require_user()?;
-        let mut tx = ctx.state.transaction().await?;
         let actor = self.authorize_write(ctx, &mut tx).await?;
         if admin && !self.manages(Some(&actor)) {
             return Err(Error::Forbidden);
@@ -52,11 +76,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         #[cfg(feature = "images")]
         let mut media_changed = matches!(mutation, Mutation::Attach(_) | Mutation::Detach);
         let (key, action, fields, rev, deleted, notify) = match mutation {
-            Mutation::Create => {
+            Mutation::Create(input) => {
                 if !self.can_create(Some(&actor)) {
                     return Err(Error::Forbidden);
                 }
-                let values = self.bind(&actor, None, &ctx.data, ctx.form)?;
+                let values = self.bind(&actor, None, input, ctx.form)?;
                 self.check_relations(tx.connection_mut(), &actor, &values)
                     .await?;
                 let fields = values
@@ -80,9 +104,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let current = query.get_for_update(tx.connection_mut(), id).await?;
                 let action = match mutation {
                     Mutation::Delete => Action::Delete,
-                    Mutation::Transition | Mutation::Bulk(_) => {
-                        self.transition.as_ref().ok_or(Error::NotFound)?.action
-                    }
+                    Mutation::Transition(action, _) => action,
                     _ => Action::Edit,
                 };
                 if !current.allows(&actor, action) {
@@ -90,7 +112,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 let mut is_text = ctx.form;
                 let incoming = match mutation {
-                    Mutation::Bulk(item) => item,
+                    Mutation::Transition(_, item) | Mutation::Edit(item) => item,
                     Mutation::Delete if !ctx.form => {
                         is_text = true;
                         &ctx.query
@@ -116,7 +138,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     if ctx.form { "version" } else { field.name }
                 });
-                if !matches!(mutation, Mutation::Edit) {
+                if !matches!(mutation, Mutation::Edit(_)) {
                     input::only(incoming, revision.as_slice())?;
                 }
                 let version = expected(incoming, is_text, revision)?;
@@ -137,7 +159,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     (id, "delete", vec![], version, true, false)
                 } else {
                     let (action_name, submitted, updated, notify) =
-                        if matches!(mutation, Mutation::Edit) {
+                        if matches!(mutation, Mutation::Edit(_)) {
                             let inputs = self.bind(&actor, Some(&current), incoming, ctx.form)?;
                             self.check_relations(tx.connection_mut(), &actor, &inputs)
                                 .await?;
@@ -151,12 +173,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                             ("edit", fields, updated, self.writers.notify_edit)
                         } else {
                             let (action_name, values, notify) = match mutation {
-                                Mutation::Transition | Mutation::Bulk(_) => {
-                                    let op = self.transition.as_ref().ok_or(Error::NotFound)?;
+                                Mutation::Transition(_, _) => {
+                                    let op = self.operation(action)?;
                                     (
                                         action.name(),
                                         (op.apply)(&current)?,
-                                        self.notify == Some(action),
+                                        self.notify.contains(&action),
                                     )
                                 }
                                 #[cfg(feature = "images")]
@@ -226,19 +248,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 Err(other) => return Err(other),
             }
         };
-        tx.commit().await?;
-        #[cfg(feature = "images")]
-        if media_changed
-            && let Some(media) = ctx.state.media.values().next()
-            && let Err(e) = media.cleanup().await
-        {
-            tracing::warn!(code = e.code(), "retired media cleanup deferred");
-        }
-        Ok(Changed {
-            id: key.object_id(),
-            data,
-            #[cfg(feature = "images")]
-            revision: rev,
-        })
+        Ok((
+            tx,
+            Changed {
+                #[cfg(feature = "images")]
+                media_changed,
+                id: key.object_id(),
+                data,
+                #[cfg(feature = "images")]
+                revision: rev,
+            },
+        ))
     }
 }

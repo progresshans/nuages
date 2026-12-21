@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use axum::http::Method;
 use serde_json::{Value, json};
 
-use super::{Action, Policy, Resource, command::Mutation, organization::Read};
+use super::{Action, Policy, Resource, actions::Batch, command::Mutation, organization::Read};
 use crate::{
     Error, Result,
     app::Registry,
@@ -25,8 +25,8 @@ enum View {
     Create,
     Update,
     Delete,
-    Transition,
-    Bulk,
+    Transition(Action),
+    Bulk(Batch),
     #[cfg(feature = "images")]
     Cover(super::covers::Route),
 }
@@ -136,15 +136,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         V::Delete,
                     ),
                 ]);
-                if let Some(op) = &self.transition {
+                for op in &self.transitions {
                     let path = format!("{{id}}/{}/", op.slug);
                     registry.endpoints.push(route(
                         H::POST,
                         &path,
                         op.slug,
                         Json,
-                        Some(Operation::Action(fields)),
-                        V::Transition,
+                        Some(Operation::Action(fields.clone())),
+                        V::Transition(op.action),
                     ));
                 }
             }
@@ -193,27 +193,27 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     route(H::POST, "{id}/change/", "update", Form, None, V::Update),
                 ]);
             }
-            if let Some(op) = &self.transition {
-                if admin.action.is_some() {
-                    registry.endpoints.push(route(
-                        H::POST,
-                        &format!("{{id}}/{}/", op.slug),
-                        "action",
-                        Form,
-                        None,
-                        V::Transition,
-                    ));
-                }
-                if admin.bulk.is_some() {
-                    registry.endpoints.push(route(
-                        H::POST,
-                        &format!("{}-selected/", op.slug),
-                        "bulk",
-                        Selection,
-                        None,
-                        V::Bulk,
-                    ));
-                }
+            for &action in &admin.actions {
+                let op = self.operation(action)?;
+                registry.endpoints.push(route(
+                    H::POST,
+                    &format!("{{id}}/{}/", op.slug),
+                    &admin.route(false, op),
+                    Form,
+                    None,
+                    V::Transition(action),
+                ));
+            }
+            for &mode in &admin.bulk {
+                let op = self.operation(mode.action)?;
+                registry.endpoints.push(route(
+                    H::POST,
+                    &format!("{}-selected/", op.slug),
+                    &admin.route(true, op),
+                    Selection,
+                    None,
+                    V::Bulk(mode),
+                ));
             }
         }
         #[cfg(feature = "images")]
@@ -287,14 +287,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             View::Detail => self.detail(&mut ctx, id.ok_or(Error::NotFound)?).await,
             View::New | View::Edit => self.form(&mut ctx, id, admin, None).await,
-            View::Bulk => {
+            View::Bulk(batch) => {
                 // Check before rendering results. Each submitted change will
                 // check again under its own lock before touching the object.
                 drop(self.member_snapshot(&mut ctx, true).await?);
                 if !self.manages(ctx.actor()) {
                     return Err(Error::Forbidden);
                 }
-                self.bulk(&ctx).await
+                self.bulk(&ctx, batch).await
             }
             #[cfg(feature = "images")]
             View::Cover(route) => {
@@ -303,10 +303,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             _ => {
                 let mutation = match view {
-                    View::Create => Mutation::Create,
-                    View::Update => Mutation::Edit,
+                    View::Create => Mutation::Create(&ctx.data),
+                    View::Update => Mutation::Edit(&ctx.data),
                     View::Delete => Mutation::Delete,
-                    View::Transition => Mutation::Transition,
+                    View::Transition(action) => Mutation::Transition(action, &ctx.data),
                     _ => return Err(Error::Method),
                 };
                 let outcome = self.change(&ctx, id, mutation, admin).await;
@@ -403,9 +403,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             urls["admin"] = self.link(ctx, "admin", "list", None)?.into();
             if self.manages(ctx.actor()) && self.can_create(ctx.actor()) {
                 urls["add"] = self.link(ctx, "admin", "add", None)?.into();
-            }
-            if self.manages(ctx.actor()) && self.admin.as_ref().is_some_and(|a| a.bulk.is_some()) {
-                urls["bulk"] = self.link(ctx, "admin", "bulk", None)?.into();
             }
         }
         Ok(layout)
@@ -514,24 +511,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.pages.is_some() && model.allows(actor, Action::Delete) {
             out["delete_url"] = self.link(ctx, "page", "delete", id)?.into();
         }
-        if self.manages(Some(actor))
-            && self
-                .admin
-                .as_ref()
-                .and_then(|cfg| cfg.bulk)
-                .is_some_and(|op| model.allows(actor, op))
-        {
-            out["selectable"] = true.into();
-        }
-        if self.manages(Some(actor))
-            && self
-                .admin
-                .as_ref()
-                .and_then(|cfg| cfg.action)
-                .is_some_and(|op| model.allows(actor, op))
-        {
-            out["action_url"] = self.link(ctx, "admin", "action", id)?.into();
-        }
+        self.action_controls(ctx, model, &mut out)?;
         Ok(out)
     }
 
@@ -676,6 +656,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .collect::<Vec<_>>()
             .into();
         let flag = self.present_listing(ctx, admin, &mut layout);
+        if admin {
+            self.batch_controls(ctx, &rows.items, &mut layout)?;
+        }
         let mut items = Vec::with_capacity(rows.items.len());
         for item in rows.items {
             let out = self.decorate(ctx, &item.row, admin, item.html(self, ctx))?;
@@ -700,7 +683,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             layout["admin_pages"] = self.admin_links(ctx)?.into();
         }
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
-            layout["results"] = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
+            let receipt = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
+            if !receipt.is_null() {
+                layout["results"] = receipt["items"].clone();
+                layout["result_label"] = receipt["label"].clone();
+                layout["result_publishing"] = receipt["publishing"].clone();
+            }
         }
         let url = |page: u32| super::listing::url(ctx, "page", &page.to_string());
         if page > 1 {
@@ -791,7 +779,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx.render("form.html", layout, error.map_or(200, Error::status))
     }
 
-    async fn bulk(&self, ctx: &Context) -> Result<Response> {
+    async fn bulk(&self, ctx: &Context, mode: Batch) -> Result<Response> {
         input::only(&ctx.data, &["selected"])?;
         let selected = ctx
             .data
@@ -813,28 +801,76 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             input::positive_int(version)?;
             batch.push((id, version));
         }
+        let op = self.operation(mode.action)?;
         let mut results = vec![];
         let mut failures = crate::operations::log::Batch::default();
-        for (id, version) in batch {
-            let mut input = input::Fields::new();
-            input.insert("version".into(), version.into());
-            let code = match self
-                .change(ctx, Some(id), Mutation::Bulk(&input), true)
-                .await
-            {
-                Ok(_) => self.success_code(),
-                Err(e) => {
-                    failures.reject(&e);
-                    e.code()
+        let input = |version: &str| {
+            let mut fields = input::Fields::new();
+            fields.insert("version".into(), version.into());
+            fields
+        };
+        if mode.atomic {
+            // Lock in key order even if two operators selected the same
+            // objects in opposite orders. Report in the submitted order.
+            let mut ordered = batch.clone();
+            ordered.sort_by_key(|(id, _)| id.object_id());
+            let mut tx = Some(ctx.state.transaction().await?);
+            let mut failure = None;
+            for (id, version) in ordered {
+                match self
+                    .stage(
+                        tx.take().ok_or(Error::Internal)?,
+                        ctx,
+                        Some(id),
+                        Mutation::Transition(mode.action, &input(version)),
+                        true,
+                    )
+                    .await
+                {
+                    Ok((next, _)) => tx = Some(next),
+                    Err(err) => {
+                        failures.reject(&err);
+                        failure = Some((id.object_id(), err.code()));
+                        break;
+                    }
                 }
-            };
-            results.push(json!({"id":id,"code":code}));
+            }
+            if let Some(tx) = tx {
+                tx.commit().await?;
+            }
+            for (id, _) in batch {
+                let code = match failure {
+                    Some((failed, code)) if failed == id.object_id() => code,
+                    Some(_) => "rolled_back",
+                    None => self.success_code(op),
+                };
+                results.push(json!({"id":id,"code":code}));
+            }
+        } else {
+            for (id, version) in batch {
+                let code = match self
+                    .change(
+                        ctx,
+                        Some(id),
+                        Mutation::Transition(mode.action, &input(version)),
+                        true,
+                    )
+                    .await
+                {
+                    Ok(_) => self.success_code(op),
+                    Err(e) => {
+                        failures.reject(&e);
+                        e.code()
+                    }
+                };
+                results.push(json!({"id":id,"code":code}));
+            }
         }
         ctx.state.remember(
             ctx.require_user()?,
             self.name,
             &ctx.id,
-            Value::Array(results),
+            json!({"items":results, "label":self.action_label(op), "publishing":self.publishing(op)}),
         )?;
         let mut response = Response::redirect(&format!(
             "{}?result={}",

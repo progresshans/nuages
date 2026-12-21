@@ -1,5 +1,6 @@
 //! One registered resource owns the model policy, allowed inputs and routes.
 //! The model and the app do not depend on a particular HTTP or SQL backend.
+mod actions;
 mod admin_page;
 pub(crate) mod bind;
 mod command;
@@ -155,9 +156,10 @@ pub struct Admin<M> {
     columns: Vec<&'static Field>,
     listing: listing::Settings,
     pickers: Vec<picker::Picker>,
-    action: Option<Action>,
-    bulk: Option<Action>,
-    action_label: Option<&'static str>,
+    actions: Vec<Action>,
+    bulk: Vec<actions::Batch>,
+    last_action: Option<Action>,
+    labels: std::collections::BTreeMap<&'static str, &'static str>,
     _model: PhantomData<fn() -> M>,
 }
 
@@ -172,9 +174,10 @@ impl<M> Admin<M> {
             columns: vec![],
             listing: listing::Settings::default(),
             pickers: vec![],
-            action: None,
-            bulk: None,
-            action_label: None,
+            actions: vec![],
+            bulk: vec![],
+            last_action: None,
+            labels: Default::default(),
             _model: PhantomData,
         }
     }
@@ -201,17 +204,35 @@ impl<M> Admin<M> {
         self
     }
     pub fn action(mut self, a: Action) -> Self {
-        self.action = Some(a);
+        self.actions.push(a);
+        self.last_action = Some(a);
         self
     }
     /// Human-readable label for the registered transition in this admin.
     /// Without an override a generic resource displays the action slug.
     pub fn action_label(mut self, label: &'static str) -> Self {
-        self.action_label = Some(label);
+        self.labels.insert(
+            self.last_action.map(Action::name).unwrap_or_default(),
+            label,
+        );
         self
     }
     pub fn bulk_action(mut self, a: Action) -> Self {
-        self.bulk = Some(a);
+        self.bulk.push(actions::Batch {
+            action: a,
+            atomic: false,
+        });
+        self.last_action = Some(a);
+        self
+    }
+    /// Apply a selection as a single unit. A failed record cancels all
+    /// writes, audits and notifications in this selection.
+    pub fn atomic_bulk_action(mut self, action: Action) -> Self {
+        self.bulk.push(actions::Batch {
+            action,
+            atomic: true,
+        });
+        self.last_action = Some(action);
         self
     }
 }
@@ -235,9 +256,8 @@ pub struct Resource<M, Site = ()> {
     flag: Option<&'static Field>,
     order: Option<Order<M>>,
     size: u32,
-    transition: Option<Operation<M>>,
-    extra_action: bool,
-    notify: Option<Action>,
+    transitions: Vec<Operation<M>>,
+    notify: Vec<Action>,
     projection: Option<&'static [&'static str]>,
     nested: Vec<nested::Nested>,
     rules: Arc<Rules>,
@@ -271,9 +291,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             flag: None,
             order: None,
             size: 20,
-            transition: None,
-            extra_action: false,
-            notify: None,
+            transitions: vec![],
+            notify: vec![],
             projection: None,
             nested: Vec::new(),
             rules: Arc::default(),
@@ -364,8 +383,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self
     }
     pub fn action(mut self, action: Action, slug: &'static str, apply: Transition<M>) -> Self {
-        self.extra_action |= self.transition.is_some();
-        self.transition = Some(Operation {
+        self.transitions.push(Operation {
             action,
             slug,
             apply,
@@ -373,7 +391,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self
     }
     pub fn notify(mut self, action: Action) -> Self {
-        self.notify = Some(action);
+        self.notify.push(action);
         self
     }
     #[cfg(feature = "images")]
@@ -454,9 +472,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     fn validate(&self, embedded: bool) -> Result<()> {
         let fail = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
-        if self.extra_action {
-            return Err(fail("register only one named transition per resource"));
-        }
+        self.validate_actions()?;
         if self.name.is_empty()
             || !self
                 .name
@@ -476,11 +492,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if admin.history && !M::AUDIT_REQUIRED {
                 return Err(fail("admin history requires an audited model"));
             }
-            if !self.admin_writable() && (admin.action.is_some() || admin.bulk.is_some()) {
+            if !self.admin_writable() && (!admin.actions.is_empty() || !admin.bulk.is_empty()) {
                 return Err(fail("read-only admin cannot declare actions"));
             }
             self.validate_listing(admin)?;
-            if admin.bulk.is_some() && Self::revision().is_none() {
+            if !admin.bulk.is_empty() && Self::revision().is_none() {
                 return Err(fail("bulk changes require a revision"));
             }
             let mut unique = BTreeSet::new();
@@ -534,10 +550,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             return Err(fail("the HTTP schema must include id and any revision"));
         }
-        if self.read_only && (self.transition.is_some() || self.has_cover()) {
+        if self.read_only && (!self.transitions.is_empty() || self.has_cover()) {
             return Err(fail("read-only resource cannot declare write operations"));
         }
-        if (self.has_cover() || self.notify.is_some() || self.writers.notifications())
+        if (self.has_cover() || !self.notify.is_empty() || self.writers.notifications())
             && Self::revision().is_none()
         {
             return Err(fail("covers and event delivery require a revision"));
@@ -557,28 +573,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 return Err(fail(&format!("invalid base path {base}")));
             }
-        }
-        if let Some(t) = &self.transition
-            && (!matches!(t.action,Action::Named(s) if !s.is_empty())
-                || t.slug.is_empty()
-                || !t
-                    .slug
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        {
-            return Err(fail("invalid named action"));
-        }
-        let action = self.transition.as_ref().map(|t| t.action);
-        let unknown = |a: Option<Action>| a.is_some() && a != action;
-        if unknown(self.notify)
-            || self
-                .admin
-                .as_ref()
-                .is_some_and(|a| unknown(a.action) || unknown(a.bulk))
-        {
-            return Err(fail(
-                "register the action before adding it to admin or notifications",
-            ));
         }
         if M::FIELDS.iter().filter(|f| !f.related.is_empty()).count() > 1 {
             return Err(fail("only one account projection is supported"));
@@ -632,7 +626,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(admin) = &self.admin {
             registry.detail_templates.extend([admin.list, admin.detail]);
         }
-        registry.jobs |= self.notify.is_some() || self.writers.notifications();
+        registry.jobs |= !self.notify.is_empty() || self.writers.notifications();
         #[cfg(feature = "images")]
         if let Some(options) = &self.image {
             options.validate()?;
