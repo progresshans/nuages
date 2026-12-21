@@ -11,6 +11,9 @@ pub struct Session {
     token: String,
     csrf: String,
     actor: Option<Actor>,
+    // Present only on a freshly issued response, never restored from a cookie.
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+    pub(crate) resume: Option<super::social::Kind>,
 }
 
 impl Session {
@@ -18,7 +21,13 @@ impl Session {
         // Domain separation keeps the browser-visible CSRF value distinct
         // from both the cookie and the stored selector/verifier.
         let csrf = hex::encode(digest("csrf", &token));
-        Self { token, csrf, actor }
+        Self {
+            token,
+            csrf,
+            actor,
+            #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+            resume: None,
+        }
     }
 
     pub fn actor(&self) -> Option<&Actor> {
@@ -366,7 +375,7 @@ impl Auth {
             } else {
                 None
             };
-            let session = self.issue(&mut tx, Some(user)).await?;
+            let session = self.issue_login(&mut tx, session, user).await?;
             tx.commit().await.map_err(|_| Error::CommitUnknown)?;
             if let Some(event) = event {
                 event.committed();
@@ -394,7 +403,19 @@ impl Auth {
             return Err(Error::Forbidden);
         }
         self.consume_session(conn, session).await?;
-        self.issue(conn, Some(user)).await
+        self.issue_login(conn, session, user).await
+    }
+
+    async fn issue_login(
+        &self,
+        conn: &mut Conn,
+        _previous: &Session,
+        user: Actor,
+    ) -> Result<Session> {
+        let next = self.issue(conn, Some(user)).await?;
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+        let next = self.resume_connections(conn, _previous, next).await?;
+        Ok(next)
     }
 
     async fn consume_session(&self, conn: &mut Conn, session: &Session) -> Result<()> {

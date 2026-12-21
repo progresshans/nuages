@@ -56,7 +56,12 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
     if accounts.social_providers().next().is_some() {
         super::social::register_methods(routes);
         for kind in accounts.social_providers() {
-            super::social::register(routes, html, kind);
+            super::social::register(
+                routes,
+                html,
+                kind,
+                accounts.allows_social_signup() && accounts.email_login(),
+            );
         }
     }
     routes.push(Endpoint::new(

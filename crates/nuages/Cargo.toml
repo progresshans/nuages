@@ -11,7 +11,7 @@ publish = false
 [features]
 github = ["dep:oauth2"]
 oidc = ["dep:openidconnect", "dep:rsa"]
-google = ["oidc"]
+google = ["oidc", "dep:base64"]
 microsoft = ["oidc", "dep:base64"]
 mfa = ["dep:totp-rs", "dep:ring", "dep:zeroize"]
 default = ["sqlite", "html"]
