@@ -30,6 +30,7 @@ struct ModelPlan {
     projectable: &'static [&'static str],
     policy_site: Option<TypeId>,
     fields: &'static [Field],
+    account_reference: fn(&str) -> Option<TypeId>,
     register: fn(Migrations) -> Migrations,
     audit: bool,
 }
@@ -83,6 +84,7 @@ impl Registry {
                 projectable: M::COLUMNS,
                 policy_site: None,
                 fields: M::FIELDS,
+                account_reference: M::account_reference,
                 register: Migrations::model::<M>,
                 audit: M::AUDIT_REQUIRED,
             },
@@ -389,10 +391,14 @@ impl App {
                     .iter()
                     .filter(|f| f.from_actor || !f.related.is_empty())
                 {
-                    if f.kind != Kind::Ref || f.target != Some(accounts.user_table()) {
+                    if f.kind != Kind::Ref
+                        || f.target != Some(accounts.user_table())
+                        || (m.account_reference)(f.name)
+                            != Some(accounts.reference_type(f.nullable))
+                    {
                         return Err(Error::Schema(format!(
-                            "{} must refer to the configured account model",
-                            f.name
+                            "{}.{} must refer to the configured Rust account type",
+                            m.rust_name, f.name
                         )));
                     }
                 }

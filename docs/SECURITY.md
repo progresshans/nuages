@@ -10,10 +10,16 @@ Board의 계정 서비스는 SQLite, PostgreSQL 17, MySQL 8.4 InnoDB에 같은 �
 
 - 기본 계정은 `User`와 `nuages_user`다. 첫 마이그레이션 전에 [계정 타입과 테이블](../crates/nuages/src/auth/model.rs)을 바꾸려면 앱의 `Member`에 `Entity`를 구현하고 `Accounts::username().user_model::<Member>()`를 등록한다. 작성자 관계도 `Ref<Member>`로 선언한다. `Actor::key_for::<Member>()`는 실제 등록한 Rust 타입에만 키를 반환한다.
 - 앱에서 바꿀 수 있는 것은 타입과 테이블 이름이다. 양의 정수 키, 사용자명과 인증용 저장 구조는 공통이다. `Entity::COLUMNS`에는 `id`와 `username`만 선언하며 추가 프로필은 별도 관계로 둔다. 테이블 이름은 ASCII 식별자로 검증하고 예약된 이름을 거부한다. 값은 SQL 매개변수로 전달한다.
-- 마이그레이션에는 실제 테이블과 외래키가 남는다. 같은 저장 정의를 가리키는 Rust 타입 이름은 이력에 넣지 않는다. 이미 설치한 계정 테이블을 바꾸는 자동 이전은 지원하지 않는다.
+- `App::project`는 `#[column(from_actor)]`와 `editor(fields(username))` 같은 계정 조회에 등록된 Rust 타입을 확인한다. `type Editor = Member`는 쓸 수 있다. 같은 테이블과 열을 선언해도 별도의 `struct Editor`는 다른 계정 타입이므로 등록 단계에서 거부한다. 이 검사는 일반 외래키에 적용하지 않는다.
 - 기본 사용자명은 양끝 공백을 제거한다. 사용자명과 확인한 이메일 주소는 ASCII 대소문자만 무시한다. 예를 들어 `Guest`와 `guest`는 같은 이름이고 `Ä`와 `ä`는 다르다. `identifier`로 정규화 함수를 바꿀 때는 첫 계정 생성 전에 정하고, 반복해도 결과가 같은 함수를 쓴다. 가입·로그인·복구·시도 제한이 같은 규칙을 사용한다.
 
 SQLite는 기존 `NOCASE` 열을 유지한다. [PostgreSQL](../crates/nuages/src/auth/schema_postgres.sql)과 [MySQL](../crates/nuages/src/auth/schema_mysql.sql)에서는 사용자명·이메일의 원문을 보존하고, ASCII 대문자만 소문자로 바꾼 값의 SHA-256 조회 키에 고유 제약을 둔다. 긴 이름을 인덱스 길이에 맞추어 자르지 않는다. 사용자명 조회 시 찾은 원문도 다시 비교한다. 그룹명과 권한명은 대소문자를 구분한다. 직접 SQL로 계정 행을 바꾸면 조회 키와 세션 회수 규칙이 어긋날 수 있으므로 [계정 서비스](../crates/nuages/src/auth/accounts.rs)를 사용한다.
+
+### 기존 계정 앱을 바꾸기 전에
+
+- **Rust 타입 이름만 바꿀 때** 계정 등록, 작성자·회원 관계, `Actor::key_for`와 권한 검사를 함께 바꾼다. 같은 저장 정의라면 `nuages check`가 성공하고 `nuages migrations make`가 새 파일을 만들지 않아야 한다. [타입 교체 검사](../crates/nuages/tests/custom_app.rs)처럼 Rust 타입 이름과 `TypeId`는 이력에 저장하지 않는다.
+- **로그인 식별자를 바꿀 때** `identifier` 함수는 이력에 저장되지 않고 기존 사용자명과 조회 키를 자동으로 다시 쓰지도 않는다. `nuages check`는 기존 데이터의 충돌을 판정하지 않는다. 복원한 사본에서 새 규칙으로 기존 이름마다 `Auth::find_user`를 호출해 같은 계정 키를 돌려받는지, 중복이나 조회할 수 없는 계정이 없는지 대조한다. 충돌을 해결하기 전에는 기존 규칙을 유지한다. 확인된 이메일로 옮기는 절차는 [다음 절](#확인된-이메일로-로그인하기)을 따른다.
+- **계정 테이블이나 기본 키를 바꿀 때** 기존 `accounts` 모듈 교체는 [마이그레이션](../crates/nuages/src/data/migration/schema.rs)이 거부한다. UUID 업무 모델을 쓰더라도 세션·복구·API 토큰·그룹 소속이 참조하는 [계정 키](../crates/nuages/src/auth/model.rs)와 감사의 행위자 키는 양의 정수다. UUID 계정과 자동 이전은 지원하지 않는다. 별도 이전을 설계할 때는 쓰기를 중단하고 백업한 뒤 기존 키와 새 키의 일대일 대응, 앱 외래키·조직별 권한·감사·첨부 소유 관계를 대조한다. 이전 세션·토큰·확인 및 복구 링크의 폐기와 복원 후 재검증도 계획한다. 기존 이력 파일을 수정해 이 단계를 건너뛰지 않는다.
 
 ### 확인된 이메일로 로그인하기
 
@@ -37,7 +43,11 @@ let accounts = Accounts::email()
 
 [주소 확인](../crates/nuages/src/auth/email.rs)은 ASCII 이메일에서 앞뒤 공백을 제거하고 대소문자를 구별하지 않는다. 새 가입자의 표시 이름에는 `@`를 허용하지 않는다. 입력을 정규화한 뒤 기존 고유 제약을 사용한다. 계정 정보를 합치지 않는다. 토큰은 한 번만 사용하며 같은 주소의 가입 재요청 또는 같은 계정의 변경 재요청으로 대체된다. 확인 전 계정 추가나 주소 변경에 사용되는 정보와 토큰의 해시, 만료 시각은 별도 테이블에 둔다. 발급된 링크는 로그에 남기지 않는다.
 
-[기존 사용자명 앱 전환](../crates/nuages/tests/storage/login.rs)에서는 사용자명·권한·정수 키가 보존된다. `verified_email`이 없는 계정과 새 형식으로 로그인할 수 없는 계정은 신뢰할 수 있는 절차로 소유자를 확인한 뒤 `manage verify`를 사용한다. 이메일을 표시 이름으로 사용하던 앱은 기존 공개 범위를 점검한다. 이전 서버 프로세스를 종료하고 `email_login` 모듈의 새 이력을 적용한다. 새 모드에서는 이전 모드의 세션과 복구 링크를 받지 않는다. 전환이 이전 DB 자체의 자격 증명을 모두 삭제하지는 않는다.
+[기존 사용자명 앱 전환](../crates/nuages/tests/storage/login.rs)에서는 사용자명·권한·정수 키가 보존된다.
+
+1. `verified_email`이 없거나 새 형식으로 로그인할 수 없는 계정은 소유자를 확인한 뒤 `nuages manage verify`로 주소를 등록한다. 이메일을 표시 이름으로 사용하던 앱은 기존 공개 범위를 점검한다.
+2. 새 설정으로 `nuages migrations make`를 실행하고 `nuages migrations plan`에서 `email_login` 모듈의 `nuages_email_proof` 테이블 추가를 확인한다. 기존 프로세스를 종료하고 백업한 뒤 `nuages migrations apply`, `nuages migrations status`를 거쳐 새 서버에서 로그인과 복구를 확인한다.
+3. 새 모드에서는 이전 모드의 세션과 복구 링크를 받지 않는다. 전환만으로 기존 자격 증명이 모두 삭제되지는 않는다. 영구 회수가 필요한 계정에 `Auth::revoke_all`을 적용하고 백업을 복원할 때도 회수 상태를 확인한다.
 
 ### 비밀번호와 시도 제한
 

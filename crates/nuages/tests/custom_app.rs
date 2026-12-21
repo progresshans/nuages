@@ -151,6 +151,7 @@ async fn alternate_account_and_projected_views_share_one_storage_model() -> Resu
     let secret = "cliffs under winter rain";
     let member = site.auth()?.create_user("lark", secret).await?;
     assert!(member.key_for::<Member>().is_some() && member.key_for::<User>().is_none());
+    assert!(member.key_for::<OtherMember>().is_none());
     site.auth()?.set_staff(member.id, true).await?;
     let mut owner = site.client();
     owner
@@ -321,5 +322,97 @@ async fn alternate_account_and_projected_views_share_one_storage_model() -> Resu
         }
     }
     site.close().await;
+    Ok(())
+}
+
+// Equal SQL identifiers alone cannot make Actor::key_for accept a different
+// Rust account marker.
+struct OtherMember;
+impl Entity for OtherMember {
+    const TABLE: &'static str = Member::TABLE;
+    const COLUMNS: &'static [&'static str] = Member::COLUMNS;
+}
+
+#[test]
+fn the_actor_type_is_checked_at_assembly_and_not_persisted_in_history() -> Result<()> {
+    type Editor = Member;
+    type Author = Option<Ref<Editor>>;
+
+    #[derive(Model)]
+    #[model(name = "notes.Submission", table = "submission")]
+    #[schema(fields(id, title))]
+    struct Submission {
+        id: Key<Self>,
+        title: String,
+        #[column(from_actor,on_delete=Restrict)]
+        author: Author,
+    }
+    impl Policy for Submission {
+        fn scope(_: Option<&Actor>) -> Filter<Self> {
+            Filter::all()
+        }
+    }
+
+    #[derive(Model)]
+    #[model(name = "notes.Submission", table = "submission")]
+    struct Rebound {
+        id: Key<Self>,
+        title: String,
+        #[column(from_actor,on_delete=Restrict)]
+        author: Option<Ref<OtherMember>>,
+    }
+
+    let root = tempfile::tempdir()?;
+    let site = |accounts| {
+        App::new("Submissions")
+            .mount(Resource::<Submission>::new().api("/submissions/"))
+            .accounts(accounts)
+            .project(root.path())
+    };
+    let original = site(Accounts::username().user_model::<Member>())?;
+    let first = original.migrations().make()?.unwrap();
+    let saved = std::fs::read(&first)?;
+    let changed = Accounts::username().user_model::<OtherMember>();
+    assert!(matches!(site(changed.clone()), Err(Error::Schema(_))));
+    let rebound = App::new("Submissions")
+        .accounts(changed)
+        .model::<Rebound>()
+        .project(root.path())?;
+    assert!(rebound.migrations().make()?.is_none());
+    assert_eq!(std::fs::read(first)?, saved);
+    Ok(())
+}
+
+#[test]
+fn projecting_an_account_requires_its_marker_even_without_from_actor() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "notes.Directory", table = "directory")]
+    #[schema(fields(id, editor(fields(username))))]
+    struct Directory {
+        id: Key<Self>,
+        #[column(on_delete=Restrict)]
+        editor: Ref<Member>,
+        // A storage reference does not ask for account projection or binding.
+        #[column(on_delete=Restrict)]
+        previous: Option<Ref<OtherMember>>,
+    }
+    impl Policy for Directory {
+        fn scope(_: Option<&Actor>) -> Filter<Self> {
+            Filter::all()
+        }
+    }
+
+    let root = tempfile::tempdir()?;
+    let site = |accounts| {
+        App::new("Directory")
+            .accounts(accounts)
+            .mount(Resource::<Directory>::new().read_only().api("/directory/"))
+            .project(root.path())
+    };
+    site(Accounts::username().user_model::<Member>())?;
+    assert!(matches!(
+        site(Accounts::username().user_model::<OtherMember>()),
+        Err(Error::Schema(_))
+    ));
     Ok(())
 }

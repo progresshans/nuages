@@ -351,6 +351,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     }
     let rt = runtime(path)?;
     let mut descriptors = Vec::new();
+    let mut account_refs = Vec::new();
     let mut handles = Vec::new();
     let mut columns = Vec::new();
     let mut read = Vec::new();
@@ -427,7 +428,12 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         }
         let is_revision = matches!(ty,Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="Revision"));
         let is_scope = scope.as_ref() == Some(ident);
-        let server = is_id || is_revision || from_actor || is_scope || !related.is_empty();
+        let account_ref = from_actor || !related.is_empty();
+        if account_ref {
+            // Let Rust resolve aliases, including an optional Ref<T>.
+            account_refs.push(quote!(#key => Some(::core::any::TypeId::of::<#ty>())));
+        }
+        let server = is_id || is_revision || is_scope || account_ref;
         if server && (write_only || create_only || update_only) {
             return Err(Error::new_spanned(
                 ident,
@@ -541,6 +547,13 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let scope = scope.map_or(quote!(None), |name| quote!(Some(stringify!(#name))));
     let unique = unique.iter().map(|names| quote!(&[#(#names),*]));
     let indexes = indexes.iter().map(|names| quote!(&[#(#names),*]));
+    let account_reference = (!account_refs.is_empty()).then(|| {
+        quote! {
+            fn account_reference(field: &str) -> Option<::core::any::TypeId> {
+                match field { #(#account_refs,)* _ => None }
+            }
+        }
+    });
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
     Ok(quote! {
@@ -561,6 +574,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
             #model_checks
+            #account_reference
             fn id(&self) -> Self::Id { self.id }
             fn revision(&self) -> Option<#rt::Revision> { None #(#revisions)* }
             fn value(&self, field: &#rt::Field) -> #rt::Json {
