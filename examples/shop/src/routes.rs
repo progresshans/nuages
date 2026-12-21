@@ -1,4 +1,6 @@
 //! Route declarations, response schemas and handlers in one application.
+mod approvals;
+
 use crate::{
     catalog::{self, List, ProductView},
     orders::{self, PlaceOrder, Receipt},
@@ -18,6 +20,7 @@ fn schema<T: JsonSchema>() -> Value {
 }
 
 pub fn register(app: App) -> App {
+    let app = approvals::register(app);
     app.route(
         Route::get(
             "shop.products",

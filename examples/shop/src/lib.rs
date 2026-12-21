@@ -1,4 +1,5 @@
-//! A multi-organization catalog and ordering API.
+//! A multi-organization catalog, ordering API and optional approval pages.
+pub mod approval;
 pub mod catalog;
 pub mod models;
 pub mod orders;

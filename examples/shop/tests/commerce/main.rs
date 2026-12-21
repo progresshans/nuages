@@ -1,4 +1,5 @@
 //! Exercise the same app, handlers, storage and business commands on each DB.
+mod approval;
 mod checkout;
 mod concurrency;
 #[path = "../../../testing/isolated.rs"]
@@ -111,6 +112,7 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let reopened = project.start().await?;
     let mut buyer = login(&reopened, "buyer", password).await?;
     saved.replay(&reopened, &fixture, &mut buyer).await?;
+    approval::check(&reopened, &fixture, &mut buyer, annex, foreign, password).await?;
     reopened.close().await;
     Ok(())
 }
