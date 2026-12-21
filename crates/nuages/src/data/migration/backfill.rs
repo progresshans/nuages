@@ -321,16 +321,16 @@ impl History {
         } else {
             pool.begin().await?
         };
-        match &mut *tx {
+        let checked: Result<()> = match &mut *tx {
             #[cfg(feature = "sqlite")]
-            Conn::Sqlite(c) => self.check_backfill_sqlite(c.maintenance()?).await?,
+            Conn::Sqlite(c) => self.check_backfill_sqlite(c.maintenance()?).await,
             #[cfg(feature = "postgres")]
-            Conn::Postgres(c) => self.check_backfill_pg(c.maintenance()?).await?,
+            Conn::Postgres(c) => self.check_backfill_pg(c.maintenance()?).await,
             #[cfg(feature = "mysql")]
-            Conn::MySql(_) => return Err(Error::Internal),
-            Conn::Interrupted(_, reason) => return Err((*reason).into()),
-        }
-        Ok(tx)
+            Conn::MySql(_) => Err(Error::Internal),
+            Conn::Interrupted(_, reason) => Err((*reason).into()),
+        };
+        checked.map(|()| tx)
     }
 }
 
