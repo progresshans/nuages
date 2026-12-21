@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
     CheckExpr, HISTORY, History,
-    foreign::Link,
+    foreign::{Link, supporting_index},
     keys::ConstraintProbe,
     schema::{Change, Column, Table, ident, module_object},
     upgrade::{Edit, MinimumCheck, minimum_checks},
@@ -78,6 +78,11 @@ pub(super) enum Target {
         link: Link,
         #[cfg(feature = "mysql")]
         name: String,
+        // None when the explicit model index must survive the edit.
+        #[cfg(feature = "mysql")]
+        index: Option<String>,
+        #[cfg(feature = "mysql")]
+        parent_key: String,
     },
     Transform {
         edit: Edit,
@@ -145,9 +150,21 @@ impl Plan {
                     Change::Transform { model, edits } => {
                         let table = &schema.models[model];
                         if let Some(link) = entry.foreign_key()? {
-                            let name =
-                                original_names.remove(&(table.name.clone(), link.column.clone()));
-                            steps.push(alter_foreign(dialect, table, link, name)?);
+                            let key = (table.name.clone(), link.column.clone());
+                            let name = original_names.remove(&key);
+                            let step = alter_foreign(dialect, schema, table, link, name)?;
+                            #[cfg(feature = "mysql")]
+                            if let Target::Foreign {
+                                link,
+                                name,
+                                index: None,
+                                ..
+                            } = &step.target
+                                && link.adding
+                            {
+                                original_names.insert(key, name.clone());
+                            }
+                            steps.push(step);
                             continue;
                         }
                         for edit in edits {
@@ -676,6 +693,16 @@ pub(super) fn column_definition(
     Ok((definition, check))
 }
 
+fn foreign_columns(field: &str, scope: Option<(&str, &str)>) -> (String, String) {
+    match scope {
+        Some((src, dst)) => (
+            format!("{}, {field}", ident(src)),
+            format!("{}, id", ident(dst)),
+        ),
+        None => (field.into(), "id".into()),
+    }
+}
+
 fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>) -> Result<Step> {
     let target = c
         .target
@@ -707,13 +734,7 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>)
     let name = ident(&key);
     let field = ident(&c.name);
     let table = ident(&t.name);
-    let (source, parent) = match scope {
-        Some((src, dst)) => (
-            format!("{}, {field}", ident(src)),
-            format!("{}, id", ident(dst)),
-        ),
-        None => (field.clone(), "id".into()),
-    };
+    let (source, parent) = foreign_columns(&field, scope);
     let fk = format!(
         "ADD CONSTRAINT {name} FOREIGN KEY ({source}) REFERENCES {} ({parent}) ON DELETE {delete}",
         ident(target)
@@ -743,34 +764,58 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>)
 
 fn alter_foreign(
     dialect: Dialect,
+    schema: &super::super::Schema,
     t: &Table,
     link: Link,
     original: Option<String>,
 ) -> Result<Step> {
     let table = ident(&t.name);
     let column = t.column(&link.column)?;
-    let field = ident(&link.column);
-    let index = constraint(&t.name, &link.column);
-    let name = original.unwrap_or_else(|| index.clone());
+    let scope = link
+        .scope
+        .as_ref()
+        .map(|(local, remote)| (local.as_str(), remote.as_str()));
+    let (source, target) = foreign_columns(&ident(&link.column), scope);
+    let parent = schema.table(&link.parent).ok_or(Error::Internal)?;
+
+    let support = t
+        .indexes
+        .iter()
+        .find(|key| dialect == Dialect::MySql && supporting_index(t, &link.column, key));
+    let implicit = constraint(&t.name, &link.column);
+    let name = if link.adding {
+        support.map(|key| t.index_name(key))
+    } else {
+        original
+    }
+    .unwrap_or_else(|| implicit.clone());
+    let index = support.is_none().then_some(implicit);
     let fk = ident(&name);
-    let parent = ident(&link.parent);
     let add = format!(
-        "ADD CONSTRAINT {fk} FOREIGN KEY ({field}) REFERENCES {parent} (id) ON DELETE RESTRICT"
+        "ADD CONSTRAINT {fk} FOREIGN KEY ({source}) REFERENCES {} ({target}) ON DELETE RESTRICT",
+        ident(&parent.name)
     );
     let (head, tail) = if dialect == Dialect::MySql {
         // Stamp the unchanged BIGINT in the same atomic ALTER. A dropped
         // constraint cannot carry its own completion marker.
         let definition = definition(dialect, t, column)?.0;
-        let index = ident(&index);
         if link.adding {
+            let create = index
+                .as_ref()
+                .map(|key| format!(", ADD INDEX {} ({source})", ident(key)))
+                .unwrap_or_default();
             (
                 format!("ALTER TABLE {table} MODIFY COLUMN {definition}"),
-                format!(", ADD INDEX {index} ({field}), {add}"),
+                format!("{create}, {add}"),
             )
         } else {
+            let remove = index
+                .as_ref()
+                .map(|key| format!(", DROP INDEX {}", ident(key)))
+                .unwrap_or_default();
             (
                 format!(
-                    "ALTER TABLE {table} DROP FOREIGN KEY {fk}, DROP INDEX {index}, MODIFY COLUMN {definition}"
+                    "ALTER TABLE {table} DROP FOREIGN KEY {fk}{remove}, MODIFY COLUMN {definition}"
                 ),
                 String::new(),
             )
@@ -784,9 +829,17 @@ fn alter_foreign(
         (format!("ALTER TABLE {table} {action}"), String::new())
     };
     let target = Target::Foreign {
+        #[cfg(feature = "mysql")]
+        parent_key: link
+            .scope
+            .as_ref()
+            .map(|(_, remote)| parent.key_name("uq", &[remote.clone(), "id".into()]))
+            .unwrap_or_else(|| "PRIMARY".into()),
         link,
         #[cfg(feature = "mysql")]
         name,
+        #[cfg(feature = "mysql")]
+        index,
     };
     Ok(Step::new(dialect, &t.name, target, &head, &tail))
 }
