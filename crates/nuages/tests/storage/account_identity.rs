@@ -4,6 +4,8 @@ use nuages::prelude::*;
 use serde_json::json;
 use std::str::FromStr;
 
+mod transition;
+
 struct Login;
 impl Entity for Login {
     const TABLE: &'static str = "login_principal";
@@ -61,29 +63,33 @@ impl Policy for Draft {
         actor.uuid_key_for::<Person>() == Some(self.author.id())
     }
 }
-fn site(url: Option<&str>) -> App {
-    let accounts = Accounts::username()
+#[derive(Model)]
+#[model(name = "desk.Mention", table = "identity_mention", index(person))]
+struct Mention {
+    id: UuidKey<Self>,
+    #[column(on_delete=Restrict)]
+    person: Option<UuidRef<Person>>,
+}
+
+fn accounts() -> Accounts {
+    Accounts::username()
         .user_model::<Login>()
         .signup()
+        .local_mailbox()
+        .reset_url("/restore")
         .api_tokens("identity.site")
-        .uuid_identity::<Person>();
+}
+fn directory(url: Option<&str>, accounts: Accounts) -> App {
     let app = App::new("Directory")
         .api_only()
         .origin("https://identity.example.test")
         .accounts(accounts)
         .commands()
-        .mount(
-            Resource::<Draft>::new()
-                .api("/teams/{org}/drafts/")
-                .membership(Draft::TEAM, Access::USER, Access::ENABLED, |_| {
-                    Some("editor")
-                }),
-        )
         .route(
             Route::get(
                 "identity.me",
                 "/who/",
-                || json!({"type":"string","format":"uuid"}),
+                || json!({"type":"string"}),
                 |ctx| async move {
                     let cmd = ctx.command().await?;
                     let id = cmd.actor().public_id();
@@ -98,6 +104,17 @@ fn site(url: Option<&str>) -> App {
     } else {
         app
     }
+}
+fn site(url: Option<&str>) -> App {
+    directory(url, accounts().uuid_identity::<Person>())
+        .model::<Mention>()
+        .mount(
+            Resource::<Draft>::new()
+                .api("/teams/{org}/drafts/")
+                .membership(Draft::TEAM, Access::USER, Access::ENABLED, |_| {
+                    Some("editor")
+                }),
+        )
 }
 
 async fn fresh_install(url: Option<String>) -> Result<()> {

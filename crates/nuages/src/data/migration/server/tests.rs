@@ -1,4 +1,5 @@
 //! Run exactly once in a fresh database supplied by ./db test.
+pub(in crate::data::migration) mod account;
 use super::super::{composite, upgrade_tests};
 use super::{
     super::tests::{Extended, Tag, legacy},
@@ -122,7 +123,8 @@ async fn focused(database: Database, group: &str) -> Result<()> {
             key_tests::uuid::exercise(&pool, &indexed).await?;
         }
         "foreign" => {
-            foreign_tests::exercise(&pool, &migrations).await?;
+            let current = foreign_tests::exercise(&pool, &migrations).await?;
+            super::super::account::tests::exercise(&pool, current).await?;
         }
         "checks" => {
             checks::tests::exercise(&pool, &migrations).await?;
@@ -280,6 +282,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     let current = super::super::key_tests::uuid::exercise(&pool, &current).await?;
     let current = super::super::uuid_tests::edits::exercise(&pool, &current).await?;
     let current = super::super::checks::tests::exercise(&pool, &current).await?;
+    let current = super::super::account::tests::exercise(&pool, current).await?;
     raw(
         &pool,
         "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",

@@ -1,6 +1,9 @@
 //! Compile a verified sequence of logical changes into one engine's DDL.
 //! Foreign keys are installed after all referenced tables exist, including
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
+mod account;
+#[cfg(feature = "mysql")]
+pub(super) use account::Phase;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
@@ -70,6 +73,7 @@ pub(super) struct Step {
 
 pub(super) enum Target {
     Table(Vec<String>),
+    Account(Box<account::Account>),
     Column(String),
     Index(String),
     #[cfg(feature = "mysql")]
@@ -170,6 +174,18 @@ impl Plan {
                             continue;
                         }
                         for edit in edits {
+                            if let Edit::AccountUuid { column } = edit {
+                                let name =
+                                    original_names.get(&(table.name.clone(), column.clone()));
+                                steps.extend(account::steps(
+                                    dialect,
+                                    &entry.before.models[model],
+                                    table,
+                                    column,
+                                    name,
+                                )?);
+                                continue;
+                            }
                             transform(
                                 dialect,
                                 &entry.before.models[model],
@@ -389,10 +405,19 @@ impl Plan {
 impl Step {
     pub fn edited_key_kind(&self) -> Option<Kind> {
         match &self.target {
+            Target::Account(a) => Some(a.primary),
             Target::Transform { primary, .. } => Some(*primary),
             Target::Foreign { link, .. } => Some(link.primary),
             _ => None,
         }
+    }
+
+    pub fn account_probe(&self) -> Option<String> {
+        let Target::Account(a) = &self.target else {
+            return None;
+        };
+        (a.phase == account::Phase::Detach)
+            .then(|| super::super::account::probe(&self.table, &a.column, &a.public))
     }
 
     pub fn added_reference(&self) -> Option<&Link> {
@@ -440,6 +465,9 @@ impl Step {
     // Reuse exactly the same row expression for filling and verification.
     // Identifiers here come from both validated storage snapshots.
     pub fn row_copy(&self, dialect: Dialect) -> Option<(String, String)> {
+        if let Target::Account(account) = &self.target {
+            return account.copy(&self.table, dialect);
+        }
         let Target::Transform {
             edit: Edit::Copy { from, to },
             column,
@@ -461,6 +489,13 @@ impl Step {
 
     pub fn verify_copy(&self, migration: i64, mismatch: Option<crate::db::Row>) -> Result<()> {
         let Some(row) = mismatch else { return Ok(()) };
+        if let Target::Account(account) = &self.target {
+            let id = super::super::diagnostic_id(&row, 0, account.primary)?;
+            return Err(Error::Schema(format!(
+                "migration {migration}: missing or inconsistent prepared UUID on {}.{} at row {id}. Reconcile the original account before resuming",
+                self.table, account.column
+            )));
+        }
         let Target::Transform {
             edit: Edit::Copy { from, to },
             primary,
@@ -480,6 +515,7 @@ impl Step {
         self.added_reference()
             .map(Link::probe)
             .into_iter()
+            .chain(self.account_probe())
             .chain(
                 self.backfill(dialect)
                     .into_iter()
@@ -879,7 +915,7 @@ fn transform(
         .map(|c| format!(", ADD {c}"))
         .unwrap_or_default();
     match edit {
-        Edit::ForeignKey { .. } => return Err(Error::Internal),
+        Edit::AccountUuid { .. } | Edit::ForeignKey { .. } => return Err(Error::Internal),
         Edit::Rename { from, .. } => {
             let old = ident(from);
             let previous = ident(&constraint(&t.name, from));

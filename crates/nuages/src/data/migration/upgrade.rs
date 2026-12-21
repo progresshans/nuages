@@ -18,6 +18,19 @@ pub struct Upgrade {
 }
 
 impl Upgrade {
+    /// Convert a restricted Ref<Legacy> into UuidRef<Public> on the same
+    /// logical field. First deploy and apply Accounts::prepare_uuid_identity.
+    /// Pause writers for this migration. Declare every affected field together
+    /// and keep all other storage and key definitions unchanged.
+    pub fn account_uuid<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::AccountUuid {
+                column: format!("{field}_id"),
+            },
+        }
+    }
+
     /// Add or remove a restricted foreign key on an existing integer column.
     /// Supply the physical column name, e.g. `"venue_id"` for a `venue: Ref<Venue>`.
     /// Both models must already exist, either unscoped or scoped to the
@@ -189,6 +202,7 @@ impl Upgrade {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Edit {
+    AccountUuid { column: String },
     ForeignKey { column: String },
     Rename { from: String, to: String },
     Fill { field: String, value: String },
@@ -207,7 +221,7 @@ pub(super) enum Edit {
 impl Edit {
     pub fn destination(&self) -> &str {
         match self {
-            Self::ForeignKey { column } => column,
+            Self::ForeignKey { column } | Self::AccountUuid { column } => column,
             Self::Rename { to, .. } | Self::Copy { to, .. } => to,
             Self::Fill { field, .. }
             | Self::FillBool { field, .. }
@@ -304,7 +318,9 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
             _ => ordinary(after, dest)?,
         };
         match edit {
-            Edit::ForeignKey { .. } => return Err(fail("record a foreign key change separately")),
+            Edit::ForeignKey { .. } | Edit::AccountUuid { .. } => {
+                return Err(fail("record a foreign key change separately"));
+            }
             Edit::FromUnits { .. } | Edit::ToUnits { .. } => {
                 super::units::transform(before, after, &mut mapped, edit)?;
             }
@@ -495,6 +511,10 @@ fn compile<'a>(
             .or_insert_with(Vec::new)
             .push(edit.clone());
     }
+    let account = grouped
+        .values()
+        .flatten()
+        .any(|edit| matches!(edit, Edit::AccountUuid { .. }));
     let mut projected = before.clone();
     let mut operations = Vec::new();
     let mut foreign_key = false;
@@ -523,6 +543,7 @@ fn compile<'a>(
             }
         }
         let mapped = match edits.as_slice() {
+            _ if account => super::account::transform(before, old, new, &edits)?,
             [Edit::ForeignKey { column }] => {
                 foreign_key = true;
                 super::foreign::transform(before, old, new, column)?
@@ -550,7 +571,13 @@ fn compile<'a>(
     // Align by the mapped names so a rename preserves its original ordinal.
     // The ordinary differ rejects all undeclared changes and constraint edits.
     after.align(&projected);
-    operations.extend(after.changes_from(&projected)?);
+    let remaining = after.changes_from(&projected)?;
+    if account && !remaining.is_empty() {
+        return Err(Error::Schema(
+            "record account conversions separately from other schema changes".into(),
+        ));
+    }
+    operations.extend(remaining);
     if foreign_key && operations.len() != 1 {
         return Err(Error::Schema(
             "record a foreign key change separately".into(),

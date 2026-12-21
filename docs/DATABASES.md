@@ -99,7 +99,7 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 
 [예약과 티켓](../examples/agenda/src/reservations.rs)에서 `Reservation.id`는 `UuidKey<Self>`, `Ticket.reservation`은 `UuidRef<Reservation>`, `Reservation.performance`는 `Ref<Performance>`다. 기본 키와 참조 열에는 동일한 키를 기록한다. DB마다 형식과 비교 조건을 명시한 문자열 열을 사용한다. 예를 들어 `2434186b-d468-47a6-b9cd-ef162a918a98`은 모델, URL, JSON, 폼과 로그에서 같은 값이다. 하이픈 없는 형식·대문자·다른 종류의 키는 받지 않는다.
 
-[키 구현](../crates/nuages/src/data/identity.rs)은 새 UUID를 OS 난수로 발급한다. 호출자가 저장할 모델의 ID를 직접 덮어쓰는 요청은 받지 않는다. 기존 정수 키의 생성과 참조는 유지된다. 정수 키와 UUID 키는 모델마다 선택한다. 기존 기본 키를 일괄 변환하지 않는다. 계정과 세션의 사용자 식별자는 아직 정수다.
+[키 구현](../crates/nuages/src/data/identity.rs)은 새 UUID를 OS 난수로 발급한다. 호출자가 저장할 모델의 ID를 직접 덮어쓰는 요청은 받지 않는다. 기존 정수 키의 생성과 참조는 유지된다. 정수 키와 UUID 키는 모델마다 선택한다. 기존 기본 키를 일괄 변환하지 않는다. 계정은 기본으로 정수 키를 쓰며 [공개 계정 키를 UUID로 전환](#공개-계정-키를-uuid로-전환하기)할 수 있다.
 
 정수 앱의 감사·알림·첨부 테이블은 그대로 둔다. UUID 모델과 해당 기능을 함께 쓰는 앱에는 [매핑 테이블](../crates/nuages/src/effects/target.rs)을 추가한다. UUID 대상에만 양의 일련번호를 발급하고 기존 효과 테이블에는 그 번호의 음수를 기록한다. 기존 양수 키와 구별되고 UUID를 잘라내지 않는다. 업무 테이블 자체에는 UUID가 저장된다. 매핑을 같은 쓰기 트랜잭션에서 등록하고, 삭제 후에도 감사와 알림 복원을 위해 보관한다. 백업과 복구에 `nuages_uuid_target`을 포함한다. UUID를 비밀이나 접근 권한으로 취급하지 않는다.
 
@@ -268,6 +268,44 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 MySQL의 일반·고유 인덱스에 들어가는 문자열에는 `max_len`이 필요하다. 열마다 utf8mb4 문자는 최대 4바이트, 정수와 참조는 8바이트로 계산해 키 하나가 3,072바이트 또는 16열을 넘으면 적용 전에 중단한다. 예를 들어 조직 키와 상품 코드를 함께 쓰면 코드의 최대 길이는 766자다. 접두사만 비교하는 인덱스로 바꾸지 않는다. 페이지 크기와 행 형식에 따라 실제 DB 한도가 더 작을 수 있다. [InnoDB 제한](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html)
 
 조직 기준, 조직별 참조에 필요한 `UNIQUE(organization_id, id)`와 복합 외래키는 테이블을 만들 때 설치한다. 기존 테이블의 조직 기준·정수 하한 변경이나 복합 외래키 열 추가에는 별도 전환이 필요하다. [세 DB의 공통 검사](../crates/nuages/src/data/migration/composite.rs)는 직접 SQL로 조직 간 연결, 코드 중복, 하한 위반의 거부와 인덱스 열 순서를 확인한다.
+
+### 공개 계정 키를 UUID로 전환하기
+
+[계정 설정](../crates/nuages/src/auth/identity.rs)에서 로그인과 권한 관리에 쓰는 내부 계정마다 하나의 공개 UUID를 발급할 수 있다. 정지된 계정도 포함한다. 공개 테이블의 기본 키는 UUIDv4이며 `principal_id`는 기존 정수 계정을 참조하는 고유 외래키다. 업무 테이블의 `UuidRef<Person>`에는 UUID 자체가 들어간다. 사용자명은 표시용으로 함께 저장하고 원본과 대조한다. 사용자명으로 계정을 연결하지 않는다.
+
+```rust
+use nuages::prelude::*;
+
+struct Person;
+impl Entity for Person {
+    const TABLE: &'static str = "public_person";
+    const COLUMNS: &'static [&'static str] = &["id", "username"];
+    const KEY_KIND: Kind = Kind::UuidKey;
+}
+
+let accounts = Accounts::username().uuid_identity::<Person>();
+```
+
+[새 앱](../crates/nuages/tests/storage/account_identity.rs)은 처음부터 이 설정과 `#[column(from_actor, on_delete = Restrict)] author: UuidRef<Person>`을 사용한다. 회원 모델의 계정 열도 `UuidRef<Person>`이다. `actor.public_id()`와 `actor.uuid_key_for::<Person>()`으로 공개 키를 읽고, 신뢰하는 로컬 작업에서는 `app.command_uuid(key).await?`를 사용한다. `Actor.id`는 계정 관리용 내부 정수다. 응답·관계·감사 조회에는 공개 키를 쓴다. 원래 감사 행의 행위자 번호는 유지한다.
+
+**[이전 앱 전환](../crates/nuages/tests/storage/account_identity/transition.rs)은 두 배포로 나눈다.** 기존 로그인 설정과 `user_model::<Login>()`을 사용했다면 두 단계 모두 그대로 유지한다. 각 대상 DB에서 먼저 복원 가능한 백업과 이전 앱·이력 묶음을 확보한다.
+
+1. 기존 `Ref<Login>`과 정책을 유지한 채 계정 설정에 `.prepare_uuid_identity::<Person>()`을 붙인다. `nuages migrations make`로 `uuid_identity` 모듈을 기록한다. 구 프로세스의 쓰기를 멈추고 `plan`, `apply`, `status`에서 준비 완료를 확인한다. 준비된 앱은 정수 키로 계속 동작하며 이때 생성되는 계정도 같은 트랜잭션에서 UUID를 받는다.
+2. 준비된 DB와 이력의 백업을 갱신하고 쓰기와 작업자를 중지한다. 설정을 `.uuid_identity::<Person>()`으로 바꾸고 계정을 참조하는 모든 열과 정책을 UUID 타입으로 바꾼다. 다음과 같이 새 프로젝트의 이력을 **한 번** 작성한다. 필드명은 Rust 이름이다.
+
+```rust
+project.migrations().make_with(&[
+    Upgrade::account_uuid::<Draft>("author"),
+    Upgrade::account_uuid::<Access>("user"),
+    Upgrade::account_uuid::<Mention>("person"),
+])?;
+```
+
+3. v3 전환 파일을 검토하고 `nuages migrations plan`, `nuages migrations apply`, `nuages migrations status` 순으로 적용한다. 공개 UUID와 기존 회원·작성자·감사 내역을 대조한다. **첫 활성화는 모든 계정의 인증 세대를 높이고 기존 세션·복구 링크·이메일 확인 요청·API 토큰을 폐기한다.** 다시 로그인하고 필요한 토큰을 재발급한다. 완료한 상태에서 다시 적용해도 자격 증명을 반복 폐기하지 않는다.
+
+[전환 대상](../crates/nuages/src/data/migration/account.rs)은 같은 열 이름과 NULL 허용 여부를 유지하는 `Restrict` 계정 참조다. 기존 인덱스와 조직별 복합 고유 키를 보존한다. 조직 기준 열 변경, 참조 열의 검사식, 이름·타입·제약의 다른 변경은 함께 처리하지 않는다. 일반 테이블의 기본 키 교체와 로그인용 정수 테이블 교체는 지원하지 않는다.
+
+**중단과 복귀** · SQLite는 새 테이블에 복사한 값을 검증하고 PostgreSQL은 잠근 테이블의 변경을 한 트랜잭션에 적용한다. [MySQL](../crates/nuages/src/data/migration/server/mysql/account.rs)은 원래 정수 키를 임시 열에 보존하고 UUID를 대조한 뒤 새 외래키를 설치하며 임시 열을 제거한다. 변환 중에는 이전 앱을 실행하지 않는다. 스키마 적용과 [활성화 상태](../crates/nuages/src/auth/identity.rs)는 커밋 시점이 다르다. `status`에서 적용 단계와 UUID 상태를 모두 확인하고, 일시 중단이라면 같은 소스와 이력으로 `apply`를 다시 실행한다. 준비를 건너뛰었거나 매핑이 다르면 UUID를 다시 발급하지 말고 [검증된 백업](OPERATIONS.md#백업과-복원)에서 기존 연결을 복원한다. 이 전환은 `revert` 대상이 아니다. 복귀할 때는 같은 시점의 DB·첨부·앱·이력을 함께 복원하고 복원된 자격 증명의 회수 상태를 다시 확인한다.
 
 ### 기존 주문의 열 이름 변경과 통화 채우기
 
