@@ -1,6 +1,7 @@
 //! Typed storage for application services. Request permissions and audit records
 //! belong to the service that owns the transaction, never to a SQL column.
 mod calendar;
+mod decimal;
 mod migration;
 mod query;
 #[cfg(all(test, feature = "sqlite"))]
@@ -12,6 +13,7 @@ mod types;
 pub use crate::error::Result;
 use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
+pub use decimal::{Decimal, Rounding};
 pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
@@ -43,6 +45,7 @@ pub enum Kind {
     Date,
     LocalTime,
     UtcDateTime,
+    Decimal { precision: u8, scale: u8 },
     Revision,
 }
 
@@ -82,6 +85,10 @@ impl Kind {
     /// Both schema editors use these limits when replaying history.
     pub(crate) fn encoded_range(self) -> Result<(i64, i64)> {
         match self {
+            Self::Decimal { precision, scale } => {
+                let max = decimal::limit(precision, scale)?;
+                Ok((-max, max))
+            }
             Self::Date => Ok((Date::MIN_RAW, Date::MAX_RAW)),
             Self::LocalTime => Ok((LocalTime::MIN_RAW, LocalTime::MAX_RAW)),
             Self::UtcDateTime => Ok((UtcDateTime::MIN_RAW, UtcDateTime::MAX_RAW)),

@@ -5,7 +5,7 @@
 compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 mod db;
 pub mod error;
-pub use data::{Date, LocalTime, UtcDateTime};
+pub use data::{Date, Decimal, LocalTime, Rounding, UtcDateTime};
 pub use error::{Error, FieldError, Result};
 
 pub mod auth;
@@ -40,8 +40,9 @@ pub mod prelude {
         Page, Query, ReadSchema, Ref, Revision, Transaction, Upgrade, schema,
     };
     pub use crate::{
-        Action, Admin, App, Application, Command, Context, Database, Date, FieldAccess, ListView,
-        LocalTime, Policy, QueryParam, Resource, Response, Route, User, UtcDateTime,
+        Action, Admin, App, Application, Command, Context, Database, Date, Decimal, FieldAccess,
+        ListView, LocalTime, Policy, QueryParam, Resource, Response, Rounding, Route, User,
+        UtcDateTime,
     };
     pub use crate::{Error, FieldError, Result};
     #[cfg(feature = "images")]

@@ -90,7 +90,7 @@ impl Column {
                 Some(min) => format!("{name} INTEGER CHECK ({name} >= {min})"),
                 None => format!("{name} INTEGER"),
             },
-            Kind::Date | Kind::LocalTime | Kind::UtcDateTime => {
+            Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. } => {
                 let (min, max) = self.kind.encoded_range()?;
                 format!("{name} INTEGER CHECK ({name} BETWEEN {min} AND {max})")
             }
@@ -251,6 +251,14 @@ impl Table {
             }
         }
         for column in &self.columns {
+            if let Kind::Decimal { precision, scale } = column.kind
+                && column.kind.encoded_range().is_err()
+            {
+                return Err(Error::Schema(format!(
+                    "{}.{}: Decimal<{precision}, {scale}> requires 1..=18 digits and scale <= precision",
+                    self.name, column.name
+                )));
+            }
             if column.min.is_some() && column.kind != Kind::Integer {
                 return Err(Error::Schema(format!(
                     "min requires an integer column ({}.{})",

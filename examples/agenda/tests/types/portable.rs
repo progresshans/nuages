@@ -79,6 +79,9 @@ async fn calendar(app: &Application, client: &mut Client, event: &str) -> Result
     let spec = client.get("/openapi.json").await?.json()?;
     let fields = &spec["paths"][url]["post"]["requestBody"]["content"]["application/json"]["schema"]
         ["properties"];
+    assert_eq!(fields["fee_usd"]["format"], "decimal");
+    assert_eq!(fields["fee_usd"]["x-precision"], 18);
+    assert_eq!(fields["fee_usd"]["x-scale"], 2);
     assert_eq!(fields["day"]["format"], "date");
     assert_eq!(fields["starts_at"]["format"], "date-time");
     #[cfg(feature = "html")]
@@ -93,6 +96,7 @@ async fn calendar(app: &Application, client: &mut Client, event: &str) -> Result
                     ("doors_at", "08:00:00.000001"),
                     ("starts_at", "2027-05-03T08:30:00+09:00"),
                     ("version", "2"),
+                    ("fee_usd", "-1.5"),
                 ],
             )
             .await?
@@ -101,13 +105,77 @@ async fn calendar(app: &Application, client: &mut Client, event: &str) -> Result
         assert_eq!(current["day"], "2027-05-03");
         assert_eq!(current["starts_at"], "2027-05-02T23:30:00Z");
         assert_eq!(current["doors_at"], "08:00:00.000001");
+        assert_eq!(current["fee_usd"], "-1.50");
     }
+    Ok(())
+}
+
+type Usd = Decimal<18, 2>;
+
+#[derive(Model)]
+#[model(name = "schedule.Charge", table = "slot_charge")]
+struct Charge {
+    id: Key<Self>,
+    amount: Usd,
+}
+
+async fn fees(app: &Application, client: &mut Client, event: &str) -> Result<()> {
+    let url = "/api/performances/";
+    let amount = "9007199254740992.01";
+    let row = client
+        .post_json(
+            url,
+            json!({"event":event, "day":"2028-03-01","doors_at":"09:00","fee_usd":amount}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    let detail = format!("{url}{}/", row["id"].as_str().unwrap());
+    assert_eq!(client.get(&detail).await?.json()?["fee_usd"], amount);
+    for value in [json!(1.25), json!("0.005"), json!("10000000000000000.00")] {
+        let rejected = client
+            .patch_json(&detail, json!({"version":1,"fee_usd":value}))
+            .await?
+            .expect_status(422)
+            .json()?;
+        assert_eq!(rejected["errors"][0]["path"], json!(["fee_usd"]));
+    }
+    let mut tx = app.transaction().await?;
+    // Managed resources stay behind their policy. A service can use its
+    // own typed ledger to total multiple signed adjustments in one currency.
+    let amounts = ["0.10", "0.20", amount, "-9007199254740992.01"];
+    let entries = amounts
+        .into_iter()
+        .map(|s| Ok(vec![Charge::AMOUNT.set(s.parse()?)]))
+        .collect::<Result<Vec<_>>>()?;
+    tx.insert_many(entries).await?;
+    let rows = tx
+        .all(&Query::new(Filter::all()).order_by(Charge::AMOUNT.asc()))
+        .await?;
+    let charges: Vec<_> = rows.into_iter().map(|charge| charge.amount).collect();
+    assert_eq!(charges.len(), 4);
+    assert_eq!(charges[0].to_string(), "-9007199254740992.01");
+    assert_eq!(
+        Usd::checked_sum(charges)?.checked_mul_int(3)?.to_string(),
+        "0.90"
+    );
+    let old = tx
+        .one(&Query::new(Charge::AMOUNT.eq("0.10".parse()?)))
+        .await?;
+    assert_eq!(old.amount.scaled(), 10);
+    tx.rollback().await?;
+    let changed = client
+        .patch_json(&detail, json!({"version":1,"fee_usd":null}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert!(changed["fee_usd"].is_null());
     Ok(())
 }
 
 async fn exercise(url: Option<String>) -> Result<()> {
     let root = tempfile::Builder::new().rand_bytes(24).tempdir()?;
-    let mut definition = agenda::app().model::<Slot>();
+    let mut definition = agenda::app().model::<Slot>().model::<Charge>();
     if let Some(url) = url {
         definition = definition.database_url(&url);
     }
@@ -138,6 +206,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
         .json()?;
     let key = event["id"].as_str().unwrap();
     calendar(&app, &mut c, key).await?;
+    fees(&app, &mut c, key).await?;
     app.close().await;
     p.migration_command("apply").await?;
     let reopened = p.start().await?;

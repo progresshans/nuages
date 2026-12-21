@@ -329,7 +329,7 @@ fn definition(dialect: Dialect, t: &Table, c: &Column) -> Result<(String, Option
             }
             "BIGINT".into()
         }
-        Kind::Date | Kind::LocalTime | Kind::UtcDateTime => {
+        Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. } => {
             let (min, max) = c.kind.encoded_range()?;
             // MySQL serializes a negative literal differently after another
             // ALTER on the same table. Keep the catalog fingerprint stable.

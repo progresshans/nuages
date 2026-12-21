@@ -247,6 +247,22 @@ calendar_type!(Date);
 calendar_type!(LocalTime);
 calendar_type!(UtcDateTime);
 
+impl<const P: u8, const S: u8> Store for super::Decimal<P, S> {
+    const KIND: Kind = Kind::Decimal {
+        precision: P,
+        scale: S,
+    };
+    fn read(row: &Row, column: &str) -> Result<Self> {
+        Self::from_scaled(row.0.try_get(column)?).map_err(|_| Error::Storage)
+    }
+    fn scalar(self) -> Scalar {
+        Scalar::Integer(self.scaled())
+    }
+    fn json(&self) -> Json {
+        Json::String(self.to_string())
+    }
+}
+
 impl Store for bool {
     const KIND: Kind = Kind::Bool;
     fn read(row: &Row, column: &str) -> Result<Self> {

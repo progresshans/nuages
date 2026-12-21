@@ -94,6 +94,9 @@ fn scalar(field: &Field, value: Json) -> Result<Scalar> {
         (Kind::Date, Json::String(s)) => Ok(s.parse::<super::Date>()?.scalar()),
         (Kind::LocalTime, Json::String(s)) => Ok(s.parse::<super::LocalTime>()?.scalar()),
         (Kind::UtcDateTime, Json::String(s)) => Ok(s.parse::<super::UtcDateTime>()?.scalar()),
+        (Kind::Decimal { precision, scale }, Json::String(value)) => {
+            super::decimal::parse_scaled(&value, precision, scale).map(Scalar::Integer)
+        }
         (Kind::Integer, value) => field
             .parse_integer(&value)
             .map(Scalar::Integer)
@@ -501,7 +504,10 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             (Kind::Text, Scalar::Text(text)) => field.validate_text(text)?,
             (Kind::Bool, Scalar::Bool(_)) => (),
             (Kind::Integer, Scalar::Integer(_)) => (),
-            (Kind::Date | Kind::LocalTime | Kind::UtcDateTime, Scalar::Integer(n)) => {
+            (
+                Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. },
+                Scalar::Integer(n),
+            ) => {
                 let (min, max) = field.kind.encoded_range()?;
                 if !(min..=max).contains(n) {
                     return Err(Error::Invalid(field.name));
