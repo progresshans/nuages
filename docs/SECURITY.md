@@ -21,7 +21,7 @@ SQLite는 기존 `NOCASE` 열을 유지한다. [PostgreSQL](../crates/nuages/src
 
 - UUID는 계정 식별자 테이블의 실제 기본 키다. 내부 로그인 번호와의 대응은 고유 외래키로 유지한다. `actor.uuid_key_for::<Person>()`은 이 앱이 선택한 Rust 타입에만 키를 돌려준다. `app.command_uuid(key)`는 신뢰하는 로컬 작업의 주체를 다시 확인한다.
 - 응답·계정 관계·조직 회원 자격과 공개 감사 행위자는 UUID를 쓴다. 직접 작성한 핸들러는 `actor.public_id()`를 사용한다. `actor.id`는 내부 인증 관리용 정수이며 사용자에게 직접 전달하지 않는다.
-- 준비 단계인 `prepare_uuid_identity`는 기존 정수 참조를 유지하면서 사용자별 UUID를 한 번씩 배정한다. 활성화 전 기존 외래키 전환이 필요하다. 최초 활성화가 세션·복구 링크·API 토큰과 대기 중인 외부 로그인 요청을 폐기한다. [인증기](#직원-다중-인증과-복구)와 이미 연결한 GitHub 계정은 내부 계정을 기준으로 유지한다.
+- 준비 단계인 `prepare_uuid_identity`는 기존 정수 참조를 유지하면서 사용자별 UUID를 한 번씩 배정한다. 활성화 전 기존 외래키 전환이 필요하다. 최초 활성화가 세션·복구 링크·API 토큰과 대기 중인 외부 로그인 요청을 폐기한다. [인증기](#직원-다중-인증과-복구)와 이미 연결한 소셜 계정은 내부 계정을 기준으로 유지한다.
 
 ### 기존 계정 앱을 바꾸기 전에
 
@@ -57,39 +57,47 @@ let accounts = Accounts::email()
 2. 새 설정으로 `nuages migrations make`를 실행하고 `nuages migrations plan`에서 `email_login` 모듈의 `nuages_email_proof` 테이블 추가를 확인한다. 기존 프로세스를 종료하고 백업한 뒤 `nuages migrations apply`, `nuages migrations status`를 거쳐 새 서버에서 로그인과 복구를 확인한다.
 3. 새 모드에서는 이전 모드의 세션과 복구 링크를 받지 않는다. 전환만으로 기존 자격 증명이 모두 삭제되지는 않는다. 영구 회수가 필요한 계정에 `Auth::revoke_all`을 적용하고 백업을 복원할 때도 회수 상태를 확인한다.
 
-### Google로 로그인하기
-
-`nuages/google`을 선택하고 `Accounts::username().google(client_id, client_secret)`을 등록한다. 웹 앱의 리디렉션 주소는 설정한 출처에 `/auth/google/callback/`을 붙인다. `migrations make`, `plan`에서 `oidc_login` 모듈을 검토하고 적용한다. `/auth/google/`에서 연결을 시작하고 아래의 GitHub 예처럼 기존 계정의 비밀번호와 본인 확인을 거친다. API 경로에는 `github` 대신 `google`을 쓰고, 고정된 복귀 경로는 `google_return_path`로 설정한다.
-
-[표준 Google OIDC](https://developers.google.com/identity/openid-connect/openid-connect)의 HTTPS 발급자와 서명된 사용자 식별자를 함께 사용한다. [코드 교환](../crates/nuages/src/auth/social/oidc.rs)에서 매 요청의 nonce와 ID 토큰을 확인한다. 이메일은 확인 화면에만 쓰고 자동 가입이나 자동 연결에 쓰지 않는다. `openid`, `profile`, `email` 이외의 권한을 요청하지 않는다.
-
-### Microsoft로 로그인하기
-
-`nuages/microsoft`와 `Accounts::username().microsoft(client_id, client_secret)`을 선택하고 콜백으로 설정한 출처의 `/auth/microsoft/callback/`을 등록한다. 일반 로그인은 공개 클라우드의 v2.0 `common`을 사용하며 계정 종류는 Entra 앱 등록에 따른다. 앱이 한 디렉터리만 허용해야 한다면 `.microsoft_tenant(tenant_guid)`를 붙인다. [테넌트와 키 발급자](../crates/nuages/src/auth/social/oidc/microsoft.rs)를 함께 확인한다. 테넌트 설정을 바꾸면 기존 연결은 새 설정에서 자동으로 사용되지 않는다.
-
-데이터베이스는 Google과 같은 `oidc_login` 모듈을 사용한다. 로그인·연결·해제에는 `/auth/microsoft/`와 `/api/auth/microsoft/` 경로 및 `microsoft_return_path`를 사용한다. 두 제공자의 계정은 같은 이름과 이메일, 사용자 식별자를 사용하더라도 병합하지 않는다.
-
 ### GitHub로 로그인하기
 
-기존 로컬 계정에 GitHub.com 로그인을 선택적으로 연결할 수 있다. `github` 기능을 켜고 `Accounts::username().github(client_id, client_secret)` 또는 `Accounts::email().github(client_id, client_secret)`을 등록한다. 클라이언트 비밀값은 서버 설정에서 읽는다. GitHub OAuth 앱의 콜백 URL은 `App::origin`에 `/auth/github/callback/`을 붙인 정확한 주소다. `migrations make`와 `plan`에서 `github_login` 모듈 추가를 확인한 뒤 적용한다.
+기존 로컬 계정에 GitHub.com 로그인을 연결하려면 `nuages/github` 기능을 켜고 `Accounts::username().github(client_id, client_secret)` 또는 `Accounts::email().github(client_id, client_secret)`을 `App::accounts`에 등록한다. [GitHub OAuth 앱 등록](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)에서 콜백 URL은 `App::origin`에 `/auth/github/callback/`을 붙인 주소로 지정한다. 기존 `github_login` 모듈과 연결 기록은 그대로 사용한다.
 
-로그인 전용 OAuth 앱을 등록한다. Nuages가 추가 권한을 요청하지 않아도 다른 용도와 공유한 앱에는 종전에 허용한 권한이 포함될 수 있다. [GitHub 인가 코드 흐름](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
-
-- **처음 연결할 때** 로컬 계정으로 로그인하고 `/auth/github/`에서 연결을 시작한다. GitHub가 확인한 계정을 화면에서 확인하고 현재 로컬 비밀번호를 제출한다. [인증된 사용자](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)의 숫자 ID로만 연결하며, 표시 이름이나 이메일이 같아도 계정을 만들거나 합치지 않는다.
-- **다음 로그인부터** 로그인 화면에서 GitHub를 선택한다. 인증 후 같은 브라우저에서 확인해야 새 세션을 발급한다. 직원 MFA가 켜진 직원은 로컬 비밀번호와 추가 인증으로만 로그인한다.
-- **연결 해제**는 로그인한 사용자가 같은 설정 화면에서 현재 비밀번호로 확인한다. 연결과 해제 모두 기존 세션·복구 링크·API 토큰을 무효화한다. GitHub 측의 앱 승인 취소는 별도로 관리한다. 연결은 출처·클라이언트 ID·계정 테이블·로그인 방식별로 구분한다. 설정을 바꾸기만 하면 이전 연결은 남으므로, 영구 해제하려면 전환 전에 해제한다.
-
-API 전용 앱도 브라우저 세션과 [일반 POST 보호](#브라우저-세션과-요청)를 사용한다. 아래 경로는 `/api/auth/github/` 기준이다.
-
-1. `POST start/`에 `{"action":"login"}` 또는 `{"action":"link"}`를 보낸 뒤 `authorization_url`로 이동한다. 로그인은 익명 세션에서, 연결은 로그인한 세션에서 시작한다.
-2. 콜백이 끝나면 `GET pending/` 또는 `.github_return_path("/client/continue/")`로 지정한 같은 출처의 화면으로 이동한다. 거절 시 `?denied=1`을 표시하고 다시 시작한다. 성공 시 `GET pending/`에서 `login`을 사용자에게 보여 주고 `action`과 `ticket`을 확인에 사용한다.
-3. 사용자가 확인하면 `POST confirm/`에 `action`, `ticket`을 보내며 연결 시 `password`를 추가한다. 로그인은 200과 새 세션 정보를, 연결은 204를 반환한다. `POST unlink/`는 `password`를 받아 해제하고 204를 반환한다.
-
-[공통 로그인 처리](../crates/nuages/src/auth/social/mod.rs)는 인증 제공자별로 같은 브라우저 세션에서 마지막으로 시작한 요청 한 건만 5분간 허용한다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용한다. DB에 상태값의 해시와 임시 검증값을 보관하고 코드 교환 전에 검증값을 한 번만 소진한다. 접근 토큰은 프로필 조회에만 사용하고 보관하지 않는다. 콜백의 코드와 상태값이 프록시 로그에 남지 않게 쿼리를 제외한다. [로컬 제공자 검사](../crates/nuages/src/auth/github/tests.rs)는 실제 GitHub 계정이나 운영 콜백 등록 상태를 검증하지 않는다.
+로그인 전용 OAuth 앱을 쓴다. 다른 용도와 공유하면 추가 권한을 요청하지 않아도 전에 허용한 권한이 포함될 수 있다. [GitHub 인가 코드 흐름](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)으로 받은 접근 토큰은 [인증된 사용자](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)의 숫자 ID와 표시용 계정명을 조회한 뒤 보관하지 않는다. 연결 기준은 숫자 ID다.
 
 [GitHub 어댑터](../crates/nuages/src/auth/github/provider.rs)는 제공자가 발급자(`iss`)를 보내면 `https://github.com/login/oauth`인지 대조한다. GitHub는 [사용자용 ID 토큰을 발급하지 않으므로](https://docs.github.com/en/apps/github-authentication-discovery-endpoints) 매번 `/user`로 계정을 확인한다. 기존 `github_login` 이력과 숫자 ID 연결은 유지한다.
 
-[제공자 통신](../crates/nuages/src/auth/social/transport.rs) 실패나 서버 장애는 `503 unavailable`로 응답한다. 원격 응답과 연결 오류 원문은 노출하지 않는다. 토큰과 프로필 요청은 자격 증명을 포함하므로 리디렉션을 따라가거나 코드를 자동 재전송하지 않는다. 제공자 응답을 기다리는 시간을 각 8초로 두고 예상 응답보다 지나치게 큰 문서를 전부 읽지 않도록 각 64 KiB까지만 처리한다. 인증을 다시 하려면 시작 단계부터 진행한다.
+### Google과 Microsoft로 로그인하기
+
+필요한 제공자의 Cargo 기능을 켜고 `Accounts::username()` 또는 `Accounts::email()`에 아래 메서드를 이어서 호출한다. 두 제공자는 OpenID Connect(OIDC) 구현과 `oidc_login` 모듈을 공유한다. 콜백은 API 전용 앱에서도 **외부에 공개한 `App::origin`과 아래 경로를 합친 전체 URL**로 등록한다. 마지막 `/`까지 일치해야 한다.
+
+| 기능과 계정 설정 | 제공자 등록 | 콜백 경로 |
+| --- | --- | --- |
+| `nuages/google` · `.google(client_id, client_secret)` | Google Cloud에서 [동의 화면](https://developers.google.com/identity/openid-connect/openid-connect)을 설정한다. [웹 애플리케이션 클라이언트](https://developers.google.com/identity/protocols/oauth2/web-server)를 만들고 승인된 리디렉션 URI에 콜백을 추가한다. | `/auth/google/callback/` |
+| `nuages/microsoft` · `.microsoft(client_id, client_secret)` | [Microsoft Entra 앱 등록](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)에서 지원할 계정 유형을 정하고 [Web 플랫폼의 리디렉션 URI](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)에 콜백을 추가한다. | `/auth/microsoft/callback/` |
+
+Nuages는 Microsoft 공개 클라우드의 v2.0만 지원한다. 기본 `common`은 앱 등록에서 허용한 조직·학교·개인 계정을 받는다. 한 조직으로 한정하려면 앱을 단일 테넌트로 등록하고 `.microsoft(client_id, client_secret).microsoft_tenant(tenant_id)`에 해당 디렉터리의 테넌트 GUID를 전달한다. 도메인이나 임의 발급자 URL은 받지 않는다. [Microsoft 어댑터](../crates/nuages/src/auth/social/oidc/microsoft.rs)는 디렉터리 ID와 발급자를 대조하고 해당 테넌트에 유효한 공개키만 사용한다. [Microsoft 테넌트 선택](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc)
+
+두 제공자에 `openid profile email`을 요청한다. `offline_access`와 별도 API 권한은 요청하지 않는다. [OIDC 어댑터](../crates/nuages/src/auth/social/oidc.rs)는 ID 토큰의 서명·발급자·대상 클라이언트·만료·`nonce`를 검증하고 발급자(`iss`)와 사용자 식별자(`sub`) 쌍으로 연결한다. Nuages가 허용하는 Google 발급자는 `https://accounts.google.com`뿐이다. 콜백에 `iss`가 있으면 대조하며 `hd`나 `session_state` 같은 쿼리 값으로 사용자나 조직의 권한을 정하지 않는다.
+
+### 소셜 로그인 연결과 확인
+
+제공자별 클라이언트 ID와 비밀값은 서버 설정에서 읽는다. 비밀값을 소스·브라우저·로그에 넣지 않는다. Microsoft는 애플리케이션(클라이언트) ID와 새 클라이언트 암호의 **값**을 사용한다. 현재 Nuages는 클라이언트 암호만 지원한다. 운영 환경에는 인증서나 페더레이션 자격 증명을 권장하는 [Microsoft 자격 증명 지침](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials)을 배포 전에 검토한다.
+
+`nuages migrations make`와 `nuages migrations plan`으로 처음 사용하는 모듈을 확인한 뒤 `nuages migrations apply`를 실행한다. 등록한 제공자만 로그인 화면과 [API 명세](../crates/nuages/src/spec/social.rs)에 나타난다. 아래 `{provider}` 자리에는 `github`, `google` 또는 `microsoft`를 넣는다.
+
+1. **연결**할 때는 먼저 로컬 계정으로 로그인한다. 상단의 계정 연결 메뉴 또는 `/auth/{provider}/`에서 시작해 제공자 화면을 거친 뒤 본인 계정을 확인하고 현재 **로컬 비밀번호**를 입력한다. 이메일이나 표시 이름이 같아도 계정을 자동 생성하거나 합치지 않는다. 연결해도 직원 자격이나 조직 권한이 추가되지 않는다.
+2. **로그인**할 때는 `/auth/login/`에서 연결한 제공자 버튼을 누른다. 콜백은 확인 대기 상태만 만든다. 같은 브라우저에서 사용자가 확인해야 새 세션을 발급한다. [직원 MFA](#직원-다중-인증과-복구)가 적용되는 직원은 로컬 비밀번호와 추가 인증으로 로그인해야 한다.
+3. **연결 해제**도 같은 설정 화면에서 현재 로컬 비밀번호로 확인한다. 연결하거나 해제하면 모든 기기의 기존 세션·복구 링크·API 토큰이 무효화된다. 제공자 측 앱 승인은 별도로 취소한다. 연결은 제공자·출처·클라이언트 ID·계정 테이블·로그인 방식별로 구분한다. Microsoft는 테넌트 설정도 포함한다. 설정 변경으로 이전 연결이 삭제되지는 않으므로 영구 해제가 필요하면 전환 전에 해제한다.
+
+**API 전용 앱**은 `App::api_only()`로 HTML 화면을 끄고 [브라우저 세션과 POST 보호](#브라우저-세션과-요청)를 그대로 사용한다. `GET /api/session/`으로 받은 쿠키를 유지하고 JSON POST마다 현재 `X-CSRF-Token`과 `Origin`을 보낸다. [공통 경로](../crates/nuages/src/web/social.rs)의 기준은 `/api/auth/{provider}/`다.
+
+1. `POST start/`에 익명 세션은 `{"action":"login"}`, 로그인한 세션은 `{"action":"link"}`를 보낸다. 브라우저를 응답의 `authorization_url`로 이동시킨다.
+2. 콜백 후 기본 목적지는 `GET pending/`이다. 프런트엔드 확인 화면이 있으면 `.github_return_path(path)`, `.google_return_path(path)`, `.microsoft_return_path(path)`로 같은 출처의 고정 경로를 지정한다. 거절 시 `?denied=1`을 확인하고 다시 시작한다. 성공 시 `GET pending/`의 `login`을 사용자에게 텍스트로 보여 준다.
+3. 사용자가 확인하면 `POST confirm/`에 대기 응답의 `action`과 `ticket`을 보내고 연결 시에만 `password`를 추가한다. 로그인은 200과 새 세션 정보, 연결은 204를 반환한다. `POST unlink/`는 `password`를 받아 해제하고 204를 반환한다.
+
+**운영 점검**에서는 제공자별로 HTTPS 콜백, 연결·거절·로그인·해제, 비밀값 만료와 교체 절차를 확인한다. [GitHub 검사](../crates/nuages/src/auth/github/tests.rs)와 [OIDC 검사](../crates/nuages/src/auth/social/oidc_tests.rs)로 실제 제공자 등록과 운영 계정을 검증할 수는 없다.
+
+- [공통 인증 요청](../crates/nuages/src/auth/social/mod.rs)은 브라우저 세션과 제공자별로 마지막 한 건만 5분간 유효하다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용하며 상태값의 해시와 임시 검증값을 DB에 저장한다. 코드 교환 전에 검증값을 한 번만 소진한다. 프록시 로그에서 콜백 쿼리를 제외하고 대기 응답과 `ticket`을 캐시하거나 URL에 싣지 않는다.
+- [제공자 통신](../crates/nuages/src/auth/social/transport.rs)은 리디렉션을 따라가거나 인가 코드를 자동 재전송하지 않는다. 요청별 대기 시간은 8초, 응답 크기는 64 KiB로 제한한다. [OIDC 서명 검증용 공개 키 집합](../crates/nuages/src/auth/social/oidc/keys.rs)은 `Cache-Control`과 `Age`를 반영해 기본·최장 1시간 캐시하며 미등록 키를 만나면 갱신을 시도한다. 통신 장애는 원격 응답을 숨기고 `503 unavailable`로 알린다. 재시도는 시작 단계부터 진행한다.
 
 ### 비밀번호와 시도 제한
 

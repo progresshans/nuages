@@ -95,7 +95,7 @@ pub fn app() -> App {
 - `.local_mailbox()`를 켠 개발용 앱에서 `nuages manage verify reviewer reviewer@example.test`로 해당 계정의 복구 주소를 설정한다. 재설정 링크는 `.local/mail/`에 저장한다. API 전용 구성에 별도의 확인 화면이 없으면 복구 경로를 열지 않는다.
 - 사용자 정의 계정은 정수 키와 사용자명 계약 안에서 `Accounts::username().user_model::<Member>()`로 선언할 수 있다. [사용자 정의 앱](../crates/nuages/tests/custom_app.rs)과 [계정의 현재 범위](SECURITY.md)를 참고한다.
 
-- 앱과 외부 응답에는 `actor.public_id()`를 사용한다. [UUID 계정](SECURITY.md#uuid-계정-식별자)을 선택하면 `UuidRef<Person>`과 `actor.uuid_key_for::<Person>()`을 쓰고 인증 관리용 내부 번호는 유지한다. `mfa`와 `github` 기능은 각각 [직원 인증기](SECURITY.md#직원-다중-인증과-복구)와 [연결한 GitHub 계정](SECURITY.md#github로-로그인하기)을 사용하는 앱에서만 설정한다.
+- 앱과 외부 응답에는 `actor.public_id()`를 사용한다. [UUID 계정](SECURITY.md#uuid-계정-식별자)을 선택하면 `UuidRef<Person>`과 `actor.uuid_key_for::<Person>()`을 쓰고 인증 관리용 내부 번호는 유지한다. [직원 인증기](SECURITY.md#직원-다중-인증과-복구)와 소셜 로그인은 앱에서 각각 선택한다.
 
 [이메일 로그인](SECURITY.md#확인된-이메일로-로그인하기)을 선택한 앱은 가입 처리 직후 202를 반환한다. 주소 확인 전에는 계정을 발급하지 않는다. `/api/auth/login/`과 복구 요청의 식별자는 `email`이다. 기본 사용자명 방식과 각 모드의 OpenAPI 입력을 구분한다.
 
@@ -106,6 +106,28 @@ pub fn app() -> App {
 서비스 경로에서는 `.uuid("reservation")`을 선언하고 `ctx.path_uuid::<Reservation>("reservation")?`로 키를 읽는다. 계정 권한을 확인한 서비스 명령의 [첨부·감사 예제](../crates/nuages/tests/storage/uuid_service.rs)는 같은 키를 이미지, 이력과 알림까지 전달한다.
 
 [기한과 스트리밍](DATABASES.md#서비스의-기한과-결과-스트리밍)이 필요한 핸들러는 `ctx.command_with(&deadline)`으로 시작한다. 서비스는 [저장점과 커밋 후 처리](DATABASES.md#p9-트랜잭션과-취소)를 사용해 선택 작업을 분리할 수 있다. `cmd.savepoint(async |inner| …)` 안에서 등록한 `inner.after_commit(…)`은 최상위 커밋이 확인됐을 때만 실행된다.
+
+### 소셜 로그인 설정
+
+앱의 `nuages` 의존성에 사용할 제공자의 기능을 선택한다. 예를 들어 SQLite와 기본 화면을 쓰는 앱은 기존 의존성에 `features = ["github", "google", "microsoft"]`를 추가할 수 있다. 제공자를 빼면 그 메서드 호출과 해당 환경 변수도 함께 뺀다.
+
+```rust
+use nuages::prelude::*;
+use std::env::{var, VarError};
+
+fn accounts() -> std::result::Result<Accounts, VarError> {
+    Ok(Accounts::username()
+        .github(var("GITHUB_CLIENT_ID")?, var("GITHUB_CLIENT_SECRET")?)
+        .google(var("GOOGLE_CLIENT_ID")?, var("GOOGLE_CLIENT_SECRET")?)
+        .microsoft(var("MICROSOFT_CLIENT_ID")?, var("MICROSOFT_CLIENT_SECRET")?))
+}
+```
+
+`App::accounts`에 이 설정을 전달하고 `App::origin`을 외부에서 접속하는 출처로 설정한다. 여기서 환경 변수 이름은 예시다. 공개 회원가입은 필요한 앱에서만 `.signup()`으로 켠다. `Accounts::email()`로 시작해도 같은 세 메서드를 사용할 수 있다.
+
+- **Microsoft**는 기본으로 앱 등록에서 허용한 개인·회사·학교 계정을 받는다. `.microsoft_tenant(tenant_guid)`로 한 디렉터리만 허용할 수 있다. 테넌트 가입이 Nuages 조직의 회원 자격을 부여하지 않는다.
+- **API 전용 앱**은 `.api_only()`를 유지한다. 제공자별 `.google_return_path("/account/continue/google/")` 같은 설정으로 브라우저를 같은 출처의 화면에 돌려보낼 수 있다. 이 화면에서 [확인 대기와 제출](SECURITY.md#소셜-로그인-연결과-확인)을 처리한다.
+- **기존 앱**은 [업그레이드 안내](UPGRADING.md#인증-기능을-추가하는-앱)에서 저장 모듈을 추가하는 순서를 먼저 확인한다. `oidc`는 공통 라이브러리를 선택하는 내부 기능이다. 이 기능만 켜도 별도의 로그인 제공자가 등록되지는 않는다.
 
 ## 3. 일반 모델과 게시글
 

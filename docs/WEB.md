@@ -119,6 +119,21 @@ pub fn app() -> App {
 
 조직을 선택해도 접근 권한이 자동으로 생기지 않는다. 앱은 `cmd.actor()`를 기준으로 대상에 대한 권한을 검사한다. `Application::command(user)`는 신뢰하는 로컬 관리 코드가 쓰는 진입점이다. HTTP 요청에서는 현재 인증 수단에 연결된 `Context::command`를 사용한다. [GET·HEAD 권한 테스트](../crates/nuages/tests/storage/tag_app.rs) · [주문 작성 과정](API.md#7-주문과-재고를-함께-저장할-때)
 
+### 소셜 로그인과 콜백
+
+[제공자 설정](API.md#소셜-로그인-설정)을 등록한 앱에서 `{provider}`는 `github`, `google` 또는 `microsoft`다. 이 표의 경로는 등록한 제공자마다 별도로 생성된다. API 전용 모드에서는 HTML 열의 화면만 빠진다.
+
+| 목적 | HTML | JSON |
+| --- | --- | --- |
+| 시작 | `POST /auth/{provider}/start/` | `POST /api/auth/{provider}/start/` |
+| 로그인 또는 연결 확인 | `GET·POST /auth/{provider}/confirm/` | `GET /api/auth/{provider}/pending/` 후 `POST /api/auth/{provider}/confirm/` |
+| 연결 관리 | `GET /auth/{provider}/` | 로그인한 브라우저에서 `start/`에 `link`를 제출한다. |
+| 연결 해제 | `POST /auth/{provider}/unlink/` | `POST /api/auth/{provider}/unlink/` |
+
+**콜백은 두 모드 모두 `GET /auth/{provider}/callback/`**이다. 설정 화면과 로그인 폼에는 현재 앱에서 사용할 수 있는 제공자만 표시한다. 사용자 확인을 마치기 전에는 세션을 발급하지 않는다. [브라우저 요청 순서](SECURITY.md#소셜-로그인-연결과-확인) · [OpenAPI 입력과 응답](../crates/nuages/src/spec/social.rs)
+
+기본 템플릿을 바꿀 때 `social.html`에는 공통 화면을, `github.html`·`google.html`·`microsoft.html`에는 제공자별 화면을 둔다. `social_providers`에서 표시 이름과 현재 앱의 경로를 읽는다. 외부 제공자가 돌려준 표시 문자열은 텍스트로 이스케이프하고 `ticket`은 확인할 폼 안에서만 사용한다.
+
 ## 2. 요청 수명
 
 1. 경로와 메서드를 결정하고 요청 ID를 발급한다. 허용된 Host를 확인한다.
