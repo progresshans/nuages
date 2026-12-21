@@ -42,7 +42,8 @@ mod web;
 pub use app::{App, Application, Project};
 pub use client::{Client, TestResponse};
 pub use resource::{
-    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Policy, Resource, Schema,
+    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Policy, Resource, Saved, Schema,
+    WriteView,
 };
 pub use web::{Context, Middleware, RequestInfo, Response};
 pub mod prelude {
@@ -59,7 +60,8 @@ pub mod prelude {
         RequestInfo, Resource, Response, Rounding, Route, User, UtcDateTime,
     };
     pub use crate::{
-        Error, FieldError, FieldOptions, Form, FormView, Input, Result, Schema, Values,
+        Error, FieldError, FieldOptions, Form, FormView, Input, Result, Saved, Schema, Values,
+        WriteView,
     };
     #[cfg(feature = "images")]
     pub use crate::{ImageOptions, StagedImage};

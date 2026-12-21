@@ -26,6 +26,9 @@ impl Policy for Post {
     fn can_create(_: &Actor) -> bool {
         true
     }
+    fn can_admin(a: &Actor) -> bool {
+        a.is_staff()
+    }
     fn allows(&self, _: &Actor, action: Action) -> bool {
         action == Action::Edit
     }
@@ -298,5 +301,180 @@ async fn aliases_and_operation_only_inputs_follow_the_same_policy_on_every_surfa
         assert_eq!(c.get("/api/posts/2/").await?.json()?["notes"], "");
     }
     app.close().await;
+    Ok(())
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Draft", table = "catalog_draft")]
+struct Draft {
+    id: Key<Self>,
+    label: String,
+}
+
+#[test]
+fn write_views_require_a_unique_writable_operation() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let write = |view: WriteView<Post>| view.save();
+    for bad in [
+        posts().on_create(write).on_create(write),
+        posts().on_update(write).on_update(write),
+        posts().read_only().on_create(write),
+        posts().notify_on_update().read_only(),
+    ] {
+        assert!(matches!(
+            app(bad).project(root.path()),
+            Err(Error::Schema(_))
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_save() -> Result<()>
+{
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let entered = Arc::new(AtomicUsize::new(0));
+    let committed = Arc::new(AtomicUsize::new(0));
+    let calls = entered.clone();
+    let finished = committed.clone();
+    let handler = move |mut view: WriteView<Post>| {
+        let calls = calls.clone();
+        let finished = finished.clone();
+        async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert!(view.actor().is_staff());
+            assert!(view.input().get("repeat").is_none());
+            assert!(view.input().get("version").is_none());
+            assert!(view.input().get("title").is_none());
+            assert!(view.input().get("internal").is_none());
+            assert!(matches!(
+                view.one::<Post>(&Query::new(Filter::all())).await,
+                Err(Error::Forbidden)
+            ));
+            let headline = view.input().text("headline")?.to_owned();
+            if view.id().is_none() {
+                assert!(view.expected().is_none());
+                assert_eq!(view.input().text("invite")?, "accept");
+            } else {
+                assert_eq!(view.expected().unwrap().get(), 1);
+                assert_eq!(view.input().text("reason")?, "revise");
+            }
+            view.insert(vec![Draft::LABEL.set(headline.clone())])
+                .await?;
+            view.after_commit(move || {
+                finished.fetch_add(1, Ordering::SeqCst);
+            })?;
+            let saved = view.save().await?;
+            if headline == "rollback" {
+                return Err(Error::field("headline", "invalid_value"));
+            }
+            Ok(saved)
+        }
+    };
+    let entries = posts()
+        .with_schema(rules())
+        .on_create(handler.clone())
+        .on_update(handler)
+        .notify_on_create()
+        .notify_on_update()
+        .admin(Admin::at("/admin/posts/"));
+    let root = tempfile::tempdir()?;
+    let project = app(entries).model::<Draft>().project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let site = project.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let editor = site.auth()?.create_user("editor", &password).await?;
+    site.auth()?.set_staff(editor.id, true).await?;
+    let mut c = site.client();
+    c.post_json(
+        "/api/auth/login/",
+        json!({"username":"editor","password":password}),
+    )
+    .await?
+    .expect_status(200);
+    let base = "/api/posts/";
+    let data =
+        json!({"headline":" rollback ","series":"first","invite":"accept","repeat":"accept"});
+    let mut forbidden = data.clone();
+    forbidden["internal"] = true.into();
+    c.post_json(base, forbidden).await?.expect_status(403);
+    assert_eq!(entered.load(Ordering::SeqCst), 0);
+    c.post_json(base, data.clone()).await?.expect_status(422);
+    assert_eq!(entered.load(Ordering::SeqCst), 1);
+    assert_eq!(committed.load(Ordering::SeqCst), 0);
+    let jobs = site.jobs().unwrap();
+    assert!(!jobs.deliver_one().await?);
+    assert_eq!(c.get(base).await?.json()?["items"], json!([]));
+    let mut valid = data;
+    valid["headline"] = json!(" First ");
+    let made = c.post_json(base, valid).await?.expect_status(201).json()?;
+    assert_eq!(made["headline"], "First");
+    let url = "/api/posts/1/";
+    let patch = json!({"version":1,"headline":"rollback","notes":"Ready","reason":"revise"});
+    c.patch_json(url, patch.clone()).await?.expect_status(422);
+    assert_eq!(c.get(url).await?.json()?, made);
+    assert_eq!(site.audit("posts", 1).await?.len(), 1);
+    assert_eq!(committed.load(Ordering::SeqCst), 1);
+    #[cfg(feature = "html")]
+    {
+        c.post_form(
+            "/admin/posts/1/change/",
+            &[
+                ("version", "1"),
+                ("headline", "Ready"),
+                ("notes", "Ready"),
+                ("reason", "revise"),
+                ("invite", "x"),
+            ],
+        )
+        .await?
+        .expect_status(403);
+        c.post_form(
+            "/admin/posts/1/change/",
+            &[
+                ("version", "1"),
+                ("headline", "Ready"),
+                ("notes", "Ready"),
+                ("reason", "revise"),
+            ],
+        )
+        .await?
+        .expect_status(303);
+    }
+    #[cfg(not(feature = "html"))]
+    {
+        c.patch_json(
+            url,
+            json!({"version":1,"headline":"Ready","notes":"Ready","reason":"revise"}),
+        )
+        .await?
+        .expect_status(200);
+    }
+    c.patch_json(url, patch).await?.expect_status(409);
+    assert_eq!(entered.load(Ordering::SeqCst), 4);
+    assert_eq!(committed.load(Ordering::SeqCst), 2);
+    let history = site.audit("posts", 1).await?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].fields, ["title", "editor_note"]);
+    assert_eq!(history[1].version, Some(2));
+    let mut tx = site.transaction().await?;
+    let rows = tx
+        .all(&Query::new(Filter::all()).order_by(Draft::ID.asc()))
+        .await?;
+    assert_eq!(
+        rows.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(),
+        ["First", "Ready"]
+    );
+    tx.rollback().await?;
+    while jobs.deliver_one().await? {}
+    let notices = jobs.notifications().await?;
+    assert_eq!(notices.len(), 2);
+    assert_eq!(notices[0].action, "create");
+    assert_eq!(notices[1].action, "edit");
+    site.close().await;
     Ok(())
 }

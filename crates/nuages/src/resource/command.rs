@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::{Action, Policy, Resource, bind::expected};
 use crate::{
     Error, Result,
-    data::{ObjectId, RecordKey, insert},
+    data::{ObjectId, RecordKey},
     effects::Event,
     input::{self, Fields},
     web::Context,
@@ -43,8 +43,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::Method);
         }
         ctx.require_user()?;
-        let mut tx = ctx.state.pool.begin_write().await?;
-        let actor = ctx.auth()?.actor_on(&mut tx, ctx.session()?).await?;
+        let mut tx = ctx.state.transaction().await?;
+        let actor = ctx
+            .auth()?
+            .actor_on(tx.connection_mut(), ctx.session()?)
+            .await?;
         if admin && !self.admin_allows(Some(&actor)) {
             return Err(Error::Forbidden);
         }
@@ -57,13 +60,25 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     return Err(Error::Forbidden);
                 }
                 let values = self.bind(&actor, None, &ctx.data, ctx.form)?;
-                let fields = values.iter().map(|v| v.field().name).collect::<Vec<_>>();
-                let row = insert(&mut tx, values).await?;
-                (row.id(), "create", fields, row.revision(), false, false)
+                let fields = values
+                    .changes
+                    .iter()
+                    .map(|v| v.field().name)
+                    .collect::<Vec<_>>();
+                let row;
+                (tx, row) = self.writers.write(tx, &actor, values, None).await?;
+                (
+                    row.id(),
+                    "create",
+                    fields,
+                    row.revision(),
+                    false,
+                    self.writers.notify_create,
+                )
             }
             _ => {
                 let id = id.ok_or(Error::Invalid("id"))?;
-                let current = query.get_for_update(&mut tx, id).await?;
+                let current = query.get_for_update(tx.connection_mut(), id).await?;
                 let action = match mutation {
                     Mutation::Delete => Action::Delete,
                     Mutation::Transition | Mutation::Bulk(_) => {
@@ -115,49 +130,62 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     // that has no upload endpoints. All local stores share the
                     // attachment ledger, keyed by storage table, not URL name.
                     if let Some(media) = ctx.state.media.values().next() {
-                        media_changed = media.detach(&mut tx, M::TABLE, id.object_id()).await?;
+                        media_changed = media
+                            .detach(tx.connection_mut(), M::TABLE, id.object_id())
+                            .await?;
                     }
-                    query.delete(&mut tx, id, version).await?;
+                    query.delete(tx.connection_mut(), id, version).await?;
                     (id, "delete", vec![], version, true, false)
                 } else {
-                    let (action_name, values, notify) = match mutation {
-                        Mutation::Edit => (
-                            "edit",
-                            self.bind(&actor, Some(&current), incoming, ctx.form)?,
-                            false,
-                        ),
-                        Mutation::Transition | Mutation::Bulk(_) => {
-                            let op = self.transition.as_ref().ok_or(Error::NotFound)?;
-                            (
-                                action.name(),
-                                (op.apply)(&current)?,
-                                self.notify == Some(action),
-                            )
-                        }
-                        #[cfg(feature = "images")]
-                        Mutation::Attach(file) => {
-                            self.media(ctx)?
-                                .attach(&mut tx, M::TABLE, id.object_id(), file)
+                    let (action_name, submitted, updated, notify) =
+                        if matches!(mutation, Mutation::Edit) {
+                            let inputs = self.bind(&actor, Some(&current), incoming, ctx.form)?;
+                            let fields =
+                                inputs.changes.iter().map(|v| v.field()).collect::<Vec<_>>();
+                            let updated;
+                            (tx, updated) = self
+                                .writers
+                                .write(tx, &actor, inputs, Some((&query, id, version)))
                                 .await?;
-                            ("cover.set", vec![], false)
-                        }
-                        #[cfg(feature = "images")]
-                        Mutation::Detach => {
-                            if !self
-                                .media(ctx)?
-                                .detach(&mut tx, M::TABLE, id.object_id())
-                                .await?
-                            {
-                                return Err(Error::NotFound);
-                            }
-                            ("cover.remove", vec![], false)
-                        }
-                        _ => return Err(Error::Invalid("operation")),
-                    };
-                    // HTML posts every displayed control. Report only differences
-                    // between the locked row and the values actually stored.
-                    let submitted = values.iter().map(|v| v.field()).collect::<Vec<_>>();
-                    let updated = query.update(&mut tx, id, version, values).await?;
+                            ("edit", fields, updated, self.writers.notify_edit)
+                        } else {
+                            let (action_name, values, notify) = match mutation {
+                                Mutation::Transition | Mutation::Bulk(_) => {
+                                    let op = self.transition.as_ref().ok_or(Error::NotFound)?;
+                                    (
+                                        action.name(),
+                                        (op.apply)(&current)?,
+                                        self.notify == Some(action),
+                                    )
+                                }
+                                #[cfg(feature = "images")]
+                                Mutation::Attach(file) => {
+                                    self.media(ctx)?
+                                        .attach(tx.connection_mut(), M::TABLE, id.object_id(), file)
+                                        .await?;
+                                    ("cover.set", vec![], false)
+                                }
+                                #[cfg(feature = "images")]
+                                Mutation::Detach => {
+                                    if !self
+                                        .media(ctx)?
+                                        .detach(tx.connection_mut(), M::TABLE, id.object_id())
+                                        .await?
+                                    {
+                                        return Err(Error::NotFound);
+                                    }
+                                    ("cover.remove", vec![], false)
+                                }
+                                _ => return Err(Error::Invalid("operation")),
+                            };
+                            let submitted = values.iter().map(|v| v.field()).collect::<Vec<_>>();
+                            let updated = query
+                                .update(tx.connection_mut(), id, version, values)
+                                .await?;
+                            (action_name, submitted, updated, notify)
+                        };
+                    // Compare the locked row against the actual stored values,
+                    // including when a browser submits every control.
                     let mut fields = Vec::new();
                     if M::AUDIT_REQUIRED {
                         for field in submitted {
@@ -174,6 +202,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
         };
+        let audit_scope = ctx.state.audit_scope(tx.organization());
         Event {
             request_id: &ctx.id,
             actor: actor.id,
@@ -183,25 +212,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             fields: &fields,
             revision: rev.map(|n| n.get()),
         }
-        .record(
-            &mut tx,
-            M::AUDIT_REQUIRED,
-            notify,
-            ctx.state.audit_scope(None),
-        )
+        .record(tx.connection_mut(), M::AUDIT_REQUIRED, notify, audit_scope)
         .await?;
         // A transition may legitimately move the item out of the writer's
         // read scope. Never undo it or expose the post-transition values.
         let data = if deleted {
             Value::Null
         } else {
-            match self.one(&mut tx, Some(&actor), key).await {
+            match self.one(tx.connection_mut(), Some(&actor), key).await {
                 Ok(item) => item.project(self, Some(&actor)),
                 Err(Error::NotFound) => Value::Null,
                 Err(other) => return Err(other),
             }
         };
-        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        tx.commit().await?;
         #[cfg(feature = "images")]
         if media_changed
             && let Some(media) = ctx.state.media.values().next()

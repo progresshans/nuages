@@ -356,14 +356,35 @@ let (attendees, admissions, total) = cmd
 
 ### P10 자동 처리를 교체하는 경계
 
-**현재** · [생성된 입력 타입](../crates/nuages-derive/src/lib.rs)은 저장할 변경값을 만들 수 있다. 그러나 [리소스 변경](../crates/nuages/src/resource/command.rs)은 프레임워크 내부에 있고 [저장 트랜잭션](../crates/nuages/src/data/transaction.rs)은 웹에 등록한 모델과 필수 감사 모델의 직접 접근을 거부한다. `ListView`로 조회를 바꿀 수 있어도 생성·수정만 교체하는 공개 호출은 없다. [Shop](../examples/shop/src/routes.rs)은 저장 전용 모델과 별도 요청·응답, 회원 자격 확인과 감사 명령을 직접 조합한다.
+생성과 수정은 필요한 동작만 선택해 바꾼다. 예를 들어 가입 화면의 초대 코드는 [가상 입력](MODELS.md#등록과-수정에서-다른-입력-받기)으로 선언하고, 발급 기록의 사용 여부는 [직접 작성한 뷰](../crates/nuages/src/resource/write_view.rs)에서 변경한다.
 
-**목표** · [최초 예시](https://github.com/progresshans/nuages/blob/87d9573f8671a759c4d4de93af4e33330f4e4b03/docs/API.md#L243-L278)의 사용자 경험을 다음 순서로 제공한다. 함수 이름과 매크로 문법은 소비 앱에서 결정한다.
+```rust
+async fn register(mut view: WriteView<Registration>) -> Result<Saved<Registration>> {
+    let code = view.input().text("invite")?;
+    let active = invitations_for(view.actor(), code)?;
+    let changed = view.update_where(&active, vec![Invite::USED.set(true)]).await?;
+    if changed != 1 {
+        return Err(Error::field("invite", "invalid_value"));
+    }
+    view.save().await
+}
 
-1. 앱이 등록한 리소스에서 생성 또는 수정 한 동작의 핸들러를 선택한다. 경로와 작업 이름을 한 번 등록하고 중복·모호한 연결은 기동 전에 알린다. 외부 입력으로 정책이나 리소스를 선택하지 않는다.
-2. 직접 작성한 뷰는 [공통 입력](MODELS.md#p10-스키마-확장)에서 검증한 생성값 또는 기대 버전과 변경값을 받는다. 앱별 초대 코드·확인값은 일반 모델 열로 전달하지 않는다.
-3. 뷰는 권한이 적용된 명령을 호출한다. 자동 폼·JSON·관리자와 같은 최신 행·주체·조직·필드·버전 검사를 유지한다. 초대 사용과 회원 등록처럼 한 업무에 속한 변경·필수 감사·알림은 한 번에 커밋한다. 이를 위해 저장 전용 API의 접근 금지를 해제하지 않는다.
-4. 결과는 다시 조회할 수 있는 범위에서만 표현한다. 같은 요청을 자동·직접 경로로 처리했을 때 변경 거부·충돌·롤백·성공 감사 건수가 같아야 한다. HTML 이동과 JSON 응답의 차이는 표현 계층에 둔다.
+let registrations = Resource::<Registration>::new()
+    .api("/api/registrations/")
+    .pages("/registrations/")
+    .with_schema(signup_schema())
+    .on_create(register)
+    .notify_on_create();
+```
+
+여기서 `signup_schema`와 `invitations_for`는 앱이 정의한다. 코드는 비밀 입력으로 받고, 저장된 검증값과 대상·주체·사용 조건을 함께 조회한다. 수정만 교체할 때는 `.on_update(handler)`를 사용한다.
+
+1. [공통 명령](../crates/nuages/src/resource/command.rs)이 한 연결에서 로그인 세션, 최신 사용자, 관리자 권한과 행 범위, 기대 버전, 입력 허용 범위를 확인한다. 생성·수정 핸들러의 중복 선언과 읽기 전용 리소스의 변경 핸들러는 등록 단계에서 거부한다.
+2. `view.input()`은 변환한 외부 이름 기준 입력이다. 자동 작성자·버전·비교가 끝난 확인값은 포함하지 않는다. `view.id()`와 `view.expected()`로 수정 대상과 버전을 조회할 수 있다. `view.actor()`가 확인된 주체다.
+3. `one`, `lock_one`, `insert`, `update_where`는 등록한 저장 전용 모델에만 쓸 수 있다. 뷰에 SQL 연결이나 중간 커밋 권한을 주지 않는다. `save().await`가 최초에 허용된 변경을 한 번 실행한다. 원래 요청에서 받은 `Saved`를 반환해야 같은 명령이 계속된다. 그 뒤 오류를 반환해도 저장과 부수 변경을 함께 취소한다.
+4. 필수 감사와 선택한 알림을 기록하고 정책을 다시 적용해 응답을 만든다. 변경 뒤 읽을 수 없는 행은 JSON 본문에 포함하지 않는다. `notify_on_create`와 `notify_on_update`는 버전이 있는 모델에만 사용한다. `after_commit`은 커밋 이후의 프로세스 내 작업으로만 쓴다.
+
+설정은 등록한 리소스 단위다. 한 모델을 서로 다른 경로에서 변경하도록 각각 등록하면 앱은 각 리소스에 필요한 핸들러를 지정해야 한다. 같은 동작을 공유할 HTML·JSON·관리자는 한 리소스에 등록한다. 명명한 전환과 파일·삭제 명령은 생성·수정 핸들러를 호출하지 않는다. [JSON 생성과 관리자 수정, 저장 후 롤백 비교](../crates/nuages/tests/storage/contracts.rs)
 
 ## 6. 게시 승인
 

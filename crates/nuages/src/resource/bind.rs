@@ -8,6 +8,11 @@ use crate::{
     input::{self, Fields},
 };
 
+pub(super) struct Bound<M> {
+    pub changes: Vec<Assignment<M>>,
+    pub input: crate::Values,
+}
+
 pub(super) fn expected(input: &Fields, form: bool, name: Option<&str>) -> Result<Option<Revision>> {
     let Some(name) = name else { return Ok(None) };
     let value = input
@@ -157,7 +162,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         row: Option<&M>,
         input: &Fields,
         form: bool,
-    ) -> Result<Vec<Assignment<M>>> {
+    ) -> Result<Bound<M>> {
         let create = row.is_none();
         let fields = Self::access(Some(actor), row);
         let extra = self.rules.inputs(create);
@@ -234,7 +239,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             };
             match decoded {
                 Ok(v) => {
-                    if extra.is_some() {
+                    if extra.is_some() || self.writers.custom(create) {
                         normalized.0.insert(name.into(), v.clone());
                     }
                     // Only original model fields are assignable. Options never
@@ -262,12 +267,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::Validation(errors));
         }
         if let Some(extra) = extra {
-            extra.finish(normalized)?;
+            normalized = extra.finish(normalized)?;
         }
         if !create && values.is_empty() {
             return Err(Error::field("", "empty_change"));
         }
-        Ok(values)
+        Ok(Bound {
+            changes: values,
+            input: normalized,
+        })
     }
 
     pub(super) fn form_fields(&self, actor: &Actor, row: Option<&M>) -> Vec<Value> {
