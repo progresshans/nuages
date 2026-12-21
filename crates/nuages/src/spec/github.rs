@@ -19,7 +19,7 @@ fn ticket() -> Value {
 }
 
 impl Github {
-    pub(super) fn responses(self,uuid_account:bool) -> Value {
+    pub(super) fn responses(self, uuid_account: bool) -> Value {
         match self {
             Self::Start => success(
                 "200",

@@ -144,7 +144,7 @@ pub(crate) async fn history(
     auth: Option<&crate::auth::Auth>,
 ) -> Result<Vec<AuditEntry>> {
     let mut conn = pool.acquire().await?;
-    history_on(&mut conn, resource, id, track_scope, None,auth).await
+    history_on(&mut conn, resource, id, track_scope, None, auth).await
 }
 
 pub(crate) struct HistoryPage {
@@ -159,7 +159,7 @@ pub(crate) async fn history_on(
     id: ObjectId,
     track_scope: bool,
     page: Option<HistoryPage>,
-    auth:Option<&crate::auth::Auth>,
+    auth: Option<&crate::auth::Auth>,
 ) -> Result<Vec<AuditEntry>> {
     let Some(id) = target::lookup(conn, id).await? else {
         return Ok(vec![]);
@@ -203,7 +203,8 @@ pub(crate) async fn history_on(
         query = query.bind(i64::from(page.size) + 1).bind(offset);
     }
     let rows = query.fetch_all(&mut *conn).await?;
-    let mut entries=rows.into_iter()
+    let mut entries = rows
+        .into_iter()
         .map(
             |(request_id, actor, action, fields, version, created_at, context, root, key)| {
                 Ok(AuditEntry {

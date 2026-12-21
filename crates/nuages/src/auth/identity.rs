@@ -158,9 +158,11 @@ impl Accounts {
                         .execute(&mut *tx)
                         .await?;
                 }
-                #[cfg(feature="github")]
-                if self.github_enabled(){
-                    db::query("DELETE FROM nuages_github_flow").execute(&mut *tx).await?;
+                #[cfg(feature = "github")]
+                if self.github_enabled() {
+                    db::query("DELETE FROM nuages_github_flow")
+                        .execute(&mut *tx)
+                        .await?;
                 }
                 if self.api_tokens_enabled() {
                     db::query("DELETE FROM nuages_api_token")
