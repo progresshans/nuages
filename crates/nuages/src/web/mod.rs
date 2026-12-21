@@ -1,9 +1,12 @@
 mod account;
 pub(crate) use account::register_accounts;
+mod cors;
+pub(crate) use cors::Cors;
 mod dispatch;
 pub(crate) use dispatch::request_id;
 mod middleware;
 pub use middleware::{Middleware, RequestInfo};
+mod rate;
 pub(crate) mod response;
 mod routes;
 #[cfg(feature = "images")]

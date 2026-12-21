@@ -43,6 +43,7 @@ pub(crate) struct Contract {
     pub lifecycle: lifecycle::Lifecycle,
     pub body_limit: Option<usize>,
     pub read_timeout: Option<Duration>,
+    pub rate_limit: Option<(u32, Duration)>,
     pub paged: bool,
     pub created: bool,
 }
@@ -91,6 +92,7 @@ impl<V: 'static> Route<V> {
                 lifecycle: Default::default(),
                 body_limit: None,
                 read_timeout: None,
+                rate_limit: None,
                 paged: false,
                 created: false,
             },
@@ -147,6 +149,15 @@ impl<V: 'static> Route<V> {
         self
     }
 
+    /// Limit calls admitted to this protected handler per authenticated
+    /// account. The fixed window starts with the first call. Each started
+    /// application has its own counters, independent of login attempts.
+    /// They are not shared across processes or retained across restarts.
+    pub fn rate_limit(mut self, requests: u32, window: Duration) -> Self {
+        self.contract.rate_limit = Some((requests, window));
+        self
+    }
+
     pub(crate) fn bind(
         mut self,
         registry: &mut Registry,
@@ -176,6 +187,14 @@ impl<V: 'static> Route<V> {
         if self.contract.public && write {
             return Err(Error::Schema(format!(
                 "{}: only GET routes may be public",
+                self.name
+            )));
+        }
+        if let Some((requests, window)) = self.contract.rate_limit
+            && (self.contract.public || requests == 0 || window.is_zero())
+        {
+            return Err(Error::Schema(format!(
+                "{}: rate_limit requires a protected route, positive request count and nonzero window",
                 self.name
             )));
         }

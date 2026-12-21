@@ -628,6 +628,16 @@ impl Operation {
         operation["responses"] = responses;
         if let Self::Service(api) = self {
             api.lifecycle.describe(&mut operation);
+            if let Some((requests, window)) = api.rate_limit {
+                operation["responses"]["429"] =
+                    json!({"$ref":"#/components/responses/RateLimited"});
+                operation["x-rate-limit"] = json!({
+                    "requests": requests,
+                    "windowSeconds": window.as_secs_f64(),
+                    "scope": "account",
+                    "storage": "application-instance"
+                });
+            }
         }
         Ok(operation)
     }
