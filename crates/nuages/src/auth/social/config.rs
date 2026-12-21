@@ -4,7 +4,10 @@ use super::{Accounts, Error, Result};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
+    #[cfg(feature = "github")]
     Github,
+    #[cfg(feature = "google")]
+    Google,
 }
 
 // Static strings serve the router, audit log and API together. Provider
@@ -50,7 +53,10 @@ macro_rules! names {
 impl Kind {
     pub(super) const fn names(self) -> &'static Names {
         match self {
+            #[cfg(feature = "github")]
             Self::Github => names!("github", "GitHub", "@"),
+            #[cfg(feature = "google")]
+            Self::Google => names!("google", "Google", "", "scope", "authuser", "prompt", "hd"),
         }
     }
 
@@ -85,6 +91,8 @@ pub(in crate::auth) struct Provider {
     pub(in crate::auth) kind: Kind,
     pub(in crate::auth) client_id: String,
     pub(in crate::auth) secret: String,
+    #[cfg(feature = "google")]
+    pub(super) keys: super::oidc::KeyCache,
     #[cfg(test)]
     pub(in crate::auth) local: Option<String>,
 }
@@ -96,6 +104,32 @@ pub(in crate::auth) struct Settings {
 }
 
 impl Accounts {
+    /// Connect a Google web OAuth client using a fixed OpenID Connect callback
+    /// at /auth/google/callback/. Existing accounts must explicitly opt in.
+    #[cfg(feature = "google")]
+    #[must_use]
+    pub fn google(self, client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+        self.with_provider(Kind::Google, client_id.into(), client_secret.into())
+    }
+
+    #[cfg(feature = "google")]
+    pub fn google_enabled(&self) -> bool {
+        self.provider(Kind::Google).is_some()
+    }
+
+    /// Same-origin page to resume a Google authorization. A pending proof
+    /// must still be confirmed by a separate POST.
+    #[cfg(feature = "google")]
+    #[must_use]
+    pub fn google_return_path(self, path: impl Into<String>) -> Self {
+        self.with_social_return(Kind::Google, path.into())
+    }
+
+    #[cfg(feature = "google")]
+    pub(crate) fn oidc_enabled(&self) -> bool {
+        self.google_enabled()
+    }
+
     pub(in crate::auth) fn provider(&self, kind: Kind) -> Option<&Provider> {
         self.social.providers.iter().find(|p| p.kind == kind)
     }
@@ -115,6 +149,8 @@ impl Accounts {
             kind,
             client_id,
             secret,
+            #[cfg(feature = "google")]
+            keys: Default::default(),
             #[cfg(test)]
             local: None,
         });
@@ -144,7 +180,11 @@ impl Accounts {
         for provider in &self.social.providers {
             if [&provider.client_id, &provider.secret]
                 .into_iter()
-                .any(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_graphic()) || s.len() > 256)
+                .any(|s| {
+                    s.is_empty()
+                        || !s.bytes().all(|c| c.is_ascii_graphic())
+                        || (provider.kind.slug() == "github" && s.len() > 256)
+                })
             {
                 return Err(Error::Schema(format!(
                     "invalid {} OAuth app credentials",

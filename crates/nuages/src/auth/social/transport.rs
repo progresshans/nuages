@@ -1,7 +1,10 @@
 //! OAuth exchanges never follow redirects or retry credential-bearing
 //! requests. Keep provider bodies and transport details out of errors.
 use super::{Error, Kind, Result};
+#[cfg(feature = "github")]
 use oauth2::{HttpRequest, HttpResponse, http, reqwest};
+#[cfg(not(feature = "github"))]
+use openidconnect::{HttpRequest, HttpResponse, http, reqwest};
 use std::time::Duration;
 
 pub(in crate::auth) fn client() -> Result<reqwest::Client> {

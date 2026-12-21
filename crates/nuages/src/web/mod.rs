@@ -9,7 +9,7 @@ pub use middleware::{Middleware, RequestInfo};
 mod rate;
 pub(crate) mod response;
 mod routes;
-#[cfg(feature = "github")]
+#[cfg(any(feature = "github", feature = "google"))]
 mod social;
 #[cfg(feature = "images")]
 mod upload;
@@ -140,7 +140,7 @@ impl Context {
               "ko":lang("ko"),"en":lang("en")},
             "request_id":self.id,
         });
-        #[cfg(feature = "github")]
+        #[cfg(any(feature = "github", feature = "google"))]
         let layout = social::layout(self, layout);
         layout
     }

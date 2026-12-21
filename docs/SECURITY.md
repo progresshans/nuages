@@ -57,6 +57,12 @@ let accounts = Accounts::email()
 2. 새 설정으로 `nuages migrations make`를 실행하고 `nuages migrations plan`에서 `email_login` 모듈의 `nuages_email_proof` 테이블 추가를 확인한다. 기존 프로세스를 종료하고 백업한 뒤 `nuages migrations apply`, `nuages migrations status`를 거쳐 새 서버에서 로그인과 복구를 확인한다.
 3. 새 모드에서는 이전 모드의 세션과 복구 링크를 받지 않는다. 전환만으로 기존 자격 증명이 모두 삭제되지는 않는다. 영구 회수가 필요한 계정에 `Auth::revoke_all`을 적용하고 백업을 복원할 때도 회수 상태를 확인한다.
 
+### Google로 로그인하기
+
+`nuages/google`을 선택하고 `Accounts::username().google(client_id, client_secret)`을 등록한다. 웹 앱의 리디렉션 주소는 설정한 출처에 `/auth/google/callback/`을 붙인다. `migrations make`, `plan`에서 `oidc_login` 모듈을 검토하고 적용한다. `/auth/google/`에서 연결을 시작하고 아래의 GitHub 예처럼 기존 계정의 비밀번호와 본인 확인을 거친다. API 경로에는 `github` 대신 `google`을 쓰고, 고정된 복귀 경로는 `google_return_path`로 설정한다.
+
+[표준 Google OIDC](https://developers.google.com/identity/openid-connect/openid-connect)의 HTTPS 발급자와 서명된 사용자 식별자를 함께 사용한다. [코드 교환](../crates/nuages/src/auth/social/oidc.rs)에서 매 요청의 nonce와 ID 토큰을 확인한다. 이메일은 확인 화면에만 쓰고 자동 가입이나 자동 연결에 쓰지 않는다. `openid`, `profile`, `email` 이외의 권한을 요청하지 않는다.
+
 ### GitHub로 로그인하기
 
 기존 로컬 계정에 GitHub.com 로그인을 선택적으로 연결할 수 있다. `github` 기능을 켜고 `Accounts::username().github(client_id, client_secret)` 또는 `Accounts::email().github(client_id, client_secret)`을 등록한다. 클라이언트 비밀값은 서버 설정에서 읽는다. GitHub OAuth 앱의 콜백 URL은 `App::origin`에 `/auth/github/callback/`을 붙인 정확한 주소다. `migrations make`와 `plan`에서 `github_login` 모듈 추가를 확인한 뒤 적용한다.
@@ -269,6 +275,6 @@ let stories = Resource::<Story>::new()
 
 일반 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. 명시적으로 등록한 버전별 공개 자산은 쿠키가 없는 성공 응답만 공용 캐시에 저장할 수 있다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
 
-현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 전용 서비스 계정, GitHub.com 이외의 로그인 제공자, 인증기와 복구 코드를 모두 분실한 경우의 자동 복구는 제공하지 않는다. 외부 제공자의 실제 설정과 운영자의 본인 확인·복구 절차는 배포 환경에서 확인한다.
+현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 전용 서비스 계정, GitHub.com과 Google 이외의 로그인 제공자, 인증기와 복구 코드를 모두 분실한 경우의 자동 복구는 제공하지 않는다. 외부 제공자의 실제 설정과 운영자의 본인 확인·복구 절차는 배포 환경에서 확인한다.
 
 관련 검사는 [엔진별 계정 경합](../examples/board/tests/flows/portability/accounts.rs), [계정 API](../examples/board/tests/flows/accounts.rs), [HTML 폼과 관리자](../examples/board/tests/flows/html.rs), [행·필드 정책](../examples/board/tests/flows/policy.rs), [복구·권한 회수](../crates/nuages/src/auth/tests.rs)에서 확인할 수 있다.

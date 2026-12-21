@@ -1,8 +1,8 @@
 //! OpenAPI is produced from the routes installed by the app. The path prefix
 //! does not decide the transport, request fields or authentication policy.
-#[cfg(feature = "github")]
+#[cfg(any(feature = "github", feature = "google"))]
 mod social;
-#[cfg(feature = "github")]
+#[cfg(any(feature = "github", feature = "google"))]
 pub(crate) use social::SocialStep;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -48,7 +48,7 @@ impl Fields {
 
 #[derive(Clone)]
 pub(crate) enum Operation {
-    #[cfg(feature = "github")]
+    #[cfg(any(feature = "github", feature = "google"))]
     Social(auth::social::Kind, SocialStep),
     Session,
     Login,
@@ -461,7 +461,7 @@ fn service_query(query: &QueryParam) -> Value {
 impl Operation {
     fn method(&self) -> Method {
         match self {
-            #[cfg(feature = "github")]
+            #[cfg(any(feature = "github", feature = "google"))]
             Self::Social(_, SocialStep::Pending | SocialStep::Callback) => Method::GET,
             Self::Session | Self::List { .. } | Self::Detail(_) => Method::GET,
             Self::Service(api) => api.method.clone(),
@@ -522,7 +522,7 @@ impl Operation {
 
     fn responses(&self, uuid_account: bool) -> Value {
         match self {
-            #[cfg(feature = "github")]
+            #[cfg(any(feature = "github", feature = "google"))]
             Self::Social(_, step) => step.responses(uuid_account),
             Self::Session | Self::Login => success(
                 "200",
@@ -707,7 +707,7 @@ impl Operation {
         }
         operation["parameters"] = params.into();
         let mut responses = self.responses(accounts.is_some_and(Accounts::uses_uuid));
-        #[cfg(feature = "github")]
+        #[cfg(any(feature = "github", feature = "google"))]
         if let Self::Social(kind, step) = self {
             step.describe(*kind, &mut operation, &mut responses);
         }

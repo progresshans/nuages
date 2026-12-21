@@ -1,6 +1,14 @@
 //! Shared browser intent, explicit identity linking, session issuance and
 //! revocation. Only provider code translates an external proof to a subject.
 mod config;
+#[cfg(feature = "google")]
+mod oidc;
+#[cfg(all(test, feature = "sqlite", feature = "google"))]
+mod oidc_tests;
+mod storage;
+use storage::Key;
+#[cfg(feature = "google")]
+pub(crate) const OIDC_SCHEMA: &str = include_str!("oidc.sql");
 pub(in crate::auth) mod transport;
 use super::{Accounts, Auth, Conn, Error, Result, Session, accounts, db, digest, token};
 pub(crate) use config::Kind;
@@ -11,6 +19,8 @@ pub(in crate::auth) struct Authorization {
     pub(in crate::auth) url: String,
     pub(in crate::auth) state: String,
     pub(in crate::auth) verifier: String,
+    #[cfg(feature = "google")]
+    pub(in crate::auth) nonce: Option<String>,
 }
 
 pub(in crate::auth) struct Profile {
@@ -19,13 +29,19 @@ pub(in crate::auth) struct Profile {
 }
 
 pub(in crate::auth) enum Subject {
+    #[cfg(feature = "github")]
     Github(i64),
+    #[cfg(feature = "google")]
+    Oidc { issuer: String, sub: String },
 }
 
 impl Provider {
     fn authorize(&self, callback: &str) -> Result<Authorization> {
         match self.kind {
+            #[cfg(feature = "github")]
             Kind::Github => self.github_authorize(callback),
+            #[cfg(feature = "google")]
+            Kind::Google => oidc::authorize(self, callback),
         }
     }
     async fn exchange(
@@ -36,7 +52,14 @@ impl Provider {
         issuer: Option<String>,
     ) -> Result<Profile> {
         match self.kind {
+            #[cfg(feature = "github")]
             Kind::Github => self.github_exchange(callback, code, verifier, issuer).await,
+            #[cfg(feature = "google")]
+            Kind::Google => {
+                let (verifier, nonce): (String, String) =
+                    serde_json::from_str(&verifier).map_err(|_| Error::Storage)?;
+                oidc::exchange(self, callback, code, verifier, nonce, issuer).await
+            }
         }
     }
 }
@@ -103,9 +126,10 @@ impl Auth {
 impl Flow<'_> {
     pub(crate) async fn linked(&self) -> Result<bool> {
         let owner = self.session.actor().ok_or(Error::LoginRequired)?;
-        Ok(db::query_scalar::<i64>(
-            "SELECT user_id FROM nuages_github_identity WHERE site_key = ? AND user_id = ?",
-        )
+        let table = self.provider.kind.storage().identity();
+        Ok(db::query_scalar::<i64>(format!(
+            "SELECT user_id FROM {table} WHERE site_key = ? AND user_id = ?"
+        ))
         .bind(self.site.as_slice())
         .bind(owner.id)
         .fetch_optional(&self.auth.pool)
@@ -119,29 +143,41 @@ impl Flow<'_> {
             .attempt(self.provider.kind.names().start, &hex::encode(self.key))
             .await?;
         let request = self.provider.authorize(&self.callback)?;
+        // Consume the nonce and PKCE verifier in the same atomic claim.
+        // GitHub's existing raw verifier format stays valid on upgrades.
+        let verifier = match self.provider.kind {
+            #[cfg(feature = "github")]
+            Kind::Github => request.verifier,
+            #[cfg(feature = "google")]
+            Kind::Google => {
+                serde_json::to_string(&(request.verifier, request.nonce.ok_or(Error::Internal)?))?
+            }
+        };
         let mut tx = self.auth.pool.begin_write().await?;
         let now = tx.dialect().now();
         if owner.is_some() {
             self.auth.actor_on(&mut tx, self.session).await?;
         }
-        // One live intent per session. A second start also supersedes any
+        let flows = self.provider.kind.storage().flow();
+        // One live intent per provider and session. A second start also supersedes any
         // confirmation already displayed in another tab.
         db::query(format!(
-            "DELETE FROM nuages_github_flow WHERE expires_at <= {now} OR session_key = ?"
+            "DELETE FROM {flows} WHERE expires_at <= {now} OR session_key = ?"
         ))
         .bind(self.key.as_slice())
         .execute(&mut *tx)
         .await?;
         db::query(format!(
-            "INSERT INTO nuages_github_flow (session_key, site_key, state_hash, verifier, owner_id, expires_at)
+            "INSERT INTO {flows} (session_key, site_key, state_hash, verifier, owner_id, expires_at)
              VALUES (?, ?, ?, ?, ?, {now} + 300)"
         ))
         .bind(self.key.as_slice())
         .bind(self.site.as_slice())
         .bind(digest(self.provider.kind.names().state, &request.state).as_slice())
-        .bind(&request.verifier)
+        .bind(verifier)
         .bind(owner)
-        .execute(&mut *tx).await?;
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(request.url)
     }
@@ -151,8 +187,9 @@ impl Flow<'_> {
     async fn claim(&self, state: &[u8; 32]) -> Result<(String, Option<i64>)> {
         let mut tx = self.auth.pool.begin_write().await?;
         let dialect = tx.dialect();
+        let flows = self.provider.kind.storage().flow();
         let proof = db::query_as::<(String, Option<i64>)>(format!(
-            "SELECT verifier, owner_id FROM nuages_github_flow
+            "SELECT verifier, owner_id FROM {flows}
              WHERE session_key = ? AND site_key = ? AND state_hash = ?
              AND verifier IS NOT NULL AND expires_at > {}{}",
             dialect.now(),
@@ -164,23 +201,28 @@ impl Flow<'_> {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| self.provider.kind.denied())?;
-        db::query("UPDATE nuages_github_flow SET verifier = NULL WHERE session_key = ?")
-            .bind(self.key.as_slice())
-            .execute(&mut *tx)
-            .await?;
+        db::query(format!(
+            "UPDATE {flows} SET verifier = NULL WHERE session_key = ?"
+        ))
+        .bind(self.key.as_slice())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(proof)
     }
 
-    async fn subject(&self, conn: &mut Conn, subject: i64) -> Result<i64> {
-        db::query_scalar::<i64>(
-            "SELECT user_id FROM nuages_github_identity WHERE site_key = ? AND subject_id = ?",
-        )
-        .bind(self.site.as_slice())
-        .bind(subject)
-        .fetch_optional(conn)
-        .await?
-        .ok_or_else(|| self.provider.kind.denied())
+    async fn subject(&self, conn: &mut Conn, subject: Key) -> Result<i64> {
+        let table = self.provider.kind.storage().identity();
+        let query = db::query(format!(
+            "SELECT user_id FROM {table} WHERE site_key = ? AND subject_id = ?"
+        ))
+        .bind(self.site.as_slice());
+        subject
+            .bind(query)
+            .scalar::<i64>()
+            .fetch_optional(conn)
+            .await?
+            .ok_or_else(|| self.provider.kind.denied())
     }
 
     /// Only create a pending proof here. A GET can never link an identity
@@ -204,7 +246,8 @@ impl Flow<'_> {
             .exchange(&self.callback, code, verifier, issuer)
             .await?;
         let mut tx = self.auth.pool.begin_write().await?;
-        let Subject::Github(subject) = profile.subject;
+        let subject = profile.subject.key()?;
+        let flows = self.provider.kind.storage().flow();
         let id = match owner {
             Some(_) => self.auth.actor_on(&mut tx, self.session).await?.id,
             None => self.subject(&mut tx, subject).await?,
@@ -214,23 +257,24 @@ impl Flow<'_> {
             .lock_active(&mut tx, id)
             .await?
             .ok_or_else(|| self.provider.kind.denied())?;
-        let saved = db::query(format!(
-            "UPDATE nuages_github_flow
+        let save = db::query(format!(
+            "UPDATE {flows}
              SET subject_id = ?, handle = ?, target_id = ?, auth_version = ?, ticket = ?
              WHERE session_key = ? AND site_key = ? AND state_hash = ?
              AND verifier IS NULL AND ticket IS NULL AND expires_at > {}",
             tx.dialect().now()
-        ))
-        .bind(subject)
-        .bind(profile.login)
-        .bind(id)
-        .bind(version)
-        .bind(token()?)
-        .bind(self.key.as_slice())
-        .bind(self.site.as_slice())
-        .bind(state.as_slice())
-        .execute(&mut *tx)
-        .await?;
+        ));
+        let saved = subject
+            .bind(save)
+            .bind(profile.login)
+            .bind(id)
+            .bind(version)
+            .bind(token()?)
+            .bind(self.key.as_slice())
+            .bind(self.site.as_slice())
+            .bind(state.as_slice())
+            .execute(&mut *tx)
+            .await?;
         if saved.rows_affected() != 1 {
             return Err(self.provider.kind.denied());
         }
@@ -238,8 +282,9 @@ impl Flow<'_> {
     }
 
     pub(crate) async fn pending(&self) -> Result<Pending> {
+        let flows = self.provider.kind.storage().flow();
         let (owner, login, ticket) = db::query_as::<(Option<i64>, String, String)>(format!(
-            "SELECT owner_id, handle, ticket FROM nuages_github_flow
+            "SELECT owner_id, handle, ticket FROM {flows}
              WHERE session_key = ? AND site_key = ? AND ticket IS NOT NULL AND expires_at > {}",
             self.auth.pool.dialect().now()
         ))
@@ -281,17 +326,22 @@ impl Flow<'_> {
         }
         let mut tx = self.auth.pool.begin_write().await?;
         let now = tx.dialect().now();
-        let (expected, subject, id, version) =
-            db::query_as::<(Option<i64>, i64, i64, i64)>(format!(
-                "SELECT owner_id, subject_id, target_id, auth_version FROM nuages_github_flow
+        let store = self.provider.kind.storage();
+        let flows = store.flow();
+        let row = db::query(format!(
+            "SELECT owner_id, subject_id, target_id, auth_version FROM {flows}
              WHERE session_key = ? AND site_key = ? AND ticket = ? AND expires_at > {now}"
-            ))
-            .bind(self.key.as_slice())
-            .bind(self.site.as_slice())
-            .bind(ticket)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| self.provider.kind.denied())?;
+        ))
+        .bind(self.key.as_slice())
+        .bind(self.site.as_slice())
+        .bind(ticket)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| self.provider.kind.denied())?;
+        let expected: Option<i64> = row.try_get("owner_id")?;
+        let subject = store.read(&row)?;
+        let id: i64 = row.try_get("target_id")?;
+        let version: i64 = row.try_get("auth_version")?;
         // Lock the principal before any session or proof rows. Recheck that
         // the exact confirmation survived waiting for this lock.
         if expected != owner
@@ -301,7 +351,7 @@ impl Flow<'_> {
             return Err(self.provider.kind.denied());
         }
         let consumed = db::query(format!(
-            "DELETE FROM nuages_github_flow
+            "DELETE FROM {flows}
              WHERE session_key = ? AND site_key = ? AND ticket = ? AND expires_at > {now}"
         ))
         .bind(self.key.as_slice())
@@ -329,11 +379,12 @@ impl Flow<'_> {
             }
             Action::Link => {
                 self.auth.actor_on(&mut tx, self.session).await?;
-                let inserted = db::query(
-                    "INSERT INTO nuages_github_identity (site_key, subject_id, user_id) VALUES (?, ?, ?)"
-                )
-                .bind(self.site.as_slice()).bind(subject).bind(id)
-                .execute(&mut *tx).await;
+                let table = store.identity();
+                let insert = db::query(format!(
+                    "INSERT INTO {table} (site_key, subject_id, user_id) VALUES (?, ?, ?)"
+                ))
+                .bind(self.site.as_slice());
+                let inserted = subject.bind(insert).bind(id).execute(&mut *tx).await;
                 if let Err(e) = inserted {
                     return Err(match Error::from(e) {
                         Error::Duplicate => self.provider.kind.denied(),
@@ -355,12 +406,14 @@ impl Flow<'_> {
         self.auth.verify_current_password(id, password).await?;
         let mut tx = self.auth.pool.begin_write().await?;
         self.auth.actor_on(&mut tx, self.session).await?;
-        let deleted =
-            db::query("DELETE FROM nuages_github_identity WHERE site_key = ? AND user_id = ?")
-                .bind(self.site.as_slice())
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+        let table = self.provider.kind.storage().identity();
+        let deleted = db::query(format!(
+            "DELETE FROM {table} WHERE site_key = ? AND user_id = ?"
+        ))
+        .bind(self.site.as_slice())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         if deleted.rows_affected() != 1 {
             return Err(self.provider.kind.denied());
         }

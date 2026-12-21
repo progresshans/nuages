@@ -37,7 +37,8 @@ fn endpoints(provider: &Provider) -> Result<Endpoints> {
             token: "https://oauth2.googleapis.com/token".into(),
             keys: "https://www.googleapis.com/oauth2/v3/certs".into(),
         },
-        _ => return Err(Error::Forbidden),
+        #[cfg(feature = "github")]
+        Kind::Github => return Err(Error::Forbidden),
     };
     #[cfg(test)]
     if let Some(local) = &provider.local {

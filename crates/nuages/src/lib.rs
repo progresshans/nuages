@@ -3,7 +3,7 @@
 
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
 compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
-#[cfg(all(test, feature = "sqlite", feature = "github"))]
+#[cfg(all(test, feature = "sqlite", any(feature = "github", feature = "google")))]
 extern crate self as nuages;
 mod db;
 mod deadline;

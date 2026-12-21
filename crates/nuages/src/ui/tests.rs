@@ -158,7 +158,10 @@ fn compiled_social_pages_inherit_shared_overrides_or_extend_the_original() -> Re
         "social.html".into(),
         "shared {{ provider.label }}".into(),
     )]))?;
-    for (name, enabled) in [("github.html", cfg!(feature = "github"))] {
+    for (name, enabled) in [
+        ("github.html", cfg!(feature = "github")),
+        ("google.html", cfg!(feature = "google")),
+    ] {
         let builtin = format!("nuages/{name}");
         if !enabled {
             assert!(renderer.check(&builtin).is_err());
