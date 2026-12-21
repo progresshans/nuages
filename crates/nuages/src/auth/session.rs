@@ -56,12 +56,8 @@ pub fn cookie_value(session: Option<&Session>, secure: bool) -> String {
     format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax{tls}{clear}")
 }
 
-// Index using the first 128 random bits. Authenticate the *entire* 256-bit
-// random value separately with a constant-time check, including on read paths.
-fn selector(token: &str) -> [u8; 32] {
-    digest("session-selector", &token[..32])
-}
-
+// Authenticate the entire 256-bit random value separately with a
+// constant-time check, including on read paths.
 fn verifier(token: &str) -> [u8; 32] {
     digest("session-verifier", token)
 }
@@ -78,6 +74,17 @@ fn idle_deadline(dialect: Dialect) -> String {
 }
 
 impl Auth {
+    // Index the first 128 bits. Cookies minted while username login
+    // was enabled cannot cross the switch to email login.
+    fn selector(&self, token: &str) -> [u8; 32] {
+        let purpose = if self.config.email_login() {
+            "email-session-selector"
+        } else {
+            "session-selector"
+        };
+        digest(purpose, &token[..32])
+    }
+
     async fn resolve(&self, conn: &mut Conn, cookie: &str) -> Result<Option<(Session, bool)>> {
         if cookie.len() != 64 || !cookie.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(None);
@@ -105,7 +112,7 @@ impl Auth {
             dialect.now(),
         ))
         .bind(i64::from(self.config.idle))
-        .bind(selector(cookie).as_slice())
+        .bind(self.selector(cookie).as_slice())
         .fetch_all(&mut *conn)
         .await?;
         let Some((proof, id, username, staff, _, refresh)) = rows.first() else {
@@ -160,7 +167,7 @@ impl Auth {
             dialect.now(),
         ))
         .bind(i64::from(self.config.idle))
-        .bind(selector(token).as_slice())
+        .bind(self.selector(token).as_slice())
         .bind(verifier(token).as_slice())
         .execute(&mut conn)
         .await?;
@@ -191,7 +198,7 @@ impl Auth {
             "INSERT INTO nuages_session (selector, verifier, user_id, idle_until, expires_at)
              VALUES (?, ?, ?, {now} + ?, {now} + ?)"
         ))
-        .bind(selector(&value).as_slice())
+        .bind(self.selector(&value).as_slice())
         .bind(verifier(&value).as_slice())
         .bind(actor.as_ref().map(|a| a.id))
         .bind(i64::from(self.config.idle))
@@ -215,7 +222,7 @@ impl Auth {
                 "SELECT user_id FROM nuages_session WHERE user_id = ? AND selector = ? FOR UPDATE",
             )
             .bind(id)
-            .bind(selector(session.token()).as_slice())
+            .bind(self.selector(session.token()).as_slice())
             .fetch_optional(&mut *conn)
             .await?
             .ok_or(Error::LoginRequired)?;
@@ -237,14 +244,14 @@ impl Auth {
     pub async fn login(
         &self,
         session: &Session,
-        username: &str,
+        identifier: &str,
         password: &str,
     ) -> Result<Session> {
-        let name = (self.config.identifier)(username);
+        let name = self.login_name(identifier);
         self.attempt("login", &name).await?;
         let row = {
             let mut conn = self.pool.acquire().await?;
-            let id = self.lookup_id(&mut conn, &name, false).await?;
+            let id = self.login_id(&mut conn, &name, false).await?;
             db::query_as::<(i64, i64, bool, String)>(self.users.sql(
                 "SELECT id, auth_version, active, password_hash FROM nuages_user WHERE id = ?",
             ))
@@ -255,22 +262,39 @@ impl Auth {
         let (id, version, active, hash) = row
             .map(|(id, version, active, hash)| (id, version, active, Some(hash)))
             .unwrap_or_default();
-        let replacement = self.passwords.verify(password, hash).await?;
+        let invalid = || {
+            if self.config.email_login() {
+                Error::field("email", "invalid_email_credentials")
+            } else {
+                invalid_credentials()
+            }
+        };
+        let replacement = self
+            .passwords
+            .verify(password, hash)
+            .await
+            .map_err(|err| match err {
+                Error::Validation(_) => invalid(),
+                other => other,
+            })?;
         if !active {
-            return Err(invalid_credentials());
+            return Err(invalid());
         }
 
         let mut tx = self.pool.begin_write().await?;
         // A reset, suspension or privilege change during hashing invalidates
         // this authentication attempt. Do not promote a stale browser session.
-        if self.lock_active(&mut tx, id).await? != Some(version) {
-            return Err(invalid_credentials());
+        if self.lock_active(&mut tx, id).await? != Some(version)
+            || (self.config.email_login()
+                && self.login_id(&mut tx, &name, false).await? != Some(id))
+        {
+            return Err(invalid());
         }
         let consumed = db::query(format!(
             "DELETE FROM nuages_session WHERE selector = ? AND verifier = ? AND idle_until > {}",
             tx.dialect().now(),
         ))
-        .bind(selector(session.token()).as_slice())
+        .bind(self.selector(session.token()).as_slice())
         .bind(verifier(session.token()).as_slice())
         .execute(&mut *tx)
         .await?;
@@ -296,7 +320,7 @@ impl Auth {
     /// Revoke only the current device. Repeated logout is idempotent.
     pub async fn logout(&self, session: &Session) -> Result<()> {
         db::query("DELETE FROM nuages_session WHERE selector = ? AND verifier = ?")
-            .bind(selector(session.token()).as_slice())
+            .bind(self.selector(session.token()).as_slice())
             .bind(verifier(session.token()).as_slice())
             .execute(&self.pool)
             .await?;

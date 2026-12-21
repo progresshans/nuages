@@ -9,7 +9,7 @@ pub(super) fn group_column(dialect: Dialect) -> &'static str {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.trim() == name && !name.chars().any(char::is_control)
 }
 
@@ -53,21 +53,51 @@ impl Auth {
         if !valid_name(name) {
             return Ok(None);
         }
+        self.lookup(conn, name, lock, false).await
+    }
+
+    pub(super) async fn login_id(
+        &self,
+        conn: &mut Conn,
+        name: &str,
+        lock: bool,
+    ) -> Result<Option<i64>> {
+        if !self.config.email_login() {
+            return self.lookup_id(conn, name, lock).await;
+        }
+        if super::email::canonical(name).is_err() {
+            return Ok(None);
+        }
+        self.lookup(conn, name, lock, true).await
+    }
+
+    async fn lookup(
+        &self,
+        conn: &mut Conn,
+        name: &str,
+        lock: bool,
+        email: bool,
+    ) -> Result<Option<i64>> {
         let dialect = conn.dialect();
-        let column = if dialect == Dialect::Sqlite {
-            "username"
+        let (actual, index, purpose) = if email {
+            ("verified_email", "email_key", "email")
         } else {
-            "username_key"
+            ("username", "username_key", "username")
+        };
+        let column = if dialect == Dialect::Sqlite {
+            actual
+        } else {
+            index
         };
         let suffix = if lock { dialect.for_update() } else { "" };
         let query = db::query_as::<(i64, String)>(format!(
-            "SELECT id, username FROM {} WHERE {column} = ?{suffix}",
+            "SELECT id, {actual} FROM {} WHERE {column} = ?{suffix}",
             self.users.name()
         ));
         let query = if dialect == Dialect::Sqlite {
             query.bind(name)
         } else {
-            query.bind(lookup_key("username", name))
+            query.bind(lookup_key(purpose, name))
         };
         Ok(query
             .fetch_optional(conn)
@@ -129,8 +159,11 @@ impl Auth {
             .await?;
         db::query("DELETE FROM nuages_reset WHERE user_id = ?")
             .bind(id)
-            .execute(conn)
+            .execute(&mut *conn)
             .await?;
+        if self.config.email_login() {
+            self.cancel_email_change(conn, id).await?;
+        }
         Ok(())
     }
 
@@ -142,7 +175,7 @@ impl Auth {
         password: &str,
         password_confirm: &str,
     ) -> Result<Actor> {
-        if !self.config.signup_enabled() {
+        if !self.config.signup_enabled() || self.config.email_login() {
             return Err(Error::Forbidden);
         }
         let confirmation = self
@@ -167,13 +200,25 @@ impl Auth {
         action: &'static str,
     ) -> Result<Actor> {
         let username = (self.config.identifier)(username);
-        if !valid_name(&username) {
+        if !valid_name(&username) || (self.config.email_login() && username.contains('@')) {
             return Err(Error::field("username", "invalid_username"));
         }
         self.config.check_password(password, confirmation)?;
         let hash = self.passwords.hash(password).await?;
         let mut tx = self.pool.begin_write().await?;
-        let dialect = tx.dialect();
+        let actor = self.insert_user(&mut tx, username, hash, action).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        Ok(actor)
+    }
+
+    pub(super) async fn insert_user(
+        &self,
+        conn: &mut Conn,
+        username: String,
+        hash: String,
+        action: &'static str,
+    ) -> Result<Actor> {
+        let dialect = conn.dialect();
         let insert = match dialect {
             Dialect::Sqlite => {
                 "INSERT INTO nuages_user (username, password_hash) VALUES (?, ?) RETURNING id"
@@ -191,16 +236,15 @@ impl Auth {
         }
         let id = if dialect == Dialect::MySql {
             statement
-                .execute(&mut *tx)
+                .execute(&mut *conn)
                 .await?
                 .last_insert_id()
                 .ok_or(Error::Storage)?
         } else {
-            statement.scalar::<i64>().fetch_one(&mut *tx).await?
+            statement.scalar::<i64>().fetch_one(&mut *conn).await?
         };
         let actor = self.actor(id, username, false, Default::default())?;
-        audit(&mut tx, Some(id), None, None, action).await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        audit(conn, Some(id), None, None, action).await?;
         Ok(actor)
     }
 
@@ -234,6 +278,12 @@ impl Auth {
     /// Local provisioning only. The caller must have already verified address
     /// ownership independently. No public request can nominate a recipient.
     pub async fn set_verified_email(&self, id: i64, email: &str) -> Result<()> {
+        if self.config.email_login() {
+            let email = super::email::canonical(email)?;
+            return self
+                .account_change(id, Change::VerifiedEmail(Some(&email)))
+                .await;
+        }
         let Some((local, domain)) = email.split_once('@') else {
             return Err(Error::field("email", "invalid_email"));
         };
@@ -251,6 +301,16 @@ impl Auth {
 
     pub async fn clear_verified_email(&self, id: i64) -> Result<()> {
         self.account_change(id, Change::VerifiedEmail(None)).await
+    }
+
+    pub(super) async fn bind_verified(
+        &self,
+        conn: &mut Conn,
+        id: i64,
+        address: &str,
+    ) -> Result<()> {
+        self.change_on(conn, id, Change::VerifiedEmail(Some(address)))
+            .await
     }
 
     pub async fn set_membership(&self, id: i64, group: &str, member: bool) -> Result<()> {
@@ -319,6 +379,11 @@ impl Auth {
                 .bind(id),
             ),
             Change::VerifiedEmail(value) if value != email.as_deref() => {
+                if self.config.email_login()
+                    && let Some(address) = value
+                {
+                    self.cancel_email_signup(conn, address).await?;
+                }
                 let statement = if dialect == Dialect::Sqlite {
                     db::query(
                         self.users
@@ -332,7 +397,12 @@ impl Auth {
                     .bind(value)
                     .bind(value.map(|s| lookup_key("email", s)))
                 };
-                ("recovery.address_changed", None, statement.bind(id))
+                let action = if self.config.email_login() {
+                    "login.address_changed"
+                } else {
+                    "recovery.address_changed"
+                };
+                (action, None, statement.bind(id))
             }
             Change::Membership(group, member) => {
                 let column = group_column(dialect);

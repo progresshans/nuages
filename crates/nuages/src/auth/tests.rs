@@ -5,6 +5,8 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod email_login;
+
 async fn fixture(accounts: Accounts) -> Result<(TempDir, Auth)> {
     let dir = tempfile::tempdir()?;
     let opts = SqliteConnectOptions::new()
@@ -19,6 +21,9 @@ async fn fixture(accounts: Accounts) -> Result<(TempDir, Auth)> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(accounts.schema()?))
         .execute(&pool)
         .await?;
+    if accounts.email_login() {
+        sqlx::raw_sql(EMAIL_SCHEMA).execute(&pool).await?;
+    }
     Ok((dir, Auth::new(pool.into(), accounts)?))
 }
 

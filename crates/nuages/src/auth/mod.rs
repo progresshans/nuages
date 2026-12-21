@@ -1,10 +1,11 @@
-//! Username accounts, server-side browser sessions and opt-in local recovery.
+//! Local accounts, server-side browser sessions and opt-in email verification.
 //!
 //! The router owns origin checks and must call [`Session::verify_csrf`] before
 //! dispatching a cookie-authenticated mutation. Administrative methods are for
 //! trusted local commands, never for binding arbitrary public request fields.
 
 mod accounts;
+mod email;
 mod model;
 mod password;
 mod recovery;
@@ -28,6 +29,8 @@ pub use session::{Session, cookie_name, cookie_value};
 
 pub(crate) const SCHEMA: &str = include_str!("schema.sql");
 pub(crate) const CONFIRM_PATH: &str = "/auth/password/confirm/";
+pub(crate) const VERIFY_PATH: &str = "/auth/email/confirm/";
+pub(crate) const EMAIL_SCHEMA: &str = include_str!("email.sql");
 
 /// Defaults for a standalone app. Enable recovery explicitly in development.
 /// Durations are in whole seconds and enforced by the shared database.
@@ -36,6 +39,8 @@ pub struct Accounts {
     model: UserModel,
     signup: bool,
     confirm: bool,
+    email_login: bool,
+    headless: bool,
     identifier: fn(&str) -> String,
     min_password: usize,
     hash_workers: u16,
@@ -47,6 +52,7 @@ pub struct Accounts {
     window: u32,
     mailbox: Option<MailboxConfig>,
     reset_url: Option<String>,
+    verification_url: Option<String>,
 }
 
 impl Default for Accounts {
@@ -62,6 +68,8 @@ impl Accounts {
             model: UserModel::of::<crate::User>(),
             signup: false,
             confirm: false,
+            email_login: false,
+            headless: false,
             identifier: |name| name.trim().to_owned(),
             min_password: 15,
             hash_workers: 2,
@@ -73,7 +81,22 @@ impl Accounts {
             window: 5 * 60,
             mailbox: None,
             reset_url: None,
+            verification_url: None,
         }
+    }
+
+    /// Sign in and recover by verified email only. The username remains
+    /// the public display name and the trusted local management handle.
+    /// Public signup requires a mailbox and an HTML or explicit client URL.
+    pub fn email() -> Self {
+        Self {
+            email_login: true,
+            ..Self::username()
+        }
+    }
+
+    pub fn email_login(&self) -> bool {
+        self.email_login
     }
 
     #[must_use]
@@ -88,8 +111,8 @@ impl Accounts {
         self
     }
 
-    /// Configure the canonical username used for display, lookup, uniqueness
-    /// and throttling before provisioning users. Use an idempotent function.
+    /// Configure the canonical display username before provisioning users.
+    /// Use an idempotent function. Email lookup uses its own fixed rules.
     #[must_use]
     pub fn identifier(mut self, normalize: fn(&str) -> String) -> Self {
         self.identifier = normalize;
@@ -118,6 +141,7 @@ impl Accounts {
         self
     }
 
+    /// Lifetime of password reset and address ownership links.
     #[must_use]
     pub fn reset_lifetime(mut self, seconds: u32) -> Self {
         self.reset_ttl = seconds;
@@ -157,6 +181,14 @@ impl Accounts {
         self
     }
 
+    /// Trusted client page for email ownership links. It must post the
+    /// token and password with a CSRF-protected browser session.
+    #[must_use]
+    pub fn verification_url(mut self, url: impl Into<String>) -> Self {
+        self.verification_url = Some(url.into());
+        self
+    }
+
     /// Validate settings without starting a runtime, opening the mailbox or
     /// acquiring a database connection.
     pub fn validate(&self) -> Result<()> {
@@ -175,6 +207,18 @@ impl Accounts {
         {
             return Err(Error::Schema("invalid password reset URL".into()));
         }
+        if let Some(url) = self.verification_url.as_deref()
+            && (!self.email_login || !recovery::valid_reset_url(url))
+        {
+            return Err(Error::Schema(
+                "invalid email verification URL or login mode".into(),
+            ));
+        }
+        if self.email_login && self.signup && !self.verification_enabled() {
+            return Err(Error::Schema(
+                "email signup requires a mailbox and HTML or an explicit verification_url".into(),
+            ));
+        }
         if let Some(MailboxConfig::Directory(path)) = &self.mailbox
             && path.as_os_str().is_empty()
         {
@@ -187,7 +231,8 @@ impl Accounts {
     /// The default confirmation link requires the built-in GET page. Only
     /// an explicitly supplied frontend can handle the link in API-only mode.
     pub(crate) fn for_web(mut self, html: bool) -> Self {
-        if !html && self.reset_url.is_none() {
+        self.headless = !html;
+        if !self.recovery_enabled() && !self.verification_enabled() {
             self.mailbox = None;
         }
         self
@@ -215,7 +260,13 @@ impl Accounts {
     /// On a running app, reflects whether web recovery actually has both
     /// a delivery mechanism and a confirmation page.
     pub fn recovery_enabled(&self) -> bool {
-        self.mailbox.is_some()
+        self.mailbox.is_some() && (!self.headless || self.reset_url.is_some())
+    }
+
+    pub fn verification_enabled(&self) -> bool {
+        self.email_login
+            && self.mailbox.is_some()
+            && (!self.headless || self.verification_url.is_some())
     }
 }
 
@@ -384,6 +435,18 @@ pub fn message(code: &str, korean: bool) -> Option<&'static str> {
     let (ko, en) = match code {
         "invalid_username" => ("사용자 이름을 확인하세요.", "Enter a valid username."),
         "invalid_email" => ("이메일 주소를 확인하세요.", "Enter a valid email address."),
+        "invalid_email_credentials" => (
+            "이메일 주소나 비밀번호가 올바르지 않습니다.",
+            "The email address or password is incorrect.",
+        ),
+        "invalid_email_token" => (
+            "인증 링크를 사용할 수 없습니다. 다시 요청하세요.",
+            "This verification link cannot be used. Request a new one.",
+        ),
+        "invalid_current_password" => (
+            "현재 비밀번호가 올바르지 않습니다.",
+            "The current password is incorrect.",
+        ),
         "password_too_short" => ("비밀번호가 너무 짧습니다.", "The password is too short."),
         "confirmation_mismatch" => (
             "확인값이 일치하지 않습니다.",

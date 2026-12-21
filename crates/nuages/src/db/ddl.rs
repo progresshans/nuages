@@ -46,6 +46,24 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
         }
     };
     match module {
+        "email_login" if source.trim() == crate::auth::EMAIL_SCHEMA.trim() => {
+            table(
+                "nuages_email_proof",
+                format!(
+                    "slot {binary} NOT NULL PRIMARY KEY,
+                     token_hash {binary} NOT NULL UNIQUE,
+                     user_id BIGINT,
+                     auth_version BIGINT,
+                     username {text},
+                     password_hash {text},
+                     address {text} NOT NULL,
+                     expires_at BIGINT NOT NULL,
+                     CHECK ((user_id IS NULL AND auth_version IS NULL AND username IS NOT NULL AND password_hash IS NOT NULL)
+                         OR (user_id IS NOT NULL AND auth_version IS NOT NULL AND username IS NULL AND password_hash IS NULL))"
+                ),
+                Some(("nuages_email_expiry", "expires_at")),
+            );
+        }
         "uuid_target" if source.trim() == effects::UUID_SCHEMA.trim() => {
             let pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
             // InnoDB forbids CHECK on an AUTO_INCREMENT column. The common
