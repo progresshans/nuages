@@ -1,5 +1,5 @@
 use super::{
-    Catalog, Dialect, Error, Fact, Migrations, Plan, READ_HISTORY, Result, State, Target,
+    Batch, Catalog, Dialect, Error, Fact, Migrations, Plan, READ_HISTORY, Result, State, Target,
     ddl_error, mismatch,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -127,32 +127,63 @@ async fn lock(conn: &mut PgConnection, write: bool) -> Result<()> {
     Ok(())
 }
 
+async fn preflight(conn: &mut PgConnection, batch: &Batch, reverse: bool) -> Result<()> {
+    for check in batch.checks(reverse) {
+        if let Some((a, b)) = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(check.sql.as_str()))
+            .fetch_optional(&mut *conn)
+            .await?
+        {
+            return Err(check.duplicate(a, b));
+        }
+    }
+    Ok(())
+}
+
 impl Migrations {
-    async fn inspect_pg(&self, conn: &mut PgConnection) -> Result<(Plan, State)> {
+    async fn inspect_pg(
+        &self,
+        conn: &mut PgConnection,
+        preview: Option<bool>,
+    ) -> Result<(Plan, State)> {
         let plan = Plan::compile(self.ready()?, Dialect::Postgres)?;
         let mut tx = conn.begin().await?;
         lock(&mut tx, false).await?;
         let state = inspect(&mut tx, &plan).await?;
+        if let Some(reverse) = preview
+            && let Some(batch) = plan.pending(&state, reverse)?.first()
+        {
+            preflight(&mut tx, batch, reverse).await?;
+        }
         tx.rollback().await?;
         Ok((plan, state))
     }
 
     pub(crate) async fn check_pg(&self, conn: &mut PgConnection) -> Result<()> {
-        let (plan, state) = self.inspect_pg(conn).await?;
+        let (plan, state) = self.inspect_pg(conn, None).await?;
         plan.check(&state)
     }
     pub(crate) async fn status_pg(&self, conn: &mut PgConnection) -> Result<String> {
-        let (plan, state) = self.inspect_pg(conn).await?;
+        let (plan, state) = self.inspect_pg(conn, None).await?;
         Ok(plan.status(&state))
     }
     pub(crate) async fn plan_pg(&self, conn: &mut PgConnection) -> Result<String> {
-        let (plan, state) = self.inspect_pg(conn).await?;
-        Ok(plan.plan(&state))
+        let (plan, state) = self.inspect_pg(conn, Some(false)).await?;
+        plan.plan(&state, false)
+    }
+    pub(crate) async fn plan_reverse_pg(&self, conn: &mut PgConnection) -> Result<String> {
+        let (plan, state) = self.inspect_pg(conn, Some(true)).await?;
+        plan.plan(&state, true)
     }
     pub(crate) async fn apply_pg(&self, conn: &mut PgConnection) -> Result<usize> {
+        self.run_pg(conn, false).await
+    }
+    pub(crate) async fn revert_pg(&self, conn: &mut PgConnection) -> Result<usize> {
+        self.run_pg(conn, true).await
+    }
+    async fn run_pg(&self, conn: &mut PgConnection, reverse: bool) -> Result<usize> {
         let plan = Plan::compile(self.ready()?, Dialect::Postgres)?;
         let mut tx = conn.begin().await?;
-        let result = apply(&mut tx, &plan).await;
+        let result = apply(&mut tx, &plan, reverse).await;
         match result {
             Ok(count) => {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
@@ -166,10 +197,11 @@ impl Migrations {
     }
 }
 
-async fn apply(conn: &mut PgConnection, plan: &Plan) -> Result<usize> {
+async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<usize> {
     lock(conn, true).await?;
     let state = inspect(conn, plan).await?;
-    if state.applied == plan.batches.len() {
+    let pending = plan.pending(&state, reverse)?;
+    if pending.is_empty() {
         return Ok(0);
     }
     if !state.installed {
@@ -177,8 +209,25 @@ async fn apply(conn: &mut PgConnection, plan: &Plan) -> Result<usize> {
             .execute(&mut *conn)
             .await?;
     }
-    for batch in &plan.batches[state.applied..] {
-        for (i, step) in batch.steps.iter().enumerate() {
+    for batch in pending {
+        let steps = batch.steps(reverse);
+        if !batch.inverse.is_empty() {
+            // A duplicate cannot appear between the preflight and ADD UNIQUE.
+            let tables = steps
+                .iter()
+                .map(|s| super::super::schema::ident(&s.table))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            sqlx::query(AssertSqlSafe(format!(
+                "LOCK TABLE {} IN SHARE ROW EXCLUSIVE MODE",
+                tables.join(", ")
+            )))
+            .execute(&mut *conn)
+            .await?;
+            preflight(conn, batch, reverse).await?;
+        }
+        for (i, step) in steps.iter().enumerate() {
             if let Some((update, check, value)) = step.backfill(plan.dialect) {
                 sqlx::query(AssertSqlSafe(update))
                     .bind(value)
@@ -201,6 +250,17 @@ async fn apply(conn: &mut PgConnection, plan: &Plan) -> Result<usize> {
                 .await
                 .map_err(|err| ddl_error(batch.id, i, err))?;
         }
+        if reverse {
+            let removed = sqlx::query("DELETE FROM nuages_migrations WHERE id=$1 AND checksum=$2")
+                .bind(batch.id)
+                .bind(&batch.checksum)
+                .execute(&mut *conn)
+                .await?;
+            if removed.rows_affected() != 1 {
+                return Err(mismatch(batch.id, "journal changed during revert"));
+            }
+            continue;
+        }
         let current = catalog(conn, plan).await?;
         if !current.has_history()
             || batch.steps.iter().any(|step| {
@@ -220,6 +280,13 @@ async fn apply(conn: &mut PgConnection, plan: &Plan) -> Result<usize> {
             .bind(batch.steps.len() as i64).bind(current.hash()?).execute(&mut *conn).await?;
     }
     let installed = inspect(conn, plan).await?;
-    plan.check(&installed)?;
-    Ok(plan.batches.len() - state.applied)
+    if reverse {
+        // inspect compares the restored catalog with the untouched predecessor.
+        if installed.applied + 1 != state.applied {
+            return Err(Error::Storage);
+        }
+    } else {
+        plan.check(&installed)?;
+    }
+    Ok(pending.len())
 }

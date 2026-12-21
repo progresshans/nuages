@@ -23,6 +23,8 @@ Nuages — create and run a Rust web application
   nuages migrations plan           Review pending database statements
   nuages migrations apply          Apply pending migrations
   nuages migrations status         Compare installed and recorded migrations
+  nuages migrations plan --reverse Review undoing the last applied migration
+  nuages migrations revert         Undo the last applied migration if reversible
   nuages manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.

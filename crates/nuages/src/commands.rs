@@ -8,7 +8,8 @@ const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
   check | describe | schema init <model>
-  migrations make | plan | apply | status
+  migrations make | plan [--reverse] | apply | revert | status
+      Review and revert the last applied reversible index migration
   manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
@@ -95,7 +96,8 @@ pub(crate) fn run(app: App) -> Result<()> {
     let app = if matches!(
         args.as_slice(),
         [] | ["run"]
-            | ["migrations", "apply" | "plan" | "status"]
+            | ["migrations", "apply" | "plan" | "revert" | "status"]
+            | ["migrations", "plan", "--reverse"]
             | ["manage", ..]
             | ["jobs" | "cleanup" | "check"]
     ) {
@@ -130,7 +132,13 @@ pub(crate) fn run(app: App) -> Result<()> {
                 None => println!("No storage changes."),
             }
         }
-        ["migrations", command @ ("plan" | "apply" | "status")] => {
+        ["migrations", "plan", "--reverse"]
+        | ["migrations", "plan" | "apply" | "revert" | "status"] => {
+            let command = if args.len() == 3 {
+                "plan-reverse"
+            } else {
+                args[1]
+            };
             let project = app.project(".")?;
             return execute(async {
                 println!("{}", project.migration_command(command).await?);

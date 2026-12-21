@@ -210,6 +210,7 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     if let Pool::Postgres(pg) = &pool {
         restored_media_checks(pg).await?;
     }
+    let current = super::super::key_tests::exercise(&pool, installed.migrations()).await?;
     raw(
         &pool,
         "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
@@ -217,7 +218,7 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     .await?;
     for command in ["status", "plan", "check", "apply"] {
         assert!(matches!(
-            pool.migrate(installed.migrations(), command).await,
+            pool.migrate(&current, command).await,
             Err(Error::Schema(_))
         ));
     }
@@ -509,5 +510,48 @@ async fn interrupt_transform(
         Pool::Sqlite(_) => return Err(Error::Internal),
     }
     assert!(pool.migrate(migrations, "check").await.is_err());
+    Ok(())
+}
+
+pub(in crate::data::migration) async fn interrupt_keys(
+    pool: &Pool,
+    m: &super::Migrations,
+    reverse: bool,
+) -> Result<()> {
+    if pool.dialect() == Dialect::Sqlite {
+        return Ok(());
+    }
+    let plan = Plan::compile(m.ready()?, pool.dialect())?;
+    let batch = plan.batches.last().unwrap();
+    let first = &batch.steps(reverse)[0];
+    match pool {
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => return Ok(()),
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(pg) => {
+            let mut tx = pg.begin().await?;
+            sqlx::query(AssertSqlSafe(first.sql.as_str()))
+                .execute(&mut *tx)
+                .await?;
+            tx.rollback().await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p) => {
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            super::mysql::key_journal::begin(&mut conn, batch, reverse, &current).await?;
+            super::mysql::execute_step(&mut conn, first, &current, &current.hash()?, batch.id, 0)
+                .await?;
+            drop(conn);
+            let status = pool.migrate(m, "status").await?;
+            assert!(status.contains("observed=1/2"), "{status}");
+            assert!(
+                pool.migrate(m, if reverse { "apply" } else { "revert" })
+                    .await
+                    .is_err()
+            );
+        }
+    }
     Ok(())
 }

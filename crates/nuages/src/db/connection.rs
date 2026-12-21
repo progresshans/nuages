@@ -428,15 +428,20 @@ impl Pool {
     /// session settings) to a request after a failed or cancelled command.
     pub(crate) async fn migrate(&self, m: &Migrations, command: &str) -> Result<String> {
         macro_rules! apply {
-            ($p:expr,$apply:ident,$status:ident,$plan:ident,$check:ident) => {{
+            ($p:expr,$apply:ident,$status:ident,$plan:ident,$check:ident,$revert:ident,$reverse:ident) => {{
                 let mut c = $p.acquire().await?;
-                if self.dialect() == Dialect::MySql || command == "apply" {
+                if self.dialect() == Dialect::MySql || matches!(command, "apply" | "revert") {
                     // A cancelled SQLite rewrite may still have foreign keys
                     // disabled. MySQL's advisory lock lives for the session.
                     c.close_on_drop();
                 }
                 match command {
                     "apply" => Ok(format!("Applied {} migration(s).", m.$apply(&mut c).await?)),
+                    "revert" => Ok(format!(
+                        "Reverted {} migration(s).",
+                        m.$revert(&mut c).await?
+                    )),
+                    "plan-reverse" => m.$reverse(&mut c).await,
                     "plan" => m.$plan(&mut c).await,
                     "status" => m.$status(&mut c).await,
                     "check" => m.$check(&mut c).await.map(|()| String::new()),
@@ -446,11 +451,27 @@ impl Pool {
         }
         match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(p) => apply!(p, apply, status, plan, check),
+            Self::Sqlite(p) => apply!(p, apply, status, plan, check, revert, plan_reverse),
             #[cfg(feature = "postgres")]
-            Self::Postgres(p) => apply!(p, apply_pg, status_pg, plan_pg, check_pg),
+            Self::Postgres(p) => apply!(
+                p,
+                apply_pg,
+                status_pg,
+                plan_pg,
+                check_pg,
+                revert_pg,
+                plan_reverse_pg
+            ),
             #[cfg(feature = "mysql")]
-            Self::MySql(p) => apply!(p, apply_mysql, status_mysql, plan_mysql, check_mysql),
+            Self::MySql(p) => apply!(
+                p,
+                apply_mysql,
+                status_mysql,
+                plan_mysql,
+                check_mysql,
+                revert_mysql,
+                plan_reverse_mysql
+            ),
         }
     }
 

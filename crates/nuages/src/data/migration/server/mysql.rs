@@ -1,6 +1,8 @@
 //! InnoDB DDL implicitly commits. The durable journal describes the last
-//! verified prefix. A session lock spans commits, and an operation marker
-//! is installed atomically with each table, column or index.
+//! verified prefix. A session lock spans commits. Additions carry operation
+//! markers, while index edits also verify the unchanged catalog in key_journal.
+pub(super) mod key_journal;
+
 use super::super::{
     schema::{Column, ident},
     upgrade::Edit,
@@ -101,6 +103,7 @@ impl Step {
                 continue;
             }
             let (primary, effect) = match &self.target {
+                Target::Keys(_) => return Err(Error::Internal),
                 Target::Transform { edit, column } => {
                     return self.transformed(catalog, before, edit, column);
                 }
@@ -297,7 +300,14 @@ pub(super) async fn execute_step(
     }
     let mut sql = step.sql.clone();
     let mut high = None;
-    if let Target::Transform { edit, .. } = &step.target {
+    if let Target::Keys(keys) = &step.target {
+        let next = next_key(conn, &step.table).await?;
+        sql = format!(
+            "{}, AUTO_INCREMENT={next}",
+            keys.statement(&step.table, Some(current))?
+        );
+        high = Some(next);
+    } else if let Target::Transform { edit, .. } = &step.target {
         let next = next_key(conn, &step.table).await?;
         let guarded = step.transform_marker(current, before, edit, next)?;
         let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
@@ -334,7 +344,7 @@ async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Cata
         // The DDL committed but the caller may have lost its session before
         // checking either the preserved key or the fill. Repeat both checks.
         let batch = &plan.batches[state.applied];
-        let step = &batch.steps[state.recorded];
+        let step = &batch.steps(state.reversing)[state.recorded];
         if let Target::Transform { edit, .. } = &step.target {
             let previous = step.saved_key(&current, edit).ok_or(Error::Internal)?;
             if next_key(conn, &step.table).await? < previous {
@@ -458,13 +468,34 @@ impl Migrations {
         Ok(plan.status(&state))
     }
     pub(crate) async fn plan_mysql(&self, conn: &mut MySqlConnection) -> Result<String> {
-        let (plan, state) = self.inspect_mysql(conn).await?;
-        Ok(plan.plan(&state))
+        self.preview_mysql(conn, false).await
     }
-    pub(crate) async fn apply_mysql(&self, conn: &mut MySqlConnection) -> Result<usize> {
+    pub(crate) async fn plan_reverse_mysql(&self, conn: &mut MySqlConnection) -> Result<String> {
+        self.preview_mysql(conn, true).await
+    }
+    async fn preview_mysql(&self, conn: &mut MySqlConnection, reverse: bool) -> Result<String> {
         let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
         acquire(conn).await?;
-        let result = apply(conn, &plan).await;
+        let result = async {
+            let (state, _) = inspect(conn, &plan).await?;
+            if let Some(batch) = plan.pending(&state, reverse)?.first() {
+                key_journal::preflight(conn, batch, reverse).await?;
+            }
+            plan.plan(&state, reverse)
+        }
+        .await;
+        release(conn, result).await
+    }
+    pub(crate) async fn apply_mysql(&self, conn: &mut MySqlConnection) -> Result<usize> {
+        self.run_mysql(conn, false).await
+    }
+    pub(crate) async fn revert_mysql(&self, conn: &mut MySqlConnection) -> Result<usize> {
+        self.run_mysql(conn, true).await
+    }
+    async fn run_mysql(&self, conn: &mut MySqlConnection, reverse: bool) -> Result<usize> {
+        let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
+        acquire(conn).await?;
+        let result = apply(conn, &plan, reverse).await;
         release(conn, result).await
     }
 }
@@ -495,9 +526,10 @@ pub(super) async fn advance(
     Ok(())
 }
 
-async fn apply(conn: &mut MySqlConnection, plan: &Plan) -> Result<usize> {
+async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result<usize> {
     let (state, mut current) = inspect(conn, plan).await?;
-    if state.applied == plan.batches.len() {
+    let pending = plan.pending(&state, reverse)?;
+    if pending.is_empty() {
         return Ok(0);
     }
     if !state.installed {
@@ -506,8 +538,13 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan) -> Result<usize> {
             .await?;
         current = catalog(conn, plan).await?;
     }
-    for (i, batch) in plan.batches.iter().enumerate().skip(state.applied) {
-        let skip = if i == state.applied && state.running {
+    for (i, batch) in pending.iter().enumerate() {
+        if !batch.inverse.is_empty() {
+            let resume = (i == 0 && state.running).then_some(&state);
+            key_journal::run(conn, plan, batch, reverse, &mut current, resume).await?;
+            continue;
+        }
+        let skip = if i == 0 && state.running {
             if state.observed > state.recorded {
                 // Crash between a successful DDL and its completion update.
                 advance(
@@ -552,6 +589,12 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan) -> Result<usize> {
         }
     }
     let (installed, _) = inspect(conn, plan).await?;
-    plan.check(&installed)?;
-    Ok(plan.batches.len() - state.applied)
+    if reverse {
+        if installed.applied + 1 != pending[0].id as usize || installed.running {
+            return Err(mismatch(pending[0].id, "revert did not finish"));
+        }
+    } else {
+        plan.check(&installed)?;
+    }
+    Ok(pending.len())
 }

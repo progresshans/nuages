@@ -549,7 +549,10 @@ impl Project {
                 })
                 .unwrap_or_else(|| "No changes.".into()));
         }
-        if !matches!(name, "plan" | "apply" | "status") {
+        if !matches!(
+            name,
+            "plan" | "plan-reverse" | "apply" | "revert" | "status"
+        ) {
             return Err(Error::Invalid("migration command"));
         }
         let mode = if name == "apply" {
