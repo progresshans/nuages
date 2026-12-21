@@ -1,5 +1,6 @@
 //! One append-only logical history. Engines compile their own DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
+mod keys;
 mod schema;
 mod upgrade;
 pub use upgrade::Upgrade;
@@ -10,6 +11,8 @@ mod sqlite;
 
 #[cfg(test)]
 mod composite;
+#[cfg(test)]
+mod key_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -149,7 +152,7 @@ impl Migrations {
                     entry.operations.is_empty()
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
-                2 => entry.statements.is_empty() && entry.operations == operations,
+                2 | 4 => entry.statements.is_empty() && entry.operations == operations,
                 3 => {
                     entry.statements.is_empty()
                         && upgrade::replay(&history.latest, &entry.after, &operations)?
@@ -161,7 +164,10 @@ impl Migrations {
                 || path != self.path.join(format!("{id:06}.json"))
                 || entry.parent != history.previous()
                 || entry.before != history.latest
-                || entry.reversible
+                || entry.reversible != (entry.version == 4)
+                || operations
+                    .iter()
+                    .any(|op| matches!(op, Change::AlterKeys { .. }) != entry.reversible)
                 || operations.is_empty()
             {
                 return Err(Error::Schema(format!(
@@ -220,8 +226,17 @@ impl Migrations {
             return Ok(None);
         }
         let id = history.entries.len() + 1;
+        let reversible = operations
+            .iter()
+            .all(|op| matches!(op, Change::AlterKeys { .. }));
         let file = Migration {
-            version: if upgrades.is_empty() { 2 } else { 3 },
+            version: if reversible {
+                4
+            } else if upgrades.is_empty() {
+                2
+            } else {
+                3
+            },
             id,
             parent: history.previous(),
             before: history.latest,
@@ -230,7 +245,7 @@ impl Migrations {
             statements: Vec::new(),
             #[cfg(feature = "sqlite")]
             script: Vec::new(),
-            reversible: false,
+            reversible,
         };
         fs::create_dir_all(&self.path)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.path)?;

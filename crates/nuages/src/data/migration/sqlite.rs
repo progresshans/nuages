@@ -6,7 +6,10 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 use super::{
     Change, HISTORY, History, Migration, Migrations, Schema, Table, schema::ident, upgrade::Edit,
 };
-use crate::error::{Error, Result};
+use crate::{
+    db::Dialect,
+    error::{Error, Result},
+};
 
 const CREATE_HISTORY: &str = "CREATE TABLE nuages_migrations (
     id INTEGER PRIMARY KEY,
@@ -44,6 +47,26 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
     for op in &entry.operations {
         if let Change::Transform { model, edits } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], edits)?;
+        } else if let Change::AlterKeys { model, add, remove } = op {
+            let table = &entry.after.models[model];
+            if add.iter().chain(remove).any(|key| key.unique) {
+                // Named UNIQUE constraints are part of CREATE TABLE. Rebuild
+                // once per table and re-create its complete final index set.
+                rebuild(&mut script, &entry.after, table, &[])?;
+            } else {
+                for key in remove {
+                    let name = table.index_name(&key.columns);
+                    script.push(Statement::new(format!("DROP INDEX main.{}", ident(&name))));
+                }
+                for key in add {
+                    let name = table.index_name(&key.columns);
+                    let (_, sql) = table
+                        .index_sql()
+                        .find(|(n, _)| *n == name)
+                        .ok_or(Error::Internal)?;
+                    script.push(Statement::new(sql));
+                }
+            }
         } else {
             script.extend(
                 entry
@@ -128,9 +151,69 @@ fn rebuild(
     Ok(())
 }
 
+impl Migration {
+    fn rebuilds(&self) -> bool {
+        self.operations.iter().any(|op| match op {
+            Change::Transform { .. } => true,
+            Change::AlterKeys { add, remove, .. } => add.iter().chain(remove).any(|key| key.unique),
+            _ => false,
+        })
+    }
+
+    async fn preflight(&self, conn: &mut SqliteConnection) -> Result<()> {
+        for check in self.checks(Dialect::Sqlite, false)? {
+            if let Some((a, b)) = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(check.sql.as_str()))
+                .fetch_optional(&mut *conn)
+                .await?
+            {
+                return Err(check.duplicate(a, b));
+            }
+        }
+        Ok(())
+    }
+
+    fn preview(&self, output: &mut String) -> Result<()> {
+        let direction = if self.reversible {
+            "reversible"
+        } else {
+            "irreversible"
+        };
+        output.push_str(&format!("-- {:06} {direction}\n", self.id));
+        if self.rebuilds() {
+            output.push_str(
+                "-- Table rewrite on a dedicated connection, foreign_key_check before commit.\n",
+            );
+        }
+        for check in self.checks(Dialect::Sqlite, false)? {
+            output.push_str(&format!(
+                "-- Stop if duplicate ids are found for {}\n{};\n",
+                check.label, check.sql
+            ));
+        }
+        for step in &self.script {
+            if !step.values.is_empty() {
+                output.push_str(&format!(
+                    "-- Bind {}\n",
+                    serde_json::to_string(&step.values)?
+                ));
+            }
+            output.push_str(&step.sql);
+            output.push_str(";\n");
+        }
+        Ok(())
+    }
+}
+
 impl History {
     fn rebuilding(&self, from: usize) -> bool {
-        self.entries[from..].iter().any(|(m, _)| m.version == 3)
+        self.entries[from..].iter().any(|(m, _)| m.rebuilds())
+    }
+
+    fn undo(&self, applied: usize) -> Result<Migration> {
+        let index = applied
+            .checked_sub(1)
+            .ok_or_else(|| Error::Schema("no applied migration to revert".into()))?;
+        self.entries[index].0.inverse()
     }
 
     async fn applied(&self, conn: &mut SqliteConnection, rebuilding: bool) -> Result<usize> {
@@ -174,10 +257,7 @@ impl History {
             {
                 continue;
             }
-            if temporary
-                || (name != HISTORY && !latest.contains_key(&name))
-                || actual.insert(name.clone(), sql).is_some()
-            {
+            if temporary || actual.insert(name.clone(), sql).is_some() {
                 return Err(Error::Schema(format!(
                     "unexpected SQLite object {name} on {owner}, inspect its definition before retrying"
                 )));
@@ -223,7 +303,10 @@ impl History {
         } else {
             self.entries[count - 1].0.after.catalog()?
         };
-        for name in latest.keys() {
+        // A removed index belongs to its table until the corresponding
+        // migration is applied. Compare both sets at the installed version.
+        actual.remove(HISTORY);
+        for name in expected.keys().chain(actual.keys()) {
             if actual.get(name) != expected.get(name) {
                 return Err(Error::Schema(format!(
                     "SQLite schema drift at {name}, inspect the catalog and restore the expected definition before retrying"
@@ -304,32 +387,33 @@ impl Migrations {
     }
 
     pub(crate) async fn plan(&self, conn: &mut SqliteConnection) -> Result<String> {
+        self.preview(conn, false).await
+    }
+
+    pub(crate) async fn plan_reverse(&self, conn: &mut SqliteConnection) -> Result<String> {
+        self.preview(conn, true).await
+    }
+
+    async fn preview(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<String> {
         let (history, applied) = self.inspect(conn).await?;
-        if applied == history.entries.len() {
-            return Ok("No pending migrations.".into());
-        }
-        let mut output = String::from(
-            "SQLite BEGIN IMMEDIATE (one writer). Back up before applying. No automatic reversal after commit.\n",
-        );
-        if history.rebuilding(applied) {
-            output.push_str(
-                "-- Table rewrite on a dedicated connection, foreign_key_check before commit.\n",
-            );
-        }
-        if applied == 0 {
-            output.push_str(&format!("{CREATE_HISTORY};\n"));
-        }
-        for (entry, _) in &history.entries[applied..] {
-            output.push_str(&format!("-- {:06}\n", entry.id));
-            for step in &entry.script {
-                if !step.values.is_empty() {
-                    output.push_str(&format!(
-                        "-- Bind {}\n",
-                        serde_json::to_string(&step.values)?
-                    ));
-                }
-                output.push_str(&step.sql);
-                output.push_str(";\n");
+        let mut output =
+            String::from("SQLite BEGIN IMMEDIATE (one writer). Back up before applying.\n");
+        if reverse {
+            let entry = history.undo(applied)?;
+            output.push_str("-- Revert the last applied migration.\n");
+            entry.preflight(conn).await?;
+            entry.preview(&mut output)?;
+        } else {
+            let Some((first, _)) = history.entries.get(applied) else {
+                return Ok("No pending migrations.".into());
+            };
+            // Later entries may depend on tables and columns not created yet.
+            first.preflight(conn).await?;
+            if applied == 0 {
+                output.push_str(&format!("{CREATE_HISTORY};\n"));
+            }
+            for (entry, _) in &history.entries[applied..] {
+                entry.preview(&mut output)?;
             }
         }
         Ok(output)
@@ -346,14 +430,28 @@ impl Migrations {
     }
 
     pub(crate) async fn apply(&self, conn: &mut SqliteConnection) -> Result<usize> {
+        self.run(conn, false).await
+    }
+
+    pub(crate) async fn revert(&self, conn: &mut SqliteConnection) -> Result<usize> {
+        self.run(conn, true).await
+    }
+
+    async fn run(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<usize> {
         let history = self.ready()?;
-        let rebuild = if history.rebuilding(0) {
+        let (undo, rebuild) = if reverse || history.rebuilding(0) {
             let mut read = conn.begin().await?;
             let count = history.applied(&mut read, false).await?;
             read.rollback().await?;
-            history.rebuilding(count)
+            if reverse {
+                let undo = history.undo(count)?;
+                let rebuild = undo.rebuilds();
+                (Some(undo), rebuild)
+            } else {
+                (None, history.rebuilding(count))
+            }
         } else {
-            false
+            (None, false)
         };
         if rebuild {
             // DROP TABLE with foreign_keys enabled performs implicit child
@@ -362,7 +460,7 @@ impl Migrations {
                 .execute(&mut *conn)
                 .await?;
         }
-        let result = Self::transaction(&history, conn, rebuild).await;
+        let result = Self::transaction(&history, conn, rebuild, undo.as_ref()).await;
         if rebuild {
             sqlx::query("PRAGMA foreign_keys=ON")
                 .execute(&mut *conn)
@@ -375,9 +473,10 @@ impl Migrations {
         history: &History,
         conn: &mut SqliteConnection,
         rebuild: bool,
+        undo: Option<&Migration>,
     ) -> Result<usize> {
         let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
-        match Self::execute(history, &mut tx, rebuild).await {
+        match Self::execute(history, &mut tx, rebuild, undo).await {
             Ok(count) => {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
                 Ok(count)
@@ -393,15 +492,34 @@ impl Migrations {
         history: &History,
         conn: &mut SqliteConnection,
         rebuild: bool,
+        undo: Option<&Migration>,
     ) -> Result<usize> {
         let applied = history.applied(conn, rebuild).await?;
-        if applied == history.entries.len() {
-            return Ok(0);
-        }
-        if applied == 0 {
-            sqlx::query(CREATE_HISTORY).execute(&mut *conn).await?;
-        }
-        for (entry, checksum) in &history.entries[applied..] {
+        let target = if let Some(entry) = undo {
+            if applied != entry.id {
+                return Err(Error::Schema(
+                    "migration state changed while waiting to revert".into(),
+                ));
+            }
+            applied - 1
+        } else {
+            if applied == history.entries.len() {
+                return Ok(0);
+            }
+            if !rebuild && history.rebuilding(applied) {
+                return Err(Error::Schema(
+                    "migration state changed while waiting to apply".into(),
+                ));
+            }
+            if applied == 0 {
+                sqlx::query(CREATE_HISTORY).execute(&mut *conn).await?;
+            }
+            history.entries.len()
+        };
+        let pending = &history.entries[applied.min(target)..applied.max(target)];
+        for (forward, checksum) in pending {
+            let entry = undo.unwrap_or(forward);
+            entry.preflight(conn).await?;
             for (index, step) in entry.script.iter().enumerate() {
                 let mut statement = sqlx::query(AssertSqlSafe(step.sql.as_str()));
                 for value in &step.values {
@@ -424,6 +542,20 @@ impl Migrations {
                     })?;
                 }
             }
+            if undo.is_some() {
+                let removed =
+                    sqlx::query("DELETE FROM main.nuages_migrations WHERE id=? AND checksum=?")
+                        .bind(entry.id as i64)
+                        .bind(checksum)
+                        .execute(&mut *conn)
+                        .await?;
+                if removed.rows_affected() != 1 {
+                    return Err(Error::Schema(
+                        "migration history changed during revert".into(),
+                    ));
+                }
+                continue;
+            }
             sqlx::query(
                 "INSERT INTO main.nuages_migrations(id,checksum,status,completed_steps)
                  VALUES (?,?,'applied',?)",
@@ -444,11 +576,11 @@ impl Migrations {
                 "foreign key check failed after SQLite rewrite".into(),
             ));
         }
-        if history.applied(conn, rebuild).await? != history.entries.len() {
+        if history.applied(conn, rebuild).await? != target {
             return Err(Error::Schema(
                 "migration did not reach the expected schema".into(),
             ));
         }
-        Ok(history.entries.len() - applied)
+        Ok(pending.len())
     }
 }

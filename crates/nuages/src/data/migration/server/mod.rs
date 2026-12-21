@@ -3,12 +3,14 @@
 //! value of an identity / AUTO_INCREMENT counter.
 #[cfg(feature = "mysql")]
 mod mysql;
+#[cfg(feature = "mysql")]
+mod mysql_keys;
 mod plan;
 #[cfg(feature = "postgres")]
 mod postgres;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -18,7 +20,7 @@ use super::{HISTORY, Migrations};
 use crate::{Error, Result, db::Dialect};
 #[cfg(feature = "mysql")]
 use plan::Step;
-use plan::{Plan, Target};
+use plan::{Batch, Plan, Target};
 
 const HISTORY_COLUMNS: &str = "CREATE TABLE nuages_migrations (
     id BIGINT PRIMARY KEY,
@@ -68,6 +70,7 @@ struct State {
     installed: bool,
     applied: usize,
     running: bool,
+    reversing: bool,
     recorded: usize,
     observed: usize,
 }
@@ -128,12 +131,13 @@ impl Plan {
             let count = usize::try_from(*steps).map_err(|_| mismatch(*id, "invalid step count"))?;
             match status.as_str() {
                 "applied" if count == batch.steps.len() => state.applied += 1,
-                "applying"
+                "applying" | "reverting"
                     if self.dialect == Dialect::MySql
                         && i + 1 == records.len()
-                        && count < batch.steps.len() =>
+                        && count < batch.steps(status == "reverting").len() =>
                 {
                     state.running = true;
+                    state.reversing = status == "reverting";
                     state.recorded = count;
                     state.observed = count;
                 }
@@ -143,12 +147,27 @@ impl Plan {
         let Some((id, _, _, _, _, recorded_hash)) = records.last() else {
             return Err(Error::Internal);
         };
+        #[cfg(feature = "mysql")]
+        if state.running {
+            let step = &self.batches[state.applied].steps(state.reversing)[state.recorded];
+            if let Target::Keys(keys) = &step.target {
+                let (proof, changed) = keys.checkpoint(&step.table, catalog)?;
+                if proof != *recorded_hash {
+                    return Err(mismatch(
+                        *id,
+                        "unexpected changes outside the index operation",
+                    ));
+                }
+                state.observed += usize::from(changed);
+                return Ok(state);
+            }
+        }
         if catalog.hash()? != *recorded_hash {
             // A MySQL DDL statement and the following journal update cannot
             // share a transaction. Only one unrecorded step can be present.
             #[cfg(feature = "mysql")]
             if state.running {
-                let step = &self.batches[state.applied].steps[state.recorded];
+                let step = &self.batches[state.applied].steps(state.reversing)[state.recorded];
                 if step.completed(catalog, recorded_hash)? {
                     state.observed += 1;
                     return Ok(state);
@@ -159,7 +178,37 @@ impl Plan {
         Ok(state)
     }
 
+    fn pending(&self, state: &State, reverse: bool) -> Result<&[Batch]> {
+        if state.running && state.reversing != reverse {
+            return Err(Error::Schema(if state.reversing {
+                "interrupted reverse migration, resume with migrations revert".into()
+            } else {
+                "interrupted forward migration, finish migrations apply first".into()
+            }));
+        }
+        if !reverse {
+            return Ok(&self.batches[state.applied..]);
+        }
+        let end = state.applied + usize::from(state.reversing);
+        let start = end
+            .checked_sub(1)
+            .ok_or_else(|| Error::Schema("no applied migration to revert".into()))?;
+        let batch = &self.batches[start];
+        if batch.inverse.is_empty() {
+            return Err(Error::Schema(format!(
+                "migration {} is irreversible. Restore a verified backup before rolling back this change",
+                batch.id
+            )));
+        }
+        Ok(&self.batches[start..end])
+    }
+
     fn check(&self, state: &State) -> Result<()> {
+        if state.reversing {
+            return Err(Error::Schema(
+                "interrupted reverse migration, run migrations revert".into(),
+            ));
+        }
         if state.applied != self.batches.len() {
             return Err(Error::Schema(
                 "pending or interrupted migrations, run migrations plan and apply".into(),
@@ -174,11 +223,16 @@ impl Plan {
             let status = if i < state.applied {
                 "applied".into()
             } else if i == state.applied && state.running {
+                let (status, command) = if state.reversing {
+                    ("reverting", "revert")
+                } else {
+                    ("applying", "apply")
+                };
                 format!(
-                    "applying (recorded={}, observed={}/{}, run apply to resume)",
+                    "{status} (recorded={}, observed={}/{}, run {command} to resume)",
                     state.recorded,
                     state.observed,
-                    batch.steps.len()
+                    batch.steps(state.reversing).len()
                 )
             } else {
                 "pending".into()
@@ -188,9 +242,10 @@ impl Plan {
         text
     }
 
-    fn plan(&self, state: &State) -> String {
-        if state.applied == self.batches.len() {
-            return "No pending migrations.".into();
+    fn plan(&self, state: &State, reverse: bool) -> Result<String> {
+        let pending = self.pending(state, reverse)?;
+        if pending.is_empty() {
+            return Ok("No pending migrations.".into());
         }
         let mut text = if self.dialect == Dialect::Postgres {
             String::from(
@@ -201,24 +256,38 @@ impl Plan {
                 "MySQL session lock. InnoDB DDL commits implicitly and may rebuild or lock a table.\n",
             )
         };
-        text.push_str("Back up before applying. No automatic reversal after commit.\n");
+        text.push_str("Back up before applying. Pause writers until verification is complete.\n");
+        if reverse {
+            text.push_str("-- Revert the last applied migration.\n");
+        }
         if !state.installed {
             text.push_str(&format!("{};\n", self.history_ddl()));
         }
-        for (i, batch) in self.batches.iter().enumerate().skip(state.applied) {
-            text.push_str(&format!("-- {:06}\n", batch.id));
-            let skip = if i == state.applied {
-                state.observed
+        for (i, batch) in pending.iter().enumerate() {
+            let mode = if batch.inverse.is_empty() {
+                "irreversible"
             } else {
-                0
+                "reversible"
             };
-            if i == state.applied && state.running {
+            text.push_str(&format!("-- {:06} {mode}\n", batch.id));
+            for check in batch.checks(reverse) {
+                text.push_str(&format!(
+                    "-- Stop if duplicate ids are found for {}\n{};\n",
+                    check.label, check.sql
+                ));
+            }
+            let skip = if i == 0 { state.observed } else { 0 };
+            if i == 0 && state.running {
                 text.push_str(&format!(
                     "-- Resume after {skip} verified step(s), {} recorded.\n",
                     state.recorded
                 ));
             }
-            for step in &batch.steps[skip..] {
+            for step in &batch.steps(reverse)[skip..] {
+                #[cfg(feature = "mysql")]
+                if matches!(step.target, Target::Keys(_)) {
+                    text.push_str("-- Preserve AUTO_INCREMENT and column comments. Verify the complete index set.\n");
+                }
                 if self.dialect == Dialect::MySql && matches!(step.target, Target::Transform { .. })
                 {
                     text.push_str("-- Preserve current AUTO_INCREMENT and stamp the verified catalog at apply time.\n");
@@ -235,6 +304,6 @@ impl Plan {
                 }
             }
         }
-        text
+        Ok(text)
     }
 }

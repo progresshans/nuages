@@ -26,6 +26,11 @@ pub(super) enum Change {
         model: String,
         column: String,
     },
+    AlterKeys {
+        model: String,
+        add: Vec<super::keys::Key>,
+        remove: Vec<super::keys::Key>,
+    },
     Transform {
         model: String,
         edits: Vec<super::upgrade::Edit>,
@@ -296,7 +301,7 @@ impl Table {
         })
     }
 
-    fn key_name(&self, kind: &str, columns: &[String]) -> String {
+    pub(super) fn key_name(&self, kind: &str, columns: &[String]) -> String {
         let hash = Sha256::digest(format!("{}.{}", self.name, columns.join(",")));
         format!("nuages_{kind}_{}", hex::encode(&hash[..16]))
     }
@@ -332,7 +337,7 @@ impl Table {
     }
 }
 
-fn column_list(columns: &[String]) -> String {
+pub(super) fn column_list(columns: &[String]) -> String {
     columns
         .iter()
         .map(|name| ident(name))
@@ -496,7 +501,7 @@ impl Schema {
     }
 
     /// No raw file SQL is trusted: each operation must be reproducible from
-    /// the registered tables. Existing data is never dropped or rebuilt.
+    /// the registered tables. Never infer a rename or an unsafe conversion.
     pub fn changes_from(&self, old: &Self) -> Result<Vec<Change>> {
         let mut steps = Vec::new();
         for (name, sql) in &old.modules {
@@ -517,13 +522,13 @@ impl Schema {
                     "model removal or rename is ambiguous for {name}"
                 )));
             };
-            if before.scope != after.scope
-                || before.unique != after.unique
-                || before.indexes != after.indexes
-            {
+            if before.scope != after.scope {
                 return Err(Error::Schema(format!(
-                    "changing scope, unique keys or indexes on {name} needs an explicit migration"
+                    "changing scope on {name} needs an explicit migration"
                 )));
+            }
+            if before.unique != after.unique || before.indexes != after.indexes {
+                steps.push(after.key_change(name, before)?);
             }
             if before.name != after.name || !after.columns.starts_with(&before.columns) {
                 return Err(Error::Schema(format!(
@@ -561,6 +566,13 @@ impl Schema {
                 });
             }
         }
+        if steps.iter().any(|c| matches!(c, Change::AlterKeys { .. }))
+            && !steps.iter().all(|c| matches!(c, Change::AlterKeys { .. }))
+        {
+            return Err(Error::Schema(
+                "record index and unique changes separately from table and column additions".into(),
+            ));
+        }
         Ok(steps)
     }
 
@@ -570,6 +582,11 @@ impl Schema {
         let mut sql = Vec::new();
         for change in changes {
             match change {
+                Change::AlterKeys { .. } => {
+                    return Err(Error::Schema(
+                        "key changes require migration format 4".into(),
+                    ));
+                }
                 Change::Transform { .. } => {
                     return Err(Error::Schema(
                         "explicit transformations require migration format 3".into(),

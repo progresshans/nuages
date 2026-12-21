@@ -1,10 +1,11 @@
-//! Compile a verified sequence of logical additions into one engine's DDL.
+//! Compile a verified sequence of logical changes into one engine's DDL.
 //! Foreign keys are installed after all referenced tables exist, including
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
 use std::collections::BTreeSet;
 
 use super::super::{
     HISTORY, History,
+    keys::DuplicateCheck,
     schema::{Change, Column, Table, ident, module_object},
     upgrade::Edit,
 };
@@ -28,6 +29,23 @@ pub(super) struct Batch {
     pub checksum: String,
     pub ddl_checksum: String,
     pub steps: Vec<Step>,
+    pub checks: Vec<DuplicateCheck>,
+    pub inverse: Vec<Step>,
+    pub inverse_checks: Vec<DuplicateCheck>,
+}
+
+impl Batch {
+    pub fn steps(&self, reverse: bool) -> &[Step] {
+        if reverse { &self.inverse } else { &self.steps }
+    }
+
+    pub fn checks(&self, reverse: bool) -> &[DuplicateCheck] {
+        if reverse {
+            &self.inverse_checks
+        } else {
+            &self.checks
+        }
+    }
 }
 
 pub(super) struct Step {
@@ -42,6 +60,8 @@ pub(super) enum Target {
     Table,
     Column(String),
     Index(String),
+    #[cfg(feature = "mysql")]
+    Keys(Box<super::mysql_keys::Alter>),
     Transform {
         edit: Edit,
         #[cfg(feature = "mysql")]
@@ -57,8 +77,22 @@ impl Plan {
             let schema = &entry.after;
             let mut steps = Vec::new();
             let mut foreign_keys = Vec::new();
+            let mut inverse = Vec::new();
             for op in &entry.operations {
                 match op {
+                    Change::AlterKeys { model, add, remove } => {
+                        let before = &entry.before.models[model];
+                        let after = &entry.after.models[model];
+                        steps.extend(key_steps(dialect, schema, before, after, add, remove)?);
+                        inverse.extend(key_steps(
+                            dialect,
+                            &entry.before,
+                            after,
+                            before,
+                            remove,
+                            add,
+                        )?);
+                    }
                     Change::Transform { model, edits } => {
                         let table = &schema.models[model];
                         for edit in edits {
@@ -182,12 +216,32 @@ impl Plan {
                 .iter()
                 .flat_map(|s| s.statements(dialect))
                 .collect::<Vec<_>>();
-            let ddl_checksum = digest(&serde_json::to_vec(&sql)?);
+            let checks = entry.checks(dialect, false)?;
+            let inverse_checks = if entry.reversible {
+                entry.checks(dialect, true)?
+            } else {
+                Vec::new()
+            };
+            // Preserve the original serialized DDL fingerprint for v1-v3.
+            let ddl_checksum = if entry.reversible {
+                let reverse: Vec<_> = inverse.iter().map(|s| &s.sql).collect();
+                let probes: Vec<_> = checks
+                    .iter()
+                    .chain(&inverse_checks)
+                    .map(|c| &c.sql)
+                    .collect();
+                digest(&serde_json::to_vec(&(sql, reverse, probes))?)
+            } else {
+                digest(&serde_json::to_vec(&sql)?)
+            };
             batches.push(Batch {
                 id: entry.id as i64,
                 checksum,
                 ddl_checksum,
                 steps,
+                inverse,
+                checks,
+                inverse_checks,
             });
         }
         Ok(Self {
@@ -277,7 +331,7 @@ pub(super) fn constraint(table: &str, column: &str) -> String {
 
 // InnoDB indexes are limited by total key bytes, including all leading
 // organization and relation columns. Never replace a key with a prefix.
-fn validate_mysql_keys(table: &Table) -> Result<()> {
+pub(super) fn validate_mysql_keys(table: &Table) -> Result<()> {
     for key in table.unique.iter().chain(&table.indexes) {
         let mut width = 0usize;
         for name in key {
@@ -308,7 +362,11 @@ fn validate_mysql_keys(table: &Table) -> Result<()> {
     Ok(())
 }
 
-fn definition(dialect: Dialect, t: &Table, c: &Column) -> Result<(String, Option<String>)> {
+pub(super) fn definition(
+    dialect: Dialect,
+    t: &Table,
+    c: &Column,
+) -> Result<(String, Option<String>)> {
     validate_name(&c.name, dialect)?;
     let name = ident(&c.name);
     let mysql = dialect == Dialect::MySql;
@@ -551,4 +609,47 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
         }
     }
     Ok(())
+}
+
+fn key_steps(
+    dialect: Dialect,
+    schema: &super::super::Schema,
+    before: &Table,
+    after: &Table,
+    add: &[super::super::keys::Key],
+    remove: &[super::super::keys::Key],
+) -> Result<Vec<Step>> {
+    use super::super::schema::column_list;
+    #[cfg(feature = "mysql")]
+    if dialect == Dialect::MySql {
+        return Ok(vec![super::mysql_keys::compile(
+            schema, before, after, add, remove,
+        )?]);
+    }
+    let _ = (schema, before);
+    let table = ident(&after.name);
+    let mut steps = Vec::new();
+    for (adding, keys) in [(false, remove), (true, add)] {
+        for key in keys {
+            let name = after.key_name(if key.unique { "uq" } else { "ix" }, &key.columns);
+            let quoted = ident(&name);
+            let columns = column_list(&key.columns);
+            let sql = match (adding, key.unique) {
+                (true, true) => {
+                    format!("ALTER TABLE {table} ADD CONSTRAINT {quoted} UNIQUE ({columns})")
+                }
+                (true, false) => format!("CREATE INDEX {quoted} ON {table} ({columns})"),
+                (false, true) => format!("ALTER TABLE {table} DROP CONSTRAINT {quoted}"),
+                (false, false) => format!("DROP INDEX {quoted}"),
+            };
+            steps.push(Step::new(
+                dialect,
+                &after.name,
+                Target::Index(name),
+                &sql,
+                "",
+            ));
+        }
+    }
+    Ok(steps)
 }

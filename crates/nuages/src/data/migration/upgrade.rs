@@ -253,5 +253,13 @@ fn compile<'a>(
     // The ordinary differ rejects all undeclared changes and constraint edits.
     after.align(&projected);
     operations.extend(after.changes_from(&projected)?);
+    if operations
+        .iter()
+        .any(|op| matches!(op, Change::AlterKeys { .. }))
+    {
+        return Err(Error::Schema(
+            "record key changes separately from explicit column upgrades".into(),
+        ));
+    }
     Ok(operations)
 }
