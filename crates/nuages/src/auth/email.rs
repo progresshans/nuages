@@ -1,6 +1,8 @@
 //! A pending signup has no account, session or permissions. An address
 //! change names an existing generation and never replaces its password.
-//! Both require the mailbox secret and the password before binding.
+//! Local signup and password holders require the mailbox secret and password.
+//! After social reauthentication, the substitute for a missing password is
+//! the exact authenticated browser that requested the new address.
 
 use super::{Auth, Conn, Error, ResetMail, Result, Session, accounts, db, digest, token};
 
@@ -52,12 +54,34 @@ async fn cancel(conn: &mut Conn, slot: [u8; 32]) -> Result<()> {
     Ok(())
 }
 
-enum Request {
-    Signup { username: String, hash: String },
-    Change { id: i64, version: i64 },
+// Keep password-backed links byte-compatible. A different domain and
+// requiring the same live session keep social change links out of both the
+// ordinary signup path and the password-confirmed address change path.
+fn verification_key(secret: &str, browser: Option<(&Session, &str)>) -> Result<[u8; 32]> {
+    match (secret.strip_prefix("s-"), browser) {
+        (Some(_), Some((session, origin))) if session.actor().is_some() => Ok(digest(
+            "social-address-change",
+            &serde_json::to_string(&(origin, session.token(), secret))?,
+        )),
+        (Some(_), _) => Err(invalid_link()),
+        (None, _) => Ok(digest("email-proof", secret)),
+    }
+}
+
+enum Request<'a> {
+    Signup {
+        username: String,
+        hash: String,
+    },
+    Change {
+        id: i64,
+        version: i64,
+        browser: Option<&'a Session>,
+    },
 }
 
 struct Proof {
+    key: [u8; 32],
     id: Option<i64>,
     version: Option<i64>,
     username: Option<String>,
@@ -148,7 +172,7 @@ impl Auth {
         email: &str,
         password: &str,
     ) -> Result<()> {
-        self.request_email_change_from(session, email, password, "")
+        self.request_email_change_from(session, email, Some(password), "")
             .await
     }
 
@@ -156,7 +180,7 @@ impl Auth {
         &self,
         session: &Session,
         email: &str,
-        password: &str,
+        password: Option<&str>,
         origin: &str,
     ) -> Result<()> {
         if !self.config.verification_enabled() {
@@ -164,15 +188,32 @@ impl Auth {
         }
         let id = session.actor().ok_or(Error::LoginRequired)?.id;
         let address = canonical(email)?;
-        self.verify_current_password(id, password).await?;
+        if let Some(password) = password {
+            self.verify_current_password(id, password).await?;
+        } else if !self.config.social_access_enabled() {
+            return Err(Error::field("password", "required"));
+        }
         self.attempt("change-address", &address).await?;
         let mut tx = self.pool.begin_write().await?;
-        self.actor_on(&mut tx, session).await?;
+        if password.is_some() {
+            self.actor_on(&mut tx, session).await?;
+        } else {
+            #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+            self.access(origin, session)
+                .authorize_address_change(&mut tx)
+                .await?;
+            #[cfg(not(any(feature = "github", feature = "google", feature = "microsoft")))]
+            return Err(Error::field("password", "required"));
+        }
         let version = self
             .lock_active(&mut tx, id)
             .await?
             .ok_or(Error::LoginRequired)?;
-        let request = Request::Change { id, version };
+        let request = Request::Change {
+            id,
+            version,
+            browser: password.is_none().then_some(session),
+        };
         let mail = self.issue_email(&mut tx, request, address, origin).await?;
         if mail.is_some() {
             accounts::audit(&mut tx, Some(id), None, None, "login.address_requested").await?;
@@ -188,7 +229,7 @@ impl Auth {
     async fn issue_email(
         &self,
         conn: &mut Conn,
-        request: Request,
+        request: Request<'_>,
         address: String,
         origin: &str,
     ) -> Result<Option<ResetMail>> {
@@ -199,7 +240,7 @@ impl Auth {
         .execute(&mut *conn)
         .await?;
         let taken = self.login_id(conn, &address, false).await?.is_some();
-        let (slot, id, version, name, hash) = match request {
+        let (slot, id, version, name, hash, browser) = match request {
             Request::Signup { username, hash } => {
                 let exists = self.lookup_id(conn, &username, false).await?.is_some();
                 if exists || taken {
@@ -211,25 +252,42 @@ impl Auth {
                     None,
                     Some(username),
                     Some(hash),
+                    None,
                 )
             }
-            Request::Change { id, version } => {
+            Request::Change {
+                id,
+                version,
+                browser,
+            } => {
                 if taken {
                     self.cancel_email_change(conn, id).await?;
                     return Ok(None);
                 }
-                (change_slot(id), Some(id), Some(version), None, None)
+                (
+                    change_slot(id),
+                    Some(id),
+                    Some(version),
+                    None,
+                    None,
+                    browser,
+                )
             }
         };
         cancel(conn, slot).await?;
-        let secret = token()?;
+        let secret = if browser.is_some() {
+            format!("s-{}", token()?)
+        } else {
+            token()?
+        };
+        let key = verification_key(&secret, browser.map(|s| (s, origin)))?;
         db::query(format!(
             "INSERT INTO nuages_email_proof
              (slot, token_hash, user_id, auth_version, username, password_hash, address, expires_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, {now} + ?)"
         ))
         .bind(slot.as_slice())
-        .bind(digest("email-proof", &secret).as_slice())
+        .bind(key.as_slice())
         .bind(id)
         .bind(version)
         .bind(name)
@@ -246,13 +304,15 @@ impl Auth {
         Ok(Some(ResetMail::new(address, secret, origin, path, true)))
     }
 
-    async fn proof(&self, secret: &str) -> Result<Proof> {
+    async fn proof(&self, secret: &str, browser: Option<(&Session, &str)>) -> Result<Proof> {
+        let raw = secret.strip_prefix("s-").unwrap_or(secret);
         if !self.config.verification_enabled()
-            || secret.len() != 64
-            || !secret.bytes().all(|b| b.is_ascii_hexdigit())
+            || raw.len() != 64
+            || !raw.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(invalid_link());
         }
+        let key = verification_key(secret, browser)?;
         let (id, version, username, address, hash) =
             db::query_as::<(Option<i64>, Option<i64>, Option<String>, String, String)>(format!(
                 "SELECT p.user_id, p.auth_version, p.username, p.address,
@@ -263,14 +323,23 @@ impl Auth {
                 self.users.name(),
                 self.pool.dialect().now()
             ))
-            .bind(digest("email-proof", secret).as_slice())
+            .bind(key.as_slice())
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(invalid_link)?;
         if id.is_none() && !self.config.signup_enabled() {
             return Err(invalid_link());
         }
+        if secret.starts_with("s-")
+            && (!self.config.social_access_enabled()
+                || id.is_none()
+                || browser.and_then(|(s, _)| s.actor()).map(|a| a.id) != id
+                || hash != super::credentials::NO_PASSWORD)
+        {
+            return Err(invalid_link());
+        }
         Ok(Proof {
+            key,
             id,
             version,
             username,
@@ -279,34 +348,57 @@ impl Auth {
         })
     }
 
-    pub(crate) async fn check_email_token(&self, secret: &str) -> Result<()> {
-        self.proof(secret).await.map(drop)
+    pub(crate) async fn email_token_passwordless(
+        &self,
+        secret: &str,
+        session: &Session,
+        origin: &str,
+    ) -> Result<bool> {
+        self.proof(secret, Some((session, origin))).await?;
+        Ok(secret.starts_with("s-"))
     }
 
     /// Consume one ownership proof. This never signs in the browser. A
     /// successful address change revokes all sessions and reset links.
     pub async fn confirm_email(&self, token: &str, password: &str) -> Result<()> {
-        self.confirm_email_for(token, password).await.map(drop)
+        self.confirm_email_for(token, Some(password), None)
+            .await
+            .map(drop)
     }
 
-    pub(crate) async fn confirm_email_for(&self, token: &str, password: &str) -> Result<i64> {
-        let proof = self.proof(token).await?;
+    pub(crate) async fn confirm_email_for(
+        &self,
+        token: &str,
+        password: Option<&str>,
+        browser: Option<(&Session, &str)>,
+    ) -> Result<i64> {
+        let proof = self.proof(token, browser).await?;
+        let bound = token.starts_with("s-");
         self.attempt("confirm-address", token).await?;
-        let replacement = self
-            .passwords
-            .verify(password, Some(proof.hash.clone()))
-            .await
-            .map_err(|err| match err {
-                Error::Validation(_) => Error::field("password", "invalid_current_password"),
-                other => other,
-            })?;
+        let replacement = match (bound, password) {
+            (false, Some(password)) => self
+                .passwords
+                .verify(password, Some(proof.hash.clone()))
+                .await
+                .map_err(|err| match err {
+                    Error::Validation(_) => Error::field("password", "invalid_current_password"),
+                    other => other,
+                })?,
+            (true, None) => None,
+            (false, None) => return Err(Error::field("password", "required")),
+            (true, Some(_)) => return Err(Error::Invalid("unexpected password")),
+        };
         let mut tx = self.pool.begin_write().await?;
+        if bound {
+            let (session, _) = browser.ok_or_else(invalid_link)?;
+            self.actor_on(&mut tx, session).await?;
+        }
         if let Some(id) = proof.id
             && self.lock_active(&mut tx, id).await? != proof.version
         {
             return Err(invalid_link());
         }
-        let key = digest("email-proof", token);
+        let key = proof.key;
         let consumed = db::query(format!(
             "DELETE FROM nuages_email_proof WHERE token_hash = ? AND expires_at > {}",
             tx.dialect().now()
@@ -321,7 +413,8 @@ impl Auth {
             let id = if let Some(id) = proof.id {
                 id
             } else {
-                self.config.check_password(password, None)?;
+                self.config
+                    .check_password(password.ok_or_else(invalid_link)?, None)?;
                 let username = proof.username.ok_or(Error::Storage)?;
                 let hash = replacement.unwrap_or(proof.hash);
                 self.insert_user(&mut tx, username, hash, "signup")

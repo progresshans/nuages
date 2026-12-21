@@ -332,6 +332,14 @@ fn text(key: &str, english: bool) -> &str {
             "이메일로 로그인합니다. 공개 사용자 이름에는 @를 사용할 수 없습니다.",
             "Use your email to sign in. Choose a public username without @.",
         ),
+        "bound_address_help" => (
+            "새 주소로 보낸 확인 링크를 이 브라우저에서 열어 주세요. 승인 전까지 기존 주소로 로그인할 수 있습니다.",
+            "Open the verification link for the new address in this browser. Your current address stays active until you confirm.",
+        ),
+        "bound_address_confirm" => (
+            "직접 요청한 주소 변경인지 확인하세요. 승인하면 모든 기기에서 로그아웃되고 이전 복구 키가 만료됩니다.",
+            "Confirm only if you requested this change. You’ll be signed out everywhere and any previous recovery key will expire.",
+        ),
         "email_change_help" => (
             "새 주소와 현재 비밀번호를 입력하세요. 이메일을 확인하면 모든 기기에서 로그아웃됩니다.",
             "Enter your new email and current password. Confirming the change signs you out on all devices.",

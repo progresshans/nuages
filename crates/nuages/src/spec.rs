@@ -525,7 +525,14 @@ impl Operation {
                 fields.insert("password_confirm".into(), password);
             }
         }
-        let required = fields.keys().cloned().collect::<Vec<_>>();
+        let mut required = fields.keys().cloned().collect::<Vec<_>>();
+        if matches!(self, Self::EmailChange | Self::EmailConfirm)
+            && accounts.social_access_enabled()
+            && let Some(field) = fields.get_mut("password")
+        {
+            required.retain(|field| field != "password");
+            field["description"] = "Omit only for a passwordless email change in the same browser after provider reauthentication.".into();
+        }
         if matches!(self, Self::Login) && accounts.staff_mfa_enabled() {
             fields.insert("factor".into(),json!({"type":"string","format":"password","writeOnly":true,
                "description":"Staff must supply a fresh authenticator code or one unused recovery code."}));
