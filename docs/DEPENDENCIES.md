@@ -15,7 +15,7 @@
 
 | 잠금 파일 | 외부 패키지·버전 수 | 파일 SHA-256 |
 | --- | ---: | --- |
-| [P5 Cargo.lock](https://github.com/progresshans/nuages/blob/d1043b7312fd517a52ae187446f351a5176ffb39/Cargo.lock) | 272 | `25babf77ad8c893600c44ec8eb928062e5e15f8ca1d0899914afed42a2dd91a1` |
+| [P5 Cargo.lock](https://github.com/progresshans/nuages/blob/ed9d3fc61187ff6b5ac170289f49d685e4e430a1/Cargo.lock) | 272 | `25babf77ad8c893600c44ec8eb928062e5e15f8ca1d0899914afed42a2dd91a1` |
 | [React 예제의 package-lock.json](../examples/react/package-lock.json) | 45 | `23f896690907c7248cead2f0a6608a82ec8c658fecfc2d94652aaefa5eacb48a` |
 
 [당시 RustSec 자료](https://github.com/RustSec/advisory-db/tree/c5d0516f42507460e57f18636b3dccc07e4344cb) 1,643건과 [OSV 생태계별 자료](https://google.github.io/osv.dev/data/#per-ecosystem-downloads) 중 crates.io 3,328건과 npm 234,594건을 사용했다. OSV 파일의 마지막 변경 시각은 각각 12월 18일 23:18, 19일 10:34 UTC였다. 대조 과정에서 외부 서비스에 의존성 목록을 보내지 않았다.

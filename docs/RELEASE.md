@@ -12,7 +12,14 @@
 
 ## 검토 기준과 실행 결과
 
-2026-12-19 UTC에 확인한 최종 패키지의 소스는 `1fe8e4f882008076defa55ac5bccf7932b54122c`다. 아래 파일 지문은 이 커밋의 패키지를 가리킨다. 이후 인계 문서만 추가로 정리했다. 원격 CI, 외부 서비스 배포와 레지스트리 발행은 수행하지 않았다.
+2026-12-19 UTC에 검토한 P5 패키지는 영문 커밋으로 이력을 정리하기 전에 만들었다. 당시 원격 CI, 외부 서비스 배포와 레지스트리 발행은 수행하지 않았다. 새 이력에서 아래 두 시점의 파일 트리는 각각 원본과 동일하다.
+
+| 검토 대상 | 기존 커밋 | 동일한 소스의 현재 커밋 |
+| --- | --- | --- |
+| 세 DB와 주문 측정 | `df4be4eb596ff5ebf9901dd76045a31964f70eee` | [`b138b91`](https://github.com/progresshans/nuages/tree/b138b911c7123b9a89d01167a45b7f974a2543bf) |
+| 최종 소스 패키지 | `1fe8e4f882008076defa55ac5bccf7932b54122c` | [`0753d0c`](https://github.com/progresshans/nuages/tree/0753d0c57abc522042c2f9be3d8c6807747e2026) |
+
+아래 SHA-256은 원본 아카이브의 값이다. Cargo가 패키지의 `.cargo_vcs_info.json`에 기록하는 커밋 ID가 달라지므로 현재 이력에서 같은 소스를 다시 묶어도 아카이브 지문은 달라질 수 있다.
 
 | 대상 | 확인한 동작 | 적용 범위 |
 | --- | --- | --- |
@@ -22,7 +29,7 @@
 | PostgreSQL 17.12, MySQL 8.4.13 InnoDB | TLS, 잘못된 CA와 TLS 비활성 설정 거부, 인증서 교체, 단독 드라이버 빌드, Board·Shop 및 [변경 이력 복구](DATABASES.md#중단과-재개) | Mac의 앱이 OrbStack의 격리된 Linux 서버에 접속 |
 | React 예제 | Node.js 24.11.1, npm 11.6.2에서 요청 경로와 충돌 처리 5건, Vite 빌드 | 별도 프런트엔드의 선택 사례. 기본 서버에는 Node.js가 필요 없다. |
 
-일반 검사에서 제외하는 네 항목은 [Board 이식성](../examples/board/tests/flows/portability/mod.rs), [Shop 이식성](../examples/shop/tests/commerce/main.rs), [서버 변경 이력](../crates/nuages/src/data/migration/server/tests.rs), [업무별 측정](../examples/shop/tests/commerce/workload.rs)이다. P5의 `df4be4e`에서 `./db verify sqlite pg mysql --board --shop --migrations --workload`로 따로 확인했다. 이후 [관리 화면의 작업 이름과 필터, 폼 주소](WEB.md#모델별-관리-작업과-표시)를 수정했다. 저장·마이그레이션과 Shop 주문 경로는 그대로여서 별도 DB 검사를 반복하지 않았다. 일반 검사 수에 더하거나 두 운영체제의 같은 검사를 합쳐 고유 기능 수로 세지 않는다. [검사 선택과 재현 방법](DELIVERY.md)
+일반 검사에서 제외하는 네 항목은 [Board 이식성](../examples/board/tests/flows/portability/mod.rs), [Shop 이식성](../examples/shop/tests/commerce/main.rs), [서버 변경 이력](../crates/nuages/src/data/migration/server/tests.rs), [업무별 측정](../examples/shop/tests/commerce/workload.rs)이다. P5의 DB 검토 시점에 `./db verify sqlite pg mysql --board --shop --migrations --workload`로 따로 확인했다. 이후 [관리 화면의 작업 이름과 필터, 폼 주소](WEB.md#모델별-관리-작업과-표시)를 수정했다. 저장·마이그레이션과 Shop 주문 경로는 그대로여서 별도 DB 검사를 반복하지 않았다. 일반 검사 수에 더하거나 두 운영체제의 같은 검사를 합쳐 고유 기능 수로 세지 않는다. [검사 선택과 재현 방법](DELIVERY.md)
 
 ### 실제 앱과 장애 대응
 
@@ -38,7 +45,7 @@
 
 [측정 자료](DELIVERY.md#shop-주문-처리-비교)는 P3에서 저장 경로를 결정할 때 수집했다. 20품목 주문의 SQLx 쿼리 이벤트가 SQLite 69 → 13, PostgreSQL 72 → 16, MySQL 114 → 18로 줄었다. 한 품목 주문과 목록에서 일관된 지연 감소는 확인하지 못했다. 현재는 SQLx를 유지한다. 이 수치는 후보 전체의 처리량, p99 지연이나 운영 순위를 보장하지 않는다.
 
-P5에서 [`df4be4e`의 주문 경로를 측정](reference/shop-candidate.csv)했을 때 20품목 주문의 쿼리 이벤트 중앙값은 SQLite 12회, PostgreSQL 15회, MySQL 17회였다. 목록이 1건에서 20건으로 늘어도 각각 5회·6회·7회였다. 같은 초의 세션 만료 갱신을 생략하고 읽기용 명령이 쓰기 잠금을 요구하지 않도록 바뀌었다. 이 측정은 DB별로 병렬 실행했다. 여러 엔진의 수치를 직접 비교해 순위를 정하거나 P3의 순차 측정과 섞지 않는다.
+P5에서 [주문 경로를 측정](reference/shop-candidate.csv)했을 때 20품목 주문의 쿼리 이벤트 중앙값은 SQLite 12회, PostgreSQL 15회, MySQL 17회였다. 목록이 1건에서 20건으로 늘어도 각각 5회·6회·7회였다. 같은 초의 세션 만료 갱신을 생략하고 읽기용 명령이 쓰기 잠금을 요구하지 않도록 바뀌었다. 이 측정은 DB별로 병렬 실행했다. 여러 엔진의 수치를 직접 비교해 순위를 정하거나 P3의 순차 측정과 섞지 않는다.
 
 ## 설치 파일과 재현
 
@@ -50,7 +57,7 @@ P5에서 [`df4be4e`의 주문 경로를 측정](reference/shop-candidate.csv)했
 | `nuages` | 86 | `da2c970dab61961e96de91203c62cdfbd51052b3674d74b1b9011fb13357bc46` |
 | `nuages-cli` | 14 | `d3ec6f4b657d3b212f8d66d2a394db78e534ba3115d970d21a83d7c3caa160d6` |
 
-일반 개발은 [체크아웃에서 설치](../crates/nuages-cli/README.md)한다. 위 아카이브를 재현하려면 해당 소스 커밋의 깨끗한 작업 트리에서 다음을 실행한다. 파일 지문은 소스 커밋, Cargo 버전, 패키지 메타데이터에 따라 달라질 수 있다.
+일반 개발은 [체크아웃에서 설치](../crates/nuages-cli/README.md)한다. 검토한 소스와 같은 내용으로 패키지를 만들려면 `0753d0c`의 깨끗한 작업 트리에서 다음을 실행한다. 파일 지문은 소스 커밋, Cargo 버전, 패키지 메타데이터에 따라 달라질 수 있다.
 
 ```sh
 cargo fetch --locked

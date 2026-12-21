@@ -316,7 +316,7 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 
 **현재** · [생성된 입력 타입](../crates/nuages-derive/src/lib.rs)은 저장할 변경값을 만들 수 있다. 그러나 [리소스 변경](../crates/nuages/src/resource/command.rs)은 프레임워크 내부에 있고 [저장 트랜잭션](../crates/nuages/src/data/transaction.rs)은 웹에 등록한 모델과 필수 감사 모델의 직접 접근을 거부한다. `ListView`로 조회를 바꿀 수 있어도 생성·수정만 교체하는 공개 호출은 없다. [Shop](../examples/shop/src/routes.rs)은 저장 전용 모델과 별도 요청·응답, 회원 자격 확인과 감사 명령을 직접 조합한다.
 
-**목표** · [최초 예시](https://github.com/progresshans/nuages/blob/b91db8649e3a43461bfe4cc492dedf29e2a66d3c/docs/API.md#L243-L278)의 사용자 경험을 다음 순서로 제공한다. 함수 이름과 매크로 문법은 소비 앱에서 결정한다.
+**목표** · [최초 예시](https://github.com/progresshans/nuages/blob/87d9573f8671a759c4d4de93af4e33330f4e4b03/docs/API.md#L243-L278)의 사용자 경험을 다음 순서로 제공한다. 함수 이름과 매크로 문법은 소비 앱에서 결정한다.
 
 1. 앱이 등록한 리소스에서 생성 또는 수정 한 동작의 핸들러를 선택한다. 경로와 작업 이름을 한 번 등록하고 중복·모호한 연결은 기동 전에 알린다. 외부 입력으로 정책이나 리소스를 선택하지 않는다.
 2. 직접 작성한 뷰는 [공통 입력](MODELS.md#p10-스키마-확장)에서 검증한 생성값 또는 기대 버전과 변경값을 받는다. 앱별 초대 코드·확인값은 일반 모델 열로 전달하지 않는다.

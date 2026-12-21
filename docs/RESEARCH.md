@@ -4,7 +4,7 @@
 
 ## P5 범용성 검토
 
-[설계 기준](https://github.com/progresshans/nuages/blob/b91db8649e3a43461bfe4cc492dedf29e2a66d3c/docs/ROADMAP.md#L54-L84)과 [검토한 P5 소스](https://github.com/progresshans/nuages/tree/d1043b7312fd517a52ae187446f351a5176ffb39)를 대조했다. 단계표의 여섯 행과 [제품 결정](DECISIONS.md#채택한-일곱-가지)의 일곱 행은 같았다. 실제 차이는 사용자가 호출할 수 있는 기능에서 발견했다. 아래 결과는 당시 개발판에 대한 기록이다. 이후 계획이 구현되면 해당 기능의 현행 문서에서 상태를 확인한다.
+[설계 기준](https://github.com/progresshans/nuages/blob/87d9573f8671a759c4d4de93af4e33330f4e4b03/docs/ROADMAP.md#L54-L84)과 [검토한 P5 소스](https://github.com/progresshans/nuages/tree/ed9d3fc61187ff6b5ac170289f49d685e4e430a1)를 대조했다. 단계표의 여섯 행과 [제품 결정](DECISIONS.md#채택한-일곱-가지)의 일곱 행은 같았다. 실제 차이는 사용자가 호출할 수 있는 기능에서 발견했다. 아래 결과는 당시 개발판에 대한 기록이다. 이후 계획이 구현되면 해당 기능의 현행 문서에서 상태를 확인한다.
 
 **실행 조건** · 2026-12-19 UTC, macOS ARM64, Rust 1.100.1과 기본 SQLite 구성. 독립된 소스 복사본에서 Board 일반 통합 검사 19개와 Shop SQLite 업무 검사를 실행했다. 두 앱의 `describe` 결과는 openapi-spec-validator 0.9.0에서 구조 오류가 없었고 문서별 작업 ID가 고유했다. Board 15경로·20작업, Shop 11경로·12작업이다. 명세 형식 검사는 모든 권한별 응답을 입증하지 않는다. Linux·서버 DB·React·설치와 복원은 [이전 실행](RELEASE.md#검토-기준과-실행-결과)을 참조했다.
 
@@ -119,7 +119,7 @@ CARGO_TARGET_DIR="$target" cargo build --offline --locked \
 
 ## 5. 구현 전 검토에서 확인한 동작
 
-아래는 `bf5e64a` 시점의 예시를 검토한 독립 실험이다. 이전 검토서에서 제안한 외부 서버용 ORM 단독 사용은 제품 범위에서 제외했다. 별도 크레이트 실험은 한 프레임워크 프로젝트에서도 생기는 타입·이름·권한 문제를 보여 준다. 실제 제품이 아래 결함이나 해결책을 그대로 가지고 있다는 뜻은 없다.
+아래는 [`35ec90d`](https://github.com/progresshans/nuages/tree/35ec90d926f5142b632cb75d0f162c5c464dc58e) 시점의 예시를 검토한 독립 실험이다. 이전 검토서에서 제안한 외부 서버용 ORM 단독 사용은 제품 범위에서 제외했다. 별도 크레이트 실험은 한 프레임워크 프로젝트에서도 생기는 타입·이름·권한 문제를 보여 준다. 실제 제품이 아래 결함이나 해결책을 그대로 가지고 있다는 뜻은 없다.
 
 ### Rust와 데이터 표현
 
