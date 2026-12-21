@@ -1,0 +1,374 @@
+//! Explicit, typed reads for storage-only models. No model is reconstructed
+//! from a partial row, and no relation performs I/O after the query finishes.
+use std::{any::TypeId, collections::HashMap, slice::Iter};
+
+use super::{
+    Column, Dialect, Field, Kind, Model, Page, Query, RecordKey, Relation, Row, Sql, Store,
+    batch::GROUP_BINDS, bind_key, db, decode_page, ident, paging, registered,
+};
+use crate::{Error, Result, data::Transaction};
+
+mod sealed {
+    pub trait Columns {}
+}
+
+/// A typed selection of columns on one model. Pass a column or a tuple of
+/// columns. Tuples can be nested and the result has the same structure.
+pub trait Selection<M: Model>: sealed::Columns + Copy + Send + Sync {
+    type Output: Send;
+
+    #[doc(hidden)]
+    fn fields(self, out: &mut Vec<&'static Field>) -> Result<()>;
+    #[doc(hidden)]
+    fn decode(row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
+}
+
+/// A borrowed query plus selected columns, ready for a transaction to check
+/// against its registered models and current organization.
+pub struct Projection<'q, M, S> {
+    pub(super) query: &'q Query<M>,
+    pub(super) selection: S,
+}
+
+impl<M, S: Copy> Copy for Projection<'_, M, S> {}
+impl<M, S: Copy> Clone for Projection<'_, M, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M: Model> Query<M> {
+    /// Select typed values without loading a full model. Private, write-only
+    /// and omitted schema columns cannot be selected.
+    pub fn project<S: Selection<M>>(&self, selection: S) -> Projection<'_, M, S> {
+        Projection {
+            query: self,
+            selection,
+        }
+    }
+}
+
+// Column::__new is used by the derive. Recheck its metadata on every path
+// that can select an extra column or use it to load a relationship.
+pub(super) fn selected<M: Model, T: Store + 'static>(
+    column: Column<M, T>,
+) -> Result<&'static Field> {
+    let field = registered::<M>(column.field())?;
+    if !M::COLUMNS.contains(&field.column) {
+        return Err(Error::Forbidden);
+    }
+    if field.kind != T::KIND
+        || field.nullable != T::NULLABLE
+        || field.target != T::TARGET
+        || field.target_columns != T::TARGET_COLUMNS
+        || (field.kind.is_key() && TypeId::of::<T>() != TypeId::of::<M::Id>())
+    {
+        return Err(Error::Invalid("projection"));
+    }
+    Ok(field)
+}
+
+fn reference<M: Model, T: Model>(
+    column: Column<M, impl Relation<T> + Store + 'static>,
+) -> Result<&'static Field> {
+    let field = selected(column)?;
+    if field.target != Some(T::TABLE)
+        || !matches!(
+            (field.kind, T::KEY_KIND),
+            (Kind::Ref, Kind::Key) | (Kind::UuidRef, Kind::UuidKey)
+        )
+    {
+        return Err(Error::Invalid("relation"));
+    }
+    Ok(field)
+}
+
+impl<M, T> sealed::Columns for Column<M, T> {}
+impl<M: Model, T: Store + Send + 'static> Selection<M> for Column<M, T> {
+    type Output = T;
+
+    fn fields(self, out: &mut Vec<&'static Field>) -> Result<()> {
+        out.push(selected(self)?);
+        Ok(())
+    }
+
+    fn decode(row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
+        T::read(row, aliases.next().ok_or(Error::Internal)?)
+    }
+}
+
+macro_rules! tuple {
+    ($($ty:ident:$index:tt),+) => {
+        impl<$($ty: sealed::Columns),+> sealed::Columns for ($($ty,)+) {}
+        impl<M: Model, $($ty: Selection<M>),+> Selection<M> for ($($ty,)+) {
+            type Output = ($($ty::Output,)+);
+
+            fn fields(self, out: &mut Vec<&'static Field>) -> Result<()> {
+                $(self.$index.fields(out)?;)+
+                Ok(())
+            }
+
+            fn decode(row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output> {
+                Ok(($($ty::decode(row, aliases)?,)+))
+            }
+        }
+    };
+}
+tuple!(A:0);
+tuple!(A:0,B:1);
+tuple!(A:0,B:1,C:2);
+tuple!(A:0,B:1,C:2,D:3);
+tuple!(A:0,B:1,C:2,D:3,E:4);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6);
+tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7);
+
+pub(super) struct Selected<T> {
+    pub(super) sql: String,
+    aliases: Vec<String>,
+    decode: fn(&Row, &mut Iter<'_, String>) -> Result<T>,
+}
+
+impl<T> Selected<T> {
+    pub(super) fn read(&self, row: &Row) -> Result<T> {
+        (self.decode)(row, &mut self.aliases.iter())
+    }
+}
+
+/// Aliases are positional within each selection. Two models may share all
+/// their physical column names, including when a model joins itself.
+pub(super) fn select<M: Model, S: Selection<M>>(
+    selection: S,
+    level: usize,
+    prefix: &str,
+) -> Result<Selected<S::Output>> {
+    let mut fields = Vec::new();
+    selection.fields(&mut fields)?;
+    let aliases: Vec<_> = (0..fields.len()).map(|i| format!("${prefix}{i}")).collect();
+    let sql = fields
+        .iter()
+        .zip(&aliases)
+        .map(|(field, alias)| format!("q{level}.{} AS {}", ident(field.column), ident(alias)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(Selected {
+        sql,
+        aliases,
+        decode: S::decode,
+    })
+}
+
+fn bind_limit(dialect: Dialect) -> usize {
+    // SQLx's two server protocols use u16 counts. SQLite 3.38+ defaults
+    // to 32766 variables. A stricter driver setting still fails explicitly.
+    match dialect {
+        Dialect::Sqlite => 32_766,
+        Dialect::Postgres | Dialect::MySql => usize::from(u16::MAX),
+    }
+}
+
+async fn page<M: Model, T>(
+    tx: &mut Transaction,
+    query: &Query<M>,
+    mut sql: Sql,
+    number: u32,
+    size: u32,
+    decode: impl Fn(&Row) -> Result<T>,
+) -> Result<Page<T>> {
+    let (limit, offset) = paging(number, size)?;
+    let conn = tx.connection_mut();
+    let dialect = conn.dialect();
+    query.predicates(&mut sql, dialect)?;
+    query.order(&mut sql, dialect)?;
+    sql.push(" LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    if sql.bind_count() > bind_limit(dialect) {
+        return Err(Error::Invalid("query parameter limit"));
+    }
+    decode_page(sql.fetch_all(conn).await?, size, decode)
+}
+
+impl Transaction {
+    /// Page over a selection with the query's ordering and a unique key tie-breaker.
+    pub async fn project_page<M: Model, S: Selection<M>>(
+        &mut self,
+        source: Projection<'_, M, S>,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<S::Output>> {
+        let query = self.prepare(source.query)?;
+        let fields = select::<M, S>(source.selection, 0, "p")?;
+        let sql = db::query(format!(
+            "SELECT {} FROM {} AS q0",
+            fields.sql,
+            ident(M::TABLE)
+        ));
+        page(self, &query, sql, number, size, |row| fields.read(row)).await
+    }
+
+    /// Read a page of parents and at most one matching target per parent.
+    /// A null FK or an excluded target yields `None`. A visible target whose
+    /// selected value is NULL yields `Some(None)`. Select the parent's FK
+    /// explicitly if its nullability also matters.
+    pub async fn join_page<M: Model, S: Selection<M>, T: Model, U: Selection<T>>(
+        &mut self,
+        parents: Projection<'_, M, S>,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        targets: Projection<'_, T, U>,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<(S::Output, Option<U::Output>)>> {
+        let parent = self.prepare(parents.query)?;
+        let target = self.prepare(targets.query)?;
+        let via = reference::<M, T>(via)?;
+        let left = select::<M, S>(parents.selection, 0, "p")?;
+        let right = select::<T, U>(targets.selection, 1, "r")?;
+        let mut sql = db::query(format!(
+            "SELECT {}, {}, q1.id IS NOT NULL AS \"$present\" FROM {} AS q0 \
+             LEFT JOIN {} AS q1 ON q1.id = q0.{} AND ",
+            left.sql,
+            right.sql,
+            ident(M::TABLE),
+            ident(T::TABLE),
+            ident(via.column)
+        ));
+        target.conditions(&mut sql, self.connection_mut().dialect(), 1)?;
+        page(self, &parent, sql, number, size, |row| {
+            let matched = row.0.try_get::<bool>("$present")?;
+            Ok((
+                left.read(row)?,
+                matched.then(|| right.read(row)).transpose()?,
+            ))
+        })
+        .await
+    }
+
+    /// Fetch the selected children of these parent keys in bounded batches.
+    /// The parent query is reapplied in each statement. Only parents with
+    /// visible matches appear, in a map whose lists follow the child order.
+    pub async fn prefetch<M: Model, C: Model, S: Selection<C>>(
+        &mut self,
+        parents: &Query<M>,
+        ids: &[M::Id],
+        via: Column<C, impl Relation<M> + Store + 'static>,
+        children: Projection<'_, C, S>,
+    ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
+        let field = reference::<C, M>(via)?;
+        self.related_rows::<M, C, C, S>(parents, ids, field, None, children)
+            .await
+    }
+
+    /// Load a many-to-many relationship through an explicitly filtered model.
+    /// Every visible link contributes one matching target. Use a unique key on
+    /// the pair for set membership. Explicit link ordering precedes target
+    /// ordering. No link can duplicate the parent page.
+    pub async fn prefetch_through<M: Model, L: Model, C: Model, S: Selection<C>>(
+        &mut self,
+        parents: &Query<M>,
+        ids: &[M::Id],
+        links: &Query<L>,
+        from: Column<L, impl Relation<M> + Store + 'static>,
+        to: Column<L, impl Relation<C> + Store + 'static>,
+        children: Projection<'_, C, S>,
+    ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
+        let from = reference::<L, M>(from)?;
+        let to = reference::<L, C>(to)?;
+        self.related_rows(parents, ids, from, Some((links, to)), children)
+            .await
+    }
+
+    async fn related_rows<M: Model, C: Model, L: Model, S: Selection<C>>(
+        &mut self,
+        parents: &Query<M>,
+        ids: &[M::Id],
+        via: &Field,
+        through: Option<(&Query<L>, &Field)>,
+        children: Projection<'_, C, S>,
+    ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
+        let parents = self.prepare(parents)?;
+        let targets = self.prepare(children.query)?;
+        let through = through
+            .map(|(query, to)| self.prepare(query).map(|query| (query, to)))
+            .transpose()?;
+        // The grouping key is itself a returned value.
+        selected(Column::<M, M::Id>::__new(M::field("id")?))?;
+        let selected = select::<C, S>(children.selection, 0, "r")?;
+        let conn = self.connection_mut();
+        let dialect = conn.dialect();
+        let build = || -> Result<Sql> {
+            let mut sql = db::query(format!(
+                "SELECT q2.id AS \"$parent\", {} FROM {} AS q0",
+                selected.sql,
+                ident(C::TABLE)
+            ));
+            let source = if let Some((links, to)) = &through {
+                sql.push(format!(
+                    " JOIN {} AS q1 ON q1.{} = q0.id AND ",
+                    ident(L::TABLE),
+                    ident(to.column)
+                ));
+                links.conditions(&mut sql, dialect, 1)?;
+                1
+            } else {
+                0
+            };
+            sql.push(format!(
+                " JOIN {} AS q2 ON q2.id = q{source}.{} AND ",
+                ident(M::TABLE),
+                ident(via.column)
+            ));
+            parents.conditions(&mut sql, dialect, 2)?;
+            targets.predicates(&mut sql, dialect)?;
+            sql.push(" AND q2.id IN (");
+            Ok(sql)
+        };
+
+        // Compile the scopes even on an empty page. Unauthorized nested
+        // predicates must fail before any shortcut based on the input keys.
+        let mut sql = build()?;
+        let mut grouped = HashMap::<M::Id, Vec<S::Output>>::new();
+        if ids.is_empty() {
+            return Ok(grouped);
+        }
+        let width = bind_limit(dialect)
+            .saturating_sub(sql.bind_count())
+            .min(GROUP_BINDS);
+        if width == 0 {
+            return Err(Error::Invalid("query parameter limit"));
+        }
+        let mut keys = ids.to_vec();
+        keys.sort_unstable_by_key(|k| k.object_id());
+        keys.dedup();
+        let mut batches = keys.chunks(width).peekable();
+        while let Some(chunk) = batches.next() {
+            for (i, key) in chunk.iter().enumerate() {
+                if i != 0 {
+                    sql.push(",");
+                }
+                bind_key(&mut sql, key.object_id());
+            }
+            sql.push(")");
+            if let Some((links, _)) = &through {
+                sql.push(" ORDER BY ");
+                if !links.explicit_order(&mut sql, dialect, 1)? {
+                    targets.order_terms(&mut sql, dialect, 0)?;
+                    sql.push(", q1.id ASC");
+                }
+            } else {
+                targets.order(&mut sql, dialect)?;
+            }
+            for row in sql.fetch_all(&mut *conn).await? {
+                let row = Row(row);
+                let id = M::Id::read(&row, "$parent")?;
+                grouped.entry(id).or_default().push(selected.read(&row)?);
+            }
+            if batches.peek().is_none() {
+                break;
+            }
+            sql = build()?;
+        }
+        Ok(grouped)
+    }
+}

@@ -3,6 +3,7 @@
 use super::comparisons;
 use super::expr_update;
 use super::nested;
+use super::relations;
 use nuages::prelude::*;
 #[path = "../../../../examples/testing/isolated.rs"]
 mod isolated;
@@ -13,6 +14,7 @@ async fn run(url: Option<String>) -> Result<()> {
     let app = comparisons::register(app);
     let app = expr_update::register(app);
     let app = nested::register(app);
+    let app = relations::register(app);
     let app = if let Some(url) = url {
         app.database_url(&url)
     } else {
@@ -25,6 +27,7 @@ async fn run(url: Option<String>) -> Result<()> {
     comparisons::exercise(&app, root.path()).await?;
     expr_update::exercise(&app, root.path()).await?;
     nested::exercise(&app, root.path()).await?;
+    relations::exercise(&app, root.path()).await?;
     app.close().await;
     Ok(())
 }

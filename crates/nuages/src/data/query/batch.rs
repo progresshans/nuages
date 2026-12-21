@@ -5,7 +5,7 @@
 //! to independently supplied expressions.
 use super::*;
 
-const GROUP_BINDS: usize = 900;
+pub(super) const GROUP_BINDS: usize = 900;
 
 impl<M: Model> Query<M> {
     pub(in crate::data) async fn lock_many(
