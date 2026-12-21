@@ -183,6 +183,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | 명령 | 현재 동작 |
 | --- | --- |
 | `nuages migrations make` | DB에 접속하지 않고 마지막 파일과 현재 저장 정의를 비교한다. 변경이 있으면 `migrations/000001.json`부터 순서대로 새 파일을 만든다. |
+| `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
 | `nuages migrations apply` | 같은 DB의 동시 적용을 직렬화하고, 이력과 실제 구조를 확인한 뒤 남은 작업을 적용한다. 모두 적용된 상태에서 다시 실행하면 적용 건수는 0이다. |
 | `nuages migrations status` | 파일별 번호와 `applied`, `pending` 또는 MySQL의 `applying`·`reverting` 상태, SHA-256 지문을 출력한다. 이력이나 실제 구조가 다르면 오류로 중단한다. |
@@ -273,6 +274,20 @@ SQLite는 일반 인덱스만 바뀌면 해당 인덱스만 수정한다. 테이
 - `nuages migrations plan --reverse`로 이전 정의를 검토하고 `nuages migrations revert`로 마지막 적용 건 하나를 되돌린다. 앱에서 호출할 때는 `project.migration_command("plan-reverse")`와 `project.migration_command("revert")`를 사용한다. 기존 고유 제약을 복원할 때도 중복 검사를 거친다. 되돌린 뒤 현 버전 앱은 미적용 이력이 있어 시작하지 않는다. 이전 앱과 그 시점의 파일 묶음으로 복귀하거나 현재 이력을 다시 적용한다.
 - MySQL의 v4 작업은 진행 중인 테이블의 변경 대상과 나머지 구조를 구분해 검증한다. 인덱스·문자열 타입이 해당 단계의 변경 전후 어느 쪽에도 맞지 않거나 다른 구조가 달라지면 중단한다. `status`에서 `applying`이면 `apply`, `reverting`이면 `revert`로 같은 방향을 재개한다. 완료된 뒤 `revert`를 다시 실행하면 더 이전 파일이 대상이므로 매번 상태를 확인한다.
 - [행사와 예약 검사](../crates/nuages/src/data/migration/key_tests.rs)는 중복 정리, 역적용 시 중복 거부, 기존 예약과 이후 키 발급, 빈 테이블의 적용을 다룬다. [서버 검사](../crates/nuages/src/data/migration/server/tests.rs)는 정방향과 역방향의 중단을 재현한다. 기존 v1~v3 파일에는 검증된 역연산이 없어 `revert`를 거부한다.
+
+#### 분기한 추가 이력 병합
+
+같은 `000001.json`에서 갈라져 이쪽은 `note`, 다른 쪽은 `slug` 열을 각각 `000002.json`에 추가했다고 가정한다. **이미 적용한 파일은 로컬 이력에 남긴다.** 상대 분기의 미적용 파일은 그 분기의 전체 `migrations/`와 함께 별도 경로에 둔다. 최종 모델에는 두 열을 모두 선언한다.
+
+```sh
+nuages migrations merge ../other/migrations
+nuages migrations merge ../other/migrations --write
+nuages migrations plan
+```
+
+첫 명령은 공통 조상, 각 끝 파일의 번호와 지문, 다음 파일의 작업 순서를 보여 준다. 둘째 명령은 양쪽 이력과 현재 모델을 다시 검사하고 `000003.json`에 빠진 변경만 쓴다. 같은 작업을 반복해도 추가할 내용이 없으면 파일이 생기지 않는다. 모델·모듈·열의 정의가 다르거나 두 이력의 합과 앱이 일치하지 않으면 작업을 멈춘다. 양쪽 기존 파일을 바꾸지 않는다. [Rust API](../crates/nuages/src/data/migration/merge.rs)는 `project.migrations().preview_merge(path)?`와 `merge_from(path)?`다.
+
+이 명령은 파일만 읽으므로 운영 DB에 어느 쪽이 적용됐는지 판정하지 않는다. 대상 DB별로 기존 버전의 `migrations status`부터 확인한다. 두 분기를 서로 다른 운영 DB에 이미 적용했다면 한쪽 이력으로 다른 쪽을 덮어쓸 수 없다. 공통 조상 이후 한쪽이라도 값 전환이나 키 변경을 포함하면 순서를 직접 결정한다. 이 기능은 공통 조상 이후의 v1·v2 추가 작업만 병합한다. [데이터와 원본 보존 검사](../crates/nuages/src/data/migration/merge/tests.rs)
 
 #### 남은 전환 범위
 

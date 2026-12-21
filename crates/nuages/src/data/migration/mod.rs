@@ -1,6 +1,7 @@
 //! One append-only logical history. Engines compile their own DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
 mod keys;
+mod merge;
 mod schema;
 mod upgrade;
 pub use upgrade::Upgrade;
@@ -247,13 +248,17 @@ impl Migrations {
             script: Vec::new(),
             reversible,
         };
+        self.append(&file).map(Some)
+    }
+
+    fn append(&self, file: &Migration) -> Result<PathBuf> {
         fs::create_dir_all(&self.path)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.path)?;
-        serde_json::to_writer_pretty(&mut temp, &file)?;
+        serde_json::to_writer_pretty(&mut temp, file)?;
         temp.write_all(b"\n")?;
         temp.as_file().sync_all()?;
-        let path = self.path.join(format!("{id:06}.json"));
+        let path = self.path.join(format!("{:06}.json", file.id));
         temp.persist_noclobber(&path).map_err(|err| err.error)?;
-        Ok(Some(path))
+        Ok(path)
     }
 }
