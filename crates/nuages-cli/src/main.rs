@@ -21,7 +21,7 @@ Nuages — create and run a Rust web application
   nuages schema init <model>       Print a read-only schema draft
   nuages migrations make           Record storage changes
   nuages migrations merge <incoming-migrations> [--write]
-      Preview an unapplied migration branch or append its missing additions
+      Preview additions or one independent key or CHECK file, then append missing changes
   nuages migrations plan           Review pending database statements
   nuages migrations apply          Apply pending migrations
   nuages migrations status         Compare installed and recorded migrations

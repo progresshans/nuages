@@ -1,5 +1,6 @@
-//! Join unapplied additions on top of the local chain. The incoming branch
-//! provides evidence of intent. The registered app is the source of DDL.
+//! Append independent changes on top of the local chain. The incoming
+//! branch provides evidence of intent. The registered app supplies the DDL.
+mod reversible;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -23,12 +24,16 @@ impl Migrations {
         Ok(self.merge_plan(source.as_ref())?.preview)
     }
 
-    /// Recheck an unapplied branch and append its missing additions in one
-    /// migration. Register the combined models first. Existing files on both
-    /// branches are preserved. Returns `None` when everything is present.
+    /// Append missing additions or one independent, reversible batch of key
+    /// or CHECK changes. Register the combined models first. Existing files
+    /// on both branches are preserved. Returns `None` when everything is present.
     ///
-    /// Pass a migration directory, not a project root. Keep the history
+    /// Supply the directory containing migration files. Keep the history
     /// already applied to the target database on the local side.
+    /// A reversible merge can be reverted to that local state. Changes to
+    /// the same columns require manual ordering unless already identical.
+    /// Preserve intermediate replacements, transformations and new module
+    /// dependencies separately instead of combining them into one file.
     pub fn merge_from(&self, source: impl AsRef<Path>) -> Result<Option<PathBuf>> {
         self.merge_plan(source.as_ref())?
             .file
@@ -60,11 +65,25 @@ impl Migrations {
         for (side, branch) in [("Local", &local), ("Incoming", &incoming)] {
             let tip = branch.previous().ok_or(Error::Internal)?;
             preview.push_str(&format!("{side} {:06} {}\n", tip.id, tip.checksum));
-            additions_only(branch, common, side)?;
+            validate_suffix(branch, common, side)?;
         }
 
         let mut union = local.latest.clone();
-        combine(&base.after, &mut union, &incoming.latest)?;
+        let retained = &local.entries[common..];
+        let proposed = &incoming.entries[common..];
+        let version = match proposed {
+            [(entry, _)] if entry.reversible => {
+                reversible::combine(retained, entry, &mut union)?;
+                Some(entry.version)
+            }
+            [] => None,
+            _ => {
+                reversible::require_additions(proposed, "Incoming")?;
+                reversible::require_additions(retained, "Local")?;
+                combine(&base.after, &mut union, &incoming.latest)?;
+                None
+            }
+        };
         let mut after = self.schema()?;
         after.align(&union);
         if after != union {
@@ -81,20 +100,18 @@ impl Migrations {
             });
         }
 
-        ensure_module_order(&incoming.entries[common..], &operations)?;
-        let id = local.entries.len() + 1;
-        preview.push_str(&format!("Append {id:06}.json\n"));
-        for op in &operations {
-            let action = match op {
-                Change::AddModule { name } => format!("Add module {name}"),
-                Change::CreateTable { model } => format!("Create table for {model}"),
-                Change::AddColumn { model, column } => format!("Add column {model}.{column}"),
-                _ => return Err(Error::Schema("merge requires additive changes".into())),
-            };
-            preview.push_str(&format!("  {action}\n"));
+        if operations
+            .iter()
+            .any(|op| op.reversible_version() != version)
+        {
+            return Err(Error::Schema(
+                "record each type of migration in a separate file".into(),
+            ));
         }
+        ensure_module_order(proposed, &operations)?;
+        let id = local.entries.len() + 1;
         let file = Migration {
-            version: 2,
+            version: version.unwrap_or(2),
             id,
             parent: local.previous(),
             before: local.latest,
@@ -103,8 +120,23 @@ impl Migrations {
             statements: vec![],
             #[cfg(feature = "sqlite")]
             script: vec![],
-            reversible: false,
+            reversible: version.is_some(),
         };
+        file.check_key_declarations()?;
+        preview.push_str(&format!("Append {id:06}.json\n"));
+        if file.reversible {
+            reversible::preview(&file, &mut preview)?;
+        } else {
+            for op in &file.operations {
+                let action = match op {
+                    Change::AddModule { name } => format!("Add module {name}"),
+                    Change::CreateTable { model } => format!("Create table for {model}"),
+                    Change::AddColumn { model, column } => format!("Add column {model}.{column}"),
+                    _ => return Err(Error::Internal),
+                };
+                preview.push_str(&format!("  {action}\n"));
+            }
+        }
         Ok(Merge {
             preview,
             file: Some(file),
@@ -146,9 +178,9 @@ fn ensure_module_order(incoming: &[(Migration, String)], pending: &[Change]) -> 
 
 // A final schema alone cannot reproduce data edits, intermediate constraints
 // or their ordering. Inspect the entire suffix, including changes later undone.
-fn additions_only(branch: &History, common: usize, side: &str) -> Result<()> {
+fn validate_suffix(branch: &History, common: usize, side: &str) -> Result<()> {
     for (entry, _) in &branch.entries[common..] {
-        if !matches!(entry.version, 1 | 2) {
+        if entry.version == 3 {
             let location = entry
                 .operations
                 .iter()
@@ -160,9 +192,12 @@ fn additions_only(branch: &History, common: usize, side: &str) -> Result<()> {
                 })
                 .unwrap_or_default();
             return Err(Error::Schema(format!(
-                "{side} migration {:06}{location} requires manual ordering, only additive histories can be merged",
+                "{side} migration {:06}{location} requires manual ordering. Keep the applied files and replay each transformation separately before merging later changes",
                 entry.id
             )));
+        }
+        if entry.reversible {
+            entry.check_key_declarations()?;
         }
     }
     // Identical additions on two branches can be coalesced. A duplicate
@@ -258,21 +293,32 @@ fn require_registered(expected: &Schema, actual: &Schema, reason: &str) -> Resul
 }
 
 fn require_table(model: &str, expected: &Table, actual: &Table, reason: &str) -> Result<()> {
-    if expected.name != actual.name
-        || expected.scope != actual.scope
-        || expected.indexes != actual.indexes
-        || expected.unique != actual.unique
-        || expected.checks != actual.checks
+    if expected.name != actual.name || expected.scope != actual.scope {
+        return Err(conflict(model, "different table or scope"));
+    }
+    for (kind, wanted, present) in [
+        ("INDEX", &expected.indexes, &actual.indexes),
+        ("UNIQUE", &expected.unique, &actual.unique),
+    ] {
+        if let Some(key) = wanted.iter().find(|key| !present.contains(key)) {
+            return Err(conflict(
+                &format!("{model} {kind}({})", key.join(", ")),
+                reason,
+            ));
+        }
+    }
+    if let Some(rule) = expected
+        .checks
+        .iter()
+        .find(|rule| !actual.checks.contains(rule))
     {
-        return Err(conflict(
-            model,
-            "different table, scope, keys or CHECK constraints",
-        ));
+        return Err(conflict(&format!("{model} CHECK {}", rule.sql()), reason));
     }
     for column in &expected.columns {
         let name = &column.name;
         let why = match actual.columns.iter().find(|other| other.name == *name) {
             None => reason,
+            Some(other) if column.unique != other.unique => "different column UNIQUE declarations",
             Some(other) if column != other => "different column definitions",
             _ => continue,
         };
