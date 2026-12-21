@@ -30,15 +30,26 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use super::{Accounts, CLIENT, DISPLAY, ORIGIN, Provider, Result, token};
 use crate::input;
 
-// No key material in the checkout. Generate once per test process, before
-// sending an HTTP request with a timeout. Only the first key is advertised.
-fn signing_key() -> CoreRsaPrivateSigningKey {
+// Generate two keys per process. The second can sign under an existing
+// kid (bad signature) or its own new kid (legitimate rotation).
+struct SigningKey {
+    with_initial_id: CoreRsaPrivateSigningKey,
+    with_next_id: CoreRsaPrivateSigningKey,
+}
+
+fn signing_key() -> SigningKey {
     let private = TestKey::generate();
     let pem = private.to_pkcs1_pem(Default::default()).unwrap();
-    CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("fixture".into()))).unwrap()
+    let tagged = |id: &str| {
+        CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new(id.into()))).unwrap()
+    };
+    SigningKey {
+        with_initial_id: tagged("fixture"),
+        with_next_id: tagged("next"),
+    }
 }
-static SIGNER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
-static OTHER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
+static SIGNER: LazyLock<SigningKey> = LazyLock::new(signing_key);
+static OTHER: LazyLock<SigningKey> = LazyLock::new(signing_key);
 
 #[derive(Debug, Deserialize, Serialize)]
 struct TenantClaims {
@@ -61,6 +72,7 @@ pub(super) enum Reply {
     BrowserReturn,
     Claims(Value),
     UnpublishedKey,
+    MissingIdToken,
     OtherAccessToken,
     OtherCode,
 }
@@ -75,7 +87,8 @@ struct Server {
     secret: String,
     grants: Mutex<HashMap<String, Grant>>,
     exchanges: AtomicUsize,
-    keys: Value,
+    keys: Mutex<Value>,
+    key_requests: AtomicUsize,
 }
 
 async fn exchange(State(server): State<Arc<Server>>, body: Bytes) -> Json<Value> {
@@ -97,6 +110,7 @@ async fn exchange(State(server): State<Arc<Server>>, body: Bytes) -> Json<Value>
 
 pub(super) struct Mock {
     pub provider: Provider,
+    signer: &'static CoreRsaPrivateSigningKey,
     server: Arc<Server>,
     base: String,
     task: JoinHandle<()>,
@@ -109,8 +123,8 @@ impl Drop for Mock {
 }
 
 impl Mock {
-    pub async fn new(provider: Provider) -> Result<Self> {
-        let jwks = CoreJsonWebKeySet::new(vec![SIGNER.as_verification_key()]);
+    fn jwks(provider: Provider, signer: &CoreRsaPrivateSigningKey) -> Result<Value> {
+        let jwks = CoreJsonWebKeySet::new(vec![signer.as_verification_key()]);
         let mut keys = serde_json::to_value(jwks)?;
         if let Some(issuer) = provider.key_issuer {
             keys["keys"][0]["issuer"] = json!(issuer);
@@ -118,12 +132,18 @@ impl Mock {
         if provider.tenant.is_none() {
             keys["keys"][0]["alg"] = json!("RS256");
         }
+        Ok(keys)
+    }
+
+    pub async fn new(provider: Provider) -> Result<Self> {
+        let signer = &SIGNER.with_initial_id;
         let server = Arc::new(Server {
             callback: format!("{ORIGIN}/auth/{}/callback/", provider.slug),
             secret: token()?,
             grants: Mutex::default(),
             exchanges: AtomicUsize::new(0),
-            keys,
+            keys: Mutex::new(Self::jwks(provider, signer)?),
+            key_requests: AtomicUsize::new(0),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
@@ -131,12 +151,20 @@ impl Mock {
             .route("/token", post(exchange))
             .route(
                 "/keys",
-                get(|State(server): State<Arc<Server>>| async move { Json(server.keys.clone()) }),
+                get(|State(server): State<Arc<Server>>| async move {
+                    server.key_requests.fetch_add(1, Ordering::SeqCst);
+                    let keys = server.keys.lock().unwrap().clone();
+                    (
+                        [(axum::http::header::CACHE_CONTROL, "public, max-age=600")],
+                        Json(keys),
+                    )
+                }),
             )
             .with_state(server.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Ok(Self {
             provider,
+            signer,
             server,
             base,
             task,
@@ -149,6 +177,16 @@ impl Mock {
 
     pub fn exchanges(&self) -> usize {
         self.server.exchanges.load(Ordering::SeqCst)
+    }
+
+    pub fn key_requests(&self) -> usize {
+        self.server.key_requests.load(Ordering::SeqCst)
+    }
+
+    pub fn rotate(&mut self) -> Result<()> {
+        self.signer = &OTHER.with_next_id;
+        *self.server.keys.lock().unwrap() = Self::jwks(self.provider, self.signer)?;
+        Ok(())
     }
 
     pub fn approve(&self, url: &str, reply: Reply) -> Result<String> {
@@ -194,16 +232,16 @@ impl Mock {
         };
         let mut bound_access = access.clone();
         let mut bound_code = code.clone();
-        let signer = match reply {
-            Reply::Valid | Reply::BrowserReturn => &*SIGNER,
-            Reply::UnpublishedKey => &*OTHER,
+        let mut signer = Some(self.signer);
+        match reply {
+            Reply::Valid | Reply::BrowserReturn => {}
+            Reply::UnpublishedKey => signer = Some(&OTHER.with_initial_id),
+            Reply::MissingIdToken => signer = None,
             Reply::OtherAccessToken => {
                 bound_access = token()?;
-                &*SIGNER
             }
             Reply::OtherCode => {
                 bound_code = token()?;
-                &*SIGNER
             }
             Reply::Claims(changes) => {
                 for (key, value) in changes.as_object().unwrap() {
@@ -213,21 +251,27 @@ impl Mock {
                         claims[key] = value.clone();
                     }
                 }
-                &*SIGNER
             }
         };
-        let id_token = SignedToken::new(
-            serde_json::from_value(claims)?,
-            signer,
-            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-            Some(&AccessToken::new(bound_access)),
-            Some(&AuthorizationCode::new(bound_code)),
-        )
-        .unwrap();
-        self.server.grants.lock().unwrap().insert(code.clone(), Grant {
-            challenge: params["code_challenge"].as_str().unwrap().to_owned(),
-            response: json!({"id_token":id_token,"token_type":"Bearer","access_token":access,"expires_in":300}),
-        });
+        let mut response = json!({"token_type":"Bearer","access_token":access,"expires_in":300});
+        if let Some(signer) = signer {
+            let id_token = SignedToken::new(
+                serde_json::from_value(claims)?,
+                signer,
+                CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+                Some(&AccessToken::new(bound_access)),
+                Some(&AuthorizationCode::new(bound_code)),
+            )
+            .unwrap();
+            response["id_token"] = serde_json::to_value(id_token)?;
+        }
+        self.server.grants.lock().unwrap().insert(
+            code.clone(),
+            Grant {
+                challenge: params["code_challenge"].as_str().unwrap().to_owned(),
+                response,
+            },
+        );
         let mut query = form_urlencoded::Serializer::new(String::new());
         query.append_pair("state", state).append_pair("code", &code);
         if browser {
