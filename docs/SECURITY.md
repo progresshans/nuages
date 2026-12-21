@@ -27,7 +27,7 @@ SQLite는 기존 `NOCASE` 열을 유지한다. [PostgreSQL](../crates/nuages/src
 
 - **Rust 타입 이름만 바꿀 때** 계정 등록, 작성자·회원 관계, `Actor::key_for`와 권한 검사를 함께 바꾼다. 같은 저장 정의라면 `nuages check`가 성공하고 `nuages migrations make`가 새 파일을 만들지 않아야 한다. [타입 교체 검사](../crates/nuages/tests/custom_app.rs)처럼 Rust 타입 이름과 `TypeId`는 이력에 저장하지 않는다.
 - **로그인 식별자를 바꿀 때** `identifier` 함수는 이력에 저장되지 않고 기존 사용자명과 조회 키를 자동으로 다시 쓰지도 않는다. `nuages check`는 기존 데이터의 충돌을 판정하지 않는다. 복원한 사본에서 새 규칙으로 기존 이름마다 `Auth::find_user`를 호출해 같은 계정 키를 돌려받는지, 중복이나 조회할 수 없는 계정이 없는지 대조한다. 충돌을 해결하기 전에는 기존 규칙을 유지한다. 확인된 이메일로 옮기는 절차는 [다음 절](#확인된-이메일로-로그인하기)을 따른다.
-- **계정 테이블이나 기본 키를 바꿀 때** 기존 `accounts` 모듈 교체는 [마이그레이션](../crates/nuages/src/data/migration/schema.rs)이 거부한다. UUID 업무 모델을 쓰더라도 세션·복구·API 토큰·그룹 소속이 참조하는 [계정 키](../crates/nuages/src/auth/model.rs)와 감사의 행위자 키는 양의 정수다. UUID 계정과 자동 이전은 지원하지 않는다. 별도 이전을 설계할 때는 쓰기를 중단하고 백업한 뒤 기존 키와 새 키의 일대일 대응, 앱 외래키·조직별 권한·감사·첨부 소유 관계를 대조한다. 이전 세션·토큰·확인 및 복구 링크의 폐기와 복원 후 재검증도 계획한다. 기존 이력 파일을 수정해 이 단계를 건너뛰지 않는다.
+- **계정 키를 UUID로 바꿀 때** 기존 `accounts` 인증 테이블과 내부 번호를 유지한 채 [공개 키와 업무 참조를 두 단계로 전환](DATABASES.md#공개-계정-키를-uuid로-전환하기)한다. [전환 검사](../crates/nuages/tests/storage/account_identity/transition.rs)처럼 기존 키와의 일대일 대응, 앱 외래키·조직별 권한·감사·첨부 소유 관계를 대조한다. 기존 이력 파일을 수정하거나 인증 테이블 자체를 임의 교체하지 않는다.
 
 ### 확인된 이메일로 로그인하기
 
@@ -255,7 +255,7 @@ let stories = Resource::<Story>::new()
 
 [두 조직의 승인 검사](../examples/shop/tests/commerce/approval.rs)는 회원 자격을 회수한 뒤 기존 세션·폼·대기 중 요청·관리 명령을 다시 확인한다. 한쪽 권한을 회수해도 다른 쪽의 조회는 유지한다. 승인은 이미 커밋한 사실의 발송과 새 업무 요청을 구분한다. 감사가 실패하면 주문 변경과 새 알림이 함께 취소된다.
 
-[이메일 확인](#확인된-이메일로-로그인하기)과 [사이트별 토큰](#독립-클라이언트용-api-토큰)을 사용할 수 있다. 외부 로그인 제공자의 이메일만으로 기존 계정을 자동 연결하는 과정은 없다. 관리자 다중 인증, 분실 후 복구, 권한 상승 뒤 추가 인증과 UUID 계정 이전은 이후 작업이다.
+[이메일 확인](#확인된-이메일로-로그인하기)과 [사이트별 토큰](#독립-클라이언트용-api-토큰)을 사용할 수 있다. 외부 로그인 제공자의 이메일만으로 기존 계정을 자동 연결하는 과정은 없다. [직원 인증](#직원-다중-인증과-복구)을 켜면 승격 이전의 세션으로 관리 권한을 이어서 행사할 수 없다. [UUID 활성화와 로그인 연동 검사](../crates/nuages/src/auth/github/tests/uuid_transition.rs)는 GitHub 연결과 인증기·복구 코드의 귀속, 과거 세션과 대기 중이던 브라우저 승인의 만료를 확인한다.
 
 ## 로그와 남은 범위
 
@@ -267,6 +267,6 @@ let stories = Resource::<Story>::new()
 
 일반 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. 명시적으로 등록한 버전별 공개 자산은 쿠키가 없는 성공 응답만 공용 캐시에 저장할 수 있다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
 
-현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 서비스 계정, UUID 계정, 외부 인증, 관리자 MFA와 운영 복구 자동화는 후속 범위다.
+현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 전용 서비스 계정, GitHub.com 이외의 로그인 제공자, 인증기와 복구 코드를 모두 분실한 경우의 자동 복구는 제공하지 않는다. 외부 제공자의 실제 설정과 운영자의 본인 확인·복구 절차는 배포 환경에서 확인한다.
 
 관련 검사는 [엔진별 계정 경합](../examples/board/tests/flows/portability/accounts.rs), [계정 API](../examples/board/tests/flows/accounts.rs), [HTML 폼과 관리자](../examples/board/tests/flows/html.rs), [행·필드 정책](../examples/board/tests/flows/policy.rs), [복구·권한 회수](../crates/nuages/src/auth/tests.rs)에서 확인할 수 있다.
