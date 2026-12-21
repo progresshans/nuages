@@ -25,7 +25,7 @@
 계정·관리 화면은 바뀐 위험에 따라 아래에서 고른다. 모든 PR에서 실행할 목록으로 사용하지 않는다.
 
 - **로그인** · 인증기만 바뀌면 `cargo test --locked -p nuages --features mfa --test storage staff_mfa::`를 사용한다. UUID 전환과 기존 연결의 연동은 `cargo test --locked -p nuages --lib --no-default-features --features sqlite,github,mfa auth::github::tests::uuid_transition`로 확인한다.
-- **소셜 로그인** · 공통 경로나 제공자 간 상호작용은 `cargo test --locked -p nuages --features github,google,microsoft,mfa --lib -- auth::social:: auth::github:: ui::tests::social_logins`로 확인한다. 제공자 하나만 바꾸면 해당 기능과 검사만 선택한다. API 전용 또는 단독 구성에 영향이 있으면 `--no-default-features --features sqlite,microsoft`처럼 그 경계를 확인한다. 실제 저장 모듈은 `./db verify pg mysql --social`을 사용한다. `--accounts`도 필요하다면 같은 명령에 넣는다. 테스트 제공자가 서명한 응답과 운영 서비스 계정 검증은 구분한다.
+- **소셜 로그인** · 공통 경로나 제공자 간 상호작용은 `cargo test --locked -p nuages --features github,google,microsoft,mfa --lib -- auth::social:: auth::github:: auth::credentials:: ui::social:: spec::social:: ui::tests::social_logins`로 확인한다. 제공자 하나만 바꾸면 해당 기능과 검사만 선택한다. API 전용 또는 단독 구성에 영향이 있으면 `--no-default-features --features sqlite,microsoft`처럼 그 경계를 확인한다. 화면·문구만 수정할 때는 해당 HTML 검사만 실행한다. 저장 동작 변경에는 `./db verify pg mysql --social`을 사용한다. 가입과 복구는 같은 바이너리를 사용하며 별도 빌드 행렬을 만들지 않는다. `--accounts`도 필요하다면 같은 명령에 넣는다. 테스트 제공자가 서명한 응답과 운영 서비스 계정 검증은 구분한다.
 
 - **관리자** · 화면별 입력·권한 문제는 `cargo test --locked -p nuages --test storage -- admin:: inline:: list_edit:: admin_relation::`에서 관련 필터만 선택한다. 조직 소속과 다른 조직의 자식 키는 `query_flow::`가, 신청 승인과 반려는 Agenda의 `portable::`가 맡는다.
 - **서버 DB 경계** · 계정과 기존 참조 변환은 `./db verify pg mysql --accounts --migrations=foreign`, 조직별 조회와 행사 변경은 `./db verify pg mysql --queries --types`처럼 묶는다. 함께 바뀌면 필요한 옵션만 한 명령에 모은다. 테스트 실행 파일은 한 번 만들고, 각 DB의 독립 이력은 임시 DB를 나누어 실행한다. 한쪽만 실패하면 해당 엔진과 관련 묶음부터 다시 확인한다.
@@ -63,6 +63,7 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 | P7 값·키와 P8 이력 표현 | 날짜·금액·UUID의 왕복 예, 기존 정수·문자열의 제약 변경, 엔진별 변경 계획 | 같은 논리 상태로 새 설치와 기존 예약 전환을 비교한다. 마이그레이션 번호와 직렬화 형식은 한 곳에서 결정한다. |
 | P9 쿼리와 트랜잭션 | 조건·집계 표현, 방언별 SQL, 관계 묶음 로딩, 저장점과 취소 | 같은 쿼리 예와 권한으로 각 엔진의 실제 값과 경합을 확인한다. P7의 새 타입을 기다리지 않고 기존 타입부터 진행한다. |
 | P10 입력·뷰와 P11 신원 | 추가 입력과 위젯, 직접 작성한 뷰, 명세, 계정·조직·감사 | 행·필드 권한을 좁히는 공통 명령에 자동·직접 뷰를 연결한다. 새 키를 쓰는 계정만 P7·P8 결과가 필요하다. |
+| P11 소셜 가입과 복구 | 제공자의 연락처 판정, 가입 폼·로그인 수단 화면, 인증과 복구 저장 경로를 나눈다. | 세션 교체·본인 확인·마지막 수단 보호는 공통 계정 서비스에서 결정한다. 제공자별로 새 빌드를 반복하지 않고 같은 실행 파일로 엔진별 경합을 확인한다. |
 | P12 관리자 | 검색과 표시·이력, 관계 폼, 일괄 작업 | 표시 준비는 독립적으로 한다. 실제 조직별 변경은 P9 조회, P10 폼, P11 권한과 통합한다. |
 | P13 공급자와 P14 운영 | 로컬 파일·메일·작업·캐시, 번역, 패키지 소비 앱과 복원 시나리오 | 공급자별로 실패와 재시도를 확인한다. 호환성·성능 결과는 실제 후보가 정해졌을 때만 확정한다. |
 

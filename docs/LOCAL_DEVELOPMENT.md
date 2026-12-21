@@ -103,9 +103,9 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 ./db stop pg mysql
 ```
 
-소셜 로그인만 바꾸면 `./db verify pg mysql --social`로 GitHub와 Google·Microsoft OIDC의 기존 계정 연결·로그인·해제를 확인한다. 각 엔진의 별도 임시 DB와 로컬 인증 제공자를 사용하며 실제 서비스 자격 증명은 필요 없다. `--accounts --social`을 같이 주면 두 묶음이 공유하는 GitHub 검사는 한 번만 실행한다.
+소셜 로그인 저장 경로가 바뀌면 `./db verify pg mysql --social`로 GitHub와 Google·Microsoft OIDC의 기존 계정 연결·로그인·해제와 [소셜 가입·주소 확인·수단 관리와 복구](../crates/nuages/src/auth/social/oidc_tests/enrollment.rs)를 함께 확인한다. 각 엔진의 별도 임시 DB와 로컬 인증 제공자를 사용하며 실제 서비스 자격 증명은 필요 없다. `--accounts --social`을 같이 주면 두 묶음이 공유하는 GitHub 검사는 한 번만 실행한다.
 
-계정 저장이나 인증기 변경은 `./db verify pg mysql --accounts`로 확인한다. UUID 신규 설치, 정수 참조 전환, 직원 인증기·복구와 로컬 GitHub 테스트 제공자를 각각 새 DB에서 실행한다. 이 묶음은 `mfa`와 `github` 기능을 켠다. 이전 도중의 실패와 재개를 확인하려면 같은 호출에 `--migrations=foreign`을 추가한다. 필요한 실행 파일을 한 번 빌드하고 엔진별 작업을 병렬로 진행한다.
+계정 저장이나 인증기 변경은 `./db verify pg mysql --accounts`로 확인한다. UUID 신규 설치, 정수 참조 전환, 직원 인증기·복구, 비밀번호 없는 직원의 MFA 도입·재시도와 로컬 GitHub 테스트 제공자를 각각 새 DB에서 실행한다. 이 묶음은 `mfa`와 `github` 기능을 켠다. 이전 도중의 실패와 재개를 확인하려면 같은 호출에 `--migrations=foreign`을 추가한다. 필요한 실행 파일을 한 번 빌드하고 엔진별 작업을 병렬로 진행한다.
 
 `verify`는 필요한 드라이버를 켜고 Cargo가 출력한 실제 실행 파일을 사용한다. DB별로 같은 Board와 Shop 앱을 실행해 이력 적용·업그레이드, 관계·조회, 계정·권한·동시 편집, 감사·알림, 첨부 교체와 재시작을 확인한다. 서버의 동시 설치·중단 복구는 별도의 임시 DB로 격리한다. 하나의 엔진만 확인하려면 `./db verify mysql`처럼 사용한다. 업무 변경에는 `./db verify pg mysql --shop`, 행사 앱의 타입별 저장 변경에는 `./db verify sqlite pg mysql --types`, 조건·연관 조회에는 `./db verify sqlite pg mysql --queries`, 저장 이력 변경에는 `./db verify mysql --migrations`처럼 대상을 좁힐 수 있다. 이 명령은 프로젝트 루트에서 DB를 지우거나 개발 계정을 덮어쓰지 않는다.
 

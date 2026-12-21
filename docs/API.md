@@ -129,6 +129,44 @@ fn accounts() -> std::result::Result<Accounts, VarError> {
 - **API 전용 앱**은 `.api_only()`를 유지한다. 제공자별 `.google_return_path("/account/continue/google/")` 같은 설정으로 브라우저를 같은 출처의 화면에 돌려보낼 수 있다. 이 화면에서 [확인 대기와 제출](SECURITY.md#소셜-로그인-연결과-확인)을 처리한다.
 - **기존 앱**은 [업그레이드 안내](UPGRADING.md#인증-기능을-추가하는-앱)에서 저장 모듈을 추가하는 순서를 먼저 확인한다. `oidc`는 공통 라이브러리를 선택하는 내부 기능이다. 이 기능만 켜도 별도의 로그인 제공자가 등록되지는 않는다.
 
+### 소셜 가입과 추가 입력
+
+기존 로그인 버튼을 통해 가입까지 허용하려면 제공자를 등록하고 아래처럼 설정한다. 이메일이 필요 없다면 `Accounts::username().social_signup()`으로 시작한다. 이때는 메일함이 없어도 가입할 수 있다. 이메일 로그인 앱은 제공자가 주소를 보내지 않아도 확인할 수 있도록 메일함을 구성한다.
+
+```rust
+use nuages::prelude::*;
+use std::env::{var, VarError};
+
+fn member_accounts() -> std::result::Result<Accounts, VarError> {
+    Ok(Accounts::email()
+        .google(var("GOOGLE_CLIENT_ID")?, var("GOOGLE_CLIENT_SECRET")?)
+        .social_signup()
+        .local_mailbox()
+        .verification_url("/account/verify/")
+        .reset_url("/account/reset/"))
+}
+```
+
+위 예는 별도 프런트엔드가 메일의 두 경로를 처리한다. `local_mailbox`는 개발용이다. 실제 메일이 외부로 발송되지는 않는다. [주소 검증과 연결 순서](SECURITY.md#신규-가입과-같은-이메일의-계정-연결)를 따른다.
+
+추가 입력이 필요하면 `.social_signup()` 대신 `.social_signup_form(form)`을 사용한다. 예를 들어 동의 여부를 검사할 수 있다.
+
+```rust
+use nuages::{Error, Form, Input};
+
+let form = Form::new()
+    .field(Input::boolean("terms").required())
+    .validate_with(|values| {
+        if values.boolean("terms")? {
+            Ok(())
+        } else {
+            Err(Error::field("terms", "required"))
+        }
+    });
+```
+
+[Form](../crates/nuages/src/forms.rs) 검증은 신규 가입에만 적용된다. 검증값은 계정에 자동 저장하지 않는다. 별도 동의 이력 보관이나 초대권 소진을 대신하지 않는다. 계정 식별자와 인증값, 직원·그룹·권한 필드는 추가 입력으로 쓸 수 없다. 가입 후에는 [인증 수단 관리와 복구](SECURITY.md#로그인-수단과-복구-키)를 제공한다.
+
 ## 3. 일반 모델과 게시글
 
 작성자·버전·감사가 필요 없는 모델은 [저장 전용 Tag](MODELS.md#앱에-저장-전용-tag-등록하기)처럼 `App::model`로 등록한다. 웹에서 사용할 모델은 `Resource`를 통해 등록한다. 두 예제 모두 매크로가 읽은 필드와 키를 ORM 및 마이그레이션에 사용한다.
@@ -547,41 +585,3 @@ app.close().await;
 | 관리 기능 | 목록·검색·정렬·관계 선택·이력·복수 작업 | [관리 화면](WEB.md#여러-작업과-실패-단위)에서 항목별 처리와 선택 전체 취소를 지정한다. |
 
 계약을 고정하기 전 프레임워크의 공개 진입점만 쓰는 앱에서 해당 기능의 예시를 확인한다. 매크로가 생성한 코드의 문자열이나 보조 타입 개수를 테스트의 기준으로 삼지 않는다.
-
-### 소셜 가입과 추가 입력
-
-기존 로그인 버튼을 통해 가입까지 허용하려면 제공자를 등록하고 아래처럼 설정한다. 이메일이 필요 없다면 `Accounts::username().social_signup()`으로 시작한다. 이때는 메일함이 없어도 가입할 수 있다. 이메일 로그인 앱은 제공자가 주소를 보내지 않아도 확인할 수 있도록 메일함을 구성한다.
-
-```rust
-use nuages::prelude::*;
-use std::env::{var, VarError};
-
-fn member_accounts() -> std::result::Result<Accounts, VarError> {
-    Ok(Accounts::email()
-        .google(var("GOOGLE_CLIENT_ID")?, var("GOOGLE_CLIENT_SECRET")?)
-        .social_signup()
-        .local_mailbox()
-        .verification_url("/account/verify/")
-        .reset_url("/account/reset/"))
-}
-```
-
-위 예는 별도 프런트엔드가 메일의 두 경로를 처리한다. `local_mailbox`는 개발용이다. 실제 메일이 외부로 발송되지는 않는다. [주소 검증과 연결 순서](SECURITY.md#신규-가입과-같은-이메일의-계정-연결)를 따른다.
-
-추가 입력이 필요하면 `.social_signup()` 대신 `.social_signup_form(form)`을 사용한다. 예를 들어 동의 여부를 검사할 수 있다.
-
-```rust
-use nuages::{Error, Form, Input};
-
-let form = Form::new()
-    .field(Input::boolean("terms").required())
-    .validate_with(|values| {
-        if values.boolean("terms")? {
-            Ok(())
-        } else {
-            Err(Error::field("terms", "required"))
-        }
-    });
-```
-
-[Form](../crates/nuages/src/forms.rs) 검증은 신규 가입에만 적용된다. 검증값은 계정에 자동 저장하지 않는다. 별도 동의 이력 보관이나 초대권 소진을 대신하지 않는다. 계정 식별자와 인증값, 직원·그룹·권한 필드는 추가 입력으로 쓸 수 없다. 가입 후에는 [인증 수단 관리와 복구](SECURITY.md#로그인-수단과-복구-키)를 제공한다.

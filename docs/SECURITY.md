@@ -6,7 +6,7 @@ Board의 계정 서비스는 SQLite, PostgreSQL 17, MySQL 8.4 InnoDB에 같은 �
 
 ## 계정과 식별자
 
-[Board의 설정](../examples/board/src/lib.rs)은 `Accounts::username().signup().password_confirmation().local_mailbox()`다. `Accounts::username()`만 등록하면 공개 가입은 꺼져 있다. 가입 성공 후 별도로 로그인한다. 공개 가입에 직원 자격이나 권한 필드가 섞이면 요청 전체를 거부한다. 가입 응답에는 문자열 `id`와 `username`만 보낸다.
+[Board의 설정](../examples/board/src/lib.rs)은 `Accounts::username().signup().password_confirmation().local_mailbox()`다. `Accounts::username()`만 등록하면 공개 가입은 꺼져 있다. 이 예의 로컬 가입 응답에는 문자열 `id`와 `username`만 보내며, 가입 성공 후 별도로 로그인한다. [소셜 가입](#신규-가입과-같은-이메일의-계정-연결)은 제공자 인증과 최종 승인을 거쳐 새 세션을 발급한다. 두 가입 방식 모두 직원 자격이나 권한 필드가 섞이면 요청 전체를 거부한다.
 
 - 기본 계정은 `User`와 `nuages_user`다. 첫 마이그레이션 전에 [계정 타입과 테이블](../crates/nuages/src/auth/model.rs)을 바꾸려면 앱의 `Member`에 `Entity`를 구현하고 `Accounts::username().user_model::<Member>()`를 등록한다. 작성자 관계도 `Ref<Member>`로 선언한다. `Actor::key_for::<Member>()`는 실제 등록한 Rust 타입에만 키를 반환한다.
 - `user_model`은 내부 계정 타입과 테이블 이름을 바꾼다. 인증 저장소에는 공통으로 양의 정수 키와 사용자명이 남는다. 앱에 공개할 키는 [UUID로 선택](#uuid-계정-식별자)할 수 있다. `Entity::COLUMNS`에는 `id`와 `username`만 선언하며 추가 프로필은 별도 관계로 둔다. 테이블 이름은 ASCII 식별자로 검증하고 예약된 이름을 거부한다. 값은 SQL 매개변수로 전달한다.
@@ -47,7 +47,7 @@ let accounts = Accounts::email()
 | `POST /api/auth/signup/` | `username`, `email`, `password`와 설정한 경우 `password_confirm`을 받는다. 사용 가능한 주소로 확인을 요청한다. 처리 결과는 202이며 이 단계에서 계정이나 로그인 세션을 발급하지 않는다. |
 | `POST /api/auth/email/confirm/` | 메일의 `token`과 비밀번호를 제출한다. 아래의 비밀번호 없는 주소 변경만 예외다. 성공하면 204다. 가입 확인 후 별도로 로그인한다. |
 | `POST /api/auth/login/` | `email`과 `password`를 사용한다. 사용자명으로 대체하지 않는다. |
-| `POST /api/auth/email/change/` | 로그인한 사용자가 새 `email`과 기존 비밀번호가 있으면 `password`를 보낸다. 새 주소를 확인하기 전에는 기존 주소가 유지된다. 확인 후 기존 세션과 복구 링크를 회수한다. |
+| `POST /api/auth/email/change/` | 로그인한 사용자가 새 `email`을 보낸다. 비밀번호가 있으면 현재 `password`도 보낸다. 새 주소를 확인하기 전에는 기존 주소가 유지된다. 확인 후 기존 세션과 복구 링크를 회수한다. |
 
 [비밀번호 없는 사용자의 이메일 변경](../crates/nuages/src/auth/github/tests/address.rs)은 로그인 수단에서 기존 제공자로 본인 확인을 마친 뒤 시작한다. 신규 가입 직후에도 한 번 가능하다. 새 주소로 받은 링크를 요청한 브라우저에서 열고 승인한다. API에서도 두 요청에 `password`를 생략한다. 같은 계정으로 로그인한 다른 브라우저나 세션을 교체한 뒤에는 승인할 수 없다. 변경하면 기존 복구 키가 만료된다. 일반 비밀번호 가입과 비밀번호 보유자의 주소 변경에서는 이전과 같이 비밀번호 증명이 필요하다.
 
@@ -55,7 +55,7 @@ let accounts = Accounts::email()
 
 [기존 사용자명 앱 전환](../crates/nuages/tests/storage/login.rs)에서는 사용자명·권한·정수 키가 보존된다.
 
-1. `verified_email`이 없거나 새 형식으로 로그인할 수 없는 계정은 소유자를 확인한 뒤 `nuages manage verify`로 주소를 등록한다. 이메일을 표시 이름으로 사용하던 앱은 기존 공개 범위를 점검한다.
+1. `verified_email`이 없거나 새 형식으로 로그인할 수 없는 계정은 소유자를 확인한 뒤 `nuages manage verify`로 주소를 등록한다. 이메일을 표시 이름으로 사용하던 앱은 기존 공개 범위를 점검한다. 로그인 방식을 바꾸면 이전 방식에 묶인 소셜 연결과 복구 키로는 로그인하거나 복구할 수 없다. 비밀번호가 없는 사용자는 이전 설정에서 로컬 비밀번호를 추가하고 검증된 주소로 로그인할 준비를 먼저 한다. 주소만 등록해도 비밀번호가 생기지 않는다.
 2. 새 설정으로 `nuages migrations make`를 실행하고 `nuages migrations plan`에서 `email_login` 모듈의 `nuages_email_proof` 테이블 추가를 확인한다. 기존 프로세스를 종료하고 백업한 뒤 `nuages migrations apply`, `nuages migrations status`를 거쳐 새 서버에서 로그인과 복구를 확인한다.
 3. 새 모드에서는 이전 모드의 세션과 복구 링크를 받지 않는다. 전환만으로 기존 자격 증명이 모두 삭제되지는 않는다. 영구 회수가 필요한 계정에 `Auth::revoke_all`을 적용하고 백업을 복원할 때도 회수 상태를 확인한다.
 
@@ -86,9 +86,9 @@ Nuages는 Microsoft 공개 클라우드의 v2.0만 지원한다. 기본 `common`
 
 `nuages migrations make`와 `nuages migrations plan`으로 처음 사용하는 모듈을 확인한 뒤 `nuages migrations apply`를 실행한다. 등록한 제공자만 로그인 화면과 [API 명세](../crates/nuages/src/spec/social.rs)에 나타난다. 아래 `{provider}` 자리에는 `github`, `google` 또는 `microsoft`를 넣는다.
 
-1. **연결**할 때는 먼저 로컬 계정으로 로그인한다. 상단의 계정 연결 메뉴 또는 `/auth/{provider}/`에서 시작해 제공자 화면을 거친 뒤 본인 계정을 확인하고 현재 **로컬 비밀번호**를 입력한다. 이메일이나 표시 이름이 같아도 계정을 자동 생성하거나 합치지 않는다. 연결해도 직원 자격이나 조직 권한이 추가되지 않는다.
+1. **연결**할 때는 먼저 로컬 계정으로 로그인한다. 상단의 로그인 수단 메뉴 또는 `/auth/{provider}/`에서 시작한다. 기존 비밀번호가 있으면 제공자 인증 후 현재 비밀번호를 입력한다. 없으면 이미 연결한 제공자로 먼저 [본인 확인](#로그인-수단과-복구-키)을 마친다. 이메일이나 표시 이름이 같아도 계정을 자동 생성하거나 합치지 않는다. 연결해도 직원 자격이나 조직 권한이 추가되지 않는다.
 2. **로그인**할 때는 `/auth/login/`에서 연결한 제공자 버튼을 누른다. 콜백은 확인 대기 상태만 만든다. 같은 브라우저에서 사용자가 확인해야 새 세션을 발급한다. [직원 MFA](#직원-다중-인증과-복구)가 적용되는 직원은 로컬 비밀번호와 추가 인증으로 로그인해야 한다.
-3. **연결 해제**도 같은 설정 화면에서 현재 로컬 비밀번호로 확인한다. 연결하거나 해제하면 모든 기기의 기존 세션·복구 링크·API 토큰이 무효화된다. 제공자 측 앱 승인은 별도로 취소한다. 연결은 제공자·출처·클라이언트 ID·계정 테이블·로그인 방식별로 구분한다. Microsoft는 테넌트 설정도 포함한다. 설정 변경으로 이전 연결이 삭제되지는 않으므로 영구 해제가 필요하면 전환 전에 해제한다.
+3. **연결 해제**에도 같은 본인 확인이 필요하다. 마지막으로 남은 로그인 수단은 해제할 수 없다. 연결하거나 해제하면 모든 기기의 기존 세션·복구 링크·계정 복구 키·API 토큰이 무효화된다. 제공자 측 앱 승인은 별도로 취소한다. 연결은 제공자·출처·클라이언트 ID·계정 테이블·로그인 방식별로 구분한다. Microsoft는 테넌트 설정도 포함한다. 설정 변경으로 이전 연결이 삭제되지는 않으므로 영구 해제가 필요하면 전환 전에 해제한다.
 
 **API 전용 앱**은 `App::api_only()`로 HTML 화면을 끄고 [브라우저 세션과 POST 보호](#브라우저-세션과-요청)를 그대로 사용한다. `GET /api/session/`으로 받은 쿠키를 유지하고 JSON POST마다 현재 `X-CSRF-Token`과 `Origin`을 보낸다. [공통 경로](../crates/nuages/src/web/social.rs)의 기준은 `/api/auth/{provider}/`다.
 
@@ -122,6 +122,8 @@ Nuages는 Microsoft 공개 클라우드의 v2.0만 지원한다. 기본 `common`
 
 [기존 계정 연결 원칙](https://pages.nist.gov/800-63-4/sp800-63c.html#account-linking)을 따른다. 사용자에게 기존 수단이 하나도 없으면 먼저 복구하고 새 흐름을 시작한다. 기존 계정의 데이터·조직을 병합하거나, 다른 사람이 소유한 제공자 식별자를 이전하는 경로는 없다.
 
+예를 들어 Google로 가입한 뒤 같은 주소의 Microsoft 계정으로 방문했다면, 브라우저를 유지한 채 주소를 확인한 다음 기존 Google 계정으로 로그인한다. Microsoft 계정의 연결을 **한 번 더 승인**해야 이후 두 방법으로 같은 계정에 접속할 수 있다. [다른 Google 사용자로 로그인한 경우](../crates/nuages/src/auth/social/oidc_tests/returning.rs)에는 그 연결 요청을 이어받지 못한다.
+
 ### 로그인 수단과 복구 키
 
 제공자를 하나라도 등록하면 [social_access](../crates/nuages/src/auth/social/access.sql)와 [social_recovery_site](../crates/nuages/src/auth/social/recovery_site.sql)가 추가된다. 기존 앱도 마이그레이션을 만들어 적용한다. 기존 연결과 비밀번호는 유지되고, 배포 직전 시작한 인증은 다시 시작한다. 설정에서 제공자를 제거하거나 클라이언트 ID를 바꾸기 전에 다른 수단으로 로그인할 수 있는지 확인한다.
@@ -139,6 +141,8 @@ Nuages는 Microsoft 공개 클라우드의 v2.0만 지원한다. 기본 `common`
 비밀번호가 없으면 연결과 해제에도 동일한 최근 본인 확인이 필요하다. 마지막으로 사용할 수 있는 로그인 수단을 해제하려 하면 `409 last_login_method`를 반환한다. 복구 키와 비활성 제공자는 로그인 수단에 포함하지 않는다. 실패한 요청이 본인 확인이나 키를 소비하지 않도록 변경과 감사를 함께 커밋한다.
 
 [복구 키](../crates/nuages/src/auth/social/access/recovery.rs)는 복구 후 로그인할 때 쓸 사용자명 또는 이메일과 함께 비밀번호 관리자 등 안전한 곳에 보관한다. 서버에는 키 원문을 저장하지 않는다. 공개 출처·계정 테이블·로그인 방식이 같을 때만 키를 사용할 수 있다. `social_recovery_site` 도입 전에 발급한 키는 원래 조건에서 계속 쓸 수 있으나 확인 가능한 범위 정보가 없어 새로 발급할 때까지 보유 표시에서 제외한다. 재발급하면 이전 키가 즉시 폐기된다. 비밀번호 등록·복구, 소셜 연결·해제, 권한 변경 등으로 계정의 인증 버전이 바뀌면 이전 키도 사용할 수 없다. 새 키가 필요하면 다시 발급한다. 복구 후에는 로그인 수단을 점검해 더 이상 신뢰하지 않는 연결을 직접 해제한다.
+
+**로그인할 수 없는 경우**에는 다른 연결로 먼저 로그인해 수단을 변경한다. 대체 연결이 없으면 보관한 키 또는 이미 확인된 주소의 [비밀번호 재설정](#개발용-비밀번호-복구)을 사용한다. 키만으로 자동 로그인하지 않으므로 새 비밀번호와 기존 사용자명 또는 이메일이 필요하다. 연결·비밀번호·키·검증된 메일함을 모두 잃었다면 제공자의 계정 복구 또는 앱 운영자의 별도 본인 확인 절차가 필요하다. 표시 이메일을 알려주는 것만으로 인증을 우회할 수 없다.
 
 ### 비밀번호와 시도 제한
 
@@ -217,7 +221,7 @@ let secret = issued.into_secret();
 
 - `local_mailbox()`를 켠 테스트 앱은 `app.auth()?.take_mail()`로 메시지를 읽고 `mail.url()`로 실제 링크를 확인한다. CLI는 Unix에서 기본적으로 비공개 `.local/mail/`에 메시지를 쓴다. 파일과 링크는 비밀로 취급한다. 메일함은 개발·테스트 전용이며 외부 메일 공급자와 자동 보존 기간 관리는 없다.
 - 기본 HTML 앱은 `/auth/password/reset/`에서 요청하고 `/auth/password/confirm/`에서 확인한다. GET은 유효한 링크의 폼을 연다. POST에서만 비밀번호를 바꾼다. DB에는 토큰 해시를 저장하며, 새 요청은 이전 링크를 대체한다. 기본 만료는 15분이고 `reset_lifetime`으로 조정한다. 한 링크를 동시에 제출해도 한 번만 성공한다.
-- HTML 화면이 없는 앱은 명시적인 `reset_url`이 없으면 메일함과 `/api/auth/password/reset/`, `/api/auth/password/confirm/` 경로를 비활성화한다. OpenAPI에서도 두 경로를 뺀다. 별도 프런트엔드가 있으면 메일함과 함께 `reset_url`에 쿼리·프래그먼트 없는 같은 출처의 절대 경로나 HTTPS 주소를 지정한다. 로컬 개발용 HTTP도 허용한다. 주소 설정만으로 다른 출처에 API 접근 권한이 생기지는 않는다. 실제 활성 여부는 `app.auth()?.config().recovery_enabled()`로 확인한다.
+- HTML 화면이 없는 앱은 명시적인 `reset_url`이 없으면 `/api/auth/password/reset/`, `/api/auth/password/confirm/` 경로를 비활성화한다. OpenAPI에서도 두 경로를 뺀다. `verification_url`이 있는 이메일 로그인 앱은 주소 확인용 메일함을 계속 사용한다. 별도 프런트엔드가 있으면 메일함과 함께 `reset_url`에 쿼리·프래그먼트 없는 같은 출처의 절대 경로나 HTTPS 주소를 지정한다. 로컬 개발용 HTTP도 허용한다. 주소 설정만으로 다른 출처에 API 접근 권한이 생기지는 않는다. 실제 활성 여부는 `app.auth()?.config().recovery_enabled()`로 확인한다.
 
 ## 게시판 권한과 감사
 
