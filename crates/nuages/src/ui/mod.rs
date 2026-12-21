@@ -3,6 +3,8 @@
 //! from the HTTP request, and rendering never reads the filesystem.
 mod inline;
 mod labels;
+#[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+mod social;
 
 use std::collections::BTreeMap;
 
@@ -33,6 +35,10 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("admin_inlines.html", include_str!("admin_inlines.html")),
     #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
     ("social.html", include_str!("social.html")),
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+    ("methods.html", include_str!("methods.html")),
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+    ("recover.html", include_str!("recover.html")),
     #[cfg(feature = "github")]
     ("github.html", PROVIDER_PAGE),
     #[cfg(feature = "google")]
@@ -137,18 +143,26 @@ impl Renderer {
     pub(crate) fn render(&self, name: &str, context: &Value) -> Result<String> {
         let template = self.env.get_template(name).map_err(|_| Error::Internal)?;
         let form;
-        let context = if matches!(name, "form.html" | "nuages/form.html") {
-            form = bind_form(context)?;
-            &form
-        } else if matches!(name, "admin_edit_list.html" | "nuages/admin_edit_list.html") {
-            let mut list = context.clone();
-            for row in list["rows"].as_array_mut().ok_or(Error::Internal)? {
-                *row = bind_form(row)?;
+        let context = match name.strip_prefix("nuages/").unwrap_or(name) {
+            "form.html" => {
+                form = bind_form(context)?;
+                &form
             }
-            form = list;
-            &form
-        } else {
-            context
+            "admin_edit_list.html" => {
+                let mut list = context.clone();
+                for row in list["rows"].as_array_mut().ok_or(Error::Internal)? {
+                    *row = bind_form(row)?;
+                }
+                form = list;
+                &form
+            }
+            #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+            page @ ("social.html" | "github.html" | "google.html" | "microsoft.html"
+            | "methods.html" | "recover.html") => {
+                form = social::bind(page, context)?;
+                &form
+            }
+            _ => context,
         };
         // A rendering failure can include context values. Keep it out of
         // response bodies and application logs.
@@ -220,7 +234,7 @@ fn account_fields(kind: &str, confirmation_required: bool, email_login: bool) ->
     let login = if email_login { &email } else { &username };
     let password = json!({
         "name": "password", "widget": "password", "required": true,
-        "autocomplete": if matches!(kind, "login" | "email_change" | "email_confirm") { "current-password" } else { "new-password" }
+        "autocomplete": if matches!(kind, "login" | "email_change" | "email_confirm" | "current_password") { "current-password" } else { "new-password" }
     });
     let confirm = json!({
         "name": "password_confirm", "widget": "password", "required": true,
@@ -240,9 +254,13 @@ fn account_fields(kind: &str, confirmation_required: bool, email_login: bool) ->
             Value::Array(fields)
         }
         "reset" => json!([login]),
-        "confirm" => json!([password, confirm]),
+        "confirm" | "set_password" => json!([password, confirm]),
         "email_change" => json!([email, password]),
-        "email_confirm" => json!([password]),
+        "email_confirm" | "current_password" => json!([password]),
+        "recover" => json!([
+            {"name":"recovery_key","widget":"password","required":true,"autocomplete":"off"},
+            password, confirm,
+        ]),
         _ => return Err(Error::Schema("missing form fields".into())),
     })
 }
@@ -284,15 +302,29 @@ fn bind_form(context: &Value) -> Result<Value> {
     let kind = context["kind"].as_str();
     let account = matches!(
         kind,
-        Some("login" | "signup" | "reset" | "confirm" | "email_change" | "email_confirm")
+        Some(
+            "login"
+                | "signup"
+                | "reset"
+                | "confirm"
+                | "email_change"
+                | "email_confirm"
+                | "current_password"
+                | "set_password"
+                | "recover"
+        )
     );
     let generic = context["generic"] == true && !account;
     let submitted = context["values"].as_object();
     let mut safe_values = serde_json::Map::new();
     for field in form["fields"].as_array_mut().ok_or(Error::Internal)? {
         let name = field["name"].as_str().ok_or(Error::Internal)?.to_owned();
-        let label_key = if kind == Some("confirm") && name == "password" {
+        let label_key = if matches!(kind, Some("confirm" | "set_password" | "recover"))
+            && name == "password"
+        {
             "new_password"
+        } else if kind == Some("current_password") && name == "password" {
+            "current_password"
         } else if kind == Some("signup") && name == "username" && context["email_login"] == true {
             "display_name"
         } else {

@@ -2,7 +2,11 @@ mod access;
 mod enrollment;
 #[path = "../../../../../examples/testing/isolated.rs"]
 mod isolated;
+#[cfg(feature = "html")]
+mod mail_pages;
 mod mock;
+#[cfg(feature = "html")]
+mod pages;
 #[cfg(feature = "mfa")]
 mod staff_connect;
 #[cfg(feature = "mfa")]

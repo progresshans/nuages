@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% set account = true %}
+{% set section = "methods" %}
+{% block title %}{{ t("methods") }}{% endblock %}
+{% block main %}
+<div class="security">
+  <header>
+    <h1>{{ t("methods") }}</h1>
+    {% if user or methods.verified_email %}
+    <p class="account-email">
+      {% if user %}<strong><bdi>{{ user.username }}</bdi></strong>{% endif %}
+      {% if methods.verified_email %}
+      <span>{{ ui.icon("check") }} {{ t("verified_email") }} <bdi>{{ methods.verified_email }}</bdi></span>
+      {% endif %}
+    </p>
+    {% endif %}
+  </header>
+  {{ ui.problems(fields) }}
+
+  {% if recovery_key %}
+  <section class="new-key" aria-labelledby="save-key">
+    <h2 id="save-key">{{ t("save_key") }}</h2>
+    <p id="save-key-help">{{ t("save_key_help") }}</p>
+    <code tabindex="0" dir="ltr" translate="no" aria-describedby="save-key-help">{{ recovery_key }}</code>
+    {% if urls.methods %}<a href="{{ urls.methods|local_url }}">{{ t("key_saved") }} {{ ui.icon("next") }}</a>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if methods.providers %}
+  <section class="security-panel" aria-labelledby="provider-heading">
+    <h2 id="provider-heading">{{ t("connections") }}</h2>
+    {% if not methods.has_password and not methods.recent %}
+    <p>{{ t("reauth_required") }}</p>
+    {% endif %}
+    <ul class="sign-in-methods">
+      {% for item in methods.providers %}
+      <li>
+        <div>
+          <strong>{{ item.label }}</strong>
+          <span class="method-state{% if item.linked %} enabled{% endif %}">
+            {% if item.linked %}{{ ui.icon("check") }} {{ t("connected") }}{% else %}{{ t("disconnected") }}{% endif %}
+          </span>
+          {% if item.linked and item.can_unlink is false %}
+          <span class="help">{{ t("keep_connection") }}</span>
+          {% endif %}
+        </div>
+        <div class="actions">
+          {% if item.linked and not methods.has_password and not methods.recent %}
+          <form method="post" action="{{ item.start|local_url }}">
+            {{ ui.csrf_input() }}
+            <input type="hidden" name="action" value="reauth">
+            <button type="submit" class="button small" aria-label="{{ t('reauth_with', item.label) }}">{{ t("reauth") }}</button>
+          </form>
+          {% endif %}
+          {% if item.settings and (not item.linked or item.can_unlink) and (methods.has_password or methods.recent) %}
+          <a class="quiet" href="{{ item.settings|local_url }}">{{ t("manage_connection" if item.linked else "connect") }}<span class="sr-only"> · {{ item.label }}</span> {{ ui.icon("next") }}</a>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="security-panel" aria-labelledby="password-heading">
+    <h2 id="password-heading">{{ t("password") }}</h2>
+    {% if methods.has_password %}
+    <p>{{ t("password_set") }}</p>
+    {% elif methods.recent and urls.set_password %}
+    <p>{{ t("set_password_help") }}</p>
+    <form method="post" action="{{ urls.set_password|local_url }}" class="fields">
+      {{ ui.csrf_input() }}
+      {% include "fields.html" %}
+      <button type="submit" class="button">{{ t("set_password") }}</button>
+    </form>
+    {% else %}
+    <p>{{ t("password_missing") }}</p>
+    {% endif %}
+  </section>
+
+  {% if not recovery_key and urls.recovery_key %}
+  <section class="security-panel" aria-labelledby="key-heading">
+    <h2 id="key-heading">{{ t("recovery_key") }}</h2>
+    <p>{{ t("replace_key_help" if methods.has_recovery_key else "issue_key_help") }}</p>
+    {% if methods.has_password or methods.recent %}
+    <form method="post" action="{{ urls.recovery_key|local_url }}" class="fields">
+      {{ ui.csrf_input() }}
+      {% if methods.has_password %}{% include "fields.html" %}{% endif %}
+      <button type="submit" class="button secondary">{{ t("replace_key" if methods.has_recovery_key else "issue_key") }}</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

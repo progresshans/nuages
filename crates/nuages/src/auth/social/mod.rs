@@ -132,7 +132,7 @@ impl Action {
 pub(crate) struct Pending {
     pub(crate) action: Action,
     login: String,
-    ticket: String,
+    pub(crate) ticket: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,12 +184,6 @@ impl Auth {
 }
 
 impl Flow<'_> {
-    pub(crate) async fn linked(&self) -> Result<bool> {
-        let owner = self.session.actor().ok_or(Error::LoginRequired)?;
-        self.linked_on(&mut self.auth.pool.acquire().await?, owner.id)
-            .await
-    }
-
     pub(crate) async fn begin(&self, action: Action) -> Result<String> {
         if !matches!(action, Action::Login | Action::Link | Action::Reauth) {
             return Err(self.provider.kind.denied());

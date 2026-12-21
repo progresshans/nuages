@@ -126,13 +126,26 @@ pub fn app() -> App {
 | 목적 | HTML | JSON |
 | --- | --- | --- |
 | 시작 | `POST /auth/{provider}/start/` | `POST /api/auth/{provider}/start/` |
-| 로그인 또는 연결 확인 | `GET·POST /auth/{provider}/confirm/` | `GET /api/auth/{provider}/pending/` 후 `POST /api/auth/{provider}/confirm/` |
+| 로그인·가입·연결·재인증 확인 | `GET·POST /auth/{provider}/confirm/` | `GET /api/auth/{provider}/pending/` 후 `POST /api/auth/{provider}/confirm/` |
 | 연결 관리 | `GET /auth/{provider}/` | 로그인한 브라우저에서 `start/`에 `link`를 제출한다. |
 | 연결 해제 | `POST /auth/{provider}/unlink/` | `POST /api/auth/{provider}/unlink/` |
+
+[소셜 가입](API.md#소셜-가입과-추가-입력)을 열면 새 방문자도 같은 로그인 버튼을 누른다. 이메일 소유 확인이 필요한 경우 `GET /auth/{provider}/verify/`는 같은 브라우저에서 유효한 링크만 표시한다. 사용자가 확인 버튼을 누르면 같은 경로로 POST하고 확인 페이지로 돌아온다. JSON은 `POST /api/auth/{provider}/verify/`를 사용한다. 링크 미리 보기로 메일 인증을 끝낼 수 없다.
+
+| 계정 관리 | HTML | JSON |
+| --- | --- | --- |
+| 로그인 수단 보기 | `GET /auth/methods/` | `GET /api/auth/methods/` |
+| 첫 비밀번호 등록 | `POST /auth/password/set/` | `POST /api/auth/password/set/` |
+| 복구 키 발급·교체 | `POST /auth/recovery-key/` | `POST /api/auth/recovery-key/` |
+| 키로 계정 복구 | `GET·POST /auth/recover/` | `POST /api/auth/recover/` |
+
+등록한 제공자가 하나 이상이면 로그인 수단 메뉴와 복구 화면이 생긴다. [기본 화면](../crates/nuages/src/ui/methods.html)은 새 키를 발급한 응답에서만 원문을 보여 준다. 로그인 수단과 키를 변경하는 조건은 [계정 보안](SECURITY.md#로그인-수단과-복구-키)을 따른다. 가입을 마치면 새 세션과 CSRF 값으로 로그인 수단 화면을 보여 준다. 그 뒤 로그인할 때는 승인 대기 중인 연결 화면, 앱의 홈, 로그인 수단 화면 순으로 목적지를 선택한다.
 
 **콜백은 두 모드 모두 `GET /auth/{provider}/callback/`**이다. 설정 화면과 로그인 폼에는 현재 앱에서 사용할 수 있는 제공자만 표시한다. 사용자 확인을 마치기 전에는 세션을 발급하지 않는다. [브라우저 요청 순서](SECURITY.md#소셜-로그인-연결과-확인) · [OpenAPI 입력과 응답](../crates/nuages/src/spec/social.rs)
 
 기본 템플릿을 바꿀 때 `social.html`에는 공통 화면을, `github.html`·`google.html`·`microsoft.html`에는 제공자별 화면을 둔다. `social_providers`에서 표시 이름과 현재 앱의 경로를 읽는다. 외부 제공자가 돌려준 표시 문자열은 텍스트로 이스케이프하고 `ticket`은 확인할 폼 안에서만 사용한다.
+
+`methods.html`과 `recover.html`도 앱에서 교체할 수 있다. [가입·최초 비밀번호·키 복구](../crates/nuages/src/auth/github/tests/pages.rs)와 [메일 확인·기존 계정 로그인](../crates/nuages/src/auth/github/tests/mail_pages.rs) 검사는 실제 화면에서 제출 주소와 CSRF 값을 읽어 사용한다. 오류가 났을 때 비밀번호·키·비공개 추가 입력을 다시 채우지 않는다.
 
 ## 2. 요청 수명
 

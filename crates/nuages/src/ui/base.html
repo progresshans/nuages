@@ -24,7 +24,9 @@
     <div class="account">
       {% if user %}
         <bdi class="username">{{ user.username }}</bdi>
-        {% if social_providers and social_providers|length == 1 %}
+        {% if urls.methods %}
+        <a class="quiet methods-link" href="{{ urls.methods|local_url }}"{% if section == 'methods' %} aria-current="page"{% endif %}>{{ t("methods") }}</a>
+        {% elif social_providers and social_providers|length == 1 %}
         <a class="quiet" href="{{ social_providers[0].settings|local_url }}">{{ t("social_connection", social_providers[0].label) }}</a>
         {% elif social_providers %}
         <details class="connections">
@@ -62,7 +64,7 @@
 <footer class="wrap footer">
   {% block footer %}
   <span>{{ ui.mark() }}Nuages</span>
-  {% if (urls.ko or urls.en) and not token and not authorization_url %}
+  {% if (urls.ko or urls.en) and not token and not authorization_url and not verification_token and not sent and not recovery_key %}
   <div class="language">
     {% if urls.ko %}<a lang="ko" hreflang="ko" href="{{ urls.ko|local_url }}"{% if lang != 'en' %} aria-current="true"{% endif %}>한국어</a>{% endif %}
     {% if urls.en %}<a lang="en" hreflang="en" href="{{ urls.en|local_url }}"{% if lang == 'en' %} aria-current="true"{% endif %}>English</a>{% endif %}

@@ -1,6 +1,7 @@
 //! The router applies normal Origin and CSRF checks to every POST.
 //! The provider GET may leave a pending confirmation but never signs in.
 mod methods;
+mod pages;
 use super::{BodyKind, Context, Endpoint, Format, Response, account};
 use crate::{
     Error, Result,
@@ -68,6 +69,17 @@ pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind, verif
         move |ctx| pending(ctx, kind),
     ));
     if html {
+        if verify {
+            routes.push(Endpoint::new(
+                format!("page_{slug}_verify_form"),
+                Method::GET,
+                format!("/auth/{slug}/verify/"),
+                Format::Html,
+                BodyKind::Empty,
+                None,
+                move |ctx| pages::verify(ctx, kind),
+            ));
+        }
         routes.push(Endpoint::new(
             format!("page_{slug}"),
             Method::GET,
@@ -75,7 +87,7 @@ pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind, verif
             Format::Html,
             BodyKind::Empty,
             None,
-            move |ctx| settings(ctx, kind),
+            move |ctx| async move { pages::settings(&ctx, kind, None).await },
         ));
         routes.push(Endpoint::new(
             format!("page_{slug}_pending"),
@@ -93,6 +105,11 @@ pub(super) fn layout(ctx: &Context, mut layout: Value) -> Value {
     let Ok(auth) = ctx.auth() else {
         return layout;
     };
+    for name in ["methods", "recover", "set_password", "recovery_key"] {
+        if let Ok(url) = ctx.url_for(&format!("page_{name}"), &[]) {
+            layout["urls"][name] = url.into();
+        }
+    }
     let mut providers = Vec::new();
     for kind in auth.config().social_providers() {
         let slug = kind.slug();
@@ -104,7 +121,7 @@ pub(super) fn layout(ctx: &Context, mut layout: Value) -> Value {
         };
         providers.push(json!({
             "slug":slug, "label":kind.label(), "login_prefix":kind.login_prefix(),
-            "settings":settings, "start":start
+            "settings":settings, "start":start, "signup":auth.config().allows_social_signup()
         }));
         // Keep named URLs available to applications overriding the built-ins.
         layout["urls"][slug] = settings.into();
@@ -126,16 +143,6 @@ fn view(ctx: &Context, kind: Kind) -> Result<Value> {
 
 fn flow(ctx: &Context, kind: Kind) -> Result<Flow<'_>> {
     ctx.auth()?.social(kind, &ctx.state.origin, ctx.session()?)
-}
-
-async fn settings(ctx: Context, kind: Kind) -> Result<Response> {
-    input::only(&ctx.query, &[])?;
-    let mut view = view(&ctx, kind)?;
-    view["linked"] = flow(&ctx, kind)?.linked().await?.into();
-    view["unlink"] = ctx
-        .url_for(&format!("page_{}_unlink", kind.slug()), &[])?
-        .into();
-    ctx.render(kind.template(), view, 200)
 }
 
 async fn callback(ctx: Context, kind: Kind) -> Result<Response> {
@@ -183,12 +190,7 @@ async fn pending(ctx: Context, kind: Kind) -> Result<Response> {
     if !ctx.form {
         return ctx.json(pending);
     }
-    let mut view = view(&ctx, kind)?;
-    view["pending"] = json!(pending);
-    view["confirm"] = ctx
-        .url_for(&format!("page_{}_confirm", kind.slug()), &[])?
-        .into();
-    ctx.render(kind.template(), view, 200)
+    pages::confirmation(&ctx, kind, pending, None).await
 }
 
 fn action(ctx: &Context) -> Result<Action> {
@@ -204,29 +206,45 @@ fn password(ctx: &Context) -> Result<Option<&str>> {
 
 async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
     input::only(&ctx.query, &[])?;
-    let flow = flow(&ctx, kind)?;
+    match apply(&ctx, kind, step).await {
+        Err(e @ (Error::Validation(_) | Error::Duplicate)) if ctx.form => match step {
+            SocialStep::Confirm => pages::retry(&ctx, kind, e).await,
+            SocialStep::Unlink => pages::settings(&ctx, kind, Some(&e)).await,
+            _ => Err(e),
+        },
+        response => response,
+    }
+}
+
+async fn apply(ctx: &Context, kind: Kind, step: SocialStep) -> Result<Response> {
+    let flow = flow(ctx, kind)?;
     let session = match step {
         SocialStep::Start => {
             input::only(&ctx.data, &["action"])?;
-            let url = flow.begin(action(&ctx)?).await?;
+            let url = flow.begin(action(ctx)?).await?;
             if !ctx.form {
                 return ctx.json(json!({"authorization_url":url}));
             }
             // Keep form-action 'self' intact. Navigate via a link instead
             // of a cross-origin redirect from a credential-bearing POST.
-            let mut view = view(&ctx, kind)?;
+            let mut view = view(ctx, kind)?;
             view["authorization_url"] = url.into();
             return ctx.render(kind.template(), view, 200);
         }
         SocialStep::Confirm => {
-            let action = action(&ctx)?;
+            let action = action(ctx)?;
             let ticket = input::required(&ctx.data, "ticket")?;
             let password = match action {
-                Action::Signup => return signup(&ctx, &flow, ticket).await,
+                Action::Signup => return signup(ctx, &flow, ticket).await,
                 Action::Email => {
                     input::only(&ctx.data, &["action", "ticket", "email"])?;
                     flow.request_email(ticket, input::required(&ctx.data, "email")?)
                         .await?;
+                    if ctx.form {
+                        let mut data = view(ctx, kind)?;
+                        data["sent"] = true.into();
+                        return ctx.render(kind.template(), data, 202);
+                    }
                     let mut response = Response::empty();
                     *response.0.status_mut() = axum::http::StatusCode::ACCEPTED;
                     return Ok(response);
@@ -237,11 +255,14 @@ async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
                 }
                 Action::Link => {
                     input::only(&ctx.data, &["action", "ticket", "password"])?;
-                    password(&ctx)?
+                    password(ctx)?
                 }
             };
             let session = flow.confirm(action, ticket, password).await?;
             if matches!(action, Action::Reauth) {
+                if ctx.form {
+                    return Response::redirect(&ctx.url_for("page_methods", &[])?);
+                }
                 return Ok(Response::empty());
             }
             session
@@ -250,19 +271,22 @@ async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
             input::only(&ctx.data, &["token"])?;
             flow.verify_email(input::required(&ctx.data, "token")?)
                 .await?;
+            if ctx.form {
+                return Response::redirect(ctx.auth()?.config().social_destination(kind));
+            }
             return Ok(Response::empty());
         }
         SocialStep::Unlink => {
             input::only(&ctx.data, &["password"])?;
-            flow.unlink(password(&ctx)?).await?;
+            flow.unlink(password(ctx)?).await?;
             None
         }
         _ => return Err(Error::Internal),
     };
     let response = match (&session, ctx.form) {
-        (Some(_), true) => account::home(&ctx)?,
+        (Some(session), true) => account::signed_in(ctx, session)?,
         (Some(session), false) => account::session_response(session)?,
-        (None, true) => account::login_page(&ctx)?,
+        (None, true) => account::login_page(ctx)?,
         (None, false) => Response::empty(),
     };
     response.cookie(&cookie_value(session.as_ref(), ctx.state.secure))
@@ -283,9 +307,13 @@ async fn signup(ctx: &Context, flow: &Flow<'_>, ticket: &str) -> Result<Response
         .collect();
     form.bind(&extras, ctx.form)?;
     let (session, key) = flow.signup(ticket, username).await?;
-    Response::json(
-        201,
-        json!({"user":session.actor(),"csrf":session.csrf(),"recovery_key":key}),
-    )?
-    .cookie(&cookie_value(Some(&session), ctx.state.secure))
+    let response = if ctx.form {
+        methods::page(ctx, &session, Some(&key), None, 201).await?
+    } else {
+        Response::json(
+            201,
+            json!({"user":session.actor(),"csrf":session.csrf(),"recovery_key":key}),
+        )?
+    };
+    response.cookie(&cookie_value(Some(&session), ctx.state.secure))
 }

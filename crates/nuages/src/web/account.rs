@@ -54,7 +54,7 @@ impl Form {
 pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts, html: bool) {
     #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
     if accounts.social_providers().next().is_some() {
-        super::social::register_methods(routes);
+        super::social::register_methods(routes, html);
         for kind in accounts.social_providers() {
             super::social::register(
                 routes,
@@ -149,6 +149,19 @@ pub(super) fn session_response(session: &Session) -> Result<Response> {
 
 pub(super) fn login_page(ctx: &Context) -> Result<Response> {
     Response::redirect(&ctx.url_for("page_login", &[])?)
+}
+
+pub(super) fn signed_in(ctx: &Context, _session: &Session) -> Result<Response> {
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+    {
+        if let Some(kind) = _session.resume {
+            return Response::redirect(ctx.auth()?.config().social_destination(kind));
+        }
+        if ctx.state.home.is_none() && ctx.auth()?.config().social_providers().next().is_some() {
+            return Response::redirect(&ctx.url_for("page_methods", &[])?);
+        }
+    }
+    home(ctx)
 }
 
 pub(super) fn home(ctx: &Context) -> Result<Response> {
@@ -273,7 +286,7 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
                 )
                 .await?;
             let response = if ctx.form {
-                home(ctx)?
+                signed_in(ctx, &session)?
             } else {
                 session_response(&session)?
             };

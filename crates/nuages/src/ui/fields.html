@@ -4,7 +4,7 @@
 {% set id = 'field-' ~ input_name %}
 {% set value = values[name] %}
 {% set issues = errors|selectattr('path')|selectattr('path.0', 'equalto', name) if errors else [] %}
-{% set password_help = name == 'password' and kind in ['signup','confirm'] and min_password %}
+{% set password_help = name == 'password' and kind in ['signup','confirm','set_password','recover'] and min_password %}
 {% set keep = field.keep_if_blank and kind in ['edit', 'change'] %}
 {% set keep_help = keep and field.widget != 'tristate' %}
 {% set attrs -%}

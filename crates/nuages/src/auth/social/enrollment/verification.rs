@@ -76,28 +76,44 @@ impl Flow<'_> {
             .await
     }
 
-    pub(crate) async fn verify_email(&self, secret: &str) -> Result<()> {
+    async fn find_verification(
+        &self,
+        conn: &mut super::Conn,
+        secret: &str,
+    ) -> Result<(Vec<u8>, String, String)> {
         self.can_verify()?;
         let invalid = || Error::field("token", "invalid_email_token");
         if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid());
         }
         let proof = digest("social-email", secret);
-        let mut tx = self.auth.pool.begin_write().await?;
         let flows = self.provider.kind.storage().flow();
-        let (state, address, ticket) = db::query_as::<(Vec<u8>, String, String)>(format!(
+        db::query_as::<(Vec<u8>, String, String)>(format!(
             "SELECT f.state_hash,i.address,f.ticket FROM {flows} f
              JOIN nuages_social_intent i ON i.state_hash = f.state_hash
              WHERE f.session_key = ? AND f.site_key = ? AND f.owner_id IS NULL
              AND f.expires_at > {} AND i.purpose = 'email' AND i.email_proof = ?",
-            tx.dialect().now()
+            conn.dialect().now()
         ))
         .bind(self.key.as_slice())
         .bind(self.site.as_slice())
         .bind(proof.as_slice())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(conn)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or_else(invalid)
+    }
+
+    pub(crate) async fn check_verification(&self, secret: &str) -> Result<()> {
+        let mut conn = self.auth.pool.acquire().await?;
+        self.find_verification(&mut conn, secret).await.map(|_| ())
+    }
+
+    pub(crate) async fn verify_email(&self, secret: &str) -> Result<()> {
+        let invalid = || Error::field("token", "invalid_email_token");
+        let mut tx = self.auth.pool.begin_write().await?;
+        let (state, address, ticket) = self.find_verification(&mut tx, secret).await?;
+        let flows = self.provider.kind.storage().flow();
+        let proof = digest("social-email", secret);
         let (next, (id, version)) = self.destination(&mut tx, &address).await?;
         let changed = db::query(format!(
             "UPDATE {flows} SET ticket = ?, target_id = ?, auth_version = ?
