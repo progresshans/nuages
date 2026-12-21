@@ -83,9 +83,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         };
         if let Some(base) = &self.api {
             let route = attach(base, Format::Api, false);
-            let fields = crate::spec::Fields(M::FIELDS, self.projection);
+            let fields = self.description();
             let spec = Operation::List {
-                fields,
+                fields: fields.clone(),
                 search: self.search.is_some(),
                 flag: self.flag.map(|f| f.name),
             };
@@ -96,7 +96,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "{id}/",
                     "detail",
                     Empty,
-                    Some(Operation::Detail(fields)),
+                    Some(Operation::Detail(fields.clone())),
                     V::Detail,
                 ),
             ]);
@@ -114,7 +114,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         "",
                         "create",
                         Json,
-                        Some(Operation::Create(fields, hidden)),
+                        Some(Operation::Create(fields.clone(), hidden)),
                         V::Create,
                     ),
                     route(
@@ -122,7 +122,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         "{id}/",
                         "update",
                         Json,
-                        Some(Operation::Update(fields)),
+                        Some(Operation::Update(fields.clone())),
                         V::Update,
                     ),
                     route(
@@ -130,7 +130,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         "{id}/",
                         "delete",
                         Empty,
-                        Some(Operation::Delete(fields)),
+                        Some(Operation::Delete(fields.clone())),
                         V::Delete,
                     ),
                 ]);
@@ -374,7 +374,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .filter_map(|f| {
                     out.get(f.name).map(|v| {
                         let mut field = json!({"name":f.name,"label":f.label});
-                        field["value"] = super::html_value(f, v.clone());
+                        field["value"] = if self.is_nested(f) {
+                            super::nested::display(v)
+                        } else {
+                            super::html_value(f, v.clone())
+                        };
                         if !admin && f.name == caption {
                             field["heading"] = true.into();
                         }
@@ -498,7 +502,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let query = self.filtered(ctx, admin)?;
         let page = ctx.page()?;
         let mut db = ctx.state.pool.acquire().await?;
-        let rows = self.rows(&mut db, &query, page).await?;
+        let rows = self.rows(&mut db, ctx.actor(), &query, page).await?;
         if !ctx.form {
             return ctx.json(rows.project(self, ctx.actor()));
         }

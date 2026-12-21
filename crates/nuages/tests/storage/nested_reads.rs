@@ -1,0 +1,352 @@
+//! Publish a directory over existing storage. The embedded speaker and
+//! office have no endpoints or unrestricted storage access after publication.
+use nuages::prelude::*;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Model)]
+#[model(name = "directory.Office", table = "dir_office")]
+#[schema(fields(label))]
+struct Office {
+    id: Key<Self>,
+    label: String,
+}
+
+impl Policy for Office {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+}
+
+#[derive(Model)]
+#[model(name = "directory.Speaker", table = "dir_speaker")]
+#[schema(fields(id, name, phone, office, editor(fields(username))))]
+struct Speaker {
+    id: UuidKey<Self>,
+    name: String,
+    phone: String,
+    #[column(on_delete=Restrict)]
+    office: Ref<Office>,
+    #[column(from_actor,on_delete=Restrict)]
+    editor: Ref<User>,
+    active: bool,
+    listed: bool,
+}
+
+impl Policy for Speaker {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Self::ACTIVE.eq(true)
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        fields.hide(Self::ID);
+        if !actor.is_some_and(Actor::is_staff) {
+            fields.hide(Self::PHONE);
+        }
+        fields
+    }
+    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
+        if self.name == "Anonymous" {
+            fields.hide(Self::NAME);
+        }
+    }
+}
+
+#[derive(Model)]
+#[model(name = "directory.Talk", table = "dir_talk")]
+#[schema(fields(id, title, speaker(read_only), version))]
+struct Talk {
+    id: Key<Self>,
+    title: String,
+    #[column(on_delete=Restrict)]
+    speaker: Option<UuidRef<Speaker>>,
+    version: Revision,
+}
+
+impl Policy for Talk {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
+        if self.title == "Redacted" {
+            fields.hide(Self::SPEAKER);
+        }
+    }
+    fn can_admin(actor: &Actor) -> bool {
+        actor.is_staff()
+    }
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        actor.is_staff() && action == Action::Edit
+    }
+}
+
+schema!(NameOnly for Speaker, fields(name), read_only);
+schema!(Badge for Speaker, fields(name,phone,office,editor), read_only);
+schema!(Location for Office, fields(label), read_only);
+schema!(Card for Talk, fields(id,speaker), read_only);
+schema!(Title for Talk, fields(id,title), read_only);
+
+fn speakers() -> Resource<Speaker> {
+    Resource::new().narrow(|_| Speaker::LISTED.eq(true))
+}
+
+pub(super) fn register(app: App, published: bool) -> App {
+    if !published {
+        return app.model::<Office>().model::<Speaker>().model::<Talk>();
+    }
+    let talks = Resource::<Talk>::new()
+        .api("/talks/")
+        .nested(Talk::SPEAKER, speakers().schema::<NameOnly>());
+    #[cfg(feature = "html")]
+    let talks = talks
+        .pages("/schedule/")
+        .admin(Admin::at("/directory/").column(Talk::SPEAKER));
+    let badges = Resource::<Talk>::new()
+        .name("directory.Badges")
+        .schema::<Card>()
+        .nested(
+            Talk::SPEAKER,
+            speakers().schema::<Badge>().nested(
+                Speaker::OFFICE,
+                Resource::<Office>::new().schema::<Location>(),
+            ),
+        )
+        .api("/badges/")
+        .list_view("talk_cards", "/cards/", |ctx| async move {
+            ctx.json(ctx.objects().page(ctx.page()?).await?)
+        });
+    let titles = Resource::<Talk>::new()
+        .name("directory.Titles")
+        .schema::<Title>()
+        .nested(Talk::SPEAKER, speakers().schema::<NameOnly>())
+        .api("/titles/");
+    app.mount(talks).mount(badges).mount(titles)
+}
+
+#[test]
+fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = |r: Resource<Talk>| {
+        App::new("Schedule")
+            .accounts(Accounts::username())
+            .model::<Office>()
+            .model::<Speaker>()
+            .mount(r)
+            .project(root.path())
+    };
+    let talks = || Resource::<Talk>::new().api("/talks/");
+    let names = || speakers().schema::<NameOnly>();
+    let raw = project(talks().read_only())?.describe();
+    assert_eq!(
+        output(&raw["paths"], "/talks/{id}/")["speaker"]["format"],
+        "uuid"
+    );
+    project(talks().nested(Talk::SPEAKER, names()))?;
+    for invalid in [
+        talks().nested(Talk::SPEAKER, speakers().read_only()),
+        talks().nested(Talk::SPEAKER, names().api("/people/")),
+        talks()
+            .nested(Talk::SPEAKER, names())
+            .nested(Talk::SPEAKER, names()),
+        talks().nested(
+            Column::<Talk, Option<UuidRef<Speaker>>>::__new(Talk::TITLE.field()),
+            names(),
+        ),
+    ] {
+        assert!(matches!(project(invalid), Err(Error::Schema(_))));
+    }
+    // The same office reference used in a read schema above cannot be
+    // nested on a resource that still accepts assignments to that field.
+    let writable = Resource::<Speaker>::new().api("/people/").nested(
+        Speaker::OFFICE,
+        Resource::<Office>::new().schema::<Location>(),
+    );
+    assert!(matches!(
+        App::new("Directory")
+            .accounts(Accounts::username())
+            .mount(writable)
+            .project(root.path()),
+        Err(Error::Schema(_))
+    ));
+    Ok(())
+}
+
+pub(super) struct Directory {
+    first: Key<Talk>,
+    speaker: UuidKey<Speaker>,
+    password: String,
+}
+
+pub(super) async fn seed(app: &Application) -> Result<Directory> {
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let actor = app.auth()?.create_user("curator", &password).await?;
+    app.auth()?.set_staff(actor.id, true).await?;
+    let mut tx = app.transaction().await?;
+    let office = tx
+        .insert(vec![Office::LABEL.set("Library".into())])
+        .await?
+        .id;
+    let person = |name: &str, active, listed| {
+        vec![
+            Speaker::NAME.set(name.into()),
+            Speaker::PHONE.set("private-number".into()),
+            Speaker::OFFICE.set(Ref::new(office)),
+            Speaker::EDITOR.set(Ref::new(actor.key_for::<User>().unwrap())),
+            Speaker::ACTIVE.set(active),
+            Speaker::LISTED.set(listed),
+        ]
+    };
+    let speaker = tx.insert(person("Leila", true, true)).await?.id;
+    let inactive = tx.insert(person("Retired", false, true)).await?.id;
+    let withheld = tx.insert(person("Internal", true, false)).await?.id;
+    let anonymous = tx.insert(person("Anonymous", true, true)).await?.id;
+    let talk = |title: &str, id: Option<UuidKey<Speaker>>| {
+        vec![
+            Talk::TITLE.set(title.into()),
+            Talk::SPEAKER.set(id.map(UuidRef::new)),
+        ]
+    };
+    let first = tx.insert(talk("Opening", Some(speaker))).await?.id;
+    tx.insert_many(vec![
+        talk("Closing", Some(speaker)),
+        talk("Inactive", Some(inactive)),
+        talk("Unlisted", Some(withheld)),
+        talk("TBA", None),
+        talk("No name", Some(anonymous)),
+        talk("Redacted", Some(speaker)),
+    ])
+    .await?;
+    tx.commit().await?;
+    Ok(Directory {
+        first,
+        speaker,
+        password,
+    })
+}
+
+// Use the query runner's SQLx subscriber without retaining statements or values.
+static QUERIES: AtomicUsize = AtomicUsize::new(0);
+pub(super) fn observe(statement: &str) {
+    if statement.contains("dir_speaker") || statement.contains("dir_office") {
+        QUERIES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn output<'a>(paths: &'a Value, path: &str) -> &'a Value {
+    &paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+}
+
+fn check_spec(paths: &Value) {
+    let detail = output(paths, "/talks/{id}/");
+    let person = &detail["speaker"];
+    assert_eq!(person["type"], json!(["object", "null"]));
+    assert_eq!(person["readOnly"], true);
+    assert_eq!(person["properties"].as_object().unwrap().len(), 1);
+    assert_eq!(person["properties"]["name"]["type"], "string");
+    for (path, method) in [("/talks/", "post"), ("/talks/{id}/", "patch")] {
+        let input = &paths[path][method]["requestBody"]["content"]["application/json"]["schema"]["properties"];
+        assert!(input["title"].is_object() && input.get("speaker").is_none());
+    }
+    let cards = &output(paths, "/cards/")["items"]["items"]["properties"];
+    assert_eq!(cards, output(paths, "/badges/{id}/"));
+    let office = &cards["speaker"]["properties"]["office"]["properties"];
+    assert!(office["label"].is_object() && office.get("id").is_none());
+    assert!(output(paths, "/titles/{id}/").get("speaker").is_none());
+}
+
+pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> {
+    let mut tx = app.transaction().await?;
+    assert!(matches!(
+        tx.get(&Query::<Speaker>::new(Filter::all()), data.speaker)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        tx.count(&Query::<Office>::new(Filter::all())).await,
+        Err(Error::Forbidden)
+    ));
+    tx.rollback().await?;
+    let mut client = app.client();
+    let spec = client
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    check_spec(&spec["paths"]);
+    let url = format!("/talks/{}/", data.first);
+    let id = data.speaker.to_string();
+    QUERIES.store(0, Ordering::Relaxed);
+    let list = client.get("/talks/").await?.expect_status(200).json()?;
+    assert_eq!(QUERIES.swap(0, Ordering::Relaxed), 1);
+    assert!(!list.to_string().contains(&id));
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 7);
+    for item in items {
+        match item["title"].as_str().unwrap() {
+            "Opening" | "Closing" => assert_eq!(item["speaker"], json!({"name":"Leila"})),
+            "Redacted" => assert!(item.get("speaker").is_none()),
+            _ => assert_eq!(item.get("speaker"), Some(&Value::Null)),
+        }
+    }
+    let titles = client.get("/titles/").await?.expect_status(200).json()?;
+    assert!(titles["items"][0].get("speaker").is_none());
+    assert_eq!(QUERIES.swap(0, Ordering::Relaxed), 0);
+    let badge = client
+        .get(&format!("/badges/{}/", data.first))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(QUERIES.swap(0, Ordering::Relaxed), 2);
+    assert_eq!(
+        badge,
+        json!({"id":data.first,"speaker":{
+            "name":"Leila","office":{"label":"Library"},"editor":{"username":"curator"}
+        }})
+    );
+    client.get("/cards/").await?.expect_status(401);
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"curator","password":data.password}),
+        )
+        .await?
+        .expect_status(200);
+    QUERIES.store(0, Ordering::Relaxed);
+    let cards = client.get("/cards/").await?.expect_status(200).json()?;
+    assert_eq!(QUERIES.load(Ordering::Relaxed), 2);
+    let card = cards["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == badge["id"])
+        .unwrap();
+    assert_eq!(card["speaker"]["phone"], "private-number");
+    assert_eq!(card["speaker"]["office"], badge["speaker"]["office"]);
+    assert!(!cards.to_string().contains(&id));
+    for denied in [json!({"name":"Changed"}), json!(id)] {
+        client
+            .patch_json(&url, json!({"version":1,"speaker":denied}))
+            .await?
+            .expect_status(403);
+    }
+    let changed = client
+        .patch_json(&url, json!({"version":1,"title":"Introduction"}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(changed["speaker"], json!({"name":"Leila"}));
+    assert_eq!(changed["version"], 2);
+    assert_eq!(client.get(&url).await?.expect_status(200).json()?, changed);
+    #[cfg(feature = "html")]
+    for path in [
+        "/schedule/",
+        "/directory/",
+        &format!("/schedule/{}/", data.first),
+    ] {
+        let response = client.get(path).await?.expect_status(200);
+        let html = response.text()?;
+        assert!(html.contains("Leila"));
+        assert!(!html.contains(&id) && !html.contains("private-number"));
+    }
+    Ok(())
+}

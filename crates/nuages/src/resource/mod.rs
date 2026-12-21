@@ -5,6 +5,7 @@ mod command;
 #[cfg(feature = "images")]
 mod covers;
 mod http;
+mod nested;
 mod presentation;
 mod read;
 
@@ -162,6 +163,7 @@ pub struct Resource<M, Site = ()> {
     extra_action: bool,
     notify: Option<Action>,
     projection: Option<&'static [&'static str]>,
+    nested: Vec<nested::Nested>,
     restrictions: Vec<Scope<M>>,
     views: Vec<crate::Route<ListView<M, Site>>>,
     read_only: bool,
@@ -193,6 +195,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             extra_action: false,
             notify: None,
             projection: None,
+            nested: Vec::new(),
             restrictions: Vec::new(),
             views: vec![],
             read_only: M::READ_ALL,
@@ -331,21 +334,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         fields
     }
 
+    fn visibility(&self, actor: Option<&Actor>) -> Filter<M> {
+        self.restrictions
+            .iter()
+            .fold(M::scope(actor), |scope, predicate| {
+                scope.and(predicate(actor))
+            })
+    }
+
     fn query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
         let order = self.order.unwrap_or(Order::new(M::field("id")?, true)?);
         if !M::fields(actor).permits(order.field()) {
             return Err(Error::Forbidden);
         }
-        let scope = self
-            .restrictions
-            .iter()
-            .fold(M::scope(actor), |scope, predicate| {
-                scope.and(predicate(actor))
-            });
-        Ok(Query::new(scope).order_by(order))
+        Ok(Query::new(self.visibility(actor)).order_by(order))
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, embedded: bool) -> Result<()> {
         let fail = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
         if M::SCOPE.is_some() {
             return Err(fail(
@@ -381,7 +386,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         // A read-only projection can expose just its named views. Do not
         // require an extra generated collection or detail route for it.
-        if self.pages.is_none() && self.api.is_none() && self.admin.is_none() {
+        if embedded {
+            if self.projection.is_none()
+                || self.pages.is_some()
+                || self.api.is_some()
+                || !self.views.is_empty()
+                || self.search.is_some()
+                || self.flag.is_some()
+                || self.order.is_some()
+            {
+                return Err(fail(
+                    "nested reads require an explicit schema and no routes or list settings",
+                ));
+            }
+        } else if self.pages.is_none() && self.api.is_none() && self.admin.is_none() {
             if self.views.is_empty() {
                 return Err(fail("register a page, API, admin path or read-only view"));
             }
@@ -401,9 +419,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(fail("projection must select unique, readable model fields"));
             }
         }
-        if !M::field("id")?.readable
-            || !self.includes(M::field("id")?)
-            || (!self.read_only && Self::revision().is_some_and(|f| !f.readable))
+        if !embedded
+            && (!M::field("id")?.readable
+                || !self.includes(M::field("id")?)
+                || (!self.read_only && Self::revision().is_some_and(|f| !f.readable)))
         {
             return Err(fail("the HTTP schema must include id and any revision"));
         }
@@ -471,8 +490,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
-    pub(crate) fn install(mut self, registry: &mut Registry) -> Result<()> {
-        self.validate()?;
+    fn register_models(&self, registry: &mut Registry, embedded: bool) -> Result<()> {
+        self.validate(embedded)?;
         registry.mount::<M, Site>()?;
         if M::FIELDS
             .iter()
@@ -480,6 +499,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             registry.requires_accounts = true;
         }
+        self.register_nested(registry)
+    }
+
+    pub(crate) fn install(mut self, registry: &mut Registry) -> Result<()> {
+        self.register_models(registry, false)?;
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);
         }
@@ -496,7 +520,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         registry.requires_accounts |= !self.read_only;
         let resource = Arc::new(self);
         for mut route in views {
-            route.projection(resource.projection);
+            route.projection(resource.description());
             let bound = resource.clone();
             route.bind(registry, move |ctx| ListView {
                 ctx,

@@ -15,6 +15,7 @@ mod http_contract;
 mod isolated;
 mod login;
 mod nested;
+mod nested_reads;
 mod query_flow;
 mod relations;
 mod reports;

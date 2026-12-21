@@ -23,7 +23,7 @@ use std::{sync::Arc, time::Duration};
 /// Returns an OpenAPI 3.1 schema at application assembly, never per request.
 pub type SchemaFn = fn() -> Value;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Output {
     Json(SchemaFn),
     Empty,
@@ -232,7 +232,7 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
             path,
             Method::GET,
             None,
-            Output::List(Fields(M::FIELDS, None)),
+            Output::List(Fields::new(M::FIELDS)),
             f,
         )
         .paged()
@@ -246,9 +246,9 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
         Self::view(name, path, Method::GET, None, Output::Html, f).paged()
     }
 
-    pub(crate) fn projection(&mut self, projection: Option<&'static [&'static str]>) {
+    pub(crate) fn projection(&mut self, projection: Fields) {
         if let Output::List(fields) = &mut self.contract.output {
-            fields.1 = projection;
+            *fields = projection;
         }
     }
 }

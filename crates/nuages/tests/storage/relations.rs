@@ -352,10 +352,13 @@ static CALLS: AtomicUsize = AtomicUsize::new(0);
 struct Observe;
 impl tracing::field::Visit for Observe {
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "db.statement"
-            && ["rel_show", "rel_speaker", "rel_ticket", "rel_appearance"]
-                .iter()
-                .any(|table| value.contains(*table))
+        if field.name() != "db.statement" {
+            return;
+        }
+        super::nested_reads::observe(value);
+        if ["rel_show", "rel_speaker", "rel_ticket", "rel_appearance"]
+            .iter()
+            .any(|table| value.contains(*table))
         {
             CALLS.fetch_add(1, Ordering::Relaxed);
         }
