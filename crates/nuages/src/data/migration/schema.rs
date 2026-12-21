@@ -465,7 +465,7 @@ pub(super) fn module_object(sql: &str) -> Result<(&str, bool)> {
 }
 
 impl Schema {
-    fn table(&self, name: &str) -> Option<&Table> {
+    pub(super) fn table(&self, name: &str) -> Option<&Table> {
         self.models.values().find(|t| t.name == name)
     }
 

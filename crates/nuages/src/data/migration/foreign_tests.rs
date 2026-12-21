@@ -1,4 +1,6 @@
 //! The same existing rows and migration files exercise all three engines.
+mod scoped;
+
 use super::{Migrations, Upgrade};
 use crate::{
     Error, Result,
@@ -253,7 +255,7 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
             .map_err(Error::from),
         Err(Error::Constraint)
     ));
-    Ok(without_venue)
+    scoped::exercise(pool, &without_venue).await
 }
 
 #[cfg(feature = "sqlite")]

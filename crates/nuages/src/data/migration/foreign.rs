@@ -6,6 +6,13 @@ use crate::{
     data::{Kind, OnDelete},
 };
 
+// An explicitly declared (scope, reference) index can remain in place
+// throughout the edit. An unscoped or partial index is a different rule.
+pub(super) fn supporting_index(table: &Table, field: &str, key: &[String]) -> bool {
+    matches!((table.scope.as_deref(), key),
+        (Some(scope), [local, column]) if local == scope && column == field)
+}
+
 pub(super) fn transform(
     schema: &Schema,
     before: &Table,
@@ -14,7 +21,7 @@ pub(super) fn transform(
 ) -> Result<Table> {
     let invalid = || {
         Error::Schema(format!(
-            "expected an ordinary integer and a restricted reference with matching nullability at {}.{column}, outside scopes, keys and indexes",
+            "expected an ordinary integer and a restricted reference with matching scope and nullability at {}.{column}. Only the exact scope and reference index may involve this field",
             before.name
         ))
     };
@@ -25,13 +32,12 @@ pub(super) fn transform(
         (Kind::Ref, Kind::Integer) => (destination, source),
         _ => return Err(invalid()),
     };
-    if before.scope.is_some()
-        || before
-            .unique
-            .iter()
-            .chain(&before.indexes)
-            .flatten()
-            .any(|key| key == column)
+    if before.scope != after.scope
+        || before.scope.as_deref() == Some(column)
+        || before.unique.iter().flatten().any(|key| key == column)
+        || before.indexes.iter().any(|key| {
+            key.iter().any(|name| name == column) && !supporting_index(before, column, key)
+        })
         || number.unique
         || number.min.is_some()
         || number.default.is_some()
@@ -43,11 +49,13 @@ pub(super) fn transform(
         return Err(invalid());
     }
     let parent = schema
-        .models
-        .values()
-        .find(|t| reference.target.as_deref() == Some(t.name.as_str()))
+        .table(reference.target.as_deref().ok_or_else(invalid)?)
         .ok_or_else(|| Error::Schema("the referenced model must already exist".into()))?;
-    if parent.scope.is_some() || parent.column("id")?.kind != Kind::Key {
+    // Validate the prospective relationship against the original scope
+    // roots even when the source column is still an integer.
+    if parent.column("id")?.kind != Kind::Key
+        || schema.scope_pair(before, reference)?.is_some() != before.scope.is_some()
+    {
         return Err(invalid());
     }
     let mut expected = number.clone();
@@ -71,6 +79,8 @@ pub(super) struct Link {
     pub primary: Kind,
     pub column: String,
     pub parent: String,
+    // Physical source and destination columns, which may have different names.
+    pub scope: Option<(String, String)>,
     pub adding: bool,
 }
 
@@ -85,16 +95,17 @@ impl Migration {
         let table = &self.after.models[model];
         let old = self.before.models[model].column(column)?;
         let new = table.column(column)?;
+        let reference = if new.kind == Kind::Ref { new } else { old };
+        let scope = self
+            .after
+            .scope_pair(table, reference)?
+            .map(|(local, remote)| (local.to_owned(), remote.to_owned()));
         Ok(Some(Link {
             table: table.name.clone(),
             primary: table.column("id")?.kind,
             column: column.clone(),
-            parent: new
-                .target
-                .as_ref()
-                .or(old.target.as_ref())
-                .ok_or(Error::Internal)?
-                .clone(),
+            parent: reference.target.clone().ok_or(Error::Internal)?,
+            scope,
             adding: new.kind == Kind::Ref,
         }))
     }
@@ -105,11 +116,16 @@ impl Link {
         let table = ident(&self.table);
         let field = ident(&self.column);
         let parent = ident(&self.parent);
+        let scope = self
+            .scope
+            .as_ref()
+            .map(|(local, remote)| format!(" AND p.{} = c.{}", ident(remote), ident(local)))
+            .unwrap_or_default();
         // A Ref also requires a positive key, including on MySQL where the
         // AUTO_INCREMENT target cannot carry a positive-key CHECK.
         format!(
             "SELECT c.id FROM {table} AS c WHERE c.{field} IS NOT NULL AND \
-             (c.{field} <= 0 OR NOT EXISTS (SELECT 1 FROM {parent} AS p WHERE p.id = c.{field})) \
+             (c.{field} <= 0 OR NOT EXISTS (SELECT 1 FROM {parent} AS p WHERE p.id = c.{field}{scope})) \
              ORDER BY c.id LIMIT 1"
         )
     }
@@ -117,8 +133,13 @@ impl Link {
     pub fn verify(&self, orphan: Option<crate::db::Row>) -> Result<()> {
         let Some(row) = orphan else { return Ok(()) };
         let id = super::diagnostic_id(&row, 0, self.primary)?;
+        let scope = if self.scope.is_some() {
+            " in the same organization"
+        } else {
+            ""
+        };
         Err(Error::Schema(format!(
-            "orphan row for FOREIGN KEY {}.{} -> {}.id (row id {id}). Repair the reference and retry the migration",
+            "orphan row for FOREIGN KEY {}.{} -> {}.id{scope} (row id {id}). Repair the reference and retry the migration",
             self.table, self.column, self.parent
         )))
     }

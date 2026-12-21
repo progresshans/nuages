@@ -20,11 +20,12 @@ pub struct Upgrade {
 impl Upgrade {
     /// Add or remove a restricted foreign key on an existing integer column.
     /// Supply the physical column name, e.g. `"venue_id"` for a `venue: Ref<Venue>`.
-    /// Both models must already exist and have no organization scope. The
-    /// parent needs an integer key. The referencing table may have either
-    /// key kind. Keep nullability unchanged and leave the column
-    /// out of indexes and other constraints. Record the change in its own
-    /// file. To remove the reference, declare an integer and call this again.
+    /// Both models must already exist, either unscoped or scoped to the
+    /// same organization model. The parent needs an integer key. The child
+    /// and organization may use either key kind. Keep nullability unchanged
+    /// and leave the column unconstrained, except for an optional exact
+    /// (scope, reference) index. Record the change in its own file.
+    /// To remove the reference, declare an integer and call this again.
     pub fn foreign_key<M: Model>(column: &str) -> Self {
         Self {
             model: M::NAME,

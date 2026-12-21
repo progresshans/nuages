@@ -431,6 +431,21 @@ async fn interrupt_transform(
                     return Ok(());
                 }
                 Stage::Foreign => {
+                    if let super::Target::Foreign { link, .. } = &batch.steps[0].target
+                        && link.scope.is_some()
+                    {
+                        let present: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM pg_constraint
+                             WHERE contype='f' AND conrelid=to_regclass($1)
+                             AND confrelid=to_regclass($2) AND array_length(conkey,1)=2)",
+                        )
+                        .bind(&link.table)
+                        .bind(&link.parent)
+                        .fetch_one(p)
+                        .await?;
+                        assert_eq!(present, !link.adding);
+                        return Ok(());
+                    }
                     // The rolled-back ALTER must not have changed the constraint.
                     if batch.steps[0].added_reference().is_some() {
                         raw(pool, "UPDATE fk_event SET venue_id=987654 WHERE slot=2").await?;
@@ -481,7 +496,7 @@ async fn interrupt_transform(
             if matches!(batch.steps[0].target, super::Target::Foreign { .. }) {
                 // A constraint with the right name but another rule must not
                 // be accepted as a successful, unrecorded DDL completion.
-                if let super::Target::Foreign { name, link } = &batch.steps[0].target
+                if let super::Target::Foreign { name, link, .. } = &batch.steps[0].target
                     && link.adding
                 {
                     for (action, valid) in [("CASCADE", false), ("RESTRICT", true)] {
@@ -489,12 +504,20 @@ async fn interrupt_transform(
                         let table = ident(&link.table);
                         let name = ident(name);
                         let drop = format!("ALTER TABLE {table} DROP FOREIGN KEY {name}");
+                        let mut source = ident(&link.column);
+                        let mut target = "id".to_owned();
+                        if let Some((local, remote)) = &link.scope {
+                            source = format!("{}, {source}", ident(local));
+                            target = format!("{}, id", ident(remote));
+                        }
                         let add = format!(
-                            "ALTER TABLE {table} ADD CONSTRAINT {name} FOREIGN KEY ({}) REFERENCES {} (id) ON DELETE {action}",
-                            ident(&link.column),
+                            "ALTER TABLE {table} ADD CONSTRAINT {name} FOREIGN KEY ({source}) REFERENCES {} ({target}) ON DELETE {action}",
                             ident(&link.parent)
                         );
                         sqlx::query(AssertSqlSafe(drop)).execute(p).await?;
+                        if link.scope.is_some() {
+                            assert!(pool.migrate(migrations, "status").await.is_err());
+                        }
                         sqlx::query(AssertSqlSafe(add)).execute(p).await?;
                         assert_eq!(pool.migrate(migrations, "status").await.is_ok(), valid);
                     }
