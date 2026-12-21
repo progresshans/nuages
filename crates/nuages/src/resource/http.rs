@@ -339,8 +339,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let fields = selected
                 .iter()
                 .filter_map(|f| {
-                    out.get(f.name)
-                        .map(|v| json!({"name":f.name,"label":f.label,"value":v}))
+                    out.get(f.name).map(|v| {
+                        let mut field = json!({"name":f.name,"label":f.label});
+                        field["value"] = super::html_value(f, v.clone());
+                        field
+                    })
                 })
                 .collect::<Vec<_>>();
             if admin {

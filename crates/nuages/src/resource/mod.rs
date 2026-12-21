@@ -20,6 +20,20 @@ use crate::{
 
 pub use read::Objects;
 
+// Render the document text in both read views and edit controls. The API
+// envelope stays on the wire. Only a genuine SQL NULL appears empty.
+fn html_value(field: &Field, value: serde_json::Value) -> serde_json::Value {
+    if field.kind != Kind::Document || (field.nullable && value.is_null()) {
+        return value;
+    }
+    let document = if field.nullable {
+        &value["value"]
+    } else {
+        &value
+    };
+    serde_json::Value::String(document.to_string())
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Edit,

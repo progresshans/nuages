@@ -229,17 +229,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 } else {
                     None
                 };
-                let initial = initial.map(|v| {
-                    if f.kind != Kind::Document {
-                        v
-                    } else if !f.nullable {
-                        Value::String(v.to_string())
-                    } else if v.is_null() {
-                        Value::Null
-                    } else {
-                        Value::String(v["value"].to_string())
-                    }
-                });
+                let initial = initial.map(|v| super::html_value(f, v));
                 let multiline = f.multiline
                     || initial
                         .as_ref()

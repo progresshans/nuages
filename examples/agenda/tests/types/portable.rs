@@ -184,7 +184,7 @@ struct Packet {
 }
 
 async fn documents(app: &Application, c: &mut Client, detail: &str) -> Result<()> {
-    let exact = r#"{"$serde_json::private::Number":"42","a":[123456789012345678901234567890,0.0000000000000000000000123456789,1e+300,null,{}],"escaped":"\u0000"}"#;
+    let exact = r#"{"$serde_json::private::Number":"42","a":[123456789012345678901234567890,0.0000000000000000000000123456789,1e+300,null,{}],"escaped":"\u0000","label":"<b>upper</b>"}"#;
     let doc: JsonDocument = exact.parse()?;
     let nil: JsonDocument = "null".parse()?;
     let mut tx = app.transaction().await?;
@@ -224,6 +224,16 @@ async fn documents(app: &Application, c: &mut Client, detail: &str) -> Result<()
         c.get(detail).await?.json()?["seating"]["value"].to_string(),
         exact
     );
+    #[cfg(feature = "html")]
+    {
+        let page = format!("/performances/{}/", saved["id"].as_str().unwrap());
+        for path in ["/performances/", &page] {
+            let response = c.get(path).await?.expect_status(200);
+            let html = response.text()?;
+            assert!(html.contains("123456789012345678901234567890"), "{path}");
+            assert!(!html.contains("<b>upper</b>"));
+        }
+    }
     for bad in [json!({}), json!({"value":null,"extra":true}), json!([])] {
         c.patch_json(detail, update(2, bad))
             .await?
