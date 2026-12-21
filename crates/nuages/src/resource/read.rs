@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::db::Conn;
 use serde_json::{Value, json};
 
@@ -12,9 +14,18 @@ use crate::{
 pub(super) struct Visible<M> {
     pub row: M,
     username: Option<String>,
+    pub(super) nested: BTreeMap<&'static str, Value>,
 }
 
 impl<M> Visible<M> {
+    fn new(row: M, username: Option<String>) -> Self {
+        Self {
+            row,
+            username,
+            nested: BTreeMap::new(),
+        }
+    }
+
     pub fn project<Site: 'static>(
         &self,
         resource: &Resource<M, Site>,
@@ -27,6 +38,11 @@ impl<M> Visible<M> {
         let mut out = json!({});
         for field in M::FIELDS {
             if !field.readable || !resource.includes(field) || !fields.permits(field) {
+                continue;
+            }
+            if resource.is_nested(field) {
+                // Never fall back to the FK when the related row is hidden.
+                out[field.name] = self.nested.get(field.name).cloned().unwrap_or(Value::Null);
                 continue;
             }
             let value = self.row.value(field);
@@ -79,59 +95,64 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         id: M::Id,
     ) -> Result<Visible<M>> {
         let query = self.query(actor)?;
-        if let Some(f) = self.relation().filter(|f| f.related.contains(&"username")) {
+        let mut item = if let Some(f) = self.relation().filter(|f| f.related.contains(&"username"))
+        {
             let (row, name) = query.get_with(conn, id, f, "username").await?;
-            Ok(Visible {
-                row,
-                username: Some(name),
-            })
+            Visible::new(row, Some(name))
         } else {
-            Ok(Visible {
-                row: query.get(conn, id).await?,
-                username: None,
-            })
-        }
+            Visible::new(query.get(conn, id).await?, None)
+        };
+        self.expand(conn, actor, std::slice::from_mut(&mut item))
+            .await?;
+        Ok(item)
     }
 
     pub(super) async fn rows(
         &self,
         conn: &mut Conn,
+        actor: Option<&Actor>,
         query: &Query<M>,
         page: u32,
     ) -> Result<Rows<M>> {
-        if let Some(f) = self.relation().filter(|f| f.related.contains(&"username")) {
-            let result = query
-                .page_with(conn, page, self.size, f, "username")
-                .await?;
-            let items = result
-                .items
-                .into_iter()
-                .map(|(row, name)| Visible {
-                    row,
-                    username: Some(name),
-                })
-                .collect();
-            Ok(Rows {
-                items,
-                page,
-                has_next: result.has_next,
-            })
-        } else {
-            let result = query.page(conn, page, self.size).await?;
-            let items = result
-                .items
-                .into_iter()
-                .map(|row| Visible {
-                    row,
-                    username: None,
-                })
-                .collect();
-            Ok(Rows {
-                items,
-                page,
-                has_next: result.has_next,
-            })
-        }
+        let mut rows = self.raw_rows(conn, query, page, self.size).await?;
+        self.expand(conn, actor, &mut rows.items).await?;
+        Ok(rows)
+    }
+
+    pub(super) async fn raw_rows(
+        &self,
+        conn: &mut Conn,
+        query: &Query<M>,
+        page: u32,
+        size: u32,
+    ) -> Result<Rows<M>> {
+        let (items, has_next) =
+            if let Some(f) = self.relation().filter(|f| f.related.contains(&"username")) {
+                let result = query.page_with(conn, page, size, f, "username").await?;
+                (
+                    result
+                        .items
+                        .into_iter()
+                        .map(|(row, name)| Visible::new(row, Some(name)))
+                        .collect(),
+                    result.has_next,
+                )
+            } else {
+                let result = query.page(conn, page, size).await?;
+                (
+                    result
+                        .items
+                        .into_iter()
+                        .map(|row| Visible::new(row, None))
+                        .collect(),
+                    result.has_next,
+                )
+            };
+        Ok(Rows {
+            items,
+            page,
+            has_next,
+        })
     }
 
     pub(super) fn filtered(&self, ctx: &Context, admin: bool) -> Result<Query<M>> {
@@ -212,7 +233,10 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     pub async fn page(self, page: u32) -> Result<Value> {
         let query = self.resource.query(self.ctx.actor())?.filter(self.extra);
         let mut db = self.ctx.state.pool.acquire().await?;
-        let response = self.resource.rows(&mut db, &query, page).await?;
+        let response = self
+            .resource
+            .rows(&mut db, self.ctx.actor(), &query, page)
+            .await?;
         Ok(response.project(self.resource, self.ctx.actor()))
     }
 

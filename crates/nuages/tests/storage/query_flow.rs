@@ -6,6 +6,7 @@ use super::deadlines;
 use super::expr_update;
 use super::isolated;
 use super::nested;
+use super::nested_reads;
 use super::relations;
 use super::reports;
 use super::seek;
@@ -18,11 +19,12 @@ async fn run(url: Option<String>) -> Result<()> {
         .as_deref()
         .and_then(|s| s.split_once(':'))
         .map_or("sqlite", |(scheme, _)| scheme);
-    let definition = || {
+    let definition = |published| {
         let app = App::new("Sessions").accounts(Accounts::username());
         let app = comparisons::register(app);
         let app = expr_update::register(app);
         let app = nested::register(app);
+        let app = nested_reads::register(app, published);
         let app = relations::register(app);
         let app = reports::register(app);
         let app = seek::register(app);
@@ -36,14 +38,15 @@ async fn run(url: Option<String>) -> Result<()> {
         };
         (app, snapshot_gate)
     };
-    let legacy = definition().0.project(root.path())?;
+    let legacy = definition(false).0.project(root.path())?;
     let first = legacy.migrations().make()?.unwrap();
     let original = std::fs::read(&first)?;
     legacy.migration_command("apply").await?;
     let app = legacy.start().await?;
     let prior = audit_scope::seed(&app).await?;
+    let directory = nested_reads::seed(&app).await?;
     app.close().await;
-    let (app, snapshot_gate) = definition();
+    let (app, snapshot_gate) = definition(true);
     let project = app.audit_scopes().project(root.path())?;
     assert!(project.migrations().make()?.is_some());
     assert_eq!(std::fs::read(first)?, original);
@@ -53,6 +56,7 @@ async fn run(url: Option<String>) -> Result<()> {
     expr_update::exercise(&app, root.path()).await?;
     nested::exercise(&app, root.path(), engine).await?;
     relations::exercise(&app, root.path()).await?;
+    nested_reads::exercise(&app, &directory).await?;
     reports::exercise(&app, root.path()).await?;
     seek::exercise(&app, root.path()).await?;
     deadlines::exercise(&app, root.path()).await?;
@@ -62,7 +66,7 @@ async fn run(url: Option<String>) -> Result<()> {
     let reopened = project.start().await?;
     audit_scope::verify(&reopened, &prior).await?;
     reopened.close().await;
-    super::login::exercise(|| definition().0.audit_scopes(), root.path()).await?;
+    super::login::exercise(|| definition(true).0.audit_scopes(), root.path()).await?;
     Ok(())
 }
 

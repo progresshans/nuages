@@ -1,6 +1,9 @@
 //! OpenAPI is produced from the routes installed by the app. The path prefix
 //! does not decide the transport, request fields or authentication policy.
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use axum::http::Method;
 use serde_json::{Map, Value, json};
@@ -13,13 +16,27 @@ use crate::{
     web::{BodyKind, Endpoint, Format},
 };
 
-#[derive(Clone, Copy)]
-pub(crate) struct Fields(pub &'static [Field], pub Option<&'static [&'static str]>);
+#[derive(Clone)]
+pub(crate) struct Fields {
+    pub model: &'static [Field],
+    pub projection: Option<&'static [&'static str]>,
+    pub nested: Arc<BTreeMap<&'static str, Fields>>,
+}
+
 impl Fields {
-    fn iter(self) -> impl Iterator<Item = &'static Field> {
-        self.0
-            .iter()
-            .filter(move |f| self.1.is_none_or(|selected| selected.contains(&f.name)))
+    pub fn new(model: &'static [Field]) -> Self {
+        Self {
+            model,
+            projection: None,
+            nested: Arc::default(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'static Field> + '_ {
+        self.model.iter().filter(|f| {
+            self.projection
+                .is_none_or(|selected| selected.contains(&f.name))
+        })
     }
 }
 
@@ -253,7 +270,7 @@ enum Shape<'a> {
     Action,
 }
 
-fn record(fields: Fields, shape: Shape<'_>) -> Value {
+fn record(fields: &Fields, shape: Shape<'_>) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for f in fields.iter() {
@@ -267,7 +284,19 @@ fn record(fields: Fields, shape: Shape<'_>) -> Value {
         if !include {
             continue;
         }
-        let mut schema = field_type(f, shape == Shape::Read);
+        let mut schema = if let Some(child) = fields.nested.get(f.name) {
+            if shape != Shape::Read {
+                continue;
+            }
+            let mut projected = record(child, Shape::Read);
+            // A required FK can still point at a row hidden by policy.
+            projected["type"] = json!(["object", "null"]);
+            projected["readOnly"] = true.into();
+            projected["title"] = f.label.into();
+            projected
+        } else {
+            field_type(f, shape == Shape::Read)
+        };
         if let Shape::Create(hidden) = shape
             && !hidden.contains(f.name)
             && f.readable
@@ -305,7 +334,7 @@ fn record(fields: Fields, shape: Shape<'_>) -> Value {
     object
 }
 
-fn page(fields: Fields) -> Value {
+fn page(fields: &Fields) -> Value {
     json!({
         "type":"object","additionalProperties":false,"required":["items","page","has_next"],
         "properties":{
@@ -429,7 +458,7 @@ impl Operation {
             ),
             Self::Service(api) => {
                 use crate::route::Output;
-                let schema = match api.output {
+                let schema = match &api.output {
                     Output::Json(generate) => generate(),
                     Output::Empty => return json!({"204":{"description":"No content"}}),
                     Output::List(fields) => page(fields),
@@ -456,10 +485,10 @@ impl Operation {
             Self::Logout | Self::Reset | Self::Confirm | Self::EmailConfirm | Self::Delete(_) => {
                 json!({"204":{"description":"No content"}})
             }
-            Self::List { fields, .. } => success("200", page(*fields)),
-            Self::Create(fields, _) => success("201", record(*fields, Shape::Read)),
+            Self::List { fields, .. } => success("200", page(fields)),
+            Self::Create(fields, _) => success("201", record(fields, Shape::Read)),
             Self::Detail(fields) | Self::Update(fields) | Self::Action(fields) => {
-                success("200", record(*fields, Shape::Read))
+                success("200", record(fields, Shape::Read))
             }
             #[cfg(feature = "images")]
             Self::CoverGet | Self::CoverUpload => success(
@@ -574,13 +603,13 @@ impl Operation {
             }
             Self::Create(fields, hidden) => {
                 operation["requestBody"] =
-                    body("application/json", record(*fields, Shape::Create(hidden)))
+                    body("application/json", record(fields, Shape::Create(hidden)))
             }
             Self::Update(fields) => {
-                operation["requestBody"] = body("application/json", record(*fields, Shape::Patch))
+                operation["requestBody"] = body("application/json", record(fields, Shape::Patch))
             }
             Self::Action(fields) => {
-                operation["requestBody"] = body("application/json", record(*fields, Shape::Action))
+                operation["requestBody"] = body("application/json", record(fields, Shape::Action))
             }
             #[cfg(feature = "images")]
             Self::CoverUpload => {

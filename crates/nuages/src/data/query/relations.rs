@@ -38,6 +38,14 @@ impl<M, S: Copy> Clone for Projection<'_, M, S> {
 }
 
 impl<M: Model> Query<M> {
+    // A related resource adds an IN list and two bound paging arguments
+    // after applying its own policy. Reserve room for those existing binds.
+    pub(crate) fn page_key_capacity(&self, dialect: Dialect) -> Result<usize> {
+        let mut sql = db::query("");
+        self.predicates(&mut sql, dialect)?;
+        batch_width(dialect, sql.bind_count() + 2)
+    }
+
     /// Select typed values without loading a full model. Private, write-only
     /// and omitted schema columns cannot be selected.
     pub fn project<S: Selection<M>>(&self, selection: S) -> Projection<'_, M, S> {
@@ -81,6 +89,15 @@ pub(super) fn reference<M: Model, T: Model>(
         return Err(Error::Invalid("relation"));
     }
     Ok(field)
+}
+
+impl<M: Model, R: Store + 'static> Column<M, R> {
+    pub(crate) fn references<T: Model>(self) -> bool
+    where
+        R: Relation<T>,
+    {
+        reference::<M, T>(self).is_ok()
+    }
 }
 
 impl<M, T> sealed::Columns for Column<M, T> {}
@@ -165,6 +182,16 @@ fn bind_limit(dialect: Dialect) -> usize {
         Dialect::Sqlite => 32_766,
         Dialect::Postgres | Dialect::MySql => usize::from(u16::MAX),
     }
+}
+
+fn batch_width(dialect: Dialect, reserved: usize) -> Result<usize> {
+    let width = bind_limit(dialect)
+        .saturating_sub(reserved)
+        .min(GROUP_BINDS);
+    if width == 0 {
+        return Err(Error::Invalid("query parameter limit"));
+    }
+    Ok(width)
 }
 
 async fn page<M: Model, T>(
@@ -332,12 +359,7 @@ impl Transaction {
         if ids.is_empty() {
             return Ok(grouped);
         }
-        let width = bind_limit(dialect)
-            .saturating_sub(sql.bind_count())
-            .min(GROUP_BINDS);
-        if width == 0 {
-            return Err(Error::Invalid("query parameter limit"));
-        }
+        let width = batch_width(dialect, sql.bind_count())?;
         let mut keys = ids.to_vec();
         keys.sort_unstable_by_key(|k| k.object_id());
         keys.dedup();
