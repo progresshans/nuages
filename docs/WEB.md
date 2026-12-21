@@ -259,6 +259,29 @@ P5는 [검색과 필터를 하나씩](../crates/nuages/src/resource/mod.rs) 보�
 - `Admin::read_only()`는 해당 관리자에 조회 경로만 설치한다. `Resource::read_only()`나 이름 있는 읽기 스키마를 사용하면 관리자도 조회만 허용한다.
 - 같은 화면을 직원들이 공유할 때는 `Policy::can_manage`에서 관리자 변경 권한만 더 좁힌다. 이 권한이 없으면 주소를 직접 입력하거나 폼을 다시 보내도 저장할 수 없다. 자동 페이지와 JSON의 변경도 막으려면 공통 `can_create`와 `allows`에 같은 업무 규칙을 적용한다.
 
+#### 앱 전용 관리자 화면과 JSON 내려받기
+
+관리자 목록에 `Resource::admin_page`로 이름 있는 조회 화면을 연결한다. 이 예에서 `/front/pages/daily/`는 앱이 등록한 `desk/daily.html`에 현재 한 페이지를 `page.items`, `page.page`, `page.has_next`로 전달한다. `/front/pages/download/?page=2`는 두 번째 페이지를 JSON 파일로 내려준다.
+
+```rust
+let desk = Resource::<Request>::new()
+    .name("clinic.front")
+    .read_only()
+    .admin(Admin::at("/front/").column(Request::TITLE))
+    .admin_page("daily", "오늘의 접수", |view| async move {
+        let rows = view.objects().page(view.page()?).await?;
+        view.template("desk/daily.html", rows)
+    })
+    .admin_page("download", "접수 내역 내려받기", |view| async move {
+        let rows = view.objects().page(view.page()?).await?;
+        Response::json_attachment("desk.json", rows)
+    });
+```
+
+- [진입 검사](../crates/nuages/src/resource/admin_page.rs)가 핸들러 호출 전에 직원 자격, `Policy::can_admin`과 등록한 조직의 현재 소속을 확인한다. `ListView::get`, `objects().page`, `objects().count`는 같은 읽기 스냅샷에서 행 범위를 유지한다. `get`과 목록의 각 항목에는 해당 사용자가 그 행에서 읽을 수 있는 관리자 열만 응답 이름으로 넣는다. 열을 생략하면 일반 관리자와 같이 읽을 수 있는 모델 열을 사용한다. 계산값과 편집 링크는 자동 추가하지 않는다.
+- 화면 이름은 한 경로 조각으로 쓰는 ASCII 영숫자와 `-`, `_`만 허용한다. 위 다운로드의 경로 이름은 `admin_front_page_download`다. 조직이 있는 주소를 `url_for_query`로 만들 때는 현재 `org`를 넘긴다. `page`와 `lang`만 받으며 자동 목록의 검색 조건을 상속하지 않는다. 추가 필터와 별도 집계의 공개 범위는 핸들러가 정한다.
+- 읽기 전용 관리자에서도 허용한다. POST 경로를 만들지 않고 API 전용 앱과 OpenAPI에서는 제외한다. JSON 파일 이름은 영숫자·`-`·`_`로 된 ASCII 기본 이름과 `.json` 확장자를 합해 최대 255바이트다. [화면과 파일 예제](../crates/nuages/tests/storage/admin/pages.rs), [조직별 권한 검사](../crates/nuages/tests/storage/organization_routes.rs)
+
 #### 변경 이력
 
 감사가 필수인 모델에 `Admin::at("/office/").history()`를 지정하고 `Policy::can_view_history(&self, actor)`에서 허용한 행만 `/office/{id}/history/`로 열 수 있다. 기본값은 거부다. 목록의 현재 권한, 조직과 대상의 공개 범위를 한 스냅샷에서 다시 확인한다. 조직이 기록되지 않은 과거 항목은 조직별 화면에 포함하지 않는다.

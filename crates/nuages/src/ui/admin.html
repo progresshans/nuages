@@ -6,6 +6,13 @@
   <h1>{{ heading or t("admin") }}</h1>
   {% if urls.add %}<a class="button" href="{{ urls.add|local_url }}">{{ ui.icon("pen") }}{{ t("add") }}</a>{% endif %}
 </div>
+{% if admin_pages %}
+<nav class="tools actions" aria-label="{{ t('admin') }}">
+  {% for screen in admin_pages %}
+  <a class="button secondary" href="{{ screen.url|local_url }}">{{ screen.label }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
 {% if results %}
 <section class="receipt" role="status" aria-labelledby="receipt-title">
   <h2 id="receipt-title">

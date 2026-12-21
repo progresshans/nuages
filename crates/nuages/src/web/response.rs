@@ -21,6 +21,29 @@ impl Response {
         ))
     }
 
+    /// Download a JSON response. Use an ASCII basename and a .json suffix.
+    /// The caller selects the authorized data and the page size.
+    pub fn json_attachment(name: &str, value: impl Serialize) -> Result<Self> {
+        let invalid = || Error::Invalid("JSON attachment name");
+        let stem = name.strip_suffix(".json").ok_or_else(invalid)?;
+        if stem.is_empty()
+            || name.len() > 255
+            || !stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(invalid());
+        }
+        let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+            .map_err(|_| invalid())?;
+        let mut response = Self::json(200, value)?;
+        response
+            .0
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, disposition);
+        Ok(response)
+    }
+
     pub fn empty() -> Self {
         Self(StatusCode::NO_CONTENT.into_response())
     }

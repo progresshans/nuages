@@ -356,7 +356,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx.url_for(name, &params)
     }
 
-    fn columns(
+    pub(super) fn columns(
         &self,
         actor: Option<&crate::auth::Actor>,
         admin: bool,
@@ -641,7 +641,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let db = read.connection();
         let rows = self.listed(db, ctx.actor(), &query, &inputs, page).await?;
         if !ctx.form {
-            return ctx.json(rows.project(self, ctx.actor()));
+            return ctx.json(rows.project(self, ctx.actor(), None));
         }
         let mut layout = self.layout(ctx)?;
         #[cfg(feature = "images")]
@@ -682,6 +682,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             self.present_summary(&mut layout, ctx, flag, db).await?;
         }
         drop(read);
+        if admin && !self.admin_pages.is_empty() {
+            layout["admin_pages"] = self.admin_links(ctx)?.into();
+        }
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
             layout["results"] = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
         }

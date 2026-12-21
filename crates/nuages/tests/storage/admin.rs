@@ -1,4 +1,5 @@
 //! A staff-only surface that shares policies with the public service.
+mod pages;
 use nuages::{Client, prelude::*};
 use serde_json::json;
 
@@ -27,6 +28,11 @@ impl Policy for Request {
             mask.hide(Self::NOTE);
         }
         mask
+    }
+    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
+        if self.accepted {
+            fields.hide(Self::NOTE);
+        }
     }
     fn can_admin(actor: &Actor) -> bool {
         actor.is_staff()
