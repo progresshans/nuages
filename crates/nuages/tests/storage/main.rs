@@ -3,6 +3,7 @@ mod comparisons;
 mod deadlines;
 #[cfg(feature = "sqlite")]
 mod defaults;
+mod drafts;
 mod expr_update;
 #[path = "../../../../examples/testing/isolated.rs"]
 mod isolated;

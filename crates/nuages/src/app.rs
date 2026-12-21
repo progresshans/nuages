@@ -27,6 +27,7 @@ use serde_json::Value;
 struct ModelPlan {
     rust_type: TypeId,
     rust_name: &'static str,
+    projectable: &'static [&'static str],
     policy_site: Option<TypeId>,
     fields: &'static [Field],
     register: fn(Migrations) -> Migrations,
@@ -76,6 +77,7 @@ impl Registry {
             ModelPlan {
                 rust_type: TypeId::of::<M>(),
                 rust_name: M::RUST_NAME,
+                projectable: M::COLUMNS,
                 policy_site: None,
                 fields: M::FIELDS,
                 register: Migrations::model::<M>,
@@ -544,6 +546,9 @@ impl Project {
         self.database.sqlite_path(&self.root).ok()
     }
 
+    /// Print a reviewable Rust declaration without creating a route, writing
+    /// source files, or granting access. A model with no web selection needs
+    /// an explicit field list on the derive before it can use schema!().
     pub fn schema(&self, name: &str) -> Result<String> {
         let mut matching = self
             .models
@@ -555,19 +560,61 @@ impl Project {
         if matching.next().is_some() {
             return Err(Error::MultipleObjects);
         }
-        let fields = info
+        let declared = info
             .fields
             .iter()
-            .filter(|f| f.readable)
-            .map(|f| f.name)
-            .collect::<Vec<_>>()
-            .join(", ");
-        if fields.is_empty() {
+            .any(|f| f.readable || f.create || f.update);
+        let fields: Vec<_> = info
+            .fields
+            .iter()
+            .filter(|f| {
+                if !info.projectable.contains(&f.column) || f.kind.is_ref() || f.from_actor {
+                    return false;
+                }
+                if declared {
+                    return f.readable;
+                }
+                // Suggestions for an unreviewed model are conservative. Names
+                // are only a drafting aid. Mark confidential fields private.
+                let normalized = f.name.to_ascii_lowercase().replace('_', "");
+                !matches!(f.kind, Kind::Document)
+                    && ![
+                        "password",
+                        "passwd",
+                        "passphrase",
+                        "token",
+                        "secret",
+                        "credential",
+                        "apikey",
+                        "privatekey",
+                        "salt",
+                        "hash",
+                    ]
+                    .iter()
+                    .any(|part| normalized.contains(part))
+            })
+            .collect();
+        if !fields.iter().any(|f| f.name == "id") {
             return Err(Error::Schema(format!(
-                "{label}: no readable schema declared"
+                "{label} needs a readable id before a schema can be drafted"
             )));
         }
+        if !declared {
+            let selected = fields
+                .iter()
+                .map(|f| {
+                    if f.kind.is_key() || f.kind == Kind::Revision {
+                        f.name.to_owned()
+                    } else {
+                        format!("{}(read_only)", f.name)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Ok(format!("#[schema(fields({selected}))]"));
+        }
         let ty = info.rust_name;
+        let fields = fields.iter().map(|f| f.name).collect::<Vec<_>>().join(", ");
         Ok(format!(
             "schema!({ty}View for {ty}, fields({fields}), read_only);"
         ))
