@@ -210,15 +210,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             let name = self.rules.name(f);
             let field = options.descriptor(f, false);
-            let decoded = if let Some(submitted) = input.get(name) {
-                // An optional secret cannot populate an edit control. A blank
-                // control keeps it. Explicit JSON null can still clear it.
-                if form && !create && !field.readable && field.nullable && submitted == "" {
-                    if options.required(false) {
-                        errors.push(FieldError::new(name, "required"));
-                    }
-                    continue;
+            let submitted = input.get(name);
+            // A write-only control starts blank. A missing control also means
+            // keep, even for a non-null boolean rendered by an older form.
+            // Access checks above still apply to every submitted key.
+            if form && !create && !field.readable && submitted.is_none_or(|v| v == "") {
+                if options.required(false) || extra.is_some_and(|form| form.confirms(name)) {
+                    errors.push(FieldError::new(name, "required"));
                 }
+                continue;
+            }
+            let decoded = if let Some(submitted) = submitted {
                 let trimmed;
                 let value = if options.trim
                     && let Some(text) = submitted.as_str()
@@ -293,6 +295,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let name = self.rules.name(model);
                 let f = &options.descriptor(model, false);
                 let confirmed = self.rules.inputs(create).is_some_and(|form| form.confirms(name));
+                let hidden_edit = !create && !f.readable;
+                let required = confirmed || if hidden_edit {
+                    options.required(false)
+                } else {
+                    !f.nullable && (f.kind != Kind::Bool || options.required(create))
+                };
                 let initial = if f.readable {
                     row.map(|m| m.value(f)).or_else(|| f.default_value())
                 } else {
@@ -305,7 +313,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         .and_then(Value::as_str)
                         .is_some_and(|text| text.contains(['\r', '\n']));
                 let widget = match f.kind {
-                    Kind::Bool if f.nullable || options.required(create) => "tristate",
+                    Kind::Bool if hidden_edit || f.nullable || options.required(create) => "tristate",
                     Kind::Bool => "checkbox",
                     _ if !f.readable => "password",
                     Kind::Document => "textarea",
@@ -315,9 +323,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let mut field = json!({
                     "name":name, "widget":widget, "label":(f.label!=name).then_some(f.label),
                     "initial":initial, "nullable":f.nullable && !confirmed, "write_only":!f.readable,
-                    // A browser sends blank controls explicitly. Only an
-                    // omitted key lets the database supply a default.
-                    "required":confirmed || (!f.nullable && (f.kind!=Kind::Bool || options.required(create))),
+                    "required":required, "keep_if_blank":hidden_edit && !required,
                 });
                 if f.literal_default.is_some() && f.readable {
                     field["defaulted"] = true.into();

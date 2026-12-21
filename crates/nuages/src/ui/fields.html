@@ -4,7 +4,7 @@
 {% set value = values[name] %}
 {% set issues = errors|selectattr('path')|selectattr('path.0', 'equalto', name) if errors else [] %}
 {% set password_help = name == 'password' and kind in ['signup','confirm'] and min_password %}
-{% set keep = field.write_only and field.nullable and kind in ['edit', 'change'] %}
+{% set keep = field.keep_if_blank and kind in ['edit', 'change'] %}
 {% set keep_help = keep and field.widget != 'tristate' %}
 {% set attrs -%}
 id="{{ id }}" name="{{ name }}"{% if field.placeholder %} placeholder="{{ field.placeholder }}"{% endif %}{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help %} aria-describedby="{{ id }}-info"{% endif %}

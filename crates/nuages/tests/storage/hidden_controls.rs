@@ -24,7 +24,7 @@ struct Settings {
     confirmed: bool,
     internal: bool,
     reviewed: Option<bool>,
-    #[column(default = 53618)]
+    #[column(default = 5361813920849217)]
     number: i64,
     #[column(default = "private-default")]
     pin: String,
@@ -57,15 +57,19 @@ fn controls() -> Schema<Settings> {
     )
 }
 
+fn selector<'a>(html: &'a str, name: &str) -> &'a str {
+    html.split("<select ")
+        .skip(1)
+        .filter_map(|s| s.split_once("</select>"))
+        .map(|(body, _)| body)
+        .find(|s| s.contains(&format!(r#"name="{name}""#)))
+        .unwrap()
+}
+
 fn check_keep(html: &str) {
     for name in ["confirmed", "restricted", "reviewed"] {
-        let select = html
-            .split("<select ")
-            .skip(1)
-            .filter_map(|s| s.split_once("</select>"))
-            .map(|(body, _)| body)
-            .find(|s| s.contains(&format!("name=\"{name}\"")))
-            .unwrap();
+        let select = selector(html, name);
+        assert!(!select.contains(" required"));
         assert!(select.contains("Keep current value"));
         assert!(
             !select.contains("value=\"1\" selected") && !select.contains("value=\"0\" selected")
@@ -75,8 +79,8 @@ fn check_keep(html: &str) {
         "private-default",
         "stored-pin",
         "submitted-pin",
-        "53618",
-        "98521",
+        "5361813920849217",
+        "9852174136594201",
     ] {
         assert!(!html.contains(secret));
     }
@@ -124,9 +128,15 @@ async fn editing_visible_fields_preserves_write_only_controls_until_explicitly_c
         )
         .await?
         .expect_status(200);
-    let created=client.post_json("/api/settings/",json!({
-        "title":"Original","listed":true,"confirmed":true,"restricted":true,"reviewed":true,"number":"98521","pin":"stored-pin"
-    })).await?.expect_status(201).json()?;
+    let data = json!({
+        "title":"Original","listed":true,"confirmed":true,"restricted":true,
+        "reviewed":true,"number":"9852174136594201","pin":"stored-pin"
+    });
+    let created = client
+        .post_json("/api/settings/", data)
+        .await?
+        .expect_status(201)
+        .json()?;
     assert_eq!(
         created,
         json!({"id":"1","title":"Original","listed":true,"version":1})
@@ -198,6 +208,12 @@ async fn editing_visible_fields_preserves_write_only_controls_until_explicitly_c
         ["confirmed", "internal", "reviewed", "number", "pin"]
     );
     let confirm = "/confirm/1/edit/";
+    let required = client.get(confirm).await?.expect_status(200);
+    for name in ["confirmed", "reviewed"] {
+        let select = selector(required.text()?, name);
+        assert!(select.contains(" required"));
+        assert!(!select.contains("Keep current value"));
+    }
     for fields in [
         &[("title", "Missing"), ("version", "4")][..],
         &[
@@ -241,6 +257,16 @@ async fn editing_visible_fields_preserves_write_only_controls_until_explicitly_c
         current,
         json!({"id":"1","title":"Locked","listed":false,"version":5})
     );
+    // JSON still distinguishes invalid empty strings from explicit NULL.
+    client
+        .patch_json("/api/settings/1/", json!({"version":5,"restricted":""}))
+        .await?
+        .expect_status(422);
+    client
+        .patch_json("/api/settings/1/", json!({"version":5,"reviewed":null}))
+        .await?
+        .expect_status(200);
+    assert_eq!(site.audit("settings", 1).await?[4].fields, ["reviewed"]);
     site.close().await;
     Ok(())
 }
