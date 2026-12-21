@@ -1,0 +1,92 @@
+//! Evaluate submissions before the event. Admission inventory and badge
+//! check-in belong to the separate Talk service.
+use super::{Event, editor, schedule_staff};
+use nuages::prelude::*;
+
+const APPROVE: Action = Action::named("agenda.approve");
+const REJECT: Action = Action::named("agenda.reject");
+
+#[derive(Model)]
+#[model(name = "agenda.Presentation", table = "agenda_presentation", audit = Required)]
+#[schema(fields(id, event(create_only), title, speaker, status(read_only), version))]
+pub struct Presentation {
+    pub id: Key<Self>,
+    #[column(label = "행사", on_delete = Restrict)]
+    pub event: Ref<Event>,
+    #[column(label = "발표 제목", max_len = 120)]
+    pub title: String,
+    #[column(label = "발표자", max_len = 80)]
+    pub speaker: String,
+    #[column(label = "심사 상태", max_len = 16, default = "pending")]
+    pub status: String,
+    pub version: Revision,
+}
+
+impl Policy for Presentation {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(schedule_staff) {
+            Filter::all()
+        } else {
+            Filter::none()
+        }
+    }
+    fn can_admin(actor: &Actor) -> bool {
+        schedule_staff(actor)
+    }
+    fn can_view_history(&self, actor: &Actor) -> bool {
+        schedule_staff(actor)
+    }
+    fn can_manage(actor: &Actor) -> bool {
+        editor(actor)
+    }
+    fn can_create(actor: &Actor) -> bool {
+        editor(actor)
+    }
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        editor(actor)
+            && self.status == "pending"
+            && matches!(action, Action::Edit | APPROVE | REJECT)
+    }
+}
+
+#[cfg(feature = "html")]
+schema!(Picker for Event, fields(id, title), read_only);
+
+pub(super) fn resource() -> Resource<Presentation> {
+    let submissions = Resource::new()
+        .name("agenda.presentations")
+        .api("/api/presentations/")
+        .search(Presentation::TITLE)
+        .action(APPROVE, "approve", |_| {
+            Ok(vec![Presentation::STATUS.set("approved".into())])
+        })
+        .action(REJECT, "reject", |_| {
+            Ok(vec![Presentation::STATUS.set("rejected".into())])
+        })
+        .notify(APPROVE);
+    #[cfg(feature = "html")]
+    let submissions = submissions.pages("/presentations/").admin(
+        Admin::at("/admin/presentations/")
+            .column(Presentation::TITLE)
+            .column(Presentation::SPEAKER)
+            .column(Presentation::EVENT)
+            .column(Presentation::STATUS)
+            .search(Presentation::TITLE)
+            .search(Presentation::SPEAKER)
+            .filter(Presentation::STATUS)
+            .sortable(Presentation::TITLE)
+            .history()
+            .relation(
+                Presentation::EVENT,
+                Resource::<Event>::new().schema::<Picker>(),
+                Event::TITLE,
+            )
+            .action(APPROVE)
+            .bulk_action(APPROVE)
+            .action_label("승인")
+            .action(REJECT)
+            .atomic_bulk_action(REJECT)
+            .action_label("반려"),
+    );
+    submissions
+}
