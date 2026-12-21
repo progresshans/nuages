@@ -56,3 +56,47 @@ async fn fresh_provider_proof_is_not_a_password_and_key_consumption_is_atomic() 
     local(&app, "Octo", &new).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_issuing_site_reports_the_key_and_other_browser_accounts_survive_recovery()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = Mock::new().await?;
+    let app = start(root.path(), server.accounts(), false).await?;
+    let auth = app.auth()?;
+    let password = token()?;
+    auth.create_user("Owner", &password).await?;
+    auth.create_user("Other", &password).await?;
+    let guest = auth.session(None).await?;
+    let owner = auth.login(&guest, "Owner", &password).await?;
+    let original = auth.access(ORIGIN, &owner);
+    let moved = auth.access("https://moved.example.test", &owner);
+    let key = original.rotate_key(Some(&password)).await?;
+    assert_eq!(json!(original.methods().await?)["has_recovery_key"], true);
+    assert_eq!(json!(moved.methods().await?)["has_recovery_key"], false);
+    let next = token()?;
+    assert!(matches!(
+        moved.recover(&key, &next, &next).await,
+        Err(Error::Validation(_))
+    ));
+    let mut other = local(&app, "Other", &password).await?;
+    let csrf = other.csrf().await?;
+    let result = other
+        .post_json(
+            "/api/auth/recover/",
+            json!({
+                "recovery_key":key,"password":next,"password_confirm":next
+            }),
+        )
+        .await?
+        .expect_status(204);
+    assert!(result.header("set-cookie").is_none());
+    let active = other.get(SESSION).await?.json()?;
+    assert!(active["csrf"] == csrf && active["user"]["username"] == "Other");
+    assert!(auth.existing_session(owner.token()).await?.is_none());
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nuages_social_recovery_site")
+        .fetch_one(auth.pool.sqlite())
+        .await?;
+    assert_eq!(count, 0);
+    Ok(())
+}

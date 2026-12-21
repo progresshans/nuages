@@ -21,6 +21,9 @@
   <section class="new-key" aria-labelledby="save-key">
     <h2 id="save-key">{{ t("save_key") }}</h2>
     <p id="save-key-help">{{ t("save_key_help") }}</p>
+    {% if user %}
+    <p class="account-email">{{ t("email" if email_login else "username") }} · <bdi>{{ methods.verified_email if email_login else user.username }}</bdi></p>
+    {% endif %}
     <code tabindex="0" dir="ltr" translate="no" aria-describedby="save-key-help">{{ recovery_key }}</code>
     {% if urls.methods %}<a href="{{ urls.methods|local_url }}">{{ t("key_saved") }} {{ ui.icon("next") }}</a>{% endif %}
   </section>

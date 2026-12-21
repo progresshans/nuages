@@ -133,6 +133,12 @@ async fn social_signup_can_add_a_password_and_recover_through_the_rendered_forms
     .await?
     .expect_status(201);
     let first = issued_key(&joined)?;
+    let save = joined
+        .text()?
+        .split_once(r#"aria-labelledby="save-key""#)
+        .unwrap()
+        .1;
+    assert!(save.split_once("</section>").unwrap().0.contains(USERNAME));
     assert_eq!(
         browser.get(SESSION).await?.json()?["user"]["username"],
         USERNAME

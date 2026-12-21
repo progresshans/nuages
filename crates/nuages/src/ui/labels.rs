@@ -189,8 +189,8 @@ fn text(key: &str, english: bool) -> &str {
         "recovery_key" => ("복구 키", "Recovery key"),
         "save_key" => ("복구 키를 보관하세요", "Save your recovery key"),
         "save_key_help" => (
-            "이 키는 지금 한 번만 표시됩니다. 다른 사람과 공유하지 말고 안전한 곳에 오프라인으로 보관하세요.",
-            "This is the only time you’ll see this key. Keep it somewhere safe offline and never share it.",
+            "이 키는 한 번만 표시됩니다. 복구 후 로그인할 때 쓸 아래 계정 정보와 함께 안전한 곳에 보관하세요.",
+            "This key appears only once. Store it privately along with the sign-in ID shown below. You’ll need that ID after recovery.",
         ),
         "key_saved" => ("키를 보관했습니다", "I’ve saved my key"),
         "issue_key" => ("복구 키 발급", "Generate recovery key"),

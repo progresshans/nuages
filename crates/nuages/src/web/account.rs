@@ -332,19 +332,23 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
                     )
                     .await?
             };
-            let response = if ctx.form {
-                login_page(ctx)?
-            } else {
-                Response::empty()
-            };
-            // All sessions of the changed account have been revoked. Do not
-            // sign a different account out of a shared browser.
-            if ctx.actor().is_some_and(|actor| actor.id == changed) {
-                response.cookie(&auth::cookie_value(None, ctx.state.secure))
-            } else {
-                Ok(response)
-            }
+            after_change(ctx, changed)
         }
+    }
+}
+
+// Only the changed account has been revoked. Do not discard a different
+// user's cookie when recovering on a shared computer.
+pub(super) fn after_change(ctx: &Context, changed: i64) -> Result<Response> {
+    let response = if ctx.form {
+        login_page(ctx)?
+    } else {
+        Response::empty()
+    };
+    if ctx.actor().is_some_and(|actor| actor.id == changed) {
+        response.cookie(&auth::cookie_value(None, ctx.state.secure))
+    } else {
+        Ok(response)
     }
 }
 

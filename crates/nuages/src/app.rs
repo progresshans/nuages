@@ -474,7 +474,12 @@ impl App {
             }
             #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
             if accounts.social_providers().next().is_some() {
-                migrations = migrations.module("social_access", crate::auth::social::ACCESS_SCHEMA);
+                migrations = migrations
+                    .module("social_access", crate::auth::social::ACCESS_SCHEMA)
+                    .module(
+                        "social_recovery_site",
+                        crate::auth::social::RECOVERY_SITE_SCHEMA,
+                    );
             }
             web::register_accounts(&mut reg.endpoints, accounts, html);
         }

@@ -87,6 +87,7 @@ pub(super) async fn page(
     view["user"] = json!(session.actor());
     view["csrf"] = session.csrf().into();
     view["min_password"] = auth.config().minimum_password_chars().into();
+    view["email_login"] = auth.config().email_login().into();
     view["methods"] = json!(methods);
     for (index, provider) in methods.providers.iter().enumerate() {
         let slug = provider.slug;
@@ -135,13 +136,14 @@ async fn apply(ctx: &Context, step: MethodStep) -> Result<Response> {
         }
         MethodStep::Recover => {
             input::only(&ctx.data, &["recovery_key", "password", "password_confirm"])?;
-            access
+            let changed = access
                 .recover(
                     required("recovery_key")?,
                     required("password")?,
                     required("password_confirm")?,
                 )
                 .await?;
+            return account::after_change(ctx, changed);
         }
     }
     let response = if ctx.form {
