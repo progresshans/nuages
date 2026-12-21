@@ -1,6 +1,7 @@
 //! Exercise only the public storage API from an application crate.
 mod comparisons;
 mod expr_update;
+mod nested;
 mod query_flow;
 #[cfg(feature = "sqlite")]
 mod routes;

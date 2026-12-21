@@ -309,6 +309,52 @@ impl DerefMut for Tx {
 }
 
 impl Tx {
+    // The SQLx transaction owns the outer BEGIN/COMMIT. Issue the three
+    // nested controls as text on that same connection, so dropping SQLx's
+    // transaction still rolls back everything even with an open savepoint.
+    async fn control(&mut self, verb: &'static str, depth: u32) -> SqlResult<()> {
+        use sqlx::Executor;
+        let sql = sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{verb} nuages_sp_{depth}")));
+        match &mut self.0 {
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(c) => c.inner().execute(sql).await.map(drop),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(c) => c.inner().execute(sql).await.map(drop),
+            #[cfg(feature = "mysql")]
+            Conn::MySql(c) => c.inner().execute(sql).await.map(drop),
+        }
+    }
+
+    pub(crate) async fn savepoint(&mut self, depth: u32) -> SqlResult<()> {
+        self.control("SAVEPOINT", depth).await
+    }
+
+    pub(crate) async fn release(&mut self, depth: u32) -> SqlResult<()> {
+        self.control("RELEASE SAVEPOINT", depth).await
+    }
+
+    pub(crate) async fn rollback_to(&mut self, depth: u32) -> SqlResult<()> {
+        self.control("ROLLBACK TO SAVEPOINT", depth).await?;
+        self.release(depth).await
+    }
+
+    /// A swallowed statement error can leave PostgreSQL aborted (COMMIT
+    /// then reports a successful ROLLBACK), or InnoDB outside a transaction.
+    /// Verify the transaction still accepts work before committing callbacks.
+    pub(crate) async fn check_for_hooks(&mut self) -> SqlResult<()> {
+        match self.dialect() {
+            Dialect::Sqlite => Ok(()),
+            Dialect::Postgres => {
+                super::query("SELECT 1").execute(self).await?;
+                Ok(())
+            }
+            Dialect::MySql => {
+                self.savepoint(0).await?;
+                self.release(0).await
+            }
+        }
+    }
+
     async fn finish(self, commit: bool) -> SqlResult<()> {
         match self.0 {
             #[cfg(feature = "sqlite")]
