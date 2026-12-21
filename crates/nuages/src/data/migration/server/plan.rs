@@ -74,6 +74,7 @@ pub(super) enum Target {
     Transform {
         edit: Edit,
         column: Column,
+        primary: Kind,
     },
 }
 
@@ -281,6 +282,14 @@ impl Plan {
 }
 
 impl Step {
+    pub fn edited_key_kind(&self) -> Option<Kind> {
+        match &self.target {
+            Target::Transform { primary, .. } => Some(*primary),
+            Target::Foreign { link, .. } => Some(link.primary),
+            _ => None,
+        }
+    }
+
     pub fn added_reference(&self) -> Option<&Link> {
         match &self.target {
             Target::Foreign { link, .. } if link.adding => Some(link),
@@ -322,6 +331,7 @@ impl Step {
         let Target::Transform {
             edit: Edit::Copy { from, to },
             column,
+            ..
         } = &self.target
         else {
             return None;
@@ -343,18 +353,21 @@ impl Step {
         Some((update, check))
     }
 
-    pub fn copy_error(&self, migration: i64, row: i64) -> Error {
+    pub fn verify_copy(&self, migration: i64, mismatch: Option<crate::db::Row>) -> Result<()> {
+        let Some(row) = mismatch else { return Ok(()) };
         let Target::Transform {
             edit: Edit::Copy { from, to },
+            primary,
             ..
         } = &self.target
         else {
-            return Error::Internal;
+            return Err(Error::Internal);
         };
-        Error::Schema(format!(
-            "migration {migration} found a row copy mismatch on {} at id {row}. Reconcile {from} and {to} before retrying",
+        let id = super::super::diagnostic_id(&row, 0, *primary)?;
+        Err(Error::Schema(format!(
+            "migration {migration} found a row copy mismatch on {} at id {id}. Reconcile {from} and {to} before retrying",
             self.table
-        ))
+        )))
     }
 
     pub fn statements(&self, dialect: Dialect) -> impl Iterator<Item = String> {
@@ -703,6 +716,7 @@ fn transform(
     let target = Target::Transform {
         edit: edit.clone(),
         column: column.clone(),
+        primary: t.column("id")?.kind,
     };
     let (definition, check) = definition(dialect, t, column)?;
     let checked = check.is_some();

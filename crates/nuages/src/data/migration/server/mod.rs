@@ -301,12 +301,13 @@ impl Plan {
                     text.push_str("-- Stop if any orphan row is found.\n");
                 }
                 if self.dialect == Dialect::MySql
-                    && matches!(
-                        step.target,
-                        Target::Transform { .. } | Target::Foreign { .. }
-                    )
+                    && let Some(primary) = step.edited_key_kind()
                 {
-                    text.push_str("-- Preserve current AUTO_INCREMENT and stamp the verified catalog at apply time.\n");
+                    text.push_str(if primary == crate::data::Kind::Key {
+                        "-- Preserve current AUTO_INCREMENT and stamp the verified catalog at apply time.\n"
+                    } else {
+                        "-- Keep existing UUIDs and stamp the verified catalog at apply time.\n"
+                    });
                 }
                 if let Some((_, _, value)) = step.backfill(self.dialect) {
                     text.push_str(&format!(

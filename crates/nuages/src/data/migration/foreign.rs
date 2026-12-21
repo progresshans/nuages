@@ -26,7 +26,6 @@ pub(super) fn transform(
         _ => return Err(invalid()),
     };
     if before.scope.is_some()
-        || before.column("id")?.kind != Kind::Key
         || before
             .unique
             .iter()
@@ -68,6 +67,7 @@ pub(super) fn transform(
 
 pub(super) struct Link {
     pub table: String,
+    pub primary: Kind,
     pub column: String,
     pub parent: String,
     pub adding: bool,
@@ -86,6 +86,7 @@ impl Migration {
         let new = table.column(column)?;
         Ok(Some(Link {
             table: table.name.clone(),
+            primary: table.column("id")?.kind,
             column: column.clone(),
             parent: new
                 .target
@@ -112,10 +113,12 @@ impl Link {
         )
     }
 
-    pub fn orphan(&self, id: i64) -> Error {
-        Error::Schema(format!(
+    pub fn verify(&self, orphan: Option<crate::db::Row>) -> Result<()> {
+        let Some(row) = orphan else { return Ok(()) };
+        let id = super::diagnostic_id(&row, 0, self.primary)?;
+        Err(Error::Schema(format!(
             "orphan row for FOREIGN KEY {}.{} -> {}.id (row id {id}). Repair the reference and retry the migration",
             self.table, self.column, self.parent
-        ))
+        )))
     }
 }

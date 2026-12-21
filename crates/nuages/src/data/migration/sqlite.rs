@@ -186,12 +186,11 @@ impl Migration {
     }
 
     async fn preflight(&self, conn: &mut SqliteConnection) -> Result<()> {
-        if let Some(link) = self.foreign_key()?.filter(|link| link.adding)
-            && let Some(id) = sqlx::query_scalar(AssertSqlSafe(link.probe()))
+        if let Some(link) = self.foreign_key()?.filter(|link| link.adding) {
+            let orphan = sqlx::query(AssertSqlSafe(link.probe()))
                 .fetch_optional(&mut *conn)
-                .await?
-        {
-            return Err(link.orphan(id));
+                .await?;
+            link.verify(orphan.map(crate::db::Row::Sqlite))?;
         }
         for check in self.checks(Dialect::Sqlite, false)? {
             let conflict = sqlx::query(AssertSqlSafe(check.sql.as_str()))

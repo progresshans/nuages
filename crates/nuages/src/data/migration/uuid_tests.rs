@@ -1,5 +1,7 @@
 //! A new UUID table can refer to an existing integer table and vice versa.
 //! Neither direction changes the identity of an existing row.
+pub(super) mod edits;
+
 use super::{Migrations, Upgrade};
 use crate::{
     Error, Result,
@@ -144,14 +146,17 @@ fn uuid_index_edits_are_distinct_from_column_rewrites() -> Result<()> {
     let initial = Migrations::new(dir.path()).model::<Named>();
     initial.make()?;
     let wide = Migrations::new(dir.path()).model::<Wider>();
-    assert!(matches!(
-        wide.make_with(&[Upgrade::widen::<Wider>("title")]),
-        Err(Error::Schema(_))
-    ));
     let indexed = Migrations::new(dir.path()).model::<Indexed>();
-    assert!(initial.make()?.is_none());
     assert!(indexed.make()?.is_some());
     assert!(indexed.make()?.is_none());
+    // Changing an indexed column's rules requires dropping that key first.
+    assert!(wide.make_with(&[Upgrade::widen::<Wider>("title")]).is_err());
+    initial.make()?;
+    assert!(
+        wide.make_with(&[Upgrade::widen::<Wider>("title")])?
+            .is_some()
+    );
+    assert!(wide.make()?.is_none());
     Ok(())
 }
 
