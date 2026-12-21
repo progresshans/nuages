@@ -45,6 +45,7 @@ pub(crate) struct Registry {
     pub requires_accounts: bool,
     pub jobs: bool,
     pub commands: bool,
+    audit_scopes: bool,
     #[cfg(feature = "images")]
     pub command_image: Option<TypeId>,
     #[cfg(feature = "images")]
@@ -130,6 +131,14 @@ impl App {
         self.registry.requires_accounts = true;
         self
     }
+    /// Record the organization used by each audited operation. This adds
+    /// a separate table, so run migrations make and apply when enabling it.
+    /// Old events remain readable as [crate::AuditScope::Legacy].
+    pub fn audit_scopes(mut self) -> Self {
+        self.registry.audit_scopes = true;
+        self
+    }
+
     /// Store an optional image with a typed service record. Like a web
     /// cover it is linked atomically and requires explicit read authority.
     /// An owner must be deleted explicitly so its image can be retired.
@@ -355,7 +364,7 @@ impl App {
         }
         // Only apps using a UUID and an effect ledger need the mapping.
         // Model primary and foreign keys always store the UUID itself.
-        let audit = reg.commands || reg.models.values().any(|m| m.audit);
+        let audit = reg.commands || reg.audit_scopes || reg.models.values().any(|m| m.audit);
         #[cfg(feature = "images")]
         let attachments = !reg.image_options.is_empty();
         #[cfg(not(feature = "images"))]
@@ -370,6 +379,9 @@ impl App {
         }
         if audit {
             migrations = migrations.module("audit", effects::AUDIT_SCHEMA);
+        }
+        if reg.audit_scopes {
+            migrations = migrations.module("audit_scope", effects::scope::SCHEMA);
         }
         if reg.jobs {
             migrations = migrations.module("outbox", effects::JOB_SCHEMA);
@@ -449,6 +461,7 @@ impl App {
                 api,
                 jobs: reg.jobs,
                 commands: reg.commands,
+                audit_scopes: reg.audit_scopes,
                 #[cfg(feature = "images")]
                 command_image: reg.command_image,
                 #[cfg(feature = "html")]
@@ -469,6 +482,7 @@ pub(crate) struct Definition {
     pub title: String,
     pub storage: Arc<HashSet<TypeId>>,
     pub commands: bool,
+    audit_scopes: bool,
     #[cfg(feature = "images")]
     pub command_image: Option<TypeId>,
     pub catalog: Catalog,
@@ -718,6 +732,22 @@ impl std::ops::Deref for Runtime {
     }
 }
 impl Runtime {
+    pub(crate) fn audit_scope(
+        &self,
+        selected: Option<(&'static str, ObjectId)>,
+    ) -> effects::AuditScope {
+        if !self.audit_scopes {
+            return effects::AuditScope::Legacy;
+        }
+        match selected {
+            None => effects::AuditScope::Unscoped,
+            Some((table, key)) => effects::AuditScope::Organization {
+                table: table.into(),
+                key,
+            },
+        }
+    }
+
     #[cfg(feature = "html")]
     pub fn render(&self, name: &str, data: &Value, status: u16) -> Result<Response> {
         let html = self
@@ -745,7 +775,13 @@ impl Application {
     /// Operator-side history lookup. Only expose this to a caller after
     /// enforcing the application's policy for audit access.
     pub async fn audit(&self, resource: &str, id: i64) -> Result<Vec<effects::AuditEntry>> {
-        effects::history(&self.state.pool, resource, ObjectId::Integer(Key::new(id)?)).await
+        effects::history(
+            &self.state.pool,
+            resource,
+            ObjectId::Integer(Key::new(id)?),
+            self.state.audit_scopes,
+        )
+        .await
     }
 
     /// Operator-side audit lookup for a model-specific integer or UUID key.
@@ -755,7 +791,13 @@ impl Application {
         resource: &str,
         id: impl RecordKey<M>,
     ) -> Result<Vec<effects::AuditEntry>> {
-        effects::history(&self.state.pool, resource, id.object_id()).await
+        effects::history(
+            &self.state.pool,
+            resource,
+            id.object_id(),
+            self.state.audit_scopes,
+        )
+        .await
     }
     pub fn jobs(&self) -> Option<Jobs> {
         self.state.jobs.then(|| Jobs(self.state.pool.clone()))

@@ -97,6 +97,21 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 )),
             );
         }
+        "audit_scope" if source.trim() == effects::scope::SCHEMA.trim() => {
+            table(
+                "nuages_audit_scope",
+                format!(
+                    "audit_id BIGINT PRIMARY KEY,
+                     root_table {text},
+                     organization_key VARCHAR(36),
+                     FOREIGN KEY (audit_id) REFERENCES nuages_audit(id) ON DELETE RESTRICT,
+                     CHECK ((root_table IS NULL AND organization_key IS NULL) OR
+                            (root_table IS NOT NULL AND CHAR_LENGTH(root_table)>0 AND
+                             organization_key IS NOT NULL AND CHAR_LENGTH(organization_key)>0))"
+                ),
+                None,
+            );
+        }
         "outbox" if source.trim() == effects::JOB_SCHEMA.trim() => {
             // Keep unbounded action and resource labels. InnoDB can index
             // the fixed-size identity even when their combined text cannot

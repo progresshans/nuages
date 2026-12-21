@@ -296,6 +296,13 @@ async fn command(app: &Application, _root: &Path, team: Key<Team>, seat: Key<Sea
     assert_eq!(*log.lock().unwrap(), ["confirmed"]);
     let audit = app.audit(Seat::NAME, seat.get()).await?;
     assert_eq!(audit.len(), 1);
+    assert_eq!(
+        audit[0].scope,
+        AuditScope::Organization {
+            table: Team::TABLE.into(),
+            key: team.into()
+        }
+    );
     assert_eq!(audit[0].request_id, request);
     assert_eq!(audit[0].action, "confirmed");
     let jobs = app.jobs().unwrap();

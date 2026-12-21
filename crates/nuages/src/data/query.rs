@@ -189,8 +189,8 @@ impl<M: Model> Order<M> {
 /// differ between models. Match the registered target table, not just an id.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Scope {
-    table: &'static str,
-    key: ObjectId,
+    pub(super) table: &'static str,
+    pub(super) key: ObjectId,
 }
 
 impl Scope {

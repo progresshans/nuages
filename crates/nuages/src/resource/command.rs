@@ -183,7 +183,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             fields: &fields,
             revision: rev.map(|n| n.get()),
         }
-        .record(&mut tx, M::AUDIT_REQUIRED, notify)
+        .record(
+            &mut tx,
+            M::AUDIT_REQUIRED,
+            notify,
+            ctx.state.audit_scope(None),
+        )
         .await?;
         // A transition may legitimately move the item out of the writer's
         // read scope. Never undo it or expose the post-transition values.

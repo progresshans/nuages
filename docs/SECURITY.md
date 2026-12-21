@@ -82,7 +82,17 @@ SQLite는 쓰기 예약 후 권한을 다시 읽는다. PostgreSQL과 MySQL에�
 
 ## P11 계정과 조직별 업무 권한
 
-**현재 경계** · [자동 리소스](../crates/nuages/src/resource/command.rs)는 변경 명령에서 주체와 행을 재확인한다. [Shop](../examples/shop/src/orders.rs)은 회원 자격과 업무별 허용 여부를 앱이 확인하고 `cmd.record`를 호출한다. [기본 감사](../crates/nuages/src/effects.rs)는 리소스와 대상 키를 기준으로 남기며 조직 키를 별도 열에 보존하지 않는다. 앱에서 수동으로 요청한 감사와 프레임워크가 강제하는 감사를 구분한다.
+**현재 경계** · [자동 리소스](../crates/nuages/src/resource/command.rs)는 변경 명령에서 주체와 행을 재확인한다. [Shop](../examples/shop/src/orders.rs)은 회원 자격과 업무별 허용 여부를 앱이 확인하고 `cmd.record`를 호출한다. [기본 감사](../crates/nuages/src/effects.rs)는 리소스와 대상 키를 기준으로 남긴다. 조직 구분이 필요하면 `App::audit_scopes()`를 사용한다. 앱에서 수동으로 요청한 감사와 프레임워크가 강제하는 감사를 구분한다.
+
+[조직 감사](../crates/nuages/src/effects/scope.rs)는 기존 감사 원본과 연결된 별도 테이블을 추가한다. 기존 앱은 `migrations make`와 `plan`으로 `audit_scope` 모듈을 확인한 뒤 적용한다. `Command::record`는 같은 트랜잭션에서 확인한 대상과 선택한 조직을 기록한다. API의 요청 본문에서 감사용 조직 값을 받지 않는다.
+
+| `AuditEntry.scope` | 의미 |
+| --- | --- |
+| `AuditScope::Legacy` | 수집 이전이거나 수집을 사용하지 않아 조직을 알 수 없음 |
+| `AuditScope::Unscoped` | 수집을 켠 상태에서 조직을 선택하지 않은 명령 |
+| `AuditScope::Organization { table, key }` | 실행 당시 조직 루트 테이블과 정수 또는 UUID 키 |
+
+과거 행을 현재 소속으로 추측해 채우지 않는다. 조직 감사가 실패하면 같은 명령의 업무 변경·감사·알림 대기가 모두 취소된다. [기존 기록과 재시작 검사](../crates/nuages/tests/storage/audit_scope.rs)처럼 조직을 기록하는 일과 사용자의 회원 자격을 확인하는 일은 별도다.
 
 다음은 **목표**다.
 

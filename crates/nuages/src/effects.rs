@@ -1,6 +1,9 @@
 //! The caller owns the write transaction. Successful audits and event creation
 //! have exactly the same visibility as the model change.
+pub(crate) mod scope;
 pub(crate) mod target;
+
+pub use scope::AuditScope;
 
 pub(crate) use target::UUID_SCHEMA;
 
@@ -54,7 +57,13 @@ pub(crate) struct Event<'a> {
 }
 
 impl Event<'_> {
-    pub(crate) async fn record(&self, conn: &mut Conn, audit: bool, notify: bool) -> Result<()> {
+    pub(crate) async fn record(
+        &self,
+        conn: &mut Conn,
+        audit: bool,
+        notify: bool,
+        scope: AuditScope,
+    ) -> Result<()> {
         if !audit && !notify {
             return Ok(());
         }
@@ -68,16 +77,18 @@ impl Event<'_> {
         };
         let object = target::register(conn, self.id).await?;
         if audit {
-            db::query("INSERT INTO nuages_audit(request_id,actor_id,resource,object_id,action,changed_fields,version)
-                         VALUES (?, ?, ?, ?, ?, ?, ?)")
-                .bind(self.request_id)
-                .bind(self.actor)
-                .bind(self.resource)
-                .bind(object)
-                .bind(self.action)
-                .bind(serde_json::to_string(self.fields)?)
-                .bind(self.revision)
-                .execute(&mut *conn).await?;
+            let insert = db::query(
+                "INSERT INTO nuages_audit(request_id,actor_id,resource,object_id,action,changed_fields,version)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(self.request_id)
+            .bind(self.actor)
+            .bind(self.resource)
+            .bind(object)
+            .bind(self.action)
+            .bind(serde_json::to_string(self.fields)?)
+            .bind(self.revision);
+            scope.append(conn, insert).await?;
         }
         if let Some(version) = notification {
             let mysql = conn.dialect() == Dialect::MySql;
@@ -105,7 +116,9 @@ impl Event<'_> {
                 };
                 insert = insert.bind(Sha256::digest(identity).as_slice());
             }
-            insert.execute(conn).await?;
+            if insert.execute(conn).await?.rows_affected() != 1 {
+                return Err(Error::Storage);
+            }
         }
         Ok(())
     }
@@ -117,36 +130,55 @@ impl Event<'_> {
 pub struct AuditEntry {
     pub request_id: String,
     pub actor_id: String,
+    pub scope: AuditScope,
     pub action: String,
     pub fields: Vec<String>,
     pub version: Option<i64>,
     pub created_at: i64,
 }
-pub(crate) async fn history(pool: &Pool, resource: &str, id: ObjectId) -> Result<Vec<AuditEntry>> {
+pub(crate) async fn history(
+    pool: &Pool,
+    resource: &str,
+    id: ObjectId,
+    track_scope: bool,
+) -> Result<Vec<AuditEntry>> {
     let mut conn = pool.acquire().await?;
     let Some(id) = target::lookup(&mut conn, id).await? else {
         return Ok(vec![]);
     };
-    let rows = db::query_as::<(String, i64, String, String, Option<i64>, i64)>(
-        "SELECT request_id, actor_id, action, changed_fields, version, created_at
-         FROM nuages_audit WHERE resource=? AND object_id=? ORDER BY id",
-    )
+    let (scope, join) = if track_scope {
+        (
+            "s.audit_id, s.root_table, s.organization_key",
+            "LEFT JOIN nuages_audit_scope AS s ON s.audit_id=a.id",
+        )
+    } else {
+        ("NULL, NULL, NULL", "")
+    };
+    let rows = db::query_as::<(
+        String, i64, String, String, Option<i64>, i64, Option<i64>, Option<String>, Option<String>,
+    )>(format!(
+        "SELECT a.request_id, a.actor_id, a.action, a.changed_fields, a.version, a.created_at, {scope}
+         FROM nuages_audit AS a {join} WHERE a.resource=? AND a.object_id=? ORDER BY a.id"
+    ))
     .bind(resource)
     .bind(id)
     .fetch_all(&mut conn)
     .await?;
     drop(conn);
     rows.into_iter()
-        .map(|(request_id, actor, action, fields, version, created_at)| {
-            Ok(AuditEntry {
-                request_id,
-                actor_id: actor.to_string(),
-                action,
-                fields: serde_json::from_str(&fields)?,
-                version,
-                created_at,
-            })
-        })
+        .map(
+            |(request_id, actor, action, fields, version, created_at, context, root, key)| {
+                Ok(AuditEntry {
+                    request_id,
+                    actor_id: actor.to_string(),
+                    scope: AuditScope::read(context, root, key)?,
+                    action,
+                    fields: serde_json::from_str(&fields)?,
+                    version,
+                    created_at,
+                })
+            },
+        )
         .collect()
 }
 
@@ -285,29 +317,35 @@ mod tests {
             revision: Some(revision),
         };
 
-        assert!(history(&pool, "items", uuid).await?.is_empty());
+        assert!(history(&pool, "items", uuid, false).await?.is_empty());
         let mut tx = pool.begin_write().await?;
         event(uuid, "create", 1)
-            .record(&mut tx, false, false)
+            .record(&mut tx, false, false, AuditScope::Legacy)
             .await?;
         assert!(target::lookup(&mut tx, uuid).await?.is_none());
-        event(uuid, "create", 1).record(&mut tx, true, true).await?;
+        event(uuid, "create", 1)
+            .record(&mut tx, true, true, AuditScope::Legacy)
+            .await?;
         tx.rollback().await?;
-        assert!(history(&pool, "items", uuid).await?.is_empty());
+        assert!(history(&pool, "items", uuid, false).await?.is_empty());
         assert!(!jobs.deliver_one().await?);
 
         let mut tx = pool.begin_write().await?;
         assert!(target::lookup(&mut tx, uuid).await?.is_none());
         for id in [uuid, integer] {
-            event(id, "create", 1).record(&mut tx, true, true).await?;
+            event(id, "create", 1)
+                .record(&mut tx, true, true, AuditScope::Legacy)
+                .await?;
         }
-        event(uuid, "delete", 2).record(&mut tx, true, true).await?;
+        event(uuid, "delete", 2)
+            .record(&mut tx, true, true, AuditScope::Legacy)
+            .await?;
         tx.commit().await?;
-        let records = history(&pool, "items", uuid).await?;
+        let records = history(&pool, "items", uuid, false).await?;
         assert_eq!(records.len(), 2);
         assert_eq!(records[1].action, "delete");
-        assert_eq!(history(&pool, "items", integer).await?.len(), 1);
-        assert!(history(&pool, "other", uuid).await?.is_empty());
+        assert_eq!(history(&pool, "items", integer, false).await?.len(), 1);
+        assert!(history(&pool, "other", uuid, false).await?.is_empty());
         for _ in 0..3 {
             assert!(jobs.deliver_one().await?);
         }
