@@ -25,10 +25,24 @@
   </div>
   {% endif %}
   {{ ui.problems(fields) }}
+  {% if admin and inline_issues %}
+  <div class="errors" role="alert" tabindex="-1"{% if not errors %} autofocus{% endif %}>
+    <h2>{{ t("inline_errors") }}</h2>
+    <ul>
+      {% for entry in inline_issues %}
+      <li data-code="{{ entry.issue.code }}" data-path="{{ entry.path }}">
+        <a href="#{{ entry.anchor }}">{{ entry.group }} · {{ t("inline_row") }} {{ entry.number }}{% if entry.field %} · {{ entry.field }}{% endif %}</a>
+        {{ ui.message(entry.issue) }}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
   <form method="post" action="{{ action|local_url }}" class="fields">
     {{ ui.csrf_input(version) }}
     {% if kind in ['confirm', 'email_confirm'] and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
     {% include "fields.html" %}
+    {% if admin and inlines %}{% include "admin_inlines.html" %}{% endif %}
     {% if kind == 'login' and urls.reset %}<a class="forgot" href="{{ urls.reset|local_url }}">{{ t("forgot") }}</a>{% endif %}
     <div class="form-actions">
       <button class="button" type="submit">

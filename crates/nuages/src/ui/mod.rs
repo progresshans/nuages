@@ -1,6 +1,7 @@
 //! HTML receives only the fields and named URLs authorized for this request.
 //! Templates are application code. Neither their names nor their source come
 //! from the HTTP request, and rendering never reads the filesystem.
+mod inline;
 mod labels;
 
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("detail.html", include_str!("detail.html")),
     ("cover.html", include_str!("cover.html")),
     ("form.html", include_str!("form.html")),
+    ("admin_inlines.html", include_str!("admin_inlines.html")),
     #[cfg(feature = "github")]
     ("github.html", include_str!("github.html")),
     ("email_sent.html", include_str!("email_sent.html")),
@@ -346,6 +348,9 @@ fn bind_form(context: &Value) -> Result<Value> {
     }
     // This also applies when the project replaces fields.html.
     form["values"] = Value::Object(safe_values);
+    if form.get("inlines").is_some_and(|groups| !groups.is_null()) {
+        inline::bind(&mut form)?;
+    }
     Ok(form)
 }
 
