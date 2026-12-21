@@ -360,7 +360,10 @@ async fn colliding_names(pool: &Pool, base: &Migrations) -> Result<Migrations> {
     // PostgreSQL truncates the same prefix, then picks a suffix. The later
     // column got the first name, so column order cannot recreate this state.
     #[derive(Model)]
-    #[model(name = "payment.Invoices", table = "billing_invoice_reservations")]
+    #[model(
+        name = "payment.Invoices",
+        table = "billing_invoice_reservations_long_source"
+    )]
     struct Later {
         id: Key<Self>,
         legacy_billing_account_identifier_for_reservation_owner: i64,
@@ -368,7 +371,10 @@ async fn colliding_names(pool: &Pool, base: &Migrations) -> Result<Migrations> {
         legacy_billing_account_identifier_for_reservation_sender: i64,
     }
     #[derive(Model)]
-    #[model(name = "payment.Invoices", table = "billing_invoice_reservations")]
+    #[model(
+        name = "payment.Invoices",
+        table = "billing_invoice_reservations_long_source"
+    )]
     struct Both {
         id: Key<Self>,
         #[column(unique)]
@@ -377,33 +383,59 @@ async fn colliding_names(pool: &Pool, base: &Migrations) -> Result<Migrations> {
         legacy_billing_account_identifier_for_reservation_sender: i64,
     }
     #[derive(Model)]
-    #[model(name = "payment.Invoices", table = "billing_invoice_reservations")]
+    #[model(
+        name = "payment.Invoices",
+        table = "billing_invoice_reservations_long_source"
+    )]
     struct Neither {
         id: Key<Self>,
         legacy_billing_account_identifier_for_reservation_owner: i64,
         legacy_billing_account_identifier_for_reservation_sender: i64,
     }
-    let old = copy(base).model::<Later>();
+    // PostgreSQL index names share a namespace across all tables.
+    // When the first table releases a name, the second can reuse it.
+    #[derive(Model)]
+    #[model(
+        name = "payment.Transfer",
+        table = "billing_invoice_reservations_long_target"
+    )]
+    struct Plain {
+        id: Key<Self>,
+        legacy_billing_account_identifier_for_reservation_owner: i64,
+    }
+    #[derive(Model)]
+    #[model(
+        name = "payment.Transfer",
+        table = "billing_invoice_reservations_long_target"
+    )]
+    struct Transferred {
+        id: Key<Self>,
+        #[column(unique)]
+        legacy_billing_account_identifier_for_reservation_owner: i64,
+    }
+    let old = copy(base).model::<Later>().model::<Plain>();
     old.make()?;
     pool.migrate(&old, "apply").await?;
-    let both = copy(base).model::<Both>();
+    let both = copy(base).model::<Both>().model::<Plain>();
     both.make()?;
     pool.migrate(&both, "apply").await?;
     let names = || {
         db::query_as::<(String, String)>(
             "SELECT a.attname::text, c.conname::text FROM pg_constraint c
         JOIN pg_attribute a ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
-        WHERE c.conrelid='billing_invoice_reservations'::regclass AND c.contype='u'
+        WHERE c.conrelid='billing_invoice_reservations_long_source'::regclass AND c.contype='u'
         ORDER BY a.attnum",
         )
     };
     let original = names().fetch_all(pool).await?;
     assert_eq!(original.len(), 2);
     assert_ne!(original[0].1, original[1].1);
-    let neither = copy(base).model::<Neither>();
+    let neither = copy(base).model::<Neither>().model::<Transferred>();
     neither.make()?;
     pool.migrate(&neither, "apply").await?;
     assert!(names().fetch_all(pool).await?.is_empty());
+    let reused:String=db::query_scalar("SELECT conname::text FROM pg_constraint WHERE conrelid='billing_invoice_reservations_long_target'::regclass AND contype='u'").fetch_one(pool).await?;
+    assert!(original.iter().any(|(_, name)| *name == reused));
     pool.migrate(&neither, "revert").await?;
     assert_eq!(names().fetch_all(pool).await?, original);
     pool.migrate(&neither, "check")

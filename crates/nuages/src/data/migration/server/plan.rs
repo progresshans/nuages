@@ -99,16 +99,17 @@ impl Plan {
             let mut steps = Vec::new();
             let mut foreign_keys = Vec::new();
             let mut inverse = Vec::new();
-            let mut install_names = false;
+            let mut undo_keys = Vec::new();
+            let mut restoring_names = false;
             for op in &entry.operations {
                 match op {
                     Change::AlterKeys { model, add, remove } => {
                         let before = &entry.before.models[model];
                         let after = &entry.after.models[model];
-                        if dialect == Dialect::Postgres && !names_installed {
+                        if dialect == Dialect::Postgres && !restoring_names {
                             for key in remove {
                                 if key.inline_column(before, after)?.is_some() {
-                                    install_names = true;
+                                    restoring_names = true;
                                     break;
                                 }
                             }
@@ -122,7 +123,7 @@ impl Plan {
                             remove,
                             KeyDirection::Apply(entry.id),
                         )?);
-                        inverse.extend(key_steps(
+                        undo_keys.push(key_steps(
                             dialect,
                             &entry.before,
                             after,
@@ -246,10 +247,18 @@ impl Plan {
                     }
                 }
             }
+            // Index names are schema-wide. A later table may have reused
+            // an earlier one's released name. Undo those table groups in
+            // reverse while retaining drops-before-adds inside each table.
+            // Older, named-only v4 operations keep their original SQL order.
+            if restoring_names {
+                undo_keys.reverse();
+            }
+            inverse.extend(undo_keys.into_iter().flatten());
             // A digest can detect swapped constraint names, but cannot
             // reconstruct them. Install a transactional side table only at
             // the first removal, and remove it on that exact inverse.
-            if install_names {
+            if restoring_names && !names_installed {
                 names_installed = true;
                 steps.insert(0, Step::new(dialect, SAVED_KEYS, Target::Table,
                     &format!("CREATE TABLE {SAVED_KEYS} (migration_id BIGINT NOT NULL,
