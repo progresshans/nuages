@@ -59,7 +59,7 @@ impl TestResponse {
     }
 
     pub fn json(&self) -> Result<Value> {
-        Ok(serde_json::from_slice(&self.body)?)
+        Ok(crate::JsonDocument::from_slice(&self.body)?.into_value())
     }
 }
 

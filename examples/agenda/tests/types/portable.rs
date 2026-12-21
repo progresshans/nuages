@@ -79,6 +79,8 @@ async fn calendar(app: &Application, client: &mut Client, event: &str) -> Result
     let spec = client.get("/openapi.json").await?.json()?;
     let fields = &spec["paths"][url]["post"]["requestBody"]["content"]["application/json"]["schema"]
         ["properties"];
+    assert_eq!(fields["seating"]["type"], json!(["object", "null"]));
+    assert_eq!(fields["seating"]["required"], json!(["value"]));
     assert_eq!(fields["fee_usd"]["format"], "decimal");
     assert_eq!(fields["fee_usd"]["x-precision"], 18);
     assert_eq!(fields["fee_usd"]["x-scale"], 2);
@@ -173,6 +175,113 @@ async fn fees(app: &Application, client: &mut Client, event: &str) -> Result<()>
     Ok(())
 }
 
+#[derive(Model)]
+#[model(name = "schedule.Packet", table = "schedule_packet")]
+struct Packet {
+    id: Key<Self>,
+    payload: JsonDocument,
+    note: Option<JsonDocument>,
+}
+
+async fn documents(app: &Application, c: &mut Client, detail: &str) -> Result<()> {
+    let exact = r#"{"$serde_json::private::Number":"42","a":[123456789012345678901234567890,0.0000000000000000000000123456789,1e+300,null,{}],"escaped":"\u0000"}"#;
+    let doc: JsonDocument = exact.parse()?;
+    let nil: JsonDocument = "null".parse()?;
+    let mut tx = app.transaction().await?;
+    let saved = tx
+        .insert(vec![
+            Packet::PAYLOAD.set(nil.clone()),
+            Packet::NOTE.set(Some(doc.clone())),
+        ])
+        .await?;
+    assert_eq!(saved.note.as_ref(), Some(&doc));
+    let by_id = Query::new(Packet::ID.eq(saved.id));
+    assert_eq!(tx.one(&by_id).await?.payload, nil);
+    assert!(
+        tx.all(&Query::new(Packet::PAYLOAD.eq(doc.clone())))
+            .await
+            .is_err()
+    );
+    assert!(tx.all(&by_id.order_by(Packet::NOTE.asc())).await.is_err());
+    tx.update(
+        &Query::new(Filter::all()),
+        saved.id,
+        None,
+        vec![Packet::NOTE.set(None)],
+    )
+    .await?;
+    tx.commit().await?;
+
+    let update = |version: u32, doc: serde_json::Value| json!({"version":version,"seating":doc});
+    let exact_value = json!({"value":doc});
+    let saved = c
+        .patch_json(detail, update(1, exact_value.clone()))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(saved["seating"], exact_value);
+    assert_eq!(
+        c.get(detail).await?.json()?["seating"]["value"].to_string(),
+        exact
+    );
+    for bad in [json!({}), json!({"value":null,"extra":true}), json!([])] {
+        c.patch_json(detail, update(2, bad))
+            .await?
+            .expect_status(422);
+    }
+    let retained = c
+        .patch_json(detail, json!({"version":2,"doors_at":"15:05"}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(retained["seating"], exact_value);
+    for (v, doc) in [
+        (3, json!({"value":null})),
+        (4, json!({"value":{}})),
+        (5, json!(null)),
+    ] {
+        let row = c
+            .patch_json(detail, update(v, doc.clone()))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(row.get("seating"), Some(&doc));
+    }
+    #[cfg(feature = "html")]
+    {
+        let form = format!(
+            "/admin/performances/{}/change/",
+            saved["id"].as_str().unwrap()
+        );
+        for (v, text, want) in [
+            ("6", "null", json!({"value":null})),
+            ("7", exact, exact_value),
+            ("8", "", json!(null)),
+        ] {
+            c.post_form(
+                &form,
+                &[
+                    ("event", saved["event"].as_str().unwrap()),
+                    ("day", "2027-01-02"),
+                    ("doors_at", "15:05"),
+                    ("seating", text),
+                    ("version", v),
+                ],
+            )
+            .await?
+            .expect_status(303);
+            let row = c.get(detail).await?.expect_status(200).json()?;
+            assert_eq!(row.get("seating"), Some(&want));
+            let rendered = c.get(&form).await?.expect_status(200);
+            assert!(rendered.text()?.contains("name=\"seating\""));
+            if v == "7" {
+                assert!(rendered.text()?.contains("123456789012345678901234567890"))
+            }
+        }
+    }
+    Ok(())
+}
+
 // Storage definition shipped before optional fees. Keep this snapshot
 // independent of the current app so an incompatible field order is visible.
 #[derive(Model)]
@@ -258,7 +367,12 @@ async fn exercise(url: Option<String>) -> Result<()> {
         .json()?;
     let detail = format!("/api/performances/{}/", first["id"].as_str().unwrap());
     app.close().await;
-    let p = project(agenda::app().model::<Slot>().model::<Charge>())?;
+    let p = project(
+        agenda::app()
+            .model::<Slot>()
+            .model::<Charge>()
+            .model::<Packet>(),
+    )?;
     assert!(p.migrations().make()?.is_some());
     p.migration_command("apply").await?;
     assert!(p.migrations().make()?.is_none());
@@ -275,9 +389,14 @@ async fn exercise(url: Option<String>) -> Result<()> {
         upgraded.as_object_mut().unwrap().remove("fee_usd"),
         Some(serde_json::Value::Null)
     );
+    assert_eq!(
+        upgraded.as_object_mut().unwrap().remove("seating"),
+        Some(serde_json::Value::Null)
+    );
     assert_eq!(upgraded, first);
     calendar(&app, &mut c, key).await?;
     fees(&app, &mut c, key).await?;
+    documents(&app, &mut c, &detail).await?;
     app.close().await;
     p.migration_command("apply").await?;
     let reopened = p.start().await?;
@@ -289,6 +408,8 @@ async fn exercise(url: Option<String>) -> Result<()> {
             .to_string(),
         "1969-12-31"
     );
+    let payload = tx.one(&Query::new(Packet::NOTE.is_null())).await?.payload;
+    assert_eq!(payload.to_string(), "null");
     tx.rollback().await?;
     reopened.close().await;
     Ok(())

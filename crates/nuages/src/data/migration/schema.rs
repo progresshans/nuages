@@ -83,6 +83,7 @@ impl Column {
                 "{name} INTEGER DEFAULT 1 CHECK ({name} BETWEEN 1 AND {})",
                 Revision::MAX
             ),
+            Kind::Document => format!("{name} TEXT COLLATE BINARY"),
             Kind::Text => {
                 let length = self
                     .max_len
@@ -233,7 +234,12 @@ impl Table {
             }
             let mut columns = BTreeSet::new();
             for name in key {
-                self.column(name)?;
+                if self.column(name)?.kind == Kind::Document {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: JSON document indexes and unique keys are not supported",
+                        self.name, name
+                    )));
+                }
                 if !columns.insert(name) {
                     return Err(Error::Schema(format!(
                         "repeated key column {}.{name}",
@@ -256,6 +262,12 @@ impl Table {
             }
         }
         for column in &self.columns {
+            if column.kind == Kind::Document && column.unique {
+                return Err(Error::Schema(format!(
+                    "{}.{}: JSON document uniqueness is not supported",
+                    self.name, column.name
+                )));
+            }
             if let Kind::Decimal { precision, scale } = column.kind
                 && column.kind.encoded_range().is_err()
             {

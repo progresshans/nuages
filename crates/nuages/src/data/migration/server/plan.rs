@@ -409,6 +409,10 @@ pub(super) fn definition(
             "BIGINT".into()
         }
         Kind::Ref => "BIGINT".into(),
+        // Keep the document text. Native JSON columns can normalize numbers
+        // or reject otherwise valid values (including escaped NUL).
+        Kind::Document if mysql => "LONGTEXT COLLATE utf8mb4_0900_bin".into(),
+        Kind::Document => "TEXT COLLATE \"C\"".into(),
         Kind::Text => {
             if let Some(n) = c.max_len {
                 checks.push(format!("CHAR_LENGTH({name}) <= {n}"));

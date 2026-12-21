@@ -263,6 +263,20 @@ impl<const P: u8, const S: u8> Store for super::Decimal<P, S> {
     }
 }
 
+impl Store for super::JsonDocument {
+    const KIND: Kind = Kind::Document;
+    fn read(row: &Row, column: &str) -> Result<Self> {
+        let raw: String = row.0.try_get(column)?;
+        raw.parse().map_err(|_| Error::Storage)
+    }
+    fn scalar(self) -> Scalar {
+        Scalar::Text(self.to_string())
+    }
+    fn json(&self) -> Json {
+        self.as_value().clone()
+    }
+}
+
 impl Store for bool {
     const KIND: Kind = Kind::Bool;
     fn read(row: &Row, column: &str) -> Result<Self> {
@@ -338,6 +352,10 @@ impl<T: Store> Store for Option<T> {
         self.map_or(Scalar::Null, Store::scalar)
     }
     fn json(&self) -> Json {
-        self.as_ref().map_or(Json::Null, Store::json)
+        match self {
+            None => Json::Null,
+            Some(value) if T::KIND == Kind::Document => super::JsonDocument::wrap(value.json()),
+            Some(value) => value.json(),
+        }
     }
 }

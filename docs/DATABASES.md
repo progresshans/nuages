@@ -66,7 +66,7 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 
 ## 3. 이식 가능한 값의 계약
 
-현재 [저장 타입](../crates/nuages/src/data/types.rs)은 양의 64비트 정수 키와 참조, 문자열, 불리언, 일반 정수 `i64`, 버전과 일반 필드의 NULL을 다룬다. 일반 정수도 JSON에서 부호가 있는 십진 문자열로 전달한다. 키는 JSON에서 십진 문자열이고 `Revision`은 1부터 `2^53 - 1`까지의 정수다. 문자열은 NUL을 허용하지 않으며 `max_len`은 유니코드 스칼라 값의 개수다. 날짜·시각과 고정 소수점도 저장한다. UUID·JSON 문서 열은 아래 기준에 따라 확장한다.
+현재 [저장 타입](../crates/nuages/src/data/types.rs)은 양의 64비트 정수 키와 참조, 문자열, 불리언, 일반 정수 `i64`, 버전과 일반 필드의 NULL을 다룬다. 일반 정수도 JSON에서 부호가 있는 십진 문자열로 전달한다. 키는 JSON에서 십진 문자열이고 `Revision`은 1부터 `2^53 - 1`까지의 정수다. 문자열은 NUL을 허용하지 않으며 `max_len`은 유니코드 스칼라 값의 개수다. 날짜·시각, 고정 소수점, JSON 문서도 저장한다. UUID 키와 참조는 아래 기준에 따라 확장한다.
 
 | 값 | 기본 의미 | 구현 검토 |
 | --- | --- | --- |
@@ -110,6 +110,24 @@ MySQL 8.4는 컬럼에 붙인 `REFERENCES`를 무시할 수 있고, 9.7은 해�
 폼과 JSON은 `"12.3"`을 받아 `"12.30"`으로 돌려준다. 부호 없는 0, 음수와 양수를 지원하며 부동 소수점 입력, 지수 표기, 앞자리 0, `-0`, 초과 소수 자리는 거부한다. `from_scaled(1230)`의 단위는 위 예에서 센트다. 크기순 정렬과 동등 조건은 저장 정수에 적용된다.
 
 `checked_mul_int`는 수량을 곱한다. `checked_mul`은 정밀도 손실이 있으면 실패한다. 반올림할 때만 `checked_mul_rounded(rate, Rounding::HalfEven)` 또는 `HalfAwayFromZero`를 직접 선택한다. `checked_sum`은 같은 단위의 값을 앱에서 128비트 정수로 합산한 뒤 결과 범위를 검사한다. 여러 통화를 합치려면 앱이 먼저 환산해야 한다. DB 그룹 집계는 P9에서 다룬다.
+
+#### JSON 문서와 없는 값
+
+[JsonDocument](../crates/nuages/src/data/document.rs)는 객체·배열·문자열·숫자·불리언·`null`을 저장한다. `text.parse::<JsonDocument>()?`는 이스케이프를 풀고 중첩된 객체까지 중복 이름을 거부한다. `from_value`는 이미 파싱한 값을 받는다. 이전 도구가 제거한 중복과 반올림한 숫자는 복구할 수 없다. `as_value`와 `into_value`로 값을 꺼낸다. 숫자를 `f64`로 바꾸지 않고 보존한다. 공백·키 순서·지수 표기의 원문까지 보존하지는 않는다.
+
+필수 `JsonDocument` 필드는 JSON 값을 그대로 받는다. JSON `null`도 문서다. [Agenda의 좌석 배치](../examples/agenda/src/performances.rs)처럼 `Option<JsonDocument>`인 필드에서는 다음 형식을 쓴다. 요청·응답의 모양이 같다.
+
+| PATCH 본문 일부 | 폼 입력 | 저장되는 값 |
+| --- | --- | --- |
+| 필드 생략 | 해당 입력 생략 | 기존 값 유지 |
+| `"seating":null` | 빈 입력 | SQL NULL |
+| `"seating":{"value":null}` | `null` | JSON null |
+| `"seating":{"value":{}}` | `{}` | 빈 객체 |
+| `"seating":{"value":{"row":"A"}}` | `{"row":"A"}` | 한 개의 키를 담은 객체 |
+
+임의 문서 자체가 `{"value":...}`여도 안쪽 문서는 변하지 않는다. [공통 디코더](../crates/nuages/src/input.rs)는 기존 serde_json 재귀 한계에 맞춰 한 입력에 최대 127단계의 배열·객체를 받는다. HTTP 요청은 바깥 객체도 센다. 일반 서비스가 예약된 serde_json 내부 키를 데이터로 써야 할 때는 `ctx.input_document()?`를 사용한다. `ctx.input::<T>()`는 역직렬화 중 객체가 다른 값으로 바뀌는 것을 막기 위해 `$serde_json::private::Number`와 `$serde_json::private::RawValue` 키가 들어간 입력을 거부한다.
+
+세 엔진에서 검증된 텍스트를 기록하며, 기본 JSON 타입이 원래 숫자를 변환하는 일을 피한다. 프레임워크는 쓰기와 DB에서 읽을 때 문서를 검사한다. 외부 SQL이 직접 쓴 잘못된 JSON은 읽을 때 저장 오류다. `is_null()`은 SQL NULL만 선택한다. 문서끼리의 비교, 정렬, 경로 연산, 고유 제약과 인덱스는 지원하지 않는다.
 
 ### 검색과 문자열 확장
 

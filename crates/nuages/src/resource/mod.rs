@@ -349,6 +349,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             return Err(fail("invalid resource name"));
         }
+        if self.order.is_some_and(|o| o.field().kind == Kind::Document) {
+            return Err(fail("cannot order a resource by a JSON document"));
+        }
         self.validate_presentation()?;
         if let Some(admin) = &self.admin {
             if admin.bulk.is_some() && Self::revision().is_none() {
