@@ -67,6 +67,7 @@ pub(super) fn resource() -> Resource<Presentation> {
     #[cfg(feature = "html")]
     let submissions = submissions.pages("/presentations/").admin(
         Admin::at("/admin/presentations/")
+            .label("발표 신청")
             .column(Presentation::TITLE)
             .column(Presentation::SPEAKER)
             .column(Presentation::EVENT)

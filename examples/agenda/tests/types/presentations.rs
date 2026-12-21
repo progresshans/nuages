@@ -41,6 +41,12 @@ async fn schedule(editor: &mut Client, viewer: &mut Client) -> Result<String> {
         .await?
         .expect_status(200);
     let html = page.text()?;
+    assert!(
+        html.contains("발표 신청")
+            && html
+                .replace("&#x2f;", "/")
+                .contains("/admin/presentations/")
+    );
     assert!(html.find("Dawn rehearsal").unwrap() < html.find("Cedar summit").unwrap());
     assert!(!html.contains("editor-only"));
     let empty = viewer

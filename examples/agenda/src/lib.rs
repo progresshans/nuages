@@ -115,6 +115,7 @@ pub fn app() -> App {
         .pages("/events/")
         .admin(
             Admin::at("/admin/events/")
+                .label("행사 관리")
                 .column(Event::TITLE)
                 .column(Event::ROOM)
                 .column(Event::TRACK)
