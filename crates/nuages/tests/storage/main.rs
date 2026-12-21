@@ -2,10 +2,14 @@
 mod comparisons;
 mod deadlines;
 mod expr_update;
+#[path = "../../../../examples/testing/isolated.rs"]
+mod isolated;
 mod nested;
 mod query_flow;
 mod relations;
 mod reports;
+#[cfg(feature = "images")]
+mod restore;
 #[cfg(feature = "sqlite")]
 mod routes;
 mod scoped;

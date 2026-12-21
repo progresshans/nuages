@@ -3,13 +3,12 @@
 use super::comparisons;
 use super::deadlines;
 use super::expr_update;
+use super::isolated;
 use super::nested;
 use super::relations;
 use super::reports;
 use super::seek;
 use nuages::prelude::*;
-#[path = "../../../../examples/testing/isolated.rs"]
-mod isolated;
 
 async fn run(url: Option<String>) -> Result<()> {
     let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
