@@ -99,7 +99,7 @@ pub fn app() -> App {
 
 서비스 경로에서는 `.uuid("reservation")`을 선언하고 `ctx.path_uuid::<Reservation>("reservation")?`로 키를 읽는다. 계정 권한을 확인한 서비스 명령의 [첨부·감사 예제](../crates/nuages/tests/storage/uuid_service.rs)는 같은 키를 이미지, 이력과 알림까지 전달한다.
 
-서비스는 [저장점과 커밋 후 처리](DATABASES.md#p9-트랜잭션과-취소)를 사용해 선택 작업을 분리할 수 있다. `cmd.savepoint(async |inner| …)` 안에서 등록한 `inner.after_commit(…)`은 최상위 커밋이 확인됐을 때만 실행된다.
+[기한과 스트리밍](DATABASES.md#서비스의-기한과-결과-스트리밍)이 필요한 핸들러는 `ctx.command_with(&deadline)`으로 시작한다. 서비스는 [저장점과 커밋 후 처리](DATABASES.md#p9-트랜잭션과-취소)를 사용해 선택 작업을 분리할 수 있다. `cmd.savepoint(async |inner| …)` 안에서 등록한 `inner.after_commit(…)`은 최상위 커밋이 확인됐을 때만 실행된다.
 
 ## 3. 일반 모델과 게시글
 

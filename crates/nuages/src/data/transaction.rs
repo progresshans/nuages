@@ -31,6 +31,19 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    pub(crate) async fn begin_with(
+        pool: &Pool,
+        storage: Arc<HashSet<TypeId>>,
+        read_only: bool,
+        deadline: &crate::Deadline,
+    ) -> Result<Self> {
+        Ok(Self::new(
+            pool.begin_with(!read_only, Some(deadline)).await?,
+            storage,
+            read_only,
+        ))
+    }
+
     pub(crate) async fn begin(pool: &Pool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
         Ok(Self::new(pool.begin_write().await?, storage, false))
     }
@@ -175,6 +188,24 @@ impl Transaction {
         self.prepare(query)?.all(&mut self.inner).await
     }
 
+    /// Decode one row at a time in query order, waiting for each visitor.
+    /// The same scope and relationship permissions as [Self::all] apply.
+    /// A transaction deadline includes time spent in the visitor.
+    ///
+    /// A visitor error or an interrupted stream discards the connection and
+    /// prevents commit. Already performed external actions cannot be undone.
+    pub async fn stream<M: Model, F: Future<Output = Result<()>>>(
+        &mut self,
+        query: &Query<M>,
+        visit: impl FnMut(M) -> F,
+    ) -> Result<u64> {
+        let sql = self
+            .prepare(query)?
+            .rows(self.inner.dialect(), None, None, None)?;
+        sql.stream(&mut self.inner, |row| M::decode(&super::Row(row)), visit)
+            .await
+    }
+
     pub async fn page<M: Model>(
         &mut self,
         query: &Query<M>,
@@ -265,7 +296,7 @@ impl Transaction {
         self.inner
             .commit()
             .await
-            .map_err(|_| Error::CommitUnknown)?;
+            .map_err(|err| crate::deadline::interruption(&err).unwrap_or(Error::CommitUnknown))?;
         savepoint::run_callbacks(self.callbacks);
         Ok(())
     }

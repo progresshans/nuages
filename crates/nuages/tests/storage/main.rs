@@ -1,5 +1,6 @@
 //! Exercise only the public storage API from an application crate.
 mod comparisons;
+mod deadlines;
 mod expr_update;
 mod nested;
 mod query_flow;

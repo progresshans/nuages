@@ -193,6 +193,26 @@ cmd.commit().await?;
 - 외부 API가 보는 오류는 중복, 참조·검사 제약 위반, 버전 충돌, 잠금·기한, 연결 실패, 커밋 불명, 지원 불가를 구분한다. 드라이버 오류 메시지를 외부 계약으로 쓰지 않는다.
 - 직렬화 충돌·교착으로 전체 롤백이 확인되고 외부 부작용을 통제한 경우에만 명령 전체를 제한적으로 재시도한다. 중간 SQL 한 줄이나 이미 커밋한 변경을 응답 실패로 다시 보내지 않는다. [PostgreSQL 재시도](https://www.postgresql.org/docs/16/mvcc-serialization-failure-handling.html)
 
+#### 서비스의 기한과 결과 스트리밍
+
+[Deadline](../crates/nuages/src/deadline.rs)은 호출자가 선택한다. `Deadline::after(duration)?`은 지금부터의 시간, `at(instant)`는 절대 단조 시각, `cancellable()`은 명시적 취소만 사용한다. 클론 하나에서 `cancel()`하면 같은 예산을 공유하는 작업을 중단한다. 기존 호출의 시간 제한은 바뀌지 않는다.
+
+```rust
+let deadline = Deadline::after(std::time::Duration::from_secs(2))?;
+let mut cmd = ctx.command_with(&deadline).await?;
+let mut total = 0_u64;
+cmd.stream(&visible, |_row| {
+    total += 1;
+    std::future::ready(Ok(()))
+}).await?;
+cmd.commit().await?;
+```
+
+- `app.transaction_with(&deadline)`, `app.command_with(user, &deadline)`와 `ctx.command_with(&deadline)`은 풀 대기와 시작, 사용자 재확인, 쿼리, 결과 수신과 커밋에 같은 남은 시간을 사용한다. 호출 전 본문 수신이나 사용자가 별도로 실행한 작업에 자동으로 적용되지는 않는다.
+- `stream`은 정렬과 조직 조건을 적용해 한 행을 디코딩하고 콜백이 돌려준 future의 완료를 기다린다. 소비자에게 넘긴 행 수를 반환한다. CPU만 사용하는 긴 작업은 `deadline.check()?`로 중단을 확인하고 실행 기회를 양보해야 한다. 콜백의 외부 부작용은 DB 롤백으로 취소되지 않는다.
+- [HTTP와 실제 쿼리](../crates/nuages/tests/storage/deadlines.rs)에서 시간 만료는 `request_timeout`, 명시적 취소는 `request_cancelled`로 구분한다. 둘 다 408이다. 완료되지 않은 스트림과 취소된 드라이버 연산의 연결을 폐기한다. SQLite의 기한 있는 트랜잭션은 진행 콜백도 사용한다. PostgreSQL·MySQL의 연결 종료는 서버 계산의 즉각 중단까지 보장하지 않는다.
+- 커밋을 보내기 전에 중단하면 성공 콜백을 버린다. 이미 전송한 커밋을 기다리다 중단한 경우 `CommitUnknown`으로 처리하며 자동 재시도하지 않는다. [풀 대기·드롭·커밋 검사](../crates/nuages/src/db/connection/deadline_tests.rs)
+
 ### 결과 불명과 외부 부작용
 
 COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작업 ID를 제공한다. 취소됐다는 사실만으로 롤백을 단정하지 않는다. 주문이나 초대 소모처럼 중복 비용이 큰 작업에서는 조직·주체·작업별 재전송 키와 입력의 동등성, 처리 중 상태, 결과 보존 기간을 정한다. 같은 키와 다른 입력은 거부하고, 같은 입력은 권한을 다시 확인한 뒤 기존 결과를 조회한다. 일반 CRUD에 일괄 적용하지 않는다. [요청 식별자 사례](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)

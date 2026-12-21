@@ -1,6 +1,7 @@
 //! Templates and identifiers come from the framework. Values always travel
 //! as bound SQLx arguments. No user-supplied SQL passes through this layer.
-use super::{Conn, Pool, Row, Tx, row::Read};
+use super::{Conn, Pool, Row, Tx, connection::Phase, row::Read};
+use futures_util::TryStreamExt;
 use std::{borrow::Cow, marker::PhantomData};
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
@@ -107,6 +108,20 @@ impl Outcome {
     }
 }
 
+macro_rules! bound {
+    ($text:expr, $values:expr) => {{
+        let mut stmt = sqlx::query(sqlx::AssertSqlSafe($text));
+        for value in $values {
+            stmt = match value {
+                Param::Integer(v) => stmt.bind(v),
+                Param::Text(v) => stmt.bind(v),
+                Param::Bytes(v) => stmt.bind(v),
+            };
+        }
+        stmt
+    }};
+}
+
 impl Statement {
     // Bind a cursor to SQL structure *and* arguments without publishing either.
     pub(crate) fn bound_digest(&self) -> crate::Result<[u8; 32]> {
@@ -143,6 +158,48 @@ impl Statement {
         Ok(execute(self.text, self.values, dest.into(), Fetch::Execute)
             .await?
             .0)
+    }
+
+    pub(crate) async fn stream<M, F: Future<Output = crate::Result<()>>>(
+        self,
+        conn: &mut Conn,
+        decode: fn(Row) -> crate::Result<M>,
+        mut visit: impl FnMut(M) -> F,
+    ) -> crate::Result<u64> {
+        let limit = conn.deadline()?.cloned();
+        conn.run(Phase::Stream, async move |conn| {
+            let Self { text, values, .. } = self;
+            macro_rules! read {
+                ($c:expr, $text:expr, $row:ident) => {{
+                    let mut rows = bound!($text, values).fetch($c.inner());
+                    let mut count = 0_u64;
+                    while let Some(row) = rows.try_next().await? {
+                        // A buffered driver can supply many ready rows before
+                        // yielding. Keep cancellation responsive there too.
+                        tokio::task::consume_budget().await;
+                        if let Some(limit) = &limit {
+                            limit.check()?;
+                        }
+                        visit(decode(Row::$row(row))?).await?;
+                        count += 1;
+                    }
+                    Ok(count)
+                }};
+            }
+            match conn {
+                #[cfg(feature = "sqlite")]
+                Conn::Sqlite(c) => read!(c, text.as_ref(), Sqlite),
+                #[cfg(feature = "postgres")]
+                Conn::Postgres(c) => {
+                    let sql = numbered(&text, values.len())?;
+                    read!(c, sql.as_ref(), Postgres)
+                }
+                #[cfg(feature = "mysql")]
+                Conn::MySql(c) => read!(c, text.as_ref(), MySql),
+                Conn::Interrupted(_, reason) => Err((*reason).into()),
+            }
+        })
+        .await
     }
 }
 enum Fetch {
@@ -192,16 +249,21 @@ async fn execute(
         }
         Target::Connection(c) => c,
     };
+    conn.run(Phase::Statement, async move |conn| {
+        execute_on(conn, text, values, mode).await
+    })
+    .await
+}
+
+async fn execute_on(
+    conn: &mut Conn,
+    text: Cow<'static, str>,
+    values: Vec<Param>,
+    mode: Fetch,
+) -> Result<(Outcome, Vec<Row>)> {
     macro_rules! send {
         ($c:expr,$text:expr,$row:ident,|$r:ident|$id:expr) => {{
-            let mut stmt = sqlx::query(sqlx::AssertSqlSafe($text));
-            for value in values {
-                stmt = match value {
-                    Param::Integer(v) => stmt.bind(v),
-                    Param::Text(v) => stmt.bind(v),
-                    Param::Bytes(v) => stmt.bind(v),
-                };
-            }
+            let stmt = bound!($text, values);
             let rows = match mode {
                 Fetch::Execute => {
                     let $r = stmt.execute($c.inner()).await?;
@@ -242,6 +304,7 @@ async fn execute(
             r.last_insert_id()
         )
         .ok()),
+        Conn::Interrupted(_, reason) => Err((*reason).into()),
     }
 }
 

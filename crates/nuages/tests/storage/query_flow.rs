@@ -1,6 +1,7 @@
 //! One installation for related public storage scenarios. Live databases
 //! must be disposable targets provided by the repository's db tool.
 use super::comparisons;
+use super::deadlines;
 use super::expr_update;
 use super::nested;
 use super::relations;
@@ -19,6 +20,7 @@ async fn run(url: Option<String>) -> Result<()> {
     let app = relations::register(app);
     let app = reports::register(app);
     let app = seek::register(app);
+    let app = deadlines::register(app);
     let app = if let Some(url) = url {
         app.database_url(&url)
     } else {
@@ -34,6 +36,7 @@ async fn run(url: Option<String>) -> Result<()> {
     relations::exercise(&app, root.path()).await?;
     reports::exercise(&app, root.path()).await?;
     seek::exercise(&app, root.path()).await?;
+    deadlines::exercise(&app, root.path()).await?;
     app.close().await;
     Ok(())
 }
