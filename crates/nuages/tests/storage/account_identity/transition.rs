@@ -267,3 +267,73 @@ async fn from_integer() -> Result<()> {
 async fn isolated() -> Result<()> {
     transition(Some(super::super::isolated::database_url()?)).await
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn identity_upgrade_replays_on_empty_storage_but_cannot_be_flattened_by_a_merge() -> Result<()>
+{
+    use std::{collections::BTreeMap, ffi::OsString, fs, path::Path};
+    fn files(path: &Path) -> Result<BTreeMap<OsString, Vec<u8>>> {
+        let mut files = BTreeMap::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            files.insert(entry.file_name(), fs::read(entry.path())?);
+        }
+        Ok(files)
+    }
+    #[derive(Model)]
+    #[model(name = "desk.Other", table = "identity_other")]
+    struct Other {
+        id: Key<Self>,
+        label: String,
+    }
+    let source = tempfile::tempdir()?;
+    let branch = tempfile::tempdir()?;
+    let source_files = source.path().join("migrations");
+    let branch_files = branch.path().join("migrations");
+    previous(None, accounts())
+        .project(source.path())?
+        .migrations()
+        .make()?;
+    let prepare = || previous(None, accounts().prepare_uuid_identity::<Person>());
+    prepare().project(source.path())?.migrations().make()?;
+    fs::create_dir(&branch_files)?;
+    for (name, bytes) in files(&source_files)? {
+        fs::write(branch_files.join(name), bytes)?;
+    }
+    prepare()
+        .model::<Other>()
+        .project(branch.path())?
+        .migrations()
+        .make()?;
+    let current = site(None).project(source.path())?;
+    current.migrations().make_with(&edits())?;
+    let before = files(&source_files)?;
+    let peer = files(&branch_files)?;
+    let combined = site(None).model::<Other>().project(branch.path())?;
+    assert!(matches!(
+        combined.migrations().merge_from(&source_files),
+        Err(Error::Schema(_))
+    ));
+    assert_eq!(files(&source_files)?, before);
+    assert_eq!(files(&branch_files)?, peer);
+
+    // No earlier app touched this DB. All three releases have to install
+    // in one pass, including creation of the first credential and owner FK.
+    current.migration_command("apply").await?;
+    let app = current.start().await?;
+    let actor = app
+        .auth()?
+        .create_user("first", &UuidKey::<()>::new_v4()?.to_string())
+        .await?;
+    let key = actor.uuid_key_for::<Person>().unwrap();
+    let mut command = app.command_uuid(key).await?;
+    let mention = command
+        .insert(vec![Mention::PERSON.set(Some(UuidRef::new(key)))])
+        .await?;
+    assert_eq!(mention.person.unwrap().id(), key);
+    command.commit().await?;
+    app.close().await;
+    assert_eq!(files(&source_files)?, before);
+    Ok(())
+}

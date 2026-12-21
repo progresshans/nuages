@@ -262,7 +262,9 @@ impl Auth {
             statement.scalar::<i64>().fetch_one(&mut *conn).await?
         };
         if let Some(identity) = self.config.identity {
-            identity.insert(conn, id, &username).await?;
+            identity
+                .insert(conn, std::iter::once((id, username.as_str())))
+                .await?;
         }
         let actor = self
             .actor(conn, id, username, false, Default::default())
