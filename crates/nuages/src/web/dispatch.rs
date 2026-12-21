@@ -78,13 +78,15 @@ fn log_response(response: &Response, id: &str, route: &str, status: u16, elapsed
     } else {
         log::outcome(status)
     };
+    let route = log::label(route);
+    let code = extensions.get::<log::Failure>().map(|failure| failure.0);
     tracing::info!(
         request_id = %id,
-        route = %log::label(route),
+        route = %route,
         status,
         elapsed_us,
         outcome,
-        code = extensions.get::<log::Failure>().map(|failure| failure.0),
+        code,
         denied_items = failures.map(|batch| batch.denied),
         failed_items = failures.map(|batch| batch.failed),
         "response"

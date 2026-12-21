@@ -88,6 +88,10 @@ fn queue(app: App) -> App {
 // This test never replaces a host application's global subscriber.
 #[tokio::test]
 async fn requests_commands_and_committed_grants_have_separate_redacted_outcomes() -> Result<()> {
+    // Unit tests on other threads can reach a callsite first. Keep both
+    // dispatch modes registered so tracing does not cache the interest of
+    // the first thread as the interest of this thread-local subscriber.
+    let _outside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let log = Capture::default();
     let subscriber = tracing_subscriber::registry()
         .with(filter_fn(crate::commands::operator_event))
