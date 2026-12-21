@@ -8,7 +8,7 @@
 
 | 변경 | 예시 |
 | --- | --- |
-| 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 앱에서 `cargo test --locked -p nuages --test storage` |
+| 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 [변경한 기능](LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)만 `./db verify mysql --migrations=keys`처럼 선택 |
 | 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
 | 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
 | 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
@@ -140,7 +140,7 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 
 - **폼만 변경** · P6의 선택값 보존을 작은 SQLite 앱에서 확인한다. 같은 바인더가 JSON도 처리하면 같은 앱에서 PATCH를 확인한다. 템플릿·키보드에 고유한 동작만 브라우저로 본다. 서버 DB·React·Django 비교는 생략한다.
 - **경로와 명세 변경** · 실제 라우터와 `describe`에서 같은 주소·인자·권한을 대조한다. 같은 검사 실행 파일에 사례를 추가한다. 명세의 구조를 바꾸면 외부 검증기를 한 번 사용할 수 있다. 모든 엔드포인트의 별도 앱을 생성하지 않는다.
-- **공통 DDL과 주문 저장 변경** · 예를 들어 해당 사례가 기존 묶음에 들어 있다면 `./db verify sqlite pg mysql --migrations --shop`을 한 번 호출한다. [현재 구현](../db)은 선택한 시험 대상을 한 번의 Cargo 호출로 준비한 뒤 DB별로 격리해 병렬 실행한다. 특정 엔진의 DDL만 바뀌면 `./db verify mysql --migrations`처럼 좁힌다. 새 사례가 그 묶음에 포함되는지 먼저 본다.
+- **공통 DDL과 주문 저장 변경** · 예를 들어 해당 사례가 기존 묶음에 들어 있다면 `./db verify sqlite pg mysql --migrations --shop`을 한 번 호출한다. [현재 구현](../db)은 선택한 시험 대상을 한 번의 Cargo 호출로 준비한 뒤 DB별로 격리해 병렬 실행한다. 특정 엔진의 제약만 바뀌면 `./db verify mysql --migrations=keys`처럼 좁힌다. 서로 다른 변경 이력의 상호작용을 확인할 때는 해당 엔진의 `--migrations`를 선택한다. 새 사례가 그 묶음에 포함되는지 먼저 본다.
 - **문서·조사만 변경** · 링크와 예시, 변경 내용의 일관성만 확인한다. 이 저장소에 없는 Django, 독립 실험 앱, 외부 공급자를 필수 도구로 추가하지 않는다.
 
 여러 담당자가 같은 구성을 필요로 하면 테스트 선택을 모아 통합 담당 한 명이 실행한다. 같은 소스라도 권한·복원·잠금처럼 다른 실패를 다루는 검사는 유지한다. 새 검사에 오래 걸리면 기존 검사의 어떤 중복을 없애거나 어떤 조건에서만 실행할지 함께 정한다.

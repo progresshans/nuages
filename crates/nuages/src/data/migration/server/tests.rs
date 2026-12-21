@@ -96,9 +96,59 @@ async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires an isolated PostgreSQL or MySQL database via ./db test"]
-async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
+#[ignore = "requires an isolated PostgreSQL or MySQL database via ./db verify"]
+async fn isolated_migrations() -> Result<()> {
     let database = isolated()?;
+    match env::var("NUAGES_TEST_MIGRATIONS").as_deref() {
+        Ok("all") | Err(env::VarError::NotPresent) => {
+            install_race_interrupt_resume_and_detect_drift(database).await
+        }
+        Ok(group) => focused(database, group).await,
+        Err(_) => Err(Error::Invalid("migration test group")),
+    }
+}
+
+// Reuse the product scenarios on a short history. Keep the complete chain
+// for cross-feature changes: install races and final drift need the same DB.
+async fn focused(database: Database, group: &str) -> Result<()> {
+    use super::super::{Migrations, backfill, checks, foreign_tests, key_tests};
+    let root = tempdir()?;
+    let pool = database.connect(root.path(), 3, Open::Apply).await?;
+    let migrations = Migrations::new(root.path().join("migrations"));
+    let base = || App::new("Migration").database(database.clone());
+    match group {
+        "keys" => {
+            let indexed = key_tests::exercise(&pool, &migrations).await?;
+            key_tests::uuid::exercise(&pool, &indexed).await?;
+        }
+        "foreign" => {
+            foreign_tests::exercise(&pool, &migrations).await?;
+        }
+        "checks" => {
+            checks::tests::exercise(&pool, &migrations).await?;
+        }
+        "backfill" => backfill::tests::exercise(&pool, &base, root.path()).await?,
+        "columns" => column_changes(&pool, &base, root.path()).await?,
+        _ => return Err(Error::Invalid("migration test group")),
+    }
+    pool.close().await;
+    Ok(())
+}
+
+async fn column_changes(
+    pool: &Pool,
+    base: &impl Fn() -> App,
+    root: &std::path::Path,
+) -> Result<()> {
+    use super::super::{check_tests, default_tests, units};
+    default_tests::exercise(pool, base, root).await?;
+    let base = || default_tests::register(base());
+    check_tests::exercise(pool, &base, root).await?;
+    let base = || check_tests::register(base());
+    units::tests::exercise(pool, &base, root).await
+}
+
+async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> Result<()> {
     let root = tempdir()?;
     let migrations = root.path().join("migrations");
     std::fs::create_dir(&migrations)?;
@@ -155,11 +205,9 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     };
     super::super::backfill::tests::exercise(&pool, &base, root.path()).await?;
     let base = || super::super::backfill::tests::register(base());
-    super::super::default_tests::exercise(&pool, &base, root.path()).await?;
+    column_changes(&pool, &base, root.path()).await?;
     let base = || super::super::default_tests::register(base());
-    super::super::check_tests::exercise(&pool, &base, root.path()).await?;
     let base = || super::super::check_tests::register(base());
-    super::super::units::tests::exercise(&pool, &base, root.path()).await?;
     let base = || super::super::units::tests::register(base());
     let base = || crate::data::identity::tests::register(base());
     let installed = upgrade_tests::original(base()).project(root.path())?;
