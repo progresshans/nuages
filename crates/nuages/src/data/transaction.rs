@@ -5,7 +5,7 @@ use super::{
     query::{self, Scope},
 };
 use crate::{
-    db::{Conn, Pool, Tx},
+    db::{Conn, Pool, Tx, TxMode},
     error::{Error, Result},
 };
 
@@ -31,39 +31,23 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    pub(crate) async fn begin_with(
+    pub(crate) async fn begin(
         pool: &Pool,
         storage: Arc<HashSet<TypeId>>,
-        read_only: bool,
-        deadline: &crate::Deadline,
+        mode: TxMode,
+        deadline: Option<&crate::Deadline>,
     ) -> Result<Self> {
-        Ok(Self::new(
-            pool.begin_with(!read_only, Some(deadline)).await?,
-            storage,
-            read_only,
-        ))
-    }
-
-    pub(crate) async fn begin(pool: &Pool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
-        Ok(Self::new(pool.begin_write().await?, storage, false))
-    }
-
-    pub(crate) async fn begin_read(pool: &Pool, storage: Arc<HashSet<TypeId>>) -> Result<Self> {
-        Ok(Self::new(pool.begin().await?, storage, true))
-    }
-
-    fn new(inner: Tx, storage: Arc<HashSet<TypeId>>, read_only: bool) -> Self {
-        Self {
-            inner,
+        Ok(Self {
+            inner: pool.begin_with(mode, deadline).await?,
             storage,
             scope: None,
-            read_only,
+            read_only: mode != TxMode::Write,
             active_savepoint: None,
             callbacks: Vec::new(),
             #[cfg(feature = "images")]
             media: None,
             rollback_only: false,
-        }
+        })
     }
 
     /// A read-only service operation permits queries and scope selection.
@@ -331,7 +315,13 @@ async fn read_only_transactions_reject_writes_and_locks_while_a_writer_is_active
     tx.commit().await?;
 
     let writer = app.transaction().await?;
-    let mut tx = Transaction::begin_read(&app.state.pool, app.state.storage.clone()).await?;
+    let mut tx = Transaction::begin(
+        &app.state.pool,
+        app.state.storage.clone(),
+        TxMode::Read,
+        None,
+    )
+    .await?;
     let all = Query::<Item>::new(Filter::all());
     let id = item.id;
     let values = || vec![Item::QUANTITY.set(9)];

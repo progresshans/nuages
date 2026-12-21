@@ -16,6 +16,7 @@ mod restore;
 mod routes;
 mod scoped;
 mod seek;
+mod snapshot;
 mod tag_app;
 #[cfg(all(feature = "sqlite", feature = "images"))]
 mod uuid_service;

@@ -31,7 +31,7 @@ async fn one_budget_covers_pool_wait_and_begin_immediate() -> Result<()> {
     let writer = pool.begin_write().await?;
     let spare = pool.acquire().await?;
     let cancel = Deadline::cancellable();
-    let (waiting, _) = tokio::join!(pool.begin_with(false, Some(&cancel)), async {
+    let (waiting, _) = tokio::join!(pool.begin_with(TxMode::Read, Some(&cancel)), async {
         tokio::task::yield_now().await;
         cancel.cancel();
     });
@@ -40,7 +40,7 @@ async fn one_budget_covers_pool_wait_and_begin_immediate() -> Result<()> {
     let limit = Deadline::after(Duration::from_millis(50))?;
     // The pool has a slot again, but the first writer still holds SQLite's
     // lock. Its normal busy timeout is much longer than this budget.
-    let blocked = pool.begin_with(true, Some(&limit)).await;
+    let blocked = pool.begin_with(TxMode::Write, Some(&limit)).await;
     writer.rollback().await?;
     assert!(matches!(stopped(blocked), Error::Timeout));
     pool.begin_write().await?.rollback().await?;
@@ -52,12 +52,12 @@ async fn one_budget_covers_pool_wait_and_begin_immediate() -> Result<()> {
 async fn dropping_a_live_cursor_discards_its_lease_without_waiting_for_tx_drop() -> Result<()> {
     let (_root, pool) = open(1).await?;
     let limit = Deadline::cancellable();
-    let mut tx = pool.begin_with(true, Some(&limit)).await?;
+    let mut tx = pool.begin_with(TxMode::Write, Some(&limit)).await?;
     query("CREATE TEMP TABLE marker (id INTEGER)")
         .execute(&mut tx)
         .await?;
     tx.commit().await?;
-    let mut tx = pool.begin_with(true, Some(&limit)).await?;
+    let mut tx = pool.begin_with(TxMode::Write, Some(&limit)).await?;
     let tag = "SELECT COUNT(*) FROM sqlite_temp_master WHERE name='marker'";
     assert_eq!(query_scalar::<i64>(tag).fetch_one(&mut tx).await?, 1);
     query("INSERT INTO sample VALUES (42)")
@@ -97,7 +97,7 @@ async fn dropping_a_live_cursor_discards_its_lease_without_waiting_for_tx_drop()
 async fn a_cancelled_write_cannot_be_committed_later() -> Result<()> {
     let (_root, pool) = open(1).await?;
     let limit = Deadline::cancellable();
-    let mut tx = pool.begin_with(true, Some(&limit)).await?;
+    let mut tx = pool.begin_with(TxMode::Write, Some(&limit)).await?;
     // Signal from the SQLite thread while the statement is executing.
     tx.sqlite()
         .lock_handle()
@@ -122,7 +122,7 @@ async fn a_cancelled_write_cannot_be_committed_later() -> Result<()> {
 async fn timeout_in_the_visitor_stops_before_the_next_row() -> Result<()> {
     let (_root, pool) = open(1).await?;
     let limit = Deadline::after(Duration::from_millis(250))?;
-    let mut tx = pool.begin_with(false, Some(&limit)).await?;
+    let mut tx = pool.begin_with(TxMode::Read, Some(&limit)).await?;
     let mut count = 0;
     let result = query("SELECT 1 UNION ALL SELECT 2")
         .stream(&mut tx, Ok, |_| {
@@ -141,7 +141,7 @@ async fn timeout_in_the_visitor_stops_before_the_next_row() -> Result<()> {
 async fn cancellation_during_commit_is_unknown_and_never_fires_hooks_or_retries() -> Result<()> {
     let (_root, pool) = open(1).await?;
     let limit = Deadline::cancellable();
-    let mut tx = Transaction::begin_with(&pool, Default::default(), false, &limit).await?;
+    let mut tx = Transaction::begin(&pool, Default::default(), TxMode::Write, Some(&limit)).await?;
     query("INSERT INTO sample VALUES (1)")
         .execute(tx.connection_mut())
         .await?;

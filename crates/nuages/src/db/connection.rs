@@ -1,4 +1,4 @@
-use super::Dialect;
+use super::{Dialect, TxMode};
 use crate::{Deadline, Error, Result, data::Migrations, deadline::Stop};
 use sqlx::pool::PoolConnection;
 use sqlx_core::transaction::TransactionManager;
@@ -507,6 +507,19 @@ impl Tx {
 }
 
 impl Conn {
+    // SQLite's deferred BEGIN and PostgreSQL's REPEATABLE READ take
+    // their read view at the first query. A local snapshot has no session
+    // lookup, so establish that view before returning it to the caller.
+    pub(crate) async fn pin_snapshot(&mut self) -> SqlResult<()> {
+        let sql = match self.dialect() {
+            Dialect::Sqlite => "SELECT 1 FROM main.sqlite_schema LIMIT 1",
+            Dialect::Postgres => "SELECT 1",
+            Dialect::MySql => return Ok(()),
+        };
+        super::query(sql).execute(self).await?;
+        Ok(())
+    }
+
     pub(crate) fn deadline(&self) -> std::result::Result<Option<&Deadline>, Stop> {
         Ok(match self {
             #[cfg(feature = "sqlite")]
@@ -637,15 +650,15 @@ impl Pool {
         })
     }
     pub(crate) async fn begin(&self) -> SqlResult<Tx> {
-        self.begin_with(false, None).await
+        self.begin_with(TxMode::Read, None).await
     }
     pub(crate) async fn begin_write(&self) -> SqlResult<Tx> {
-        self.begin_with(true, None).await
+        self.begin_with(TxMode::Write, None).await
     }
 
     pub(crate) async fn begin_with(
         &self,
-        write: bool,
+        mode: TxMode,
         deadline: Option<&Deadline>,
     ) -> SqlResult<Tx> {
         let acquire = async {
@@ -671,8 +684,17 @@ impl Pool {
             Some(limit) => limit.wait(acquire).await??,
             None => acquire.await?,
         };
-        let begin = (write && self.dialect() == Dialect::Sqlite)
-            .then(|| sqlx::SqlStr::from_static("BEGIN IMMEDIATE"));
+        let begin = match (self.dialect(), mode) {
+            (Dialect::Sqlite, TxMode::Write) => Some("BEGIN IMMEDIATE"),
+            (Dialect::Postgres, TxMode::Snapshot) => {
+                Some("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            }
+            (Dialect::MySql, TxMode::Snapshot) => {
+                Some("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+            }
+            _ => None,
+        }
+        .map(sqlx::SqlStr::from_static);
         conn.run(Phase::Begin, async move |conn| match conn {
             #[cfg(feature = "sqlite")]
             Conn::Sqlite(c) => {
@@ -694,7 +716,17 @@ impl Pool {
             #[cfg(feature = "postgres")]
             Conn::Postgres(c) => c.begin(begin).await,
             #[cfg(feature = "mysql")]
-            Conn::MySql(c) => c.begin(begin).await,
+            Conn::MySql(c) => {
+                if mode == TxMode::Snapshot {
+                    // SET TRANSACTION applies only to the next transaction.
+                    // Keep both statements in this single Begin flight so
+                    // an error or cancellation discards the pending setting.
+                    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                        .execute(c.inner())
+                        .await?;
+                }
+                c.begin(begin).await
+            }
             Conn::Interrupted(_, reason) => Err((*reason).into()),
         })
         .await?;
