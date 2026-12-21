@@ -207,7 +207,7 @@ impl Alter {
         let mut count = 0;
         for f in &catalog.0 {
             if f.table != table {
-                untouched.push(f);
+                untouched.push(std::borrow::Cow::Borrowed(f));
                 continue;
             }
             if f.kind == "column"
@@ -225,7 +225,10 @@ impl Alter {
                     && (f.kind == "index" || k.unique && matches!(f.kind, "constraint" | "member"))
             });
             let Some(key) = key else {
-                untouched.push(f);
+                untouched.push(
+                    super::mysql::stable_minimum(f)
+                        .map_or(std::borrow::Cow::Borrowed(f), std::borrow::Cow::Owned),
+                );
                 continue;
             };
             let meta: Value = serde_json::from_str(&f.detail)?;

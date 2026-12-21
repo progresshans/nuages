@@ -140,8 +140,8 @@ impl Step {
 
 // MySQL can print the very same CHECK first as ">= -(3)" and after
 // another ALTER as ">= -3". Only recognize the generated name and exact
-// expression. Never change the catalog or the fingerprints in the journal.
-fn stable_minimum(fact: &Fact) -> Option<Fact> {
+// expression. Never rewrite a file checksum or the generated DDL plan.
+pub(super) fn stable_minimum(fact: &Fact) -> Option<Fact> {
     if fact.kind != "constraint" || !fact.detail.contains(" >= -(") {
         return None;
     }

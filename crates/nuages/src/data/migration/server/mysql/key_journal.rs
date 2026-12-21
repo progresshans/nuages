@@ -4,7 +4,7 @@
 use super::super::{Batch, Catalog, Plan, Result, State, Step, Target, mismatch};
 use super::{catalog, execute_step, verify_references};
 use crate::Error;
-use sqlx::{AssertSqlSafe, MySqlConnection};
+use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 
 pub(super) async fn preflight(
     conn: &mut MySqlConnection,
@@ -36,6 +36,33 @@ fn checkpoint(step: &Step, current: &Catalog, completed: bool) -> Result<String>
     Ok(bound)
 }
 
+// ALTER reparses negative literals in existing CHECKs. Prepare the exact
+// catalog expected after undoing this batch, leaving other tables untouched.
+// Store that physical checkpoint atomically with the in-flight operation.
+// File and SQL checksums are immutable.
+fn restored_catalog(batch: &Batch, current: &Catalog) -> Result<Option<String>> {
+    use std::borrow::Cow;
+    let mut changed = false;
+    let facts: Vec<_> = current
+        .0
+        .iter()
+        .map(|f| {
+            if let Some(next) = super::stable_minimum(f)
+                && batch.steps.iter().any(|s| s.table == f.table)
+            {
+                changed = true;
+                Cow::Owned(next)
+            } else {
+                Cow::Borrowed(f)
+            }
+        })
+        .collect();
+    if !changed {
+        return Ok(None);
+    }
+    Ok(Some(super::super::digest(&serde_json::to_vec(&facts)?)))
+}
+
 pub(in crate::data::migration::server) async fn begin(
     conn: &mut MySqlConnection,
     batch: &Batch,
@@ -43,6 +70,7 @@ pub(in crate::data::migration::server) async fn begin(
     current: &Catalog,
 ) -> Result<()> {
     let proof = checkpoint(&batch.steps(reverse)[0], current, false)?;
+    let mut tx = conn.begin().await?;
     let result = if reverse {
         sqlx::query(
             "UPDATE nuages_migrations SET status='reverting',completed_steps=0,
@@ -53,9 +81,23 @@ pub(in crate::data::migration::server) async fn begin(
         .bind(batch.id)
         .bind(&batch.checksum)
         .bind(current.hash()?)
-        .execute(conn)
+        .execute(&mut *tx)
         .await?
     } else {
+        if let Some(expected) = restored_catalog(batch, current)? {
+            let previous = sqlx::query(
+                "UPDATE nuages_migrations SET catalog_checksum=?
+                WHERE id=? AND status='applied' AND catalog_checksum=?",
+            )
+            .bind(expected)
+            .bind(batch.id - 1)
+            .bind(current.hash()?)
+            .execute(&mut *tx)
+            .await?;
+            if previous.rows_affected() != 1 {
+                return Err(mismatch(batch.id, "catalog changed before index operation"));
+            }
+        }
         sqlx::query(
             "INSERT INTO nuages_migrations
                 (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
@@ -65,13 +107,13 @@ pub(in crate::data::migration::server) async fn begin(
         .bind(&batch.checksum)
         .bind(&batch.ddl_checksum)
         .bind(proof)
-        .execute(conn)
+        .execute(&mut *tx)
         .await?
     };
     if result.rows_affected() != 1 {
         return Err(mismatch(batch.id, "journal changed before index operation"));
     }
-    Ok(())
+    tx.commit().await.map_err(|_| Error::CommitUnknown)
 }
 
 pub(super) async fn run(
