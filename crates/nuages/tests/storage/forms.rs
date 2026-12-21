@@ -44,6 +44,19 @@ fn standalone_fields_and_confirmations_share_types_without_a_model() -> Result<(
     ] {
         assert!(form.encoded(payload.as_bytes()).is_err());
     }
+    let optional = Form::new()
+        .field(Input::integer("count"))
+        .field(Input::text("middle"))
+        .field(Input::text("extra").trim())
+        .field(Input::date("day"))
+        .field(Input::integer("answered").nullable());
+    let omitted = optional.encoded(b"count=&middle=&extra=+&day=&answered=")?;
+    for name in ["count", "middle", "extra", "day"] {
+        assert!(omitted.get(name).is_none());
+    }
+    assert_eq!(omitted.get("answered"), Some(&Value::Null));
+    assert!(optional.json(br#"{"count":""}"#).is_err());
+    assert!(optional.json(br#"{"middle":""}"#).is_err());
     let numeric = Form::new()
         .field(Input::decimal::<4, 2>("amount"))
         .field(Input::date("day"))

@@ -258,6 +258,17 @@ impl Form {
         for input in &self.fields {
             let f = &input.field;
             if let Some(value) = fields.get(f.name) {
+                // Browsers send empty controls even if the user never
+                // touched them. Only a nullable control uses blank for NULL.
+                if html
+                    && !input.required
+                    && !f.nullable
+                    && value
+                        .as_str()
+                        .is_some_and(|s| s.is_empty() || (input.trim && s.trim().is_empty()))
+                {
+                    continue;
+                }
                 match input.clean(value, html) {
                     Ok(v) => {
                         values.0.insert(f.name.to_owned(), v);
