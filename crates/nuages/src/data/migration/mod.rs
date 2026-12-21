@@ -11,6 +11,8 @@ mod server;
 mod sqlite;
 
 #[cfg(test)]
+mod check_tests;
+#[cfg(test)]
 mod composite;
 #[cfg(test)]
 mod key_tests;

@@ -41,7 +41,7 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 struct Fact {
     table: String,
     kind: &'static str,
@@ -282,6 +282,9 @@ impl Plan {
                     "-- Resume after {skip} verified step(s), {} recorded.\n",
                     state.recorded
                 ));
+            }
+            for check in &batch.minimum_checks {
+                text.push_str(&format!("{};\n", check.sql));
             }
             for step in &batch.steps(reverse)[skip..] {
                 #[cfg(feature = "mysql")]

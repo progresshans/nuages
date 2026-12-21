@@ -9,7 +9,7 @@ use super::super::{
 };
 use crate::data::Kind;
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use super::{
     Catalog, Dialect, Error, Fact, HISTORY, Migrations, Plan, READ_HISTORY, Result, State, Step,
@@ -90,7 +90,7 @@ impl Step {
     // A prior snapshot must match exactly once we remove the *one* declared
     // operation. Never skip DDL just because an object with its name exists.
     pub(super) fn completed(&self, catalog: &Catalog, before: &str) -> Result<bool> {
-        let mut found = false;
+        let mut stamp = None;
         let mut previous = Vec::new();
         let extra = if let Target::Column(name) = &self.target {
             Some(constraint(&self.table, name))
@@ -118,15 +118,117 @@ impl Step {
                 ),
             };
             if primary {
-                if fact.stamp != self.marker {
+                if stamp.is_some_and(|s| s != fact.stamp.as_str()) {
                     return Ok(false);
                 }
-                found = true;
+                stamp = Some(fact.stamp.as_str());
             } else if !effect {
                 previous.push(fact);
             }
         }
-        Ok(found && super::digest(&serde_json::to_vec(&previous)?) == before)
+        match stamp {
+            Some(s) if s == self.marker => {
+                Ok(super::digest(&serde_json::to_vec(&previous)?) == before)
+            }
+            Some(s) if matches!(self.target, Target::Column(_) | Target::Index(_)) => {
+                Ok(s == self.addition_marker(previous.into_iter(), before, true)?)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+// MySQL can print the very same CHECK first as ">= -(3)" and after
+// another ALTER as ">= -3". Only recognize the generated name and exact
+// expression. Never change the catalog or the fingerprints in the journal.
+fn stable_minimum(fact: &Fact) -> Option<Fact> {
+    if fact.kind != "constraint" || !fact.detail.contains(" >= -(") {
+        return None;
+    }
+    let meta: serde_json::Value = serde_json::from_str(&fact.detail).ok()?;
+    if meta[0] != "CHECK" || meta[1] != "YES" {
+        return None;
+    }
+    let expr = meta[2].as_str()?;
+    let (column, digits) = expr.strip_prefix("(`")?.split_once("` >= -(")?;
+    let magnitude = digits.strip_suffix("))")?;
+    let min: i64 = format!("-{magnitude}").parse().ok()?;
+    if column.is_empty()
+        || min >= 0
+        || magnitude != min.unsigned_abs().to_string()
+        || constraint(&fact.table, column) != fact.name
+        || !column
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    let mut stable = fact.clone();
+    stable.detail = fact.detail.replace(expr, &format!("(`{column}` >= {min})"));
+    Some(stable)
+}
+
+#[cfg(test)]
+#[test]
+fn reprinted_minimum_keeps_the_guard_but_changed_checks_do_not() -> Result<()> {
+    let fact = |expr: &str| Fact {
+        table: "stock".into(),
+        name: constraint("stock", "units"),
+        kind: "constraint",
+        stamp: String::new(),
+        detail: serde_json::json!(["CHECK", "YES", expr]).to_string(),
+    };
+    let step = Step {
+        table: "stock".into(),
+        target: Target::Column("note".into()),
+        sql: String::new(),
+        marker: "nuages:test".into(),
+    };
+    let initial = Catalog([fact("(`units` >= -(3))")].into());
+    let before = initial.hash()?;
+    let column = Fact {
+        table: "stock".into(),
+        name: "note".into(),
+        kind: "column",
+        stamp: step.addition_marker(initial.0.iter(), &before, false)?,
+        detail: String::new(),
+    };
+    let completed =
+        |expr: &str| step.completed(&Catalog([column.clone(), fact(expr)].into()), &before);
+    assert!(completed("(`units` >= -3)")?);
+    assert!(completed("(`units` >= -(3))")?);
+    assert!(!completed("(`units` >= -4)")?);
+    assert!(!completed("(`other` >= -(3))")?);
+    assert!(!completed("(`units` >= -(3)) or 1")?);
+    assert_eq!(before, initial.hash()?);
+    Ok(())
+}
+
+impl Step {
+    fn retained<'a>(&self, fact: &'a Fact) -> Cow<'a, Fact> {
+        if fact.table == self.table
+            && let Some(stable) = stable_minimum(fact)
+        {
+            return Cow::Owned(stable);
+        }
+        Cow::Borrowed(fact)
+    }
+
+    // Added columns/indexes normally prove ownership by removing their
+    // effects and comparing the remainder directly with the prior digest.
+    // If MySQL may reprint a negative literal, stamp that remainder as well.
+    fn addition_marker<'a>(
+        &self,
+        facts: impl Iterator<Item = &'a Fact>,
+        before: &str,
+        verifying: bool,
+    ) -> Result<String> {
+        let retained: Vec<_> = facts.map(|f| self.retained(f)).collect();
+        if !verifying && !retained.iter().any(|f| matches!(f, Cow::Owned(_))) {
+            return Ok(self.marker.clone());
+        }
+        let guard = super::digest(&serde_json::to_vec(&(before, retained))?);
+        Ok(format!("{}:{guard}", self.marker))
     }
 }
 
@@ -162,6 +264,7 @@ impl Step {
         before: &str,
         edit: &Edit,
         next: i64,
+        exact: bool,
     ) -> Result<String> {
         let destination = edit.destination();
         let source = match edit {
@@ -180,6 +283,13 @@ impl Step {
                         "constraint" => f.name == old_check || f.name == new_check,
                         _ => false,
                     }
+            })
+            .map(|f| {
+                if exact {
+                    Cow::Borrowed(f)
+                } else {
+                    self.retained(f)
+                }
             })
             .collect();
         let guard = super::digest(&serde_json::to_vec(&(before, retained, next))?);
@@ -209,7 +319,7 @@ impl Step {
         let Some(next) = self.saved_key(catalog, edit) else {
             return Ok(false);
         };
-        let marker = self.transform_marker(catalog, before, edit, next)?;
+        let marker = self.transform_marker(catalog, before, edit, next, false)?;
         let name = edit.destination();
         let check = constraint(&self.table, name);
         let mut column_found = false;
@@ -233,7 +343,10 @@ impl Step {
                     Some(value) => meta[3] == if value { "1" } else { "0" },
                     None => meta[3].is_null(),
                 };
-                column_found = f.stamp == marker
+                // Accept guards emitted by an earlier release using the exact
+                // pre-ALTER spelling on both sides of the comparison.
+                column_found = (f.stamp == marker
+                    || f.stamp == self.transform_marker(catalog, before, edit, next, true)?)
                     && storage
                     && default
                     && meta[1] == if expected.nullable { "YES" } else { "NO" };
@@ -333,10 +446,15 @@ pub(super) async fn execute_step(
         high = Some(next);
     } else if let Target::Transform { edit, .. } = &step.target {
         let next = next_key(conn, &step.table).await?;
-        let guarded = step.transform_marker(current, before, edit, next)?;
+        let guarded = step.transform_marker(current, before, edit, next, false)?;
         let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
         sql = format!("{start}{guarded}{end}, AUTO_INCREMENT={next}");
         high = Some(next);
+    } else if matches!(step.target, Target::Column(_) | Target::Index(_)) {
+        let marker = step.addition_marker(current.0.iter(), before, false)?;
+        if marker != step.marker {
+            sql = sql.replacen(&step.marker, &marker, 1);
+        }
     }
     sqlx::query(AssertSqlSafe(sql))
         .execute(&mut *conn)
@@ -602,6 +720,20 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             let resume = (i == 0 && state.running).then_some(&state);
             key_journal::run(conn, plan, batch, reverse, &mut current, resume).await?;
             continue;
+        }
+        // Even an applying journal record must wait until this entire
+        // batch's new lower bounds have been checked against the live rows.
+        for check in &batch.minimum_checks {
+            if sqlx::query(AssertSqlSafe(check.sql.as_str()))
+                .fetch_optional(&mut *conn)
+                .await?
+                .is_some()
+            {
+                return Err(Error::Schema(format!(
+                    "migration {}: {}",
+                    batch.id, check.violation
+                )));
+            }
         }
         let skip = if i == 0 && state.running {
             if state.observed > state.recorded {

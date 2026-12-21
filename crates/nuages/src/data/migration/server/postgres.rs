@@ -227,6 +227,18 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             .await?;
             preflight(conn, batch, reverse).await?;
         }
+        for check in &batch.minimum_checks {
+            if sqlx::query(AssertSqlSafe(check.sql.as_str()))
+                .fetch_optional(&mut *conn)
+                .await?
+                .is_some()
+            {
+                return Err(Error::Schema(format!(
+                    "migration {}: {}",
+                    batch.id, check.violation
+                )));
+            }
+        }
         for (i, step) in steps.iter().enumerate() {
             if let Some((update, check)) = step.row_copy(plan.dialect) {
                 // ADD COLUMN acquired the table lock in this transaction.

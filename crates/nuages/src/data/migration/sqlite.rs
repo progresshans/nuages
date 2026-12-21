@@ -22,7 +22,7 @@ const CREATE_HISTORY: &str = "CREATE TABLE nuages_migrations (
 pub(super) struct Statement {
     sql: String,
     values: Vec<String>,
-    check: bool,
+    violation: Option<String>,
 }
 
 impl Statement {
@@ -30,20 +30,27 @@ impl Statement {
         Self {
             sql: sql.into(),
             values: Vec::new(),
-            check: false,
+            violation: None,
         }
     }
     fn bind(sql: impl Into<String>, values: Vec<String>) -> Self {
         Self {
             sql: sql.into(),
             values,
-            check: false,
+            violation: None,
         }
     }
 }
 
 pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
-    let mut script = Vec::new();
+    let mut script: Vec<_> = super::upgrade::minimum_checks(entry)?
+        .into_iter()
+        .map(|check| Statement {
+            sql: check.sql,
+            values: Vec::new(),
+            violation: Some(check.violation),
+        })
+        .collect();
     for op in &entry.operations {
         if let Change::Transform { model, edits } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], edits)?;
@@ -118,7 +125,9 @@ fn rebuild(
                 copies.push("CAST(? AS INTEGER)".into());
                 values.push(i64::from(*value).to_string());
             }
-            Some(Edit::Widen { .. }) | None => copies.push(ident(&column.name)),
+            Some(Edit::Widen { .. } | Edit::Minimum { .. } | Edit::BoolDefault { .. }) | None => {
+                copies.push(ident(&column.name))
+            }
         }
     }
     let targets = targets.join(", ");
@@ -137,7 +146,7 @@ fn rebuild(
              OR EXISTS ({select} EXCEPT SELECT {targets} FROM main.{destination})"
         ),
         values,
-        check: true,
+        violation: Some(format!("failed row verification on {original}")),
     });
     // Preserve the issuance high-water mark even when the table is empty.
     script.push(Statement::bind(
@@ -534,12 +543,9 @@ impl Migrations {
                 for value in &step.values {
                     statement = statement.bind(value);
                 }
-                if step.check {
+                if let Some(reason) = &step.violation {
                     if statement.fetch_optional(&mut *conn).await?.is_some() {
-                        return Err(Error::Schema(format!(
-                            "migration {} failed row verification",
-                            entry.id
-                        )));
+                        return Err(Error::Schema(format!("migration {}: {reason}", entry.id)));
                     }
                 } else {
                     statement.execute(&mut *conn).await.map_err(|err| {

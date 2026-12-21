@@ -3,7 +3,10 @@
 //! tell a fresh installation how to replay the transition.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Change, Model, Schema, Table, schema::Column};
+use super::{
+    Change, Migration, Model, Schema, Table,
+    schema::{Column, ident},
+};
 use crate::{Error, Result, data::Kind};
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +78,28 @@ impl Upgrade {
             },
         }
     }
+
+    /// Add, replace or remove an integer minimum according to the model.
+    /// Existing values must already satisfy the proposed lower bound.
+    pub fn minimum<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::Minimum {
+                field: field.into(),
+            },
+        }
+    }
+
+    /// Change a boolean column's insert default. Existing values, including
+    /// NULL, are preserved.
+    pub fn bool_default<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::BoolDefault {
+                field: field.into(),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -85,15 +110,19 @@ pub(super) enum Edit {
     FillBool { field: String, value: bool },
     Widen { field: String },
     Copy { from: String, to: String },
+    Minimum { field: String },
+    BoolDefault { field: String },
 }
 
 impl Edit {
     pub fn destination(&self) -> &str {
         match self {
             Self::Rename { to, .. } | Self::Copy { to, .. } => to,
-            Self::Fill { field, .. } | Self::FillBool { field, .. } | Self::Widen { field } => {
-                field
-            }
+            Self::Fill { field, .. }
+            | Self::FillBool { field, .. }
+            | Self::Widen { field }
+            | Self::Minimum { field }
+            | Self::BoolDefault { field } => field,
         }
     }
 }
@@ -136,11 +165,13 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
         if !destinations.insert(dest) {
             return Err(fail("a field may only have one edit"));
         }
-        if !matches!(edit, Edit::Widen { .. })
-            && before
-                .columns
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(dest))
+        if !matches!(
+            edit,
+            Edit::Widen { .. } | Edit::Minimum { .. } | Edit::BoolDefault { .. }
+        ) && before
+            .columns
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(dest))
         {
             return Err(fail("the destination must be a distinct new field"));
         }
@@ -207,26 +238,77 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 }
                 mapped.columns.push(target.clone());
             }
-            Edit::Widen { field } => {
+            Edit::Widen { field } | Edit::Minimum { field } | Edit::BoolDefault { field } => {
                 ordinary(before, field)?;
                 let column = mapped
                     .columns
                     .iter_mut()
                     .find(|c| c.name == *field)
-                    .ok_or_else(|| fail("widening requires an existing field"))?;
-                if target.kind != Kind::Text
-                    || !matches!((column.max_len, target.max_len), (Some(old), Some(new)) if new > old)
-                {
-                    return Err(fail("widening needs a larger finite text length"));
+                    .ok_or_else(|| fail("the edit requires an existing field"))?;
+                match edit {
+                    Edit::Widen { .. }
+                        if target.kind == Kind::Text
+                            && matches!((column.max_len, target.max_len), (Some(old), Some(new)) if new > old) =>
+                    {
+                        column.max_len = target.max_len;
+                    }
+                    Edit::Minimum { .. }
+                        if target.kind == Kind::Integer && column.min != target.min =>
+                    {
+                        column.min = target.min;
+                    }
+                    Edit::BoolDefault { .. }
+                        if target.kind == Kind::Bool && column.default != target.default =>
+                    {
+                        column.default = target.default;
+                    }
+                    _ => {
+                        return Err(fail(&format!(
+                            "invalid or unchanged field rule for {field}"
+                        )));
+                    }
                 }
-                column.max_len = target.max_len;
                 if column != target {
-                    return Err(fail("widening cannot change other field rules"));
+                    return Err(fail(&format!(
+                        "change other field rules on {field} separately"
+                    )));
                 }
             }
         }
     }
     Ok(mapped)
+}
+
+pub(super) struct MinimumCheck {
+    pub sql: String,
+    pub violation: String,
+}
+
+/// Validate every new minimum before the first change in this migration.
+/// The comparison intentionally leaves nullable columns' NULLs alone.
+pub(super) fn minimum_checks(entry: &Migration) -> Result<Vec<MinimumCheck>> {
+    let mut checks = Vec::new();
+    for change in &entry.operations {
+        let Change::Transform { model, edits } = change else {
+            continue;
+        };
+        let table = &entry.after.models[model];
+        for edit in edits {
+            if let Edit::Minimum { field } = edit
+                && let Some(min) = table.column(field)?.min
+            {
+                checks.push(MinimumCheck {
+                    sql: format!(
+                        "SELECT 1 FROM {} WHERE {} < {min} LIMIT 1",
+                        ident(&table.name),
+                        ident(field)
+                    ),
+                    violation: format!("{model}.{field} has values below {min}"),
+                });
+            }
+        }
+    }
+    Ok(checks)
 }
 
 pub(super) fn requested(
