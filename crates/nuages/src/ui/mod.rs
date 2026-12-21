@@ -15,7 +15,7 @@ pub(crate) const CSS: &[u8] = include_bytes!("nuages.css");
 
 // Each provider can override its own page or inherit the shared design.
 // Extending nuages/<provider>.html still resolves the original shared page.
-#[cfg(feature = "github")]
+#[cfg(any(feature = "github", feature = "google"))]
 const PROVIDER_PAGE: &str = r#"{% extends "./social.html" %}"#;
 
 const TEMPLATES: &[(&str, &str)] = &[
@@ -31,10 +31,12 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("cover.html", include_str!("cover.html")),
     ("form.html", include_str!("form.html")),
     ("admin_inlines.html", include_str!("admin_inlines.html")),
-    #[cfg(feature = "github")]
+    #[cfg(any(feature = "github", feature = "google"))]
     ("social.html", include_str!("social.html")),
     #[cfg(feature = "github")]
     ("github.html", PROVIDER_PAGE),
+    #[cfg(feature = "google")]
+    ("google.html", PROVIDER_PAGE),
     ("email_sent.html", include_str!("email_sent.html")),
     ("fields.html", include_str!("fields.html")),
     ("picker.html", include_str!("picker.html")),

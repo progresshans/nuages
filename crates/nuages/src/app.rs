@@ -468,6 +468,10 @@ impl App {
             if accounts.github_enabled() {
                 migrations = migrations.module("github_login", crate::auth::github::SCHEMA);
             }
+            #[cfg(feature = "google")]
+            if accounts.oidc_enabled() {
+                migrations = migrations.module("oidc_login", crate::auth::social::OIDC_SCHEMA);
+            }
             web::register_accounts(&mut reg.endpoints, accounts, html);
         }
         #[cfg(feature = "images")]

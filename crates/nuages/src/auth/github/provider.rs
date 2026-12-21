@@ -60,8 +60,10 @@ impl Provider {
             .url();
         Ok(Authorization {
             url: url.into(),
-            state: state.secret().clone(),
-            verifier: verifier.secret().clone(),
+            state: state.into_secret(),
+            verifier: verifier.into_secret(),
+            #[cfg(feature = "google")]
+            nonce: None,
         })
     }
 

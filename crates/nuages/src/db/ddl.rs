@@ -66,13 +66,36 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 None,
             );
         }
-        #[cfg(feature = "github")]
-        "github_login" if source.trim() == crate::auth::github::SCHEMA.trim() => {
+        #[cfg(any(feature = "github", feature = "google"))]
+        "github_login" | "oidc_login" => {
+            // A numeric GitHub ID is already part of installed histories.
+            // Use a fixed binary key for the OIDC issuer/subject pair.
+            let (identity, flows, expiry, subject_type) = match module {
+                #[cfg(feature = "github")]
+                "github_login" if source.trim() == crate::auth::github::SCHEMA.trim() => (
+                    "nuages_github_identity",
+                    "nuages_github_flow",
+                    "nuages_github_expiry",
+                    "BIGINT",
+                ),
+                #[cfg(feature = "google")]
+                "oidc_login" if source.trim() == crate::auth::social::OIDC_SCHEMA.trim() => (
+                    "nuages_oidc_identity",
+                    "nuages_oidc_flow",
+                    "nuages_oidc_expiry",
+                    binary,
+                ),
+                _ => {
+                    return Err(Error::Schema(format!(
+                        "unrecognized social login module {module}"
+                    )));
+                }
+            };
             table(
-                "nuages_github_identity",
+                identity,
                 format!(
                     "site_key {binary} NOT NULL,
-                         subject_id BIGINT NOT NULL,
+                         subject_id {subject_type} NOT NULL,
                          user_id BIGINT NOT NULL,
                          PRIMARY KEY (site_key, subject_id),
                          UNIQUE (site_key, user_id)"
@@ -80,7 +103,7 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 None,
             );
             table(
-                "nuages_github_flow",
+                flows,
                 format!(
                     "session_key {binary} NOT NULL PRIMARY KEY,
                          site_key {binary} NOT NULL,
@@ -88,13 +111,13 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                          verifier {text},
                          owner_id BIGINT,
                          expires_at BIGINT NOT NULL,
-                         subject_id BIGINT,
+                         subject_id {subject_type},
                          handle {text},
                          target_id BIGINT,
                          auth_version BIGINT,
                          ticket {text}"
                 ),
-                Some(("nuages_github_expiry", "expires_at")),
+                Some((expiry, "expires_at")),
             );
         }
         "api_tokens" if source.trim() == crate::auth::TOKEN_SCHEMA.trim() => {
