@@ -1,6 +1,42 @@
 # Nuages 설계 근거와 확인 범위
 
-2026-12-19 설계와 구현 전 검토의 표본이다. 과거 GoDj, 별도 게시판, 한 가지 가정을 확인한 작은 예제의 결과를 구분한다. 이 문서의 실험은 Nuages 구현 전 자료다. 현재 제품 범위는 [로드맵](ROADMAP.md)에서 확인한다. 실험의 모든 조합을 개발 절차로 채택하지 않는다. 실제 지원 범위는 [제품 결정](DECISIONS.md)을 따른다.
+[현재 제품 범위](ROADMAP.md)와 실험을 구분한다. 첫 절은 P5 개발판을 대조한 검토이고 번호가 붙은 1~8절은 2026-12-19 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
+
+## P5 범용성 검토
+
+[설계 기준](https://github.com/progresshans/nuages/blob/87d9573f8671a759c4d4de93af4e33330f4e4b03/docs/ROADMAP.md#L54-L84)과 [검토한 P5 소스](https://github.com/progresshans/nuages/tree/ed9d3fc61187ff6b5ac170289f49d685e4e430a1)를 대조했다. 단계표의 여섯 행과 [제품 결정](DECISIONS.md#채택한-일곱-가지)의 일곱 행은 같았다. 실제 차이는 사용자가 호출할 수 있는 기능에서 발견했다. 아래 결과는 당시 개발판에 대한 기록이다. 이후 계획이 구현되면 해당 기능의 현행 문서에서 상태를 확인한다.
+
+**실행 조건** · 2026-12-19 UTC, macOS ARM64, Rust 1.100.1과 기본 SQLite 구성. 독립된 소스 복사본에서 Board 일반 통합 검사 19개와 Shop SQLite 업무 검사를 실행했다. 두 앱의 `describe` 결과는 openapi-spec-validator 0.9.0에서 구조 오류가 없었고 문서별 작업 ID가 고유했다. Board 15경로·20작업, Shop 11경로·12작업이다. 명세 형식 검사는 모든 권한별 응답을 입증하지 않는다. Linux·서버 DB·React·설치와 복원은 [이전 실행](RELEASE.md#검토-기준과-실행-결과)을 참조했다.
+
+별도 행사 예제에서 공개 API로 프로젝트를 구성하고 실제 라우터와 SQLite를 사용했다. 브라우저에서 전송할 일반 필드와 미선택 체크박스를 테스트 클라이언트로 제출했다. 다음은 재현에 필요한 선언과 관측값이다. 이 실험용 앱을 저장소나 CI에 추가하지 않았다.
+
+| 사례 | P5 관찰 결과 | 영향을 받는 설계 |
+| --- | --- | --- |
+| Event에 제목·장소·선택 좌석 수·메모·승인 여부·버전 등록 | [JSON 생성](../crates/nuages/src/resource/bind.rs)으로 세 선택값을 null로 저장하면 201이다. 같은 폼을 열어 빈 정수를 보내면 생성·수정 모두 422였다. 좌석 수를 50으로 채워 수정하자 303 이후 메모는 빈 문자열, 미결정 승인은 false가 됐다. | [P6 입력 보존](MODELS.md#p6-선택-입력의-저장-의미) |
+| JSON으로 메모만 지우기 | 명시한 키만 null이 되고 승인 값은 유지됐다. 이전 버전으로 재전송하면 409였다. | 버전과 누락의 기존 의미 유지 |
+| `Route::get`으로 `/guide/{slug}/` 등록 | 계정 모듈 없이 등록할 수 없었다. 익명 숫자 주소는 401, 로그인 후 숫자는 200, `jazz`는 404, 숫자 주소에 `?q=abc`를 더하면 400이었다. 명세도 숫자 경로를 요구했다. | [P6 서비스 경로](WEB.md#p6-공개-경로와-입력-선언) |
+| 일반 모델·계정 확장 | 공개 필드가 없는 Track의 `schema init`은 거부했다. Event는 기존 목록에서 읽기 전용 선언을 생성했다. 계정 공개 열에 `display_name`을 추가하거나 Talk에서 일반 관계 `track(id, name)`를 중첩하면 등록을 거부했다. | [스키마](MODELS.md#p10-스키마-확장) · [계정](SECURITY.md#p11-계정과-조직별-업무-권한) |
+| 행사 검색과 운영자 동작 | `search(title)` 다음에 `search(room)`을 지정하면 제목 Jazz는 0건, 장소 Hall은 1건이었다. 같은 리소스의 두 전이, 읽기 전용 리소스와 관리자 조합을 거부했다. | [관리자](WEB.md#p12-조직별-관리자) |
+| 조직별 Pass 발급 | 자동 리소스 등록은 거부했다. 일반 명령에서 웹에 등록한 Event 조회는 금지됐고 저장 전용 Track 조회는 가능했다. 범위를 지정한 뒤 Pass와 감사·알림을 저장했다. 같은 큐를 두 번 처리해 첫 호출에서만 전달됐다. | [권한과 명령](API.md#p10-자동-처리를-교체하는-경계) |
+| 같은 선행 이력에서 8가지 변경 생성 | nullable 열을 끝·중간에 선언한 두 경우와 제약 없는 텍스트의 명시적 이름 변경은 성공했다. 기존 열에 인덱스 추가, 복합 UNIQUE 추가, 문자열 길이 40→80, 기본값 false인 필수 열 추가, 정수 열의 명시적 이름 변경은 거부했다. 이 관찰은 이력 생성 단계까지다. | [기존 데이터 변경](DATABASES.md#p8-기존-테이블-변경) |
+
+### Django와 비교한 업무
+
+[공식 6.1 문서](https://docs.djangoproject.com/en/6.1/)와 Django 6.1.4, Python 3.13.3, 메모리 SQLite 3.49.2를 사용했다. 아래 왼쪽은 직접 실행한 Django 사례다. 오른쪽은 위 실험과 Nuages 공개 API를 대조한 결과다. 실행 속도나 전체 기능의 백분율을 산출하지 않았다.
+
+| Django에서 확인한 동작 | Nuages P5와의 차이 |
+| --- | --- |
+| [모델 필드](https://docs.djangoproject.com/en/6.1/ref/models/fields/)에 UUID, 날짜·시각·일시, Decimal과 JSON을 저장·재조회했다. [AbstractUser](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/)에 표시 이름을 선언했다. | 현재 정수 ID·참조를 사용한다. Shop의 금액은 통화와 최소 단위 정수다. 계정 표식과 테이블을 바꿀 수 있으며 추가 프로필은 별도 모델에 둔다. |
+| [ModelForm](https://docs.djangoproject.com/en/6.1/topics/forms/modelforms/)에서 `null=True, blank=True`인 빈 숫자·메모·미결정 불리언이 유지됐다. [관리자](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/)에 두 작업과 목록 편집을 등록하고 두 열을 검색했다. 인라인 폼셋으로 자식 2건을 저장했다. | 선택값 보존과 관계 편집의 차이가 드러났다. Django 관리자 설정 검사와 폼셋 실행을 했으며 관리자 브라우저 제출은 검사하지 않았다. |
+| [집계](https://docs.djangoproject.com/en/6.1/topics/db/aggregation/)와 [표현식](https://docs.djangoproject.com/en/6.1/ref/models/expressions/)으로 건수 2·합계 22.33·최고가 이름을 SQL 한 번에 조회했다. 그룹 순위 1·2, 조건부 좌석 50→49, [관계 조회](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#prefetch-related) 2회도 확인했다. | 건수·존재 조건·키별 묶음 갱신은 제공한다. 일반 집계·윈도·계산식과 관계 사전 조회를 앱에서 조합하기 어렵다. 이 예의 SQL 횟수는 다른 질의의 고정 목표가 아니다. |
+| [마이그레이션](https://docs.djangoproject.com/en/6.1/ref/migration-operations/)이 길이·인덱스·고유 제약을 감지했다. 적용·역적용 후 제약과 기존 행을 확인했다. [중첩 트랜잭션](https://docs.djangoproject.com/en/6.1/topics/db/transactions/)을 취소하자 외부 콜백만 실행됐다. | P5의 실패 롤백과 DDL 재개는 적용 완료한 이력의 역실행과 다르다. Django의 길이는 모델 상태로 확인했으며 SQLite가 같은 물리적 길이 제약을 강제한다고 추론하지 않는다. |
+| [공개 뷰](https://docs.djangoproject.com/en/6.1/topics/http/urls/)로 `/guide/jazz/?q=live`를 익명 호출해 200과 두 입력값을 확인했다. | Nuages의 공개 글 조회는 동작한다. 직접 등록하는 서비스 뷰의 계약이 좁다. |
+
+**공식 문서에서 확인한 범위** · Django에는 [관리 이력](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/#logentry-objects)이 있지만 [객체 권한의 실제 판정](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/#handling-object-permissions)은 별도 구현이 필요하다. [복합 PK](https://docs.djangoproject.com/en/6.1/topics/composite-primary-key/)의 관계·관리자 제약과 [비동기 트랜잭션](https://docs.djangoproject.com/en/6.1/topics/async/)의 제약도 있다. [Tasks](https://docs.djangoproject.com/en/6.1/topics/tasks/)는 운영 워커를 포함하지 않는다. Nuages가 비동기 명령에서 객체·필드 정책, 버전, 필수 감사와 알림을 연결한 것은 유지할 장점이다.
+
+API 비교에서는 [DRF ModelSerializer](https://www.django-rest-framework.org/api-guide/serializers/#modelserializer)와 [ViewSet](https://www.django-rest-framework.org/api-guide/viewsets/)을 별도 라이브러리로 보았다. DRF의 [내장 명세 생성 안내](https://www.django-rest-framework.org/api-guide/schemas/)도 구분한다. DRF를 실행한 결과는 없다. Nuages의 [Shop 입력·영수증](../examples/shop/src/orders.rs)과 [명세 연결](../examples/shop/src/routes.rs)은 앱이 직접 작성한 사례다.
+
+**운영과 확장 비교** · [Django 미들웨어](https://docs.djangoproject.com/en/6.1/topics/http/middleware/), [폼 검증](https://docs.djangoproject.com/en/6.1/ref/forms/validation/), [정적 파일 수집](https://docs.djangoproject.com/en/6.1/ref/contrib/staticfiles/), [번역](https://docs.djangoproject.com/en/6.1/topics/i18n/translation/)은 P10~P13에서 사용자 앱이 교체할 부분을 판단하는 참고 사례다. [파일 저장소](https://docs.djangoproject.com/en/6.1/ref/files/storage/), [메일](https://docs.djangoproject.com/en/6.1/topics/email/)과 [캐시](https://docs.djangoproject.com/en/6.1/topics/cache/)는 Django가 제공하는 교체 지점과 Nuages의 현재 로컬 경로에 차이가 크다. [배포 검사](https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/)와 [지원 기간 안내](https://www.djangoproject.com/download/#supported-versions)는 P14에서 확인할 운영 경험으로 남긴다. [다중 DB](https://docs.djangoproject.com/en/6.1/topics/db/multi-db/)처럼 현재 채택하지 않은 기능은 비교표에 있더라도 필수 검증으로 확대하지 않는다.
 
 ## 1. 검증 비용을 줄여야 하는 이유
 
@@ -83,7 +119,7 @@ CARGO_TARGET_DIR="$target" cargo build --offline --locked \
 
 ## 5. 구현 전 검토에서 확인한 동작
 
-아래는 `bf5e64a` 시점의 예시를 검토한 독립 실험이다. 이전 검토서에서 제안한 외부 서버용 ORM 단독 사용은 제품 범위에서 제외했다. 별도 크레이트 실험은 한 프레임워크 프로젝트에서도 생기는 타입·이름·권한 문제를 보여 준다. 실제 제품이 아래 결함이나 해결책을 그대로 가지고 있다는 뜻은 없다.
+아래는 [`35ec90d`](https://github.com/progresshans/nuages/tree/35ec90d926f5142b632cb75d0f162c5c464dc58e) 시점의 예시를 검토한 독립 실험이다. 이전 검토서에서 제안한 외부 서버용 ORM 단독 사용은 제품 범위에서 제외했다. 별도 크레이트 실험은 한 프레임워크 프로젝트에서도 생기는 타입·이름·권한 문제를 보여 준다. 실제 제품이 아래 결함이나 해결책을 그대로 가지고 있다는 뜻은 없다.
 
 ### Rust와 데이터 표현
 

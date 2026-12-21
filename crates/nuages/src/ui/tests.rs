@@ -262,3 +262,103 @@ fn editorial_layout_keeps_the_resource_action_when_it_is_not_publishing() -> Res
     assert!(!html.contains("게시 승인"));
     Ok(())
 }
+
+#[test]
+fn optional_booleans_keep_all_three_states_on_edit_and_retry() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut ctx = json!({
+        "kind":"edit","generic":true,"urls":{},"action":"/events/1/","csrf":"token",
+        "fields":[
+            {"name":"approved","widget":"tristate","nullable":true,"initial":false},
+            {"name":"seats","widget":"text","nullable":true,"initial":"0"}
+        ]
+    });
+    for (initial, expected) in [(json!(false), "0"), (json!(true), "1"), (Value::Null, "")] {
+        ctx["fields"][0]["initial"] = initial;
+        let html = renderer.render("form.html", &ctx)?;
+        assert!(html.contains(&format!(r#"value="{expected}" selected"#)));
+        assert_eq!(html.matches(" selected").count(), 1);
+    }
+    ctx["fields"][0]["initial"] = true.into();
+    ctx["errors"] = json!([{"path":["seats"],"code":"invalid_value"}]);
+    for (submitted, expected) in [
+        ("0", "0"),
+        ("1", "1"),
+        ("", ""),
+        ("false", "0"),
+        ("true", "1"),
+    ] {
+        ctx["values"] = json!({"approved":submitted,"seats":"oops"});
+        let html = renderer.render("form.html", &ctx)?;
+        assert!(html.contains(&format!(r#"value="{expected}" selected"#)));
+        assert!(html.contains(r#"value="oops""#));
+    }
+    ctx["values"] = json!({});
+    let bound = bind_form(&ctx)?;
+    assert_eq!(bound["values"]["approved"], "1");
+    assert_eq!(bound["values"]["seats"], "0");
+    Ok(())
+}
+
+#[test]
+fn blank_selectors_keep_valid_choices_and_link_to_the_failing_control() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut ctx = json!({
+        "kind":"change","lang":"en","generic":true,"urls":{},"action":"/staff/1/","csrf":"token",
+        "fields":[
+            {"name":"note","label":"Note","widget":"textarea","nullable":true,
+             "blank_name":"note:blank","blank_mode":"null","initial":null},
+            {"name":"alias","widget":"text","nullable":true,
+             "blank_name":"alias:blank","blank_mode":"empty","initial":""}
+        ]
+    });
+    let bound = bind_form(&ctx)?;
+    assert_eq!(bound["values"]["note:blank"], "null");
+    assert_eq!(bound["values"]["alias:blank"], "empty");
+    ctx["values"] = json!({
+        "note":"<keep>","note:blank":"empty","alias":"","alias:blank":"null","unknown:blank":"empty"
+    });
+    let bound = bind_form(&ctx)?;
+    assert_eq!(bound["values"]["note:blank"], "empty");
+    assert_eq!(bound["values"]["alias:blank"], "null");
+    assert!(bound["values"].get("unknown:blank").is_none());
+    ctx["values"]["alias:blank"] = "invalid-marker".into();
+    ctx["errors"] = json!([{"path":["alias:blank"],"code":"invalid_value"}]);
+    let html = renderer.render("form.html", &ctx)?;
+    assert!(!html.contains("invalid-marker"));
+    assert!(html.contains("&lt;keep&gt;"));
+    assert!(html.contains(r#"name="alias:blank""#));
+    assert!(html.contains(r##"href="#field-alias-blank""##));
+    assert!(html.contains(r#"for="field-alias-blank""#));
+    assert!(html.contains(r#"aria-describedby="field-alias-blank-info""#));
+    assert!(html.contains(r#"aria-invalid="true""#));
+    assert_eq!(bind_form(&ctx)?["values"]["alias:blank"], "empty");
+    Ok(())
+}
+
+#[test]
+fn write_only_optional_controls_do_not_echo_secrets_or_blank_metadata() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut ctx = json!({
+        "kind":"change","generic":true,"urls":{},"action":"/staff/1/","csrf":"csrf-value",
+        "fields":[
+            {"name":"private_flag","widget":"tristate","nullable":true,"write_only":true,"initial":true},
+            {"name":"token","widget":"text","nullable":true,"initial":"stored-marker",
+             "blank_name":"token:blank","blank_mode":"empty"}
+        ],
+        "values":{"private_flag":"1","token":"submitted-marker","token:blank":"empty"}
+    });
+    let bound = bind_form(&ctx)?;
+    assert!(bound["values"].as_object().unwrap().is_empty());
+    assert!(!bound.to_string().contains("marker"));
+    assert!(bound["fields"][1].get("blank_name").is_none());
+    assert!(bound["fields"][1].get("blank_mode").is_none());
+    let edit = renderer.render("form.html", &ctx)?;
+    assert!(edit.contains("기존 값 유지"));
+    assert!(!edit.contains(r#"value="1" selected"#));
+    ctx["kind"] = "add".into();
+    let create = renderer.render("form.html", &ctx)?;
+    assert!(create.contains("미결정"));
+    assert!(!create.contains("기존 값 유지"));
+    Ok(())
+}

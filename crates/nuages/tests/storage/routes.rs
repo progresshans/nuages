@@ -1,0 +1,265 @@
+//! Standalone service routes, without a model, resource or custom router.
+use nuages::prelude::*;
+use serde_json::{Value, json};
+use tempfile::{TempDir, tempdir};
+
+async fn start(app: App) -> Result<(TempDir, Application)> {
+    let root = tempdir()?;
+    let project = app.project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    Ok((root, project.start().await?))
+}
+
+const SHOW: &str = "/shows/{festival}/{stage}/{id}/";
+
+fn show() -> Route {
+    Route::get(
+        "show",
+        SHOW,
+        || json!({"type":"object"}),
+        |ctx: Context| async move {
+            ctx.json(json!({
+                "festival": ctx.param("festival")?,
+                "stage": ctx.param("stage")?,
+                "id": ctx.param("id")?,
+                "day": ctx.query::<i64>("day")?,
+                "open": ctx.query::<bool>("open")?,
+                "tags": ctx.query::<Vec<&str>>("tag")?,
+            }))
+        },
+    )
+    .public()
+    .slug("festival")
+    .segment("stage")
+    .query(QueryParam::integer("day").required())
+    .query(QueryParam::boolean("open"))
+    .query(QueryParam::text("tag").repeated())
+}
+
+#[tokio::test]
+async fn a_named_link_round_trips_decoded_values_without_an_account() -> Result<()> {
+    // The link editor accepts free text. The destination owns validation.
+    let link = Route::get(
+        "link",
+        "/link/",
+        || json!({"type":"string"}),
+        |ctx: Context| async move {
+            let stage = ctx.query::<&str>("stage")?.unwrap_or("서울 + %2F");
+            let args = [("festival", "Jazz_Live-2"), ("stage", stage), ("id", "7")];
+            let mut query = vec![("tag", "a+b & c"), ("open", "false"), ("tag", "live")];
+            if let Some(day) = ctx.query::<&str>("day")? {
+                query.push(("day", day));
+            }
+            ctx.json(ctx.url_for_query("show", &args, &query)?)
+        },
+    )
+    .public()
+    .query("day")
+    .query("stage");
+    let (_root, app) = start(App::new("Festival").route(show()).route(link)).await?;
+    let mut guest = app.client();
+    let url = guest
+        .get("/link/?day=-1")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let url = url.as_str().unwrap();
+    let response = guest.get(url).await?.expect_status(200);
+    assert!(response.header("set-cookie").is_none());
+    assert_eq!(
+        response.json()?,
+        json!({
+            "festival":"Jazz_Live-2","stage":"서울 + %2F","id":"7",
+            "day":-1,"open":false,"tags":["a+b & c","live"]
+        })
+    );
+    let head = guest.raw("HEAD", url, &[], &[]).await?.expect_status(200);
+    assert!(head.bytes().is_empty());
+    let one = guest
+        .get("/shows/jazz/main/7/?day=0&tag=live")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(one["tags"], json!(["live"]));
+    assert_eq!(one["open"], json!(null));
+
+    for path in ["/link/", "/link/?day=no", "/link/?day=1&stage=a%2Fb"] {
+        assert_eq!(guest.get(path).await?.status(), 400, "{path}");
+    }
+    for path in [
+        "bad%20slug/main/7",
+        "jazz/a%2Fb/7",
+        "jazz/%2E%2E/7",
+        "jazz/main/0",
+    ] {
+        let url = format!("/shows/{path}/?day=1");
+        assert_eq!(guest.get(&url).await?.status(), 404, "{url}");
+    }
+    for query in [
+        "tag=x",
+        "day=9223372036854775808",
+        "day=1&open=1",
+        "day=1&%64ay=2",
+        "day=1&extra=x",
+    ] {
+        let url = format!("/shows/jazz/main/7/?{query}");
+        assert_eq!(guest.get(&url).await?.status(), 400, "{url}");
+    }
+
+    check_show_contract(
+        &guest
+            .get("/openapi.json")
+            .await?
+            .expect_status(200)
+            .json()?,
+    );
+    app.close().await;
+    Ok(())
+}
+
+fn check_show_contract(spec: &Value) {
+    let get = &spec["paths"][SHOW]["get"];
+    assert!(get.get("security").is_none());
+    let param = |name: &str| {
+        get["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap()
+    };
+    assert_eq!(param("festival")["schema"]["pattern"], "^[A-Za-z0-9_-]+$");
+    assert_eq!(param("stage")["schema"]["not"]["enum"], json!([".", ".."]));
+    assert_eq!(param("day")["required"], true);
+    assert_eq!(param("day")["schema"]["format"], "int64");
+    assert_eq!(param("open")["schema"]["type"], "boolean");
+    let tag = param("tag");
+    assert_eq!(tag["schema"]["type"], "array");
+    assert_eq!(tag["style"], "form");
+    assert_eq!(tag["explode"], true);
+}
+
+fn guide() -> Route {
+    Route::page("guide", "/guide/{slug}/", |ctx: Context| async move {
+        ctx.template(
+            "guide.html",
+            json!({
+                "title":ctx.param("slug")?, "q":ctx.query::<&str>("q")?,
+                "day":ctx.query::<i64>("day")?, "tags":ctx.query::<Vec<&str>>("tag")?
+            }),
+        )
+    })
+    .public()
+    .slug("slug")
+    .query("q")
+    .query(QueryParam::integer("day").required())
+    .query(QueryParam::text("tag").required().repeated())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn changing_the_page_language_preserves_required_and_repeated_filters() -> Result<()> {
+    let (_root, app) = start(App::new("Festival").route(guide()).template(
+        "guide.html",
+        r#"
+        <a href="{{ urls.en|local_url }}">English</a>
+        <h1>{{ page.title }} {{ page.day }}</h1>{{ page.tags|join(",") }} {{ page.q }}
+    "#,
+    ))
+    .await?;
+    let mut guest = app.client();
+    let page = guest
+        .get("/guide/jazz/?day=-2&tag=a%26b&tag=c&q=%3Clive%3E&lang=ko")
+        .await?
+        .expect_status(200);
+    assert!(
+        page.header("content-type")
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let href = page
+        .text()?
+        .split_once("href=\"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0
+        .replace("&#x2f;", "/")
+        .replace("&amp;", "&");
+    let translated = guest.get(&href).await?.expect_status(200);
+    assert_eq!(translated.header("content-language"), Some("en"));
+    assert!(
+        translated
+            .text()?
+            .contains("<h1>jazz -2</h1>a&amp;b,c &lt;live&gt;")
+    );
+    let spec = guest.get("/openapi.json").await?.json()?;
+    assert!(spec["paths"].get("/guide/{slug}/").is_none());
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn public_access_is_per_route_and_api_only_omits_pages() -> Result<()> {
+    let private = Route::get(
+        "tickets",
+        "/tickets/",
+        || json!({"type":"array"}),
+        |ctx: Context| async move { ctx.json(json!([])) },
+    );
+    let (_root, app) = start(
+        App::new("Festival")
+            .accounts(Accounts::username())
+            .route(show())
+            .route(guide())
+            .route(private)
+            .api_only(),
+    )
+    .await?;
+    let mut guest = app.client();
+    guest
+        .get("/shows/jazz/main/7/?day=0")
+        .await?
+        .expect_status(200);
+    guest
+        .get("/guide/jazz/?day=0&tag=c")
+        .await?
+        .expect_status(404);
+    guest.get("/tickets/").await?.expect_status(401);
+    let spec = guest.get("/openapi.json").await?.json()?;
+    assert_eq!(
+        spec["paths"][SHOW]["get"]["security"],
+        json!([{},{"session":[]}])
+    );
+    assert_eq!(
+        spec["paths"]["/tickets/"]["get"]["security"],
+        json!([{"session":[]}])
+    );
+    app.close().await;
+    Ok(())
+}
+
+#[test]
+fn ambiguous_arguments_and_public_writes_are_rejected_during_registration() -> Result<()> {
+    let root = tempdir()?;
+    let schema = || json!({"type":"object"});
+    let post = Route::post("reserve", "/tickets/", schema, schema, |ctx| async move {
+        ctx.json(json!({}))
+    });
+    for invalid in [
+        post.public(),
+        show().query("day"),
+        show().query("lang"),
+        show().segment("festival"),
+        show().slug("missing"),
+    ] {
+        let result = App::new("Festival")
+            .accounts(Accounts::username())
+            .route(invalid)
+            .project(root.path());
+        assert!(matches!(result, Err(Error::Schema(_))));
+    }
+    Ok(())
+}

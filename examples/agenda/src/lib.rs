@@ -1,0 +1,137 @@
+//! Event editing and a public schedule. Only the editor sees internal notes.
+use nuages::prelude::*;
+
+#[derive(Model)]
+#[model(name = "agenda.Event", table = "agenda_event", audit = Required)]
+#[schema(fields(id, title, track, room, seats, note, approved, version))]
+pub struct Event {
+    pub id: Key<Self>,
+    #[column(label = "행사명", max_len = 120)]
+    pub title: String,
+    #[column(label = "분야 코드 (영문, 숫자, -, _)", max_len = 48)]
+    pub track: String,
+    #[column(label = "장소", max_len = 100)]
+    pub room: String,
+    #[column(label = "좌석 수", min = 0)]
+    pub seats: Option<i64>,
+    #[column(label = "내부 메모", multiline)]
+    pub note: Option<String>,
+    #[column(label = "승인 여부")]
+    pub approved: Option<bool>,
+    pub version: Revision,
+}
+
+fn editor(actor: &Actor) -> bool {
+    actor.is_staff() && actor.can("agenda.manage")
+}
+
+fn published(_: Option<&Actor>) -> Filter<Event> {
+    Event::APPROVED.eq(Some(true))
+}
+
+impl Policy for Event {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(editor) {
+            Filter::all()
+        } else {
+            published(actor)
+        }
+    }
+
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if !actor.is_some_and(editor) {
+            fields.hide(Self::NOTE);
+            fields.hide(Self::APPROVED);
+        }
+        fields
+    }
+
+    fn can_create(actor: &Actor) -> bool {
+        editor(actor)
+    }
+
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        editor(actor) && matches!(action, Action::Edit | Action::Delete)
+    }
+
+    fn can_admin(actor: &Actor) -> bool {
+        editor(actor)
+    }
+}
+
+schema!(Program for Event, fields(id, title, room, seats), read_only);
+
+pub fn app() -> App {
+    let events = Resource::<Event>::new()
+        .name("agenda.events")
+        .api("/api/events/")
+        .search(Event::TITLE);
+    #[cfg(feature = "html")]
+    let events = events.pages("/events/").admin(
+        Admin::at("/admin/events/")
+            .column(Event::TITLE)
+            .column(Event::ROOM)
+            .column(Event::APPROVED),
+    );
+
+    // Keep the guest program identical for editors and anonymous visitors.
+    let guide = Resource::<Event>::new()
+        .name("agenda.program")
+        .schema::<Program>()
+        .narrow(published)
+        .view(
+            Route::list("program_json", "/api/guide/{slug}/", program_json)
+                .public()
+                .slug("slug")
+                .query("q"),
+        );
+    let app = App::new("Agenda").accounts(Accounts::username().signup().password_confirmation());
+    #[cfg(feature = "html")]
+    let app = app.template("guide.html", include_str!("guide.html"));
+    #[cfg(feature = "html")]
+    let guide = guide.view(
+        Route::list_page("program", "/guide/{slug}/", program)
+            .public()
+            .slug("slug")
+            .query("q"),
+    );
+    app.mount(events).mount(guide)
+}
+
+async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {
+    let mut rows = ctx
+        .objects()
+        .filter(Event::TRACK.eq(ctx.param("slug")?.to_owned()));
+    if let Some(term) = ctx.query::<&str>("q")?.filter(|s| !s.is_empty()) {
+        rows = rows.filter(Event::TITLE.contains(term));
+    }
+    rows.page(ctx.page()?).await
+}
+
+async fn program_json(ctx: ListView<Event>) -> Result<Response> {
+    ctx.json(schedule(&ctx).await?)
+}
+
+#[cfg(feature = "html")]
+async fn program(ctx: ListView<Event>) -> Result<Response> {
+    let result = schedule(&ctx).await?;
+    let slug = ctx.param("slug")?;
+    let q = ctx.query::<&str>("q")?.unwrap_or("");
+    let path = [("slug", slug)];
+    let url = |name, n: u32| ctx.url_for_query(name, &path, &[("q", q), ("page", &n.to_string())]);
+    let page = ctx.page()?;
+    let prev = (page > 1).then(|| url("program", page - 1)).transpose()?;
+    let next = page
+        .checked_add(1)
+        .filter(|_| result["has_next"] == true)
+        .map(|n| url("program", n))
+        .transpose()?;
+    ctx.template(
+        "guide.html",
+        serde_json::json!({
+            "slug":slug,"q":q,"items":result["items"],"number":page,"prev":prev,"next":next,
+            "action":ctx.url_for("program",&path)?, "api":url("program_json", page)?,
+        }),
+    )
+}

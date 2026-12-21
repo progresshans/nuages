@@ -117,8 +117,16 @@
 {% endmacro %}
 
 {% macro message(problem) -%}
-{{ problem.message or t(problem.code) }}{% if not problem.message and problem.params and problem.params.max %} ({{ problem.params.max }}){% endif %}
+{% if not problem.message and problem.code == 'too_small' and problem.params and problem.params.min is defined %}
+  {% if lang == 'en' %}Enter a value of at least {{ problem.params.min }}.{% else %}{{ problem.params.min }} 이상의 값을 입력하세요.{% endif %}
+{% else %}
+  {{ problem.message or t(problem.code) }}{% if not problem.message and problem.params and problem.params.max %} ({{ problem.params.max }}){% endif %}
+{% endif %}
 {%- endmacro %}
+
+{% macro inline_errors(issues) %}
+{% for issue in issues %}<span class="invalid" data-code="{{ issue.code }}" data-path="{{ issue.path|join('.') }}">{{ message(issue) }}</span>{% endfor %}
+{% endmacro %}
 
 {% macro problems(inputs=[]) %}
 {% if errors %}
@@ -131,6 +139,9 @@
     {% if target and target in inputs|map(attribute='name') %}
       {% set field = inputs|selectattr('name', 'equalto', target)|first %}
       <a href="#field-{{ target }}">{{ field.label or field_label(target, none) }} · {{ message(error) }}</a>
+    {% elif target and target in inputs|selectattr('blank_name')|map(attribute='blank_name') %}
+      {% set field = inputs|selectattr('blank_name', 'equalto', target)|first %}
+      <a href="#field-{{ field.name }}-blank">{{ field.label }} · {{ t("when_blank") }} · {{ message(error) }}</a>
     {% else %}
       {{ message(error) }}
     {% endif %}

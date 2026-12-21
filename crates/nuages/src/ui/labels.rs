@@ -188,6 +188,19 @@ fn text(key: &str, english: bool) -> &str {
         "need_account" => ("처음 방문하셨나요?", "New here?"),
         "back_login" => ("로그인으로 돌아가기", "Back to sign in"),
         "optional" => ("선택 사항", "Optional"),
+        "undecided" => ("미결정", "Not set"),
+        "choose_again" => ("다시 선택하세요", "Choose again"),
+        "keep_current" => ("기존 값 유지", "Keep current value"),
+        "keep_if_blank" => (
+            "비워 두면 기존 값을 유지합니다.",
+            "Leave blank to keep the current value.",
+        ),
+        "when_blank" => ("비워 둘 때 저장할 값", "When left blank, save"),
+        "empty_string" => ("빈 문자열", "Empty string"),
+        "blank_help" => (
+            "내용을 입력하면 이 선택과 관계없이 그대로 저장합니다.",
+            "Any text you enter is saved as written, regardless of this choice.",
+        ),
         "error" => (
             "요청을 처리하지 못했습니다",
             "We couldn’t complete your request",
@@ -199,6 +212,7 @@ fn text(key: &str, english: bool) -> &str {
             "입력할 수 있는 길이를 초과했습니다.",
             "This entry is too long.",
         ),
+        "too_small" => ("최솟값보다 작습니다.", "This value is below the minimum."),
         "invalid_type" | "invalid_value" => ("올바른 값을 입력하세요.", "Enter a valid value."),
         "unknown_field" => ("허용되지 않은 항목입니다.", "This field is not accepted."),
         "invalid_version" => (

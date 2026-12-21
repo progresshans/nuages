@@ -4,8 +4,10 @@
 {% set value = values[name] %}
 {% set issues = errors|selectattr('path')|selectattr('path.0', 'equalto', name) if errors else [] %}
 {% set password_help = name == 'password' and kind in ['signup','confirm'] and min_password %}
+{% set keep = field.write_only and field.nullable and kind in ['edit', 'change'] %}
+{% set keep_help = keep and field.widget != 'tristate' %}
 {% set attrs -%}
-id="{{ id }}" name="{{ name }}"{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help %} aria-describedby="{{ id }}-info"{% endif %}
+id="{{ id }}" name="{{ name }}"{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help %} aria-describedby="{{ id }}-info"{% endif %}
 {%- endset %}
 <div class="field">
   <label for="{{ id }}">{{ field.label }}{% if not field.required %} <small>{{ t("optional") }}</small>{% endif %}</label>
@@ -14,6 +16,13 @@ id="{{ id }}" name="{{ name }}"{% if field.required %} required{% endif %}{% if 
 {{ value if value is not none else '' }}</textarea>
   {% elif field.widget == 'checkbox' %}
   <input type="checkbox" {{ attrs }} value="1"{% if value %} checked{% endif %}>
+  {% elif field.widget == 'tristate' %}
+  <select {{ attrs }}>
+    {% if value is defined and value is none %}<option disabled selected>{{ t("choose_again") }}</option>{% endif %}
+    <option value=""{% if value is undefined or value == '' %} selected{% endif %}>{{ t("keep_current") if keep else t("undecided") }}</option>
+    <option value="1"{% if value == '1' %} selected{% endif %}>{{ t("yes") }}</option>
+    <option value="0"{% if value == '0' %} selected{% endif %}>{{ t("no") }}</option>
+  </select>
   {% elif field.widget == 'select' %}
   <select {{ attrs }}{% if field.multiple %} multiple{% endif %}>
     {% for option in field.options %}
@@ -25,13 +34,30 @@ id="{{ id }}" name="{{ name }}"{% if field.required %} required{% endif %}{% if 
   {% else %}
   <input type="{{ 'email' if field.widget == 'email' else 'text' }}" {{ attrs }} value="{{ value if value is not none else '' }}" dir="auto"{% if name == 'username' %} autocapitalize="none" spellcheck="false"{% endif %}>
   {% endif %}
-  {% if issues or field.help or password_help %}
+  {% if issues or field.help or password_help or keep_help %}
   <div id="{{ id }}-info">
     {% if field.help %}<span class="help">{{ field.help }}</span>
     {% elif password_help %}
     <span class="help">{% if lang == 'en' %}Use at least {{ min_password }} characters.{% else %}{{ min_password }}자 이상 입력하세요.{% endif %}</span>
     {% endif %}
-    {% for issue in issues %}<span class="invalid" data-code="{{ issue.code }}" data-path="{{ issue.path|join('.') }}">{{ ui.message(issue) }}</span>{% endfor %}
+    {% if keep_help %}<span class="help">{{ t("keep_if_blank") }}</span>{% endif %}
+    {{ ui.inline_errors(issues) }}
+  </div>
+  {% endif %}
+  {% if field.blank_name %}
+  {% set blank_id = id ~ '-blank' %}
+  {% set blank = values[field.blank_name] %}
+  {% set blank_issues = errors|selectattr('path')|selectattr('path.0', 'equalto', field.blank_name) if errors else [] %}
+  <div class="blank-mode">
+    <label for="{{ blank_id }}"><span class="sr-only">{{ field.label }} · </span>{{ t("when_blank") }}</label>
+    <select id="{{ blank_id }}" name="{{ field.blank_name }}" aria-describedby="{{ blank_id }}-info"{% if blank_issues %} aria-invalid="true"{% endif %}>
+      <option value="null"{% if blank == 'null' %} selected{% endif %}>{{ t("empty_value") }}</option>
+      <option value="empty"{% if blank == 'empty' %} selected{% endif %}>{{ t("empty_string") }}</option>
+    </select>
+    <div id="{{ blank_id }}-info">
+      <span class="help">{{ t("blank_help") }}</span>
+      {{ ui.inline_errors(blank_issues) }}
+    </div>
   </div>
   {% endif %}
 </div>

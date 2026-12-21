@@ -1,0 +1,168 @@
+//! Arguments shared by named links, inbound service views and the API description.
+use super::Contract;
+use crate::{Error, Result, input};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathKind {
+    Key,
+    Slug,
+    Segment,
+}
+
+impl PathKind {
+    pub(crate) fn accepts(self, s: &str) -> bool {
+        match self {
+            Self::Key => input::positive_int(s).is_ok(),
+            Self::Slug => {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            }
+            Self::Segment => {
+                !s.is_empty()
+                    && !matches!(s, "." | "..")
+                    && !s.contains(['/', '\\'])
+                    && !s.chars().any(char::is_control)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum QueryKind {
+    Text,
+    Integer,
+    Bool,
+}
+
+impl QueryKind {
+    fn parse(self, value: &mut Value) -> Result<()> {
+        let invalid = || Error::Invalid("query parameter");
+        let raw = value.as_str().ok_or_else(invalid)?;
+        *value = match self {
+            Self::Text => return Ok(()),
+            Self::Integer => Value::from(raw.parse::<i64>().map_err(|_| invalid())?),
+            Self::Bool => Value::Bool(raw.parse::<bool>().map_err(|_| invalid())?),
+        };
+        Ok(())
+    }
+}
+
+/// Declare a service route's query parameter. Each parameter is optional
+/// and single-valued unless explicitly marked `required` or `repeated`.
+/// Pass a string to `Route::query` for a plain text parameter.
+#[derive(Clone, Copy, Debug)]
+pub struct QueryParam {
+    pub(crate) name: &'static str,
+    pub(crate) kind: QueryKind,
+    pub(crate) required: bool,
+    pub(crate) repeated: bool,
+}
+
+impl From<&'static str> for QueryParam {
+    fn from(name: &'static str) -> Self {
+        Self::text(name)
+    }
+}
+
+impl QueryParam {
+    pub const fn text(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: QueryKind::Text,
+            required: false,
+            repeated: false,
+        }
+    }
+    /// A signed 64-bit integer.
+    pub const fn integer(name: &'static str) -> Self {
+        Self {
+            kind: QueryKind::Integer,
+            ..Self::text(name)
+        }
+    }
+    /// Accepts the strings `true` and `false`.
+    pub const fn boolean(name: &'static str) -> Self {
+        Self {
+            kind: QueryKind::Bool,
+            ..Self::text(name)
+        }
+    }
+    /// Require the key. Blank text is a present value.
+    #[must_use]
+    pub const fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+    /// Accept repeated keys, preserving their order even for a single entry.
+    #[must_use]
+    pub const fn repeated(mut self) -> Self {
+        self.repeated = true;
+        self
+    }
+}
+
+impl Contract {
+    pub(crate) fn validate_params(&self, path: &str) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for &(name, _) in &self.path {
+            let placeholder = format!("{{{name}}}");
+            if !seen.insert(name) || !path.split('/').any(|part| part == placeholder) {
+                return Err(Error::Schema(format!(
+                    "{path}: unknown or duplicate path parameter {name}"
+                )));
+            }
+        }
+        seen.clear();
+        for q in &self.query {
+            if matches!(q.name, "lang" | "page")
+                || q.name.is_empty()
+                || q.name.chars().any(char::is_control)
+                || !seen.insert(q.name)
+            {
+                return Err(Error::Schema(format!(
+                    "{path}: invalid, reserved or duplicate query parameter {}",
+                    q.name
+                )));
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn path_kind(&self, name: &str) -> PathKind {
+        self.path
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map_or(PathKind::Key, |(_, kind)| *kind)
+    }
+    pub(crate) fn repeated(&self, name: &str) -> bool {
+        self.query.iter().any(|p| p.name == name && p.repeated)
+    }
+    /// The common language parameter is consumed by the dispatcher.
+    pub(crate) fn bind_query(&self, values: &mut input::Fields) -> Result<()> {
+        for key in values.keys() {
+            if self.paged && key == "page" {
+                input::page(values)?;
+            } else if !self.query.iter().any(|q| q.name == key) {
+                return Err(Error::Invalid("unknown query parameter"));
+            }
+        }
+        for param in &self.query {
+            let Some(value) = values.get_mut(param.name) else {
+                if param.required {
+                    return Err(Error::Invalid("missing query parameter"));
+                }
+                continue;
+            };
+            if param.repeated {
+                for item in value.as_array_mut().ok_or(Error::Invalid("query array"))? {
+                    param.kind.parse(item)?;
+                }
+            } else {
+                param.kind.parse(value)?;
+            }
+        }
+        Ok(())
+    }
+}

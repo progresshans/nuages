@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block title %}{{ page.slug }} · {{ 'Program' if en else '행사 안내' }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <div>
+    <p class="byline">{{ 'Program' if en else '행사 안내' }}</p>
+    <h1>{{ page.slug }}</h1>
+  </div>
+  <form class="search" method="get" action="{{ page.action|local_url }}">
+    <label for="q" class="sr-only">{{ 'Event title' if en else '행사명' }}</label>
+    <input id="q" type="search" name="q" value="{{ page.q }}" placeholder="{{ 'Event title' if en else '행사명' }}">
+    <button class="button" type="submit">{{ 'Search' if en else '검색' }}</button>
+  </form>
+</header>
+{% for event in page.items %}
+<article class="entry">
+  <div>
+    <p class="byline">{{ event.room }}</p>
+    <h2>{{ event.title }}</h2>
+  </div>
+  {% if event.seats is none %}
+  <small>{{ 'Capacity to be confirmed' if en else '좌석 수 미정' }}</small>
+  {% else %}
+  <span>{{ event.seats }}{{ ' seats' if en else '석' }}</span>
+  {% endif %}
+</article>
+{% else %}
+<div class="empty"><p>{{ 'No matching events.' if en else '조건에 맞는 행사가 없습니다.' }}</p></div>
+{% endfor %}
+<nav class="pager" aria-label="{{ 'Pages' if en else '페이지 이동' }}">
+  {% if page.prev %}<a href="{{ page.prev|local_url }}">{{ 'Previous' if en else '이전' }}</a>{% endif %}
+  <span>{{ page.number }}</span>
+  {% if page.next %}<a href="{{ page.next|local_url }}">{{ 'Next' if en else '다음' }}</a>{% endif %}
+</nav>
+<a class="quiet" href="{{ page.api|local_url }}">JSON</a>
+{% endblock %}

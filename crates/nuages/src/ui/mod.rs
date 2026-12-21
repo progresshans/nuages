@@ -110,6 +110,23 @@ fn account_fields(kind: &str, confirmation_required: bool) -> Result<Value> {
     })
 }
 
+// Database values are booleans or NULL. Failed form submissions carry
+// strings instead. An invalid submission must not silently select a value.
+fn tristate(value: &Value) -> Value {
+    match value {
+        Value::Null => "".into(),
+        Value::Bool(true) => "1".into(),
+        Value::Bool(false) => "0".into(),
+        Value::String(s) => match s.as_str() {
+            "" => "".into(),
+            "1" | "true" | "on" => "1".into(),
+            "0" | "false" => "0".into(),
+            _ => Value::Null,
+        },
+        _ => Value::Null,
+    }
+}
+
 /// Bind only declared inputs. An empty field list is explicit, never a
 /// request to restore default fields. A submitted checkbox may be absent.
 fn bind_form(context: &Value) -> Result<Value> {
@@ -135,22 +152,58 @@ fn bind_form(context: &Value) -> Result<Value> {
         };
         field["label"] =
             labels::label_for(label_key, field["label"].as_str(), english, generic).into();
-        if field["widget"] == "password"
-            || matches!(name.as_str(), "password" | "password_confirm" | "token")
-        {
-            field["widget"] = "password".into();
+        let secret = field["widget"] == "password"
+            || matches!(name.as_str(), "password" | "password_confirm" | "token");
+        if secret || field["write_only"] == true {
+            if secret {
+                field["widget"] = "password".into();
+            }
             field["initial"] = Value::Null;
             field["value"] = Value::Null;
+            let metadata = field.as_object_mut().ok_or(Error::Internal)?;
+            metadata.remove("blank_name");
+            metadata.remove("blank_mode");
             continue;
         }
+
+        let widget = field["widget"].as_str().unwrap_or("text");
+        if let Some(blank) = field["blank_name"].as_str() {
+            if blank != format!("{name}:blank")
+                || field["nullable"] == false
+                || !matches!(widget, "text" | "textarea")
+            {
+                return Err(Error::Schema("invalid blank field selector".into()));
+            }
+            let initial = if field["blank_mode"] == "empty" {
+                "empty"
+            } else {
+                "null"
+            };
+            let mode = submitted
+                .and_then(|values| values.get(blank))
+                .and_then(Value::as_str)
+                .filter(|mode| matches!(*mode, "null" | "empty"))
+                .unwrap_or(initial);
+            safe_values.insert(blank.to_owned(), mode.into());
+        }
+
+        // Missing optional inputs keep their original values on redisplay.
+        // A binary checkbox is omitted when the user unchecks it.
+        let nullable =
+            field["nullable"] == true || widget == "tristate" || field["blank_name"].is_string();
         let value = match submitted {
-            Some(values) => values.get(&name).unwrap_or(&Value::Null),
+            Some(values) if widget == "checkbox" || !nullable => {
+                values.get(&name).unwrap_or(&Value::Null)
+            }
+            Some(values) => values.get(&name).unwrap_or(&field["initial"]),
             None => &field["initial"],
         };
-        let value = if field["widget"] == "checkbox" {
-            Value::Bool(value == true || matches!(value.as_str(), Some("on" | "1" | "true")))
-        } else {
-            value.clone()
+        let value = match widget {
+            "tristate" => tristate(value),
+            "checkbox" => {
+                Value::Bool(value == true || matches!(value.as_str(), Some("on" | "1" | "true")))
+            }
+            _ => value.clone(),
         };
         safe_values.insert(name, value);
     }
