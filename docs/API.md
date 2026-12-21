@@ -15,6 +15,7 @@
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
 | 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL을 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
 | 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | 선택한 DB에 적용하고 이력을 확인한다. 기본은 `.local/nuages.sqlite3`다. |
+| 키 변경 복귀 | `nuages migrations plan --reverse`, `nuages migrations revert` | [검증된 역연산](DATABASES.md#되돌리기와-재개)이 있는 마지막 적용 파일 한 건을 검토하고 되돌린다. |
 | HTTP 시작 | `nuages run` | 기본 포트는 8000이다. `NUAGES_BIND=127.0.0.1:0 nuages run`은 빈 포트를 고르고 실제 주소를 출력한다. |
 | 로컬 유지 관리 | `nuages jobs`, `nuages cleanup` | 준비된 로컬 알림을 처리하거나 미참조 파일을 정리한다. |
 
