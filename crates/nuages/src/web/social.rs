@@ -15,13 +15,17 @@ use axum::http::Method;
 pub(super) use methods::register_methods;
 use serde_json::{Value, json};
 
-pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind) {
+pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind, verify: bool) {
     let slug = kind.slug();
     for (step, suffix) in [
         (SocialStep::Start, "start"),
         (SocialStep::Confirm, "confirm"),
         (SocialStep::Unlink, "unlink"),
+        (SocialStep::Verify, "verify"),
     ] {
+        if matches!(step, SocialStep::Verify) && !verify {
+            continue;
+        }
         let name = format!("{slug}_{suffix}");
         let path = format!("/auth/{slug}/{suffix}/");
         routes.push(Endpoint::new(
@@ -216,8 +220,18 @@ async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
         }
         SocialStep::Confirm => {
             let action = action(&ctx)?;
+            let ticket = input::required(&ctx.data, "ticket")?;
             let password = match action {
-                Action::Login | Action::Reauth => {
+                Action::Signup => return signup(&ctx, &flow, ticket).await,
+                Action::Email => {
+                    input::only(&ctx.data, &["action", "ticket", "email"])?;
+                    flow.request_email(ticket, input::required(&ctx.data, "email")?)
+                        .await?;
+                    let mut response = Response::empty();
+                    *response.0.status_mut() = axum::http::StatusCode::ACCEPTED;
+                    return Ok(response);
+                }
+                Action::Login | Action::Reauth | Action::Connect => {
                     input::only(&ctx.data, &["action", "ticket"])?;
                     None
                 }
@@ -226,13 +240,17 @@ async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
                     password(&ctx)?
                 }
             };
-            let session = flow
-                .confirm(action, input::required(&ctx.data, "ticket")?, password)
-                .await?;
+            let session = flow.confirm(action, ticket, password).await?;
             if matches!(action, Action::Reauth) {
                 return Ok(Response::empty());
             }
             session
+        }
+        SocialStep::Verify => {
+            input::only(&ctx.data, &["token"])?;
+            flow.verify_email(input::required(&ctx.data, "token")?)
+                .await?;
+            return Ok(Response::empty());
         }
         SocialStep::Unlink => {
             input::only(&ctx.data, &["password"])?;
@@ -248,4 +266,26 @@ async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
         (None, false) => Response::empty(),
     };
     response.cookie(&cookie_value(session.as_ref(), ctx.state.secure))
+}
+
+async fn signup(ctx: &Context, flow: &Flow<'_>, ticket: &str) -> Result<Response> {
+    let form = ctx.auth()?.config().social_form().ok_or(Error::Forbidden)?;
+    let username = ctx
+        .data
+        .contains_key("username")
+        .then(|| input::required(&ctx.data, "username"))
+        .transpose()?;
+    let extras = ctx
+        .data
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "action" | "ticket" | "username"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    form.bind(&extras, ctx.form)?;
+    let (session, key) = flow.signup(ticket, username).await?;
+    Response::json(
+        201,
+        json!({"user":session.actor(),"csrf":session.csrf(),"recovery_key":key}),
+    )?
+    .cookie(&cookie_value(Some(&session), ctx.state.secure))
 }

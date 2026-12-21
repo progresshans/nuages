@@ -1,6 +1,9 @@
 use super::{body, parameter, password_field, session, success};
-use crate::auth::{Accounts, social::Kind};
-use serde_json::{Value, json};
+use crate::{
+    Form,
+    auth::{Accounts, social::Kind},
+};
+use serde_json::{Map, Value, json};
 
 #[derive(Copy, Clone)]
 pub(crate) enum SocialStep {
@@ -8,6 +11,7 @@ pub(crate) enum SocialStep {
     Callback,
     Pending,
     Confirm,
+    Verify,
     Unlink,
 }
 
@@ -19,7 +23,16 @@ pub(crate) enum MethodStep {
     Recover,
 }
 
-const ACTIONS: [&str; 3] = ["login", "link", "reauth"];
+fn actions(signup: bool, email: bool) -> Vec<&'static str> {
+    let mut actions = vec!["login", "link", "reauth"];
+    if signup {
+        actions.extend(["signup", "connect"]);
+        if email {
+            actions.push("email");
+        }
+    }
+    actions
+}
 
 fn ticket() -> Value {
     json!({"type":"string","pattern":"^[0-9a-f]{64}$"})
@@ -39,13 +52,33 @@ fn issued_key() -> Value {
     json!({"type":"string","readOnly":true,"description":"Shown once. Store this recovery key privately."})
 }
 
-fn confirmation(action: &str) -> Value {
-    let mut input = json!({"type":"object","additionalProperties":false,"required":["action","ticket"],
-        "properties":{"action":{"type":"string","const":action},"ticket":ticket()}});
-    if action == "link" {
-        input["properties"]["password"] = current_password();
+// Each pending action accepts only its own fields. A custom signup form
+// must not broaden the input accepted by login, linking or reauthentication.
+fn confirmation(action: &str, form: Option<&Form>) -> Value {
+    let mut required = vec!["action", "ticket"];
+    let mut properties = Map::new();
+    properties.insert("action".into(), json!({"type":"string","const":action}));
+    properties.insert("ticket".into(), ticket());
+    match action {
+        "link" => {
+            properties.insert("password".into(), current_password());
+        }
+        "email" => {
+            properties.insert(
+                "email".into(),
+                json!({"type":"string","format":"email","writeOnly":true,"maxLength":254}),
+            );
+            required.push("email");
+        }
+        "signup" => {
+            properties.insert("username".into(), json!({"type":"string"}));
+            if let Some(form) = form {
+                form.properties(&mut properties, &mut required);
+            }
+        }
+        _ => {}
     }
-    input
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
 }
 
 fn request(operation: &mut Value, responses: &mut Value, schema: Value) {
@@ -54,7 +87,7 @@ fn request(operation: &mut Value, responses: &mut Value, schema: Value) {
 }
 
 impl SocialStep {
-    pub(super) fn responses(self, uuid_account: bool) -> Value {
+    pub(super) fn responses(self, uuid_account: bool, signup: bool, email: bool) -> Value {
         match self {
             Self::Start => success(
                 "200",
@@ -71,8 +104,9 @@ impl SocialStep {
                 "200",
                 json!({
                     "type":"object","required":["action","login","ticket"],"additionalProperties":false,
-                    "properties":{"action":{"type":"string","enum":ACTIONS},
-                        "login":{"type":"string"},"ticket":ticket()}
+                    "properties":{"action":{"type":"string","enum":actions(signup,email)},
+                        "login":{"type":"string"},"ticket":ticket(),
+                        "username":{"type":"string"},"email":{"type":"string"}}
                 }),
             ),
             Self::Confirm => {
@@ -80,13 +114,31 @@ impl SocialStep {
                 result["200"]["description"] = "Sign-in succeeded. Use the new session.".into();
                 result["204"] =
                     json!({"description":"Provider connection or reauthentication completed."});
+                if signup {
+                    let mut created = session(uuid_account);
+                    created["required"] = json!(["user", "csrf", "recovery_key"]);
+                    created["properties"]["recovery_key"] = issued_key();
+                    result["201"] = success("201", created)["201"].take();
+                    result["201"]["description"] =
+                        "Account created. Use the new session and save the recovery key.".into();
+                    if email {
+                        result["202"] = json!({"description":"Email verification requested."});
+                    }
+                }
                 result
             }
+            Self::Verify => json!({"204":{"description":"Email verification completed."}}),
             Self::Unlink => json!({"204":{"description":"Link removed. Sign in again."}}),
         }
     }
 
-    pub(super) fn describe(self, kind: Kind, operation: &mut Value, responses: &mut Value) {
+    pub(super) fn describe(
+        self,
+        kind: Kind,
+        accounts: &Accounts,
+        operation: &mut Value,
+        responses: &mut Value,
+    ) {
         operation["security"] = json!([{"session":[]}]);
         let mut add_query = |name, required| {
             if let Some(items) = operation["parameters"].as_array_mut() {
@@ -111,11 +163,19 @@ impl SocialStep {
             }
             Self::Start => json!({
                 "type":"object","additionalProperties":false,"required":["action"],
-                "properties":{"action":{"type":"string","enum":ACTIONS}}
+                "properties":{"action":{"type":"string","enum":actions(false,false)}}
             }),
             Self::Confirm => {
-                json!({"oneOf":ACTIONS.map(confirmation)})
+                let variants = actions(accounts.allows_social_signup(), accounts.email_login())
+                    .into_iter()
+                    .map(|action| confirmation(action, accounts.social_form()))
+                    .collect::<Vec<_>>();
+                json!({"oneOf":variants})
             }
+            Self::Verify => json!({
+                "type":"object","additionalProperties":false,"required":["token"],
+                "properties":{"token":{"type":"string","writeOnly":true,"minLength":1}}
+            }),
             Self::Unlink => owner_check(),
         };
         request(operation, responses, input);
@@ -190,4 +250,47 @@ impl MethodStep {
         };
         request(operation, responses, input);
     }
+}
+#[cfg(test)]
+#[test]
+fn signup_fields_and_one_time_keys_are_confined_to_their_respective_steps() {
+    let form = Form::new().field(crate::Input::text("invite").secret().required());
+    let signup = confirmation("signup", Some(&form));
+    assert_eq!(signup["properties"]["invite"]["writeOnly"], true);
+    assert!(
+        signup["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("invite"))
+    );
+    let link = confirmation("link", Some(&form));
+    assert!(link["properties"].get("invite").is_none());
+    assert_eq!(link["properties"]["password"]["writeOnly"], true);
+    assert!(
+        !link["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("password"))
+    );
+
+    let existing = SocialStep::Confirm.responses(true, false, false);
+    assert!(existing.get("201").is_none() && existing.get("202").is_none());
+    let enabled = SocialStep::Confirm.responses(true, true, true);
+    assert!(enabled["202"].get("content").is_none());
+    let created = &enabled["201"]["content"]["application/json"]["schema"];
+    assert_eq!(
+        created["properties"]["user"]["anyOf"][0]["properties"]["id"]["format"],
+        "uuid"
+    );
+    assert!(
+        created["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("recovery_key"))
+    );
+    assert!(
+        enabled["200"]["content"]["application/json"]["schema"]["properties"]
+            .get("recovery_key")
+            .is_none()
+    );
 }

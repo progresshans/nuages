@@ -2,6 +2,8 @@
 //! revocation. Only provider code translates an external proof to a subject.
 mod access;
 mod config;
+mod connect;
+mod enrollment;
 pub(crate) const ACCESS_SCHEMA: &str = include_str!("access.sql");
 #[cfg(any(feature = "google", feature = "microsoft"))]
 mod oidc;
@@ -29,7 +31,13 @@ pub(in crate::auth) struct Authorization {
     pub(in crate::auth) nonce: Option<String>,
 }
 
+pub(in crate::auth) struct Contact {
+    pub(in crate::auth) address: String,
+    pub(in crate::auth) authoritative: bool,
+}
+
 pub(in crate::auth) struct Profile {
+    pub(in crate::auth) contact: Option<Contact>,
     pub(in crate::auth) subject: Subject,
     pub(in crate::auth) login: String,
 }
@@ -42,10 +50,10 @@ pub(in crate::auth) enum Subject {
 }
 
 impl Provider {
-    fn authorize(&self, callback: &str) -> Result<Authorization> {
+    fn authorize(&self, callback: &str, _ask_email: bool) -> Result<Authorization> {
         match self.kind {
             #[cfg(feature = "github")]
-            Kind::Github => self.github_authorize(callback),
+            Kind::Github => self.github_authorize(callback, _ask_email),
             #[cfg(any(feature = "google", feature = "microsoft"))]
             _ => oidc::authorize(self, callback),
         }
@@ -56,10 +64,14 @@ impl Provider {
         code: String,
         verifier: String,
         issuer: Option<String>,
+        _ask_email: bool,
     ) -> Result<Profile> {
         match self.kind {
             #[cfg(feature = "github")]
-            Kind::Github => self.github_exchange(callback, code, verifier, issuer).await,
+            Kind::Github => {
+                self.github_exchange(callback, code, verifier, issuer, _ask_email)
+                    .await
+            }
             #[cfg(any(feature = "google", feature = "microsoft"))]
             _ => {
                 let (verifier, nonce): (String, String) =
@@ -76,6 +88,9 @@ pub(crate) enum Action {
     Login,
     Link,
     Reauth,
+    Signup,
+    Email,
+    Connect,
 }
 
 impl Action {
@@ -84,6 +99,9 @@ impl Action {
             Self::Login => "login",
             Self::Link => "link",
             Self::Reauth => "reauth",
+            Self::Signup => "signup",
+            Self::Email => "email",
+            Self::Connect => "connect",
         }
     }
 
@@ -92,6 +110,9 @@ impl Action {
             "login" => Ok(Self::Login),
             "link" => Ok(Self::Link),
             "reauth" => Ok(Self::Reauth),
+            "signup" => Ok(Self::Signup),
+            "email" => Ok(Self::Email),
+            "connect" => Ok(Self::Connect),
             _ => Err(Error::field("action", "invalid_input")),
         }
     }
@@ -100,17 +121,22 @@ impl Action {
         match (self, session.actor()) {
             (Self::Login, None) => Ok(None),
             (Self::Login, Some(_)) => Err(kind.denied()),
-            (Self::Link | Self::Reauth, Some(actor)) => Ok(Some(actor.id)),
-            (Self::Link | Self::Reauth, None) => Err(Error::LoginRequired),
+            (Self::Email | Self::Signup, _) => Err(kind.denied()),
+            (Self::Link | Self::Reauth | Self::Connect, Some(actor)) => Ok(Some(actor.id)),
+            (Self::Link | Self::Reauth | Self::Connect, None) => Err(Error::LoginRequired),
         }
     }
 }
 
 #[derive(Serialize)]
 pub(crate) struct Pending {
-    action: Action,
+    pub(crate) action: Action,
     login: String,
     ticket: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
 }
 
 pub(crate) struct Flow<'a> {
@@ -165,11 +191,16 @@ impl Flow<'_> {
     }
 
     pub(crate) async fn begin(&self, action: Action) -> Result<String> {
+        if !matches!(action, Action::Login | Action::Link | Action::Reauth) {
+            return Err(self.provider.kind.denied());
+        }
         let owner = action.owner(self.session, self.provider.kind)?;
         self.auth
             .attempt(self.provider.kind.names().start, &hex::encode(self.key))
             .await?;
-        let request = self.provider.authorize(&self.callback)?;
+        let request = self
+            .provider
+            .authorize(&self.callback, self.ask_email(owner))?;
         // Consume the nonce and PKCE verifier in the same atomic claim.
         // GitHub's existing raw verifier format stays valid on upgrades.
         let verifier = match self.provider.kind {
@@ -255,18 +286,21 @@ impl Flow<'_> {
         Ok(proof)
     }
 
-    async fn subject(&self, conn: &mut Conn, subject: Key) -> Result<i64> {
+    fn ask_email(&self, owner: Option<i64>) -> bool {
+        owner.is_none() && self.auth.config.email_login() && self.auth.config.allows_social_signup()
+    }
+
+    async fn subject(&self, conn: &mut Conn, subject: Key) -> Result<Option<i64>> {
         let table = self.provider.kind.storage().identity();
         let query = db::query(format!(
             "SELECT user_id FROM {table} WHERE site_key = ? AND subject_id = ?"
         ))
         .bind(self.site.as_slice());
-        subject
+        Ok(subject
             .bind(query)
             .scalar::<i64>()
             .fetch_optional(conn)
-            .await?
-            .ok_or_else(|| self.provider.kind.denied())
+            .await?)
     }
 
     /// Only create a pending proof here. A GET can never link an identity
@@ -287,20 +321,25 @@ impl Flow<'_> {
         }
         let profile = self
             .provider
-            .exchange(&self.callback, code, verifier, issuer)
+            .exchange(
+                &self.callback,
+                code,
+                verifier,
+                issuer,
+                self.ask_email(owner),
+            )
             .await?;
         let mut tx = self.auth.pool.begin_write().await?;
         let subject = profile.subject.key()?;
         let flows = self.provider.kind.storage().flow();
-        let id = match owner {
-            Some(_) => self.auth.actor_on(&mut tx, self.session).await?.id,
+        let known = match owner {
+            Some(_) => Some(self.auth.actor_on(&mut tx, self.session).await?.id),
             None => self.subject(&mut tx, subject).await?,
         };
-        let version = self
-            .auth
-            .lock_active(&mut tx, id)
-            .await?
-            .ok_or_else(|| self.provider.kind.denied())?;
+        let (id, version) = match known {
+            Some(id) => self.target(&mut tx, id).await?,
+            None => self.enrollment(&mut tx, &state, profile.contact).await?,
+        };
         let save = db::query(format!(
             "UPDATE {flows}
              SET subject_id = ?, handle = ?, target_id = ?, auth_version = ?, ticket = ?
@@ -327,9 +366,9 @@ impl Flow<'_> {
 
     pub(crate) async fn pending(&self) -> Result<Pending> {
         let flows = self.provider.kind.storage().flow();
-        let (owner, login, ticket, purpose) =
-            db::query_as::<(Option<i64>, String, String, String)>(format!(
-                "SELECT owner_id, handle, ticket, purpose FROM {flows} f
+        let (owner, login, ticket, purpose, email) =
+            db::query_as::<(Option<i64>, String, String, String, Option<String>)>(format!(
+                "SELECT owner_id, handle, ticket, purpose, address FROM {flows} f
              JOIN nuages_social_intent i ON f.state_hash = i.state_hash
              WHERE session_key = ? AND site_key = ? AND ticket IS NOT NULL AND f.expires_at > {}",
                 self.auth.pool.dialect().now()
@@ -342,11 +381,45 @@ impl Flow<'_> {
         if owner != self.session.actor().map(|a| a.id) {
             return Err(self.provider.kind.denied());
         }
+        let action = Action::parse(&purpose)?;
+        if matches!(action, Action::Signup | Action::Email | Action::Connect)
+            && !self.auth.config.allows_social_signup()
+        {
+            return Err(self.provider.kind.denied());
+        }
         Ok(Pending {
-            action: Action::parse(&purpose)?,
+            action,
+            username: matches!(action, Action::Signup).then(|| enrollment::suggestion(&ticket)),
+            email: if matches!(action, Action::Connect) {
+                None
+            } else {
+                email
+            },
             login,
             ticket,
         })
+    }
+
+    async fn consume(&self, conn: &mut Conn, row: &db::Row, ticket: &str) -> Result<()> {
+        let flows = self.provider.kind.storage().flow();
+        let now = conn.dialect().now();
+        let consumed = db::query(format!(
+            "DELETE FROM {flows}
+             WHERE session_key = ? AND site_key = ? AND ticket = ? AND expires_at > {now}"
+        ))
+        .bind(self.key.as_slice())
+        .bind(self.site.as_slice())
+        .bind(ticket)
+        .execute(&mut *conn)
+        .await?;
+        if consumed.rows_affected() != 1 {
+            return Err(self.provider.kind.denied());
+        }
+        db::query("DELETE FROM nuages_social_intent WHERE state_hash = ?")
+            .bind(row.try_get::<Vec<u8>>("state_hash")?)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
     }
 
     /// The ticket names the exact profile the user saw. A successful link
@@ -373,7 +446,7 @@ impl Flow<'_> {
         let store = self.provider.kind.storage();
         let flows = store.flow();
         let row = db::query(format!(
-            "SELECT owner_id, subject_id, target_id, auth_version, f.state_hash FROM {flows} f
+            "SELECT owner_id, subject_id, target_id, auth_version, f.state_hash, address FROM {flows} f
              JOIN nuages_social_intent i ON f.state_hash = i.state_hash
              WHERE session_key = ? AND site_key = ? AND ticket = ? AND f.expires_at > {now} AND purpose = ?"
         ))
@@ -396,33 +469,18 @@ impl Flow<'_> {
         {
             return Err(self.provider.kind.denied());
         }
-        let consumed = db::query(format!(
-            "DELETE FROM {flows}
-             WHERE session_key = ? AND site_key = ? AND ticket = ? AND expires_at > {now}"
-        ))
-        .bind(self.key.as_slice())
-        .bind(self.site.as_slice())
-        .bind(ticket)
-        .execute(&mut *tx)
-        .await?;
-        if consumed.rows_affected() != 1 {
-            return Err(self.provider.kind.denied());
-        }
-        db::query("DELETE FROM nuages_social_intent WHERE state_hash = ?")
-            .bind(row.try_get::<Vec<u8>>("state_hash")?)
-            .execute(&mut *tx)
-            .await?;
+        self.consume(&mut tx, &row, ticket).await?;
         let (session, operation) = match action {
             Action::Reauth => {
                 self.auth.actor_on(&mut tx, self.session).await?;
-                if self.subject(&mut tx, subject).await? != id {
+                if self.subject(&mut tx, subject).await? != Some(id) {
                     return Err(self.provider.kind.denied());
                 }
                 self.access().mark_recent(&mut tx, id, version).await?;
                 (None, "social.reauthenticated")
             }
             Action::Login => {
-                if self.subject(&mut tx, subject).await? != id {
+                if self.subject(&mut tx, subject).await? != Some(id) {
                     return Err(self.provider.kind.denied());
                 }
                 let actor = self.auth.actor_by_id(&mut tx, id).await?;
@@ -435,16 +493,15 @@ impl Flow<'_> {
                     .await?;
                 (Some(session), self.provider.kind.names().login)
             }
-            Action::Link => {
-                self.access().authorize_on(&mut tx, verified).await?;
-                let table = store.identity();
-                let insert = db::query(format!(
-                    "INSERT INTO {table} (site_key, subject_id, user_id) VALUES (?, ?, ?)"
-                ))
-                .bind(self.site.as_slice());
-                let inserted = subject.bind(insert).bind(id).execute(&mut *tx).await;
-                if let Err(e) = inserted {
-                    return Err(match Error::from(e) {
+            Action::Email | Action::Signup => return Err(self.provider.kind.denied()),
+            Action::Link | Action::Connect => {
+                if matches!(action, Action::Connect) {
+                    self.check_connection(&mut tx, id, &row).await?;
+                } else {
+                    self.access().authorize_on(&mut tx, verified).await?;
+                }
+                if let Err(err) = self.attach(&mut tx, subject, id).await {
+                    return Err(match err {
                         Error::Duplicate => self.provider.kind.denied(),
                         other => other,
                     });

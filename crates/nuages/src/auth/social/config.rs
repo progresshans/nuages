@@ -116,6 +116,7 @@ pub(in crate::auth) struct Provider {
 #[derive(Clone, Default)]
 pub(in crate::auth) struct Settings {
     providers: Vec<Provider>,
+    signup: Option<crate::Form>,
     returns: Vec<(Kind, String)>,
 }
 
@@ -147,6 +148,32 @@ impl Settings {
 }
 
 impl Accounts {
+    /// Let an unrecognized provider identity start a passwordless account.
+    /// Local password signup remains a separate opt-in. No user is created
+    /// until the original browser explicitly confirms the proposed account.
+    #[must_use]
+    pub fn social_signup(mut self) -> Self {
+        self.social.signup.get_or_insert_with(crate::Form::new);
+        self
+    }
+
+    /// Enable social signup with additional admission checks such as an
+    /// invitation or required consent. Inputs are validated, never persisted
+    /// as account attributes or passed to the identity provider.
+    #[must_use]
+    pub fn social_signup_form(mut self, form: crate::Form) -> Self {
+        self.social.signup = Some(form);
+        self
+    }
+
+    pub(crate) fn allows_social_signup(&self) -> bool {
+        self.social.signup.is_some()
+    }
+
+    pub(crate) fn social_form(&self) -> Option<&crate::Form> {
+        self.social.signup.as_ref()
+    }
+
     /// Connect a Google web OAuth client using a fixed OpenID Connect callback
     /// at /auth/google/callback/. Existing accounts must explicitly opt in.
     #[cfg(feature = "google")]
@@ -243,6 +270,36 @@ impl Accounts {
     }
 
     pub(in crate::auth) fn validate_social(&self) -> Result<()> {
+        if let Some(form) = self.social_form() {
+            if self.social.providers.is_empty() {
+                return Err(Error::Schema("social signup requires a provider".into()));
+            }
+            if self.email_login() && !self.verification_enabled() {
+                return Err(Error::Schema("social signup with email login requires a mailbox and HTML or verification_url".into()));
+            }
+            form.validate(&[])?;
+            for field in [
+                "action",
+                "ticket",
+                "username",
+                "email",
+                "password",
+                "password_confirm",
+                "recovery_key",
+                "token",
+                "staff",
+                "is_staff",
+                "groups",
+                "permissions",
+                "auth_version",
+            ] {
+                if form.accepts(field) {
+                    return Err(Error::Schema(format!(
+                        "reserved social signup input {field}"
+                    )));
+                }
+            }
+        }
         for provider in &self.social.providers {
             #[cfg(feature = "microsoft")]
             if let Some(id) = provider.tenant.as_deref()

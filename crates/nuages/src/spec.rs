@@ -537,7 +537,11 @@ impl Operation {
         let uuid_account = accounts.is_some_and(Accounts::uses_uuid);
         match self {
             #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
-            Self::Social(_, step) => step.responses(uuid_account),
+            Self::Social(_, step) => step.responses(
+                uuid_account,
+                accounts.is_some_and(Accounts::allows_social_signup),
+                accounts.is_some_and(Accounts::email_login),
+            ),
             #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
             Self::Methods(step) => step.responses(),
             Self::Session | Self::Login => success("200", session(uuid_account)),
@@ -719,7 +723,12 @@ impl Operation {
         let mut responses = self.responses(accounts);
         #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         match self {
-            Self::Social(kind, step) => step.describe(*kind, &mut operation, &mut responses),
+            Self::Social(kind, step) => step.describe(
+                *kind,
+                accounts.ok_or(Error::Internal)?,
+                &mut operation,
+                &mut responses,
+            ),
             Self::Methods(step) => step.describe(
                 accounts.ok_or(Error::Internal)?,
                 &mut operation,

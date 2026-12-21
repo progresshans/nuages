@@ -52,16 +52,18 @@ static SIGNER: LazyLock<SigningKey> = LazyLock::new(signing_key);
 static OTHER: LazyLock<SigningKey> = LazyLock::new(signing_key);
 
 #[derive(Debug, Deserialize, Serialize)]
-struct TenantClaims {
+struct ProviderClaims {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ver: Option<String>,
 }
-impl AdditionalClaims for TenantClaims {}
+impl AdditionalClaims for ProviderClaims {}
 
 type SignedToken = IdToken<
-    TenantClaims,
+    ProviderClaims,
     CoreGenderClaim,
     CoreJweContentEncryptionAlgorithm,
     CoreJwsSigningAlgorithm,

@@ -7,7 +7,7 @@ mod microsoft;
 #[cfg(feature = "microsoft")]
 pub(super) use microsoft::canonical as valid_tenant;
 
-use super::{Authorization, Kind, Profile, Provider, Subject, transport};
+use super::{Authorization, Contact, Kind, Profile, Provider, Subject, transport};
 use crate::{Error, Result};
 use openidconnect::{
     AccessTokenHash, AuthType, AuthUrl, AuthorizationCode, AuthorizationCodeHash, ClientId,
@@ -195,7 +195,54 @@ pub(super) async fn exchange(
             sub: sub.into(),
         },
         login: display(claims),
+        // In particular, Microsoft preferred_username is a display value.
+        // Only an actual email claim can prefill local verification.
+        contact: claims.email().map(|address| {
+            let address = address.as_str();
+            #[cfg(feature = "google")]
+            let authoritative = kind == Kind::Google && google_authority(token, address);
+            #[cfg(not(feature = "google"))]
+            let authoritative = false;
+            Contact {
+                address: address.to_owned(),
+                authoritative,
+            }
+        }),
     })
+}
+
+// The SDK's CoreIdTokenClaims omits hd. Read it only from the exact token
+// that passed signature, issuer, audience, nonce and hash checks above.
+// https://developers.google.com/identity/gsi/web/guides/verify-google-id-token
+#[cfg(feature = "google")]
+fn google_authority(token: &openidconnect::core::CoreIdToken, address: &str) -> bool {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    #[derive(serde::Deserialize)]
+    struct GoogleMailbox {
+        email: String,
+        email_verified: bool,
+        hd: Option<String>,
+    }
+
+    let compact = token.to_string();
+    let Some(proof) = compact
+        .split('.')
+        .nth(1)
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+        .and_then(|bytes| serde_json::from_slice::<GoogleMailbox>(&bytes).ok())
+    else {
+        return false;
+    };
+    let Some((_, domain)) = address.split_once('@') else {
+        return false;
+    };
+    proof.email == address
+        && proof.email_verified
+        && address.trim() == address
+        && crate::auth::email::canonical(address).is_ok()
+        // Workspace aliases outside the signed domain use local verification.
+        && (domain.eq_ignore_ascii_case("gmail.com")
+            || proof.hd.is_some_and(|hd| hd.eq_ignore_ascii_case(domain)))
 }
 
 // Only a label for the confirmation screen. Neither e-mail nor a name

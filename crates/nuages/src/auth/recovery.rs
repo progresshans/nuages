@@ -14,6 +14,7 @@ pub struct ResetMail {
     pub token: String,
     confirm_url: String,
     verification: bool,
+    pub(super) provider: Option<&'static str>,
 }
 
 impl ResetMail {
@@ -34,6 +35,7 @@ impl ResetMail {
             token,
             confirm_url,
             verification,
+            provider: None,
         }
     }
 
@@ -48,7 +50,12 @@ impl ResetMail {
     }
 
     pub fn link(&self, confirm_url: &str) -> String {
-        format!("{confirm_url}?token={}", self.token)
+        let mut link = format!("{confirm_url}?token={}", self.token);
+        if let Some(provider) = self.provider {
+            link.push_str("&provider=");
+            link.push_str(provider);
+        }
+        link
     }
 }
 

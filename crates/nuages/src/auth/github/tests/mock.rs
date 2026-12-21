@@ -3,8 +3,8 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
-        atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
     },
 };
 
@@ -12,13 +12,13 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::State,
-    http::{HeaderMap, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     response::Redirect,
     routing::{get, post},
 };
 use oauth2::{PkceCodeChallenge, PkceCodeVerifier, reqwest};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::Mutex, task::JoinHandle};
+use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::{Accounts, CALLBACK, Error, ORIGIN, Result, token};
 use crate::input;
@@ -26,8 +26,11 @@ use crate::input;
 struct GitHub {
     secret: String,
     access: String,
-    codes: Mutex<HashMap<String, String>>,
+    codes: Mutex<HashMap<String, (String, bool)>>,
     exchanges: AtomicUsize,
+    expect_email_scope: AtomicBool,
+    email_requests: AtomicUsize,
+    emails: Mutex<Option<Value>>,
     subject: AtomicI64,
     profile_failure: AtomicUsize,
 }
@@ -39,15 +42,20 @@ async fn authorize(State(server): State<Arc<GitHub>>, uri: Uri) -> Redirect {
     assert_eq!(args["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
     assert_eq!(args["code_challenge_method"], "S256");
     assert!(!args.contains_key("client_secret") && !args.contains_key("code_verifier"));
-    assert!(!args.contains_key("scope"));
+    let email = server.expect_email_scope.load(SeqCst);
+    if email {
+        assert_eq!(args["scope"], "user:email");
+    } else {
+        assert!(!args.contains_key("scope"));
+    }
     let challenge = args["code_challenge"].as_str().unwrap();
     let state = args["state"].as_str().unwrap();
     let code = token().unwrap();
     server
         .codes
         .lock()
-        .await
-        .insert(code.clone(), challenge.into());
+        .unwrap()
+        .insert(code.clone(), (challenge.into(), email));
     Redirect::to(&format!("{ORIGIN}{CALLBACK}?state={state}&code={code}"))
 }
 
@@ -61,11 +69,24 @@ async fn exchange(State(server): State<Arc<GitHub>>, body: Bytes) -> Json<Value>
     let verifier = PkceCodeVerifier::new(args["code_verifier"].as_str().unwrap().into());
     let challenge = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
     let code = args["code"].as_str().unwrap();
-    let expected = server.codes.lock().await.remove(code);
-    if expected.as_deref() != Some(challenge.as_str()) {
+    let saved = server.codes.lock().unwrap().remove(code);
+    let Some((_, email)) = saved.filter(|(expected, _)| expected == challenge.as_str()) else {
         return Json(json!({"error":"bad_verification_code","error_description":"untrusted"}));
+    };
+    let scope = if email { "user:email" } else { "" };
+    Json(json!({"access_token":server.access,"token_type":"bearer","scope":scope}))
+}
+
+async fn emails(
+    State(server): State<Arc<GitHub>>,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    server.email_requests.fetch_add(1, SeqCst);
+    assert!(headers["authorization"] == format!("Bearer {}", server.access));
+    match server.emails.lock().unwrap().clone() {
+        Some(entries) => (StatusCode::OK, Json(entries)),
+        None => (StatusCode::FORBIDDEN, Json(json!({"message":"private"}))),
     }
-    Json(json!({"access_token":server.access,"token_type":"bearer","scope":""}))
 }
 
 async fn user(
@@ -74,13 +95,13 @@ async fn user(
 ) -> impl axum::response::IntoResponse {
     if server.profile_failure.load(SeqCst) > 0 {
         return (
-            axum::http::StatusCode::BAD_GATEWAY,
+            StatusCode::BAD_GATEWAY,
             Json(json!({"detail":"sensitive-upstream"})),
         );
     }
     assert!(headers["authorization"] == format!("Bearer {}", server.access));
     (
-        axum::http::StatusCode::OK,
+        StatusCode::OK,
         Json(json!({
             "id":server.subject.load(SeqCst),
             "login":"Octo",
@@ -108,6 +129,9 @@ impl Mock {
             access: token()?,
             codes: Mutex::new(HashMap::new()),
             exchanges: AtomicUsize::new(0),
+            expect_email_scope: AtomicBool::new(false),
+            email_requests: AtomicUsize::new(0),
+            emails: Mutex::new(None),
             profile_failure: AtomicUsize::new(0),
             subject: AtomicI64::new(319),
         });
@@ -117,15 +141,32 @@ impl Mock {
             .route("/authorize", get(authorize))
             .route("/token", post(exchange))
             .route("/user", get(user))
+            .route("/user/emails", get(emails))
             .with_state(state.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Ok(Self { state, base, task })
     }
 
     pub(super) fn accounts(&self) -> Accounts {
-        Accounts::username()
+        self.enable(Accounts::username())
+    }
+
+    pub(super) fn enable(&self, accounts: Accounts) -> Accounts {
+        accounts
             .github("test-app", self.state.secret.clone())
             .social_test_origin(crate::auth::social::Kind::Github, self.base.clone())
+    }
+
+    pub(super) fn expect_email_scope(&self, requested: bool) {
+        self.state.expect_email_scope.store(requested, SeqCst);
+    }
+
+    pub(super) fn email_response(&self, entries: Option<Value>) {
+        *self.state.emails.lock().unwrap() = entries;
+    }
+
+    pub(super) fn email_requests(&self) -> usize {
+        self.state.email_requests.load(SeqCst)
     }
 
     pub(super) fn exchanges(&self) -> usize {

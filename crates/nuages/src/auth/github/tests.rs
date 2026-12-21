@@ -1,7 +1,10 @@
 mod access;
+mod enrollment;
 #[path = "../../../../../examples/testing/isolated.rs"]
 mod isolated;
 mod mock;
+#[cfg(feature = "mfa")]
+mod staff_connect;
 #[cfg(feature = "mfa")]
 mod uuid_transition;
 

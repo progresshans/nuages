@@ -92,12 +92,33 @@ Nuages는 Microsoft 공개 클라우드의 v2.0만 지원한다. 기본 `common`
 
 1. `POST start/`에 익명 세션은 `{"action":"login"}`, 로그인한 세션은 `{"action":"link"}`를 보낸다. 브라우저를 응답의 `authorization_url`로 이동시킨다.
 2. 콜백 후 기본 목적지는 `GET pending/`이다. 프런트엔드 확인 화면이 있으면 `.github_return_path(path)`, `.google_return_path(path)`, `.microsoft_return_path(path)`로 같은 출처의 고정 경로를 지정한다. 거절 시 `?denied=1`을 확인하고 다시 시작한다. 성공 시 `GET pending/`의 `login`을 사용자에게 텍스트로 보여 준다.
-3. 사용자가 확인하면 `POST confirm/`에 대기 응답의 `action`과 `ticket`을 보내고 연결 시에만 `password`를 추가한다. 로그인은 200과 새 세션 정보, 연결은 204를 반환한다. `POST unlink/`는 `password`를 받아 해제하고 204를 반환한다.
+3. 사용자가 확인하면 `POST confirm/`에 대기 응답의 `action`과 `ticket`을 보내고 `link`에서는 기존 비밀번호가 있는 경우에만 `password`를 추가한다. 로그인은 200과 새 세션 정보, 연결은 204를 반환한다. `POST unlink/`에도 같은 본인 확인이 필요하다. 가입을 열었다면 아래 분기를 처리한다.
 
 **운영 점검**에서는 제공자별로 HTTPS 콜백, 연결·거절·로그인·해제, 비밀값 만료와 교체 절차를 확인한다. [GitHub 검사](../crates/nuages/src/auth/github/tests.rs)와 [OIDC 검사](../crates/nuages/src/auth/social/oidc_tests.rs)로 실제 제공자 등록과 운영 계정을 검증할 수는 없다.
 
 - [공통 인증 요청](../crates/nuages/src/auth/social/mod.rs)은 브라우저 세션과 제공자별로 마지막 한 건만 5분간 유효하다. [OAuth 클라이언트](https://docs.rs/oauth2/5.0.0/oauth2/)의 S256 PKCE를 사용하며 상태값의 해시와 임시 검증값을 DB에 저장한다. 코드 교환 전에 검증값을 한 번만 소진한다. 프록시 로그에서 콜백 쿼리를 제외하고 대기 응답과 `ticket`을 캐시하거나 URL에 싣지 않는다.
 - [제공자 통신](../crates/nuages/src/auth/social/transport.rs)은 리디렉션을 따라가거나 인가 코드를 자동 재전송하지 않는다. 요청별 대기 시간은 8초, 응답 크기는 64 KiB로 제한한다. [OIDC 서명 검증용 공개 키 집합](../crates/nuages/src/auth/social/oidc/keys.rs)은 `Cache-Control`과 `Age`를 반영해 기본·최장 1시간 캐시하며 미등록 키를 만나면 갱신을 시도한다. 통신 장애는 원격 응답을 숨기고 `503 unavailable`로 알린다. 재시도는 시작 단계부터 진행한다.
+
+### 신규 가입과 같은 이메일의 계정 연결
+
+`.social_signup()`을 사용하면 익명 `login`에 처음 보는 제공자 식별자가 들어왔을 때 같은 브라우저에서 가입을 이어 간다. 콜백 GET은 아무도 로그인시키지 않는다. 서비스는 `GET pending/`의 `action`을 읽고 사용자가 실제로 선택할 때만 `POST confirm/`을 보낸다.
+
+| 대기 상태 | 처리 |
+| --- | --- |
+| `login` | 이미 연결된 식별자다. 표시 이름을 확인하고 `action`과 `ticket`을 보낸다. |
+| `email` | 표시한 주소를 바꾸거나 직접 입력할 수 있다. `action`, `ticket`, `email`을 보내면 202를 받는다. 메일의 일회용 값은 같은 세션의 `POST /api/auth/{provider}/verify/`에 `{"token":"…"}`으로 보낸다. 204 뒤 대기 상태를 다시 조회한다. |
+| `signup` | 제안된 `username`을 그대로 쓰거나 변경한다. `action`, `ticket`과 앱이 요구한 [추가 입력](API.md#소셜-가입과-추가-입력)을 보낸다. 201 응답의 `user`와 새 `csrf`를 사용하고 `recovery_key`는 즉시 따로 보관한다. |
+| `connect` | 같은 주소를 가진 기존 계정으로 **다시 로그인**한다. 기존에 연결한 다른 제공자도 사용할 수 있다. 직원 MFA 정책도 적용된다. 같은 브라우저에서 원래 제공자의 대기 상태를 다시 읽어 **바뀐 티켓**으로 연결을 승인한다. 204를 받으면 다시 로그인한다. |
+
+**주소 확인과 기존 계정 인증은 별개다.** 같은 이메일만으로 계정을 합치거나 기존 사용자로 로그인시키지 않는다. 기존 계정으로 로그인했어도 연결을 승인하지 않으면 아무것도 추가되지 않는다. 비활성 계정의 주소를 새 사용자가 차지할 수 없다. 신청만 해 둔 로컬 가입에는 계정이 없다. 소셜 가입이 먼저 완료되면 같은 주소의 기존 가입 링크는 폐기되며 미확인 비밀번호를 가져오지 않는다.
+
+- [Google](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)은 검증한 ID 토큰에서 `email_verified=true`인 Gmail 주소 또는 주소 도메인이 서명된 `hd`와 일치하는 경우만 바로 인정한다. 별칭 등은 메일로 확인한다.
+- [Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference)의 `email`은 제안값이다. `preferred_username`은 메일 주소로 대체 사용하지 않는다.
+- [GitHub](https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user)는 이메일 로그인과 소셜 가입을 모두 켠 앱의 익명 로그인에서만 `user:email` 권한을 요청한다. 확인된 기본 주소도 제안값이다. 조회 권한이 없어도 직접 입력할 수 있다.
+- 사용자명 로그인에서는 메일 입력을 강제하지 않고 제공자 주소로 새 복구 주소를 자동 등록하지 않는다. Google이 확인한 주소가 기존 계정과 일치하면 연결을 제안한다. 미확인 주소와 표시 이름은 계정 검색에 쓰지 않는다.
+- API용 `verification_url`을 지정하면 소셜 확인 링크에는 `token`과 `provider`가 붙는다. 등록한 제공자만 선택하고 제출한 뒤 주소 표시줄과 방문 기록에서 값을 제거한다. 다른 브라우저나 다른 제공자에서 열었거나 5분을 넘겼다면 원래 브라우저에서 인증을 다시 시작한다. 메일을 다시 요청하면 이전 링크가 무효가 된다.
+
+[기존 계정 연결 원칙](https://pages.nist.gov/800-63-4/sp800-63c.html#account-linking)을 따른다. 사용자에게 기존 수단이 하나도 없으면 먼저 복구하고 새 흐름을 시작한다. 기존 계정의 데이터·조직을 병합하거나, 다른 사람이 소유한 제공자 식별자를 이전하는 경로는 없다.
 
 ### 로그인 수단과 복구 키
 
