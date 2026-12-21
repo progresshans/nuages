@@ -107,7 +107,7 @@ tx.commit().await?;
 
 ### 읽기 전용 표현을 추가할 때
 
-`nuages schema init Article`은 모델에서 읽을 수 있는 필드로 `schema!(..., read_only)` 선언을 출력한다. 게시판은 이 목록을 줄여 카드용 [`ReadSchema<Article>`](../crates/nuages-derive/src/projection.rs)을 만든다.
+`nuages schema init Article`은 공개한 일반 필드에서 `schema!(..., read_only)` 선언을 제안한다. 관계는 검토 후 직접 추가한다. 게시판은 작성자 정보를 포함한 카드용 [`ReadSchema<Article>`](../crates/nuages-derive/src/projection.rs)을 만든다.
 
 ```rust
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
@@ -126,7 +126,9 @@ schema!(ArticleCard for Article, fields(id, title, author), read_only);
 
 ### P10 스키마 확장
 
-**현재 한계** · [`schema init`](../crates/nuages/src/app.rs)은 이미 읽기 가능한 필드를 모은다. 저장 전용 모델에 실행하면 `no readable schema declared`가 된다. [`schema!`](../crates/nuages-derive/src/projection.rs)는 읽기 전용 선택을 추가한다. 계정 가입의 비밀번호 확인은 인증 모듈이 처리한다. 앱이 임의의 쓰기 스키마나 확인 필드를 선언하는 문법은 아직 없다.
+[`schema init`](../crates/nuages/src/app.rs)은 모델에 공개 선언이 없어도 검토할 코드를 출력한다. [저장 전용 Note](../crates/nuages/tests/storage/drafts.rs)라면 `#[schema(fields(id, title(read_only), version))]`을 모델 위에 붙인 뒤 정책과 `Resource::read_only()`를 명시한다. 명령은 소스나 DB를 수정하지 않는다. 기존 필드 선택이 있으면 그 범위에서만 `schema!` 초안을 만든다.
+
+저장 전용 초안에 관계, JSON 문서, `private`과 흔한 비밀번호·토큰 이름을 제안하지 않는다. 이름만으로 민감한 값을 모두 알아낼 수 없으므로 해당 필드는 `#[column(private)]`로 표시하고 출력 전에 직접 검토한다. 짧은 이름이 모호하면 `archive.Note`처럼 등록 이름을 사용한다.
 
 **목표** · 공통 필드는 한 번 선택하고 읽기·생성·수정에 다른 부분만 덧붙인다. 기본 생성·수정은 같은 설명자를 쓰되 가져오기, 초대 가입처럼 입력이 크게 달라지면 별도 이름을 허용한다. 사용자가 모델의 타입과 제약을 반복해 적을 필요가 없어야 한다.
 
