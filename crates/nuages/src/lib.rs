@@ -39,9 +39,9 @@ pub use web::{Context, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
-        Assignment, Change, Column, Compare, Entity, Field, Filter, Key, Kind, Migrations, Model,
-        ObjectId, Order, Page, Query, Ranked, Ranking, ReadSchema, RecordKey, Ref, Revision,
-        Transaction, Upgrade, UuidKey, UuidRef, ValueExpr, schema,
+        Assignment, Change, Column, Compare, CursorKey, CursorPage, Entity, Field, Filter, Key,
+        Kind, Migrations, Model, ObjectId, Order, Page, Query, Ranked, Ranking, ReadSchema,
+        RecordKey, Ref, Revision, Transaction, Upgrade, UuidKey, UuidRef, ValueExpr, schema,
     };
     pub use crate::{
         Action, Admin, App, Application, Command, Context, Database, Date, Decimal, FieldAccess,

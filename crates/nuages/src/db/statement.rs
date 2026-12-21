@@ -4,6 +4,7 @@ use super::{Conn, Pool, Row, Tx, row::Read};
 use std::{borrow::Cow, marker::PhantomData};
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
+#[derive(serde::Serialize)]
 pub(crate) enum Param {
     Integer(Option<i64>),
     Text(Option<String>),
@@ -107,6 +108,11 @@ impl Outcome {
 }
 
 impl Statement {
+    // Bind a cursor to SQL structure *and* arguments without publishing either.
+    pub(crate) fn bound_digest(&self) -> crate::Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        Ok(Sha256::digest(serde_json::to_vec(&(&self.text, &self.values))?).into())
+    }
     pub(crate) fn bind_count(&self) -> usize {
         self.values.len()
     }

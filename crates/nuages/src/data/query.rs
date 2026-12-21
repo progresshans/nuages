@@ -1,6 +1,8 @@
 //! Predicates are model-scoped and independent of SQL. The compiler selects
 //! expressions for the active connection; the executor owns placeholders and
 //! driver-specific binds.
+mod cursor;
+pub use cursor::{CursorKey, CursorPage};
 mod correlate;
 pub use correlate::{Annotations, Correlated};
 mod window;
