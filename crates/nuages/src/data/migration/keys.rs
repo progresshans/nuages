@@ -1,6 +1,6 @@
-//! Reversible constraints use the same diff with swapped snapshots. Check
-//! existing data before attempting either direction.
-use super::{Change, CheckExpr, Migration, Table, schema::ident};
+//! Check existing rows before installing constraints. Reversible changes
+//! use the same diff with swapped snapshots.
+use super::{Change, CheckExpr, Migration, Table, schema::ident, upgrade::Edit};
 use crate::{Error, Result, data::Kind, db::Dialect};
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +129,7 @@ impl Table {
 enum Violation {
     Duplicate,
     Check,
+    Missing,
 }
 
 pub(super) struct ConstraintProbe {
@@ -191,10 +192,24 @@ impl ConstraintProbe {
         })
     }
 
+    fn required(table: &Table, column: &str) -> Result<Self> {
+        Ok(Self {
+            sql: format!(
+                "SELECT id FROM {} WHERE {} IS NULL ORDER BY id LIMIT 1",
+                ident(&table.name),
+                ident(column)
+            ),
+            label: format!("{}.{column}", table.name),
+            primary: table.column("id")?.kind,
+            violation: Violation::Missing,
+        })
+    }
+
     pub fn preview(&self) -> String {
         let stop = match self.violation {
             Violation::Duplicate => "duplicate ids are found for",
             Violation::Check => "a row violates CHECK",
+            Violation::Missing => "a row contains NULL in",
         };
         format!("-- Stop if {stop} {}\n{};\n", self.label, self.sql)
     }
@@ -202,17 +217,24 @@ impl ConstraintProbe {
     pub fn verify(&self, conflict: Option<crate::db::Row>) -> Result<()> {
         let Some(row) = conflict else { return Ok(()) };
         let first = super::diagnostic_id(&row, 0, self.primary)?;
-        if matches!(self.violation, Violation::Check) {
-            return Err(Error::Schema(format!(
+        let reason = match self.violation {
+            Violation::Missing => format!(
+                "{} contains NULL at row id {first}. Fill missing values and retry the migration",
+                self.label
+            ),
+            Violation::Check => format!(
                 "CHECK {} failed for row id {first}. Correct the row and retry the migration",
                 self.label
-            )));
-        }
-        let last = super::diagnostic_id(&row, 1, self.primary)?;
-        Err(Error::Schema(format!(
-            "duplicate rows for UNIQUE {} (ids {first} and {last}). Resolve the conflicting rows and retry the migration",
-            self.label
-        )))
+            ),
+            Violation::Duplicate => {
+                let last = super::diagnostic_id(&row, 1, self.primary)?;
+                format!(
+                    "duplicate rows for UNIQUE {} (ids {first} and {last}). Resolve the conflicting rows and retry the migration",
+                    self.label
+                )
+            }
+        };
+        Err(Error::Schema(reason))
     }
 }
 
@@ -245,6 +267,15 @@ impl Migration {
             } else if let Change::AlterChecks { model, add, remove } = operation {
                 for expr in if reverse { remove } else { add } {
                     checks.push(ConstraintProbe::check(&self.after.models[model], expr)?);
+                }
+            } else if let Change::Transform { model, edits } = operation {
+                let table = &self.after.models[model];
+                for edit in edits {
+                    if let Edit::Nullability { field } = edit
+                        && !table.column(field)?.nullable
+                    {
+                        checks.push(ConstraintProbe::required(table, field)?);
+                    }
                 }
             }
         }

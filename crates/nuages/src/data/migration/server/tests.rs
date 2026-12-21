@@ -358,6 +358,14 @@ enum Stage {
     Copy,
     Foreign,
     Uuid,
+    Nullability,
+}
+
+pub(in crate::data::migration) async fn interrupt_nullability(
+    pool: &Pool,
+    migrations: &super::Migrations,
+) -> Result<()> {
+    interrupt_transform(pool, migrations, Stage::Nullability).await
 }
 
 pub(in crate::data::migration) async fn interrupt_defaults(
@@ -421,7 +429,7 @@ async fn interrupt_transform(
                 Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
                 Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
                 Stage::Copy => "SELECT amount FROM upgrade_total",
-                Stage::Uuid | Stage::Defaults => {
+                Stage::Nullability | Stage::Uuid | Stage::Defaults => {
                     // The previous catalog and journal must still agree.
                     assert!(
                         pool.migrate(migrations, "status")
@@ -492,6 +500,11 @@ async fn interrupt_transform(
 
             if matches!(stage, Stage::Copy) {
                 return interrupt_copy(pool, migrations, &plan, batch).await;
+            }
+            if matches!(stage, Stage::Nullability) {
+                // A late legacy writer will exercise the remaining probes
+                // before the real runner resumes this interrupted batch.
+                return Ok(());
             }
             if matches!(batch.steps[0].target, super::Target::Foreign { .. }) {
                 // A constraint with the right name but another rule must not

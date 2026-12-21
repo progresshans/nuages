@@ -129,6 +129,23 @@ impl Upgrade {
         }
     }
 
+    /// Change only whether an existing ordinary text, integer or boolean
+    /// field permits SQL NULL. The two recorded models determine the direction.
+    /// Keep defaults and field checks unchanged. Remove any index, unique key
+    /// or model CHECK involving this field in a separate migration first.
+    ///
+    /// Before requiring a value, retire writers that still omit it, complete
+    /// any backfill and reconcile the data. This operation reports a row
+    /// with a missing value and never fills one, even if a default exists.
+    pub fn nullability<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::Nullability {
+                field: field.into(),
+            },
+        }
+    }
+
     /// Populate a new required integer column on existing rows only.
     /// A separate model default, if present, applies to later inserts.
     pub fn fill_integer<M: Model>(field: &str, value: i64) -> Self {
@@ -155,6 +172,7 @@ pub(super) enum Edit {
     BoolDefault { field: String },
     LiteralDefault { field: String },
     FillInteger { field: String, value: i64 },
+    Nullability { field: String },
 }
 
 impl Edit {
@@ -166,6 +184,7 @@ impl Edit {
             | Self::FillBool { field, .. }
             | Self::Widen { field }
             | Self::Minimum { field }
+            | Self::Nullability { field }
             | Self::BoolDefault { field }
             | Self::LiteralDefault { field }
             | Self::FillInteger { field, .. } => field,
@@ -239,6 +258,7 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 | Edit::Minimum { .. }
                 | Edit::BoolDefault { .. }
                 | Edit::LiteralDefault { .. }
+                | Edit::Nullability { .. }
         ) && before
             .columns
             .iter()
@@ -314,7 +334,8 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
             Edit::Widen { field }
             | Edit::Minimum { field }
             | Edit::BoolDefault { field }
-            | Edit::LiteralDefault { field } => {
+            | Edit::LiteralDefault { field }
+            | Edit::Nullability { field } => {
                 ordinary(before, field)?;
                 let column = mapped
                     .columns
@@ -343,6 +364,9 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                             && column.literal_default != target.literal_default =>
                     {
                         column.literal_default.clone_from(&target.literal_default);
+                    }
+                    Edit::Nullability { .. } if column.nullable != target.nullable => {
+                        column.nullable = target.nullable;
                     }
                     _ => {
                         return Err(fail(&format!(

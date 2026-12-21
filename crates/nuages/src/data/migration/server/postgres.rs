@@ -231,13 +231,21 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
     }
     for batch in pending {
         let steps = batch.steps(reverse);
-        if !batch.inverse.is_empty() || steps.iter().any(|step| step.added_reference().is_some()) {
-            // Lock both ends of a new reference, so neither a child insert
-            // nor a parent deletion can introduce an orphan after the probe.
+        if !batch.inverse.is_empty()
+            || !batch.checks(reverse).is_empty()
+            || steps.iter().any(|step| step.added_reference().is_some())
+        {
+            // Protect each probe from concurrent writes through the ALTER.
+            // A forward-only batch may also create tables which do not yet
+            // exist. Only its in-place edits need locks at this point.
             let tables = steps
                 .iter()
                 // The first inline-key removal also creates the name journal.
                 .filter(|s| reverse || !matches!(s.target, Target::Table(_)))
+                .filter(|s| {
+                    !batch.inverse.is_empty()
+                        || matches!(s.target, Target::Transform { .. } | Target::Foreign { .. })
+                })
                 .map(|s| super::super::schema::ident(&s.table))
                 .chain(
                     steps

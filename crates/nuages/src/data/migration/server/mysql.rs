@@ -380,7 +380,26 @@ impl Step {
                 }
             })
             .collect();
-        let guard = super::digest(&serde_json::to_vec(&(before, retained, next))?);
+        let proof = if matches!(edit, Edit::Nullability { .. }) {
+            // The comment stores this marker. Of the column attributes
+            // represented in METADATA, only IS_NULLABLE may change. Bind
+            // even the ordinal, collation and generation details on resume.
+            let column = catalog
+                .0
+                .iter()
+                .find(|f| f.table == self.table && f.kind == "column" && f.name == destination)
+                .ok_or(Error::Storage)?;
+            let mut metadata: serde_json::Value = serde_json::from_str(&column.detail)?;
+            let fields = metadata
+                .as_array_mut()
+                .filter(|f| f.len() == 7)
+                .ok_or(Error::Storage)?;
+            fields.remove(1);
+            serde_json::to_vec(&(before, retained, next, metadata))?
+        } else {
+            serde_json::to_vec(&(before, retained, next))?
+        };
+        let guard = super::digest(&proof);
         Ok(self.guard_marker(&guard, next))
     }
 
@@ -866,6 +885,9 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             }
         }
         foreign::preflight(conn, batch).await?;
+        // All required fields must be ready before the first implicit
+        // commit, including when resuming an unfinished migration.
+        key_journal::preflight(conn, batch, false).await?;
         let skip = if i == 0 && state.running {
             if state.observed > state.recorded {
                 // Crash between a successful DDL and its completion update.
@@ -888,7 +910,13 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
         };
         for (index, step) in batch.steps.iter().enumerate().skip(skip) {
             let before = current.hash()?;
-            execute_step(conn, step, &current, &before, batch.id, index).await?;
+            if let Err(error) = execute_step(conn, step, &current, &before, batch.id, index).await {
+                if matches!(error, Error::Schema(_)) {
+                    // A writer may have inserted a NULL after the probe.
+                    key_journal::preflight(conn, batch, false).await?;
+                }
+                return Err(error);
+            }
             current = catalog(conn, plan).await?;
             if !step.completed(&current, &before)? {
                 return Err(mismatch(batch.id, "DDL completion could not be verified"));
