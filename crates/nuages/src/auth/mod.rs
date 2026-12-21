@@ -99,6 +99,14 @@ impl Accounts {
         self.email_login
     }
 
+    pub(crate) fn login_field(&self) -> &'static str {
+        if self.email_login {
+            "email"
+        } else {
+            "username"
+        }
+    }
+
     #[must_use]
     pub fn signup(mut self) -> Self {
         self.signup = true;

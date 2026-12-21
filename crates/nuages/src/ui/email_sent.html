@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% set account = true %}
+{% block title %}{{ t("email_sent") }}{% endblock %}
+{% block main %}
+<div class="auth">
+  <h1>{{ t("email_sent") }}</h1>
+  <p>{{ t("email_sent_help") }}</p>
+  {% if not user and urls.login %}<a href="{{ urls.login|local_url }}">{{ t("back_login") }}</a>{% endif %}
+</div>
+{% endblock %}

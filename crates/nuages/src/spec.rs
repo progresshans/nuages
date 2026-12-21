@@ -28,6 +28,9 @@ pub(crate) enum Operation {
     Session,
     Login,
     Signup,
+    EmailSignup,
+    EmailChange,
+    EmailConfirm,
     Logout,
     Reset,
     Confirm,
@@ -377,16 +380,27 @@ impl Operation {
 
     fn credentials(&self, accounts: &Accounts) -> Value {
         let mut fields = Map::new();
-        if matches!(self, Self::Confirm) {
+        if matches!(self, Self::Confirm | Self::EmailConfirm) {
             fields.insert(
                 "token".into(),
                 json!({"type":"string","minLength":1,"writeOnly":true}),
             );
         } else {
-            fields.insert("username".into(), json!({"type":"string","minLength":1}));
+            if !accounts.email_login() || matches!(self, Self::EmailSignup) {
+                fields.insert("username".into(), json!({"type":"string","minLength":1}));
+            }
+            if accounts.email_login() {
+                fields.insert(
+                    "email".into(),
+                    json!({
+                        "type":"string","format":"email","writeOnly":true,"maxLength":254,
+                        "description":"Verified login address. ASCII only, case insensitive."
+                    }),
+                );
+            }
         }
         if !matches!(self, Self::Reset) {
-            let min = if matches!(self, Self::Login) {
+            let min = if matches!(self, Self::Login | Self::EmailChange | Self::EmailConfirm) {
                 1
             } else {
                 accounts.minimum_password_chars()
@@ -395,7 +409,8 @@ impl Operation {
                 json!({"type":"string","format":"password","writeOnly":true,"minLength":min});
             fields.insert("password".into(), password.clone());
             if matches!(self, Self::Confirm)
-                || (matches!(self, Self::Signup) && accounts.confirmation_required())
+                || (matches!(self, Self::Signup | Self::EmailSignup)
+                    && accounts.confirmation_required())
             {
                 fields.insert("password_confirm".into(), password);
             }
@@ -429,9 +444,16 @@ impl Operation {
                 responses
             }
             Self::Signup => success("201", account(&["id", "username"])),
+            Self::EmailSignup | Self::EmailChange => success(
+                "202",
+                json!({
+                    "type":"object","additionalProperties":false,"required":["status"],
+                    "properties":{"status":{"type":"string","const":"pending"}}
+                }),
+            ),
             #[cfg(feature = "images")]
             Self::CoverDelete => json!({"204":{"description":"No content"}}),
-            Self::Logout | Self::Reset | Self::Confirm | Self::Delete(_) => {
+            Self::Logout | Self::Reset | Self::Confirm | Self::EmailConfirm | Self::Delete(_) => {
                 json!({"204":{"description":"No content"}})
             }
             Self::List { fields, .. } => success("200", page(*fields)),
@@ -539,7 +561,13 @@ impl Operation {
             }
             #[cfg(feature = "images")]
             Self::CoverDelete => params.push(parameter("version", "query", true, revision())),
-            Self::Login | Self::Signup | Self::Reset | Self::Confirm => {
+            Self::Login
+            | Self::Signup
+            | Self::Reset
+            | Self::Confirm
+            | Self::EmailSignup
+            | Self::EmailChange
+            | Self::EmailConfirm => {
                 let accounts = accounts
                     .ok_or_else(|| Error::Schema("authentication route without accounts".into()))?;
                 operation["requestBody"] = body("application/json", self.credentials(accounts));
@@ -587,7 +615,13 @@ impl Operation {
         }
         if matches!(
             self,
-            Self::Login | Self::Signup | Self::Reset | Self::Confirm
+            Self::Login
+                | Self::Signup
+                | Self::Reset
+                | Self::Confirm
+                | Self::EmailSignup
+                | Self::EmailChange
+                | Self::EmailConfirm
         ) {
             responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
         }

@@ -94,6 +94,8 @@ pub fn app() -> App {
 - `.local_mailbox()`를 켠 개발용 앱에서 `nuages manage verify reviewer reviewer@example.test`로 해당 계정의 복구 주소를 설정한다. 재설정 링크는 `.local/mail/`에 저장한다. API 전용 구성에 별도의 확인 화면이 없으면 복구 경로를 열지 않는다.
 - 사용자 정의 계정은 정수 키와 사용자명 계약 안에서 `Accounts::username().user_model::<Member>()`로 선언할 수 있다. [사용자 정의 앱](../crates/nuages/tests/custom_app.rs)과 [계정의 현재 범위](SECURITY.md)를 참고한다.
 
+[이메일 로그인](SECURITY.md#확인된-이메일로-로그인하기)을 선택한 앱은 가입 처리 직후 202를 반환한다. 주소 확인 전에는 계정을 발급하지 않는다. `/api/auth/login/`과 복구 요청의 식별자는 `email`이다. 기본 사용자명 방식과 각 모드의 OpenAPI 입력을 구분한다.
+
 ### 예약과 티켓
 
 [Agenda 모델](../examples/agenda/src/reservations.rs)에는 정수 키를 쓰는 공연과 UUID 키를 쓰는 예약·티켓이 함께 있다. `UuidRef::new(reservation.id)`로 예약을 가리킨다. `price_usd: Decimal<18, 2>`와 `booked_at: UtcDateTime`은 각각 `"42.50"`, `"2027-01-01T12:05:15.000001Z"` 같은 문자열로 응답한다. [좌석 예약 따라 하기](../examples/agenda/README.md#좌석-하나를-예약하고-확인하기) · [저장 형식](DATABASES.md#p7-타입별-왕복과-호환)

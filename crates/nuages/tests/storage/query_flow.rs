@@ -62,6 +62,7 @@ async fn run(url: Option<String>) -> Result<()> {
     let reopened = project.start().await?;
     audit_scope::verify(&reopened, &prior).await?;
     reopened.close().await;
+    super::login::exercise(|| definition().0.audit_scopes(), root.path()).await?;
     Ok(())
 }
 

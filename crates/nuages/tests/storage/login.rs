@@ -1,0 +1,265 @@
+//! A site opts into email login after staff, grants, sessions and links
+//! have already been issued. The same scenario runs on every query backend.
+use nuages::prelude::*;
+use serde_json::json;
+use std::path::Path;
+
+const LOGIN: &str = "/api/auth/login/";
+const SIGNUP: &str = "/api/auth/signup/";
+const CHANGE: &str = "/api/auth/email/change/";
+const CONFIRM: &str = "/api/auth/email/confirm/";
+const RESET: &str = "/api/auth/password/reset/";
+const CHECK: &str = "https://client.example.test/verify";
+
+pub(super) async fn exercise(definition: impl Fn() -> App, root: &Path) -> Result<()> {
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let legacy = definition()
+        .accounts(Accounts::username().local_mailbox().reset_url("/recovery"))
+        .api_only()
+        .project(root)?;
+    let app = legacy.start().await?;
+    let auth = app.auth()?;
+    let owner = auth.create_user("Doorkeeper", &password).await?;
+    auth.set_verified_email(owner.id, "Door@Example.test")
+        .await?;
+    auth.provision_staff(owner.id, "box_office", "gate.open")
+        .await?;
+    let session = auth
+        .login(&auth.session(None).await?, "Doorkeeper", &password)
+        .await?;
+    auth.request_reset("Doorkeeper").await?;
+    let old = auth.take_mail().unwrap();
+    app.close().await;
+
+    let accounts = Accounts::email()
+        .signup()
+        .password_confirmation()
+        .local_mailbox()
+        .verification_url(CHECK)
+        .reset_url("/recovery");
+    let current = definition().accounts(accounts).api_only().project(root)?;
+    assert!(current.migrations().make()?.is_some());
+    current.migration_command("apply").await?;
+    assert!(current.migrations().make()?.is_none());
+    let app = current.start().await?;
+    let auth = app.auth()?;
+    assert!(auth.existing_session(session.token()).await?.is_none());
+    assert!(
+        auth.reset_password(&old.token, &password, &password)
+            .await
+            .is_err()
+    );
+    let mut client = app.client();
+    let paths = client
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let paths = &paths["paths"];
+    for path in [LOGIN, SIGNUP, CHANGE, RESET] {
+        let properties = &paths[path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+            ["properties"];
+        assert_eq!(properties["email"]["format"], "email");
+        assert_eq!(properties["username"].is_object(), path == SIGNUP);
+    }
+    assert!(paths[SIGNUP]["post"]["responses"]["202"].is_object());
+    assert!(paths[CONFIRM]["post"]["responses"]["204"].is_object());
+    client.get("/auth/email/confirm/").await?.expect_status(404);
+    let request = json!({"email":"new@example.test","password":password});
+    client
+        .post_json(CHANGE, request.clone())
+        .await?
+        .expect_status(401);
+    client
+        .post_json(LOGIN, json!({"username":"Doorkeeper","password":password}))
+        .await?
+        .expect_status(400);
+    let credential = json!({"email":"door@EXAMPLE.TEST","password":password});
+    let login = client
+        .post_json(LOGIN, credential.clone())
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(
+        login["user"],
+        json!({"id":owner.id.to_string(),"username":"Doorkeeper"})
+    );
+    let staff = auth.find_user("Doorkeeper").await?;
+    assert!(staff.is_staff() && staff.can("gate.open"));
+    let concurrent = auth
+        .login(&auth.session(None).await?, "door@example.test", &password)
+        .await?;
+    client
+        .post_json(RESET, json!({"email":"Door@example.test"}))
+        .await?
+        .expect_status(204);
+    let reset = auth.take_mail().unwrap();
+    assert!(!reset.is_verification());
+    client
+        .post_json(
+            CHANGE,
+            json!({"email":"wrong@example.test","password":"invalid"}),
+        )
+        .await?
+        .expect_status(422);
+    assert!(auth.take_mail().is_none());
+    client
+        .post_json(CHANGE, request.clone())
+        .await?
+        .expect_status(202);
+    let change = auth.take_mail().unwrap();
+    assert!(change.is_verification() && change.url().starts_with(CHECK));
+    assert!(auth.existing_session(concurrent.token()).await?.is_some());
+    // Confirmation can arrive on another device after a process restart.
+    app.close().await;
+    let app = current.start().await?;
+    let mut client = app.client();
+    let confirm = json!({"token":change.token,"password":password});
+    client
+        .post_json(CONFIRM, confirm.clone())
+        .await?
+        .expect_status(204);
+    client.post_json(CONFIRM, confirm).await?.expect_status(422);
+    let auth = app.auth()?;
+    assert!(auth.existing_session(concurrent.token()).await?.is_none());
+    assert!(
+        auth.reset_password(&reset.token, &password, &password)
+            .await
+            .is_err()
+    );
+    client
+        .post_json(LOGIN, credential)
+        .await?
+        .expect_status(422);
+    let user = client
+        .post_json(LOGIN, request)
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(user["user"], login["user"]);
+    let mut guest = app.client();
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    for (name, address) in [
+        ("another", "NEW@example.test"),
+        ("DOORKEEPER", "reader@example.test"),
+        ("reader", "reader@example.test"),
+    ] {
+        let data = json!({"username":name,"email":address,"password":password,"password_confirm":password});
+        let result = guest
+            .post_json(SIGNUP, data)
+            .await?
+            .expect_status(202)
+            .json()?;
+        assert_eq!(result, json!({"status":"pending"}));
+    }
+    let issued = auth.take_mail().unwrap();
+    assert!(issued.to == "reader@example.test" && auth.take_mail().is_none());
+    let credentials = json!({"email":"Reader@example.test","password":password});
+    guest
+        .post_json(LOGIN, credentials.clone())
+        .await?
+        .expect_status(422);
+    let confirm = json!({"token":issued.token,"password":password});
+    guest
+        .raw(
+            "POST",
+            CONFIRM,
+            &[
+                ("origin", "http://127.0.0.1:8000"),
+                ("content-type", "application/json"),
+            ],
+            &serde_json::to_vec(&confirm)?,
+        )
+        .await?
+        .expect_status(403);
+    guest.post_json(CONFIRM, confirm).await?.expect_status(204);
+    let login = guest
+        .post_json(LOGIN, credentials)
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(login["user"]["username"], "reader");
+    let reader = auth.find_user("reader").await?;
+    assert!(matches!(
+        auth.set_verified_email(reader.id, "new@example.test").await,
+        Err(Error::Duplicate)
+    ));
+    guest
+        .post_json(
+            CHANGE,
+            json!({"email":"next@example.test","password":password}),
+        )
+        .await?
+        .expect_status(202);
+    let pending = auth.take_mail().unwrap();
+    auth.clear_verified_email(reader.id).await?;
+    assert!(auth.confirm_email(&pending.token, &password).await.is_err());
+    assert!(guest.get("/api/session/").await?.json()?["user"].is_null());
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(all(feature = "sqlite", feature = "html"))]
+#[tokio::test]
+async fn html_verification_uses_one_live_hidden_token_and_no_login_fallback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = App::new("Tickets")
+        .accounts(Accounts::email().signup().local_mailbox())
+        .route(
+            Route::page("home", "/", |_: Context| async {
+                Response::html(200, "Home".into())
+            })
+            .public(),
+        )
+        .project(dir.path())?;
+    project.migration_command("make").await?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut client = app.client();
+    let signup = client
+        .get("/auth/signup/?lang=en")
+        .await?
+        .expect_status(200);
+    assert!(signup.text()?.contains("Public username"));
+    assert!(signup.text()?.contains("type=\"email\""));
+    assert!(!signup.text()?.contains("name=\"password_confirm\""));
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let credentials = [
+        ("email", "viewer@example.test"),
+        ("password", password.as_str()),
+    ];
+    let response = client
+        .post_form(
+            "/auth/signup/",
+            &[("username", "Viewer"), credentials[0], credentials[1]],
+        )
+        .await?
+        .expect_status(202);
+    assert!(!response.text()?.contains(&password));
+    let mail = app.auth()?.take_mail().unwrap();
+    let link = mail.url();
+    let page = link.strip_prefix("http://127.0.0.1:8000").unwrap();
+    let response = client.get(page).await?.expect_status(200);
+    assert!(response.text()?.matches(&mail.token).count() == 1);
+    assert!(!response.text()?.contains("viewer@example.test"));
+    client
+        .post_form(
+            "/auth/email/confirm/",
+            &[("token", &mail.token), credentials[1]],
+        )
+        .await?
+        .expect_status(303);
+    let expired = client.get(page).await?.expect_status(422);
+    assert!(!expired.text()?.contains(&mail.token));
+    let login = client.get("/auth/login/").await?.expect_status(200);
+    assert!(login.text()?.contains("name=\"email\""));
+    assert!(!login.text()?.contains("name=\"username\""));
+    client
+        .post_form("/auth/login/", &credentials)
+        .await?
+        .expect_status(303);
+    let form = client.get("/auth/email/change/").await?.expect_status(200);
+    assert!(!form.text()?.contains("viewer@example.test"));
+    app.close().await;
+    Ok(())
+}

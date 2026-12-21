@@ -109,6 +109,7 @@ impl Context {
             "user":self.actor(),"csrf":self.session.as_ref().map(Session::csrf),
             "urls":{"css":url("nuages_css"),"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
+              "email_change": url("page_email_change"),
               "ko":lang("ko"),"en":lang("en")},
             "request_id":self.id,
         })

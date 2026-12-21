@@ -293,6 +293,10 @@ impl Auth {
         })
     }
 
+    pub(crate) async fn check_email_token(&self, secret: &str) -> Result<()> {
+        self.proof(secret).await.map(drop)
+    }
+
     /// Consume one ownership proof. This never signs in the browser. A
     /// successful address change revokes all sessions and reset links.
     pub async fn confirm_email(&self, token: &str, password: &str) -> Result<()> {

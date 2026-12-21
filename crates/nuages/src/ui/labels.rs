@@ -168,6 +168,26 @@ fn text(key: &str, english: bool) -> &str {
         "remove" => ("이미지 삭제", "Remove image"),
         "remove_confirm" => ("대표 이미지 삭제 확인", "Confirm removal"),
         "username" => ("사용자 이름", "Username"),
+        "display_name" => ("공개 사용자 이름", "Public username"),
+        "email_change" => ("이메일 변경", "Change email"),
+        "email_confirm" => ("이메일 확인", "Verify email"),
+        "email_sent" => ("이메일을 확인하세요", "Check your email"),
+        "email_signup_help" => (
+            "이메일로 로그인합니다. 공개 사용자 이름에는 @를 사용할 수 없습니다.",
+            "Use your email to sign in. Choose a public username without @.",
+        ),
+        "email_change_help" => (
+            "새 주소와 현재 비밀번호를 입력하세요. 이메일을 확인하면 모든 기기에서 로그아웃됩니다.",
+            "Enter your new email and current password. Confirming the change signs you out on all devices.",
+        ),
+        "email_confirm_help" => (
+            "직접 요청했다면 가입할 때 정한 비밀번호 또는 현재 비밀번호를 입력하세요.",
+            "If you requested this link, enter the password you chose at signup or your current password.",
+        ),
+        "email_sent_help" => (
+            "요청을 처리할 수 있으면 입력한 주소로 확인 링크를 보냅니다. 만료된 경우 다시 요청하세요.",
+            "If the request can be completed, a verification link will be sent to the address you entered. Request another link if it expires.",
+        ),
         "password" => ("비밀번호", "Password"),
         "password_confirm" => ("비밀번호 확인", "Confirm password"),
         "new_password" => ("새 비밀번호", "New password"),

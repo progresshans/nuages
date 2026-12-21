@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% set account = kind in ['login', 'signup', 'reset', 'confirm'] %}
+{% set account = kind in ['login', 'signup', 'reset', 'confirm', 'email_change', 'email_confirm'] %}
 {% set admin = kind in ['add', 'change'] %}
 {% set section = "admin" if admin else "form" %}
 {% set back_url = cancel_url or (urls.admin if admin else (article.detail_url if article and article.detail_url else urls.list)) %}
@@ -13,6 +13,9 @@
   {% if help %}<p>{{ help }}</p>
   {% elif kind == 'reset' %}<p>{{ t("reset_help") }}</p>
   {% elif kind == 'confirm' %}<p>{{ t("confirm_help") }}</p>
+  {% elif kind == 'signup' and email_login %}<p>{{ t("email_signup_help") }}</p>
+  {% elif kind == 'email_change' %}<p>{{ t("email_change_help") }}</p>
+  {% elif kind == 'email_confirm' %}<p>{{ t("email_confirm_help") }}</p>
   {% elif kind in ['new', 'add'] and not heading and not generic %}<p>{{ t("draft_hint") }}</p>
   {% endif %}
   {% if article and not generic %}
@@ -24,7 +27,7 @@
   {{ ui.problems(fields) }}
   <form method="post" action="{{ action|local_url }}" class="fields">
     {{ ui.csrf_input(version) }}
-    {% if kind == 'confirm' and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
+    {% if kind in ['confirm', 'email_confirm'] and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
     {% include "fields.html" %}
     {% if kind == 'login' and urls.reset %}<a class="forgot" href="{{ urls.reset|local_url }}">{{ t("forgot") }}</a>{% endif %}
     <div class="form-actions">

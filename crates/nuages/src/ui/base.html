@@ -24,6 +24,9 @@
     <div class="account">
       {% if user %}
         <bdi class="username">{{ user.username }}</bdi>
+        {% if urls.email_change and kind != 'email_change' %}
+        <a class="quiet" href="{{ urls.email_change|local_url }}">{{ t("email_change") }}</a>
+        {% endif %}
         {% if urls.logout %}
         <form method="post" action="{{ urls.logout|local_url }}">
           {{ ui.csrf_input() }}

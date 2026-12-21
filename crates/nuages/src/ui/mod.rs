@@ -20,6 +20,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("detail.html", include_str!("detail.html")),
     ("cover.html", include_str!("cover.html")),
     ("form.html", include_str!("form.html")),
+    ("email_sent.html", include_str!("email_sent.html")),
     ("fields.html", include_str!("fields.html")),
     ("error.html", include_str!("error.html")),
 ];
@@ -121,22 +122,38 @@ fn local_url(url: &str) -> std::result::Result<String, minijinja::Error> {
     Ok(url.to_owned())
 }
 
-fn account_fields(kind: &str, confirmation_required: bool) -> Result<Value> {
+fn account_fields(kind: &str, confirmation_required: bool, email_login: bool) -> Result<Value> {
     let username = json!({"name": "username", "required": true, "autocomplete": "username"});
+    let email = json!({
+        "name":"email", "widget":"email", "required":true,
+        "autocomplete": if kind == "login" { "username" } else { "email" }
+    });
+    let login = if email_login { &email } else { &username };
     let password = json!({
         "name": "password", "widget": "password", "required": true,
-        "autocomplete": if kind == "login" { "current-password" } else { "new-password" }
+        "autocomplete": if matches!(kind, "login" | "email_change" | "email_confirm") { "current-password" } else { "new-password" }
     });
     let confirm = json!({
         "name": "password_confirm", "widget": "password", "required": true,
         "autocomplete": "new-password"
     });
     Ok(match kind {
-        "login" => json!([username, password]),
-        "signup" if !confirmation_required => json!([username, password]),
-        "signup" => json!([username, password, confirm]),
-        "reset" => json!([username]),
+        "login" => json!([login, password]),
+        "signup" => {
+            let mut fields = vec![username];
+            if email_login {
+                fields.push(email);
+            }
+            fields.push(password);
+            if confirmation_required {
+                fields.push(confirm);
+            }
+            Value::Array(fields)
+        }
+        "reset" => json!([login]),
         "confirm" => json!([password, confirm]),
+        "email_change" => json!([email, password]),
+        "email_confirm" => json!([password]),
         _ => return Err(Error::Schema("missing form fields".into())),
     })
 }
@@ -166,11 +183,15 @@ fn bind_form(context: &Value) -> Result<Value> {
         form["fields"] = account_fields(
             form["kind"].as_str().ok_or(Error::Internal)?,
             form["confirmation_required"] != false,
+            form["email_login"] == true,
         )?;
     }
     let english = context["lang"] == "en";
     let kind = context["kind"].as_str();
-    let account = matches!(kind, Some("login" | "signup" | "reset" | "confirm"));
+    let account = matches!(
+        kind,
+        Some("login" | "signup" | "reset" | "confirm" | "email_change" | "email_confirm")
+    );
     let generic = context["generic"] == true && !account;
     let submitted = context["values"].as_object();
     let mut safe_values = serde_json::Map::new();
@@ -178,6 +199,8 @@ fn bind_form(context: &Value) -> Result<Value> {
         let name = field["name"].as_str().ok_or(Error::Internal)?.to_owned();
         let label_key = if kind == Some("confirm") && name == "password" {
             "new_password"
+        } else if kind == Some("signup") && name == "username" && context["email_login"] == true {
+            "display_name"
         } else {
             &name
         };
