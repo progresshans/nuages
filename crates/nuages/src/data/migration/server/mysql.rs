@@ -253,6 +253,7 @@ fn legacy_counter_proof_and_uuid_proof_cannot_be_interchanged() -> Result<()> {
                 nullable: false,
                 unique: false,
                 default: None,
+                literal_default: None,
                 max_len: None,
                 min: None,
                 target: None,
@@ -446,10 +447,7 @@ impl Step {
                     Kind::Integer | Kind::Bool => meta[0] == "bigint" && meta[4].is_null(),
                     _ => false,
                 };
-                let default = match expected.default {
-                    Some(value) => meta[3] == if value { "1" } else { "0" },
-                    None => meta[3].is_null(),
-                };
+                let default = expected.mysql_default_matches(&meta);
                 // Accept guards emitted by an earlier release using the exact
                 // pre-ALTER spelling on both sides of the comparison.
                 column_found = (f.stamp == marker
@@ -504,7 +502,7 @@ async fn verify_copy(conn: &mut MySqlConnection, step: &Step, id: i64, lock: boo
 async fn verify_fill(conn: &mut MySqlConnection, step: &Step, id: i64) -> Result<()> {
     if let Some((_, check, value)) = step.backfill(Dialect::MySql)
         && sqlx::query(AssertSqlSafe(check))
-            .bind(value)
+            .bind(value.as_ref())
             .fetch_optional(&mut *conn)
             .await?
             .is_some()
@@ -534,7 +532,7 @@ pub(super) async fn execute_step(
         // If the process stops here, the next attempt only fills remaining
         // NULLs. Never overwrite another writer's non-null value.
         sqlx::query(AssertSqlSafe(update))
-            .bind(value)
+            .bind(value.as_ref())
             .execute(&mut *conn)
             .await?;
         verify_fill(conn, step, id).await?;

@@ -372,23 +372,30 @@ impl Step {
         }
     }
 
-    pub fn backfill(&self, dialect: Dialect) -> Option<(String, String, &str)> {
+    pub fn backfill(
+        &self,
+        dialect: Dialect,
+    ) -> Option<(String, String, std::borrow::Cow<'_, str>)> {
+        use std::borrow::Cow;
         let Target::Transform { edit, .. } = &self.target else {
             return None;
         };
-        // The migration runner binds text. Cast the two boolean literals to
+        // The migration runner binds text. Cast numeric literals to
         // the physical integer type for both the update and its verification.
         let pg = dialect == Dialect::Postgres;
+        let numeric = if pg {
+            "$1::text::bigint"
+        } else {
+            "CAST(? AS SIGNED)"
+        };
         let (value, parameter) = match edit {
-            Edit::Fill { value, .. } => (value.as_str(), if pg { "$1" } else { "?" }),
-            Edit::FillBool { value, .. } => (
-                if *value { "1" } else { "0" },
-                if pg {
-                    "$1::text::bigint"
-                } else {
-                    "CAST(? AS SIGNED)"
-                },
-            ),
+            Edit::Fill { value, .. } => {
+                (Cow::Borrowed(value.as_str()), if pg { "$1" } else { "?" })
+            }
+            Edit::FillBool { value, .. } => {
+                (Cow::Borrowed(if *value { "1" } else { "0" }), numeric)
+            }
+            Edit::FillInteger { value, .. } => (Cow::Owned(value.to_string()), numeric),
             _ => return None,
         };
         let table = ident(&self.table);
@@ -649,8 +656,9 @@ pub(super) fn column_definition(
     if !c.nullable && !c.kind.is_key() {
         definition.push_str(" NOT NULL");
     }
-    if let Some(value) = c.default {
-        definition.push_str(if value { " DEFAULT 1" } else { " DEFAULT 0" });
+    if let Some(value) = c.default_sql(dialect) {
+        definition.push_str(" DEFAULT ");
+        definition.push_str(&value);
     }
     let check = (!checks.is_empty()).then(|| {
         // PostgreSQL requires distinct names for this column's FK and CHECK.
@@ -847,7 +855,10 @@ fn transform(
             };
             steps.push(Step::new(dialect, &t.name, target, &head, &tail));
         }
-        Edit::Fill { field, .. } | Edit::FillBool { field, .. } | Edit::Copy { to: field, .. } => {
+        Edit::Fill { field, .. }
+        | Edit::FillBool { field, .. }
+        | Edit::FillInteger { field, .. }
+        | Edit::Copy { to: field, .. } => {
             let pg = dialect == Dialect::Postgres;
             let ty = match column.kind {
                 Kind::Bool | Kind::Integer => "BIGINT",
@@ -865,11 +876,8 @@ fn transform(
             ));
             let enforce = if pg {
                 let mut sql = format!("ALTER TABLE {table} ALTER COLUMN {new} SET NOT NULL");
-                if let Some(value) = column.default {
-                    sql.push_str(&format!(
-                        ", ALTER COLUMN {new} SET DEFAULT {}",
-                        i64::from(value)
-                    ));
+                if let Some(value) = column.default_sql(dialect) {
+                    sql.push_str(&format!(", ALTER COLUMN {new} SET DEFAULT {value}"));
                 }
                 sql
             } else {
@@ -877,17 +885,17 @@ fn transform(
             };
             steps.push(Step::new(dialect, &t.name, target, &enforce, &tail));
         }
-        Edit::BoolDefault { .. } if dialect == Dialect::Postgres => {
-            let operation = match column.default {
-                Some(value) => format!("SET DEFAULT {}", i64::from(value)),
+        Edit::BoolDefault { .. } | Edit::LiteralDefault { .. } if dialect == Dialect::Postgres => {
+            let operation = match column.default_sql(dialect) {
+                Some(value) => format!("SET DEFAULT {value}"),
                 None => "DROP DEFAULT".into(),
             };
             let head = format!("ALTER TABLE {table} ALTER COLUMN {new} {operation}");
             steps.push(Step::new(dialect, &t.name, target, &head, ""));
         }
-        Edit::Minimum { field } | Edit::BoolDefault { field } => {
+        Edit::Minimum { field } | Edit::BoolDefault { field } | Edit::LiteralDefault { field } => {
             let previous = before.column(field)?;
-            let drop = previous.kind == Kind::Bool || previous.min.is_some();
+            let drop = matches!(previous.kind, Kind::Bool | Kind::Text) || previous.min.is_some();
             let name = ident(&constraint(&t.name, field));
             let mut head = format!("ALTER TABLE {table} ");
             if dialect == Dialect::MySql {

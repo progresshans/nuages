@@ -101,13 +101,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 ),
             ]);
             if !self.read_only {
+                // OpenAPI is public. Do not publish defaults that the
+                // anonymous field policy would withhold.
+                let hidden = if M::FIELDS.iter().any(|f| f.literal_default.is_some()) {
+                    Self::access(None, None).hidden
+                } else {
+                    Default::default()
+                };
                 registry.endpoints.extend([
                     route(
                         H::POST,
                         "",
                         "create",
                         Json,
-                        Some(Operation::Create(fields)),
+                        Some(Operation::Create(fields, hidden)),
                         V::Create,
                     ),
                     route(

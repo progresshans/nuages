@@ -93,7 +93,9 @@ fn decode_form<M: Model>(
     if field.readable
         && field.kind == Kind::Text
         && text.contains(['\r', '\n'])
-        && let Some(original) = row.map(|m| m.value(field))
+        && let Some(original) = row
+            .map(|m| m.value(field))
+            .or_else(|| field.default_value())
         && original
             .as_str()
             .is_some_and(|old| form_chars(old).eq(form_chars(text)))
@@ -224,8 +226,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .filter(|f| accepts(f, &mask, row.is_none()))
             .map(|f| {
                 let initial = if f.readable {
-                    row.map(|m| m.value(f))
-                        .or_else(|| f.default.map(Value::Bool))
+                    row.map(|m| m.value(f)).or_else(|| f.default_value())
                 } else {
                     None
                 };
@@ -246,8 +247,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let mut field = json!({
                     "name":f.name, "widget":widget, "label":(f.label!=f.name).then_some(f.label),
                     "initial":initial, "nullable":f.nullable, "write_only":!f.readable,
-                    "required":f.required_on_create() && f.kind!=Kind::Bool,
+                    // A browser sends blank controls explicitly. Only an
+                    // omitted key lets the database supply a default.
+                    "required":!f.nullable && f.kind!=Kind::Bool,
                 });
+                if f.literal_default.is_some() && f.readable {
+                    field["defaulted"] = true.into();
+                }
                 match f.kind {
                     Kind::UuidRef => {
                         field["placeholder"] = "123e4567-e89b-42d3-a456-426614174000".into()

@@ -1,6 +1,8 @@
 //! Exercise only the public storage API from an application crate.
 mod comparisons;
 mod deadlines;
+#[cfg(feature = "sqlite")]
+mod defaults;
 mod expr_update;
 #[path = "../../../../examples/testing/isolated.rs"]
 mod isolated;

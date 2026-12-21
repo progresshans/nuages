@@ -35,6 +35,7 @@ pub(super) fn transform(
         || number.unique
         || number.min.is_some()
         || number.default.is_some()
+        || number.literal_default.is_some()
         || number.max_len.is_some()
         || number.on_delete.is_some()
         || number.target.is_some()

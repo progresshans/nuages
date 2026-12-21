@@ -155,6 +155,8 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     };
     super::super::backfill::tests::exercise(&pool, &base, root.path()).await?;
     let base = || super::super::backfill::tests::register(base());
+    super::super::default_tests::exercise(&pool, &base, root.path()).await?;
+    let base = || super::super::default_tests::register(base());
     super::super::check_tests::exercise(&pool, &base, root.path()).await?;
     let base = || super::super::check_tests::register(base());
     let base = || crate::data::identity::tests::register(base());
@@ -350,11 +352,19 @@ fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result
 }
 
 enum Stage {
+    Defaults,
     Purchase,
     Organization,
     Copy,
     Foreign,
     Uuid,
+}
+
+pub(in crate::data::migration) async fn interrupt_defaults(
+    pool: &Pool,
+    migrations: &super::Migrations,
+) -> Result<()> {
+    interrupt_transform(pool, migrations, Stage::Defaults).await
 }
 
 pub(in crate::data::migration) async fn interrupt_uuid_edit(
@@ -388,7 +398,7 @@ async fn interrupt_transform(
                 }
                 if let Some((update, _, value)) = step.backfill(Dialect::Postgres) {
                     sqlx::query(AssertSqlSafe(update))
-                        .bind(value)
+                        .bind(value.as_ref())
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -411,7 +421,7 @@ async fn interrupt_transform(
                 Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
                 Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
                 Stage::Copy => "SELECT amount FROM upgrade_total",
-                Stage::Uuid => {
+                Stage::Uuid | Stage::Defaults => {
                     // The previous catalog and journal must still agree.
                     assert!(
                         pool.migrate(migrations, "status")
@@ -492,7 +502,7 @@ async fn interrupt_transform(
                 return Ok(());
             }
 
-            if matches!(stage, Stage::Organization | Stage::Uuid) {
+            if matches!(stage, Stage::Organization | Stage::Uuid | Stage::Defaults) {
                 // Lose the connection at each DDL boundary. Each fresh reader
                 // must recognize exactly one step beyond the durable journal.
                 for (i, step) in batch.steps.iter().enumerate().skip(1) {
@@ -510,6 +520,19 @@ async fn interrupt_transform(
                     )
                     .await?;
                     drop(conn);
+                    if matches!(stage, Stage::Defaults)
+                        && let super::Target::Transform { edit, .. } = &step.target
+                        && edit.destination() == "label"
+                    {
+                        // A different expression with the same column and
+                        // operation marker must stop recovery.
+                        raw(pool, "ALTER TABLE literal_plan ALTER COLUMN label SET DEFAULT (CONVERT(X'41' USING utf8mb4))").await?;
+                        assert!(matches!(
+                            pool.migrate(migrations, "status").await,
+                            Err(Error::Schema(_))
+                        ));
+                        raw(pool, "ALTER TABLE literal_plan ALTER COLUMN label SET DEFAULT (CONVERT(X'' USING utf8mb4))").await?;
+                    }
                     if let super::Target::Transform { edit, .. } = &step.target
                         && edit.destination() == "units_text"
                     {
@@ -586,7 +609,7 @@ async fn interrupt_transform(
             let mut conn = p.acquire().await?;
             conn.close_on_drop();
             sqlx::query(AssertSqlSafe(update))
-                .bind(value)
+                .bind(value.as_ref())
                 .execute(&mut *conn)
                 .await?;
             drop(conn);

@@ -1,6 +1,6 @@
 //! Only persisted attributes belong in migration history. A form label, input
 //! rule, or resource policy cannot turn into a database change.
-use super::super::{Kind, Model, OnDelete, Revision};
+use super::super::{Kind, LiteralDefault, Model, OnDelete, Revision};
 use super::{CheckExpr, HISTORY};
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,8 @@ pub(super) struct Column {
     pub nullable: bool,
     pub unique: bool,
     pub default: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub literal_default: Option<LiteralDefault<String>>,
     pub max_len: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<i64>,
@@ -149,8 +151,9 @@ impl Column {
         if self.unique {
             sql.push_str(" UNIQUE");
         }
-        if let Some(default) = self.default {
-            sql.push_str(if default { " DEFAULT 1" } else { " DEFAULT 0" });
+        if let Some(default) = self.default_sql(crate::db::Dialect::Sqlite) {
+            sql.push_str(" DEFAULT ");
+            sql.push_str(&default);
         }
         Ok(sql)
     }
@@ -245,6 +248,10 @@ impl Table {
                 nullable: field.nullable,
                 unique: field.unique,
                 default: field.default,
+                literal_default: field.literal_default.map(|v| match v {
+                    LiteralDefault::Integer(n) => LiteralDefault::Integer(n),
+                    LiteralDefault::Text(s) => LiteralDefault::Text(s.to_owned()),
+                }),
                 max_len: field.max_len,
                 min: field.min,
                 target: field.target.map(Into::into),
@@ -310,6 +317,7 @@ impl Table {
             }
         }
         for column in &self.columns {
+            column.validate_default(&self.name)?;
             if column.kind.is_ref() != column.target.is_some()
                 || column.kind.is_ref() != column.on_delete.is_some()
             {
@@ -650,6 +658,7 @@ impl Schema {
                     if !col.nullable
                         || col.unique
                         || col.default.is_some()
+                        || col.literal_default.is_some()
                         || col.kind.is_key()
                         || col.kind == Kind::Revision
                     {
