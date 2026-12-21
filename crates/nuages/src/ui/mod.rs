@@ -34,6 +34,7 @@ impl Renderer {
     pub(crate) fn for_site(
         overrides: BTreeMap<String, String>,
         templates: Vec<(String, String, String)>,
+        assets: crate::assets::Assets,
     ) -> Result<Self> {
         let mut named = BTreeMap::new();
         for (namespace, name, source) in templates {
@@ -50,7 +51,20 @@ impl Renderer {
         // Project overrides have the same priority regardless of which
         // order reusable apps were installed in.
         named.extend(overrides);
-        Self::new(&named)
+        let mut renderer = Self::new(&named)?;
+        renderer.env.add_function("asset_url", move |name: &str| {
+            // The registry admits only local paths with URL-safe bytes.
+            assets
+                .url(name)
+                .map(minijinja::value::Value::from_safe_string)
+                .map_err(|_| {
+                    minijinja::Error::new(
+                        minijinja::ErrorKind::InvalidOperation,
+                        "unknown public asset",
+                    )
+                })
+        });
+        Ok(renderer)
     }
 
     pub(crate) fn new(overrides: &BTreeMap<String, String>) -> Result<Self> {

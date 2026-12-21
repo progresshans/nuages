@@ -111,6 +111,16 @@ fn forwards_arguments_verbatim_and_preserves_exit_status() {
         output.stdout,
         b"<run>\n<--quiet>\n<-->\n<manage>\n<staff>\n<A B>\n"
     );
+    let static_files = cli(tmp.path())
+        .env("PATH", tmp.path())
+        .args(["collectstatic", "release"])
+        .output()
+        .unwrap();
+    assert_eq!(static_files.status.code(), Some(23));
+    assert_eq!(
+        static_files.stdout,
+        b"<run>\n<--quiet>\n<-->\n<collectstatic>\n<release>\n"
+    );
 }
 
 #[test]
@@ -119,6 +129,7 @@ fn subcommand_help_does_not_require_a_project_or_cargo() {
     for args in [
         &["run", "--help"][..],
         &["check", "-h"],
+        &["collectstatic", "--help"],
         &["manage", "staff", "--help"],
         &["migrations", "apply", "-h"],
         &["schema", "init", "--help"],

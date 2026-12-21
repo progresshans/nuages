@@ -26,6 +26,11 @@ use crate::{
 pub use response::Response;
 pub(crate) use routes::{BodyKind, Catalog, Endpoint, Format, Handler, router, valid_base};
 
+// Only a response constructed from registered, versioned public bytes can
+// opt out of the normal private cache policy.
+#[derive(Clone)]
+pub(crate) struct VersionedAsset;
+
 /// Context handed to an application view. The raw SQL pool and request body
 /// are private. A view can only select one of the registered resources.
 pub struct Context {
@@ -70,6 +75,10 @@ impl Context {
     }
     pub fn url_for(&self, name: &str, parameters: &[(&str, &str)]) -> Result<String> {
         self.state.catalog.path(name, parameters)
+    }
+    /// A local URL for a registered asset, e.g. "agenda/icons/door.svg".
+    pub fn asset_url(&self, name: &str) -> Result<String> {
+        self.state.asset_url(name)
     }
     /// Reverse a named service route using decoded argument values. Declared
     /// parameters are validated before the URL is returned.

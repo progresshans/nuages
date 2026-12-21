@@ -22,6 +22,8 @@ pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};
 pub use route::FormView;
 mod app;
+#[cfg(feature = "html")]
+mod assets;
 mod client;
 mod commands;
 pub mod data;

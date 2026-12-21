@@ -71,18 +71,32 @@ pub(crate) fn request_id() -> String {
 }
 
 fn finish(mut response: Response, id: &str, ko: bool) -> HttpResponse {
+    let versioned = response.0.status().is_success()
+        && response
+            .0
+            .extensions()
+            .get::<super::VersionedAsset>()
+            .is_some()
+        && !response.0.headers().contains_key(header::SET_COOKIE);
     let h = response.0.headers_mut();
     if let Ok(value) = HeaderValue::from_str(id) {
         h.insert("x-request-id", value);
     }
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    h.insert(
-        header::CONTENT_LANGUAGE,
-        HeaderValue::from_static(if ko { "ko" } else { "en" }),
-    );
+    if versioned {
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    } else {
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        h.insert(
+            header::CONTENT_LANGUAGE,
+            HeaderValue::from_static(if ko { "ko" } else { "en" }),
+        );
+    }
     h.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),

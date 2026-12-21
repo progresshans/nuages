@@ -100,6 +100,7 @@ pub struct App {
     origin: Option<String>,
     templates: BTreeMap<String, String>,
     app_templates: Vec<(String, String, String)>,
+    assets: Vec<(String, String, &'static [u8])>,
     api_only: bool,
     body_limit: usize,
     read_timeout: Duration,
@@ -117,6 +118,7 @@ impl App {
             origin: None,
             templates: BTreeMap::new(),
             app_templates: Vec::new(),
+            assets: Vec::new(),
             api_only: false,
             body_limit: 2 * 1024 * 1024,
             read_timeout: Duration::from_secs(30),
@@ -255,6 +257,12 @@ impl App {
             .push((namespace.into(), name.into(), source.into()));
         self
     }
+    /// Register public bytes under namespace/name. Only HTML sites publish
+    /// assets. Never pass private files, upload paths or credentials here.
+    pub fn asset(mut self, namespace: &str, name: &str, bytes: &'static [u8]) -> Self {
+        self.assets.push((namespace.into(), name.into(), bytes));
+        self
+    }
     pub fn model<M: Model>(mut self) -> Self {
         if let Err(e) = self.registry.model::<M>() {
             self.failure = Some(e)
@@ -328,8 +336,15 @@ impl App {
             ));
         }
         #[cfg(feature = "html")]
+        let assets = if html {
+            crate::assets::Assets::new(self.assets)?
+        } else {
+            Default::default()
+        };
+        #[cfg(feature = "html")]
         let renderer = if html {
-            let templates = crate::ui::Renderer::for_site(self.templates, self.app_templates)?;
+            let templates =
+                crate::ui::Renderer::for_site(self.templates, self.app_templates, assets.clone())?;
             for name in &reg.detail_templates {
                 templates.check(name)?;
             }
@@ -436,17 +451,7 @@ impl App {
             migrations = (info.register)(migrations)
         }
         #[cfg(feature = "html")]
-        if html {
-            reg.endpoints.push(Endpoint::new(
-                "nuages_css",
-                Method::GET,
-                "/static/nuages.css",
-                Format::Static,
-                BodyKind::Empty,
-                None,
-                |_| async { Ok(Response::bytes(crate::ui::CSS, "text/css; charset=utf-8")) },
-            ));
-        }
+        assets.install(&mut reg.endpoints);
         if let Some(ref home) = reg.home
             && home != "/"
             && !reg.endpoints.iter().any(|e| e.path == "/")
@@ -511,6 +516,8 @@ impl App {
                 command_image: reg.command_image,
                 #[cfg(feature = "html")]
                 renderer,
+                #[cfg(feature = "html")]
+                assets,
             }
             .into(),
         };
@@ -544,6 +551,22 @@ pub(crate) struct Definition {
     jobs: bool,
     #[cfg(feature = "html")]
     renderer: Option<crate::ui::Renderer>,
+    #[cfg(feature = "html")]
+    assets: crate::assets::Assets,
+}
+
+impl Definition {
+    pub(crate) fn asset_url(&self, name: &str) -> Result<String> {
+        #[cfg(feature = "html")]
+        {
+            self.assets.url(name)
+        }
+        #[cfg(not(feature = "html"))]
+        {
+            let _ = name;
+            Err(Error::NotFound)
+        }
+    }
 }
 
 pub struct Project {
@@ -576,6 +599,26 @@ fn private_dir(path: &Path) -> Result<()> {
 }
 
 impl Project {
+    /// Look up an asset without starting a server or opening a database.
+    pub fn asset_url(&self, name: &str) -> Result<String> {
+        self.definition.asset_url(name)
+    }
+
+    /// Publish registered bytes below a new directory in the project root.
+    /// Mount that directory at /static/. No database or application server
+    /// is started. Requires atomic no-replace rename on Linux or macOS.
+    pub fn collect_static(&self, directory: &str) -> Result<usize> {
+        #[cfg(feature = "html")]
+        {
+            self.definition.assets.collect(&self.root, directory)
+        }
+        #[cfg(not(feature = "html"))]
+        {
+            let _ = directory;
+            Err(Error::Invalid("collectstatic requires the html feature"))
+        }
+    }
+
     pub fn check(&self) -> Result<()> {
         self.migrations.validate()
     }

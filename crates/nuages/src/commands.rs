@@ -8,6 +8,8 @@ const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
   check | describe | schema init <model>
+  collectstatic <new-directory>
+      Collect registered assets for /static/ into a new project subdirectory.
   migrations make | plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
   migrations merge <incoming-migrations> [--write]
@@ -202,6 +204,10 @@ pub(crate) fn run(app: App) -> Result<()> {
             );
         }
         ["schema", "init", model] => println!("{}", app.project(".")?.schema(model)?),
+        ["collectstatic", directory] => {
+            let files = app.project(".")?.collect_static(directory)?;
+            println!("Collected {files} public files. Mount {directory} at /static/.");
+        }
         ["migrations", "merge", source] | ["migrations", "merge", source, "--write"]
             if !source.starts_with('-') =>
         {

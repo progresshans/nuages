@@ -133,7 +133,7 @@ Shop은 `ctx.snapshot()`에서 계정·회원 자격·목록·첨부를 같은 �
 
 ## 로그와 남은 범위
 
-서버가 만든 요청 ID를 `X-Request-ID`로 돌려준다. [CLI의 기본 로그](../crates/nuages/src/commands.rs)는 등록 경로 이름, 요청 ID, 상태, 소요 시간과 작업 오류 코드 등 허용한 항목만 기록한다. URL 원문·쿼리·본문·세션·CSRF·인증 헤더·DB 오류 원문을 요청 로그에 넣지 않는다. 별도 로거와 프록시의 접근 로그는 운영자가 따로 점검해야 한다. 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
+서버가 만든 요청 ID를 `X-Request-ID`로 돌려준다. [CLI의 기본 로그](../crates/nuages/src/commands.rs)는 등록 경로 이름, 요청 ID, 상태, 소요 시간과 작업 오류 코드 등 허용한 항목만 기록한다. URL 원문·쿼리·본문·세션·CSRF·인증 헤더·DB 오류 원문을 요청 로그에 넣지 않는다. 별도 로거와 프록시의 접근 로그는 운영자가 따로 점검해야 한다. 일반 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. 명시적으로 등록한 버전별 공개 자산은 쿠키가 없는 성공 응답만 공용 캐시에 저장할 수 있다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
 
 현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 서비스 계정, UUID 계정, 외부 인증, 관리자 MFA와 운영 복구 자동화는 후속 범위다.
 

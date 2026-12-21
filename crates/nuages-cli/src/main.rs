@@ -18,6 +18,7 @@ Nuages — create and run a Rust web application
   nuages new <directory>           Create the Board example
   nuages check                     Validate application declarations
   nuages describe                  Describe the registered application
+  nuages collectstatic <directory>  Collect /static/ files into a new project subdirectory
   nuages schema init <model>       Print a read-only schema draft
   nuages migrations make           Record storage changes
   nuages migrations merge <incoming-migrations> [--write]
@@ -76,7 +77,8 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         }
         Some("new") => return Err(io::Error::other("usage: nuages new <directory>")),
         Some(
-            "check" | "describe" | "migrations" | "schema" | "run" | "manage" | "jobs" | "cleanup",
+            "check" | "describe" | "migrations" | "schema" | "run" | "manage" | "jobs" | "cleanup"
+            | "collectstatic",
         ) => {
             if !help {
                 return forward(args);
