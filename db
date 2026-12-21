@@ -25,7 +25,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db shell  pg                    개발 DB 콘솔
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
 ./db verify pg [mysql ...]        한 번 빌드한 제품 검사로 격리 DB 비교
-           [--board] [--shop] [--migrations] [--types] [--queries]  필요한 검사만 선택
+           [--board] [--shop] [--migrations] [--types] [--queries] [--accounts]  필요한 검사만 선택
            --migrations=keys|foreign|checks|columns|backfill  해당 작업만 격리 실행
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
 ./db rehearse sqlite [pg mysql]   임시 앱의 비가역 변경 전 백업을 별도 DB에 복원
@@ -197,7 +197,7 @@ def verify(names):
     # own disposable database, so one cannot accidentally satisfy another.
     scopes = {
         "keys": ("key_tests::", "server::mysql_keys::"),
-        "foreign": ("foreign_tests::",),
+        "foreign": ("foreign_tests::", "account::tests::"),
         "checks": ("checks::", "server::mysql::model_checks::"),
         "columns": ("default_tests::", "check_tests::", "units::tests::"),
         "backfill": ("backfill::tests::",),
@@ -206,11 +206,25 @@ def verify(names):
         choices[f"--migrations={scope}"] = ("nuages", "nuages", scope)
     if "--migrations" in names and any(key.startswith("--migrations=") for key in names):
         raise SystemExit("전체 --migrations 또는 필요한 --migrations=작업 중 한 방식을 선택하세요.")
-    selected = [choices[key] for key in choices if key in names] or default
-    names = list(dict.fromkeys(n for n in names if n not in choices))
+    selected = [choices[key] for key in choices if key in names]
+    account_suites = {
+        "account_identity::isolated": "uuid-accounts",
+        "account_identity::transition::isolated": "uuid-upgrade",
+        "staff_mfa::isolated": "staff-mfa",
+        "auth::github::tests::isolated_github": "github-login",
+    }
+    extra = ()
+    if "--accounts" in names:
+        # A provider, device and two identity scenarios have independent
+        # installation histories. Build once and start each on a fresh DB.
+        selected.extend(("nuages", "nuages" if suite.startswith("auth::") else "storage", suite)
+                        for suite in account_suites)
+        extra = ("nuages/github", "nuages/mfa")
+    selected = selected or default
+    names = list(dict.fromkeys(n for n in names if n not in choices and n != "--accounts"))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations[=keys|foreign|checks|columns|backfill]] [--types] [--queries]")
-    engines, binaries = build_tests(names, selected)
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations[=keys|foreign|checks|columns|backfill]] [--types] [--queries] [--accounts]")
+    engines, binaries = build_tests(names, selected, extra)
 
     def passed(name, binary, result):
         print(f"[{name} {binary}]\n{result.stdout.rstrip()}", flush=True)
@@ -220,8 +234,9 @@ def verify(names):
         engine = engines[name]
         for _, binary, group in selected:
             scope = group if binary == "nuages" and group in scopes else "all"
-            label = f"migrations={scope}" if binary == "nuages" else binary
-            if binary == "nuages" and engine == "sqlite":
+            migration = binary == "nuages" and group not in account_suites
+            label = f"migrations={scope}" if migration else account_suites.get(group, binary)
+            if migration and engine == "sqlite":
                 # SQLite tests create their own private files.
                 filters = ["data::migration::" + part for part in scopes.get(scope, ("",))]
                 result = sp.run([binaries[binary], *filters], cwd=ROOT,
@@ -230,7 +245,7 @@ def verify(names):
                     return False
                 continue
             command = [binaries[binary], "--ignored",
-                       "data::migration::" if binary == "nuages" else group]
+                       "data::migration::" if migration else group]
             if group == "workload::":
                 command.append("--nocapture")
             with isolated(name) as (url, _, _):
