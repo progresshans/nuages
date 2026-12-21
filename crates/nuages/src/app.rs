@@ -130,6 +130,8 @@ impl App {
     }
     /// Store an optional image with a typed service record. Like a web
     /// cover it is linked atomically and requires explicit read authority.
+    /// An owner must be deleted explicitly so its image can be retired.
+    /// Use Restrict or a nullable SetNull reference on the owner itself.
     #[cfg(feature = "images")]
     pub fn command_images<M: Model>(mut self, options: crate::ImageOptions) -> Self {
         if self
@@ -290,6 +292,18 @@ impl App {
         let mut storage = HashSet::new();
         for m in reg.models.values() {
             if m.policy_site.is_none() && !m.audit {
+                #[cfg(feature = "images")]
+                if reg.command_image == Some(m.rust_type)
+                    && let Some(field) = m
+                        .fields
+                        .iter()
+                        .find(|f| f.on_delete == Some(crate::data::OnDelete::Cascade))
+                {
+                    return Err(Error::Schema(format!(
+                        "image owner {}.{} cannot use Cascade because the database would bypass image retirement. Use Restrict or a nullable SetNull reference",
+                        m.rust_name, field.name
+                    )));
+                }
                 storage.insert(m.rust_type);
             } else if m.fields.iter().any(|f| {
                 matches!(

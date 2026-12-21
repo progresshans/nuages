@@ -263,3 +263,39 @@ async fn uuid_attachments_and_events_follow_the_service_transaction() -> Result<
     app.close().await;
     Ok(())
 }
+
+#[test]
+fn database_cascades_cannot_silently_orphan_command_images() -> Result<()> {
+    // Card.photo is CASCADE. An image on the parent is safe: deleting a
+    // card cannot delete a photo. A DB-driven card deletion, though,
+    // cannot retire the image owned by that card.
+    let dir = tempfile::tempdir()?;
+    let base = || {
+        App::new("Cards")
+            .accounts(Accounts::username())
+            .model::<Photo>()
+    };
+    let invalid = base()
+        .model::<Card>()
+        .command_images::<Card>(ImageOptions::default());
+    assert!(
+        matches!(invalid.project(dir.path()),Err(Error::Schema(reason)) if reason.contains("Card.photo") && reason.contains("Cascade"))
+    );
+    assert!(!dir.path().join("migrations").exists());
+    base()
+        .model::<Card>()
+        .command_images::<Photo>(ImageOptions::default())
+        .project(dir.path())?;
+    #[derive(Model)]
+    #[model(name = "gallery.Note", table = "gallery_note")]
+    struct Note {
+        id: Key<Self>,
+        #[column(on_delete = SetNull)]
+        photo: Option<UuidRef<Photo>>,
+    }
+    base()
+        .model::<Note>()
+        .command_images::<Note>(ImageOptions::default())
+        .project(dir.path())?;
+    Ok(())
+}
