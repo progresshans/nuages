@@ -1,4 +1,6 @@
 //! Real writes, repairs and interrupted DDL on the storage runner's database.
+mod chain;
+
 use super::super::{Migrations, Upgrade};
 use super::{CheckExpr, CheckOp, CheckValue};
 use crate::{
@@ -272,6 +274,8 @@ pub(in crate::data::migration) async fn exercise(
     pool: &Pool,
     base: &Migrations,
 ) -> Result<Migrations> {
+    let previous = chain::exercise(pool, base).await?;
+    let base = &previous;
     let old = history::<Original, RawTicket>(base);
     old.make()?;
     pool.migrate(&old, "apply").await?;

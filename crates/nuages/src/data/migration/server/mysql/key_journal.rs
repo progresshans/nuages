@@ -2,7 +2,9 @@
 //! the verified invariant fingerprint for the one in-flight table instead of
 //! the complete catalog hash. Finalization restores ordinary history checks.
 use super::super::{Batch, Catalog, Plan, Result, State, Step, Target, mismatch};
-use super::{catalog, execute_step, verify_references};
+use super::{
+    Fact, catalog, constraint, execute_step, minimum_spelling, stable_minimum, verify_references,
+};
 use crate::Error;
 use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
 
@@ -34,24 +36,24 @@ fn checkpoint(step: &Step, current: &Catalog, completed: bool) -> Result<String>
     Ok(bound)
 }
 
-// ALTER reparses negative literals in existing CHECKs. Prepare the exact
-// catalog expected after undoing this batch, leaving other tables untouched.
-// Store that physical checkpoint atomically with the in-flight operation.
-// File and SQL checksums are immutable.
-fn restored_catalog(batch: &Batch, current: &Catalog) -> Result<Option<String>> {
+// A later reversible ALTER can reprint a minimum on a different table.
+// Compare a complete catalog with just those exact expressions normalized.
+// File hashes, generated SQL and the active catalog remain byte-specific.
+fn reprinted_hash(
+    current: &Catalog,
+    rewrite: impl Fn(&Fact) -> Option<Fact>,
+) -> Result<Option<String>> {
     use std::borrow::Cow;
     let mut changed = false;
     let facts: Vec<_> = current
         .0
         .iter()
-        .map(|f| {
-            if let Some(next) = super::stable_minimum(f)
-                && batch.steps.iter().any(|s| s.table == f.table)
-            {
+        .map(|fact| {
+            if let Some(next) = rewrite(fact) {
                 changed = true;
                 Cow::Owned(next)
             } else {
-                Cow::Borrowed(f)
+                Cow::Borrowed(fact)
             }
         })
         .collect();
@@ -59,6 +61,45 @@ fn restored_catalog(batch: &Batch, current: &Catalog) -> Result<Option<String>> 
         return Ok(None);
     }
     Ok(Some(super::super::digest(&serde_json::to_vec(&facts)?)))
+}
+
+// Older journals normalized the table being altered only. Reconstruct the
+// historic mixed spelling from the last DDL for each table at this boundary.
+// A freshly installed check had parentheses until a later ALTER reparsed it.
+// There is exactly one such projection, never a search over permutations.
+fn legacy_hash(plan: &Plan, id: i64, current: &Catalog) -> Result<Option<String>> {
+    // Only a later reversible operation on the same table could have
+    // printed its freshly installed minimum differently on this path.
+    let (prefix, later) = plan
+        .batches
+        .split_at(plan.batches.partition_point(|b| b.id <= id));
+    let touched = later
+        .iter()
+        .take_while(|b| !b.inverse.is_empty())
+        .flat_map(|b| &b.steps)
+        .map(|step| step.table.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if touched.is_empty() {
+        return Ok(None);
+    }
+    let mut last = std::collections::BTreeMap::new();
+    for step in prefix.iter().flat_map(|b| &b.steps) {
+        if touched.contains(step.table.as_str()) {
+            last.insert(step.table.as_str(), &step.target);
+        }
+    }
+    reprinted_hash(current, |fact| {
+        if fact.kind != "constraint" {
+            return None;
+        }
+        let fresh = match last.get(fact.table.as_str())? {
+            Target::Table(_) => true,
+            Target::Column(name) => constraint(&fact.table, name) == fact.name,
+            Target::Transform { column, .. } => constraint(&fact.table, &column.name) == fact.name,
+            _ => false,
+        };
+        minimum_spelling(fact, fresh)
+    })
 }
 
 pub(in crate::data::migration::server) async fn begin(
@@ -82,7 +123,7 @@ pub(in crate::data::migration::server) async fn begin(
         .execute(&mut *tx)
         .await?
     } else {
-        if let Some(expected) = restored_catalog(batch, current)? {
+        if let Some(expected) = reprinted_hash(current, stable_minimum)? {
             let previous = sqlx::query(
                 "UPDATE nuages_migrations SET catalog_checksum=?
                 WHERE id=? AND status='applied' AND catalog_checksum=?",
@@ -93,7 +134,10 @@ pub(in crate::data::migration::server) async fn begin(
             .execute(&mut *tx)
             .await?;
             if previous.rows_affected() != 1 {
-                return Err(mismatch(batch.id, "catalog changed before index operation"));
+                return Err(mismatch(
+                    batch.id,
+                    "catalog changed before reversible operation",
+                ));
             }
         }
         sqlx::query(
@@ -113,6 +157,62 @@ pub(in crate::data::migration::server) async fn begin(
             batch.id,
             "journal changed before reversible operation",
         ));
+    }
+    tx.commit().await.map_err(|_| Error::CommitUnknown)
+}
+
+// Once the predecessor is active again it must describe the exact live
+// catalog. Publish that hash and remove the reverting marker atomically.
+async fn finish_revert(
+    conn: &mut MySqlConnection,
+    plan: &Plan,
+    batch: &Batch,
+    completed: usize,
+    current: &Catalog,
+) -> Result<()> {
+    let actual = current.hash()?;
+    let mut tx = conn.begin().await?;
+    let previous: String = sqlx::query_scalar(
+        "SELECT catalog_checksum FROM nuages_migrations WHERE id=? AND status='applied' FOR UPDATE",
+    )
+    .bind(batch.id - 1)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| mismatch(batch.id, "missing predecessor during revert"))?;
+    if previous != actual {
+        if reprinted_hash(current, stable_minimum)?.as_ref() != Some(&previous)
+            && legacy_hash(plan, batch.id, current)?.as_ref() != Some(&previous)
+        {
+            return Err(mismatch(
+                batch.id,
+                "reverted catalog does not match its predecessor",
+            ));
+        }
+        let restored = sqlx::query(
+            "UPDATE nuages_migrations SET catalog_checksum=?
+             WHERE id=? AND status='applied' AND catalog_checksum=?",
+        )
+        .bind(actual)
+        .bind(batch.id - 1)
+        .bind(previous)
+        .execute(&mut *tx)
+        .await?;
+        if restored.rows_affected() != 1 {
+            return Err(mismatch(batch.id, "predecessor changed during revert"));
+        }
+    }
+    let removed = sqlx::query(
+        "DELETE FROM nuages_migrations
+         WHERE id=? AND status='reverting' AND completed_steps=? AND checksum=? AND ddl_checksum=?",
+    )
+    .bind(batch.id)
+    .bind(completed as i64)
+    .bind(&batch.checksum)
+    .bind(&batch.ddl_checksum)
+    .execute(&mut *tx)
+    .await?;
+    if removed.rows_affected() != 1 {
+        return Err(mismatch(batch.id, "journal changed during revert"));
     }
     tx.commit().await.map_err(|_| Error::CommitUnknown)
 }
@@ -167,26 +267,7 @@ pub(super) async fn run(
             .execute(&mut *conn)
             .await?
         } else if reverse {
-            let previous: String = sqlx::query_scalar(
-                "SELECT catalog_checksum FROM nuages_migrations WHERE id=? AND status='applied'",
-            )
-            .bind(batch.id - 1)
-            .fetch_one(&mut *conn)
-            .await?;
-            if previous != current.hash()? {
-                return Err(mismatch(
-                    batch.id,
-                    "reverted catalog does not match its predecessor",
-                ));
-            }
-            sqlx::query(
-                "DELETE FROM nuages_migrations
-                 WHERE id=? AND status='reverting' AND completed_steps=?",
-            )
-            .bind(batch.id)
-            .bind(i as i64)
-            .execute(&mut *conn)
-            .await?
+            return finish_revert(conn, plan, batch, i, current).await;
         } else {
             return super::advance(conn, batch.id, i + 1, true, current).await;
         };
