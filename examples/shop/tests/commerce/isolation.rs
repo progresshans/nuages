@@ -8,7 +8,7 @@ pub(super) async fn check(
     fixture: &Fixture,
     buyer: &mut Client,
     peer: &mut Client,
-) -> Result<Key<Product>> {
+) -> Result<(Key<Organization>, Key<Product>)> {
     let mut tx = app.transaction().await?;
     // No implicit global access, even through a related subquery.
     let all = Query::<Product>::new(Filter::all());
@@ -126,5 +126,5 @@ pub(super) async fn check(
             .iter()
             .any(|item| item["id"] == last["items"][0]["id"])
     );
-    Ok(outside.id)
+    Ok((foreign_org, outside.id))
 }

@@ -112,8 +112,8 @@ pub fn app() -> App {
 
 | 요청 | 명령에서 가능한 작업 | Shop의 권한 확인 |
 | --- | --- | --- |
-| GET, HEAD | `cmd.is_read_only()`가 참이다. `scope`를 선택하고 조회·집계할 수 있다. | 상품과 주문을 읽기 전에 해당 조직에서 `cmd.one(&query)`로 활성 회원인지 확인한다. 주문과 첨부는 구매자만 조회한다. |
-| POST, PATCH, PUT, DELETE | 출처와 세션별 CSRF 검사를 통과하면 쓰기 가능한 명령을 열 수 있다. | `cmd.lock_one(&query)`로 회원 자격을 잠그고 구매 권한을 확인한다. 상품의 조직·재고·금액도 검사한 뒤 변경한다. |
+| GET, HEAD | `cmd.is_read_only()`가 참이다. `scope`를 선택하고 조회·집계할 수 있다. | 상품과 주문을 읽기 전에 `ctx.snapshot()`의 `cmd.membership(...)`으로 활성 회원인지 확인한다. 주문과 첨부는 구매자만 조회한다. |
+| POST, PATCH, PUT, DELETE | 출처와 세션별 CSRF 검사를 통과하면 쓰기 가능한 명령을 열 수 있다. | 쓰기 명령의 `cmd.membership(...)`으로 회원 자격을 잠그고 구매 권한을 확인한다. 상품의 조직·재고·금액도 검사한 뒤 변경한다. |
 
 읽기 전용 명령에서 `lock`, `lock_one`, `lock_many`, `insert`, `insert_many`, `update`, `set_many`, `delete`, `record`, `attach`는 `Error::Forbidden`을 반환한다. 이 오류를 핸들러가 그대로 전달하면 HTTP 403이다. 읽기 전용 제한은 [서비스 트랜잭션](../crates/nuages/src/data/transaction.rs)에 적용한다. HTML 폼이나 `/api/session/`을 열 때 필요한 세션 발급·갱신은 별도로 처리한다.
 

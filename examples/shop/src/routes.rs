@@ -82,12 +82,12 @@ pub fn register(app: App) -> App {
 }
 
 async fn products(ctx: Context) -> Result<Response> {
-    let result = catalog::list(ctx.command().await?, ctx.path_key("org")?, ctx.page()?).await?;
+    let result = catalog::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await?;
     ctx.json(result)
 }
 async fn product(ctx: Context) -> Result<Response> {
     let result = catalog::get(
-        ctx.command().await?,
+        ctx.snapshot().await?,
         ctx.path_key("org")?,
         ctx.path_key("id")?,
     )
@@ -95,12 +95,12 @@ async fn product(ctx: Context) -> Result<Response> {
     ctx.json(result)
 }
 async fn purchases(ctx: Context) -> Result<Response> {
-    let result = orders::list(ctx.command().await?, ctx.path_key("org")?, ctx.page()?).await?;
+    let result = orders::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await?;
     ctx.json(result)
 }
 async fn purchase(ctx: Context) -> Result<Response> {
     let result = orders::get(
-        ctx.command().await?,
+        ctx.snapshot().await?,
         ctx.path_key("org")?,
         ctx.path_key("id")?,
     )
@@ -122,7 +122,7 @@ async fn place(mut ctx: Context, with_image: bool) -> Result<Response> {
 }
 async fn image(ctx: Context, thumb: bool) -> Result<Response> {
     let (bytes, mime) = orders::image(
-        ctx.command().await?,
+        ctx.snapshot().await?,
         ctx.path_key("org")?,
         ctx.path_key("id")?,
         thumb,

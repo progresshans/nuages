@@ -1,7 +1,7 @@
 use std::{any::TypeId, borrow::Cow, collections::HashSet, sync::Arc};
 
 use super::{
-    Assignment, Column, Model, Page, Query, RecordKey, Revision, Store,
+    Assignment, Column, Entity, Kind, Model, Page, Query, RecordKey, Ref, Revision, Store,
     query::{self, Scope},
 };
 use crate::{
@@ -10,6 +10,13 @@ use crate::{
 };
 
 mod savepoint;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MembershipState {
+    Unchecked,
+    Verified,
+    Denied,
+}
 
 /// Application-owned storage transaction. Only models registered for direct
 /// storage are accessible, including inside relationship predicates. Mounted
@@ -21,6 +28,7 @@ pub struct Transaction {
     inner: Tx,
     storage: Arc<HashSet<TypeId>>,
     scope: Option<Scope>,
+    membership: MembershipState,
     read_only: bool,
     // Allocation identity distinguishes frames at the same nesting depth.
     active_savepoint: Option<Arc<u32>>,
@@ -41,6 +49,7 @@ impl Transaction {
             inner: pool.begin_with(mode, deadline).await?,
             storage,
             scope: None,
+            membership: MembershipState::Unchecked,
             read_only: mode != TxMode::Write,
             active_savepoint: None,
             callbacks: Vec::new(),
@@ -69,7 +78,7 @@ impl Transaction {
     }
 
     fn requires_rollback(&self) -> bool {
-        self.rollback_only || self.inner.aborted()
+        self.rollback_only || self.membership == MembershipState::Denied || self.inner.aborted()
     }
 
     // A stopped lease may also have an unfinished batch or savepoint.
@@ -90,17 +99,71 @@ impl Transaction {
         Ok(())
     }
 
-    /// Select the organization key once for this transaction. The caller
-    /// verifies membership before selecting it. A scope is required even for
-    /// reads through an EXISTS filter on an otherwise unscoped parent.
-    pub fn scope<M: Model>(&mut self, key: impl RecordKey<M>) -> Result<()> {
+    fn scope_for<M: Model>(&mut self, key: impl RecordKey<M>) -> Result<Scope> {
         self.authorize::<M>()?;
         let selected = Scope::new::<M>(key);
         if M::SCOPE.is_some() || self.scope.is_some_and(|active| active != selected) {
             return Err(Error::Forbidden);
         }
-        self.scope = Some(selected);
+        Ok(selected)
+    }
+
+    /// Select one trusted storage scope. This is intended for local operations
+    /// such as provisioning. For actor-bound work use [crate::Command::membership].
+    pub fn scope<M: Model>(&mut self, key: impl RecordKey<M>) -> Result<()> {
+        self.scope = Some(self.scope_for::<M>(key)?);
         Ok(())
+    }
+
+    fn deny_membership(&mut self) {
+        self.membership = MembershipState::Denied;
+        self.scope = None;
+    }
+
+    pub(crate) async fn membership<Root: Model, Member: Model, Account: Entity>(
+        &mut self,
+        actor: &crate::auth::Actor,
+        organization: impl RecordKey<Root>,
+        user: Column<Member, Ref<Account>>,
+        active: Column<Member, bool>,
+    ) -> Result<Member> {
+        let candidate = self.scope_for::<Root>(organization).and_then(|scope| {
+            self.authorize::<Member>()?;
+            Ok(scope)
+        });
+        // Cancellation, an invalid declaration or a failed lookup must not
+        // leave a route able to keep working under its previous scope.
+        self.deny_membership();
+        let candidate = candidate?;
+        let account = actor.key_for::<Account>().ok_or(Error::Forbidden)?;
+        let scope = Member::SCOPE.ok_or(Error::Invalid("membership scope"))?;
+        let identity = query::registered::<Member>(user.field())?;
+        let enabled = query::registered::<Member>(active.field())?;
+        if identity.kind != Kind::Ref
+            || identity.nullable
+            || identity.target != Some(Account::TABLE)
+            || identity.name == scope
+            || enabled.kind != Kind::Bool
+            || enabled.nullable
+        {
+            return Err(Error::Invalid("membership columns"));
+        }
+        if !identity.unique
+            && !Member::UNIQUE
+                .iter()
+                .any(|key| key.len() == 2 && key.contains(&scope) && key.contains(&identity.name))
+        {
+            return Err(Error::Invalid(
+                "membership requires a unique organization and user pair",
+            ));
+        }
+        let query = Query::new(user.belongs_to(account))
+            .filter(active.eq(true))
+            .in_scope(Some(candidate))?;
+        let member = query.single(&mut self.inner, !self.read_only).await?;
+        self.scope = Some(candidate);
+        self.membership = MembershipState::Verified;
+        Ok(member)
     }
 
     /// The transaction's selected organization, independent of model-specific

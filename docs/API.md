@@ -390,7 +390,7 @@ pub fn publish(_row: &Article) -> Result<Vec<Assignment<Article>>> {
 
 ## 7. 주문과 재고를 함께 저장할 때
 
-[Shop](../examples/shop/README.md)은 같은 계정·권한 시스템을 쓰는 별도 JSON 앱이다. [모델](../examples/shop/src/models.rs)은 조직, 회원 자격, 분류, 상품, 태그, 주문, 주문 항목을 선언한다. 조직에 속한 모델은 `App::model`로 등록하고 서비스 명령에서 `cmd.scope(org)?`로 범위를 고정한다. `Resource`로 바로 등록하면 앱을 구성할 때 오류가 발생한다.
+[Shop](../examples/shop/README.md)은 같은 계정·권한 시스템을 쓰는 별도 JSON 앱이다. [모델](../examples/shop/src/models.rs)은 조직, 회원 자격, 분류, 상품, 태그, 주문, 주문 항목을 선언한다. 조직에 속한 모델은 `App::model`로 등록하고 서비스 명령에서 `cmd.membership(org, Membership::USER, Membership::ACTIVE).await?`로 회원 자격과 범위를 확인한다. `Resource`로 바로 등록하면 앱을 구성할 때 오류가 발생한다.
 
 ```rust
 #[derive(Model)]
@@ -421,10 +421,10 @@ pub struct Product {
 
 [앱 설정](../examples/shop/src/lib.rs)에서 계정과 `App::commands()`를 켜면 로그인한 사용자의 요청에서 `ctx.command().await?`로 [서비스 명령](../crates/nuages/src/service.rs)을 시작할 수 있다. `App::command_images::<Purchase>(...)`는 명령 기능을 함께 켜고 이미지 소유 모델을 지정한다.
 
-- GET과 HEAD에서는 `cmd.is_read_only()`가 참이다. [회원 자격 조회](../examples/shop/src/catalog.rs)는 `cmd.one(&query).await?`를 사용한다. 명시적 행 잠금, 데이터 변경, `record`와 `attach`는 `Error::Forbidden`을 반환한다.
+- GET과 HEAD에서는 `cmd.is_read_only()`가 참이다. [회원 자격 조회](../examples/shop/src/catalog.rs)는 `ctx.snapshot()`에서 요청 주체와 현재 조직의 활성 회원 행을 읽는다. 명시적 행 잠금, 데이터 변경, `record`와 `attach`는 `Error::Forbidden`을 반환한다.
 
 - 여러 조회로 한 보고서를 만들면 `ctx.snapshot().await?`로 [같은 시점에 권한과 업무 데이터를 읽는다](DATABASES.md#p9-트랜잭션과-취소). POST에서도 이 경로는 읽기 전용이다.
-- POST에서는 세션·출처·CSRF 검사 후 쓰기 가능한 명령을 시작한다. 명령은 트랜잭션 안에서 주체와 권한을 다시 확인한다. Shop은 `cmd.lock_one(&query).await?`로 회원 자격을 잠그고 주문에 필요한 `can_order`를 직접 검사한다. 조직 범위를 선택하는 것만으로 회원 자격이나 구매 권한이 생기지 않는다.
+- POST에서는 세션·출처·CSRF 검사 후 쓰기 가능한 명령을 시작한다. 명령은 트랜잭션 안에서 주체와 권한을 다시 확인한다. Shop은 `cmd.membership(...)`으로 회원 자격을 잠그고 주문에 필요한 `can_order`를 직접 검사한다. 조직 범위를 선택하는 것만으로 회원 자격이나 구매 권한이 생기지 않는다.
 
 [GET·HEAD 경계 검사](../crates/nuages/tests/storage/tag_app.rs)와 [HTTP 처리 순서](WEB.md#서비스-명령의-읽기와-쓰기)를 참고한다. 아래는 `POST /api/organizations/{org}/orders/`의 요청 본문이다.
 
@@ -435,7 +435,7 @@ pub struct Product {
 }
 ```
 
-1. [주문 명령](../examples/shop/src/orders.rs)은 `ctx.command().await?`로 넘겨받은 주체와 트랜잭션을 사용한다. `cmd.scope(org)?`로 대상을 고정하고 로그인한 사용자의 회원 자격과 구매 권한을 확인한다. 계정·가격·현재 재고·조직은 장바구니에서 받지 않는다.
+1. [주문 명령](../examples/shop/src/orders.rs)은 `ctx.command().await?`로 넘겨받은 주체와 트랜잭션을 사용한다. 실제 사용자로 회원 자격을 확인해 대상을 고정하고 구매 권한을 검사한다. 계정·가격·현재 재고·조직은 장바구니에서 받지 않는다.
 2. 주문의 동일성은 조직·구매자·요청 키 단위다. 같은 상품의 수량을 합치고 상품순으로 정리해 이미지 해시와 함께 저장한 요청과 비교한다. 첫 성공은 201, 동일 내용의 재전송은 200, 같은 키로 다른 주문을 보내면 `409 idempotency_conflict`다.
 3. `lock_many`로 상품을 키 순서대로 잠그고 모든 상품의 잔여 재고, 통화 일치와 금액 계산의 정수 넘침을 확인한다. `set_many`로 재고를 차감하고, 여러 주문 항목은 `insert_many`로 저장한 뒤 주문 키로 다시 읽는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다. [여러 행 변경](MODELS.md#한-트랜잭션에서-여러-행을-변경할-때)
 4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. `cmd.commit().await?`까지 성공해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.

@@ -37,21 +37,11 @@ pub struct ProductView {
     pub tags: Vec<NamedRef>,
 }
 
-/// Select the mandatory scope before querying its membership table. The
-/// authenticated principal is the only source of the membership's user ID.
+/// Organization membership comes from the command's authenticated actor.
+/// The order workflow checks its own can_order permission on this row.
 pub(crate) async fn membership(cmd: &mut Command, org: Key<Organization>) -> Result<Membership> {
-    let user = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
-    cmd.scope(org)?;
-    let query = Query::new(Membership::USER.belongs_to(user));
-    let member = if cmd.is_read_only() {
-        cmd.one(&query).await?
-    } else {
-        cmd.lock_one(&query).await?
-    };
-    if !member.active {
-        return Err(Error::NotFound);
-    }
-    Ok(member)
+    cmd.membership(org, Membership::USER, Membership::ACTIVE)
+        .await
 }
 
 pub async fn list(

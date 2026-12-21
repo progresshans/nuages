@@ -19,8 +19,21 @@ struct Invoice {
     version: Revision,
 }
 
+#[derive(Model)]
+#[model(name="scope.Access",table="audit_access",scope=firm,unique(account,firm))]
+struct Access {
+    id: Key<Self>,
+    #[column(on_delete=Restrict)]
+    firm: UuidRef<Organization>,
+    #[column(on_delete=Restrict)]
+    account: Ref<User>,
+    enabled: bool,
+}
+
 pub(super) fn register(app: App) -> App {
-    app.model::<Organization>().model::<Invoice>()
+    app.model::<Organization>()
+        .model::<Invoice>()
+        .model::<Access>()
 }
 
 pub(super) struct Prior {
@@ -47,6 +60,11 @@ pub(super) async fn seed(app: &Application) -> Result<Prior> {
         .await?
         .id;
     cmd.scope(company)?;
+    cmd.insert(vec![
+        Access::ACCOUNT.set(Ref::new(user)),
+        Access::ENABLED.set(true),
+    ])
+    .await?;
     let invoice = cmd.insert(vec![Invoice::PAID.set(false)]).await?.id;
     let request = cmd.request_id().to_owned();
     cmd.record(invoice, "imported", &["paid"], 1, false).await?;
@@ -70,6 +88,21 @@ pub(super) async fn exercise(app: &Application, prior: &Prior) -> Result<()> {
         .await?;
     cmd.commit().await?;
 
+    let mut denied = app.command(prior.user).await?;
+    assert!(matches!(
+        denied
+            .membership(prior.other, Access::ACCOUNT, Access::ENABLED)
+            .await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        denied
+            .membership(prior.company, Access::ACCOUNT, Access::ENABLED)
+            .await,
+        Err(Error::Storage)
+    ));
+    assert!(matches!(denied.commit().await, Err(Error::Storage)));
+
     let mut wrong = app.command(prior.user).await?;
     wrong.scope(prior.other)?;
     assert!(matches!(
@@ -89,7 +122,11 @@ pub(super) async fn exercise(app: &Application, prior: &Prior) -> Result<()> {
     assert!(matches!(root.commit().await, Err(Error::Storage)));
 
     let mut cmd = app.command(prior.user).await?;
-    cmd.scope(prior.company)?;
+    let member = cmd
+        .membership(prior.company, Access::ACCOUNT, Access::ENABLED)
+        .await?;
+    assert_eq!(member.account.id(), prior.user);
+    assert_eq!(member.firm.id(), prior.company);
     assert_eq!(
         cmd.organization(),
         Some((Organization::TABLE, prior.company.into()))

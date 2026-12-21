@@ -91,6 +91,7 @@ pub(super) async fn check(
     f: &Fixture,
     buyer: &mut Client,
     peer: &mut Client,
+    annex: Key<Organization>,
     foreign: Key<Product>,
 ) -> Result<Saved> {
     let path = format!("/api/organizations/{}/orders/", f.org);
@@ -183,6 +184,13 @@ pub(super) async fn check(
     let audit = app.audit("shop.Purchase", id.get()).await?;
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].actor_id, f.buyer.to_string());
+    assert_eq!(
+        audit[0].scope,
+        AuditScope::Organization {
+            table: Organization::TABLE.into(),
+            key: f.org.into()
+        }
+    );
     assert_eq!(audit[0].action, "shop.order_placed");
     assert_eq!(audit[0].version, Some(1));
     assert_eq!(
@@ -218,7 +226,8 @@ pub(super) async fn check(
     // attempted stock change or replace the original attachment.
     let image = app.stage_image(&png(100)).await?;
     let mut cmd = app.command(f.buyer).await?;
-    cmd.scope(f.org)?;
+    cmd.membership(f.org, Membership::USER, Membership::ACTIVE)
+        .await?;
     cmd.update(
         &Query::new(Filter::all()),
         f.notebook,
@@ -261,7 +270,8 @@ pub(super) async fn check(
         saved.receipt
     );
     failures(app, f, buyer, &path, foreign).await?;
-    check_membership(app, f, buyer, &saved, &detail).await?;
+    super::membership::other_organization(app, f, buyer, annex, foreign).await?;
+    check_membership(app, f, buyer, &saved, &detail, annex).await?;
     Ok(saved)
 }
 
@@ -310,6 +320,7 @@ async fn check_membership(
     buyer: &mut Client,
     saved: &Saved,
     detail: &str,
+    annex: Key<Organization>,
 ) -> Result<()> {
     let members = Query::new(Membership::USER.belongs_to(f.buyer));
     let mut tx = f.tx(app).await?;
@@ -331,20 +342,20 @@ async fn check_membership(
         .await?
         .expect_status(403);
     buyer.get(detail).await?.expect_status(200);
-    let mut tx = f.tx(app).await?;
-    tx.update(
-        &members,
-        member.id,
-        None,
-        vec![Membership::ACTIVE.set(false)],
-    )
-    .await?;
-    tx.commit().await?;
-    buyer.get(detail).await?.expect_status(404);
-    buyer
-        .get(&format!("{detail}thumb/"))
+    super::membership::revoke_while_order_waits(app, f, member.id).await?;
+    for path in [
+        detail.to_owned(),
+        format!("{detail}image/"),
+        format!("{detail}thumb/"),
+        format!("/api/organizations/{}/products/", f.org),
+        format!("/api/organizations/{}/orders/", f.org),
+    ] {
+        buyer.get(&path).await?.expect_status(404);
+    }
+    upload(buyer, &saved.path, &saved.data, &saved.photo)
         .await?
         .expect_status(404);
+    super::membership::after_revocation(app, f, buyer, annex, saved.id).await?;
     let mut tx = f.tx(app).await?;
     tx.update(
         &members,
