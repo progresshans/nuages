@@ -958,9 +958,13 @@ fn transform(
         Edit::Minimum { field }
         | Edit::BoolDefault { field }
         | Edit::Nullability { field }
-        | Edit::LiteralDefault { field } => {
+        | Edit::LiteralDefault { field }
+        | Edit::FromUnits { field }
+        | Edit::ToUnits { field } => {
             let previous = before.column(field)?;
-            let drop = matches!(previous.kind, Kind::Bool | Kind::Text) || previous.min.is_some();
+            // All editable fields here except an unbounded i64 have a
+            // generated CHECK. Restoring raw units removes that bound.
+            let drop = previous.kind != Kind::Integer || previous.min.is_some();
             let name = ident(&constraint(&t.name, field));
             let mut head = format!("ALTER TABLE {table} ");
             if dialect == Dialect::MySql {
