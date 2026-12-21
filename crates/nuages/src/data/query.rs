@@ -17,6 +17,9 @@ use crate::{
     error::{Error, Result},
 };
 
+mod change;
+use change::Node;
+pub use change::ValueExpr;
 mod comparison;
 use comparison::Operand;
 pub use comparison::{Compare, Ordered};
@@ -59,7 +62,7 @@ impl<M, T: Store> Column<M, T> {
     }
 
     pub fn set(self, value: T) -> Assignment<M> {
-        Assignment(self.0, value.scalar(), PhantomData)
+        Assignment(self.0, Node::Literal(value.scalar()), PhantomData)
     }
 }
 
@@ -129,7 +132,7 @@ fn scalar(field: &Field, value: Json) -> Result<Scalar> {
 
 /// An internal storage change. The resource must authorize client-supplied
 /// names separately before merging its server-supplied fields.
-pub struct Assignment<M>(&'static Field, Scalar, Marker<M>);
+pub struct Assignment<M>(&'static Field, Node, Marker<M>);
 
 impl<M: Model> Assignment<M> {
     pub(super) fn from_json(field: &Field, value: Json) -> Result<Self> {
@@ -137,7 +140,11 @@ impl<M: Model> Assignment<M> {
         if field.kind.is_key() || field.kind == Kind::Revision {
             return Err(Error::Invalid(field.name));
         }
-        Ok(Self(field, scalar(field, value)?, PhantomData))
+        Ok(Self(
+            field,
+            Node::Literal(scalar(field, value)?),
+            PhantomData,
+        ))
     }
 
     pub fn field(&self) -> &'static Field {
@@ -563,7 +570,7 @@ fn predicate(
 
 fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     let mut seen = BTreeSet::new();
-    for Assignment(field, value, _) in values {
+    for Assignment(field, node, _) in values {
         registered::<M>(field)?;
         if !insert && M::SCOPE == Some(field.name) {
             return Err(Error::Forbidden);
@@ -571,6 +578,12 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
         if !seen.insert(field.name) || field.kind.is_key() || field.kind == Kind::Revision {
             return Err(Error::Invalid(field.name));
         }
+        let Node::Literal(value) = node else {
+            if insert {
+                return Err(Error::Invalid("row expression on insert"));
+            }
+            continue;
+        };
         match (field.kind, value) {
             (_, Scalar::Null) if field.nullable => (),
             (Kind::Text, Scalar::Text(text)) => field.validate_text(text)?,
@@ -590,6 +603,11 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
             (Kind::UuidRef, Scalar::Text(s)) if s.parse::<UuidKey<()>>().is_ok() => (),
             _ => return Err(Error::Invalid(field.name)),
+        }
+    }
+    for Assignment(field, node, _) in values {
+        if !matches!(node, Node::Literal(_)) {
+            node.check::<M>(field, &seen)?;
         }
     }
     if insert {
@@ -618,8 +636,8 @@ fn prepare_insert<M: Model>(
     if let Some((field, key)) = restriction::<M>(organization)? {
         let expected = key.scalar();
         match values.iter().find(|a| a.0.name == field.name) {
-            None => values.push(Assignment(field, expected, PhantomData)),
-            Some(Assignment(_, value, _)) if *value == expected => {}
+            None => values.push(Assignment(field, Node::Literal(expected), PhantomData)),
+            Some(Assignment(_, Node::Literal(value), _)) if *value == expected => {}
             Some(_) => return Err(Error::Forbidden),
         }
     }
@@ -632,7 +650,11 @@ fn prepare_insert<M: Model>(
     }
     if id.kind == Kind::UuidKey {
         let generated = M::Id::from_object_id(ObjectId::Uuid(UuidKey::new_v4()?))?;
-        values.push(Assignment(id, generated.scalar(), PhantomData));
+        values.push(Assignment(
+            id,
+            Node::Literal(generated.scalar()),
+            PhantomData,
+        ));
         return Ok(Some(generated));
     }
     Ok(None)
@@ -670,7 +692,7 @@ pub(super) async fn insert_scoped<M: Model>(
             if i > 0 {
                 sql.push(",");
             }
-            bind(&mut sql, value.0, &value.1)?;
+            bind(&mut sql, value.0, value.1.literal()?)?;
         }
         sql.push(")");
     }
@@ -925,16 +947,9 @@ impl<M: Model> Query<M> {
         expected: Option<Revision>,
         values: Vec<Assignment<M>>,
     ) -> Result<M> {
-        validate(&values, false)?;
         let mut sql = db::query("UPDATE ");
         sql.push(ident(M::TABLE)).push(" AS q0 SET ");
-        for (i, Assignment(field, value, _)) in values.iter().enumerate() {
-            if i > 0 {
-                sql.push(",");
-            }
-            sql.push(ident(field.column)).push(" = ");
-            bind(&mut sql, field, value)?;
-        }
+        change::assignments(&mut sql, conn.dialect(), &values)?;
         if let Some(v) = M::FIELDS.iter().find(|f| f.kind == Kind::Revision) {
             if expected.is_some_and(|r| r.get() == Revision::MAX) {
                 return Err(Error::Invalid("version"));

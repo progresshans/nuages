@@ -191,6 +191,20 @@ impl Transaction {
         self.prepare(query)?.exists(&mut self.inner).await
     }
 
+    /// Apply one scoped SQL UPDATE and return the matching row count.
+    /// Versioned models require a keyed update with an expected revision.
+    /// Registered resources and required-audit models use service commands.
+    pub async fn update_where<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        values: Vec<Assignment<M>>,
+    ) -> Result<u64> {
+        self.require_write()?;
+        self.prepare(query)?
+            .update_where(&mut self.inner, values)
+            .await
+    }
+
     pub async fn update<M: Model>(
         &mut self,
         query: &Query<M>,

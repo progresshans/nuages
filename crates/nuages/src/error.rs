@@ -124,6 +124,16 @@ impl From<sqlx::Error> for Error {
         match &err {
             sqlx::Error::RowNotFound => Self::NotFound,
             sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => Self::Unavailable,
+            // Numeric overflow in a checked calculation. A STRICT SQLite
+            // column rejects the noninteger sentinel with CONSTRAINT_DATATYPE.
+            sqlx::Error::Database(e) if e.code().as_deref() == Some("22003") => Self::Constraint,
+            #[cfg(feature = "sqlite")]
+            sqlx::Error::Database(e)
+                if e.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some()
+                    && e.code().as_deref() == Some("3091") =>
+            {
+                Self::Constraint
+            }
             sqlx::Error::Database(e) if e.is_unique_violation() => Self::Duplicate,
             sqlx::Error::Database(e) if e.is_foreign_key_violation() || e.is_check_violation() => {
                 Self::Constraint

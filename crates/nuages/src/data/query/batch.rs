@@ -71,7 +71,7 @@ impl<M: Model> Query<M> {
                 sql.push(" WHEN ");
                 bind_key(&mut sql, key.object_id());
                 sql.push(" THEN ");
-                bind(&mut sql, field, value)?;
+                bind(&mut sql, field, value.literal()?)?;
             }
             sql.push(" ELSE q0.").push(&col).push(" END");
             self.predicates(&mut sql, conn.dialect())?;
@@ -129,7 +129,7 @@ pub(in crate::data) async fn insert_many<M: Model>(
                 if i != 0 {
                     sql.push(",");
                 }
-                bind(sql, field, &value)?;
+                bind(sql, field, value.literal()?)?;
             }
             sql.push(")");
             Ok(())
