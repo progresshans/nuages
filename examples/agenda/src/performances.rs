@@ -16,10 +16,10 @@ pub struct Performance {
     pub doors_at: LocalTime,
     #[column(label = "시작 일시 (UTC 오프셋 포함)")]
     pub starts_at: Option<UtcDateTime>,
+    pub version: Revision,
     /// A signed charge or credit per ticket, always denominated in USD.
     #[column(label = "티켓당 요금 조정 (USD)")]
     pub fee_usd: Option<Decimal<18, 2>>,
-    pub version: Revision,
 }
 
 impl Policy for Performance {

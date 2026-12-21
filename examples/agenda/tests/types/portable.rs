@@ -173,17 +173,60 @@ async fn fees(app: &Application, client: &mut Client, event: &str) -> Result<()>
     Ok(())
 }
 
+// Storage definition shipped before optional fees. Keep this snapshot
+// independent of the current app so an incompatible field order is visible.
+#[derive(Model)]
+#[model(name="agenda.Performance", table="agenda_performance", audit=Required, index(event,day))]
+#[schema(fields(id, event, day, doors_at, starts_at, version))]
+struct OriginalPerformance {
+    id: Key<Self>,
+    #[column(on_delete=Restrict)]
+    event: Ref<agenda::Event>,
+    day: Date,
+    doors_at: LocalTime,
+    starts_at: Option<UtcDateTime>,
+    version: Revision,
+}
+
+impl Policy for OriginalPerformance {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(|a| a.can("agenda.manage")) {
+            Filter::all()
+        } else {
+            Filter::none()
+        }
+    }
+    fn can_create(actor: &Actor) -> bool {
+        actor.can("agenda.manage")
+    }
+}
+
 async fn exercise(url: Option<String>) -> Result<()> {
     let root = tempfile::Builder::new().rand_bytes(24).tempdir()?;
-    let mut definition = agenda::app().model::<Slot>().model::<Charge>();
-    if let Some(url) = url {
-        definition = definition.database_url(&url);
-    }
-    let p = definition.project(root.path())?;
-    p.migrations().make()?;
-    p.migration_command("apply").await?;
-    assert!(p.migrations().make()?.is_none());
-    let app = p.start().await?;
+    let project = |app: App| {
+        let app = match url.as_deref() {
+            Some(url) => app.database_url(url),
+            None => app,
+        };
+        app.project(root.path())
+    };
+    let previous = project(
+        App::new("Agenda")
+            .accounts(Accounts::username().signup().password_confirmation())
+            .mount(
+                Resource::<agenda::Event>::new()
+                    .name("agenda.events")
+                    .api("/api/events/"),
+            )
+            .mount(
+                Resource::<OriginalPerformance>::new()
+                    .name("agenda.performances")
+                    .api("/api/performances/"),
+            ),
+    )?;
+    previous.migrations().make()?;
+    previous.migration_command("apply").await?;
+    let app = previous.start().await?;
     let password = root.path().file_name().unwrap().to_str().unwrap();
     let user = app.auth()?.create_user("planner", password).await?;
     app.auth()?
@@ -205,6 +248,34 @@ async fn exercise(url: Option<String>) -> Result<()> {
         .expect_status(201)
         .json()?;
     let key = event["id"].as_str().unwrap();
+    let first = c
+        .post_json(
+            "/api/performances/",
+            json!({"event":key,"day":"2027-01-02","doors_at":"12:00"}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    let detail = format!("/api/performances/{}/", first["id"].as_str().unwrap());
+    app.close().await;
+    let p = project(agenda::app().model::<Slot>().model::<Charge>())?;
+    assert!(p.migrations().make()?.is_some());
+    p.migration_command("apply").await?;
+    assert!(p.migrations().make()?.is_none());
+    let app = p.start().await?;
+    let mut c = app.client();
+    c.post_json(
+        "/api/auth/login/",
+        json!({"username":"planner","password":password}),
+    )
+    .await?
+    .expect_status(200);
+    let mut upgraded = c.get(&detail).await?.expect_status(200).json()?;
+    assert_eq!(
+        upgraded.as_object_mut().unwrap().remove("fee_usd"),
+        Some(serde_json::Value::Null)
+    );
+    assert_eq!(upgraded, first);
     calendar(&app, &mut c, key).await?;
     fees(&app, &mut c, key).await?;
     app.close().await;
