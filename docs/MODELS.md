@@ -214,9 +214,11 @@ let page = tx.page(&query, 1, 10).await?;
 
 ### P9 복합 조회와 집계
 
-[현재 공개 조건](../crates/nuages/src/data/query.rs)은 동등·IN·NULL·문자열 포함·참조·논리 조합·관계 EXISTS를 중심으로 한다. [Shop 영수증](../examples/shop/src/orders.rs)은 품목을 묶어 읽어 Rust로 합계를 대조한다. 키별 일괄 설정으로 SQL 계산식 전체를 표현할 수는 없다.
+[조회 조건](../crates/nuages/src/data/query.rs)은 동등·IN·NULL·문자열 포함·참조·논리 조합·관계 EXISTS와 [순서·범위 비교](../crates/nuages/src/data/query/comparison.rs)를 제공한다. `Session::REMAINING.between(1, 5)`는 양끝을 포함한다. `lt`, `lte`, `gt`, `gte`는 값 하나를 받으며 `Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY)`는 같은 모델과 타입의 두 열을 비교한다. 선택 열의 비교에도 값 자체를 넘긴다. NULL은 `is_null()`과 `is_not_null()`로 확인한다. `ne`와 `!`는 SQL의 NULL 논리를 따른다. 저장 하한은 조회 경계값을 제한하지 않는다. [세 엔진 사용 예](../crates/nuages/tests/storage/comparisons.rs)
 
-**추가할 표현** · 타입 있는 비교·범위·부정·대소문자 무시 검색, 열 참조와 산술·조건식, 그룹·집계·집계 후 조건, 상관 서브쿼리와 윈도 함수를 필요한 업무 순서로 제공한다. 예를 들어 잔여 좌석이 양수인 행만 감소시키고 영향 행 수를 확인한다. 조직 조건·상태·버전·감사는 표현식을 써도 유지한다.
+[Shop 영수증](../examples/shop/src/orders.rs)은 품목을 묶어 읽어 Rust로 합계를 대조한다. 키별 일괄 설정으로 SQL 계산식 전체를 표현할 수는 없다.
+
+**추가할 표현** · 열 참조와 산술·조건식, 그룹·집계·집계 후 조건, 상관 서브쿼리와 윈도 함수를 필요한 업무 순서로 제공한다. 예를 들어 잔여 좌석이 양수인 행만 감소시키고 영향 행 수를 확인한다. 조직 조건·상태·버전·감사는 표현식을 써도 유지한다.
 
 **조회 사례** · 행사와 발표의 단일 관계 조인, 여러 참가자·태그의 묶음 조회, 행사별 수·금액·최고가 발표와 그룹별 순위를 다룬다. 선택한 열과 계산 결과에는 이름과 타입을 부여한다. 값이 같은 별도 결제도 합계에 포함하고, 자식이 없거나 권한으로 가려졌을 때의 결과를 구분한다. 여러 관계를 추가해도 부모 페이지와 합계가 변하지 않는지 확인한다.
 

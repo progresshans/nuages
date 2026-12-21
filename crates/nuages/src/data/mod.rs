@@ -21,7 +21,7 @@ pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use migration::{Migrations, Upgrade};
 pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
-pub use query::{Assignment, Column, Filter, Order, Page, Query};
+pub use query::{Assignment, Column, Compare, Filter, Order, Ordered, Page, Query};
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};
 
@@ -123,13 +123,18 @@ impl Field {
     /// JSON and form input both use canonical decimal strings, including
     /// signed values outside the exact integer range of JavaScript numbers.
     pub(crate) fn parse_integer(&self, value: &Json) -> std::result::Result<i64, FieldError> {
+        let number = self.integer_literal(value)?;
+        self.validate_integer(number)?;
+        Ok(number)
+    }
+
+    fn integer_literal(&self, value: &Json) -> std::result::Result<i64, FieldError> {
         let fail = |code| FieldError::new(self.name, code);
         let raw = value.as_str().ok_or_else(|| fail("invalid_type"))?;
         let number = raw.parse::<i64>().map_err(|_| fail("invalid_value"))?;
         if raw != number.to_string() {
             return Err(fail("invalid_value"));
         }
-        self.validate_integer(number)?;
         Ok(number)
     }
 
