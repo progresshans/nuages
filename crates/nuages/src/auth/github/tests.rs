@@ -1,4 +1,6 @@
 mod access;
+#[cfg(feature = "html")]
+mod address;
 mod enrollment;
 #[path = "../../../../../examples/testing/isolated.rs"]
 mod isolated;

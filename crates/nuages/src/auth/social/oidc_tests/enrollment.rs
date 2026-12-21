@@ -159,6 +159,25 @@ async fn verified_signup(server: &Mock, app: &Application, existing: i64) -> Res
             .await,
         Err(Error::Duplicate)
     ));
+    // Passwordless users can verify a replacement address without setting
+    // a password. Only their authenticated browser can complete the change.
+    let next = format!("new-{email}");
+    c.post_json("/api/auth/email/change/", json!({"email":next}))
+        .await?
+        .expect_status(202);
+    let mail = app.auth()?.take_mail().unwrap();
+    assert_eq!(mail.to, next);
+    let request = json!({"token":mail.token});
+    let confirm = "/api/auth/email/confirm/";
+    app.client()
+        .post_json(confirm, request.clone())
+        .await?
+        .expect_status(422);
+    c.post_json(confirm, request.clone())
+        .await?
+        .expect_status(204);
+    c.post_json(confirm, request).await?.expect_status(422);
+    assert!(c.get(SESSION).await?.json()?["user"].is_null());
     Ok(())
 }
 

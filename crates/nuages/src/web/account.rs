@@ -224,6 +224,12 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
     let service = ctx.auth()?;
     let fields = &ctx.data;
     let required = |key| input::required(fields, key);
+    let current_password = || {
+        fields
+            .contains_key("password")
+            .then(|| required("password"))
+            .transpose()
+    };
     let login = service.config().login_field();
     match form {
         Form::Signup => {
@@ -310,7 +316,7 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
                 .request_email_change_from(
                     ctx.session()?,
                     required("email")?,
-                    required("password")?,
+                    current_password()?,
                     &ctx.state.origin,
                 )
                 .await?;
@@ -320,7 +326,11 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             let changed = if form == Form::EmailConfirm {
                 input::only(fields, &["token", "password"])?;
                 service
-                    .confirm_email_for(required("token")?, required("password")?)
+                    .confirm_email_for(
+                        required("token")?,
+                        current_password()?,
+                        Some((ctx.session()?, &ctx.state.origin)),
+                    )
                     .await?
             } else {
                 input::only(fields, &["token", "password", "password_confirm"])?;
@@ -362,6 +372,15 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
     view["confirmation_required"] = config.confirmation_required().into();
     view["email_login"] = config.email_login().into();
     view["staff_mfa"] = config.staff_mfa_enabled().into();
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+    if form == Form::EmailChange && config.social_access_enabled() {
+        let methods = service
+            .access(&ctx.state.origin, ctx.session()?)
+            .methods()
+            .await?;
+        view["passwordless"] = (!methods.has_password).into();
+        view["needs_reauth"] = (!methods.has_password && !methods.recent).into();
+    }
     if matches!(form, Form::Signup | Form::Confirm) {
         view["min_password"] = config.minimum_password_chars().into();
     }
@@ -377,7 +396,10 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
         };
         let token = source.get("token").and_then(Value::as_str).unwrap_or("");
         let valid = if form == Form::EmailConfirm {
-            service.check_email_token(token).await
+            service
+                .email_token_passwordless(token, ctx.session()?, &ctx.state.origin)
+                .await
+                .map(|bound| view["passwordless"] = bound.into())
         } else {
             service.check_reset_token(token).await
         };

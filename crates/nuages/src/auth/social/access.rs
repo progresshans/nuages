@@ -112,6 +112,10 @@ impl Access<'_> {
         Ok(Some(VerifiedPassword(id)))
     }
 
+    pub(in crate::auth) async fn authorize_address_change(&self, conn: &mut Conn) -> Result<()> {
+        self.authorize_on(conn, None).await.map(drop)
+    }
+
     pub(super) async fn authorize_on(
         &self,
         conn: &mut Conn,

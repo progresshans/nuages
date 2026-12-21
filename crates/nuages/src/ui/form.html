@@ -14,6 +14,9 @@
   {% elif kind == 'reset' %}<p>{{ t("reset_help") }}</p>
   {% elif kind == 'confirm' %}<p>{{ t("confirm_help") }}</p>
   {% elif kind == 'signup' and email_login %}<p>{{ t("email_signup_help") }}</p>
+  {% elif kind == 'email_change' and needs_reauth %}<p>{{ t("reauth_required") }}</p>
+  {% elif kind == 'email_change' and passwordless %}<p>{{ t("bound_address_help") }}</p>
+  {% elif kind == 'email_confirm' and passwordless %}<p>{{ t("bound_address_confirm") }}</p>
   {% elif kind == 'email_change' %}<p>{{ t("email_change_help") }}</p>
   {% elif kind == 'email_confirm' %}<p>{{ t("email_confirm_help") }}</p>
   {% elif kind in ['new', 'add'] and not heading and not generic %}<p>{{ t("draft_hint") }}</p>
@@ -38,6 +41,9 @@
     </ul>
   </div>
   {% endif %}
+  {% if kind == 'email_change' and needs_reauth %}
+  <a href="{{ urls.methods|local_url }}" class="button">{{ t("methods") }}</a>
+  {% else %}
   <form method="post" action="{{ action|local_url }}" class="fields">
     {{ ui.csrf_input(version) }}
     {% if kind in ['confirm', 'email_confirm'] and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
@@ -60,6 +66,7 @@
       {% if not account and back_url %}<a class="quiet" href="{{ back_url|local_url }}">{{ t("cancel") }}</a>{% endif %}
     </div>
   </form>
+  {% endif %}
   {% if kind == 'login' and social_providers and not user %}
   <div class="social-logins" role="group" aria-labelledby="social-logins">
     <p id="social-logins" class="help">{{ t("social_start" if social_providers|selectattr("signup") else "social_logins") }}</p>

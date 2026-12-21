@@ -304,6 +304,17 @@ impl Accounts {
         self
     }
 
+    pub(crate) fn social_access_enabled(&self) -> bool {
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+        {
+            self.social_providers().next().is_some()
+        }
+        #[cfg(not(any(feature = "github", feature = "google", feature = "microsoft")))]
+        {
+            false
+        }
+    }
+
     pub fn signup_enabled(&self) -> bool {
         self.signup
     }

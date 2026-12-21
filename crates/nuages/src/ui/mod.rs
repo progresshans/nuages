@@ -292,6 +292,17 @@ fn bind_form(context: &Value) -> Result<Value> {
             form["confirmation_required"] != false,
             form["email_login"] == true,
         )?;
+        if form["passwordless"] == true
+            && matches!(
+                form["kind"].as_str(),
+                Some("email_change" | "email_confirm")
+            )
+        {
+            form["fields"]
+                .as_array_mut()
+                .ok_or(Error::Internal)?
+                .retain(|f| f["name"] != "password");
+        }
         if form["kind"] == "login" && form["staff_mfa"] == true {
             form["fields"].as_array_mut().ok_or(Error::Internal)?.push(json!({
                "name":"factor","widget":"password","autocomplete":"one-time-code","required":false,"write_only":true
