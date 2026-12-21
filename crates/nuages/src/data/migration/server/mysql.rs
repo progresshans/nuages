@@ -832,8 +832,9 @@ impl Migrations {
         let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
         acquire(conn).await?;
         let result = async {
-            let (state, _) = inspect(conn, &plan).await?;
+            let (state, current) = inspect(conn, &plan).await?;
             if let Some(batch) = plan.pending(&state, reverse)?.first() {
+                super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
                 foreign::preflight(conn, batch).await?;
                 key_journal::preflight(conn, batch, reverse).await?;
             }
@@ -931,6 +932,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
     }
     for (i, batch) in pending.iter().enumerate() {
         if !batch.inverse.is_empty() {
+            super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
             let resume = (i == 0 && state.running).then_some(&state);
             key_journal::run(conn, plan, batch, reverse, &mut current, resume).await?;
             continue;

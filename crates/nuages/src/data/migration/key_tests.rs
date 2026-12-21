@@ -35,6 +35,8 @@ event!(
     unique(room, title)
 );
 event!(Indexed, "agenda.Event", "agenda_event", index(seats));
+event!(InitialIndex, "agenda.Gate", "agenda_gate", index(seats));
+event!(Gate, "agenda.Gate", "agenda_gate");
 event!(Fresh, "agenda.Fresh", "agenda_fresh");
 event!(
     FreshKeys,
@@ -144,6 +146,67 @@ async fn duplicate(pool: &Pool, m: &Migrations, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+async fn gate_comments(pool: &Pool) -> Result<Option<(String, String)>> {
+    if pool.dialect() != Dialect::MySql {
+        return Ok(None);
+    }
+    Ok(Some(
+        db::query_as(
+            "SELECT t.table_comment, s.index_comment
+         FROM information_schema.tables t JOIN information_schema.statistics s
+         ON s.table_schema=t.table_schema AND s.table_name=t.table_name
+         WHERE t.table_schema=DATABASE() AND t.table_name='agenda_gate' AND s.column_name='seats'",
+        )
+        .fetch_one(pool)
+        .await?,
+    ))
+}
+
+// InnoDB can reprint seats >= -1 while installing the first index after
+// CREATE TABLE. Undoing a later DROP must recover both original comments.
+async fn initial_index(pool: &Pool, base: &Migrations) -> Result<Migrations> {
+    let indexed = copy(base).model::<InitialIndex>();
+    indexed.make()?;
+    pool.migrate(&indexed, "apply").await?;
+    db::query("INSERT INTO agenda_gate(title,seats) VALUES ('Door',-1)")
+        .execute(pool)
+        .await?;
+    let original = gate_comments(pool).await?;
+    let bare = copy(base).model::<Gate>();
+    bare.make()?;
+    #[cfg(any(feature = "mysql", feature = "postgres"))]
+    super::server::tests::interrupt_keys(pool, &bare, false).await?;
+    pool.migrate(&bare, "apply").await?;
+    verify_index(pool, "agenda_gate", "seats", false).await?;
+    #[cfg(any(feature = "mysql", feature = "postgres"))]
+    super::server::tests::interrupt_keys(pool, &bare, true).await?;
+    pool.migrate(&bare, "revert").await?;
+    verify_index(pool, "agenda_gate", "seats", true).await?;
+    assert_eq!(original, gate_comments(pool).await?);
+    pool.migrate(&bare, "apply").await?;
+    // Reusing the very same index name in later v4 files must leave
+    // the first DROP's backup intact until we undo that exact file.
+    indexed.make()?;
+    pool.migrate(&indexed, "apply").await?;
+    let recreated = gate_comments(pool).await?;
+    bare.make()?;
+    pool.migrate(&bare, "apply").await?;
+    pool.migrate(&bare, "revert").await?;
+    assert_eq!(recreated, gate_comments(pool).await?);
+    pool.migrate(&bare, "revert").await?;
+    verify_index(pool, "agenda_gate", "seats", false).await?;
+    pool.migrate(&bare, "revert").await?;
+    assert_eq!(original, gate_comments(pool).await?);
+    pool.migrate(&bare, "apply").await?;
+    pool.migrate(&bare, "check").await?;
+    verify_index(pool, "agenda_gate", "seats", false).await?;
+    let seats: i64 = db::query_scalar("SELECT seats FROM agenda_gate")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(seats, -1);
+    Ok(bare)
+}
+
 pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migrations> {
     let current = column::exercise(pool, base).await?;
     let base = &current;
@@ -237,6 +300,7 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
     pool.migrate(&old, "apply").await?;
     pool.migrate(&old, "check").await?;
 
+    let old = initial_index(pool, &old).await?;
     // Replay both the CREATE and the ALTER in one call, without any row
     // having been written. This also exercises empty InnoDB key counters.
     copy(&old).model::<Fresh>().make()?;

@@ -14,22 +14,65 @@ use crate::data::Kind;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+mod guards;
+
+// Check the whole batch before starting its journal. A later table
+// must not hit the comment limit after an earlier implicit commit.
+pub(super) fn validate_guards(steps: &[Step], catalog: &Catalog) -> Result<()> {
+    for step in steps {
+        if let Target::Keys(alter) = &step.target
+            && let Some(source) = &alter.guards
+        {
+            source.capture(&step.table, catalog)?;
+        }
+    }
+    Ok(())
+}
+
 /// InnoDB keeps an index's original comment when renaming it, and when
 /// dropping just the FK. Replay the actual physical steps, since neither
 /// the current index name nor the current column type identifies its origin.
 #[derive(Default)]
-pub(super) struct IndexOrigins(BTreeMap<String, BTreeMap<String, String>>);
+pub(super) struct IndexOrigins(BTreeMap<String, TableOrigins>);
+
+#[derive(Default)]
+struct TableOrigins {
+    marker: String,
+    indexes: BTreeMap<String, Origin>,
+}
+
+struct Origin {
+    marker: String,
+    may_have_guard: bool,
+}
 
 impl IndexOrigins {
-    pub fn resolve(&mut self, steps: &mut [Step], inverse: &mut [Step]) -> Result<()> {
+    pub fn resolve(
+        &mut self,
+        id: usize,
+        schema: &Schema,
+        steps: &mut [Step],
+        inverse: &mut [Step],
+    ) -> Result<()> {
         for step in steps {
             let table = &step.table;
-            let indexes = self.0.entry(table.clone()).or_default();
+            let origins = self.0.entry(table.clone()).or_default();
+            let indexes = &mut origins.indexes;
             match &mut step.target {
+                Target::Table(_) => origins.marker.clone_from(&step.marker),
                 Target::Index(name) => {
                     // Includes CREATE INDEX and the atomic ALTER adding
                     // both the supporting index and its foreign key.
-                    indexes.insert(name.clone(), step.marker.clone());
+                    let may_have_guard = schema
+                        .table(table)
+                        .is_some_and(|t| t.columns.iter().any(|c| c.min.is_some_and(|n| n < 0)));
+                    indexes.insert(
+                        name.clone(),
+                        Origin {
+                            marker: step.marker.clone(),
+                            may_have_guard,
+                        },
+                    );
                 }
                 Target::Foreign {
                     link,
@@ -39,7 +82,13 @@ impl IndexOrigins {
                     // v3 stamps the column. A new implicit index has no
                     // comment. A retained explicit index is left alone.
                     if link.adding {
-                        indexes.insert(name.clone(), String::new());
+                        indexes.insert(
+                            name.clone(),
+                            Origin {
+                                marker: String::new(),
+                                may_have_guard: false,
+                            },
+                        );
                     } else {
                         indexes.remove(name);
                     }
@@ -56,7 +105,7 @@ impl IndexOrigins {
                             indexes.insert(renamed.name.clone(), origin);
                             continue;
                         };
-                        if *comment == origin {
+                        if *comment == origin.marker && !origin.may_have_guard {
                             continue;
                         }
                         // Require the same marker before DROP and after
@@ -73,13 +122,27 @@ impl IndexOrigins {
                             .iter_mut()
                             .find(|k| k.name == old.name)
                             .ok_or(Error::Internal)?;
-                        comment.clone_from(&origin);
-                        added.comment = Some(origin);
+                        if origin.may_have_guard {
+                            for slot in [&mut alter.guards, &mut restore.guards] {
+                                slot.get_or_insert_with(|| {
+                                    guards::Source::new(id, &origins.marker)
+                                })
+                                .track(&old.name, &origin.marker);
+                            }
+                        }
+                        comment.clone_from(&origin.marker);
+                        added.comment = Some(origin.marker);
                         undo.sql = restore.statement(table, None)?;
                     }
                     for new in alter.new.iter().filter(|k| !k.unique) {
                         if let Some(comment) = &new.comment {
-                            indexes.insert(new.name.clone(), comment.clone());
+                            indexes.insert(
+                                new.name.clone(),
+                                Origin {
+                                    marker: comment.clone(),
+                                    may_have_guard: false,
+                                },
+                            );
                         }
                     }
                 }
@@ -119,6 +182,7 @@ pub(super) struct Alter {
     text: Vec<Text>,
     old_checks: Vec<String>,
     new_checks: Vec<String>,
+    guards: Option<guards::Source>,
 }
 
 pub(super) fn compile_checks(
@@ -302,7 +366,18 @@ pub(super) fn compile(
 }
 
 impl Alter {
+    fn capture(&self, table: &str, current: &Catalog) -> Result<Option<guards::Snapshot>> {
+        self.guards
+            .as_ref()
+            .map(|guards| guards.capture(table, current))
+            .transpose()
+    }
+
     pub fn statement(&self, table: &str, current: Option<&Catalog>) -> Result<String> {
+        let snapshot = match current {
+            Some(catalog) => self.capture(table, catalog)?,
+            None => None,
+        };
         let mut clauses = Vec::with_capacity(self.parts.len() + self.text.len());
         for part in &self.parts {
             clauses.push(match part {
@@ -311,7 +386,7 @@ impl Alter {
                     let index = &self.new[*position];
                     let name = ident(&index.name);
                     let columns = column_list(&index.columns);
-                    let marker = index.comment.as_deref().ok_or(Error::Internal)?;
+                    let marker = index.marker(snapshot.as_ref()).ok_or(Error::Internal)?;
                     format!("ADD INDEX {name} ({columns}) COMMENT '{marker}'")
                 }
             });
@@ -341,6 +416,11 @@ impl Alter {
             }
             clauses.push(clause);
         }
+        if let Some(snapshot) = snapshot
+            && let Some(comment) = snapshot.replacement()
+        {
+            clauses.push(format!("COMMENT = '{comment}'"));
+        }
         Ok(format!(
             "ALTER TABLE {} {}",
             ident(table),
@@ -351,6 +431,7 @@ impl Alter {
     // Every key is either entirely present with the declared shape or entirely
     // absent. Reject partially completed DDL and drift in any other fact.
     pub fn checkpoint(&self, table: &str, catalog: &Catalog) -> Result<(String, bool)> {
+        let snapshot = self.capture(table, catalog)?;
         let mut untouched = Vec::new();
         let mut modified = Vec::new();
         let mut supporting = Vec::new();
@@ -360,6 +441,16 @@ impl Alter {
         for f in &catalog.0 {
             if f.table != table {
                 untouched.push(std::borrow::Cow::Borrowed(f));
+                continue;
+            }
+            if f.kind == "table"
+                && let Some(snapshot) = &snapshot
+            {
+                // Bind every guard byte on both sides of the ALTER. Use
+                // the archived form even when the index still exists.
+                let mut fact = f.clone();
+                fact.stamp.clone_from(&snapshot.archived);
+                untouched.push(std::borrow::Cow::Owned(fact));
                 continue;
             }
             // catalog() has already verified the enforcement flag and the
@@ -394,7 +485,7 @@ impl Alter {
                 continue;
             };
             let meta: Value = serde_json::from_str(&f.detail)?;
-            if !key.matches(f.kind, &meta, &f.stamp) {
+            if !key.matches(f.kind, &meta, &f.stamp, snapshot.as_ref()) {
                 return Err(Error::Schema(format!(
                     "unexpected MySQL key definition on {table}.{}",
                     f.name
@@ -432,7 +523,19 @@ impl Alter {
 }
 
 impl Index {
-    fn matches(&self, kind: &str, meta: &Value, stamp: &str) -> bool {
+    fn marker<'a>(&'a self, snapshot: Option<&'a guards::Snapshot>) -> Option<&'a str> {
+        snapshot
+            .and_then(|s| s.marker(&self.name))
+            .or(self.comment.as_deref())
+    }
+
+    fn matches(
+        &self,
+        kind: &str,
+        meta: &Value,
+        stamp: &str,
+        snapshot: Option<&guards::Snapshot>,
+    ) -> bool {
         let column = |pos: &Value, name: &Value| {
             pos.as_u64()
                 .and_then(|n| n.checked_sub(1))
@@ -448,7 +551,7 @@ impl Index {
                     && meta[5] == "BTREE"
                     && meta[6] == "YES"
                     && meta[7].is_null()
-                    && self.comment.as_ref().is_none_or(|s| s == stamp)
+                    && self.marker(snapshot).is_none_or(|s| s == stamp)
             }
             "constraint" => meta[0] == "UNIQUE" && meta[1] == "YES" && meta[2].is_null(),
             "member" => column(&meta[0], &meta[1]) && meta[2].is_null() && meta[3].is_null(),
