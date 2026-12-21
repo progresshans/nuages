@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::{Action, Policy, Resource, bind::expected};
 use crate::{
     Error, Result,
-    data::{Key, insert},
+    data::{ObjectId, RecordKey, insert},
     effects::Event,
     input::{self, Fields},
     web::Context,
@@ -23,7 +23,7 @@ pub(super) enum Mutation<'a> {
 }
 
 pub(super) struct Changed {
-    pub id: i64,
+    pub id: ObjectId,
     pub data: Value,
     #[cfg(feature = "images")]
     pub revision: Option<crate::data::Revision>,
@@ -35,7 +35,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) async fn change(
         &self,
         ctx: &Context,
-        id: Option<Key<M>>,
+        id: Option<M::Id>,
         mutation: Mutation<'_>,
         admin: bool,
     ) -> Result<Changed> {
@@ -115,7 +115,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     // that has no upload endpoints. All local stores share the
                     // attachment ledger, keyed by storage table, not URL name.
                     if let Some(media) = ctx.state.media.values().next() {
-                        media_changed = media.detach(&mut tx, M::TABLE, id.get()).await?;
+                        media_changed = media.detach(&mut tx, M::TABLE, id.object_id()).await?;
                     }
                     query.delete(&mut tx, id, version).await?;
                     (id, "delete", vec![], version, true, false)
@@ -137,13 +137,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         #[cfg(feature = "images")]
                         Mutation::Attach(file) => {
                             self.media(ctx)?
-                                .attach(&mut tx, M::TABLE, id.get(), file)
+                                .attach(&mut tx, M::TABLE, id.object_id(), file)
                                 .await?;
                             ("cover.set", vec![], false)
                         }
                         #[cfg(feature = "images")]
                         Mutation::Detach => {
-                            if !self.media(ctx)?.detach(&mut tx, M::TABLE, id.get()).await? {
+                            if !self
+                                .media(ctx)?
+                                .detach(&mut tx, M::TABLE, id.object_id())
+                                .await?
+                            {
                                 return Err(Error::NotFound);
                             }
                             ("cover.remove", vec![], false)
@@ -174,7 +178,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             request_id: &ctx.id,
             actor: actor.id,
             resource: self.name,
-            id: key.get(),
+            id: key.object_id(),
             action,
             fields: &fields,
             revision: rev.map(|n| n.get()),
@@ -201,7 +205,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             tracing::warn!(code = e.code(), "retired media cleanup deferred");
         }
         Ok(Changed {
-            id: key.get(),
+            id: key.object_id(),
             data,
             #[cfg(feature = "images")]
             revision: rev,
