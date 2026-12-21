@@ -1,0 +1,521 @@
+//! Derive the storage description, typed handles and selected inputs together.
+mod projection;
+
+use proc_macro::TokenStream;
+use proc_macro_crate::{FoundCrate, crate_name};
+use proc_macro2::{Span, TokenStream as Tokens};
+use quote::{format_ident, quote, quote_spanned};
+use std::collections::{BTreeMap, BTreeSet};
+use syn::{
+    Data, DeriveInput, Error, Fields, Ident, LitBool, LitInt, LitStr, Path, Result, Type,
+    parse_macro_input, spanned::Spanned,
+};
+
+#[proc_macro_derive(Model, attributes(model, column, schema))]
+pub fn derive_model(input: TokenStream) -> TokenStream {
+    expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Define a named, read-only projection from the model's selected fields.
+/// Example: `schema!(ArticleView for Article, fields(id, title), read_only);`
+#[proc_macro]
+pub fn schema(input: TokenStream) -> TokenStream {
+    let projection = parse_macro_input!(input as projection::Projection);
+    projection
+        .expand()
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn runtime(path: Option<Path>) -> Result<Tokens> {
+    if let Some(path) = path {
+        return Ok(quote!(#path::data));
+    }
+    match crate_name("nuages").map_err(|e| Error::new(Span::call_site(), e))? {
+        FoundCrate::Name(name) => {
+            let dep = format_ident!("{}", name);
+            Ok(quote!(::#dep::data))
+        }
+        FoundCrate::Itself => Ok(quote!(crate::data)),
+    }
+}
+
+#[derive(Default)]
+struct Selection {
+    read_only: bool,
+    write_only: bool,
+    create_only: bool,
+    update_only: bool,
+    related: Vec<Ident>,
+}
+
+fn option_name(
+    meta: &syn::meta::ParseNestedMeta<'_>,
+    seen: &mut BTreeSet<String>,
+) -> Result<String> {
+    let name = meta
+        .path
+        .get_ident()
+        .ok_or_else(|| meta.error("expected a field or option name"))?
+        .to_string();
+    if !seen.insert(name.clone()) {
+        return Err(meta.error(format!("duplicate `{name}`")));
+    }
+    Ok(name)
+}
+
+fn selections(attr: &syn::Attribute) -> Result<BTreeMap<String, (Span, Selection)>> {
+    let mut fields = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    attr.parse_nested_meta(|meta| {
+        if !meta.path.is_ident("fields") || !fields.is_empty() {
+            return Err(meta.error("expected a single fields(...) selection"));
+        }
+        meta.parse_nested_meta(|field| {
+            let name = option_name(&field, &mut seen)?;
+            let mut s = Selection::default();
+            if field.input.peek(syn::token::Paren) {
+                let mut options = BTreeSet::new();
+                field.parse_nested_meta(|opt| {
+                    match option_name(&opt, &mut options)?.as_str() {
+                        "read_only" => s.read_only = true,
+                        "write_only" => s.write_only = true,
+                        "create_only" => s.create_only = true,
+                        "update_only" => s.update_only = true,
+                        "fields" => {
+                            let mut related = BTreeSet::new();
+                            opt.parse_nested_meta(|child| {
+                                option_name(&child, &mut related)?;
+                                s.related.push(child.path.require_ident()?.clone());
+                                Ok(())
+                            })?;
+                        }
+                        _ => return Err(opt.error("unsupported schema option")),
+                    }
+                    Ok(())
+                })?;
+            }
+            if (s.read_only && (s.write_only || s.create_only || s.update_only))
+                || (s.create_only && s.update_only)
+            {
+                return Err(field.error("conflicting schema access flags"));
+            }
+            fields.insert(name, (field.path.span(), s));
+            Ok(())
+        })
+    })?;
+    if fields.is_empty() {
+        return Err(Error::new_spanned(
+            attr,
+            "schema must select at least one field",
+        ));
+    }
+    Ok(fields)
+}
+
+#[derive(Default)]
+struct Column {
+    label: Option<LitStr>,
+    max_len: Option<usize>,
+    min: Option<i64>,
+    unique: bool,
+    multiline: bool,
+    from_actor: bool,
+    default: Option<bool>,
+    on_delete: Option<Ident>,
+    private: bool,
+}
+impl Column {
+    fn parse(field: &syn::Field) -> Result<Self> {
+        let mut seen = BTreeSet::new();
+        let mut col = Self::default();
+        for attr in field.attrs.iter().filter(|a| a.path().is_ident("column")) {
+            attr.parse_nested_meta(|meta| {
+                match option_name(&meta, &mut seen)?.as_str() {
+                    "label" => col.label = Some(meta.value()?.parse()?),
+                    "max_len" => {
+                        let len = meta.value()?.parse::<LitInt>()?;
+                        let n = len.base10_parse()?;
+                        if n == 0 {
+                            return Err(Error::new_spanned(len, "max_len must be positive"));
+                        }
+                        col.max_len = Some(n);
+                    }
+                    "min" => col.min = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?),
+                    "unique" => col.unique = true,
+                    "multiline" => col.multiline = true,
+                    "from_actor" => col.from_actor = true,
+                    "private" => col.private = true,
+                    "default" => col.default = Some(meta.value()?.parse::<LitBool>()?.value),
+                    "on_delete" => {
+                        let action = meta.value()?.parse::<Ident>()?;
+                        if !matches!(
+                            action.to_string().as_str(),
+                            "Restrict" | "Cascade" | "SetNull"
+                        ) {
+                            return Err(Error::new_spanned(
+                                action,
+                                "expected Restrict, Cascade or SetNull",
+                            ));
+                        }
+                        col.on_delete = Some(action);
+                    }
+                    _ => return Err(meta.error("unsupported column option")),
+                }
+                Ok(())
+            })?;
+        }
+        Ok(col)
+    }
+}
+
+fn expand(input: DeriveInput) -> Result<Tokens> {
+    let model = &input.ident;
+    let vis = &input.vis;
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            input.generics,
+            "Model requires a concrete type",
+        ));
+    }
+    let Data::Struct(data) = &input.data else {
+        return Err(Error::new_spanned(model, "Model requires a struct"));
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(Error::new_spanned(model, "Model requires named fields"));
+    };
+    let (mut name, mut table, mut path, mut schema) = (None, None, None, None);
+    let mut audit = false;
+    let mut scope: Option<Ident> = None;
+    let mut unique = Vec::new();
+    let mut indexes = Vec::new();
+    let has_field = |key: &Ident| fields.named.iter().any(|f| f.ident.as_ref() == Some(key));
+    let mut seen = BTreeSet::new();
+    for attr in &input.attrs {
+        if attr.path().is_ident("model") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("unique") || meta.path.is_ident("index") {
+                    let mut keys = Vec::new();
+                    let mut included = BTreeSet::new();
+                    meta.parse_nested_meta(|part| {
+                        let key = part.path.require_ident()?;
+                        if !has_field(key) {
+                            return Err(part.error("unknown model field"));
+                        }
+                        keys.push(option_name(&part, &mut included)?);
+                        Ok(())
+                    })?;
+                    if keys.is_empty() {
+                        return Err(meta.error("select at least one model field"));
+                    }
+                    let out = if meta.path.is_ident("unique") {
+                        &mut unique
+                    } else {
+                        &mut indexes
+                    };
+                    if out.contains(&keys) {
+                        return Err(meta.error("duplicate key definition"));
+                    }
+                    out.push(keys);
+                    return Ok(());
+                }
+                match option_name(&meta, &mut seen)?.as_str() {
+                    "name" => name = Some(meta.value()?.parse::<LitStr>()?),
+                    "table" => table = Some(meta.value()?.parse::<LitStr>()?),
+                    "crate" => path = Some(meta.value()?.parse::<LitStr>()?.parse()?),
+                    "scope" => {
+                        let field: Ident = meta.value()?.parse()?;
+                        if !has_field(&field) {
+                            return Err(Error::new_spanned(field, "unknown scope field"));
+                        }
+                        scope = Some(field);
+                    }
+                    "audit" => {
+                        let value = meta.value()?.parse::<Ident>()?;
+                        if value != "Required" {
+                            return Err(Error::new_spanned(value, "expected audit = Required"));
+                        }
+                        audit = true;
+                    }
+                    _ => return Err(meta.error("unsupported model option")),
+                }
+                Ok(())
+            })?;
+        } else if attr.path().is_ident("schema") {
+            if schema.is_some() {
+                return Err(Error::new_spanned(attr, "duplicate schema"));
+            }
+            schema = Some(selections(attr)?);
+        }
+    }
+
+    let name = name.ok_or_else(|| {
+        Error::new_spanned(
+            model,
+            "missing #[model(name = \"app.Model\", table = \"...\")]",
+        )
+    })?;
+    let table = table.ok_or_else(|| Error::new_spanned(model, "missing model table"))?;
+    if !table
+        .value()
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        || table.value().is_empty()
+    {
+        return Err(Error::new_spanned(
+            table,
+            "expected a nonempty ASCII table identifier",
+        ));
+    }
+    let rt = runtime(path)?;
+    let mut descriptors = Vec::new();
+    let mut handles = Vec::new();
+    let mut columns = Vec::new();
+    let mut read = Vec::new();
+    let mut values = Vec::new();
+    let mut revisions = Vec::new();
+    let mut checks = Vec::new();
+    let mut create_fields = Vec::new();
+    let mut patch_fields = Vec::new();
+    let mut create_assign = Vec::new();
+    let mut patch_assign = Vec::new();
+    let mut constants = BTreeSet::new();
+    // Checks and generated input types live outside the model impl. Resolve
+    // Self there to its declaring type, including Key<Self> and Ref<Self>.
+    struct ModelType<'a>(&'a Ident);
+    impl syn::visit_mut::VisitMut for ModelType<'_> {
+        fn visit_path_mut(&mut self, path: &mut syn::Path) {
+            if let Some(first) = path.segments.first_mut()
+                && first.ident == "Self"
+            {
+                first.ident = self.0.clone();
+            }
+            syn::visit_mut::visit_path_mut(self, path)
+        }
+    }
+    let mut has_id = false;
+    for (index, field) in fields.named.iter().enumerate() {
+        let ident = field.ident.as_ref().expect("named field");
+        let mut concrete = field.ty.clone();
+        syn::visit_mut::VisitMut::visit_type_mut(&mut ModelType(model), &mut concrete);
+        let ty = &concrete;
+        let key = ident.to_string();
+        if !key.is_ascii() || key.starts_with("r#") {
+            return Err(Error::new_spanned(
+                ident,
+                "use a plain ASCII field identifier",
+            ));
+        }
+        let handle = format_ident!("{}", key.to_ascii_uppercase());
+        if !constants.insert(handle.to_string()) {
+            return Err(Error::new_spanned(ident, "duplicate column handle"));
+        }
+        let Column {
+            label,
+            max_len,
+            min,
+            unique,
+            multiline,
+            from_actor,
+            default,
+            on_delete,
+            private,
+        } = Column::parse(field)?;
+        let selected = schema.as_mut().and_then(|s| s.remove(&key)).map(|(_, s)| s);
+        if private && selected.is_some() {
+            return Err(Error::new_spanned(
+                ident,
+                "private field cannot appear in a schema",
+            ));
+        }
+        let exposed = selected.is_some();
+        let Selection {
+            read_only,
+            write_only,
+            create_only,
+            update_only,
+            related,
+        } = selected.unwrap_or_default();
+        let related: Vec<_> = related.iter().map(Ident::to_string).collect();
+        let label = label.unwrap_or_else(|| LitStr::new(&key, ident.span()));
+        let is_id = ident == "id";
+        has_id |= is_id;
+        let is_revision = matches!(ty,Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident=="Revision"));
+        let is_scope = scope.as_ref() == Some(ident);
+        let server = is_id || is_revision || from_actor || is_scope || !related.is_empty();
+        if server && (write_only || create_only || update_only) {
+            return Err(Error::new_spanned(
+                ident,
+                "server-managed fields cannot be writable",
+            ));
+        }
+        let writable = !server && !private && (schema.is_none() || exposed) && !read_only;
+        let create = writable && !update_only;
+        let update = writable && !create_only;
+        if create {
+            create_fields.push(quote!(pub #ident: #ty));
+            create_assign.push(quote!(#model::#handle.set(self.#ident)));
+        }
+        if update {
+            patch_fields.push(quote!(pub #ident: #rt::Change<#ty>));
+            patch_assign.push(quote! {
+                if let #rt::Change::Set(value) = self.#ident {
+                    changes.push(#model::#handle.set(value));
+                }
+            });
+        }
+
+        let store = quote!(<#ty as #rt::Store>);
+        let column = quote! {
+            if matches!(#store::KIND,#rt::Kind::Ref) { concat!(#key,"_id") } else { #key }
+        };
+        let text_options = multiline || max_len.is_some();
+        let has_default = default.is_some();
+        let has_min = min.is_some();
+        let has_relation = !related.is_empty() || from_actor || on_delete.is_some();
+        let set_null = on_delete.as_ref().is_some_and(|id| id == "SetNull");
+        let has_delete = on_delete.is_some();
+        checks.push(quote_spanned! {ty.span()=>
+            const _: () = {
+                assert!(#is_id == matches!(#store::KIND,#rt::Kind::Key), "only id may be Key<Self>");
+                assert!(!#text_options || matches!(#store::KIND,#rt::Kind::Text), "max_len and multiline require text");
+                assert!(!#has_min || matches!(#store::KIND,#rt::Kind::Integer), "min requires an integer field");
+                assert!(!#is_scope || (matches!(#store::KIND,#rt::Kind::Ref) && !#store::NULLABLE && !#from_actor), "scope requires a non-null reference supplied by the transaction");
+                assert!(!#has_default || matches!(#store::KIND,#rt::Kind::Bool), "boolean default requires bool");
+                assert!(!#has_relation || matches!(#store::KIND,#rt::Kind::Ref), "relation options require Ref<T>");
+                assert!(#has_delete || !matches!(#store::KIND,#rt::Kind::Ref), "Ref<T> requires on_delete");
+                assert!(!#set_null || #store::NULLABLE, "SetNull requires Option<Ref<T>>");
+                assert!(!matches!(#store::KIND,#rt::Kind::Revision) || !#store::NULLABLE, "Revision cannot be nullable");
+            };
+        });
+        let min = min.map_or(quote!(None), |n| quote!(Some(#n)));
+        let max_len = max_len.map_or(quote!(None), |n| quote!(Some(#n)));
+        let default = default.map_or(quote!(None), |b| quote!(Some(#b)));
+        let on_delete =
+            on_delete.map_or(quote!(None), |action| quote!(Some(#rt::OnDelete::#action)));
+        descriptors.push(quote! {
+            #rt::Field {
+                name:#key, column:#column, kind:#store::KIND, nullable:#store::NULLABLE,
+                unique:#unique, default:#default, max_len:#max_len, min:#min, target:#store::TARGET,
+                target_columns:#store::TARGET_COLUMNS, on_delete:#on_delete, from_actor:#from_actor,
+                label:#label, multiline:#multiline, readable:#exposed && !#write_only,
+                create:#exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision),
+                update:#exposed && #update && !matches!(#store::KIND,#rt::Kind::Revision),
+                related:&[#(#related),*],
+            }
+        });
+        if !private && !write_only && (schema.is_none() || exposed) {
+            columns.push(column);
+        }
+        handles.push(quote! {
+            pub const #handle: #rt::Column<Self,#ty> =
+                #rt::Column::__new(&<Self as #rt::Model>::FIELDS[#index]);
+        });
+        read.push(quote_spanned! {ty.span()=>
+            #ident: #store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?
+        });
+        values.push(quote!(#key => #store::json(&self.#ident)));
+        revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
+    }
+
+    if !has_id {
+        return Err(Error::new_spanned(model, "missing id: Key<Self>"));
+    }
+    if let Some((key, (span, _))) = schema.as_ref().and_then(|s| s.first_key_value()) {
+        return Err(Error::new(*span, format!("unknown schema field `{key}`")));
+    }
+    let scope = scope.map_or(quote!(None), |name| quote!(Some(stringify!(#name))));
+    let unique = unique.iter().map(|names| quote!(&[#(#names),*]));
+    let indexes = indexes.iter().map(|names| quote!(&[#(#names),*]));
+    let create = format_ident!("{}Create", model);
+    let patch = format_ident!("{}Patch", model);
+    Ok(quote! {
+        #(#checks)*
+        impl #rt::Entity for #model {
+            const TABLE: &'static str = #table;
+            const COLUMNS: &'static [&'static str] = &[#(#columns),*];
+        }
+        impl #rt::Model for #model {
+            const NAME: &'static str = #name;
+            const RUST_NAME: &'static str = stringify!(#model);
+            const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
+            const AUDIT_REQUIRED: bool = #audit;
+            const SCOPE: Option<&'static str> = #scope;
+            const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
+            const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
+            fn id(&self) -> #rt::Key<Self> { self.id }
+            fn revision(&self) -> Option<#rt::Revision> { None #(#revisions)* }
+            fn value(&self, field: &#rt::Field) -> #rt::Json {
+                match field.name { #(#values,)* _ => #rt::Json::Null }
+            }
+            fn decode(row: &#rt::Row) -> #rt::Result<Self> {
+                Ok(Self { #(#read),* })
+            }
+        }
+        impl #model { #(#handles)* }
+
+        #vis struct #create { #(#create_fields),* }
+        impl #create {
+            pub fn into_assignments(self) -> Vec<#rt::Assignment<#model>> {
+                vec![#(#create_assign),*]
+            }
+        }
+        #[derive(Default)]
+        #vis struct #patch { #(#patch_fields),* }
+        impl #patch {
+            pub fn into_assignments(self) -> Vec<#rt::Assignment<#model>> {
+                let mut changes = Vec::new();
+                #(#patch_assign)*
+                changes
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_point_at_the_declaration_that_needs_repair() {
+        let source = r#"#[model(name = "catalog.Tag", table = "catalog_tag", crate = "cloud")]
+#[schema(fields(id, name))]
+struct Tag {
+    id: Key<Tag>,
+    #[column(max_len = 0)]
+    name: String,
+}"#;
+        for (input, offending) in [
+            (source.to_owned(), "0"),
+            (
+                source.replace("max_len = 0", "max_lenght = 4"),
+                "max_lenght",
+            ),
+            (
+                source
+                    .replace("max_len = 0", "unique")
+                    .replace("id, name", "id, missing"),
+                "missing",
+            ),
+            (
+                source
+                    .replace("max_len = 0", "unique")
+                    .replace("id, name", "id, name(read_only, write_only)"),
+                "name(read_only",
+            ),
+        ] {
+            let error = expand(syn::parse_str(&input).unwrap()).unwrap_err();
+            let start = error.span().start();
+            let offset = input.find(offending).unwrap();
+            let expected_line = input[..offset].lines().count();
+            let expected_column = input[..offset].rsplit('\n').next().unwrap().len();
+            assert_eq!(
+                (start.line, start.column),
+                (expected_line, expected_column),
+                "{error}"
+            );
+        }
+    }
+}

@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% set section = "admin" %}
+{% block title %}{{ heading or t("admin") }}{% endblock %}
+{% block main %}
+<div class="page-head">
+  <h1>{{ heading or t("admin") }}</h1>
+  {% if urls.add %}<a class="button" href="{{ urls.add|local_url }}">{{ ui.icon("pen") }}{{ t("add") }}</a>{% endif %}
+</div>
+{% if results %}
+<section class="receipt" role="status" aria-labelledby="receipt-title">
+  <h2 id="receipt-title">
+    {% if publishing and not generic %}{{ t("publishing_results") }}
+    {% else %}{{ t("action_results") }}{% if action_label %} · {{ action_label }}{% endif %}
+    {% endif %}
+  </h2>
+  <ul>
+    {% for result in results %}
+    {% set current = items|selectattr("id", "equalto", result.id)|first %}
+    <li data-id="{{ result.id }}" data-code="{{ result.code }}">
+      <strong>#{{ result.id }}</strong>
+      <span>{{ result.message or t(result.code) }}</span>
+      {% if result.code == 'stale_version' and current and current.edit_url %}
+      <a href="{{ current.edit_url|local_url }}">{{ t("reload") }}<span class="sr-only"> #{{ result.id }}</span></a>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% set filtered = q or filter_value is boolean or filter_value in ['true', 'false'] %}
+{% if searchable or filter_name or (draft_count is number and not generic) %}
+<div class="tools">
+  {% if draft_count is number and not generic %}<span class="count">{{ t("drafts") }} <strong>{{ draft_count }}</strong></span>{% endif %}
+  {% if filtered %}<a href="{{ urls.admin|local_url }}">{{ t("clear") }}</a>{% endif %}
+  {{ ui.search(urls.admin) }}
+</div>
+{% endif %}
+{% if items %}
+{% set bulk = urls.bulk and items|selectattr("selectable") %}
+{% set standard = not generic and columns and columns|map(attribute="name")|list == ['title', 'author', 'published'] %}
+{% set actions = items|selectattr("edit_url") or items|selectattr("action_url") or not columns %}
+<table class="records {{ 'standard' if standard else 'custom' }}">
+  <caption class="sr-only">{{ heading or t("admin") }}</caption>
+  <thead>
+    <tr>
+      {% if bulk %}<th scope="col" class="selection"><span class="sr-only">{{ t("select") }}</span></th>{% endif %}
+      {% for column in columns %}
+      <th scope="col">{{ field_label(column.name, column.label) }}</th>
+      {% endfor %}
+      {% if actions %}<th scope="col" class="end"><span class="sr-only">{{ t("actions") }}</span></th>{% endif %}
+    </tr>
+  </thead>
+  <tbody>
+    {% for item in items %}
+    <tr>
+      {% if bulk %}
+      <td class="selection">
+        {% if item.selectable %}
+        <label>
+          <input type="checkbox" form="bulk" name="selected" value="{{ item.id }}:{{ item.version }}">
+          <span class="sr-only">{{ t("select") }} #{{ item.id }}</span>
+        </label>
+        {% endif %}
+      </td>
+      {% endif %}
+      {% for column in columns %}
+      {% set field = item.display_fields|selectattr("name", "equalto", column.name)|first %}
+      {% if loop.first %}<th scope="row" class="record">
+      {% else %}<td class="cell{% if standard %} {{ 'owner' if column.name == 'author' else 'state' }}{% endif %}">
+      {% endif %}
+        {% if not standard %}<span class="column-label" aria-hidden="true">{{ field_label(column.name, column.label) }}</span>{% endif %}
+        {% if loop.first and (item.detail_url or item.edit_url) %}
+        <a href="{{ (item.detail_url or item.edit_url)|local_url }}">{{ ui.field_value(field) }}</a>
+        {% else %}{{ ui.field_value(field) }}{% endif %}
+      {% if loop.first %}</th>{% else %}</td>{% endif %}
+      {% endfor %}
+      {% if actions %}
+      <td class="end">
+        <div class="actions">
+          {% if not columns and item.detail_url %}<a href="{{ item.detail_url|local_url }}">{{ t("view") }} #{{ item.id }}</a>{% endif %}
+          {% if item.edit_url %}<a href="{{ item.edit_url|local_url }}">{{ t("edit") }}<span class="sr-only"> #{{ item.id }}</span></a>{% endif %}
+          {{ ui.action(item) }}
+        </div>
+      </td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% if bulk %}
+<form id="bulk" class="bulk" method="post" action="{{ urls.bulk|local_url }}">
+  {{ ui.csrf_input() }}
+  <span>{{ t("select_drafts" if publishing and not generic else "select_records") }}</span>
+  <button class="button" type="submit">{{ ui.action_name(true) }}</button>
+</form>
+{% endif %}
+{% else %}
+<p class="empty">{{ t("no_results") if filtered or prev_url else t("empty_title") }}</p>
+{% endif %}
+{{ ui.pager() }}
+{% endblock %}

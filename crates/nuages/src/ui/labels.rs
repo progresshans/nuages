@@ -1,0 +1,271 @@
+use minijinja::State;
+
+fn english(state: &State<'_, '_>) -> bool {
+    state
+        .lookup("lang")
+        .is_some_and(|v| v.as_str() == Some("en"))
+}
+
+fn generic(state: &State<'_, '_>) -> bool {
+    state.lookup("generic").is_some_and(|v| v.is_true())
+}
+
+/// Only the editorial layout gives built-in meanings to article fields.
+/// Generic resources can freely name a field after an action or status.
+pub(super) fn field_label(state: &State<'_, '_>, name: &str, label: Option<&str>) -> String {
+    label_for(name, label, english(state), generic(state))
+}
+
+pub(super) fn label_for(name: &str, label: Option<&str>, en: bool, generic: bool) -> String {
+    let label = label.filter(|value| !value.is_empty() && *value != name);
+    if generic {
+        let default = match name {
+            "id" | "name" | "username" | "email" | "version" => text(name, en),
+            _ => name,
+        };
+        return label.unwrap_or(default).to_owned();
+    }
+    if let Some(custom) = label
+        && custom != text(name, !en)
+    {
+        return custom.to_owned();
+    }
+    text(if name == "published" { "status" } else { name }, en).to_owned()
+}
+
+pub(super) fn translate(state: &State<'_, '_>, key: &str) -> String {
+    let en = english(state);
+    if !generic(state) {
+        return text(key, en).to_owned();
+    }
+    let (ko, english) = match key {
+        "posts" | "latest" => ("목록", "Records"),
+        "admin" => ("항목 관리", "Manage records"),
+        "new" | "add" => ("항목 추가", "Add record"),
+        "edit" | "change" => ("수정", "Edit"),
+        "delete" => ("항목 삭제", "Delete record"),
+        "delete_warning" => (
+            "삭제한 항목은 복구할 수 없습니다.",
+            "This permanently deletes the record.",
+        ),
+        "save_draft" => ("저장", "Save"),
+        "back" => ("목록으로", "Back to list"),
+        "empty_title" => ("아직 항목이 없습니다", "No records yet"),
+        "empty_start" => ("첫 항목을 추가해 보세요.", "Add the first record."),
+        "cover" => ("첨부 이미지", "Attached image"),
+        "attach" => ("이미지 첨부", "Attach image"),
+        "replace" => ("이미지 교체", "Replace image"),
+        "remove_confirm" => ("이미지 삭제 확인", "Confirm image removal"),
+        "separate_save" => (
+            "이미지를 변경하기 전에 수정 내용을 저장하세요.",
+            "Save your changes before updating the image.",
+        ),
+        "reload" => ("최신 항목 보기", "View latest record"),
+        "no_results" => ("조건에 맞는 항목이 없습니다", "No matching records"),
+        "stale_version" => (
+            "항목이 변경되었습니다. 최신 내용을 확인하세요.",
+            "The record has changed. Check the latest version.",
+        ),
+        _ => return text(key, en).to_owned(),
+    };
+    if en {
+        english.to_owned()
+    } else {
+        ko.to_owned()
+    }
+}
+
+fn text(key: &str, english: bool) -> &str {
+    let (ko, en) = match key {
+        "skip" => ("본문 바로가기", "Skip to content"),
+        "navigation" => ("주 메뉴", "Main navigation"),
+        "posts" => ("게시글", "Posts"),
+        "latest" => ("최근 게시글", "Latest posts"),
+        "admin" => ("글 관리", "Manage posts"),
+        "login" => ("로그인", "Sign in"),
+        "logout" => ("로그아웃", "Sign out"),
+        "signup" => ("회원가입", "Create account"),
+        "new" => ("새 글 쓰기", "Write a post"),
+        "edit" => ("글 수정", "Edit post"),
+        "add" => ("글 추가", "Add post"),
+        "change" => ("글 검토 및 수정", "Review and edit"),
+        "delete" => ("글 삭제", "Delete post"),
+        "delete_warning" => (
+            "삭제하면 이 글을 복구할 수 없습니다.",
+            "This permanently deletes the post.",
+        ),
+        "delete_confirm" => ("영구 삭제", "Delete permanently"),
+        "save" => ("변경 사항 저장", "Save changes"),
+        "save_draft" => ("초안 저장", "Save draft"),
+        "draft_hint" => (
+            "초안은 작성자와 검토자만 볼 수 있습니다.",
+            "Only you and reviewers can read your draft.",
+        ),
+        "cancel" => ("취소", "Cancel"),
+        "back" => ("목록으로", "Back to posts"),
+        "search" => ("검색", "Search"),
+        "search_title" => ("제목으로 검색", "Search by title"),
+        "clear" => ("검색 조건 초기화", "Clear search"),
+        "yes" => ("예", "Yes"),
+        "no" => ("아니요", "No"),
+        "all_values" => ("전체", "All"),
+        "empty_value" => ("값 없음", "No value"),
+        "actions" => ("작업", "Actions"),
+        "view" => ("보기", "View"),
+        "all" => ("모든 상태", "All statuses"),
+        "status" => ("게시 상태", "Status"),
+        "draft" => ("초안", "Draft"),
+        "drafts" => ("초안", "Drafts"),
+        "published" => ("게시됨", "Published"),
+        "publish" => ("게시 승인", "Publish"),
+        "publish_selected" => ("선택한 초안 게시", "Publish selected"),
+        "run" => ("실행", "Run"),
+        "run_selected" => ("선택 항목 실행", "Run on selected records"),
+        "selected" => ("선택한 항목", "Selected records"),
+        "select_records" => (
+            "작업할 항목을 선택하세요.",
+            "Select records for this action.",
+        ),
+        "action_results" => ("작업 결과", "Action results"),
+        "completed" => ("처리 완료", "Completed"),
+        "select" => ("선택", "Select"),
+        "select_drafts" => ("게시할 초안을 선택하세요.", "Select drafts to publish."),
+        "publishing_results" => ("게시 처리 결과", "Publishing results"),
+        "version" => ("버전", "Version"),
+        "empty_title" => ("아직 게시글이 없습니다", "No posts yet"),
+        "empty_start" => (
+            "첫 글을 초안으로 저장해 보세요.",
+            "Start by saving your first draft.",
+        ),
+        "login_write" => ("로그인하고 글 쓰기", "Sign in to write"),
+        "empty_login" => (
+            "로그인하면 첫 글을 쓸 수 있습니다.",
+            "Sign in to write the first post.",
+        ),
+        "no_results" => ("조건에 맞는 글이 없습니다", "No matching posts"),
+        "page" => ("페이지", "Page"),
+        "prev" => ("이전", "Previous"),
+        "next" => ("다음", "Next"),
+        "title" => ("제목", "Title"),
+        "name" => ("이름", "Name"),
+        "id" => ("ID", "ID"),
+        "content" => ("본문", "Content"),
+        "author" => ("작성자", "Author"),
+        "review_note" => ("검토 메모", "Review note"),
+        "cover" => ("대표 이미지", "Cover image"),
+        "attach" => ("대표 이미지 추가", "Add cover image"),
+        "replace" => ("대표 이미지 교체", "Replace cover image"),
+        "file" => ("이미지 선택", "Choose an image"),
+        "file_hint" => (
+            "JPEG 또는 PNG 한 장을 선택하세요.",
+            "Choose one JPEG or PNG image.",
+        ),
+        "separate_save" => (
+            "글 수정 내용은 먼저 저장하세요.",
+            "Save text changes before updating the image.",
+        ),
+        "upload" => ("이미지 저장", "Save image"),
+        "remove" => ("이미지 삭제", "Remove image"),
+        "remove_confirm" => ("대표 이미지 삭제 확인", "Confirm removal"),
+        "username" => ("사용자 이름", "Username"),
+        "password" => ("비밀번호", "Password"),
+        "password_confirm" => ("비밀번호 확인", "Confirm password"),
+        "new_password" => ("새 비밀번호", "New password"),
+        "email" => ("이메일", "Email"),
+        "reset" => ("비밀번호 찾기", "Forgot password"),
+        "confirm" => ("새 비밀번호 설정", "Set a new password"),
+        "send_reset" => ("재설정 링크 요청", "Request a reset link"),
+        "reset_help" => (
+            "등록된 복구 주소가 있으면 비밀번호 재설정 링크를 보내 드립니다.",
+            "If a recovery address is on file, we’ll send a link to reset your password.",
+        ),
+        "confirm_help" => (
+            "비밀번호를 바꾸면 모든 기기에서 로그아웃됩니다.",
+            "Changing your password signs you out on all devices.",
+        ),
+        "forgot" => ("비밀번호를 잊으셨나요?", "Forgot your password?"),
+        "have_account" => ("이미 계정이 있나요?", "Already have an account?"),
+        "need_account" => ("처음 방문하셨나요?", "New here?"),
+        "back_login" => ("로그인으로 돌아가기", "Back to sign in"),
+        "optional" => ("선택 사항", "Optional"),
+        "error" => (
+            "요청을 처리하지 못했습니다",
+            "We couldn’t complete your request",
+        ),
+        "request_id" => ("요청 ID", "Request ID"),
+        "validation_failed" => ("입력 내용을 확인하세요.", "Check the following fields."),
+        "required" | "blank" => ("필수 항목입니다.", "This field is required."),
+        "too_long" => (
+            "입력할 수 있는 길이를 초과했습니다.",
+            "This entry is too long.",
+        ),
+        "invalid_type" | "invalid_value" => ("올바른 값을 입력하세요.", "Enter a valid value."),
+        "unknown_field" => ("허용되지 않은 항목입니다.", "This field is not accepted."),
+        "invalid_version" => (
+            "최신 버전을 확인하고 다시 시도하세요.",
+            "Check the latest version and try again.",
+        ),
+        "empty_change" => ("변경할 내용을 입력하세요.", "Enter a change to save."),
+        "invalid_image" => (
+            "읽을 수 있는 JPEG 또는 PNG 파일을 선택하세요.",
+            "Choose a valid JPEG or PNG image.",
+        ),
+        "image_limit" => (
+            "더 작은 크기의 이미지를 선택하세요.",
+            "Choose an image with smaller dimensions.",
+        ),
+        "image_output_limit" => (
+            "이미지 변환 후 용량이 제한을 초과했습니다.",
+            "The converted image exceeds the size limit.",
+        ),
+        "invalid_request" => ("요청 형식을 확인하세요.", "Check the request format."),
+        "login_required" => ("로그인이 필요합니다.", "Sign in to continue."),
+        "forbidden" => (
+            "이 작업을 할 권한이 없습니다.",
+            "You don’t have permission to do that.",
+        ),
+        "csrf_failed" => (
+            "페이지를 새로 열고 다시 시도하세요.",
+            "Open the page again and retry.",
+        ),
+        "not_found" => ("페이지를 찾을 수 없습니다.", "Page not found."),
+        "method_not_allowed" => (
+            "지원하지 않는 요청 방식입니다.",
+            "That request method is not supported.",
+        ),
+        "request_timeout" => ("요청 시간이 초과되었습니다.", "The request timed out."),
+        "constraint" => (
+            "연결된 데이터와 충돌합니다.",
+            "This change conflicts with related data.",
+        ),
+        "duplicate" => ("이미 사용 중인 값입니다.", "This value is already in use."),
+        "stale_version" => (
+            "글이 변경되었습니다. 최신 내용을 확인하세요.",
+            "The post has changed. Check the latest version.",
+        ),
+        "reload" => ("최신 내용 보기", "View latest version"),
+        "body_limit" => (
+            "요청 크기가 제한을 초과했습니다.",
+            "The request exceeds the size limit.",
+        ),
+        "unsupported_media" => ("지원하지 않는 형식입니다.", "This format is not supported."),
+        "rate_limited" => (
+            "시도 횟수를 초과했습니다. 잠시 후 다시 시도하세요.",
+            "Too many attempts. Try again later.",
+        ),
+        "internal" => (
+            "요청 처리 중 문제가 발생했습니다.",
+            "Something went wrong while processing the request.",
+        ),
+        "commit_unknown" => (
+            "저장 여부를 확인한 후 다시 시도하세요.",
+            "Check whether the change was saved before trying again.",
+        ),
+        "unavailable" => (
+            "일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요.",
+            "Temporarily unavailable. Try again later.",
+        ),
+        _ => return crate::auth::message(key, !english).unwrap_or(key),
+    };
+    if english { en } else { ko }
+}

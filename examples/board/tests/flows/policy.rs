@@ -1,0 +1,268 @@
+//! Boundary tests for the assembled app. Raw SQL here observes state and
+//! injects one audit failure; every user operation goes through the router.
+use nuages::{Application, Client, Error, Project, Result};
+use serde_json::{Value, json};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use tempfile::TempDir;
+
+const PASSWORD: &str = "paper plane over the valley";
+
+struct Fixture {
+    _dir: TempDir,
+    project: Project,
+    app: Application,
+    db: SqliteConnection,
+}
+
+impl Fixture {
+    async fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let project = board_app::app().project(dir.path())?;
+        project.migrations().make()?;
+        project.migration_command("apply").await?;
+        let app = project.start().await?;
+        let db = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new().filename(project.database_path().expect("local SQLite")),
+        )
+        .await?;
+        Ok(Self {
+            _dir: dir,
+            project,
+            app,
+            db,
+        })
+    }
+    async fn account(&self, name: &str, staff: bool, permission: bool) -> Result<Client> {
+        let auth = self.app.auth()?;
+        let user = auth.create_user(name, PASSWORD).await?;
+        if staff {
+            auth.set_staff(user.id, true).await?;
+        }
+        if permission {
+            auth.set_permission("editors", "board.publish", true)
+                .await?;
+            auth.set_membership(user.id, "editors", true).await?;
+        }
+        self.login(name).await
+    }
+    async fn login(&self, name: &str) -> Result<Client> {
+        let mut c = self.app.client();
+        c.post_json(
+            "/api/auth/login/",
+            json!({"username":name,"password":PASSWORD}),
+        )
+        .await?
+        .expect_status(200);
+        Ok(c)
+    }
+}
+
+async fn draft(c: &mut Client, title: &str) -> Result<Value> {
+    c.post_json(
+        "/api/articles/",
+        json!({"title":title,"content":"draft text"}),
+    )
+    .await?
+    .expect_status(201)
+    .json()
+}
+
+#[tokio::test]
+async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<()> {
+    let mut f = Fixture::new().await?;
+    let mut writer = f.account("author", false, false).await?;
+    let mut other = f.account("visitor", true, false).await?;
+    let mut reviewer = f.account("reviewer", false, true).await?;
+    let item = draft(&mut writer, "100%_완료").await?;
+    let id = item["id"].as_str().unwrap();
+    let url = format!("/api/articles/{id}/");
+    let publish = format!("{url}publish/");
+    #[cfg(feature = "html")]
+    for client in [&mut reviewer, &mut other] {
+        client.get("/admin/articles/").await?.expect_status(403);
+    }
+    other.get(&url).await?.expect_status(404);
+    other
+        .patch_json(&url, json!({"version":1,"title":"new"}))
+        .await?
+        .expect_status(404);
+    for path in ["/api/articles/", "/api/articles/?q=100", "/api/mine/"] {
+        assert_eq!(other.get(path).await?.json()?["items"], json!([]));
+    }
+    writer
+        .post_json(
+            "/api/articles/",
+            json!({"title":"shadow","content":"text","author_id":1}),
+        )
+        .await?
+        .expect_status(403);
+    writer
+        .patch_json(
+            &url,
+            json!({"version":1,"title":"bad","review_note":"secret"}),
+        )
+        .await?
+        .expect_status(403);
+    writer
+        .post_json(&publish, json!({"version":1}))
+        .await?
+        .expect_status(403);
+    writer
+        .patch_json(&url, json!({"title":"missing revision"}))
+        .await?
+        .expect_status(422);
+    assert_eq!(writer.get(&url).await?.json()?, item);
+    assert_eq!(writer.get("/api/cards/").await?.json()?["items"], json!([]));
+    assert_eq!(
+        writer.get("/api/mine/").await?.json()?["items"],
+        json!([item])
+    );
+    draft(&mut writer, "1000x완료").await?;
+    assert_eq!(
+        writer.get("/api/articles/?q=%25_").await?.json()?["items"],
+        json!([item])
+    );
+    writer
+        .get("/api/articles/?sort=review_note")
+        .await?
+        .expect_status(400);
+    let edit = reviewer
+        .patch_json(&url, json!({"version":1,"review_note":"private text"}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(edit["version"], 2);
+    assert_eq!(edit["review_note"], "private text");
+    assert!(writer.get(&url).await?.json()?.get("review_note").is_none());
+    let visible = reviewer
+        .post_json(&publish, json!({"version":2}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(visible["version"], 3);
+    assert_eq!(visible["published"], true);
+    writer
+        .patch_json(&url, json!({"version":2,"title":"stale"}))
+        .await?
+        .expect_status(403);
+    let stale = reviewer
+        .patch_json(&url, json!({"version":2,"title":"stale"}))
+        .await?;
+    assert_eq!(stale.expect_status(409).json()?["code"], "stale_version");
+    let mut guest = f.app.client();
+    let public = guest.get(&url).await?.expect_status(200).json()?;
+    assert!(public.get("review_note").is_none());
+    let cards = guest.get("/api/cards/").await?.expect_status(200).json()?;
+    assert_eq!(
+        cards["items"],
+        json!([{"id":id,"title":"100%_완료","author":public["author"]}])
+    );
+    guest
+        .post_json("/api/cards/", json!({}))
+        .await?
+        .expect_status(405);
+    let description = f.project.describe();
+    let card = &description["paths"]["/api/cards/{id}/"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"]["properties"];
+    assert!(
+        card.get("content").is_none()
+            && card.get("review_note").is_none()
+            && card.get("title").is_some()
+    );
+    let events: Vec<String> = sqlx::query_scalar("SELECT changed_fields FROM nuages_audit")
+        .fetch_all(&mut f.db)
+        .await?;
+    assert!(!events.iter().any(|s| s.contains("private text")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_audit_unwinds_publish_and_pending_job_before_retry_and_restart() -> Result<()> {
+    let mut f = Fixture::new().await?;
+    let mut editor = f.account("staff", true, true).await?;
+    let item = draft(&mut editor, "draft").await?;
+    let url = format!("/api/articles/{}/", item["id"].as_str().unwrap());
+    let action = format!("{url}publish/");
+    sqlx::raw_sql(
+        "CREATE TRIGGER break_audit BEFORE INSERT ON nuages_audit
+        WHEN NEW.action='board.publish' BEGIN SELECT RAISE(ABORT, 'do not expose this'); END;",
+    )
+    .execute(&mut f.db)
+    .await?;
+    let failed = editor
+        .post_json(&action, json!({"version":1}))
+        .await?
+        .expect_status(500);
+    assert!(!failed.text()?.contains("do not expose"));
+    assert_eq!(editor.get(&url).await?.json()?, item);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM nuages_outbox")
+            .fetch_one(&mut f.db)
+            .await?,
+        0
+    );
+    sqlx::query("DROP TRIGGER break_audit")
+        .execute(&mut f.db)
+        .await?;
+    let posted = editor
+        .post_json(&action, json!({"version":1}))
+        .await?
+        .expect_status(200);
+    let correlation = posted.header("x-request-id").unwrap().to_owned();
+    let audits = sqlx::query_as::<_, (String, i64)>(
+        "SELECT request_id,version FROM nuages_audit WHERE action='board.publish'",
+    )
+    .fetch_all(&mut f.db)
+    .await?;
+    assert_eq!(audits, vec![(correlation, 2)]);
+    f.db.close().await?;
+    f.app.close().await;
+    let reopened = f.project.start().await?;
+    let jobs = reopened.jobs().ok_or(Error::Internal)?;
+    assert!(jobs.deliver_one().await?);
+    assert!(!jobs.deliver_one().await?);
+    assert_eq!(jobs.notifications().await?.len(), 1);
+    let public = reopened
+        .client()
+        .get(&url)
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(public["version"], 2);
+    assert_eq!(public["published"], true);
+    reopened.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_sessions_cannot_overwrite_the_same_revision() -> Result<()> {
+    let mut f = Fixture::new().await?;
+    let mut a = f.account("writer", false, false).await?;
+    let mut b = f.login("writer").await?;
+    let first = draft(&mut a, "initial").await?;
+    let url = format!("/api/articles/{}/", first["id"].as_str().unwrap());
+    let (left, right) = tokio::join!(
+        a.patch_json(&url, json!({"title":"left","version":1})),
+        b.patch_json(&url, json!({"title":"right","version":1})),
+    );
+    let mut statuses = [left?.status(), right?.status()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+    let current = a.get(&url).await?.json()?;
+    assert_eq!(current["version"], 2);
+    assert_eq!(current["content"], "draft text");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM nuages_audit WHERE action='edit'")
+            .fetch_one(&mut f.db)
+            .await?,
+        1
+    );
+    a.delete(&format!("{url}?version=1"))
+        .await?
+        .expect_status(409);
+    b.delete(&format!("{url}?version=2"))
+        .await?
+        .expect_status(204);
+    a.get(&url).await?.expect_status(404);
+    Ok(())
+}

@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% set account = kind in ['login', 'signup', 'reset', 'confirm'] %}
+{% set admin = kind in ['add', 'change'] %}
+{% set section = "admin" if admin else "form" %}
+{% set back_url = cancel_url or (urls.admin if admin else (article.detail_url if article and article.detail_url else urls.list)) %}
+{% block title %}{{ heading or t(kind) }}{% endblock %}
+{% block main %}
+<div class="{{ 'auth' if account else 'editor' }}">
+  {% if not account and back_url %}
+  <a class="back" href="{{ back_url|local_url }}">{{ ui.icon("back") }}{{ t("admin") if admin else t("posts") }}</a>
+  {% endif %}
+  <h1>{{ heading or t(kind) }}</h1>
+  {% if help %}<p>{{ help }}</p>
+  {% elif kind == 'reset' %}<p>{{ t("reset_help") }}</p>
+  {% elif kind == 'confirm' %}<p>{{ t("confirm_help") }}</p>
+  {% elif kind in ['new', 'add'] and not heading and not generic %}<p>{{ t("draft_hint") }}</p>
+  {% endif %}
+  {% if article and not generic %}
+  <div class="byline">
+    {{ ui.author(article.author) }}{{ ui.status(article.published) }}
+    {% if version %}<small>{{ t("version") }} {{ version }}</small>{% endif %}
+  </div>
+  {% endif %}
+  {{ ui.problems(fields) }}
+  <form method="post" action="{{ action|local_url }}" class="fields">
+    {{ ui.csrf_input(version) }}
+    {% if kind == 'confirm' and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
+    {% include "fields.html" %}
+    {% if kind == 'login' and urls.reset %}<a class="forgot" href="{{ urls.reset|local_url }}">{{ t("forgot") }}</a>{% endif %}
+    <div class="form-actions">
+      <button class="button" type="submit">
+        {% if submit %}{{ submit }}
+        {% elif kind == 'reset' %}{{ t("send_reset") }}
+        {% elif account %}{{ t(kind) }}
+        {% else %}{{ t("save_draft") if kind in ['new', 'add'] else t("save") }}
+        {% endif %}
+      </button>
+      {% if not account and back_url %}<a class="quiet" href="{{ back_url|local_url }}">{{ t("cancel") }}</a>{% endif %}
+    </div>
+  </form>
+  {% if kind == 'login' and urls.signup %}
+  <p class="switch">{{ t("need_account") }} <a href="{{ urls.signup|local_url }}">{{ t("signup") }}</a></p>
+  {% elif kind == 'signup' and urls.login %}
+  <p class="switch">{{ t("have_account") }} <a href="{{ urls.login|local_url }}">{{ t("login") }}</a></p>
+  {% elif account and kind != 'login' and urls.login %}
+  <p class="switch"><a href="{{ urls.login|local_url }}">{{ t("back_login") }}</a></p>
+  {% endif %}
+  {% if article %}{% include "cover.html" %}{% endif %}
+</div>
+{% endblock %}

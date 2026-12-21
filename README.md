@@ -8,69 +8,94 @@ Nuages is an independent, open-source web framework for Rust. Start with a Rust 
 
 Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust 풀스택 웹 프레임워크**다. Rust 구조체에 필드와 관계를 한 번 정의하고, 같은 모델에 폼과 API, 관리 화면을 연결한다. 앱이 커지면 필요한 화면이나 동작만 직접 작성할 수 있도록 설계한다.
 
-> **Design stage** · The design and local database tools are available. The framework and CLI have not been released.
->
-> **설계 단계** · 지금 실행할 수 있는 도구는 저장소의 `./db`다. 아래 Rust 코드와 `nuages` CLI는 목표 API다. 프레임워크 본체, Cargo 패키지, 원격 CI와 릴리스는 아직 없다.
+**Development preview · 0.1.0-dev** · Run Board and Shop on SQLite, PostgreSQL or MySQL from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
 
-[공개 API 예시](docs/API.md) · [구현 로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [제품 결정](docs/DECISIONS.md) · [License](#license)
+**개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
+
+[Board](examples/board) · [Shop](examples/shop/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [로드맵](docs/ROADMAP.md) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+
+## Run your first app
+
+Rust와 Cargo 1.95 이상을 준비하고 이 저장소 루트에서 실행한다. [CLI 설치 안내](crates/nuages-cli/README.md) · [기존 앱 업그레이드](docs/UPGRADING.md) 새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
+
+```sh
+cargo build --locked -p nuages-cli
+export PATH="$PWD/target/debug:$PATH"
+nuages new ../my-board
+cd ../my-board
+nuages migrations make
+nuages migrations plan
+nuages migrations apply
+NUAGES_BIND=127.0.0.1:18787 nuages run
+```
+
+1. [게시판](http://127.0.0.1:18787/)에서 가입하고 로그인한 뒤 초안을 쓴다. [내 글](http://127.0.0.1:18787/api/mine/)과 [공개 카드](http://127.0.0.1:18787/api/cards/)의 차이를 확인한다.
+2. 승인용 계정 `reviewer`를 따로 가입시킨다. 새 터미널에서 생성한 앱 디렉터리로 이동해 `cargo run -- manage staff reviewer board.publish`를 실행한다. 해당 계정을 직원으로 등록하고 `editors` 그룹 전체에 게시 권한을 준다.
+3. `reviewer`로 다시 로그인하고 [관리 화면](http://127.0.0.1:18787/admin/articles/)에서 초안을 승인한다. 로그아웃한 뒤 [게시글 API](http://127.0.0.1:18787/api/articles/)를 열면 승인된 글만 보이고 검토 메모는 보이지 않는다.
+
+일상적인 수정은 앱 디렉터리에서 `nuages run`으로 시작한다. 기본 주소는 `127.0.0.1:8000`이다. 위 주소를 유지하려면 같은 `NUAGES_BIND`를 사용한다. 원격 DB나 Node.js 없이 실행된다. [CLI와 데이터 변경](docs/API.md) · [선택형 React 예제](examples/react/README.md)
 
 ## Start with a model. Build the whole app.
 
-첫 앱은 게시판이다. **작성자가 HTML 폼으로 초안을 저장하고, 직원이 관리 화면에서 승인하면 독자가 JSON API로 글을 읽는다.** 세 경로가 모두 `Article` 모델과 같은 접근 정책을 쓴다.
-
-다음은 [게시판 앱](docs/API.md)의 등록 코드를 줄인 예다. `Article`에는 모델과 접근 정책이, `publish`에는 게시 승인 절차가 정의되어 있다.
+[Article](examples/board/src/articles.rs)의 필드와 권한 규칙을 [앱](examples/board/src/lib.rs)에 연결한다. 다음은 전체 등록 코드에서 검색·이미지·알림 등의 선택 기능을 생략한 예다.
 
 ```rust
 mod articles;
 mod views;
 
-use nuages::prelude::*;
 use articles::{Article, PUBLISH, publish};
+use nuages::prelude::*;
 
-fn main() -> Result<()> {
+pub fn app() -> App {
+    let posts = Resource::<Article>::new()
+        .name("board.articles")
+        .api("/api/articles/")
+        .list_view("mine", "/api/mine/", views::mine)
+        .action(PUBLISH, "publish", publish)
+        .pages("/articles/")
+        .article_layout()
+        .admin(Admin::at("/admin/articles/").action(PUBLISH));
+
     App::new("Board")
         .accounts(Accounts::username().signup().password_confirmation())
-        .mount(
-            Resource::<Article>::new()
-                .name("board.articles")
-                .pages("/articles/")
-                .api("/api/articles/")
-                .action(PUBLISH, "publish", publish)
-                .admin(Admin::at("/admin/articles/").action(PUBLISH)),
-        )
-        .get("/api/mine/", views::mine)
-        .run()
+        .mount(posts)
 }
 ```
 
-`/api/mine/`은 개발자가 직접 작성한 뷰다. 자동으로 만든 목록과 같은 조회 권한을 적용한 뒤 내 글만 고른다. 일반 독자에게는 초안과 검토 메모가 보이지 않는다. 게시 권한이 있는 직원이 승인하면 글의 변경과 감사 기록을 같은 트랜잭션에 저장한다.
+[내 글 뷰](examples/board/src/views.rs)는 자동 목록과 같은 조회 권한을 적용한 뒤 내 글만 고른다. 관리자와 JSON API가 호출하는 게시 승인 명령은 글의 변경과 필수 감사 기록을 한 트랜잭션에 저장한다.
 
 ## Build more. Repeat less.
 
 | 개발자가 정할 것 | Nuages가 연결할 것 |
 | --- | --- |
-| Rust 모델의 타입, 키, 관계와 제약 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. SQLite·PostgreSQL·MySQL을 지원 목표로 둔다. |
+| Rust 모델의 타입, 키, 관계와 제약 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. 같은 이력을 SQLite·PostgreSQL·MySQL에 적용한다. |
 | 공개할 필드와 생성·수정 시의 예외 | HTML 폼, JSON 입력·출력과 OpenAPI. 새 DB 열을 추가해도 기존 응답에 저절로 노출되지 않는다. |
 | 계정, 접근 정책과 업무 명령 | 기본 화면, 직접 만든 뷰, 관리자와 관리 명령이 공유하는 권한 검사와 저장 절차 |
 | 필요한 사용자 경험 | 서버에서 렌더링하는 HTML과 기본 관리자, JSON 전용 앱 또는 두 방식의 조합. React는 선택 사항이다. |
 
-기본 HTML 앱과 관리자에는 Node.js가 필요 없도록 설계한다. 별도 프런트엔드가 있다면 같은 Nuages 앱에서 JSON API만 열 수 있다. ORM과 마이그레이션은 앱의 설정과 등록 정보를 공유하며 독립 ORM 배포는 지원 범위에서 제외한다. [지원 범위와 이유](docs/DECISIONS.md#어디까지-지원할까)
+기본 HTML 앱과 관리자는 Rust 서버에서 렌더링한다. 별도 프런트엔드가 있다면 같은 Nuages 앱에서 JSON API만 열 수 있다. ORM과 마이그레이션은 앱의 설정과 등록 정보를 공유하며 독립 ORM 배포는 지원 범위에서 제외한다. [지원 범위와 이유](docs/DECISIONS.md#어디까지-지원할까)
 
-첫 게시판에서는 작성자가 없는 `Tag` 모델로 스키마 변경 뒤의 데이터 보존도 확인한다. 대표 이미지, 비밀번호 복구 메일, 번역과 React 예제는 같은 앱에서 병행한다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
+[Tag 예제](crates/nuages/src/data/tests.rs)는 작성자가 없는 모델의 스키마 변경 뒤 기존 행과 키가 보존되는지 확인한다. Board에서는 대표 이미지, 로컬 복구 메일과 한·영 오류 표시도 사용해 볼 수 있다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
+
+## 여러 모델을 함께 저장하기
+
+[Shop](examples/shop/README.md)은 조직별 상품을 조회하고, 한 주문에서 여러 상품의 재고·단가·수량·선택한 사진을 함께 저장하는 API 예제다. 같은 주문을 다시 보내도 이전 영수증을 돌려준다. 주문 뒤 상품 가격을 바꿔도 당시 구매 금액은 유지된다.
+
+[조직별 모델](examples/shop/src/models.rs) · [주문 처리](examples/shop/src/orders.rs) · [HTTP와 OpenAPI](examples/shop/src/routes.rs) · [재고 경합 검사](examples/shop/tests/commerce/concurrency.rs)
 
 ## 이름의 유래
 
 [Django](https://docs.djangoproject.com/en/6.1/faq/general/)는 재즈 기타리스트 장고 라인하르트의 이름을 땄다. Nuages는 그가 연주한 곡 [*Nuages*](https://catalogue.bnf.fr/ark:/12148/cb38072431s)에서 이름을 가져왔다. 프랑스어로 [구름들](https://www.larousse.fr/dictionnaires/francais-anglais/nuage/54792)이라는 뜻이다. Django에서 익숙한 개발 경험을 Rust의 타입, 컴파일 진단과 비동기 실행 방식에 맞게 설계하는 독립 프로젝트다.
 
-## 지금 실행할 수 있는 로컬 DB 도구
+## DB 환경과 이식성 확인
 
-Nuages 저장소 루트에서 실행한다. 기본 개발 환경은 Mac의 Rust·Cargo와 SQLite다. 서버 DB가 필요한 경우에만 OrbStack에서 해당 버전을 켠다. 기존 PostgreSQL `5432`와 MySQL `3306`은 사용하지 않는다.
+`./db test`는 기본 SQL을 점검하고 `./db verify`는 실제 Nuages 앱과 마이그레이션을 확인한다. Board의 SQLite 파일과 마이그레이션은 앱의 `nuages` 명령으로 관리한다. Nuages 저장소 루트에서 실행한다. 서버 DB가 필요한 경우에만 OrbStack에서 해당 버전을 켠다. 기존 PostgreSQL `5432`와 MySQL `3306`은 사용하지 않는다.
 
 ```sh
 ./db test sqlite          # 서버 없이 바로 확인
 
 ./db up pg               # PostgreSQL 17만 시작
-./db test pg             # 임시 DB에서 테이블 변경과 롤백 확인
+./db verify sqlite pg    # 한 번 빌드한 앱을 두 임시 DB에서 확인
 ./db status
 ./db stop pg             # 개발 데이터 보존
 ```
@@ -81,8 +106,11 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 | 목적 | 읽을 문서 |
 | --- | --- |
+| 지원 환경과 후보 검토 결과 | [배포 검토](docs/RELEASE.md) · [기동과 복구](docs/OPERATIONS.md) |
+| 보안 문제와 의존성 | [비공개 제보 안내](SECURITY.md) · [의존성 공지와 라이선스](docs/DEPENDENCIES.md) |
 | 결정된 범위, 미정 항목과 첫 릴리스 목표 | [제품 결정](docs/DECISIONS.md) |
 | 개발 준비와 서버 DB 선택, 테스트 명령 | [로컬 개발 환경](docs/LOCAL_DEVELOPMENT.md) |
+| 기존 앱의 설정·DB·API 전환 | [업그레이드](docs/UPGRADING.md) |
 | 다음 개발 세션의 출발점 | [구현 순서와 완료 기준](docs/ROADMAP.md) |
 | 사용자 코드와 패키지 경계 | [공개 API](docs/API.md) · [아키텍처](docs/ARCHITECTURE.md) |
 | 모델·ORM·스키마·폼 | [모델과 데이터 표현](docs/MODELS.md) |
@@ -95,7 +123,7 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 ## 개발 원칙
 
-- 한 앱의 실제 사용 흐름을 작게 연결한다. 독립된 작업은 병행하고 공유하는 타입·권한·저장 의미의 담당은 한 곳으로 정한다. 두 번째 앱인 상품·주문에서 범용성을 확인한다.
+- 한 앱의 실제 사용 흐름을 작게 연결한다. 독립된 작업은 병행하고 공유하는 타입·권한·저장 의미의 담당은 한 곳으로 정한다. Board와 Shop에서 바뀐 공통 동작을 확인한다.
 - 작은 변경은 작은 검사로 끝낸다. 수정할 때마다 모든 DB·운영체제·빌드 모드를 실행하지 않는다. 권한 우회, 데이터 손상, 롤백 실패 위험은 해당 실제 환경에서 확인한다.
 - 앱 코드, HTTP 동작, 저장 데이터와 운영 방식의 호환성을 함께 본다. 내부 구현은 근거가 있으면 바꾼다.
 - 문서상 채택, 실험에서 확인한 동작, 이 저장소에서 구현한 기능, 배포를 서로 구분한다.

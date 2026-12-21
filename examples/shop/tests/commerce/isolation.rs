@@ -1,0 +1,130 @@
+use nuages::{Client, prelude::*};
+use shop_app::models::*;
+
+use super::{Fixture, product};
+
+pub(super) async fn check(
+    app: &Application,
+    fixture: &Fixture,
+    buyer: &mut Client,
+    peer: &mut Client,
+) -> Result<Key<Product>> {
+    let mut tx = app.transaction().await?;
+    // No implicit global access, even through a related subquery.
+    let all = Query::<Product>::new(Filter::all());
+    assert!(matches!(tx.all(&all).await, Err(Error::Forbidden)));
+    let with_products = Query::new(Filter::related(Product::ORGANIZATION, Filter::all()));
+    assert!(matches!(
+        tx.count(&with_products).await,
+        Err(Error::Forbidden)
+    ));
+    let foreign_org = tx
+        .insert::<Organization>(vec![
+            Organization::SLUG.set("annex".into()),
+            Organization::NAME.set("Annex".into()),
+        ])
+        .await?
+        .id;
+    tx.scope(foreign_org)?;
+    tx.insert::<Membership>(vec![
+        Membership::USER.set(Ref::new(fixture.peer)),
+        Membership::CAN_ORDER.set(true),
+    ])
+    .await?;
+    let category = tx
+        .insert::<Category>(vec![Category::NAME.set("Notebooks".into())])
+        .await?;
+    let tag = tx
+        .insert::<Tag>(vec![Tag::NAME.set("Stationery".into())])
+        .await?;
+    let outside = tx
+        .insert::<Product>(product("NOTE-A5", 2, 9_007_199_254_740_993, "KRW"))
+        .await?;
+    tx.commit().await?;
+
+    let mut tx = fixture.tx(app).await?;
+    assert!(matches!(tx.scope(foreign_org), Err(Error::Forbidden)));
+    let broad = Query::new(Product::ID.eq(outside.id).or(Filter::all()));
+    assert_eq!(tx.count(&broad).await?, 2);
+    assert!(matches!(
+        tx.get(&broad, outside.id).await,
+        Err(Error::NotFound)
+    ));
+    let mut wrong_scope = product("OTHER", 1, 1, "KRW");
+    wrong_scope.push(Product::ORGANIZATION.set(Ref::new(foreign_org)));
+    assert!(matches!(
+        tx.insert::<Product>(wrong_scope).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        tx.insert::<Product>(product("NOTE-A5", 2, 1, "KRW")).await,
+        Err(Error::Duplicate)
+    ));
+    tx.rollback().await?;
+
+    // The related key exists but belongs to a different organization.
+    // Each failure gets a fresh transaction, including on PostgreSQL.
+    let mut tx = fixture.tx(app).await?;
+    let update = tx
+        .update(
+            &all,
+            fixture.pen,
+            None,
+            vec![Product::CATEGORY.set(Some(Ref::new(category.id)))],
+        )
+        .await;
+    assert!(matches!(update, Err(Error::Constraint)));
+    tx.rollback().await?;
+    let mut tx = fixture.tx(app).await?;
+    let link = tx
+        .insert::<ProductTag>(vec![
+            ProductTag::PRODUCT.set(Ref::new(fixture.notebook)),
+            ProductTag::TAG.set(Ref::new(tag.id)),
+        ])
+        .await;
+    assert!(matches!(link, Err(Error::Constraint)));
+    tx.rollback().await?;
+
+    let other_path = format!("/api/organizations/{foreign_org}/products/");
+    buyer.get(&other_path).await?.expect_status(404);
+    let other = peer.get(&other_path).await?.expect_status(200).json()?;
+    assert_eq!(other["items"].as_array().unwrap().len(), 1);
+    assert_eq!(other["items"][0]["price_minor"], "9007199254740993");
+    let products = format!("/api/organizations/{}/products/", fixture.org);
+    buyer
+        .get(&format!("{products}{}/", outside.id))
+        .await?
+        .expect_status(404);
+    app.client().get(&products).await?.expect_status(401);
+
+    let mut tx = fixture.tx(app).await?;
+    // One more than a page, with two tag links on the first product.
+    for index in 0..19 {
+        tx.insert::<Product>(product(&format!("PAGE-{index}"), 1, 10, "KRW"))
+            .await?;
+    }
+    tx.commit().await?;
+    let page = buyer.get(&products).await?.expect_status(200).json()?;
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    assert_eq!(page["has_next"], true);
+    assert_eq!(items[0]["id"], fixture.notebook.to_string());
+    assert_eq!(items[0]["category"]["name"], "Notebooks");
+    assert_eq!(items[0]["tags"].as_array().unwrap().len(), 2);
+    assert_eq!(items[1]["id"], fixture.pen.to_string());
+    assert!(items[1]["category"].is_null());
+    assert_eq!(items[1]["tags"].as_array().unwrap().len(), 1);
+    let last = buyer
+        .get(&format!("{products}?page=2"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(last["has_next"], false);
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert!(
+        !items
+            .iter()
+            .any(|item| item["id"] == last["items"][0]["id"])
+    );
+    Ok(outside.id)
+}

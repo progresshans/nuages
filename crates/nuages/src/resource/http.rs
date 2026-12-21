@@ -1,0 +1,642 @@
+use std::{collections::BTreeSet, sync::Arc};
+
+use axum::http::Method;
+use serde_json::{Value, json};
+
+use super::{Action, Policy, Resource, command::Mutation};
+use crate::{
+    Error, Result,
+    app::Registry,
+    data::Key,
+    input,
+    spec::Operation,
+    web::{BodyKind, Context, Endpoint, Format, Response, response},
+};
+
+#[derive(Clone, Copy)]
+enum View {
+    List,
+    Detail,
+    New,
+    Edit,
+    Create,
+    Update,
+    Delete,
+    Transition,
+    Bulk,
+    #[cfg(feature = "images")]
+    Cover(super::covers::Route),
+}
+
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    pub(super) fn prefix(&self) -> &'static str {
+        self.name.rsplit('.').next().unwrap_or(self.name)
+    }
+
+    pub(super) fn register_routes(self: &Arc<Self>, registry: &mut Registry) -> Result<()> {
+        use BodyKind::{Empty, Form, Json, Selection};
+        use Method as H;
+        use View as V;
+        let attach = |base: &str, format: Format, admin: bool| {
+            let base = base.to_owned();
+            move |method: Method,
+                  path: &str,
+                  name: &str,
+                  body: BodyKind,
+                  spec: Option<Operation>,
+                  view: View| {
+                let resource = self.clone();
+                let group = if admin {
+                    "admin_"
+                } else if format == Format::Html {
+                    "page_"
+                } else {
+                    ""
+                };
+                let name = format!("{group}{}_{name}", self.prefix());
+                Endpoint::new(
+                    name,
+                    method,
+                    format!("{base}{path}"),
+                    format,
+                    body,
+                    spec,
+                    move |ctx| {
+                        let resource = resource.clone();
+                        async move { resource.handle(ctx, view, admin).await }
+                    },
+                )
+            }
+        };
+        if let Some(base) = &self.api {
+            let route = attach(base, Format::Api, false);
+            let fields = crate::spec::Fields(M::FIELDS, self.projection);
+            let spec = Operation::List {
+                fields,
+                search: self.search.is_some(),
+                flag: self.flag.map(|f| f.name),
+            };
+            registry.endpoints.extend([
+                route(H::GET, "", "list", Empty, Some(spec), V::List),
+                route(
+                    H::GET,
+                    "{id}/",
+                    "detail",
+                    Empty,
+                    Some(Operation::Detail(fields)),
+                    V::Detail,
+                ),
+            ]);
+            if !self.read_only {
+                registry.endpoints.extend([
+                    route(
+                        H::POST,
+                        "",
+                        "create",
+                        Json,
+                        Some(Operation::Create(fields)),
+                        V::Create,
+                    ),
+                    route(
+                        H::PATCH,
+                        "{id}/",
+                        "update",
+                        Json,
+                        Some(Operation::Update(fields)),
+                        V::Update,
+                    ),
+                    route(
+                        H::DELETE,
+                        "{id}/",
+                        "delete",
+                        Empty,
+                        Some(Operation::Delete(fields)),
+                        V::Delete,
+                    ),
+                ]);
+                if let Some(op) = &self.transition {
+                    let path = format!("{{id}}/{}/", op.slug);
+                    registry.endpoints.push(route(
+                        H::POST,
+                        &path,
+                        op.slug,
+                        Json,
+                        Some(Operation::Action(fields)),
+                        V::Transition,
+                    ));
+                }
+            }
+        }
+        if let Some(base) = &self.pages {
+            let route = attach(base, Format::Html, false);
+            registry.home.get_or_insert_with(|| base.clone());
+            registry.endpoints.extend([
+                route(H::GET, "", "list", Empty, None, V::List),
+                route(H::GET, "{id}/", "detail", Empty, None, V::Detail),
+            ]);
+            if !self.read_only {
+                registry.endpoints.extend([
+                    route(H::GET, "new/", "new", Empty, None, V::New),
+                    route(H::POST, "new/", "create", Form, None, V::Create),
+                    route(H::GET, "{id}/edit/", "edit", Empty, None, V::Edit),
+                    route(H::POST, "{id}/edit/", "update", Form, None, V::Update),
+                    route(H::POST, "{id}/delete/", "delete", Form, None, V::Delete),
+                ]);
+            }
+        }
+        if let Some(admin) = &self.admin {
+            let route = attach(&admin.base, Format::Html, true);
+            registry.endpoints.extend([
+                route(H::GET, "", "list", Empty, None, V::List),
+                route(H::GET, "add/", "add", Empty, None, V::New),
+                route(H::POST, "add/", "create", Form, None, V::Create),
+                route(H::GET, "{id}/change/", "edit", Empty, None, V::Edit),
+                route(H::POST, "{id}/change/", "update", Form, None, V::Update),
+            ]);
+            if let Some(op) = &self.transition {
+                if admin.action.is_some() {
+                    registry.endpoints.push(route(
+                        H::POST,
+                        &format!("{{id}}/{}/", op.slug),
+                        "action",
+                        Form,
+                        None,
+                        V::Transition,
+                    ));
+                }
+                if admin.bulk.is_some() {
+                    registry.endpoints.push(route(
+                        H::POST,
+                        &format!("{}-selected/", op.slug),
+                        "bulk",
+                        Selection,
+                        None,
+                        V::Bulk,
+                    ));
+                }
+            }
+        }
+        #[cfg(feature = "images")]
+        if let Some(options) = &self.image {
+            for (name, path, method, format, body, spec, handler) in self.cover_routes(options) {
+                let route = attach("", format, false);
+                registry.endpoints.push(route(
+                    method,
+                    &path,
+                    name,
+                    body,
+                    spec,
+                    View::Cover(handler),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle(&self, ctx: Context, view: View, admin: bool) -> Result<Response> {
+        if admin && !self.admin_allows(ctx.actor()) {
+            return if ctx.actor().is_none() {
+                Err(Error::LoginRequired)
+            } else {
+                Err(Error::Forbidden)
+            };
+        }
+        let deleting = matches!(view, View::Delete) && !ctx.form;
+        if deleting {
+            input::only(&ctx.query, Self::revision().map(|f| f.name).as_slice())?;
+        } else if !matches!(view, View::List) && !ctx.query.is_empty() {
+            #[cfg(feature = "images")]
+            if matches!(view, View::Cover(super::covers::Route::Detach)) && !ctx.form {
+                input::only(&ctx.query, &["version"])?;
+            } else {
+                return Err(Error::Invalid("unexpected query"));
+            }
+            #[cfg(not(feature = "images"))]
+            return Err(Error::Invalid("unexpected query"));
+        }
+        let id = if ctx.params.contains_key("id") {
+            Some(ctx.key::<M>()?)
+        } else {
+            None
+        };
+        match view {
+            View::List => self.list(&ctx, admin).await,
+            View::Detail => self.detail(&ctx, id.ok_or(Error::NotFound)?).await,
+            View::New | View::Edit => self.form(&ctx, id, admin, None).await,
+            View::Bulk => self.bulk(&ctx).await,
+            #[cfg(feature = "images")]
+            View::Cover(route) => {
+                self.cover_command(ctx, route, id.ok_or(Error::NotFound)?)
+                    .await
+            }
+            _ => {
+                let mutation = match view {
+                    View::Create => Mutation::Create,
+                    View::Update => Mutation::Edit,
+                    View::Delete => Mutation::Delete,
+                    View::Transition => Mutation::Transition,
+                    _ => return Err(Error::Method),
+                };
+                let outcome = self.change(&ctx, id, mutation, admin).await;
+                match outcome {
+                    Err(e @ (Error::Validation(_) | Error::StaleVersion | Error::Duplicate))
+                        if ctx.form && matches!(view, View::Create | View::Update) =>
+                    {
+                        self.form(&ctx, id, admin, Some(&e)).await
+                    }
+                    Err(e) => Err(e),
+                    Ok(change) if ctx.form => {
+                        let url = if admin {
+                            self.link(&ctx, "admin", "list", None)?
+                        } else if change.data.is_null() {
+                            self.link(&ctx, "page", "list", None)?
+                        } else {
+                            self.link(&ctx, "page", "detail", Some(change.id))?
+                        };
+                        Response::redirect(&url)
+                    }
+                    Ok(change) if change.data.is_null() => Ok(Response::empty()),
+                    Ok(change) => Response::json(
+                        if matches!(view, View::Create) {
+                            201
+                        } else {
+                            200
+                        },
+                        change.data,
+                    ),
+                }
+            }
+        }
+    }
+
+    pub(super) fn link(
+        &self,
+        ctx: &Context,
+        area: &str,
+        view: &str,
+        id: Option<i64>,
+    ) -> Result<String> {
+        let name = format!("{area}_{}_{view}", self.prefix());
+        match id {
+            Some(id) => ctx.url_for(&name, &[("id", &id.to_string())]),
+            None => ctx.url_for(&name, &[]),
+        }
+    }
+
+    fn columns(
+        &self,
+        actor: Option<&crate::auth::Actor>,
+        admin: bool,
+    ) -> Vec<&'static crate::data::Field> {
+        let public = M::fields(actor);
+        let declared = self
+            .admin
+            .as_ref()
+            .filter(|a| admin && !a.columns.is_empty());
+        let columns = declared
+            .map(|a| a.columns.clone())
+            .unwrap_or_else(|| M::FIELDS.iter().collect());
+        columns
+            .into_iter()
+            .filter(|f| f.readable && self.includes(f) && public.permits(f))
+            .collect()
+    }
+
+    pub(super) fn layout(&self, ctx: &Context) -> Result<Value> {
+        let mut layout = ctx.base();
+        self.present_actions(&mut layout);
+        let urls = &mut layout["urls"];
+        if self.pages.is_some() {
+            urls["list"] = self.link(ctx, "page", "list", None)?.into();
+            if self.can_create(ctx.actor()) {
+                urls["new"] = self.link(ctx, "page", "new", None)?.into();
+            }
+        }
+        if self.admin_allows(ctx.actor()) {
+            urls["admin"] = self.link(ctx, "admin", "list", None)?.into();
+            if self.can_create(ctx.actor()) {
+                urls["add"] = self.link(ctx, "admin", "add", None)?.into();
+            }
+            if self.admin.as_ref().is_some_and(|a| a.bulk.is_some()) {
+                urls["bulk"] = self.link(ctx, "admin", "bulk", None)?.into();
+            }
+        }
+        Ok(layout)
+    }
+
+    pub(super) fn decorate(
+        &self,
+        ctx: &Context,
+        model: &M,
+        admin: bool,
+        mut out: Value,
+    ) -> Result<Value> {
+        let id = Some(model.id().get());
+        if let Some(title) = self.presentation.caption(&out, admin) {
+            out["display_label"] = title;
+        } else {
+            let selected = self.columns(ctx.actor(), admin);
+            let fields = selected
+                .iter()
+                .filter_map(|f| {
+                    out.get(f.name)
+                        .map(|v| json!({"name":f.name,"label":f.label,"value":v}))
+                })
+                .collect::<Vec<_>>();
+            if admin {
+                // An app-supplied admin template also only sees selected cells.
+                out = json!({"id":model.id()});
+            } else {
+                let caption = fields
+                    .iter()
+                    .find(|v| v["name"] != "id" && v["value"].is_string());
+                out["display_label"] = caption
+                    .map(|v| v["value"].clone())
+                    .unwrap_or_else(|| json!(format!("#{}", model.id())));
+            }
+            out["display_fields"] = fields.into();
+        }
+        // Links and controls belong to the renderer. A projected column
+        // with the same name may appear as a display value, never as a
+        // form target, an attachment URL or an authorization decision.
+        if let Some(object) = out.as_object_mut() {
+            for key in [
+                "action_url",
+                "edit_url",
+                "delete_url",
+                "detail_url",
+                "cover_url",
+                "cover_delete_url",
+                "cover",
+                "selectable",
+                "version",
+            ] {
+                object.remove(key);
+            }
+        }
+        if let Some(f) = Self::revision()
+            && self.includes(f)
+            && Self::access(ctx.actor(), Some(model)).permits(f)
+        {
+            out["version"] = json!(model.revision());
+        }
+        if self.pages.is_some() {
+            out["detail_url"] = self.link(ctx, "page", "detail", id)?.into();
+        }
+        let Some(actor) = ctx.actor().filter(|_| !self.read_only) else {
+            return Ok(out);
+        };
+        if model.allows(actor, Action::Edit) {
+            out["edit_url"] = self
+                .link(ctx, if admin { "admin" } else { "page" }, "edit", id)?
+                .into();
+            if self.has_cover() && self.pages.is_some() {
+                out["cover_url"] = self.link(ctx, "page", "cover", id)?.into();
+                out["cover_delete_url"] = self.link(ctx, "page", "cover_delete", id)?.into();
+            }
+        }
+        if self.pages.is_some() && model.allows(actor, Action::Delete) {
+            out["delete_url"] = self.link(ctx, "page", "delete", id)?.into();
+        }
+        if self.admin_allows(Some(actor))
+            && self
+                .admin
+                .as_ref()
+                .and_then(|cfg| cfg.bulk)
+                .is_some_and(|op| model.allows(actor, op))
+        {
+            out["selectable"] = true.into();
+        }
+        if self.admin_allows(Some(actor))
+            && self
+                .admin
+                .as_ref()
+                .and_then(|cfg| cfg.action)
+                .is_some_and(|op| model.allows(actor, op))
+        {
+            out["action_url"] = self.link(ctx, "admin", "action", id)?.into();
+        }
+        Ok(out)
+    }
+
+    async fn show(
+        &self,
+        ctx: &Context,
+        db: &mut crate::db::Conn,
+        item: &super::read::Visible<M>,
+        admin: bool,
+    ) -> Result<Value> {
+        let out = self.decorate(ctx, &item.row, admin, item.project(self, ctx.actor()))?;
+        #[cfg(feature = "images")]
+        if self.has_cover()
+            && let Some(file) = self
+                .media(ctx)?
+                .current(&mut *db, M::TABLE, item.row.id().get())
+                .await?
+        {
+            let mut out = out;
+            out["cover"] =
+                self.cover_metadata(ctx, item.row.id().get(), &file, item.row.revision())?;
+            return Ok(out);
+        }
+        #[cfg(not(feature = "images"))]
+        let _ = db;
+        Ok(out)
+    }
+
+    async fn detail(&self, ctx: &Context, id: Key<M>) -> Result<Response> {
+        let mut db = ctx.state.pool.acquire().await?;
+        let row = self.one(&mut db, ctx.actor(), id).await?;
+        if !ctx.form {
+            return ctx.json(row.project(self, ctx.actor()));
+        }
+        let mut layout = self.layout(ctx)?;
+        layout["article"] = self.show(ctx, &mut db, &row, false).await?;
+        drop(db);
+        ctx.render(self.detail, layout, 200)
+    }
+
+    async fn list(&self, ctx: &Context, admin: bool) -> Result<Response> {
+        let query = self.filtered(ctx, admin)?;
+        let page = ctx.page()?;
+        let mut db = ctx.state.pool.acquire().await?;
+        let rows = self.rows(&mut db, &query, page).await?;
+        if !ctx.form {
+            return ctx.json(rows.project(self, ctx.actor()));
+        }
+        let mut layout = self.layout(ctx)?;
+        #[cfg(feature = "images")]
+        let covers = if self.has_cover() {
+            let ids = rows
+                .items
+                .iter()
+                .map(|i| i.row.id().get())
+                .collect::<Vec<_>>();
+            self.media(ctx)?
+                .current_many(&mut db, M::TABLE, &ids)
+                .await?
+        } else {
+            Default::default()
+        };
+        let mask = M::fields(ctx.actor());
+        let search = self.search.filter(|field| mask.permits(field));
+        let flag = self.flag.filter(|field| mask.permits(field));
+        layout["columns"] = self
+            .columns(ctx.actor(), admin)
+            .iter()
+            .map(|f| json!({"name":f.name,"label":f.label}))
+            .collect::<Vec<_>>()
+            .into();
+        layout["searchable"] = search.is_some().into();
+        layout["search_name"] = json!(search.map(|f| f.name));
+        layout["filter_name"] = json!(flag.map(|f| f.name));
+        let mut items = Vec::with_capacity(rows.items.len());
+        for item in rows.items {
+            let out = self.decorate(ctx, &item.row, admin, item.project(self, ctx.actor()))?;
+            #[cfg(feature = "images")]
+            let out = if let Some(file) = covers.get(&item.row.id().get()) {
+                let mut out = out;
+                out["cover"] =
+                    self.cover_metadata(ctx, item.row.id().get(), file, item.row.revision())?;
+                out
+            } else {
+                out
+            };
+            items.push(out);
+        }
+        layout["items"] = items.into();
+        layout["page"] = page.into();
+        layout["q"] = ctx.query.get("q").cloned().unwrap_or_default();
+        if let Some(flag) = flag {
+            layout["filter_value"] = ctx.query.get(flag.name).cloned().unwrap_or_default();
+            if admin {
+                self.present_summary(&mut layout, ctx, flag, &mut db)
+                    .await?;
+            }
+        }
+        if let Some(flag) = flag {
+            ctx.list_language_links(&mut layout, flag.name);
+        }
+        drop(db);
+        if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
+            layout["results"] = ctx
+                .state
+                .results(ctx.require_user()?.id, self.name, receipt)?;
+        }
+        let url = |page: u32| {
+            let p = page.to_string();
+            let pairs = ctx
+                .query
+                .iter()
+                .filter(|(k, _)| !matches!(k.as_str(), "page" | "result"))
+                .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or_default()))
+                .chain([("page", p.as_str())]);
+            format!("{}?{}", ctx.path, crate::web::encode(pairs))
+        };
+        if page > 1 {
+            layout["prev_url"] = url(page - 1).into()
+        }
+        if rows.has_next
+            && let Some(next) = page.checked_add(1)
+        {
+            layout["next_url"] = url(next).into()
+        }
+        ctx.render(if admin { "admin.html" } else { "list.html" }, layout, 200)
+    }
+
+    async fn form(
+        &self,
+        ctx: &Context,
+        id: Option<Key<M>>,
+        admin: bool,
+        error: Option<&Error>,
+    ) -> Result<Response> {
+        let actor = ctx.require_user()?;
+        let mut layout = self.layout(ctx)?;
+        let row = if let Some(id) = id {
+            let mut db = ctx.state.pool.acquire().await?;
+            let visible = self.one(&mut db, Some(actor), id).await?;
+            if !visible.row.allows(actor, Action::Edit) {
+                return Err(Error::Forbidden);
+            }
+            layout["article"] = self.show(ctx, &mut db, &visible, admin).await?;
+            // A stale form must not silently acquire the newest revision.
+            layout["version"] = ctx
+                .data
+                .get("version")
+                .cloned()
+                .unwrap_or_else(|| json!(visible.row.revision()));
+            Some(visible.row)
+        } else {
+            if !self.can_create(Some(actor)) {
+                return Err(Error::Forbidden);
+            }
+            None
+        };
+        layout["kind"] = match (admin, row.is_some()) {
+            (false, false) => "new",
+            (false, true) => "edit",
+            (true, false) => "add",
+            (true, true) => "change",
+        }
+        .into();
+        layout["action"] = ctx.path.clone().into();
+        layout["fields"] = Self::form_fields(actor, row.as_ref()).into();
+        if let Some(error) = error {
+            layout["values"] = Value::Object(ctx.data.clone());
+            layout["errors"] = match error {
+                Error::Validation(_) => response::fields(error, ctx.ko),
+                _ => json!([{"path":[],"code":error.code()}]),
+            };
+        }
+        ctx.render("form.html", layout, error.map_or(200, Error::status))
+    }
+
+    async fn bulk(&self, ctx: &Context) -> Result<Response> {
+        input::only(&ctx.data, &["selected"])?;
+        let selected = ctx
+            .data
+            .get("selected")
+            .and_then(Value::as_array)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::field("selected", "required"))?;
+        let mut ids = BTreeSet::new();
+        let mut batch = Vec::new();
+        for entry in selected {
+            let (id, version) = entry
+                .as_str()
+                .and_then(|s| s.split_once(':'))
+                .ok_or(Error::Invalid("selection"))?;
+            let id = id.parse::<Key<M>>()?;
+            if !ids.insert(id.get()) {
+                return Err(Error::Invalid("duplicate selection"));
+            }
+            input::positive_int(version)?;
+            batch.push((id, version));
+        }
+        let mut results = vec![];
+        for (id, version) in batch {
+            let mut input = input::Fields::new();
+            input.insert("version".into(), version.into());
+            let code = match self
+                .change(ctx, Some(id), Mutation::Bulk(&input), true)
+                .await
+            {
+                Ok(_) => self.success_code(),
+                Err(e) => e.code(),
+            };
+            results.push(json!({"id":id,"code":code}));
+        }
+        ctx.state.remember(
+            ctx.require_user()?.id,
+            self.name,
+            &ctx.id,
+            Value::Array(results),
+        )?;
+        Response::redirect(&format!(
+            "{}?result={}",
+            self.link(ctx, "admin", "list", None)?,
+            ctx.id
+        ))
+    }
+}

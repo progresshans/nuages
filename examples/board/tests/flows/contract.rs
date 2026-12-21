@@ -1,0 +1,304 @@
+//! The consumer only imports the public Nuages API. These checks cover the
+//! declared surface and the router that serves it, without an external server.
+use std::{fs, process::Command};
+
+use nuages::prelude::*;
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+#[test]
+fn board_commands_inspect_the_project_without_creating_a_database() -> Result<()> {
+    let root = tempdir()?;
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_board"))
+            .current_dir(root.path())
+            .env("NUAGES_BIND", "unused-for-declarations")
+            .env("NUAGES_ORIGIN", "https://board.example")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    run(&["check"]);
+    let spec: Value = serde_json::from_slice(&run(&["describe"]))?;
+    let configured = board_app::app()
+        .origin("https://board.example")
+        .project(root.path())?;
+    assert_eq!(spec, configured.describe());
+    assert_eq!(
+        spec["components"]["securitySchemes"]["session"]["name"],
+        "__Host-nuages"
+    );
+    assert!(!run(&["schema", "init", "Article"]).is_empty());
+    assert!(fs::read_dir(root.path())?.next().is_none());
+    Ok(())
+}
+
+fn has_parameter(operation: &Value, location: &str, name: &str) -> bool {
+    operation["parameters"].as_array().is_some_and(|params| {
+        params
+            .iter()
+            .any(|p| p["name"] == name && p["in"] == location)
+    })
+}
+
+fn request(operation: &Value) -> &Value {
+    &operation["requestBody"]["content"]["application/json"]["schema"]
+}
+
+fn response<'a>(operation: &'a Value, status: &str) -> &'a Value {
+    &operation["responses"][status]["content"]["application/json"]["schema"]
+}
+
+#[test]
+fn input_output_and_revision_contracts_follow_the_registered_board() -> Result<()> {
+    let root = tempdir()?;
+    let api = board_app::app().project(root.path())?.describe();
+    let paths = &api["paths"];
+    let posts = &paths["/api/articles/"];
+    let detail = &paths["/api/articles/{id}/"];
+    let action = &paths["/api/articles/{id}/publish/"]["post"];
+    let list = &posts["get"];
+    for name in ["q", "page", "published"] {
+        assert!(has_parameter(list, "query", name));
+    }
+    for operation in [&posts["post"], &detail["patch"], &detail["delete"], action] {
+        assert!(has_parameter(operation, "header", "X-CSRF-Token"));
+        assert!(has_parameter(operation, "header", "Origin"));
+        assert_eq!(operation["security"], json!([{"session":[]}]));
+        assert!(operation["responses"]["409"].is_object());
+    }
+    let create = request(&posts["post"]);
+    assert_eq!(create["additionalProperties"], false);
+    for key in ["id", "author", "published", "version"] {
+        assert!(create["properties"].get(key).is_none());
+    }
+    for key in ["title", "content"] {
+        assert!(create["required"].as_array().unwrap().contains(&json!(key)));
+    }
+    assert_eq!(create["properties"]["title"]["maxLength"], 120);
+    let item = response(&detail["get"], "200");
+    assert_eq!(item["properties"]["id"]["type"], "string");
+    assert_eq!(
+        item["properties"]["author"]["properties"]["username"]["type"],
+        "string"
+    );
+    assert_eq!(
+        item["properties"]["author"]["properties"]["id"]["type"],
+        "string"
+    );
+    assert_eq!(
+        item["properties"]["review_note"]["type"],
+        json!(["string", "null"])
+    );
+    assert!(
+        !item["required"]
+            .as_array()
+            .is_some_and(|items| items.contains(&json!("review_note")))
+    );
+    assert_eq!(response(&posts["post"], "201"), item);
+    assert_eq!(response(list, "200")["properties"]["items"]["items"], *item);
+    assert_eq!(
+        response(&paths["/api/mine/"]["get"], "200"),
+        response(list, "200")
+    );
+    let patch = request(&detail["patch"]);
+    assert_eq!(patch["required"], json!(["version"]));
+    assert_eq!(patch["properties"]["version"]["type"], "integer");
+    assert!(patch["properties"].get("published").is_none());
+    assert_eq!(request(action)["required"], json!(["version"]));
+    assert!(has_parameter(&detail["delete"], "query", "version"));
+    assert!(detail["delete"].get("requestBody").is_none());
+    assert!(
+        detail["delete"]["responses"]["204"]
+            .get("content")
+            .is_none()
+    );
+    let signup = request(&paths["/api/auth/signup/"]["post"]);
+    assert!(
+        signup["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("password_confirm"))
+    );
+    assert_eq!(signup["properties"]["password"]["writeOnly"], true);
+    assert!(signup["properties"].get("staff").is_none());
+    assert!(paths.get("/articles/").is_none());
+    assert!(paths.get("/admin/articles/").is_none());
+    assert!(paths.get("/openapi.json").is_none());
+    let cover = paths.get("/api/articles/{id}/cover/");
+    assert_eq!(cover.is_some(), cfg!(feature = "images"));
+    if let Some(cover) = cover {
+        assert!(cover["post"]["requestBody"]["content"]["multipart/form-data"].is_object());
+        assert!(has_parameter(&cover["delete"], "query", "version"));
+        assert!(
+            paths
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|p| p["get"]["responses"]["200"]["content"]["image/png"].is_object())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn api_only_serves_its_description_and_omits_html_routes() -> Result<()> {
+    let root = tempdir()?;
+    let project = board_app::app().api_only().project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("plan").await?;
+    assert!(!project.database_path().expect("local SQLite").exists());
+    project.migration_command("apply").await?;
+    let application = project.start().await?;
+    let mut client = application.client();
+    let spec = client
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(spec, project.describe());
+    for path in [
+        "/",
+        "/auth/login/",
+        "/admin/articles/",
+        "/articles/",
+        "/static/nuages.css",
+        "/api/articles",
+    ] {
+        client.get(path).await?.expect_status(404);
+    }
+    let list = client
+        .get("/api/articles/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(list, json!({"items":[],"page":1,"has_next":false}));
+    let login = client.get("/api/mine/").await?.expect_status(401);
+    assert!(login.header("www-authenticate").is_some());
+    assert_eq!(
+        login.header("content-type"),
+        Some("application/problem+json")
+    );
+    assert_eq!(login.json()?["code"], "login_required");
+    let options = client
+        .raw("OPTIONS", "/api/articles/", &[], &[])
+        .await?
+        .expect_status(204);
+    let allow = options.header("allow").unwrap();
+    for method in ["GET", "HEAD", "OPTIONS", "POST"] {
+        assert!(allow.split(',').any(|m| m.trim() == method));
+    }
+    assert!(
+        client
+            .raw("HEAD", "/api/articles/", &[], &[])
+            .await?
+            .expect_status(200)
+            .bytes()
+            .is_empty()
+    );
+    application.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_writes_fail_before_credentials_are_processed() -> Result<()> {
+    let root = tempdir()?;
+    let project = board_app::app().body_limit(128).project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let application = project.start().await?;
+    let mut client = application.client();
+    let token = client.csrf().await?;
+    let origin = "http://127.0.0.1:8000";
+    let headers = [
+        ("origin", origin),
+        ("x-csrf-token", token.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let login = "/api/auth/login/";
+    for body in [
+        br#"{"username":"a","username":"b"}"#.as_slice(),
+        br#"{"x":{"key":1,"k\u0065y":2}}"#,
+        br#"{"username": "#,
+    ] {
+        client
+            .raw("POST", login, &headers, body)
+            .await?
+            .expect_status(400);
+    }
+    client
+        .raw("POST", login, &headers, &[b' '; 129])
+        .await?
+        .expect_status(413);
+    let mut plain = headers;
+    plain[2].1 = "text/plain";
+    client
+        .raw("POST", login, &plain, b"{}")
+        .await?
+        .expect_status(415);
+    let mut opaque = headers;
+    opaque[0].1 = "null";
+    client
+        .raw("POST", login, &opaque, b"{}")
+        .await?
+        .expect_status(403);
+    client
+        .raw("GET", "/api/session/", &[("host", "other.example")], b"")
+        .await?
+        .expect_status(400);
+    client.get("/api/session/").await?.expect_status(200);
+    application.close().await;
+    Ok(())
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Entry", table = "catalog_entry")]
+#[schema(fields(id, title))]
+struct Entry {
+    id: Key<Entry>,
+    title: String,
+    internal: Option<String>,
+}
+
+impl Policy for Entry {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+}
+
+fn entries(name: &'static str) -> Resource<Entry> {
+    Resource::<Entry>::new()
+        .name(name)
+        .api("/v1/entries/")
+        .read_only()
+}
+
+#[test]
+fn read_only_resources_do_not_inherit_other_routes_or_new_fields() -> Result<()> {
+    let root = tempdir()?;
+    let app = App::new("Catalog").mount(entries("catalog.entries"));
+    let spec = app.project(root.path())?.describe();
+    let paths = &spec["paths"];
+    assert!(paths.get("/api/auth/login/").is_none());
+    assert!(spec["components"].get("securitySchemes").is_none());
+    assert!(paths["/v1/entries/"].get("post").is_none());
+    let item = response(&paths["/v1/entries/{id}/"]["get"], "200");
+    assert!(item["properties"]["title"].is_object());
+    assert!(item["properties"].get("internal").is_none());
+
+    let collision = App::new("Catalog")
+        .mount(entries("one"))
+        .mount(entries("two"));
+    assert!(matches!(
+        collision.project(root.path()),
+        Err(Error::Schema(_))
+    ));
+    assert!(fs::read_dir(root.path())?.next().is_none());
+    Ok(())
+}

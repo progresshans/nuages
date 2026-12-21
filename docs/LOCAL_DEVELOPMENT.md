@@ -1,10 +1,30 @@
 # Nuages 로컬 개발과 DB 테스트
 
-현재 실행 가능한 도구는 `nuages` 저장소 루트의 `./db`다. [제품 CLI](API.md)의 `nuages new board`나 `nuages migrations plan`은 설계 단계다. 이 문서의 개발 환경은 팀의 기본 선택이며, 사용자 앱에 OrbStack을 요구하지 않는다.
+[첫 앱](../README.md#run-your-first-app)은 로컬 Rust와 SQLite로 실행한다. 최소 Rust 버전은 1.95다. Linux ARM64에서 1.95.0, Apple Silicon Mac에서 1.100.1로 확인했다. [CLI 설치](../crates/nuages-cli/README.md) · [기존 앱 전환](UPGRADING.md) OrbStack은 PostgreSQL이나 MySQL이 필요한 개발을 위한 선택 도구다.
+
+## 앱을 실행할 때
+
+- 저장소의 `cargo build --locked -p nuages-cli`는 프로젝트 생성 도구를 준비한다. `export PATH="$PWD/target/debug:$PATH"`를 적용하고 `nuages new ../my-board`로 생성한다. CLI가 참조할 소스 위치가 바뀌었다면 생성 시 `NUAGES_SOURCE`에 Nuages 저장소 루트를 지정한다.
+- **생성한 앱 디렉터리**에서 [마이그레이션](API.md#첫-프로젝트에서-사용할-명령)을 만들고 적용한다. 변경 이력인 `migrations/*.json`은 모델과 함께 관리하고 `.local/nuages.sqlite3`, `.local/media/`, `.local/mail/`은 로컬에만 둔다. 기존 이력과 DB가 다르면 시작 단계에서 멈춘다.
+- `nuages run`은 `http://127.0.0.1:8000`을 사용한다. 포트를 이미 쓰고 있다면 `NUAGES_BIND=127.0.0.1:0 nuages run`으로 OS가 할당한 주소를 사용한다. `NUAGES_ORIGIN`을 설정하면 그 출처가 `App::origin`과 로컬 기본값보다 우선한다. 프록시를 쓸 때는 브라우저가 보는 출처와 Host를 맞춘다. [React와 Vite](../examples/react/README.md)
+- 프레임워크 작업은 **이 저장소 루트**에서 [관련 검사](DELIVERY.md#변경별-검사-고르기)만 실행한다. Board 통합 테스트가 각자 임시 SQLite 파일을 준비한다. 앱의 CLI는 `DATABASE_URL`이 설정돼 있으면 해당 DB를 사용한다. 로컬 파일을 쓰려면 먼저 다른 프로젝트의 설정이 남아 있지 않은지 확인한다.
+- 별도 앱을 생성하지 않고 예제를 확인하려면 `examples/board`에서 `cargo run --locked -- migrations make`, `cargo run --locked -- migrations apply`, `cargo run --locked -- run`을 사용한다. 이때 예제 아래에 변경 이력이 생긴다. 테스트용으로만 만든 이력은 프로젝트 변경에 섞지 않는다.
+
+## 서버 DB를 사용하는 앱
+
+생성한 앱은 기본적으로 `sqlite`, `html`, `images`를 켠다. PostgreSQL만 사용하는 앱은 `Cargo.toml`에서 `default = ["postgres", "html", "images"]`로 바꾼다. MySQL은 `mysql`을 선택한다. 추가 기능을 포함한 빌드는 실행할 때 URL로 한 DB를 선택한다. 예를 들어 앱 디렉터리에서 관리자가 제공한 TLS 연결을 현재 셸의 `DATABASE_URL`로 설정한 뒤 다음처럼 사용한다.
+
+```sh
+cargo run --features postgres -- migrations plan
+cargo run --features postgres -- migrations apply
+cargo run --features postgres -- run
+```
+
+기본 드라이버를 끄고 HTML과 이미지까지 제외하는 신규 앱은 `cargo run --no-default-features --features postgres -- migrations make`처럼 첫 변경부터 같은 설정을 쓴다. 기존 앱의 표시 경로만 닫으려면 `app().api_only()`로 저장 이력을 유지한다. [연결 설정과 TLS](DATABASES.md#1-연결과-기능-선택)
 
 ## 1. 필요한 것만 켜기
 
-프로젝트 루트에서 실행한다. 평소에는 첫 줄만으로 SQLite 환경을 확인할 수 있다. 서버 DB를 쓰지 않는 변경에는 이 검사도 필요 없다.
+다음부터는 저장소 루트의 개발 도구 `./db`를 설명한다. 첫 줄로 SQLite 명령줄 환경을 확인할 수 있다. 서버 DB를 쓰지 않는 변경에는 이 검사도 필요 없다.
 
 ```sh
 ./db test sqlite
@@ -53,7 +73,7 @@ docker --context orbstack compose version
 
 ## 3. 개발 데이터와 접속 정보
 
-앱의 개발용 DB 이름과 일반 사용자명은 `rwf`다. `rwf`, Compose 프로젝트 식별자와 `RWF_*_PORT`는 기존 데이터와 설정을 유지하기 위한 로컬 도구의 이름이다. 앱에서 쓰는 연결 문자열은 `./db url pg` 또는 `./db url mysql`로 얻는다. **출력에는 비밀번호가 있으므로 로그·커밋·메신저에 남기지 않는다.** 한 프로세스에서만 필요하면 아래처럼 사용한다. `my-app`은 실제 실행 파일로 바꾼다.
+서버 DB 개발 도구의 기본 DB 이름과 일반 사용자명은 `rwf`다. `rwf`, Compose 프로젝트 식별자와 `RWF_*_PORT`는 기존 데이터와 설정을 유지하기 위한 로컬 도구의 이름이다. 별도 실험이나 서버 DB 클라이언트에서 쓸 연결 문자열은 `./db url pg` 또는 `./db url mysql`로 얻는다. **출력에는 비밀번호가 있으므로 로그·커밋·메신저에 남기지 않는다.** 한 프로세스에서만 필요하면 아래처럼 사용한다. `my-app`은 실제 실행 파일로 바꾼다.
 
 ```sh
 url="$(./db url pg)" && DATABASE_URL="$url" ./my-app
@@ -74,6 +94,17 @@ unset url
 
 ## 4. 테스트와 마이그레이션
 
+Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선택한다. 테스트에 쓸 서버가 이미 실행 중이면 그대로 사용하고 자신이 시작한 서버만 종료한다.
+
+```sh
+./db status
+./db up pg mysql
+./db verify sqlite pg mysql
+./db stop pg mysql
+```
+
+`verify`는 필요한 드라이버를 켜고 Cargo가 출력한 실제 실행 파일을 사용한다. DB별로 같은 Board와 Shop 앱을 실행해 이력 적용·업그레이드, 관계·조회, 계정·권한·동시 편집, 감사·알림, 첨부 교체와 재시작을 확인한다. 서버의 동시 설치·중단 복구는 별도의 임시 DB로 격리한다. 하나의 엔진만 확인하려면 `./db verify mysql`처럼 사용한다. 업무 변경에는 `./db verify pg mysql --shop`, 저장 이력 변경에는 `./db verify mysql --migrations`처럼 대상을 좁힐 수 있다. 이 명령은 프로젝트 루트에서 DB를 지우거나 개발 계정을 덮어쓰지 않는다.
+
 **개발 DB와 테스트 DB를 분리한다.** 기본 검사는 빈 테스트 DB에서 테이블 생성 → 기존 행 삽입 → 열 추가와 값 채움 → 수정 후 롤백 → 원래 이름과 새 열 값 재조회까지 확인한다. 이 검사는 원시 SQL을 사용한다. 제품의 모델 파생·ORM·마이그레이션 구현은 [첫 Tag 앱](ROADMAP.md)에서 별도로 확인한다.
 
 | 명령 | 격리 단위와 확인 범위 |
@@ -83,7 +114,7 @@ unset url
 | `./db test pg -- 명령 인자...` | 같은 격리 방식으로 자식 프로세스의 `DATABASE_URL`을 설정한다. 지정한 명령만 실행하고 종료 코드를 돌려준다. |
 | `./db test sqlite -- 명령 인자...` | 독립 파일용 SQLx URL을 전달한다. 실제 열기와 초기화는 지정한 프로그램이 맡는다. |
 
-서버 버전 이름도 그대로 쓴다. 아래는 같은 작업을 두 MySQL 버전에서 비교할 때의 예다. 실제 테스트 바이너리가 생기면 동일한 파일을 `--` 뒤에 지정한다. 기본 검사와 제품 테스트를 매번 모두 실행할 필요는 없다.
+서버 버전 이름도 그대로 쓴다. 아래는 같은 작업을 두 MySQL 버전에서 비교할 때의 예다. 한 번 빌드한 제품 검사를 여러 버전에서 실행하려면 `./db verify mysql84 mysql97`을 사용한다. 기본 검사와 제품 테스트를 매번 모두 실행할 필요는 없다.
 
 ```sh
 ./db up mysql84 mysql97
@@ -102,7 +133,7 @@ unset url
 - 화면·폼·이미지 작업은 예시 입력이나 임시 폴더만으로 진행할 수 있다. 앱 통합은 로컬 SQLite 파일부터 연결한다. 여러 담당이 같은 개발 DB를 초기화하거나 같은 임시 파일·메일함을 공유하지 않는다.
 - 별도 작업 폴더에서 서버 DB가 꼭 필요하면 작업별로 비어 있는 호스트 포트를 고른다. 한 폴더에서 같은 DB 서버를 사용하는 경우 `./db test`를 별도로 호출해 테스트마다 다른 DB와 계정을 받는다. 다른 작업이 쓰는 서비스를 중지하지 않는다.
 - 공통 DB 동작을 검증할 사람과 대상 버전을 먼저 정한다. 같은 테스트를 담당자마다 다시 빌드하지 않는다. 서로 다른 소스 폴더의 Cargo 출력 파일을 섞지 않고 통합 담당이 합친 소스에서 필요한 실행만 맡는다. [병렬 분담](DELIVERY.md)
-- 제품의 테스트 클라이언트가 생기면 로컬 메일함, 임시 저장소와 세션을 앱 단위로 격리한다. 기본 통합에 실제 메일 발송, 외부 스토리지 계정이나 React 개발 서버를 요구하지 않는다.
+- [테스트 클라이언트](../crates/nuages/src/client.rs)는 쿠키를 클라이언트별로 관리한다. 테스트마다 다른 프로젝트 디렉터리로 SQLite 파일과 로컬 저장소를 격리한다. 기본 통합에 실제 메일 발송, 외부 스토리지 계정이나 React 개발 서버를 요구하지 않는다.
 
 ## 5. 문제가 생겼을 때
 

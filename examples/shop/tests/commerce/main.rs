@@ -1,0 +1,127 @@
+//! Exercise the same app, handlers, storage and business commands on each DB.
+mod checkout;
+mod concurrency;
+#[path = "../../../testing/isolated.rs"]
+mod isolated;
+mod isolation;
+mod workload;
+
+use nuages::{Client, prelude::*};
+use shop_app::{catalog, models::*};
+
+const ORIGIN: &str = "http://127.0.0.1:8000";
+
+struct Fixture {
+    org: Key<Organization>,
+    buyer: Key<User>,
+    peer: Key<User>,
+    notebook: Key<Product>,
+    pen: Key<Product>,
+}
+
+impl Fixture {
+    async fn seed(app: &Application, password: &str) -> Result<Self> {
+        let buyer = app.auth()?.create_user("buyer", password).await?;
+        let peer = app.auth()?.create_user("peer", password).await?;
+        let first = catalog::seed(app, "buyer").await?;
+        let second = catalog::seed(app, "peer").await?;
+        assert_eq!(first.organization_id, second.organization_id);
+        assert_eq!(first.product_ids, second.product_ids);
+        Ok(Self {
+            org: first.organization_id,
+            buyer: buyer.key_for().ok_or(Error::Internal)?,
+            peer: peer.key_for().ok_or(Error::Internal)?,
+            notebook: first.product_ids[0],
+            pen: first.product_ids[1],
+        })
+    }
+
+    async fn tx(&self, app: &Application) -> Result<Transaction> {
+        let mut tx = app.transaction().await?;
+        tx.scope(self.org)?;
+        Ok(tx)
+    }
+
+    async fn stock(&self, app: &Application, id: Key<Product>) -> Result<i64> {
+        let mut tx = self.tx(app).await?;
+        let value = tx.get(&Query::new(Filter::all()), id).await?.stock;
+        tx.rollback().await?;
+        Ok(value)
+    }
+
+    async fn counts(&self, app: &Application) -> Result<(i64, i64)> {
+        let mut tx = self.tx(app).await?;
+        let purchases = tx.count(&Query::<Purchase>::new(Filter::all())).await?;
+        let lines = tx.count(&Query::<Line>::new(Filter::all())).await?;
+        tx.rollback().await?;
+        Ok((purchases, lines))
+    }
+}
+
+async fn login(app: &Application, name: &str, password: &str) -> Result<Client> {
+    let mut browser = app.client();
+    browser
+        .post_json(
+            "/api/auth/login/",
+            serde_json::json!({"username":name,"password":password}),
+        )
+        .await?
+        .expect_status(200);
+    Ok(browser)
+}
+
+fn product(code: &str, stock: i64, price: i64, currency: &str) -> Vec<Assignment<Product>> {
+    vec![
+        Product::CODE.set(code.into()),
+        Product::NAME.set(code.into()),
+        Product::CATEGORY.set(None),
+        Product::STOCK.set(stock),
+        Product::PRICE_MINOR.set(price),
+        Product::CURRENCY.set(currency.into()),
+    ]
+}
+
+async fn exercise(database: Option<&str>) -> Result<()> {
+    let root = tempfile::Builder::new().rand_bytes(32).tempdir()?;
+    let password = root
+        .path()
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or(Error::Internal)?;
+    let mut definition = shop_app::app().origin(ORIGIN);
+    if let Some(url) = database {
+        definition = definition.database_url(url);
+    }
+    let project = definition.project(root.path())?;
+    project.migration_command("make").await?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let fixture = Fixture::seed(&app, password).await?;
+    let mut buyer = login(&app, "buyer", password).await?;
+    let mut peer = login(&app, "peer", password).await?;
+    let foreign = isolation::check(&app, &fixture, &mut buyer, &mut peer).await?;
+    let saved = checkout::check(&app, &fixture, &mut buyer, &mut peer, foreign).await?;
+    concurrency::check(&app, &fixture).await?;
+    app.close().await;
+
+    // Replay the durable receipt after the original response and process
+    // are gone. A price change and later orders must not alter the result.
+    project.migration_command("apply").await?;
+    let reopened = project.start().await?;
+    let mut buyer = login(&reopened, "buyer", password).await?;
+    saved.replay(&reopened, &fixture, &mut buyer).await?;
+    reopened.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn shop_on_project_sqlite() -> Result<()> {
+    exercise(None).await
+}
+
+#[tokio::test]
+#[ignore = "use ./db test with NUAGES_TEST_ENGINE and its disposable DATABASE_URL"]
+async fn shop_on_isolated_database() -> Result<()> {
+    exercise(Some(&isolated::database_url()?)).await
+}

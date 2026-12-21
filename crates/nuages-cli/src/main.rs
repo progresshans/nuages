@@ -1,0 +1,113 @@
+//! Project creation is handled locally. The app owns command behavior so the
+//! CLI never has to load a second model registry or connect to the database.
+#![forbid(unsafe_code)]
+
+mod new;
+
+use std::{
+    env,
+    ffi::OsString,
+    io,
+    path::Path,
+    process::{Command, ExitCode},
+};
+
+const HELP: &str = "\
+Nuages — create and run a Rust web application
+
+  nuages new <directory>           Create the Board example
+  nuages check                     Validate application declarations
+  nuages describe                  Describe the registered application
+  nuages schema init <model>       Print a read-only schema draft
+  nuages migrations make           Record storage changes
+  nuages migrations plan           Review pending database statements
+  nuages migrations apply          Apply pending migrations
+  nuages migrations status         Compare installed and recorded migrations
+  nuages manage staff <user> <permission>
+      Promote an existing user, add them to editors, and grant the permission
+      to the entire editors group. Affected users must sign in again.
+  nuages manage verify <user> <email>
+      Set a verified recovery address for an existing local account.
+  nuages jobs                      Process local notifications
+  nuages cleanup                   Clean up local files
+  nuages run                       Start the server
+  nuages --help | --version
+
+Run application commands in the project root. Project creation requires a
+local Nuages checkout. Set NUAGES_SOURCE to choose it explicitly. Otherwise
+the CLI checks its build checkout, then the current directory and its parents.
+NUAGES_BIND defaults to 127.0.0.1:8000. NUAGES_ORIGIN defaults to HTTP on
+that address.";
+
+fn main() -> ExitCode {
+    match run(env::args_os().skip(1).collect()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("nuages: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: Vec<OsString>) -> io::Result<()> {
+    let command = args.first().and_then(|s| s.to_str());
+    let help = args
+        .last()
+        .is_some_and(|arg| arg == "--help" || arg == "-h");
+    match command {
+        None if args.is_empty() => println!("{HELP}"),
+        Some("-h" | "--help" | "help") => println!("{HELP}"),
+        Some("new") if help => println!("{HELP}"),
+        Some("-V" | "--version") => println!("nuages {}", env!("CARGO_PKG_VERSION")),
+        Some("new") if args.len() == 2 => {
+            new::create(Path::new(&args[1]))?;
+            println!(
+                "Created {}. In that directory, run nuages check, then nuages migrations make, plan and apply.",
+                Path::new(&args[1]).display()
+            );
+        }
+        Some("new") => return Err(io::Error::other("usage: nuages new <directory>")),
+        Some(
+            "check" | "describe" | "migrations" | "schema" | "run" | "manage" | "jobs" | "cleanup",
+        ) => {
+            if !help {
+                return forward(args);
+            }
+            println!("{HELP}");
+        }
+        _ => return Err(io::Error::other("unknown command. See nuages --help")),
+    }
+    Ok(())
+}
+
+fn forward(args: Vec<OsString>) -> io::Result<()> {
+    // Cargo can select the CLI itself as the package's default binary.
+    // Track the working directory, not a particular executable or checkout.
+    const FORWARDED_FROM: &str = "_NUAGES_CLI_FORWARDED_FROM";
+    let cwd = env::current_dir()?;
+    if env::var_os(FORWARDED_FROM).as_deref() == Some(cwd.as_os_str()) {
+        return Err(io::Error::other(
+            "Cargo started the nuages CLI again. Run this command in the application directory with the app as Cargo's default binary.",
+        ));
+    }
+    if !Path::new("Cargo.toml").is_file() {
+        return Err(io::Error::other(
+            "run this command from the project root containing Cargo.toml",
+        ));
+    }
+    let mut cargo = Command::new("cargo");
+    cargo
+        .env(FORWARDED_FROM, cwd)
+        .args(["run", "--quiet", "--"])
+        .args(args);
+    #[cfg(unix)]
+    {
+        // Replace the wrapper so shutdown signals and exit codes reach the app.
+        use std::os::unix::process::CommandExt;
+        Err(cargo.exec())
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::exit(cargo.status()?.code().unwrap_or(1))
+    }
+}

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ article.display_label or ('#' ~ article.id if generic else article.title) }}{% endblock %}
+{% block main %}
+<article class="reader">
+  <div class="reader-bar">
+    {% if urls.list %}<a class="back" href="{{ urls.list|local_url }}">{{ ui.icon("back") }}{{ t("back") }}</a>{% endif %}
+    <div class="actions">
+      {% if article.edit_url %}<a class="button secondary small" href="{{ article.edit_url|local_url }}">{{ ui.icon("pen") }}{{ t("edit") }}</a>{% endif %}
+      {{ ui.action(article) }}
+    </div>
+  </div>
+  {{ ui.problems() }}
+  <header>
+    <h1 dir="auto">{{ article.display_label or ('#' ~ article.id if generic else article.title) }}</h1>
+    {% if not generic %}
+    <div class="byline">
+      {{ ui.author(article.author) }}{{ ui.status(article.published) }}
+      {% if article.edit_url and article.version %}<small>{{ t("version") }} {{ article.version }}</small>{% endif %}
+    </div>
+    {% endif %}
+  </header>
+  {% if article.cover and article.cover.display_url %}
+  <img class="cover" src="{{ article.cover.display_url|local_url }}" alt="{{ article.cover.alt or t('cover') }}">
+  {% endif %}
+  {% block content %}
+  {% if generic %}{{ ui.attributes(article) }}
+  {% elif article.content %}<div class="prose" dir="auto">{{ article.content }}</div>{% endif %}
+  {% endblock %}
+  {% if not generic and article.review_note %}
+  <aside class="review"><h2>{{ t("review_note") }}</h2><div dir="auto">{{ article.review_note }}</div></aside>
+  {% endif %}
+  {% include "cover.html" %}
+  {% if article.delete_url %}
+  <details class="removal">
+    <summary>{{ t("delete") }}</summary>
+    <form action="{{ article.delete_url|local_url }}" method="post">
+      {{ ui.csrf_input(article.version) }}
+      <p>{{ t("delete_warning") }}</p>
+      <button type="submit" class="button danger">{{ t("delete_confirm") }}</button>
+    </form>
+  </details>
+  {% endif %}
+</article>
+{% endblock %}

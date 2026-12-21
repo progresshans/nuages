@@ -1,135 +1,113 @@
 # Nuages 공개 API와 게시판 예제
 
-**Nuages로 만들 앱의 목표 API다.** `nuages`는 공개 크레이트와 CLI에 사용할 이름이다. 아직 설치하거나 실행할 제품 패키지는 없다. [이전 실험](RESEARCH.md)과 구분하고 실제 Rust 타입·수명·컴파일 진단을 확인하면서 문법을 조정한다.
-
-이 예제에서 개발자는 `Article`의 필드 타입을 한 번 적고 공개할 필드와 권한을 선택한다. HTML 폼, JSON API와 기본 관리자가 같은 선언을 쓴다. 내 글 목록과 게시 승인처럼 앱에 고유한 동작은 Rust 함수로 추가한다. [제품 컨셉](DECISIONS.md#제품-컨셉과-소개-문구)
+[Board](../examples/board/src)는 `nuages new`로 만드는 기본 앱이다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [Press](#다른-크레이트의-모델에-프로젝트-정책-적용하기)는 Board의 모델에 다른 정책과 화면을 연결하고, [Shop](#7-주문과-재고를-함께-저장할-때)은 여러 모델을 한 명령에서 처리한다. 현재 지원 범위는 [로드맵](ROADMAP.md)을 참고한다.
 
 ## 1. 기본 앱
 
-작성자는 자기 초안을 수정·삭제할 수 있다. 편집자는 전체 글을 검토하고 게시를 승인한다. 일반 독자에게 내부 메모가 노출되지 않는다. 브라우저 화면과 외부 프런트엔드에서 같은 계정과 게시글을 사용한다.
+[처음 실행하기](../README.md#run-your-first-app)에 따라 앱을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 프로젝트를 생성하고, 나머지 명령은 앱의 [main 함수](../examples/board/src/main.rs)가 호출하는 `board_app::app().run()`으로 전달한다. 앱 디렉터리에서 `nuages check`와 `cargo run -- check`는 같은 선언을 검사한다.
 
 ### 첫 프로젝트에서 사용할 명령
 
-아래는 개발할 CLI의 목표 사용법이다. 현재 실행 가능한 [로컬 DB 도구](LOCAL_DEVELOPMENT.md)와 구분한다. `new`가 만든 프로젝트에 아래 게시판 선언을 추가한 뒤 변경 이력을 만든다.
+| 작업 | 명령 | 결과 |
+| --- | --- | --- |
+| 선언과 계약 확인 | `nuages check`, `nuages describe` | `check`는 앱 선언과 설정을 검사하고 `describe`는 등록한 API의 OpenAPI 문서를 출력한다. 둘 다 DB에 접속하지 않는다. |
+| 읽기 스키마 초안 | `nuages schema init Article` | 읽을 수 있는 필드를 바탕으로 Rust 선언을 출력한다. 기존 코드를 수정하지 않는다. |
+| 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
+| 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL을 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
+| 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | 선택한 DB에 적용하고 이력을 확인한다. 기본은 `.local/nuages.sqlite3`다. |
+| HTTP 시작 | `nuages run` | 기본 포트는 8000이다. `NUAGES_BIND=127.0.0.1:0 nuages run`은 빈 포트를 고르고 실제 주소를 출력한다. |
+| 로컬 유지 관리 | `nuages jobs`, `nuages cleanup` | 준비된 로컬 알림을 처리하거나 미참조 파일을 정리한다. |
 
-```sh
-nuages new board
-cd board
-# 계정, Article과 리소스를 등록한 뒤 실행
-nuages check
-nuages migrations make
-nuages migrations plan
-nuages migrations apply
-nuages run
-```
+이미 적용한 이력은 그대로 두고 새 변경을 별도 파일에 기록한다. `nuages new`는 `NUAGES_SOURCE`로 지정한 로컬 저장소를 사용한다. 지정하지 않으면 CLI를 빌드한 저장소, 현재 디렉터리와 그 상위 디렉터리 순으로 찾는다. 생성 후에는 `Cargo.toml`의 상대 경로로 프레임워크를 참조한다. 앱이나 저장소를 옮기면 이 경로를 확인한다.
 
-개발자는 로컬 전용 관리 명령에서 직원 계정을 준비하고 게시 권한을 가진 그룹에 넣을 수 있어야 한다. 기본 계정과 비밀번호를 프로젝트 소스에 남기지 않는다. 일반 가입에는 직원·게시 권한이 없다.
+생성된 앱의 기본 Cargo 기능은 `sqlite`, `html`, `images`다. PostgreSQL이나 MySQL을 쓰려면 해당 기능을 켜고 검증된 TLS 연결용 `DATABASE_URL`을 설정한다. 예를 들어 PostgreSQL은 앱 루트에서 `cargo run --features postgres -- migrations plan`으로 확인하고 `apply`와 `run`에도 같은 기능을 사용한다. Rust 코드에서 직접 프로젝트를 구성할 때는 `App::database_url`이나 `App::database`로 대상을 지정한다.
 
 ### 게시판 구성
 
-```text
-src/
-  main.rs               앱·계정·경로 등록
-  articles.rs           모델과 권한, 게시 승인 명령
-  views.rs              추가 뷰
-templates/articles/
-  detail.html           프로젝트가 바꾼 상세 화면
-migrations/             검토한 변경 이력
-```
-
 ```rust
+//! A user application. All framework imports come from the public facade.
 mod articles;
 mod views;
-use nuages::prelude::*;
-use articles::{Article, PUBLISH, publish};
 
-fn main() -> Result<()> {
+pub use articles::Article;
+use articles::{PUBLISH, publish};
+use nuages::prelude::*;
+
+schema!(ArticleCard for Article, fields(id, title, author), read_only);
+
+pub fn app() -> App {
+    let posts = Resource::<Article>::new()
+        .name("board.articles")
+        .api("/api/articles/")
+        .list_view("mine", "/api/mine/", views::mine)
+        .search(Article::TITLE)
+        .filter_by(Article::PUBLISHED)
+        .order_by(Article::ID.desc())
+        .page_size(10)
+        .action(PUBLISH, "publish", publish)
+        .notify(PUBLISH);
+
+    #[cfg(feature = "html")]
+    let posts = posts.pages("/articles/").article_layout().admin(
+        Admin::at("/admin/articles/")
+            .column(Article::TITLE)
+            .column(Article::AUTHOR)
+            .column(Article::PUBLISHED)
+            .action(PUBLISH)
+            .bulk_action(PUBLISH),
+    );
+
+    #[cfg(feature = "images")]
+    let posts = posts.cover(ImageOptions::default());
+
+    let cards = Resource::<Article>::new()
+        .name("board.cards")
+        .schema::<ArticleCard>()
+        .narrow(|_| Article::PUBLISHED.eq(true))
+        .api("/api/cards/");
+
     App::new("Board")
-        .accounts(Accounts::username().signup().password_confirmation())
-        .mount(
-            Resource::<Article>::new()
-                .name("board.articles")
-                .pages("/articles/")
-                .detail_template("articles/detail.html")
-                .api("/api/articles/")
-                .search(Article::TITLE)
-                .order_by(Article::ID.desc())
-                .page_size(10)
-                .action(PUBLISH, "publish", publish)
-                .admin(
-                    Admin::at("/admin/articles/")
-                        .column(Article::TITLE)
-                        .column(Article::AUTHOR)
-                        .column(Article::PUBLISHED)
-                        .action(PUBLISH),
-                ),
+        .accounts(
+            Accounts::username()
+                .signup()
+                .password_confirmation()
+                .local_mailbox(),
         )
-        .get("/api/mine/", views::mine)
-        .run()
+        .mount(posts)
+        .mount(cards)
 }
 ```
 
-`pages`·`api`·`admin`은 독립적으로 선택한다. JSON 전용 앱도 같은 `App`에서 시작한다. 사용할 화면과 미들웨어만 등록한다. 읽기 전용 리소스는 쓰기 경로를 만들지 않는다. 업무 작업은 이름으로 등록하며 `publish`는 이 앱에서 정의한다. URL과 명세는 [웹 계약](WEB.md)에 따른다.
+[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
-`.get("/api/mine/", views::mine)`은 개발자가 추가한 뷰다. 경로의 문자열만으로 인증·응답 형태를 유추하지 않는다. 5절처럼 타입 정보나 뷰 메타데이터를 함께 등록해 생성 명세에 포함한다.
-
-### 같은 게시판에 선택 기능을 연결하는 예
-
-다음은 별도 기능을 켰을 때의 추가 선언이다. 위의 `board.articles` 등록을 교체하는 코드 일부다. 같은 주소를 두 번 등록하지 않는다. `cover`는 모델의 일반 쓰기 필드에 추가하지 않는다.
-
-```rust
-let articles = Resource::<Article>::new()
-    .name("board.articles")
-    .pages("/articles/")
-    .api("/api/articles/")
-    .action(PUBLISH, "publish", publish)
-    .attachment("cover", ImageSlot::new().thumbnail("thumb"))
-    .admin(Admin::at("/admin/articles/").action(PUBLISH).bulk_action(PUBLISH));
-```
-
-앱은 [대표 이미지 사용법](FILES.md)에서 정한 저장 위치와 변환 정책을 설정한다. HTTP 업로드 타입이나 이미지 코덱을 일반 모델에 넣지 않는다. 승인 알림을 켤 때는 `board.publish`의 성공 결과를 사용한다. 뷰가 직접 메일을 보내거나 관리자 작업이 승인 규칙을 복제하지 않는다.
+`app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 
 ## 2. 회원가입
 
-표준 사용자명 가입은 `Accounts::username().signup().password_confirmation()`으로 켠다. 기본 정책은 가입 후 별도 로그인이다. 이메일 로그인을 쓸 앱은 고유성·정규화·주소 소유 확인을 첫 마이그레이션 전에 선택한다.
+`Accounts::username().signup().password_confirmation()`으로 가입과 비밀번호 확인을 켠다. `username`, `password`, `password_confirm`을 같은 검증 경로에서 처리한다. 확인용 값은 저장하지 않는다. 가입이 끝나면 로그인해야 한다. 회원가입 요청에 직원 자격이나 권한을 추가하면 요청 전체를 거부한다.
 
-추가 입력이 있는 앱을 위한 확장 문법이다. 기본 가입을 쓸 때 이 선언은 필요 없다.
-
-```rust
-schema!(Signup for User,
-    fields(id, username(create_only)),
-    create_input(password: Secret, password_confirm: Secret, invite: String),
-    confirm(password, password_confirm)
-);
-```
-
-`username`의 타입은 모델에서 가져온다. 두 비밀번호는 비교하고 확인값을 제거한다. 나머지 비밀번호는 인증 모듈에 전달하고 초대 코드는 앱 서비스에서 소모한다. 초대 소모, 계정 생성, 필수 감사가 한 업무라면 같은 트랜잭션에서 처리한다. 회원가입 명령은 사용자가 보낸 직원 여부·소속·업무 권한을 그대로 저장하지 않는다. 생성 응답은 이 스키마에서 허용한 계정 식별자와 사용자명만 보낸다.
-
-여기서 `User`는 프로젝트가 선택한 계정 타입을 가리킨다. 기본 사용자와 사용자 정의 계정에 모두 고정된 테이블명을 요구하지 않는다. 사용자명·표시 이름 등 필요한 공개 필드의 매핑은 계정 등록 시 확인한다.
+- HTML은 `/auth/signup/`와 `/auth/login/`의 폼을 사용한다. JSON은 먼저 `GET /api/session/`으로 쿠키와 `csrf`를 받는다. 변경 요청에는 같은 출처, 쿠키와 `X-CSRF-Token`이 필요하다. 로그인 후 세션이 교체된다.
+- 앱 디렉터리에서 `nuages manage staff reviewer board.publish`를 실행하면 기존 사용자 `reviewer`를 직원과 `editors` 그룹에 추가하고 그 그룹에 게시 권한을 부여한다. 영향을 받은 계정은 다시 로그인한다.
+- `.local_mailbox()`를 켠 개발용 앱에서 `nuages manage verify reviewer reviewer@example.test`로 해당 계정의 복구 주소를 설정한다. 재설정 링크는 `.local/mail/`에 저장한다. API 전용 구성에 별도의 확인 화면이 없으면 복구 경로를 열지 않는다.
+- 사용자 정의 계정은 정수 키와 사용자명 계약 안에서 `Accounts::username().user_model::<Member>()`로 선언할 수 있다. [사용자 정의 앱](../crates/nuages/tests/custom_app.rs)과 [계정의 현재 범위](SECURITY.md)를 참고한다.
 
 ## 3. 일반 모델과 게시글
 
-게시판과 동시에 사용할 작은 저장 예제인 Tag에는 작성자·시간·버전이 없다. 앱에 등록해 최초 설치와 열 추가 후 데이터 보존을 확인한다. 모델만 정의해도 HTTP 경로가 공개되지는 않는다.
+작성자·버전·감사가 필요 없는 모델은 [저장 전용 Tag](MODELS.md#앱에-저장-전용-tag-등록하기)처럼 `App::model`로 등록한다. 웹에서 사용할 모델은 `Resource`를 통해 등록한다. 두 예제 모두 매크로가 읽은 필드와 키를 ORM 및 마이그레이션에 사용한다.
 
 ```rust
-#[derive(Model)]
-#[model(name = "catalog.Tag", table = "catalog_tag")]
-pub struct Tag {
-    pub id: Key<Tag>,
-    #[column(max_len = 60, unique)]
-    pub name: String,
-}
-```
+use nuages::prelude::*;
 
-게시글은 필요한 기능을 조합한다. 모델 선언에서 타입을 정의하고 같은 파일의 스키마에서 외부 표현을 선택한다.
-
-```rust
 #[derive(Model)]
 #[model(name = "board.Article", table = "board_article", audit = Required)]
 #[schema(fields(
-    id, title, content,
+    id,
+    title,
+    content,
     author(fields(id, username)),
-    published(read_only), review_note, version
+    published(read_only),
+    review_note,
+    version
 ))]
 pub struct Article {
     pub id: Key<Article>,
@@ -141,6 +119,7 @@ pub struct Article {
     pub author: Ref<User>,
     #[column(default = false)]
     pub published: bool,
+    #[column(multiline)]
     pub review_note: Option<String>,
     pub version: Revision,
 }
@@ -155,145 +134,187 @@ pub struct Article {
 
 ### 스키마가 더 필요할 때
 
-`nuages schema init Article`의 조회용 결과에는 스키마 수준의 `read_only`가 들어간다. 공개할 필드를 검토한 뒤 카드용으로 줄인 예가 `ArticleCard`다. 외부 데이터 가져오기처럼 쓰기 목적이 다르면 `ImportRow`처럼 별도 입력을 둔다.
+등록 예제의 `schema!(ArticleCard for Article, fields(id, title, author), read_only);`는 기존 필드 정의를 참조한다. `.schema::<ArticleCard>()`와 `.narrow(...)`를 함께 사용하면 작성자 본인에게도 게시된 글의 선택한 필드만 반환한다. 원래 리소스의 쓰기 권한은 상속하지 않는다.
 
-```rust
-schema!(ArticleCard for Article,
-    fields(id, title, author(fields(id, username))), read_only
-);
-
-schema!(ImportRow for Article,
-    fields(title, content, review_note),
-    create_input(source: String)
-);
-```
-
-필드를 한 번만 적고 `read_only`, `write_only`, `create_only`, `update_only`로 예외를 둔다. `required_on`은 전송 의무, nullable은 값 허용 여부다. 모델 이외의 입력과 계산 출력은 별도 경로로 선언한다. [필드 선택과 기본값](MODELS.md)
+`nuages schema init Article`의 출력을 검토해 필요한 필드만 남기고 앱에 명시적으로 추가한다. 새 모델 열이 기존 응답에 자동으로 포함되지 않는다. [입력과 출력의 예외](MODELS.md)에서 `read_only`·`write_only`·`create_only`·`update_only`의 범위를 설명한다.
 
 ## 4. 권한
-
-단일 사이트에서는 모델에 기본 정책 한 개를 두는 것으로 충분하다. 목표 문법에서 `Policy<M = Self>`의 `M`은 대상 모델이다. 정책 구현 타입과 대상 모델을 다르게 지정할 수도 있다. 조직이 있는 경우 정책 호출 전에 필수 조직 범위를 적용한다.
 
 ```rust
 pub const PUBLISH: Action = Action::named("board.publish");
 
 impl Policy for Article {
-    fn scope(user: &Actor) -> Filter<Self> {
-        if user.can(PUBLISH) { return Filter::all(); }
+    fn scope(user: Option<&Actor>) -> Filter<Self> {
         let public = Self::PUBLISHED.eq(true);
-        match user.id() {
-            Some(id) => public.or(Self::AUTHOR.belongs_to(id)),
+        match user {
+            Some(editor) if editor.can(PUBLISH.name()) => Filter::all(),
+            Some(writer) => match writer.key_for::<User>() {
+                Some(id) => public.or(Self::AUTHOR.belongs_to(id)),
+                None => Filter::none(),
+            },
             None => public,
         }
     }
 
-    fn can_create(user: &Actor) -> bool {
-        user.is_authenticated()
+    fn can_create(_user: &Actor) -> bool {
+        true
     }
 
-    fn allows(row: &Self, user: &Actor, action: Action) -> bool {
-        let editor = user.can(PUBLISH);
-        let own_draft = row.author.is(user) && !row.published;
+    fn allows(&self, user: &Actor, action: Action) -> bool {
+        let editor = user.can(PUBLISH.name());
         match action {
-            Action::Edit | Action::Delete => editor || own_draft,
-            PUBLISH => editor && !row.published,
+            Action::Edit | Action::Delete => {
+                editor || (Some(self.author.id()) == user.key_for() && !self.published)
+            }
+            PUBLISH => editor && !self.published,
             _ => false,
         }
     }
 
-    fn fields(user: &Actor) -> FieldAccess<Self> {
-        let mut access = FieldAccess::schema();
-        if !user.can(PUBLISH) {
-            access.hide(Self::REVIEW_NOTE);
+    fn fields(user: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if !user.is_some_and(|a| a.can(PUBLISH.name())) {
+            fields.hide(Self::REVIEW_NOTE);
         }
-        access
+        fields
     }
 
     fn can_admin(user: &Actor) -> bool {
-        user.is_staff() && user.can(PUBLISH)
+        user.is_staff() && user.can(PUBLISH.name())
     }
 }
 ```
 
-`scope` 안의 `all()`은 현재 필수 조직 범위 안의 모든 글을 뜻한다. 행별 표시 차이가 있으면 `fields_for(user, row)`에서 허용 필드를 더 좁힌다. 객체 변경 권한과 필드 권한은 각각 통과해야 한다.
+`scope`는 조회할 수 있는 행을 정한다. `allows`는 현재 행에 대해 수행할 수 있는 작업, `fields`는 공개하고 받을 필드를 결정한다. 행마다 더 좁은 제한이 필요할 때는 `restrict`를 추가한다. 관리 화면은 직원 자격과 `can_admin`을 확인하고 실제 변경 시 같은 정책을 다시 검사한다.
 
-### 같은 모델에 두 번째 사용처를 추가할 때
+### 다른 크레이트의 모델에 프로젝트 정책 적용하기
 
-기존 `board.articles`와 별개로 게시된 글만 보이는 카드 목록을 추가할 수 있다. 앱이 소유한 정책 타입을 사용하면 재사용 모듈이 제공한 모델에도 적용할 수 있다.
+[Press 통합 예제](../examples/board/tests/flows/reuse.rs)는 별도 크레이트에서 [Board가 공개한 `Article`](../examples/board/src/lib.rs)을 가져온다. 모델과 `Policy`가 모두 외부 크레이트에 있으므로 프로젝트에서 `MySite`를 선언하고 `impl Policy<MySite> for Article`로 연결한다. 이 로컬 타입 인수가 [Rust의 트레이트 구현 규칙](https://doc.rust-lang.org/reference/items/implementations.html#orphan-rules)을 충족한다. 모델과 테이블은 한 번만 정의한다.
+
+다음 코드에서 `MySite`는 사용할 정책을 고르는 타입이다. 요청마다 달라지는 권한은 서버가 확인한 `Actor`로 판단한다. 예제 앱에서 `html` 기능을 켜면 `/news/`와 상세 템플릿을 함께 사용한다.
 
 ```rust
-struct PublishedOnly;
+use board_app::Article;
+use nuages::prelude::*;
 
-impl Policy<Article> for PublishedOnly {
-    fn scope(_user: &Actor) -> Filter<Article> {
-        Article::PUBLISHED.eq(true)
+struct MySite;
+const RELEASE: Action = Action::named("press.release");
+
+impl Policy<MySite> for Article {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(|user| user.can(RELEASE.name())) {
+            Filter::all()
+        } else {
+            Self::PUBLISHED.eq(true)
+        }
     }
-    // 생략한 생성·변경·관리 권한은 거부된다.
+
+    fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        fields.hide(Self::AUTHOR);
+        fields
+    }
+
+    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
+        if self.published {
+            fields.hide(Self::REVIEW_NOTE);
+        }
+    }
+
+    fn can_create(actor: &Actor) -> bool {
+        actor.can(RELEASE.name())
+    }
+
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        action == RELEASE && actor.can(RELEASE.name()) && !self.published
+    }
 }
 
-let cards = Resource::<Article>::new()
-    .name("board.cards")
-    .policy::<PublishedOnly>()
-    .schema::<ArticleCard>()
-    .api("/api/cards/");
+async fn released(ctx: ListView<Article, MySite>) -> Result<Response> {
+    let posts = ctx
+        .objects()
+        .filter(Article::PUBLISHED.eq(true))
+        .page(ctx.page()?)
+        .await?;
+    ctx.json(posts)
+}
+
+fn press() -> App {
+    let articles = Resource::<Article, MySite>::new()
+        .name("press.stories")
+        .api("/stories/")
+        .list_view("press.released", "/released/", released)
+        .action(RELEASE, "release", |_| {
+            Ok(vec![Article::PUBLISHED.set(true)])
+        });
+    #[cfg(feature = "html")]
+    let articles = articles
+        .pages("/news/")
+        .detail_template("press/detail.html");
+
+    App::new("Press")
+        .accounts(Accounts::username())
+        .mount(articles)
+        .mount(
+            Resource::<Article, MySite>::new()
+                .name("press.archive")
+                .narrow(|_| Article::PUBLISHED.eq(true))
+                .narrow(|_| Article::TITLE.contains("Sky"))
+                .read_only()
+                .api("/archive/"),
+        )
+        .template(
+            "press/detail.html",
+            r#"{% extends "base.html" %}
+{% block main %}<article>Press · {{ article.title }}</article>
+{% endblock %}"#,
+        )
+}
 ```
 
-`App`에 `.mount(cards)`를 추가한다. 두 리소스는 테이블과 마이그레이션을 공유한다. 카드 목록에는 작성자 자신의 초안도 나오지 않고 수정·승인 주소는 생기지 않는다. 기존 정책이 있으면 추가 정책으로 그 허용 범위를 넓힐 수 없다. 기본 정책이 없는 모델은 명시적 리소스 정책이 있어야 공개할 수 있다. [권한 결합 규칙](SECURITY.md)
+- `Resource::<Article, MySite>`와 직접 작성한 `ListView<Article, MySite>`는 Press 정책을 사용한다. `press.release` 권한을 가진 사용자는 초안을 생성하고 `POST /stories/{id}/release/`로 게시할 수 있다. 일반 수정과 삭제는 작성자에게도 허용하지 않는다. 다른 사용자는 게시된 글만 읽을 수 있다.
+- `fields`는 작성자 정보를 항상 숨긴다. `restrict`는 게시된 글에서 검토 메모도 숨긴다. HTML 상세 화면 `/news/{id}/`와 JSON `/stories/{id}/`에는 같은 제한이 적용된다. `detail_template`으로 선택한 이름에 `App::template`으로 프로젝트의 HTML을 등록한다.
+- `narrow`를 여러 번 호출하면 정책의 조회 범위와 각 조건을 모두 AND로 묶는다. 따라서 `/archive/`에는 게시 권한이 있는 사용자에게도 제목에 `Sky`가 들어간 게시글만 보인다. `read_only()`는 이 리소스의 쓰기 경로를 만들지 않는다.
+
+정책을 선택할 때는 컴파일 오류와 앱 구성 오류를 구분한다.
+
+| 선언 | 결과 |
+| --- | --- |
+| `Resource::<Article>::new()` | Board의 `impl Policy for Article`을 선택한다. 생략한 타입 인수는 `()`이다. |
+| `Resource::<Article, MySite>::new()` | `Policy<MySite>`만 선택한다. 기본 정책의 권한을 상속하지 않으며, 모델에 `Policy<()>` 구현이 없어도 된다. |
+| `struct OtherSite;` 선언 후 `Resource::<Article, OtherSite>::new()` 호출 | `Policy<OtherSite>`를 구현하지 않았다면 컴파일할 수 없다. `read_only()`를 붙여도 조회 정책은 필요하다. |
+| `press().mount(Resource::<Article>::new().name("other.catalog").api("/other/").read_only())` | 같은 앱에서 `Article`에 두 정책을 선택했다. URL과 이름이 달라도 `App::project`가 `Error::Schema`를 반환한다. |
 
 ## 5. ORM, 자동 처리와 직접 작성한 뷰
 
 ```rust
-#[endpoint(auth = "session", response = Page<Article>)]
-pub async fn mine(ctx: Context) -> Result<Response> {
+use crate::articles::Article;
+use nuages::prelude::*;
+
+pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
     let me = ctx.require_user()?;
-    let articles = ctx.resource::<Article>("board.articles")?;
-    let page = articles.objects()
-        .filter(Article::AUTHOR.belongs_to(me))
-        .order_by(Article::ID.desc())
-        .page(ctx.page()?, 10)
+    let page = ctx
+        .objects()
+        .filter(Article::AUTHOR.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
+        .page(ctx.page()?)
         .await?;
     ctx.json(page)
 }
 ```
 
-일반 리소스 경로에는 선택한 리소스가 묶여 있다. 그 안에서는 `Article::objects(&ctx)`처럼 줄여 쓸 수 있다. 별도 뷰인 `mine`에서는 코드에 등록한 리소스를 명시한다. 외부 요청에서 정책 이름을 받지 않는다. `objects`의 필수 조건은 뒤의 필터가 제거할 수 없고 `page`에서 DB에 접근한다. `Page<Article>`은 해당 리소스에서 허용한 항목의 페이지다. 다음 두 뷰는 `board.articles`의 생성과 수정을 직접 대체하는 경우다.
+[직접 만든 뷰](../examples/board/src/views.rs)에는 등록한 리소스의 `ListView<Article>`이 전달된다. `list_view`는 로그인한 사용자의 GET 요청을 받는다. `ctx.objects()`는 등록한 정책과 추가 제한을 적용하고, 위 코드는 여기에 작성자 조건을 더한다. `page`와 `ctx.get`이 허용된 필드만 골라 반환한다. `ctx.json`은 인자로 받은 값을 직렬화하므로 직접 만든 응답에는 앱이 허용한 정보만 넣어야 한다. 같은 대상을 `ctx.get`으로 다시 읽을 때는 해당 요청에서만 결과를 재사용한다.
 
-```rust
-async fn create(ctx: Context) -> Result<Response> {
-    let input: ArticleCreate = ctx.bind_create::<Article>()?;
-    let article = Article::create(&ctx, input).await?;
-    ctx.created(article)
-}
-
-async fn edit(ctx: Context, id: Key<Article>) -> Result<Response> {
-    let (version, change): (Revision, ArticlePatch) =
-        ctx.bind_patch::<Article>(&id)?;
-    let article = Article::patch(&ctx, id, version, change).await?;
-    ctx.json(article)
-}
-```
-
-`ArticleCreate`와 `ArticlePatch`는 생성 타입이다. `ArticlePatch::default()`의 필드 상태는 모두 `Change::Keep`이다. `review_note`를 지우려면 `Change::Set(None)`, 값을 쓰려면 `Change::Set(Some(text))`을 사용한다. 사용자가 공개 쓰기에서 금지된 필드를 함께 보내면 요청 전체를 거부한다.
-
-직접 만든 핸들러는 자동 핸들러와 같은 경로에 이중 등록하지 않는다. 리소스에서 해당 작업을 명시적으로 대체하거나 새 경로를 등록한다. `post`·`patch` 같은 메서드 등록과 JSON·폼 같은 전송 형식의 선택은 분리한다.
+입력용 타입, `Filter::related`와 집계, 저장 전용 트랜잭션은 [모델과 쿼리](MODELS.md) 및 [Tag 예제](../crates/nuages/tests/storage/tag_app.rs)를 참고한다. 웹에 등록했거나 필수 감사가 있는 모델은 저장 전용 트랜잭션의 대상에서 제외한다.
 
 ## 6. 게시 승인
 
 ```rust
-pub async fn publish(
-    ctx: &ServiceContext,
-    id: Key<Article>,
-    expected: Revision,
-) -> Result<Item<Article>> {
-    Article::transition(ctx, id, expected, PUBLISH, |_row| {
-        Ok(Article::PUBLISHED.set(true))
-    }).await
+pub fn publish(_row: &Article) -> Result<Vec<Assignment<Article>>> {
+    Ok(vec![Article::PUBLISHED.set(true)])
 }
 ```
 
-이 명령은 HTTP 응답을 직접 만들지 않는다. 라우트는 요청의 기대 버전을 읽어 서비스 컨텍스트와 함께 전달한다. 이 명령은 정책상 승인 가능한 행에서만 실행된다. 등록한 작업과 변경 가능한 상태 필드를 연결하고, 요청에서 임의 열 이름을 받지 않는다. 관리자는 같은 명령을 실행한 뒤 목록으로 이동하고 JSON API는 변경 결과를 반환한다. 공개 작업의 이름은 감사 이벤트에도 사용한다. [상태 전이와 감사](SECURITY.md)
-
-편집자는 승인한 글을 계속 읽을 수 있으므로 이 명령은 `Item<Article>`을 돌려준다. 반면 다른 조직에 작업을 이관하는 등 변경 후 자신의 읽기 권한이 사라지면, 본문 없는 완료 응답이나 허용된 작업 영수증을 사용한다. 성공 응답 형식을 정하기 위해 권한 없는 행을 다시 조회하지 않는다.
+승인 함수는 변경할 열과 값을 반환한다. [공통 명령](../crates/nuages/src/resource/command.rs)이 같은 트랜잭션에서 최신 계정·행 범위·권한·기대 버전을 확인하고 글과 필수 감사, 선택한 알림 이벤트를 저장한다. 현재 리소스마다 이름 있는 전환을 최대 한 개 등록할 수 있다. `.notify(PUBLISH)`를 켜면 커밋한 이벤트로 로컬 알림을 만든다. 변경 뒤 글을 읽을 수 없는 사용자는 응답에서 글 내용을 받지 않는다.
 
 ### 승인과 수정이 겹치는 예
 
@@ -310,24 +331,59 @@ pub async fn publish(
 
 ## 7. 주문과 재고를 함께 저장할 때
 
-다음은 주문 앱의 서비스 예시다. `reserve_stock` 등은 이 앱의 함수다. 프레임워크는 한 트랜잭션에 참여할 실행 문맥을 전달한다.
+[Shop](../examples/shop/README.md)은 같은 계정·권한 시스템을 쓰는 별도 JSON 앱이다. [모델](../examples/shop/src/models.rs)은 조직, 회원 자격, 분류, 상품, 태그, 주문, 주문 항목을 선언한다. 조직에 속한 모델은 `App::model`로 등록하고 서비스 명령에서 `cmd.scope(org)?`로 범위를 고정한다. `Resource`로 바로 등록하면 앱을 구성할 때 오류가 발생한다.
 
 ```rust
-async fn place_order(ctx: &ServiceContext, input: OrderInput) -> Result<Receipt> {
-    ctx.transaction(async |tx| {
-        let order = create_order(tx, &input).await?;
-        reserve_stock(tx, &input.lines).await?;
-        add_lines(tx, &order, &input.lines).await?;
-        record_order_audit(tx, &order).await?;
-        enqueue_confirmation(tx, &order).await?;
-        Ok(Receipt::for_order(&order))
-    }).await
+#[derive(Model)]
+#[model(name = "shop.Product", table = "shop_product",
+        scope = organization, unique(organization, code),
+        index(organization, category))]
+pub struct Product {
+    pub id: Key<Product>,
+    #[column(on_delete = Restrict)]
+    pub organization: Ref<Organization>,
+    #[column(max_len = 128)]
+    pub code: String,
+    pub name: String,
+    #[column(on_delete = Restrict)]
+    pub category: Option<Ref<Category>>,
+    #[column(max_len = 3)]
+    pub currency: String,
+    #[column(min = 0)]
+    pub price_minor: i64,
+    #[column(min = 0)]
+    pub stock: i64,
 }
 ```
 
-각 함수는 같은 주체·조직·연결 안에서 현재 권한과 재고 조건을 확인한다. `record_order_audit`는 이 업무의 필수 감사 한 건을 맡고, `enqueue_confirmation`은 보낼 이벤트를 DB에 기록한다. 커밋 성공 뒤 별도 전달자가 메일을 보낸다. 재고 부족이나 감사 실패 때는 주문부터 이벤트까지 함께 되돌린다. 상세한 재전송과 실패 처리는 [저장 계약](DATABASES.md)을 따른다.
+[라우팅](../examples/shop/src/routes.rs)에서 `Route::post`로 JSON을 받고, `.with_image()`를 붙인 경로는 multipart 안의 `data`와 `file`을 받는다. `ctx.input::<PlaceOrder>()`는 같은 타입을 읽는다. DB에 연결하기 전 경로와 입출력 타입에서 OpenAPI를 만든다. 사용자 정의 DTO의 JSON Schema를 만드는 `schemars`는 Shop이 선택한 의존성이다.
+
+### 조회와 주문의 권한 경계
+
+[앱 설정](../examples/shop/src/lib.rs)에서 계정과 `App::commands()`를 켜면 로그인한 사용자의 요청에서 `ctx.command().await?`로 [서비스 명령](../crates/nuages/src/service.rs)을 시작할 수 있다. `App::command_images::<Purchase>(...)`는 명령 기능을 함께 켜고 이미지 소유 모델을 지정한다.
+
+- GET과 HEAD에서는 `cmd.is_read_only()`가 참이다. [회원 자격 조회](../examples/shop/src/catalog.rs)는 `cmd.one(&query).await?`를 사용한다. 명시적 행 잠금, 데이터 변경, `record`와 `attach`는 `Error::Forbidden`을 반환한다.
+- POST에서는 세션·출처·CSRF 검사 후 쓰기 가능한 명령을 시작한다. 명령은 트랜잭션 안에서 주체와 권한을 다시 확인한다. Shop은 `cmd.lock_one(&query).await?`로 회원 자격을 잠그고 주문에 필요한 `can_order`를 직접 검사한다. 조직 범위를 선택하는 것만으로 회원 자격이나 구매 권한이 생기지 않는다.
+
+[GET·HEAD 경계 검사](../crates/nuages/tests/storage/tag_app.rs)와 [HTTP 처리 순서](WEB.md#서비스-명령의-읽기와-쓰기)를 참고한다. 아래는 `POST /api/organizations/{org}/orders/`의 요청 본문이다.
+
+```json
+{
+  "idempotency_key": "basket-014",
+  "lines": [{"product_id": "17", "quantity": "3"}]
+}
+```
+
+1. [주문 명령](../examples/shop/src/orders.rs)은 `ctx.command().await?`로 넘겨받은 주체와 트랜잭션을 사용한다. `cmd.scope(org)?`로 대상을 고정하고 로그인한 사용자의 회원 자격과 구매 권한을 확인한다. 계정·가격·현재 재고·조직은 장바구니에서 받지 않는다.
+2. 주문의 동일성은 조직·구매자·요청 키 단위다. 같은 상품의 수량을 합치고 상품순으로 정리해 이미지 해시와 함께 저장한 요청과 비교한다. 첫 성공은 201, 동일 내용의 재전송은 200, 같은 키로 다른 주문을 보내면 `409 idempotency_conflict`다.
+3. `lock_many`로 상품을 키 순서대로 잠그고 모든 상품의 잔여 재고, 통화 일치와 금액 계산의 정수 넘침을 확인한다. `set_many`로 재고를 차감하고, 여러 주문 항목은 `insert_many`로 저장한 뒤 주문 키로 다시 읽는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다. [여러 행 변경](MODELS.md#한-트랜잭션에서-여러-행을-변경할-때)
+4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. `cmd.commit().await?`까지 성공해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
+
+[실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
 
 ## 8. 상세 템플릿
+
+HTML을 켠 앱에서 `posts.detail_template("article.html")`을 선택하고 `app.template("article.html", include_str!("article.html"))`로 내용을 등록한다. 아래는 [기본 화면](../crates/nuages/src/ui/detail.html)을 줄인 예다.
 
 ```html
 <article>
@@ -339,8 +395,8 @@ async fn place_order(ctx: &ServiceContext, input: OrderInput) -> Result<Receipt>
   {% if article.review_note is defined and article.review_note %}
     <aside>{{ article.review_note }}</aside>
   {% endif %}
-  {% if actions.edit %}
-    <a href="{{ url_for('board.articles.edit', id=article.id) }}">수정</a>
+  {% if article.edit_url %}
+    <a href="{{ article.edit_url|local_url }}">수정</a>
   {% endif %}
 </article>
 ```
@@ -349,38 +405,28 @@ async fn place_order(ctx: &ServiceContext, input: OrderInput) -> Result<Receipt>
 
 ## 9. 실제 사용자 흐름을 확인하는 코드
 
-다음은 프레임워크가 제공할 테스트 클라이언트의 사용 예다. `BoardFixture`는 게시판 예제의 준비 코드다. 새 임시 DB에 제품 이력을 적용하고 편집자 E만 준비한다. 사용자 A와 B는 실제 가입·로그인 경로를 호출한다.
+다음은 앱의 `async` 테스트에서 실행할 수 있는 첫 조회다. `tempfile`을 개발 의존성으로 쓰고 `board_app`이 테스트 대상인 경우다.
 
 ```rust
-let app = BoardFixture::new().await?;
-let mut a = app.browser();
-let mut b = app.browser();
-let mut editor = app.editor_browser().await?;
-
-a.signup_and_login("writer").await?;
-b.signup_and_login("reader").await?;
-a.form("/articles/new/")
-    .field("title", "첫 글")
-    .field("content", "안녕하세요")
-    .submit().await?.expect_status(303);
-
-let draft = a.get("/api/mine/").await?.first_item()?;
-let detail = app.article_api(&draft.id)?;
-b.get(&detail).await?.expect_status(404);
-
-editor.form(app.admin_publish(&draft.id)?)
-    .field("version", draft.version)
-    .submit().await?.expect_status(303);
-
-let visible = b.get(&detail).await?.json()?;
-assert_eq!(visible["id"], draft.id);
-assert_eq!(visible["published"], true);
-assert!(visible.get("review_note").is_none());
+let dir = tempfile::tempdir()?;
+let project = board_app::app().project(dir.path())?;
+project.migrations().make()?;
+project.migration_command("apply").await?;
+let app = project.start().await?;
+let mut visitor = app.client();
+let page = visitor.get("/api/articles/").await?.expect_status(200).json()?;
+assert_eq!(page["items"].as_array().unwrap().len(), 0);
+app.close().await;
 ```
 
-세 클라이언트는 쿠키를 서로 공유하지 않는다. 폼 도우미는 실제 화면이나 세션 경로에서 CSRF 값을 얻고, 응답 상태를 확인하기 전에 리다이렉트를 자동으로 따라가지 않는다. 사용자가 제출하지 않은 직원·작성자·버전을 테스트 코드에서 임의 주입하지 않는다. 테스트용 URL 도우미도 실제 등록에서 역방향 주소를 만든다.
+앱 관리 코드에서 `app.audit("board.articles", id).await?`로 작업·행위자·변경한 필드 이름·버전·요청 ID를 확인할 수 있다. 필드 값은 저장하지 않는다. 직접 HTTP에 노출할 때는 앱이 감사 조회 권한을 확인해야 한다.
 
-이 예시는 첫 통합 경로 하나다. 버전 경합·감사 실패·파일 교체처럼 다른 위험은 관련 명령에서 추가로 확인한다. 동일한 성공 시나리오를 화면별·DB별로 반복할 의무는 없다.
+`app.client()`는 호출마다 독립된 쿠키를 보관한다. `post_form`, `post_json`과 `patch_json`은 세션에서 CSRF 토큰을 얻고, `raw`는 출처와 토큰을 직접 지정할 때 쓴다. 리다이렉트는 자동으로 따라가지 않는다. 이 클라이언트는 실제 앱 라우터와 앱이 선택한 DB를 사용하며 별도 포트를 열지 않는다. 위 코드는 임시 디렉터리에 SQLite DB를 만든다.
+
+- [가입, 폼 작성, 관리자 승인과 공개 조회](../examples/board/tests/flows/html.rs)
+- [금지 필드, 동시 수정, 감사 실패와 재시작](../examples/board/tests/flows/policy.rs)
+- [계정 교체와 복구](../examples/board/tests/flows/accounts.rs) · [이미지 교체와 삭제](../examples/board/tests/flows/covers.rs)
+- [API 전용 모드와 OpenAPI](../examples/board/tests/flows/contract.rs) · [다른 크레이트의 모델·정책·템플릿](../examples/board/tests/flows/reuse.rs)
 
 ## 10. 확장 순서
 

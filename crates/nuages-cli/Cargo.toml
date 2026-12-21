@@ -1,0 +1,16 @@
+[package]
+name = "nuages-cli"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Create and run a Nuages application"
+publish = false
+
+[[bin]]
+name = "nuages"
+path = "src/main.rs"
+
+[dependencies]
+tempfile.workspace = true

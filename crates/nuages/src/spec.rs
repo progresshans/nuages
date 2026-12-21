@@ -1,0 +1,518 @@
+//! OpenAPI is produced from the routes installed by the app. The path prefix
+//! does not decide the transport, request fields or authentication policy.
+use std::collections::BTreeSet;
+
+use axum::http::Method;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    Error, Result,
+    auth::{self, Accounts},
+    data::{Field, Kind, Revision},
+    web::{BodyKind, Endpoint, Format},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Fields(pub &'static [Field], pub Option<&'static [&'static str]>);
+impl Fields {
+    fn iter(self) -> impl Iterator<Item = &'static Field> {
+        self.0
+            .iter()
+            .filter(move |f| self.1.is_none_or(|selected| selected.contains(&f.name)))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Operation {
+    Session,
+    Login,
+    Signup,
+    Logout,
+    Reset,
+    Confirm,
+    List {
+        fields: Fields,
+        search: bool,
+        flag: Option<&'static str>,
+    },
+    Detail(Fields),
+    Create(Fields),
+    Update(Fields),
+    Delete(Fields),
+    Action(Fields),
+    #[cfg(feature = "images")]
+    CoverGet,
+    #[cfg(feature = "images")]
+    CoverUpload,
+    #[cfg(feature = "images")]
+    CoverDelete,
+    #[cfg(feature = "images")]
+    Image,
+    Custom(Fields),
+    Service(crate::route::Contract),
+}
+
+pub(crate) fn document(
+    title: &str,
+    secure: bool,
+    accounts: Option<&Accounts>,
+    routes: &[Endpoint],
+) -> Result<Value> {
+    let mut paths = json!({});
+    let mut names = BTreeSet::new();
+    for route in routes {
+        let Some(operation) = route.spec else {
+            if route.format == Format::Api {
+                return Err(Error::Schema(format!(
+                    "missing API description for {}",
+                    route.name
+                )));
+            }
+            continue;
+        };
+        let method = route.method.as_str().to_ascii_lowercase();
+        if !names.insert(&route.name) || paths[&route.path][&method] != Value::Null {
+            return Err(Error::Schema(format!(
+                "duplicate OpenAPI operation {}",
+                route.name
+            )));
+        }
+        if operation.method() != route.method {
+            return Err(Error::Schema(format!("method mismatch for {}", route.name)));
+        }
+        let description = operation.describe(route, accounts)?;
+        let media = &description["requestBody"]["content"];
+        let compatible = match route.body {
+            BodyKind::Empty => media.is_null(),
+            BodyKind::Json => media["application/json"].is_object(),
+            #[cfg(feature = "images")]
+            BodyKind::Upload { .. } | BodyKind::CommandImage => {
+                media["multipart/form-data"].is_object()
+            }
+            _ => false,
+        };
+        if !compatible {
+            return Err(Error::Schema(format!(
+                "request format mismatch for {}",
+                route.name
+            )));
+        }
+        paths[&route.path][&method] = description;
+    }
+    let mut components = json!({
+        "schemas":{"Problem":{
+            "type":"object",
+            "required":["type","title","status","code","errors","request_id"],
+            "properties":{
+                "type":{"type":"string","format":"uri-reference"},
+                "title":{"type":"string"},
+                "status":{"type":"integer"},
+                "code":{"type":"string"},
+                "request_id":{"type":"string"},
+                "errors":{"type":"array","items":{
+                    "type":"object",
+                    "required":["path","code","params"],
+                    "properties":{
+                        "path":{"type":"array","items":{"type":"string"}},
+                        "code":{"type":"string"},
+                        "message":{"type":"string"},
+                        "params":{}
+                    }
+                }}
+            }
+        }},
+        "responses":{"Problem":{
+            "description":"Request rejected or operation failed",
+            "content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
+        }}
+    });
+    for (response, header, ty) in [
+        ("Unauthorized", "WWW-Authenticate", "string"),
+        ("RateLimited", "Retry-After", "integer"),
+    ] {
+        let mut problem = components["responses"]["Problem"].clone();
+        problem["headers"] = json!({(header):{"required":true,"schema":{"type":ty}}});
+        components["responses"][response] = problem;
+    }
+    if accounts.is_some() {
+        components["securitySchemes"] = json!({
+            "session":{"type":"apiKey","in":"cookie","name":auth::cookie_name(secure)}
+        });
+    }
+    Ok(json!({
+        "openapi":"3.1.1",
+        "info":{"title":title,"version":env!("CARGO_PKG_VERSION")},
+        "paths":paths,
+        "components":components
+    }))
+}
+
+fn key() -> Value {
+    json!({"type":"string","pattern":"^[1-9][0-9]*$","maxLength":19})
+}
+
+fn file_id() -> Value {
+    json!({"type":"string","pattern":"^[0-9a-f]{32}$"})
+}
+
+fn revision() -> Value {
+    json!({"type":"integer","minimum":1,"maximum":Revision::MAX})
+}
+
+fn account(names: &[&str]) -> Value {
+    let mut properties = Map::new();
+    for name in names {
+        properties.insert(
+            (*name).into(),
+            if *name == "id" {
+                key()
+            } else {
+                json!({"type":"string"})
+            },
+        );
+    }
+    json!({"type":"object","properties":properties,"required":names,"additionalProperties":false})
+}
+
+fn field_type(field: &Field, read: bool) -> Value {
+    let mut result = match field.kind {
+        Kind::Ref if read && !field.related.is_empty() => account(field.related),
+        Kind::Ref | Kind::Key => key(),
+        Kind::Bool => json!({"type":"boolean"}),
+        Kind::Integer => {
+            let mut schema =
+                json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","format":"int64-decimal"});
+            if let Some(min) = field.min {
+                schema["x-minimum"] = min.to_string().into();
+            }
+            schema
+        }
+        Kind::Revision => revision(),
+        Kind::Text => {
+            let mut text = json!({"type":"string"});
+            if let Some(limit) = field.max_len {
+                text["maxLength"] = limit.into();
+            }
+            if !read && !field.nullable {
+                text["minLength"] = 1.into();
+            }
+            text
+        }
+    };
+    if field.nullable {
+        result["type"] = json!([result["type"], "null"]);
+    }
+    if read && !field.create && !field.update {
+        result["readOnly"] = true.into();
+    }
+    if !read && !field.readable {
+        result["writeOnly"] = true.into();
+    }
+    result["title"] = field.label.into();
+    result
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Read,
+    Create,
+    Patch,
+    Action,
+}
+
+fn record(fields: Fields, shape: Shape) -> Value {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for f in fields.iter() {
+        let token = f.kind == Kind::Revision;
+        let include = match shape {
+            Shape::Read => f.readable,
+            Shape::Create => f.create,
+            Shape::Patch => f.update || token,
+            Shape::Action => token,
+        };
+        if !include {
+            continue;
+        }
+        properties.insert(f.name.into(), field_type(f, shape == Shape::Read));
+        // A policy can omit readable keys, even nullable ones. Only fields
+        // supplied by the caller have unconditional input requirements.
+        if (shape == Shape::Create && f.required_on_create())
+            || (matches!(shape, Shape::Patch | Shape::Action) && token)
+        {
+            required.push(f.name);
+        }
+    }
+    let mut object = json!({"type":"object","properties":properties,"additionalProperties":false});
+    if shape == Shape::Patch {
+        object["minProperties"] = (required.len() + 1).into();
+    }
+    if !required.is_empty() {
+        object["required"] = required.into();
+    }
+    if shape == Shape::Read {
+        object["description"] = "A policy can omit fields for the current account or row.".into();
+    }
+    object
+}
+
+fn page(fields: Fields) -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["items","page","has_next"],
+        "properties":{
+            "items":{"type":"array","items":record(fields,Shape::Read)},
+            "page":{"type":"integer","minimum":1},"has_next":{"type":"boolean"}
+        }
+    })
+}
+
+fn body(media: &str, schema: Value) -> Value {
+    json!({"required":true,"content":{(media):{"schema":schema}}})
+}
+
+fn success(status: &str, schema: Value) -> Value {
+    json!({(status):{"description":"Success","content":{"application/json":{"schema":schema}}}})
+}
+
+fn parameter(name: &str, location: &str, required: bool, schema: Value) -> Value {
+    json!({"name":name,"in":location,"required":required,"schema":schema})
+}
+
+impl Operation {
+    fn method(self) -> Method {
+        match self {
+            Self::Session | Self::List { .. } | Self::Detail(_) | Self::Custom(_) => Method::GET,
+            Self::Service(api) if api.input.is_none() => Method::GET,
+            Self::Delete(_) => Method::DELETE,
+            #[cfg(feature = "images")]
+            Self::CoverGet | Self::Image => Method::GET,
+            #[cfg(feature = "images")]
+            Self::CoverDelete => Method::DELETE,
+            Self::Update(_) => Method::PATCH,
+            _ => Method::POST,
+        }
+    }
+
+    fn credentials(self, accounts: &Accounts) -> Value {
+        let mut fields = Map::new();
+        if matches!(self, Self::Confirm) {
+            fields.insert(
+                "token".into(),
+                json!({"type":"string","minLength":1,"writeOnly":true}),
+            );
+        } else {
+            fields.insert("username".into(), json!({"type":"string","minLength":1}));
+        }
+        if !matches!(self, Self::Reset) {
+            let min = if matches!(self, Self::Login) {
+                1
+            } else {
+                accounts.minimum_password_chars()
+            };
+            let password =
+                json!({"type":"string","format":"password","writeOnly":true,"minLength":min});
+            fields.insert("password".into(), password.clone());
+            if matches!(self, Self::Confirm)
+                || (matches!(self, Self::Signup) && accounts.confirmation_required())
+            {
+                fields.insert("password_confirm".into(), password);
+            }
+        }
+        json!({"type":"object","additionalProperties":false,"properties":fields,"required":fields.keys().collect::<Vec<_>>()})
+    }
+
+    fn responses(self) -> Value {
+        match self {
+            Self::Session | Self::Login => success(
+                "200",
+                json!({
+                    "type":"object","required":["user","csrf"],"additionalProperties":false,
+                    "properties":{"user":{"anyOf":[account(&["id","username"]),{"type":"null"}]},"csrf":{"type":"string"}}
+                }),
+            ),
+            Self::Service(api) => {
+                #[cfg(feature = "images")]
+                if api.image {
+                    return Self::Image.responses();
+                }
+                let schema = (api.output)();
+                let mut responses = success("200", schema.clone());
+                if api.created {
+                    responses["201"] = success("201", schema)["201"].take();
+                }
+                responses
+            }
+            Self::Signup => success("201", account(&["id", "username"])),
+            #[cfg(feature = "images")]
+            Self::CoverDelete => json!({"204":{"description":"No content"}}),
+            Self::Logout | Self::Reset | Self::Confirm | Self::Delete(_) => {
+                json!({"204":{"description":"No content"}})
+            }
+            Self::List { fields, .. } | Self::Custom(fields) => success("200", page(fields)),
+            Self::Create(fields) => success("201", record(fields, Shape::Read)),
+            Self::Detail(fields) | Self::Update(fields) | Self::Action(fields) => {
+                success("200", record(fields, Shape::Read))
+            }
+            #[cfg(feature = "images")]
+            Self::CoverGet | Self::CoverUpload => success(
+                "200",
+                json!({
+                    "type":"object","required":["id","version","display_url","thumbnail_url"],
+                    "properties":{"id":file_id(),"version":revision(),
+                        "display_url":{"type":"string","format":"uri-reference"},
+                        "thumbnail_url":{"type":"string","format":"uri-reference"}}
+                }),
+            ),
+            #[cfg(feature = "images")]
+            Self::Image => json!({"200":{"description":"Current image","content":{
+                "image/jpeg":{"schema":{"type":"string","format":"binary"}},
+                "image/png":{"schema":{"type":"string","format":"binary"}}
+            }}}),
+        }
+    }
+
+    fn describe(self, route: &Endpoint, accounts: Option<&Accounts>) -> Result<Value> {
+        let mut operation = json!({"operationId":route.name});
+        let mut params = vec![parameter(
+            "lang",
+            "query",
+            false,
+            json!({"type":"string","enum":["ko","en"]}),
+        )];
+        for part in route.path.split('/') {
+            if let Some(name) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                let schema = match name {
+                    _ if matches!(self, Self::Service(_)) => key(),
+                    "id" => key(),
+                    "file_id" => file_id(),
+                    _ => {
+                        return Err(Error::Schema(format!(
+                            "missing OpenAPI path type for {name}"
+                        )));
+                    }
+                };
+                params.push(parameter(name, "path", true, schema));
+            }
+        }
+        let write = route.method != Method::GET;
+        if accounts.is_some() {
+            operation["security"] = if write || matches!(self, Self::Custom(_) | Self::Service(_)) {
+                json!([{"session":[]}])
+            } else {
+                json!([{},{"session":[]}])
+            };
+        }
+        if write {
+            params.push(parameter("X-CSRF-Token","header",true,json!({"type":"string","description":"Use csrf from the current session response."})));
+            params.push(parameter(
+                "Origin",
+                "header",
+                true,
+                json!({"type":"string","format":"uri"}),
+            ));
+        }
+        if matches!(self, Self::List { .. } | Self::Custom(_))
+            || matches!(self,Self::Service(api) if api.paged)
+        {
+            params.push(parameter(
+                "page",
+                "query",
+                false,
+                json!({"type":"integer","minimum":1,"maximum":u32::MAX,"default":1}),
+            ));
+        }
+        match self {
+            Self::Service(api) => {
+                if let Some(input) = api.input {
+                    let schema = input();
+                    operation["requestBody"] = body("application/json", schema.clone());
+                    #[cfg(feature = "images")]
+                    if route.body == BodyKind::CommandImage {
+                        let mut multipart = body(
+                            "multipart/form-data",
+                            json!({"type":"object","required":["file","data"],"additionalProperties":false,
+                            "properties":{"file":{"type":"string","format":"binary"},"data":schema}}),
+                        );
+                        multipart["content"]["multipart/form-data"]["encoding"] = json!({"file":{"contentType":"image/jpeg, image/png"},"data":{"contentType":"application/json"}});
+                        operation["requestBody"] = multipart;
+                    }
+                }
+            }
+            Self::List { search, flag, .. } => {
+                if search {
+                    params.push(parameter(
+                        "q",
+                        "query",
+                        false,
+                        json!({"type":"string","description":"Literal substring search"}),
+                    ));
+                }
+                if let Some(name) = flag {
+                    if matches!(name, "lang" | "page") || (search && name == "q") {
+                        return Err(Error::Schema(format!("ambiguous query parameter {name}")));
+                    }
+                    params.push(parameter(name, "query", false, json!({"type":"boolean"})));
+                }
+            }
+            Self::Delete(fields) => {
+                if let Some(f) = fields.iter().find(|f| f.kind == Kind::Revision) {
+                    params.push(parameter(f.name, "query", true, revision()));
+                }
+            }
+            #[cfg(feature = "images")]
+            Self::CoverDelete => params.push(parameter("version", "query", true, revision())),
+            Self::Login | Self::Signup | Self::Reset | Self::Confirm => {
+                let accounts = accounts
+                    .ok_or_else(|| Error::Schema("authentication route without accounts".into()))?;
+                operation["requestBody"] = body("application/json", self.credentials(accounts));
+            }
+            Self::Create(fields) => {
+                operation["requestBody"] = body("application/json", record(fields, Shape::Create))
+            }
+            Self::Update(fields) => {
+                operation["requestBody"] = body("application/json", record(fields, Shape::Patch))
+            }
+            Self::Action(fields) => {
+                operation["requestBody"] = body("application/json", record(fields, Shape::Action))
+            }
+            #[cfg(feature = "images")]
+            Self::CoverUpload => {
+                let mut multipart = body(
+                    "multipart/form-data",
+                    json!({
+                        "type":"object","required":["file","version"],"additionalProperties":false,
+                        "properties":{"file":{"type":"string","format":"binary"},"version":revision()}
+                    }),
+                );
+                multipart["content"]["multipart/form-data"]["encoding"] =
+                    json!({"file":{"contentType":"image/jpeg, image/png"}});
+                operation["requestBody"] = multipart;
+            }
+            _ => {}
+        }
+        operation["parameters"] = params.into();
+        let mut responses = self.responses();
+        if matches!(self, Self::Create(_) | Self::Update(_) | Self::Action(_)) {
+            responses["204"] = json!({"description":"Operation committed; result is outside the caller's read scope"});
+        }
+        for status in ["400", "403", "404", "408", "500", "503"] {
+            responses[status] = json!({"$ref":"#/components/responses/Problem"});
+        }
+        if accounts.is_some() {
+            responses["401"] = json!({"$ref":"#/components/responses/Unauthorized"});
+        }
+        if write {
+            for status in ["409", "413", "415", "422"] {
+                responses[status] = json!({"$ref":"#/components/responses/Problem"});
+            }
+        }
+        if matches!(
+            self,
+            Self::Login | Self::Signup | Self::Reset | Self::Confirm
+        ) {
+            responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
+        }
+        operation["responses"] = responses;
+        Ok(operation)
+    }
+}

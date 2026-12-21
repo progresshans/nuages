@@ -1,0 +1,289 @@
+//! The caller owns the write transaction. Successful audits and event creation
+//! have exactly the same visibility as the model change.
+use crate::db::{self, Conn, Dialect, Pool};
+use serde::Serialize;
+
+use crate::{Error, Result};
+
+pub(crate) const AUDIT_SCHEMA: &str = r#"
+CREATE TABLE nuages_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    actor_id INTEGER NOT NULL,
+    resource TEXT NOT NULL,
+    object_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    changed_fields TEXT NOT NULL,
+    version INTEGER,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX nuages_audit_object ON nuages_audit(resource, object_id, id);
+"#;
+pub(crate) const JOB_SCHEMA: &str = r#"
+CREATE TABLE nuages_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    resource TEXT NOT NULL,
+    object_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    ready_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    delivered_at INTEGER,
+    UNIQUE(resource, object_id, action, version)
+);
+CREATE INDEX nuages_jobs_ready ON nuages_outbox(delivered_at, ready_at, id);
+CREATE TABLE nuages_notification (
+    event_id INTEGER PRIMARY KEY REFERENCES nuages_outbox(id) ON DELETE RESTRICT,
+    delivered_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+"#;
+
+pub(crate) struct Event<'a> {
+    pub request_id: &'a str,
+    pub actor: i64,
+    pub resource: &'a str,
+    pub id: i64,
+    pub action: &'a str,
+    pub fields: &'a [&'a str],
+    pub revision: Option<i64>,
+}
+
+impl Event<'_> {
+    pub(crate) async fn record(&self, conn: &mut Conn, audit: bool, notify: bool) -> Result<()> {
+        if audit {
+            db::query("INSERT INTO nuages_audit(request_id,actor_id,resource,object_id,action,changed_fields,version)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)")
+                .bind(self.request_id)
+                .bind(self.actor)
+                .bind(self.resource)
+                .bind(self.id)
+                .bind(self.action)
+                .bind(serde_json::to_string(self.fields)?)
+                .bind(self.revision)
+                .execute(&mut *conn).await?;
+        }
+        if notify {
+            let version = self
+                .revision
+                .ok_or(Error::Invalid("event requires revision"))?;
+            let mysql = conn.dialect() == Dialect::MySql;
+            let sql = if mysql {
+                "INSERT INTO nuages_outbox(resource,object_id,action,version,event_key) VALUES(?,?,?,?,?)"
+            } else {
+                "INSERT INTO nuages_outbox(resource,object_id,action,version) VALUES(?,?,?,?)"
+            };
+            let mut insert = db::query(sql)
+                .bind(self.resource)
+                .bind(self.id)
+                .bind(self.action)
+                .bind(version);
+            if mysql {
+                use sha2::{Digest, Sha256};
+                let identity = serde_json::to_vec(&(self.resource, self.id, self.action, version))?;
+                insert = insert.bind(Sha256::digest(identity).as_slice());
+            }
+            insert.execute(conn).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Audit metadata for a successful change. Original field values are
+/// deliberately absent, including old values of subsequently hidden fields.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditEntry {
+    pub request_id: String,
+    pub actor_id: String,
+    pub action: String,
+    pub fields: Vec<String>,
+    pub version: Option<i64>,
+    pub created_at: i64,
+}
+pub(crate) async fn history(pool: &Pool, resource: &str, id: i64) -> Result<Vec<AuditEntry>> {
+    let rows = db::query_as::<(String, i64, String, String, Option<i64>, i64)>(
+        "SELECT request_id, actor_id, action, changed_fields, version, created_at
+         FROM nuages_audit WHERE resource=? AND object_id=? ORDER BY id",
+    )
+    .bind(resource)
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(request_id, actor, action, fields, version, created_at)| {
+            Ok(AuditEntry {
+                request_id,
+                actor_id: actor.to_string(),
+                action,
+                fields: serde_json::from_str(&fields)?,
+                version,
+                created_at,
+            })
+        })
+        .collect()
+}
+
+/// A local notice deliberately contains no request data or user-provided text.
+#[derive(Debug, Clone, Serialize)]
+pub struct Notification {
+    pub event_id: i64,
+    pub resource: String,
+    pub object_id: String,
+    pub action: String,
+    pub version: i64,
+}
+
+#[derive(Clone)]
+pub struct Jobs(pub(crate) Pool);
+
+impl Jobs {
+    /// Deliver one pending notice. The worker and receipt share a short SQLite
+    /// transaction. A remote sink would have to deduplicate using the event id.
+    pub async fn deliver_one(&self) -> Result<bool> {
+        // The usual idle poll is a read. Only reserve the SQLite writer
+        // when a notice may be due, then choose it again under the lock.
+        let dialect = self.0.dialect();
+        let now = dialect.now();
+        let pending: bool = db::query_scalar(format!(
+            "SELECT EXISTS(SELECT 1 FROM nuages_outbox
+             WHERE delivered_at IS NULL AND ready_at <= {now})"
+        ))
+        .fetch_one(&self.0)
+        .await?;
+        if !pending {
+            return Ok(false);
+        }
+        let mut tx = self.0.begin_write().await?;
+        let lock = match dialect {
+            Dialect::Sqlite => "",
+            Dialect::MySql | Dialect::Postgres => " FOR UPDATE SKIP LOCKED",
+        };
+        let next = db::query_as::<(i64, i64)>(format!(
+            "SELECT id, attempts FROM nuages_outbox WHERE delivered_at IS NULL
+             AND ready_at <= {now} ORDER BY ready_at, id LIMIT 1{lock}"
+        ))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((id, attempts)) = next else {
+            tx.rollback().await?;
+            return Ok(false);
+        };
+        let receipt = db::query(match dialect{
+            Dialect::MySql=>"INSERT INTO nuages_notification(event_id) VALUES(?) ON DUPLICATE KEY UPDATE event_id=event_id",
+            _=>"INSERT INTO nuages_notification(event_id) VALUES(?) ON CONFLICT(event_id) DO NOTHING",
+        })
+        .bind(id)
+        .execute(&mut *tx)
+        .await;
+        match receipt {
+            Ok(_) => {
+                db::query(format!(
+                    "UPDATE nuages_outbox SET delivered_at={now} WHERE id=?"
+                ))
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+                Ok(true)
+            }
+            Err(err) => {
+                // Don't retain a failed sink write even on a partial failure.
+                tx.rollback().await?;
+                let delay = 1_i64 << attempts.clamp(0, 8);
+                db::query(format!(
+                    "UPDATE nuages_outbox SET ready_at={now}+?,attempts=attempts+1
+                             WHERE id=? AND delivered_at IS NULL AND attempts=?"
+                ))
+                .bind(delay)
+                .bind(id)
+                .bind(attempts)
+                .execute(&self.0)
+                .await?;
+                Err(err.into())
+            }
+        }
+    }
+
+    pub async fn notifications(&self) -> Result<Vec<Notification>> {
+        let rows = db::query_as::<(i64, String, i64, String, i64)>(
+            "SELECT o.id,o.resource,o.object_id,o.action,o.version FROM nuages_outbox o
+             JOIN nuages_notification n ON n.event_id=o.id ORDER BY n.delivered_at,o.id",
+        )
+        .fetch_all(&self.0)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(event_id, resource, id, action, version)| Notification {
+                event_id,
+                resource,
+                object_id: id.to_string(),
+                action,
+                version,
+            })
+            .collect())
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_empty_queue_can_be_polled_during_an_unrelated_write() -> Result<()> {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+
+        let dir = tempfile::tempdir()?;
+        let pool = sqlx::SqlitePool::connect_with(
+            SqliteConnectOptions::new()
+                .filename(dir.path().join("jobs.db"))
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .busy_timeout(std::time::Duration::ZERO),
+        )
+        .await?;
+        sqlx::raw_sql(JOB_SCHEMA).execute(&pool).await?;
+        let jobs = Jobs(pool.clone().into());
+        let mut writer = pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("INSERT INTO nuages_outbox(resource,object_id,action,version) VALUES('blog',1,'notify',2)")
+            .execute(&mut *writer).await?;
+        // The unfinished event is invisible and the worker takes no write lock.
+        assert!(!jobs.deliver_one().await?);
+        writer.commit().await?;
+        assert!(jobs.deliver_one().await?);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_persists_retry_and_deduplicates_receipts() -> Result<()> {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await?;
+        sqlx::raw_sql(JOB_SCHEMA).execute(&pool).await?;
+        let jobs = Jobs(pool.clone().into());
+        sqlx::query("INSERT INTO nuages_outbox(resource,object_id,action,version) VALUES('blog',1,'notify',2)")
+            .execute(&pool).await?;
+        sqlx::raw_sql(
+            "CREATE TRIGGER fail_notice BEFORE INSERT ON nuages_notification
+            BEGIN SELECT RAISE(ABORT, 'offline'); END;",
+        )
+        .execute(&pool)
+        .await?;
+        assert!(jobs.deliver_one().await.is_err());
+        assert!(jobs.notifications().await?.is_empty());
+        let row = sqlx::query_as::<_, (i64, bool)>(
+            "SELECT attempts,delivered_at IS NULL FROM nuages_outbox",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(row, (1, true));
+        sqlx::raw_sql("DROP TRIGGER fail_notice; UPDATE nuages_outbox SET ready_at=0;")
+            .execute(&pool)
+            .await?;
+        assert!(jobs.deliver_one().await?);
+        sqlx::query("UPDATE nuages_outbox SET delivered_at=NULL")
+            .execute(&pool)
+            .await?;
+        assert!(jobs.deliver_one().await?);
+        assert!(!jobs.deliver_one().await?);
+        assert_eq!(jobs.notifications().await?.len(), 1);
+        Ok(())
+    }
+}

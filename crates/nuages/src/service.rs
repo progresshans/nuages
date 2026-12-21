@@ -1,0 +1,330 @@
+//! A service operation owns one connection and a freshly authenticated actor.
+//! Business rules (including organization membership) remain in the app.
+use crate::{
+    Application, Context, Error, Result,
+    app::Runtime,
+    auth::{Actor, Session},
+    data::{Entity, Filter, Key, Model, Query, Transaction},
+    effects::Event,
+};
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
+
+/// A trusted command borrows neither HTTP request data nor SQLx types.
+/// Returning an error before commit drops the transaction and rolls it back.
+pub struct Command {
+    tx: Transaction,
+    actor: Actor,
+    request_id: String,
+    #[cfg(feature = "images")]
+    state: Arc<Runtime>,
+    #[cfg(feature = "images")]
+    attachments: Vec<StagedImage>,
+}
+
+impl Deref for Command {
+    type Target = Transaction;
+    fn deref(&self) -> &Transaction {
+        &self.tx
+    }
+}
+impl DerefMut for Command {
+    fn deref_mut(&mut self) -> &mut Transaction {
+        &mut self.tx
+    }
+}
+
+impl Runtime {
+    pub(crate) async fn transaction(&self) -> Result<Transaction> {
+        let tx = Transaction::begin(&self.pool, self.storage.clone()).await?;
+        #[cfg(feature = "images")]
+        let tx = {
+            let mut tx = tx;
+            tx.media = self.media.values().next().cloned();
+            tx
+        };
+        Ok(tx)
+    }
+
+    async fn command(
+        self: &Arc<Self>,
+        id: i64,
+        session: Option<&Session>,
+        request_id: String,
+        read_only: bool,
+    ) -> Result<Command> {
+        if !self.commands {
+            return Err(Error::Schema(
+                "enable App::commands for a service operation".into(),
+            ));
+        }
+        let auth = self.auth.as_ref().ok_or(Error::LoginRequired)?;
+        let mut tx = if read_only {
+            Transaction::begin_read(&self.pool, self.storage.clone()).await?
+        } else {
+            self.transaction().await?
+        };
+        let conn = tx.connection_mut();
+        let actor = if let Some(session) = session {
+            if read_only {
+                auth.reader_on(conn, session).await?
+            } else {
+                auth.actor_on(conn, session).await?
+            }
+        } else {
+            auth.lock_active(conn, id)
+                .await?
+                .ok_or(Error::LoginRequired)?;
+            auth.actor_by_id(conn, id).await?
+        };
+        Ok(Command {
+            tx,
+            actor,
+            request_id,
+            #[cfg(feature = "images")]
+            state: self.clone(),
+            #[cfg(feature = "images")]
+            attachments: vec![],
+        })
+    }
+}
+
+impl Application {
+    /// Start a trusted local command for a real, active account. Network
+    /// callers must use Context::command to bind the current browser session.
+    pub async fn command<M: Entity>(&self, user: Key<M>) -> Result<Command> {
+        let command = self
+            .state
+            .command(user.get(), None, crate::web::request_id(), false)
+            .await?;
+        if command.actor.key_for::<M>() != Some(user) {
+            return Err(Error::Forbidden);
+        }
+        Ok(command)
+    }
+}
+
+impl Context {
+    /// Recheck the session after acquiring the transaction, including any
+    /// permission changes made while this request parsed its body.
+    pub async fn command(&self) -> Result<Command> {
+        let id = self.require_user()?.id;
+        self.state
+            .command(id, Some(self.session()?), self.id.clone(), self.read_only)
+            .await
+    }
+}
+
+impl Command {
+    pub fn actor(&self) -> &Actor {
+        &self.actor
+    }
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    /// Save a successful action on an in-scope object. An event is only
+    /// deliverable after commit. A failed record poisons the transaction.
+    pub async fn record<M: Model>(
+        &mut self,
+        id: Key<M>,
+        action: &str,
+        fields: &[&str],
+        version: i64,
+        notify: bool,
+    ) -> Result<()> {
+        if self.tx.is_read_only() {
+            return Err(Error::Forbidden);
+        }
+        if action.trim().is_empty() || version < 1 {
+            self.tx.rollback_only = true;
+            return Err(Error::Invalid("audit action or revision"));
+        }
+        if let Err(e) = self.tx.get(&Query::<M>::new(Filter::all()), id).await {
+            self.tx.rollback_only = true;
+            return Err(e);
+        }
+        self.tx.rollback_only = true;
+        Event {
+            request_id: &self.request_id,
+            actor: self.actor.id,
+            resource: M::NAME,
+            id: id.get(),
+            action,
+            fields,
+            revision: Some(version),
+        }
+        .record(self.tx.connection_mut(), true, notify)
+        .await?;
+        self.tx.rollback_only = false;
+        Ok(())
+    }
+
+    pub async fn commit(self) -> Result<()> {
+        let result = self.tx.commit().await;
+        #[cfg(feature = "images")]
+        if result.is_ok() || matches!(result, Err(Error::CommitUnknown)) {
+            for mut file in self.attachments {
+                file.stage.take();
+            }
+        }
+        result
+    }
+    pub async fn rollback(self) -> Result<()> {
+        self.tx.rollback().await
+    }
+}
+
+#[cfg(feature = "images")]
+pub(crate) const SLOT: &str = "\0command";
+
+#[cfg(feature = "images")]
+pub use images::StagedImage;
+
+#[cfg(feature = "images")]
+mod images {
+    use super::*;
+    use crate::media::{Media, Staged};
+    use sha2::{Digest, Sha256};
+    use std::{
+        any::TypeId,
+        io::{Seek, Write},
+    };
+    use tempfile::NamedTempFile;
+
+    /// Staging happens before taking the application's write transaction.
+    /// Only the owning runtime can link a staged object. An unclaimed file
+    /// remains recoverable by the ordinary expiry sweep after a crash.
+    pub struct StagedImage {
+        state: Arc<Runtime>,
+        pub(super) stage: Option<Staged>,
+        digest: String,
+    }
+    impl StagedImage {
+        pub fn digest(&self) -> &str {
+            &self.digest
+        }
+    }
+    impl Drop for StagedImage {
+        fn drop(&mut self) {
+            let Some(stage) = self.stage.take() else {
+                return;
+            };
+            if let Some(media) = self.state.media.get(SLOT).cloned()
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                runtime.spawn(async move {
+                    // The conditional UPDATE checks for a committed link.
+                    // A stopped process can resume cleanup from the ledger.
+                    if media.abort(&stage).await.is_ok() {
+                        let _ = media.cleanup().await;
+                    }
+                });
+            }
+        }
+    }
+
+    impl Runtime {
+        pub(crate) fn command_media(&self) -> Result<&Media> {
+            self.media
+                .get(SLOT)
+                .ok_or_else(|| Error::Schema("no command image storage selected".into()))
+        }
+
+        async fn stage_image(self: &Arc<Self>, mut file: NamedTempFile) -> Result<StagedImage> {
+            let media = self.command_media()?;
+            let (digest, file) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let mut hash = Sha256::new();
+                file.rewind()?;
+                std::io::copy(&mut file, &mut hash)?;
+                file.rewind()?;
+                Ok((hex::encode(hash.finalize()), file))
+            })
+            .await
+            .map_err(|_| Error::Internal)??;
+            let stage = media.stage(file).await?;
+            Ok(StagedImage {
+                state: self.clone(),
+                stage: Some(stage),
+                digest,
+            })
+        }
+    }
+    impl Application {
+        pub async fn stage_image(&self, bytes: &[u8]) -> Result<StagedImage> {
+            if bytes.len() > self.state.command_media()?.max_upload_bytes() {
+                return Err(Error::BodyLimit);
+            }
+            let data = bytes.to_vec();
+            let file = tokio::task::spawn_blocking(move || -> Result<_> {
+                let mut file = NamedTempFile::new()?;
+                file.write_all(&data)?;
+                Ok(file)
+            })
+            .await
+            .map_err(|_| Error::Internal)??;
+            self.state.stage_image(file).await
+        }
+    }
+    impl Context {
+        pub async fn stage_image(&mut self) -> Result<StagedImage> {
+            self.require_user()?;
+            let file = self
+                .upload
+                .take()
+                .ok_or_else(|| Error::field("file", "required"))?;
+            self.state.stage_image(file).await
+        }
+    }
+    impl Command {
+        pub async fn attach<M: Model>(&mut self, id: Key<M>, image: StagedImage) -> Result<()> {
+            if self.tx.is_read_only() {
+                return Err(Error::Forbidden);
+            }
+            if !Arc::ptr_eq(&self.state, &image.state)
+                || self.state.command_image != Some(TypeId::of::<M>())
+            {
+                self.tx.rollback_only = true;
+                return Err(Error::Forbidden);
+            }
+            if let Err(e) = self.tx.lock(&Query::<M>::new(Filter::all()), id).await {
+                self.tx.rollback_only = true;
+                return Err(e);
+            }
+            self.tx.rollback_only = true;
+            let stage = image.stage.as_ref().ok_or(Error::Storage)?;
+            self.state
+                .command_media()?
+                .attach(self.tx.connection_mut(), M::TABLE, id.get(), stage)
+                .await?;
+            self.attachments.push(image);
+            self.tx.rollback_only = false;
+            Ok(())
+        }
+
+        /// Read the current attachment only after app-level authorization.
+        /// Release the borrowed connection before object I/O, even on a
+        /// single-connection pool.
+        pub async fn image<M: Model>(
+            mut self,
+            id: Key<M>,
+            thumbnail: bool,
+        ) -> Result<(Vec<u8>, &'static str)> {
+            if self.state.command_image != Some(TypeId::of::<M>()) {
+                return Err(Error::Forbidden);
+            }
+            self.tx.get(&Query::<M>::new(Filter::all()), id).await?;
+            let media = self.state.command_media()?.clone();
+            let file = media
+                .current(self.tx.connection_mut(), M::TABLE, id.get())
+                .await?
+                .ok_or(Error::NotFound)?;
+            self.rollback().await?;
+            media
+                .read(&file, if thumbnail { "thumb" } else { "display" })
+                .await
+        }
+    }
+}

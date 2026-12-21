@@ -1,0 +1,453 @@
+//! Run exactly once in a fresh database supplied by ./db test.
+use super::super::{composite, upgrade_tests};
+use super::{
+    super::tests::{Extended, Tag, legacy},
+    Dialect, Error, Plan, Result,
+};
+use crate::{
+    App,
+    data::{Filter, Key, Model, Query, Ref},
+    db::{Database, Open, Pool},
+};
+use sqlx::AssertSqlSafe;
+use std::env;
+use tempfile::tempdir;
+
+#[derive(Model)]
+#[model(name = "catalog.Link", table = "catalog_link")]
+struct Link {
+    id: Key<Link>,
+    #[column(on_delete=Restrict)]
+    tag: Ref<Extended>,
+}
+
+fn isolated() -> Result<Database> {
+    let invalid = || Error::Invalid("use ./db test with a disposable loopback database");
+    let raw = env::var("DATABASE_URL").map_err(|_| invalid())?;
+    let url = url::Url::parse(&raw).map_err(|_| invalid())?;
+    let database = url.path().strip_prefix('/').ok_or_else(invalid)?;
+    let suffix = database.strip_prefix("rwft").ok_or_else(invalid)?;
+    if url.host_str() != Some("127.0.0.1")
+        || suffix.len() != 20
+        || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        || url.username() != database
+    {
+        return Err(invalid());
+    }
+    let db = Database::from_url(&raw)?;
+    match (env::var("NUAGES_TEST_ENGINE").as_deref(), db.dialect()) {
+        (Ok("pg"), Dialect::Postgres) | (Ok("mysql"), Dialect::MySql) => Ok(db),
+        _ => Err(invalid()),
+    }
+}
+
+async fn raw(pool: &Pool, sql: &'static str) -> Result<()> {
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => {
+            sqlx::query(sql).execute(p).await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p) => {
+            sqlx::query(sql).execute(p).await?;
+        }
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => return Err(Error::Internal),
+    }
+    Ok(())
+}
+
+async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
+    let next = &plan.batches[1];
+    let ddl = &next.steps[0].sql;
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => {
+            let mut tx = p.begin().await?;
+            sqlx::query(AssertSqlSafe(ddl.as_str()))
+                .execute(&mut *tx)
+                .await?;
+            // No completion record and no commit, as on connection loss.
+            tx.rollback().await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p) => {
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            // Leave durable intent and the first committed DDL, but no
+            // progress update. Recovery uses a different physical session.
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
+                SELECT 2,?,?,'applying',0,catalog_checksum FROM nuages_migrations WHERE id=1",
+            )
+            .bind(&next.checksum)
+            .bind(&next.ddl_checksum)
+            .execute(&mut *conn)
+            .await?;
+            sqlx::query(AssertSqlSafe(ddl.as_str()))
+                .execute(&mut *conn)
+                .await?;
+        }
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => return Err(Error::Internal),
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL or MySQL database via ./db test"]
+async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
+    let database = isolated()?;
+    let root = tempdir()?;
+    let migrations = root.path().join("migrations");
+    std::fs::create_dir(&migrations)?;
+    legacy(&migrations)?;
+    let project = App::new("P1")
+        .database(database.clone())
+        .model::<Tag>()
+        .project(root.path())?;
+    let pool = database.connect(root.path(), 3, Open::Apply).await?;
+    let first = project.migrations();
+    let (a, b) = tokio::join!(pool.migrate(first, "apply"), pool.migrate(first, "apply"));
+    let mut results = [a?, b?];
+    results.sort();
+    assert!(results[0].contains("0 migration") && results[1].contains("1 migration"));
+    let app = project.start().await?;
+    let mut tx = app.transaction().await?;
+    let row = tx.insert::<Tag>(vec![Tag::NAME.set("Café".into())]).await?;
+    let later = tx.insert::<Tag>(vec![Tag::NAME.set("café".into())]).await?;
+    let highest = tx
+        .insert::<Tag>(vec![Tag::NAME.set("Café ".into())])
+        .await?;
+    let tags = Query::new(Filter::all());
+    tx.delete(&tags, later.id, None).await?;
+    tx.delete(&tags, highest.id, None).await?;
+    tx.commit().await?;
+    app.close().await;
+    let next = App::new("P1")
+        .database(database.clone())
+        .model::<Extended>()
+        .project(root.path())?;
+    next.migrations().make()?;
+    let plan = Plan::compile(next.migrations().ready()?, database.dialect())?;
+    interrupt(&pool, &plan).await?;
+    assert!(pool.migrate(next.migrations(), "check").await.is_err());
+    let status = pool.migrate(next.migrations(), "status").await?;
+    if database.dialect() == Dialect::MySql {
+        assert!(status.contains("applying") && status.contains("observed=1/2"));
+    } else {
+        assert!(status.contains("pending"));
+    }
+    let (a, b) = tokio::join!(
+        pool.migrate(next.migrations(), "apply"),
+        pool.migrate(next.migrations(), "apply")
+    );
+    a?;
+    b?;
+    let base = || {
+        composite::register(
+            App::new("P2")
+                .database(database.clone())
+                .model::<Extended>()
+                .model::<Link>(),
+        )
+    };
+    let installed = upgrade_tests::original(base()).project(root.path())?;
+    installed.migrations().make()?;
+    installed.migration_command("apply").await?;
+    composite::exercise(&pool, installed.migrations()).await?;
+    let app = installed.start().await?;
+    let mut tx = app.transaction().await?;
+    let tags = Query::<Extended>::new(Filter::all());
+    let preserved = tx.one(&tags).await?;
+    assert_eq!(preserved.id.get(), row.id.get());
+    assert_eq!(preserved.name, row.name);
+    assert!(preserved.slug.is_none() && preserved.note.is_none());
+    let fresh = tx
+        .insert::<Extended>(vec![Extended::NAME.set("new".into())])
+        .await?;
+    assert!(fresh.id.get() > highest.id.get());
+    tx.update(
+        &tags,
+        preserved.id,
+        None,
+        vec![Extended::SLUG.set(Some("stored".into()))],
+    )
+    .await?;
+    tx.insert::<Link>(vec![Link::TAG.set(Ref::new(preserved.id))])
+        .await?;
+    tx.commit().await?;
+    app.close().await;
+    assert!(matches!(
+        raw(&pool, "INSERT INTO catalog_link(tag_id) VALUES (-1)").await,
+        Err(Error::Constraint)
+    ));
+    assert!(matches!(
+        raw(&pool, "INSERT INTO catalog_tag(name) VALUES ('Café')").await,
+        Err(Error::Duplicate)
+    ));
+    installed.migration_command("apply").await?;
+    let app = installed.start().await?;
+    let mut tx = app.transaction().await?;
+    assert_eq!(
+        tx.get(&tags, preserved.id).await?.slug.as_deref(),
+        Some("stored")
+    );
+    tx.commit().await?;
+    app.close().await;
+    let ids = upgrade_tests::seed(&pool).await?;
+    let installed = upgrade_tests::upgraded(base()).project(root.path())?;
+    upgrade_tests::author(installed.migrations())?;
+    interrupt_transform(&pool, installed.migrations()).await?;
+    upgrade_tests::verify(&pool, &installed, ids).await?;
+    #[cfg(feature = "postgres")]
+    #[allow(irrefutable_let_patterns)]
+    if let Pool::Postgres(pg) = &pool {
+        restored_media_checks(pg).await?;
+    }
+    raw(
+        &pool,
+        "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
+    )
+    .await?;
+    for command in ["status", "plan", "check", "apply"] {
+        assert!(matches!(
+            pool.migrate(installed.migrations(), command).await,
+            Err(Error::Schema(_))
+        ));
+    }
+    pool.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+async fn restored_media_checks(pg: &sqlx::PgPool) -> Result<()> {
+    use sqlx::Acquire;
+
+    // Use the existing disposable DB, with its own history for this schema.
+    let mut db = pg.begin().await?;
+    sqlx::raw_sql("CREATE SCHEMA media_restore; SET LOCAL search_path TO media_restore;")
+        .execute(&mut *db)
+        .await?;
+    let dir = tempdir()?;
+    let migrations = super::Migrations::new(dir.path())
+        .module("media", include_str!("../../../media/schema.sql"));
+    migrations.make()?;
+    migrations.apply_pg(&mut db).await?;
+    let installed = migrations.status_pg(&mut db).await?;
+
+    // Like pg_dump, feed PostgreSQL its own rendered definitions. In PG 17
+    // this can move the array cast onto its elements on the second parse.
+    let checks: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT c.conrelid::regclass::text, quote_ident(c.conname),
+                pg_get_constraintdef(c.oid), pg_get_expr(c.conbin,c.conrelid)
+           FROM pg_constraint c JOIN pg_attribute a
+             ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
+          WHERE c.contype='c'
+            AND ((c.conrelid='nuages_media'::regclass AND a.attname='status')
+              OR (c.conrelid='nuages_variant'::regclass AND a.attname IN ('role','mime')))",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    assert_eq!(checks.len(), 3);
+    for (table, name, definition, _) in &checks {
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER TABLE {table} DROP CONSTRAINT {name}, ADD CONSTRAINT {name} {definition}"
+        )))
+        .execute(&mut *db)
+        .await?;
+    }
+    migrations.check_pg(&mut db).await?;
+    assert_eq!(migrations.status_pg(&mut db).await?, installed);
+
+    let insert = "INSERT INTO nuages_media(id,status,expires_at)
+                  VALUES ('sample','archived',0) RETURNING status";
+    let mut probe = db.begin().await?;
+    assert!(matches!(
+        sqlx::query(insert)
+            .execute(&mut *probe)
+            .await
+            .map_err(Error::from),
+        Err(Error::Constraint)
+    ));
+    probe.rollback().await?;
+
+    let (_, name, _, expression) = checks.iter().find(|row| row.0 == "nuages_media").unwrap();
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER TABLE nuages_media DROP CONSTRAINT {name}"
+    )))
+    .execute(&mut *db)
+    .await?;
+    assert!(matches!(
+        migrations.check_pg(&mut db).await,
+        Err(Error::Schema(_))
+    ));
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER TABLE nuages_media ADD CONSTRAINT {name} CHECK (({expression}) OR status='archived')"
+    )))
+    .execute(&mut *db)
+    .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(insert)
+            .fetch_one(&mut *db)
+            .await?,
+        "archived"
+    );
+    assert!(matches!(
+        migrations.check_pg(&mut db).await,
+        Err(Error::Schema(_))
+    ));
+    assert!(matches!(
+        migrations.status_pg(&mut db).await,
+        Err(Error::Schema(_))
+    ));
+    db.rollback().await?;
+    Ok(())
+}
+
+#[cfg(feature = "mysql")]
+#[test]
+fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "test.Large", table = "large_key", unique(group_id, code))]
+    struct Large {
+        id: Key<Large>,
+        group_id: i64,
+        #[column(max_len = 767)]
+        code: String,
+    }
+    let dir = tempdir()?;
+    let m = super::Migrations::new(dir.path()).model::<Large>();
+    m.make()?;
+    assert!(matches!(
+        Plan::compile(m.ready()?, Dialect::MySql),
+        Err(Error::Schema(_))
+    ));
+    Ok(())
+}
+
+async fn interrupt_transform(pool: &Pool, migrations: &super::Migrations) -> Result<()> {
+    let plan = Plan::compile(migrations.ready()?, pool.dialect())?;
+    let batch = plan.batches.last().unwrap();
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => {
+            let mut tx = p.begin().await?;
+            for step in &batch.steps {
+                if let Some((update, _, value)) = step.backfill(Dialect::Postgres) {
+                    sqlx::query(AssertSqlSafe(update))
+                        .bind(value)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(AssertSqlSafe(step.sql.as_str()))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.rollback().await?;
+            sqlx::query("SELECT old_reference FROM upgrade_purchase")
+                .fetch_one(p)
+                .await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p) => {
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            let before = current.hash()?;
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
+                VALUES (?,?,?,'applying',0,?)",
+            )
+            .bind(batch.id)
+            .bind(&batch.checksum)
+            .bind(&batch.ddl_checksum)
+            .bind(&before)
+            .execute(&mut *conn)
+            .await?;
+            super::mysql::execute_step(&mut conn, &batch.steps[0], &current, &before, batch.id, 0)
+                .await?;
+            drop(conn);
+            assert!(
+                pool.migrate(migrations, "status")
+                    .await?
+                    .contains("observed=1/")
+            );
+
+            // Interrupt again after adding the nullable column. A different
+            // writer's non-null value must survive an attempted resume.
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            super::mysql::advance(&mut conn, batch.id, 1, false, &current).await?;
+            super::mysql::execute_step(
+                &mut conn,
+                &batch.steps[1],
+                &current,
+                &current.hash()?,
+                batch.id,
+                1,
+            )
+            .await?;
+            drop(conn);
+            raw(pool, "UPDATE upgrade_purchase SET currency='USD'").await?;
+            assert!(matches!(
+                pool.migrate(migrations, "apply").await,
+                Err(Error::Schema(_))
+            ));
+            let saved: String = sqlx::query_scalar("SELECT currency FROM upgrade_purchase")
+                .fetch_one(p)
+                .await?;
+            assert_eq!(saved, "USD");
+            raw(pool, "UPDATE upgrade_purchase SET currency=NULL").await?;
+
+            // Simulate a disconnect between the durable UPDATE and ALTER.
+            let final_step = &batch.steps[2];
+            let (update, _, value) = final_step.backfill(Dialect::MySql).unwrap();
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            sqlx::query(AssertSqlSafe(update))
+                .bind(value)
+                .execute(&mut *conn)
+                .await?;
+            drop(conn);
+            assert!(
+                pool.migrate(migrations, "status")
+                    .await?
+                    .contains("observed=2/3")
+            );
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            super::mysql::execute_step(
+                &mut conn,
+                final_step,
+                &current,
+                &current.hash()?,
+                batch.id,
+                2,
+            )
+            .await?;
+            drop(conn);
+            // After ALTER committed but before completion was recorded,
+            // recovery must check the values again before advancing.
+            raw(pool, "UPDATE upgrade_purchase SET currency='USD'").await?;
+            assert!(matches!(
+                pool.migrate(migrations, "apply").await,
+                Err(Error::Schema(_))
+            ));
+            raw(pool, "UPDATE upgrade_purchase SET currency='KRW'").await?;
+            assert!(
+                pool.migrate(migrations, "status")
+                    .await?
+                    .contains("observed=3/3")
+            );
+        }
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => return Err(Error::Internal),
+    }
+    assert!(pool.migrate(migrations, "check").await.is_err());
+    Ok(())
+}

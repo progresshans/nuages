@@ -1,0 +1,259 @@
+//! Templates and identifiers come from the framework. Values always travel
+//! as bound SQLx arguments. No user-supplied SQL passes through this layer.
+use super::{Conn, Pool, Row, Tx, row::Read};
+use std::{borrow::Cow, marker::PhantomData};
+type Result<T> = std::result::Result<T, sqlx::Error>;
+
+pub(crate) enum Param {
+    Integer(Option<i64>),
+    Text(Option<String>),
+    Bytes(Option<Vec<u8>>),
+}
+macro_rules! parameter {
+    ($ty:ty,$variant:ident,$convert:expr) => {
+        impl From<$ty> for Param {
+            fn from(v: $ty) -> Self {
+                Self::$variant(Some(($convert)(v)))
+            }
+        }
+        impl From<Option<$ty>> for Param {
+            fn from(v: Option<$ty>) -> Self {
+                Self::$variant(v.map($convert))
+            }
+        }
+    };
+}
+parameter!(i64, Integer, std::convert::identity);
+parameter!(i32, Integer, i64::from);
+parameter!(bool, Integer, i64::from);
+parameter!(String, Text, std::convert::identity);
+parameter!(&str, Text, str::to_owned);
+parameter!(&String, Text, String::clone);
+parameter!(Vec<u8>, Bytes, std::convert::identity);
+parameter!(&[u8], Bytes, <[u8]>::to_vec);
+
+pub(crate) trait SqlText {
+    fn into_sql(self) -> Cow<'static, str>;
+}
+impl SqlText for &'static str {
+    fn into_sql(self) -> Cow<'static, str> {
+        Cow::Borrowed(self)
+    }
+}
+impl SqlText for String {
+    fn into_sql(self) -> Cow<'static, str> {
+        Cow::Owned(self)
+    }
+}
+impl SqlText for Cow<'_, str> {
+    fn into_sql(self) -> Cow<'static, str> {
+        Cow::Owned(self.into_owned())
+    }
+}
+impl<T: SqlText> SqlText for sqlx::AssertSqlSafe<T> {
+    fn into_sql(self) -> Cow<'static, str> {
+        self.0.into_sql()
+    }
+}
+
+pub(crate) struct Statement<T = Row> {
+    text: Cow<'static, str>,
+    values: Vec<Param>,
+    output: PhantomData<fn() -> T>,
+}
+
+pub(crate) fn query(sql: impl SqlText) -> Statement {
+    Statement::new(sql)
+}
+pub(crate) fn query_as<T>(sql: impl SqlText) -> Statement<T> {
+    query(sql).scalar()
+}
+pub(crate) fn query_scalar<T>(sql: impl SqlText) -> Statement<T> {
+    query(sql).scalar()
+}
+
+pub(crate) enum Target<'a> {
+    Connection(&'a mut Conn),
+    Pool(&'a Pool),
+}
+impl<'a> From<&'a Pool> for Target<'a> {
+    fn from(p: &'a Pool) -> Self {
+        Self::Pool(p)
+    }
+}
+impl<'a> From<&'a mut Conn> for Target<'a> {
+    fn from(c: &'a mut Conn) -> Self {
+        Self::Connection(c)
+    }
+}
+impl<'a> From<&'a mut Tx> for Target<'a> {
+    fn from(t: &'a mut Tx) -> Self {
+        Self::Connection(t)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Outcome {
+    changed: u64,
+    inserted: Option<i64>,
+}
+impl Outcome {
+    pub(crate) fn rows_affected(&self) -> u64 {
+        self.changed
+    }
+    pub(crate) fn last_insert_id(&self) -> Option<i64> {
+        self.inserted
+    }
+}
+
+impl Statement {
+    pub(crate) fn new(sql: impl SqlText) -> Self {
+        Self {
+            text: sql.into_sql(),
+            values: vec![],
+            output: PhantomData,
+        }
+    }
+    pub(crate) fn push(&mut self, sql: impl AsRef<str>) -> &mut Self {
+        self.text.to_mut().push_str(sql.as_ref());
+        self
+    }
+    pub(crate) fn push_bind(&mut self, value: impl Into<Param>) -> &mut Self {
+        self.values.push(value.into());
+        self.push("?")
+    }
+    pub(crate) fn scalar<T>(self) -> Statement<T> {
+        Statement {
+            text: self.text,
+            values: self.values,
+            output: PhantomData,
+        }
+    }
+    pub(crate) async fn execute<'a>(self, dest: impl Into<Target<'a>>) -> Result<Outcome> {
+        Ok(execute(self.text, self.values, dest.into(), Fetch::Execute)
+            .await?
+            .0)
+    }
+}
+enum Fetch {
+    All,
+    Optional,
+    Execute,
+}
+impl<T: Read> Statement<T> {
+    pub(crate) fn bind(mut self, value: impl Into<Param>) -> Self {
+        self.values.push(value.into());
+        self
+    }
+    pub(crate) async fn fetch_one<'a>(self, dest: impl Into<Target<'a>>) -> Result<T> {
+        self.fetch_optional(dest)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)
+    }
+    pub(crate) async fn fetch_optional<'a>(self, dest: impl Into<Target<'a>>) -> Result<Option<T>> {
+        execute(self.text, self.values, dest.into(), Fetch::Optional)
+            .await?
+            .1
+            .pop()
+            .map(T::read)
+            .transpose()
+    }
+    pub(crate) async fn fetch_all<'a>(self, dest: impl Into<Target<'a>>) -> Result<Vec<T>> {
+        execute(self.text, self.values, dest.into(), Fetch::All)
+            .await?
+            .1
+            .into_iter()
+            .map(T::read)
+            .collect()
+    }
+}
+
+async fn execute(
+    text: Cow<'static, str>,
+    values: Vec<Param>,
+    dest: Target<'_>,
+    mode: Fetch,
+) -> Result<(Outcome, Vec<Row>)> {
+    let mut acquired;
+    let conn = match dest {
+        Target::Pool(p) => {
+            acquired = p.acquire().await?;
+            &mut acquired
+        }
+        Target::Connection(c) => c,
+    };
+    macro_rules! send {
+        ($c:expr,$text:expr,$row:ident,|$r:ident|$id:expr) => {{
+            let mut stmt = sqlx::query(sqlx::AssertSqlSafe($text));
+            for value in values {
+                stmt = match value {
+                    Param::Integer(v) => stmt.bind(v),
+                    Param::Text(v) => stmt.bind(v),
+                    Param::Bytes(v) => stmt.bind(v),
+                };
+            }
+            let rows = match mode {
+                Fetch::Execute => {
+                    let $r = stmt.execute($c.inner()).await?;
+                    return Ok((
+                        Outcome {
+                            changed: $r.rows_affected(),
+                            inserted: $id,
+                        },
+                        Vec::new(),
+                    ));
+                }
+                Fetch::Optional => stmt
+                    .fetch_optional($c.inner())
+                    .await?
+                    .map(Row::$row)
+                    .into_iter()
+                    .collect(),
+                Fetch::All => stmt
+                    .fetch_all($c.inner())
+                    .await?
+                    .into_iter()
+                    .map(Row::$row)
+                    .collect(),
+            };
+            Ok((Outcome::default(), rows))
+        }};
+    }
+    match conn {
+        #[cfg(feature = "sqlite")]
+        Conn::Sqlite(c) => send!(c, text.as_ref(), Sqlite, |r| Some(r.last_insert_rowid())),
+        #[cfg(feature = "postgres")]
+        Conn::Postgres(c) => {
+            let sql = numbered(&text, values.len())?;
+            send!(c, sql.as_ref(), Postgres, |r| None)
+        }
+        #[cfg(feature = "mysql")]
+        Conn::MySql(c) => send!(c, text.as_ref(), MySql, |r| i64::try_from(
+            r.last_insert_id()
+        )
+        .ok()),
+    }
+}
+
+// '?' is reserved for bindings in our internal templates. No bound values
+// or arbitrary identifiers are interpolated in this conversion.
+#[cfg(feature = "postgres")]
+fn numbered(text: &str, count: usize) -> Result<Cow<'_, str>> {
+    if count == 0 {
+        return Ok(Cow::Borrowed(text));
+    }
+    let mut parts = text.split('?');
+    let mut sql = String::with_capacity(text.len() + count * 2);
+    sql.push_str(parts.next().unwrap_or_default());
+    let mut n = 0;
+    for part in parts {
+        n += 1;
+        sql.push('$');
+        sql.push_str(&n.to_string());
+        sql.push_str(part);
+    }
+    if n != count {
+        return Err(sqlx::Error::Protocol("unexpected binding count".into()));
+    }
+    Ok(Cow::Owned(sql))
+}

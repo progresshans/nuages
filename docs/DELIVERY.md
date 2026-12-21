@@ -1,6 +1,28 @@
 # Nuages 개발 피드백과 CI
 
-**바뀐 동작의 실패를 잡는 가장 작은 검사부터 실행한다.** 예를 들어 폼과 JSON이 공유하는 검증 조건은 한 곳에서 확인한다. HTML의 오류 위치나 JSON의 필드 경로, DB의 저장 제약도 바뀌었다면 해당 경로를 추가로 본다. 이 문서는 기능별 선택 기준이다. 표 전체를 PR 체크리스트로 사용하지 않는다. 지금 실행할 수 있는 것은 [로컬 DB 도구](LOCAL_DEVELOPMENT.md)다. Nuages 본체와 원격 CI는 아직 없다.
+**바뀐 동작의 실패를 잡는 가장 작은 검사부터 실행한다.** 예를 들어 폼과 JSON이 공유하는 검증 조건은 한 곳에서 확인한다. HTML의 오류 위치나 JSON의 필드 경로, DB의 저장 제약도 바뀌었다면 해당 경로를 추가로 본다. 이 문서는 기능별 선택 기준이다. 표 전체를 PR 체크리스트로 사용하지 않는다. 보통 Cargo로 SQLite 앱을 확인한다. 엔진 경계를 바꿀 때만 `./db verify`로 필요한 DB를 고른다. 원격 워크플로는 아직 등록하지 않았다. [로컬 DB 도구](LOCAL_DEVELOPMENT.md)는 서버 DB가 필요한 작업에서 사용한다.
+
+## 변경별 검사 고르기
+
+저장소 루트에서 바꾼 기능에 맞는 명령을 고른다. 공통 코드를 고쳐 작업 공간 전체를 실행할 때는 앞의 개별 검사를 차례로 반복할 필요가 없다.
+
+| 변경 | 예시 |
+| --- | --- |
+| 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 앱에서 `cargo test --locked -p nuages --test storage` |
+| 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
+| 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
+| 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
+| 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
+| CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new` |
+| 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --features sqlite --test flows` |
+| React의 요청과 충돌 처리 | `examples/react`에서 처음 한 번 `npm ci` 후 `npm test`. 묶음이 달라지면 `npm run build` |
+| 앱과 공유 API의 통합 | `cargo test --locked --workspace` |
+
+`./db verify sqlite pg mysql --workload`는 Shop에서 한 품목과 20품목의 주문·재전송, 첫 페이지의 주문 한 건과 20건을 같은 연결 수로 비교한다. 쿼리와 요청 시간은 개별 요청을 기준으로 기록한다. 이 선택 검사는 일반 개발이나 DB 이식성 검사의 선행 조건이 아니다.
+
+P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모듈로 묶었다. Cargo 메타데이터의 통합 테스트 대상이 9개에서 4개로 줄었다. 개별 사례는 모듈 필터로 실행한다. SQL 횟수를 관측하는 앱은 다른 테스트의 이벤트와 섞이지 않게 별도 실행 파일에 둔다. 이 수치는 링크 대상 수의 변화다. 원격 대기 시간이나 절감률은 아직 측정하지 않았다.
+
+실제 생성 앱은 독립된 Cargo 작업 공간이다. 같은 앱에서 명령을 반복할 때 빌드 캐시를 유지한다. 템플릿이나 CLI 전달 방식이 바뀌었으면 새 앱 하나를 생성해 실제 호출까지 확인한다. 매 변경마다 새 프로젝트·캐시·데이터베이스를 전부 만들지 않는다.
 
 ## AI와 병렬로 개발할 때
 
@@ -69,13 +91,14 @@
 ### 공개 저장소와 패키지
 
 - 공개 PR에는 변경한 동작과 확인 결과를 남긴다. [로컬 접속 정보와 원본 로그](LOCAL_DEVELOPMENT.md#공개-파일과-로컬-설정)는 제외한다. [기여 조건](../README.md#contributing)과 다른 조건이나 제3자 자료가 있으면 해당 변경에서 출처와 배포 권한을 확인한다.
-- 패키지가 생기면 첫 발행과 패키징 변경 시 해당 크레이트의 `license` 값이 `MIT OR Apache-2.0`인지 확인한다. [`cargo package --list`](https://doc.rust-lang.org/cargo/commands/cargo-package.html#option-cargo-package---list)로 포함 파일을 살피고 실제 배포본의 두 라이선스 원문과 필요한 제3자 고지를 확인한다. [라이선스와 기여](DECISIONS.md#라이선스와-기여)
+- 첫 발행과 패키징 변경 시 해당 크레이트의 `license` 값이 `MIT OR Apache-2.0`인지 확인한다. [`cargo package --list`](https://doc.rust-lang.org/cargo/commands/cargo-package.html#option-cargo-package---list)로 포함 파일을 살피고 실제 배포본의 두 라이선스 원문과 필요한 제3자 고지를 확인한다. [라이선스와 기여](DECISIONS.md#라이선스와-기여)
 - 저장소 공개만으로 크레이트를 발행하지 않는다. 일반 문서 변경에 패키지 빌드를 추가하거나 모든 PR에서 라이선스 문구를 고정하는 검사를 실행하지 않는다.
 
 ### 일상적인 DB 검사
 
 - 기본 루프는 Mac의 네이티브 Rust와 SQLite다. SQLite는 외부 DB 서버가 필요 없다. 매번 `./db test sqlite`를 선행 명령으로 붙이지 않는다.
-- `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 제품 테스트가 생기면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
+- `./db test pg` 등은 환경 도구가 연결과 기초 SQL을 확인하는 명령이다. 특정 프로그램 하나를 실행하려면 `./db test pg -- <테스트 명령>`으로 준비된 서버에 해당 호출만 사용할 DB와 계정을 만든다. 같은 도구 확인과 제품 검사를 자동으로 중복하지 않는다.
+- `./db verify sqlite pg mysql`은 필요한 드라이버를 합친 Cargo 테스트를 한 번 빌드하고 [Board](../examples/board/tests/flows/portability/mod.rs), [Shop](../examples/shop/tests/commerce/main.rs), [서버 DDL 복구](../crates/nuages/src/data/migration/server/tests.rs)를 실행한다. `--board`·`--shop`·`--migrations`로 필요한 묶음만 고른다. 일반 `cargo test`는 격리 DB용 검사를 생략한다. 실행할 검사가 발견되지 않거나 하나라도 실패하면 `verify`가 실패한다.
 - DB 한 종류에서만 달라지는 동작은 그 엔진에서 재현한다. 공통 저장 동작을 세 엔진에 구현한 뒤에는 같은 구성의 테스트 파일을 재사용한다. DB 서버 버전이 추가돼도 매번 빌드하지 않는다. 인증 캐시·최초 설치·서버 설정을 보는 경우에만 별도의 새 환경을 준비한다.
 - 로컬에서 지나간 대표 사례를 근거로 실행하지 않은 Linux, 다른 서버 버전이나 다른 기능 구성을 성공으로 표시하지 않는다. 원격에서는 해당 러너의 서비스와 접속 설정을 사용하고 macOS용 OrbStack을 요구하지 않는다.
 
@@ -165,3 +188,17 @@ CI 도입 시에는 Linux 실행기 하나에서 필요한 서비스만 띄운�
 | 설치와 개발이 오래 걸림 | 최초 빌드, 작은 수정 재빌드, 실행 파일 크기, 기동과 리로드 |
 
 위 경로는 조사 예시다. 일상 PR에서 성능 표 전체를 채우지 않는다. 비교군·작업·환경을 고정하지 않은 순위로 교체를 결정하지 않는다.
+
+### Shop 주문 처리 비교
+
+[측정 코드](../examples/shop/tests/commerce/workload.rs)와 [조건별 중앙값·범위](reference/shop-orders.csv)를 함께 보관한다. 실제 앱 라우터와 DB를 거쳐 상품별 재고, 통화와 금액, 중복 요청, 가격 변경 후 기존 영수증과 주문 목록을 확인했다. 자격 증명, SQL 본문이나 입력값은 수집하지 않았다.
+
+| 20품목 신규 주문 | SQLx 쿼리 이벤트 전 → 후 | 응답 시간 중앙값 전 → 후 |
+| --- | --- | --- |
+| SQLite | 69 → 13 | 2.310 → 1.398 ms |
+| PostgreSQL 17.12 | 72 → 16 | 12.571 → 5.931 ms |
+| MySQL 8.4.13 | 114 → 18 | 16.801 → 5.088 ms |
+
+상품을 하나씩 잠그고 재고를 변경하던 경로를 [키순 묶음 잠금과 조건부 일괄 갱신](../crates/nuages/src/data/query/batch.rs)으로 변경했다. [주문 항목 저장](../examples/shop/src/orders.rs)도 합쳤다. 주문 한 건에 품목이 하나면 단건 저장 결과를 재사용한다. 같은 입력을 다시 보냈을 때 쿼리 수는 세 엔진 모두 바뀌지 않았다. 20건 목록도 각각 6·9·10회로 기존과 같았다. 단일 품목과 목록의 지연은 일부 증가했다. PostgreSQL에서 단일 품목은 3.999 → 4.284 ms, 20건 목록은 5.101 → 6.174 ms였다. 드라이버를 바꿀 근거로 해석하지 않는다.
+
+2026-12-19 UTC의 Apple Silicon Mac, Rust 1.100.1, Cargo 테스트 프로필과 SQLx 0.9.1을 사용했다. SQLite는 로컬 임시 파일, 두 서버는 OrbStack의 TLS 연결이다. 두 실행 파일을 같은 엔진에서 이전·변경 순서로 실행했다. 각 조건은 첫 1건을 제외한 9건이며 연결 풀은 하나, 로그인한 클라이언트 하나다. SQLx 이벤트 수는 네트워크 왕복 수와 다를 수 있다. 앱 내부 요청부터 응답 본문 수집까지 측정하며 브라우저·외부 HTTP 전송과 응답 JSON 역직렬화는 제외한다. 운영 부하, 동시 사용자, 릴리스 최적화나 다른 프레임워크와의 순위는 이 실험으로 판단할 수 없다.

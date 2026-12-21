@@ -1,0 +1,879 @@
+//! Predicates are model-scoped and independent of SQL. The compiler selects
+//! expressions for the active connection; the executor owns placeholders and
+//! driver-specific binds.
+use std::{
+    any::TypeId,
+    collections::{BTreeSet, HashSet},
+    marker::PhantomData,
+    sync::Arc,
+};
+
+use super::{Entity, Field, Json, Key, Kind, Model, Ref, Revision, Row, Store, types::Scalar};
+use crate::{
+    db::{self, Conn, Dialect, Statement as Sql},
+    error::{Error, Result},
+};
+
+type Marker<M> = PhantomData<fn() -> M>;
+
+pub struct Column<M, T>(&'static Field, Marker<(M, T)>);
+impl<M, T> Copy for Column<M, T> {}
+impl<M, T> Clone for Column<M, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<M, T> Column<M, T> {
+    #[doc(hidden)]
+    pub const fn __new(field: &'static Field) -> Self {
+        Self(field, PhantomData)
+    }
+    pub const fn field(self) -> &'static Field {
+        self.0
+    }
+    pub fn asc(self) -> Order<M> {
+        Order(self.0, false, PhantomData)
+    }
+    pub fn desc(self) -> Order<M> {
+        Order(self.0, true, PhantomData)
+    }
+}
+
+impl<M, T: Store> Column<M, T> {
+    pub fn eq(self, value: T) -> Filter<M> {
+        Filter::new(Expr::Eq(self.0, value.scalar()))
+    }
+
+    pub fn is_in(self, values: impl IntoIterator<Item = T>) -> Filter<M> {
+        Filter::new(Expr::In(
+            self.0,
+            values.into_iter().map(Store::scalar).collect(),
+        ))
+    }
+
+    pub fn set(self, value: T) -> Assignment<M> {
+        Assignment(self.0, value.scalar(), PhantomData)
+    }
+}
+
+impl<M, T> Column<M, Option<T>> {
+    pub fn is_null(self) -> Filter<M> {
+        Filter::new(Expr::Eq(self.0, Scalar::Null))
+    }
+}
+
+impl<M> Column<M, String> {
+    pub fn contains(self, value: &str) -> Filter<M> {
+        Filter::new(Expr::Contains(self.0, value.to_owned()))
+    }
+}
+
+impl<M, T: Entity> Column<M, Ref<T>> {
+    pub fn belongs_to(self, key: Key<T>) -> Filter<M> {
+        self.eq(Ref::new(key))
+    }
+}
+
+fn registered<M: Model>(field: &Field) -> Result<&'static Field> {
+    let actual = M::field(field.name)?;
+    if actual != field {
+        return Err(Error::Invalid("field"));
+    }
+    Ok(actual)
+}
+
+fn scalar(field: &Field, value: Json) -> Result<Scalar> {
+    match (field.kind, value) {
+        (_, Json::Null) if field.nullable => Ok(Scalar::Null),
+        (Kind::Ref | Kind::Key, Json::String(id)) => Ok(id.parse::<Key<()>>()?.scalar()),
+        (Kind::Text, Json::String(text)) => {
+            field.validate_text(&text)?;
+            Ok(Scalar::Text(text))
+        }
+        (Kind::Bool, Json::Bool(b)) => Ok(Scalar::Bool(b)),
+        (Kind::Integer, value) => field
+            .parse_integer(&value)
+            .map(Scalar::Integer)
+            .map_err(|_| Error::Invalid(field.name)),
+        (Kind::Revision, Json::Number(n)) => {
+            Ok(Revision::new(n.as_i64().ok_or(Error::Invalid(field.name))?)?.scalar())
+        }
+        _ => Err(Error::Invalid(field.name)),
+    }
+}
+
+/// An internal storage change. The resource must authorize client-supplied
+/// names separately before merging its server-supplied fields.
+pub struct Assignment<M>(&'static Field, Scalar, Marker<M>);
+
+impl<M: Model> Assignment<M> {
+    pub(super) fn from_json(field: &Field, value: Json) -> Result<Self> {
+        let field = registered::<M>(field)?;
+        if matches!(field.kind, Kind::Key | Kind::Revision) {
+            return Err(Error::Invalid(field.name));
+        }
+        Ok(Self(field, scalar(field, value)?, PhantomData))
+    }
+
+    pub fn field(&self) -> &'static Field {
+        self.0
+    }
+}
+
+pub struct Order<M>(&'static Field, bool, Marker<M>);
+
+impl<M> Copy for Order<M> {}
+impl<M> Clone for Order<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<M> Order<M> {
+    pub fn field(self) -> &'static Field {
+        self.0
+    }
+    pub fn descending(self) -> bool {
+        self.1
+    }
+}
+impl<M: Model> Order<M> {
+    pub fn new(field: &Field, descending: bool) -> Result<Self> {
+        Ok(Self(registered::<M>(field)?, descending, PhantomData))
+    }
+}
+
+/// One trusted scope key carried by the transaction. The field *name* may
+/// differ between models. Match the registered target table, not just an id.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Scope {
+    table: &'static str,
+    key: i64,
+}
+
+impl Scope {
+    pub(super) fn new<M: Model>(key: Key<M>) -> Self {
+        Self {
+            table: M::TABLE,
+            key: key.get(),
+        }
+    }
+}
+
+type Restriction = Option<(&'static Field, i64)>;
+
+fn restriction<M: Model>(scope: Option<Scope>) -> Result<Restriction> {
+    let Some(name) = M::SCOPE else {
+        return Ok(None);
+    };
+    let scope = scope.ok_or(Error::Forbidden)?;
+    let field = M::field(name)?;
+    if field.kind != Kind::Ref || field.nullable || field.target != Some(scope.table) {
+        return Err(Error::Forbidden);
+    }
+    Ok(Some((field, scope.key)))
+}
+
+enum Expr {
+    Constant(bool),
+    Eq(&'static Field, Scalar),
+    In(&'static Field, Vec<Scalar>),
+    Contains(&'static Field, String),
+    And(Arc<Expr>, Arc<Expr>),
+    Or(Arc<Expr>, Arc<Expr>),
+    Not(Arc<Expr>),
+    Related {
+        model: TypeId,
+        table: &'static str,
+        via: &'static Field,
+        restriction: fn(Option<Scope>) -> Result<Restriction>,
+        predicate: Arc<Expr>,
+    },
+}
+
+// Binding a shared query to a transaction must not copy large IN lists or
+// mutate the caller's predicate tree. Nodes are immutable and shared.
+pub struct Filter<M>(Arc<Expr>, Marker<M>);
+
+impl<M> Clone for Filter<M> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), PhantomData)
+    }
+}
+
+impl<M> Filter<M> {
+    fn new(expr: Expr) -> Self {
+        Self(Arc::new(expr), PhantomData)
+    }
+
+    pub fn all() -> Self {
+        Self::new(Expr::Constant(true))
+    }
+    pub fn none() -> Self {
+        Self::new(Expr::Constant(false))
+    }
+    pub fn and(self, other: Self) -> Self {
+        Self::new(Expr::And(self.0, other.0))
+    }
+    pub fn or(self, other: Self) -> Self {
+        Self::new(Expr::Or(self.0, other.0))
+    }
+
+    /// Keep each parent once if any child in the supplied scope exists.
+    pub fn related<Child: Model>(via: Column<Child, Ref<M>>, scope: Filter<Child>) -> Self {
+        Self::new(Expr::Related {
+            model: TypeId::of::<Child>(),
+            table: Child::TABLE,
+            via: via.0,
+            restriction: restriction::<Child>,
+            predicate: scope.0,
+        })
+    }
+}
+
+impl<M> std::ops::Not for Filter<M> {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        Self::new(Expr::Not(self.0))
+    }
+}
+
+impl<M: Model> Filter<M> {
+    pub fn eq(field: &Field, value: Json) -> Result<Self> {
+        let field = registered::<M>(field)?;
+        Ok(Self::new(Expr::Eq(field, scalar(field, value)?)))
+    }
+
+    pub fn contains(field: &Field, text: &str) -> Result<Self> {
+        let field = registered::<M>(field)?;
+        if field.kind != Kind::Text || text.contains('\0') {
+            return Err(Error::Invalid(field.name));
+        }
+        Ok(Self::new(Expr::Contains(field, text.to_owned())))
+    }
+}
+
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub has_next: bool,
+}
+
+/// The mandatory scope is always ANDed with subsequent predicates. The
+/// builder owns its conditions and never caches rows or borrows a connection.
+pub struct Query<M> {
+    organization: Option<Scope>,
+    scope: Filter<M>,
+    filters: Vec<Filter<M>>,
+    order: Vec<Order<M>>,
+}
+
+impl<M> Clone for Query<M> {
+    fn clone(&self) -> Self {
+        Self {
+            organization: self.organization,
+            scope: self.scope.clone(),
+            filters: self.filters.clone(),
+            order: self.order.clone(),
+        }
+    }
+}
+
+impl<M: Entity> Query<M> {
+    pub fn new(scope: Filter<M>) -> Self {
+        Self {
+            organization: None,
+            scope,
+            filters: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+    pub fn filter(mut self, condition: Filter<M>) -> Self {
+        self.filters.push(condition);
+        self
+    }
+    pub fn order_by(mut self, order: Order<M>) -> Self {
+        self.order.push(order);
+        self
+    }
+
+    // Even an EXISTS nested under OR or NOT can reveal protected rows.
+    pub(super) fn permits_relations(&self, storage: &HashSet<TypeId>) -> bool {
+        fn allowed(expr: &Expr, storage: &HashSet<TypeId>) -> bool {
+            match expr {
+                Expr::Related {
+                    model, predicate, ..
+                } => storage.contains(model) && allowed(predicate, storage),
+                Expr::And(a, b) | Expr::Or(a, b) => allowed(a, storage) && allowed(b, storage),
+                Expr::Not(child) => allowed(child, storage),
+                Expr::Constant(_) | Expr::Eq(..) | Expr::In(..) | Expr::Contains(..) => true,
+            }
+        }
+        allowed(&self.scope.0, storage) && self.filters.iter().all(|f| allowed(&f.0, storage))
+    }
+
+    fn predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
+        sql.push(" WHERE ");
+        predicate(sql, dialect, self.organization, &self.scope.0, 0)?;
+        for filter in &self.filters {
+            sql.push(" AND ");
+            predicate(sql, dialect, self.organization, &filter.0, 0)?;
+        }
+        Ok(())
+    }
+
+    fn order(&self, sql: &mut Sql, dialect: Dialect) {
+        sql.push(" ORDER BY ");
+        for Order(field, desc, _) in &self.order {
+            let column = format!("q0.{}", ident(field.column));
+            if field.nullable && dialect == Dialect::MySql {
+                sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
+            }
+            sql.push(column).push(if *desc { " DESC" } else { " ASC" });
+            if field.nullable && dialect != Dialect::MySql {
+                sql.push(" NULLS LAST");
+            }
+            if field.kind == Kind::Key {
+                return;
+            }
+            sql.push(", ");
+        }
+        sql.push("q0.id ASC");
+    }
+
+    fn select(&self, dialect: Dialect, projection: &'static str) -> Result<Sql> {
+        let mut sql = db::query(projection);
+        sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        self.predicates(&mut sql, dialect)?;
+        Ok(sql)
+    }
+
+    pub(crate) async fn count(&self, conn: &mut Conn) -> Result<i64> {
+        Ok(self
+            .select(conn.dialect(), "SELECT COUNT(*)")?
+            .scalar::<i64>()
+            .fetch_one(conn)
+            .await?)
+    }
+
+    pub(crate) async fn exists(&self, conn: &mut Conn) -> Result<bool> {
+        let mut sql = self.select(conn.dialect(), "SELECT 1")?;
+        sql.push(" LIMIT 1");
+        Ok(sql.fetch_optional(conn).await?.is_some())
+    }
+
+    pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<Key<M>>> {
+        let mut sql = self.select(conn.dialect(), "SELECT q0.id")?;
+        self.order(&mut sql, conn.dialect());
+        sql.scalar::<i64>()
+            .fetch_all(conn)
+            .await?
+            .into_iter()
+            .map(Key::new)
+            .collect()
+    }
+}
+
+pub(super) fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
+    // PostgreSQL checks parameter types even for a NULL. References and
+    // booleans share the signed integer storage representation.
+    match value {
+        Scalar::Null if field.kind == Kind::Text => sql.push_bind(None::<String>),
+        Scalar::Null => sql.push_bind(None::<i64>),
+        Scalar::Integer(n) => {
+            if field.kind == Kind::Integer {
+                field
+                    .validate_integer(*n)
+                    .map_err(|_| Error::Invalid(field.name))?;
+            }
+            sql.push_bind(*n)
+        }
+        Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(field.name)),
+        Scalar::Text(s) => sql.push_bind(s.as_str()),
+        Scalar::Bool(b) => sql.push_bind(i64::from(*b)),
+    };
+    Ok(())
+}
+
+fn predicate(
+    sql: &mut Sql,
+    dialect: Dialect,
+    organization: Option<Scope>,
+    expr: &Expr,
+    level: usize,
+) -> Result<()> {
+    let col = |field: &Field| format!("q{level}.{}", ident(field.column));
+    sql.push("(");
+    match expr {
+        Expr::Constant(b) => {
+            sql.push(if *b { "1 = 1" } else { "1 = 0" });
+        }
+        Expr::Eq(field, Scalar::Null) => {
+            sql.push(col(field)).push(" IS NULL");
+        }
+        Expr::Eq(field, value) => {
+            sql.push(col(field)).push(" = ");
+            bind(sql, field, value)?;
+        }
+        Expr::In(_, values) if values.is_empty() => {
+            sql.push("1 = 0");
+        }
+        Expr::In(field, values) => {
+            sql.push(col(field)).push(" IN (");
+            for (i, value) in values.iter().enumerate() {
+                if i > 0 {
+                    sql.push(",");
+                }
+                bind(sql, field, value)?;
+            }
+            sql.push(")");
+        }
+        Expr::Contains(field, value) => {
+            // Avoid LIKE escaping and case-folding, including for '%' and '_'.
+            if value.contains('\0') {
+                return Err(Error::Invalid(field.name));
+            }
+            match dialect {
+                Dialect::Sqlite => sql.push("instr(").push(col(field)),
+                Dialect::Postgres => sql.push("strpos(").push(col(field)),
+                Dialect::MySql => sql.push("instr(CAST(").push(col(field)).push(" AS BINARY)"),
+            };
+            sql.push(",").push_bind(value.as_str()).push(") > 0");
+        }
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            predicate(sql, dialect, organization, a, level)?;
+            sql.push(if matches!(expr, Expr::And(..)) {
+                " AND "
+            } else {
+                " OR "
+            });
+            predicate(sql, dialect, organization, b, level)?;
+        }
+        Expr::Not(child) => {
+            sql.push("NOT ");
+            predicate(sql, dialect, organization, child, level)?;
+        }
+        Expr::Related {
+            table,
+            via,
+            restriction,
+            predicate: child,
+            ..
+        } => {
+            let next = level + 1;
+            sql.push("EXISTS (SELECT 1 FROM ")
+                .push(ident(table))
+                .push(format!(
+                    " AS q{next} WHERE q{next}.{} = q{level}.id AND ",
+                    ident(via.column)
+                ));
+            if let Some((field, key)) = restriction(organization)? {
+                sql.push(format!("q{next}.{} = ", ident(field.column)))
+                    .push_bind(key)
+                    .push(" AND ");
+            }
+            predicate(sql, dialect, organization, child, next)?;
+            sql.push(")");
+        }
+    }
+    sql.push(")");
+    Ok(())
+}
+
+fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for Assignment(field, value, _) in values {
+        registered::<M>(field)?;
+        if !insert && M::SCOPE == Some(field.name) {
+            return Err(Error::Forbidden);
+        }
+        if !seen.insert(field.name) || matches!(field.kind, Kind::Key | Kind::Revision) {
+            return Err(Error::Invalid(field.name));
+        }
+        match (field.kind, value) {
+            (_, Scalar::Null) if field.nullable => (),
+            (Kind::Text, Scalar::Text(text)) => field.validate_text(text)?,
+            (Kind::Bool, Scalar::Bool(_)) => (),
+            (Kind::Integer, Scalar::Integer(_)) => (),
+            (Kind::Ref, Scalar::Integer(n)) if *n > 0 => (),
+            _ => return Err(Error::Invalid(field.name)),
+        }
+    }
+    if insert {
+        for f in M::FIELDS {
+            if !seen.contains(f.name)
+                && f.required_on_create()
+                && !matches!(f.kind, Kind::Key | Kind::Revision)
+            {
+                return Err(Error::Invalid(f.name));
+            }
+        }
+    } else if values.is_empty() && !M::FIELDS.iter().any(|f| f.kind == Kind::Revision) {
+        return Err(Error::Invalid("empty update"));
+    }
+    Ok(())
+}
+
+mod batch;
+pub(super) use batch::insert_many;
+
+fn prepare_insert<M: Model>(
+    values: &mut Vec<Assignment<M>>,
+    organization: Option<Scope>,
+) -> Result<()> {
+    if let Some((field, key)) = restriction::<M>(organization)? {
+        match values.iter().find(|a| a.0.name == field.name) {
+            None => values.push(Assignment(field, Scalar::Integer(key), PhantomData)),
+            Some(Assignment(_, Scalar::Integer(value), _)) if *value == key => {}
+            Some(_) => return Err(Error::Forbidden),
+        }
+    }
+    validate(values, true)
+}
+
+pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>) -> Result<M> {
+    insert_scoped(conn, values, None).await
+}
+
+pub(super) async fn insert_scoped<M: Model>(
+    conn: &mut Conn,
+    mut values: Vec<Assignment<M>>,
+    organization: Option<Scope>,
+) -> Result<M> {
+    prepare_insert(&mut values, organization)?;
+    let mut sql = db::query("INSERT INTO ");
+    sql.push(ident(M::TABLE));
+    if values.is_empty() {
+        sql.push(if conn.dialect() == Dialect::MySql {
+            " () VALUES ()"
+        } else {
+            " DEFAULT VALUES"
+        });
+    } else {
+        sql.push(" (")
+            .push(
+                values
+                    .iter()
+                    .map(|a| ident(a.0.column))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+            .push(") VALUES (");
+        for (i, value) in values.iter().enumerate() {
+            if i > 0 {
+                sql.push(",");
+            }
+            bind(&mut sql, value.0, &value.1)?;
+        }
+        sql.push(")");
+    }
+    if conn.dialect() == Dialect::MySql {
+        let result = sql.execute(&mut *conn).await?;
+        if result.rows_affected() != 1 {
+            return Err(Error::Storage);
+        }
+        let id = Key::new(result.last_insert_id().ok_or(Error::Storage)?)?;
+        return read_written(conn, id, organization).await;
+    }
+    sql.push(" RETURNING *");
+    M::decode(&Row(sql.fetch_one(conn).await?))
+}
+
+// MySQL has no RETURNING. This lookup is valid only after exactly one
+// successful write on this transaction's connection. Use its known key:
+// applying the original predicate again could reject the row just changed.
+// The service separately projects the result under the current read policy.
+async fn read_written<M: Model>(
+    conn: &mut Conn,
+    id: Key<M>,
+    organization: Option<Scope>,
+) -> Result<M> {
+    Query::new(Filter::all())
+        .in_scope(organization)?
+        .get_for_update(conn, id)
+        .await
+}
+
+fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
+    if number == 0 || size == 0 {
+        return Err(Error::Invalid("page"));
+    }
+    let offset = i64::from(number - 1)
+        .checked_mul(i64::from(size))
+        .ok_or(Error::Invalid("page"))?;
+    Ok((i64::from(size) + 1, offset))
+}
+
+impl<M: Model> Query<M> {
+    /// Bind at execution so the same plan can be used in different transactions.
+    /// Scope is a separate AND term, never inside the caller's OR or NOT.
+    pub(super) fn in_scope(mut self, organization: Option<Scope>) -> Result<Self> {
+        self.organization = organization;
+        if let Some((field, key)) = restriction::<M>(organization)? {
+            self.filters
+                .push(Filter::new(Expr::Eq(field, Scalar::Integer(key))));
+        }
+        Ok(self)
+    }
+
+    fn rows(
+        &self,
+        dialect: Dialect,
+        join: Option<(&Field, &str)>,
+        id: Option<Key<M>>,
+        limit: Option<(i64, i64)>,
+    ) -> Result<Sql> {
+        let mut sql = db::query("SELECT ");
+        sql.push(
+            M::FIELDS
+                .iter()
+                .map(|f| format!("q0.{}", ident(f.column)))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        if let Some((field, projection)) = join {
+            let field = registered::<M>(field)?;
+            if field.kind != Kind::Ref
+                || field.nullable
+                || !field.related.contains(&projection)
+                || !field.target_columns.contains(&projection)
+            {
+                return Err(Error::Invalid("projection"));
+            }
+            // Decode the extra cell by position. The alias cannot collide
+            // with a model column during lookup by name.
+            sql.push(", rel.")
+                .push(ident(projection))
+                .push(r#" AS "$relation""#);
+        }
+        sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        if let Some((field, _)) = join {
+            let target = field.target.ok_or(Error::Invalid("relation"))?;
+            sql.push(" JOIN ")
+                .push(ident(target))
+                .push(" AS rel ON q0.")
+                .push(ident(field.column))
+                .push(" = rel.id");
+        }
+        self.predicates(&mut sql, dialect)?;
+        if let Some(id) = id {
+            sql.push(" AND q0.id = ").push_bind(id.get());
+        } else {
+            self.order(&mut sql, dialect);
+        }
+        if let Some((n, offset)) = limit {
+            sql.push(" LIMIT ")
+                .push_bind(n)
+                .push(" OFFSET ")
+                .push_bind(offset);
+        }
+        Ok(sql)
+    }
+
+    pub(crate) async fn get(&self, conn: &mut Conn, id: Key<M>) -> Result<M> {
+        let sql = self.rows(conn.dialect(), None, Some(id), None)?;
+        M::decode(&Row(sql.fetch_one(conn).await?))
+    }
+
+    /// Lock a scoped row before checking the policy for a write. SQLite's
+    /// equivalent protection is its transaction-wide write reservation.
+    pub(crate) async fn get_for_update(&self, conn: &mut Conn, id: Key<M>) -> Result<M> {
+        let mut sql = self.rows(conn.dialect(), None, Some(id), None)?;
+        sql.push(conn.dialect().for_update());
+        M::decode(&Row(sql.fetch_one(conn).await?))
+    }
+
+    pub(crate) async fn get_with(
+        &self,
+        conn: &mut Conn,
+        id: Key<M>,
+        relation: &Field,
+        projection: &str,
+    ) -> Result<(M, String)> {
+        let sql = self.rows(conn.dialect(), Some((relation, projection)), Some(id), None)?;
+        decode_join(&Row(sql.fetch_one(conn).await?), projection)
+    }
+
+    pub(crate) async fn one(&self, conn: &mut Conn) -> Result<M> {
+        self.single(conn, false).await
+    }
+
+    pub(super) async fn single(&self, conn: &mut Conn, lock: bool) -> Result<M> {
+        let mut sql = self.rows(conn.dialect(), None, None, Some((2, 0)))?;
+        if lock {
+            sql.push(conn.dialect().for_update());
+        }
+        let mut rows = sql.fetch_all(conn).await?;
+        if rows.len() > 1 {
+            return Err(Error::MultipleObjects);
+        }
+        M::decode(&Row(rows.pop().ok_or(Error::NotFound)?))
+    }
+
+    pub(crate) async fn first(&self, conn: &mut Conn) -> Result<Option<M>> {
+        self.rows(conn.dialect(), None, None, Some((1, 0)))?
+            .fetch_optional(conn)
+            .await?
+            .map(|row| M::decode(&Row(row)))
+            .transpose()
+    }
+
+    pub(crate) async fn all(&self, conn: &mut Conn) -> Result<Vec<M>> {
+        self.rows(conn.dialect(), None, None, None)?
+            .fetch_all(conn)
+            .await?
+            .into_iter()
+            .map(|r| M::decode(&Row(r)))
+            .collect()
+    }
+
+    pub(crate) async fn page(&self, conn: &mut Conn, number: u32, size: u32) -> Result<Page<M>> {
+        self.read_page(conn, number, size, None, M::decode).await
+    }
+
+    pub(crate) async fn page_with(
+        &self,
+        conn: &mut Conn,
+        number: u32,
+        size: u32,
+        relation: &Field,
+        projection: &str,
+    ) -> Result<Page<(M, String)>> {
+        self.read_page(conn, number, size, Some((relation, projection)), |row| {
+            decode_join::<M>(row, projection)
+        })
+        .await
+    }
+
+    async fn read_page<T>(
+        &self,
+        conn: &mut Conn,
+        number: u32,
+        size: u32,
+        join: Option<(&Field, &str)>,
+        decode: impl Fn(&Row) -> Result<T>,
+    ) -> Result<Page<T>> {
+        let sql = self.rows(conn.dialect(), join, None, Some(paging(number, size)?))?;
+        let rows = sql.fetch_all(conn).await?;
+        let has_next = rows.len() > size as usize;
+        let items = rows
+            .into_iter()
+            .take(size as usize)
+            .map(|row| decode(&Row(row)))
+            .collect::<Result<_>>()?;
+        Ok(Page { items, has_next })
+    }
+
+    fn mutation(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        id: Key<M>,
+        expected: Option<Revision>,
+    ) -> Result<()> {
+        self.predicates(sql, dialect)?;
+        sql.push(" AND q0.id = ").push_bind(id.get());
+        match (
+            M::FIELDS.iter().find(|f| f.kind == Kind::Revision),
+            expected,
+        ) {
+            (Some(version), Some(rev)) => {
+                sql.push(" AND q0.")
+                    .push(ident(version.column))
+                    .push(" = ")
+                    .push_bind(rev.get());
+            }
+            (None, None) => (),
+            _ => return Err(Error::Invalid("version")),
+        }
+        Ok(())
+    }
+
+    async fn missing<T>(
+        &self,
+        conn: &mut Conn,
+        id: Key<M>,
+        expected: Option<Revision>,
+    ) -> Result<T> {
+        if let Some(rev) = expected {
+            let current = self.get_for_update(conn, id).await?;
+            if current.revision() != Some(rev) {
+                return Err(Error::StaleVersion);
+            }
+        }
+        Err(Error::NotFound)
+    }
+
+    pub(crate) async fn update(
+        &self,
+        conn: &mut Conn,
+        id: Key<M>,
+        expected: Option<Revision>,
+        values: Vec<Assignment<M>>,
+    ) -> Result<M> {
+        validate(&values, false)?;
+        let mut sql = db::query("UPDATE ");
+        sql.push(ident(M::TABLE)).push(" AS q0 SET ");
+        for (i, Assignment(field, value, _)) in values.iter().enumerate() {
+            if i > 0 {
+                sql.push(",");
+            }
+            sql.push(ident(field.column)).push(" = ");
+            bind(&mut sql, field, value)?;
+        }
+        if let Some(v) = M::FIELDS.iter().find(|f| f.kind == Kind::Revision) {
+            if expected.is_some_and(|r| r.get() == Revision::MAX) {
+                return Err(Error::Invalid("version"));
+            }
+            let column = ident(v.column);
+            if !values.is_empty() {
+                sql.push(", ");
+            }
+            sql.push(format!("{column} = {column} + 1"));
+        }
+        self.mutation(&mut sql, conn.dialect(), id, expected)?;
+        if conn.dialect() == Dialect::MySql {
+            // CLIENT_FOUND_ROWS counts a matched unversioned row even if
+            // all assigned values were already equal.
+            return match sql.execute(&mut *conn).await?.rows_affected() {
+                0 => self.missing(conn, id, expected).await,
+                1 => read_written(conn, id, self.organization).await,
+                _ => Err(Error::Storage),
+            };
+        }
+        sql.push(" RETURNING *");
+        match sql.fetch_optional(&mut *conn).await? {
+            Some(row) => M::decode(&Row(row)),
+            None => self.missing(conn, id, expected).await,
+        }
+    }
+
+    pub(crate) async fn delete(
+        &self,
+        conn: &mut Conn,
+        id: Key<M>,
+        expected: Option<Revision>,
+    ) -> Result<()> {
+        let mut sql = db::query("DELETE FROM ");
+        sql.push(ident(M::TABLE)).push(" AS q0");
+        self.mutation(&mut sql, conn.dialect(), id, expected)?;
+        match sql.execute(&mut *conn).await?.rows_affected() {
+            0 => self.missing(conn, id, expected).await,
+            1 => Ok(()),
+            _ => Err(Error::Storage),
+        }
+    }
+}
+
+fn decode_join<M: Model>(row: &Row, projection: &str) -> Result<(M, String)> {
+    let index = M::FIELDS.len();
+    let value = if projection == "id" {
+        row.0.try_get::<i64>(index)?.to_string()
+    } else {
+        row.0.try_get::<String>(index)?
+    };
+    Ok((M::decode(row)?, value))
+}

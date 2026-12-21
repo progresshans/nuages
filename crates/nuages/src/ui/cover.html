@@ -1,0 +1,25 @@
+{% if article.cover_url %}
+<details id="cover" class="attachment"{% if errors and not kind %} open{% endif %}>
+  <summary>{{ ui.icon("image") }}{{ t("replace") if article.cover else t("attach") }}</summary>
+  {% if kind %}<p>{{ t("separate_save") }}</p>{% endif %}
+  {% if kind and article.cover and article.cover.thumbnail_url %}
+  <img class="thumb" src="{{ article.cover.thumbnail_url|local_url }}" alt="{{ article.cover.alt or t('cover') }}">
+  {% endif %}
+  <form action="{{ article.cover_url|local_url }}" method="post" enctype="multipart/form-data">
+    {{ ui.csrf_input(article.version) }}
+    <label for="field-file">{{ t("file") }}</label>
+    <span class="help" id="file-help">{{ file_help or t("file_hint") }}</span>
+    <input id="field-file" type="file" name="file" accept="image/jpeg,image/png" aria-describedby="file-help" required>
+    <button type="submit" class="button">{{ t("upload") }}</button>
+  </form>
+  {% if article.cover and article.cover_delete_url %}
+  <details class="removal">
+    <summary>{{ t("remove") }}</summary>
+    <form method="post" action="{{ article.cover_delete_url|local_url }}">
+      {{ ui.csrf_input(article.version) }}
+      <button type="submit" class="button danger">{{ t("remove_confirm") }}</button>
+    </form>
+  </details>
+  {% endif %}
+</details>
+{% endif %}

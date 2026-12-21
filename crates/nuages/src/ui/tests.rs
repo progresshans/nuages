@@ -1,0 +1,264 @@
+use super::*;
+
+#[test]
+fn translated_form_keeps_error_paths_and_safe_values() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut ctx = json!({
+        "urls": {}, "action": "/prefix/save/", "csrf": "csrf-value", "kind": "edit", "version": 3,
+        "fields": [
+            {"name":"title","required":true},
+            {"name":"colors","label":"Colors","widget":"select","multiple":true,
+             "options":[{"value":"blue","label":"Blue"}]},
+            {"name":"body","widget":"textarea"}
+        ],
+        "values": {"title":"A\" <B>", "body":"</textarea><script>oops</script>", "colors":["blue"]},
+        "errors":[{"path":["colors",0],"code":"invalid_value"},{"path":[],"code":"stale_version"}]
+    });
+    for (lang, message) in [
+        ("ko", "올바른 값을 입력하세요."),
+        ("en", "Enter a valid value."),
+    ] {
+        ctx["lang"] = lang.into();
+        let html = renderer.render("form.html", &ctx)?;
+        assert!(html.contains(message));
+        assert!(html.contains(r#"data-code="invalid_value" data-path="colors.0""#));
+        assert!(html.contains(r##"href="#field-colors""##));
+        assert!(html.contains(r#"aria-describedby="field-colors-info""#));
+        assert!(html.contains(r#"value="blue" selected"#));
+        assert!(html.contains(r#"name="version" value="3""#));
+        assert!(html.contains("A&quot; &lt;B&gt;"));
+        assert!(!html.contains("<script>"));
+    }
+    Ok(())
+}
+
+#[test]
+fn form_override_cannot_redisplay_undeclared_or_secret_values() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::from([(
+        "fields.html".into(),
+        "{{ values.username }} {{ values.password }} {{ values.password_confirm }} {{ values.token }} {{ values.staff }}".into(),
+    )]))?;
+    let html = renderer.render(
+        "form.html",
+        &json!({
+            "kind":"signup", "action":"/signup/", "urls":{}, "csrf":"csrf-value",
+            "values":{"username":"<writer>", "password":"secret-a","password_confirm":"secret-b",
+                      "token":"secret-c","staff":"secret-d"}
+        }),
+    )?;
+    assert!(html.contains("&lt;writer&gt;"));
+    assert!(!html.contains("secret-"));
+    Ok(())
+}
+
+#[test]
+fn absent_checkbox_is_not_restored_after_submission() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut ctx = json!({
+        "kind":"edit", "action":"/tags/1/", "urls":{}, "csrf":"token",
+        "fields":[{"name":"visible", "widget":"checkbox", "initial":true}]
+    });
+    assert!(renderer.render("form.html", &ctx)?.contains(" checked"));
+    ctx["values"] = json!({});
+    assert!(!renderer.render("form.html", &ctx)?.contains(" checked"));
+    Ok(())
+}
+
+#[test]
+fn overrides_always_escape_and_bad_templates_fail_at_setup() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::from([(
+        "custom".into(),
+        "{% extends 'base.html' %}{% block main %}{{ title }}{% endblock %}".into(),
+    )]))?;
+    let html = renderer.render(
+        "custom",
+        &json!({"urls":{}, "title":"<img onerror=alert(1)>"}),
+    )?;
+    assert!(html.contains("&lt;img onerror=alert(1)&gt;"));
+    assert!(matches!(
+        Renderer::new(&BTreeMap::from([("bad.html".into(), "{{".into())])),
+        Err(Error::Schema(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn approval_forms_keep_revisions_and_csrf_per_action() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let html = renderer.render("admin.html", &json!({
+        "urls":{"admin":"/admin/","bulk":"/admin/bulk/"}, "csrf":"csrf-value",
+        "generic":false, "publishing":true, "action_label":"publish",
+        "columns":[{"name":"title"},{"name":"author"},{"name":"published"}],
+        "items":[
+            {"id":"7","version":4,"selectable":true,"detail_url":"/7/","action_url":"/7/publish/",
+             "display_fields":[{"name":"title","value":"<draft>"},{"name":"author","value":{"username":"writer"}},{"name":"published","value":false}]},
+            {"id":"2","version":5,"selectable":false,"detail_url":"/2/",
+             "display_fields":[{"name":"title","value":"Public"},{"name":"published","value":true}]}
+        ]
+    }))?;
+    assert!(html.contains(r#"name="selected" value="7:4""#));
+    assert!(!html.contains("2:5"));
+    assert!(html.contains(r#"name="version" value="4""#));
+    assert_eq!(html.matches(r#"name="csrf" value="csrf-value""#).count(), 2);
+    assert!(html.contains("&lt;draft&gt;") && !html.contains("<draft>"));
+    assert!(html.contains("writer") && html.contains("게시됨"));
+    assert!(html.contains("게시 승인") && html.contains("선택한 초안 게시"));
+    Ok(())
+}
+
+#[test]
+fn generated_links_do_not_leave_app_origin() {
+    for link in [
+        "javascript:alert(1)",
+        "//outside.invalid/",
+        "/\\outside.invalid/",
+        "/\n/outside.invalid/",
+    ] {
+        assert!(local_url(link).is_err());
+    }
+    assert!(local_url("/prefix/blog/?q=blue&page=2").is_ok());
+}
+
+#[test]
+fn account_policy_controls_confirmation_and_password_help() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let html = renderer.render(
+        "form.html",
+        &json!({
+            "urls": {}, "kind": "signup", "action": "/join/", "csrf": "csrf-value",
+            "confirmation_required": false, "min_password": 23, "lang": "en", "generic": true
+        }),
+    )?;
+    assert!(html.contains(r#"name="password""#));
+    assert!(!html.contains("password_confirm"));
+    assert!(html.contains("Username") && html.contains("Password"));
+    assert!(html.contains("23 characters"));
+    Ok(())
+}
+
+#[test]
+fn nullable_fields_and_application_labels_survive_translation() -> Result<()> {
+    let view = bind_form(&json!({
+        "lang":"en", "kind":"change", "fields":[
+            {"name":"title","label":"제목"},
+            {"name":"content","label":"Editorial copy"},
+            {"name":"review_note","initial":null}
+        ]
+    }))?;
+    assert_eq!(view["fields"][0]["label"], "Title");
+    assert_eq!(view["fields"][1]["label"], "Editorial copy");
+    assert!(view["values"]["review_note"].is_null());
+    Ok(())
+}
+
+#[test]
+fn admin_uses_only_configured_columns_and_keeps_actions_independent() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let html = renderer.render("admin.html", &json!({
+        "lang":"en", "generic":true, "urls":{"admin":"/catalog/","bulk":"/catalog/bulk/"},
+        "filter_name":"available", "filter_value":"false", "searchable":false,
+        "publishing":false, "action_label":"Archive <stock> & wait",
+        "results":[{"id":"1","code":"stale_version"},{"id":"2","code":"completed"}],
+        "columns":[{"name":"owner","label":"Contact"},{"name":"available","label":"In stock"},{"name":"slug","label":"Code"}],
+        "items":[
+            {"id":"1","version":2,"selectable":true,"edit_url":"/catalog/1/edit/",
+             "title":"hidden-title", "display_label":"hidden-label", "author":{"username":"hidden-name"},
+             "display_fields":[
+               {"name":"slug","value":"apple&pear"},
+               {"name":"owner","value":{"username":"<guest>","secret":"hidden-secret"}},
+               {"name":"title","value":"hidden-column"},
+               {"name":"available","value":false}
+             ]},
+            {"id":"2","version":9,"selectable":false,"action_url":"/catalog/2/archive/",
+             "display_fields":[{"name":"slug","value":"second"}]}
+        ]
+    }))?;
+    assert!(!html.contains("hidden-"));
+    assert!(html.contains(r#"name="available""#) && html.contains(r#"value="false" selected"#));
+    assert!(!html.contains(r#"name="q""#) && !html.contains(r#"name="published""#));
+    let row = html.split_once("<tbody>").unwrap().1;
+    let owner = row.find("&lt;guest&gt;").unwrap();
+    let flag = row.find(">No<").unwrap();
+    let slug = row.find("apple&amp;pear").unwrap();
+    assert!(owner < flag && flag < slug);
+    assert!(html.contains(r#"name="selected" value="1:2""#));
+    assert!(!html.contains("2:9"));
+    assert!(html.contains(r#"name="version" value="9""#));
+    assert!(html.contains("Archive &lt;stock&gt; &amp; wait"));
+    assert!(!html.contains("<stock>"));
+    assert!(html.contains("Completed") && html.contains("View latest record"));
+    assert!(!html.contains("Publish") && !html.contains("draft"));
+    Ok(())
+}
+
+#[test]
+fn generic_list_and_detail_escape_supplied_fields_without_repeating_the_heading() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let item = json!({
+        "display_label":"<Cloud>", "detail_url":"/tags/8/",
+        "display_fields":[{"name":"name","label":"Name","value":"<Cloud>"},
+                          {"name":"slug","label":"Slug <code>","value":"rain & sun"},
+                          {"name":"active","label":"Active","value":true}],
+        "content":"unconfigured text", "author":{"username":"unconfigured user"}
+    });
+    let context = json!({
+        "lang":"en","generic":true,"urls":{"list":"/tags/"},"searchable":false,
+        "filter_name":null,"items":[item],"article":item
+    });
+    for name in ["list.html", "detail.html"] {
+        let html = renderer.render(name, &context)?;
+        let main = html.split_once("<main").unwrap().1;
+        assert_eq!(main.matches("&lt;Cloud&gt;").count(), 1);
+        assert!(main.contains("Slug &lt;code&gt;") && main.contains("rain &amp; sun"));
+        assert!(main.contains(">Yes<"));
+        assert!(!html.contains("unconfigured"));
+        assert!(!html.contains("role=\"search\""));
+    }
+    Ok(())
+}
+
+#[test]
+fn generic_field_names_and_action_slugs_are_not_translation_keys() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let mut view = json!({
+        "generic":true, "publishing":false, "lang":"ko", "urls":{"list":"/catalog/"},
+        "search_name":"title", "searchable":true, "filter_name":"publish",
+        "items":[], "csrf":"csrf-value", "kind":"change", "action":"/catalog/2/edit/",
+        "fields":[{"name":"publish","widget":"checkbox"}],
+        "errors":[{"path":["publish"],"code":"invalid_value"}],
+        "article":{"id":"2","version":3, "display_label":"Sample",
+            "action_url":"/catalog/2/resolve/", "cover_url":"/catalog/2/cover/"}
+    });
+    let list = renderer.render("list.html", &view)?;
+    assert!(list.contains(r#"name="publish""#));
+    assert!(list.contains("아직 항목이 없습니다"));
+    assert!(!list.contains("제목으로 검색") && !list.contains("게시"));
+    let edit = renderer.render("form.html", &view)?;
+    assert!(edit.contains("이미지 첨부") && !edit.contains("글 수정"));
+    assert!(edit.contains("publish") && !edit.contains("게시"));
+    view["errors"] = json!([]);
+    let detail = renderer.render("detail.html", &view)?;
+    assert!(detail.contains("실행"));
+    assert!(!detail.contains("게시"));
+    // A supplied slug is literal, even when it collides with an internal key.
+    view["action_label"] = "publish".into();
+    let named = renderer.render("detail.html", &view)?;
+    assert!(named.contains("publish") && !named.contains("게시"));
+    Ok(())
+}
+
+#[test]
+fn editorial_layout_keeps_the_resource_action_when_it_is_not_publishing() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::new())?;
+    let html = renderer.render(
+        "detail.html",
+        &json!({
+            "generic":false, "publishing":false, "action_label":"보관 <완료>",
+            "urls":{}, "csrf":"csrf-value",
+            "article":{"id":"4", "title":"Story","published":false, "action_url":"/4/archive/"}
+        }),
+    )?;
+    assert!(html.contains("초안") && html.contains("보관 &lt;완료&gt;"));
+    assert!(!html.contains("게시 승인"));
+    Ok(())
+}
