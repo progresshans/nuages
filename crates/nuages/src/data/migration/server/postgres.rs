@@ -236,6 +236,8 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             // nor a parent deletion can introduce an orphan after the probe.
             let tables = steps
                 .iter()
+                // The first inline-key removal also creates the name journal.
+                .filter(|s| reverse || !matches!(s.target, Target::Table))
                 .map(|s| super::super::schema::ident(&s.table))
                 .chain(
                     steps

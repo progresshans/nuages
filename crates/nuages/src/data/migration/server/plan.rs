@@ -18,6 +18,14 @@ use crate::{
 };
 
 const INNODB: &str = " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin";
+const SAVED_KEYS: &str = "nuages_migration_constraints";
+
+#[derive(Clone, Copy)]
+enum KeyDirection {
+    Apply(usize),
+    Revert(usize),
+}
+
 const UUID_LENGTH: usize = 36;
 const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
@@ -85,17 +93,35 @@ impl Plan {
         // A v4 RENAME INDEX can rename the supporting MySQL index while
         // leaving the original, explicitly named constraint in place.
         let mut original_names = BTreeMap::new();
+        let mut names_installed = false;
         for (entry, checksum) in history.entries {
             let schema = &entry.after;
             let mut steps = Vec::new();
             let mut foreign_keys = Vec::new();
             let mut inverse = Vec::new();
+            let mut install_names = false;
             for op in &entry.operations {
                 match op {
                     Change::AlterKeys { model, add, remove } => {
                         let before = &entry.before.models[model];
                         let after = &entry.after.models[model];
-                        steps.extend(key_steps(dialect, schema, before, after, add, remove)?);
+                        if dialect == Dialect::Postgres && !names_installed {
+                            for key in remove {
+                                if key.inline_column(before, after)?.is_some() {
+                                    install_names = true;
+                                    break;
+                                }
+                            }
+                        }
+                        steps.extend(key_steps(
+                            dialect,
+                            schema,
+                            before,
+                            after,
+                            add,
+                            remove,
+                            KeyDirection::Apply(entry.id),
+                        )?);
                         inverse.extend(key_steps(
                             dialect,
                             &entry.before,
@@ -103,6 +129,7 @@ impl Plan {
                             before,
                             remove,
                             add,
+                            KeyDirection::Revert(entry.id),
                         )?);
                     }
                     Change::Transform { model, edits } => {
@@ -218,6 +245,23 @@ impl Plan {
                         }
                     }
                 }
+            }
+            // A digest can detect swapped constraint names, but cannot
+            // reconstruct them. Install a transactional side table only at
+            // the first removal, and remove it on that exact inverse.
+            if install_names {
+                names_installed = true;
+                steps.insert(0, Step::new(dialect, SAVED_KEYS, Target::Table,
+                    &format!("CREATE TABLE {SAVED_KEYS} (migration_id BIGINT NOT NULL,
+                        table_name TEXT NOT NULL, column_name TEXT NOT NULL, original_name TEXT NOT NULL,
+                        PRIMARY KEY (migration_id, table_name, column_name))"), ""));
+                inverse.push(Step::new(
+                    dialect,
+                    SAVED_KEYS,
+                    Target::Table,
+                    &format!("DROP TABLE {SAVED_KEYS}"),
+                    "",
+                ));
             }
             steps.extend(foreign_keys);
             for step in &steps {
@@ -838,16 +882,39 @@ fn transform(
 // PostgreSQL assigns inline constraints names, truncating or suffixing
 // them on collisions. Resolve the single unique constraint by relation and
 // attribute number while holding the table lock. The server quotes the name.
-fn postgres_column_unique(table: &str, column: &str, adding: bool) -> Result<String> {
+fn postgres_column_unique(
+    table: &str,
+    column: &str,
+    adding: bool,
+    direction: KeyDirection,
+) -> Result<String> {
     validate_name(table, Dialect::Postgres)?;
     validate_name(column, Dialect::Postgres)?;
     if adding {
+        if let KeyDirection::Revert(id) = direction {
+            return Ok(format!(
+        "DO $nuages$
+DECLARE saved_name text;
+BEGIN
+    DELETE FROM {SAVED_KEYS} WHERE migration_id={id} AND table_name='{table}' AND column_name='{column}'
+    RETURNING original_name INTO STRICT saved_name;
+    EXECUTE pg_catalog.format('ALTER TABLE %I.%I ADD CONSTRAINT %I UNIQUE (%I)',current_schema(),'{table}',saved_name,'{column}');
+END;
+$nuages$"
+            ));
+        }
         return Ok(format!(
             "ALTER TABLE {} ADD UNIQUE ({})",
             ident(table),
             ident(column)
         ));
     }
+    let remember = match direction {
+        KeyDirection::Apply(id) => format!(
+            "INSERT INTO {SAVED_KEYS} (migration_id,table_name,column_name,original_name) VALUES ({id},'{table}','{column}',constraint_name);"
+        ),
+        KeyDirection::Revert(_) => String::new(),
+    };
     Ok(format!(
         "DO $nuages$
 DECLARE constraint_name text;
@@ -857,6 +924,7 @@ BEGIN
     JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid
     WHERE c.conrelid=pg_catalog.to_regclass(pg_catalog.format('%I.%I',current_schema(),'{table}'))
       AND c.contype='u' AND c.conkey=ARRAY[a.attnum] AND a.attname='{column}';
+    {remember}
     EXECUTE pg_catalog.format('ALTER TABLE %I.%I DROP CONSTRAINT %I',current_schema(),'{table}',constraint_name);
 END;
 $nuages$"
@@ -870,6 +938,7 @@ fn key_steps(
     after: &Table,
     add: &[super::super::keys::Key],
     remove: &[super::super::keys::Key],
+    direction: KeyDirection,
 ) -> Result<Vec<Step>> {
     use super::super::schema::column_list;
     #[cfg(feature = "mysql")]
@@ -884,7 +953,7 @@ fn key_steps(
     for (adding, keys) in [(false, remove), (true, add)] {
         for key in keys {
             if let Some(column) = key.inline_column(before, after)? {
-                let sql = postgres_column_unique(&after.name, column, adding)?;
+                let sql = postgres_column_unique(&after.name, column, adding, direction)?;
                 steps.push(Step::new(
                     dialect,
                     &after.name,

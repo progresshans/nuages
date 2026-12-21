@@ -135,6 +135,15 @@ async fn preserved(pool: &Pool, parent: i64, high: i64) -> Result<i64> {
 }
 
 pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migrations> {
+    #[cfg(feature = "postgres")]
+    let saved;
+    #[cfg(feature = "postgres")]
+    let base = if pool.dialect() == crate::db::Dialect::Postgres {
+        saved = colliding_names(pool, base).await?;
+        &saved
+    } else {
+        base
+    };
     let original = copy(base).model::<Original>().model::<Pass>();
     original.make()?;
     pool.migrate(&original, "apply").await?;
@@ -344,4 +353,63 @@ fn column_keys_do_not_change_relations_or_infer_other_field_edits() -> Result<()
     }
     assert!(before.make()?.is_none());
     Ok(())
+}
+
+#[cfg(feature = "postgres")]
+async fn colliding_names(pool: &Pool, base: &Migrations) -> Result<Migrations> {
+    // PostgreSQL truncates the same prefix, then picks a suffix. The later
+    // column got the first name, so column order cannot recreate this state.
+    #[derive(Model)]
+    #[model(name = "payment.Invoices", table = "billing_invoice_reservations")]
+    struct Later {
+        id: Key<Self>,
+        legacy_billing_account_identifier_for_reservation_owner: i64,
+        #[column(unique)]
+        legacy_billing_account_identifier_for_reservation_sender: i64,
+    }
+    #[derive(Model)]
+    #[model(name = "payment.Invoices", table = "billing_invoice_reservations")]
+    struct Both {
+        id: Key<Self>,
+        #[column(unique)]
+        legacy_billing_account_identifier_for_reservation_owner: i64,
+        #[column(unique)]
+        legacy_billing_account_identifier_for_reservation_sender: i64,
+    }
+    #[derive(Model)]
+    #[model(name = "payment.Invoices", table = "billing_invoice_reservations")]
+    struct Neither {
+        id: Key<Self>,
+        legacy_billing_account_identifier_for_reservation_owner: i64,
+        legacy_billing_account_identifier_for_reservation_sender: i64,
+    }
+    let old = copy(base).model::<Later>();
+    old.make()?;
+    pool.migrate(&old, "apply").await?;
+    let both = copy(base).model::<Both>();
+    both.make()?;
+    pool.migrate(&both, "apply").await?;
+    let names = || {
+        db::query_as::<(String, String)>(
+            "SELECT a.attname::text, c.conname::text FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
+        WHERE c.conrelid='billing_invoice_reservations'::regclass AND c.contype='u'
+        ORDER BY a.attnum",
+        )
+    };
+    let original = names().fetch_all(pool).await?;
+    assert_eq!(original.len(), 2);
+    assert_ne!(original[0].1, original[1].1);
+    let neither = copy(base).model::<Neither>();
+    neither.make()?;
+    pool.migrate(&neither, "apply").await?;
+    assert!(names().fetch_all(pool).await?.is_empty());
+    pool.migrate(&neither, "revert").await?;
+    assert_eq!(names().fetch_all(pool).await?, original);
+    pool.migrate(&neither, "check")
+        .await
+        .expect_err("reverted migration must be pending");
+    pool.migrate(&neither, "apply").await?;
+    pool.migrate(&neither, "check").await?;
+    Ok(neither)
 }
