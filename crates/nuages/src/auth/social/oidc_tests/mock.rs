@@ -1,0 +1,198 @@
+//! The browser inspects the production authorization URL without visiting
+//! it. Nuages exchanges the one-use code and retrieves keys over loopback.
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::State,
+    routing::{get, post},
+};
+use openidconnect::{
+    AccessToken, AuthorizationCode, JsonWebKeyId, PkceCodeChallenge, PkceCodeVerifier,
+    PrivateSigningKey,
+    core::{CoreIdToken, CoreJsonWebKeySet, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+};
+use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey};
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, task::JoinHandle};
+
+use super::{Accounts, CLIENT, DISPLAY, ORIGIN, Provider, Result, token};
+use crate::input;
+
+// No key material in the checkout. Generate once per test process, before
+// sending an HTTP request with a timeout. Only the first key is advertised.
+fn signing_key() -> CoreRsaPrivateSigningKey {
+    let private = RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
+    let pem = private.to_pkcs1_pem(Default::default()).unwrap();
+    CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("fixture".into()))).unwrap()
+}
+static SIGNER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
+static OTHER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
+
+pub(super) enum Reply {
+    Valid,
+    Claims(Value),
+    UnpublishedKey,
+    OtherAccessToken,
+    OtherCode,
+}
+
+struct Grant {
+    challenge: String,
+    response: Value,
+}
+
+struct Server {
+    callback: String,
+    secret: String,
+    grants: Mutex<HashMap<String, Grant>>,
+    exchanges: AtomicUsize,
+    keys: Value,
+}
+
+async fn exchange(State(server): State<Arc<Server>>, body: Bytes) -> Json<Value> {
+    server.exchanges.fetch_add(1, Ordering::SeqCst);
+    let form = input::encoded(&body, None).unwrap();
+    assert_eq!(form["grant_type"], "authorization_code");
+    assert_eq!(form["redirect_uri"], server.callback);
+    assert_eq!(form["client_id"], CLIENT);
+    assert!(form["client_secret"] == server.secret);
+    let code = form["code"].as_str().unwrap();
+    let verifier = PkceCodeVerifier::new(form["code_verifier"].as_str().unwrap().into());
+    let challenge = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
+    let grant = server.grants.lock().unwrap().remove(code);
+    match grant {
+        Some(grant) if grant.challenge == challenge.as_str() => Json(grant.response),
+        _ => Json(json!({"error":"invalid_grant"})),
+    }
+}
+
+pub(super) struct Mock {
+    pub provider: Provider,
+    server: Arc<Server>,
+    base: String,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Mock {
+    pub async fn new(provider: Provider) -> Result<Self> {
+        let jwks = CoreJsonWebKeySet::new(vec![SIGNER.as_verification_key()]);
+        let mut keys = serde_json::to_value(jwks)?;
+        keys["keys"][0]["alg"] = json!("RS256");
+        let server = Arc::new(Server {
+            callback: format!("{ORIGIN}/auth/{}/callback/", provider.slug),
+            secret: token()?,
+            grants: Mutex::default(),
+            exchanges: AtomicUsize::new(0),
+            keys,
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let router = Router::new()
+            .route("/token", post(exchange))
+            .route(
+                "/keys",
+                get(|State(server): State<Arc<Server>>| async move { Json(server.keys.clone()) }),
+            )
+            .with_state(server.clone());
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Ok(Self {
+            provider,
+            server,
+            base,
+            task,
+        })
+    }
+
+    pub fn enable(&self, accounts: Accounts) -> Accounts {
+        (self.provider.configure)(accounts, self.server.secret.clone(), self.base.clone())
+    }
+
+    pub fn exchanges(&self) -> usize {
+        self.server.exchanges.load(Ordering::SeqCst)
+    }
+
+    pub fn approve(&self, url: &str, reply: Reply) -> Result<String> {
+        let (endpoint, query) = url.split_once('?').unwrap();
+        assert_eq!(endpoint, self.provider.authorization);
+        let params = input::encoded(query.as_bytes(), None)?;
+        assert_eq!(params["response_type"], "code");
+        assert_eq!(params["client_id"], CLIENT);
+        assert_eq!(params["redirect_uri"], self.server.callback);
+        assert_eq!(params["code_challenge_method"], "S256");
+        assert_eq!(params["prompt"], "select_account");
+        let mut scopes: Vec<_> = params["scope"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        scopes.sort_unstable();
+        assert_eq!(scopes, ["email", "openid", "profile"]);
+        assert!(!params.contains_key("client_secret") && !params.contains_key("code_verifier"));
+        let state = params["state"].as_str().unwrap();
+        let nonce = params["nonce"].as_str().unwrap();
+        assert!(!state.is_empty() && !nonce.is_empty() && state != nonce);
+        let now = jiff::Timestamp::now().as_second();
+        let mut claims = json!({
+            "iss":self.provider.issuer, "sub":"fixture-subject", "aud":CLIENT,
+            "iat":now, "exp":now+300, "nonce":nonce,
+            "email":DISPLAY, "email_verified":true, "name":"Festival guest"
+        });
+        let access = token()?;
+        let code = token()?;
+        let mut bound_access = access.clone();
+        let mut bound_code = code.clone();
+        let signer = match reply {
+            Reply::Valid => &*SIGNER,
+            Reply::UnpublishedKey => &*OTHER,
+            Reply::OtherAccessToken => {
+                bound_access = token()?;
+                &*SIGNER
+            }
+            Reply::OtherCode => {
+                bound_code = token()?;
+                &*SIGNER
+            }
+            Reply::Claims(changes) => {
+                for (key, value) in changes.as_object().unwrap() {
+                    if value.is_null() {
+                        claims.as_object_mut().unwrap().remove(key);
+                    } else {
+                        claims[key] = value.clone();
+                    }
+                }
+                &*SIGNER
+            }
+        };
+        let id_token = CoreIdToken::new(
+            serde_json::from_value(claims)?,
+            signer,
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            Some(&AccessToken::new(bound_access)),
+            Some(&AuthorizationCode::new(bound_code)),
+        )
+        .unwrap();
+        self.server.grants.lock().unwrap().insert(code.clone(), Grant {
+            challenge: params["code_challenge"].as_str().unwrap().to_owned(),
+            response: json!({"id_token":id_token,"token_type":"Bearer","access_token":access,"expires_in":300}),
+        });
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", state)
+            .append_pair("code", &code)
+            .finish();
+        Ok(format!("/auth/{}/callback/?{query}", self.provider.slug))
+    }
+}
