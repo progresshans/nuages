@@ -288,6 +288,29 @@ let desk = Resource::<Request>::new()
 
 [이력 조회](../crates/nuages/src/resource/http.rs)는 처리 시각·행위자·작업·버전·요청 ID와 현재 사용자에게 보이는 열의 외부 이름만 최신순으로 보여 준다. 원래 값은 저장하거나 표시하지 않는다. 다른 조직의 키, 자격 회수 후 열어 둔 이력 링크와 직접 입력한 주소에도 같은 검사를 적용한다. [조직 경로 검사](../crates/nuages/tests/storage/organization_routes.rs)
 
+#### 관계 선택과 검색
+
+[관계 선택기](../crates/nuages/src/resource/picker.rs)는 기존 참조 열, 후보를 읽을 리소스와 화면에 표시할 텍스트 열을 받는다. 후보의 이름 있는 읽기 스키마에서 `id`와 표시 열을 모두 선택한다. 다음은 공개 목록에 올린 행사만 선택할 수 있는 구성이다.
+
+```rust
+schema!(Picker for Event, fields(id, title), read_only);
+
+let events = Resource::<Event>::new()
+    .schema::<Picker>()
+    .narrow(|_| Event::LISTED.eq(true))
+    .page_size(20);
+let desk = Admin::at("/desk/{org}/")
+    .column(Proposal::TITLE)
+    .column(Proposal::EVENT)
+    .relation(Proposal::EVENT, events, Event::TITLE);
+```
+
+조직별 등록은 [검증된 부모의 회원 자격](SECURITY.md#조직별-자동-리소스)을 상속한다. 후보의 행 범위와 추가 조건, 키·표시 열 권한도 확인한다. 다른 조직의 행, 표시 열이 비었거나 숨겨진 행, 키가 비공개인 행은 선택지와 페이지 수 계산에서 제외한다. 같은 열에 중첩 응답이나 원래 키 정렬을 함께 지정할 수 없다.
+
+- [관리 폼과 일반 폼](../crates/nuages/src/resource/picker/form.rs)은 선택지를 이름순으로 보여 준다. 결과가 많으면 검색과 페이지 이동을 제공한다. 예를 들어 `session`이 참조 열의 별칭이면 추가 화면의 `?pick=session&q=Jazz&page=2`는 두 번째 후보 페이지를 연다. 화면의 검색·페이지 버튼은 기존 폼을 CSRF와 함께 POST한다. 저장하지 않고 입력과 기대 버전을 유지하며, 비밀 입력은 다시 표시하지 않는다.
+- **같은 리소스의 일반 페이지와 JSON API에도 제한이 적용된다.** 현재 볼 수 있는 대상의 키만 JSON에 표시한다. 관리 화면과 일반 화면은 허용된 이름을 표시한다. 기존 대상이 숨겨진 경우 관련 없는 값을 수정할 수 있다. 폼의 `keep` 또는 PATCH에서 참조 키 생략은 기존 관계를 유지한다. 선택 참조에 빈 값이나 JSON `null`을 명시하면 연결을 해제한다.
+- 생성과 수정은 대상 행을 같은 트랜잭션에서 다시 잠그고 확인한다. [검증 예제](../crates/nuages/tests/storage/admin_relation.rs)에서 권한이 사라진 키와 존재하지 않는 키는 모두 422로 거부되고 함께 보낸 제목도 저장되지 않는다. `api_only()`로 화면을 끈 뒤에도 리소스에 선언한 선택 규칙은 남는다.
+
 | 확장할 동작 | 행사 앱에서 확인할 결과 |
 | --- | --- |
 | 복수 검색·필터·정렬 | [관리 목록 설정](#관리-목록의-검색과-정렬)으로 제목과 장소를 함께 검색하고 필터를 유지한다. 행마다 허용된 값만 검색 결과와 페이지 계산에 사용한다. |
