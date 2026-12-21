@@ -126,8 +126,8 @@
 {% endif %}
 {%- endmacro %}
 
-{% macro inline_errors(issues) %}
-{% for issue in issues %}<span class="invalid" data-code="{{ issue.code }}" data-path="{{ issue.path|join('.') }}">{{ message(issue) }}</span>{% endfor %}
+{% macro inline_errors(issues, prefix='') %}
+{% for issue in issues %}<span class="invalid" data-code="{{ issue.code }}" data-path="{{ prefix }}{{ issue.path|join('.') }}">{{ message(issue) }}</span>{% endfor %}
 {% endmacro %}
 
 {% macro problems(inputs=[]) %}

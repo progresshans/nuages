@@ -172,6 +172,10 @@ fn text(key: &str, english: bool) -> &str {
             "Select records for this action.",
         ),
         "action_results" => ("작업 결과", "Action results"),
+        "more_inline" => (
+            "나머지 항목은 전체 관리 목록에서 확인하세요.",
+            "Open the full list to view more records.",
+        ),
         "rolled_back" => (
             "함께 선택한 항목에서 오류가 발생해 저장하지 않았습니다.",
             "Not saved because another selection failed.",
@@ -258,6 +262,16 @@ fn text(key: &str, english: bool) -> &str {
         "need_account" => ("처음 방문하셨나요?", "New here?"),
         "back_login" => ("로그인으로 돌아가기", "Back to sign in"),
         "optional" => ("선택 사항", "Optional"),
+        "inline_errors" => (
+            "함께 저장할 항목을 확인하세요.",
+            "Check the related records below.",
+        ),
+        "inline_row" => ("행", "Row"),
+        "inline_new" => ("새 항목", "New"),
+        "inline_hint" => (
+            "필요한 행만 작성하세요. 비워 둔 새 행은 추가되지 않습니다.",
+            "Fill in only the rows you need. Blank new rows are skipped.",
+        ),
         "undecided" => ("미결정", "Not set"),
         "choose_again" => ("다시 선택하세요", "Choose again"),
         "choose_option" => ("항목을 선택하세요", "Select an option"),

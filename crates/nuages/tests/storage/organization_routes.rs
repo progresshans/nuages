@@ -45,6 +45,45 @@ struct Story {
     version: Revision,
 }
 
+#[cfg(feature = "html")]
+#[derive(Model)]
+#[model(name = "district.Note", table = "district_note", scope = office, audit = Required)]
+#[schema(fields(id, story(create_only), body, version))]
+struct Note {
+    id: UuidKey<Self>,
+    #[column(on_delete = Restrict)]
+    office: UuidRef<Office>,
+    #[column(on_delete = Restrict)]
+    story: Ref<Story>,
+    body: String,
+    version: Revision,
+}
+
+#[cfg(feature = "html")]
+impl Policy for Note {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if !actor.is_some_and(manager) {
+            fields.hide(Self::BODY);
+        }
+        fields
+    }
+    fn can_admin(actor: &Actor) -> bool {
+        manager(actor)
+    }
+    fn can_create(actor: &Actor) -> bool {
+        manager(actor)
+    }
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        manager(actor)
+            && action == Action::Edit
+            && actor.organization::<Office>() == Some(self.office.id())
+    }
+}
+
 #[derive(Model)]
 #[model(name = "district.Edit", table = "district_edit", scope = office)]
 struct Edit {
@@ -137,12 +176,16 @@ async fn record_edit(mut view: WriteView<Story>) -> Result<Saved<Story>> {
     view.save().await
 }
 
+fn office_role(member: &Member) -> Option<&str> {
+    Some(if member.manager { "manager" } else { "reader" })
+}
+
 fn stories() -> Resource<Story> {
     Resource::new().name("district.stories").membership(
         Story::OFFICE,
         Member::USER,
         Member::ACTIVE,
-        |m| Some(if m.manager { "manager" } else { "reader" }),
+        office_role,
     )
 }
 
@@ -196,13 +239,19 @@ pub(super) fn register(app: App) -> App {
             .uuid("org"),
         );
     #[cfg(feature = "html")]
+    let notes = Resource::<Note>::new()
+        .membership(Note::OFFICE, Member::USER, Member::ACTIVE, office_role)
+        .api("/api/places/{org}/notes/")
+        .admin(Admin::at("/review/{org}/notes/"));
+    #[cfg(feature = "html")]
     let resource = resource
         .pages("/places/{org}/stories/")
         .admin(
             Admin::at("/review/{org}/stories/")
                 .history()
                 .column(Story::TITLE)
-                .column(Story::MEMO),
+                .column(Story::MEMO)
+                .inline("notes", Note::STORY, notes, 1),
         )
         .admin_page("brief", "Office brief", |view| async move {
             let org = view.path_uuid::<Office>("org")?;
@@ -368,10 +417,12 @@ impl Offices {
 #[cfg(feature = "html")]
 async fn pages(
     client: &mut Client,
+    peer: &mut Client,
     a: UuidKey<Office>,
     b: UuidKey<Office>,
     id: &str,
-) -> Result<()> {
+    outside: &str,
+) -> Result<UuidKey<Note>> {
     let list = format!("/places/{a}/stories/");
     let detail = format!("{list}{id}/");
     let admin = format!("/review/{a}/stories/");
@@ -411,18 +462,59 @@ async fn pages(
         .get(&format!("/review/{b}/stories/"))
         .await?
         .expect_status(403);
+    let notes = |org: UuidKey<Office>| format!("/api/places/{org}/notes/");
+    let foreign = peer
+        .post_json(&notes(b), json!({"story":outside,"body":"South brief"}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    let south = foreign["id"].as_str().unwrap();
+    let other = format!("{}{south}/", notes(b));
     let update = client
-        .post_form(&change, &[("title", "North edition"), ("version", "2")])
+        .post_form(
+            &change,
+            &[
+                ("title", "North edition"),
+                ("version", "2"),
+                ("inline.notes.0.body", "North brief"),
+            ],
+        )
         .await?
         .expect_status(303);
     assert_eq!(update.header("location"), Some(admin.as_str()));
+    let page = client.get(&change).await?.expect_status(200);
+    assert!(page.text()?.contains("North brief"));
+    assert!(!page.text()?.contains(south) && !page.text()?.contains("South brief"));
+    let rows = client.get(&notes(a)).await?.expect_status(200).json()?;
+    assert_eq!(rows["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["items"][0]["story"], id);
+    let note = rows["items"][0]["id"].as_str().unwrap().parse()?;
+    // The editor can see the B key as a reader. Neither its body nor
+    // write access follows that key back to the A admin.
+    let limited = client.get(&other).await?.expect_status(200).json()?;
+    assert_eq!(limited["id"], south);
+    assert!(limited.get("body").is_none());
+    client
+        .post_form(
+            &change,
+            &[
+                ("title", "Forged"),
+                ("version", "3"),
+                ("inline.notes.0.id", south),
+                ("inline.notes.0.version", "1"),
+                ("inline.notes.0.body", "Cross-office edit"),
+            ],
+        )
+        .await?
+        .expect_status(404);
+    assert_eq!(peer.get(&other).await?.expect_status(200).json()?, foreign);
     let edit = format!("{detail}edit/");
     let result = client
         .post_form(&edit, &[("title", "North amended"), ("version", "3")])
         .await?
         .expect_status(303);
     assert_eq!(result.header("location"), Some(detail.as_str()));
-    Ok(())
+    Ok(note)
 }
 
 #[cfg(feature = "images")]
@@ -636,7 +728,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     #[cfg(feature = "html")]
     admin_listing::exercise(&mut user, &mut peer, a, b).await?;
     #[cfg(feature = "html")]
-    pages(&mut user, a, b, id).await?;
+    let note = pages(&mut user, &mut peer, a, b, id, outside).await?;
     #[cfg(feature = "images")]
     let photo = image(
         &mut user,
@@ -647,6 +739,8 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     )
     .await?;
 
+    #[cfg(feature = "html")]
+    let revision = user.get(&detail).await?.expect_status(200).json()?["version"].to_string();
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
     tx.update(
@@ -668,6 +762,28 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         .expect_status(404);
     #[cfg(feature = "html")]
     {
+        user.post_form(
+            &format!("/review/{a}/stories/{id}/change/"),
+            &[
+                ("title", "Revoked"),
+                ("version", &revision),
+                ("inline.notes.0.id", &note.to_string()),
+                ("inline.notes.0.version", "1"),
+                ("inline.notes.0.body", "Revoked edit"),
+            ],
+        )
+        .await?
+        .expect_status(404);
+        let log = app.audit_key(Note::NAME, note).await?;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].actor_id, alice.id.to_string());
+        assert_eq!(
+            log[0].scope,
+            AuditScope::Organization {
+                table: Office::TABLE.into(),
+                key: a.into()
+            }
+        );
         user.get(&format!("/review/{a}/stories/{id}/history/"))
             .await?
             .expect_status(404);

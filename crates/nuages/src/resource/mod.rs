@@ -7,6 +7,7 @@ mod command;
 #[cfg(feature = "images")]
 mod covers;
 mod http;
+mod inline;
 mod list_edit;
 mod listing;
 mod nested;
@@ -150,12 +151,15 @@ pub trait Policy<Site = ()>: Model {
 
 pub struct Admin<M> {
     base: String,
+    label: Option<&'static str>,
     read_only: bool,
     detail: &'static str,
     history: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
     list_edit: Vec<&'static Field>,
+    inline_plans: Vec<inline::Plan>,
+    inlines: Vec<Box<dyn inline::Group>>,
     listing: listing::Settings,
     pickers: Vec<picker::Picker>,
     actions: Vec<Action>,
@@ -169,12 +173,15 @@ impl<M> Admin<M> {
     pub fn at(base: &str) -> Self {
         Self {
             base: base.to_owned(),
+            label: None,
             read_only: false,
             detail: "admin_detail.html",
             history: false,
             list: "admin.html",
             columns: vec![],
             list_edit: vec![],
+            inline_plans: vec![],
+            inlines: vec![],
             listing: listing::Settings::default(),
             pickers: vec![],
             actions: vec![],
@@ -183,6 +190,12 @@ impl<M> Admin<M> {
             labels: Default::default(),
             _model: PhantomData,
         }
+    }
+    /// Title for this admin list and its inline section. A labeled child
+    /// also gets an authorized list link from the parent admin.
+    pub fn label(mut self, label: &'static str) -> Self {
+        self.label = Some(label);
+        self
     }
     /// Install only the list and individual read pages on this admin.
     pub fn read_only(mut self) -> Self {
@@ -492,6 +505,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.validate_presentation()?;
         self.validate_admin_pages()?;
         if let Some(admin) = &self.admin {
+            if admin.label.is_some_and(|s| s.trim().is_empty()) {
+                return Err(fail("admin labels need visible text"));
+            }
             if admin.history && !M::AUDIT_REQUIRED {
                 return Err(fail("admin history requires an audited model"));
             }
@@ -622,8 +638,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.register_nested(registry, root)
     }
 
-    pub(crate) fn install(mut self, registry: &mut Registry) -> Result<()> {
+    pub(crate) fn install(self, registry: &mut Registry) -> Result<()> {
+        self.install_shared(registry).map(|_| ())
+    }
+
+    fn install_shared(mut self, registry: &mut Registry) -> Result<Arc<Self>> {
         self.register_models(registry, false, None)?;
+        // Choose the first application page before installing a nested
+        // child's routes. A global login cannot select an organization.
+        if self.organization.is_none()
+            && let Some(base) = &self.pages
+        {
+            registry.home.get_or_insert_with(|| base.clone());
+        }
+        self.mount_inlines(registry)?;
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);
         }
@@ -648,7 +676,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             route.bind(registry, move |ctx| ListView::new(ctx, bound.clone()))?;
         }
         resource.register_admin_pages(registry)?;
-        resource.register_routes(registry)
+        resource.register_routes(registry)?;
+        Ok(resource)
     }
 }
 

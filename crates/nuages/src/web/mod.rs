@@ -138,7 +138,7 @@ impl Context {
         json!({
             "lang":self.language(),"site":self.state.title,"generic":true,
             "user":self.actor(),"csrf":self.session().ok().map(Session::csrf),
-            "urls":{"css":url("nuages_css"),"list":self.state.home,"login":url("page_login"),
+            "urls":{"css":url("nuages_css"),"home":self.state.home,"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
               "email_change": url("page_email_change"),
               "github": if github { url("page_github") } else { None },

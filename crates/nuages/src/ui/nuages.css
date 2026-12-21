@@ -199,6 +199,20 @@ label small { margin-left: .45rem; }
 .blank-mode > div { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
 [type="checkbox"] { width: 1.21rem; height: 1.21rem; margin: 0; }
 .form-actions { margin-top: .3rem; gap: 1.5rem; }
+.inline-group { display: grid; gap: 1rem; min-width: 0; border-top: 1px solid var(--line); padding-top: 1.6rem; margin-top: .55rem; }
+.inline-group h2 { font-size: clamp(1.42rem, 4vw, 1.8rem); }
+.inline-group .help { margin-top: .4rem; }
+.inline-row { min-width: 0; margin: 0; padding: .85rem clamp(.85rem, 3vw, 1.3rem) 1.3rem; border: 1px solid var(--line); border-radius: .7rem; background: #fff; }
+.inline-row legend { max-width: 100%; padding: 0 .55rem; font-size: .9rem; font-weight: 650; overflow-wrap: anywhere; }
+.inline-row legend bdi, .inline-row legend span:not(.sr-only) { padding-left: .45rem; color: var(--muted); font-weight: 500; }
+.inline-row.new-row { background: transparent; border: 1px dashed var(--outline); }
+.inline-row.new-row legend span:not(.sr-only) { color: var(--blue); }
+.inline-row.row-error { border: 1px solid var(--red); }
+.inline-row.row-error legend { color: var(--red); }
+.inline-row > .invalid { margin-bottom: .7rem; }
+.inline-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); align-items: start; gap: 1.05rem; }
+.inline-inputs .field { min-width: 0; overflow-wrap: anywhere; }
+.inline-inputs .field:has(textarea, .blank-mode) { grid-column: 1 / -1; }
 .auth .button { width: 100%; min-height: 3rem; }
 .help, .invalid { display: block; }
 .field [aria-invalid="true"] { border-color: var(--red) !important; }

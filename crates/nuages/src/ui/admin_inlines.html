@@ -1,0 +1,31 @@
+{% for group in inlines %}
+{% if group.rows or group.more_url %}
+<section class="inline-group" aria-labelledby="inline-{{ group.name }}">
+  <header>
+    <h2 id="inline-{{ group.name }}" dir="auto">{{ group.label }}</h2>
+    {% if group.more_url %}<p class="help"><a href="{{ group.more_url|local_url }}">{{ t('more_inline') }}</a></p>{% endif %}
+    {% if group.has_new %}<p class="help">{{ t('inline_hint') }}</p>{% endif %}
+  </header>
+  {% for row in group.rows %}
+  <fieldset class="inline-row{% if not row.id %} new-row{% endif %}{% if row.errors %} row-error{% endif %}" id="{{ row.anchor }}" tabindex="-1">
+    <legend>
+      <span class="sr-only">{{ group.label }} · </span>{{ t("inline_row") }} {{ row.number }}
+      {% if row.id %}<bdi>#{{ row.id }}</bdi>{% else %}<span>{{ t("inline_new") }}</span>{% endif %}
+    </legend>
+    {% if row.id %}
+    <input type="hidden" name="{{ row.anchor }}.id" value="{{ row.id }}">
+    {% if row.version is not none %}<input type="hidden" name="{{ row.anchor }}.version" value="{{ row.version }}">{% endif %}
+    {% endif %}
+    {% for issue in row.errors %}
+    {% if not issue.path %}<p class="invalid">{{ ui.message(issue) }}</p>{% endif %}
+    {% endfor %}
+    <div class="inline-inputs">
+      {% with fields = row.fields, values = row.values, errors = row.errors, kind = row.kind, generic = true, field_prefix = row.anchor ~ '.' %}
+      {% include "fields.html" %}
+      {% endwith %}
+    </div>
+  </fieldset>
+  {% endfor %}
+</section>
+{% endif %}
+{% endfor %}

@@ -11,7 +11,7 @@
 id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ field.placeholder }}"{% endif %}{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help %} aria-describedby="{{ id }}-info"{% endif %}
 {%- endset %}
 <div class="field">
-  <label for="{{ id }}">{{ field.label }}{% if not field.required %} <small>{{ t("optional") }}</small>{% endif %}</label>
+  <label for="{{ id }}">{{ field.label }}{% if not field.required and not field.conditional_required %} <small>{{ t("optional") }}</small>{% endif %}</label>
   {% if field.widget == 'textarea' %}
   <textarea {{ attrs }} rows="{{ field.rows or (10 if not generic and name == 'content' else 4) }}" dir="auto">
 {{ value if value is not none else '' }}</textarea>
@@ -47,7 +47,7 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
     <span class="help">{% if lang == 'en' %}Use at least {{ min_password }} characters.{% else %}{{ min_password }}자 이상 입력하세요.{% endif %}</span>
     {% endif %}
     {% if keep_help %}<span class="help">{{ t("keep_if_blank") }}</span>{% endif %}
-    {{ ui.inline_errors(issues) }}
+    {{ ui.inline_errors(issues, field_prefix or '') }}
   </div>
   {% endif %}
   {% if field.blank_name %}
@@ -62,7 +62,7 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
     </select>
     <div id="{{ blank_id }}-info">
       <span class="help">{{ t("blank_help") }}</span>
-      {{ ui.inline_errors(blank_issues) }}
+      {{ ui.inline_errors(blank_issues, field_prefix or '') }}
     </div>
   </div>
   {% endif %}
