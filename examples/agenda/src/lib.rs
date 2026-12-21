@@ -3,8 +3,10 @@ use nuages::prelude::*;
 mod performances;
 mod reservations;
 mod talks;
+mod workshops;
 pub use performances::Performance;
 pub use reservations::{Reservation, Ticket};
+pub use workshops::issue_invite;
 
 #[derive(Model)]
 #[model(name = "agenda.Event", table = "agenda_event", audit = Required)]
@@ -115,7 +117,7 @@ pub fn app() -> App {
         .mount(performances::resource())
         .mount(reservations::resource())
         .mount(reservations::tickets());
-    talks::register(app)
+    workshops::register(talks::register(app))
 }
 
 async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {
