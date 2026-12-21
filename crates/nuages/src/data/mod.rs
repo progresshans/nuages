@@ -23,7 +23,8 @@ pub use nuages_derive::{Model, schema};
 pub(crate) use query::insert;
 pub use query::{
     Annotations, Assignment, Column, Compare, Correlated, Filter, Grouped, Having, Measure,
-    Measures, Order, Ordered, Page, Projection, Query, Selection, Summable, ValueExpr,
+    Measures, Order, Ordered, Page, Projection, Query, Ranked, Ranking, Selection, Summable,
+    ValueExpr, Window,
 };
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};

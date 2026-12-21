@@ -3,6 +3,8 @@
 //! driver-specific binds.
 mod correlate;
 pub use correlate::{Annotations, Correlated};
+mod window;
+pub use window::{Ranked, Ranking, Window};
 mod aggregate;
 pub use aggregate::{Grouped, Having, Measure, Measures, Summable};
 mod relations;
@@ -403,7 +405,21 @@ impl<M: Entity> Query<M> {
     // An explicit primary key makes all following order terms redundant.
     // Otherwise leave room for the next table's terms or the key tie-breaker.
     fn explicit_order(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<bool> {
-        for Order(field, desc, _) in &self.order {
+        self.write_order(sql, dialect, level, true)
+    }
+
+    // Ranking without the implicit key must leave peers tied.
+    fn write_order(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        level: usize,
+        more: bool,
+    ) -> Result<bool> {
+        for (i, Order(field, desc, _)) in self.order.iter().enumerate() {
+            if i > 0 {
+                sql.push(", ");
+            }
             if field.kind == Kind::Document {
                 return Err(Error::Invalid("JSON document ordering"));
             }
@@ -418,6 +434,8 @@ impl<M: Entity> Query<M> {
             if field.kind.is_key() {
                 return Ok(true);
             }
+        }
+        if more && !self.order.is_empty() {
             sql.push(", ");
         }
         Ok(false)

@@ -144,6 +144,43 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         .await,
         Err(Error::Forbidden)
     ));
+    for (ranking, ranks) in [
+        (Ranking::RowNumber, [1, 2, 3]),
+        (Ranking::Rank, [1, 1, 3]),
+        (Ranking::DenseRank, [1, 1, 2]),
+    ] {
+        let by_price = expensive.clone().filter(Talk::EVENT.belongs_to(jazz));
+        let rows = tx
+            .ranked_page(
+                by_price
+                    .project((Talk::TITLE, Talk::PRICE))
+                    .partition_by(Talk::EVENT, ranking),
+                1,
+                10,
+            )
+            .await?;
+        assert_eq!(rows.items.iter().map(|v| v.rank).collect::<Vec<_>>(), ranks);
+        assert_eq!(rows.items[0].value.0, "Waltz");
+        assert_eq!(rows.items[1].value.0, "Swing");
+        assert!(rows.items.iter().all(|v| v.partition.id() == jazz));
+    }
+    let top = || {
+        expensive
+            .project(Talk::TITLE)
+            .partition_by(Talk::EVENT, Ranking::Rank)
+            .top(1)
+    };
+    let first = tx.ranked_page(top(), 1, 2).await?;
+    let last = tx.ranked_page(top(), 2, 2).await?;
+    assert!(first.has_next && !last.has_next);
+    let mut titles = first
+        .items
+        .into_iter()
+        .chain(last.items)
+        .map(|v| v.value)
+        .collect::<Vec<_>>();
+    titles.sort();
+    assert_eq!(titles, ["Late", "Swing", "Waltz"]);
     let groups = tx
         .grouped(
             visible
