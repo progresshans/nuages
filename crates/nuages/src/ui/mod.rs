@@ -70,7 +70,38 @@ impl Renderer {
         };
         // A rendering failure can include context values. Keep it out of
         // response bodies and application logs.
-        template.render(context).map_err(|_| Error::Internal)
+        template
+            .render(HtmlValue(context))
+            .map_err(|_| Error::Internal)
+    }
+}
+
+// serde_json's arbitrary-precision numbers serialize via an internal tagged
+// struct. MiniJinja treats that as a mapping. Pass ordinary numeric primitives
+// to templates and keep the original text when narrowing would lose digits.
+struct HtmlValue<'a>(&'a Value);
+
+impl serde::Serialize for HtmlValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Object(map) => s.collect_map(map.iter().map(|(key, v)| (key, HtmlValue(v)))),
+            Value::Array(items) => s.collect_seq(items.iter().map(HtmlValue)),
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    return s.serialize_i64(i);
+                }
+                if let Some(u) = n.as_u64() {
+                    return s.serialize_u64(u);
+                }
+                if let Some(x) = n.as_f64()
+                    && serde_json::Number::from_f64(x).as_ref() == Some(n)
+                {
+                    return s.serialize_f64(x);
+                }
+                s.serialize_str(n.as_str())
+            }
+            other => other.serialize(s),
+        }
     }
 }
 
