@@ -17,6 +17,7 @@ use crate::{
 #[derive(Clone, Copy)]
 enum View {
     List,
+    ListEdit,
     Detail,
     AdminDetail,
     History,
@@ -186,6 +187,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 ));
             }
             if self.admin_writable() {
+                if !admin.list_edit.is_empty() {
+                    registry.endpoints.extend([
+                        route(H::GET, "edit-list/", "list_edit", Empty, None, V::ListEdit),
+                        route(
+                            H::POST,
+                            "edit-list/",
+                            "list_update",
+                            Selection,
+                            None,
+                            V::ListEdit,
+                        ),
+                    ]);
+                }
                 registry.endpoints.extend([
                     route(H::GET, "add/", "add", Empty, None, V::New),
                     route(H::POST, "add/", "create", Form, None, V::Create),
@@ -259,7 +273,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )?;
         } else if matches!(view, View::History) {
             input::only(&ctx.query, &["page"])?;
-        } else if !matches!(view, View::List) && !ctx.query.is_empty() {
+        } else if !matches!(view, View::List | View::ListEdit) && !ctx.query.is_empty() {
             #[cfg(feature = "images")]
             if matches!(view, View::Cover(super::covers::Route::Detach)) && !ctx.form {
                 input::only(&ctx.query, &["version"])?;
@@ -280,6 +294,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         match view {
             View::List => self.list(&mut ctx, admin).await,
+            View::ListEdit => self.edit_list(&mut ctx).await,
             View::History => self.history(&mut ctx, id.ok_or(Error::NotFound)?).await,
             View::AdminDetail => {
                 self.admin_detail(&mut ctx, id.ok_or(Error::NotFound)?)
@@ -658,6 +673,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let flag = self.present_listing(ctx, admin, &mut layout);
         if admin {
             self.batch_controls(ctx, &rows.items, &mut layout)?;
+        }
+        if admin
+            && rows
+                .items
+                .iter()
+                .any(|item| self.list_editable(ctx.actor(), Some(&item.row)))
+        {
+            layout["urls"]["list_edit"] = self.listing_link(ctx, "list_edit")?.into();
         }
         let mut items = Vec::with_capacity(rows.items.len());
         for item in rows.items {

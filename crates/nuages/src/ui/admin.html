@@ -4,6 +4,7 @@
 {% block main %}
 <div class="page-head">
   <h1>{{ heading or t("admin") }}</h1>
+  {% if urls.list_edit %}<a class="button secondary" href="{{ urls.list_edit|local_url }}">{{ t("list_edit") }}</a>{% endif %}
   {% if urls.add %}<a class="button" href="{{ urls.add|local_url }}">{{ ui.icon("pen") }}{{ t("add") }}</a>{% endif %}
 </div>
 {% if admin_pages %}
