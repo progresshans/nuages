@@ -3,6 +3,8 @@ mod account_identity;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod admin;
 #[cfg(all(feature = "sqlite", feature = "html"))]
+mod admin_relation;
+#[cfg(all(feature = "sqlite", feature = "html"))]
 mod assets;
 mod audit_scope;
 mod comparisons;

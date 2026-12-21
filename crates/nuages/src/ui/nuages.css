@@ -181,6 +181,13 @@ label small { margin-left: .45rem; }
   padding: .68rem .85rem; background: white;
 }
 .field textarea { resize: vertical; min-height: 7rem; line-height: 1.8; }
+.picker { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem 1rem; }
+.picker-search, .picker-pager { display: flex; gap: .55rem; align-items: center; }
+.picker-search { flex: 1 1 13rem; min-width: 0; }
+.picker-search .button { flex-shrink: 0; }
+.field .picker-search input[type="search"] { padding-block: .43rem; }
+.picker-pager { flex-wrap: wrap; }
+.picker-pager .quiet { min-height: 2.4rem; color: var(--blue); }
 .blank-mode { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; }
 .blank-mode label { color: var(--muted); font-size: .87rem; }
 .field .blank-mode select { width: auto; max-width: 100%; min-height: 2.75rem; padding: .45rem .7rem; }

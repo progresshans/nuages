@@ -174,13 +174,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return false;
             }
             let blank = key.strip_suffix(":blank").filter(|_| form);
+            let search = key.strip_suffix(":q").filter(|_| form);
             !M::FIELDS.iter().any(|f| {
                 if !create && f.kind == Kind::Revision {
                     key == if form { "version" } else { f.name }
                 } else {
                     let name = self.rules.name(f);
-                    name == blank.unwrap_or(key)
+                    name == blank.or(search).unwrap_or(key)
                         && accepts(f)
+                        && (search.is_none() || self.has_picker(f))
                         && (blank.is_none()
                             || (blank_choice(f)
                                 && self.rules.options(f).readable(f)
@@ -214,6 +216,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let name = self.rules.name(f);
             let field = options.descriptor(f, false);
             let submitted = input.get(name);
+            // A revoked choice cannot be re-emitted as a key. Keep the
+            // relation by omission, distinct from explicitly clearing it.
+            let picker = self.has_picker(f);
+            if form && !create && picker && submitted.is_none_or(|v| v == "keep") {
+                if options.required(false) {
+                    errors.push(FieldError::new(name, "required"));
+                }
+                continue;
+            }
             // A write-only control starts blank. A missing control also means
             // keep, even for a non-null boolean rendered by an older form.
             // Access checks above still apply to every submitted key.
@@ -248,7 +259,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             };
             match decoded {
                 Ok(v) => {
-                    if extra.is_some() || self.writers.custom(create) {
+                    if extra.is_some() || self.writers.custom(create) || picker {
                         normalized.0.insert(name.into(), v.clone());
                     }
                     // Only original model fields are assignable. Options never

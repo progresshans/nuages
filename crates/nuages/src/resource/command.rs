@@ -57,6 +57,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     return Err(Error::Forbidden);
                 }
                 let values = self.bind(&actor, None, &ctx.data, ctx.form)?;
+                self.check_relations(tx.connection_mut(), &actor, &values)
+                    .await?;
                 let fields = values
                     .changes
                     .iter()
@@ -137,6 +139,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     let (action_name, submitted, updated, notify) =
                         if matches!(mutation, Mutation::Edit) {
                             let inputs = self.bind(&actor, Some(&current), incoming, ctx.form)?;
+                            self.check_relations(tx.connection_mut(), &actor, &inputs)
+                                .await?;
                             let fields =
                                 inputs.changes.iter().map(|v| v.field()).collect::<Vec<_>>();
                             let updated;

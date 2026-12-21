@@ -27,6 +27,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("github.html", include_str!("github.html")),
     ("email_sent.html", include_str!("email_sent.html")),
     ("fields.html", include_str!("fields.html")),
+    ("picker.html", include_str!("picker.html")),
     ("error.html", include_str!("error.html")),
 ];
 

@@ -244,6 +244,10 @@ fn text(key: &str, english: bool) -> &str {
         "optional" => ("선택 사항", "Optional"),
         "undecided" => ("미결정", "Not set"),
         "choose_again" => ("다시 선택하세요", "Choose again"),
+        "choose_option" => ("항목을 선택하세요", "Select an option"),
+        "find_option" => ("선택할 항목 검색", "Find an option"),
+        "no_choices" => ("선택할 항목이 없습니다.", "No options available."),
+        "option_page" => ("선택 목록 페이지", "Options page"),
         "keep_current" => ("기존 값 유지", "Keep current value"),
         "keep_if_blank" => (
             "비워 두면 기존 값을 유지합니다.",
