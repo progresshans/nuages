@@ -221,6 +221,10 @@ pub fn app() -> App {
 
 [두 앱이 같은 이름의 부분 템플릿을 쓰는 예제](../crates/nuages/tests/storage/assets.rs)에서 `.template_in("agenda", "detail.html", source)`는 `agenda/detail.html`을 등록한다. `{% include './card.html' %}`은 같은 디렉터리의 파일을, `{% include 'press/card.html' %}`은 다른 앱의 파일을 고른다. `.template("agenda/card.html", override_source)`로 프로젝트에서 해당 조각만 교체할 수 있다. 기본 화면을 확장하는 `base.html`은 `{% extends 'nuages/base.html' %}`로 원본을 상속한다. 앱 내 동일 경로의 중복 등록과 `nuages/` 원본 교체는 거부한다.
 
+HTML 앱은 `.asset("venue", "css/site.css", include_bytes!("css/site.css"))`로 배포할 바이트만 등록한다. `{{ asset_url('venue/css/site.css') }}`, `ctx.asset_url("venue/css/site.css")?`와 `project.asset_url(...)`이 같은 URL을 만든다. [이름 공간의 파일 이름과 내용](../crates/nuages/src/assets.rs)이 바뀌면 그 공간의 버전이 함께 바뀐다. CSS의 상대 경로도 같은 버전을 참조한다. 대소문자만 다른 경로와 파일·디렉터리 충돌은 등록 단계에서 거부한다.
+
+`nuages collectstatic release-01`은 프로젝트 바로 밑의 **새 디렉터리**에 등록한 바이트와 기본 CSS만 수집한다. 배포 서버의 `/static/`을 이 디렉터리에 연결한다. 업로드나 소스 디렉터리를 순회하지 않는다. [macOS와 Linux의 수집기](../crates/nuages/src/assets/collect.rs)는 기존 경로나 링크를 교체하지 않는 파일 시스템의 원자적 이름 변경을 요구한다. 같은 대상에 동시에 발행하면 하나만 성공한다. API 전용 사이트는 이 자산을 제공하거나 수집하지 않는다.
+
 [별도 포트의 프런트엔드 예제](../crates/nuages/tests/storage/http_contract/cors.rs)는 읽기와 변경에 필요한 허용 범위를 나눠 등록한다.
 
 ```rust
@@ -235,7 +239,6 @@ app.cors("http://127.0.0.1:5173", &["session", "count"], &[])
 [P6 경로](#p6-공개-경로와-입력-선언)와 [공통 명령](API.md#p10-자동-처리를-교체하는-경계)을 사용해 직접 작성한 폼·HTML·JSON 뷰를 확장한다. 다음은 P5 이후의 목표다.
 
 - 메서드, 본문 형식, 경로와 쿼리, 인증, 응답을 분리해 선언한다. PATCH는 누락한 값을 보존한다. 전체 교체 의미를 정한 경우에만 PUT을 노출한다. 미들웨어의 순서와 예외 처리를 명시하고 사용자 정의 핸들러도 동일한 요청 ID·정책·오류 경로를 거친다.
-- 템플릿 상속·부분 교체와 앱별 이름 공간, 정적 파일의 이름 충돌 검사·수집·버전별 URL을 제공한다. 기존 기본 CSS를 제공하는 일과 외부 앱의 자산 배포를 구분한다. 업로드 파일을 정적 파일로 수집하지 않는다.
 - 외부에 공개할 API의 버전·중단 예고·호환 기간을 정하고 버전별 요청과 응답 사례를 명세에 맞춘다. 클라이언트 생성은 실제 소비 앱이 필요로 할 때 적용한다. 동적 권한에 따라 생략되는 필드를 클라이언트가 무조건 요구하지 않아야 한다.
 
 ### 모델별 관리 작업과 표시

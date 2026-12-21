@@ -13,7 +13,7 @@ default = ["sqlite", "html"]
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
 mysql = ["sqlx/mysql", "sqlx/tls-rustls-ring-webpki"]
-html = ["dep:minijinja"]
+html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
@@ -45,3 +45,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
 object_store = { version = "0.14.3", default-features = false, features = ["fs"], optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"], optional = true }
