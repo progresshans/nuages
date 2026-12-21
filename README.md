@@ -73,7 +73,7 @@ pub fn app() -> App {
 | 개발자가 정할 것 | Nuages가 연결할 것 |
 | --- | --- |
 | Rust 모델의 타입, 키, 관계와 제약 | 타입이 있는 ORM 쿼리와 검토 가능한 마이그레이션. 같은 이력을 SQLite·PostgreSQL·MySQL에 적용한다. |
-| 공개할 필드와 생성·수정 시의 예외 | HTML 폼, JSON 입력·출력과 OpenAPI. 새 DB 열을 추가해도 기존 응답에 저절로 노출되지 않는다. |
+| 공개할 필드와 생성·수정 시의 예외 | HTML 폼, JSON 입력·출력과 OpenAPI. 고정 목록은 새 DB 열을 자동 공개하지 않는다. 동적 읽기는 [명시적으로 선택](docs/MODELS.md#선택을-생략할-때)한다. |
 | 계정, 접근 정책과 업무 명령 | 기본 화면, 직접 만든 뷰, 관리자와 관리 명령이 공유하는 권한 검사와 저장 절차 |
 | 필요한 사용자 경험 | 서버에서 렌더링하는 HTML과 기본 관리자, JSON 전용 앱 또는 두 방식의 조합. React는 선택 사항이다. |
 
@@ -81,9 +81,18 @@ pub fn app() -> App {
 
 [Tag 예제](crates/nuages/src/data/tests.rs)는 작성자가 없는 모델의 스키마 변경 뒤 기존 행과 키가 보존되는지 확인한다. Board에서는 대표 이미지, 로컬 복구 메일과 한·영 오류 표시도 사용해 볼 수 있다. [첫 데모와 초기 구현 범위](docs/ROADMAP.md) · [병렬 개발](docs/DELIVERY.md) · [파일과 이미지](docs/FILES.md)
 
+## 초대로 워크숍 예약하기
+
+[Agenda](examples/agenda/README.md#초대받은-워크숍-예약하기)에서는 공개 일정에 발표자가 동의한 이름만 표시한다. 등록할 때는 초대 코드를 받고, 좌석을 바꿀 때는 변경 사유와 버전을 받는다. [예약 모델과 두 핸들러](examples/agenda/src/workshops/bookings.rs)가 HTML과 JSON에서 함께 쓰인다. 좌석이 이미 찼다면 초대 코드도 사용 전 상태로 돌아간다.
+
+- [필드 선택과 추가 입력](docs/MODELS.md#등록과-수정에서-다른-입력-받기) · [직접 작성한 뷰](docs/API.md#p10-자동-처리를-교체하는-경계) · [앱별 템플릿과 자산](docs/WEB.md#p10-앱별-화면과-api)
+- [확인한 이메일로 로그인](docs/SECURITY.md#확인된-이메일로-로그인하기) · [서비스용 토큰](docs/SECURITY.md#독립-클라이언트용-api-토큰) · [조직별 자동 화면](docs/SECURITY.md#조직별-자동-리소스)
+
 ## 여러 모델을 함께 저장하기
 
 [Shop](examples/shop/README.md)은 조직별 상품을 조회하고, 한 주문에서 여러 상품의 재고·단가·수량·선택한 사진을 함께 저장하는 API 예제다. 같은 주문을 다시 보내도 이전 영수증을 돌려준다. 주문 뒤 상품 가격을 바꿔도 당시 구매 금액은 유지된다.
+
+[주문 승인](examples/shop/README.md#조직별-주문-승인)은 JSON과 선택형 HTML을 지원한다. 같은 사용자가 한 조직에서는 승인하고 다른 조직에서는 금액만 조회할 수 있다. 구매자용 영수증과 사진은 승인자에게 공개되지 않는다.
 
 [조직별 모델](examples/shop/src/models.rs) · [주문 처리](examples/shop/src/orders.rs) · [HTTP와 OpenAPI](examples/shop/src/routes.rs) · [재고 경합 검사](examples/shop/tests/commerce/concurrency.rs)
 

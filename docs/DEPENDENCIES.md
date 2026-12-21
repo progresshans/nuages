@@ -27,6 +27,10 @@ P8·P9 시작 전과 비교했을 때 [Cargo.lock](../Cargo.lock)의 외부 패�
 
 P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접 사용한다. 이전 SHA-256 지문은 같은 입력에 같은 값으로 유지한다. 기한이 끝난 연결의 폐기와 행 단위 조회에는 기존 잠금 파일의 `sqlx-core`와 `futures-util`을 직접 사용한다.
 
+## P10과 P11의 의존성 변경
+
+[P9 기준](https://github.com/progresshans/nuages/blob/c433febb1771a11759a1e902e5e39a98123260e0/Cargo.lock)과 [현재 잠금 파일](../Cargo.lock)의 외부 패키지 279개는 이름·버전·체크섬이 같다. [정적 파일 수집](../crates/nuages/src/assets/collect.rs)은 macOS·Linux에서 HTML을 선택할 때 `rustix`의 파일 시스템 API를 직접 사용한다. [Agenda 초대](../examples/agenda/src/workshops/bookings.rs)는 기존 `sha2`와 `hex`를 직접 참조한다. 이번 비교는 외부 패키지 변경 확인에 한정한다.
+
 ## 검사 범위와 갱신 방법
 
 아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.
