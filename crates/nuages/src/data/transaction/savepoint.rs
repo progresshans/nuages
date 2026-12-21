@@ -40,7 +40,7 @@ impl Transaction {
         work: impl AsyncFnOnce(&mut Owner) -> Result<T>,
     ) -> Result<T> {
         let tx = transaction(owner);
-        if tx.rollback_only {
+        if tx.requires_rollback() {
             return Err(Error::Storage);
         }
         let depth = tx
@@ -72,11 +72,11 @@ impl Transaction {
             return Err(Error::Storage);
         }
         if result.is_ok() {
-            if tx.rollback_only {
+            if tx.requires_rollback() {
                 result = Err(Error::Storage);
             } else if let Err(error) = tx.inner.release(depth).await {
-                // A swallowed PostgreSQL statement error can leave this
-                // savepoint aborted. Recover only after a confirmed rollback.
+                // A failed release is recoverable only after the server
+                // confirms rollback to this exact savepoint.
                 result = Err(error.into());
             }
         }
@@ -102,7 +102,7 @@ impl Transaction {
     /// stays successful and the remaining callbacks still run.
     pub fn after_commit(&mut self, callback: impl FnOnce() + Send + 'static) -> Result<()> {
         self.require_write()?;
-        if self.rollback_only {
+        if self.requires_rollback() {
             return Err(Error::Storage);
         }
         self.callbacks.push(Box::new(callback));

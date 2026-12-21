@@ -67,8 +67,12 @@ impl Transaction {
         &mut self.inner
     }
 
+    fn requires_rollback(&self) -> bool {
+        self.rollback_only || self.inner.aborted()
+    }
+
     fn authorize<M: Model>(&self) -> Result<()> {
-        if self.rollback_only {
+        if self.requires_rollback() {
             return Err(Error::Storage);
         }
         if M::AUDIT_REQUIRED || !self.storage.contains(&TypeId::of::<M>()) {
@@ -266,16 +270,13 @@ impl Transaction {
         query.delete(&mut self.inner, id, expected).await
     }
 
-    pub async fn commit(mut self) -> Result<()> {
-        if self.rollback_only || self.active_savepoint.is_some() {
+    /// An unrecovered database abort cannot count as a successful commit,
+    /// even if the caller handled the statement error. Use a savepoint for
+    /// operations that may fail without aborting the surrounding work.
+    pub async fn commit(self) -> Result<()> {
+        if self.requires_rollback() || self.active_savepoint.is_some() {
             self.inner.rollback().await?;
             return Err(Error::Storage);
-        }
-        if !self.callbacks.is_empty()
-            && let Err(error) = self.inner.check_for_hooks().await
-        {
-            self.inner.rollback().await?;
-            return Err(error.into());
         }
         self.inner
             .commit()

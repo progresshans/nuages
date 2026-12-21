@@ -166,6 +166,7 @@ impl Statement {
         decode: fn(Row) -> crate::Result<M>,
         mut visit: impl FnMut(M) -> F,
     ) -> crate::Result<u64> {
+        conn.ensure_active()?;
         let limit = conn.deadline()?.cloned();
         conn.run(Phase::Stream, async move |conn| {
             let Self { text, values, .. } = self;
@@ -249,8 +250,14 @@ async fn execute(
         }
         Target::Connection(c) => c,
     };
+    conn.ensure_active()?;
     conn.run(Phase::Statement, async move |conn| {
-        execute_on(conn, text, values, mode).await
+        let result = execute_on(conn, text, values, mode).await;
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        if let Err(error) = &result {
+            conn.statement_failed(error).await;
+        }
+        result
     })
     .await
 }

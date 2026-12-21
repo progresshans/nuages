@@ -41,7 +41,7 @@ fn send<T: Send>(value: T) -> T {
     value
 }
 
-pub(super) async fn exercise(app: &Application, root: &Path) -> Result<()> {
+pub(super) async fn exercise(app: &Application, root: &Path, engine: &str) -> Result<()> {
     let mut tx = app.transaction().await?;
     let team = tx.insert(vec![Team::NAME.set("local".into())]).await?.id;
     let other = tx.insert(vec![Team::NAME.set("other".into())]).await?.id;
@@ -83,8 +83,117 @@ pub(super) async fn exercise(app: &Application, root: &Path) -> Result<()> {
     tx.rollback().await?;
     assert_eq!(log.lock().unwrap().len(), 3);
 
+    statement_errors(app, other, matches!(engine, "postgresql" | "postgres")).await?;
+    if engine == "mysql" {
+        deadlock(app, team, other).await?;
+    }
     canceled(app, team).await?;
     command(app, root, team, seat).await
+}
+
+// PostgreSQL aborts the whole transaction on a duplicate, whereas the
+// same ordinary statement leaves SQLite and InnoDB able to commit.
+async fn statement_errors(app: &Application, team: Key<Team>, postgres: bool) -> Result<()> {
+    for with_hook in [false, true] {
+        let mut tx = app.transaction().await?;
+        tx.scope(team)?;
+        let log = Log::default();
+        if with_hook {
+            note(&mut tx, &log, "saved")?;
+        }
+        let code = if with_hook { "with hook" } else { "no hook" };
+        let row = || vec![Seat::CODE.set(code.into())];
+        let id = tx.insert(row()).await?.id;
+        assert!(matches!(tx.insert(row()).await, Err(Error::Duplicate)));
+        let committed = tx.commit().await;
+        if postgres {
+            assert!(matches!(committed, Err(Error::Storage)));
+        } else {
+            committed?;
+        }
+        let mut verify = app.transaction().await?;
+        verify.scope(team)?;
+        assert_eq!(
+            verify.exists(&Query::new(Seat::ID.eq(id))).await?,
+            !postgres
+        );
+        assert_eq!(
+            log.lock().unwrap().len(),
+            usize::from(with_hook && !postgres)
+        );
+        verify.rollback().await?;
+    }
+
+    let mut tx = app.transaction().await?;
+    tx.scope(team)?;
+    let row = || vec![Seat::CODE.set("survives".into())];
+    let id = tx.insert(row()).await?.id;
+    // No SQL was issued for the rejected value. A miss is also a
+    // successful SQL statement. Neither may poison this transaction.
+    assert!(matches!(
+        tx.insert(vec![Seat::CODE.set("x".repeat(33))]).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        tx.one(&Query::<Seat>::new(Filter::none())).await,
+        Err(Error::NotFound)
+    ));
+    let child = tx
+        .savepoint(async |inner| {
+            assert!(matches!(inner.insert(row()).await, Err(Error::Duplicate)));
+            Ok(())
+        })
+        .await;
+    if postgres {
+        assert!(matches!(child, Err(Error::Storage)));
+    } else {
+        child?;
+    }
+    tx.commit().await?;
+    let mut verify = app.transaction().await?;
+    verify.scope(team)?;
+    assert_eq!(
+        verify
+            .get(&Query::<Seat>::new(Filter::all()), id)
+            .await?
+            .code,
+        "survives"
+    );
+    verify.rollback().await
+}
+
+// Let InnoDB pick either victim. Its session must not accept a subsequent
+// application write in autocommit mode, even when the error was caught.
+async fn deadlock(app: &Application, a: Key<Team>, b: Key<Team>) -> Result<()> {
+    let mut left = app.transaction().await?;
+    let mut right = app.transaction().await?;
+    let all = Query::<Team>::new(Filter::all());
+    left.lock(&all, a).await?;
+    right.lock(&all, b).await?;
+    let locks = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(left.lock(&all, b), right.lock(&all, a))
+    })
+    .await
+    .map_err(|_| Error::Timeout)?;
+    let (mut victim, winner) = match locks {
+        (Err(Error::Unavailable), Ok(_)) => (left, right),
+        (Ok(_), Err(Error::Unavailable)) => (right, left),
+        _ => panic!("expected a single deadlock victim"),
+    };
+    winner.rollback().await?;
+    let escaped = "outside transaction";
+    assert!(matches!(
+        victim.insert(vec![Team::NAME.set(escaped.into())]).await,
+        Err(Error::Storage)
+    ));
+    assert!(matches!(victim.commit().await, Err(Error::Storage)));
+    let mut verify = app.transaction().await?;
+    assert!(
+        !verify
+            .exists(&Query::new(Team::NAME.eq(escaped.into())))
+            .await?
+    );
+    verify.rollback().await
 }
 
 async fn canceled(app: &Application, team: Key<Team>) -> Result<()> {

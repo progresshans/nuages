@@ -8,7 +8,10 @@ mod deadline_tests;
 use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -263,9 +266,29 @@ pub(crate) enum Pool {
     MySql(sqlx::MySqlPool),
 }
 
+// SQLx tracks nesting depth, which can outlive a server-side rollback.
+// SQLite notifications run on its worker thread, so this belongs to the
+// transaction lease and is shared with the worker only through a Weak.
+pub(crate) struct TransactionState {
+    deadline: Option<Deadline>,
+    aborted: AtomicBool,
+}
+
+impl TransactionState {
+    fn new(deadline: Option<&Deadline>) -> Arc<Self> {
+        Arc::new(Self {
+            deadline: deadline.cloned(),
+            aborted: AtomicBool::new(false),
+        })
+    }
+    fn abort(&self) {
+        self.aborted.store(true, Ordering::Release);
+    }
+}
+
 pub(crate) enum Lease<D: sqlx::Database> {
     Connection(PoolConnection<D>),
-    Transaction(PoolConnection<D>, Option<Arc<Deadline>>),
+    Transaction(PoolConnection<D>, Arc<TransactionState>),
     #[cfg(all(test, feature = "sqlite"))]
     Raw(D::Connection),
 }
@@ -283,7 +306,7 @@ impl<D: sqlx::Database> Lease<D> {
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
     pub(crate) fn maintenance(&mut self) -> SqlResult<&mut D::Connection> {
         match self {
-            Self::Transaction(c, None) => {
+            Self::Transaction(c, state) if state.deadline.is_none() => {
                 c.close_on_drop();
                 Ok(c)
             }
@@ -293,13 +316,6 @@ impl<D: sqlx::Database> Lease<D> {
         }
     }
 
-    fn deadline(&self) -> Option<&Deadline> {
-        if let Self::Transaction(_, deadline) = self {
-            deadline.as_deref()
-        } else {
-            None
-        }
-    }
     fn discard(self) {
         match self {
             Self::Connection(conn) | Self::Transaction(conn, _) => drop(conn.detach()),
@@ -347,9 +363,11 @@ impl Drop for Tx {
         match &mut self.0 {
             #[cfg(feature = "sqlite")]
             Conn::Sqlite(c) => {
-                // An implicit drop cannot asynchronously remove a progress
-                // handler. Don't pass this worker on to the next borrower.
-                if let Lease::Transaction(pool, Some(_)) = c
+                // Dropping the only strong owner makes the rollback hook
+                // inert. A stale progress handler would interrupt new work,
+                // so a timed transaction must discard its worker on drop.
+                if let Lease::Transaction(pool, state) = c
+                    && state.deadline.is_some()
                     && sqlx::sqlite::SqliteTransactionManager::get_transaction_depth(pool) > 0
                 {
                     pool.close_on_drop();
@@ -416,7 +434,7 @@ impl Tx {
     pub(crate) async fn begin_locked_mysql(conn: PoolConnection<sqlx::MySql>) -> SqlResult<Self> {
         // The caller acquired a session-scoped DDL lock on this dedicated
         // connection before opening the data transaction.
-        let mut lease = Lease::Transaction(conn, None);
+        let mut lease = Lease::Transaction(conn, TransactionState::new(None));
         lease.begin(None).await?;
         Ok(Self(Conn::MySql(lease)))
     }
@@ -440,6 +458,7 @@ impl Tx {
     }
 
     pub(crate) async fn savepoint(&mut self, depth: u32) -> SqlResult<()> {
+        self.ensure_active()?;
         self.control("SAVEPOINT", depth).await
     }
 
@@ -449,33 +468,25 @@ impl Tx {
 
     pub(crate) async fn rollback_to(&mut self, depth: u32) -> SqlResult<()> {
         self.control("ROLLBACK TO SAVEPOINT", depth).await?;
-        self.release(depth).await
-    }
-
-    /// A swallowed statement error can leave PostgreSQL aborted (COMMIT
-    /// then reports a successful ROLLBACK), or InnoDB outside a transaction.
-    /// Verify the transaction still accepts work before committing callbacks.
-    pub(crate) async fn check_for_hooks(&mut self) -> SqlResult<()> {
-        match self.dialect() {
-            Dialect::Sqlite => Ok(()),
-            Dialect::Postgres => {
-                super::query("SELECT 1").execute(self).await?;
-                Ok(())
-            }
-            Dialect::MySql => {
-                self.savepoint(0).await?;
-                self.release(0).await
-            }
+        self.release(depth).await?;
+        // PostgreSQL allows recovery only at a savepoint which preceded
+        // the error. A full InnoDB/SQLite rollback cannot be recovered here.
+        #[cfg(feature = "postgres")]
+        if let Conn::Postgres(Lease::Transaction(_, state)) = &self.0 {
+            state.aborted.store(false, Ordering::Release);
         }
+        Ok(())
     }
 
     async fn finish(mut self, commit: bool) -> SqlResult<()> {
         #[cfg(feature = "sqlite")]
-        if matches!(&self.0, Conn::Sqlite(Lease::Transaction(_, Some(_)))) {
+        if matches!(&self.0, Conn::Sqlite(Lease::Transaction(..))) {
             self.0
                 .run(Phase::Statement, async |conn| {
                     if let Conn::Sqlite(c) = conn {
-                        c.inner().lock_handle().await?.remove_progress_handler();
+                        let mut handle = c.inner().lock_handle().await?;
+                        handle.remove_progress_handler();
+                        handle.remove_rollback_hook();
                     }
                     Ok::<_, sqlx::Error>(())
                 })
@@ -499,6 +510,7 @@ impl Tx {
             .await
     }
     pub(crate) async fn commit(self) -> SqlResult<()> {
+        self.ensure_active()?;
         self.finish(true).await
     }
     pub(crate) async fn rollback(self) -> SqlResult<()> {
@@ -520,16 +532,72 @@ impl Conn {
         Ok(())
     }
 
-    pub(crate) fn deadline(&self) -> std::result::Result<Option<&Deadline>, Stop> {
-        Ok(match self {
+    fn transaction_state(&self) -> Option<&TransactionState> {
+        match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(c) => c.deadline(),
+            Self::Sqlite(Lease::Transaction(_, state)) => Some(state),
             #[cfg(feature = "postgres")]
-            Self::Postgres(c) => c.deadline(),
+            Self::Postgres(Lease::Transaction(_, state)) => Some(state),
             #[cfg(feature = "mysql")]
-            Self::MySql(c) => c.deadline(),
-            Self::Interrupted(_, reason) => return Err(*reason),
-        })
+            Self::MySql(Lease::Transaction(_, state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn aborted(&self) -> bool {
+        self.transaction_state()
+            .is_some_and(|s| s.aborted.load(Ordering::Acquire))
+    }
+
+    pub(super) fn ensure_active(&self) -> SqlResult<()> {
+        if self.aborted() {
+            return Err(sqlx::Error::Protocol("transaction already aborted".into()));
+        }
+        Ok(())
+    }
+
+    // Caller-side validation, missing rows and decode errors do not abort
+    // the database transaction. Only observe actual database errors here.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    pub(super) async fn statement_failed(&mut self, error: &sqlx::Error) {
+        if !matches!(error, sqlx::Error::Database(_)) {
+            return;
+        }
+        // COMMIT in this state can reply with a successful ROLLBACK.
+        #[cfg(feature = "postgres")]
+        if let Self::Postgres(Lease::Transaction(_, state)) = self {
+            state.abort();
+        }
+        #[cfg(feature = "mysql")]
+        if let Self::MySql(Lease::Transaction(conn, state)) = self {
+            use sqlx::Executor;
+            // InnoDB always rolls back a deadlock victim. Other errors
+            // (including lock wait timeouts) depend on server settings.
+            // A savepoint created outside a transaction cannot be released.
+            let deadlock = error
+                .as_database_error()
+                .and_then(|db| db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+                .is_some_and(|db| db.number() == 1213);
+            if deadlock
+                || (&mut **conn)
+                    .execute(sqlx::raw_sql("SAVEPOINT nuages_sp_0"))
+                    .await
+                    .is_err()
+                || (&mut **conn)
+                    .execute(sqlx::raw_sql("RELEASE SAVEPOINT nuages_sp_0"))
+                    .await
+                    .is_err()
+            {
+                state.abort();
+            }
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> std::result::Result<Option<&Deadline>, Stop> {
+        if let Self::Interrupted(_, reason) = self {
+            return Err(*reason);
+        }
+        Ok(self.transaction_state().and_then(|s| s.deadline.as_ref()))
     }
 
     pub(super) async fn run<T, E: From<Stop>>(
@@ -666,17 +734,17 @@ impl Pool {
                 #[cfg(feature = "sqlite")]
                 Self::Sqlite(p) => Conn::Sqlite(Lease::Transaction(
                     p.acquire().await?,
-                    deadline.cloned().map(Arc::new),
+                    TransactionState::new(deadline),
                 )),
                 #[cfg(feature = "postgres")]
                 Self::Postgres(p) => Conn::Postgres(Lease::Transaction(
                     p.acquire().await?,
-                    deadline.cloned().map(Arc::new),
+                    TransactionState::new(deadline),
                 )),
                 #[cfg(feature = "mysql")]
                 Self::MySql(p) => Conn::MySql(Lease::Transaction(
                     p.acquire().await?,
-                    deadline.cloned().map(Arc::new),
+                    TransactionState::new(deadline),
                 )),
             })
         };
@@ -698,20 +766,30 @@ impl Pool {
         conn.run(Phase::Begin, async move |conn| match conn {
             #[cfg(feature = "sqlite")]
             Conn::Sqlite(c) => {
-                if let Lease::Transaction(pool, Some(limit)) = c {
-                    // SQLx drives SQLite on a worker thread. Dropping the
-                    // waiting future alone cannot stop a long sqlite3_step.
-                    // Only this lease holds the strong reference.
-                    let active = Arc::downgrade(limit);
-                    pool.lock_handle()
-                        .await?
-                        .set_progress_handler(1_000, move || {
-                            active
-                                .upgrade()
-                                .is_some_and(|limit| limit.stopped().is_none())
+                // BEGIN drains any rollback queued by a former borrower.
+                // Only install this transaction's hooks after that barrier.
+                c.begin(begin).await?;
+                if let Lease::Transaction(pool, state) = c {
+                    let mut handle = pool.lock_handle().await?;
+                    let active = Arc::downgrade(state);
+                    handle.set_rollback_hook(move || {
+                        if let Some(state) = active.upgrade() {
+                            state.abort();
+                        }
+                    });
+                    if state.deadline.is_some() {
+                        // Dropping the waiting future cannot stop the worker's sqlite3_step.
+                        let active = Arc::downgrade(state);
+                        handle.set_progress_handler(1_000, move || {
+                            active.upgrade().is_some_and(|s| {
+                                s.deadline
+                                    .as_ref()
+                                    .is_some_and(|limit| limit.stopped().is_none())
+                            })
                         });
+                    }
                 }
-                c.begin(begin).await
+                Ok::<_, sqlx::Error>(())
             }
             #[cfg(feature = "postgres")]
             Conn::Postgres(c) => c.begin(begin).await,
