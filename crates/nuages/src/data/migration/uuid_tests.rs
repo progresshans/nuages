@@ -118,7 +118,7 @@ fn mismatched_registrations_and_primary_key_replacement_fail_before_writing() ->
 }
 
 #[test]
-fn integer_only_rewrites_do_not_author_a_uuid_migration() -> Result<()> {
+fn uuid_index_edits_are_distinct_from_column_rewrites() -> Result<()> {
     #[derive(Model)]
     #[model(name = "tickets.Organization", table = "uuid_org")]
     struct Named {
@@ -149,8 +149,9 @@ fn integer_only_rewrites_do_not_author_a_uuid_migration() -> Result<()> {
         Err(Error::Schema(_))
     ));
     let indexed = Migrations::new(dir.path()).model::<Indexed>();
-    assert!(matches!(indexed.make(), Err(Error::Schema(_))));
     assert!(initial.make()?.is_none());
+    assert!(indexed.make()?.is_some());
+    assert!(indexed.make()?.is_none());
     Ok(())
 }
 

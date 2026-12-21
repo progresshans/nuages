@@ -12,12 +12,10 @@ pub(super) async fn preflight(
     reverse: bool,
 ) -> Result<()> {
     for check in batch.checks(reverse) {
-        if let Some((a, b)) = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(check.sql.as_str()))
+        let conflict = sqlx::query(AssertSqlSafe(check.sql.as_str()))
             .fetch_optional(&mut *conn)
-            .await?
-        {
-            return Err(check.duplicate(a, b));
-        }
+            .await?;
+        check.verify(conflict.map(crate::db::Row::MySql))?;
     }
     Ok(())
 }

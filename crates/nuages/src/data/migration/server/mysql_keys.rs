@@ -30,6 +30,7 @@ struct Text {
 
 #[derive(Default)]
 pub(super) struct Alter {
+    pub auto_increment: bool,
     old: Vec<Index>,
     new: Vec<Index>,
     parts: Vec<String>,
@@ -60,7 +61,10 @@ pub(super) fn compile(
     remove: &[Key],
 ) -> Result<Step> {
     validate_mysql_keys(after)?;
-    let mut alter = Alter::default();
+    let mut alter = Alter {
+        auto_increment: after.column("id")?.kind == Kind::Key,
+        ..Alter::default()
+    };
     for (adding, keys) in [(false, remove), (true, add)] {
         for key in keys {
             let columns = column_list(&key.columns);

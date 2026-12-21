@@ -223,6 +223,7 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     }
     let current = super::super::key_tests::exercise(&pool, installed.migrations()).await?;
     let current = super::super::foreign_tests::exercise(&pool, &current).await?;
+    let current = super::super::key_tests::uuid::exercise(&pool, &current).await?;
     raw(
         &pool,
         "ALTER TABLE catalog_tag ADD COLUMN unexpected BIGINT",
