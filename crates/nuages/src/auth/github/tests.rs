@@ -1,6 +1,8 @@
 #[path = "../../../../../examples/testing/isolated.rs"]
 mod isolated;
 mod mock;
+#[cfg(feature = "mfa")]
+mod uuid_transition;
 
 use super::{Accounts, CALLBACK, Error, Result, token};
 use crate::{App, Application, Client, Context, Response, Route};
