@@ -271,7 +271,9 @@ fn bind_form(context: &Value) -> Result<Value> {
         let secret = field["widget"] == "password"
             || matches!(name.as_str(), "password" | "password_confirm" | "token");
         if secret || field["write_only"] == true {
-            if secret {
+            // A boolean with a secret-looking alias still needs its typed
+            // choices. Its current and submitted values are stripped below.
+            if secret && !(field["write_only"] == true && field["widget"] == "tristate") {
                 field["widget"] = "password".into();
             }
             field["initial"] = Value::Null;

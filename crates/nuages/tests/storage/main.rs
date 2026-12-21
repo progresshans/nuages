@@ -13,6 +13,8 @@ mod expr_update;
 #[cfg(feature = "sqlite")]
 mod field_access;
 mod forms;
+#[cfg(all(feature = "sqlite", feature = "html"))]
+mod hidden_controls;
 #[cfg(feature = "sqlite")]
 mod http_contract;
 #[path = "../../../../examples/testing/isolated.rs"]

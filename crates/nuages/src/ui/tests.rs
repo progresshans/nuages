@@ -358,20 +358,24 @@ fn write_only_optional_controls_do_not_echo_secrets_or_blank_metadata() -> Resul
     let mut ctx = json!({
         "kind":"change","generic":true,"urls":{},"action":"/staff/1/","csrf":"csrf-value",
         "fields":[
-            {"name":"private_flag","widget":"tristate","nullable":true,"write_only":true,"initial":true},
+            {"name":"private_flag","widget":"tristate","nullable":true,"write_only":true,"initial":true,"keep_if_blank":true},
+            {"name":"password","widget":"tristate","write_only":true,"required":true,"initial":false},
             {"name":"token","widget":"text","nullable":true,"initial":"stored-marker",
              "blank_name":"token:blank","blank_mode":"empty"}
         ],
-        "values":{"private_flag":"1","token":"submitted-marker","token:blank":"empty"}
+        "values":{"private_flag":"1","password":"0","token":"submitted-marker","token:blank":"empty"}
     });
     let bound = bind_form(&ctx)?;
     assert!(bound["values"].as_object().unwrap().is_empty());
     assert!(!bound.to_string().contains("marker"));
-    assert!(bound["fields"][1].get("blank_name").is_none());
-    assert!(bound["fields"][1].get("blank_mode").is_none());
+    assert_eq!(bound["fields"][1]["widget"], "tristate");
+    assert!(bound["fields"][2].get("blank_name").is_none());
+    assert!(bound["fields"][2].get("blank_mode").is_none());
     let edit = renderer.render("form.html", &ctx)?;
     assert!(edit.contains("기존 값 유지"));
-    assert!(!edit.contains(r#"value="1" selected"#));
+    for option in [r#"value="1" selected"#, r#"value="0" selected"#] {
+        assert!(!edit.contains(option));
+    }
     ctx["kind"] = "add".into();
     let create = renderer.render("form.html", &ctx)?;
     assert!(create.contains("미결정"));
