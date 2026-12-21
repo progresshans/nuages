@@ -141,7 +141,7 @@ impl Node {
             }
             Self::Choose(test, yes, no) => {
                 sql.push("CASE WHEN ");
-                predicate(sql, dialect, None, test, 0)?;
+                predicate(sql, dialect, None, test, 0, None)?;
                 sql.push(" THEN ");
                 yes.render(field, sql, dialect)?;
                 sql.push(" ELSE ");
@@ -224,7 +224,7 @@ impl<M: Model> Query<M> {
         let mut sql = db::query("UPDATE ");
         sql.push(ident(M::TABLE)).push(" AS q0 SET ");
         assignments(&mut sql, conn.dialect(), &values)?;
-        self.predicates(&mut sql, conn.dialect())?;
+        self.write_predicates(&mut sql, conn.dialect())?;
         Ok(sql.execute(conn).await?.rows_affected())
     }
 }

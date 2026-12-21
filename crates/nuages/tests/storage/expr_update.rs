@@ -19,7 +19,7 @@ struct Price {
     version: Revision,
 }
 pub(super) fn register(app: App) -> App {
-    app.model::<Event>().model::<Price>()
+    app.model::<Event>().model::<Price>().model::<Folder>()
 }
 
 async fn reserve(app: &Application, id: UuidKey<Event>) -> Result<u64> {
@@ -120,5 +120,68 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         .await;
     assert!(matches!(overflow, Err(Error::Constraint)), "{overflow:?}");
     tx.rollback().await?;
-    Ok(())
+    related_writes(app).await
+}
+
+#[derive(Model)]
+#[model(name = "capacity.Folder", table = "capacity_folder")]
+struct Folder {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    parent: Option<Ref<Self>>,
+    active: bool,
+    priority: i64,
+}
+
+async fn related_writes(app: &Application) -> Result<()> {
+    let mut tx = app.transaction().await?;
+    let all = Query::<Folder>::new(Filter::all());
+    let folder = || vec![Folder::ACTIVE.set(true), Folder::PRIORITY.set(0)];
+    // Insert the middle node before its parent. Changing the middle
+    // node's active flag must not hide its parent in the same UPDATE.
+    let mid = tx.insert(folder()).await?.id;
+    let root = tx.insert(folder()).await?.id;
+    let leaf = tx.insert(folder()).await?.id;
+    let other = tx.insert(folder()).await?.id;
+    for (id, parent) in [(mid, root), (leaf, mid)] {
+        tx.update(
+            &all,
+            id,
+            None,
+            vec![Folder::PARENT.set(Some(Ref::new(parent)))],
+        )
+        .await?;
+    }
+    let child = Filter::related(Folder::PARENT, Folder::ACTIVE.eq(true));
+    let grandparent = Query::new(Filter::related(Folder::PARENT, child.clone()));
+    assert_eq!(
+        tx.update(&grandparent, root, None, vec![Folder::PRIORITY.set(1)])
+            .await?
+            .priority,
+        1
+    );
+    let parents = Query::new(child.or(Folder::PRIORITY.eq(-1)));
+    assert_eq!(
+        tx.set_many(&parents, Folder::PRIORITY, vec![(root, 2), (mid, 3)])
+            .await?,
+        2
+    );
+    assert_eq!(
+        tx.update_where(&parents, vec![Folder::ACTIVE.set(false)])
+            .await?,
+        2
+    );
+    for id in [root, mid] {
+        assert!(!tx.get(&all, id).await?.active);
+    }
+    assert!(tx.get(&all, leaf).await?.active);
+    assert!(tx.get(&all, other).await?.active);
+    // The unrelated root's NULL parent must not poison a negated lookup.
+    let leaves = Query::new(!Filter::related(Folder::PARENT, Filter::all()));
+    assert!(matches!(
+        tx.delete(&leaves, mid, None).await,
+        Err(Error::NotFound)
+    ));
+    tx.delete(&leaves, leaf, None).await?;
+    tx.rollback().await
 }

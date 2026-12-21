@@ -74,7 +74,7 @@ impl<M: Model> Query<M> {
                 bind(&mut sql, field, value.literal()?)?;
             }
             sql.push(" ELSE q0.").push(&col).push(" END");
-            self.predicates(&mut sql, conn.dialect())?;
+            self.write_predicates(&mut sql, conn.dialect())?;
             sql.push(" AND q0.id IN (");
             for (i, (key, _)) in group.iter().enumerate() {
                 if i > 0 {
