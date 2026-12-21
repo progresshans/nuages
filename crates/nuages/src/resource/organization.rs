@@ -2,9 +2,9 @@
 //! membership on the transaction doing the work can authorize it.
 use super::{Column, Context, Model, Policy, Registry, Resource};
 use crate::{
-    Error, Result, Transaction,
+    Error, Result,
     auth::Actor,
-    data::{Entity, Ref, Relation, Store},
+    data::{Entity, Ref, Relation, Store, Transaction},
     db::{Conn, TxMode},
     route::PathKind,
     web::Credential,
@@ -47,7 +47,7 @@ impl<Root: Model, Member: Model, Account: Entity> Organization for Check<Root, M
                 "membership requires one matching organization scope column".into(),
             ));
         }
-        Transaction::validate_membership::<Root,Member,Account>(self.user,self.active)
+        Transaction::validate_membership::<Root, Member, Account>(self.user, self.active)
            .map_err(|_|Error::Schema(format!("{} requires a unique membership for each organization and account, and an active flag",Member::NAME)))?;
         registry.membership::<Root, Member, Account>()
     }
@@ -83,11 +83,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         active: Column<Member, bool>,
         role: fn(&Member) -> Option<&str>,
     ) -> Self {
-        let field = scope.field();
-        let valid = self.organization.is_none()
-            && M::SCOPE == Some(field.name)
-            && M::field(field.name).is_ok_and(|f| f == field)
-            && scope.references::<Root>();
+        let valid = self.organization.is_none() && scope.scopes::<Root>();
         self.organization = Some(Box::new(Check::<Root, Member, Account> {
             root: PhantomData,
             valid,

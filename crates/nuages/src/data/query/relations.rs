@@ -61,10 +61,15 @@ impl<M: Model> Query<M> {
 pub(super) fn selected<M: Model, T: Store + 'static>(
     column: Column<M, T>,
 ) -> Result<&'static Field> {
-    let field = registered::<M>(column.field())?;
+    let field = typed(column)?;
     if !M::COLUMNS.contains(&field.column) {
         return Err(Error::Forbidden);
     }
+    Ok(field)
+}
+
+fn typed<M: Model, T: Store + 'static>(column: Column<M, T>) -> Result<&'static Field> {
+    let field = registered::<M>(column.field())?;
     if field.kind != T::KIND
         || field.nullable != T::NULLABLE
         || field.target != T::TARGET
@@ -92,6 +97,22 @@ pub(super) fn reference<M: Model, T: Model>(
 }
 
 impl<M: Model, R: Store + 'static> Column<M, R> {
+    // A tenant identifier is bound by the server and normally absent
+    // from the public projection. Check its type without publishing it.
+    pub(crate) fn scopes<T: Model>(self) -> bool
+    where
+        R: Relation<T>,
+    {
+        typed(self).is_ok_and(|f| {
+            M::SCOPE == Some(f.name)
+                && !f.nullable
+                && f.target == Some(T::TABLE)
+                && matches!(
+                    (f.kind, T::KEY_KIND),
+                    (Kind::Ref, Kind::Key) | (Kind::UuidRef, Kind::UuidKey)
+                )
+        })
+    }
     pub(crate) fn references<T: Model>(self) -> bool
     where
         R: Relation<T>,

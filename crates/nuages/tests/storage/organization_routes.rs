@@ -52,6 +52,34 @@ struct Edit {
     previous: i64,
 }
 
+// A second read-only presentation embeds an existing scoped story.
+// A foreign key for an article in another office must not be accepted.
+#[derive(Model)]
+#[model(name="district.Feature",table="district_feature",scope=office)]
+#[schema(fields(id, story))]
+struct Feature {
+    id: UuidKey<Self>,
+    #[column(on_delete=Restrict)]
+    office: UuidRef<Office>,
+    #[column(on_delete=Restrict)]
+    story: Ref<Story>,
+}
+impl Policy for Feature {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn can_create(actor: &Actor) -> bool {
+        manager(actor)
+    }
+}
+schema!(Headline for Story,fields(title,memo),read_only);
+
+fn features() -> Resource<Feature> {
+    Resource::new().membership(Feature::OFFICE, Member::USER, Member::ACTIVE, |m| {
+        Some(if m.manager { "manager" } else { "reader" })
+    })
+}
+
 fn manager(actor: &Actor) -> bool {
     actor.organization_role::<Office>() == Some("manager")
 }
@@ -165,6 +193,27 @@ pub(super) fn register(app: App) -> App {
         .model::<Member>()
         .model::<Edit>()
         .mount(resource)
+        .mount(
+            features()
+                .api("/api/places/{org}/features/")
+                .narrow(|actor| {
+                    if actor.is_some_and(manager) {
+                        Filter::all()
+                    } else {
+                        Filter::none()
+                    }
+                }),
+        )
+        .mount(
+            features()
+                .name("district.headlines")
+                .read_only()
+                .api("/api/places/{org}/headlines/")
+                .nested(
+                    Feature::STORY,
+                    Resource::<Story>::new().schema::<Headline>(),
+                ),
+        )
         .route(
             Route::get(
                 "district.link",
@@ -474,6 +523,26 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     user.get(&format!("/api/places/{a}/brief/{outside}/"))
         .await?
         .expect_status(404);
+    let links = |org: UuidKey<Office>| format!("/api/places/{org}/features/");
+    let headlines = |org: UuidKey<Office>| format!("/api/places/{org}/headlines/");
+    user.post_json(&links(a), json!({"story":outside}))
+        .await?
+        .expect_status(409);
+    user.post_json(&links(a), json!({"story":id}))
+        .await?
+        .expect_status(201);
+    peer.post_json(&links(b), json!({"story":outside}))
+        .await?
+        .expect_status(201);
+    for (org, nested) in [
+        (a, json!({"title":"North","memo":"A-private"})),
+        (b, json!({"title":"South"})),
+    ] {
+        let list = user.get(&headlines(org)).await?.expect_status(200).json()?;
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["story"], nested);
+    }
     let edited = user
         .patch_json(&detail, json!({"title":"North revised","version":1}))
         .await?
@@ -524,6 +593,8 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     tx.commit().await?;
     user.get(&api(a)).await?.expect_status(404);
     user.get(&detail).await?.expect_status(404);
+    user.get(&headlines(a)).await?.expect_status(404);
+    user.get(&headlines(b)).await?.expect_status(200);
     user.get(&format!("/brief/{a}/")).await?.expect_status(404);
     user.get(&format!("/brief/{b}/")).await?.expect_status(200);
     user.patch_json(&detail, json!({"title":"retained","version":1}))
