@@ -377,7 +377,9 @@ impl<M: Entity> Query<M> {
         }
         allowed(&self.scope.0, storage) && self.filters.iter().all(|f| allowed(&f.0, storage))
     }
+}
 
+impl<M: Model> Query<M> {
     fn predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push(" WHERE ");
         self.conditions(sql, dialect, 0)
@@ -400,6 +402,11 @@ impl<M: Entity> Query<M> {
         level: usize,
         target: Option<&str>,
     ) -> Result<()> {
+        // Internal resource reads and mutations do not go through
+        // Transaction::prepare. Never execute an unbound scoped plan.
+        if M::SCOPE.is_some() && self.organization.is_none() {
+            return Err(Error::Forbidden);
+        }
         predicate(
             sql,
             dialect,
@@ -487,10 +494,7 @@ impl<M: Entity> Query<M> {
         Ok(sql.fetch_optional(conn).await?.is_some())
     }
 
-    pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<M::Id>>
-    where
-        M: Model,
-    {
+    pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<M::Id>> {
         let mut sql = self.select(conn.dialect(), "SELECT q0.id")?;
         self.order(&mut sql, conn.dialect())?;
         sql.fetch_all(conn)
@@ -740,10 +744,6 @@ fn prepare_insert<M: Model>(
     Ok(None)
 }
 
-pub(crate) async fn insert<M: Model>(conn: &mut Conn, values: Vec<Assignment<M>>) -> Result<M> {
-    insert_scoped(conn, values, None).await
-}
-
 pub(super) async fn insert_scoped<M: Model>(
     conn: &mut Conn,
     mut values: Vec<Assignment<M>>,
@@ -833,9 +833,23 @@ fn decode_page<T>(
 }
 
 impl<M: Model> Query<M> {
+    /// Bind a plan to the current organization, including its subqueries.
+    pub(crate) fn for_organization(
+        self,
+        selected: Option<(&'static str, ObjectId)>,
+    ) -> Result<Self> {
+        self.in_scope(selected.map(|(table, key)| Scope { table, key }))
+    }
+
     /// Bind at execution so the same plan can be used in different transactions.
     /// Scope is a separate AND term, never inside the caller's OR or NOT.
     pub(super) fn in_scope(mut self, organization: Option<Scope>) -> Result<Self> {
+        if self.organization.is_some() {
+            if self.organization != organization {
+                return Err(Error::Forbidden);
+            }
+            return Ok(self);
+        }
         self.organization = organization;
         if let Some((field, key)) = restriction::<M>(organization)? {
             self.filters

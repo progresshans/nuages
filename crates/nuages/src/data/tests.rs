@@ -1,10 +1,14 @@
-use super::insert;
+use super::Assignment;
 use crate as cloud;
 use cloud::data::{Change, Filter, Key, Migrations, Model as Record, Query, Ref, Revision};
 use cloud::{Error, Result, db::Conn};
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::tempdir;
+
+async fn insert<M: Record>(conn: &mut Conn, values: Vec<Assignment<M>>) -> Result<M> {
+    super::query::insert_scoped(conn, values, None).await
+}
 
 #[derive(Record)]
 #[model(name = "catalog.Tag", table = "catalog_tag", crate = "cloud")]
@@ -685,5 +689,53 @@ async fn failed_cover_detach_prevents_committing_a_caught_delete_error() -> Resu
     tx.delete(&all, saved.id, None).await?;
     tx.commit().await?;
     app.close().await;
+    Ok(())
+}
+
+#[test]
+fn membership_and_resource_queries_must_agree_on_the_root() -> Result<()> {
+    use super::{Column, Entity, Transaction};
+    #[derive(Record)]
+    #[model(name="catalog.Access",table="tag_access",scope=tag,unique(user,tag))]
+    struct Access {
+        id: Key<Self>,
+        #[column(on_delete=Restrict)]
+        tag: Ref<Tag>,
+        #[column(on_delete=Restrict)]
+        user: Ref<Author>,
+        #[column(on_delete=Restrict)]
+        sponsor: Ref<Author>,
+        active: bool,
+        pending: Option<bool>,
+    }
+    let check = Transaction::validate_membership::<Tag, Access, Author>;
+    check(Access::USER, Access::ACTIVE)?;
+    assert!(
+        Transaction::validate_membership::<Author, Access, Author>(Access::USER, Access::ACTIVE)
+            .is_err()
+    );
+    assert!(check(Access::SPONSOR, Access::ACTIVE).is_err());
+    assert!(check(Access::USER, Column::__new(Access::PENDING.field())).is_err());
+
+    let query = Query::<Access>::new(Filter::all());
+    assert!(matches!(
+        query.clone().for_organization(None),
+        Err(Error::Forbidden)
+    ));
+    let key = Key::<Tag>::new(1)?;
+    assert!(matches!(
+        query
+            .clone()
+            .for_organization(Some((Author::TABLE, key.into()))),
+        Err(Error::Forbidden)
+    ));
+    let selected = (Tag::TABLE, key.into());
+    let scoped = query.for_organization(Some(selected))?;
+    let scoped = scoped.for_organization(Some(selected))?;
+    let other = (Tag::TABLE, Key::<Tag>::new(2)?.into());
+    assert!(matches!(
+        scoped.for_organization(Some(other)),
+        Err(Error::Forbidden)
+    ));
     Ok(())
 }

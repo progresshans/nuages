@@ -23,12 +23,12 @@ pub use migration::{Backfill, BackfillPlan, BackfillStatus, BackfillStep, Migrat
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use nuages_derive::{Model, schema};
+pub(crate) use query::scalar;
 pub use query::{
     Annotations, Assignment, Column, Compare, Correlated, CursorKey, CursorPage, Filter, Grouped,
     Having, Measure, Measures, Order, Ordered, Page, Projection, Query, Ranked, Ranking, Selection,
     Summable, ValueExpr, Window,
 };
-pub(crate) use query::{insert, scalar};
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};
 
