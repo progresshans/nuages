@@ -21,10 +21,11 @@ html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
-openidconnect = { version = "4.1", optional = true, default-features = false, features = ["reqwest", "rustls-tls"] }
+# Upstream includes the RSA dependency update not yet released on crates.io.
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004", optional = true, default-features = false, features = ["reqwest", "rustls-tls"] }
 # The signed test issuer uses the same RSA dependency as openidconnect.
 # Keep it off the default and GitHub-only test builds.
-rsa = { version = "0.9", optional = true, default-features = false, features = ["std", "pem"] }
+rsa = { version = "0.10", optional = true, features = ["pkcs1v15"] }
 oauth2 = { version = "5", optional = true, default-features = false, features = ["reqwest","rustls-tls"] }
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "zeroize"], optional = true }
 ring = { version = "0.17", optional = true }

@@ -43,6 +43,12 @@ P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접
 
 2026-12-21 UTC에 추가 23개에 한해 로컬 패키지 원본의 SHA-256과 Cargo 메타데이터의 라이선스 선언을 확인했다. [RustSec 원본](https://github.com/RustSec/advisory-db/tree/6fe4086e32f60eab01f048dee05c271c9b681994) 1,647건과 [OSV crates.io 자료](https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip) 3,336건을 내려받아 이름과 수정·비영향 범위, 버전 목록과 해당 SemVer 구간을 대조했다. OSV 파일의 마지막 수정 시각은 2026-12-20 22:33 UTC다. 추가 버전에 일치한 공지는 없었다. 전체 의존성 재검사와 배포물별 고지 목록 갱신은 별도다. [기존 검토 기록](reference/dependency-licenses.csv)은 P5 기준이다.
 
+## OpenID Connect 의존성
+
+[공식 저장소의 고정 커밋](https://github.com/ramosbugs/openidconnect-rs/commit/9edc936b331641cf3e4841bd192c9268ad70e004)을 사용한다. [crates.io의 4.1.0](https://docs.rs/crate/openidconnect/4.1.0)에는 [RSA 의존성 갱신](https://github.com/ramosbugs/openidconnect-rs/pull/259)이 포함되지 않았다. 해당 커밋은 [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) 수정 범위인 `rsa 0.10.0`을 사용한다. Nuages 서버는 로그인 시 공개키로 제공자의 서명을 검증한다. 로컬 테스트 제공자만 그 실행에서 생성한 임시 키로 응답에 서명한다.
+
+버전 문자열만으로 레지스트리의 4.1.0과 구별할 수 없으므로 `Cargo.lock`에서 Git 출처와 커밋도 확인한다. 체크아웃이나 OIDC 기능을 선언한 앱의 첫 의존성 해석에는 해당 Git 원본이 필요하다. 오프라인 환경에서는 미리 `cargo fetch --locked`로 준비한다. 공개 크레이트 발행 전에 수정이 포함된 레지스트리 버전으로 교체하고 라이선스와 선택 기능 구성을 다시 검토한다.
+
 ## 검사 범위와 갱신 방법
 
 아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.

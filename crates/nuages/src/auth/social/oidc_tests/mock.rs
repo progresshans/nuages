@@ -19,7 +19,7 @@ use openidconnect::{
     PrivateSigningKey,
     core::{CoreIdToken, CoreJsonWebKeySet, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
 };
-use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey};
+use rsa::{Generate, PrivateKey as TestKey, pkcs1::EncodeRsaPrivateKey};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -29,7 +29,7 @@ use crate::input;
 // No key material in the checkout. Generate once per test process, before
 // sending an HTTP request with a timeout. Only the first key is advertised.
 fn signing_key() -> CoreRsaPrivateSigningKey {
-    let private = RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).unwrap();
+    let private = TestKey::generate();
     let pem = private.to_pkcs1_pem(Default::default()).unwrap();
     CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new("fixture".into()))).unwrap()
 }
