@@ -62,7 +62,7 @@ impl Provider {
             url: url.into(),
             state: state.into_secret(),
             verifier: verifier.into_secret(),
-            #[cfg(feature = "google")]
+            #[cfg(any(feature = "google", feature = "microsoft"))]
             nonce: None,
         })
     }

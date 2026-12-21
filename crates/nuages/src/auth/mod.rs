@@ -19,7 +19,7 @@ pub(crate) const STAFF_MFA_SCHEMA: &str = include_str!("mfa.sql");
 mod password;
 mod recovery;
 mod session;
-#[cfg(any(feature = "github", feature = "google"))]
+#[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
 pub(crate) mod social;
 mod tokens;
 
@@ -74,7 +74,7 @@ pub struct Accounts {
     reset_url: Option<String>,
     verification_url: Option<String>,
     tokens: Option<tokens::Tokens>,
-    #[cfg(any(feature = "github", feature = "google"))]
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
     social: social::Settings,
 }
 
@@ -109,7 +109,7 @@ impl Accounts {
             reset_url: None,
             verification_url: None,
             tokens: None,
-            #[cfg(any(feature = "github", feature = "google"))]
+            #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
             social: social::Settings::default(),
         }
     }
@@ -244,7 +244,7 @@ impl Accounts {
         if let Some(staff) = &self.staff_factor {
             staff.validate()?;
         }
-        #[cfg(any(feature = "github", feature = "google"))]
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         self.validate_social()?;
         if let Some(tokens) = &self.tokens {
             tokens.validate()?;
@@ -567,13 +567,18 @@ pub fn message(code: &str, korean: bool) -> Option<&'static str> {
             "GitHub 인증을 완료할 수 없습니다. 로컬 계정으로 로그인하여 연결을 확인하세요.",
             "GitHub authorization failed. Sign in locally to check the connection.",
         ),
+        #[cfg(feature = "microsoft")]
+        "microsoft_denied" => (
+            "Microsoft 인증을 완료할 수 없습니다. 로컬 계정으로 로그인하여 연결을 확인하세요.",
+            "Microsoft authorization failed. Sign in locally to check the connection.",
+        ),
         #[cfg(feature = "google")]
         "google_denied" => (
             "Google 인증을 완료할 수 없습니다. 로컬 계정으로 로그인하여 연결을 확인하세요.",
             "Google authorization failed. Sign in locally to check the connection.",
         ),
-        #[cfg(any(feature = "github", feature = "google"))]
-        "github_local_mfa" | "google_local_mfa" => (
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+        "github_local_mfa" | "google_local_mfa" | "microsoft_local_mfa" => (
             "직원 계정은 로컬 로그인에서 비밀번호와 추가 인증을 사용하세요.",
             "Staff accounts must sign in locally with a password and second factor.",
         ),

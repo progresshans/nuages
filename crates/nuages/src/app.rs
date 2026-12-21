@@ -468,7 +468,7 @@ impl App {
             if accounts.github_enabled() {
                 migrations = migrations.module("github_login", crate::auth::github::SCHEMA);
             }
-            #[cfg(feature = "google")]
+            #[cfg(any(feature = "google", feature = "microsoft"))]
             if accounts.oidc_enabled() {
                 migrations = migrations.module("oidc_login", crate::auth::social::OIDC_SCHEMA);
             }

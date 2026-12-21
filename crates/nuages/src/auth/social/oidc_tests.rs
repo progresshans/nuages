@@ -2,6 +2,8 @@
 //! credentials, outbound requests or saved signing keys are needed.
 #[path = "../../../../../examples/testing/isolated.rs"]
 mod isolated;
+#[cfg(feature = "microsoft")]
+mod microsoft;
 mod mock;
 
 use super::Kind;
@@ -17,19 +19,27 @@ const ORIGIN: &str = "https://tickets.example.test";
 const SESSION: &str = "/api/session/";
 const DISPLAY: &str = "owner@example.test";
 const CLIENT: &str = "00000000-0000-4000-8000-000000000001";
+const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+const MICROSOFT_ISSUER: &str =
+    "https://login.microsoftonline.com/00000000-0000-4000-8000-000000000002/v2.0";
 
 #[derive(Clone, Copy)]
 struct Provider {
     slug: &'static str,
     authorization: &'static str,
     issuer: &'static str,
+    tenant: Option<&'static str>,
+    key_issuer: Option<&'static str>,
     configure: fn(Accounts, String, String) -> Accounts,
 }
 
+#[cfg(feature = "google")]
 const GOOGLE: Provider = Provider {
     slug: "google",
     authorization: "https://accounts.google.com/o/oauth2/v2/auth",
-    issuer: "https://accounts.google.com",
+    issuer: GOOGLE_ISSUER,
+    tenant: None,
+    key_issuer: None,
     configure: |accounts, secret, base| {
         accounts
             .google(CLIENT, secret)
@@ -37,7 +47,12 @@ const GOOGLE: Provider = Provider {
     },
 };
 
-const PROVIDERS: &[Provider] = &[GOOGLE];
+const PROVIDERS: &[Provider] = &[
+    #[cfg(feature = "google")]
+    GOOGLE,
+    #[cfg(feature = "microsoft")]
+    microsoft::MICROSOFT,
+];
 
 async fn start(
     dir: &Path,
@@ -111,7 +126,11 @@ impl Mock {
     }
 
     async fn proof(&self, c: &mut Client, action: &str) -> Result<Value> {
-        let path = self.begin(c, action, Reply::Valid).await?;
+        self.proof_for(c, action, Reply::Valid).await
+    }
+
+    async fn proof_for(&self, c: &mut Client, action: &str, reply: Reply) -> Result<Value> {
+        let path = self.begin(c, action, reply).await?;
         let pending = self.api("pending");
         callback(c, &path, &pending).await?;
         let count = self.exchanges();
@@ -272,8 +291,30 @@ async fn rejected_claims_never_offer_a_link_or_allow_callback_reuse() -> Result<
             server.denied(&mut browser, &path).await?;
             assert_eq!(server.exchanges(), before + 1);
         }
-        // The valid control uses the same browser, endpoint, owner and JWKS.
+        // An issuer from the other provider spends the browser state before
+        // any exchange. Removing the parameter cannot resurrect that state.
+        let other = if provider.issuer == GOOGLE_ISSUER {
+            MICROSOFT_ISSUER
+        } else {
+            GOOGLE_ISSUER
+        };
+        let path = server.begin(&mut browser, "link", Reply::Valid).await?;
+        let issuer = form_urlencoded::Serializer::new(String::new())
+            .append_pair("iss", other)
+            .finish();
+        let before = server.exchanges();
+        server
+            .denied(&mut browser, &format!("{path}&{issuer}"))
+            .await?;
+        server.denied(&mut browser, &path).await?;
+        assert_eq!(server.exchanges(), before);
+
+        // Both standard and provider-extended returns must still work.
         server.proof(&mut browser, "link").await?;
+        server
+            .proof_for(&mut browser, "link", Reply::BrowserReturn)
+            .await?;
+        assert_eq!(server.exchanges(), before + 2);
         app.close().await;
     }
     Ok(())

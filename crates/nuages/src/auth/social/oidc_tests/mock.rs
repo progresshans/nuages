@@ -15,11 +15,15 @@ use axum::{
     routing::{get, post},
 };
 use openidconnect::{
-    AccessToken, AuthorizationCode, JsonWebKeyId, PkceCodeChallenge, PkceCodeVerifier,
-    PrivateSigningKey,
-    core::{CoreIdToken, CoreJsonWebKeySet, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+    AccessToken, AdditionalClaims, AuthorizationCode, IdToken, JsonWebKeyId, PkceCodeChallenge,
+    PkceCodeVerifier, PrivateSigningKey,
+    core::{
+        CoreGenderClaim, CoreJsonWebKeySet, CoreJweContentEncryptionAlgorithm,
+        CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
+    },
 };
 use rsa::{Generate, PrivateKey as TestKey, pkcs1::EncodeRsaPrivateKey};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -36,8 +40,25 @@ fn signing_key() -> CoreRsaPrivateSigningKey {
 static SIGNER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
 static OTHER: LazyLock<CoreRsaPrivateSigningKey> = LazyLock::new(signing_key);
 
+#[derive(Debug, Deserialize, Serialize)]
+struct TenantClaims {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ver: Option<String>,
+}
+impl AdditionalClaims for TenantClaims {}
+
+type SignedToken = IdToken<
+    TenantClaims,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJwsSigningAlgorithm,
+>;
+
 pub(super) enum Reply {
     Valid,
+    BrowserReturn,
     Claims(Value),
     UnpublishedKey,
     OtherAccessToken,
@@ -91,7 +112,12 @@ impl Mock {
     pub async fn new(provider: Provider) -> Result<Self> {
         let jwks = CoreJsonWebKeySet::new(vec![SIGNER.as_verification_key()]);
         let mut keys = serde_json::to_value(jwks)?;
-        keys["keys"][0]["alg"] = json!("RS256");
+        if let Some(issuer) = provider.key_issuer {
+            keys["keys"][0]["issuer"] = json!(issuer);
+        }
+        if provider.tenant.is_none() {
+            keys["keys"][0]["alg"] = json!("RS256");
+        }
         let server = Arc::new(Server {
             callback: format!("{ORIGIN}/auth/{}/callback/", provider.slug),
             secret: token()?,
@@ -151,12 +177,25 @@ impl Mock {
             "iat":now, "exp":now+300, "nonce":nonce,
             "email":DISPLAY, "email_verified":true, "name":"Festival guest"
         });
+        if let Some(tenant) = self.provider.tenant {
+            claims["tid"] = json!(tenant);
+            claims["ver"] = json!("2.0");
+            claims["preferred_username"] = json!(DISPLAY);
+            claims.as_object_mut().unwrap().remove("email_verified");
+        }
         let access = token()?;
-        let code = token()?;
+        let browser = matches!(reply, Reply::BrowserReturn);
+        // Exercise an opaque 2 KiB Microsoft code end to end, including
+        // the SDK's c_hash and the exact code presented to the token endpoint.
+        let code = if browser && self.provider.tenant.is_some() {
+            token()?.repeat(32)
+        } else {
+            token()?
+        };
         let mut bound_access = access.clone();
         let mut bound_code = code.clone();
         let signer = match reply {
-            Reply::Valid => &*SIGNER,
+            Reply::Valid | Reply::BrowserReturn => &*SIGNER,
             Reply::UnpublishedKey => &*OTHER,
             Reply::OtherAccessToken => {
                 bound_access = token()?;
@@ -177,7 +216,7 @@ impl Mock {
                 &*SIGNER
             }
         };
-        let id_token = CoreIdToken::new(
+        let id_token = SignedToken::new(
             serde_json::from_value(claims)?,
             signer,
             CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
@@ -189,10 +228,24 @@ impl Mock {
             challenge: params["code_challenge"].as_str().unwrap().to_owned(),
             response: json!({"id_token":id_token,"token_type":"Bearer","access_token":access,"expires_in":300}),
         });
-        let query = form_urlencoded::Serializer::new(String::new())
-            .append_pair("state", state)
-            .append_pair("code", &code)
-            .finish();
-        Ok(format!("/auth/{}/callback/?{query}", self.provider.slug))
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("state", state).append_pair("code", &code);
+        if browser {
+            if self.provider.tenant.is_some() {
+                query.append_pair("session_state", "00000000-0000-4000-8000-000000000004");
+            } else {
+                query
+                    .append_pair("iss", self.provider.issuer)
+                    .append_pair("scope", "openid email profile https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile")
+                    .append_pair("authuser", "0")
+                    .append_pair("prompt", "consent")
+                    .append_pair("hd", "example.test");
+            }
+        }
+        Ok(format!(
+            "/auth/{}/callback/?{}",
+            self.provider.slug,
+            query.finish()
+        ))
     }
 }

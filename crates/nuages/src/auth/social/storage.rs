@@ -1,6 +1,6 @@
 //! Browser proofs share one lifecycle. Keep the original numeric GitHub
 //! identity key intact. OIDC subjects are opaque and scoped by issuer.
-#[cfg(feature = "google")]
+#[cfg(any(feature = "google", feature = "microsoft"))]
 use super::{Error, digest};
 use super::{Kind, Result, Subject, db};
 
@@ -8,7 +8,7 @@ use super::{Kind, Result, Subject, db};
 pub(super) enum Storage {
     #[cfg(feature = "github")]
     Github,
-    #[cfg(feature = "google")]
+    #[cfg(any(feature = "google", feature = "microsoft"))]
     Oidc,
 }
 
@@ -17,8 +17,8 @@ impl Kind {
         match self {
             #[cfg(feature = "github")]
             Self::Github => Storage::Github,
-            #[cfg(feature = "google")]
-            Self::Google => Storage::Oidc,
+            #[cfg(any(feature = "google", feature = "microsoft"))]
+            _ => Storage::Oidc,
         }
     }
 }
@@ -28,7 +28,7 @@ impl Storage {
         match self {
             #[cfg(feature = "github")]
             Self::Github => "nuages_github_identity",
-            #[cfg(feature = "google")]
+            #[cfg(any(feature = "google", feature = "microsoft"))]
             Self::Oidc => "nuages_oidc_identity",
         }
     }
@@ -36,7 +36,7 @@ impl Storage {
         match self {
             #[cfg(feature = "github")]
             Self::Github => "nuages_github_flow",
-            #[cfg(feature = "google")]
+            #[cfg(any(feature = "google", feature = "microsoft"))]
             Self::Oidc => "nuages_oidc_flow",
         }
     }
@@ -44,7 +44,7 @@ impl Storage {
         match self {
             #[cfg(feature = "github")]
             Self::Github => Ok(Key::Number(row.try_get("subject_id")?)),
-            #[cfg(feature = "google")]
+            #[cfg(any(feature = "google", feature = "microsoft"))]
             Self::Oidc => {
                 let value: Vec<u8> = row.try_get("subject_id")?;
                 Ok(Key::Pair(value.try_into().map_err(|_| Error::Storage)?))
@@ -57,7 +57,7 @@ impl Storage {
 pub(super) enum Key {
     #[cfg(feature = "github")]
     Number(i64),
-    #[cfg(feature = "google")]
+    #[cfg(any(feature = "google", feature = "microsoft"))]
     Pair([u8; 32]),
 }
 
@@ -68,7 +68,7 @@ impl Subject {
             Self::Github(id) => Key::Number(id),
             // The digest covers a structured tuple with exact, case-sensitive
             // subject bytes. Neither the login label nor e-mail is an ID.
-            #[cfg(feature = "google")]
+            #[cfg(any(feature = "google", feature = "microsoft"))]
             Self::Oidc { issuer, sub } => Key::Pair(digest(
                 "oidc-identity",
                 &serde_json::to_string(&(issuer, sub))?,
@@ -82,7 +82,7 @@ impl Key {
         match self {
             #[cfg(feature = "github")]
             Self::Number(id) => query.bind(id),
-            #[cfg(feature = "google")]
+            #[cfg(any(feature = "google", feature = "microsoft"))]
             Self::Pair(pair) => query.bind(pair.as_slice()),
         }
     }

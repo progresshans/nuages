@@ -52,7 +52,7 @@ impl Form {
 }
 
 pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts, html: bool) {
-    #[cfg(any(feature = "github", feature = "google"))]
+    #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
     for kind in accounts.social_providers() {
         super::social::register(routes, html, kind);
     }

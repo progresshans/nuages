@@ -2,6 +2,10 @@
 //! public keys only from the provider's fixed endpoint, never a token URL.
 mod keys;
 pub(super) use keys::KeyCache;
+#[cfg(feature = "microsoft")]
+mod microsoft;
+#[cfg(feature = "microsoft")]
+pub(super) use microsoft::canonical as valid_tenant;
 
 use super::{Authorization, Kind, Profile, Provider, Subject, transport};
 use crate::{Error, Result};
@@ -31,12 +35,15 @@ struct Endpoints {
 fn endpoints(provider: &Provider) -> Result<Endpoints> {
     let urls = match provider.kind {
         // https://accounts.google.com/.well-known/openid-configuration
+        #[cfg(feature = "google")]
         Kind::Google => Endpoints {
             issuer: "https://accounts.google.com".into(),
             authorize: "https://accounts.google.com/o/oauth2/v2/auth".into(),
             token: "https://oauth2.googleapis.com/token".into(),
             keys: "https://www.googleapis.com/oauth2/v3/certs".into(),
         },
+        #[cfg(feature = "microsoft")]
+        Kind::Microsoft => microsoft::endpoints(provider.tenant.as_deref())?,
         #[cfg(feature = "github")]
         Kind::Github => return Err(Error::Forbidden),
     };
@@ -100,7 +107,13 @@ pub(super) async fn exchange(
     let denied = || kind.denied();
     // Only the canonical HTTPS issuer from Google's OIDC discovery document
     // is accepted. Legacy bare-host issuer strings are not OIDC issuer URLs.
-    if nonce.is_empty() || issuer.as_ref().is_some_and(|iss| iss != &urls.issuer) {
+    let wrong_issuer = issuer.as_deref().is_some_and(|iss| match kind {
+        #[cfg(feature = "microsoft")]
+        Kind::Microsoft => !microsoft::accepts_issuer(provider.tenant.as_deref(), iss),
+        #[cfg(any(feature = "google", feature = "github"))]
+        _ => iss != urls.issuer,
+    });
+    if nonce.is_empty() || wrong_issuer {
         return Err(denied());
     }
     let http = transport::client()?;
@@ -122,7 +135,14 @@ pub(super) async fn exchange(
     {
         return Err(denied());
     }
-    let expected = IssuerUrl::new(urls.issuer).map_err(|_| Error::Internal)?;
+    let authority = urls.issuer;
+    #[cfg(feature = "microsoft")]
+    let candidate = microsoft::Candidate::select(provider, token)?;
+    #[cfg(feature = "microsoft")]
+    let authority = candidate
+        .as_ref()
+        .map_or(authority, microsoft::Candidate::issuer);
+    let expected = IssuerUrl::new(authority).map_err(|_| Error::Internal)?;
     let verifier = provider
         .keys
         .verifier(&http, provider, &urls.keys, &expected, token)
@@ -136,8 +156,15 @@ pub(super) async fn exchange(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Internal)?
         .as_secs() as i64;
+    #[cfg(feature = "microsoft")]
+    if let Some(tenant) = candidate {
+        tenant.validate(claims.issuer(), now)?;
+    }
     let sub = claims.subject().as_str();
-    if claims.audiences().len() != 1
+    if issuer
+        .as_deref()
+        .is_some_and(|iss| iss != claims.issuer().as_str())
+        || claims.audiences().len() != 1
         || claims
             .authorized_party()
             .is_some_and(|azp| azp.as_str() != provider.client_id)
@@ -164,7 +191,7 @@ pub(super) async fn exchange(
     }
     Ok(Profile {
         subject: Subject::Oidc {
-            issuer: expected.to_string(),
+            issuer: claims.issuer().to_string(),
             sub: sub.into(),
         },
         login: display(claims),

@@ -298,14 +298,14 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
         let mut cross_origin = Vec::new();
         // Axum handles HEAD by calling GET by default. A link preview must
         // not redeem the browser's one-use authorization code.
-        #[cfg(any(feature = "github", feature = "google"))]
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         let callback = routes.iter().any(|ep| {
             matches!(
                 ep.spec,
                 Some(Operation::Social(_, crate::spec::SocialStep::Callback))
             )
         });
-        #[cfg(not(any(feature = "github", feature = "google")))]
+        #[cfg(not(any(feature = "github", feature = "google", feature = "microsoft")))]
         let callback = false;
         for ep in routes {
             let filter = MethodFilter::try_from(ep.method.clone())

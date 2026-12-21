@@ -66,7 +66,7 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 None,
             );
         }
-        #[cfg(any(feature = "github", feature = "google"))]
+        #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         "github_login" | "oidc_login" => {
             // A numeric GitHub ID is already part of installed histories.
             // Use a fixed binary key for the OIDC issuer/subject pair.
@@ -78,7 +78,7 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                     "nuages_github_expiry",
                     "BIGINT",
                 ),
-                #[cfg(feature = "google")]
+                #[cfg(any(feature = "google", feature = "microsoft"))]
                 "oidc_login" if source.trim() == crate::auth::social::OIDC_SCHEMA.trim() => (
                     "nuages_oidc_identity",
                     "nuages_oidc_flow",

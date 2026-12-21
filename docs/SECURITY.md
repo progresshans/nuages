@@ -63,6 +63,12 @@ let accounts = Accounts::email()
 
 [표준 Google OIDC](https://developers.google.com/identity/openid-connect/openid-connect)의 HTTPS 발급자와 서명된 사용자 식별자를 함께 사용한다. [코드 교환](../crates/nuages/src/auth/social/oidc.rs)에서 매 요청의 nonce와 ID 토큰을 확인한다. 이메일은 확인 화면에만 쓰고 자동 가입이나 자동 연결에 쓰지 않는다. `openid`, `profile`, `email` 이외의 권한을 요청하지 않는다.
 
+### Microsoft로 로그인하기
+
+`nuages/microsoft`와 `Accounts::username().microsoft(client_id, client_secret)`을 선택하고 콜백으로 설정한 출처의 `/auth/microsoft/callback/`을 등록한다. 일반 로그인은 공개 클라우드의 v2.0 `common`을 사용하며 계정 종류는 Entra 앱 등록에 따른다. 앱이 한 디렉터리만 허용해야 한다면 `.microsoft_tenant(tenant_guid)`를 붙인다. [테넌트와 키 발급자](../crates/nuages/src/auth/social/oidc/microsoft.rs)를 함께 확인한다. 테넌트 설정을 바꾸면 기존 연결은 새 설정에서 자동으로 사용되지 않는다.
+
+데이터베이스는 Google과 같은 `oidc_login` 모듈을 사용한다. 로그인·연결·해제에는 `/auth/microsoft/`와 `/api/auth/microsoft/` 경로 및 `microsoft_return_path`를 사용한다. 두 제공자의 계정은 같은 이름과 이메일, 사용자 식별자를 사용하더라도 병합하지 않는다.
+
 ### GitHub로 로그인하기
 
 기존 로컬 계정에 GitHub.com 로그인을 선택적으로 연결할 수 있다. `github` 기능을 켜고 `Accounts::username().github(client_id, client_secret)` 또는 `Accounts::email().github(client_id, client_secret)`을 등록한다. 클라이언트 비밀값은 서버 설정에서 읽는다. GitHub OAuth 앱의 콜백 URL은 `App::origin`에 `/auth/github/callback/`을 붙인 정확한 주소다. `migrations make`와 `plan`에서 `github_login` 모듈 추가를 확인한 뒤 적용한다.
@@ -275,6 +281,6 @@ let stories = Resource::<Story>::new()
 
 일반 응답에는 `private, no-store`와 `Referrer-Policy: strict-origin`을 적용한다. 명시적으로 등록한 버전별 공개 자산은 쿠키가 없는 성공 응답만 공용 캐시에 저장할 수 있다. [OWASP 로그 제외 항목](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)
 
-현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 전용 서비스 계정, GitHub.com과 Google 이외의 로그인 제공자, 인증기와 복구 코드를 모두 분실한 경우의 자동 복구는 제공하지 않는다. 외부 제공자의 실제 설정과 운영자의 본인 확인·복구 절차는 배포 환경에서 확인한다.
+현재 권한 경계는 앱이 등록한 리소스와 명령에 적용된다. 직접 실행한 SQL, 별도 작업자, 외부 저장소에는 자동으로 전파되지 않는다. 전용 서비스 계정, GitHub.com·Google·Microsoft 이외의 로그인 제공자, 인증기와 복구 코드를 모두 분실한 경우의 자동 복구는 제공하지 않는다. 외부 제공자의 실제 설정과 운영자의 본인 확인·복구 절차는 배포 환경에서 확인한다.
 
 관련 검사는 [엔진별 계정 경합](../examples/board/tests/flows/portability/accounts.rs), [계정 API](../examples/board/tests/flows/accounts.rs), [HTML 폼과 관리자](../examples/board/tests/flows/html.rs), [행·필드 정책](../examples/board/tests/flows/policy.rs), [복구·권한 회수](../crates/nuages/src/auth/tests.rs)에서 확인할 수 있다.
