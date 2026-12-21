@@ -290,7 +290,7 @@ let accounts = Accounts::username().uuid_identity::<Person>();
 
 **[이전 앱 전환](../crates/nuages/tests/storage/account_identity/transition.rs)은 두 배포로 나눈다.** 기존 로그인 설정과 `user_model::<Login>()`을 사용했다면 두 단계 모두 그대로 유지한다. 각 대상 DB에서 먼저 복원 가능한 백업과 이전 앱·이력 묶음을 확보한다.
 
-1. 기존 `Ref<Login>`과 정책을 유지한 채 계정 설정에 `.prepare_uuid_identity::<Person>()`을 붙인다. `nuages migrations make`로 `uuid_identity` 모듈을 기록한다. 구 프로세스의 쓰기를 멈추고 `plan`, `apply`, `status`에서 준비 완료를 확인한다. 준비된 앱은 정수 키로 계속 동작하며 이때 생성되는 계정도 같은 트랜잭션에서 UUID를 받는다.
+1. 기존 `Ref<Login>`과 정책을 유지한 채 계정 설정에 `.prepare_uuid_identity::<Person>()`을 붙인다. `nuages migrations make`로 `uuid_identity` 모듈을 기록한다. 구 프로세스의 쓰기를 멈추고 `plan`, `apply`, `status`에서 준비 완료를 확인한다. 기존 계정은 300개씩 읽고 묶어서 저장하며 준비 전체가 한 트랜잭션이다. 준비된 앱은 정수 키로 계속 동작하며 이때 생성되는 계정도 가입과 같은 트랜잭션에서 UUID를 받는다.
 2. 준비된 DB와 이력의 백업을 갱신하고 쓰기와 작업자를 중지한다. 설정을 `.uuid_identity::<Person>()`으로 바꾸고 계정을 참조하는 모든 열과 정책을 UUID 타입으로 바꾼다. 다음과 같이 새 프로젝트의 이력을 **한 번** 작성한다. 필드명은 Rust 이름이다.
 
 ```rust
@@ -303,7 +303,7 @@ project.migrations().make_with(&[
 
 3. v3 전환 파일을 검토하고 `nuages migrations plan`, `nuages migrations apply`, `nuages migrations status` 순으로 적용한다. 공개 UUID와 기존 회원·작성자·감사 내역을 대조한다. **첫 활성화는 모든 계정의 인증 세대를 높이고 기존 세션·복구 링크·이메일 확인 요청·API 토큰을 폐기한다.** 다시 로그인하고 필요한 토큰을 재발급한다. 완료한 상태에서 다시 적용해도 자격 증명을 반복 폐기하지 않는다.
 
-[전환 대상](../crates/nuages/src/data/migration/account.rs)은 같은 열 이름과 NULL 허용 여부를 유지하는 `Restrict` 계정 참조다. 기존 인덱스와 조직별 복합 고유 키를 보존한다. 조직 기준 열 변경, 참조 열의 검사식, 이름·타입·제약의 다른 변경은 함께 처리하지 않는다. 일반 테이블의 기본 키 교체와 로그인용 정수 테이블 교체는 지원하지 않는다.
+[전환 대상](../crates/nuages/src/data/migration/account.rs)은 같은 열 이름과 NULL 허용 여부를 유지하는 `Restrict` 계정 참조다. 기존 인덱스와 조직별 복합 고유 키를 보존한다. 조직 기준 열 변경, 참조 열의 검사식, 이름·타입·제약의 다른 변경은 함께 처리하지 않는다. 빈 DB에서는 전체 이력을 순서대로 재생한다. 다른 개발 분기와 병합할 때는 이 전환을 하나의 추가 작업으로 합칠 수 없으므로 v3 파일을 보존하고 독립 변경을 뒤에 기록한다. 일반 테이블의 기본 키 교체와 로그인용 정수 테이블 교체는 지원하지 않는다.
 
 **중단과 복귀** · SQLite는 새 테이블에 복사한 값을 검증하고 PostgreSQL은 잠근 테이블의 변경을 한 트랜잭션에 적용한다. [MySQL](../crates/nuages/src/data/migration/server/mysql/account.rs)은 원래 정수 키를 임시 열에 보존하고 UUID를 대조한 뒤 새 외래키를 설치하며 임시 열을 제거한다. 변환 중에는 이전 앱을 실행하지 않는다. 스키마 적용과 [활성화 상태](../crates/nuages/src/auth/identity.rs)는 커밋 시점이 다르다. `status`에서 적용 단계와 UUID 상태를 모두 확인하고, 일시 중단이라면 같은 소스와 이력으로 `apply`를 다시 실행한다. 준비를 건너뛰었거나 매핑이 다르면 UUID를 다시 발급하지 말고 [검증된 백업](OPERATIONS.md#백업과-복원)에서 기존 연결을 복원한다. 이 전환은 `revert` 대상이 아니다. 복귀할 때는 같은 시점의 DB·첨부·앱·이력을 함께 복원하고 복원된 자격 증명의 회수 상태를 다시 확인한다.
 

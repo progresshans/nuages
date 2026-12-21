@@ -196,17 +196,32 @@ impl Identity {
         if self.active { 2 } else { 1 }
     }
 
-    pub(super) async fn insert(self, conn: &mut Conn, id: i64, username: &str) -> Result<()> {
-        let uuid = UuidKey::<()>::new_v4()?;
-        db::query(format!(
-            "INSERT INTO \"{}\" (id,principal_id,username) VALUES (?,?,?)",
+    pub(super) async fn insert<'a>(
+        self,
+        conn: &mut Conn,
+        users: impl ExactSizeIterator<Item = (i64, &'a str)>,
+    ) -> Result<()> {
+        let count = users.len();
+        let mut insert = db::query(format!(
+            "INSERT INTO \"{}\" (id,principal_id,username) VALUES ",
             self.public.table
-        ))
-        .bind(uuid.to_string())
-        .bind(id)
-        .bind(username)
-        .execute(conn)
-        .await?;
+        ));
+        for (position, (id, username)) in users.enumerate() {
+            if position != 0 {
+                insert.push(",");
+            }
+            insert
+                .push("(")
+                .push_bind(UuidKey::<()>::new_v4()?.to_string())
+                .push(",")
+                .push_bind(id)
+                .push(",")
+                .push_bind(username)
+                .push(")");
+        }
+        if insert.execute(conn).await?.rows_affected() != count as u64 {
+            return Err(Error::Storage);
+        }
         Ok(())
     }
 
@@ -223,22 +238,21 @@ impl Identity {
                 "UUID identities exist without their activation checkpoint".into(),
             ));
         }
+        // Three parameters per row. Keep one group within the ORM's
+        // conservative budget of 900 bound values on every engine.
         let mut last = 0_i64;
         loop {
             let rows = db::query_as::<(i64, String)>(format!(
-                "SELECT id,username FROM {principal} WHERE id>? ORDER BY id LIMIT 500{}",
+                "SELECT id,username FROM {principal} WHERE id>? ORDER BY id LIMIT 300{}",
                 conn.dialect().for_update()
             ))
             .bind(last)
             .fetch_all(&mut *conn)
             .await?;
-            if rows.is_empty() {
-                break;
-            }
-            for (id, name) in rows {
-                self.insert(conn, id, &name).await?;
-                last = id;
-            }
+            let Some((end, _)) = rows.last() else { break };
+            self.insert(conn, rows.iter().map(|(id, name)| (*id, name.as_str())))
+                .await?;
+            last = *end;
         }
         Ok(())
     }

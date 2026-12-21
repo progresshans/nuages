@@ -46,7 +46,26 @@ pub(in crate::data::migration) async fn exercise(
         prepared.reconcile_identity(pool, false, false).await,
         Err(Error::Schema(_))
     ));
+    if pool.dialect() == Dialect::Sqlite {
+        // More than two batches, including a short final batch. Inactive
+        // accounts can still own rows and historical business records.
+        db::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<605)
+            INSERT INTO nuages_user(username,password_hash,active)
+            SELECT 'archived-' || i, 'inactive', 0 FROM n",
+        )
+        .execute(pool)
+        .await?;
+    }
     prepared.reconcile_identity(pool, true, false).await?;
+    if pool.dialect() == Dialect::Sqlite {
+        assert_eq!(
+            db::query_scalar::<i64>("SELECT COUNT(DISTINCT id) FROM switch_people")
+                .fetch_one(pool)
+                .await?,
+            605
+        );
+    }
     let auth = Auth::new(pool.clone(), prepared.clone())?;
     let password = UuidKey::<()>::new_v4()?.to_string();
     let first = auth.create_user("original", &password).await?;
