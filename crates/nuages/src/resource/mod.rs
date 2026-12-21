@@ -8,6 +8,8 @@ mod http;
 mod nested;
 mod presentation;
 mod read;
+mod write_view;
+pub use write_view::{Saved, WriteView};
 mod schema;
 pub(crate) use schema::Rules;
 pub use schema::{FieldOptions, Schema};
@@ -168,6 +170,7 @@ pub struct Resource<M, Site = ()> {
     projection: Option<&'static [&'static str]>,
     nested: Vec<nested::Nested>,
     rules: Arc<Rules>,
+    writers: write_view::Writers<M>,
     restrictions: Vec<Scope<M>>,
     views: Vec<crate::Route<ListView<M, Site>>>,
     read_only: bool,
@@ -201,6 +204,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             projection: None,
             nested: Vec::new(),
             rules: Arc::default(),
+            writers: write_view::Writers::default(),
             restrictions: Vec::new(),
             views: vec![],
             read_only: M::READ_ALL,
@@ -380,6 +384,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(fail("cannot order a resource by a JSON document"));
         }
         self.validate_schema()?;
+        self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;
         if let Some(admin) = &self.admin {
             if admin.bulk.is_some() && Self::revision().is_none() {
@@ -439,7 +444,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             return Err(fail("read-only resource cannot declare write operations"));
         }
-        if (self.has_cover() || self.notify.is_some()) && Self::revision().is_none() {
+        if (self.has_cover() || self.notify.is_some() || self.writers.notifications())
+            && Self::revision().is_none()
+        {
             return Err(fail("covers and event delivery require a revision"));
         }
         for base in self
@@ -516,7 +523,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);
         }
-        registry.jobs |= self.notify.is_some();
+        registry.jobs |= self.notify.is_some() || self.writers.notifications();
         #[cfg(feature = "images")]
         if let Some(options) = &self.image {
             options.validate()?;
