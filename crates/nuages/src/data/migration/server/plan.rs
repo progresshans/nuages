@@ -460,6 +460,20 @@ pub(super) fn definition(
     t: &Table,
     c: &Column,
 ) -> Result<(String, Option<String>)> {
+    let (mut definition, check) = column_definition(dialect, t, c)?;
+    if c.unique && !c.kind.is_key() && !c.kind.is_ref() {
+        definition.push_str(" UNIQUE");
+    }
+    Ok((definition, check))
+}
+
+// MODIFY COLUMN must use the indexed type but leave the actual UNIQUE to
+// the explicitly named key edit in the same MySQL ALTER TABLE statement.
+pub(super) fn column_definition(
+    dialect: Dialect,
+    t: &Table,
+    c: &Column,
+) -> Result<(String, Option<String>)> {
     validate_name(&c.name, dialect)?;
     let name = ident(&c.name);
     let mysql = dialect == Dialect::MySql;
@@ -562,9 +576,6 @@ pub(super) fn definition(
     }
     if let Some(value) = c.default {
         definition.push_str(if value { " DEFAULT 1" } else { " DEFAULT 0" });
-    }
-    if c.unique && !c.kind.is_key() && !c.kind.is_ref() {
-        definition.push_str(" UNIQUE");
     }
     let check = (!checks.is_empty()).then(|| {
         // PostgreSQL requires distinct names for this column's FK and CHECK.
@@ -824,6 +835,34 @@ fn transform(
     Ok(())
 }
 
+// PostgreSQL assigns inline constraints names, truncating or suffixing
+// them on collisions. Resolve the single unique constraint by relation and
+// attribute number while holding the table lock. The server quotes the name.
+fn postgres_column_unique(table: &str, column: &str, adding: bool) -> Result<String> {
+    validate_name(table, Dialect::Postgres)?;
+    validate_name(column, Dialect::Postgres)?;
+    if adding {
+        return Ok(format!(
+            "ALTER TABLE {} ADD UNIQUE ({})",
+            ident(table),
+            ident(column)
+        ));
+    }
+    Ok(format!(
+        "DO $nuages$
+DECLARE constraint_name text;
+BEGIN
+    SELECT c.conname INTO STRICT constraint_name
+    FROM pg_catalog.pg_constraint c
+    JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid
+    WHERE c.conrelid=pg_catalog.to_regclass(pg_catalog.format('%I.%I',current_schema(),'{table}'))
+      AND c.contype='u' AND c.conkey=ARRAY[a.attnum] AND a.attname='{column}';
+    EXECUTE pg_catalog.format('ALTER TABLE %I.%I DROP CONSTRAINT %I',current_schema(),'{table}',constraint_name);
+END;
+$nuages$"
+    ))
+}
+
 fn key_steps(
     dialect: Dialect,
     schema: &super::super::Schema,
@@ -839,11 +878,22 @@ fn key_steps(
             schema, before, after, add, remove,
         )?]);
     }
-    let _ = (schema, before);
+    let _ = schema;
     let table = ident(&after.name);
     let mut steps = Vec::new();
     for (adding, keys) in [(false, remove), (true, add)] {
         for key in keys {
+            if let Some(column) = key.inline_column(before, after)? {
+                let sql = postgres_column_unique(&after.name, column, adding)?;
+                steps.push(Step::new(
+                    dialect,
+                    &after.name,
+                    Target::Column(column.into()),
+                    &sql,
+                    "",
+                ));
+                continue;
+            }
             let name = after.key_name(if key.unique { "uq" } else { "ix" }, &key.columns);
             let quoted = ident(&name);
             let columns = column_list(&key.columns);

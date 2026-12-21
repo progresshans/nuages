@@ -11,7 +11,38 @@ pub(super) struct Key {
     pub columns: Vec<String>,
 }
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+impl Key {
+    // Use both snapshots: a preexisting model-level unique(field) has a
+    // generated name even when its column also carries the legacy flag.
+    pub(super) fn inline_column(&self, before: &Table, after: &Table) -> Result<Option<&str>> {
+        if self.unique
+            && let [name] = self.columns.as_slice()
+            && before.column(name)?.unique != after.column(name)?.unique
+        {
+            return Ok(Some(name));
+        }
+        Ok(None)
+    }
+}
+
 impl Table {
+    // Check newly authored files, without rejecting a deployed file that
+    // predates this guard. Engines can coalesce redundant declarations.
+    fn reject_overlapping_keys(&self) -> Result<()> {
+        for names in &self.unique {
+            if let [name] = names.as_slice()
+                && self.column(name)?.unique
+            {
+                return Err(Error::Schema(format!(
+                    "duplicate UNIQUE on {}.{name}. Declare uniqueness only once on the model or column",
+                    self.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn keys_missing_from(&self, other: &Self) -> Vec<Key> {
         let mut keys = Vec::new();
         for (unique, keys_here, keys_there) in [
@@ -30,17 +61,68 @@ impl Table {
         keys
     }
 
-    pub(super) fn key_change(&self, model: &str, before: &Self) -> Result<Change> {
-        let add = self.keys_missing_from(before);
-        let remove = before.keys_missing_from(self);
+    pub(super) fn key_change(&self, model: &str, before: &Self) -> Result<Option<Change>> {
+        let incompatible = || {
+            Error::Schema(format!(
+                "renaming, changing or removing columns on {model} needs an explicit migration"
+            ))
+        };
+        if before.name != self.name || before.columns.len() > self.columns.len() {
+            return Err(incompatible());
+        }
+        if self.columns.starts_with(&before.columns)
+            && self.indexes == before.indexes
+            && self.unique == before.unique
+        {
+            return Ok(None);
+        }
+        let mut add = self.keys_missing_from(before);
+        let mut remove = before.keys_missing_from(self);
+        for (old, new) in before.columns.iter().zip(&self.columns) {
+            if old == new {
+                continue;
+            }
+            let mut changed = old.clone();
+            changed.unique = new.unique;
+            if &changed != new {
+                return Err(incompatible());
+            }
+            let columns = vec![new.name.clone()];
+            if !matches!(
+                new.kind,
+                Kind::Text
+                    | Kind::Integer
+                    | Kind::Bool
+                    | Kind::Date
+                    | Kind::LocalTime
+                    | Kind::UtcDateTime
+                    | Kind::Decimal { .. }
+            ) {
+                return Err(Error::Schema(format!(
+                    "column uniqueness requires an ordinary scalar field on {model}.{}",
+                    new.name
+                )));
+            }
+            if before.unique.contains(&columns) || self.unique.contains(&columns) {
+                return Err(Error::Schema(format!(
+                    "overlapping UNIQUE declarations on {model}.{}. Change model and column declarations separately",
+                    new.name
+                )));
+            }
+            let keys = if new.unique { &mut add } else { &mut remove };
+            keys.push(Key {
+                unique: true,
+                columns,
+            });
+        }
         if add.is_empty() && remove.is_empty() {
             return Err(Error::Schema(format!("expected a key change on {model}")));
         }
-        Ok(Change::AlterKeys {
+        Ok(Some(Change::AlterKeys {
             model: model.to_owned(),
             add,
             remove,
-        })
+        }))
     }
 }
 
@@ -100,6 +182,19 @@ impl DuplicateCheck {
 }
 
 impl Migration {
+    pub(super) fn check_key_declarations(&self) -> Result<()> {
+        for (name, table) in &self.after.models {
+            let old = self.before.models.get(name);
+            if old != Some(table) {
+                if let Some(old) = old {
+                    old.reject_overlapping_keys()?;
+                }
+                table.reject_overlapping_keys()?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn checks(&self, dialect: Dialect, reverse: bool) -> Result<Vec<DuplicateCheck>> {
         let mut checks = Vec::new();
         for operation in &self.operations {
