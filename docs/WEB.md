@@ -219,6 +219,8 @@ pub fn app() -> App {
 
 경로에 `.version("v1").deprecated("2026-07-01", "2027-07-01")`을 붙이면 `API-Version`, `Deprecation`과 `Sunset` 헤더 및 OpenAPI에 버전과 일정이 표시된다. 날짜는 UTC 자정 기준이다. 버전마다 URL, 입력과 유지 기간을 앱이 정한다. 이 선언이 다른 URL을 등록하거나 종료일에 자동으로 요청을 거부하지 않는다.
 
+[두 앱이 같은 이름의 부분 템플릿을 쓰는 예제](../crates/nuages/tests/storage/assets.rs)에서 `.template_in("agenda", "detail.html", source)`는 `agenda/detail.html`을 등록한다. `{% include './card.html' %}`은 같은 디렉터리의 파일을, `{% include 'press/card.html' %}`은 다른 앱의 파일을 고른다. `.template("agenda/card.html", override_source)`로 프로젝트에서 해당 조각만 교체할 수 있다. 기본 화면을 확장하는 `base.html`은 `{% extends 'nuages/base.html' %}`로 원본을 상속한다. 앱 내 동일 경로의 중복 등록과 `nuages/` 원본 교체는 거부한다.
+
 [별도 포트의 프런트엔드 예제](../crates/nuages/tests/storage/http_contract/cors.rs)는 읽기와 변경에 필요한 허용 범위를 나눠 등록한다.
 
 ```rust
