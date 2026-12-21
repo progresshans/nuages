@@ -13,6 +13,8 @@ name = "agenda"
 version = "0.1.0-dev"
 dependencies = [
  "nuages",
+ "schemars",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
