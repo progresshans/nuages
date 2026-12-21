@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::db::Conn;
 use serde_json::{Value, json};
 
-use super::{ListView, Policy, Resource};
+use super::{ListView, Policy, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
@@ -157,55 +157,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         })
     }
 
-    pub(super) fn filtered(
-        &self,
-        ctx: &Context,
-        admin: bool,
-    ) -> Result<(Query<M>, Vec<&'static crate::data::Field>)> {
-        let mut query = self.query(ctx.actor())?;
-        let access = M::fields(ctx.actor());
-        let mut inputs = Vec::new();
-        for (key, value) in &ctx.query {
-            let v = value.as_str().ok_or(Error::Invalid("query value"))?;
-            match key.as_str() {
-                "page" => {}
-                "result" if admin => {}
-                "q" if self.search.is_some() => {
-                    let f = self.search.ok_or(Error::Internal)?;
-                    if !access.permits(f) {
-                        return Err(Error::Forbidden);
-                    }
-                    if !v.is_empty() {
-                        inputs.push(f);
-                        query = query.filter(Filter::contains(f, v)?)
-                    }
-                }
-                k if self.flag.is_some_and(|f| self.rules.name(f) == k) => {
-                    let f = self.flag.ok_or(Error::Internal)?;
-                    if !access.permits(f) {
-                        return Err(Error::Forbidden);
-                    }
-                    match v {
-                        "" => {}
-                        "true" | "false" => {
-                            inputs.push(f);
-                            query = query.filter(Filter::eq(f, Value::Bool(v == "true"))?)
-                        }
-                        _ => return Err(Error::Invalid("boolean filter")),
-                    }
-                }
-                _ => return Err(Error::Invalid("unsupported list parameter")),
-            }
-        }
-        Ok((query, inputs))
-    }
-
     pub(super) async fn listed(
         &self,
         db: &mut Conn,
         actor: Option<&Actor>,
         query: &Query<M>,
-        inputs: &[&crate::data::Field],
+        inputs: &Inputs<'_>,
         page: u32,
     ) -> Result<Rows<M>> {
         if inputs.is_empty() {
@@ -215,7 +172,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let result = query
             .permitted_page(db, page, self.size, account, |row| {
                 let fields = Self::access(actor, Some(row));
-                inputs.iter().all(|f| fields.permits(f))
+                inputs.permits(row, &fields)
             })
             .await?;
         let mut items = result

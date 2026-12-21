@@ -27,8 +27,10 @@
   </ul>
 </section>
 {% endif %}
-{% set filtered = q or filter_value is boolean or filter_value in ['true', 'false'] %}
-{% if searchable or filter_name or (draft_count is number and not generic) %}
+{% set filtered = listing.active if listing else (q or filter_value is boolean or filter_value in ['true', 'false']) %}
+{% if listing %}
+{% include "admin_filters.html" %}
+{% elif searchable or filter_name or (draft_count is number and not generic) %}
 <div class="tools">
   {% if draft_count is number and not generic %}<span class="count">{{ t("drafts") }} <strong>{{ draft_count }}</strong></span>{% endif %}
   {% if filtered %}<a href="{{ urls.admin|local_url }}">{{ t("clear") }}</a>{% endif %}
@@ -45,7 +47,19 @@
     <tr>
       {% if bulk %}<th scope="col" class="selection"><span class="sr-only">{{ t("select") }}</span></th>{% endif %}
       {% for column in columns %}
-      <th scope="col">{{ field_label(column.name, column.label) }}</th>
+      {% set label = field_label(column.name, column.label) %}
+      {% if column.sort_url %}
+      <th scope="col"{% if column.direction %} aria-sort="{{ column.direction }}"{% endif %}>
+        <span class="sort-label">{{ label }}</span>
+        <a class="sort-link" href="{{ column.sort_url|local_url }}">
+          {{ label }}
+          <span aria-hidden="true">{{ '↑' if column.direction == 'ascending' else ('↓' if column.direction else '↕') }}</span>
+          <span class="sr-only">{{ t('sort_descending' if column.direction == 'ascending' else 'sort_ascending') }}</span>
+        </a>
+      </th>
+      {% else %}
+      <th scope="col">{{ label }}</th>
+      {% endif %}
       {% endfor %}
       {% if actions %}<th scope="col" class="end"><span class="sr-only">{{ t("actions") }}</span></th>{% endif %}
     </tr>

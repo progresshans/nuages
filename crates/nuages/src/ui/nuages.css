@@ -213,6 +213,26 @@ label small { margin-left: .45rem; }
 
 .tools { padding-block: 1.4rem; }
 .tools .search { margin-left: auto; }
+.criteria { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .95rem; padding-block: 1.5rem; }
+.criterion { display: grid; flex: 1 0 9rem; min-width: 0; max-width: 100%; gap: .35rem; grid-template-columns: minmax(0, 1fr); }
+.criterion.query { flex: 2 0 17rem; }
+.criterion.ordering { flex-basis: 13rem; }
+.criterion.with-mode { flex-basis: 17rem; }
+.criterion label { font-size: .86rem; overflow-wrap: anywhere; }
+.criterion input, .criterion select {
+  min-width: 0; width: 100%; min-height: 2.8rem; padding: .45rem .68rem;
+  background: #fff; border: 1px solid var(--outline); border-radius: .5rem;
+}
+.criterion-value { display: flex; align-items: stretch; }
+.criterion-value input:has(~ select) { border-radius: .5rem 0 0 .5rem; }
+.criterion-value select { width: auto; max-width: 50%; flex-shrink: 0; border-radius: 0 .5rem .5rem 0; border-left: 0; }
+.criterion-value :focus-visible { z-index: 1; }
+.criteria .actions { gap: .8rem; }
+.criteria .button { min-height: 2.8rem; }
+.criteria-hint { flex-basis: 100%; overflow-wrap: anywhere; }
+.sort-label { display: none; }
+.sort-link { display: inline-flex; align-items: baseline; gap: .4rem; color: inherit; }
+.sort-link:hover, [aria-sort] .sort-link { color: var(--blue); }
 .count { font-size: 1.1rem; font-weight: 600; }
 .count strong { color: var(--blue); margin-left: .35rem; }
 .records { width: 100%; border-collapse: collapse; line-height: 1.5; }
@@ -243,6 +263,9 @@ label small { margin-left: .45rem; }
   .account { gap: .85rem; flex-shrink: 1; }
   .records, .records tbody { display: block; }
   .records thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* The sort select stays visible. Avoid a focus stop in the clipped header. */
+  .sort-link { display: none; }
+  .sort-label { display: inline; }
   .records tr {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "select title title" "select owner status" "select actions actions";

@@ -3,6 +3,10 @@
 use nuages::{Client, prelude::*};
 use serde_json::{Value, json};
 
+#[cfg(feature = "html")]
+#[path = "admin_listing.rs"]
+mod admin_listing;
+
 const API: &str = "/api/places/{org}/stories/";
 const CUSTOM: &str = "/api/places/{org}/brief/{id}/";
 const EDITOR: &str = "district_editor";
@@ -176,6 +180,8 @@ async fn reverse(ctx: Context) -> Result<Response> {
 }
 
 pub(super) fn register(app: App) -> App {
+    #[cfg(feature = "html")]
+    let app = admin_listing::register(app);
     let resource = stories()
         .api(API)
         .search(Story::TITLE)
@@ -593,6 +599,8 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     let log = read.one(&Query::new(Edit::PREVIOUS.eq(1))).await?;
     assert_eq!(log.story.id().to_string(), id);
     read.commit().await?;
+    #[cfg(feature = "html")]
+    admin_listing::exercise(&mut user, &mut peer, a, b).await?;
     #[cfg(feature = "html")]
     pages(&mut user, a, b, id).await?;
     #[cfg(feature = "images")]

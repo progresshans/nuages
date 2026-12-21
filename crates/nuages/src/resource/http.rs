@@ -654,18 +654,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         } else {
             Default::default()
         };
-        let mask = M::fields(ctx.actor());
-        let search = self.search.filter(|field| mask.permits(field));
-        let flag = self.flag.filter(|field| mask.permits(field));
         layout["columns"] = self
             .columns(ctx.actor(), admin)
             .iter()
             .map(|f| json!({"name":self.rules.name(f),"label":self.rules.label(f)}))
             .collect::<Vec<_>>()
             .into();
-        layout["searchable"] = search.is_some().into();
-        layout["search_name"] = json!(search.map(|f| self.rules.name(f)));
-        layout["filter_name"] = json!(flag.map(|f| self.rules.name(f)));
+        let flag = self.present_listing(ctx, admin, &mut layout);
         let mut items = Vec::with_capacity(rows.items.len());
         for item in rows.items {
             let out = self.decorate(ctx, &item.row, admin, item.project(self, ctx.actor()))?;
@@ -682,34 +677,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         layout["items"] = items.into();
         layout["page"] = page.into();
-        layout["q"] = ctx.query.get("q").cloned().unwrap_or_default();
-        if let Some(flag) = flag {
-            layout["filter_value"] = ctx
-                .query
-                .get(self.rules.name(flag))
-                .cloned()
-                .unwrap_or_default();
-            if admin {
-                self.present_summary(&mut layout, ctx, flag, db).await?;
-            }
-        }
-        if let Some(flag) = flag {
-            ctx.list_language_links(&mut layout, self.rules.name(flag));
+        if admin && let Some(flag) = flag {
+            self.present_summary(&mut layout, ctx, flag, db).await?;
         }
         drop(read);
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
             layout["results"] = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
         }
-        let url = |page: u32| {
-            let p = page.to_string();
-            let pairs = ctx
-                .query
-                .iter()
-                .filter(|(k, _)| !matches!(k.as_str(), "page" | "result"))
-                .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or_default()))
-                .chain([("page", p.as_str())]);
-            format!("{}?{}", ctx.path, crate::web::encode(pairs))
-        };
+        let url = |page: u32| super::listing::url(ctx, "page", &page.to_string());
         if page > 1 {
             layout["prev_url"] = url(page - 1).into()
         }

@@ -5,6 +5,7 @@ mod command;
 #[cfg(feature = "images")]
 mod covers;
 mod http;
+mod listing;
 mod nested;
 mod organization;
 mod presentation;
@@ -150,6 +151,7 @@ pub struct Admin<M> {
     history: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
+    listing: listing::Settings,
     action: Option<Action>,
     bulk: Option<Action>,
     action_label: Option<&'static str>,
@@ -165,6 +167,7 @@ impl<M> Admin<M> {
             history: false,
             list: "admin.html",
             columns: vec![],
+            listing: listing::Settings::default(),
             action: None,
             bulk: None,
             action_label: None,
@@ -430,7 +433,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     fn query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
-        let order = self.order.unwrap_or(Order::new(M::field("id")?, true)?);
+        self.ordered_query(actor, self.order)
+    }
+
+    fn ordered_query(&self, actor: Option<&Actor>, order: Option<Order<M>>) -> Result<Query<M>> {
+        let order = order.unwrap_or(Order::new(M::field("id")?, true)?);
         if !M::fields(actor).permits(order.field()) {
             return Err(Error::Forbidden);
         }
@@ -465,6 +472,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !self.admin_writable() && (admin.action.is_some() || admin.bulk.is_some()) {
                 return Err(fail("read-only admin cannot declare actions"));
             }
+            self.validate_listing(admin)?;
             if admin.bulk.is_some() && Self::revision().is_none() {
                 return Err(fail("bulk changes require a revision"));
             }
