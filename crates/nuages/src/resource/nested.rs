@@ -190,7 +190,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
         }
-        Ok(())
+        self.expand_pickers(conn, actor, items).await
     }
 }
 

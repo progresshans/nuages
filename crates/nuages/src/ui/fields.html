@@ -25,10 +25,15 @@ id="{{ id }}" name="{{ name }}"{% if field.placeholder %} placeholder="{{ field.
   </select>
   {% elif field.widget == 'select' %}
   <select {{ attrs }}{% if field.multiple %} multiple{% endif %}>
+    {% if field.picker %}
+    {% if field.picker.keep %}<option value="keep"{% if value == 'keep' %} selected{% endif %}>{{ t("keep_current") }}</option>{% endif %}
+    <option value=""{% if not field.nullable %} disabled{% endif %}{% if value == '' %} selected{% endif %}>{{ t('empty_value' if field.nullable else 'choose_option') }}</option>
+    {% endif %}
     {% for option in field.options %}
     <option value="{{ option.value }}"{% if (field.multiple and value and option.value in value) or option.value == value %} selected{% endif %}>{{ option.label }}</option>
     {% endfor %}
   </select>
+  {% if field.picker %}{% include "picker.html" %}{% endif %}
   {% elif field.widget == 'password' %}
   <input type="password" {{ attrs }}>
   {% else %}

@@ -9,6 +9,7 @@ mod http;
 mod listing;
 mod nested;
 mod organization;
+mod picker;
 mod presentation;
 mod read;
 mod write_view;
@@ -153,6 +154,7 @@ pub struct Admin<M> {
     list: &'static str,
     columns: Vec<&'static Field>,
     listing: listing::Settings,
+    pickers: Vec<picker::Picker>,
     action: Option<Action>,
     bulk: Option<Action>,
     action_label: Option<&'static str>,
@@ -169,6 +171,7 @@ impl<M> Admin<M> {
             list: "admin.html",
             columns: vec![],
             listing: listing::Settings::default(),
+            pickers: vec![],
             action: None,
             bulk: None,
             action_label: None,
@@ -617,6 +620,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             registry.requires_accounts = true;
         }
+        self.register_pickers(registry, root)?;
         self.register_nested(registry, root)
     }
 

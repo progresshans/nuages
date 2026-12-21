@@ -61,6 +61,14 @@ impl<M> Visible<M> {
                     self.nested.get(field.name).cloned().unwrap_or(Value::Null);
                 continue;
             }
+            if resource.has_picker(field) && !self.nested.contains_key(field.name) {
+                // Hidden targets must not expose their stored key, including
+                // through a computed field or an application-owned list.
+                if field.nullable {
+                    out[resource.rules.name(field)] = Value::Null;
+                }
+                continue;
+            }
             let value = self.row.value(field);
             if field.related.is_empty() {
                 out[resource.rules.name(field)] = value;

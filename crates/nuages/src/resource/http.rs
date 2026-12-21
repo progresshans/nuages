@@ -241,8 +241,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 Err(Error::Forbidden)
             };
         }
+        let lookup = ctx.form
+            && matches!(view, View::New | View::Edit | View::Create | View::Update)
+            && !self.pickers().is_empty()
+            && ctx.query.contains_key("pick");
         let deleting = matches!(view, View::Delete) && !ctx.form;
-        if deleting {
+        if lookup {
+            if ctx.read_only {
+                input::only(&ctx.query, &["pick", "q", "page"])?;
+            } else {
+                input::only(&ctx.query, &["pick", "page"])?;
+            }
+        } else if deleting {
             input::only(
                 &ctx.query,
                 Self::revision().map(|f| self.rules.name(f)).as_slice(),
@@ -264,6 +274,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         } else {
             None
         };
+        if lookup {
+            // A search submission redisplays a draft, never a mutation.
+            return self.form(&mut ctx, id, admin, None).await;
+        }
         match view {
             View::List => self.list(&mut ctx, admin).await,
             View::History => self.history(&mut ctx, id.ok_or(Error::NotFound)?).await,
@@ -528,7 +542,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         item: &super::read::Visible<M>,
         admin: bool,
     ) -> Result<Value> {
-        let out = self.decorate(ctx, &item.row, admin, item.project(self, ctx.actor()))?;
+        let out = self.decorate(ctx, &item.row, admin, item.html(self, ctx))?;
         #[cfg(feature = "images")]
         if self.has_cover()
             && let Some(file) = self
@@ -664,7 +678,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let flag = self.present_listing(ctx, admin, &mut layout);
         let mut items = Vec::with_capacity(rows.items.len());
         for item in rows.items {
-            let out = self.decorate(ctx, &item.row, admin, item.project(self, ctx.actor()))?;
+            let out = self.decorate(ctx, &item.row, admin, item.html(self, ctx))?;
             #[cfg(feature = "images")]
             let out = if let Some(file) = covers.get(&item.row.id().object_id()) {
                 let mut out = out;
@@ -715,15 +729,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
         error: Option<&Error>,
     ) -> Result<Response> {
-        let member = self.member_snapshot(ctx, admin).await?;
+        let member = if self.pickers().is_empty() {
+            self.member_snapshot(ctx, admin).await?
+        } else {
+            Some(self.actor_snapshot(ctx, admin).await?)
+        };
         let actor = ctx.require_user()?;
         if admin && !self.manages(Some(actor)) {
             return Err(Error::Forbidden);
         }
         let mut layout = self.layout(ctx)?;
+        let mut read = if id.is_some() || !self.pickers().is_empty() {
+            Some(Read::open(ctx, member).await?)
+        } else {
+            None
+        };
         let row = if let Some(id) = id {
-            let mut read = Read::open(ctx, member).await?;
-            let db = read.connection();
+            let db = read.as_mut().ok_or(Error::Internal)?.connection();
             let visible = self.one(db, Some(actor), id).await?;
             if !visible.row.allows(actor, Action::Edit) {
                 return Err(Error::Forbidden);
@@ -751,8 +773,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         .into();
         layout["action"] = ctx.path.clone().into();
         layout["fields"] = self.form_fields(actor, row.as_ref()).into();
-        if let Some(error) = error {
+        if !ctx.read_only {
             layout["values"] = Value::Object(ctx.data.clone());
+        }
+        if !self.pickers().is_empty() {
+            let db = read.as_mut().ok_or(Error::Internal)?.connection();
+            self.picker_fields(ctx, db, &mut layout, row.is_some())
+                .await?;
+        }
+        drop(read);
+        if let Some(error) = error {
             layout["errors"] = match error {
                 Error::Validation(_) => response::fields(error, ctx.ko),
                 _ => json!([{"path":[],"code":error.code()}]),

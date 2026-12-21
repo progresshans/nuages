@@ -171,6 +171,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if !admin && self.organization.is_none() {
             return Ok(None);
         }
+        self.actor_snapshot(ctx, admin).await.map(Some)
+    }
+
+    pub(super) async fn actor_snapshot(
+        &self,
+        ctx: &mut Context,
+        admin: bool,
+    ) -> Result<Transaction> {
         ctx.require_user()?;
         let mut tx = ctx.state.transaction_for(TxMode::Snapshot, None).await?;
         let mut actor = ctx
@@ -189,7 +197,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::LoginRequired);
         };
         session.set_request_actor(actor)?;
-        Ok(Some(tx))
+        Ok(tx)
     }
 }
 

@@ -147,6 +147,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     || M::field(field.name)? != field
                     || field.kind == Kind::Document
                     || self.is_nested(field)
+                    || self.has_picker(field)
                     || !field.related.is_empty() && !field.related.contains(&"id")
                 {
                     return Err(invalid(
