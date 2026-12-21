@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn template_numbers_keep_their_type_or_exact_digits() -> Result<()> {
+    let renderer = Renderer::new(&BTreeMap::from([(
+        "amounts.html".into(),
+        "{{ page + 1 }} {{ items[0].version }} {{ rate * 2 }} {{ exact }} {{ huge }}".into(),
+    )]))?;
+    let input: Value = serde_json::from_str(
+        r#"{"page":2,"items":[{"version":9007199254740991}],"rate":1.25,"exact":0.123456789012345678901,"huge":18446744073709551616}"#,
+    )?;
+    assert_eq!(
+        renderer.render("amounts.html", &input)?,
+        "3 9007199254740991 2.5 0.123456789012345678901 18446744073709551616"
+    );
+    Ok(())
+}
+
+#[test]
 fn translated_form_keeps_error_paths_and_safe_values() -> Result<()> {
     let renderer = Renderer::new(&BTreeMap::new())?;
     let mut ctx = json!({
