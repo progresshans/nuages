@@ -64,7 +64,6 @@ pub(super) enum Target {
     Keys(Box<super::mysql_keys::Alter>),
     Transform {
         edit: Edit,
-        #[cfg(feature = "mysql")]
         column: Column,
     },
 }
@@ -281,10 +280,56 @@ impl Step {
         Some((update, check, value))
     }
 
+    // Reuse exactly the same row expression for filling and verification.
+    // Identifiers here come from both validated storage snapshots.
+    pub fn row_copy(&self, dialect: Dialect) -> Option<(String, String)> {
+        let Target::Transform {
+            edit: Edit::Copy { from, to },
+            column,
+        } = &self.target
+        else {
+            return None;
+        };
+        let table = ident(&self.table);
+        let source = ident(from);
+        let target = ident(to);
+        let expression = match column.kind {
+            Kind::Text if dialect == Dialect::MySql => {
+                format!("CAST({source} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin")
+            }
+            Kind::Text => format!("CAST({source} AS TEXT)"),
+            _ => source.clone(),
+        };
+        let update = format!("UPDATE {table} SET {target}={expression} WHERE {target} IS NULL");
+        let check = format!(
+            "SELECT id FROM {table} WHERE {source} IS NULL OR {target} IS NULL OR {target}<>{expression} LIMIT 1"
+        );
+        Some((update, check))
+    }
+
+    pub fn copy_error(&self, migration: i64, row: i64) -> Error {
+        let Target::Transform {
+            edit: Edit::Copy { from, to },
+            ..
+        } = &self.target
+        else {
+            return Error::Internal;
+        };
+        Error::Schema(format!(
+            "migration {migration} found a row copy mismatch on {} at id {row}. Reconcile {from} and {to} before retrying",
+            self.table
+        ))
+    }
+
     pub fn statements(&self, dialect: Dialect) -> impl Iterator<Item = String> {
         self.backfill(dialect)
             .into_iter()
             .flat_map(|(update, check, _)| [update, check])
+            .chain(
+                self.row_copy(dialect)
+                    .into_iter()
+                    .flat_map(|(update, check)| [update, check]),
+            )
             .chain(std::iter::once(self.sql.clone()))
     }
 
@@ -533,7 +578,6 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
     let new = ident(&column.name);
     let target = Target::Transform {
         edit: edit.clone(),
-        #[cfg(feature = "mysql")]
         column: column.clone(),
     };
     let (definition, check) = definition(dialect, t, column)?;
@@ -581,10 +625,10 @@ fn transform(dialect: Dialect, t: &Table, edit: &Edit, steps: &mut Vec<Step>) ->
             };
             steps.push(Step::new(dialect, &t.name, target, &head, &tail));
         }
-        Edit::Fill { field, .. } | Edit::FillBool { field, .. } => {
+        Edit::Fill { field, .. } | Edit::FillBool { field, .. } | Edit::Copy { to: field, .. } => {
             let pg = dialect == Dialect::Postgres;
             let ty = match column.kind {
-                Kind::Bool => "BIGINT",
+                Kind::Bool | Kind::Integer => "BIGINT",
                 _ if pg => "TEXT COLLATE \"C\"",
                 _ => "LONGTEXT COLLATE utf8mb4_0900_bin",
             };

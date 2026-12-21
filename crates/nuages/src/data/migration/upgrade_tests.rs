@@ -1,3 +1,5 @@
+pub(super) mod copy;
+
 use super::{Migrations, Upgrade};
 use crate::{
     App, Error, Project, Result,
@@ -326,6 +328,22 @@ async fn rebuilds_parent_with_children_and_replays_on_empty_database() -> Result
     let next = expanded(App::new("orders")).project(root.path())?;
     let high = expand(&pool, next.migrations()).await?;
     verify_expanded(&pool, &next, high).await?;
+    let base = || expanded(App::new("orders"));
+    let source = copy::initial(base()).project(root.path())?;
+    let high = copy::seed(&pool, &source).await?;
+    let next = copy::copied(base()).project(root.path())?;
+    copy::author(next.migrations())?;
+    db::query("CREATE VIEW report_total AS SELECT amount FROM upgrade_total")
+        .execute(&pool)
+        .await?;
+    assert!(next.migration_command("apply").await.is_err());
+    assert!(next.migration_command("status").await?.contains("pending"));
+    let saved: i64 = db::query_scalar("SELECT MIN(amount) FROM report_total")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(saved, i64::MIN);
+    db::query("DROP VIEW report_total").execute(&pool).await?;
+    copy::verify(&pool, &next, high).await?;
     pool.close().await;
     let fresh = tempfile::tempdir()?;
     std::fs::create_dir(fresh.path().join(".local"))?;

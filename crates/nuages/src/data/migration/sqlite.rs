@@ -99,6 +99,15 @@ fn rebuild(
         targets.push(ident(&column.name));
         match edits.iter().find(|edit| edit.destination() == column.name) {
             Some(Edit::Rename { from, .. }) => copies.push(ident(from)),
+            Some(Edit::Copy { from, .. }) => {
+                let source = ident(from);
+                // The same expression participates in INSERT and EXCEPT.
+                copies.push(if column.kind == crate::data::Kind::Text {
+                    format!("CAST({source} AS TEXT)")
+                } else {
+                    source
+                });
+            }
             Some(Edit::Fill { value, .. }) => {
                 copies.push("?".into());
                 values.push(value.clone());

@@ -228,6 +228,18 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             preflight(conn, batch, reverse).await?;
         }
         for (i, step) in steps.iter().enumerate() {
+            if let Some((update, check)) = step.row_copy(plan.dialect) {
+                // ADD COLUMN acquired the table lock in this transaction.
+                sqlx::query(AssertSqlSafe(update))
+                    .execute(&mut *conn)
+                    .await?;
+                if let Some(id) = sqlx::query_scalar::<_, i64>(AssertSqlSafe(check))
+                    .fetch_optional(&mut *conn)
+                    .await?
+                {
+                    return Err(step.copy_error(batch.id, id));
+                }
+            }
             if let Some((update, check, value)) = step.backfill(plan.dialect) {
                 sqlx::query(AssertSqlSafe(update))
                     .bind(value)

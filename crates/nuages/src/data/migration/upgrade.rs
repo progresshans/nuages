@@ -51,6 +51,20 @@ impl Upgrade {
         }
     }
 
+    /// Copy each existing required i64 into a new required i64 or decimal
+    /// string field, preserving the source. No default or ongoing sync is
+    /// installed. Pause writers during the migration and write both fields
+    /// on new inserts. The string must fit all signed 64-bit values.
+    pub fn copy<M: Model>(from: &str, to: &str) -> Self {
+        Self {
+            model: M::NAME,
+            edit: Edit::Copy {
+                from: from.into(),
+                to: to.into(),
+            },
+        }
+    }
+
     /// Increase the finite length limit of an unindexed text field.
     /// The old and new limits are read from the two schema snapshots.
     pub fn widen<M: Model>(field: &str) -> Self {
@@ -70,12 +84,13 @@ pub(super) enum Edit {
     Fill { field: String, value: String },
     FillBool { field: String, value: bool },
     Widen { field: String },
+    Copy { from: String, to: String },
 }
 
 impl Edit {
     pub fn destination(&self) -> &str {
         match self {
-            Self::Rename { to, .. } => to,
+            Self::Rename { to, .. } | Self::Copy { to, .. } => to,
             Self::Fill { field, .. } | Self::FillBool { field, .. } | Self::Widen { field } => {
                 field
             }
@@ -88,6 +103,13 @@ fn invalid(model: &str, reason: &str) -> Error {
 }
 
 fn ordinary<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
+    if table.indexes.iter().flatten().any(|key| key == name) {
+        return Err(invalid(&table.name, "cannot change an indexed field"));
+    }
+    non_key(table, name)
+}
+
+fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     let c = table.column(name)?;
     if !matches!(c.kind, Kind::Integer | Kind::Text | Kind::Bool)
         || c.unique
@@ -95,16 +117,11 @@ fn ordinary<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
         || c.target.is_some()
         || c.on_delete.is_some()
         || table.scope.as_deref() == Some(name)
-        || table
-            .unique
-            .iter()
-            .chain(&table.indexes)
-            .flatten()
-            .any(|key| key == name)
+        || table.unique.iter().flatten().any(|key| key == name)
     {
         return Err(invalid(
             &table.name,
-            "expected an ordinary field outside keys and indexes",
+            "expected an ordinary field outside keys",
         ));
     }
     Ok(c)
@@ -160,6 +177,33 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
             Edit::FillBool { .. } => {
                 if target.kind != Kind::Bool || target.nullable {
                     return Err(fail("a boolean fill requires a new non-null boolean field"));
+                }
+                mapped.columns.push(target.clone());
+            }
+            Edit::Copy { from, .. } => {
+                // A secondary index on the source is safe: only its value
+                // is read, and the original definition must stay identical.
+                let source = non_key(before, from)?;
+                if before.column("id")?.kind != Kind::Key
+                    || source.kind != Kind::Integer
+                    || source.nullable
+                    || source != after.column(from)?
+                {
+                    return Err(fail(
+                        "copy needs an unchanged required integer source and an integer primary key",
+                    ));
+                }
+                let lossless = match target.kind {
+                    Kind::Integer => {
+                        target.min.unwrap_or(i64::MIN) <= source.min.unwrap_or(i64::MIN)
+                    }
+                    Kind::Text => target.max_len.is_none_or(|n| n >= 20),
+                    _ => false,
+                };
+                if target.nullable || !lossless {
+                    return Err(fail(
+                        "copy needs a required integer with sufficient range or text of at least 20 characters",
+                    ));
                 }
                 mapped.columns.push(target.clone());
             }

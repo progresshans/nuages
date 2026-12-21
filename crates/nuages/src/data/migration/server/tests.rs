@@ -205,6 +205,13 @@ async fn install_race_interrupt_resume_and_detect_drift() -> Result<()> {
     let high = upgrade_tests::expand(&pool, installed.migrations()).await?;
     interrupt_transform(&pool, installed.migrations(), Stage::Organization).await?;
     upgrade_tests::verify_expanded(&pool, &installed, high).await?;
+    let expanded = || upgrade_tests::expanded(base());
+    let source = upgrade_tests::copy::initial(expanded()).project(root.path())?;
+    let high = upgrade_tests::copy::seed(&pool, &source).await?;
+    let installed = upgrade_tests::copy::copied(expanded()).project(root.path())?;
+    upgrade_tests::copy::author(installed.migrations())?;
+    interrupt_transform(&pool, installed.migrations(), Stage::Copy).await?;
+    upgrade_tests::copy::verify(&pool, &installed, high).await?;
     #[cfg(feature = "postgres")]
     #[allow(irrefutable_let_patterns)]
     if let Pool::Postgres(pg) = &pool {
@@ -335,6 +342,7 @@ fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result
 enum Stage {
     Purchase,
     Organization,
+    Copy,
 }
 
 async fn interrupt_transform(
@@ -349,6 +357,9 @@ async fn interrupt_transform(
         Pool::Postgres(p) => {
             let mut tx = p.begin().await?;
             for step in &batch.steps {
+                if let Some((update, _)) = step.row_copy(Dialect::Postgres) {
+                    sqlx::query(AssertSqlSafe(update)).execute(&mut *tx).await?;
+                }
                 if let Some((update, _, value)) = step.backfill(Dialect::Postgres) {
                     sqlx::query(AssertSqlSafe(update))
                         .bind(value)
@@ -360,9 +371,20 @@ async fn interrupt_transform(
                     .await?;
             }
             tx.rollback().await?;
+            if matches!(stage, Stage::Copy) {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM information_schema.columns
+                    WHERE table_schema=current_schema() AND table_name='upgrade_total'
+                    AND column_name IN ('amount_copy','amount_text')",
+                )
+                .fetch_one(p)
+                .await?;
+                assert_eq!(count, 0);
+            }
             sqlx::query(match stage {
                 Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
                 Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
+                Stage::Copy => "SELECT amount FROM upgrade_total",
             })
             .fetch_one(p)
             .await?;
@@ -392,6 +414,10 @@ async fn interrupt_transform(
                     .await?
                     .contains("observed=1/")
             );
+
+            if matches!(stage, Stage::Copy) {
+                return interrupt_copy(pool, migrations, &plan, batch).await;
+            }
 
             if matches!(stage, Stage::Organization) {
                 // Lose the connection at each DDL boundary. Each fresh reader
@@ -553,5 +579,103 @@ pub(in crate::data::migration) async fn interrupt_keys(
             );
         }
     }
+    Ok(())
+}
+
+#[cfg(feature = "mysql")]
+async fn interrupt_copy(
+    pool: &Pool,
+    migrations: &super::Migrations,
+    plan: &Plan,
+    batch: &super::plan::Batch,
+) -> Result<()> {
+    #[allow(irrefutable_let_patterns)]
+    let Pool::MySql(p) = pool else {
+        return Err(Error::Internal);
+    };
+    // Conflicting non-null targets must not be overwritten on resume.
+    raw(
+        pool,
+        "UPDATE upgrade_total SET amount_copy=8 WHERE amount=0",
+    )
+    .await?;
+    assert!(matches!(
+        pool.migrate(migrations, "apply").await,
+        Err(Error::Schema(_))
+    ));
+    let value: i64 = sqlx::query_scalar("SELECT amount_copy FROM upgrade_total WHERE amount=0")
+        .fetch_one(p)
+        .await?;
+    assert_eq!(value, 8);
+    let missing: i64 = sqlx::query_scalar(
+        "SELECT CAST(COUNT(*) AS SIGNED) FROM upgrade_total WHERE amount_copy IS NULL",
+    )
+    .fetch_one(p)
+    .await?;
+    assert_eq!(missing, 2);
+    raw(
+        pool,
+        "UPDATE upgrade_total SET amount_copy=NULL WHERE amount=0",
+    )
+    .await?;
+
+    // Drop the connection after data commit but before NOT NULL. A source
+    // changed in the meantime makes the committed copy stale.
+    let mut conn = p.acquire().await?;
+    conn.close_on_drop();
+    let (update, _) = batch.steps[1].row_copy(Dialect::MySql).unwrap();
+    sqlx::query(AssertSqlSafe(update))
+        .execute(&mut *conn)
+        .await?;
+    drop(conn);
+    raw(pool, "UPDATE upgrade_total SET amount=7 WHERE amount=0").await?;
+    assert!(matches!(
+        pool.migrate(migrations, "apply").await,
+        Err(Error::Schema(_))
+    ));
+    raw(pool, "UPDATE upgrade_total SET amount=0 WHERE amount=7").await?;
+
+    // Finish the DDL without the last progress record and corrupt a
+    // previously recorded destination. Finalization must recheck both.
+    let mut conn = p.acquire().await?;
+    conn.close_on_drop();
+    for (i, step) in batch.steps.iter().enumerate().skip(1) {
+        let current = super::mysql::catalog(&mut conn, plan).await?;
+        super::mysql::execute_step(&mut conn, step, &current, &current.hash()?, batch.id, i)
+            .await?;
+        if i + 1 < batch.steps.len() {
+            let current = super::mysql::catalog(&mut conn, plan).await?;
+            super::mysql::advance(&mut conn, batch.id, i + 1, false, &current).await?;
+        }
+    }
+    drop(conn);
+    raw(
+        pool,
+        "UPDATE upgrade_total SET amount_copy=9 WHERE amount=0",
+    )
+    .await?;
+    assert!(matches!(
+        pool.migrate(migrations, "apply").await,
+        Err(Error::Schema(_))
+    ));
+    raw(
+        pool,
+        "UPDATE upgrade_total SET amount_copy=0 WHERE amount=0",
+    )
+    .await?;
+    raw(
+        pool,
+        "UPDATE upgrade_total SET amount_text='00' WHERE amount=0",
+    )
+    .await?;
+    assert!(matches!(
+        pool.migrate(migrations, "apply").await,
+        Err(Error::Schema(_))
+    ));
+    raw(
+        pool,
+        "UPDATE upgrade_total SET amount_text='0' WHERE amount=0",
+    )
+    .await?;
     Ok(())
 }
