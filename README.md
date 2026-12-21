@@ -16,6 +16,8 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **행사 등록부터 예약 확정까지** · [Agenda](examples/agenda/README.md)에서 편집자가 공연을 등록하고 좌석을 예약하고 티켓을 발급한다. 같은 [예약 모델](examples/agenda/src/reservations.rs)에서 일반 폼, JSON API, 관리 화면, 권한과 감사를 연결한다. 비회원은 [공개 안내](docs/WEB.md#p6-공개-경로와-입력-선언)를 볼 수 있다. [날짜·금액·JSON·UUID](docs/DATABASES.md#p7-타입별-왕복과-호환) · [기존 테이블 변경과 복구](docs/DATABASES.md#p8-기존-테이블-변경)
 
+**두 접수대와 한 자리** · [발표 입장과 보고서](examples/agenda/README.md#발표-입장과-행사별-보고서)에서는 두 직원이 같은 발표의 마지막 자리를 접수해도 한 건만 확정된다. 같은 배지는 기존 영수증을 돌려준다. 보고서는 고유 참석자 수, 매출과 트랙별 가격 순위를 한 시점에서 읽는다. [실제 핸들러](examples/agenda/src/talks.rs) · [ORM 사용법](docs/MODELS.md#p9-복합-조회와-집계) · [저장점과 읽기 전용 스냅샷](docs/DATABASES.md#p9-트랜잭션과-취소)
+
 ## Run your first app
 
 개발에는 최신 stable Rust와 Cargo를 권장한다. 최소 지원 버전은 1.95다. 이 저장소 루트에서 실행한다. [CLI 설치 안내](crates/nuages-cli/README.md) · [기존 앱 업그레이드](docs/UPGRADING.md) 새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
@@ -103,6 +105,8 @@ pub fn app() -> App {
 ```
 
 MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up pg mysql`로 시작하고 `./db stop all`로 이 프로젝트의 서버만 종료한다. [버전 선택·접속·격리 테스트](docs/LOCAL_DEVELOPMENT.md)
+
+조회 경로만 바꿨다면 `./db verify pg mysql --queries`, 기존 인덱스 변경은 `./db verify mysql --migrations=keys`처럼 [검사 대상을 선택](docs/LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)한다. 필요한 묶음을 한 명령에 넣으면 같은 Cargo 실행에서 준비한다. 비가역 변경에 대비한 [별도 DB 복원 연습](docs/OPERATIONS.md#이전-버전으로-복원하는-연습)은 `./db rehearse sqlite`부터 실행할 수 있다.
 
 ## 어디서 시작할까
 

@@ -14,7 +14,7 @@
 | 읽기 스키마 초안 | `nuages schema init Article` | 읽을 수 있는 필드를 바탕으로 Rust 선언을 출력한다. 기존 코드를 수정하지 않는다. |
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
 | 온라인 데이터 이전 | `nuages migrations backfill plan`, `step`, `status` | [선택 열 복사](DATABASES.md#온라인-구간별-복사와-대사)와 [두 열의 합·곱](DATABASES.md#두-열로-금액-계산하기)을 구간별로 적용한 뒤 대사한다. |
-| 분기한 이력 | `nuages migrations merge ../other/migrations` | [미적용 분기의 독립 추가](DATABASES.md#분기한-추가-이력-병합)를 확인한다. `--write`로 누락된 작업만 새 파일에 기록한다. |
+| 분기한 이력 | `nuages migrations merge ../other/migrations` | [독립적인 추가](DATABASES.md#분기한-추가-이력-병합) 또는 [키·검사식 변경 한 파일](DATABASES.md#분기한-제약-변경-병합)을 검토한다. `--write`로 누락된 작업만 새 파일에 기록한다. |
 | 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL을 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
 | 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | 선택한 DB에 적용하고 이력을 확인한다. 기본은 `.local/nuages.sqlite3`다. |
 | 키·검사식 변경 복귀 | `nuages migrations plan --reverse`, `nuages migrations revert` | [검증된 역연산](DATABASES.md#되돌리기와-재개)이 있는 마지막 적용 파일 한 건을 검토하고 되돌린다. |
@@ -322,6 +322,31 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 [Agenda 앱](../examples/agenda/src/lib.rs)은 `Resource::view`로 `Route::list`와 `Route::list_page`를 등록한다. 두 핸들러 모두 `ListView<Event>`를 받는다. `ctx.param("slug")?`와 `ctx.query::<&str>("q")?`를 읽어 `ctx.objects()`에 조건을 추가한다. [공개 경로 선언](WEB.md#p6-공개-경로와-입력-선언)은 로그인 필요 여부만 바꾸며 행·필드 조건을 제거하지 않는다.
 
 직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 `schema!(Program for Event, fields(id, title, room, seats), read_only)`와 `narrow`로 승인된 항목의 네 필드만 제공한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
+
+### 직원용 보고서와 입장 처리
+
+[Agenda의 보고서](../examples/agenda/src/talks.rs)는 읽기 명령을 연 뒤 앱의 `management` 함수에서 직원 자격과 `agenda.manage`를 함께 확인한다. 다음은 해당 핸들러에서 세 가지 수치를 구하는 부분이다.
+
+```rust
+let mut cmd = management(ctx.snapshot().await?)?;
+let event = ctx.path_key::<Event>("event")?;
+let (attendees, admissions, total) = cmd
+    .aggregate(
+        &Query::new(Admission::EVENT.belongs_to(event)),
+        (
+            Admission::BADGE.count_distinct(),
+            Admission::ID.count(),
+            Admission::PAID_USD.sum(),
+        ),
+    )
+    .await?;
+```
+
+같은 명령으로 최고가 발표와 [트랙별 순위](MODELS.md#그룹별-순위)도 읽고 `cmd.commit().await?`로 마친다. 입장이 없을 때 `total`은 `None`이므로 JSON에는 `"0.00"`으로 표시한다. 페이지를 넘길 때는 수치를 새로 구한다.
+
+입장 POST는 `management(ctx.command().await?)?`로 쓰기 명령을 얻는다. [조건부 좌석 차감](MODELS.md#현재-값으로-조건부-수정하기)과 입장 영수증·감사·발송 대기 이벤트를 같은 명령으로 저장한다. 같은 배지의 영수증이 이미 있으면 잠정 차감을 롤백하고 기존 영수증을 돌려준다. [등록·접수·보고서 요청](../examples/agenda/README.md#발표-입장과-행사별-보고서)
+
+다른 업무에 응용할 때는 [관계별 묶음 조회](MODELS.md#관계별-읽기와-페이지), [여러 관계의 독립 집계](MODELS.md#여러-관계의-독립-집계), [커서 페이지](MODELS.md#커서로-다음-페이지-읽기)를 참고한다.
 
 ### P10 자동 처리를 교체하는 경계
 

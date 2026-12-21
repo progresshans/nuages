@@ -220,6 +220,8 @@ let page = tx.page(&query, 1, 10).await?;
 
 [조회 조건](../crates/nuages/src/data/query.rs)은 동등·IN·NULL·문자열 포함·참조·논리 조합·관계 EXISTS와 [순서·범위 비교](../crates/nuages/src/data/query/comparison.rs)를 제공한다. `Session::REMAINING.between(1, 5)`는 양끝을 포함한다. `lt`, `lte`, `gt`, `gte`는 값 하나를 받으며 `Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY)`는 같은 모델과 타입의 두 열을 비교한다. 선택 열의 비교에도 값 자체를 넘긴다. NULL은 `is_null()`과 `is_not_null()`로 확인한다. `ne`와 `!`는 SQL의 NULL 논리를 따른다. 저장 하한은 조회 경계값을 제한하지 않는다. [세 엔진 사용 예](../crates/nuages/tests/storage/comparisons.rs)
 
+`contains`는 대소문자를 구별한다. `icontains`는 세 DB에서 공통으로 ASCII 대문자 A~Z를 소문자와 같게 본다. 그 밖의 문자는 원래 값으로 비교한다. 두 연산 모두 `%`와 `_`를 일반 문자로 찾는다. 언어별 정렬이나 Unicode 전체의 대소문자 변환이 필요한 검색은 별도 기준을 정한다.
+
 #### 커서로 다음 페이지 읽기
 
 `tx.cursor_page(&query, &key, after, size).await?`는 OFFSET 없이 마지막 정렬값 뒤를 읽는다. 첫 요청은 `after = None`, 다음 요청은 받은 `page.next.as_deref()`를 넘긴다. `next`가 없으면 마지막 페이지다. 일반 페이지와 마찬가지로 한 행을 더 읽고 기본 키를 마지막 순서로 보완하며, NULL은 양방향 모두 마지막이다.
@@ -322,7 +324,7 @@ let page = tx.ranked_page(top, 1, 20).await?;
 - 선택 관계에서 자식만 가릴 때는 LEFT JOIN의 ON 또는 범위를 적용한 하위 쿼리에 자식 조건을 둔다. 일치하는 자식이 있는 부모만 고르면 EXISTS처럼 그 의도를 표현한다. WHERE에 자식 조건을 옮겨 보이는 부모가 사라지지 않게 한다.
 - 집계의 단위가 주문인지 주문 항목인지 정한다. 여러 다중 관계를 동시에 합칠 때는 관계별 사전 집계나 존재 조건을 쓴다. `SUM(DISTINCT 값)`은 가격이나 수량이 같은 별도 항목까지 없앤다. [실측 예제](RESEARCH.md) · [Django의 다중 집계](https://docs.djangoproject.com/en/6.1/topics/db/aggregation/#combining-multiple-aggregations)
 - OFFSET은 동시 삽입·삭제 사이에 결과가 이동할 수 있다. 피드, 부모·관계 묶음, 내보내기에서 단일 시점이 필요한지 구분한다. 커서는 정렬·필터·범위와 결합하고, 재사용 시 현재 권한을 다시 적용한다.
-- 집계 이전과 이후 조건, 다중 관계 집계, 그룹·윈도와 복잡한 하위 질의는 필요한 업무를 기준으로 확장한다. 관리자가 초안 여러 개를 승인할 때는 선택한 ID마다 같은 권한·버전·감사 명령을 적용한다. 이를 위해 미리 범용 대량 UPDATE를 구현하지 않는다.
+- 관리자가 초안 여러 개를 승인할 때는 선택한 ID마다 같은 권한·버전·감사 명령을 적용한다. `update_where`는 이 명령을 대신할 수 없다.
 - 구현하지 못한 연산은 명시적 오류로 알린다. 전체 행을 메모리로 가져와 묵시적으로 대신 계산하지 않는다.
 
 ## 5. 실제로 확인할 경계
