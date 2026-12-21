@@ -292,6 +292,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let options = self.rules.options(model);
                 let name = self.rules.name(model);
                 let f = &options.descriptor(model, false);
+                let confirmed = self.rules.inputs(create).is_some_and(|form| form.confirms(name));
                 let initial = if f.readable {
                     row.map(|m| m.value(f)).or_else(|| f.default_value())
                 } else {
@@ -313,10 +314,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 };
                 let mut field = json!({
                     "name":name, "widget":widget, "label":(f.label!=name).then_some(f.label),
-                    "initial":initial, "nullable":f.nullable, "write_only":!f.readable,
+                    "initial":initial, "nullable":f.nullable && !confirmed, "write_only":!f.readable,
                     // A browser sends blank controls explicitly. Only an
                     // omitted key lets the database supply a default.
-                    "required":!f.nullable && (f.kind!=Kind::Bool || options.required(create)),
+                    "required":confirmed || (!f.nullable && (f.kind!=Kind::Bool || options.required(create))),
                 });
                 if f.literal_default.is_some() && f.readable {
                     field["defaulted"] = true.into();
@@ -337,7 +338,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Kind::UtcDateTime => field["placeholder"] = "2027-05-03T19:30:00+09:00".into(),
                     _ => {}
                 }
-                if blank_choice(f) {
+                if blank_choice(f) && !confirmed {
                     field["blank_name"] = format!("{name}:blank").into();
                     field["blank_mode"] = if field["initial"].is_null() {
                         "null"

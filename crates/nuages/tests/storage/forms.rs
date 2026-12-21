@@ -13,7 +13,7 @@ fn booking() -> Form {
         )
         .field(Input::integer("count").min(1).required())
         .field(Input::boolean("attending").required())
-        .field(Input::text("entry").secret().required())
+        .field(Input::text("entry").secret())
         .field(Input::text("verify").confirms("entry"))
         .validate_with(|v| {
             if !v.boolean("attending")? && v.integer("count")? > 1 {
@@ -166,6 +166,10 @@ async fn the_form_post_and_json_endpoint_execute_the_same_checks() -> Result<()>
     let input = &spec["paths"]["/api/book/"]["post"]["requestBody"]["content"]["application/json"]
         ["schema"];
     assert_eq!(input, &booking().schema()?);
+    assert_eq!(input["properties"]["entry"]["writeOnly"], true);
+    for name in ["entry", "verify"] {
+        assert!(input["required"].as_array().unwrap().contains(&json!(name)));
+    }
     assert_eq!(input["properties"]["verify"]["writeOnly"], true);
     assert_eq!(input["properties"]["count"]["type"], "string");
     assert!(spec["paths"].get("/book/").is_none());
@@ -195,7 +199,15 @@ async fn the_form_post_and_json_endpoint_execute_the_same_checks() -> Result<()>
     assert_eq!(response.json()?["errors"][0]["path"], json!(["verify"]));
     #[cfg(feature = "html")]
     {
-        c.get("/book/").await?.expect_status(200);
+        let form = c.get("/book/").await?.expect_status(200);
+        let entry = form
+            .text()?
+            .split("<input ")
+            .filter_map(|input| input.split_once('>'))
+            .find(|(attrs, _)| attrs.contains("name=\"entry\""))
+            .unwrap()
+            .0;
+        assert!(entry.contains("type=\"password\"") && entry.contains(" required"));
         c.get("/reserve/").await?.expect_status(405);
         let error = c
             .post_form("/reserve/", &[("guest", "do-not-replay")])
@@ -248,6 +260,14 @@ async fn the_form_post_and_json_endpoint_execute_the_same_checks() -> Result<()>
     )
     .await?
     .expect_status(200);
+    let mut incomplete = payload.clone();
+    incomplete.as_object_mut().unwrap().remove("entry");
+    incomplete["verify"] = json!("untouched-secret");
+    let rejected = c
+        .post_json("/api/book/", incomplete)
+        .await?
+        .expect_status(422);
+    assert!(!rejected.text()?.contains("untouched-secret"));
     c.post_json("/api/book/", payload).await?.expect_status(200);
     c.post_json("/api/reserve/", json!({"guest":"Jo"}))
         .await?

@@ -135,7 +135,8 @@ impl Input {
         self.field.min = Some(min);
         self
     }
-    /// Require an exact match. Never redisplay or retain the confirmation.
+    /// Require both inputs to contain matching nonempty text. Never
+    /// redisplay or retain the confirmation.
     pub fn confirms(mut self, other: &'static str) -> Self {
         self.confirm = Some(other);
         self.secret().required()
@@ -248,6 +249,9 @@ impl Form {
     pub(crate) fn accepts(&self, name: &str) -> bool {
         self.fields.iter().any(|i| i.field.name == name)
     }
+    pub(crate) fn confirms(&self, name: &str) -> bool {
+        self.fields.iter().any(|i| i.confirm == Some(name))
+    }
     pub(crate) fn collect(
         &self,
         fields: &Fields,
@@ -322,6 +326,7 @@ impl Form {
     pub(crate) fn widgets(&self) -> impl Iterator<Item = Value> + '_ {
         self.fields.iter().map(|input| {
             let field = &input.field;
+            let confirmed = self.confirms(field.name);
             let widget = match field.kind {
                 Kind::Bool if field.nullable || input.required => "tristate",
                 Kind::Bool => "checkbox",
@@ -331,7 +336,8 @@ impl Form {
             };
             json!({
                 "name":field.name, "label":field.label,
-                "required":input.required && !field.nullable, "nullable":field.nullable,
+                "required":confirmed || (input.required && !field.nullable),
+                "nullable":field.nullable && !confirmed,
                 "widget":widget, "write_only":!field.readable
             })
         })
@@ -349,6 +355,19 @@ impl Form {
             properties.insert(f.name.into(), schema);
             if i.required {
                 required.push(f.name)
+            }
+        }
+        // A confirmation is always required, non-null, nonempty text.
+        // Its target must therefore also be present and have that shape.
+        // Resolve it after collecting both model and virtual properties:
+        // either one can be the target, in either declaration order.
+        for name in self.fields.iter().filter_map(|input| input.confirm) {
+            if !required.contains(&name) {
+                required.push(name);
+            }
+            if let Some(field) = properties.get_mut(name) {
+                field["type"] = "string".into();
+                field["minLength"] = 1.into();
             }
         }
     }
