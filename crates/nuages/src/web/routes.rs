@@ -184,6 +184,7 @@ fn route_shape(path: &str) -> Result<String> {
 
 #[derive(Default)]
 pub(crate) struct Catalog {
+    pub(crate) languages: Vec<&'static str>,
     paths: BTreeMap<String, NamedPath>,
 }
 
@@ -194,6 +195,13 @@ struct NamedPath {
 }
 
 impl Catalog {
+    pub(crate) fn language(&self, tag: &str) -> Option<&'static str> {
+        self.languages
+            .iter()
+            .copied()
+            .find(|l| l.eq_ignore_ascii_case(tag))
+    }
+
     pub(crate) fn index(&mut self, endpoints: &[Endpoint]) -> Result<()> {
         let mut shapes = BTreeMap::new();
         let mut registered = BTreeMap::new();
@@ -270,7 +278,7 @@ impl Catalog {
                 .map(|&(key, value)| Ok((key.to_owned(), value.to_owned())));
             let mut values = crate::input::fields_from(pairs, |name| contract.repeated(name))?;
             if let Some(lang) = values.remove("lang")
-                && !matches!(lang.as_str(), Some("ko" | "en"))
+                && lang.as_str().and_then(|tag| self.language(tag)).is_none()
             {
                 return Err(Error::Invalid("language"));
             }

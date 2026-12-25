@@ -325,7 +325,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let mut form = json!({
                 "id":row.id, "version":row.version, "fields":row.fields,
                 "caption":row.caption,
-                "generic":layout["generic"], "lang":ctx.language(), "kind":"change"
+                "generic":layout["generic"], "lang":layout["lang"],"locale":ctx.language(), "kind":"change"
             });
             if let Some(mut values) = selected.remove(&row.id) {
                 // Keep the submitted revision even if a newer version exists.

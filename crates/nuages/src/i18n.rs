@@ -131,12 +131,6 @@ impl Catalog {
         Ok(Self(Arc::new(languages)))
     }
 
-    pub(crate) fn lookup(&self, tag: &str) -> Option<&'static str> {
-        self.0
-            .keys()
-            .copied()
-            .find(|candidate| candidate.eq_ignore_ascii_case(tag))
-    }
     pub(crate) fn labels(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.0.iter().map(|(&tag, l)| (tag, l.texts.label.as_str()))
     }

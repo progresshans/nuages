@@ -36,17 +36,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !ctx.read_only && edit {
                 expected(&ctx.data, true, Self::revision().map(|_| "version"))?;
             }
-            for lang in ["ko", "en"] {
-                // GET searches may retain their query. Never put submitted
-                // form data in a language switch, referrer or browser history.
-                let query = ctx
-                    .query
-                    .iter()
-                    .filter(|_| ctx.read_only)
-                    .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or_default()))
-                    .chain([("lang", lang)]);
-                layout["urls"][lang] = format!("{}?{}", ctx.path, web::encode(query)).into();
-            }
+            // Language switches retain the validated picker search, never POST data.
+            ctx.language_links(layout, |_| ctx.read_only);
         }
         let mut submitted = layout.get_mut("values").and_then(Value::as_object_mut);
         for picker in self.pickers() {

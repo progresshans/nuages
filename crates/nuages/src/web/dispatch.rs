@@ -315,18 +315,7 @@ async fn prepare(
         service.is_some_and(|c| c.repeated(name))
     })?;
     let lang = query.remove("lang");
-    let registered = |name: &str| {
-        #[cfg(feature = "i18n")]
-        {
-            state.locales.lookup(name)
-        }
-        #[cfg(not(feature = "i18n"))]
-        {
-            ["ko", "en"]
-                .into_iter()
-                .find(|tag| tag.eq_ignore_ascii_case(name))
-        }
-    };
+    let registered = |name: &str| state.catalog.language(name);
     let cookie_lang = cookie(req.headers(), "nuages_lang")?;
     *language = if let Some(value) = &lang {
         value

@@ -34,11 +34,13 @@ async fn negotiation_preserves_wire_values_and_knows_the_display_timezone() -> R
     let root = tempfile::tempdir()?;
     let app=localized().api_only().route(Route::get("show","/show/",||json!({"type":"object"}),|ctx:Context|async move {
         let loc=ctx.locale();
+        let url=ctx.url_for_query("show",&[],&[("lang",ctx.language())])?;
+        assert!(ctx.url_for_query("show",&[],&[("lang","missing")]).is_err());
         let instant="2026-12-31T23:30:00Z".parse::<UtcDateTime>()?;
         let day="2026-12-31".parse::<Date>()?;
         let amount="12345.60".parse::<Decimal<12,2>>()?;
         ctx.json(json!({
-            "amount":amount,"day":day,"instant":instant,"display":loc.number(amount)?,
+            "url":url,"amount":amount,"day":day,"instant":instant,"display":loc.number(amount)?,
             "one":loc.plural("remaining",1)?,"few":loc.plural("remaining",2)?,
             "common":loc.message("common")?,"dayLabel":loc.date(day)?,
             "east":loc.instant(instant,"Asia/Seoul")?, "west":loc.instant(instant,"America/New_York")?
@@ -49,6 +51,11 @@ async fn negotiation_preserves_wire_values_and_knows_the_display_timezone() -> R
     site.migration_command("apply").await?;
     let app = site.start().await?;
     let mut browser = app.client();
+    let spec = browser.get("/openapi.json").await?.json()?;
+    assert_eq!(
+        spec["paths"]["/show/"]["get"]["parameters"][0]["schema"]["enum"],
+        json!(["ko", "en", "fr", "pl"])
+    );
     let best = browser
         .raw(
             "GET",
@@ -61,6 +68,7 @@ async fn negotiation_preserves_wire_values_and_knows_the_display_timezone() -> R
     assert_eq!(best.header("content-language"), Some("fr"));
     assert!(best.header("set-cookie").is_none());
     let fr = best.json()?;
+    assert_eq!(fr["url"], "/show/?lang=fr");
     assert_eq!(fr["display"], "12\u{202f}345,60");
     assert_eq!(fr["one"], "1 place");
     assert_eq!(fr["common"], "Tickets");

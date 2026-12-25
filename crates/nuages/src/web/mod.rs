@@ -133,24 +133,19 @@ impl Context {
 
     fn layout(&self, keep: impl Fn(&str) -> bool) -> Value {
         let url = |name: &str| self.url_for(name, &[]).ok();
-        let lang = |code| self.language_url(code, &keep);
         let layout = json!({
             "lang":if self.ko {"ko"}else{"en"},"locale":self.language(),"site":self.state.title,"generic":true,
             "user":self.actor(),"csrf":self.session().ok().map(Session::csrf),
             "urls":{"css":url("nuages_css"),"home":self.state.home,"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
               "email_change": url("page_email_change"),
-              "ko":lang("ko"),"en":lang("en")},
+              },
             "request_id":self.id,
         });
         #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         let layout = social::layout(self, layout);
-        #[cfg(feature = "i18n")]
-        let layout = {
-            let mut layout = layout;
-            self.locale_links(&mut layout, &keep);
-            layout
-        };
+        let mut layout = layout;
+        self.language_links(&mut layout, keep);
         layout
     }
 
@@ -176,21 +171,22 @@ impl Context {
         format!("{}?{}", self.path, query.finish())
     }
 
-    #[cfg(feature = "i18n")]
-    fn locale_links(&self, layout: &mut Value, keep: impl Fn(&str) -> bool) {
-        layout["languages"]=Value::Array(self.state.locales.labels().map(|(tag,label)| json!({
-            "tag":tag,"label":label,"url":self.language_url(tag,&keep),"selected":self.language()==tag
-        })).collect());
+    pub(crate) fn language_links(&self, layout: &mut Value, keep: impl Fn(&str) -> bool) {
+        for lang in ["ko", "en"] {
+            layout["urls"][lang] = self.language_url(lang, &keep).into();
+        }
+        #[cfg(feature = "i18n")]
+        {
+            layout["languages"]=Value::Array(self.state.locales.labels().map(|(tag,label)|{
+                json!({"tag":tag,"label":label,"url":self.language_url(tag,&keep),"selected":self.language()==tag})
+            }).collect());
+        }
     }
 
     /// Only called after validating this list's query. Receipt identifiers
     /// belong to a single action result, not to the chosen list criteria.
     pub(crate) fn list_language_links(&self, layout: &mut Value) {
-        #[cfg(feature = "i18n")]
-        self.locale_links(layout, |key| key != "result");
-        for lang in ["ko", "en"] {
-            layout["urls"][lang] = self.language_url(lang, |key| key != "result").into();
-        }
+        self.language_links(layout, |key| key != "result");
     }
 
     pub(crate) fn render(&self, name: &str, view: Value, status: u16) -> Result<Response> {

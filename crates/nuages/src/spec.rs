@@ -87,6 +87,7 @@ pub(crate) fn document(
     secure: bool,
     accounts: Option<&Accounts>,
     routes: &[Endpoint],
+    languages: &[&str],
 ) -> Result<Value> {
     let components = components(secure, accounts, routes);
     let mut paths = json!({});
@@ -109,7 +110,7 @@ pub(crate) fn document(
         if operation.method() != route.method {
             return Err(Error::Schema(format!("method mismatch for {}", route.name)));
         }
-        let mut description = operation.describe(route, accounts)?;
+        let mut description = operation.describe(route, accounts, languages)?;
         if let Some(service) = route.service() {
             service
                 .lifecycle
@@ -604,13 +605,18 @@ impl Operation {
         }
     }
 
-    fn describe(&self, route: &Endpoint, accounts: Option<&Accounts>) -> Result<Value> {
+    fn describe(
+        &self,
+        route: &Endpoint,
+        accounts: Option<&Accounts>,
+        languages: &[&str],
+    ) -> Result<Value> {
         let mut operation = json!({"operationId":route.name});
         let mut params = vec![parameter(
             "lang",
             "query",
             false,
-            json!({"type":"string","enum":["ko","en"]}),
+            json!({"type":"string","enum":languages}),
         )];
         for part in route.path.split('/') {
             if let Some(name) = part.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {

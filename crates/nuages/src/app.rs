@@ -571,9 +571,23 @@ impl App {
                 ))
             },
         ));
+        reg.catalog.languages = vec!["ko", "en"];
+        #[cfg(feature = "i18n")]
+        reg.catalog.languages.extend(
+            locales
+                .labels()
+                .map(|(tag, _)| tag)
+                .filter(|t| !matches!(*t, "ko" | "en")),
+        );
         reg.catalog.index(&reg.endpoints)?;
         reg.cors.validate(&reg.endpoints)?;
-        let api = spec::document(&self.title, secure, self.accounts.as_ref(), &reg.endpoints)?;
+        let api = spec::document(
+            &self.title,
+            secure,
+            self.accounts.as_ref(),
+            &reg.endpoints,
+            &reg.catalog.languages,
+        )?;
         let project = Project {
             root,
             migrations,

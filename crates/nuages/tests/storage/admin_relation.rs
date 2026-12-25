@@ -255,6 +255,19 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
         .get(&format!("{add}?pick=session&q=Alpha"))
         .await?
         .expect_status(401);
+    let search = c
+        .get(&format!("{add}?pick=session&q=Alpha"))
+        .await?
+        .expect_status(200);
+    let en = format!("{add}?pick=session&q=Alpha&lang=en");
+    assert!(
+        search
+            .text()?
+            .replace("&#x2f;", "/")
+            .replace("&amp;", "&")
+            .contains(&en)
+    );
+    c.get(&en).await?.expect_status(200);
     let first = c.get(&add).await?.expect_status(200);
     let html = first.text()?;
     assert!(html.contains("Alpha &lt;hall&gt;") && html.contains(&alpha));
