@@ -353,6 +353,8 @@ impl Run<'_> {
         samples.clear();
 
         let metrics = self.app.metrics();
+        let auth = self.app.auth()?;
+        let rejected = auth.password_capacity_rejections();
         let before = metrics.snapshot();
         let prior = metrics.database_snapshot();
         let initial = self.queries.load(Ordering::Relaxed);
@@ -363,6 +365,7 @@ impl Run<'_> {
         let queries = self.queries.load(Ordering::Relaxed) - initial;
         let pool = metrics.database_snapshot();
         let after = metrics.snapshot();
+        let rejections = auth.password_capacity_rejections() - rejected;
 
         assert_eq!(samples.len(), n);
         let mut statuses = BTreeMap::new();
@@ -384,6 +387,7 @@ impl Run<'_> {
             json!({
                 "engine":self.engine,"pool":POOL,"concurrency":width,"operation":name,"n":n,
                 "statuses":statuses,"conflicts":conflicts,"errors":errors,
+                "password_rejections":rejections,
                 "error_pct":100.0*errors as f64/n as f64,
                 "latency_us": latency(samples.iter()),
                 "success_latency_us": latency(samples.iter().filter(|s| matches!(s.response.status(), 200 | 201))),
@@ -394,6 +398,8 @@ impl Run<'_> {
             })
         );
         assert_eq!(after.responses - before.responses, n as u64);
+        // Account for every rejected login. An unrelated 503 must fail this run.
+        assert_eq!(rejections, statuses.get(&503).copied().unwrap_or(0) as u64);
         assert!(queries > 0 && pool.attempts > prior.attempts);
         assert_eq!((failed, cancelled), (0, 0));
         f.validate(&samples, width, case, &mut self.receipts)?;

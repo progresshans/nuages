@@ -19,14 +19,14 @@ MySQL 8.4는 엔진과 기능 이름에 모두 `mysql`을 쓴다. 작업 전에 
 
 ## 세 엔진에서 한 빌드 재사용하기
 
-위 검사를 다시 실행할 필요가 없다. 아래는 Mac에서 Cargo의 실행 파일 하나를 찾아 서버별로 순서대로 실행하는 방법이다. 같은 소스의 통합 검사에서 이미 필요한 기능을 켜고 만든 `agenda` 테스트 실행 파일이 있다면 그 경로를 `bin`으로 지정하고 빌드를 건너뛴다.
+위 검사를 다시 실행할 필요가 없다. 아래는 Mac에서 Cargo의 실행 파일 하나를 찾아 서버별로 순서대로 실행하는 방법이다. 같은 소스와 프로필로 이미 필요한 기능을 켜고 만든 `agenda` 테스트 실행 파일이 있다면 그 경로를 `bin`으로 지정하고 빌드를 건너뛴다.
 
 ```sh
 set -eo pipefail
 ./db status
 ./db up pg mysql
 bin=$(
-  cargo test --locked -p agenda --features postgres,mysql --test agenda --no-run --message-format=json-render-diagnostics |
+  cargo test --release --locked -p agenda --features postgres,mysql --test agenda --no-run --message-format=json-render-diagnostics |
   python3 -c '
 import json, sys
 paths = [m["executable"] for m in map(json.loads, sys.stdin)
@@ -65,6 +65,7 @@ Tokio 작업 스레드 4개와 최대 DB 연결 4개를 설정한다. 각 업무
 - `statuses`는 상태별 건수다. `errors`와 `error_pct`에는 좌석 경합의 정상 충돌만 제외한다. 충돌은 `conflicts`에 따로 센다.
 - `requests_per_sec`는 모든 응답 건수를 각 묶음의 첫 요청 시작부터 마지막 응답 완료까지 걸린 시간의 합으로 나눈 값이다. `successes_per_sec`는 200·201만 센다. 빠른 거절이 늘면 전체 처리량이 높아질 수 있다.
 - `latency_us`는 모든 응답, `success_latency_us`는 200·201 응답의 p50·p95·p99다. 요청 시작부터 응답 본문 수집까지 측정한다. JSON 응답 검증, 브라우저와 외부 HTTP 구간은 제외한다. 오름차순에서 표본 수와 백분위 비율을 곱해 올림한 순번을 쓴다. 24개 로그인 표본의 p99는 가장 느린 한 건에 해당한다.
+- `password_rejections`는 해당 구간에서 비밀번호 계산의 동시 처리와 대기 공간이 가득 차 거절된 횟수다. 이 격리된 시나리오에서는 HTTP 503 건수와 일치하는지 대조한다. 운영 중에는 다른 업무도 같은 용량을 쓰므로 개별 사용자의 로그인 결과를 식별할 수 없다.
 - `sqlx_queries`는 이 구간에서 관찰한 SQLx 쿼리 이벤트의 합이다. 네트워크 왕복과 일대일로 대응하지 않는다. `db_wait_us`는 연결 획득 시간의 합이며 동시에 발생한 대기는 겹칠 수 있다. `db_acquires`로 나누면 평균 획득 시간이다. SQL 실행과 행 잠금은 여기에 포함되지 않는다.
 
 이 검사는 고정한 소규모 데이터에서의 짧은 동시 요청 비교다. 작업별 요청 사이의 간격, 외부 전송, 실제 혼합 부하, 긴 시간의 메모리 변화나 운영 용량은 별도 환경에서 확인한다. 드라이버 교체 판단에는 [같은 조건의 반복 측정](DELIVERY.md#6-성능-조사는-병목이-있을-때-선택한다)이 필요하다.
