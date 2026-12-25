@@ -109,6 +109,13 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 
 `verify`는 필요한 드라이버를 켜고 Cargo가 출력한 실제 실행 파일을 사용한다. DB별로 같은 Board와 Shop 앱을 실행해 이력 적용·업그레이드, 관계·조회, 계정·권한·동시 편집, 감사·알림, 첨부 교체와 재시작을 확인한다. 서버의 동시 설치·중단 복구는 별도의 임시 DB로 격리한다. 하나의 엔진만 확인하려면 `./db verify mysql`처럼 사용한다. 업무 변경에는 `./db verify pg mysql --shop`, 행사 앱의 타입별 저장 변경에는 `./db verify sqlite pg mysql --types`, 조건·연관 조회에는 `./db verify sqlite pg mysql --queries`, 저장 이력 변경에는 `./db verify mysql --migrations`처럼 대상을 좁힐 수 있다. 이 명령은 프로젝트 루트에서 DB를 지우거나 개발 계정을 덮어쓰지 않는다.
 
+### 작업·파일·캐시 검사 선택
+
+로컬 앱은 SQLite와 프로세스 안의 워커·메일함, 로컬 파일만으로 시작할 수 있다. [Agenda 전달 예제](../examples/agenda/README.md#첨부와-확정-메일)는 `cargo test --locked -p agenda --features delivery --test delivery`로 실행한다. 실제 전송이 필요한 경우에만 [격리된 SMTP 수신기](MAIL.md#검증-범위)를 사용한다.
+
+- 저장소 루트에서 작업 선점은 `./db verify pg --tasks`, 문서 연결은 `./db verify mysql --files`, 캐시 세대는 `./db verify pg mysql --cache`로 선택한다. 공통 저장 경계를 함께 바꿨을 때는 `./db verify pg mysql --tasks --files --cache` 한 번으로 필요한 기능과 실행 파일을 준비한다. 각 시나리오는 별도 DB에서 실행한다.
+- 이 명령의 파일과 캐시는 로컬 공급자를 사용한다. [S3](FILES.md#용량과-공급자-선택)와 [Redis 호환 서버](CACHE.md#redis-호환-저장소)는 해당 프로토콜 검사를 선택했을 때만 필요하다. 테스트 전용 버킷·저장소와 외부 중계가 꺼진 수신기를 루프백에 격리한다. 앱의 운영 접속 정보는 사용하지 않는다.
+
 ### 마이그레이션 검사 선택
 
 마이그레이션의 한 동작만 바꾸면 더 짧은 이력으로 해당 시나리오를 실행할 수 있다. 예를 들어 `./db verify sqlite pg mysql --migrations=keys --migrations=checks`는 두 묶음을 한 번 빌드하고 각각 별도 임시 DB에서 확인한다. 서버별로 병렬 실행하며, 같은 서버에서는 순서대로 실행한다.

@@ -19,7 +19,10 @@
 | 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
 | CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new` |
 | 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --features sqlite --test flows` |
-| React의 요청과 충돌 처리 | `examples/react`에서 처음 한 번 `npm ci` 후 `npm test`. 묶음이 달라지면 `npm run build` |
+| 예약·첨부·발송 | `cargo test --locked -p agenda --features delivery --test delivery`. SMTP 전송·인증 링크만 바꿨다면 [메일 검사](MAIL.md#검증-범위) |
+| 작업·문서·캐시 저장 | SQLite에서 필요한 것만 선택한다. 예를 들어 `cargo test --locked -p nuages --features files,cache --test storage -- tasks:: attachments:: cache::`. [서버 DB와 실제 공급자](LOCAL_DEVELOPMENT.md#작업파일캐시-검사-선택)는 해당 경계가 바뀔 때만 추가한다. |
+| 언어·숫자·날짜 표시 | `cargo test --locked -p nuages --features i18n --test storage i18n::` |
+| React의 요청과 충돌 처리 | `examples/react`에서 처음 한 번 `npm ci` 후 `npm test`. 계약 변경은 [실제 Board 명세 대조](../examples/react/README.md), 묶음 변경은 `npm run build` |
 | 앱과 공유 API의 통합 | `cargo test --locked --workspace` |
 
 계정·관리 화면은 바뀐 위험에 따라 아래에서 고른다. 모든 PR에서 실행할 목록으로 사용하지 않는다.
@@ -65,7 +68,8 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 | P10 입력·뷰와 P11 신원 | 추가 입력과 위젯, 직접 작성한 뷰, 명세, 계정·조직·감사 | 행·필드 권한을 좁히는 공통 명령에 자동·직접 뷰를 연결한다. 새 키를 쓰는 계정만 P7·P8 결과가 필요하다. |
 | P11 소셜 가입과 복구 | 제공자의 연락처 판정, 가입 폼·로그인 수단 화면, 인증과 복구 저장 경로를 나눈다. | 세션 교체·본인 확인·마지막 수단 보호는 공통 계정 서비스에서 결정한다. 제공자별로 새 빌드를 반복하지 않고 같은 실행 파일로 엔진별 경합을 확인한다. |
 | P12 관리자 | 검색과 표시·이력, 관계 폼, 일괄 작업 | 표시 준비는 독립적으로 한다. 실제 조직별 변경은 P9 조회, P10 폼, P11 권한과 통합한다. |
-| P13 공급자와 P14 운영 | 로컬 파일·메일·작업·캐시, 번역, 패키지 소비 앱과 복원 시나리오 | 공급자별로 실패와 재시도를 확인한다. 호환성·성능 결과는 실제 후보가 정해졌을 때만 확정한다. |
+| P13 공급자와 화면 | 첨부, 워커, 메일 전송기, 캐시, 언어 표시, React 호출 코드를 독립적으로 다룬다. | 작업의 입력·전달 결과와 첨부 권한을 먼저 맞춘다. 등록·이력·잠금 파일은 한 곳에서 통합하고 Agenda에서 확정과 실패를 한 번씩 확인한다. |
+| P14 운영 | 소비 앱 설치·이전, 장애 복구, 부하 측정과 지원 정책 | 같은 후보를 사용하고 측정 환경을 기록한다. 공급자별 시험과 패키지 검사를 매 PR의 필수 조합으로 옮기지 않는다. |
 
 각 작업은 변경한 동작과 소유 파일, 실행한 검사, 합칠 때만 확인할 부분을 간단히 전달한다. 기존 PR 설명이나 작업 대화를 활용한다. 별도 상태 파일·감사 일지·사전 설계 승인 절차를 만들지 않는다.
 
