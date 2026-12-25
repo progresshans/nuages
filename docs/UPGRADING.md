@@ -148,7 +148,14 @@ Board의 기존 `.notify(...)`와 `nuages jobs`, 대표 이미지·개발용 복
 
 ## P14 이전 안내의 기준
 
-다음 호환성 검토는 실제로 달라지는 항목만 다룬다.
+[지원과 호환성](SUPPORT.md)에서 변경한 경계만 대조한다. P13의 기본 Board에서 P14로 다음과 같이 이전했다.
+
+1. 구버전 프로젝트의 소스와 `Cargo.lock`, `migrations/`, DB와 미디어를 같은 시점에 보관한다. 기존 앱의 `describe` 결과도 저장한다.
+2. [새 소스 묶음](PACKAGING.md)을 별도 디렉터리에 풀고 `Cargo.toml`의 `nuages` 경로만 해당 묶음의 `crates/nuages`로 바꾼다. Git 의존성에서 이전할 때는 `git`과 `rev`를 제거한다. Cargo 기능은 보존한다. `nuages check`와 `nuages describe`로 설정·의존성 출처·기존 API를 확인한다.
+3. `nuages migrations status`와 `nuages migrations plan`으로 적용된 이력과 예정된 SQL을 확인한다. P14의 추가 관측 메서드와 종료 설정은 새 테이블이 필요 없다. 기존 Board에서 추가 이력과 DDL은 없었고 이전과 같은 OpenAPI 문서를 얻었다. 기존 `Metrics::snapshot()`은 HTTP 통계 필드를 유지한다.
+4. [이전 앱과 신규 앱 병행 검사](RELEASE.md#p14-개발판-검토)처럼 두 버전이 같은 저장 상태를 읽고 쓸 수 있음을 확인한 경우에만 트래픽을 순차 전환한다. 앱의 자체 스키마·작업 형식과 외부 연동 변경은 따로 검토한다.
+
+### 이후 변경 안내에 포함할 내용
 
 - Rust 공개 타입·매크로·Cargo 기능과 CLI의 변경은 기존 소비 앱에서 진단과 대체 호출을 확인한다. 새로 생성한 앱과 이전 앱의 업그레이드를 별도로 확인한다.
 - 폼 필드의 의미·템플릿·URL·JSON·OpenAPI가 바뀌면 기존 사용자 입력과 외부 클라이언트가 받는 값을 비교한다. 기존 인증 라우트의 접근 범위가 넓어지지 않게 한다.

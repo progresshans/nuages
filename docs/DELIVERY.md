@@ -17,7 +17,9 @@
 | 행사 앱의 타입별 저장·폼·API | `cargo test --locked -p agenda --test agenda portable::` 또는 DB 간 차이가 있으면 `./db verify sqlite pg mysql --types` |
 | 독립 서비스의 경로·조회 인자 | `cargo test --locked -p nuages --test storage routes::` |
 | 다른 앱의 정책과 관계 조회 횟수 | `cargo test --locked -p nuages --all-features --test custom_app` |
-| CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new` |
+| CLI 생성·인자 전달 | `cargo test --locked -p nuages-cli --test new`. 매크로 옵션과 위치 진단만 바뀌면 `cargo test --locked -p nuages-derive --lib` |
+| 운영 지표·종료 | `cargo test --locked -p nuages --lib operations::`. 풀 포화 응답은 `cargo test --locked -p nuages --test storage readiness_observes_pool_starvation` |
+| 설치·복원·부하 | 바뀐 부분에 맞춰 [소스 패키지](PACKAGING.md), [이전 앱 복구](RECOVERY.md), [최적화 측정](LOAD.md) 중 선택한다. 일상 PR의 기본 검사는 아니다. |
 | 화면·이미지가 없는 앱 | `cargo test --locked -p board --no-default-features --features sqlite --test flows` |
 | 예약·첨부·발송 | `cargo test --locked -p agenda --features delivery --test delivery`. SMTP 전송·인증 링크만 바꿨다면 [메일 검사](MAIL.md#검증-범위) |
 | 작업·문서·캐시 저장 | SQLite에서 필요한 것만 선택한다. 예를 들어 `cargo test --locked -p nuages --features files,cache --test storage -- tasks:: attachments:: cache::`. [서버 DB와 실제 공급자](LOCAL_DEVELOPMENT.md#작업파일캐시-검사-선택)는 해당 경계가 바뀔 때만 추가한다. |
@@ -35,7 +37,7 @@
 
 `./db verify sqlite pg mysql --workload`는 Shop에서 한 품목과 20품목의 주문·재전송, 첫 페이지의 주문 한 건과 20건을 같은 연결 수로 비교한다. 쿼리와 요청 시간은 개별 요청을 기준으로 기록한다. 이 선택 검사는 일반 개발이나 DB 이식성 검사의 선행 조건이 아니다.
 
-P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모듈로 묶었다. Cargo 메타데이터의 통합 테스트 대상이 9개에서 4개로 줄었다. 개별 사례는 모듈 필터로 실행한다. SQL 횟수를 관측하는 앱은 다른 테스트의 이벤트와 섞이지 않게 별도 실행 파일에 둔다. 이 수치는 링크 대상 수의 변화다. 원격 대기 시간이나 절감률은 아직 측정하지 않았다.
+P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모듈로 묶었다. Cargo 메타데이터의 통합 테스트 대상이 9개에서 4개로 줄었다. 개별 사례는 모듈 필터로 실행한다. SQL 횟수를 관측할 때는 다른 테스트의 이벤트와 섞이지 않게 해당 사례만 별도 프로세스로 실행한다. [Agenda 부하 측정](LOAD.md)은 기존 실행 파일의 한 검사만 선택한다. 이 수치는 링크 대상 수의 변화다. 원격 대기 시간이나 절감률은 아직 측정하지 않았다.
 
 실제 생성 앱은 독립된 Cargo 작업 공간이다. 같은 앱에서 명령을 반복할 때 빌드 캐시를 유지한다. 템플릿이나 CLI 전달 방식이 바뀌었으면 새 앱 하나를 생성해 실제 호출까지 확인한다. 매 변경마다 새 프로젝트·캐시·데이터베이스를 전부 만들지 않는다.
 

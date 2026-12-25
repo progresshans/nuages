@@ -8,11 +8,13 @@ Nuages is an independent, open-source web framework for Rust. Start with a Rust 
 
 Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust 풀스택 웹 프레임워크**다. Rust 구조체에 필드와 관계를 한 번 정의하고, 같은 모델에 폼과 API, 관리 화면을 연결한다. 앱이 커지면 필요한 화면이나 동작만 직접 작성할 수 있도록 설계한다.
 
-**Development preview · 0.1.0-dev** · Run Agenda, Board and Shop on SQLite, PostgreSQL or MySQL from this checkout. The Rust API and migration format are still evolving. No crates.io release is available.
+**Development preview · 0.1.0-dev** · Run Agenda, Board and Shop on SQLite, PostgreSQL or MySQL. Use a [source bundle or pinned Git revision](docs/PACKAGING.md). The Rust API and migration format are still evolving. No crates.io release is available.
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [검증한 환경](docs/RELEASE.md) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p14-개발판-검토) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p14-이전-안내의-기준) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
 
 **행사 등록부터 예약 확정까지** · [Agenda](examples/agenda/README.md)에서 편집자가 공연을 등록하고 좌석을 예약하고 티켓을 발급한다. 같은 [예약 모델](examples/agenda/src/reservations.rs)에서 일반 폼, JSON API, 관리 화면, 권한과 감사를 연결한다. 비회원은 [공개 안내](docs/WEB.md#p6-공개-경로와-입력-선언)를 볼 수 있다. [날짜·금액·JSON·UUID](docs/DATABASES.md#p7-타입별-왕복과-호환) · [기존 테이블 변경과 복구](docs/DATABASES.md#p8-기존-테이블-변경)
 

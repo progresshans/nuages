@@ -70,6 +70,12 @@ Google과 Microsoft는 같은 `openidconnect`와 `oauth2 5.0.0`을 공유한다.
 
 재배포 시 `aws-lc-rs`와 `aws-lc-sys`의 복합 조건과 포함된 원본 고지, `xxhash-rust`의 BSL-1.0, `webpki-root-certs`의 CDLA-Permissive-2.0도 실제 포함 여부에 따라 확인한다. [기존 목록](reference/dependency-licenses.csv)은 P5 기준으로 보존한다.
 
+## P14 소스 묶음과 고지
+
+P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c6fd3378fef8de42eca9a003d830/Cargo.lock)과 비교해 외부 패키지의 이름·버전·출처·체크섬은 유지됐다. Agenda의 개발 의존성에 기존 `tracing`과 `tracing-subscriber`를 직접 연결했다. [새 잠금 파일](../Cargo.lock)의 SHA-256은 `0752073c0a0fbda6cd6a0bc9d241131a8f640b88cbf939b130ff2ab5917c7ce2`다.
+
+[패키지 도구](PACKAGING.md)로 작성한 `source.json`을 기준으로 레지스트리 패키지 418개 전부의 원본 아카이브를 SHA-256으로 대조하고 Git 원본 한 개의 실제 커밋을 확인했다. 모든 항목에 라이선스 선언이 있었다. 이 목록은 선택 기능과 개발 의존성도 포함한다. 개별 실행 파일의 링크 결과·필수 고지 원문이나 최신 보안 공지 전체를 대체하지 않는다. JS 패키지는 [React 예제의 잠금 파일](../examples/react/package-lock.json)을 기준으로 구분한다.
+
 ## 검사 범위와 갱신 방법
 
 아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.

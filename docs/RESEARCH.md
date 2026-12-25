@@ -38,6 +38,19 @@ API 비교에서는 [DRF ModelSerializer](https://www.django-rest-framework.org/
 
 **운영과 확장 비교** · [Django 미들웨어](https://docs.djangoproject.com/en/6.1/topics/http/middleware/), [폼 검증](https://docs.djangoproject.com/en/6.1/ref/forms/validation/), [정적 파일 수집](https://docs.djangoproject.com/en/6.1/ref/contrib/staticfiles/), [번역](https://docs.djangoproject.com/en/6.1/topics/i18n/translation/)은 P10~P13에서 사용자 앱이 교체할 부분을 판단하는 참고 사례다. [파일 저장소](https://docs.djangoproject.com/en/6.1/ref/files/storage/), [메일](https://docs.djangoproject.com/en/6.1/topics/email/)과 [캐시](https://docs.djangoproject.com/en/6.1/topics/cache/)는 제공자 선택 방식이 다르다. Nuages는 [P13](ROADMAP.md#p13-파일과-비동기-작업)에서 일반 문서용 S3, SMTP, Redis 호환 캐시를 선택할 수 있다. 공급자 지원 범위와 데이터 전환은 제품별로 확인한다. [배포 검사](https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/)와 [지원 기간 안내](https://www.djangoproject.com/download/#supported-versions)는 P14에서 확인할 운영 경험으로 남긴다. [다중 DB](https://docs.djangoproject.com/en/6.1/topics/db/multi-db/)처럼 현재 채택하지 않은 기능은 비교표에 있더라도 필수 검증으로 확대하지 않는다.
 
+### P14에서 다시 본 구현 범위
+
+위 표는 P5 당시 비교다. 같은 업무에 대해 현재 선택할 수 있는 공개 API와 제약을 다시 나눴다. P6~P13에서 구현한 동작은 각 단계의 사례를 참조한다. 모든 Django 검사나 생태계 패키지를 다시 실행한 결과는 아니다.
+
+| 업무 | 현재 지원 | 남은 범위 |
+| --- | --- | --- |
+| 모델·계정 | [날짜·소수점·JSON·UUID](DATABASES.md#p7-타입별-왕복과-호환), [공개 계정 키 전환](UPGRADING.md#공개-계정-키를-바꾸는-앱) | 임의의 계정 열과 관계 구성, 범용 복합 기본 키 |
+| 입력·관리자 | [빈 값 구분](MODELS.md#p6-선택-입력의-저장-의미), [일괄 작업과 인라인](WEB.md#p12-조직별-관리자), 역할별 조회·쓰기 | 관계 인라인은 부모 아래 한 단계다. 임의 깊이의 중첩 쓰기는 별도 결정이다. |
+| 조회·쓰기 | [관계 묶음 조회와 집계](MODELS.md#p9-복합-조회와-집계), 순위·조건부 갱신과 [예약 경쟁](LOAD.md) | 일반 SQL의 모든 표현을 지원하지 않는다. 다중 DB 연결과 분산 트랜잭션은 별도 수요를 검토한다. |
+| 이전·복구 | [열과 제약 변경, 이력 병합](DATABASES.md#p8-기존-테이블-변경), [복원본 대조](RECOVERY.md) | 역연산이 있는 변경만 되돌린다. 모든 변경의 무중단 적용이나 자동 롤백을 보장하지 않는다. |
+| 공개 화면·별도 앱 | [직접 만든 뷰](API.md#p10-자동-처리를-교체하는-경계), [도서 예제](../examples/books/README.md), [Board 클라이언트](../examples/react/README.md) | 클라이언트 생성은 선택한 작업에 한정된다. 일반 SDK와 SSR·HMR 통합은 보류한다. |
+| 운영 지원 | [개발판 설치와 업그레이드](RELEASE.md#p14-개발판-검토), [지원 기준](SUPPORT.md) | 공개 레지스트리 설치와 장기 지원, 실서비스별 장기 부하와 장애 대응은 미확정이다. |
+
 ## 1. 검증 비용을 줄여야 하는 이유
 
 GoDj의 [실행 기록](https://github.com/progresshans/godj/blob/d459e187347b20f1722197c673e9ed84f5360ca2/docs/status/TEST_EVIDENCE.md#L797-L811)과 [이전 행렬](https://github.com/progresshans/godj/blob/d459e187347b20f1722197c673e9ed84f5360ca2/docs/status/TEST_EVIDENCE.md#L862-L870)에서 확인한 사례다. 소스와 분담 방식이 바뀐 과거 실행이므로 동일 조건의 전후 속도 비교로 쓰지 않는다.
