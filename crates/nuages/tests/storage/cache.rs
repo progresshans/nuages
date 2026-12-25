@@ -18,6 +18,13 @@ struct Counters {
     access: AtomicBool,
 }
 
+// A mixed-case reserved word requires the same quoting as auth and migrations.
+struct Reader;
+impl Entity for Reader {
+    const TABLE: &'static str = "Order";
+    const COLUMNS: &'static [&'static str] = &["id", "username"];
+}
+
 fn definition(cache: Cache, counts: Arc<Counters>) -> App {
     let report = Route::get(
         "reports",
@@ -55,7 +62,7 @@ fn definition(cache: Cache, counts: Arc<Counters>) -> App {
     App::new("Cache")
         .api_only()
         .commands()
-        .accounts(Accounts::username())
+        .accounts(Accounts::username().user_model::<Reader>())
         .cache(cache)
         .route(report)
 }
@@ -88,7 +95,7 @@ async fn exercise(database: Option<&str>, cache: Cache) -> Result<()> {
     let password = UuidKey::<()>::new_v4()?.to_string();
     let auth = app.auth()?;
     let user = auth.create_user("First", &password).await?;
-    let principal = user.key_for::<User>().unwrap();
+    let principal = user.key_for::<Reader>().unwrap();
     auth.create_user("Second", &password).await?;
     let mut one = sign_in(&app, "First", &password).await?;
     let mut two = sign_in(&app, "Second", &password).await?;

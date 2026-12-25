@@ -222,20 +222,20 @@ impl Command {
         }
         let shared =
             if let (Some(ttl), Some(cache)) = (key.ttl, self.runtime_for_cache().cache.clone()) {
-                let account = self
+                let auth = self
                     .runtime_for_cache()
                     .auth
                     .as_ref()
-                    .ok_or(Error::LoginRequired)?
-                    .config()
-                    .principal_table();
+                    .ok_or(Error::LoginRequired)?;
+                let account = auth.config().principal_table();
                 let id = self.actor().id;
                 // A stale reader may publish after a writer commits. Its old
                 // generation is unreachable by snapshots opened after the commit.
                 let (auth_version, generation) = db::query_as::<(i64, i64)>(format!(
                     "SELECT auth_version, COALESCE((
                     SELECT generation FROM nuages_cache_generation WHERE cache_key = ?
-                 ),0) FROM {account} WHERE id = ? AND active = 1"
+                 ),0) FROM {} WHERE id = ? AND active = 1",
+                    auth.principal_sql_name()
                 ))
                 .bind(hash(&key.resource)?.as_slice())
                 .bind(id)
