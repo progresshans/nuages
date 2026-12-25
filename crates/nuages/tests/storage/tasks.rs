@@ -3,6 +3,7 @@ use nuages::{
     prelude::*,
     tasks::{
         Missed, Outcome, Resolution, Retry, Schedule, State, Task, TaskContext, TaskInput, TaskKey,
+        Tasks,
     },
 };
 use serde_json::json;
@@ -410,15 +411,31 @@ async fn run(url: Option<String>) -> Result<()> {
     let app = project.start().await?;
     let peer = project.start().await?;
     let (a, b) = (app.tasks(), peer.tasks());
-    let (left, right) = tokio::join!(a.run_one(), b.run_one());
-    assert_ne!(left?, right?);
-    assert_eq!(a.get(&id).await?.state, State::Done);
-    assert_eq!(a.history(&id).await?.len(), 3);
+    concurrent_claim(&a, &b, &id).await?;
     reconcile(&app, &actor, company).await?;
     resource(&app, &actor, &password, company).await?;
+    daily_schedule(&a, &b, &other.tasks()).await?;
+    standalone_jobs(&a, &b).await?;
+    other.close().await;
+    peer.close().await;
+    app.close().await;
+    Ok(())
+}
+
+// Isolate the three joins so their debug polling frames don't overlap
+// with the command, resource and scheduler calls on one thread's stack.
+async fn concurrent_claim(a: &Tasks, b: &Tasks, id: &str) -> Result<()> {
+    let (left, right) = tokio::join!(a.run_one(), b.run_one());
+    assert_ne!(left?, right?);
+    assert_eq!(a.get(id).await?.state, State::Done);
+    assert_eq!(a.history(id).await?.len(), 3);
+    Ok(())
+}
+
+async fn daily_schedule(a: &Tasks, b: &Tasks, other: &Tasks) -> Result<()> {
     let (left, right) = tokio::join!(a.schedule_due(), b.schedule_due());
     assert_eq!(left? + right?, 1);
-    assert_eq!(other.tasks().schedule_due().await?, 0);
+    assert_eq!(other.schedule_due().await?, 0);
     assert!(a.run_one().await?);
     assert!(!b.run_one().await?);
     assert_eq!(
@@ -429,6 +446,10 @@ async fn run(url: Option<String>) -> Result<()> {
             .count(),
         1
     );
+    Ok(())
+}
+
+async fn standalone_jobs(a: &Tasks, b: &Tasks) -> Result<()> {
     let later = "2100-01-01T00:00:00.500Z".parse::<UtcDateTime>()?;
     let (lhs, rhs) = tokio::join!(
         a.enqueue_at(DAILY, "archive-1", later),
@@ -452,9 +473,6 @@ async fn run(url: Option<String>) -> Result<()> {
     assert_eq!((pending.queued, pending.due), (1, 0));
     assert!(pending.oldest_due_secs.is_none());
     assert!(!b.run_one().await?);
-    other.close().await;
-    peer.close().await;
-    app.close().await;
     Ok(())
 }
 
