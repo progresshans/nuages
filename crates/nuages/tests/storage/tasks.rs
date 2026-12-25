@@ -426,6 +426,26 @@ async fn run(url: Option<String>) -> Result<()> {
             .count(),
         1
     );
+    let later = "2100-01-01T00:00:00.500Z".parse::<UtcDateTime>()?;
+    let (lhs, rhs) = tokio::join!(
+        a.enqueue_at(DAILY, "archive-1", later),
+        b.enqueue_at(DAILY, "archive-1", later)
+    );
+    let scheduled = lhs?;
+    assert_eq!(scheduled, rhs?);
+    assert_eq!(a.get(&scheduled).await?.ready_at, 4102444801);
+    assert!(matches!(
+        a.enqueue(DAILY, "archive-1").await,
+        Err(Error::Conflict("task_identity_conflict"))
+    ));
+    a.stop(&a.get(&scheduled).await?).await?;
+    b.replay(&b.get(&scheduled).await?).await?;
+    assert!(!a.run_one().await?);
+    let immediate = a.enqueue(DAILY, "archive-2").await?;
+    assert!(b.run_one().await?);
+    assert_eq!(a.get(&immediate).await?.state, State::Done);
+    assert_eq!(b.enqueue(DAILY, "archive-2").await?, immediate);
+    assert!(!b.run_one().await?);
     other.close().await;
     peer.close().await;
     app.close().await;

@@ -1,6 +1,6 @@
 use super::{Envelope, Registry, Request, Task, TaskInput, TaskKey, Tasks};
 use crate::{
-    Error, Result, UuidKey,
+    Error, Result, UtcDateTime, UuidKey,
     auth::Actor,
     data::{Model, Transaction},
     db::{self, Conn, Dialect, Pool, Row},
@@ -157,12 +157,31 @@ impl Registry {
     }
 }
 
+impl TaskInput {
+    // The database compares whole Unix seconds. Round up to ensure the
+    // worker never takes a fractional-second appointment early.
+    fn earliest(&self) -> Option<i64> {
+        let Self::Job {
+            not_before: Some(at),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let micros = at.raw();
+        Some(micros.div_euclid(1_000_000) + i64::from(micros.rem_euclid(1_000_000) != 0))
+    }
+}
+
 impl Task {
     pub(super) async fn insert(&self, conn: &mut Conn, payload: Envelope) -> Result<String> {
         // A different request or handler version must not duplicate an
         // already recorded fact. Check the principal and binding as well
         // before allowing the caller to reuse the original receipt.
         let identity = match &payload.input {
+            TaskInput::Job { reference, .. } => {
+                serde_json::to_vec(&("job", self.key.name, reference))?
+            }
             TaskInput::Schedule { name, date, .. } => {
                 serde_json::to_vec(&("schedule", name, date))?
             }
@@ -178,12 +197,13 @@ impl Task {
         let id = UuidKey::<()>::new_v4()?.to_string();
         db::query(format!(
             "INSERT INTO nuages_task(id,event_key,route,payload,status,ready_at,created_at)
-             VALUES(?,?,?,?,'queued',{now},{now}) {conflict}"
+             VALUES(?,?,?,?,'queued',COALESCE(?,{now}),{now}) {conflict}"
         ))
         .bind(&id)
         .bind(event_key.as_slice())
         .bind(self.route()?)
         .bind(serde_json::to_string(&payload)?)
+        .bind(payload.input.earliest())
         .execute(&mut *conn)
         .await?;
         let (saved, original) = db::query_as::<(String, String)>(format!(
@@ -233,6 +253,56 @@ async fn append(
 }
 
 impl Tasks {
+    /// Queue a trusted, model-independent job. The stable business reference
+    /// must not contain user input, credentials or a serialized request.
+    /// When part of a business write use [crate::Command::enqueue] instead.
+    pub async fn enqueue(&self, key: TaskKey, reference: &str) -> Result<String> {
+        self.submit(key, reference, None).await
+    }
+
+    /// Queue a one-off job for an absolute time. Concurrent duplicates
+    /// return the original receipt. Reusing the same reference with a
+    /// different time conflicts; use a fresh reference for a new occurrence.
+    pub async fn enqueue_at(
+        &self,
+        key: TaskKey,
+        reference: &str,
+        at: UtcDateTime,
+    ) -> Result<String> {
+        self.submit(key, reference, Some(at)).await
+    }
+
+    async fn submit(
+        &self,
+        key: TaskKey,
+        reference: &str,
+        not_before: Option<UtcDateTime>,
+    ) -> Result<String> {
+        if reference.is_empty()
+            || reference.trim() != reference
+            || reference.chars().any(char::is_control)
+        {
+            return Err(Error::Invalid("job reference"));
+        }
+        let task = self.0.tasks.handler(key)?;
+        let mut tx = self.0.pool.begin_write().await?;
+        let input = TaskInput::Job {
+            reference: reference.to_owned(),
+            not_before,
+        };
+        let id = task
+            .insert(
+                &mut tx,
+                Envelope {
+                    input,
+                    request: None,
+                },
+            )
+            .await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        Ok(id)
+    }
+
     /// List all task states, including earlier input versions without a
     /// current worker. Only expose this information to trusted operators.
     pub async fn list(&self) -> Result<Vec<TaskRecord>> {
@@ -322,8 +392,19 @@ impl Tasks {
         let generation = record.generation.checked_add(1).ok_or(Error::Storage)?;
         let mut tx = self.0.pool.begin_write().await?;
         let now = tx.dialect().now();
+        let mut ready = format!("{now}+?");
+        if next == State::Queued
+            && let Some(at) = record.input.earliest()
+        {
+            let later = if tx.dialect() == Dialect::Sqlite {
+                "MAX"
+            } else {
+                "GREATEST"
+            };
+            ready = format!("{later}({ready},{at})");
+        }
         let saved = db::query(format!(
-            "UPDATE nuages_task SET generation=?,status=?,attempts=?,ready_at={now}+?
+            "UPDATE nuages_task SET generation=?,status=?,attempts=?,ready_at={ready}
              WHERE id=? AND generation=? AND status=?"
         ))
         .bind(generation)

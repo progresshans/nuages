@@ -22,6 +22,19 @@ let app = app.task(Task::external(CONFIRM_MAIL, RETRY, send_confirmation));
 
 요청에서 시작한 작업은 계정·조직 식별자와 요청 ID로 원래 감사에 연결한다. 요청 본문, 주소, 첨부 원문, 세션이나 토큰을 큐에 복사하지 않는다. 로그아웃으로 이미 커밋한 사실이 취소되지는 않는다. 앱이 권한을 다시 확인한 시점과 외부 공급자가 요청을 수락한 시점 사이의 변경까지 원자적으로 통제할 수는 없다.
 
+## 모델에 연결되지 않은 작업
+
+운영 프로그램이나 배치에서 시작하는 작업에도 등록한 핸들러를 사용한다. 예를 들어 `TaskInput::Job { reference, not_before }`에서 보고서 식별자를 읽고 필요한 데이터를 조회한다. 사용자 세션은 전달되지 않는다.
+
+```rust
+let queue = app.tasks();
+let now = queue.enqueue(REPORT, "report-2026-12").await?;
+let at = "2027-01-02T09:00:00+09:00".parse()?;
+let later = queue.enqueue_at(REPORT, "report-2027-01", at).await?;
+```
+
+작업 이름과 업무 식별자가 같으면 동시 요청도 같은 작업 ID를 받는다. 같은 식별자에 다른 예정 시각을 제출하면 충돌로 처리한다. DB는 초 단위로 시각을 비교하므로 소수 초가 있으면 다음 초부터 실행한다. 예약한 작업을 중단 후 다시 시작해도 원래 시각보다 앞당기지 않는다. 식별자에는 비밀값이나 사용자가 제출한 원문을 넣지 않는다. 업무 변경과 원자성이 필요한 경우에는 리소스나 명령의 `enqueue`를 사용한다.
+
 ## 실행과 중복
 
 `nuages run`은 HTTP와 함께 작업을 처리한다. 별도 프로세스는 같은 DB와 공개 주소 `NUAGES_ORIGIN`을 설정하고 `nuages tasks worker`를 실행한다. `nuages tasks run`은 일정을 한 번 확인하고 지금 가능한 작업을 처리한다. 기존 `nuages jobs`는 로컬 알림 전용이다. 앱에서는 `app.tasks().schedule_due()`, `run_one()`, `run_until(stop)`을 사용할 수 있다. 정상 종료 시 진행 중인 작업을 마친 뒤 연결 풀을 닫는다.

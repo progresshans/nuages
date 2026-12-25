@@ -130,10 +130,13 @@ impl TaskContext {
             .await
     }
 
-    /// Scheduled maintenance can use the application's storage-only models.
-    /// A schedule has no user authority and cannot open an actor command.
+    /// Maintenance jobs can use the application's storage-only models.
+    /// Scheduled and standalone jobs have no user authority.
     pub async fn transaction(&self) -> Result<Transaction> {
-        if !matches!(self.input, TaskInput::Schedule { .. }) {
+        if !matches!(
+            self.input,
+            TaskInput::Schedule { .. } | TaskInput::Job { .. }
+        ) {
             return Err(Error::Forbidden);
         }
         self.runtime.transaction().await
