@@ -1,5 +1,9 @@
 //! Event editing and a public schedule. Only the editor sees internal notes.
 use nuages::prelude::*;
+#[cfg(feature = "delivery")]
+mod delivery;
+#[cfg(feature = "delivery")]
+pub use delivery::app_with_mailer;
 mod performances;
 mod presentations;
 mod reservations;
@@ -106,7 +110,15 @@ impl Policy for Event {
 schema!(Program for Event, fields(id, title, room, seats), read_only);
 
 pub fn app() -> App {
-    let events = Resource::<Event>::new()
+    configure(
+        App::new("Agenda"),
+        Resource::new(),
+        reservations::resource(),
+    )
+}
+
+fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>) -> App {
+    let events = events
         .name("agenda.events")
         .api("/api/events/")
         .search(Event::TITLE);
@@ -153,7 +165,7 @@ pub fn app() -> App {
                 .slug("slug")
                 .query("q"),
         );
-    let app = App::new("Agenda").accounts(Accounts::username().signup().password_confirmation());
+    let app = app.accounts(Accounts::username().signup().password_confirmation());
     #[cfg(feature = "html")]
     let app = app.template("guide.html", include_str!("guide.html"));
     #[cfg(feature = "html")]
@@ -167,7 +179,7 @@ pub fn app() -> App {
         .mount(events)
         .mount(guide)
         .mount(performances::resource())
-        .mount(reservations::resource())
+        .mount(bookings)
         .mount(reservations::tickets());
     // The inline registration mounts all child routes in HTML builds.
     #[cfg(not(feature = "html"))]
