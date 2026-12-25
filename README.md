@@ -157,6 +157,7 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 | 기존 앱의 설정·DB·API 전환 | [업그레이드](docs/UPGRADING.md) |
 | 다음 개발 세션의 출발점 | [구현 순서와 완료 기준](docs/ROADMAP.md) · [AI 병렬 분담](docs/DELIVERY.md#p6부터-나누는-작업) |
 | Django와 비교한 지원 범위 | [행사·예약 사례와 업무별 차이](docs/RESEARCH.md#django와-비교한-업무) |
+| 생성한 앱에 모델과 화면 추가 | [도서 목록·개인 서재·관리자 실습](examples/books/README.md) |
 | 사용자 코드와 패키지 경계 | [공개 API](docs/API.md) · [아키텍처](docs/ARCHITECTURE.md) |
 | 모델·ORM·스키마·폼 | [모델과 데이터 표현](docs/MODELS.md) |
 | PostgreSQL·MySQL·SQLite, 트랜잭션과 마이그레이션 | [다중 DB 설계](docs/DATABASES.md) |
