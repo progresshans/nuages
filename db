@@ -9,6 +9,7 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -308,7 +309,7 @@ def transfer(name, db, mode, dump=""):
 
 
 def copy_app(source, destination):
-    for directory in ("migrations", ".local/media"):
+    for directory in ("migrations", ".local/media", ".local/files"):
         shutil.copytree(source / directory, destination / directory)
 
 
@@ -322,8 +323,13 @@ def drill(name, engine, command, root):
         path.mkdir(mode=0o700)
         return path
 
+    @contextmanager
+    def measure(step):
+        start = time.perf_counter()
+        yield
+        print(f"[{name}] {step} {(time.perf_counter() - start) * 1000:.1f} ms", flush=True)
+
     def stage(step, db, cwd):
-        print(f"[{name}] {step}", flush=True)
         result = sp.run(command, cwd=cwd, text=True, stdout=sp.PIPE, stderr=sp.STDOUT,
                         env={**os.environ, "DATABASE_URL": db[0], "NUAGES_TEST_ENGINE": engine,
                              "NUAGES_REHEARSE_STEP": step, "NUAGES_REHEARSE_PASSWORD": password})
@@ -335,32 +341,36 @@ def drill(name, engine, command, root):
 
     with isolated(name, sqlite_root=root) as source:
         original = workspace(source)
-        stage("seed", source, original)
+        with measure("seed"):
+            stage("seed", source, original)
         # The app and job worker are stopped between stages.
         snapshot = root / "snapshot"
-        copy_app(original, snapshot)
-        print(f"[{name}] backup", flush=True)
-        if engine == "sqlite":
-            sqlite_backup(source[1], snapshot / "backup.sqlite3")
-        else:
-            dump = transfer(name, source, "dump")
-        stage("upgrade", source, original)
+        with measure("backup"):
+            copy_app(original, snapshot)
+            if engine == "sqlite":
+                sqlite_backup(source[1], snapshot / "backup.sqlite3")
+            else:
+                dump = transfer(name, source, "dump")
+        with measure("upgrade"):
+            stage("upgrade", source, original)
         try:
             with isolated(name, sqlite_root=root) as target:
                 if source[1] == target[1]:
                     raise SystemExit("복원 대상은 원본과 달라야 합니다.")
                 recovered = workspace(target)
-                copy_app(snapshot, recovered)
-                print(f"[{name}] restore", flush=True)
-                if engine == "sqlite":
-                    sqlite_backup(snapshot / "backup.sqlite3", target[1])
-                else:
-                    transfer(name, target, "restore", dump)
-                stage("check-restore", target, recovered)
+                with measure("restore"):
+                    copy_app(snapshot, recovered)
+                    if engine == "sqlite":
+                        sqlite_backup(snapshot / "backup.sqlite3", target[1])
+                    else:
+                        transfer(name, target, "restore", dump)
+                with measure("check-restore"):
+                    stage("check-restore", target, recovered)
         finally:
             # Dispose of only the target first, even after failed import.
             # The advanced source must still work without it.
-            stage("check-source", source, original)
+            with measure("check-source"):
+                stage("check-source", source, original)
 
 
 def rehearse(names):
@@ -368,7 +378,7 @@ def rehearse(names):
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
         raise SystemExit("사용법  ./db rehearse sqlite [pg mysql ...]")
     test = "restore::rehearse"
-    engines, binaries = build_tests(names, [("nuages", "storage", test)], ["nuages/images"])
+    engines, binaries = build_tests(names, [("nuages", "storage", test)], ["nuages/images", "nuages/files"])
     command = [binaries["storage"], "--ignored", "--exact", test]
     for name in names:
         with tempfile.TemporaryDirectory(prefix="nuages-rehearse-") as tmp:
