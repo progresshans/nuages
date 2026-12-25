@@ -40,12 +40,18 @@ def source_bundle(out, commit, version):
     # Only committed inputs, including the workspace manifest, the precise Git
     # dependency in Cargo.lock and example sources. Resolve template and license
     # links inside this archive, never through a path on the local machine.
-    tracked = output("git", "archive", "--format=tar", commit)
+    # Git normally applies the local checkout's line ending conversion even
+    # to an archive. Unix launchers and the lock digest need committed bytes.
+    tracked = output("git", "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                     "archive", "--format=tar", commit)
     prefix = f"nuages-{version}-{commit[:12]}"
     bundle = out / f"{prefix}-source.tar.gz"
     with tarfile.open(fileobj=io.BytesIO(tracked), mode="r:") as tree, \
             bundle.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz, \
             tarfile.open(fileobj=gz, mode="w|") as archive:
+        lock = tree.extractfile("Cargo.lock").read()
+        require(lock == output("git", "show", f"{commit}:Cargo.lock"),
+                "The archived lock file differs from the commit.")
         for entry in tree.getmembers():
             if entry.isdir():
                 continue
@@ -63,7 +69,7 @@ def source_bundle(out, commit, version):
                 member.linkname = ""
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
-    return bundle
+    return lock
 
 
 def cargo_archives(out, target, commit, version):
@@ -98,8 +104,7 @@ def cargo_archives(out, target, commit, version):
         shutil.copyfile(path, out / path.name)
 
 
-def inventory(out, commit):
-    lock = (ROOT / "Cargo.lock").read_bytes()
+def inventory(out, commit, lock):
     metadata = json.loads(output("cargo", "metadata", "--offline", "--locked",
                                  "--all-features", "--format-version", "1"))
     entries = {(p["name"], p["version"], p.get("source")): p
@@ -131,9 +136,9 @@ def main():
         stage = Path(temp)
         out = stage / "bundle"
         out.mkdir()
-        inventory(out, commit)
+        lock = source_bundle(out, commit, version)
+        inventory(out, commit, lock)
         cargo_archives(out, stage / "build", commit, version)
-        source_bundle(out, commit, version)
         sums = "".join(f"{sha(p.read_bytes())}  {p.name}\n" for p in sorted(out.iterdir()))
         (out / "SHA256SUMS").write_text(sums, encoding="ascii")
         require(clean_commit() == commit, "Source changed while packaging.")
