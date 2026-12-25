@@ -60,9 +60,53 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 1. [공연 등록](http://127.0.0.1:18788/performances/new/)에 앞에서 만든 행사 ID, 공연일 `2027-01-02`와 현지 입장 시각 `15:00`을 입력한다. 저장한 공연의 상세 주소에서 숫자 ID를 확인한다.
 2. [예약 등록](http://127.0.0.1:18788/reservations/new/)에서 그 공연 ID, 좌석 `B-17`, 수령일 `2027-01-02`, 수령 시각 `14:45`, 예약 일시 `2027-01-01T21:05:15.000001+09:00`, USD 금액 `42.50`과 요청 사항 `{"aisle":true}`를 입력한다. 같은 공연의 같은 좌석은 중복 예약할 수 없다.
 3. 저장된 예약의 UUID를 [티켓 등록](http://127.0.0.1:18788/tickets/new/)에 넣고 수령인을 지정한다. [관리자 예약 목록](http://127.0.0.1:18788/admin/reservations/)에서 예약을 선택해 확정한다. 연결된 티켓이 있으면 예약만 삭제할 수 없다.
-4. 개별 API에서는 `POST /api/reservations/{id}/confirm/`에 현재 버전(예: `{"version":1}`)을 보낸다. 확정과 감사·알림 기록은 함께 커밋된다. 서버가 실행 중이면 로컬 작업자가 대기 중인 알림을 처리한다. `cargo run --locked -- jobs`로 남은 알림을 직접 처리할 수도 있다. 이미 처리했다면 이 명령의 처리 건수는 0이다. 외부 메일은 발송하지 않는다.
+4. 개별 API에서는 `POST /api/reservations/{id}/confirm/`에 현재 버전(예: `{"version":1}`)을 보낸다. 확정과 감사·알림 기록은 함께 커밋된다. 서버가 실행 중이면 로컬 작업자가 대기 중인 알림을 처리한다. `cargo run --locked -- jobs`로 남은 알림을 직접 처리할 수도 있다. 이미 처리했다면 이 명령의 처리 건수는 0이다. 기본 실행에서는 로컬 알림만 남긴다. [첨부와 확정 메일](#첨부와-확정-메일)은 별도로 켠다.
 
 [공통 시나리오](tests/types/reservations.rs)는 권한이 없는 직원과 방문자, 중복 요청과 잘못된 UUID, 버전 충돌, 확정 후 재시작과 알림을 확인한다. 세 DB의 저장 경계를 바꿀 때만 저장소 루트에서 `./db verify sqlite pg mysql --types`를 실행한다.
+
+## 첨부와 확정 메일
+
+[전달 예제](src/delivery.rs)는 **예약을 확정한 편집자 본인**에게 업무용 사본을 보낸다. 예약 등록자와 확정 담당자는 달라도 된다. 발송 직전에 해당 계정이 활성 상태이고 직원이며 `agenda.manage`를 보유하는지, 현재 인증한 주소가 있는지 확인한다. 티켓 수령인 이름이나 예약 요청 사항은 주소로 사용하지 않는다.
+
+기본 예제를 중지한 뒤 `examples/agenda`에서 다음 명령을 실행한다. 기존 이력에는 파일과 작업 테이블이 추가된다. 적용 후에는 이 프로젝트의 관리 명령과 서버·워커에 모두 `--features delivery` 또는 이를 포함하는 `--features smtp`를 사용한다. 아래 `manage verify`는 앞에서 만든 격리된 개발 계정에 테스트 주소를 지정한다. 운영 계정에는 소유를 직접 확인한 주소만 등록한다.
+
+```sh
+cargo run --locked --features delivery -- migrations make
+cargo run --locked --features delivery -- migrations plan
+cargo run --locked --features delivery -- migrations apply
+cargo run --locked --features delivery -- manage verify organizer organizer@example.test
+NUAGES_BIND=127.0.0.1:18788 cargo run --locked --features delivery -- run
+```
+
+다시 로그인하고 행사 또는 확정 전 예약의 상세 화면에서 파일을 올린다. API 전용 서버는 `--no-default-features --features sqlite,delivery`를 선택한다. JSON API에서 파일 목록은 `GET /api/events/{id}/files/`와 `GET /api/reservations/{id}/files/`로 읽는다. 업로드는 같은 주소로 세션·Origin·CSRF와 최신 `version`을 포함한 `multipart/form-data` POST를 보낸다. 여러 파일은 필드 이름을 반복한다. 같은 필드의 파일을 한꺼번에 교체하고 생략한 필드의 기존 자료는 유지한다.
+
+| 대상과 필드 | 권한과 전달 범위 | 예제의 파일 수와 각 파일 크기 |
+| --- | --- | --- |
+| 행사 `poster` | 편집자가 올린 포스터는 행사 승인 후 방문자에게 공개된다. 승인을 철회하면 이전 주소로도 방문자가 읽을 수 없다. | 1개, 512 KiB |
+| 행사 `applications` | 같은 요청에 신청서를 올려도 편집자만 볼 수 있다. 조회 직원과 방문자의 목록에서는 빠진다. | 4개, 256 KiB |
+| 예약 `instructions` | 확정 전 편집자가 올리는 수령 안내다. 비어 있지 않은 UTF-8 `.txt` 파일만 허용하고 확정 메일에 첨부한다. | 3개, 64 KiB |
+| 예약 `records` | 내부 기록은 편집자만 읽고 메일에서 제외한다. | 2개, 256 KiB |
+
+위 수치는 작은 문서를 메모리로 읽는 예제의 요청·메일 크기를 관리하기 위한 설정이다. [앱의 첨부 선언](src/delivery.rs)에서 바꿀 수 있다. 크기 초과는 413, 개수 초과는 422, 수령 안내 형식 오류는 415, 이전 버전으로 교체하면 409가 돌아온다. 실패하면 기존 자료를 유지한다.
+
+파일 저장 후 새 버전으로 예약을 확정한다. 확정·감사·로컬 알림·메일 작업이 함께 커밋된다. 워커는 확정 당시의 예약 버전과 첨부 권한을 다시 검사하고 수령 안내만 보낸다. 권한이나 인증 주소가 없으면 발송을 중단한다. `cargo run --locked --features delivery -- tasks list`에서 상태를 확인한다. 미확정 전송은 작업 ID를 공급자 기록과 대조한 뒤 [운영자 복구 절차](../../docs/TASKS.md#운영자-복구)를 따른다.
+
+### 메일 내용 확인
+
+`delivery`의 기본 메일함은 프로세스 메모리에만 있다. 앱 코드는 `Mailer::local()`을 복제해 `agenda::app_with_mailer(mailer.clone())`에 넘기고 원래 핸들에서 `mailer.take()`로 읽는다. CLI에서 본문과 첨부를 확인하려면 외부 중계가 꺼진 로컬 SMTP 수신 서버를 준비하고 위 서버를 중지한다. 아래 예시의 `1025`는 실제 수신 포트로 바꾼다. 같은 DB를 처리하는 모든 서버와 워커에서 같은 전달 설정을 사용한다.
+
+```sh
+AGENDA_LOCAL_SMTP_PORT=1025 NUAGES_BIND=127.0.0.1:18788 cargo run --locked --features smtp -- run
+```
+
+이 예제는 명시한 포트의 `127.0.0.1`에만 인증 없이 연결한다. 포트를 생략하면 메모리 메일함을 사용한다. 다른 전송 방식은 앱 코드에서 직접 설정한 `nuages::mail::Mailer`를 전달한다.
+
+[검사](tests/delivery.rs)는 임시 SQLite에서 두 직원의 역할, 공개·비공개 파일, 작업 등록 실패에 따른 롤백, 재시작과 중복 처리, 권한 회수, 전송 응답 유실을 확인한다. 두 번째 명령만 별도의 격리된 로컬 SMTP 수신 서버를 사용한다.
+
+```sh
+cargo test --locked --features delivery --test delivery
+NUAGES_TEST_SMTP_PORT=1025 cargo test --locked --features smtp --test delivery isolated_smtp_confirmation -- --ignored --exact --nocapture
+```
 
 ## 발표 입장과 행사별 보고서
 

@@ -3,7 +3,7 @@
 use super::{Performance, editor, editor_scope};
 use nuages::prelude::*;
 
-const CONFIRM: Action = Action::named("agenda.confirm");
+pub(super) const CONFIRM: Action = Action::named("agenda.confirm");
 
 #[derive(Model)]
 #[model(name="agenda.Reservation",table="agenda_reservation",audit=Required,unique(performance,seat))]

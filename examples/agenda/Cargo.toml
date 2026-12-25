@@ -12,6 +12,8 @@ sqlite = ["nuages/sqlite"]
 postgres = ["nuages/postgres"]
 mysql = ["nuages/mysql"]
 html = ["nuages/html"]
+delivery = ["nuages/files"]
+smtp = ["delivery", "nuages/smtp"]
 
 [dependencies]
 nuages.workspace = true
@@ -23,4 +25,5 @@ hex = "0.4"
 tokio.workspace = true
 
 [dev-dependencies]
+sqlx = { version = "0.9.1", default-features = false }
 tempfile.workspace = true
