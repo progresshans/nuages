@@ -146,7 +146,18 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
             .get(&format!("/events/{}/", site.event))
             .await?
             .expect_status(200);
-        assert!(page.text()?.contains("poster.txt") && !page.text()?.contains("request-a.txt"));
+        let display = page.text()?;
+        assert!(display.contains("poster.txt") && !display.contains("request-a.txt"));
+        assert!(display.contains(&format!("{} B", poster.len())));
+        assert!(!display.contains("512 KiB"));
+        let editor = site
+            .author
+            .get(&format!("/events/{}/", site.event))
+            .await?
+            .expect_status(200);
+        let display = editor.text()?;
+        assert!(display.contains("512 KiB") && display.contains("256 KiB"));
+        assert!(display.contains("request-a.txt"));
     }
     let next = [("poster", "revised.txt", b"Updated time".as_slice())];
     site.author

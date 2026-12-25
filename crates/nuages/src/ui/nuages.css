@@ -169,6 +169,21 @@ details p { margin-bottom: .75rem; color: var(--muted); }
 .removal summary { color: var(--red); }
 .attachment [type="file"] { display: block; max-width: 100%; margin: .75rem 0 1rem; }
 .attachment ::file-selector-button { padding: .65rem; margin-right: .75rem; border-radius: .45rem; border: 1px solid var(--outline); background: white; cursor: pointer; }
+.documents { border-top: 1px solid var(--line); padding-block: 2rem; }
+.documents ul { margin-top: 1rem; padding: 0; list-style: none; }
+.documents li {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem 1.2rem;
+  padding-block: .85rem; border-bottom: 1px solid var(--line);
+}
+.documents li > div { min-width: 0; flex: 1 1 12rem; }
+.documents li a { font-weight: 600; }
+.documents li small { display: block; margin-top: .15rem; }
+.documents .removal { border: 0; padding: 0; }
+.documents .removal summary { font-size: .88rem; }
+.documents .removal form { padding: .25rem 0; }
+.documents .fields { margin-top: 1.35rem; }
+.documents .fields p { color: var(--muted); font-size: .93rem; }
+.documents label { overflow-wrap: anywhere; }
 .editor > .back { margin-bottom: 1rem; }
 .editor h1, .auth h1 { font-size: clamp(1.95rem, 4vw, 2.48rem); }
 .editor h1 + p, .auth h1 + p { margin-top: .75rem; color: var(--muted); }

@@ -103,7 +103,7 @@ let events = Resource::<Event>::new()
 | `GET /api/events/{id}/files/{file_id}/` | 현재 연결된 파일을 `application/octet-stream`과 `Content-Disposition: attachment`로 내려받는다. 교체된 주소나 숨겨진 파일은 404다. |
 | `DELETE /api/events/{id}/files/{file_id}/?version=2` | 지정한 파일 한 개만 해제한다. 204 응답 후 다음 쓰기 전에 버전을 다시 읽는다. |
 
-API 변경 요청에는 세션, Origin, `X-CSRF-Token`이 필요하다. `.pages()`를 함께 등록하면 기본 상세 화면에서 같은 권한으로 저장과 삭제를 할 수 있다. [HTTP 처리기](../crates/nuages/src/resource/files.rs)는 다운로드 전후에 계정·조직·행·현재 파일을 확인한다. 공개 포스터도 앱을 거쳐 제공하며, 응답은 `private, no-store`와 `nosniff`를 사용한다. 저장 디렉터리나 버킷을 정적 웹 루트로 열지 않는다.
+API 변경 요청에는 세션, Origin, `X-CSRF-Token`이 필요하다. `.pages()`를 함께 등록하면 기본 상세 화면에서 같은 권한으로 저장과 삭제를 할 수 있다. 파일명 아래에서 항목과 용량을 확인하고 해당 파일의 삭제 메뉴를 열어 확정한다. 화면은 정확히 나누어떨어지는 크기만 MiB나 KiB로 표시하며, API의 크기는 항상 바이트다. [HTTP 처리기](../crates/nuages/src/resource/files.rs)는 다운로드 전후에 계정·조직·행·현재 파일을 확인한다. 공개 포스터도 앱을 거쳐 제공하며, 응답은 `private, no-store`와 `nosniff`를 사용한다. 저장 디렉터리나 버킷을 정적 웹 루트로 열지 않는다.
 
 ### 예약 안내와 파일 수명
 

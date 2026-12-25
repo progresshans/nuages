@@ -1,16 +1,28 @@
 {% if attachments.items or attachments.upload %}
-<section aria-labelledby="attachments-title">
+{% macro byte_count(n) -%}
+  {%- if n and n % 1048576 == 0 -%}{{ n // 1048576 }} MiB
+  {%- elif n and n % 1024 == 0 -%}{{ n // 1024 }} KiB
+  {%- else -%}{{ n }} B
+  {%- endif -%}
+{%- endmacro %}
+<section class="documents" aria-labelledby="attachments-title">
   <h2 id="attachments-title">{{ t("attachments") }}</h2>
   {% if attachments.items %}
   <ul>
     {% for file in attachments.items %}
     <li>
-      {{ file.label }} · <a href="{{ file.url|local_url }}" download><bdi>{{ file.name }}</bdi></a>
+      <div>
+        <a href="{{ file.url|local_url }}" download><bdi>{{ file.name }}</bdi></a>
+        <small>{{ file.label }} · <bdi>{{ byte_count(file.size) }}</bdi></small>
+      </div>
       {% if file.remove %}
-      <form method="post" action="{{ file.remove|local_url }}">
-        {{ ui.csrf_input(article.version) }}
-        <button type="submit" class="button danger small">{{ t("files_remove") }}<span class="sr-only"> {{ file.name }}</span></button>
-      </form>
+      <details class="removal">
+        <summary>{{ t("files_remove") }}<span class="sr-only"> <bdi>{{ file.name }}</bdi></span></summary>
+        <form method="post" action="{{ file.remove|local_url }}">
+          {{ ui.csrf_input(article.version) }}
+          <button type="submit" class="button danger small">{{ t("files_confirm") }}<span class="sr-only"> <bdi>{{ file.name }}</bdi></span></button>
+        </form>
+      </details>
       {% endif %}
     </li>
     {% endfor %}
@@ -23,7 +35,7 @@
     {% for field in attachments.inputs %}
     <div class="field">
       <label for="file-{{ field.name }}">{{ field.label }}</label>
-      <span class="help" id="limit-{{ field.name }}">{{ t("files_count") }} {{ field.max_count }} · {{ t("files_size") }} {{ field.max_bytes }}</span>
+      <span class="help" id="limit-{{ field.name }}">{{ t("files_count") }} {{ field.max_count }} · {{ t("files_size") }} {{ byte_count(field.max_bytes) }}</span>
       <input type="file" name="{{ field.name }}" id="file-{{ field.name }}" aria-describedby="limit-{{ field.name }}"{% if field.max_count > 1 %} multiple{% endif %}>
     </div>
     {% endfor %}
