@@ -22,10 +22,14 @@ pub use error::{Error, FieldError, Result};
 pub mod auth;
 mod effects;
 mod forms;
+#[cfg(feature = "i18n")]
+mod i18n;
 mod input;
 pub use db::Database;
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};
+#[cfg(feature = "i18n")]
+pub use i18n::{Locale, Localizer};
 pub use route::FormView;
 mod app;
 #[cfg(feature = "html")]
@@ -71,6 +75,8 @@ pub mod prelude {
     };
     #[cfg(feature = "images")]
     pub use crate::{ImageOptions, StagedImage};
+    #[cfg(feature = "i18n")]
+    pub use crate::{Locale, Localizer};
 }
 
 /// The default account relation. Credential fields are never projectable.

@@ -93,7 +93,7 @@ fn log_response(response: &Response, id: &str, route: &str, status: u16, elapsed
     );
 }
 
-fn finish(mut response: Response, id: &str, ko: bool) -> HttpResponse {
+fn finish(mut response: Response, id: &str, language: &'static str) -> HttpResponse {
     let versioned = response.0.status().is_success()
         && response
             .0
@@ -115,10 +115,7 @@ fn finish(mut response: Response, id: &str, ko: bool) -> HttpResponse {
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
         );
-        h.insert(
-            header::CONTENT_LANGUAGE,
-            HeaderValue::from_static(if ko { "ko" } else { "en" }),
-        );
+        h.insert(header::CONTENT_LANGUAGE, HeaderValue::from_static(language));
     }
     h.insert(
         "x-content-type-options",
@@ -181,7 +178,7 @@ pub(super) async fn other(
     chain.finish(status);
     let elapsed_us = observation.finish(status);
     log_response(&res, &id, "fallback", status, elapsed_us);
-    finish(res, &id, true)
+    finish(res, &id, "ko")
 }
 
 pub(super) async fn handle(
@@ -192,8 +189,9 @@ pub(super) async fn handle(
 ) -> HttpResponse {
     let observation = state.metrics.start();
     let id = request_id();
-    let mut ko = true;
-    let failure = |e: &Error, lang: bool| {
+    let mut language = "ko";
+    let failure = |e: &Error, language: &'static str| {
+        let lang = korean(language);
         // Keep even malformed form submissions in the HTML flow. No submitted
         // body, cookie or request-derived location is passed to this template.
         let context = (ep.format == Format::Html).then(|| Context {
@@ -207,6 +205,7 @@ pub(super) async fn handle(
             form: true,
             read_only: true,
             ko: lang,
+            language,
             #[cfg(feature = "images")]
             upload: None,
         });
@@ -237,7 +236,7 @@ pub(super) async fn handle(
                 .map(|value| grant = value)
         };
         chain.enter().await?;
-        let prepared = prepare(&state, &ep, req, &id, &mut ko, origin).await?;
+        let prepared = prepare(&state, &ep, req, &id, &mut language, origin).await?;
         if let Some(limiter) = limiter {
             limiter.admit(prepared.0.require_user()?.id)?;
         }
@@ -249,7 +248,7 @@ pub(super) async fn handle(
             let form = ctx.form;
             let mut response = match guarded(async { (ep.handler)(ctx).await }).await {
                 Ok(res) => res,
-                Err(e) => failure(&e, ko),
+                Err(e) => failure(&e, language),
             };
             if let Some(new) = fresh
                 && !response.0.headers().contains_key(header::SET_COOKIE)
@@ -261,7 +260,7 @@ pub(super) async fn handle(
                 let flag = if state.secure { "; Secure" } else { "" };
                 let value = format!(
                     "nuages_lang={}; Path=/; HttpOnly; SameSite=Lax{flag}",
-                    if ko { "ko" } else { "en" }
+                    language
                 );
                 if let Ok(value) = HeaderValue::from_str(&value) {
                     response.0.headers_mut().append(header::SET_COOKIE, value);
@@ -269,7 +268,7 @@ pub(super) async fn handle(
             }
             response
         }
-        Err(error) => failure(&error, ko),
+        Err(error) => failure(&error, language),
     };
     if let Some(contract) = ep.service() {
         contract.lifecycle.apply(result.0.headers_mut());
@@ -285,7 +284,7 @@ pub(super) async fn handle(
     chain.finish(status);
     let elapsed_us = observation.finish(status);
     log_response(&result, &id, &ep.name, status, elapsed_us);
-    finish(result, &id, ko)
+    finish(result, &id, language)
 }
 
 // Axum decodes route captures. Reject malformed escapes before extraction
@@ -308,7 +307,7 @@ async fn prepare(
     ep: &Endpoint,
     req: Request,
     id: &str,
-    ko: &mut bool,
+    language: &mut &'static str,
     origin: Result<()>,
 ) -> Result<(Context, Option<String>, bool)> {
     let service = ep.service();
@@ -316,19 +315,34 @@ async fn prepare(
         service.is_some_and(|c| c.repeated(name))
     })?;
     let lang = query.remove("lang");
-    let preference = lang
-        .as_ref()
-        .and_then(|s| s.as_str())
-        .or(cookie(req.headers(), "nuages_lang")?);
-    *ko = match preference {
-        Some("ko") => true,
-        Some("en") => false,
-        Some(_) if lang.is_some() => return Err(Error::Invalid("language")),
-        _ => !req
-            .headers()
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().starts_with("en")),
+    let registered = |name: &str| {
+        #[cfg(feature = "i18n")]
+        {
+            state.locales.lookup(name)
+        }
+        #[cfg(not(feature = "i18n"))]
+        {
+            ["ko", "en"]
+                .into_iter()
+                .find(|tag| tag.eq_ignore_ascii_case(name))
+        }
+    };
+    let cookie_lang = cookie(req.headers(), "nuages_lang")?;
+    *language = if let Some(value) = &lang {
+        value
+            .as_str()
+            .and_then(registered)
+            .ok_or(Error::Invalid("language"))?
+    } else {
+        cookie_lang
+            .and_then(registered)
+            .or_else(|| {
+                req.headers()
+                    .get(header::ACCEPT_LANGUAGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|value| preferred(value, registered))
+            })
+            .unwrap_or("ko")
     };
     let mutation = !matches!(*req.method(), Method::GET | Method::HEAD);
     let form = ep.format == Format::Html;
@@ -403,7 +417,8 @@ async fn prepare(
         id: id.to_owned(),
         form,
         read_only: !mutation,
-        ko: *ko,
+        ko: korean(language),
+        language: *language,
         #[cfg(feature = "images")]
         upload: None,
     };
@@ -509,4 +524,48 @@ async fn read(ctx: &mut Context, kind: BodyKind, req: Request, body_limit: usize
         _ => return Err(Error::Invalid("unexpected body")),
     };
     Ok(())
+}
+
+// Application code and cookies only see trusted registered tags, never a raw
+// request header. At equal quality prefer the first supported language.
+fn preferred(
+    header: &str,
+    registered: impl Fn(&str) -> Option<&'static str>,
+) -> Option<&'static str> {
+    let mut best = None;
+    let mut highest = 0.0;
+    for entry in header.split(',') {
+        let mut parts = entry.split(';');
+        let mut tag = parts.next()?.trim();
+        let weight = match parts.next() {
+            None => 1.0,
+            Some(raw) => match raw
+                .trim()
+                .strip_prefix("q=")
+                .and_then(|v| v.parse::<f32>().ok())
+            {
+                Some(q) if (0.0..=1.0).contains(&q) => q,
+                _ => continue,
+            },
+        };
+        if weight <= highest || parts.next().is_some() {
+            continue;
+        }
+        loop {
+            if let Some(found) = registered(tag) {
+                highest = weight;
+                best = Some(found);
+                break;
+            }
+            let Some((shorter, _)) = tag.rsplit_once('-') else {
+                break;
+            };
+            tag = shorter;
+        }
+    }
+    best
+}
+
+pub(crate) fn korean(tag: &str) -> bool {
+    tag == "ko" || tag.starts_with("ko-")
 }

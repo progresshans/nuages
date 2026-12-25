@@ -3,6 +3,8 @@ pub(crate) use account::register_accounts;
 mod cors;
 pub(crate) use cors::Cors;
 mod dispatch;
+#[cfg(feature = "i18n")]
+pub(crate) use dispatch::korean;
 pub(crate) use dispatch::request_id;
 mod middleware;
 pub use middleware::{Middleware, RequestInfo};
@@ -51,6 +53,7 @@ pub struct Context {
     pub(crate) form: bool,
     pub(crate) read_only: bool,
     pub(crate) ko: bool,
+    pub(crate) language: &'static str,
     #[cfg(feature = "images")]
     pub(crate) upload: Option<tempfile::NamedTempFile>,
 }
@@ -69,7 +72,7 @@ impl Context {
         &self.id
     }
     pub fn language(&self) -> &'static str {
-        if self.ko { "ko" } else { "en" }
+        self.language
     }
     pub fn param(&self, name: &str) -> Result<&str> {
         self.params
@@ -132,7 +135,7 @@ impl Context {
         let url = |name: &str| self.url_for(name, &[]).ok();
         let lang = |code| self.language_url(code, &keep);
         let layout = json!({
-            "lang":self.language(),"site":self.state.title,"generic":true,
+            "lang":if self.ko {"ko"}else{"en"},"locale":self.language(),"site":self.state.title,"generic":true,
             "user":self.actor(),"csrf":self.session().ok().map(Session::csrf),
             "urls":{"css":url("nuages_css"),"home":self.state.home,"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
@@ -142,6 +145,12 @@ impl Context {
         });
         #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         let layout = social::layout(self, layout);
+        #[cfg(feature = "i18n")]
+        let layout = {
+            let mut layout = layout;
+            self.locale_links(&mut layout, &keep);
+            layout
+        };
         layout
     }
 
@@ -167,9 +176,18 @@ impl Context {
         format!("{}?{}", self.path, query.finish())
     }
 
+    #[cfg(feature = "i18n")]
+    fn locale_links(&self, layout: &mut Value, keep: impl Fn(&str) -> bool) {
+        layout["languages"]=Value::Array(self.state.locales.labels().map(|(tag,label)| json!({
+            "tag":tag,"label":label,"url":self.language_url(tag,&keep),"selected":self.language()==tag
+        })).collect());
+    }
+
     /// Only called after validating this list's query. Receipt identifiers
     /// belong to a single action result, not to the chosen list criteria.
     pub(crate) fn list_language_links(&self, layout: &mut Value) {
+        #[cfg(feature = "i18n")]
+        self.locale_links(layout, |key| key != "result");
         for lang in ["ko", "en"] {
             layout["urls"][lang] = self.language_url(lang, |key| key != "result").into();
         }
