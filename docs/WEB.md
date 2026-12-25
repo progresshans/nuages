@@ -266,7 +266,7 @@ app.cors("http://127.0.0.1:5173", &["session", "count"], &[])
 
 [공통 변경 명령](API.md#p10-자동-처리를-교체하는-경계)을 사용하면 생성과 수정 중 한쪽만 바꿀 수 있다. 예를 들어 [Agenda 좌석 변경](../examples/agenda/src/workshops/bookings.rs)은 요청한 좌석 변경과 비공개 사유 저장을 한 번에 처리한다. 독립적인 HTML 제출에는 [`FormView::submit_at`](MODELS.md#모델-없는-입력-폼)을 쓸 수 있다.
 
-공개 API의 버전별 지원 기간은 앱이 정한다. [HTTP 검사](../crates/nuages/tests/storage/http_contract.rs)에서 권한 오류·충돌·호출 제한과 버전 헤더를 명세에 대조한다. 앱이 직접 반환하는 임의 응답의 런타임 스키마 검사와 클라이언트 생성은 제공하지 않는다. 동적 권한에 따라 응답 필드가 생략될 수 있다.
+공개 API의 버전별 지원 기간은 앱이 정한다. [HTTP 검사](../crates/nuages/tests/storage/http_contract.rs)에서 권한 오류·충돌·호출 제한과 버전 헤더를 명세에 대조한다. 임의의 앱 응답을 런타임에서 검증하거나 범용 SDK를 발행하지 않는다. [Board용 생성기](../examples/react/generate.js)는 명세에서 해당 클라이언트의 여섯 작업을 선택한다. 동적 권한에 따라 응답 필드가 생략될 수 있다.
 
 ### 모델별 관리 작업과 표시
 
@@ -455,5 +455,5 @@ let app = App::new("Festival")
 #### 클라이언트와 화면 확장
 
 - 표시 언어에 따라 권한, 오류 코드·경로, API의 날짜·금액 형식이나 저장값이 달라지지 않는다. 시간대 없는 날짜와 실제 발생 시각을 구별한다.
-- 별도 프런트엔드는 OpenAPI로 실제 페이지 조회와 변경을 수행하고 로그인 후 세션 갱신, 중복 요청과 버전 충돌을 처리한다. React가 없어도 기본 HTML과 관리자는 실행되고, API 전용 앱은 화면 자산을 초기화하지 않는다.
+- [Board React](../examples/react/README.md)는 `board describe` 또는 `/openapi.json`에서 읽은 OpenAPI 3.1 문서로 [작업별 함수](../examples/react/board.generated.js)를 생성한다. 세션 교체 뒤 이전 응답을 폐기하고 중복 저장을 차단한다. 같은 글의 버전이 다르면 최신 값을 보여 주고 사용자가 선택한 변경만 다시 저장한다. React가 없어도 기본 HTML과 관리자는 실행되고, API 전용 앱은 화면 자산을 초기화하지 않는다.
 - 전용 어댑터·SDK 발행·SSR·HMR은 실제 소비 앱에서 필요한 경우 결정한다. 브라우저가 접근하는 주소, 개발 도구의 프로세스와 포트, 배포에 필요한 런타임을 각각 문서화한다.
