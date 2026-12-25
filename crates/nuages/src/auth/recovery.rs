@@ -6,6 +6,8 @@ use std::{
 };
 
 use super::{Auth, Error, Result, accounts, db, digest, random_bytes, token};
+use crate::mail::{DeliveryError, Mail, Mailer};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// Development mailbox contents are sensitive. Deliberately no Debug,
 /// Serialize, web route or logging implementation.
@@ -44,9 +46,22 @@ impl ResetMail {
         self.verification
     }
 
-    /// The actual destination supplied to both local delivery mechanisms.
+    /// The actual destination supplied to the configured delivery mechanism.
     pub fn url(&self) -> String {
         self.link(&self.confirm_url)
+    }
+
+    fn into_message(self) -> Result<Mail> {
+        let subject = if self.verification {
+            "Verify your email address"
+        } else {
+            "Reset your password"
+        };
+        let text = format!(
+            "{subject} using the link below. You can use it once.\n\n{}\n\nIf you did not request this, ignore this email.",
+            self.url()
+        );
+        Mail::new(self.to, subject, text)
     }
 
     pub fn link(&self, confirm_url: &str) -> String {
@@ -63,38 +78,134 @@ impl ResetMail {
 pub(super) enum MailboxConfig {
     Memory,
     Directory(PathBuf),
+    Mailer(Mailer),
 }
 
 #[derive(Clone)]
 pub(super) enum Mailbox {
     Memory(Arc<Mutex<VecDeque<ResetMail>>>),
     Directory(PathBuf),
+    Mailer {
+        mailer: Mailer,
+        slots: Arc<Semaphore>,
+        draining: watch::Sender<bool>,
+    },
 }
 
 impl Mailbox {
-    pub fn open(config: &MailboxConfig) -> Result<Self> {
+    pub fn open(config: &MailboxConfig, capacity: u16) -> Result<Self> {
         match config {
             MailboxConfig::Memory => Ok(Self::Memory(Default::default())),
+            MailboxConfig::Mailer(mailer) => Ok(Self::Mailer {
+                mailer: mailer.clone(),
+                slots: Arc::new(Semaphore::new(usize::from(capacity))),
+                draining: watch::channel(false).0,
+            }),
             MailboxConfig::Directory(dir) => {
                 private_directory(dir)?;
                 Ok(Self::Directory(dir.clone()))
             }
         }
     }
+}
 
-    pub(super) async fn deliver(&self, mail: Option<ResetMail>) -> Result<()> {
-        match self {
-            Self::Memory(queue) => {
+/// Reserve before looking up a recipient or replacing their proof. Holding a
+/// slot across the commit also lets graceful shutdown wait for every handoff.
+pub(super) struct PendingMail<'a> {
+    mailbox: &'a Mailbox,
+    slot: Option<OwnedSemaphorePermit>,
+}
+
+impl PendingMail<'_> {
+    pub(super) async fn deliver(self, mail: Option<ResetMail>) -> Result<()> {
+        match self.mailbox {
+            Mailbox::Memory(queue) => {
                 if let Some(mail) = mail {
                     queue.lock().map_err(|_| Error::Internal)?.push_back(mail);
                 }
                 Ok(())
             }
-            Self::Directory(dir) => {
+            Mailbox::Directory(dir) => {
                 let dir = dir.clone();
                 tokio::task::spawn_blocking(move || write_mail(&dir, mail))
                     .await
                     .map_err(|_| Error::Internal)?
+            }
+            Mailbox::Mailer {
+                mailer, draining, ..
+            } => {
+                let mailer = mailer.clone();
+                let window = mailer.delivery_window();
+                let send = async move {
+                    let Some(mail) = mail else { return };
+                    // Existing username-mode databases can have addresses
+                    // unsupported by the transport. Fail closed without
+                    // disclosing account existence or including the address.
+                    let result = match mail.into_message() {
+                        Ok(message) => mailer.send(message).await,
+                        Err(_) => Err(DeliveryError::Permanent),
+                    };
+                    if let Err(outcome) = result {
+                        crate::operations::log::mail_failure(outcome);
+                    }
+                };
+                if let Some(slot) = self.slot {
+                    // Keep SMTP latency and rejection out of public responses.
+                    // Do not persist credentials, enqueue retries or mint new
+                    // links. A late arrival still needs the current DB proof.
+                    // Public admission must not identify the recipient. Real
+                    // and empty deliveries occupy one full delivery window.
+                    // Shutdown waits for in-flight I/O, not the padding.
+                    let deadline = tokio::time::Instant::now() + window;
+                    let mut closing = draining.subscribe();
+                    tokio::spawn(async move {
+                        let _slot = slot;
+                        if tokio::time::timeout_at(deadline, send).await.is_err() {
+                            crate::operations::log::mail_failure(DeliveryError::Unknown);
+                        }
+                        tokio::select! {
+                            _=tokio::time::sleep_until(deadline)=>{},
+                            _=closing.wait_for(|v|*v)=>{},
+                        }
+                    });
+                } else {
+                    send.await;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Auth {
+    pub(super) fn reserve_mail(&self) -> Result<PendingMail<'_>> {
+        let mailbox = self.mailbox.as_ref().ok_or(Error::Forbidden)?;
+        let slot = match mailbox {
+            Mailbox::Mailer { draining, .. } if *draining.borrow() => {
+                return Err(Error::Unavailable);
+            }
+            Mailbox::Mailer { mailer, slots, .. } if !mailer.is_local() => Some(
+                slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Unavailable)?,
+            ),
+            _ => None,
+        };
+        Ok(PendingMail { mailbox, slot })
+    }
+
+    pub(crate) async fn close_mail(&self) {
+        if let Some(Mailbox::Mailer {
+            slots, draining, ..
+        }) = &self.mailbox
+        {
+            draining.send_replace(true);
+            if let Ok(_all) = slots
+                .acquire_many(u32::from(self.config.mail_capacity))
+                .await
+            {
+                slots.close();
             }
         }
     }
@@ -220,15 +331,10 @@ impl Auth {
     /// Always return the same public outcome for unknown, suspended and
     /// unverified accounts. This never accepts an override recipient.
     pub async fn request_reset(&self, identifier: &str) -> Result<()> {
-        self.request_reset_from(identifier, "").await
-    }
-
-    /// The configured application origin is trusted. Never use the inbound Host.
-    pub(crate) async fn request_reset_from(&self, identifier: &str, origin: &str) -> Result<()> {
         if !self.config.recovery_enabled() {
             return Err(Error::Forbidden);
         }
-        let mailbox = self.mailbox.as_ref().ok_or(Error::Forbidden)?;
+        let delivery = self.reserve_mail()?;
         let name = self.login_name(identifier);
         self.attempt("reset-request", &name).await?;
         let secret = token()?;
@@ -265,8 +371,8 @@ impl Auth {
             .reset_url
             .as_deref()
             .unwrap_or(super::CONFIRM_PATH);
-        let mail = recipient.map(|to| ResetMail::new(to, secret, origin, url, false));
-        mailbox.deliver(mail).await
+        let mail = recipient.map(|to| ResetMail::new(to, secret, &self.config.origin, url, false));
+        delivery.deliver(mail).await
     }
 
     /// Check a GET link without consuming it or disclosing any account data.

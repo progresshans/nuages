@@ -50,7 +50,7 @@ pub(crate) const VERIFY_PATH: &str = "/auth/email/confirm/";
 pub(crate) const EMAIL_SCHEMA: &str = include_str!("email.sql");
 pub(crate) const TOKEN_SCHEMA: &str = include_str!("tokens.sql");
 
-/// Defaults for a standalone app. Enable recovery explicitly in development.
+/// Defaults for a standalone app. Enable recovery by choosing a mailbox.
 /// Durations are in whole seconds and enforced by the shared database.
 #[derive(Clone)]
 pub struct Accounts {
@@ -72,6 +72,8 @@ pub struct Accounts {
     attempts: u32,
     window: u32,
     mailbox: Option<MailboxConfig>,
+    mail_capacity: u16,
+    origin: String,
     reset_url: Option<String>,
     verification_url: Option<String>,
     tokens: Option<tokens::Tokens>,
@@ -107,6 +109,8 @@ impl Accounts {
             attempts: 10,
             window: 5 * 60,
             mailbox: None,
+            mail_capacity: 16,
+            origin: String::new(),
             reset_url: None,
             verification_url: None,
             tokens: None,
@@ -195,6 +199,24 @@ impl Accounts {
         self
     }
 
+    /// Use the same mailer for signup, address changes, social verification
+    /// and password recovery. External submissions run once after commit.
+    /// Set the trusted public origin and any API-only frontend URLs on the app.
+    #[must_use]
+    pub fn mailer(mut self, mailer: crate::mail::Mailer) -> Self {
+        self.mailbox = Some(MailboxConfig::Mailer(mailer));
+        self
+    }
+
+    /// External account requests admitted per mailer timeout window, per
+    /// Auth instance including clones. Empty deliveries count equally. A full
+    /// window rejects new issuance before any recipient lookup.
+    #[must_use]
+    pub fn mail_capacity(mut self, capacity: u16) -> Self {
+        self.mail_capacity = capacity;
+        self
+    }
+
     /// Development only. Mail stays in this Auth instance and its clones.
     #[must_use]
     pub fn local_mailbox(mut self) -> Self {
@@ -252,6 +274,7 @@ impl Accounts {
         }
         if self.min_password == 0
             || self.hash_workers == 0
+            || self.mail_capacity == 0
             || self.idle == 0
             || self.idle > self.absolute
             || self.reset_ttl == 0
@@ -282,6 +305,24 @@ impl Accounts {
         {
             return Err(Error::Schema("empty local mailbox directory".into()));
         }
+        if let Some(MailboxConfig::Mailer(mailer)) = &self.mailbox
+            && mailer.requires_https()
+        {
+            for (enabled, url) in [
+                (self.recovery_enabled(), self.reset_url.as_deref()),
+                (
+                    self.verification_enabled(),
+                    self.verification_url.as_deref(),
+                ),
+            ] {
+                let base = url.filter(|u| !u.starts_with('/')).unwrap_or(&self.origin);
+                if enabled && !base.is_empty() && !base.starts_with("https://") {
+                    return Err(Error::Schema(
+                        "external account mail requires HTTPS links".into(),
+                    ));
+                }
+            }
+        }
         UserTable::new(self)?;
         self.identity_schema()?;
         Ok(())
@@ -289,8 +330,9 @@ impl Accounts {
 
     /// The default confirmation link requires the built-in GET page. Only
     /// an explicitly supplied frontend can handle the link in API-only mode.
-    pub(crate) fn for_web(mut self, html: bool) -> Self {
+    pub(crate) fn for_web(mut self, html: bool, origin: &str) -> Self {
         self.headless = !html;
+        self.origin = origin.to_owned();
         if !self.recovery_enabled() && !self.verification_enabled() {
             self.mailbox = None;
         }
@@ -443,7 +485,11 @@ impl Auth {
             enrollment_owner: Arc::new(()),
             pool,
             passwords: Passwords::new(config.hash_workers, config.hash_queue),
-            mailbox: config.mailbox.as_ref().map(Mailbox::open).transpose()?,
+            mailbox: config
+                .mailbox
+                .as_ref()
+                .map(|m| Mailbox::open(m, config.mail_capacity))
+                .transpose()?,
             config: Arc::new(config),
         })
     }

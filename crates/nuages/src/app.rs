@@ -415,7 +415,7 @@ impl App {
                 return Err(Error::Schema("a mounted or audited child must use Restrict until cascades can run its policy".into()));
             }
         }
-        self.accounts = self.accounts.map(|a| a.for_web(html));
+        self.accounts = self.accounts.map(|a| a.for_web(html, &public_origin));
         if let Some(accounts) = &mut self.accounts {
             accounts.validate()?;
             for plan in &reg.memberships {
@@ -1047,6 +1047,9 @@ impl Application {
     }
     pub async fn close(self) {
         self.state.metrics.drain();
+        if let Some(auth) = &self.state.auth {
+            auth.close_mail().await;
+        }
         self.state.pool.close().await
     }
     pub async fn cleanup(&self) -> Result<usize> {

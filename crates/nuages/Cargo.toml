@@ -9,6 +9,7 @@ description = "Model-driven web applications in Rust"
 publish = false
 
 [features]
+smtp = ["dep:lettre"]
 i18n = ["dep:icu_locale_core", "dep:icu_datetime", "dep:icu_decimal", "dep:icu_plurals", "dep:icu_provider"]
 github = ["dep:oauth2"]
 oidc = ["dep:openidconnect", "dep:rsa"]
@@ -23,6 +24,7 @@ html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
+lettre = { version = "0.11.26", optional = true, default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 icu_locale_core = { version = "2.4", optional = true }
 icu_datetime = { version = "2.4", optional = true, default-features = false, features = ["compiled_data"] }
 icu_decimal = { version = "2.4", optional = true }
@@ -69,3 +71,6 @@ object_store = { version = "0.14.3", default-features = false, features = ["fs"]
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"], optional = true }
+
+[dev-dependencies]
+quoted_printable = "0.5"

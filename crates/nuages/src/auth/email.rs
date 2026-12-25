@@ -9,27 +9,9 @@ use super::{Auth, Conn, Error, ResetMail, Result, Session, accounts, db, digest,
 /// An ASCII dot-atom mailbox with a DNS-style domain. Fold ASCII case on
 /// both sides to match the existing unique keys. No provider-specific aliases.
 pub(super) fn canonical(value: &str) -> Result<String> {
-    let invalid = || Error::field("email", "invalid_email");
     let value = value.trim_matches(' ');
-    let (local, domain) = value.split_once('@').ok_or_else(invalid)?;
-    if value.len() > 254
-        || local.len() > 64
-        || local.split('.').any(|part| {
-            part.is_empty()
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_\x60{|}~".contains(&b))
-        })
-        || !domain.contains('.')
-        || domain.split('.').any(|part| {
-            part.is_empty()
-                || part.len() > 63
-                || part.starts_with('-')
-                || part.ends_with('-')
-                || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-    {
-        return Err(invalid());
+    if !crate::mail::valid_address(value) {
+        return Err(Error::field("email", "invalid_email"));
     }
     Ok(value.to_ascii_lowercase())
 }
@@ -116,18 +98,6 @@ impl Auth {
         password: &str,
         password_confirm: &str,
     ) -> Result<()> {
-        self.request_email_signup_from(username, email, password, password_confirm, "")
-            .await
-    }
-
-    pub(crate) async fn request_email_signup_from(
-        &self,
-        username: &str,
-        email: &str,
-        password: &str,
-        password_confirm: &str,
-        origin: &str,
-    ) -> Result<()> {
         if !self.config.signup_enabled() || !self.config.verification_enabled() {
             return Err(Error::Forbidden);
         }
@@ -141,11 +111,12 @@ impl Auth {
             .confirmation_required()
             .then_some(password_confirm);
         self.config.check_password(password, confirmation)?;
+        let delivery = self.reserve_mail()?;
         self.attempt("signup-address", &address).await?;
         let hash = self.passwords.hash(password).await?;
         let mut tx = self.pool.begin_write().await?;
         let request = Request::Signup { username, hash };
-        let mail = match self.issue_email(&mut tx, request, address, origin).await {
+        let mail = match self.issue_email(&mut tx, request, address).await {
             Ok(mail) => {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
                 mail
@@ -157,11 +128,7 @@ impl Auth {
             }
             Err(error) => return Err(error),
         };
-        self.mailbox
-            .as_ref()
-            .ok_or(Error::Forbidden)?
-            .deliver(mail)
-            .await
+        delivery.deliver(mail).await
     }
 
     /// A live session plus the current password authorizes a change request.
@@ -172,16 +139,15 @@ impl Auth {
         email: &str,
         password: &str,
     ) -> Result<()> {
-        self.request_email_change_from(session, email, Some(password), "")
+        self.request_email_change_with(session, email, Some(password))
             .await
     }
 
-    pub(crate) async fn request_email_change_from(
+    pub(crate) async fn request_email_change_with(
         &self,
         session: &Session,
         email: &str,
         password: Option<&str>,
-        origin: &str,
     ) -> Result<()> {
         if !self.config.verification_enabled() {
             return Err(Error::Forbidden);
@@ -193,13 +159,14 @@ impl Auth {
         } else if !self.config.social_access_enabled() {
             return Err(Error::field("password", "required"));
         }
+        let delivery = self.reserve_mail()?;
         self.attempt("change-address", &address).await?;
         let mut tx = self.pool.begin_write().await?;
         if password.is_some() {
             self.actor_on(&mut tx, session).await?;
         } else {
             #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
-            self.access(origin, session)
+            self.access(&self.config.origin, session)
                 .authorize_address_change(&mut tx)
                 .await?;
             #[cfg(not(any(feature = "github", feature = "google", feature = "microsoft")))]
@@ -214,16 +181,12 @@ impl Auth {
             version,
             browser: password.is_none().then_some(session),
         };
-        let mail = self.issue_email(&mut tx, request, address, origin).await?;
+        let mail = self.issue_email(&mut tx, request, address).await?;
         if mail.is_some() {
             accounts::audit(&mut tx, Some(id), None, None, "login.address_requested").await?;
         }
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        self.mailbox
-            .as_ref()
-            .ok_or(Error::Forbidden)?
-            .deliver(mail)
-            .await
+        delivery.deliver(mail).await
     }
 
     async fn issue_email(
@@ -231,7 +194,6 @@ impl Auth {
         conn: &mut Conn,
         request: Request<'_>,
         address: String,
-        origin: &str,
     ) -> Result<Option<ResetMail>> {
         let now = conn.dialect().now();
         db::query(format!(
@@ -280,7 +242,7 @@ impl Auth {
         } else {
             token()?
         };
-        let key = verification_key(&secret, browser.map(|s| (s, origin)))?;
+        let key = verification_key(&secret, browser.map(|s| (s, self.config.origin.as_str())))?;
         db::query(format!(
             "INSERT INTO nuages_email_proof
              (slot, token_hash, user_id, auth_version, username, password_hash, address, expires_at)
@@ -301,7 +263,13 @@ impl Auth {
             .verification_url
             .as_deref()
             .unwrap_or(super::VERIFY_PATH);
-        Ok(Some(ResetMail::new(address, secret, origin, path, true)))
+        Ok(Some(ResetMail::new(
+            address,
+            secret,
+            &self.config.origin,
+            path,
+            true,
+        )))
     }
 
     async fn proof(&self, secret: &str, browser: Option<(&Session, &str)>) -> Result<Proof> {

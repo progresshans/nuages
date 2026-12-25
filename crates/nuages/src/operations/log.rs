@@ -65,6 +65,16 @@ pub(crate) fn account_change(operation_id: &str, action: &'static str) {
     );
 }
 
+pub(crate) fn mail_failure(error: crate::mail::DeliveryError) {
+    use crate::mail::DeliveryError;
+    let outcome = match error {
+        DeliveryError::Temporary => "temporary",
+        DeliveryError::Permanent => "permanent",
+        DeliveryError::Unknown => "unknown",
+    };
+    tracing::warn!(outcome, "account mail delivery unconfirmed");
+}
+
 pub(crate) fn management_failure(error: &Error) {
     tracing::warn!(
         outcome = outcome(error.status()),

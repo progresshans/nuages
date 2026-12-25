@@ -28,6 +28,7 @@ impl Flow<'_> {
         .fetch_optional(&self.auth.pool)
         .await?
         .ok_or_else(|| self.provider.kind.denied())?;
+        let delivery = self.auth.reserve_mail()?;
         self.auth.attempt("signup-address", &address).await?;
         let secret = token()?;
         let mut tx = self.auth.pool.begin_write().await?;
@@ -68,12 +69,7 @@ impl Flow<'_> {
         if custom.is_some() {
             mail.provider = Some(provider);
         }
-        self.auth
-            .mailbox
-            .as_ref()
-            .ok_or(Error::Forbidden)?
-            .deliver(Some(mail))
-            .await
+        delivery.deliver(Some(mail)).await
     }
 
     async fn find_verification(

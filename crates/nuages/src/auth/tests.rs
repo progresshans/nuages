@@ -504,15 +504,28 @@ fn account_model_rejects_untrusted_names_framework_tables_and_secret_columns() {
 #[test]
 fn recovery_configuration_is_pure_and_rejects_unsafe_links() -> Result<()> {
     let accounts = Accounts::default().local_mailbox();
-    assert!(accounts.clone().for_web(true).recovery_enabled());
-    assert!(!accounts.clone().for_web(false).recovery_enabled());
+    assert!(
+        accounts
+            .clone()
+            .for_web(true, "http://127.0.0.1:8000")
+            .recovery_enabled()
+    );
+    assert!(
+        !accounts
+            .clone()
+            .for_web(false, "http://127.0.0.1:8000")
+            .recovery_enabled()
+    );
     for url in [
         "/account/new-password/",
         "https://frontend.example.test/set-password",
         "http://localhost:5173/recover",
         "http://[::1]:8080/recover",
     ] {
-        let config = accounts.clone().reset_url(url).for_web(false);
+        let config = accounts
+            .clone()
+            .reset_url(url)
+            .for_web(false, "http://127.0.0.1:8000");
         config.validate()?;
         assert!(config.recovery_enabled());
     }
@@ -537,7 +550,7 @@ fn recovery_configuration_is_pure_and_rejects_unsafe_links() -> Result<()> {
             accounts
                 .clone()
                 .reset_url(invalid)
-                .for_web(false)
+                .for_web(false, "http://127.0.0.1:8000")
                 .validate()
                 .is_err()
         );

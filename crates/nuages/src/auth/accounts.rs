@@ -324,7 +324,9 @@ impl Auth {
         let Some((local, domain)) = email.split_once('@') else {
             return Err(Error::field("email", "invalid_email"));
         };
-        if !valid_name(email)
+        if (matches!(self.mailbox, Some(super::Mailbox::Mailer { .. }))
+            && !crate::mail::valid_address(email))
+            || !valid_name(email)
             || local.is_empty()
             || domain.is_empty()
             || domain.contains('@')

@@ -40,7 +40,7 @@ let accounts = Accounts::email()
     .local_mailbox();
 ```
 
-[개발용 메일함](#개발용-비밀번호-복구)을 사용한 HTML 예다. 메모리 메일함에서 `is_verification()`으로 주소 확인용 메일을 구별한다. 실제 외부 전송은 제공하지 않는다. 웹 페이지가 없는 앱에서 확인 메일을 발급하려면 프런트엔드가 토큰을 받을 `verification_url`을 지정한다. 비밀번호 복구는 `reset_url`로 별도 설정한다.
+[개발용 메일함](#개발용-비밀번호-복구)을 사용한 HTML 예다. 메모리 메일함에서 `is_verification()`으로 주소 확인용 메일을 구별한다. 외부로 보낼 때는 [Accounts::mailer와 SMTP](MAIL.md)를 설정한다. 웹 페이지가 없는 앱에서 확인 메일을 발급하려면 프런트엔드가 토큰을 받을 `verification_url`을 지정한다. 비밀번호 복구는 `reset_url`로 별도 설정한다.
 
 | JSON 요청 | 입력과 결과 |
 | --- | --- |
@@ -219,7 +219,7 @@ let secret = issued.into_secret();
 
 `cargo run -- manage verify <user> <email>`은 **운영자가 주소 소유를 별도로 확인한 뒤** 기존 로컬 계정에 주소를 기록하는 명령이다. 명령 자체가 소유를 확인하거나 메일을 보내지는 않는다. 공개 복구 요청은 선택한 로그인 식별자만 받는다. 계정이 없거나 정지됐거나 확인된 주소가 없어도 정상 요청의 응답은 동일하다. API는 204, HTML은 로그인 화면으로 303을 반환한다.
 
-- `local_mailbox()`를 켠 테스트 앱은 `app.auth()?.take_mail()`로 메시지를 읽고 `mail.url()`로 실제 링크를 확인한다. CLI는 Unix에서 기본적으로 비공개 `.local/mail/`에 메시지를 쓴다. 파일과 링크는 비밀로 취급한다. 메일함은 개발·테스트 전용이며 외부 메일 공급자와 자동 보존 기간 관리는 없다.
+- `local_mailbox()`를 켠 테스트 앱은 `app.auth()?.take_mail()`로 메시지를 읽고 `mail.url()`로 실제 링크를 확인한다. CLI는 Unix에서 기본적으로 비공개 `.local/mail/`에 메시지를 쓴다. 파일과 링크는 비밀로 취급한다. 이 로컬 메일함은 개발·테스트 전용이며 보존 기간은 운영자가 관리한다. [외부 메일 전송](MAIL.md)을 선택하면 로컬 사본은 남기지 않는다.
 - 기본 HTML 앱은 `/auth/password/reset/`에서 요청하고 `/auth/password/confirm/`에서 확인한다. GET은 유효한 링크의 폼을 연다. POST에서만 비밀번호를 바꾼다. DB에는 토큰 해시를 저장하며, 새 요청은 이전 링크를 대체한다. 기본 만료는 15분이고 `reset_lifetime`으로 조정한다. 한 링크를 동시에 제출해도 한 번만 성공한다.
 - HTML 화면이 없는 앱은 명시적인 `reset_url`이 없으면 `/api/auth/password/reset/`, `/api/auth/password/confirm/` 경로를 비활성화한다. OpenAPI에서도 두 경로를 뺀다. `verification_url`이 있는 이메일 로그인 앱은 주소 확인용 메일함을 계속 사용한다. 별도 프런트엔드가 있으면 메일함과 함께 `reset_url`에 쿼리·프래그먼트 없는 같은 출처의 절대 경로나 HTTPS 주소를 지정한다. 로컬 개발용 HTTP도 허용한다. 주소 설정만으로 다른 출처에 API 접근 권한이 생기지는 않는다. 실제 활성 여부는 `app.auth()?.config().recovery_enabled()`로 확인한다.
 
