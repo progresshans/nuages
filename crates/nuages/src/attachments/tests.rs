@@ -58,6 +58,7 @@ async fn collision(storage: FileStorage) -> Result<()> {
     files.check_namespace().await?;
     let other = record(random()?)?;
     files.store.create(&other, b"same".to_vec()).await?;
+    files.store.acknowledged(&other).await?;
     let attempt = record(random()?)?;
     let uploads = Uploads {
         records: vec![attempt.clone(), record(other.key)?],
@@ -70,11 +71,71 @@ async fn collision(storage: FileStorage) -> Result<()> {
         .await?;
     let first = files.store.read(&attempt).await;
     let existing = files.store.read(&other).await;
-    files.store.remove(&other).await?;
-    files.store.remove(&other).await?;
+    files.store.remove(&other, false).await?;
+    files.store.remove(&other, false).await?;
     assert!(matches!(result, Err(Error::Unavailable)));
     assert_eq!(count, 0);
     assert!(matches!(first, Err(Error::Unavailable)));
     assert_eq!(existing?, b"same");
+    interrupted(&files).await
+}
+
+/// Model a paused writer without relying on wall-clock timing. Drive the
+/// exact same provider and reconciliation code on local storage and S3.
+async fn interrupted(files: &Files) -> Result<()> {
+    let late = record(random()?)?;
+    let next = record(random()?)?;
+    let batch = files
+        .reserve("bookings", "42", vec![late.clone(), next.clone()])
+        .await?;
+    files.renew(&batch, Some(&late)).await?;
+    let expire = |file: &Record| {
+        db::query("UPDATE nuages_attachment SET expires_at=0 WHERE id=?").bind(&file.id)
+    };
+    // The second file was never submitted. Expire it while the first
+    // provider call is unresolved. No heartbeat can resurrect this batch.
+    expire(&next).execute(&files.pool).await?;
+    assert!(matches!(
+        files.renew(&batch, None).await,
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(files.cleanup(None).await?, 1);
+    assert!(matches!(
+        files.publish(&batch, &next, b"same".to_vec()).await,
+        Err(Error::Unavailable)
+    ));
+    assert!(matches!(
+        files.store.read(&next).await,
+        Err(Error::Unavailable)
+    ));
+
+    expire(&late).execute(&files.pool).await?;
+    assert_eq!(files.cleanup(None).await?, 0);
+    let pending: i64 = db::query_scalar(
+        "SELECT COUNT(*) FROM nuages_attachment WHERE publishing=1 AND status='retired'",
+    )
+    .fetch_one(&files.pool)
+    .await?;
+    assert_eq!(pending, 1);
+    // A different writer owns an object with the same bytes and key.
+    // Neither a failed GET nor a digest match authorizes removing it.
+    let unrelated = record(late.key)?;
+    files.store.create(&unrelated, b"same".to_vec()).await?;
+    files.store.acknowledged(&unrelated).await?;
+    assert!(matches!(
+        files.cleanup(None).await,
+        Ok(0) | Err(Error::Unavailable)
+    ));
+    assert_eq!(files.store.read(&unrelated).await?, b"same");
+    assert!(files.store.remove(&unrelated, false).await?);
+
+    // The delayed request finally completes after two cleanup attempts.
+    files.store.create(&late, b"same".to_vec()).await?;
+    assert_eq!(files.cleanup(None).await?, 1);
+    assert_eq!(files.cleanup(None).await?, 0);
+    assert!(matches!(
+        files.store.read(&late).await,
+        Err(Error::Unavailable)
+    ));
     Ok(())
 }

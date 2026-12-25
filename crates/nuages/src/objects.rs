@@ -80,9 +80,23 @@ pub(crate) fn start_write(path: &Path, key: &[u8], size: u64) -> io::Result<File
     Ok(file)
 }
 
+#[cfg(feature = "images")]
 pub(crate) fn recover_write(path: &Path, key: &[u8], size: u64, digest: &[u8]) -> Result<()> {
+    if let Some(_lock) = lock_pending(path, key, size, digest)? {
+        fs::remove_file(path).map_err(|_| Error::Unavailable)?;
+    }
+    Ok(())
+}
+
+/// Keep the lock while checking or unlinking either name of a staged object.
+pub(crate) fn lock_pending(
+    path: &Path,
+    key: &[u8],
+    size: u64,
+    digest: &[u8],
+) -> Result<Option<File>> {
     match fs::symlink_metadata(path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Ok(meta) if meta.is_file() => (),
         _ => return Err(Error::Unavailable),
     }
@@ -108,7 +122,7 @@ pub(crate) fn recover_write(path: &Path, key: &[u8], size: u64, digest: &[u8]) -
     if !owned {
         return Err(Error::Unavailable);
     }
-    fs::remove_file(path).map_err(|_| Error::Unavailable)
+    Ok(Some(file))
 }
 
 // Hash a stream without allocating a second copy of the upload. Use the

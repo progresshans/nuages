@@ -200,7 +200,8 @@ impl Store {
         }
     }
 
-    pub(super) fn is_remote(&self) -> bool {
+    #[cfg(feature = "s3")]
+    fn is_remote(&self) -> bool {
         self.local().is_none()
     }
 
@@ -234,12 +235,20 @@ impl Store {
                 .await
                 .map_err(|_| Error::Internal)?
                 .map_err(|_| Error::Unavailable)?;
-                let result = store.rename_if_not_exists(&scratch, &path).await;
-                if matches!(result, Err(object_store::Error::AlreadyExists { .. })) {
-                    let _ = store.delete(&scratch).await;
-                }
-                drop(locked);
-                result
+                // Keep the scratch hard link until the DB acknowledges the
+                // publication. Even if our request is dropped, hold its lock
+                // until the underlying blocking filesystem operation ends.
+                let store = store.clone();
+                tokio::spawn(async move {
+                    let result = store.copy_if_not_exists(&scratch, &path).await;
+                    if matches!(result, Err(object_store::Error::AlreadyExists { .. })) {
+                        let _ = store.delete(&scratch).await;
+                    }
+                    drop(locked);
+                    result
+                })
+                .await
+                .map_err(|_| Error::Internal)?
             }
             #[cfg(feature = "s3")]
             Self::S3(s3, _) => {
@@ -313,24 +322,75 @@ impl Store {
         self.contents(file, true).await?.ok_or(Error::Unavailable)
     }
 
-    pub(super) async fn remove(&self, file: &Record) -> Result<()> {
+    pub(super) async fn acknowledged(&self, file: &Record) -> Result<()> {
+        if let Some(local) = self.local() {
+            local
+                .delete(&objects::pending(&file.key))
+                .await
+                .map_err(|_| Error::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    /// Missing is conclusive only for an acknowledged write. A lost PUT
+    /// response can precede the object becoming visible by an arbitrary time.
+    pub(super) async fn remove(&self, file: &Record, publishing: bool) -> Result<bool> {
+        let mut pending = None;
         if let Some(store) = self.local() {
             let scratch = store
                 .path_to_filesystem(&objects::pending(&file.key))
                 .map_err(|_| Error::Unavailable)?;
+            let target = store
+                .path_to_filesystem(&objects::location(&file.key)?)
+                .map_err(|_| Error::Unavailable)?;
             let (key, size, digest) = (file.key, file.size as u64, file.digest);
-            tokio::task::spawn_blocking(move || {
-                objects::recover_write(&scratch, &key, size, &digest)
+            pending = tokio::task::spawn_blocking(move || {
+                let pending = objects::lock_pending(&scratch, &key, size, &digest)?;
+                if publishing && let Some(lock) = &pending {
+                    // A rejected conditional create can leave an unrelated
+                    // target, even one whose contents match exactly.
+                    verify_link(lock, &target)?;
+                }
+                Ok::<_, Error>(pending)
             })
             .await
             .map_err(|_| Error::Internal)??;
+            if publishing && pending.is_none() {
+                return Ok(false);
+            }
         }
-        if self.contents(file, false).await?.is_some() {
+        let found = self.contents(file, false).await?.is_some();
+        if found {
             match self.client().delete(&objects::location(&file.key)?).await {
                 Ok(()) | Err(object_store::Error::NotFound { .. }) => (),
                 Err(_) => return Err(Error::Unavailable),
             }
         }
-        Ok(())
+        if pending.is_some() {
+            self.client()
+                .delete(&objects::pending(&file.key))
+                .await
+                .map_err(|_| Error::Unavailable)?;
+        }
+        Ok(found || pending.is_some())
     }
+}
+
+fn verify_link(lock: &std::fs::File, path: &Path) -> Result<()> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_file() => meta,
+        _ => return Err(Error::Unavailable),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let source = lock.metadata()?;
+        if source.dev() == metadata.dev() && source.ino() == metadata.ino() {
+            return Ok(());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (lock, metadata);
+    Err(Error::Unavailable)
 }

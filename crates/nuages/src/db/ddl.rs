@@ -371,6 +371,7 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                  size BIGINT NOT NULL CHECK (size > 0),
                  digest {binary} NOT NULL CHECK (OCTET_LENGTH(digest)=32),
                  status VARCHAR(16) NOT NULL CHECK (status IN ('writing','staged','linked','retired','deleting')),
+                 publishing BIGINT NOT NULL DEFAULT 0 CHECK (publishing IN (0, 1)),
                  expires_at BIGINT NOT NULL,
                  FOREIGN KEY (backend) REFERENCES nuages_attachment_store(backend) ON DELETE RESTRICT{extra}"),
                  Some(("nuages_attachment_owner","owner_table, owner_key, status, slot, position_in_slot")));

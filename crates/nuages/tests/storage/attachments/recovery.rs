@@ -133,11 +133,14 @@ async fn resumable_cleanup_respects_ownership_after_restart() -> Result<()> {
     assert_eq!(keys.len(), 2);
     for (key, status) in keys.iter().zip(["writing", "deleting"]) {
         fs::remove_file(root.join(hex::encode(key)))?;
-        sqlx::query("UPDATE nuages_attachment SET status=?,expires_at=0 WHERE storage_key=?")
-            .bind(status)
-            .bind(key.as_slice())
-            .execute(&db)
-            .await?;
+        sqlx::query(
+            "UPDATE nuages_attachment SET status=?,publishing=?,expires_at=0 WHERE storage_key=?",
+        )
+        .bind(status)
+        .bind(status == "writing")
+        .bind(key.as_slice())
+        .execute(&db)
+        .await?;
     }
     db.close().await;
     let scratch = root.join(format!(

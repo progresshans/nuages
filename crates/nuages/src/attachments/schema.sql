@@ -15,6 +15,7 @@ CREATE TABLE nuages_attachment (
     size INTEGER NOT NULL CHECK (size > 0),
     digest BLOB NOT NULL CHECK (length(digest) = 32),
     status TEXT NOT NULL CHECK (status IN ('writing', 'staged', 'linked', 'retired', 'deleting')),
+    publishing INTEGER NOT NULL DEFAULT 0 CHECK (publishing IN (0, 1)),
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX nuages_attachment_owner ON nuages_attachment (owner_table, owner_key, status, slot, position_in_slot);

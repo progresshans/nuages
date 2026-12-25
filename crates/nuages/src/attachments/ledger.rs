@@ -20,8 +20,7 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    const SELECT: &'static str =
-        "SELECT id, slot, file_name, size, storage_key, digest, backend FROM nuages_attachment";
+    const SELECT: &'static str = "SELECT id, slot, file_name, size, storage_key, digest, backend, status, publishing FROM nuages_attachment";
 
     fn decode(row: Row, namespace: &str) -> Result<Self> {
         let file = Self {
@@ -102,10 +101,15 @@ impl Files {
 
     /// Commit the whole inventory before the first write, including the
     /// digest needed to recognize either a finished or an interrupted write.
-    pub(crate) async fn stage(&self, table: &str, owner: &str, uploads: Uploads) -> Result<Batch> {
+    pub(super) async fn reserve(
+        &self,
+        table: &str,
+        owner: &str,
+        records: Vec<Record>,
+    ) -> Result<Batch> {
         let batch = Batch {
             id: hex::encode(random::<16>()?),
-            records: uploads.records,
+            records,
         };
         let mut tx = self.pool.begin_write().await?;
         // The database clock is rounded down to seconds. Round the expiry
@@ -123,63 +127,98 @@ impl Files {
         }
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
 
-        // Keep every member of the batch alive while publishing. A cancelled
-        // request leaves only expiring inventory, never a visible partial set.
-        let write = async {
-            for (file, bytes) in batch.records.iter().zip(uploads.data) {
-                if let Err(error) = self.store.create(file, bytes).await {
-                    return Err((&file.id, error));
-                }
-            }
-            Ok(())
-        };
-        let result = {
-            tokio::pin!(write);
-            let interval = Duration::from_millis(self.ttl as u64 * 500);
-            loop {
-                tokio::select! {
-                    ready = &mut write => break ready,
-                    _ = tokio::time::sleep(interval) => {
-                        db::query(format!(
-                            "UPDATE nuages_attachment SET expires_at = {now} + ? + 1
-                             WHERE batch_id = ? AND status = 'writing'"
-                        )).bind(self.ttl).bind(&batch.id).execute(&self.pool).await?;
-                    }
-                }
-            }
-        };
-        if let Err((id, error)) = result {
-            if matches!(error, Error::Duplicate) {
-                // The rejected target already existed before our upload.
-                db::query(
-                    "DELETE FROM nuages_attachment WHERE id = ? AND batch_id = ?
-                           AND status = 'writing'",
-                )
-                .bind(id)
-                .bind(&batch.id)
-                .execute(&self.pool)
-                .await?;
-            } else if self.store.is_remote() {
-                // A timed-out PUT may still be in flight. Keep its inventory
-                // through the grace period, even when GET returns 404 now.
-                return Err(error);
-            }
-            self.abort(&batch, table, owner).await;
-            return Err(Error::Unavailable);
-        }
-        // This UPDATE is outside the heartbeat loop. A single-connection
-        // pool must never wait for a second checkout from the same request.
-        let staged = db::query(format!(
-            "UPDATE nuages_attachment SET status = 'staged', expires_at = {now} + ? + 1
-             WHERE batch_id = ? AND status = 'writing'"
+        Ok(batch)
+    }
+
+    /// Extend only a live, complete batch. Mark the one outgoing write in
+    /// the same transaction so cleanup knows whether an object may arrive.
+    pub(super) async fn renew(&self, batch: &Batch, dispatch: Option<&Record>) -> Result<()> {
+        let mut tx = self.pool.begin_write().await?;
+        let now = tx.dialect().now();
+        let active =
+            format!("batch_id = ? AND status IN ('writing','staged') AND expires_at > {now}");
+        db::query(format!(
+            "UPDATE nuages_attachment SET expires_at = {now} + ? + 1 WHERE {active}"
         ))
         .bind(self.ttl)
         .bind(&batch.id)
-        .execute(&self.pool)
+        .execute(&mut tx)
         .await?;
-        if staged.rows_affected() != batch.records.len() as u64 {
-            self.abort(&batch, table, owner).await;
+        // MySQL may report zero changed rows during a same-second renewal.
+        let held: i64 = db::query_scalar(format!(
+            "SELECT COUNT(*) FROM nuages_attachment WHERE {active}"
+        ))
+        .bind(&batch.id)
+        .fetch_one(&mut tx)
+        .await?;
+        if held != batch.records.len() as i64 {
             return Err(Error::Unavailable);
+        }
+        if let Some(file) = dispatch {
+            let started = db::query(
+                "UPDATE nuages_attachment SET publishing = 1
+                WHERE id = ? AND batch_id = ? AND status = 'writing' AND publishing = 0",
+            )
+            .bind(&file.id)
+            .bind(&batch.id)
+            .execute(&mut tx)
+            .await?;
+            if started.rows_affected() != 1 {
+                return Err(Error::Unavailable);
+            }
+        }
+        tx.commit().await.map_err(|_| Error::CommitUnknown)
+    }
+
+    pub(super) async fn publish(&self, batch: &Batch, file: &Record, bytes: Vec<u8>) -> Result<()> {
+        let interval = Duration::from_millis(self.ttl as u64 * 500);
+        let mut heartbeat = tokio::time::Instant::now() + interval;
+        self.renew(batch, Some(file)).await?;
+        let result = {
+            let write = self.store.create(file, bytes);
+            tokio::pin!(write);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(heartbeat) => {
+                        self.renew(batch,None).await?;
+                        heartbeat = tokio::time::Instant::now() + interval;
+                    },
+                    ready = &mut write => break ready,
+                }
+            }
+        };
+        if matches!(result, Err(Error::Duplicate)) {
+            // A rejected create is conclusive. It grants no authority over
+            // the pre-existing object, even if the bytes happen to match.
+            db::query(
+                "DELETE FROM nuages_attachment WHERE id = ? AND batch_id = ? AND publishing = 1",
+            )
+            .bind(&file.id)
+            .bind(&batch.id)
+            .execute(&self.pool)
+            .await?;
+            return Err(Error::Unavailable);
+        }
+        result?;
+        let saved = db::query(format!(
+            "UPDATE nuages_attachment SET status = 'staged', publishing = 0
+             WHERE id = ? AND batch_id = ? AND status = 'writing' AND publishing = 1 AND expires_at > {}",
+            self.pool.dialect().now()
+        )).bind(&file.id).bind(&batch.id).execute(&self.pool).await?;
+        if saved.rows_affected() != 1 {
+            return Err(Error::Unavailable);
+        }
+        self.store.acknowledged(file).await
+    }
+
+    pub(crate) async fn stage(&self, table: &str, owner: &str, uploads: Uploads) -> Result<Batch> {
+        let batch = self.reserve(table, owner, uploads.records).await?;
+        for (file, bytes) in batch.records.iter().zip(uploads.data) {
+            if let Err(error) = self.publish(&batch, file, bytes).await {
+                self.abort(&batch, table, owner).await;
+                return Err(error);
+            }
         }
         Ok(batch)
     }
@@ -246,17 +285,17 @@ impl Files {
     }
 
     pub(crate) async fn abort(&self, batch: &Batch, table: &str, owner: &str) {
-        if db::query(
-            "UPDATE nuages_attachment SET status = 'retired'
-                      WHERE batch_id = ? AND status IN ('writing','staged')",
-        )
-        .bind(&batch.id)
-        .execute(&self.pool)
-        .await
-        .is_err()
-            || self.cleanup(Some((table, owner))).await.is_err()
-        {
-            tracing::warn!("unlinked attachment cleanup deferred");
+        // Reservations never issued to storage need no object cleanup.
+        // An interrupted publication is left for expiry reconciliation.
+        let discard = async {
+            db::query("DELETE FROM nuages_attachment WHERE batch_id = ? AND status = 'writing' AND publishing = 0")
+                .bind(&batch.id).execute(&self.pool).await?;
+            db::query("UPDATE nuages_attachment SET status = 'retired' WHERE batch_id = ? AND status = 'staged'")
+                .bind(&batch.id).execute(&self.pool).await?;
+            self.cleanup(Some((table, owner))).await
+        };
+        if let Err(error) = discard.await {
+            tracing::warn!(code = error.code(), "unlinked attachment cleanup deferred");
         }
     }
 
@@ -271,7 +310,7 @@ impl Files {
         let mut query = db::query(format!("{} WHERE {eligible}", Record::SELECT));
         if let Some((table, owner)) = only {
             query
-                .push(" AND owner_table = ")
+                .push(" AND publishing = 0 AND owner_table = ")
                 .push_bind(table)
                 .push(" AND owner_key = ")
                 .push_bind(owner);
@@ -279,28 +318,51 @@ impl Files {
         let mut count = 0;
         let mut failed = None;
         for row in query.fetch_all(&self.pool).await? {
+            let publishing: bool = row.try_get("publishing")?;
+            let status: String = row.try_get("status")?;
             let file = Record::decode(row, self.store.namespace())?;
+            if !publishing && status == "writing" {
+                count += db::query(format!(
+                    "DELETE FROM nuages_attachment WHERE id = ?
+                    AND status = 'writing' AND publishing = 0 AND expires_at <= {now}"
+                ))
+                .bind(&file.id)
+                .execute(&self.pool)
+                .await?
+                .rows_affected() as usize;
+                continue;
+            }
             let claimed = db::query(format!(
                 "UPDATE nuages_attachment SET status = 'deleting',
-                    expires_at = {now} + ? + 1 WHERE id = ? AND {eligible}"
+                    expires_at = {now} + ? + 1 WHERE id = ? AND status = ? AND publishing = ? AND {eligible}"
             ))
             .bind(self.ttl)
             .bind(&file.id)
+            .bind(&status)
+            .bind(publishing)
             .execute(&self.pool)
             .await?;
             if claimed.rows_affected() == 0 {
                 continue;
             }
-            if let Err(error) = self.store.remove(&file).await {
-                db::query(
-                    "UPDATE nuages_attachment SET status = 'retired'
-                    WHERE id = ? AND status = 'deleting'",
-                )
-                .bind(file.id)
-                .execute(&self.pool)
-                .await?;
-                failed.get_or_insert(error);
-                continue;
+            match self.store.remove(&file, publishing).await {
+                Ok(found) if found || !publishing => (),
+                result => {
+                    // Absence after a lost response is not proof that a PUT
+                    // will never complete. Keep its key, owner marker and
+                    // digest for future operator passes, but no original name.
+                    db::query(
+                        "UPDATE nuages_attachment SET status = 'retired', file_name = 'pending'
+                        WHERE id = ? AND status = 'deleting'",
+                    )
+                    .bind(&file.id)
+                    .execute(&self.pool)
+                    .await?;
+                    if let Err(error) = result {
+                        failed.get_or_insert(error);
+                    }
+                    continue;
+                }
             }
             count += db::query("DELETE FROM nuages_attachment WHERE id = ? AND status = 'deleting'")
                 .bind(file.id)
