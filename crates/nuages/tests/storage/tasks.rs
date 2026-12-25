@@ -1,0 +1,445 @@
+//! The same committed command, resource and scheduler paths on each engine.
+use nuages::{
+    prelude::*,
+    tasks::{
+        Missed, Outcome, Resolution, Retry, Schedule, State, Task, TaskContext, TaskInput, TaskKey,
+    },
+};
+use serde_json::json;
+use std::time::Duration;
+
+const APPROVE: Action = Action::named("delivery.approve");
+const EMAIL: TaskKey = TaskKey::new("delivery.email", 1);
+const PROCESS: TaskKey = TaskKey::new("delivery.process", 1);
+const SCOPED: TaskKey = TaskKey::new("delivery.scoped", 1);
+const REVIEW: TaskKey = TaskKey::new("delivery.review", 1);
+const DAILY: TaskKey = TaskKey::new("delivery.daily", 1);
+const RETRY: Retry = Retry::new(2, Duration::from_secs(60), Duration::from_secs(300));
+
+#[derive(Model)]
+#[model(name = "delivery.Company", table = "delivery_company")]
+struct Company {
+    id: UuidKey<Self>,
+    label: String,
+}
+
+#[derive(Model)]
+#[model(name="delivery.Member", table="delivery_member", scope=company, unique(company, account))]
+struct Member {
+    id: Key<Self>,
+    #[column(on_delete=Restrict)]
+    company: UuidRef<Company>,
+    #[column(on_delete=Restrict)]
+    account: Ref<User>,
+    active: bool,
+    editor: bool,
+}
+
+#[derive(Model)]
+#[model(name="delivery.Application", table="delivery_request", scope=company, audit=Required)]
+#[schema(fields(id, title, approved(read_only), version))]
+struct Request {
+    id: UuidKey<Self>,
+    #[column(on_delete=Restrict)]
+    company: UuidRef<Company>,
+    title: String,
+    #[column(default = false)]
+    approved: bool,
+    version: Revision,
+}
+
+impl Policy for Request {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(Actor::is_staff) {
+            Filter::all()
+        } else {
+            Filter::none()
+        }
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if !actor.is_some_and(Self::can_create) {
+            fields.hide(Self::TITLE);
+        }
+        fields
+    }
+    fn can_create(actor: &Actor) -> bool {
+        actor.organization_role::<Company>() == Some("editor")
+    }
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        action == APPROVE && !self.approved && Self::can_create(actor)
+    }
+}
+
+async fn deliver(ctx: TaskContext) -> Outcome {
+    // There is only one connection. Reopening a snapshot after a read also
+    // proves the worker and the previous read released their connections.
+    let Ok((actor, record, Some(address))) = ctx.verified_resource::<Request>().await else {
+        return Outcome::Stop;
+    };
+    if actor.organization::<Company>() == Some(record.company.id())
+        && record.approved
+        && address == "current@example.test"
+        && matches!(ctx.verified_email().await, Ok(Some(actual)) if actual == address)
+        && matches!(ctx.command().await, Err(Error::Forbidden))
+    {
+        Outcome::Done
+    } else {
+        Outcome::Stop
+    }
+}
+
+async fn process(ctx: TaskContext) -> Outcome {
+    let TaskInput::Command { object, model, .. } = ctx.input() else {
+        return Outcome::Stop;
+    };
+    let Ok(mut command) = ctx.command().await else {
+        return Outcome::Stop;
+    };
+    let id = UuidKey::<Company>::from_object_id(*object).unwrap();
+    if model == Company::NAME
+        && Some(command.request_id()) == ctx.request_id()
+        && command
+            .get(&Query::<Company>::new(Filter::all()), id)
+            .await
+            .is_ok()
+        && command.commit().await.is_ok()
+    {
+        Outcome::Done
+    } else {
+        Outcome::Stop
+    }
+}
+
+fn definition(url: Option<&str>, process_key: TaskKey) -> Result<App> {
+    let app = App::new("Delivery")
+        .api_only()
+        .accounts(Accounts::username())
+        .commands()
+        .connections(1);
+    let app = if let Some(url) = url {
+        app.database_url(url)
+    } else {
+        app
+    };
+    Ok(app
+        .model::<Company>()
+        .model::<Member>()
+        .mount(
+            Resource::<Request>::new()
+                .name("delivery.requests")
+                .api("/companies/{org}/requests/")
+                .membership(Request::COMPANY, Member::ACCOUNT, Member::ACTIVE, |m| {
+                    Some(if m.editor { "editor" } else { "reader" })
+                })
+                .action(APPROVE, "approve", |_| {
+                    Ok(vec![Request::APPROVED.set(true)])
+                })
+                .notify(APPROVE)
+                .enqueue(APPROVE, EMAIL),
+        )
+        .task(Task::external(EMAIL, RETRY, deliver))
+        .task(Task::idempotent(process_key, RETRY, process))
+        .task(Task::idempotent(SCOPED, RETRY, |ctx| async move {
+            if matches!(ctx.command().await, Err(Error::Forbidden))
+                && let Ok((command, member)) = ctx
+                    .member_command::<Company, Member, User>(Member::ACCOUNT, Member::ACTIVE)
+                    .await
+                && member.editor
+                && command.organization() == Some((Company::TABLE, member.company.id().into()))
+                && command.rollback().await.is_ok()
+            {
+                Outcome::Done
+            } else {
+                Outcome::Stop
+            }
+        }))
+        .task(Task::external(REVIEW, RETRY, |_| async {
+            Outcome::Unknown
+        }))
+        .task(Task::idempotent(DAILY, RETRY, |ctx| async move {
+            if matches!(ctx.command().await, Err(Error::Forbidden))
+                && let Ok(tx) = ctx.transaction().await
+                && tx.rollback().await.is_ok()
+            {
+                Outcome::Done
+            } else {
+                Outcome::Stop
+            }
+        }))
+        .schedule(
+            Schedule::daily(
+                "nightly",
+                DAILY,
+                "Asia/Seoul",
+                "00:00".parse()?,
+                Missed::Latest,
+            )
+            .starting("2000-01-01".parse()?),
+        ))
+}
+
+async fn service(app: &Application, actor: &Actor, company: UuidKey<Company>) -> Result<String> {
+    let tasks = app.tasks();
+    let key = actor.key_for::<User>().unwrap();
+    let mut cmd = app.command(key).await?;
+    cmd.record(company, "checked", &[], 1, true).await?;
+    cmd.enqueue(PROCESS, company, 1).await?;
+    cmd.rollback().await?;
+    let mut cmd = app.command(key).await?;
+    let inner = cmd
+        .savepoint(async |part| -> Result<()> {
+            part.enqueue(PROCESS, company, 1).await?;
+            Err(Error::Forbidden)
+        })
+        .await;
+    assert!(matches!(inner, Err(Error::Forbidden)));
+    cmd.commit().await?;
+    assert!(tasks.list().await?.is_empty());
+    let mut cmd = app.command(key).await?;
+    cmd.record(company, "checked", &[], 1, true).await?;
+    assert!(matches!(
+        cmd.enqueue(TaskKey::new("missing", 1), company, 1).await,
+        Err(Error::Schema(_))
+    ));
+    assert!(matches!(cmd.commit().await, Err(Error::Storage)));
+    assert!(app.audit_key(Company::NAME, company).await?.is_empty());
+    assert!(!app.jobs().unwrap().deliver_one().await?);
+    let mut cmd = app.command(key).await?;
+    cmd.record(company, "checked", &[], 1, false).await?;
+    let id = cmd.enqueue(PROCESS, company, 1).await?;
+    assert_eq!(cmd.enqueue(PROCESS, company, 1).await?, id);
+    cmd.commit().await?;
+    assert_eq!(
+        tasks.get(&id).await?.request_id.as_ref(),
+        Some(&app.audit_key(Company::NAME, company).await?[0].request_id)
+    );
+    let mut cmd = app.command(key).await?;
+    assert_eq!(cmd.enqueue(PROCESS, company, 1).await?, id);
+    cmd.commit().await?;
+    assert_eq!(tasks.list().await?.len(), 1);
+    Ok(id)
+}
+
+async fn reconcile(app: &Application, actor: &Actor, company: UuidKey<Company>) -> Result<()> {
+    let tasks = app.tasks();
+    let mut cmd = app.command(actor.key_for::<User>().unwrap()).await?;
+    let id = cmd.enqueue(REVIEW, company, 1).await?;
+    cmd.commit().await?;
+    let queued = tasks.get(&id).await?;
+    tasks.stop(&queued).await?;
+    assert!(!tasks.run_one().await?);
+    tasks.replay(&tasks.get(&id).await?).await?;
+    assert!(matches!(
+        tasks.stop(&queued).await,
+        Err(Error::StaleVersion)
+    ));
+    assert!(tasks.run_one().await?);
+    let uncertain = tasks.get(&id).await?;
+    assert_eq!(uncertain.state, State::Unknown);
+    assert!(tasks.replay(&uncertain).await.is_err());
+    assert!(!tasks.run_one().await?);
+    tasks.resolve(&uncertain, Resolution::NotDelivered).await?;
+    tasks.replay(&tasks.get(&id).await?).await?;
+    assert!(tasks.run_one().await?);
+    assert!(matches!(
+        tasks.resolve(&uncertain, Resolution::Delivered).await,
+        Err(Error::StaleVersion)
+    ));
+    tasks
+        .resolve(&tasks.get(&id).await?, Resolution::Delivered)
+        .await?;
+    assert_eq!(tasks.get(&id).await?.state, State::Done);
+    let history = tasks.history(&id).await?;
+    assert_eq!(
+        history.iter().filter(|e| e.state == State::Running).count(),
+        2
+    );
+    assert_eq!(history.last().unwrap().reason, "confirmed_delivery");
+    Ok(())
+}
+
+async fn resource(
+    app: &Application,
+    actor: &Actor,
+    password: &str,
+    company: UuidKey<Company>,
+) -> Result<()> {
+    let auth = app.auth()?;
+    let tasks = app.tasks();
+    let mut user = app.client();
+    user.post_json(
+        "/api/auth/login/",
+        json!({"username":actor.username,"password":password}),
+    )
+    .await?
+    .expect_status(200);
+    let path = format!("/companies/{company}/requests/");
+    let row = user
+        .post_json(&path, json!({"title":"private body"}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    let id: UuidKey<Request> = row["id"].as_str().unwrap().parse()?;
+    let approve = format!("{path}{id}/approve/");
+    user.post_json(&approve, json!({"version":2}))
+        .await?
+        .expect_status(409);
+    assert!(
+        tasks
+            .list()
+            .await?
+            .iter()
+            .all(|record| record.name != EMAIL.name)
+    );
+    user.post_json(&approve, json!({"version":1}))
+        .await?
+        .expect_status(200);
+    let receipt = tasks
+        .list()
+        .await?
+        .into_iter()
+        .find(|record| record.name == EMAIL.name)
+        .unwrap();
+    let history = app.audit_key("delivery.requests", id).await?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        receipt.request_id.as_deref(),
+        Some(history[1].request_id.as_str())
+    );
+    assert!(!serde_json::to_string(&receipt.input)?.contains("private body"));
+    let notices = app.jobs().unwrap();
+    assert!(notices.deliver_one().await?);
+    assert_eq!(notices.notifications().await?[0].object_id, id.to_string());
+    let member = |active, editor| async move {
+        let mut tx = app.transaction().await?;
+        tx.scope(company)?;
+        let changed = tx
+            .update_where(
+                &Query::<Member>::new(Filter::all()),
+                vec![Member::ACTIVE.set(active), Member::EDITOR.set(editor)],
+            )
+            .await?;
+        assert_eq!(changed, 1);
+        tx.commit().await
+    };
+    auth.set_verified_email(actor.id, "current@example.test")
+        .await?;
+    member(false, true).await?;
+    assert!(tasks.run_one().await?);
+    let stopped = tasks.get(&receipt.id).await?;
+    assert_eq!(stopped.state, State::Stopped);
+    member(true, false).await?;
+    tasks.replay(&stopped).await?;
+    assert!(tasks.run_one().await?);
+    let stopped = tasks.get(&receipt.id).await?;
+    assert_eq!(stopped.state, State::Stopped);
+    member(true, true).await?;
+    auth.set_active(actor.id, false).await?;
+    tasks.replay(&stopped).await?;
+    assert!(tasks.run_one().await?);
+    let stopped = tasks.get(&receipt.id).await?;
+    assert_eq!(stopped.state, State::Stopped);
+    auth.set_active(actor.id, true).await?;
+    auth.set_staff(actor.id, false).await?;
+    tasks.replay(&stopped).await?;
+    assert!(tasks.run_one().await?);
+    let stopped = tasks.get(&receipt.id).await?;
+    assert_eq!(stopped.state, State::Stopped);
+    auth.set_staff(actor.id, true).await?;
+    // The committed event survives an expired session, but the account and
+    // membership are read again and delivery uses today's verified address.
+    tasks.replay(&stopped).await?;
+    assert!(tasks.run_one().await?);
+    assert_eq!(tasks.get(&receipt.id).await?.state, State::Done);
+    assert_eq!(app.audit_key("delivery.requests", id).await?.len(), 2);
+    assert_eq!(notices.notifications().await?.len(), 1);
+
+    let mut cmd = app.command(actor.key_for::<User>().unwrap()).await?;
+    let access = cmd
+        .membership(company, Member::ACCOUNT, Member::ACTIVE)
+        .await?;
+    let scoped = cmd.enqueue(SCOPED, access.id, 1).await?;
+    cmd.commit().await?;
+    member(false, true).await?;
+    assert!(tasks.run_one().await?);
+    let stopped = tasks.get(&scoped).await?;
+    assert_eq!(stopped.state, State::Stopped);
+    member(true, true).await?;
+    tasks.replay(&stopped).await?;
+    assert!(tasks.run_one().await?);
+    assert_eq!(tasks.get(&scoped).await?.state, State::Done);
+    Ok(())
+}
+
+async fn run(url: Option<String>) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = definition(url.as_deref(), PROCESS)?.project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let actor = app.auth()?.create_user("task_operator", &password).await?;
+    app.auth()?.set_staff(actor.id, true).await?;
+    app.auth()?
+        .set_verified_email(actor.id, "initial@example.test")
+        .await?;
+    let mut tx = app.transaction().await?;
+    let company = tx.insert(vec![Company::LABEL.set("A".into())]).await?.id;
+    tx.scope(company)?;
+    tx.insert(vec![
+        Member::ACCOUNT.set(Ref::new(actor.key_for::<User>().unwrap())),
+        Member::EDITOR.set(true),
+        Member::ACTIVE.set(true),
+    ])
+    .await?;
+    tx.commit().await?;
+    let id = service(&app, &actor, company).await?;
+    app.close().await;
+
+    // A different release must not claim an input it cannot decode.
+    let other = definition(url.as_deref(), TaskKey::new(PROCESS.name, 2))?
+        .project(dir.path())?
+        .start()
+        .await?;
+    assert!(!other.tasks().run_one().await?);
+    assert_eq!(other.tasks().get(&id).await?.attempts, 0);
+    let app = project.start().await?;
+    let peer = project.start().await?;
+    let (a, b) = (app.tasks(), peer.tasks());
+    let (left, right) = tokio::join!(a.run_one(), b.run_one());
+    assert_ne!(left?, right?);
+    assert_eq!(a.get(&id).await?.state, State::Done);
+    assert_eq!(a.history(&id).await?.len(), 3);
+    reconcile(&app, &actor, company).await?;
+    resource(&app, &actor, &password, company).await?;
+    let (left, right) = tokio::join!(a.schedule_due(), b.schedule_due());
+    assert_eq!(left? + right?, 1);
+    assert_eq!(other.tasks().schedule_due().await?, 0);
+    assert!(a.run_one().await?);
+    assert!(!b.run_one().await?);
+    assert_eq!(
+        a.list()
+            .await?
+            .iter()
+            .filter(|record| record.name == DAILY.name && record.state == State::Done)
+            .count(),
+        1
+    );
+    other.close().await;
+    peer.close().await;
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn on_local_sqlite() -> Result<()> {
+    run(None).await
+}
+
+#[tokio::test]
+#[ignore = "use ./db test with an isolated database"]
+async fn on_isolated_database() -> Result<()> {
+    run(Some(super::isolated::database_url()?)).await
+}

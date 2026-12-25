@@ -39,6 +39,10 @@ Nuages — create and run a Rust web application
   nuages manage mfa <user>      Enroll a staff authenticator when configured
       Set a verified recovery address for an existing local account.
   nuages jobs                      Process local notifications
+  nuages tasks run | worker         Drain due tasks once or poll continuously
+  nuages tasks list | history <id>  Inspect tasks or one task's changes
+  nuages tasks stop|replay <id> <generation>
+  nuages tasks resolve <id> <generation> delivered|not-delivered
   nuages cleanup                   Clean up local files
   nuages run                       Start the server
   nuages --help | --version
@@ -78,8 +82,8 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         }
         Some("new") => return Err(io::Error::other("usage: nuages new <directory>")),
         Some(
-            "check" | "describe" | "migrations" | "schema" | "run" | "manage" | "jobs" | "cleanup"
-            | "collectstatic",
+            "check" | "describe" | "migrations" | "schema" | "run" | "manage" | "jobs" | "tasks"
+            | "cleanup" | "collectstatic",
         ) => {
             if !help {
                 return forward(args);

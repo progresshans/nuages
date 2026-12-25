@@ -203,6 +203,18 @@ impl UtcDateTime {
         }
     }
 
+    // A daily schedule skips a nonexistent wall time and uses the first
+    // occurrence in a fold. Interactive input still requires disambiguation.
+    pub(crate) fn scheduled(date: Date, time: LocalTime, zone_name: &str) -> Result<Option<Self>> {
+        let local = date.0.to_datetime(time.0);
+        let offset = match zone(zone_name)?.to_ambiguous_timestamp(local).offset() {
+            AmbiguousOffset::Unambiguous { offset } => offset,
+            AmbiguousOffset::Gap { .. } => return Ok(None),
+            AmbiguousOffset::Fold { before, .. } => before,
+        };
+        Self::at_offset(local, offset).map(Some)
+    }
+
     /// Project this instant into a named IANA time zone, e.g. `Asia/Seoul`.
     /// During a fold, two distinct instants can have the same local clock time.
     pub fn to_local(self, zone_name: &str) -> Result<(Date, LocalTime)> {

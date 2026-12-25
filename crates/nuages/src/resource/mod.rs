@@ -15,6 +15,7 @@ mod organization;
 mod picker;
 mod presentation;
 mod read;
+mod tasks;
 mod write_view;
 pub use write_view::{Saved, WriteView};
 mod schema;
@@ -274,6 +275,7 @@ pub struct Resource<M, Site = ()> {
     size: u32,
     transitions: Vec<Operation<M>>,
     notify: Vec<Action>,
+    tasks: Vec<(Action, crate::tasks::TaskKey)>,
     projection: Option<&'static [&'static str]>,
     nested: Vec<nested::Nested>,
     rules: Arc<Rules>,
@@ -309,6 +311,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             size: 20,
             transitions: vec![],
             notify: vec![],
+            tasks: vec![],
             projection: None,
             nested: Vec::new(),
             rules: Arc::default(),
@@ -573,7 +576,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.read_only && (!self.transitions.is_empty() || self.has_cover()) {
             return Err(fail("read-only resource cannot declare write operations"));
         }
-        if (self.has_cover() || !self.notify.is_empty() || self.writers.notifications())
+        if (self.has_cover()
+            || !self.notify.is_empty()
+            || !self.tasks.is_empty()
+            || self.writers.notifications())
             && Self::revision().is_none()
         {
             return Err(fail("covers and event delivery require a revision"));
@@ -670,6 +676,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let views = std::mem::take(&mut self.views);
         registry.requires_accounts |= !self.read_only || self.admin.is_some();
         let resource = Arc::new(self);
+        if !resource.tasks.is_empty() {
+            registry
+                .tasks
+                .resources
+                .insert(resource.name, resource.clone());
+        }
         for mut route in views {
             route.projection(resource.description(), resource.organization_kind())?;
             let bound = resource.clone();

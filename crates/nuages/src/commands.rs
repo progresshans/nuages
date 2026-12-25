@@ -25,6 +25,11 @@ Run with cargo run -- <command> in the project root.
   manage verify <user> <email>
       Set a verified recovery address for an existing local account.
   jobs       Deliver ready local notifications.
+  tasks run | worker                 Drain ready work once or poll continuously
+  tasks list | history <id>          Inspect task states or one task's changes
+  tasks stop|replay <id> <generation>
+  tasks resolve <id> <generation> delivered|not-delivered
+      Resolve only after checking the provider's receipt for the task ID.
   cleanup    Remove eligible unused attachments.
   run        Start the development server. This is the default command.
 
@@ -57,6 +62,7 @@ pub(crate) fn operator_event(event: &tracing::Metadata<'_>) -> bool {
             event.target(),
             "nuages::web::dispatch"
                 | "nuages::app"
+                | "nuages::tasks::worker"
                 | "nuages::resource::command"
                 | "nuages::operations::log"
         )
@@ -193,6 +199,7 @@ pub(crate) fn run(app: App) -> Result<()> {
             | ["migrations", "plan", "--reverse"]
             | ["migrations", "backfill", "status" | "step", ..]
             | ["manage", ..]
+            | ["tasks", ..]
             | ["jobs" | "cleanup" | "check"]
     ) {
         match option("DATABASE_URL")? {
@@ -283,7 +290,15 @@ pub(crate) fn run(app: App) -> Result<()> {
                 project.start().await?.serve_on(listener).await
             });
         }
-        ["manage", "staff" | "verify", _, _] | ["manage", "mfa", _] | ["jobs" | "cleanup"] => {
+        ["manage", "staff" | "verify", _, _]
+        | ["manage", "mfa", _]
+        | ["jobs" | "cleanup"]
+        | ["tasks", ..] => {
+            let app = if args[0] == "tasks" {
+                configured_app(app)?
+            } else {
+                app
+            };
             operator_log();
             return execute(async {
                 let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
@@ -343,6 +358,7 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
             auth.set_verified_email(actor.id, email).await?;
             println!("Recovery address verified.");
         }
+        ["tasks", options @ ..] => application.tasks().manage(options).await?,
         ["jobs"] => {
             let jobs = application
                 .jobs()

@@ -63,7 +63,7 @@ impl Runtime {
         Ok(tx)
     }
 
-    async fn command(
+    pub(crate) async fn command(
         self: &Arc<Self>,
         id: i64,
         credential: Option<&Credential>,
@@ -337,6 +337,45 @@ impl Command {
         .await?;
         self.tx.rollback_only = false;
         Ok(())
+    }
+
+    /// Enqueue a committed fact about an in-scope storage model. A revision
+    /// column must match the locked row. Otherwise supply a positive event
+    /// sequence owned by the application. Failure prevents a partial commit.
+    pub async fn enqueue<M: Model>(
+        &mut self,
+        task: crate::tasks::TaskKey,
+        id: impl RecordKey<M>,
+        revision: i64,
+    ) -> Result<String> {
+        self.tx.require_write()?;
+        let row = self
+            .tx
+            .lock(&Query::<M>::new(Filter::all()), id)
+            .await
+            .inspect_err(|_| self.tx.rollback_only = true)?;
+        self.tx.rollback_only = true;
+        if revision < 1 || row.revision().is_some_and(|v| v.get() != revision) {
+            return Err(Error::StaleVersion);
+        }
+        if let Some((table, root)) = self.tx.organization()
+            && table == M::TABLE
+            && root != id.object_id()
+        {
+            return Err(Error::NotFound);
+        }
+        let input = crate::tasks::TaskInput::Command {
+            model: M::NAME.into(),
+            object: id.object_id(),
+            revision,
+        };
+        let receipt = self
+            .state
+            .tasks
+            .enqueue::<M>(&mut self.tx, task, &self.actor, &self.request_id, input)
+            .await?;
+        self.tx.rollback_only = false;
+        Ok(receipt)
     }
 
     pub async fn commit(self) -> Result<()> {

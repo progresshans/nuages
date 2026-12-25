@@ -308,6 +308,45 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 None,
             );
         }
+        "tasks" if source.trim() == crate::tasks::SCHEMA.trim() => {
+            table(
+                "nuages_task",
+                format!(
+                    "id VARCHAR(36) NOT NULL PRIMARY KEY,
+                     event_key {binary} NOT NULL UNIQUE,
+                     route {text} NOT NULL,
+                     payload {text} NOT NULL,
+                     status VARCHAR(7) NOT NULL CHECK (status IN ('queued','running','done','stopped','unknown')),
+                     attempts BIGINT NOT NULL DEFAULT 0,
+                     generation BIGINT NOT NULL DEFAULT 0,
+                     ready_at BIGINT NOT NULL,
+                     created_at BIGINT NOT NULL"
+                ),
+                Some(("nuages_task_ready", "status, ready_at, id")),
+            );
+            table(
+                "nuages_task_history",
+                format!(
+                    "task_id VARCHAR(36) NOT NULL,
+                     generation BIGINT NOT NULL,
+                     status VARCHAR(7) NOT NULL,
+                     reason {text} NOT NULL,
+                     changed_at BIGINT NOT NULL,
+                     PRIMARY KEY (task_id, generation),
+                     FOREIGN KEY (task_id) REFERENCES nuages_task(id) ON DELETE RESTRICT"
+                ),
+                None,
+            );
+            table(
+                "nuages_task_schedule",
+                format!(
+                    "schedule_key {binary} NOT NULL PRIMARY KEY,
+                     definition {text} NOT NULL,
+                     next_day BIGINT NOT NULL"
+                ),
+                None,
+            );
+        }
         "media" if source.trim() == include_str!("../media/schema.sql").trim() => {
             table("nuages_media","
                 id VARCHAR(32) NOT NULL PRIMARY KEY,

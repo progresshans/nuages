@@ -20,6 +20,22 @@ impl Auth {
         password::enabled(&stored)
     }
 
+    // Task readers authorize the current resource and membership in this
+    // same snapshot. A disabled principal is different from a missing email.
+    pub(crate) async fn active_recipient_on(
+        &self,
+        conn: &mut Conn,
+        id: i64,
+    ) -> Result<Option<String>> {
+        Ok(db::query_scalar::<Option<String>>(
+            self.users
+                .sql("SELECT verified_email FROM nuages_user WHERE id = ? AND active = 1"),
+        )
+        .bind(id)
+        .fetch_one(conn)
+        .await?)
+    }
+
     pub(super) async fn verified_address_on(
         &self,
         conn: &mut Conn,

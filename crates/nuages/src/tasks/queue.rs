@@ -1,0 +1,346 @@
+use super::{Envelope, Registry, Request, Task, TaskInput, TaskKey, Tasks};
+use crate::{
+    Error, Result, UuidKey,
+    auth::Actor,
+    data::{Model, Transaction},
+    db::{self, Conn, Dialect, Pool, Row},
+};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Queued,
+    Running,
+    Done,
+    Stopped,
+    Unknown,
+}
+
+impl State {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Stopped => "stopped",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn decode(value: &str) -> Result<Self> {
+        Ok(match value {
+            "queued" => Self::Queued,
+            "running" => Self::Running,
+            "done" => Self::Done,
+            "stopped" => Self::Stopped,
+            "unknown" => Self::Unknown,
+            _ => return Err(Error::Storage),
+        })
+    }
+}
+
+/// Match the stable task ID against the provider's delivery records first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    Delivered,
+    /// Move to Stopped. An explicit replay is still required.
+    NotDelivered,
+}
+
+/// An operator snapshot. Changes require the exact generation inspected, even
+/// if the task has since returned to the same state. Times are Unix seconds.
+#[derive(Debug)]
+pub struct TaskRecord {
+    pub id: String,
+    pub name: String,
+    pub version: u32,
+    pub input: TaskInput,
+    pub request_id: Option<String>,
+    pub state: State,
+    pub attempts: u32,
+    pub created_at: i64,
+    /// Eligibility for a queued task, claim expiry for a running task.
+    pub ready_at: i64,
+    pub(super) generation: i64,
+}
+
+#[derive(Debug)]
+pub struct Transition {
+    pub state: State,
+    /// A framework reason code, never application or provider error text.
+    pub reason: String,
+    pub changed_at: i64,
+}
+
+pub(super) struct Entry {
+    pub record: TaskRecord,
+    pub route: String,
+    pub request: Option<Request>,
+}
+
+const SELECT: &str = "SELECT id, route, payload, status, attempts, generation, ready_at, created_at FROM nuages_task";
+
+impl Entry {
+    fn decode(row: Row) -> Result<Self> {
+        let route: String = row.try_get("route")?;
+        let (name, version, _): (String, u32, bool) = serde_json::from_str(&route)?;
+        let Envelope { input, request } = serde_json::from_str(&row.try_get::<String>("payload")?)?;
+        let record = TaskRecord {
+            id: row.try_get("id")?,
+            name,
+            version,
+            input,
+            request_id: request.as_ref().map(|r| r.request_id.clone()),
+            state: State::decode(&row.try_get::<String>("status")?)?,
+            attempts: row
+                .try_get::<i64>("attempts")?
+                .try_into()
+                .map_err(|_| Error::Storage)?,
+            generation: row.try_get("generation")?,
+            ready_at: row.try_get("ready_at")?,
+            created_at: row.try_get("created_at")?,
+        };
+        Ok(Self {
+            record,
+            route,
+            request,
+        })
+    }
+}
+
+impl Registry {
+    pub(crate) async fn enqueue<M: Model>(
+        &self,
+        tx: &mut Transaction,
+        key: TaskKey,
+        actor: &Actor,
+        request_id: &str,
+        input: TaskInput,
+    ) -> Result<String> {
+        let request = Request {
+            actor: actor.id,
+            request_id: request_id.into(),
+            table: M::TABLE.into(),
+            organization: tx.organization().map(|(table, id)| (table.into(), id)),
+        };
+        let payload = Envelope {
+            input,
+            request: Some(request),
+        };
+        self.handler(key)?
+            .insert(tx.connection_mut(), payload)
+            .await
+    }
+
+    // The idle probe never acquires SQLite's writer. A generation-checked
+    // update wins the claim if several workers select the same entry.
+    pub(super) async fn due(&self, pool: &Pool) -> Result<Option<Entry>> {
+        if !self.enabled() {
+            return Ok(None);
+        }
+        let now = pool.dialect().now();
+        let mut query = db::query(format!(
+            "{SELECT} WHERE status IN ('queued','running') AND ready_at <= {now} AND route IN ("
+        ));
+        for (index, task) in self.handlers.values().enumerate() {
+            if index != 0 {
+                query.push(",");
+            }
+            query.push_bind(task.route()?);
+        }
+        query.push(") ORDER BY ready_at,id LIMIT 1");
+        query
+            .fetch_optional(pool)
+            .await?
+            .map(Entry::decode)
+            .transpose()
+    }
+}
+
+impl Task {
+    pub(super) async fn insert(&self, conn: &mut Conn, payload: Envelope) -> Result<String> {
+        // A different request or handler version must not duplicate an
+        // already recorded fact. Check the principal and binding as well
+        // before allowing the caller to reuse the original receipt.
+        let identity = match &payload.input {
+            TaskInput::Schedule { name, date, .. } => {
+                serde_json::to_vec(&("schedule", name, date))?
+            }
+            input => serde_json::to_vec(&(self.key.name, input))?,
+        };
+        let event_key = Sha256::digest(identity);
+        let dialect = conn.dialect();
+        let now = dialect.now();
+        let conflict = match dialect {
+            Dialect::MySql => "ON DUPLICATE KEY UPDATE event_key=event_key",
+            _ => "ON CONFLICT(event_key) DO NOTHING",
+        };
+        let id = UuidKey::<()>::new_v4()?.to_string();
+        db::query(format!(
+            "INSERT INTO nuages_task(id,event_key,route,payload,status,ready_at,created_at)
+             VALUES(?,?,?,?,'queued',{now},{now}) {conflict}"
+        ))
+        .bind(&id)
+        .bind(event_key.as_slice())
+        .bind(self.route()?)
+        .bind(serde_json::to_string(&payload)?)
+        .execute(&mut *conn)
+        .await?;
+        let (saved, original) = db::query_as::<(String, String)>(format!(
+            "SELECT id,payload FROM nuages_task WHERE event_key=?{}",
+            dialect.for_update()
+        ))
+        .bind(event_key.as_slice())
+        .fetch_one(&mut *conn)
+        .await?;
+        if saved == id {
+            append(conn, &id, 0, State::Queued, "enqueued").await?;
+        } else {
+            let previous: Envelope = serde_json::from_str(&original)?;
+            let source = |r: Request| (r.actor, r.table, r.organization);
+            if previous.input != payload.input
+                || previous.request.map(source) != payload.request.map(source)
+            {
+                return Err(Error::Conflict("task_identity_conflict"));
+            }
+        }
+        Ok(saved)
+    }
+}
+
+async fn append(
+    conn: &mut Conn,
+    id: &str,
+    generation: i64,
+    state: State,
+    reason: &str,
+) -> Result<()> {
+    let now = conn.dialect().now();
+    let saved = db::query(format!(
+        "INSERT INTO nuages_task_history(task_id,generation,status,reason,changed_at)
+         VALUES(?,?,?,?,{now})"
+    ))
+    .bind(id)
+    .bind(generation)
+    .bind(state.label())
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    if saved.rows_affected() != 1 {
+        return Err(Error::Storage);
+    }
+    Ok(())
+}
+
+impl Tasks {
+    /// List all task states, including earlier input versions without a
+    /// current worker. Only expose this information to trusted operators.
+    pub async fn list(&self) -> Result<Vec<TaskRecord>> {
+        if !self.0.tasks.enabled() {
+            return Ok(Vec::new());
+        }
+        db::query(format!("{SELECT} ORDER BY created_at,id"))
+            .fetch_all(&self.0.pool)
+            .await?
+            .into_iter()
+            .map(|row| Entry::decode(row).map(|entry| entry.record))
+            .collect()
+    }
+
+    pub async fn get(&self, id: &str) -> Result<TaskRecord> {
+        if !self.0.tasks.enabled() {
+            return Err(Error::NotFound);
+        }
+        Ok(Entry::decode(
+            db::query(format!("{SELECT} WHERE id=?"))
+                .bind(id)
+                .fetch_one(&self.0.pool)
+                .await?,
+        )?
+        .record)
+    }
+
+    pub async fn history(&self, id: &str) -> Result<Vec<Transition>> {
+        if !self.0.tasks.enabled() {
+            return Ok(Vec::new());
+        }
+        db::query_as::<(String, String, i64)>(
+            "SELECT status,reason,changed_at FROM nuages_task_history WHERE task_id=? ORDER BY generation"
+        ).bind(id).fetch_all(&self.0.pool).await?.into_iter()
+            .map(|(state, reason, changed_at)| Ok(Transition { state: State::decode(&state)?, reason, changed_at }))
+            .collect()
+    }
+
+    /// Withdraw queued work only. A running external call cannot be unsent.
+    pub async fn stop(&self, record: &TaskRecord) -> Result<()> {
+        self.change(
+            record,
+            State::Queued,
+            State::Stopped,
+            record.attempts,
+            0,
+            "operator_stop",
+        )
+        .await
+    }
+
+    /// Start a fresh attempt budget without changing the original event ID.
+    pub async fn replay(&self, record: &TaskRecord) -> Result<()> {
+        self.change(
+            record,
+            State::Stopped,
+            State::Queued,
+            0,
+            0,
+            "operator_replay",
+        )
+        .await
+    }
+
+    /// Confirm an ambiguous outcome after inspecting the provider's receipt.
+    pub async fn resolve(&self, record: &TaskRecord, verified: Resolution) -> Result<()> {
+        let (next, reason) = match verified {
+            Resolution::Delivered => (State::Done, "confirmed_delivery"),
+            Resolution::NotDelivered => (State::Stopped, "confirmed_failure"),
+        };
+        self.change(record, State::Unknown, next, record.attempts, 0, reason)
+            .await
+    }
+
+    pub(super) async fn change(
+        &self,
+        record: &TaskRecord,
+        expected: State,
+        next: State,
+        attempts: u32,
+        delay: i64,
+        reason: &'static str,
+    ) -> Result<()> {
+        if record.state != expected {
+            return Err(Error::Conflict("task_state"));
+        }
+        let generation = record.generation.checked_add(1).ok_or(Error::Storage)?;
+        let mut tx = self.0.pool.begin_write().await?;
+        let now = tx.dialect().now();
+        let saved = db::query(format!(
+            "UPDATE nuages_task SET generation=?,status=?,attempts=?,ready_at={now}+?
+             WHERE id=? AND generation=? AND status=?"
+        ))
+        .bind(generation)
+        .bind(next.label())
+        .bind(i64::from(attempts))
+        .bind(delay)
+        .bind(&record.id)
+        .bind(record.generation)
+        .bind(expected.label())
+        .execute(&mut tx)
+        .await?;
+        if saved.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Err(Error::StaleVersion);
+        }
+        append(&mut tx, &record.id, generation, next, reason).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        Ok(())
+    }
+}

@@ -26,6 +26,7 @@ mod forms;
 mod i18n;
 mod input;
 pub mod mail;
+pub mod tasks;
 pub use db::Database;
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};
