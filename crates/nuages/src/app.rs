@@ -1081,20 +1081,23 @@ impl Application {
         let jobs = self.jobs();
         let tasks = self.tasks();
         let metrics = self.metrics();
+        let (stop, done) = tokio::sync::watch::channel(false);
+        let mut tasks_done = done.clone();
+        let signal = stop.clone();
         let serve = axum::serve(socket, self.router.clone())
             .with_graceful_shutdown(async move {
                 shutdown().await;
                 metrics.drain();
+                // Stop claiming new jobs as HTTP begins draining. Pending
+                // writes that commit later remain durable for the next worker.
+                signal.send_replace(true);
             })
             .into_future();
         // Poll the accept loop even while SQLite is busy. A worker that
         // already owns a delivery finishes it before we close the pool.
-        let (stop, done) = tokio::sync::oneshot::channel();
-        let (stop_tasks, tasks_done) = tokio::sync::oneshot::channel();
         let http = async {
             let result = serve.await;
-            let _ = stop.send(());
-            let _ = stop_tasks.send(());
+            stop.send_replace(true);
             result
         };
         let notices = async {
@@ -1106,7 +1109,7 @@ impl Application {
             if self.state.tasks.enabled() {
                 tasks
                     .run_until(async {
-                        let _ = tasks_done.await;
+                        let _ = tasks_done.changed().await;
                     })
                     .await;
             }
@@ -1117,16 +1120,17 @@ impl Application {
     }
 }
 
-async fn deliver_pending(jobs: Jobs, mut done: tokio::sync::oneshot::Receiver<()>) {
+async fn deliver_pending(jobs: Jobs, mut done: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            _ = &mut done => return,
+            biased;
+            _ = done.changed() => return,
             _ = tick.tick() => {}
         }
         for _ in 0..16 {
-            if done.try_recv().is_ok() {
+            if *done.borrow() {
                 return;
             }
             match jobs.deliver_one().await {
