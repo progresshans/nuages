@@ -20,6 +20,8 @@ use std::{
 /// A trusted command borrows neither HTTP request data nor SQLx types.
 /// Returning an error before commit drops the transaction and rolls it back.
 pub struct Command {
+    #[cfg(feature = "cache")]
+    pub(crate) reads: crate::cache::Reads,
     tx: Transaction,
     actor: Actor,
     request_id: String,
@@ -98,6 +100,8 @@ impl Runtime {
             }
         };
         Ok(Command {
+            #[cfg(feature = "cache")]
+            reads: Default::default(),
             tx,
             actor,
             request_id,
@@ -234,13 +238,28 @@ impl Context {
     async fn request_command(&self, mode: TxMode, deadline: Option<&Deadline>) -> Result<Command> {
         let id = self.require_user()?.id;
         let credential = self.credential.as_ref().ok_or(Error::LoginRequired)?;
-        self.state
+        let cmd = self
+            .state
             .command(id, Some(credential), self.id.clone(), mode, deadline)
-            .await
+            .await?;
+        #[cfg(feature = "cache")]
+        let cmd = if mode == TxMode::Snapshot {
+            let mut cmd = cmd;
+            cmd.reads.select(self)?;
+            cmd
+        } else {
+            cmd
+        };
+        Ok(cmd)
     }
 }
 
 impl Command {
+    #[cfg(feature = "cache")]
+    pub(crate) fn runtime_for_cache(&self) -> &Runtime {
+        &self.state
+    }
+
     pub fn actor(&self) -> &Actor {
         &self.actor
     }
@@ -263,7 +282,8 @@ impl Command {
         user: Column<Member, impl AccountRef<Account>>,
         active: Column<Member, bool>,
     ) -> Result<Member> {
-        self.tx
+        let member = self
+            .tx
             .membership(&self.actor, organization, user, active)
             .await
             .inspect_err(|error| {
@@ -271,7 +291,12 @@ impl Command {
                 if let Some(local) = &mut self.local {
                     local.failed(error);
                 }
-            })
+            })?;
+        #[cfg(feature = "cache")]
+        if self.reads.request.is_some() {
+            self.reads.membership(&member)?;
+        }
+        Ok(member)
     }
 
     /// Run part of this command under a savepoint with the same actor,

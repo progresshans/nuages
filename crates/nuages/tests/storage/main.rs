@@ -9,6 +9,8 @@ mod assets;
 #[cfg(feature = "files")]
 mod attachments;
 mod audit_scope;
+#[cfg(feature = "cache")]
+mod cache;
 mod comparisons;
 #[cfg(feature = "sqlite")]
 mod contracts;

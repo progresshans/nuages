@@ -20,6 +20,8 @@ pub use data::{
 pub use error::{Error, FieldError, Result};
 
 pub mod auth;
+#[cfg(feature = "cache")]
+mod cache;
 mod effects;
 mod forms;
 #[cfg(feature = "i18n")]
@@ -27,6 +29,8 @@ mod i18n;
 mod input;
 pub mod mail;
 pub mod tasks;
+#[cfg(feature = "cache")]
+pub use cache::{Cache, CacheKey};
 pub use db::Database;
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};
@@ -77,6 +81,8 @@ pub mod prelude {
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
+    #[cfg(feature = "cache")]
+    pub use crate::{Cache, CacheKey};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormView, Input, Result, Saved, Schema, Values,
         WriteView,

@@ -83,7 +83,7 @@ impl Transaction {
 
     // A stopped lease may also have an unfinished batch or savepoint.
     // Preserve its reason before considering ordinary rollback-only state.
-    fn check_ready(&mut self) -> Result<()> {
+    pub(crate) fn check_ready(&mut self) -> Result<()> {
         self.inner.check_deadline()?;
         if self.requires_rollback() {
             return Err(Error::Storage);

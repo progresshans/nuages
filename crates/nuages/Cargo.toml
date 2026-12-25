@@ -9,6 +9,8 @@ description = "Model-driven web applications in Rust"
 publish = false
 
 [features]
+cache = ["dep:hashlink"]
+redis = ["cache", "dep:redis", "dep:rustls"]
 files = ["dep:object_store", "axum/multipart"]
 s3 = ["files", "object_store/aws"]
 smtp = ["dep:lettre"]
@@ -26,6 +28,9 @@ html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
+hashlink = { version = "0.11.1", optional = true }
+redis = { version = "1.8.5", optional = true, default-features = false, features = ["tokio-rustls-comp", "connection-manager"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
 lettre = { version = "0.11.26", optional = true, default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 icu_locale_core = { version = "2.4", optional = true }
 icu_datetime = { version = "2.4", optional = true, default-features = false, features = ["compiled_data"] }

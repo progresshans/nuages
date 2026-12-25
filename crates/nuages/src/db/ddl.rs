@@ -166,6 +166,14 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 Some((expiry, "expires_at")),
             );
         }
+        #[cfg(feature = "cache")]
+        "cache_generation" if source.trim() == crate::cache::SCHEMA.trim() => {
+            table(
+                "nuages_cache_generation",
+                format!("cache_key {binary} NOT NULL PRIMARY KEY, generation BIGINT NOT NULL"),
+                None,
+            );
+        }
         "api_tokens" if source.trim() == crate::auth::TOKEN_SCHEMA.trim() => {
             table(
                 "nuages_api_token",
