@@ -27,3 +27,5 @@ tokio.workspace = true
 [dev-dependencies]
 sqlx = { version = "0.9.1", default-features = false }
 tempfile.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }

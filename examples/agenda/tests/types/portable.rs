@@ -4,8 +4,7 @@ use nuages::Client;
 use nuages::prelude::*;
 use serde_json::json;
 
-#[path = "../../../testing/isolated.rs"]
-mod isolated;
+use super::isolated;
 #[cfg(feature = "html")]
 #[path = "presentations.rs"]
 mod presentations;

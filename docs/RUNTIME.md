@@ -18,6 +18,7 @@ let delivery = mailer.snapshot(); // 앱에 연결하기 전에 복제한 Mailer
 | 현상 | 확인할 값 | 조치 |
 | --- | --- | --- |
 | 목록·로그인 등 여러 업무가 함께 느려짐 | `database`의 `pending`·`wait_us`·`failures`·`cancelled` | 연결 대여 실패와 호출자의 기한 만료를 구분한다. 오래 연결을 점유한 트랜잭션과 DB 지연을 함께 살핀다. |
+| 로그인 집중 시 503이 증가함 | `app.auth()?.password_capacity_rejections()`의 증가량 | 비밀번호 계산과 대기 용량을 모두 사용해 거절된 횟수다. 로그인 실패·호출 제한과 구분한다. 작업자 수와 대기 수를 조정할 때 CPU·메모리와 대기 시간도 함께 측정한다. |
 | 워커가 처리할 일이 늘어남 | `queue.due`·`oldest_due_secs`·`expired` | 실행할 수 있는 작업 버전과 워커 상태를 확인한다. 미래에 예약된 건까지 적체로 세지 않는다. |
 | 전달 결과를 확인해야 함 | `queue.unknown`·`stopped`, `delivery.unknown`·`timeouts` | 작업 ID로 공급자 수락 기록을 대조한다. [운영자 복구](TASKS.md#운영자-복구) 전에 외부 전송을 반복하지 않는다. |
 | 파일 교체 후 저장소 정리가 지연됨 | `cleanup`의 `failures`·`cancelled` | 저장소 연결과 객체 소유 표식을 대조하고 [정리 절차](FILES.md#용량과-공급자-선택)를 실행한다. 이미 커밋된 소유 레코드는 유지한다. |

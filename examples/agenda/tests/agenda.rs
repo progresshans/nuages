@@ -1,7 +1,11 @@
 //! Interactions between generated forms, the admin, a public guide and its API.
-//! All requests use the application's own router and a private SQLite file.
+//! Requests use the app's router, with a private SQLite file by default.
 #![cfg(feature = "sqlite")]
 
+#[path = "../../testing/isolated.rs"]
+mod isolated;
+#[path = "types/load.rs"]
+mod load;
 #[path = "types/portable.rs"]
 mod portable;
 

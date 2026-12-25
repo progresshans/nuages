@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 use argon2::{
     Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
@@ -19,6 +22,16 @@ const ITERATIONS: u32 = 2;
 pub(super) struct Passwords {
     capacity: Arc<Semaphore>,
     workers: Arc<Semaphore>,
+    rejected: Arc<AtomicU64>,
+}
+
+impl super::Auth {
+    /// Cumulative password computations refused because both active and
+    /// queued capacity were full. Shared by clones of this account service.
+    /// This does not count wrong passwords, rate limits or storage errors.
+    pub fn password_capacity_rejections(&self) -> u64 {
+        self.passwords.rejected.load(Relaxed)
+    }
 }
 
 impl Passwords {
@@ -26,6 +39,7 @@ impl Passwords {
         Self {
             capacity: Arc::new(Semaphore::new(usize::from(workers) + usize::from(queued))),
             workers: Arc::new(Semaphore::new(usize::from(workers))),
+            rejected: Arc::default(),
         }
     }
 
@@ -33,11 +47,12 @@ impl Passwords {
         &self,
         work: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let slot = self
-            .capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Unavailable)?;
+        let slot = self.capacity.clone().try_acquire_owned().map_err(|error| {
+            if matches!(error, tokio::sync::TryAcquireError::NoPermits) {
+                self.rejected.fetch_add(1, Relaxed);
+            }
+            Error::Unavailable
+        })?;
         let worker = self
             .workers
             .clone()
@@ -168,6 +183,21 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_full_capacity_increments_the_shared_rejection_counter() {
+        let hashes = Passwords::new(1, 0);
+        let observer = hashes.clone();
+        let busy = hashes.capacity.clone().try_acquire_owned().unwrap();
+        assert!(matches!(
+            hashes.run(|| Ok(())).await,
+            Err(Error::Unavailable)
+        ));
+        drop(busy);
+        let result: Result<()> = hashes.run(|| Err(Error::Storage)).await;
+        assert!(matches!(result, Err(Error::Storage)));
+        assert_eq!(observer.rejected.load(Relaxed), 1);
+    }
 
     #[tokio::test]
     async fn phc_budget_is_checked_before_verification_and_old_profiles_upgrade() -> Result<()> {
