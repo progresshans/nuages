@@ -520,6 +520,11 @@ impl Auth {
         &self.config
     }
 
+    #[cfg(feature = "cache")]
+    pub(crate) fn principal_sql_name(&self) -> &str {
+        self.users.name()
+    }
+
     /// Reserve and lock a per-subject row before checking the budget. MySQL
     /// can report a matched row even when an upsert made no change. Only the
     /// locked count and clock decide whether this attempt is allowed.

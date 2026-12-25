@@ -126,6 +126,8 @@ impl Registry {
 pub struct App {
     #[cfg(feature = "i18n")]
     pub(crate) locales: Vec<crate::Locale>,
+    #[cfg(feature = "cache")]
+    pub(crate) cache: Option<crate::Cache>,
     title: String,
     accounts: Option<Accounts>,
     pub(crate) registry: Registry,
@@ -144,6 +146,8 @@ pub struct App {
 impl App {
     pub fn new(title: &str) -> Self {
         Self {
+            #[cfg(feature = "cache")]
+            cache: None,
             title: title.to_owned(),
             accounts: None,
             #[cfg(feature = "i18n")]
@@ -543,6 +547,10 @@ impl App {
         if reg.audit_scopes {
             migrations = migrations.module("audit_scope", effects::scope::SCHEMA);
         }
+        #[cfg(feature = "cache")]
+        if self.cache.is_some() {
+            migrations = migrations.module("cache_generation", crate::cache::SCHEMA);
+        }
         if reg.jobs {
             migrations = migrations.module("outbox", effects::JOB_SCHEMA);
         }
@@ -625,6 +633,8 @@ impl App {
             definition: Definition {
                 #[cfg(feature = "i18n")]
                 locales,
+                #[cfg(feature = "cache")]
+                cache: self.cache,
                 title: self.title,
                 middleware: reg.middleware,
                 cors: reg.cors,
@@ -664,6 +674,8 @@ pub(crate) struct Definition {
     #[cfg(feature = "i18n")]
     pub locales: crate::i18n::Catalog,
     pub title: String,
+    #[cfg(feature = "cache")]
+    pub cache: Option<crate::Cache>,
     pub middleware: Vec<web::Middleware>,
     pub cors: web::Cors,
     pub storage: Arc<HashSet<TypeId>>,
