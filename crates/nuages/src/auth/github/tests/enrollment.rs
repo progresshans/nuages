@@ -280,3 +280,56 @@ async fn social_verification_supersedes_local_signup_without_inheriting_its_pass
         .expect_status(422);
     Ok(())
 }
+
+#[tokio::test]
+async fn mailer_keeps_the_social_provider_and_initiating_browser_bound_to_the_link() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let server = Mock::new().await?;
+    let inbox = crate::mail::Mailer::local();
+    let accounts = Accounts::email()
+        .social_signup()
+        .mailer(inbox.clone())
+        .verification_url("/verify/");
+    let app = start(dir.path(), server.enable(accounts), false).await?;
+    server.expect_email_scope(true);
+    let mut guest = app.client();
+    let mut step = begin(&server, &mut guest).await?;
+    let mut proofs = vec![];
+    for email in ["first@example.test", "second@example.test"] {
+        guest
+            .post_json(
+                CONFIRM,
+                json!({"action":"email","email":email,"ticket":step["ticket"]}),
+            )
+            .await?
+            .expect_status(202);
+        let mail = inbox.take().unwrap();
+        assert!(app.auth()?.take_mail().is_none());
+        assert_eq!(mail.to(), email);
+        let secret = mail
+            .text()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(&format!("{ORIGIN}/verify/?token="))?
+                    .strip_suffix("&provider=github")
+            })
+            .expect("provider and app origin");
+        proofs.push(json!({"token":secret}));
+        step = guest.get(PENDING).await?.json()?;
+    }
+    let verify = "/api/auth/github/verify/";
+    guest
+        .post_json(verify, proofs[0].clone())
+        .await?
+        .expect_status(422);
+    app.client()
+        .post_json(verify, proofs[1].clone())
+        .await?
+        .expect_status(422);
+    guest
+        .post_json(verify, proofs[1].clone())
+        .await?
+        .expect_status(204);
+    app.close().await;
+    Ok(())
+}

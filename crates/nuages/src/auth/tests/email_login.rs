@@ -4,7 +4,13 @@ use super::*;
 fn delivery_and_address_rules_are_explicit() {
     assert!(Accounts::email().signup().validate().is_err());
     let local = Accounts::email().signup().local_mailbox();
-    assert!(local.clone().for_web(false).validate().is_err());
+    assert!(
+        local
+            .clone()
+            .for_web(false, "http://127.0.0.1:8000")
+            .validate()
+            .is_err()
+    );
     assert!(
         local
             .clone()
@@ -14,7 +20,7 @@ fn delivery_and_address_rules_are_explicit() {
     );
     let headless = local
         .verification_url("https://app.example.test/verify")
-        .for_web(false);
+        .for_web(false, "http://127.0.0.1:8000");
     assert!(headless.validate().is_ok());
     assert!(headless.verification_enabled() && !headless.recovery_enabled());
     assert_eq!(

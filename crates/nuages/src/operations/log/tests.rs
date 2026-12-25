@@ -278,3 +278,38 @@ async fn requests(app: &Application, password: &str, log: &Capture) -> Result<()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn account_delivery_reports_only_its_disposition() -> Result<()> {
+    let _outside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let log = Capture::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(filter_fn(crate::commands::operator_event))
+        .with(log.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let root = tempfile::tempdir()?;
+    let mailer =
+        crate::mail::Mailer::provider(|_| async { Err(crate::mail::DeliveryError::Unknown) });
+    let project = App::new("Accounts")
+        .origin("https://sentinel.example.test")
+        .accounts(Accounts::username().reset_url("/sentinel").mailer(mailer))
+        .api_only()
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let auth = app.auth()?;
+    let owner = auth
+        .create_user("sentinel", &crate::UuidKey::<()>::new_v4()?.to_string())
+        .await?;
+    auth.set_verified_email(owner.id, "sentinel@example.test")
+        .await?;
+    log.take();
+    auth.request_reset("sentinel").await?;
+    app.close().await;
+    let event = log.one();
+    assert_eq!(event.len(), 2);
+    assert_eq!(event["outcome"], "unknown");
+    assert!(!event["message"].contains("token"));
+    Ok(())
+}

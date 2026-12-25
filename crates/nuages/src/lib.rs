@@ -25,6 +25,7 @@ mod forms;
 #[cfg(feature = "i18n")]
 mod i18n;
 mod input;
+pub mod mail;
 pub use db::Database;
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};

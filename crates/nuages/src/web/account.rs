@@ -254,13 +254,7 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             };
             if email {
                 service
-                    .request_email_signup_from(
-                        username,
-                        required("email")?,
-                        password,
-                        confirmation,
-                        &ctx.state.origin,
-                    )
+                    .request_email_signup(username, required("email")?, password, confirmation)
                     .await?;
                 return email_requested(ctx);
             }
@@ -300,9 +294,7 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
         }
         Form::Reset => {
             input::only(fields, &[login])?;
-            service
-                .request_reset_from(required(login)?, &ctx.state.origin)
-                .await?;
+            service.request_reset(required(login)?).await?;
             if ctx.form {
                 login_page(ctx)
             } else {
@@ -313,12 +305,7 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             ctx.require_user()?;
             input::only(fields, &["email", "password"])?;
             service
-                .request_email_change_from(
-                    ctx.session()?,
-                    required("email")?,
-                    current_password()?,
-                    &ctx.state.origin,
-                )
+                .request_email_change_with(ctx.session()?, required("email")?, current_password()?)
                 .await?;
             email_requested(ctx)
         }
