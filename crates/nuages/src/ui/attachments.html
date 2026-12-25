@@ -1,0 +1,34 @@
+{% if attachments.items or attachments.upload %}
+<section aria-labelledby="attachments-title">
+  <h2 id="attachments-title">{{ t("attachments") }}</h2>
+  {% if attachments.items %}
+  <ul>
+    {% for file in attachments.items %}
+    <li>
+      {{ file.label }} · <a href="{{ file.url|local_url }}" download><bdi>{{ file.name }}</bdi></a>
+      {% if file.remove %}
+      <form method="post" action="{{ file.remove|local_url }}">
+        {{ ui.csrf_input(article.version) }}
+        <button type="submit" class="button danger small">{{ t("files_remove") }}<span class="sr-only"> {{ file.name }}</span></button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if attachments.upload %}
+  <form class="fields" method="post" enctype="multipart/form-data" action="{{ attachments.upload|local_url }}">
+    {{ ui.csrf_input(article.version) }}
+    <p>{{ t("files_replace") }}</p>
+    {% for field in attachments.inputs %}
+    <div class="field">
+      <label for="file-{{ field.name }}">{{ field.label }}</label>
+      <span class="help" id="limit-{{ field.name }}">{{ t("files_count") }} {{ field.max_count }} · {{ t("files_size") }} {{ field.max_bytes }}</span>
+      <input type="file" name="{{ field.name }}" id="file-{{ field.name }}" aria-describedby="limit-{{ field.name }}"{% if field.max_count > 1 %} multiple{% endif %}>
+    </div>
+    {% endfor %}
+    <button type="submit" class="button">{{ t("files_save") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}

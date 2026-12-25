@@ -56,6 +56,8 @@ pub(crate) struct Registry {
     pub requires_accounts: bool,
     pub jobs: bool,
     pub tasks: crate::tasks::Registry,
+    #[cfg(feature = "files")]
+    pub files: crate::attachments::Config,
     pub commands: bool,
     audit_scopes: bool,
     #[cfg(feature = "images")]
@@ -201,6 +203,17 @@ impl App {
             .image_options
             .insert(crate::service::SLOT, options);
         self.commands()
+    }
+
+    /// Configure storage for registered document slots. Image covers have
+    /// their own storage and are unaffected by this setting.
+    #[cfg(feature = "files")]
+    pub fn file_storage(mut self, storage: crate::FileStorage) -> Self {
+        if let Err(error) = storage.validate() {
+            self.failure = Some(error);
+        }
+        self.registry.files.options = storage;
+        self
     }
 
     /// Register a standalone form and its optional JSON endpoint.
@@ -541,6 +554,10 @@ impl App {
         if !reg.image_options.is_empty() {
             migrations = migrations.module("media", crate::media::SCHEMA);
         }
+        #[cfg(feature = "files")]
+        if reg.files.enabled() {
+            migrations = migrations.module("attachments", crate::attachments::SCHEMA);
+        }
         for info in reg.models.values() {
             migrations = (info.register)(migrations)
         }
@@ -603,6 +620,8 @@ impl App {
             database: self.database,
             #[cfg(feature = "images")]
             image_options: reg.image_options,
+            #[cfg(feature = "files")]
+            files: reg.files,
             definition: Definition {
                 #[cfg(feature = "i18n")]
                 locales,
@@ -694,6 +713,8 @@ pub struct Project {
     definition: Arc<Definition>,
     #[cfg(feature = "images")]
     image_options: HashMap<&'static str, crate::ImageOptions>,
+    #[cfg(feature = "files")]
+    files: crate::attachments::Config,
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -942,6 +963,14 @@ impl Project {
             }
             media
         };
+        #[cfg(feature = "files")]
+        let files = self
+            .files
+            .open(&self.root.join(".local/files"), pool.clone())?;
+        #[cfg(feature = "files")]
+        if let Some(files) = &files {
+            files.check_namespace().await?;
+        }
         let state = Arc::new(Runtime {
             metrics: Default::default(),
             definition: self.definition.clone(),
@@ -950,6 +979,8 @@ impl Project {
             receipts: Default::default(),
             #[cfg(feature = "images")]
             media,
+            #[cfg(feature = "files")]
+            files,
         });
         let router = web::router(state.clone(), &self.routes)?;
         Ok(Application { state, router })
@@ -964,6 +995,8 @@ pub(crate) struct Runtime {
     pub auth: Option<Auth>,
     #[cfg(feature = "images")]
     pub media: HashMap<&'static str, crate::media::Media>,
+    #[cfg(feature = "files")]
+    pub files: Option<crate::attachments::Files>,
 }
 impl std::ops::Deref for Runtime {
     type Target = Definition;
@@ -1060,11 +1093,18 @@ impl Application {
         self.state.pool.close().await
     }
     pub async fn cleanup(&self) -> Result<usize> {
+        let count = Ok(0usize);
         #[cfg(feature = "images")]
-        if let Some(media) = self.state.media.values().next() {
-            return media.cleanup().await;
+        let count = match self.state.media.values().next() {
+            Some(media) => media.cleanup().await,
+            None => count,
+        };
+        #[cfg(feature = "files")]
+        if let Some(files) = &self.state.files {
+            let documents = files.cleanup(None).await?;
+            return Ok(documents + count?);
         }
-        Ok(0)
+        count
     }
 
     pub async fn serve(self, addr: SocketAddr) -> Result<()> {

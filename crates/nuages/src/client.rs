@@ -176,6 +176,41 @@ impl Client {
         .await
     }
 
+    /// Submit named document slots with an expected revision. Repeat a
+    /// slot name for multiple files. Each tuple holds slot, filename, bytes.
+    #[cfg(feature = "files")]
+    pub async fn upload_files(
+        &mut self,
+        path: &str,
+        version: i64,
+        files: &[(&str, &str, &[u8])],
+    ) -> Result<TestResponse> {
+        let csrf = self.csrf().await?;
+        let boundary = format!("nuages-{:032x}", rand::random::<u128>());
+        let content_type = format!("multipart/form-data; boundary={boundary}");
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"version\"\r\n\r\n{version}\r\n"
+        )
+        .into_bytes();
+        for (slot, name, bytes) in files {
+            if [slot, name].iter().any(|s| s.contains(['\r', '\n', '"'])) {
+                return Err(Error::Invalid("multipart field"));
+            }
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{slot}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+            body.extend_from_slice(bytes);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        self.send(
+            "POST",
+            path,
+            &[("content-type", &content_type), ("x-csrf-token", &csrf)],
+            body,
+            true,
+        )
+        .await
+    }
+
     /// Send the supplied request without adding an Origin or CSRF token.
     /// Explicit Host and Cookie headers take precedence over the defaults.
     pub async fn raw(

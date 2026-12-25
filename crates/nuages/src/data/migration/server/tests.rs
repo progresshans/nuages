@@ -310,7 +310,11 @@ async fn restored_module_checks(pg: &sqlx::PgPool) -> Result<()> {
     let dir = tempdir()?;
     let migrations = super::Migrations::new(dir.path())
         .module("media", include_str!("../../../media/schema.sql"))
-        .module("tasks", crate::tasks::SCHEMA);
+        .module("tasks", crate::tasks::SCHEMA)
+        .module(
+            "attachments",
+            include_str!("../../../attachments/schema.sql"),
+        );
     migrations.make()?;
     migrations.apply_pg(&mut db).await?;
     let installed = migrations.status_pg(&mut db).await?;
@@ -323,12 +327,12 @@ async fn restored_module_checks(pg: &sqlx::PgPool) -> Result<()> {
            FROM pg_constraint c JOIN pg_attribute a
              ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
           WHERE c.contype='c'
-            AND ((c.conrelid IN ('nuages_media'::regclass,'nuages_task'::regclass) AND a.attname='status')
+            AND ((c.conrelid IN ('nuages_media'::regclass,'nuages_task'::regclass,'nuages_attachment'::regclass) AND a.attname='status')
               OR (c.conrelid='nuages_variant'::regclass AND a.attname IN ('role','mime')))",
     )
     .fetch_all(&mut *db)
     .await?;
-    assert_eq!(checks.len(), 4);
+    assert_eq!(checks.len(), 5);
     for (table, name, definition, _) in &checks {
         sqlx::query(AssertSqlSafe(format!(
             "ALTER TABLE {table} DROP CONSTRAINT {name}, ADD CONSTRAINT {name} {definition}"

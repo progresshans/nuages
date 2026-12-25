@@ -49,6 +49,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut slugs = BTreeSet::new();
         for op in &self.transitions {
             let name = op.action.name();
+            #[cfg(feature = "files")]
+            if !self.attachments.is_empty() && matches!(name, "files.set" | "files.remove") {
+                return Err(fail("this action name is reserved for attachment audits"));
+            }
             if !matches!(op.action, Action::Named(_))
                 || name.trim().is_empty()
                 || matches!(

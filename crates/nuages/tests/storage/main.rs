@@ -6,6 +6,8 @@ mod admin;
 mod admin_relation;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod assets;
+#[cfg(feature = "files")]
+mod attachments;
 mod audit_scope;
 mod comparisons;
 #[cfg(feature = "sqlite")]

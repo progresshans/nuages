@@ -17,26 +17,7 @@ use tokio::sync::Semaphore;
 
 use crate::error::{Error, Result};
 
-// Hash a stream without allocating a second copy of the upload. Use the
-// digest API directly so staging and interrupted-file cleanup agree.
-pub(crate) fn file_digest(reader: impl std::io::Read) -> std::io::Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
-    use std::io::{BufRead, BufReader, ErrorKind};
-    let mut reader = BufReader::new(reader);
-    let mut digest = Sha256::new();
-    loop {
-        let bytes = match reader.fill_buf() {
-            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            result => result?,
-        };
-        if bytes.is_empty() {
-            return Ok(digest.finalize().into());
-        }
-        digest.update(bytes);
-        let n = bytes.len();
-        reader.consume(n);
-    }
-}
+pub(crate) use crate::objects::file_digest;
 
 pub(crate) const SCHEMA: &str = include_str!("schema.sql");
 

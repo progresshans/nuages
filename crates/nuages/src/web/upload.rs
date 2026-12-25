@@ -2,12 +2,10 @@
 //! request deadlines belong to the dispatcher. A form CSRF token still needs
 //! verification after this bounded parse and before image transformation.
 
+use super::multipart::{self, ENVELOPE, parse_error};
 use axum::{
-    extract::{
-        DefaultBodyLimit, FromRequest, Multipart, Request,
-        multipart::{Field, MultipartError},
-    },
-    http::{StatusCode, header},
+    extract::{Request, multipart::Field},
+    http::header,
 };
 use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
@@ -16,10 +14,6 @@ use crate::{
     Error, Result,
     input::{self, Fields},
 };
-
-// The route's image budget applies only to file bytes. Reserve additional
-// transport space for boundaries, part headers, CSRF and the expected version.
-const ENVELOPE: usize = 64 * 1024;
 
 pub(super) async fn receive(
     req: Request,
@@ -37,47 +31,15 @@ pub(super) async fn command(
     parse(req, limit, false, Some(body_limit)).await
 }
 async fn parse(
-    mut req: Request,
+    req: Request,
     limit: usize,
     token_in_form: bool,
     json_limit: Option<usize>,
 ) -> Result<(Fields, NamedTempFile)> {
-    let mut types = req.headers().get_all(header::CONTENT_TYPE).iter();
-    let media = types
-        .next()
-        .ok_or(Error::UnsupportedMedia)?
-        .to_str()
-        .map_err(|_| Error::Invalid("content type"))?
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim();
-    if types.next().is_some() {
-        return Err(Error::Invalid("duplicate content type"));
-    }
-    if !media.eq_ignore_ascii_case("multipart/form-data") {
-        return Err(Error::UnsupportedMedia);
-    }
-    let total = limit
-        .checked_add(ENVELOPE)
-        .and_then(|n| n.checked_add(json_limit.unwrap_or(0)))
+    let payload = limit
+        .checked_add(json_limit.unwrap_or(0))
         .ok_or(Error::BodyLimit)?;
-    if let Some(length) = req.headers().get(header::CONTENT_LENGTH) {
-        let length = length
-            .to_str()
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or(Error::Invalid("content length"))?;
-        if length > total as u64 {
-            return Err(Error::BodyLimit);
-        }
-    }
-    // Apply the route limit to the original request. This also counts
-    // chunked bodies with no declared Content-Length via Axum's extractor.
-    DefaultBodyLimit::max(total).apply(&mut req);
-    let mut multipart = Multipart::from_request(req, &())
-        .await
-        .map_err(|_| Error::Invalid("multipart boundary"))?;
+    let mut multipart = multipart::open(req, payload).await?;
     let mut fields = Fields::new();
     let mut file = None;
     let mut remaining = json_limit.unwrap_or(ENVELOPE);
@@ -151,14 +113,6 @@ async fn stream_file(mut part: Field<'_>, mut remaining: usize) -> Result<NamedT
     }
     output.flush().await.map_err(|_| Error::Unavailable)?;
     Ok(NamedTempFile::from_parts(output.into_std().await, path))
-}
-
-fn parse_error(err: MultipartError) -> Error {
-    match err.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => Error::BodyLimit,
-        status if status.is_server_error() => Error::Unavailable,
-        _ => Error::Invalid("malformed multipart"),
-    }
 }
 
 #[cfg(test)]

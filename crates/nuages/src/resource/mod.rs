@@ -6,6 +6,8 @@ pub(crate) mod bind;
 mod command;
 #[cfg(feature = "images")]
 mod covers;
+#[cfg(feature = "files")]
+mod files;
 mod http;
 mod inline;
 mod list_edit;
@@ -289,6 +291,8 @@ pub struct Resource<M, Site = ()> {
     presentation: presentation::Layout,
     #[cfg(feature = "images")]
     image: Option<crate::ImageOptions>,
+    #[cfg(feature = "files")]
+    attachments: Vec<crate::Attachment<M>>,
 }
 
 impl<M: Policy<Site>, Site: 'static> Default for Resource<M, Site> {
@@ -325,6 +329,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             presentation: presentation::Layout::Fields,
             #[cfg(feature = "images")]
             image: None,
+            #[cfg(feature = "files")]
+            attachments: vec![],
         }
     }
 
@@ -492,6 +498,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn validate(&self, embedded: bool) -> Result<()> {
         let fail = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
         self.validate_actions()?;
+        #[cfg(feature = "files")]
+        if embedded && !self.attachments.is_empty() {
+            return Err(fail("nested projections cannot register file attachments"));
+        }
         if self.name.is_empty()
             || !self
                 .name

@@ -39,7 +39,7 @@ WHERE (n.nspname=current_schema() OR n.oid=pg_my_temp_schema()) AND t.relname::t
 // constraint, name, validation flag or user expression.
 fn stable_checks(table: &str, mut detail: String) -> String {
     let checks: &[(&str, &[&str])] = match table {
-        "nuages_media" => &[(
+        "nuages_media" | "nuages_attachment" => &[(
             "status",
             &["writing", "staged", "linked", "retired", "deleting"],
         )],

@@ -347,6 +347,41 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 None,
             );
         }
+        "attachments" if source.trim() == include_str!("../attachments/schema.sql").trim() => {
+            table(
+                "nuages_attachment_store",
+                "id BIGINT PRIMARY KEY CHECK (id = 1), backend VARCHAR(64) NOT NULL UNIQUE".into(),
+                None,
+            );
+            let extra = if mysql {
+                ", KEY nuages_attachment_expiry (status, expires_at), KEY nuages_attachment_batch (batch_id)"
+            } else {
+                ""
+            };
+            table("nuages_attachment",format!(
+                "id VARCHAR(32) NOT NULL PRIMARY KEY,
+                 batch_id VARCHAR(32) NOT NULL,
+                 owner_table VARCHAR(64) NOT NULL,
+                 owner_key VARCHAR(36) NOT NULL,
+                 slot VARCHAR(64) NOT NULL,
+                 position_in_slot BIGINT NOT NULL CHECK (position_in_slot >= 0),
+                 file_name VARCHAR(255) NOT NULL,
+                 backend VARCHAR(64) NOT NULL,
+                 storage_key {binary} NOT NULL UNIQUE CHECK (OCTET_LENGTH(storage_key)=32),
+                 size BIGINT NOT NULL CHECK (size > 0),
+                 digest {binary} NOT NULL CHECK (OCTET_LENGTH(digest)=32),
+                 status VARCHAR(16) NOT NULL CHECK (status IN ('writing','staged','linked','retired','deleting')),
+                 publishing BIGINT NOT NULL DEFAULT 0 CHECK (publishing IN (0, 1)),
+                 expires_at BIGINT NOT NULL,
+                 FOREIGN KEY (backend) REFERENCES nuages_attachment_store(backend) ON DELETE RESTRICT{extra}"),
+                 Some(("nuages_attachment_owner","owner_table, owner_key, status, slot, position_in_slot")));
+            if !mysql {
+                statements.push("CREATE INDEX nuages_attachment_expiry ON nuages_attachment (status, expires_at)".into());
+                statements.push(
+                    "CREATE INDEX nuages_attachment_batch ON nuages_attachment (batch_id)".into(),
+                );
+            }
+        }
         "media" if source.trim() == include_str!("../media/schema.sql").trim() => {
             table("nuages_media","
                 id VARCHAR(32) NOT NULL PRIMARY KEY,
