@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ article.title }} · 내 서재{% endblock %}
+{% block main %}
+<article class="reader">
+  <nav class="reader-bar" aria-label="도서">
+    <a class="back" href="{{ urls.list|local_url }}">{{ ui.icon("back") }}도서 목록</a>
+    {% if article.edit_url is defined and article.edit_url %}
+    <a class="button secondary small" href="{{ article.edit_url|local_url }}">{{ ui.icon("pen") }}도서 수정</a>
+    {% endif %}
+  </nav>
+  <header>
+    <p class="eyebrow">내 서재 · {% if article.is_public %}공개{% else %}비공개{% endif %}</p>
+    <h1 dir="auto">{{ article.title }}</h1>
+  </header>
+  <dl class="attributes">
+    <div><dt>출간일</dt><dd>{{ article.published_on or "미상" }}</dd></div>
+    <div><dt>등록한 사람</dt><dd><bdi>{{ article.owner.username }}</bdi></dd></div>
+  </dl>
+  {% if article.staff_note is defined and article.staff_note %}
+  <aside class="review"><h2>직원 메모</h2><div dir="auto">{{ article.staff_note }}</div></aside>
+  {% endif %}
+</article>
+{% endblock %}

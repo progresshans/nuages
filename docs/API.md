@@ -551,6 +551,8 @@ let definition = agenda::app_with_mailer(inbox.clone());
 
 ## 8. 상세 템플릿
 
+[도서 모델과 상세 화면을 추가하는 예제](../examples/books/README.md)는 생성된 프로젝트에서 두 파일과 등록 코드만 추가한다. `Book` 같은 일반 모델에도 상세 템플릿의 현재 행은 `article`로 전달된다. 선택된 관계는 `article.owner.username`처럼 읽는다. 권한으로 감춰진 필드와 편집 URL은 템플릿에서 없을 수 있다. 상세 JSON은 모델 필드를 최상위에 둔다.
+
 HTML을 켠 앱에서 `posts.detail_template("article.html")`을 선택하고 `app.template("article.html", include_str!("article.html"))`로 내용을 등록한다. 아래는 [기본 화면](../crates/nuages/src/ui/detail.html)을 줄인 예다.
 
 ```html
