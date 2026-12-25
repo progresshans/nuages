@@ -45,15 +45,15 @@ fn isolated() -> Result<Database> {
 async fn raw(pool: &Pool, sql: &'static str) -> Result<()> {
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => {
+        Pool::Postgres(p, _) => {
             sqlx::query(sql).execute(p).await?;
         }
         #[cfg(feature = "mysql")]
-        Pool::MySql(p) => {
+        Pool::MySql(p, _) => {
             sqlx::query(sql).execute(p).await?;
         }
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => return Err(Error::Internal),
+        Pool::Sqlite(_, _) => return Err(Error::Internal),
     }
     Ok(())
 }
@@ -63,7 +63,7 @@ async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
     let ddl = &next.steps[0].sql;
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => {
+        Pool::Postgres(p, _) => {
             let mut tx = p.begin().await?;
             sqlx::query(AssertSqlSafe(ddl.as_str()))
                 .execute(&mut *tx)
@@ -72,7 +72,7 @@ async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
             tx.rollback().await?;
         }
         #[cfg(feature = "mysql")]
-        Pool::MySql(p) => {
+        Pool::MySql(p, _) => {
             let mut conn = p.acquire().await?;
             conn.close_on_drop();
             // Leave durable intent and the first committed DDL, but no
@@ -91,7 +91,7 @@ async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
                 .await?;
         }
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => return Err(Error::Internal),
+        Pool::Sqlite(_, _) => return Err(Error::Internal),
     }
     Ok(())
 }
@@ -274,7 +274,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     upgrade_tests::copy::verify(&pool, &installed, high).await?;
     #[cfg(feature = "postgres")]
     #[allow(irrefutable_let_patterns)]
-    if let Pool::Postgres(pg) = &pool {
+    if let Pool::Postgres(pg, _) = &pool {
         restored_module_checks(pg).await?;
     }
     let current = super::super::key_tests::exercise(&pool, installed.migrations()).await?;
@@ -464,7 +464,7 @@ async fn interrupt_transform(
     let batch = plan.batches.last().unwrap();
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => {
+        Pool::Postgres(p, _) => {
             let mut tx = p.begin().await?;
             for step in &batch.steps {
                 if let Some((update, _)) = step.row_copy(Dialect::Postgres) {
@@ -539,7 +539,7 @@ async fn interrupt_transform(
             .await?;
         }
         #[cfg(feature = "mysql")]
-        Pool::MySql(p) => {
+        Pool::MySql(p, _) => {
             let mut conn = p.acquire().await?;
             conn.close_on_drop();
             let current = super::mysql::catalog(&mut conn, &plan).await?;
@@ -768,7 +768,7 @@ async fn interrupt_transform(
             );
         }
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => return Err(Error::Internal),
+        Pool::Sqlite(_, _) => return Err(Error::Internal),
     }
     assert!(pool.migrate(migrations, "check").await.is_err());
     Ok(())
@@ -787,9 +787,9 @@ pub(in crate::data::migration) async fn interrupt_keys(
     let first = &batch.steps(reverse)[0];
     match pool {
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => return Ok(()),
+        Pool::Sqlite(_, _) => return Ok(()),
         #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => {
+        Pool::Postgres(pg, _) => {
             let mut tx = pg.begin().await?;
             sqlx::query(AssertSqlSafe(first.sql.as_str()))
                 .execute(&mut *tx)
@@ -797,7 +797,7 @@ pub(in crate::data::migration) async fn interrupt_keys(
             tx.rollback().await?;
         }
         #[cfg(feature = "mysql")]
-        Pool::MySql(p) => {
+        Pool::MySql(p, _) => {
             let mut conn = p.acquire().await?;
             conn.close_on_drop();
             let current = super::mysql::catalog(&mut conn, &plan).await?;
@@ -826,7 +826,7 @@ async fn interrupt_copy(
     batch: &super::plan::Batch,
 ) -> Result<()> {
     #[allow(irrefutable_let_patterns)]
-    let Pool::MySql(p) = pool else {
+    let Pool::MySql(p, _) = pool else {
         return Err(Error::Internal);
     };
     // Conflicting non-null targets must not be overwritten on resume.

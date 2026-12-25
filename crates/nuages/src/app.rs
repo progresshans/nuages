@@ -984,7 +984,7 @@ impl Project {
             files.check_namespace().await?;
         }
         let state = Arc::new(Runtime {
-            metrics: Default::default(),
+            metrics: pool.metrics().clone(),
             definition: self.definition.clone(),
             pool,
             auth,

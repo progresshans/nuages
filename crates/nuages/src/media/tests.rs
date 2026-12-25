@@ -297,7 +297,10 @@ async fn interrupted_upload_is_reconciled_without_deleting_foreign_files() -> Re
     std::fs::write(&foreign, b"untracked")?;
     let content = std::fs::read(&paths[0])?;
     std::fs::write(&paths[0], b"externally changed")?;
+    let metrics = media.pool.metrics();
+    let previous = metrics.cleanup_snapshot();
     assert!(matches!(media.cleanup().await, Err(Error::Unavailable)));
+    assert_eq!(metrics.cleanup_snapshot().failures - previous.failures, 1);
     assert_eq!(std::fs::read(&paths[0])?, b"externally changed");
     std::fs::write(&paths[0], content)?;
     assert_eq!(media.cleanup().await?, 1);

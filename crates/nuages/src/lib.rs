@@ -48,7 +48,7 @@ mod client;
 mod commands;
 pub mod data;
 mod operations;
-pub use operations::{Metrics, Snapshot};
+pub use operations::{ActivitySnapshot, Metrics, Snapshot};
 mod resource;
 mod route;
 mod service;

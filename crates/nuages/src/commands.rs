@@ -80,7 +80,8 @@ pub(crate) fn operator_event(event: &tracing::Metadata<'_>) -> bool {
                     | "failed_items"
                     | "operation_id"
                     | "action"
-            )
+            ) || (event.target() == "nuages::tasks::worker"
+                && matches!(field.name(), "task_id" | "attempt" | "reason"))
         })
 }
 

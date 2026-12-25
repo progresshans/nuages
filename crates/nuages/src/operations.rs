@@ -25,6 +25,8 @@ pub struct Metrics(Arc<Counters>);
 
 #[derive(Default)]
 struct Counters {
+    database: Activity,
+    cleanup: Activity,
     active: AtomicU64,
     completed: AtomicU64,
     server_errors: AtomicU64,
@@ -32,6 +34,78 @@ struct Counters {
     interrupted: AtomicU64,
     elapsed_us: AtomicU64,
     draining: AtomicBool,
+}
+
+/// Cumulative timings of one kind of asynchronous operation. A dropped
+/// attempt (including a caller's deadline) is counted separately from an
+/// operation that completed with an explicit error.
+#[derive(Debug, Default, Clone, Copy, Serialize)]
+#[non_exhaustive]
+pub struct ActivitySnapshot {
+    pub attempts: u64,
+    pub pending: u64,
+    pub failures: u64,
+    pub cancelled: u64,
+    /// Elapsed wall time up to completion or cancellation, summed across calls.
+    pub wait_us: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Activity {
+    attempts: AtomicU64,
+    pending: AtomicU64,
+    failures: AtomicU64,
+    cancelled: AtomicU64,
+    wait_us: AtomicU64,
+}
+
+impl Activity {
+    pub(crate) fn snapshot(&self) -> ActivitySnapshot {
+        ActivitySnapshot {
+            attempts: self.attempts.load(Relaxed),
+            pending: self.pending.load(Relaxed),
+            failures: self.failures.load(Relaxed),
+            cancelled: self.cancelled.load(Relaxed),
+            wait_us: self.wait_us.load(Relaxed),
+        }
+    }
+
+    pub(crate) async fn measure<T, E>(
+        &self,
+        call: impl Future<Output = std::result::Result<T, E>>,
+    ) -> std::result::Result<T, E> {
+        self.attempts.fetch_add(1, Relaxed);
+        self.pending.fetch_add(1, Relaxed);
+        let mut pending = Pending {
+            activity: self,
+            start: Instant::now(),
+            finished: false,
+        };
+        let result = call.await;
+        if result.is_err() {
+            self.failures.fetch_add(1, Relaxed);
+        }
+        pending.finished = true;
+        result
+    }
+}
+
+struct Pending<'a> {
+    activity: &'a Activity,
+    start: Instant,
+    finished: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.activity
+            .wait_us
+            .fetch_add(self.start.elapsed().as_micros() as u64, Relaxed);
+        if !self.finished {
+            self.activity.cancelled.fetch_add(1, Relaxed);
+        }
+        self.activity.pending.fetch_sub(1, Relaxed);
+    }
 }
 
 /// Cumulative counters for this app instance, suitable for sampling.
@@ -60,6 +134,21 @@ impl Metrics {
             elapsed_us: c.elapsed_us.load(Relaxed),
             draining: c.draining.load(Relaxed),
         }
+    }
+    /// Runtime pool checkouts, excluding SQL execution and transaction locks.
+    pub fn database_snapshot(&self) -> ActivitySnapshot {
+        self.0.database.snapshot()
+    }
+    /// Cleanup passes for images and documents, including deferred cleanup.
+    pub fn cleanup_snapshot(&self) -> ActivitySnapshot {
+        self.0.cleanup.snapshot()
+    }
+    pub(crate) fn database(&self) -> &Activity {
+        &self.0.database
+    }
+    #[cfg(any(feature = "images", feature = "files"))]
+    pub(crate) fn cleanup(&self) -> &Activity {
+        &self.0.cleanup
     }
     pub(crate) fn drain(&self) {
         self.0.draining.store(true, Relaxed)
@@ -164,3 +253,6 @@ pub(crate) fn register(registry: &mut Registry, base: &str, timeout: Duration) -
     ));
     Ok(())
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests;

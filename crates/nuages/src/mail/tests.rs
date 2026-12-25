@@ -17,6 +17,8 @@ async fn local_inboxes_are_private_ordered_and_shared_only_by_clones() -> Result
         Ok(())
     );
     assert!(Mailer::local().take().is_none());
+    assert_eq!(inbox.snapshot().accepted, 2);
+    assert_eq!(Mailer::local().snapshot().activity.attempts, 0);
     let first = inbox.take().unwrap();
     assert_eq!(first.to(), ADDRESS);
     assert_eq!(first.id(), Some("event.42"));
@@ -85,6 +87,20 @@ async fn a_custom_timeout_is_ambiguous_and_never_retried() -> Result<()> {
     assert_eq!(result, Err(DeliveryError::Unknown));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(provider.take().is_none());
+    let sample = provider.snapshot();
+    assert_eq!(
+        (
+            sample.activity.attempts,
+            sample.activity.pending,
+            sample.activity.failures
+        ),
+        (1, 0, 1)
+    );
+    assert_eq!(
+        (sample.unknown, sample.timeouts, sample.accepted),
+        (1, 1, 0)
+    );
+    assert!(sample.activity.wait_us > 0);
     Ok(())
 }
 

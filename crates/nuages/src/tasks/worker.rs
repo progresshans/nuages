@@ -100,7 +100,20 @@ impl Tasks {
             },
         };
         self.change(record, State::Running, next, record.attempts, delay, reason)
-            .await
+            .await?;
+        // Only generated correlation IDs, a fixed state and a reason code.
+        // Do not log targets, request data, handler output or job references.
+        if next != State::Done {
+            tracing::warn!(
+                task_id = %record.id,
+                request_id = record.request_id.as_deref(),
+                attempt = record.attempts,
+                status = next.label(),
+                reason,
+                "task delivery incomplete"
+            );
+        }
+        Ok(())
     }
 
     /// Drive the scheduler and worker until signalled. Finish an in-flight

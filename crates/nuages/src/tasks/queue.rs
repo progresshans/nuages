@@ -39,6 +39,23 @@ impl State {
     }
 }
 
+/// Database-wide counts across all versions, including work this process
+/// cannot currently handle. Sampling never claims tasks or reads payloads.
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+#[non_exhaustive]
+pub struct Backlog {
+    /// Includes future jobs. See `due` for those eligible to run now.
+    pub queued: u64,
+    pub due: u64,
+    /// Age since eligibility of the earliest due job, in database seconds.
+    pub oldest_due_secs: Option<u64>,
+    pub running: u64,
+    /// Subset of `running` whose claim has expired.
+    pub expired: u64,
+    pub stopped: u64,
+    pub unknown: u64,
+}
+
 /// Match the stable task ID against the provider's delivery records first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resolution {
@@ -301,6 +318,48 @@ impl Tasks {
             .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
         Ok(id)
+    }
+
+    /// Sample the shared queue at one database instant. Returns zero counts
+    /// when tasks are disabled. A database failure remains an error.
+    pub async fn backlog(&self) -> Result<Backlog> {
+        let mut backlog = Backlog::default();
+        if !self.0.tasks.enabled() {
+            return Ok(backlog);
+        }
+        // One row per outstanding state. The clock is sampled once even
+        // on databases whose wall-clock function can change within a query.
+        let now = self.0.pool.dialect().now();
+        let rows = db::query_as::<(String, i64, i64, i64, i64)>(format!(
+            "SELECT status, COUNT(*), COUNT(CASE WHEN ready_at <= stamp.epoch_sec THEN 1 END),
+                    MIN(ready_at), stamp.epoch_sec
+             FROM nuages_task CROSS JOIN (SELECT {now} AS epoch_sec) AS stamp
+             WHERE status IN ('queued', 'running', 'stopped', 'unknown')
+             GROUP BY status, stamp.epoch_sec"
+        ))
+        .fetch_all(&self.0.pool)
+        .await?;
+        for (status, count, due, first, at) in rows {
+            let count = u64::try_from(count).map_err(|_| Error::Storage)?;
+            let due = u64::try_from(due).map_err(|_| Error::Storage)?;
+            match State::decode(&status)? {
+                State::Queued => {
+                    backlog.queued = count;
+                    backlog.due = due;
+                    if due > 0 {
+                        backlog.oldest_due_secs = Some(at.abs_diff(first));
+                    }
+                }
+                State::Running => {
+                    backlog.running = count;
+                    backlog.expired = due;
+                }
+                State::Stopped => backlog.stopped = count,
+                State::Unknown => backlog.unknown = count,
+                State::Done => return Err(Error::Storage),
+            }
+        }
+        Ok(backlog)
     }
 
     /// List all task states, including earlier input versions without a

@@ -240,6 +240,7 @@ async fn readiness_observes_pool_starvation_and_recovers_without_opening_a_sessi
     let counters = app.metrics();
 
     let held = app.transaction().await?;
+    let before = counters.database_snapshot();
     let live = probe.get("/ops/live/").await?.expect_status(204);
     assert!(live.header("set-cookie").is_none());
     let blocked = probe.get("/ops/ready/").await?.expect_status(503);
@@ -257,6 +258,11 @@ async fn readiness_observes_pool_starvation_and_recovers_without_opening_a_sessi
         (4, 1, 1)
     );
     assert_eq!(sample.in_flight, 0);
+    let database = counters.database_snapshot();
+    assert_eq!(database.cancelled - before.cancelled, 1);
+    assert_eq!(database.pending, 0);
+    assert_eq!(database.attempts - before.attempts, 2);
+    assert!(database.wait_us > before.wait_us);
     assert!(!sample.draining);
     app.close().await;
     assert!(counters.snapshot().draining);

@@ -112,6 +112,8 @@ async fn interrupted_work_is_recovered_only_under_its_registered_contract() -> R
         assert!(!tasks.run_one().await?);
         let id = &record.id;
         due(&app, id).await?;
+        let backlog = tasks.backlog().await?;
+        assert_eq!((backlog.running, backlog.expired), (1, 1));
         assert!(tasks.run_one().await?);
         let recovered = tasks.get(id).await?;
         assert_eq!(recovered.attempts, 1);
@@ -119,6 +121,7 @@ async fn interrupted_work_is_recovered_only_under_its_registered_contract() -> R
         assert_eq!(tasks.history(id).await?.last().unwrap().reason, "expired");
         if external {
             assert_eq!(recovered.state, State::Unknown);
+            assert_eq!(tasks.backlog().await?.unknown, 1);
             assert!(tasks.manage(&["replay", id, "2"]).await.is_err());
             assert!(matches!(
                 tasks.manage(&["resolve", id, "1", "delivered"]).await,
