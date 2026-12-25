@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use context::ResourceReader;
 pub use context::TaskContext;
-pub use queue::{Resolution, State, TaskRecord, Transition};
+pub use queue::{Backlog, Resolution, State, TaskRecord, Transition};
 pub use schedule::{Missed, Schedule};
 
 pub(crate) const SCHEMA: &str = include_str!("schema.sql");

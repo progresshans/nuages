@@ -12,9 +12,9 @@ pub(in crate::data::migration) async fn interrupt(
     let batch = plan.batches.last().unwrap();
     match pool {
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => Err(crate::Error::Internal),
+        Pool::Sqlite(_, _) => Err(crate::Error::Internal),
         #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => {
+        Pool::Postgres(pg, _) => {
             let mut tx = pg.begin().await?;
             for step in &batch.steps {
                 if let Some((update, _)) = step.row_copy(Dialect::Postgres) {
@@ -32,7 +32,7 @@ pub(in crate::data::migration) async fn interrupt(
             Ok(())
         }
         #[cfg(feature = "mysql")]
-        Pool::MySql(mysql) => {
+        Pool::MySql(mysql, _) => {
             use super::super::mysql::{advance, catalog, execute_step};
             let mut conn = mysql.acquire().await?;
             let current = catalog(&mut conn, &plan).await?;

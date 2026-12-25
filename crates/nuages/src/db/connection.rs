@@ -1,5 +1,5 @@
 use super::{Dialect, TxMode};
-use crate::{Deadline, Error, Result, data::Migrations, deadline::Stop};
+use crate::{Deadline, Error, Metrics, Result, data::Migrations, deadline::Stop};
 use sqlx::pool::PoolConnection;
 use sqlx_core::transaction::TransactionManager;
 
@@ -127,6 +127,7 @@ impl Database {
                             .max_connections(1)
                             .connect("sqlite::memory:")
                             .await?,
+                        Metrics::default(),
                     ));
                 }
                 let options = SqliteConnectOptions::new()
@@ -140,6 +141,7 @@ impl Database {
                         .max_connections(limit)
                         .connect_with(options)
                         .await?,
+                    Metrics::default(),
                 ))
             }
             #[cfg(feature = "postgres")]
@@ -162,7 +164,7 @@ impl Database {
                         if !tls{return Err(sqlx::Error::Protocol("PostgreSQL TLS required".into()))}
                         Ok(())
                     })).connect_with(config).await.map_err(|_|connection_error("PostgreSQL"))?;
-                Ok(Pool::Postgres(pool))
+                Ok(Pool::Postgres(pool, Metrics::default()))
             }
             #[cfg(feature = "mysql")]
             Dialect::MySql => {
@@ -187,7 +189,7 @@ impl Database {
                         if cipher.is_empty(){return Err(sqlx::Error::Protocol("MySQL TLS required".into()))}
                         Ok(())
                     })).connect_with(config).await.map_err(|_|connection_error("MySQL"))?;
-                Ok(Pool::MySql(pool))
+                Ok(Pool::MySql(pool, Metrics::default()))
             }
             #[allow(unreachable_patterns)]
             _ => Err(Error::Schema("missing database driver".into())),
@@ -259,11 +261,11 @@ pub(crate) enum Open {
 #[derive(Clone)]
 pub(crate) enum Pool {
     #[cfg(feature = "sqlite")]
-    Sqlite(sqlx::SqlitePool),
+    Sqlite(sqlx::SqlitePool, Metrics),
     #[cfg(feature = "postgres")]
-    Postgres(sqlx::PgPool),
+    Postgres(sqlx::PgPool, Metrics),
     #[cfg(feature = "mysql")]
-    MySql(sqlx::MySqlPool),
+    MySql(sqlx::MySqlPool, Metrics),
 }
 
 // SQLx tracks nesting depth, which can outlive a server-side rollback.
@@ -721,29 +723,46 @@ impl From<sqlx::SqliteConnection> for Conn {
 #[cfg(all(test, feature = "sqlite"))]
 impl From<sqlx::SqlitePool> for Pool {
     fn from(c: sqlx::SqlitePool) -> Self {
-        Self::Sqlite(c)
+        Self::Sqlite(c, Metrics::default())
     }
 }
 
 impl Pool {
+    pub(crate) fn metrics(&self) -> &Metrics {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(_, metrics) => metrics,
+            #[cfg(feature = "postgres")]
+            Self::Postgres(_, metrics) => metrics,
+            #[cfg(feature = "mysql")]
+            Self::MySql(_, metrics) => metrics,
+        }
+    }
+
     pub(crate) fn dialect(&self) -> Dialect {
         match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(_) => Dialect::Sqlite,
+            Self::Sqlite(_, _) => Dialect::Sqlite,
             #[cfg(feature = "postgres")]
-            Self::Postgres(_) => Dialect::Postgres,
+            Self::Postgres(_, _) => Dialect::Postgres,
             #[cfg(feature = "mysql")]
-            Self::MySql(_) => Dialect::MySql,
+            Self::MySql(_, _) => Dialect::MySql,
         }
     }
     pub(crate) async fn acquire(&self) -> SqlResult<Conn> {
         Ok(match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(p) => Conn::Sqlite(Lease::Connection(p.acquire().await?)),
+            Self::Sqlite(p, metrics) => Conn::Sqlite(Lease::Connection(
+                metrics.database().start().finish(p.acquire().await)?,
+            )),
             #[cfg(feature = "postgres")]
-            Self::Postgres(p) => Conn::Postgres(Lease::Connection(p.acquire().await?)),
+            Self::Postgres(p, metrics) => Conn::Postgres(Lease::Connection(
+                metrics.database().start().finish(p.acquire().await)?,
+            )),
             #[cfg(feature = "mysql")]
-            Self::MySql(p) => Conn::MySql(Lease::Connection(p.acquire().await?)),
+            Self::MySql(p, metrics) => Conn::MySql(Lease::Connection(
+                metrics.database().start().finish(p.acquire().await)?,
+            )),
         })
     }
     pub(crate) async fn begin(&self) -> SqlResult<Tx> {
@@ -761,18 +780,18 @@ impl Pool {
         let acquire = async {
             Ok::<_, sqlx::Error>(match self {
                 #[cfg(feature = "sqlite")]
-                Self::Sqlite(p) => Conn::Sqlite(Lease::Transaction(
-                    p.acquire().await?,
+                Self::Sqlite(p, metrics) => Conn::Sqlite(Lease::Transaction(
+                    metrics.database().start().finish(p.acquire().await)?,
                     TransactionState::new(deadline),
                 )),
                 #[cfg(feature = "postgres")]
-                Self::Postgres(p) => Conn::Postgres(Lease::Transaction(
-                    p.acquire().await?,
+                Self::Postgres(p, metrics) => Conn::Postgres(Lease::Transaction(
+                    metrics.database().start().finish(p.acquire().await)?,
                     TransactionState::new(deadline),
                 )),
                 #[cfg(feature = "mysql")]
-                Self::MySql(p) => Conn::MySql(Lease::Transaction(
-                    p.acquire().await?,
+                Self::MySql(p, metrics) => Conn::MySql(Lease::Transaction(
+                    metrics.database().start().finish(p.acquire().await)?,
                     TransactionState::new(deadline),
                 )),
             })
@@ -843,11 +862,11 @@ impl Pool {
     pub(crate) async fn close(&self) {
         match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(p) => p.close().await,
+            Self::Sqlite(p, _) => p.close().await,
             #[cfg(feature = "postgres")]
-            Self::Postgres(p) => p.close().await,
+            Self::Postgres(p, _) => p.close().await,
             #[cfg(feature = "mysql")]
-            Self::MySql(p) => p.close().await,
+            Self::MySql(p, _) => p.close().await,
         }
     }
 
@@ -878,9 +897,9 @@ impl Pool {
         }
         match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(p) => apply!(p, apply, status, plan, check, revert, plan_reverse),
+            Self::Sqlite(p, _) => apply!(p, apply, status, plan, check, revert, plan_reverse),
             #[cfg(feature = "postgres")]
-            Self::Postgres(p) => apply!(
+            Self::Postgres(p, _) => apply!(
                 p,
                 apply_pg,
                 status_pg,
@@ -890,7 +909,7 @@ impl Pool {
                 plan_reverse_pg
             ),
             #[cfg(feature = "mysql")]
-            Self::MySql(p) => apply!(
+            Self::MySql(p, _) => apply!(
                 p,
                 apply_mysql,
                 status_mysql,
@@ -905,7 +924,7 @@ impl Pool {
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn sqlite(&self) -> &sqlx::SqlitePool {
         #[allow(irrefutable_let_patterns)]
-        if let Self::Sqlite(p) = self {
+        if let Self::Sqlite(p, _) = self {
             return p;
         }
         panic!("expected SQLite test pool")

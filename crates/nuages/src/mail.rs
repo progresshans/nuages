@@ -6,7 +6,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::Duration,
 };
 
@@ -229,10 +232,43 @@ enum Transport {
     Smtp(Box<smtp::Relay>),
 }
 
-/// A clone shares the transport and, for a local mailer, the same inbox.
+/// Counters scoped to a mailer and its clones. They never contain a message,
+/// recipient or server reply. A dropped send can also mean ambiguous delivery.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[non_exhaustive]
+pub struct DeliverySnapshot {
+    pub activity: crate::ActivitySnapshot,
+    pub accepted: u64,
+    pub temporary: u64,
+    pub permanent: u64,
+    pub unknown: u64,
+    /// Subset of temporary and unknown results from the transport deadline.
+    /// A caller dropping the future instead increments `activity.cancelled`.
+    pub timeouts: u64,
+}
+
+#[derive(Default)]
+struct Deliveries {
+    activity: crate::operations::Activity,
+    accepted: AtomicU64,
+    temporary: AtomicU64,
+    permanent: AtomicU64,
+    unknown: AtomicU64,
+    timeouts: AtomicU64,
+}
+
+impl Deliveries {
+    fn timeout(&self, outcome: DeliveryError) -> DeliveryError {
+        self.timeouts.fetch_add(1, Relaxed);
+        outcome
+    }
+}
+
+/// A clone shares the transport, delivery counters and local inbox.
 #[derive(Clone)]
 pub struct Mailer {
     transport: Arc<Transport>,
+    deliveries: Arc<Deliveries>,
     timeout: Duration,
 }
 
@@ -240,6 +276,7 @@ impl Mailer {
     fn new(transport: Transport) -> Self {
         Self {
             transport: Arc::new(transport),
+            deliveries: Default::default(),
             timeout: Duration::from_secs(60),
         }
     }
@@ -288,9 +325,35 @@ impl Mailer {
         }
     }
 
+    /// Sample cumulative outcomes without contacting the provider.
+    pub fn snapshot(&self) -> DeliverySnapshot {
+        let c = &self.deliveries;
+        DeliverySnapshot {
+            activity: c.activity.snapshot(),
+            accepted: c.accepted.load(Relaxed),
+            temporary: c.temporary.load(Relaxed),
+            permanent: c.permanent.load(Relaxed),
+            unknown: c.unknown.load(Relaxed),
+            timeouts: c.timeouts.load(Relaxed),
+        }
+    }
+
     /// Submit once. Success means the next hop accepted the message. Dropping
     /// this future while it is in progress may leave acceptance unknown.
     pub async fn send(&self, mail: Mail) -> std::result::Result<(), DeliveryError> {
+        let c = &self.deliveries;
+        let result = c.activity.start().finish(self.submit(mail).await);
+        let counter = match result {
+            Ok(()) => &c.accepted,
+            Err(DeliveryError::Temporary) => &c.temporary,
+            Err(DeliveryError::Permanent) => &c.permanent,
+            Err(DeliveryError::Unknown) => &c.unknown,
+        };
+        counter.fetch_add(1, Relaxed);
+        result
+    }
+
+    async fn submit(&self, mail: Mail) -> Delivery {
         match self.transport.as_ref() {
             Transport::Local(inbox) => {
                 inbox
@@ -301,9 +364,9 @@ impl Mailer {
             }
             Transport::Provider(send) => tokio::time::timeout(self.timeout, send(mail))
                 .await
-                .unwrap_or(Err(DeliveryError::Unknown)),
+                .unwrap_or_else(|_| Err(self.deliveries.timeout(DeliveryError::Unknown))),
             #[cfg(feature = "smtp")]
-            Transport::Smtp(relay) => relay.send(mail, self.timeout).await,
+            Transport::Smtp(relay) => relay.send(mail, self.timeout, &self.deliveries).await,
         }
     }
 

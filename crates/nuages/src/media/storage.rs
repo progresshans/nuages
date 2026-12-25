@@ -204,6 +204,14 @@ impl Media {
     /// can enter deletion. An expired deletion claim can be resumed after a
     /// process crash. The link FK is an additional guard against row deletion.
     pub(crate) async fn cleanup(&self) -> Result<usize> {
+        self.pool
+            .metrics()
+            .cleanup()
+            .start()
+            .finish(self.collect_retired().await)
+    }
+
+    async fn collect_retired(&self) -> Result<usize> {
         let ids: Vec<String> = db::query_scalar(format!(
             "SELECT id FROM nuages_media WHERE status = 'retired'
              OR (status IN ('writing', 'staged', 'deleting') AND expires_at <= {now})",

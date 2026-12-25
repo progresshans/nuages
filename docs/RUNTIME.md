@@ -1,0 +1,30 @@
+# 운영 중 지연과 실패 구분하기
+
+[기동과 복구](OPERATIONS.md)에서 준비 상태를 확인한 뒤, 앱의 운영 코드에서 관측 핸들을 보관한다. 프레임워크는 지표 URL이나 외부 수집기를 자동 등록하지 않는다. 관리 권한이 있는 수집기에만 전달한다.
+
+```rust
+let metrics = app.metrics();
+let tasks = app.tasks();
+// 위의 핸들은 HTTP 서버에 app을 넘긴 뒤에도 사용할 수 있다.
+let requests = metrics.snapshot();
+let database = metrics.database_snapshot();
+let cleanup = metrics.cleanup_snapshot();
+let queue = tasks.backlog().await?;
+let delivery = mailer.snapshot(); // 앱에 연결하기 전에 복제한 Mailer
+```
+
+기존 HTTP 요청용 `metrics.snapshot()`은 이전과 같은 필드만 반환한다. DB와 정리 작업은 독립적으로 읽는다. 이 세 통계와 `mailer.snapshot()`은 프로세스의 원자 카운터만 읽는다. 동시 처리 중에는 각 값의 관측 시점이 조금 다를 수 있다. `pending`은 현재 진행 중인 수다. 누적값은 같은 인스턴스의 두 시점 차이로 읽는다. 재시작 후에는 새 기준을 잡는다. 지연과 오류에 대한 경보 기준은 평소 부하와 앱의 응답 목표로 정한다.
+
+| 현상 | 확인할 값 | 조치 |
+| --- | --- | --- |
+| 목록·로그인 등 여러 업무가 함께 느려짐 | `database`의 `pending`·`wait_us`·`failures`·`cancelled` | 연결 대여 실패와 호출자의 기한 만료를 구분한다. 오래 연결을 점유한 트랜잭션과 DB 지연을 함께 살핀다. |
+| 워커가 처리할 일이 늘어남 | `queue.due`·`oldest_due_secs`·`expired` | 실행할 수 있는 작업 버전과 워커 상태를 확인한다. 미래에 예약된 건까지 적체로 세지 않는다. |
+| 전달 결과를 확인해야 함 | `queue.unknown`·`stopped`, `delivery.unknown`·`timeouts` | 작업 ID로 공급자 수락 기록을 대조한다. [운영자 복구](TASKS.md#운영자-복구) 전에 외부 전송을 반복하지 않는다. |
+| 파일 교체 후 저장소 정리가 지연됨 | `cleanup`의 `failures`·`cancelled` | 저장소 연결과 객체 소유 표식을 대조하고 [정리 절차](FILES.md#용량과-공급자-선택)를 실행한다. 이미 커밋된 소유 레코드는 유지한다. |
+
+## 단위와 범위
+
+- `database`, `cleanup`, `delivery.activity`의 `attempts`는 시작 횟수, `failures`는 명시적 오류, `cancelled`는 결과를 받기 전에 취소되거나 중단된 횟수다. `wait_us`는 완료·실패·중단 시점에 더하는 마이크로초 합이다. 동시에 실행된 요청의 대기 시간이 겹칠 수 있다. DB 대여 시간에는 새 연결 준비가 포함되며 대여 이후 SQL과 잠금 대기는 제외된다. 응답 경로 외에 백그라운드 작업과 준비 확인도 같은 풀을 쓴다. 별도 마이그레이션 연결은 포함하지 않는다.
+- `cleanup`의 단위는 이미지 또는 문서의 정리 호출이다. 한 번에 여러 파일을 처리할 수 있다. 늦은 전송에 대비해 기록만 유지한 경우 오류가 없을 수도 있다.
+- `tasks.backlog()`는 호출할 때만 DB 시계와 상태별 개수를 한 쿼리로 읽는다. 작업 본문을 읽거나 선점하지 않는다. 모든 버전을 포함한 공유 DB 기준이므로 인스턴스별 결과를 합산하지 않는다. `queued` 중 지금 실행 가능한 수가 `due`다. 가장 오래 대기한 작업의 지연(초)이 `oldest_due_secs`이고 대상이 없으면 `None`이다. `running` 중 선점이 만료된 수가 `expired`다. 작업 기능이 꺼져 있으면 모두 0이고 DB 오류는 그대로 반환한다. 실패한 실행의 경고에는 작업 ID와 원래 요청 ID가 있으면 같이 남는다. 식별자는 로그 대조에만 쓰고 지표의 분류 키로 쓰지 않는다.
+- [메일](MAIL.md)의 통계는 `Mailer`와 그 복제본이 공유한다. `accepted`는 다음 서버의 수락 또는 로컬 보관이다. `temporary`·`permanent`·`unknown`은 제출 결과다. 전송기의 `timeouts`는 이 중 일시 실패 또는 결과 미확정에 포함된다. 호출자가 더 이른 기한에 중단하면 `activity.cancelled`에 반영된다. 어느 경우에도 전달 여부를 추측해 계정 링크를 다시 보내지 않는다.

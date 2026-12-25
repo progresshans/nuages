@@ -402,6 +402,9 @@ async fn run(url: Option<String>) -> Result<()> {
         .project(dir.path())?
         .start()
         .await?;
+    let pending = other.tasks().backlog().await?;
+    assert_eq!((pending.queued, pending.due), (1, 1));
+    assert!(pending.oldest_due_secs.is_some());
     assert!(!other.tasks().run_one().await?);
     assert_eq!(other.tasks().get(&id).await?.attempts, 0);
     let app = project.start().await?;
@@ -445,6 +448,9 @@ async fn run(url: Option<String>) -> Result<()> {
     assert!(b.run_one().await?);
     assert_eq!(a.get(&immediate).await?.state, State::Done);
     assert_eq!(b.enqueue(DAILY, "archive-2").await?, immediate);
+    let pending = b.backlog().await?;
+    assert_eq!((pending.queued, pending.due), (1, 0));
+    assert!(pending.oldest_due_secs.is_none());
     assert!(!b.run_one().await?);
     other.close().await;
     peer.close().await;

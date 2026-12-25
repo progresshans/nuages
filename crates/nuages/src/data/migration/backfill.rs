@@ -310,7 +310,7 @@ impl History {
     async fn begin_backfill(self, pool: &Pool, write: bool) -> Result<Tx> {
         #[cfg(feature = "mysql")]
         #[allow(irrefutable_let_patterns)]
-        if let Pool::MySql(p) = pool {
+        if let Pool::MySql(p, _) = pool {
             let mut conn = p.acquire().await?;
             conn.close_on_drop();
             self.check_backfill_mysql(&mut conn).await?;

@@ -302,6 +302,14 @@ impl Files {
     /// Request paths only examine the affected owner. The operator command
     /// also recovers expired uploads and abandoned deletion claims.
     pub(crate) async fn cleanup(&self, only: Option<(&str, &str)>) -> Result<usize> {
+        self.pool
+            .metrics()
+            .cleanup()
+            .start()
+            .finish(self.collect_retired(only).await)
+    }
+
+    async fn collect_retired(&self, only: Option<(&str, &str)>) -> Result<usize> {
         let now = self.pool.dialect().now();
         let eligible = format!(
             "(status = 'retired' OR

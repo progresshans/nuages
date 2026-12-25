@@ -204,7 +204,12 @@ impl Relay {
         Ok(connection)
     }
 
-    pub(super) async fn send(&self, mail: Mail, timeout: Duration) -> Delivery {
+    pub(super) async fn send(
+        &self,
+        mail: Mail,
+        timeout: Duration,
+        deliveries: &super::Deliveries,
+    ) -> Delivery {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(DeliveryError::Permanent)?;
@@ -212,7 +217,7 @@ impl Relay {
         let wire = message.formatted();
         let mut connection = timeout_at(deadline, self.connect())
             .await
-            .map_err(|_| DeliveryError::Temporary)?
+            .map_err(|_| deliveries.timeout(DeliveryError::Temporary))?
             .map_err(|error| {
                 if error.is_permanent() || error.is_client() || error.is_tls() {
                     DeliveryError::Permanent
@@ -222,7 +227,7 @@ impl Relay {
             })?;
         let response = timeout_at(deadline, connection.send(message.envelope(), &wire))
             .await
-            .map_err(|_| DeliveryError::Unknown)?
+            .map_err(|_| deliveries.timeout(DeliveryError::Unknown))?
             .map_err(|error| {
                 if error.is_transient() {
                     DeliveryError::Temporary
