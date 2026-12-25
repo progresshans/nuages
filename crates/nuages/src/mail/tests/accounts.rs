@@ -144,7 +144,7 @@ async fn late_provider_failure_cannot_reissue_links_or_disclose_account_status()
             Err(DeliveryError::Unknown)
         }
     });
-    let (_dir, app) = site(provider, 2).await?;
+    let (_dir, app) = site(provider, 3).await?;
     let auth = app.auth()?;
     let owner = auth
         .create_user("Reader", &UuidKey::<()>::new_v4()?.to_string())
@@ -172,7 +172,7 @@ async fn late_provider_failure_cannot_reissue_links_or_disclose_account_status()
         .await
         .map_err(|_| Error::Timeout)?
         .unwrap();
-    // Both slots are now reserved. No lookup, no new proof, same 503.
+    // All three slots, including the address miss, are now reserved. No lookup, no new proof, same 503.
     for email in [ADDRESS, "unknown@example.test"] {
         client
             .post_json("/api/auth/password/reset/", json!({"email":email}))
@@ -187,5 +187,47 @@ async fn late_provider_failure_cannot_reissue_links_or_disclose_account_status()
     gate.notify_waiters();
     app.close().await;
     assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_and_verified_recipients_share_the_same_admission_window() -> Result<()> {
+    for existing in [false, true] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let provider = Mailer::provider(move |_| {
+            let _ = tx.send(());
+            async { Ok(()) }
+        });
+        let (_dir, app) = site(provider, 1).await?;
+        let auth = app.auth()?;
+        if existing {
+            let user = auth
+                .create_user("reader", &UuidKey::<()>::new_v4()?.to_string())
+                .await?;
+            auth.set_verified_email(user.id, ADDRESS).await?;
+        }
+        let mut browser = app.client();
+        let path = "/api/auth/password/reset/";
+        browser
+            .post_json(path, json!({"email":ADDRESS}))
+            .await?
+            .expect_status(204);
+        if existing {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        browser
+            .post_json(path, json!({"email":"unregistered@example.test"}))
+            .await?
+            .expect_status(503);
+        tokio::time::timeout(Duration::from_secs(5), app.close())
+            .await
+            .map_err(|_| Error::Timeout)?;
+        assert!(rx.try_recv().is_err());
+    }
     Ok(())
 }

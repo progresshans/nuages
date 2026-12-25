@@ -271,6 +271,10 @@ impl Mailer {
         Ok(self)
     }
 
+    pub(crate) fn delivery_window(&self) -> Duration {
+        self.timeout
+    }
+
     pub(crate) fn is_local(&self) -> bool {
         matches!(self.transport.as_ref(), Transport::Local(_))
     }

@@ -7,7 +7,7 @@ use std::{
 
 use super::{Auth, Error, Result, accounts, db, digest, random_bytes, token};
 use crate::mail::{DeliveryError, Mail, Mailer};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// Development mailbox contents are sensitive. Deliberately no Debug,
 /// Serialize, web route or logging implementation.
@@ -88,6 +88,7 @@ pub(super) enum Mailbox {
     Mailer {
         mailer: Mailer,
         slots: Arc<Semaphore>,
+        draining: watch::Sender<bool>,
     },
 }
 
@@ -98,6 +99,7 @@ impl Mailbox {
             MailboxConfig::Mailer(mailer) => Ok(Self::Mailer {
                 mailer: mailer.clone(),
                 slots: Arc::new(Semaphore::new(usize::from(capacity))),
+                draining: watch::channel(false).0,
             }),
             MailboxConfig::Directory(dir) => {
                 private_directory(dir)?;
@@ -129,10 +131,13 @@ impl PendingMail<'_> {
                     .await
                     .map_err(|_| Error::Internal)?
             }
-            Mailbox::Mailer { mailer, .. } => {
-                let Some(mail) = mail else { return Ok(()) };
+            Mailbox::Mailer {
+                mailer, draining, ..
+            } => {
                 let mailer = mailer.clone();
+                let window = mailer.delivery_window();
                 let send = async move {
+                    let Some(mail) = mail else { return };
                     // Existing username-mode databases can have addresses
                     // unsupported by the transport. Fail closed without
                     // disclosing account existence or including the address.
@@ -148,9 +153,20 @@ impl PendingMail<'_> {
                     // Keep SMTP latency and rejection out of public responses.
                     // Do not persist credentials, enqueue retries or mint new
                     // links. A late arrival still needs the current DB proof.
+                    // Public admission must not identify the recipient. Real
+                    // and empty deliveries occupy one full delivery window.
+                    // Shutdown waits for in-flight I/O, not the padding.
+                    let deadline = tokio::time::Instant::now() + window;
+                    let mut closing = draining.subscribe();
                     tokio::spawn(async move {
                         let _slot = slot;
-                        send.await;
+                        if tokio::time::timeout_at(deadline, send).await.is_err() {
+                            crate::operations::log::mail_failure(DeliveryError::Unknown);
+                        }
+                        tokio::select! {
+                            _=tokio::time::sleep_until(deadline)=>{},
+                            _=closing.wait_for(|v|*v)=>{},
+                        }
                     });
                 } else {
                     send.await;
@@ -165,7 +181,10 @@ impl Auth {
     pub(super) fn reserve_mail(&self) -> Result<PendingMail<'_>> {
         let mailbox = self.mailbox.as_ref().ok_or(Error::Forbidden)?;
         let slot = match mailbox {
-            Mailbox::Mailer { mailer, slots } if !mailer.is_local() => Some(
+            Mailbox::Mailer { draining, .. } if *draining.borrow() => {
+                return Err(Error::Unavailable);
+            }
+            Mailbox::Mailer { mailer, slots, .. } if !mailer.is_local() => Some(
                 slots
                     .clone()
                     .try_acquire_owned()
@@ -177,12 +196,17 @@ impl Auth {
     }
 
     pub(crate) async fn close_mail(&self) {
-        if let Some(Mailbox::Mailer { slots, .. }) = &self.mailbox
-            && let Ok(_all) = slots
+        if let Some(Mailbox::Mailer {
+            slots, draining, ..
+        }) = &self.mailbox
+        {
+            draining.send_replace(true);
+            if let Ok(_all) = slots
                 .acquire_many(u32::from(self.config.mail_capacity))
                 .await
-        {
-            slots.close();
+            {
+                slots.close();
+            }
         }
     }
 }

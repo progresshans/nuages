@@ -208,8 +208,9 @@ impl Accounts {
         self
     }
 
-    /// Concurrent external account deliveries per Auth instance, including
-    /// clones. Saturation rejects new issuance before any recipient lookup.
+    /// External account requests admitted per mailer timeout window, per
+    /// Auth instance including clones. Empty deliveries count equally. A full
+    /// window rejects new issuance before any recipient lookup.
     #[must_use]
     pub fn mail_capacity(mut self, capacity: u16) -> Self {
         self.mail_capacity = capacity;
