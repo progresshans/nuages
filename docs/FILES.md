@@ -115,9 +115,11 @@ API 변경 요청에는 세션, Origin, `X-CSRF-Token`이 필요하다. `.pages(
 
 ### 용량과 공급자 선택
 
-- 예제의 한도는 신청서 2개에 각각 1 MiB, 포스터 1개에 2 MiB다. [수신 처리기](../crates/nuages/src/attachments/upload.rs)는 실제 받은 바이트와 개수를 검사한다. 요청 한도는 등록한 개수와 크기의 곱을 합한 값에 multipart 헤더·폼용 64 KiB를 더한다. 용량 초과는 413, 개수 초과·빈 파일·잘못된 이름은 422다. 파일명은 경로 문자를 제외한 UTF-8 255바이트 이내로 받는다. 원본을 변환하지 않으며 MIME이나 확장자로 형식을 보증하지 않는다. 앱이 형식을 제한하려면 `.validate(...)`에서 실제 바이트를 검사한다.
+- 예제의 한도는 신청서 2개에 각각 1 MiB, 포스터 1개에 2 MiB다. [수신 처리기](../crates/nuages/src/attachments/upload.rs)는 실제 받은 바이트와 개수를 검사한다. 요청 한도는 등록한 개수와 크기의 곱을 합한 값에 multipart 헤더·폼용 64 KiB를 더한다. 용량 초과는 413, 개수 초과·빈 파일·잘못된 이름은 422다. 파일명은 경로 문자와 유니코드 줄·문단 구분 문자를 포함하지 않는 UTF-8 255바이트 이내로 받는다. 원본을 변환하지 않으며 MIME이나 확장자로 형식을 보증하지 않는다. 앱이 형식을 제한하려면 `.validate(...)`에서 실제 바이트를 검사한다.
 - 소형 문서용으로 한 요청의 파일을 메모리에 모은다. `FileStorage::local().max_concurrent(4).staging_ttl_secs(3600)`이 기본값이다. 동시에 처리하는 업로드와 다운로드 수를 제한하며 포화 시 503이다. 이 수치는 프로세스 전체 메모리 한도가 아니다. 수신 시간은 `App::read_timeout`으로 정한다. 중단된 쓰기를 회수하는 유예 시간은 저장소의 최장 전송 지연을 감안해 정한다.
-- 기본 저장소는 `.local/files/objects/`이다. 로컬 대표 이미지와 같은 임시 파일 잠금·소유 표식과 조건부 이동을 사용한다. `s3` 기능에서는 `app.file_storage(FileStorage::s3(endpoint, bucket, region, access_key, secret_key)?)`로 [S3 호환 저장소](../crates/nuages/src/attachments/provider.rs)를 선택한다. HTTPS를 사용하며 시험용 루프백 IP에서만 HTTP를 허용한다. 전용 비공개 버킷과 경로 방식 주소, 조건부 PUT, 사용자 메타데이터 보존, 단일 객체 GET·DELETE가 필요하다. PUT 후 다시 읽어 소유 표식과 내용을 검사한다. 결과가 불명확한 PUT은 만료 후 정리한다. 기존 DB에 다른 버킷이나 공급자의 기록이 남으면 시작을 거부한다. 자동 데이터 이전, 공개 서명 URL, 분할 전송 재개는 제공하지 않는다.
+- 기본 저장소는 `.local/files/objects/`이다. 로컬 대표 이미지와 같은 임시 파일 잠금·소유 표식과 조건부 이동을 사용한다. `s3` 기능에서는 `app.file_storage(FileStorage::s3(endpoint, bucket, region, access_key, secret_key)?)`로 [S3 호환 저장소](../crates/nuages/src/attachments/provider.rs)를 선택한다. HTTPS를 사용하며 시험용 루프백 IP에서만 HTTP를 허용한다. 전용 비공개 버킷과 경로 방식 주소, 조건부 PUT, 사용자 메타데이터 보존, 단일 객체 GET·DELETE가 필요하다. PUT 후 다시 읽어 소유 표식과 내용을 검사한다. 결과가 불명확한 PUT은 만료 후 정리한다. 자동 데이터 이전, 공개 서명 URL, 분할 전송 재개는 제공하지 않는다.
+
+처음 시작할 때 DB를 하나의 저장소와 연결한다. 아직 첨부가 없거나 모두 삭제한 경우도 다른 로컬 디렉터리나 다른 버킷으로 시작할 수 없다. 로컬은 임의 식별자 `.local/files/store-id`를, S3는 엔드포인트와 버킷 이름의 해시를 사용한다. DB에 절대 경로나 자격 증명을 저장하지 않는다. 로컬 백업은 DB와 **식별자를 포함한 `.local/files/` 전체**를 같은 시점에 복사한다. 복원 경로는 바꿀 수 있다. 식별자만 복사해 별개 저장소를 같은 DB에 연결하지 않는다.
 
 [라우터·권한·교체 검사](../crates/nuages/tests/storage/attachments.rs)와 [생성 충돌 검사](../crates/nuages/src/attachments/tests.rs)의 S3 경로는 별도 실행한다. 루프백 시험 서버와 전용 버킷에 `NUAGES_TEST_S3_ENDPOINT`, `NUAGES_TEST_S3_BUCKET`, `NUAGES_TEST_S3_ACCESS_KEY`, `NUAGES_TEST_S3_SECRET_KEY`를 지정한다. 시험 리전은 `us-east-1`이다. 호환 서버 결과를 다른 공급자의 보증으로 확대하지 않는다.
 

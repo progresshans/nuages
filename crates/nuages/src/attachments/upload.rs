@@ -26,7 +26,7 @@ pub(super) fn valid_filename(name: &str) -> bool {
         && !name.ends_with('.')
         && !name.contains(['/', '\\', ':', '"'])
         && !name.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
 }
 

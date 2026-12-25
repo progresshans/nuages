@@ -164,3 +164,83 @@ async fn resumable_cleanup_respects_ownership_after_restart() -> Result<()> {
     resumed.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn empty_database_binds_one_store_and_a_complete_backup_can_relocate() -> Result<()> {
+    use nuages::prelude::*;
+    use serde_json::json;
+    use std::fs;
+
+    let db = tempfile::tempdir()?;
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let database = db.path().join("shared.sqlite3");
+    let project = |root: &tempfile::TempDir, path: &std::path::Path| {
+        super::build(FileStorage::local())
+            .database_url(&format!("sqlite://{}", path.display()))
+            .project(root.path())
+    };
+    let a = project(&first, &database)?;
+    let b = project(&second, &database)?;
+    a.migrations().make()?;
+    b.migrations().make()?;
+    a.migration_command("apply").await?;
+    let (app, original, copy) = match tokio::join!(a.start(), b.start()) {
+        (Ok(app), Err(Error::Schema(_))) => (app, first, second),
+        (Err(Error::Schema(_)), Ok(app)) => (app, second, first),
+        _ => panic!("only one storage root may open a new database"),
+    };
+    assert!(matches!(
+        project(&copy, &database)?.start().await,
+        Err(Error::Schema(_))
+    ));
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let actor = app.auth()?.create_user("owner", &password).await?;
+    app.auth()?.set_staff(actor.id, true).await?;
+    let mut client = super::login(&app, "owner", &password).await?;
+    let row = client
+        .post_json("/api/entries/", json!({"title":"City","visible":true}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    let path = format!("/api/entries/{}/files/", row["id"].as_str().unwrap());
+    let saved = client
+        .upload_files(&path, 1, &[("poster", "event.txt", b"original")])
+        .await?
+        .expect_status(200)
+        .json()?;
+    let url = saved["files"][0]["url"].as_str().unwrap();
+    drop(client);
+    app.close().await;
+
+    let restored = db.path().join("restored.sqlite3");
+    let options = SqliteConnectOptions::new().filename(&database);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    sqlx::query("VACUUM INTO ?")
+        .bind(restored.to_str().unwrap())
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    let source = original.path().join(".local/files");
+    let target = copy.path().join(".local/files");
+    for object in source.join("objects").read_dir()? {
+        let object = object?;
+        fs::copy(
+            object.path(),
+            target.join("objects").join(object.file_name()),
+        )?;
+    }
+    let moved = project(&copy, &restored)?;
+    assert!(matches!(moved.start().await, Err(Error::Schema(_))));
+    fs::copy(source.join("store-id"), target.join("store-id"))?;
+    let app = moved.start().await?;
+    assert_eq!(
+        app.client().get(url).await?.expect_status(200).bytes(),
+        b"original"
+    );
+    app.close().await;
+    Ok(())
+}

@@ -55,6 +55,7 @@ async fn collision(storage: FileStorage) -> Result<()> {
         capacity: Arc::new(Semaphore::new(1)),
         ttl: 60,
     };
+    files.check_namespace().await?;
     let other = record(random()?)?;
     files.store.create(&other, b"same".to_vec()).await?;
     let attempt = record(random()?)?;

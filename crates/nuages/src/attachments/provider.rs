@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
 };
 
@@ -131,8 +131,37 @@ impl FileStorage {
                 hex::encode(Sha256::digest(namespace.as_bytes())),
             ));
         }
-        Ok(Store::Local(objects::open(root)?))
+        let store = objects::open(root)?;
+        Ok(Store::Local(store, local_namespace(root)?))
     }
+}
+
+// A restored store must keep working at a different filesystem path. Install
+// the complete marker without overwriting a concurrent starter's identity.
+fn local_namespace(root: &Path) -> Result<String> {
+    let path = root.join("store-id");
+    if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        let mut marker = tempfile::NamedTempFile::new_in(root)?;
+        marker.write_all(&objects::random::<16>()?)?;
+        marker.as_file().sync_all()?;
+        match marker.persist_noclobber(&path) {
+            Ok(_) => {
+                #[cfg(unix)]
+                std::fs::File::open(root)?.sync_all()?;
+            }
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    let metadata = std::fs::symlink_metadata(&path)?;
+    let mut id = [0; 16];
+    if !metadata.is_file() || metadata.len() != id.len() as u64 {
+        return Err(Error::Schema(
+            "invalid local attachment store identity".into(),
+        ));
+    }
+    std::fs::File::open(path)?.read_exact(&mut id)?;
+    Ok(format!("local-{}", hex::encode(id)))
 }
 
 #[cfg(feature = "s3")]
@@ -145,7 +174,7 @@ struct Remote {
 }
 
 pub(super) enum Store {
-    Local(LocalFileSystem),
+    Local(LocalFileSystem, String),
     #[cfg(feature = "s3")]
     S3(Box<object_store::aws::AmazonS3>, String),
 }
@@ -157,7 +186,7 @@ const OWNER: object_store::Attribute =
 impl Store {
     pub(super) fn namespace(&self) -> &str {
         match self {
-            Self::Local(_) => "local",
+            Self::Local(_, name) => name,
             #[cfg(feature = "s3")]
             Self::S3(_, name) => name,
         }
@@ -165,7 +194,7 @@ impl Store {
 
     fn local(&self) -> Option<&LocalFileSystem> {
         match self {
-            Self::Local(local) => Some(local),
+            Self::Local(local, _) => Some(local),
             #[cfg(feature = "s3")]
             Self::S3(..) => None,
         }
@@ -177,7 +206,7 @@ impl Store {
 
     fn client(&self) -> &dyn ObjectStore {
         match self {
-            Self::Local(local) => local,
+            Self::Local(local, _) => local,
             #[cfg(feature = "s3")]
             Self::S3(s3, _) => s3.as_ref(),
         }
@@ -188,7 +217,7 @@ impl Store {
     pub(super) async fn create(&self, file: &Record, bytes: Vec<u8>) -> Result<()> {
         let path = objects::location(&file.key)?;
         let result = match self {
-            Self::Local(store) => {
+            Self::Local(store, _) => {
                 let key = file.key;
                 let scratch = objects::pending(&key);
                 let local = store

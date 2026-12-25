@@ -1,3 +1,7 @@
+CREATE TABLE nuages_attachment_store (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    backend TEXT NOT NULL UNIQUE
+);
 CREATE TABLE nuages_attachment (
     id TEXT NOT NULL PRIMARY KEY,
     batch_id TEXT NOT NULL,
@@ -6,7 +10,7 @@ CREATE TABLE nuages_attachment (
     slot TEXT NOT NULL,
     position_in_slot INTEGER NOT NULL CHECK (position_in_slot >= 0),
     file_name TEXT NOT NULL,
-    backend TEXT NOT NULL,
+    backend TEXT NOT NULL REFERENCES nuages_attachment_store(backend) ON DELETE RESTRICT,
     storage_key BLOB NOT NULL UNIQUE CHECK (length(storage_key) = 32),
     size INTEGER NOT NULL CHECK (size > 0),
     digest BLOB NOT NULL CHECK (length(digest) = 32),

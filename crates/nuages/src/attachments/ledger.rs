@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, time::Duration};
 use super::{Files, Uploads, upload::valid_filename};
 use crate::{
     Error, Result,
-    db::{self, Conn, Row},
+    db::{self, Conn, Dialect, Row},
     objects::random,
 };
 
@@ -51,18 +51,33 @@ pub(crate) struct Batch {
 }
 
 impl Files {
+    /// Bind on first activation, even before the first upload. Competing
+    /// processes serialize on one row; the losing configuration never opens.
     pub(crate) async fn check_namespace(&self) -> Result<()> {
-        let mismatch: bool =
-            db::query_scalar("SELECT EXISTS (SELECT 1 FROM nuages_attachment WHERE backend <> ?)")
-                .bind(self.store.namespace())
-                .fetch_one(&self.pool)
-                .await?;
-        if mismatch {
+        let mut tx = self.pool.begin_write().await?;
+        let conflict = match tx.dialect() {
+            Dialect::MySql => "ON DUPLICATE KEY UPDATE id = id",
+            _ => "ON CONFLICT(id) DO NOTHING",
+        };
+        db::query(format!(
+            "INSERT INTO nuages_attachment_store (id, backend) VALUES (1, ?) {conflict}"
+        ))
+        .bind(self.store.namespace())
+        .execute(&mut tx)
+        .await?;
+        let bound: String = db::query_scalar(format!(
+            "SELECT backend FROM nuages_attachment_store WHERE id = 1{}",
+            tx.dialect().for_update()
+        ))
+        .fetch_one(&mut tx)
+        .await?;
+        if bound != self.store.namespace() {
+            tx.rollback().await?;
             return Err(Error::Schema(
-                "migrate existing attachments before changing file storage".into(),
+                "attachment storage does not match this database. Restore the associated store and its identity".into(),
             ));
         }
-        Ok(())
+        tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
 
     pub(crate) async fn linked(

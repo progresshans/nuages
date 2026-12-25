@@ -194,6 +194,8 @@ async fn exercise(url: Option<String>, storage: FileStorage, local: bool) -> Res
     for (slot, name, body, status) in [
         ("unknown", "first.txt", b"form".as_slice(), 400),
         ("documents", "../first.txt", b"form", 422),
+        ("documents", "pickup\u{2028}guide.txt", b"form", 422),
+        ("documents", "pickup\u{2029}guide.txt", b"form", 422),
         ("documents", "first.txt", b"bad", 415),
         ("poster", "first.txt", b"", 422),
         ("poster", "first.txt", &[1u8; 33], 413),
