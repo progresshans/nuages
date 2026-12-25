@@ -172,6 +172,11 @@ fn valid_name(name: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskInput {
+    /// An application-owned identifier, not an authorization grant.
+    Job {
+        reference: String,
+        not_before: Option<UtcDateTime>,
+    },
     Resource {
         resource: String,
         action: String,
