@@ -177,6 +177,23 @@ impl Command {
         if self.reads.request.is_none() || !self.is_read_only() || !allow(self.actor()) {
             return Err(Error::Forbidden);
         }
+        let deadline = self.connection_mut().deadline()?.cloned();
+        let result = match deadline {
+            Some(deadline) => {
+                let result = deadline.wait(self.load_cached(key, load)).await;
+                result.map_err(|reason| Error::from(self.connection_mut().interrupt(reason)))?
+            }
+            None => self.load_cached(key, load).await,
+        };
+        self.check_ready()?;
+        result
+    }
+
+    async fn load_cached<T: Serialize + DeserializeOwned>(
+        &mut self,
+        key: &CacheKey,
+        load: impl AsyncFnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let member = self.reads.member;
         let organization = self.organization();
         if organization.is_some() && member.is_none() {

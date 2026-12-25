@@ -243,7 +243,7 @@ impl Context {
             .command(id, Some(credential), self.id.clone(), mode, deadline)
             .await?;
         #[cfg(feature = "cache")]
-        let cmd = if mode == TxMode::Snapshot {
+        let cmd = if mode == TxMode::Snapshot && self.read_only {
             let mut cmd = cmd;
             cmd.reads.select(self)?;
             cmd

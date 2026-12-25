@@ -286,3 +286,65 @@ mod scoped {
         Ok(())
     }
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn cancellation_stops_a_waiting_loader_and_writes_cannot_alias_read_results() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let site = App::new("Reports")
+        .commands()
+        .api_only()
+        .accounts(Accounts::username())
+        .route(Route::post(
+            "write_report",
+            REPORT,
+            || json!({"type":"object"}),
+            || json!({"type":"integer"}),
+            |ctx| async move {
+                let mut cmd = ctx.snapshot().await?;
+                let value = cmd
+                    .cached(&CacheKey::new(GROUP, 1), |_| true, async |_| Ok(44))
+                    .await?;
+                ctx.json(value)
+            },
+        ))
+        .route(Route::get(
+            "report",
+            REPORT,
+            || json!({"type":"integer"}),
+            |ctx| async move {
+                let limit = Deadline::cancellable();
+                let mut cmd = ctx.snapshot_with(&limit).await?;
+                let interrupted = cmd
+                    .cached::<i64>(
+                        &CacheKey::new(GROUP, 1),
+                        |_| true,
+                        async move |_| {
+                            limit.cancel();
+                            std::future::pending().await
+                        },
+                    )
+                    .await;
+                assert!(matches!(interrupted, Err(Error::Cancelled)));
+                assert!(matches!(cmd.commit().await, Err(Error::Cancelled)));
+                ctx.json(42)
+            },
+        ))
+        .project(root.path())?;
+    site.migrations().make()?;
+    site.migration_command("apply").await?;
+    let app = site.start().await?;
+    let pass = UuidKey::<()>::new_v4()?.to_string();
+    app.auth()?.create_user("Reader", &pass).await?;
+    let mut client = sign_in(&app, "Reader", &pass).await?;
+    client
+        .post_json(REPORT, json!({}))
+        .await?
+        .expect_status(403);
+    tokio::time::timeout(Duration::from_secs(3), client.get(REPORT))
+        .await
+        .map_err(|_| Error::Timeout)??
+        .expect_status(200);
+    app.close().await;
+    Ok(())
+}
