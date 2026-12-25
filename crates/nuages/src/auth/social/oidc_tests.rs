@@ -1,7 +1,7 @@
 //! Public HTTP contract with an isolated authorization-code provider. No
 //! credentials, outbound requests or saved signing keys are needed.
 mod enrollment;
-#[path = "../../../../../examples/testing/isolated.rs"]
+#[path = "../../../tests/support/isolated.rs"]
 mod isolated;
 mod management;
 #[cfg(feature = "microsoft")]
