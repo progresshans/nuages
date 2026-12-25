@@ -1,12 +1,26 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { connect, Problem } from "./api.js";
-import { changes, rebase } from "./draft.js";
+import { connect, InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./api.js";
+import { changes, editable, rebase } from "./draft.js";
 import "./style.css";
 
 const korean = navigator.language.startsWith("ko");
 const t = (ko, en) => korean ? ko : en;
 document.documentElement.lang = t("ko", "en");
+
+function message(error) {
+  if (error instanceof SessionChanged) {
+    return t("세션이 변경되었습니다. 다시 연결하세요.", "Your session changed. Reconnect to continue.");
+  }
+  if (error instanceof OutcomeUnknown || error.code === "commit_unknown") {
+    return t("처리 결과를 확인하지 못했습니다. 다시 제출하기 전에 최신 상태를 확인하세요.",
+      "The result is unknown. Check the current state before submitting again.");
+  }
+  if (error instanceof InvalidInput) {
+    return t("입력값이 게시판의 형식 또는 길이와 맞지 않습니다.", "Check the format and length of your input.");
+  }
+  return error instanceof Problem ? error.message : t("서버 연결과 API 명세를 확인하세요.", "Check the server and its API document.");
+}
 
 function SignIn({ onLogin, busy }) {
   function submit(event) {
@@ -75,25 +89,43 @@ function App() {
   const [latest, setLatest] = useState();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState();
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState("");
+  const active = useRef(null);
+  const channel = useRef(null);
 
-  // This example edits the author's own drafts only. The server always
-  // checks current permissions, even when a draft was visible at load time.
-  const editable = (row) => !row.published && row.author?.id === user.id;
   const dirty = post && Object.keys(changes(post, draft)).length > 0;
   const leave = () => !dirty || window.confirm(t("수정한 내용을 버릴까요?", "Discard your changes?"));
 
+  function clearAccount() {
+    setUser(undefined);
+    setPage(undefined);
+    select(undefined);
+    setSaved("");
+  }
+
   async function run(action) {
-    if (busy) return;
+    // React may batch state updates. Take the lock synchronously, including
+    // repeated submit events before the button's disabled state is painted.
+    if (active.current) return;
+    const attempt = Symbol();
+    active.current = attempt;
     setBusy(true);
     setError(undefined);
-    setSaved(false);
+    setSaved("");
     try {
       await action();
     } catch (err) {
+      if (active.current !== attempt) return;
+      if (err instanceof SessionChanged || err.code === "csrf_failed" || err.status === 401 ||
+          (!page && (err instanceof OutcomeUnknown || err.status >= 500))) {
+        clearAccount();
+      }
       setError(err);
     } finally {
-      setBusy(false);
+      if (active.current === attempt) {
+        active.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -110,9 +142,9 @@ function App() {
   }
 
   async function start() {
-    setUser(undefined);
-    setPage(undefined);
-    select(undefined);
+    api?.invalidate();
+    setApi(undefined);
+    clearAccount();
     const client = await connect();
     setApi(client);
     const account = await client.session();
@@ -122,6 +154,39 @@ function App() {
 
   useEffect(() => { void run(start); }, []);
   useEffect(() => {
+    if (!api) return;
+    let disposed = false;
+    function changed() {
+      api.invalidate();
+      active.current = null;
+      clearAccount();
+      setError(new SessionChanged());
+      setBusy(false);
+    }
+    // Other React tabs send only a notification. Never broadcast credentials
+    // or account data. Returning from an HTML tab also checks the cookie.
+    const bus = typeof BroadcastChannel === "function" ? new BroadcastChannel("nuages.board.session") : null;
+    channel.current = bus;
+    if (bus) bus.onmessage = changed;
+    async function visible() {
+      if (document.visibilityState !== "visible" || active.current) return;
+      try {
+        await api.checkSession();
+      } catch (err) {
+        if (disposed || active.current) return;
+        if (err instanceof SessionChanged || err.status === 401) changed();
+        else setError(err);
+      }
+    }
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", visible);
+      bus?.close();
+      channel.current = null;
+    };
+  }, [api]);
+  useEffect(() => {
     if (!dirty) return;
     const warn = (event) => { event.preventDefault(); event.returnValue = true; };
     window.addEventListener("beforeunload", warn);
@@ -130,18 +195,21 @@ function App() {
 
   function login(username, password) {
     run(async () => {
-      setUser(await api.login(username, password));
-      await browse(api, 1);
+      const account = await api.login(username, password);
+      channel.current?.postMessage("changed");
+      setUser(account);
+      if (account) await browse(api, 1);
     });
   }
 
   function logout() {
     if (!leave()) return;
     run(async () => {
-      setPage(undefined);
-      select(undefined);
-      setUser(undefined);
-      setUser(await api.logout());
+      clearAccount();
+      const account = await api.logout();
+      channel.current?.postMessage("changed");
+      setUser(account);
+      if (account) await browse(api, 1);
     });
   }
 
@@ -160,19 +228,33 @@ function App() {
     if (!dirty || latest !== undefined) return;
     run(async () => {
       try {
-        replace(await api.update(post, draft));
-        setSaved(true);
+        const row = await api.update(post, draft);
+        if (row === undefined) {
+          // 204 means committed but outside the current read scope. Remove
+          // the previously visible copy even if the next GET fails.
+          select(undefined);
+          setPage({ ...page, items: page.items.filter(item => item.id !== post.id) });
+          await browse(api, page.page);
+          setSaved(t("저장했습니다. 이 글은 더 이상 보이지 않습니다.", "Saved. This post is no longer visible."));
+          return;
+        }
+        replace(row);
+        setSaved(t("저장했습니다.", "Saved."));
       } catch (err) {
-        if (err.status !== 409 || err.code !== "stale_version") throw err;
-        // Never retry a write. Even a failed refresh leaves the draft intact.
-        await readLatest();
+        if (err.status === 409 && err.code === "stale_version") {
+          // Never retry a write. Even a failed refresh leaves the draft intact.
+          await readLatest();
+          return;
+        }
+        if (err instanceof OutcomeUnknown || err.code === "commit_unknown") setLatest(null);
+        throw err;
       }
     });
   }
 
   function update(event) {
     setDraft({ ...draft, [event.target.name]: event.target.value });
-    setSaved(false);
+    setSaved("");
   }
 
   return (
@@ -182,9 +264,9 @@ function App() {
         {user && <><bdi>{user.username}</bdi><button onClick={logout} disabled={busy}>{t("로그아웃", "Sign out")}</button></>}
       </header>
       <main>
-        <div className="progress" role="status">{busy ? t("불러오는 중…", "Working…") : saved && t("저장했습니다.", "Saved.")}</div>
+        <div className="progress" role="status">{busy ? t("불러오는 중…", "Working…") : saved}</div>
         {error && <div className="error" role="alert">
-          {error instanceof Problem ? error.message : t("서버 연결과 API 명세를 확인하세요.", "Check the server and its API document.")}
+          {message(error)}
           {error.errors?.map(({ path, code, message }, i) => <p key={i}>{path.join(".")} · {message || code}</p>)}
           {(!page || error.code === "csrf_failed" || error.status === 401) &&
             <button onClick={() => leave() && run(start)} disabled={busy}>{t("다시 연결", "Reconnect")}</button>}
@@ -198,7 +280,7 @@ function App() {
               <button className="entry" key={item.id} disabled={busy}
                 aria-current={item.id === post?.id ? "true" : undefined}
                 onClick={() => leave() && run(() => select(item))}>
-                <small>{item.published ? t("게시됨", "Published") : t("초안", "Draft")} · {item.author?.username}</small>
+                <small>{item.published === undefined ? "" : item.published ? t("게시됨", "Published") : t("초안", "Draft")} · {item.author?.username}</small>
                 <bdi>{item.title}</bdi>
               </button>
             )}
@@ -210,17 +292,18 @@ function App() {
           </section>
           {post && <section className="editor">
             <small>#{post.id} · {t("버전", "Version")} {post.version}</small>
-            {editable(post) ? <form onSubmit={save} method="post">
+            {editable(post, user) ? <form onSubmit={save} method="post">
               <label>{t("제목", "Title")}
-                <input name="title" value={draft.title} onChange={update} disabled={busy} readOnly={!!latest} required={!latest} />
+                <input name="title" value={draft.title} onChange={update} disabled={busy} readOnly={latest !== undefined} required={latest === undefined} />
               </label>
               <label>{t("본문", "Content")}
-                <textarea rows="10" name="content" value={draft.content} onChange={update} disabled={busy} readOnly={!!latest} required={!latest} />
+                <textarea rows="10" name="content" value={draft.content} onChange={update} disabled={busy} readOnly={latest !== undefined} required={latest === undefined} />
               </label>
               {latest !== undefined && <div className="conflict">
-                <h2 role="alert">{t("다른 변경 사항이 있습니다", "This post has changed")}</h2>
+                <h2 role="alert">{latest ? t("다른 변경 사항이 있습니다", "This post has changed") :
+                  t("최신 상태를 확인하세요", "Check the latest version")}</h2>
                 {latest
-                  ? <Conflict base={post} draft={draft} latest={latest} canEdit={editable(latest)} replace={replace} />
+                  ? <Conflict base={post} draft={draft} latest={latest} canEdit={editable(latest, user)} replace={replace} />
                   : <button type="button" onClick={() => run(readLatest)} disabled={busy}>{t("최신 글 확인", "Check latest version")}</button>}
               </div>}
               <button className="primary" disabled={!dirty || busy || latest !== undefined}>{t("변경 사항 저장", "Save changes")}</button>

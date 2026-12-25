@@ -1,3 +1,11 @@
+// A missing field can be a policy decision. Never infer that a post is an
+// editable draft when its publication status or revision was withheld.
+export function editable(row, user) {
+  return row.published === false && user != null && row.author?.id === user.id &&
+    typeof row.id === "string" && Number.isSafeInteger(row.version) &&
+    typeof row.title === "string" && typeof row.content === "string";
+}
+
 // Only fields edited since this version was opened belong in a PATCH.
 export function changes(base, draft) {
   const delta = {};

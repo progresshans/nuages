@@ -1,23 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connect, Problem } from "./api.js";
-import { changes, rebase } from "./draft.js";
-
-function schema() {
-  return {
-    openapi: "3.1.1",
-    paths: {
-      "/v1/session/": { get: { operationId: "session" } },
-      "/v1/login/": { post: { operationId: "login" } },
-      "/v1/logout/": { post: { operationId: "logout" } },
-      "/v1/posts/": { get: { operationId: "articles_list" } },
-      "/v1/posts/{id}/": {
-        get: { operationId: "articles_detail" },
-        patch: { operationId: "articles_update" },
-      },
-    },
-  };
-}
+import { connect, InvalidInput, OutcomeUnknown, Pending, Problem, SessionChanged } from "./api.js";
+import { schema } from "./fixture.js";
+import { changes, editable, rebase } from "./draft.js";
 
 test("the document selects URLs and login rotates the token before editing", async () => {
   const account = { id: "4", username: "writer" };
@@ -28,7 +13,7 @@ test("the document selects URLs and login rotates the token before editing", asy
   const replies = [
     Response.json(schema()),
     Response.json({ user: null, csrf: "guest" }),
-    Response.json(account),
+    Response.json({ user: account, csrf: "login-response" }),
     Response.json({ user: account, csrf: "author" }),
     Response.json({ items: [post], page: 2, has_next: false }),
     Response.json({ code: "stale_version" }, { status: 409 }),
@@ -70,7 +55,7 @@ test("a missing or off-origin login operation fails before accepting credentials
   delete invalid.paths["/v1/login/"];
   await assert.rejects(connect(() => Response.json(invalid)), /Missing operation/);
   invalid.paths["//outside.invalid/login/"] = login;
-  await assert.rejects(connect(() => Response.json(invalid)), /Invalid operation/);
+  await assert.rejects(connect(() => Response.json(invalid)), /Unsupported Board contract/);
 });
 
 test("a body-only edit keeps the other tab’s title and sends only the body on both versions", async () => {
@@ -79,7 +64,7 @@ test("a body-only edit keeps the other tab’s title and sends only the body on 
   const server = { ...base, title: "New title", version: 2 };
   const replies = [
     Response.json(schema()),
-    Response.json({ user: { id: "2" }, csrf: "session" }),
+    Response.json({ user: { id: "2", username: "writer" }, csrf: "session" }),
     Response.json({ code: "stale_version" }, { status: 409 }),
     Response.json(server),
     Response.json({ ...server, content: draft.content, version: 3 }),
@@ -121,4 +106,159 @@ test("identical edits need no overwrite and untouched fields always use the late
   const merged = rebase(base, { title: "B", content: "One" }, latest);
   assert.deepEqual(merged, { conflicts: [], draft: latest });
   assert.deepEqual(changes(latest, merged.draft), {});
+});
+
+const base = { id: "11", title: "Base", content: "Text", version: 1 };
+const session = { user: { id: "2", username: "writer" }, csrf: "writer-session" };
+
+async function signedIn(send) {
+  const initial = [Response.json(schema()), Response.json(session)];
+  const api = await connect((url, options) => initial.shift() || send(url, options));
+  await api.session();
+  return api;
+}
+
+test("reject a second save to the same post until the first settles, without blocking other posts", async () => {
+  const first = Promise.withResolvers();
+  const calls = [];
+  const api = await signedIn((url, options) => {
+    calls.push({ url, ...options });
+    return calls.length === 1 ? first.promise : Response.json({ ...base, id: "12", version: 2 });
+  });
+  const save = api.update(base, { title: "Once" });
+  await assert.rejects(api.update(base, { title: "Again" }), Pending);
+  const other = await api.update({ ...base, id: "12" }, { title: "Parallel" });
+  assert.equal(other.id, "12");
+  assert.deepEqual(calls.map(call => call.url), ["/v1/posts/11/", "/v1/posts/12/"]);
+  first.resolve(new Response(null, { status: 204 }));
+  assert.equal(await save, undefined); // committed and no longer readable
+  assert.equal(calls.length, 2);
+});
+
+test("uncertain writes are never replayed and server conflicts remain distinct", async () => {
+  const replies = [
+    () => { throw new TypeError("lost connection"); },
+    () => Response.json({ code: "commit_unknown" }, { status: 500 }),
+    () => Response.json({ ...base, version: 2 }),
+  ];
+  const api = await signedIn(() => replies.shift()());
+  await assert.rejects(api.update(base, { content: "After" }), OutcomeUnknown);
+  assert.equal(replies.length, 2);
+  await assert.rejects(api.update(base, { content: "After" }), err =>
+    err instanceof Problem && err.code === "commit_unknown");
+  assert.equal(replies.length, 1);
+  assert.equal((await api.detail(base.id)).version, 2);
+});
+
+test("the account lock covers the refresh and late results cannot cross an account change", async () => {
+  const lateList = Promise.withResolvers();
+  const latePatch = Promise.withResolvers();
+  const refreshed = Promise.withResolvers();
+  const requests = [];
+  const api = await signedIn((url, options) => {
+    requests.push({ url, ...options });
+    if (url === "/v1/logout/") return new Response(null, { status: 204 });
+    if (url === "/v1/session/") return refreshed.promise;
+    return options.method === "PATCH" ? latePatch.promise : lateList.promise;
+  });
+  const list = api.list();
+  const patch = api.update(base, { title: "Old account" });
+  const logout = api.logout();
+  await assert.rejects(api.logout(), Pending);
+  await assert.rejects(api.login("writer", "password"), Pending);
+  await assert.rejects(api.detail(base.id), SessionChanged);
+  refreshed.resolve(Response.json({ user: null, csrf: "new" }));
+  assert.equal(await logout, null);
+  lateList.resolve(Response.json({ items: [base], page: 1, has_next: false }));
+  latePatch.resolve(Response.json({ code: "stale_version" }, { status: 409 }));
+  await assert.rejects(list, SessionChanged);
+  await assert.rejects(patch, SessionChanged);
+  assert.deepEqual(requests.map(r => r.method), ["GET", "PATCH", "POST", "GET"]);
+});
+
+test("another tab can invalidate a pending session without restoring its CSRF token", async () => {
+  const late = Promise.withResolvers();
+  let calls = 0;
+  const api = await signedIn(() => { calls++; return late.promise; });
+  const refresh = api.session();
+  api.invalidate();
+  late.resolve(Response.json(session));
+  await assert.rejects(refresh, SessionChanged);
+  await assert.rejects(api.update(base, { content: "After" }), SessionChanged);
+  assert.equal(calls, 1);
+});
+
+test("generated parameters, body and response constraints protect typed Board boundaries", async () => {
+  let calls = 0;
+  const api = await signedIn(() => {
+    calls++;
+    if (calls === 1) return Response.json({ id: base.id, review_note: null, published: false });
+    return Response.json({ ...base, id: Number.MAX_SAFE_INTEGER + 1 });
+  });
+  for (const id of ["../login", "0", "1/2", "1?key", "92233720368547758070", 4]) {
+    await assert.rejects(api.detail(id), InvalidInput);
+  }
+  for (const page of [0, -1, "1", 1.5, 4294967296]) await assert.rejects(api.list(page), InvalidInput);
+  await assert.rejects(api.update(base, {}), InvalidInput);
+  await assert.rejects(api.update(base, { title: "제".repeat(121) }), InvalidInput);
+  await assert.rejects(api.update({ ...base, version: 0 }, { title: "Title" }), InvalidInput);
+  assert.equal(calls, 0);
+  assert.deepEqual(await api.detail(base.id), { id: base.id, published: false });
+  await assert.rejects(api.detail(base.id), /Unexpected response shape/);
+});
+
+test("duplicate login attempts are blocked and expired CSRF cannot be reused", async () => {
+  const pendingLogin = Promise.withResolvers();
+  let calls = 0;
+  const api = await signedIn(() => { calls++; return pendingLogin.promise; });
+  const first = api.login("writer", "one");
+  await assert.rejects(api.login("writer", "two"), Pending);
+  pendingLogin.resolve(Response.json({ code: "csrf_failed" }, { status: 403 }));
+  await assert.rejects(first, err => err.code === "csrf_failed");
+  await assert.rejects(api.login("writer", "three"), SessionChanged);
+  assert.equal(calls, 1);
+});
+
+test("visibility checks preserve a current edit and invalidate a changed browser session", async () => {
+  const replies = [Response.json(session), Response.json({ ...session, csrf: "other" })];
+  const api = await signedIn(() => replies.shift());
+  await api.checkSession();
+  await assert.rejects(api.checkSession(), SessionChanged);
+  await assert.rejects(api.list(), SessionChanged);
+  assert.deepEqual(replies, []);
+});
+
+test("omitted policy fields never make a row editable", () => {
+  const row = { ...base, author: session.user, published: false };
+  assert.equal(editable(row, session.user), true);
+  assert.equal(editable({ ...row, published: true }, session.user), false);
+  assert.equal(editable(row, { id: "99" }), false);
+  for (const field of Object.keys(row)) {
+    const partial = { ...row };
+    delete partial[field];
+    assert.equal(editable(partial, session.user), false);
+  }
+});
+
+test("a delayed visibility check cannot invalidate a newer login", async () => {
+  const old = Promise.withResolvers();
+  const fresh = { user: { id: "88", username: "other" }, csrf: "other" };
+  const replies = [old.promise, Response.json(fresh), Response.json(fresh), Response.json(base)];
+  const api = await signedIn(() => replies.shift());
+  const check = api.checkSession();
+  assert.deepEqual(await api.login("other", "example"), fresh.user);
+  old.resolve(Response.json(session));
+  await check;
+  assert.equal((await api.detail(base.id)).title, "Base");
+});
+
+test("an unexpected account after login is never used for a subsequent edit", async () => {
+  const replies = [
+    Response.json(session),
+    Response.json({ user: { id: "88", username: "other" }, csrf: "other" }),
+  ];
+  const api = await signedIn(() => replies.shift());
+  await assert.rejects(api.login("writer", "example"), SessionChanged);
+  await assert.rejects(api.update(base, { title: "After" }), SessionChanged);
+  assert.equal(replies.length, 0);
 });

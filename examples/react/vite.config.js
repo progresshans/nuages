@@ -1,7 +1,14 @@
 import { defineConfig } from "vite";
 
+const target = new URL(process.env.NUAGES_BACKEND || "http://127.0.0.1:8000");
+// This development proxy carries session cookies and credentials.
+if (!["http:", "https:"].includes(target.protocol) ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname) ||
+    target.username || target.password || target.search || target.hash || target.pathname !== "/") {
+  throw new Error("NUAGES_BACKEND must be a loopback HTTP(S) origin");
+}
 const backend = {
-  target: process.env.NUAGES_BACKEND || "http://127.0.0.1:8000",
+  target: target.origin,
   changeOrigin: false,
 };
 
