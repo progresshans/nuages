@@ -107,7 +107,7 @@ function App() {
     // React may batch state updates. Take the lock synchronously, including
     // repeated submit events before the button's disabled state is painted.
     if (active.current) return;
-    const attempt = Symbol();
+    const attempt = { onReturn: null };
     active.current = attempt;
     setBusy(true);
     setError(undefined);
@@ -125,6 +125,8 @@ function App() {
       if (active.current === attempt) {
         active.current = null;
         setBusy(false);
+        // Repeated returns during one action need just one fresh session read.
+        void attempt.onReturn?.();
       }
     }
   }
@@ -169,13 +171,19 @@ function App() {
     channel.current = bus;
     if (bus) bus.onmessage = changed;
     async function visible() {
-      if (document.visibilityState !== "visible" || active.current) return;
+      if (disposed || document.visibilityState !== "visible") return;
+      if (active.current) {
+        active.current.onReturn = visible;
+        return;
+      }
       try {
         await api.checkSession();
       } catch (err) {
-        if (disposed || active.current) return;
+        // checkSession ignores responses from an earlier login. A current
+        // mismatch still invalidates a read or edit started during this check.
+        if (disposed) return;
         if (err instanceof SessionChanged || err.status === 401) changed();
-        else setError(err);
+        else if (!active.current) setError(err);
       }
     }
     document.addEventListener("visibilitychange", visible);
