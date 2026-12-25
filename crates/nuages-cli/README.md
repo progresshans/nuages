@@ -14,7 +14,13 @@ nuages migrations apply
 nuages run
 ```
 
-`nuages new`는 기존 경로를 덮어쓰지 않는다. Board 템플릿과 두 라이선스 원문은 CLI에 포함되며, 생성한 앱의 `Cargo.toml`은 로컬 `crates/nuages`에 **상대 경로**로 의존한다. 런타임이 crates.io에 발행되기 전에는 CLI가 설치되어 있어도 소스 체크아웃이 필요하다.
+`nuages new`는 기존 경로를 덮어쓰지 않는다. Board 템플릿과 두 라이선스 원문은 CLI에 포함된다. 생성 후 의존성을 해석한 앱의 `Cargo.lock`과 마이그레이션을 함께 보관한다.
+
+## Nuages 소스 선택
+
+**Git 커밋으로 고정** · `nuages new my-board --rev <전체-커밋-ID>`는 로컬 소스 디렉터리 없이 앱을 만든다. [Nuages](https://github.com/progresshans/nuages)의 검토한 커밋 ID 40자리를 지정한다. 브랜치명이나 축약 ID는 받지 않는다. `NUAGES_SOURCE`와 함께 지정할 수 없다. 생성 시 네트워크를 사용하지 않고 이후 Cargo가 런타임과 매크로를 해당 커밋에서 가져온다. CLI와 런타임 버전이 다르면 의존성 해석이 실패한다. 같은 개발 버전 안에서도 공개 API가 달라질 수 있으므로 CLI와 같은 커밋을 권장한다.
+
+**로컬 개발** · `nuages new my-board`가 만드는 `Cargo.toml`은 로컬 `crates/nuages`에 상대 경로로 의존한다.
 
 [DB 작업](../../docs/TASKS.md)을 등록한 앱에서는 `nuages tasks list`와 `nuages tasks history <id>`로 현재 상태와 이력을 확인한다. `nuages tasks run`은 처리 가능한 작업을 한 번 비우고, `nuages tasks worker`는 계속 처리한다. `nuages jobs`는 기존 로컬 알림에 쓴다.
 

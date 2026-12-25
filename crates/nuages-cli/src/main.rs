@@ -15,7 +15,9 @@ use std::{
 const HELP: &str = "\
 Nuages — create and run a Rust web application
 
-  nuages new <directory>           Create the Board example
+  nuages new <directory>           Use a local checkout or extracted source bundle
+  nuages new <directory> --rev <40-hex-commit>
+                                   Pin a Nuages Git commit without a local checkout
   nuages check                     Validate application declarations
   nuages describe                  Describe the registered application
   nuages collectstatic <directory>  Collect /static/ files into a new project subdirectory
@@ -47,9 +49,9 @@ Nuages — create and run a Rust web application
   nuages run                       Start the server
   nuages --help | --version
 
-Run application commands in the project root. Project creation requires a
-local Nuages checkout. Set NUAGES_SOURCE to choose it explicitly. Otherwise
-the CLI checks its build checkout, then the current directory and its parents.
+Run application commands in the project root. Without --rev, set NUAGES_SOURCE
+to choose a source directory. Otherwise the CLI checks its build directory,
+then the current directory and its parents. Do not mix NUAGES_SOURCE and --rev.
 NUAGES_BIND defaults to 127.0.0.1:8000. NUAGES_ORIGIN defaults to HTTP on
 that address.";
 
@@ -73,14 +75,18 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         Some("-h" | "--help" | "help") => println!("{HELP}"),
         Some("new") if help => println!("{HELP}"),
         Some("-V" | "--version") => println!("nuages {}", env!("CARGO_PKG_VERSION")),
-        Some("new") if args.len() == 2 => {
-            new::create(Path::new(&args[1]))?;
+        Some("new") if args.len() == 2 || (args.len() == 4 && args[2] == "--rev") => {
+            new::create(Path::new(&args[1]), args.get(3).map(OsString::as_os_str))?;
             println!(
                 "Created {}. In that directory, run nuages check, then nuages migrations make, plan and apply.",
                 Path::new(&args[1]).display()
             );
         }
-        Some("new") => return Err(io::Error::other("usage: nuages new <directory>")),
+        Some("new") => {
+            return Err(io::Error::other(
+                "usage: nuages new <directory> [--rev <40-hex-commit>]",
+            ));
+        }
         Some(
             "check" | "describe" | "migrations" | "schema" | "run" | "manage" | "jobs" | "tasks"
             | "cleanup" | "collectstatic",
