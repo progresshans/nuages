@@ -9,6 +9,7 @@ description = "Model-driven web applications in Rust"
 publish = false
 
 [features]
+i18n = ["dep:icu_locale_core", "dep:icu_datetime", "dep:icu_decimal", "dep:icu_plurals", "dep:icu_provider"]
 github = ["dep:oauth2"]
 oidc = ["dep:openidconnect", "dep:rsa"]
 google = ["oidc", "dep:base64"]
@@ -22,6 +23,11 @@ html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
+icu_locale_core = { version = "2.4", optional = true }
+icu_datetime = { version = "2.4", optional = true, default-features = false, features = ["compiled_data"] }
+icu_decimal = { version = "2.4", optional = true }
+icu_plurals = { version = "2.4", optional = true }
+icu_provider = { version = "2.4", optional = true, features = ["sync"] }
 base64 = { version = "0.22", optional = true }
 # Upstream includes the RSA dependency update not yet released on crates.io.
 openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "9edc936b331641cf3e4841bd192c9268ad70e004", optional = true, default-features = false, features = ["reqwest", "rustls-tls"] }

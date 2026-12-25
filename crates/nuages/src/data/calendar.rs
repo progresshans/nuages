@@ -19,6 +19,15 @@ const MICROS_PER_DAY: i64 = SECONDS_PER_DAY * 1_000_000;
 pub struct Date(civil::Date);
 
 impl Date {
+    #[cfg(feature = "i18n")]
+    pub(crate) fn display_parts(self) -> (i32, u8, u8) {
+        (
+            self.0.year().into(),
+            self.0.month() as u8,
+            self.0.day() as u8,
+        )
+    }
+
     pub(crate) const MIN_RAW: i64 = -719_162;
     pub(crate) const MAX_RAW: i64 = 2_932_896;
 
@@ -70,6 +79,16 @@ impl fmt::Display for Date {
 pub struct LocalTime(civil::Time);
 
 impl LocalTime {
+    #[cfg(feature = "i18n")]
+    pub(crate) fn display_parts(self) -> (u8, u8, u8, u32) {
+        (
+            self.0.hour() as u8,
+            self.0.minute() as u8,
+            self.0.second() as u8,
+            self.0.subsec_nanosecond() as u32,
+        )
+    }
+
     pub(crate) const MIN_RAW: i64 = 0;
     pub(crate) const MAX_RAW: i64 = MICROS_PER_DAY - 1;
 

@@ -1,6 +1,6 @@
 {% import "parts.html" as ui %}
 <!doctype html>
-<html lang="{{ 'en' if lang == 'en' else 'ko' }}">
+<html lang="{{ locale or lang or 'ko' }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -66,8 +66,14 @@
   <span>{{ ui.mark() }}Nuages</span>
   {% if (urls.ko or urls.en) and not token and not authorization_url and not verification_token and not sent and not recovery_key %}
   <div class="language">
+    {% if languages %}
+    {% for item in languages %}
+    <a lang="{{ item.tag }}" hreflang="{{ item.tag }}" href="{{ item.url|local_url }}"{% if item.selected %} aria-current="true"{% endif %}>{{ item.label }}</a>
+    {% endfor %}
+    {% else %}
     {% if urls.ko %}<a lang="ko" hreflang="ko" href="{{ urls.ko|local_url }}"{% if lang != 'en' %} aria-current="true"{% endif %}>한국어</a>{% endif %}
     {% if urls.en %}<a lang="en" hreflang="en" href="{{ urls.en|local_url }}"{% if lang == 'en' %} aria-current="true"{% endif %}>English</a>{% endif %}
+    {% endif %}
   </div>
   {% endif %}
   {% endblock %}

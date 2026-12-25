@@ -22,6 +22,8 @@ mod forms;
 mod hidden_controls;
 #[cfg(feature = "sqlite")]
 mod http_contract;
+#[cfg(all(feature = "sqlite", feature = "i18n"))]
+mod i18n;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod inline;
 #[path = "../../../../examples/testing/isolated.rs"]

@@ -121,6 +121,8 @@ impl Registry {
 
 /// Configuration is owned per application; no global model or route inventory.
 pub struct App {
+    #[cfg(feature = "i18n")]
+    pub(crate) locales: Vec<crate::Locale>,
     title: String,
     accounts: Option<Accounts>,
     registry: Registry,
@@ -141,6 +143,8 @@ impl App {
         Self {
             title: title.to_owned(),
             accounts: None,
+            #[cfg(feature = "i18n")]
+            locales: Vec::new(),
             registry: Registry::default(),
             failure: None,
             origin: None,
@@ -369,10 +373,14 @@ impl App {
         } else {
             Default::default()
         };
+        #[cfg(feature = "i18n")]
+        let locales = crate::i18n::Catalog::build(self.locales)?;
         #[cfg(feature = "html")]
         let renderer = if html {
             let templates =
                 crate::ui::Renderer::for_site(self.templates, self.app_templates, assets.clone())?;
+            #[cfg(feature = "i18n")]
+            let templates = templates.localized(locales.clone());
             for name in &reg.detail_templates {
                 templates.check(name)?;
             }
@@ -563,9 +571,23 @@ impl App {
                 ))
             },
         ));
+        reg.catalog.languages = vec!["ko", "en"];
+        #[cfg(feature = "i18n")]
+        reg.catalog.languages.extend(
+            locales
+                .labels()
+                .map(|(tag, _)| tag)
+                .filter(|t| !matches!(*t, "ko" | "en")),
+        );
         reg.catalog.index(&reg.endpoints)?;
         reg.cors.validate(&reg.endpoints)?;
-        let api = spec::document(&self.title, secure, self.accounts.as_ref(), &reg.endpoints)?;
+        let api = spec::document(
+            &self.title,
+            secure,
+            self.accounts.as_ref(),
+            &reg.endpoints,
+            &reg.catalog.languages,
+        )?;
         let project = Project {
             root,
             migrations,
@@ -577,6 +599,8 @@ impl App {
             #[cfg(feature = "images")]
             image_options: reg.image_options,
             definition: Definition {
+                #[cfg(feature = "i18n")]
+                locales,
                 title: self.title,
                 middleware: reg.middleware,
                 cors: reg.cors,
@@ -612,6 +636,8 @@ impl App {
 }
 
 pub(crate) struct Definition {
+    #[cfg(feature = "i18n")]
+    pub locales: crate::i18n::Catalog,
     pub title: String,
     pub middleware: Vec<web::Middleware>,
     pub cors: web::Cors,

@@ -432,8 +432,28 @@ OpenAPI는 같은 라우트와 스키마에서 생성한다. 생성·부분 수�
 
 ### P13 현지화와 클라이언트
 
-기본 한·영 메시지와 React 예제를 다음과 같이 확장한다.
+#### 앱 언어와 표시 형식
 
-- 앱에서 번역 문구·복수형·날짜·시각·숫자 표시를 추가한다. 표시 언어에 따라 권한, 오류 코드·경로, API의 날짜·금액 형식이나 저장값이 달라지지 않는다. 시간대 없는 날짜와 실제 발생 시각을 구별한다.
+`nuages/i18n`을 선택하면 [Locale](../crates/nuages/src/i18n.rs)에서 앱 문구와 복수형을 등록하고 [ICU4X](https://github.com/unicode-org/icu4x)로 수량, 날짜와 시각을 표시할 수 있다. UTF-8 문구는 일반 HTML 텍스트와 같이 이스케이프한다. 기본 한국어·영어 화면에는 이 기능이 필요 없다.
+
+```rust
+use nuages::prelude::*;
+
+let app = App::new("Festival")
+    .locale(Locale::new("ko", "한국어")
+        .message("tickets", "티켓")
+        .plural("seats", [("other", "{count}석")]))
+    .locale(Locale::new("en", "English")
+        .message("tickets", "Tickets")
+        .plural("seats", [("one", "{count} seat"), ("other", "{count} seats")]));
+```
+
+- `ctx.language()`은 선택한 태그다. 명시한 `?lang=`, HTML에서 저장한 언어 쿠키, `Accept-Language`의 가중치 순으로 선택한다. 등록되지 않은 명시적 선택은 400이다. 지역 태그에 맞는 언어가 없으면 상위 언어를 찾는다. 한글 외 언어의 기본 화면과 앱 문구의 대체 언어는 영어다. 없는 문구 키나 잘못된 표시값을 조용히 출력하지 않는다.
+- `ctx.locale().plural("seats", 3)?`처럼 사용한다. 복수형은 CLDR의 기수 분류를 따르며 `other`가 필수다. `number`는 정확한 십진수 자릿수를 보존한다. `date`와 `time`은 현지 값 그대로, `instant(when, "Asia/Seoul")`은 실제 시각을 지정한 시간대로 바꿔 표시한다.
+- 템플릿에서 `{{ tr("tickets") }}`, `{{ plural("seats", page.count) }}`, `{{ page.price|local_number }}`, `local_date`, `local_time`, `local_instant("Asia/Seoul")`을 사용한다. `locale`은 실제 태그, `lang`은 내장 문구용 언어다. [공개 경로 검사](../crates/nuages/tests/storage/i18n.rs)는 한국어·영어 이외의 언어, 이스케이프, 시차와 JSON 값 보존을 확인한다.
+
+#### 클라이언트와 화면 확장
+
+- 표시 언어에 따라 권한, 오류 코드·경로, API의 날짜·금액 형식이나 저장값이 달라지지 않는다. 시간대 없는 날짜와 실제 발생 시각을 구별한다.
 - 별도 프런트엔드는 OpenAPI로 실제 페이지 조회와 변경을 수행하고 로그인 후 세션 갱신, 중복 요청과 버전 충돌을 처리한다. React가 없어도 기본 HTML과 관리자는 실행되고, API 전용 앱은 화면 자산을 초기화하지 않는다.
 - 전용 어댑터·SDK 발행·SSR·HMR은 실제 소비 앱에서 필요한 경우 결정한다. 브라우저가 접근하는 주소, 개발 도구의 프로세스와 포트, 배포에 필요한 런타임을 각각 문서화한다.

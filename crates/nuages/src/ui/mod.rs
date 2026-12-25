@@ -57,6 +57,12 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
+    #[cfg(feature = "i18n")]
+    pub(crate) fn localized(mut self, catalog: crate::i18n::Catalog) -> Self {
+        catalog.install(&mut self.env);
+        self
+    }
+
     pub(crate) fn for_site(
         overrides: BTreeMap<String, String>,
         templates: Vec<(String, String, String)>,
