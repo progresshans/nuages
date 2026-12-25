@@ -9,7 +9,7 @@ use crate::{
     objects::random,
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub id: String,
     pub slot: String,
@@ -93,12 +93,14 @@ impl Files {
             records: uploads.records,
         };
         let mut tx = self.pool.begin_write().await?;
+        // The database clock is rounded down to seconds. Round the expiry
+        // up so even a one-second lease spans a complete heartbeat.
         let now = self.pool.dialect().now();
         for (index, file) in batch.records.iter().enumerate() {
             db::query(format!(
                 "INSERT INTO nuages_attachment (id, batch_id, owner_table, owner_key, slot,
                     position_in_slot, file_name, backend, storage_key, size, digest, status, expires_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'writing', {now} + ?)"
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'writing', {now} + ? + 1)"
             )).bind(&file.id).bind(&batch.id).bind(table).bind(owner).bind(&file.slot)
                 .bind(index as i64).bind(&file.name).bind(self.store.namespace())
                 .bind(file.key.as_slice()).bind(file.size).bind(file.digest.as_slice())
@@ -124,7 +126,7 @@ impl Files {
                     ready = &mut write => break ready,
                     _ = tokio::time::sleep(interval) => {
                         db::query(format!(
-                            "UPDATE nuages_attachment SET expires_at = {now} + ?
+                            "UPDATE nuages_attachment SET expires_at = {now} + ? + 1
                              WHERE batch_id = ? AND status = 'writing'"
                         )).bind(self.ttl).bind(&batch.id).execute(&self.pool).await?;
                     }
@@ -153,7 +155,7 @@ impl Files {
         // This UPDATE is outside the heartbeat loop. A single-connection
         // pool must never wait for a second checkout from the same request.
         let staged = db::query(format!(
-            "UPDATE nuages_attachment SET status = 'staged', expires_at = {now} + ?
+            "UPDATE nuages_attachment SET status = 'staged', expires_at = {now} + ? + 1
              WHERE batch_id = ? AND status = 'writing'"
         ))
         .bind(self.ttl)
@@ -265,7 +267,7 @@ impl Files {
             let file = Record::decode(row, self.store.namespace())?;
             let claimed = db::query(format!(
                 "UPDATE nuages_attachment SET status = 'deleting',
-                    expires_at = {now} + ? WHERE id = ? AND {eligible}"
+                    expires_at = {now} + ? + 1 WHERE id = ? AND {eligible}"
             ))
             .bind(self.ttl)
             .bind(&file.id)

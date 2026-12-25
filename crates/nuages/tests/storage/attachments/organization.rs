@@ -53,7 +53,17 @@ impl Policy for Note {
 struct Gate(oneshot::Sender<()>, mpsc::Receiver<()>);
 static GATES: LazyLock<Mutex<HashMap<String, Gate>>> = LazyLock::new(Default::default);
 
-fn validate(name: &str, _: &[u8]) -> Result<()> {
+fn gate(name: &str) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+    let (started, waiting) = oneshot::channel();
+    let (resume, paused) = mpsc::channel();
+    GATES
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), Gate(started, paused));
+    (waiting, resume)
+}
+
+fn pause(name: &str) -> Result<()> {
     let gate = GATES.lock().unwrap().remove(name);
     if let Some(Gate(started, resume)) = gate {
         started.send(()).map_err(|_| Error::Cancelled)?;
@@ -72,10 +82,11 @@ pub(super) fn register(app: App) -> App {
             Some("staff")
         })
         .attachment(
-            Attachment::new("notes", 1, 64, |_, actor| {
+            Attachment::new("notes", 1, 64, |row: &Note, actor| {
                 actor.is_some_and(|a| a.organization_role::<Office>() == Some("staff"))
+                    && pause(&row.title).is_ok()
             })
-            .validate(validate),
+            .validate(|name, _| pause(name)),
         )
         .attachment(Attachment::new("locked", 1, 64, |_, _| true).allow_write(|_, _| false));
     #[cfg(feature = "html")]
@@ -97,8 +108,9 @@ pub(super) async fn exercise(app: &Application, owner: &Actor, user: &mut Client
         .await?;
     tx.commit().await?;
     let base = format!("/api/office/{office}/notes/");
+    let title = UuidKey::<()>::new_v4()?.to_string();
     let note = user
-        .post_json(&base, json!({"title":"Internal"}))
+        .post_json(&base, json!({"title":title}))
         .await?
         .expect_status(201)
         .json()?;
@@ -172,12 +184,7 @@ pub(super) async fn exercise(app: &Application, owner: &Actor, user: &mut Client
         Err(Error::NotFound)
     ));
     let name = UuidKey::<()>::new_v4()?.to_string();
-    let (started, waiting) = oneshot::channel();
-    let (resume, paused) = mpsc::channel();
-    GATES
-        .lock()
-        .unwrap()
-        .insert(name.clone(), Gate(started, paused));
+    let (waiting, resume) = gate(&name);
     let update = |active| async move {
         let mut tx = app.transaction().await?;
         tx.scope(office)?;
@@ -215,6 +222,26 @@ pub(super) async fn exercise(app: &Application, owner: &Actor, user: &mut Client
         user.get(download).await?.expect_status(200).bytes(),
         b"original"
     );
+    // Pause the initial grant decision in a separate reader thread. The
+    // caller already has the old membership snapshot. No bytes may leave
+    // after revocation, even when the same file is still linked.
+    let (waiting, resume) = gate(&title);
+    let mut reader = std::mem::replace(user, app.client());
+    let path = download.to_owned();
+    let read = tokio::task::spawn_blocking(move || {
+        let response = tokio::runtime::Handle::current().block_on(reader.get(&path));
+        (reader, response)
+    });
+    tokio::time::timeout(Duration::from_secs(20), waiting)
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Cancelled)?;
+    update(false).await?;
+    resume.send(()).map_err(|_| Error::Cancelled)?;
+    let (client, response) = read.await.map_err(|_| Error::Internal)?;
+    *user = client;
+    response?.expect_status(404);
+    update(true).await?;
     let history = app.audit("desk.notes", id.parse().unwrap()).await?;
     assert_eq!(history.len(), 2);
     assert_eq!(

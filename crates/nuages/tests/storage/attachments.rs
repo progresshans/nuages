@@ -84,6 +84,14 @@ fn build(storage: FileStorage) -> App {
 #[test]
 fn reject_ambiguous_authority_and_invalid_limits() -> Result<()> {
     let root = tempfile::tempdir()?;
+    let reserved = entries().action(Action::named("files.remove"), "erase", |_| Ok(vec![]));
+    assert!(matches!(
+        App::new("Desk")
+            .accounts(Accounts::username())
+            .mount(reserved)
+            .project(root.path()),
+        Err(Error::Schema(_))
+    ));
     let configure = |slot| {
         App::new("Desk")
             .accounts(Accounts::username())

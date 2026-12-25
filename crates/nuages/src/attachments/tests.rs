@@ -57,9 +57,9 @@ async fn collision(storage: FileStorage) -> Result<()> {
     };
     let other = record(random()?)?;
     files.store.create(&other, b"same".to_vec()).await?;
-    let first_key = random()?;
+    let attempt = record(random()?)?;
     let uploads = Uploads {
-        records: vec![record(first_key)?, record(other.key)?],
+        records: vec![attempt.clone(), record(other.key)?],
         data: vec![b"same".to_vec(); 2],
         _permit: files.capacity.clone().try_acquire_owned().unwrap(),
     };
@@ -67,7 +67,7 @@ async fn collision(storage: FileStorage) -> Result<()> {
     let count: i64 = db::query_scalar("SELECT COUNT(*) FROM nuages_attachment")
         .fetch_one(&files.pool)
         .await?;
-    let first = files.store.read(&record(first_key)?).await;
+    let first = files.store.read(&attempt).await;
     let existing = files.store.read(&other).await;
     files.store.remove(&other).await?;
     files.store.remove(&other).await?;
