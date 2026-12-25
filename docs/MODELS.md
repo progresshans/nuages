@@ -4,6 +4,14 @@ Nuages의 [게시판 예시](API.md)에서는 `Article.title`의 타입과 길�
 
 **현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 중간 모델을 통한 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
 
+## 모델 선언 오류를 고칠 때
+
+앱 루트에서 `nuages check`를 실행하면 먼저 Cargo가 선언을 컴파일한다. [도서 예제](../examples/books/README.md)의 `#[column(max_length = 120)]`처럼 지원하지 않는 옵션을 쓰면 해당 이름을 가리키고 `max_len` 등 가능한 이름을 보여 준다. 이 경우 `#[column(max_len = 120)]`으로 고친다.
+
+`fields(...)`와 `index(...)`에는 Rust 모델의 필드 이름을 쓴다. 예를 들어 `published_at`을 찾지 못하면 선언 목록과 대조해 `published_on`으로 맞춘다. 여러 스키마 필드를 잘못 입력하면 한 번에 각 위치를 표시한다. 목록은 컴파일러가 보는 모델의 선언이다. 비공개 필드와 접근 정책은 별도로 적용된다.
+
+매크로가 중단되면 해당 모델의 트레이트나 연관 상수가 없다는 후속 진단이 나올 수 있다. 먼저 선언 위치의 오류를 고치고 다시 실행한다. 선언을 빌드한 뒤에는 앱 등록·설정을 검사한다. 실제 DB와 적용 이력은 `nuages migrations status`와 `nuages migrations plan`으로 확인한다.
+
 ## 1. 모델 정보의 원본
 
 Rust 모델 선언을 컴파일해 정적 설명자와 모델별 타입을 만든다. 앱을 등록하면 설명자를 결합해 모델과 관계를 정규화한다. 이 결과를 **모델 중간 표현**이라고 부른다. 현재 모델의 의미는 이 표현 한 곳에서 얻으며 과거 마이그레이션은 [버전이 있는 스냅샷](DATABASES.md)을 사용한다.

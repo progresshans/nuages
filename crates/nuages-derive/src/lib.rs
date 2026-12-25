@@ -67,6 +67,17 @@ fn option_name(
     Ok(name)
 }
 
+fn unknown_field(kind: &str, key: &str, model: &syn::FieldsNamed) -> String {
+    let declared = model
+        .named
+        .iter()
+        .filter_map(|field| field.ident.as_ref())
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("unknown {kind} field `{key}`. This model declares {declared}")
+}
+
 type Selections = BTreeMap<String, (Span, Selection)>;
 
 fn selections(attr: &syn::Attribute, model: &syn::FieldsNamed) -> Result<(Selections, bool)> {
@@ -84,13 +95,17 @@ fn selections(attr: &syn::Attribute, model: &syn::FieldsNamed) -> Result<(Select
             "exclude" => {
                 return meta.parse_nested_meta(|excluded| {
                     let name = option_name(&excluded, &mut exclude)?;
-                    if name == "id"
-                        || !model
-                            .named
-                            .iter()
-                            .any(|f| f.ident.as_ref() == excluded.path.get_ident())
+                    if name == "id" {
+                        return Err(excluded.error(
+                            "read_all requires a public `id`. Remove it from exclude(...)",
+                        ));
+                    }
+                    if !model
+                        .named
+                        .iter()
+                        .any(|f| f.ident.as_ref() == excluded.path.get_ident())
                     {
-                        return Err(excluded.error("expected an existing field other than id"));
+                        return Err(excluded.error(unknown_field("excluded", &name, model)));
                     }
                     Ok(())
                 });
@@ -121,7 +136,9 @@ fn selections(attr: &syn::Attribute, model: &syn::FieldsNamed) -> Result<(Select
                                 Ok(())
                             })?;
                         }
-                        _ => return Err(opt.error("unsupported schema option")),
+                        other => return Err(opt.error(format!(
+                            "unsupported schema option `{other}`. Use `read_only`, `write_only`, `create_only`, `update_only` or `fields(...)`"
+                        ))),
                     }
                     Ok(())
                 })?;
@@ -226,7 +243,9 @@ impl Column {
                         }
                         col.on_delete = Some(action);
                     }
-                    _ => return Err(meta.error("unsupported column option")),
+                    other => return Err(meta.error(format!(
+                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `unique`, `multiline`, `from_actor`, `private`, `default` and `on_delete`"
+                    ))),
                 }
                 Ok(())
             })?;
@@ -280,7 +299,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                     meta.parse_nested_meta(|part| {
                         let key = part.path.require_ident()?;
                         if !has_field(key) {
-                            return Err(part.error("unknown model field"));
+                            return Err(part.error(unknown_field("model", &key.to_string(), fields)));
                         }
                         keys.push(option_name(&part, &mut included)?);
                         Ok(())
@@ -306,7 +325,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                     "scope" => {
                         let field: Ident = meta.value()?.parse()?;
                         if !has_field(&field) {
-                            return Err(Error::new_spanned(field, "unknown scope field"));
+                            return Err(Error::new(field.span(), unknown_field("scope", &field.to_string(), fields)));
                         }
                         scope = Some(field);
                     }
@@ -317,7 +336,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                         }
                         audit = true;
                     }
-                    _ => return Err(meta.error("unsupported model option")),
+                    other => return Err(meta.error(format!(
+                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `index(...)`, `unique(...)` and `check(...)`"
+                    ))),
                 }
                 Ok(())
             })?;
@@ -540,8 +561,16 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
 
     let id_type = id_type
         .ok_or_else(|| Error::new_spanned(model, "missing id: Key<Self> or UuidKey<Self>"))?;
-    if let Some((key, (span, _))) = schema.as_ref().and_then(|s| s.first_key_value()) {
-        return Err(Error::new(*span, format!("unknown schema field `{key}`")));
+    if let Some(remaining) = schema {
+        let mut errors = remaining.into_iter();
+        if let Some((key, (span, _))) = errors.next() {
+            // Give each unknown selection its own span. List the model fields once.
+            let mut first = Error::new(span, unknown_field("schema", &key, fields));
+            for (key, (span, _)) in errors {
+                first.combine(Error::new(span, format!("unknown schema field `{key}`")));
+            }
+            return Err(first);
+        }
     }
     let scope = scope.map_or(quote!(None), |name| quote!(Some(stringify!(#name))));
     let unique = unique.iter().map(|names| quote!(&[#(#names),*]));
@@ -654,6 +683,16 @@ struct Tag {
 }"#;
         for (input, offending) in [
             (source.to_owned(), "0"),
+            (source.replace("crate =", "index(ttile), crate ="), "ttile"),
+            (
+                source.replace("crate =", "scope = author_id, crate ="),
+                "author_id",
+            ),
+            (source.replace("id, name", "id, name(readonly)"), "readonly"),
+            (
+                source.replace("fields(id, name)", "read_all,exclude(nmae)"),
+                "nmae",
+            ),
             (
                 source.replace("max_len = 0", "max_lenght = 4"),
                 "max_lenght",
