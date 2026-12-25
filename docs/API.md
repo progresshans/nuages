@@ -20,6 +20,8 @@
 | 키·검사식 변경 복귀 | `nuages migrations plan --reverse`, `nuages migrations revert` | [검증된 역연산](DATABASES.md#되돌리기와-재개)이 있는 마지막 적용 파일 한 건을 검토하고 되돌린다. |
 | HTTP 시작 | `nuages run` | 기본 포트는 8000이다. `NUAGES_BIND=127.0.0.1:0 nuages run`은 빈 포트를 고르고 실제 주소를 출력한다. |
 | 공개 정적 파일 수집 | `nuages collectstatic release-01` | 등록한 자산을 [새 디렉터리에 수집](WEB.md#p10-앱별-화면과-api)한다. |
+| 등록한 작업 실행 | `nuages tasks run`, `nuages tasks worker` | 한 번 처리하거나 계속 대기한다. HTTP 서버도 등록된 작업을 처리한다. |
+| 작업 대조 | `nuages tasks list`, `nuages tasks history <id>` | 대기·실행·중단 상태와 변경 이력을 확인한다. [중단·재처리·전달 확인](TASKS.md#운영자-복구) |
 | 로컬 유지 관리 | `nuages jobs`, `nuages cleanup` | 준비된 로컬 알림을 처리하거나 미참조 파일을 정리한다. |
 
 이미 적용한 이력은 그대로 두고 새 변경을 별도 파일에 기록한다. `nuages new`는 `NUAGES_SOURCE`로 지정한 로컬 저장소를 사용한다. 지정하지 않으면 CLI를 빌드한 저장소, 현재 디렉터리와 그 상위 디렉터리 순으로 찾는다. 생성 후에는 `Cargo.toml`의 상대 경로로 프레임워크를 참조한다. 앱이나 저장소를 옮기면 이 경로를 확인한다.
@@ -525,6 +527,27 @@ pub struct Product {
 4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. `cmd.commit().await?`까지 성공해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
 
 [실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
+
+### 예약에 파일과 확정 메일 연결하기
+
+[Agenda](../examples/agenda/README.md#첨부와-확정-메일)에서 `delivery`를 켜면 같은 예약에 안내문과 직원용 기록을 붙인다. `smtp`를 켜면 SMTP도 선택할 수 있다. 로컬 테스트에서는 다음과 같이 앱을 초기화한다.
+
+```rust
+use nuages::mail::Mailer;
+
+let inbox = Mailer::local();
+let definition = agenda::app_with_mailer(inbox.clone());
+```
+
+[앱 등록 코드](../examples/agenda/src/delivery.rs)에서 허용할 파일과 작업 시점을 정한다. `Attachment::new`는 항목별 개수·파일당 바이트 수·읽기 조건을 정한다. `.enqueue(CONFIRM, CONFIRMATION)`은 확정이 커밋될 때 발송할 작업을 등록한다. 예제는 예약을 확정한 편집자의 현재 인증 주소로 안내문을 보낸다. `inbox.take()`로 꺼내는 [전달 검사](../examples/agenda/tests/delivery.rs)에서 실제 수신자와 첨부 원문을 확인한다.
+
+| 필요한 동작 | 앱에서 선택할 API |
+| --- | --- |
+| 일반 문서와 이미지 | `nuages/files`로 [여러 첨부](FILES.md#p13-파일과-외부-저장소), `nuages/s3`로 S3 호환 저장소를 선택한다. 기존 대표 이미지 처리는 `nuages/images`다. |
+| 업무 후속 처리 | [리소스와 명령의 작업](TASKS.md)에는 업무와 같은 커밋을 사용한다. 독립 배치에는 `app.tasks().enqueue(...)`와 `enqueue_at(...)`을, 매일 반복할 때는 `app.schedule(...)`을 쓴다. |
+| 계정 링크 전달 | `Accounts::mailer`에 [메일 전송기](MAIL.md)를 연결한다. `nuages/smtp`는 선택 사항이다. |
+| 허용된 보고서 재사용 | `nuages/cache`의 [`cmd.cached`](CACHE.md)와 `cmd.invalidate_cache`를 사용한다. 공유 저장소에는 메모리나 `nuages/redis`를 선택한다. |
+| 언어와 별도 화면 | `nuages/i18n`으로 [표시 언어](WEB.md#p13-현지화와-클라이언트)를 추가한다. [React 클라이언트](../examples/react/README.md)는 Board의 `describe` 결과로 생성한다. |
 
 ## 8. 상세 템플릿
 

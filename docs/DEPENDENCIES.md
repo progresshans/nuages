@@ -1,10 +1,12 @@
 # 의존성 공지와 재배포 조건
 
+이 문서 첫 검사는 P5 기준이다. 이후 변경은 단계별로 기록했다. [P13 선택 기능과 의존성](#p13-선택-기능과-의존성) · [재배포 전 확인](#재배포-전에-확인할-것)
+
 2026-12-19 15:20 UTC에 받은 공개 공지를 [잠금 버전별 목록](reference/dependency-licenses.csv)의 외부 의존성 317개와 로컬에서 대조했다. **취약점 공지와 일치한 버전은 없었고, 유지보수 중단 공지 한 건이 일치했다.** 검사 뒤에 공개된 문제나 애플리케이션 자체의 안전성은 이 결과로 판단할 수 없다.
 
-## 이미지 기능을 사용할 때
+## 이미지와 일반 첨부를 사용할 때
 
-`nuages/images` → `object_store 0.14.3` (`fs`) → `chrono 0.4.46`이 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)에 해당한다. 공지에 수정 버전이 없다. 이미지 저장소를 배포할 때는 `object_store`의 의존성 변경과 유지보수되는 대체 경로를 다시 확인한다.
+`nuages/images` → `object_store 0.14.3` (`fs`) → `chrono 0.4.46`이 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)에 해당한다. 공지에 수정 버전이 없다. P13의 `nuages/files`와 `nuages/s3`도 같은 `object_store`를 사용한다. 이미지나 일반 첨부 저장소를 배포할 때는 `object_store`의 의존성 변경과 유지보수되는 대체 경로를 다시 확인한다.
 
 - Board는 기본으로 이미지를 켠다. 이미지가 필요 없으면 `--no-default-features --features sqlite,html`로 제외할 수 있다. Shop은 주문 첨부를 위해 항상 켠다.
 - `nuages` 기본 구성(`sqlite,html`), 각 DB 기능만 선택한 구성, `nuages-cli`와 `nuages-derive` 자체에는 이 경로가 없다. CLI가 생성한 Board 앱에는 Board의 설정이 적용된다.
@@ -52,6 +54,21 @@ P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접
 Google과 Microsoft는 같은 `openidconnect`와 `oauth2 5.0.0`을 공유한다. GitHub만 선택한 앱은 OIDC 코드와 RSA 의존성을 컴파일하지 않는다. `microsoft`는 테넌트 후보를 읽을 때, `google`은 검증한 토큰의 Workspace 도메인과 이메일을 대조할 때 OIDC가 사용하는 `base64 0.22`를 직접 참조한다. 실제 신원은 [서명 검증 후에만](../crates/nuages/src/auth/social/oidc.rs) 사용한다.
 
 2026-12-21 UTC에 [변경 전](https://github.com/progresshans/nuages/blob/916066dd56a449576ed9df3f10dd62eb6d3de2c0/Cargo.lock)의 레지스트리 패키지 302개가 모두 같은 버전·체크섬임을 확인했다. 추가 레지스트리 패키지 58개의 SHA-256과 라이선스 선언을 확인하고 앞 절과 같은 RustSec·OSV 자료에서 버전 범위에 일치하는 공지를 찾지 못했다. Git 원본 1개는 별도로 커밋과 MIT 선언을 확인했다. [갱신된 잠금 파일](../Cargo.lock)의 SHA-256은 `b89526881c1cba26b6519ae38e51497362868aaca273e25467ae42ad0249de7b`다.
+
+## P13 선택 기능과 의존성
+
+[변경 전 잠금 파일](https://github.com/progresshans/nuages/blob/1e6403f8787a199b154311788e1e2f0a93b4489c/Cargo.lock)의 레지스트리 패키지 360개가 같은 버전·체크섬으로 유지됐다. P13의 [Cargo.lock](../Cargo.lock)에는 레지스트리 패키지 418개와 기존 Git 의존성 한 개가 있다. SHA-256은 `e3b7321b8a671f8200cbb13a90364f8be47030d9cf80237700c962af8a5c5a77`이다.
+
+| 선택 기능 | 추가 또는 재사용한 구현과 고지 |
+| --- | --- |
+| `files`, `s3` | 기존 `object_store 0.14.3`의 로컬·AWS 기능. S3 경로는 `reqwest 0.13.5`(MIT OR Apache-2.0)를 사용한다. 소셜 로그인 경로의 0.12 계열을 유지한다. |
+| `smtp` | `lettre 0.11.26`(MIT)로 MIME과 SMTP를 처리한다. 테스트에서 `quoted_printable 0.5.2`(0BSD)로 수신 내용을 해석한다. |
+| `cache`, `redis` | 메모리 캐시는 기존 `hashlink`를 재사용한다. 외부 연결에는 `redis 1.8.5`(BSD-3-Clause)를 선택한다. |
+| `i18n` | `icu_datetime`, `icu_decimal`, `icu_plurals` 2.4.0(Unicode-3.0)과 로케일 데이터를 사용한다. 재배포 시 포함된 데이터의 고지도 확인한다. |
+
+2026-12-25 UTC에 **추가한 58개**의 원본 아카이브 해시와 패키지 라이선스 선언을 대조했다. [RustSec 자료](https://github.com/RustSec/advisory-db/tree/bc59f0e1a3b483937cc168f612e1fee83e0216ec)와 [OSV의 crates.io 자료](https://storage.googleapis.com/osv-vulnerabilities/crates.io/all.zip)에서 이 58개 버전에 해당하는 공지를 찾지 못했다. 당시 OSV 파일의 SHA-256은 `29c7227de3a137f46ff7c30c778e337ee50fa648abc3b7a6952ee7f1b9f7d831`이다. 기존 패키지 전체를 재검사하거나 운영 배포물별 고지를 확정한 결과는 아니다.
+
+재배포 시 `aws-lc-rs`와 `aws-lc-sys`의 복합 조건과 포함된 원본 고지, `xxhash-rust`의 BSL-1.0, `webpki-root-certs`의 CDLA-Permissive-2.0도 실제 포함 여부에 따라 확인한다. [기존 목록](reference/dependency-licenses.csv)은 P5 기준으로 보존한다.
 
 ## 검사 범위와 갱신 방법
 

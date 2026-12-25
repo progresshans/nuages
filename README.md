@@ -16,6 +16,8 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **행사 등록부터 예약 확정까지** · [Agenda](examples/agenda/README.md)에서 편집자가 공연을 등록하고 좌석을 예약하고 티켓을 발급한다. 같은 [예약 모델](examples/agenda/src/reservations.rs)에서 일반 폼, JSON API, 관리 화면, 권한과 감사를 연결한다. 비회원은 [공개 안내](docs/WEB.md#p6-공개-경로와-입력-선언)를 볼 수 있다. [날짜·금액·JSON·UUID](docs/DATABASES.md#p7-타입별-왕복과-호환) · [기존 테이블 변경과 복구](docs/DATABASES.md#p8-기존-테이블-변경)
 
+**예약을 확정하고 안내문 보내기** · [Agenda의 첨부와 확정 메일](examples/agenda/README.md#첨부와-확정-메일)에서는 수령 안내와 직원용 기록을 구분한다. 예약 확정과 함께 발송 요청을 저장하고 워커가 담당자의 현재 권한을 확인해 안내문만 보낸다. 로컬에서 시작하고 SMTP와 S3 호환 저장소를 따로 선택할 수 있다.
+
 **두 접수대와 한 자리** · [발표 입장과 보고서](examples/agenda/README.md#발표-입장과-행사별-보고서)에서는 두 직원이 같은 발표의 마지막 자리를 접수해도 한 건만 확정된다. 같은 배지는 기존 영수증을 돌려준다. 보고서는 고유 참석자 수, 매출과 트랙별 가격 순위를 한 시점에서 읽는다. [실제 핸들러](examples/agenda/src/talks.rs) · [ORM 사용법](docs/MODELS.md#p9-복합-조회와-집계) · [저장점과 읽기 전용 스냅샷](docs/DATABASES.md#p9-트랜잭션과-취소)
 
 ## Run your first app
@@ -159,7 +161,9 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 | 모델·ORM·스키마·폼 | [모델과 데이터 표현](docs/MODELS.md) |
 | PostgreSQL·MySQL·SQLite, 트랜잭션과 마이그레이션 | [다중 DB 설계](docs/DATABASES.md) |
 | 라우팅·뷰·HTML·API·관리자·React | [웹 인터페이스](docs/WEB.md) |
-| 첨부 권한·저장·이미지 변환과 정리 | [파일과 이미지](docs/FILES.md) |
+| 첨부 권한·저장·이미지 변환과 정리 | [파일과 이미지](docs/FILES.md) · [다중 첨부와 S3](docs/FILES.md#p13-파일과-외부-저장소) |
+| 백그라운드 작업과 조회 성능 | [워커와 일정](docs/TASKS.md) · [메일](docs/MAIL.md) · [캐시 무효화](docs/CACHE.md) |
+| 추가 언어와 별도 클라이언트 | [현지화](docs/WEB.md#p13-현지화와-클라이언트) · [OpenAPI와 React](examples/react/README.md) |
 | 인증·권한·조직·감사 | [접근 제어와 무결성](docs/SECURITY.md) |
 | 병렬 작업, 변경별 검사와 CI 비용 | [개발과 CI](docs/DELIVERY.md) |
 | 이전 실험 결과, 한계와 원자료 | [연구 근거](docs/RESEARCH.md) |
