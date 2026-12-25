@@ -159,7 +159,7 @@ impl Tasks {
     /// advances only with the corresponding committed task. An independent
     /// schedule continues to run if another one fails.
     pub async fn schedule_due(&self) -> Result<usize> {
-        if self.0.tasks.schedules.is_empty() {
+        if self.0.metrics.draining() || self.0.tasks.schedules.is_empty() {
             return Ok(0);
         }
         let clock = self.0.pool.dialect().now();
@@ -170,6 +170,9 @@ impl Tasks {
         let mut count = 0;
         let mut failure = None;
         for plan in self.0.tasks.schedules.values() {
+            if self.0.metrics.draining() {
+                break;
+            }
             match plan.tick(self, now).await {
                 Ok(true) => count += 1,
                 Ok(false) => {}

@@ -81,6 +81,13 @@ pub(super) enum MailboxConfig {
     Mailer(Mailer),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MailState {
+    Active,
+    Draining,
+    Aborted,
+}
+
 #[derive(Clone)]
 pub(super) enum Mailbox {
     Memory(Arc<Mutex<VecDeque<ResetMail>>>),
@@ -88,7 +95,7 @@ pub(super) enum Mailbox {
     Mailer {
         mailer: Mailer,
         slots: Arc<Semaphore>,
-        draining: watch::Sender<bool>,
+        draining: watch::Sender<MailState>,
     },
 }
 
@@ -99,7 +106,7 @@ impl Mailbox {
             MailboxConfig::Mailer(mailer) => Ok(Self::Mailer {
                 mailer: mailer.clone(),
                 slots: Arc::new(Semaphore::new(usize::from(capacity))),
-                draining: watch::channel(false).0,
+                draining: watch::channel(MailState::Active).0,
             }),
             MailboxConfig::Directory(dir) => {
                 private_directory(dir)?;
@@ -160,12 +167,23 @@ impl PendingMail<'_> {
                     let mut closing = draining.subscribe();
                     tokio::spawn(async move {
                         let _slot = slot;
-                        if tokio::time::timeout_at(deadline, send).await.is_err() {
-                            crate::operations::log::mail_failure(DeliveryError::Unknown);
+                        tokio::select! {
+                            biased;
+                            // Only explicit forced shutdown interrupts a handoff.
+                            // Losing the last sender is not an abort signal.
+                            Ok(_) = closing.wait_for(|state| *state == MailState::Aborted) => {
+                                crate::operations::log::mail_failure(DeliveryError::Unknown);
+                                return;
+                            }
+                            result = tokio::time::timeout_at(deadline, send) => {
+                                if result.is_err() {
+                                    crate::operations::log::mail_failure(DeliveryError::Unknown);
+                                }
+                            }
                         }
                         tokio::select! {
                             _=tokio::time::sleep_until(deadline)=>{},
-                            _=closing.wait_for(|v|*v)=>{},
+                            _=closing.wait_for(|state| *state != MailState::Active)=>{},
                         }
                     });
                 } else {
@@ -181,7 +199,7 @@ impl Auth {
     pub(super) fn reserve_mail(&self) -> Result<PendingMail<'_>> {
         let mailbox = self.mailbox.as_ref().ok_or(Error::Forbidden)?;
         let slot = match mailbox {
-            Mailbox::Mailer { draining, .. } if *draining.borrow() => {
+            Mailbox::Mailer { draining, .. } if *draining.borrow() != MailState::Active => {
                 return Err(Error::Unavailable);
             }
             Mailbox::Mailer { mailer, slots, .. } if !mailer.is_local() => Some(
@@ -195,12 +213,22 @@ impl Auth {
         Ok(PendingMail { mailbox, slot })
     }
 
+    pub(crate) fn abort_mail(&self) {
+        if let Some(Mailbox::Mailer {
+            slots, draining, ..
+        }) = &self.mailbox
+        {
+            draining.send_replace(MailState::Aborted);
+            slots.close();
+        }
+    }
+
     pub(crate) async fn close_mail(&self) {
         if let Some(Mailbox::Mailer {
             slots, draining, ..
         }) = &self.mailbox
         {
-            draining.send_replace(true);
+            draining.send_replace(MailState::Draining);
             if let Ok(_all) = slots
                 .acquire_many(u32::from(self.config.mail_capacity))
                 .await

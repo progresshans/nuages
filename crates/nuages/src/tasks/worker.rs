@@ -18,9 +18,15 @@ impl Tasks {
     /// claim. Returns false when idle or when another worker won the race.
     /// No connection is checked out while calling application code.
     pub async fn run_one(&self) -> Result<bool> {
+        if self.0.metrics.draining() {
+            return Ok(false);
+        }
         let Some(entry) = self.0.tasks.due(&self.0.pool).await? else {
             return Ok(false);
         };
+        if self.0.metrics.draining() {
+            return Ok(false);
+        }
         let mut record = entry.record;
         let task = self
             .0

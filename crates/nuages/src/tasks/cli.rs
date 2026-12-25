@@ -7,7 +7,6 @@ impl Tasks {
             return Err(Error::Schema("no task handlers registered".into()));
         }
         match args {
-            ["worker"] => self.run_until(crate::app::shutdown()).await,
             ["run"] => {
                 let scheduled = self.schedule_due().await?;
                 let mut processed = 0_u64;
