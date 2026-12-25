@@ -30,7 +30,7 @@ mod http_contract;
 mod i18n;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod inline;
-#[path = "../../../../examples/testing/isolated.rs"]
+#[path = "../support/isolated.rs"]
 mod isolated;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod list_edit;

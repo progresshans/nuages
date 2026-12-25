@@ -2,7 +2,7 @@
 mod approval;
 mod checkout;
 mod concurrency;
-#[path = "../../../testing/isolated.rs"]
+#[path = "../../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
 mod isolation;
 mod membership;

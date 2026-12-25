@@ -2,7 +2,7 @@
 //! Requests use the app's router, with a private SQLite file by default.
 #![cfg(feature = "sqlite")]
 
-#[path = "../../testing/isolated.rs"]
+#[path = "../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
 #[path = "types/load.rs"]
 mod load;

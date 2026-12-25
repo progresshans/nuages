@@ -2,7 +2,7 @@ mod access;
 #[cfg(feature = "html")]
 mod address;
 mod enrollment;
-#[path = "../../../../../examples/testing/isolated.rs"]
+#[path = "../../../tests/support/isolated.rs"]
 mod isolated;
 #[cfg(feature = "html")]
 mod mail_pages;

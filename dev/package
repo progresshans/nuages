@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Build a local preview from a committed Nuages tree. Never publishes."""
+import argparse
+import copy
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def output(*command):
+    return subprocess.check_output(command, cwd=ROOT)
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def clean_commit():
+    status = output("git", "status", "--porcelain", "--untracked-files=normal")
+    require(not status, "Commit the intended files first or use a clean worktree.")
+    return output("git", "rev-parse", "HEAD").decode().strip()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def source_bundle(out, commit, version):
+    # Only committed inputs, including the workspace manifest, the precise Git
+    # dependency in Cargo.lock and example sources. Resolve template and license
+    # links inside this archive, never through a path on the local machine.
+    tracked = output("git", "archive", "--format=tar", commit)
+    prefix = f"nuages-{version}-{commit[:12]}"
+    bundle = out / f"{prefix}-source.tar.gz"
+    with tarfile.open(fileobj=io.BytesIO(tracked), mode="r:") as tree, \
+            bundle.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz, \
+            tarfile.open(fileobj=gz, mode="w|") as archive:
+        for entry in tree.getmembers():
+            if entry.isdir():
+                continue
+            require(entry.isfile() or entry.issym(), f"Unsupported Git entry {entry.name}")
+            source = tree.extractfile(entry)
+            require(source is not None, f"Missing source {entry.name}")
+            with source:
+                data = source.read()
+            member = copy.copy(entry)
+            member.name = f"{prefix}/{entry.name}"
+            member.pax_headers = {}
+            if entry.issym():
+                member.type = tarfile.REGTYPE
+                member.mode = 0o644
+                member.linkname = ""
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return bundle
+
+
+def cargo_archives(out, target, commit, version):
+    # Cargo strips Git sources when creating a registry archive. Until the
+    # runtime can use a registry release, package only the independent crates.
+    names = ("nuages-cli", "nuages-derive")
+    subprocess.run(["cargo", "package", "--locked", "--offline", "--no-verify",
+                    "--target-dir", target, *[arg for name in names for arg in ("-p", name)]],
+                   cwd=ROOT, check=True)
+    for name in names:
+        package = f"{name}-{version}"
+        path = target / "package" / f"{package}.crate"
+        with tarfile.open(path, "r:gz") as crate:
+            def read(relative):
+                member = crate.getmember(f"{package}/{relative}")
+                require(member.isfile(), f"Unresolved package file {relative}")
+                with crate.extractfile(member) as source:
+                    return source.read()
+
+            vcs = json.loads(read(".cargo_vcs_info.json"))["git"]
+            require(vcs["sha1"] == commit and not vcs.get("dirty"), f"Source mismatch in {name}")
+            meta = tomllib.loads(read("Cargo.toml").decode())["package"]
+            require(meta["license"] == "MIT OR Apache-2.0", f"License mismatch in {name}")
+            for license_name in ("LICENSE-APACHE", "LICENSE-MIT"):
+                require(read(license_name) == (ROOT / license_name).read_bytes(),
+                        f"Missing license text in {name}")
+            if name == "nuages-cli":
+                for template in (ROOT / "crates/nuages-cli/templates/board").glob("*.rs"):
+                    require(read(f"templates/board/{template.name}") ==
+                            (ROOT / "examples/board/src" / template.name).read_bytes(),
+                            f"Template mismatch in {name}")
+        shutil.copyfile(path, out / path.name)
+
+
+def inventory(out, commit):
+    lock = (ROOT / "Cargo.lock").read_bytes()
+    metadata = json.loads(output("cargo", "metadata", "--offline", "--locked",
+                                 "--all-features", "--format-version", "1"))
+    entries = {(p["name"], p["version"], p.get("source")): p
+               for p in metadata["packages"]}
+    deps = []
+    for item in tomllib.loads(lock.decode())["package"]:
+        if "source" not in item:
+            continue
+        key = (item["name"], item["version"], item["source"])
+        pkg = entries.get(key)
+        require(pkg and pkg["license"], f"Review license metadata for {item['name']}")
+        deps.append({"name": item["name"], "version": item["version"],
+                     "source": item["source"], "checksum": item.get("checksum"),
+                     "license": pkg["license"]})
+    report = {"git": commit, "cargo_lock_sha256": sha(lock), "rust_dependencies": deps}
+    (out / "source.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path, help="new directory for the preview files")
+    destination = parser.parse_args().destination.absolute()
+    require(not os.path.lexists(destination), "Choose a new output directory.")
+    commit = clean_commit()
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    # Keep Cargo's temporary metadata and partially written files outside
+    # the public tree even when the chosen output is under the checkout.
+    with tempfile.TemporaryDirectory(prefix="nuages-package-") as temp:
+        stage = Path(temp)
+        out = stage / "bundle"
+        out.mkdir()
+        inventory(out, commit)
+        cargo_archives(out, stage / "build", commit, version)
+        source_bundle(out, commit, version)
+        sums = "".join(f"{sha(p.read_bytes())}  {p.name}\n" for p in sorted(out.iterdir()))
+        (out / "SHA256SUMS").write_text(sums, encoding="ascii")
+        require(clean_commit() == commit, "Source changed while packaging.")
+        # Reserve the exact name exclusively, even if a second packager won
+        # the race. Copy checksums last so an interrupted copy is detectable.
+        destination.mkdir(parents=True)
+        for file in sorted(out.iterdir(), key=lambda p: p.name == "SHA256SUMS"):
+            with file.open("rb") as source, (destination / file.name).open("xb") as target:
+                shutil.copyfileobj(source, target)
+    print(f"Created Nuages {version} at {commit} in {destination}")
+
+
+if __name__ == "__main__":
+    main()

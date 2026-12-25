@@ -4,7 +4,7 @@ mod accounts;
 mod board;
 mod storage;
 
-#[path = "../../../../testing/isolated.rs"]
+#[path = "../../../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
 use nuages::{Application, Error, Project, Result};
 
