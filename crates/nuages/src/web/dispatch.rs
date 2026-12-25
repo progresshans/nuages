@@ -135,7 +135,7 @@ async fn during_shutdown(
     state: &Runtime,
     id: &str,
     safe: bool,
-    work: impl Future<Output = HttpResponse>,
+    work: std::pin::Pin<&mut impl Future<Output = HttpResponse>>,
 ) -> HttpResponse {
     let error = if state.metrics.draining() {
         Error::Unavailable
@@ -163,7 +163,7 @@ pub(super) async fn other(
 ) -> HttpResponse {
     let id = request_id();
     let safe = req.method().is_safe();
-    let work = other_active(&state, req, allow, options, &id);
+    let work = std::pin::pin!(other_active(&state, req, allow, options, &id));
     during_shutdown(&state, &id, safe, work).await
 }
 
@@ -228,7 +228,7 @@ pub(super) async fn handle(
 ) -> HttpResponse {
     let id = request_id();
     let safe = req.method().is_safe();
-    let work = handle_active(&state, ep, limiter, req, &id);
+    let work = std::pin::pin!(handle_active(&state, ep, limiter, req, &id));
     during_shutdown(&state, &id, safe, work).await
 }
 

@@ -169,7 +169,9 @@ impl PendingMail<'_> {
                         let _slot = slot;
                         tokio::select! {
                             biased;
-                            _ = closing.wait_for(|state| *state == MailState::Aborted) => {
+                            // Only explicit forced shutdown interrupts a handoff.
+                            // Losing the last sender is not an abort signal.
+                            Ok(_) = closing.wait_for(|state| *state == MailState::Aborted) => {
                                 crate::operations::log::mail_failure(DeliveryError::Unknown);
                                 return;
                             }
