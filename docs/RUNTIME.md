@@ -29,3 +29,21 @@ let delivery = mailer.snapshot(); // 앱에 연결하기 전에 복제한 Mailer
 - `cleanup`의 단위는 이미지 또는 문서의 정리 호출이다. 한 번에 여러 파일을 처리할 수 있다. 늦은 전송에 대비해 기록만 유지한 경우 오류가 없을 수도 있다.
 - `tasks.backlog()`는 호출할 때만 DB 시계와 상태별 개수를 한 쿼리로 읽는다. 작업 본문을 읽거나 선점하지 않는다. 모든 버전을 포함한 공유 DB 기준이므로 인스턴스별 결과를 합산하지 않는다. `queued` 중 지금 실행 가능한 수가 `due`다. 가장 오래 대기한 작업의 지연(초)이 `oldest_due_secs`이고 대상이 없으면 `None`이다. `running` 중 선점이 만료된 수가 `expired`다. 작업 기능이 꺼져 있으면 모두 0이고 DB 오류는 그대로 반환한다. 실패한 실행의 경고에는 작업 ID와 원래 요청 ID가 있으면 같이 남는다. 식별자는 로그 대조에만 쓰고 지표의 분류 키로 쓰지 않는다.
 - [메일](MAIL.md)의 통계는 `Mailer`와 그 복제본이 공유한다. `accepted`는 다음 서버의 수락 또는 로컬 보관이다. `temporary`·`permanent`·`unknown`은 제출 결과다. 전송기의 `timeouts`는 이 중 일시 실패 또는 결과 미확정에 포함된다. 호출자가 더 이른 기한에 중단하면 `activity.cancelled`에 반영된다. 어느 경우에도 전달 여부를 추측해 계정 링크를 다시 보내지 않는다.
+
+## 종료 시간과 중단된 업무
+
+`nuages run`과 `nuages tasks worker`는 Ctrl+C와 Unix의 SIGTERM을 받으면 종료 절차를 시작한다. 기본값은 진행 중인 작업이 끝날 때까지 기다린다. 배포 환경의 종료 유예 시간이 정해져 있다면 DB·전송기의 기한과 프로세스 종료에 필요한 여유를 고려해 앱별로 대기 시간을 설정한다.
+
+```rust
+use std::time::Duration;
+
+// 이 앱에서 선택한 예시다.
+let definition = definition.shutdown_timeout(Duration::from_secs(20));
+```
+
+직접 실행기를 구성한다면 `app.serve_with_shutdown(listener, signal).await` 또는 별도 작업자에서 `app.worker_with_shutdown(signal).await`를 호출한다. `listener`는 미리 바인딩한 `tokio::net::TcpListener`이고 `signal`은 완료 시 `()`를 반환하는 Future다. 브라우저에 노출할 출처는 여전히 앱이 설정한다. 이 함수들은 앱을 소유하고 종료 시 풀을 닫는다. 개별 작업만 구동하는 `tasks.run_until(...)`이나 직접 호출하는 `app.close()`는 기존처럼 스스로 설정한 제한 시간을 두지 않는다.
+
+1. 신호를 받으면 `draining`이 켜지고 HTTP 새 연결과 새 작업 선점을 중단한다. 처리 도중이던 요청에서 나중에 커밋된 작업은 다음 실행기가 처리한다. 이미 수락한 요청·알림·진행 중인 워커·계정 메일과 풀 종료가 같은 대기 시간을 공유한다.
+2. 시간이 다 되면 `Error::ShutdownTimeout`(`shutdown_timeout`)을 반환한다. 진행 중인 비동기 작업을 중단하고 새 DB 대여를 막는다. 응답을 아직 보낼 수 있으면 중단된 읽기에는 408, 변경 요청에는 `commit_unknown`을 반환한다. 연결이 끊긴 쓰기는 요청 ID와 감사·버전·작업 이력으로 먼저 확인한다.
+3. 처리 중이던 외부 작업은 선점이 만료되기 전까지 `running`일 수 있다. 다음 워커는 만료된 `Task::external`을 `unknown`으로 옮겨 중복 발송을 막는다. [전달 기록 대조](TASKS.md#운영자-복구) 후에만 처리 결과를 확정한다. `Task::idempotent`는 같은 ID로 재처리해도 안전하다는 등록 계약에 따라 복구한다.
+4. 강제 종료는 이미 보낸 메일을 회수하거나 커밋한 내용을 취소하지 않는다. 애플리케이션이 별도로 생성한 스레드·하위 작업, 반환하지 않은 연결, 중단 지점이 없는 동기 코드는 이 시간으로 강제 종료할 수 없다. 외부 프로세스 관리자의 종료 정책과 백업·복구 절차도 함께 설정한다.

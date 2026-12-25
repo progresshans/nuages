@@ -139,6 +139,7 @@ pub struct App {
     api_only: bool,
     body_limit: usize,
     read_timeout: Duration,
+    shutdown_timeout: Option<Duration>,
     connections: u32,
     database: Database,
 }
@@ -161,6 +162,7 @@ impl App {
             api_only: false,
             body_limit: 2 * 1024 * 1024,
             read_timeout: Duration::from_secs(30),
+            shutdown_timeout: None,
             connections: 4,
             database: Database::default(),
         }
@@ -276,6 +278,14 @@ impl App {
         self.read_timeout = duration;
         self
     }
+    /// One grace period starting at the shutdown signal for the HTTP server
+    /// or dedicated worker. Defaults to waiting for completion. On expiry,
+    /// return [Error::ShutdownTimeout] and reconcile outstanding work before
+    /// retrying any external effect. This cannot preempt blocking user code.
+    pub fn shutdown_timeout(mut self, duration: Duration) -> Self {
+        self.shutdown_timeout = Some(duration);
+        self
+    }
     /// Select a driver from a checked server URL or explicit SQLite file.
     /// This value is scoped to this app and never saved in its migrations.
     pub fn database_url(mut self, url: &str) -> Self {
@@ -338,6 +348,14 @@ impl App {
     pub fn project(mut self, root: impl Into<PathBuf>) -> Result<Project> {
         if let Some(e) = self.failure.take() {
             return Err(e);
+        }
+        if self
+            .shutdown_timeout
+            .is_some_and(|d| d.is_zero() || std::time::Instant::now().checked_add(d).is_none())
+        {
+            return Err(Error::Invalid(
+                "shutdown_timeout requires a positive, representable duration",
+            ));
         }
         let root = root.into();
         if self.title.trim().is_empty()
@@ -643,6 +661,7 @@ impl App {
                 storage: Arc::new(storage),
                 body_limit: self.body_limit,
                 read_timeout: self.read_timeout,
+                shutdown_timeout: self.shutdown_timeout,
                 origin: public_origin,
                 host: authority.as_str().to_owned(),
                 secure,
@@ -687,6 +706,7 @@ pub(crate) struct Definition {
     pub home: Option<String>,
     pub body_limit: usize,
     pub read_timeout: Duration,
+    shutdown_timeout: Option<Duration>,
     pub origin: String,
     pub host: String,
     pub secure: bool,
@@ -984,6 +1004,10 @@ impl Project {
             files.check_namespace().await?;
         }
         let state = Arc::new(Runtime {
+            abort_http: self
+                .definition
+                .shutdown_timeout
+                .map(|_| tokio::sync::watch::channel(false).0),
             metrics: pool.metrics().clone(),
             definition: self.definition.clone(),
             pool,
@@ -1000,6 +1024,7 @@ impl Project {
 }
 
 pub(crate) struct Runtime {
+    pub abort_http: Option<tokio::sync::watch::Sender<bool>>,
     pub metrics: crate::Metrics,
     receipts: std::sync::Mutex<HashMap<ReceiptKey, Receipt>>,
     definition: Arc<Definition>,
@@ -1125,50 +1150,122 @@ impl Application {
     }
 
     pub(crate) async fn serve_on(self, socket: tokio::net::TcpListener) -> Result<()> {
+        self.serve_with_shutdown(socket, shutdown()).await
+    }
+
+    /// Serve a bound listener until the caller signals shutdown. As with
+    /// [Application::serve], configure the browser-facing origin on the app.
+    pub async fn serve_with_shutdown(
+        self,
+        socket: tokio::net::TcpListener,
+        signal: impl Future<Output = ()>,
+    ) -> Result<()> {
         println!(
             "{} listening on http://{}",
             self.state.title,
             socket.local_addr()?
         );
-        let jobs = self.jobs();
-        let tasks = self.tasks();
-        let metrics = self.metrics();
+        self.run_until(Some(socket), signal).await
+    }
+
+    /// Run only the durable scheduler and worker, then close this application.
+    /// Uses the same shutdown policy as the HTTP server.
+    pub async fn worker_with_shutdown(self, signal: impl Future<Output = ()>) -> Result<()> {
+        if !self.state.tasks.enabled() {
+            self.close().await;
+            return Err(Error::Schema("no task handlers registered".into()));
+        }
+        self.run_until(None, signal).await
+    }
+
+    async fn run_until(
+        self,
+        socket: Option<tokio::net::TcpListener>,
+        signal: impl Future<Output = ()>,
+    ) -> Result<()> {
+        let state = self.state.clone();
         let (stop, done) = tokio::sync::watch::channel(false);
+        let mut http_done = done.clone();
         let mut tasks_done = done.clone();
-        let signal = stop.clone();
-        let serve = axum::serve(socket, self.router.clone())
-            .with_graceful_shutdown(async move {
-                shutdown().await;
-                metrics.drain();
-                // Stop claiming new jobs as HTTP begins draining. Pending
-                // writes that commit later remain durable for the next worker.
-                signal.send_replace(true);
-            })
-            .into_future();
-        // Poll the accept loop even while SQLite is busy. A worker that
-        // already owns a delivery finishes it before we close the pool.
-        let http = async {
-            let result = serve.await;
-            stop.send_replace(true);
-            result
-        };
-        let notices = async {
-            if let Some(jobs) = jobs {
-                deliver_pending(jobs, done).await;
-            }
-        };
-        let worker = async {
-            if self.state.tasks.enabled() {
-                tasks
-                    .run_until(async {
-                        let _ = tasks_done.changed().await;
+        let http_stop = stop.clone();
+        let jobs = socket.as_ref().and_then(|_| self.jobs());
+        let lifetime = async move {
+            let http = async {
+                let Some(socket) = socket else {
+                    return Ok(());
+                };
+                let result = axum::serve(socket, self.router.clone())
+                    .with_graceful_shutdown(async move {
+                        let _ = http_done.wait_for(|stopped| *stopped).await;
                     })
                     .await;
-            }
+                http_stop.send_replace(true);
+                result
+            };
+            let notices = async {
+                if let Some(jobs) = jobs {
+                    deliver_pending(jobs, done).await;
+                }
+            };
+            let worker = async {
+                if self.state.tasks.enabled() {
+                    self.tasks()
+                        .run_until(async {
+                            let _ = tasks_done.wait_for(|stopped| *stopped).await;
+                        })
+                        .await;
+                }
+            };
+            let result = tokio::join!(http, notices, worker).0;
+            self.close().await;
+            result.map_err(Error::from)
         };
-        let result = tokio::join!(http, notices, worker).0;
-        self.close().await;
-        result.map_err(Error::from)
+        tokio::pin!(lifetime);
+        tokio::select! {
+            biased;
+            _ = signal => {}
+            result = &mut lifetime => return result,
+        }
+
+        // The budget starts here, not at startup. Sharing one clock prevents
+        // successive HTTP, worker, mail and pool drains each taking a full grace.
+        state.metrics.drain();
+        stop.send_replace(true);
+        let Some(grace) = state.shutdown_timeout else {
+            return lifetime.await;
+        };
+        match tokio::time::timeout(grace, lifetime).await {
+            Ok(result) => result,
+            Err(_) => {
+                state.abort_remaining();
+                Err(Error::ShutdownTimeout)
+            }
+        }
+    }
+}
+
+impl Runtime {
+    fn abort_remaining(&self) {
+        use futures_util::FutureExt as _;
+        // Axum runs connections on independent tasks. Dropping just the
+        // server future cannot cancel a handler blocked in application code.
+        if let Some(abort) = &self.abort_http {
+            abort.send_replace(true);
+        }
+        if let Some(auth) = &self.auth {
+            auth.abort_mail();
+        }
+        // Close admissions synchronously. A caller can still hold an
+        // independent transaction, so finish releasing leases asynchronously.
+        let pool = self.pool.clone();
+        let mut closing = Box::pin(async move { pool.close().await });
+        if closing.as_mut().now_or_never().is_none() {
+            tokio::spawn(closing);
+        }
+        tracing::warn!(
+            code = "shutdown_timeout",
+            "shutdown grace elapsed, reconcile outstanding operations and deliveries"
+        );
     }
 }
 

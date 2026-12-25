@@ -304,6 +304,11 @@ pub(crate) fn run(app: App) -> Result<()> {
             return execute(async {
                 let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
                 let application = project.start().await?;
+                if args.as_slice() == ["tasks", "worker"] {
+                    return application
+                        .worker_with_shutdown(crate::app::shutdown())
+                        .await;
+                }
                 let result = manage(&application, &args).await;
                 application.close().await;
                 result

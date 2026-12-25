@@ -158,7 +158,12 @@ impl Metrics {
         &self.0.cleanup
     }
     pub(crate) fn drain(&self) {
-        self.0.draining.store(true, Relaxed)
+        self.0
+            .draining
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    pub(crate) fn draining(&self) -> bool {
+        self.0.draining.load(std::sync::atomic::Ordering::Acquire)
     }
     pub(crate) fn start(&self) -> Observation<'_> {
         self.0.active.fetch_add(1, Relaxed);
@@ -203,14 +208,14 @@ impl Drop for Observation<'_> {
 
 impl Runtime {
     async fn ready(&self, timeout: Duration) -> Result<()> {
-        if self.metrics.0.draining.load(Relaxed) {
+        if self.metrics.draining() {
             return Err(Error::Unavailable);
         }
         tokio::time::timeout(timeout, db::query("SELECT 1").fetch_one(&self.pool))
             .await
             .map_err(|_| Error::Unavailable)?
             .map_err(|_| Error::Unavailable)?;
-        if self.metrics.0.draining.load(Relaxed) {
+        if self.metrics.draining() {
             return Err(Error::Unavailable);
         }
         Ok(())

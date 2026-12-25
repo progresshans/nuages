@@ -295,6 +295,9 @@ impl Tasks {
         reference: &str,
         not_before: Option<UtcDateTime>,
     ) -> Result<String> {
+        if self.0.metrics.draining() {
+            return Err(Error::Unavailable);
+        }
         if reference.is_empty()
             || reference.trim() != reference
             || reference.chars().any(char::is_control)
@@ -450,6 +453,10 @@ impl Tasks {
         }
         let generation = record.generation.checked_add(1).ok_or(Error::Storage)?;
         let mut tx = self.0.pool.begin_write().await?;
+        if next == State::Running && self.0.metrics.draining() {
+            tx.rollback().await?;
+            return Err(Error::Unavailable);
+        }
         let now = tx.dialect().now();
         let mut ready = format!("{now}+?");
         if next == State::Queued

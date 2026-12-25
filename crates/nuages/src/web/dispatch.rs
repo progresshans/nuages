@@ -128,6 +128,33 @@ fn finish(mut response: Response, id: &str, language: &'static str) -> HttpRespo
     response.0
 }
 
+// Stop requests that arrive on still-open connections after draining
+// starts. Admitted handlers may use the whole grace period. A dropped
+// write may have committed even if we can still send a response.
+async fn during_shutdown(
+    state: &Runtime,
+    id: &str,
+    safe: bool,
+    work: impl Future<Output = HttpResponse>,
+) -> HttpResponse {
+    let error = if state.metrics.draining() {
+        Error::Unavailable
+    } else if let Some(abort) = &state.abort_http {
+        let mut cancelled = abort.subscribe();
+        tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|v| *v) => {
+                if safe { Error::Cancelled } else { Error::CommitUnknown }
+            }
+            response = work => return response,
+        }
+    } else {
+        return work.await;
+    };
+    tracing::warn!(request_id = %id, code = error.code(), "request stopped during shutdown");
+    finish(problem(&error, id, true, None), id, "ko")
+}
+
 pub(super) async fn other(
     state: Arc<Runtime>,
     req: Request,
@@ -135,19 +162,31 @@ pub(super) async fn other(
     options: Option<Preflight>,
 ) -> HttpResponse {
     let id = request_id();
+    let safe = req.method().is_safe();
+    let work = other_active(&state, req, allow, options, &id);
+    during_shutdown(&state, &id, safe, work).await
+}
+
+async fn other_active(
+    state: &Arc<Runtime>,
+    req: Request,
+    allow: Option<Arc<str>>,
+    options: Option<Preflight>,
+    id: &str,
+) -> HttpResponse {
     let observation = state.metrics.start();
-    let mut chain = Chain::new(&state.middleware, req.method(), None, &id);
-    let admitted = match check_host(&req, &state) {
+    let mut chain = Chain::new(&state.middleware, req.method(), None, id);
+    let admitted = match check_host(&req, state) {
         Ok(()) => chain.enter().await,
         Err(error) => Err(error),
     };
     let mut res = if let Err(e) = admitted {
-        problem(&e, &id, true, None)
+        problem(&e, id, true, None)
     } else if let Some(operations) = &options {
         state
             .cors
             .options(operations, req.headers())
-            .unwrap_or_else(|e| problem(&e, &id, true, None))
+            .unwrap_or_else(|e| problem(&e, id, true, None))
     } else {
         problem(
             &if allow.is_some() {
@@ -155,7 +194,7 @@ pub(super) async fn other(
             } else {
                 Error::NotFound
             },
-            &id,
+            id,
             true,
             None,
         )
@@ -177,8 +216,8 @@ pub(super) async fn other(
     }
     chain.finish(status);
     let elapsed_us = observation.finish(status);
-    log_response(&res, &id, "fallback", status, elapsed_us);
-    finish(res, &id, "ko")
+    log_response(&res, id, "fallback", status, elapsed_us);
+    finish(res, id, "ko")
 }
 
 pub(super) async fn handle(
@@ -187,8 +226,20 @@ pub(super) async fn handle(
     limiter: Option<Arc<Limiter>>,
     req: Request,
 ) -> HttpResponse {
-    let observation = state.metrics.start();
     let id = request_id();
+    let safe = req.method().is_safe();
+    let work = handle_active(&state, ep, limiter, req, &id);
+    during_shutdown(&state, &id, safe, work).await
+}
+
+async fn handle_active(
+    state: &Arc<Runtime>,
+    ep: Arc<Endpoint>,
+    limiter: Option<Arc<Limiter>>,
+    req: Request,
+    id: &str,
+) -> HttpResponse {
+    let observation = state.metrics.start();
     let mut language = "ko";
     let failure = |e: &Error, language: &'static str| {
         let lang = korean(language);
@@ -201,7 +252,7 @@ pub(super) async fn handle(
             query: input::Fields::new(),
             data: input::Fields::new(),
             path: "/".into(),
-            id: id.clone(),
+            id: id.to_owned(),
             form: true,
             read_only: true,
             ko: lang,
@@ -211,12 +262,12 @@ pub(super) async fn handle(
             #[cfg(feature = "files")]
             files: None,
         });
-        problem(e, &id, lang, context.as_ref())
+        problem(e, id, lang, context.as_ref())
     };
-    let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep.name), &id);
+    let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep.name), id);
     let mut grant = None;
     let prepared = async {
-        check_host(&req, &state)?;
+        check_host(&req, state)?;
         // Resolve a grant even for a guard error, but report origin errors
         // through the ordinary language and credential validation path.
         let origin = if ep.api_token() {
@@ -238,7 +289,7 @@ pub(super) async fn handle(
                 .map(|value| grant = value)
         };
         chain.enter().await?;
-        let prepared = prepare(&state, &ep, req, &id, &mut language, origin).await?;
+        let prepared = prepare(state, &ep, req, id, &mut language, origin).await?;
         if let Some(limiter) = limiter {
             limiter.admit(prepared.0.require_user()?.id)?;
         }
@@ -285,8 +336,8 @@ pub(super) async fn handle(
     let status = result.0.status().as_u16();
     chain.finish(status);
     let elapsed_us = observation.finish(status);
-    log_response(&result, &id, &ep.name, status, elapsed_us);
-    finish(result, &id, language)
+    log_response(&result, id, &ep.name, status, elapsed_us);
+    finish(result, id, language)
 }
 
 // Axum decodes route captures. Reject malformed escapes before extraction

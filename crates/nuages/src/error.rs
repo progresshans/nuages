@@ -68,6 +68,8 @@ pub enum Error {
     RateLimited(u64),
     #[error("request timed out")]
     Timeout,
+    #[error("shutdown grace elapsed, reconcile outstanding operations and deliveries")]
+    ShutdownTimeout,
     #[error("request cancelled")]
     Cancelled,
     #[error("temporarily unavailable")]
@@ -106,6 +108,7 @@ impl Error {
             Self::NotFound => (404, "not_found"),
             Self::Method => (405, "method_not_allowed"),
             Self::Timeout => (408, "request_timeout"),
+            Self::ShutdownTimeout => (503, "shutdown_timeout"),
             Self::Cancelled => (408, "request_cancelled"),
             Self::Duplicate => (409, "duplicate"),
             Self::Constraint => (409, "constraint"),
