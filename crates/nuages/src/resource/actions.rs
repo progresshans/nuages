@@ -77,6 +77,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             Ok(())
         };
         check(&self.notify)?;
+        let mut tasks = BTreeSet::new();
+        for &(action, key) in &self.tasks {
+            self.operation(action)?;
+            if !tasks.insert((action.name(), key.name)) {
+                return Err(fail("duplicate task for an action"));
+            }
+        }
         if let Some(admin) = &self.admin {
             check(&admin.actions)?;
             let bulk = admin.bulk.iter().map(|b| b.action).collect::<Vec<_>>();

@@ -25,7 +25,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db shell  pg                    개발 DB 콘솔
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
 ./db verify pg [mysql ...]        한 번 빌드한 제품 검사로 격리 DB 비교
-           [--board] [--shop] [--migrations] [--types] [--queries] [--accounts] [--social]  필요한 검사만 선택
+           [--board] [--shop] [--migrations] [--types] [--queries] [--accounts] [--social] [--tasks]  필요한 검사만 선택
            --migrations=keys|foreign|checks|columns|backfill  해당 작업만 격리 실행
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
 ./db rehearse sqlite [pg mysql]   임시 앱의 비가역 변경 전 백업을 별도 DB에 복원
@@ -190,6 +190,7 @@ def verify(names):
                "--shop": ("shop", "commerce", "shop_on_isolated_database"),
                "--migrations": ("nuages", "nuages", "data::migration::")}
     default = list(choices.values())
+    choices["--tasks"] = ("nuages", "storage", "tasks::on_isolated_database")
     choices["--queries"] = ("nuages", "storage", "query_flow::")
     choices["--types"] = ("agenda", "agenda", "portable::")
     choices["--workload"] = ("shop", "commerce", "workload::")
@@ -231,7 +232,7 @@ def verify(names):
     selected = selected or default
     names = list(dict.fromkeys(n for n in names if n not in choices and n not in ("--accounts", "--social")))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations[=keys|foreign|checks|columns|backfill]] [--types] [--queries] [--accounts] [--social]")
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--migrations[=keys|foreign|checks|columns|backfill]] [--types] [--queries] [--accounts] [--social] [--tasks]")
     engines, binaries = build_tests(names, selected, extra)
 
     def passed(name, binary, result):
@@ -244,6 +245,8 @@ def verify(names):
             scope = group if binary == "nuages" and group in scopes else "all"
             migration = binary == "nuages" and group not in account_suites
             label = f"migrations={scope}" if migration else account_suites.get(group, binary)
+            if group=="tasks::on_isolated_database":
+                label="tasks"
             if migration and engine == "sqlite":
                 # SQLite tests create their own private files.
                 filters = ["data::migration::" + part for part in scopes.get(scope, ("",))]

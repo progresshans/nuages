@@ -275,7 +275,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     #[cfg(feature = "postgres")]
     #[allow(irrefutable_let_patterns)]
     if let Pool::Postgres(pg) = &pool {
-        restored_media_checks(pg).await?;
+        restored_module_checks(pg).await?;
     }
     let current = super::super::key_tests::exercise(&pool, installed.migrations()).await?;
     let current = super::super::foreign_tests::exercise(&pool, &current).await?;
@@ -299,7 +299,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
 }
 
 #[cfg(feature = "postgres")]
-async fn restored_media_checks(pg: &sqlx::PgPool) -> Result<()> {
+async fn restored_module_checks(pg: &sqlx::PgPool) -> Result<()> {
     use sqlx::Acquire;
 
     // Use the existing disposable DB, with its own history for this schema.
@@ -309,7 +309,8 @@ async fn restored_media_checks(pg: &sqlx::PgPool) -> Result<()> {
         .await?;
     let dir = tempdir()?;
     let migrations = super::Migrations::new(dir.path())
-        .module("media", include_str!("../../../media/schema.sql"));
+        .module("media", include_str!("../../../media/schema.sql"))
+        .module("tasks", crate::tasks::SCHEMA);
     migrations.make()?;
     migrations.apply_pg(&mut db).await?;
     let installed = migrations.status_pg(&mut db).await?;
@@ -322,12 +323,12 @@ async fn restored_media_checks(pg: &sqlx::PgPool) -> Result<()> {
            FROM pg_constraint c JOIN pg_attribute a
              ON a.attrelid=c.conrelid AND c.conkey=ARRAY[a.attnum]
           WHERE c.contype='c'
-            AND ((c.conrelid='nuages_media'::regclass AND a.attname='status')
+            AND ((c.conrelid IN ('nuages_media'::regclass,'nuages_task'::regclass) AND a.attname='status')
               OR (c.conrelid='nuages_variant'::regclass AND a.attname IN ('role','mime')))",
     )
     .fetch_all(&mut *db)
     .await?;
-    assert_eq!(checks.len(), 3);
+    assert_eq!(checks.len(), 4);
     for (table, name, definition, _) in &checks {
         sqlx::query(AssertSqlSafe(format!(
             "ALTER TABLE {table} DROP CONSTRAINT {name}, ADD CONSTRAINT {name} {definition}"

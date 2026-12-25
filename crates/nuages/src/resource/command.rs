@@ -305,6 +305,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         .record(tx.connection_mut(), M::AUDIT_REQUIRED, notify, audit_scope)
         .await?;
+        for &(event, task) in &self.tasks {
+            if event.name() == action {
+                let input = crate::tasks::TaskInput::Resource {
+                    resource: self.name.into(),
+                    action: action.into(),
+                    object: key.object_id(),
+                    revision: rev.ok_or(Error::Invalid("task requires revision"))?.get(),
+                };
+                ctx.state
+                    .tasks
+                    .enqueue::<M>(&mut tx, task, &actor, &ctx.id, input)
+                    .await?;
+            }
+        }
         // A transition may legitimately move the item out of the writer's
         // read scope. Never undo it or expose the post-transition values.
         let data = if deleted {

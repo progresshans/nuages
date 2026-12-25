@@ -34,7 +34,7 @@ WHERE (n.nspname=current_schema() OR n.oid=pg_my_temp_schema()) AND t.relname::t
 
 // pg_dump replays the server's deparsed constraint, which can distribute a
 // varchar[] -> text[] cast to each member. Preserve the original fingerprint
-// only for that exact equivalence in the framework's finite media enums.
+// only for that exact equivalence in the framework's finite status and media enums.
 // Match whole JSON strings. Do not drop casts, reorder items or ignore any
 // constraint, name, validation flag or user expression.
 fn stable_checks(table: &str, mut detail: String) -> String {
@@ -42,6 +42,10 @@ fn stable_checks(table: &str, mut detail: String) -> String {
         "nuages_media" => &[(
             "status",
             &["writing", "staged", "linked", "retired", "deleting"],
+        )],
+        "nuages_task" => &[(
+            "status",
+            &["queued", "running", "done", "stopped", "unknown"],
         )],
         "nuages_variant" => &[
             ("role", &["display", "thumb"]),

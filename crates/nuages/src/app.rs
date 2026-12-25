@@ -55,6 +55,7 @@ pub(crate) struct Registry {
     pub home: Option<String>,
     pub requires_accounts: bool,
     pub jobs: bool,
+    pub tasks: crate::tasks::Registry,
     pub commands: bool,
     audit_scopes: bool,
     #[cfg(feature = "images")]
@@ -125,8 +126,8 @@ pub struct App {
     pub(crate) locales: Vec<crate::Locale>,
     title: String,
     accounts: Option<Accounts>,
-    registry: Registry,
-    failure: Option<Error>,
+    pub(crate) registry: Registry,
+    pub(crate) failure: Option<Error>,
     origin: Option<String>,
     templates: BTreeMap<String, String>,
     app_templates: Vec<(String, String, String)>,
@@ -532,6 +533,10 @@ impl App {
         if reg.jobs {
             migrations = migrations.module("outbox", effects::JOB_SCHEMA);
         }
+        reg.tasks.validate()?;
+        if reg.tasks.enabled() {
+            migrations = migrations.module("tasks", crate::tasks::SCHEMA);
+        }
         #[cfg(feature = "images")]
         if !reg.image_options.is_empty() {
             migrations = migrations.module("media", crate::media::SCHEMA);
@@ -615,6 +620,7 @@ impl App {
                 openapi: serde_json::to_vec(&api)?.into(),
                 api,
                 jobs: reg.jobs,
+                tasks: reg.tasks,
                 commands: reg.commands,
                 audit_scopes: reg.audit_scopes,
                 #[cfg(feature = "images")]
@@ -656,6 +662,7 @@ pub(crate) struct Definition {
     pub openapi: axum::body::Bytes,
     api: Value,
     jobs: bool,
+    pub tasks: crate::tasks::Registry,
     #[cfg(feature = "html")]
     renderer: Option<crate::ui::Renderer>,
     #[cfg(feature = "html")]
@@ -1072,41 +1079,58 @@ impl Application {
             socket.local_addr()?
         );
         let jobs = self.jobs();
+        let tasks = self.tasks();
         let metrics = self.metrics();
+        let (stop, done) = tokio::sync::watch::channel(false);
+        let mut tasks_done = done.clone();
+        let signal = stop.clone();
         let serve = axum::serve(socket, self.router.clone())
             .with_graceful_shutdown(async move {
                 shutdown().await;
                 metrics.drain();
+                // Stop claiming new jobs as HTTP begins draining. Pending
+                // writes that commit later remain durable for the next worker.
+                signal.send_replace(true);
             })
             .into_future();
         // Poll the accept loop even while SQLite is busy. A worker that
         // already owns a delivery finishes it before we close the pool.
-        let result = if let Some(jobs) = jobs {
-            let (stop, done) = tokio::sync::oneshot::channel();
-            let http = async {
-                let result = serve.await;
-                let _ = stop.send(());
-                result
-            };
-            tokio::join!(http, deliver_pending(jobs, done)).0
-        } else {
-            serve.await
+        let http = async {
+            let result = serve.await;
+            stop.send_replace(true);
+            result
         };
+        let notices = async {
+            if let Some(jobs) = jobs {
+                deliver_pending(jobs, done).await;
+            }
+        };
+        let worker = async {
+            if self.state.tasks.enabled() {
+                tasks
+                    .run_until(async {
+                        let _ = tasks_done.changed().await;
+                    })
+                    .await;
+            }
+        };
+        let result = tokio::join!(http, notices, worker).0;
         self.close().await;
         result.map_err(Error::from)
     }
 }
 
-async fn deliver_pending(jobs: Jobs, mut done: tokio::sync::oneshot::Receiver<()>) {
+async fn deliver_pending(jobs: Jobs, mut done: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            _ = &mut done => return,
+            biased;
+            _ = done.changed() => return,
             _ = tick.tick() => {}
         }
         for _ in 0..16 {
-            if done.try_recv().is_ok() {
+            if *done.borrow() {
                 return;
             }
             match jobs.deliver_one().await {
@@ -1121,7 +1145,7 @@ async fn deliver_pending(jobs: Jobs, mut done: tokio::sync::oneshot::Receiver<()
     }
 }
 
-async fn shutdown() {
+pub(crate) async fn shutdown() {
     #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     {
