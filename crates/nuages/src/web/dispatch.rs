@@ -208,6 +208,8 @@ pub(super) async fn handle(
             language,
             #[cfg(feature = "images")]
             upload: None,
+            #[cfg(feature = "files")]
+            files: None,
         });
         problem(e, &id, lang, context.as_ref())
     };
@@ -410,6 +412,8 @@ async fn prepare(
         language: *language,
         #[cfg(feature = "images")]
         upload: None,
+        #[cfg(feature = "files")]
+        files: None,
     };
     if let Some(contract) = service {
         if !contract.public {
@@ -478,7 +482,17 @@ async fn read(ctx: &mut Context, kind: BodyKind, req: Request, body_limit: usize
         ctx.upload = Some(file);
         return Ok(());
     }
+    #[cfg(feature = "files")]
+    if let BodyKind::Files(resource) = kind {
+        ctx.require_user()?;
+        let (data, files) = ctx.state.files()?.receive(req, resource, ctx.form).await?;
+        ctx.data = data;
+        ctx.files = Some(files);
+        return Ok(());
+    }
     let expected = match kind {
+        #[cfg(feature = "files")]
+        BodyKind::Files(_) => return Err(Error::Internal),
         BodyKind::Empty => None,
         BodyKind::Form | BodyKind::Selection => Some("application/x-www-form-urlencoded"),
         BodyKind::Json => Some("application/json"),

@@ -9,6 +9,8 @@ description = "Model-driven web applications in Rust"
 publish = false
 
 [features]
+files = ["dep:object_store", "axum/multipart"]
+s3 = ["files", "object_store/aws"]
 smtp = ["dep:lettre"]
 i18n = ["dep:icu_locale_core", "dep:icu_datetime", "dep:icu_decimal", "dep:icu_plurals", "dep:icu_provider"]
 github = ["dep:oauth2"]

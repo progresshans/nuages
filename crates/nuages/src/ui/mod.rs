@@ -31,6 +31,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("admin_filters.html", include_str!("admin_filters.html")),
     ("detail.html", include_str!("detail.html")),
     ("cover.html", include_str!("cover.html")),
+    ("attachments.html", include_str!("attachments.html")),
     ("form.html", include_str!("form.html")),
     ("admin_inlines.html", include_str!("admin_inlines.html")),
     #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]

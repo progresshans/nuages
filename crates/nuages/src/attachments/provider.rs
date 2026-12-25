@@ -1,0 +1,307 @@
+use std::{
+    io::{self, Write},
+    path::Path,
+};
+
+use futures_util::TryStreamExt;
+use object_store::{ObjectStore, ObjectStoreExt, local::LocalFileSystem};
+use sha2::{Digest, Sha256};
+
+use super::Record;
+use crate::{Error, Result, objects};
+
+/// Application-wide document storage. The default is a private local
+/// directory. Document limits are set separately on each attachment slot.
+pub struct FileStorage {
+    pub(super) staging_ttl_secs: u32,
+    pub(super) max_concurrent: u16,
+    #[cfg(feature = "s3")]
+    remote: Option<Remote>,
+}
+
+impl Default for FileStorage {
+    fn default() -> Self {
+        Self {
+            staging_ttl_secs: 3600,
+            max_concurrent: 4,
+            #[cfg(feature = "s3")]
+            remote: None,
+        }
+    }
+}
+
+impl FileStorage {
+    pub fn local() -> Self {
+        Self::default()
+    }
+
+    /// Use a dedicated, private, path-style S3-compatible bucket. Only
+    /// loopback IP addresses can opt out of TLS. Credentials are never
+    /// persisted in the schema, object inventory or route metadata.
+    #[cfg(feature = "s3")]
+    pub fn s3(
+        endpoint: &str,
+        bucket: &str,
+        region: &str,
+        access_key: &str,
+        secret_key: &str,
+    ) -> Result<Self> {
+        use url::{Host, Url};
+        let invalid = || Error::Schema("invalid S3 attachment configuration".into());
+        let url = Url::parse(endpoint).map_err(|_| invalid())?;
+        let local = match url.host() {
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        if !(url.scheme() == "https" || local && url.scheme() == "http")
+            || url.host().is_none()
+            || url.path() != "/"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || [bucket, region, access_key, secret_key]
+                .iter()
+                .any(|s| s.trim().is_empty())
+            || !bucket
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+            || bucket.starts_with('.')
+            || bucket.ends_with('.')
+            || bucket.contains("..")
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            remote: Some(Remote {
+                endpoint: url.as_str().trim_end_matches('/').into(),
+                bucket: bucket.into(),
+                region: region.into(),
+                access_key: access_key.into(),
+                secret_key: secret_key.into(),
+            }),
+            ..Self::default()
+        })
+    }
+
+    /// The grace period for interrupted uploads and cleanup claims.
+    pub fn staging_ttl_secs(mut self, seconds: u32) -> Self {
+        self.staging_ttl_secs = seconds;
+        self
+    }
+
+    /// Maximum concurrent document uploads and downloads per app instance.
+    pub fn max_concurrent(mut self, count: u16) -> Self {
+        self.max_concurrent = count;
+        self
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.max_concurrent == 0 || self.staging_ttl_secs == 0 {
+            return Err(Error::Schema(
+                "invalid attachment concurrency or lifetime".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn open(&self, root: &Path) -> Result<Store> {
+        #[cfg(feature = "s3")]
+        if let Some(config) = &self.remote {
+            use object_store::{RetryConfig, aws::AmazonS3Builder};
+            let client = AmazonS3Builder::new()
+                .with_endpoint(&config.endpoint)
+                .with_allow_http(config.endpoint.starts_with("http://"))
+                .with_bucket_name(&config.bucket)
+                .with_region(&config.region)
+                .with_access_key_id(&config.access_key)
+                .with_secret_access_key(&config.secret_key)
+                .with_virtual_hosted_style_request(false)
+                .with_disable_bulk_delete(true)
+                .with_retry(RetryConfig {
+                    max_retries: 0,
+                    ..Default::default()
+                })
+                .build()
+                .map_err(|_| Error::Schema("could not configure S3 attachments".into()))?;
+            let namespace = format!("{}/{}", config.endpoint, config.bucket);
+            return Ok(Store::S3(
+                Box::new(client),
+                hex::encode(Sha256::digest(namespace.as_bytes())),
+            ));
+        }
+        Ok(Store::Local(objects::open(root)?))
+    }
+}
+
+#[cfg(feature = "s3")]
+struct Remote {
+    endpoint: String,
+    bucket: String,
+    region: String,
+    access_key: String,
+    secret_key: String,
+}
+
+pub(super) enum Store {
+    Local(LocalFileSystem),
+    #[cfg(feature = "s3")]
+    S3(Box<object_store::aws::AmazonS3>, String),
+}
+
+#[cfg(feature = "s3")]
+const OWNER: object_store::Attribute =
+    object_store::Attribute::Metadata(std::borrow::Cow::Borrowed("nuages-id"));
+
+impl Store {
+    pub(super) fn namespace(&self) -> &str {
+        match self {
+            Self::Local(_) => "local",
+            #[cfg(feature = "s3")]
+            Self::S3(_, name) => name,
+        }
+    }
+
+    fn local(&self) -> Option<&LocalFileSystem> {
+        match self {
+            Self::Local(local) => Some(local),
+            #[cfg(feature = "s3")]
+            Self::S3(..) => None,
+        }
+    }
+
+    pub(super) fn is_remote(&self) -> bool {
+        self.local().is_none()
+    }
+
+    fn client(&self) -> &dyn ObjectStore {
+        match self {
+            Self::Local(local) => local,
+            #[cfg(feature = "s3")]
+            Self::S3(s3, _) => s3.as_ref(),
+        }
+    }
+
+    /// A reported collision leaves a different owner's object in place.
+    /// Its key must also be excluded from subsequent reconciliation.
+    pub(super) async fn create(&self, file: &Record, bytes: Vec<u8>) -> Result<()> {
+        let path = objects::location(&file.key)?;
+        let result = match self {
+            Self::Local(store) => {
+                let key = file.key;
+                let scratch = objects::pending(&key);
+                let local = store
+                    .path_to_filesystem(&scratch)
+                    .map_err(|_| Error::Unavailable)?;
+                let locked = tokio::task::spawn_blocking(move || {
+                    let size = bytes.len() as u64;
+                    let mut pending = objects::start_write(&local, &key, size)?;
+                    pending.write_all(&bytes)?;
+                    pending.set_len(size)?;
+                    pending.sync_all()?;
+                    Ok::<_, io::Error>(pending)
+                })
+                .await
+                .map_err(|_| Error::Internal)?
+                .map_err(|_| Error::Unavailable)?;
+                let result = store.rename_if_not_exists(&scratch, &path).await;
+                if matches!(result, Err(object_store::Error::AlreadyExists { .. })) {
+                    let _ = store.delete(&scratch).await;
+                }
+                drop(locked);
+                result
+            }
+            #[cfg(feature = "s3")]
+            Self::S3(s3, _) => {
+                let mut options = object_store::PutOptions::from(object_store::PutMode::Create);
+                options.attributes.insert(OWNER, file.id.clone().into());
+                s3.put_opts(&path, bytes.into(), options).await.map(|_| ())
+            }
+        };
+        match result {
+            Ok(()) => (),
+            Err(object_store::Error::AlreadyExists { .. }) => return Err(Error::Duplicate),
+            Err(_) => return Err(Error::Unavailable),
+        }
+        // Verify that remote storage really made the declared bytes and
+        // identity visible before replacing any existing attachment.
+        #[cfg(feature = "s3")]
+        if self.is_remote() && self.contents(file, false).await?.is_none() {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Stream and verify both downloads and cleanup. A cleanup pass never
+    /// buffers a full document and never deletes a mismatched object.
+    async fn contents(&self, file: &Record, collect: bool) -> Result<Option<Vec<u8>>> {
+        let path = objects::location(&file.key)?;
+        if let Some(store) = self.local() {
+            let local = store
+                .path_to_filesystem(&path)
+                .map_err(|_| Error::Unavailable)?;
+            match tokio::fs::symlink_metadata(local).await {
+                Ok(meta) if meta.is_file() => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                _ => return Err(Error::Unavailable),
+            }
+        }
+        let result = match self.client().get(&path).await {
+            Ok(result) => result,
+            Err(object_store::Error::NotFound { .. }) => return Ok(None),
+            Err(_) => return Err(Error::Unavailable),
+        };
+        #[cfg(feature = "s3")]
+        if self.is_remote()
+            && result.attributes.get(&OWNER).map(|v| v.as_ref()) != Some(file.id.as_str())
+        {
+            return Err(Error::Unavailable);
+        }
+        let mut remaining = usize::try_from(file.size).map_err(|_| Error::Storage)?;
+        if remaining == 0 || result.meta.size != remaining as u64 {
+            return Err(Error::Unavailable);
+        }
+        let mut stream = result.into_stream();
+        let mut digest = Sha256::new();
+        let mut data = Vec::new();
+        while let Some(chunk) = stream.try_next().await.map_err(|_| Error::Unavailable)? {
+            remaining = remaining
+                .checked_sub(chunk.len())
+                .ok_or(Error::Unavailable)?;
+            digest.update(&chunk);
+            if collect {
+                data.extend_from_slice(&chunk);
+            }
+        }
+        if remaining != 0 || digest.finalize()[..] != file.digest {
+            return Err(Error::Unavailable);
+        }
+        Ok(Some(data))
+    }
+
+    pub(super) async fn read(&self, file: &Record) -> Result<Vec<u8>> {
+        self.contents(file, true).await?.ok_or(Error::Unavailable)
+    }
+
+    pub(super) async fn remove(&self, file: &Record) -> Result<()> {
+        if let Some(store) = self.local() {
+            let scratch = store
+                .path_to_filesystem(&objects::pending(&file.key))
+                .map_err(|_| Error::Unavailable)?;
+            let (key, size, digest) = (file.key, file.size as u64, file.digest);
+            tokio::task::spawn_blocking(move || {
+                objects::recover_write(&scratch, &key, size, &digest)
+            })
+            .await
+            .map_err(|_| Error::Internal)??;
+        }
+        if self.contents(file, false).await?.is_some() {
+            match self.client().delete(&objects::location(&file.key)?).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => (),
+                Err(_) => return Err(Error::Unavailable),
+            }
+        }
+        Ok(())
+    }
+}

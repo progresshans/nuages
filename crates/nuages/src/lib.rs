@@ -34,6 +34,10 @@ pub use forms::{Form, Input, Values};
 pub use i18n::{Locale, Localizer};
 pub use route::FormView;
 mod app;
+#[cfg(feature = "files")]
+mod attachments;
+#[cfg(feature = "files")]
+pub use attachments::{AttachedFile, Attachment, AttachmentRef, FileStorage};
 #[cfg(feature = "html")]
 mod assets;
 mod client;
@@ -71,6 +75,8 @@ pub mod prelude {
         Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, Policy, QueryParam,
         RequestInfo, Resource, Response, Rounding, Route, User, UtcDateTime,
     };
+    #[cfg(feature = "files")]
+    pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormView, Input, Result, Saved, Schema, Values,
         WriteView,
@@ -90,6 +96,8 @@ impl data::Entity for User {
 
 #[cfg(feature = "images")]
 mod media;
+#[cfg(any(feature = "images", feature = "files"))]
+mod objects;
 #[cfg(feature = "html")]
 mod ui;
 #[cfg(feature = "images")]

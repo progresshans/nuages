@@ -164,6 +164,36 @@ impl TaskContext {
         Ok((actor, row, email))
     }
 
+    /// Read a permitted slot of the triggering resource at the exact revision.
+    /// Recheck the task registration, active account and file read policy.
+    /// No database connection is held across the object store transfer.
+    #[cfg(feature = "files")]
+    pub async fn attachments(&self, slot: &str) -> Result<Vec<crate::AttachedFile>> {
+        let TaskInput::Resource {
+            resource,
+            object,
+            revision,
+            ..
+        } = self.input()
+        else {
+            return Err(Error::Forbidden);
+        };
+        let (actor, _, _) = self.current().await?;
+        let organization = self.organization().map(|(_, id)| id.to_string());
+        self.runtime()
+            .attachments_for(
+                actor.id,
+                crate::AttachmentRef {
+                    resource,
+                    owner: &object.to_string(),
+                    version: *revision,
+                    slot,
+                    organization: organization.as_deref(),
+                },
+            )
+            .await
+    }
+
     /// Load the committed revision under current account, organization and
     /// resource visibility rules. The typed model is for trusted application
     /// code only. Choose the fields the recipient is allowed to receive.

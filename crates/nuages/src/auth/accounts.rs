@@ -131,6 +131,20 @@ impl Auth {
             .and_then(|(id, stored)| stored.eq_ignore_ascii_case(name).then_some(id)))
     }
 
+    /// Recheck an active background recipient in the caller's read snapshot.
+    #[cfg(feature = "files")]
+    pub(crate) async fn active_recipient(&self, conn: &mut Conn, id: i64) -> Result<Actor> {
+        db::query_scalar::<i64>(
+            self.users
+                .sql("SELECT id FROM nuages_user WHERE id = ? AND active = 1"),
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(Error::NotFound)?;
+        self.actor_by_id(conn, id).await
+    }
+
     pub(crate) async fn actor_by_id(&self, conn: &mut Conn, id: i64) -> Result<Actor> {
         let group = group_column(conn.dialect());
         let rows = db::query_as::<(String, bool, Option<String>)>(format!(

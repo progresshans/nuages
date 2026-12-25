@@ -21,6 +21,8 @@ pub(super) enum Mutation<'a> {
     Attach(&'a crate::media::Staged),
     #[cfg(feature = "images")]
     Detach,
+    #[cfg(feature = "files")]
+    Files(super::files::Change<'a>),
 }
 
 impl Mutation<'_> {
@@ -37,7 +39,7 @@ pub(super) struct Changed {
     pub data: Value,
     #[cfg(feature = "images")]
     media_changed: bool,
-    #[cfg(feature = "images")]
+    #[cfg(any(feature = "images", feature = "files"))]
     pub revision: Option<crate::data::Revision>,
 }
 
@@ -52,6 +54,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
     ) -> Result<Changed> {
         ctx.require_user()?;
+        #[cfg(feature = "files")]
+        let cleanup_files = matches!(mutation, Mutation::Files(_) | Mutation::Delete);
         let tx = ctx.state.transaction().await?;
         let (tx, result) = self.stage(tx, ctx, id, mutation, admin).await?;
         tx.commit().await?;
@@ -61,6 +65,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             && let Err(e) = media.cleanup().await
         {
             tracing::warn!(code = e.code(), "retired media cleanup deferred");
+        }
+        #[cfg(feature = "files")]
+        if cleanup_files
+            && let Some(files) = &ctx.state.files
+            && let Err(error) = files
+                .cleanup(Some((M::TABLE, &result.id.to_string())))
+                .await
+        {
+            tracing::warn!(code = error.code(), "retired attachment cleanup deferred");
         }
         Ok(result)
     }
@@ -144,6 +157,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 let mut is_text = ctx.form;
                 let incoming = match mutation {
+                    #[cfg(feature = "files")]
+                    Mutation::Files(change) => {
+                        is_text = true;
+                        if !ctx.form && matches!(change, super::files::Change::Remove(_)) {
+                            &ctx.query
+                        } else {
+                            &ctx.data
+                        }
+                    }
                     Mutation::Transition(_, item)
                     | Mutation::InlineEdit(item, _, _)
                     | Mutation::Edit(item)
@@ -171,6 +193,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     if matches!(mutation, Mutation::Attach(_) | Mutation::Detach) {
                         return "version";
                     }
+                    #[cfg(feature = "files")]
+                    if matches!(mutation, Mutation::Files(_)) {
+                        return "version";
+                    }
                     if ctx.form { "version" } else { field.name }
                 });
                 if !mutation.is_edit() {
@@ -188,6 +214,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     if let Some(media) = ctx.state.media.values().next() {
                         media_changed = media
                             .detach(tx.connection_mut(), M::TABLE, id.object_id())
+                            .await?;
+                    }
+                    #[cfg(feature = "files")]
+                    if let Some(files) = &ctx.state.files {
+                        files
+                            .retire(tx.connection_mut(), M::TABLE, &id.to_string(), None)
                             .await?;
                     }
                     query.delete(tx.connection_mut(), id, version).await?;
@@ -224,7 +256,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                                     data: Value::Null,
                                     #[cfg(feature = "images")]
                                     media_changed: false,
-                                    #[cfg(feature = "images")]
+                                    #[cfg(any(feature = "images", feature = "files"))]
                                     revision: current.revision(),
                                 },
                             ));
@@ -267,6 +299,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                                 }
                                 ("cover.remove", vec![], false)
                             }
+                            #[cfg(feature = "files")]
+                            Mutation::Files(change) => {
+                                let action = self
+                                    .apply_files(ctx, tx.connection_mut(), &current, &actor, change)
+                                    .await?;
+                                (action, vec![], false)
+                            }
                             _ => return Err(Error::Invalid("operation")),
                         };
                         let submitted = values.iter().map(|v| v.field()).collect::<Vec<_>>();
@@ -287,6 +326,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         #[cfg(feature = "images")]
                         if media_changed {
                             fields.push("cover");
+                        }
+                        #[cfg(feature = "files")]
+                        if matches!(mutation, Mutation::Files(_)) {
+                            fields.push("files");
                         }
                     }
                     (id, action_name, fields, updated.revision(), false, notify)
@@ -337,7 +380,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 media_changed,
                 id: key.object_id(),
                 data,
-                #[cfg(feature = "images")]
+                #[cfg(any(feature = "images", feature = "files"))]
                 revision: rev,
             },
         ))

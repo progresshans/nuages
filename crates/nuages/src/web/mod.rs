@@ -8,6 +8,8 @@ pub(crate) use dispatch::korean;
 pub(crate) use dispatch::request_id;
 mod middleware;
 pub use middleware::{Middleware, RequestInfo};
+#[cfg(any(feature = "images", feature = "files"))]
+pub(crate) mod multipart;
 mod rate;
 pub(crate) mod response;
 mod routes;
@@ -56,6 +58,8 @@ pub struct Context {
     pub(crate) language: &'static str,
     #[cfg(feature = "images")]
     pub(crate) upload: Option<tempfile::NamedTempFile>,
+    #[cfg(feature = "files")]
+    pub(crate) files: Option<crate::attachments::Uploads>,
 }
 
 impl Context {

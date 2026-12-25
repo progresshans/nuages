@@ -36,6 +36,8 @@ pub(crate) enum BodyKind {
     Selection,
     #[cfg(feature = "images")]
     CommandImage,
+    #[cfg(feature = "files")]
+    Files(&'static str),
     #[cfg(feature = "images")]
     Upload {
         limit: usize,

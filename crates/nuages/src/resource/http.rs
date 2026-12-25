@@ -51,6 +51,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 )));
             }
         };
+        #[cfg(feature = "files")]
+        self.register_files(registry, key_kind)?;
         let organization = self.organization_kind();
         let attach = |base: &str, format: Format, admin: bool| {
             let base = base.to_owned();
@@ -631,7 +633,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     async fn detail(&self, ctx: &mut Context, id: M::Id) -> Result<Response> {
-        let member = self.member_snapshot(ctx, false).await?;
+        #[cfg(feature = "files")]
+        let with_files = ctx.form && !self.attachments.is_empty();
+        #[cfg(not(feature = "files"))]
+        let with_files = false;
+        let member = if with_files && ctx.actor().is_some() {
+            Some(self.actor_snapshot(ctx, false).await?)
+        } else if with_files && self.organization.is_none() {
+            Some(
+                ctx.state
+                    .transaction_for(crate::db::TxMode::Snapshot, None)
+                    .await?,
+            )
+        } else {
+            self.member_snapshot(ctx, false).await?
+        };
         let mut read = Read::open(ctx, member).await?;
         let db = read.connection();
         let row = self.one(db, ctx.actor(), id).await?;
@@ -640,6 +656,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let mut layout = self.layout(ctx)?;
         layout["article"] = self.show(ctx, db, &row, false).await?;
+        #[cfg(feature = "files")]
+        if with_files {
+            layout["attachments"] = self.file_controls(ctx, db, &row.row).await?;
+        }
         drop(read);
         ctx.render(self.detail, layout, 200)
     }

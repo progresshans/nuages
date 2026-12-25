@@ -30,6 +30,7 @@
   <aside class="review"><h2>{{ t("review_note") }}</h2><div dir="auto">{{ article.review_note }}</div></aside>
   {% endif %}
   {% include "cover.html" %}
+  {% if attachments %}{% include "attachments.html" %}{% endif %}
   {% if article.delete_url %}
   <details class="removal">
     <summary>{{ t("delete") }}</summary>

@@ -79,6 +79,14 @@ pub(crate) enum Operation {
     CoverDelete,
     #[cfg(feature = "images")]
     Image,
+    #[cfg(feature = "files")]
+    Files,
+    #[cfg(feature = "files")]
+    FilesReplace(Vec<crate::attachments::Limits>),
+    #[cfg(feature = "files")]
+    Download,
+    #[cfg(feature = "files")]
+    FileDelete,
     Service(Arc<Contract>),
 }
 
@@ -120,6 +128,8 @@ pub(crate) fn document(
         let compatible = match route.body {
             BodyKind::Empty => media.is_null(),
             BodyKind::Json => media["application/json"].is_object(),
+            #[cfg(feature = "files")]
+            BodyKind::Files(_) => media["multipart/form-data"].is_object(),
             #[cfg(feature = "images")]
             BodyKind::Upload { .. } | BodyKind::CommandImage => {
                 media["multipart/form-data"].is_object()
@@ -481,6 +491,10 @@ impl Operation {
             Self::Session | Self::List { .. } | Self::Detail(_) => Method::GET,
             Self::Service(api) => api.method.clone(),
             Self::Delete(_) => Method::DELETE,
+            #[cfg(feature = "files")]
+            Self::Files | Self::Download => Method::GET,
+            #[cfg(feature = "files")]
+            Self::FileDelete => Method::DELETE,
             #[cfg(feature = "images")]
             Self::CoverGet | Self::Image => Method::GET,
             #[cfg(feature = "images")]
@@ -579,6 +593,25 @@ impl Operation {
             ),
             #[cfg(feature = "images")]
             Self::CoverDelete => json!({"204":{"description":"No content"}}),
+            #[cfg(feature = "files")]
+            Self::FileDelete => json!({"204":{"description":"No content"}}),
+            #[cfg(feature = "files")]
+            Self::Files | Self::FilesReplace(_) => success(
+                "200",
+                json!({
+                    "type":"object","required":["version","files"],"properties":{
+                        "version":revision(),"files":{"type":"array","items":{
+                            "type":"object","required":["id","slot","name","size","url"],
+                            "properties":{"id":file_id(),"slot":{"type":"string"},"name":{"type":"string"},
+                                "size":{"type":"integer","minimum":1},"url":{"type":"string","format":"uri-reference"}}
+                        }}
+                    }
+                }),
+            ),
+            #[cfg(feature = "files")]
+            Self::Download => json!({"200":{"description":"Current attachment","content":{
+                "application/octet-stream":{"schema":{"type":"string","format":"binary"}}
+            }}}),
             Self::Logout | Self::Reset | Self::Confirm | Self::EmailConfirm | Self::Delete(_) => {
                 json!({"204":{"description":"No content"}})
             }
@@ -696,6 +729,29 @@ impl Operation {
             }
             #[cfg(feature = "images")]
             Self::CoverDelete => params.push(parameter("version", "query", true, revision())),
+            #[cfg(feature = "files")]
+            Self::FileDelete => params.push(parameter("version", "query", true, revision())),
+            #[cfg(feature = "files")]
+            Self::FilesReplace(slots) => {
+                let mut properties = json!({"version":revision()});
+                for slot in slots {
+                    let file =
+                        json!({"type":"string","format":"binary","x-max-bytes":slot.max_bytes});
+                    properties[slot.slot] = if slot.max_count == 1 {
+                        file
+                    } else {
+                        json!({"type":"array","minItems":1,"maxItems":slot.max_count,"items":file})
+                    };
+                }
+                operation["description"] = "Replace only submitted slots together. Return new files and the updated owner revision.".into();
+                operation["requestBody"] = body(
+                    "multipart/form-data",
+                    json!({
+                        "type":"object","required":["version"],"minProperties":2,
+                        "properties":properties,"additionalProperties":false
+                    }),
+                );
+            }
             Self::Login
             | Self::Signup
             | Self::Reset

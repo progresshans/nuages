@@ -1,10 +1,12 @@
-# Nuages 대표 이미지 저장과 처리
+# Nuages 대표 이미지와 문서 첨부
+
+[일반 문서와 여러 첨부](#p13-파일과-외부-저장소)는 `files` 기능으로 등록한다.
 
 P0의 [Board](../examples/board/src/lib.rs)는 글 한 건에 **현재 대표 이미지 한 장**을 연결한다. 서버에는 화면용 이미지와 축소본을 저장한다. 업로드 원문은 공개하거나 영구 보관하지 않는다. 이미지 조회는 해당 글의 읽기 권한을, 교체와 해제는 글의 편집 권한을 따른다.
 
 ## 앱에서 켜기
 
-[Nuages 크레이트](../crates/nuages/Cargo.toml)의 `images` 기능을 켠 뒤 버전 필드가 있는 리소스에 `.cover(ImageOptions::default())`를 등록한다. Board 예제는 `html`과 `images`를 기본으로 켠다. HTML 없이 JSON API와 이미지만 사용하는 구성도 가능하다. 기능을 끄면 이미지 코덱과 로컬 객체 저장소 의존성이 빠진다. `tempfile`은 마이그레이션과 개발용 메일함에도 사용한다.
+[Nuages 크레이트](../crates/nuages/Cargo.toml)의 `images` 기능을 켠 뒤 버전 필드가 있는 리소스에 `.cover(ImageOptions::default())`를 등록한다. Board 예제는 `html`과 `images`를 기본으로 켠다. HTML 없이 JSON API와 이미지만 사용하는 구성도 가능하다. `images`를 끄면 이미지 코덱이 빠지고 `files`도 끄면 객체 저장소 의존성이 빠진다. `tempfile`은 마이그레이션과 개발용 메일함에도 사용한다.
 
 등록에 따라 이미지 스키마가 달라진다. 첫 설치 전에 저장 기능을 정하고 [마이그레이션](DATABASES.md)을 적용한다. 이미 운영 중인 DB에서 기능을 끄는 것만으로 기존 테이블이나 파일이 삭제되지는 않는다. 기존 모듈 제거에는 별도 이전 계획이 필요하다.
 
@@ -76,12 +78,47 @@ P0의 [Board](../examples/board/src/lib.rs)는 글 한 건에 **현재 대표 �
 
 일반 [HTTP 오류 규칙](WEB.md)에 더해 수신 시간 초과는 408, 용량 초과는 413, 미지원 형식과 APNG는 415다. 손상된 이미지·치수나 픽셀 한도·출력 한도는 422로 구분한다. 변환 대기 포화와 일시적인 저장소 장애는 503이다. 이미 커밋한 글의 성공 여부는 이후 파일 정리의 성공 여부와 구분한다.
 
-[라우터 통합 검사](../examples/board/tests/flows/covers.rs), [multipart 검사](../crates/nuages/src/web/upload.rs), [변환·저장 검사](../crates/nuages/src/media/tests.rs)가 서로 다른 실패를 다룬다. 외부 객체 저장소, 임의 첨부·여러 슬롯·파일 공유, 추가 포맷, 전송 재개, 전역 디스크 할당량과 정기 청소 작업은 후속 범위다.
+[라우터 통합 검사](../examples/board/tests/flows/covers.rs), [multipart 검사](../crates/nuages/src/web/upload.rs), [변환·저장 검사](../crates/nuages/src/media/tests.rs)가 서로 다른 실패를 다룬다. 대표 이미지의 외부 저장, 파일 공유, 추가 이미지 포맷, 전송 재개와 전역 디스크 할당량은 지원하지 않는다.
 
 ## P13 파일과 외부 저장소
 
-현재 로컬 대표 이미지에서 확인한 접근·교체·정리 규칙을 일반 문서와 여러 첨부로 넓힌다. [기존 라이브러리 선택](DECISIONS.md#초기-기술-선택)을 유지한다. 파일 형식 판별·이미지 디코딩·변환·저장소 전송은 유지보수되는 라이브러리를 먼저 평가한다. 앱의 공개 타입과 저장 이력에 공급자 SDK 타입을 노출하지 않는다.
+`files`를 켜고 버전 필드와 쓰기 API가 있는 리소스에 [첨부 항목](../crates/nuages/src/attachments.rs)을 등록한다. 처음 등록하면 `migrations make`와 `migrations apply`로 `attachments` 모듈을 설치한다. `images`는 별도로 선택할 수 있다.
 
-- **앱과 프레임워크**는 첨부 종류·개수·접근 정책, 소유 모델과 키, 객체 상태·버전·보상 책임을 구분한다. 일반 문서에는 이미지 재인코딩 규칙을 적용하지 않는다. 공개 정적 자산과 비공개 첨부를 분리한다.
-- **공급자**는 로컬 저장소와 선택한 외부 저장소에서 생성 충돌·부분 전송·삭제 재시도·접근 만료의 차이를 명시한다. 같은 파일을 다시 보내거나 이전 객체 정리가 지연돼도 현재 첨부를 삭제하지 않는다. 공급자별 전송 재개는 실제 지원을 확인한 뒤 제공한다.
-- **행사 사례**는 신청서와 공개 포스터를 함께 등록하고 회원 자격 변경, 첨부 교체와 중단 복구를 확인한다. 이미지 변환만 바꾸면 코덱 검사에 집중하고 외부 저장소 경로가 바뀔 때만 해당 공급자를 확인한다.
+```rust
+let events = Resource::<Event>::new()
+    .name("agenda.events")
+    .api("/api/events/")
+    .attachment(Attachment::new("application", 2, 1024 * 1024,
+        |_, actor| actor.is_some_and(schedule_staff)).label("신청서"))
+    .attachment(Attachment::new("poster", 1, 2 * 1024 * 1024,
+        |_, _| true).label("포스터"));
+```
+
+위 예에서는 **행사를 볼 수 있는 사람**이 포스터를 받는다. 신청서는 그중 `schedule_staff`를 통과한 사람만 목록과 원문을 볼 수 있다. 변경에는 해당 항목의 읽기 권한과 소유 행의 `Action::Edit`이 모두 필요하다. `.allow_write(...)`로 더 좁힐 수 있다. 조직 경로에는 현재 회원 자격도 필요하다. 한 앱에서 같은 저장 테이블의 한 항목을 여러 리소스가 중복 등록할 수 없다.
+
+| 요청 | 결과 |
+| --- | --- |
+| `GET /api/events/{id}/files/` | 현재 `version`과 허용된 `files` 목록을 반환한다. 각 파일에는 `id`, `slot`, `name`, 바이트 수 `size`, 내려받기 주소 `url`이 있다. |
+| `POST /api/events/{id}/files/` | multipart에 `version`과 한 개 이상의 파일을 보낸다. 신청서 두 개는 `application`을 두 번 보내고 포스터는 `poster`로 보낸다. **전송한 항목의 기존 파일을 모두 교체**하고 생략한 항목은 유지한다. 200 응답은 새 버전과 이번에 저장한 파일만 담는다. |
+| `GET /api/events/{id}/files/{file_id}/` | 현재 연결된 파일을 `application/octet-stream`과 `Content-Disposition: attachment`로 내려받는다. 교체된 주소나 숨겨진 파일은 404다. |
+| `DELETE /api/events/{id}/files/{file_id}/?version=2` | 지정한 파일 한 개만 해제한다. 204 응답 후 다음 쓰기 전에 버전을 다시 읽는다. |
+
+API 변경 요청에는 세션, Origin, `X-CSRF-Token`이 필요하다. `.pages()`를 함께 등록하면 기본 상세 화면에서 같은 권한으로 저장과 삭제를 할 수 있다. [HTTP 처리기](../crates/nuages/src/resource/files.rs)는 다운로드 전후에 계정·조직·행·현재 파일을 확인한다. 공개 포스터도 앱을 거쳐 제공하며, 응답은 `private, no-store`와 `nosniff`를 사용한다. 저장 디렉터리나 버킷을 정적 웹 루트로 열지 않는다.
+
+### 예약 안내와 파일 수명
+
+백그라운드 작업은 수신자의 내부 계정 ID와 업무가 커밋됐을 때의 버전을 사용한다. `app.attachments_for(actor.id, AttachmentRef { resource, owner, version, slot, organization })`는 해당 항목의 파일을 반환한다. 한 파일만 지정할 때는 `app.attachment_for(actor.id, reference, file_id)`를 쓴다. 두 메서드는 비동기다. `owner`와 `organization`에는 경로에서 쓰는 키 문자열을 넣고 조직 경로가 없으면 `None`을 쓴다. 계정 비활성화·권한 회수·버전 변경 후에는 이전 작업이 대체 파일을 가져가지 못한다. 이미 보낸 메일의 사본은 회수할 수 없으므로 발송 후에도 권한 회수가 필요하면 앱의 다운로드 링크를 전달한다.
+
+[저장 기록](../crates/nuages/src/attachments/ledger.rs)은 객체 쓰기 전에 임의의 저장 키와 길이·SHA-256을 기록한다. 파일을 모두 준비한 뒤 잠근 행에서 권한과 버전을 다시 확인한다. 연결·이전 파일 해제·소유 행 버전·모델이 요구한 감사(`files.set`, `files.remove`)를 함께 커밋한다. 다른 리소스에서 소유 행을 삭제해도 연결을 해제한다. 버전 충돌은 409이며 기존 파일을 유지한다. `commit_unknown`이면 재전송 전에 목록과 감사를 확인한다.
+
+정리가 지연돼도 커밋한 변경은 유지한다. `Application::cleanup().await` 또는 앱의 `cleanup` 명령으로 만료된 미연결 파일과 삭제 중단 건을 다시 정리한다. 누락된 객체의 삭제는 완료로 간주한다. 길이나 해시가 다른 객체는 제공하거나 지우지 않는다. DB와 저장소는 같은 시점에 백업하고 복원한다.
+
+### 용량과 공급자 선택
+
+- 예제의 한도는 신청서 2개에 각각 1 MiB, 포스터 1개에 2 MiB다. [수신 처리기](../crates/nuages/src/attachments/upload.rs)는 실제 받은 바이트와 개수를 검사한다. 요청 한도는 등록한 개수와 크기의 곱을 합한 값에 multipart 헤더·폼용 64 KiB를 더한다. 용량 초과는 413, 개수 초과·빈 파일·잘못된 이름은 422다. 파일명은 경로 문자를 제외한 UTF-8 255바이트 이내로 받는다. 원본을 변환하지 않으며 MIME이나 확장자로 형식을 보증하지 않는다. 앱이 형식을 제한하려면 `.validate(...)`에서 실제 바이트를 검사한다.
+- 소형 문서용으로 한 요청의 파일을 메모리에 모은다. `FileStorage::local().max_concurrent(4).staging_ttl_secs(3600)`이 기본값이다. 동시에 처리하는 업로드와 다운로드 수를 제한하며 포화 시 503이다. 이 수치는 프로세스 전체 메모리 한도가 아니다. 수신 시간은 `App::read_timeout`으로 정한다. 중단된 쓰기를 회수하는 유예 시간은 저장소의 최장 전송 지연을 감안해 정한다.
+- 기본 저장소는 `.local/files/objects/`이다. 로컬 대표 이미지와 같은 임시 파일 잠금·소유 표식과 조건부 이동을 사용한다. `s3` 기능에서는 `app.file_storage(FileStorage::s3(endpoint, bucket, region, access_key, secret_key)?)`로 [S3 호환 저장소](../crates/nuages/src/attachments/provider.rs)를 선택한다. HTTPS를 사용하며 시험용 루프백 IP에서만 HTTP를 허용한다. 전용 비공개 버킷과 경로 방식 주소, 조건부 PUT, 사용자 메타데이터 보존, 단일 객체 GET·DELETE가 필요하다. PUT 후 다시 읽어 소유 표식과 내용을 검사한다. 결과가 불명확한 PUT은 만료 후 정리한다. 기존 DB에 다른 버킷이나 공급자의 기록이 남으면 시작을 거부한다. 자동 데이터 이전, 공개 서명 URL, 분할 전송 재개는 제공하지 않는다.
+
+[라우터·권한·교체 검사](../crates/nuages/tests/storage/attachments.rs)와 [생성 충돌 검사](../crates/nuages/src/attachments/tests.rs)의 S3 경로는 별도 실행한다. 루프백 시험 서버와 전용 버킷에 `NUAGES_TEST_S3_ENDPOINT`, `NUAGES_TEST_S3_BUCKET`, `NUAGES_TEST_S3_ACCESS_KEY`, `NUAGES_TEST_S3_SECRET_KEY`를 지정한다. 시험 리전은 `us-east-1`이다. 호환 서버 결과를 다른 공급자의 보증으로 확대하지 않는다.
+
+[후속 작업](TASKS.md)에서 `ctx.attachments("instructions").await?`를 호출하면 해당 작업을 만든 리소스·레코드·버전과 현재 사용자의 접근 권한으로 그 항목만 읽는다. 새 버전의 파일로 바꿔 보내거나 원래의 권한을 가정하지 않는다. 서버 DB의 저장 동작은 `./db verify pg mysql --files`로 선택한다.
