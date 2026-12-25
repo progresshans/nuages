@@ -2,7 +2,7 @@
 
 ## 새 프로젝트
 
-[첫 실행](../README.md#run-your-first-app)은 현재 체크아웃에서 CLI를 빌드해 새 프로젝트를 만든다. CLI를 별도 경로에 설치하려면 [설치 명령](../crates/nuages-cli/README.md)을 사용한다. Rust 1.95 이상이 필요하다. 아직 공개 레지스트리에 패키지를 발행하지 않아 생성 앱은 Nuages 선행 소스를 로컬 상대 경로로 참조한다. 팀에서 개발할 때는 앱과 같은 위치 관계에 체크아웃을 두고 버전을 함께 고정한다.
+[첫 실행](../README.md#run-your-first-app)은 현재 체크아웃에서 CLI를 빌드해 새 프로젝트를 만든다. CLI를 별도 경로에 설치하려면 [설치 명령](../crates/nuages-cli/README.md)을 사용한다. Rust 1.95 이상이 필요하다. 공개 레지스트리에는 발행하지 않았다. 팀에서는 [전체 Git 커밋으로 고정](../crates/nuages-cli/README.md#nuages-소스-선택)하거나 로컬 소스를 앱과 같은 위치 관계에 두고 버전을 함께 고정한다. 기존 앱의 소스를 전환하려면 `Cargo.toml`의 `nuages` 항목에서 기존 `default-features`와 기능 목록은 보존하고 `path` 또는 `git`·`rev`·`version`을 변경한다. 변경한 뒤 `cargo check`로 잠금 파일을 갱신하고 두 Nuages 크레이트의 출처와 추가 변경을 확인한다. 별도 빌드가 필요한 경우에는 그 명령으로 대신한다.
 
 기본 구성은 SQLite, HTML, 이미지다. 처음부터 API 전용으로 시작한다면 새 앱에서 다음과 같이 실행한다.
 

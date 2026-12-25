@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -60,8 +62,10 @@ texts are included here. This notice covers the Nuages template only.
         "\
 # Board
 
-This development app uses a relative path to a local Nuages checkout.
-If you move either directory, update the dependency path in Cargo.toml.
+See Cargo.toml for the Nuages source. If it uses a relative path, keep the
+source directory alongside the app or update the path when you move it.
+For a Git dependency, use a reviewed commit compatible with this template.
+Commit the app's Cargo.lock after resolving dependencies.
 Run the following commands from this directory.
 
 ```sh
@@ -116,14 +120,47 @@ fn find_runtime(explicit: Option<&Path>, built: &Path, cwd: &Path) -> io::Result
         None => checkout(built).or_else(|| cwd.ancestors().find_map(checkout)),
     };
     runtime.ok_or_else(|| io::Error::other(
-        "set NUAGES_SOURCE to a Nuages checkout containing the workspace, crates/nuages and crates/nuages-derive",
+        "set NUAGES_SOURCE to a checkout or unpacked bundle containing Cargo.toml, crates/nuages and crates/nuages-derive, or use new <directory> --rev <40-hex-commit>",
     ))?.canonicalize()
 }
 
-fn runtime() -> io::Result<PathBuf> {
-    let explicit = env::var_os("NUAGES_SOURCE").map(PathBuf::from);
-    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    find_runtime(explicit.as_deref(), &built, &env::current_dir()?)
+enum Source {
+    Directory(PathBuf),
+    Revision(String),
+}
+
+impl Source {
+    fn resolve(rev: Option<&OsStr>) -> io::Result<Self> {
+        let explicit = env::var_os("NUAGES_SOURCE").map(PathBuf::from);
+        if let Some(rev) = rev {
+            if explicit.is_some() {
+                return Err(io::Error::other(
+                    "choose either --rev or NUAGES_SOURCE, then retry",
+                ));
+            }
+            let rev = rev.to_str().filter(|s| {
+                s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit())
+            }).ok_or_else(|| io::Error::other(
+                "use the full 40-digit hexadecimal commit ID from the Nuages repository for --rev"
+            ))?;
+            return Ok(Self::Revision(rev.to_ascii_lowercase()));
+        }
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        find_runtime(explicit.as_deref(), &built, &env::current_dir()?).map(Self::Directory)
+    }
+
+    fn dependency(&self, project: &Path) -> io::Result<String> {
+        match self {
+            Self::Directory(source) => {
+                Ok(format!(r#"path = "{}""#, relative_path(project, source)?))
+            }
+            Self::Revision(commit) => Ok(format!(
+                r#"git = "{}", rev = "{commit}", version = "={}""#,
+                env!("CARGO_PKG_REPOSITORY"),
+                env!("CARGO_PKG_VERSION")
+            )),
+        }
+    }
 }
 
 fn check_templates(files: &[(&str, &str)]) -> io::Result<()> {
@@ -198,7 +235,7 @@ fn package_name(project: &Path) -> io::Result<&str> {
     Ok(name)
 }
 
-fn manifest(name: &str, path: &str) -> String {
+fn manifest(name: &str, dependency: &str) -> String {
     format!(
         r#"[package]
 name = "{name}"
@@ -221,7 +258,7 @@ html = ["nuages/html"]
 images = ["nuages/images"]
 
 [dependencies]
-nuages = {{ path = "{path}", default-features = false }}
+nuages = {{ {dependency}, default-features = false }}
 
 [profile.dev]
 debug = "line-tables-only"
@@ -229,10 +266,10 @@ debug = "line-tables-only"
     )
 }
 
-pub(super) fn create(destination: &Path) -> io::Result<()> {
+pub(super) fn create(destination: &Path, revision: Option<&OsStr>) -> io::Result<()> {
     let name = package_name(destination)?;
     check_templates(FILES)?;
-    let source = runtime()?;
+    let source = Source::resolve(revision)?;
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -245,8 +282,8 @@ pub(super) fn create(destination: &Path) -> io::Result<()> {
         .rand_bytes(0)
         .tempdir_in(parent)?;
     let root = project.path();
-    let path = relative_path(&root.canonicalize()?, &source)?;
-    let manifest = manifest(name, &path);
+    let dependency = source.dependency(&root.canonicalize()?)?;
+    let manifest = manifest(name, &dependency);
     for (file, text) in FILES
         .iter()
         .copied()

@@ -63,6 +63,43 @@ fn creates_a_standalone_project_with_a_relative_dependency() {
 }
 
 #[test]
+fn pins_a_reviewed_commit_without_requiring_a_checkout_or_network() {
+    let tmp = tempdir().unwrap();
+    let sha = "ABCDEF1234567890ABCDEF1234567890ABCDEF12";
+    let result = cli(tmp.path())
+        .env("PATH", tmp.path())
+        .args(["new", "site", "--rev", sha])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let manifest = fs::read_to_string(tmp.path().join("site/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"git = "https://github.com/progresshans/nuages""#));
+    assert!(manifest.contains(&format!("rev = \"{}\"", sha.to_ascii_lowercase())));
+    assert!(manifest.contains(&format!("version = \"={}\"", env!("CARGO_PKG_VERSION"))));
+    assert!(!manifest.contains("path ="));
+    for invalid in ["", "main", "ab54f9c", &"X".repeat(40), &format!("{sha}\"")] {
+        let output = cli(tmp.path())
+            .args(["new", "other/site", "--rev", invalid])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("40-digit"));
+    }
+    let output = cli(tmp.path())
+        .env("NUAGES_SOURCE", tmp.path())
+        .args(["new", "other/site", "--rev", sha])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("NUAGES_SOURCE"));
+    assert!(!tmp.path().join("other").exists());
+}
+
+#[test]
 fn refuses_existing_paths_bad_names_and_missing_runtime() {
     let tmp = tempdir().unwrap();
     let board = tmp.path().join("board");

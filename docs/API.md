@@ -24,7 +24,7 @@
 | 작업 대조 | `nuages tasks list`, `nuages tasks history <id>` | 대기·실행·중단 상태와 변경 이력을 확인한다. [중단·재처리·전달 확인](TASKS.md#운영자-복구) |
 | 로컬 유지 관리 | `nuages jobs`, `nuages cleanup` | 준비된 로컬 알림을 처리하거나 미참조 파일을 정리한다. |
 
-이미 적용한 이력은 그대로 두고 새 변경을 별도 파일에 기록한다. `nuages new`는 `NUAGES_SOURCE`로 지정한 로컬 저장소를 사용한다. 지정하지 않으면 CLI를 빌드한 저장소, 현재 디렉터리와 그 상위 디렉터리 순으로 찾는다. 생성 후에는 `Cargo.toml`의 상대 경로로 프레임워크를 참조한다. 앱이나 저장소를 옮기면 이 경로를 확인한다.
+이미 적용한 이력은 그대로 두고 새 변경을 별도 파일에 기록한다. [`nuages new`](../crates/nuages-cli/README.md#nuages-소스-선택)에 `--rev`와 전체 커밋 ID를 넘기면 그 커밋의 Git 의존성을 사용한다. 로컬 소스를 쓸 때는 `NUAGES_SOURCE`로 지정한 디렉터리를 사용한다. 지정하지 않으면 CLI를 빌드한 저장소, 현재 디렉터리와 그 상위 디렉터리 순으로 찾는다. 로컬 방식은 `Cargo.toml`의 상대 경로로 프레임워크를 참조한다. 앱이나 저장소를 옮기면 이 경로를 확인한다.
 
 생성된 앱의 기본 Cargo 기능은 `sqlite`, `html`, `images`다. PostgreSQL이나 MySQL을 쓰려면 해당 기능을 켜고 검증된 TLS 연결용 `DATABASE_URL`을 설정한다. 예를 들어 PostgreSQL은 앱 루트에서 `cargo run --features postgres -- migrations plan`으로 확인하고 `apply`와 `run`에도 같은 기능을 사용한다. Rust 코드에서 직접 프로젝트를 구성할 때는 `App::database_url`이나 `App::database`로 대상을 지정한다.
 
