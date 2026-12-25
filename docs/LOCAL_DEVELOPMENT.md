@@ -5,7 +5,7 @@
 ## 앱을 실행할 때
 
 - 저장소의 `cargo build --locked -p nuages-cli`는 프로젝트 생성 도구를 준비한다. `export PATH="$PWD/target/debug:$PATH"`를 적용하고 `nuages new ../my-board`로 생성한다. CLI가 참조할 소스 위치가 바뀌었다면 생성 시 `NUAGES_SOURCE`에 Nuages 저장소 루트를 지정한다.
-- **생성한 앱 디렉터리**에서 [마이그레이션](API.md#첫-프로젝트에서-사용할-명령)을 만들고 적용한다. 변경 이력인 `migrations/*.json`은 모델과 함께 관리하고 `.local/nuages.sqlite3`, `.local/media/`, `.local/mail/`은 로컬에만 둔다. 기존 이력과 DB가 다르면 시작 단계에서 멈춘다.
+- **생성한 앱 디렉터리**에서 [마이그레이션](API.md#첫-프로젝트에서-사용할-명령)을 만들고 적용한다. 변경 이력인 `migrations/*.json`은 모델과 함께 관리하고 `.local/nuages.sqlite3`, `.local/media/`, `.local/files/`, `.local/mail/`은 로컬에만 둔다. 기존 이력과 DB가 다르면 시작 단계에서 멈춘다.
 - `nuages run`은 `http://127.0.0.1:8000`을 사용한다. 포트를 이미 쓰고 있다면 `NUAGES_BIND=127.0.0.1:0 nuages run`으로 OS가 할당한 주소를 사용한다. `NUAGES_ORIGIN`을 설정하면 그 출처가 `App::origin`과 로컬 기본값보다 우선한다. 프록시를 쓸 때는 브라우저가 보는 출처와 Host를 맞춘다. [React와 Vite](../examples/react/README.md)
 - 프레임워크 작업은 **이 저장소 루트**에서 [관련 검사](DELIVERY.md#변경별-검사-고르기)만 실행한다. Board 통합 테스트가 각자 임시 SQLite 파일을 준비한다. 앱의 CLI는 `DATABASE_URL`이 설정돼 있으면 해당 DB를 사용한다. 로컬 파일을 쓰려면 먼저 다른 프로젝트의 설정이 남아 있지 않은지 확인한다.
 - 별도 앱을 생성하지 않고 예제를 확인하려면 `examples/board`에서 `cargo run --locked -- migrations make`, `cargo run --locked -- migrations apply`, `cargo run --locked -- run`을 사용한다. 이때 예제 아래에 변경 이력이 생긴다. 테스트용으로만 만든 이력은 프로젝트 변경에 섞지 않는다.
