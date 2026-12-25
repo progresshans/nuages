@@ -150,7 +150,7 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 | 목적 | 읽을 문서 |
 | --- | --- |
-| 지원 환경과 후보 검토 결과 | [배포 검토](docs/RELEASE.md) · [기동과 복구](docs/OPERATIONS.md) |
+| 지원 환경과 후보 검토 결과 | [버전과 호환성](docs/SUPPORT.md) · [배포 검토](docs/RELEASE.md) · [기동과 복구](docs/OPERATIONS.md) |
 | 보안 문제와 의존성 | [비공개 제보 안내](SECURITY.md) · [의존성 공지와 라이선스](docs/DEPENDENCIES.md) |
 | 현재 범위와 범용 풀스택의 완성 기준 | [제품 결정](docs/DECISIONS.md) |
 | 개발 준비와 서버 DB 선택, 테스트 명령 | [로컬 개발 환경](docs/LOCAL_DEVELOPMENT.md) |
