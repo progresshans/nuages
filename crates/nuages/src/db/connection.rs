@@ -753,15 +753,15 @@ impl Pool {
         Ok(match self {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(p, metrics) => Conn::Sqlite(Lease::Connection(
-                metrics.database().measure(p.acquire()).await?,
+                metrics.database().start().finish(p.acquire().await)?,
             )),
             #[cfg(feature = "postgres")]
             Self::Postgres(p, metrics) => Conn::Postgres(Lease::Connection(
-                metrics.database().measure(p.acquire()).await?,
+                metrics.database().start().finish(p.acquire().await)?,
             )),
             #[cfg(feature = "mysql")]
             Self::MySql(p, metrics) => Conn::MySql(Lease::Connection(
-                metrics.database().measure(p.acquire()).await?,
+                metrics.database().start().finish(p.acquire().await)?,
             )),
         })
     }
@@ -781,17 +781,17 @@ impl Pool {
             Ok::<_, sqlx::Error>(match self {
                 #[cfg(feature = "sqlite")]
                 Self::Sqlite(p, metrics) => Conn::Sqlite(Lease::Transaction(
-                    metrics.database().measure(p.acquire()).await?,
+                    metrics.database().start().finish(p.acquire().await)?,
                     TransactionState::new(deadline),
                 )),
                 #[cfg(feature = "postgres")]
                 Self::Postgres(p, metrics) => Conn::Postgres(Lease::Transaction(
-                    metrics.database().measure(p.acquire()).await?,
+                    metrics.database().start().finish(p.acquire().await)?,
                     TransactionState::new(deadline),
                 )),
                 #[cfg(feature = "mysql")]
                 Self::MySql(p, metrics) => Conn::MySql(Lease::Transaction(
-                    metrics.database().measure(p.acquire()).await?,
+                    metrics.database().start().finish(p.acquire().await)?,
                     TransactionState::new(deadline),
                 )),
             })

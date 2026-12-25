@@ -342,7 +342,7 @@ impl Mailer {
     /// this future while it is in progress may leave acceptance unknown.
     pub async fn send(&self, mail: Mail) -> std::result::Result<(), DeliveryError> {
         let c = &self.deliveries;
-        let result = c.activity.measure(self.submit(mail)).await;
+        let result = c.activity.start().finish(self.submit(mail).await);
         let counter = match result {
             Ok(()) => &c.accepted,
             Err(DeliveryError::Temporary) => &c.temporary,

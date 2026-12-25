@@ -305,8 +305,8 @@ impl Files {
         self.pool
             .metrics()
             .cleanup()
-            .measure(self.collect_retired(only))
-            .await
+            .start()
+            .finish(self.collect_retired(only).await)
     }
 
     async fn collect_retired(&self, only: Option<(&str, &str)>) -> Result<usize> {

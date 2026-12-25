@@ -207,8 +207,8 @@ impl Media {
         self.pool
             .metrics()
             .cleanup()
-            .measure(self.collect_retired())
-            .await
+            .start()
+            .finish(self.collect_retired().await)
     }
 
     async fn collect_retired(&self) -> Result<usize> {

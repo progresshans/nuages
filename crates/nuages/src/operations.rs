@@ -70,30 +70,37 @@ impl Activity {
         }
     }
 
-    pub(crate) async fn measure<T, E>(
-        &self,
-        call: impl Future<Output = std::result::Result<T, E>>,
-    ) -> std::result::Result<T, E> {
+    // Hold just the counters and the clock across an await. Wrapping each
+    // SQLx future in another async function inflates deeply nested callers.
+    pub(crate) fn start(&self) -> Pending<'_> {
         self.attempts.fetch_add(1, Relaxed);
         self.pending.fetch_add(1, Relaxed);
-        let mut pending = Pending {
+        Pending {
             activity: self,
             start: Instant::now(),
             finished: false,
-        };
-        let result = call.await;
-        if result.is_err() {
-            self.failures.fetch_add(1, Relaxed);
         }
-        pending.finished = true;
-        result
     }
 }
 
-struct Pending<'a> {
+#[must_use]
+pub(crate) struct Pending<'a> {
     activity: &'a Activity,
     start: Instant,
     finished: bool,
+}
+
+impl Pending<'_> {
+    pub(crate) fn finish<T, E>(
+        mut self,
+        result: std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        if result.is_err() {
+            self.activity.failures.fetch_add(1, Relaxed);
+        }
+        self.finished = true;
+        result
+    }
 }
 
 impl Drop for Pending<'_> {
