@@ -7,12 +7,20 @@ use crate::{
 };
 use std::{fs, path::Path};
 
+#[derive(Model)]
+#[model(name = "stock.Owner", table = "id_owner")]
+struct Owner {
+    id: Key<Self>,
+}
+
 macro_rules! catalog {
     ($model:ident, $sale:ident, $label:literal, $table:literal, $length:literal) => {
         #[derive(Model)]
-        #[model(name=$label, table=$table, unique(parent, slot), index(sold), check(sold <= capacity))]
+        #[model(name=$label, table=$table, scope=owner, unique(owner, parent, slot), index(sold), check(sold <= capacity))]
         struct $model {
             id: Key<Self>,
+            #[column(on_delete = Restrict)]
+            owner: Ref<Owner>,
             #[column(unique, max_len = 16)]
             sku: String,
             #[column(max_len = $length)]
@@ -26,9 +34,11 @@ macro_rules! catalog {
         }
 
         #[derive(Model)]
-        #[model(name = "stock.Sale", table = "id_sale")]
+        #[model(name = "stock.Sale", table = "id_sale", scope=owner)]
         struct $sale {
             id: Key<Self>,
+            #[column(on_delete = Restrict)]
+            owner: Ref<Owner>,
             #[column(on_delete = Restrict)]
             product: Ref<$model>,
         }
@@ -42,7 +52,10 @@ catalog!(Entry, Sale, "stock.Entry", "id_entry", 20);
 catalog!(Changed, ChangedSale, "stock.Entry", "id_entry", 40);
 
 fn history<M: Model, S: Model>(path: &Path) -> Migrations {
-    Migrations::new(path).model::<M>().model::<S>()
+    Migrations::new(path)
+        .model::<Owner>()
+        .model::<M>()
+        .model::<S>()
 }
 
 #[test]
@@ -135,19 +148,27 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
     let first = old.make()?.unwrap();
     let bytes = fs::read(&first)?;
     pool.migrate(&old, "apply").await?;
+    for _ in 0..2 {
+        db::query(match pool.dialect() {
+            Dialect::MySql => "INSERT INTO id_owner () VALUES ()",
+            _ => "INSERT INTO id_owner DEFAULT VALUES",
+        })
+        .execute(pool)
+        .await?;
+    }
     db::query(
-        "INSERT INTO id_item(sku,title,slot,capacity,sold)
-               VALUES ('root','Pen',1,20,5)",
+        "INSERT INTO id_item(owner_id,sku,title,slot,capacity,sold)
+               VALUES (1,'root','Pen',1,20,5)",
     )
     .execute(pool)
     .await?;
     db::query(
-        "INSERT INTO id_item(sku,title,parent_id,slot,capacity,sold)
-               VALUES ('blue','파랑',1,2,8,3), ('retired','Red',1,3,2,0)",
+        "INSERT INTO id_item(owner_id,sku,title,parent_id,slot,capacity,sold)
+               VALUES (1,'blue','파랑',1,2,8,3), (1,'retired','Red',1,3,2,0)",
     )
     .execute(pool)
     .await?;
-    db::query("INSERT INTO id_sale(product_id) VALUES (2)")
+    db::query("INSERT INTO id_sale(owner_id,product_id) VALUES (1,2)")
         .execute(pool)
         .await?;
     db::query("DELETE FROM id_item WHERE id=3")
@@ -198,8 +219,8 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
     // Probe the next allocation before duplicate checks. A deleted id must
     // stay retired, even on engines where failed inserts consume identities.
     db::query(
-        "INSERT INTO id_entry(sku,title,parent_id,slot,capacity,sold)
-               VALUES ('new','Green',1,3,10,0)",
+        "INSERT INTO id_entry(owner_id,sku,title,parent_id,slot,capacity,sold)
+               VALUES (1,'new','Green',1,3,10,0)",
     )
     .execute(pool)
     .await?;
@@ -212,6 +233,7 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
         "UPDATE id_entry SET title='123456789012345678901' WHERE id=2",
         "UPDATE id_entry SET parent_id=999 WHERE id=2",
         "UPDATE id_sale SET product_id=999",
+        "UPDATE id_sale SET owner_id=2",
         "DELETE FROM id_entry WHERE id=2",
     ] {
         assert!(

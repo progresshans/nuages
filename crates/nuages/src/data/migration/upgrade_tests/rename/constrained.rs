@@ -1,5 +1,6 @@
 //! The same history must keep the inline constraint, the order of both
 //! renamed index members, an explicit scoped FK index and an implicit UUID FK.
+use crate::data::migration::{Table, composite};
 use crate::{
     App, Error, Result,
     data::{Key, Model, Ref, Upgrade, UuidKey, UuidRef, migration::Migrations},
@@ -178,9 +179,9 @@ async fn verify(pool: &Pool, highest: i64) -> Result<()> {
             .fetch_one(pool)
             .await?;
     assert_eq!(row, (1, "A-1".into(), "기존".into(), 1, BATCH.into()));
-    let table = super::super::super::Table::from_model::<Item>()?;
+    let table = Table::from_model::<Item>()?;
     for key in [["owner_id", "rack_id"], ["title", "sku"]] {
-        super::super::super::composite::verify_index(pool, &table, &key).await?;
+        composite::verify_index(pool, &table, &key).await?;
     }
     if pool.dialect() == db::Dialect::MySql {
         crate::data::migration::key_tests::verify_index(pool, "rename_item", "shipment_id", true)
