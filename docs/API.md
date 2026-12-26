@@ -384,6 +384,32 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 
 입력용 타입, `Filter::related`와 [열 선택·JOIN·묶음 조회](MODELS.md#관계별-읽기와-페이지), 저장 전용 트랜잭션은 [모델과 쿼리](MODELS.md) 및 [Tag 예제](../crates/nuages/tests/storage/tag_app.rs)를 참고한다. 웹에 등록했거나 필수 감사가 있는 모델은 저장 전용 트랜잭션의 대상에서 제외한다.
 
+### 등록한 리소스를 보고서에서 읽기
+
+모델에 API나 관리자 화면을 붙인 뒤에도 같은 DB에서 조회할 수 있다. 기존 `ListView`는 `ctx.objects()`를 계속 쓴다. 다른 업무와 같은 트랜잭션에서 읽을 때는 [등록된 리소스](../crates/nuages/src/resource/report.rs)를 **앱 코드가 고른다**. 경로 이름인 `items_list`와 리소스 이름인 `catalog.items`를 구분한다.
+
+```rust
+// 공개 목록을 읽는 로컬 보고서. 기존 Application을 사용한다.
+let mut tx = app.snapshot().await?;
+let total = tx.resource::<Item>("catalog.items")?.count().await?;
+let first = tx.resource::<Item>("catalog.items")?.page(1).await?;
+tx.commit().await?;
+
+// 사용자의 권한을 확인하고 같은 시점의 재고를 읽는 서비스.
+// App::commands()와 계정을 등록한 앱의 인증된 핸들러 안에서 실행한다.
+let mut report = ctx.snapshot().await?;
+let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
+let items = report.resource::<Item>("inventory.items")?
+    .filter(low)
+    .page(1)
+    .await?;
+report.commit().await?;
+```
+
+- `get(id)`는 상세 JSON, `page(n)`는 `items`, `page`, `has_next`를 갖는 JSON, `count()`는 허용된 행 수를 반환한다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
+- 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 페이지와 집계에서 그 행을 함께 제외한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
+- [기존 저장소를 API와 함께 쓰는 사례](../crates/nuages/tests/storage/resource_reads.rs)는 이력 변경 없이 옮긴다. 앱이 받는 요청과 로컬 조회의 주체 구분은 [서비스 권한](SECURITY.md#서비스의-읽기와-쓰기)을 따른다.
+
 ### 등록된 모델로 공개 안내 만들기
 
 [Agenda 앱](../examples/agenda/src/lib.rs)은 `Resource::view`로 `Route::list`와 `Route::list_page`를 등록한다. 두 핸들러 모두 `ListView<Event>`를 받는다. `ctx.param("slug")?`와 `ctx.query::<&str>("q")?`를 읽어 `ctx.objects()`에 조건을 추가한다. [공개 경로 선언](WEB.md#p6-공개-경로와-입력-선언)은 로그인 필요 여부만 바꾸며 행·필드 조건을 제거하지 않는다.

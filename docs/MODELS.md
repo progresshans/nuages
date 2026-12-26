@@ -62,7 +62,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 
 `Model`을 다른 이름으로 가져올 수 있고 Cargo 의존성 별칭도 해석한다. [Tag 테스트](../crates/nuages/tests/storage/tag_app.rs)는 `Model as Record`로 가져온 매크로와 `#[model]`의 `crate = "cloud"` 옵션으로 직접 지정한 런타임 경로를 함께 사용한다.
 
-[`Transaction`](../crates/nuages/src/data/transaction.rs)은 앱에 등록한 저장 전용 모델만 다룬다. HTTP 리소스에 연결했거나 필수 감사를 선언한 모델은 중첩된 관계 존재 조건에서도 직접 조회할 수 없다. 게시판의 변경은 [권한과 감사를 적용하는 리소스 명령](../crates/nuages/src/resource/command.rs)을 거친다.
+[`Transaction`](../crates/nuages/src/data/transaction.rs)의 직접 조회와 쓰기는 저장 전용 모델에 사용한다. 등록한 화면의 허용 범위로 조회하려면 [리소스 이름으로 조회](API.md#등록한-리소스를-보고서에서-읽기)한다. HTTP 리소스에 연결했거나 필수 감사를 선언한 모델은 중첩된 관계 존재 조건에서도 직접 조회할 수 없다. 게시판의 변경은 [권한과 감사를 적용하는 리소스 명령](../crates/nuages/src/resource/command.rs)을 거친다.
 
 ## 2. 모델 키와 관계
 

@@ -1,6 +1,6 @@
 //! Read a mounted resource on the caller's connection. This does not construct
 //! an HTTP request and never hands a caller the unprojected model.
-use super::{Field, Filter, Model, Policy, Query, Resource, listing::Inputs};
+use super::{Field, Filter, Policy, Query, Resource, listing::Inputs};
 use crate::{Error, Result, auth::Actor, data::Transaction};
 use serde_json::Value;
 use std::sync::Arc;
