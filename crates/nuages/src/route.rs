@@ -221,6 +221,7 @@ impl<V: 'static> Route<V> {
         registry.endpoints.push(Endpoint {
             path: self.path,
             name: self.name,
+            namespace: None,
             resource_key: None,
             format,
             method: self.contract.method.clone(),

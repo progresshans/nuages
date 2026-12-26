@@ -325,3 +325,89 @@ fn ambiguous_arguments_and_public_writes_are_rejected_during_registration() -> R
     }
     Ok(())
 }
+
+#[derive(Model)]
+#[model(name = "catalog.Item", table = "catalog_item")]
+#[schema(fields(id, title, page))]
+struct Item {
+    id: Key<Self>,
+    title: String,
+    page: bool,
+}
+
+impl Policy for Item {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+}
+
+fn items(name: &'static str) -> Resource<Item> {
+    Resource::new().name(name).read_only()
+}
+
+#[tokio::test]
+async fn generated_route_names_preserve_namespaces_and_unique_operation_ids() -> Result<()> {
+    let links = Route::get(
+        "links",
+        "/links/",
+        || json!({"type":"array"}),
+        |ctx: Context| async move {
+            ctx.json([
+                ctx.url_for("catalog.v1.items_list", &[])?,
+                ctx.url_for("catalog.v2.items_detail", &[("id", "2")])?,
+                ctx.url_for("board.articles_list", &[])?,
+                ctx.url_for("articles_list", &[])?,
+                ctx.url_for("items_list", &[]).unwrap_or_default(),
+            ])
+        },
+    )
+    .public();
+    let site = App::new("Inventory")
+        .mount(items("catalog.v2.items").api("/v2/"))
+        .mount(items("board.articles").api("/articles/"))
+        .mount(items("catalog.v1.items").api("/v1/"))
+        .route(links);
+    let (_root, app) = start(site).await?;
+    let mut guest = app.client();
+    assert_eq!(
+        guest.get("/links/").await?.expect_status(200).json()?,
+        json!(["/v1/", "/v2/2/", "/articles/", "/articles/", ""])
+    );
+    let spec = guest
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    for (base, id) in [
+        ("/v1/", "catalog.v1.items_list"),
+        ("/v2/", "catalog.v2.items_list"),
+        ("/articles/", "articles_list"),
+    ] {
+        assert_eq!(spec["paths"][base]["get"]["operationId"], id);
+        guest.get(base).await?.expect_status(200);
+    }
+    app.close().await;
+    Ok(())
+}
+
+#[test]
+fn explicit_routes_cannot_shadow_qualified_names_or_claim_legacy_links() -> Result<()> {
+    let root = tempdir()?;
+    for name in ["catalog.items_list", "items_list"] {
+        let duplicate = Route::get(
+            name,
+            "/other/",
+            || json!({"type":"string"}),
+            |ctx: Context| async move { ctx.json("text") },
+        )
+        .public();
+        let result = App::new("Catalog")
+            .mount(items("catalog.items").api("/items/"))
+            .route(duplicate)
+            .project(root.path());
+        assert!(
+            matches!(result, Err(Error::Schema(msg)) if msg.contains("/other/") && msg.contains("/items/"))
+        );
+    }
+    Ok(())
+}

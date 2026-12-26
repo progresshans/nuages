@@ -334,18 +334,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
     }
 
+    /// Dotted names qualify each generated route, e.g. `catalog.items_list`.
+    /// Mount a separate resource for each API version.
     pub fn name(mut self, name: &'static str) -> Self {
         self.name = name;
         self
     }
+    /// Set or replace the HTML base path.
     pub fn pages(mut self, base: &str) -> Self {
         self.pages = Some(base.to_owned());
         self
     }
+    /// Set or replace the JSON base path. This does not add another mount.
     pub fn api(mut self, base: &str) -> Self {
         self.api = Some(base.to_owned());
         self
     }
+    /// Set or replace the admin configuration.
     pub fn admin(mut self, admin: Admin<M>) -> Self {
         self.admin = Some(admin);
         self
@@ -496,7 +501,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if embedded && !self.attachments.is_empty() {
             return Err(fail("nested projections cannot register file attachments"));
         }
-        if self.name.is_empty()
+        if self.name.split('.').any(str::is_empty)
             || !self
                 .name
                 .bytes()
@@ -686,8 +691,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let bound = resource.clone();
             route.bind(registry, move |ctx| ListView::new(ctx, bound.clone()))?;
         }
+        // Only generated routes inherit a namespace. Explicit service names,
+        // including views of this resource, have already been registered.
+        let first = registry.endpoints.len();
         resource.register_admin_pages(registry)?;
         resource.register_routes(registry)?;
+        for ep in &mut registry.endpoints[first..] {
+            ep.namespace = resource.namespace();
+        }
         Ok(resource)
     }
 }

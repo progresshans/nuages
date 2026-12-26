@@ -627,7 +627,7 @@ impl App {
                 .map(|(tag, _)| tag)
                 .filter(|t| !matches!(*t, "ko" | "en")),
         );
-        reg.catalog.index(&reg.endpoints)?;
+        reg.catalog.index(&mut reg.endpoints)?;
         reg.cors.validate(&reg.endpoints)?;
         let api = spec::document(
             &self.title,

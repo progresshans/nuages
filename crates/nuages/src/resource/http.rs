@@ -37,6 +37,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.name.rsplit('.').next().unwrap_or(self.name)
     }
 
+    pub(super) fn namespace(&self) -> Option<&'static str> {
+        self.name.rsplit_once('.').map(|(namespace, _)| namespace)
+    }
+
     pub(super) fn register_routes(self: &Arc<Self>, registry: &mut Registry) -> Result<()> {
         use BodyKind::{Empty, Form, Json, Selection};
         use Method as H;
@@ -388,6 +392,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         name: &str,
         args: &[(&str, &str)],
     ) -> Result<String> {
+        // Never rely on a shorthand. A second mount can own the same suffix.
+        let qualified = self.namespace().map(|ns| format!("{ns}.{name}"));
+        let name = qualified.as_deref().unwrap_or(name);
         if self.organization_kind().is_none() {
             return ctx.url_for(name, args);
         }

@@ -49,6 +49,7 @@ pub(crate) struct Endpoint {
     pub path: String,
     pub method: Method,
     pub name: String,
+    pub namespace: Option<&'static str>,
     pub resource_key: Option<ResourceKeys>,
     pub spec: Option<Operation>,
     pub format: Format,
@@ -140,6 +141,7 @@ impl Endpoint {
             path: path.into(),
             method,
             name: name.into(),
+            namespace: None,
             resource_key: None,
             spec,
             format,
@@ -187,7 +189,7 @@ fn route_shape(path: &str) -> Result<String> {
 #[derive(Default)]
 pub(crate) struct Catalog {
     pub(crate) languages: Vec<&'static str>,
-    paths: BTreeMap<String, NamedPath>,
+    paths: BTreeMap<String, Arc<NamedPath>>,
 }
 
 struct NamedPath {
@@ -204,27 +206,53 @@ impl Catalog {
             .find(|l| l.eq_ignore_ascii_case(tag))
     }
 
-    pub(crate) fn index(&mut self, endpoints: &[Endpoint]) -> Result<()> {
+    pub(crate) fn index(&mut self, endpoints: &mut [Endpoint]) -> Result<()> {
+        // Resolve names after API-only filtering. Keep existing operation IDs
+        // if unambiguous, independently of mount order. Only generated names
+        // can acquire a namespace; never silently retarget an explicit name.
+        let mut seen = BTreeMap::new();
+        let mut shared = BTreeSet::new();
+        for ep in endpoints.iter() {
+            if let Some(other) = seen.insert(&ep.name, ep) {
+                if other.namespace.is_none() || ep.namespace.is_none() {
+                    return Err(Error::Schema(format!(
+                        "route name {} conflicts at {} and {}. Give both resources a namespace or rename the explicit route",
+                        ep.name, other.path, ep.path
+                    )));
+                }
+                shared.insert(ep.name.clone());
+            }
+        }
         let mut shapes = BTreeMap::new();
         let mut registered = BTreeMap::new();
         for ep in endpoints {
-            if self
-                .paths
-                .insert(
-                    ep.name.clone(),
-                    NamedPath {
-                        pattern: ep.path.clone(),
-                        service: ep.service().cloned(),
-                        resource_key: ep.resource_key,
-                    },
-                )
-                .is_some()
-                || ep.name.is_empty()
-            {
-                return Err(Error::Schema(format!(
-                    "duplicate or empty route name {}",
-                    ep.name
-                )));
+            let path = Arc::new(NamedPath {
+                pattern: ep.path.clone(),
+                service: ep.service().cloned(),
+                resource_key: ep.resource_key,
+            });
+            let mut add = |name: &str| {
+                if name.is_empty() {
+                    return Err(Error::Schema(format!("empty route name for {}", ep.path)));
+                }
+                if let Some(other) = self.paths.insert(name.to_owned(), path.clone()) {
+                    return Err(Error::Schema(format!(
+                        "duplicate route name {name} for {} and {}",
+                        other.pattern, ep.path
+                    )));
+                }
+                Ok(())
+            };
+            if let Some(ns) = ep.namespace {
+                let full = format!("{ns}.{}", ep.name);
+                add(&full)?;
+                if shared.contains(&ep.name) {
+                    ep.name = full;
+                } else {
+                    add(&ep.name)?;
+                }
+            } else {
+                add(&ep.name)?;
             }
             let shape = route_shape(&ep.path)?;
             if let Some(other) = shapes.insert(shape, &ep.path)
