@@ -74,7 +74,8 @@ pub mod prelude {
         BackfillStatus, BackfillStep, Change, Column, ColumnChange, Compare, CursorKey, CursorPage,
         Entity, Field, Filter, HasColumns, Key, Kind, MigrationChange, MigrationPreview,
         Migrations, Model, ObjectId, Order, Page, Query, Ranked, Ranking, ReadSchema, RecordKey,
-        Ref, Revision, SqlPreview, Transaction, Upgrade, UuidKey, UuidRef, ValueExpr, schema,
+        Ref, Revision, Rows, SqlPreview, Transaction, Upgrade, UuidKey, UuidRef, ValueExpr,
+        WindowRow, schema,
     };
     pub use crate::data::{
         DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,

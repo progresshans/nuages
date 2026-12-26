@@ -5,6 +5,9 @@ use super::{
 };
 use crate::{Error, Result, data::Transaction};
 
+mod frames;
+pub use frames::{Rows, WindowExpr, WindowFunctions, WindowRow, WindowRows};
+
 /// RowNumber breaks ties by primary key. Rank and DenseRank preserve peers
 /// unless the caller explicitly includes the key in the ordering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

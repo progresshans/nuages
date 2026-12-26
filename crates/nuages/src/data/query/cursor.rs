@@ -1,10 +1,13 @@
 //! Forward-only keyset pagination. A cursor captures the last sort tuple,
 //! not the whole result set or a connection. Every call reapplies the query.
 use super::{
-    Field, Json, Kind, Model, Query, Scalar, SortDirection, Sql, bind, decode_window, ident,
-    registered, scalar,
+    Dialect, Field, Json, Kind, Model, Projected, Projection, Query, Row, Scalar, SortDirection,
+    Sql, bind, decode_window, ident, registered, relations::bind_limit, scalar,
 };
-use crate::{Error, Result, data::Transaction};
+use crate::{
+    Error, Result,
+    data::{ColumnReader, SqlPreview, Transaction},
+};
 use hmac::{Hmac, KeyInit, Mac};
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
@@ -98,8 +101,8 @@ fn signer<M: Model>(
     Ok(mac)
 }
 
-fn encode<M: Model>(mut mac: Signer, fields: &[Sort], row: &M) -> Result<String> {
-    let data = serde_json::to_vec(&fields.iter().map(|(f, _)| row.value(f)).collect::<Vec<_>>())?;
+fn encode(mut mac: Signer, values: Vec<Json>) -> Result<String> {
+    let data = serde_json::to_vec(&values)?;
     mac.update(&data);
     Ok(format!(
         "{}.{}",
@@ -158,6 +161,29 @@ fn seek(sql: &mut Sql, fields: &[Sort], values: &[Scalar]) -> Result<()> {
     Ok(())
 }
 
+fn position<M: Model>(
+    query: &Query<M>,
+    fields: &[Sort],
+    sql: &mut Sql,
+    dialect: Dialect,
+    key: &CursorKey,
+    after: Option<&str>,
+    size: u32,
+) -> Result<Signer> {
+    let mac = signer(key, query, sql, fields)?;
+    if let Some(token) = after {
+        let values = decode(mac.clone(), fields, token)?;
+        sql.push(" AND ");
+        seek(sql, fields, &values)?;
+    }
+    query.order(sql, dialect)?;
+    sql.push(" LIMIT ").push_bind(i64::from(size) + 1);
+    if sql.bind_count() > bind_limit(dialect) {
+        return Err(Error::Invalid("query parameter limit"));
+    }
+    Ok(mac)
+}
+
 impl Transaction {
     /// Read a page after an authenticated position. The ordering is extended
     /// with the primary key if necessary. A cursor can outlive its last row.
@@ -176,20 +202,88 @@ impl Transaction {
         let conn = self.connection_mut();
         let dialect = conn.dialect();
         let mut sql = query.select(dialect, "SELECT q0.*")?;
-        let mac = signer(key, &query, &sql, &fields)?;
-        if let Some(token) = after {
-            let values = decode(mac.clone(), &fields, token)?;
-            sql.push(" AND ");
-            seek(&mut sql, &fields, &values)?;
-        }
-        query.order(&mut sql, dialect)?;
-        sql.push(" LIMIT ").push_bind(i64::from(size) + 1);
+        let mac = position(&query, &fields, &mut sql, dialect, key, after, size)?;
         let (items, has_next) = decode_window(sql.fetch_all(conn).await?, size, M::decode)?;
         let next = if has_next {
-            Some(encode(mac, &fields, items.last().ok_or(Error::Internal)?)?)
+            let row = items.last().ok_or(Error::Internal)?;
+            Some(encode(
+                mac,
+                fields.iter().map(|(f, _)| row.value(f)).collect(),
+            )?)
         } else {
             None
         };
+        Ok(CursorPage { items, next })
+    }
+}
+
+pub(super) struct CursorColumns {
+    pub(super) sql: Sql,
+    pub(super) names: Vec<String>,
+    pub(super) readers: Vec<(ColumnReader, String)>,
+}
+
+impl<M: Model, S: Projected<M>> Projection<'_, M, S> {
+    fn cursor_plan(
+        &self,
+        tx: &mut Transaction,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<(CursorColumns, Signer)> {
+        if size == 0 {
+            return Err(Error::Invalid("page"));
+        }
+        let query = tx.prepare(self.query)?;
+        let fields = order(&query)?;
+        let dialect = tx.connection_mut().dialect();
+        let mut columns = self.cursor_columns(&query, dialect, fields.iter().map(|(f, _)| *f))?;
+        let mac = position(&query, &fields, &mut columns.sql, dialect, key, after, size)?;
+        Ok((columns, mac))
+    }
+
+    /// Inspect the projection and necessary cursor keys, without reading rows.
+    pub fn preview_cursor(
+        &self,
+        tx: &mut Transaction,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<SqlPreview> {
+        let (columns, _) = self.cursor_plan(tx, key, after, size)?;
+        Ok(SqlPreview {
+            bind_count: columns.sql.bind_count(),
+            sql: columns.sql.preview_sql(tx.connection_mut().dialect())?,
+        })
+    }
+
+    /// Page over the base query's order. Only the projection and required
+    /// visible sort keys are read. The token is bound to this selection.
+    pub async fn cursor_page(
+        &self,
+        tx: &mut Transaction,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<CursorPage<S::Output>> {
+        let (columns, mac) = self.cursor_plan(tx, key, after, size)?;
+        let rows = columns.sql.fetch_all(tx.connection_mut()).await?;
+        let more = rows.len() > size as usize;
+        let mut items = Vec::with_capacity(rows.len().min(size as usize));
+        let mut next = None;
+        for raw in rows.into_iter().take(size as usize) {
+            let row = Row(raw);
+            items.push(S::decode(&row, &mut columns.names.iter())?);
+            if more && items.len() == size as usize {
+                let values = columns
+                    .readers
+                    .iter()
+                    .map(|(read, name)| read(&row, name))
+                    .collect::<Result<_>>()?;
+                next = Some(encode(mac, values)?);
+                break;
+            }
+        }
         Ok(CursorPage { items, next })
     }
 }

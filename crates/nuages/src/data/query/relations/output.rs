@@ -2,6 +2,7 @@
 //! it would turn every distinct tuple back into a set of individual rows.
 use super::super::{Marker, Order, ValueExpr};
 use super::*;
+use crate::data::SqlPreview;
 use std::marker::PhantomData;
 
 /// One column, expression or tuple for projections and group keys.
@@ -30,6 +31,59 @@ struct Slot {
 }
 
 impl Outputs {
+    fn columns<M: Model, S: Projected<M>>(
+        selection: &S,
+        dialect: Dialect,
+        distinct: bool,
+    ) -> Result<Self> {
+        let mut out = Self {
+            sql: db::query(if distinct {
+                "SELECT * FROM (SELECT DISTINCT "
+            } else {
+                "SELECT "
+            }),
+            dialect,
+            names: vec![],
+            slots: vec![],
+            prefix: "p",
+        };
+        selection.write(&mut out)?;
+        Ok(out)
+    }
+
+    fn source<M: Model>(&mut self, query: &Query<M>) -> Result<()> {
+        self.sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        query.predicates(&mut self.sql, self.dialect)
+    }
+
+    fn check_binds(&self) -> Result<()> {
+        if self.sql.bind_count() > bind_limit(self.dialect) {
+            return Err(Error::Invalid("query parameter limit"));
+        }
+        Ok(())
+    }
+
+    fn preview(self) -> Result<SqlPreview> {
+        Ok(SqlPreview {
+            bind_count: self.sql.bind_count(),
+            sql: self.sql.preview_sql(self.dialect)?,
+        })
+    }
+
+    async fn stream<M: Model, S: Projected<M>, F: Future<Output = Result<()>>>(
+        self,
+        tx: &mut Transaction,
+        visit: impl FnMut(S::Output) -> F,
+    ) -> Result<u64> {
+        self.sql
+            .stream(
+                tx.connection_mut(),
+                |row| S::decode(&Row(row), &mut self.names.iter()),
+                visit,
+            )
+            .await
+    }
+
     fn start(&mut self) {
         if !self.names.is_empty() {
             self.sql.push(", ");
@@ -316,6 +370,23 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         self.read(tx, number, size, &Options::default()).await
     }
 
+    /// Decode only the selected values, awaiting each visitor before advancing.
+    /// Cancellation and visitor errors follow [Transaction::stream].
+    pub async fn stream<F: Future<Output = Result<()>>>(
+        &self,
+        tx: &mut Transaction,
+        visit: impl FnMut(S::Output) -> F,
+    ) -> Result<u64> {
+        self.plan(tx, &Options::default(), None)?
+            .stream::<M, S, _>(tx, visit)
+            .await
+    }
+
+    /// Inspect the selected columns and placeholders without executing the read.
+    pub fn preview_stream(&self, tx: &mut Transaction) -> Result<SqlPreview> {
+        self.plan(tx, &Options::default(), None)?.preview()
+    }
+
     async fn read(
         &self,
         tx: &mut Transaction,
@@ -327,42 +398,104 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         if let Some(top) = options.limit {
             limit = limit.min((i64::from(top) - offset).max(0));
         }
+        let out = self.plan(tx, options, Some((limit, offset)))?;
+        decode_page(
+            out.sql.fetch_all(tx.connection_mut()).await?,
+            number,
+            size,
+            |row| S::decode(row, &mut out.names.iter()),
+        )
+    }
+
+    fn plan(
+        &self,
+        tx: &mut Transaction,
+        options: &Options<M>,
+        page: Option<(i64, i64)>,
+    ) -> Result<Outputs> {
         let query = tx.prepare(self.query)?;
-        let conn = tx.connection_mut();
-        let dialect = conn.dialect();
-        let mut out = Outputs {
-            sql: db::query(if options.distinct {
-                "SELECT * FROM (SELECT DISTINCT "
-            } else {
-                "SELECT "
-            }),
-            dialect,
-            names: vec![],
-            slots: vec![],
-            prefix: "p",
-        };
-        self.selection.write(&mut out)?;
-        out.sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
-        query.predicates(&mut out.sql, dialect)?;
+        let dialect = tx.connection_mut().dialect();
+        let mut out = Outputs::columns::<M, _>(&self.selection, dialect, options.distinct)?;
+        out.source(&query)?;
         if options.distinct {
             out.sql.push(") AS projected");
         }
         out.order(&query, options)?;
-        out.sql
-            .push(" LIMIT ")
-            .push_bind(limit)
-            .push(" OFFSET ")
-            .push_bind(offset);
-        if out.sql.bind_count() > bind_limit(dialect) {
-            return Err(Error::Invalid("query parameter limit"));
+        if let Some((limit, offset)) = page {
+            out.sql
+                .push(" LIMIT ")
+                .push_bind(limit)
+                .push(" OFFSET ")
+                .push_bind(offset);
+        } else if let Some(limit) = options.limit {
+            out.sql.push(" LIMIT ").push_bind(i64::from(limit));
         }
-        decode_page(out.sql.fetch_all(conn).await?, number, size, |row| {
-            S::decode(row, &mut out.names.iter())
+        out.check_binds()?;
+        Ok(out)
+    }
+
+    pub(in crate::data::query) fn cursor_columns(
+        &self,
+        query: &Query<M>,
+        dialect: Dialect,
+        keys: impl Iterator<Item = &'static Field>,
+    ) -> Result<super::super::cursor::CursorColumns> {
+        let mut out = Outputs::columns::<M, _>(&self.selection, dialect, false)?;
+        let mut readers = Vec::new();
+        for key in keys {
+            let index = M::FIELDS
+                .iter()
+                .position(|field| field.name == key.name)
+                .ok_or(Error::Internal)?;
+            let read = M::COLUMN_READERS
+                .get(index)
+                .copied()
+                .ok_or(Error::Invalid("cursor needs column readers"))?;
+            let name = if let Some(i) = out
+                .slots
+                .iter()
+                .position(|slot| slot.column.is_some_and(|col| col.name == key.name))
+            {
+                out.names[i].clone()
+            } else {
+                // These extra keys never appear in the public tuple. Use
+                // reserved aliases so a named calculation cannot shadow one.
+                let alias = format!("$cursor{}", readers.len());
+                out.sql
+                    .push(", q0.")
+                    .push(ident(key.column))
+                    .push(" AS ")
+                    .push(ident(&alias));
+                alias
+            };
+            readers.push((read, name));
+        }
+        out.source(query)?;
+        Ok(super::super::cursor::CursorColumns {
+            sql: out.sql,
+            names: out.names,
+            readers,
         })
     }
 }
 
 impl<M: Model, S: Projected<M>> ProjectionRows<'_, M, S> {
+    /// Stream the ordered, optionally distinct result with its total cap.
+    pub async fn stream<F: Future<Output = Result<()>>>(
+        &self,
+        tx: &mut Transaction,
+        visit: impl FnMut(S::Output) -> F,
+    ) -> Result<u64> {
+        self.projection
+            .plan(tx, &self.options, None)?
+            .stream::<M, S, _>(tx, visit)
+            .await
+    }
+
+    pub fn preview_stream(&self, tx: &mut Transaction) -> Result<SqlPreview> {
+        self.projection.plan(tx, &self.options, None)?.preview()
+    }
+
     /// Deduplicate just the selected values, before ordering and slicing.
     #[must_use]
     pub fn distinct(mut self) -> Self {
