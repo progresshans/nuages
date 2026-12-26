@@ -114,7 +114,10 @@ impl Transaction {
         }
         self.savepoint(async |tx| {
             if tx.inner.dialect() == Dialect::MySql {
-                return tx.mysql_batch(rows, &target).await;
+                // The fallback nests group and row savepoints inside this
+                // one. Keep that driver future out of the enclosing frame,
+                // with one allocation for the batch rather than per row.
+                return Box::pin(tx.mysql_batch(rows, &target)).await;
             }
             let n = query::insert_with_target(&mut tx.inner, rows, tx.scope, Some(&target)).await?;
             #[cfg(feature = "cache")]
