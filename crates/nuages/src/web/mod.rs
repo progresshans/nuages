@@ -45,6 +45,13 @@ pub(crate) enum Credential {
     Token(TokenAccess),
 }
 
+/// Navigation for a numbered page, preserving only explicitly supplied parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PageLinks {
+    pub prev: Option<String>,
+    pub next: Option<String>,
+}
+
 /// Context handed to an application view. The raw SQL pool and request body
 /// are private. A view can only select one of the registered resources.
 pub struct Context {
@@ -124,6 +131,43 @@ impl Context {
     ) -> Result<String> {
         self.state.catalog.link(name, path, query)
     }
+    /// Build a numbered link with the same validation and encoding as url_for_query.
+    /// The caller supplies the filters to retain, without a page key.
+    pub fn page_url(
+        &self,
+        number: u32,
+        name: &str,
+        path: &[(&str, &str)],
+        query: &[(&str, &str)],
+    ) -> Result<String> {
+        if number == 0 || query.iter().any(|(key, _)| *key == "page") {
+            return Err(Error::Invalid("page"));
+        }
+        let text = number.to_string();
+        let mut pairs = Vec::with_capacity(query.len() + 1);
+        pairs.extend_from_slice(query);
+        pairs.push(("page", &text));
+        self.url_for_query(name, path, &pairs)
+    }
+
+    /// Link the adjacent pages without a count query or forwarding arbitrary input.
+    pub fn page_links<T>(
+        &self,
+        page: &crate::data::Page<T>,
+        name: &str,
+        path: &[(&str, &str)],
+        query: &[(&str, &str)],
+    ) -> Result<PageLinks> {
+        if page.page == 0 || query.iter().any(|(key, _)| *key == "page") {
+            return Err(Error::Invalid("page"));
+        }
+        let link = |n| self.page_url(n, name, path, query);
+        Ok(PageLinks {
+            prev: page.previous_number().map(link).transpose()?,
+            next: page.next_number().map(link).transpose()?,
+        })
+    }
+
     /// Render a registered HTML template using the app layout and escaped
     /// page data under `page`. User data never replaces the session or links.
     pub fn template(&self, name: &'static str, data: impl Serialize) -> Result<Response> {

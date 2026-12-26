@@ -91,6 +91,8 @@ impl<M: Model> ReadColumns<M> {
             None,
             Some(paging(number, size)?),
         )?;
-        decode_page(sql.fetch_all(conn).await?, size, |row| self.decode(row))
+        decode_page(sql.fetch_all(conn).await?, number, size, |row| {
+            self.decode(row)
+        })
     }
 }

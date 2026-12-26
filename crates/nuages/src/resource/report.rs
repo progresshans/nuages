@@ -1,11 +1,15 @@
 //! Read a mounted resource on the caller's connection. This does not construct
 //! an HTTP request and never hands a caller the unprojected model.
 use super::{Field, Filter, Policy, Query, Resource, listing::Inputs};
-use crate::{Error, Result, auth::Actor, data::Transaction};
+use crate::{
+    Error, Result,
+    auth::Actor,
+    data::{Page, Transaction},
+};
 use serde_json::Value;
 use std::sync::Arc;
 
-/// A single read through the named resource's projection and policy.
+/// A reusable selection through the named resource's projection and policy.
 /// Obtain this from [Transaction::resource] or an authenticated [crate::Command].
 pub struct ResourceQuery<'a, M, Site = ()> {
     tx: &'a mut Transaction,
@@ -74,11 +78,12 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 
     async fn prepare(&mut self) -> Result<Selection<M>> {
+        self.tx.check_ready()?;
         let resource = &self.resource;
         if let Some(org) = &resource.organization {
             let key = self
                 .organization
-                .take()
+                .clone()
                 .or_else(|| self.tx.organization().map(|(_, id)| id.to_string()))
                 .ok_or(Error::Forbidden)?;
             let actor = self.actor.as_mut().ok_or(Error::LoginRequired)?;
@@ -116,7 +121,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 
     /// Return the projected record. Hidden and missing records both yield NotFound.
-    pub async fn get(mut self, id: M::Id) -> Result<Value> {
+    pub async fn get(&mut self, id: M::Id) -> Result<Value> {
         let selected = self.prepare().await?;
         let actor = self.actor.as_deref();
         self.resource
@@ -132,7 +137,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 
     /// Same ordering, page size, field visibility and envelope as the list.
-    pub async fn page(mut self, number: u32) -> Result<Value> {
+    pub async fn page(&mut self, number: u32) -> Result<Page<Value>> {
         let selected = self.prepare().await?;
         let actor = self.actor.as_deref();
         self.resource
@@ -149,7 +154,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
 
     /// Count visible matches. If a row policy can hide a filtered column,
     /// exclude those matches before counting as well as before pagination.
-    pub async fn count(mut self) -> Result<i64> {
+    pub async fn count(&mut self) -> Result<i64> {
         let selected = self.prepare().await?;
         let db = self.tx.connection_mut();
         let Some(rule) = selected.inputs.row_rule::<M, Site>() else {

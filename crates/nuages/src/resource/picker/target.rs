@@ -142,6 +142,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
             let Some(caption) = self.captions(Some(actor)) else {
                 return Ok(Page {
                     items: vec![],
+                    page,
                     has_next: false,
                 });
             };
@@ -169,6 +170,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
             }
             Ok(Page {
                 items,
+                page,
                 has_next: rows.has_next,
             })
         })

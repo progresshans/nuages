@@ -198,7 +198,10 @@ async fn brief(mut view: ListView<Story>) -> Result<Response> {
     let count = view.objects().count().await?;
     let page = view.objects().page(1).await?;
     let item = view.get(id).await?.clone();
-    if count != 1 || page["items"] != json!([item]) || view.get(id).await? != &item {
+    if count != 1
+        || page.items.as_slice() != std::slice::from_ref(&item)
+        || view.get(id).await? != &item
+    {
         return Err(Error::Internal);
     }
     view.json(page)
@@ -262,7 +265,7 @@ pub(super) fn register(app: App) -> App {
             }
             let count = view.objects().count().await?;
             let page = view.objects().page(view.page()?).await?;
-            view.json(json!({"count":count, "rows":page["items"]}))
+            view.json(json!({"count":count, "rows":page.items}))
         });
     #[cfg(feature = "images")]
     let resource = resource.cover(ImageOptions::default());
@@ -700,14 +703,12 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         cmd.resource::<Story>(name)?.count().await,
         Err(Error::Forbidden)
     ));
-    let records = cmd
-        .resource::<Story>(name)?
-        .in_organization(b)
-        .page(1)
-        .await?;
-    assert_eq!(records["items"].as_array().unwrap().len(), 1);
-    assert_eq!(records["items"][0]["title"], "South");
-    assert!(records["items"][0].get("memo").is_none());
+    let mut south_report = cmd.resource::<Story>(name)?.in_organization(b);
+    let records = south_report.page(1).await?;
+    assert_eq!(south_report.count().await?, 1);
+    assert_eq!(records.items.len(), 1);
+    assert_eq!(records.items[0]["title"], "South");
+    assert!(records.items[0].get("memo").is_none());
     assert_eq!(
         cmd.resource::<Story>(name)?
             .filter(Story::LIVE.eq(false))

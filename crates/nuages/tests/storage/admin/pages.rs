@@ -8,7 +8,7 @@ const EXPORT: &str = "/front/pages/download/";
 async fn daily(mut view: ListView<Request>) -> Result<Response> {
     let count = view.objects().count().await?;
     let records = view.objects().page(view.page()?).await?;
-    if let Some(first) = records["items"].as_array().and_then(|items| items.first()) {
+    if let Some(first) = records.items.first() {
         let id = first["id"].as_str().ok_or(Error::Internal)?.parse()?;
         if view.get(id).await? != first {
             return Err(Error::Internal);

@@ -350,10 +350,8 @@ impl<M: Model> Filter<M> {
     }
 }
 
-pub struct Page<T> {
-    pub items: Vec<T>,
-    pub has_next: bool,
-}
+mod page;
+pub use page::Page;
 
 /// The mandatory scope is always ANDed with subsequent predicates. The
 /// builder owns its conditions and never caches rows or borrows a connection.
@@ -876,16 +874,30 @@ fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
 
 fn decode_page<T>(
     rows: Vec<db::Row>,
+    number: u32,
     size: u32,
     decode: impl Fn(&Row) -> Result<T>,
 ) -> Result<Page<T>> {
+    let (items, has_next) = decode_window(rows, size, decode)?;
+    Ok(Page {
+        items,
+        page: number,
+        has_next,
+    })
+}
+
+fn decode_window<T>(
+    rows: Vec<db::Row>,
+    size: u32,
+    decode: impl Fn(&Row) -> Result<T>,
+) -> Result<(Vec<T>, bool)> {
     let has_next = rows.len() > size as usize;
     let items = rows
         .into_iter()
         .take(size as usize)
         .map(|row| decode(&Row(row)))
         .collect::<Result<_>>()?;
-    Ok(Page { items, has_next })
+    Ok((items, has_next))
 }
 
 impl<M: Model> Query<M> {
@@ -1118,7 +1130,11 @@ impl<M: Model> Query<M> {
                 estimate.clamp(width as u128, upper as u128) as i64
             };
         }
-        Ok(Page { items, has_next })
+        Ok(Page {
+            items,
+            page: number,
+            has_next,
+        })
     }
 
     pub(crate) async fn permitted_count(
@@ -1163,7 +1179,7 @@ impl<M: Model> Query<M> {
         decode: impl Fn(&Row) -> Result<T>,
     ) -> Result<Page<T>> {
         let sql = self.page_sql(conn.dialect(), number, size, joins)?;
-        decode_page(sql.fetch_all(conn).await?, size, decode)
+        decode_page(sql.fetch_all(conn).await?, number, size, decode)
     }
 
     fn mutation(

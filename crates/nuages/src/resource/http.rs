@@ -762,7 +762,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let value = self
                 .projected_page(db, ctx.actor(), &query, &inputs, page, None)
                 .await?;
-            return ctx.json(value);
+            return ctx.json(value.into_json());
         }
         let rows = self.listed(db, ctx.actor(), &query, &inputs, page).await?;
         let mut layout = self.layout(ctx)?;

@@ -98,7 +98,10 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     ));
     let items = "catalog.items";
     assert_eq!(tx.resource::<Item>(items)?.count().await?, 2);
-    assert_eq!(tx.resource::<Item>(items)?.page(1).await?, visible);
+    assert_eq!(
+        tx.resource::<Item>(items)?.page(1).await?.into_json(),
+        visible
+    );
     assert!(visible["items"][0].get("stock").is_none());
     assert!(matches!(
         tx.resource::<Item>(items)?.get(ids[2]).await,
@@ -107,8 +110,8 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     let low = || Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
     assert_eq!(tx.resource::<Item>(items)?.filter(low()).count().await?, 1);
     let first = tx.resource::<Item>(items)?.filter(low()).page(1).await?;
-    assert_eq!(first["items"][0]["id"], json!(ids[0]));
-    assert_eq!(first["has_next"], false);
+    assert_eq!(first.items[0]["id"], json!(ids[0]));
+    assert!(!first.has_next);
     assert!(matches!(
         tx.resource::<Item>(items)?.filter(low()).get(ids[1]).await,
         Err(Error::NotFound)

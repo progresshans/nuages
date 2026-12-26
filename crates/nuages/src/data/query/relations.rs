@@ -235,7 +235,7 @@ async fn page<M: Model, T>(
     if sql.bind_count() > bind_limit(dialect) {
         return Err(Error::Invalid("query parameter limit"));
     }
-    decode_page(sql.fetch_all(conn).await?, size, decode)
+    decode_page(sql.fetch_all(conn).await?, number, size, decode)
 }
 
 impl Transaction {

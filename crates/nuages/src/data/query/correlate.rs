@@ -191,7 +191,7 @@ impl Transaction {
             .fetch_all(self.connection_mut())
             .await
             .map_err(aggregate_error)?;
-        decode_page(rows, size, |row| {
+        decode_page(rows, number, size, |row| {
             Ok((
                 fields.read(row)?,
                 annotations.decode(row, &mut aliases.iter())?,
