@@ -704,8 +704,16 @@ impl Schema {
                 .iter()
                 .any(|step| step.reversible_version() != Some(version))
         {
+            if let Some(Change::UpgradeModule { name, from, to }) = steps
+                .iter()
+                .find(|step| matches!(step, Change::UpgradeModule { .. }))
+            {
+                return Err(Error::Schema(format!(
+                    "record module {name} v{from} to v{to} with the previous model declarations first, then record key or model CHECK changes separately"
+                )));
+            }
             return Err(Error::Schema(
-                "record model CHECK changes, key changes and table or column additions in separate migrations".into(),
+                "record model CHECK changes, key changes and table, column or module additions in separate migrations".into(),
             ));
         }
         Ok(steps)
