@@ -401,7 +401,7 @@ let app = App::new("Library")
 
 #### 조회 전용 관리자
 
-[조회 권한 예제](../crates/nuages/tests/storage/admin.rs)는 `Admin::at("/office/").column(Request::TITLE)`로 목록과 `/office/{id}/` 상세를 제공한다. 둘 다 직원 자격, `Policy::can_admin`, 현재 행 범위와 필드 정책을 확인한다. `.list_template("desk/list.html")`과 `.detail_template("desk/card.html")`로 화면을 각각 교체할 수 있다. 상세 화면의 `article.display_fields`는 허용한 관리자 열로 제한한다.
+[조회 권한 예제](../crates/nuages/tests/storage/admin.rs)는 `Admin::at("/office/").column(Request::TITLE)`로 목록과 `/office/{id}/` 상세를 제공한다. 둘 다 직원 자격, `Policy::can_admin`, 현재 행 범위와 필드 정책을 확인한다. `.list_template("desk/list.html")`과 `.detail_template("desk/card.html")`로 화면을 각각 교체할 수 있다. [상세 화면의 `record`와 `fields`](MODELS.md#데이터와-화면-조작을-구분하는-템플릿), 기존 `article.display_fields`는 허용한 관리자 열로 제한한다.
 
 - `Admin::read_only()`는 해당 관리자에 조회 경로만 설치한다. `Resource::read_only()`나 이름 있는 읽기 스키마를 사용하면 관리자도 조회만 허용한다.
 - 같은 화면을 직원들이 공유할 때는 `Policy::can_manage`에서 관리자 변경 권한만 더 좁힌다. 이 권한이 없으면 주소를 직접 입력하거나 폼을 다시 보내도 저장할 수 없다. 자동 페이지와 JSON의 변경도 막으려면 공통 `can_create`와 `allows`에 같은 업무 규칙을 적용한다.

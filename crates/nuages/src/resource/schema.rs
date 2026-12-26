@@ -289,36 +289,10 @@ impl Rules {
     }
 }
 
-// HTML owns these keys. Projected values cannot supply a URL, revision
-// or permission; the renderer fills them after evaluating the policy.
-pub(super) const CONTROLS: &[&str] = &[
-    "action_url",
-    "action_options",
-    "edit_url",
-    "delete_url",
-    "detail_url",
-    "history_url",
-    "cover_url",
-    "cover_delete_url",
-    "cover",
-    "selectable",
-    "version",
-];
-
+// Wire names belong to the record. HTML navigation, media and actions
+// have separate namespaces and do not constrain a resource's public aliases.
 fn output_name(name: &str) -> bool {
-    valid_name(name)
-        && !CONTROLS.contains(&name)
-        && !matches!(
-            name,
-            "id" | "page"
-                | "q"
-                | "lang"
-                | "result"
-                | "display_fields"
-                | "display_label"
-                | "can_edit"
-                | "can_delete"
-        )
+    valid_name(name) && name != "id"
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {

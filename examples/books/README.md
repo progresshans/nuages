@@ -55,7 +55,7 @@ cp ../nuages/examples/books/detail.html templates/library/detail.html
         .detail_template("library/detail.html");
 ```
 
-다른 모델의 상세 화면에서도 현재 행의 이름은 `article`이다. `article.title`은 공개한 필드, `article.owner.username`은 선택한 관계 필드다. 권한에 따라 빠지는 필드는 `is defined`로 확인한다. `article.edit_url`이 있는 경우에만 편집 링크를 제공한다. 상세 JSON에서는 `article`로 한 번 더 감싸지 않고 `title`과 `owner`가 최상위 키로 온다. 이 예제의 `Date`도 `nuages::prelude::*`로 가져온다.
+현재 행과 [화면에서 사용할 링크](../../docs/MODELS.md#데이터와-화면-조작을-구분하는-템플릿)를 분리한다. `record.title`은 공개한 필드, `record.owner.username`은 선택한 관계 필드다. 권한에 따라 빠지는 필드는 `is defined`로 확인한다. `links.edit`이 있는 경우에만 편집 링크를 제공한다. 상세 JSON에서는 `title`과 `owner`가 최상위 키로 온다. 이 예제의 `Date`도 `nuages::prelude::*`로 가져온다.
 
 `#[schema(fields(...))]`에 표시할 필드를 나열한다. `Policy::scope`가 읽을 수 있는 행을 결정하고 `fields`가 직원 메모를 숨긴다. `allows`가 수정·삭제 가능 여부를 판정한다. 별도 목록인 `mine`은 `ctx.objects()`에 `Book::OWNER.belongs_to(...)`를 추가하므로 담당자도 이 목록에서는 자기 책만 본다.
 
