@@ -17,7 +17,7 @@ pub(crate) enum JsonSegment {
 
 // Match serde_json's default limit on recursively decoded containers. Its
 // 128th opening bracket is rejected before descending into the next level.
-const MAX_DEPTH: usize = 127;
+pub(super) const MAX_DEPTH: usize = 127;
 const TOO_DEEP: Error = Error::Invalid("JSON nesting limit exceeded");
 const INVALID: Error = Error::Invalid("invalid JSON document");
 

@@ -70,6 +70,7 @@ impl Node {
                 b.render(sql, dialect, level, kind)?;
                 sql.push(")");
             }
+            Self::JsonPath(path, operation) => path.render(*operation, sql, dialect, level)?,
             Self::Text(input) => {
                 sql.push("CAST(");
                 input.render(sql, dialect, level, Kind::Integer)?;
@@ -185,6 +186,8 @@ impl Node {
     }
 
     fn try_integer(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
+        // Match a trailing sentinel so even a final newline is rejected.
+        const INTEGER: &str = "^(0|-?[1-9][0-9]{0,18})x$";
         let text = |sql: &mut Sql| self.render(sql, dialect, level, Kind::Text);
         if dialect == Dialect::Sqlite {
             // SQLite clamps and accepts prefixes. A binary round trip
@@ -196,27 +199,24 @@ impl Node {
             sql.push(" COLLATE BINARY THEN CAST(");
             text(sql)?;
             sql.push(" AS INTEGER) END");
+        } else if dialect == Dialect::Postgres {
+            // Constant JSON lookups may be folded before a surrounding CASE
+            // decides which branch to take. Only cast the captured digits
+            // (or NULL), and narrow the numeric value after the range check.
+            sql.push("(SELECT CAST(CASE WHEN n BETWEEN -9223372036854775808 AND 9223372036854775807 THEN n END AS BIGINT) FROM (SELECT CAST(SUBSTRING(CONCAT(");
+            text(sql)?;
+            sql.push(", 'x') FROM ")
+                .push_bind(INTEGER)
+                .push(") AS NUMERIC(20,0)) AS n) AS integer_token)");
         } else {
-            // Suffix the input so a newline before the regex end anchor
-            // cannot be mistaken for the end of the original value.
             sql.push("CASE WHEN CONCAT(");
             text(sql)?;
-            sql.push(if dialect == Dialect::MySql {
-                ", 'x') REGEXP "
-            } else {
-                ", 'x') ~ "
-            })
-            .push_bind("^(0|-?[1-9][0-9]{0,18})x$");
+            sql.push(", 'x') REGEXP ").push_bind(INTEGER);
             sql.push(" THEN CASE WHEN CAST(");
             text(sql)?;
             sql.push(" AS DECIMAL(20,0)) BETWEEN -9223372036854775808 AND 9223372036854775807 THEN CAST(");
             text(sql)?;
-            sql.push(if dialect == Dialect::MySql {
-                " AS SIGNED)"
-            } else {
-                " AS BIGINT)"
-            });
-            sql.push(" END END");
+            sql.push(" AS SIGNED) END END");
         }
         Ok(())
     }
