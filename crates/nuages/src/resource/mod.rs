@@ -23,6 +23,7 @@ mod tasks;
 mod write_view;
 pub use write_view::{Saved, WriteView};
 mod schema;
+pub(crate) mod site;
 pub(crate) use schema::Rules;
 pub use schema::{FieldOptions, Schema};
 
@@ -155,6 +156,7 @@ pub trait Policy<Site = ()>: Model {
 }
 
 pub struct Admin<M> {
+    group: Option<&'static str>,
     base: String,
     label: Option<&'static str>,
     read_only: bool,
@@ -177,6 +179,7 @@ pub struct Admin<M> {
 impl<M> Admin<M> {
     pub fn at(base: &str) -> Self {
         Self {
+            group: None,
             base: base.to_owned(),
             label: None,
             read_only: false,
@@ -712,6 +715,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // Only generated routes inherit a namespace. Explicit service names,
         // including views of this resource, have already been registered.
         let first = registry.endpoints.len();
+        registry.sites.register(&resource)?;
         resource.register_admin_pages(registry)?;
         resource.register_routes(registry)?;
         for ep in &mut registry.endpoints[first..] {

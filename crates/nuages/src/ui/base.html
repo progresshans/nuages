@@ -19,6 +19,7 @@
     {% endblock %}
     <div class="links">
       {% if urls.list %}<a href="{{ urls.list|local_url }}"{% if section == 'list' %} aria-current="page"{% endif %}>{{ site or t("posts") }}</a>{% endif %}
+      {% if urls.admin_home %}<a href="{{ urls.admin_home|local_url }}"{% if section == 'admin_home' %} aria-current="page"{% endif %}>{{ t("admin_home") }}</a>{% endif %}
       {% if user and urls.admin %}<a href="{{ urls.admin|local_url }}"{% if section == 'admin' %} aria-current="page"{% endif %}>{{ t("admin") }}</a>{% endif %}
     </div>
     <div class="account">

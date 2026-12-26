@@ -119,9 +119,29 @@ async fn read_pages_do_not_grant_edits_or_expose_unselected_columns() -> Result<
     let app=start(dir.path(), App::new("Clinic")
         .template_in("desk","card.html","{{ article.display_fields|length }}:{{ article.display_fields[0].value }}{{ article.note }}")
         .template_in("desk","digest.html","{{ items|length }} {{ items[0].edit_url }}")
-        .mount(requests()).mount(directory).mount(other)).await?;
+        .mount(requests()).mount(directory).mount(other).admin_site("/admin/")).await?;
     let mut editor = sign_in(&app, "editor", true).await?;
     let mut visitor = sign_in(&app, "observer", false).await?;
+    app.client().get("/admin/").await?.expect_status(401);
+    for (client, can_add) in [(&mut editor, true), (&mut visitor, false)] {
+        let reply = client.get("/admin/").await?.expect_status(200);
+        let menu = reply.text()?.replace("&#x2f;", "/");
+        assert!(
+            menu.contains("/office/")
+                && menu.contains("/directory/")
+                && menu.contains("/copy-office/")
+        );
+        assert_eq!(menu.contains("/office/add/"), can_add);
+        assert!(!menu.contains("/directory/add/") && !menu.contains("/copy-office/add/"));
+        assert!(
+            client
+                .get("/directory/")
+                .await?
+                .text()?
+                .replace("&#x2f;", "/")
+                .contains("/admin/")
+        );
+    }
     app.client().get("/office/1/").await?.expect_status(401);
     editor
         .post_json(

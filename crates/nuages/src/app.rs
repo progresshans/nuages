@@ -59,6 +59,7 @@ pub(crate) struct Registry {
     cors: web::Cors,
     pub catalog: Catalog,
     pub detail_templates: HashSet<&'static str>,
+    pub(crate) sites: crate::resource::site::Sites,
     pub access: ModelAccess,
     pub endpoints: Vec<Endpoint>,
     pub home: Option<String>,
@@ -396,6 +397,11 @@ impl App {
             ));
         }
         let mut reg = self.registry;
+        let admin_homes = if self.api_only {
+            Default::default()
+        } else {
+            std::mem::take(&mut reg.sites).install(&mut reg.endpoints)?
+        };
         if self.api_only {
             reg.endpoints.retain(|e| e.format != Format::Html);
             reg.home = None;
@@ -668,6 +674,7 @@ impl App {
                 title: self.title,
                 middleware: reg.middleware,
                 cors: reg.cors,
+                admin_homes,
                 home: reg.home,
                 catalog: reg.catalog,
                 storage: Arc::new(reg.access),
@@ -702,6 +709,7 @@ impl App {
 }
 
 pub(crate) struct Definition {
+    pub(crate) admin_homes: crate::resource::site::HomeLinks,
     #[cfg(feature = "i18n")]
     pub locales: crate::i18n::Catalog,
     pub title: String,

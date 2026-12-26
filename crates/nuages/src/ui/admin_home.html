@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set section = "admin_home" %}
+{% block title %}{{ t("admin_home") }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <h1>{{ t("admin_home") }}</h1>
+</header>
+{% for group, entries in groups|items %}
+<section class="admin-group">
+  <h2>{{ group or t("admin_sections") }}</h2>
+  <ul>
+  {% for item in entries %}
+    <li>
+      <a href="{{ item.list|local_url }}"><strong>{{ item.label }}</strong></a>
+      <div class="actions">
+        {% for screen in item.pages %}
+        <a class="quiet" href="{{ screen.url|local_url }}">{{ screen.label }}</a>
+        {% endfor %}
+        {% if item.add %}<a class="button secondary small" href="{{ item.add|local_url }}">{{ t("add") }}<span class="sr-only"> · {{ item.label }}</span></a>{% endif %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% else %}
+  <p class="empty">{{ t("admin_empty") }}</p>
+{% endfor %}
+{% endblock %}
