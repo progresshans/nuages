@@ -611,12 +611,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let scope = ctx.state.audit_scope(tx.organization());
         let track = scope != crate::AuditScope::Legacy;
-        let mut events = crate::effects::history_on(
+        let history = crate::effects::history_on(
             tx.connection_mut(),
             self.name,
             id.object_id(),
             track,
             Some(crate::effects::HistoryPage {
+                include_names: self.admin.as_ref().is_some_and(|a| a.history_names),
                 scope,
                 number: page,
                 size: self.size,
@@ -624,21 +625,56 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             Some(ctx.auth()?),
         )
         .await?;
-        let more = events.len() > self.size as usize;
-        events.truncate(self.size as usize);
+        let more = history.entries.len() > self.size as usize;
         let fields = Self::access(Some(actor), Some(&row));
         let columns = self.columns(Some(actor), true);
-        let items=events.into_iter().map(|event|{
-            let changes=event.fields.iter().filter_map(|name|columns.iter().find(|f|f.name==name&&fields.permits(f)).map(|f|self.rules.name(f))).collect::<Vec<_>>();
-            let time=jiff::Timestamp::from_second(event.created_at).map_err(|_|Error::Storage)?;
-            Ok(json!({"time":time.to_string(),"action":event.action,"actor":event.actor_id,"fields":changes,"version":event.version,"request_id":event.request_id}))
-        }).collect::<Result<Vec<_>>>()?;
+        let mut items = Vec::new();
+        for (index, event) in history
+            .entries
+            .into_iter()
+            .take(self.size as usize)
+            .enumerate()
+        {
+            let username = history.names.get(index).and_then(Option::as_deref);
+            let visible = event
+                .fields
+                .iter()
+                .filter_map(|name| columns.iter().find(|f| f.name == name && fields.permits(f)))
+                .collect::<Vec<_>>();
+            let changes = visible
+                .iter()
+                .map(|f| self.rules.name(f))
+                .collect::<Vec<_>>();
+            let labels = visible
+                .iter()
+                .map(|f| json!({"name":self.rules.name(f), "label":self.rules.label(f)}))
+                .collect::<Vec<_>>();
+            let time =
+                jiff::Timestamp::from_second(event.created_at).map_err(|_| Error::Storage)?;
+            let operation = self
+                .transitions
+                .iter()
+                .find(|op| op.action.name() == event.action)
+                .map(|op| self.action_label(op));
+            items.push(json!({
+                "time":time.to_string(), "when":time.strftime("%F %T UTC").to_string(),
+                "action":event.action, "operation":operation,
+                "actor":event.actor_id, "username":username,
+                "fields":changes, "labels":labels, "version":event.version, "request_id":event.request_id,
+            }));
+        }
         tx.rollback().await?;
         let mut layout = self.layout(ctx)?;
         layout["detail_url"] = self
             .link(ctx, "admin", "detail", Some(id.object_id()))?
             .into();
         layout["object_id"] = id.object_id().to_string().into();
+        layout["model_label"] = self
+            .admin
+            .as_ref()
+            .and_then(|a| a.label)
+            .unwrap_or(self.prefix())
+            .into();
         layout["events"] = items.into();
         layout["page"] = page.into();
         if page > 1 {

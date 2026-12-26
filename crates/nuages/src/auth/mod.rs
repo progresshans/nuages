@@ -522,7 +522,6 @@ impl Auth {
         &self.config
     }
 
-    #[cfg(feature = "cache")]
     pub(crate) fn principal_sql_name(&self) -> &str {
         self.users.name()
     }

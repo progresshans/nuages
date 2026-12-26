@@ -63,6 +63,7 @@ pub fn install(app: App) -> App {
         let notices = notices
             .admin(
                 Admin::at("/admin/notices/")
+                    .history_with_names()
                     .label("직원 공지")
                     .group("운영")
                     .column(Notice::TITLE)

@@ -458,7 +458,11 @@ let desk = Admin::at("/review/{org}/sessions/")
 
 #### 변경 이력
 
-감사가 필수인 모델에 `Admin::at("/office/").history()`를 지정하고 `Policy::can_view_history(&self, actor)`에서 허용한 행만 `/office/{id}/history/`로 열 수 있다. 기본값은 거부다. 목록의 현재 권한, 조직과 대상의 공개 범위를 한 스냅샷에서 다시 확인한다. 조직이 기록되지 않은 과거 항목은 조직별 화면에 포함하지 않는다.
+[기본 직원 권한](SECURITY.md#작은-앱에서-시작하는-권한)은 감사와 상세 이력을 함께 켠다. 기본 화면은 추가·수정·삭제 문구, 변경한 열의 레이블과 버전, UTC 시각, 공개 계정 ID를 표시한다. 요청 ID는 필요할 때 펼쳐 볼 수 있다. 사용자가 직접 작성한 템플릿에는 기존 `events[].fields`와 함께 `events[].labels`를 제공한다.
+
+`Admin::at("/admin/notices/").history_with_names()`를 선택하면 이력 열람 권한이 있는 직원에게 처리자의 **현재** 사용자 이름도 표시한다. 이력과 계정을 한 번에 조회하고 이름을 별도로 저장하지 않는다. 당시 이름을 증명하지 않으며 계정을 찾을 수 없으면 이름은 생략한다. 과거 이름이나 연락처는 감사 데이터에 추가하지 않는다. [직원 공지](../examples/desk-kit/src/lib.rs) · [조회·필드 제한 검사](../crates/nuages/tests/storage/admin.rs)
+
+직접 정책을 구현할 때는 감사가 필수인 모델에 `Admin::at("/office/").history()`를 지정하고 `Policy::can_view_history(&self, actor)`에서 허용한 행만 `/office/{id}/history/`로 열 수 있다. 기본값은 거부다. 목록의 현재 권한, 조직과 대상의 공개 범위를 한 스냅샷에서 다시 확인한다. 조직이 기록되지 않은 과거 항목은 조직별 화면에 포함하지 않는다.
 
 [이력 조회](../crates/nuages/src/resource/http.rs)는 처리 시각·행위자·작업·버전·요청 ID와 현재 사용자에게 보이는 열의 외부 이름만 최신순으로 보여 준다. 원래 값은 저장하거나 표시하지 않는다. 다른 조직의 키, 자격 회수 후 열어 둔 이력 링크와 직접 입력한 주소에도 같은 검사를 적용한다. [조직 경로 검사](../crates/nuages/tests/storage/organization_routes.rs)
 

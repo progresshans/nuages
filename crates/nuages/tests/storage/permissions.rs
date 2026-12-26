@@ -76,10 +76,27 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         )
         .await?
         .expect_status(422);
-    manager
+    let saved = manager
         .post_form(console, &grants)
         .await?
         .expect_status(303);
+    let redirect = saved.header("location").unwrap();
+    assert!(
+        manager
+            .get(redirect)
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("권한을 저장했습니다")
+    );
+    assert!(
+        !manager
+            .get(edit)
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("권한을 저장했습니다")
+    );
     manager
         .post_form(console, &grants)
         .await?

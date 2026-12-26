@@ -144,13 +144,22 @@ pub(crate) async fn history(
     auth: Option<&crate::auth::Auth>,
 ) -> Result<Vec<AuditEntry>> {
     let mut conn = pool.acquire().await?;
-    history_on(&mut conn, resource, id, track_scope, None, auth).await
+    Ok(history_on(&mut conn, resource, id, track_scope, None, auth)
+        .await?
+        .entries)
 }
 
 pub(crate) struct HistoryPage {
+    pub include_names: bool,
     pub scope: AuditScope,
     pub number: u32,
     pub size: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct HistoryRows {
+    pub entries: Vec<AuditEntry>,
+    pub names: Vec<Option<String>>,
 }
 
 pub(crate) async fn history_on(
@@ -160,9 +169,9 @@ pub(crate) async fn history_on(
     track_scope: bool,
     page: Option<HistoryPage>,
     auth: Option<&crate::auth::Auth>,
-) -> Result<Vec<AuditEntry>> {
+) -> Result<HistoryRows> {
     let Some(id) = target::lookup(conn, id).await? else {
-        return Ok(vec![]);
+        return Ok(HistoryRows::default());
     };
     let (scope, join) = if track_scope {
         (
@@ -187,11 +196,23 @@ pub(crate) async fn history_on(
         Some(AuditScope::Legacy) if !track_scope => ("", " ORDER BY a.id DESC LIMIT ? OFFSET ?"),
         _ => return Err(Error::Forbidden),
     };
+    // Only an explicitly opted-in admin needs live names. Join on the
+    // internal principal, then map identifiers to the public identity below.
+    let include_names = page.as_ref().is_some_and(|p| p.include_names);
+    let (name, accounts) = if include_names {
+        let table = auth.ok_or(Error::Internal)?.principal_sql_name();
+        (
+            "u.username",
+            format!("LEFT JOIN {table} AS u ON u.id=a.actor_id"),
+        )
+    } else {
+        ("NULL", String::new())
+    };
     let mut query = db::query_as::<(
-        String, i64, String, String, Option<i64>, i64, Option<i64>, Option<String>, Option<String>,
+        String, i64, String, String, Option<i64>, i64, Option<i64>, Option<String>, Option<String>, Option<String>,
     )>(format!(
-        "SELECT a.request_id, a.actor_id, a.action, a.changed_fields, a.version, a.created_at, {scope}
-         FROM nuages_audit AS a {join} WHERE a.resource=? AND a.object_id=?{predicate}{order}"
+        "SELECT a.request_id, a.actor_id, a.action, a.changed_fields, a.version, a.created_at, {scope}, {name}
+         FROM nuages_audit AS a {join} {accounts} WHERE a.resource=? AND a.object_id=?{predicate}{order}"
     )).bind(resource).bind(id);
     if let Some(page) = page {
         if let AuditScope::Organization { table, key } = page.scope {
@@ -203,10 +224,14 @@ pub(crate) async fn history_on(
         query = query.bind(i64::from(page.size) + 1).bind(offset);
     }
     let rows = query.fetch_all(&mut *conn).await?;
+    let mut names = Vec::new();
     let mut entries = rows
         .into_iter()
         .map(
-            |(request_id, actor, action, fields, version, created_at, context, root, key)| {
+            |(request_id, actor, action, fields, version, created_at, context, root, key, name)| {
+                if include_names {
+                    names.push(name);
+                }
                 Ok(AuditEntry {
                     request_id,
                     actor_id: actor.to_string(),
@@ -222,7 +247,7 @@ pub(crate) async fn history_on(
     if let Some(auth) = auth {
         auth.public_audit_actors(conn, &mut entries).await?;
     }
-    Ok(entries)
+    Ok(HistoryRows { entries, names })
 }
 
 /// An operator's own changes in the current directory. Select no object or

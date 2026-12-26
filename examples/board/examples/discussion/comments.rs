@@ -113,7 +113,7 @@ pub fn app() -> App {
                     .action_label("숨기기")
                     .action(RESTORE)
                     .action_label("복원")
-                    .history(),
+                    .history_with_names(),
             ),
     );
     desk_kit::install(app.mount(comments))
