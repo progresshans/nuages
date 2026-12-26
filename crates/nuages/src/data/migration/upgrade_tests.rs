@@ -103,6 +103,49 @@ pub(super) fn author(m: &Migrations) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn preview_explicit_edits_without_recording_or_disclosing_the_fill_value() -> Result<()> {
+    use super::MigrationChange;
+    let root = tempfile::tempdir()?;
+    let old = original(App::new("Orders")).project(root.path())?;
+    let path = old.migrations().make()?.unwrap();
+    let bytes = std::fs::read(&path)?;
+    let current = upgraded(App::new("Orders")).project(root.path())?;
+    let migrations = current.migrations();
+    let upgrades = [
+        Upgrade::fill::<Purchase>("currency", "KRW"),
+        Upgrade::rename::<Purchase>("old_reference", "reference"),
+    ];
+    assert!(migrations.preview().is_err());
+    assert!(migrations.preview_with(&upgrades[..1]).is_err());
+    let preview = migrations.preview_with(&upgrades)?.unwrap();
+    assert_eq!(
+        (preview.id, preview.version, preview.reversible),
+        (2, 3, false)
+    );
+    assert_eq!(
+        preview.changes,
+        [
+            MigrationChange::RenameColumn {
+                model: "orders.Purchase".into(),
+                from: "old_reference".into(),
+                to: "reference".into()
+            },
+            MigrationChange::AlterColumn {
+                model: "orders.Purchase".into(),
+                column: "currency".into(),
+                change: super::ColumnChange::Fill
+            }
+        ]
+    );
+    assert!(!serde_json::to_string(&preview)?.contains("KRW"));
+    assert_eq!(std::fs::read_dir(path.parent().unwrap())?.count(), 1);
+    assert_eq!(std::fs::read(path)?, bytes);
+    assert!(migrations.make_with(&upgrades)?.is_some());
+    assert!(migrations.preview()?.is_none());
+    Ok(())
+}
+
 pub(super) async fn seed(pool: &Pool) -> Result<(i64, i64)> {
     db::query("INSERT INTO upgrade_org(slug) VALUES ('a')")
         .execute(pool)

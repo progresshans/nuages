@@ -14,6 +14,7 @@ mod units;
 mod upgrade;
 pub use backfill::{Backfill, BackfillPlan, BackfillStatus, BackfillStep};
 pub use checks::{CheckExpr, CheckOp, CheckValue};
+pub use preflight::{ColumnChange, MigrationChange, MigrationPreview};
 pub use upgrade::Upgrade;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;
@@ -249,6 +250,12 @@ impl Migrations {
     /// Author explicit data changes once. Applying or replaying the resulting
     /// history needs no Rust callback and never infers renames or data values.
     pub fn make_with(&self, upgrades: &[Upgrade]) -> Result<Option<PathBuf>> {
+        self.draft(upgrades)?
+            .map(|file| self.append(&file))
+            .transpose()
+    }
+
+    fn draft(&self, upgrades: &[Upgrade]) -> Result<Option<Migration>> {
         let (history, after, operations) = if upgrades.is_empty() {
             self.pending()?
         } else {
@@ -262,7 +269,7 @@ impl Migrations {
         }
         let id = history.entries.len() + 1;
         let reversible = operations[0].reversible_version();
-        let file = Migration {
+        Ok(Some(Migration {
             version: reversible.unwrap_or(if upgrades.is_empty() { 2 } else { 3 }),
             id,
             parent: history.previous(),
@@ -273,29 +280,33 @@ impl Migrations {
             #[cfg(feature = "sqlite")]
             script: Vec::new(),
             reversible: reversible.is_some(),
-        };
-        self.append(&file).map(Some)
+        }))
     }
 
     fn append(&self, file: &Migration) -> Result<PathBuf> {
-        file.check_key_declarations()?;
+        file.check_for_write()?;
         fs::create_dir_all(&self.path)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.path)?;
         serde_json::to_writer_pretty(&mut temp, file)?;
         temp.write_all(b"\n")?;
-        // A deeply nested expression can exceed the JSON reader's recursion
-        // limit. Never publish a history file that cannot be replayed.
-        if file.version == 5 || file.after.models.values().any(|t| !t.checks.is_empty()) {
-            use std::io::{BufReader, Seek};
-            temp.rewind()?;
-            let _: Migration =
-                serde_json::from_reader(BufReader::new(&mut temp)).map_err(|err| {
-                    Error::Schema(format!("cannot read generated CHECK history: {err}"))
-                })?;
-        }
         temp.as_file().sync_all()?;
         let path = self.path.join(format!("{:06}.json", file.id));
         temp.persist_noclobber(&path).map_err(|err| err.error)?;
         Ok(path)
+    }
+}
+
+impl Migration {
+    fn check_for_write(&self) -> Result<()> {
+        self.check_key_declarations()?;
+        // A deeply nested expression can exceed the JSON reader's recursion
+        // limit. Never publish a history file that cannot be replayed.
+        if self.version == 5 || self.after.models.values().any(|t| !t.checks.is_empty()) {
+            let bytes = serde_json::to_vec(self)?;
+            let _: Migration = serde_json::from_slice(&bytes).map_err(|err| {
+                Error::Schema(format!("cannot read generated CHECK history: {err}"))
+            })?;
+        }
+        Ok(())
     }
 }

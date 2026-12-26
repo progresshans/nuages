@@ -1,7 +1,7 @@
 use std::fs;
 use tempfile::tempdir;
 
-use super::Migrations;
+use super::{MigrationChange, Migrations};
 use crate::{
     Result,
     data::{Key, Model},
@@ -79,18 +79,86 @@ fn history_check_reports_unrecorded_storage_and_preserves_the_original_chain() -
         assert!(drift.contains(name), "{drift}");
     }
     assert!(!drift.contains("CREATE TABLE"));
+    let preview = next.preview()?.unwrap();
+    assert_eq!(
+        (preview.id, preview.version, preview.reversible),
+        (2, 2, false)
+    );
+    assert_eq!(
+        preview.changes,
+        [
+            MigrationChange::AddModule {
+                name: "notices".into()
+            },
+            MigrationChange::AddColumn {
+                model: "catalog.Tag".into(),
+                column: "slug".into()
+            },
+            MigrationChange::AddColumn {
+                model: "catalog.Tag".into(),
+                column: "note".into()
+            },
+        ]
+    );
+    assert!(!serde_json::to_string(&preview)?.contains("CREATE TABLE"));
     assert_eq!(fs::read_dir(&dir)?.count(), 1);
     assert_eq!(fs::read(&first)?, bytes);
 
     let second = next.make()?.unwrap();
     let recorded = fs::read(&second)?;
+    let file: serde_json::Value = serde_json::from_slice(&recorded)?;
+    assert_eq!(file["operations"], serde_json::to_value(&preview.changes)?);
+    assert!(next.preview()?.is_none());
     next.check_history()?;
     // A predecessor edited only in whitespace still invalidates the chain.
     let mut changed = bytes;
     changed.push(b'\n');
     fs::write(&first, &changed)?;
     assert!(next.check_history().is_err());
+    assert!(next.preview().is_err());
     assert_eq!(fs::read(&first)?, changed);
     assert_eq!(fs::read(&second)?, recorded);
+    Ok(())
+}
+
+#[test]
+fn preview_reports_reversible_indexes_and_rejects_unpublishable_history() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "catalog.Tag", table = "catalog_tag", index(name))]
+    struct Indexed {
+        id: Key<Self>,
+        #[column(max_len = 60, unique)]
+        name: String,
+    }
+
+    #[derive(Model)]
+    #[model(name = "catalog.Tag", table = "catalog_tag", unique(name))]
+    struct Overlapping {
+        id: Key<Self>,
+        #[column(max_len = 60, unique)]
+        name: String,
+    }
+
+    let root = tempdir()?;
+    let dir = root.path().join("migrations");
+    let invalid = Migrations::new(&dir).model::<Overlapping>();
+    assert!(invalid.preview().is_err());
+    assert!(invalid.make().is_err());
+    assert!(!dir.exists());
+
+    Migrations::new(&dir).model::<Tag>().make()?;
+    let indexed = Migrations::new(&dir).model::<Indexed>();
+    let preview = indexed.preview()?.unwrap();
+    assert!(preview.reversible);
+    assert_eq!(
+        preview.changes,
+        [MigrationChange::AlterKey {
+            model: "catalog.Tag".into(),
+            columns: vec!["name".into()],
+            unique: false,
+            add: true
+        }]
+    );
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
     Ok(())
 }
