@@ -1085,7 +1085,14 @@ fn transform(
         Edit::AccountUuid { .. } | Edit::ForeignKey { .. } | Edit::Rename { .. } => {
             return Err(Error::Internal);
         }
-        Edit::Widen { field } => {
+        Edit::Narrow { field }
+            if dialect == Dialect::Postgres && before.column(field)?.max_len.is_none() =>
+        {
+            // Unbounded PostgreSQL text has no generated length CHECK to drop.
+            let head = format!("ALTER TABLE {table} ADD {}", check.ok_or(Error::Internal)?);
+            steps.push(Step::new(dialect, &t.name, target, &head, ""));
+        }
+        Edit::Widen { field } | Edit::Narrow { field } | Edit::Precision { field } => {
             let previous = ident(&constraint(&t.name, field));
             let head = if dialect == Dialect::Postgres {
                 format!("ALTER TABLE {table} DROP CONSTRAINT {previous}")

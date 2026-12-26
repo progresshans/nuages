@@ -6,6 +6,8 @@ use crate::{
 };
 use std::path::Path;
 
+pub(in crate::data::migration) mod size;
+
 #[derive(Model)]
 #[model(name = "units.Slot", table = "unit_slot")]
 struct Raw {
