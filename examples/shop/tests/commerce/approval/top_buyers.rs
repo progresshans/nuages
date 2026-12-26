@@ -5,7 +5,7 @@ use nuages::prelude::*;
 use serde_json::json;
 use shop_app::models::{Membership, Organization, Purchase};
 
-fn order(
+pub(super) fn order(
     user: Key<User>,
     currency: &str,
     amount: i64,

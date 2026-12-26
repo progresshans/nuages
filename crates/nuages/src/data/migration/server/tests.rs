@@ -234,6 +234,8 @@ async fn column_changes(
     let base = || default_tests::register(base());
     check_tests::exercise(pool, &base, root).await?;
     let base = || check_tests::register(base());
+    units::tests::size::exercise(pool, &base, root).await?;
+    let base = || units::tests::size::register(base());
     units::tests::exercise(pool, &base, root).await?;
     let base = || units::tests::register(base());
     upgrade_tests::rename::exercise(pool, &base, root).await?;
@@ -301,6 +303,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     column_changes(&pool, &base, root.path()).await?;
     let base = || super::super::default_tests::register(base());
     let base = || super::super::check_tests::register(base());
+    let base = || super::super::units::tests::size::register(base());
     let base = || super::super::units::tests::register(base());
     let base = || upgrade_tests::rename::register(base());
     let base = || upgrade_tests::rename::constrained::register(base());

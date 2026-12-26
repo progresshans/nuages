@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use nuages::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub use crate::orders::Total;
 use crate::{
     catalog::{NamedRef, PAGE_SIZE, membership},
     models::{Line, Organization, Product, Purchase},
-    orders::owned_by,
+    orders::{owned_by, totals_by_currency},
 };
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -17,15 +18,6 @@ pub struct Report {
     pub items: Vec<Expense>,
     pub page: u32,
     pub has_next: bool,
-}
-
-#[derive(Serialize, schemars::JsonSchema)]
-pub struct Total {
-    pub currency: String,
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
-    pub orders: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
-    pub total_minor: String,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -46,23 +38,7 @@ pub struct Expense {
 pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Report> {
     let member = membership(&mut cmd, org).await?;
     let orders = owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
-    // Reduce the orders themselves. Equal amounts count separately, and a
-    // purchase with several products contributes its amount only once.
-    let totals = cmd
-        .grouped(
-            orders.group_by(Purchase::CURRENCY),
-            (Purchase::ID.count(), Purchase::TOTAL_MINOR.sum()),
-        )
-        .await?
-        .into_iter()
-        .map(|(currency, (count, amount))| {
-            Ok(Total {
-                currency,
-                orders: count.to_string(),
-                total_minor: amount.ok_or(Error::Storage)?.to_string(),
-            })
-        })
-        .collect::<Result<_>>()?;
+    let totals = totals_by_currency(&mut cmd, &orders).await?;
     let ranked = cmd
         .ranked_page(
             orders

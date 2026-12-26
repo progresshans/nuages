@@ -88,6 +88,12 @@ pub(super) async fn previous(
         .await?
         .key_for::<User>()
         .unwrap();
+    let reviewer = app
+        .auth()?
+        .create_user("previous-reviewer", password)
+        .await?
+        .key_for::<User>()
+        .unwrap();
     let mut tx = app.transaction().await?;
     let org = tx
         .insert(vec![
@@ -99,6 +105,11 @@ pub(super) async fn previous(
     tx.scope(org)?;
     tx.insert::<Membership>(vec![Membership::USER.set(Ref::new(buyer))])
         .await?;
+    tx.insert(vec![
+        Membership::USER.set(Ref::new(reviewer)),
+        Membership::APPROVAL_ROLE.set(Some("approver".into())),
+    ])
+    .await?;
     let product = tx.insert(super::product("PEN", 2, 600, "KRW")).await?.id;
     let order = tx
         .insert(vec![
@@ -108,6 +119,7 @@ pub(super) async fn previous(
             OriginalPurchase::CURRENCY.set("KRW".into()),
             OriginalPurchase::TOTAL_MINOR.set(450),
             OriginalPurchase::HAS_IMAGE.set(false),
+            OriginalPurchase::APPROVED_BY.set(Some(Ref::new(reviewer))),
         ])
         .await?
         .id;
@@ -169,6 +181,8 @@ pub(super) async fn check(app: &Application, previous: Previous, password: &str)
     assert_eq!(row.total_minor, 450);
     assert_eq!(row.currency, "KRW");
     assert_eq!(row.buyer_acknowledged, None);
+    assert!(row.approved_by.is_some());
+    assert_eq!(row.approved_at, None);
     let link = tx.one(&Line::query()).await?;
     assert_eq!(link.id.get(), line);
     assert_eq!(link.purchase.id(), row.id);
@@ -216,5 +230,15 @@ pub(super) async fn check(app: &Application, previous: Previous, password: &str)
         report["items"][0]["products"],
         json!([{"id":product,"name":"PEN"}])
     );
+    let mut reviewer = super::login(app, "previous-reviewer", password).await?;
+    let sales = reviewer
+        .get(&format!(
+            "/api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=UTC"
+        ))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(sales["undated_orders"], "1");
+    assert_eq!(sales["items"], json!([]));
     Ok(())
 }

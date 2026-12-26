@@ -185,6 +185,8 @@ fn rebuild(
                 | Edit::FromUnits { .. }
                 | Edit::ToUnits { .. }
                 | Edit::Widen { .. }
+                | Edit::Narrow { .. }
+                | Edit::Precision { .. }
                 | Edit::Minimum { .. }
                 | Edit::Nullability { .. }
                 | Edit::BoolDefault { .. }
@@ -547,6 +549,10 @@ impl Migrations {
             };
             // Later entries may depend on tables and columns not created yet.
             first.preflight(conn).await?;
+            if let Some(program) = &first.program {
+                let db = super::Historical::sqlite(conn, &first.before, &program.models);
+                program.check_rows(db).await?;
+            }
             if applied == 0 {
                 output.push_str(&format!("{CREATE_HISTORY};\n"));
             }

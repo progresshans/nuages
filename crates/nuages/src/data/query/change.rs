@@ -2,8 +2,11 @@
 use super::*;
 use std::ops::{Add, Mul, Sub};
 
+mod calendar;
 mod comparison;
+mod number;
 mod render;
+mod text;
 pub(super) use comparison::Comparison;
 
 #[derive(Clone, Copy)]
@@ -17,14 +20,17 @@ pub(super) enum Node {
     Literal(Scalar),
     Column(&'static Field),
     InvalidColumn,
+    TextCall(Arc<text::Call>),
     Math(Arc<Node>, &'static str, Arc<Node>),
     Divide(Arc<Node>, Division, Arc<Node>),
+    Number(Arc<Node>, Kind, number::Op),
     Choose(Arc<Expr>, Arc<Node>, Arc<Node>),
     Coalesce(Arc<Node>, Arc<Node>),
     NullIf(Arc<Node>, Arc<Node>),
     Boolean(Arc<Expr>),
     Text(Arc<Node>),
     TryInteger(Arc<Node>),
+    Calendar(Arc<Node>, Kind, calendar::Part),
 }
 
 /// A database-side value for one model and one Rust type. Clone it to
@@ -304,6 +310,7 @@ impl Node {
             Self::Literal(_) => Ok(()),
             Self::InvalidColumn => Err(Error::Invalid("expression column")),
             Self::Column(source) => field(source),
+            Self::TextCall(call) => call.visit_local(field),
             Self::Math(a, _, b)
             | Self::Divide(a, _, b)
             | Self::Coalesce(a, b)
@@ -311,6 +318,7 @@ impl Node {
                 a.visit_local(field)?;
                 b.visit_local(field)
             }
+            Self::Number(input, ..) => input.visit_local(field),
             Self::Choose(test, a, b) => {
                 test.visit_local(field)?;
                 a.visit_local(field)?;
@@ -318,6 +326,7 @@ impl Node {
             }
             Self::Boolean(test) => test.visit_local(field),
             Self::Text(expr) | Self::TryInteger(expr) => expr.visit_local(field),
+            Self::Calendar(expr, ..) => expr.visit_local(field),
         }
     }
 

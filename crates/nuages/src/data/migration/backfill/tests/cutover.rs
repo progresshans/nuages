@@ -66,6 +66,7 @@ fn a_nullability_edit_cannot_change_other_rules_or_repurpose_a_key() -> Result<(
         y: Option<i64>,
         count: Option<i64>,
         day: Option<Date>,
+        details: Option<JsonDocument>,
         #[column(default = false)]
         active: Option<bool>,
     }
@@ -89,7 +90,7 @@ fn a_nullability_edit_cannot_change_other_rules_or_repurpose_a_key() -> Result<(
         after
     };
     for field in [
-        "id", "version", "price_id", "code", "rank", "y", "count", "day",
+        "id", "version", "price_id", "code", "rank", "y", "count", "details",
     ] {
         assert!(
             upgrade::requested(
@@ -101,6 +102,30 @@ fn a_nullability_edit_cannot_change_other_rules_or_repurpose_a_key() -> Result<(
             "{field}"
         );
     }
+    // Changing an unindexed date's nullability alone is now supported.
+    upgrade::requested(
+        &before,
+        &mut changed("day"),
+        &[Upgrade::nullability::<Guard>("day")],
+    )?;
+    let mut changed_type = changed("day");
+    changed_type
+        .models
+        .get_mut(Guard::NAME)
+        .unwrap()
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "day")
+        .unwrap()
+        .kind = Kind::UtcDateTime;
+    assert!(
+        upgrade::requested(
+            &before,
+            &mut changed_type,
+            &[Upgrade::nullability::<Guard>("day")]
+        )
+        .is_err()
+    );
     let request = || Upgrade::nullability::<Guard>("active");
     let mut after = changed("active");
     assert!(upgrade::requested(&before, &mut before.clone(), &[request()]).is_err());

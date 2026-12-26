@@ -39,10 +39,33 @@ impl Policy for Performance {
     }
 }
 
+// The program's printed day and a viewer's local day can differ. A show
+// without a confirmed instant does not belong in this time-based listing.
+async fn by_local_day(view: ListView<Performance>) -> Result<Response> {
+    let day = view.query::<Date>("day")?.ok_or(Error::Invalid("day"))?;
+    let zone = view
+        .query::<&str>("time_zone")?
+        .ok_or(Error::Invalid("time_zone"))?;
+    let shows = view
+        .objects()
+        .filter(Performance::STARTS_AT.in_local_day(day, zone)?)
+        .asc(|p| p.starts_at);
+    view.json(shows.page(view.page()?).await?)
+}
+
 pub(super) fn resource() -> Resource<Performance> {
     let shows = Resource::new()
         .name("agenda.performances")
         .api("/api/performances/")
+        .view(
+            Route::list(
+                "agenda.performance_day",
+                "/api/performances/day/",
+                by_local_day,
+            )
+            .query(QueryParam::text("day").required())
+            .query(QueryParam::text("time_zone").required()),
+        )
         .order_by(Performance::DAY.asc());
     #[cfg(feature = "html")]
     let shows = shows.pages("/performances/").admin(

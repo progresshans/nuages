@@ -26,6 +26,15 @@ pub enum MigrationChange {
         source_hash: Option<String>,
         reversible: bool,
     },
+    ConvertColumn {
+        name: String,
+        version: u32,
+        model: String,
+        from: String,
+        to: String,
+        source_hash: Option<String>,
+        reversible: bool,
+    },
     AddModule {
         name: String,
     },
@@ -97,6 +106,8 @@ pub enum ColumnChange {
     Nullability,
     FromUnits,
     ToUnits,
+    Narrow,
+    Precision,
 }
 
 impl Migration {
@@ -112,6 +123,23 @@ impl Migration {
                     name,
                     version,
                     models,
+                    conversion: Some(pair),
+                    source_hash,
+                    reversible,
+                } => changes.push(Summary::ConvertColumn {
+                    name,
+                    version,
+                    model: models.into_iter().next().ok_or(Error::Internal)?,
+                    from: pair.from,
+                    to: pair.to,
+                    source_hash,
+                    reversible,
+                }),
+                Change::Data {
+                    name,
+                    version,
+                    models,
+                    conversion: None,
                     source_hash,
                     reversible,
                 } => changes.push(Summary::Data {
@@ -200,6 +228,8 @@ impl Migration {
                                 }
                             }
                             Edit::Widen { .. } => change(ColumnChange::Widen),
+                            Edit::Narrow { .. } => change(ColumnChange::Narrow),
+                            Edit::Precision { .. } => change(ColumnChange::Precision),
                             Edit::Minimum { .. } => change(ColumnChange::Minimum),
                             Edit::BoolDefault { .. } | Edit::LiteralDefault { .. } => {
                                 change(ColumnChange::Default)

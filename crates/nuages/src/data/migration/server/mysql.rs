@@ -501,7 +501,11 @@ impl Step {
             .collect();
         let proof = if matches!(
             edit,
-            Edit::Nullability { .. } | Edit::FromUnits { .. } | Edit::ToUnits { .. }
+            Edit::Nullability { .. }
+                | Edit::FromUnits { .. }
+                | Edit::ToUnits { .. }
+                | Edit::Narrow { .. }
+                | Edit::Precision { .. }
         ) {
             // The column must retain its storage type, ordinal, collation and default.
             let column = catalog
@@ -951,6 +955,10 @@ impl Migrations {
                 foreign::preflight(conn, batch).await?;
                 account::preflight(conn, batch, state.observed).await?;
                 key_journal::preflight(conn, batch, reverse).await?;
+                if !reverse && let Some((program, schema)) = &batch.data {
+                    let db = super::super::Historical::mysql(conn, schema, &program.models);
+                    program.check_rows(db).await?;
+                }
             }
             plan.plan(&state, reverse)
         }

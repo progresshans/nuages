@@ -77,6 +77,7 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 | `POST spending/acknowledge/` | 선택한 본인 지출에 확인 표시를 남기고 이번에 바뀐 주문 수를 돌려준다. |
 | `GET approvals/?page=1` | 승인 대기 건수와 주문별 금액 요약 |
 | `GET approvals/top-buyers/` | 해당 조직의 승인 담당자에게 통화별 승인 금액 상위 구매자 10명까지 반환한다. |
+| `GET approvals/monthly-sales/?month=2024-03&time_zone=America%2FNew_York` | 승인 담당자가 지정한 현지 월의 통화별 주문 수와 승인 금액, 조직 전체에서 승인 시각을 모르는 건수를 조회한다. |
 | `GET orders/{id}/approval/` | 주문 합계·통화, 승인 여부와 현재 사용자의 승인 가능 여부 |
 | `POST orders/{id}/approval/` | 앞서 본 `{"approval_version":"…"}`을 보내 주문 합계를 한 번 승인한다. |
 
@@ -113,6 +114,30 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 화면도 사용하려면 주문을 만든 뒤 `examples/shop`에서 서버를 `cargo run --features html -- run`으로 다시 실행한다. 브라우저에서 `/auth/signup/`으로 구매자와 다른 개발 계정 `reviewer`를 만들고 별도 터미널에서 `cargo run --features html -- seed-approver reviewer`를 실행한다. 이 로컬 명령은 `demo` 조직의 새 회원만 추가한다. 기존 회원의 권한을 바꾸거나 자격을 되살리지 않는다. `/auth/login/`에서 로그인한 뒤 출력된 `organization_id`를 넣어 `/organizations/{org}/approvals/`를 연다.
 
 [화면과 API](src/routes/approvals.rs)는 같은 제출 검증과 승인 명령을 쓴다. `approval_version`은 조직·주문·통화·합계·승인 상태를 비교하는 값이다. 쓰기 시 현재 회원과 주문을 잠가 권한과 값을 다시 확인한다. 자격을 회수하면 404, 조회자나 본인 주문의 승인은 403, 이전 화면이나 중복 승인은 409다. 응답이 유실되면 승인 상태를 다시 조회한다. 주문 생성 감사는 1회차이고 승인 감사는 2회차다. 조직과 담당자가 기록되고 알림 대기까지 함께 커밋된다.
+
+### 승인 시각 기준 월별 매출
+
+기존 Shop은 서버를 새 버전으로 시작하기 전에 위의 `migrations make`, `migrations plan`, `migrations apply`로 주문에 선택 열 `approved_at`을 추가한다. [이전 검사](tests/commerce/upgrade.rs)처럼 과거에 이미 승인한 주문은 승인자와 금액을 유지하고 시각은 NULL로 둔다. 새 [주문 승인](src/approval.rs)은 승인 담당자와 서버의 UTC 시각을 한 번에 기록하고 감사·알림과 함께 커밋한다. 승인 요청을 다시 보내도 원래 시각은 바뀌지 않는다.
+
+활성 `approver`로 로그인한 뒤 조직 ID를 넣어 다음 주소를 연다. `month`는 연도와 두 자리 월, `time_zone`은 IANA 시간대 이름이다. 두 값 모두 필수다. 누락·중복·잘못된 월·알 수 없는 시간대에는 400을 반환한다. 조회자와 자격을 잃은 회원은 다른 조직의 승인 권한이 있어도 이 조직의 결과를 볼 수 없다.
+
+```http
+GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=America%2FNew_York
+```
+
+```json
+{
+  "month": "2024-03",
+  "time_zone": "America/New_York",
+  "undated_orders": "1",
+  "items": [
+    {"currency": "KRW", "orders": "2", "total_minor": "50"},
+    {"currency": "USD", "orders": "1", "total_minor": "9007199254740993"}
+  ]
+}
+```
+
+[뉴욕의 2024년 3월](tests/commerce/approval/monthly_sales.rs)은 UTC로 3월 1일 05시부터 4월 1일 04시 직전까지다. 일광절약시간이 시작되므로 두 경계의 오프셋이 다르다. `in_local_month`가 두 경계를 각각 계산해 승인 시각을 마이크로초 단위로 비교한다. DB에서 주문 하나를 한 번씩 세고 통화별 최소 단위로 합산한다. 해당 월에 승인한 주문이 없으면 `items`는 빈 배열이다. `undated_orders`는 같은 조직의 전체 기간 중 승인 시각이 없는 승인 건수다. 이 주문은 어느 달의 합계에도 넣지 않으며 승인 대기 주문은 두 결과 모두에서 제외한다.
 
 ## 금액, 재전송과 실패 처리
 

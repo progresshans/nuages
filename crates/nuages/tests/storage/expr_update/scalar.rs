@@ -1,5 +1,6 @@
 //! The same expression is selected, filtered, ordered and written.
 use super::*;
+mod text;
 
 #[derive(Model)]
 #[model(name = "capacity.Line", table = "capacity_line", scope = event)]
@@ -42,6 +43,7 @@ fn net() -> ValueExpr<Line, i64> {
 }
 
 pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result<()> {
+    text::exercise(app, event).await?;
     let mut other = app.transaction().await?;
     let neighbor = other
         .insert(vec![

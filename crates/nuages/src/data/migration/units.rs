@@ -75,6 +75,7 @@ impl Migration {
         let (schema, direction) = match edit {
             Edit::FromUnits { .. } => (&self.after, "integer to"),
             Edit::ToUnits { .. } => (&self.before, "integer from"),
+            Edit::Precision { .. } => (&self.after, "precision change to"),
             _ => return Ok(None),
         };
         let table = &schema.models[model];

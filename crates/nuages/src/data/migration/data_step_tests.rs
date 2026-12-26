@@ -10,6 +10,8 @@ use crate::{
 };
 use std::path::Path;
 
+mod conversions;
+
 const ITEM: &str = "billing.Item";
 const LINE: &str = "billing.Line";
 const OP: &str = "billing.link";
@@ -240,7 +242,7 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
     ).fetch_all(pool).await?;
     assert_eq!(names, ["가'나", "B", "가'나"]);
     assert_eq!(std::fs::read(&file)?, bytes);
-    Ok(())
+    conversions::exercise(pool, current).await
 }
 
 #[cfg(feature = "sqlite")]
@@ -255,7 +257,7 @@ async fn apply_rollback_revert_and_replay_on_an_older_snapshot() -> Result<()> {
             .connect(home.path(), 1, db::Open::Apply)
             .await?;
         if replay {
-            let final_model = programs(schema::<Current>(&path));
+            let final_model = conversions::register(programs(schema::<Current>(&path)));
             pool.migrate(&final_model, "apply").await?;
             pool.migrate(&final_model, "check").await?;
         } else {

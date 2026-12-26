@@ -185,6 +185,10 @@ impl Migrations {
             && let Some(batch) = plan.pending(&state, reverse)?.first()
         {
             preflight(&mut tx, batch, reverse).await?;
+            if !reverse && let Some((program, schema)) = &batch.data {
+                let db = super::super::Historical::postgres(&mut tx, schema, &program.models);
+                program.check_rows(db).await?;
+            }
         }
         tx.rollback().await?;
         Ok((plan, state))

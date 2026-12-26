@@ -95,6 +95,16 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
     let end = roster.page(tx, 2, 2).await?;
     assert_eq!(end.items, [(((c, None), Some("Alice".into())), None)]);
     assert!(!end.has_next);
+    // A non-null name still has a missing value on a LEFT JOIN.
+    let missing_first = active
+        .clone()
+        .reorder_by(Employee::NAME.asc().nulls_first());
+    let page = team
+        .project(Employee::ID)
+        .select_related(Employee::SUPERVISOR, missing_first.project(Employee::NAME))?
+        .page(tx, 1, 2)
+        .await?;
+    assert_eq!(page.items, [(c, None), (e, Some("Alice".into()))]);
     assert!(matches!(
         staff
             .project(Employee::ID)

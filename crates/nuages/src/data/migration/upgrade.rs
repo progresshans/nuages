@@ -128,12 +128,34 @@ impl Upgrade {
         }
     }
 
-    /// Increase the finite length limit of an unindexed text field.
+    /// Increase or remove the length limit of an unindexed text field.
     /// The old and new limits are read from the two schema snapshots.
     pub fn widen<M: Model>(field: &str) -> Self {
         Self {
             model: M::NAME,
             action: Action::Column(Edit::Widen {
+                field: field.into(),
+            }),
+        }
+    }
+
+    /// Introduce or reduce a text length limit. Existing values must fit in
+    /// characters, including trailing spaces. No truncation or default fill.
+    pub fn narrow<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            action: Action::Column(Edit::Narrow {
+                field: field.into(),
+            }),
+        }
+    }
+
+    /// Change the total digits of a decimal without changing the scale.
+    /// Store a new scale in a separate column using a data migration.
+    pub fn precision<M: Model>(field: &str) -> Self {
+        Self {
+            model: M::NAME,
+            action: Action::Column(Edit::Precision {
                 field: field.into(),
             }),
         }
@@ -199,8 +221,9 @@ impl Upgrade {
         }
     }
 
-    /// Change only whether an existing ordinary text, integer or boolean
-    /// field permits SQL NULL. The two recorded models determine the direction.
+    /// Change whether an ordinary text, integer, boolean, decimal, date,
+    /// local time or UTC timestamp field permits SQL NULL. The two
+    /// recorded models determine the direction.
     /// Keep defaults and field checks unchanged. Remove any index, unique key
     /// or model CHECK involving this field in a separate migration first.
     ///
@@ -273,6 +296,8 @@ pub(super) enum Edit {
     Nullability { field: String },
     FromUnits { field: String },
     ToUnits { field: String },
+    Narrow { field: String },
+    Precision { field: String },
 }
 
 impl Edit {
@@ -283,6 +308,8 @@ impl Edit {
             Self::Fill { field, .. }
             | Self::FillBool { field, .. }
             | Self::Widen { field }
+            | Self::Narrow { field }
+            | Self::Precision { field }
             | Self::Minimum { field }
             | Self::Nullability { field }
             | Self::BoolDefault { field }
@@ -314,6 +341,14 @@ fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column>
     }
     if table.indexes.iter().flatten().any(|key| key == name) {
         return Err(invalid(&table.name, "cannot change an indexed field"));
+    }
+    if matches!(edit, Edit::Nullability { .. } | Edit::Precision { .. })
+        && matches!(
+            table.column(name)?.kind,
+            Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
+        )
+    {
+        return scalar(table, name);
     }
     non_key(table, name)
 }
@@ -383,6 +418,8 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
         if !matches!(
             edit,
             Edit::Widen { .. }
+                | Edit::Narrow { .. }
+                | Edit::Precision { .. }
                 | Edit::Minimum { .. }
                 | Edit::BoolDefault { .. }
                 | Edit::LiteralDefault { .. }
@@ -468,6 +505,8 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 mapped.columns.push(target.clone());
             }
             Edit::Widen { field }
+            | Edit::Narrow { field }
+            | Edit::Precision { field }
             | Edit::Minimum { field }
             | Edit::BoolDefault { field }
             | Edit::LiteralDefault { field }
@@ -481,9 +520,43 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 match edit {
                     Edit::Widen { .. }
                         if target.kind == Kind::Text
-                            && matches!((column.max_len, target.max_len), (Some(old), Some(new)) if new > old) =>
+                            && column
+                                .max_len
+                                .is_some_and(|old| target.max_len.is_none_or(|new| new > old)) =>
                     {
                         column.max_len = target.max_len;
+                    }
+                    Edit::Narrow { .. }
+                        if target.kind == Kind::Text
+                            && target
+                                .max_len
+                                .is_some_and(|new| column.max_len.is_none_or(|old| new < old)) =>
+                    {
+                        column.max_len = target.max_len;
+                    }
+                    Edit::Precision { .. } => {
+                        let (
+                            Kind::Decimal {
+                                precision: old,
+                                scale,
+                            },
+                            Kind::Decimal {
+                                precision: new,
+                                scale: to,
+                            },
+                        ) = (column.kind, target.kind)
+                        else {
+                            return Err(fail("precision needs two decimal fields"));
+                        };
+                        if scale != to {
+                            return Err(fail(
+                                "a decimal scale change needs a separate column and data migration",
+                            ));
+                        }
+                        if old == new {
+                            return Err(fail("unchanged decimal precision"));
+                        }
+                        column.kind = target.kind;
                     }
                     Edit::Minimum { .. }
                         if target.kind == Kind::Integer && column.min != target.min =>
