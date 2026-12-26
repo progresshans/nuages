@@ -10,6 +10,8 @@ use crate::{
 };
 
 mod draft;
+mod existing;
+pub use existing::{Existing, ExistingComparison};
 mod queries;
 #[cfg(test)]
 pub(in crate::data::migration) mod tests;
@@ -101,10 +103,16 @@ fn size(value: Option<i64>) -> Result<Option<usize>> {
 
 pub(crate) async fn read(pool: &Pool) -> Result<BTreeMap<String, Table>> {
     let mut tx = pool.begin_with(TxMode::Snapshot, None).await?;
-    let dialect = pool.dialect();
+    let tables = read_on(&mut tx).await?;
+    tx.rollback().await?;
+    Ok(tables)
+}
+
+pub(crate) async fn read_on(conn: &mut db::Conn) -> Result<BTreeMap<String, Table>> {
+    let dialect = conn.dialect();
     let queries = queries::for_engine(dialect);
     let mut tables = BTreeMap::new();
-    for row in db::query(queries.tables).fetch_all(&mut *tx).await? {
+    for row in db::query(queries.tables).fetch_all(&mut *conn).await? {
         let name: String = row.try_get(0)?;
         let table = Table {
             base_table: row.try_get(1)?,
@@ -114,7 +122,7 @@ pub(crate) async fn read(pool: &Pool) -> Result<BTreeMap<String, Table>> {
             return Err(Error::Schema("ambiguous table in database catalog".into()));
         }
     }
-    for row in db::query(queries.columns).fetch_all(&mut *tx).await? {
+    for row in db::query(queries.columns).fetch_all(&mut *conn).await? {
         let name: String = row.try_get(0)?;
         let Some(table) = tables.get_mut(&name).filter(|t| t.base_table) else {
             continue;
@@ -147,7 +155,7 @@ pub(crate) async fn read(pool: &Pool) -> Result<BTreeMap<String, Table>> {
             has_default: row.try_get(9)?,
         });
     }
-    for row in db::query(queries.indexes).fetch_all(&mut *tx).await? {
+    for row in db::query(queries.indexes).fetch_all(&mut *conn).await? {
         let name: String = row.try_get(0)?;
         let Some(table) = tables.get_mut(&name).filter(|t| t.base_table) else {
             continue;
@@ -170,7 +178,7 @@ pub(crate) async fn read(pool: &Pool) -> Result<BTreeMap<String, Table>> {
         }
     }
     let mut previous = None;
-    for row in db::query(queries.references).fetch_all(&mut *tx).await? {
+    for row in db::query(queries.references).fetch_all(&mut *conn).await? {
         let name: String = row.try_get(0)?;
         let Some(table) = tables.get_mut(&name).filter(|t| t.base_table) else {
             continue;
@@ -193,7 +201,6 @@ pub(crate) async fn read(pool: &Pool) -> Result<BTreeMap<String, Table>> {
             .target_columns
             .push(row.try_get::<Option<String>>(4)?.unwrap_or_default());
     }
-    tx.rollback().await?;
     if dialect == Dialect::Sqlite {
         // REFERENCES parent (without a column list) means the declared
         // primary key in its key order, not necessarily a column named id.

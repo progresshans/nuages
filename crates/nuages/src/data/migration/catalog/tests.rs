@@ -30,6 +30,7 @@ pub(in crate::data::migration) async fn exercise(
         db::query(sql).execute(pool).await?;
     }
     let project = base().project(root)?;
+    crate::data::sql::exercise(&project).await?;
     let catalog = read(pool).await?;
     let t = &catalog["legacy_book"];
     assert_eq!(t.columns[0].primary_key, Some(1));
@@ -119,7 +120,7 @@ pub(in crate::data::migration) async fn exercise(
         assert_eq!(rows[1].try_get::<i64>("maximum")?, -2147483648);
         assert!(rows[0].try_get::<i64>(3).is_err());
     }
-    Ok(())
+    super::existing::tests::exercise(pool, base, root, &project).await
 }
 
 #[cfg(feature = "sqlite")]
