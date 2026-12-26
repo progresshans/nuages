@@ -4,39 +4,49 @@
 
 ## 1. 모델과 화면 연결하기
 
-Nuages 0.1.0-dev의 기본 [Board 앱](../board)과 로컬 SQLite를 사용한다. CLI를 준비한 뒤 아직 없는 디렉터리에 `nuages new library`로 앱을 만들고 `cd library`로 이동한다. 이미 만든 앱이면 그 루트에서 시작한다. 별도 테스트용 앱을 사용하고 `DATABASE_URL`이 다른 DB를 가리키지 않는지 확인한다.
+Nuages 0.1.0-dev의 기본 [Board 앱](../board)과 로컬 SQLite를 사용한다. Rust와 Cargo를 설치하고 새 터미널에서 저장소 또는 [소스 묶음](../../docs/PACKAGING.md)의 루트로 이동한다. 아래는 macOS·Linux 기준이다. 이 터미널에서 외부 DB와 출처 설정을 해제하고 현재 소스의 CLI를 준비한다. 같은 CLI가 이미 설치돼 있다면 설치 명령은 생략한다.
 
-저장소 또는 [소스 번들](../../docs/PACKAGING.md)의 루트를 앱과 나란히 `nuages/`에 둔 예다. 위치가 다르면 두 파일의 복사 경로만 바꾼다. [모델](books.rs)과 [템플릿](detail.html)을 아직 같은 이름의 파일이 없는 앱에 추가한다.
+```sh
+unset DATABASE_URL NUAGES_ORIGIN
+export NUAGES_SOURCE="$PWD"
+cargo install --path crates/nuages-cli --locked --root "$NUAGES_SOURCE/.local/cli"
+export PATH="$NUAGES_SOURCE/.local/cli/bin:$PATH"
+```
+
+Nuages 소스 디렉터리와 나란히 새 연습용 앱을 만든다. 이미 만든 연습용 Board 앱을 확장한다면 아래 두 명령 대신 서버를 멈추고 그 앱의 `Cargo.toml`이 있는 디렉터리로 이동한다. 기존 앱에서는 변경 이력과 데이터를 먼저 백업한다.
+
+```sh
+nuages new ../library && cd ../library
+```
+
+생성이 실패하면 여기서 멈추고 경로를 확인한다. 생성한 앱은 원본 Nuages를 상대 경로로 참조하므로 두 디렉터리를 모두 유지한다. 이제부터는 계속 **앱 루트**에서 작업한다. 같은 이름의 파일이 없는지 확인한 후 [모델](books.rs)과 [템플릿](detail.html)을 복사한다.
 
 ```sh
 mkdir -p templates/library
-cp ../nuages/examples/books/books.rs src/books.rs
-cp ../nuages/examples/books/detail.html templates/library/detail.html
+cp "$NUAGES_SOURCE/examples/books/books.rs" src/books.rs
+cp "$NUAGES_SOURCE/examples/books/detail.html" templates/library/detail.html
 ```
 
-`src/lib.rs`에서 다음 세 곳을 바꾼다. 기존 게시글과 카드 등록은 유지한다.
+`src/lib.rs`의 `mod articles;`와 `mod views;` 사이에 다음 선언을 추가한다.
 
-```diff
- mod articles;
-+mod books;
- mod views;
+```rust
+mod books;
 ```
 
-```diff
--    App::new("Board")
-+    let app = App::new("Board")
-         .accounts(
-             Accounts::username()
-                 .signup()
-                 .password_confirmation()
-                 .local_mailbox(),
-         )
-         .mount(posts)
--        .mount(cards)
-+        .mount(cards);
-+
-+    books::mount(app)
- }
+같은 파일의 `app()` 끝에서 `app.accounts(`부터 마지막 `.mount(cards)`까지를 아래 코드로 바꾼다. 위쪽의 `let app = App::new("Board");`와 HTML용 `app.admin_site("/admin/")`, 함수 끝의 닫는 중괄호는 유지한다. 기존 앱의 계정이나 리소스 구성을 바꾼 적이 있다면 기존 체인의 반환값을 `app`에 담아 마지막에 `books::mount(app)`만 연결한다.
+
+```rust
+    let app = app
+        .accounts(
+            Accounts::username()
+                .signup()
+                .password_confirmation()
+                .local_mailbox(),
+        )
+        .mount(posts)
+        .mount(cards);
+
+    books::mount(app)
 ```
 
 [books.rs](books.rs)의 `mount`는 `App`을 받아 다음 순서로 등록한 뒤 갱신된 앱을 돌려준다.
@@ -65,10 +75,11 @@ cp ../nuages/examples/books/detail.html templates/library/detail.html
 nuages check
 nuages describe
 nuages migrations make
+nuages migrations check
 nuages migrations plan
 ```
 
-API 명세에 `/api/books/`, `/api/books/{id}/`, `/api/my-books/`가 있는지 확인한다. 계획에는 `library_book` 테이블 추가가 있어야 한다. 첫 실행이면 게시판과 계정 테이블도 포함될 수 있다. 기존 앱에서는 적용한 이력을 보존하고 예상한 변경만 있는지 확인한다.
+`nuages describe`가 출력한 API 명세에 `/api/books/`, `/api/books/{id}/`, `/api/my-books/`가 있는지 확인한다. 계획에는 `library_book` 테이블 추가가 있어야 한다. 첫 실행이면 게시판과 계정 테이블도 포함될 수 있다. 기존 앱에서는 적용한 이력을 보존하고 예상한 변경만 있는지 확인한다. `migrations check` 성공은 저장 선언과 이력 파일이 일치한다는 뜻이다. DB에는 아래 `apply` 단계에서 반영한다.
 
 ```sh
 nuages migrations apply
@@ -76,7 +87,7 @@ nuages migrations status
 NUAGES_BIND=127.0.0.1:18787 nuages run
 ```
 
-기본 기능에서는 HTML과 API를 모두 사용할 수 있다. 브라우저에서 [가입](http://127.0.0.1:18787/auth/signup/) 후 [로그인](http://127.0.0.1:18787/auth/login/)한다. Board의 홈은 기존 게시판으로 연결되므로 [도서 목록](http://127.0.0.1:18787/books/)으로 직접 이동한다.
+`status`에서 모든 이력이 `applied`로 표시되는지 확인한다. 앱의 `Cargo.lock`, 모델과 `migrations/`를 함께 버전 관리한다. 기본 기능에서는 HTML과 API를 모두 사용할 수 있다. 브라우저에서 [가입](http://127.0.0.1:18787/auth/signup/) 후 [로그인](http://127.0.0.1:18787/auth/login/)한다. Board의 홈은 기존 게시판으로 연결되므로 [도서 목록](http://127.0.0.1:18787/books/)으로 직접 이동한다.
 
 ## 3. 한 권을 등록하고 다른 계정에서 읽기
 
@@ -124,13 +135,74 @@ console.log(await bookRequest("PATCH", path, { version, title: "이전 버전으
 `reader1`로 출간일과 공개 여부를 비워 둔 책을 한 권 더 등록한다. 상세 화면의 출간일은 ‘미상’으로 표시된다. 격리된 연습용 앱에서 `librarian`을 가입시킨 뒤 같은 앱 디렉터리의 다른 터미널에서 다음 명령을 실행한다.
 
 ```sh
-nuages manage staff librarian library.manage
+unset DATABASE_URL NUAGES_ORIGIN
+cargo run --locked -- manage staff librarian library.manage
 ```
 
 이 명령은 해당 계정에 직원 자격과 `editors` 소속을 부여하고 **그룹 전체에 권한을 추가**한다. 기존 그룹을 사용하는 환경에서는 영향을 먼저 확인한다. 권한 변경 후 다시 로그인한다.
 
 [도서 관리자](http://127.0.0.1:18787/admin/books/)에서 비공개 도서도 조회하고 공개 도서와 비공개 도서에 각각 직원 메모를 저장한다. 담당자는 일반 상세 화면과 API에서도 메모를 볼 수 있다. `reader1`과 `reader2`에게는 메모가 노출되지 않아야 한다. 담당자의 내 책 목록은 담당자가 직접 등록한 책으로 한정된다.
 
-## 6. API만 사용하는 앱
+## 6. 기존 책을 유지하며 출판사 추가하기
+
+앞에서 `reader1`이 처음 등록해 공개한 책을 사용한다. 로그아웃한 브라우저에서 `/api/books/{id}/`를 열고 실제 ID, 제목, 출간일, 등록자, 공개 여부와 `version`을 기록한다. `staff_note`는 보이지 않아야 한다. 비공개 도서도 확인하려면 한 권은 비공개로 남겨 둔다. 도서 상세 주소를 보관한 뒤 서버 터미널에서 Ctrl+C로 서버를 멈춘다. [백업 안내](../../docs/OPERATIONS.md#백업과-복원)에 따라 변경 전 앱 코드와 이력, DB와 파일을 함께 보관한다. 이 실습은 같은 SQLite 파일과 `migrations/`를 계속 사용한다.
+
+`src/books.rs`에서 다음 두 곳에 표시한 줄을 추가한다. `+`는 추가할 줄을 나타낸다. `Option<String>`으로 선언해 기존 행을 일괄 수정하지 않고 NULL을 허용한다. 공개 도서의 출판사는 방문자도 볼 수 있도록 `schema`에 명시한다.
+
+```diff
+ #[schema(fields(
+     id,
+     title,
++    publisher,
+     published_on,
+```
+
+```diff
+     pub version: Revision,
++    #[column(label = "출판사")]
++    pub publisher: Option<String>,
+ }
+```
+
+자동 입력 폼은 모델의 레이블을 사용한다. 직접 작성한 상세 화면에는 `templates/library/detail.html`의 `<dl class="attributes">` 바로 아래에 표시할 내용을 추가한다.
+
+```html
+    <div><dt>출판사</dt><dd>{{ record.publisher or "미상" }}</dd></div>
+```
+
+두 명령을 차례로 실행한다. **두 번째 명령에서 아직 기록하지 않은 열을 알려 주며 중단되는 것이 정상**이다.
+
+```sh
+nuages check
+nuages migrations check
+```
+
+`check`는 올바른 앱 선언을 확인한다. `migrations check`는 DB에 접속하거나 이력을 만들지 않고 빠진 `column library.Book.publisher`를 보고한다. 다른 열이나 이력 오류가 보이면 [진단 안내](../../docs/DATABASES.md#선언과-이력의-차이만-확인하기)에서 원인부터 확인한다.
+
+```sh
+nuages migrations make
+nuages migrations check
+nuages migrations status
+nuages migrations plan
+```
+
+이제 파일 검사는 성공한다. `status`에서 기존 이력은 `applied`, 새 이력 하나는 `pending`이어야 한다. 계획에서 `library_book`에 `publisher`를 추가하는지 확인한다. 이전 파일은 수정하지 않는다.
+
+```sh
+nuages migrations apply
+nuages migrations status
+nuages migrations plan
+NUAGES_BIND=127.0.0.1:18787 nuages run
+```
+
+모든 이력이 `applied`이고 계획이 `No pending migrations.`라고 표시되면 다음을 확인한다.
+
+1. 보관해 둔 같은 도서 API 주소를 다시 연다. 기존 값과 버전이 그대로이고 `publisher`만 `null`로 추가된다. 상세 화면에는 출판사가 ‘미상’으로 나온다.
+2. `reader1`로 로그인해 도서 수정 폼에서 출판사에 `여름책방`을 입력한다. 기존 공개 선택을 유지해 저장한다. 같은 API 주소에서 새 값과 한 단계 증가한 버전, 방문자에게 계속 숨겨진 직원 메모를 확인한다.
+3. 비공개로 남긴 책이 있다면 방문자에게 여전히 404인지 확인한다. 담당자 화면을 구성했다면 `librarian`으로 이전에 입력한 메모도 확인한다.
+
+선택 열 추가는 `migrations revert`로 자동 취소할 수 없다. 기존 이력을 지우거나 열을 삭제하면 새로 입력한 값을 잃을 수 있다. [되돌리기](../../docs/UPGRADING.md#되돌리기)에서 변경 전 백업과 이후 쓰기 처리 방법을 확인한다.
+
+## 7. API만 사용하는 앱
 
 기본 기능으로 이미 만든 앱에서 화면만 닫으려면 `src/main.rs`에서 `board_app::app().api_only().run()`을 호출한다. 같은 이력을 유지한 채 도서 API가 동작하고 도서 HTML 및 관리자 경로는 닫혀야 한다. 처음부터 HTML과 이미지 의존성을 제외하려면 새 앱에서 첫 마이그레이션부터 `cargo run --no-default-features --features sqlite -- migrations make`와 같은 기능 조합을 모든 명령에 사용한다.
