@@ -28,6 +28,9 @@ Nuages — create and run a Rust web application
   nuages migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   nuages migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   nuages migrations make [--dry-run] --rename-model <old.Model> <new.Model>
+  nuages migrations make [--dry-run] --drop-column <app.Model> <old_field>
+  nuages migrations make [--dry-run] --drop-table <old.Model>
+      Review and back up before applying an irreversible removal
   nuages migrations make [--dry-run] --data <registered_name> <version>
       Preview changes as JSON without writing or connecting (--dry-run), or record changes
   nuages migrations merge <incoming-migrations> [--write]

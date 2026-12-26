@@ -13,16 +13,45 @@ use serde::{Deserialize, Serialize};
 /// A decision made once when creating migration history. After reviewing and
 /// committing the generated file, use the normal plan/apply/status commands.
 pub struct Upgrade {
-    model: &'static str,
+    model: String,
     action: Action,
 }
 
 enum Action {
+    DropColumn { field: String },
+    DropTable,
     Column(Edit),
     RenameModel { from: String },
 }
 
 impl Upgrade {
+    /// Permanently discard the old Rust field, including a reference's stored
+    /// key. Use the new model and record one removal per file. Remove dependent
+    /// model indexes and checks first. Apply only after reconciling the data,
+    /// taking a backup and stopping old writers.
+    pub fn drop_column<M: Model>(field: &str) -> Self {
+        Self::drop_column_on(M::NAME, field)
+    }
+
+    fn drop_column_on(model: &str, field: &str) -> Self {
+        Self {
+            model: model.into(),
+            action: Action::DropColumn {
+                field: field.into(),
+            },
+        }
+    }
+
+    /// Permanently remove a table and all of its data. Pass the exact former
+    /// model label, including its namespace. Remove inbound references and
+    /// detach owned files before applying. There is no automatic reverse.
+    pub fn drop_table(model: &str) -> Self {
+        Self {
+            model: model.into(),
+            action: Action::DropTable,
+        }
+    }
+
     /// Preserve a stored model while changing its registered label, table, or both.
     /// Supply the exact old label (including its application). For a table-only
     /// rename this is also the new label. Write this migration on its own.
@@ -32,7 +61,7 @@ impl Upgrade {
 
     fn rename_model_on(model: &'static str, from: &str) -> Self {
         Self {
-            model,
+            model: model.into(),
             action: Action::RenameModel { from: from.into() },
         }
     }
@@ -43,7 +72,7 @@ impl Upgrade {
     /// and keep all other storage and key definitions unchanged.
     pub fn account_uuid<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::AccountUuid {
                 column: format!("{field}_id"),
             }),
@@ -65,7 +94,7 @@ impl Upgrade {
 
     fn foreign_key_on(model: &'static str, column: &str) -> Self {
         Self {
-            model,
+            model: model.into(),
             action: Action::Column(Edit::ForeignKey {
                 column: column.into(),
             }),
@@ -82,7 +111,7 @@ impl Upgrade {
 
     fn rename_on(model: &'static str, from: &str, to: &str) -> Self {
         Self {
-            model,
+            model: model.into(),
             action: Action::Column(Edit::Rename {
                 from: from.into(),
                 to: to.into(),
@@ -94,7 +123,7 @@ impl Upgrade {
     /// is stored in the migration file and must be safe to commit as source.
     pub fn fill<M: Model>(field: &str, value: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::Fill {
                 field: field.into(),
                 value: value.into(),
@@ -106,7 +135,7 @@ impl Upgrade {
     /// inserts, if desired, is declared separately on the model field.
     pub fn fill_bool<M: Model>(field: &str, value: bool) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::FillBool {
                 field: field.into(),
                 value,
@@ -120,7 +149,7 @@ impl Upgrade {
     /// on new inserts. The string must fit all signed 64-bit values.
     pub fn copy<M: Model>(from: &str, to: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::Copy {
                 from: from.into(),
                 to: to.into(),
@@ -132,7 +161,7 @@ impl Upgrade {
     /// The old and new limits are read from the two schema snapshots.
     pub fn widen<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::Widen {
                 field: field.into(),
             }),
@@ -143,7 +172,7 @@ impl Upgrade {
     /// characters, including trailing spaces. No truncation or default fill.
     pub fn narrow<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::Narrow {
                 field: field.into(),
             }),
@@ -154,7 +183,7 @@ impl Upgrade {
     /// Store a new scale in a separate column using a data migration.
     pub fn precision<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::Precision {
                 field: field.into(),
             }),
@@ -165,7 +194,7 @@ impl Upgrade {
     /// Existing values must already satisfy the proposed lower bound.
     pub fn minimum<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::Minimum {
                 field: field.into(),
             }),
@@ -180,7 +209,7 @@ impl Upgrade {
     /// defaults and minimums separately before changing the field type.
     pub fn from_units<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::FromUnits {
                 field: field.into(),
             }),
@@ -192,7 +221,7 @@ impl Upgrade {
     /// check. Pause writers until the application uses the new field type.
     pub fn to_units<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::ToUnits {
                 field: field.into(),
             }),
@@ -203,7 +232,7 @@ impl Upgrade {
     /// NULL, are preserved.
     pub fn bool_default<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::BoolDefault {
                 field: field.into(),
             }),
@@ -214,7 +243,7 @@ impl Upgrade {
     /// existing ordinary column. No existing value is rewritten.
     pub fn literal_default<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::LiteralDefault {
                 field: field.into(),
             }),
@@ -232,7 +261,7 @@ impl Upgrade {
     /// with a missing value and never fills one, even if a default exists.
     pub fn nullability<M: Model>(field: &str) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::Nullability {
                 field: field.into(),
             }),
@@ -243,7 +272,7 @@ impl Upgrade {
     /// A separate model default, if present, applies to later inserts.
     pub fn fill_integer<M: Model>(field: &str, value: i64) -> Self {
         Self {
-            model: M::NAME,
+            model: M::NAME.into(),
             action: Action::Column(Edit::FillInteger {
                 field: field.into(),
                 value,
@@ -261,6 +290,10 @@ impl Migrations {
             .ok_or_else(|| Error::Schema(format!(
                 "unregistered model {model}. Use the exact model name, including the application namespace"
             )))
+    }
+
+    pub(crate) fn drop_column(&self, model: &str, field: &str) -> Result<Upgrade> {
+        Ok(Upgrade::drop_column_on(self.registered_name(model)?, field))
     }
 
     pub(crate) fn foreign_key(&self, model: &str, column: &str) -> Result<Upgrade> {
@@ -648,14 +681,19 @@ pub(super) fn requested(
     after: &mut Schema,
     upgrades: &[Upgrade],
 ) -> Result<Vec<Change>> {
-    if let [
-        Upgrade {
-            model,
-            action: Action::RenameModel { from },
-        },
-    ] = upgrades
-    {
-        return super::identity::requested(before, after, from, model);
+    if let [upgrade] = upgrades {
+        match &upgrade.action {
+            Action::DropColumn { field } => {
+                return super::removal::requested(before, after, &upgrade.model, Some(field));
+            }
+            Action::DropTable => {
+                return super::removal::requested(before, after, &upgrade.model, None);
+            }
+            Action::RenameModel { from } => {
+                return super::identity::requested(before, after, from, &upgrade.model);
+            }
+            Action::Column(_) => {}
+        }
     }
     // Resolve the logical names exactly once, when authoring. Replay uses
     // the persisted physical columns and does not depend on today's model.
@@ -663,12 +701,12 @@ pub(super) fn requested(
     for upgrade in upgrades {
         let Action::Column(edit) = &upgrade.action else {
             return Err(Error::Schema(
-                "record one model rename in its own migration".into(),
+                "record each model rename or removal in its own migration".into(),
             ));
         };
         let mut edit = edit.clone();
         if let Edit::Rename { from, to } = &mut edit
-            && let Some(table) = after.models.get(upgrade.model)
+            && let Some(table) = after.models.get(&upgrade.model)
             && table
                 .columns
                 .iter()
@@ -677,7 +715,7 @@ pub(super) fn requested(
             from.push_str("_id");
             to.push_str("_id");
         }
-        edits.push((upgrade.model, edit));
+        edits.push((upgrade.model.as_str(), edit));
     }
     compile(before, after, edits.into_iter())
 }

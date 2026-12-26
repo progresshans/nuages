@@ -240,7 +240,66 @@ async fn column_changes(
     let base = || units::tests::register(base());
     upgrade_tests::rename::exercise(pool, &base, root).await?;
     let base = || upgrade_tests::rename::register(base());
-    upgrade_tests::rename::constrained::exercise(pool, &base, root).await
+    upgrade_tests::rename::constrained::exercise(pool, &base, root).await?;
+    let base = || upgrade_tests::rename::constrained::register(base());
+    super::super::removal::tests::exercise(pool, &base, root).await?;
+    #[cfg(feature = "postgres")]
+    if let Pool::Postgres(pg, _) = pool {
+        compacted_columns(pg).await?;
+    }
+    Ok(())
+}
+
+// Logical restores recreate only live columns. A name, order or constraint
+// change must still be detected after a DROP before the identity column.
+#[cfg(feature = "postgres")]
+async fn compacted_columns(pg: &sqlx::PgPool) -> Result<()> {
+    use super::super::{Migrations, Upgrade};
+
+    #[derive(Model)]
+    #[model(name = "sample.Item", table = "short_item")]
+    struct Old {
+        legacy: i64,
+        id: Key<Self>,
+        balance: i64,
+    }
+
+    #[derive(Model)]
+    #[model(name = "sample.Item", table = "short_item")]
+    struct Current {
+        id: Key<Self>,
+        balance: i64,
+    }
+
+    let dir = tempdir()?;
+    let base = Migrations::new(dir.path().join("upgraded"));
+    base.clone().model::<Old>().make()?;
+    let app = base.model::<Current>();
+    app.make_with(&[Upgrade::drop_column::<Current>("legacy")])?;
+    let direct = Migrations::new(dir.path().join("new")).model::<Current>();
+    direct.make()?;
+    let fresh = Plan::compile(direct.ready()?, Dialect::Postgres)?;
+
+    let mut tx = pg.begin().await?;
+    sqlx::raw_sql("CREATE SCHEMA compacted; SET LOCAL search_path TO compacted")
+        .execute(&mut *tx)
+        .await?;
+    app.apply_pg(&mut tx).await?;
+    sqlx::query("DROP TABLE short_item")
+        .execute(&mut *tx)
+        .await?;
+    for step in &fresh.batches[0].steps {
+        sqlx::query(AssertSqlSafe(step.sql.as_str()))
+            .execute(&mut *tx)
+            .await?;
+    }
+    app.check_pg(&mut tx).await?;
+    sqlx::query("ALTER TABLE short_item ALTER COLUMN balance DROP NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    assert!(matches!(app.check_pg(&mut tx).await, Err(Error::Schema(_))));
+    tx.rollback().await?;
+    Ok(())
 }
 
 async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> Result<()> {
@@ -307,6 +366,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     let base = || super::super::units::tests::register(base());
     let base = || upgrade_tests::rename::register(base());
     let base = || upgrade_tests::rename::constrained::register(base());
+    let base = || super::super::removal::tests::register(base());
     let base = || crate::data::identity::tests::register(base());
     let installed = upgrade_tests::original(base()).project(root.path())?;
     installed.migrations().make()?;

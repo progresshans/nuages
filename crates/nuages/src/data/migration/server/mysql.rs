@@ -6,6 +6,7 @@ mod foreign;
 pub(super) mod identity;
 pub(super) mod key_journal;
 mod model_checks;
+mod removal;
 mod rename;
 
 use super::super::{
@@ -114,6 +115,13 @@ pub(super) async fn catalog(conn: &mut MySqlConnection, plan: &Plan) -> Result<C
 }
 
 impl Step {
+    pub(super) fn object_checkpoint(&self) -> bool {
+        matches!(
+            self.target,
+            Target::Move(_) | Target::DropTable | Target::DropColumn(_)
+        )
+    }
+
     // A prior snapshot must match exactly once we remove the *one* declared
     // operation. Never skip DDL just because an object with its name exists.
     pub(super) fn completed(&self, catalog: &Catalog, before: &str) -> Result<bool> {
@@ -144,7 +152,11 @@ impl Step {
                 continue;
             }
             let (primary, effect) = match &self.target {
-                Target::Keys(_) | Target::Move(_) | Target::RenameObject => {
+                Target::Keys(_)
+                | Target::Move(_)
+                | Target::RenameObject
+                | Target::DropColumn(_)
+                | Target::DropTable => {
                     return Err(Error::Internal);
                 }
                 Target::Account(op) => {
@@ -716,6 +728,10 @@ pub(super) async fn execute_step(
         if moved.rekey && moved.auto_increment {
             high = Some(next_key(conn, &step.table).await?);
         }
+    } else if let Target::DropColumn(column) = &step.target {
+        if column.auto_increment {
+            high = Some(next_key(conn, &step.table).await?);
+        }
     } else if let Target::Keys(keys) = &step.target {
         sql = keys.statement(&step.table, Some(current))?;
         if keys.auto_increment {
@@ -794,7 +810,7 @@ async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(St
     } else {
         Vec::new()
     };
-    // Reading a running move's key counter requires this connection.
+    // Reading a running rename or removal's key counter requires this connection.
     // Do not query it for applied migrations or normal writes.
     let mut checkpoint = None;
     if let Some((_, _, _, status, done, _)) = records.last()
@@ -802,7 +818,7 @@ async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(St
         && let Some(batch) = plan.batches.get(records.len() - 1)
         && let Ok(index) = usize::try_from(*done)
         && let Some(step) = batch.steps.get(index)
-        && matches!(step.target, Target::Move(_))
+        && step.object_checkpoint()
     {
         checkpoint = Some(identity::checkpoint(conn, step, &current).await?);
     }
@@ -1035,7 +1051,10 @@ pub(super) async fn record_progress(
         // update must become visible together, including after a restart.
         let mut tx = conn.begin().await?;
         for owner in &batch.owners {
-            sqlx::query(AssertSqlSafe(owner.update.as_str()))
+            let Some(update) = &owner.update else {
+                continue;
+            };
+            sqlx::query(AssertSqlSafe(update.as_str()))
                 .bind(&owner.to)
                 .bind(&owner.from)
                 .execute(&mut *tx)
@@ -1185,7 +1204,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 return Err(error);
             }
             current = catalog(conn, plan).await?;
-            let complete = if matches!(step.target, Target::Move(_)) {
+            let complete = if step.object_checkpoint() {
                 let (proof, changed) = identity::checkpoint(conn, step, &current).await?;
                 changed && proof == before
             } else {

@@ -14,6 +14,7 @@ mod keys;
 mod merge;
 mod modules;
 mod preflight;
+mod removal;
 mod schema;
 mod units;
 mod upgrade;
@@ -197,7 +198,7 @@ impl Migrations {
                 Error::Schema(format!("invalid migration {}: {err}", path.display()))
             })?;
             let id = history.entries.len() + 1;
-            let operations = if matches!(entry.version, 3 | 6 | 7) {
+            let operations = if matches!(entry.version, 3 | 6 | 7 | 8) {
                 std::mem::take(&mut entry.operations)
             } else {
                 entry.after.changes_from(&history.latest)?
@@ -210,6 +211,10 @@ impl Migrations {
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
                 2 | 4 | 5 => entry.statements.is_empty() && entry.operations == operations,
+                8 => {
+                    entry.statements.is_empty()
+                        && removal::replay(&history.latest, &entry.after, &operations)?
+                }
                 7 => {
                     entry.program = Some(self.resolve_program(&history, &operations)?);
                     entry.statements.is_empty() && entry.after == history.latest
@@ -304,6 +309,7 @@ impl Migrations {
         Ok(Some(Migration {
             version: match &operations[0] {
                 Change::RenameModel { .. } => 6,
+                Change::DropColumn { .. } | Change::DropTable { .. } => 8,
                 _ => reversible.unwrap_or(if upgrades.is_empty() { 2 } else { 3 }),
             },
             id,

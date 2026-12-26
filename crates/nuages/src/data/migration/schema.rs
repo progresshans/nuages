@@ -11,7 +11,7 @@ pub(super) fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// Operations refer to objects in the immutable after-state, in dependency
+/// Operations refer to objects in immutable before/after snapshots, in dependency
 /// order within each group. No engine-specific SQL appears in these steps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -32,6 +32,13 @@ pub(super) enum Change {
         name: String,
         from: u32,
         to: u32,
+    },
+    DropTable {
+        model: String,
+    },
+    DropColumn {
+        model: String,
+        column: String,
     },
     CreateTable {
         model: String,
@@ -749,6 +756,11 @@ impl Schema {
                 Change::AlterKeys { .. } => {
                     return Err(Error::Schema(
                         "key changes require migration format 4".into(),
+                    ));
+                }
+                Change::DropColumn { .. } | Change::DropTable { .. } => {
+                    return Err(Error::Schema(
+                        "destructive changes require migration format 8".into(),
                     ));
                 }
                 Change::Data { .. } => {

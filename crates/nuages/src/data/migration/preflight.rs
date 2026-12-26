@@ -43,6 +43,15 @@ pub enum MigrationChange {
         from: u32,
         to: u32,
     },
+    DropTable {
+        model: String,
+        table: String,
+    },
+    DropColumn {
+        model: String,
+        table: String,
+        column: String,
+    },
     CreateTable {
         model: String,
         table: String,
@@ -159,6 +168,18 @@ impl Migration {
                         to_table: self.after.models[&to].name.clone(),
                         from,
                         to,
+                    });
+                }
+                Change::DropTable { model } => {
+                    let table = self.before.models[&model].name.clone();
+                    changes.push(Summary::DropTable { model, table });
+                }
+                Change::DropColumn { model, column } => {
+                    let table = self.before.models[&model].name.clone();
+                    changes.push(Summary::DropColumn {
+                        model,
+                        table,
+                        column,
                     });
                 }
                 Change::CreateTable { model } => {
@@ -286,6 +307,8 @@ pub(super) fn unrecorded(history: &History, steps: &[Change]) -> Error {
             Change::AddModule { name } => format!("module {name}"),
             Change::UpgradeModule { name, from, to } => format!("module {name} v{from} to v{to}"),
             Change::CreateTable { model } => format!("model {model}"),
+            Change::DropTable { model } => format!("remove model {model}"),
+            Change::DropColumn { model, column } => format!("remove column {model}.{column}"),
             Change::AddColumn { model, column } => format!("column {model}.{column}"),
             Change::AlterKeys { model, .. } => format!("keys on {model}"),
             Change::AlterChecks { model, .. } => format!("checks on {model}"),
