@@ -5,6 +5,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod retry;
+
 #[derive(Model)]
 #[model(name = "nested.Team", table = "nested_team")]
 struct Team {
@@ -88,6 +90,7 @@ pub(super) async fn exercise(app: &Application, root: &Path, engine: &str) -> Re
         deadlock(app, team, other).await?;
     }
     canceled(app, team).await?;
+    retry::exercise(app, engine).await?;
     command(app, root, team, seat).await
 }
 

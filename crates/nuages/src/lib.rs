@@ -55,9 +55,9 @@ mod route;
 mod service;
 mod spec;
 pub use route::{QueryParam, Route};
-pub use service::Command;
 #[cfg(feature = "images")]
 pub use service::StagedImage;
+pub use service::{Command, Retry};
 mod web;
 
 pub use app::{App, Application, Project};
@@ -83,8 +83,8 @@ pub mod prelude {
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, Middleware,
-        PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response, Rounding,
-        Route, RowAccess, User, UtcDateTime,
+        PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response, Retry,
+        Rounding, Route, RowAccess, User, UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
