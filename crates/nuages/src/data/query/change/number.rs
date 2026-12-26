@@ -92,7 +92,12 @@ impl Op {
     /// from a validated decimal declaration. Input values are always bound.
     fn formula(self, source: Kind, dialect: Dialect) -> Result<(String, Option<String>)> {
         let scale = match source {
-            Kind::Decimal { scale, .. } => scale,
+            Kind::Decimal { scale, .. } => {
+                // A cast or a nullable literal can name an invalid generic
+                // precision without ever constructing a Decimal value.
+                source.encoded_range()?;
+                scale
+            }
             Kind::Integer => 0,
             _ => return Err(Error::Internal),
         };

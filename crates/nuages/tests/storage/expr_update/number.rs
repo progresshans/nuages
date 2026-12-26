@@ -6,6 +6,16 @@ type Amount = Decimal<18, 2>;
 pub(super) async fn exercise(app: &Application, id: Key<Price>) -> Result<()> {
     let prices = Price::filter(|p| p.id.eq(id));
     let mut tx = app.transaction().await?;
+    let invalid = ValueExpr::<Price, i64>::literal(1).as_decimal::<19, 19>();
+    assert!(matches!(
+        tx.preview_all(&prices.refine(invalid.floor().gt(0))),
+        Err(Error::Invalid(_))
+    ));
+    let invalid_null = ValueExpr::<Price, Option<Decimal<1, 2>>>::literal(None);
+    assert!(matches!(
+        tx.preview_all(&prices.refine(invalid_null.abs().is_null())),
+        Err(Error::Invalid(_))
+    ));
     let p = Price::cols();
     let stored = p.usd.expr();
     let rows = prices
