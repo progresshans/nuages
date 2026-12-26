@@ -18,5 +18,15 @@
     <dd dir="auto">{{ ui.field_value(field) }}</dd>
     {% endfor %}
   </dl>
+  {% if article.delete_url %}
+  <details class="danger-zone">
+    <summary>{{ t("delete") }}</summary>
+    <form action="{{ article.delete_url|local_url }}" method="post">
+      {{ ui.csrf_input(article.version) }}
+      <p>{{ t("delete_warning") }}</p>
+      <button class="button danger" type="submit">{{ t("delete_confirm") }}</button>
+    </form>
+  </details>
+  {% endif %}
 </article>
 {% endblock %}

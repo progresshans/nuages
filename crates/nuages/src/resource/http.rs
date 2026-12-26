@@ -224,6 +224,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     route(H::POST, "add/", "create", Form, None, V::Create),
                     route(H::GET, "{id}/change/", "edit", Empty, None, V::Edit),
                     route(H::POST, "{id}/change/", "update", Form, None, V::Update),
+                    route(H::POST, "{id}/delete/", "delete", Form, None, V::Delete),
                 ]);
             }
             for &action in &admin.actions {
@@ -559,8 +560,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 out["cover_delete_url"] = self.link(ctx, "page", "cover_delete", id)?.into();
             }
         }
-        if self.pages.is_some() && model.allows(actor, Action::Delete) {
-            out["delete_url"] = self.link(ctx, "page", "delete", id)?.into();
+        if (admin || self.pages.is_some()) && model.allows(actor, Action::Delete) {
+            out["delete_url"] = self
+                .link(ctx, if admin { "admin" } else { "page" }, "delete", id)?
+                .into();
         }
         self.action_controls(ctx, model, &mut out)?;
         Ok(out)

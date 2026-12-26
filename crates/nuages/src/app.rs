@@ -107,6 +107,7 @@ impl Registry {
             )));
         }
         model.policy_site = Some(site);
+        model.audit |= M::STAFF_PERMISSIONS;
         Ok(())
     }
     pub(crate) fn model<M: Model>(&mut self) -> Result<()> {
