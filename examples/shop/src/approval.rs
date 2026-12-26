@@ -1,5 +1,5 @@
-//! Review the order total in the selected organization. This role grants no
-//! access to receipts, customer details, idempotency keys or attachments.
+//! The approval queue excludes buyer identities. The separate approver report
+//! groups approved totals by buyer key and never returns individual receipts.
 use nuages::prelude::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -79,6 +79,50 @@ pub struct Queue {
     pub pending_count: String,
     pub page: u32,
     pub has_next: bool,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct BuyerTotals {
+    pub items: Vec<BuyerTotal>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct BuyerTotal {
+    pub currency: String,
+    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
+    pub buyer_id: Key<User>,
+    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    pub orders: String,
+    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    pub total_minor: String,
+}
+
+/// Count each approved purchase once, independently of how many products
+/// it contains. A tie for tenth place goes to the smaller buyer key.
+pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<BuyerTotals> {
+    if !Reviewer::check(&mut cmd, org).await?.approver {
+        return Err(Error::NotFound);
+    }
+    let approved = Purchase::query().filter(Purchase::APPROVED_BY.is_not_null());
+    let total = Purchase::TOTAL_MINOR.sum().named("total");
+    let groups = approved
+        .group_by((Purchase::CURRENCY, Purchase::BUYER))
+        .order_by(total.desc())
+        .top_per(Purchase::CURRENCY, 10);
+    let rows = cmd.grouped(groups, (Purchase::ID.count(), total)).await?;
+    let items = rows
+        .into_iter()
+        .map(|((currency, buyer), (orders, amount))| {
+            Ok(BuyerTotal {
+                currency,
+                buyer_id: buyer.id(),
+                orders: orders.to_string(),
+                total_minor: amount.ok_or(Error::Storage)?.to_string(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    cmd.commit().await?;
+    Ok(BuyerTotals { items })
 }
 
 pub async fn pending(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Queue> {

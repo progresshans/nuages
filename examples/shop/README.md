@@ -76,6 +76,7 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 | `GET spending/?page=1` | 본인 주문의 통화별 총액과 금액 순위, 수량, 현재 상품과 확인 표시 |
 | `POST spending/acknowledge/` | 선택한 본인 지출에 확인 표시를 남기고 이번에 바뀐 주문 수를 돌려준다. |
 | `GET approvals/?page=1` | 승인 대기 건수와 주문별 금액 요약 |
+| `GET approvals/top-buyers/` | 해당 조직의 승인 담당자에게 통화별 승인 금액 상위 구매자 10명까지 반환한다. |
 | `GET orders/{id}/approval/` | 주문 합계·통화, 승인 여부와 현재 사용자의 승인 가능 여부 |
 | `POST orders/{id}/approval/` | 앞서 본 `{"approval_version":"…"}`을 보내 주문 합계를 한 번 승인한다. |
 
@@ -98,6 +99,14 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 ## 조직별 주문 승인
 
 기존 DB는 위의 마이그레이션 명령으로 `Membership.approval_role`과 `Purchase.approved_by`를 추가한다. 기존 회원에게 새 권한이 생기지 않는다. `viewer`와 `approver`만 해당 조직의 [승인 대기 목록과 금액](src/approval.rs)을 읽고, `approver`만 다른 사람이 만든 주문을 승인할 수 있다. 구매자 정보·항목·첨부는 검토용 응답에 포함하지 않는다.
+
+`GET /api/organizations/{org}/approvals/top-buyers/`는 현재 조직에서 활성 상태인 `approver`만 조회한다. 로그인하지 않으면 401이고 일반 구매자·`viewer`·자격을 잃은 회원에게는 404다. 같은 사용자가 다른 조직에서 맡은 역할은 영향을 주지 않는다. [승인 보고서](src/approval.rs)는 회원 확인과 집계를 한 읽기 스냅샷에서 실행한다. 응답에는 구매자 ID와 승인된 주문의 통화·건수·합계만 포함한다.
+
+```json
+{"items":[{"currency":"KRW","buyer_id":"17","orders":"2","total_minor":"9600"}]}
+```
+
+[그룹 집계](../../docs/MODELS.md#조건부-집계와-상위-그룹) 한 번으로 승인된 주문만 통화와 구매자별로 합산한다. 주문 항목 수나 같은 금액의 다른 주문 때문에 합계가 바뀌지 않도록 주문 자체를 각각 한 번씩 센다. 통화 오름차순, 통화 안에서는 합계 내림차순이고 동점이면 구매자 ID가 작은 쪽이 먼저다. 공동 10위도 DB에서 10명까지만 선택한다. [여러 통화와 조직을 함께 쓰는 검사](tests/commerce/approval/top_buyers.rs)는 11명씩 비교하고 대기 중인 주문과 다른 조직 주문이 제외되는지 확인한다.
 
 화면도 사용하려면 주문을 만든 뒤 `examples/shop`에서 서버를 `cargo run --features html -- run`으로 다시 실행한다. 브라우저에서 `/auth/signup/`으로 구매자와 다른 개발 계정 `reviewer`를 만들고 별도 터미널에서 `cargo run --features html -- seed-approver reviewer`를 실행한다. 이 로컬 명령은 `demo` 조직의 새 회원만 추가한다. 기존 회원의 권한을 바꾸거나 자격을 되살리지 않는다. `/auth/login/`에서 로그인한 뒤 출력된 `organization_id`를 넣어 `/organizations/{org}/approvals/`를 연다.
 
