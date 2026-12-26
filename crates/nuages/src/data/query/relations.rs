@@ -13,7 +13,7 @@ mod filters;
 mod output;
 pub use eager::{JoinedQuery, RelatedPage};
 pub(super) use output::{GroupKey, group_keys};
-pub use output::{Projected, ProjectionOrder, ProjectionRows};
+pub use output::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 
 mod sealed {
     pub trait Columns {}

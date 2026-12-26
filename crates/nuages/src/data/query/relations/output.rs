@@ -4,6 +4,8 @@ use super::super::{Marker, Order, ValueExpr};
 use super::*;
 use crate::data::SqlPreview;
 use std::marker::PhantomData;
+mod sets;
+pub use sets::SetQuery;
 
 /// One column, expression or tuple for projections and group keys.
 /// Joins and prefetch keys use [Selection] for concrete model columns.
@@ -36,12 +38,21 @@ impl Outputs {
         dialect: Dialect,
         distinct: bool,
     ) -> Result<Self> {
+        let sql = db::query(if distinct {
+            "SELECT * FROM (SELECT DISTINCT "
+        } else {
+            "SELECT "
+        });
+        Self::write_columns::<M, S>(selection, dialect, sql)
+    }
+
+    fn write_columns<M: Model, S: Projected<M>>(
+        selection: &S,
+        dialect: Dialect,
+        sql: Sql,
+    ) -> Result<Self> {
         let mut out = Self {
-            sql: db::query(if distinct {
-                "SELECT * FROM (SELECT DISTINCT "
-            } else {
-                "SELECT "
-            }),
+            sql,
             dialect,
             names: vec![],
             slots: vec![],
@@ -61,6 +72,37 @@ impl Outputs {
             return Err(Error::Invalid("query parameter limit"));
         }
         Ok(())
+    }
+
+    fn finish(mut self, page: Option<(i64, i64)>, top: Option<u32>) -> Result<Self> {
+        if let Some((mut limit, offset)) = page {
+            if let Some(top) = top {
+                limit = limit.min((i64::from(top) - offset).max(0));
+            }
+            self.sql
+                .push(" LIMIT ")
+                .push_bind(limit)
+                .push(" OFFSET ")
+                .push_bind(offset);
+        } else if let Some(top) = top {
+            self.sql.push(" LIMIT ").push_bind(i64::from(top));
+        }
+        self.check_binds()?;
+        Ok(self)
+    }
+
+    async fn page<M: Model, S: Projected<M>>(
+        self,
+        tx: &mut Transaction,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<S::Output>> {
+        decode_page(
+            self.sql.fetch_all(tx.connection_mut()).await?,
+            number,
+            size,
+            |row| S::decode(row, &mut self.names.iter()),
+        )
     }
 
     fn preview(self) -> Result<SqlPreview> {
@@ -110,7 +152,7 @@ impl Outputs {
             ))
     }
 
-    fn order<M: Model>(&mut self, query: &Query<M>, options: &Options<M>) -> Result<()> {
+    fn order<M: Model>(&mut self, query: Option<&Query<M>>, options: &Options<M>) -> Result<()> {
         let mut terms = Vec::new();
         let mut seen = vec![false; self.names.len()];
         let mut add = |index: usize, direction| {
@@ -123,7 +165,7 @@ impl Outputs {
             add(self.position(&order.key)?, order.direction);
         }
         if options.distinct {
-            for term in &query.order {
+            for term in query.into_iter().flat_map(|q| &q.order) {
                 add(
                     self.position(&SortKey::Column(term.field()))?,
                     term.direction(),
@@ -151,7 +193,9 @@ impl Outputs {
             if separated {
                 self.sql.push(", ");
             }
-            query.order_terms(&mut self.sql, self.dialect, 0)?;
+            query
+                .ok_or(Error::Internal)?
+                .order_terms(&mut self.sql, self.dialect, 0)?;
         }
         Ok(())
     }
@@ -394,17 +438,9 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         size: u32,
         options: &Options<M>,
     ) -> Result<Page<S::Output>> {
-        let (mut limit, offset) = paging(number, size)?;
-        if let Some(top) = options.limit {
-            limit = limit.min((i64::from(top) - offset).max(0));
-        }
-        let out = self.plan(tx, options, Some((limit, offset)))?;
-        decode_page(
-            out.sql.fetch_all(tx.connection_mut()).await?,
-            number,
-            size,
-            |row| S::decode(row, &mut out.names.iter()),
-        )
+        self.plan(tx, options, Some(paging(number, size)?))?
+            .page::<M, S>(tx, number, size)
+            .await
     }
 
     fn plan(
@@ -420,18 +456,8 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         if options.distinct {
             out.sql.push(") AS projected");
         }
-        out.order(&query, options)?;
-        if let Some((limit, offset)) = page {
-            out.sql
-                .push(" LIMIT ")
-                .push_bind(limit)
-                .push(" OFFSET ")
-                .push_bind(offset);
-        } else if let Some(limit) = options.limit {
-            out.sql.push(" LIMIT ").push_bind(i64::from(limit));
-        }
-        out.check_binds()?;
-        Ok(out)
+        out.order(Some(&query), options)?;
+        out.finish(page, options.limit)
     }
 
     pub(in crate::data::query) fn cursor_columns(
