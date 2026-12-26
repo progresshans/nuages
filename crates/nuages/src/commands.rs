@@ -12,6 +12,8 @@ const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
   check | describe | schema init <model>
+  inspectdb [table ...]  Draft Rust models from existing database metadata.
+      Select physical table names or inspect all user tables. Review warnings on stderr.
   app [<command> [arguments]]     List or run application commands.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
@@ -347,7 +349,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         _ => {}
     }
     // Only commands that interact with the live app read a database URL.
-    // Declarations, schema drafts and migration files need no credentials.
+    // Declarations, schema init and migration files need no credentials.
     let app = if matches!(
         args.as_slice(),
         [] | ["run"]
@@ -390,6 +392,20 @@ pub(crate) fn run(app: App) -> Result<()> {
             );
         }
         ["schema", "init", model] => println!("{}", app.project(".")?.schema(model)?),
+        ["inspectdb", tables @ ..] => {
+            let project = with_database(app)?.project(".")?;
+            return execute(async {
+                let draft = project.inspect_db(tables).await?;
+                for warning in draft.warnings {
+                    eprintln!("Warning: {warning}");
+                }
+                if draft.source.is_empty() {
+                    return Err(Error::Schema("no supported user tables to draft".into()));
+                }
+                print!("{}", draft.source);
+                Ok(())
+            });
+        }
         ["collectstatic", directory] => {
             let files = app.project(".")?.collect_static(directory)?;
             println!("Collected {files} public files. Mount {directory} at /static/.");
