@@ -1,6 +1,20 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p19-조회와-열-이름-변경) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p20-관계와-이름-변경) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P20 관계와 기존 데이터
+
+2026-12-26 UTC에 macOS ARM64, Rust/Cargo 1.100.1에서 로컬 SQLite와 OrbStack의 PostgreSQL 17.12·MySQL 8.4.13을 사용했다. [기능 통합본](https://github.com/progresshans/nuages/tree/add29de5ba82e99d4955253bfec544d61cfa437f)에서 이력과 조회를 확인했고, 소비 앱의 실행은 해당 기능을 합친 시점에 진행했다. [기존 앱 적용](UPGRADING.md#p20-관계와-이름-변경) · [구현 범위](ROADMAP.md#p20-관계와-기존-데이터-결과)
+
+| 경로 | 확인한 결과 |
+| --- | --- |
+| 관계 조회와 저장 | 세 DB에서 선택·자기 참조, 같은 모델을 가리키는 두 외래키, 조직 내 고유 역참조와 조건부 묶음 조회를 확인했다. MySQL의 자기 참조 수정이 네 행에 적용되던 사례에서 대상 키를 먼저 고정해 의도한 두 행만 수정됐다. [1·20·905개 부모와 연결 909개의 SQL 횟수](LOAD.md#p20-관계-조회와-연결-추가) |
+| Board | [기존 게시판 업그레이드](../examples/board/tests/flows/discussion.rs)는 SQLite에서 확인했다. 별도 HTTP 실행으로 세 DB에서 가입과 로그인, 게시글·댓글·태그, 중복 연결 거부, 숨김·복원, 빈 페이지와 중복 없는 목록, 서버 재시작 후 감사와 연결 해제를 확인했다. |
+| Shop과 Supply | 세 DB에서 [Shop 주문 항목](../examples/shop/tests/commerce/upgrade.rs)의 생성·인덱스 추가·수량 채우기와 당시 가격을 확인했다. [Supply CLI 이전](../examples/supply/tests/restock/rename.rs)은 Linux SQLite에서 기존 발주가 두 번째 상품을 가리키는 상태로 SKU와 고유성·삭제 제한·승인 이력을 확인했다. |
+| 이력과 복구 | 세 DB에서 기존 이력 검사와 [모델·테이블 전환](../crates/nuages/src/data/migration/identity_tests.rs)을 실행했다. 기존 ID, 인덱스 열 순서, 조직별 참조, 대표 이미지와 첨부파일의 소유 행을 대조했다. 별도 임시 검사로 빈 DB에 최종 모델을 직접 설치한 경우와 전체 이름 변경 이력을 재생한 경우에 삽입·참조·중복 거부를 비교했다. |
+| 중단 | SQLite는 외부 뷰로 재작성 실패를 유도했고 PostgreSQL에서는 DDL 후 롤백했다. MySQL은 테이블 이동과 제약 변경 각각의 암묵 커밋 후 진행 기록 전에 연결을 닫았다. 중단 중 다음 발급 번호를 낮춘 상태에서 재개가 거부되고 복원 후 성공했다. [판정과 대응](RECOVERY.md#p20-이름과-외래키-변경-중단) |
+
+[가벼운 Linux PR 검사](DELIVERY.md#4-pr의-가벼운-ci)는 관련 SQLite·소비 앱과 CLI를 선별했다. 서버 DB의 SQL과 중단 복구는 로컬에서 확인했다. 이 단계의 파일 검사는 DB 소유 연결을 대상으로 하며 외부 저장소의 객체 복원 훈련, 장시간 부하, 전체 운영체제 조합, 레지스트리 발행과 운영 배포는 포함하지 않았다.
 
 ## P19 조회와 마이그레이션
 
