@@ -205,7 +205,7 @@ fn bind_limit(dialect: Dialect) -> usize {
     }
 }
 
-fn batch_width(dialect: Dialect, reserved: usize) -> Result<usize> {
+pub(super) fn batch_width(dialect: Dialect, reserved: usize) -> Result<usize> {
     let width = bind_limit(dialect)
         .saturating_sub(reserved)
         .min(GROUP_BINDS);

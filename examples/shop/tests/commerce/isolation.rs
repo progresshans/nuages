@@ -85,6 +85,36 @@ pub(super) async fn check(
     assert!(matches!(link, Err(Error::Constraint)));
     tx.rollback().await?;
 
+    // Existing targets in another organization behave exactly like missing
+    // ones. No visible tag is removed even if the caller catches the error.
+    let mut tx = fixture.tx(app).await?;
+    let tags = Tag::query();
+    let links = tx
+        .through(
+            &all,
+            fixture.notebook,
+            ProductTag::PRODUCT,
+            ProductTag::TAG,
+            &tags,
+        )?
+        .replace(&[tag.id])
+        .await;
+    assert!(matches!(links, Err(Error::NotFound)));
+    assert!(matches!(tx.commit().await, Err(Error::Storage)));
+    let mut tx = fixture.tx(app).await?;
+    let links = tx
+        .through(
+            &all,
+            outside.id,
+            ProductTag::PRODUCT,
+            ProductTag::TAG,
+            &tags,
+        )?
+        .replace(&[])
+        .await;
+    assert!(matches!(links, Err(Error::NotFound)));
+    tx.rollback().await?;
+
     let other_path = format!("/api/organizations/{foreign_org}/products/");
     buyer.get(&other_path).await?.expect_status(404);
     let other = peer.get(&other_path).await?.expect_status(200).json()?;

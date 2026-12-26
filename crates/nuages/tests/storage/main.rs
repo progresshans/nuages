@@ -57,6 +57,7 @@ mod snapshot;
 mod staff_mfa;
 mod tag_app;
 mod tasks;
+mod through;
 mod tokens;
 #[cfg(all(feature = "sqlite", feature = "images"))]
 mod uuid_service;

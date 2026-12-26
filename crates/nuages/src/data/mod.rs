@@ -32,7 +32,7 @@ pub use query::{
     Summable, ValueExpr, Window,
 };
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};
-pub use transaction::{SqlPreview, Transaction};
+pub use transaction::{RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};
 
 #[doc(hidden)]

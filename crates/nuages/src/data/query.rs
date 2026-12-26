@@ -765,6 +765,7 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
 }
 
 mod batch;
+mod through;
 pub(super) use batch::insert_many;
 
 fn prepare_insert<M: Model>(
