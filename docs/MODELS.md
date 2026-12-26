@@ -34,6 +34,45 @@ Rust 모델 선언을 컴파일해 정적 설명자와 모델별 타입을 만�
 
 매크로는 타입이 있는 열과 입력 타입을 생성한다. 공통 런타임이 검증·쿼리 조립·실행을 맡는다. 런타임 메타데이터는 관리자, CLI, 동적 필터, 문서 생성에 사용한다. 하나의 조건을 동적 경로와 정적 경로가 서로 다르게 해석하지 않도록 공통 조건 표현을 사용한다.
 
+### 사용자 정의 필드와 조회 조건
+
+업무에서 같은 정수라도 재고와 가격을 구분하고 싶다면 튜플 구조체로 감싼다. [`ModelField`](../crates/nuages-derive/src/lib.rs)는 안쪽 저장 타입의 DB 정의, 디코딩과 JSON 형식을 사용한다. 아래 예제의 `Units`는 실제로 `i64`로 저장한다. 같은 열을 `i64`에서 이 타입으로 감싸기만 하면 새 DDL이 필요하지 않다.
+
+```rust
+use nuages::prelude::*;
+
+#[derive(ModelField, Debug, PartialEq, Eq)]
+struct Units(i64);
+
+#[derive(Model)]
+#[model(name = "inventory.Bin", table = "inventory_bin")]
+struct Bin {
+    id: Key<Self>,
+    #[column(min = 0)]
+    stock: Units,
+    reserve: Option<Units>,
+}
+
+struct Reorder(Units);
+
+impl Lookup<Units> for Reorder {
+    fn filter<M: Model>(self, column: Column<M, Units>) -> Filter<M> {
+        let Units(threshold) = self.0;
+        column.storage().lte(threshold)
+    }
+}
+
+async fn low_stock(tx: &mut Transaction) -> Result<Vec<Bin>> {
+    let bins = Bin::filter(|b| b.stock.matches(Reorder(Units(5))));
+    tx.all(&bins).await
+}
+```
+
+- 일반 입력과 비교는 `Bin::STOCK.set(Units(8))`, `Bin::STOCK.eq(Units(8))`처럼 감싼 타입을 받는다. `storage()`로 원래 열의 비교·계산을 명시적으로 사용한다. `Lookup`은 타입이 맞는 열을 받아 일반 `Filter`를 반환한다. 바인딩과 조직 범위, 접근 검사는 기존 조회와 같다.
+- NULL은 `Option<Units>`처럼 바깥에 둔다. 기본 키·참조·버전처럼 모델 관계나 수정 규칙을 정하는 타입은 감쌀 수 없다. 추가 검증은 모델 제약이나 입력 폼에서 처리한다. 이 기능으로 DB 전용 타입이나 임의의 변환 함수를 등록하지 않는다.
+- [Desk Kit](../examples/desk-kit/src/acknowledgment.rs)은 공지를 읽은 시점의 버전을 `ReadRevision(i64)`로 구분한다. [사용자 필드 검사](../crates/nuages/tests/storage/expr_update/custom.rs)는 선택 열, 검색, 값 갱신과 하한 위반을 다룬다.
+- 외부 테이블을 보고 모델을 작성한다면 [기존 DB에서 Nuages 시작하기](EXISTING_DATABASES.md)에서 물리 타입과 앱에서 붙이는 의미를 구분한다.
+
 ### 내장 필드 타입을 추가할 때
 
 [Agenda의 `fee_usd: Option<Decimal<18, 2>>`](../examples/agenda/src/performances.rs)를 따라가면 관리자가 입력한 `"-1.5"`가 정수 `-150`으로 저장되고 JSON에서 `"-1.50"`으로 나온다. 자리수와 단위의 의미는 [Decimal](../crates/nuages/src/data/decimal.rs)이 정한다. 다음은 프레임워크에 이런 타입을 추가할 때 살펴볼 코드다.

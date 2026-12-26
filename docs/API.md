@@ -10,6 +10,8 @@
 
 | 작업 | 명령 | 결과 |
 | --- | --- | --- |
+| 기존 DB에서 Rust 모델 작성 | `nuages inspectdb legacy_book legacy_publisher` | [물리 테이블에서 초안 생성](EXISTING_DATABASES.md#모델-초안-생성). 경고를 검토한 뒤 읽기 전용 연결 또는 모델 등록 여부를 결정한다. |
+| 초기 이력 등록 | `nuages migrations baseline` | [기준점](EXISTING_DATABASES.md#기존-구조를-첫-이력으로-등록하기)을 확인한다. 실제 등록은 `--write`를 명시한다. |
 | 선언과 계약 확인 | `nuages check`, `nuages describe` | `check`는 앱 선언과 설정을 검사하고 `describe`는 등록한 API의 OpenAPI 문서를 출력한다. 둘 다 DB에 접속하지 않는다. |
 | 읽기 스키마 초안 | `nuages schema init Article` | [저장 전용 모델](MODELS.md#p10-스키마-확장)은 명시적 필드 선언을, 공개 모델은 읽기 전용 선택을 제안한다. 기존 코드를 수정하지 않는다. |
 | 저장 변경 미리보기 | `nuages migrations make --dry-run` | [다음 파일의 연산](DATABASES.md#기록-전에-변경-내용-미리-보기)을 JSON으로 출력한다. 새 파일이 없으면 `null`이다. |
@@ -19,6 +21,9 @@
 | 목표 파일까지 이동 | `nuages migrations apply --target 3`, `nuages migrations revert --target 1` | [실행할 번호의 범위](DATABASES.md#목표-버전까지-적용하거나-되돌리기)를 각각 정방향·역방향으로 선택한다. |
 | 온라인 데이터 이전 | `nuages migrations backfill plan`, `step`, [`resume`](DATABASES.md#체크포인트로-구간-복사-재개하기), `status` | [선택 열 복사](DATABASES.md#온라인-구간별-복사와-대사)와 [두 열의 합·곱](DATABASES.md#두-열로-금액-계산하기)을 구간별로 적용한 뒤 대사한다. |
 | 앱의 데이터 이전 | `nuages migrations make --dry-run --data library.split_publishers 1` | [이름·버전과 과거 입력 모델](DATABASES.md#과거-모델로-데이터-옮기기)을 검토한다. 저장 정의를 기록한 뒤 `--dry-run`을 빼고 별도 이력 파일을 만든다. |
+| 새 이력 분기 | `nuages migrations branch ../other/migrations --at 5` | 5번까지의 원본과 적용 가능한 압축 명세를 새 디렉터리에 복사한다. |
+| 순서를 보존하는 병합 | `nuages migrations merge ../other/migrations --ordered` | [독립 변경](DATABASES.md#이력-분기와-순서를-보존하는-병합)을 파일별로 미리 본다. 검토 후 `--write`로 누락된 단계만 추가한다. |
+| 압축 설치 | `nuages migrations squash 7` | [압축 명세](DATABASES.md#빈-db에-압축-이력-적용하기)를 검토한다. `--write`로 명세를 저장하고 빈 DB에서만 `apply --squashed`를 선택한다. |
 | 분기한 이력 | `nuages migrations merge ../other/migrations` | [독립적인 추가](DATABASES.md#분기한-추가-이력-병합) 또는 [키·검사식 변경 한 파일](DATABASES.md#분기한-제약-변경-병합)을 검토한다. `--write`로 누락된 작업만 새 파일에 기록한다. |
 | 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL과 등록된 데이터 이전 순서를 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
 | 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | 선택한 DB에 적용하고 이력을 확인한다. 기본은 `.local/nuages.sqlite3`다. |

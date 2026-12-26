@@ -30,6 +30,13 @@ nuages run
 
 `manage rights`는 `Policy::STAFF_PERMISSIONS`를 켜고 전역 관리자에 등록한 모델에 사용한다. [Supply 예제](../../examples/supply/README.md#여러-직원에게-다른-역할-맡기기)에서는 가입한 계정에 `nuages manage staff clerk`로 직원 자격을 주고 `nuages manage rights clerk supply.Product view`로 재고 조회 권한을 부여한다. [개인 서재](../../examples/books/README.md#5-담당자-화면을-선택한-경우)는 등록자와 담당자에 따라 접근이 달라져 별도의 `library.manage` 권한을 사용한다. [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
 
+## 기존 DB와 변경 이력
+
+- `nuages inspectdb legacy_book legacy_publisher`는 기존 테이블에서 Rust 모델 초안을 만든다. [지원 타입과 읽기 전용 연결](../../docs/EXISTING_DATABASES.md)을 확인한다.
+- `nuages migrations baseline`은 첫 모델 이력과 실제 설치를 비교한다. `--write`로 등록하기 전에 쓰기를 멈추고 복원할 백업을 준비한다. 서버 DB는 별도의 비교용 설치가 필요하다.
+- `nuages migrations branch ../other/migrations --at 5`로 이력을 나눈다. 상대 이력을 `nuages migrations merge ../other/migrations --ordered`로 미리 보고 `--write`로 필요한 파일만 추가한다. [분기·충돌](../../docs/DATABASES.md#이력-분기와-순서를-보존하는-병합)
+- `nuages migrations squash 7`로 압축 명세를 검토한 뒤 `--write`로 작성한다. 원본 파일과 함께 보관한다. [빈 DB의 설치](../../docs/DATABASES.md#빈-db에-압축-이력-적용하기)에만 `migrations plan --squashed`와 `migrations apply --squashed`를 선택한다.
+
 ## 앱 명령
 
 기본 도움말은 `nuages --help`로 확인한다. `nuages app --help`는 현재 프로젝트의 실행 파일에 등록한 명령과 인자 목록을 표시한다. CLI는 인자를 재해석하지 않고 Cargo를 통해 프로젝트에 전달한다. 프로젝트 루트의 `Cargo.toml`과 실행할 앱이 필요하다. 도움말과 인자 수 검사에서는 DB를 열지 않는다.
