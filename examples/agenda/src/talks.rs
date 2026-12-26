@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+#[cfg(all(test, feature = "sqlite"))]
+mod volume;
+
 type Usd = Decimal<18, 2>;
 const PAGE_SIZE: u32 = 20;
 
