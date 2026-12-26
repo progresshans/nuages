@@ -53,9 +53,10 @@ impl Upgrade {
         }
     }
 
-    /// Rename an ordinary scalar column, preserving its type, values and rules.
-    /// Both arguments are the Rust field names in their respective versions.
-    /// Keys, indexed columns, revisions and model CHECK operands are excluded.
+    /// Rename a scalar or reference, preserving all keys, indexes and rules.
+    /// Both arguments are Rust field names; reference columns keep their
+    /// generated _id suffix. Primary keys, scope discriminators, revisions
+    /// and model CHECK operands must stay unchanged.
     pub fn rename<M: Model>(from: &str, to: &str) -> Self {
         Self::rename_on(M::NAME, from, to)
     }
@@ -275,15 +276,23 @@ fn invalid(model: &str, reason: &str) -> Error {
 }
 
 fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column> {
+    if matches!(edit, Edit::Rename { .. }) {
+        let field = table.column(name)?;
+        if field.kind.is_key()
+            || field.kind == Kind::Revision
+            || table.scope.as_deref() == Some(name)
+        {
+            return Err(invalid(
+                &table.name,
+                "cannot rename a primary key, scope or revision",
+            ));
+        }
+        return Ok(field);
+    }
     if table.indexes.iter().flatten().any(|key| key == name) {
         return Err(invalid(&table.name, "cannot change an indexed field"));
     }
-    // A rename copies storage unchanged. Fills, backfills and changes to
-    // nullability still have the narrower type contract of their own.
-    match edit {
-        Edit::Rename { .. } => scalar(table, name),
-        _ => non_key(table, name),
-    }
+    non_key(table, name)
 }
 
 pub(super) fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
@@ -389,6 +398,7 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 if column != target {
                     return Err(fail("renaming cannot change the field definition"));
                 }
+                mapped.rename_keys(from, to);
             }
             Edit::Fill { value, .. } => {
                 if target.kind != Kind::Text || target.nullable {
@@ -520,12 +530,46 @@ pub(super) fn minimum_checks(entry: &Migration) -> Result<Vec<MinimumCheck>> {
     Ok(checks)
 }
 
+impl Table {
+    // Preserve the position of each member within a key. The order of keys
+    // in the snapshot is canonical, even when a rename changes their order.
+    pub(super) fn rename_keys(&mut self, from: &str, to: &str) {
+        for keys in [&mut self.indexes, &mut self.unique] {
+            for field in keys
+                .iter_mut()
+                .flatten()
+                .filter(|name| name.as_str() == from)
+            {
+                *field = to.to_owned();
+            }
+            keys.sort();
+        }
+    }
+}
+
 pub(super) fn requested(
     before: &Schema,
     after: &mut Schema,
     upgrades: &[Upgrade],
 ) -> Result<Vec<Change>> {
-    compile(before, after, upgrades.iter().map(|u| (u.model, &u.edit)))
+    // Resolve the logical names exactly once, when authoring. Replay uses
+    // the persisted physical columns and does not depend on today's model.
+    let mut edits = Vec::with_capacity(upgrades.len());
+    for upgrade in upgrades {
+        let mut edit = upgrade.edit.clone();
+        if let Edit::Rename { from, to } = &mut edit
+            && let Some(table) = after.models.get(upgrade.model)
+            && table
+                .columns
+                .iter()
+                .any(|c| c.kind.is_ref() && c.name.strip_suffix("_id") == Some(to.as_str()))
+        {
+            from.push_str("_id");
+            to.push_str("_id");
+        }
+        edits.push((upgrade.model, edit));
+    }
+    compile(before, after, edits.into_iter())
 }
 
 pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Result<bool> {
@@ -534,7 +578,7 @@ pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Res
         .iter()
         .filter_map(|change| match change {
             Change::Transform { model, edits } => {
-                Some(edits.iter().map(move |e| (model.as_str(), e)))
+                Some(edits.iter().cloned().map(move |e| (model.as_str(), e)))
             }
             _ => None,
         })
@@ -550,14 +594,11 @@ pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Res
 fn compile<'a>(
     before: &Schema,
     after: &mut Schema,
-    edits: impl Iterator<Item = (&'a str, &'a Edit)>,
+    edits: impl Iterator<Item = (&'a str, Edit)>,
 ) -> Result<Vec<Change>> {
     let mut grouped = BTreeMap::new();
     for (model, edit) in edits {
-        grouped
-            .entry(model)
-            .or_insert_with(Vec::new)
-            .push(edit.clone());
+        grouped.entry(model).or_insert_with(Vec::new).push(edit);
     }
     let account = grouped
         .values()
