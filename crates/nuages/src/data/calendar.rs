@@ -1,5 +1,5 @@
 //! The storage and wire formats are independent of the host time zone.
-use std::{fmt, str::FromStr};
+use std::{fmt, ops::Range, str::FromStr, time::SystemTime};
 
 use jiff::{
     SignedDuration, Timestamp, civil,
@@ -12,13 +12,26 @@ use crate::{Error, Result};
 
 const EPOCH: civil::DateTime = civil::datetime(1970, 1, 1, 0, 0, 0, 0);
 const SECONDS_PER_DAY: i64 = 86_400;
-const MICROS_PER_DAY: i64 = SECONDS_PER_DAY * 1_000_000;
+pub(super) const MICROS_PER_DAY: i64 = SECONDS_PER_DAY * 1_000_000;
 
 /// A Gregorian date in years 0001 through 9999, written as `YYYY-MM-DD`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Date(civil::Date);
 
 impl Date {
+    /// The half-open UTC window for a civil day in the bundled IANA database.
+    /// Daylight saving can change its length. A skipped date has an empty
+    /// window. An unrepresentable boundary or disjoint window is an error.
+    pub fn day_range(self, zone_name: &str) -> Result<Range<UtcDateTime>> {
+        date_range(self.0, self.0, zone_name)
+    }
+
+    /// The half-open UTC window for the local month containing this date.
+    /// Resolve both calendar boundaries independently, as in [Self::day_range].
+    pub fn month_range(self, zone_name: &str) -> Result<Range<UtcDateTime>> {
+        date_range(self.0.first_of_month(), self.0.last_of_month(), zone_name)
+    }
+
     #[cfg(feature = "i18n")]
     pub(crate) fn display_parts(self) -> (i32, u8, u8) {
         (
@@ -161,7 +174,44 @@ fn zone(name: &str) -> Result<TimeZone> {
     Ok(zone)
 }
 
+fn date_range(first: civil::Date, last: civil::Date, name: &str) -> Result<Range<UtcDateTime>> {
+    let zone = zone(name)?;
+    let after = last.tomorrow().map_err(|_| Error::Invalid("date"))?;
+    let boundary = |day: civil::Date| {
+        let midnight = day.to_datetime(civil::Time::midnight());
+        let offset = zone.to_ambiguous_timestamp(midnight).offset();
+        if let AmbiguousOffset::Unambiguous { offset } = offset {
+            // Keep the four-digit range even near Jiff's timestamp ceiling.
+            return UtcDateTime::at_offset(midnight, offset);
+        }
+        // Jiff picks the first midnight of a fold, or the transition itself
+        // when a gap skips midnight (possibly skipping this entire date).
+        let start = day
+            .to_zoned_datetime(zone.clone())
+            .map_err(|_| Error::Invalid("utc_datetime"))?
+            .timestamp();
+        if matches!(offset, AmbiguousOffset::Fold { .. }) {
+            // Some historical transitions briefly entered the new date and
+            // then went back to yesterday. One UTC interval cannot express it.
+            if let Some(change) = zone.following(start).next()
+                && zone.to_datetime(change.timestamp()).date() < day
+            {
+                return Err(Error::Invalid("disjoint_local_range"));
+            }
+        }
+        UtcDateTime::from_raw(start.as_microsecond())
+    };
+    Ok(boundary(first)?..boundary(after)?)
+}
+
 impl UtcDateTime {
+    /// Read the application clock once at the precision stored by every backend.
+    pub fn now() -> Result<Self> {
+        let now =
+            Timestamp::try_from(SystemTime::now()).map_err(|_| Error::Invalid("utc_datetime"))?;
+        Self::from_raw(now.as_microsecond())
+    }
+
     pub(crate) const MIN_RAW: i64 = Date::MIN_RAW * MICROS_PER_DAY;
     pub(crate) const MAX_RAW: i64 = (Date::MAX_RAW + 1) * MICROS_PER_DAY - 1;
 

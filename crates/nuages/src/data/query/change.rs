@@ -2,6 +2,7 @@
 use super::*;
 use std::ops::{Add, Mul, Sub};
 
+mod calendar;
 mod comparison;
 mod render;
 pub(super) use comparison::Comparison;
@@ -25,6 +26,7 @@ pub(super) enum Node {
     Boolean(Arc<Expr>),
     Text(Arc<Node>),
     TryInteger(Arc<Node>),
+    Calendar(Arc<Node>, Kind, calendar::Part),
 }
 
 /// A database-side value for one model and one Rust type. Clone it to
@@ -318,6 +320,7 @@ impl Node {
             }
             Self::Boolean(test) => test.visit_local(field),
             Self::Text(expr) | Self::TryInteger(expr) => expr.visit_local(field),
+            Self::Calendar(expr, ..) => expr.visit_local(field),
         }
     }
 
