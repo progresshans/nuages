@@ -1,0 +1,235 @@
+//! Query JSON stored as lossless text. Bind paths as data. Never use a
+//! scalar extraction as a replacement for the whole stored document.
+use super::*;
+use crate::data::{
+    JsonDocument, JsonField, JsonPath,
+    document::{JsonSegment, MAX_DEPTH},
+};
+
+pub(in crate::data::query) struct Lookup {
+    pub(super) input: Node,
+    path: JsonPath,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::data::query) enum Read {
+    Kind,
+    Text,
+    Boolean,
+    IntegerToken,
+}
+
+/// A typed location in a JSON expression. Only the requested scalar or
+/// predicate is returned by the database. A lookup can be used repeatedly.
+pub struct JsonLookup<M>(Arc<Lookup>, Marker<M>);
+
+impl<M: Model, T: JsonField> Column<M, T> {
+    /// Inspect one location in a required or optional document.
+    pub fn json_path(self, path: &JsonPath) -> JsonLookup<M> {
+        self.expr().json_path(path)
+    }
+}
+
+impl<M, T: JsonField> ValueExpr<M, T> {
+    pub fn json_path(self, path: &JsonPath) -> JsonLookup<M> {
+        JsonLookup(
+            Arc::new(Lookup {
+                input: self.node,
+                path: path.clone(),
+            }),
+            PhantomData,
+        )
+    }
+}
+
+impl<M: Model> JsonLookup<M> {
+    fn read<T: Store>(&self, op: Read) -> ValueExpr<M, T> {
+        ValueExpr::new(Node::JsonPath(self.0.clone(), op))
+    }
+
+    /// object, array, string, number, boolean or null. SQL NULL and missing
+    /// paths have no kind, unlike an existing JSON null.
+    pub fn kind(&self) -> ValueExpr<M, Option<String>> {
+        self.read(Read::Kind)
+    }
+
+    pub fn exists(&self) -> Filter<M> {
+        self.kind().is_not_null()
+    }
+
+    /// A path absent from an existing document. SQL NULL has no document.
+    pub fn is_missing(&self) -> Filter<M> {
+        ValueExpr::<M, Option<JsonDocument>>::new(self.0.input.clone()).is_not_null()
+            & self.kind().is_null()
+    }
+
+    pub fn is_json_null(&self) -> Filter<M> {
+        self.kind().coalesce("").eq("null".to_owned())
+    }
+
+    /// Read a JSON string only. Other value kinds produce SQL NULL.
+    pub fn text(&self) -> ValueExpr<M, Option<String>> {
+        self.read(Read::Text)
+    }
+
+    /// Read a JSON boolean without treating strings or numbers as flags.
+    pub fn boolean(&self) -> ValueExpr<M, Option<bool>> {
+        self.read(Read::Boolean)
+    }
+
+    /// Read a signed whole-number token. Strings, fractions, exponents
+    /// and values outside the signed i64 range are not coerced.
+    pub fn integer(&self) -> ValueExpr<M, Option<i64>> {
+        self.read::<Option<String>>(Read::IntegerToken)
+            .try_integer()
+    }
+}
+
+impl Lookup {
+    fn render_pg(&self, sql: &mut Sql, level: usize) -> Result<()> {
+        sql.push("(CAST(");
+        self.input
+            .render(sql, Dialect::Postgres, level, Kind::Document)?;
+        sql.push(" AS JSON)");
+        for step in self.path.segments() {
+            sql.push(" -> CAST(");
+            match step {
+                JsonSegment::Key(k) => sql.push_bind(k.as_str()).push(" AS TEXT)"),
+                JsonSegment::Index(i) => sql.push_bind(i64::from(*i)).push(" AS INTEGER)"),
+            };
+        }
+        sql.push(")");
+        Ok(())
+    }
+
+    pub(super) fn render(
+        &self,
+        op: Read,
+        sql: &mut Sql,
+        dialect: Dialect,
+        level: usize,
+    ) -> Result<()> {
+        let parts = self.path.segments();
+        if parts.len() > MAX_DEPTH {
+            return Err(Error::Invalid("JSON path depth"));
+        }
+        let mut path = String::from("$");
+        let mut guarded = false;
+        for part in parts {
+            match part {
+                JsonSegment::Key(k) => {
+                    if k.chars().any(|c| c.is_control() || matches!(c, '"' | '\\')) {
+                        return Err(Error::Invalid("unsupported SQL JSON key"));
+                    }
+                    path.push_str(".\"");
+                    path.push_str(k);
+                    path.push('"');
+                }
+                JsonSegment::Index(i) => {
+                    if dialect == Dialect::Postgres && *i > i32::MAX as u32 {
+                        return Err(Error::Invalid("PostgreSQL JSON index"));
+                    }
+                    // MySQL may autowrap a non-array as a one-element array.
+                    // Check each such prefix before applying a zero index.
+                    if dialect == Dialect::MySql && *i == 0 {
+                        sql.push(if guarded { " AND " } else { "CASE WHEN " });
+                        sql.push("JSON_TYPE(JSON_EXTRACT(");
+                        self.input.render(sql, dialect, level, Kind::Document)?;
+                        sql.push(", ").push_bind(path.as_str()).push(")) = 'ARRAY'");
+                        guarded = true;
+                    }
+                    path.push_str(&format!("[{i}]"));
+                }
+            }
+        }
+        if guarded {
+            sql.push(" THEN ");
+        }
+        let extract = |sql: &mut Sql, operation| -> Result<()> {
+            sql.push(operation);
+            self.input.render(sql, dialect, level, Kind::Document)?;
+            sql.push(", ").push_bind(path.as_str()).push(")");
+            Ok(())
+        };
+        let raw_type = |sql: &mut Sql| -> Result<()> {
+            match dialect {
+                Dialect::Sqlite => extract(sql, "json_type(")?,
+                Dialect::Postgres => {
+                    sql.push("json_typeof(");
+                    self.render_pg(sql, level)?;
+                    sql.push(")");
+                }
+                Dialect::MySql => {
+                    sql.push("LOWER(JSON_TYPE(");
+                    extract(sql, "JSON_EXTRACT(")?;
+                    sql.push("))");
+                }
+            }
+            Ok(())
+        };
+
+        if matches!(op, Read::Kind) {
+            sql.push("CASE ");
+            raw_type(sql)?;
+            sql.push(
+                " WHEN 'object' THEN 'object' WHEN 'array' THEN 'array' WHEN 'null' THEN 'null' ",
+            );
+            sql.push(match dialect {
+                Dialect::Sqlite => "WHEN 'true' THEN 'boolean' WHEN 'false' THEN 'boolean' WHEN 'text' THEN 'string' WHEN 'integer' THEN 'number' WHEN 'real' THEN 'number'",
+                Dialect::Postgres => "WHEN 'boolean' THEN 'boolean' WHEN 'string' THEN 'string' WHEN 'number' THEN 'number'",
+                Dialect::MySql => "WHEN 'boolean' THEN 'boolean' WHEN 'string' THEN 'string' WHEN 'integer' THEN 'number' WHEN 'unsigned integer' THEN 'number' WHEN 'double' THEN 'number' WHEN 'decimal' THEN 'number'",
+            });
+            sql.push(" END");
+        } else if matches!(op, Read::Boolean) && dialect == Dialect::Sqlite {
+            sql.push("CASE ");
+            raw_type(sql)?;
+            sql.push(" WHEN 'true' THEN 1 WHEN 'false' THEN 0 END");
+        } else {
+            sql.push("CASE WHEN ");
+            raw_type(sql)?;
+            sql.push(match (op, dialect) {
+                (Read::Text, Dialect::Sqlite) => " = 'text'",
+                (Read::Text, _) => " = 'string'",
+                (Read::IntegerToken, Dialect::Postgres) => " = 'number'",
+                (Read::IntegerToken, _) => " = 'integer'",
+                (Read::Boolean, _) => " = 'boolean'",
+                _ => unreachable!(),
+            });
+            sql.push(" THEN ");
+            if matches!(op, Read::Boolean) {
+                sql.push("CASE ");
+            }
+            match dialect {
+                Dialect::Sqlite => {
+                    sql.push("CAST(");
+                    extract(sql, "json_extract(")?;
+                    sql.push(" AS TEXT)");
+                }
+                Dialect::Postgres => {
+                    sql.push("(");
+                    self.render_pg(sql, level)?;
+                    sql.push(" #>> '{}')");
+                }
+                Dialect::MySql => {
+                    sql.push("JSON_UNQUOTE(");
+                    extract(sql, "JSON_EXTRACT(")?;
+                    sql.push(") COLLATE utf8mb4_0900_bin");
+                }
+            }
+            if matches!(op, Read::Boolean) {
+                sql.push(" WHEN 'true' THEN CAST(1 AS ")
+                    .push(if dialect == Dialect::Postgres {
+                        "BIGINT"
+                    } else {
+                        "SIGNED"
+                    })
+                    .push(") ELSE 0 END");
+            }
+            sql.push(" END");
+        }
+        if guarded {
+            sql.push(" END");
+        }
+        Ok(())
+    }
+}

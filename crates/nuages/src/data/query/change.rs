@@ -8,6 +8,8 @@ mod number;
 mod render;
 mod text;
 pub(super) use comparison::Comparison;
+mod json_path;
+pub use json_path::JsonLookup;
 
 #[derive(Clone, Copy)]
 pub(super) enum Division {
@@ -28,6 +30,7 @@ pub(super) enum Node {
     Coalesce(Arc<Node>, Arc<Node>),
     NullIf(Arc<Node>, Arc<Node>),
     Boolean(Arc<Expr>),
+    JsonPath(Arc<json_path::Lookup>, json_path::Read),
     Text(Arc<Node>),
     TryInteger(Arc<Node>),
     Calendar(Arc<Node>, Kind, calendar::Part),
@@ -325,6 +328,7 @@ impl Node {
                 b.visit_local(field)
             }
             Self::Boolean(test) => test.visit_local(field),
+            Self::JsonPath(path, _) => path.input.visit_local(field),
             Self::Text(expr) | Self::TryInteger(expr) => expr.visit_local(field),
             Self::Calendar(expr, ..) => expr.visit_local(field),
         }

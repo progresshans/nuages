@@ -1,6 +1,7 @@
 //! Edits retain arbitrary numbers and use the ordinary row-locking write path.
 use super::*;
 use serde_json::{Value, json};
+mod lookups;
 
 #[derive(Model)]
 #[model(name = "capacity.Layout", table = "capacity_layout", scope = event)]
@@ -27,6 +28,7 @@ pub(super) fn register(app: App) -> App {
 }
 
 pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result<()> {
+    lookups::exercise(app, event).await?;
     let mut tx = app.transaction().await?;
     let c = Layout::cols();
     let seats: JsonDocument = r#"{"row":[{"0":true},{"0":false}],"a.b":1e+300,"$serde_json::private::Number":"42","units":123456789012345678901234567890}"#.parse()?;

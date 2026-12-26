@@ -33,6 +33,7 @@ pub use migration::{
     DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
 };
 pub use nuages_derive::{Model, schema};
+pub use query::JsonLookup;
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,
     Grouped, Having, JoinedQuery, Measure, MeasureOrder, Measures, Order, Ordered, Page,

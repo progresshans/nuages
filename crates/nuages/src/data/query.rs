@@ -32,6 +32,7 @@ use crate::{
 };
 
 mod change;
+pub use change::JsonLookup;
 use change::Node;
 pub use change::ValueExpr;
 mod comparison;

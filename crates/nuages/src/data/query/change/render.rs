@@ -70,6 +70,7 @@ impl Node {
                 b.render(sql, dialect, level, kind)?;
                 sql.push(")");
             }
+            Self::JsonPath(path, operation) => path.render(*operation, sql, dialect, level)?,
             Self::Text(input) => {
                 sql.push("CAST(");
                 input.render(sql, dialect, level, Kind::Integer)?;
