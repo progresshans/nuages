@@ -18,6 +18,8 @@ use crate::{
     spec::Operation,
 };
 
+type ListQuery = Arc<dyn Fn(&crate::input::Fields) -> Result<()> + Send + Sync>;
+
 pub(crate) type Handler<V = Context> =
     Arc<dyn Fn(V) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> + Send + Sync>;
 
@@ -49,6 +51,8 @@ pub(crate) struct Endpoint {
     pub path: String,
     pub method: Method,
     pub name: String,
+    pub namespace: Option<&'static str>,
+    pub list_query: Option<ListQuery>,
     pub resource_key: Option<ResourceKeys>,
     pub spec: Option<Operation>,
     pub format: Format,
@@ -140,6 +144,8 @@ impl Endpoint {
             path: path.into(),
             method,
             name: name.into(),
+            namespace: None,
+            list_query: None,
             resource_key: None,
             spec,
             format,
@@ -187,13 +193,14 @@ fn route_shape(path: &str) -> Result<String> {
 #[derive(Default)]
 pub(crate) struct Catalog {
     pub(crate) languages: Vec<&'static str>,
-    paths: BTreeMap<String, NamedPath>,
+    paths: BTreeMap<String, Arc<NamedPath>>,
 }
 
 struct NamedPath {
     pattern: String,
     service: Option<Arc<Contract>>,
     resource_key: Option<ResourceKeys>,
+    list_query: Option<ListQuery>,
 }
 
 impl Catalog {
@@ -204,27 +211,54 @@ impl Catalog {
             .find(|l| l.eq_ignore_ascii_case(tag))
     }
 
-    pub(crate) fn index(&mut self, endpoints: &[Endpoint]) -> Result<()> {
+    pub(crate) fn index(&mut self, endpoints: &mut [Endpoint]) -> Result<()> {
+        // Resolve names after API-only filtering. Keep existing operation IDs
+        // if unambiguous, independently of mount order. Only generated names
+        // can acquire a namespace; never silently retarget an explicit name.
+        let mut seen = BTreeMap::new();
+        let mut shared = BTreeSet::new();
+        for ep in endpoints.iter() {
+            if let Some(other) = seen.insert(&ep.name, ep) {
+                if other.namespace.is_none() || ep.namespace.is_none() {
+                    return Err(Error::Schema(format!(
+                        "route name {} conflicts at {} and {}. Give both resources a namespace or rename the explicit route",
+                        ep.name, other.path, ep.path
+                    )));
+                }
+                shared.insert(ep.name.clone());
+            }
+        }
         let mut shapes = BTreeMap::new();
         let mut registered = BTreeMap::new();
         for ep in endpoints {
-            if self
-                .paths
-                .insert(
-                    ep.name.clone(),
-                    NamedPath {
-                        pattern: ep.path.clone(),
-                        service: ep.service().cloned(),
-                        resource_key: ep.resource_key,
-                    },
-                )
-                .is_some()
-                || ep.name.is_empty()
-            {
-                return Err(Error::Schema(format!(
-                    "duplicate or empty route name {}",
-                    ep.name
-                )));
+            let path = Arc::new(NamedPath {
+                pattern: ep.path.clone(),
+                service: ep.service().cloned(),
+                resource_key: ep.resource_key,
+                list_query: ep.list_query.clone(),
+            });
+            let mut add = |name: &str| {
+                if name.is_empty() {
+                    return Err(Error::Schema(format!("empty route name for {}", ep.path)));
+                }
+                if let Some(other) = self.paths.insert(name.to_owned(), path.clone()) {
+                    return Err(Error::Schema(format!(
+                        "duplicate route name {name} for {} and {}",
+                        other.pattern, ep.path
+                    )));
+                }
+                Ok(())
+            };
+            if let Some(ns) = ep.namespace {
+                let full = format!("{ns}.{}", ep.name);
+                add(&full)?;
+                if shared.contains(&ep.name) {
+                    ep.name = full;
+                } else {
+                    add(&ep.name)?;
+                }
+            } else {
+                add(&ep.name)?;
             }
             let shape = route_shape(&ep.path)?;
             if let Some(other) = shapes.insert(shape, &ep.path)
@@ -274,23 +308,28 @@ impl Catalog {
         if path.contains('{') {
             return Err(Error::Invalid("missing route parameter"));
         }
-        if let Some(contract) = service {
+        if service.is_some() || !query.is_empty() {
             let pairs = query
                 .iter()
                 .map(|&(key, value)| Ok((key.to_owned(), value.to_owned())));
-            let mut values = crate::input::fields_from(pairs, |name| contract.repeated(name))?;
+            let mut values =
+                crate::input::fields_from(pairs, |name| service.is_some_and(|c| c.repeated(name)))?;
             if let Some(lang) = values.remove("lang")
                 && lang.as_str().and_then(|tag| self.language(tag)).is_none()
             {
                 return Err(Error::Invalid("language"));
             }
-            contract.bind_query(&mut values)?;
+            if let Some(contract) = service {
+                contract.bind_query(&mut values)?;
+            } else if let Some(check) = &target.list_query {
+                check(&values)?;
+            } else if target.resource_key.is_none() || !values.is_empty() {
+                return Err(Error::Invalid("unexpected query"));
+            }
             if !query.is_empty() {
                 path.push('?');
                 path.push_str(&super::encode(query.iter().copied()));
             }
-        } else if !query.is_empty() {
-            return Err(Error::Invalid("expected service route"));
         }
         Ok(path)
     }

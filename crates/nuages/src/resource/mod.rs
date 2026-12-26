@@ -273,6 +273,7 @@ pub struct Resource<M, Site = ()> {
     admin: Option<Admin<M>>,
     search: Option<&'static Field>,
     flag: Option<&'static Field>,
+    flag_key: Option<&'static str>,
     order: Option<Order<M>>,
     size: u32,
     transitions: Vec<Operation<M>>,
@@ -311,6 +312,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             admin: None,
             search: None,
             flag: None,
+            flag_key: None,
             order: None,
             size: 20,
             transitions: vec![],
@@ -334,18 +336,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
     }
 
+    /// Dotted names qualify each generated route, e.g. `catalog.items_list`.
+    /// Mount a separate resource for each API version.
     pub fn name(mut self, name: &'static str) -> Self {
         self.name = name;
         self
     }
+    /// Set or replace the HTML base path.
     pub fn pages(mut self, base: &str) -> Self {
         self.pages = Some(base.to_owned());
         self
     }
+    /// Set or replace the JSON base path. This does not add another mount.
     pub fn api(mut self, base: &str) -> Self {
         self.api = Some(base.to_owned());
         self
     }
+    /// Set or replace the admin configuration.
     pub fn admin(mut self, admin: Admin<M>) -> Self {
         self.admin = Some(admin);
         self
@@ -356,6 +363,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
     pub fn filter_by(mut self, flag: Column<M, bool>) -> Self {
         self.flag = Some(flag.field());
+        self.flag_key = None;
+        self
+    }
+    /// Override just the query key, leaving the JSON and form fields intact.
+    pub fn filter_by_as(mut self, flag: Column<M, bool>, key: &'static str) -> Self {
+        self.flag = Some(flag.field());
+        self.flag_key = Some(key);
         self
     }
     pub fn order_by(mut self, order: Order<M>) -> Self {
@@ -496,7 +510,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if embedded && !self.attachments.is_empty() {
             return Err(fail("nested projections cannot register file attachments"));
         }
-        if self.name.is_empty()
+        if self.name.split('.').any(str::is_empty)
             || !self
                 .name
                 .bytes()
@@ -511,6 +525,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;
         self.validate_admin_pages()?;
+        if self.pages.is_some() || self.api.is_some() {
+            self.validate_list_keys(false)?;
+        }
         if let Some(admin) = &self.admin {
             if admin.label.is_some_and(|s| s.trim().is_empty()) {
                 return Err(fail("admin labels need visible text"));
@@ -686,8 +703,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let bound = resource.clone();
             route.bind(registry, move |ctx| ListView::new(ctx, bound.clone()))?;
         }
+        // Only generated routes inherit a namespace. Explicit service names,
+        // including views of this resource, have already been registered.
+        let first = registry.endpoints.len();
         resource.register_admin_pages(registry)?;
         resource.register_routes(registry)?;
+        for ep in &mut registry.endpoints[first..] {
+            ep.namespace = resource.namespace();
+        }
         Ok(resource)
     }
 }

@@ -11,8 +11,46 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 - 중복 이름과 메서드·패턴 충돌은 [라우트 등록](../crates/nuages/src/web/routes.rs)에서 거부한다. 기존 작업을 덮어쓰지 않는다.
 - 정적 경로가 동적 경로보다 우선한다. 동적 인자는 `{id}`처럼 한 세그먼트 전체를 차지한다. 같은 패턴의 인자 이름만 바꿔 등록하면 충돌로 처리한다.
 - 전송 형식은 등록 정보로 정한다. `/api/` 여부, 쿼리 문자열, 확장자로 판단하지 않는다. `/v1/posts/`로 이동해도 같은 요청이 HTML 입력으로 오인되지 않아야 한다.
-- `Context::url_for`는 등록한 이름과 인자로 URL을 만든다. 이름이 없거나 인자가 부족하면 진단한다. 기본 템플릿에는 허용된 작업의 주소만 전달한다. 별도 하위 경로 배포와 이름 공간은 후속 범위다.
+- `Context::url_for`는 등록한 이름과 인자로 URL을 만든다. 이름이 없거나 인자가 부족하면 진단한다. 기본 템플릿에는 허용된 작업의 주소만 전달한다. 별도 하위 경로 배포는 후속 범위다.
 - 끝 슬래시까지 등록한 경로와 일치해야 한다. 예를 들어 Board에서 `/api/articles/`는 목록이고 `/api/articles`는 404다.
+
+### 리소스의 이름 공간과 API 버전
+
+`Resource::name`에서 마지막 점 앞의 이름은 생성 경로의 이름 공간이다. 아래 두 목록은 같은 모델과 접근 정책을 사용하고 공개 경로와 응답을 별도로 설정할 수 있다. 다른 모델을 각각 `catalog.items`, `purchasing.items`로 등록해도 같은 규칙이 적용된다.
+
+```rust
+let site = App::new("Catalog")
+    .mount(Resource::<Item>::new().name("catalog.v1.items").read_only().api("/v1/items/"))
+    .mount(Resource::<Item>::new().name("catalog.v2.items").read_only().api("/v2/items/"));
+```
+
+- `ctx.url_for("catalog.v1.items_list", &[])?`는 `/v1/items/`를 만든다. 상세는 `catalog.v1.items_detail`에 `id`를 넘긴다. 같은 리소스에 HTML·관리자를 등록하면 목록 이름은 `catalog.v1.page_items_list`와 `catalog.v1.admin_items_list`다. 직접 지정한 서비스 이름에는 이름 공간이 자동으로 붙지 않는다.
+- 같은 작업의 짧은 이름이 유일하면 역방향 URL에 전체 이름과 짧은 이름을 모두 쓸 수 있다. 예를 들어 Board의 `board.articles_list`는 기존 `articles_list`와 같은 경로다. OpenAPI의 `operationId`, CORS 설정과 미들웨어에는 기존 짧은 이름이 유지된다.
+- 위 두 버전처럼 짧은 이름이 겹치면 `items_list`는 사라지고 각 작업의 전체 이름이 `operationId`가 된다. 두 번째 버전을 추가할 때 링크·CORS·호출 코드의 작업 이름도 확인한다. 이름 공간을 생략한 리소스나 명시한 서비스가 같은 이름을 차지하면 두 경로를 알려 주고 등록을 중단한다. [이름과 경로 검사](../crates/nuages/tests/storage/routes.rs)
+- 한 리소스의 `api`, `pages`, `admin`은 각각 마지막 호출로 해당 설정을 교체한다. 동시에 여러 주소를 제공하려면 위 예처럼 별도 이름과 경로로 마운트한다. 두 리소스의 필드 구성과 조회 조건은 따로 지정하며 모델의 공통 정책은 유지한다.
+
+### 자동 목록의 링크와 필터 이름
+
+```rust
+let catalog = Resource::<Item>::new()
+    .name("catalog.items")
+    .pages("/items/")
+    .api("/api/items/")
+    .search(Item::TITLE)
+    .filter_by_as(Item::PAGE, "has_page")
+    .admin(Admin::at("/staff/items/").filter_as(Item::PAGE, "printed"));
+
+let url = ctx.url_for_query(
+    "catalog.items_list",
+    &[],
+    &[("q", "소식지"), ("has_page", "true"), ("page", "2")],
+)?;
+```
+
+`page`가 모델의 불리언 열이어도 입력 필드와 응답 이름은 유지한다. 위 필터의 조회 키는 일반 화면·API에서 `has_page`, 관리자에서 `printed`다. OpenAPI의 `page`는 여전히 페이지 번호이고 `has_page`는 불리언이다. 필터 키만 바꾸려면 `filter_by_as`나 `Admin::filter_as`를 쓴다. 별도의 키를 지정하지 않으면 스키마의 공개 이름을 따른다.
+
+- 목록 조회 키의 중복과 충돌은 HTML·관리자·API 각각에 실제로 쓰이는 설정으로 등록할 때 검사한다. `page`와 `lang`은 공통, `q`는 검색을 켰을 때, `sort`는 정렬 선택을 켰을 때, `result`는 관리자에서 예약된다. 필터 키는 영문자·숫자·밑줄·하이픈으로 구성한다.
+- 역방향 링크는 등록된 목록의 페이지·언어·검색·필터·정렬 인자를 요청과 같은 방식으로 검사하고 한 번 인코딩한다. 반복 키나 다른 목록의 전용 필터는 거부한다. 링크를 만들 때 DB를 조회하거나 사용자 권한을 부여하지 않는다. 실제 요청에서 로그인과 접근 가능한 열·행을 다시 확인한다. [목록과 링크의 왕복](../crates/nuages/tests/storage/routes.rs)
 
 ### 게시판의 기본 경로
 
@@ -99,8 +137,8 @@ pub fn app() -> App {
 | `.slug("slug")`, `.segment("name")` | slug는 영문자·숫자·하이픈·밑줄, segment는 UTF-8 한 구간이다. 빈 구간·점 경로·구분자·제어 문자는 허용하지 않는다. 명시하지 않은 동적 인자는 양의 정수 키다. 불일치 시 404다. |
 | `.query("q")` | 선택 문자열 한 개다. `QueryParam::text`·`integer`·`boolean`은 문자열·부호 있는 64비트 정수·`true` 또는 `false`를 받는다. `.required()`는 키를 요구한다. 빈 문자열도 제출된 텍스트다. |
 | `.query(QueryParam::text("tag").repeated())` | 반복 키 순서를 유지한다. `ctx.query::<Vec<&str>>("tag")?`로 읽는다. 한 건이어도 목록이다. 선택 키 누락은 `None`이다. 형식 오류·필수 키 누락·미등록 키·허용하지 않은 중복은 400이다. |
-| `.paged()`와 언어 | `page`는 1부터 시작하는 페이지, `lang`은 `ko`·`en` 전용이다. 둘을 일반 조회 인자로 재등록할 수 없다. 커스텀 HTML 템플릿은 언어 전환 시 선언된 조회값을 보존한다. |
-| `ctx.url_for_query` | 서비스 경로 이름과 디코딩된 경로·조회 쌍을 받는다. 입력과 같은 규칙을 적용하고 한 번 인코딩한다. 조회값이 필요 없으면 `ctx.url_for`를 쓴다. |
+| `.paged()`와 언어 | `page`는 1부터 시작하는 페이지, `lang`은 기본 `ko`·`en`과 앱에 등록한 언어를 받는다. 둘을 일반 조회 인자로 재등록할 수 없다. 커스텀 HTML 템플릿은 언어 전환 시 선언된 조회값을 보존한다. |
+| `ctx.url_for_query` | 서비스나 [자동 목록](#자동-목록의-링크와-필터-이름)의 경로 이름과 디코딩된 경로·조회 쌍을 받는다. 입력과 같은 규칙을 적용하고 한 번 인코딩한다. 조회값이 필요 없으면 `ctx.url_for`를 쓴다. |
 | `Route::page` | HTML GET을 등록한다. `ctx.template("guide.html", data)`는 등록된 템플릿에 `page`로 값을 제공한다. HTML은 OpenAPI와 API 전용 앱의 경로에서 제외한다. |
 | `Resource::view` | [Agenda](../examples/agenda/src/lib.rs)의 `Route::list`와 `Route::list_page`는 같은 `ListView` 정책과 조회 스키마를 사용한다. 두 경로에 페이지 처리가 기본으로 포함된다. 읽기 전용 리소스는 자동 목록·상세 경로 없이도 등록할 수 있다. |
 

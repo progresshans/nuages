@@ -97,7 +97,7 @@
   {% set filter_column = columns|selectattr('name', 'equalto', filter_name)|first if columns else none %}
   {% set filter_label = field_label(filter_name, filter_column.label if filter_column else none) %}
   <label class="sr-only" for="status">{{ filter_label }}</label>
-  <select name="{{ filter_name }}" id="status">
+  <select name="{{ filter_key or filter_name }}" id="status">
     <option value="">{{ t("all") if board_status else filter_label ~ ' · ' ~ t("all_values") }}</option>
     <option value="false"{% if filter_value == 'false' or filter_value is false %} selected{% endif %}>{{ t("draft") if board_status else t("no") }}</option>
     <option value="true"{% if filter_value == 'true' or filter_value is true %} selected{% endif %}>{{ t("published") if board_status else t("yes") }}</option>

@@ -13,7 +13,7 @@
     <label for="{{ control }}">{{ label }}</label>
     {% if field.kind == 'bool' %}
     {% set status = field.name == 'published' and not generic %}
-    <select id="{{ control }}" name="{{ field.name }}">
+    <select id="{{ control }}" name="{{ field.key or field.name }}">
       <option value="">{{ t("all" if status else "all_values") }}</option>
       <option value="true"{% if field.value == 'true' %} selected{% endif %}>{{ t("published" if status else "yes") }}</option>
       <option value="false"{% if field.value == 'false' %} selected{% endif %}>{{ t("draft" if status else "no") }}</option>
@@ -21,7 +21,7 @@
     </select>
     {% else %}
     <div class="criterion-value">
-      <input id="{{ control }}" type="{{ 'date' if field.kind == 'date' else 'text' }}" name="{{ field.name }}" value="{{ field.value or '' }}"
+      <input id="{{ control }}" type="{{ 'date' if field.kind == 'date' else 'text' }}" name="{{ field.key or field.name }}" value="{{ field.value or '' }}"
         {% if field.kind == 'integer' %}inputmode="numeric"
         {% elif field.kind == 'decimal' %}inputmode="decimal"
         {% elif field.kind == 'time' %}placeholder="HH:MM"

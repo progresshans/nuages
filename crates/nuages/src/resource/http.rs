@@ -37,6 +37,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.name.rsplit('.').next().unwrap_or(self.name)
     }
 
+    pub(super) fn namespace(&self) -> Option<&'static str> {
+        self.name.rsplit_once('.').map(|(namespace, _)| namespace)
+    }
+
     pub(super) fn register_routes(self: &Arc<Self>, registry: &mut Registry) -> Result<()> {
         use BodyKind::{Empty, Form, Json, Selection};
         use Method as H;
@@ -71,7 +75,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ""
                 };
                 let name = format!("{group}{}_{name}", self.prefix());
-                Endpoint::new(
+                let mut endpoint = Endpoint::new(
                     name,
                     method,
                     format!("{base}{path}"),
@@ -83,7 +87,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         async move { resource.handle(ctx, view, admin).await }
                     },
                 )
-                .for_resource(key_kind, organization)
+                .for_resource(key_kind, organization);
+                if matches!(view, V::List | V::ListEdit) {
+                    let resource = self.clone();
+                    endpoint.list_query = Some(Arc::new(move |values| {
+                        resource.check_list_link(values, admin)
+                    }));
+                }
+                endpoint
             }
         };
         if let Some(base) = &self.api {
@@ -92,7 +103,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let spec = Operation::List {
                 fields: fields.clone(),
                 search: self.search.is_some(),
-                flag: self.flag.map(|f| self.rules.name(f)),
+                flag: self.flag.map(|f| self.filter_key(f, false)),
             };
             registry.endpoints.extend([
                 route(H::GET, "", "list", Empty, Some(spec), V::List),
@@ -388,6 +399,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         name: &str,
         args: &[(&str, &str)],
     ) -> Result<String> {
+        // Never rely on a shorthand. A second mount can own the same suffix.
+        let qualified = self.namespace().map(|ns| format!("{ns}.{name}"));
+        let name = qualified.as_deref().unwrap_or(name);
         if self.organization_kind().is_none() {
             return ctx.url_for(name, args);
         }
@@ -757,7 +771,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 layout["result_publishing"] = receipt["publishing"].clone();
             }
         }
-        let url = |page: u32| super::listing::url(ctx, "page", &page.to_string());
+        let url = |page: u32| super::listing::url(ctx, admin, "page", &page.to_string());
         if page > 1 {
             layout["prev_url"] = url(page - 1).into()
         }

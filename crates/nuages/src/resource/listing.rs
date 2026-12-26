@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{Error, Result, data::Ordered, input};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Fields = Vec<&'static Field>;
 
@@ -13,6 +13,7 @@ type Fields = Vec<&'static Field>;
 pub(super) struct Settings {
     search: Fields,
     filters: Fields,
+    filter_keys: BTreeMap<&'static str, &'static str>,
     sortable: Fields,
 }
 
@@ -27,6 +28,14 @@ impl<M> Admin<M> {
     /// declaration replaces the resource's default boolean filter.
     pub fn filter<T>(mut self, column: Column<M, T>) -> Self {
         self.listing.filters.push(column.field());
+        self
+    }
+    /// Add an equality filter using a query key independent of the column's
+    /// name, label or JSON representation.
+    pub fn filter_as<T>(mut self, column: Column<M, T>, key: &'static str) -> Self {
+        let field = column.field();
+        self.listing.filters.push(field);
+        self.listing.filter_keys.insert(field.name, key);
         self
     }
     /// Allow `sort=name` or `sort=-name` on the admin list only.
@@ -47,6 +56,12 @@ struct Controls<'a> {
 pub(super) struct Inputs<'a> {
     required: Fields,
     search: Option<(&'a str, Fields)>,
+}
+
+struct Criteria<'a, M> {
+    order: Option<Order<M>>,
+    filters: Vec<Filter<M>>,
+    inputs: Inputs<'a>,
 }
 
 impl Inputs<'_> {
@@ -80,7 +95,7 @@ fn has_blank_option(field: &Field) -> bool {
 }
 
 fn filter_value(
-    ctx: &Context,
+    values: &input::Fields,
     field: &Field,
     name: &str,
     blank: bool,
@@ -94,7 +109,7 @@ fn filter_value(
         return Ok(None);
     }
     if blank {
-        if ctx.query.get(name).is_some_and(|v| v != "") {
+        if values.get(name).is_some_and(|v| v != "") {
             return Err(invalid());
         }
         return match value {
@@ -132,6 +147,45 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
     }
 
+    pub(super) fn filter_key(&self, field: &Field, admin: bool) -> &'static str {
+        let key = match self.admin.as_ref() {
+            Some(a) if admin && !a.listing.filters.is_empty() => {
+                a.listing.filter_keys.get(field.name).copied()
+            }
+            _ => self.flag_key,
+        };
+        key.unwrap_or_else(|| self.rules.name(field))
+    }
+
+    pub(super) fn validate_list_keys(&self, admin: bool) -> Result<()> {
+        let controls = self.controls(admin);
+        let mut keys = BTreeSet::from(["page", "lang"]);
+        if !controls.search.is_empty() {
+            keys.insert("q");
+        }
+        if !controls.sortable.is_empty() {
+            keys.insert("sort");
+        }
+        if admin {
+            keys.insert("result");
+        }
+        for &field in controls.filters {
+            let key = self.filter_key(field, admin);
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                || !keys.insert(key)
+            {
+                return Err(Error::Schema(format!(
+                    "{}.{}: invalid or ambiguous query parameter {key}. Choose a distinct filter key",
+                    self.name, field.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_listing(&self, admin: &Admin<M>) -> Result<()> {
         let settings = &admin.listing;
         let invalid = |field: &Field, why: &str| {
@@ -162,15 +216,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(invalid(field, "search requires text"));
             }
         }
-        for &field in self.controls(true).filters {
-            let name = self.rules.name(field);
-            if !settings.filters.is_empty()
-                && matches!(name, "q" | "page" | "result" | "lang" | "sort")
-                || name == "sort" && !settings.sortable.is_empty()
-            {
-                return Err(invalid(field, "ambiguous admin filter name"));
-            }
-        }
+        self.validate_list_keys(true)?;
         for &field in &settings.sortable {
             if self.rules.name(field).starts_with('-') {
                 return Err(invalid(field, "ambiguous admin sort name"));
@@ -184,13 +230,34 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx: &'a Context,
         admin: bool,
     ) -> Result<(Query<M>, Inputs<'a>)> {
+        let criteria = self.criteria(&ctx.query, admin, &M::fields(ctx.actor()))?;
+        let mut query = self.ordered_query(ctx.actor(), criteria.order)?;
+        for filter in criteria.filters {
+            query = query.filter(filter);
+        }
+        Ok((query, criteria.inputs))
+    }
+
+    // Links validate only the declared shape. Never consult a request's
+    // scope, run a database query or grant access to the destination here.
+    pub(super) fn check_list_link(&self, values: &input::Fields, admin: bool) -> Result<()> {
+        input::page(values)?;
+        self.criteria(values, admin, &FieldAccess::schema())?;
+        Ok(())
+    }
+
+    fn criteria<'a>(
+        &self,
+        values: &'a input::Fields,
+        admin: bool,
+        access: &FieldAccess<M>,
+    ) -> Result<Criteria<'a, M>> {
         let controls = self.controls(admin);
-        let access = M::fields(ctx.actor());
+        let mut filters = Vec::new();
         let mut inputs = Inputs::default();
         let mut order = self.order;
         if !controls.sortable.is_empty()
-            && let Some(value) = ctx
-                .query
+            && let Some(value) = values
                 .get("sort")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
@@ -205,8 +272,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             order = Some(Order::new(field, value.starts_with('-'))?);
             inputs.required.push(field);
         }
-        let mut query = self.ordered_query(ctx.actor(), order)?;
-        for (key, value) in &ctx.query {
+        for (key, value) in values {
             let raw = value.as_str().ok_or(Error::Invalid("query value"))?;
             match key.as_str() {
                 "page" => {}
@@ -227,7 +293,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         for &field in &fields[1..] {
                             predicate = predicate.or(Filter::contains(field, raw)?);
                         }
-                        query = query.filter(predicate);
+                        filters.push(predicate);
                         inputs.search = Some((raw, fields));
                     }
                 }
@@ -238,19 +304,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         .filters
                         .iter()
                         .copied()
-                        .find(|f| self.rules.name(f) == name)
+                        .find(|f| self.filter_key(f, admin) == name)
                         .ok_or(Error::Invalid("unsupported list parameter"))?;
                     if !access.permits(field) {
                         return Err(Error::Forbidden);
                     }
-                    if let Some(value) = filter_value(ctx, field, name, blank.is_some(), raw)? {
+                    if let Some(value) = filter_value(values, field, name, blank.is_some(), raw)? {
                         inputs.required.push(field);
-                        query = query.filter(Filter::eq(field, value)?);
+                        filters.push(Filter::eq(field, value)?);
                     }
                 }
             }
         }
-        Ok((query, inputs))
+        Ok(Criteria {
+            order,
+            filters,
+            inputs,
+        })
     }
 
     pub(super) fn present_listing(
@@ -281,13 +351,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         layout["filter_name"] = json!(flag.map(|f| self.rules.name(f)));
         layout["q"] = ctx.query.get("q").cloned().unwrap_or_default();
         if let Some(flag) = flag {
-            layout["filter_value"] = ctx
-                .query
-                .get(self.rules.name(flag))
-                .cloned()
-                .unwrap_or_default();
+            let key = self.filter_key(flag, admin);
+            layout["filter_key"] = key.into();
+            layout["filter_value"] = ctx.query.get(key).cloned().unwrap_or_default();
         }
-        ctx.list_language_links(layout);
+        ctx.list_language_links(layout, admin);
         if !controls.custom {
             return flag;
         }
@@ -296,8 +364,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let filters = filters
             .iter()
             .map(|field| {
-                let name = self.rules.name(field);
+                let name = self.filter_key(field, admin);
                 let mut description = descriptor(field);
+                description["key"] = name.into();
                 description["value"] = ctx.query.get(name).cloned().unwrap_or_default();
                 description["nullable"] = field.nullable.into();
                 description["kind"] = match field.kind {
@@ -336,7 +405,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 } else {
                     None
                 };
-                let link = url(ctx, "sort", if sort == name { &descending } else { name });
+                let link = url(
+                    ctx,
+                    admin,
+                    "sort",
+                    if sort == name { &descending } else { name },
+                );
                 column["sort_url"] = link.into();
                 column["direction"] = json!(direction);
             }
@@ -357,11 +431,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
 // A new order starts at the first page. Both links preserve the validated
 // filters and drop the one-off bulk receipt.
-pub(super) fn url(ctx: &Context, key: &str, value: &str) -> String {
+pub(super) fn url(ctx: &Context, admin: bool, key: &str, value: &str) -> String {
     let pairs = ctx
         .query
         .iter()
-        .filter(|(k, _)| k.as_str() != key && !matches!(k.as_str(), "page" | "result"))
+        .filter(|(k, _)| {
+            k.as_str() != key && k.as_str() != "page" && (!admin || k.as_str() != "result")
+        })
         .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or_default()))
         .chain([(key, value)]);
     format!("{}?{}", ctx.path, crate::web::encode(pairs))
