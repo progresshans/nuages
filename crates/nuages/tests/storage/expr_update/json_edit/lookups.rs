@@ -68,6 +68,18 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
     assert!(!tx.preview_all(&oversized)?.sql.contains(key));
     assert_eq!(tx.count(&oversized).await?, 1);
 
+    let numbers: JsonDocument = r#"[-0,"-0",1e2,9223372036854775807]"#.parse()?;
+    let number = |i| {
+        ValueExpr::<Layout, _>::literal(numbers.clone())
+            .json_path(&JsonPath::new().index(i))
+            .integer()
+    };
+    let values = q
+        .project((number(0), number(1), number(2), number(3)))
+        .page(&mut tx, 1, 1)
+        .await?;
+    assert_eq!(values.items, [(Some(0), None, None, Some(i64::MAX))]);
+
     let private = c.internal.json_path(&JsonPath::new()).exists();
     assert!(matches!(
         tx.preview_all(&q.refine(private)),

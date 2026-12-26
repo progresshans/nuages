@@ -213,9 +213,19 @@ impl Lookup {
                     sql.push(" AS TEXT)");
                 }
                 Dialect::Postgres => {
+                    // PostgreSQL json preserves the spelling of a number.
+                    // SQLite and MySQL return 0 for the JSON integer -0.
+                    // Normalize only a number token, never a JSON string.
+                    let integer = matches!(op, Read::IntegerToken);
+                    if integer {
+                        sql.push("COALESCE(NULLIF(");
+                    }
                     sql.push("(");
                     self.render_pg(sql, level)?;
                     sql.push(" #>> '{}')");
+                    if integer {
+                        sql.push(", '-0'), '0')");
+                    }
                 }
                 Dialect::MySql => {
                     sql.push("JSON_UNQUOTE(");
