@@ -952,7 +952,34 @@ impl<M: Model> Query<M> {
         id: Option<M::Id>,
         limit: Option<(i64, i64)>,
     ) -> Result<Sql> {
-        let mut sql = db::query("SELECT ");
+        let mut sql = self.row_selection(dialect, fields, joins, None)?;
+        if let Some(id) = id {
+            sql.push(" AND q0.id = ");
+            bind_key(&mut sql, id.object_id());
+        } else {
+            self.order(&mut sql, dialect)?;
+        }
+        if let Some((n, offset)) = limit {
+            sql.push(" LIMIT ")
+                .push_bind(n)
+                .push(" OFFSET ")
+                .push_bind(offset);
+        }
+        Ok(sql)
+    }
+
+    fn row_selection(
+        &self,
+        dialect: Dialect,
+        fields: impl Iterator<Item = &'static Field>,
+        joins: &[(&Field, &str)],
+        partition: Option<&Field>,
+    ) -> Result<Sql> {
+        let mut sql = db::query(if partition.is_some() {
+            "SELECT * FROM (SELECT "
+        } else {
+            "SELECT "
+        });
         sql.push(
             fields
                 .map(|f| format!("q0.{}", ident(f.column)))
@@ -973,6 +1000,16 @@ impl<M: Model> Query<M> {
                 .push(ident(projection))
                 .push(format!(r#" AS "$relation{index}""#));
         }
+        if let Some(parent) = partition {
+            sql.push(", ");
+            self.write_rank(
+                &mut sql,
+                dialect,
+                Ranking::RowNumber,
+                &format!("q0.{}", ident(parent.column)),
+            )?;
+            sql.push(r#" AS "$position""#);
+        }
         sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
         for (index, &(field, _)) in joins.iter().enumerate() {
             let target = field.target.ok_or(Error::Invalid("relation"))?;
@@ -987,18 +1024,6 @@ impl<M: Model> Query<M> {
             .push(format!(" = rel{index}.id"));
         }
         self.predicates(&mut sql, dialect)?;
-        if let Some(id) = id {
-            sql.push(" AND q0.id = ");
-            bind_key(&mut sql, id.object_id());
-        } else {
-            self.order(&mut sql, dialect)?;
-        }
-        if let Some((n, offset)) = limit {
-            sql.push(" LIMIT ")
-                .push_bind(n)
-                .push(" OFFSET ")
-                .push_bind(offset);
-        }
         Ok(sql)
     }
 

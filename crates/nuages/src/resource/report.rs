@@ -10,6 +10,8 @@ use crate::{
 use serde_json::Value;
 use std::sync::Arc;
 
+mod prefetch;
+
 /// A reusable selection through the named resource's projection and policy.
 /// Obtain this from [Transaction::resource] or an authenticated [crate::Command].
 pub struct ResourceQuery<'a, M, Site = ()> {
@@ -208,18 +210,24 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         Ok(())
     }
 
-    pub(super) async fn for_parent(
-        &mut self,
-        db: &mut Conn,
-        via: &'static Field,
-        id: crate::ObjectId,
-    ) -> Result<()> {
+    fn require_parent(&mut self, via: &'static Field) -> Result<()> {
         if !self.resource.readable(via)
             || !M::fields(self.actor).permits(via)
             || self.columns.as_ref().is_some_and(|c| !c.contains(&via))
         {
             return Err(Error::Forbidden);
         }
+        self.inputs.require(vec![via]);
+        Ok(())
+    }
+
+    pub(super) async fn for_parent(
+        &mut self,
+        db: &mut Conn,
+        via: &'static Field,
+        id: crate::ObjectId,
+    ) -> Result<()> {
+        self.require_parent(via)?;
         let filter = if self
             .resource
             .parent_key_visible(db, self.actor, via, id)
@@ -229,7 +237,6 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         } else {
             Filter::none()
         };
-        self.inputs.require(vec![via]);
         self.query = self.query.refine(filter);
         Ok(())
     }

@@ -24,7 +24,7 @@ pub(super) struct Visible<M> {
 }
 
 impl<M> Visible<M> {
-    fn new(
+    pub(super) fn new(
         (row, usernames): (M, BTreeMap<&'static str, String>),
         access: Arc<FieldAccess<M>>,
     ) -> Self {
@@ -172,7 +172,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     // The public account key is already stored on the model. Only join
     // the username columns the selected read schema actually requests.
-    fn username_joins(&self) -> Vec<(&'static Field, &'static str)> {
+    pub(super) fn username_joins(&self) -> Vec<(&'static Field, &'static str)> {
         M::FIELDS
             .iter()
             .filter(|f| self.readable(f) && f.related.contains(&"username"))
