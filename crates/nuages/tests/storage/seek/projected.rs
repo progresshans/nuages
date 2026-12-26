@@ -1,4 +1,5 @@
 use super::*;
+mod sets;
 
 pub(super) async fn check(
     tx: &mut Transaction,
@@ -7,6 +8,7 @@ pub(super) async fn check(
     expected: &[UuidKey<Entry>],
 ) -> Result<String> {
     let e = Entry::cols();
+    sets::check(tx, query).await?;
     let keys = query.project(e.id);
     let stream = keys.preview_stream(tx)?;
     let cursor = keys.preview_cursor(tx, key, None, 2)?;

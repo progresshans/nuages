@@ -39,7 +39,7 @@ pub use query::{
     Grouped, Having, JoinedQuery, Measure, MeasureOrder, Measures, Order, Ordered, Page,
     Projection, Query, Ranked, Ranking, RelatedPage, Selection, Summable, ValueExpr, Window,
 };
-pub use query::{Projected, ProjectionOrder, ProjectionRows};
+pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};
 pub use rows::{BoundedRows, ModelRows};
 pub use transaction::{RelationChanges, SqlPreview, Through, Transaction};
