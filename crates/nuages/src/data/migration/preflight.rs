@@ -20,6 +20,7 @@ pub(super) fn unrecorded(history: &History, steps: &[Change]) -> Error {
         .iter()
         .map(|step| match step {
             Change::AddModule { name } => format!("module {name}"),
+            Change::UpgradeModule { name, from, to } => format!("module {name} v{from} to v{to}"),
             Change::CreateTable { model } => format!("model {model}"),
             Change::AddColumn { model, column } => format!("column {model}.{column}"),
             Change::AlterKeys { model, .. } => format!("keys on {model}"),

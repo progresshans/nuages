@@ -605,7 +605,7 @@ impl App {
         }
         reg.tasks.validate()?;
         if reg.tasks.enabled() {
-            migrations = migrations.module("tasks", crate::tasks::SCHEMA);
+            migrations = migrations.task_queue();
         }
         #[cfg(feature = "images")]
         if !reg.image_options.is_empty() {

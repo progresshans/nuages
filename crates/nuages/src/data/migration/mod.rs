@@ -7,6 +7,7 @@ mod defaults;
 mod foreign;
 mod keys;
 mod merge;
+mod modules;
 mod preflight;
 mod schema;
 mod units;
@@ -30,6 +31,8 @@ mod foreign_tests;
 #[cfg(test)]
 mod key_tests;
 #[cfg(test)]
+mod module_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod upgrade_tests;
@@ -42,6 +45,7 @@ use std::{fs, io::Write, path::PathBuf};
 
 use super::Model;
 use crate::error::{Error, Result};
+use modules::Module;
 use schema::{Change, Schema, Table};
 
 const HISTORY: &str = "nuages_migrations";
@@ -103,7 +107,7 @@ type TableFactory = fn() -> Result<Table>;
 
 pub struct Migrations {
     path: PathBuf,
-    modules: Vec<(String, String)>,
+    modules: Vec<(String, Module)>,
     models: Vec<(&'static str, TableFactory)>,
 }
 
@@ -120,7 +124,8 @@ impl Migrations {
     /// A configurable module must validate its identifiers before generating
     /// SQL. Its definition is fixed once it enters migration history.
     pub fn module(mut self, name: &str, sql: impl Into<String>) -> Self {
-        self.modules.push((name.to_owned(), sql.into()));
+        self.modules
+            .push((name.to_owned(), Module::Sql(sql.into().trim().to_owned())));
         self
     }
 
@@ -134,7 +139,7 @@ impl Migrations {
         for (name, source) in &self.modules {
             if schema
                 .modules
-                .insert(name.clone(), source.trim().into())
+                .insert(name.clone(), source.clone())
                 .is_some()
             {
                 return Err(Error::Schema(format!("duplicate module {name}")));
@@ -180,6 +185,7 @@ impl Migrations {
             let valid = match entry.version {
                 1 => {
                     entry.operations.is_empty()
+                        && entry.after.modules.values().all(|m| m.legacy().is_some())
                         && entry.after.models.values().all(|t| t.checks.is_empty())
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }

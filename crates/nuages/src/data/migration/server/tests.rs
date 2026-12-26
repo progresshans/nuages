@@ -58,6 +58,14 @@ async fn raw(pool: &Pool, sql: &'static str) -> Result<()> {
     Ok(())
 }
 
+pub(in crate::data::migration) async fn interrupt_module(
+    pool: &Pool,
+    current: &super::Migrations,
+) -> Result<()> {
+    let plan = Plan::compile(current.ready()?, pool.dialect())?;
+    interrupt(pool, &plan).await
+}
+
 async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
     let next = &plan.batches[1];
     let ddl = &next.steps[0].sql;
@@ -118,6 +126,9 @@ async fn focused(database: Database, group: &str) -> Result<()> {
     let migrations = Migrations::new(root.path().join("migrations"));
     let base = || App::new("Migration").database(database.clone());
     match group {
+        "modules" => {
+            super::super::module_tests::exercise(&pool, &root.path().join("migrations")).await?
+        }
         "keys" => {
             let indexed = key_tests::exercise(&pool, &migrations).await?;
             key_tests::uuid::exercise(&pool, &indexed).await?;

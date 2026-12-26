@@ -264,7 +264,7 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 
 - [저장 상태 비교](../crates/nuages/src/data/migration/schema.rs)는 모델·모듈 생성, 기본값 및 고유성 제약이 없는 NULL 허용 열 추가, 기존 모델의 `index(...)`, `unique(...)`, `check(...)` 추가·제거를 지원한다. 필수 열 추가, 이름 변경, 문자열 길이 확대는 아래의 명시적 변경으로 지원한다. 열 삭제와 기존 타입 변경은 자동으로 추론하지 않는다. 열의 선언 순서, 레이블과 공개 필드 목록만 바꾸면 새 파일이 생기지 않는다.
 - [Tag 예제](../crates/nuages/src/data/tests.rs)에서 `slug: Option<String>`을 추가하면 기존 키와 이름은 유지되고 새 값은 NULL이다. [서버 DB 검사](../crates/nuages/src/data/migration/server/tests.rs)는 같은 이력의 동시 적용, 중단 후 재개, 기존 행과 키 발급 이력, 참조·고유성 제약 및 재시작을 다룬다.
-- [게시판](../examples/board/src/lib.rs)의 계정·세션·권한·감사·글과 선택한 이미지·알림 모듈은 한 이력에 들어간다. 여러 리소스에서 같은 모델을 사용해도 테이블은 한 번 만든다. 새 모듈을 추가할 수 있지만 이미 기록된 모듈의 SQL 변경과 제거는 지원하지 않는다. 계정 테이블 이름도 첫 설치 전에 정한다.
+- [게시판](../examples/board/src/lib.rs)의 계정·세션·권한·감사·글과 선택한 이미지·알림 모듈은 한 이력에 들어간다. 여러 리소스에서 같은 모델을 사용해도 테이블은 한 번 만든다. 새 모듈을 추가할 수 있다. 이미 기록된 SQL을 임의로 변경하거나 제거할 수 없다. [작업 모듈](#작업-모듈의-저장-버전)은 검토한 버전 전환만 지원한다. 계정 테이블 이름도 첫 설치 전에 정한다.
 - [서버 SQL 생성기](../crates/nuages/src/data/migration/server/plan.rs)는 참조 대상 테이블을 만든 뒤 모델의 외래키를 별도 제약으로 추가한다. PostgreSQL의 모델 문자열은 `COLLATE "C"`, MySQL은 `utf8mb4_0900_bin`을 사용한다. [정렬과 후행 공백](https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html)
 
 ### 조직별 복합 제약
@@ -350,6 +350,15 @@ project.migrations().make_with(&[
 각 DB의 `nuages_migrations`에는 번호·파일 지문·상태·완료한 단계 수·적용 시각을 기록한다. 서버 DB에서는 대상별 실행 SQL과 실제 카탈로그의 지문도 보관한다. 이력 검사에는 열·기본값·인덱스·제약 등 저장 동작을 바꾸는 정의를 포함한다. 행 수나 현재 시퀀스 값은 기록 지문에 포함하지 않는다.
 
 적용된 파일의 지문이 다르면 버전 관리에서 원본을 복원한다. 같은 선행 상태에서 여러 사람이 변경했을 때도 이미 적용한 파일은 보존한다. 미적용 변경은 선언을 합친 뒤 순서와 의존성을 다시 확인한다. 같은 번호의 파일을 자동으로 덮어쓰지 않는다.
+
+### 작업 모듈의 저장 버전
+
+`tasks`는 저장 모듈의 식별자다. 새 설치의 `after.modules.tasks`는 `{"version":2}`다. 이 숫자는 마이그레이션 파일의 형식 버전 및 처리 함수의 `TaskKey` 버전과 독립적이다. 다른 모듈과 기존 작업 이력의 SQL 문자열은 그대로 읽는다. [저장 정의](../crates/nuages/src/data/migration/modules.rs)에서 모르는 식별자와 버전의 조합은 거부한다.
+
+- **기존 앱**에서는 원본 작업 SQL이 [첫 정의](../crates/nuages/src/tasks/schema.sql)와 일치할 때만 `upgrade_module`이 v1 → v2를 추가한다. `nuages_task`의 `(created_at, id)`와 `(status, created_at, id)` 인덱스만 만든다. 작업·시도·세대·전달 상태·예약 일정·요청 ID는 바꾸지 않는다. 이미 적용한 파일과 해당 DB용 DDL 지문은 다시 만들지 않는다.
+- **신규 설치**에서는 테이블과 두 인덱스를 함께 만든다. 이전 파일을 순서대로 재생한 DB와 같은 객체가 설치된다. 처리 함수를 등록하지 않은 앱에서는 작업 저장소를 새로 만들지 않는다.
+- **중단 시**에는 원래 이력과 같은 앱으로 `migrations status`와 `migrations plan`을 확인한다. SQLite·PostgreSQL은 미커밋 변경을 롤백한 후, MySQL은 완료된 DDL을 검증한 후 같은 `apply`로 재개한다. 이름이 같은 인덱스를 수동으로 만들어 완료를 추정하지 않는다. [교차 DB 검사](../crates/nuages/src/data/migration/module_tests.rs)는 `./db verify sqlite pg mysql --migrations=modules`로 실행한다.
+- **복귀 경계**는 첫 DDL 전에 확보한 DB·파일·기존 이력 세트다. 이전 실행 파일에는 이전 이력만 제공한다. 새 이력 형식과 추가 인덱스는 구버전의 시작 검사를 통과하지 않는다. 기존 워커를 비우고 쓰기를 멈춰 전환한다. DDL의 잠금 시간을 고려한다. 이 전환은 `revert`나 두 버전의 무중단 동시 실행을 보장하지 않는다. 모듈 전환이 들어간 분기 이력은 합쳐 쓰지 않고 적용한 순서를 보존한다.
 
 ### 중단과 재개
 

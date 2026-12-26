@@ -17,7 +17,7 @@ use super::digest;
 use crate::{
     Error, Result,
     data::{Kind, OnDelete, Revision},
-    db::{Dialect, module_ddl},
+    db::Dialect,
 };
 
 const INNODB: &str = " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin";
@@ -195,8 +195,12 @@ impl Plan {
                             )?;
                         }
                     }
-                    Change::AddModule { name } => {
-                        let module = module_ddl(dialect, name, &schema.modules[name])?;
+                    Change::AddModule { name } | Change::UpgradeModule { name, .. } => {
+                        let module = if let Change::UpgradeModule { from, to, .. } = op {
+                            super::super::modules::upgrade(name, *from, *to)?
+                        } else {
+                            schema.modules[name].ddl(name, dialect)?
+                        };
                         if module.is_empty() {
                             return Err(Error::Schema(format!("no DDL for module {name}")));
                         }
