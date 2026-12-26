@@ -93,19 +93,6 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
     assert_eq!(values.items, [(Some(0), None, None, Some(i64::MAX))]);
 
     let private = c.internal.json_path(&JsonPath::new()).exists();
-    if engine == "sqlite" {
-        let ambiguous: JsonDocument =
-            r#"{"a":[{"x\u0000y":99,"x":42,"z\u0000":false}]}"#.parse()?;
-        let document = ValueExpr::<Layout, _>::literal(ambiguous);
-        let path = JsonPath::new().key("a").index(0);
-        let x = document.clone().json_path(&path.clone().key("x"));
-        let z = document.json_path(&path.key("z"));
-        assert_eq!(
-            tx.count(&q.refine(x.integer().eq(Some(42)) & z.is_missing()))
-                .await?,
-            1
-        );
-    }
     assert!(matches!(
         tx.preview_all(&q.refine(private)),
         Err(Error::Forbidden)
@@ -115,5 +102,55 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
         tx.preview_all(&q.refine(invalid)),
         Err(Error::Invalid(_))
     ));
+    escaped_members(&mut tx, engine).await?;
     tx.rollback().await
+}
+
+async fn escaped_members(tx: &mut Transaction, engine: &str) -> Result<()> {
+    let c = Layout::cols();
+    let doc: JsonDocument = r#"{
+        "a":[{"x\u0000y":99,"x":42,"z\u0000":false}],
+        "note":"nul\u0000here","plain":"a","literal":"\\u0000","slash":"\\0"
+    }"#
+    .parse()?;
+    let inserted = tx
+        .insert(vec![c.seats.set(doc.clone()), c.internal.set(doc.clone())])
+        .await?;
+    let q = Layout::filter(|l| l.id.eq(inserted.id));
+    let path = JsonPath::new().key("a").index(0);
+    let x = c.seats.json_path(&path.clone().key("x"));
+    let z = c.seats.json_path(&path.key("z"));
+    assert_eq!(
+        tx.count(&q.refine(x.integer().eq(Some(42)) & z.is_missing()))
+            .await?,
+        1
+    );
+
+    let at = |key| c.seats.json_path(&JsonPath::new().key(key));
+    let note = at("note");
+    let projected = q
+        .project((
+            note.kind(),
+            note.text(),
+            at("literal").text(),
+            at("slash").text(),
+        ))
+        .page(tx, 1, 1)
+        .await?;
+    assert_eq!(
+        projected.items,
+        [(
+            Some("string".into()),
+            None,
+            Some(r"\u0000".into()),
+            Some(r"\0".into())
+        )]
+    );
+    let binary = q.refine(at("plain").text().lt("Z".into()));
+    assert_eq!(tx.count(&binary).await?, 0);
+    if engine == "postgresql" {
+        assert!(tx.preview_all(&binary)?.sql.contains("COLLATE \"C\""));
+    }
+    assert_eq!(tx.one(&q).await?.seats, doc);
+    Ok(())
 }

@@ -67,7 +67,8 @@ impl<M: Model> JsonLookup<M> {
         self.kind().coalesce("").eq("null".to_owned())
     }
 
-    /// Read a JSON string only. Other value kinds produce SQL NULL.
+    /// Read a JSON string only. Other kinds and strings containing NUL,
+    /// which cannot be represented as portable SQL text, produce SQL NULL.
     pub fn text(&self) -> ValueExpr<M, Option<String>> {
         self.read(Read::Text)
     }
@@ -110,7 +111,7 @@ impl Lookup {
             .push(") AS p ON w.n=p.key JOIN json_each(CASE WHEN w.n=0 OR w.t IN ('object','array') THEN w.v END) AS e ON typeof(e.key)=typeof(p.value) AND e.key=p.value COLLATE BINARY) SELECT ");
         sql.push(match op {
             Read::Kind => "CASE t WHEN 'true' THEN 'boolean' WHEN 'false' THEN 'boolean' WHEN 'text' THEN 'string' WHEN 'integer' THEN 'number' WHEN 'real' THEN 'number' ELSE t END",
-            Read::Text => "CASE WHEN t='text' THEN v END",
+            Read::Text => "CASE WHEN t='text' AND instr(v,char(0))=0 THEN v END",
             Read::Boolean => "CASE t WHEN 'true' THEN 1 WHEN 'false' THEN 0 END",
             Read::IntegerToken => "CASE WHEN t='integer' AND typeof(v)='integer' THEN CAST(v AS TEXT) END",
         });
@@ -120,11 +121,27 @@ impl Lookup {
         Ok(())
     }
 
-    fn render_pg(&self, sql: &mut Sql, level: usize) -> Result<()> {
-        sql.push("(CAST(");
+    fn render_pg(&self, op: Read, sql: &mut Sql, level: usize) -> Result<()> {
+        sql.push("(SELECT ");
+        sql.push(match op {
+            Read::Kind => r#"json_typeof(part) COLLATE "C""#,
+            Read::Text => r#"CASE WHEN json_typeof(part)='string' AND strpos(CAST(part AS TEXT),chr(92)||chr(92)||'0')=0 THEN part #>> '{}' END COLLATE "C""#,
+            Read::Boolean => "CASE WHEN json_typeof(part)='boolean' THEN CASE part #>> '{}' WHEN 'true' THEN 1::bigint ELSE 0 END END",
+            // JSON retains the original number token. Normalize numeric -0
+            // without accepting noncanonical decimal strings.
+            Read::IntegerToken => "CASE WHEN json_typeof(part)='number' THEN COALESCE(NULLIF(part #>> '{}', '-0'), '0') END",
+        });
+        // PostgreSQL decodes escapes in siblings while traversing json.
+        // Re-encode every literal backslash pair as \u005c before replacing
+        // real \u0000 escapes with a reserved raw JSON spelling (\\0).
+        // The json type preserves that spelling; a literal "\\0" remains
+        // distinguishable, and SQL path keys cannot contain a backslash.
+        sql.push(" FROM (SELECT CAST(replace(replace(");
         self.input
             .render(sql, Dialect::Postgres, level, Kind::Document)?;
-        sql.push(" AS JSON)");
+        sql.push(
+            ",chr(92)||chr(92),chr(92)||'u005c'),chr(92)||'u0000',chr(92)||chr(92)||'0') AS JSON)",
+        );
         for step in self.path.segments() {
             sql.push(" -> CAST(");
             match step {
@@ -132,7 +149,7 @@ impl Lookup {
                 JsonSegment::Index(i) => sql.push_bind(i64::from(*i)).push(" AS INTEGER)"),
             };
         }
-        sql.push(")");
+        sql.push(" AS part) AS json_member)");
         Ok(())
     }
 
@@ -178,6 +195,9 @@ impl Lookup {
                 }
             }
         }
+        if dialect == Dialect::Postgres {
+            return self.render_pg(op, sql, level);
+        }
         if guarded {
             sql.push(" THEN ");
         }
@@ -195,11 +215,7 @@ impl Lookup {
         let raw_type = |sql: &mut Sql| -> Result<()> {
             match dialect {
                 Dialect::Sqlite => extract(sql, "json_type(")?,
-                Dialect::Postgres => {
-                    sql.push("json_typeof(");
-                    self.render_pg(sql, level)?;
-                    sql.push(")");
-                }
+                Dialect::Postgres => unreachable!(),
                 Dialect::MySql => {
                     // JSON_TYPE uses utf8mb4_bin even when the connection
                     // and bound text use utf8mb4_0900_bin.
@@ -219,7 +235,7 @@ impl Lookup {
             );
             sql.push(match dialect {
                 Dialect::Sqlite => "WHEN 'true' THEN 'boolean' WHEN 'false' THEN 'boolean' WHEN 'text' THEN 'string' WHEN 'integer' THEN 'number' WHEN 'real' THEN 'number'",
-                Dialect::Postgres => "WHEN 'boolean' THEN 'boolean' WHEN 'string' THEN 'string' WHEN 'number' THEN 'number'",
+                Dialect::Postgres => unreachable!(),
                 Dialect::MySql => "WHEN 'boolean' THEN 'boolean' WHEN 'string' THEN 'string' WHEN 'integer' THEN 'number' WHEN 'unsigned integer' THEN 'number' WHEN 'double' THEN 'number' WHEN 'decimal' THEN 'number'",
             });
             sql.push(" END");
@@ -233,7 +249,6 @@ impl Lookup {
             sql.push(match (op, dialect) {
                 (Read::Text, Dialect::Sqlite) => " = 'text'",
                 (Read::Text, _) => " = 'string'",
-                (Read::IntegerToken, Dialect::Postgres) => " = 'number'",
                 // MySQL can label a positive number UNSIGNED INTEGER even
                 // below i64::MAX. try_integer checks the actual token range.
                 (Read::IntegerToken, Dialect::MySql) => " IN ('integer', 'unsigned integer')",
@@ -241,6 +256,21 @@ impl Lookup {
                 (Read::Boolean, _) => " = 'boolean'",
                 _ => unreachable!(),
             });
+            if matches!(op, Read::Text) {
+                match dialect {
+                    Dialect::Sqlite if !exact_keys => {
+                        sql.push(" AND instr(");
+                        extract(sql, "json_extract(")?;
+                        sql.push(", char(0))=0");
+                    }
+                    Dialect::MySql => {
+                        sql.push(" AND LOCATE(CHAR(0),JSON_UNQUOTE(");
+                        extract(sql, "JSON_EXTRACT(")?;
+                        sql.push("))=0");
+                    }
+                    _ => {}
+                }
+            }
             sql.push(" THEN ");
             if matches!(op, Read::Boolean) {
                 sql.push("CASE ");
@@ -251,21 +281,7 @@ impl Lookup {
                     extract(sql, "json_extract(")?;
                     sql.push(" AS TEXT)");
                 }
-                Dialect::Postgres => {
-                    // PostgreSQL json preserves the spelling of a number.
-                    // SQLite and MySQL return 0 for the JSON integer -0.
-                    // Normalize only a number token, never a JSON string.
-                    let integer = matches!(op, Read::IntegerToken);
-                    if integer {
-                        sql.push("COALESCE(NULLIF(");
-                    }
-                    sql.push("(");
-                    self.render_pg(sql, level)?;
-                    sql.push(" #>> '{}')");
-                    if integer {
-                        sql.push(", '-0'), '0')");
-                    }
-                }
+                Dialect::Postgres => unreachable!(),
                 Dialect::MySql => {
                     sql.push("JSON_UNQUOTE(");
                     extract(sql, "JSON_EXTRACT(")?;
@@ -273,13 +289,7 @@ impl Lookup {
                 }
             }
             if matches!(op, Read::Boolean) {
-                sql.push(" WHEN 'true' THEN CAST(1 AS ")
-                    .push(if dialect == Dialect::Postgres {
-                        "BIGINT"
-                    } else {
-                        "SIGNED"
-                    })
-                    .push(") ELSE 0 END");
+                sql.push(" WHEN 'true' THEN CAST(1 AS SIGNED) ELSE 0 END");
             }
             sql.push(" END");
         }
