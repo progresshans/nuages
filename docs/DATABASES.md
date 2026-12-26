@@ -242,7 +242,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations check` | 현재 앱의 저장 선언과 로컬 이력 파일의 일치를 확인한다. DB에 접속하지 않고 파일을 만들거나 고치지 않는다. |
 | `nuages migrations make --dry-run` | 새 파일에 기록할 변경을 JSON으로 보여 준다. DB에 접속하거나 이력 파일을 쓰지 않는다. |
 | `nuages migrations make` | DB에 접속하지 않고 마지막 파일과 현재 저장 정의를 비교한다. 변경이 있으면 `migrations/000001.json`부터 순서대로 새 파일을 만든다. |
-| `nuages migrations make --rename <앱.모델> <이전> <이후>` | 일반 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
+| `nuages migrations make --rename <앱.모델> <이전> <이후>` | 기존 제약을 유지할 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
 | `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
 | `nuages migrations apply` | 같은 DB의 동시 적용을 직렬화하고, 이력과 실제 구조를 확인한 뒤 남은 작업을 적용한다. 모두 적용된 상태에서 다시 실행하면 적용 건수는 0이다. |
@@ -293,9 +293,11 @@ nuages migrations plan
 ```
 
 - 등록한 모델의 전체 이름을 사용한다. 여러 열을 바꿀 때는 해당 변경을 한 호출에 모은다. Rust에서 `Upgrade::rename::<Event>("visible", "approved")`를 배열에 넣고 `preview_with`와 `make_with`를 사용해도 같은 v3 변경을 기록한다. 이미 기록한 변경은 다시 지정하지 않는다.
-- 문자·정수·불리언·날짜·현지 시각·UTC 일시·고정 소수점·JSON 문서 열을 지원한다. 타입, 정밀도, 기본값, 길이와 NULL 허용 등 저장 규칙을 유지한다. 이전 열은 새 선언에서 없어야 하며 새 이름은 기존 열과 대소문자만 달라서는 안 된다.
-- 기본 키·관계·버전 열과 인덱스·고유 제약·모델 검사식에 쓰이는 열의 이름은 이 연산으로 바꿀 수 없다. [비교 및 재생](../crates/nuages/src/data/migration/upgrade.rs)에서 양쪽 선언을 대조한다. 이름이나 타입이 비슷한 열을 자동 연결하지 않는다.
-- 이전 앱은 변경된 열을 사용할 수 없으므로 적용 전에 기존 요청과 워커의 쓰기를 중단하고 복원 가능한 백업을 준비한다. SQLite는 테이블을 재작성하고, PostgreSQL은 열과 해당 열의 검사 제약 이름을 변경한다. MySQL은 열 정의와 해당 검사 제약을 같은 DDL에서 갱신한다. [중단 후 재개와 기존 값 확인](../crates/nuages/src/data/migration/upgrade_tests/rename.rs)
+- 문자·정수·불리언·날짜·현지 시각·UTC 일시·고정 소수점·JSON 문서와 관계 열을 지원한다. 타입, 정밀도, 기본값, 길이와 NULL 허용 등 저장 규칙을 유지한다. 이전 열은 새 선언에서 없어야 하며 새 이름은 기존 열과 대소문자만 달라서는 안 된다.
+- 단일 고유 열과 `unique(...)`·`index(...)`의 구성 열은 모델 선언에서도 이름을 바꾼다. 한 키에 여러 열이 있으면 구성과 순서를 그대로 유지한다. 고유성 추가·제거, 구성 열 순서 변경, 모델 검사식 변경은 별도 파일로 기록한다. [Supply의 품번 이전](../examples/supply/README.md#기존-상품의-고유-품번-옮기기)은 저장 열 `code`를 `sku`로 바꾸면서 기존 공개 응답을 유지한다.
+- 예를 들어 `Upgrade::rename::<Item>("location", "rack")`은 같은 대상을 참조하는 관계 열 `location_id`를 `rack_id`로 바꾼다. [변경을 작성할 때](../crates/nuages/src/data/migration/upgrade.rs) 모델 필드명을 저장 열 이름으로 해석하고 이력을 재생할 때는 기록된 열 이름을 사용한다. 정수·UUID 참조, 삭제 규칙과 조직별 복합 외래키의 범위가 같아야 한다. 기본 키, 조직 기준 열 자체, 버전 열과 모델 `check(...)`의 피연산자는 이 연산에서 제외한다.
+- 적용 전에 이전 앱과 워커를 중지하고 복원 가능한 백업을 준비한다. v3 이름 변경은 자동 역적용할 수 없다. SQLite는 테이블을 재작성한 후 참조를 확인한다. [서버용 SQL](../crates/nuages/src/data/migration/server/plan/rename.rs)은 PostgreSQL에서 열과 관련된 명시적 제약·인덱스 이름을 한 트랜잭션에서 갱신한다. MySQL은 열 하나와 해당 검사식·인덱스 이름을 한 번의 `ALTER TABLE`로 갱신한다. InnoDB가 유지한 외래키 이름은 이력에서 추적한다.
+- 중단 시 `migrations status`와 `migrations plan`으로 확인하고 같은 이력에서 `apply`를 재시도한다. [MySQL 복구](../crates/nuages/src/data/migration/server/mysql/rename.rs)는 중단된 단계의 열·키 구성·참조 규칙과 다음 번호를 대조한다. [세 엔진의 기존 데이터와 제약 검사](../crates/nuages/src/data/migration/upgrade_tests/rename/constrained.rs)는 `./db verify sqlite pg mysql --migrations=columns`로 실행한다.
 
 ### 자동 감지 범위
 
