@@ -18,3 +18,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net
 
 [profile.dev]
 debug = "line-tables-only"
+
+# Multi-engine suites build many feature sets. Keep their disposable artifacts
+# separate from the fast edit/test loop and retain test assertions.
+[profile.verify]
+inherits = "test"
+debug = 0
+incremental = false
