@@ -32,6 +32,30 @@ impl Policy for Item {
 
 schema!(Card for Item, fields(id, title), read_only);
 
+async fn stock_view(view: ListView<Item>) -> Result<Response> {
+    let selection = view
+        .objects()
+        .order_by(Item::STOCK.asc())
+        .order_by(Item::TITLE.desc());
+    assert_eq!(selection.count().await?, 1);
+    assert!(selection.exists().await?);
+    let unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));
+    assert!(!unavailable.exists().await?);
+    assert_eq!(unavailable.count().await?, 0);
+    let page = selection.page(view.page()?).await?;
+    if let Some(item) = page.items.first() {
+        let id = item["id"].as_str().unwrap().parse()?;
+        assert_eq!(selection.get(id).await?, *item);
+        assert!(matches!(unavailable.get(id).await, Err(Error::NotFound)));
+    }
+    assert!(view.page_url(0, "stock", &[], &[]).is_err());
+    assert!(
+        view.page_links(&page, "stock", &[], &[("page", "3")])
+            .is_err()
+    );
+    view.json(page)
+}
+
 #[tokio::test]
 async fn an_existing_report_can_move_to_a_named_projection_without_changing_storage() -> Result<()>
 {
@@ -71,6 +95,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
                 .name("catalog.items")
                 .read_only()
                 .api("/items/")
+                .view(Route::list("stock", "/by-stock/", stock_view).public())
                 .page_size(1),
         )
         .mount(
@@ -87,6 +112,12 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     let visible = app
         .client()
         .get("/items/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let viewed = app
+        .client()
+        .get("/by-stock/")
         .await?
         .expect_status(200)
         .json()?;
@@ -120,7 +151,36 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         tx.resource::<Item>(items)?.in_organization(7).count().await,
         Err(Error::Forbidden)
     ));
+    let mut ordered = tx
+        .resource::<Item>(items)?
+        .order_by(Item::STOCK.asc())
+        .order_by(Item::TITLE.desc());
+    assert_eq!(ordered.page(1).await?.into_json(), viewed);
+    assert_eq!(ordered.count().await?, 1);
+    assert!(ordered.exists().await?);
+    let mut branch = ordered.refine(Item::TITLE.eq("Private stock".into()));
+    assert!(!branch.exists().await?);
+    assert_eq!(branch.count().await?, 0);
+    assert!(branch.page(1).await?.items.is_empty());
+    assert!(matches!(branch.get(ids[1]).await, Err(Error::NotFound)));
+    assert_eq!(ordered.get(ids[0]).await?, viewed["items"][0]);
+    assert!(ordered.page(2).await?.items.is_empty());
+    assert!(matches!(
+        tx.resource::<Item>(items)?
+            .order_by(Item::ID.asc())
+            .order_by(Item::TITLE.desc())
+            .page(1)
+            .await,
+        Err(Error::Invalid(_))
+    ));
     let cards = "catalog.cards";
+    assert!(matches!(
+        tx.resource::<Item>(cards)?
+            .order_by(Item::STOCK.asc())
+            .exists()
+            .await,
+        Err(Error::Forbidden)
+    ));
     assert_eq!(tx.resource::<Item>(cards)?.count().await?, 1);
     assert_eq!(
         tx.resource::<Item>(cards)?.get(ids[0]).await?,
@@ -172,6 +232,13 @@ async fn admin_only_reports_do_not_grant_anonymous_access() -> Result<()> {
     app.auth()?.set_staff(user.id, true).await?;
     let mut cmd = app.command(id).await?;
     assert_eq!(cmd.resource::<Item>(Item::NAME)?.count().await?, 0);
+    assert!(matches!(
+        cmd.resource::<Item>(Item::NAME)?
+            .order_by(Item::TARGET.asc())
+            .page(1)
+            .await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         cmd.resource::<Item>(Item::NAME)?
             .filter(Item::TARGET.lt(3))

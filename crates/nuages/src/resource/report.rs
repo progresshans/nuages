@@ -1,10 +1,11 @@
 //! Read a mounted resource on the caller's connection. This does not construct
 //! an HTTP request and never hands a caller the unprojected model.
-use super::{Field, Filter, Policy, Query, Resource, listing::Inputs};
+use super::{Field, Filter, Order, Policy, Query, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
     data::{Page, Transaction},
+    db::Conn,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ pub struct ResourceQuery<'a, M, Site = ()> {
     actor: Option<Arc<Actor>>,
     organization: Option<String>,
     extra: Filter<M>,
+    order: Vec<Order<M>>,
 }
 
 impl Transaction {
@@ -52,14 +54,9 @@ impl Transaction {
             tx: self,
             organization: None,
             extra: Filter::all(),
+            order: Vec::new(),
         })
     }
-}
-
-struct Selection<M> {
-    query: Query<M>,
-    inputs: Inputs<'static>,
-    columns: Option<Vec<&'static Field>>,
 }
 
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
@@ -70,6 +67,27 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         self
     }
 
+    /// Narrow a branch on the same connection. Finishing it leaves the
+    /// parent's predicates and ordering untouched.
+    pub fn refine(&mut self, predicate: Filter<M>) -> ResourceQuery<'_, M, Site> {
+        ResourceQuery {
+            tx: self.tx,
+            resource: self.resource.clone(),
+            actor: self.actor.clone(),
+            organization: self.organization.clone(),
+            extra: self.extra.clone().and(predicate),
+            order: self.order.clone(),
+        }
+    }
+
+    /// The first explicit term replaces the resource default. Subsequent
+    /// terms break ties. Every selected term must be visible on each match.
+    #[must_use]
+    pub fn order_by(mut self, order: Order<M>) -> Self {
+        self.order.push(order);
+        self
+    }
+
     /// Select a candidate for a scoped resource. Its registered membership
     /// check still runs on this connection and cannot switch an active scope.
     pub fn in_organization(mut self, key: impl ToString) -> Self {
@@ -77,7 +95,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         self
     }
 
-    async fn prepare(&mut self) -> Result<Selection<M>> {
+    async fn prepare(&mut self) -> Result<(&mut Conn, Selection<'_, M, Site>)> {
         self.tx.check_ready()?;
         let resource = &self.resource;
         if let Some(org) = &resource.organization {
@@ -100,75 +118,174 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         } else {
             None
         };
-        let fields = self.extra.local_fields()?;
-        let allowed = M::fields(actor);
-        for field in &fields {
-            if !resource.readable(field)
-                || !allowed.permits(field)
-                || columns.as_ref().is_some_and(|c| !c.contains(field))
-                || resource.is_nested(field)
-                || resource.has_picker(field)
-                || (!field.related.is_empty() && !field.related.contains(&"id"))
-            {
-                return Err(Error::Forbidden);
+        let selection = Selection::new(resource, actor, &self.extra, &self.order, columns)?;
+        Ok((self.tx.connection_mut(), selection))
+    }
+
+    /// Return the projected record. Hidden and missing records both yield NotFound.
+    pub async fn get(&mut self, id: M::Id) -> Result<Value> {
+        let (db, selected) = self.prepare().await?;
+        selected.get(db, id).await
+    }
+
+    /// Read a numbered page without consuming the selection.
+    pub async fn page(&mut self, number: u32) -> Result<Page<Value>> {
+        let (db, selected) = self.prepare().await?;
+        selected.page(db, number).await
+    }
+
+    /// Count matches using the same policy inputs as the page.
+    pub async fn count(&mut self) -> Result<i64> {
+        let (db, selected) = self.prepare().await?;
+        selected.count(db).await
+    }
+
+    /// Test for a visible match, including row-specific input restrictions.
+    pub async fn exists(&mut self) -> Result<bool> {
+        let (db, selected) = self.prepare().await?;
+        selected.exists(db).await
+    }
+}
+
+/// A prepared read has no pool or stored results. Its caller owns the
+/// connection and the scope check for this execution.
+pub(super) struct Selection<'a, M, Site> {
+    resource: &'a Resource<M, Site>,
+    actor: Option<&'a Actor>,
+    query: Query<M>,
+    inputs: Inputs<'static>,
+    columns: Option<Vec<&'static Field>>,
+}
+
+impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
+    pub(super) fn new(
+        resource: &'a Resource<M, Site>,
+        actor: Option<&'a Actor>,
+        filter: &Filter<M>,
+        order: &[Order<M>],
+        columns: Option<Vec<&'static Field>>,
+    ) -> Result<Self> {
+        let mut fields = filter.local_fields()?;
+        fields.extend(order.iter().map(|term| term.field()));
+        if !fields.is_empty() {
+            let allowed = M::fields(actor);
+            for f in &fields {
+                if !resource.list_scalar(f)
+                    || !allowed.permits(f)
+                    || columns.as_ref().is_some_and(|c| !c.contains(f))
+                {
+                    return Err(Error::Forbidden);
+                }
             }
         }
-        Ok(Selection {
-            query: resource.query(actor)?.filter(self.extra.clone()),
+        Ok(Self {
+            resource,
+            actor,
+            query: resource
+                .query_with_order(actor, order)?
+                .filter(filter.clone()),
             inputs: Inputs::requiring(fields),
             columns,
         })
     }
 
-    /// Return the projected record. Hidden and missing records both yield NotFound.
-    pub async fn get(&mut self, id: M::Id) -> Result<Value> {
-        let selected = self.prepare().await?;
-        let actor = self.actor.as_deref();
+    // An app may group a named view by a route key (e.g. an event track)
+    // omitted from a card. Keep the base field and row policy, and never
+    // widen an admin's columns or allow a relationship traversal.
+    pub(super) fn narrow(&mut self, condition: &Filter<M>) -> Result<()> {
+        let fields = condition.local_fields()?;
+        let access = M::fields(self.actor);
+        for &f in &fields {
+            if !self.resource.model_scalar(f)
+                || !access.permits(f)
+                || self.columns.as_ref().is_some_and(|c| !c.contains(&f))
+            {
+                return Err(Error::Forbidden);
+            }
+        }
+        self.inputs.require(fields);
+        self.query = self.query.refine(condition.clone());
+        Ok(())
+    }
+
+    pub(super) async fn for_parent(
+        &mut self,
+        db: &mut Conn,
+        via: &'static Field,
+        id: crate::ObjectId,
+    ) -> Result<()> {
+        if !self.resource.readable(via)
+            || !M::fields(self.actor).permits(via)
+            || self.columns.as_ref().is_some_and(|c| !c.contains(&via))
+        {
+            return Err(Error::Forbidden);
+        }
+        let filter = if self
+            .resource
+            .parent_key_visible(db, self.actor, via, id)
+            .await?
+        {
+            Filter::eq(via, Value::String(id.to_string()))?
+        } else {
+            Filter::none()
+        };
+        self.inputs.require(vec![via]);
+        self.query = self.query.refine(filter);
+        Ok(())
+    }
+
+    pub(super) async fn get(&self, db: &mut Conn, id: M::Id) -> Result<Value> {
         self.resource
             .projected_get(
-                self.tx.connection_mut(),
-                actor,
-                &selected.query,
-                &selected.inputs,
+                db,
+                self.actor,
+                &self.query,
+                &self.inputs,
                 id,
-                selected.columns.as_deref(),
+                self.columns.as_deref(),
             )
             .await
     }
 
-    /// Same ordering, page size, field visibility and envelope as the list.
-    pub async fn page(&mut self, number: u32) -> Result<Page<Value>> {
-        let selected = self.prepare().await?;
-        let actor = self.actor.as_deref();
+    pub(super) async fn page(&self, db: &mut Conn, number: u32) -> Result<Page<Value>> {
         self.resource
             .projected_page(
-                self.tx.connection_mut(),
-                actor,
-                &selected.query,
-                &selected.inputs,
+                db,
+                self.actor,
+                &self.query,
+                &self.inputs,
                 number,
-                selected.columns.as_deref(),
+                self.columns.as_deref(),
             )
             .await
     }
 
-    /// Count visible matches. If a row policy can hide a filtered column,
-    /// exclude those matches before counting as well as before pagination.
-    pub async fn count(&mut self) -> Result<i64> {
-        let selected = self.prepare().await?;
-        let db = self.tx.connection_mut();
-        let Some(rule) = selected.inputs.row_rule::<M, Site>() else {
-            return selected.query.count(db).await;
+    pub(super) async fn count(&self, db: &mut Conn) -> Result<i64> {
+        let Some(rule) = self.inputs.row_rule::<M, Site>() else {
+            return self.query.count(db).await;
         };
-        let actor = self.actor.as_deref();
-        let base = M::fields(actor);
-        selected
-            .query
+        let base = M::fields(self.actor);
+        self.query
             .permitted_count(db, |row| {
-                selected
-                    .inputs
-                    .permits(row, &base.with_row(row, actor, rule))
+                self.inputs
+                    .permits(row, &base.with_row(row, self.actor, rule))
             })
             .await
+    }
+
+    pub(super) async fn exists(&self, db: &mut Conn) -> Result<bool> {
+        let Some(rule) = self.inputs.row_rule::<M, Site>() else {
+            return self.query.exists(db).await;
+        };
+        let base = M::fields(self.actor);
+        let page = self
+            .query
+            .permitted_page(db, 1, 1, &[], |row| {
+                self.inputs
+                    .permits(row, &base.with_row(row, self.actor, rule))
+                    .then_some(())
+            })
+            .await?;
+        Ok(!page.items.is_empty())
     }
 }

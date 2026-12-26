@@ -502,24 +502,50 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 ```rust
 // 공개 목록을 읽는 로컬 보고서. 기존 Application을 사용한다.
 let mut tx = app.snapshot().await?;
-let total = tx.resource::<Item>("catalog.items")?.count().await?;
-let first = tx.resource::<Item>("catalog.items")?.page(1).await?;
+let mut items = tx.resource::<Item>("catalog.items")?;
+let total = items.count().await?;
+let first = items.page(1).await?;
 tx.commit().await?;
 
 // 사용자의 권한을 확인하고 같은 시점의 재고를 읽는 서비스.
 // App::commands()와 계정을 등록한 앱의 인증된 핸들러 안에서 실행한다.
 let mut report = ctx.snapshot().await?;
 let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
-let items = report.resource::<Item>("inventory.items")?
+let mut items = report.resource::<Item>("inventory.items")?
     .filter(low)
-    .page(1)
-    .await?;
+    .order_by(Item::STOCK.asc())
+    .order_by(Item::ID.asc());
+let urgent = items.refine(Item::STOCK.eq(0)).exists().await?;
+let count = items.count().await?;
+let first = items.page(1).await?;
+let next = first.next_number();
 report.commit().await?;
 ```
 
-- `get(id)`는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수를 반환한다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
+- `get(id)`는 필터까지 일치하는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수, `exists()`는 보이는 결과가 있는지를 반환한다. 페이지의 각 행은 권한이 적용된 값이다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
+- `ResourceQuery`는 트랜잭션을 가변으로 빌린다. 같은 조건으로 여러 번 읽을 때는 `let mut`에 담는다. `refine`은 부모를 잠시 빌려 조건을 추가하고 끝나면 부모를 다시 쓸 수 있다. 조회마다 같은 트랜잭션의 범위를 확인한다. 결과를 캐시하거나 다른 조직으로 바꾸지 않는다.
+- `order_by`는 첫 호출로 등록한 기본 정렬을 대신하고 이후 항목을 순서대로 추가한다. 필터와 명시한 정렬 열은 공개된 열이어야 하며, 추가 정렬 열을 특정 행에서 가리면 그 행은 건수와 페이지에서도 제외한다. HTTP에서 요청자가 지정하는 `sort`는 관리자와 일반 목록에 각각 선언한 허용 목록을 따른다.
 - 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 페이지와 집계에서 그 행을 함께 제외한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
 - [기존 저장소를 API와 함께 쓰는 사례](../crates/nuages/tests/storage/resource_reads.rs)는 이력 변경 없이 옮긴다. 앱이 받는 요청과 로컬 조회의 주체 구분은 [서비스 권한](SECURITY.md#서비스의-읽기와-쓰기)을 따른다.
+
+### 직접 작성한 목록에서 페이지 사용하기
+
+`ListView::objects()`도 같은 필터·정렬·분기와 조회 연산을 제공한다. 필터를 적용한 `objects.get(id)`와 요청 단위로 원본 리소스의 공개 결과를 보관하는 `view.get(id)`를 구분한다.
+
+- `view.objects().filter(...)`는 현재 출력에 포함한 로컬 열을 쓴다. [Agenda](../examples/agenda/src/lib.rs)의 분야별 안내처럼 공개 카드에서 뺀 경로 기준이 있으면 `narrow(Event::TRACK.eq(track))`으로 범위를 좁힌다. 앱이 정한 로컬 조건만 사용하며 모델·주체·행·관리자 열 제한은 유지한다.
+- [Board 댓글](../examples/board/examples/discussion/comments.rs)은 `view.objects().for_parent(Comment::POST, view.path_key::<Article>("id")?)?`로 중첩 관계의 부모를 지정한다. 부모가 없거나 대상 규칙과 공개 스키마로 키를 확인할 수 없으면 자식이 매치되지 않는다. 부모 확인과 자식 조회는 같은 스냅샷을 쓴다. 일반 보고서에 임의의 관계 조건을 허용하지 않는다.
+- 여러 값을 같은 시점으로 묶는 업무는 보고서 스냅샷을 사용한다. 관리자·조직별 뷰는 입장 시 연 연결을 공유한다. 일반 뷰의 독립 호출 사이에는 데이터가 바뀔 수 있다.
+
+```rust
+let posts = view.objects().filter(Article::PUBLISHED.eq(true));
+let page = posts.page(view.page()?).await?;
+let links = view.page_links(&page, "recent", &[], &[])?;
+view.template("recent.html", serde_json::json!({
+    "items": page.items, "number": page.page, "prev": links.prev, "next": links.next
+}))
+```
+
+`page_links`는 유지할 경로 인자와 검색 조건만 받는다. 원하는 페이지 하나는 `page_url(n, name, path, query)`으로 만든다. 페이지 번호는 한 곳에서 넣으므로 조회 인자에 `page`를 중복해서 전달하지 않는다. [재고 목록과 내려받기](../examples/supply/src/restock.rs) · [권한과 페이지 검증](../crates/nuages/tests/storage/resource_reads.rs)
 
 ### 등록된 모델로 공개 안내 만들기
 

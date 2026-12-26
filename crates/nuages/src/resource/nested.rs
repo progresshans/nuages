@@ -43,6 +43,12 @@ trait Child: Send + Sync {
         id: ObjectId,
         locked: bool,
     ) -> Read<'a, bool>;
+    fn visible_key<'a>(
+        &'a self,
+        conn: &'a mut Conn,
+        actor: Option<&'a Actor>,
+        id: ObjectId,
+    ) -> Read<'a, bool>;
     fn contract(&self) -> Fields;
     fn read<'a>(
         &'a self,
@@ -86,6 +92,33 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
                 && M::FIELDS
                     .iter()
                     .any(|f| self.readable(f) && access.permits(f)))
+        })
+    }
+
+    fn visible_key<'a>(
+        &'a self,
+        conn: &'a mut Conn,
+        actor: Option<&'a Actor>,
+        id: ObjectId,
+    ) -> Read<'a, bool> {
+        Box::pin(async move {
+            let key = M::field("id")?;
+            if !self.readable(key) || !M::fields(actor).permits(key) {
+                return Ok(false);
+            }
+            let id = M::Id::from_object_id(id)?;
+            let query = self.target_query(actor)?;
+            let Some(_) = M::ROW_ACCESS else {
+                return query
+                    .filter(Column::<M, M::Id>::__new(key).eq(id))
+                    .exists(conn)
+                    .await;
+            };
+            match query.get(conn, id).await {
+                Ok(row) => Ok(Self::access(actor, Some(&row)).permits(key)),
+                Err(Error::NotFound) => Ok(false),
+                Err(error) => Err(error),
+            }
         })
     }
 
@@ -244,6 +277,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     .collect(),
             ),
         }
+    }
+
+    pub(super) async fn parent_key_visible(
+        &self,
+        db: &mut Conn,
+        actor: Option<&Actor>,
+        via: &Field,
+        id: ObjectId,
+    ) -> Result<bool> {
+        let target = self
+            .nested
+            .iter()
+            .find(|edge| edge.via == via)
+            .ok_or(Error::Invalid("unregistered nested relation"))?;
+        target.child.visible_key(db, actor, id).await
     }
 
     pub(super) fn is_nested(&self, field: &Field) -> bool {

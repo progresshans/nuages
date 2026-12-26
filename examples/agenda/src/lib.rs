@@ -200,7 +200,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
 async fn schedule(ctx: &ListView<Event>) -> Result<Page<serde_json::Value>> {
     let mut rows = ctx
         .objects()
-        .filter(Event::TRACK.eq(ctx.param("slug")?.to_owned()));
+        .narrow(Event::TRACK.eq(ctx.param("slug")?.to_owned()));
     if let Some(term) = ctx.query::<&str>("q")?.filter(|s| !s.is_empty()) {
         rows = rows.filter(Event::TITLE.contains(term));
     }

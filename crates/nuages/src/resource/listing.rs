@@ -112,6 +112,10 @@ impl Inputs<'_> {
         }
     }
 
+    pub(super) fn require(&mut self, fields: Fields) {
+        self.required.extend(fields);
+    }
+
     // The caller has already checked the actor's access to every input
     // (including sort and the actual search disjunction) before building SQL.
     pub(super) fn row_rule<M: Policy<Site>, Site>(&self) -> Option<super::RowAccess<M>> {
@@ -279,8 +283,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.validate_controls(&self.listing)
     }
 
-    fn list_scalar(&self, field: &Field) -> bool {
-        self.readable(field)
+    pub(super) fn list_scalar(&self, field: &Field) -> bool {
+        self.includes(field) && self.model_scalar(field)
+    }
+
+    pub(super) fn model_scalar(&self, field: &Field) -> bool {
+        self.rules.options(field).readable(field)
             && M::field(field.name).is_ok_and(|f| f == field)
             && field.kind != Kind::Document
             && !self.is_nested(field)

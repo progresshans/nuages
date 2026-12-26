@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use super::{Order, report::Selection};
 use crate::db::Conn;
 use serde_json::{Value, json};
 
@@ -7,7 +8,10 @@ use super::{FieldAccess, ListView, Policy, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Field, Filter, Page, Query, ReadColumns, RecordKey, SelectedRow},
+    data::{
+        Column, Field, Filter, Model, ObjectId, Page, Query, ReadColumns, RecordKey, Relation,
+        SelectedRow, Store,
+    },
     web::Context,
 };
 
@@ -281,11 +285,20 @@ pub(super) type MemberSnapshot = tokio::sync::Mutex<crate::data::Transaction>;
 async fn read_on<T>(
     ctx: &Context,
     member: Option<&MemberSnapshot>,
+    snapshot: bool,
     read: impl AsyncFnOnce(&mut Conn) -> Result<T>,
 ) -> Result<T> {
     if let Some(snapshot) = member {
         let mut tx = snapshot.lock().await;
         read(tx.connection_mut()).await
+    } else if snapshot {
+        let mut tx = ctx
+            .state
+            .transaction_for(crate::db::TxMode::Snapshot, None)
+            .await?;
+        let result = read(tx.connection_mut()).await?;
+        tx.commit().await?;
+        Ok(result)
     } else {
         let mut db = ctx.state.pool.acquire().await?;
         read(&mut db).await
@@ -297,6 +310,9 @@ async fn read_on<T>(
 pub struct Objects<'a, M: Policy<Site>, Site = ()> {
     view: &'a ListView<M, Site>,
     extra: Filter<M>,
+    narrow: Option<Filter<M>>,
+    parents: Vec<(&'static Field, ObjectId)>,
+    order: Vec<Order<M>>,
 }
 
 impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
@@ -330,18 +346,23 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
             std::collections::hash_map::Entry::Vacant(miss) => {
                 let resource = &self.resource;
                 let columns = self.admin_columns.as_deref();
-                let item = read_on(&self.ctx, self.member.as_deref(), async |db| {
-                    resource
-                        .projected_get(
-                            db,
-                            actor,
-                            &resource.query(actor)?,
-                            &Inputs::default(),
-                            id,
-                            columns,
-                        )
-                        .await
-                })
+                let item = read_on(
+                    &self.ctx,
+                    self.member.as_deref(),
+                    !resource.nested.is_empty() || !resource.pickers().is_empty(),
+                    async |db| {
+                        resource
+                            .projected_get(
+                                db,
+                                actor,
+                                &resource.query(actor)?,
+                                &Inputs::default(),
+                                id,
+                                columns,
+                            )
+                            .await
+                    },
+                )
                 .await?;
                 miss.insert(item)
             }
@@ -352,44 +373,137 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
         Objects {
             view: self,
             extra: Filter::all(),
+            narrow: None,
+            parents: Vec::new(),
+            order: Vec::new(),
         }
     }
 }
 
 impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
+    /// Filter on local, projected columns. See [Self::narrow] for a fixed
+    /// application condition on a key omitted from a named view.
+    #[must_use]
     pub fn filter(mut self, extra: Filter<M>) -> Self {
         self.extra = self.extra.and(extra);
         self
     }
 
+    pub fn refine(&self, extra: Filter<M>) -> Self {
+        Self {
+            view: self.view,
+            extra: self.extra.clone().and(extra),
+            narrow: self.narrow.clone(),
+            parents: self.parents.clone(),
+            order: self.order.clone(),
+        }
+    }
+
+    /// Add an app-defined constraint such as the parent key of this route.
+    /// May use model-readable columns omitted by the view's projection.
+    /// The actor, row and admin column restrictions still apply.
+    #[must_use]
+    pub fn narrow(mut self, condition: Filter<M>) -> Self {
+        self.narrow = Some(match self.narrow {
+            Some(prior) => prior.and(condition),
+            None => condition,
+        });
+        self
+    }
+
+    /// Restrict a named child list to a nested reference, such as comments on
+    /// a published article. Both the parent's scope and its projected key are
+    /// checked on the same connection before reading any children.
+    pub fn for_parent<T: Model>(
+        mut self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        id: impl RecordKey<T>,
+    ) -> Result<Self> {
+        if !via.references::<T>() || !self.view.resource.is_nested(via.field()) {
+            return Err(Error::Invalid("expected a nested parent reference"));
+        }
+        self.parents.push((via.field(), id.object_id()));
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn order_by(mut self, order: Order<M>) -> Self {
+        self.order.push(order);
+        self
+    }
+
+    fn snapshot(&self) -> bool {
+        let resource = &self.view.resource;
+        M::ROW_ACCESS.is_some() || !resource.nested.is_empty() || !resource.pickers().is_empty()
+    }
+
+    async fn prepare(&self, db: &mut Conn) -> Result<Selection<'_, M, Site>> {
+        let mut selected = Selection::new(
+            &self.view.resource,
+            self.view.actor(),
+            &self.extra,
+            &self.order,
+            self.view.admin_columns.clone(),
+        )?;
+        if let Some(condition) = &self.narrow {
+            selected.narrow(condition)?;
+        }
+        for &(field, id) in &self.parents {
+            selected.for_parent(db, field, id).await?;
+        }
+        Ok(selected)
+    }
+
+    /// Unlike the request's cached ListView::get, this checks all added predicates.
+    pub async fn get(&self, id: M::Id) -> Result<Value> {
+        read_on(
+            self.view,
+            self.view.member.as_deref(),
+            self.snapshot(),
+            async |db| {
+                let selected = self.prepare(db).await?;
+                selected.get(db, id).await
+            },
+        )
+        .await
+    }
+
     pub async fn page(&self, page: u32) -> Result<Page<Value>> {
-        let view = self.view;
-        let actor = view.actor();
-        let query = view.resource.query(actor)?.filter(self.extra.clone());
-        read_on(view, view.member.as_deref(), async |db| {
-            view.resource
-                .projected_page(
-                    db,
-                    actor,
-                    &query,
-                    &Inputs::default(),
-                    page,
-                    view.admin_columns.as_deref(),
-                )
-                .await
-        })
+        read_on(
+            self.view,
+            self.view.member.as_deref(),
+            self.snapshot(),
+            async |db| {
+                let selected = self.prepare(db).await?;
+                selected.page(db, page).await
+            },
+        )
         .await
     }
 
     pub async fn count(&self) -> Result<i64> {
-        let view = self.view;
-        let query = view
-            .resource
-            .query(view.actor())?
-            .filter(self.extra.clone());
-        read_on(view, view.member.as_deref(), async |db| {
-            query.count(db).await
-        })
+        read_on(
+            self.view,
+            self.view.member.as_deref(),
+            self.snapshot(),
+            async |db| {
+                let selected = self.prepare(db).await?;
+                selected.count(db).await
+            },
+        )
+        .await
+    }
+
+    pub async fn exists(&self) -> Result<bool> {
+        read_on(
+            self.view,
+            self.view.member.as_deref(),
+            self.snapshot(),
+            async |db| {
+                let selected = self.prepare(db).await?;
+                selected.exists(db).await
+            },
+        )
         .await
     }
 }

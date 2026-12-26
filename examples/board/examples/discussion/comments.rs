@@ -121,7 +121,7 @@ pub fn app() -> App {
 
 async fn thread(view: &ListView<Comment>) -> Result<Page<serde_json::Value>> {
     view.objects()
-        .filter(Comment::POST.belongs_to(view.path_key("id")?))
+        .for_parent(Comment::POST, view.path_key::<Article>("id")?)?
         .page(view.page()?)
         .await
 }
