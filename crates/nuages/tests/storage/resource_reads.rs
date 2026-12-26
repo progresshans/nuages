@@ -1,5 +1,9 @@
 use nuages::prelude::*;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// Only the inventory fixture has rows. Count policy work independently of SQL.
+static ROW_CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Model)]
 #[model(name = "catalog.Item", table = "catalog_item")]
@@ -21,6 +25,7 @@ impl Policy for Item {
         }
     }
     const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, mask| {
+        ROW_CHECKS.fetch_add(1, Ordering::Relaxed);
         if row.title == "Private stock" {
             mask.hide(Self::STOCK);
         }
@@ -151,13 +156,27 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         tx.resource::<Item>(items)?.in_organization(7).count().await,
         Err(Error::Forbidden)
     ));
+    // A match at the beginning must not scan the remaining masked rows
+    // in search of a second match for pagination.
+    ROW_CHECKS.store(0, Ordering::Relaxed);
+    assert!(
+        tx.resource::<Item>(items)?
+            .order_by(Item::STOCK.asc())
+            .order_by(Item::TITLE.asc())
+            .exists()
+            .await?
+    );
+    assert_eq!(ROW_CHECKS.load(Ordering::Relaxed), 1);
     let mut ordered = tx
         .resource::<Item>(items)?
         .order_by(Item::STOCK.asc())
         .order_by(Item::TITLE.desc());
     assert_eq!(ordered.page(1).await?.into_json(), viewed);
     assert_eq!(ordered.count().await?, 1);
+    ROW_CHECKS.store(0, Ordering::Relaxed);
     assert!(ordered.exists().await?);
+    // Now the first matching row hides stock, so the second is required.
+    assert_eq!(ROW_CHECKS.load(Ordering::Relaxed), 2);
     let mut branch = ordered.refine(Item::TITLE.eq("Private stock".into()));
     assert!(!branch.exists().await?);
     assert_eq!(branch.count().await?, 0);

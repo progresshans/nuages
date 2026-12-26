@@ -302,6 +302,8 @@ async fn directory_lists(
 }
 
 pub(super) async fn exercise(
+    app: &Application,
+    operator: Key<User>,
     user: &mut Client,
     peer: &mut Client,
     a: UuidKey<Office>,
@@ -336,6 +338,31 @@ pub(super) async fn exercise(
         json!({"title":"South","venue":SIGNAL,"capacity":"50","approved":false,"day":"2028-02-29","fee":PRICE})
     ).await?.expect_status(201).json()?;
     directory_lists(user, a, b).await?;
+
+    // The first session in title order is visible. Counting the ticket
+    // capacity as an input also masks every "Locked" session.
+    let mut report = app.snapshot_for(operator).await?;
+    let mut selected = report
+        .resource::<Session>("district.directory")?
+        .in_organization(a)
+        .order_by(Session::TITLE.asc())
+        .order_by(Session::SEATS.asc());
+    DECISIONS.store(0, Relaxed);
+    assert!(selected.exists().await?);
+    assert_eq!(DECISIONS.load(Relaxed), 1);
+    assert!(
+        !selected
+            .refine(Session::TITLE.contains("Locked"))
+            .exists()
+            .await?
+    );
+    assert!(
+        !selected
+            .refine(Session::TITLE.eq("South".into()))
+            .exists()
+            .await?
+    );
+    report.commit().await?;
 
     // The public API keeps its single search and flag. The desk's extra
     // parameters never become valid because the caller is staff.

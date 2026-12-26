@@ -278,14 +278,11 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
             return self.query.exists(db).await;
         };
         let base = M::fields(self.actor);
-        let page = self
-            .query
-            .permitted_page(db, 1, 1, &[], |row| {
+        self.query
+            .permitted_exists(db, |row| {
                 self.inputs
                     .permits(row, &base.with_row(row, self.actor, rule))
-                    .then_some(())
             })
-            .await?;
-        Ok(!page.items.is_empty())
+            .await
     }
 }

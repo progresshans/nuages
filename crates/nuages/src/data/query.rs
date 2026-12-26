@@ -1083,7 +1083,39 @@ impl<M: Model> Query<M> {
         joins: &[(&Field, &str)],
         admit: impl Fn(&M) -> Option<A>,
     ) -> Result<Page<(Joined<M>, A)>> {
-        let (width, mut skip) = paging(number, size)?;
+        let (items, has_next) = self
+            .permitted_window(conn, paging(number, size)?, joins, admit)
+            .await?;
+        Ok(Page {
+            items,
+            page: number,
+            has_next,
+        })
+    }
+
+    pub(crate) async fn permitted_exists(
+        &self,
+        conn: &mut Conn,
+        allows: impl Fn(&M) -> bool,
+    ) -> Result<bool> {
+        // Ask only for the first visible row. A page of size one would
+        // look for a second match even when the rest of the set is hidden.
+        let (_, found) = self
+            .permitted_window(conn, (1, 0), &[], |row| allows(row).then_some(()))
+            .await?;
+        Ok(found)
+    }
+
+    // Both consumers need the last visible match only as a boolean.
+    // Keep the preceding matches for a page, or none at all for exists.
+    async fn permitted_window<A>(
+        &self,
+        conn: &mut Conn,
+        (width, mut skip): (i64, i64),
+        joins: &[(&Field, &str)],
+        admit: impl Fn(&M) -> Option<A>,
+    ) -> Result<(Vec<(Joined<M>, A)>, bool)> {
+        let retain = (width - 1) as usize;
         let mut offset = 0i64;
         let mut remaining = width.saturating_add(skip);
         let mut take = remaining;
@@ -1102,7 +1134,7 @@ impl<M: Model> Query<M> {
                         if !has_next && let Some(decision) = admit(&item.0) {
                             if skip > 0 {
                                 skip -= 1;
-                            } else if items.len() < size as usize {
+                            } else if items.len() < retain {
                                 items.push((item, decision));
                             } else {
                                 has_next = true;
@@ -1130,11 +1162,7 @@ impl<M: Model> Query<M> {
                 estimate.clamp(width as u128, upper as u128) as i64
             };
         }
-        Ok(Page {
-            items,
-            page: number,
-            has_next,
-        })
+        Ok((items, has_next))
     }
 
     pub(crate) async fn permitted_count(
