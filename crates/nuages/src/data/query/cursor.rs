@@ -136,7 +136,19 @@ fn seek(sql: &mut Sql, fields: &[Sort], values: &[Scalar]) -> Result<()> {
         let column = format!("q0.{}", ident(field.column));
         sql.push("(");
         close += 1;
-        if matches!(value, Scalar::Null) {
+        if i == 0 && fields.len() > 1 && !field.nullable {
+            // Let the index start at the leading boundary even when the
+            // remaining keys have different directions. For a required
+            // ascending key, x > a OR (x = a AND tail) is equivalent to
+            // x >= a AND (x <> a OR tail), using the same two bindings.
+            sql.push(&column)
+                .push(if direction.descending { " <= " } else { " >= " });
+            bind(sql, field, value)?;
+            sql.push(" AND (").push(column).push(" <> ");
+            bind(sql, field, value)?;
+            sql.push(" OR ");
+            close += 1;
+        } else if matches!(value, Scalar::Null) {
             // From a NULL-first position, every non-NULL value follows.
             // Equal NULLs use the remaining terms, ending with a non-NULL key.
             if direction.nulls_first {
