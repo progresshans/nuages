@@ -43,7 +43,7 @@ async fn reserve(app: &Application, id: UuidKey<Event>) -> Result<u64> {
     Ok(count)
 }
 
-pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<()> {
+pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let mut tx = app.transaction().await?;
     let event = tx
         .insert(vec![
@@ -127,7 +127,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     tx.rollback().await?;
     number::exercise(app, price.id).await?;
     scalar::exercise(app, event.id).await?;
-    json_edit::exercise(app, event.id).await?;
+    json_edit::exercise(app, event.id, engine).await?;
     related_writes(app).await
 }
 

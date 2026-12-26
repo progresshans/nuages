@@ -27,8 +27,8 @@ pub(super) fn register(app: App) -> App {
     app.model::<Layout>().model::<Settings>()
 }
 
-pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result<()> {
-    lookups::exercise(app, event).await?;
+pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &str) -> Result<()> {
+    lookups::exercise(app, event, engine).await?;
     let mut tx = app.transaction().await?;
     let c = Layout::cols();
     let seats: JsonDocument = r#"{"row":[{"0":true},{"0":false}],"a.b":1e+300,"$serde_json::private::Number":"42","units":123456789012345678901234567890}"#.parse()?;

@@ -86,6 +86,40 @@ impl<M: Model> JsonLookup<M> {
 }
 
 impl Lookup {
+    // SQLite's JSON path matcher can stop at an escaped NUL in a stored
+    // object key. json_each exposes the full bytes, so "x" cannot retrieve
+    // the value of "x\u0000y". Only walk documents that can contain a NUL.
+    fn sqlite_key_walk(&self, op: Read, sql: &mut Sql, level: usize) -> Result<()> {
+        let keys: Vec<Json> = self
+            .path
+            .segments()
+            .iter()
+            .map(|step| match step {
+                JsonSegment::Key(key) => Json::String(key.clone()),
+                JsonSegment::Index(index) => Json::from(*index),
+            })
+            .collect();
+        sql.push("CASE WHEN instr(");
+        self.input
+            .render(sql, Dialect::Sqlite, level, Kind::Document)?;
+        sql.push(r", '\u0000') > 0 THEN (WITH RECURSIVE walk(n,t,v) AS (SELECT 0,NULL,");
+        self.input
+            .render(sql, Dialect::Sqlite, level, Kind::Document)?;
+        sql.push(" UNION ALL SELECT w.n+1,e.type,e.value FROM walk AS w JOIN json_each(")
+            .push_bind(Json::Array(keys).to_string())
+            .push(") AS p ON w.n=p.key JOIN json_each(CASE WHEN w.n=0 OR w.t IN ('object','array') THEN w.v END) AS e ON typeof(e.key)=typeof(p.value) AND e.key=p.value COLLATE BINARY) SELECT ");
+        sql.push(match op {
+            Read::Kind => "CASE t WHEN 'true' THEN 'boolean' WHEN 'false' THEN 'boolean' WHEN 'text' THEN 'string' WHEN 'integer' THEN 'number' WHEN 'real' THEN 'number' ELSE t END",
+            Read::Text => "CASE WHEN t='text' THEN v END",
+            Read::Boolean => "CASE t WHEN 'true' THEN 1 WHEN 'false' THEN 0 END",
+            Read::IntegerToken => "CASE WHEN t='integer' AND typeof(v)='integer' THEN CAST(v AS TEXT) END",
+        });
+        sql.push(" FROM walk WHERE n=")
+            .push_bind(self.path.segments().len() as i64)
+            .push(") ELSE ");
+        Ok(())
+    }
+
     fn render_pg(&self, sql: &mut Sql, level: usize) -> Result<()> {
         sql.push("(CAST(");
         self.input
@@ -146,6 +180,11 @@ impl Lookup {
         }
         if guarded {
             sql.push(" THEN ");
+        }
+        let exact_keys = dialect == Dialect::Sqlite
+            && parts.iter().any(|part| matches!(part, JsonSegment::Key(_)));
+        if exact_keys {
+            self.sqlite_key_walk(op, sql, level)?;
         }
         let extract = |sql: &mut Sql, operation| -> Result<()> {
             sql.push(operation);
@@ -244,7 +283,7 @@ impl Lookup {
             }
             sql.push(" END");
         }
-        if guarded {
+        if guarded || exact_keys {
             sql.push(" END");
         }
         Ok(())

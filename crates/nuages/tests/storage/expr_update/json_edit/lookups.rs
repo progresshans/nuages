@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result<()> {
+pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &str) -> Result<()> {
     let mut tx = app.transaction().await?;
     tx.scope(event)?;
     let c = Layout::cols();
@@ -81,6 +81,19 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
     assert_eq!(values.items, [(Some(0), None, None, Some(i64::MAX))]);
 
     let private = c.internal.json_path(&JsonPath::new()).exists();
+    if engine == "sqlite" {
+        let ambiguous: JsonDocument =
+            r#"{"a":[{"x\u0000y":99,"x":42,"z\u0000":false}]}"#.parse()?;
+        let document = ValueExpr::<Layout, _>::literal(ambiguous);
+        let path = JsonPath::new().key("a").index(0);
+        let x = document.clone().json_path(&path.clone().key("x"));
+        let z = document.json_path(&path.key("z"));
+        assert_eq!(
+            tx.count(&q.refine(x.integer().eq(Some(42)) & z.is_missing()))
+                .await?,
+            1
+        );
+    }
     assert!(matches!(
         tx.preview_all(&q.refine(private)),
         Err(Error::Forbidden)

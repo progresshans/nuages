@@ -74,7 +74,7 @@ async fn run(url: Option<String>) -> Result<()> {
     project.migration_command("apply").await?;
     let app = project.start().await?;
     comparisons::exercise(&app, root.path()).await?;
-    expr_update::exercise(&app, root.path()).await?;
+    expr_update::exercise(&app, engine).await?;
     nested::exercise(&app, root.path(), engine).await?;
     relations::exercise(&app, root.path()).await?;
     through::exercise(&app).await?;
