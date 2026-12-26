@@ -468,6 +468,9 @@ async fn generated_list_links_share_the_declared_keys_and_validation() -> Result
                 &[("q", "x"), ("q", "y")],
                 &[("has_page:blank", "null")],
                 &[("title", "test")],
+                &[("caption", "test"), ("caption:blank", "empty")],
+                &[("caption:blank", "null")],
+                &[("sort", "-page")],
             ] {
                 assert!(ctx.url_for_query(name, &[], bad).is_err(), "{bad:?}");
             }
@@ -479,6 +482,10 @@ async fn generated_list_links_share_the_declared_keys_and_validation() -> Result
             ];
             let link = ctx.url_for_query(name, &[], &args)?;
             assert_eq!(link, ctx.url_for_query("items_list", &[], &args)?);
+            assert_eq!(
+                ctx.url_for_query(name, &[], &[("caption:blank", "empty"), ("sort", "-title")])?,
+                "/items/?caption%3Ablank=empty&sort=-title"
+            );
             ctx.json(link)
         },
     )
@@ -486,6 +493,8 @@ async fn generated_list_links_share_the_declared_keys_and_validation() -> Result
     let api = items("catalog.items")
         .api("/items/")
         .search(Item::TITLE)
+        .filter_by_as(Item::TITLE, "caption")
+        .sortable(Item::TITLE)
         .filter_by_as(Item::PAGE, "has_page");
     let (_root, app) = start(App::new("Catalog").mount(api).route(links)).await?;
     let mut guest = app.client();
@@ -496,6 +505,10 @@ async fn generated_list_links_share_the_declared_keys_and_validation() -> Result
         "/items/?q=%ED%95%9C%EA%B8%80+%26+%2B%25&page=2&has_page=true&lang=en"
     );
     guest.get(path).await?.expect_status(200);
+    guest
+        .get("/items/?caption%3Ablank=empty&sort=-title")
+        .await?
+        .expect_status(200);
     guest.get("/items/?has_page=1").await?.expect_status(400);
     let spec = guest
         .get("/openapi.json")
@@ -508,6 +521,9 @@ async fn generated_list_links_share_the_declared_keys_and_validation() -> Result
     for (key, kind) in [
         ("page", "integer"),
         ("has_page", "boolean"),
+        ("caption", "string"),
+        ("caption:blank", "string"),
+        ("sort", "string"),
         ("q", "string"),
     ] {
         let field = params.iter().find(|p| p["name"] == key).unwrap();

@@ -1,5 +1,5 @@
-//! Exercise admin-only input through real organization routes. A hidden
-//! value must not affect a search result, page boundary or sort position.
+//! Exercise independent public and admin controls through organization routes.
+//! A hidden value must not affect a search result, page boundary or sort position.
 use super::{Member, Office, manager};
 use nuages::{Client, prelude::*};
 use serde_json::json;
@@ -76,18 +76,15 @@ impl Policy for Session {
 
 const API: &str = "/api/places/{org}/sessions/";
 const ADMIN: &str = "/review/{org}/sessions/";
+const DIRECTORY: &str = "/api/places/{org}/directory/";
+const DIRECTORY_PAGE: &str = "/places/{org}/directory/";
 
-fn sessions() -> Resource<Session> {
+fn base() -> Resource<Session> {
     Resource::new()
-        .name("district.sessions")
         .membership(Session::OFFICE, Member::USER, Member::ACTIVE, |m| {
             Some(if m.manager { "manager" } else { "reader" })
         })
-        .api(API)
         .page_size(1)
-        .search(Session::TITLE)
-        .filter_by(Session::LIVE)
-        .order_by(Session::ID.asc())
         .with_schema(
             Schema::new()
                 .field(
@@ -96,6 +93,34 @@ fn sessions() -> Resource<Session> {
                 )
                 .field(Session::SEATS, FieldOptions::new().alias("capacity")),
         )
+}
+
+fn sessions() -> Resource<Session> {
+    base()
+        .name("district.sessions")
+        .api(API)
+        .search(Session::TITLE)
+        .filter_by(Session::LIVE)
+        .order_by(Session::ID.asc())
+}
+
+fn directory() -> Resource<Session> {
+    base()
+        .name("district.directory")
+        .api(DIRECTORY)
+        .pages(DIRECTORY_PAGE)
+        .read_only()
+        .search(Session::TITLE)
+        .search(Session::ROOM)
+        .filter_by_as(Session::APPROVED, "approval")
+        .filter_by(Session::SEATS)
+        .filter_by(Session::ROOM)
+        .filter_by(Session::DAY)
+        .filter_by(Session::FEE)
+        .sortable(Session::TITLE)
+        .sortable(Session::SEATS)
+        .order_by(Session::APPROVED.desc())
+        .order_by(Session::TITLE.asc())
 }
 
 pub(super) fn register(app: App) -> App {
@@ -115,7 +140,7 @@ pub(super) fn register(app: App) -> App {
         .sortable(Session::TITLE)
         .sortable(Session::SEATS)
         .sortable(Session::ROOM);
-    app.mount(sessions().admin(desk))
+    app.mount(sessions().admin(desk)).mount(directory())
 }
 
 #[test]
@@ -134,6 +159,24 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
     ] {
         assert!(matches!(
             site().mount(sessions().admin(invalid)).project(root.path()),
+            Err(Error::Schema(_))
+        ));
+    }
+    for invalid in [
+        directory().search(Session::TITLE),
+        directory().filter_by(Session::HOST),
+        directory().filter_by(Session::INTERNAL),
+        directory().filter_by(Session::DATA),
+        directory().filter_by_as(Session::LIVE, "capacity"),
+        directory().filter_by_as(Session::LIVE, "sort"),
+        directory().sortable(Session::TITLE),
+        directory().order_by(Session::TITLE.desc()),
+        directory()
+            .order_by(Session::ID.asc())
+            .order_by(Session::DAY.asc()),
+    ] {
+        assert!(matches!(
+            site().mount(invalid).project(root.path()),
             Err(Error::Schema(_))
         ));
     }
@@ -161,6 +204,102 @@ fn link<'a>(html: &'a str, base: &str, key: &str) -> &'a str {
 
 const SIGNAL: &str = "Signal%_&";
 const PRICE: &str = "9007199254740992.03";
+
+async fn directory_lists(
+    user: &mut Client,
+    manager_office: UuidKey<Office>,
+    reader_office: UuidKey<Office>,
+) -> Result<()> {
+    let api = DIRECTORY.replace("{org}", &manager_office.to_string());
+    let public = DIRECTORY_PAGE.replace("{org}", &manager_office.to_string());
+    let criteria =
+        format!("q=Signal%25_%26&day=2028-02-29&fee={PRICE}&approval=false&sort=-capacity");
+    for (query, title) in [
+        ("page=1", "Atrium"),
+        ("page=2", "Balcony"),
+        ("page=8", "Gallery"),
+        ("q=Signal%25_%26&page=2", "Locked Signal%_&"),
+        ("approval=null", "Gallery"),
+        ("capacity:blank=null", "Gallery"),
+        ("venue:blank=empty", "Gallery"),
+        ("venue:blank=null", "Atrium"),
+        ("venue=null", "Tier"),
+        ("capacity=0&approval=true", "Atrium"),
+        ("sort=capacity&page=3", "Balcony"),
+        ("sort=capacity&page=4", "Tier"),
+        (criteria.as_str(), "Balcony"),
+    ] {
+        let result = user
+            .get(&format!("{api}?{query}"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(result["items"][0]["title"], title, "{query}");
+    }
+    for query in ["q=Private", "q=South", "capacity=100", "venue=Private"] {
+        let result = user
+            .get(&format!("{api}?{query}"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(result["items"], json!([]), "{query}");
+    }
+    for query in [
+        "approved=true",
+        "approval=1",
+        "venue=x&venue:blank=null",
+        "capacity=00",
+        "day=2027-02-29",
+        "sort=seats",
+        "sort=fee",
+        "sort=capacity&sort=title",
+    ] {
+        user.get(&format!("{api}?{query}"))
+            .await?
+            .expect_status(400);
+    }
+    let first = page(user, &format!("{public}?{criteria}")).await?;
+    assert!(first.contains("Balcony"));
+    assert!(first.contains(&format!("action=\"{public}\"")));
+    assert!(first.contains("name=\"approval\"") && first.contains("name=\"venue:blank\""));
+    assert!(first.contains("value=\"-capacity\" selected"));
+    let next = link(&first, &public, "page=2");
+    for part in ["q=Signal%25_%26", "approval=false", "sort=-capacity", PRICE] {
+        assert!(next.contains(part), "{next}");
+    }
+    let second = page(user, next).await?;
+    assert!(second.contains("Studio") && !second.contains("rel=\"next\""));
+
+    let limited = DIRECTORY.replace("{org}", &reader_office.to_string());
+    for query in ["sort=capacity", "venue=Signal", "capacity=50"] {
+        user.get(&format!("{limited}?{query}"))
+            .await?
+            .expect_status(403);
+    }
+    let result = user
+        .get(&format!("{limited}?q=Signal"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(result["items"], json!([]));
+
+    let spec = user.get("/openapi.json").await?.expect_status(200).json()?;
+    let params = spec["paths"][DIRECTORY]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    let schema = |key: &str| params.iter().find(|p| p["name"] == key).unwrap()["schema"].clone();
+    assert_eq!(schema("approval")["enum"], json!(["true", "false", "null"]));
+    assert_eq!(schema("venue:blank")["enum"], json!(["null", "empty"]));
+    assert_eq!(schema("capacity:blank")["enum"], json!(["null"]));
+    assert_eq!(schema("capacity")["format"], "int64-decimal");
+    assert_eq!(schema("fee")["format"], "decimal");
+    assert_eq!(schema("day")["format"], "date");
+    assert_eq!(
+        schema("sort")["enum"],
+        json!(["title", "-title", "capacity", "-capacity"])
+    );
+    Ok(())
+}
 
 pub(super) async fn exercise(
     user: &mut Client,
@@ -196,6 +335,7 @@ pub(super) async fn exercise(
     let other_record = peer.post_json(&API.replace("{org}", &b.to_string()),
         json!({"title":"South","venue":SIGNAL,"capacity":"50","approved":false,"day":"2028-02-29","fee":PRICE})
     ).await?.expect_status(201).json()?;
+    directory_lists(user, a, b).await?;
 
     // The public API keeps its single search and flag. The desk's extra
     // parameters never become valid because the caller is staff.

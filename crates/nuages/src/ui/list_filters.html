@@ -1,5 +1,5 @@
 {% if listing.search or listing.filters or listing.sortable %}
-<form class="criteria" method="get" action="{{ urls.admin|local_url }}" aria-label="{{ t('list_filters') }}"{% if listing.search %} role="search"{% endif %}>
+<form class="criteria" method="get" action="{{ listing.action|local_url }}" aria-label="{{ t('list_filters') }}"{% if listing.search %} role="search"{% endif %}>
   {% if listing.search %}
   <div class="criterion query">
     <label for="admin-query">{{ t("search") }} <small>{% for field in listing.search %}{{ field_label(field.name, field.label) }}{% if not loop.last %}, {% endif %}{% endfor %}</small></label>
@@ -55,7 +55,7 @@
   {% endif %}
   <div class="actions">
     <button type="submit" class="button">{{ t("apply_filters") }}</button>
-    {% if filtered %}<a class="quiet" href="{{ urls.admin|local_url }}">{{ t("clear") }}</a>{% endif %}
+    {% if filtered %}<a class="quiet" href="{{ listing.action|local_url }}">{{ t("clear") }}</a>{% endif %}
     {% if draft_count is number and not generic %}<span class="count">{{ t("drafts") }} <strong>{{ draft_count }}</strong></span>{% endif %}
   </div>
   {% if listing.filters|selectattr("blank_name") %}<small class="criteria-hint">{{ t("blank_filter_help") }}</small>{% endif %}

@@ -63,8 +63,7 @@ pub(crate) enum Operation {
     Confirm,
     List {
         fields: Fields,
-        search: bool,
-        flag: Option<&'static str>,
+        parameters: Vec<Value>,
     },
     Detail(Fields),
     Create(Fields, BTreeSet<&'static str>),
@@ -451,6 +450,66 @@ fn parameter(name: &str, location: &str, required: bool, schema: Value) -> Value
     json!({"name":name,"in":location,"required":required,"schema":schema})
 }
 
+/// Only generated collections inherit resource controls. Their optional
+/// equality values have the same wire format as Filter::eq, with blank
+/// selections carried separately so literal text "null" stays searchable.
+pub(crate) fn list_parameters(
+    search: bool,
+    filters: impl Iterator<Item = (&'static str, &'static Field, &'static [&'static str])>,
+    sortable: impl Iterator<Item = &'static str>,
+) -> Vec<Value> {
+    let mut params = Vec::new();
+    if search {
+        params.push(parameter(
+            "q",
+            "query",
+            false,
+            json!({"type":"string","description":"Literal substring search"}),
+        ));
+    }
+    for (name, field, blanks) in filters {
+        let schema = match field.kind {
+            Kind::Bool if field.nullable => {
+                json!({"type":"string", "enum":["true","false","null"]})
+            }
+            Kind::Bool => json!({"type":"boolean"}),
+            Kind::Text => json!({"type":"string"}),
+            Kind::Revision => revision(),
+            _ => {
+                // A filter can ask for a value outside a write constraint.
+                let mut scalar = field.clone();
+                scalar.nullable = false;
+                scalar.min = None;
+                field_type(&scalar, false)
+            }
+        };
+        params.push(parameter(name, "query", false, schema));
+        if !blanks.is_empty() {
+            let mut mode = parameter(
+                &format!("{name}:blank"),
+                "query",
+                false,
+                json!({"type":"string","enum":blanks}),
+            );
+            mode["description"] =
+                format!("Omit {name} or leave it blank when using this filter.").into();
+            params.push(mode);
+        }
+    }
+    let sorts: Vec<_> = sortable
+        .flat_map(|name| [name.to_owned(), format!("-{name}")])
+        .collect();
+    if !sorts.is_empty() {
+        params.push(parameter(
+            "sort",
+            "query",
+            false,
+            json!({"type":"string","enum":sorts}),
+        ));
+    }
+    params
+}
+
 fn path_schema(kind: PathKind) -> Value {
     match kind {
         PathKind::Key => key(),
@@ -716,19 +775,7 @@ impl Operation {
                     }
                 }
             }
-            Self::List { search, flag, .. } => {
-                if *search {
-                    params.push(parameter(
-                        "q",
-                        "query",
-                        false,
-                        json!({"type":"string","description":"Literal substring search"}),
-                    ));
-                }
-                if let Some(name) = *flag {
-                    params.push(parameter(name, "query", false, json!({"type":"boolean"})));
-                }
-            }
+            Self::List { parameters, .. } => params.extend_from_slice(parameters),
             Self::Delete(fields) => {
                 if let Some(f) = fields.iter().find(|f| f.kind == Kind::Revision) {
                     params.push(parameter(f.name, "query", true, revision()));

@@ -136,6 +136,43 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .json()?;
     assert_eq!(public["items"], json!([card]));
     let mut visitor = app.client();
+    let by_sku = visitor
+        .get("/api/catalog/?q=P-10&sku=P-10")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(by_sku, public);
+    for key in ["on_hand=3", "threshold=3", "sort=-on_hand"] {
+        visitor
+            .get(&format!("/api/catalog/?{key}"))
+            .await?
+            .expect_status(400);
+    }
+    let catalog = visitor
+        .get("/catalog/?q=P-10&sku=P-10&sort=-sku")
+        .await?
+        .expect_status(200);
+    let html = catalog.text()?;
+    assert!(html.contains("Pencil") && !html.contains("Notebook"));
+    assert!(html.contains(r#"name="sku""#) && html.contains(r#"value="-sku" selected"#));
+    let available = client
+        .get("/api/inventory/?q=-10&on_hand=4&threshold=3&sort=-reorder_at")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(available["items"].as_array().unwrap().len(), 1);
+    assert_eq!(available["items"][0]["sku"], "N-10");
+    let desk = client
+        .get("/admin/inventory/?q=P-10&threshold=3&sort=on_hand")
+        .await?
+        .expect_status(200);
+    assert!(desk.text()?.contains("Pencil") && !desk.text()?.contains("Notebook"));
+    for path in [
+        "/admin/inventory/?sort=reorder_at",
+        "/api/inventory/?sort=threshold",
+    ] {
+        client.get(path).await?.expect_status(400);
+    }
     let v1 = visitor
         .get("/api/v1/catalog/?page=1")
         .await?
@@ -157,6 +194,10 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .expect_status(200);
     assert_eq!(v2.header("api-version"), Some("v2"));
     assert_eq!(v2.json()?, public);
+    visitor
+        .get("/api/v2/catalog/?sort=name")
+        .await?
+        .expect_status(400);
     assert_eq!(client.get("/api/catalog/1/").await?.json()?, card);
 
     let form = client
@@ -289,6 +330,27 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     let mut staff = login(&app, "buyer", &password).await?;
     inventory(&mut staff).await?;
     purchase(&app, &mut staff).await?;
+
+    // Equal names use the second registered order term, independent of
+    // insertion order. Explicit visitor sorting starts from a fresh order.
+    staff
+        .post_json(
+            "/api/inventory/",
+            json!({
+                "name":"Pencil", "sku":"P-02", "on_hand":"9", "reorder_at":"3"
+            }),
+        )
+        .await?
+        .expect_status(201);
+    for (suffix, first) in [("", "P-02"), ("&sort=-sku", "P-10")] {
+        let page = app
+            .client()
+            .get(&format!("/api/catalog/?q=Pen{suffix}"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(page["items"][0]["sku"], first);
+    }
 
     // CSV uses the same projected data. Spreadsheet escaping is a local
     // presentation choice and never changes the value in the database.
