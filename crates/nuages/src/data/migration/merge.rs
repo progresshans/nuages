@@ -1,5 +1,6 @@
 //! Append independent changes on top of the local chain. The incoming
 //! branch provides evidence of intent. The registered app supplies the DDL.
+mod ordered;
 mod reversible;
 use std::{
     collections::BTreeSet,
@@ -10,7 +11,7 @@ use super::{Change, History, Migration, Migrations, Schema, Table};
 use crate::{Error, Result};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 struct Merge {
     preview: String,
@@ -41,7 +42,7 @@ impl Migrations {
             .transpose()
     }
 
-    fn merge_plan(&self, source: &Path) -> Result<Merge> {
+    fn branches(&self, source: &Path) -> Result<(History, History, usize, String)> {
         if !source.is_dir() {
             return Err(Error::Schema(
                 "supply the incoming migrations directory".into(),
@@ -62,7 +63,7 @@ impl Migrations {
                 "migration branches need a shared file checksum".into(),
             ));
         }
-        let (base, checksum) = &local.entries[common - 1];
+        let checksum = &local.entries[common - 1].1;
         let mut preview = format!("Common {common:06} {checksum}\n");
         for (side, branch) in [("Local", &local), ("Incoming", &incoming)] {
             let tip = branch.previous().ok_or(Error::Internal)?;
@@ -70,6 +71,12 @@ impl Migrations {
             validate_suffix(branch, common, side)?;
         }
 
+        Ok((local, incoming, common, preview))
+    }
+
+    fn merge_plan(&self, source: &Path) -> Result<Merge> {
+        let (local, incoming, common, mut preview) = self.branches(source)?;
+        let base = &local.entries[common - 1].0;
         let mut union = local.latest.clone();
         let retained = &local.entries[common..];
         let proposed = &incoming.entries[common..];

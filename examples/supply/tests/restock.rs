@@ -1,12 +1,17 @@
+#[path = "../../desk-kit/tests/support/history.rs"]
+mod desk_history;
 #[path = "../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
 #[path = "restock/movements.rs"]
 mod movements;
+#[path = "../../desk-kit/tests/support/receipts.rs"]
+mod receipts;
 #[path = "restock/rename.rs"]
 mod rename;
 
 use nuages::{Application, Client, Result, UuidKey};
 use serde_json::json;
+use supply::{app as desk_app, without_desk};
 
 const EXPORT: &str = "/admin/inventory/pages/low/?page=1";
 const CSV: &str = "/admin/inventory/pages/low-csv/?page=1";
@@ -449,6 +454,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     assert_eq!(notice["published"], false);
     assert_eq!(app.audit(desk_kit::NOTICES, 1).await?.len(), 1);
     notice_counts(root.path(), &mut clerk).await?;
+    receipts::exercise(&app, &mut clerk, &mut staff).await?;
     #[cfg(feature = "french")]
     {
         let editor = clerk

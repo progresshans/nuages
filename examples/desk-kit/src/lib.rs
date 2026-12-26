@@ -2,6 +2,9 @@
 //! administration home and who receives each grant.
 use nuages::prelude::*;
 
+mod acknowledgment;
+pub use acknowledgment::ACKNOWLEDGMENTS;
+
 #[cfg(feature = "french")]
 mod french;
 
@@ -25,9 +28,23 @@ impl Policy for Notice {
     const STAFF_PERMISSIONS: bool = true;
 }
 
-/// Install once in the host application. Published notices are still internal.
+/// The original notice resource, summary and administration screens.
+pub fn notices(app: App) -> App {
+    app.modules([notice_module()])
+}
+
+/// The host can add this dependency after installing [notices].
+pub fn acknowledgments() -> AppModule {
+    AppModule::new("desk.acknowledgments", acknowledgment::install).requires("desk")
+}
+
+/// Declare the dependent module first. Resolution installs the owner once.
 pub fn install(app: App) -> App {
-    app.module("desk", |app| {
+    app.modules([acknowledgments(), notice_module()])
+}
+
+fn notice_module() -> AppModule {
+    AppModule::new("desk", |app| {
         let app = app.commands().management(
             "desk.summary",
             &["username"],

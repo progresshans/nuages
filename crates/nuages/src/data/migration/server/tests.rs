@@ -239,6 +239,7 @@ async fn focused(database: Database, group: &str) -> Result<()> {
             super::super::baseline::tests::exercise(&pool, &base, root.path(), Some(&reference))
                 .await?
         }
+        "merge" => super::super::merge::tests::ordered::exercise(&pool, root.path()).await?,
         "inspect" => super::super::catalog::tests::exercise(&pool, &base, root.path()).await?,
         "squash" | "squash-legacy" => {
             super::super::squash::tests::exercise(&pool, &base, root.path(), group == "squash")

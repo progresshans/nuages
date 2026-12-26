@@ -3,11 +3,11 @@
 use super::{Column, Dialect, Error, ForeignKey, ModelDraft, Result, Table};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn identifier(s: &str) -> bool {
+pub(super) fn identifier(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn reserved(name: &str) -> bool {
+pub(super) fn reserved(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with("nuages_") || name.starts_with("sqlite_")
 }

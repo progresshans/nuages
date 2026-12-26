@@ -79,6 +79,11 @@ fn topic() -> Resource<Article> {
 }
 
 pub fn app() -> App {
+    desk_kit::install(without_desk())
+}
+
+/// The same discussion host can run its original notice-only migration.
+pub fn without_desk() -> App {
     let comments = Resource::<Comment>::new()
         .name("board.comments")
         .nested(Comment::POST, topic())
@@ -122,7 +127,7 @@ pub fn app() -> App {
                     .history_with_names(),
             ),
     );
-    desk_kit::install(tags::install(app.mount(comments)))
+    tags::install(app.mount(comments))
 }
 
 async fn thread(view: &ListView<Comment>) -> Result<Page<serde_json::Value>> {

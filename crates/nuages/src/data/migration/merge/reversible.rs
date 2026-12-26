@@ -143,6 +143,26 @@ impl Action<'_> {
     }
 }
 
+// An incoming sequence can keep independent constraints in separate files.
+// If a rule depends on a previous rule on the same column, collapsing a
+// duplicated prefix would lose that ordering. Require manual reconciliation.
+pub(super) fn independent_sequence(entries: &[(Migration, String)]) -> Result<()> {
+    let mut earlier = Vec::new();
+    for (entry, _) in entries.iter().filter(|(entry, _)| entry.reversible) {
+        let changes = actions(entry)?;
+        for change in &changes {
+            let table = entry
+                .after
+                .models
+                .get(change.model)
+                .ok_or(Error::Internal)?;
+            change.independent("Incoming", entry.id, &earlier, table)?;
+        }
+        earlier.extend(changes.into_iter().map(|action| (entry.id, action)));
+    }
+    Ok(())
+}
+
 pub(super) fn combine(
     local: &[(Migration, String)],
     incoming: &Migration,

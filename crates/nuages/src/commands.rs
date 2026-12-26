@@ -35,8 +35,10 @@ Run with cargo run -- <command> in the project root.
       Review or write a replacement for empty installs. Keep the original files
   migrations plan --squashed | apply --squashed
       Use the latest reviewed prefix on a new installation
-  migrations merge <incoming-migrations> [--write]
-      Preview additions or one independent key or CHECK file, then append missing changes
+  migrations branch <new-directory> [--at N]
+      Copy an exact history prefix and its applicable squash manifests
+  migrations merge <incoming-migrations> [--ordered] [--write]
+      Preview a combined file, or preserve separate model and constraint steps with --ordered
   migrations backfill plan|status <model> <from> <to>
   migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
   migrations backfill resume <model> <from> <to> --plan <fingerprint> --checkpoint <name> --limit <rows>
@@ -414,6 +416,45 @@ pub(crate) fn run(app: App) -> Result<()> {
         ["collectstatic", directory] => {
             let files = app.project(".")?.collect_static(directory)?;
             println!("Collected {files} public files. Mount {directory} at /static/.");
+        }
+        ["migrations", "branch", destination]
+        | ["migrations", "branch", destination, "--at", _]
+            if !destination.starts_with('-') =>
+        {
+            let through = args
+                .get(4)
+                .map(|number| {
+                    if !number.bytes().all(|c| c.is_ascii_digit()) {
+                        return Err(Error::Invalid("branch point"));
+                    }
+                    number
+                        .parse::<usize>()
+                        .map_err(|_| Error::Invalid("branch point"))
+                })
+                .transpose()?;
+            let end = app
+                .project(".")?
+                .migrations()
+                .branch_to(destination, through)?;
+            println!("Branched migrations through {end:06} into {destination}");
+        }
+        ["migrations", "merge", source, "--ordered"]
+        | ["migrations", "merge", source, "--ordered", "--write"]
+            if !source.starts_with('-') =>
+        {
+            let project = app.project(".")?;
+            let migrations = project.migrations();
+            if args.len() == 4 {
+                print!("{}", migrations.preview_ordered_merge(source)?);
+            } else {
+                let files = migrations.merge_ordered_from(source)?;
+                if files.is_empty() {
+                    println!("No missing changes.");
+                }
+                for file in files {
+                    println!("Created {}", file.display());
+                }
+            }
         }
         ["migrations", "merge", source] | ["migrations", "merge", source, "--write"]
             if !source.starts_with('-') =>
