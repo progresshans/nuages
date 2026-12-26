@@ -1,4 +1,5 @@
 //! The same existing rows and migration files exercise all three engines.
+mod reuse;
 mod scoped;
 
 use super::{Migrations, Upgrade};
@@ -13,6 +14,22 @@ use crate::{
 struct Venue {
     id: Key<Self>,
     seats: i64,
+}
+
+#[derive(Model)]
+#[model(name = "live.Hall", table = "fk_hall")]
+struct Hall {
+    id: Key<Self>,
+    seats: i64,
+}
+
+#[derive(Model)]
+#[model(name = "live.Event", table = "fk_event", index(slot))]
+struct MovedEvent {
+    id: Key<Self>,
+    slot: i64,
+    #[column(on_delete=Restrict)]
+    venue: Option<Ref<Hall>>,
 }
 
 #[derive(Model)]
@@ -62,6 +79,7 @@ fn history<E: Model, P: Model>(base: &Migrations) -> Migrations {
         models: base.models.clone(),
     }
     .model::<Venue>()
+    .model::<Hall>()
     .model::<E>()
     .model::<P>()
 }
@@ -139,6 +157,85 @@ async fn apply_edit(pool: &Pool, m: &Migrations) -> Result<()> {
     Ok(())
 }
 
+async fn retarget(pool: &Pool, base: &Migrations, linked: &Migrations, high: i64) -> Result<i64> {
+    let moved = history::<MovedEvent, IndexedPass>(base);
+    let edit = || Upgrade::foreign_key::<MovedEvent>("venue_id");
+    assert!(linked.make_with(&[edit()]).is_err());
+    assert!(moved.make().is_err());
+    let path = moved.make_with(&[edit()])?.unwrap();
+    let bytes = std::fs::read(&path)?;
+    for command in ["plan", "apply"] {
+        let Err(Error::Schema(message)) = pool.migrate(&moved, command).await else {
+            panic!("missing replacement parent must stop {command}");
+        };
+        assert!(
+            message.contains("fk_event.venue_id") && message.contains("fk_hall"),
+            "{message}"
+        );
+    }
+    assert!(pool.migrate(&moved, "status").await?.contains("pending"));
+    assert!(matches!(
+        db::query("DELETE FROM fk_venue")
+            .execute(pool)
+            .await
+            .map_err(Error::from),
+        Err(Error::Constraint)
+    ));
+    let insert = if pool.dialect() == Dialect::Postgres {
+        "INSERT INTO fk_hall(id,seats) OVERRIDING SYSTEM VALUE SELECT id,30 FROM fk_venue"
+    } else {
+        "INSERT INTO fk_hall(id,seats) SELECT id,30 FROM fk_venue"
+    };
+    db::query(insert).execute(pool).await?;
+    if pool.dialect() == Dialect::Sqlite {
+        // Rebuilding fails after copying the rows. The old FK still applies.
+        db::query("CREATE VIEW fk_move_report AS SELECT slot FROM fk_event")
+            .execute(pool)
+            .await?;
+        assert!(pool.migrate(&moved, "apply").await.is_err());
+        assert!(matches!(
+            db::query("DELETE FROM fk_venue")
+                .execute(pool)
+                .await
+                .map_err(Error::from),
+            Err(Error::Constraint)
+        ));
+        db::query("DROP VIEW fk_move_report").execute(pool).await?;
+    }
+    apply_edit(pool, &moved).await?;
+    assert_eq!(std::fs::read(&path)?, bytes);
+    let rows: Vec<(i64, Option<i64>)> = db::query_as(
+        "SELECT e.slot,h.seats FROM fk_event e LEFT JOIN fk_hall h ON e.venue_id=h.id ORDER BY e.slot"
+    ).fetch_all(pool).await?;
+    assert_eq!(rows, [(1, Some(30)), (2, None), (3, Some(30))]);
+    for sql in ["DELETE FROM fk_hall", "DELETE FROM fk_event WHERE slot=1"] {
+        assert!(matches!(
+            db::query(sql).execute(pool).await.map_err(Error::from),
+            Err(Error::Constraint)
+        ));
+    }
+    // Only the new parent should constrain the column.
+    let extra = if pool.dialect() == Dialect::Postgres {
+        "INSERT INTO fk_hall(id,seats) OVERRIDING SYSTEM VALUE VALUES (987654,40)"
+    } else {
+        "INSERT INTO fk_hall(id,seats) VALUES (987654,40)"
+    };
+    db::query(extra).execute(pool).await?;
+    db::query("UPDATE fk_event SET venue_id=(SELECT id FROM fk_hall WHERE seats=40) WHERE slot=2")
+        .execute(pool)
+        .await?;
+    db::query("UPDATE fk_event SET venue_id=NULL WHERE slot=2")
+        .execute(pool)
+        .await?;
+    let high = advance_key(pool, high).await?;
+    // A later replacement and DROP must find the most recent constraint
+    // symbol, even though MySQL kept its original index throughout.
+    linked.make_with(&[Upgrade::foreign_key::<Event>("venue_id")])?;
+    pool.migrate(linked, "apply").await?;
+    db::query("DELETE FROM fk_hall").execute(pool).await?;
+    advance_key(pool, high).await
+}
+
 pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migrations> {
     let raw = history::<RawEvent, IndexedPass>(base);
     raw.make()?;
@@ -205,6 +302,8 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
     }
     let high = advance_key(pool, high).await?;
 
+    let high = retarget(pool, base, &linked, high).await?;
+
     // v4 can rename a supporting index. The original MySQL FK constraint
     // still has its old name when the relationship is removed later.
     let unindexed = history::<Event, Pass>(base);
@@ -255,7 +354,8 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
             .map_err(Error::from),
         Err(Error::Constraint)
     ));
-    scoped::exercise(pool, &without_venue).await
+    let current = scoped::exercise(pool, &without_venue).await?;
+    reuse::exercise(pool, &current).await
 }
 
 #[cfg(feature = "sqlite")]

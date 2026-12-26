@@ -60,7 +60,7 @@ impl IndexOrigins {
             let indexes = &mut origins.indexes;
             match &mut step.target {
                 Target::Table(_) => origins.marker.clone_from(&step.marker),
-                Target::Index(name) => {
+                Target::Index(name) | Target::ForeignIndex { index: name, .. } => {
                     // Includes CREATE INDEX and the atomic ALTER adding
                     // both the supporting index and its foreign key.
                     let may_have_guard = schema

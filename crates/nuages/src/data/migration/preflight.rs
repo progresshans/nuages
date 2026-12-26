@@ -56,6 +56,13 @@ pub enum MigrationChange {
         from: String,
         to: String,
     },
+    /// A same-column FK change. The two names are physical target tables.
+    RetargetForeignKey {
+        model: String,
+        column: String,
+        from: String,
+        to: String,
+    },
     AlterColumn {
         model: String,
         column: String,
@@ -145,7 +152,19 @@ impl Migration {
                             | Edit::FillBool { .. }
                             | Edit::FillInteger { .. } => change(ColumnChange::Fill),
                             Edit::AccountUuid { .. } => change(ColumnChange::AccountUuid),
-                            Edit::ForeignKey { .. } => change(ColumnChange::ForeignKey),
+                            Edit::ForeignKey { ref column } => {
+                                let old = self.before.models[&model].column(column)?;
+                                let new = self.after.models[&model].column(column)?;
+                                match (&old.target, &new.target) {
+                                    (Some(from), Some(to)) => Summary::RetargetForeignKey {
+                                        model: model.clone(),
+                                        column: column.clone(),
+                                        from: from.clone(),
+                                        to: to.clone(),
+                                    },
+                                    _ => change(ColumnChange::ForeignKey),
+                                }
+                            }
                             Edit::Widen { .. } => change(ColumnChange::Widen),
                             Edit::Minimum { .. } => change(ColumnChange::Minimum),
                             Edit::BoolDefault { .. } | Edit::LiteralDefault { .. } => {

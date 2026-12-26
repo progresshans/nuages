@@ -243,6 +243,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations make --dry-run` | 새 파일에 기록할 변경을 JSON으로 보여 준다. DB에 접속하거나 이력 파일을 쓰지 않는다. |
 | `nuages migrations make` | DB에 접속하지 않고 마지막 파일과 현재 저장 정의를 비교한다. 변경이 있으면 `migrations/000001.json`부터 순서대로 새 파일을 만든다. |
 | `nuages migrations make --rename <앱.모델> <이전> <이후>` | 기존 제약을 유지할 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
+| `nuages migrations make --foreign-key <앱.모델> <실제 열>` | 기존 열의 외래키를 추가·교체·해제한다. 한 번에 한 관계를 지정한다. `--dry-run`으로 교체 전후 대상 테이블을 확인한다. |
 | `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
 | `nuages migrations apply` | 같은 DB의 동시 적용을 직렬화하고, 이력과 실제 구조를 확인한 뒤 남은 작업을 적용한다. 모두 적용된 상태에서 다시 실행하면 적용 건수는 0이다. |
@@ -602,6 +603,35 @@ MySQL에서 외래키를 제거해도 명시적으로 남긴 인덱스는 최초
 계획에서 고아 행 확인 쿼리를 검토한다. 참조 대상이 없거나 키가 양수가 아닌 경우 오류가 가리키는 행을 수정하고 이력을 다시 적용한다. PostgreSQL은 관련 테이블을 잠그고, SQLite는 테이블을 재작성한다. MySQL은 한 ALTER에서 참조와 보조 인덱스를 처리하고 중단 후 대상 테이블·열과 삭제 정책까지 확인한다. 저장된 값, 연결과 다음 발급 번호를 [같은 시나리오](../crates/nuages/src/data/migration/foreign_tests.rs)로 검증한다.
 
 관계를 제거할 때는 모델에 `venue_id: Option<i64>`를 복원하고 같은 호출로 새 전방 이력을 만든다. 데이터는 남지만 이후 대상 삭제를 DB가 막지 않는다. 관계 추가 시 폼과 API의 필드 이름은 `venue`로 달라지므로 이전 이름을 사용하는 클라이언트의 전환 순서를 먼저 정한다.
+
+#### 외래키 대상 교체
+
+`example.Event`의 `venue: Ref<Venue>`를 `venue: Ref<Hall>`로 바꾸고 기존 `venue_id` 값과 인덱스를 유지할 수 있다. 두 부모 모델을 먼저 등록해 별도 이력으로 적용하고 새 테이블에 같은 키의 행을 준비한다. 키가 같아도 업무상 같은 장소인지 앱에서 먼저 확인한다. 프레임워크는 값이나 키를 변환하지 않는다.
+
+```sh
+nuages migrations make --dry-run --foreign-key example.Event venue_id
+nuages migrations make --foreign-key example.Event venue_id
+nuages migrations plan
+nuages migrations apply
+nuages migrations status
+```
+
+[`--dry-run`](../crates/nuages/src/data/migration/preflight.rs)은 선언과 이력으로부터 다음과 같은 변경을 보여 준다. `from`과 `to`는 실제 테이블 이름이다. `--foreign-key`는 위의 정수 열 연결과 해제에도 같은 방식으로 사용한다.
+
+```json
+{"op":"retarget_foreign_key","model":"example.Event","column":"venue_id","from":"old_venue","to":"new_hall"}
+```
+
+Rust에서는 `migrations.preview_with(&[Upgrade::foreign_key::<Event>("venue_id")])?`로 검토하고 `make_with`로 기록한다. 기존 v3 이력 형식으로 한 파일에 한 관계만 바꾼다. 두 대상이 모두 정수 키이거나 모두 UUID 키여야 한다. `Restrict`, NULL 허용 여부, 인덱스·고유 제약과 조직 기준을 유지한다. 두 대상과 자식이 모두 전역 모델이거나 같은 조직 모델을 참조해야 한다. 조직 열 자체는 교체할 수 없다.
+
+`plan`과 `apply`는 기존 값 중 NULL을 제외한 모든 키에 대해 [새 부모와 소속 조직](../crates/nuages/src/data/migration/foreign.rs)을 확인한다. 누락이나 조직 불일치가 있으면 기존 제약을 유지하고 중단한다. 오류에 나온 자식 행과 부모 데이터를 맞춘 뒤 같은 파일로 다시 시도한다.
+
+- SQLite는 같은 트랜잭션에서 테이블을 다시 만들고 기존 행·키·역참조를 확인한다. PostgreSQL은 잠금 아래 한 `ALTER TABLE`로 교체한다.
+- MySQL은 외래키 검사를 켠 상태에서 [추가에 필요한 COPY](https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-operations.html)와 [한 문장에 추가·제거를 함께 쓰는 제약](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)을 고려해 먼저 새 제약을 추가한 뒤 기존 제약을 제거한다. 인덱스는 유지한다. 두 제약이 잠시 함께 적용되므로 관련 쓰기를 멈춘다. 중단 시 `status`로 진행 지점을 확인하고 같은 이력으로 `apply`를 다시 실행한다. [각 단계의 복구 검사](../crates/nuages/src/data/migration/server/mysql/foreign.rs)는 대상 테이블과 열 순서, 부모 키, 삭제 규칙, 나머지 카탈로그와 다음 발급 번호를 확인한다.
+
+MySQL에서 외래키 열 이름을 바꾼 뒤 예전 열 이름을 다시 써도 먼저 만든 외래키는 유지된다. 기존 제약 이름이 남아 있는 경우에만 새 관계에 별도 이름을 부여한다. [이름 재사용 이후 추가·해제·재연결 검사](../crates/nuages/src/data/migration/foreign_tests/reuse.rs)
+
+이 작업은 `revert`를 지원하지 않는다. 기존 대상으로 되돌리려면 현재 값을 모두 수용할 수 있는지 확인한 뒤 반대 방향의 새 변경을 기록하거나 검증한 백업을 복원한다. [정수 키와 중단 복구 검사](../crates/nuages/src/data/migration/foreign_tests.rs) · [다른 조직과 UUID 참조 검사](../crates/nuages/src/data/migration/foreign_tests/scoped.rs)
 
 #### 분기한 추가 이력 병합
 

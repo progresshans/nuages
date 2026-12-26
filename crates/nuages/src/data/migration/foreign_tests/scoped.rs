@@ -4,7 +4,7 @@
 use super::{Migrations, Upgrade, apply_edit};
 use crate::{
     Error, Result,
-    data::{Key, Model, Ref, Revision, UuidKey, UuidRef},
+    data::{Key, Kind, Model, OnDelete, Ref, Revision, UuidKey, UuidRef},
     db::{self, Dialect, Pool},
 };
 
@@ -52,6 +52,24 @@ struct Ticket {
 }
 
 #[derive(Model)]
+#[model(name="sales.Archive",table="sf_archive",scope=owner)]
+struct Archive {
+    id: UuidKey<Self>,
+    #[column(on_delete=Restrict)]
+    owner: Ref<Company>,
+}
+
+#[derive(Model)]
+#[model(name="sales.Ticket",table="sf_ticket",scope=tenant)]
+struct ArchivedTicket {
+    id: Key<Self>,
+    #[column(on_delete=Restrict)]
+    tenant: Ref<Company>,
+    #[column(on_delete=Restrict)]
+    event: UuidRef<Archive>,
+}
+
+#[derive(Model)]
 #[model(name = "rooms.Workspace", table = "sf_workspace")]
 struct Workspace {
     id: UuidKey<Self>,
@@ -90,6 +108,10 @@ const ALPHA: &str = "53ea73af-b19f-4ef7-a22a-15bcf24303e4";
 const BETA: &str = "43c7d5fa-8997-43b5-a2ae-415c7d71c892";
 
 fn history<E: Model, B: Model>(base: &Migrations) -> Migrations {
+    with_ticket::<E, B, Ticket>(base)
+}
+
+fn with_ticket<E: Model, B: Model, T: Model>(base: &Migrations) -> Migrations {
     Migrations {
         path: base.path.clone(),
         modules: base.modules.clone(),
@@ -98,7 +120,8 @@ fn history<E: Model, B: Model>(base: &Migrations) -> Migrations {
     .model::<Company>()
     .model::<Venue>()
     .model::<E>()
-    .model::<Ticket>()
+    .model::<T>()
+    .model::<Archive>()
     .model::<Workspace>()
     .model::<Room>()
     .model::<B>()
@@ -134,6 +157,54 @@ fn replay_rejects_scope_changes_and_incompatible_targets() -> Result<()> {
     }
     after.models.get_mut(Linked::NAME).unwrap().scope = None;
     assert!(!matches!(upgrade::replay(&raw, &after, &edits), Ok(true)));
+    Ok(())
+}
+
+#[test]
+fn replay_rejects_retargeting_to_a_new_key_kind_scope_or_rule() -> Result<()> {
+    use super::super::upgrade;
+    let root = tempfile::tempdir()?;
+    let base = Migrations::new(root.path());
+    let before = history::<Detached, Booking>(&base).schema()?;
+    let mut after = with_ticket::<Detached, Booking, ArchivedTicket>(&base).schema()?;
+    let edits = upgrade::requested(
+        &before,
+        &mut after,
+        &[Upgrade::foreign_key::<ArchivedTicket>("event_id")],
+    )?;
+    assert!(upgrade::replay(&before, &after, &edits)?);
+    for (target, kind, nullable) in [
+        ("sf_archive", Kind::UuidRef, true),
+        ("sf_venue", Kind::Ref, false),
+        ("sf_workspace", Kind::UuidRef, false),
+        ("sf_event", Kind::UuidRef, false),
+    ] {
+        let mut altered = after.clone();
+        let table = altered.models.get_mut(Ticket::NAME).unwrap();
+        let field = table
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "event_id")
+            .unwrap();
+        field.target = Some(target.into());
+        field.kind = kind;
+        field.nullable = nullable;
+        assert!(!matches!(
+            upgrade::replay(&before, &altered, &edits),
+            Ok(true)
+        ));
+    }
+    let table = after.models.get_mut(Ticket::NAME).unwrap();
+    let field = table
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "event_id")
+        .unwrap();
+    field.on_delete = Some(OnDelete::Cascade);
+    assert!(!matches!(
+        upgrade::replay(&before, &after, &edits),
+        Ok(true)
+    ));
     Ok(())
 }
 
@@ -404,5 +475,39 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
         .fetch_one(pool)
         .await?;
     assert!(next > high);
-    Ok(linked)
+    // Retarget the ticket's UUID FK to a table whose scope column uses
+    // a different physical name. A matching UUID under another tenant
+    // must fail before changing the old relationship.
+    let archived = with_ticket::<Detached, Booking, ArchivedTicket>(base);
+    archived.make_with(&[Upgrade::foreign_key::<ArchivedTicket>("event_id")])?;
+    let ticket: i64 = db::query_scalar("SELECT id FROM sf_ticket")
+        .fetch_one(pool)
+        .await?;
+    db::query("INSERT INTO sf_archive(id,owner_id) SELECT ?,agency_id FROM sf_event WHERE id=?")
+        .bind(EVENT)
+        .bind(OTHER)
+        .execute(pool)
+        .await?;
+    reject_cross_scope(pool, &archived, "sf_ticket.event_id", &ticket.to_string()).await?;
+    db::query("UPDATE sf_archive SET owner_id=(SELECT tenant_id FROM sf_ticket)")
+        .execute(pool)
+        .await?;
+    apply_edit(pool, &archived).await?;
+    assert!(matches!(
+        db::query("DELETE FROM sf_archive")
+            .execute(pool)
+            .await
+            .map_err(Error::from),
+        Err(Error::Constraint)
+    ));
+    db::query("DELETE FROM sf_event WHERE id=?")
+        .bind(EVENT)
+        .execute(pool)
+        .await?;
+    let saved: String = db::query_scalar("SELECT event_id FROM sf_ticket WHERE id=?")
+        .bind(ticket)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(saved, EVENT);
+    Ok(archived)
 }

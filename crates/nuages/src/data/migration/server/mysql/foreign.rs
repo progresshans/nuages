@@ -63,6 +63,8 @@ pub(super) fn marker(
         let affected = match fact.kind {
             // An explicit model index, including its comment and both
             // positions, stays in the unchanged part of the catalog.
+            // Replacement also retains the other FK in full. Each FK is
+            // checked against its own parent at its own journal boundary.
             "index" => index.as_ref() == Some(&fact.name),
             "constraint" | "member" | "foreign" => fact.name == *name,
             _ => false,

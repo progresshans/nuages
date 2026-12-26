@@ -16,6 +16,7 @@ Run with cargo run -- <command> in the project root.
       Collect registered assets for /static/ into a new project subdirectory.
   migrations check       Compare declarations with migration files without opening a database
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
+  migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
@@ -129,6 +130,14 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
                 dry_run = true;
                 args = rest;
             }
+            ["--foreign-key", model, column, rest @ ..]
+                if ![model, column]
+                    .iter()
+                    .any(|name| name.is_empty() || name.starts_with('-')) =>
+            {
+                edits.push(migrations.foreign_key(model, column)?);
+                args = rest;
+            }
             ["--rename", model, from, to, rest @ ..]
                 if ![model, from, to]
                     .iter()
@@ -139,7 +148,7 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
             }
             _ => {
                 return Err(Error::Invalid(
-                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to>]...",
+                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column>]",
                 ));
             }
         }
@@ -473,6 +482,77 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn foreign_key_cli_previews_and_records_only_the_requested_retarget() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "example.Venue", table = "old_venue")]
+        struct Venue {
+            id: Key<Self>,
+        }
+        #[derive(Model)]
+        #[model(name = "example.Hall", table = "new_hall")]
+        struct Hall {
+            id: Key<Self>,
+        }
+        #[derive(Model)]
+        #[model(name = "example.Event", table = "event_record", index(venue))]
+        struct Before {
+            id: Key<Self>,
+            #[column(on_delete=Restrict)]
+            venue: Ref<Venue>,
+        }
+        #[derive(Model)]
+        #[model(name = "example.Event", table = "event_record", index(venue))]
+        struct After {
+            id: Key<Self>,
+            #[column(on_delete=Restrict)]
+            venue: Ref<Hall>,
+        }
+        let dir = tempfile::tempdir()?;
+        let models = || Migrations::new(dir.path()).model::<Venue>().model::<Hall>();
+        let initial = models().model::<Before>().make()?.unwrap();
+        let bytes = std::fs::read(&initial)?;
+        let after = models().model::<After>();
+        let edit = ["--foreign-key", After::NAME, "venue_id"];
+        for invalid in [
+            &edit[..2],
+            &["--foreign-key", "Event", "venue_id"],
+            &["--foreign-key", After::NAME, "venue"],
+            &["--foreign-key", After::NAME, "--dry-run"],
+            &[
+                "--foreign-key",
+                After::NAME,
+                "venue_id",
+                "--foreign-key",
+                After::NAME,
+                "venue_id",
+            ],
+        ] {
+            assert!(make_migration(&after, invalid).is_err());
+        }
+        let preview: serde_json::Value = serde_json::from_str(&make_migration(
+            &after,
+            &["--dry-run", "--foreign-key", After::NAME, "venue_id"],
+        )?)?;
+        assert_eq!(
+            preview,
+            serde_json::json!({
+                "id": 2,
+                "version": 3,
+                "reversible": false,
+                "changes": [{
+                    "op":"retarget_foreign_key", "model":After::NAME, "column":"venue_id",
+                    "from":"old_venue", "to":"new_hall"
+                }]
+            })
+        );
+        assert!(!dir.path().join("000002.json").exists());
+        make_migration(&after, &edit)?;
+        after.check_history()?;
+        assert_eq!(std::fs::read(&initial)?, bytes);
+        Ok(())
+    }
 
     #[test]
     fn a_backfill_operator_is_part_of_the_reviewed_request() -> Result<()> {

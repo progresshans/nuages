@@ -26,6 +26,7 @@ Nuages — create and run a Rust web application
   nuages schema init <model>       Print a read-only schema draft
   nuages migrations check          Compare storage declarations with migration files offline
   nuages migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
+  nuages migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
       Preview changes as JSON without writing or connecting (--dry-run), or record changes
   nuages migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
