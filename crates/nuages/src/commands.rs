@@ -17,6 +17,7 @@ Run with cargo run -- <command> in the project root.
   migrations check       Compare declarations with migration files without opening a database
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
+  migrations make [--dry-run] --rename-model <old.Model> <new.Model>
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
@@ -138,6 +139,14 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
                 edits.push(migrations.foreign_key(model, column)?);
                 args = rest;
             }
+            ["--rename-model", from, to, rest @ ..]
+                if ![from, to]
+                    .iter()
+                    .any(|s| s.is_empty() || s.starts_with('-')) =>
+            {
+                edits.push(migrations.rename_model(from, to)?);
+                args = rest;
+            }
             ["--rename", model, from, to, rest @ ..]
                 if ![model, from, to]
                     .iter()
@@ -148,7 +157,7 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
             }
             _ => {
                 return Err(Error::Invalid(
-                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column>]",
+                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model>]",
                 ));
             }
         }
@@ -551,6 +560,53 @@ mod tests {
         make_migration(&after, &edit)?;
         after.check_history()?;
         assert_eq!(std::fs::read(&initial)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn model_rename_cli_previews_the_logical_and_physical_mapping() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "catalog.Item", table = "catalog_item")]
+        struct Item {
+            id: Key<Self>,
+        }
+
+        #[derive(Model)]
+        #[model(name = "catalog.Product", table = "products")]
+        struct Product {
+            id: Key<Self>,
+        }
+
+        let path = tempfile::tempdir()?;
+        crate::data::Migrations::new(path.path())
+            .model::<Item>()
+            .make()?;
+        let current = crate::data::Migrations::new(path.path()).model::<Product>();
+        let args = [
+            "--rename-model",
+            "catalog.Item",
+            "catalog.Product",
+            "--dry-run",
+        ];
+        let preview: serde_json::Value = serde_json::from_str(&make_migration(&current, &args)?)?;
+        assert_eq!(
+            preview["changes"][0],
+            serde_json::json!({
+                "op": "rename_model", "from": "catalog.Item", "to": "catalog.Product",
+                "from_table": "catalog_item", "to_table": "products"
+            })
+        );
+        assert!(make_migration(&current, &args[..2]).is_err());
+        assert!(
+            make_migration(
+                &current,
+                &["--rename-model", "catalog.Item", "catalog.Wrong"]
+            )
+            .is_err()
+        );
+        assert!(!path.path().join("000002.json").exists());
+        make_migration(&current, &args[..3])?;
+        current.check_history()?;
         Ok(())
     }
 

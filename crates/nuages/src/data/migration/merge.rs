@@ -189,11 +189,12 @@ fn validate_suffix(branch: &History, common: usize, side: &str) -> Result<()> {
                 "keep the module upgrade in its own history before merging later changes",
             ));
         }
-        if entry.version == 3 {
+        if matches!(entry.version, 3 | 6) {
             let location = entry
                 .operations
                 .iter()
                 .find_map(|change| match change {
+                    Change::RenameModel { from, to } => Some(format!(" from {from} to {to}")),
                     Change::Transform { model, edits } => edits
                         .first()
                         .map(|edit| format!(" at {model}.{}", edit.destination())),

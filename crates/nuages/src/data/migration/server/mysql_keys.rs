@@ -56,6 +56,16 @@ impl IndexOrigins {
     ) -> Result<()> {
         for step in steps {
             let table = &step.table;
+            if let Target::Move(moved) = &step.target {
+                let mut previous = self.0.remove(&moved.from).ok_or(Error::Internal)?;
+                for (new, old) in &moved.indexes {
+                    if let Some(origin) = previous.indexes.remove(old) {
+                        previous.indexes.insert(new.clone(), origin);
+                    }
+                }
+                self.0.insert(table.clone(), previous);
+                continue;
+            }
             let origins = self.0.entry(table.clone()).or_default();
             let indexes = &mut origins.indexes;
             match &mut step.target {

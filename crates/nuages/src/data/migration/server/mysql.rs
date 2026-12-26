@@ -3,6 +3,7 @@
 //! markers, while index edits also verify the unchanged catalog in key_journal.
 mod account;
 mod foreign;
+pub(super) mod identity;
 pub(super) mod key_journal;
 mod model_checks;
 mod rename;
@@ -99,6 +100,10 @@ impl Step {
     // A prior snapshot must match exactly once we remove the *one* declared
     // operation. Never skip DDL just because an object with its name exists.
     pub(super) fn completed(&self, catalog: &Catalog, before: &str) -> Result<bool> {
+        if matches!(self.target, Target::Move(_)) {
+            let (proof, moved) = identity::checkpoint(self, catalog)?;
+            return Ok(moved && proof == before);
+        }
         if let Target::Table(checks) = &self.target {
             let mut seen = 0;
             for fact in catalog.0.iter().filter(|f| {
@@ -126,7 +131,9 @@ impl Step {
                 continue;
             }
             let (primary, effect) = match &self.target {
-                Target::Keys(_) => return Err(Error::Internal),
+                Target::Keys(_) | Target::Move(_) | Target::RenameObject => {
+                    return Err(Error::Internal);
+                }
                 Target::Account(op) => {
                     let next = self.saved_counter(catalog)?;
                     let expected = account::marker(self, catalog, before, next, true)?;
@@ -688,7 +695,11 @@ pub(super) async fn execute_step(
     }
     let mut sql = step.sql.clone();
     let mut high = None;
-    if let Target::Keys(keys) = &step.target {
+    if let Target::Move(moved) = &step.target {
+        if moved.auto_increment {
+            high = Some(next_key(conn, &moved.from).await?);
+        }
+    } else if let Target::Keys(keys) = &step.target {
         sql = keys.statement(&step.table, Some(current))?;
         if keys.auto_increment {
             high = Some(next_key(conn, &step.table).await?);
@@ -1008,6 +1019,21 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
         current = catalog(conn, plan).await?;
     }
     for (i, batch) in pending.iter().enumerate() {
+        if batch.steps.is_empty() {
+            // A label-only migration has no DDL boundary to journal.
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                 (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
+                 VALUES (?,?,?,'applied',0,?,UNIX_TIMESTAMP())",
+            )
+            .bind(batch.id)
+            .bind(&batch.checksum)
+            .bind(&batch.ddl_checksum)
+            .bind(current.hash()?)
+            .execute(&mut *conn)
+            .await?;
+            continue;
+        }
         if !batch.inverse.is_empty() {
             super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
             let resume = (i == 0 && state.running).then_some(&state);
@@ -1048,13 +1074,13 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             .bind(batch.id)
             .bind(&batch.checksum)
             .bind(&batch.ddl_checksum)
-            .bind(current.hash()?)
+            .bind(identity::before(&batch.steps[0], &current)?)
             .execute(&mut *conn)
             .await?;
             0
         };
         for (index, step) in batch.steps.iter().enumerate().skip(skip) {
-            let before = current.hash()?;
+            let before = identity::before(step, &current)?;
             if let Err(error) = execute_step(conn, step, &current, &before, batch.id, index).await {
                 if matches!(error, Error::Schema(_)) {
                     // A writer may have inserted an invalid value after the probe.

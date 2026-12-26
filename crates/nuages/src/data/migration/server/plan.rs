@@ -2,6 +2,7 @@
 //! Foreign keys are installed after all referenced tables exist, including
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
 mod account;
+mod identity;
 mod rename;
 #[cfg(feature = "mysql")]
 pub(super) use account::Phase;
@@ -85,6 +86,9 @@ pub(super) enum Target {
     },
     #[cfg(feature = "mysql")]
     Keys(Box<super::mysql_keys::Alter>),
+    #[cfg(feature = "mysql")]
+    Move(Box<identity::Move>),
+    RenameObject,
     Foreign {
         link: Link,
         #[cfg(feature = "mysql")]
@@ -123,6 +127,23 @@ impl Plan {
             let mut restoring_names = false;
             for op in &entry.operations {
                 match op {
+                    Change::RenameModel { from, to } => {
+                        let old = &entry.before.models[from];
+                        let new = &entry.after.models[to];
+                        if old.name != new.name {
+                            // Keep both names visible to the catalog reader,
+                            // including a restart on either side of the DDL.
+                            validate_name(&new.name, dialect)?;
+                            tables.insert(new.name.clone());
+                            steps.extend(identity::steps(
+                                dialect,
+                                schema,
+                                old,
+                                new,
+                                &mut original_names,
+                            )?);
+                        }
+                    }
                     Change::AlterChecks { model, add, remove } => {
                         steps.extend(check_steps(dialect, &schema.models[model], add, remove)?);
                         inverse.extend(check_steps(

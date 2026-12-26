@@ -52,7 +52,30 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
         })
         .collect();
     for op in &entry.operations {
-        if let Change::Transform { model, edits } = op {
+        if let Change::RenameModel { from, to } = op {
+            let previous = &entry.before.models[from];
+            let table = &entry.after.models[to];
+            if previous.name != table.name {
+                // Native RENAME rewrites inbound FKs. Rebuild only if the
+                // CREATE statement embeds table-derived constraint names.
+                script.push(Statement::new(format!(
+                    "ALTER TABLE main.{} RENAME TO {}",
+                    ident(&previous.name),
+                    ident(&table.name)
+                )));
+                if !table.unique.is_empty() || !table.checks.is_empty() {
+                    rebuild(&mut script, &entry.after, table, &[])?;
+                } else {
+                    for index in &previous.indexes {
+                        script.push(Statement::new(format!(
+                            "DROP INDEX main.{}",
+                            ident(&previous.index_name(index))
+                        )));
+                    }
+                    script.extend(table.index_sql().map(|(_, sql)| Statement::new(sql)));
+                }
+            }
+        } else if let Change::Transform { model, edits } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], edits)?;
         } else if let Change::AlterChecks { model, .. } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], &[])?;
@@ -205,6 +228,11 @@ fn rebuild(
 impl Migration {
     fn rebuilds(&self) -> bool {
         self.operations.iter().any(|op| match op {
+            Change::RenameModel { from, to } => {
+                let table = &self.after.models[to];
+                self.before.models[from].name != table.name
+                    && (!table.unique.is_empty() || !table.checks.is_empty())
+            }
             Change::Transform { .. } | Change::AlterChecks { .. } => true,
             Change::AlterKeys { add, remove, .. } => add.iter().chain(remove).any(|key| key.unique),
             _ => false,
@@ -320,6 +348,13 @@ impl History {
         }
         let latest = self.latest.catalog()?;
         let mut managed: BTreeSet<_> = latest.keys().map(|s| s.to_ascii_lowercase()).collect();
+        // Until an explicit rename is applied the old name is still live.
+        // Afterwards, a stale table with that name is drift, not a second copy.
+        for (entry, _) in &self.entries {
+            if let [Change::RenameModel { from, .. }] = entry.operations.as_slice() {
+                managed.insert(entry.before.models[from].name.to_ascii_lowercase());
+            }
+        }
         managed.insert(HISTORY.into());
         // Include dependent objects and temporary shadows. A new unique index
         // or trigger changes writes even when CREATE TABLE itself is unchanged.

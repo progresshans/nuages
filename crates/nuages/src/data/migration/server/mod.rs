@@ -152,6 +152,14 @@ impl Plan {
         #[cfg(feature = "mysql")]
         if state.running {
             let step = &self.batches[state.applied].steps(state.reversing)[state.recorded];
+            if matches!(step.target, Target::Move(_)) {
+                let (proof, moved) = mysql::identity::checkpoint(step, catalog)?;
+                if proof != *recorded_hash {
+                    return Err(mismatch(*id, "unexpected changes during table rename"));
+                }
+                state.observed += usize::from(moved);
+                return Ok(state);
+            }
             if let Target::Keys(keys) = &step.target {
                 let (proof, changed) = keys.checkpoint(&step.table, catalog)?;
                 if proof != *recorded_hash {

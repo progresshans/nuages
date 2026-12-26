@@ -5,6 +5,7 @@ mod backfill;
 mod checks;
 mod defaults;
 mod foreign;
+mod identity;
 mod keys;
 mod merge;
 mod modules;
@@ -29,6 +30,8 @@ mod composite;
 mod default_tests;
 #[cfg(test)]
 mod foreign_tests;
+#[cfg(test)]
+mod identity_tests;
 #[cfg(test)]
 mod key_tests;
 #[cfg(test)]
@@ -178,7 +181,7 @@ impl Migrations {
                 Error::Schema(format!("invalid migration {}: {err}", path.display()))
             })?;
             let id = history.entries.len() + 1;
-            let operations = if entry.version == 3 {
+            let operations = if matches!(entry.version, 3 | 6) {
                 std::mem::take(&mut entry.operations)
             } else {
                 entry.after.changes_from(&history.latest)?
@@ -191,6 +194,10 @@ impl Migrations {
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
                 2 | 4 | 5 => entry.statements.is_empty() && entry.operations == operations,
+                6 => {
+                    entry.statements.is_empty()
+                        && identity::replay(&history.latest, &entry.after, &operations)?
+                }
                 3 => {
                     entry.statements.is_empty()
                         && upgrade::replay(&history.latest, &entry.after, &operations)?
@@ -270,7 +277,10 @@ impl Migrations {
         let id = history.entries.len() + 1;
         let reversible = operations[0].reversible_version();
         Ok(Some(Migration {
-            version: reversible.unwrap_or(if upgrades.is_empty() { 2 } else { 3 }),
+            version: match &operations[0] {
+                Change::RenameModel { .. } => 6,
+                _ => reversible.unwrap_or(if upgrades.is_empty() { 2 } else { 3 }),
+            },
             id,
             parent: history.previous(),
             before: history.latest,

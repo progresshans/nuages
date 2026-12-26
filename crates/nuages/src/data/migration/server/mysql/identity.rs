@@ -1,0 +1,94 @@
+//! InnoDB renames the table and its generated objects in a single ALTER.
+//! The in-flight checksum covers the complete catalog on both sides, using
+//! the old identifiers for comparison. Never guess completion by name alone.
+use super::{Catalog, Error, Result, Step, Target, stable_minimum};
+use serde_json::Value;
+
+pub(super) fn before(step: &Step, current: &Catalog) -> Result<String> {
+    if !matches!(step.target, Target::Move(_)) {
+        return current.hash();
+    }
+    let (proof, moved) = checkpoint(step, current)?;
+    if moved {
+        return Err(Error::Schema("unexpected table rename before ALTER".into()));
+    }
+    Ok(proof)
+}
+
+pub(in crate::data::migration::server) fn checkpoint(
+    step: &Step,
+    catalog: &Catalog,
+) -> Result<(String, bool)> {
+    let Target::Move(plan) = &step.target else {
+        return Err(Error::Internal);
+    };
+    let from = &plan.from;
+    let to = &step.table;
+    let present = |name: &str| {
+        catalog
+            .0
+            .iter()
+            .any(|f| f.kind == "table" && f.table == name)
+    };
+    let moved = present(to);
+    let invalid = || {
+        Error::Schema(format!(
+            "unexpected catalog for table rename {from} to {to}"
+        ))
+    };
+    if present(from) == moved {
+        return Err(invalid());
+    }
+    let current = if moved { to } else { from };
+    let absent = if moved { from } else { to };
+    let mut previous = Catalog::default();
+    for original in &catalog.0 {
+        let mut fact = original.clone();
+        let owner = &fact.table == current;
+        if owner {
+            if let Some(normalized) = stable_minimum(&fact) {
+                fact = normalized;
+            }
+            fact.table.clone_from(from);
+        }
+        let mut rename_index = fact.kind == "index";
+        if matches!(fact.kind, "member" | "foreign") {
+            let mut values: Vec<Value> = serde_json::from_str(&fact.detail)?;
+            if values.get(2).is_none() || values[2] == *absent {
+                return Err(invalid());
+            }
+            // Inbound FKs, including self references, follow a table and
+            // its parent key. The local symbol and column names stay intact.
+            if moved && values[2] == *to {
+                values[2] = Value::String(from.clone());
+                if fact.kind == "foreign"
+                    && let Some(key) = values.get(3).and_then(Value::as_str)
+                    && let Some(old) = plan.indexes.get(key)
+                {
+                    values[3] = Value::String(old.clone());
+                }
+            }
+            rename_index = fact.kind == "member" && values[2].is_null();
+            fact.detail = serde_json::to_string(&values)?;
+        } else if moved && owner && fact.kind == "constraint" {
+            let meta: Value = serde_json::from_str(&fact.detail)?;
+            if meta[0] == "CHECK" {
+                fact.name = plan.checks.get(&fact.name).ok_or_else(invalid)?.clone();
+            }
+            rename_index = meta[0] == "UNIQUE";
+        }
+        // An explicitly named FK may share a name with its support index.
+        // Only the latter (and its UNIQUE member metadata) changes name.
+        if moved && owner && rename_index {
+            if let Some(old) = plan.indexes.get(&fact.name) {
+                fact.name.clone_from(old);
+            } else if plan.indexes.values().any(|old| old == &fact.name) {
+                return Err(invalid());
+            }
+        }
+        if !previous.0.insert(fact) {
+            return Err(invalid());
+        }
+    }
+    Ok((previous.hash()?, moved))
+}

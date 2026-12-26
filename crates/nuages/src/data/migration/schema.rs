@@ -41,6 +41,10 @@ pub(super) enum Change {
         add: Vec<CheckExpr>,
         remove: Vec<CheckExpr>,
     },
+    RenameModel {
+        from: String,
+        to: String,
+    },
     Transform {
         model: String,
         edits: Vec<super::upgrade::Edit>,
@@ -733,6 +737,11 @@ impl Schema {
                 Change::AlterKeys { .. } => {
                     return Err(Error::Schema(
                         "key changes require migration format 4".into(),
+                    ));
+                }
+                Change::RenameModel { .. } => {
+                    return Err(Error::Schema(
+                        "model renames require migration format 6".into(),
                     ));
                 }
                 Change::Transform { .. } => {
