@@ -15,7 +15,9 @@ Run with cargo run -- <command> in the project root.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
   migrations check       Compare declarations with migration files without opening a database
-  migrations make | plan [--reverse] | apply | revert | status
+  migrations make [--dry-run]
+      Preview the next file as JSON without writing (--dry-run), or record changes
+  migrations plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
   migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
@@ -286,6 +288,13 @@ pub(crate) fn run(app: App) -> Result<()> {
                 );
                 Ok(())
             });
+        }
+        ["migrations", "make", "--dry-run"] => {
+            let project = app.project(".")?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&project.migrations().preview()?)?
+            );
         }
         ["migrations", "make"] => {
             let project = app.project(".")?;

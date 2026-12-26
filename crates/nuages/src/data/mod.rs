@@ -19,7 +19,10 @@ pub use decimal::{Decimal, Rounding};
 pub use document::JsonDocument;
 pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
-pub use migration::{Backfill, BackfillPlan, BackfillStatus, BackfillStep, Migrations, Upgrade};
+pub use migration::{
+    Backfill, BackfillPlan, BackfillStatus, BackfillStep, ColumnChange, MigrationChange,
+    MigrationPreview, Migrations, Upgrade,
+};
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use nuages_derive::{Model, schema};

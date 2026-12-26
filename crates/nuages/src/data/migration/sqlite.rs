@@ -466,14 +466,14 @@ impl Migrations {
     }
 
     pub(crate) async fn plan(&self, conn: &mut SqliteConnection) -> Result<String> {
-        self.preview(conn, false).await
+        self.preview_sqlite(conn, false).await
     }
 
     pub(crate) async fn plan_reverse(&self, conn: &mut SqliteConnection) -> Result<String> {
-        self.preview(conn, true).await
+        self.preview_sqlite(conn, true).await
     }
 
-    async fn preview(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<String> {
+    async fn preview_sqlite(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<String> {
         let (history, applied) = self.inspect(conn).await?;
         let mut output =
             String::from("SQLite BEGIN IMMEDIATE (one writer). Back up before applying.\n");

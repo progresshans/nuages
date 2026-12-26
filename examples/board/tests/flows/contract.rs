@@ -42,6 +42,13 @@ fn board_commands_inspect_the_project_without_creating_a_database() -> Result<()
 #[test]
 fn board_compares_migration_files_without_database_configuration_or_writes() -> Result<()> {
     let root = tempdir()?;
+    let preview = || {
+        Command::new(env!("CARGO_BIN_EXE_board"))
+            .current_dir(root.path())
+            .env("DATABASE_URL", "")
+            .args(["migrations", "make", "--dry-run"])
+            .output()
+    };
     let check = || {
         Command::new(env!("CARGO_BIN_EXE_board"))
             .current_dir(root.path())
@@ -53,6 +60,22 @@ fn board_compares_migration_files_without_database_configuration_or_writes() -> 
 
     let project = board_app::app().project(root.path())?;
     project.check()?;
+    let draft = preview()?;
+    assert!(
+        draft.status.success(),
+        "{}",
+        String::from_utf8_lossy(&draft.stderr)
+    );
+    let diff: Value = serde_json::from_slice(&draft.stdout)?;
+    assert_eq!(diff, serde_json::to_value(project.migrations().preview()?)?);
+    assert_eq!(diff["id"], 1);
+    assert!(
+        diff["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["model"] == "board.Article" && c["op"] == "create_table")
+    );
     let missing = check()?;
     assert!(!missing.status.success());
     let diagnostic = String::from_utf8_lossy(&missing.stderr);
@@ -65,6 +88,9 @@ fn board_compares_migration_files_without_database_configuration_or_writes() -> 
     let file = project.migrations().make()?.unwrap();
     let bytes = fs::read(&file)?;
     let current = check()?;
+    let no_change = preview()?;
+    assert!(no_change.status.success());
+    assert!(serde_json::from_slice::<Value>(&no_change.stdout)?.is_null());
     assert!(
         current.status.success(),
         "{}",
@@ -75,6 +101,7 @@ fn board_compares_migration_files_without_database_configuration_or_writes() -> 
     fs::write(&file, b"{")?;
     project.check()?;
     assert!(!check()?.status.success());
+    assert!(!preview()?.status.success());
     assert_eq!(fs::read(&file)?, b"{");
     assert_eq!(fs::read_dir(file.parent().unwrap())?.count(), 1);
     assert_eq!(fs::read_dir(root.path())?.count(), 1);

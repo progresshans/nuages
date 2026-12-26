@@ -240,6 +240,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | 명령 | 현재 동작 |
 | --- | --- |
 | `nuages migrations check` | 현재 앱의 저장 선언과 로컬 이력 파일의 일치를 확인한다. DB에 접속하지 않고 파일을 만들거나 고치지 않는다. |
+| `nuages migrations make --dry-run` | 새 파일에 기록할 변경을 JSON으로 보여 준다. DB에 접속하거나 이력 파일을 쓰지 않는다. |
 | `nuages migrations make` | DB에 접속하지 않고 마지막 파일과 현재 저장 정의를 비교한다. 변경이 있으면 `migrations/000001.json`부터 순서대로 새 파일을 만든다. |
 | `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
@@ -259,6 +260,25 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 - **이력 오류**도 0이 아닌 코드로 중단한다. 파일 번호, 부모 체크섬이나 재현한 연산이 맞지 않으면 배포한 이력을 먼저 복구한다. 손상된 파일을 건너뛰거나 자동 수정하지 않는다.
 
 [Board의 명령 검사](../examples/board/tests/flows/contract.rs)처럼 DB가 없는 환경에서도 실행할 수 있다. 마지막 파일의 원본 바이트가 실제 배포본과 같은지, DB에 어느 단계까지 적용됐는지, 설치된 테이블이 선언과 일치하는지는 파일만으로 확인할 수 없다. 그 확인에는 대상 DB에서 `migrations status`와 `migrations plan`을 사용한다.
+
+### 기록 전에 변경 내용 미리 보기
+
+등록한 저장 선언과 로컬 파일의 차이를 검토할 때 `nuages migrations make --dry-run`을 쓴다. [일반 생성과 같은 비교 및 검사](../crates/nuages/src/data/migration/mod.rs)를 거쳐 다음 이력의 번호 `id`, 파일 형식 `version`, 역적용 지원 여부 `reversible`과 변경 목록 `changes`를 출력한다. 예를 들어 기존 책에 출판사 열을 하나 추가한 경우 다음과 같이 표시된다.
+
+```json
+{
+  "id": 2,
+  "version": 2,
+  "reversible": false,
+  "changes": [
+    {"op": "add_column", "model": "library.Book", "column": "publisher"}
+  ]
+}
+```
+
+- 변경이 없으면 `null`을 출력한다. 두 경우 모두 성공이다. 기록하지 않은 변경을 실패로 처리하려면 `migrations check`를 사용한다. 손상된 이력이나 명시적 결정이 필요한 변경은 미리 보기와 생성 양쪽에서 오류로 알린다.
+- Rust에서는 `project.migrations().preview()?`로 `Option<nuages::data::MigrationPreview>`를 받는다. 명시적 변경은 `preview_with(&edits)?`로 확인한 뒤 같은 변경을 `make_with(&edits)?`에 넘긴다. [구조화한 변경](../crates/nuages/src/data/migration/preflight.rs)은 모듈 SQL, 기본값과 기존 행에 채울 값을 출력하지 않는다. 생성하는 이력에는 복원에 필요한 값이 기록된다.
+- 미리 보기는 DB와 이력 디렉터리가 없어도 가능하다. 이력 번호를 예약하지 않으며 실제 생성 시 파일을 다시 읽는다. 생성된 파일을 검토한 다음 DB별 SQL과 적용 상태는 대상 DB에서 `migrations plan`과 `migrations status`로 확인한다.
 
 ### 자동 감지 범위
 

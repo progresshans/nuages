@@ -1,7 +1,187 @@
 //! Offline inspection uses the same alignment, replay and diff as apply.
-use super::{Change, Error, History, Migrations, Result};
+use super::{Change, Error, History, Migration, Migrations, Result, Upgrade, upgrade::Edit};
+use serde::Serialize;
+
+/// The next logical migration. No module SQL, defaults or fill values are
+/// exposed. A preview is informational. Making a file re-reads the history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MigrationPreview {
+    pub id: usize,
+    /// History file format, distinct from the migration number.
+    pub version: u32,
+    pub reversible: bool,
+    pub changes: Vec<MigrationChange>,
+}
+
+/// Changes to the stored model, in declaration comparison order. Model names
+/// include the application namespace. Column names are physical database names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum MigrationChange {
+    AddModule {
+        name: String,
+    },
+    UpgradeModule {
+        name: String,
+        from: u32,
+        to: u32,
+    },
+    CreateTable {
+        model: String,
+        table: String,
+    },
+    AddColumn {
+        model: String,
+        column: String,
+    },
+    AlterKey {
+        model: String,
+        columns: Vec<String>,
+        unique: bool,
+        add: bool,
+    },
+    AlterCheck {
+        model: String,
+        name: String,
+        add: bool,
+    },
+    RenameColumn {
+        model: String,
+        from: String,
+        to: String,
+    },
+    CopyColumn {
+        model: String,
+        from: String,
+        to: String,
+    },
+    AlterColumn {
+        model: String,
+        column: String,
+        change: ColumnChange,
+    },
+}
+
+/// The type of field transformation, without literal data from the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnChange {
+    Fill,
+    AccountUuid,
+    ForeignKey,
+    Widen,
+    Minimum,
+    Default,
+    Nullability,
+    FromUnits,
+    ToUnits,
+}
+
+impl Migration {
+    fn into_preview(self) -> Result<MigrationPreview> {
+        // Include the writer's guard against overlapping keys and unreadable
+        // deeply nested CHECK expressions. The bytes never leave this process.
+        self.check_for_write()?;
+        use MigrationChange as Summary;
+        let mut changes = Vec::new();
+        for op in self.operations {
+            match op {
+                Change::AddModule { name } => changes.push(Summary::AddModule { name }),
+                Change::UpgradeModule { name, from, to } => {
+                    changes.push(Summary::UpgradeModule { name, from, to })
+                }
+                Change::CreateTable { model } => {
+                    let table = self.after.models[&model].name.clone();
+                    changes.push(Summary::CreateTable { model, table });
+                }
+                Change::AddColumn { model, column } => {
+                    changes.push(Summary::AddColumn { model, column })
+                }
+                Change::AlterKeys { model, add, remove } => {
+                    for (add, keys) in [(false, remove), (true, add)] {
+                        for key in keys {
+                            changes.push(Summary::AlterKey {
+                                model: model.clone(),
+                                columns: key.columns,
+                                unique: key.unique,
+                                add,
+                            });
+                        }
+                    }
+                }
+                Change::AlterChecks { model, add, remove } => {
+                    let table = &self.after.models[&model];
+                    for (add, checks) in [(false, remove), (true, add)] {
+                        for check in checks {
+                            changes.push(Summary::AlterCheck {
+                                model: model.clone(),
+                                name: check.name(table),
+                                add,
+                            });
+                        }
+                    }
+                }
+                Change::Transform { model, edits } => {
+                    for edit in edits {
+                        let change = |change| Summary::AlterColumn {
+                            model: model.clone(),
+                            column: edit.destination().into(),
+                            change,
+                        };
+                        changes.push(match edit {
+                            Edit::Rename { from, to } => Summary::RenameColumn {
+                                model: model.clone(),
+                                from,
+                                to,
+                            },
+                            Edit::Copy { from, to } => Summary::CopyColumn {
+                                model: model.clone(),
+                                from,
+                                to,
+                            },
+                            Edit::Fill { .. }
+                            | Edit::FillBool { .. }
+                            | Edit::FillInteger { .. } => change(ColumnChange::Fill),
+                            Edit::AccountUuid { .. } => change(ColumnChange::AccountUuid),
+                            Edit::ForeignKey { .. } => change(ColumnChange::ForeignKey),
+                            Edit::Widen { .. } => change(ColumnChange::Widen),
+                            Edit::Minimum { .. } => change(ColumnChange::Minimum),
+                            Edit::BoolDefault { .. } | Edit::LiteralDefault { .. } => {
+                                change(ColumnChange::Default)
+                            }
+                            Edit::Nullability { .. } => change(ColumnChange::Nullability),
+                            Edit::FromUnits { .. } => change(ColumnChange::FromUnits),
+                            Edit::ToUnits { .. } => change(ColumnChange::ToUnits),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(MigrationPreview {
+            id: self.id,
+            version: self.version,
+            reversible: self.reversible,
+            changes,
+        })
+    }
+}
 
 impl Migrations {
+    /// Preview [Self::make] without touching a database or writing files.
+    /// Returns None if no storage change is pending.
+    pub fn preview(&self) -> Result<Option<MigrationPreview>> {
+        self.preview_with(&[])
+    }
+
+    /// Preview [Self::make_with] with the same explicit transformations.
+    pub fn preview_with(&self, upgrades: &[Upgrade]) -> Result<Option<MigrationPreview>> {
+        self.draft(upgrades)?
+            .map(Migration::into_preview)
+            .transpose()
+    }
+
     /// Verify the local history chain and check that its final storage schema
     /// matches the registered declarations. Never writes a file or opens a DB.
     /// This does not verify installed migrations or the live schema.
