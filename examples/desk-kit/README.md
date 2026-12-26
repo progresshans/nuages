@@ -30,6 +30,10 @@ let app = desk_kit::install(app).admin_site("/admin/");
 - `/api/notices/`에 `{"title":"점검 안내","body":"금요일에 점검합니다.","published":false}`를 POST한다. 변경 시 현재 `version`을 보낸다. API에도 동일한 권한을 적용한다.
 - 신뢰하는 터미널에서 실행 파일에 `app desk.summary --help` 또는 `app desk.summary <username>`을 전달한다. 명령은 DB에서 기존 계정의 현재 권한을 확인하며 새 권한을 부여하지 않는다. 예를 들어 게시된 공지 1건과 초안 1건이면 `total=2 published=1 drafts=1`이 출력된다.
 
+### 집계 시점
+
+관리자 화면과 `desk.summary`는 [같은 집계 함수](src/lib.rs)를 사용한다. 관리 화면은 해당 요청의 읽기 스냅샷을 사용한다. 명령은 사용자명으로 키를 찾은 뒤 `app.snapshot_for(operator).await?`로 읽기 전용 스냅샷을 열어 계정 활성 상태와 공지 조회 권한을 다시 확인한다. 전체 건수와 게시 건수 사이에 다른 직원이 공지를 올려도 두 수치는 처음 시점을 기준으로 한다. 새 공지와 권한 변경은 다음 조회부터 반영되므로 서로 다른 시점에 실행한 화면과 명령의 합계는 다를 수 있다.
+
 ## 직원별로 설정하기
 
 기본 Board 실행 파일과 CLI 생성 앱에는 이 모듈을 설치하지 않는다. 저장소 루트에서 두 소비 앱 중 필요한 실행 파일을 준비한다.
