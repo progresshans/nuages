@@ -259,6 +259,25 @@ async fn batch_changes_keep_scope_and_roll_back_earlier_chunks() -> Result<()> {
 
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
+    assert!(matches!(
+        tx.savepoint(async |inner| inner
+            .delete_many(&all, &[(keys[0], None), (foreign, None)])
+            .await)
+            .await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        tx.savepoint(async |inner| inner
+            .update_many(&all, vec![(last, None, vec![Item::OWNER.set(Ref::new(b))])])
+            .await)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    assert_eq!(
+        tx.delete_where(&Item::filter(|i| i.sku.eq("foreign".into())))
+            .await?,
+        0
+    );
     let reversed = [last, keys[0]];
     let rows = tx
         .lock_many(&all.clone().order_by(Item::ID.desc()), &reversed)

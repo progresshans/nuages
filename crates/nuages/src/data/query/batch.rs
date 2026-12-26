@@ -5,6 +5,8 @@
 //! to independently supplied expressions.
 use super::*;
 
+mod mutation;
+
 pub(super) const GROUP_BINDS: usize = 900;
 
 impl<M: Model> Query<M> {
@@ -46,50 +48,15 @@ impl<M: Model> Query<M> {
         column: Column<M, T>,
         changes: Vec<(M::Id, T)>,
     ) -> Result<usize> {
-        let field = registered::<M>(column.field())?;
+        registered::<M>(column.field())?;
         if M::FIELDS.iter().any(|f| f.kind == Kind::Revision) {
             return Err(Error::Invalid("batch changes require an unversioned model"));
         }
-        let mut rows = Vec::with_capacity(changes.len());
-        for (key, value) in changes {
-            let assignment = column.set(value);
-            validate(std::slice::from_ref(&assignment), false)?;
-            rows.push((key, assignment.1));
-        }
-        rows.sort_unstable_by_key(|(k, _)| k.object_id());
-        if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err(Error::Invalid("duplicate update key"));
-        }
-        let col = ident(field.column);
-        for group in rows.chunks(GROUP_BINDS / 3) {
-            let mut sql = db::query("UPDATE ");
-            sql.push(ident(M::TABLE))
-                .push(" AS q0 SET ")
-                .push(&col)
-                .push(" = CASE q0.id");
-            for (key, value) in group {
-                sql.push(" WHEN ");
-                bind_key(&mut sql, key.object_id());
-                sql.push(" THEN ");
-                bind(&mut sql, field, value.literal()?)?;
-            }
-            sql.push(" ELSE q0.").push(&col).push(" END");
-            self.write_predicates(&mut sql, conn.dialect())?;
-            sql.push(" AND q0.id IN (");
-            for (i, (key, _)) in group.iter().enumerate() {
-                if i > 0 {
-                    sql.push(",");
-                }
-                bind_key(&mut sql, key.object_id());
-            }
-            sql.push(")");
-            // The MySQL connection requests FOUND_ROWS, so assigning an
-            // unchanged value still counts as matching the scoped key.
-            if sql.execute(&mut *conn).await?.rows_affected() != group.len() as u64 {
-                return Err(Error::NotFound);
-            }
-        }
-        Ok(rows.len())
+        let rows = changes
+            .into_iter()
+            .map(|(id, value)| (id, None, [column.set(value)]))
+            .collect();
+        self.update_many(conn, rows).await
     }
 }
 

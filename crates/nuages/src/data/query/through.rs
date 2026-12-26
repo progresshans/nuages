@@ -9,7 +9,7 @@ use super::{
 use crate::{Error, Result};
 use std::{collections::BTreeSet, marker::PhantomData};
 
-fn restrict_keys(sql: &mut Sql, column: &str, ids: &[ObjectId]) {
+pub(super) fn restrict_keys(sql: &mut Sql, column: &str, ids: &[ObjectId]) {
     sql.push(" AND q0.").push(ident(column)).push(" IN (");
     for (i, &key) in ids.iter().enumerate() {
         if i > 0 {

@@ -3,7 +3,7 @@
 use super::*;
 
 impl Node {
-    pub(super) fn render(
+    pub(in crate::data::query) fn render(
         &self,
         sql: &mut Sql,
         dialect: Dialect,
