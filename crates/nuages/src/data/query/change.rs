@@ -232,7 +232,10 @@ impl Node {
         }
     }
 
-    fn visit_local(&self, field: &mut dyn FnMut(&'static Field) -> Result<()>) -> Result<()> {
+    pub(super) fn visit_local(
+        &self,
+        field: &mut dyn FnMut(&'static Field) -> Result<()>,
+    ) -> Result<()> {
         match self {
             Self::Literal(_) => Ok(()),
             Self::InvalidColumn => Err(Error::Invalid("expression column")),

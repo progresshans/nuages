@@ -517,7 +517,7 @@ let second = top.page(&mut tx, 2, 5).await?;
 - `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 기본 조회는 `tx.project_page(lines.project(net), 1, 5)`처럼 호출해도 된다. 계산식은 저장 열을 추가하지 않는다.
 - `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
 - 결과의 정렬 항목을 먼저 적용한 뒤 원래 조회 순서를 따른다. 동률은 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. NULL은 마지막이다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
-- 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. 관계 조인과 그룹 키처럼 실제 열을 요구하는 위치에는 계산 결과를 넣지 않는다.
+- 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. [그룹 키](#계산식으로-그룹-나누기)에는 계산식을 사용할 수 있다. 관계 조인의 참조와 `top_per`의 구분 기준에는 실제 모델 열을 지정한다.
 
 ```rust
 let discount = Line::DISCOUNT.expr().null_if(0);
@@ -596,7 +596,7 @@ let rows = tx.grouped(groups, metrics).await?;
 - `order_by(total.desc())`는 DB에서 숫자로 정렬한다. 여러 지표로 순서를 지정할 수 있다. `top_per(그룹_열, n)`은 `HAVING` 이후 `ROW_NUMBER()`로 각 기준값마다 최대 n개 그룹을 골라 기준값과 순위 순으로 반환한다. 동점에서도 n개를 넘지 않는다. `limit(n)`은 전체 결과의 상한이다. `tx.grouped_page(groups, metrics, 페이지, 크기)`는 같은 제한 안에서 다음 행을 하나 더 읽어 `has_next`를 계산한다.
 - `preview_grouped`는 `grouped`에 사용할 SQL과 바인딩 수를 보여 준다. 필터 값과 제한은 매개변수로 전달하고 미리 보기에 노출하지 않는다.
 
-계산식을 집계의 입력으로 사용할 수 있다. 아래는 NULL 평점을 0으로 처리하고 각 평점에 1을 더한 뒤, 결과가 1보다 큰 행의 점수를 더하는 예다. `sum`, `avg`, `count`, `count_distinct`, `min`, `max`에 일반 열과 같은 타입 규칙을 적용한다. 식의 별칭은 집계에 이어지고 `sum().named(...)`로 바꿀 수 있다. `CASE`에서 선택되지 않은 분기의 읽기 권한도 확인한다. 그룹 키는 모델 열로 지정한다.
+계산식을 집계의 입력으로 사용할 수 있다. 아래는 NULL 평점을 0으로 처리하고 각 평점에 1을 더한 뒤, 결과가 1보다 큰 행의 점수를 더하는 예다. `sum`, `avg`, `count`, `count_distinct`, `min`, `max`에 일반 열과 같은 타입 규칙을 적용한다. 식의 별칭은 집계에 이어지고 `sum().named(...)`로 바꿀 수 있다. `CASE`에서 선택되지 않은 분기의 읽기 권한도 확인한다. 그룹 키로도 모델 열과 계산식을 함께 지정할 수 있다.
 
 ```rust
 let score = Talk::RATING.expr().coalesce(0) + 1;
@@ -606,6 +606,30 @@ let groups = talks.group_by(Talk::EVENT)
     .order_by(points.desc());
 let totals = tx.grouped(groups, points).await?;
 ```
+
+#### 계산식으로 그룹 나누기
+
+`group_by`는 모델 열, 같은 모델의 계산식 또는 둘을 섞은 튜플을 받는다. 예를 들어 공개 발표를 행사별로 나눈 뒤 평점이 5 이상인 발표와 나머지 발표를 묶는다. 각 행사에서 발표가 많은 그룹을 하나씩 고르고 동점이면 그룹 이름으로 결정한다.
+
+```rust
+let band = ValueExpr::when(
+    Talk::RATING.gte(5),
+    ValueExpr::literal("premium".to_owned()),
+    ValueExpr::literal("standard".to_owned()),
+).named("band");
+let count = Talk::ID.count();
+let groups = talks.group_by((Talk::EVENT, band.clone()))
+    .having(count.gte(1))
+    .order_by(count.desc())
+    .order_by(band.asc())
+    .top_per(Talk::EVENT, 1);
+let rows = tx.grouped(groups, count).await?;
+```
+
+- `Talk::RATING.expr().coalesce(0)`을 그룹 키로 쓰면 NULL과 0이 한 그룹이 된다. NULL을 그대로 두려면 원래 열을 지정한다. `grouped_page`도 같은 그룹과 정렬을 사용한다.
+- 계산식에 별칭을 주면 해당 키를 명시적으로 정렬할 수 있다. 별칭은 모델의 필드명·물리 열 이름이나 다른 그룹·지표의 별칭과 대소문자만 다르게 중복될 수 없다. 선택하지 않은 키의 정렬은 거부한다. 별칭 없는 계산식도 그룹 키가 되며 동점 정렬에 참여한다.
+- `top_per`의 구분 기준은 그룹 키로 지정한 모델 열이다. JSON 문서 자체로 그룹을 나눌 수 없다. 관계를 통한 조건은 원본 조회에서 지정하고 그룹 키에는 같은 모델에서 읽을 수 있는 열만 사용한다.
+- [그룹 SQL 생성](../crates/nuages/src/data/query/aggregate/group.rs)은 원래 범위를 적용한 입력 쿼리에서 계산 키에 이름을 붙인다. 그룹화와 정렬은 그 이름을 참조해 같은 매개변수를 다시 바인딩하지 않는다. [세 DB 공통 검사](../crates/nuages/tests/storage/reports/aggregates.rs)에서 키 혼합, 동점 페이지, 바인딩 수와 비공개 열 거부를 다룬다.
 
 #### 평균의 정밀도
 

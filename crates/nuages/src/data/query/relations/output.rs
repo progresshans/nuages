@@ -4,8 +4,8 @@ use super::super::{Marker, Order, ValueExpr, order_value};
 use super::*;
 use std::marker::PhantomData;
 
-/// One column, expression or tuple of result values. Grouping, joins and
-/// prefetch keys use [Selection] when they require concrete model columns.
+/// One column, expression or tuple for projections and group keys.
+/// Joins and prefetch keys use [Selection] for concrete model columns.
 pub trait Projected<M: Model>: sealed::Columns + Send + Sync {
     type Output: Send + 'static;
     #[doc(hidden)]
@@ -20,6 +20,7 @@ pub struct Outputs {
     dialect: Dialect,
     names: Vec<String>,
     slots: Vec<Slot>,
+    prefix: &'static str,
 }
 
 struct Slot {
@@ -36,21 +37,23 @@ impl Outputs {
     }
 
     fn end(&mut self, name: Option<&str>, slot: Slot) {
-        let alias = name.map_or_else(|| format!("$p{}", self.names.len()), str::to_owned);
+        let alias = name.map_or_else(
+            || format!("${}{}", self.prefix, self.names.len()),
+            str::to_owned,
+        );
         self.sql.push(" AS ").push(ident(&alias));
         self.names.push(alias);
         self.slots.push(slot);
     }
 
     fn position(&self, key: &SortKey) -> Result<usize> {
-        match key {
-            SortKey::Column(f) => self.slots.iter().position(|s| s.column == Some(*f)),
-            SortKey::Name(Some(name)) => self.names.iter().position(|s| s == name),
-            SortKey::Name(None) => None,
-        }
-        .ok_or(Error::Invalid(
-            "order by a selected column or named expression",
-        ))
+        self.slots
+            .iter()
+            .zip(&self.names)
+            .position(|(slot, alias)| key.matches(slot.column, alias))
+            .ok_or(Error::Invalid(
+                "order by a selected column or named expression",
+            ))
     }
 
     fn order<M: Model>(&mut self, query: &Query<M>, options: &Options<M>) -> Result<()> {
@@ -161,11 +164,73 @@ enum SortKey {
     Name(Option<&'static str>),
 }
 
+impl SortKey {
+    fn matches(&self, column: Option<&Field>, alias: &str) -> bool {
+        match self {
+            Self::Column(f) => column == Some(*f),
+            Self::Name(name) => *name == Some(alias),
+        }
+    }
+}
+
+/// The physical source is available only for real columns. Every key
+/// retains its projected alias for decoding, including nested tuples.
+pub(in crate::data::query) struct GroupKey {
+    pub field: Option<&'static Field>,
+    pub alias: String,
+    pub nullable: bool,
+    pub reference: String,
+}
+
+pub(in crate::data::query) fn group_keys<M: Model, K: Projected<M>>(
+    keys: &K,
+    dialect: Dialect,
+) -> Result<(Vec<GroupKey>, Option<Sql>)> {
+    let mut out = Outputs {
+        sql: db::query("WITH \"$group_input\" AS (SELECT "),
+        dialect,
+        names: vec![],
+        slots: vec![],
+        prefix: "group",
+    };
+    keys.write(&mut out)?;
+    let computed = out.slots.iter().any(|s| s.column.is_none());
+    let mut groups = Vec::with_capacity(out.slots.len());
+    for (alias, slot) in out.names.into_iter().zip(out.slots) {
+        if slot.kind == Kind::Document {
+            return Err(Error::Invalid("JSON document grouping"));
+        }
+        let source = match slot.column {
+            Some(f) if !computed => f.column,
+            _ => &alias,
+        };
+        groups.push(GroupKey {
+            reference: format!("q0.{}", ident(source)),
+            alias,
+            field: slot.column,
+            nullable: slot.nullable,
+        });
+    }
+    Ok((groups, computed.then_some(out.sql)))
+}
+
 /// An explicit order over a selected column or a named result.
 pub struct ProjectionOrder<M> {
     key: SortKey,
     desc: bool,
     marker: Marker<M>,
+}
+
+impl<M> ProjectionOrder<M> {
+    pub(in crate::data::query) fn group_position(
+        &self,
+        keys: &[GroupKey],
+    ) -> Result<(usize, bool)> {
+        keys.iter()
+            .position(|key| self.key.matches(key.field, &key.alias))
+            .map(|index| (index, self.desc))
+            .ok_or(Error::Invalid("order by a selected group key"))
+    }
 }
 
 impl<M> From<Order<M>> for ProjectionOrder<M> {
@@ -264,6 +329,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
             dialect,
             names: vec![],
             slots: vec![],
+            prefix: "p",
         };
         self.selection.write(&mut out)?;
         out.sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");

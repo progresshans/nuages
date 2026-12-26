@@ -1,8 +1,9 @@
 //! Keep group selection and ranking in SQL. Ranking is computed after
 //! HAVING; neither an input order nor a client-side sort can truncate a group.
 use super::super::{
-    Column, Compare, Dialect, Field, Kind, Model, Ordered, Page, Query, Row, Scalar, Selection,
-    Sql, Store, bind_value, db, decode_page, ident, order_term, paging, relations,
+    Column, Compare, Dialect, Model, Order, Ordered, Page, Projected, ProjectionOrder, Query, Row,
+    Scalar, Sql, Store, bind_value, db, decode_page, ident, order_value, paging, relations,
+    relations::GroupKey,
 };
 use super::{
     AggregateColumn, AggregateInput, Measure, Measures, Reduction, Term, check_binds, outputs,
@@ -11,6 +12,8 @@ use crate::{
     Error, Result,
     data::{SqlPreview, Transaction},
 };
+
+use std::collections::BTreeSet;
 
 /// Conditions on reduced groups. SQL three-valued logic applies to NULLs.
 pub struct Having<M>(Condition<M>);
@@ -36,6 +39,17 @@ impl<M> std::ops::Not for Having<M> {
     }
 }
 impl<M: Model> Having<M> {
+    fn columns(&self, columns: &mut BTreeSet<&'static str>) -> Result<()> {
+        match &self.0 {
+            Condition::Test(term, ..) | Condition::Null(term, ..) => term.columns(columns),
+            Condition::And(left, right) | Condition::Or(left, right) => {
+                left.columns(columns)?;
+                right.columns(columns)
+            }
+            Condition::Not(inner) => inner.columns(columns),
+        }
+    }
+
     fn write(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
         sql.push("(");
         match &self.0 {
@@ -69,9 +83,20 @@ impl<M: Model> Having<M> {
 
 /// Use the original numeric or scalar expression for ordering, never the
 /// textual representation used to decode a wide integer sum.
-pub struct MeasureOrder<M> {
-    term: Term<M>,
-    descending: bool,
+pub struct MeasureOrder<M>(Sort<M>);
+enum Sort<M> {
+    Metric(Term<M>, bool),
+    Key(ProjectionOrder<M>),
+}
+impl<M> From<ProjectionOrder<M>> for MeasureOrder<M> {
+    fn from(order: ProjectionOrder<M>) -> Self {
+        Self(Sort::Key(order))
+    }
+}
+impl<M> From<Order<M>> for MeasureOrder<M> {
+    fn from(order: Order<M>) -> Self {
+        Self(Sort::Key(order.into()))
+    }
 }
 
 impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, T, I> {
@@ -97,16 +122,10 @@ impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, T, I> {
         self.compare(Compare::Ne, value)
     }
     pub fn asc(&self) -> MeasureOrder<M> {
-        MeasureOrder {
-            term: self.term(),
-            descending: false,
-        }
+        MeasureOrder(Sort::Metric(self.term(), false))
     }
     pub fn desc(&self) -> MeasureOrder<M> {
-        MeasureOrder {
-            term: self.term(),
-            descending: true,
-        }
+        MeasureOrder(Sort::Metric(self.term(), true))
     }
 }
 impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, Option<T>, I> {
@@ -128,8 +147,8 @@ pub struct Grouped<'a, M, K> {
 }
 
 impl<M: Model> Query<M> {
-    /// A column or tuple of columns at the desired result grain.
-    pub fn group_by<K: Selection<M>>(&self, keys: K) -> Grouped<'_, M, K> {
+    /// A column, model-local expression or tuple at the desired result grain.
+    pub fn group_by<K: Projected<M>>(&self, keys: K) -> Grouped<'_, M, K> {
         Grouped {
             query: self,
             keys,
@@ -141,16 +160,17 @@ impl<M: Model> Query<M> {
     }
 }
 
-impl<M: Model, K: Selection<M>> Grouped<'_, M, K> {
+impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
     /// Repeated HAVING clauses are ANDed. Use .or() within a clause.
     pub fn having(mut self, condition: Having<M>) -> Self {
         self.having.push(condition);
         self
     }
 
-    /// Order by a metric, with NULL last. All group keys are final tie-breakers.
-    pub fn order_by(mut self, order: MeasureOrder<M>) -> Self {
-        self.order.push(order);
+    /// Order by a metric or selected key, with NULL last. Any remaining
+    /// group keys are final tie-breakers in projection order.
+    pub fn order_by(mut self, order: impl Into<MeasureOrder<M>>) -> Self {
+        self.order.push(order.into());
         self
     }
 
@@ -173,28 +193,45 @@ impl<M: Model, K: Selection<M>> Grouped<'_, M, K> {
         self
     }
 
-    fn order(&self, sql: &mut Sql, dialect: Dialect, keys: &[&'static Field]) -> Result<()> {
+    fn order(&self, sql: &mut Sql, dialect: Dialect, keys: &[GroupKey]) -> Result<()> {
         sql.push(" ORDER BY ");
-        for metric in &self.order {
-            let term = &metric.term;
-            let nullable = term.spec.op != Reduction::Count;
-            if dialect == Dialect::MySql && nullable {
-                sql.push("CASE WHEN ");
-                term.value(sql, 0, dialect)?;
-                sql.push(" IS NULL THEN 1 ELSE 0 END, ");
+        let mut ordered = vec![false; keys.len()];
+        let mut separator = "";
+        for MeasureOrder(item) in &self.order {
+            match item {
+                Sort::Key(order) => {
+                    let (index, desc) = order.group_position(keys)?;
+                    if ordered[index] {
+                        continue;
+                    }
+                    ordered[index] = true;
+                    let key = &keys[index];
+                    sql.push(separator);
+                    order_value(sql, dialect, &key.reference, desc, key.nullable);
+                }
+                Sort::Metric(term, descending) => {
+                    sql.push(separator);
+                    let nullable = term.spec.op != Reduction::Count;
+                    if dialect == Dialect::MySql && nullable {
+                        sql.push("CASE WHEN ");
+                        term.value(sql, 0, dialect)?;
+                        sql.push(" IS NULL THEN 1 ELSE 0 END, ");
+                    }
+                    term.value(sql, 0, dialect)?;
+                    sql.push(if *descending { " DESC" } else { " ASC" });
+                    if dialect != Dialect::MySql && nullable {
+                        sql.push(" NULLS LAST");
+                    }
+                }
             }
-            term.value(sql, 0, dialect)?;
-            sql.push(if metric.descending { " DESC" } else { " ASC" });
-            if dialect != Dialect::MySql && nullable {
-                sql.push(" NULLS LAST");
-            }
-            sql.push(", ");
+            separator = ", ";
         }
-        for (i, key) in keys.iter().enumerate() {
-            if i > 0 {
-                sql.push(", ");
+        for (key, used) in keys.iter().zip(ordered) {
+            if !used {
+                sql.push(separator);
+                order_value(sql, dialect, &key.reference, false, key.nullable);
+                separator = ", ";
             }
-            order_term(sql, dialect, 0, key, false, key.nullable)?;
         }
         Ok(())
     }
@@ -205,59 +242,95 @@ impl<M: Model, K: Selection<M>> Grouped<'_, M, K> {
         dialect: Dialect,
         measures: &A,
         window: Option<(i64, i64)>,
-    ) -> Result<GroupQuery<K::Output>> {
-        let mut keys = Vec::new();
-        self.keys.fields(&mut keys)?;
-        if keys.iter().any(|f| f.kind == Kind::Document) {
-            return Err(Error::Invalid("JSON document grouping"));
-        }
+    ) -> Result<GroupQuery> {
+        let (keys, input) = relations::group_keys::<M, K>(&self.keys, dialect)?;
         let partition = self
             .partition
-            .map(|(key, n)| {
-                (key.check)(key.field)?;
-                let i = keys
+            .map(|(column, n)| {
+                (column.check)(column.field)?;
+                let key = keys
                     .iter()
-                    .position(|f| *f == key.field)
+                    .find(|k| k.field == Some(column.field))
                     .ok_or(Error::Invalid("partition must be a group key"))?;
-                Ok::<_, Error>((key.field, i, n))
+                Ok::<_, Error>((key, n))
             })
             .transpose()?;
-        let selected = relations::select::<M, K>(self.keys, 0, "group")?;
-        let mut sql = db::query(if partition.is_some() {
+        let mut terms = Vec::new();
+        measures.terms(&mut terms);
+        // A bound expression must appear only once. Re-rendering it in
+        // GROUP BY produces new PostgreSQL parameters and a different
+        // expression. Project it in the scoped input and refer to its alias.
+        let computed = input.is_some();
+        let mut sql = if let Some(mut sql) = input {
+            let mut columns = BTreeSet::new();
+            for term in &terms {
+                term.columns(&mut columns)?;
+            }
+            for condition in &self.having {
+                condition.columns(&mut columns)?;
+            }
+            for MeasureOrder(order) in &self.order {
+                if let Sort::Metric(term, _) = order {
+                    term.columns(&mut columns)?;
+                }
+            }
+            for column in columns {
+                sql.push(", q0.").push(ident(column));
+            }
+            sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
+            query.predicates(&mut sql, dialect)?;
+            sql.push(") ");
+            sql
+        } else {
+            db::query("")
+        };
+        sql.push(if partition.is_some() {
             "SELECT * FROM (SELECT "
         } else {
             "SELECT "
         });
-        sql.push(selected.sql.clone()).push(", ");
-        let names = outputs(&mut sql, measures, dialect)?;
-        if let Some((key, _, _)) = partition {
-            sql.push(format!(
-                ", ROW_NUMBER() OVER (PARTITION BY q0.{}",
-                ident(key.column)
-            ));
+        for key in &keys {
+            sql.push(&key.reference)
+                .push(" AS ")
+                .push(ident(&key.alias))
+                .push(", ");
+        }
+        let names = outputs(
+            &mut sql,
+            &terms,
+            dialect,
+            keys.iter().map(|k| k.alias.to_ascii_lowercase()),
+        )?;
+        if let Some((key, _)) = partition {
+            sql.push(", ROW_NUMBER() OVER (PARTITION BY ")
+                .push(&key.reference);
             self.order(&mut sql, dialect, &keys)?;
             sql.push(") AS \"$position\"");
         }
-        sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
-        query.predicates(&mut sql, dialect)?;
+        if computed {
+            sql.push(" FROM \"$group_input\" AS q0");
+        } else {
+            sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
+            query.predicates(&mut sql, dialect)?;
+        }
         let columns = keys
             .iter()
-            .map(|f| format!("q0.{}", ident(f.column)))
+            .map(|k| k.reference.as_str())
             .collect::<Vec<_>>();
         sql.push(" GROUP BY ").push(columns.join(", "));
         for (i, condition) in self.having.iter().enumerate() {
             sql.push(if i == 0 { " HAVING " } else { " AND " });
             condition.write(&mut sql, dialect)?;
         }
-        if let Some((field, index, count)) = partition {
-            let key = ident(&format!("$group{index}"));
+        if let Some((key, count)) = partition {
+            let alias = ident(&key.alias);
             sql.push(") AS ranked WHERE \"$position\" <= ")
                 .push_bind(i64::from(count))
                 .push(" ORDER BY ");
-            if field.nullable {
-                sql.push(format!("CASE WHEN {key} IS NULL THEN 1 ELSE 0 END, "));
+            if key.nullable {
+                sql.push(format!("CASE WHEN {alias} IS NULL THEN 1 ELSE 0 END, "));
             }
-            sql.push(key).push(", \"$position\"");
+            sql.push(alias).push(", \"$position\"");
         } else {
             self.order(&mut sql, dialect, &keys)?;
         }
@@ -280,21 +353,21 @@ impl<M: Model, K: Selection<M>> Grouped<'_, M, K> {
         check_binds(&sql, dialect)?;
         Ok(GroupQuery {
             sql,
-            selected,
+            key_names: keys.into_iter().map(|key| key.alias).collect(),
             names,
         })
     }
 }
 
-struct GroupQuery<K> {
+struct GroupQuery {
     sql: Sql,
-    selected: relations::Selected<K>,
+    key_names: Vec<String>,
     names: Vec<String>,
 }
 
 impl Transaction {
     /// Inspect the exact scoped, bound query used by [Self::grouped].
-    pub fn preview_grouped<M: Model, K: Selection<M>, A: Measures<M>>(
+    pub fn preview_grouped<M: Model, K: Projected<M>, A: Measures<M>>(
         &mut self,
         group: &Grouped<'_, M, K>,
         measures: &A,
@@ -309,7 +382,7 @@ impl Transaction {
     }
 
     /// Reduce matching rows at the selected key grain in one SQL statement.
-    pub async fn grouped<M: Model, K: Selection<M>, A: Measures<M>>(
+    pub async fn grouped<M: Model, K: Projected<M>, A: Measures<M>>(
         &mut self,
         group: Grouped<'_, M, K>,
         measures: A,
@@ -318,7 +391,7 @@ impl Transaction {
         let conn = self.connection_mut();
         let GroupQuery {
             sql,
-            selected,
+            key_names,
             names,
         } = group.compile(&query, conn.dialect(), &measures, None)?;
         sql.fetch_all(conn)
@@ -327,7 +400,7 @@ impl Transaction {
             .map(|row| {
                 let row = Row(row);
                 Ok((
-                    selected.read(&row)?,
+                    K::decode(&row, &mut key_names.iter())?,
                     measures.decode(&row, &mut names.iter())?,
                 ))
             })
@@ -335,7 +408,7 @@ impl Transaction {
     }
 
     /// Page reduced groups with one lookahead row, after HAVING and top_per.
-    pub async fn grouped_page<M: Model, K: Selection<M>, A: Measures<M>>(
+    pub async fn grouped_page<M: Model, K: Projected<M>, A: Measures<M>>(
         &mut self,
         group: Grouped<'_, M, K>,
         measures: A,
@@ -346,7 +419,7 @@ impl Transaction {
         let conn = self.connection_mut();
         let GroupQuery {
             sql,
-            selected,
+            key_names,
             names,
         } = group.compile(
             &query,
@@ -357,7 +430,7 @@ impl Transaction {
         let rows = sql.fetch_all(conn).await?;
         decode_page(rows, number, size, |row| {
             Ok((
-                selected.read(row)?,
+                K::decode(row, &mut key_names.iter())?,
                 measures.decode(row, &mut names.iter())?,
             ))
         })

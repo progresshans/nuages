@@ -130,6 +130,29 @@ impl Spec {
 }
 
 impl<M: Model> Term<M> {
+    // A computed grouping key adds one inner SELECT. Carry only columns
+    // required by the outer reductions, including filters and CASE arms.
+    fn columns(&self, columns: &mut BTreeSet<&'static str>) -> Result<()> {
+        let mut collect = |f: &'static Field| {
+            readable::<M>(f)?;
+            columns.insert(f.column);
+            Ok(())
+        };
+        match &self.input.source {
+            Source::Column(c) => collect(c.field)?,
+            Source::Expression(node, _) => node.visit_local(&mut collect)?,
+        }
+        if let Some(condition) = &self.input.filter {
+            condition.0.visit_local(&mut collect)?;
+        }
+        // The scalar overflow branch may reference the row key to keep
+        // constant folding from evaluating an unselected failure branch.
+        if matches!(self.input.source, Source::Expression(..)) || self.input.filter.is_some() {
+            columns.insert("id");
+        }
+        Ok(())
+    }
+
     fn reduction(
         &self,
         sql: &mut Sql,
@@ -387,15 +410,14 @@ metrics!(A:0,B:1,C:2,D:3);
 metrics!(A:0,B:1,C:2,D:3,E:4);
 metrics!(A:0,B:1,C:2,D:3,E:4,F:5);
 
-fn outputs<M: Model, A: Measures<M>>(
+fn outputs<M: Model>(
     sql: &mut Sql,
-    measures: &A,
+    terms: &[Term<M>],
     dialect: Dialect,
+    reserved: impl Iterator<Item = String>,
 ) -> Result<Vec<String>> {
-    let mut terms = Vec::new();
-    measures.terms(&mut terms);
     let mut aliases = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = reserved.collect::<BTreeSet<_>>();
     for (i, term) in terms.iter().enumerate() {
         let alias = term.spec.name(i)?;
         if !seen.insert(alias.to_ascii_lowercase()) {
@@ -429,7 +451,9 @@ impl Transaction {
         let conn = self.connection_mut();
         let dialect = conn.dialect();
         let mut sql = db::query("SELECT ");
-        let names = outputs(&mut sql, &measures, dialect)?;
+        let mut terms = Vec::new();
+        measures.terms(&mut terms);
+        let names = outputs(&mut sql, &terms, dialect, std::iter::empty())?;
         sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
         query.predicates(&mut sql, dialect)?;
         check_binds(&sql, dialect)?;
