@@ -8,7 +8,9 @@ pub use correlate::{Annotations, Correlated};
 mod subqueries;
 pub use subqueries::{ScalarSubquery, Subquery};
 mod window;
-pub use window::{Ranked, Ranking, Window};
+pub use window::{
+    Ranked, Ranking, Rows, Window, WindowExpr, WindowFunctions, WindowRow, WindowRows,
+};
 mod aggregate;
 pub use aggregate::{Average, Grouped, Having, Measure, MeasureOrder, Measures, Summable};
 mod relations;

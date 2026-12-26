@@ -37,7 +37,8 @@ pub use query::JsonLookup;
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,
     Grouped, Having, JoinedQuery, Measure, MeasureOrder, Measures, Order, Ordered, Page,
-    Projection, Query, Ranked, Ranking, RelatedPage, Selection, Summable, ValueExpr, Window,
+    Projection, Query, Ranked, Ranking, RelatedPage, Rows, Selection, Summable, ValueExpr, Window,
+    WindowExpr, WindowFunctions, WindowRow, WindowRows,
 };
 pub use query::{Projected, ProjectionOrder, ProjectionRows};
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};

@@ -3,6 +3,7 @@ use nuages::prelude::*;
 
 mod aggregates;
 mod subqueries;
+mod windows;
 
 #[derive(Model)]
 #[model(name = "reports.Team", table = "report_team")]
@@ -221,6 +222,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let checked = Query::new(Attendance::CHECKED_IN.eq(true));
     let expensive = visible.clone().order_by(Talk::PRICE.desc());
     subqueries::reads(&mut tx, &events, &expensive, &checked, jazz, blues).await?;
+    windows::exercise(&mut tx, &expensive, jazz, blues).await?;
     let metrics = (
         checked.related_measure(Attendance::EVENT, Attendance::ID.count()),
         visible.related_measure(Talk::EVENT, Talk::PRICE.sum()),
@@ -356,6 +358,15 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     assert!(!tx.exists(&any_talk).await?);
     // The exact same bounded plan binds to the current transaction.
     assert!(tx.all(&second_event).await?.is_empty());
+    assert!(
+        expensive
+            .project(Talk::TITLE)
+            .window_by(Talk::EVENT, Talk::PRICE.sum().over(Rows::running()))
+            .page(&mut tx, 1, 3)
+            .await?
+            .items
+            .is_empty()
+    );
     assert!(
         tx.annotate_page(select, metrics, 1, 2)
             .await?
