@@ -36,7 +36,7 @@ Run with cargo run -- <command> in the project root.
       Set a verified recovery address for an existing local account.
   jobs       Deliver ready local notifications.
   tasks run | worker                 Drain ready work once or poll continuously
-  tasks list | history <id>          Inspect task states or one task's changes
+  tasks list [filters] | history <id>   Inspect task states. See tasks list --help
   tasks stop|replay <id> <generation>
   tasks resolve <id> <generation> delivered|not-delivered
       Resolve only after checking the provider's receipt for the task ID.
@@ -209,6 +209,10 @@ pub(crate) fn run(app: App) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let args: Vec<_> = argv.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["tasks", "list", "--help" | "-h"] => {
+            println!("{}", crate::tasks::LIST_HELP);
+            return Ok(());
+        }
         ["app", values @ ..] => return extensions::run(app, values),
         [name, ..] if app.registry.extensions.contains(name) => {
             return extensions::run(app, &args);

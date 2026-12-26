@@ -48,7 +48,11 @@ Nuages — create and run a Rust web application
       Set a verified recovery address for an existing local account.
   nuages jobs                      Process local notifications
   nuages tasks run | worker         Drain due tasks once or poll continuously
-  nuages tasks list | history <id>  Inspect tasks or one task's changes
+  nuages tasks list [--state queued|running|done|stopped|unknown]
+      [--since <RFC3339>] [--until <RFC3339>] [--request-id <32 hex digits>]
+      [--limit <positive rows>] [--after <cursor>]
+      Options select one JSON page. Bare list keeps JSON Lines.
+  nuages tasks history <id>         Inspect one task's changes
   nuages tasks stop|replay <id> <generation>
   nuages tasks resolve <id> <generation> delivered|not-delivered
   nuages cleanup                   Clean up local files

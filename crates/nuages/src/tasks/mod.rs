@@ -3,6 +3,7 @@
 //! Use [crate::data::Transaction::after_commit] for disposable local callbacks.
 mod cli;
 mod context;
+mod listing;
 mod queue;
 mod schedule;
 #[cfg(all(test, feature = "sqlite"))]
@@ -15,8 +16,10 @@ use crate::{App, Application, Date, Error, ObjectId, Result, UtcDateTime, app::R
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use cli::LIST_HELP;
 pub(crate) use context::ResourceReader;
 pub use context::TaskContext;
+pub use listing::{TaskQuery, TaskSummary};
 pub use queue::{Backlog, Resolution, State, TaskRecord, Transition};
 pub use schedule::{Missed, Schedule};
 

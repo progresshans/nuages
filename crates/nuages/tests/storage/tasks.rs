@@ -3,7 +3,7 @@ use nuages::{
     prelude::*,
     tasks::{
         Missed, Outcome, Resolution, Retry, Schedule, State, Task, TaskContext, TaskInput, TaskKey,
-        Tasks,
+        TaskQuery, Tasks,
     },
 };
 use serde_json::json;
@@ -216,9 +216,15 @@ async fn service(app: &Application, actor: &Actor, company: UuidKey<Company>) ->
         Some(&app.audit_key(Company::NAME, company).await?[0].request_id)
     );
     let mut cmd = app.command(key).await?;
+    let repeated = cmd.request_id().to_owned();
     assert_eq!(cmd.enqueue(PROCESS, company, 1).await?, id);
     cmd.commit().await?;
     assert_eq!(tasks.list().await?.len(), 1);
+    // A duplicate publication remains correlated with the original request.
+    let other = tasks
+        .page(TaskQuery::default().request_id(&repeated), 1)
+        .await?;
+    assert!(other.items.is_empty() && other.next.is_none());
     Ok(id)
 }
 
@@ -238,9 +244,18 @@ async fn reconcile(app: &Application, actor: &Actor, company: UuidKey<Company>) 
     assert!(tasks.run_one().await?);
     let uncertain = tasks.get(&id).await?;
     assert_eq!(uncertain.state, State::Unknown);
+    let filter = TaskQuery::default()
+        .state(State::Unknown)
+        .request_id(uncertain.request_id.as_deref().unwrap());
+    let pending = tasks.page(filter, 1).await?;
+    assert_eq!(pending.items.len(), 1);
+    assert_eq!(pending.items[0].id, id);
+    assert_eq!(pending.items[0].version, REVIEW.version);
+    assert!(pending.next.is_none());
     assert!(tasks.replay(&uncertain).await.is_err());
     assert!(!tasks.run_one().await?);
     tasks.resolve(&uncertain, Resolution::NotDelivered).await?;
+    assert!(tasks.page(filter, 1).await?.items.is_empty());
     tasks.replay(&tasks.get(&id).await?).await?;
     assert!(tasks.run_one().await?);
     assert!(matches!(
@@ -407,7 +422,17 @@ async fn run(url: Option<String>) -> Result<()> {
     assert_eq!((pending.queued, pending.due), (1, 1));
     assert!(pending.oldest_due_secs.is_some());
     assert!(!other.tasks().run_one().await?);
-    assert_eq!(other.tasks().get(&id).await?.attempts, 0);
+    let old = other.tasks().get(&id).await?;
+    assert_eq!(old.attempts, 0);
+    let query = TaskQuery::default()
+        .state(State::Queued)
+        .request_id(old.request_id.as_deref().unwrap());
+    let page = other.tasks().page(query, 1).await?;
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, id);
+    assert_eq!(page.items[0].version, PROCESS.version);
+    assert_eq!(page.items[0].generation, 0);
+    assert!(page.next.is_none());
     let app = project.start().await?;
     let peer = project.start().await?;
     let (a, b) = (app.tasks(), peer.tasks());
@@ -416,6 +441,7 @@ async fn run(url: Option<String>) -> Result<()> {
     resource(&app, &actor, &password, company).await?;
     daily_schedule(&a, &b, &other.tasks()).await?;
     standalone_jobs(&a, &b).await?;
+    inspect(&a).await?;
     other.close().await;
     peer.close().await;
     app.close().await;
@@ -473,6 +499,60 @@ async fn standalone_jobs(a: &Tasks, b: &Tasks) -> Result<()> {
     assert_eq!((pending.queued, pending.due), (1, 0));
     assert!(pending.oldest_due_secs.is_none());
     assert!(!b.run_one().await?);
+    Ok(())
+}
+
+async fn inspect(tasks: &Tasks) -> Result<()> {
+    let expected = tasks.list().await?;
+    assert!(expected.len() > 2);
+    let mut next: Option<String> = None;
+    let mut ids = vec![];
+    loop {
+        let mut query = TaskQuery::default();
+        if let Some(token) = next.as_deref() {
+            query = query.after(token);
+            assert!(tasks.page(query.state(State::Done), 2).await.is_err());
+        }
+        let page = tasks.page(query, 2).await?;
+        assert!(!page.items.is_empty() && page.items.len() <= 2);
+        let encoded = serde_json::to_string(&page.items)?;
+        assert!(!encoded.contains("archive-") && !encoded.contains("delivery_company"));
+        assert!(!encoded.contains("input") && !encoded.contains("task_operator"));
+        ids.extend(page.items.into_iter().map(|r| r.id));
+        next = page.next;
+        if next.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        ids,
+        expected.iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+    );
+
+    // Whole-second DB times are filtered with a half-open creation interval.
+    // A scheduled job created now must not be filtered by its future ready_at.
+    let queued = expected.iter().find(|r| r.state == State::Queued).unwrap();
+    let instant = |extra: i64| -> Result<UtcDateTime> {
+        jiff::Timestamp::from_microsecond(queued.created_at * 1_000_000 + extra)
+            .unwrap()
+            .to_string()
+            .parse()
+    };
+    let start = instant(0)?;
+    let end = instant(1)?;
+    let query = TaskQuery::default().state(State::Queued);
+    let page = tasks.page(query.since(start).until(end), 1).await?;
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, queued.id);
+    assert_eq!(page.items[0].created_at, queued.created_at);
+    assert_eq!(page.items[0].ready_at, 4102444801);
+    assert!(page.items[0].request_id.is_none());
+    assert!(tasks.page(query.until(start), 1).await?.items.is_empty());
+    assert!(tasks.page(query.since(end), 1).await?.items.is_empty());
+    assert!(tasks.page(query.since(end).until(start), 1).await.is_err());
+    assert!(tasks.page(query.after("bad"), 1).await.is_err());
+    assert!(tasks.page(query.request_id("bad"), 1).await.is_err());
+    assert!(tasks.page(query, 0).await.is_err());
     Ok(())
 }
 
