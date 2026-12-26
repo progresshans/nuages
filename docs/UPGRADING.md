@@ -152,6 +152,10 @@ Board의 기존 `.notify(...)`와 `nuages jobs`, 대표 이미지·개발용 복
 
 전역 관리 홈의 `permissions/`와 쓰기 가능 관리자 상세의 `delete/`가 기존 주소와 겹치지 않는지 `check`로 확인한다. [직원별 권한과 기존 그룹의 구분](SECURITY.md#직원별-권한을-지정하는-방법)에 따라 개인 설정용 접두사 `@nuages/staff/`와 기존 `editors` 그룹의 사용처를 검토한다.
 
+- 기본 Board는 기존 글과 계정으로 관리 홈과 이력을 제공한다. [댓글 예제](../examples/board/README.md)와 [Supply](../examples/supply/README.md)는 `desk_notice`, [Agenda](../examples/agenda/README.md)는 `agenda_profile`을 추가한다. 각 앱의 작업 디렉터리에서 `migrations make`, `migrations plan`으로 해당 앱의 변경만 검토한 뒤 `migrations apply`를 실행한다. 프레임워크를 갱신하는 모든 프로젝트에 이 예제 테이블이 설치되는 것은 아니다.
+- 상세 템플릿에서 표시 데이터는 `record`, 동작 주소는 `links`, 항목 목록은 `records`를 사용한다. 기존 `article`과 `items`도 유지한다. [표시 데이터 이전](MODELS.md#데이터와-화면-조작을-구분하는-템플릿) · [도서 상세 예제](../examples/books/detail.html)
+- 새 앱 명령은 [모듈](API.md#모듈과-관리-명령)에 등록한다. 기존 Agenda의 `invite`, `viewer`는 바로 호출할 수도 있다. `csv`는 필요할 때만 켠다. [React 생성물](../examples/react/README.md#openapi에서-클라이언트-생성하기)을 갱신할 때는 배포할 언어 구성과 노출 필드를 확인한다.
+
 ## P15 화면을 추가하는 앱
 
 - 먼저 `check`를 실행한다. `App::model`로 명시한 모델이 리소스나 감사 규칙과도 연결되어 있으면 직접 저장 접근이 제한된다는 안내가 나온다. 코드에서는 기동 전 `project.has_direct_access::<Item>()`으로 확인할 수 있다. `false`는 등록하지 않은 모델에도 해당한다.

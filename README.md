@@ -12,9 +12,11 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p15-소비-앱과-공개-api) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p16-관리자와-소비-앱) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p15-화면을-추가하는-앱) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p16-관리자를-추가하는-앱) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+
+**직원 권한과 변경 이력** · [기본 CRUD 설정](docs/API.md#직원-전용-crud로-시작하기)으로 조회·추가·수정·삭제를 따로 허용하고 [관리 홈](docs/WEB.md#여러-모델을-묶는-관리-홈)에서 업무별 화면을 연결한다. [Desk Kit](examples/desk-kit/README.md)는 Board 댓글 앱과 Supply가 공유하는 직원 공지 예제다. 같은 모듈이 관리자와 JSON API, 공지 현황, 프랑스어 번역과 집계 명령을 등록한다.
 
 **같은 모델을 여러 화면에서 사용하기** · [폼과 API에 모델 필드 재사용](docs/MODELS.md#모델-필드를-폼과-직접-만든-api에서-재사용하기) · [관계의 ID 입력과 중첩 응답](docs/MODELS.md#관계-키를-입력하고-중첩-객체로-읽기) · [이름 있는 경로와 목록 필터](docs/WEB.md#자동-목록의-링크와-필터-이름) · [권한을 적용한 보고서 조회](docs/API.md#등록한-리소스를-보고서에서-읽기)
 
@@ -45,7 +47,7 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 
 1. [게시판](http://127.0.0.1:18787/)에서 가입하고 로그인한 뒤 초안을 쓴다. [내 글](http://127.0.0.1:18787/api/mine/)과 [공개 카드](http://127.0.0.1:18787/api/cards/)의 차이를 확인한다.
 2. 승인용 계정 `reviewer`를 따로 가입시킨다. 새 터미널에서 생성한 앱 디렉터리로 이동해 `cargo run -- manage staff reviewer board.publish`를 실행한다. 해당 계정을 직원으로 등록하고 `editors` 그룹 전체에 게시 권한을 준다.
-3. `reviewer`로 다시 로그인하고 [관리 화면](http://127.0.0.1:18787/admin/articles/)에서 초안을 승인한다. 로그아웃한 뒤 [게시글 API](http://127.0.0.1:18787/api/articles/)를 열면 승인된 글만 보이고 검토 메모는 보이지 않는다.
+3. `reviewer`로 다시 로그인하고 [관리 홈](http://127.0.0.1:18787/admin/)에서 글 목록을 열고 초안을 승인한다. 글 상세에서 변경 이력을 확인한다. 로그아웃한 뒤 [게시글 API](http://127.0.0.1:18787/api/articles/)를 열면 승인된 글만 보이고 검토 메모는 보이지 않는다.
 
 일상적인 수정은 앱 디렉터리에서 `nuages run`으로 시작한다. 기본 주소는 `127.0.0.1:8000`이다. 위 주소를 유지하려면 같은 `NUAGES_BIND`를 사용한다. 원격 DB나 Node.js 없이 실행된다. [CLI와 데이터 변경](docs/API.md) · [선택형 React 예제](examples/react/README.md)
 

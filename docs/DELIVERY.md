@@ -9,6 +9,9 @@
 | 변경 | 예시 |
 | --- | --- |
 | 기존 Board에 댓글 추가 | `cargo test --locked -p board --test flows discussion::`으로 글과 계정 이력을 이어서 쓰고 공개·숨김·복원을 대조한다. |
+| 관리자와 직원 권한 | `cargo test --locked -p nuages --test storage admin::staff::`로 역할별 실제 읽기와 변경을 확인한다. 계정 권한 저장과 조직 경계, 이력 SQL의 서버 차이가 있으면 `./db verify sqlite pg mysql --queries`로 한 번에 실행한다. |
+| 공용 앱 모듈·번역 | `cargo test --locked -p board -p supply --features board/french,supply/french --test flows --test restock -- discussion:: catalog_restock_`로 두 호스트를 묶는다. 한 앱만 바꾸면 그 앱의 경로만 선택한다. |
+| 폼·전송·프로필 | 폼은 `forms::`, HTTP는 `http_contract::middleware::`로 기존 storage 실행 파일에서 선택한다. Agenda의 프로필은 `cargo test --locked -p agenda --test agenda account_profile_`을 사용한다. |
 | 공개 카탈로그·발주·재고 현황 | `cargo test --locked -p supply --test restock`으로 직원과 비회원의 범위를 한 설치에서 비교한다. |
 | 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 [변경한 기능](LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)만 `./db verify mysql --migrations=keys`처럼 선택 |
 | 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
@@ -78,6 +81,8 @@ P0의 첫 통합에서 Board와 저장 사례를 각각 한 실행 파일의 모
 각 작업은 변경한 동작과 소유 파일, 실행한 검사, 합칠 때만 확인할 부분을 간단히 전달한다. 기존 PR 설명이나 작업 대화를 활용한다. 별도 상태 파일·감사 일지·사전 설계 승인 절차를 만들지 않는다.
 
 ### P15 이후 소비 앱과 함께 작업할 때
+P16에서 공용 기능을 확인할 때는 호스트가 실제 쓰는 구성을 우선한다. 관리 홈·사용자별 권한과 이력, 입력과 번역, 모듈·CLI, 전송과 클라이언트는 독립적으로 구현할 수 있다. 권한 처리와 화면을 합칠 때는 실제 링크와 직접 제출을 함께 확인한다. 한국어·영어에 프랑스어를 더한 경우처럼 명세가 달라지는 선택 기능은 고정 생성물 비교와 런타임 호환성 검사를 구분한다. 모든 언어·계정·DB 조합을 필수 빌드로 만들지 않는다.
+
 
 | 병렬 작업 | 독립적으로 완성하는 부분 | 함께 확인할 시점 |
 | --- | --- | --- |
