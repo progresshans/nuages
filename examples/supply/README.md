@@ -65,9 +65,9 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 "$SUPPLY" migrations plan
 ```
 
-생성된 변경에서 `code`가 `sku`로 바뀌는지와 추가 모듈·발주 테이블 등 모든 변경을 확인한다. 이전 실행 파일을 멈추고 백업을 준비한 뒤 `"$SUPPLY" migrations apply`와 `"$SUPPLY" migrations status`를 실행한다. [v3 열 이름 변경과 복구](../../docs/DATABASES.md#일반-열-이름-변경)
+생성된 변경에서 `code`가 `sku`로 바뀌고 기존 발주가 참조하는 상품 ID는 그대로인지 확인한다. 함께 추가하는 모듈도 검토한다. 이전 실행 파일을 멈추고 백업을 준비한 뒤 `"$SUPPLY" migrations apply`와 `"$SUPPLY" migrations status`를 실행한다. [v3 열 이름 변경과 복구](../../docs/DATABASES.md#일반-열-이름-변경)
 
-저장소 루트의 `cargo test --locked -p supply --test restock rename::`은 별도 임시 디렉터리에 이전 앱으로 직원을 만들고 재고를 등록한 뒤 실제 Supply 명령으로 이전한다. 기존 카탈로그 응답, 직원 로그인과 수량·버전, 중복 품번 거부와 다음 상품 ID를 확인한다.
+저장소 루트의 `cargo test --locked -p supply --test restock rename::`은 별도 임시 디렉터리에서 이전 앱으로 직원과 상품 두 개를 만들고 두 번째 상품을 발주한 뒤 실제 Supply 명령으로 이전한다. 발주가 같은 상품 ID와 품번을 가리키고 기존 신청 기록에 승인 감사가 이어지는지 확인한다. 공개 카탈로그에는 발주 정보가 노출되지 않으며 삭제 권한이 있는 직원도 발주가 참조하는 상품은 삭제할 수 없다. 기존 수량·버전과 중복 품번 거부, 다음 상품 ID도 확인한다.
 
 ## 두 버전의 카탈로그 사용하기
 
