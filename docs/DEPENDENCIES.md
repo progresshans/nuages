@@ -82,6 +82,10 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 
 기존 잠금 버전을 유지하면서 [Cargo.lock](../Cargo.lock)에 외부 패키지 33개가 추가됐다. 새로 빌드하는 환경에서는 초기 컴파일 비용이 든다. `jsonschema` 0.67 계열은 MIT이고 패키지 메타데이터에 Rust 1.85를 명시한다. 새 항목의 라이선스 표기는 MIT, Apache-2.0, 두 조건 중 선택, MIT-0, Unlicense 또는 MIT를 포함한다. 이 기록은 메타데이터 확인 범위다. 배포 시 해당 선택의 고지를 다시 확인한다.
 
+## P16 선택형 CSV 응답
+
+`csv` 기능을 선택한 앱은 [csv 1.4.0](https://docs.rs/csv/1.4.0/csv/)과 `csv-core 0.1.13`으로 행을 인코딩한다. 두 패키지의 라이선스 표기는 Unlicense/MIT다. [Supply 예제](../examples/supply/README.md#재고-현황-내려받기)는 이미 허용된 열과 행만 전달하고 스프레드시트에 표시할 값을 앱에서 정한다. 일반 바이트 전송과 JSON은 이 기능을 요구하지 않는다.
+
 ## 검사 범위와 갱신 방법
 
 아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.
