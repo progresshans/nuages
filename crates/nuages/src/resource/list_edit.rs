@@ -153,9 +153,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
-    pub(super) fn list_editable(&self, actor: Option<&Actor>, row: Option<&M>) -> bool {
-        let (Some(admin), Some(actor), Some(version)) = (&self.admin, actor, Self::revision())
-        else {
+    pub(super) fn list_editable(
+        &self,
+        actor: &Actor,
+        row: Option<&M>,
+        mask: &super::FieldAccess<M>,
+    ) -> bool {
+        let (Some(admin), Some(version)) = (&self.admin, Self::revision()) else {
             return false;
         };
         if admin.list_edit.is_empty()
@@ -164,7 +168,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             return false;
         }
-        let mask = Self::access(Some(actor), row);
         mask.permits(version)
             && admin.list_edit.iter().any(|f| mask.permits_input(f, false))
             && admin
@@ -194,7 +197,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .await?
             .ok_or(Error::Forbidden)?;
         let actor = ctx.require_user()?;
-        if !self.list_editable(Some(actor), None) {
+        if !self.list_editable(actor, None, &M::fields(Some(actor))) {
             return Err(Error::Forbidden);
         }
         let (query, filters) = self.filtered(ctx, true)?;
@@ -218,10 +221,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut rows = Vec::new();
         for item in visible.items {
             let row = &item.row;
-            if !self.list_editable(Some(actor), Some(row)) {
+            if !self.list_editable(actor, Some(row), &item.access) {
                 continue;
             }
-            let mut fields = self.form_fields(actor, Some(row));
+            let mut fields = self.form_fields_with(actor, Some(row), &item.access);
             fields.retain(|input| columns.iter().any(|f| input["name"] == self.rules.name(f)));
             for field in &mut fields {
                 // Do not interpret a missing checkbox as a request to clear
@@ -235,7 +238,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 id: row.id().object_id(),
                 version: row.revision().ok_or(Error::Internal)?,
                 caption: caption
-                    .filter(|f| Self::access(Some(actor), Some(row)).permits(f))
+                    .filter(|f| item.access.permits(f))
                     .map(|field| row.value(field)),
                 fields,
             });

@@ -33,11 +33,11 @@ impl Policy for Request {
         }
         mask
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.accepted {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.accepted {
             fields.hide(Self::NOTE);
         }
-    }
+    });
     fn can_admin(actor: &Actor) -> bool {
         actor.is_staff()
     }

@@ -349,12 +349,22 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 // SQLite emits query events on its worker thread. Count only this fixture's
 // queries, without storing statements or parameters from concurrent tests.
 static CALLS: AtomicUsize = AtomicUsize::new(0);
-struct Observe;
+#[derive(Default)]
+struct Observe {
+    offers: bool,
+    returned: u64,
+}
 impl tracing::field::Visit for Observe {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "rows_returned" {
+            self.returned = value;
+        }
+    }
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         if field.name() != "db.statement" {
             return;
         }
+        self.offers = value.contains("list_offer");
         super::nested_reads::observe(value);
         if ["rel_show", "rel_speaker", "rel_ticket", "rel_appearance"]
             .iter()
@@ -370,7 +380,11 @@ struct Queries;
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Queries {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         if event.metadata().target() == "sqlx::query" {
-            event.record(&mut Observe);
+            let mut event_data = Observe::default();
+            event.record(&mut event_data);
+            if event_data.offers {
+                super::listing::observe(event_data.returned);
+            }
         }
     }
 }

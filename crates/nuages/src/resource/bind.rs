@@ -329,7 +329,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     pub(super) fn form_fields(&self, actor: &Actor, row: Option<&M>) -> Vec<Value> {
-        let mask = Self::access(Some(actor), row);
+        self.form_fields_with(actor, row, &Self::access(Some(actor), row))
+    }
+
+    pub(super) fn form_fields_with(
+        &self,
+        actor: &Actor,
+        row: Option<&M>,
+        mask: &super::FieldAccess<M>,
+    ) -> Vec<Value> {
         let create = row.is_none();
         M::FIELDS
             .iter()

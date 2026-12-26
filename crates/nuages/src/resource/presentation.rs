@@ -149,10 +149,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let query = self
                 .query(ctx.actor())?
                 .filter(Filter::eq(flag, json!(false))?);
-            layout["draft_count"] = query
-                .permitted_count(db, |row| Self::access(ctx.actor(), Some(row)).permits(flag))
-                .await?
-                .into();
+            // present_listing only returns actor-visible filters.
+            let count = if M::ROW_ACCESS.is_none() {
+                query.count(db).await?
+            } else {
+                query
+                    .permitted_count(db, |row| Self::access(ctx.actor(), Some(row)).permits(flag))
+                    .await?
+            };
+            layout["draft_count"] = count.into();
         }
         Ok(())
     }

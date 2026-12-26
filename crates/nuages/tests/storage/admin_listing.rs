@@ -3,6 +3,9 @@
 use super::{Member, Office, manager};
 use nuages::{Client, prelude::*};
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+static DECISIONS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Model)]
 #[model(name = "district.Session", table = "district_session", scope = office)]
@@ -60,12 +63,13 @@ impl Policy for Session {
         }
         fields
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.title.starts_with("Locked") {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        DECISIONS.fetch_add(1, Relaxed);
+        if row.title.starts_with("Locked") {
             fields.hide(Self::ROOM);
             fields.hide(Self::SEATS);
         }
-    }
+    });
 }
 
 const API: &str = "/api/places/{org}/sessions/";
@@ -204,7 +208,11 @@ pub(super) async fn exercise(
     }
     let search = "q=Signal%25_%26";
     for (number, title) in [(1, "Studio"), (2, "Locked Signal"), (3, "Balcony")] {
+        DECISIONS.store(0, Relaxed);
         let html = page(user, &format!("{desk}?{search}&page={number}")).await?;
+        // One hidden prefix, visible items and one lookahead (hidden at the end).
+        // HTML, revision controls and the list editor reuse the same mask.
+        assert_eq!(DECISIONS.load(Relaxed), number + 2);
         assert!(rows(&html).contains(title));
         assert_eq!(html.contains("rel=\"next\""), number < 3);
     }

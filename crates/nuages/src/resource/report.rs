@@ -123,15 +123,12 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
             .resource
             .one_matching(self.tx.connection_mut(), actor, &selected.query, id)
             .await?;
-        if !selected.inputs.is_empty()
-            && !selected.inputs.permits(
-                &item.row,
-                &Resource::<M, Site>::access(actor, Some(&item.row)),
-            )
+        if selected.inputs.needs_row_check::<M, Site>()
+            && !selected.inputs.permits(&item.row, &item.access)
         {
             return Err(Error::NotFound);
         }
-        Ok(item.select(&self.resource, actor, selected.columns.as_deref()))
+        Ok(item.select(&self.resource, selected.columns.as_deref()))
     }
 
     /// Same ordering, page size, field visibility and envelope as the list.
@@ -148,7 +145,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
                 number,
             )
             .await?;
-        Ok(rows.project(&self.resource, actor, selected.columns.as_deref()))
+        Ok(rows.project(&self.resource, selected.columns.as_deref()))
     }
 
     /// Count visible matches. If a row policy can hide a filtered column,
@@ -156,7 +153,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     pub async fn count(mut self) -> Result<i64> {
         let selected = self.prepare().await?;
         let db = self.tx.connection_mut();
-        if selected.inputs.is_empty() {
+        if !selected.inputs.needs_row_check::<M, Site>() {
             return selected.query.count(db).await;
         }
         let actor = self.actor.as_deref();

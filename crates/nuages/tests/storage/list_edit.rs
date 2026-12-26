@@ -40,11 +40,11 @@ impl Policy for Slot {
             && self.title != "Locked"
             && (action == Action::Edit || action == CLOSE)
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.title == "Private" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.title == "Private" {
             fields.hide(Self::ROOM);
         }
-    }
+    });
 }
 
 fn slots() -> Resource<Slot> {

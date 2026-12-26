@@ -43,11 +43,11 @@ impl Policy for Settings {
     fn allows(&self, _: &Actor, action: Action) -> bool {
         action == Action::Edit
     }
-    fn restrict(&self, _: Option<&Actor>, access: &mut FieldAccess<Self>) {
-        if self.title == "Locked" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, access| {
+        if row.title == "Locked" {
             access.deny_update(Self::CONFIRMED);
         }
-    }
+    });
 }
 
 fn controls() -> Schema<Settings> {

@@ -138,11 +138,11 @@ impl Policy for Story {
         }
         fields
     }
-    fn restrict(&self, actor: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if !actor.is_some_and(manager) && self.memo.is_some() {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, actor, fields| {
+        if !actor.is_some_and(manager) && row.memo.is_some() {
             fields.hide(Self::LIVE);
         }
-    }
+    });
     fn can_create(actor: &Actor) -> bool {
         manager(actor)
     }
@@ -242,6 +242,7 @@ pub(super) fn register(app: App) -> App {
     let notes = Resource::<Note>::new()
         .membership(Note::OFFICE, Member::USER, Member::ACTIVE, office_role)
         .api("/api/places/{org}/notes/")
+        .search(Note::BODY)
         .admin(Admin::at("/review/{org}/notes/"));
     #[cfg(feature = "html")]
     let resource = resource
@@ -529,6 +530,24 @@ async fn pages(
     let rows = client.get(&notes(a)).await?.expect_status(200).json()?;
     assert_eq!(rows["items"].as_array().unwrap().len(), 1);
     assert_eq!(rows["items"][0]["story"], id);
+    // Access to the search column depends only on the current membership.
+    // A manager can search within A but cannot search B in the same session.
+    let found = client
+        .get(&format!("{}?q=brief", notes(a)))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(found, rows);
+    client
+        .get(&format!("{}?q=brief", notes(b)))
+        .await?
+        .expect_status(403);
+    let south_matches = peer
+        .get(&format!("{}?q=brief", notes(b)))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(south_matches["items"], json!([foreign]));
     let note = rows["items"][0]["id"].as_str().unwrap().parse()?;
     // The editor can see the B key as a reader. Neither its body nor
     // write access follows that key back to the A admin.
