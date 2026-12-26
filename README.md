@@ -16,6 +16,8 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 [개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p14-이전-안내의-기준) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
 
+**게시판에 댓글 추가하기** · [Discussion 실행 안내](examples/board/README.md)에서는 기본 Board를 가져와 게시된 글에 대한 댓글, 검색, 내 댓글 수정과 관리자 숨김·복원을 추가한다. 기존 앱과 CLI가 생성하는 게시판은 그대로 사용할 수 있다.
+
 **공개 상품부터 발주까지** · [Supply 실행 안내](examples/supply/README.md)에서 상품을 등록하고 재고가 기준 이하인 상품을 확인한 뒤 발주를 신청한다. [직원용 현황](examples/supply/src/restock.rs)은 페이지와 건수를 같은 시점에 읽고 [상품](examples/supply/src/inventory.rs)은 공개 카탈로그와 내부 재고 화면을 분리한다. 재고 기준과 승인 규칙은 이 SQLite 예제에만 있다.
 
 **행사 등록부터 예약 확정까지** · [Agenda](examples/agenda/README.md)에서 편집자가 공연을 등록하고 좌석을 예약하고 티켓을 발급한다. 같은 [예약 모델](examples/agenda/src/reservations.rs)에서 일반 폼, JSON API, 관리 화면, 권한과 감사를 연결한다. 비회원은 [공개 안내](docs/WEB.md#p6-공개-경로와-입력-선언)를 볼 수 있다. [날짜·금액·JSON·UUID](docs/DATABASES.md#p7-타입별-왕복과-호환) · [기존 테이블 변경과 복구](docs/DATABASES.md#p8-기존-테이블-변경)
