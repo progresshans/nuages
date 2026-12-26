@@ -7,7 +7,7 @@ use super::*;
 
 mod mutation;
 
-pub(super) const GROUP_BINDS: usize = 900;
+pub(in crate::data) const GROUP_BINDS: usize = 900;
 
 impl<M: Model> Query<M> {
     pub(in crate::data) async fn lock_many(
@@ -62,8 +62,17 @@ impl<M: Model> Query<M> {
 
 pub(in crate::data) async fn insert_many<M: Model>(
     conn: &mut Conn,
+    rows: Vec<Vec<Assignment<M>>>,
+    organization: Option<Scope>,
+) -> Result<usize> {
+    insert_with_target(conn, rows, organization, None).await
+}
+
+pub(in crate::data) async fn insert_with_target<M: Model>(
+    conn: &mut Conn,
     mut rows: Vec<Vec<Assignment<M>>>,
     organization: Option<Scope>,
+    conflict: Option<&Unique<M>>,
 ) -> Result<usize> {
     // Preserve which columns are absent, including per-row DB defaults.
     // Adjacent rows with the same column set can share an INSERT.
@@ -71,11 +80,12 @@ pub(in crate::data) async fn insert_many<M: Model>(
         let _ = prepare_insert(row, organization)?;
         row.sort_unstable_by_key(|v| v.0.name);
     }
-    let total = rows.len();
+    let mut total = 0;
     let mut next = rows.into_iter().peekable();
     while let Some(row) = next.next() {
         if row.is_empty() {
             insert_scoped(conn, row, organization).await?;
+            total += 1;
             continue;
         }
         let columns: Vec<_> = row.iter().map(|v| v.0).collect();
@@ -113,9 +123,15 @@ pub(in crate::data) async fn insert_many<M: Model>(
             write(&mut sql, next_row)?;
             count += 1;
         }
-        if sql.execute(&mut *conn).await?.rows_affected() != count as u64 {
+        if let Some(target) = conflict {
+            target.write(&mut sql, &columns)?;
+        }
+        let written = sql.execute(&mut *conn).await?.rows_affected();
+        if written > count as u64 || (written != count as u64 && conflict.is_none_or(|t| t.update))
+        {
             return Err(Error::Storage);
         }
+        total += written as usize;
     }
     Ok(total)
 }

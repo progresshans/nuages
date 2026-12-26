@@ -1,6 +1,6 @@
 //! Exact, all-or-nothing edits for storage models. Keep the same rollback
 //! guard as insert_many, including when a caller drops a pending operation.
-use super::{Assignment, Error, Model, Query, Result, Revision, Transaction};
+use super::{Assignment, Model, Query, Result, Revision, Transaction};
 
 impl Transaction {
     /// Apply different assignments to each selected key. Each tuple has the
@@ -9,8 +9,8 @@ impl Transaction {
     /// rows whose assignments are empty. Unversioned rows require a change.
     ///
     /// Each key must occur once and match the query. A missing or filtered
-    /// key returns [Error::NotFound]. A visible row with an old revision
-    /// returns [Error::StaleVersion]. As with [Self::insert_many], propagate
+    /// key returns [crate::Error::NotFound]. A visible row with an old revision
+    /// returns [crate::Error::StaleVersion]. As with [Self::insert_many], propagate
     /// an error or use [Self::savepoint] to recover the entire batch.
     pub async fn update_many<M: Model>(
         &mut self,
@@ -48,7 +48,7 @@ impl Transaction {
         if self.storage.command_image == Some(std::any::TypeId::of::<M>()) {
             self.media
                 .as_ref()
-                .ok_or(Error::Storage)?
+                .ok_or(crate::Error::Storage)?
                 .detach_many(&mut self.inner, M::TABLE, &ids)
                 .await?;
         }
@@ -68,7 +68,7 @@ impl Transaction {
         let query = self.prepare(query)?;
         #[cfg(feature = "images")]
         if self.storage.command_image == Some(std::any::TypeId::of::<M>()) {
-            return Err(Error::Invalid("use delete_many for image owners"));
+            return Err(crate::Error::Invalid("use delete_many for image owners"));
         }
         self.rollback_only = true;
         let count = query.delete_where(&mut self.inner).await?;
