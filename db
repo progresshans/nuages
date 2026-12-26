@@ -129,7 +129,7 @@ UPDATE tag SET slug = 'first' WHERE id = 1;
 BEGIN;
 UPDATE tag SET name = '취소' WHERE id = 1;
 ROLLBACK;
-SELECT 'rwf_ok' FROM tag WHERE id = 1 AND name = '처음' AND slug = 'first';
+SELECT 'rwf_ok' FROM tag WHERE id = 1 AND name = '처음' AND slug = 'first'{encoding};
 """
 
 
@@ -138,11 +138,15 @@ def test(name, command):
         if command:
             code = sp.run(command, env={**os.environ, "DATABASE_URL": dsn}).returncode
             return code if code >= 0 else 128 - code
+        # The client can misencode both the original and the comparison
+        # literal in the same way. Check the bytes stored by MySQL as well.
+        encoding = f" AND HEX(name) = '{'처음'.encode('utf-8').hex().upper()}'" if name.startswith("mysql") else ""
+        smoke = SMOKE.format(encoding=encoding)
         if name == "sqlite":
             result = sp.run(["sqlite3", "-batch", "-bail", "-init", os.devnull, str(target)],
-                            input=SMOKE, text=True, check=True, stdout=sp.PIPE).stdout
+                            input=smoke, text=True, check=True, stdout=sp.PIPE).stdout
         else:
-            result = sql(name, "test", f"{target}\n{password}\n{SMOKE}")
+            result = sql(name, "test", f"{target}\n{password}\n{smoke}")
         if "rwf_ok" not in result.split():
             raise SystemExit(f"{name} 데이터 보존 또는 롤백 확인 실패")
     print(f"{name} 생성·열 추가·기존 값·롤백 확인 완료")
