@@ -54,8 +54,8 @@ impl Policy for Speaker {
     }
     fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
         let mut fields = FieldAccess::schema();
-        fields.hide(Self::ID);
         if !actor.is_some_and(Actor::is_staff) {
+            fields.hide(Self::ID);
             fields.hide(Self::PHONE);
         }
         fields
@@ -63,6 +63,7 @@ impl Policy for Speaker {
     const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
         if row.name == "Anonymous" {
             fields.hide(Self::NAME);
+            fields.hide(Self::ID);
         }
     });
 }
@@ -107,6 +108,25 @@ impl Policy for Talk {
     }
 }
 
+#[derive(Model)]
+#[model(name = "directory.Note", table = "dir_note")]
+#[schema(fields(id, talk, body, author(fields(username))))]
+struct Note {
+    id: Key<Self>,
+    #[column(on_delete=Restrict)]
+    talk: Ref<Talk>,
+    body: String,
+    #[column(from_actor, on_delete=Restrict)]
+    author: Ref<User>,
+}
+
+impl Policy for Note {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+}
+
+schema!(PublicKey for Speaker, fields(id,name), read_only);
 schema!(NameOnly for Speaker, fields(name), read_only);
 schema!(Badge for Speaker, fields(name,phone,office,editor), read_only);
 schema!(Location for Office, fields(label,capacity,host,backup), read_only);
@@ -119,7 +139,11 @@ fn speakers() -> Resource<Speaker> {
 
 pub(super) fn register(app: App, published: bool) -> App {
     if !published {
-        return app.model::<Office>().model::<Speaker>().model::<Talk>();
+        return app
+            .model::<Office>()
+            .model::<Speaker>()
+            .model::<Talk>()
+            .model::<Note>();
     }
     let talks = Resource::<Talk>::new()
         .api("/talks/")
@@ -190,7 +214,20 @@ pub(super) fn register(app: App, published: bool) -> App {
         .schema::<Title>()
         .nested(Talk::SPEAKER, speakers().schema::<NameOnly>())
         .api("/titles/");
-    app.mount(talks).mount(badges).mount(titles)
+    let program = Resource::<Talk>::new()
+        .name("directory.Program")
+        .read_only()
+        .nested(Talk::SPEAKER, speakers().schema::<PublicKey>())
+        .api("/program/");
+    let notes = Resource::<Note>::new()
+        .read_only()
+        .nested(Note::TALK, Resource::<Talk>::new().schema::<Title>())
+        .api("/notes/");
+    app.mount(talks)
+        .mount(badges)
+        .mount(titles)
+        .mount(program)
+        .mount(notes)
 }
 
 #[test]
@@ -251,7 +288,9 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
 
 pub(super) struct Directory {
     first: Key<Talk>,
+    second: Key<Talk>,
     speaker: UuidKey<Speaker>,
+    hidden: [UuidKey<Speaker>; 3],
     requester: Key<User>,
     reviewer: Key<User>,
     password: String,
@@ -302,8 +341,8 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
         ]
     };
     let first = tx.insert(talk("Opening", Some(speaker))).await?.id;
+    let second = tx.insert(talk("Closing", Some(speaker))).await?.id;
     tx.insert_many(vec![
-        talk("Closing", Some(speaker)),
         talk("Inactive", Some(inactive)),
         talk("Unlisted", Some(withheld)),
         talk("TBA", None),
@@ -311,10 +350,25 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
         talk("Redacted", Some(speaker)),
     ])
     .await?;
+    let note = |key, text: &str| {
+        vec![
+            Note::TALK.set(Ref::new(key)),
+            Note::BODY.set(text.into()),
+            Note::AUTHOR.set(Ref::new(requester)),
+        ]
+    };
+    tx.insert_many(vec![
+        note(first, "one"),
+        note(second, "two"),
+        note(first, "three"),
+    ])
+    .await?;
     tx.commit().await?;
     Ok(Directory {
         first,
+        second,
         speaker,
+        hidden: [inactive, withheld, anonymous],
         requester,
         reviewer,
         password,
@@ -322,11 +376,18 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
 }
 
 // Use the query runner's SQLx subscriber without retaining statements or values.
+static PREVIEW_READS: AtomicUsize = AtomicUsize::new(0);
 static QUERIES: AtomicUsize = AtomicUsize::new(0);
 static OFFICE_READS: AtomicUsize = AtomicUsize::new(0);
 static OFFICE_NOTES: AtomicUsize = AtomicUsize::new(0);
 static OFFICE_ACCOUNTS: AtomicUsize = AtomicUsize::new(0);
 pub(super) fn observe(statement: &str) {
+    if ["dir_note", "dir_talk", "dir_speaker"]
+        .iter()
+        .any(|table| statement.contains(table))
+    {
+        PREVIEW_READS.fetch_add(1, Ordering::Relaxed);
+    }
     if statement.contains("dir_speaker") || statement.contains("dir_office") {
         QUERIES.fetch_add(1, Ordering::Relaxed);
     }
@@ -375,7 +436,77 @@ fn check_spec(paths: &Value) {
     assert!(output(paths, "/titles/{id}/").get("speaker").is_none());
 }
 
+async fn previews(app: &Application, data: &Directory) -> Result<()> {
+    let mut tx = app.snapshot().await?;
+    let mut notes = tx.resource::<Note>(Note::NAME)?.order_by(Note::ID.desc());
+    PREVIEW_READS.store(0, Ordering::Relaxed);
+    assert!(notes.prefetch(Note::TALK, &[], 1).await?.is_empty());
+    assert_eq!(PREVIEW_READS.load(Ordering::Relaxed), 0);
+    let missing = Key::<Talk>::new(9999)?;
+    let pages = notes
+        .prefetch(
+            Note::TALK,
+            &[data.first, data.second, data.first, missing],
+            1,
+        )
+        .await?;
+    assert_eq!(PREVIEW_READS.swap(0, Ordering::Relaxed), 2);
+    assert_eq!(pages.len(), 3);
+    let first = &pages[&data.first];
+    assert!(first.has_next);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0]["body"], "three");
+    assert_eq!(first.items[0]["author"]["username"], "curator");
+    assert_eq!(first.items[0]["talk"]["title"], "Opening");
+    assert_eq!(pages[&data.second].items[0]["body"], "two");
+    assert!(!pages[&data.second].has_next);
+    assert!(pages[&missing].items.is_empty() && !pages[&missing].has_next);
+    let speakers = [data.speaker];
+    let anonymous = tx
+        .resource::<Talk>("directory.Program")?
+        .prefetch(Talk::SPEAKER, &speakers, 1)
+        .await?;
+    assert!(anonymous[&data.speaker].items.is_empty());
+    assert!(matches!(
+        tx.resource::<Talk>("directory.Titles")?
+            .prefetch(Talk::SPEAKER, &[], 1)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    tx.commit().await?;
+
+    let mut staff = app.snapshot_for(data.requester).await?;
+    // Even a staff member cannot group a projection that omits the ID.
+    let omitted = staff
+        .resource::<Talk>("directory.Badges")?
+        .prefetch(Talk::SPEAKER, &speakers, 1)
+        .await?;
+    assert!(omitted[&data.speaker].items.is_empty());
+    let mut talks = staff
+        .resource::<Talk>("directory.Program")?
+        .order_by(Talk::ID.desc());
+    let mut ids = data.hidden.to_vec();
+    ids.push(data.speaker);
+    PREVIEW_READS.store(0, Ordering::Relaxed);
+    let pages = talks.prefetch(Talk::SPEAKER, &ids, 1).await?;
+    assert_eq!(PREVIEW_READS.swap(0, Ordering::Relaxed), 2);
+    // The newest row hides its speaker. Skip it before limiting each group.
+    assert_eq!(pages[&data.speaker].items[0]["title"], "Closing");
+    assert!(pages[&data.speaker].has_next);
+    for key in data.hidden {
+        assert!(pages[&key].items.is_empty() && !pages[&key].has_next);
+    }
+    let opening = talks
+        .refine(Talk::TITLE.eq("Opening".into()))
+        .prefetch(Talk::SPEAKER, &speakers, 1)
+        .await?;
+    assert_eq!(opening[&data.speaker].items[0]["title"], "Opening");
+    assert!(!opening[&data.speaker].has_next);
+    staff.commit().await
+}
+
 pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> {
+    previews(app, data).await?;
     let mut tx = app.transaction().await?;
     assert!(matches!(
         tx.get(&Query::<Speaker>::new(Filter::all()), data.speaker)

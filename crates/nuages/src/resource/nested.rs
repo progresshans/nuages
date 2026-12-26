@@ -49,6 +49,7 @@ trait Child: Send + Sync {
         actor: Option<&'a Actor>,
         id: ObjectId,
     ) -> Read<'a, bool>;
+    fn projected_key(&self, actor: Option<&Actor>) -> Result<Option<&'static str>>;
     fn contract(&self) -> Fields;
     fn read<'a>(
         &'a self,
@@ -102,10 +103,10 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
         id: ObjectId,
     ) -> Read<'a, bool> {
         Box::pin(async move {
-            let key = M::field("id")?;
-            if !self.readable(key) || !M::fields(actor).permits(key) {
+            if self.projected_key(actor)?.is_none() {
                 return Ok(false);
             }
+            let key = M::field("id")?;
             let id = M::Id::from_object_id(id)?;
             let query = self.target_query(actor)?;
             let Some(_) = M::ROW_ACCESS else {
@@ -120,6 +121,11 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
                 Err(error) => Err(error),
             }
         })
+    }
+
+    fn projected_key(&self, actor: Option<&Actor>) -> Result<Option<&'static str>> {
+        let key = M::field("id")?;
+        Ok((self.readable(key) && M::fields(actor).permits(key)).then(|| self.rules.name(key)))
     }
 
     fn contract(&self) -> Fields {
@@ -286,12 +292,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         via: &Field,
         id: ObjectId,
     ) -> Result<bool> {
-        let target = self
-            .nested
+        self.parent(via)?.visible_key(db, actor, id).await
+    }
+
+    fn parent(&self, via: &Field) -> Result<&dyn Child> {
+        self.nested
             .iter()
             .find(|edge| edge.via == via)
-            .ok_or(Error::Invalid("unregistered nested relation"))?;
-        target.child.visible_key(db, actor, id).await
+            .map(|edge| edge.child.as_ref())
+            .ok_or(Error::Invalid("unregistered nested relation"))
+    }
+
+    pub(super) fn projected_parent_key(
+        &self,
+        actor: Option<&Actor>,
+        via: &Field,
+    ) -> Result<Option<&'static str>> {
+        self.parent(via)?.projected_key(actor)
     }
 
     pub(super) fn is_nested(&self, field: &Field) -> bool {
