@@ -1,4 +1,5 @@
 pub(super) mod copy;
+pub(super) mod rename;
 
 use super::{Migrations, Upgrade};
 use crate::{

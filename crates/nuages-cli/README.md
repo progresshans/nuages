@@ -20,6 +20,8 @@ nuages run
 
 `nuages check`는 앱 선언, `nuages migrations check`는 저장 선언과 이력 파일의 일치를 확인한다. `nuages migrations make --dry-run`은 파일을 쓰거나 DB를 열지 않고 다음 변경 목록을 JSON으로 보여 준다. 변경이 없으면 `null`이다. 실제 DB에 적용할 변경은 `nuages migrations plan`으로 검토한다. [개인 서재 실습](../../examples/books/README.md#6-기존-책을-유지하며-출판사-추가하기)에서 저장한 책을 유지하며 선택 열을 추가해 볼 수 있다.
 
+일반 열의 이름을 변경했다면 `nuages migrations make --dry-run --rename agenda.Event visible approved`처럼 등록한 모델 이름과 이전·이후 필드명을 지정한다. 변경할 열마다 `--rename`을 반복할 수 있다. 검토 후 `--dry-run`을 빼고 같은 명령을 실행하면 파일을 기록한다. [지원하는 열과 기존 앱 전환](../../docs/DATABASES.md#일반-열-이름-변경)
+
 `manage rights`는 `Policy::STAFF_PERMISSIONS`를 켜고 전역 관리자에 등록한 모델에 사용한다. [Supply 예제](../../examples/supply/README.md#여러-직원에게-다른-역할-맡기기)에서는 가입한 계정에 `nuages manage staff clerk`로 직원 자격을 주고 `nuages manage rights clerk supply.Product view`로 재고 조회 권한을 부여한다. [개인 서재](../../examples/books/README.md#5-담당자-화면을-선택한-경우)는 등록자와 담당자에 따라 접근이 달라져 별도의 `library.manage` 권한을 사용한다. [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
 
 ## 앱 명령

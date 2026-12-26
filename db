@@ -205,7 +205,7 @@ def verify(names):
         "keys": ("key_tests::", "server::mysql_keys::"),
         "foreign": ("foreign_tests::", "account::tests::"),
         "checks": ("checks::", "server::mysql::model_checks::"),
-        "columns": ("default_tests::", "check_tests::", "units::tests::"),
+        "columns": ("default_tests::", "check_tests::", "units::tests::", "upgrade_tests::rename::"),
         "backfill": ("backfill::tests::",),
     }
     for scope in scopes:

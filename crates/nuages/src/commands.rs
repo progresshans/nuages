@@ -15,7 +15,7 @@ Run with cargo run -- <command> in the project root.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
   migrations check       Compare declarations with migration files without opening a database
-  migrations make [--dry-run]
+  migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
@@ -118,6 +118,41 @@ fn operator_log() {
                 .with_writer(std::io::stderr),
         )
         .try_init();
+}
+
+fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Result<String> {
+    let mut dry_run = false;
+    let mut edits = Vec::new();
+    while !args.is_empty() {
+        match args {
+            ["--dry-run", rest @ ..] if !dry_run => {
+                dry_run = true;
+                args = rest;
+            }
+            ["--rename", model, from, to, rest @ ..]
+                if ![model, from, to]
+                    .iter()
+                    .any(|name| name.is_empty() || name.starts_with('-')) =>
+            {
+                edits.push(migrations.rename(model, from, to)?);
+                args = rest;
+            }
+            _ => {
+                return Err(Error::Invalid(
+                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to>]...",
+                ));
+            }
+        }
+    }
+    if dry_run {
+        return Ok(serde_json::to_string_pretty(
+            &migrations.preview_with(&edits)?,
+        )?);
+    }
+    Ok(match migrations.make_with(&edits)? {
+        Some(file) => format!("Created {}", file.display()),
+        None => "No storage changes.".into(),
+    })
 }
 
 fn execute(task: impl Future<Output = Result<()>>) -> Result<()> {
@@ -239,7 +274,9 @@ pub(crate) fn run(app: App) -> Result<()> {
         app
     };
     match args.as_slice() {
-        ["-h" | "--help" | "help"] | [_, "--help" | "-h"] => {
+        ["-h" | "--help" | "help"]
+        | [_, "--help" | "-h"]
+        | ["migrations", "make", "--help" | "-h"] => {
             println!("{HELP}");
             app.registry.extensions.help();
         }
@@ -289,19 +326,9 @@ pub(crate) fn run(app: App) -> Result<()> {
                 Ok(())
             });
         }
-        ["migrations", "make", "--dry-run"] => {
+        ["migrations", "make", options @ ..] => {
             let project = app.project(".")?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&project.migrations().preview()?)?
-            );
-        }
-        ["migrations", "make"] => {
-            let project = app.project(".")?;
-            match project.migrations().make()? {
-                Some(file) => println!("Created {}", file.display()),
-                None => println!("No storage changes."),
-            }
+            println!("{}", make_migration(project.migrations(), options)?);
         }
         ["migrations", "plan", "--reverse"]
         | [
