@@ -342,6 +342,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
         };
+        #[cfg(feature = "cache")]
+        tx.cache_changed::<M>();
         let audit_scope = ctx.state.audit_scope(tx.organization());
         Event {
             request_id: &ctx.id,

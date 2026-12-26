@@ -1,10 +1,6 @@
 //! Cache only the result of an authorized read. The database transaction is
 //! authoritative for both permissions and the version of a resource group.
-use crate::{
-    App, Command, Error, Result,
-    auth::Actor,
-    db::{self, Dialect},
-};
+use crate::{App, Command, Error, Result, auth::Actor, db};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,6 +8,9 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+mod invalidation;
+pub(crate) use invalidation::{Dependencies, Invalidation, flush};
 
 #[cfg(feature = "redis")]
 mod remote;
@@ -220,49 +219,66 @@ impl Command {
         {
             return Ok(value);
         }
-        let shared =
-            if let (Some(ttl), Some(cache)) = (key.ttl, self.runtime_for_cache().cache.clone()) {
-                let auth = self
-                    .runtime_for_cache()
-                    .auth
-                    .as_ref()
-                    .ok_or(Error::LoginRequired)?;
-                let account = auth.config().principal_table();
-                let id = self.actor().id;
-                // A stale reader may publish after a writer commits. Its old
-                // generation is unreachable by snapshots opened after the commit.
-                let (auth_version, generation) = db::query_as::<(i64, i64)>(format!(
-                    "SELECT auth_version, COALESCE((
-                    SELECT generation FROM nuages_cache_generation WHERE cache_key = ?
-                 ),0) FROM {} WHERE id = ? AND active = 1",
-                    auth.principal_sql_name()
-                ))
-                .bind(hash(&key.resource)?.as_slice())
+        let shared = if let (Some(ttl), Some(cache)) =
+            (key.ttl, self.runtime_for_cache().cache.clone())
+        {
+            let auth = self
+                .runtime_for_cache()
+                .auth
+                .as_ref()
+                .ok_or(Error::LoginRequired)?;
+            let account = auth.config().principal_table();
+            let id = self.actor().id;
+            // A stale reader may publish after a writer commits. Its old
+            // generation is unreachable by snapshots opened after the commit.
+            let scoped = self.storage.cache.scoped_key(key.resource, organization)?;
+            let generation_sql =
+                "COALESCE((SELECT generation FROM nuages_cache_generation WHERE cache_key = ?), 0)";
+            let extra = scoped
+                .map(|_| format!(", {generation_sql}"))
+                .unwrap_or_default();
+            let mut query = db::query(format!(
+                "SELECT auth_version, {generation_sql}{extra} FROM {} WHERE id = ? AND active = 1",
+                auth.principal_sql_name()
+            ))
+            .bind(hash(&key.resource)?.as_slice());
+            if let Some(key) = scoped {
+                query = query.bind(key.as_slice());
+            }
+            let row = query
                 .bind(id)
                 .fetch_optional(self.connection_mut())
                 .await?
                 .ok_or(Error::LoginRequired)?;
-                let digest = hash(&(
-                    &cache.namespace,
-                    &self.runtime_for_cache().origin,
-                    account,
-                    id,
-                    self.actor().public_id(),
-                    auth_version,
-                    generation,
-                    local,
-                ))?;
-                if let Some(bytes) = cache.get(&digest).await
-                    && let Ok(hit) = serde_json::from_slice(&bytes)
-                {
-                    self.check_ready()?;
-                    self.reads.values.insert(local, bytes);
-                    return Ok(hit);
-                }
-                Some((cache, digest, ttl))
+            let auth_version: i64 = row.try_get(0)?;
+            let generation: i64 = row.try_get(1)?;
+            let digest = hash(&(
+                &cache.namespace,
+                &self.runtime_for_cache().origin,
+                account,
+                id,
+                self.actor().public_id(),
+                auth_version,
+                generation,
+                local,
+            ))?;
+            // A manual invalidation still covers every organization.
+            let digest = if scoped.is_some() {
+                hash(&(digest, row.try_get::<i64>(2)?))?
             } else {
-                None
+                digest
             };
+            if let Some(bytes) = cache.get(&digest).await
+                && let Ok(hit) = serde_json::from_slice(&bytes)
+            {
+                self.check_ready()?;
+                self.reads.values.insert(local, bytes);
+                return Ok(hit);
+            }
+            Some((cache, digest, ttl))
+        } else {
+            None
+        };
         self.check_ready()?;
         let value = load(self).await?;
         self.check_ready()?;
@@ -293,16 +309,7 @@ impl Command {
         }
         let key = hash(&resource)?;
         self.rollback_only = true;
-        let sql=match self.connection_mut().dialect(){
-            Dialect::MySql=>"INSERT INTO nuages_cache_generation(cache_key,generation) VALUES (?,1)
-                   ON DUPLICATE KEY UPDATE generation=generation+1",
-            _=>"INSERT INTO nuages_cache_generation(cache_key,generation) VALUES (?,1)
-                   ON CONFLICT(cache_key) DO UPDATE SET generation=nuages_cache_generation.generation+1",
-        };
-        db::query(sql)
-            .bind(key.as_slice())
-            .execute(self.connection_mut())
-            .await?;
+        invalidation::advance(self.connection_mut(), key).await?;
         self.rollback_only = false;
         Ok(())
     }

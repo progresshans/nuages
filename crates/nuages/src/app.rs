@@ -47,6 +47,8 @@ struct MembershipPlan {
 /// projections are intentionally distinct. Shared by all connections in one app.
 #[derive(Default)]
 pub(crate) struct ModelAccess {
+    #[cfg(feature = "cache")]
+    pub cache: crate::cache::Dependencies,
     pub direct: HashSet<TypeId>,
     pub resources: BTreeMap<&'static str, Arc<dyn std::any::Any + Send + Sync>>,
 }
@@ -401,6 +403,10 @@ impl App {
             ));
         }
         let mut reg = self.registry;
+        #[cfg(feature = "cache")]
+        reg.access.cache.validate(self.cache.is_some(), |id| {
+            reg.models.values().any(|model| model.rust_type == id)
+        })?;
         let admin_homes = if self.api_only {
             Default::default()
         } else {

@@ -60,6 +60,8 @@ impl Transaction {
         let previous = tx.active_savepoint.replace(token.clone());
         let membership = tx.membership;
         let keep = tx.callbacks.len();
+        #[cfg(feature = "cache")]
+        let cache_keep = tx.cache_changes.len();
         let mut pending = Pending {
             owner,
             transaction,
@@ -101,6 +103,8 @@ impl Transaction {
                 return Err(error.into());
             }
             tx.callbacks.truncate(keep);
+            #[cfg(feature = "cache")]
+            tx.cache_changes.truncate(cache_keep);
             // PostgreSQL releases locks acquired inside the savepoint.
             // Never continue with a membership whose row lock was undone.
             if tx.membership != membership {
