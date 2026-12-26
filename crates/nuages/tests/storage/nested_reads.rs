@@ -6,15 +6,30 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Model)]
 #[model(name = "directory.Office", table = "dir_office")]
-#[schema(fields(label))]
+#[schema(fields(label, capacity, host(fields(username)), backup(fields(id, username))))]
 struct Office {
     id: Key<Self>,
     label: String,
+    capacity: i64,
+    #[column(on_delete=Restrict)]
+    host: Ref<User>,
+    #[column(on_delete=Restrict)]
+    backup: Option<Ref<User>>,
+    #[column(private)]
+    notes: String,
 }
 
 impl Policy for Office {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if !actor.is_some_and(Actor::is_staff) {
+            fields.hide(Self::HOST);
+            fields.hide(Self::BACKUP);
+        }
+        fields
     }
 }
 
@@ -94,7 +109,7 @@ impl Policy for Talk {
 
 schema!(NameOnly for Speaker, fields(name), read_only);
 schema!(Badge for Speaker, fields(name,phone,office,editor), read_only);
-schema!(Location for Office, fields(label), read_only);
+schema!(Location for Office, fields(label,capacity,host,backup), read_only);
 schema!(Card for Talk, fields(id,speaker), read_only);
 schema!(Title for Talk, fields(id,title), read_only);
 
@@ -140,7 +155,13 @@ pub(super) fn register(app: App, published: bool) -> App {
                 )
                 .nested(
                     Speaker::OFFICE,
-                    Resource::<Office>::new().schema::<Location>(),
+                    Resource::<Office>::new().schema::<Location>().with_schema(
+                        Schema::new()
+                            .field(Office::CAPACITY, FieldOptions::new().alias("seats"))
+                            .computed_text("welcome", "Welcome", &["host"], |row| {
+                                Some(format!("Ask {}", row["host"]["username"].as_str()?))
+                            }),
+                    ),
                 ),
         )
         .api("/badges/")
@@ -232,7 +253,13 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
         .unwrap();
     let mut tx = app.transaction().await?;
     let office = tx
-        .insert(vec![Office::LABEL.set("Library".into())])
+        .insert(vec![
+            Office::LABEL.set("Library".into()),
+            Office::CAPACITY.set(120),
+            Office::HOST.set(Ref::new(requester)),
+            Office::BACKUP.set(None),
+            Office::NOTES.set("internal notes".repeat(1024)),
+        ])
         .await?
         .id;
     let person = |name: &str, active, listed| {
@@ -279,9 +306,26 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
 
 // Use the query runner's SQLx subscriber without retaining statements or values.
 static QUERIES: AtomicUsize = AtomicUsize::new(0);
+static OFFICE_READS: AtomicUsize = AtomicUsize::new(0);
+static OFFICE_NOTES: AtomicUsize = AtomicUsize::new(0);
+static OFFICE_ACCOUNTS: AtomicUsize = AtomicUsize::new(0);
 pub(super) fn observe(statement: &str) {
     if statement.contains("dir_speaker") || statement.contains("dir_office") {
         QUERIES.fetch_add(1, Ordering::Relaxed);
+    }
+    if statement.contains("dir_office")
+        && let Some((columns, _)) = statement.split_once(" FROM ")
+    {
+        OFFICE_READS.fetch_add(1, Ordering::Relaxed);
+        if columns.contains("notes") || columns.contains('*') {
+            OFFICE_NOTES.fetch_add(1, Ordering::Relaxed);
+        }
+        if columns.contains("host_id")
+            || columns.contains("backup_id")
+            || columns.contains("username")
+        {
+            OFFICE_ACCOUNTS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -377,16 +421,22 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     let titles = client.get("/titles/").await?.expect_status(200).json()?;
     assert!(titles["items"][0].get("speaker").is_none());
     assert_eq!(QUERIES.swap(0, Ordering::Relaxed), 0);
+    OFFICE_READS.store(0, Ordering::Relaxed);
+    OFFICE_NOTES.store(0, Ordering::Relaxed);
+    OFFICE_ACCOUNTS.store(0, Ordering::Relaxed);
     let badge = client
         .get(&format!("/badges/{}/", data.first))
         .await?
         .expect_status(200)
         .json()?;
     assert_eq!(QUERIES.swap(0, Ordering::Relaxed), 2);
+    assert_eq!(OFFICE_READS.swap(0, Ordering::Relaxed), 1);
+    assert_eq!(OFFICE_NOTES.load(Ordering::Relaxed), 0);
+    assert_eq!(OFFICE_ACCOUNTS.load(Ordering::Relaxed), 0);
     assert_eq!(
         badge,
         json!({"id":data.first,"speaker":{
-            "name":"Leila","office":{"label":"Library"},"editor":{"username":"curator"}
+            "name":"Leila","office":{"label":"Library","seats":"120"},"editor":{"username":"curator"}
         }})
     );
     client.get("/cards/").await?.expect_status(401);
@@ -400,6 +450,9 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     QUERIES.store(0, Ordering::Relaxed);
     let cards = client.get("/cards/").await?.expect_status(200).json()?;
     assert_eq!(QUERIES.load(Ordering::Relaxed), 2);
+    assert_eq!(OFFICE_READS.load(Ordering::Relaxed), 1);
+    assert_eq!(OFFICE_NOTES.load(Ordering::Relaxed), 0);
+    assert_eq!(OFFICE_ACCOUNTS.load(Ordering::Relaxed), 1);
     let card = cards["items"]
         .as_array()
         .unwrap()
@@ -408,7 +461,13 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
         .unwrap();
     assert_eq!(card["speaker"]["phone"], "private-number");
     assert_eq!(card["speaker"]["contact"], "Phone private-number");
-    assert_eq!(card["speaker"]["office"], badge["speaker"]["office"]);
+    assert_eq!(
+        card["speaker"]["office"],
+        json!({
+            "label":"Library", "seats":"120", "host":{"username":"curator"},
+            "backup":null, "welcome":"Ask curator"
+        })
+    );
     assert!(!cards.to_string().contains(&id));
     client
         .patch_json(&url, json!({"version":1,"reviewer":data.requester}))

@@ -119,33 +119,32 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     pub async fn get(mut self, id: M::Id) -> Result<Value> {
         let selected = self.prepare().await?;
         let actor = self.actor.as_deref();
-        let item = self
-            .resource
-            .one_matching(self.tx.connection_mut(), actor, &selected.query, id)
-            .await?;
-        if selected.inputs.needs_row_check::<M, Site>()
-            && !selected.inputs.permits(&item.row, &item.access)
-        {
-            return Err(Error::NotFound);
-        }
-        Ok(item.select(&self.resource, selected.columns.as_deref()))
+        self.resource
+            .projected_get(
+                self.tx.connection_mut(),
+                actor,
+                &selected.query,
+                &selected.inputs,
+                id,
+                selected.columns.as_deref(),
+            )
+            .await
     }
 
     /// Same ordering, page size, field visibility and envelope as the list.
     pub async fn page(mut self, number: u32) -> Result<Value> {
         let selected = self.prepare().await?;
         let actor = self.actor.as_deref();
-        let rows = self
-            .resource
-            .listed(
+        self.resource
+            .projected_page(
                 self.tx.connection_mut(),
                 actor,
                 &selected.query,
                 &selected.inputs,
                 number,
+                selected.columns.as_deref(),
             )
-            .await?;
-        Ok(rows.project(&self.resource, selected.columns.as_deref()))
+            .await
     }
 
     /// Count visible matches. If a row policy can hide a filtered column,

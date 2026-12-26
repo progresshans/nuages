@@ -109,9 +109,23 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
                 .into_iter()
                 .map(M::Id::from_object_id)
                 .collect::<Result<Vec<_>>>()?;
-            let mut rows = Vec::with_capacity(keys.len());
+            let mut values = Batch::new();
+            let mut publish = |id, value: Value| {
+                if value.as_object().is_some_and(|v| !v.is_empty()) {
+                    values.insert(id, value);
+                }
+            };
+            let selection = self.read_columns(actor, None);
+            let mut rows = Vec::new();
             for batch in keys.chunks(width) {
                 let selected = query.clone().filter(id.is_in(batch.iter().copied()));
+                if let Some(columns) = &selection {
+                    let page = columns.page(conn, &selected, 1, batch.len() as u32).await?;
+                    for row in page.items {
+                        publish(row.key.object_id(), self.selected_value(row, None));
+                    }
+                    continue;
+                }
                 rows.extend(
                     self.raw_rows(conn, actor, &selected, 1, batch.len() as u32)
                         .await?
@@ -119,12 +133,8 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
                 );
             }
             self.expand(conn, actor, &mut rows).await?;
-            let mut values = Batch::new();
             for item in rows {
-                let value = item.project(self);
-                if value.as_object().is_some_and(|v| !v.is_empty()) {
-                    values.insert(item.row.id().object_id(), value);
-                }
+                publish(item.row.id().object_id(), item.project(self));
             }
             Ok(values)
         })
