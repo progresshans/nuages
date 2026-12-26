@@ -194,6 +194,7 @@ pub fn talk_directory(key: CursorKey) -> Route {
         move |ctx| directory(ctx, key.clone()),
     )
     .query("track")
+    .query(QueryParam::boolean("admitted"))
     .query("after")
 }
 
@@ -215,13 +216,15 @@ fn code(name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-impl From<Talk> for Listing {
-    fn from(row: Talk) -> Self {
+type ListRow = (Key<Talk>, String, Usd, String, i64, i64);
+
+impl From<ListRow> for Listing {
+    fn from((id, title, price, track, capacity, remaining): ListRow) -> Self {
         Listing {
-            talk: Summary::new(row.id, row.title, row.price_usd),
-            track: row.track,
-            capacity: row.capacity,
-            remaining: row.remaining,
+            talk: Summary::new(id, title, price),
+            track,
+            capacity,
+            remaining,
         }
     }
 }
@@ -230,18 +233,39 @@ fn by_price(event: Key<Event>) -> Query<Talk> {
     Query::new(Talk::EVENT.belongs_to(event)).order_by(Talk::PRICE_USD.desc())
 }
 
-async fn directory(ctx: Context, key: Arc<CursorKey>) -> Result<Response> {
-    // A continuation only identifies a position. Recheck the desk and
-    // rebuild the full event and track scope in each request's snapshot.
-    let mut cmd = management(ctx.snapshot().await?)?;
-    let mut talks = by_price(ctx.path_key::<Event>("event")?);
-    let track = ctx.query::<&str>("track")?;
+fn directory_query(
+    event: Key<Event>,
+    track: Option<&str>,
+    admitted: Option<bool>,
+) -> Result<Query<Talk>> {
+    let mut talks = by_price(event);
     if let Some(track) = track {
         code("track", track)?;
         talks = talks.filter(Talk::TRACK.eq(track.to_owned()));
     }
-    let page = cmd
-        .cursor_page(&talks, &key, ctx.query("after")?, PAGE_SIZE)
+    if let Some(admitted) = admitted {
+        // Count each talk once regardless of the number of scanned badges.
+        // Check the copied event on the receipt as well as its talk key.
+        let scanned = Admission::query()
+            .subquery::<Talk>()
+            .related(Admission::TALK)?
+            .where_outer(Admission::EVENT, Compare::Eq, Talk::EVENT)?
+            .exists();
+        talks = talks.filter(if admitted { scanned } else { !scanned });
+    }
+    Ok(talks)
+}
+
+async fn directory(ctx: Context, key: Arc<CursorKey>) -> Result<Response> {
+    // Each page rechecks the desk and receipt filters on the same snapshot.
+    let mut cmd = management(ctx.snapshot().await?)?;
+    let track = ctx.query::<&str>("track")?;
+    let admitted = ctx.query::<bool>("admitted")?;
+    let talks = directory_query(ctx.path_key::<Event>("event")?, track, admitted)?;
+    let t = Talk::cols();
+    let page = talks
+        .project((t.id, t.title, t.price_usd, t.track, t.capacity, t.remaining))
+        .cursor_page(&mut cmd, &key, ctx.query("after")?, PAGE_SIZE)
         .await?;
     cmd.commit().await?;
     let next = page
@@ -251,6 +275,9 @@ async fn directory(ctx: Context, key: Arc<CursorKey>) -> Result<Response> {
             let mut params = vec![("after", after)];
             if let Some(track) = track {
                 params.push(("track", track));
+            }
+            if let Some(admitted) = admitted {
+                params.push(("admitted", if admitted { "true" } else { "false" }));
             }
             ctx.url_for_query(ctx.route_name(), &[("event", ctx.param("event")?)], &params)
         })
@@ -405,12 +432,7 @@ async fn report(ctx: Context) -> Result<Response> {
         .map(|row| {
             let (id, title, price_usd, capacity, remaining) = row.value;
             RankedTalk {
-                listing: Listing {
-                    talk: Summary::new(id, title, price_usd),
-                    track: row.partition,
-                    capacity,
-                    remaining,
-                },
+                listing: Listing::from((id, title, price_usd, row.partition, capacity, remaining)),
                 price_rank: row.rank,
             }
         })

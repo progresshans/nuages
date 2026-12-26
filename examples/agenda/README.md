@@ -163,7 +163,7 @@ NUAGES_TEST_SMTP_PORT=1025 cargo test --locked --features smtp --test delivery i
 
 서버를 시작할 때 비밀 관리 도구에서 **별도의 32바이트 키를 64자리 16진수**로 인코딩해 `AGENDA_CURSOR_KEY` 환경 변수로 주입한다. 여러 서버가 같은 키를 공유해야 한다. 키를 생략하면 이 GET과 해당 OpenAPI 항목만 등록되지 않는다. 잘못된 형식은 기동 시 오류다. 기존 발표 등록 및 `/report/?page=2`는 키 없이도 쓸 수 있다. Rust 앱은 `agenda::app().route(agenda::talk_directory(key))`로 [CursorKey](../../docs/MODELS.md#커서로-다음-페이지-읽기)를 넘긴다.
 
-편집자로 로그인한 브라우저에서 `1`을 실제 행사 ID로 바꾸고 다음처럼 호출한다. 한 트랙만 보려면 `track`을 지정하고 전체를 보려면 생략한다. 다음 화면은 서버가 준 상대 주소 `next`를 그대로 연다. 마지막에는 `null`이 온다.
+편집자로 로그인한 브라우저에서 `1`을 실제 행사 ID로 바꾸고 다음처럼 호출한다. `track`은 한 트랙을 고른다. `admitted=false`는 아직 입장 기록이 없는 발표, `admitted=true`는 한 명 이상 입장한 발표를 고른다. 조건을 생략하면 해당 행사의 전체 발표를 보여 준다. 같은 발표에서 여러 배지를 접수해도 목록에는 한 번만 나타난다. 다음 화면은 서버가 준 상대 주소 `next`를 그대로 연다. 마지막에는 `null`이 온다.
 
 ```js
 async function talks(url) {
@@ -171,14 +171,14 @@ async function talks(url) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   return response.json()
 }
-const first = await talks("/api/events/1/talks/?track=main")
+const first = await talks("/api/events/1/talks/?track=main&admitted=false")
 console.table(first.items)
 if (first.next) console.table((await talks(first.next)).items)
 ```
 
-요청마다 현재 세션과 직원의 `agenda.manage`를 다시 확인한다. 링크에는 가격과 ID가 보인다. 행사·트랙을 바꾸거나 서버 키를 교체하면 기존 `after`는 400이므로 첫 요청부터 다시 시작한다. 각 화면은 독립된 시점에 조회한다. 앞쪽에 새 발표가 들어와도 다음 화면은 직전 가격과 ID를 지나서 시작한다. 탐색 중 정렬값 자체가 바뀌면 전체 목록의 일관성까지 보장하지는 않는다.
+요청마다 현재 세션과 직원의 `agenda.manage`를 다시 확인한다. 링크에는 가격과 ID가 보인다. 행사·트랙·입장 조건을 바꾸거나 서버 키나 조회 열 구성이 달라지면 기존 `after`는 400이므로 첫 요청부터 다시 시작한다. 각 화면은 독립된 시점에 조회한다. 앞쪽에 새 발표가 들어와도 다음 화면은 직전 가격과 ID를 지나서 시작한다. 페이지 사이에 입장 기록이나 가격이 바뀌면 조회 대상과 순서도 달라질 수 있다.
 
-발표 조회는 [기존 커서](../../crates/nuages/src/data/query/cursor.rs)로 한 번에 최대 21행을 가져와 다음 화면 유무를 판정한다. 이 수치는 DB가 내부에서 검사하는 행 수와 다르다. [공통 시나리오](tests/types/talks.rs)는 세 화면에서 동점 순서, 필터 유지, 중간 등록과 권한 변경을 확인하고 앱의 DB 연결 획득 횟수가 첫 화면과 같은지 비교한다.
+발표별 입장 여부는 [상관 서브쿼리](../../crates/nuages/src/data/query/subqueries.rs)로 같은 행사와 발표의 영수증이 있는지 확인한다. [커서 조회](../../crates/nuages/src/data/query/cursor.rs)는 목록에 쓸 여섯 열만 선택하고 최대 21행을 읽어 다음 화면 유무를 판정한다. DB가 내부에서 검사하는 행 수는 실행 계획에 따라 달라진다. [공통 시나리오](tests/types/talks.rs)는 세 화면에서 동점 순서, 필터 유지, 중간 등록과 권한 변경을 확인하고 앱의 DB 연결 획득 횟수가 첫 화면과 같은지 비교한다.
 
 ## 초대받은 워크숍 예약하기
 
