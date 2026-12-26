@@ -225,6 +225,53 @@ pub(crate) async fn history_on(
     Ok(entries)
 }
 
+/// An operator's own changes in the current directory. Select no object or
+/// account identifiers, field names, request IDs or current model values.
+/// Reference the ledger alone so deletes stay visible after the row is gone.
+pub(crate) async fn recent_actions(
+    pool: &Pool,
+    actor: i64,
+    scope: AuditScope,
+    resources: impl ExactSizeIterator<Item = &'static str>,
+) -> Result<Vec<(String, String, i64)>> {
+    if resources.len() == 0 {
+        return Ok(vec![]);
+    }
+    let mut query = db::query("SELECT a.resource,a.action,a.created_at FROM nuages_audit AS a");
+    if scope != AuditScope::Legacy {
+        // With tracking enabled, a missing companion is legacy data, never
+        // evidence that this event belongs to an unscoped directory.
+        query.push(" JOIN nuages_audit_scope AS s ON s.audit_id=a.id");
+    }
+    query.push(" WHERE a.actor_id=").push_bind(actor);
+    match scope {
+        AuditScope::Organization { table, key } => {
+            query
+                .push(" AND s.root_table=")
+                .push_bind(table)
+                .push(" AND s.organization_key=")
+                .push_bind(key.to_string());
+        }
+        AuditScope::Unscoped => {
+            query.push(" AND s.root_table IS NULL AND s.organization_key IS NULL");
+        }
+        AuditScope::Legacy => {}
+    }
+    query.push(" AND a.resource IN (");
+    for (index, name) in resources.enumerate() {
+        if index != 0 {
+            query.push(",");
+        }
+        query.push_bind(name);
+    }
+    // The most recent ten are a display window, never a retention limit.
+    query.push(") ORDER BY a.id DESC LIMIT 10");
+    Ok(query
+        .scalar::<(String, String, i64)>()
+        .fetch_all(pool)
+        .await?)
+}
+
 /// A local notice deliberately contains no request data or user-provided text.
 #[derive(Debug, Clone, Serialize)]
 pub struct Notification {

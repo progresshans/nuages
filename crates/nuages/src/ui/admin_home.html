@@ -25,4 +25,22 @@
 {% else %}
   <p class="empty">{{ t("admin_empty") }}</p>
 {% endfor %}
+{% if recent %}
+<section class="admin-group" aria-labelledby="recent-actions">
+  <h2 id="recent-actions">{{ t("my_recent_actions") }}</h2>
+  <ul>
+  {% for event in recent %}
+    <li data-action="{{ event.action }}">
+      <span><strong>{{ event.label }}</strong> ·
+        {% if event.action == "create" %}{{ t("recent_create") }}
+        {% elif event.action == "edit" %}{{ t("recent_edit") }}
+        {% elif event.action == "delete" %}{{ t("recent_delete") }}
+        {% else %}{{ event.action }}{% endif %}
+      </span>
+      <time datetime="{{ event.time }}">{{ event.time }}</time>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% endblock %}
