@@ -78,6 +78,9 @@ impl Node {
                 });
             }
             Self::TryInteger(input) => input.try_integer(sql, dialect, level)?,
+            Self::Calendar(input, source, part) => {
+                part.render(input, *source, sql, dialect, level)?
+            }
             Self::Divide(a, operation, b) => {
                 if dialect == Dialect::MySql {
                     // MySQL rejects nested correlated derived operands (1247),

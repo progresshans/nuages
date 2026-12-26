@@ -5,6 +5,8 @@ use nuages::prelude::*;
 use serde_json::json;
 
 use super::isolated;
+#[path = "calendar_sql.rs"]
+mod calendar_sql;
 #[cfg(feature = "html")]
 #[path = "presentations.rs"]
 mod presentations;
@@ -435,6 +437,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
         }
     }
     calendar(&app, &mut c, key).await?;
+    calendar_sql::exercise(&app).await?;
     fees(&app, &mut c, key).await?;
     documents(&app, &mut c, &detail).await?;
     let booking =
