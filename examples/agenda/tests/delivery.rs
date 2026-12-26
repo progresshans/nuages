@@ -445,6 +445,21 @@ async fn revoked_editor_and_unverified_inbox_stop_before_submission() -> Result<
     Ok(())
 }
 
+// Sample the same database from a separate operator process. Its own
+// in-process server counters would say nothing about the live application.
+fn backlog(site: &Site) -> Result<Value> {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agenda"))
+        .current_dir(site.root.path())
+        .env_remove("DATABASE_URL")
+        .env_remove("NUAGES_ORIGIN")
+        .env_remove("AGENDA_CURSOR_KEY")
+        .env_remove("AGENDA_LOCAL_SMTP_PORT")
+        .args(["tasks", "backlog"])
+        .output()?;
+    assert!(output.status.success());
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 #[tokio::test]
 async fn lost_provider_response_requires_receipt_reconciliation() -> Result<()> {
     let capture = Mailer::local();
@@ -459,14 +474,26 @@ async fn lost_provider_response_requires_receipt_reconciliation() -> Result<()> 
     let mut site = site(provider).await?;
     let id = booking(&mut site).await?;
     let receipt = confirm(&mut site, id).await?;
+    let pending = backlog(&site)?;
+    assert_eq!(pending["due"], 1);
+    assert!(pending["oldest_due_secs"].is_u64());
     let tasks = site.app.tasks();
     assert!(tasks.run_one().await?);
     let unknown = tasks.get(&receipt).await?;
     assert_eq!(unknown.state, State::Unknown);
+    let report = backlog(&site)?;
+    assert_eq!(report["unknown"], 1);
+    assert_eq!(report["due"], 0);
+    assert!(report["oldest_due_secs"].is_null());
+    let output = report.to_string();
+    for private in [&receipt[..], RECIPIENT, "agenda.confirmation"] {
+        assert!(!output.contains(private));
+    }
     assert!(tasks.replay(&unknown).await.is_err());
     assert!(!tasks.run_one().await?);
     check_mail(capture.take().unwrap(), id, &receipt, RECIPIENT);
     tasks.resolve(&unknown, Resolution::Delivered).await?;
+    assert_eq!(backlog(&site)?["unknown"], 0);
     assert_eq!(tasks.get(&receipt).await?.state, State::Done);
     assert!(!tasks.run_one().await?);
     assert!(capture.take().is_none());

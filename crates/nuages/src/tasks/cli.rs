@@ -50,6 +50,9 @@ impl Tasks {
             return Err(Error::Schema("no task handlers registered".into()));
         }
         match args {
+            ["backlog"] => {
+                println!("{}", serde_json::to_string(&self.backlog().await?)?);
+            }
             ["run"] => {
                 let scheduled = self.schedule_due().await?;
                 let mut processed = 0_u64;

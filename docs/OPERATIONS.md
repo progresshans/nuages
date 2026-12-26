@@ -39,6 +39,38 @@
 - 경보는 배포 환경의 정상 범위와 서비스 목표에 맞춘다. 준비 상태 실패와 생존 확인 성공이 함께 나타나면 풀 포화와 DB 연결부터 확인한다. 5xx 비율과 처리 중 요청이 함께 증가하면 느린 질의·잠금·작업 대기부터 확인한다. 중단 수나 오래된 대기 이벤트가 계속 늘면 종료 시간, 전달 실패와 재시도 시점을 확인한다.
 - 기본 요청 로그는 식별자·등록한 경로 이름·상태·소요 시간을 쓴다. 응답의 `X-Request-ID`로 감사 기록을 대조한다. 원문 URL과 인증 헤더를 별도로 수집하지 않는다. 중앙 수집기·경보 발송과 보존 기간은 배포자가 정한다. [권한·로그](SECURITY.md)
 
+### 작업 적체를 외부에서 확인하기
+
+작업을 등록한 앱의 실행 디렉터리에서 `nuages tasks backlog`를 호출한다. 배포한 실행 파일은 `tasks backlog`를 인자로 받는다. 예를 들어 [Agenda](../examples/agenda/README.md)의 `delivery` 구성을 사용하면 `cargo run --quiet --locked --features delivery -- tasks backlog`로 확인할 수 있다. 앱 시작 검사를 통과하면 [기존 적체 조회](../crates/nuages/src/tasks/queue.rs) 한 번의 결과를 JSON 한 줄로 출력한다. 작업을 실행하거나 새로 선점하지 않는다. 작업 등록 누락과 DB 접속 실패는 명령 실패로 전달한다.
+
+- `queued`에는 미래 예약도 포함된다. 실행 시각이 지난 건수 `due`와 가장 오래 기다린 시간 `oldest_due_secs`를 함께 본다. 대기가 없으면 경과 시간은 `null`이다.
+- `running` 중 선점이 만료된 수가 `expired`다. `stopped`는 중단 경위와 재처리 가능 여부를 확인하고 `unknown`은 외부 전달 결과를 대조한다. 명령이 성공해도 주의할 작업이 남을 수 있다.
+- 같은 DB의 모든 버전을 포함하므로 여러 인스턴스의 수를 합산하지 않는다. 새로 띄운 CLI에는 서버 인스턴스의 요청·풀·정리 작업 누계가 없다. 이 수치는 해당 프로세스의 `Metrics` 핸들로 수집한다.
+
+다음은 외부 모니터가 실행 파일을 직접 호출하는 예다. 앱 디렉터리에서 `AGENDA_BIN`에 `delivery`를 포함한 실행 파일의 절대 경로를, `MAX_DUE_SECONDS`에 서비스가 허용하는 대기 초를 설정한다. 수집 기한 10초는 이 예제에서 선택한 값이다. 정상은 0, 대조가 필요한 경우는 1, 관측 실패는 2로 종료한다.
+
+```sh
+python3 - "$AGENDA_BIN" "$MAX_DUE_SECONDS" <<'PY'
+import json, subprocess, sys
+
+try:
+    allowed = int(sys.argv[2])
+    if allowed < 0:
+        raise ValueError()
+    result = subprocess.run([sys.argv[1], "tasks", "backlog"], check=True,
+                            timeout=10, capture_output=True, text=True)
+    queue = json.loads(result.stdout)
+    age = queue["oldest_due_secs"]
+    delayed = queue["due"] > 0 and age > allowed
+    review = delayed or queue["expired"] > 0 or queue["unknown"] > 0
+except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+    sys.exit(2)
+sys.exit(int(review))
+PY
+```
+
+이 예제는 수집과 판정만 수행한다. 경보 통지와 반복 횟수는 외부 모니터에서 정한다. 경보를 받으면 [작업 목록과 이력](TASKS.md#운영자-복구)을 확인한다. 목록이나 전달 요청 원문을 경보에 첨부하지 않는다.
+
 ## 종료와 재가동
 
 트래픽을 먼저 다른 정상 인스턴스로 넘기고 SIGTERM 또는 Ctrl+C를 보낸다. [서버](../crates/nuages/src/app.rs)는 종료 중 상태를 표시하고 새 연결 수락을 멈춘다. 진행 중인 HTTP 요청·알림·등록 작업과 계정 발송을 마치고 풀을 닫는다. 독립 워커에도 종료 신호를 보낸다. 강제 종료 유예 시간은 가장 오래 걸리는 정상 업무와 DB 제한 시간을 고려한다. 기본값은 완료를 기다린다. `App::shutdown_timeout`을 지정하면 [공통 종료 기한과 미확정 업무 처리](RUNTIME.md#종료-시간과-중단된-업무)가 적용된다. 프로세스 관리자는 시간 초과 오류를 정상 종료와 구분한다.

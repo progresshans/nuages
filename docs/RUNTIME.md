@@ -30,6 +30,8 @@ let delivery = mailer.snapshot(); // 앱에 연결하기 전에 복제한 Mailer
 - `tasks.backlog()`는 호출할 때만 DB 시계와 상태별 개수를 한 쿼리로 읽는다. 작업 본문을 읽거나 선점하지 않는다. 모든 버전을 포함한 공유 DB 기준이므로 인스턴스별 결과를 합산하지 않는다. `queued` 중 지금 실행 가능한 수가 `due`다. 가장 오래 대기한 작업의 지연(초)이 `oldest_due_secs`이고 대상이 없으면 `None`이다. `running` 중 선점이 만료된 수가 `expired`다. 작업 기능이 꺼져 있으면 모두 0이고 DB 오류는 그대로 반환한다. 실패한 실행의 경고에는 작업 ID와 원래 요청 ID가 있으면 같이 남는다. 식별자는 로그 대조에만 쓰고 지표의 분류 키로 쓰지 않는다.
 - [메일](MAIL.md)의 통계는 `Mailer`와 그 복제본이 공유한다. `accepted`는 다음 서버의 수락 또는 로컬 보관이다. `temporary`·`permanent`·`unknown`은 제출 결과다. 전송기의 `timeouts`는 이 중 일시 실패 또는 결과 미확정에 포함된다. 호출자가 더 이른 기한에 중단하면 `activity.cancelled`에 반영된다. 어느 경우에도 전달 여부를 추측해 계정 링크를 다시 보내지 않는다.
 
+[외부 모니터용 적체 명령](OPERATIONS.md#작업-적체를-외부에서-확인하기)은 활성화된 DB 작업 통계를 한 번 조회한다. 별도 프로세스에서 현재 서버의 HTTP·풀·메일 통계를 조회하는 용도로는 사용할 수 없다.
+
 ## 종료 시간과 중단된 업무
 
 `nuages run`과 `nuages tasks worker`는 Ctrl+C와 Unix의 SIGTERM을 받으면 종료 절차를 시작한다. 기본값은 진행 중인 작업이 끝날 때까지 기다린다. 배포 환경의 종료 유예 시간이 정해져 있다면 DB·전송기의 기한과 프로세스 종료에 필요한 여유를 고려해 앱별로 대기 시간을 설정한다.
@@ -42,6 +44,8 @@ let definition = definition.shutdown_timeout(Duration::from_secs(20));
 ```
 
 직접 실행기를 구성한다면 `app.serve_with_shutdown(listener, signal).await` 또는 별도 작업자에서 `app.worker_with_shutdown(signal).await`를 호출한다. `listener`는 미리 바인딩한 `tokio::net::TcpListener`이고 `signal`은 완료 시 `()`를 반환하는 Future다. 브라우저에 노출할 출처는 여전히 앱이 설정한다. 이 함수들은 앱을 소유하고 종료 시 풀을 닫는다. 개별 작업만 구동하는 `tasks.run_until(...)`이나 직접 호출하는 `app.close()`는 기존처럼 스스로 설정한 제한 시간을 두지 않는다.
+
+기본 운영자 로그의 `action`은 HTTP 서버에서 `server_shutdown`, 전용 워커에서 `worker_shutdown`이다. 종료 신호를 받으면 `outcome=draining`을 기록하고, 정리가 끝나면 `outcome=drained`와 종료 절차의 `elapsed_us`를 남긴다. 실패 시에는 `outcome=failed`, `elapsed_us`와 오류 코드가 남는다. 기한을 넘기면 `code=shutdown_timeout`이다. 시작 기록만 있고 끝 기록이 없다면 프로세스 관리자의 강제 종료 여부도 확인한다. 정상 종료가 모든 대기 작업의 완료를 뜻하지는 않는다.
 
 1. 신호를 받으면 `draining`이 켜지고 HTTP 새 연결과 새 작업 선점을 중단한다. 처리 도중이던 요청에서 나중에 커밋된 작업은 다음 실행기가 처리한다. 이미 수락한 요청·알림·진행 중인 워커·계정 메일과 풀 종료가 같은 대기 시간을 공유한다.
 2. 시간이 다 되면 `Error::ShutdownTimeout`(`shutdown_timeout`)을 반환한다. 진행 중인 비동기 작업을 중단하고 새 DB 대여를 막는다. 응답을 아직 보낼 수 있으면 중단된 읽기에는 408, 변경 요청에는 `commit_unknown`을 반환한다. 연결이 끊긴 쓰기는 요청 ID와 감사·버전·작업 이력으로 먼저 확인한다.
