@@ -13,6 +13,8 @@
 | 공용 앱 모듈·번역 | `cargo test --locked -p board -p supply --features board/french,supply/french --test flows --test restock -- discussion:: catalog_restock_`로 두 호스트를 묶는다. 한 앱만 바꾸면 그 앱의 경로만 선택한다. |
 | 폼·전송·프로필 | 폼은 `forms::`, HTTP는 `http_contract::middleware::`로 기존 storage 실행 파일에서 선택한다. Agenda의 프로필은 `cargo test --locked -p agenda --test agenda account_profile_`을 사용한다. |
 | 공개 카탈로그·발주·재고 현황 | `cargo test --locked -p supply --test restock`으로 직원과 비회원의 범위를 한 설치에서 비교한다. |
+| 이력·작업 저장 형식 | `migrations check`는 파일만 읽는다. 모듈 DDL이 바뀌면 `./db verify sqlite pg mysql --migrations=modules`로 해당 전환만 고른다. 같은 대상에서 작업 조회도 바뀌면 `--tasks`를 함께 넘긴다. |
+| 자동·직접 저장과 캐시 | `./db verify sqlite pg mysql --cache`는 조직별 무효화를 확인한다. 앱 연결을 바꾸면 `cargo test --locked -p supply --features report-cache --test restock`으로 해당 화면을 본다. |
 | 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 [변경한 기능](LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)만 `./db verify mysql --migrations=keys`처럼 선택 |
 | 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
 | 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
@@ -93,6 +95,8 @@ P16에서 공용 기능을 확인할 때는 호스트가 실제 쓰는 구성을
 | 이후의 사용성·운영 | 메뉴·번역·명령, 이전과 복원 | 같은 앱의 해당 경로를 바꿀 때 실제 효과를 확인한다. |
 
 서로 다른 시점의 작업 트리가 하나의 Cargo 대상 폴더에 동시에 쓰지 않도록 한다. 병렬로 코드를 작성하고 기능별로 합칠 소스에서 기존 캐시를 재사용한다. HTML·JSON 차이를 드러낸 사례는 입력표 하나로 공유한다. 경로와 입력은 SQLite로 시작하고 엔진별 SQL, 저장 형식이나 잠금 변경에 한해 해당 DB를 고른다. 같은 바이너리로 확인할 여러 DB는 함께 빌드한다. 이전 버전 전체 복원과 외부 공급자, 장기 부하는 일반 PR의 필수 단계에 포함하지 않는다. [목록 비교](LOAD.md#p17-검색-페이지-비교)는 필요할 때 두 소스만 최적화 빌드한다. 일반 테스트는 응답과 SQL에서 받은 행 수를 확인한다. 시간 기준을 추가하거나 매 PR에서 이전 버전까지 빌드하지 않는다.
+
+P18처럼 운영 절차와 저장 형식이 함께 바뀔 때는 파일 판독과 엔진별 재개, 작업 목록과 외부 관측, 앱의 모델·화면, 백업과 실제 전환 연습을 나눌 수 있다. 기존 파일의 바이트와 작업 상태가 각 작업의 공통 입력이다. 새 설치와 구버전에서 올라온 앱은 같은 결과를 내는지 대조한다. [실행 파일 교체 시험](RECOVERY.md#p18-agenda-실행-파일-교체와-복귀)은 실제 중단이나 배포 호환성을 확인할 때만 선택한다. 이미 준비한 두 실행 파일로 두 시나리오와 세 DB를 공유한다. 시간 기준이나 별도 전체 빌드를 일반 PR에 추가하지 않는다.
 
 ### 순서를 지킬 부분과 합치는 방법
 

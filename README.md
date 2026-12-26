@@ -12,9 +12,9 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p16-관리자와-소비-앱) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p18-기존-앱-이전과-운영) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p16-관리자를-추가하는-앱) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p18-기존-데이터와-작업을-유지하는-전환) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
 
 **직원 권한과 변경 이력** · [기본 CRUD 설정](docs/API.md#직원-전용-crud로-시작하기)으로 조회·추가·수정·삭제를 따로 허용하고 [관리 홈](docs/WEB.md#여러-모델을-묶는-관리-홈)에서 업무별 화면을 연결한다. [Desk Kit](examples/desk-kit/README.md)는 Board 댓글 앱과 Supply가 공유하는 직원 공지 예제다. 같은 모듈이 관리자와 JSON API, 공지 현황, 프랑스어 번역과 집계 명령을 등록한다.
 
@@ -28,6 +28,8 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **예약을 확정하고 안내문 보내기** · [Agenda의 첨부와 확정 메일](examples/agenda/README.md#첨부와-확정-메일)에서는 수령 안내와 직원용 기록을 구분한다. 예약 확정과 함께 발송 요청을 저장하고 워커가 담당자의 현재 권한을 확인해 안내문만 보낸다. 로컬에서 시작하고 SMTP와 S3 호환 저장소를 따로 선택할 수 있다.
 
+**기존 서비스를 이전하기** · `nuages migrations check`로 DB 연결 없이 선언과 변경 파일을 비교한다. [Agenda 전환 연습](docs/RECOVERY.md#p18-agenda-실행-파일-교체와-복귀)은 예약을 유지한 채 열을 추가하고 중단된 이전을 재개한다. [운영자용 작업 조회](docs/TASKS.md#상태와-요청별-작업-조회)로 발송 상태를 확인한다.
+
 **두 접수대와 한 자리** · [발표 입장과 보고서](examples/agenda/README.md#발표-입장과-행사별-보고서)에서는 두 직원이 같은 발표의 마지막 자리를 접수해도 한 건만 확정된다. 같은 배지는 기존 영수증을 돌려준다. 보고서는 고유 참석자 수, 매출과 트랙별 가격 순위를 한 시점에서 읽는다. [실제 핸들러](examples/agenda/src/talks.rs) · [ORM 사용법](docs/MODELS.md#p9-복합-조회와-집계) · [저장점과 읽기 전용 스냅샷](docs/DATABASES.md#p9-트랜잭션과-취소)
 
 ## Run your first app
@@ -40,6 +42,7 @@ export PATH="$PWD/target/debug:$PATH"
 nuages new ../my-board
 cd ../my-board
 nuages migrations make
+nuages migrations check
 nuages migrations plan
 nuages migrations apply
 NUAGES_BIND=127.0.0.1:18787 nuages run
