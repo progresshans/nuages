@@ -158,7 +158,9 @@ async fn column_changes(
     let base = || default_tests::register(base());
     check_tests::exercise(pool, &base, root).await?;
     let base = || check_tests::register(base());
-    units::tests::exercise(pool, &base, root).await
+    units::tests::exercise(pool, &base, root).await?;
+    let base = || units::tests::register(base());
+    upgrade_tests::rename::exercise(pool, &base, root).await
 }
 
 async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> Result<()> {
@@ -222,6 +224,7 @@ async fn install_race_interrupt_resume_and_detect_drift(database: Database) -> R
     let base = || super::super::default_tests::register(base());
     let base = || super::super::check_tests::register(base());
     let base = || super::super::units::tests::register(base());
+    let base = || upgrade_tests::rename::register(base());
     let base = || crate::data::identity::tests::register(base());
     let installed = upgrade_tests::original(base()).project(root.path())?;
     installed.migrations().make()?;
@@ -423,12 +426,20 @@ fn mysql_rejects_a_composite_key_whose_total_exceeds_the_index_limit() -> Result
 enum Stage {
     Defaults,
     Units,
+    Rename,
     Purchase,
     Organization,
     Copy,
     Foreign,
     Uuid,
     Nullability,
+}
+
+pub(in crate::data::migration) async fn interrupt_rename(
+    pool: &Pool,
+    migrations: &super::Migrations,
+) -> Result<()> {
+    interrupt_transform(pool, migrations, Stage::Rename).await
 }
 
 pub(in crate::data::migration) async fn interrupt_nullability(
@@ -506,7 +517,11 @@ async fn interrupt_transform(
                 Stage::Purchase => "SELECT old_reference FROM upgrade_purchase",
                 Stage::Organization => "SELECT old_limit, old_rank FROM upgrade_org",
                 Stage::Copy => "SELECT amount FROM upgrade_total",
-                Stage::Nullability | Stage::Uuid | Stage::Defaults | Stage::Units => {
+                Stage::Nullability
+                | Stage::Uuid
+                | Stage::Defaults
+                | Stage::Units
+                | Stage::Rename => {
                     // The previous catalog and journal must still agree.
                     assert!(
                         pool.migrate(migrations, "status")
@@ -634,7 +649,7 @@ async fn interrupt_transform(
             }
             if matches!(
                 stage,
-                Stage::Organization | Stage::Uuid | Stage::Defaults | Stage::Units
+                Stage::Organization | Stage::Uuid | Stage::Defaults | Stage::Units | Stage::Rename
             ) {
                 // Lose the connection at each DDL boundary. Each fresh reader
                 // must recognize exactly one step beyond the durable journal.

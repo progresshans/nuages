@@ -510,7 +510,11 @@ impl Step {
         let check = constraint(&self.table, name);
         let mut column_found = false;
         let mut constraint_found = false;
-        let needs_check = expected.kind != Kind::Integer || expected.min.is_some();
+        let needs_check = match expected.kind {
+            Kind::Document => false,
+            Kind::Integer => expected.min.is_some(),
+            _ => true,
+        };
         for f in catalog.0.iter().filter(|f| f.table == self.table) {
             if let Edit::Rename { from, .. } = edit
                 && ((f.kind == "column" && f.name == *from)
@@ -521,7 +525,9 @@ impl Step {
             if f.kind == "column" && f.name == name {
                 let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
                 let storage = match expected.kind {
-                    Kind::Text => meta[0] == "longtext" && meta[4] == "utf8mb4_0900_bin",
+                    Kind::Text | Kind::Document => {
+                        meta[0] == "longtext" && meta[4] == "utf8mb4_0900_bin"
+                    }
                     Kind::Integer
                     | Kind::Bool
                     | Kind::Date

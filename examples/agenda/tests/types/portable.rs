@@ -8,6 +8,8 @@ use super::isolated;
 #[cfg(feature = "html")]
 #[path = "presentations.rs"]
 mod presentations;
+#[path = "rename.rs"]
+mod rename;
 #[path = "reservations.rs"]
 mod reservations;
 #[path = "talks.rs"]

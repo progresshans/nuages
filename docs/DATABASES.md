@@ -242,6 +242,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations check` | 현재 앱의 저장 선언과 로컬 이력 파일의 일치를 확인한다. DB에 접속하지 않고 파일을 만들거나 고치지 않는다. |
 | `nuages migrations make --dry-run` | 새 파일에 기록할 변경을 JSON으로 보여 준다. DB에 접속하거나 이력 파일을 쓰지 않는다. |
 | `nuages migrations make` | DB에 접속하지 않고 마지막 파일과 현재 저장 정의를 비교한다. 변경이 있으면 `migrations/000001.json`부터 순서대로 새 파일을 만든다. |
+| `nuages migrations make --rename <앱.모델> <이전> <이후>` | 일반 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
 | `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
 | `nuages migrations apply` | 같은 DB의 동시 적용을 직렬화하고, 이력과 실제 구조를 확인한 뒤 남은 작업을 적용한다. 모두 적용된 상태에서 다시 실행하면 적용 건수는 0이다. |
@@ -279,6 +280,22 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 - 변경이 없으면 `null`을 출력한다. 두 경우 모두 성공이다. 기록하지 않은 변경을 실패로 처리하려면 `migrations check`를 사용한다. 손상된 이력이나 명시적 결정이 필요한 변경은 미리 보기와 생성 양쪽에서 오류로 알린다.
 - Rust에서는 `project.migrations().preview()?`로 `Option<nuages::data::MigrationPreview>`를 받는다. 명시적 변경은 `preview_with(&edits)?`로 확인한 뒤 같은 변경을 `make_with(&edits)?`에 넘긴다. [구조화한 변경](../crates/nuages/src/data/migration/preflight.rs)은 모듈 SQL, 기본값과 기존 행에 채울 값을 출력하지 않는다. 생성하는 이력에는 복원에 필요한 값이 기록된다.
 - 미리 보기는 DB와 이력 디렉터리가 없어도 가능하다. 이력 번호를 예약하지 않으며 실제 생성 시 파일을 다시 읽는다. 생성된 파일을 검토한 다음 DB별 SQL과 적용 상태는 대상 DB에서 `migrations plan`과 `migrations status`로 확인한다.
+
+### 일반 열 이름 변경
+
+예를 들어 [Agenda의 기존 행사 목록을 옮기는 사례](../examples/agenda/tests/types/rename.rs)에서 장소 `hall`을 `room`으로, 선택 불리언 `visible`을 `approved`로 바꾼다. 새 모델을 선언하고 변경 전 필드와 변경 후 필드를 순서대로 지정한다. 공개 JSON 이름만 바꾸는 경우에는 저장 열을 변경하지 않고 [필드 별칭](MODELS.md#오버라이드와-추가-값)을 사용한다.
+
+```sh
+nuages migrations make --dry-run --rename agenda.Event hall room --rename agenda.Event visible approved
+nuages migrations make --rename agenda.Event hall room --rename agenda.Event visible approved
+nuages migrations check
+nuages migrations plan
+```
+
+- 등록한 모델의 전체 이름을 사용한다. 여러 열을 바꿀 때는 해당 변경을 한 호출에 모은다. Rust에서 `Upgrade::rename::<Event>("visible", "approved")`를 배열에 넣고 `preview_with`와 `make_with`를 사용해도 같은 v3 변경을 기록한다. 이미 기록한 변경은 다시 지정하지 않는다.
+- 문자·정수·불리언·날짜·현지 시각·UTC 일시·고정 소수점·JSON 문서 열을 지원한다. 타입, 정밀도, 기본값, 길이와 NULL 허용 등 저장 규칙을 유지한다. 이전 열은 새 선언에서 없어야 하며 새 이름은 기존 열과 대소문자만 달라서는 안 된다.
+- 기본 키·관계·버전 열과 인덱스·고유 제약·모델 검사식에 쓰이는 열의 이름은 이 연산으로 바꿀 수 없다. [비교 및 재생](../crates/nuages/src/data/migration/upgrade.rs)에서 양쪽 선언을 대조한다. 이름이나 타입이 비슷한 열을 자동 연결하지 않는다.
+- 이전 앱은 변경된 열을 사용할 수 없으므로 적용 전에 기존 요청과 워커의 쓰기를 중단하고 복원 가능한 백업을 준비한다. SQLite는 테이블을 재작성하고, PostgreSQL은 열과 해당 열의 검사 제약 이름을 변경한다. MySQL은 열 정의와 해당 검사 제약을 같은 DDL에서 갱신한다. [중단 후 재개와 기존 값 확인](../crates/nuages/src/data/migration/upgrade_tests/rename.rs)
 
 ### 자동 감지 범위
 
@@ -351,7 +368,7 @@ project.migrations().make_with(&[
 ])?;
 ```
 
-- [명시적 변경](../crates/nuages/src/data/migration/upgrade.rs)의 `rename`은 일반 문자열과 정수 `i64` 필드에 사용한다. 이름은 변경 전후의 Rust 필드명이다. 키·참조·고유성·인덱스에 참여하는 열은 대상에서 제외한다. 이름과 함께 하한·길이·NULL 허용 여부를 바꿀 수 없다.
+- [일반 열 이름 변경](#일반-열-이름-변경)의 `rename`은 변경 전후의 Rust 필드명을 사용한다. 주문의 통화를 채우는 연산은 아래처럼 별도로 지정한다.
 - `Upgrade::widen::<Event>("title")`은 일반 문자열의 `max_len`을 40에서 80처럼 더 큰 유한 길이로 늘린다. 이전 앱이 40자까지만 받는 동안은 긴 값 쓰기를 시작하지 않는다. 열 축소는 지원하지 않는다.
 - `Upgrade::fill_bool::<Event>("verified", true)`는 새 필수 불리언에 기존 행만 `true`로 채운다. `#[column(default = false)]`를 별도로 붙이면 이후 생략한 행은 `false`다. 기본값이 없으면 새 행을 넣을 때 값을 지정해야 한다.
 - `fill`은 새 필수 문자열 열에 기존 행이 사용할 값을 지정한다. 길이 제한을 확인하고 NUL 문자를 거부한다. 값은 이력 파일과 `plan`에 표시되므로 비밀을 넣지 않는다. DB에 기본값이 남지 않아 새 주문마다 통화를 명시해야 한다. 여러 통화가 섞인 기존 주문은 행마다 근거에 따라 통화를 구별하는 별도 전환이 필요하다.

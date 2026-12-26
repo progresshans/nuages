@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Change, Migration, Model, Schema, Table,
+    Change, Migration, Migrations, Model, Schema, Table,
     schema::{Column, ident},
 };
 use crate::{Error, Result, data::Kind};
@@ -48,11 +48,16 @@ impl Upgrade {
         }
     }
 
-    /// Rename an ordinary text or integer column, preserving its values and rules.
+    /// Rename an ordinary scalar column, preserving its type, values and rules.
     /// Both arguments are the Rust field names in their respective versions.
+    /// Keys, indexed columns, revisions and model CHECK operands are excluded.
     pub fn rename<M: Model>(from: &str, to: &str) -> Self {
+        Self::rename_on(M::NAME, from, to)
+    }
+
+    fn rename_on(model: &'static str, from: &str, to: &str) -> Self {
         Self {
-            model: M::NAME,
+            model,
             edit: Edit::Rename {
                 from: from.into(),
                 to: to.into(),
@@ -199,6 +204,19 @@ impl Upgrade {
     }
 }
 
+impl Migrations {
+    // Resolve CLI names exactly once against the registered storage model.
+    // Both callers go through the same typed history comparison below.
+    pub(crate) fn rename(&self, model: &str, from: &str, to: &str) -> Result<Upgrade> {
+        let name = self.models.iter()
+            .find_map(|&(name, _)| (name == model).then_some(name))
+            .ok_or_else(|| Error::Schema(format!(
+                "unregistered model {model}. Use the exact model name, including the application namespace"
+            )))?;
+        Ok(Upgrade::rename_on(name, from, to))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Edit {
@@ -241,16 +259,34 @@ fn invalid(model: &str, reason: &str) -> Error {
     Error::Schema(format!("invalid upgrade for {model}: {reason}"))
 }
 
-fn ordinary<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
+fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column> {
     if table.indexes.iter().flatten().any(|key| key == name) {
         return Err(invalid(&table.name, "cannot change an indexed field"));
     }
-    non_key(table, name)
+    // A rename copies storage unchanged. Fills, backfills and changes to
+    // nullability still have the narrower type contract of their own.
+    match edit {
+        Edit::Rename { .. } => scalar(table, name),
+        _ => non_key(table, name),
+    }
 }
 
 pub(super) fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
+    let column = scalar(table, name)?;
+    if !matches!(column.kind, Kind::Integer | Kind::Text | Kind::Bool) {
+        return Err(invalid(
+            &table.name,
+            "expected a text, integer or boolean field",
+        ));
+    }
+    Ok(column)
+}
+
+fn scalar<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     let c = table.column(name)?;
-    if !matches!(c.kind, Kind::Integer | Kind::Text | Kind::Bool)
+    if c.kind.is_key()
+        || c.kind.is_ref()
+        || c.kind == Kind::Revision
         || c.unique
         || (c.default.is_some() && c.kind != Kind::Bool)
         || c.target.is_some()
@@ -315,7 +351,7 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
         }
         let target = match edit {
             Edit::FromUnits { .. } | Edit::ToUnits { .. } => after.column(dest)?,
-            _ => ordinary(after, dest)?,
+            _ => ordinary(after, dest, edit)?,
         };
         match edit {
             Edit::ForeignKey { .. } | Edit::AccountUuid { .. } => {
@@ -325,10 +361,7 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
                 super::units::transform(before, after, &mut mapped, edit)?;
             }
             Edit::Rename { from, to } => {
-                ordinary(before, from)?;
-                if !matches!(target.kind, Kind::Text | Kind::Integer) {
-                    return Err(fail("only text and integer fields can be renamed"));
-                }
+                ordinary(before, from, edit)?;
                 if after.columns.iter().any(|c| c.name == *from) {
                     return Err(fail("the source of a rename must be removed"));
                 }
@@ -391,7 +424,7 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
             | Edit::BoolDefault { field }
             | Edit::LiteralDefault { field }
             | Edit::Nullability { field } => {
-                ordinary(before, field)?;
+                ordinary(before, field, edit)?;
                 let column = mapped
                     .columns
                     .iter_mut()
