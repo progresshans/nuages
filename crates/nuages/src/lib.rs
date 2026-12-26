@@ -60,12 +60,12 @@ pub use service::StagedImage;
 mod web;
 
 pub use app::{App, Application, Project};
-pub use client::{Client, TestResponse};
+pub use client::{Client, TestResponse, TestUser};
 pub use resource::{
     Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Permission, Policy, Resource,
     ResourceQuery, Saved, Schema, WriteView,
 };
-pub use web::{Context, Middleware, RequestInfo, Response};
+pub use web::{AccountDisplay, Context, Middleware, RequestInfo, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{

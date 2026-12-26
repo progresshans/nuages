@@ -10,6 +10,9 @@ mod middleware;
 pub use middleware::{Middleware, RequestInfo};
 #[cfg(any(feature = "images", feature = "files"))]
 pub(crate) mod multipart;
+mod profile;
+pub use profile::AccountDisplay;
+pub(crate) use profile::Profile;
 mod rate;
 pub(crate) mod response;
 mod routes;
@@ -153,7 +156,7 @@ impl Context {
         let url = |name: &str| self.url_for(name, &[]).ok();
         let layout = json!({
             "lang":if self.ko {"ko"}else{"en"},"locale":self.language(),"site":self.state.title,"generic":true,
-            "user":self.actor(),"csrf":self.session().ok().map(Session::csrf),
+            "user":self.account_display(),"csrf":self.session().ok().map(Session::csrf),
             "urls":{"admin_home": self.admin_home(), "css":url("nuages_css"),"home":self.state.home,"list":self.state.home,"login":url("page_login"),
               "signup":url("page_signup"),"logout":url("page_logout"),"reset":url("page_reset"),
               "email_change": url("page_email_change"),

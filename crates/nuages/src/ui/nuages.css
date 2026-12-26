@@ -82,7 +82,7 @@ button { padding: 0; border: 0; background: none; }
 }
 .connections a { display: block; padding: .65rem .85rem; font-size: .93rem; font-weight: 600; }
 .connections a:hover { background: var(--pale); border-radius: .35rem; }
-.username { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; font-weight: 600; }
+.username, .profile-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; font-weight: 600; }
 .footer {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   border-top: 1px solid var(--line); min-height: 5.2rem; color: var(--muted);
@@ -347,7 +347,7 @@ label small { margin-left: .45rem; }
 @media (max-width: 50rem) {
   .bar { flex-wrap: wrap; gap: 0 1rem; padding-block: .8rem .3rem; }
   .links { order: 3; width: 100%; }
-  .username { max-width: 8rem; }
+  .username, .profile-link { max-width: 8rem; }
   .account { gap: .85rem; flex-shrink: 1; }
   .bar:has(.connections) { position: relative; }
   .connections { position: static; }
@@ -382,6 +382,7 @@ label small { margin-left: .45rem; }
   .wrap { width: calc(100% - 2rem); }
   .brand { font-size: 1.5rem; }
   .username { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .profile-link { max-width: 6rem; }
   .account { gap: .72rem; }
   .account .button { padding-inline: .75rem; }
   .account .icon { display: none; }

@@ -317,6 +317,72 @@ impl Client {
     }
 }
 
+/// A new username account in the running test application's database.
+/// Creating a fixture is a real write, and login sends a real request.
+/// The generated password is never exposed through Debug or serialization.
+pub struct TestUser<'app> {
+    app: &'app crate::Application,
+    id: i64,
+    public_id: crate::ObjectId,
+    username: String,
+    password: String,
+}
+
+impl crate::Application {
+    /// Create a basic account for use in an isolated test database. No
+    /// credentials, groups or permissions from existing accounts are reused.
+    /// Email-only and multifactor scenarios should exercise their own flows.
+    pub async fn test_user(&self, username: &str) -> Result<TestUser<'_>> {
+        let auth = self.auth()?;
+        if auth.config().email_login() {
+            return Err(Error::Invalid("test_user requires username login"));
+        }
+        let mut password = crate::UuidKey::<()>::new_v4()?.to_string();
+        let minimum = auth.config().minimum_password_chars();
+        password
+            .try_reserve(minimum.saturating_sub(password.len()))
+            .map_err(|_| Error::Invalid("test password length"))?;
+        while password.len() < minimum {
+            password.push_str(&crate::UuidKey::<()>::new_v4()?.to_string());
+        }
+        let actor = auth.create_user(username, &password).await?;
+        Ok(TestUser {
+            app: self,
+            id: actor.id,
+            public_id: actor.public_id(),
+            username: username.to_owned(),
+            password,
+        })
+    }
+}
+
+impl TestUser<'_> {
+    /// Local account ID for explicit test setup, e.g. Auth::provision_staff.
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    pub fn public_id(&self) -> crate::ObjectId {
+        self.public_id
+    }
+
+    /// Return a fresh browser signed in through the regular session and
+    /// CSRF endpoints. Never fabricate session cookies or skip a login check.
+    pub async fn login(&self) -> Result<Client> {
+        let mut client = self.app.client();
+        let result = client
+            .post_json(
+                "/api/auth/login/",
+                serde_json::json!({"username":self.username,"password":self.password}),
+            )
+            .await?;
+        if result.status() != 200 || result.json()?["user"]["id"] != self.public_id.to_string() {
+            return Err(Error::LoginRequired);
+        }
+        Ok(client)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

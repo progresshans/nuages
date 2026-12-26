@@ -21,19 +21,11 @@ async fn fixture() -> Result<(TempDir, Application, Client)> {
     p.migration_command("make").await?;
     p.migration_command("apply").await?;
     let app = p.start().await?;
-    let password = root.path().file_name().unwrap().to_str().unwrap();
-    let staff = app.auth()?.create_user("organizer", password).await?;
+    let staff = app.test_user("organizer").await?;
     app.auth()?
-        .provision_staff(staff.id, "organizers", "agenda.manage")
+        .provision_staff(staff.id(), "organizers", "agenda.manage")
         .await?;
-    let mut client = app.client();
-    client
-        .post_json(
-            "/api/auth/login/",
-            json!({"username":"organizer","password":password}),
-        )
-        .await?
-        .expect_status(200);
+    let client = staff.login().await?;
     Ok((root, app, client))
 }
 
@@ -427,5 +419,111 @@ async fn management_help_needs_no_database_and_viewer_uses_the_selected_project(
         .output()?;
     assert!(!repeated.status.success());
     assert!(String::from_utf8_lossy(&repeated.stderr).contains("non-staff"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_profile_belongs_to_the_session_and_never_changes_the_login_payload() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let project = agenda::app().project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let owner = app.test_user("attendee").await?;
+    let colleague = app.test_user("colleague").await?;
+    let mut user = owner.login().await?;
+    let mut peer = colleague.login().await?;
+    let mut guest = app.client();
+    #[cfg(feature = "html")]
+    {
+        guest.get("/profile/").await?.expect_status(401);
+        let first = user.get("/profile/").await?.expect_status(303);
+        assert_eq!(first.header("location"), Some("/profiles/new/"));
+        let page = user.get("/events/").await?.expect_status(200);
+        let html = page.text()?.replace("&#x2f;", "/");
+        assert!(html.contains("@attendee") && html.contains("href=\"/profile/\""));
+    }
+    user.post_json(
+        "/api/profiles/",
+        json!({"owner":colleague.public_id(),"badge_name":"Other"}),
+    )
+    .await?
+    .expect_status(403);
+    let profile = user
+        .post_json(
+            "/api/profiles/",
+            json!({"badge_name":"Ari", "introduction":"Private note"}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert!(profile.get("owner").is_none());
+    let id = profile["id"].as_str().unwrap();
+    let path = format!("/api/profiles/{id}/");
+    user.post_json("/api/profiles/", json!({"badge_name":"Second"}))
+        .await?
+        .expect_status(409);
+    for visitor in [&mut peer, &mut guest] {
+        visitor.get(&path).await?.expect_status(404);
+        assert_eq!(
+            visitor
+                .get("/api/profiles/")
+                .await?
+                .expect_status(200)
+                .json()?["items"],
+            json!([])
+        );
+    }
+    peer.patch_json(&path, json!({"version":1,"badge_name":"Different"}))
+        .await?
+        .expect_status(404);
+    #[cfg(feature = "html")]
+    {
+        let edit = format!("/profiles/{id}/edit/");
+        assert_eq!(
+            user.get("/profile/")
+                .await?
+                .expect_status(303)
+                .header("location"),
+            Some(edit.as_str())
+        );
+        assert_eq!(
+            peer.get("/profile/")
+                .await?
+                .expect_status(303)
+                .header("location"),
+            Some("/profiles/new/")
+        );
+        peer.get(&edit).await?.expect_status(404);
+    }
+    user.patch_json(&path, json!({"version":1,"badge_name":"Ari Kim"}))
+        .await?
+        .expect_status(200);
+    assert_eq!(
+        user.get("/api/session/").await?.json()?["user"],
+        json!({"id":owner.public_id(),"username":"attendee"})
+    );
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[test]
+fn account_profile_rejects_unprotected_or_parameterized_destinations() -> Result<()> {
+    use nuages::prelude::*;
+    let root = tempfile::tempdir()?;
+    let page = |path| Route::page("me", path, |_| async { Response::html(200, String::new()) });
+    for route in [
+        page("/profile/").public(),
+        page("/me/{id}/"),
+        page("/profile/").query(QueryParam::text("name").required()),
+    ] {
+        let site = App::new("Directory")
+            .accounts(Accounts::username())
+            .profile_route("me")
+            .route(route);
+        assert!(matches!(site.project(root.path()), Err(Error::Schema(_))));
+    }
     Ok(())
 }
