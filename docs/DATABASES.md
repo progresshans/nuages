@@ -629,6 +629,8 @@ Rust에서는 `migrations.preview_with(&[Upgrade::foreign_key::<Event>("venue_id
 - SQLite는 같은 트랜잭션에서 테이블을 다시 만들고 기존 행·키·역참조를 확인한다. PostgreSQL은 잠금 아래 한 `ALTER TABLE`로 교체한다.
 - MySQL은 외래키 검사를 켠 상태에서 [추가에 필요한 COPY](https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-operations.html)와 [한 문장에 추가·제거를 함께 쓰는 제약](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)을 고려해 먼저 새 제약을 추가한 뒤 기존 제약을 제거한다. 인덱스는 유지한다. 두 제약이 잠시 함께 적용되므로 관련 쓰기를 멈춘다. 중단 시 `status`로 진행 지점을 확인하고 같은 이력으로 `apply`를 다시 실행한다. [각 단계의 복구 검사](../crates/nuages/src/data/migration/server/mysql/foreign.rs)는 대상 테이블과 열 순서, 부모 키, 삭제 규칙, 나머지 카탈로그와 다음 발급 번호를 확인한다.
 
+MySQL에서 외래키 열 이름을 바꾼 뒤 예전 열 이름을 다시 써도 먼저 만든 외래키는 유지된다. 기존 제약 이름이 남아 있는 경우에만 새 관계에 별도 이름을 부여한다. [이름 재사용 이후 추가·해제·재연결 검사](../crates/nuages/src/data/migration/foreign_tests/reuse.rs)
+
 이 작업은 `revert`를 지원하지 않는다. 기존 대상으로 되돌리려면 현재 값을 모두 수용할 수 있는지 확인한 뒤 반대 방향의 새 변경을 기록하거나 검증한 백업을 복원한다. [정수 키와 중단 복구 검사](../crates/nuages/src/data/migration/foreign_tests.rs) · [다른 조직과 UUID 참조 검사](../crates/nuages/src/data/migration/foreign_tests/scoped.rs)
 
 #### 분기한 추가 이력 병합

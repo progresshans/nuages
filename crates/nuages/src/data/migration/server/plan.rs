@@ -77,6 +77,12 @@ pub(super) enum Target {
     Account(Box<account::Account>),
     Column(String),
     Index(String),
+    // InnoDB may retain an FK symbol after its original column is renamed.
+    // A new FK can then reuse the index name but needs a separate symbol.
+    ForeignIndex {
+        index: String,
+        symbol: String,
+    },
     #[cfg(feature = "mysql")]
     Keys(Box<super::mysql_keys::Alter>),
     Foreign {
@@ -160,7 +166,6 @@ impl Plan {
                         let table = &schema.models[model];
                         if let Some(link) = entry.foreign_key()? {
                             let key = (table.name.clone(), link.column.clone());
-                            let name = original_names.remove(&key);
                             let previous = &entry.before.models[model];
                             let field = previous.column(&link.column)?;
                             let replacing = link.adding && field.kind.is_ref();
@@ -174,23 +179,26 @@ impl Plan {
                                     schema,
                                     table,
                                     old,
-                                    name.clone(),
+                                    &original_names,
                                     true,
                                 )?)
                             } else {
                                 None
                             };
-                            let step =
-                                alter_foreign(dialect, schema, table, link, name, replacing)?;
-                            #[cfg(feature = "mysql")]
-                            if let Target::Foreign {
+                            let step = alter_foreign(
+                                dialect,
+                                schema,
+                                table,
                                 link,
-                                name,
-                                index: None,
-                                ..
-                            } = &step.target
+                                &original_names,
+                                replacing,
+                            )?;
+                            original_names.remove(&key);
+                            #[cfg(feature = "mysql")]
+                            if let Target::Foreign { link, name, .. } = &step.target
                                 && link.adding
                                 && dialect == Dialect::MySql
+                                && *name != constraint(&table.name, &link.column)
                             {
                                 original_names.insert(key, name.clone());
                             }
@@ -286,14 +294,13 @@ impl Plan {
                             fields.push(definition);
                             checks.extend(check);
                             if c.kind.is_ref() {
-                                let step = foreign(dialect, t, c, schema.scope_pair(t, c)?)?;
-                                if let Target::Index(name) = &step.target
-                                    && *name != constraint(&t.name, &c.name)
-                                {
-                                    original_names
-                                        .insert((t.name.clone(), c.name.clone()), name.clone());
-                                }
-                                foreign_keys.push(step);
+                                foreign_keys.push(foreign(
+                                    dialect,
+                                    t,
+                                    c,
+                                    schema.scope_pair(t, c)?,
+                                    &mut original_names,
+                                )?);
                             }
                         }
                         fields.extend(checks);
@@ -316,7 +323,7 @@ impl Plan {
                             // atomically. Avoid creating a second copy here.
                             if dialect == Dialect::MySql && foreign_keys.iter().any(|step| {
                                 step.table == t.name
-                                    && matches!(&step.target,Target::Index(name) if name==&index)
+                                    && matches!(&step.target, Target::Index(name) | Target::ForeignIndex { index: name, .. } if name==&index)
                             }) {
                                 continue;
                             }
@@ -340,7 +347,13 @@ impl Plan {
                             &tail,
                         ));
                         if c.kind.is_ref() {
-                            foreign_keys.push(foreign(dialect, t, c, schema.scope_pair(t, c)?)?);
+                            foreign_keys.push(foreign(
+                                dialect,
+                                t,
+                                c,
+                                schema.scope_pair(t, c)?,
+                                &mut original_names,
+                            )?);
                         }
                     }
                 }
@@ -382,8 +395,13 @@ impl Plan {
                             validate_name(check, dialect)?;
                         }
                     }
-                    Target::Index(name) | Target::Column(name) => {
+                    Target::Index(name)
+                    | Target::ForeignIndex { index: name, .. }
+                    | Target::Column(name) => {
                         validate_name(name, dialect)?;
+                        if let Target::ForeignIndex { symbol, .. } = &step.target {
+                            validate_name(symbol, dialect)?;
+                        }
                         if !tables.contains(&step.table) {
                             return Err(Error::Schema(format!(
                                 "missing target table {}",
@@ -816,7 +834,29 @@ fn supporting_key<'a>(
     })
 }
 
-fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>) -> Result<Step> {
+type ForeignNames = BTreeMap<(String, String), String>;
+
+// MySQL constraint symbols are schema-wide. Keep every previously valid
+// statement unchanged. Only retained symbols can occupy another column's
+// generated name. Suffixes cannot coincide with an unsuffixed generated hash.
+fn available_symbol(names: &ForeignNames, preferred: &str) -> String {
+    let mut symbol = preferred.to_owned();
+    for suffix in 1..=names.len() {
+        if !names.values().any(|name| *name == symbol) {
+            break;
+        }
+        symbol = format!("{preferred}_{suffix}");
+    }
+    symbol
+}
+
+fn foreign(
+    dialect: Dialect,
+    t: &Table,
+    c: &Column,
+    scope: Option<(&str, &str)>,
+    names: &mut ForeignNames,
+) -> Result<Step> {
     let target = c
         .target
         .as_deref()
@@ -834,13 +874,19 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>)
         }
     };
     let supporting = supporting_key(dialect, t, c, scope);
-    let key = supporting.map_or_else(|| constraint(&t.name, &c.name), |key| t.index_name(key));
+    let implicit = constraint(&t.name, &c.name);
+    let key = supporting.map_or_else(|| implicit.clone(), |key| t.index_name(key));
+    let symbol = available_symbol(names, &key);
+    if symbol != implicit {
+        names.insert((t.name.clone(), c.name.clone()), symbol.clone());
+    }
     let name = ident(&key);
     let field = ident(&c.name);
     let table = ident(&t.name);
     let (source, parent) = foreign_columns(&field, scope);
     let fk = format!(
-        "ADD CONSTRAINT {name} FOREIGN KEY ({source}) REFERENCES {} ({parent}) ON DELETE {delete}",
+        "ADD CONSTRAINT {} FOREIGN KEY ({source}) REFERENCES {} ({parent}) ON DELETE {delete}",
+        ident(&symbol),
         ident(target)
     );
     let (head, tail) = if dialect == Dialect::MySql {
@@ -857,13 +903,12 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>)
         };
         (format!("ALTER TABLE {table} {fk}{unique}"), String::new())
     };
-    Ok(Step::new(
-        dialect,
-        &t.name,
-        Target::Index(key),
-        &head,
-        &tail,
-    ))
+    let target = if symbol == key {
+        Target::Index(key)
+    } else {
+        Target::ForeignIndex { index: key, symbol }
+    };
+    Ok(Step::new(dialect, &t.name, target, &head, &tail))
 }
 
 fn alter_foreign(
@@ -871,7 +916,7 @@ fn alter_foreign(
     schema: &super::super::Schema,
     t: &Table,
     link: Link,
-    original: Option<String>,
+    names: &ForeignNames,
     replacing: bool,
 ) -> Result<Step> {
     let table = ident(&t.name);
@@ -888,18 +933,20 @@ fn alter_foreign(
         .iter()
         .find(|key| dialect == Dialect::MySql && supporting_index(t, &link.column, key));
     let implicit = constraint(&t.name, &link.column);
-    let name = if link.adding && replacing && dialect == Dialect::MySql {
-        // The old symbol still exists until the following journaled step.
-        Some(constraint(
-            &t.name,
-            &format!("{}.to.{}", link.column, link.parent),
-        ))
-    } else if link.adding {
-        support.map(|key| t.index_name(key))
+    let name = if link.adding {
+        let preferred = if replacing && dialect == Dialect::MySql {
+            // The old symbol still exists until the following journaled step.
+            constraint(&t.name, &format!("{}.to.{}", link.column, link.parent))
+        } else {
+            support.map_or_else(|| implicit.clone(), |key| t.index_name(key))
+        };
+        available_symbol(names, &preferred)
     } else {
-        original
-    }
-    .unwrap_or_else(|| implicit.clone());
+        names
+            .get(&(t.name.clone(), link.column.clone()))
+            .unwrap_or(&implicit)
+            .clone()
+    };
     let index = (!replacing && support.is_none()).then_some(implicit);
     let fk = ident(&name);
     let add = format!(

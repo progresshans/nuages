@@ -1,4 +1,5 @@
 //! The same existing rows and migration files exercise all three engines.
+mod reuse;
 mod scoped;
 
 use super::{Migrations, Upgrade};
@@ -353,7 +354,8 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
             .map_err(Error::from),
         Err(Error::Constraint)
     ));
-    scoped::exercise(pool, &without_venue).await
+    let current = scoped::exercise(pool, &without_venue).await?;
+    reuse::exercise(pool, &current).await
 }
 
 #[cfg(feature = "sqlite")]

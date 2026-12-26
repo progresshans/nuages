@@ -168,12 +168,37 @@ impl Step {
                 Target::Table(_) => (fact.kind == "table", true),
                 Target::Column(name) => (
                     fact.kind == "column" && fact.name == *name,
-                    fact.kind == "constraint" && extra.as_ref() == Some(&fact.name),
+                    // A prior FK rename can leave its original symbol here.
+                    // ADD COLUMN only owns the new CHECK, never that FK.
+                    fact.kind == "constraint"
+                        && extra.as_ref() == Some(&fact.name)
+                        && serde_json::from_str::<serde_json::Value>(&fact.detail)?[0] == "CHECK",
                 ),
                 Target::Index(name) => (
                     fact.kind == "index" && fact.name == *name,
                     matches!(fact.kind, "constraint" | "member" | "foreign") && fact.name == *name,
                 ),
+                Target::ForeignIndex { index, symbol } => {
+                    // A one-to-one index can also add a UNIQUE. Only its
+                    // UNIQUE facts follow the index name. Preserve the old
+                    // FK with that same name in the journal fingerprint.
+                    let unique = fact.name == *index
+                        && match fact.kind {
+                            "constraint" => {
+                                serde_json::from_str::<serde_json::Value>(&fact.detail)?[0]
+                                    == "UNIQUE"
+                            }
+                            "member" => serde_json::from_str::<serde_json::Value>(&fact.detail)?[2]
+                                .is_null(),
+                            _ => false,
+                        };
+                    let foreign = fact.name == *symbol
+                        && matches!(fact.kind, "constraint" | "member" | "foreign");
+                    (
+                        fact.kind == "index" && fact.name == *index,
+                        unique || foreign,
+                    )
+                }
             };
             if primary {
                 if stamp.is_some_and(|s| s != fact.stamp.as_str()) {
@@ -188,7 +213,12 @@ impl Step {
             Some(s) if s == self.marker => {
                 Ok(super::digest(&serde_json::to_vec(&previous)?) == before)
             }
-            Some(s) if matches!(self.target, Target::Column(_) | Target::Index(_)) => {
+            Some(s)
+                if matches!(
+                    self.target,
+                    Target::Column(_) | Target::Index(_) | Target::ForeignIndex { .. }
+                ) =>
+            {
                 Ok(s == self.addition_marker(previous.into_iter(), before, true)?)
             }
             _ => Ok(false),
@@ -680,7 +710,10 @@ pub(super) async fn execute_step(
         };
         let (start, end) = step.sql.split_once(&step.marker).ok_or(Error::Internal)?;
         sql = format!("{start}{guarded}{end}");
-    } else if matches!(step.target, Target::Column(_) | Target::Index(_)) {
+    } else if matches!(
+        step.target,
+        Target::Column(_) | Target::Index(_) | Target::ForeignIndex { .. }
+    ) {
         let marker = step.addition_marker(current.0.iter(), before, false)?;
         if marker != step.marker {
             sql = sql.replacen(&step.marker, &marker, 1);
