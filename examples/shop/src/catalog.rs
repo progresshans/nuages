@@ -211,7 +211,7 @@ pub async fn seed(app: &Application, username: &str) -> Result<Seed> {
             Some(row) => row,
             None => cmd.insert::<Tag>(vec![Tag::NAME.set(name.into())]).await?,
         };
-        tags.push(Ref::new(tag.id));
+        tags.push(tag.id);
     }
     let mut product_ids = Vec::new();
     for (code, name, price, stock, category, tag_count) in [
@@ -241,13 +241,15 @@ pub async fn seed(app: &Application, username: &str) -> Result<Seed> {
                         Product::CATEGORY.set(category),
                     ])
                     .await?;
-                for &tag in tags.iter().take(tag_count) {
-                    cmd.insert::<ProductTag>(vec![
-                        ProductTag::PRODUCT.set(Ref::new(product.id)),
-                        ProductTag::TAG.set(tag),
-                    ])
-                    .await?;
-                }
+                cmd.through(
+                    &Product::query(),
+                    product.id,
+                    ProductTag::PRODUCT,
+                    ProductTag::TAG,
+                    &Tag::query(),
+                )?
+                .add(&tags[..tag_count])
+                .await?;
                 product
             }
         };
