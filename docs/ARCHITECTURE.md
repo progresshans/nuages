@@ -223,6 +223,13 @@ OIDC는 OAuth 클라이언트를 내부적으로 공유한다. ID 토큰을 검�
 - [열 선택 클로저](../crates/nuages/src/data/selectors.rs)는 호출한 빌더의 `filter`와 `order_by`로 연결한다. 같은 `Filter<M>`과 `Order<M>`을 만들고 클로저를 보관하지 않는다. 사용자별 조회를 새 직접 쿼리로 바꾸거나 클로저에서 SQL을 생성하지 않는다. 조건을 추가해도 모델 쿼리의 타입은 `Query<M>`으로 유지한다.
 - [행 범위](../crates/nuages/src/data/rows.rs)는 정렬한 모델 조회를 읽기 전용 `BoundedRows<M>`으로 감싼다. 트랜잭션은 원래 조회의 접근권과 관계·조직을 확인하고 방언에 맞게 제한과 시작 위치를 적용한다. 제한이 사라진 채 전체 범위를 수정하지 않도록 쓰기용 쿼리로 자동 변환하지 않는다. 미리보기와 일반 읽기·스트리밍은 같은 SQL을 사용한다.
 
+### P22 값의 변환과 함수 확장
+
+1. 모델 열과 계산식의 [문자열](../crates/nuages/src/data/query/change/text.rs), [숫자](../crates/nuages/src/data/query/change/number.rs), [달력](../crates/nuages/src/data/query/change/calendar.rs), [JSON 경로](../crates/nuages/src/data/query/change/json_path.rs) 연산은 `ValueExpr<M, T>`로 조합한다. 조회할 때 하위 피연산자의 공개 범위를 검사하고 쓰기에서는 같은 문장이 바꾸는 다른 열을 읽지 못하게 한다. 별칭과 상수도 같은 경로를 따른다.
+2. 업무상 함수는 앱에서 입력과 결과 타입을 지정한 [Rust 함수](MODELS.md#문자-수와-문자열-검색)로 조합한다. 새 DB 연산이 필요하면 프레임워크에서 타입·NULL 처리·바인딩과 방언별 의미를 정의한다. 요청자가 SQL 함수명이나 코드 조각을 지정할 수 없다. 사용자 정의 SQL과 드라이버별 확장은 P25에서 다시 검토한다.
+3. [현지 날짜와 월](../crates/nuages/src/data/calendar.rs)은 시간대 규칙을 앱에서 적용해 양 끝을 결정한다. DB는 저장된 UTC 값과 비교한다. UTC 성분 추출·절삭과 두 값의 차이는 DB에서 처리한다. 정렬 방향과 NULL 위치는 [동일한 정렬 기준](../crates/nuages/src/data/query.rs)으로 유지하며 커서와 다음 행의 조건도 이에 맞춘다.
+4. 조회의 반올림과 [기존 값의 변환](DATABASES.md#p22-기존-열의-범위와-값-변환)은 구분한다. 조회에서 선택한 반올림을 과거 데이터에 자동 적용하지 않는다. 이력에는 원본과 새 대상 열을 명시하고 기존 값이 정확히 표현될 때만 옮긴다.
+
 ## 3. 안정성의 다섯 경계
 
 | 경계 | 사용자에게 남는 계약 | 교체할 때 대조할 것 |
