@@ -27,7 +27,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
 ./db verify pg [mysql ...]        verify 프로필로 한 번 빌드해 격리 DB 비교
            [--board] [--shop] [--books] [--supply] [--migrations] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]  필요한 검사만 선택
-           --migrations=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash  해당 작업만 격리 실행
+           --migrations=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash|merge  해당 작업만 격리 실행
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
 ./db rehearse sqlite [pg mysql]   임시 앱의 비가역 변경 전 백업을 별도 DB에 복원
 ./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
@@ -204,6 +204,7 @@ def verify(names):
     # Narrow runs share the same binaries. Each requested history has its
     # own disposable database, so one cannot accidentally satisfy another.
     scopes = {
+        "merge": ("merge::tests::",),
         "inspect": ("catalog::tests::",),
         "targets": ("target::tests::",),
         "squash": ("squash::tests::",),
@@ -251,7 +252,7 @@ def verify(names):
     selected = selected or default
     names = list(dict.fromkeys(n for n in names if n not in choices and n not in ("--accounts", "--social")))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash|merge]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
     engines, binaries = build_tests(names, selected, extra)
 
     def passed(name, binary, result):

@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, ffi::OsString, fs, path::Path};
 use tempfile::{TempDir, tempdir};
 
 mod constraints;
+pub(in crate::data::migration) mod ordered;
 
 #[derive(Model)]
 #[model(name = "catalog.Tag", table = "catalog_tag")]
