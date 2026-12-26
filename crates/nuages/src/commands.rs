@@ -26,6 +26,10 @@ Run with cargo run -- <command> in the project root.
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
       Apply through N, or undo the reversible steps after N (default one)
+  migrations squash <through> [--write]
+      Review or write a replacement for empty installs. Keep the original files
+  migrations plan --squashed | apply --squashed
+      Use the latest reviewed prefix on a new installation
   migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
   migrations backfill plan|status <model> <from> <to>
@@ -349,6 +353,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         [] | ["run"]
             | ["migrations", "apply" | "plan" | "revert" | "status"]
             | ["migrations", "plan", "--reverse"]
+            | ["migrations", "plan" | "apply", "--squashed"]
             | ["migrations", "plan" | "apply" | "revert", "--target", _]
             | ["migrations", "plan", "--reverse", "--target", _]
             | ["migrations", "backfill", "status" | "step" | "resume", ..]
@@ -401,6 +406,30 @@ pub(crate) fn run(app: App) -> Result<()> {
                     None => println!("No missing changes."),
                 }
             }
+        }
+        ["migrations", "squash", id] | ["migrations", "squash", id, "--write"] => {
+            if !id.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(Error::Invalid("squash endpoint"));
+            }
+            let through = id
+                .parse::<usize>()
+                .map_err(|_| Error::Invalid("squash endpoint"))?;
+            let project = app.project(".")?;
+            if args.len() == 3 {
+                print!("{}", project.migrations().preview_squash(through)?);
+            } else {
+                println!(
+                    "Created {}",
+                    project.migrations().squash(through)?.display()
+                );
+            }
+        }
+        ["migrations", "plan" | "apply", "--squashed"] => {
+            let project = app.project(".")?;
+            return execute(async {
+                println!("{}", project.migration_squashed(args[1]).await?);
+                Ok(())
+            });
         }
         ["migrations", "backfill", operation, model, fields @ ..] => {
             let (request, options) = backfill_request(model, fields)?;
