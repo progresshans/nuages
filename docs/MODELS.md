@@ -483,6 +483,73 @@ SQL은 바인딩 값 없이 진단에 쓴다. 대소문자 비교 SQL의 따옴�
 
 `tx.insert_many::<Line>(rows)`는 같은 입력 열을 쓰는 연속 행을 묶어 저장하고 건수를 돌려준다. 누락한 열과 명시적인 NULL을 구분하고 자동 발급한 키가 연속이라고 가정하지 않는다. 각 메서드는 드라이버의 매개변수 수를 고려해 SQL을 나누되 트랜잭션은 유지한다. 저장 도중 일부 키가 누락되거나 제약이 실패하면 후속 커밋도 거부한다. [권한과 부분 실패 검사](../crates/nuages/tests/storage/scoped.rs) · [실제 주문](../examples/shop/src/orders.rs)
 
+### 고유 키로 생성과 갱신 구분하기
+
+조회와 저장을 분리하면 두 요청이 모두 행이 없다고 판단할 수 있다. [고유 키 연산](../crates/nuages/src/data/transaction/unique.rs)은 모델에 선언한 고유 제약을 사용한다. 아래 코드는 `use nuages::prelude::*;`로 시작한다. 앱에 등록한 저장 전용 모델과 쓰기 트랜잭션 `tx`를 사용한다. 조직, 접근 정책과 감사가 필요한 리소스는 기존 서비스와 [쓰기 처리기](API.md#p10-자동-처리를-교체하는-경계)를 거친다.
+
+```rust
+#[derive(Model)]
+#[model(name = "warehouse.Bin", table = "warehouse_bin")]
+struct Bin {
+    id: Key<Self>,
+    #[column(unique, max_len = 32)]
+    code: String,
+    units: i64,
+}
+
+#[derive(Model)]
+#[model(name = "warehouse.Count", table = "warehouse_count")]
+struct Count {
+    id: Key<Self>,
+    units: i64,
+    note: Option<String>,
+    version: Revision,
+}
+```
+
+```rust
+let b = Bin::cols();
+let (bin, created) = tx.get_or_create(
+    [b.code.set("A".into())], [b.units.set(12)],
+).await?;
+let (other, inserted) = tx.update_or_create(
+    [b.code.set("B".into())], [b.units.set(8)],
+).await?;
+let inserted_rows = tx.insert_many_on_conflict(
+    vec![
+        vec![b.code.set("A".into()), b.units.set(15)],
+        vec![b.code.set("C".into()), b.units.set(2)],
+    ],
+    b.code, OnConflict::Ignore,
+).await?;
+```
+
+- 두 단건 메서드는 저장된 모델과 이번 호출에서 생성했는지를 반환한다. `get_or_create`는 기존 행의 수량을 보존한다. `update_or_create`는 일치하는 행을 잠그고 키 외에 지정한 값만 바꾼다. 삽입 시 다른 요청이 먼저 생성하면 저장점을 복구한 뒤 같은 키를 다시 조회한다. 그 키에 행이 없으면 다른 고유 제약 위반을 그대로 돌려준다.
+- 키는 단일 고유 열 또는 선언한 복합 고유 제약의 열 전부다. 현재 조직은 트랜잭션이 채운다. 조직 모델은 조직 열까지 포함한 고유 제약을 사용한다. 기본 키·버전·NULL 값·계산식은 검색 키로 받지 않는다. [Shop의 반복 설치](../examples/shop/src/catalog.rs)는 기존 상품의 가격과 재고, 회원의 권한을 보존한다.
+- 대량 삽입은 한 호출 안에 같은 대상 키가 반복되면 거부한다. 생성 가능한 값을 모두 준비한다. `Ignore`는 새 행 수만, `Update`는 생성하거나 일치한 행 수를 합쳐 돌려준다. 수량이 그대로여도 일치한 행으로 센다. 복합 키는 `(c.aisle, c.slot)`처럼 열 묶음으로 지정한다. 버전 모델을 기대 버전 없이 덮어쓰는 연산은 거부한다.
+- PostgreSQL과 SQLite에서는 지정한 열의 `ON CONFLICT`를 사용한다. MySQL은 묶음 삽입이 고유 제약에서 실패한 경우 그 묶음을 복원한 뒤 한 행씩 대상 키를 확인한다. 충돌이 많은 작업에서는 SQL 횟수가 늘어난다. [동시 생성·조직·중복·실패 검사](../crates/nuages/tests/storage/query_flow/unique.rs)
+
+### 행마다 다른 수정과 삭제
+
+```rust
+let c = Count::cols();
+let first = tx.insert(vec![c.units.set(8)]).await?;
+let second = tx.insert(vec![c.units.set(4)]).await?;
+let query = Count::query();
+let changed = tx.update_many(&query, vec![
+    (first.id, Some(first.version), vec![c.units.set_expr(c.units.expr() - 2)]),
+    (second.id, Some(second.version), vec![c.note.set(Some("checked".into()))]),
+]).await?;
+let current = tx.get(&query, second.id).await?;
+let removed = tx.delete_many(&query, &[(current.id, Some(current.version))]).await?;
+```
+
+[일괄 변경](../crates/nuages/src/data/transaction/batch.rs)에서 각 키는 한 번만 지정한다. 버전이 없으면 기대 버전에 `None`을 전달한다. 키가 없거나 범위 밖이면 `NotFound`, 접근 가능한 행의 버전이 다르면 `StaleVersion`이다. 쓰기 도중 일부 행이 실패하면 전체 커밋을 막는다. 앞서 완료한 다른 업무를 보존해야 한다면 호출 전체를 [저장점](DATABASES.md#p9-트랜잭션과-취소)으로 감싼다.
+
+- `update_many`에서 생략한 필드는 유지하고 `set(None)`은 NULL로 바꾼다. 버전 모델은 각 행의 버전을 한 번 올린다. 같은 행에서 동시에 변경하는 다른 열의 값을 읽는 식은 DB별 평가 순서 차이 때문에 허용하지 않는다.
+- `delete_many`는 모든 대상과 기대 버전을 먼저 확인하고 잠근다. 부모와 자식을 모두 요청하면 연쇄 삭제된 자식도 한 건으로 센다. 요청하지 않은 자식은 건수에서 제외한다. 연쇄 삭제·참조 해제·삭제 제한은 선언한 외래키 규칙을 따른다.
+- `tx.delete_where(&query)`는 직접 삭제한 행 수를 반환한다. 버전 또는 명령 첨부 이미지가 있는 모델에는 `delete_many`를 사용한다. [관계·버전·동시 접근 검사](../crates/nuages/tests/storage/expr_update/batch.rs) · [이미지 처리](../crates/nuages/tests/storage/uuid_service.rs)
+
 ### 값과 DB 함수
 
 아래 예제는 저장 전용 공연 모델에 조건과 계산을 더한다. `use nuages::prelude::*;`를 사용하고 트랜잭션 `tx`는 애플리케이션이 연다. 실제 Agenda에서는 [등록된 공연 리소스의 권한](../examples/agenda/src/performances.rs)을 거친다.

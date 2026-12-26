@@ -227,6 +227,43 @@ cmd.commit().await?;
 - [HTTP와 실제 쿼리](../crates/nuages/tests/storage/deadlines.rs)에서 시간 만료는 `request_timeout`, 명시적 취소는 `request_cancelled`로 구분한다. 둘 다 408이다. 완료되지 않은 스트림과 취소된 드라이버 연산의 연결을 폐기한다. SQLite의 기한 있는 트랜잭션은 진행 콜백도 사용한다. PostgreSQL·MySQL의 연결 종료는 서버 계산의 즉각 중단까지 보장하지 않는다.
 - 커밋을 보내기 전에 중단하면 성공 콜백을 버린다. 이미 전송한 커밋을 기다리다 중단한 경우 `CommitUnknown`으로 처리하며 자동 재시도하지 않는다. [풀 대기·드롭·커밋 검사](../crates/nuages/src/db/connection/deadline_tests.rs)
 
+### 행 잠금과 재시도
+
+[저장 전용 수량 모델](MODELS.md#고유-키로-생성과-갱신-구분하기)을 사용하는 예다. 수량을 차감할 때는 잠금을 기다린 뒤 현재 값으로 판단한다. 잠긴 재고를 제외하면 재고 부족을 잘못 판단할 수 있다.
+
+```rust
+async fn reserve(app: &Application, id: Key<Bin>) -> Result<i64> {
+    let deadline = Deadline::after(std::time::Duration::from_secs(3))?;
+    let policy = Retry::new(2).deadline(&deadline);
+    app.retry_transaction(policy, async move |tx| {
+        let bins = Bin::query();
+        let bin = tx.lock(&bins, id).await?;
+        if bin.units < 1 {
+            return Err(Error::Conflict("insufficient_stock"));
+        }
+        let saved = tx.update(&bins, id, None, vec![Bin::UNITS.set(bin.units - 1)]).await?;
+        Ok(saved.units)
+    }).await
+}
+```
+
+[`lock_rows`](../crates/nuages/src/data/transaction.rs)는 조회 조건과 정렬을 유지하고 지정한 행 수까지만 요청한다. 페이지 확인용 추가 행을 요청하지 않는다. 예를 들어 `tx.lock_rows(&tasks, 5, LockMode::SkipLocked).await?`는 다른 작업자가 잠근 행을 건너뛴다. 각 행에 작업 중 표시를 남기고 커밋해야 잠금을 놓은 뒤에도 다른 작업자가 같은 대상을 다시 가져가지 않는다.
+
+| 잠금 | PostgreSQL·MySQL | SQLite |
+| --- | --- | --- |
+| `Wait`, `lock`, `lock_many` | 충돌한 잠금이 풀리거나 기한이 끝날 때까지 기다릴 수 있다. | 쓰기 트랜잭션을 시작할 때 `BEGIN IMMEDIATE`로 쓰기를 예약한다. |
+| `NoWait` | 행 잠금이 충돌하면 `Error::LockBusy`를 반환한다. 같은 트랜잭션을 계속 쓸 때는 미리 저장점으로 감싼다. | `Error::UnsupportedLock` |
+| `SkipLocked` | 지금 잠글 수 있는 행만 반환한다. 작업 큐처럼 일부가 빠져도 되는 조회에 사용한다. | `Error::UnsupportedLock` |
+
+연결 풀 대기, 테이블 잠금, 정렬과 인덱스 탐색은 별개다. DB가 실제로 잠그는 레코드 수는 실행 계획에 따라 달라질 수 있다. 읽기 전용 트랜잭션은 잠금을 요청할 수 없다. [PostgreSQL 잠금](https://www.postgresql.org/docs/17/sql-select.html#SQL-FOR-UPDATE-SHARE) · [MySQL 잠금](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html) · [세 연결의 경합 검사](../crates/nuages/tests/storage/nested/locks.rs)
+
+[`Retry::new(2)`](../crates/nuages/src/service/retry.rs)는 첫 실행 후 최대 두 번을 더 허용한다. 예제의 횟수와 기한은 앱에서 고른다. `delay(duration)`을 주면 이전 연결을 놓고 지정한 시간만큼 기다린다. `deadline(&limit)`은 연결 획득, 모든 시도와 대기, 최종 커밋에 같은 시간과 취소 신호를 적용한다.
+
+- 작업 함수 안에서 현재 트랜잭션의 PostgreSQL `40P01`·`40001` 또는 MySQL `1213`을 확인하고 해당 오류를 반환해야 한다. 전체 롤백까지 성공한 경우에만 새 트랜잭션에서 처음부터 반복한다. 중첩 저장점에서 발생한 교착도 같은 기준이다. [PostgreSQL 직렬화 오류](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html) · [InnoDB 롤백 범위](https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html)
+- 성공하면 프레임워크가 커밋한다. 실패한 시도의 `after_commit` 콜백은 버린다. 네트워크 호출과 파일 저장처럼 롤백할 수 없는 부작용을 함수 안에 두지 않는다. 다른 서비스가 받아야 할 일은 같은 트랜잭션에 이벤트로 남긴다.
+- 요청에서는 `ctx.retry_command(policy, async move |cmd| { ... })`, 운영 명령에서는 `app.retry_command(user, policy, ...)`를 사용한다. 매번 현재 계정을 검증한다. 회원 자격, 조직과 업무 권한 검사는 함수 안에서 반복한다. [실제 주문](../examples/shop/src/routes.rs)
+- SQLite 쓰기 대기, 풀 획득 실패, 일반 잠금 충돌, 앱에서 직접 반환한 `Unavailable`, 재고 부족과 버전 충돌은 자동 재시도하지 않는다. 취소, 시간 초과와 커밋 오류도 그대로 반환한다. [교착 재현과 재시도 검사](../crates/nuages/tests/storage/nested/retry.rs)
+
 ### 결과 불명과 외부 부작용
 
 COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작업 ID를 제공한다. 취소됐다는 사실만으로 롤백을 단정하지 않는다. 주문이나 초대 소모처럼 중복 비용이 큰 작업에서는 조직·주체·작업별 재전송 키와 입력의 동등성, 처리 중 상태, 결과 보존 기간을 정한다. 같은 키와 다른 입력은 거부하고, 같은 입력은 권한을 다시 확인한 뒤 기존 결과를 조회한다. 일반 CRUD에 일괄 적용하지 않는다. [요청 식별자 사례](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)
@@ -249,15 +286,56 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations make --rename <앱.모델> <이전> <이후>` | 기존 제약을 유지할 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
 | `nuages migrations make --rename-model <이전.모델> <새.모델>` | [모델 또는 테이블 이름 변경](#모델과-테이블-이름-변경) 한 건을 명시한다. 등록 이름이 같으면 두 번 쓴다. |
 | `nuages migrations make --foreign-key <앱.모델> <실제 열>` | 기존 열의 외래키를 추가·교체·해제한다. 한 번에 한 관계를 지정한다. `--dry-run`으로 교체 전후 대상 테이블을 확인한다. |
+| `nuages migrations make --drop-column <앱.모델> <기존 필드>` | [열 제거](#열과-테이블을-명시적으로-제거하기)를 기록한다. 삭제할 필드의 이전 Rust 이름을 쓴다. |
+| `nuages migrations make --drop-table <이전.모델>` | 기존 이력의 모델 이름으로 [테이블 제거](#열과-테이블을-명시적으로-제거하기)를 기록한다. |
 | `nuages migrations make --data <이름> <버전>` | [등록된 데이터 이전](#과거-모델로-데이터-옮기기) 한 건을 별도 파일로 기록한다. `--dry-run`은 함수를 실행하지 않는다. |
 | `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
 | `nuages migrations apply` | 같은 DB의 동시 적용을 직렬화하고, 이력과 실제 구조를 확인한 뒤 남은 작업을 적용한다. 모두 적용된 상태에서 다시 실행하면 적용 건수는 0이다. |
+| `nuages migrations plan [--reverse] --target N` | 요청한 방향과 [마지막으로 유지할 번호](#목표-버전까지-적용하거나-되돌리기)를 확인한다. |
+| `nuages migrations apply --target N` 또는 `revert --target N` | N번까지 적용하거나 N번 이후의 가역 변경을 최신순으로 되돌린다. |
 | `nuages migrations status` | 파일별 번호와 `applied`, `pending` 또는 MySQL의 `applying`·`reverting` 상태, SHA-256 지문을 출력한다. 이력이나 실제 구조가 다르면 오류로 중단한다. |
 | `nuages migrations plan --reverse` | 마지막으로 적용한 파일 하나의 역연산과 중복 가능성을 검토한다. 역연산이 없으면 중단한다. |
 | `nuages migrations revert` | 마지막으로 적용한 가역 파일 하나를 되돌리고 이전 구조를 확인한다. 파일은 보존하고 DB에서는 다시 `pending`으로 표시한다. |
 
 SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태를 확인한다. 최초 파일 DB는 `apply`로 준비한다. 서버 DB는 접속할 DB와 DDL 권한이 있는 계정이 필요하다. 서버 시작이나 요청 처리 중에는 마이그레이션을 자동 적용하지 않는다. 중요한 데이터가 있으면 적용 전에 복원 가능한 백업을 준비한다. 역적용은 [가역으로 기록한 인덱스·고유 제약·검사식 변경](#p8-기존-테이블-변경)과 역방향 함수를 등록한 데이터 이전에서만 명시적으로 실행한다.
+
+### 목표 버전까지 적용하거나 되돌리기
+
+`--target N`에서 N은 **작업을 마쳤을 때 적용된 마지막 파일 번호**다. 이력 파일의 형식 버전이나 남은 작업 수와 구분한다. 예를 들어 `000004.json`까지 설치한 DB를 `000002.json` 시점으로 되돌리려면 4번과 3번에 모두 역연산이 있어야 한다.
+
+```sh
+nuages migrations status
+nuages migrations plan --reverse --target 2
+nuages migrations revert --target 2
+nuages migrations status
+nuages migrations plan --target 4
+nuages migrations apply --target 4
+```
+
+- 앞으로 갈 때는 `plan`과 `apply`, 뒤로 갈 때는 `plan --reverse`와 `revert`를 사용한다. 현재 번호를 다시 지정하면 작업은 0건이다. 방향이 반대이거나 마지막 파일보다 큰 번호면 거부한다. 0은 적용 파일이 없는 상태다. 초기 설치 파일은 되돌릴 수 없으므로 0을 지정해도 기존 DB를 지우지 않는다.
+- 앱에서는 `project.migration_to("plan-reverse", 2).await?`와 `project.migration_to("revert", 2).await?`처럼 호출한다. 목표를 생략하면 `apply`는 최신까지, `revert`는 마지막 한 파일만 처리한다. 중간 버전에서는 최신 앱의 시작 검사가 실패한다. 그 시점의 앱과 일치하는 이력 묶음만 사용하거나 최신까지 적용한다.
+- [계획](../crates/nuages/src/data/migration/target.rs)은 보존한 전체 이력과 실제 설치 상태를 확인한다. 역방향은 범위 안에 비가역 파일이 하나라도 있으면 첫 변경 전에 중단한다. 현재 데이터로 가능한 검사는 첫 단계에서 수행하며, 이후 단계는 앞 단계가 만든 상태를 사용한다. `plan`이 성공해도 이후 값 검사가 실패할 수 있다.
+- SQLite와 PostgreSQL은 선택한 범위를 한 트랜잭션에서 실행한다. MySQL의 DDL은 앞 단계가 이미 반영됐을 수 있다. `applying`이나 `reverting`이 남으면 [같은 방향으로 재개](#되돌리기와-재개)한다. 중단된 단계를 제외하는 목표는 거부한다. [세 DB의 버전 이동 검사](../crates/nuages/src/data/migration/target_tests.rs)
+
+### 열과 테이블을 명시적으로 제거하기
+
+**실행 전 쓰기 프로세스를 멈추고 복원할 수 있는 백업을 확보한다.** 모델에서 필드를 없앤 것만으로 삭제 파일을 만들지 않는다. 예를 들어 Books에서 기존 출판사 원문을 없애려면 먼저 [중간 버전에서 참조를 연결하고 대사](../examples/books/README.md#대사와-원문-열-제거)한다. 다음 명령은 원문 열을 뺀 버전에서 이력을 작성하는 예다.
+
+```sh
+nuages migrations make --dry-run --drop-column library.Book publisher
+nuages migrations make --drop-column library.Book publisher
+nuages migrations plan
+```
+
+| 원하는 변경 | 사용할 작업 |
+| --- | --- |
+| 참조 대상만 없애고 키 값 보존 | 저장할 일반 열을 선언하고 `--foreign-key`로 [외래키 해제](#기존-정수-열에-외래키-연결하기) |
+| 기존 열과 그 값 제거 | `Upgrade::drop_column::<Book>("publisher")` 또는 `--drop-column library.Book publisher`. 참조 필드는 `_id`를 붙이기 전의 Rust 이름 사용 |
+| 모델 테이블과 모든 행 제거 | `Upgrade::drop_table("library.OldImport")` 또는 `--drop-table library.OldImport`. 기존 이력의 모델 이름 사용 |
+| 고유 제약·인덱스·검사식 교체 | 기존 열을 보존하고 선언을 수정해 [제약 변경을 별도 파일로 기록](#p8-기존-테이블-변경) |
+
+[제거 연산](../crates/nuages/src/data/migration/removal.rs)은 파일 하나에 대상 하나만 허용한다. 기본 키, 조직 기준과 버전 열은 제거할 수 없다. 열을 사용하는 모델 단위 제약이나 인덱스, 삭제할 테이블을 참조하는 다른 모델과 연결된 파일 소유권을 먼저 정리한다. CLI의 미리보기, 모델 변경과 이력이 같은 대상을 가리키는지 확인한다. 삭제한 값을 되돌리려면 백업이 필요하다. [엔진별 중단과 복원](RECOVERY.md#p24-쓰기-충돌과-스키마-변경-복구)
 
 ### 선언과 이력의 차이만 확인하기
 
@@ -409,7 +487,7 @@ project.migrations().make_with(&[
 
 ### 파일과 적용 기록
 
-[이력 파일](../crates/nuages/src/data/migration/mod.rs)은 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. 새 테이블·모듈과 선택 열 추가는 v2, 이름·값·단위·길이·정밀도·NULL 허용·기본값·참조의 명시적 변경은 v3, 기존 모델의 인덱스·고유 제약 변경은 v4, 모델 검사식 변경은 v5, 모델·테이블 이름 변경은 v6, 등록한 사용자 정의 데이터 이전과 내장 열 변환은 v7로 기록한다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 모든 형식에서 저장 상태와 명시한 지시로 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
+[이력 파일](../crates/nuages/src/data/migration/mod.rs)은 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. 새 테이블·모듈과 선택 열 추가는 v2, 이름·값·단위·길이·정밀도·NULL 허용·기본값·참조의 명시적 변경은 v3, 기존 모델의 인덱스·고유 제약 변경은 v4, 모델 검사식 변경은 v5, 모델·테이블 이름 변경은 v6, 등록한 사용자 정의 데이터 이전과 내장 열 변환은 v7, 명시적 열·테이블 삭제는 v8로 기록한다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 모든 형식에서 저장 상태와 명시한 지시로 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
 
 각 DB의 `nuages_migrations`에는 번호·파일 지문·상태·완료한 단계 수·적용 시각을 기록한다. 서버 DB에서는 대상별 실행 SQL과 실제 카탈로그의 지문도 보관한다. 이력 검사에는 열·기본값·인덱스·제약 등 저장 동작을 바꾸는 정의를 포함한다. 행 수나 현재 시퀀스 값은 기록 지문에 포함하지 않는다.
 
@@ -585,7 +663,7 @@ struct Stock {
 #### 되돌리기와 재개
 
 - `nuages migrations plan --reverse`로 이전 정의를 검토하고 `nuages migrations revert`로 마지막 적용 건 하나를 되돌린다. 앱에서 호출할 때는 `project.migration_command("plan-reverse")`와 `project.migration_command("revert")`를 사용한다. 기존 고유 제약을 복원할 때도 중복 검사를 거친다. 되돌린 뒤 현 버전 앱은 미적용 이력이 있어 시작하지 않는다. 이전 앱과 그 시점의 파일 묶음으로 복귀하거나 현재 이력을 다시 적용한다.
-- MySQL의 v4·v5 작업은 진행 중인 테이블의 변경 대상과 나머지 구조를 구분해 검증한다. 인덱스·문자열 타입이 해당 단계의 변경 전후 어느 쪽에도 맞지 않거나 다른 구조가 달라지면 중단한다. `status`에서 `applying`이면 `apply`, `reverting`이면 `revert`로 같은 방향을 재개한다. 완료된 뒤 `revert`를 다시 실행하면 더 이전 파일이 대상이므로 매번 상태를 확인한다.
+- MySQL의 v4·v5 작업은 진행 중인 테이블의 변경 대상과 나머지 구조를 구분해 검증한다. 인덱스·문자열 타입이 해당 단계의 변경 전후 어느 쪽에도 맞지 않거나 다른 구조가 달라지면 중단한다. `status`에서 `applying`이면 `apply`, `reverting`이면 `revert`로 같은 방향을 재개한다. 완료된 뒤 목표 없이 `revert`를 다시 실행하면 더 이전 파일이 대상이므로 매번 상태를 확인한다.
 - [행사와 예약 검사](../crates/nuages/src/data/migration/key_tests.rs)는 중복 정리, 역적용 시 중복 거부, 기존 예약과 이후 키 발급, 빈 테이블의 적용을 다룬다. [서버 검사](../crates/nuages/src/data/migration/server/tests.rs)는 정방향과 역방향의 중단을 재현한다. 기존 v1~v3 파일에는 검증된 역연산이 없어 `revert`를 거부한다.
 
 #### 기존 열의 최소값과 기본값
@@ -807,7 +885,7 @@ nuages migrations plan
 
 - 같은 방향으로 바꾼 동일한 선언은 중복 기록하지 않는다. 열의 `unique`와 모델 단위 `unique(field)`는 생성·복원 방식이 달라 별개로 취급한다.
 - 같은 열에 서로 다른 규칙을 적용하거나 로컬에서 여러 단계에 걸쳐 같은 열의 제약을 교체했으면 충돌한 열과 파일을 확인한다. 적용된 순서를 유지하고 합의한 최종 규칙을 별도 이력으로 작성한다.
-- 외부에 여러 단계의 제약 변경, 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환, v6 이름 변경 또는 v7 데이터 이전이 있으면 자동으로 하나의 이력에 섞지 않는다. 각 단계의 값·참조 의존성을 확인해 순서대로 다시 기록한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
+- 외부에 여러 단계의 제약 변경, 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환, v6 이름 변경, v7 데이터 이전 또는 v8 삭제가 있으면 자동으로 하나의 이력에 섞지 않는다. 각 단계의 값·참조 의존성을 확인해 순서대로 다시 기록한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
 
 #### 남은 전환 범위
 
@@ -815,7 +893,7 @@ nuages migrations plan
 
 | 추가할 동작 | 계획에서 확인할 위험 | 완료 판단 |
 | --- | --- | --- |
-| 반올림을 수반하는 단위 환산·원본 열 삭제·기본 키 교체 | 정밀도, 원본과 참조·업무 번호 손실 | 원래 값과 변환 결과를 대사하는 명시적 계획이 필요하다. |
+| 반올림을 수반하는 단위 환산·기본 키 교체 | 정밀도, 원본과 참조·업무 번호 손실 | 원래 값과 변환 결과를 대사하는 명시적 계획이 필요하다. |
 | 장기 온라인 데이터 이전 | 외부 데이터·업무 규칙과 동시 쓰기 | 한 트랜잭션을 넘는 사용자 정의 작업에는 중단 위치와 대사 기준이 필요하다. |
 | 두 DB에 별도로 적용된 분기 | 공통 지문 이후 서로 다른 데이터와 외부 작업 | 이력 파일 병합만으로 복구할 수 없다. 별도 DB와 데이터 대사, [백업과 복귀 시점](OPERATIONS.md#백업과-복원)을 정한다. |
 

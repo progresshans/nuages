@@ -15,6 +15,8 @@
 | 저장 변경 미리보기 | `nuages migrations make --dry-run` | [다음 파일의 연산](DATABASES.md#기록-전에-변경-내용-미리-보기)을 JSON으로 출력한다. 새 파일이 없으면 `null`이다. |
 | 선언과 이력 비교 | `nuages migrations check` | [로컬 이력과 저장 선언](DATABASES.md#선언과-이력의-차이만-확인하기)이 다르면 실패한다. DB의 설치 상태는 확인하지 않는다. |
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
+| 손실이 있는 변경 | `nuages migrations make --dry-run --drop-column library.Book publisher` | [기존 열이나 테이블 제거](DATABASES.md#열과-테이블을-명시적으로-제거하기)를 명시한다. 백업과 실제 데이터 대사를 먼저 마친다. |
+| 목표 파일까지 이동 | `nuages migrations apply --target 3`, `nuages migrations revert --target 1` | [실행할 번호의 범위](DATABASES.md#목표-버전까지-적용하거나-되돌리기)를 각각 정방향·역방향으로 선택한다. |
 | 온라인 데이터 이전 | `nuages migrations backfill plan`, `step`, [`resume`](DATABASES.md#체크포인트로-구간-복사-재개하기), `status` | [선택 열 복사](DATABASES.md#온라인-구간별-복사와-대사)와 [두 열의 합·곱](DATABASES.md#두-열로-금액-계산하기)을 구간별로 적용한 뒤 대사한다. |
 | 앱의 데이터 이전 | `nuages migrations make --dry-run --data library.split_publishers 1` | [이름·버전과 과거 입력 모델](DATABASES.md#과거-모델로-데이터-옮기기)을 검토한다. 저장 정의를 기록한 뒤 `--dry-run`을 빼고 별도 이력 파일을 만든다. |
 | 분기한 이력 | `nuages migrations merge ../other/migrations` | [독립적인 추가](DATABASES.md#분기한-추가-이력-병합) 또는 [키·검사식 변경 한 파일](DATABASES.md#분기한-제약-변경-병합)을 검토한다. `--write`로 누락된 작업만 새 파일에 기록한다. |
@@ -583,6 +585,7 @@ view.template("recent.html", serde_json::json!({
 
 | 사용 사례 | 요청과 동작 |
 | --- | --- |
+| [Supply 입출고 전표](../examples/supply/README.md#같은-입출고-전표를-두-번-반영하지-않기) | `PATCH /api/inventory/{id}/`에 `{"version":1,"on_hand":"18","operation_ref":"IN-42"}`를 보낸다. 같은 상품에서 버전이 오래됐으면 `409 stale_version`, 현재 버전으로 이미 쓴 번호를 다시 제출하면 `409 stock_operation_reused`다. |
 | [Supply 재고 이동](../examples/supply/README.md#상품별-재고-이동-읽기) | `GET /api/inventory/{id}/movements/?page=2`에서 현재 수량과 이동 20건을 조회한다. 담당자의 조회 권한을 확인하고 한 스냅샷에서 구간 누계와 직전·직후 수량까지 읽는다. |
 | [Agenda 접수대](../examples/agenda/README.md#접수대에서-다음-발표-찾기) | `GET /api/events/{event}/talks/?track=main&admitted=false`는 해당 트랙에서 입장 기록이 없는 발표만 반환한다. `true`는 한 번 이상 입장한 발표, 생략하면 전체 발표다. 다음 요청은 응답의 `next`를 사용한다. |
 
@@ -717,10 +720,14 @@ pub struct Product {
 }
 ```
 
-1. [주문 명령](../examples/shop/src/orders.rs)은 `ctx.command().await?`로 넘겨받은 주체와 트랜잭션을 사용한다. 실제 사용자로 회원 자격을 확인해 대상을 고정하고 구매 권한을 검사한다. 계정·가격·현재 재고·조직은 장바구니에서 받지 않는다.
+1. [주문 명령](../examples/shop/src/orders.rs)은 호출자가 연 인증된 트랜잭션을 사용한다. 실제 사용자로 회원 자격을 확인해 대상을 고정하고 구매 권한을 검사한다. 계정·가격·현재 재고·조직은 장바구니에서 받지 않는다.
 2. 주문의 동일성은 조직·구매자·요청 키 단위다. 같은 상품의 수량을 합치고 상품순으로 정리해 이미지 해시와 함께 저장한 요청과 비교한다. 첫 성공은 201, 동일 내용의 재전송은 200, 같은 키로 다른 주문을 보내면 `409 idempotency_conflict`다.
 3. `lock_many`로 상품을 키 순서대로 잠그고 모든 상품의 잔여 재고, 통화 일치와 금액 계산의 정수 넘침을 확인한다. `set_many`로 재고를 차감하고, 여러 주문 항목은 `insert_many`로 저장한 뒤 주문 키로 다시 읽는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다. [여러 행 변경](MODELS.md#한-트랜잭션에서-여러-행을-변경할-때)
-4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. `cmd.commit().await?`까지 성공해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
+4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. 최상위 명령이 커밋을 확인해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
+
+5. [일반 JSON 주문](../examples/shop/src/routes.rs)은 `ctx.retry_command(Retry::new(2), async move |cmd| { ... })` 안에서 처리한다. [서버가 보고한 교착·직렬화 실패와 전체 롤백](DATABASES.md#행-잠금과-재시도)을 확인하면 거래를 처음부터 다시 계산한다. 첨부 주문의 임시 파일은 재사용하지 않는다.
+
+Shop의 주문 키와 Supply의 전표 번호는 앱마다 다른 응답을 만든다. Shop은 저장해 둔 영수증을 다시 반환한다. [Supply 처리기](../examples/supply/src/inventory/movements.rs)는 `WriteView::get_or_create`로 상품과 전표 번호를 함께 식별한다. 이미 반영한 번호는 충돌로 돌려주며 수량을 바꾸지 않는다. 수량에 변화가 없는 새 전표는 검증에서 실패하고 전표 기록도 롤백된다. 이 처리기는 등록된 저장 전용 모델에만 직접 생성 권한을 가지며 상품 자체는 기존 쓰기 권한과 감사 절차를 거친다.
 
 [실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
 
