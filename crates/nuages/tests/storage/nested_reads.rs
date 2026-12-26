@@ -165,6 +165,23 @@ pub(super) fn register(app: App, published: bool) -> App {
                 ),
         )
         .api("/badges/")
+        .view(
+            Route::list(
+                "speaker_cards",
+                "/by-speaker/{speaker}/",
+                |view: ListView<Talk>| async move {
+                    let key = view.path_uuid::<Speaker>("speaker")?;
+                    let cards = view.objects().for_parent(Talk::SPEAKER, key)?;
+                    // This projection includes a name, but its public schema omits
+                    // the speaker ID. Do not match that private key on any path.
+                    assert_eq!(cards.count().await?, 0);
+                    assert!(!cards.exists().await?);
+                    view.json(cards.page(1).await?)
+                },
+            )
+            .uuid("speaker")
+            .public(),
+        )
         .list_view("talk_cards", "/cards/", |ctx| async move {
             ctx.json(ctx.objects().page(ctx.page()?).await?)
         });
@@ -379,6 +396,12 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     check_spec(&spec["paths"]);
     let url = format!("/talks/{}/", data.first);
     let id = data.speaker.to_string();
+    let by_id = client
+        .get(&format!("/by-speaker/{id}/"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(by_id, json!({"items":[], "page":1, "has_next":false}));
     let opening = client.get(&url).await?.expect_status(200).json()?;
     assert_eq!(
         opening["requester"],

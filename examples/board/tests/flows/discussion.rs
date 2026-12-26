@@ -80,6 +80,14 @@ async fn add_thread(writer: &mut Client, editor: &mut Client) -> Result<()> {
 async fn moderate(app: &Application, writer: &mut Client, editor: &mut Client) -> Result<()> {
     let mut guest = app.client();
     let thread = "/api/articles/1/comments/";
+    assert_eq!(
+        guest
+            .get("/api/articles/987/comments/")
+            .await?
+            .expect_status(200)
+            .json()?,
+        json!({"items": [], "page": 1, "has_next": false})
+    );
     let html = guest.get("/articles/1/comments/").await?.expect_status(200);
     assert!(html.text()?.contains("Edited &lt;reply&gt;"));
     let later = guest
