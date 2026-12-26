@@ -123,6 +123,28 @@ let app = App::new("Directory")
 - 실행 주체는 로컬 운영자다. 명령을 HTTP 요청에 직접 연결하거나 외부에서 받은 임의의 계정 키로 실행하지 않는다. 계정이 수행하는 업무는 `App::commands()`와 `Application::command`를 사용해 현재 권한과 감사를 적용한다. 비밀값은 명령 인자, 도움말, 오류에 넣지 않는다.
 - [Agenda의 일정과 발표](../examples/agenda/src/lib.rs), [워크숍](../examples/agenda/src/workshops.rs)은 같은 앱에 설치한 모듈이다. `viewer`는 기존 계정에 조회 권한을 설정하고 `invite`는 워크숍 초대를 발급한다. [실행 예](../examples/agenda/README.md#앱-명령-확인하기)
 
+### 운영자 명의의 읽기 전용 보고서
+
+신뢰하는 관리 명령이 한 계정으로 여러 수치를 읽을 때 `App::commands()`를 켜고 [Desk Kit](../examples/desk-kit/src/lib.rs)처럼 같은 읽기 시점을 사용한다.
+
+```rust
+let operator = app.auth()?.find_user(username).await?
+    .key_for::<User>().ok_or(Error::Forbidden)?;
+let mut report = app.snapshot_for(operator).await?;
+if !report.actor().can_model::<Notice>(Permission::View) {
+    return Err(Error::Forbidden);
+}
+let total = report.resource::<Notice>("desk.notices")?.count().await?;
+let posted = report.resource::<Notice>("desk.notices")?
+    .filter(Notice::PUBLISHED.eq(true)).count().await?;
+report.commit().await?;
+let drafts = total - posted;
+```
+
+`snapshot_for`는 등록한 계정 타입의 `Key<M>` 또는 `UuidKey<M>`를 받는다. 활성 상태·공개 키와 권한을 같은 연결에서 확인한다. 기한이 있으면 `snapshot_for_with(key, &deadline)`을 쓴다. 보고서에 필요한 추가 권한은 앱에서 확인한다. 같은 보고서 안에서는 조회를 시작한 시점의 값이 보인다. 다음 실행은 권한과 데이터를 다시 읽는다. [두 조회 사이의 변경](../crates/nuages/tests/storage/snapshot.rs) · [UUID 계정](../crates/nuages/tests/storage/account_identity.rs)
+
+사용자가 보낸 계정 ID로 이 경로를 열지 않는다. HTTP에서는 현재 요청에 연결된 `ctx.snapshot()`, 로그인 계정 없는 로컬 조회는 `app.snapshot()`, 쓰기 작업은 `command`를 사용한다.
+
 ## 2. 회원가입
 
 `Accounts::username().signup().password_confirmation()`으로 가입과 비밀번호 확인을 켠다. `username`, `password`, `password_confirm`을 같은 검증 경로에서 처리한다. 확인용 값은 저장하지 않는다. 가입이 끝나면 로그인해야 한다. 회원가입 요청에 직원 자격이나 권한을 추가하면 요청 전체를 거부한다.
