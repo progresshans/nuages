@@ -1,4 +1,5 @@
 //! SQLite applies every pending change and completion record atomically.
+mod references;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
@@ -658,8 +659,19 @@ impl Migrations {
             let entry = undo.unwrap_or(forward);
             entry.preflight(conn).await?;
             if let Some(program) = &entry.program {
+                let guards = if rebuild {
+                    references::install(conn, &entry.before, &program.models).await?
+                } else {
+                    Vec::new()
+                };
                 let db = super::Historical::sqlite(&mut *conn, &entry.before, &program.models);
                 program.run(db, undo.is_some()).await?;
+                // On error the outer rollback also removes the TEMP triggers.
+                for name in guards {
+                    sqlx::query(AssertSqlSafe(format!("DROP TRIGGER temp.{name}")))
+                        .execute(&mut *conn)
+                        .await?;
+                }
                 // A later table rebuild can require foreign_keys=OFF for the
                 // entire transaction. Never let a later operation hide a broken link.
                 if rebuild
