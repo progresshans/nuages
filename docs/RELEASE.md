@@ -1,6 +1,21 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p18-기존-데이터와-작업을-유지하는-전환) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p19-조회와-열-이름-변경) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P19 조회와 마이그레이션
+
+2026-12-26 UTC에 macOS ARM64, Rust/Cargo 1.100.1, 임시 SQLite 파일과 OrbStack의 PostgreSQL 17.12·MySQL 8.4.13에서 확인했다. [기능 통합본](https://github.com/progresshans/nuages/tree/3a032b3be5dbd8130f2323965fa491d72d3fd694)과 [마지막 존재 검사 변경](https://github.com/progresshans/nuages/tree/5df9805f4b20ad5d1cd9a8cbeee5cd0e646a7d27)의 확인 범위를 구분한다. [기존 앱 전환](UPGRADING.md#p19-조회와-열-이름-변경) · [다음 단계](ROADMAP.md#p19부터-p26까지-orm과-마이그레이션)
+
+| 경로 | 실제 관찰 |
+| --- | --- |
+| 조회와 권한 | 세 DB에서 [공통 조회](../crates/nuages/tests/storage/query_flow.rs)의 범위·바인딩·필터·복수 정렬·중첩 관계와 200페이지 결과를 확인했다. 계정 권한과 통계의 동시 변경, 정수와 별도 UUID 계정의 읽기 스냅샷도 대조했다. Board의 공개 글에 달린 댓글을 조회하는 중첩 관계는 부모 키까지 확인하며 별도 SQLite 앱 테스트에서 게시 전후와 숨김·복원을 확인했다. |
+| 실제 Supply HTTP | 세 DB 각각의 빈 앱에서 쓰기 없는 미리보기, 이력 생성·적용, 회원가입·직원 권한 설정 후 같은 상품명의 품번 21개를 역순으로 등록했다. 비회원은 이름과 품번으로 정렬된 20건과 다음 1건을 읽었고 재고 열은 없었다. 직원의 수량과 발주 기준을 결합한 필터는 7건이었다. 직원용 이동 링크와 공지 합계(전체 2·게시 1·초안 1)를 화면과 관리 명령에서 대조했다. 재적용 후 서버를 다시 시작해 두 번째 페이지가 일치했다. |
+| 앱 연동 | SQLite에서 Board·Shop·Agenda·Supply·Desk Kit의 변경 경로와 HTML을 끈 별도 테스트 구성을 확인했다. 잘못된 목록 응답은 거부됐다. Board와 Supply의 실제 명세에서 생성한 React 호출기는 기존 파일과 일치했다. 세 DB별로 Board 저장·재시작, Shop 주문, Agenda 타입, 캐시와 작업 처리를 관련 변경과 함께 확인했다. |
+| 이력과 운영 | [Agenda CLI](../examples/agenda/tests/types/rename.rs)로 SQLite의 장소와 승인 상태를 옮겨 ID·참/거짓/NULL·버전과 공개/직원 응답을 대조했다. [일반 열 전환](../crates/nuages/src/data/migration/upgrade_tests/rename.rs)은 세 DB에서 원본 이력 파일, 음수 금액·시각, 큰 JSON 정수와 SQL NULL·JSON null 구분, 기본값과 후속 삽입을 확인했다. 이력 두 건을 빈 DB에 재생하는 경우와 새 정의로 직접 설치하는 경우도 별도 DB에서 같은 기대값과 비교했다. |
+| 중단·재개 | SQLite의 미등록 뷰 때문에 재작성이 거부된 뒤 원래 값을 확인하고 재시도했다. PostgreSQL은 DDL을 실행한 뒤 명시적으로 롤백했다. MySQL은 DDL 반영과 진행 기록 사이에 연결을 닫았다. 각각 원래 계획으로 재개하고 다시 적용해 이력 보존을 확인했다. 이는 [P18의 실제 프로세스 중단](RECOVERY.md#직접-확인한-중단-지점)과 별도 실험이다. |
+| 존재 여부 | 처음부터 일치하는 행이 보이는 경우 페이지의 다음 행까지 찾으면서 정책을 두 번 호출하는 현상을 SQLite에서 재현했다. 수정 후 1회, 첫 행의 입력 열이 가려지면 2회였다. 마지막 변경에서 [조직별 목록](../crates/nuages/tests/storage/admin_listing.rs)을 포함한 세 DB 조회 검사를 실행했다. |
+
+기능별 로컬 실행과 통합 실행은 중복 합산하지 않는다. 일반 개발 설정은 유지하고 [별도 검증 프로필](LOCAL_DEVELOPMENT.md#반복-개발과-여러-db-검증의-캐시)을 적용했다. P19에서 Hosted CI, 최소 Rust·다른 OS 조합, 운영 배포·장기 부하·외부 서비스와 레지스트리 발행은 수행하지 않았다. 기존 열을 바꾸는 v3 작업은 쓰기 중지와 별도 백업이 필요하다.
 
 ## P18 기존 앱 이전과 운영
 
