@@ -249,6 +249,9 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
         .json()?;
     assert!(spec["paths"].get("/guide/{slug}/").is_none());
     assert!(spec["paths"].get("/api/program/").is_none());
+    // The default app has no directory key and still serves talk creation.
+    let talks = &spec["paths"]["/api/events/{event}/talks/"];
+    assert!(talks.get("get").is_none() && talks["post"].is_object());
     guest.get("/api/program/1/").await?.expect_status(404);
     let operation = &spec["paths"]["/api/guide/{slug}/"]["get"];
     assert_eq!(operation["security"], json!([{},{"session":[]}]));
@@ -366,6 +369,7 @@ async fn management_help_needs_no_database_and_viewer_uses_the_selected_project(
             .args(args)
             .env_remove("DATABASE_URL")
             .env_remove("NUAGES_ORIGIN")
+            .env_remove("AGENDA_CURSOR_KEY")
             .env_remove("AGENDA_LOCAL_SMTP_PORT");
         cmd
     };
@@ -380,6 +384,11 @@ async fn management_help_needs_no_database_and_viewer_uses_the_selected_project(
     let detail = cli(&["app", "viewer", "--help"]).output()?;
     assert!(detail.status.success());
     assert!(!String::from_utf8_lossy(&detail.stdout).contains("app invite"));
+    let invalid = cli(&["app", "--help"])
+        .env("AGENDA_CURSOR_KEY", "private-input")
+        .output()?;
+    assert!(!invalid.status.success());
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("private-input"));
     for args in [
         &["app", "invite", "private-input"][..],
         &["app", "private-input"][..],

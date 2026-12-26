@@ -39,6 +39,75 @@ fn gate(talk: &str) -> String {
     format!("/api/talks/{talk}/admissions/")
 }
 
+async fn directory(
+    app: &Application,
+    desk: &mut Client,
+    second: &mut Client,
+    event: &str,
+    other_event: &str,
+    staff: i64,
+    password: &str,
+) -> Result<()> {
+    let path = format!("/api/events/{event}/talks/");
+    let initial = desk.get(&path).await?.expect_status(200).json()?;
+    assert_eq!(initial["items"].as_array().unwrap().len(), 4);
+    assert!(initial["next"].is_null());
+    desk.get(&format!("{path}?page=2"))
+        .await?
+        .expect_status(400);
+
+    // Equal prices span two full pages. A cheaper talk comes last. The
+    // existing talks in other tracks and the other event must stay out.
+    let mut expected = Vec::new();
+    for i in 0..41 {
+        let title = format!("Session {i}");
+        let price = if i == 40 { "0.07" } else { "4.50" };
+        let id = talk(desk, event, &title, "expo", price, 2).await?;
+        expected.push(json!({
+            "id":id, "title":title, "track":"expo", "price_usd":price, "capacity":2, "remaining":2
+        }));
+    }
+    let metrics = app.metrics();
+    let read = async |client: &mut Client, path: &str| -> Result<(Value, u64)> {
+        let before = metrics.database_snapshot().attempts;
+        let body = client.get(path).await?.expect_status(200).json()?;
+        Ok((body, metrics.database_snapshot().attempts - before))
+    };
+    let (first, budget) = read(desk, &format!("{path}?track=expo")).await?;
+    assert!(budget > 0);
+    assert_eq!(first["items"], json!(&expected[..20]));
+    let next = first["next"].as_str().unwrap();
+    app.client().get(next).await?.expect_status(401);
+    desk.get(&next.replace("track=expo", "track=main"))
+        .await?
+        .expect_status(400);
+    desk.get(&next.replace(&path, &format!("/api/events/{other_event}/talks/")))
+        .await?
+        .expect_status(400);
+
+    // A new head would shift an offset page. The link stays at the same
+    // boundary and another authorized desk can pick up the next shift.
+    talk(desk, event, "New head", "expo", "7.00", 1).await?;
+    let (middle, attempts) = read(second, next).await?;
+    assert_eq!(attempts, budget);
+    assert_eq!(middle["items"], json!(&expected[20..40]));
+    let last = middle["next"].as_str().unwrap();
+    app.auth()?
+        .set_membership(staff, "admission_editors", false)
+        .await?;
+    second.get(last).await?.expect_status(401);
+    login(app, "gate_staff", password)
+        .await?
+        .get(last)
+        .await?
+        .expect_status(403);
+    let (tail, attempts) = read(desk, last).await?;
+    assert_eq!(attempts, budget);
+    assert_eq!(tail["items"], json!(&expected[40..]));
+    assert_eq!(tail.get("next"), Some(&Value::Null));
+    Ok(())
+}
+
 async fn last_seat(
     app: &Application,
     first: &mut Client,
@@ -87,6 +156,17 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
     let mut visitor = app.client();
     visitor.get(&report).await?.expect_status(401);
     let paths = visitor.get("/openapi.json").await?.json()?;
+    let directory_get = &paths["paths"]["/api/events/{event}/talks/"]["get"];
+    assert_eq!(directory_get["security"], json!([{"session":[]}]));
+    let parameters = directory_get["parameters"].as_array().unwrap();
+    for name in ["track", "after"] {
+        assert!(
+            parameters
+                .iter()
+                .any(|p| p["in"] == "query" && p["name"] == name)
+        );
+    }
+    assert!(!parameters.iter().any(|p| p["name"] == "page"));
     let posted = &paths["paths"]["/api/events/{event}/talks/"]["post"];
     let schema = &posted["requestBody"]["content"]["application/json"]["schema"];
     assert_eq!(schema["additionalProperties"], false);
@@ -168,15 +248,8 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
         .await?
         .expect_status(201)
         .json()?;
-    let foreign = talk(
-        &mut desk,
-        separate["id"].as_str().unwrap(),
-        "Other talk",
-        "main",
-        "99.99",
-        3,
-    )
-    .await?;
+    let other_event = separate["id"].as_str().unwrap();
+    let foreign = talk(&mut desk, other_event, "Other talk", "main", "99.99", 3).await?;
     let independent = desk
         .post_json(&gate(&foreign), badge)
         .await?
@@ -233,5 +306,14 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
             1
         );
     }
-    Ok(())
+    directory(
+        app,
+        &mut desk,
+        &mut second,
+        event,
+        other_event,
+        staff.id,
+        password,
+    )
+    .await
 }
