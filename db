@@ -256,6 +256,7 @@ def verify(names):
     selected = [choices[key] for key in choices if key in names]
     if "--books" in names:
         selected.append(("books", "library", "fresh_library_on_isolated_database"))
+        selected.append(("books", "library", "compact_library_on_isolated_database"))
     desk = {}
     if "--desk" in names:
         for package, binary, prefix in (("board", "flows", "discussion::"), ("supply", "restock", "")):
@@ -306,6 +307,8 @@ def verify(names):
             label = f"migrations={scope}" if migration else account_suites.get(group, binary)
             if group == "fresh_library_on_isolated_database":
                 label = "library-fresh"
+            if group == "compact_library_on_isolated_database":
+                label = "library-compact"
             if group in ("tasks::on_isolated_database", "attachments::isolated_documents", "cache::isolated_reports"):
                 label = group.split("::")[0]
             if migration and engine == "sqlite":

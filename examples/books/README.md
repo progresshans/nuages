@@ -297,7 +297,7 @@ BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations apply
 BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations status
 ```
 
-제거한 원문의 양 끝 공백, NULL과 공백 문자열의 구분은 관계만으로 복원할 수 없다. 이력과 적용 전 백업을 보존한다. [기존 서재 전환과 새 설치](tests/library.rs)는 `./db verify sqlite pg mysql --books`가 엔진마다 두 임시 DB로 나누어 실행한다. [SQLite 복구 예제](tests/library/recovery.rs)에서는 두 번째 페이지의 불일치와 누락을 각각 고친 뒤 130권의 연결과 참조 무결성을 확인한다.
+제거한 원문의 양 끝 공백, NULL과 공백 문자열의 구분은 관계만으로 복원할 수 없다. 이력과 적용 전 백업을 보존한다. [기존 서재 전환과 새 설치](tests/library.rs)는 `./db verify sqlite pg mysql --books`가 기존 설치, 압축 설치와 직접 설치를 엔진마다 서로 다른 임시 DB에서 실행한다. [SQLite 복구 예제](tests/library/recovery.rs)에서는 두 번째 페이지의 불일치와 누락을 각각 고친 뒤 130권의 연결과 참조 무결성을 확인한다.
 
 기존 서재는 이제 출판사 연결만 있는 P24 상태다. 다음 [9절](#9-저자와-대출을-분리해서-추가하기)에서 이력을 확장하고 현재 서버를 실행한 뒤 도서를 확인한다.
 
@@ -332,7 +332,7 @@ BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations status
 
 ```sh
 LOANS="$(mktemp -d)"
-cp -R migrations "$LOANS/migrations"
+"$BOOKS" migrations branch "$LOANS/migrations"
 (
   cd "$LOANS" || exit 1
   BOOKS_MIGRATION_STAGE=loans "$BOOKS" migrations make
@@ -340,13 +340,13 @@ cp -R migrations "$LOANS/migrations"
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations make
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations plan
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations apply
-"$BOOKS" migrations merge "$LOANS/migrations"
+"$BOOKS" migrations merge "$LOANS/migrations" --ordered
 ```
 
 미리보기에서 공통 파일과 양쪽 끝의 체크섬을 확인한다. 로컬에는 이미 저자와 연결 테이블이 있으므로 추가할 작업은 `library.Loan` 테이블 생성이다. 같은 번호를 가진 다른 분기의 파일로 기존 파일을 교체하면 적용한 이력이 손상된다. 아래 첫 줄은 두 분기를 만든 경우에만 실행한다.
 
 ```sh
-"$BOOKS" migrations merge "$LOANS/migrations" --write
+"$BOOKS" migrations merge "$LOANS/migrations" --ordered --write
 "$BOOKS" migrations check
 "$BOOKS" migrations plan
 "$BOOKS" migrations apply
@@ -355,6 +355,25 @@ NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 ```
 
 [분기 검사](tests/library/branches.rs)는 저자 이력 적용 후 실제 도서에 저자를 연결한 상태에서 대출 이력만 병합한다. 양쪽 원본 파일, 병합 재실행, 새 설치와 최종 저장 정의의 일치, 기존 도서와 연결 보존을 확인한다.
+
+### 일곱 단계를 한 번에 설치하기
+
+기존 원문 모델, 출판사 참조 추가, 이름 분리, 대사, 원문 삭제, 저자, 대출이 순서대로 1~7번인 경우다. 다른 단계가 있는 서재라면 `migrations status`로 끝 번호를 먼저 확인한다. [두 이전 함수](src/lib.rs)는 기존 책의 값만 처리하므로 빈 서재에서만 생략할 수 있다. 실제 책이 있는 DB에서는 계속 원래 함수를 실행한다.
+
+```sh
+"$BOOKS" migrations squash 7
+"$BOOKS" migrations squash 7 --write
+```
+
+생성한 `migrations/squash/000007.json`을 원본 파일과 함께 보관한다. 기존 DB를 계속 쓸 때는 원래대로 `migrations apply`를 사용한다. 다음 명령은 **같은 이력을 복사한 빈 설치 디렉터리와 별도의 새 DB**에서만 실행한다.
+
+```sh
+"$BOOKS" migrations plan --squashed
+"$BOOKS" migrations apply --squashed
+"$BOOKS" migrations status
+```
+
+[설치 검사](tests/library.rs)에서 기존 DB에는 일곱 파일이 모두 기록되고 압축 설치에서는 첫 기록이 7번이다. 새 DB에 출판사와 책을 등록하고 저자를 연결해 대출·반납한 뒤 재시작해 감사를 확인한다. 7번 이전으로 되돌릴 때는 기존 설치의 백업이 필요하다.
 
 ### 저자 연결
 
@@ -384,4 +403,4 @@ console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
 - 대출자와 담당자는 영수증 ID를 지정해 반납한다. 반납 후 `active`는 NULL이고 반납 시각은 보존된다. 이전 영수증으로 다시 반납해도 다음 대출은 영향을 받지 않는다. 반납 후 다시 대출을 요청하면 새 대출이다.
 - 소유자가 책을 비공개로 전환하더라도 기존 대출자는 보관한 영수증으로 반납할 수 있다. 대출 이력이 있는 도서의 삭제는 제한된다. 대출·반납 및 저자 연결 변경은 감사 기록과 같은 트랜잭션에 담는다.
 
-[독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환과 별도 DB의 새 설치를 각각 실행한다.
+[독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환, 압축 설치와 현재 모델의 직접 설치를 비교한다.

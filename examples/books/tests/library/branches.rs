@@ -25,13 +25,8 @@ pub(super) async fn record_branches(
 ) -> Result<(Project, Value)> {
     let incoming = tempfile::tempdir()?;
     let source = incoming.path().join("migrations");
-    fs::create_dir(&source)?;
-    for entry in fs::read_dir(root.join("migrations"))? {
-        let file = entry?;
-        if file.path().extension().is_some_and(|ext| ext == "json") {
-            fs::copy(file.path(), source.join(file.file_name()))?;
-        }
-    }
+    let catalog = books_app::catalog().project(root)?;
+    assert_eq!(catalog.migrations().branch_to(&source, None)?, 5);
 
     // The other branch authors files only. It never uses the live DB.
     let loans = books_app::with_loans().project(incoming.path())?;
@@ -51,11 +46,15 @@ pub(super) async fn record_branches(
 
     let combined = project(books_app::app(), root, database)?;
     let files = combined.migrations();
-    assert!(files.preview_merge(&source)?.contains("library.Loan"));
-    let merged = files.merge_from(&source)?.unwrap();
+    assert!(
+        files
+            .preview_ordered_merge(&source)?
+            .contains("library.Loan")
+    );
+    let [merged]: [std::path::PathBuf; 1] = files.merge_ordered_from(&source)?.try_into().unwrap();
     assert_eq!(fs::read(local)?, left);
     assert_eq!(fs::read(remote)?, right);
-    assert!(files.merge_from(&source)?.is_none());
+    assert!(files.merge_ordered_from(&source)?.is_empty());
     files.check_history()?;
 
     let blank = tempfile::tempdir()?;
@@ -65,6 +64,19 @@ pub(super) async fn record_branches(
     let direct: Value = serde_json::from_slice(&fs::read(initial)?)?;
     assert_eq!(upgraded["after"], direct["after"]);
 
+    // The partial install must still execute the pending loan step. The
+    // squash cannot turn an existing data set into an empty installation.
+    let manifest = files.squash(7)?;
+    assert!(combined.migration_squashed("apply").await.is_err());
     combined.migration_command("apply").await?;
+    let status = combined.migration_command("status").await?;
+    assert_eq!(
+        status
+            .lines()
+            .filter(|line| line.contains(" applied "))
+            .count(),
+        7
+    );
+    assert_eq!(fs::read_to_string(manifest)?, files.preview_squash(7)?);
     Ok((combined, credit))
 }
