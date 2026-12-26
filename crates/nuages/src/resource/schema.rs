@@ -389,20 +389,33 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
         }
         for create in [true, false] {
-            let Some(form) = rules.inputs(create) else {
-                continue;
-            };
-            if self.read_only {
+            let form = rules.inputs(create);
+            if self.read_only && form.is_some() {
                 return Err(invalid(
                     "inputs",
                     "cannot add inputs to a read-only resource",
                 ));
+            }
+            if self.read_only || (form.is_none() && self.nested.is_empty()) {
+                continue;
             }
             let sources = M::FIELDS
                 .iter()
                 .filter(|f| rules.options(f).writable(f, create))
                 .map(|f| (self.input_name(f), f.kind))
                 .collect::<Vec<_>>();
+            // A generated relation key can be a different column's logical
+            // name, even when their physical DB column names are distinct.
+            let mut seen = BTreeSet::new();
+            for &(name, _) in &sources {
+                if !seen.insert(name) {
+                    return Err(invalid(
+                        name,
+                        "is an ambiguous input. Choose a distinct relation_key or alias",
+                    ));
+                }
+            }
+            let Some(form) = form else { continue };
             for extra in &form.fields {
                 if names.contains(extra.field.name) {
                     return Err(invalid(extra.field.name, "would shadow a resource field"));
