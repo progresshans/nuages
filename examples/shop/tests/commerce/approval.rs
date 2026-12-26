@@ -1,5 +1,7 @@
 //! The reviewer keeps one session across approval, a queued request and
 //! revocation. The other organization has its own read-only grant.
+mod top_buyers;
+
 use super::{Fixture, login};
 use nuages::{Client, TestResponse, prelude::*};
 use serde_json::{Value, json};
@@ -157,6 +159,17 @@ pub(super) async fn check(
     let a = format!("/api/organizations/{}/approvals/", f.org);
     let b = format!("/api/organizations/{annex}/approvals/");
     buyer.get(&a).await?.expect_status(404);
+    let report = format!("{a}top-buyers/");
+    app.client().get(&report).await?.expect_status(401);
+    buyer.get(&report).await?.expect_status(404);
+    client
+        .get(&format!("{b}top-buyers/"))
+        .await?
+        .expect_status(404);
+    assert_eq!(
+        client.get(&report).await?.expect_status(200).json()?,
+        json!({"items":[]})
+    );
     let pending = client.get(&a).await?.expect_status(200).json()?;
     let local_count = f.counts(app).await?.0;
     assert_eq!(pending["pending_count"], local_count.to_string());
@@ -264,6 +277,22 @@ pub(super) async fn check(
     signed(app, f.org, saved.id, reviewer, &result).await?;
     let approved = result.json()?;
     assert_eq!(approved["approved"], true);
+    let summary = json!({"items":[{
+        "currency":saved.currency,
+        "buyer_id":f.buyer,
+        "orders":"1",
+        "total_minor":saved.total_minor
+    }]});
+    assert_eq!(
+        client.get(&report).await?.expect_status(200).json()?,
+        summary
+    );
+    // The same approver, buyer and currency exist in both organizations.
+    top_buyers::exercise(app, f, &mut client, reviewer, password).await?;
+    assert_eq!(
+        client.get(&report).await?.expect_status(200).json()?,
+        summary
+    );
     assert_eq!(approved["can_approve"], false);
     assert_ne!(approved["approval_version"], version);
     let stale = client.post_json(&path, input).await?.expect_status(409);
@@ -337,6 +366,7 @@ pub(super) async fn check(
     page(&mut client, &old, version).await?;
     revoke(app, f, reviewer, &mut client, &old, version).await?;
     client.get(&a).await?.expect_status(404);
+    client.get(&report).await?.expect_status(404);
     client.get(&old).await?.expect_status(404);
     #[cfg(feature = "html")]
     {

@@ -16,6 +16,16 @@ pub(super) fn register(app: App) -> App {
             .paged(),
         )
         .route(Route::get(
+            "shop.top_buyers",
+            "/api/organizations/{org}/approvals/top-buyers/",
+            schema::<approval::BuyerTotals>,
+            |ctx| async move {
+                let report =
+                    approval::top_buyers(ctx.snapshot().await?, ctx.path_key("org")?).await?;
+                ctx.json(report)
+            },
+        ))
+        .route(Route::get(
             "shop.review",
             API,
             schema::<Review>,
