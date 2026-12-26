@@ -2,6 +2,8 @@
 
 새 책은 등록한 사람과 도서 담당자만 볼 수 있다. 등록할 때 공개를 선택하거나 나중에 공개로 바꾸면 누구나 책 제목, 출간일과 등록자를 읽을 수 있다. 직원 메모는 공개 도서에서도 담당자에게만 보인다. 도서 목록과 상세 화면, JSON API, 선택한 관리자 화면이 한 모델과 권한 규칙을 공유한다.
 
+1~7절은 [모델](books.rs)과 [템플릿](detail.html)을 직접 복사하는 실습이다. 바로 실행할 수 있는 [Books 앱](src/lib.rs)과 기존 출판사 문자열을 별도 테이블로 옮기는 과정은 [8절](#8-실행-예제에서-출판사-연결하기)에 있다.
+
 ## 1. 모델과 화면 연결하기
 
 Nuages 0.1.0-dev의 기본 [Board 앱](../board)과 로컬 SQLite를 사용한다. Rust와 Cargo를 설치하고 새 터미널에서 저장소 또는 [소스 묶음](../../docs/PACKAGING.md)의 루트로 이동한다. 아래는 macOS·Linux 기준이다. 이 터미널에서 외부 DB와 출처 설정을 해제하고 현재 소스의 CLI를 준비한다. 같은 CLI가 이미 설치돼 있다면 설치 명령은 생략한다.
@@ -206,3 +208,78 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 ## 7. API만 사용하는 앱
 
 기본 기능으로 이미 만든 앱에서 화면만 닫으려면 `src/main.rs`에서 `board_app::app().api_only().run()`을 호출한다. 같은 이력을 유지한 채 도서 API가 동작하고 도서 HTML 및 관리자 경로는 닫혀야 한다. 처음부터 HTML과 이미지 의존성을 제외하려면 새 앱에서 첫 마이그레이션부터 `cargo run --no-default-features --features sqlite -- migrations make`와 같은 기능 조합을 모든 명령에 사용한다.
+
+## 8. 실행 예제에서 출판사 연결하기
+
+[Books](src/lib.rs)는 `board_app::app()`에 [도서](src/book.rs)와 [출판사](src/press.rs)를 등록한다. 같은 이름을 여러 책이 공유하며, 이름을 수정하면 연결된 책 모두에 새 이름이 표시된다. 6절의 `publisher` 열은 대조를 위해 보존한다. 새 앱은 이 열을 입력과 응답에서 제외하고 선택 참조 `press_id`를 사용한다.
+
+### 새 서재 또는 기존 서재 준비하기
+
+저장소 루트에서 아래 명령으로 두 실행 파일을 준비한다. 다른 디렉터리를 `CARGO_TARGET_DIR`로 지정했다면 실행 파일 경로도 바꾼다. 이 예에서는 기본 기능인 SQLite·HTML·이미지를 양쪽에서 동일하게 사용한다.
+
+```sh
+unset DATABASE_URL NUAGES_ORIGIN
+cargo build --locked -p books --bin books --example publisher_text
+BOOKS="$PWD/target/debug/books"
+EARLIER="$PWD/target/debug/examples/publisher_text"
+mkdir -p .local/books
+cd .local/books
+```
+
+새 서재는 다음 ‘변경 기록과 적용’ 단계로 바로 이동한다. 기존 데이터를 준비하려면 비어 있는 작업 디렉터리에서 [이전 저장 정의](examples/publisher_text/app.rs)를 사용한다.
+
+```sh
+"$EARLIER" migrations make
+"$EARLIER" migrations apply
+NUAGES_BIND=127.0.0.1:18787 "$EARLIER" run
+```
+
+기존 버전 실습은 Board의 가입·로그인과 도서 API만 사용한다. [회원가입](http://127.0.0.1:18787/auth/signup/) 후 [로그인](http://127.0.0.1:18787/auth/login/)한 탭에서 4절의 `bookRequest` 함수를 정의하고 다음처럼 두 권을 등록한다. 응답의 책 ID와 버전을 기록하고 서버를 멈춘다.
+
+```js
+await bookRequest("POST", "/api/books/", {
+  title: "꽃과 나무", publisher: "  여름책방  ", is_public: true
+})
+await bookRequest("POST", "/api/books/", {
+  title: "나의 정원", publisher: "여름책방"
+})
+```
+
+6절의 프로젝트에 이미 책이 있다면 이전 버전 준비를 생략한다. 해당 프로젝트의 기존 이력과 DB를 [백업](../../docs/OPERATIONS.md#백업과-복원)하고 같은 기능을 켠 실행 파일로 그 프로젝트 디렉터리에서 진행한다. 추가로 정의한 앱이나 모듈이 있다면 해당 선언도 유지해야 한다.
+
+### 변경 기록과 적용
+
+`migrations make`는 출판사 모델과 참조 열을 기록한다. 그 뒤에 [이름 분리 함수](src/split_publishers.rs)를 사용하는 별도 데이터 이전 파일을 만든다. 미리 보기는 실행할 작업과 버전을 보여 주며 실제 행은 읽지 않는다.
+
+```sh
+"$BOOKS" migrations make
+"$BOOKS" migrations make --dry-run --data library.split_publishers 1
+"$BOOKS" migrations make --data library.split_publishers 1
+"$BOOKS" migrations check
+"$BOOKS" migrations plan
+```
+
+기존 서재의 계획에 `library_publisher` 생성, `library_book.press_id` 추가와 `library.split_publishers` 실행이 포함되어야 한다. 기존 앱과 워커를 중지한 상태에서 적용한다.
+
+```sh
+"$BOOKS" migrations apply
+"$BOOKS" migrations status
+NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
+```
+
+[도서 목록](http://127.0.0.1:18787/books/)과 [내 책](http://127.0.0.1:18787/api/my-books/)에서 두 책이 같은 `press.id`와 `press.name`을 참조하는지 확인한다. 방문자는 공개된 첫 번째 책만 읽을 수 있다. 원래 등록자와 버전, 출간일, 공개 여부 및 직원 메모는 유지된다. 도서 담당자 설정은 5절에서 사용한 `library.manage` 권한을 따른다.
+
+| 대상 | 동작 |
+| --- | --- |
+| [도서 API](http://127.0.0.1:18787/api/books/) | 응답은 `"press":{"id":"1","name":"여름책방"}` 또는 `"press":null`을 담는다. 관계를 지정할 때는 `"press_id":"1"`을, 해제할 때는 `"press_id":null`을 보낸다. 실제 ID를 사용한다. |
+| 일반 등록자 | 이미 볼 수 있는 책에 연결된 출판사만 지정할 수 있다. 다른 사람의 비공개 책에만 등장하는 출판사 ID와 존재하지 않는 ID는 동일하게 거부된다. |
+| 도서 담당자 | [출판사 관리자](http://127.0.0.1:18787/admin/publishers/)와 `/api/staff/publishers/`에서 출판사를 관리한다. 이미 참조 중인 출판사의 삭제는 거부된다. |
+
+### 출판사 이름의 기준과 실패 복구
+
+- 양 끝 공백을 제거한 문자열이 같을 때 하나의 출판사로 연결한다. 대소문자와 내부 공백은 구분한다. NULL과 공백뿐인 문자열은 연결하지 않는다. ‘미상’처럼 글자가 있는 이름은 그대로 사용한다.
+- 이름 한도는 이 예제의 고유 문자열 열에 선언한 255자다. 한도를 넘거나 기존 연결이 원문과 충돌하면 책 ID와 함께 오류를 반환한다. 원문을 자동으로 잘라 저장하지 않는다.
+- 기본 키 순서로 128권씩 읽고 한 이전 작업을 하나의 트랜잭션에서 처리한다. 페이지 경계에서 커밋하지 않는다. 실패하면 `migrations status`와 `migrations plan`을 확인하고 원문과 기존 연결을 대조한다. DDL 적용 여부는 엔진에 따라 달라질 수 있다. 쓰기를 중지하고 해당 기록을 올바르게 정정한 뒤 같은 이력으로 `migrations apply`를 다시 실행한다.
+- 이전 후 새 책과 출판사 수정까지 일괄 취소하면 데이터가 손실될 수 있어 자동 역적용을 제공하지 않는다. 이전 상태로 돌아가려면 같은 시점의 백업과 그 이후 쓰기를 함께 검토한다. 이력 재생에 필요한 [버전 1 소스](src/split_publishers.rs)를 보존하고 데이터 규칙 변경은 새 버전으로 기록한다. [과거 모델 이전과 복구](../../docs/DATABASES.md#과거-모델로-데이터-옮기기)
+
+저장소 루트에서 `cargo test --locked -p books --test library`로 SQLite를 확인하거나 `./db verify sqlite pg mysql --books`로 선택한 엔진을 함께 확인한다. [공통 시나리오](tests/library.rs)는 기존 책과 권한, 공개 응답과 출판사 연결을 검증한다. [SQLite 복구 검사](tests/library/recovery.rs)는 새 설치와 130번째 책에서 실패한 후의 전체 롤백, 원문 보존과 재시도를 확인한다.
