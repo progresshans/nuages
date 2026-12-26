@@ -4,6 +4,9 @@ use super::{Product, STOCK, inventory_reader};
 use nuages::prelude::*;
 use serde_json::{Value, json};
 
+#[cfg(all(test, feature = "sqlite"))]
+mod volume;
+
 #[derive(Model)]
 #[model(
     name = "supply.Movement",
