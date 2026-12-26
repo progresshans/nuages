@@ -517,7 +517,7 @@ let items = report.resource::<Item>("inventory.items")?
 report.commit().await?;
 ```
 
-- `get(id)`는 상세 JSON, `page(n)`는 `items`, `page`, `has_next`를 갖는 JSON, `count()`는 허용된 행 수를 반환한다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
+- `get(id)`는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수를 반환한다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
 - 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 페이지와 집계에서 그 행을 함께 제외한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
 - [기존 저장소를 API와 함께 쓰는 사례](../crates/nuages/tests/storage/resource_reads.rs)는 이력 변경 없이 옮긴다. 앱이 받는 요청과 로컬 조회의 주체 구분은 [서비스 권한](SECURITY.md#서비스의-읽기와-쓰기)을 따른다.
 
