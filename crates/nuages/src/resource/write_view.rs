@@ -90,6 +90,15 @@ impl<M: Model> WriteView<M> {
     pub async fn insert<T: Model>(&mut self, changes: Vec<Assignment<T>>) -> Result<T> {
         self.tx.insert(changes).await
     }
+    /// Resolve a storage-only key in the same authorized transaction as
+    /// [Self::save]. The returned flag is true only for a newly inserted row.
+    pub async fn get_or_create<T: Model>(
+        &mut self,
+        key: impl IntoIterator<Item = Assignment<T>>,
+        defaults: impl IntoIterator<Item = Assignment<T>>,
+    ) -> Result<(T, bool)> {
+        self.tx.get_or_create(key, defaults).await
+    }
     pub async fn one<T: Model>(&mut self, query: &Query<T>) -> Result<T> {
         self.tx.one(query).await
     }

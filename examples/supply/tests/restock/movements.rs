@@ -132,6 +132,144 @@ async fn pages(reader: &mut Client) -> Result<()> {
     Ok(())
 }
 
+// Two independently authenticated operators count the same SKU. The
+// business key protects a physical receipt after refreshing a stale page.
+async fn concurrent_stock(
+    app: &nuages::Application,
+    keeper: &mut Client,
+    keeper_id: i64,
+    viewer: &mut Client,
+) -> Result<()> {
+    let operator = app.test_user("receiver").await?;
+    app.auth()?
+        .provision_staff(operator.id(), "warehouse", "supply.manage")
+        .await?;
+    let mut receiver = operator.login().await?;
+    let item = keeper
+        .post_json(
+            "/api/inventory/",
+            json!({"sku":"Count","name":"Pencil","on_hand":"10","reorder_at":"2"}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    let id: i64 = item["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("/api/inventory/{id}/");
+    let log = format!("{path}movements/");
+    let edit = |version: i64, stock: &str, reference: &str| json!({"version":version,"on_hand":stock,"operation_ref":reference});
+    viewer
+        .patch_json(&path, edit(1, "13", "count-A"))
+        .await?
+        .expect_status(403);
+    keeper
+        .patch_json(&path, edit(1, "13", "   "))
+        .await?
+        .expect_status(422);
+    keeper
+        .patch_json(
+            &path,
+            json!({"version":1,"name":"ignored","operation_ref":"count-A"}),
+        )
+        .await?
+        .expect_status(422);
+    // A new no-op receipt fails after staging its claim. It must still be
+    // possible to use count-A in the successful pair of edits below.
+    keeper
+        .patch_json(&path, edit(1, "10", "count-A"))
+        .await?
+        .expect_status(422);
+    let (left, right) = tokio::join!(
+        keeper.patch_json(&path, edit(1, "13", "  count-A  ")),
+        receiver.patch_json(&path, edit(1, "8", "  count-B  ")),
+    );
+    let (left, right) = (left?, right?);
+    let (winner, loser, actor, stock, used, retry) = if left.status() == 200 {
+        (left, right, keeper_id, "13", "count-A", "count-B")
+    } else {
+        (right, left, operator.id(), "8", "count-B", "count-A")
+    };
+    let winner = winner.expect_status(200);
+    assert_eq!(loser.expect_status(409).json()?["code"], "stale_version");
+    let current = winner.json()?;
+    assert_eq!(current["version"], 2);
+    assert_eq!(current["on_hand"], stock);
+    assert!(current.get("operation_ref").is_none());
+    let audit = app.audit("inventory.items", id).await?;
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[1].actor_id, actor.to_string());
+    assert_eq!(audit[1].version, Some(2));
+    assert_eq!(audit[1].fields, ["on_hand"]);
+    assert_eq!(
+        winner.header("x-request-id"),
+        Some(audit[1].request_id.as_str())
+    );
+
+    for amount in [stock, "99"] {
+        let replay = keeper.patch_json(&path, edit(2, amount, used)).await?;
+        assert_eq!(
+            replay.expect_status(409).json()?["code"],
+            "stock_operation_reused"
+        );
+    }
+    assert_eq!(keeper.get(&path).await?.expect_status(200).json()?, current);
+    let first = viewer.get(&log).await?.expect_status(200).json()?;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["balance"], stock);
+    assert_eq!(
+        first["items"][0]["delta"],
+        if stock == "13" { "3" } else { "-2" }
+    );
+
+    // Both clients resubmit the unconsumed reference with a fresh version.
+    // Even simultaneous identical submissions must yield one movement.
+    let (a, b) = tokio::join!(
+        keeper.patch_json(&path, edit(2, "11", retry)),
+        receiver.patch_json(&path, edit(2, "11", retry)),
+    );
+    let (a, b) = (a?, b?);
+    let (a, b) = if a.status() == 200 { (a, b) } else { (b, a) };
+    assert_eq!(a.expect_status(200).json()?["version"], 3);
+    assert_eq!(b.expect_status(409).json()?["code"], "stale_version");
+    let replay = receiver.patch_json(&path, edit(3, "12", retry)).await?;
+    assert_eq!(
+        replay.expect_status(409).json()?["code"],
+        "stock_operation_reused"
+    );
+    let final_row = viewer.get(&path).await?.expect_status(200).json()?;
+    assert_eq!(final_row["on_hand"], "11");
+    assert_eq!(final_row["version"], 3);
+    let result = viewer.get(&log).await?.expect_status(200).json()?;
+    assert_eq!(result["items"].as_array().unwrap().len(), 2);
+    assert_eq!(result["items"][1]["previous_balance"], stock);
+    assert_eq!(result["items"][1]["balance"], "11");
+    assert_eq!(result["items"][1]["running_delta"], "1");
+    assert_eq!(app.audit("inventory.items", id).await?.len(), 3);
+
+    // Another product may appear on the same receipt. Detailed admin forms
+    // and JSON writes must agree on which references are already committed.
+    keeper
+        .post_form(
+            "/admin/inventory/2/change/",
+            &[
+                ("version", "2"),
+                ("name", "Book"),
+                ("on_hand", "12"),
+                ("reorder_at", "1"),
+                ("operation_ref", used),
+            ],
+        )
+        .await?
+        .expect_status(303);
+    let repeated = keeper
+        .patch_json("/api/inventory/2/", edit(3, "14", used))
+        .await?;
+    assert_eq!(
+        repeated.expect_status(409).json()?["code"],
+        "stock_operation_reused"
+    );
+    Ok(())
+}
+
 async fn exercise(database: Option<String>) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut site = supply::app();
@@ -164,6 +302,7 @@ async fn exercise(database: Option<String>) -> Result<()> {
         .await?;
     let mut staff = reader.login().await?;
     pages(&mut staff).await?;
+    concurrent_stock(&app, &mut manager, owner.id, &mut staff).await?;
     staff
         .patch_json(ITEM, json!({"version":24,"on_hand":"0"}))
         .await?
