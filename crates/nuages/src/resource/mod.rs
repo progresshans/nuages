@@ -125,6 +125,10 @@ impl<M> FieldAccess<M> {
     }
 }
 
+/// Additional restrictions for one record. The callback receives a fresh
+/// mask. Its decisions can only narrow the actor's field access.
+pub type RowAccess<M> = fn(&M, Option<&Actor>, &mut FieldAccess<M>);
+
 /// Use the built-in staff permissions or supply your own scope and actions.
 /// The default denies access. Staff status alone grants nothing.
 ///
@@ -145,10 +149,17 @@ pub trait Policy<Site = ()>: Model {
             Filter::none()
         }
     }
+    /// Request-level restrictions. The result can be shared across a page.
     fn fields(_actor: Option<&Actor>) -> FieldAccess<Self> {
         FieldAccess::schema()
     }
-    fn restrict(&self, _actor: Option<&Actor>, _fields: &mut FieldAccess<Self>) {}
+
+    /// Supply a rule only when the record itself affects field access.
+    /// Without one, validated list controls and counts can run entirely in SQL.
+    /// With one, the result may be reused for this record in the same read.
+    /// Keep the rule free of side effects. Writes recheck under lock.
+    const ROW_ACCESS: Option<RowAccess<Self>> = None;
+
     fn can_create(actor: &Actor) -> bool {
         Self::STAFF_PERMISSIONS && actor.can_model::<Self>(Permission::Add)
     }
@@ -509,9 +520,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     fn access(actor: Option<&Actor>, row: Option<&M>) -> FieldAccess<M> {
         let mut fields = M::fields(actor);
-        if let Some(row) = row {
+        if let (Some(row), Some(rule)) = (row, M::ROW_ACCESS) {
             let mut row_fields = FieldAccess::schema();
-            row.restrict(actor, &mut row_fields);
+            rule(row, actor, &mut row_fields);
             fields.hidden.extend(row_fields.hidden);
             fields.no_create.extend(row_fields.no_create);
             fields.no_update.extend(row_fields.no_update);

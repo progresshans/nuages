@@ -113,7 +113,7 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
             for batch in keys.chunks(width) {
                 let selected = query.clone().filter(id.is_in(batch.iter().copied()));
                 rows.extend(
-                    self.raw_rows(conn, &selected, 1, batch.len() as u32)
+                    self.raw_rows(conn, actor, &selected, 1, batch.len() as u32)
                         .await?
                         .items,
                 );
@@ -121,7 +121,7 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
             self.expand(conn, actor, &mut rows).await?;
             let mut values = Batch::new();
             for item in rows {
-                let value = item.project(self, actor);
+                let value = item.project(self);
                 if value.as_object().is_some_and(|v| !v.is_empty()) {
                     values.insert(item.row.id().object_id(), value);
                 }
@@ -254,7 +254,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let mut ids = BTreeSet::new();
             let mut owners = Vec::new();
             for (index, item) in items.iter().enumerate() {
-                if !Self::access(actor, Some(&item.row)).permits(field) {
+                if !item.access.permits(field) {
                     continue;
                 }
                 let value = item.row.value(field);

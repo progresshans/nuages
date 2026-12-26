@@ -32,11 +32,11 @@ impl Policy for Post {
     fn allows(&self, _: &Actor, action: Action) -> bool {
         action == Action::Edit
     }
-    fn restrict(&self, _: Option<&Actor>, access: &mut FieldAccess<Self>) {
-        if self.title == "locked" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, access| {
+        if row.title == "locked" {
             access.hide(Self::EDITOR_NOTE);
         }
-    }
+    });
 }
 fn rules() -> Schema<Post> {
     Schema::new()

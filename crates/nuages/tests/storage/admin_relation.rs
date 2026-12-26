@@ -56,14 +56,14 @@ impl Policy for Event {
         }
         fields
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.title == "0 Hidden name" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.title == "0 Hidden name" {
             fields.hide(Self::TITLE);
         }
-        if self.title == "0 Hidden key" {
+        if row.title == "0 Hidden key" {
             fields.hide(Self::ID);
         }
-    }
+    });
     fn can_create(actor: &Actor) -> bool {
         manager(actor)
     }
@@ -102,11 +102,11 @@ impl Policy for Proposal {
     fn allows(&self, _: &Actor, action: Action) -> bool {
         action == Action::Edit
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.title == "Locked" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.title == "Locked" {
             fields.deny_update(Self::EVENT);
         }
-    }
+    });
 }
 
 schema!(Picker for Event, fields(id, title), read_only);

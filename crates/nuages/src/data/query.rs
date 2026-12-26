@@ -1024,14 +1024,16 @@ impl<M: Model> Query<M> {
     // a particular row. Rust policy functions cannot be translated to SQL.
     // Keep SQL predicates and ordering, but apply visibility to the actual
     // rows before computing a page or its lookahead.
-    pub(crate) async fn permitted_page(
+    // Carry the decision (e.g. a field mask or an approved caption) only
+    // for returned rows. Neither the skipped prefix nor lookahead is retained.
+    pub(crate) async fn permitted_page<A>(
         &self,
         conn: &mut Conn,
         number: u32,
         size: u32,
         joins: &[(&Field, &str)],
-        allows: impl Fn(&M) -> bool,
-    ) -> Result<Page<Joined<M>>> {
+        admit: impl Fn(&M) -> Option<A>,
+    ) -> Result<Page<(Joined<M>, A)>> {
         let (width, mut skip) = paging(number, size)?;
         let mut offset = 0i64;
         let mut take = width.saturating_add(skip);
@@ -1047,11 +1049,11 @@ impl<M: Model> Query<M> {
                     conn,
                     |raw| decode_join::<M>(&Row(raw), joins),
                     |item| {
-                        if !has_next && allows(&item.0) {
+                        if !has_next && let Some(decision) = admit(&item.0) {
                             if skip > 0 {
                                 skip -= 1;
                             } else if items.len() < size as usize {
-                                items.push(item);
+                                items.push((item, decision));
                             } else {
                                 has_next = true;
                             }

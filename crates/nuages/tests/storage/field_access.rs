@@ -26,15 +26,15 @@ impl Policy for Story {
         }
         mask
     }
-    fn restrict(&self, _: Option<&Actor>, mask: &mut FieldAccess<Self>) {
-        if self.featured {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, mask| {
+        if row.featured {
             mask.deny_update(Self::DESK);
         }
-        if self.desk.as_deref() == Some("Protected") {
+        if row.desk.as_deref() == Some("Protected") {
             mask.hide(Self::TITLE);
             mask.hide(Self::FEATURED);
         }
-    }
+    });
     fn can_create(_: &Actor) -> bool {
         true
     }

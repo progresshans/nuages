@@ -45,11 +45,11 @@ impl Policy for Speaker {
         }
         fields
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.name == "Anonymous" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.name == "Anonymous" {
             fields.hide(Self::NAME);
         }
-    }
+    });
 }
 
 #[derive(Model)]
@@ -78,12 +78,12 @@ impl Policy for Talk {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.title == "Redacted" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.title == "Redacted" {
             fields.hide(Self::SPEAKER);
             fields.hide(Self::REVIEWER);
         }
-    }
+    });
     fn can_admin(actor: &Actor) -> bool {
         actor.is_staff()
     }

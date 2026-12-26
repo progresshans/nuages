@@ -138,11 +138,11 @@ impl Policy for Story {
         }
         fields
     }
-    fn restrict(&self, actor: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if !actor.is_some_and(manager) && self.memo.is_some() {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, actor, fields| {
+        if !actor.is_some_and(manager) && row.memo.is_some() {
             fields.hide(Self::LIVE);
         }
-    }
+    });
     fn can_create(actor: &Actor) -> bool {
         manager(actor)
     }

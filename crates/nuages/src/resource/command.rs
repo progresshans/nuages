@@ -227,7 +227,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 } else {
                     let (action_name, submitted, updated, notify) = if mutation.is_edit() {
                         let inputs = if let Mutation::ListEdit(_, columns) = mutation {
-                            if !admin || !self.list_editable(Some(&actor), Some(&current)) {
+                            if !admin
+                                || !self.list_editable(
+                                    &actor,
+                                    Some(&current),
+                                    &Self::access(Some(&actor), Some(&current)),
+                                )
+                            {
                                 return Err(Error::Forbidden);
                             }
                             self.bind_selected(
@@ -368,7 +374,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             Value::Null
         } else {
             match self.one(tx.connection_mut(), Some(&actor), key).await {
-                Ok(item) => item.project(self, Some(&actor)),
+                Ok(item) => item.project(self),
                 Err(Error::NotFound) => Value::Null,
                 Err(other) => return Err(other),
             }

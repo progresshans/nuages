@@ -20,11 +20,11 @@ impl Policy for Item {
             Self::LISTED.eq(true)
         }
     }
-    fn restrict(&self, _: Option<&Actor>, mask: &mut FieldAccess<Self>) {
-        if self.title == "Private stock" {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, mask| {
+        if row.title == "Private stock" {
             mask.hide(Self::STOCK);
         }
-    }
+    });
     fn can_admin(actor: &Actor) -> bool {
         actor.is_staff()
     }

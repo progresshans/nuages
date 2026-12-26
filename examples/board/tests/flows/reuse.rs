@@ -22,14 +22,14 @@ impl Policy<MySite> for Article {
         fields
     }
 
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.published {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.published {
             fields.hide(Self::REVIEW_NOTE);
         }
-        if self.title == "Sky draft" {
+        if row.title == "Sky draft" {
             fields.hide(Self::PUBLISHED);
         }
-    }
+    });
 
     fn can_admin(actor: &Actor) -> bool {
         actor.can(RELEASE.name())

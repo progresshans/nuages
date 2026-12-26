@@ -470,8 +470,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let model = &item.row;
         // The projection applies row masks, picker visibility and admin
         // columns before either the legacy or the structured view is built.
-        let record = item.html(self, ctx, admin.then_some(selected));
-        let mut out = self.row_controls(ctx, model, admin)?;
+        let record = item.html(self, admin.then_some(selected));
+        let mut out = self.row_controls(ctx, item, admin)?;
         if let Some(title) = self.presentation.caption(&record, admin) {
             out["display_label"] = title;
         } else {
@@ -523,7 +523,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(super::presentation::Row::new(record, out, admin))
     }
 
-    fn row_controls(&self, ctx: &Context, model: &M, admin: bool) -> Result<Value> {
+    fn row_controls(
+        &self,
+        ctx: &Context,
+        item: &super::read::Visible<M>,
+        admin: bool,
+    ) -> Result<Value> {
+        let model = &item.row;
         let id = Some(model.id().object_id());
         let mut out = if admin {
             json!({"id":model.id()})
@@ -532,7 +538,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         };
         if let Some(f) = Self::revision()
             && self.includes(f)
-            && Self::access(ctx.actor(), Some(model)).permits(f)
+            && item.access.permits(f)
         {
             out["version"] = json!(model.revision());
         }
@@ -718,7 +724,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let db = read.connection();
         let row = self.one(db, ctx.actor(), id).await?;
         if !ctx.form {
-            return ctx.json(row.project(self, ctx.actor()));
+            return ctx.json(row.project(self));
         }
         let mut layout = self.layout(ctx)?;
         self.show(ctx, db, &row, false).await?.detail(&mut layout);
@@ -734,8 +740,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut snapshot = self.member_snapshot(ctx, admin).await?;
         let (query, inputs) = self.filtered(ctx, admin)?;
         let page = ctx.page()?;
-        // Additional windows must observe the same matches and order.
-        if !inputs.is_empty() && snapshot.is_none() {
+        // Additional windows and related reads must observe one snapshot.
+        let expands =
+            !self.nested.is_empty() || !self.pickers().is_empty() || (ctx.form && self.has_cover());
+        if snapshot.is_none() && (inputs.needs_row_check::<M, Site>() || expands) {
             snapshot = Some(
                 ctx.state
                     .transaction_for(crate::db::TxMode::Snapshot, None)
@@ -746,7 +754,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let db = read.connection();
         let rows = self.listed(db, ctx.actor(), &query, &inputs, page).await?;
         if !ctx.form {
-            return ctx.json(rows.project(self, ctx.actor(), None));
+            return ctx.json(rows.project(self, None));
         }
         let mut layout = self.layout(ctx)?;
         #[cfg(feature = "images")]
@@ -771,10 +779,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             self.batch_controls(ctx, &rows.items, &mut layout)?;
         }
         if admin
+            && let Some(actor) = ctx.actor()
             && rows
                 .items
                 .iter()
-                .any(|item| self.list_editable(ctx.actor(), Some(&item.row)))
+                .any(|item| self.list_editable(actor, Some(&item.row), &item.access))
         {
             layout["urls"]["list_edit"] = self.listing_link(ctx, "list_edit")?.into();
         }

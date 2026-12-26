@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::db::Conn;
 use serde_json::{Value, json};
 
-use super::{ListView, Policy, Resource, listing::Inputs};
+use super::{FieldAccess, ListView, Policy, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
@@ -13,44 +13,44 @@ use crate::{
 
 pub(super) struct Visible<M> {
     pub row: M,
+    // Bound to this read, never reused by a later request or mutation.
+    pub(super) access: Arc<FieldAccess<M>>,
     usernames: BTreeMap<&'static str, String>,
     pub(super) nested: BTreeMap<&'static str, Value>,
 }
 
 impl<M> Visible<M> {
-    fn new((row, usernames): (M, BTreeMap<&'static str, String>)) -> Self {
+    fn new(
+        (row, usernames): (M, BTreeMap<&'static str, String>),
+        access: Arc<FieldAccess<M>>,
+    ) -> Self {
         Self {
             row,
+            access,
             usernames,
             nested: BTreeMap::new(),
         }
     }
 
-    pub fn project<Site: 'static>(
-        &self,
-        resource: &Resource<M, Site>,
-        actor: Option<&Actor>,
-    ) -> Value
+    pub fn project<Site: 'static>(&self, resource: &Resource<M, Site>) -> Value
     where
         M: Policy<Site>,
     {
-        self.select(resource, actor, None)
+        self.select(resource, None)
     }
 
     pub(super) fn select<Site: 'static>(
         &self,
         resource: &Resource<M, Site>,
-        actor: Option<&Actor>,
         columns: Option<&[&Field]>,
     ) -> Value
     where
         M: Policy<Site>,
     {
-        let fields = Resource::<M, Site>::access(actor, Some(&self.row));
         let mut out = json!({});
         for field in M::FIELDS {
             if !resource.readable(field)
-                || !fields.permits(field)
+                || !self.access.permits(field)
                 || columns.is_some_and(|allowed| !allowed.contains(&field))
             {
                 continue;
@@ -102,7 +102,6 @@ impl<M> Rows<M> {
     pub fn project<Site: 'static>(
         &self,
         resource: &Resource<M, Site>,
-        actor: Option<&Actor>,
         columns: Option<&[&Field]>,
     ) -> Value
     where
@@ -111,7 +110,7 @@ impl<M> Rows<M> {
         let items: Vec<_> = self
             .items
             .iter()
-            .map(|item| item.select(resource, actor, columns))
+            .map(|item| item.select(resource, columns))
             .collect();
         json!({"items":items,"has_next":self.has_next,"page":self.page})
     }
@@ -145,7 +144,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         query: &Query<M>,
         id: M::Id,
     ) -> Result<Visible<M>> {
-        let mut item = Visible::new(query.get_with(conn, id, &self.username_joins()).await?);
+        let pair = query.get_with(conn, id, &self.username_joins()).await?;
+        let access = Self::access(actor, Some(&pair.0));
+        let mut item = Visible::new(pair, Arc::new(access));
         self.expand(conn, actor, std::slice::from_mut(&mut item))
             .await?;
         Ok(item)
@@ -158,7 +159,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         query: &Query<M>,
         page: u32,
     ) -> Result<Rows<M>> {
-        let mut rows = self.raw_rows(conn, query, page, self.size).await?;
+        let mut rows = self.raw_rows(conn, actor, query, page, self.size).await?;
         self.expand(conn, actor, &mut rows.items).await?;
         Ok(rows)
     }
@@ -166,6 +167,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) async fn raw_rows(
         &self,
         conn: &mut Conn,
+        actor: Option<&Actor>,
         query: &Query<M>,
         page: u32,
         size: u32,
@@ -173,8 +175,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let result = query
             .page_with(conn, page, size, &self.username_joins())
             .await?;
+        let shared = M::ROW_ACCESS.is_none().then(|| Arc::new(M::fields(actor)));
         Ok(Rows {
-            items: result.items.into_iter().map(Visible::new).collect(),
+            items: result
+                .items
+                .into_iter()
+                .map(|pair| {
+                    let access = shared
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(Self::access(actor, Some(&pair.0))));
+                    Visible::new(pair, access)
+                })
+                .collect(),
             page,
             has_next: result.has_next,
         })
@@ -188,19 +200,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         inputs: &Inputs<'_>,
         page: u32,
     ) -> Result<Rows<M>> {
-        if inputs.is_empty() {
+        if !inputs.needs_row_check::<M, Site>() {
             return self.rows(db, actor, query, page).await;
         }
         let result = query
             .permitted_page(db, page, self.size, &self.username_joins(), |row| {
                 let fields = Self::access(actor, Some(row));
-                inputs.permits(row, &fields)
+                inputs.permits(row, &fields).then_some(fields)
             })
             .await?;
         let mut items = result
             .items
             .into_iter()
-            .map(Visible::new)
+            .map(|(pair, access)| Visible::new(pair, Arc::new(access)))
             .collect::<Vec<_>>();
         self.expand(db, actor, &mut items).await?;
         Ok(Rows {
@@ -270,7 +282,7 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
                     resource.one(db, actor, id).await
                 })
                 .await?;
-                miss.insert(row.select(&self.resource, actor, self.admin_columns.as_deref()))
+                miss.insert(row.select(&self.resource, self.admin_columns.as_deref()))
             }
         };
         Ok(result)
@@ -297,7 +309,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             view.resource.rows(db, actor, &query, page).await
         })
         .await?;
-        Ok(response.project(&view.resource, actor, view.admin_columns.as_deref()))
+        Ok(response.project(&view.resource, view.admin_columns.as_deref()))
     }
 
     pub async fn count(self) -> Result<i64> {

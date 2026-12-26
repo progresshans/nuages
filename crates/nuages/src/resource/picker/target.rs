@@ -145,16 +145,13 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
             }
             let rows = query
                 .permitted_page(db, page, self.resource.size, &[], |row| {
-                    self.caption(Some(actor), row).is_some()
+                    self.caption(Some(actor), row)
                 })
                 .await?;
             let mut items = rows
                 .items
                 .into_iter()
-                .filter_map(|(row, _)| {
-                    self.caption(Some(actor), &row)
-                        .map(|label| (row.id().object_id(), label))
-                })
+                .map(|((row, _), label)| (row.id().object_id(), label))
                 .collect::<Vec<_>>();
             // Keep the current authorized selection even on a different page.
             if let Some(id) = selected

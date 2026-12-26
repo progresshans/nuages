@@ -60,12 +60,12 @@ impl Policy for Session {
         }
         fields
     }
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.title.starts_with("Locked") {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.title.starts_with("Locked") {
             fields.hide(Self::ROOM);
             fields.hide(Self::SEATS);
         }
-    }
+    });
 }
 
 const API: &str = "/api/places/{org}/sessions/";

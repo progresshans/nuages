@@ -158,7 +158,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let mut ids = BTreeSet::new();
             let mut owners = Vec::new();
             for (index, item) in items.iter().enumerate() {
-                if !Self::access(actor, Some(&item.row)).permits(field) {
+                if !item.access.permits(field) {
                     continue;
                 }
                 let raw = item.row.value(field);
@@ -186,13 +186,12 @@ impl<M: Model> Visible<M> {
     pub(super) fn html<Site: 'static>(
         &self,
         resource: &Resource<M, Site>,
-        ctx: &Context,
         columns: Option<&[&Field]>,
     ) -> Value
     where
         M: Policy<Site>,
     {
-        let mut output = self.select(resource, ctx.actor(), columns);
+        let mut output = self.select(resource, columns);
         for picker in resource.pickers() {
             let name = resource.rules.name(picker.field);
             if let Some(value) = output.get_mut(name)
