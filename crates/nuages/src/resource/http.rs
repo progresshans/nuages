@@ -75,7 +75,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ""
                 };
                 let name = format!("{group}{}_{name}", self.prefix());
-                Endpoint::new(
+                let mut endpoint = Endpoint::new(
                     name,
                     method,
                     format!("{base}{path}"),
@@ -87,7 +87,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         async move { resource.handle(ctx, view, admin).await }
                     },
                 )
-                .for_resource(key_kind, organization)
+                .for_resource(key_kind, organization);
+                if matches!(view, V::List | V::ListEdit) {
+                    let resource = self.clone();
+                    endpoint.list_query = Some(Arc::new(move |values| {
+                        resource.check_list_link(values, admin)
+                    }));
+                }
+                endpoint
             }
         };
         if let Some(base) = &self.api {
@@ -96,7 +103,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let spec = Operation::List {
                 fields: fields.clone(),
                 search: self.search.is_some(),
-                flag: self.flag.map(|f| self.rules.name(f)),
+                flag: self.flag.map(|f| self.filter_key(f, false)),
             };
             registry.endpoints.extend([
                 route(H::GET, "", "list", Empty, Some(spec), V::List),
@@ -764,7 +771,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 layout["result_publishing"] = receipt["publishing"].clone();
             }
         }
-        let url = |page: u32| super::listing::url(ctx, "page", &page.to_string());
+        let url = |page: u32| super::listing::url(ctx, admin, "page", &page.to_string());
         if page > 1 {
             layout["prev_url"] = url(page - 1).into()
         }

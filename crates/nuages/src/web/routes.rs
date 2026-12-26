@@ -18,6 +18,8 @@ use crate::{
     spec::Operation,
 };
 
+type ListQuery = Arc<dyn Fn(&crate::input::Fields) -> Result<()> + Send + Sync>;
+
 pub(crate) type Handler<V = Context> =
     Arc<dyn Fn(V) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> + Send + Sync>;
 
@@ -50,6 +52,7 @@ pub(crate) struct Endpoint {
     pub method: Method,
     pub name: String,
     pub namespace: Option<&'static str>,
+    pub list_query: Option<ListQuery>,
     pub resource_key: Option<ResourceKeys>,
     pub spec: Option<Operation>,
     pub format: Format,
@@ -142,6 +145,7 @@ impl Endpoint {
             method,
             name: name.into(),
             namespace: None,
+            list_query: None,
             resource_key: None,
             spec,
             format,
@@ -196,6 +200,7 @@ struct NamedPath {
     pattern: String,
     service: Option<Arc<Contract>>,
     resource_key: Option<ResourceKeys>,
+    list_query: Option<ListQuery>,
 }
 
 impl Catalog {
@@ -230,6 +235,7 @@ impl Catalog {
                 pattern: ep.path.clone(),
                 service: ep.service().cloned(),
                 resource_key: ep.resource_key,
+                list_query: ep.list_query.clone(),
             });
             let mut add = |name: &str| {
                 if name.is_empty() {
@@ -302,23 +308,28 @@ impl Catalog {
         if path.contains('{') {
             return Err(Error::Invalid("missing route parameter"));
         }
-        if let Some(contract) = service {
+        if service.is_some() || !query.is_empty() {
             let pairs = query
                 .iter()
                 .map(|&(key, value)| Ok((key.to_owned(), value.to_owned())));
-            let mut values = crate::input::fields_from(pairs, |name| contract.repeated(name))?;
+            let mut values =
+                crate::input::fields_from(pairs, |name| service.is_some_and(|c| c.repeated(name)))?;
             if let Some(lang) = values.remove("lang")
                 && lang.as_str().and_then(|tag| self.language(tag)).is_none()
             {
                 return Err(Error::Invalid("language"));
             }
-            contract.bind_query(&mut values)?;
+            if let Some(contract) = service {
+                contract.bind_query(&mut values)?;
+            } else if let Some(check) = &target.list_query {
+                check(&values)?;
+            } else if target.resource_key.is_none() || !values.is_empty() {
+                return Err(Error::Invalid("unexpected query"));
+            }
             if !query.is_empty() {
                 path.push('?');
                 path.push_str(&super::encode(query.iter().copied()));
             }
-        } else if !query.is_empty() {
-            return Err(Error::Invalid("expected service route"));
         }
         Ok(path)
     }

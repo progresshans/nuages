@@ -339,6 +339,9 @@ impl Policy for Item {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
+    fn can_admin(actor: &Actor) -> bool {
+        actor.is_staff()
+    }
 }
 
 fn items(name: &'static str) -> Resource<Item> {
@@ -409,5 +412,192 @@ fn explicit_routes_cannot_shadow_qualified_names_or_claim_legacy_links() -> Resu
             matches!(result, Err(Error::Schema(msg)) if msg.contains("/other/") && msg.contains("/items/"))
         );
     }
+    Ok(())
+}
+
+#[test]
+fn reserved_and_duplicate_filter_keys_fail_before_creating_a_form_or_api() -> Result<()> {
+    let root = tempdir()?;
+    let list = || items("catalog.items").filter_by(Item::PAGE);
+    for bad in [
+        list().api("/api/"),
+        list().pages("/items/"),
+        list().admin(Admin::at("/admin/")),
+        list().admin(Admin::at("/admin/").filter_as(Item::PAGE, "result")),
+        list().api("/api/").filter_by_as(Item::PAGE, "lang"),
+        list()
+            .pages("/items/")
+            .search(Item::TITLE)
+            .filter_by_as(Item::PAGE, "q"),
+        list().admin(
+            Admin::at("/admin/")
+                .filter_as(Item::TITLE, "published")
+                .filter_as(Item::PAGE, "published"),
+        ),
+        list().admin(
+            Admin::at("/admin/")
+                .filter_as(Item::PAGE, "sort")
+                .sortable(Item::TITLE),
+        ),
+    ] {
+        let result = App::new("Catalog")
+            .accounts(Accounts::username())
+            .mount(bad)
+            .project(root.path());
+        assert!(
+            matches!(result, Err(Error::Schema(msg)) if msg.contains("ambiguous query parameter"))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_list_links_share_the_declared_keys_and_validation() -> Result<()> {
+    let links = Route::get(
+        "links",
+        "/links/",
+        || json!({"type":"string"}),
+        |ctx: Context| async move {
+            let name = "catalog.items_list";
+            for bad in [
+                &[("page", "true")][..],
+                &[("page", "0")],
+                &[("page", "1"), ("page", "2")],
+                &[("has_page", "1")],
+                &[("lang", "unknown")],
+                &[("q", "x"), ("q", "y")],
+                &[("has_page:blank", "null")],
+                &[("title", "test")],
+            ] {
+                assert!(ctx.url_for_query(name, &[], bad).is_err(), "{bad:?}");
+            }
+            let args = [
+                ("q", "한글 & +%"),
+                ("page", "2"),
+                ("has_page", "true"),
+                ("lang", "en"),
+            ];
+            let link = ctx.url_for_query(name, &[], &args)?;
+            assert_eq!(link, ctx.url_for_query("items_list", &[], &args)?);
+            ctx.json(link)
+        },
+    )
+    .public();
+    let api = items("catalog.items")
+        .api("/items/")
+        .search(Item::TITLE)
+        .filter_by_as(Item::PAGE, "has_page");
+    let (_root, app) = start(App::new("Catalog").mount(api).route(links)).await?;
+    let mut guest = app.client();
+    let path = guest.get("/links/").await?.expect_status(200).json()?;
+    let path = path.as_str().unwrap();
+    assert_eq!(
+        path,
+        "/items/?q=%ED%95%9C%EA%B8%80+%26+%2B%25&page=2&has_page=true&lang=en"
+    );
+    guest.get(path).await?.expect_status(200);
+    guest.get("/items/?has_page=1").await?.expect_status(400);
+    let spec = guest
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let params = spec["paths"]["/items/"]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    for (key, kind) in [
+        ("page", "integer"),
+        ("has_page", "boolean"),
+        ("q", "string"),
+    ] {
+        let field = params.iter().find(|p| p["name"] == key).unwrap();
+        assert_eq!(field["schema"]["type"], kind);
+    }
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn namespaced_html_and_admin_filters_round_trip_independent_query_keys() -> Result<()> {
+    let links = Route::get(
+        "links",
+        "/links/",
+        || json!({"type":"array"}),
+        |ctx: Context| async move {
+            let desk = "catalog.admin_items_list";
+            let page = "catalog.page_items_list";
+            assert!(ctx.url_for_query(desk, &[], &[("sort", "-page")]).is_err());
+            assert!(
+                ctx.url_for_query(desk, &[], &[("has_page", "true")])
+                    .is_err()
+            );
+            assert!(ctx.url_for_query(page, &[], &[("sort", "title")]).is_err());
+            ctx.json([
+                ctx.url_for_query(page, &[], &[("has_page", "true")])?,
+                ctx.url_for_query(desk, &[], &[("printed", "false"), ("sort", "-title")])?,
+                ctx.url_for_query("library.page_items_list", &[], &[("page", "2")])?,
+            ])
+        },
+    )
+    .public();
+    let catalog = items("catalog.items")
+        .pages("/items/")
+        .filter_by_as(Item::PAGE, "has_page")
+        .admin(
+            Admin::at("/desk/")
+                .filter_as(Item::PAGE, "printed")
+                .sortable(Item::TITLE),
+        );
+    let (_root, app) = start(
+        App::new("Catalog")
+            .accounts(Accounts::username())
+            .mount(catalog)
+            .mount(
+                items("library.items")
+                    .pages("/books/")
+                    .admin(Admin::at("/office/")),
+            )
+            .route(links),
+    )
+    .await?;
+    let mut client = app.client();
+    let links = client.get("/links/").await?.expect_status(200).json()?;
+    assert_eq!(
+        links,
+        json!([
+            "/items/?has_page=true",
+            "/desk/?printed=false&sort=-title",
+            "/books/?page=2"
+        ])
+    );
+    let response = client
+        .get(links[0].as_str().unwrap())
+        .await?
+        .expect_status(200);
+    let html = response.text()?;
+    assert!(html.contains(r#"name="has_page""#) && html.contains(r#"value="true" selected"#));
+    client
+        .get(links[2].as_str().unwrap())
+        .await?
+        .expect_status(200);
+
+    // An anonymous link never authorizes an admin request.
+    let url = links[1].as_str().unwrap();
+    client.get(url).await?.expect_status(401);
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let actor = app.auth()?.create_user("librarian", &password).await?;
+    app.auth()?.set_staff(actor.id, true).await?;
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"librarian","password":password}),
+        )
+        .await?
+        .expect_status(200);
+    let response = client.get(url).await?.expect_status(200);
+    let html = response.text()?;
+    assert!(html.contains(r#"name="printed""#) && html.contains(r#"value="false" selected"#));
+    app.close().await;
     Ok(())
 }

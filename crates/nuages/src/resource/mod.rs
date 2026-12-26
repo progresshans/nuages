@@ -273,6 +273,7 @@ pub struct Resource<M, Site = ()> {
     admin: Option<Admin<M>>,
     search: Option<&'static Field>,
     flag: Option<&'static Field>,
+    flag_key: Option<&'static str>,
     order: Option<Order<M>>,
     size: u32,
     transitions: Vec<Operation<M>>,
@@ -311,6 +312,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             admin: None,
             search: None,
             flag: None,
+            flag_key: None,
             order: None,
             size: 20,
             transitions: vec![],
@@ -361,6 +363,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
     pub fn filter_by(mut self, flag: Column<M, bool>) -> Self {
         self.flag = Some(flag.field());
+        self.flag_key = None;
+        self
+    }
+    /// Override just the query key, leaving the JSON and form fields intact.
+    pub fn filter_by_as(mut self, flag: Column<M, bool>, key: &'static str) -> Self {
+        self.flag = Some(flag.field());
+        self.flag_key = Some(key);
         self
     }
     pub fn order_by(mut self, order: Order<M>) -> Self {
@@ -516,6 +525,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;
         self.validate_admin_pages()?;
+        if self.pages.is_some() || self.api.is_some() {
+            self.validate_list_keys(false)?;
+        }
         if let Some(admin) = &self.admin {
             if admin.label.is_some_and(|s| s.trim().is_empty()) {
                 return Err(fail("admin labels need visible text"));

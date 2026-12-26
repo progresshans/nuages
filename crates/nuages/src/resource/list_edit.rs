@@ -297,17 +297,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         failure: Option<(ObjectId, Error)>,
     ) -> Result<Response> {
         let mut layout = self.layout(ctx)?;
-        ctx.list_language_links(&mut layout);
+        ctx.list_language_links(&mut layout, true);
         layout["action"] = self.listing_link(ctx, "list_update")?.into();
         layout["back"] = self.listing_link(ctx, "list")?.into();
         layout["page"] = page.number.into();
         if page.number > 1 {
-            layout["prev_url"] = listing::url(ctx, "page", &(page.number - 1).to_string()).into();
+            layout["prev_url"] =
+                listing::url(ctx, true, "page", &(page.number - 1).to_string()).into();
         }
         if page.has_next
             && let Some(next) = page.number.checked_add(1)
         {
-            layout["next_url"] = listing::url(ctx, "page", &next.to_string()).into();
+            layout["next_url"] = listing::url(ctx, true, "page", &next.to_string()).into();
         }
         let mut selected = Batch::new();
         let mut status = 200;

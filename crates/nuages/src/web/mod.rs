@@ -97,8 +97,9 @@ impl Context {
     pub fn asset_url(&self, name: &str) -> Result<String> {
         self.state.asset_url(name)
     }
-    /// Reverse a named service route using decoded argument values. Declared
-    /// parameters are validated before the URL is returned.
+    /// Reverse a named service or generated list using decoded arguments.
+    /// The destination validates parameter names, types and multiplicity.
+    /// Building a link does not grant access to its results.
     pub fn url_for_query(
         &self,
         name: &str,
@@ -189,8 +190,8 @@ impl Context {
 
     /// Only called after validating this list's query. Receipt identifiers
     /// belong to a single action result, not to the chosen list criteria.
-    pub(crate) fn list_language_links(&self, layout: &mut Value) {
-        self.language_links(layout, |key| key != "result");
+    pub(crate) fn list_language_links(&self, layout: &mut Value, admin: bool) {
+        self.language_links(layout, |key| !admin || key != "result");
     }
 
     pub(crate) fn render(&self, name: &str, view: Value, status: u16) -> Result<Response> {

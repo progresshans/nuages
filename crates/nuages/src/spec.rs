@@ -716,9 +716,6 @@ impl Operation {
                     ));
                 }
                 if let Some(name) = *flag {
-                    if matches!(name, "lang" | "page") || (*search && name == "q") {
-                        return Err(Error::Schema(format!("ambiguous query parameter {name}")));
-                    }
                     params.push(parameter(name, "query", false, json!({"type":"boolean"})));
                 }
             }
