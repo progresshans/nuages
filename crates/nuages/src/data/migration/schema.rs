@@ -1,7 +1,7 @@
 //! Only persisted attributes belong in migration history. A form label, input
 //! rule, or resource policy cannot turn into a database change.
 use super::super::{Kind, LiteralDefault, Model, OnDelete, Revision};
-use super::{CheckExpr, HISTORY};
+use super::{CheckExpr, HISTORY, Module, modules};
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,11 @@ pub(super) fn ident(name: &str) -> String {
 pub(super) enum Change {
     AddModule {
         name: String,
+    },
+    UpgradeModule {
+        name: String,
+        from: u32,
+        to: u32,
     },
     CreateTable {
         model: String,
@@ -55,7 +60,7 @@ impl Change {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Schema {
-    pub modules: BTreeMap<String, String>,
+    pub modules: BTreeMap<String, Module>,
     pub models: BTreeMap<String, Table>,
 }
 
@@ -472,6 +477,7 @@ impl Schema {
     pub(super) fn uuid_identity(&self) -> Result<Option<&str>> {
         self.modules
             .get("uuid_identity")
+            .and_then(Module::legacy)
             .and_then(|sql| statements(sql).next())
             .map(module_object)
             .transpose()
@@ -542,6 +548,7 @@ impl Schema {
         let account = self
             .modules
             .get("accounts")
+            .and_then(Module::legacy)
             .and_then(|sql| statements(sql).next())
             .map(module_object)
             .transpose()?;
@@ -583,13 +590,14 @@ impl Schema {
             objects.insert(name.to_owned(), sql);
             Ok(())
         };
-        for (name, source) in &self.modules {
-            if name.is_empty() || statements(source).next().is_none() {
+        for (name, module) in &self.modules {
+            let statements = module.ddl(name, crate::db::Dialect::Sqlite)?;
+            if name.is_empty() || statements.is_empty() {
                 return Err(Error::Schema("empty module or module name".into()));
             }
-            for sql in statements(source) {
-                let (name, table) = module_object(sql)?;
-                register(name, sql.to_owned(), table)?;
+            for sql in statements {
+                let (name, table) = module_object(&sql)?;
+                register(name, sql.clone(), table)?;
             }
         }
         for (name, table) in &self.models {
@@ -620,16 +628,20 @@ impl Schema {
     /// the registered tables. Never infer a rename or an unsafe conversion.
     pub fn changes_from(&self, old: &Self) -> Result<Vec<Change>> {
         let mut steps = Vec::new();
-        for (name, sql) in &old.modules {
-            if self.modules.get(name) != Some(sql) {
+        for name in old.modules.keys() {
+            if !self.modules.contains_key(name) {
                 return Err(Error::Schema(format!(
-                    "changing an existing module ({name}) needs an explicit migration"
+                    "removing an existing module ({name}) needs an explicit migration"
                 )));
             }
         }
-        for name in self.modules.keys() {
-            if !old.modules.contains_key(name) {
-                steps.push(Change::AddModule { name: name.clone() });
+        for (name, module) in &self.modules {
+            match old.modules.get(name) {
+                None => steps.push(Change::AddModule { name: name.clone() }),
+                Some(previous) if previous != module => {
+                    steps.push(module.transition(name, previous)?)
+                }
+                Some(_) => {}
             }
         }
         for (name, before) in &old.models {
@@ -721,7 +733,10 @@ impl Schema {
                     ));
                 }
                 Change::AddModule { name } => {
-                    sql.extend(statements(&self.modules[name]).map(str::to_owned))
+                    sql.extend(self.modules[name].ddl(name, crate::db::Dialect::Sqlite)?)
+                }
+                Change::UpgradeModule { name, from, to } => {
+                    sql.extend(modules::upgrade(name, *from, *to)?)
                 }
                 Change::CreateTable { model } => {
                     let table = &self.models[model];

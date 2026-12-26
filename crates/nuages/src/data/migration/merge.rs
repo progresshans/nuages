@@ -180,6 +180,15 @@ fn ensure_module_order(incoming: &[(Migration, String)], pending: &[Change]) -> 
 // or their ordering. Inspect the entire suffix, including changes later undone.
 fn validate_suffix(branch: &History, common: usize, side: &str) -> Result<()> {
     for (entry, _) in &branch.entries[common..] {
+        if let Some(name) = entry.operations.iter().find_map(|op| match op {
+            Change::UpgradeModule { name, .. } => Some(name),
+            _ => None,
+        }) {
+            return Err(conflict(
+                name,
+                "keep the module upgrade in its own history before merging later changes",
+            ));
+        }
         if entry.version == 3 {
             let location = entry
                 .operations

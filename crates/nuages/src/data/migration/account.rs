@@ -24,6 +24,7 @@ pub(super) fn transform(
     let legacy = schema
         .modules
         .get("accounts")
+        .and_then(super::Module::legacy)
         .and_then(|sql| sql.split(';').next())
         .ok_or_else(|| Error::Schema("missing account module".into()))?;
     let (principal, true) = module_object(legacy)? else {
