@@ -11,6 +11,13 @@ enum Operation {
 }
 
 impl Operation {
+    // INTERSECT and EXCEPT arrived in MySQL 8.0.31. Older supported
+    // servers have null-safe equality, which gives the same set semantics
+    // for rows containing NULL without a version probe per query.
+    fn uses_membership(self, dialect: Dialect) -> bool {
+        dialect == Dialect::MySql && matches!(self, Self::Intersection | Self::Difference)
+    }
+
     fn sql(self) -> &'static str {
         match self {
             Self::Union => " UNION ",
@@ -114,22 +121,76 @@ impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
         self
     }
 
-    fn plan(&self, tx: &mut Transaction, page: Option<(i64, i64)>) -> Result<Outputs> {
+    fn combined(&self, tx: &mut Transaction, mut sql: Sql) -> Result<Outputs> {
         // Wrapping the previous operation makes a.union(b).intersection(c)
         // mean (a UNION b) INTERSECT c even on servers with other precedence.
-        let mut sql = db::query("");
-        for _ in &self.rest {
+        let dialect = tx.connection_mut().dialect();
+        for (operation, _) in self.rest.iter().rev() {
             sql.push("SELECT * FROM (");
+            if operation.uses_membership(dialect) {
+                sql.push("SELECT DISTINCT lhs.* FROM (");
+            }
         }
         let mut out = self.first.append(tx, sql)?;
         for (i, (operation, branch)) in self.rest.iter().enumerate() {
-            out.sql.push(operation.sql());
-            let next = branch.append(tx, out.sql)?;
-            out.sql = next.sql;
+            if operation.uses_membership(dialect) {
+                out.sql.push(") AS lhs WHERE ");
+                if matches!(operation, Operation::Difference) {
+                    out.sql.push("NOT ");
+                }
+                out.sql.push("EXISTS (SELECT 1 FROM (");
+                let next = branch.append(tx, out.sql)?;
+                out.sql = next.sql;
+                out.sql.push(") AS rhs WHERE ");
+                for (index, (left, right)) in out.names.iter().zip(&next.names).enumerate() {
+                    if index != 0 {
+                        out.sql.push(" AND ");
+                    }
+                    out.sql
+                        .push("lhs.")
+                        .push(ident(left))
+                        .push(" <=> rhs.")
+                        .push(ident(right));
+                }
+                out.sql.push(")");
+            } else {
+                out.sql.push(operation.sql());
+                out.sql = branch.append(tx, out.sql)?.sql;
+            }
             out.sql.push(format!(") AS combined{i}"));
         }
+        Ok(out)
+    }
+
+    fn plan(&self, tx: &mut Transaction, page: Option<(i64, i64)>) -> Result<Outputs> {
+        let mut out = self.combined(tx, db::query(""))?;
         out.order(None, &self.options)?;
         out.finish(page, self.options.limit)
+    }
+
+    /// Count result rows, including duplicates retained by union_all.
+    pub async fn count(&self, tx: &mut Transaction) -> Result<i64> {
+        let mut out = self.combined(tx, db::query("SELECT COUNT(*) FROM ("))?;
+        out.sql.push(") AS set_rows");
+        out.check_binds()?;
+        let count = out
+            .sql
+            .scalar::<i64>()
+            .fetch_one(tx.connection_mut())
+            .await?;
+        Ok(self
+            .options
+            .limit
+            .map_or(count, |limit| count.min(i64::from(limit))))
+    }
+
+    pub async fn exists(&self, tx: &mut Transaction) -> Result<bool> {
+        let mut out = self.combined(tx, db::query("SELECT 1 FROM ("))?;
+        out.sql
+            .push(") AS set_rows LIMIT ")
+            .push_bind(i64::from(self.options.limit.unwrap_or(1).min(1)));
+        out.check_binds()?;
+        Ok(out.sql.fetch_optional(tx.connection_mut()).await?.is_some())
     }
 
     pub async fn page(

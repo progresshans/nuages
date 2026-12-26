@@ -22,6 +22,14 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
     );
     assert_eq!(left.difference(right).page(tx, 1, 8).await?.items, [None]);
     let combined = left.union_all(right).order_by(e.weight.desc()).limit(7);
+    assert_eq!(combined.count(tx).await?, 7);
+    assert!(combined.exists(tx).await?);
+    assert!(!left.union(right).limit(0).exists(tx).await?);
+    let pair = a
+        .project((e.weight.expr().named("left_weight"), e.label))
+        .intersection(a.project((e.weight.expr().named("other_weight"), e.label)));
+    assert_eq!(pair.count(tx).await?, 4);
+    assert!(!left.difference(left).exists(tx).await?);
     let mut seen = vec![];
     assert_eq!(
         combined
