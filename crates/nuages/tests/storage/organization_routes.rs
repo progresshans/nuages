@@ -839,7 +839,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     assert_eq!(log.story.id().to_string(), id);
     read.commit().await?;
     #[cfg(feature = "html")]
-    admin_listing::exercise(&mut user, &mut peer, a, b).await?;
+    admin_listing::exercise(app, me, &mut user, &mut peer, a, b).await?;
     #[cfg(feature = "html")]
     let note = pages(&mut user, &mut peer, a, b, id, outside).await?;
     #[cfg(feature = "images")]
