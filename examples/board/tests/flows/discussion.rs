@@ -1,6 +1,8 @@
 //! Add one consumer feature to an existing database and exercise both readers.
 #[path = "../../examples/discussion/comments.rs"]
 mod comments;
+#[path = "../../../desk-kit/tests/support/receipts.rs"]
+mod receipts;
 
 use nuages::{Application, Client, Result, UuidKey};
 use serde_json::json;
@@ -342,6 +344,7 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
             .contains("Annonces du personnel")
     );
 
+    receipts::exercise(&app, &mut editor, &mut writer).await?;
     app.close().await;
     Ok(())
 }

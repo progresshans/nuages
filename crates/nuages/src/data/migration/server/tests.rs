@@ -219,6 +219,7 @@ async fn focused(database: Database, group: &str) -> Result<()> {
     let base = || App::new("Migration").database(database.clone());
     match group {
         "merge" => super::super::merge::tests::ordered::exercise(&pool, root.path()).await?,
+        "inspect" => super::super::catalog::tests::exercise(&pool, &base, root.path()).await?,
         "squash" | "squash-legacy" => {
             super::super::squash::tests::exercise(&pool, &base, root.path(), group == "squash")
                 .await?

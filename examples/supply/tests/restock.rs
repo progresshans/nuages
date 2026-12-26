@@ -2,6 +2,8 @@
 mod isolated;
 #[path = "restock/movements.rs"]
 mod movements;
+#[path = "../../desk-kit/tests/support/receipts.rs"]
+mod receipts;
 #[path = "restock/rename.rs"]
 mod rename;
 
@@ -449,6 +451,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     assert_eq!(notice["published"], false);
     assert_eq!(app.audit(desk_kit::NOTICES, 1).await?.len(), 1);
     notice_counts(root.path(), &mut clerk).await?;
+    receipts::exercise(&app, &mut clerk, &mut staff).await?;
     #[cfg(feature = "french")]
     {
         let editor = clerk

@@ -5,12 +5,15 @@ use std::{env, net::SocketAddr, path::PathBuf};
 use crate::{App, Application, Error, Result};
 
 mod extensions;
+pub use extensions::AppModule;
 pub(crate) use extensions::Extensions;
 
 const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
   check | describe | schema init <model>
+  inspectdb [table ...]  Draft Rust models from existing database metadata.
+      Select physical table names or inspect all user tables. Review warnings on stderr.
   app [<command> [arguments]]     List or run application commands.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
@@ -348,7 +351,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         _ => {}
     }
     // Only commands that interact with the live app read a database URL.
-    // Declarations, schema drafts and migration files need no credentials.
+    // Declarations, schema init and migration files need no credentials.
     let app = if matches!(
         args.as_slice(),
         [] | ["run"]
@@ -391,6 +394,20 @@ pub(crate) fn run(app: App) -> Result<()> {
             );
         }
         ["schema", "init", model] => println!("{}", app.project(".")?.schema(model)?),
+        ["inspectdb", tables @ ..] => {
+            let project = with_database(app)?.project(".")?;
+            return execute(async {
+                let draft = project.inspect_db(tables).await?;
+                for warning in draft.warnings {
+                    eprintln!("Warning: {warning}");
+                }
+                if draft.source.is_empty() {
+                    return Err(Error::Schema("no supported user tables to draft".into()));
+                }
+                print!("{}", draft.source);
+                Ok(())
+            });
+        }
         ["collectstatic", directory] => {
             let files = app.project(".")?.collect_static(directory)?;
             println!("Collected {files} public files. Mount {directory} at /static/.");
@@ -648,6 +665,50 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn install_modules_in_dependency_order_and_report_missing_or_cyclic_edges() -> Result<()> {
+        use std::{cell::RefCell, rc::Rc};
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let module = |name| {
+            let log = log.clone();
+            AppModule::new(name, move |app| {
+                log.borrow_mut().push(name);
+                app
+            })
+        };
+        let base = || App::new("Office").module("accounts", |app| app);
+        let root = tempfile::tempdir()?;
+        base()
+            .modules([
+                module("reports").requires("desk").requires("accounts"),
+                module("sales"),
+                module("desk").requires("accounts"),
+            ])
+            .project(root.path())?;
+        assert_eq!(*log.borrow(), ["sales", "desk", "reports"]);
+        for (modules, message) in [
+            (
+                vec![module("early"), module("reports").requires("desk")],
+                "requires missing module desk",
+            ),
+            (
+                vec![
+                    module("early"),
+                    module("a").requires("b"),
+                    module("b").requires("a"),
+                ],
+                "a -> b -> a",
+            ),
+            (vec![module("accounts")], "duplicate"),
+            (vec![module("early"), module("early")], "duplicate"),
+        ] {
+            let failure = base().modules(modules).project(root.path());
+            assert!(matches!(failure, Err(Error::Schema(s)) if s.contains(message)));
+        }
+        assert_eq!(log.borrow().len(), 3);
+        Ok(())
+    }
 
     #[test]
     fn removal_cli_requires_an_exact_single_confirmation() -> Result<()> {

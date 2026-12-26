@@ -1,7 +1,11 @@
+#[path = "library/branches.rs"]
+mod branches;
 #[path = "../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
 #[path = "../examples/publisher_text/app.rs"]
 mod previous;
+#[path = "library/reading.rs"]
+mod reading;
 #[cfg(feature = "sqlite")]
 #[path = "library/recovery.rs"]
 mod recovery;
@@ -100,6 +104,7 @@ fn record_removal(root: &Path, links: &Project, current: &Project) -> Result<()>
             .current_dir(root)
             .env_remove("DATABASE_URL")
             .env_remove("NUAGES_ORIGIN")
+            .env("BOOKS_MIGRATION_STAGE", "catalog")
             .args(["migrations", "make"]);
         if dry_run {
             command.arg("--dry-run");
@@ -131,7 +136,7 @@ fn record_removal(root: &Path, links: &Project, current: &Project) -> Result<()>
     // Compare the actual stored definitions without copying or editing the
     // upgrade history. The independent fresh test also applies the new schema.
     let blank = tempfile::tempdir()?;
-    let fresh = books_app::app().project(blank.path())?;
+    let fresh = books_app::catalog().project(blank.path())?;
     let initial = fresh.migrations().make()?.unwrap();
     let planned: Value = serde_json::from_slice(&fs::read(file)?)?;
     let direct: Value = serde_json::from_slice(&fs::read(initial)?)?;
@@ -139,7 +144,7 @@ fn record_removal(root: &Path, links: &Project, current: &Project) -> Result<()>
     Ok(())
 }
 
-async fn verify(app: &Application, password: &str, saved: Value) -> Result<()> {
+async fn verify(app: &Application, password: &str, saved: Value, credit: &Value) -> Result<()> {
     let mut guest = app.client();
     let public = guest
         .get("/api/books/1/")
@@ -279,7 +284,8 @@ async fn verify(app: &Application, password: &str, saved: Value) -> Result<()> {
         staff.get("/admin/books/").await?.expect_status(200);
         staff.get("/admin/publishers/").await?.expect_status(200);
     }
-    Ok(())
+    reading::authors(app, &mut staff, &mut outsider, credit).await?;
+    reading::loans(app, &mut staff, reader, outsider).await
 }
 
 async fn exercise(database: Option<&str>) -> Result<()> {
@@ -294,17 +300,19 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let split_bytes = fs::read(&split)?;
     assert!(links.migration_command("plan").await?.contains(STEP));
     links.migration_command("apply").await?;
-    let current = project(books_app::app(), root.path(), database)?;
+    let current = project(books_app::catalog(), root.path(), database)?;
     record_removal(root.path(), &links, &current)?;
     assert!(current.migration_command("plan").await?.contains(RECONCILE));
     current.migration_command("apply").await?;
     assert_eq!(fs::read(split)?, split_bytes);
     current.migration_command("apply").await?;
     assert!(current.migration_command("revert").await.is_err());
-    assert_eq!(fs::read(initial)?, original);
-    let app = current.start().await?;
-    verify(&app, &password, saved).await?;
+    assert_eq!(fs::read(&initial)?, original);
+    let (merged, credit) = branches::record_branches(root.path(), database, &password).await?;
+    let app = merged.start().await?;
+    verify(&app, &password, saved, &credit).await?;
     app.close().await;
+    assert_eq!(fs::read(&initial)?, original);
     #[cfg(feature = "sqlite")]
     if current.database_path().is_some() {
         recovery::retry().await?;
@@ -346,6 +354,7 @@ async fn fresh(database: Option<&str>) -> Result<()> {
         ))
         .await?
         .expect_status(409);
+    reading::fresh(&mut staff).await?;
     app.close().await;
     Ok(())
 }

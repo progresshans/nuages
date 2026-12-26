@@ -62,7 +62,33 @@ macro_rules! cells {
         }
     )+}
 }
-cells!(String, Vec<u8>, i64);
+cells!(String, Vec<u8>);
+
+impl Cell for i64 {
+    fn decode(row: &Row, idx: Index<'_>) -> Result<Self> {
+        // External PostgreSQL tables may use SERIAL, INT or SMALLINT.
+        // Decode each signed width with its own SQLx codec before widening.
+        // NUMERIC, floats and non-integer types keep the driver's type error.
+        #[cfg(feature = "postgres")]
+        #[allow(irrefutable_let_patterns)]
+        if let Row::Postgres(r) = row {
+            use sqlx::TypeInfo;
+            let raw = match idx {
+                Index::Column(i) => r.try_get_raw(i)?,
+                Index::Name(i) => r.try_get_raw(i)?,
+            };
+            return match (raw.type_info().name(), idx) {
+                ("INT2", Index::Column(i)) => r.try_get::<i16, _>(i).map(i64::from),
+                ("INT2", Index::Name(i)) => r.try_get::<i16, _>(i).map(i64::from),
+                ("INT4", Index::Column(i)) => r.try_get::<i32, _>(i).map(i64::from),
+                ("INT4", Index::Name(i)) => r.try_get::<i32, _>(i).map(i64::from),
+                (_, Index::Column(i)) => r.try_get(i),
+                (_, Index::Name(i)) => r.try_get(i),
+            };
+        }
+        visit!(row, idx, |r, i| r.try_get::<i64, _>(i))
+    }
+}
 
 impl Cell for bool {
     fn decode(row: &Row, idx: Index<'_>) -> Result<Self> {

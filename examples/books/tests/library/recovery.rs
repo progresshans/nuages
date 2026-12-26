@@ -78,7 +78,7 @@ pub(super) async fn retry() -> Result<()> {
         .await?;
     conn.close().await?;
 
-    let current = books_app::app().project(root.path())?;
+    let current = books_app::catalog().project(root.path())?;
     record_removal(root.path(), &site, &current)?;
     for id in [129, 130] {
         let Err(Error::Schema(message)) = current.migration_command("apply").await else {

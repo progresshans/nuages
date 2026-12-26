@@ -896,6 +896,10 @@ impl Project {
         self.connect(Open::Start).await
     }
 
+    pub(crate) async fn catalog_pool(&self) -> Result<Pool> {
+        self.connect(Open::Catalog).await
+    }
+
     /// SQLite's file location, or None for a server database.
     pub fn database_path(&self) -> Option<PathBuf> {
         self.database.sqlite_path(&self.root).ok()

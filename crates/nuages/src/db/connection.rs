@@ -180,9 +180,22 @@ impl Database {
                 let options = SqliteConnectOptions::new()
                     .filename(path)
                     .foreign_keys(true)
-                    .create_if_missing(matches!(mode, Open::Apply))
-                    .journal_mode(SqliteJournalMode::Wal)
                     .busy_timeout(Duration::from_secs(5));
+                let options = if matches!(mode, Open::Catalog) {
+                    // Inspect external databases in place. Do not create a
+                    // missing DB or change its persistent journal mode.
+                    if !available {
+                        return Err(Error::Schema("SQLite database does not exist".into()));
+                    }
+                    options
+                        .read_only(true)
+                        .pragma("query_only", "ON")
+                        .pragma("trusted_schema", "OFF")
+                } else {
+                    options
+                        .create_if_missing(matches!(mode, Open::Apply))
+                        .journal_mode(SqliteJournalMode::Wal)
+                };
                 Ok(Pool::Sqlite(
                     SqlitePoolOptions::new()
                         .max_connections(limit)
@@ -300,6 +313,7 @@ fn connection_error(engine: &str) -> Error {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Open {
+    Catalog,
     Inspect,
     Apply,
     Start,
