@@ -104,6 +104,37 @@ async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+// Interrupt after the first compact DDL commits and before its journal
+// row advances. A replacement must be resumable by its original first ID.
+#[cfg(feature = "mysql")]
+pub(in crate::data::migration) async fn interrupt_squash(
+    pool: &sqlx::MySqlPool,
+    current: &super::Migrations,
+) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    conn.close_on_drop();
+    let history = current.squashed().ready()?.for_mysql(&mut conn).await?;
+    let plan = Plan::compile(history, Dialect::MySql)?;
+    let batch = &plan.batches[0];
+    sqlx::query(AssertSqlSafe(plan.history_ddl()))
+        .execute(&mut *conn)
+        .await?;
+    let catalog = super::mysql::catalog(&mut conn, &plan).await?;
+    let before = catalog.hash()?;
+    sqlx::query(
+        "INSERT INTO nuages_migrations
+         (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
+         VALUES (?,?,?,'applying',0,?)",
+    )
+    .bind(batch.id)
+    .bind(&batch.checksum)
+    .bind(&batch.ddl_checksum)
+    .bind(&before)
+    .execute(&mut *conn)
+    .await?;
+    super::mysql::execute_step(&mut conn, &batch.steps[0], &catalog, &before, batch.id, 0).await
+}
+
 pub(in crate::data::migration) async fn interrupt_identity(
     pool: &Pool,
     current: &super::Migrations,
@@ -187,6 +218,10 @@ async fn focused(database: Database, group: &str) -> Result<()> {
     let migrations = Migrations::new(root.path().join("migrations"));
     let base = || App::new("Migration").database(database.clone());
     match group {
+        "squash" | "squash-legacy" => {
+            super::super::squash::tests::exercise(&pool, &base, root.path(), group == "squash")
+                .await?
+        }
         "targets" => super::super::target::tests::exercise(&pool, &base, root.path()).await?,
         "modules" => {
             super::super::module_tests::exercise(&pool, &root.path().join("migrations")).await?

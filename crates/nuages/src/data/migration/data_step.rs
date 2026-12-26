@@ -22,6 +22,7 @@ pub struct DataMigration {
     source_hash: Option<String>,
     forward: Program,
     backward: Option<DataStep>,
+    pub(super) skip_empty: bool,
 }
 
 #[derive(Clone)]
@@ -42,6 +43,7 @@ impl DataMigration {
             models,
             source_hash: None,
             forward: Program::Handler(forward),
+            skip_empty: false,
             backward: None,
         }
     }
@@ -64,6 +66,7 @@ impl DataMigration {
             version,
             models: vec![model.to_owned()],
             source_hash: None,
+            skip_empty: true,
             forward: Program::Convert(Conversion {
                 from: from.to_owned(),
                 to: to.to_owned(),
@@ -76,6 +79,15 @@ impl DataMigration {
     /// Only its digest is written. Include any helper behavior in the version.
     pub fn source(mut self, source: &str) -> Self {
         self.source_hash = Some(hex::encode(Sha256::digest(source.replace("\r\n", "\n"))));
+        self
+    }
+
+    /// Certify that this callback only transforms existing rows. A reviewed
+    /// squashed installation may skip it on an empty database. Never mark a
+    /// seed or a callback with other effects. Ordinary installs and upgrades
+    /// still run it. This does not change the original v7 file or its checksum.
+    pub fn skip_on_empty(mut self) -> Self {
+        self.skip_empty = true;
         self
     }
 

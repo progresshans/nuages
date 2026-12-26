@@ -33,6 +33,10 @@ Nuages — create and run a Rust web application
       Review and back up before applying an irreversible removal
   nuages migrations make [--dry-run] --data <registered_name> <version>
       Preview changes as JSON without writing or connecting (--dry-run), or record changes
+  nuages migrations squash <through> [--write]
+      Review or write a replacement for empty installs. Keep the original files
+  nuages migrations plan --squashed | apply --squashed
+      Use the latest reviewed prefix on a new installation
   nuages migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
   nuages migrations plan [--target N]   Review pending statements through N
