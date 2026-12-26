@@ -62,8 +62,8 @@ mod web;
 pub use app::{App, Application, Project};
 pub use client::{Client, TestResponse};
 pub use resource::{
-    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Policy, Resource, ResourceQuery,
-    Saved, Schema, WriteView,
+    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Permission, Policy, Resource,
+    ResourceQuery, Saved, Schema, WriteView,
 };
 pub use web::{Context, Middleware, RequestInfo, Response};
 pub mod prelude {
@@ -76,8 +76,8 @@ pub mod prelude {
     };
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
-        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, Policy, QueryParam,
-        RequestInfo, Resource, Response, Rounding, Route, User, UtcDateTime,
+        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, Permission, Policy,
+        QueryParam, RequestInfo, Resource, Response, Rounding, Route, User, UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};

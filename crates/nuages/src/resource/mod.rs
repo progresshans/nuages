@@ -14,6 +14,8 @@ mod list_edit;
 mod listing;
 mod nested;
 mod organization;
+mod permission;
+pub use permission::Permission;
 mod picker;
 mod presentation;
 mod read;
@@ -122,31 +124,47 @@ impl<M> FieldAccess<M> {
     }
 }
 
-/// Scope is mandatory, including for automatically generated views. An app
-/// explicitly opts into each type of change. Staff status alone grants nothing.
+/// Use the built-in staff permissions or supply your own scope and actions.
+/// The default denies access. Staff status alone grants nothing.
 ///
 /// A project can implement `Policy<MySite>` for a model from another crate
 /// by declaring its own marker type `MySite`. Mount that model with
 /// `Resource::<ModelType, MySite>::new()`. Every resource for the same model
 /// in one app must select the same policy. The marker holds no runtime data.
 pub trait Policy<Site = ()>: Model {
-    fn scope(actor: Option<&Actor>) -> Filter<Self>;
+    /// Opt into model-level view, add, change and delete permissions,
+    /// transactional change logs and per-record admin history. A resource
+    /// still has to be mounted. Override individual methods for app rules.
+    const STAFF_PERMISSIONS: bool = false;
+
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if Self::STAFF_PERMISSIONS && actor.is_some_and(|a| a.can_model::<Self>(Permission::View)) {
+            Filter::all()
+        } else {
+            Filter::none()
+        }
+    }
     fn fields(_actor: Option<&Actor>) -> FieldAccess<Self> {
         FieldAccess::schema()
     }
     fn restrict(&self, _actor: Option<&Actor>, _fields: &mut FieldAccess<Self>) {}
-    fn can_create(_actor: &Actor) -> bool {
-        false
+    fn can_create(actor: &Actor) -> bool {
+        Self::STAFF_PERMISSIONS && actor.can_model::<Self>(Permission::Add)
     }
-    fn allows(&self, _actor: &Actor, _action: Action) -> bool {
-        false
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        Self::STAFF_PERMISSIONS
+            && match action {
+                Action::Edit => actor.can_model::<Self>(Permission::Change),
+                Action::Delete => actor.can_model::<Self>(Permission::Delete),
+                Action::Named(_) => false,
+            }
     }
-    fn can_admin(_actor: &Actor) -> bool {
-        false
+    fn can_admin(actor: &Actor) -> bool {
+        Self::STAFF_PERMISSIONS && actor.can_model::<Self>(Permission::View)
     }
-    /// Grant access to the history of this visible row. Requires Admin::history.
-    fn can_view_history(&self, _actor: &Actor) -> bool {
-        false
+    /// Grant access to the history of this visible row.
+    fn can_view_history(&self, actor: &Actor) -> bool {
+        Self::STAFF_PERMISSIONS && actor.can_model::<Self>(Permission::View)
     }
     /// Additional ceiling on every admin mutation. Staff status, can_admin
     /// and the normal model action policy are still required.
@@ -358,7 +376,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self
     }
     /// Set or replace the admin configuration.
-    pub fn admin(mut self, admin: Admin<M>) -> Self {
+    pub fn admin(mut self, mut admin: Admin<M>) -> Self {
+        admin.history |= M::STAFF_PERMISSIONS;
         self.admin = Some(admin);
         self
     }
@@ -459,6 +478,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         M::FIELDS.iter().find(|f| f.kind == Kind::Revision)
     }
 
+    fn audited() -> bool {
+        M::AUDIT_REQUIRED || M::STAFF_PERMISSIONS
+    }
+
     fn admin_allows(&self, actor: Option<&Actor>) -> bool {
         self.admin.is_some() && actor.is_some_and(|a| a.is_staff() && M::can_admin(a))
     }
@@ -537,7 +560,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if admin.label.is_some_and(|s| s.trim().is_empty()) {
                 return Err(fail("admin labels need visible text"));
             }
-            if admin.history && !M::AUDIT_REQUIRED {
+            if admin.history && !Self::audited() {
                 return Err(fail("admin history requires an audited model"));
             }
             if !self.admin_writable() && (!admin.actions.is_empty() || !admin.bulk.is_empty()) {

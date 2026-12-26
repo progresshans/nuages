@@ -224,6 +224,23 @@ let secret = issued.into_secret();
 - HTML 화면이 없는 앱은 명시적인 `reset_url`이 없으면 `/api/auth/password/reset/`, `/api/auth/password/confirm/` 경로를 비활성화한다. OpenAPI에서도 두 경로를 뺀다. `verification_url`이 있는 이메일 로그인 앱은 주소 확인용 메일함을 계속 사용한다. 별도 프런트엔드가 있으면 메일함과 함께 `reset_url`에 쿼리·프래그먼트 없는 같은 출처의 절대 경로나 HTTPS 주소를 지정한다. 로컬 개발용 HTTP도 허용한다. 주소 설정만으로 다른 출처에 API 접근 권한이 생기지는 않는다. 실제 활성 여부는 `app.auth()?.config().recovery_enabled()`로 확인한다.
 
 ## 작은 앱에서 시작하는 권한
+관리자만 사용하는 모델은 다음처럼 기본 동작을 선택할 수 있다. [실행 가능한 도서 예제](../crates/nuages/tests/storage/admin/staff.rs)에서 그룹마다 다른 권한을 부여한다.
+
+```rust
+impl Policy for Book {
+    const STAFF_PERMISSIONS: bool = true;
+}
+let books = Resource::<Book>::new()
+    .admin(Admin::at("/admin/books/").group("Library").label("Books"))
+    .api("/api/books/");
+```
+
+- 모델 이름이 `library.Book`이면 `library.Book.view`가 기본 조회 권한이다. 직원 자격과 조회 권한이 있는 계정에 `.add`, `.change`, `.delete`를 따로 줄 수 있다. 이름 있는 사용자 작업은 자동 승인하지 않는다. 기본값은 모든 행에 같은 결정을 적용한다.
+- `auth.set_permission("library", &Permission::View.for_model::<Book>(), true).await?`는 그룹에 부여한다. `auth.set_membership(id, "library", true).await?`와 직원 지정은 별도다. 앱에서 `actor.can_model::<Book>(Permission::Change)`로 같은 권한을 사용할 수 있다.
+- `admin`만 연결해도 된다. 같은 리소스에 API나 페이지를 열면 같은 모델 규칙을 적용한다. 사용자별 범위나 작업 조건이 필요할 때만 정책 메서드를 직접 구현한다. 메서드를 재정의하면 그 결정을 앱이 맡는다. 기본 권한을 유지할 때는 위의 `can_model`에 조건을 더한다.
+- 이 설정은 리소스의 변경 감사와 관리자 이력을 함께 켠다. 추가·수정·삭제와 명시적으로 허용한 작업을 변경과 같은 트랜잭션에서 기록한다. 목록과 상세를 읽기만 해도 감사 레코드를 매번 쓰지는 않는다. 이력 화면에는 현재 볼 수 있는 행과 열만 사용한다. 삭제한 행은 운영자용 `Application::audit_key`에서 이력을 확인한다. 기존 모델에 설정을 추가할 때는 새 감사 모듈의 변경 이력이 필요한지 확인한다.
+- 기존 수동 정책은 이 설정을 켜지 않아도 된다. 기본 구현으로 비워 둔 권한은 거부한다. 별도 규칙을 사용하는 앱의 `audit = Required`와 `Admin::history()`는 그대로 유지한다.
+
 
 - 앱은 공개해도 되는 행을 골라 읽기를 연다. 인증이 필요하면 로그인한 계정으로 제한한다. 쓰기는 필요한 작업만 별도로 허용한다. 직원 여부만으로 편집·삭제를 허용하지 않는다.
 - 관리자 진입에는 직원 여부와 모델의 관리 권한, 변경에는 해당 작업 권한을 추가로 적용한다. 앱이 이름을 붙인 권한은 `Actor::can`으로 확인한다. [게시판](../examples/board/src/articles.rs)은 게시 승인만 별도 작업으로 정한다.
