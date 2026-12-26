@@ -141,7 +141,7 @@ impl Node {
             }
             Self::Choose(test, yes, no) => {
                 sql.push("CASE WHEN ");
-                predicate(sql, dialect, None, test, 0, None)?;
+                predicate(sql, dialect, None, test, 0)?;
                 sql.push(" THEN ");
                 yes.render(field, sql, dialect)?;
                 sql.push(" ELSE ");

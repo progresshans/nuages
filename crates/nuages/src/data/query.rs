@@ -413,13 +413,20 @@ impl<M: Entity> Query<M> {
 
     // Even an EXISTS nested under OR or NOT can reveal protected rows.
     pub(super) fn permits_relations(&self, storage: &HashSet<TypeId>) -> bool {
-        fn allowed(expr: &Expr, storage: &HashSet<TypeId>) -> bool {
+        self.all_relations(|model, _| storage.contains(&model))
+    }
+
+    fn all_relations(&self, permits: impl Fn(TypeId, &str) -> bool) -> bool {
+        fn allowed(expr: &Expr, permits: &impl Fn(TypeId, &str) -> bool) -> bool {
             match expr {
                 Expr::Related {
-                    model, predicate, ..
-                } => storage.contains(model) && allowed(predicate, storage),
-                Expr::And(a, b) | Expr::Or(a, b) => allowed(a, storage) && allowed(b, storage),
-                Expr::Not(child) => allowed(child, storage),
+                    model,
+                    table,
+                    predicate,
+                    ..
+                } => permits(*model, table) && allowed(predicate, permits),
+                Expr::And(a, b) | Expr::Or(a, b) => allowed(a, permits) && allowed(b, permits),
+                Expr::Not(child) => allowed(child, permits),
                 Expr::Constant(_)
                 | Expr::Eq(..)
                 | Expr::In(..)
@@ -428,7 +435,7 @@ impl<M: Entity> Query<M> {
                 | Expr::Compare(..) => true,
             }
         }
-        allowed(&self.scope.0, storage) && self.filters.iter().all(|f| allowed(&f.0, storage))
+        allowed(&self.scope.0, &permits) && self.filters.iter().all(|f| allowed(&f.0, &permits))
     }
 }
 
@@ -439,38 +446,31 @@ impl<M: Model> Query<M> {
     }
 
     fn write_predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
-        sql.push(" WHERE ");
-        let target = (dialect != Dialect::Postgres).then_some(M::TABLE);
-        self.render_conditions(sql, dialect, 0, target)
+        if dialect == Dialect::Postgres || self.all_relations(|_, table| table != M::TABLE) {
+            return self.predicates(sql, dialect);
+        }
+        // Freeze the *whole* match set before changing the first row. A
+        // self-read inside OR or a nullable FK test can be evaluated after
+        // earlier rows have already changed. DISTINCT prevents MySQL from
+        // merging this derived table into the mutation (error 1093).
+        sql.push(" WHERE q0.id IN (SELECT matched.id FROM (SELECT DISTINCT q0.id FROM ")
+            .push(ident(M::TABLE))
+            .push(" AS q0");
+        self.predicates(sql, dialect)?;
+        sql.push(") AS matched)");
+        Ok(())
     }
 
     fn conditions(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
-        self.render_conditions(sql, dialect, level, None)
-    }
-
-    fn render_conditions(
-        &self,
-        sql: &mut Sql,
-        dialect: Dialect,
-        level: usize,
-        target: Option<&str>,
-    ) -> Result<()> {
         // Internal resource reads and mutations do not go through
         // Transaction::prepare. Never execute an unbound scoped plan.
         if M::SCOPE.is_some() && self.organization.is_none() {
             return Err(Error::Forbidden);
         }
-        predicate(
-            sql,
-            dialect,
-            self.organization,
-            &self.scope.0,
-            level,
-            target,
-        )?;
+        predicate(sql, dialect, self.organization, &self.scope.0, level)?;
         for filter in &self.filters {
             sql.push(" AND ");
-            predicate(sql, dialect, self.organization, &filter.0, level, target)?;
+            predicate(sql, dialect, self.organization, &filter.0, level)?;
         }
         Ok(())
     }
@@ -611,7 +611,6 @@ fn predicate(
     organization: Option<Scope>,
     expr: &Expr,
     level: usize,
-    target: Option<&str>,
 ) -> Result<()> {
     let col = |field: &Field| format!("q{level}.{}", ident(field.column));
     sql.push("(");
@@ -669,17 +668,17 @@ fn predicate(
             sql.push(",").push_bind(value.as_str()).push(") > 0");
         }
         Expr::And(a, b) | Expr::Or(a, b) => {
-            predicate(sql, dialect, organization, a, level, target)?;
+            predicate(sql, dialect, organization, a, level)?;
             sql.push(if matches!(expr, Expr::And(..)) {
                 " AND "
             } else {
                 " OR "
             });
-            predicate(sql, dialect, organization, b, level, target)?;
+            predicate(sql, dialect, organization, b, level)?;
         }
         Expr::Not(child) => {
             sql.push("NOT ");
-            predicate(sql, dialect, organization, child, level, target)?;
+            predicate(sql, dialect, organization, child, level)?;
         }
         Expr::Related {
             table,
@@ -698,33 +697,15 @@ fn predicate(
                     format!("q{level}.id"),
                 )
             };
-            let self_read = target == Some(*table);
-            if self_read {
-                // Keep parent IDs from the start of this statement. A
-                // correlated read can see earlier writes on SQLite, and
-                // MySQL rejects a direct read of the mutation target (1093).
-                // DISTINCT stops MySQL merging the derived table. Excluding
-                // NULL makes IN equivalent to EXISTS even under negation.
-                if *forward && via.nullable {
-                    sql.push(&outer).push(" IS NOT NULL AND ");
-                }
-                sql.push(format!("{outer} IN (SELECT matched.parent_id FROM (SELECT DISTINCT {reference} AS parent_id FROM "))
-                    .push(ident(table))
-                    .push(format!(" AS q{next} WHERE {reference} IS NOT NULL AND "));
-            } else {
-                sql.push("EXISTS (SELECT 1 FROM ")
-                    .push(ident(table))
-                    .push(format!(" AS q{next} WHERE {reference} = {outer} AND "));
-            }
+            sql.push("EXISTS (SELECT 1 FROM ")
+                .push(ident(table))
+                .push(format!(" AS q{next} WHERE {reference} = {outer} AND "));
             if let Some((field, key)) = restriction(organization)? {
                 sql.push(format!("q{next}.{} = ", ident(field.column)));
                 bind_key(sql, key);
                 sql.push(" AND ");
             }
-            predicate(sql, dialect, organization, child, next, target)?;
-            if self_read {
-                sql.push(") AS matched");
-            }
+            predicate(sql, dialect, organization, child, next)?;
             sql.push(")");
         }
     }
