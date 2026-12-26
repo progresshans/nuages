@@ -99,10 +99,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         if !self.admin_writable()
             || Self::revision().is_none_or(|version| !self.readable(version))
-            || self.rules.inputs(false).is_some()
+            || self
+                .rules
+                .inputs(false)
+                .is_some_and(crate::Form::has_required_inputs)
         {
             return Err(Error::Schema(format!(
-                "{}: list editing requires a writable admin, a readable revision and no extra update inputs",
+                "{}: list editing requires a writable admin, a readable revision and no required extra update inputs",
                 self.name
             )));
         }
