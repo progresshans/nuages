@@ -1,0 +1,261 @@
+//! One stored hierarchy survives changes to its logical and physical names.
+use super::{MigrationChange, Migrations, Upgrade};
+use crate::{
+    Error, Result,
+    data::{Key, Model, Ref},
+    db::{self, Dialect, Pool},
+};
+use std::{fs, path::Path};
+
+macro_rules! catalog {
+    ($model:ident, $sale:ident, $label:literal, $table:literal, $length:literal) => {
+        #[derive(Model)]
+        #[model(name=$label, table=$table, unique(parent, slot), index(sold), check(sold <= capacity))]
+        struct $model {
+            id: Key<Self>,
+            #[column(unique, max_len = 16)]
+            sku: String,
+            #[column(max_len = $length)]
+            title: String,
+            #[column(on_delete = Restrict)]
+            parent: Option<Ref<Self>>,
+            slot: i64,
+            capacity: i64,
+            #[column(min = 0)]
+            sold: i64,
+        }
+
+        #[derive(Model)]
+        #[model(name = "stock.Sale", table = "id_sale")]
+        struct $sale {
+            id: Key<Self>,
+            #[column(on_delete = Restrict)]
+            product: Ref<$model>,
+        }
+    };
+}
+
+catalog!(Old, OldSale, "stock.Item", "id_item", 20);
+catalog!(Labeled, LabeledSale, "stock.Product", "id_item", 20);
+catalog!(Moved, MovedSale, "stock.Product", "id_product", 20);
+catalog!(Entry, Sale, "stock.Entry", "id_entry", 20);
+catalog!(Changed, ChangedSale, "stock.Entry", "id_entry", 40);
+
+fn history<M: Model, S: Model>(path: &Path) -> Migrations {
+    Migrations::new(path).model::<M>().model::<S>()
+}
+
+#[test]
+fn identity_requires_an_exact_mapping_and_unchanged_definitions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    history::<Old, OldSale>(path).make()?;
+    let current = history::<Entry, Sale>(path);
+    assert!(current.preview().is_err());
+    assert!(
+        current
+            .preview_with(&[Upgrade::rename_model::<Entry>("stock.Unknown")])
+            .is_err()
+    );
+    assert!(
+        history::<Changed, ChangedSale>(path)
+            .preview_with(&[Upgrade::rename_model::<Changed>(Old::NAME)])
+            .is_err()
+    );
+    assert!(
+        history::<Changed, ChangedSale>(path)
+            .preview_with(&[
+                Upgrade::rename_model::<Changed>(Old::NAME),
+                Upgrade::widen::<Changed>("title")
+            ])
+            .is_err()
+    );
+    assert!(
+        current
+            .model::<Old>()
+            .preview_with(&[Upgrade::rename_model::<Entry>(Old::NAME)])
+            .is_err()
+    );
+    Ok(())
+}
+
+fn record<From: Model, To: Model>(current: &Migrations) -> Result<()> {
+    let edit = [Upgrade::rename_model::<To>(From::NAME)];
+    let preview = current.preview_with(&edit)?.unwrap();
+    assert_eq!(preview.version, 6);
+    assert_eq!(
+        preview.changes,
+        [MigrationChange::RenameModel {
+            from: From::NAME.into(),
+            to: To::NAME.into(),
+            from_table: From::TABLE.into(),
+            to_table: To::TABLE.into(),
+        }]
+    );
+    current.make_with(&edit)?.unwrap();
+    assert!(current.make()?.is_none());
+    Ok(())
+}
+
+async fn interrupt(pool: &Pool, current: &Migrations) -> Result<()> {
+    #[cfg(feature = "sqlite")]
+    if pool.dialect() == Dialect::Sqlite {
+        // Native RENAME also retargets this external view. It then prevents the
+        // table rewrite that refreshes generated CHECK and UNIQUE names.
+        db::query("CREATE VIEW catalog_report AS SELECT id,title FROM id_item")
+            .execute(pool)
+            .await?;
+        pool.migrate(current, "plan").await?;
+        assert!(pool.migrate(current, "apply").await.is_err());
+        let title: String = db::query_scalar("SELECT title FROM catalog_report WHERE id=2")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(title, "파랑");
+        db::query("DROP VIEW catalog_report").execute(pool).await?;
+    }
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if pool.dialect() != Dialect::Sqlite {
+        super::server::tests::interrupt_identity(pool, current).await?;
+    }
+    let status = pool.migrate(current, "status").await?;
+    if pool.dialect() == Dialect::MySql {
+        assert!(status.contains("observed=1/"), "{status}");
+    } else {
+        assert!(status.contains("pending"), "{status}");
+        let title: String = db::query_scalar("SELECT title FROM id_item WHERE id=2")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(title, "파랑");
+    }
+    Ok(())
+}
+
+pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
+    let old = history::<Old, OldSale>(path);
+    let first = old.make()?.unwrap();
+    let bytes = fs::read(&first)?;
+    pool.migrate(&old, "apply").await?;
+    db::query(
+        "INSERT INTO id_item(sku,title,slot,capacity,sold)
+               VALUES ('root','Pen',1,20,5)",
+    )
+    .execute(pool)
+    .await?;
+    db::query(
+        "INSERT INTO id_item(sku,title,parent_id,slot,capacity,sold)
+               VALUES ('blue','파랑',1,2,8,3), ('retired','Red',1,3,2,0)",
+    )
+    .execute(pool)
+    .await?;
+    db::query("INSERT INTO id_sale(product_id) VALUES (2)")
+        .execute(pool)
+        .await?;
+    db::query("DELETE FROM id_item WHERE id=3")
+        .execute(pool)
+        .await?;
+
+    let labeled = history::<Labeled, LabeledSale>(path);
+    record::<Old, Labeled>(&labeled)?;
+    pool.migrate(&labeled, "apply").await?;
+    let moved = history::<Moved, MovedSale>(path);
+    record::<Labeled, Moved>(&moved)?;
+    pool.migrate(&moved, "plan").await?;
+    interrupt(pool, &moved).await?;
+    pool.migrate(&moved, "apply").await?;
+    let kept: i64 = db::query_scalar("SELECT sold FROM id_product WHERE sku='blue'")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(kept, 3);
+    let final_state = history::<Entry, Sale>(path);
+    record::<Moved, Entry>(&final_state)?;
+    pool.migrate(&final_state, "apply").await?;
+    pool.migrate(&final_state, "apply").await?;
+    pool.migrate(&final_state, "check").await?;
+    assert_eq!(fs::read(first)?, bytes);
+
+    let row: (i64, String, i64, String) = db::query_as(
+        "SELECT c.id,c.title,p.id,p.sku FROM id_sale s
+         JOIN id_entry c ON s.product_id=c.id JOIN id_entry p ON c.parent_id=p.id",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(row, (2, "파랑".into(), 1, "root".into()));
+    // Probe the next allocation before duplicate checks. A deleted id must
+    // stay retired, even on engines where failed inserts consume identities.
+    db::query(
+        "INSERT INTO id_entry(sku,title,parent_id,slot,capacity,sold)
+               VALUES ('new','Green',1,3,10,0)",
+    )
+    .execute(pool)
+    .await?;
+    let next: i64 = db::query_scalar("SELECT id FROM id_entry WHERE sku='new'")
+        .fetch_one(pool)
+        .await?;
+    assert!(next > 3);
+    for sql in [
+        "UPDATE id_entry SET sold=9 WHERE id=2",
+        "UPDATE id_entry SET title='123456789012345678901' WHERE id=2",
+        "UPDATE id_entry SET parent_id=999 WHERE id=2",
+        "UPDATE id_sale SET product_id=999",
+        "DELETE FROM id_entry WHERE id=2",
+    ] {
+        assert!(
+            matches!(
+                db::query(sql).execute(pool).await.map_err(Error::from),
+                Err(Error::Constraint)
+            ),
+            "{sql}"
+        );
+    }
+    for sql in [
+        "UPDATE id_entry SET sku='root' WHERE id=2",
+        "UPDATE id_entry SET slot=3 WHERE id=2",
+    ] {
+        assert!(
+            matches!(
+                db::query(sql).execute(pool).await.map_err(Error::from),
+                Err(Error::Duplicate)
+            ),
+            "{sql}"
+        );
+    }
+    let index = final_state.schema()?.models[Entry::NAME].index_name(&["sold".into()]);
+    let probe = match pool.dialect() {
+        Dialect::Sqlite => "SELECT COUNT(*) FROM pragma_index_info(?) WHERE name='sold'",
+        Dialect::Postgres => "SELECT COUNT(*) FROM pg_index i JOIN pg_attribute a
+            ON a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
+            WHERE i.indexrelid=to_regclass(?) AND i.indrelid=to_regclass('id_entry') AND a.attname='sold'",
+        Dialect::MySql => "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.statistics
+            WHERE table_schema=DATABASE() AND table_name='id_entry' AND index_name=? AND column_name='sold'",
+    };
+    let count: i64 = db::query_scalar(probe).bind(index).fetch_one(pool).await?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn identity_moves_keep_rows_recover_and_replay_from_the_original_files() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let files = root.path().join("migrations");
+    for replay in [false, true] {
+        let dir = tempfile::tempdir()?;
+        fs::create_dir(dir.path().join(".local"))?;
+        let pool = db::Database::sqlite()
+            .connect(dir.path(), 1, db::Open::Apply)
+            .await?;
+        if replay {
+            let current = history::<Entry, Sale>(&files);
+            pool.migrate(&current, "apply").await?;
+            pool.migrate(&current, "check").await?;
+            let count: i64 = db::query_scalar("SELECT COUNT(*) FROM id_entry")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(count, 0);
+        } else {
+            exercise(&pool, &files).await?;
+        }
+        pool.close().await;
+    }
+    Ok(())
+}
