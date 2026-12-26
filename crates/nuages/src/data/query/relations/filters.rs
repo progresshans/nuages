@@ -1,12 +1,12 @@
 //! Reuse the predicates of a typed query as an existence condition. Each
 //! edge still resolves its own organization when the outer query executes.
-use super::super::{Correlated, Expr, Filter, restriction};
+use super::super::{Correlated, Expr, Filter, restriction, subqueries::Link};
 use super::{Column, Model, Query, Relation, Store, reference};
 use crate::Result;
 use std::any::TypeId;
 
 impl<M: Model> Query<M> {
-    fn condition(&self) -> Filter<M> {
+    pub(in crate::data::query) fn condition(&self) -> Filter<M> {
         self.filters
             .iter()
             .cloned()
@@ -33,8 +33,7 @@ impl<M: Model> Query<M> {
         Ok(Filter::new(Expr::Related {
             model: TypeId::of::<M>(),
             table: M::TABLE,
-            via: reference::<P, M>(via)?,
-            forward: true,
+            link: Link::reference::<M>(reference::<P, M>(via)?, true),
             restriction: restriction::<M>,
             predicate: self.condition().0,
         }))

@@ -1,8 +1,8 @@
 //! Independent correlated aggregates and top rows. Projecting a second
 //! collection cannot change the count or total of the first one.
 use super::{
-    Column, Field, Marker, Measure, Model, Page, Projection, Query, Relation, Row, Selection, Sql,
-    Store,
+    Column, Field, Marker, Measure, Model, Page, Projection, Query, Relation, Row, ScalarSubquery,
+    Selection, Sql, Store,
     aggregate::{AggregateColumn, AggregateInput, Spec, Term, check_binds},
     db, decode_page, ident, paging, relations,
 };
@@ -106,6 +106,26 @@ pub trait Annotations<P>: sealed::Sealed + Send + Sync {
     fn append(&self, list: &mut AnnotationList<'_>) -> Result<()>;
     #[doc(hidden)]
     fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
+}
+
+impl<P, C, T> sealed::Sealed for ScalarSubquery<'_, P, C, T> {}
+impl<P: Model, C: Model, T: Store + Send> Annotations<P> for ScalarSubquery<'_, P, C, T> {
+    type Output = Option<T>;
+
+    fn append(&self, list: &mut AnnotationList<'_>) -> Result<()> {
+        let alias = format!("$first{}", list.aliases.len());
+        if !list.names.insert(alias.clone()) {
+            return Err(Error::Invalid("duplicate annotation alias"));
+        }
+        self.select(list.transaction, list.sql, list.dialect)?;
+        list.sql.push(" AS ").push(ident(&alias));
+        list.aliases.push(alias);
+        Ok(())
+    }
+
+    fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output> {
+        Option::<T>::read(row, aliases.next().ok_or(Error::Internal)?)
+    }
 }
 
 impl<P, C, T, I> sealed::Sealed for Correlated<'_, P, C, T, I> {}

@@ -384,7 +384,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             order
         };
         let access = M::fields(actor);
-        let mut query = Query::new(self.visibility(actor));
+        let mut query = Query::new(self.visibility(actor)?);
         for &term in order {
             if !access.permits(term.field()) {
                 return Err(Error::Forbidden);

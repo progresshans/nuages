@@ -5,6 +5,8 @@ mod cursor;
 pub use cursor::{CursorKey, CursorPage};
 mod correlate;
 pub use correlate::{Annotations, Correlated};
+mod subqueries;
+pub use subqueries::{ScalarSubquery, Subquery};
 mod window;
 pub use window::{Ranked, Ranking, Window};
 mod aggregate;
@@ -321,9 +323,7 @@ enum Expr {
     Related {
         model: TypeId,
         table: &'static str,
-        via: &'static Field,
-        // True for an outer foreign key pointing to the subquery's row.
-        forward: bool,
+        link: subqueries::Link,
         restriction: fn(Option<Scope>) -> Result<Restriction>,
         predicate: Arc<Expr>,
     },
@@ -391,8 +391,7 @@ impl<M> Filter<M> {
         Self::new(Expr::Related {
             model: TypeId::of::<Child>(),
             table: Child::TABLE,
-            via: via.0,
-            forward: false,
+            link: subqueries::Link::reference::<Child>(via.0, false),
             restriction: restriction::<Child>,
             predicate: scope.0,
         })
@@ -773,24 +772,13 @@ fn predicate(
         }
         Expr::Related {
             table,
-            via,
-            forward,
+            link,
             restriction,
             predicate: child,
             ..
         } => {
             let next = level + 1;
-            let (reference, outer) = if *forward {
-                (format!("q{next}.id"), col(via))
-            } else {
-                (
-                    format!("q{next}.{}", ident(via.column)),
-                    format!("q{level}.id"),
-                )
-            };
-            sql.push("EXISTS (SELECT 1 FROM ")
-                .push(ident(table))
-                .push(format!(" AS q{next} WHERE {reference} = {outer} AND "));
+            link.open(sql, level, table, child)?;
             if let Some((field, key)) = restriction(organization)? {
                 sql.push(format!("q{next}.{} = ", ident(field.column)));
                 bind_key(sql, key);

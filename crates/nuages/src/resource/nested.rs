@@ -184,7 +184,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     // Pickers and nested projections must resolve a key in the same
     // scope. The caller checks the projected id and fields for this row.
     pub(super) fn target_query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
-        Query::new(self.visibility(actor))
+        Query::new(self.visibility(actor)?)
             .for_organization(actor.and_then(Actor::selected_organization))
     }
 
