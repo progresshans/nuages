@@ -5,6 +5,7 @@
 //! trusted local commands, never for binding arbitrary public request fields.
 
 mod accounts;
+pub(crate) use accounts::direct::manager as permission_manager;
 mod credentials;
 mod email;
 #[cfg(feature = "github")]

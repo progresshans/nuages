@@ -4,6 +4,7 @@
 {% block main %}
 <header class="page-head">
   <h1>{{ t("admin_home") }}</h1>
+  {% if permissions_url %}<a class="button secondary" href="{{ permissions_url|local_url }}">{{ t("staff_rights") }}</a>{% endif %}
 </header>
 {% for group, entries in groups|items %}
 <section class="admin-group">

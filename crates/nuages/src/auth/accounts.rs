@@ -1,5 +1,7 @@
 use super::{Actor, Auth, Conn, Dialect, Error, Result, db, digest, random_bytes};
 
+pub(crate) mod direct;
+
 /// The immutable SQLite history stores exact group names directly. The server
 /// tables index their fixed-size keys, so group names need no prefix limits.
 pub(super) fn group_column(dialect: Dialect) -> &'static str {
@@ -367,6 +369,7 @@ impl Auth {
     }
 
     pub async fn set_membership(&self, id: i64, group: &str, member: bool) -> Result<()> {
+        direct::ordinary(group)?;
         self.account_change(id, Change::Membership(group, member))
             .await
     }
@@ -374,6 +377,7 @@ impl Auth {
     /// A local administrative command grants staff status, membership and
     /// a group permission as one operation. Every changed grant is audited.
     pub async fn provision_staff(&self, id: i64, group: &str, permission: &str) -> Result<()> {
+        direct::ordinary(group)?;
         let mut tx = self.pool.begin_write().await?;
         let changes = [
             self.permission_on(&mut tx, group, permission, true, Some(id))
@@ -531,6 +535,7 @@ impl Auth {
     /// Changes apply to the entire group, revoking old sessions atomically.
     /// Staff status is independent of group membership and permissions.
     pub async fn set_permission(&self, group: &str, permission: &str, granted: bool) -> Result<()> {
+        direct::ordinary(group)?;
         let mut tx = self.pool.begin_write().await?;
         let event = self
             .permission_on(&mut tx, group, permission, granted, None)

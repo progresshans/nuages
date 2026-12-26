@@ -61,6 +61,7 @@ pub(crate) struct Registry {
     cors: web::Cors,
     pub catalog: Catalog,
     pub detail_templates: HashSet<&'static str>,
+    pub(crate) staff_models: crate::resource::access::Models,
     pub(crate) sites: crate::resource::site::Sites,
     pub access: ModelAccess,
     pub endpoints: Vec<Endpoint>,
@@ -418,6 +419,11 @@ impl App {
         {
             return Err(Error::Schema("this resource requires accounts".into()));
         }
+        if let Some(base) = admin_homes.get(&None)
+            && !reg.staff_models.is_empty()
+        {
+            crate::resource::access::install(&mut reg.endpoints, base);
+        }
         let html = reg.endpoints.iter().any(|r| r.format == Format::Html);
         if html && !cfg!(feature = "html") {
             return Err(Error::Schema(
@@ -685,6 +691,7 @@ impl App {
                 title: self.title,
                 middleware: reg.middleware,
                 cors: reg.cors,
+                staff_models: reg.staff_models,
                 admin_homes,
                 home: reg.home,
                 catalog: reg.catalog,
@@ -721,6 +728,7 @@ impl App {
 
 pub(crate) struct Definition {
     pub profile: web::Profile,
+    pub(crate) staff_models: crate::resource::access::Models,
     pub(crate) admin_homes: crate::resource::site::HomeLinks,
     #[cfg(feature = "i18n")]
     pub locales: crate::i18n::Catalog,

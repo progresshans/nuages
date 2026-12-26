@@ -187,6 +187,12 @@ impl Directory {
             return Err(Error::NotFound);
         }
         let mut layout = ctx.base();
+        if !ctx.params.contains_key("org")
+            && !ctx.state.staff_models.is_empty()
+            && ctx.actor().is_some_and(crate::auth::permission_manager)
+        {
+            layout["permissions_url"] = ctx.url_for("admin_permissions", &[])?.into();
+        }
         layout["groups"] = json!(groups);
         if !tracked.is_empty() {
             let actor = ctx.require_user()?;

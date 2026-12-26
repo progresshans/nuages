@@ -86,6 +86,17 @@ fn text(key: &str, english: bool) -> &str {
         "latest" => ("최근 게시글", "Latest posts"),
         "admin" => ("글 관리", "Manage posts"),
         "admin_home" => ("관리 홈", "Administration"),
+        "staff_rights" => ("직원별 권한", "Staff permissions"),
+        "staff_account" => ("직원 사용자 이름", "Staff username"),
+        "staff_rights_help" => (
+            "계정을 검색하고 모델별로 저장하세요. 쓰기에는 조회 권한도 필요합니다. 그룹 권한은 유지됩니다. 변경한 직원은 다시 로그인해야 합니다.",
+            "Find an account and save one model at a time. Include View for writes. Group grants are unchanged. The affected user must sign in again.",
+        ),
+        "grant_view" => ("조회", "View"),
+        "grant_add" => ("추가", "Add"),
+        "grant_change" => ("수정", "Change"),
+        "grant_delete" => ("삭제", "Delete"),
+        "via_group" => ("그룹에서 허용", "Granted by group"),
         "admin_empty" => (
             "이 계정에서 관리할 수 있는 항목이 없습니다.",
             "No sections are available for this account.",
