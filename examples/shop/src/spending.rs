@@ -130,7 +130,7 @@ pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Resu
                     .ok_or(Error::Storage)?
                     .to_string(),
                 products,
-                acknowledged,
+                acknowledged: acknowledged.unwrap_or(false),
             });
         }
     }
@@ -146,7 +146,11 @@ pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Resu
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
-    #[schemars(with = "Vec<String>", length(min = 1, max = PAGE_SIZE))]
+    #[schemars(
+        with = "Vec<String>",
+        length(min = 1, max = PAGE_SIZE),
+        inner(regex(pattern = "^[1-9][0-9]*$"))
+    )]
     pub order_ids: Vec<Key<Purchase>>,
 }
 
@@ -169,9 +173,16 @@ pub async fn acknowledge(
     }
     let unchecked = owned_by(member.user)
         .filter(Purchase::ID.is_in(selection.order_ids))
-        .filter(Purchase::BUYER_ACKNOWLEDGED.eq(false));
+        .filter(
+            Purchase::BUYER_ACKNOWLEDGED
+                .is_null()
+                .or(Purchase::BUYER_ACKNOWLEDGED.eq(Some(false))),
+        );
     let updated = cmd
-        .update_where(&unchecked, vec![Purchase::BUYER_ACKNOWLEDGED.set(true)])
+        .update_where(
+            &unchecked,
+            vec![Purchase::BUYER_ACKNOWLEDGED.set(Some(true))],
+        )
         .await?;
     cmd.commit().await?;
     Ok(Acknowledgement {

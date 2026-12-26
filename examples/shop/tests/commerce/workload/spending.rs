@@ -107,7 +107,7 @@ async fn by_order(ctx: Context) -> Result<Response> {
             total_minor: amount.to_string(),
             units: units.to_string(),
             products,
-            acknowledged,
+            acknowledged: acknowledged.unwrap_or(false),
         });
     }
     cmd.commit().await?;

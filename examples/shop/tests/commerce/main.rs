@@ -7,6 +7,7 @@ mod isolated;
 mod isolation;
 mod membership;
 mod spending;
+mod upgrade;
 mod workload;
 
 use nuages::{Client, prelude::*};
@@ -91,6 +92,7 @@ async fn exercise(database: Option<&str>) -> Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or(Error::Internal)?;
+    let previous = upgrade::previous(root.path(), database, password).await?;
     let mut definition = shop_app::app().origin(ORIGIN);
     if let Some(url) = database {
         definition = definition.database_url(url);
@@ -99,6 +101,7 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     project.migration_command("make").await?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
+    upgrade::check(&app, previous).await?;
     let fixture = Fixture::seed(&app, password).await?;
     let mut buyer = login(&app, "buyer", password).await?;
     let mut peer = login(&app, "peer", password).await?;

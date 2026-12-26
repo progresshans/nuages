@@ -19,6 +19,22 @@ pub(super) async fn check(
     // Reading the same organization as another active buyer does not grant
     // access to that buyer's expenses. The other organization has no own rows.
     let original = buyer.get(&path).await?.expect_status(200).json()?;
+    let history = buyer
+        .get(&format!("/api/organizations/{}/orders/", f.org))
+        .await?
+        .expect_status(200)
+        .json()?;
+    let receipts = history["items"].as_array().unwrap();
+    let total: i64 = receipts
+        .iter()
+        .map(|r| r["total_minor"].as_str().unwrap().parse::<i64>().unwrap())
+        .sum();
+    assert_eq!(
+        original["totals"],
+        json!([
+            {"currency":"KRW","orders":receipts.len().to_string(),"total_minor":total.to_string()}
+        ])
+    );
     let saved = original["items"]
         .as_array()
         .unwrap()
@@ -62,6 +78,18 @@ pub(super) async fn check(
                 .json()?,
         );
     }
+    // Exercise both representations of an unchecked purchase in one batch.
+    let id = &receipts[0]["id"];
+    let order = id.as_str().unwrap().parse::<Key<Purchase>>()?;
+    let mut tx = f.tx(app).await?;
+    tx.update(
+        &Query::new(Filter::all()),
+        order,
+        None,
+        vec![Purchase::BUYER_ACKNOWLEDGED.set(Some(false))],
+    )
+    .await?;
+    tx.commit().await?;
     let before = peer.get(&path).await?.expect_status(200).json()?;
     assert_eq!(before["totals"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -85,7 +113,6 @@ pub(super) async fn check(
             })
         );
     }
-    let id = &receipts[0]["id"];
     for invalid in [
         json!({"order_ids":[]}),
         json!({"order_ids":vec![id;21]}),
@@ -115,7 +142,6 @@ pub(super) async fn check(
     assert_eq!(peer.get(&path).await?.expect_status(200).json()?, expected);
     assert_eq!(buyer.get(&path).await?.expect_status(200).json()?, original);
     assert_eq!(peer.get(&other).await?.expect_status(200).json()?, foreign);
-    let order = id.as_str().unwrap().parse::<Key<Purchase>>()?;
     let receipt = format!("/api/organizations/{}/orders/{order}/", f.org);
     assert_eq!(
         peer.get(&receipt).await?.expect_status(200).json()?,

@@ -104,9 +104,9 @@ pub struct Purchase {
     pub has_image: bool,
     #[column(on_delete = Restrict)]
     pub approved_by: Option<Ref<User>>,
-    // Private to the buyer's spending report, independent of approval.
-    #[column(default = false)]
-    pub buyer_acknowledged: bool,
+    // Adding a nullable column preserves older purchases. Only Some(true)
+    // means acknowledged, independently of approval.
+    pub buyer_acknowledged: Option<bool>,
 }
 
 #[derive(Model)]
