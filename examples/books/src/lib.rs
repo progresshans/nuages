@@ -40,7 +40,10 @@ fn migrations(app: App) -> App {
             &["library.Book", "library.Publisher"],
             |db| Box::pin(split_publishers::split(db)),
         )
-        .source(include_str!("split_publishers.rs")),
+        // Both operations inspect existing books only. Neither seeds a
+        // library. A fresh compact installation has no source rows.
+        .source(include_str!("split_publishers.rs"))
+        .skip_on_empty(),
     )
     .data_migration(
         DataMigration::new(
@@ -49,6 +52,7 @@ fn migrations(app: App) -> App {
             &["library.Book", "library.Publisher"],
             |db| Box::pin(reconcile_publishers::reconcile(db)),
         )
-        .source(include_str!("reconcile_publishers.rs")),
+        .source(include_str!("reconcile_publishers.rs"))
+        .skip_on_empty(),
     )
 }

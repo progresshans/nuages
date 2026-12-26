@@ -326,6 +326,10 @@ async fn fresh(database: Option<&str>) -> Result<()> {
     site.migrations().make()?;
     site.migration_command("check").await?;
     site.migration_command("apply").await?;
+    use_library(&site).await
+}
+
+async fn use_library(site: &Project) -> Result<()> {
     let app = site.start().await?;
     let clerk = app.test_user("clerk").await?;
     app.auth()?
@@ -359,6 +363,52 @@ async fn fresh(database: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+// Exercise the original two branches on disk. Never open a database with
+// the intermediate app. The new DB should run a single schema creation.
+async fn compact(database: Option<&str>) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    previous::app().project(path)?.migrations().make()?;
+    let links = books_app::publisher_links().project(path)?;
+    record_links(&links)?;
+    let catalog = books_app::catalog().project(path)?;
+    record_removal(path, &links, &catalog)?;
+    let incoming = tempfile::tempdir()?;
+    let remote = incoming.path().join("migrations");
+    catalog.migrations().branch_to(&remote, None)?;
+    books_app::with_authors()
+        .project(path)?
+        .migrations()
+        .make()?;
+    books_app::with_loans()
+        .project(incoming.path())?
+        .migrations()
+        .make()?;
+    let site = project(books_app::app(), path, database)?;
+    let files = site.migrations();
+    assert_eq!(files.merge_ordered_from(remote)?.len(), 1);
+    let digest = files.preview_squash(7)?;
+    assert!(digest.contains(STEP) && digest.contains(RECONCILE));
+    let manifest = files.squash(7)?;
+    let plan = site.migration_squashed("plan").await?;
+    assert!(plan.contains("000007") && !plan.contains("DROP COLUMN"));
+    site.migration_squashed("apply").await?;
+    let status = site.migration_command("status").await?;
+    assert!(status.contains("000007 applied"));
+    assert_eq!(
+        status.lines().filter(|s| s.contains(" applied ")).count(),
+        1
+    );
+    assert!(site.migration_to("revert", 6).await.is_err());
+    site.migration_command("apply").await?;
+    use_library(&site).await?;
+    assert_eq!(fs::read_to_string(manifest)?, digest);
+    let reopened = site.start().await?;
+    assert_eq!(reopened.audit("library.Loan", 1).await?.len(), 2);
+    reopened.close().await;
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn books_on_project_sqlite() -> Result<()> {
@@ -376,4 +426,10 @@ async fn books_on_isolated_database() -> Result<()> {
 #[ignore = "use ./db verify --books to give each history a separate database"]
 async fn fresh_library_on_isolated_database() -> Result<()> {
     fresh(Some(&isolated::database_url()?)).await
+}
+
+#[tokio::test]
+#[ignore = "use ./db verify --books to compare migrated, compact and direct installations"]
+async fn compact_library_on_isolated_database() -> Result<()> {
+    compact(Some(&isolated::database_url()?)).await
 }
