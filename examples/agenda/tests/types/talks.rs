@@ -55,6 +55,33 @@ async fn directory(
     desk.get(&format!("{path}?page=2"))
         .await?
         .expect_status(400);
+    desk.get(&format!("{path}?admitted=1"))
+        .await?
+        .expect_status(400);
+    let opening = initial["items"][0]["id"].as_str().unwrap();
+    // A second badge for Opening must not duplicate its row in the listing.
+    desk.post_json(&gate(opening), json!({"badge":"return-guest"}))
+        .await?
+        .expect_status(201);
+    assert!(app.jobs().unwrap().deliver_one().await?);
+    for (flag, expected) in [
+        (true, vec!["Opening", "Duet", "Finale"]),
+        (false, vec!["Practice"]),
+    ] {
+        let filtered = desk
+            .get(&format!("{path}?admitted={flag}"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        let titles: Vec<_> = filtered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles, expected);
+        assert!(filtered["next"].is_null());
+    }
 
     // Equal prices span two full pages. A cheaper talk comes last. The
     // existing talks in other tracks and the other event must stay out.
@@ -73,10 +100,14 @@ async fn directory(
         let body = client.get(path).await?.expect_status(200).json()?;
         Ok((body, metrics.database_snapshot().attempts - before))
     };
-    let (first, budget) = read(desk, &format!("{path}?track=expo")).await?;
+    let (first, budget) = read(desk, &format!("{path}?track=expo&admitted=false")).await?;
     assert!(budget > 0);
     assert_eq!(first["items"], json!(&expected[..20]));
     let next = first["next"].as_str().unwrap();
+    assert!(next.contains("admitted=false"));
+    desk.get(&next.replace("admitted=false", "admitted=true"))
+        .await?
+        .expect_status(400);
     app.client().get(next).await?.expect_status(401);
     desk.get(&next.replace("track=expo", "track=main"))
         .await?
@@ -92,6 +123,7 @@ async fn directory(
     assert_eq!(attempts, budget);
     assert_eq!(middle["items"], json!(&expected[20..40]));
     let last = middle["next"].as_str().unwrap();
+    assert!(last.contains("admitted=false"));
     app.auth()?
         .set_membership(staff, "admission_editors", false)
         .await?;
@@ -159,7 +191,7 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
     let directory_get = &paths["paths"]["/api/events/{event}/talks/"]["get"];
     assert_eq!(directory_get["security"], json!([{"session":[]}]));
     let parameters = directory_get["parameters"].as_array().unwrap();
-    for name in ["track", "after"] {
+    for name in ["track", "admitted", "after"] {
         assert!(
             parameters
                 .iter()
@@ -197,6 +229,10 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
     app.auth()?.set_staff(staff.id, true).await?;
     let mut other = login(app, "gate_staff", password).await?;
     other.get(&report).await?.expect_status(403);
+    other
+        .get(&format!("{add}?admitted=true"))
+        .await?
+        .expect_status(403);
     other
         .post_json(
             &add,
