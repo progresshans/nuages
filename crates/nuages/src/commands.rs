@@ -5,6 +5,7 @@ use std::{env, net::SocketAddr, path::PathBuf};
 use crate::{App, Application, Error, Result};
 
 mod extensions;
+pub use extensions::AppModule;
 pub(crate) use extensions::Extensions;
 
 const HELP: &str = "\
@@ -578,6 +579,50 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn install_modules_in_dependency_order_and_report_missing_or_cyclic_edges() -> Result<()> {
+        use std::{cell::RefCell, rc::Rc};
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let module = |name| {
+            let log = log.clone();
+            AppModule::new(name, move |app| {
+                log.borrow_mut().push(name);
+                app
+            })
+        };
+        let base = || App::new("Office").module("accounts", |app| app);
+        let root = tempfile::tempdir()?;
+        base()
+            .modules([
+                module("reports").requires("desk").requires("accounts"),
+                module("sales"),
+                module("desk").requires("accounts"),
+            ])
+            .project(root.path())?;
+        assert_eq!(*log.borrow(), ["sales", "desk", "reports"]);
+        for (modules, message) in [
+            (
+                vec![module("early"), module("reports").requires("desk")],
+                "requires missing module desk",
+            ),
+            (
+                vec![
+                    module("early"),
+                    module("a").requires("b"),
+                    module("b").requires("a"),
+                ],
+                "a -> b -> a",
+            ),
+            (vec![module("accounts")], "duplicate"),
+            (vec![module("early"), module("early")], "duplicate"),
+        ] {
+            let failure = base().modules(modules).project(root.path());
+            assert!(matches!(failure, Err(Error::Schema(s)) if s.contains(message)));
+        }
+        assert_eq!(log.borrow().len(), 3);
+        Ok(())
+    }
 
     #[test]
     fn removal_cli_requires_an_exact_single_confirmation() -> Result<()> {
