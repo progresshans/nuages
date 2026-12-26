@@ -6,13 +6,14 @@ use serde_json::{Value, json};
 
 #[derive(Model)]
 #[model(name = "catalog.Entry", table = "catalog_entry")]
-#[schema(fields(id, title, amount, version))]
+#[schema(fields(id, title, amount, note, version))]
 struct Entry {
     id: Key<Self>,
     #[column(max_len = 5)]
     title: String,
     #[column(min = 0)]
     amount: i64,
+    note: Option<String>,
     version: Revision,
 }
 
@@ -46,6 +47,25 @@ fn app() -> App {
         .mount(Resource::<Entry>::new().api("/items/"))
         .route(Route::post("save", "/manual/", title, title, echo))
         .route(Route::patch("edit", "/manual/", title, title, echo))
+        .route(Route::post(
+            "normalized",
+            "/normalized/",
+            Form::new().field(Input::for_create(Entry::TITLE).trim()),
+            title,
+            echo,
+        ))
+        .route(Route::patch(
+            "sparse",
+            "/normalized/",
+            Form::new()
+                .field(Input::for_update(Entry::TITLE).trim())
+                .field(Input::for_update(Entry::NOTE)),
+            || json!({"type":"object"}),
+            |mut ctx| async move {
+                let values: Value = ctx.input()?;
+                ctx.json(values)
+            },
+        ))
         .route(
             Route::get(
                 "bad",
@@ -64,7 +84,7 @@ fn app() -> App {
         .form(
             FormView::new(
                 "check",
-                Form::new().field(Input::text("title").max_len(5).required()),
+                Form::new().field(Input::for_create(Entry::TITLE)),
                 title,
                 |ctx, values| async move { ctx.json(json!({"title":values.text("title")?})) },
             )
@@ -125,6 +145,18 @@ async fn all_json_paths_apply_their_published_input_and_response() -> Result<()>
                 assert_eq!(data, request);
             } else {
                 assert_eq!(data["code"], "validation_failed");
+                if let Some(value @ ("" | "excess")) = request["title"].as_str() {
+                    let error = &data["errors"][0];
+                    assert_eq!(error["path"], json!(["title"]));
+                    assert_eq!(
+                        error["code"],
+                        if value.is_empty() {
+                            "blank"
+                        } else {
+                            "too_long"
+                        }
+                    );
+                }
             }
         }
         let status = if request.get("memo").is_some() {
@@ -146,7 +178,59 @@ async fn all_json_paths_apply_their_published_input_and_response() -> Result<()>
         .patch_json("/manual/", json!({"title":"다섯글자🌻"}))
         .await?
         .expect_status(200);
+    let post = client
+        .post_json("/normalized/", json!({"title":"  short  "}))
+        .await?
+        .expect_status(200);
+    assert_eq!(post.json()?, json!({"title":"short"}));
+    client
+        .post_json("/normalized/", json!({"title":"  "}))
+        .await?
+        .expect_status(422);
+    let patch = client
+        .patch_json("/normalized/", json!({"note":null}))
+        .await?
+        .expect_status(200);
+    assert_eq!(patch.json()?, json!({"note":null}));
+    client
+        .patch_json("/normalized/", json!({"note":"ok","amount":"1"}))
+        .await?
+        .expect_status(422);
+    assert_eq!(
+        paths["/normalized/"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+            ["title"]["maxLength"],
+        5
+    );
     app.close().await;
+    Ok(())
+}
+
+#[test]
+fn inputs_from_columns_only_narrow_declared_limits() -> Result<()> {
+    let create = Form::new()
+        .field(Input::for_create(Entry::TITLE))
+        .field(Input::for_create(Entry::AMOUNT));
+    assert_eq!(
+        create.encoded(b"title=title&amount=2")?.integer("amount")?,
+        2
+    );
+    assert!(create.encoded(b"title=longer&amount=2").is_err());
+    assert!(create.encoded(b"title=title&amount=-1").is_err());
+    assert!(create.encoded(b"title=title").is_err());
+    let patch = Form::new().field(Input::for_update(Entry::TITLE).max_len(3));
+    assert!(patch.json(br#"{}"#)?.get("title").is_none());
+    assert!(patch.json(br#"{"title":"long"}"#).is_err());
+    for field in [
+        Input::for_create(Entry::ID),
+        Input::for_update(Entry::TITLE).nullable(),
+        Input::for_create(Entry::TITLE).max_len(7),
+        Input::for_update(Entry::AMOUNT).min(-1),
+    ] {
+        assert!(matches!(
+            Form::new().field(field).schema(),
+            Err(Error::Schema(_))
+        ));
+    }
     Ok(())
 }
 

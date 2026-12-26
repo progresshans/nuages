@@ -65,21 +65,24 @@ impl FormView {
                 "a standalone form requires a name and at least one path".into(),
             ));
         }
-        let schema = self.form.schema()?;
+        if self.api.is_none() {
+            self.form.validate(&[])?;
+        }
         let this = Arc::new(self);
         if let Some(path) = this.api {
             let action = this.clone();
-            let mut api = Route::view(
+            Route::post(
                 this.name,
                 path,
-                Method::POST,
-                None,
-                Output::Json(super::JsonBody::declared(this.output)),
-                move |ctx| action.clone().run(ctx),
-            );
-            api.body = BodyKind::Json;
-            api.contract.input = Some(super::JsonBody::Form(schema));
-            api.bind(registry, std::convert::identity)?;
+                this.form.clone(),
+                this.output,
+                move |mut ctx| {
+                    // The JSON route has already applied the form exactly once.
+                    let values = Values(std::mem::take(&mut ctx.data));
+                    (action.submit)(ctx, values)
+                },
+            )
+            .bind(registry, std::convert::identity)?;
         }
         if let Some(path) = this.html {
             if this.page_title.is_some() {
@@ -116,8 +119,8 @@ impl FormView {
 
     async fn run(self: Arc<Self>, mut ctx: Context) -> Result<Response> {
         let fields = std::mem::take(&mut ctx.data);
-        let values = self.form.bind(&fields, ctx.form);
-        if !ctx.form || self.page_title.is_none() {
+        let values = self.form.bind(&fields, true);
+        if self.page_title.is_none() {
             return (self.submit)(ctx, values?).await;
         }
         // Preserve only declared, non-secret values, including for errors

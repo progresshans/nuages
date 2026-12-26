@@ -297,9 +297,14 @@ async fn handle_active(
     }
     .await;
     let mut result = match prepared {
-        Ok((ctx, fresh, lang)) => {
+        Ok((mut ctx, fresh, lang)) => {
             let form = ctx.form;
             let mut response = match guarded(async {
+                // A form can call an application validator. Run it after
+                // admission and inside the same error boundary as the view.
+                if let Some(contract) = ep.service() {
+                    contract.bind_input(&mut ctx.data)?;
+                }
                 let response = (ep.handler)(ctx).await?;
                 if let Some(contract) = ep.service() {
                     contract.check_response(&response)?;
@@ -513,9 +518,6 @@ async fn prepare(
         )
         .await
         .map_err(|_| Error::Timeout)??;
-        if let Some(contract) = service {
-            contract.bind_input(&mut ctx.data)?;
-        }
         if form {
             let token = ctx.data.remove("csrf").ok_or(Error::Csrf)?;
             ctx.session()?

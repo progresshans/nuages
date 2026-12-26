@@ -1,10 +1,10 @@
-//! Explicit inputs without a persistence model. Both standalone forms and
-//! additional resource inputs share scalar conversion and field errors.
+//! Standalone inputs and fields selected from a model share scalar
+//! conversion and field errors. Selecting a field grants no storage access.
 use std::collections::BTreeSet;
 
 use crate::{
     Error, FieldError, Result,
-    data::{Field, Kind},
+    data::{Column, Field, Kind, Model},
     input::{self, Fields},
     resource::bind,
     spec,
@@ -42,6 +42,7 @@ impl Values {
 /// omitted. Use `nullable` to also allow an explicit null.
 #[derive(Clone)]
 pub struct Input {
+    source: Option<(&'static Field, bool)>,
     pub(crate) field: Field,
     required: bool,
     trim: bool,
@@ -50,6 +51,7 @@ pub struct Input {
 impl Input {
     fn new(name: &'static str, kind: Kind) -> Self {
         Self {
+            source: None,
             field: Field {
                 name,
                 column: name,
@@ -76,6 +78,31 @@ impl Input {
             confirm: None,
         }
     }
+    /// Copy one declared scalar create input, including its label, limits,
+    /// nullability and whether omission is allowed. No default is disclosed.
+    pub fn for_create<M: Model, T>(column: Column<M, T>) -> Self {
+        Self::from_column(column.field(), true)
+    }
+
+    /// Copy a scalar update input. Omission is allowed unless required() is
+    /// added. A missing value remains distinct from an explicit null.
+    pub fn for_update<M: Model, T>(column: Column<M, T>) -> Self {
+        Self::from_column(column.field(), false)
+    }
+
+    fn from_column(source: &'static Field, create: bool) -> Self {
+        let mut input = Self::new(source.name, source.kind);
+        input.source = Some((source, create));
+        input.required = create && source.required_on_create();
+        input.field.label = source.label;
+        input.field.multiline = source.multiline;
+        input.field.max_len = source.max_len;
+        input.field.min = source.min;
+        input.field.nullable = source.nullable;
+        input.field.readable = source.readable;
+        input
+    }
+
     pub fn text(name: &'static str) -> Self {
         Self::new(name, Kind::Text)
     }
@@ -143,6 +170,25 @@ impl Input {
     }
     fn validate(&self) -> Result<()> {
         let f = &self.field;
+        if let Some((source, create)) = self.source {
+            let allowed = if create { source.create } else { source.update };
+            if !allowed
+                || source.from_actor
+                || source.kind.is_ref()
+                || source.kind.is_key()
+                || matches!(source.kind, Kind::Revision | Kind::Document)
+                || (f.nullable && !source.nullable)
+                || source
+                    .max_len
+                    .is_some_and(|n| f.max_len.is_none_or(|max| max > n))
+                || source.min.is_some_and(|n| f.min.is_none_or(|min| min < n))
+            {
+                return Err(Error::Schema(format!(
+                    "{} must select a writable scalar and preserve the column limits",
+                    f.name
+                )));
+            }
+        }
         if !valid_name(f.name)
             || f.label.trim().is_empty()
             || f.max_len == Some(0)

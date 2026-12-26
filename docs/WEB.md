@@ -101,11 +101,30 @@ let url = ctx.url_for_query(
 JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없이 400을 반환한다. `ctx.input::<PlaceOrder>()?`는 파싱한 입력을 꺼내 앱의 요청 타입으로 변환한다. 타입 변환에 실패하면 422와 `invalid_input` 필드 오류를 반환한다. OpenAPI에 제공한 스키마만으로 앱의 업무 규칙을 검사하지는 않는다. [실제 요청 예시](../examples/shop/README.md)
 
 ### 직접 작성한 JSON 경로의 계약
+입력에는 스키마를 반환하는 함수 또는 `Form`을 직접 전달할 수 있다. 다음 예시는 모델에서 가져온 제목을 정리하고 길이를 확인한다. 핸들러의 `ctx.input()`은 정리된 필드를 받는다. 이 경로는 내용을 미리 볼 뿐 저장하지 않는다.
+
+```rust
+let draft_title = Form::new().field(Input::for_create(Article::TITLE).trim());
+let preview = Route::post(
+    "board.preview",
+    "/api/preview/",
+    draft_title,
+    || serde_json::json!({"type":"string"}),
+    |mut ctx| async move {
+        let draft: serde_json::Value = ctx.input()?;
+        ctx.json(&draft["title"])
+    },
+);
+```
+
+- `Form`은 변환·필드·확인값·사용자 검사를 한 번 수행한다. 동일한 정의에서 요청 명세를 만든다. `trim`을 선택하면 양끝 공백을 제거한 값에 길이 조건을 적용한다. 클라이언트에서는 `x-trim`을 반영해 전송 전에 정리한다. 확인용 필드는 비교 후 제거한다.
+- [생성·수정 필드 선택](MODELS.md#모델-필드를-폼과-직접-만든-api에서-재사용하기)은 입력을 구성하는 방법이다. 명령 안에서 주체와 객체를 확인하고 변경한다. PATCH의 누락과 명시적 null을 구별한다. 전체 교체용 폼은 모든 키를 필수로 선언한다.
+
 
 `Route::get`, `post`, `patch`, `put_replace`에 제공하는 JSON 스키마 함수는 경로를 만들 때 평가한다. 등록 단계에서 [검사기](../crates/nuages/src/route/body.rs)를 준비하고 같은 선언을 OpenAPI에 넣는다. 잘못된 선언과 해석할 수 없는 외부 참조는 앱 구성 오류다. 단일 스키마 안의 참조를 사용한다. 파일이나 네트워크에서 참조를 불러오지 않는다.
 
 - 수동 JSON 입력은 객체다. 파싱한 값을 핸들러 호출 전에 검사한다. 추가 키를 금지하려면 POST에서 `additionalProperties: false`를 선언한다. PATCH·전체 교체는 기존의 닫힌 필드 집합 규칙을 유지한다. 키 생략과 명시적인 null은 서로 다르며 기본값을 주입하지 않는다. `with_image`는 JSON으로 전달하는 `data` 부분에 적용한다.
-- 일반 스키마는 JSON Schema Draft 2020-12의 타입, 길이, 필수 항목, 중첩 객체·배열, 수치 조건 등을 쓴다. `format`, `readOnly`, `writeOnly`, `x-*`는 주석이다. 형식 변환과 앱별 업무 검사는 별도로 작성한다. `FormView`와 자동 리소스는 기존 입력 변환과 검증을 유지한다.
+- 일반 스키마는 JSON Schema Draft 2020-12의 타입, 길이, 필수 항목, 중첩 객체·배열, 수치 조건 등을 쓴다. `format`, `readOnly`, `writeOnly`, `x-*`는 주석이다. 형식 변환과 앱별 업무 검사는 별도로 작성한다. `FormView`와 자동 리소스는 기존 입력 변환과 검증을 유지한다. 수동 경로의 입력 검사는 인증과 본문 처리, 요청 한도 판정 후 핸들러 호출 전에 수행한다.
 - 선언에 맞지 않는 입력은 422와 경로별 오류다. 자동 리소스에서 허용하지 않은 필드에 접근하면 403일 수 있다. 파싱 오류·권한 오류와 구분한다. 성공 JSON의 타입과 제약은 직렬화에 사용한 값으로 확인한다. 선언한 200 또는 `.created()`의 201에 맞지 않는 성공 응답은 본문을 공개하지 않고 500을 반환한다. HTML, 파일, 오류 응답과 자동 생성 목록에는 일반 JSON 검사기를 추가하지 않는다.
 - **저장이 먼저 끝났을 수 있다.** 응답 검사는 이미 커밋한 변경을 롤백하지 않는다. 같은 쓰기를 자동으로 재시도하지 않는다. [공통 입력 시나리오](../crates/nuages/tests/storage/json_contracts.rs)에서 수동 POST·PATCH, 폼 API와 자동 CRUD의 명세와 실행 결과를 비교한다.
 
