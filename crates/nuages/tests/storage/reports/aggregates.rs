@@ -10,6 +10,7 @@ pub(super) async fn exercise(
     blues: UuidKey<Event>,
 ) -> Result<()> {
     computed(tx, visible, events, jazz).await?;
+    computed_keys(tx, visible, jazz, blues).await?;
     let rated = Talk::RATING.is_not_null();
     let high = Talk::PRICE.sum().filter(Talk::RATING.gte(5)).named("high");
     let (sum, mean, distinct, prices, empty, count) = tx
@@ -230,6 +231,107 @@ async fn computed(
     assert!(matches!(
         tx.aggregate(visible, hidden.sum()).await,
         Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+async fn computed_keys(
+    tx: &mut Transaction,
+    visible: &Query<Talk>,
+    jazz: UuidKey<Event>,
+    blues: UuidKey<Event>,
+) -> Result<()> {
+    let n = Talk::ID.count();
+    let score = Talk::RATING.expr().coalesce(0).named("score");
+    let groups = visible.group_by(score.clone()).order_by(score.desc());
+    let direct = tx.preview_grouped(&visible.group_by(Talk::RATING), &n)?;
+    let preview = tx.preview_grouped(&groups, &n)?;
+    // One fallback parameter for SELECT, GROUP BY and both order terms.
+    assert_eq!(preview.bind_count, direct.bind_count + 1);
+    assert!(!preview.sql.contains("cost"));
+    assert_eq!(tx.grouped(groups, n).await?, [(5, 2), (4, 1), (0, 1)]);
+
+    // A tie in the aggregate order crosses a page boundary. NULL keys
+    // sort last, with one group for both a NULL and the removed rating.
+    let tied = || {
+        visible
+            .group_by(Talk::RATING.expr().null_if(4))
+            .order_by(n.desc())
+    };
+    let first = tx.grouped_page(tied(), n, 1, 1).await?;
+    let second = tx.grouped_page(tied(), n, 2, 1).await?;
+    assert!(first.has_next && !second.has_next);
+    assert_eq!(first.items, [(Some(5), 2)]);
+    assert_eq!(second.items, [(None, 2)]);
+
+    let band = ValueExpr::when(
+        Talk::RATING.gte(5),
+        ValueExpr::literal("premium".to_owned()),
+        ValueExpr::literal("standard".to_owned()),
+    )
+    .named("band");
+    let groups = visible
+        .group_by((Talk::EVENT, band.clone()))
+        .having(n.gte(1))
+        .order_by(n.desc())
+        .order_by(band.asc())
+        .top_per(Talk::EVENT, 1);
+    let preview = tx.preview_grouped(&groups, &n)?;
+    assert!(!preview.sql.contains("premium") && !preview.sql.contains("standard"));
+    assert_eq!(preview.bind_count, direct.bind_count + 5);
+    let mut top = tx.grouped(groups, n).await?;
+    top.sort_by_key(|(_, count)| *count);
+    assert_eq!(
+        top,
+        [
+            ((UuidRef::new(blues), "standard".to_owned()), 1),
+            ((UuidRef::new(jazz), "premium".to_owned()), 2),
+        ]
+    );
+
+    // Inputs needed only by HAVING, ordering and a conditional result
+    // survive the inner projection without leaking into the output tuple.
+    let total = (Talk::PRICE.expr() + Usd::from_scaled(1)?).sum();
+    let groups = visible
+        .group_by((Talk::EVENT, score.clone()))
+        .having(total.gt(Usd::from_scaled(3)?))
+        .order_by(Talk::TITLE.min().asc())
+        .order_by(Talk::EVENT.desc());
+    let selected = n.filter(Talk::RATING.is_not_null());
+    assert_eq!(
+        tx.grouped(groups, selected).await?,
+        [((UuidRef::new(blues), 0), 0), ((UuidRef::new(jazz), 5), 2),]
+    );
+
+    let hidden = ValueExpr::when(Filter::none(), Talk::COST.expr(), ValueExpr::literal(0));
+    assert!(matches!(
+        tx.grouped(visible.group_by(hidden).limit(0), n).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        tx.grouped(visible.group_by(score.clone()), n.named("SCORE"))
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        tx.grouped(visible.group_by((score.clone(), band.named("SCORE"))), n)
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        tx.grouped(visible.group_by(score.clone().named("title")), n)
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        tx.grouped(visible.group_by(Talk::EVENT).order_by(score.asc()), n)
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        tx.grouped(visible.group_by(score).order_by(Talk::EVENT.asc()), n)
+            .await,
+        Err(Error::Invalid(_))
     ));
     Ok(())
 }
