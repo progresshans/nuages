@@ -39,6 +39,48 @@ fn board_commands_inspect_the_project_without_creating_a_database() -> Result<()
     Ok(())
 }
 
+#[test]
+fn board_compares_migration_files_without_database_configuration_or_writes() -> Result<()> {
+    let root = tempdir()?;
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_board"))
+            .current_dir(root.path())
+            // Even reading DATABASE_URL as a required configuration would fail.
+            .env("DATABASE_URL", "")
+            .args(["migrations", "check"])
+            .output()
+    };
+
+    let project = board_app::app().project(root.path())?;
+    project.check()?;
+    let missing = check()?;
+    assert!(!missing.status.success());
+    let diagnostic = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        diagnostic.contains("board.Article") && diagnostic.contains("accounts"),
+        "{diagnostic}"
+    );
+    assert!(fs::read_dir(root.path())?.next().is_none());
+
+    let file = project.migrations().make()?.unwrap();
+    let bytes = fs::read(&file)?;
+    let current = check()?;
+    assert!(
+        current.status.success(),
+        "{}",
+        String::from_utf8_lossy(&current.stderr)
+    );
+    assert_eq!(fs::read(&file)?, bytes);
+
+    fs::write(&file, b"{")?;
+    project.check()?;
+    assert!(!check()?.status.success());
+    assert_eq!(fs::read(&file)?, b"{");
+    assert_eq!(fs::read_dir(file.parent().unwrap())?.count(), 1);
+    assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
+
 fn has_parameter(operation: &Value, location: &str, name: &str) -> bool {
     operation["parameters"].as_array().is_some_and(|params| {
         params

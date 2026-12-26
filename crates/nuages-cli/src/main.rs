@@ -24,6 +24,7 @@ Nuages — create and run a Rust web application
   nuages describe                  Describe the registered application
   nuages collectstatic <directory>  Collect /static/ files into a new project subdirectory
   nuages schema init <model>       Print a read-only schema draft
+  nuages migrations check          Compare storage declarations with migration files offline
   nuages migrations make           Record storage changes
   nuages migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
