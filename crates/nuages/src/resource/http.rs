@@ -750,7 +750,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // Additional windows and related reads must observe one snapshot.
         let expands =
             !self.nested.is_empty() || !self.pickers().is_empty() || (ctx.form && self.has_cover());
-        if snapshot.is_none() && (inputs.needs_row_check::<M, Site>() || expands) {
+        if snapshot.is_none() && (inputs.row_rule::<M, Site>().is_some() || expands) {
             snapshot = Some(
                 ctx.state
                     .transaction_for(crate::db::TxMode::Snapshot, None)

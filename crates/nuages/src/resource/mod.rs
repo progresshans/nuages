@@ -111,6 +111,17 @@ impl<M> FieldAccess<M> {
         self.deny_update(column);
     }
 
+    // The callback may replace its entire mask. Merge the actor's
+    // restrictions afterwards, so a row can never restore a hidden field.
+    fn with_row(&self, row: &M, actor: Option<&Actor>, rule: RowAccess<M>) -> Self {
+        let mut fields = Self::schema();
+        rule(row, actor, &mut fields);
+        fields.hidden.extend(&self.hidden);
+        fields.no_create.extend(&self.no_create);
+        fields.no_update.extend(&self.no_update);
+        fields
+    }
+
     fn permits_input(&self, field: &Field, create: bool) -> bool {
         let denied = if create {
             &self.no_create
@@ -519,15 +530,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     fn access(actor: Option<&Actor>, row: Option<&M>) -> FieldAccess<M> {
-        let mut fields = M::fields(actor);
-        if let (Some(row), Some(rule)) = (row, M::ROW_ACCESS) {
-            let mut row_fields = FieldAccess::schema();
-            rule(row, actor, &mut row_fields);
-            fields.hidden.extend(row_fields.hidden);
-            fields.no_create.extend(row_fields.no_create);
-            fields.no_update.extend(row_fields.no_update);
+        let fields = M::fields(actor);
+        match (row, M::ROW_ACCESS) {
+            (Some(row), Some(rule)) => fields.with_row(row, actor, rule),
+            _ => fields,
         }
-        fields
     }
 
     fn visibility(&self, actor: Option<&Actor>) -> Filter<M> {

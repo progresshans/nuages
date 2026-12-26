@@ -38,20 +38,29 @@ pub(super) struct Source<T, Site> {
 }
 
 impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
-    fn visible(&self, actor: Option<&Actor>, row: Option<&T>) -> bool {
-        let fields = Resource::<T, Site>::access(actor, row);
-        fields.permits(self.label) && T::field("id").is_ok_and(|f| fields.permits(f))
-    }
-
-    fn caption(&self, actor: Option<&Actor>, row: &T) -> Option<String> {
-        if self.visible(actor, Some(row))
-            && let Value::String(label) = row.value(self.label)
-            && !label.trim().is_empty()
-        {
-            Some(label)
-        } else {
-            None
+    // The same actor, id and label govern every option in this lookup.
+    fn captions<'a>(
+        &'a self,
+        actor: Option<&'a Actor>,
+    ) -> Option<impl Fn(&T) -> Option<String> + 'a> {
+        let id = T::field("id").ok()?;
+        let visible =
+            move |fields: &crate::FieldAccess<T>| fields.permits(self.label) && fields.permits(id);
+        let base = T::fields(actor);
+        if !visible(&base) {
+            return None;
         }
+        Some(move |row: &T| {
+            if let Some(rule) = T::ROW_ACCESS
+                && !visible(&base.with_row(row, actor, rule))
+            {
+                return None;
+            }
+            match row.value(self.label) {
+                Value::String(label) if !label.trim().is_empty() => Some(label),
+                _ => None,
+            }
+        })
     }
 
     async fn find(
@@ -61,14 +70,14 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
         id: ObjectId,
         lock: bool,
     ) -> Result<Option<String>> {
-        if !self.visible(Some(actor), None) {
+        let Some(caption) = self.captions(Some(actor)) else {
             return Ok(None);
-        }
+        };
         Ok(self
             .resource
             .find_target(db, actor, id, lock)
             .await?
-            .and_then(|row| self.caption(Some(actor), &row)))
+            .and_then(|row| caption(&row)))
     }
 }
 
@@ -99,9 +108,9 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
     ) -> Read<'a, Labels> {
         Box::pin(async move {
             let mut labels = Labels::new();
-            if !self.visible(actor, None) {
+            let Some(caption) = self.captions(actor) else {
                 return Ok(labels);
-            }
+            };
             let query = self.resource.target_query(actor)?;
             let width = query.page_key_capacity(db.dialect())?;
             let key = Column::<T, T::Id>::__new(T::field("id")?);
@@ -112,7 +121,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
             for batch in keys.chunks(width) {
                 let selected = query.clone().filter(key.is_in(batch.iter().copied()));
                 for row in selected.all(db).await? {
-                    if let Some(label) = self.caption(actor, &row) {
+                    if let Some(label) = caption(&row) {
                         labels.insert(row.id().object_id(), label);
                     }
                 }
@@ -130,12 +139,12 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
         selected: Option<ObjectId>,
     ) -> Read<'a, Options> {
         Box::pin(async move {
-            if !self.visible(Some(actor), None) {
+            let Some(caption) = self.captions(Some(actor)) else {
                 return Ok(Page {
                     items: vec![],
                     has_next: false,
                 });
-            }
+            };
             let mut query = self
                 .resource
                 .target_query(Some(actor))?
@@ -144,9 +153,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 query = query.filter(Filter::contains(self.label, term)?);
             }
             let rows = query
-                .permitted_page(db, page, self.resource.size, &[], |row| {
-                    self.caption(Some(actor), row)
-                })
+                .permitted_page(db, page, self.resource.size, &[], caption)
                 .await?;
             let mut items = rows
                 .items
