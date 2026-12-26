@@ -387,6 +387,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     app.close().await;
     let p = project(
         agenda::app()
+            .route(agenda::talk_directory(CursorKey::generate()?))
             .model::<Slot>()
             .model::<Charge>()
             .model::<Packet>(),

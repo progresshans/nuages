@@ -1,4 +1,4 @@
-use nuages::{Error, Result};
+use nuages::{Error, Result, data::CursorKey};
 
 // Only an explicit example setting selects the capture-only SMTP server.
 // Supplying an unsupported or malformed setting must not silently lose mail.
@@ -32,5 +32,12 @@ fn application() -> Result<nuages::App> {
 }
 
 fn main() -> Result<()> {
-    application()?.run()
+    let mut app = application()?;
+    if let Some(value) = std::env::var_os("AGENDA_CURSOR_KEY") {
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(value.as_encoded_bytes(), &mut bytes)
+            .map_err(|_| Error::Invalid("AGENDA_CURSOR_KEY requires 64 hexadecimal digits"))?;
+        app = app.route(agenda::talk_directory(CursorKey::new(bytes)));
+    }
+    app.run()
 }

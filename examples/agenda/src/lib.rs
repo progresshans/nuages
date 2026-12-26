@@ -13,6 +13,7 @@ mod workshops;
 pub use performances::Performance;
 pub use presentations::Presentation;
 pub use reservations::{Reservation, Ticket};
+pub use talks::talk_directory;
 pub use workshops::issue_invite;
 
 #[derive(Model)]

@@ -143,6 +143,29 @@ NUAGES_TEST_SMTP_PORT=1025 cargo test --locked --features smtp --test delivery i
 
 [두 접수대 테스트](tests/types/talks.rs)에서 같은 배지로 각각 19.99달러인 두 발표에 입장하고, 다른 배지로 0.02달러인 발표에 입장하면 2명·3건·40.00달러다. 다른 행사와 실패·재시도분은 합계에 포함되지 않는다.
 
+### 접수대에서 다음 발표 찾기
+
+많은 발표를 차례로 훑을 때는 매번 매출과 순위를 계산할 필요가 없다. [발표 목록](src/talks.rs)은 `GET /api/events/{event}/talks/`에서 가격이 높은 순서대로 발표 ID, 제목, 가격, 트랙, 정원과 잔여석을 20개씩 돌려준다. 가격이 같으면 ID가 작은 발표가 먼저 나온다. 선택한 ID로 위의 입장 API를 호출한다. 잔여석은 조회 시점의 수치여서 실제 입장 시 매진될 수 있다.
+
+서버를 시작할 때 비밀 관리 도구에서 **별도의 32바이트 키를 64자리 16진수**로 인코딩해 `AGENDA_CURSOR_KEY` 환경 변수로 주입한다. 여러 서버가 같은 키를 공유해야 한다. 키를 생략하면 이 GET과 해당 OpenAPI 항목만 등록되지 않는다. 잘못된 형식은 기동 시 오류다. 기존 발표 등록 및 `/report/?page=2`는 키 없이도 쓸 수 있다. Rust 앱은 `agenda::app().route(agenda::talk_directory(key))`로 [CursorKey](../../docs/MODELS.md#커서로-다음-페이지-읽기)를 넘긴다.
+
+편집자로 로그인한 브라우저에서 `1`을 실제 행사 ID로 바꾸고 다음처럼 호출한다. 한 트랙만 보려면 `track`을 지정하고 전체를 보려면 생략한다. 다음 화면은 서버가 준 상대 주소 `next`를 그대로 연다. 마지막에는 `null`이 온다.
+
+```js
+async function talks(url) {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return response.json()
+}
+const first = await talks("/api/events/1/talks/?track=main")
+console.table(first.items)
+if (first.next) console.table((await talks(first.next)).items)
+```
+
+요청마다 현재 세션과 직원의 `agenda.manage`를 다시 확인한다. 링크에는 가격과 ID가 보인다. 행사·트랙을 바꾸거나 서버 키를 교체하면 기존 `after`는 400이므로 첫 요청부터 다시 시작한다. 각 화면은 독립된 시점에 조회한다. 앞쪽에 새 발표가 들어와도 다음 화면은 직전 가격과 ID를 지나서 시작한다. 탐색 중 정렬값 자체가 바뀌면 전체 목록의 일관성까지 보장하지는 않는다.
+
+발표 조회는 [기존 커서](../../crates/nuages/src/data/query/cursor.rs)로 한 번에 최대 21행을 가져와 다음 화면 유무를 판정한다. 이 수치는 DB가 내부에서 검사하는 행 수와 다르다. [공통 시나리오](tests/types/talks.rs)는 세 화면에서 동점 순서, 필터 유지, 중간 등록과 권한 변경을 확인하고 앱의 DB 연결 획득 횟수가 첫 화면과 같은지 비교한다.
+
 ## 초대받은 워크숍 예약하기
 
 1. 위의 마이그레이션을 적용하고 `organizer`로 로그인한다. [발표자 등록](http://127.0.0.1:18788/staff/speakers/new/)에서 이름과 비공개 프로필을 입력한다. 이름 공개 동의를 체크하고, 등록된 발표자 ID로 [워크숍 등록](http://127.0.0.1:18788/staff/workshops/new/)에서 이름과 진행일을 저장한다. [워크숍 안내](http://127.0.0.1:18788/workshops/)는 곧바로 공개된다.

@@ -5,8 +5,10 @@ use nuages::prelude::*;
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 type Usd = Decimal<18, 2>;
+const PAGE_SIZE: u32 = 20;
 
 #[derive(Model)]
 #[model(name = "agenda.Talk", table = "agenda_talk", index(event, price_usd), check(remaining <= capacity))]
@@ -75,6 +77,16 @@ struct Summary {
     price_usd: String,
 }
 
+impl Summary {
+    fn new(id: Key<Talk>, title: String, price_usd: Usd) -> Self {
+        Self {
+            id: id.to_string(),
+            title,
+            price_usd: price_usd.to_string(),
+        }
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 struct Receipt {
     id: String,
@@ -93,13 +105,25 @@ impl From<Admission> for Receipt {
 }
 
 #[derive(Serialize, JsonSchema)]
-struct RankedTalk {
+struct Listing {
     #[serde(flatten)]
     talk: Summary,
     track: String,
-    price_rank: i64,
     capacity: i64,
     remaining: i64,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Directory {
+    items: Vec<Listing>,
+    next: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RankedTalk {
+    #[serde(flatten)]
+    listing: Listing,
+    price_rank: i64,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -159,6 +183,20 @@ pub(super) fn register(app: App) -> App {
         )
 }
 
+/// Add the desk's forward-only talk list to an Agenda app. Use a separate,
+/// stable secret across replicas. The price and talk ID are visible in links.
+pub fn talk_directory(key: CursorKey) -> Route {
+    let key = Arc::new(key);
+    Route::get(
+        "talk.directory",
+        "/api/events/{event}/talks/",
+        schema::<Directory>,
+        move |ctx| directory(ctx, key.clone()),
+    )
+    .query("track")
+    .query("after")
+}
+
 fn management(command: Command) -> Result<Command> {
     if !editor(command.actor()) {
         return Err(Error::Forbidden);
@@ -177,12 +215,50 @@ fn code(name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn summary(row: Talk) -> Summary {
-    Summary {
-        id: row.id.to_string(),
-        title: row.title,
-        price_usd: row.price_usd.to_string(),
+impl From<Talk> for Listing {
+    fn from(row: Talk) -> Self {
+        Listing {
+            talk: Summary::new(row.id, row.title, row.price_usd),
+            track: row.track,
+            capacity: row.capacity,
+            remaining: row.remaining,
+        }
     }
+}
+
+fn by_price(event: Key<Event>) -> Query<Talk> {
+    Query::new(Talk::EVENT.belongs_to(event)).order_by(Talk::PRICE_USD.desc())
+}
+
+async fn directory(ctx: Context, key: Arc<CursorKey>) -> Result<Response> {
+    // A continuation only identifies a position. Recheck the desk and
+    // rebuild the full event and track scope in each request's snapshot.
+    let mut cmd = management(ctx.snapshot().await?)?;
+    let mut talks = by_price(ctx.path_key::<Event>("event")?);
+    let track = ctx.query::<&str>("track")?;
+    if let Some(track) = track {
+        code("track", track)?;
+        talks = talks.filter(Talk::TRACK.eq(track.to_owned()));
+    }
+    let page = cmd
+        .cursor_page(&talks, &key, ctx.query("after")?, PAGE_SIZE)
+        .await?;
+    cmd.commit().await?;
+    let next = page
+        .next
+        .as_deref()
+        .map(|after| {
+            let mut params = vec![("after", after)];
+            if let Some(track) = track {
+                params.push(("track", track));
+            }
+            ctx.url_for_query(ctx.route_name(), &[("event", ctx.param("event")?)], &params)
+        })
+        .transpose()?;
+    ctx.json(Directory {
+        items: page.items.into_iter().map(Listing::from).collect(),
+        next,
+    })
 }
 
 async fn create(mut ctx: Context) -> Result<Response> {
@@ -229,7 +305,7 @@ async fn create(mut ctx: Context) -> Result<Response> {
     )
     .await?;
     cmd.commit().await?;
-    Response::json(201, summary(talk))
+    Response::json(201, Summary::new(talk.id, talk.title, talk.price_usd))
 }
 
 async fn admit(mut ctx: Context) -> Result<Response> {
@@ -293,7 +369,7 @@ async fn report(ctx: Context) -> Result<Response> {
     let mut cmd = management(ctx.snapshot().await?)?;
     let event = ctx.path_key::<Event>("event")?;
     let page = ctx.page()?;
-    let talks = Query::new(Talk::EVENT.belongs_to(event)).order_by(Talk::PRICE_USD.desc());
+    let talks = by_price(event);
     let highest = cmd.first(&talks).await?.ok_or(Error::NotFound)?;
     // Count each badge once across talks. Revenue counts every admission.
     // These reductions never multiply rows by joining the two collections.
@@ -319,7 +395,7 @@ async fn report(ctx: Context) -> Result<Response> {
                 ))
                 .partition_by(Talk::TRACK, Ranking::DenseRank),
             page,
-            20,
+            PAGE_SIZE,
         )
         .await?;
     cmd.commit().await?;
@@ -329,15 +405,13 @@ async fn report(ctx: Context) -> Result<Response> {
         .map(|row| {
             let (id, title, price_usd, capacity, remaining) = row.value;
             RankedTalk {
-                talk: Summary {
-                    id: id.to_string(),
-                    title,
-                    price_usd: price_usd.to_string(),
+                listing: Listing {
+                    talk: Summary::new(id, title, price_usd),
+                    track: row.partition,
+                    capacity,
+                    remaining,
                 },
-                track: row.partition,
                 price_rank: row.rank,
-                capacity,
-                remaining,
             }
         })
         .collect();
@@ -346,7 +420,7 @@ async fn report(ctx: Context) -> Result<Response> {
         attendees,
         admissions,
         total_usd: total.unwrap_or(Usd::from_scaled(0)?).to_string(),
-        highest: summary(highest),
+        highest: Summary::new(highest.id, highest.title, highest.price_usd),
         items,
         page,
         has_next: ranked.has_next,
