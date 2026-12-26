@@ -189,7 +189,9 @@ if (first.next) console.table((await talks(first.next)).items)
 
 JSON은 로그인 쿠키, `Origin`, `X-CSRF-Token`과 함께 `POST /api/bookings/`에 `{"workshop":"1","name":"Ari","seat":"2","invite":"…"}`를 보낸다. `PATCH /api/bookings/{id}/`에는 `{"seat":"3","reason":"통로 쪽","version":1}`처럼 현재 버전과 새 좌석·사유를 보낸다. 계정은 세션에서 정한다. 등록 이후 워크숍·명찰 이름은 고정된다.
 
-[등록과 변경](src/workshops/bookings.rs)은 같은 권한·버전·감사 규칙을 거친다. 유효하지 않거나 사용한 초대 코드는 422다. 좌석 충돌은 409이며 등록할 때는 코드 사용과 알림, 변경할 때는 비공개 사유 저장도 함께 취소된다. [HTML·JSON 검사](tests/types/workshops.rs)는 같은 코드로 동시에 예약하는 경우와 좌석 충돌 후 재시도를 포함한다.
+[등록과 변경](src/workshops/bookings.rs)은 같은 권한·버전·감사 규칙을 거친다. 유효하지 않거나 사용한 초대 코드는 422다. 두 사람이 각자 받은 초대 코드로 같은 좌석을 동시에 예약하면 한 명만 성공한다. HTTP 409 `duplicate`를 받은 참가자는 원래 초대 코드로 다른 빈 좌석을 선택할 수 있다. 좌석을 동시에 옮겨 충돌한 경우에도 이전 좌석과 버전이 유지되고 비공개 변경 사유는 저장되지 않는다. HTTP 409 `stale_version`이면 먼저 본인 예약을 새로 읽고 변경할 좌석을 다시 확인한다.
+
+[워크숍 검사](tests/types/workshops.rs)는 같은 초대 코드의 중복 제출과 서로 다른 두 참가자의 동시 등록·좌석 변경을 따로 확인한다. 성공한 예약과 변경의 감사 기록을 실제 사용자·요청 ID와 대조하고, 등록 알림은 예약마다 한 번만 발송되는지 확인한다. 세 엔진에서 확인하려면 저장소 루트에서 `./db verify sqlite pg mysql --types`를 실행한다.
 
 ## API 전용 앱
 
