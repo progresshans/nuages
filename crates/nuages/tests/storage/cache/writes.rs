@@ -252,6 +252,29 @@ pub(super) async fn exercise(
     total(client, &east, 0).await?;
     total(client, &west, 0).await?;
     assert_eq!(loads.load(Ordering::SeqCst), 13);
+
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    let keys = tx.keys(&all).await?;
+    let changes = keys
+        .iter()
+        .map(|id| (*id, None, vec![Stock::AVAILABLE.set(true)]))
+        .collect();
+    assert_eq!(tx.update_many(&all, changes).await?, 2);
+    tx.commit().await?;
+    total(client, &east, 2).await?;
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    tx.delete_many(&all, &[(keys[0], None)]).await?;
+    tx.commit().await?;
+    total(client, &east, 1).await?;
+    let mut tx = app.transaction().await?;
+    tx.scope(a)?;
+    tx.delete_where(&all).await?;
+    tx.commit().await?;
+    total(client, &east, 0).await?;
+    total(client, &west, 0).await?;
+    assert_eq!(loads.load(Ordering::SeqCst), 16);
     Ok(())
 }
 

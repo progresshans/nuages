@@ -321,6 +321,9 @@ pub(crate) enum Pool {
 pub(crate) struct TransactionState {
     deadline: Option<Deadline>,
     aborted: AtomicBool,
+    // Only a server-reported serialization failure or deadlock qualifies.
+    // Unavailable by itself can also mean a pool, lock or application error.
+    restart: AtomicBool,
 }
 
 impl TransactionState {
@@ -328,6 +331,7 @@ impl TransactionState {
         Arc::new(Self {
             deadline: deadline.cloned(),
             aborted: AtomicBool::new(false),
+            restart: AtomicBool::new(false),
         })
     }
     fn abort(&self) {
@@ -609,7 +613,7 @@ impl Conn {
         Ok(())
     }
 
-    fn transaction_state(&self) -> Option<&TransactionState> {
+    fn transaction_state(&self) -> Option<&Arc<TransactionState>> {
         match self {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(Lease::Transaction(_, state)) => Some(state),
@@ -619,6 +623,17 @@ impl Conn {
             Self::MySql(Lease::Transaction(_, state)) => Some(state),
             _ => None,
         }
+    }
+
+    pub(crate) fn transaction_token(&self) -> Result<std::sync::Weak<TransactionState>> {
+        self.transaction_state()
+            .map(Arc::downgrade)
+            .ok_or(Error::Storage)
+    }
+
+    pub(crate) fn restart_required(&self) -> bool {
+        self.transaction_state()
+            .is_some_and(|s| s.restart.load(Ordering::Acquire))
     }
 
     pub(crate) fn aborted(&self) -> bool {
@@ -644,6 +659,12 @@ impl Conn {
         // COMMIT in this state can reply with a successful ROLLBACK.
         #[cfg(feature = "postgres")]
         if let Self::Postgres(Lease::Transaction(_, state)) = self {
+            if error
+                .as_database_error()
+                .is_some_and(|db| matches!(db.code().as_deref(), Some("40001" | "40P01")))
+            {
+                state.restart.store(true, Ordering::Release);
+            }
             state.abort();
         }
         #[cfg(feature = "mysql")]
@@ -656,11 +677,15 @@ impl Conn {
                 .as_database_error()
                 .and_then(|db| db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
                 .is_some_and(|db| db.number() == 1213);
-            if deadlock
-                || (&mut **conn)
-                    .execute(sqlx::raw_sql("SAVEPOINT nuages_sp_0"))
-                    .await
-                    .is_err()
+            if deadlock {
+                state.restart.store(true, Ordering::Release);
+                state.abort();
+                return;
+            }
+            if (&mut **conn)
+                .execute(sqlx::raw_sql("SAVEPOINT nuages_sp_0"))
+                .await
+                .is_err()
                 || (&mut **conn)
                     .execute(sqlx::raw_sql("RELEASE SAVEPOINT nuages_sp_0"))
                     .await

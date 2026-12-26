@@ -19,6 +19,7 @@ use nuages::prelude::*;
 #[cfg(feature = "html")]
 #[path = "permissions.rs"]
 mod permissions;
+mod unique;
 
 async fn run(url: Option<String>) -> Result<()> {
     let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
@@ -46,6 +47,7 @@ async fn run(url: Option<String>) -> Result<()> {
         };
         let app = relations::register(app);
         let app = through::register(app);
+        let app = unique::register(app);
         let app = reports::register(app);
         let app = seek::register(app);
         let app = deadlines::register(app);
@@ -78,6 +80,7 @@ async fn run(url: Option<String>) -> Result<()> {
     nested::exercise(&app, root.path(), engine).await?;
     relations::exercise(&app, root.path()).await?;
     through::exercise(&app).await?;
+    unique::exercise(&app).await?;
     listing::exercise(&app).await?;
     nested_reads::exercise(&app, &directory).await?;
     reports::exercise(&app, engine).await?;

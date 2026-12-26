@@ -10,12 +10,14 @@ pub(super) async fn before(
     step: &Step,
     current: &Catalog,
 ) -> Result<String> {
-    if !matches!(step.target, Target::Move(_)) {
+    if !step.object_checkpoint() {
         return current.hash();
     }
     let (proof, moved) = checkpoint(conn, step, current).await?;
     if moved {
-        return Err(Error::Schema("unexpected table rename before ALTER".into()));
+        return Err(Error::Schema(
+            "unexpected table rename or removal before DDL".into(),
+        ));
     }
     Ok(proof)
 }
@@ -26,7 +28,7 @@ pub(in crate::data::migration::server) async fn checkpoint(
     catalog: &Catalog,
 ) -> Result<(String, bool)> {
     let Target::Move(plan) = &step.target else {
-        return Err(Error::Internal);
+        return super::removal::checkpoint(conn, step, catalog).await;
     };
     let from = &plan.from;
     let to = &step.table;

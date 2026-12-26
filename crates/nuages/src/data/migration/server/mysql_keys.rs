@@ -69,10 +69,19 @@ impl IndexOrigins {
                 self.0.insert(table.clone(), previous);
                 continue;
             }
+            if matches!(step.target, Target::DropTable) {
+                self.0.remove(table);
+                continue;
+            }
             let origins = self.0.entry(table.clone()).or_default();
             let indexes = &mut origins.indexes;
             match &mut step.target {
                 Target::Table(_) => origins.marker.clone_from(&step.marker),
+                Target::DropColumn(column) => {
+                    if let Some(index) = &column.index {
+                        indexes.remove(index);
+                    }
+                }
                 Target::Index(name) | Target::ForeignIndex { index: name, .. } => {
                     // Includes CREATE INDEX and the atomic ALTER adding
                     // both the supporting index and its foreign key.

@@ -389,6 +389,9 @@ impl Form {
         self.fields.iter().filter_map(|i| i.control.widget)
     }
 
+    pub(crate) fn has_required_inputs(&self) -> bool {
+        self.fields.iter().any(|input| input.required)
+    }
     pub(crate) fn accepts(&self, name: &str) -> bool {
         self.fields.iter().any(|i| i.field.name == name)
     }
