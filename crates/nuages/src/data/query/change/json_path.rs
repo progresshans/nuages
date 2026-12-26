@@ -135,7 +135,9 @@ impl Lookup {
                         sql.push(if guarded { " AND " } else { "CASE WHEN " });
                         sql.push("JSON_TYPE(JSON_EXTRACT(");
                         self.input.render(sql, dialect, level, Kind::Document)?;
-                        sql.push(", ").push_bind(path.as_str()).push(")) = 'ARRAY'");
+                        sql.push(", ")
+                            .push_bind(path.as_str())
+                            .push(")) COLLATE utf8mb4_0900_bin = 'ARRAY'");
                         guarded = true;
                     }
                     path.push_str(&format!("[{i}]"));
@@ -160,9 +162,11 @@ impl Lookup {
                     sql.push(")");
                 }
                 Dialect::MySql => {
+                    // JSON_TYPE uses utf8mb4_bin even when the connection
+                    // and bound text use utf8mb4_0900_bin.
                     sql.push("LOWER(JSON_TYPE(");
                     extract(sql, "JSON_EXTRACT(")?;
-                    sql.push("))");
+                    sql.push(")) COLLATE utf8mb4_0900_bin");
                 }
             }
             Ok(())
