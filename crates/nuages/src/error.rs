@@ -74,6 +74,10 @@ pub enum Error {
     Cancelled,
     #[error("temporarily unavailable")]
     Unavailable,
+    #[error("the requested lock is busy")]
+    LockBusy,
+    #[error("the selected database cannot provide this lock mode")]
+    UnsupportedLock,
     #[error("the commit result is unknown; check the operation before retrying")]
     CommitUnknown,
     #[error("storage error")]
@@ -120,6 +124,8 @@ impl Error {
             Self::RateLimited(_) => (429, "rate_limited"),
             Self::CommitUnknown => (500, "commit_unknown"),
             Self::Unavailable => (503, "unavailable"),
+            Self::LockBusy => (409, "lock_busy"),
+            Self::UnsupportedLock => (501, "unsupported_lock_mode"),
             _ => (500, "internal"),
         }
     }
@@ -174,9 +180,16 @@ impl From<sqlx::Error> for Error {
                 Self::Unavailable
             }
             #[cfg(feature = "postgres")]
+            sqlx::Error::Database(e) if e.code().as_deref() == Some("55P03") => Self::LockBusy,
+            #[cfg(feature = "mysql")]
             sqlx::Error::Database(e)
-                if matches!(e.code().as_deref(), Some("55P03" | "40P01" | "40001")) =>
+                if e.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+                    .is_some_and(|v| v.number() == 3572) =>
             {
+                Self::LockBusy
+            }
+            #[cfg(feature = "postgres")]
+            sqlx::Error::Database(e) if matches!(e.code().as_deref(), Some("40P01" | "40001")) => {
                 Self::Unavailable
             }
             #[cfg(feature = "mysql")]

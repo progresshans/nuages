@@ -32,7 +32,7 @@ pub mod mail;
 pub mod tasks;
 #[cfg(feature = "cache")]
 pub use cache::{Cache, CacheKey};
-pub use db::Database;
+pub use db::{Database, LockMode};
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};
 #[cfg(feature = "i18n")]
@@ -82,9 +82,9 @@ pub mod prelude {
     };
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
-        Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, Middleware,
-        PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response, Retry,
-        Rounding, Route, RowAccess, User, UtcDateTime,
+        Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, LockMode,
+        Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response,
+        Retry, Rounding, Route, RowAccess, User, UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
