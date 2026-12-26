@@ -51,7 +51,7 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 | `previous_balance`, `next_balance` | 직전·직후 이동의 수량. 해당 이동이 없으면 `null`이다. |
 | `page`, `has_next` | 현재 페이지 번호와 다음 페이지 유무 |
 
-수량·ID·순번·건수는 정밀도를 유지하는 십진 문자열이다. [윈도 함수](../../docs/MODELS.md#그룹별-순위)는 페이지를 자르기 전에 계산하므로 두 번째 페이지의 첫 행에도 직전 수량과 누계가 이어진다. [HTTP 검사](tests/restock/movements.rs)는 두 상품을 함께 수정하다 실패하는 경우와 21건의 이동 내역, 권한 회수를 확인한다. 저장소 루트에서 실행 중인 엔진을 골라 `./db verify sqlite pg mysql --supply`로 같은 검사를 실행할 수 있다.
+수량·ID·순번·건수는 정밀도를 유지하는 십진 문자열이다. [윈도 함수](../../docs/MODELS.md#윈도와-누적-계산)는 페이지를 자르기 전에 계산하므로 두 번째 페이지의 첫 행에도 직전 수량과 누계가 이어진다. [HTTP 검사](tests/restock/movements.rs)는 두 상품을 함께 수정하다 실패하는 경우와 21건의 이동 내역, 권한 회수를 확인한다. 저장소 루트에서 실행 중인 엔진을 골라 `./db verify sqlite pg mysql --supply`로 같은 검사를 실행할 수 있다.
 
 ## 여러 직원에게 다른 역할 맡기기
 

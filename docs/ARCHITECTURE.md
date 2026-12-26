@@ -230,6 +230,13 @@ OIDC는 OAuth 클라이언트를 내부적으로 공유한다. ID 토큰을 검�
 3. [현지 날짜와 월](../crates/nuages/src/data/calendar.rs)은 시간대 규칙을 앱에서 적용해 양 끝을 결정한다. DB는 저장된 UTC 값과 비교한다. UTC 성분 추출·절삭과 두 값의 차이는 DB에서 처리한다. 정렬 방향과 NULL 위치는 [동일한 정렬 기준](../crates/nuages/src/data/query.rs)으로 유지하며 커서와 다음 행의 조건도 이에 맞춘다.
 4. 조회의 반올림과 [기존 값의 변환](DATABASES.md#p22-기존-열의-범위와-값-변환)은 구분한다. 조회에서 선택한 반올림을 과거 데이터에 자동 적용하지 않는다. 이력에는 원본과 새 대상 열을 명시하고 기존 값이 정확히 표현될 때만 옮긴다.
 
+### P23 조회와 중단 후 재개
+
+- [서브쿼리](../crates/nuages/src/data/query/subqueries.rs)는 조건을 만들 때 부모 열과 안쪽 열의 타입을 확인한다. 실행할 트랜잭션이 안쪽 모델을 포함해 권한과 조직을 검사한다. 관계 경로와 일반 서브쿼리를 구분해, 웹 리소스의 공개 조건에서 등록하지 않은 저장 모델을 읽는 지름길을 만들지 않는다.
+- [선택 열](../crates/nuages/src/data/query/relations/output.rs)은 페이지와 스트림에 같은 타입·별칭·정렬 규칙을 쓴다. 커서는 반환 튜플에 없는 정렬 열도 경계 계산에 필요하면 읽는다. [집합 연산](../crates/nuages/src/data/query/relations/output/sets.rs)은 같은 결과 타입인 입력만 허용하고, 결과에 숨은 기본 키를 더하지 않는다. MySQL은 [8.0.31에 추가된 집합 연산](https://dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-31.html)에 의존하지 않도록 교집합과 차집합을 NULL을 구분하는 동등 비교와 EXISTS로 계산한다.
+- [윈도](../crates/nuages/src/data/query/window/frames.rs)는 구간 안에서 실제 위치와 순위의 동점을 구분한다. 페이지 경계는 윈도 계산 뒤에 적용한다. 앱이 결과를 보관하지 않더라도 DB가 정렬과 윈도 처리에 사용하는 임시 공간은 별도다.
+- [체크포인트](../crates/nuages/src/data/migration/backfill/checkpoint.rs)는 마지막으로 확인한 커밋 뒤의 위치를 로컬에 저장한다. 파일 교체와 DB 커밋은 서로 다른 작업이다. 이전 위치를 다시 읽어도 이미 일치한 값은 바꾸지 않는다. 구버전 쓰기가 끝난 뒤 데이터 전체를 다시 확인해야 필수 열로 전환할 수 있다.
+
 ## 3. 안정성의 다섯 경계
 
 | 경계 | 사용자에게 남는 계약 | 교체할 때 대조할 것 |

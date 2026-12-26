@@ -15,7 +15,7 @@
 | 저장 변경 미리보기 | `nuages migrations make --dry-run` | [다음 파일의 연산](DATABASES.md#기록-전에-변경-내용-미리-보기)을 JSON으로 출력한다. 새 파일이 없으면 `null`이다. |
 | 선언과 이력 비교 | `nuages migrations check` | [로컬 이력과 저장 선언](DATABASES.md#선언과-이력의-차이만-확인하기)이 다르면 실패한다. DB의 설치 상태는 확인하지 않는다. |
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
-| 온라인 데이터 이전 | `nuages migrations backfill plan`, `step`, `status` | [선택 열 복사](DATABASES.md#온라인-구간별-복사와-대사)와 [두 열의 합·곱](DATABASES.md#두-열로-금액-계산하기)을 구간별로 적용한 뒤 대사한다. |
+| 온라인 데이터 이전 | `nuages migrations backfill plan`, `step`, [`resume`](DATABASES.md#체크포인트로-구간-복사-재개하기), `status` | [선택 열 복사](DATABASES.md#온라인-구간별-복사와-대사)와 [두 열의 합·곱](DATABASES.md#두-열로-금액-계산하기)을 구간별로 적용한 뒤 대사한다. |
 | 앱의 데이터 이전 | `nuages migrations make --dry-run --data library.split_publishers 1` | [이름·버전과 과거 입력 모델](DATABASES.md#과거-모델로-데이터-옮기기)을 검토한다. 저장 정의를 기록한 뒤 `--dry-run`을 빼고 별도 이력 파일을 만든다. |
 | 분기한 이력 | `nuages migrations merge ../other/migrations` | [독립적인 추가](DATABASES.md#분기한-추가-이력-병합) 또는 [키·검사식 변경 한 파일](DATABASES.md#분기한-제약-변경-병합)을 검토한다. `--write`로 누락된 작업만 새 파일에 기록한다. |
 | 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL과 등록된 데이터 이전 순서를 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
@@ -578,6 +578,17 @@ view.template("recent.html", serde_json::json!({
 ### 저장 모델이 필요 없는 폼
 
 [독립 폼](MODELS.md#모델-없는-입력-폼)은 `FormView`에 페이지와 JSON 주소를 붙여 한 핸들러로 처리한다. 새 테이블을 만들 필요가 없다. `Form::schema()`를 통해 JSON 요청 명세를 만들고, 반환할 필드는 핸들러가 출력 명세와 함께 명시한다. HTML을 사용하지 않는 앱은 `.api(...)`만 지정하거나 `App::api_only()`로 모든 페이지를 닫을 수 있다.
+
+### 재고 이동과 입장 여부
+
+| 사용 사례 | 요청과 동작 |
+| --- | --- |
+| [Supply 재고 이동](../examples/supply/README.md#상품별-재고-이동-읽기) | `GET /api/inventory/{id}/movements/?page=2`에서 현재 수량과 이동 20건을 조회한다. 담당자의 조회 권한을 확인하고 한 스냅샷에서 구간 누계와 직전·직후 수량까지 읽는다. |
+| [Agenda 접수대](../examples/agenda/README.md#접수대에서-다음-발표-찾기) | `GET /api/events/{event}/talks/?track=main&admitted=false`는 해당 트랙에서 입장 기록이 없는 발표만 반환한다. `true`는 한 번 이상 입장한 발표, 생략하면 전체 발표다. 다음 요청은 응답의 `next`를 사용한다. |
+
+[Supply 수량 변경](../examples/supply/src/inventory/movements.rs)은 `on_update`에서 `view.previous().integer("on_hand")?`와 `view.input().integer("on_hand")?`를 비교한다. `previous()`는 잠근 행에서 읽고, 입력에 바인딩되고 읽을 수 있는 일반 열만 입력에 사용한 이름으로 제공한다. 생성할 때는 비어 있다. 생략한 값, 참조, 쓰기 전용 열과 폼의 추가 입력은 제외한다. 저장 실패 시 먼저 기록한 이동도 같은 트랜잭션에서 롤백한다.
+
+[Agenda 발표 목록](../examples/agenda/src/talks.rs)은 현재 행사와 발표를 비교하는 EXISTS로 입장 여부를 판단한다. 배지가 여러 개여도 발표당 한 행만 반환한다. 요청마다 권한과 필터를 적용하고 [선택 열 커서](MODELS.md#선택-열-스트리밍과-커서)로 다음 위치를 확인한다.
 
 ### 직원용 보고서와 입장 처리
 

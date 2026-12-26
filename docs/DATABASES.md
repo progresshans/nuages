@@ -643,21 +643,45 @@ project.migrations().make_with(&[
 [Backfill](../crates/nuages/src/data/migration/backfill.rs)은 등록된 모델의 기존 필수 일반 정수 열을 같은 행의 선택 정수 또는 십진 문자열 열에 복사한다. 새 필수 열을 한 번에 추가하는 `Upgrade::copy`와 용도가 다르다. 정수와 UUID 키 모두 지원한다. 정수 범위 축소, 길이 20 미만의 문자열 대상, 키·참조·고유 열과 선택 원본은 받지 않는다.
 
 1. 별도 이력으로 선택 열을 설치한다. 기존 읽기는 원본을 사용하고 새 쓰기는 두 열을 함께 저장하도록 앱을 배포한다. 아직 두 열을 함께 쓰지 않는 구버전 요청은 전환 전에 종료한다.
-2. 아래 `plan`으로 설치할 이력의 끝 지문, 모델, 필드와 변환 규칙에 묶인 계획을 얻는다. 이 명령만 DB 연결 없이 실행된다. `status`와 `step`은 실제 설치 이력과 구조를 확인한다.
-3. `step`마다 호출자가 정한 수의 행을 기본 키 순서로 읽고 NULL인 대상만 채운다. 성공한 결과의 `next`와 계획 지문을 함께 저장한다. 다음 호출의 `--after`는 직전 키를 제외한다. 중단됐거나 커밋 결과가 불명확하면 `status`로 확인하고 마지막으로 확인한 위치부터 재시도한다. 위치를 잃어도 처음부터 다시 순회할 수 있다.
-4. `next`가 null이어도 전환 전에 `status`에서 `complete`를 확인한다. 마지막 구간이 꽉 차면 한 번 더 호출해야 종료를 확인할 수 있다. 지나간 키보다 작은 UUID로 뒤늦게 추가한 행도 전체 대사에 포함된다. 값이 다르면 해당 구간이 롤백되며 원래 행 키를 알려 준다. 원인을 확인하고 일치시키기 전에는 읽기를 바꾸지 않는다.
+2. 아래 `plan`으로 설치할 이력의 끝 지문, 모델, 필드와 변환 규칙에 묶인 계획을 얻는다. 이 명령만 DB 연결 없이 실행된다. `status`·`step`·`resume`은 실제 설치 이력과 구조를 확인한다.
+3. 위치를 직접 관리하면 `step`을, [이름을 붙여 자동으로 저장](#체크포인트로-구간-복사-재개하기)하면 `resume`을 쓴다. 한 번에 지정한 수 이하의 행을 기본 키 순으로 읽고 NULL인 대상만 채운다. `step`을 쓸 때는 성공한 결과의 `next`와 계획 지문을 함께 저장한다. 다음 호출의 `--after`는 직전 키를 제외한다. 중단됐거나 커밋 결과가 불명확하면 `status`로 확인하고 마지막으로 확인한 위치부터 재시도한다. 위치를 잃어도 처음부터 다시 순회할 수 있다.
+4. `next`가 null이어도 전환 전에 `status`에서 `complete`를 확인한다. 마지막 구간이 꽉 차면 한 번 더 호출해야 종료를 확인할 수 있다. 지나간 키보다 작은 UUID로 뒤늦게 추가한 행도 전체 대사에 포함된다. 처리 중인 구간에서 불일치를 찾으면 그 구간을 롤백하고 행 키를 알려 준다. 전체 대사에서 나중에 발견한 불일치는 이미 커밋된 구간에 영향을 주지 않는다. 원인을 확인하고 일치시키기 전에는 읽기를 바꾸지 않는다.
 5. 최종 대사가 끝나면 읽기를 전환한다. 복귀 가능 기간에는 원본 열과 이중 쓰기를 유지한다. 필수 제약 적용이나 이전 열 정리는 별도 단계다.
 
 ```sh
-nuages migrations backfill plan orders.Price amount decimal_text
-nuages migrations backfill status orders.Price amount decimal_text
-nuages migrations backfill step orders.Price amount decimal_text --plan "$PLAN" --limit 500
-nuages migrations backfill step orders.Price amount decimal_text --plan "$PLAN" --limit 500 --after "$NEXT"
+nuages migrations backfill plan online.Price amount decimal_text
+nuages migrations backfill status online.Price amount decimal_text
+nuages migrations backfill step online.Price amount decimal_text --plan "$PLAN" --limit 500
+nuages migrations backfill step online.Price amount decimal_text --plan "$PLAN" --limit 500 --after "$NEXT"
 ```
 
 `PLAN`은 계획의 `plan`, `NEXT`는 직전 단계의 `next` 값이다. 500은 운영자가 선택한 예시다. 크기가 큰 구간은 DB 매개변수 한도에 맞춰 여러 문장으로 나뉘며 한 트랜잭션에서 처리한다. SQLite는 구간별 단일 쓰기 잠금을 사용한다. PostgreSQL은 스키마 변경과 겹치지 않도록 마이그레이션 잠금을 공유한다. MySQL은 전용 세션에서 스키마 잠금을 획득한 뒤 구간을 시작하고 그 연결을 폐기한다. 서비스의 일반 쓰기는 같은 행의 잠금 때문에 대기할 수 있다.
 
 **운영 전용 작업**이다. 모든 조직을 대상으로 실행하며 HTTP 권한, 버전 증가, 감사와 알림을 호출하지 않는다. 리소스·감사 모델에서는 앱의 읽기·입력 스키마에 드러나지 않는 대상만 허용한다. 자체 권한·화면도 복사 중인 대상에 의존하지 않도록 한다. 앱 코드에서는 `Backfill::copy::<Price>("amount", "decimal_text")`로 선언해 `project.backfill`, `backfill_step`, `backfill_status`를 사용한다. [구간 중단·동시 처리·값 손실 방지 검사](../crates/nuages/src/data/migration/backfill/tests.rs)
+
+#### 체크포인트로 구간 복사 재개하기
+
+[`resume`](../crates/nuages/src/data/migration/backfill/checkpoint.rs)은 한 번 호출할 때 최대 한 구간을 처리한다. 같은 작업을 이어 갈 때는 계획 지문(`PLAN`)과 체크포인트 이름(`price-text`)을 각각 유지한다. `--after`는 `step`에서만 받는다. `--sum`과 `--product`도 같은 방식으로 재개할 수 있다.
+
+```sh
+nuages migrations backfill resume online.Price amount decimal_text \
+  --plan "$PLAN" --checkpoint price-text --limit 500
+nuages migrations backfill status online.Price amount decimal_text
+```
+
+```rust
+let plan = project.backfill(&Backfill::copy::<Price>("amount", "decimal_text"))?;
+let batch = project.backfill_resume(&plan, "price-text", 500).await?;
+let ready = batch.is_complete();
+```
+
+- `BackfillResume`의 `pass`는 1부터 시작하는 순회 번호다. `batch.step.scanned`와 `batch.step.filled`는 이번에 확인한 행과 실제로 채운 행 수다. CLI는 `pass`, `scanned`, `filled`, `next`, `complete`를 출력한다. 한 구간을 끝냈더라도 전체 대사 전에는 `complete`가 거짓이다.
+- 순회가 끝나면 `batch.progress`에 전체 대사 결과(`BackfillProgress`)가 들어간다. 중간에도 `project.backfill_progress(&plan).await?` 또는 `status`로 같은 정보를 얻는다. 한 번의 전체 조회에서 `total`을 일치한 행(`matched`), 대상이 NULL인 행(`pending`), 값이 다른 행(`mismatched`)으로 나눈다. 앱이 미리 채운 값도 원본에서 계산한 값과 같으면 `matched`에 포함된다. `first_mismatch`는 처음 어긋난 기본 키다.
+- 순회 종료 후 다시 호출하면 현재 데이터를 재확인한다. 누락만 있으면 다음 순회를 처음부터 시작해 앞쪽에 늦게 들어온 UUID도 찾는다. 충돌이 있으면 기존 값을 보존하고 운영자가 대조할 키를 반환한다. 누락과 충돌이 모두 없으면 새 구간을 쓰지 않는다.
+
+체크포인트 이름은 영문자나 숫자로 시작하고 이후에는 영문자·숫자와 `_`·`-`·`.`을 허용한다. 신뢰할 수 있는 영속 디렉터리 `.local/backfills/`에 이름별로 `.json`과 `.lock`을 둔다. 같은 파일시스템에서 같은 이름이 사용 중이면 대기하지 않고 실패한다. 별도 호스트의 독립된 디렉터리까지 조율하지는 않는다. 구간을 커밋한 뒤 임시 파일로 위치를 저장하고 원자적으로 교체한다. [중단 후 복구 절차](RECOVERY.md#p23-구간-복사-중단과-재개)
+
+파일에는 형식 버전, 계획 지문, [DB 위치 지문](../crates/nuages/src/db/connection.rs), 순회 번호와 다음 호출의 기준 키가 들어간다. SQLite는 실제 파일 경로를, 서버는 엔진·호스트·포트와 URL에서 해석한 DB 이름을 사용한다. PostgreSQL에서는 URL에 포트가 없을 때 `PGPORT`를 반영하고 별도 TCP 주소인 `PGHOSTADDR`도 구분한다. 자격 증명과 인증서 경로는 저장하지 않는다. 계획이나 위치가 바뀌면 새로 검토하고 다른 이름을 사용한다. **같은 위치에 복원한 다른 DB**는 위치 지문만으로 구분할 수 없으므로 복원 후에는 대상과 데이터를 다시 확인한다.
 
 #### 두 열로 금액 계산하기
 
@@ -683,7 +707,7 @@ project.migrations().make_with(&[
 ])?;
 ```
 
-- 구간 복사는 **선택 열이 있는 버전**의 전체 이력을 기준으로 실행한다. 필수 전환 파일은 다음 버전에 준비한다. 모든 쓰기 경로가 값을 제공하고 마지막 대사가 완료되면 쓰기를 잠깐 중지하고 새 이력의 `plan`과 `apply`를 실행한다.
+- 구간 복사는 **선택 열이 있는 버전**의 전체 이력을 기준으로 실행한다. 필수 전환 파일은 다음 버전에 준비한다. 웹·워커·관리 명령 모두 이중 쓰기로 바꾸고 구버전 쓰기를 종료한다. 쓰기를 잠깐 멈춘 상태에서 기존 버전으로 최종 `backfill status`를 확인한다. `complete`가 참이면 새 버전의 `migrations plan`과 `migrations apply`로 필수 제약을 설치한다. 새 제약이 적용된 뒤에는 대상을 생략하는 구버전으로 돌아갈 수 없다.
 - 기존 행의 NULL은 기본값이 있어도 자동 채우지 않는다. 오류에 표시된 정수 또는 UUID 키부터 수정하고 재시도한다. MySQL에서 중간까지 적용됐다면 `status`를 확인하고 해당 단계의 데이터부터 정리한다. 이전 이력에 묶인 구간 계획을 강제로 재사용하지 않는다.
 - [일반 값 열의 NULL 허용 변경](#기존-열의-규칙-변경)은 기존 하한·길이·기본값을 유지한다. 직접 관련된 인덱스·고유 제약·모델 검사식이 있으면 전환을 분리한다. 키·참조·버전 열은 대상에서 제외한다.
 - 다시 NULL을 허용할 때도 모델을 바꾸고 같은 작업으로 새 전방 이력을 만든다. 이 v3 이력은 자동 역적용할 수 없다. 앱과 DB의 호환성을 먼저 확인한다.
