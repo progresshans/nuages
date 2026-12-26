@@ -21,6 +21,8 @@ def plan(paths):
         targets.append(("nuages", "storage", ("query_flow::on_local_sqlite", "resource_reads::")))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))
+    if touches("examples/books/"):
+        targets.append(("books", "library", ()))
     if touches("examples/shop/"):
         targets.append(("shop", "commerce", ("shop_on_project_sqlite",)))
     if touches("examples/agenda/"):

@@ -16,6 +16,8 @@
 | 이력·작업 저장 형식 | `migrations check`는 파일만 읽는다. 모듈 DDL이 바뀌면 `./db verify sqlite pg mysql --migrations=modules`로 해당 전환만 고른다. 같은 대상에서 작업 조회도 바뀌면 `--tasks`를 함께 넘긴다. |
 | 자동·직접 저장과 캐시 | `./db verify sqlite pg mysql --cache`는 조직별 무효화를 확인한다. 앱 연결을 바꾸면 `cargo test --locked -p supply --features report-cache --test restock`으로 해당 화면을 본다. |
 | 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 [변경한 기능](LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)만 `./db verify mysql --migrations=keys`처럼 선택 |
+| 기존 서재와 출판사 | `cargo test --locked -p books --test library` 또는 `./db verify sqlite pg mysql --books`로 기존 서재의 이름·소유자·공개 범위와 출판사 연결을 확인한다. |
+| 과거 모델 데이터 이전 | `./db verify sqlite pg mysql --migrations=data`로 버전 고정, 여러 모델의 변경, 오류 후 재시도와 명시한 역변환을 확인한다. |
 | 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
 | 게시 권한과 트랜잭션 | `cargo test --locked -p board --test flows policy::` |
 | 화면 또는 업로드 | `cargo test --locked -p board --test flows html::` 또는 필터 `covers::` |
@@ -255,7 +257,7 @@ PR의 Linux 실행기 하나에서 선택한 SQLite 검사만 실행한다. 실�
 | Markdown만 변경 | PR의 변경 줄 공백 검사, 제품 빌드 생략 | 바꾼 링크와 사용 예 |
 | Rust와 도구 | 포맷, 바뀐 영역의 대상만 한 번의 Cargo 호출로 준비 | 변경 이유별 별도 환경 또는 재현 |
 | 저장과 조회 | SQLite의 로컬 조회 및 리소스 읽기, 이력 변경 시 마이그레이션 단위 검사 | PostgreSQL·MySQL의 SQL과 복구, 실제 중단이 중요한 경우만 별도 실험 |
-| 소비 앱 | Board·Shop·Agenda·Supply 또는 CLI에서 관련된 대표 경로 | 업무 조합과 실제 HTTP가 변경된 부분 |
+| 소비 앱 | Board·Shop·Books·Agenda·Supply 또는 CLI에서 관련된 대표 경로 | 업무 조합과 실제 HTTP가 변경된 부분 |
 | React | Node 내장 테스트, Rust 변경이 없으면 Cargo 생략 | 해당 계약 또는 화면 동작 |
 
 독립 PR을 병합하는 동안 이벤트에 적힌 기준 커밋과 GitHub가 실제로 만든 임시 머지의 기준이 달라질 수 있다. CI는 임시 머지와 두 부모만 가져오고 첫 부모인 `HEAD^1`과 비교한다. 다른 PR이 추가한 변경까지 중복 검사하거나 이전 기준을 찾기 위해 전체 이력을 받을 필요가 없다.
