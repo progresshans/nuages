@@ -47,5 +47,5 @@ fn build(share_report: bool) -> App {
             })
             .paged(),
         );
-    desk_kit::install(app)
+    desk_kit::install(inventory::movements::register(app))
 }

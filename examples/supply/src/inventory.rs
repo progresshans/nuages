@@ -1,6 +1,8 @@
 use super::manager;
 use nuages::prelude::*;
 
+pub(super) mod movements;
+
 pub(super) const STOCK: &str = "inventory.items";
 
 #[derive(Model)]
@@ -136,6 +138,7 @@ pub(super) fn stock() -> Resource<Product> {
             }
         })
         .api("/api/inventory/")
+        .on_update(movements::record)
         .search(Product::NAME)
         .search(Product::SKU)
         .filter_by(Product::ON_HAND)

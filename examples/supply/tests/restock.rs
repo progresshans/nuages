@@ -1,3 +1,7 @@
+#[path = "../../../crates/nuages/tests/support/isolated.rs"]
+mod isolated;
+#[path = "restock/movements.rs"]
+mod movements;
 #[path = "restock/rename.rs"]
 mod rename;
 
