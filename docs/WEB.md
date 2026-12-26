@@ -342,6 +342,21 @@ app.cors("http://127.0.0.1:5173", &["session", "count"], &[])
 
 [게시글 표시 방식](../crates/nuages/src/resource/presentation.rs)은 `.article_layout()`을 선택한 리소스에만 적용된다. Board의 `publish` 동작은 기존 게시 승인 문구와 `published` 결과를 유지한다. 일반 모델에서 필드 이름이 비슷하다는 이유로 게시 작업을 등록하지 않는다. 템플릿에 제공하는 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`과 같은 이름의 데이터 열은 일반 필드 값으로 표시할 수 있지만 그 값 자체를 폼 제출 주소로 해석하지 않는다.
 
+### 여러 모델을 묶는 관리 홈
+
+```rust
+let app = App::new("Library")
+    .accounts(Accounts::username())
+    .admin_site("/admin/")
+    .mount(Resource::<Book>::new().admin(
+        Admin::at("/admin/books/").group("Catalog").label("Books"),
+    ));
+```
+
+`admin_site`는 등록된 관리자 목록을 모은다. 먼저 리소스를 등록해도 된다. `Admin::group`을 생략하면 리소스 네임스페이스로 분류한다. 현재 계정이 들어갈 수 있는 관리자와 그 관리자의 부가 페이지를 표시하고 생성 권한이 있어야 추가 링크가 나타난다. 목록, 상세, 변경 경로는 요청마다 권한을 확인한다. 기존 URL은 자동으로 덮어쓰지 않으며 API 전용 구성은 홈을 등록하지 않는다.
+
+조직이 필요한 앱은 `.admin_site_for::<Office>("/review/{org}/")`로 해당 조직의 관리자만 모을 수 있다. 각 리소스의 실제 회원과 역할을 확인한 뒤 같은 조직 키를 모든 링크에 유지한다. 다른 조직이나 전역 관리자를 한 화면에 섞지 않는다. 일반 앱에는 조직 등록이 필요 없다. [관리 홈 구현](../crates/nuages/src/resource/site.rs) · [조직 예제](../crates/nuages/tests/storage/organization_routes.rs)
+
 ### P12 조직별 관리자
 
 일반 리소스의 `search`는 마지막 설정을 쓴다. 관리 화면은 검색·필터·정렬 열과 여러 작업을 따로 지정한다. [회원 자격을 등록한 자동 리소스](SECURITY.md#조직별-자동-리소스)와 [별도 주문 서비스](SECURITY.md#조직과-주문) 양쪽에서 조직을 선택할 수 있다.

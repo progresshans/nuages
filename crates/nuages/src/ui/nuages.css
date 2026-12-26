@@ -398,3 +398,9 @@ label small { margin-left: .45rem; }
   .bulk .button { width: 100%; }
   .reader header { padding-block: 1.7rem; }
 }
+
+.admin-group { margin-block: 2rem; }
+.admin-group h2 { font-size: 1.2rem; }
+.admin-group ul { list-style: none; padding: 0; border-top: 2px solid currentColor; }
+.admin-group li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: 1rem 0; border-bottom: 1px solid var(--line, #d4dbe4); }
+.admin-group li > a { overflow-wrap: anywhere; }

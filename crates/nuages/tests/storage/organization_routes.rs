@@ -224,7 +224,7 @@ async fn reverse(ctx: Context) -> Result<Response> {
 
 pub(super) fn register(app: App) -> App {
     #[cfg(feature = "html")]
-    let app = admin_listing::register(app);
+    let app = admin_listing::register(app).admin_site_for::<Office>("/review/{org}/");
     let resource = stories()
         .api(API)
         .search(Story::TITLE)
@@ -588,6 +588,26 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     guest.get(&format!("/brief/{b}/")).await?.expect_status(401);
     let mut user = login(app, EDITOR, &password).await?;
     let mut peer = login(app, "district_peer", &password).await?;
+    #[cfg(feature = "html")]
+    {
+        let home = format!("/review/{a}/");
+        let reply = user.get(&home).await?.expect_status(200);
+        let links = reply.text()?.replace("&#x2f;", "/");
+        assert!(links.contains(&format!("{home}stories/")));
+        assert!(links.contains(&format!("{home}stories/pages/brief/")));
+        assert!(!links.contains(&b.to_string()));
+        peer.get(&format!("/review/{b}/")).await?.expect_status(403);
+        user.get("/review/1/").await?.expect_status(404);
+        let desk = user
+            .get(&format!("{home}stories/"))
+            .await?
+            .expect_status(200);
+        assert!(
+            desk.text()?
+                .replace("&#x2f;", "/")
+                .contains(&format!("href=\"{home}\""))
+        );
+    }
     // A manager of B without staff status must not enter the handler either.
     #[cfg(feature = "html")]
     peer.get(&format!("/review/{b}/stories/pages/brief/"))
