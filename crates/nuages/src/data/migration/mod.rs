@@ -7,6 +7,7 @@ mod defaults;
 mod foreign;
 mod keys;
 mod merge;
+mod preflight;
 mod schema;
 mod units;
 mod upgrade;
@@ -230,9 +231,7 @@ impl Migrations {
     fn ready(&self) -> Result<History> {
         let (history, _, steps) = self.pending()?;
         if !steps.is_empty() {
-            return Err(Error::Schema(
-                "unrecorded model changes, run migrations make first".into(),
-            ));
+            return Err(preflight::unrecorded(&history, &steps));
         }
         Ok(history)
     }

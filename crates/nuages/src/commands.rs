@@ -14,6 +14,7 @@ Run with cargo run -- <command> in the project root.
   app [<command> [arguments]]     List or run application commands.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
+  migrations check       Compare declarations with migration files without opening a database
   migrations make | plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
   migrations merge <incoming-migrations> [--write]
@@ -289,7 +290,10 @@ pub(crate) fn run(app: App) -> Result<()> {
             }
         }
         ["migrations", "plan", "--reverse"]
-        | ["migrations", "plan" | "apply" | "revert" | "status"] => {
+        | [
+            "migrations",
+            "check" | "plan" | "apply" | "revert" | "status",
+        ] => {
             let command = if args.len() == 3 {
                 "plan-reverse"
             } else {

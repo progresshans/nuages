@@ -826,6 +826,8 @@ impl Project {
         }
     }
 
+    /// Check declarations only. Use [Migrations::check_history] to also
+    /// compare storage declarations with the migration files on disk.
     pub fn check(&self) -> Result<()> {
         self.migrations.validate()
     }
@@ -965,6 +967,12 @@ impl Project {
     }
 
     pub async fn migration_command(&self, name: &str) -> Result<String> {
+        if name == "check" {
+            self.migrations.check_history()?;
+            return Ok(
+                "Storage declarations match migration files. Database not inspected.".into(),
+            );
+        }
         if name == "make" {
             return Ok(self
                 .migrations

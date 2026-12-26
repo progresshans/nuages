@@ -56,3 +56,41 @@ fn p0_history_accepts_portable_followups_without_rewriting_the_predecessor() -> 
     assert_eq!(history.entries[1].0.operations.len(), 2);
     Ok(())
 }
+
+#[test]
+fn history_check_reports_unrecorded_storage_and_preserves_the_original_chain() -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path().join("migrations");
+    Migrations::new(&dir).check_history()?;
+    assert!(!dir.exists());
+
+    fs::create_dir(&dir)?;
+    legacy(&dir)?;
+    let first = dir.join("000001.json");
+    let bytes = fs::read(&first)?;
+    Migrations::new(&dir).model::<Tag>().check_history()?;
+
+    let next = Migrations::new(&dir)
+        .model::<Extended>()
+        .module("notices", "CREATE TABLE notices (id INTEGER PRIMARY KEY);");
+    next.validate()?;
+    let drift = next.check_history().unwrap_err().to_string();
+    for name in ["catalog.Tag.slug", "catalog.Tag.note", "notices"] {
+        assert!(drift.contains(name), "{drift}");
+    }
+    assert!(!drift.contains("CREATE TABLE"));
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    assert_eq!(fs::read(&first)?, bytes);
+
+    let second = next.make()?.unwrap();
+    let recorded = fs::read(&second)?;
+    next.check_history()?;
+    // A predecessor edited only in whitespace still invalidates the chain.
+    let mut changed = bytes;
+    changed.push(b'\n');
+    fs::write(&first, &changed)?;
+    assert!(next.check_history().is_err());
+    assert_eq!(fs::read(&first)?, changed);
+    assert_eq!(fs::read(&second)?, recorded);
+    Ok(())
+}
