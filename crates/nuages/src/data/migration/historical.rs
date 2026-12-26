@@ -1,5 +1,7 @@
 //! Historical data work uses the exact storage snapshot and transaction of
 //! the migration. There is no application-model registry or pool here.
+mod convert;
+pub(super) use convert::Conversion;
 mod values;
 pub use values::{HistoricalRow, HistoricalValue};
 

@@ -20,6 +20,8 @@ pub(super) enum Change {
         name: String,
         version: u32,
         models: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversion: Option<super::historical::Conversion>,
         source_hash: Option<String>,
         reversible: bool,
     },

@@ -1,5 +1,6 @@
 //! A versioned, application-owned data change. Files describe a registered
 //! program and its inputs. They never contain executable code or arbitrary SQL.
+use super::historical::Conversion;
 use super::{Change, Historical, History, Migration, MigrationPreview, Migrations, Schema};
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -19,8 +20,14 @@ pub struct DataMigration {
     version: u32,
     pub(super) models: Vec<String>,
     source_hash: Option<String>,
-    forward: DataStep,
+    forward: Program,
     backward: Option<DataStep>,
+}
+
+#[derive(Clone)]
+enum Program {
+    Handler(DataStep),
+    Convert(Conversion),
 }
 
 impl DataMigration {
@@ -34,7 +41,33 @@ impl DataMigration {
             version,
             models,
             source_hash: None,
-            forward,
+            forward: Program::Handler(forward),
+            backward: None,
+        }
+    }
+
+    /// Convert a stored scalar to a separate nullable column in the same
+    /// historical model. Keep writers stopped. The source is never removed.
+    /// Matching values are left alone and conflicting values abort the step.
+    ///
+    /// Text uses the model parsers and formatters. Integers and decimals
+    /// convert by numerical value, rejecting rounding, range errors and NULL
+    /// replacement. Date and timestamp conversions require UTC midnight.
+    /// Use a separate schema step to require values after the conversion.
+    ///
+    /// The database plan checks the first pending conversion without writing.
+    /// Application callbacks do not run during planning. As with [Self::new],
+    /// provide [Self::reverse] explicitly if the operation is reversible.
+    pub fn convert(name: &str, version: u32, model: &str, from: &str, to: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            version,
+            models: vec![model.to_owned()],
+            source_hash: None,
+            forward: Program::Convert(Conversion {
+                from: from.to_owned(),
+                to: to.to_owned(),
+            }),
             backward: None,
         }
     }
@@ -61,12 +94,22 @@ impl DataMigration {
             name: self.name.clone(),
             version: self.version,
             models: self.models.clone(),
+            conversion: match &self.forward {
+                Program::Handler(_) => None,
+                Program::Convert(columns) => Some(columns.clone()),
+            },
             source_hash: self.source_hash.clone(),
             reversible: self.reversible(),
         }
     }
 
     pub(super) fn preview(&self, reverse: bool) -> String {
+        if !reverse && let Program::Convert(pair) = &self.forward {
+            return format!(
+                "-- Convert {} v{} on {} from {} to {} without replacing existing values. Stop writers first.\n",
+                self.name, self.version, self.models[0], pair.from, pair.to
+            );
+        }
         let action = if reverse { "Reverse" } else { "Run" };
         format!(
             "-- {action} data migration {} v{} using historical models {}. Stop writers first.\n",
@@ -76,18 +119,27 @@ impl DataMigration {
         )
     }
 
-    pub(super) async fn run(&self, db: Historical<'_>, reverse: bool) -> Result<()> {
-        let step = if reverse {
-            self.backward.ok_or_else(|| {
+    pub(super) async fn check_rows(&self, mut db: Historical<'_>) -> Result<()> {
+        if let Program::Convert(pair) = &self.forward {
+            pair.scan(&mut db, &self.models[0], false).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn run(&self, mut db: Historical<'_>, reverse: bool) -> Result<()> {
+        if reverse {
+            let step = self.backward.ok_or_else(|| {
                 Error::Schema(format!(
                     "data migration {} v{} is irreversible",
                     self.name, self.version
                 ))
-            })?
-        } else {
-            self.forward
-        };
-        step(db).await
+            })?;
+            return step(db).await;
+        }
+        match &self.forward {
+            Program::Handler(step) => step(db).await,
+            Program::Convert(pair) => pair.scan(&mut db, &self.models[0], true).await,
+        }
     }
 
     fn check_inputs(&self, schema: &Schema) -> Result<()> {
@@ -98,6 +150,9 @@ impl DataMigration {
                     self.name, self.version
                 )));
             }
+        }
+        if let Program::Convert(pair) = &self.forward {
+            pair.validate(&schema.models[&self.models[0]])?;
         }
         Ok(())
     }

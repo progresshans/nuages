@@ -154,18 +154,28 @@ impl<const P: u8, const S: u8> FromStr for Decimal<P, S> {
 
 impl<const P: u8, const S: u8> fmt::Display for Decimal<P, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&Scaled(self.0, S), f)
+    }
+}
+
+// Historical snapshots carry the scale at runtime. Render their values with
+// the same exact sign handling and trailing zeroes as today's typed models.
+pub(super) struct Scaled(pub(super) i64, pub(super) u8);
+
+impl fmt::Display for Scaled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let magnitude = self.0.unsigned_abs();
-        let divisor = 10_u64.pow(u32::from(S));
+        let divisor = 10_u64.pow(u32::from(self.1));
         if self.0 < 0 {
             f.write_str("-")?;
         }
         write!(f, "{}", magnitude / divisor)?;
-        if S > 0 {
+        if self.1 > 0 {
             write!(
                 f,
                 ".{:0width$}",
                 magnitude % divisor,
-                width = usize::from(S)
+                width = usize::from(self.1)
             )?;
         }
         Ok(())
