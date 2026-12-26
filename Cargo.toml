@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nuages", "crates/nuages-derive", "crates/nuages-cli", "examples/board", "examples/shop", "examples/agenda"]
+members = ["crates/nuages", "crates/nuages-derive", "crates/nuages-cli", "examples/board", "examples/shop", "examples/agenda", "examples/supply"]
 resolver = "3"
 
 [workspace.package]
