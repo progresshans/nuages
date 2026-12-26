@@ -171,7 +171,10 @@ async fn exercise(database: Option<String>) -> Result<()> {
     app.auth()?
         .set_membership(reader.id(), "viewers", false)
         .await?;
-    staff.get(HISTORY).await?.expect_status(403);
+    // A grant change revokes the old session. A fresh session still lacks
+    // the inventory permission even though the account remains staff.
+    staff.get(HISTORY).await?.expect_status(401);
+    reader.login().await?.get(HISTORY).await?.expect_status(403);
     // Even an authorized deletion cannot orphan existing history.
     for action in ["view", "delete"] {
         app.auth()?
