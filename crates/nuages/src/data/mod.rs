@@ -13,7 +13,9 @@ mod transaction;
 mod types;
 
 mod selectors;
+mod sql;
 pub(crate) use selectors::column_selectors;
+pub use sql::{ReadSql, SqlParam, SqlRow};
 
 #[doc(hidden)]
 pub use crate::error::Result;
