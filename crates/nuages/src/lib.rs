@@ -47,6 +47,7 @@ pub use attachments::{AttachedFile, Attachment, AttachmentRef, FileStorage};
 mod assets;
 mod client;
 mod commands;
+pub use commands::AppModule;
 pub mod data;
 mod operations;
 pub use operations::{ActivitySnapshot, Metrics, Snapshot};
@@ -68,6 +69,7 @@ pub use resource::{
 };
 pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response};
 pub mod prelude {
+    pub use crate::AppModule;
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::OnConflict;
     pub use crate::data::{
