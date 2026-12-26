@@ -9,6 +9,8 @@ use std::time::Duration;
 /// Keep the callback free of external effects. Record durable work in the
 /// same transaction or use [Transaction::after_commit] for local work.
 /// Pool failures, timeouts, user conflicts and COMMIT errors are final.
+/// In a Send HTTP handler use an `async move |cmd| { ... }` closure that
+/// owns the input and borrows it on each attempt.
 #[derive(Debug, Clone)]
 pub struct Retry {
     retries: u32,
@@ -38,14 +40,19 @@ impl Retry {
         self
     }
 
-    async fn run<Owner, T>(
+    async fn run<Owner, T, B, C, R>(
         &self,
-        begin: impl AsyncFn() -> Result<Owner>,
+        begin: impl Fn() -> B,
         transaction: fn(&mut Owner) -> &mut Transaction,
         mut work: impl AsyncFnMut(&mut Owner) -> Result<T>,
-        commit: impl AsyncFn(Owner) -> Result<()>,
-        rollback: impl AsyncFn(Owner) -> Result<()>,
-    ) -> Result<T> {
+        commit: impl FnOnce(Owner) -> C,
+        rollback: impl Fn(Owner) -> R,
+    ) -> Result<T>
+    where
+        B: Future<Output = Result<Owner>>,
+        C: Future<Output = Result<()>>,
+        R: Future<Output = Result<()>>,
+    {
         let mut remaining = self.retries;
         loop {
             let mut owner = begin().await?;
@@ -98,10 +105,9 @@ impl Application {
     ) -> Result<T> {
         policy
             .run(
-                async || {
+                || {
                     self.state
                         .transaction_for(TxMode::Write, policy.deadline.as_ref())
-                        .await
                 },
                 |tx| tx,
                 work,
@@ -121,10 +127,7 @@ impl Application {
         let user = user.into();
         policy
             .run(
-                async || {
-                    self.start_local(user, TxMode::Write, policy.deadline.as_ref())
-                        .await
-                },
+                || self.start_local(user, TxMode::Write, policy.deadline.as_ref()),
                 |cmd| &mut cmd.tx,
                 work,
                 Command::commit,
@@ -147,10 +150,7 @@ impl Context {
         }
         policy
             .run(
-                async || {
-                    self.request_command(TxMode::Write, policy.deadline.as_ref())
-                        .await
-                },
+                || self.request_command(TxMode::Write, policy.deadline.as_ref()),
                 |cmd| &mut cmd.tx,
                 work,
                 Command::commit,

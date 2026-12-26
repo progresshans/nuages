@@ -9,15 +9,17 @@ async fn pair(
     app: &Application,
     first: Key<Team>,
     second: Key<Team>,
-    gate: &Barrier,
+    gate: &Arc<Barrier>,
     policy: Retry,
     log: &Log,
 ) -> Result<u32> {
     let mut tries = 0;
     let teams = Team::query();
-    send(app.retry_transaction(policy, async |tx| {
+    let gate = gate.clone();
+    let log = log.clone();
+    send(app.retry_transaction(policy, async move |tx| {
         tries += 1;
-        note(tx, log, "committed")?;
+        note(tx, &log, "committed")?;
         let mut row = tx.lock(&teams, first).await?;
         row.name.push('!');
         tx.update(&teams, first, None, vec![Team::NAME.set(row.name)])
@@ -45,7 +47,7 @@ async fn deadlock(app: &Application, retries: u32) -> Result<()> {
     let b = tx.insert(vec![Team::NAME.set("right".into())]).await?.id;
     tx.commit().await?;
     let log = Log::default();
-    let gate = Barrier::new(2);
+    let gate = Arc::new(Barrier::new(2));
     let deadline = Deadline::after(Duration::from_secs(12))?;
     let policy = Retry::new(retries)
         .deadline(&deadline)
