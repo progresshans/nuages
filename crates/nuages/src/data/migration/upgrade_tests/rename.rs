@@ -188,6 +188,49 @@ pub(in crate::data::migration) async fn exercise(
     Ok(())
 }
 
+// Run each path on a separately provisioned, empty database. SQLite passes
+// the two history files used above; isolated servers author them offline.
+pub(in crate::data::migration) async fn fresh(pool: &Pool, dir: &Path, replay: bool) -> Result<()> {
+    use super::Migrations;
+    let current = Migrations::new(dir).model::<Show>();
+    if replay {
+        if !dir.exists() {
+            Migrations::new(dir).model::<Original>().make()?;
+            current.make_with(&edits())?;
+        }
+    } else {
+        current.make()?;
+    }
+    let history = current.ready()?;
+    assert_eq!(history.entries.len(), if replay { 2 } else { 1 });
+    assert!(history.latest == current.schema()?);
+    pool.migrate(&current, "apply").await?;
+    pool.migrate(&current, "check").await?;
+    let count: i64 = db::query_scalar("SELECT COUNT(*) FROM rename_show")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(count, 0);
+    db::query(
+        "INSERT INTO rename_show(show_day,verified_at,fee_usd,extras) VALUES (-1,-3,-3572,'null')",
+    )
+    .execute(pool)
+    .await?;
+    let row: (i64, i64, i64, Option<i64>, i64, i64, String) = db::query_as(
+        "SELECT id,published,show_day,doors_at,verified_at,fee_usd,extras FROM rename_show",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(row, (1, 1, -1, None, -3, -3572, "null".to_owned()));
+    assert!(matches!(
+        db::query("UPDATE rename_show SET fee_usd=100000")
+            .execute(pool)
+            .await
+            .map_err(Error::from),
+        Err(Error::Constraint)
+    ));
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn scalar_renames_preserve_values_and_retry_after_a_failed_rebuild() -> Result<()> {
@@ -198,5 +241,21 @@ async fn scalar_renames_preserve_values_and_retry_after_a_failed_rebuild() -> Re
         .await?;
     exercise(&pool, &|| App::new("Festival"), dir.path()).await?;
     pool.close().await;
+    for replay in [true, false] {
+        let root = tempfile::tempdir()?;
+        let files = root.path().join("migrations");
+        if replay {
+            fs::create_dir(&files)?;
+            for file in ["000001.json", "000002.json"] {
+                fs::copy(dir.path().join("migrations").join(file), files.join(file))?;
+            }
+        }
+        fs::create_dir(root.path().join(".local"))?;
+        let pool = db::Database::sqlite()
+            .connect(root.path(), 1, db::Open::Apply)
+            .await?;
+        fresh(&pool, &files, replay).await?;
+        pool.close().await;
+    }
     Ok(())
 }

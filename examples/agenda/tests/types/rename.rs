@@ -104,6 +104,31 @@ async fn agenda_cli_renames_existing_event_fields_before_opening_the_public_guid
     );
     assert_eq!(fs::read(&file)?, original);
     assert_eq!(fs::read_dir(file.parent().unwrap())?.count(), 2);
+    // The same --rename is stale after writing. A plain preview and make
+    // should now both be no-ops and preserve the exact file inspected.
+    let second = file.with_file_name("000002.json");
+    let saved = fs::read(&second)?;
+    let entry: Value = serde_json::from_slice(&saved)?;
+    assert_eq!(entry["id"], diff["id"]);
+    assert_eq!(entry["version"], diff["version"]);
+    let transform = entry["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["op"] == "transform" && op["model"] == "agenda.Event")
+        .unwrap();
+    let edits = transform["edits"].as_array().unwrap();
+    assert_eq!(edits.len(), renames.len());
+    for (actual, planned) in edits.iter().zip(renames) {
+        assert_eq!(actual["from"], planned["from"]);
+        assert_eq!(actual["to"], planned["to"]);
+    }
+    assert!(!make(&options)?.status.success());
+    let empty = make(&["--dry-run"])?;
+    assert!(empty.status.success() && serde_json::from_slice::<Value>(&empty.stdout)?.is_null());
+    assert!(make(&[])?.status.success());
+    assert_eq!(fs::read(second)?, saved);
+    assert_eq!(fs::read_dir(file.parent().unwrap())?.count(), 2);
 
     #[cfg(feature = "delivery")]
     let current = agenda::app_with_mailer(nuages::mail::Mailer::local());

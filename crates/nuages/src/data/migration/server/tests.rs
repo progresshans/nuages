@@ -142,6 +142,15 @@ async fn focused(database: Database, group: &str) -> Result<()> {
         }
         "backfill" => backfill::tests::exercise(&pool, &base, root.path()).await?,
         "columns" => column_changes(&pool, &base, root.path()).await?,
+        // Each mode runs via ./db test on its own fresh server database.
+        "rename-replay" | "rename-direct" => {
+            upgrade_tests::rename::fresh(
+                &pool,
+                &root.path().join("migrations"),
+                group == "rename-replay",
+            )
+            .await?
+        }
         _ => return Err(Error::Invalid("migration test group")),
     }
     pool.close().await;
