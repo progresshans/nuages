@@ -12,11 +12,13 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p22-값과-db-함수) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p23-대량-조회와-이전) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p22-값과-db-함수) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p23-대량-조회와-이전) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
 
 **모델 조회** · [조건과 정렬을 클로저로 작성하기](docs/MODELS.md#모델에서-조건과-정렬-선택하기) · [지정한 행 수만 읽기](docs/MODELS.md#정해진-행-수와-페이지-구분하기) · [현재 사용자의 목록 좁히기](docs/API.md#5-orm-자동-처리와-직접-작성한-뷰)
+
+**대량 조회와 이전** · [서브쿼리·윈도·집합](docs/MODELS.md#대량-조회와-sql-조합) · [Supply 재고 이동](examples/supply/README.md#상품별-재고-이동-읽기) · [Agenda 접수대](examples/agenda/README.md#접수대에서-다음-발표-찾기) · [100만 행까지 읽기](docs/LOAD.md#p23-대량-조회와-메모리) · [백필 중단과 재개](docs/RECOVERY.md#p23-구간-복사-중단과-재개)
 
 **값과 DB 함수** · [현지 날짜로 공연 조회](examples/agenda/README.md#현지-날짜로-공연-찾기) · [승인 월별 매출](examples/shop/README.md#승인-시각-기준-월별-매출) · [문자열·금액·JSON 경로](docs/MODELS.md#값과-db-함수) · [기존 데이터 변환과 복구](docs/RECOVERY.md#p22-범위-검사와-값-변환-복구)
 

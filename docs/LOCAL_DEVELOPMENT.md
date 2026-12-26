@@ -128,6 +128,8 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 
 [Books](../examples/books/README.md#8-실행-예제에서-출판사-연결하기)의 출판사 이전은 `./db verify sqlite pg mysql --books`로 선택한다. ORM과 함께 바뀌면 `--queries`, 실제 주문 보고서가 관련되면 `--shop`을 같은 명령에 붙인다. Books의 130번째 행 실패와 파일 복구만 확인할 때는 `cargo test --locked --profile verify -p books --test library books_on_project_sqlite`를 사용한다.
 
+[Supply 상품별 재고 이동](../examples/supply/README.md#상품별-재고-이동-읽기)은 `./db verify sqlite pg mysql --supply`로 선택한다. 상품 수정과 이동 기록의 동시 롤백, 권한 변경과 페이지를 넘는 순서·누계를 확인한다. 관련 ORM 검사도 필요하면 같은 호출에 `--queries`를 붙인다.
+
 ### 작업·파일·캐시 검사 선택
 
 로컬 앱은 SQLite와 프로세스 안의 워커·메일함, 로컬 파일만으로 시작할 수 있다. [Agenda 전달 예제](../examples/agenda/README.md#첨부와-확정-메일)는 `cargo test --locked -p agenda --features delivery --test delivery`로 실행한다. 실제 전송이 필요한 경우에만 [격리된 SMTP 수신기](MAIL.md#검증-범위)를 사용한다.
@@ -148,7 +150,7 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 | `--migrations=columns` | 정수 하한·기본값, 날짜·금액·시각 단위 전환, 이름 변경과 중단 후 재개 |
 | `--migrations=identity` | 모델·테이블 이름 변경, 기존 참조와 파일 소유, 중단 후 재개 |
 | `--migrations=data` | v7 과거 모델, 다중 테이블 변환, 실패 시 롤백과 역적용, SQLite 재작성 시 즉시 참조 검사 |
-| `--migrations=backfill` | 구간 복사·계산, 중단과 대사, 필수 열 전환 |
+| `--migrations=backfill` | 구간 복사·계산, 체크포인트 재개, 늦게 들어온 UUID와 불일치 대사, 필수 열 전환 |
 | `--migrations` | 전체 이력과 신규 설치 경합, 이력 간 상호작용, 수동 변경 감지 |
 
 선택 묶음을 모두 실행해도 하나의 DB에서 전체 이력을 이어가는 검사와 범위가 다르다. 전체 이력과 특정 묶음을 한 번에 요청하지 않는다. 공용 컴파일러나 이력 판정·복구 경로가 바뀌었다면 필요한 엔진에 `--migrations`를 사용한다.
@@ -178,9 +180,32 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 - 정상 완료나 명령 실패 시 임시 DB와 계정을 정리한다. 강제 종료나 DB 장애로 정리하지 못하면 `rwft`로 시작하는 임시 항목이 남을 수 있다. 다른 테스트가 사용 중인지 확인 없이 일괄 삭제하지 않는다.
 - 빠른 단위 검사는 DB를 켜지 않는다. 공통 SQL·저장 의미가 바뀌면 구현된 세 엔진에서 해당 경로만 실행한다. 단일 엔진 차이는 해당 엔진, 버전별 차이는 관련 버전만 고른다. 플랫폼 조합을 반복하지 않는다. [CI와 검증 범위](DELIVERY.md)
 
+### 백필 프로세스 중단 검사
+
+[작업 프로세스를 종료하는 복구 연습](RECOVERY.md#p23-구간-복사-중단과-재개)은 Unix에서 선택해 실행한다. 평소에는 `--migrations=backfill`만으로 구간 동작을 확인한다. 중단을 재현하려면 같은 소스와 드라이버로 빌드한 `storage` 검사 파일을 재사용한다. 실행 파일이 없을 때만 저장소 루트에서 한 번 준비한다.
+
+```sh
+cargo test --locked --profile verify -p nuages --features sqlite,postgres,mysql --test storage --no-run
+```
+
+Cargo가 출력한 `Executable tests/storage/main.rs`의 실제 실행 파일 경로를 `STORAGE_BINARY`에 지정한다. 아래에서는 `./db test`가 매번 새 DB를 제공한다. 서버는 [필요한 것만 시작](#1-필요한-것만-켜기)하고 SQLite만 확인할 때는 목록에 `sqlite`만 남긴다.
+
+```sh
+(
+  set -e
+  for engine in sqlite pg mysql; do
+    ./db test "$engine" -- env NUAGES_TEST_ENGINE="$engine" \
+      "${STORAGE_BINARY:?storage 테스트 실행 파일 경로를 지정하세요}" \
+      --ignored --exact backfill_process::kill_and_resume --nocapture
+  done
+)
+```
+
+엔진마다 `backfill_process::kill_and_resume` 한 건이 통과했는지 확인한다. 자식 프로세스는 같은 실행 파일을 다시 호출하므로 DB별 빌드가 추가되지 않는다.
+
 ### 여러 작업을 함께 진행할 때
 
-[P6 병렬 분담](DELIVERY.md#p6부터-나누는-작업)에서 폼과 경로를 작업하는 동안 서버 DB를 켤 필요가 없다. 공통 DDL처럼 여러 영역이 서버를 써야 하면 한 담당이 대상과 검사 묶음을 모아 `./db verify`를 호출한다. 이 도구의 현재 선택지는 Board·Shop·마이그레이션·선택형 업무 측정이다. [Agenda](../examples/agenda/README.md)의 SQLite 검사는 `cargo test --locked -p agenda --test agenda`로 실행한다. `./db verify`는 Agenda를 실행하지 않는다.
+[P6 병렬 분담](DELIVERY.md#p6부터-나누는-작업)에서 폼과 경로를 작업하는 동안 서버 DB를 켤 필요가 없다. 공통 DDL처럼 여러 영역이 서버를 써야 하면 한 담당이 대상과 검사 묶음을 모아 `./db verify`를 호출한다. 예를 들어 `./db verify sqlite pg mysql --queries --supply --types`는 공통 조회, Supply 재고 이동, [Agenda](../examples/agenda/README.md)의 타입별 저장 검사를 묶는다. Agenda의 SQLite 앱 검사 전체는 `cargo test --locked -p agenda --test agenda`로 실행한다.
 
 - 화면·폼·이미지 작업은 예시 입력이나 임시 폴더만으로 진행할 수 있다. 앱 통합은 로컬 SQLite 파일부터 연결한다. 여러 담당이 같은 개발 DB를 초기화하거나 같은 임시 파일·메일함을 공유하지 않는다.
 - 별도 작업 폴더에서 서버 DB가 꼭 필요하면 작업별로 비어 있는 호스트 포트를 고른다. 한 폴더에서 같은 DB 서버를 사용하는 경우 `./db test`를 별도로 호출해 테스트마다 다른 DB와 계정을 받는다. 다른 작업이 쓰는 서비스를 중지하지 않는다.

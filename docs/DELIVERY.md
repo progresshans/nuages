@@ -12,7 +12,8 @@
 | 관리자와 직원 권한 | `cargo test --locked -p nuages --test storage admin::staff::`로 역할별 실제 읽기와 변경을 확인한다. 계정 권한 저장과 조직 경계, 이력 SQL의 서버 차이가 있으면 `./db verify sqlite pg mysql --queries`로 한 번에 실행한다. |
 | 공용 앱 모듈·번역 | `cargo test --locked -p board -p supply --features board/french,supply/french --test flows --test restock -- discussion:: catalog_restock_`로 두 호스트를 묶는다. 한 앱만 바꾸면 그 앱의 경로만 선택한다. |
 | 폼·전송·프로필 | 폼은 `forms::`, HTTP는 `http_contract::middleware::`로 기존 storage 실행 파일에서 선택한다. Agenda의 프로필은 `cargo test --locked -p agenda --test agenda account_profile_`을 사용한다. |
-| 공개 카탈로그·발주·재고 현황 | `cargo test --locked -p supply --test restock`으로 직원과 비회원의 범위를 한 설치에서 비교한다. |
+| 공개 카탈로그·발주·재고 현황 | `cargo test --locked -p supply --test restock`으로 직원과 비회원의 범위를 한 설치에서 비교한다. 재고 이동을 여러 DB에서 확인할 때는 `./db verify sqlite pg mysql --supply`를 쓴다. |
+| 대량 조회·구간 복사 | `--queries`·`--types`·`--supply`·`--migrations=backfill` 중 바뀐 경로를 한 번에 고른다. [프로세스 강제 종료](LOCAL_DEVELOPMENT.md#백필-프로세스-중단-검사)와 [메모리 측정](LOAD.md#대량-조회-재현하기)은 해당 동작을 검증할 때만 별도로 실행한다. |
 | 이력·작업 저장 형식 | `migrations check`는 파일만 읽는다. 모듈 DDL이 바뀌면 `./db verify sqlite pg mysql --migrations=modules`로 해당 전환만 고른다. 같은 대상에서 작업 조회도 바뀌면 `--tasks`를 함께 넘긴다. |
 | 자동·직접 저장과 캐시 | `./db verify sqlite pg mysql --cache`는 조직별 무효화를 확인한다. 앱 연결을 바꾸면 `cargo test --locked -p supply --features report-cache --test restock`으로 해당 화면을 본다. |
 | 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 [변경한 기능](LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)만 `./db verify mysql --migrations=keys`처럼 선택 |

@@ -606,6 +606,127 @@ let query = Showing::query()
 
 `nulls_first()`와 `nulls_last()`는 오름차순·내림차순과 독립적이다. 기본은 양방향 모두 NULL 마지막이다. 모델 열, 선택한 계산식, 집계 정렬과 관계 조회에도 적용한다. 순위나 그룹별 상위 결과에서 구간 키 자체에 정렬을 지정했다면 구간 간 순서에도 반영한다. 커서를 사용할 때는 같은 순서와 NULL 위치를 유지한다. [정렬과 커서](../crates/nuages/tests/storage/seek/ordering.rs)
 
+### 대량 조회와 SQL 조합
+
+직접 조회가 허용된 모델을 예로 든다. `use nuages::prelude::*;`로 시작하고, 예제의 `tx`는 호출자가 연 트랜잭션이다. 여러 페이지에서 같은 시점의 결과가 필요하면 같은 읽기 스냅샷을 사용한다.
+
+```rust
+#[derive(Model)]
+#[model(name = "desk.Session", table = "desk_session")]
+struct Session {
+    id: Key<Self>,
+    track: String,
+    title: String,
+    fee: i64,
+}
+
+#[derive(Model)]
+#[model(name = "desk.Visit", table = "desk_visit")]
+struct Visit {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    session: Ref<Session>,
+    track: String,
+    fee: i64,
+    note: Option<String>,
+}
+```
+
+#### 서브쿼리와 첫 값
+
+발표별로 입장 기록이 있는지와 최신 기록의 요금을 가져온다. 한 발표에 여러 기록이 있어도 발표는 한 번만 나온다.
+
+```rust
+let s = Session::cols();
+let v = Visit::cols();
+let sessions = Session::query();
+let visits = Visit::query().desc(|v| v.id);
+let related = visits.subquery::<Session>()
+    .related(v.session)?
+    .where_outer(v.track, Compare::Eq, s.track)?;
+let attended = sessions.refine(related.exists());
+let rows = tx.annotate_page(
+    attended.project((s.id, s.title)),
+    (related.first(v.fee)?, related.first_optional(v.note)?),
+    1, 20,
+).await?;
+```
+
+- `subquery::<Session>()`은 안쪽 조회에서 바깥 행의 모델을 지정한다. `related`는 외래키로, `where_outer`는 같은 타입의 두 열로 연결한다. 둘을 생략하면 바깥 행과 독립적으로 계산한다. 중첩하면 바로 위 행을 참조한다.
+- `exists()`는 조건을 만족하는 행의 존재를 확인한다. `!related.exists()`로 없는 경우를 고른다. `s.track.in_query(&visits, v.track)?`는 독립적인 IN, `related.contains(v.track, s.track)?`는 연결 조건이 있는 IN이다. IN의 입력이나 후보에 NULL이 있으면 부정해도 참이 되지 않을 수 있다.
+- `first`와 `first_optional`은 안쪽 정렬에 따라 하나를 선택한다. 동점은 기본 키로 정한다. 계산값에는 `first_expr`와 `first_optional_expr`를 쓴다. 일치하는 행이 없거나 선택한 값이 NULL이면 `None`이다. 정렬은 EXISTS·IN의 포함 여부를 바꾸지 않는다.
+- 트랜잭션은 실행할 때마다 각 모델의 접근과 조직을 확인한다. 안쪽 조회의 조건·상관 열·결과와 첫 값의 정렬에 공개하지 않은 열을 사용할 수 없다. 일반 서브쿼리는 직접 저장 조회에 사용한다. 리소스의 접근 정책이나 로컬 열만 허용하는 계산식에 임의의 모델을 끼워 넣을 수 없다. [중첩·권한·갱신 검사](../crates/nuages/tests/storage/reports/subqueries.rs)
+
+#### 윈도와 누적 계산
+
+```rust
+let v = Visit::cols();
+let visits = Visit::query().desc(|v| v.fee);
+let report = visits.project((v.id, v.fee)).window_by(v.session, (
+    v.fee.sum().over(Rows::running()),
+    v.fee.avg().over(Rows::preceding(2)),
+    v.fee.lag(1),
+    v.fee.lead(1),
+    Ranking::RowNumber,
+    Ranking::Rank,
+    Ranking::DenseRank,
+));
+let page = report.page(&mut tx, 2, 20).await?;
+```
+
+각 행은 `partition`, `value`, `computed`를 가진다. 필터를 통과한 전체 행에서 구간별 결과를 계산하고 마지막에 페이지 범위를 적용한다. 21번째 행에서도 앞의 두 행을 포함한 평균을 구한다. 합계나 평균에 따로 적용한 조건은 다른 지표와 이웃 행을 제거하지 않는다. 평균은 [합계와 건수](#평균의-정밀도)를 유지한다.
+
+| 범위 | 현재 행에 포함하는 값 |
+| --- | --- |
+| `Rows::running()` | 구간의 처음부터 현재 행까지 |
+| `Rows::preceding(n)` | 앞의 최대 n행과 현재 행 |
+| `Rows::between(a, b)` | 앞의 최대 a행, 현재 행, 뒤의 최대 b행 |
+| `Rows::all()` | 구간의 모든 행 |
+
+범위는 행 수로 지정한다. `lag(n)`과 `lead(n)`은 같은 구간의 앞·뒤 n번째 값을 읽는다. 해당 행이 없거나 값이 NULL이면 `None`이다. PostgreSQL의 이웃 행 오프셋은 `i32::MAX` 이하여야 한다. `RowNumber`와 행 단위 연산은 동점에서 기본 키로 순서를 정한다. `Rank`와 `DenseRank`는 명시한 정렬값으로 동점을 판단한다. 예를 들어 요금이 20, 20, 10이면 순번은 1·2·3, 순위는 1·1·3, 밀집 순위는 1·1·2다.
+
+구간과 반환할 열은 모델 열로 지정하고 계산할 지표는 최대 여덟 개까지 튜플로 묶는다. DISTINCT 윈도 집계는 지원하지 않는다. `report.stream(&mut tx, visit)`로 한 행씩 읽을 수 있다. [실제 재고 이동](../examples/supply/src/inventory/movements.rs) · [윈도 경계와 동점 검사](../crates/nuages/tests/storage/reports/windows.rs)
+
+#### 조회 결과의 집합 연산
+
+```rust
+let sessions = Session::query();
+let visits = Visit::query();
+let tracks = sessions.project(Session::TRACK)
+    .intersection(visits.project(Visit::TRACK))
+    .order_by(Session::TRACK.asc())
+    .limit(50);
+let total = tracks.count(&mut tx).await?;
+let page = tracks.page(&mut tx, 1, 20).await?;
+```
+
+두 `project`의 결과가 같은 Rust 타입이면 모델이 달라도 결합할 수 있다. `union`은 합집합, `union_all`은 중복을 보존한 결합, `intersection`은 교집합, `difference`는 왼쪽에서 오른쪽의 값을 뺀 차집합이다. `a.union(b).intersection(c)`는 `(a ∪ b) ∩ c` 순서로 계산한다. 각 입력의 권한·범위·필터를 따로 확인한다.
+
+입력별 정렬은 결합 결과에 전달되지 않는다. 결합 후 첫 조회의 열 또는 이름을 붙인 계산식으로 순서를 지정한다. 동점은 남은 결과 열로 정한다. 중복 여부는 선택한 결과 열만으로 판단한다. `limit`은 전체 결과에 적용하고 `count`와 `exists`에도 반영한다. `page`, `stream`, `preview_stream`을 지원한다. JSON 문서 전체는 결합할 수 없다. [중복·NULL·여러 모델 검사](../crates/nuages/tests/storage/seek/projected/sets.rs)
+
+#### 선택 열 스트리밍과 커서
+
+```rust
+let sessions = Session::query().desc(|s| s.fee);
+let listing = sessions.project((Session::ID, Session::TITLE));
+let plan = listing.preview_stream(&mut tx)?;
+let mut bytes = 0_u64;
+let count = listing.stream(&mut tx, |(_, title)| {
+    bytes += title.len() as u64;
+    std::future::ready(Ok(()))
+}).await?;
+
+let key = CursorKey::generate()?;
+let first = listing.cursor_page(&mut tx, &key, None, 20).await?;
+if let Some(after) = first.next.as_deref() {
+    let next = listing.cursor_page(&mut tx, &key, Some(after), 20).await?;
+}
+```
+
+한 번 모두 순회할 때는 필요한 열만 `stream`으로 읽는다. 방문 함수가 끝난 후 다음 행을 전달한다. 방문 함수에서 결과를 계속 모으면 그만큼 앱 메모리를 더 쓴다. 중간 오류·취소 시 해당 트랜잭션을 커밋할 수 없다. 조회 중 외부에 전달한 결과는 롤백되지 않는다. `distinct()`·결과 정렬·`limit`을 적용한 조회도 스트리밍할 수 있다.
+
+사용자가 다음 화면을 요청할 때는 `project` **앞에서** 모델 열로 정렬하고 `cursor_page`를 쓴다. 위 예제의 커서에는 요금과 기본 키가 필요하다. 반환하는 튜플에는 ID와 제목만 포함한다. `preview_cursor(&mut tx, &key, after, size)`로 실제 선택 열을 확인한다. 토큰에 담기는 정렬값도 공개 가능한 열이어야 한다. 다른 선택 열·필터·조직의 커서로 이어서 읽을 수 없다. 여러 요청에 걸친 조회는 [같은 커서 키](#커서로-다음-페이지-읽기)를 유지하고 매번 현재 권한을 확인한다. [대량 조회 측정](LOAD.md#p23-대량-조회와-메모리)
+
 ### P9 복합 조회와 집계
 
 [Agenda 발표 접수와 보고서](../examples/agenda/README.md#발표-입장과-행사별-보고서)는 직원 권한, 조건부 좌석 변경, 배지 중복 방지와 입장 감사, 행사별 인원·매출·발표 순위를 하나의 앱에서 사용한다. [실제 요청과 응답](../examples/agenda/tests/types/talks.rs)
