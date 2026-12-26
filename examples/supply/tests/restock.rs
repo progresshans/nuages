@@ -230,6 +230,61 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     );
     assert_eq!(staff.get(EXPORT).await?.json()?["items"][0]["sku"], "+SALE");
 
+    // A stock reader can inspect the current counts, never the order queue.
+    let clerk = app.test_user("stock_reader").await?;
+    app.auth()?.set_staff(clerk.id(), true).await?;
+    app.auth()?
+        .set_permission("stock", "supply.Product.view", true)
+        .await?;
+    app.auth()?
+        .set_membership(clerk.id(), "stock", true)
+        .await?;
+    app.auth()?
+        .set_model_permissions::<desk_kit::Notice>(
+            clerk.id(),
+            &[nuages::Permission::View, nuages::Permission::Add],
+        )
+        .await?;
+    let mut clerk = clerk.login().await?;
+    let page = clerk.get("/staff/").await?.expect_status(200);
+    let html = page.text()?.replace("&#x2f;", "/");
+    assert!(
+        html.contains("/admin/inventory/")
+            && !html.contains("/change/")
+            && !html.contains("/admin/purchases/")
+    );
+    clerk.get("/admin/purchases/").await?.expect_status(403);
+    clerk.get(CSV).await?.expect_status(200);
+    clerk
+        .patch_json("/api/inventory/1/", json!({"version":2,"on_hand":"18"}))
+        .await?
+        .expect_status(403);
+    let screen = clerk.get("/admin/notices/add/").await?.expect_status(200);
+    assert!(screen.text()?.contains(r#"data-desk-input="notice""#));
+    let notice = clerk
+        .post_json(
+            "/api/notices/",
+            json!({"title":"Briefing","body":"Plan the next delivery"}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(notice["published"], false);
+    assert_eq!(app.audit(desk_kit::NOTICES, 1).await?.len(), 1);
+    #[cfg(feature = "french")]
+    {
+        let editor = clerk
+            .get("/admin/notices/add/?lang=fr")
+            .await?
+            .expect_status(200);
+        let html = editor.text()?;
+        assert!(html.contains("Enregistrer") && html.contains("Titre"));
+        let summary = clerk
+            .get("/admin/notices/pages/summary/?lang=fr")
+            .await?
+            .expect_status(200);
+        assert!(summary.text()?.contains("Annonces du personnel"));
+    }
     // The same account is still staff, but no longer manages this shop.
     app.auth()?
         .set_membership(buyer.id, "buyers", false)

@@ -102,6 +102,7 @@ pub fn app() -> App {
             )
             .admin(
                 Admin::at("/admin/comments/")
+                    .group("Board")
                     .label("댓글 관리")
                     .column(Comment::BODY)
                     .column(Comment::POST)
@@ -115,7 +116,7 @@ pub fn app() -> App {
                     .history(),
             ),
     );
-    app.mount(comments)
+    desk_kit::install(app.mount(comments))
 }
 
 async fn thread(view: &ListView<Comment>) -> Result<serde_json::Value> {

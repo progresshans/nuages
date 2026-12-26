@@ -299,6 +299,7 @@ dependencies = [
 name = "board"
 version = "0.1.0-dev"
 dependencies = [
+ "desk-kit",
  "image",
  "nuages",
  "serde_json",
@@ -726,6 +727,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "desk-kit"
+version = "0.1.0-dev"
+dependencies = [
+ "nuages",
+ "serde_json",
 ]
 
 [[package]]
@@ -3902,6 +3911,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "supply"
 version = "0.1.0-dev"
 dependencies = [
+ "desk-kit",
  "nuages",
  "serde_json",
  "tempfile",

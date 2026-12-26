@@ -1,0 +1,18 @@
+.desk-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 1.25rem;
+}
+.desk-summary > a {
+  padding: 1.25rem;
+  border-top: 2px solid var(--ink);
+  background: var(--pale);
+  font-weight: 600;
+}
+.desk-summary strong {
+  display: block;
+  margin-top: .5rem;
+  color: var(--ink);
+  font-size: 2.5rem;
+  font-variant-numeric: tabular-nums;
+}

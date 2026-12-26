@@ -64,6 +64,10 @@ impl Policy for Article {
         fields
     }
 
+    fn can_view_history(&self, user: &Actor) -> bool {
+        Self::can_admin(user)
+    }
+
     fn can_admin(user: &Actor) -> bool {
         user.is_staff() && user.can(PUBLISH.name())
     }

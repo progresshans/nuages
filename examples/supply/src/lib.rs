@@ -18,14 +18,15 @@ fn managers_only<M>(actor: Option<&Actor>) -> Filter<M> {
 }
 
 pub fn app() -> App {
-    App::new("Supply")
+    let app = App::new("Supply")
+        .admin_site("/admin/")
         .accounts(Accounts::username().signup().password_confirmation())
-        .commands()
         .mount(inventory::catalog())
         .mount(inventory::names())
         .mount(inventory::stock())
         .mount(purchasing::orders())
         .template("admin.html", include_str!("admin.html"))
         .template("restock.html", include_str!("restock.html"))
-        .route(Route::page("supply.restock", "/staff/", restock::desk).paged())
+        .route(Route::page("supply.restock", "/staff/", restock::desk).paged());
+    desk_kit::install(app)
 }

@@ -32,6 +32,20 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 5. [재고 현황](http://127.0.0.1:18789/staff/)의 상품 ID를 **발주 신청**에 입력하고 공급처와 발주 수량 `12`를 지정한다. **승인 대기**에서 신청을 확인하고 승인하거나 반려한다. 결정된 건은 수정할 수 없다. 상세 화면의 변경 이력에서 처리자를 확인할 수 있다.
 6. 상품이 도착하면 재고 현황에서 상품명을 눌러 현재 수량을 `15`로 바꾼다. 기준을 초과한 상품은 현황과 JSON 내려받기에서 빠진다. 재고 관리 화면에서는 여러 상품의 수량을 한 번에 수정할 수도 있다.
 
+## 여러 직원에게 다른 역할 맡기기
+
+[관리 홈](http://127.0.0.1:18789/admin/)에 재고·발주·[직원 공지](../desk-kit/README.md)를 모았다. 공지와 재고는 [개별 권한 화면](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)이나 CLI에서 지정한다. 등록한 `clerk`에게 아래처럼 재고 조회와 공지 작성만 맡길 수 있다. 앞에서 선택한 예제 디렉터리에서 실행한다.
+
+```sh
+"$SUPPLY" manage staff clerk
+"$SUPPLY" manage rights clerk supply.Product view
+"$SUPPLY" manage rights clerk desk.Notice view,add
+```
+
+재고 조회 직원은 부족 목록과 내려받기를 사용할 수 있다. `supply.Product.change`가 있어야 수량을 바꿀 수 있다. 재고 전용 직원에게는 발주 메뉴와 승인 대기 건수도 표시하지 않는다. 발주 신청과 승인·반려는 매장 운영자가 기존 `supply.manage` 권한으로 처리한다. 이 권한만으로 상품 삭제나 직원 공지 접근을 허용하지 않는다.
+
+기존 설치에는 공지 테이블을 추가한다. 앱을 전환하기 전에 `migrations make`, `migrations plan`, `migrations apply` 순서로 확인한다. 프랑스어 예제는 빌드 때 `--features french`를 추가한다.
+
 ## 두 버전의 카탈로그 사용하기
 
 [선택적인 React 화면](../react/README.md#supply-카탈로그)은 `GET /api/v1/catalog/`의 상품 이름과 ID, `GET /api/v2/catalog/?q=연필`의 검색과 품번을 비교한다. 별도 지원 종료일은 없다. 기존 `/api/catalog/`와 관리자·직원 API는 그대로 유지한다. [클라이언트 생성과 명세 비교](../react/README.md#openapi에서-클라이언트-생성하기)는 앱의 `describe` 출력을 사용한다.
@@ -50,7 +64,7 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 | [`inventory.items`](src/inventory.rs) | `/admin/inventory/`와 `/api/inventory/`에서 재고를 관리한다. 직원용 [부족 목록](http://127.0.0.1:18789/admin/inventory/pages/low/)은 현재 페이지를 JSON으로 내려받는다. |
 | [`purchasing.items`](src/purchasing.rs) | `/admin/purchases/`와 `/api/purchases/`에서 발주를 신청하고 처리한다. `q`는 공급처를 검색한다. |
 
-[앱](src/lib.rs)은 직원 자격과 `supply.manage`를 함께 확인한다. 권한이 없으면 내부 목록 API에 행이 보이지 않고 관리자·현황·내려받기에 접근할 수 없다. 매장별 발주 기준이나 승인 절차는 앱이 결정한다. 이 예제에는 복수 매장, 결제, 자동 입고나 복수 결재선이 없다.
+[앱](src/lib.rs)은 직원 자격과 리소스별 권한을 확인한다. 재고나 발주에 해당 권한이 없으면 해당 목록 API에 행이 보이지 않는다. 매장별 발주 기준이나 승인 절차는 앱이 결정한다. 이 예제에는 복수 매장, 결제, 자동 입고나 복수 결재선이 없다.
 
 [API 명세](http://127.0.0.1:18789/openapi.json)와 같은 출처의 로그인 쿠키를 사용한다. 변경 요청에는 `GET /api/session/`이 반환한 `csrf`를 `X-CSRF-Token`에 넣는다. 아래는 `POST /api/purchases/`에 보내는 예시다. ID와 수량은 문자열이고 버전은 숫자다.
 

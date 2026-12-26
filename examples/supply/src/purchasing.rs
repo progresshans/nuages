@@ -70,6 +70,7 @@ pub(super) fn orders() -> Resource<Purchase> {
         })
         .admin(
             Admin::at("/admin/purchases/")
+                .group("Supply")
                 .label("발주 관리")
                 .column(Purchase::PRODUCT)
                 .column(Purchase::SUPPLIER)

@@ -1,5 +1,4 @@
 {% extends "nuages/admin.html" %}
 {% block brand %}
-<a class="brand" href="/staff/">Supply</a>
-<a class="quiet" href="/staff/">{{ 'Stock desk' if lang == 'en' else '재고 현황' }}</a>
+<a class="brand" href="{{ urls.admin_home|local_url }}">Supply</a>
 {% endblock %}

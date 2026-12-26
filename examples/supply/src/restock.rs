@@ -1,5 +1,5 @@
 use super::{
-    inventory::{Product, STOCK, low_stock},
+    inventory::{Product, STOCK, inventory_editor, inventory_reader, low_stock},
     manager,
     purchasing::{ORDERS, Purchase},
 };
@@ -10,7 +10,7 @@ pub(super) async fn desk(ctx: Context) -> Result<Response> {
     let page = ctx.page()?;
     // Grants, both totals and the current page reflect the same point in time.
     let mut report = ctx.snapshot().await?;
-    if !manager(report.actor()) {
+    if !inventory_reader(report.actor()) {
         return Err(Error::Forbidden);
     }
     let count = report
@@ -23,11 +23,18 @@ pub(super) async fn desk(ctx: Context) -> Result<Response> {
         .filter(low_stock())
         .page(page)
         .await?;
-    let pending = report
-        .resource::<Purchase>(ORDERS)?
-        .filter(Purchase::STATUS.eq("pending".into()))
-        .count()
-        .await?;
+    let can_edit = inventory_editor(report.actor());
+    let pending = if manager(report.actor()) {
+        Some(
+            report
+                .resource::<Purchase>(ORDERS)?
+                .filter(Purchase::STATUS.eq("pending".into()))
+                .count()
+                .await?,
+        )
+    } else {
+        None
+    };
     report.commit().await?;
 
     let items = stock["items"]
@@ -36,7 +43,12 @@ pub(super) async fn desk(ctx: Context) -> Result<Response> {
         .iter()
         .map(|product| {
             let id = product["id"].as_str().ok_or(Error::Internal)?;
-            let edit = ctx.url_for("inventory.admin_items_edit", &[("id", id)])?;
+            let destination = if can_edit {
+                "inventory.admin_items_edit"
+            } else {
+                "inventory.admin_items_detail"
+            };
+            let edit = ctx.url_for(destination, &[("id", id)])?;
             Ok(json!({"product":product, "edit":edit}))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -53,7 +65,7 @@ pub(super) async fn desk(ctx: Context) -> Result<Response> {
         "restock.html",
         json!({
             "items": items, "count": count, "pending": pending,
-            "number": page, "prev": prev, "next": next,
+            "can_edit":can_edit, "number": page, "prev": prev, "next": next,
             "download": link("inventory.admin_items_page_low", page)?,
             "csv": link("inventory.admin_items_page_low-csv", page)?,
             "inventory": ctx.url_for("inventory.admin_items_list", &[])?,

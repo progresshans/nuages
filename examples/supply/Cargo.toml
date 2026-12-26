@@ -6,7 +6,11 @@ version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+french = ["desk-kit/french"]
+
 [dependencies]
+desk-kit = { path = "../desk-kit", default-features = false, features = ["html"] }
 nuages = { workspace = true, features = ["sqlite", "html", "csv"] }
 serde_json.workspace = true
 
