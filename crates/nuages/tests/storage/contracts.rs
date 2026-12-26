@@ -617,8 +617,8 @@ async fn data_named_like_controls_cannot_change_links_or_disclose_admin_cells() 
         .detail_template("issue.html");
     let dir = tempfile::tempdir()?;
     let site = App::new("Library").accounts(Accounts::username()).mount(direct).mount(custom)
-        .template("issue.html", r#"{{ record.cover }}|{{ record.edit_url }}|{{ record.delete_url is defined }}|{{ links.detail|local_url }}|{{ links.edit is defined }}|{{ actions|length }}|{{ media.cover is defined }}|{{ article.detail_url|local_url }}|{{ article.action_url is defined }}|{{ article.cover_delete_url is defined }}"#)
-        .template("shelf.html", r#"{% for row in records %}{{ row.record.cover }}|{{ row.record.edit_url is defined }}|{{ row.fields|length }}|{{ row.links.detail|local_url }}|{{ row.record.detail_url is defined }}|{{ row.selectable is defined }}|{{ items[0].display_fields|length }}{% endfor %}"#)
+        .template("issue.html", r#"{{ record.cover }}|{{ record.edit_url }}|{{ "present" if record.delete_url is defined else "-" }}|{{ links.detail|local_url }}|{{ "present" if links.edit is defined else "-" }}|{{ actions|length }}|{{ "present" if media.cover is defined else "-" }}|{{ article.detail_url|local_url }}|{{ "present" if article.action_url is defined else "-" }}|{{ "present" if article.cover_delete_url is defined else "-" }}"#)
+        .template("shelf.html", r#"{% for row in records %}{{ row.record.cover }}|{{ "present" if row.record.edit_url is defined else "-" }}|{{ row.fields|length }}|{{ row.links.detail|local_url }}|{{ "present" if row.record.detail_url is defined else "-" }}|{{ "present" if row.selectable is defined else "-" }}|{{ items[0].display_fields|length }}{% endfor %}"#)
         .project(dir.path())?;
     site.migrations().make()?;
     site.migration_command("apply").await?;
@@ -647,12 +647,12 @@ async fn data_named_like_controls_cannot_change_links_or_disclose_admin_cells() 
     let custom = guest.get("/issues/1/").await?.expect_status(200);
     assert_eq!(
         normalized(custom.text()?),
-        "locked|/replace/|false|/issues/1/|false|0|false|/issues/1/|false|false"
+        "locked|/replace/|-|/issues/1/|-|0|-|/issues/1/|-|-"
     );
     let desk = staff.get("/staff/books/").await?.expect_status(200);
     assert_eq!(
         normalized(desk.text()?),
-        "locked|false|1|/staff/books/1/|false|false|1"
+        "locked|-|1|/staff/books/1/|-|-|1"
     );
     for path in ["/books/", "/books/1/"] {
         let page = guest.get(path).await?.expect_status(200);
