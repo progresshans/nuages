@@ -19,10 +19,12 @@ pub(crate) use selectors::column_selectors;
 pub use crate::error::Result;
 use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
+pub use catalog::ModelDraft;
 pub use decimal::{Decimal, Rounding};
 pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
+pub(crate) use migration::catalog;
 pub use migration::{
     Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
     ColumnChange, MigrationChange, MigrationPreview, Migrations, Upgrade,
