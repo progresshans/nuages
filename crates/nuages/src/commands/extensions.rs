@@ -1,0 +1,168 @@
+//! Explicit app installation and trusted local commands. The dispatcher
+//! consumes a command before constructing the project. HTTP workers do not
+//! need the command table or its closures.
+use super::{App, Application, Error, Result};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::Pin,
+};
+
+type Work<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+
+pub(super) type Handler =
+    Box<dyn for<'a> FnOnce(&'a Application, &'a [&'a str]) -> Work<'a> + Send + Sync>;
+
+struct Command {
+    params: &'static [&'static str],
+    summary: &'static str,
+    run: Handler,
+}
+
+#[derive(Default)]
+pub(crate) struct Extensions {
+    modules: BTreeSet<&'static str>,
+    commands: BTreeMap<&'static str, Command>,
+}
+
+fn identifier(name: &str) -> bool {
+    name.split('.').all(|part| {
+        part.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    })
+}
+
+impl App {
+    /// Install an app's resources, routes, templates, assets, translations or
+    /// local commands together, in declaration order. The name identifies the
+    /// installation. It does not silently rewrite route names or URL paths.
+    pub fn module(mut self, name: &'static str, install: impl FnOnce(Self) -> Self) -> Self {
+        if !identifier(name) {
+            self.failure = Some(Error::Schema("invalid module name".into()));
+            return self;
+        }
+        if !self.registry.extensions.modules.insert(name) {
+            self.failure = Some(Error::Schema(format!("duplicate module {name}")));
+            return self;
+        }
+        install(self)
+    }
+
+    /// Register a trusted local operation for `nuages app <name> [arguments]`.
+    /// Each declared parameter accepts one positional argument. Help and
+    /// arity checks run before opening the database. Never pass passwords,
+    /// tokens or other secrets through process arguments.
+    ///
+    /// The callback borrows the started application. If the operation acts
+    /// for an account, use [Application::command] and check its actor.
+    pub fn management<F>(
+        mut self,
+        name: &'static str,
+        params: &'static [&'static str],
+        summary: &'static str,
+        handler: F,
+    ) -> Self
+    where
+        F: AsyncFnOnce(&Application, &[&str]) -> Result<()> + Send + Sync + 'static,
+    {
+        let mut seen = BTreeSet::new();
+        if !identifier(name)
+            || matches!(
+                name,
+                "app"
+                    | "help"
+                    | "new"
+                    | "run"
+                    | "manage"
+                    | "migrations"
+                    | "tasks"
+                    | "jobs"
+                    | "cleanup"
+                    | "check"
+                    | "describe"
+                    | "collectstatic"
+                    | "schema"
+            )
+            || params
+                .iter()
+                .any(|param| !identifier(param) || !seen.insert(param))
+            || summary.trim().is_empty()
+            || summary.chars().any(char::is_control)
+        {
+            self.failure = Some(Error::Schema(
+                "invalid or reserved application command".into(),
+            ));
+            return self;
+        }
+        let commands = &mut self.registry.extensions.commands;
+        if commands.contains_key(name) {
+            self.failure = Some(Error::Schema(format!(
+                "duplicate application command {name}"
+            )));
+            return self;
+        }
+        commands.insert(
+            name,
+            Command {
+                params,
+                summary,
+                run: Box::new(move |app, args| Box::pin(async move { handler(app, args).await })),
+            },
+        );
+        self
+    }
+}
+
+impl Command {
+    fn usage(&self, name: &str) -> String {
+        let mut line = format!("app {name}");
+        for param in self.params {
+            line.push_str(&format!(" <{param}>"));
+        }
+        line
+    }
+}
+
+impl Extensions {
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.commands.contains_key(name)
+    }
+
+    pub(super) fn help(&self) {
+        if self.commands.is_empty() {
+            println!("No application commands registered.");
+            return;
+        }
+        println!("Application commands:");
+        for (name, command) in &self.commands {
+            println!("  {}    {}", command.usage(name), command.summary);
+        }
+    }
+}
+
+pub(super) fn run(mut app: App, args: &[&str]) -> Result<()> {
+    if let Some(error) = app.failure.take() {
+        return Err(error);
+    }
+    let table = &mut app.registry.extensions;
+    let (name, values) = match args {
+        [] | ["--help" | "-h" | "help"] => {
+            table.help();
+            return Ok(());
+        }
+        [name, rest @ ..] => (*name, rest),
+    };
+    let command = table.commands.remove(name).ok_or(Error::Invalid(
+        "unknown application command. See app --help",
+    ))?;
+    if matches!(values, ["--help" | "-h"]) {
+        println!("{}\n{}", command.usage(name), command.summary);
+        return Ok(());
+    }
+    if values.len() != command.params.len() || values.iter().any(|s| matches!(*s, "-h" | "--help"))
+    {
+        return Err(Error::Schema(format!("usage: {}", command.usage(name))));
+    }
+    super::operator(super::with_database(app)?, values, Some(command.run))
+}

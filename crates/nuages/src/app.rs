@@ -53,6 +53,7 @@ pub(crate) struct ModelAccess {
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    pub extensions: crate::commands::Extensions,
     models: BTreeMap<&'static str, ModelPlan>,
     memberships: Vec<MembershipPlan>,
     middleware: Vec<web::Middleware>,

@@ -4,10 +4,14 @@ use std::{env, net::SocketAddr, path::PathBuf};
 
 use crate::{App, Application, Error, Result};
 
+mod extensions;
+pub(crate) use extensions::Extensions;
+
 const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
   check | describe | schema init <model>
+  app [<command> [arguments]]     List or run application commands.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
   migrations make | plan [--reverse] | apply | revert | status
@@ -46,6 +50,13 @@ fn option(name: &str) -> Result<Option<String>> {
             "{name} must contain a nonempty UTF-8 value"
         ))),
     }
+}
+
+fn with_database(app: App) -> Result<App> {
+    Ok(match option("DATABASE_URL")? {
+        Some(url) => app.database_url(&url),
+        None => app,
+    })
 }
 
 fn configured_app(app: App) -> Result<App> {
@@ -191,6 +202,13 @@ pub(crate) fn run(app: App) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     let args: Vec<_> = argv.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["app", values @ ..] => return extensions::run(app, values),
+        [name, ..] if app.registry.extensions.contains(name) => {
+            return extensions::run(app, &args);
+        }
+        _ => {}
+    }
     // Only commands that interact with the live app read a database URL.
     // Declarations, schema drafts and migration files need no credentials.
     let app = if matches!(
@@ -203,16 +221,14 @@ pub(crate) fn run(app: App) -> Result<()> {
             | ["tasks", ..]
             | ["jobs" | "cleanup" | "check"]
     ) {
-        match option("DATABASE_URL")? {
-            Some(url) => app.database_url(&url),
-            None => app,
-        }
+        with_database(app)?
     } else {
         app
     };
     match args.as_slice() {
         ["-h" | "--help" | "help"] | [_, "--help" | "-h"] => {
-            println!("{HELP}")
+            println!("{HELP}");
+            app.registry.extensions.help();
         }
         ["-V" | "--version"] => println!("nuages {}", env!("CARGO_PKG_VERSION")),
         ["check"] => {
@@ -299,27 +315,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         ["manage", "staff" | "verify", _, _]
         | ["manage", "mfa", _]
         | ["jobs" | "cleanup"]
-        | ["tasks", ..] => {
-            let app = if args[0] == "tasks" {
-                configured_app(app)?
-            } else {
-                app
-            };
-            operator_log();
-            return execute(async {
-                let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
-                let application = project.start().await?;
-                if args.as_slice() == ["tasks", "worker"] {
-                    return application
-                        .worker_with_shutdown(crate::app::shutdown())
-                        .await;
-                }
-                let result = manage(&application, &args).await;
-                application.close().await;
-                result
-            })
-            .inspect_err(crate::operations::log::management_failure);
-        }
+        | ["tasks", ..] => return operator(app, &args, None),
         _ => {
             return Err(Error::Invalid(
                 "unknown command or missing argument. See --help",
@@ -327,6 +323,31 @@ pub(crate) fn run(app: App) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn operator(app: App, args: &[&str], custom: Option<extensions::Handler>) -> Result<()> {
+    let app = if custom.is_some() || args.first() == Some(&"tasks") {
+        configured_app(app)?
+    } else {
+        app
+    };
+    operator_log();
+    execute(async {
+        let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
+        let application = project.start().await?;
+        let result = match custom {
+            Some(run) => run(&application, args).await,
+            None if args == ["tasks", "worker"] => {
+                return application
+                    .worker_with_shutdown(crate::app::shutdown())
+                    .await;
+            }
+            None => manage(&application, args).await,
+        };
+        application.close().await;
+        result
+    })
+    .inspect_err(crate::operations::log::management_failure)
 }
 
 async fn manage(application: &Application, args: &[&str]) -> Result<()> {

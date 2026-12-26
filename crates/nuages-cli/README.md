@@ -16,6 +16,18 @@ nuages run
 
 `nuages new`는 기존 경로를 덮어쓰지 않는다. Board 템플릿과 두 라이선스 원문은 CLI에 포함된다. 생성 후 의존성을 해석한 앱의 `Cargo.lock`과 마이그레이션을 함께 보관한다.
 
+## 앱 명령
+
+기본 도움말은 `nuages --help`로 확인한다. `nuages app --help`는 현재 프로젝트의 실행 파일에 등록한 명령과 인자 목록을 표시한다. CLI는 인자를 재해석하지 않고 Cargo를 통해 프로젝트에 전달한다. 프로젝트 루트의 `Cargo.toml`과 실행할 앱이 필요하다. 도움말과 인자 수 검사에서는 DB를 열지 않는다.
+
+```sh
+nuages app --help
+nuages app viewer --help
+nuages app viewer reviewer
+```
+
+`viewer`는 [Agenda](https://github.com/progresshans/nuages/tree/main/examples/agenda)에서 등록한 명령이다. 실행할 때는 실제 계정과 대상 DB를 먼저 확인한다. 앱 바이너리로 같은 명령을 호출하려면 `cargo run --locked -- app viewer reviewer`를 쓴다. 명령 인자는 프로세스 목록에 나타날 수 있으므로 비밀번호나 토큰을 넘기지 않는다. [모듈과 명령 등록](https://github.com/progresshans/nuages/blob/main/docs/API.md#모듈과-관리-명령)
+
 ## Nuages 소스 선택
 
 **Git 커밋으로 고정** · `nuages new my-board --rev <전체-커밋-ID>`는 로컬 소스 디렉터리 없이 앱을 만든다. [Nuages](https://github.com/progresshans/nuages)의 검토한 커밋 ID 40자리를 지정한다. 브랜치명이나 축약 ID는 받지 않는다. `NUAGES_SOURCE`와 함께 지정할 수 없다. 생성 시 네트워크를 사용하지 않고 이후 Cargo가 런타임과 매크로를 해당 커밋에서 가져온다. CLI와 런타임 버전이 다르면 의존성 해석이 실패한다. 같은 개발 버전 안에서도 공개 API가 달라질 수 있으므로 CLI와 같은 커밋을 권장한다.

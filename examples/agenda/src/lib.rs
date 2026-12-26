@@ -176,15 +176,22 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
             .query("q"),
     );
     let app = app
-        .mount(events)
-        .mount(guide)
+        .module("agenda.schedule", |app| {
+            app.mount(events).mount(guide).management(
+                "viewer",
+                &["username"],
+                "Grant schedule viewing to an existing non-staff user",
+                async |app, args| grant_viewer(app, args[0]).await,
+            )
+        })
         .mount(performances::resource())
         .mount(bookings)
         .mount(reservations::tickets());
     // The inline registration mounts all child routes in HTML builds.
     #[cfg(not(feature = "html"))]
     let app = app.mount(presentations::resource());
-    workshops::register(talks::register(app))
+    app.module("agenda.talks", talks::register)
+        .module("agenda.workshops", workshops::register)
 }
 
 async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {
