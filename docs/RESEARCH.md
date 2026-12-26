@@ -1,6 +1,32 @@
 # Nuages 설계 근거와 확인 범위
 
-[현재 제품 범위](ROADMAP.md)와 실험을 구분한다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
+[현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P18 재검토](#p18-소비-앱과-django-비교)는 다음 개발의 근거다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
+
+## P18 소비 앱과 Django 비교
+
+2026-12-26 UTC에 [P18 통합본](https://github.com/progresshans/nuages/tree/f42695901ce46dbc53d38e516ca20776f5fd41c7)을 [Django 안정판 6.1.4](https://docs.djangoproject.com/en/6.1/releases/6.1.4/)의 공개 동작과 대조했다. 소스 분석과 기존 실행 기록의 재검토다. 아래의 동시 실행 가능성과 API 제약은 정적 분석이고 [실제 P18 전환 시험](RELEASE.md#p18-기존-앱-이전과-운영)은 별도다. Django와 동일 환경의 처리량 순위나 기능 완성률을 산출하지 않았다.
+
+[이전 비교](#p14-소비-앱으로-확인한-조합-문제) 이후 P15에서 경로 이름·링크·필터 별칭, 수동 JSON 계약과 관계 ID 입력·중첩 응답이 개선됐다. P16의 직원별 CRUD·변경 감사·관리 홈과 재사용 모듈, P17의 관계 묶음 읽기, P18의 이전·복구는 대표 앱에서 쓸 수 있다. 단순 CRUD를 확장할 때 반복되는 작업을 [다음 단계](ROADMAP.md#p19부터-p26까지-orm과-마이그레이션)의 우선순위로 삼았다.
+
+| 앱에서 하려는 일 | P18에서 확인한 차이와 개선 방향 |
+| --- | --- |
+| 같은 조회로 화면과 통계 만들기 | [Supply](https://github.com/progresshans/nuages/blob/f426959/examples/supply/src/restock.rs#L77-L100)는 부족 조건을 두 번 작성한다. `ResourceQuery`는 단건·페이지·개수로 끝난다. 일반 저장과 등록된 리소스의 권한 차이를 지키며 [조회 조건을 다시 쓰고](https://docs.djangoproject.com/en/6.1/topics/db/queries/#filtered-querysets-are-unique) 페이지·계산으로 확장할 수 있어야 한다. 핸들러에 별도 제한이 있는 뷰 전용 리소스는 독립 보고서로 간주하지 않는다. |
+| 통화별 구매 통계 | [Shop](https://github.com/progresshans/nuages/blob/f426959/examples/shop/src/spending.rs#L46-L143)은 저장 모델 8개를 직접 등록하고 회원 범위를 결정한다. 관계·그룹 집계·순위·상관 조회는 가능하다. [그룹 키 정렬과 전체 반환](https://github.com/progresshans/nuages/blob/f426959/crates/nuages/src/data/query/aggregate.rs#L292-L348) 때문에 집계 순으로 상위 10개만 요청하기 어렵다. [Django annotate 이후 정렬](https://docs.djangoproject.com/en/6.1/topics/db/aggregation/#order-by)처럼 결과를 다시 조합하는 것이 우선이다. |
+| 관리자 설정을 공개 목록에 재사용 | [Resource](https://github.com/progresshans/nuages/blob/f426959/crates/nuages/src/resource/mod.rs#L416-L434)는 검색·필터·정렬의 마지막 열만 남기고 관리자는 검색과 필터를 추가한다. 선언 방법과 검증은 공유하되 관리자의 추가 옵션을 공개 목록에 자동 노출하지 않는다. |
+| 공지 현황을 명령과 화면에서 비교 | [Desk Kit](https://github.com/progresshans/nuages/blob/f426959/examples/desk-kit/src/lib.rs#L82-L126)의 CLI는 쓰기 명령으로 전체와 게시 건수를 각각 센다. [PostgreSQL](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED)과 [MySQL](https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html)의 READ COMMITTED에서는 중간 삽입으로 두 번째 건수가 첫 번째보다 클 수 있다. 관리자 화면처럼 사용자별 읽기 스냅샷에서 두 집계를 수행해야 한다. |
+| 다음 페이지를 보여 주기 | Board 댓글·Agenda 일정·Supply 재고 현황에서 JSON을 다시 해석하고 이전·다음 링크를 각각 만든다. ORM의 페이지에는 번호가 없고 Shop은 별도 목록 타입도 사용한다. 페이지 메타데이터, 이동, 링크를 재사용하고 원본 모델과 공개 값은 구분한다. |
+| 깊은 검색의 비용 | [P17 원본 집계](LOAD.md#p17-검색-페이지-비교)는 4,800건 중 200페이지를 비교했다. 행 규칙이 없으면 전달 4,001→21행, 동일 계측 콜백을 유지하면 판정 4,021→4,001회다. 실제 가림이 있는 SQLite 검색의 p95는 증가했다. [Shop](LOAD.md#shop-지출-보고서의-조회-비용)의 주문별 반복 조회를 줄여 SQLx 이벤트 중앙값이 38회 줄었다. 드라이버 교체보다 조회 방식과 전달량을 먼저 본다. |
+| 기존 데이터 유지 | [고유 품번](https://github.com/progresshans/nuages/blob/f426959/examples/supply/src/inventory.rs#L6-L20)은 일반 열 이름 변경의 범위 밖이다. 과거 상태에 의존한 [데이터 변환](https://docs.djangoproject.com/en/6.1/topics/migrations/#historical-models)과 이력 압축, 실제 배포 분기의 대사가 필요하다. 파일 비교와 설치 상태·데이터 대조를 구분한다. |
+
+### 데이터 기능 이후에 다시 볼 영역
+
+- **입력과 API** · 모델 공개 필드, 읽기 전용 `schema!`, 리소스별 `with_schema`, 사용자 DTO의 JSON 스키마를 목적에 따라 구분한다. [Shop](https://github.com/progresshans/nuages/blob/f426959/examples/shop/src/orders.rs#L14-L57)의 양수·비음수 형식 패턴은 앱 src에서 각각 15·10번 나온다. [Agenda](https://github.com/progresshans/nuages/blob/f426959/examples/agenda/src/talks.rs#L50-L64)와 Shop은 같은 스키마 생성기를 따로 구성한다. 자동 입력의 문자열 정수와 DTO의 숫자, 날짜·금액·키 전송 방식, 모델 길이·폼 검증·OpenAPI의 재사용을 개선한다. 사용자 정의 목록은 명세와 성공 응답을 함께 확인한다. [DRF도 중첩 쓰기](https://www.django-rest-framework.org/api-guide/serializers/#writable-nested-representations)는 생성·수정 의미를 직접 정의한다. 부모와 자식의 흔한 반복 입력부터 다룬다.
+- **관리자·계정·화면** · 기본 직원 권한과 변경 기록은 간단히 유지한다. [Django 관리자](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/)의 요청별 폼과 검색 확장, 계산 열, 전용 입력, 동적 메뉴와 [FormSet](https://docs.djangoproject.com/en/6.1/topics/forms/formsets/)을 검토한다. 신규 템플릿의 `record`·`links`와 기존 관리자·첨부의 `article` 표현을 정리한다. 계정 타입과 별도 프로필을 가입 과정에서 연결한다. 번역 추출과 누락 진단도 검토한다.
+- **HTTP와 클라이언트** · 공개 GET과 인증된 쓰기를 구별한다. 비회원 문의·신청, 공급자 웹훅, 요청별 상태와 응답을 다룰 [미들웨어](https://docs.djangoproject.com/en/6.1/topics/http/middleware/)는 각각 별도의 사용 사례다. API 전용 실행과 HTML 관리자를 유지하며 React 어댑터·클라이언트 생성·SSR·HMR은 실제 수요에 맞춘다.
+- **운영** · [Django Tasks](https://docs.djangoproject.com/en/6.1/topics/tasks/)는 운영 워커를 외부에 맡긴다. Nuages는 큐와 워커·재시도·전달 불명 대조를 제공한다. 로컬 알림 `jobs`와 `tasks`의 이름, 전체 입력과 요약 페이지 차이를 명확히 한다. 요청 ID 조회 비용, 보고서 캐시 무효화, 대표 이미지와 일반 첨부의 저장 수명, 대형 파일 전송과 실제 외부 SMTP·버킷은 별도로 평가한다.
+- **개발 도구와 배포** · Board 예제 외에 빈 앱과 API 시작점, 모듈 생성·자동 재시작·명령별 도움말, 임시 DB와 테스트 계정 준비, 쿼리 수 관측이 필요하다. [Django 테스트 도구](https://docs.djangoproject.com/en/6.1/topics/testing/tools/)와 [재사용 앱](https://docs.djangoproject.com/en/6.1/intro/reusable-apps/)처럼 독립 앱에서 실습한다. 소스 묶음과 레지스트리 발행, 장기 지원·외부 운영 증거는 구분한다.
+
+**리팩토링 근거** · P14 이후 첫 부모 기준 PR 47개(#129~#175)에서 `app.rs` 12회, `resource/mod.rs` 10회, `resource/http.rs` 8회 변경됐다. `data/query.rs`와 `resource/read.rs`가 5회, `resource/read.rs`와 `resource/report.rs`가 4회 함께 바뀌었다. 파일 길이나 변경 횟수를 기준으로 분리하지 않는다. 공통 조회·페이지·전송 규칙부터 정리하고 앱 조립과 요청 처리의 경계를 살핀다. 엔진별 DDL, HTML 빈 값과 JSON NULL, 업무별 권한과 외부 전달 복구의 차이는 보존한다.
 
 ## P5 범용성 검토
 
