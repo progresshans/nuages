@@ -10,7 +10,7 @@ pub use window::{Ranked, Ranking, Window};
 mod aggregate;
 pub use aggregate::{Grouped, Having, Measure, Measures, Summable};
 mod relations;
-pub use relations::{Projection, Selection};
+pub use relations::{JoinedQuery, Projection, RelatedPage, Selection};
 mod columns;
 pub(crate) use columns::{ReadColumns, SelectedRow};
 
@@ -244,6 +244,8 @@ enum Expr {
         model: TypeId,
         table: &'static str,
         via: &'static Field,
+        // True for an outer foreign key pointing to the subquery's row.
+        forward: bool,
         restriction: fn(Option<Scope>) -> Result<Restriction>,
         predicate: Arc<Expr>,
     },
@@ -286,6 +288,7 @@ impl<M> Filter<M> {
             model: TypeId::of::<Child>(),
             table: Child::TABLE,
             via: via.0,
+            forward: false,
             restriction: restriction::<Child>,
             predicate: scope.0,
         })
@@ -410,13 +413,20 @@ impl<M: Entity> Query<M> {
 
     // Even an EXISTS nested under OR or NOT can reveal protected rows.
     pub(super) fn permits_relations(&self, storage: &HashSet<TypeId>) -> bool {
-        fn allowed(expr: &Expr, storage: &HashSet<TypeId>) -> bool {
+        self.all_relations(|model, _| storage.contains(&model))
+    }
+
+    fn all_relations(&self, permits: impl Fn(TypeId, &str) -> bool) -> bool {
+        fn allowed(expr: &Expr, permits: &impl Fn(TypeId, &str) -> bool) -> bool {
             match expr {
                 Expr::Related {
-                    model, predicate, ..
-                } => storage.contains(model) && allowed(predicate, storage),
-                Expr::And(a, b) | Expr::Or(a, b) => allowed(a, storage) && allowed(b, storage),
-                Expr::Not(child) => allowed(child, storage),
+                    model,
+                    table,
+                    predicate,
+                    ..
+                } => permits(*model, table) && allowed(predicate, permits),
+                Expr::And(a, b) | Expr::Or(a, b) => allowed(a, permits) && allowed(b, permits),
+                Expr::Not(child) => allowed(child, permits),
                 Expr::Constant(_)
                 | Expr::Eq(..)
                 | Expr::In(..)
@@ -425,7 +435,7 @@ impl<M: Entity> Query<M> {
                 | Expr::Compare(..) => true,
             }
         }
-        allowed(&self.scope.0, storage) && self.filters.iter().all(|f| allowed(&f.0, storage))
+        allowed(&self.scope.0, &permits) && self.filters.iter().all(|f| allowed(&f.0, &permits))
     }
 }
 
@@ -436,38 +446,31 @@ impl<M: Model> Query<M> {
     }
 
     fn write_predicates(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
-        sql.push(" WHERE ");
-        let target = (dialect != Dialect::Postgres).then_some(M::TABLE);
-        self.render_conditions(sql, dialect, 0, target)
+        if dialect == Dialect::Postgres || self.all_relations(|_, table| table != M::TABLE) {
+            return self.predicates(sql, dialect);
+        }
+        // Freeze the *whole* match set before changing the first row. A
+        // self-read inside OR or a nullable FK test can be evaluated after
+        // earlier rows have already changed. DISTINCT prevents MySQL from
+        // merging this derived table into the mutation (error 1093).
+        sql.push(" WHERE q0.id IN (SELECT matched.id FROM (SELECT DISTINCT q0.id FROM ")
+            .push(ident(M::TABLE))
+            .push(" AS q0");
+        self.predicates(sql, dialect)?;
+        sql.push(") AS matched)");
+        Ok(())
     }
 
     fn conditions(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
-        self.render_conditions(sql, dialect, level, None)
-    }
-
-    fn render_conditions(
-        &self,
-        sql: &mut Sql,
-        dialect: Dialect,
-        level: usize,
-        target: Option<&str>,
-    ) -> Result<()> {
         // Internal resource reads and mutations do not go through
         // Transaction::prepare. Never execute an unbound scoped plan.
         if M::SCOPE.is_some() && self.organization.is_none() {
             return Err(Error::Forbidden);
         }
-        predicate(
-            sql,
-            dialect,
-            self.organization,
-            &self.scope.0,
-            level,
-            target,
-        )?;
+        predicate(sql, dialect, self.organization, &self.scope.0, level)?;
         for filter in &self.filters {
             sql.push(" AND ");
-            predicate(sql, dialect, self.organization, &filter.0, level, target)?;
+            predicate(sql, dialect, self.organization, &filter.0, level)?;
         }
         Ok(())
     }
@@ -502,17 +505,7 @@ impl<M: Model> Query<M> {
             if i > 0 {
                 sql.push(", ");
             }
-            if field.kind == Kind::Document {
-                return Err(Error::Invalid("JSON document ordering"));
-            }
-            let column = format!("q{level}.{}", ident(field.column));
-            if field.nullable && dialect == Dialect::MySql {
-                sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
-            }
-            sql.push(column).push(if *desc { " DESC" } else { " ASC" });
-            if field.nullable && dialect != Dialect::MySql {
-                sql.push(" NULLS LAST");
-            }
+            order_term(sql, dialect, level, field, *desc, field.nullable)?;
             if field.kind.is_key() {
                 return Ok(true);
             }
@@ -559,6 +552,28 @@ impl<M: Model> Query<M> {
     }
 }
 
+fn order_term(
+    sql: &mut Sql,
+    dialect: Dialect,
+    level: usize,
+    field: &Field,
+    desc: bool,
+    nullable: bool,
+) -> Result<()> {
+    if field.kind == Kind::Document {
+        return Err(Error::Invalid("JSON document ordering"));
+    }
+    let column = format!("q{level}.{}", ident(field.column));
+    if nullable && dialect == Dialect::MySql {
+        sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
+    }
+    sql.push(column).push(if desc { " DESC" } else { " ASC" });
+    if nullable && dialect != Dialect::MySql {
+        sql.push(" NULLS LAST");
+    }
+    Ok(())
+}
+
 pub(super) fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -596,7 +611,6 @@ fn predicate(
     organization: Option<Scope>,
     expr: &Expr,
     level: usize,
-    target: Option<&str>,
 ) -> Result<()> {
     let col = |field: &Field| format!("q{level}.{}", ident(field.column));
     sql.push("(");
@@ -654,51 +668,44 @@ fn predicate(
             sql.push(",").push_bind(value.as_str()).push(") > 0");
         }
         Expr::And(a, b) | Expr::Or(a, b) => {
-            predicate(sql, dialect, organization, a, level, target)?;
+            predicate(sql, dialect, organization, a, level)?;
             sql.push(if matches!(expr, Expr::And(..)) {
                 " AND "
             } else {
                 " OR "
             });
-            predicate(sql, dialect, organization, b, level, target)?;
+            predicate(sql, dialect, organization, b, level)?;
         }
         Expr::Not(child) => {
             sql.push("NOT ");
-            predicate(sql, dialect, organization, child, level, target)?;
+            predicate(sql, dialect, organization, child, level)?;
         }
         Expr::Related {
             table,
             via,
+            forward,
             restriction,
             predicate: child,
             ..
         } => {
             let next = level + 1;
-            let reference = format!("q{next}.{}", ident(via.column));
-            let self_read = target == Some(*table);
-            if self_read {
-                // Keep parent IDs from the start of this statement. A
-                // correlated read can see earlier writes on SQLite, and
-                // MySQL rejects a direct read of the mutation target (1093).
-                // DISTINCT stops MySQL merging the derived table. Excluding
-                // NULL makes IN equivalent to EXISTS even under negation.
-                sql.push(format!("q{level}.id IN (SELECT matched.parent_id FROM (SELECT DISTINCT {reference} AS parent_id FROM "))
-                    .push(ident(table))
-                    .push(format!(" AS q{next} WHERE {reference} IS NOT NULL AND "));
+            let (reference, outer) = if *forward {
+                (format!("q{next}.id"), col(via))
             } else {
-                sql.push("EXISTS (SELECT 1 FROM ")
-                    .push(ident(table))
-                    .push(format!(" AS q{next} WHERE {reference} = q{level}.id AND "));
-            }
+                (
+                    format!("q{next}.{}", ident(via.column)),
+                    format!("q{level}.id"),
+                )
+            };
+            sql.push("EXISTS (SELECT 1 FROM ")
+                .push(ident(table))
+                .push(format!(" AS q{next} WHERE {reference} = {outer} AND "));
             if let Some((field, key)) = restriction(organization)? {
                 sql.push(format!("q{next}.{} = ", ident(field.column)));
                 bind_key(sql, key);
                 sql.push(" AND ");
             }
-            predicate(sql, dialect, organization, child, next, target)?;
-            if self_read {
-                sql.push(") AS matched");
-            }
+            predicate(sql, dialect, organization, child, next)?;
             sql.push(")");
         }
     }
