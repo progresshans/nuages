@@ -124,7 +124,7 @@ impl JsonField for Option<JsonDocument> {}
 impl Transaction {
     /// Edit a document in a locked, scoped storage row. The same query,
     /// revision and transaction also guard the write. Model-level access
-    /// checks still apply. Private and non-editable columns are rejected.
+    /// checks still apply. Private and write-only columns are rejected.
     ///
     /// SQL NULL has no document to edit. Initialize that column with a
     /// regular update first. See [JsonPatch] for edit semantics.
@@ -141,7 +141,9 @@ impl Transaction {
         if field.kind != T::KIND || field.nullable != T::NULLABLE {
             return Err(Error::Invalid("JSON column"));
         }
-        if !field.update || !M::COLUMNS.contains(&field.column) {
+        // Storage-only models have no HTTP update permissions. Use the
+        // same readable column set as typed projections on this connection.
+        if !M::COLUMNS.contains(&field.column) {
             return Err(Error::Forbidden);
         }
         let row = self.lock(query, id).await?;
