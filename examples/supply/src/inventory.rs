@@ -138,6 +138,7 @@ pub(super) fn stock() -> Resource<Product> {
             }
         })
         .api("/api/inventory/")
+        .with_schema(Schema::new().update_inputs(movements::inputs()))
         .on_update(movements::record)
         .search(Product::NAME)
         .search(Product::SKU)

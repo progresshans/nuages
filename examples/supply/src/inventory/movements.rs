@@ -23,24 +23,81 @@ struct Movement {
     balance: i64,
 }
 
-pub(crate) fn register(app: App) -> App {
-    app.commands().model::<Movement>().route(
-        Route::get(
-            "supply.movements",
-            "/api/inventory/{id}/movements/",
-            schema,
-            history,
-        )
-        .paged(),
+// A physical receipt may cover several products. Keep its reference per
+// product and cross-check the prior revision with that product's audit log.
+#[derive(Model)]
+#[model(
+    name = "supply.StockOperation",
+    table = "supply_stock_operation",
+    unique(product, operation_ref)
+)]
+struct StockOperation {
+    id: Key<Self>,
+    #[column(on_delete = Restrict)]
+    product: Ref<Product>,
+    #[column(max_len = 64)]
+    operation_ref: String,
+    prior_version: i64,
+}
+
+pub(super) fn inputs() -> Form {
+    Form::new().field(
+        Input::text("operation_ref")
+            .label("입출고 전표 번호")
+            .help("같은 상품에 이미 반영한 전표 번호는 다시 사용할 수 없습니다.")
+            .trim()
+            .max_len(64),
     )
 }
 
+pub(crate) fn register(app: App) -> App {
+    app.commands()
+        .model::<StockOperation>()
+        .model::<Movement>()
+        .route(
+            Route::get(
+                "supply.movements",
+                "/api/inventory/{id}/movements/",
+                schema,
+                history,
+            )
+            .paged(),
+        )
+}
+
 pub(super) async fn record(mut view: WriteView<Product>) -> Result<Saved<Product>> {
+    let referenced = view.input().get("operation_ref").is_some();
+    if referenced && view.input().get("on_hand").is_none() {
+        return Err(Error::field("on_hand", "required"));
+    }
     if view.input().get("on_hand").is_some() {
+        let product = Key::<Product>::from_object_id(view.id().ok_or(Error::Internal)?)?;
         let before = view.previous().integer("on_hand")?;
         let balance = view.input().integer("on_hand")?;
+        if referenced {
+            // Check reuse even when a client replays the same final quantity
+            // with a refreshed product version. An uncommitted claim rolls
+            // back with the resource write, including a new no-op receipt.
+            let reference = view.input().text("operation_ref")?.to_owned();
+            let previous = view.expected().ok_or(Error::Internal)?;
+            let op = StockOperation::cols();
+            let (_, created) = view
+                .get_or_create(
+                    [
+                        op.product.set(Ref::new(product)),
+                        op.operation_ref.set(reference),
+                    ],
+                    [op.prior_version.set(previous.get())],
+                )
+                .await?;
+            if !created {
+                return Err(Error::Conflict("stock_operation_reused"));
+            }
+            if balance == before {
+                return Err(Error::field("on_hand", "unchanged"));
+            }
+        }
         if balance != before {
-            let product = Key::<Product>::from_object_id(view.id().ok_or(Error::Internal)?)?;
             let m = Movement::cols();
             // Product stock is non-negative, so this difference fits i64.
             view.insert(vec![
