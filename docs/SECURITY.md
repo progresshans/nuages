@@ -247,6 +247,30 @@ let books = Resource::<Book>::new()
 - 개인 블로그에 조직, 직원 역할표나 승인 단계를 등록할 이유가 없다. 앱이 선택한 경우에만 행·필드 제한, 조직별 회원 확인과 필수 감사가 추가된다. [Shop](../examples/shop/src/approval.rs)의 승인 기준은 Shop이 소유한다.
 - 사용자 입력에 따라 임의의 리소스, 조직 또는 주체를 선택하지 않는다. 앱이 등록한 조회 대상과 서버에서 확인한 현재 계정을 사용한다. 별도 배치에 암묵적인 관리자 권한을 주지 않는다.
 
+### 직원별 권한을 지정하는 방법
+
+`App::admin_site("/admin/")`와 `STAFF_PERMISSIONS`를 켠 전역 관리 모델이 있으면 관리 홈에서 **직원별 권한**을 사용할 수 있다. 아래 예의 두 사용자 이름은 이미 가입한 활성 계정이다. 앱의 실행 디렉터리에서 신뢰하는 운영자만 실행한다.
+
+```sh
+nuages manage staff owner
+nuages manage staff editor
+nuages manage rights owner --manager on
+```
+
+다시 로그인한 `owner`가 `/admin/permissions/`에서 `editor`를 검색한다. 관리자가 볼 모델마다 조회·추가·수정·삭제를 체크하고 저장한다. 조회만 체크하면 읽기 전용이다. 쓰기 작업을 맡길 때는 조회도 함께 체크한다. 한 모델의 직접 권한을 모두 끄려면 체크를 해제하고 저장한다. 저장 전에 다른 관리자가 같은 직원의 선택을 바꿨다면 409를 반환한다. 다시 조회해 최신 선택을 확인한다.
+
+```sh
+nuages manage rights editor library.Book view,add,change
+nuages manage rights editor library.Book none
+nuages manage rights owner --manager off
+```
+
+- 위 명령은 차례로 직접 권한을 설정하고 전부 해제한 뒤 편집 권한을 회수하는 예다. [운영 코드](../crates/nuages/src/auth/accounts/direct.rs)에서는 `auth.set_model_permissions::<Book>(id, &[Permission::View, Permission::Change]).await?`를 사용한다. 같은 선택을 다시 저장하면 세션이나 이력을 바꾸지 않는다.
+- `manage staff <user>`는 직원 자격만 부여한다. 기존 `manage staff <user> <permission>`은 **editors 그룹 전체**에 권한을 부여하고 그 직원도 가입시키므로 개인 설정 용도로 쓰지 않는다. 직접 권한과 그룹 권한은 합산한다. 직접 설정을 삭제해도 그룹에서 부여한 권한은 유지된다. 그룹에서 나온 항목을 화면에 표시한다.
+- 권한 편집 위임은 별도다. `nuages.manage_permissions`와 직원 자격을 모두 가진 계정만 편집할 수 있다. 이 화면은 다른 직원의 등록된 기본 모델 권한만 변경하며 자신을 편집하거나 새 직원을 승격하거나 권한 편집 자격을 줄 수 없다. 편집 권한은 다른 직원의 접근을 결정할 수 있는 신뢰하는 관리자에게만 부여한다. 해당 모델의 CRUD가 관리자에게 자동 부여되지 않는다.
+- 그룹 테이블과 권한 변경 시의 세션 무효화를 재사용한다. `@nuages/staff/`로 시작하는 그룹은 계정별 전용 이름이다. 다른 계정에 공유된 기존 그룹이나 소유자 없는 기존 권한을 개인 권한으로 가져오지 않는다. 이 접두사를 직접 사용한 앱은 전환 전에 이름과 소속을 확인한다. 개인 권한을 실제로 바꾸면 대상 직원은 다시 로그인한다. 그룹 소속이나 다른 모델의 직접 권한에는 영향이 없다.
+- 위임한 웹 변경은 운영자·요청·대상·바뀐 권한 이름을 같은 트랜잭션에서 감사한다. 운영자가 `Application::audit("@staff/permissions", target_id)`로 확인한다. 기존 계정 변경 이력도 유지한다. [실제 세션·그룹·권한 회수 시나리오](../crates/nuages/tests/storage/permissions.rs)
+
 ## 게시판 권한과 감사
 
 [Board 정책](../examples/board/src/articles.rs)은 직원 자격과 `board.publish` 권한을 구분한다. `cargo run -- manage staff <user> board.publish`는 기존 사용자에게 직원 자격과 `editors` 소속을 부여하고 **그룹 전체**에 게시 권한을 준다. 세 변경은 한 트랜잭션으로 처리한다.

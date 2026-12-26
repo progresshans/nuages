@@ -14,6 +14,10 @@ use super::seek;
 use super::snapshot;
 use nuages::prelude::*;
 
+#[cfg(feature = "html")]
+#[path = "permissions.rs"]
+mod permissions;
+
 async fn run(url: Option<String>) -> Result<()> {
     let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
     let engine = url
@@ -28,6 +32,12 @@ async fn run(url: Option<String>) -> Result<()> {
         let app = nested_reads::register(app, published);
         let app = if published {
             organization_routes::register(app)
+        } else {
+            app
+        };
+        #[cfg(feature = "html")]
+        let app = if published {
+            permissions::register(app)
         } else {
             app
         };
@@ -71,6 +81,8 @@ async fn run(url: Option<String>) -> Result<()> {
     app.close().await;
     let reopened = project.start().await?;
     audit_scope::verify(&reopened, &prior).await?;
+    #[cfg(feature = "html")]
+    permissions::exercise(&reopened).await?;
     let offices = organization_routes::exercise(&reopened).await?;
     reopened.close().await;
     let api = definition(true)
