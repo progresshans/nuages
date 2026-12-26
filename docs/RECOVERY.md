@@ -2,6 +2,8 @@
 
 [Gallery 복구 사례](../crates/nuages/tests/storage/restore.rs)로 데이터 변경 전에 남긴 DB와 파일을 별도 위치에 복원한다. 예를 들어 인쇄소에서 이미 처리한 주문도 이전 DB에는 대기 중으로 보일 수 있다. HTTP 서버나 워커를 시작하기 전에 권한 변경과 외부 처리 내역부터 대조한다.
 
+[P18에서 실제 앱과 워커를 교체하는 방법](#p18-agenda-실행-파일-교체와-복귀)
+
 ## 실행
 
 저장소 루트에서 [로컬 DB 도구](LOCAL_DEVELOPMENT.md)로 필요한 엔진만 선택한다. SQLite만 사용하면 Docker가 필요 없다.
@@ -66,3 +68,59 @@
 세 엔진 모두 복원 후 파일 바이트와 접근 권한, 키 발급과 감사 대조를 통과했다. 복원한 대기 건과 미확정 건에 대응하는 외부 수신 기록이 두 건으로 유지됐다. 기존 앱을 다시 열어 복원본을 정리한 뒤에도 원본이 살아 있음을 확인했다.
 
 실행 비용을 줄이기 위해 별도 임시 DB를 쓰는 다른 저장 검사와 일부 시간대가 겹쳤다. 각 시간은 한 번의 연습에서 관찰한 값이다. 엔진별 성능이나 운영 복구 목표를 비교할 때는 실제 데이터 규모, 독립된 자원과 반복 측정이 필요하다.
+
+## P18 Agenda 실행 파일 교체와 복귀
+
+[전환 연습](../dev/upgrade)은 기존 앱으로 실제 데이터를 만든 뒤 새 실행 파일로 DB를 이전하고, 별도 DB에 복원한 백업은 원래 실행 파일로 연다. [작업 저장 버전](DATABASES.md#작업-모듈의-저장-버전)과 Agenda의 [수령 창구](../examples/agenda/README.md#좌석-하나를-예약하고-확인하기)를 함께 바꾼다. 임시 SQLite와 `./db`가 생성한 격리 서버 DB만 사용한다. 도구 자체가 실행한 앱이나 CLI 프로세스만 중단한다. SMTP는 루프백 수신기에만 연결하며 외부로 전달하지 않는다.
+
+### 실행 방법
+
+아래는 두 버전의 실행 파일을 준비하는 예다. 이미 해당 소스와 기능으로 빌드했다면 실행 파일을 재사용한다. 두 실험은 각각 새 임시 DB를 만든다. 서버 DB까지 확인할 때는 이전 상태를 기록하고 필요한 서비스만 켠다. SQLite만 필요하면 서버를 시작하지 않고 명령 끝의 `pg mysql`을 빼고 실행한다.
+
+```sh
+set -eo pipefail
+work=$(mktemp -d)
+build_agenda() {
+  local release="$1" source="$2"
+  mkdir "$work/$release"
+  git -c core.autocrlf=false -c core.eol=lf archive "$source" | tar -x -C "$work/$release"
+  (
+    cd "$work/$release"
+    CARGO_TARGET_DIR="$work/target" cargo build --locked -p agenda --features postgres,mysql,smtp --bin agenda
+  )
+  cp "$work/target/debug/agenda" "$work/agenda-$release"
+}
+build_agenda before a6aaa195c9c55044ea52c4194c1900826fd2f749
+build_agenda after 31e1eeb81c5b5de55a5f5ac9fb5009606888a0dd
+
+./db status
+./db up pg mysql
+./dev/upgrade interruption "$work/agenda-before" "$work/agenda-after" sqlite pg mysql
+./dev/upgrade delivery "$work/agenda-before" "$work/agenda-after" sqlite pg mysql
+# 이 예제에서 두 서비스를 새로 시작한 경우만
+./db stop pg mysql
+```
+
+`interruption`은 테이블 변경과 재시도를 확인한다. `delivery`는 실제 선점 기한을 기다려 약 5분 이상 걸린다. 절차마다 엔진은 병렬로 실행한다. 이 연습은 변경한 저장 경계나 운영 후보를 확인할 때 선택한다. 일반 PR에서 구버전을 다시 빌드하거나 발송 기한만큼 기다리지 않는다.
+
+### 직접 확인한 중단 지점
+
+2026-12-26 UTC에 [P17](https://github.com/progresshans/nuages/tree/a6aaa195c9c55044ea52c4194c1900826fd2f749)과 [P18 기능 통합 소스](https://github.com/progresshans/nuages/tree/31e1eeb81c5b5de55a5f5ac9fb5009606888a0dd)로 실행했다. 아래 관측은 같은 시나리오를 다시 실행할 때 항상 동일한 DDL 완료 위치에서 중단된다는 뜻은 아니다.
+
+| DB | 중단 또는 실패 | 재시도 결과 |
+| --- | --- | --- |
+| SQLite | 다른 연결이 쓰기 잠금을 유지해 CLI가 실패했다. | 기존 실행 파일과 이력은 유효했고 세 변경이 모두 대기 상태였다. 잠금 해제 후 적용했다. |
+| PostgreSQL 17.12 | 예약 테이블을 읽는 트랜잭션이 열 변경을 막았다. 대기 중인 CLI를 종료했다. | 이전 인덱스 생성까지 한 트랜잭션에서 롤백됐다. 원래 계획으로 재시도했다. |
+| MySQL 8.4.13 | 인덱스 둘을 만든 뒤 열 변경이 완료되기 전에 CLI를 종료했다. | 연결을 잃은 뒤 열 변경까지 커밋됐다. 기록은 2단계, 실물은 3/3단계였다. 완료된 DDL을 다시 쓰지 않고 기록을 확정했다. |
+
+세 DB에서 두 번째 `apply`는 0건이었다. 계정으로 다시 로그인해 이전 행사, 예약 ID·금액·시간·버전, 연결된 티켓이 그대로이고 새 열만 NULL인지 확인했다. 이전 이력과 새 파일 모두 바이트가 유지됐다. [더 짧은 모듈 검사](../crates/nuages/src/data/migration/module_tests.rs)는 SQLite의 커밋 거부, PostgreSQL의 첫 인덱스 후 롤백, MySQL의 진행 기록이 하나도 남지 않은 첫 DDL 커밋도 별도로 재현한다.
+
+### 처리 중이던 메일과 대기 작업
+
+1. 기존 앱에서 예약 세 건과 티켓, 비공개 안내 파일을 만든다. 첫 확정 메일의 본문을 로컬 수신기가 받으면 최종 응답을 보류한다. 두 번째 예약도 확정한 뒤 서버를 강제 종료한다. 한 건은 `running`, 한 건은 `queued`다.
+2. 워커가 없는 상태에서 DB·파일·이력을 함께 백업한다. 이전 후 두 작업의 ID, 세대, 시도, 첫 요청 ID와 상태 변경 이력을 원본과 대조한다. 별도로 설치한 새 DB의 최종 저장 선언도 일치해야 한다. DB와 맞지 않는 첨부 저장소는 열지 않는다.
+3. 새 앱에서 대기 건만 이어서 보낸다. 메일의 Message-ID와 첨부를 확인한다. 기존 티켓과 파일 주소를 다시 열고 세 번째 예약의 수령 창구를 변경한다.
+4. 다른 DB에 이전 시점의 백업을 복원한다. 기존 실행 파일로 상태부터 읽는다. 복원본에 아직 대기 중인 두 번째 메일은 이미 전달됐으므로 발송 전에 중지한다. 원본과 복원본의 서버가 같은 업무를 동시에 처리하지 않게 한다.
+5. 두 DB 모두 첫 작업의 선점 기한이 지나면 `unknown`으로 남긴다. 상태를 확인하지 않은 재실행은 거부된다. 수신기에 저장된 작업별 Message-ID와 대조하고 전달 완료로 처리한다. 같은 기한이 적용되는 실제 운영에서는 공급자의 접수 기록이 필요하다.
+
+세 엔진 각각에서 수신된 메일은 두 작업에 대해 총 두 건이었다. 복원한 이전 앱에서도 원래 예약과 첨부를 읽었다. 백업 뒤 새로 입력한 수령 창구는 이전 시점에 없던 값이다. 운영 전환을 취소할 때는 이후의 변경을 별도로 보존하고 대조한다.
