@@ -11,6 +11,7 @@ use crate::{
 pub(super) struct Bound<M> {
     pub changes: Vec<Assignment<M>>,
     pub input: crate::Values,
+    pub previous: crate::Values,
 }
 
 pub(super) fn expected(input: &Fields, form: bool, name: Option<&str>) -> Result<Option<Revision>> {
@@ -211,6 +212,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut errors = vec![];
         let mut values = vec![];
         let mut normalized = crate::Values::default();
+        let mut previous = crate::Values::default();
         for f in M::FIELDS {
             if create && f.from_actor {
                 values.push(M::assignment(
@@ -295,6 +297,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     if extra.is_some() || self.writers.custom(create) || picker || nested {
                         normalized.0.insert(name.into(), v.clone());
                     }
+                    // Only inputs accepted by the row policy reach this point.
+                    // A stored reference could disclose an inaccessible target.
+                    if let Some(current) = row
+                        && self.writers.custom(false)
+                        && self.readable(f)
+                        && !f.kind.is_ref()
+                    {
+                        previous.0.insert(name.into(), current.value(f));
+                    }
                     // Only original model fields are assignable. Options never
                     // change the identity used for SQL or business auditing.
                     match M::assignment(f, v) {
@@ -325,6 +336,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(Bound {
             changes: values,
             input: normalized,
+            previous,
         })
     }
 
