@@ -12,7 +12,7 @@ pub(crate) use connection::{Conn, Open, Pool, Tx};
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) use ddl::module_ddl;
 pub(crate) use row::Row;
-pub(crate) use statement::{Statement, query, query_as, query_scalar};
+pub(crate) use statement::{Borrowed, Statement, query, query_as, query_scalar};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum TxMode {
