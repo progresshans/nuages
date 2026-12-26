@@ -84,6 +84,8 @@ fn record_links(links: &Project) -> Result<std::path::PathBuf> {
         if model == "library.Book" && column == "press_id")
     ));
     files.make()?.unwrap();
+    let early = files.preview_data(RECONCILE, 1).unwrap_err();
+    assert!(early.to_string().contains(STEP));
     let preview = files.preview_data(STEP, 1)?.unwrap();
     assert!(!preview.reversible);
     assert!(

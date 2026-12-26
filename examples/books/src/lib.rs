@@ -52,6 +52,7 @@ fn migrations(app: App) -> App {
             &["library.Book", "library.Publisher"],
             |db| Box::pin(reconcile_publishers::reconcile(db)),
         )
+        .requires("library.split_publishers", 1)
         .source(include_str!("reconcile_publishers.rs"))
         .skip_on_empty(),
     )
