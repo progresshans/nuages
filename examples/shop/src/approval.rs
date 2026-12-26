@@ -103,13 +103,14 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
     if !Reviewer::check(&mut cmd, org).await?.approver {
         return Err(Error::NotFound);
     }
-    let approved = Purchase::query().filter(Purchase::APPROVED_BY.is_not_null());
-    let total = Purchase::TOTAL_MINOR.sum().named("total");
+    let p = Purchase::cols();
+    let approved = Purchase::query().filter(p.approved_by.is_not_null());
+    let total = p.total_minor.sum().named("total");
     let groups = approved
-        .group_by((Purchase::CURRENCY, Purchase::BUYER))
+        .group_by((p.currency, p.buyer))
         .order_by(total.desc())
-        .top_per(Purchase::CURRENCY, 10);
-    let rows = cmd.grouped(groups, (Purchase::ID.count(), total)).await?;
+        .top_per(p.currency, 10);
+    let rows = cmd.grouped(groups, (p.id.count(), total)).await?;
     let items = rows
         .into_iter()
         .map(|((currency, buyer), (orders, amount))| {

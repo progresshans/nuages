@@ -86,6 +86,8 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 
 목록은 페이지마다 20건과 다음 페이지 유무를 반환한다. [카탈로그](src/catalog.rs)의 목록과 상세는 [같은 관계 조회](../../docs/MODELS.md#한-페이지에-관계를-연결하기)를 쓴다. 상품과 선택 분류를 한 번에 읽은 다음 그 페이지의 상품 키로 중간 모델을 거쳐 태그를 묶어 읽는다. 분류가 없으면 `null`, 태그가 없으면 `[]`를 반환한다. 주문 항목도 해당 주문 페이지의 키로 묶어 조회한다. 같은 조직 안에서 상품 코드는 고유해야 한다. 분류·태그·주문 항목의 조직 일치는 복합 외래키로도 검사한다. 색인에 쓰는 상품 코드·분류명·태그명·조직 슬러그에는 이 예제에서 128자 상한을 두었다. 전체 값을 복합 색인에 넣을 수 있도록 [모델 선언](src/models.rs)에서 조정한다.
 
+[상품 상세](src/catalog.rs)는 회원 자격을 확인한 뒤 `Product::filter(|p| p.id.eq(id))`로 상품을 고른다. 목록과 상세가 함께 쓰는 `project`에서는 `let p = Product::cols();`로 상품 열을 가져와 `p.price_minor`와 `p.stock`을 선택하고 `p.category`로 분류를 연결한다. 분류 이름은 기존 `Category::NAME`으로 가져온다. [주문](src/orders.rs)처럼 구매자 조건이 이미 있는 조회에는 `owned_by(member.user).filter_with(...)`로 요청 키 조건을 더한다.
+
 ## 개인 지출 보고서
 
 기존 Shop DB는 서버를 새 버전으로 띄우기 전에 위의 `migrations make`, `migrations plan`, `migrations apply`로 `Purchase.buyer_acknowledged`를 추가한다. 기본값 없이 NULL을 허용하는 열이라 기존 주문을 일괄 수정할 필요가 없다. 기존 주문과 새 주문 모두 확인 전에는 API에 `acknowledged: false`로 표시한다. 표시를 사용해도 구매 당시의 영수증, 승인 상태, 재고와 주문 생성·승인 감사는 그대로 남는다.

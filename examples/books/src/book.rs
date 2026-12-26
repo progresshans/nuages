@@ -74,23 +74,25 @@ impl Policy for Book {
 
 async fn mine(ctx: ListView<Book>) -> Result<Response> {
     let me = ctx.require_user()?;
+    let owner = me.key_for::<User>().ok_or(Error::Forbidden)?;
     let page = ctx
         .objects()
-        .filter(Book::OWNER.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
+        .filter_with(|b| b.owner.belongs_to(owner))
         .page(ctx.page()?)
         .await?;
     ctx.json(page)
 }
 
 pub(crate) fn mount(app: App) -> App {
+    let b = Book::cols();
     let books = Resource::<Book>::new()
         .name("library.books")
         .api("/api/books/")
-        .nested(Book::PRESS, press::card())
+        .nested(b.press, press::card())
         .list_view("library.mine", "/api/my-books/", mine)
-        .search(Book::TITLE)
-        .filter_by(Book::IS_PUBLIC)
-        .order_by(Book::ID.desc());
+        .search(b.title)
+        .filter_by(b.is_public)
+        .order_by(b.id.desc());
 
     #[cfg(feature = "html")]
     let books = books
@@ -98,10 +100,10 @@ pub(crate) fn mount(app: App) -> App {
         .detail_template("library/detail.html")
         .admin(
             Admin::at("/admin/books/")
-                .column(Book::TITLE)
-                .column(Book::PRESS)
-                .column(Book::OWNER)
-                .column(Book::IS_PUBLIC),
+                .column(b.title)
+                .column(b.press)
+                .column(b.owner)
+                .column(b.is_public),
         );
 
     #[cfg(feature = "html")]
