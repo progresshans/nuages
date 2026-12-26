@@ -205,6 +205,28 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         tx.resource::<Item>(cards)?.get(ids[0]).await?,
         json!({"id":ids[0], "title":"In store"})
     );
+    // An expression must consult all inputs, even when the column is
+    // inside a condition and only a literal is returned to the caller.
+    let replenishment = ValueExpr::when(
+        (Item::STOCK.expr() + 1).compare_expr(Compare::Lte, Item::TARGET),
+        ValueExpr::literal(1_i64),
+        ValueExpr::literal(0_i64),
+    )
+    .eq(1);
+    assert_eq!(
+        tx.resource::<Item>(items)?
+            .filter(replenishment.clone())
+            .count()
+            .await?,
+        1
+    );
+    assert!(matches!(
+        tx.resource::<Item>(cards)?
+            .filter(replenishment)
+            .exists()
+            .await,
+        Err(Error::Forbidden)
+    ));
     // A hidden column on either side of a comparison may not be inferred from counts.
     assert!(matches!(
         tx.resource::<Item>(cards)?.filter(!low()).count().await,

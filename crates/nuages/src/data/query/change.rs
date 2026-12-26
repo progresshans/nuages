@@ -1,44 +1,164 @@
-//! Row expressions for UPDATE. A condition belongs to the row being
-//! written, and the outer query still carries scope and version checks.
+//! Typed, model-local values shared by SELECT, predicates and UPDATE.
 use super::*;
 use std::ops::{Add, Mul, Sub};
 
+mod comparison;
+mod render;
+pub(super) use comparison::Comparison;
+
+#[derive(Clone)]
 pub(super) enum Node {
     Literal(Scalar),
     Column(&'static Field),
-    Math(Box<Node>, &'static str, Box<Node>),
-    Choose(Arc<Expr>, Box<Node>, Box<Node>),
+    InvalidColumn,
+    Math(Arc<Node>, &'static str, Arc<Node>),
+    Choose(Arc<Expr>, Arc<Node>, Arc<Node>),
+    Coalesce(Arc<Node>, Arc<Node>),
+    NullIf(Arc<Node>, Arc<Node>),
+    Boolean(Arc<Expr>),
+    Text(Arc<Node>),
+    TryInteger(Arc<Node>),
 }
 
-/// A database-side value for one model and one field type. Build it from
-/// a column with `.expr()`, a constant or a conditional on the current row.
-pub struct ValueExpr<M, T>(Node, Marker<(M, T)>);
+/// A database-side value for one model and one Rust type. Clone it to
+/// reuse its expression in several projections, conditions or assignments.
+pub struct ValueExpr<M, T> {
+    pub(super) node: Node,
+    pub(super) alias: Option<&'static str>,
+    marker: Marker<(M, T)>,
+}
+
+impl<M, T> Clone for ValueExpr<M, T> {
+    fn clone(&self) -> Self {
+        Self {
+            node: self.node.clone(),
+            alias: self.alias,
+            marker: PhantomData,
+        }
+    }
+}
 
 impl<M, T: Store> ValueExpr<M, T> {
+    fn new(node: Node) -> Self {
+        Self {
+            node,
+            alias: None,
+            marker: PhantomData,
+        }
+    }
+
     pub fn literal(value: T) -> Self {
-        Self(Node::Literal(value.scalar()), PhantomData)
+        Self::new(Node::Literal(value.scalar()))
     }
+
+    /// SQL CASE WHEN. An unknown predicate takes the else branch.
     pub fn when(condition: Filter<M>, yes: Self, no: Self) -> Self {
-        Self(
-            Node::Choose(condition.0, Box::new(yes.0), Box::new(no.0)),
-            PhantomData,
-        )
+        Self::new(Node::Choose(condition.0, yes.node.into(), no.node.into()))
     }
+
+    /// Give this result a name for selection and ordering. Names are
+    /// validated together when the projection is compiled.
+    #[must_use]
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.alias = Some(name);
+        self
+    }
+
     fn math(self, op: &'static str, other: Self) -> Self {
-        Self(
-            Node::Math(Box::new(self.0), op, Box::new(other.0)),
-            PhantomData,
-        )
+        Self::new(Node::Math(self.node.into(), op, other.node.into()))
     }
 }
-impl<M, T: Store> Column<M, T> {
+
+impl<M: Model, T: Store> ValueExpr<M, T> {
+    pub(super) fn render(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
+        self.node.visit_local(&mut readable::<M>)?;
+        self.node.render(sql, dialect, level, T::KIND)
+    }
+}
+
+impl<M, T: Store> From<T> for ValueExpr<M, T> {
+    fn from(value: T) -> Self {
+        Self::literal(value)
+    }
+}
+
+impl<M: Model, T: Store + 'static> From<Column<M, T>> for ValueExpr<M, T> {
+    fn from(column: Column<M, T>) -> Self {
+        column.expr()
+    }
+}
+
+impl<M: Model, T: Store + 'static> Column<M, T> {
     pub fn expr(self) -> ValueExpr<M, T> {
-        ValueExpr(Node::Column(self.0), PhantomData)
+        let node = match relations::typed(self) {
+            Ok(field) => Node::Column(field),
+            Err(_) => Node::InvalidColumn,
+        };
+        ValueExpr::new(node)
     }
     pub fn set_expr(self, expr: ValueExpr<M, T>) -> Assignment<M> {
-        Assignment(self.0, expr.0, PhantomData)
+        let node = if relations::typed(self).is_ok() {
+            expr.node
+        } else {
+            Node::InvalidColumn
+        };
+        Assignment(self.0, node, PhantomData)
     }
 }
+
+impl<M, T: Store> ValueExpr<M, Option<T>> {
+    /// Supply a non-null default, so the output no longer needs Option.
+    pub fn coalesce(self, fallback: impl Into<ValueExpr<M, T>>) -> ValueExpr<M, T> {
+        ValueExpr::new(Node::Coalesce(
+            self.node.into(),
+            fallback.into().node.into(),
+        ))
+    }
+
+    /// Try another nullable expression before choosing a final default.
+    pub fn or_else(self, fallback: impl Into<Self>) -> Self {
+        Self::new(Node::Coalesce(
+            self.node.into(),
+            fallback.into().node.into(),
+        ))
+    }
+}
+
+impl<M, T: Ordered> ValueExpr<M, T> {
+    /// Keep the original value unless it equals the supplied non-null value.
+    /// A nullable input remains a single Option.
+    pub fn null_if(
+        self,
+        other: impl Into<ValueExpr<M, T::Bound>>,
+    ) -> ValueExpr<M, Option<T::Bound>> {
+        ValueExpr::new(Node::NullIf(self.node.into(), other.into().node.into()))
+    }
+}
+
+impl<M> ValueExpr<M, i64> {
+    pub fn as_text(self) -> ValueExpr<M, String> {
+        ValueExpr::new(Node::Text(self.node.into()))
+    }
+}
+impl<M> ValueExpr<M, Option<i64>> {
+    pub fn as_text(self) -> ValueExpr<M, Option<String>> {
+        ValueExpr::new(Node::Text(self.node.into()))
+    }
+}
+
+macro_rules! text_integer {
+    ($ty:ty) => {
+        impl<M> ValueExpr<M, $ty> {
+            /// Parse canonical signed decimal text. Missing, malformed and
+            /// out-of-range values become NULL rather than zero or a clamp.
+            pub fn try_integer(self) -> ValueExpr<M, Option<i64>> {
+                ValueExpr::new(Node::TryInteger(self.node.into()))
+            }
+        }
+    };
+}
+text_integer!(String);
+text_integer!(Option<String>);
 
 macro_rules! integer_op {
     ($trait:ident,$method:ident,$operator:literal) => {
@@ -83,6 +203,14 @@ macro_rules! decimal_op {
 decimal_op!(Add, add, "+");
 decimal_op!(Sub, sub, "-");
 
+fn readable<M: Model>(field: &'static Field) -> Result<()> {
+    registered::<M>(field)?;
+    if !M::COLUMNS.contains(&field.column) {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
 impl Node {
     pub(super) fn literal(&self) -> Result<&Scalar> {
         if let Self::Literal(v) = self {
@@ -92,94 +220,35 @@ impl Node {
         }
     }
 
+    fn visit_local(&self, field: &mut dyn FnMut(&'static Field) -> Result<()>) -> Result<()> {
+        match self {
+            Self::Literal(_) => Ok(()),
+            Self::InvalidColumn => Err(Error::Invalid("expression column")),
+            Self::Column(source) => field(source),
+            Self::Math(a, _, b) | Self::Coalesce(a, b) | Self::NullIf(a, b) => {
+                a.visit_local(field)?;
+                b.visit_local(field)
+            }
+            Self::Choose(test, a, b) => {
+                test.visit_local(field)?;
+                a.visit_local(field)?;
+                b.visit_local(field)
+            }
+            Self::Boolean(test) => test.visit_local(field),
+            Self::Text(expr) | Self::TryInteger(expr) => expr.visit_local(field),
+        }
+    }
+
     // MySQL evaluates single-table assignments left to right. Reading a
     // sibling target would silently give a different result on other engines.
     pub(super) fn check<M: Model>(&self, field: &Field, written: &BTreeSet<&str>) -> Result<()> {
-        let input = |source: &Field| -> Result<()> {
+        self.visit_local(&mut |source| {
             registered::<M>(source)?;
             if source.name != field.name && written.contains(source.name) {
                 return Err(Error::Invalid("expression reads another updated column"));
             }
             Ok(())
-        };
-        match self {
-            Self::Literal(_) => Ok(()),
-            Self::Column(c) => {
-                input(c)?;
-                if (c.kind, c.nullable, c.target) != (field.kind, field.nullable, field.target) {
-                    return Err(Error::Invalid("incompatible source column"));
-                }
-                Ok(())
-            }
-            Self::Math(a, _, b) => {
-                if !matches!(field.kind, Kind::Integer | Kind::Decimal { .. }) || field.nullable {
-                    return Err(Error::Invalid("numeric column required"));
-                }
-                a.check::<M>(field, written)?;
-                b.check::<M>(field, written)
-            }
-            Self::Choose(test, a, b) => {
-                condition(test, &input)?;
-                a.check::<M>(field, written)?;
-                b.check::<M>(field, written)
-            }
-        }
-    }
-
-    fn render(&self, field: &Field, sql: &mut Sql, dialect: Dialect) -> Result<()> {
-        match self {
-            Self::Literal(value) => bind(sql, field, value)?,
-            Self::Column(source) => {
-                sql.push("q0.").push(ident(source.column));
-            }
-            Self::Math(a, op, b) => {
-                sql.push("(");
-                a.render(field, sql, dialect)?;
-                sql.push(*op);
-                b.render(field, sql, dialect)?;
-                sql.push(")");
-            }
-            Self::Choose(test, yes, no) => {
-                sql.push("CASE WHEN ");
-                predicate(sql, dialect, None, test, 0)?;
-                sql.push(" THEN ");
-                yes.render(field, sql, dialect)?;
-                sql.push(" ELSE ");
-                no.render(field, sql, dialect)?;
-                sql.push(" END");
-            }
-        }
-        Ok(())
-    }
-
-    fn arithmetic(&self) -> bool {
-        match self {
-            Self::Math(..) => true,
-            Self::Choose(_, a, b) => a.arithmetic() || b.arithmetic(),
-            _ => false,
-        }
-    }
-}
-
-fn condition(expr: &Expr, field: &impl Fn(&Field) -> Result<()>) -> Result<()> {
-    match expr {
-        Expr::Constant(_) => Ok(()),
-        Expr::Eq(f, _) | Expr::In(f, _) | Expr::Contains(f, _) | Expr::IContains(f, _) => field(f),
-        Expr::Compare(f, _, rhs) => {
-            field(f)?;
-            if let Operand::Column(other) = rhs {
-                field(other)?;
-            }
-            Ok(())
-        }
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            condition(a, field)?;
-            condition(b, field)
-        }
-        Expr::Not(a) => condition(a, field),
-        Expr::Related { .. } => Err(Error::Invalid(
-            "only local columns are allowed in CASE conditions",
-        )),
+        })
     }
 }
 
@@ -194,17 +263,10 @@ pub(super) fn assignments<M: Model>(
             sql.push(", ");
         }
         sql.push(ident(field.column)).push(" = ");
-        if dialect == Dialect::Sqlite && node.arithmetic() {
-            // SQLite promotes overflowing integer arithmetic to REAL. Even
-            // INT64_MIN - 1 can round back to a valid integer. Force a
-            // datatype violation in the STRICT column for any such result.
-            sql.push("CASE WHEN typeof(");
-            node.render(field, sql, dialect)?;
-            sql.push(") = 'real' THEN 'overflow' ELSE ");
-            node.render(field, sql, dialect)?;
-            sql.push(" END");
+        if let Node::Literal(value) = node {
+            bind(sql, field, value)?;
         } else {
-            node.render(field, sql, dialect)?;
+            node.render(sql, dialect, 0, field.kind)?;
         }
     }
     Ok(())

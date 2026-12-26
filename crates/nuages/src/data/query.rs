@@ -11,6 +11,7 @@ mod aggregate;
 pub use aggregate::{Grouped, Having, Measure, Measures, Summable};
 mod relations;
 pub use relations::{JoinedQuery, Projection, RelatedPage, Selection};
+pub use relations::{Projected, ProjectionOrder, ProjectionRows};
 mod columns;
 pub(crate) use columns::{ReadColumns, SelectedRow};
 
@@ -237,6 +238,7 @@ enum Expr {
     Contains(&'static Field, String),
     IContains(&'static Field, String),
     Compare(&'static Field, Compare, Operand),
+    Computed(Box<change::Comparison>),
     And(Arc<Expr>, Arc<Expr>),
     Or(Arc<Expr>, Arc<Expr>),
     Not(Arc<Expr>),
@@ -249,6 +251,32 @@ enum Expr {
         restriction: fn(Option<Scope>) -> Result<Restriction>,
         predicate: Arc<Expr>,
     },
+}
+
+impl Expr {
+    // Track every column, including tests inside CASE, for resource masks,
+    // projected expressions and MySQL's sibling-assignment rule.
+    fn visit_local(&self, field: &mut dyn FnMut(&'static Field) -> Result<()>) -> Result<()> {
+        match self {
+            Self::Constant(_) => Ok(()),
+            Self::And(a, b) | Self::Or(a, b) => {
+                a.visit_local(field)?;
+                b.visit_local(field)
+            }
+            Self::Not(inner) => inner.visit_local(field),
+            Self::Related { .. } => Err(Error::Forbidden),
+            Self::Computed(test) => test.visit_local(field),
+            Self::Compare(left, _, Operand::Column(right)) => {
+                field(left)?;
+                field(right)
+            }
+            Self::Eq(f, _)
+            | Self::In(f, _)
+            | Self::Contains(f, _)
+            | Self::IContains(f, _)
+            | Self::Compare(f, _, _) => field(f),
+        }
+    }
 }
 
 // Binding a shared query to a transaction must not copy large IN lists or
@@ -307,26 +335,11 @@ impl<M: Model> Filter<M> {
     /// A user-facing filter can depend only on fields visible on the current
     /// model. Related subqueries require a separately authorized scope.
     pub(crate) fn local_fields(&self) -> Result<Vec<&'static Field>> {
-        fn collect(expr: &Expr, fields: &mut Vec<&'static Field>) -> Result<()> {
-            match expr {
-                Expr::Constant(_) => {}
-                Expr::And(a, b) | Expr::Or(a, b) => {
-                    collect(a, fields)?;
-                    collect(b, fields)?;
-                }
-                Expr::Not(inner) => collect(inner, fields)?,
-                Expr::Related { .. } => return Err(Error::Forbidden),
-                Expr::Compare(left, _, Operand::Column(right)) => fields.extend([*left, *right]),
-                Expr::Eq(f, _)
-                | Expr::In(f, _)
-                | Expr::Contains(f, _)
-                | Expr::IContains(f, _)
-                | Expr::Compare(f, _, _) => fields.push(*f),
-            }
-            Ok(())
-        }
         let mut fields = Vec::new();
-        collect(&self.0, &mut fields)?;
+        self.0.visit_local(&mut |field| {
+            fields.push(field);
+            Ok(())
+        })?;
         Ok(fields)
     }
 
@@ -427,6 +440,7 @@ impl<M: Entity> Query<M> {
                 } => permits(*model, table) && allowed(predicate, permits),
                 Expr::And(a, b) | Expr::Or(a, b) => allowed(a, permits) && allowed(b, permits),
                 Expr::Not(child) => allowed(child, permits),
+                Expr::Computed(test) => test.visit_local(&mut |_| Ok(())).is_ok(),
                 Expr::Constant(_)
                 | Expr::Eq(..)
                 | Expr::In(..)
@@ -564,6 +578,11 @@ fn order_term(
         return Err(Error::Invalid("JSON document ordering"));
     }
     let column = format!("q{level}.{}", ident(field.column));
+    order_value(sql, dialect, &column, desc, nullable);
+    Ok(())
+}
+
+fn order_value(sql: &mut Sql, dialect: Dialect, column: &str, desc: bool, nullable: bool) {
     if nullable && dialect == Dialect::MySql {
         sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
     }
@@ -571,7 +590,6 @@ fn order_term(
     if nullable && dialect != Dialect::MySql {
         sql.push(" NULLS LAST");
     }
-    Ok(())
 }
 
 pub(super) fn ident(name: &str) -> String {
@@ -586,11 +604,15 @@ fn bind_key(sql: &mut Sql, key: ObjectId) {
 }
 
 fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
+    bind_value(sql, field.kind, field.name, value)
+}
+
+fn bind_value(sql: &mut Sql, kind: Kind, name: &'static str, value: &Scalar) -> Result<()> {
     // PostgreSQL checks the physical parameter type even for NULL.
     match value {
         Scalar::Null
             if matches!(
-                field.kind,
+                kind,
                 Kind::Text | Kind::Document | Kind::UuidRef | Kind::UuidKey
             ) =>
         {
@@ -598,7 +620,7 @@ fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
         }
         Scalar::Null => sql.push_bind(None::<i64>),
         Scalar::Integer(n) => sql.push_bind(*n),
-        Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(field.name)),
+        Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(name)),
         Scalar::Text(s) => sql.push_bind(s.as_str()),
         Scalar::Bool(b) => sql.push_bind(i64::from(*b)),
     };
@@ -643,6 +665,7 @@ fn predicate(
             }
             sql.push(")");
         }
+        Expr::Computed(test) => test.render(sql, dialect, level)?,
         Expr::Compare(field, op, value) => {
             sql.push(col(field)).push(op.sql());
             match value {

@@ -10,7 +10,9 @@ use crate::{Error, Result, data::Transaction};
 
 mod eager;
 mod filters;
+mod output;
 pub use eager::{JoinedQuery, RelatedPage};
+pub use output::{Projected, ProjectionOrder, ProjectionRows};
 
 mod sealed {
     pub trait Columns {}
@@ -18,13 +20,9 @@ mod sealed {
 
 /// A typed selection of columns on one model. Pass a column or a tuple of
 /// columns. Tuples can be nested and the result has the same structure.
-pub trait Selection<M: Model>: sealed::Columns + Copy + Send + Sync {
-    type Output: Send + 'static;
-
+pub trait Selection<M: Model>: Projected<M> + Copy {
     #[doc(hidden)]
     fn fields(self, out: &mut Vec<&'static Field>) -> Result<()>;
-    #[doc(hidden)]
-    fn decode(row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
 }
 
 /// A borrowed query plus selected columns, ready for a transaction to check
@@ -35,9 +33,12 @@ pub struct Projection<'q, M, S> {
 }
 
 impl<M, S: Copy> Copy for Projection<'_, M, S> {}
-impl<M, S: Copy> Clone for Projection<'_, M, S> {
+impl<M, S: Clone> Clone for Projection<'_, M, S> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            query: self.query,
+            selection: self.selection.clone(),
+        }
     }
 }
 
@@ -52,7 +53,7 @@ impl<M: Model> Query<M> {
 
     /// Select typed values without loading a full model. Private, write-only
     /// and omitted schema columns cannot be selected.
-    pub fn project<S: Selection<M>>(&self, selection: S) -> Projection<'_, M, S> {
+    pub fn project<S: Projected<M>>(&self, selection: S) -> Projection<'_, M, S> {
         Projection {
             query: self,
             selection,
@@ -72,7 +73,7 @@ pub(super) fn selected<M: Model, T: Store + 'static>(
     Ok(field)
 }
 
-fn typed<M: Model, T: Store + 'static>(column: Column<M, T>) -> Result<&'static Field> {
+pub(super) fn typed<M: Model, T: Store + 'static>(column: Column<M, T>) -> Result<&'static Field> {
     let field = registered::<M>(column.field())?;
     if field.kind != T::KIND
         || field.nullable != T::NULLABLE
@@ -127,15 +128,9 @@ impl<M: Model, R: Store + 'static> Column<M, R> {
 
 impl<M, T> sealed::Columns for Column<M, T> {}
 impl<M: Model, T: Store + Send + 'static> Selection<M> for Column<M, T> {
-    type Output = T;
-
     fn fields(self, out: &mut Vec<&'static Field>) -> Result<()> {
         out.push(selected(self)?);
         Ok(())
-    }
-
-    fn decode(row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
-        T::read(row, aliases.next().ok_or(Error::Internal)?)
     }
 }
 
@@ -143,10 +138,15 @@ macro_rules! tuple {
     ($($ty:ident:$index:tt),+) => {
         impl<$($ty: sealed::Columns),+> sealed::Columns for ($($ty,)+) {}
         impl<M: Model, $($ty: Selection<M>),+> Selection<M> for ($($ty,)+) {
-            type Output = ($($ty::Output,)+);
-
             fn fields(self, out: &mut Vec<&'static Field>) -> Result<()> {
                 $(self.$index.fields(out)?;)+
+                Ok(())
+            }
+        }
+        impl<M: Model, $($ty: Projected<M>),+> Projected<M> for ($($ty,)+) {
+            type Output = ($($ty::Output,)+);
+            fn write(&self, out: &mut output::Outputs) -> Result<()> {
+                $(self.$index.write(out)?;)+
                 Ok(())
             }
 
@@ -251,20 +251,13 @@ async fn page<M: Model, T>(
 
 impl Transaction {
     /// Page over a selection with the query's ordering and a unique key tie-breaker.
-    pub async fn project_page<M: Model, S: Selection<M>>(
+    pub async fn project_page<M: Model, S: Projected<M>>(
         &mut self,
         source: Projection<'_, M, S>,
         number: u32,
         size: u32,
     ) -> Result<Page<S::Output>> {
-        let query = self.prepare(source.query)?;
-        let fields = select::<M, S>(source.selection, 0, "p")?;
-        let sql = db::query(format!(
-            "SELECT {} FROM {} AS q0",
-            fields.sql,
-            ident(M::TABLE)
-        ));
-        page(self, &query, sql, &[], number, size, |row| fields.read(row)).await
+        source.page(self, number, size).await
     }
 
     /// Read a page of parents and at most one matching target per parent.
