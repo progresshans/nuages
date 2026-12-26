@@ -328,3 +328,49 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     app.close().await;
     Ok(())
 }
+
+// An embedding host may have a cache of its own, e.g. for a different report.
+// Compiling support for the optional Supply cache must not turn sharing on.
+#[cfg(feature = "report-cache")]
+#[tokio::test]
+async fn an_unrelated_host_cache_does_not_enable_shared_stock_results() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = supply::app()
+        .cache(nuages::Cache::memory("other-report", 16)?)
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let user = app.test_user("manager").await?;
+    app.auth()?
+        .provision_staff(user.id(), "buyers", "supply.manage")
+        .await?;
+    let mut staff = user.login().await?;
+    assert!(
+        !staff
+            .get("/staff/")
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Pencil")
+    );
+    staff
+        .post_json(
+            "/api/inventory/",
+            json!({
+                "name":"Pencil","sku":"P-10","on_hand":"1","reorder_at":"2"
+            }),
+        )
+        .await?
+        .expect_status(201);
+    assert!(
+        staff
+            .get("/staff/")
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Pencil")
+    );
+    app.close().await;
+    Ok(())
+}
