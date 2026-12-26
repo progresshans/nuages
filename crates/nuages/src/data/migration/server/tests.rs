@@ -540,6 +540,27 @@ async fn interrupt_transform(
                     return Ok(());
                 }
                 Stage::Foreign => {
+                    if let Some(link) = batch.steps[0].added_reference() {
+                        let history = migrations.ready()?;
+                        let before = &history.entries.last().unwrap().0.before;
+                        let field = before.table(&link.table).unwrap().column(&link.column)?;
+                        if let Some(previous) = &field.target {
+                            // A rolled-back replacement must still point solely at
+                            // the original parent, including for composite FKs.
+                            let parents: Vec<String> = sqlx::query_scalar(
+                                "SELECT t.relname::text FROM pg_constraint c
+                                 JOIN pg_class t ON t.oid=c.confrelid
+                                 JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=ANY(c.conkey)
+                                 WHERE c.contype='f' AND c.conrelid=to_regclass($1) AND a.attname=$2",
+                            )
+                            .bind(&link.table)
+                            .bind(&link.column)
+                            .fetch_all(p)
+                            .await?;
+                            assert_eq!(parents, [previous.as_str()]);
+                            return Ok(());
+                        }
+                    }
                     if let super::Target::Foreign { link, .. } = &batch.steps[0].target
                         && link.scope.is_some()
                     {
@@ -636,7 +657,14 @@ async fn interrupt_transform(
                         assert_eq!(pool.migrate(migrations, "status").await.is_ok(), valid);
                     }
                 }
-                return Ok(());
+                // Exercise normal resume after ADD for the unscoped FK.
+                // The composite case also loses the acknowledgment of DROP.
+                if batch.steps[0]
+                    .added_reference()
+                    .is_none_or(|link| link.scope.is_none())
+                {
+                    return Ok(());
+                }
             }
 
             if matches!(stage, Stage::Units)
@@ -658,7 +686,12 @@ async fn interrupt_transform(
             }
             if matches!(
                 stage,
-                Stage::Organization | Stage::Uuid | Stage::Defaults | Stage::Units | Stage::Rename
+                Stage::Organization
+                    | Stage::Uuid
+                    | Stage::Defaults
+                    | Stage::Units
+                    | Stage::Rename
+                    | Stage::Foreign
             ) {
                 // Lose the connection at each DDL boundary. Each fresh reader
                 // must recognize exactly one step beyond the durable journal.

@@ -82,7 +82,7 @@ pub(super) enum Target {
         link: Link,
         #[cfg(feature = "mysql")]
         name: String,
-        // None when the explicit model index must survive the edit.
+        // None when a supporting index survives (including FK replacement).
         #[cfg(feature = "mysql")]
         index: Option<String>,
         #[cfg(feature = "mysql")]
@@ -158,7 +158,27 @@ impl Plan {
                         if let Some(link) = entry.foreign_key()? {
                             let key = (table.name.clone(), link.column.clone());
                             let name = original_names.remove(&key);
-                            let step = alter_foreign(dialect, schema, table, link, name)?;
+                            let previous = &entry.before.models[model];
+                            let field = previous.column(&link.column)?;
+                            let replacing = link.adding && field.kind.is_ref();
+                            // InnoDB with FK checks enabled requires COPY to add
+                            // a constraint. Journal ADD before DROP, keeping the
+                            // same index and at least one live FK throughout.
+                            let retire = if replacing && dialect == Dialect::MySql {
+                                let old = Link::new(&entry.before, previous, field, false)?;
+                                Some(alter_foreign(
+                                    dialect,
+                                    schema,
+                                    table,
+                                    old,
+                                    name.clone(),
+                                    true,
+                                )?)
+                            } else {
+                                None
+                            };
+                            let step =
+                                alter_foreign(dialect, schema, table, link, name, replacing)?;
                             #[cfg(feature = "mysql")]
                             if let Target::Foreign {
                                 link,
@@ -167,10 +187,12 @@ impl Plan {
                                 ..
                             } = &step.target
                                 && link.adding
+                                && dialect == Dialect::MySql
                             {
                                 original_names.insert(key, name.clone());
                             }
                             steps.push(step);
+                            steps.extend(retire);
                             continue;
                         }
                         for edit in edits {
@@ -821,6 +843,7 @@ fn alter_foreign(
     t: &Table,
     link: Link,
     original: Option<String>,
+    replacing: bool,
 ) -> Result<Step> {
     let table = ident(&t.name);
     let column = t.column(&link.column)?;
@@ -836,20 +859,26 @@ fn alter_foreign(
         .iter()
         .find(|key| dialect == Dialect::MySql && supporting_index(t, &link.column, key));
     let implicit = constraint(&t.name, &link.column);
-    let name = if link.adding {
+    let name = if link.adding && replacing && dialect == Dialect::MySql {
+        // The old symbol still exists until the following journaled step.
+        Some(constraint(
+            &t.name,
+            &format!("{}.to.{}", link.column, link.parent),
+        ))
+    } else if link.adding {
         support.map(|key| t.index_name(key))
     } else {
         original
     }
     .unwrap_or_else(|| implicit.clone());
-    let index = support.is_none().then_some(implicit);
+    let index = (!replacing && support.is_none()).then_some(implicit);
     let fk = ident(&name);
     let add = format!(
         "ADD CONSTRAINT {fk} FOREIGN KEY ({source}) REFERENCES {} ({target}) ON DELETE RESTRICT",
         ident(&parent.name)
     );
     let (head, tail) = if dialect == Dialect::MySql {
-        // Stamp the unchanged BIGINT in the same atomic ALTER. A dropped
+        // Stamp the unchanged column in the same atomic ALTER. A dropped
         // constraint cannot carry its own completion marker.
         let definition = definition(dialect, t, column)?.0;
         if link.adding {
@@ -874,7 +903,9 @@ fn alter_foreign(
             )
         }
     } else {
-        let action = if link.adding {
+        let action = if replacing {
+            format!("DROP CONSTRAINT {fk}, {add}")
+        } else if link.adding {
             add
         } else {
             format!("DROP CONSTRAINT {fk}")
