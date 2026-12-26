@@ -10,6 +10,8 @@ use crate::{
 };
 
 mod savepoint;
+mod through;
+pub use through::{RelationChanges, Through};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MembershipState {

@@ -117,6 +117,13 @@ async fn moderate(app: &Application, writer: &mut Client, editor: &mut Client) -
         );
     }
     writer.get("/api/comments/1/").await?.expect_status(404);
+    let digest = "/discussions/";
+    guest.get(digest).await?.expect_status(401);
+    for (client, should_see) in [(&mut *writer, false), (&mut *editor, true)] {
+        let page = client.get(digest).await?.expect_status(200);
+        assert_eq!(page.text()?.contains("Edited &lt;reply&gt;"), should_see);
+        assert!(!page.text()?.contains("staff only"));
+    }
     let hidden = editor
         .get("/admin/comments/?hidden=true&q=Edited")
         .await?
@@ -136,6 +143,108 @@ async fn moderate(app: &Application, writer: &mut Client, editor: &mut Client) -
         app.audit("board.comments", 1).await?.last().unwrap().action,
         "board.restore_comment"
     );
+    Ok(())
+}
+
+async fn digest(app: &Application, writer: &mut Client, editor: &mut Client) -> Result<()> {
+    for title in ["Second story", "Quiet story", "Not published"] {
+        let draft = writer
+            .post_json("/api/articles/", json!({"title":title,"content":"Details"}))
+            .await?
+            .expect_status(201)
+            .json()?;
+        if title != "Not published" {
+            let id = draft["id"].as_str().unwrap();
+            editor
+                .post_json(
+                    &format!("/api/articles/{id}/publish/"),
+                    json!({"version":1}),
+                )
+                .await?
+                .expect_status(200);
+        }
+    }
+    let tags = "/api/tags/";
+    let links = "/api/article-tags/";
+    let link = |post: &str, tag: &str| json!({"post_id":post,"tag_id":tag});
+    writer
+        .post_json(tags, json!({"name":"Reader"}))
+        .await?
+        .expect_status(403);
+    editor
+        .post_form("/admin/tags/add/", &[("name", "  Rust  ")])
+        .await?
+        .expect_status(303);
+    editor
+        .post_json(tags, json!({"name":"<news>"}))
+        .await?
+        .expect_status(201);
+    writer
+        .post_json(links, link("1", "1"))
+        .await?
+        .expect_status(403);
+    editor
+        .post_json(links, link("4", "1"))
+        .await?
+        .expect_status(422);
+    editor
+        .post_form(
+            "/admin/article-tags/add/",
+            &[("post_id", "1"), ("tag_id", "1")],
+        )
+        .await?
+        .expect_status(303);
+    for pair in [link("1", "2"), link("2", "1")] {
+        editor.post_json(links, pair).await?.expect_status(201);
+    }
+    editor
+        .post_json(links, link("1", "1"))
+        .await?
+        .expect_status(409);
+    let tags = app
+        .client()
+        .get("/api/articles/1/tags/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(tags["items"].as_array().unwrap().len(), 2);
+    assert!(
+        tags["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["tag"] == json!({"id":"1","name":"Rust"}))
+    );
+    for (post, body) in [("1", "Middle"), ("1", "Newest"), ("2", "Separate reply")] {
+        writer
+            .post_json("/api/comments/", json!({"post_id":post,"body":body}))
+            .await?
+            .expect_status(201);
+    }
+    let screen = writer
+        .get("/discussions/?lang=en")
+        .await?
+        .expect_status(200);
+    let text = screen.text()?;
+    for title in ["First story", "Second story", "Quiet story"] {
+        assert_eq!(text.matches(title).count(), 1);
+    }
+    assert!(!text.contains("Not published") && !text.contains("staff only"));
+    assert_eq!(text.matches("#Rust").count(), 2);
+    assert!(text.contains("#&lt;news&gt;") && !text.contains("Edited &lt;reply&gt;"));
+    let (second, first) = text.split_once("First story").unwrap();
+    assert!(second.contains("Separate reply") && !second.contains("Newest"));
+    assert!(first.find("Newest").unwrap() < first.find("Middle").unwrap());
+    assert!(first.contains("All comments"));
+    let empty = writer.get("/discussions/?page=2").await?.expect_status(200);
+    assert!(!empty.text()?.contains("First story") && !empty.text()?.contains("#Rust"));
+    let unlink = "/api/article-tags/1/?version=1";
+    writer.delete(unlink).await?.expect_status(403);
+    editor.delete(unlink).await?.expect_status(204);
+    let after = writer.get("/discussions/").await?.expect_status(200);
+    assert_eq!(after.text()?.matches("#Rust").count(), 1);
+    assert_eq!(app.audit("board.article_tags", 1).await?.len(), 2);
+    assert_eq!(app.audit("board.tags", 1).await?.len(), 1);
     Ok(())
 }
 
@@ -193,6 +302,7 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
     let mut editor = login(&app, "editor", &password).await?;
     add_thread(&mut writer, &mut editor).await?;
     moderate(&app, &mut writer, &mut editor).await?;
+    digest(&app, &mut writer, &mut editor).await?;
     // Editorial permissions do not implicitly grant access to a new module.
     editor.get("/admin/notices/").await?.expect_status(403);
     let id = app.auth()?.find_user("editor").await?.id;
@@ -205,7 +315,13 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
     let mut editor = login(&app, "editor", &password).await?;
     let home = editor.get("/admin/").await?.expect_status(200);
     let home = home.text()?.replace("&#x2f;", "/");
-    for path in ["/admin/articles/", "/admin/comments/", "/admin/notices/"] {
+    for path in [
+        "/admin/articles/",
+        "/admin/comments/",
+        "/admin/tags/",
+        "/admin/article-tags/",
+        "/admin/notices/",
+    ] {
         assert!(home.contains(path));
     }
     editor

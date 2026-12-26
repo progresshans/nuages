@@ -1,4 +1,5 @@
 //! Relation fixtures share the storage runner's real application and database.
+mod eager;
 use nuages::prelude::*;
 use std::{
     path::Path,
@@ -75,7 +76,7 @@ struct Review {
 }
 
 pub(super) fn register(app: App) -> App {
-    app.model::<Team>()
+    eager::register(app.model::<Team>())
         .model::<Show>()
         .model::<Speaker>()
         .model::<Ticket>()
@@ -171,6 +172,17 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
         appearance(second, host, false),
         appearance(last, host, true),
     ])
+    .await?;
+
+    eager::staff(&mut tx).await?;
+    eager::program(
+        &mut tx,
+        &shows,
+        &speakers,
+        &lineup,
+        &tickets,
+        [first, second, third, last],
+    )
     .await?;
 
     let page = tx.join_page(projected, Show::LEAD, names, 1, 3).await?;
@@ -366,6 +378,7 @@ impl tracing::field::Visit for Observe {
         }
         self.offers = value.contains("list_offer");
         super::nested_reads::observe(value);
+        super::through::observe(value);
         if ["rel_show", "rel_speaker", "rel_ticket", "rel_appearance"]
             .iter()
             .any(|table| value.contains(*table))
@@ -412,6 +425,7 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
     tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Queries))
         .map_err(|_| Error::Internal)?;
     let mut counts = Vec::new();
+    let mut eager_counts = Vec::new();
     for size in [1, 20, N] {
         CALLS.store(0, Ordering::Relaxed);
         let page = tx
@@ -440,12 +454,36 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
             )
             .await?;
         counts.push(CALLS.load(Ordering::Relaxed));
+        CALLS.store(0, Ordering::Relaxed);
+        let loaded = shows
+            .project(Show::ID)
+            .select_related(Show::LEAD, speakers.project(Speaker::ID))?
+            .load_page(tx, 1, size as u32)
+            .await?
+            .prefetch(Ticket::SHOW, tickets.project(Ticket::SEAT))
+            .await?
+            .prefetch_through(
+                &links,
+                Appearance::SHOW,
+                Appearance::SPEAKER,
+                speakers.project(Speaker::NAME),
+            )
+            .await?
+            .into_page();
+        eager_counts.push(CALLS.load(Ordering::Relaxed));
+        assert_eq!(loaded.items.len(), size);
+        assert_eq!(loaded.has_next, page.has_next);
         for (i, id) in keys.iter().enumerate() {
             assert_eq!(page.items[i], (*id, Some(host)));
+            let ((show, seats_for_show), names_for_show) = &loaded.items[i];
+            assert_eq!(show, &page.items[i]);
+            assert_eq!(seats_for_show, &seats[id]);
+            assert_eq!(names_for_show, &names[id]);
             assert_eq!(seats[id], [i as i64]);
             assert_eq!(names[id], [Some("Kim".to_owned())]);
         }
     }
+    assert_eq!(eager_counts, counts);
     assert!(
         counts[0] > 0 && counts[1] <= counts[0] && counts[2] <= 2 * counts[0],
         "{counts:?}"

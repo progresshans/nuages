@@ -1,7 +1,8 @@
-//! Install just the pre-report purchase and its dependencies. The normal
-//! Shop migration then adds the marker to a table with existing records.
+//! Sell one unit per linked product, add the product lookup index on live
+//! links, then open the same orders with the current quantity-aware Shop.
 use nuages::prelude::*;
-use shop_app::models::{Organization, Purchase};
+use serde_json::json;
+use shop_app::models::{Category, Line, Membership, Organization, Product, Purchase};
 
 #[derive(Model)]
 #[model(name = "shop.Purchase", table = "shop_purchase", scope = organization,
@@ -25,19 +26,59 @@ struct OriginalPurchase {
     approved_by: Option<Ref<User>>,
 }
 
+macro_rules! line {
+    ($name:ident $(, $index:meta)?) => {
+        #[derive(Model)]
+        #[model(name = "shop.Line", table = "shop_line", scope = organization,
+            unique(organization, purchase, product) $(, $index)?)]
+        struct $name {
+            id: Key<Self>,
+            #[column(on_delete = Restrict)]
+            organization: Ref<Organization>,
+            #[column(on_delete = Restrict)]
+            purchase: Ref<OriginalPurchase>,
+            #[column(on_delete = Restrict)]
+            product: Ref<Product>,
+            #[column(max_len = 128)]
+            code: String,
+            name: String,
+            #[column(max_len = 3)]
+            currency: String,
+            #[column(min = 0)]
+            unit_price_minor: i64,
+        }
+    }
+}
+
+line!(OneUnit);
+line!(Indexed, index(organization, product));
+
+pub(super) struct Previous {
+    org: Key<Organization>,
+    product: Key<Product>,
+    order: i64,
+    line: i64,
+}
+
 pub(super) async fn previous(
     root: &std::path::Path,
     database: Option<&str>,
     password: &str,
-) -> Result<Key<Organization>> {
-    let mut definition = App::new("Shop")
-        .accounts(Accounts::username().signup().password_confirmation())
-        .model::<Organization>()
-        .model::<OriginalPurchase>();
-    if let Some(url) = database {
-        definition = definition.database_url(url);
-    }
-    let project = definition.project(root)?;
+) -> Result<Previous> {
+    let earlier = || {
+        let mut app = App::new("Shop")
+            .accounts(Accounts::username().signup().password_confirmation())
+            .model::<Organization>()
+            .model::<Membership>()
+            .model::<Category>()
+            .model::<Product>()
+            .model::<OriginalPurchase>();
+        if let Some(url) = database {
+            app = app.database_url(url);
+        }
+        app
+    };
+    let project = earlier().project(root)?;
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -53,28 +94,127 @@ pub(super) async fn previous(
             Organization::SLUG.set("previous".into()),
             Organization::NAME.set("Previous".into()),
         ])
+        .await?
+        .id;
+    tx.scope(org)?;
+    tx.insert::<Membership>(vec![Membership::USER.set(Ref::new(buyer))])
         .await?;
-    tx.scope(org.id)?;
-    tx.insert(vec![
-        OriginalPurchase::BUYER.set(Ref::new(buyer)),
-        OriginalPurchase::KEY_HASH.set("a".repeat(64)),
-        OriginalPurchase::REQUEST_HASH.set("b".repeat(64)),
-        OriginalPurchase::CURRENCY.set("KRW".into()),
-        OriginalPurchase::TOTAL_MINOR.set(450),
-        OriginalPurchase::HAS_IMAGE.set(false),
-    ])
-    .await?;
+    let product = tx.insert(super::product("PEN", 2, 600, "KRW")).await?.id;
+    let order = tx
+        .insert(vec![
+            OriginalPurchase::BUYER.set(Ref::new(buyer)),
+            OriginalPurchase::KEY_HASH.set("a".repeat(64)),
+            OriginalPurchase::REQUEST_HASH.set("b".repeat(64)),
+            OriginalPurchase::CURRENCY.set("KRW".into()),
+            OriginalPurchase::TOTAL_MINOR.set(450),
+            OriginalPurchase::HAS_IMAGE.set(false),
+        ])
+        .await?
+        .id;
     tx.commit().await?;
     app.close().await;
-    Ok(org.id)
+
+    // Both endpoints predate the through table. Its surrogate key, organization
+    // and historical price must survive each later schema change.
+    let linked = earlier().model::<OneUnit>().project(root)?;
+    let changes = linked.migrations().preview()?.unwrap().changes;
+    assert!(
+        matches!(changes.as_slice(), [MigrationChange::CreateTable { model, .. }] if model == "shop.Line")
+    );
+    linked.migrations().make()?;
+    linked.migration_command("apply").await?;
+    let app = linked.start().await?;
+    let mut tx = app.transaction().await?;
+    tx.scope(org)?;
+    let line = tx
+        .insert(vec![
+            OneUnit::PURCHASE.set(Ref::new(order)),
+            OneUnit::PRODUCT.set(Ref::new(product)),
+            OneUnit::CODE.set("PEN".into()),
+            OneUnit::NAME.set("Blue pen".into()),
+            OneUnit::CURRENCY.set("KRW".into()),
+            OneUnit::UNIT_PRICE_MINOR.set(450),
+        ])
+        .await?
+        .id;
+    tx.commit().await?;
+    app.close().await;
+
+    let indexed = earlier().model::<Indexed>().project(root)?;
+    let changes = indexed.migrations().preview()?.unwrap().changes;
+    assert!(matches!(changes.as_slice(),
+        [MigrationChange::AlterKey { model, columns, unique: false, add: true }]
+        if model == "shop.Line" && columns == &["organization_id", "product_id"]));
+    indexed.migrations().make()?;
+    indexed.migration_command("apply").await?;
+    Ok(Previous {
+        org,
+        product,
+        order: order.get(),
+        line: line.get(),
+    })
 }
 
-pub(super) async fn check(app: &Application, org: Key<Organization>) -> Result<()> {
+pub(super) async fn check(app: &Application, previous: Previous, password: &str) -> Result<()> {
+    let Previous {
+        org,
+        product,
+        order,
+        line,
+    } = previous;
     let mut tx = app.snapshot().await?;
     tx.scope(org)?;
     let row = tx.one(&Query::<Purchase>::new(Filter::all())).await?;
+    assert_eq!(row.id.get(), order);
     assert_eq!(row.total_minor, 450);
     assert_eq!(row.currency, "KRW");
     assert_eq!(row.buyer_acknowledged, None);
-    tx.commit().await
+    let link = tx.one(&Line::query()).await?;
+    assert_eq!(link.id.get(), line);
+    assert_eq!(link.purchase.id(), row.id);
+    assert_eq!(link.product.id(), product);
+    assert_eq!(link.organization.id(), org);
+    assert_eq!(link.quantity, 1);
+    tx.commit().await?;
+
+    let mut tx = app.transaction().await?;
+    tx.scope(org)?;
+    let duplicate = tx
+        .insert(vec![
+            Line::PURCHASE.set(link.purchase),
+            Line::PRODUCT.set(link.product),
+            Line::CODE.set(link.code),
+            Line::NAME.set(link.name),
+            Line::CURRENCY.set(link.currency),
+            Line::UNIT_PRICE_MINOR.set(link.unit_price_minor),
+            Line::QUANTITY.set(2),
+        ])
+        .await;
+    assert!(matches!(duplicate, Err(Error::Duplicate)));
+    tx.rollback().await?;
+
+    let mut buyer = super::login(app, "previous", password).await?;
+    let receipt = buyer
+        .get(&format!("/api/organizations/{org}/orders/{order}/"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(
+        receipt["lines"],
+        json!([{
+            "product_id":product, "code":"PEN", "name":"Blue pen",
+            "unit_price_minor":"450", "quantity":"1", "subtotal_minor":"450"
+        }])
+    );
+    let report = buyer
+        .get(&format!("/api/organizations/{org}/spending/"))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(report["items"][0]["units"], "1");
+    assert_eq!(
+        report["items"][0]["products"],
+        json!([{"id":product,"name":"PEN"}])
+    );
+    Ok(())
 }

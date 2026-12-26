@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block title %}{{ 'Discussion digest' if en else '토론 모아보기' }}{% endblock %}
+{% block main %}
+<header class="page-head"><h1>{{ 'Discussion digest' if en else '토론 모아보기' }}</h1></header>
+{% for row in page.items %}
+<article class="entry">
+  <div>
+    <h2><a href="{{ row.post|local_url }}">{{ row.article.title }}</a></h2>
+    <div class="byline">
+      {{ ui.author(row.article.author) }}
+      {% for link in row.tags.items %}<span class="status">#{{ link.tag.name }}</span>{% endfor %}
+      {% if row.tags.has_next %}<a href="{{ row.all_tags|local_url }}">{{ 'All tags' if en else '전체 태그' }} (JSON)</a>{% endif %}
+    </div>
+    {% for reply in row.comments.items %}
+    <p>{{ ui.author(reply.author) }}
+      {% if reply.hidden %}<span class="status draft">{{ 'Hidden' if en else '숨김' }}</span>{% endif %}
+      <span dir="auto">{{ reply.body }}</span>
+    </p>
+    {% endfor %}
+    <a href="{{ row.thread|local_url }}">
+      {% if row.comments.has_next %}{{ 'All comments' if en else '전체 댓글' }}{% else %}{{ 'View thread' if en else '댓글 보기' }}{% endif %}
+    </a>
+  </div>
+</article>
+{% else %}
+<div class="empty"><p>{{ 'No published articles on this page.' if en else '이 페이지에 게시된 글이 없습니다.' }}</p></div>
+{% endfor %}
+{% if page.prev or page.next %}
+<nav class="pager" aria-label="{{ t('page') }}">
+  {% if page.prev %}<a href="{{ page.prev|local_url }}">{{ t("prev") }}</a>{% endif %}
+  <span aria-current="page">{{ page.number }}</span>
+  {% if page.next %}<a href="{{ page.next|local_url }}">{{ t("next") }}</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

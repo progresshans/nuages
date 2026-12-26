@@ -8,6 +8,10 @@ use super::{
 };
 use crate::{Error, Result, data::Transaction};
 
+mod eager;
+mod filters;
+pub use eager::{JoinedQuery, RelatedPage};
+
 mod sealed {
     pub trait Columns {}
 }
@@ -15,7 +19,7 @@ mod sealed {
 /// A typed selection of columns on one model. Pass a column or a tuple of
 /// columns. Tuples can be nested and the result has the same structure.
 pub trait Selection<M: Model>: sealed::Columns + Copy + Send + Sync {
-    type Output: Send;
+    type Output: Send + 'static;
 
     #[doc(hidden)]
     fn fields(self, out: &mut Vec<&'static Field>) -> Result<()>;
@@ -205,7 +209,7 @@ fn bind_limit(dialect: Dialect) -> usize {
     }
 }
 
-fn batch_width(dialect: Dialect, reserved: usize) -> Result<usize> {
+pub(super) fn batch_width(dialect: Dialect, reserved: usize) -> Result<usize> {
     let width = bind_limit(dialect)
         .saturating_sub(reserved)
         .min(GROUP_BINDS);
@@ -219,6 +223,7 @@ async fn page<M: Model, T>(
     tx: &mut Transaction,
     query: &Query<M>,
     mut sql: Sql,
+    relation_order: &[(usize, &'static Field, bool)],
     number: u32,
     size: u32,
     decode: impl Fn(&Row) -> Result<T>,
@@ -227,7 +232,13 @@ async fn page<M: Model, T>(
     let conn = tx.connection_mut();
     let dialect = conn.dialect();
     query.predicates(&mut sql, dialect)?;
-    query.order(&mut sql, dialect)?;
+    sql.push(" ORDER BY ");
+    for &(level, field, desc) in relation_order {
+        // Even a required column can be absent after a LEFT JOIN.
+        super::order_term(&mut sql, dialect, level, field, desc, true)?;
+        sql.push(", ");
+    }
+    query.order_terms(&mut sql, dialect, 0)?;
     sql.push(" LIMIT ")
         .push_bind(limit)
         .push(" OFFSET ")
@@ -253,7 +264,7 @@ impl Transaction {
             fields.sql,
             ident(M::TABLE)
         ));
-        page(self, &query, sql, number, size, |row| fields.read(row)).await
+        page(self, &query, sql, &[], number, size, |row| fields.read(row)).await
     }
 
     /// Read a page of parents and at most one matching target per parent.
@@ -268,29 +279,11 @@ impl Transaction {
         number: u32,
         size: u32,
     ) -> Result<Page<(S::Output, Option<U::Output>)>> {
-        let parent = self.prepare(parents.query)?;
-        let target = self.prepare(targets.query)?;
-        let via = reference::<M, T>(via)?;
-        let left = select::<M, S>(parents.selection, 0, "p")?;
-        let right = select::<T, U>(targets.selection, 1, "r")?;
-        let mut sql = db::query(format!(
-            "SELECT {}, {}, q1.id IS NOT NULL AS \"$present\" FROM {} AS q0 \
-             LEFT JOIN {} AS q1 ON q1.id = q0.{} AND ",
-            left.sql,
-            right.sql,
-            ident(M::TABLE),
-            ident(T::TABLE),
-            ident(via.column)
-        ));
-        target.conditions(&mut sql, self.connection_mut().dialect(), 1)?;
-        page(self, &parent, sql, number, size, |row| {
-            let matched = row.0.try_get::<bool>("$present")?;
-            Ok((
-                left.read(row)?,
-                matched.then(|| right.read(row)).transpose()?,
-            ))
-        })
-        .await
+        // Existing join_page callers expect the parent query to own the order.
+        JoinedQuery::new(parents)?
+            .forward(via, targets, false)?
+            .page(self, number, size)
+            .await
     }
 
     /// Fetch the selected children of these parent keys in bounded batches.

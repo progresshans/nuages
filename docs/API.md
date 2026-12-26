@@ -530,6 +530,22 @@ report.commit().await?;
 - 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 페이지와 집계에서 그 행을 함께 제외한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
 - [기존 저장소를 API와 함께 쓰는 사례](../crates/nuages/tests/storage/resource_reads.rs)는 이력 변경 없이 옮긴다. 앱이 받는 요청과 로컬 조회의 주체 구분은 [서비스 권한](SECURITY.md#서비스의-읽기와-쓰기)을 따른다.
 
+[Board 토론 모아보기](../examples/board/examples/discussion/tags.rs)처럼 여러 글의 댓글을 미리 보려면 부모 페이지에서 얻은 키로 자식 리소스의 `prefetch`를 호출한다. 같은 스냅샷에서 댓글 외에 다른 관계도 독립적으로 읽을 수 있다.
+
+```rust
+// ids는 게시글 카드에서 모은 Vec<Key<Article>>다.
+let replies = report.resource::<Comment>("board.comments")?
+    .order_by(Comment::ID.desc())
+    .prefetch(Comment::POST, &ids, 2)
+    .await?;
+for id in &ids {
+    let preview = &replies[id]; // Page<Value>, 이 글의 최근 댓글 두 개와 has_next
+}
+```
+
+- `Resource::nested`로 등록한 참조와 읽을 수 있는 부모 ID가 필요하다. 참조를 제외한 자식 스키마나 허용하지 않은 필터·정렬은 거부한다. 부모가 없거나 부모의 범위·출력 규칙으로 ID가 보이지 않으면 그 키의 페이지는 비어 있다. 자식의 행별 규칙이 참조를 숨긴 경우에도 해당 행을 표시 수나 다음 페이지 판정에 포함하지 않는다.
+- [묶음 조회](../crates/nuages/src/resource/report/prefetch.rs)는 중복 키를 합치고 각 키의 첫 페이지를 반환한다. 크기는 양수로 정한다. 앱은 원래 부모 페이지 순서대로 결과를 결합한다. 키를 SQL 매개변수 한도에 맞춰 나누고 관계별로 조회한다. 일반적인 경우 SQL 창 함수로 부모마다 한 행을 더 읽는다. Rust 행 규칙을 먼저 적용해야 할 때는 조건에 맞는 행을 순서대로 스트리밍하며 부모별 표시 범위와 확인용 한 행만 보관한다. 이 경우 DB에서 읽는 행 수는 더 많을 수 있다.
+
 ### 직접 작성한 목록에서 페이지 사용하기
 
 `ListView::objects()`도 같은 필터·정렬·분기와 조회 연산을 제공한다. 필터를 적용한 `objects.get(id)`와 요청 단위로 원본 리소스의 공개 결과를 보관하는 `view.get(id)`를 구분한다.
@@ -692,6 +708,25 @@ pub struct Product {
 4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. `cmd.commit().await?`까지 성공해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
 
 [실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
+
+### 중간 모델로 관계 집합 바꾸기
+
+[Shop의 상품과 태그](../examples/shop/src/catalog.rs)는 `ProductTag`에 조직·상품·태그 조합의 고유 제약을 선언한다. 다음은 업무 권한과 조직을 확인한 쓰기 명령에서 현재 상품의 태그를 교체하는 예다.
+
+```rust
+let mut tags = cmd.through(
+    &Product::query(), product_id,
+    ProductTag::PRODUCT, ProductTag::TAG,
+    &Tag::query(),
+)?;
+let changes = tags.replace(&selected_tag_ids).await?;
+cmd.commit().await?;
+```
+
+- `add(&ids)`는 빠진 관계를 추가하고 `remove(&ids)`는 지정한 관계만 해제한다. `replace(&ids)`는 전달한 집합과의 차이만 적용한다. 빈 집합으로 교체하면 모두 해제한다. 같은 키의 중복은 한 번으로 센다. 유지한 관계의 행 ID는 보존하며 `changes.added`와 `changes.removed`는 실제 변경 건수다.
+- 세 모델 모두 직접 접근 가능한 저장 모델이어야 한다. 조직의 선택·회원 자격과 앱의 권한 검사는 호출자가 맡는다. 부모와 대상 쿼리에 업무 조건을 넣을 수 있다. 부모를 잠그고 요청한 대상 키를 묶어서 확인한다. 대상이 사라졌거나 범위 밖이면 `Error::NotFound`다. 교체할 때는 이미 연결된 대상도 확인하므로 제한된 조회가 보이지 않는 관계를 지우지 않는다.
+- 중간 모델에는 기본 키와 선택한 조직 범위 외에 필수 참조 두 개만 두고 두 참조와 조직을 포함하는 고유 키를 선언한다. 같은 모델 사이의 방향 있는 관계도 두 참조로 구분한다. 수량·역할 등 추가 데이터가 있거나 필수 감사·첨부 처리가 필요한 중간 모델은 해당 업무 명령으로 다룬다.
+- [변경 연산](../crates/nuages/src/data/transaction/through.rs)이 시작된 뒤 실패하거나 취소되면 부분 변경을 커밋할 수 없다. 전체를 롤백하거나 복구 가능한 오류를 예상하면 미리 `savepoint`를 사용한다. [UUID 자기 참조와 충돌 복구](../crates/nuages/tests/storage/through.rs) · [타 조직 키 거부](../examples/shop/tests/commerce/isolation.rs)
 
 ### 예약에 파일과 확정 메일 연결하기
 

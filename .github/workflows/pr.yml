@@ -23,6 +23,6 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: Check the PR diff and selected tests
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 dev/pr-check "$BASE_SHA"
+        # The event can still name an earlier base after other PRs merge.
+        # Use the first parent of the exact merge commit that we checked out.
+        run: python3 dev/pr-check HEAD^1

@@ -98,10 +98,14 @@ async fn exercise(database: Option<&str>) -> Result<()> {
         definition = definition.database_url(url);
     }
     let project = definition.project(root.path())?;
-    project.migration_command("make").await?;
+    // Only this fixture's old contract guarantees one item per link.
+    assert!(project.migrations().preview().is_err());
+    project
+        .migrations()
+        .make_with(&[Upgrade::fill_integer::<Line>("quantity", 1)])?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
-    upgrade::check(&app, previous).await?;
+    upgrade::check(&app, previous, password).await?;
     let fixture = Fixture::seed(&app, password).await?;
     let mut buyer = login(&app, "buyer", password).await?;
     let mut peer = login(&app, "peer", password).await?;

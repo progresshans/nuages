@@ -1,0 +1,285 @@
+//! A page joins only to-one relations. Collections are attached after the
+//! parent slice has been chosen and before the caller releases the transaction.
+use super::{
+    Column, Field, Model, Page, Projection, Query, Relation, Row, Selection, Sql, Store,
+    Transaction, db, ident, page, reference, registered, select, selected,
+};
+use crate::{Error, Result};
+use std::collections::HashMap;
+
+type AddJoin<'q> = dyn Fn(&mut Transaction, &mut Sql) -> Result<()> + Send + Sync + 'q;
+type Read<T> = dyn Fn(&Row) -> Result<T> + Send + Sync;
+
+/// A typed projection with one or more to-one joins. This plan borrows
+/// queries, never a connection, and can be used on multiple transactions.
+pub struct JoinedQuery<'q, M, V> {
+    source: &'q Query<M>,
+    columns: String,
+    joins: Vec<Box<AddJoin<'q>>>,
+    order: Vec<(usize, &'static Field, bool)>,
+    decode: Box<Read<V>>,
+}
+
+impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
+    /// Select one optional target per source. Chain for multiple references
+    /// on the same model. Target filters belong to ON, not the parent WHERE.
+    pub fn select_related<T: Model, U: Selection<T>>(
+        self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        targets: Projection<'q, T, U>,
+    ) -> Result<JoinedQuery<'q, M, (S::Output, Option<U::Output>)>> {
+        JoinedQuery::new(self)?.select_related(via, targets)
+    }
+
+    /// Select at most one child with a unique foreign key back to the parent.
+    pub fn select_reverse<T: Model, U: Selection<T>>(
+        self,
+        via: Column<T, impl Relation<M> + Store + 'static>,
+        targets: Projection<'q, T, U>,
+    ) -> Result<JoinedQuery<'q, M, (S::Output, Option<U::Output>)>> {
+        JoinedQuery::new(self)?.select_reverse(via, targets)
+    }
+
+    /// Materialize a parent page together with its keys for subsequent
+    /// collection reads. Use an explicit snapshot for cross-query consistency.
+    pub async fn load_page<'t>(
+        self,
+        tx: &'t mut Transaction,
+        number: u32,
+        size: u32,
+    ) -> Result<RelatedPage<'t, 'q, M, S::Output>> {
+        let key = Column::<M, M::Id>::__new(M::field("id")?);
+        let rows = tx
+            .project_page(self.query.project((key, self.selection)), number, size)
+            .await?;
+        Ok(RelatedPage::new(tx, self.query, rows))
+    }
+}
+
+impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
+    pub(super) fn new<S: Selection<M, Output = V>>(source: Projection<'q, M, S>) -> Result<Self> {
+        let fields = select::<M, S>(source.selection, 0, "p")?;
+        Ok(Self {
+            source: source.query,
+            columns: fields.sql.clone(),
+            joins: vec![],
+            order: vec![],
+            decode: Box::new(move |row| fields.read(row)),
+        })
+    }
+
+    /// Add a to-one projection. Explicit target order terms are applied
+    /// first, in join order, followed by source ordering and the source key.
+    pub fn select_related<T: Model, U: Selection<T>>(
+        self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        targets: Projection<'q, T, U>,
+    ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
+        self.forward(via, targets, true)
+    }
+
+    pub(super) fn forward<T: Model, U: Selection<T>>(
+        self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        targets: Projection<'q, T, U>,
+        ordered: bool,
+    ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
+        let field = reference::<M, T>(via)?;
+        let on = format!("q{}.id = q0.{}", self.joins.len() + 1, ident(field.column));
+        self.join(targets, on, ordered)
+    }
+
+    /// Add the inverse of a one-to-one relation. An organization key can
+    /// participate in the uniqueness constraint when its scope is mandatory.
+    pub fn select_reverse<T: Model, U: Selection<T>>(
+        self,
+        via: Column<T, impl Relation<M> + Store + 'static>,
+        targets: Projection<'q, T, U>,
+    ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
+        let field = reference::<T, M>(via)?;
+        if !field.unique
+            && !T::UNIQUE.iter().any(|key| {
+                key.contains(&field.name)
+                    && key.iter().all(|c| *c == field.name || Some(*c) == T::SCOPE)
+            })
+        {
+            return Err(Error::Invalid("reverse join requires a unique reference"));
+        }
+        let on = format!("q{}.{} = q0.id", self.joins.len() + 1, ident(field.column));
+        self.join(targets, on, true)
+    }
+
+    fn join<T: Model, U: Selection<T>>(
+        mut self,
+        targets: Projection<'q, T, U>,
+        on: String,
+        ordered: bool,
+    ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
+        let level = self.joins.len() + 1;
+        let query = targets.query;
+        if ordered {
+            for term in &query.order {
+                let field = registered::<T>(term.field())?;
+                if !T::COLUMNS.contains(&field.column) {
+                    return Err(Error::Forbidden);
+                }
+                self.order.push((level, field, term.descending()));
+                if field.kind.is_key() {
+                    break;
+                }
+            }
+        }
+        let fields = select::<T, U>(targets.selection, level, &format!("r{level}_"))?;
+        let present = format!("$present{level}");
+        self.columns.push_str(&format!(
+            ", {}, q{level}.id IS NOT NULL AS {}",
+            fields.sql,
+            ident(&present)
+        ));
+        self.joins.push(Box::new(move |tx, sql| {
+            let target = tx.prepare(query)?;
+            sql.push(format!(
+                " LEFT JOIN {} AS q{level} ON {on} AND ",
+                ident(T::TABLE)
+            ));
+            target.conditions(sql, tx.connection_mut().dialect(), level)
+        }));
+        Ok(JoinedQuery {
+            source: self.source,
+            columns: self.columns,
+            joins: self.joins,
+            order: self.order,
+            decode: Box::new(move |row| {
+                let matched = row.0.try_get::<bool>(present.as_str())?;
+                Ok((
+                    (self.decode)(row)?,
+                    matched.then(|| fields.read(row)).transpose()?,
+                ))
+            }),
+        })
+    }
+
+    async fn read<R>(
+        &self,
+        tx: &mut Transaction,
+        number: u32,
+        size: u32,
+        key: &str,
+        decode: impl Fn(&Row) -> Result<R>,
+    ) -> Result<Page<R>> {
+        let source = tx.prepare(self.source)?;
+        let mut sql = db::query(format!(
+            "SELECT {key}{} FROM {} AS q0",
+            self.columns,
+            ident(M::TABLE)
+        ));
+        for join in &self.joins {
+            join(tx, &mut sql)?;
+        }
+        page(tx, &source, sql, &self.order, number, size, decode).await
+    }
+
+    /// Execute only the joined page, without loading collections.
+    pub async fn page(&self, tx: &mut Transaction, number: u32, size: u32) -> Result<Page<V>> {
+        self.read(tx, number, size, "", &self.decode).await
+    }
+
+    /// Load a joined page and retain just the keys needed to batch any
+    /// reverse or many-to-many relationships on this transaction.
+    pub async fn load_page<'t>(
+        &self,
+        tx: &'t mut Transaction,
+        number: u32,
+        size: u32,
+    ) -> Result<RelatedPage<'t, 'q, M, V>> {
+        let key = selected(Column::<M, M::Id>::__new(M::field("id")?))?;
+        let column = format!("q0.{} AS \"$parent\", ", ident(key.column));
+        let rows = self
+            .read(tx, number, size, &column, |row| {
+                Ok((M::Id::read(row, "$parent")?, (self.decode)(row)?))
+            })
+            .await?;
+        Ok(RelatedPage::new(tx, self.source, rows))
+    }
+}
+
+/// An already selected parent page. Each prefetch adds one ordered collection
+/// per parent while preserving its position and the original lookahead.
+#[must_use]
+pub struct RelatedPage<'t, 'q, M: Model, V> {
+    tx: &'t mut Transaction,
+    query: &'q Query<M>,
+    keys: Vec<M::Id>,
+    rows: Page<V>,
+}
+
+impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
+    fn new(tx: &'t mut Transaction, query: &'q Query<M>, rows: Page<(M::Id, V)>) -> Self {
+        let mut keys = Vec::with_capacity(rows.items.len());
+        let rows = rows.map(|(key, item)| {
+            keys.push(key);
+            item
+        });
+        Self {
+            tx,
+            query,
+            keys,
+            rows,
+        }
+    }
+
+    fn attach<T>(self, mut by_key: HashMap<M::Id, Vec<T>>) -> RelatedPage<'t, 'q, M, (V, Vec<T>)> {
+        let items = self
+            .rows
+            .items
+            .into_iter()
+            .zip(&self.keys)
+            .map(|(row, key)| (row, by_key.remove(key).unwrap_or_default()))
+            .collect();
+        let rows = Page {
+            items,
+            page: self.rows.page,
+            has_next: self.rows.has_next,
+        };
+        RelatedPage {
+            tx: self.tx,
+            query: self.query,
+            keys: self.keys,
+            rows,
+        }
+    }
+
+    /// Attach children matching the supplied query. An empty relation is
+    /// an empty vector even when other parents on the page have children.
+    pub async fn prefetch<C: Model, S: Selection<C>>(
+        self,
+        via: Column<C, impl Relation<M> + Store + 'static>,
+        children: Projection<'_, C, S>,
+    ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<S::Output>)>> {
+        let rows = self
+            .tx
+            .prefetch(self.query, &self.keys, via, children)
+            .await?;
+        Ok(self.attach(rows))
+    }
+
+    /// Attach targets of the visible link rows. Link and target predicates,
+    /// order, organization and parameter limits follow Transaction::prefetch_through.
+    pub async fn prefetch_through<L: Model, C: Model, S: Selection<C>>(
+        self,
+        links: &Query<L>,
+        from: Column<L, impl Relation<M> + Store + 'static>,
+        to: Column<L, impl Relation<C> + Store + 'static>,
+        targets: Projection<'_, C, S>,
+    ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<S::Output>)>> {
+        let rows = self
+            .tx
+            .prefetch_through(self.query, &self.keys, links, from, to, targets)
+            .await?;
+        Ok(self.attach(rows))
+    }
+
+    pub fn into_page(self) -> Page<V> {
+        self.rows
+    }
+}

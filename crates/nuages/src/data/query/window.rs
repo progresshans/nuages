@@ -1,6 +1,7 @@
 //! Rank within a filtered partition before applying a top-N limit or page.
 use super::{
-    Dialect, Kind, Model, Page, Projection, Selection, db, decode_page, ident, paging, relations,
+    Conn, Dialect, Expr, Field, Filter, Joined, Kind, Model, ObjectId, Page, Projection, Query,
+    Row, Selection, Sql, db, decode_join, decode_page, ident, paging, relations,
 };
 use crate::{Error, Result, data::Transaction};
 
@@ -68,33 +69,13 @@ impl Transaction {
             .iter()
             .map(|f| format!("q0.{}", ident(f.column)))
             .collect::<Vec<_>>();
-        let function = match window.ranking {
-            Ranking::RowNumber => "ROW_NUMBER",
-            Ranking::Rank => "RANK",
-            Ranking::DenseRank => "DENSE_RANK",
-        };
         let conn = self.connection_mut();
         let dialect = conn.dialect();
         let mut sql = db::query(format!(
             "SELECT * FROM (SELECT {}, {}, q0.id AS \"$rid\", ",
             p.sql, items.sql
         ));
-        if dialect == Dialect::MySql {
-            sql.push("CAST(");
-        }
-        sql.push(format!(
-            "{function}() OVER (PARTITION BY {} ORDER BY ",
-            cols.join(", ")
-        ));
-        if window.ranking == Ranking::RowNumber {
-            query.order_terms(&mut sql, dialect, 0)?;
-        } else {
-            query.write_order(&mut sql, dialect, 0, false)?;
-        }
-        sql.push(")");
-        if dialect == Dialect::MySql {
-            sql.push(" AS SIGNED)");
-        }
+        query.write_rank(&mut sql, dialect, window.ranking, &cols.join(", "))?;
         sql.push(format!(" AS \"$position\" FROM {} AS q0", ident(M::TABLE)));
         query.predicates(&mut sql, dialect)?;
         sql.push(") AS ranked");
@@ -121,5 +102,72 @@ impl Transaction {
                 rank: row.0.try_get("$position")?,
             })
         })
+    }
+}
+
+impl<M: Model> Query<M> {
+    pub(super) fn write_rank(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        ranking: Ranking,
+        partition: &str,
+    ) -> Result<()> {
+        let function = match ranking {
+            Ranking::RowNumber => "ROW_NUMBER",
+            Ranking::Rank => "RANK",
+            Ranking::DenseRank => "DENSE_RANK",
+        };
+        if dialect == Dialect::MySql {
+            sql.push("CAST(");
+        }
+        sql.push(format!(
+            "{function}() OVER (PARTITION BY {} ORDER BY ",
+            partition
+        ));
+        if ranking == Ranking::RowNumber {
+            self.order_terms(sql, dialect, 0)?;
+        } else {
+            self.write_order(sql, dialect, 0, false)?;
+        }
+        sql.push(")");
+        if dialect == Dialect::MySql {
+            sql.push(" AS SIGNED)");
+        }
+        Ok(())
+    }
+
+    // A mounted resource can project only fully authorized rows. If a Rust
+    // row rule controls eligibility, stream ordered candidates and let that
+    // rule choose each group's first page before discarding its lookahead.
+    pub(crate) async fn parent_rows(
+        &self,
+        conn: &mut Conn,
+        via: &'static Field,
+        keys: &[ObjectId],
+        joins: &[(&Field, &str)],
+        size: Option<u32>,
+        mut visit: impl FnMut(Joined<M>) -> Result<()>,
+    ) -> Result<()> {
+        let dialect = conn.dialect();
+        let query = self.refine(Filter::new(Expr::In(
+            via,
+            keys.iter().copied().map(ObjectId::scalar).collect(),
+        )));
+        let mut sql = query.row_selection(dialect, M::FIELDS.iter(), joins, size.map(|_| via))?;
+        if let Some(size) = size {
+            sql.push(r#") AS ranked WHERE "$position" <= "#)
+                .push_bind(paging(1, size)?.0)
+                .push(r#" ORDER BY "$position""#);
+        } else {
+            query.order(&mut sql, dialect)?;
+        }
+        sql.stream(
+            conn,
+            |row| decode_join(&Row(row), joins),
+            |item| std::future::ready(visit(item)),
+        )
+        .await?;
+        Ok(())
     }
 }

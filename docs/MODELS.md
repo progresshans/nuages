@@ -457,6 +457,47 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 - `prefetch`의 결과는 부모 키를 기준으로 묶은 목록이다. 보이는 자식이 없는 키는 결과 맵에서 빠진다. 부모 조건을 다시 검사하므로 다른 조직의 키를 섞거나 페이지 조회 후 접근 권한이 바뀌어도 범위를 넓히지 않는다.
 - `prefetch_through`는 중간 모델의 필터와 정렬도 적용한다. 다중 관계마다 별도 목록을 얻으며 페이지를 증식시키지 않는다. 키를 중복 제거하고 기존 필터의 바인딩 수를 반영해 나눈다. [혼합 키와 조회 횟수 검사](../crates/nuages/tests/storage/relations.rs)는 1개, 20개, 905개의 부모를 읽는다.
 
+#### 한 페이지에 관계를 연결하기
+
+[Shop 카탈로그](../examples/shop/src/catalog.rs)는 상품에 분류 한 건과 태그 여러 개를 붙인다. 회원 자격을 확인한 같은 스냅샷에서 분류를 LEFT JOIN으로 읽고, 그 페이지의 상품에 연결된 태그만 추가로 읽는다.
+
+```rust
+let products = Product::query().order_by(Product::ID.asc());
+let categories = Category::query();
+let links = ProductTag::query();
+let tags = Tag::query().order_by(Tag::NAME.asc());
+let rows = products.project(Product::NAME)
+    .select_related(Product::CATEGORY, categories.project(Category::NAME))?
+    .load_page(&mut tx, 1, 20).await?
+    .prefetch_through(&links, ProductTag::PRODUCT, ProductTag::TAG,
+                      tags.project(Tag::NAME)).await?
+    .into_page();
+for ((name, category), tag_names) in rows.items {
+    // String, Option<String>, Vec<String>
+}
+```
+
+- `select_related`는 부모의 외래키를 따라간다. `select_reverse`는 대상 모델에서 부모로 돌아오는 외래키가 단독 또는 현재 조직 내에서 고유할 때만 쓴다. 한 부모에 여러 건이 연결될 수 있으면 `prefetch`를 사용한다. 같은 부모에서 두 번 연결하면 `((부모, 첫 번째 대상), 두 번째 대상)` 순서다. 같은 테이블을 여러 번 참조하거나 자기 자신을 참조해도 각 대상의 조건과 열을 독립적으로 적용한다.
+- 필터에 맞는 대상이 없어도 부모는 남고 그 대상은 `None`이다. 대상이 명시한 정렬 열은 연결 순서대로 먼저 사용하고 NULL을 뒤에 둔다. 그다음 부모 쿼리의 순서와 기본 키로 동점을 푼다. 기존 `tx.join_page`는 계속 부모 순서만 적용한다. 단일 관계만 읽을 때는 결합한 계획에 `.page(&mut tx, 번호, 크기).await?`를 호출한다.
+- `load_page`는 직접 선택한 열이나 결합한 계획으로 한 페이지를 읽는다. 묶음 조회에는 부모 키를 사용하므로 공개 선택 가능한 기본 키가 필요하다. `prefetch(자식의_부모열, 자식_열선택)` 또는 `prefetch_through`를 이어서 호출하면 각각 현재 결과와 정렬된 자식 목록을 묶는다. 대상이 없으면 빈 벡터다. 관계마다 부모 조건과 조직 제한을 다시 확인하고 바인딩 한도에 맞춰 키를 나눈다. `into_page()`는 추가 I/O 없이 번호, 순서와 다음 페이지 여부를 보존한다.
+- 이 API는 직접 저장이 허용된 모델에 쓴다. 여러 SQL에서 같은 시점의 데이터를 보려면 [읽기 스냅샷](DATABASES.md#p9-트랜잭션과-취소)을 사용한다. [세 DB용 검사](../crates/nuages/tests/storage/relations.rs)는 1·20·905개 부모의 관계 결과와 쿼리 수를 기존 명시적 방법과 비교한다.
+
+#### 부모를 한 번만 세는 관계 조건
+
+```rust
+let paper = tags.refine(Tag::NAME.eq("Paper".to_owned()));
+let matching = links.refine(paper.referenced_by(ProductTag::TAG)?);
+let tagged = products.refine(matching.related(ProductTag::PRODUCT)?);
+let untagged = products.refine(!matching.related(ProductTag::PRODUCT)?);
+let totals = tx.annotate_page(
+    products.project(Product::ID),
+    matching.related_count(ProductTag::PRODUCT)?,
+    1, 20,
+).await?;
+```
+
+`referenced_by`는 해당 대상을 가리키는 행을, `related`는 해당 자식이 있는 부모를 찾는다. 둘 다 원래 필터와 조직 조건을 적용한다. 순서는 존재 여부에 영향을 주지 않는다. 선택 참조가 비어 있으면 대상이 없으므로 부정한 조건에는 포함된다. 중간 행이 여럿이어도 `tagged`에서 상품 하나는 한 번만 나온다. `related_count`는 조건에 맞는 중간 **행** 수를 센다. 서로 다른 태그 수가 필요하면 연결 쌍의 고유성을 선언하거나 `related_measure`와 `count_distinct`를 사용한다. [다중 관계와 집계 예제](../crates/nuages/tests/storage/relations/eager.rs)
+
 #### 현재 값으로 조건부 수정하기
 
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.

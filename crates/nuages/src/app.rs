@@ -47,6 +47,8 @@ struct MembershipPlan {
 /// projections are intentionally distinct. Shared by all connections in one app.
 #[derive(Default)]
 pub(crate) struct ModelAccess {
+    #[cfg(feature = "images")]
+    pub command_image: Option<TypeId>,
     #[cfg(feature = "cache")]
     pub cache: crate::cache::Dependencies,
     pub direct: HashSet<TypeId>,
@@ -75,8 +77,6 @@ pub(crate) struct Registry {
     pub files: crate::attachments::Config,
     pub commands: bool,
     audit_scopes: bool,
-    #[cfg(feature = "images")]
-    pub command_image: Option<TypeId>,
     #[cfg(feature = "images")]
     pub image_options: HashMap<&'static str, crate::ImageOptions>,
 }
@@ -211,6 +211,7 @@ impl App {
     pub fn command_images<M: Model>(mut self, options: crate::ImageOptions) -> Self {
         if self
             .registry
+            .access
             .command_image
             .replace(TypeId::of::<M>())
             .is_some()
@@ -467,7 +468,7 @@ impl App {
         for m in reg.models.values() {
             if m.policy_site.is_none() && !m.audit {
                 #[cfg(feature = "images")]
-                if reg.command_image == Some(m.rust_type)
+                if reg.access.command_image == Some(m.rust_type)
                     && let Some(field) = m
                         .fields
                         .iter()
@@ -565,13 +566,17 @@ impl App {
             web::register_accounts(&mut reg.endpoints, accounts, html);
         }
         #[cfg(feature = "images")]
-        if reg.command_image.is_some_and(|ty| !storage.contains(&ty)) {
+        if reg
+            .access
+            .command_image
+            .is_some_and(|ty| !storage.contains(&ty))
+        {
             return Err(Error::Schema(
                 "command image owner must be a registered storage model".into(),
             ));
         }
         #[cfg(feature = "images")]
-        if reg.command_image.is_none()
+        if reg.access.command_image.is_none()
             && reg
                 .endpoints
                 .iter()
@@ -714,8 +719,6 @@ impl App {
                 tasks: reg.tasks,
                 commands: reg.commands,
                 audit_scopes: reg.audit_scopes,
-                #[cfg(feature = "images")]
-                command_image: reg.command_image,
                 #[cfg(feature = "html")]
                 renderer,
                 #[cfg(feature = "html")]
@@ -746,8 +749,6 @@ pub(crate) struct Definition {
     pub storage: Arc<ModelAccess>,
     pub commands: bool,
     audit_scopes: bool,
-    #[cfg(feature = "images")]
-    pub command_image: Option<TypeId>,
     pub catalog: Catalog,
     pub home: Option<String>,
     pub body_limit: usize,
