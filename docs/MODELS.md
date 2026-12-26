@@ -203,6 +203,8 @@ let orders = Resource::<Order>::new()
 
 [실행 예제](../crates/nuages/tests/storage/admin_relation/assignments.rs)는 필수 행사와 선택 행사, 다른 조직의 행사 및 공개가 중단된 연결을 함께 다룬다. 입력과 응답 구분은 기존 외래키의 저장 표현이나 이력을 바꾸지 않는다.
 
+중첩한 `speaker`의 기본 입력 키가 `speaker_id`이고 별개 참조에도 같은 이름이 쓰이면, 하나의 요청 값이 두 연결을 바꿀 수 있다. 생성과 수정에 실제로 쓰이는 키를 각각 검사해 충돌 시 등록을 거부한다. `FieldOptions::new().relation_key("first_speaker")`처럼 별도 입력명을 정한다. [키 충돌과 해소 사례](../crates/nuages/tests/storage/nested_reads.rs)
+
 ### 신청자와 검토자를 함께 보여 주기
 
 `#[schema(fields(id, requester(fields(id, username)), reviewer(fields(username))))]`에서 신청자는 `#[column(from_actor, on_delete = Restrict)] requester: Ref<User>`, 검토자는 `#[column(on_delete = Restrict)] reviewer: Option<Ref<User>>`로 선언할 수 있다. 신청자는 요청자로 채운다. 검토자 지정은 앱이 맡고 일반 생성·수정 요청으로 두 계정을 바꿀 수 없다.
@@ -272,7 +274,7 @@ let booking = Form::new()
 
 ### P6 선택 입력의 저장 의미
 
-[행사 폼](../examples/agenda/src/lib.rs)의 좌석 수 `Option<i64>`, 내부 메모 `Option<String>`, 승인 여부 `Option<bool>`가 일반 화면과 관리자에서 같은 [바인더](../crates/nuages/src/resource/bind.rs)와 [위젯](../crates/nuages/src/ui/fields.html)을 사용한다. 빈 숫자는 NULL, `0`은 숫자 0이다. 선택 참조도 빈 입력은 NULL이며 일반 키는 양수여야 한다.
+[행사 폼](../examples/agenda/src/lib.rs)의 좌석 수 `Option<i64>`, 내부 메모 `Option<String>`, 승인 여부 `Option<bool>`가 일반 화면과 관리자에서 같은 [바인더](../crates/nuages/src/resource/bind.rs)와 [위젯](../crates/nuages/src/ui/fields.html)을 사용한다. 빈 숫자는 NULL, `0`은 숫자 0이다. 일반 선택 참조의 빈 입력은 NULL이며 정수 키는 양수여야 한다. [중첩 관계의 수정 폼](#관계-키를-입력하고-중첩-객체로-읽기)은 키를 채워 보내지 않으므로 빈 입력으로 기존 연결을 유지한다.
 
 | 사용자의 의도 | HTML 폼에서 구분할 것 | JSON PATCH | 저장 결과 |
 | --- | --- | --- | --- |

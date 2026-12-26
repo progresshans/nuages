@@ -443,3 +443,50 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn an_implicit_nested_key_cannot_assign_a_second_reference() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "directory.Pair", table = "dir_pair")]
+    #[schema(fields(id, speaker, speaker_id, version))]
+    struct Pair {
+        id: Key<Self>,
+        #[column(on_delete = Restrict)]
+        speaker: UuidRef<Speaker>,
+        #[column(on_delete = Restrict)]
+        speaker_id: UuidRef<Speaker>,
+        version: Revision,
+    }
+
+    impl Policy for Pair {
+        fn scope(_: Option<&Actor>) -> Filter<Self> {
+            Filter::all()
+        }
+    }
+
+    let root = tempfile::tempdir()?;
+    let project = |schema| {
+        App::new("Directory")
+            .accounts(Accounts::username())
+            .model::<Office>()
+            .mount(
+                Resource::<Pair>::new()
+                    .api("/pairs/")
+                    .with_schema(schema)
+                    .nested(Pair::SPEAKER, speakers().schema::<NameOnly>()),
+            )
+            .project(root.path())
+    };
+    let disambiguated = project(Schema::new().field(
+        Pair::SPEAKER,
+        FieldOptions::new().relation_key("first_speaker"),
+    ))?
+    .describe();
+    let create = &disambiguated["paths"]["/pairs/"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert_eq!(create["required"], json!(["first_speaker", "speaker_id"]));
+    assert!(
+        matches!(project(Schema::new()), Err(Error::Schema(message)) if message.contains("speaker_id"))
+    );
+    Ok(())
+}
