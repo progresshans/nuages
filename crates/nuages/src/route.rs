@@ -8,6 +8,7 @@ use crate::{
     web::{BodyKind, Endpoint, Format, Handler},
 };
 mod body;
+use body::JsonBody;
 mod form_view;
 pub use form_view::FormView;
 mod lifecycle;
@@ -23,9 +24,8 @@ use std::{sync::Arc, time::Duration};
 /// Returns an OpenAPI 3.1 schema at application assembly, never per request.
 pub type SchemaFn = fn() -> Value;
 
-#[derive(Clone)]
 pub(crate) enum Output {
-    Json(SchemaFn),
+    Json(JsonBody),
     Empty,
     List(Fields),
     Html,
@@ -39,7 +39,7 @@ pub(crate) struct Contract {
     pub api_token: bool,
     pub query: Vec<QueryParam>,
     path: Vec<(&'static str, PathKind)>,
-    pub input: Option<Value>,
+    pub input: Option<JsonBody>,
     pub output: Output,
     pub lifecycle: lifecycle::Lifecycle,
     pub body_limit: Option<usize>,
@@ -89,7 +89,7 @@ impl<V: 'static> Route<V> {
                 api_token: false,
                 query: vec![],
                 path: vec![],
-                input: input.map(|schema| schema()),
+                input: input.map(JsonBody::declared),
                 output,
                 lifecycle: Default::default(),
                 body_limit: None,
@@ -212,6 +212,7 @@ impl<V: 'static> Route<V> {
         }
         self.contract.validate_params(&self.path)?;
         self.contract.validate_input(&self.name)?;
+        self.contract.compile_bodies(&self.name)?;
         let format = if matches!(self.contract.output, Output::Html) {
             Format::Html
         } else {
@@ -309,7 +310,14 @@ impl Route {
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
-        Self::view(name, path, Method::GET, None, Output::Json(output), f)
+        Self::view(
+            name,
+            path,
+            Method::GET,
+            None,
+            Output::Json(JsonBody::declared(output)),
+            f,
+        )
     }
     /// Register an HTML GET page. API-only apps omit this route entirely.
     pub fn page<F, Fut>(name: &str, path: &str, f: F) -> Self
@@ -330,7 +338,7 @@ impl Route {
             path,
             Method::POST,
             Some(input),
-            Output::Json(output),
+            Output::Json(JsonBody::declared(output)),
             f,
         )
     }
@@ -348,7 +356,7 @@ impl Route {
             path,
             Method::PATCH,
             Some(input),
-            Output::Json(output),
+            Output::Json(JsonBody::declared(output)),
             f,
         )
     }
@@ -372,7 +380,7 @@ impl Route {
             path,
             Method::PUT,
             Some(input),
-            Output::Json(output),
+            Output::Json(JsonBody::declared(output)),
             f,
         )
     }

@@ -26,6 +26,8 @@ mod forms;
 mod hidden_controls;
 #[cfg(feature = "sqlite")]
 mod http_contract;
+#[cfg(feature = "sqlite")]
+mod json_contracts;
 #[cfg(all(feature = "sqlite", feature = "i18n"))]
 mod i18n;
 #[cfg(all(feature = "sqlite", feature = "html"))]

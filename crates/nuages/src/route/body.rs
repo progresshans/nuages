@@ -1,9 +1,100 @@
-//! PATCH and replacement PUT use the same closed set of input names in
-//! dispatch and OpenAPI. Field values still belong to the handler's input
-//! type and application validation. Never inject defaults into a PATCH.
-use super::{Contract, Method};
-use crate::{Error, Result, input::Fields};
+//! Applications supply one schema for the API and for execution. FormView
+//! already cleans and validates its own input. Resource CRUD has its own
+//! permission-aware binder, so neither input is walked twice.
+use super::{Contract, Method, Output, SchemaFn};
+use crate::{Error, FieldError, Response, Result, input::Fields};
+use jsonschema::{Validator, error::ValidationErrorKind};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+// Keep schema compilation local even when the final application enables
+// HTTP or file resolvers on another dependency on jsonschema.
+struct LocalOnly;
+impl jsonschema::Retrieve for LocalOnly {
+    fn retrieve(
+        &self,
+        _: &jsonschema::Uri<String>,
+    ) -> std::result::Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err("external schema references are disabled".into())
+    }
+}
+
+pub(crate) enum JsonBody {
+    Form(Value),
+    Declared {
+        document: Value,
+        validator: Option<Box<Validator>>,
+    },
+}
+
+impl JsonBody {
+    pub(super) fn declared(generate: SchemaFn) -> Self {
+        Self::Declared {
+            document: generate(),
+            validator: None,
+        }
+    }
+
+    pub(crate) fn document(&self) -> &Value {
+        match self {
+            Self::Form(document) | Self::Declared { document, .. } => document,
+        }
+    }
+
+    fn compile(&mut self, name: &str, direction: &str) -> Result<()> {
+        if let Self::Declared {
+            document,
+            validator,
+        } = self
+        {
+            let compiled = jsonschema::draft202012::options()
+                .with_retriever(LocalOnly)
+                .should_validate_formats(false)
+                .build(document)
+                .map_err(|e| Error::Schema(format!(
+                    "{name}: invalid {direction} JSON schema at {}. Check the declared constraints and local references",
+                    e.instance_path()
+                )))?;
+            *validator = Some(Box::new(compiled));
+        }
+        Ok(())
+    }
+}
+
+// Reuse the framework's public field paths and stable error codes. Never put
+// the rejected value or a validator's formatted exception in an API error.
+fn invalid_input(error: jsonschema::ValidationError<'_>) -> Error {
+    use ValidationErrorKind as Kind;
+    let mut path = error
+        .instance_path()
+        .segments()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>();
+    let mut params = json!({});
+    let code = match error.kind() {
+        Kind::Required { property } => {
+            if let Some(key) = property.as_str() {
+                path.push(key.into());
+            }
+            "required"
+        }
+        Kind::AdditionalProperties { unexpected } | Kind::UnevaluatedProperties { unexpected } => {
+            if let Some(key) = unexpected.first() {
+                path.push(key.clone());
+            }
+            "unknown_field"
+        }
+        Kind::Type { .. } => "invalid_type",
+        Kind::MinLength { limit: 1 } => "required",
+        Kind::MaxLength { limit } => {
+            params = json!({"max":limit});
+            "too_long"
+        }
+        Kind::MinProperties { .. } | Kind::MaxProperties { .. } => "invalid_input",
+        _ => "invalid_value",
+    };
+    Error::Validation(vec![FieldError { path, code, params }])
+}
 
 impl Contract {
     pub(super) fn validate_input(&self, name: &str) -> Result<()> {
@@ -22,6 +113,7 @@ impl Contract {
         let schema = self
             .input
             .as_ref()
+            .map(JsonBody::document)
             .ok_or_else(|| invalid("missing JSON schema"))?;
         let fields = schema["properties"]
             .as_object()
@@ -85,29 +177,41 @@ impl Contract {
         Ok(())
     }
 
-    pub(crate) fn bind_input(&self, values: &Fields) -> Result<()> {
-        if !matches!(self.method, Method::PATCH | Method::PUT) {
+    pub(super) fn compile_bodies(&mut self, name: &str) -> Result<()> {
+        if let Some(input) = &mut self.input {
+            input.compile(name, "request")?;
+        }
+        if let Output::Json(output) = &mut self.output {
+            output.compile(name, "response")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_input(&self, values: &mut Fields) -> Result<()> {
+        let Some(JsonBody::Declared { validator, .. }) = &self.input else {
+            return Ok(());
+        };
+        let validator = validator.as_ref().ok_or(Error::Internal)?;
+        let document = Value::Object(std::mem::take(values));
+        validator.validate(&document).map_err(invalid_input)?;
+        if let Value::Object(fields) = document {
+            *values = fields;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_response(&self, response: &Response) -> Result<()> {
+        let Output::Json(JsonBody::Declared { validator, .. }) = &self.output else {
+            return Ok(());
+        };
+        let status = response.0.status();
+        if !status.is_success() {
             return Ok(());
         }
-        let schema = self.input.as_ref().ok_or(Error::Internal)?;
-        for name in values.keys() {
-            if schema["properties"].get(name).is_none() {
-                return Err(Error::field(name, "unknown_field"));
-            }
-        }
-        if let Some(required) = schema["required"].as_array() {
-            for field in required {
-                let name = field.as_str().ok_or(Error::Internal)?;
-                if !values.contains_key(name) {
-                    return Err(Error::field(name, "required"));
-                }
-            }
-        }
-        let count = values.len() as u64;
-        if schema["minProperties"].as_u64().is_some_and(|n| count < n)
-            || schema["maxProperties"].as_u64().is_some_and(|n| count > n)
-        {
-            return Err(Error::field("", "invalid_input"));
+        let expected = status.as_u16() == 200 || (self.created && status.as_u16() == 201);
+        let value = response.json_value().ok_or(Error::Internal)?;
+        if !expected || !validator.as_ref().is_some_and(|v| v.is_valid(value)) {
+            return Err(Error::Internal);
         }
         Ok(())
     }

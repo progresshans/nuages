@@ -572,7 +572,7 @@ impl Operation {
             Self::Service(api) => {
                 use crate::route::Output;
                 let schema = match &api.output {
-                    Output::Json(generate) => generate(),
+                    Output::Json(body) => body.document().clone(),
                     Output::Empty => return json!({"204":{"description":"No content"}}),
                     Output::List(fields) => page(fields),
                     Output::Html => return Value::Null,
@@ -694,7 +694,7 @@ impl Operation {
         match self {
             Self::Service(api) => {
                 params.extend(api.query.iter().map(service_query));
-                if let Some(schema) = &api.input {
+                if let Some(schema) = api.input.as_ref().map(|input| input.document()) {
                     operation["requestBody"] = body("application/json", schema.clone());
                     #[cfg(feature = "images")]
                     if route.body == BodyKind::CommandImage {

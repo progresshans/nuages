@@ -299,7 +299,15 @@ async fn handle_active(
     let mut result = match prepared {
         Ok((ctx, fresh, lang)) => {
             let form = ctx.form;
-            let mut response = match guarded(async { (ep.handler)(ctx).await }).await {
+            let mut response = match guarded(async {
+                let response = (ep.handler)(ctx).await?;
+                if let Some(contract) = ep.service() {
+                    contract.check_response(&response)?;
+                }
+                Ok(response)
+            })
+            .await
+            {
                 Ok(res) => res,
                 Err(e) => failure(&e, language),
             };
@@ -506,7 +514,7 @@ async fn prepare(
         .await
         .map_err(|_| Error::Timeout)??;
         if let Some(contract) = service {
-            contract.bind_input(&ctx.data)?;
+            contract.bind_input(&mut ctx.data)?;
         }
         if form {
             let token = ctx.data.remove("csrf").ok_or(Error::Csrf)?;
