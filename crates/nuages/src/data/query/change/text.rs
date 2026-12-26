@@ -28,6 +28,31 @@ fn call<M, T: Store>(input: Node, operation: Operation) -> ValueExpr<M, T> {
 
 macro_rules! text_methods {
     ($text:ty, $count:ty) => {
+        impl<M: Model> Column<M, $text> {
+            pub fn concat(self, suffix: impl Into<ValueExpr<M, String>>) -> ValueExpr<M, $text> {
+                self.expr().concat(suffix)
+            }
+            pub fn length(self) -> ValueExpr<M, $count> {
+                self.expr().length()
+            }
+            pub fn byte_length(self) -> ValueExpr<M, $count> {
+                self.expr().byte_length()
+            }
+            pub fn position(self, needle: impl Into<ValueExpr<M, String>>) -> ValueExpr<M, $count> {
+                self.expr().position(needle)
+            }
+            pub fn replace(
+                self,
+                needle: impl Into<ValueExpr<M, String>>,
+                replacement: impl Into<ValueExpr<M, String>>,
+            ) -> ValueExpr<M, $text> {
+                self.expr().replace(needle, replacement)
+            }
+            pub fn substr(self, start: u32, count: u32) -> ValueExpr<M, $text> {
+                self.expr().substr(start, count)
+            }
+        }
+
         impl<M> ValueExpr<M, $text> {
             /// Append a required string, column or expression.
             pub fn concat(self, suffix: impl Into<ValueExpr<M, String>>) -> Self {

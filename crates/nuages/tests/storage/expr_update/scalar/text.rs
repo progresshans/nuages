@@ -15,10 +15,10 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
     let lines = Line::filter(|l| l.id.eq(id));
     let lengths = lines
         .project((
-            l.aisle.expr().length(),
-            l.aisle.expr().byte_length(),
-            l.aisle.expr().position("_🍇%"),
-            l.aisle.expr().position("A한_🍇%A"),
+            l.aisle.length(),
+            l.aisle.byte_length(),
+            l.aisle.position("_🍇%"),
+            l.aisle.position("A한_🍇%A"),
         ))
         .page(&mut tx, 1, 1)
         .await?;
@@ -26,9 +26,9 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
     let labels = lines
         .project((
             suffix(l.aisle.expr()),
-            l.aisle.expr().replace("", "unchanged"),
-            l.aisle.expr().substr(2, 0),
-            l.caption.expr().concat(l.aisle).length(),
+            l.aisle.replace("", "unchanged"),
+            l.aisle.substr(2, 0),
+            l.caption.concat(l.aisle).length(),
         ))
         .page(&mut tx, 1, 1)
         .await?;
@@ -37,13 +37,13 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
         [("한 🍇!".into(), input.into(), String::new(), None)]
     );
     let secret = "x_'%";
-    let bound = lines.refine(l.aisle.expr().concat(secret).position(secret).eq(8));
+    let bound = lines.refine(l.aisle.concat(secret).position(secret).eq(8));
     let preview = tx.preview_all(&bound)?;
     assert!(!preview.sql.contains(secret));
     assert_eq!(tx.count(&bound).await?, 1);
-    let invalid = lines.refine(l.aisle.expr().substr(0, 1).eq(String::new()));
+    let invalid = lines.refine(l.aisle.substr(0, 1).eq(String::new()));
     assert!(matches!(tx.preview_all(&invalid), Err(Error::Invalid(_))));
-    let hidden = l.aisle.expr().replace("absent", l.cost.expr().as_text());
+    let hidden = l.aisle.replace("absent", l.cost.expr().as_text());
     assert!(matches!(
         lines.project(hidden).page(&mut tx, 1, 1).await,
         Err(Error::Forbidden)
