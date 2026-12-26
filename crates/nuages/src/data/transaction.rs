@@ -35,6 +35,8 @@ pub struct Transaction {
     // Allocation identity distinguishes frames at the same nesting depth.
     active_savepoint: Option<Arc<u32>>,
     callbacks: Vec<Box<dyn FnOnce() + Send>>,
+    #[cfg(feature = "cache")]
+    pub(crate) cache_changes: Vec<crate::cache::Invalidation>,
     #[cfg(feature = "images")]
     pub(crate) media: Option<crate::media::Media>,
     pub(crate) rollback_only: bool,
@@ -56,6 +58,8 @@ impl Transaction {
             read_only: mode != TxMode::Write,
             active_savepoint: None,
             callbacks: Vec::new(),
+            #[cfg(feature = "cache")]
+            cache_changes: Vec::new(),
             #[cfg(feature = "images")]
             media: None,
             rollback_only: false,
@@ -220,6 +224,10 @@ impl Transaction {
     pub async fn insert<M: Model>(&mut self, values: Vec<Assignment<M>>) -> Result<M> {
         self.require_write()?;
         self.authorize::<M>()?;
+        // A successful INSERT can be followed by a failed read-back. Keep
+        // the dependency even when the caller catches that error and commits.
+        #[cfg(feature = "cache")]
+        self.cache_changed::<M>();
         query::insert_scoped(&mut self.inner, values, self.scope).await
     }
 
@@ -272,6 +280,10 @@ impl Transaction {
         self.rollback_only = true;
         let n = query.set_many(&mut self.inner, column, changes).await?;
         self.rollback_only = false;
+        #[cfg(feature = "cache")]
+        if n > 0 {
+            self.cache_changed::<M>();
+        }
         Ok(n)
     }
 
@@ -283,6 +295,10 @@ impl Transaction {
         self.rollback_only = true;
         let n = query::insert_many(&mut self.inner, rows, self.scope).await?;
         self.rollback_only = false;
+        #[cfg(feature = "cache")]
+        if n > 0 {
+            self.cache_changed::<M>();
+        }
         Ok(n)
     }
 
@@ -354,9 +370,15 @@ impl Transaction {
         values: Vec<Assignment<M>>,
     ) -> Result<u64> {
         self.require_write()?;
-        self.prepare(query)?
+        let count = self
+            .prepare(query)?
             .update_where(&mut self.inner, values)
-            .await
+            .await?;
+        #[cfg(feature = "cache")]
+        if count > 0 {
+            self.cache_changed::<M>();
+        }
+        Ok(count)
     }
 
     pub async fn update<M: Model>(
@@ -367,7 +389,11 @@ impl Transaction {
         values: Vec<Assignment<M>>,
     ) -> Result<M> {
         self.require_write()?;
-        self.prepare(query)?
+        let query = self.prepare(query)?;
+        // As with insert, the subsequent read-back can fail independently.
+        #[cfg(feature = "cache")]
+        self.cache_changed::<M>();
+        query
             .update(&mut self.inner, id.into(), expected, values)
             .await
     }
@@ -381,6 +407,8 @@ impl Transaction {
         self.require_write()?;
         let query = self.prepare(query)?;
         let id: M::Id = id.into();
+        #[cfg(feature = "cache")]
+        self.cache_changed::<M>();
         #[cfg(feature = "images")]
         if let Some(media) = &self.media {
             // A caller can cancel or catch an error between the two writes.
@@ -406,7 +434,11 @@ impl Transaction {
             self.inner.rollback().await?;
             return Err(Error::Storage);
         }
-        self.inner
+        #[cfg(feature = "cache")]
+        let inner = crate::cache::flush(self.inner, self.cache_changes).await?;
+        #[cfg(not(feature = "cache"))]
+        let inner = self.inner;
+        inner
             .commit()
             .await
             .map_err(|err| crate::deadline::interruption(&err).unwrap_or(Error::CommitUnknown))?;

@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+mod writes;
+
 const GROUP: &str = "reports.daily";
 const REPORT: &str = "/reports/";
 
@@ -82,7 +84,8 @@ async fn exercise(database: Option<&str>, cache: Cache) -> Result<()> {
     let root = tempfile::tempdir()?;
     let counters = Arc::new(Counters::default());
     counters.access.store(true, Ordering::SeqCst);
-    let site = definition(cache, counters.clone());
+    let loads = Arc::new(AtomicUsize::new(0));
+    let site = writes::register(definition(cache, counters.clone()), loads.clone());
     let site = if let Some(url) = database {
         site.database_url(url)
     } else {
@@ -139,6 +142,7 @@ async fn exercise(database: Option<&str>, cache: Cache) -> Result<()> {
     one.get(REPORT).await?.expect_status(401);
     let mut fresh = sign_in(&app, "First", &password).await?;
     assert_ne!(fresh.get(REPORT).await?.json()?, updated);
+    writes::exercise(&app, principal, &mut fresh, &mut two, loads).await?;
     app.close().await;
     Ok(())
 }
