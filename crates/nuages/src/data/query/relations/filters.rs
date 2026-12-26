@@ -1,0 +1,52 @@
+//! Reuse the predicates of a typed query as an existence condition. Each
+//! edge still resolves its own organization when the outer query executes.
+use super::super::{Correlated, Expr, Filter, restriction};
+use super::{Column, Model, Query, Relation, Store, reference};
+use crate::Result;
+use std::any::TypeId;
+
+impl<M: Model> Query<M> {
+    fn condition(&self) -> Filter<M> {
+        self.filters
+            .iter()
+            .cloned()
+            .fold(self.scope.clone(), Filter::and)
+    }
+
+    /// Match a parent if any child in this query references it. Multiple
+    /// matching rows count only once. The child ordering does not matter.
+    pub fn related<P: Model>(
+        &self,
+        via: Column<M, impl Relation<P> + Store + 'static>,
+    ) -> Result<Filter<P>> {
+        reference::<M, P>(via)?;
+        Ok(Filter::related(via, self.condition()))
+    }
+
+    /// Match rows whose forward key references a visible row of this
+    /// query. A missing or filtered-out target never matches, even when
+    /// the source foreign key is optional. Negation also finds missing keys.
+    pub fn referenced_by<P: Model>(
+        &self,
+        via: Column<P, impl Relation<M> + Store + 'static>,
+    ) -> Result<Filter<P>> {
+        Ok(Filter::new(Expr::Related {
+            model: TypeId::of::<M>(),
+            table: M::TABLE,
+            via: reference::<P, M>(via)?,
+            forward: true,
+            restriction: restriction::<M>,
+            predicate: self.condition().0,
+        }))
+    }
+
+    /// Count only the children satisfying this query. Like related_measure,
+    /// this is one correlated expression and does not multiply parent rows.
+    pub fn related_count<P: Model>(
+        &self,
+        via: Column<M, impl Relation<P> + Store + 'static>,
+    ) -> Result<Correlated<'_, P, M, i64>> {
+        let key = Column::<M, M::Id>::__new(M::field("id")?);
+        Ok(self.related_measure(via, key.count()))
+    }
+}

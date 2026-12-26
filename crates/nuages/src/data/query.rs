@@ -10,7 +10,7 @@ pub use window::{Ranked, Ranking, Window};
 mod aggregate;
 pub use aggregate::{Grouped, Having, Measure, Measures, Summable};
 mod relations;
-pub use relations::{Projection, Selection};
+pub use relations::{JoinedQuery, Projection, RelatedPage, Selection};
 mod columns;
 pub(crate) use columns::{ReadColumns, SelectedRow};
 
@@ -244,6 +244,8 @@ enum Expr {
         model: TypeId,
         table: &'static str,
         via: &'static Field,
+        // True for an outer foreign key pointing to the subquery's row.
+        forward: bool,
         restriction: fn(Option<Scope>) -> Result<Restriction>,
         predicate: Arc<Expr>,
     },
@@ -286,6 +288,7 @@ impl<M> Filter<M> {
             model: TypeId::of::<Child>(),
             table: Child::TABLE,
             via: via.0,
+            forward: false,
             restriction: restriction::<Child>,
             predicate: scope.0,
         })
@@ -502,17 +505,7 @@ impl<M: Model> Query<M> {
             if i > 0 {
                 sql.push(", ");
             }
-            if field.kind == Kind::Document {
-                return Err(Error::Invalid("JSON document ordering"));
-            }
-            let column = format!("q{level}.{}", ident(field.column));
-            if field.nullable && dialect == Dialect::MySql {
-                sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
-            }
-            sql.push(column).push(if *desc { " DESC" } else { " ASC" });
-            if field.nullable && dialect != Dialect::MySql {
-                sql.push(" NULLS LAST");
-            }
+            order_term(sql, dialect, level, field, *desc, field.nullable)?;
             if field.kind.is_key() {
                 return Ok(true);
             }
@@ -557,6 +550,28 @@ impl<M: Model> Query<M> {
             .map(|row| M::Id::read(&Row(row), "id"))
             .collect()
     }
+}
+
+fn order_term(
+    sql: &mut Sql,
+    dialect: Dialect,
+    level: usize,
+    field: &Field,
+    desc: bool,
+    nullable: bool,
+) -> Result<()> {
+    if field.kind == Kind::Document {
+        return Err(Error::Invalid("JSON document ordering"));
+    }
+    let column = format!("q{level}.{}", ident(field.column));
+    if nullable && dialect == Dialect::MySql {
+        sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
+    }
+    sql.push(column).push(if desc { " DESC" } else { " ASC" });
+    if nullable && dialect != Dialect::MySql {
+        sql.push(" NULLS LAST");
+    }
+    Ok(())
 }
 
 pub(super) fn ident(name: &str) -> String {
@@ -669,12 +684,20 @@ fn predicate(
         Expr::Related {
             table,
             via,
+            forward,
             restriction,
             predicate: child,
             ..
         } => {
             let next = level + 1;
-            let reference = format!("q{next}.{}", ident(via.column));
+            let (reference, outer) = if *forward {
+                (format!("q{next}.id"), col(via))
+            } else {
+                (
+                    format!("q{next}.{}", ident(via.column)),
+                    format!("q{level}.id"),
+                )
+            };
             let self_read = target == Some(*table);
             if self_read {
                 // Keep parent IDs from the start of this statement. A
@@ -682,13 +705,16 @@ fn predicate(
                 // MySQL rejects a direct read of the mutation target (1093).
                 // DISTINCT stops MySQL merging the derived table. Excluding
                 // NULL makes IN equivalent to EXISTS even under negation.
-                sql.push(format!("q{level}.id IN (SELECT matched.parent_id FROM (SELECT DISTINCT {reference} AS parent_id FROM "))
+                if *forward && via.nullable {
+                    sql.push(&outer).push(" IS NOT NULL AND ");
+                }
+                sql.push(format!("{outer} IN (SELECT matched.parent_id FROM (SELECT DISTINCT {reference} AS parent_id FROM "))
                     .push(ident(table))
                     .push(format!(" AS q{next} WHERE {reference} IS NOT NULL AND "));
             } else {
                 sql.push("EXISTS (SELECT 1 FROM ")
                     .push(ident(table))
-                    .push(format!(" AS q{next} WHERE {reference} = q{level}.id AND "));
+                    .push(format!(" AS q{next} WHERE {reference} = {outer} AND "));
             }
             if let Some((field, key)) = restriction(organization)? {
                 sql.push(format!("q{next}.{} = ", ident(field.column)));

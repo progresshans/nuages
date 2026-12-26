@@ -28,8 +28,8 @@ pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use nuages_derive::{Model, schema};
 pub use query::{
     Annotations, Assignment, Column, Compare, Correlated, CursorKey, CursorPage, Filter, Grouped,
-    Having, Measure, Measures, Order, Ordered, Page, Projection, Query, Ranked, Ranking, Selection,
-    Summable, ValueExpr, Window,
+    Having, JoinedQuery, Measure, Measures, Order, Ordered, Page, Projection, Query, Ranked,
+    Ranking, RelatedPage, Selection, Summable, ValueExpr, Window,
 };
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};
 pub use transaction::{SqlPreview, Transaction};
