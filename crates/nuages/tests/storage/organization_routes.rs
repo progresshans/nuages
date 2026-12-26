@@ -613,6 +613,36 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
         .await?
         .expect_status(201)
         .json()?;
+    // A local command selects a real membership, never just a raw scope.
+    let mut cmd = app.command(me).await?;
+    let name = "district.stories";
+    assert!(matches!(
+        cmd.resource::<Story>(name)?.count().await,
+        Err(Error::Forbidden)
+    ));
+    let records = cmd
+        .resource::<Story>(name)?
+        .in_organization(b)
+        .page(1)
+        .await?;
+    assert_eq!(records["items"].as_array().unwrap().len(), 1);
+    assert_eq!(records["items"][0]["title"], "South");
+    assert!(records["items"][0].get("memo").is_none());
+    assert_eq!(
+        cmd.resource::<Story>(name)?
+            .filter(Story::LIVE.eq(false))
+            .count()
+            .await?,
+        0
+    );
+    assert!(matches!(
+        cmd.resource::<Story>(name)?
+            .in_organization(a)
+            .count()
+            .await,
+        Err(Error::Forbidden)
+    ));
+    cmd.rollback().await?;
     let id = north["id"].as_str().unwrap();
     let outside = south["id"].as_str().unwrap();
     let detail = format!("{}{id}/", api(a));

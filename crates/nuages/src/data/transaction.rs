@@ -1,4 +1,4 @@
-use std::{any::TypeId, borrow::Cow, collections::HashSet, sync::Arc};
+use std::{any::TypeId, borrow::Cow, sync::Arc};
 
 use super::{
     AccountRef, Assignment, Column, Entity, Kind, Model, Page, Query, RecordKey, Revision, Store,
@@ -20,13 +20,15 @@ enum MembershipState {
 
 /// Application-owned storage transaction. Only models registered for direct
 /// storage are accessible, including inside relationship predicates. Mounted
-/// resources and audited models must use their policy-aware service commands.
+/// resources and audited models keep their write guards. For projected reads
+/// use [Self::resource] with a registered name.
 ///
 /// Call `commit` after all steps succeed. Returning early with `?` drops the
 /// transaction and rolls it back. Use `rollback` to wait for explicit rollback.
 pub struct Transaction {
     inner: Tx,
-    storage: Arc<HashSet<TypeId>>,
+    pub(crate) storage: Arc<crate::app::ModelAccess>,
+    pub(crate) reader: Option<Arc<crate::auth::Actor>>,
     scope: Option<Scope>,
     membership: MembershipState,
     read_only: bool,
@@ -41,13 +43,14 @@ pub struct Transaction {
 impl Transaction {
     pub(crate) async fn begin(
         pool: &Pool,
-        storage: Arc<HashSet<TypeId>>,
+        storage: Arc<crate::app::ModelAccess>,
         mode: TxMode,
         deadline: Option<&crate::Deadline>,
     ) -> Result<Self> {
         Ok(Self {
             inner: pool.begin_with(mode, deadline).await?,
             storage,
+            reader: None,
             scope: None,
             membership: MembershipState::Unchecked,
             read_only: mode != TxMode::Write,
@@ -93,7 +96,7 @@ impl Transaction {
 
     fn authorize<M: Model>(&mut self) -> Result<()> {
         self.check_ready()?;
-        if M::AUDIT_REQUIRED || !self.storage.contains(&TypeId::of::<M>()) {
+        if M::AUDIT_REQUIRED || !self.storage.direct.contains(&TypeId::of::<M>()) {
             return Err(Error::Forbidden);
         }
         Ok(())
@@ -203,7 +206,7 @@ impl Transaction {
         query: &'q Query<M>,
     ) -> Result<Cow<'q, Query<M>>> {
         self.authorize::<M>()?;
-        if !query.permits_relations(&self.storage) {
+        if !query.permits_relations(&self.storage.direct) {
             return Err(Error::Forbidden);
         }
         if self.scope.is_none() && M::SCOPE.is_none() {

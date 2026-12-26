@@ -29,6 +29,7 @@ struct ModelPlan {
     rust_name: &'static str,
     projectable: &'static [&'static str],
     policy_site: Option<TypeId>,
+    explicit_model: bool,
     fields: &'static [Field],
     account_reference: fn(&str) -> Option<TypeId>,
     register: fn(Migrations) -> Migrations,
@@ -42,6 +43,14 @@ struct MembershipPlan {
     name: &'static str,
 }
 
+/// The registration used by a transaction. Direct data access and mounted
+/// projections are intentionally distinct. Shared by all connections in one app.
+#[derive(Default)]
+pub(crate) struct ModelAccess {
+    pub direct: HashSet<TypeId>,
+    pub resources: BTreeMap<&'static str, Arc<dyn std::any::Any + Send + Sync>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     models: BTreeMap<&'static str, ModelPlan>,
@@ -50,7 +59,7 @@ pub(crate) struct Registry {
     cors: web::Cors,
     pub catalog: Catalog,
     pub detail_templates: HashSet<&'static str>,
-    pub resources: HashSet<&'static str>,
+    pub access: ModelAccess,
     pub endpoints: Vec<Endpoint>,
     pub home: Option<String>,
     pub requires_accounts: bool,
@@ -112,6 +121,7 @@ impl Registry {
                 rust_name: M::RUST_NAME,
                 projectable: M::COLUMNS,
                 policy_site: None,
+                explicit_model: false,
                 fields: M::FIELDS,
                 account_reference: M::account_reference,
                 register: Migrations::model::<M>,
@@ -326,6 +336,8 @@ impl App {
     pub fn model<M: Model>(mut self) -> Self {
         if let Err(e) = self.registry.model::<M>() {
             self.failure = Some(e)
+        } else if let Some(model) = self.registry.models.get_mut(M::NAME) {
+            model.explicit_model = true;
         }
         self
     }
@@ -426,7 +438,7 @@ impl App {
         };
 
         let mut migrations = Migrations::new(root.join("migrations"));
-        let mut storage = HashSet::new();
+        let storage = &mut reg.access.direct;
         for m in reg.models.values() {
             if m.policy_site.is_none() && !m.audit {
                 #[cfg(feature = "images")]
@@ -658,7 +670,7 @@ impl App {
                 cors: reg.cors,
                 home: reg.home,
                 catalog: reg.catalog,
-                storage: Arc::new(storage),
+                storage: Arc::new(reg.access),
                 body_limit: self.body_limit,
                 read_timeout: self.read_timeout,
                 shutdown_timeout: self.shutdown_timeout,
@@ -697,7 +709,7 @@ pub(crate) struct Definition {
     pub cache: Option<crate::Cache>,
     pub middleware: Vec<web::Middleware>,
     pub cors: web::Cors,
-    pub storage: Arc<HashSet<TypeId>>,
+    pub storage: Arc<ModelAccess>,
     pub commands: bool,
     audit_scopes: bool,
     #[cfg(feature = "images")]
@@ -789,6 +801,20 @@ impl Project {
     pub fn check(&self) -> Result<()> {
         self.migrations.validate()
     }
+
+    /// Whether this project accepts raw transaction operations for M.
+    /// A mounted or audited model requires its authorized entry point.
+    pub fn has_direct_access<M: Model>(&self) -> bool {
+        self.definition.storage.direct.contains(&TypeId::of::<M>())
+    }
+
+    pub(crate) fn access_notes(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.models.iter().filter_map(|(name, model)| {
+            (model.explicit_model && !self.definition.storage.direct.contains(&model.rust_type))
+                .then_some(*name)
+        })
+    }
+
     pub fn describe(&self) -> Value {
         self.definition.api.clone()
     }
@@ -803,7 +829,7 @@ impl Project {
             .ok_or_else(|| Error::Schema(format!("unregistered backfill model {name}")))?;
         Ok((
             model.rust_type,
-            !self.definition.storage.contains(&model.rust_type),
+            !self.definition.storage.direct.contains(&model.rust_type),
             model.fields,
         ))
     }

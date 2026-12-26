@@ -216,7 +216,12 @@ pub(crate) fn run(app: App) -> Result<()> {
         }
         ["-V" | "--version"] => println!("nuages {}", env!("CARGO_PKG_VERSION")),
         ["check"] => {
-            configured_app(app)?.project(".")?;
+            let project = configured_app(app)?.project(".")?;
+            for model in project.access_notes() {
+                eprintln!(
+                    "Note: {model} is mounted or audited. App::model does not enable direct storage access. Use a registered resource for reads and its authorized command for writes."
+                );
+            }
             println!("Application checks passed.");
         }
         ["describe"] => {

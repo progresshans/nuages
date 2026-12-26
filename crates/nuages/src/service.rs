@@ -23,7 +23,7 @@ pub struct Command {
     #[cfg(feature = "cache")]
     pub(crate) reads: crate::cache::Reads,
     tx: Transaction,
-    actor: Actor,
+    actor: Arc<Actor>,
     request_id: String,
     local: Option<LocalCommand>,
     state: Arc<Runtime>,
@@ -99,6 +99,8 @@ impl Runtime {
                 auth.actor_by_id(conn, id).await?
             }
         };
+        let actor = Arc::new(actor);
+        tx.reader = Some(actor.clone());
         Ok(Command {
             #[cfg(feature = "cache")]
             reads: Default::default(),

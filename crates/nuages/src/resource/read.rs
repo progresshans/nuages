@@ -37,7 +37,7 @@ impl<M> Visible<M> {
         self.select(resource, actor, None)
     }
 
-    fn select<Site: 'static>(
+    pub(super) fn select<Site: 'static>(
         &self,
         resource: &Resource<M, Site>,
         actor: Option<&Actor>,
@@ -134,7 +134,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: Option<&Actor>,
         id: M::Id,
     ) -> Result<Visible<M>> {
-        let query = self.query(actor)?;
+        self.one_matching(conn, actor, &self.query(actor)?, id)
+            .await
+    }
+
+    pub(super) async fn one_matching(
+        &self,
+        conn: &mut Conn,
+        actor: Option<&Actor>,
+        query: &Query<M>,
+        id: M::Id,
+    ) -> Result<Visible<M>> {
         let mut item = Visible::new(query.get_with(conn, id, &self.username_joins()).await?);
         self.expand(conn, actor, std::slice::from_mut(&mut item))
             .await?;

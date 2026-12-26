@@ -299,6 +299,32 @@ impl<M> std::ops::Not for Filter<M> {
 }
 
 impl<M: Model> Filter<M> {
+    /// A user-facing filter can depend only on fields visible on the current
+    /// model. Related subqueries require a separately authorized scope.
+    pub(crate) fn local_fields(&self) -> Result<Vec<&'static Field>> {
+        fn collect(expr: &Expr, fields: &mut Vec<&'static Field>) -> Result<()> {
+            match expr {
+                Expr::Constant(_) => {}
+                Expr::And(a, b) | Expr::Or(a, b) => {
+                    collect(a, fields)?;
+                    collect(b, fields)?;
+                }
+                Expr::Not(inner) => collect(inner, fields)?,
+                Expr::Related { .. } => return Err(Error::Forbidden),
+                Expr::Compare(left, _, Operand::Column(right)) => fields.extend([*left, *right]),
+                Expr::Eq(f, _)
+                | Expr::In(f, _)
+                | Expr::Contains(f, _)
+                | Expr::IContains(f, _)
+                | Expr::Compare(f, _, _) => fields.push(*f),
+            }
+            Ok(())
+        }
+        let mut fields = Vec::new();
+        collect(&self.0, &mut fields)?;
+        Ok(fields)
+    }
+
     pub fn eq(field: &Field, value: Json) -> Result<Self> {
         let field = registered::<M>(field)?;
         let literal = match (field.kind, value) {
