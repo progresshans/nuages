@@ -1,9 +1,12 @@
 //! Add one consumer feature to an existing database and exercise both readers.
 #[path = "../../examples/discussion/comments.rs"]
 mod comments;
+#[path = "../../../desk-kit/tests/support/history.rs"]
+mod desk_history;
 #[path = "../../../desk-kit/tests/support/receipts.rs"]
 mod receipts;
 
+use comments::{app as desk_app, without_desk};
 use nuages::{Application, Client, Result, UuidKey};
 use serde_json::json;
 

@@ -1,3 +1,5 @@
+#[path = "../../desk-kit/tests/support/history.rs"]
+mod desk_history;
 #[path = "../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
 #[path = "restock/movements.rs"]
@@ -9,6 +11,7 @@ mod rename;
 
 use nuages::{Application, Client, Result, UuidKey};
 use serde_json::json;
+use supply::{app as desk_app, without_desk};
 
 const EXPORT: &str = "/admin/inventory/pages/low/?page=1";
 const CSV: &str = "/admin/inventory/pages/low-csv/?page=1";
