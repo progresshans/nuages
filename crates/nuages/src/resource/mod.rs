@@ -520,12 +520,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
     }
 
-    fn visibility(&self, actor: Option<&Actor>) -> Filter<M> {
+    fn visibility(&self, actor: Option<&Actor>) -> Result<Filter<M>> {
         self.restrictions
             .iter()
             .fold(M::scope(actor), |scope, predicate| {
                 scope.and(predicate(actor))
             })
+            .resource_scope()
     }
 
     fn query(&self, actor: Option<&Actor>) -> Result<Query<M>> {

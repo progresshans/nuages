@@ -42,6 +42,7 @@ pub use query::{
 };
 pub use query::{Projected, ProjectionOrder, ProjectionRows};
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};
+pub use query::{ScalarSubquery, Subquery};
 pub use rows::{BoundedRows, ModelRows};
 pub use transaction::{RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};

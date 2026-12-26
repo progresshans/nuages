@@ -156,6 +156,13 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
                 .narrow(|_| Item::TITLE.eq("In store".into()))
                 .api("/cards/"),
         )
+        .mount(
+            Resource::<Item>::new()
+                .name("catalog.nonlocal")
+                .read_only()
+                .narrow(|_| !Item::query().subquery::<Item>().exists())
+                .api("/nonlocal/"),
+        )
         .project(dir.path())?;
     assert!(!mounted.has_direct_access::<Item>());
     assert!(mounted.migrations().make()?.is_none());
@@ -179,6 +186,17 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         Err(Error::NotFound)
     ));
     let items = "catalog.items";
+    assert!(matches!(
+        tx.resource::<Item>("catalog.nonlocal")?.count().await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        tx.resource::<Item>(items)?
+            .filter(Item::query().subquery::<Item>().exists())
+            .count()
+            .await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         tx.all(&Item::filter(|i| i.listed)).await,
         Err(Error::Forbidden)

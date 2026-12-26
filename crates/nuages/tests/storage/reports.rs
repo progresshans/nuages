@@ -2,6 +2,7 @@
 use nuages::prelude::*;
 
 mod aggregates;
+mod subqueries;
 mod windows;
 
 #[derive(Model)]
@@ -164,6 +165,8 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let team = tx.insert(vec![Team::CODE.set("A".into())]).await?.id;
     let other = tx.insert(vec![Team::CODE.set("B".into())]).await?.id;
     let visible = Query::new(Talk::VISIBLE.eq(true));
+    let any_talk = Team::query().filter(visible.subquery::<Team>().exists());
+    assert!(matches!(tx.preview_all(&any_talk), Err(Error::Forbidden)));
     assert!(matches!(tx.preview_all(&visible), Err(Error::Forbidden)));
     let totals = (
         Talk::ID.count().named("talks"),
@@ -218,6 +221,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let second_event = row_bounds(&mut tx, &events, jazz).await?;
     let checked = Query::new(Attendance::CHECKED_IN.eq(true));
     let expensive = visible.clone().order_by(Talk::PRICE.desc());
+    subqueries::reads(&mut tx, &events, &expensive, &checked, jazz, blues).await?;
     windows::exercise(&mut tx, &expensive, jazz, blues).await?;
     let metrics = (
         checked.related_measure(Attendance::EVENT, Attendance::ID.count()),
@@ -347,8 +351,11 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         .is_err()
     );
     tx.commit().await?;
+    subqueries::writes(app, team, &visible).await?;
     let mut tx = app.transaction().await?;
     tx.scope(other)?;
+    // The uncorrelated subquery must not see the first team's talks.
+    assert!(!tx.exists(&any_talk).await?);
     // The exact same bounded plan binds to the current transaction.
     assert!(tx.all(&second_event).await?.is_empty());
     assert!(
