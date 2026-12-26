@@ -19,6 +19,52 @@ pub fn derive_model(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Give an application's scalar newtype the storage, input and wire
+/// representation of its single field. The wrapper retains its Rust type.
+#[proc_macro_derive(ModelField)]
+pub fn derive_field(input: TokenStream) -> TokenStream {
+    field_value(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+fn field_value(input: DeriveInput) -> Result<Tokens> {
+    const SHAPE: &str =
+        "ModelField requires a concrete single-field tuple struct, such as struct Sku(String);";
+    let name = &input.ident;
+    let Data::Struct(data) = &input.data else {
+        return Err(Error::new_spanned(name, SHAPE));
+    };
+    let Fields::Unnamed(fields) = &data.fields else {
+        return Err(Error::new_spanned(name, SHAPE));
+    };
+    if fields.unnamed.len() != 1 || !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(name, SHAPE));
+    }
+    let inner = &fields.unnamed[0].ty;
+    let rt = runtime(None)?;
+    let stored = quote!(<#inner as #rt::Store>);
+    Ok(quote! {
+        const _: () = {
+            assert!(!#stored::NULLABLE, "put Option around the ModelField, not inside it");
+            assert!(!#stored::KIND.is_key() && !#stored::KIND.is_ref()
+                && !matches!(#stored::KIND, #rt::Kind::Revision),
+                "keys, references and revisions must keep their model identity");
+        };
+        impl #rt::ModelField for #name {
+            type Storage = #inner;
+        }
+        impl #rt::Store for #name {
+            const KIND: #rt::Kind = #stored::KIND;
+            fn read(row: &#rt::Row, column: &str) -> #rt::Result<Self> {
+                #stored::read(row, column).map(Self)
+            }
+            fn scalar(self) -> #rt::Scalar { #stored::scalar(self.0) }
+            fn json(&self) -> #rt::Json { #stored::json(&self.0) }
+        }
+    })
+}
+
 /// Define a named, read-only projection from the model's selected fields.
 /// Example: `schema!(ArticleView for Article, fields(id, title), read_only);`
 #[proc_macro]
