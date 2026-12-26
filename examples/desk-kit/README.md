@@ -28,6 +28,19 @@ let app = desk_kit::notices(host).modules([desk_kit::acknowledgments()]);
 
 각 호스트에서 `migrations make --dry-run`으로 `desk.Acknowledgment` 테이블 추가를 확인한 후 `migrations make`, `migrations plan`, `migrations apply`를 실행한다. 한 호스트의 이력 파일을 다른 호스트로 복사하지 않는다. 기존 공지의 과거 열람을 추정해 읽음으로 표시하지 않는다.
 
+### 두 앱의 이전과 압축 설치 확인
+
+저장소 루트에서 `./db verify sqlite pg mysql --desk`를 실행하면 [Board 댓글 앱](../board/tests/flows/discussion.rs)과 [Supply](../supply/tests/restock.rs)가 같은 [설치 검사](tests/support/history.rs)를 사용한다. 필요한 드라이버만 고를 수 있다. 예를 들어 `./db verify sqlite --desk`는 서버를 실행하지 않고 확인할 수 있다.
+
+한 번 빌드한 두 검사 실행 파일로 엔진마다 네 개의 독립된 임시 DB를 사용한다. 일반 공지 검사에서는 이 절차를 자동으로 실행하지 않는다.
+
+| 각 호스트의 설치 경로 | 확인하는 동작 |
+| --- | --- |
+| 기존 공지 전용 이력 → 읽음 확인 추가 | 공지와 담당자 권한, 게시 전후 감사 기록이 있는 DB에서 압축 설치를 거부한다. 기존 이력 순서대로 두 번째 변경을 적용하고 기존 ID와 본문, 버전, 감사 기록을 대조한다. |
+| 빈 DB → 압축 설치 | 원본 파일 두 개와 압축 명세를 보존한다. 두 번째 변경까지 적용한 저장 정의가 최신 앱에서 바로 만든 정의와 같은지 확인한다. |
+
+두 경로에서 모두 읽음 확인, 오래된 버전 거부, 재시작 후 같은 영수증 반환을 확인한다. 별도 공지를 확인한 뒤 삭제하면 그 공지의 확인 기록도 함께 삭제된다. [DB 실행 도구](../../db)가 남은 공지·직원·확인 행과 실제 적용 이력을 직접 조회한다. 기존 DB에는 이력 1·2가 남고 압축 설치한 DB에는 이력 2만 남는다. 이 번호는 두 단계로 만든 임시 예제의 값이다. 실제 운영 앱은 각 호스트의 이력과 검토한 압축 범위를 사용한다.
+
 ## 권한과 작업
 
 [기본 직원 권한](../../crates/nuages/src/resource/permission.rs)을 선택한 모델은 `desk.Notice`다. 직원 자격과 `desk.Notice.view`가 필요하다. 다음 권한 중 맡은 작업만 추가한다.
