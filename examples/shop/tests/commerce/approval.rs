@@ -1,5 +1,6 @@
 //! The reviewer keeps one session across approval, a queued request and
 //! revocation. The other organization has its own read-only grant.
+mod monthly_sales;
 mod top_buyers;
 
 use super::{Fixture, login};
@@ -65,7 +66,7 @@ async fn signed(
     id: Key<Purchase>,
     user: Key<User>,
     response: &TestResponse,
-) -> Result<()> {
+) -> Result<UtcDateTime> {
     let mut read = app.snapshot().await?;
     read.scope(org)?;
     let order = read.get(&Query::new(Filter::all()), id).await?;
@@ -77,7 +78,7 @@ async fn signed(
     assert_eq!(event.action, "shop.order_approved");
     assert_eq!(event.actor_id, user.to_string());
     assert_eq!(event.version, Some(2));
-    assert_eq!(event.fields, ["approved_by"]);
+    assert_eq!(event.fields, ["approved_by", "approved_at"]);
     assert_eq!(
         Some(event.request_id.as_str()),
         response.header("x-request-id")
@@ -89,7 +90,7 @@ async fn signed(
             key: org.into()
         }
     );
-    Ok(())
+    Ok(order.approved_at.expect("approval time"))
 }
 
 async fn revoke(
@@ -160,6 +161,13 @@ pub(super) async fn check(
     let b = format!("/api/organizations/{annex}/approvals/");
     buyer.get(&a).await?.expect_status(404);
     let report = format!("{a}top-buyers/");
+    let sales = monthly_sales::march(f.org);
+    app.client().get(&sales).await?.expect_status(401);
+    buyer.get(&sales).await?.expect_status(404);
+    client
+        .get(&monthly_sales::march(annex))
+        .await?
+        .expect_status(404);
     app.client().get(&report).await?.expect_status(401);
     buyer.get(&report).await?.expect_status(404);
     client
@@ -195,6 +203,7 @@ pub(super) async fn check(
     for field in [
         "buyer",
         "approved_by",
+        "approved_at",
         "lines",
         "key_hash",
         "request_hash",
@@ -262,6 +271,10 @@ pub(super) async fn check(
         Err(Error::NotFound)
     ));
     assert!(cmd.commit().await.is_err());
+    assert_eq!(
+        monthly_sales::approved_at(app, f.org, saved.id).await?,
+        None
+    );
     assert_eq!(app.audit_key(Purchase::NAME, saved.id).await?.len(), 1);
     let jobs = app.jobs().unwrap();
     assert!(!jobs.deliver_one().await?);
@@ -274,7 +287,7 @@ pub(super) async fn check(
         .post_json(&path, input.clone())
         .await?
         .expect_status(200);
-    signed(app, f.org, saved.id, reviewer, &result).await?;
+    let signed_at = signed(app, f.org, saved.id, reviewer, &result).await?;
     let approved = result.json()?;
     assert_eq!(approved["approved"], true);
     let summary = json!({"items":[{
@@ -305,6 +318,11 @@ pub(super) async fn check(
         .await?
         .expect_status(409);
     assert_eq!(repeat.json()?["code"], "already_approved");
+    assert_eq!(
+        monthly_sales::approved_at(app, f.org, saved.id).await?,
+        Some(signed_at)
+    );
+    monthly_sales::check(app, f, &mut client, reviewer, saved, signed_at).await?;
     let refreshed = client.get(&a).await?.expect_status(200).json()?;
     assert_eq!(refreshed["pending_count"], (local_count - 1).to_string());
     assert!(
@@ -367,6 +385,10 @@ pub(super) async fn check(
     revoke(app, f, reviewer, &mut client, &old, version).await?;
     client.get(&a).await?.expect_status(404);
     client.get(&report).await?.expect_status(404);
+    client
+        .get(&monthly_sales::march(f.org))
+        .await?
+        .expect_status(404);
     client.get(&old).await?.expect_status(404);
     #[cfg(feature = "html")]
     {

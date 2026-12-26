@@ -101,6 +101,38 @@ pub(crate) fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
     Query::new(Purchase::BUYER.eq(buyer))
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Total {
+    pub currency: String,
+    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    pub orders: String,
+    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    pub total_minor: String,
+}
+
+/// Aggregate the caller's authorized purchases directly. A purchase with
+/// multiple products counts once, and equal amounts count separately.
+pub(crate) async fn totals_by_currency(
+    cmd: &mut Command,
+    orders: &Query<Purchase>,
+) -> Result<Vec<Total>> {
+    let p = Purchase::cols();
+    cmd.grouped(
+        orders.group_by(p.currency),
+        (p.id.count(), p.total_minor.sum()),
+    )
+    .await?
+    .into_iter()
+    .map(|(currency, (count, amount))| {
+        Ok(Total {
+            currency,
+            orders: count.to_string(),
+            total_minor: amount.ok_or(Error::Storage)?.to_string(),
+        })
+    })
+    .collect()
+}
+
 fn valid_currency(code: &str) -> bool {
     code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase())
 }

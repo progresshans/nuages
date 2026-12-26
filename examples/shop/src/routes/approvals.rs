@@ -25,6 +25,29 @@ pub(super) fn register(app: App) -> App {
                 ctx.json(report)
             },
         ))
+        .route(
+            Route::get(
+                "shop.monthly_sales",
+                "/api/organizations/{org}/approvals/monthly-sales/",
+                schema::<approval::MonthlySales>,
+                |ctx| async move {
+                    let month = ctx.query::<&str>("month")?.ok_or(Error::Invalid("month"))?;
+                    let zone = ctx
+                        .query::<&str>("time_zone")?
+                        .ok_or(Error::Invalid("time_zone"))?;
+                    let report = approval::monthly_sales(
+                        ctx.snapshot().await?,
+                        ctx.path_key("org")?,
+                        month,
+                        zone,
+                    )
+                    .await?;
+                    ctx.json(report)
+                },
+            )
+            .query(QueryParam::text("month").required())
+            .query(QueryParam::text("time_zone").required()),
+        )
         .route(Route::get(
             "shop.review",
             API,

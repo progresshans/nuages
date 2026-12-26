@@ -107,6 +107,8 @@ pub struct Purchase {
     // Adding a nullable column preserves older purchases. Only Some(true)
     // means acknowledged, independently of approval.
     pub buyer_acknowledged: Option<bool>,
+    // Old approvals have a reviewer but no reliable time of approval.
+    pub approved_at: Option<UtcDateTime>,
 }
 
 #[derive(Model)]
