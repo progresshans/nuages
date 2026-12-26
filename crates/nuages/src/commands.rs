@@ -5,6 +5,7 @@ use std::{env, net::SocketAddr, path::PathBuf};
 use crate::{App, Application, Error, Result};
 
 mod extensions;
+pub use extensions::AppModule;
 pub(crate) use extensions::Extensions;
 
 const HELP: &str = "\
@@ -27,6 +28,10 @@ Run with cargo run -- <command> in the project root.
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
       Apply through N, or undo the reversible steps after N (default one)
+  migrations squash <through> [--write]
+      Review or write a replacement for empty installs. Keep the original files
+  migrations plan --squashed | apply --squashed
+      Use the latest reviewed prefix on a new installation
   migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
   migrations backfill plan|status <model> <from> <to>
@@ -350,6 +355,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         [] | ["run"]
             | ["migrations", "apply" | "plan" | "revert" | "status"]
             | ["migrations", "plan", "--reverse"]
+            | ["migrations", "plan" | "apply", "--squashed"]
             | ["migrations", "plan" | "apply" | "revert", "--target", _]
             | ["migrations", "plan", "--reverse", "--target", _]
             | ["migrations", "backfill", "status" | "step" | "resume", ..]
@@ -416,6 +422,30 @@ pub(crate) fn run(app: App) -> Result<()> {
                     None => println!("No missing changes."),
                 }
             }
+        }
+        ["migrations", "squash", id] | ["migrations", "squash", id, "--write"] => {
+            if !id.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(Error::Invalid("squash endpoint"));
+            }
+            let through = id
+                .parse::<usize>()
+                .map_err(|_| Error::Invalid("squash endpoint"))?;
+            let project = app.project(".")?;
+            if args.len() == 3 {
+                print!("{}", project.migrations().preview_squash(through)?);
+            } else {
+                println!(
+                    "Created {}",
+                    project.migrations().squash(through)?.display()
+                );
+            }
+        }
+        ["migrations", "plan" | "apply", "--squashed"] => {
+            let project = app.project(".")?;
+            return execute(async {
+                println!("{}", project.migration_squashed(args[1]).await?);
+                Ok(())
+            });
         }
         ["migrations", "backfill", operation, model, fields @ ..] => {
             let (request, options) = backfill_request(model, fields)?;
@@ -594,6 +624,50 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn install_modules_in_dependency_order_and_report_missing_or_cyclic_edges() -> Result<()> {
+        use std::{cell::RefCell, rc::Rc};
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let module = |name| {
+            let log = log.clone();
+            AppModule::new(name, move |app| {
+                log.borrow_mut().push(name);
+                app
+            })
+        };
+        let base = || App::new("Office").module("accounts", |app| app);
+        let root = tempfile::tempdir()?;
+        base()
+            .modules([
+                module("reports").requires("desk").requires("accounts"),
+                module("sales"),
+                module("desk").requires("accounts"),
+            ])
+            .project(root.path())?;
+        assert_eq!(*log.borrow(), ["sales", "desk", "reports"]);
+        for (modules, message) in [
+            (
+                vec![module("early"), module("reports").requires("desk")],
+                "requires missing module desk",
+            ),
+            (
+                vec![
+                    module("early"),
+                    module("a").requires("b"),
+                    module("b").requires("a"),
+                ],
+                "a -> b -> a",
+            ),
+            (vec![module("accounts")], "duplicate"),
+            (vec![module("early"), module("early")], "duplicate"),
+        ] {
+            let failure = base().modules(modules).project(root.path());
+            assert!(matches!(failure, Err(Error::Schema(s)) if s.contains(message)));
+        }
+        assert_eq!(log.borrow().len(), 3);
+        Ok(())
+    }
 
     #[test]
     fn removal_cli_requires_an_exact_single_confirmation() -> Result<()> {

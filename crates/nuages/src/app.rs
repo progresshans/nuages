@@ -1026,6 +1026,17 @@ impl Project {
         self.run_migrations(name, &self.migrations, true).await
     }
 
+    /// Preview or apply a reviewed empty-install squash and its remaining
+    /// migrations. This rejects databases using the original history.
+    /// Ordinary commands automatically recognize an installed squash.
+    pub async fn migration_squashed(&self, name: &str) -> Result<String> {
+        if !matches!(name, "plan" | "apply") {
+            return Err(Error::Invalid("squashed migration command"));
+        }
+        self.run_migrations(name, &self.migrations.squashed(), true)
+            .await
+    }
+
     /// Run or preview only the range up to a numbered migration, retaining
     /// all files for history validation. Use "apply"/"plan" to move forward,
     /// "revert"/"plan-reverse" to move backward. Never infer a downgrade.

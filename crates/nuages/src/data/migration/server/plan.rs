@@ -133,6 +133,7 @@ impl Plan {
         // Catalog inspection needs every historical name. Validation of
         // CREATE and ALTER requires only objects live at this point in time.
         let mut live = tables.clone();
+        tables.extend(history.replacements.retired);
         let mut batches = Vec::new();
         // A v4 RENAME INDEX can rename the supporting MySQL index while
         // leaving the original, explicitly named constraint in place.
