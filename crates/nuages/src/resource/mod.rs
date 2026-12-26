@@ -1,5 +1,6 @@
 //! One registered resource owns the model policy, allowed inputs and routes.
 //! The model and the app do not depend on a particular HTTP or SQL backend.
+pub(crate) mod access;
 mod actions;
 mod admin_page;
 pub(crate) mod bind;
@@ -743,6 +744,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // Only generated routes inherit a namespace. Explicit service names,
         // including views of this resource, have already been registered.
         let first = registry.endpoints.len();
+        if M::STAFF_PERMISSIONS
+            && resource.organization.is_none()
+            && let Some(admin) = &resource.admin
+        {
+            registry
+                .staff_models
+                .entry(M::NAME)
+                .or_insert(admin.label.unwrap_or(M::NAME));
+        }
         registry.sites.register(&resource)?;
         resource.register_admin_pages(registry)?;
         resource.register_routes(registry)?;

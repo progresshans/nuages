@@ -22,6 +22,11 @@ Run with cargo run -- <command> in the project root.
   migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
       For two integer inputs replace <from> with --sum <left> <right> or --product <left> <right>.
       Fill only NULL destinations across all organizations, in one transaction per step.
+  manage staff <user>    Enable staff status without joining a group.
+  manage rights <user> <model> view,add,change,delete|none
+      Replace one staff account's direct model permissions.
+  manage rights <user> --manager on|off
+      Delegate or revoke the permission editor for a staff account.
   manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.
@@ -312,7 +317,9 @@ pub(crate) fn run(app: App) -> Result<()> {
                 project.start().await?.serve_on(listener).await
             });
         }
-        ["manage", "staff" | "verify", _, _]
+        ["manage", "rights", _, _, _]
+        | ["manage", "staff", _]
+        | ["manage", "staff" | "verify", _, _]
         | ["manage", "mfa", _]
         | ["jobs" | "cleanup"]
         | ["tasks", ..] => return operator(app, &args, None),
@@ -376,6 +383,16 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
             return Err(Error::Schema(
                 "enable the mfa feature and configure staff_mfa first".into(),
             ));
+        }
+        ["manage", "staff", username] => {
+            let auth = application.auth()?;
+            let actor = auth.find_user(username).await?;
+            auth.set_staff(actor.id, true).await?;
+            println!("Staff status enabled. Group memberships unchanged.");
+        }
+        ["manage", "rights", username, model, value] => {
+            application.manage_rights(username, model, value).await?;
+            println!("Staff permissions saved. Group grants unchanged.");
         }
         ["manage", "staff", username, permission] => {
             let auth = application.auth()?;

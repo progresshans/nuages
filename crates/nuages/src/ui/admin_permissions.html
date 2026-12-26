@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% set section = "admin" %}
+{% block title %}{{ t("staff_rights") }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <h1>{{ t("staff_rights") }}</h1>
+</header>
+<p class="help">{{ t("staff_rights_help") }}</p>
+<form action="{{ edit_rights|local_url }}" method="get" class="tools">
+  <label for="staff-username">{{ t("staff_account") }}</label>
+  <input required autocomplete="off" spellcheck="false" id="staff-username" name="user" value="{{ target or '' }}">
+  <button class="button secondary" type="submit">{{ t("search") }}</button>
+</form>
+{% if target %}
+<h2><bdi>{{ target }}</bdi></h2>
+{% for row in models %}
+<form action="{{ edit_rights|local_url }}" method="post" class="access-row">
+  {{ ui.csrf_input() }}
+  <input type="hidden" name="user" value="{{ target }}">
+  <input type="hidden" name="model" value="{{ row.model }}">
+  <input type="hidden" name="previous" value="{{ row.previous }}">
+  <fieldset>
+    <legend>{{ row.label }} <small>{{ row.model }}</small></legend>
+    {% for grant in row.options %}
+    <label><input type="checkbox" name="{{ grant.name }}" value="1"{% if grant.direct %} checked{% endif %}>
+      {{ t("grant_" ~ grant.name) }}
+      {% if grant.inherited %}<small>{{ t("via_group") }}</small>{% endif %}
+    </label>
+    {% endfor %}
+    <button type="submit" class="button small">{{ t("save") }}<span class="sr-only"> · {{ row.label }}</span></button>
+  </fieldset>
+</form>
+{% endfor %}
+{% endif %}
+{% endblock %}

@@ -36,6 +36,9 @@ Nuages — create and run a Rust web application
   nuages migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
       For two integer inputs replace <from> with --sum <left> <right> or --product <left> <right>.
       Fill only NULL destinations across all organizations, in one transaction per step.
+  nuages manage staff <user>     Enable staff without joining a group
+  nuages manage rights <user> <model> view,add,change,delete|none
+  nuages manage rights <user> --manager on|off
   nuages manage staff <user> <permission>
       Promote an existing user, add them to editors, and grant the permission
       to the entire editors group. Affected users must sign in again.

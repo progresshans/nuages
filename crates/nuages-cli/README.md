@@ -16,6 +16,8 @@ nuages run
 
 `nuages new`는 기존 경로를 덮어쓰지 않는다. Board 템플릿과 두 라이선스 원문은 CLI에 포함된다. 생성 후 의존성을 해석한 앱의 `Cargo.lock`과 마이그레이션을 함께 보관한다.
 
+직원에게 모델별 조회·추가·수정·삭제 권한을 부여할 때는 [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)을 참고한다. `nuages manage staff reader`로 직원 자격만 주고 `nuages manage rights reader library.Book view`로 해당 모델의 직접 조회를 허용한다.
+
 ## 앱 명령
 
 기본 도움말은 `nuages --help`로 확인한다. `nuages app --help`는 현재 프로젝트의 실행 파일에 등록한 명령과 인자 목록을 표시한다. CLI는 인자를 재해석하지 않고 Cargo를 통해 프로젝트에 전달한다. 프로젝트 루트의 `Cargo.toml`과 실행할 앱이 필요하다. 도움말과 인자 수 검사에서는 DB를 열지 않는다.
