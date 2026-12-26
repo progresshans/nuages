@@ -534,6 +534,18 @@ let rows = lines.project((label, special.expr(), discount)).page(&mut tx, 1, 20)
 - `compare_expr(Compare::Gt, other)`는 같은 타입의 열이나 식과 비교한다. 조건을 `&`, `|`, `!` 또는 `and`, `or`로 합친다. SQL에서 NULL 비교를 부정해도 결과가 미정이면 해당 행은 필터를 통과하지 않는다. `Filter::expr()`은 미정을 `None`으로 보존한다. 명시적인 거짓이 필요하면 `.coalesce(false)`를 붙인다. `when`의 조건이 미정이면 두 번째 분기를 택한다.
 - `null_if(0)`은 0을 NULL로 바꾼다. NULL이면 `or_else`로 다른 선택 값을 시도하거나 `coalesce`로 마지막 기본값을 지정한다. 정수의 `as_text()`는 십진 문자열을 만든다. 텍스트의 `try_integer()`는 정규화된 부호 있는 64비트 십진수만 읽는다. 빈 문자열, 공백, 소수, 양수의 `+`, 불필요한 선행 0, `-0`, 범위 초과와 NULL은 모두 `None`이다. 계산 자체에서 일어난 정수 오버플로는 변환 전에 오류가 된다.
 
+정수 식에서 `+`, `-`, `*`는 한쪽이라도 `Option<i64>`이면 결과도 `Option<i64>`다. NULL은 그대로 전파된다. 몫과 나머지는 정수로 계산한다.
+
+```rust
+let quantity = Line::UNITS.expr().null_if(0);
+let rate = net.clone().quotient(quantity.clone()).named("unit_rate");
+let left = net.remainder(quantity);
+let rows = lines.project((rate.clone(), left))
+    .order_by(rate.desc()).page(&mut tx, 1, 20).await?;
+```
+
+`quotient`는 0을 향해 소수 부분을 버리고 `remainder`의 부호는 나누어지는 수를 따른다. 예를 들어 -7과 3의 몫은 -2, 나머지는 -1이다. 두 메서드 모두 입력에 NULL이 있거나 0으로 나누면 `None`을 반환하므로 위 예의 `null_if(0)`은 생략할 수 있다. `i64::MIN`을 -1로 나누면 몫을 표현할 수 없어 두 메서드 모두 `Error::Constraint`로 실패한다. 이 오류는 `coalesce`로 대체되지 않는다.
+
 #### 현재 값으로 조건부 수정하기
 
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.

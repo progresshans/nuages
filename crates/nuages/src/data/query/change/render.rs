@@ -78,6 +78,26 @@ impl Node {
                 });
             }
             Self::TryInteger(input) => input.try_integer(sql, dialect, level)?,
+            Self::Divide(a, operation, b) => {
+                // SQLite promotes MIN / -1 to REAL, while PostgreSQL can
+                // return zero for MIN % -1. Check the same pair for both
+                // operations and name each input once for nested expressions.
+                sql.push(
+                    "(SELECT CASE WHEN dividend = -9223372036854775808 AND divisor = -1 THEN ",
+                );
+                overflow(sql, dialect, level);
+                sql.push(" ELSE dividend ")
+                    .push(match operation {
+                        Division::Remainder => "%",
+                        Division::Quotient if dialect == Dialect::MySql => "DIV",
+                        Division::Quotient => "/",
+                    })
+                    .push(" NULLIF(divisor, 0) END FROM (SELECT ");
+                a.render(sql, dialect, level, Kind::Integer)?;
+                sql.push(" AS dividend, ");
+                b.render(sql, dialect, level, Kind::Integer)?;
+                sql.push(" AS divisor) AS operands)");
+            }
             Self::Math(..) => {
                 if let Kind::Decimal { .. } = kind {
                     // A fixed-scale expression must be representable even
