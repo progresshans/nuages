@@ -35,11 +35,11 @@ Nuages — create and run a Rust web application
       Preview changes as JSON without writing or connecting (--dry-run), or record changes
   nuages migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
-  nuages migrations plan           Review pending database statements
-  nuages migrations apply          Apply pending migrations
+  nuages migrations plan [--target N]   Review pending statements through N
+  nuages migrations apply [--target N]  Apply pending migrations through N
   nuages migrations status         Compare installed and recorded migrations
-  nuages migrations plan --reverse Review undoing the last applied migration
-  nuages migrations revert         Undo the last applied migration if reversible
+  nuages migrations plan --reverse [--target N]  Review undoing steps after N
+  nuages migrations revert [--target N] Undo reversible steps after N (default one)
   nuages migrations backfill plan|status <model> <from> <to>
   nuages migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
   nuages migrations backfill resume <model> <from> <to> --plan <fingerprint> --checkpoint <name> --limit <rows>

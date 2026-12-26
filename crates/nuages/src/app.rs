@@ -1019,6 +1019,28 @@ impl Project {
         ) {
             return Err(Error::Invalid("migration command"));
         }
+        self.run_migrations(name, &self.migrations, true).await
+    }
+
+    /// Run or preview only the range up to a numbered migration, retaining
+    /// all files for history validation. Use "apply"/"plan" to move forward,
+    /// "revert"/"plan-reverse" to move backward. Never infer a downgrade.
+    /// Reverting to N keeps N installed. Earlier schemas require their own
+    /// compatible app version before accepting requests.
+    pub async fn migration_to(&self, name: &str, target: usize) -> Result<String> {
+        if !matches!(name, "apply" | "plan" | "revert" | "plan-reverse") {
+            return Err(Error::Invalid("migration target command"));
+        }
+        let (migrations, latest) = self.migrations.through(target)?;
+        self.run_migrations(name, &migrations, latest).await
+    }
+
+    async fn run_migrations(
+        &self,
+        name: &str,
+        migrations: &Migrations,
+        latest: bool,
+    ) -> Result<String> {
         let mode = if name == "apply" {
             Open::Apply
         } else {
@@ -1032,8 +1054,11 @@ impl Project {
             {
                 accounts.check_staff_transition(&pool).await?;
             }
-            let mut result = pool.migrate(&self.migrations, name).await?;
-            if let Some(accounts) = &self.accounts
+            let mut result = pool.migrate(migrations, name).await?;
+            // Only the latest schema is guaranteed to contain the identity
+            // tables required by the current application's account setup.
+            if latest
+                && let Some(accounts) = &self.accounts
                 && let Some(plan) = accounts.identity_plan()
             {
                 match name {
