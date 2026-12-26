@@ -6,15 +6,19 @@
   <h1>{{ 'Stock desk' if en else '재고 현황' }}</h1>
   <nav class="actions" aria-label="{{ 'Manage' if en else '관리' }}">
     <a class="button secondary" href="{{ page.inventory|local_url }}">{{ 'Inventory' if en else '재고 관리' }}</a>
+    {% if page.pending is not none %}
     <a class="button secondary" href="{{ page.purchases|local_url }}">{{ 'Purchases' if en else '발주 관리' }}</a>
     <a class="button" href="{{ page.order|local_url }}">{{ 'New purchase' if en else '발주 신청' }}</a>
+    {% endif %}
   </nav>
 </header>
 <div class="tools">
   <span class="count">{{ 'Low stock' if en else '발주 기준 이하' }} <strong>{{ page.count }}</strong></span>
+  {% if page.pending is not none %}
   <a class="count" href="{{ page.queue|local_url }}">{{ 'Pending purchases' if en else '승인 대기' }} <strong>{{ page.pending }}</strong></a>
+  {% endif %}
 </div>
-<p class="help">{{ 'Choose a product to update its stock when a delivery arrives.' if en else '입고를 확인한 뒤 상품명을 눌러 현재 수량을 수정하세요.' }}</p>
+{% if page.can_edit %}<p class="help">{{ 'Choose a product to update its stock when a delivery arrives.' if en else '입고를 확인한 뒤 상품명을 눌러 현재 수량을 수정하세요.' }}</p>{% endif %}
 {% for row in page.items %}
 <article class="entry">
   <div>

@@ -11,13 +11,15 @@ default = ["sqlite", "html", "images"]
 sqlite = ["nuages/sqlite"]
 postgres = ["nuages/postgres"]
 mysql = ["nuages/mysql"]
-html = ["nuages/html"]
+html = ["nuages/html", "desk-kit/html"]
+french = ["desk-kit/french"]
 images = ["nuages/images"]
 
 [dependencies]
 nuages.workspace = true
 
 [dev-dependencies]
+desk-kit = { path = "../desk-kit", default-features = false }
 tempfile.workspace = true
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }

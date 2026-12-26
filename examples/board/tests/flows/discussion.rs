@@ -147,10 +147,28 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
         .expect_status(201);
     original.close().await;
 
+    // The optional French pack extends the language enum of existing paths.
     let extended = comments::app().project(root.path())?;
     let after = extended.describe();
     for (path, operation) in base.describe()["paths"].as_object().unwrap() {
-        assert_eq!(&after["paths"][path], operation, "{path}");
+        let current = &after["paths"][path];
+        #[cfg(not(feature = "french"))]
+        assert_eq!(current, operation, "{path}");
+        #[cfg(feature = "french")]
+        {
+            let mut expected = operation.clone();
+            for method in expected.as_object_mut().unwrap().values_mut() {
+                for param in method["parameters"].as_array_mut().into_iter().flatten() {
+                    if param["name"] == "lang" {
+                        param["schema"]["enum"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("fr"));
+                    }
+                }
+            }
+            assert_eq!(current, &expected, "{path}");
+        }
     }
     extended.migrations().make()?;
     extended.migration_command("apply").await?;
@@ -159,6 +177,39 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
     let mut editor = login(&app, "editor", &password).await?;
     add_thread(&mut writer, &mut editor).await?;
     moderate(&app, &mut writer, &mut editor).await?;
+    // Editorial permissions do not implicitly grant access to a new module.
+    editor.get("/admin/notices/").await?.expect_status(403);
+    let id = app.auth()?.find_user("editor").await?.id;
+    app.auth()?
+        .set_model_permissions::<desk_kit::Notice>(
+            id,
+            &[nuages::Permission::View, nuages::Permission::Add],
+        )
+        .await?;
+    let mut editor = login(&app, "editor", &password).await?;
+    let home = editor.get("/admin/").await?.expect_status(200);
+    let home = home.text()?.replace("&#x2f;", "/");
+    for path in ["/admin/articles/", "/admin/comments/", "/admin/notices/"] {
+        assert!(home.contains(path));
+    }
+    editor
+        .post_form(
+            "/admin/notices/add/",
+            &[("title", "Meeting"), ("body", "Check in by 10")],
+        )
+        .await?
+        .expect_status(303);
+    writer.get("/admin/notices/").await?.expect_status(403);
+    #[cfg(feature = "french")]
+    assert!(
+        editor
+            .get("/admin/notices/pages/summary/?lang=fr")
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Annonces du personnel")
+    );
+
     app.close().await;
     Ok(())
 }

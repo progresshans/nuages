@@ -1,6 +1,6 @@
 # Desk Kit · 두 앱에서 재사용하는 직원 공지
 
-[Supply](../supply/README.md)와 [Board의 댓글 앱](../board/README.md)이 공유하는 소비자 모듈이다. [공지 모델과 등록 코드](src/lib.rs)는 계정, 조직, ERP 테이블 없이 호스트의 계정과 DB를 사용한다. 각 앱이 따로 실행되면 공지와 권한도 각 DB에 따로 저장된다.
+[Supply](../supply/README.md)와 [Board의 댓글 앱](../board/README.md)이 공유하는 소비자 모듈이다. [공지 모델과 등록 코드](src/lib.rs)는 호스트의 계정과 DB를 사용한다. 이 모듈이 추가하는 업무 테이블은 직원 공지 하나다. 각 앱이 따로 실행되면 공지와 권한도 각 DB에 따로 저장된다.
 
 ## 호스트에 연결하기
 
@@ -29,6 +29,31 @@ let app = desk_kit::install(app).admin_site("/admin/");
 - `/admin/notices/`에서 공지를 관리한다. [공지 현황](src/summary.html) 경로는 `/admin/notices/pages/summary/`다. 전체·게시 중·초안 수를 누르면 해당 목록으로 돌아간다.
 - `/api/notices/`에 `{"title":"점검 안내","body":"금요일에 점검합니다.","published":false}`를 POST한다. 변경 시 현재 `version`을 보낸다. API에도 동일한 권한을 적용한다.
 - 신뢰하는 터미널에서 실행 파일에 `app desk.summary --help` 또는 `app desk.summary <username>`을 전달한다. 명령은 DB에서 기존 계정의 현재 권한을 확인하며 새 권한을 부여하지 않는다. 예를 들어 게시된 공지 1건과 초안 1건이면 `total=2 published=1 drafts=1`이 출력된다.
+
+## 직원별로 설정하기
+
+기본 Board 실행 파일과 CLI 생성 앱에는 이 모듈을 설치하지 않는다. 저장소 루트에서 두 소비 앱 중 필요한 실행 파일을 준비한다.
+
+```sh
+cargo build --locked -p supply --features french
+cargo build --locked -p board --features french --example discussion
+```
+
+다음은 [Supply](../supply/README.md)에서 이미 가입한 `owner`와 `editor`를 쓰는 예다. 앱을 처음 시작할 때는 각 호스트의 설치 안내에 따라 이력과 DB부터 준비한다. 아래 명령은 저장소 루트에서 실행한다. 댓글 앱에서는 실행 파일을 `target/debug/examples/discussion`, 작업 디렉터리를 `.local/discussion`으로 바꾼다.
+
+```sh
+APP="$PWD/target/debug/supply"
+cd .local/supply
+"$APP" manage staff owner
+"$APP" manage staff editor
+"$APP" manage rights owner --manager on
+```
+
+1. `owner`로 다시 로그인한 뒤 관리 홈에서 **직원별 권한**을 연다. `editor`를 검색하고 공지에서 조회·추가·수정·삭제 중 맡길 작업을 선택해 저장한다. 권한 편집자는 자동으로 공지를 열람할 수 없다.
+2. `editor`로 다시 로그인한다. 관리 홈에서 공지를 추가하고 수정한 뒤 상세 화면의 변경 이력과 관리 홈의 내 최근 작업을 확인한다.
+3. 같은 디렉터리에서 `"$APP" app desk.summary editor`로 관리 화면과 같은 합계를 확인한다. 권한이 없는 계정은 명령으로도 읽을 수 없다.
+
+화면 없이 `"$APP" manage rights editor desk.Notice view,add,change`로 직접 설정할 수도 있다. [권한 편집과 그룹 상속](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
 
 ## 공용 프랑스어 문구
 

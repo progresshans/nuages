@@ -1,4 +1,4 @@
-use super::{manager, managers_only};
+use super::manager;
 use nuages::prelude::*;
 
 pub(super) const STOCK: &str = "inventory.items";
@@ -20,14 +20,25 @@ pub(super) struct Product {
     version: Revision,
 }
 
+pub(super) fn inventory_reader(actor: &Actor) -> bool {
+    manager(actor) || actor.can_model::<Product>(Permission::View)
+}
+
+pub(super) fn inventory_editor(actor: &Actor) -> bool {
+    manager(actor) || actor.can_model::<Product>(Permission::Change)
+}
+
 impl Policy for Product {
+    // Keep the public projection while allowing granular back-office grants.
+    const STAFF_PERMISSIONS: bool = true;
+
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
 
     fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
         let mut fields = FieldAccess::schema();
-        if !actor.is_some_and(manager) {
+        if !actor.is_some_and(inventory_reader) {
             fields.hide(Self::ON_HAND);
             fields.hide(Self::REORDER_AT);
         }
@@ -35,19 +46,23 @@ impl Policy for Product {
     }
 
     fn can_create(actor: &Actor) -> bool {
-        manager(actor)
+        manager(actor) || actor.can_model::<Product>(Permission::Add)
     }
 
     fn allows(&self, actor: &Actor, action: Action) -> bool {
-        manager(actor) && action == Action::Edit
+        match action {
+            Action::Edit => inventory_editor(actor),
+            Action::Delete => actor.can_model::<Product>(Permission::Delete),
+            Action::Named(_) => false,
+        }
     }
 
     fn can_admin(actor: &Actor) -> bool {
-        manager(actor)
+        inventory_reader(actor)
     }
 
     fn can_view_history(&self, actor: &Actor) -> bool {
-        manager(actor)
+        inventory_reader(actor)
     }
 }
 
@@ -108,12 +123,19 @@ pub(super) fn low_stock() -> Filter<Product> {
 pub(super) fn stock() -> Resource<Product> {
     Resource::new()
         .name(STOCK)
-        .narrow(managers_only)
+        .narrow(|actor| {
+            if actor.is_some_and(inventory_reader) {
+                Filter::all()
+            } else {
+                Filter::none()
+            }
+        })
         .api("/api/inventory/")
         .search(Product::NAME)
         .order_by(Product::ID.asc())
         .admin(
             Admin::at("/admin/inventory/")
+                .group("Supply")
                 .label("재고 관리")
                 .column(Product::NAME)
                 .column(Product::ID)
@@ -123,9 +145,11 @@ pub(super) fn stock() -> Resource<Product> {
                 .search(Product::NAME)
                 .search(Product::SKU)
                 .sortable(Product::ON_HAND)
-                .list_edit(Product::ON_HAND)
-                .history(),
+                .list_edit(Product::ON_HAND),
         )
+        .admin_page("stock", "재고 현황", |view| async move {
+            Response::redirect(&view.url_for("supply.restock", &[])?)
+        })
         .admin_page("low", "재고 부족 목록 내려받기", |view| async move {
             Response::json_attachment("restock.json", stock_page(&view).await?)
         })

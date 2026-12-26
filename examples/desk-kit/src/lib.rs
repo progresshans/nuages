@@ -36,13 +36,16 @@ pub fn install(app: App) -> App {
         );
         #[cfg(feature = "french")]
         let app = app.locale(french::translations());
+        let body = FieldOptions::new().trim();
+        #[cfg(feature = "html")]
+        let body = body.widget("desk/body.html");
         let notices = Resource::<Notice>::new()
             .name(NOTICES)
             .api("/api/notices/")
             .with_schema(
                 Schema::new()
                     .field(Notice::TITLE, FieldOptions::new().trim())
-                    .field(Notice::BODY, FieldOptions::new().trim())
+                    .field(Notice::BODY, body)
                     .field(
                         Notice::PUBLISHED,
                         FieldOptions::new()
@@ -53,6 +56,7 @@ pub fn install(app: App) -> App {
             .filter_by(Notice::PUBLISHED);
         #[cfg(feature = "html")]
         let app = app
+            .template_in("desk", "body.html", include_str!("body.html"))
             .template_in("desk", "summary.html", include_str!("summary.html"))
             .asset("desk", "summary.css", include_bytes!("summary.css"));
         #[cfg(feature = "html")]

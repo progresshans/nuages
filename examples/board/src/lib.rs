@@ -23,6 +23,8 @@ pub fn app() -> App {
     #[cfg(feature = "html")]
     let posts = posts.pages("/articles/").article_layout().admin(
         Admin::at("/admin/articles/")
+            .group("Board")
+            .history()
             .column(Article::TITLE)
             .column(Article::AUTHOR)
             .column(Article::PUBLISHED)
@@ -39,13 +41,15 @@ pub fn app() -> App {
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");
 
-    App::new("Board")
-        .accounts(
-            Accounts::username()
-                .signup()
-                .password_confirmation()
-                .local_mailbox(),
-        )
-        .mount(posts)
-        .mount(cards)
+    let app = App::new("Board");
+    #[cfg(feature = "html")]
+    let app = app.admin_site("/admin/");
+    app.accounts(
+        Accounts::username()
+            .signup()
+            .password_confirmation()
+            .local_mailbox(),
+    )
+    .mount(posts)
+    .mount(cards)
 }
