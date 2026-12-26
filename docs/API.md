@@ -713,6 +713,17 @@ pub struct Product {
 
 [실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
 
+### 현지 날짜와 승인 월로 조회하기
+
+두 경로는 IANA 시간대 이름을 `time_zone`으로 받는다. 조회자가 선택한 기간을 UTC 시작 이상·끝 미만의 조건으로 만들어 기존 권한 범위에 더한다. [기간 조건과 추출](MODELS.md#현지-날짜와-경과-시간)
+
+| 요청 | 응답과 범위 |
+| --- | --- |
+| `GET /api/performances/day/?day=2024-11-03&time_zone=America%2FNew_York` | [Agenda](../examples/agenda/README.md#현지-날짜로-공연-찾기)는 공연 시작 시각이 해당 현지 날짜에 속하는 항목을 시각순으로 표시한다. 시작 미정과 다음 날 자정은 제외한다. 현재 독자의 리소스 정책과 페이지 크기를 지킨다. |
+| `GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=America%2FNew_York` | [Shop](../examples/shop/README.md#승인-시각-기준-월별-매출)은 해당 조직의 승인 담당자에게 승인 월별 매출을 통화별로 나누어 돌려준다. 주문 생성 시각으로 추정하지 않는다. 같은 스냅샷에서 승인 시각을 모르는 과거 주문 수도 별도로 읽는다. |
+
+Shop의 `items`에는 `currency`, `orders`, `total_minor`가 있다. 합계는 통화별 최소 단위를 유지하고 건수와 금액은 JSON 문자열이다. `undated_orders`는 조회 월과 무관한 **조직 전체의 시각 미상 승인 건수**다. 이 건들은 어떤 달의 합계에도 들어가지 않는다. [시차·권한·큰 금액 검사](../examples/shop/tests/commerce/approval/monthly_sales.rs)
+
 ### 통화별로 상위 구매자 조회하기
 
 [Shop 승인 보고서](../examples/shop/src/approval.rs)의 `GET /api/organizations/{org}/approvals/top-buyers/`는 선택한 조직의 활성 승인 담당자만 호출할 수 있다. [경로](../examples/shop/src/routes/approvals.rs)가 읽기 스냅샷을 시작한다. 같은 스냅샷에서 `Reviewer::check`가 회원과 조직을 결정한 뒤 집계한다.

@@ -1,6 +1,21 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p21-이후-orm-공개-api) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p22-값과-db-함수) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P22 값과 DB 함수
+
+2026-12-26 UTC에 macOS ARM64와 Rust 1.100.1에서 `./db verify sqlite pg mysql --queries --types --shop --migrations=columns --migrations=data`를 실행했다. SQLite와 OrbStack의 PostgreSQL 17.12·MySQL 8.4.13에서 각각 임시 DB를 사용했다. 통합 실행에서는 한 번 빌드한 테스트를 세 엔진에서 공유했다. 이후 JSON 숫자와 키 경계, PostgreSQL 정수 변환과 문자열 정렬을 보완한 뒤 같은 구성으로 세 DB의 조회 묶음을 다시 실행했다. [기능 병합본](https://github.com/progresshans/nuages/tree/5d659307ebd79ed2beb07be8ad706017c1dcc02f)의 Git 트리가 마지막 조회 검사에 사용한 소스와 일치한다.
+
+| 경로 | 직접 확인한 동작 |
+| --- | --- |
+| [문자열](../crates/nuages/tests/storage/expr_update/scalar/text.rs)과 [수치](../crates/nuages/tests/storage/expr_update/number.rs) | 유니코드 글자·바이트, 검색·치환·추출과 NULL, 비공개 열 접근, 반올림 동점, 큰 값, 오버플로와 버전 조건이 있는 수정 |
+| [JSON 조회](../crates/nuages/tests/storage/expr_update/json_edit/lookups.rs)와 [수정](../crates/nuages/tests/storage/expr_update/json_edit.rs) | 키와 배열 인덱스, 없는 경로와 두 종류의 null, NUL 문자가 있는 문서의 다른 키 조회, 이진 문자열 순서, 부호 있는 정수 범위, 일부 값 변경 후 다른 숫자의 정밀도, 동시 수정과 이전 버전 거부 |
+| [정렬과 커서](../crates/nuages/tests/storage/seek/ordering.rs) | 두 방향의 NULL 경계와 보조 키, 정렬 변경 시 이전 커서 거부, 그룹과 순위의 순서 |
+| [Agenda](../examples/agenda/tests/types/performance_day.rs) | 서버와 독립된 시간대 규칙, 두 번 나타나는 현지 시각, 자정 전후 1마이크로초 경계, 필수 인자·로그인·사용자 정책과 OpenAPI |
+| [Shop](../examples/shop/tests/commerce/approval/monthly_sales.rs) | 조직별 승인 권한, 승인 시각과 재시도, 월 경계, 통화별 정확한 합계, [업그레이드 후 승인 시각 미상 주문](../examples/shop/tests/commerce/upgrade.rs) |
+| [열 변경](../crates/nuages/src/data/migration/units/tests/size.rs)과 [값 변환](../crates/nuages/src/data/migration/data_step_tests/conversions.rs) | NULL·후행 공백·정밀도 위반 전 진단, 원본 값·이력 보존, 두 번째 구간에서 실패한 변환의 롤백, 수정 후 재시도와 기존 이력 재생 |
+
+[달력의 독립 경계 검사](../examples/agenda/tests/types/calendar_sql.rs), SQLite 리소스 조회, 문서 형식과 NULL 변경 회귀 사례도 확인했다. [모델](MODELS.md#값과-db-함수)과 [이전](DATABASES.md#p22-기존-열의-범위와-값-변환)의 Rust 예제를 통합 라이브러리로 타입 검사했다. 이 검사는 운영 데이터 이전이나 대용량 온라인 전환, 최소 Rust 버전과 모든 DB 버전 조합의 검증을 포함하지 않는다.
 
 ## P21 이후 ORM 공개 API
 

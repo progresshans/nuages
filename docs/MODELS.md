@@ -483,6 +483,129 @@ SQL은 바인딩 값 없이 진단에 쓴다. 대소문자 비교 SQL의 따옴�
 
 `tx.insert_many::<Line>(rows)`는 같은 입력 열을 쓰는 연속 행을 묶어 저장하고 건수를 돌려준다. 누락한 열과 명시적인 NULL을 구분하고 자동 발급한 키가 연속이라고 가정하지 않는다. 각 메서드는 드라이버의 매개변수 수를 고려해 SQL을 나누되 트랜잭션은 유지한다. 저장 도중 일부 키가 누락되거나 제약이 실패하면 후속 커밋도 거부한다. [권한과 부분 실패 검사](../crates/nuages/tests/storage/scoped.rs) · [실제 주문](../examples/shop/src/orders.rs)
 
+### 값과 DB 함수
+
+아래 예제는 저장 전용 공연 모델에 조건과 계산을 더한다. `use nuages::prelude::*;`를 사용하고 트랜잭션 `tx`는 애플리케이션이 연다. 실제 Agenda에서는 [등록된 공연 리소스의 권한](../examples/agenda/src/performances.rs)을 거친다.
+
+```rust
+#[derive(Model)]
+#[model(name = "stage.Showing", table = "stage_showing")]
+struct Showing {
+    id: Key<Self>,
+    title: String,
+    starts_at: Option<UtcDateTime>,
+    price: Decimal<12, 2>,
+    details: JsonDocument,
+    version: Revision,
+}
+```
+
+#### 문자 수와 문자열 검색
+
+```rust
+let s = Showing::cols();
+let query = Showing::filter(|s| s.title.position("서울").gt(0));
+let label = s.title.replace("_", " ").substr(1, 24).concat("…");
+let rows = query
+    .project((s.id, label, s.title.length(), s.title.byte_length()))
+    .page(&mut tx, 1, 20)
+    .await?;
+```
+
+- `length()`는 유니코드 스칼라 값의 개수, `byte_length()`는 UTF-8 바이트 수다. 결합 문자나 여러 코드 포인트를 사용한 이모지는 한 글자로 보이더라도 여러 개로 셀 수 있다.
+- `position`은 대소문자를 구분하는 첫 일치 위치를 1부터 세고, 없으면 0을 반환한다. `%`와 `_`도 문자 그대로 찾는다. `substr(start, count)`의 시작 위치도 1부터다. 길이가 0이면 빈 문자열이다. 시작 위치 0은 오류이며 PostgreSQL의 두 인자는 부호 있는 32비트 정수 범위여야 한다.
+- `concat`과 `replace`는 같은 모델의 필수 문자열 열·계산식 또는 문자열 값을 받는다. 빈 문자열을 찾는 치환은 원래 값을 유지한다. 첫 열이 SQL NULL이면 결과도 NULL이다. [세 DB 문자 처리 사례](../crates/nuages/tests/storage/expr_update/scalar/text.rs)
+- 앱 고유의 변환은 아래와 같이 타입이 있는 표현식을 반환하는 함수로 조합한다. 호출은 쿼리를 구성할 때 끝나고 실제 문자열은 DB에서 계산한다. 이 API는 서버의 사용자 정의 함수 설치, 임의 함수명이나 원시 SQL 삽입을 제공하지 않는다.
+
+```rust
+fn ticket_label<M>(title: ValueExpr<M, String>) -> ValueExpr<M, String> {
+    title.replace("_", " ").concat(" 입장권")
+}
+
+let label = ticket_label(Showing::TITLE.expr());
+```
+
+#### 현지 날짜와 경과 시간
+
+```rust
+let day: Date = "2024-11-03".parse()?;
+let s = Showing::cols();
+let during = s.starts_at.in_local_day(day, "America/New_York")?;
+let query = Showing::query().filter(during).asc(|s| s.starts_at);
+let shows = tx.all(&query).await?;
+```
+
+`day.day_range(zone)?`과 `day.month_range(zone)?`는 현지 날짜와 그 날짜가 속한 달의 시작을 포함하고 다음 시작을 제외하는 UTC 구간이다. `in_local_day`와 `in_local_month`가 이 경계를 바인딩한다. 확정 시각이 NULL인 행은 이 조건에 들어오지 않는다. 위 날짜는 뉴욕에서 25시간이어서 두 번 나타나는 01시 30분이 모두 포함된다. [Agenda 공연 조회](../examples/agenda/README.md#현지-날짜로-공연-찾기) · [Shop 승인 월 집계](../examples/shop/README.md#승인-시각-기준-월별-매출)
+
+| 입력 | 사용할 수 있는 연산과 결과 |
+| --- | --- |
+| `Date`와 `UtcDateTime` | `year`, `month`, `day`는 정수, `trunc_year`와 `trunc_month`는 첫 날짜를 반환한다. |
+| `UtcDateTime` | `date`, `time`은 각각 UTC 날짜와 시각을 돌려준다. `UtcDateTime::now()?`는 앱 시계를 한 번 읽어 마이크로초로 저장할 값을 만든다. |
+| `LocalTime`과 `UtcDateTime` | `hour`, `minute`, `second`, `microsecond`는 해당 성분을 반환한다. `trunc_hour`, `trunc_minute`, `trunc_second`는 더 작은 단위를 버리고 입력 타입을 유지한다. |
+| 같은 타입끼리의 차이 | `end.days_since(start)`는 두 날짜 사이의 일수, `end.micros_since(start)`는 두 시각의 마이크로초 차이다. 부호를 유지하며 자정을 넘어갔다고 가정하지 않는다. |
+
+절대 시각의 성분을 추출하거나 절삭할 때는 UTC를 쓴다. 뉴욕 기준 월별 매출에는 UTC의 `month()` 대신 해당 현지 월의 구간을 사용한다. 시간대는 내장한 IANA 규칙에서 찾는다. 통째로 생략된 날짜의 구간은 비어 있고, 한 UTC 구간으로 표현할 수 없는 역사적 날짜는 `disjoint_local_range` 오류를 돌려준다. UTC 경계가 지원 범위 밖이면 잘라내지 않고 거부한다. [경계와 연산 검사](../examples/agenda/tests/types/calendar_sql.rs)
+
+#### 금액과 반올림
+
+```rust
+let s = Showing::cols();
+let rows = Showing::query()
+    .project((s.price.round(1, Rounding::HalfEven),
+              s.price.as_integer(Rounding::HalfAwayFromZero)))
+    .page(&mut tx, 1, 20)
+    .await?;
+```
+
+`abs`는 정수와 고정 소수에 사용할 수 있다. `floor`와 `ceil`은 각각 내림과 올림을 적용한 정수를 반환한다. `round`는 선언한 타입과 소수 자릿수를 유지한다. 예컨대 `19.05`를 소수 첫째 자리로 반올림하면 `HalfEven`은 `19.00`, `HalfAwayFromZero`는 `19.10`이다. `Exact`는 버려지는 값이 있을 때 오류를 반환한다.
+
+`as_integer(mode)`는 소수를 정수로 변환한다. 정수 `7`에 `as_decimal::<8, 2>()`를 적용하면 `7.00`이 된다. 금액 단위 환산은 앱에서 정한다. 중간에 부동소수점을 거치지 않으며, 결과가 들어갈 수 없으면 실패한다. 선택 열은 NULL을 전파한다. [경계값과 버전이 있는 갱신](../crates/nuages/tests/storage/expr_update/number.rs)
+
+#### JSON 경로와 부분 수정
+
+```rust
+let s = Showing::cols();
+let path = JsonPath::new().key("rooms").index(0).key("label");
+let label = s.details.json_path(&path);
+let rows = Showing::query()
+    .filter(label.exists())
+    .project((s.id, label.text()))
+    .page(&mut tx, 1, 20)
+    .await?;
+```
+
+`key("0")`은 객체 키이고 `index(0)`은 첫 배열 원소다. 빈 경로는 전체 문서를 가리킨다. `kind()`는 `object`, `array`, `string`, `number`, `boolean`, `null` 중 하나 또는 SQL NULL을 반환한다.
+
+| 위치의 상태 | `exists()` | `is_missing()` | `is_json_null()` |
+| --- | --- | --- | --- |
+| 문서 열이 SQL NULL | 거짓 | 거짓 | 거짓 |
+| 문서는 있고 해당 경로가 없음 | 거짓 | 참 | 거짓 |
+| 해당 위치의 값이 JSON null | 참 | 거짓 | 참 |
+| 그 밖의 값 | 참 | 거짓 | 거짓 |
+
+`text()`, `boolean()`, `integer()`는 요청한 종류와 맞지 않으면 SQL NULL을 반환한다. NUL 문자가 들어간 문자열은 `kind()`가 `string`을 반환하지만 `text()`로는 SQL NULL을 돌려준다. 원래 값은 `JsonDocument::get_path`로 읽는다. 정수는 부호 있는 64비트 범위만 받고 소수, 지수 표기, 숫자 모양의 문자열은 자동 변환하지 않는다. JSON 숫자 `-0`의 정수값은 0이다. [조회 사례](../crates/nuages/tests/storage/expr_update/json_edit/lookups.rs) · [엔진별 범위](DATABASES.md#json-문서와-없는-값)
+
+```rust
+let changed = tx.patch_json(
+    &Showing::query(), row.id, Some(row.version),
+    Showing::DETAILS, &path,
+    JsonPatch::Set(r#""Main""#.parse()?),
+).await?;
+```
+
+현재 행 `row`의 버전과 범위를 검사하고 잠금을 얻은 뒤 문서를 읽어 [한 위치를 수정](../crates/nuages/src/data/document/edit.rs)한다. 숫자 정밀도를 보존하려고 수정된 문서 전체를 같은 트랜잭션에서 다시 저장한다. `Set`은 객체의 값을 추가하거나 교체하고 기존 배열 원소 또는 루트를 교체한다. `Remove`는 존재하는 항목을 지우며 뒤의 배열 원소를 당긴다. 부모가 없거나 문서가 SQL NULL이거나 루트를 지우려 하면 쓰지 않는다. JSON null을 저장하는 일과 키를 지우는 일은 구분한다.
+
+#### NULL 위치 고르기
+
+```rust
+let s = Showing::cols();
+let query = Showing::query()
+    .order_by(s.starts_at.asc().nulls_first())
+    .order_by(s.id.asc());
+```
+
+`nulls_first()`와 `nulls_last()`는 오름차순·내림차순과 독립적이다. 기본은 양방향 모두 NULL 마지막이다. 모델 열, 선택한 계산식, 집계 정렬과 관계 조회에도 적용한다. 순위나 그룹별 상위 결과에서 구간 키 자체에 정렬을 지정했다면 구간 간 순서에도 반영한다. 커서를 사용할 때는 같은 순서와 NULL 위치를 유지한다. [정렬과 커서](../crates/nuages/tests/storage/seek/ordering.rs)
+
 ### P9 복합 조회와 집계
 
 [Agenda 발표 접수와 보고서](../examples/agenda/README.md#발표-입장과-행사별-보고서)는 직원 권한, 조건부 좌석 변경, 배지 중복 방지와 입장 감사, 행사별 인원·매출·발표 순위를 하나의 앱에서 사용한다. [실제 요청과 응답](../examples/agenda/tests/types/talks.rs)
@@ -493,7 +616,7 @@ SQL은 바인딩 값 없이 진단에 쓴다. 대소문자 비교 SQL의 따옴�
 
 #### 커서로 다음 페이지 읽기
 
-`tx.cursor_page(&query, &key, after, size).await?`는 OFFSET 없이 마지막 정렬값 뒤를 읽는다. 첫 요청은 `after = None`, 다음 요청은 받은 `page.next.as_deref()`를 넘긴다. `next`가 없으면 마지막 페이지다. 일반 페이지와 마찬가지로 한 행을 더 읽고 기본 키를 마지막 순서로 보완하며, NULL은 양방향 모두 마지막이다.
+`tx.cursor_page(&query, &key, after, size).await?`는 OFFSET 없이 마지막 정렬값 뒤를 읽는다. 첫 요청은 `after = None`, 다음 요청은 받은 `page.next.as_deref()`를 넘긴다. `next`가 없으면 마지막 페이지다. 일반 페이지와 마찬가지로 한 행을 더 읽고 기본 키를 마지막 순서로 보완하며, 기본값은 양방향 모두 NULL 마지막이다. [NULL 위치](#null-위치-고르기)를 바꾸면 새 커서로 시작한다.
 
 [커서](../crates/nuages/src/data/query/cursor.rs)는 실제 필터·바인딩 값, 모델, 정렬 순서와 조직을 포함해 HMAC으로 인증한다. 이 키는 인가를 대신하지 않는다. 매번 호출자의 현재 권한으로 쿼리를 다시 만들고 조직을 확인한다. 변경된 조건에 예전 커서를 보내면 `Error::Invalid("cursor")`다. `CursorKey::new`에는 앱이 별도로 관리하는 32바이트 비밀을 사용한다. `CursorKey::generate()?`로 실행 시 준비한 키는 해당 인스턴스에서만 유효하다.
 
@@ -540,7 +663,7 @@ for ((name, category), tag_names) in rows.items {
 ```
 
 - `select_related`는 부모의 외래키를 따라간다. `select_reverse`는 대상 모델에서 부모로 돌아오는 외래키가 단독 또는 현재 조직 내에서 고유할 때만 쓴다. 한 부모에 여러 건이 연결될 수 있으면 `prefetch`를 사용한다. 같은 부모에서 두 번 연결하면 `((부모, 첫 번째 대상), 두 번째 대상)` 순서다. 같은 테이블을 여러 번 참조하거나 자기 자신을 참조해도 각 대상의 조건과 열을 독립적으로 적용한다.
-- 필터에 맞는 대상이 없어도 부모는 남고 그 대상은 `None`이다. 대상이 명시한 정렬 열은 연결 순서대로 먼저 사용하고 NULL을 뒤에 둔다. 그다음 부모 쿼리의 순서와 기본 키로 동점을 푼다. 기존 `tx.join_page`는 계속 부모 순서만 적용한다. 단일 관계만 읽을 때는 결합한 계획에 `.page(&mut tx, 번호, 크기).await?`를 호출한다.
+- 필터에 맞는 대상이 없어도 부모는 남고 그 대상은 `None`이다. 대상이 명시한 정렬 열은 연결 순서대로 먼저 사용하고 지정이 없으면 NULL을 뒤에 둔다. 그다음 부모 쿼리의 순서와 기본 키로 동점을 푼다. 기존 `tx.join_page`는 계속 부모 순서만 적용한다. 단일 관계만 읽을 때는 결합한 계획에 `.page(&mut tx, 번호, 크기).await?`를 호출한다.
 - `load_page`는 직접 선택한 열이나 결합한 계획으로 한 페이지를 읽는다. 묶음 조회에는 부모 키를 사용하므로 공개 선택 가능한 기본 키가 필요하다. `prefetch(자식의_부모열, 자식_열선택)` 또는 `prefetch_through`를 이어서 호출하면 각각 현재 결과와 정렬된 자식 목록을 묶는다. 대상이 없으면 빈 벡터다. 관계마다 부모 조건과 조직 제한을 다시 확인하고 바인딩 한도에 맞춰 키를 나눈다. `into_page()`는 추가 I/O 없이 번호, 순서와 다음 페이지 여부를 보존한다.
 - 이 API는 직접 저장이 허용된 모델에 쓴다. 여러 SQL에서 같은 시점의 데이터를 보려면 [읽기 스냅샷](DATABASES.md#p9-트랜잭션과-취소)을 사용한다. [세 DB용 검사](../crates/nuages/tests/storage/relations.rs)는 1·20·905개 부모의 관계 결과와 쿼리 수를 기존 명시적 방법과 비교한다.
 
@@ -578,7 +701,7 @@ let second = top.page(&mut tx, 2, 5).await?;
 
 - `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 기본 조회는 `tx.project_page(lines.project(net), 1, 5)`처럼 호출해도 된다. 계산식은 저장 열을 추가하지 않는다.
 - `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
-- 결과의 정렬 항목을 먼저 적용한 뒤 원래 조회 순서를 따른다. 동률은 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. NULL은 마지막이다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
+- 결과의 정렬 항목을 먼저 적용한 뒤 원래 조회 순서를 따른다. 동률은 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
 - 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. [그룹 키](#계산식으로-그룹-나누기)에는 계산식을 사용할 수 있다. 관계 조인의 참조와 `top_per`의 구분 기준에는 실제 모델 열을 지정한다.
 
 ```rust
@@ -643,7 +766,7 @@ let groups = tx.grouped(
 ).await?;
 ```
 
-- 원래 필터와 조직 조건은 그룹을 만들기 전에 적용한다. `having`은 그룹을 만든 뒤 적용한다. 명시한 지표 정렬 뒤에는 모든 그룹 키를 오름차순으로 붙여 동점을 푼다. NULL은 마지막이다.
+- 원래 필터와 조직 조건은 그룹을 만들기 전에 적용한다. `having`은 그룹을 만든 뒤 적용한다. 명시한 지표 정렬 뒤에는 남은 그룹 키를 오름차순으로 붙여 동점을 푼다. 기본값은 NULL 마지막이다.
 - `count`와 `count_distinct`는 NULL을 제외하고 센다. 행 수를 구하려면 기본 키를 센다. `sum`은 정수와 고정 소수점을, `min`과 `max`는 순서 비교가 가능한 열을 받는다. 합산할 값이 없으면 `None`이다.
 - 같은 금액을 가진 두 행은 따로 더한다. 고정 소수점은 저장 단위로 합산하며 최종 결과를 선언한 타입에 담을 수 없으면 `Error::Constraint`를 반환한다. SQLite 정수 합계가 계산 중 64비트 범위를 벗어나도 실패한다. 앱에서 가져온 전체 행을 부동 소수점으로 합산하지 않는다.
 

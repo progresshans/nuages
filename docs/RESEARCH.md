@@ -2,6 +2,16 @@
 
 [현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P18 재검토](#p18-소비-앱과-django-비교)는 다음 개발의 근거다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
 
+## P22 데이터베이스별 값 처리
+
+[조회 사례](../crates/nuages/tests/storage/expr_update/json_edit/lookups.rs)에서 세 엔진의 기본 동작이 달랐던 부분을 공통 API에 반영했다.
+
+- [SQLite JSON 함수](https://www.sqlite.org/json1.html)의 경로 비교에서 저장 키 `x\u0000y`가 `x`와 일치하는 경우를 재현했다. 이스케이프된 NUL이 있을 수 있는 문서에서만 `json_each`로 전체 키와 인덱스 타입을 대조한다.
+- [MySQL JSON 값의 속성](https://dev.mysql.com/doc/refman/8.4/en/json-attribute-functions.html)을 조회했을 때 `9007199254740993`이 `UNSIGNED INTEGER`였다. 정수 유형 이름만으로 배제하지 않고 원래 숫자가 부호 있는 64비트 범위에 드는지 검사한다. JSON 함수와 연결의 문자열 비교 규칙도 맞춘다.
+- PostgreSQL에서는 다른 키에 [NUL 이스케이프](https://www.postgresql.org/docs/current/datatype-json.html)가 있어도 정상 키를 조회할 수 있게 JSON을 읽는 동안에만 표현을 바꾼다. 실제 역슬래시와 이스케이프를 구분하고 추출한 문자열에는 `COLLATE "C"`를 지정한다. JSON의 `-0`은 숫자로 읽을 때 0으로 정규화한다. 문자열 `"-0"`은 그대로 두고 일반 정수 파싱 규칙으로 거부한다. [상수식 사전 평가](https://www.postgresql.org/docs/current/functions-conditional.html#FUNCTIONS-CASE)로 `1e+2`가 정수 변환 오류를 낸 사례 때문에 유효한 토큰이나 NULL에만 형변환을 적용한다.
+
+[부분 수정](MODELS.md#json-경로와-부분-수정)은 DB별 JSON 변환으로 다른 숫자의 자릿수가 바뀌지 않도록 한 행의 원문을 잠금 안에서 처리한다. [저장과 조회의 차이](DATABASES.md#json-문서와-없는-값)와 전체 문서 전송 비용을 함께 고려한다.
+
 ## P21 이후 ORM 작성 방식 비교
 
 [Shop 상품 조회](../examples/shop/src/catalog.rs)에서는 한두 열로 조건과 순서만 지정한다. [승인 보고서](../examples/shop/src/approval.rs)에서는 같은 구매 열이 조건, 그룹 키와 집계에 반복해서 등장한다. [Books](../examples/books/src/book.rs)는 책을 읽을 수 있어도 본인이 등록한 책만 내 서재에 넣는다. 이 차이에 맞춰 [세 표기](MODELS.md#모델에서-조건과-정렬-선택하기)를 선택했다.
