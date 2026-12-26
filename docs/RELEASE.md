@@ -1,6 +1,19 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p21-표현식과-데이터-이전) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p21-이후-orm-공개-api) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P21 이후 ORM 공개 API
+
+2026-12-26 UTC에 macOS ARM64, Rust 1.100.1에서 `./db verify sqlite pg mysql --queries --shop --books`로 한 통합 빌드의 실행 파일을 세 엔진에 적용했다. SQLite, OrbStack PostgreSQL 17.12와 MySQL 8.4.13에서 각각 독립된 DB를 사용했다. [병합한 소스](https://github.com/progresshans/nuages/tree/f5ed11238cc084a1109c6735792ad8373025c68d)의 Git 트리가 이 통합본과 일치한다.
+
+| 실행 경로 | 확인한 결과 |
+| --- | --- |
+| [직접 조회](../crates/nuages/tests/storage/reports.rs) | 세 DB에서 모델 정렬 후 0개·1개 제한, 시작 위치만 지정한 스트림, 바인딩과 미리보기, 조직 전환, 관계 접근 거부를 확인했다. |
+| [Shop](../examples/shop/tests/commerce/main.rs) | 세 DB에서 상품 목록과 상세, 구매자의 주문 처리, 승인된 구매자별 집계가 통과했다. |
+| [Books](../examples/books/tests/library.rs) | 세 DB에서 도서 이전과 복구, 다른 독자의 공개 도서와 내 서재 분리, 사서 권한을 확인했다. |
+| [열과 리소스](../crates/nuages/tests/storage/resource_reads.rs) | 같은 빌드로 SQLite에서 네 사례가 통과했다. 기존 상수·열 묶음·클로저의 SQL과 결과, 기본 정렬 교체, 앱에 이미 정의한 `cols`, 비공개 필드와 관리자 제한을 확인했다. |
+
+[기본 조회 예제](MODELS.md#모델에서-조건과-정렬-선택하기)를 컴파일했다. 다른 모델의 조건, 필드명 오타, 잘못된 값 타입, `Option<bool>` 열의 암묵적 조건 사용과 제한된 쿼리의 일괄 변경을 컴파일러가 거부했다. [Books 실습 파일](../examples/books/books.rs)도 HTML 코드 포함 여부에 따라 두 경우 모두 타입 검사를 통과했다. 표기별 실행 시간, IDE 동작과 최소 Rust 버전은 이번 검사의 대상에서 제외했다.
 
 ## P21 표현식과 데이터 이전
 
