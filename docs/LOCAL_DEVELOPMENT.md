@@ -144,6 +144,10 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 | 선택 | 확인하는 경로 |
 | --- | --- |
 | `--migrations=modules` | 기존 작업 모듈 이력과 데이터 보존, 인덱스 변경 도중 실패·재개 |
+| `--migrations=inspect` | 카탈로그 초안·일반 SELECT·읽기 전용 모델, 타입과 NULL, 관계와 구조 변경 감지 |
+| `--migrations=baseline` | 이력 없는 DB의 기준점 등록과 거부 사유, 기존 행과 다음 키. 서버는 비교용 DB를 별도 제공 |
+| `--migrations=merge` | 분기와 독립 제약의 순서 병합, 충돌 시 원본 보존과 중단 후 재실행 |
+| `--migrations=squash` | 기존 파일 재생과 빈 DB 압축 설치, 중간 상태와 후속 변경. 서버에서는 두 설치에 별도 DB 사용 |
 | `--migrations=targets` | 네 단계 이력에서 지정한 번호까지 적용·복귀, 잘못된 방향과 비가역 구간 거부, 값 보존과 재실행 |
 | `--migrations=keys` | 정수·UUID 인덱스와 단일·복합 고유 제약, 충돌 정리와 역적용 |
 | `--migrations=foreign` | 참조 추가·교체·제거, 고아 행, 조직별 복합 FK와 인덱스 보존 |
@@ -181,11 +185,18 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 - 정상 완료나 명령 실패 시 임시 DB와 계정을 정리한다. 강제 종료나 DB 장애로 정리하지 못하면 `rwft`로 시작하는 임시 항목이 남을 수 있다. 다른 테스트가 사용 중인지 확인 없이 일괄 삭제하지 않는다.
 - 빠른 단위 검사는 DB를 켜지 않는다. 공통 SQL·저장 의미가 바뀌면 구현된 세 엔진에서 해당 경로만 실행한다. 단일 엔진 차이는 해당 엔진, 버전별 차이는 관련 버전만 고른다. 플랫폼 조합을 반복하지 않는다. [CI와 검증 범위](DELIVERY.md)
 
+### 기존 DB와 공용 모듈 검사 선택
+
+- `./db verify sqlite pg mysql --migrations=inspect --migrations=baseline`은 외부 DB 대조와 첫 이력 등록을 함께 다룬다. 운영 연결을 쓰지 않는다. MySQL 테스트 클라이언트도 드라이버와 같은 `utf8mb4`를 사용하며, `./db test mysql`은 한글의 실제 저장 바이트를 확인한다.
+- `./db verify sqlite pg mysql --migrations=merge --migrations=squash`는 파일 순서, 실제 데이터와 두 가지 설치 방식을 확인한다. 데이터 변환의 선행 조건도 바꾸면 `--migrations=data`를 더한다.
+- `./db verify sqlite pg mysql --books --desk`는 기존 서재, 직접 설치, 압축 설치와 Board·Supply 각각의 업그레이드·압축 설치를 독립된 임시 DB에서 확인한다. 공용 기능은 두 호스트가 같은 코드로 검사한다. [앱별 SQL 대조](RELEASE.md#p25-기존-프로젝트와-장기-유지)
+- 같은 변경으로 여러 경로를 다룰 때만 선택지를 합친다. 문서 수정이나 개별 조회 변경에 일괄 실행할 필요가 없다.
+
 ### 동시 쓰기만 확인하기
 
 [잠금과 재시도](DATABASES.md#행-잠금과-재시도)는 `./db verify sqlite pg mysql --queries`로 확인한다. PostgreSQL·MySQL에서는 두 연결이 반대 순서로 같은 행을 잠그며 서로 기다리도록 만든다. SQLite는 쓰기 예약과 지원하지 않는 행 잠금 방식, 실패 시 처리 범위를 확인한다.
 
-주문·재고·좌석도 함께 변경한 경우에만 같은 명령에 `--shop --supply --types`를 더한다. `--books`는 기존 DB의 출판사 분리·대사·열 제거와 새 앱 설치를 같은 실행 파일로 각각 독립된 DB에서 검사한다. `--migrations=columns`는 [명시적 삭제와 중단 복구](RECOVERY.md#p24-쓰기-충돌과-스키마-변경-복구)를 포함한다.
+주문·재고·좌석도 함께 변경한 경우에만 같은 명령에 `--shop --supply --types`를 더한다. `--books`는 기존 DB 전환, 직접 설치와 압축 설치를 같은 실행 파일로 각각 독립된 DB에서 검사한다. `--migrations=columns`는 [명시적 삭제와 중단 복구](RECOVERY.md#p24-쓰기-충돌과-스키마-변경-복구)를 포함한다.
 
 ### 백필 프로세스 중단 검사
 

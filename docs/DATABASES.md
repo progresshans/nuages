@@ -4,6 +4,8 @@
 
 Apple Silicon Mac에서 SQLite와 [격리된 PostgreSQL 17·MySQL 8.4](LOCAL_DEVELOPMENT.md)로 동일한 [Board와 Tag](../examples/board/tests/flows/portability/mod.rs)를 실행했다. 이 결과는 해당 환경과 시나리오에 한정한다. 새 DB에 이력을 재생하면 구조가 만들어진다. 다른 엔진에 있는 기존 데이터를 자동으로 복제하지 않는다.
 
+[기존 DB에서 모델과 읽기 연결 만들기](EXISTING_DATABASES.md) · [검증한 첫 이력 등록](EXISTING_DATABASES.md#기존-구조를-첫-이력으로-등록하기) · [분기와 병합](#이력-분기와-순서를-보존하는-병합) · [압축 설치](#빈-db에-압축-이력-적용하기)
+
 ## 1. 연결과 기능 선택
 
 [`Project::start()`](../crates/nuages/src/app.rs)는 기존 DB와 이력을 점검한 뒤 앱을 시작한다. DB가 없거나 적용할 변경이 남아 있으면 중단한다. 파일 연결은 WAL, 외래키 검사와 잠금 대기 5초를 사용한다. 연결 풀의 기본 상한은 4개이며 `App::connections(n)`으로 바꾼다. 앱을 직접 실행한 경우 `app.close().await`로 풀을 닫는다.
@@ -865,6 +867,37 @@ MySQL에서 외래키 열 이름을 바꾼 뒤 예전 열 이름을 다시 써�
 
 이 작업은 `revert`를 지원하지 않는다. 기존 대상으로 되돌리려면 현재 값을 모두 수용할 수 있는지 확인한 뒤 반대 방향의 새 변경을 기록하거나 검증한 백업을 복원한다. [정수 키와 중단 복구 검사](../crates/nuages/src/data/migration/foreign_tests.rs) · [다른 조직과 UUID 참조 검사](../crates/nuages/src/data/migration/foreign_tests/scoped.rs)
 
+### 앱 간 데이터 이전 순서
+
+새로운 데이터 변환이 다른 모듈의 작업 결과를 사용한다면 [`DataMigration::requires`](../crates/nuages/src/data/migration/data_step.rs)로 선행 작업의 이름과 정확한 버전을 지정한다. 예를 들어 `reconcile.requires("library.split_publishers", 1)`은 원문을 관계로 연결한 후에만 대사 파일을 작성할 수 있게 한다. [Books의 실제 등록](../examples/books/src/lib.rs)을 참고한다.
+
+두 작업을 앱에 등록하는 순서는 자유롭다. 등록 시 누락된 선행 작업, 버전 불일치와 순환 참조를 검사한다. 문제가 있으면 중단한다. `make --data`와 미리보기, 기존 이력 재생에서는 선행 파일의 존재와 순서도 확인한다. 업무 코드는 버전과 함께 보존한다. 의존성 검사는 기존 v7 파일을 수정하거나 선행 작업을 암묵적으로 실행하지 않는다. 설치 함수 자체의 의존성은 [`AppModule::requires`](ARCHITECTURE.md#p25-기존-db와-앱-의존성)를 사용한다.
+
+### 이력 분기와 순서를 보존하는 병합
+
+[Books](../examples/books/README.md#기존-db-유지와-이력-병합)에서 출판사 전환까지 같은 이력을 공유한 두 사람이 저자와 대출을 나눠 개발하는 경우를 보자. 분기하려는 디렉터리의 상위 경로는 준비돼 있어야 한다. 기존 이력과 다른 경로를 골라 새 디렉터리를 생성한다.
+
+```sh
+nuages migrations branch ../lending/migrations --at 5
+```
+
+`--at`을 생략하면 현재 마지막 파일까지 복사한다. 이미 존재하는 디렉터리나 원본 이력 내부는 대상이 될 수 없다. 선택한 번호까지의 바이트와 지문, 그 범위에서 유효한 압축 명세만 복사한다. DB와 앱 소스는 별도로 준비한다. 상대 분기에서 대출 선언으로 `migrations make`를 실행하고 로컬 분기에서는 저자 선언을 먼저 적용한다.
+
+양쪽 기능을 모두 선언한 앱에서 상대 이력을 검토한다. **이미 배포한 파일과 DB를 로컬 기준으로 유지한다.** 같은 번호의 원격 파일로 덮어쓰지 않는다.
+
+```sh
+nuages migrations merge ../lending/migrations --ordered
+nuages migrations merge ../lending/migrations --ordered --write
+nuages migrations check
+nuages migrations plan
+nuages migrations apply
+```
+
+- [순서 병합](../crates/nuages/src/data/migration/merge/ordered.rs)은 동일한 파일 지문으로 공통 지점을 찾고 독립적인 모델·열 추가와 고유 키·인덱스·CHECK 변경을 상대 이력 순서로 검사한다. 각 단계마다 로컬 끝 번호와 선행 지문을 다시 계산한다. 이미 반영된 변경은 건너뛴다. 마지막 저장 정의와 앱이 일치해야 한다.
+- 미리보기와 쓰기 양쪽에서 전체 계획을 검사한다. 같은 열에 다른 정의를 추가하거나 상충하는 규칙을 적용하면 새 파일을 쓰기 전에 중단한다. 여러 파일을 한 번에 게시하는 파일시스템 트랜잭션은 없다. 기록 도중 중단하면 남은 파일과 최초 두 분기를 보존하고 미리보기부터 다시 진행한다. [중간 파일부터 재개하는 검사](../crates/nuages/src/data/migration/merge/tests/ordered.rs)
+- SQL 모듈 추가나 업그레이드, 이름·값 변환, 사용자 데이터 이전, 삭제는 독립적인 모델 변경과 같은 방식으로 옮기지 않는다. 원래 적용 순서를 확인하고 필요한 변경을 별도 이력에 기록한다. 상대 분기에만 있는 압축 명세가 있으면 병합한 파일 기준으로 다시 검토한다.
+- [Rust API](../crates/nuages/src/data/migration/merge/ordered.rs)는 `files.branch_to(destination, Some(5))?`, `files.preview_ordered_merge(source)?`, `files.merge_ordered_from(source)?`다. 단순한 추가 변경을 한 파일로 합치려면 다음 절의 기본 명령을 사용한다.
+
 #### 분기한 추가 이력 병합
 
 같은 `000001.json`에서 갈라져 이쪽은 `note`, 다른 쪽은 `slug` 열을 각각 `000002.json`에 추가했다고 가정한다. **이미 적용한 파일은 로컬 이력에 남긴다.** 상대 분기의 미적용 파일은 그 분기의 전체 `migrations/`와 함께 별도 경로에 둔다. 최종 모델에는 두 열을 모두 선언한다.
@@ -885,7 +918,36 @@ nuages migrations plan
 
 - 같은 방향으로 바꾼 동일한 선언은 중복 기록하지 않는다. 열의 `unique`와 모델 단위 `unique(field)`는 생성·복원 방식이 달라 별개로 취급한다.
 - 같은 열에 서로 다른 규칙을 적용하거나 로컬에서 여러 단계에 걸쳐 같은 열의 제약을 교체했으면 충돌한 열과 파일을 확인한다. 적용된 순서를 유지하고 합의한 최종 규칙을 별도 이력으로 작성한다.
-- 외부에 여러 단계의 제약 변경, 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환, v6 이름 변경, v7 데이터 이전 또는 v8 삭제가 있으면 자동으로 하나의 이력에 섞지 않는다. 각 단계의 값·참조 의존성을 확인해 순서대로 다시 기록한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
+- 기본 명령은 여러 단계의 제약 변경을 한 파일에 합치지 않는다. 독립 변경이면 [`--ordered`](#이력-분기와-순서를-보존하는-병합)로 나눠 적용한다. 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환, v6 이름 변경, v7 데이터 이전 또는 v8 삭제가 있으면 값과 참조 의존성을 확인해 수동으로 순서를 정한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
+
+### 빈 DB에 압축 이력 적용하기
+
+이력이 길어지면 빈 설치에서 앞선 단계를 하나씩 실행하는 대신 최종 테이블과 제약을 직접 생성할 수 있다. 예를 들어 [Books](../examples/books/README.md#일곱-단계를-한-번에-설치하기)의 앞 7개 파일을 검토한다.
+
+```sh
+nuages migrations squash 7
+nuages migrations squash 7 --write
+```
+
+첫 명령은 [압축 명세](../crates/nuages/src/data/migration/squash.rs)를 미리 보여 준다. 둘째 명령은 `migrations/squash/000007.json`을 만든다. **원본 파일·변환 콜백과 압축 명세를 함께 보존한다.** 원본 파일을 지워 배포 크기를 줄이는 기능은 제공하지 않는다. 저장된 SQL을 신뢰하지 않고 각 원본 파일의 지문, 등록한 작업과 끝 시점의 모델 상태를 대조한다.
+
+빈 DB를 준비하고 위와 동일한 이력 묶음과 실행 파일에서 다음을 사용한다.
+
+```sh
+nuages migrations plan --squashed
+nuages migrations apply --squashed
+nuages migrations status
+```
+
+| 설치 상태 | 적용 방식 |
+| --- | --- |
+| 비어 있는 DB | 기본은 원래 이력이다. `--squashed`를 선택하면 검증된 가장 큰 끝 번호까지 직접 생성하고 이후 파일은 순서대로 실행한다. |
+| 이미 1번부터 실행한 DB | 부분 적용도 기존 방식으로 이어 간다. `--squashed`로 바꾸려는 요청은 거부한다. |
+| 압축 방식으로 시작한 DB | 첫 기록의 번호와 지문으로 선택한 명세를 식별한다. 이후 일반 `apply`와 시작 검사도 같은 기준을 유지한다. 더 최신 명세가 생겨도 설치 기준을 바꾸지 않는다. |
+
+- `files.preview_squash(7)?`와 `files.squash(7)?`는 파일 검토와 작성에, `project.migration_squashed("plan").await?`와 `project.migration_squashed("apply").await?`는 DB에 적용할 때 사용한다.
+- 기존 행을 변환하기만 하는 콜백은 앱 개발자가 확인한 후에만 `skip_on_empty()`로 표시한다. 초기 데이터 생성, 다른 테이블을 채우는 부작용이나 외부 작업을 건너뛰지 않는다. 생략할 수 없는 단계가 있으면 그 앞에서 압축 범위를 끝낸다. 기존 설치에서는 이 표시와 무관하게 원래 작업을 실행한다.
+- 압축 설치는 여러 SQL을 실행할 수 있다. **적용 이력의 첫 기록이 7번 한 건**이라는 의미다. 8번부터의 가역 변경은 되돌릴 수 있지만 압축한 7번의 경계를 넘어갈 수 없다. [중단과 복구](RECOVERY.md#p25-기존-db와-이력-복구)
 
 #### 남은 전환 범위
 
