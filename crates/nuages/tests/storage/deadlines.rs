@@ -109,6 +109,17 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     assert_eq!((count, numbers), (3, vec![3, 2, 1]));
     tx.commit().await?;
 
+    let mut interrupted = app.transaction().await?;
+    interrupted.scope(local)?;
+    let result = items()
+        .project(Item::NUMBER)
+        .stream(&mut interrupted, |_| {
+            std::future::ready(Err(Error::Invalid("visitor")))
+        })
+        .await;
+    assert!(matches!(result, Err(Error::Invalid("visitor"))));
+    assert!(interrupted.commit().await.is_err());
+
     let mut client = app.client();
     let path = format!("/deadline/{local}/");
     client.get(&path).await?.expect_status(401);
