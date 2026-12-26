@@ -12,6 +12,7 @@ use crate::{
 
 mod savepoint;
 mod through;
+mod unique;
 pub use through::{RelationChanges, Through};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

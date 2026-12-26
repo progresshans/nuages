@@ -852,6 +852,8 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
     Ok(())
 }
 
+mod unique;
+pub(super) use unique::Unique;
 mod batch;
 mod through;
 pub(super) use batch::insert_many;
