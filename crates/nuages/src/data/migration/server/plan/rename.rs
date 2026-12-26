@@ -110,17 +110,17 @@ pub(super) fn steps(
     };
     steps.push(Step::new(dialect, &after.name, target, &head, &tail));
     if dialect == Dialect::Postgres {
-        for (prefix, names) in [
-            (
-                format!("ALTER TABLE {table} RENAME CONSTRAINT"),
-                constraints,
-            ),
-            (String::from("ALTER INDEX"), indexes),
-        ] {
-            for (a, b) in names {
-                let sql = format!("{prefix} {} TO {}", ident(&a), ident(&b));
-                steps.push(Step::new(dialect, &after.name, Target::Index(b), &sql, ""));
-            }
+        for (a, b) in constraints {
+            let sql = format!(
+                "ALTER TABLE {table} RENAME CONSTRAINT {} TO {}",
+                ident(&a),
+                ident(&b)
+            );
+            steps.push(Step::new(dialect, &after.name, Target::Index(b), &sql, ""));
+        }
+        for (a, b) in indexes {
+            let sql = format!("ALTER INDEX {} RENAME TO {}", ident(&a), ident(&b));
+            steps.push(Step::new(dialect, &after.name, Target::Index(b), &sql, ""));
         }
     }
     Ok(steps)

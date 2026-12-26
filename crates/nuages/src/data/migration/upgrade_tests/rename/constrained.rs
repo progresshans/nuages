@@ -197,9 +197,18 @@ async fn verify(pool: &Pool, highest: i64) -> Result<()> {
             "{sql}"
         );
     }
+    // Rejected inserts can still advance PostgreSQL and MySQL sequences.
+    // Check the first successful allocation before probing uniqueness.
+    db::query("INSERT INTO rename_item(owner_id,sku,title,rack_id) VALUES (2,'A-2','기존',2)")
+        .execute(pool)
+        .await?;
+    let next: i64 = db::query_scalar("SELECT id FROM rename_item WHERE owner_id=2")
+        .fetch_one(pool)
+        .await?;
+    assert!(next > highest);
     for sql in [
         "INSERT INTO rename_item(owner_id,sku,title,rack_id) VALUES (2,'A-1','other',2)",
-        "INSERT INTO rename_item(owner_id,sku,title,rack_id) VALUES (1,'A-2','기존',1)",
+        "INSERT INTO rename_item(owner_id,sku,title,rack_id) VALUES (1,'A-3','기존',1)",
     ] {
         assert!(
             matches!(
@@ -209,13 +218,6 @@ async fn verify(pool: &Pool, highest: i64) -> Result<()> {
             "{sql}"
         );
     }
-    db::query("INSERT INTO rename_item(owner_id,sku,title,rack_id) VALUES (2,'A-2','기존',2)")
-        .execute(pool)
-        .await?;
-    let next: i64 = db::query_scalar("SELECT id FROM rename_item WHERE owner_id=2")
-        .fetch_one(pool)
-        .await?;
-    assert!(next > highest);
     Ok(())
 }
 
