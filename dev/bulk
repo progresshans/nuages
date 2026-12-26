@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Measure one fresh SQLite consumer process per mode. Results are CSV on stdout."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+TESTS = {
+    "supply": "inventory::movements::volume::measure",
+    "agenda": "talks::volume::measure",
+}
+
+
+def build(apps):
+    cmd = ["cargo", "test", "--locked", "--profile", "verify", "--lib", "--no-run",
+           "--message-format=json-render-diagnostics"]
+    for app in apps:
+        cmd.extend(["-p", app])
+    binaries = {}
+    with tempfile.TemporaryFile(mode="w+") as output:
+        subprocess.run(cmd, cwd=ROOT, stdout=output, check=True)
+        output.seek(0)
+        for line in output:
+            item = json.loads(line)
+            if item.get("executable") and item.get("profile", {}).get("test"):
+                target = item["target"]
+                if "lib" in target["kind"] and target["name"] in apps:
+                    binaries[target["name"]] = item["executable"]
+    if set(binaries) != set(apps):
+        raise SystemExit("Missing a requested consumer test binary")
+    return binaries
+
+
+def run(exe, app, root, rows, mode):
+    env = {key: value for key, value in os.environ.items()
+           if key != "DATABASE_URL" and not key.startswith("NUAGES_")}
+    env.update(NUAGES_BULK_ROOT=str(root), NUAGES_BULK_ROWS=str(rows), NUAGES_BULK_MODE=mode)
+    cmd = [exe, "--ignored", "--exact", TESTS[app], "--nocapture", "--test-threads=1"]
+    # Keep test diagnostics out of the CSV. On Linux wait4 may include the
+    # launcher's pre-exec high water mark, so use the reader's own VmHWM.
+    with tempfile.TemporaryFile() as output:
+        start = time.monotonic_ns()
+        with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output,
+                              stderr=subprocess.STDOUT) as child:
+            try:
+                _, status, usage = os.wait4(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+            except BaseException:
+                child.kill()
+                raise
+        elapsed_ms = (time.monotonic_ns() - start) / 1e6
+        output.seek(0)
+        log = output.read().decode(errors="replace")
+    if child.returncode or "test result: ok. 1 passed;" not in log:
+        raise SystemExit(f"{app} {mode} failed\n{log}")
+    if mode == "seed":
+        return
+    matches = re.findall(r"NUAGES_BULK rows=(\d+) checksum=(\d+)", log)
+    if matches != [(str(rows), str(rows * (rows + 1) // 2))]:
+        raise SystemExit(f"{app} {mode} returned an invalid count or checksum\n{log}")
+    if sys.platform == "darwin":
+        rss = usage.ru_maxrss
+    else:
+        peaks = re.findall(r"NUAGES_BULK peak_rss_bytes=(\d+)", log)
+        if len(peaks) != 1:
+            raise SystemExit("Missing unique post-exec Linux peak RSS")
+        rss = int(peaks[0])
+    if rss <= 0:
+        raise SystemExit("Missing peak RSS for the reader process")
+    return matches[0][1], rss, round(elapsed_ms, 3)
+
+
+def measure(binaries, sizes, repeat, skip_collect=False):
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["app", "rows", "mode", "round", "id_sum", "peak_rss_bytes", "wall_ms"])
+    for app, exe in binaries.items():
+        modes = ["stream", "project", "cursor"]
+        if not skip_collect:
+            modes.insert(0, "all")
+        if app == "supply":
+            modes.append("window")
+        for n in sizes:
+            with tempfile.TemporaryDirectory(prefix="nuages-bulk-") as tmp:
+                root = Path(tmp).resolve()
+                (root / ".nuages-bulk").touch(exist_ok=False)
+                run(exe, app, root, n, "seed")
+                for trial in range(repeat):
+                    # Rotate first reader and reuse exactly the same database.
+                    first = trial % len(modes)
+                    for mode in modes[first:] + modes[:first]:
+                        result = run(exe, app, root, n, mode)
+                        writer.writerow([app, n, mode, trial + 1, *result])
+                        sys.stdout.flush()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", choices=TESTS)
+    parser.add_argument("--rows", nargs="+", type=int, default=[10000, 100000])
+    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--skip-collect", action="store_true",
+                        help="omit tx.all when materializing the full data set would be expensive")
+    args = parser.parse_args()
+    if sys.platform not in ("darwin", "linux"):
+        parser.error("peak RSS is supported on macOS and Linux")
+    if any(n <= 0 or n > 2**32 - 1 for n in args.rows) or args.repeat < 1:
+        parser.error("use positive u32 row counts and a positive repeat count")
+    measure(build([args.app] if args.app else list(TESTS)), args.rows, args.repeat, args.skip_collect)
+
+
+if __name__ == "__main__":
+    main()
