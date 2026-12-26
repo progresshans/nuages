@@ -31,17 +31,22 @@ impl Upgrade {
         }
     }
 
-    /// Add or remove a restricted foreign key on an existing integer column.
-    /// Supply the physical column name, e.g. `"venue_id"` for a `venue: Ref<Venue>`.
-    /// Both models must already exist, either unscoped or scoped to the
-    /// same organization model. The parent needs an integer key. The child
-    /// and organization may use either key kind. Keep nullability unchanged
-    /// and leave the column unconstrained, except for an optional exact
-    /// (scope, reference) index. Record the change in its own file.
-    /// To remove the reference, declare an integer and call this again.
+    /// Add, remove or retarget one restricted FK on an existing physical
+    /// column (e.g. `"venue_id"` for `venue: Ref<Venue>`). Keep nullability
+    /// unchanged and record the change in its own file. All models must
+    /// already exist, either unscoped or scoped to the same organization.
+    ///
+    /// Attach or detach an ordinary integer with at most an exact
+    /// (scope, reference) index. To retarget, change only the parent model
+    /// of a `Ref` or `UuidRef` without changing key type. The new parent
+    /// must already have the same IDs. No values are converted or remapped.
     pub fn foreign_key<M: Model>(column: &str) -> Self {
+        Self::foreign_key_on(M::NAME, column)
+    }
+
+    fn foreign_key_on(model: &'static str, column: &str) -> Self {
         Self {
-            model: M::NAME,
+            model,
             edit: Edit::ForeignKey {
                 column: column.into(),
             },
@@ -207,13 +212,23 @@ impl Upgrade {
 impl Migrations {
     // Resolve CLI names exactly once against the registered storage model.
     // Both callers go through the same typed history comparison below.
-    pub(crate) fn rename(&self, model: &str, from: &str, to: &str) -> Result<Upgrade> {
-        let name = self.models.iter()
+    pub(crate) fn registered_name(&self, model: &str) -> Result<&'static str> {
+        self.models.iter()
             .find_map(|&(name, _)| (name == model).then_some(name))
             .ok_or_else(|| Error::Schema(format!(
                 "unregistered model {model}. Use the exact model name, including the application namespace"
-            )))?;
-        Ok(Upgrade::rename_on(name, from, to))
+            )))
+    }
+
+    pub(crate) fn foreign_key(&self, model: &str, column: &str) -> Result<Upgrade> {
+        Ok(Upgrade::foreign_key_on(
+            self.registered_name(model)?,
+            column,
+        ))
+    }
+
+    pub(crate) fn rename(&self, model: &str, from: &str, to: &str) -> Result<Upgrade> {
+        Ok(Upgrade::rename_on(self.registered_name(model)?, from, to))
     }
 }
 
