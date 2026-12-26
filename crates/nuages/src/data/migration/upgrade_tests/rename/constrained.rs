@@ -178,7 +178,10 @@ async fn verify(pool: &Pool, highest: i64) -> Result<()> {
             .fetch_one(pool)
             .await?;
     assert_eq!(row, (1, "A-1".into(), "기존".into(), 1, BATCH.into()));
-    crate::data::migration::key_tests::verify_index(pool, "rename_item", "rack_id", true).await?;
+    let table = super::super::super::Table::from_model::<Item>()?;
+    for key in [["owner_id", "rack_id"], ["title", "sku"]] {
+        super::super::super::composite::verify_index(pool, &table, &key).await?;
+    }
     if pool.dialect() == db::Dialect::MySql {
         crate::data::migration::key_tests::verify_index(pool, "rename_item", "shipment_id", true)
             .await?;

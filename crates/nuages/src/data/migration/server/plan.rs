@@ -111,6 +111,9 @@ pub(super) enum Target {
 impl Plan {
     pub fn compile(history: History, dialect: Dialect) -> Result<Self> {
         let mut tables = BTreeSet::from([HISTORY.to_owned()]);
+        // Catalog inspection needs every historical name. Validation of
+        // CREATE and ALTER requires only objects live at this point in time.
+        let mut live = tables.clone();
         let mut batches = Vec::new();
         // A v4 RENAME INDEX can rename the supporting MySQL index while
         // leaving the original, explicitly named constraint in place.
@@ -134,6 +137,12 @@ impl Plan {
                             // Keep both names visible to the catalog reader,
                             // including a restart on either side of the DDL.
                             validate_name(&new.name, dialect)?;
+                            if !live.remove(&old.name) || !live.insert(new.name.clone()) {
+                                return Err(Error::Schema(format!(
+                                    "cannot rename {} to {}",
+                                    old.name, new.name
+                                )));
+                            }
                             tables.insert(new.name.clone());
                             steps.extend(identity::steps(
                                 dialect,
@@ -409,7 +418,8 @@ impl Plan {
                 validate_name(&step.table, dialect)?;
                 match &step.target {
                     Target::Table(checks) => {
-                        if !tables.insert(step.table.clone()) {
+                        tables.insert(step.table.clone());
+                        if !live.insert(step.table.clone()) {
                             return Err(Error::Schema(format!("duplicate table {}", step.table)));
                         }
                         for check in checks {
@@ -423,7 +433,7 @@ impl Plan {
                         if let Target::ForeignIndex { symbol, .. } = &step.target {
                             validate_name(symbol, dialect)?;
                         }
-                        if !tables.contains(&step.table) {
+                        if !live.contains(&step.table) {
                             return Err(Error::Schema(format!(
                                 "missing target table {}",
                                 step.table

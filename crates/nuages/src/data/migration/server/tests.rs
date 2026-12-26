@@ -128,7 +128,8 @@ pub(in crate::data::migration) async fn interrupt_identity(
             conn.close_on_drop();
             let catalog = super::mysql::catalog(&mut conn, &plan).await?;
             let step = &batch.steps[0];
-            let (before, moved) = super::mysql::identity::checkpoint(step, &catalog)?;
+            let (before, moved) =
+                super::mysql::identity::checkpoint(&mut conn, step, &catalog).await?;
             assert!(!moved);
             sqlx::query(
                 "INSERT INTO nuages_migrations
@@ -146,10 +147,14 @@ pub(in crate::data::migration) async fn interrupt_identity(
             super::mysql::execute_step(&mut conn, step, &catalog, &before, batch.id, 0).await?;
             if _after_keys {
                 let current = super::mysql::catalog(&mut conn, &plan).await?;
-                assert!(step.completed(&current, &before)?);
+                assert_eq!(
+                    super::mysql::identity::checkpoint(&mut conn, step, &current).await?,
+                    (before, true)
+                );
                 super::mysql::record_progress(&mut conn, batch, 1, &current).await?;
                 let step = &batch.steps[1];
-                let (proof, changed) = super::mysql::identity::checkpoint(step, &current)?;
+                let (proof, changed) =
+                    super::mysql::identity::checkpoint(&mut conn, step, &current).await?;
                 assert!(!changed);
                 super::mysql::execute_step(&mut conn, step, &current, &proof, batch.id, 1).await?;
             }

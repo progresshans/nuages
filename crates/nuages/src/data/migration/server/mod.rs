@@ -105,7 +105,12 @@ impl Plan {
         }
     }
 
-    fn state(&self, records: &[Record], catalog: &Catalog) -> Result<State> {
+    fn state(
+        &self,
+        records: &[Record],
+        catalog: &Catalog,
+        _move_checkpoint: Option<(String, bool)>,
+    ) -> Result<State> {
         let mut state = State {
             installed: catalog.has_history(),
             ..Default::default()
@@ -153,7 +158,7 @@ impl Plan {
         if state.running {
             let step = &self.batches[state.applied].steps(state.reversing)[state.recorded];
             if matches!(step.target, Target::Move(_)) {
-                let (proof, moved) = mysql::identity::checkpoint(step, catalog)?;
+                let (proof, moved) = _move_checkpoint.ok_or(Error::Internal)?;
                 if proof != *recorded_hash {
                     return Err(mismatch(*id, "unexpected changes during table rename"));
                 }

@@ -118,7 +118,7 @@ async fn inspect(conn: &mut PgConnection, plan: &Plan) -> Result<State> {
     } else {
         Vec::new()
     };
-    plan.state(&records, &current)
+    plan.state(&records, &current, None)
 }
 
 async fn lock(conn: &mut PgConnection, write: bool) -> Result<()> {

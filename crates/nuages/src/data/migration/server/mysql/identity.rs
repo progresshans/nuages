@@ -1,21 +1,27 @@
 //! InnoDB commits a table rename and the subsequent object changes separately.
 //! The in-flight checksum covers the complete catalog on both sides, using
 //! the old identifiers for comparison. Never guess completion by name alone.
-use super::{Catalog, Error, Result, Step, Target, stable_minimum};
+use super::{Catalog, Error, Result, Step, Target, next_key, stable_minimum};
 use serde_json::Value;
+use sqlx::MySqlConnection;
 
-pub(super) fn before(step: &Step, current: &Catalog) -> Result<String> {
+pub(super) async fn before(
+    conn: &mut MySqlConnection,
+    step: &Step,
+    current: &Catalog,
+) -> Result<String> {
     if !matches!(step.target, Target::Move(_)) {
         return current.hash();
     }
-    let (proof, moved) = checkpoint(step, current)?;
+    let (proof, moved) = checkpoint(conn, step, current).await?;
     if moved {
         return Err(Error::Schema("unexpected table rename before ALTER".into()));
     }
     Ok(proof)
 }
 
-pub(in crate::data::migration::server) fn checkpoint(
+pub(in crate::data::migration::server) async fn checkpoint(
+    conn: &mut MySqlConnection,
     step: &Step,
     catalog: &Catalog,
 ) -> Result<(String, bool)> {
@@ -76,9 +82,12 @@ pub(in crate::data::migration::server) fn checkpoint(
                 if renamed
                     && fact.kind == "foreign"
                     && let Some(key) = values.get(3).and_then(Value::as_str)
-                    && let Some(old) = plan.indexes.get(key)
                 {
-                    values[3] = Value::String(old.clone());
+                    if let Some(old) = plan.indexes.get(key) {
+                        values[3] = Value::String(old.clone());
+                    } else if plan.indexes.values().any(|old| old == key) {
+                        return Err(invalid());
+                    }
                 }
             }
             rename_index = fact.kind == "member" && values[2].is_null();
@@ -106,5 +115,13 @@ pub(in crate::data::migration::server) fn checkpoint(
             return Err(invalid());
         }
     }
-    Ok((previous.hash()?, if plan.rekey { renamed } else { moved }))
+    // During the maintenance window also bind the next key, before either
+    // implicit commit. The normal applied checksum must remain data-independent.
+    let proof = if plan.auto_increment {
+        let next = next_key(conn, current).await?;
+        super::super::digest(&serde_json::to_vec(&(&previous.0, next))?)
+    } else {
+        previous.hash()?
+    };
+    Ok((proof, if plan.rekey { renamed } else { moved }))
 }

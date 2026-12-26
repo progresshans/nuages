@@ -117,10 +117,6 @@ impl Step {
     // A prior snapshot must match exactly once we remove the *one* declared
     // operation. Never skip DDL just because an object with its name exists.
     pub(super) fn completed(&self, catalog: &Catalog, before: &str) -> Result<bool> {
-        if matches!(self.target, Target::Move(_)) {
-            let (proof, moved) = identity::checkpoint(self, catalog)?;
-            return Ok(moved && proof == before);
-        }
         if let Target::Table(checks) = &self.target {
             let mut seen = 0;
             for fact in catalog.0.iter().filter(|f| {
@@ -786,7 +782,7 @@ async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Cata
 
 async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Catalog)> {
     let current = catalog(conn, plan).await?;
-    let records = if current.has_history() {
+    let records: Vec<super::Record> = if current.has_history() {
         sqlx::query_as(READ_HISTORY)
             .fetch_all(&mut *conn)
             .await
@@ -794,7 +790,19 @@ async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(St
     } else {
         Vec::new()
     };
-    let state = plan.state(&records, &current)?;
+    // Reading a running move's key counter requires this connection.
+    // Do not query it for applied migrations or normal writes.
+    let mut checkpoint = None;
+    if let Some((_, _, _, status, done, _)) = records.last()
+        && status == "applying"
+        && let Some(batch) = plan.batches.get(records.len() - 1)
+        && let Ok(index) = usize::try_from(*done)
+        && let Some(step) = batch.steps.get(index)
+        && matches!(step.target, Target::Move(_))
+    {
+        checkpoint = Some(identity::checkpoint(conn, step, &current).await?);
+    }
+    let state = plan.state(&records, &current, checkpoint)?;
     if state.observed > state.recorded {
         // The DDL committed but the caller may have lost its session before
         // checking either the preserved key or the fill. Repeat both checks.
@@ -1010,7 +1018,7 @@ pub(super) async fn record_progress(
 ) -> Result<()> {
     let last = done == batch.steps.len();
     if !last && matches!(batch.steps[done].target, Target::Move(_)) {
-        let proof = identity::before(&batch.steps[done], current)?;
+        let proof = identity::before(conn, &batch.steps[done], current).await?;
         return advance_with_hash(conn, batch.id, done, false, proof).await;
     }
     if !last
@@ -1105,13 +1113,13 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             .bind(batch.id)
             .bind(&batch.checksum)
             .bind(&batch.ddl_checksum)
-            .bind(identity::before(&batch.steps[0], &current)?)
+            .bind(identity::before(conn, &batch.steps[0], &current).await?)
             .execute(&mut *conn)
             .await?;
             0
         };
         for (index, step) in batch.steps.iter().enumerate().skip(skip) {
-            let before = identity::before(step, &current)?;
+            let before = identity::before(conn, step, &current).await?;
             if let Err(error) = execute_step(conn, step, &current, &before, batch.id, index).await {
                 if matches!(error, Error::Schema(_)) {
                     // A writer may have inserted an invalid value after the probe.
@@ -1120,7 +1128,13 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 return Err(error);
             }
             current = catalog(conn, plan).await?;
-            if !step.completed(&current, &before)? {
+            let complete = if matches!(step.target, Target::Move(_)) {
+                let (proof, changed) = identity::checkpoint(conn, step, &current).await?;
+                changed && proof == before
+            } else {
+                step.completed(&current, &before)?
+            };
+            if !complete {
                 return Err(mismatch(batch.id, "DDL completion could not be verified"));
             }
             record_progress(conn, batch, index + 1, &current).await?;

@@ -173,6 +173,15 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
         super::server::tests::interrupt_identity(pool, &final_state, true).await?;
         let status = pool.migrate(&final_state, "status").await?;
         assert!(status.contains("observed=2/2"), "{status}");
+        // Simulate a counter reset between the DDL and its journal update.
+        // Row 3 was deleted, so MAX(id)+1 is not a safe restart position.
+        db::query("ALTER TABLE id_entry AUTO_INCREMENT=3")
+            .execute(pool)
+            .await?;
+        assert!(pool.migrate(&final_state, "apply").await.is_err());
+        db::query("ALTER TABLE id_entry AUTO_INCREMENT=4")
+            .execute(pool)
+            .await?;
     }
     pool.migrate(&final_state, "apply").await?;
     pool.migrate(&final_state, "apply").await?;
@@ -225,17 +234,25 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
             "{sql}"
         );
     }
-    let index = final_state.schema()?.models[Entry::NAME].index_name(&["sold".into()]);
-    let probe = match pool.dialect() {
-        Dialect::Sqlite => "SELECT COUNT(*) FROM pragma_index_info(?) WHERE name='sold'",
-        Dialect::Postgres => "SELECT COUNT(*) FROM pg_index i JOIN pg_attribute a
-            ON a.attrelid=i.indrelid AND a.attnum=ANY(i.indkey)
-            WHERE i.indexrelid=to_regclass(?) AND i.indrelid=to_regclass('id_entry') AND a.attname='sold'",
-        Dialect::MySql => "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.statistics
-            WHERE table_schema=DATABASE() AND table_name='id_entry' AND index_name=? AND column_name='sold'",
-    };
-    let count: i64 = db::query_scalar(probe).bind(index).fetch_one(pool).await?;
-    assert_eq!(count, 1);
+    let schema = final_state.schema()?;
+    super::composite::verify_index(pool, &schema.models[Entry::NAME], &["sold"]).await?;
+    // Reuse the released label and physical table for independent data.
+    // Existing FKs must keep targeting the moved rows, not this empty table.
+    let reused = final_state.model::<Old>();
+    reused.make()?.unwrap();
+    pool.migrate(&reused, "apply").await?;
+    pool.migrate(&reused, "check").await?;
+    let n: i64 = db::query_scalar("SELECT COUNT(*) FROM id_item")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(n, 0);
+    assert!(matches!(
+        db::query("DELETE FROM id_entry WHERE id=2")
+            .execute(pool)
+            .await
+            .map_err(Error::from),
+        Err(Error::Constraint)
+    ));
     Ok(())
 }
 
@@ -251,7 +268,7 @@ async fn identity_moves_keep_rows_recover_and_replay_from_the_original_files() -
             .connect(dir.path(), 1, db::Open::Apply)
             .await?;
         if replay {
-            let current = history::<Entry, Sale>(&files);
+            let current = history::<Entry, Sale>(&files).model::<Old>();
             pool.migrate(&current, "apply").await?;
             pool.migrate(&current, "check").await?;
             let count: i64 = db::query_scalar("SELECT COUNT(*) FROM id_entry")
