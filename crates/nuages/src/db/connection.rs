@@ -181,16 +181,18 @@ impl Database {
                     .filename(path)
                     .foreign_keys(true)
                     .busy_timeout(Duration::from_secs(5));
-                let options = if matches!(mode, Open::Catalog) {
+                let options = if matches!(mode, Open::Catalog | Open::Adopt) {
                     // Inspect external databases in place. Do not create a
                     // missing DB or change its persistent journal mode.
                     if !available {
                         return Err(Error::Schema("SQLite database does not exist".into()));
                     }
-                    options
-                        .read_only(true)
-                        .pragma("query_only", "ON")
-                        .pragma("trusted_schema", "OFF")
+                    let options = options.pragma("trusted_schema", "OFF");
+                    if matches!(mode, Open::Catalog) {
+                        options.read_only(true).pragma("query_only", "ON")
+                    } else {
+                        options
+                    }
                 } else {
                     options
                         .create_if_missing(matches!(mode, Open::Apply))
@@ -314,6 +316,7 @@ fn connection_error(engine: &str) -> Error {
 #[derive(Clone, Copy)]
 pub(crate) enum Open {
     Catalog,
+    Adopt,
     Inspect,
     Apply,
     Start,

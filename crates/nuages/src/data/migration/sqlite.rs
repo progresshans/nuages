@@ -1,4 +1,5 @@
 //! SQLite applies every pending change and completion record atomically.
+mod baseline;
 mod references;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -291,6 +292,19 @@ impl Migration {
         Ok(())
     }
 
+    async fn record(&self, conn: &mut SqliteConnection, checksum: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO main.nuages_migrations(id,checksum,status,completed_steps)
+             VALUES (?,?,'applied',?)",
+        )
+        .bind(self.id as i64)
+        .bind(checksum)
+        .bind(self.step_count())
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
     fn step_count(&self) -> i64 {
         self.script.len() as i64 + i64::from(self.program.is_some())
     }
@@ -414,6 +428,15 @@ impl History {
         conn: &mut SqliteConnection,
         rebuilding: bool,
     ) -> Result<(usize, BTreeMap<String, String>)> {
+        self.inspect_catalog(conn, rebuilding, false).await
+    }
+
+    async fn inspect_catalog(
+        &self,
+        conn: &mut SqliteConnection,
+        rebuilding: bool,
+        baseline: bool,
+    ) -> Result<(usize, BTreeMap<String, String>)> {
         let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&mut *conn)
             .await?;
@@ -471,6 +494,9 @@ impl History {
         }
         let mut count = 0;
         if let Some(schema) = actual.get(HISTORY) {
+            if baseline {
+                return Err(Error::Schema(super::baseline::RECORDED.into()));
+            }
             if schema != CREATE_HISTORY {
                 return Err(Error::Schema("migration history table has drifted".into()));
             }
@@ -504,7 +530,9 @@ impl History {
             }
         }
 
-        let expected = if count == 0 {
+        let expected = if baseline {
+            latest
+        } else if count == 0 {
             BTreeMap::new()
         } else {
             self.entries[count - 1].0.after.catalog()?
@@ -789,15 +817,7 @@ impl Migrations {
                 }
                 continue;
             }
-            sqlx::query(
-                "INSERT INTO main.nuages_migrations(id,checksum,status,completed_steps)
-                 VALUES (?,?,'applied',?)",
-            )
-            .bind(entry.id as i64)
-            .bind(checksum)
-            .bind(entry.step_count())
-            .execute(&mut *conn)
-            .await?;
+            entry.record(conn, checksum).await?;
         }
         if rebuild
             && sqlx::query("PRAGMA main.foreign_key_check")

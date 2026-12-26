@@ -1,3 +1,4 @@
+mod baseline;
 use super::{
     Batch, Catalog, Dialect, Error, Fact, Migrations, Plan, READ_HISTORY, Result, State, Target,
     ddl_error, mismatch,
@@ -256,6 +257,15 @@ impl Migrations {
     }
 }
 
+async fn record_applied(conn: &mut PgConnection, batch: &Batch, current: &Catalog) -> Result<()> {
+    sqlx::query("INSERT INTO nuages_migrations
+        (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
+        VALUES ($1,$2,$3,'applied',$4,$5,CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp())) AS BIGINT))")
+        .bind(batch.id).bind(&batch.checksum).bind(&batch.ddl_checksum)
+        .bind(batch.step_count() as i64).bind(current.hash()?).execute(conn).await?;
+    Ok(())
+}
+
 async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<usize> {
     lock(conn, true).await?;
     let state = inspect(conn, plan).await?;
@@ -415,11 +425,7 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
                 .execute(&mut *conn)
                 .await?;
         }
-        sqlx::query("INSERT INTO nuages_migrations
-            (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
-            VALUES ($1,$2,$3,'applied',$4,$5,CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp())) AS BIGINT))")
-            .bind(batch.id).bind(&batch.checksum).bind(&batch.ddl_checksum)
-            .bind(batch.step_count() as i64).bind(current.hash()?).execute(&mut *conn).await?;
+        record_applied(conn, batch, &current).await?;
     }
     let installed = inspect(conn, plan).await?;
     // inspect also checks the resulting catalog against its journal.

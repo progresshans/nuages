@@ -27,6 +27,9 @@ Nuages — create and run a Rust web application
   nuages inspectdb [table ...]     Draft Rust models from the existing database catalog
                                     Review warnings on stderr before using the output
   nuages migrations check          Compare storage declarations with migration files offline
+  nuages migrations baseline [--write]
+      Verify existing tables against migration 1. Register only with --write
+      Server databases need a trusted NUAGES_BASELINE_REFERENCE_URL
   nuages migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   nuages migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   nuages migrations make [--dry-run] --rename-model <old.Model> <new.Model>

@@ -22,9 +22,9 @@ struct Link {
     tag: Ref<Extended>,
 }
 
-fn isolated() -> Result<Database> {
+fn isolated(variable: &str) -> Result<Database> {
     let invalid = || Error::Invalid("use ./db test with a disposable loopback database");
-    let raw = env::var("DATABASE_URL").map_err(|_| invalid())?;
+    let raw = env::var(variable).map_err(|_| invalid())?;
     let url = url::Url::parse(&raw).map_err(|_| invalid())?;
     let database = url.path().strip_prefix('/').ok_or_else(invalid)?;
     let suffix = database.strip_prefix("rwft").ok_or_else(invalid)?;
@@ -40,6 +40,19 @@ fn isolated() -> Result<Database> {
         (Ok("pg"), Dialect::Postgres) | (Ok("mysql"), Dialect::MySql) => Ok(db),
         _ => Err(invalid()),
     }
+}
+
+// Independently install only user DDL. The candidate has never carried
+// migration records, and the reference is installed by the normal runner.
+pub(in crate::data::migration) async fn baseline_tables(
+    pool: &Pool,
+    migrations: &super::Migrations,
+) -> Result<()> {
+    let plan = Plan::compile(migrations.ready()?, pool.dialect())?;
+    for step in &plan.batches[0].steps {
+        crate::db::query(step.sql.clone()).execute(pool).await?;
+    }
+    Ok(())
 }
 
 async fn raw(pool: &Pool, sql: &'static str) -> Result<()> {
@@ -168,7 +181,7 @@ pub(in crate::data::migration) async fn interrupt_identity(
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL or MySQL database via ./db verify"]
 async fn isolated_migrations() -> Result<()> {
-    let database = isolated()?;
+    let database = isolated("DATABASE_URL")?;
     match env::var("NUAGES_TEST_MIGRATIONS").as_deref() {
         Ok("all") | Err(env::VarError::NotPresent) => {
             install_race_interrupt_resume_and_detect_drift(database).await
@@ -187,6 +200,14 @@ async fn focused(database: Database, group: &str) -> Result<()> {
     let migrations = Migrations::new(root.path().join("migrations"));
     let base = || App::new("Migration").database(database.clone());
     match group {
+        "baseline" => {
+            let reference = isolated("NUAGES_TEST_BASELINE_REFERENCE_URL")?;
+            if reference.backfill_target(root.path())? == database.backfill_target(root.path())? {
+                return Err(Error::Invalid("expected two disposable databases"));
+            }
+            super::super::baseline::tests::exercise(&pool, &base, root.path(), Some(&reference))
+                .await?
+        }
         "inspect" => super::super::catalog::tests::exercise(&pool, &base, root.path()).await?,
         "targets" => super::super::target::tests::exercise(&pool, &base, root.path()).await?,
         "modules" => {

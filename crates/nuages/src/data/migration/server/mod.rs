@@ -62,6 +62,37 @@ impl Catalog {
             .any(|f| f.table == HISTORY && f.kind == "table")
     }
 
+    // A live reference is trusted only after the normal inspector has
+    // verified its complete initial journal and catalog. No caller-provided
+    // digest can substitute for this comparison.
+    fn matches_reference(&self, plan: &Plan, reference: &Catalog, journal: bool) -> Result<()> {
+        for name in &plan.tables {
+            if !reference
+                .0
+                .iter()
+                .any(|f| f.kind == "table" && &f.table == name)
+            {
+                return Err(Error::Schema(format!(
+                    "baseline reference is missing {name}"
+                )));
+            }
+        }
+        let mut differing = self
+            .0
+            .symmetric_difference(&reference.0)
+            .filter(|f| journal || f.table != HISTORY);
+        if let Some(fact) = differing.next() {
+            return Err(Error::Schema(format!(
+                "baseline mismatch on {} ({} definition). Compare the live catalog to the reference install",
+                fact.table, fact.kind
+            )));
+        }
+        if self.has_history() != journal {
+            return Err(Error::Schema("unexpected baseline journal".into()));
+        }
+        Ok(())
+    }
+
     fn hash(&self) -> Result<String> {
         Ok(digest(&serde_json::to_vec(&self.0)?))
     }
