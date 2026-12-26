@@ -131,6 +131,11 @@ pub(super) async fn advance(conn: &mut Conn, key: DigestKey) -> Result<()> {
             ON CONFLICT(cache_key) DO UPDATE SET generation=nuages_cache_generation.generation+1"
         }
     };
-    db::query(sql).bind(key.as_slice()).execute(conn).await?;
+    let outcome = db::query(sql).bind(key.as_slice()).execute(conn).await?;
+    // A suppressed upsert is not an invalidation. MySQL may report two
+    // affected rows on the update branch, so only reject a missing write.
+    if outcome.rows_affected() == 0 {
+        return Err(Error::Storage);
+    }
     Ok(())
 }
