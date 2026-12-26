@@ -132,6 +132,32 @@ impl Statement {
         self.values.len()
     }
 
+    /// Only for framework-built direct reads. MySQL's ASCII-insensitive
+    /// search emits letter pairs derived from the needle as quoted literals.
+    /// Mask those as well as dropping all bound arguments. This is not a
+    /// redactor for arbitrary SQL.
+    pub(crate) fn preview_sql(self, dialect: super::Dialect) -> crate::Result<String> {
+        let sql = match dialect {
+            #[cfg(feature = "postgres")]
+            super::Dialect::Postgres if !self.values.is_empty() => {
+                numbered(&self.text, self.values.len())?.into_owned()
+            }
+            _ => self.text.into_owned(),
+        };
+        if !sql.contains('\'') {
+            return Ok(sql);
+        }
+        let mut masked = String::with_capacity(sql.len());
+        let mut parts = sql.split('\'');
+        while let Some(text) = parts.next() {
+            masked.push_str(text);
+            if parts.next().is_some() {
+                masked.push_str("'…'");
+            }
+        }
+        Ok(masked)
+    }
+
     pub(crate) fn new(sql: impl SqlText) -> Self {
         Self {
             text: sql.into_sql(),

@@ -77,7 +77,7 @@ async fn run(url: Option<String>) -> Result<()> {
     relations::exercise(&app, root.path()).await?;
     listing::exercise(&app).await?;
     nested_reads::exercise(&app, &directory).await?;
-    reports::exercise(&app, root.path()).await?;
+    reports::exercise(&app, engine).await?;
     seek::exercise(&app, root.path()).await?;
     deadlines::exercise(&app, root.path()).await?;
     snapshot::exercise(&app, snapshot_gate, project.database_path().is_some()).await?;

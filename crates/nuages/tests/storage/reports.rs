@@ -53,11 +53,70 @@ pub(super) fn register(app: App) -> App {
         .model::<Attendance>()
 }
 
-pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<()> {
+// Unregistered even though a typed predicate can refer to it.
+#[derive(Model)]
+#[model(name = "reports.Pending", table = "report_pending")]
+struct Pending {
+    id: Key<Self>,
+    #[column(on_delete=Restrict)]
+    event: UuidRef<Event>,
+}
+
+async fn previews(
+    tx: &mut Transaction,
+    events: &Query<Event>,
+    engine: &str,
+    jazz: UuidKey<Event>,
+) -> Result<()> {
+    let search = |term| events.refine(Filter::related(Talk::EVENT, Talk::TITLE.icontains(term)));
+    let jazz_events = search("WALTZ");
+    let all = tx.preview_all(&jazz_events)?;
+    let page = tx.preview_page(&jazz_events, 1, 20)?;
+    let count = tx.preview_count(&jazz_events)?;
+    // Published, both organization checks and the related search. Pagination
+    // alone adds a bound lookahead limit and offset.
+    assert_eq!(
+        (all.bind_count, page.bind_count, count.bind_count),
+        (4, 6, 4)
+    );
+    assert!(all.sql.contains("ORDER BY") && !all.sql.contains("LIMIT"));
+    assert!(count.sql.contains("COUNT(*)") && !count.sql.contains("ORDER BY"));
+    assert!(page.sql.contains("EXISTS") && page.sql.contains("LIMIT"));
+    if engine == "postgresql" {
+        assert!(page.sql.contains("LIMIT $5 OFFSET $6"));
+        assert!(!page.sql.contains('?'));
+    } else {
+        assert_eq!(page.sql.matches('?').count(), 6);
+    }
+    // Even the ASCII case-folding substitutions in MySQL are not displayed.
+    // Different terms and page bounds with the same structure look alike.
+    assert_eq!(page, tx.preview_page(&search("BLUES"), 17, 8)?);
+    assert!(!format!("{page:?}").to_lowercase().contains("waltz"));
+    assert!(matches!(
+        tx.preview_page(&jazz_events, 0, 20),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        tx.preview_count(&Pending::query()),
+        Err(Error::Forbidden)
+    ));
+    let hidden = events.refine(Filter::related(Pending::EVENT, Filter::all()));
+    assert!(matches!(tx.preview_all(&hidden), Err(Error::Forbidden)));
+    assert!(matches!(tx.count(&hidden).await, Err(Error::Forbidden)));
+
+    // Refinement and inspection leave the base plan and its ordering intact.
+    assert_eq!(tx.page(&jazz_events, 1, 20).await?.items[0].id, jazz);
+    assert_eq!(tx.count(&jazz_events).await?, 1);
+    assert_eq!(tx.count(events).await?, 3);
+    Ok(())
+}
+
+pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let mut tx = app.transaction().await?;
     let team = tx.insert(vec![Team::CODE.set("A".into())]).await?.id;
     let other = tx.insert(vec![Team::CODE.set("B".into())]).await?.id;
     let visible = Query::new(Talk::VISIBLE.eq(true));
+    assert!(matches!(tx.preview_all(&visible), Err(Error::Forbidden)));
     let totals = (
         Talk::ID.count().named("talks"),
         Talk::PRICE.sum().named("total"),
@@ -104,7 +163,10 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         ])
         .await?;
     }
-    let events = Query::new(Event::PUBLISHED.eq(true)).order_by(Event::TITLE.asc());
+    let events = Event::query()
+        .filter(Event::PUBLISHED.eq(true))
+        .order_by(Event::TITLE.asc());
+    previews(&mut tx, &events, engine, jazz).await?;
     let checked = Query::new(Attendance::CHECKED_IN.eq(true));
     let expensive = visible.clone().order_by(Talk::PRICE.desc());
     let metrics = (
@@ -214,7 +276,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         .grouped(visible.group_by(Talk::RATING), Talk::ID.count())
         .await?;
     assert_eq!(by_rating, [(Some(4), 1), (Some(5), 2), (None, 1)]);
-    let no_matches = visible.clone().filter(Talk::ID.is_in([]));
+    let no_matches = visible.refine(Talk::ID.is_in([]));
     assert_eq!(tx.aggregate(&no_matches, totals).await?, (0, None, None));
     assert!(
         tx.grouped(no_matches.group_by(Talk::EVENT), totals)

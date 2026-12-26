@@ -366,10 +366,18 @@ pub struct Query<M> {
 
 impl<M> Clone for Query<M> {
     fn clone(&self) -> Self {
+        self.branch(None)
+    }
+}
+
+impl<M> Query<M> {
+    // Copy only the handles to immutable predicates. Collecting once leaves
+    // space for the new condition even when the base filters fill their Vec.
+    fn branch(&self, extra: Option<Filter<M>>) -> Self {
         Self {
             organization: self.organization,
             scope: self.scope.clone(),
-            filters: self.filters.clone(),
+            filters: self.filters.iter().cloned().chain(extra).collect(),
             order: self.order.clone(),
         }
     }
@@ -384,10 +392,19 @@ impl<M: Entity> Query<M> {
             order: Vec::new(),
         }
     }
+    /// Return a narrower branch, keeping this query and its ordering reusable.
+    /// Use [Self::filter] to extend a chain when the original is no longer needed.
+    #[must_use]
+    pub fn refine(&self, condition: Filter<M>) -> Self {
+        self.branch(Some(condition))
+    }
+
+    #[must_use]
     pub fn filter(mut self, condition: Filter<M>) -> Self {
         self.filters.push(condition);
         self
     }
+    #[must_use]
     pub fn order_by(mut self, order: Order<M>) -> Self {
         self.order.push(order);
         self
@@ -515,9 +532,13 @@ impl<M: Model> Query<M> {
         Ok(sql)
     }
 
+    pub(super) fn count_sql(&self, dialect: Dialect) -> Result<Sql> {
+        self.select(dialect, "SELECT COUNT(*)")
+    }
+
     pub(crate) async fn count(&self, conn: &mut Conn) -> Result<i64> {
         Ok(self
-            .select(conn.dialect(), "SELECT COUNT(*)")?
+            .count_sql(conn.dialect())?
             .scalar::<i64>()
             .fetch_one(conn)
             .await?)
@@ -1008,8 +1029,12 @@ impl<M: Model> Query<M> {
             .transpose()
     }
 
+    pub(super) fn all_sql(&self, dialect: Dialect) -> Result<Sql> {
+        self.rows(dialect, &[], None, None)
+    }
+
     pub(crate) async fn all(&self, conn: &mut Conn) -> Result<Vec<M>> {
-        self.rows(conn.dialect(), &[], None, None)?
+        self.all_sql(conn.dialect())?
             .fetch_all(conn)
             .await?
             .into_iter()
@@ -1119,6 +1144,16 @@ impl<M: Model> Query<M> {
         Ok(count)
     }
 
+    pub(super) fn page_sql(
+        &self,
+        dialect: Dialect,
+        number: u32,
+        size: u32,
+        joins: &[(&Field, &str)],
+    ) -> Result<Sql> {
+        self.rows(dialect, joins, None, Some(paging(number, size)?))
+    }
+
     async fn read_page<T>(
         &self,
         conn: &mut Conn,
@@ -1127,7 +1162,7 @@ impl<M: Model> Query<M> {
         joins: &[(&Field, &str)],
         decode: impl Fn(&Row) -> Result<T>,
     ) -> Result<Page<T>> {
-        let sql = self.rows(conn.dialect(), joins, None, Some(paging(number, size)?))?;
+        let sql = self.page_sql(conn.dialect(), number, size, joins)?;
         decode_page(sql.fetch_all(conn).await?, size, decode)
     }
 
