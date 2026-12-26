@@ -122,6 +122,7 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     saved.replay(&reopened, &fixture, &mut buyer).await?;
     approval::check(&reopened, &fixture, &mut buyer, annex, foreign, password).await?;
     spending::check(&reopened, &fixture, &mut buyer, annex, password).await?;
+    concurrency::http_race(&reopened).await?;
     reopened.close().await;
     Ok(())
 }

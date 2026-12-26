@@ -63,8 +63,8 @@ struct Intent {
 }
 
 impl PlaceOrder {
-    fn normalize(self, image: Option<&StagedImage>) -> Result<Intent> {
-        let key = self.idempotency_key;
+    fn normalize(&self, image: Option<&StagedImage>) -> Result<Intent> {
+        let key = self.idempotency_key.as_str();
         if key.is_empty() || key.trim() != key || key.chars().any(char::is_control) {
             return Err(Error::field("idempotency_key", "invalid_key"));
         }
@@ -74,7 +74,7 @@ impl PlaceOrder {
         // One line per product. A stable key order is also our stock lock
         // order, even when competing clients send their carts in reverse.
         let mut quantities = BTreeMap::<i64, i64>::new();
-        for (index, line) in self.lines.into_iter().enumerate() {
+        for (index, line) in self.lines.iter().enumerate() {
             let invalid = || {
                 let mut field = FieldError::new("lines", "invalid_quantity");
                 field.path.extend([index.to_string(), "quantity".into()]);
@@ -159,7 +159,20 @@ pub async fn place(
     input: PlaceOrder,
     image: Option<StagedImage>,
 ) -> Result<(Receipt, bool)> {
-    let member = buyer(&mut cmd, org).await?;
+    let outcome = reserve(&mut cmd, org, &input, image).await?;
+    cmd.commit().await?;
+    Ok(outcome)
+}
+
+/// A command attempt owns every database effect. Validate the actor and
+/// recompute prices from freshly locked rows each time the caller retries.
+pub(crate) async fn reserve(
+    cmd: &mut Command,
+    org: Key<Organization>,
+    input: &PlaceOrder,
+    image: Option<StagedImage>,
+) -> Result<(Receipt, bool)> {
+    let member = buyer(cmd, org).await?;
     let intent = input.normalize(image.as_ref())?;
     // The membership lock serializes requests by this buyer in this org.
     // The unique constraint independently protects the persisted receipt.
@@ -168,8 +181,7 @@ pub async fn place(
         if order.request_hash != intent.request_hash {
             return Err(Error::Conflict("idempotency_conflict"));
         }
-        let receipt = read_receipt(&mut cmd, order).await?;
-        cmd.commit().await?;
+        let receipt = read_receipt(cmd, order).await?;
         return Ok((receipt, false));
     }
 
@@ -247,7 +259,7 @@ pub async fn place(
         if cmd.insert_many::<Line>(rows).await? != keys.len() {
             return Err(Error::Storage);
         }
-        read_receipt(&mut cmd, purchase).await?
+        read_receipt(cmd, purchase).await?
     };
     if !receipt.lines.iter().map(|line| line.product_id).eq(keys) {
         return Err(Error::Storage);
@@ -259,7 +271,6 @@ pub async fn place(
     }
     cmd.record(receipt.id, "shop.order_placed", &changed, 1, true)
         .await?;
-    cmd.commit().await?;
     Ok((receipt, true))
 }
 

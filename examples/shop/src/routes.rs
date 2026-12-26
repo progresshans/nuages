@@ -141,13 +141,18 @@ async fn place(mut ctx: Context, with_image: bool) -> Result<Response> {
     let org = ctx.path_key("org")?;
     let input = ctx.input::<PlaceOrder>()?;
     // Complete upload I/O and image transformation before taking a write lock.
-    let image = if with_image {
+    let (receipt, created) = if with_image {
         orders::authorize_upload(ctx.command().await?, org).await?;
-        Some(ctx.stage_image().await?)
+        let file = ctx.stage_image().await?;
+        // A staged upload is consumed once. An application retry must use
+        // the original idempotency key and supply the same bytes again.
+        orders::place(ctx.command().await?, org, input, Some(file)).await?
     } else {
-        None
+        ctx.retry_command(Retry::new(2), async move |cmd| {
+            orders::reserve(cmd, org, &input, None).await
+        })
+        .await?
     };
-    let (receipt, created) = orders::place(ctx.command().await?, org, input, image).await?;
     Response::json(if created { 201 } else { 200 }, receipt)
 }
 async fn image(ctx: Context, thumb: bool) -> Result<Response> {

@@ -6,6 +6,86 @@ use shop_app::{
 
 use super::{Fixture, product};
 
+// Two buyers, two browsers each. Each buyer repeats a normalized cart under
+// the same key, and both want the final unit. Use a fresh organization so
+// counting every receipt, line and notification also catches partial writes.
+pub(super) async fn http_race(app: &Application) -> Result<()> {
+    use serde_json::json;
+    let a = app.test_user("cart_left").await?;
+    let b = app.test_user("cart_right").await?;
+    let mut tx = app.transaction().await?;
+    let org = tx
+        .insert(vec![
+            Organization::SLUG.set("last-item".into()),
+            Organization::NAME.set("Last Item".into()),
+        ])
+        .await?
+        .id;
+    tx.scope(org)?;
+    for actor in [a.id(), b.id()] {
+        tx.insert(vec![
+            Membership::USER.set(Ref::new(Key::<User>::new(actor)?)),
+            Membership::CAN_ORDER.set(true),
+        ])
+        .await?;
+    }
+    let regular = tx.insert(product("REGULAR", 8, 30, "KRW")).await?.id;
+    let last = tx.insert(product("LAST", 1, 10, "KRW")).await?.id;
+    tx.commit().await?;
+    let mut left = a.login().await?;
+    let mut left_replay = a.login().await?;
+    let mut right = b.login().await?;
+    let mut right_replay = b.login().await?;
+    let path = format!("/api/organizations/{org}/orders/");
+    let one = json!({"product_id":last, "quantity":"1"});
+    let two = json!({"product_id":regular, "quantity":"2"});
+    let forward = json!({"idempotency_key":"final", "lines":[one, two]});
+    let reverse = json!({"idempotency_key":"final", "lines":[two, one]});
+    let (x, y, z, w) = tokio::join!(
+        left.post_json(&path, forward.clone()),
+        left_replay.post_json(&path, reverse.clone()),
+        right.post_json(&path, reverse),
+        right_replay.post_json(&path, forward),
+    );
+    let mut pairs = [[x?, y?], [z?, w?]];
+    for pair in &mut pairs {
+        pair.sort_by_key(|r| r.status());
+    }
+    pairs.sort_by_key(|pair| pair[0].status());
+    let [[replay, created], denied] = pairs;
+    let receipt = created.expect_status(201).json()?;
+    assert_eq!(replay.expect_status(200).json()?, receipt);
+    assert_eq!(receipt["total_minor"], "70");
+    for response in denied {
+        assert_eq!(
+            response.expect_status(409).json()?["code"],
+            "insufficient_stock"
+        );
+    }
+    let mut tx = app.snapshot().await?;
+    tx.scope(org)?;
+    let order = tx.one(&Purchase::query()).await?;
+    assert_eq!(receipt["id"], order.id.to_string());
+    assert_eq!(tx.count(&Line::query()).await?, 2);
+    assert_eq!(tx.get(&Product::query(), regular).await?.stock, 6);
+    assert_eq!(tx.get(&Product::query(), last).await?.stock, 0);
+    tx.commit().await?;
+    let records = app.audit_key(Purchase::NAME, order.id).await?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].actor_id, order.buyer.id().to_string());
+    let jobs = app.jobs().ok_or(Error::Internal)?;
+    while jobs.deliver_one().await? {}
+    let notices = jobs.notifications().await?;
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| n.resource == Purchase::NAME && n.object_id == order.id.to_string())
+            .count(),
+        1
+    );
+    Ok(())
+}
+
 async fn place(
     app: &Application,
     f: &Fixture,
