@@ -183,6 +183,47 @@ impl Media {
         Self::retire_current(conn, owner_table, object).await
     }
 
+    /// The caller has deleted these owners in this transaction. Attaches
+    /// take the same owner locks first. Each linked file belongs to exactly
+    /// one cover, so both statements must affect the same number of rows.
+    pub(crate) async fn detach_many(
+        &self,
+        conn: &mut Conn,
+        owner_table: &str,
+        objects: &[ObjectId],
+    ) -> Result<()> {
+        require_transaction(conn)?;
+        for keys in objects.chunks(512) {
+            let links = self.current_many(conn, owner_table, keys).await?;
+            if links.is_empty() {
+                continue;
+            }
+            let mut remove =
+                db::query("DELETE FROM nuages_cover WHERE owner_table = ? AND file_id IN (")
+                    .bind(owner_table);
+            let mut retire = db::query(
+                "UPDATE nuages_media SET status = 'retired' WHERE status = 'linked' AND id IN (",
+            );
+            for (i, file) in links.values().enumerate() {
+                if i != 0 {
+                    remove.push(",");
+                    retire.push(",");
+                }
+                remove.push_bind(file);
+                retire.push_bind(file);
+            }
+            remove.push(")");
+            retire.push(")");
+            if remove.execute(&mut *conn).await?.rows_affected() != links.len() as u64 {
+                return Err(Error::StaleVersion);
+            }
+            if retire.execute(&mut *conn).await?.rows_affected() != links.len() as u64 {
+                return Err(Error::Storage);
+            }
+        }
+        Ok(())
+    }
+
     async fn retire_current(conn: &mut Conn, owner_table: &str, object: i64) -> Result<bool> {
         let id: Option<String> = db::query_scalar(format!(
             "SELECT file_id FROM nuages_cover WHERE owner_table = ? AND object_id = ?{}",

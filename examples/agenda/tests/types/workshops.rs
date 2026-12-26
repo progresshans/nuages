@@ -56,7 +56,7 @@ fn contract(spec: &Value) {
     assert!(paths["/api/workshops/"].get("post").is_none());
 }
 
-async fn directory(staff: &mut Client, guest: &mut Client) -> Result<String> {
+async fn directory(staff: &mut Client, guest: &mut Client) -> Result<(String, String)> {
     let speaker = staff
         .post_json(
             "/api/staff/speakers/",
@@ -96,6 +96,16 @@ async fn directory(staff: &mut Client, guest: &mut Client) -> Result<String> {
             assert!(!html.text()?.contains(PRIVATE));
         }
     }
+    // Reuse both authenticated attendees in a new workshop, where neither
+    // has a booking and each can present an independently issued invitation.
+    let other = staff
+        .post_json(
+            "/api/staff/workshops/",
+            json!({"title":"Open rehearsal","day":"2028-05-10","speaker":speaker_id}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
     staff
         .patch_json(&speaker_url, json!({"version":1,"listed":false}))
         .await?
@@ -117,7 +127,7 @@ async fn directory(staff: &mut Client, guest: &mut Client) -> Result<String> {
             assert!(!page.text()?.contains("Kim") && !page.text()?.contains(PRIVATE));
         }
     }
-    Ok(key.to_owned())
+    Ok((key.to_owned(), other["id"].as_str().unwrap().to_owned()))
 }
 
 async fn reserve_first(app: &Application, planner: &mut Client, workshop: &str) -> Result<()> {
@@ -217,7 +227,7 @@ pub(super) async fn exercise(app: &Application, password: &str) -> Result<()> {
             .expect_status(200)
             .json()?,
     );
-    let workshop = directory(&mut planner, &mut guest).await?;
+    let (workshop, other) = directory(&mut planner, &mut guest).await?;
     reserve_first(app, &mut planner, &workshop).await?;
     let user = app.auth()?.create_user("participant", password).await?;
     let mut owner = login(app, "participant", password).await?;
@@ -303,5 +313,119 @@ pub(super) async fn exercise(app: &Application, password: &str) -> Result<()> {
         && n.object_id == id
         && n.version == 1
         && n.action == "create"));
+    contend(app, &mut planner, &mut owner, &other).await
+}
+
+// Distinct invitations eliminate the single-code contention tested above.
+// These clients instead compete on the workshop's unique seat constraint.
+async fn contend(
+    app: &Application,
+    planner: &mut Client,
+    attendee: &mut Client,
+    workshop: &str,
+) -> Result<()> {
+    let invitation = async |name: &str| -> Result<Value> {
+        let code = agenda::issue_invite(app, workshop, name).await?;
+        Ok(json!({"workshop":workshop,"name":name,"invite":code,"seat":"11"}))
+    };
+    let left = invitation("planner").await?;
+    let right = invitation("participant").await?;
+    let (a, b) = tokio::join!(
+        planner.post_json(BOOKINGS, left.clone()),
+        attendee.post_json(BOOKINGS, right.clone()),
+    );
+    let (a, b) = (a?, b?);
+    let (winner, lost, first, second, mut retry, names) = if a.status() == 201 {
+        (a, b, planner, attendee, right, ["planner", "participant"])
+    } else {
+        (b, a, attendee, planner, left, ["participant", "planner"])
+    };
+    let winner = winner.expect_status(201);
+    assert_eq!(lost.expect_status(409).json()?["code"], "duplicate");
+    let jobs = app.jobs().unwrap();
+    assert!(jobs.deliver_one().await?);
+    assert!(!jobs.deliver_one().await?);
+    let own = second.get(BOOKINGS).await?.expect_status(200).json()?;
+    assert!(
+        own["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["workshop"] != workshop)
+    );
+
+    // The losing transaction must not have spent its invitation.
+    retry["seat"] = json!("12");
+    let recovered = second.post_json(BOOKINGS, retry).await?.expect_status(201);
+    assert!(jobs.deliver_one().await?);
+    assert!(!jobs.deliver_one().await?);
+    let notices = jobs.notifications().await?;
+    let booking_a = winner.json()?;
+    let booking_b = recovered.json()?;
+    assert_eq!(booking_a["name"], names[0]);
+    assert_eq!(booking_b["name"], names[1]);
+    assert_eq!(booking_a["seat"], "11");
+    assert_eq!(booking_b["seat"], "12");
+    let detail = |booking: &Value| format!("{BOOKINGS}{}/", booking["id"].as_str().unwrap());
+    let path_a = detail(&booking_a);
+    let path_b = detail(&booking_b);
+    first.get(&path_b).await?.expect_status(404);
+    second.get(&path_a).await?.expect_status(404);
+    let move_to = |seat: &str| json!({"seat":seat,"reason":"Near the piano","version":1});
+    let (a, b) = tokio::join!(
+        first.patch_json(&path_a, move_to("13")),
+        second.patch_json(&path_b, move_to("13")),
+    );
+    let (a, b) = (a?, b?);
+    assert!(matches!((a.status(), b.status()), (200, 409) | (409, 200)));
+    for (client, path, booked, creation, attempt) in [
+        (first, path_a, booking_a, winner, a),
+        (second, path_b, booking_b, recovered, b),
+    ] {
+        let changed = if attempt.status() == 200 {
+            let stale = client.patch_json(&path, move_to("15")).await?;
+            assert_eq!(stale.expect_status(409).json()?["code"], "stale_version");
+            assert_eq!(attempt.json()?["seat"], "13");
+            attempt
+        } else {
+            assert_eq!(attempt.json()?["code"], "duplicate");
+            assert_eq!(client.get(&path).await?.expect_status(200).json()?, booked);
+            // Reusing the original revision also exercises rollback of the
+            // unique (booking, prior_version) reason staged before the update.
+            let retry = client
+                .patch_json(&path, move_to("14"))
+                .await?
+                .expect_status(200);
+            assert_eq!(retry.json()?["seat"], "14");
+            retry
+        };
+        let current = client.get(&path).await?.expect_status(200).json()?;
+        assert_eq!(current, changed.json()?);
+        assert_eq!(current["version"], 2);
+        let id = booked["id"].as_str().unwrap();
+        let actor = app
+            .auth()?
+            .find_user(booked["name"].as_str().unwrap())
+            .await?;
+        let history = app.audit("agenda.bookings", id.parse().unwrap()).await?;
+        assert_eq!(history.len(), 2);
+        for (entry, response, version) in [(&history[0], creation, 1), (&history[1], changed, 2)] {
+            assert_eq!(entry.actor_id, actor.id.to_string());
+            assert_eq!(entry.version, Some(version));
+            assert_eq!(
+                response.header("x-request-id"),
+                Some(entry.request_id.as_str())
+            );
+        }
+        assert_eq!(history[1].fields, ["seat"]);
+        let mut sent = notices
+            .iter()
+            .filter(|n| n.resource == "agenda.bookings" && n.object_id == id);
+        let event = sent.next().unwrap();
+        assert_eq!((event.action.as_str(), event.version), ("create", 1));
+        assert!(sent.next().is_none());
+    }
+    // Seat moves are audited, only registration sends a notice.
+    assert!(!jobs.deliver_one().await?);
     Ok(())
 }

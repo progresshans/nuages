@@ -98,6 +98,11 @@ impl Transaction {
             }
         }
         if result.is_err() {
+            // A deadlock may have already destroyed every savepoint. Preserve
+            // the victim's error and require a full rollback on both servers.
+            if tx.inner.restart_required() {
+                return result;
+            }
             if let Err(error) = tx.inner.rollback_to(depth).await {
                 tracing::error!(depth, "savepoint rollback failed, outer rollback required");
                 return Err(error.into());

@@ -48,9 +48,20 @@ impl Policy for Slot {
 }
 
 fn slots() -> Resource<Slot> {
-    Resource::new()
-        .api(API)
-        .with_schema(Schema::new().field(Slot::TITLE, FieldOptions::new().alias("headline")))
+    Resource::new().api(API).with_schema(
+        Schema::new()
+            .field(Slot::TITLE, FieldOptions::new().alias("headline"))
+            .update_inputs(
+                Form::new()
+                    .field(Input::boolean("notify"))
+                    .validate_with(|values| {
+                        if values.get("headline").is_some_and(|v| v == "Invalid") {
+                            return Err(Error::field("headline", "invalid_value"));
+                        }
+                        Ok(())
+                    }),
+            ),
+    )
 }
 
 fn desk() -> Admin<Slot> {
@@ -94,6 +105,7 @@ async fn selected_rows_their_audit_and_notifications_commit_together() -> Result
         .action(CLOSE, "close", |_| Ok(vec![Slot::LIVE.set(false)]))
         .notify_on_update()
         .on_update(|view| async move {
+            assert!(view.input().get("notify").is_none());
             let refused = view.input().get("headline").is_some_and(|v| v == "Blocked");
             let saved = view.save().await?;
             if refused {
@@ -142,6 +154,7 @@ async fn selected_rows_their_audit_and_notifications_commit_together() -> Result
     assert!(html.contains(&format!("row:{b}:room:blank")));
     assert!(!html.contains(&format!("row:{private}:room")));
     assert!(!html.contains(&locked));
+    assert!(!html.contains(&format!("row:{a}:notify")));
     let first = format!("{a}:1");
     let second = format!("{b}:1");
     let title = format!("row:{a}:headline");
@@ -155,6 +168,7 @@ async fn selected_rows_their_audit_and_notifications_commit_together() -> Result
     for (selector, field, value, status) in [
         (second.clone(), seats.as_str(), "0", 422),
         (second.clone(), other.as_str(), "Blocked", 422),
+        (second.clone(), other.as_str(), "Invalid", 422),
         (format!("{b}:3"), other.as_str(), "Changed", 409),
     ] {
         let result = browser
@@ -185,6 +199,7 @@ async fn selected_rows_their_audit_and_notifications_commit_together() -> Result
         (&locked, "headline"),
         (&private, "room"),
         (&b, "host"),
+        (&b, "notify"),
         (&b, "title"),
     ] {
         browser

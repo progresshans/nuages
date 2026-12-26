@@ -213,22 +213,32 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 
 ## 8. 실행 예제에서 출판사 연결하기
 
-[Books](src/lib.rs)는 `board_app::app()`에 [도서](src/book.rs)와 [출판사](src/press.rs)를 등록한다. 같은 이름을 여러 책이 공유하며, 이름을 수정하면 연결된 책 모두에 새 이름이 표시된다. 6절의 `publisher` 열은 대조를 위해 보존한다. 새 앱은 이 열을 입력과 응답에서 제외하고 선택 참조 `press_id`를 사용한다.
+[Books](src/lib.rs)는 `board_app::app()`에 [도서](src/book.rs)와 [출판사](src/press.rs)를 등록한다. 같은 이름을 여러 책이 공유하며, 이름을 수정하면 연결된 책 모두에 새 이름이 표시된다. 기존 서재는 6절의 `publisher` 원문과 `press_id` 연결을 대조한 뒤 원문 열을 제거한다. 새 서재는 처음부터 선택 참조 `press_id`만 둔다.
 
 ### 새 서재 또는 기존 서재 준비하기
 
-저장소 루트에서 아래 명령으로 두 실행 파일을 준비한다. 다른 디렉터리를 `CARGO_TARGET_DIR`로 지정했다면 실행 파일 경로도 바꾼다. 이 예에서는 기본 기능인 SQLite·HTML·이미지를 양쪽에서 동일하게 사용한다.
+저장소 루트에서 아래 명령으로 현재 앱과 두 단계의 이전용 실행 파일을 준비한다. 다른 디렉터리를 `CARGO_TARGET_DIR`로 지정했다면 실행 파일 경로도 바꾼다. 이 예에서는 기본 기능인 SQLite·HTML·이미지를 세 실행 파일에서 동일하게 사용한다.
 
 ```sh
 unset DATABASE_URL NUAGES_ORIGIN
-cargo build --locked -p books --bin books --example publisher_text
+cargo build --locked -p books --bin books --example publisher_text --example publisher_links
 BOOKS="$PWD/target/debug/books"
 EARLIER="$PWD/target/debug/examples/publisher_text"
+LINKS="$PWD/target/debug/examples/publisher_links"
 mkdir -p .local/books
 cd .local/books
 ```
 
-새 서재는 다음 ‘변경 기록과 적용’ 단계로 바로 이동한다. 기존 데이터를 준비하려면 비어 있는 작업 디렉터리에서 [이전 저장 정의](examples/publisher_text/app.rs)를 사용한다.
+**새 서재**에서 새 이력으로 시작할 때는 다음 명령만 실행한 뒤 [도서와 출판사 확인](#도서와-출판사-확인)으로 이동한다. 이전 이력을 배포받았다면 새 파일을 만들지 않고 그 이력의 계획을 확인해 적용한다.
+
+```sh
+"$BOOKS" migrations make
+"$BOOKS" migrations plan
+"$BOOKS" migrations apply
+NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
+```
+
+기존 서재의 전환을 연습하려면 **별도의 비어 있는 작업 디렉터리**에서 [이전 저장 정의](examples/publisher_text/app.rs)를 사용한다.
 
 ```sh
 "$EARLIER" migrations make
@@ -251,17 +261,36 @@ await bookRequest("POST", "/api/books/", {
 
 ### 변경 기록과 적용
 
-`migrations make`는 출판사 모델과 참조 열을 기록한다. 그 뒤에 [이름 분리 함수](src/split_publishers.rs)를 사용하는 별도 데이터 이전 파일을 만든다. 미리 보기는 실행할 작업과 버전을 보여 주며 실제 행은 읽지 않는다.
+**기존 서재**에서 웹 서버와 워커, 관리 명령 등 모든 쓰기를 멈춘다. 원문과 관계가 함께 있는 [중간 단계의 저장 정의](src/publisher_links.rs)를 사용해 출판사 모델과 참조 열을 기록하고 [이름 분리 함수](src/split_publishers.rs)를 별도 데이터 이전으로 추가한다. 이미 참조와 분리 이력을 적용한 서재는 이전 파일을 그대로 두고 [대사와 원문 열 제거](#대사와-원문-열-제거)로 이동한다. 미리 보기는 등록 작업과 버전을 보여 주며 실제 행은 읽지 않는다.
 
 ```sh
-"$BOOKS" migrations make
-"$BOOKS" migrations make --dry-run --data library.split_publishers 1
-"$BOOKS" migrations make --data library.split_publishers 1
+"$LINKS" migrations make
+"$LINKS" migrations make --dry-run --data library.split_publishers 1
+"$LINKS" migrations make --data library.split_publishers 1
+"$LINKS" migrations check
+"$LINKS" migrations plan
+```
+
+계획에 `library_publisher` 생성, `library_book.press_id` 추가와 `library.split_publishers` 실행이 포함되어야 한다. 중간 실행 파일은 이력 작성과 적용에만 쓴다.
+
+```sh
+"$LINKS" migrations apply
+"$LINKS" migrations status
+```
+
+### 대사와 원문 열 제거
+
+**삭제 전 복원 가능한 백업을 확인하고, 대사 시작부터 삭제가 끝날 때까지 쓰기를 계속 중지한다.** [대사 함수](src/reconcile_publishers.rs)는 128권씩 읽어 공백을 정리한 원문과 연결된 출판사 이름을 대조한다. 출판사명이 바뀌었거나 유효한 원문에 연결이 없으면 해당 책 ID와 함께 적용을 멈춘다. 원문이 없는 새 책의 유효한 연결은 보존한다.
+
+```sh
+"$LINKS" migrations make --data library.reconcile_publishers 1
+"$BOOKS" migrations make --dry-run --drop-column library.Book publisher
+"$BOOKS" migrations make --drop-column library.Book publisher
 "$BOOKS" migrations check
 "$BOOKS" migrations plan
 ```
 
-기존 서재의 계획에 `library_publisher` 생성, `library_book.press_id` 추가와 `library.split_publishers` 실행이 포함되어야 한다. 기존 앱과 워커를 중지한 상태에서 적용한다.
+`--drop-column`은 데이터 손실을 명시적으로 선택하는 명령이다. **반드시 대사 파일을 먼저 작성한다.** 계획에 `library.reconcile_publishers`와 그 뒤의 `library_book.publisher` 제거가 순서대로 있는지 확인한다. 대사에서 오류가 발생하면 변경 작업을 중단하고 원문·참조·업무 기록을 확인해 잘못된 쪽을 정정한 뒤 같은 이력을 다시 적용한다. 출판사명을 의도적으로 수정한 경우 원문을 검토 없이 덮어쓰지 않는다. 이미 대사를 통과한 뒤에 쓰기가 재개됐다면 이전 대사 결과를 신뢰할 수 없다. 삭제를 보류하고 백업과 대사 이후 변경을 확인한다.
 
 ```sh
 "$BOOKS" migrations apply
@@ -269,7 +298,11 @@ await bookRequest("POST", "/api/books/", {
 NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 ```
 
-[도서 목록](http://127.0.0.1:18787/books/)과 [내 책](http://127.0.0.1:18787/api/my-books/)에서 두 책이 같은 `press.id`와 `press.name`을 참조하는지 확인한다. 방문자는 공개된 첫 번째 책만 읽을 수 있다. 원래 등록자와 버전, 출간일, 공개 여부 및 직원 메모는 유지된다. 도서 담당자 설정은 5절에서 사용한 `library.manage` 권한을 따른다.
+제거한 원문의 양 끝 공백, NULL과 공백 문자열의 구분은 관계만으로 복원할 수 없다. 이력과 적용 전 백업을 보존한다. [기존 서재 전환과 새 설치](tests/library.rs)는 `./db verify sqlite pg mysql --books`가 엔진마다 두 임시 DB로 나누어 실행한다. [SQLite 복구 예제](tests/library/recovery.rs)에서는 두 번째 페이지의 불일치와 누락을 각각 고친 뒤 130권의 연결과 참조 무결성을 확인한다.
+
+### 도서와 출판사 확인
+
+[도서 목록](http://127.0.0.1:18787/books/)과 [내 책](http://127.0.0.1:18787/api/my-books/)에서 같은 출판사로 등록한 두 책이 같은 `press.id`와 `press.name`을 참조하는지 확인한다. 새 설치에서는 도서 담당자로 출판사를 먼저 등록하고 연결된 책을 만든다. 방문자는 공개된 첫 번째 책만 읽을 수 있다. 원래 등록자와 버전, 출간일, 공개 여부 및 직원 메모는 유지된다. 도서 담당자 설정은 5절에서 사용한 `library.manage` 권한을 따른다.
 
 | 대상 | 동작 |
 | --- | --- |

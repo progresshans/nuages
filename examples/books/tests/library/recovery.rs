@@ -1,8 +1,7 @@
 //! Inspect the SQLite file offline so the migration's own reader cannot
 //! accidentally hide a partial result, a changed source or an orphan.
-use super::{PRESS_LIST, STEP, previous};
+use super::{STEP, previous, record_removal};
 use nuages::{Project, prelude::*};
-use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
 async fn open(project: &Project) -> Result<SqliteConnection> {
@@ -10,46 +9,7 @@ async fn open(project: &Project) -> Result<SqliteConnection> {
     Ok(SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(file)).await?)
 }
 
-async fn fresh() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let site = books_app::app().project(root.path())?;
-    site.migrations().make()?;
-    site.migrations().make_data(STEP, 1)?;
-    site.migration_command("apply").await?;
-    let app = site.start().await?;
-    let clerk = app.test_user("clerk").await?;
-    app.auth()?
-        .provision_staff(clerk.id(), "staff", "library.manage")
-        .await?;
-    let mut staff = clerk.login().await?;
-    let press = staff
-        .post_json(PRESS_LIST, json!({"name":"  봄  "}))
-        .await?
-        .expect_status(201)
-        .json()?;
-    assert_eq!(press["name"], "봄");
-    let book = staff
-        .post_json(
-            "/api/books/",
-            json!({"title":"봄 소식","press_id":press["id"],"is_public":true}),
-        )
-        .await?
-        .expect_status(201)
-        .json()?;
-    assert_eq!(book["press"], json!({"id":press["id"],"name":"봄"}));
-    staff
-        .delete(&format!(
-            "{PRESS_LIST}{}/?version=1",
-            press["id"].as_str().unwrap()
-        ))
-        .await?
-        .expect_status(409);
-    app.close().await;
-    Ok(())
-}
-
-pub(super) async fn fresh_and_retry() -> Result<()> {
-    fresh().await?;
+pub(super) async fn retry() -> Result<()> {
     let root = tempfile::tempdir()?;
     let old = previous::app().project(root.path())?;
     old.migrations().make()?;
@@ -71,7 +31,7 @@ pub(super) async fn fresh_and_retry() -> Result<()> {
     .await?;
     conn.close().await?;
 
-    let site = books_app::app().project(root.path())?;
+    let site = books_app::publisher_links().project(root.path())?;
     site.migrations().make()?;
     site.migration_command("apply").await?;
     let file = site.migrations().make_data(STEP, 1)?.unwrap();
@@ -108,6 +68,67 @@ pub(super) async fn fresh_and_retry() -> Result<()> {
         .fetch_one(&mut conn)
         .await?;
     assert_eq!(raw, "  연꽃  ");
+    // A stale writer changes a name and another loses a link after split.
+    // A partial scan of just the first page would give a false all-clear.
+    sqlx::query("UPDATE library_book SET publisher='다른 이름' WHERE id=129")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("UPDATE library_book SET press_id=NULL WHERE id=130")
+        .execute(&mut conn)
+        .await?;
+    conn.close().await?;
+
+    let current = books_app::app().project(root.path())?;
+    record_removal(root.path(), &site, &current)?;
+    for id in [129, 130] {
+        let Err(Error::Schema(message)) = current.migration_command("apply").await else {
+            panic!("unreconciled text must prevent dropping the column");
+        };
+        assert!(message.contains(&id.to_string()) && !message.contains("다른 이름"));
+        let mut conn = open(&current).await?;
+        let source: String = sqlx::query_scalar("SELECT publisher FROM library_book WHERE id=?")
+            .bind(id)
+            .fetch_one(&mut conn)
+            .await?;
+        assert_eq!(source, if id == 129 { "다른 이름" } else { "연꽃" });
+        // Operator review has established that all 130 books share the press.
+        let repair = if id == 129 {
+            "UPDATE library_book SET publisher='연꽃' WHERE id=129 AND publisher='다른 이름'"
+        } else {
+            "UPDATE library_book SET press_id=(SELECT id FROM library_publisher WHERE name='연꽃') WHERE id=130 AND press_id IS NULL"
+        };
+        assert_eq!(
+            sqlx::query(repair)
+                .execute(&mut conn)
+                .await?
+                .rows_affected(),
+            1
+        );
+        conn.close().await?;
+    }
+    current.migration_command("apply").await?;
+    let mut conn = open(&current).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM pragma_table_info('library_book') WHERE name='publisher'"
+        )
+        .fetch_one(&mut conn)
+        .await?,
+        0
+    );
+    let final_state: (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(DISTINCT b.press_id), MAX(b.version)
+         FROM library_book b JOIN library_publisher p ON b.press_id=p.id WHERE p.name='연꽃'",
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    assert_eq!(final_state, linked);
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&mut conn)
+            .await?
+            .is_empty()
+    );
     conn.close().await?;
     Ok(())
 }

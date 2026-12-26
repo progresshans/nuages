@@ -109,7 +109,7 @@ impl Plan {
         &self,
         records: &[Record],
         catalog: &Catalog,
-        _move_checkpoint: Option<(String, bool)>,
+        _object_checkpoint: Option<(String, bool)>,
     ) -> Result<State> {
         let mut state = State {
             installed: catalog.has_history(),
@@ -157,12 +157,21 @@ impl Plan {
         #[cfg(feature = "mysql")]
         if state.running {
             let step = &self.batches[state.applied].steps(state.reversing)[state.recorded];
-            if matches!(step.target, Target::Move(_)) {
-                let (proof, moved) = _move_checkpoint.ok_or(Error::Internal)?;
+            if step.object_checkpoint() {
+                let (proof, changed) = _object_checkpoint.ok_or(Error::Internal)?;
                 if proof != *recorded_hash {
-                    return Err(mismatch(*id, "unexpected changes during table rename"));
+                    return Err(mismatch(
+                        *id,
+                        "unexpected changes during table rename or removal",
+                    ));
                 }
-                state.observed += usize::from(moved);
+                if !changed && matches!(step.target, Target::DropColumn(_) | Target::DropTable) {
+                    let previous = records.iter().rev().nth(1).ok_or(Error::Internal)?;
+                    if previous.5 != catalog.hash()? {
+                        return Err(mismatch(*id, "definition changed before removal"));
+                    }
+                }
+                state.observed += usize::from(changed);
                 return Ok(state);
             }
             if let Target::Keys(keys) = &step.target {
@@ -310,6 +319,17 @@ impl Plan {
                 ));
             }
             for step in &batch.steps(reverse)[skip..] {
+                match &step.target {
+                    Target::DropColumn(column) => text.push_str(&format!(
+                        "-- Permanently discard {}.{}. Restore from backup to undo.\n",
+                        step.table, column.name
+                    )),
+                    Target::DropTable => text.push_str(&format!(
+                        "-- Permanently discard {} and all its rows. Restore from backup to undo.\n",
+                        step.table
+                    )),
+                    _ => {}
+                }
                 #[cfg(feature = "mysql")]
                 if let Target::Keys(keys) = &step.target {
                     text.push_str(if keys.auto_increment {
@@ -342,10 +362,12 @@ impl Plan {
                 }
             }
             for owner in &batch.owners {
-                text.push_str(&format!(
-                    "-- Move file ownership from {} to {} with the completion record\n{};\n",
-                    owner.from, owner.to, owner.update
-                ));
+                if let Some(update) = &owner.update {
+                    text.push_str(&format!(
+                        "-- Move file ownership from {} to {} with the completion record\n{};\n",
+                        owner.from, owner.to, update
+                    ));
+                }
             }
         }
         Ok(text)
