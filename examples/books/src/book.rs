@@ -26,9 +26,6 @@ pub(super) struct Book {
     #[column(label = "직원 메모", multiline)]
     staff_note: Option<String>,
     version: Revision,
-    // Retain the original text for reconciliation. Current writes use press_id.
-    #[column(private)]
-    publisher: Option<String>,
     #[column(label = "출판사", on_delete = Restrict)]
     press: Option<Ref<Publisher>>,
 }
