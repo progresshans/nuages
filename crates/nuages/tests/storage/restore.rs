@@ -8,7 +8,7 @@ use nuages::{
     tasks::{Outcome, Resolution, Retry, State, Task, TaskContext, TaskKey},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -116,7 +116,7 @@ struct Proof {
 }
 
 impl Policy for Proof {
-    // Titles are public. Print masters are restricted separately.
+    // Titles and previews are public. Print masters are restricted separately.
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
@@ -155,11 +155,16 @@ fn gallery(url: &str) -> App {
         .database_url(url)
         .accounts(Accounts::username())
         .model::<Photo>()
-        .command_images::<Photo>(ImageOptions::default())
+        .command_images::<Photo>(ImageOptions {
+            display_edge: 4,
+            thumb_edge: 2,
+            ..ImageOptions::default()
+        })
         .mount(
             Resource::<Proof>::new()
                 .name("gallery.proofs")
                 .api("/api/proofs/")
+                .attachment(Attachment::new("preview", 1, 256, |_, _| true))
                 .attachment(Attachment::new("master", 1, 256, |_, actor| {
                     actor.is_some_and(Proof::can_create)
                 }))
@@ -183,9 +188,11 @@ fn previous(url: &str) -> Result<Project> {
         {
             return Err(Error::Forbidden);
         }
-        let (bytes, mime) = cmd.image(card.photo.id(), false).await?;
+        let thumb = ctx.query::<bool>("thumbnail")?.unwrap_or(false);
+        let (bytes, mime) = cmd.image(card.photo.id(), thumb).await?;
         Response::image(bytes, mime)
-    });
+    })
+    .query(QueryParam::boolean("thumbnail"));
     gallery(url).model::<Card>().route(proof).project(".")
 }
 
@@ -210,10 +217,35 @@ struct Before {
 #[derive(Serialize, Deserialize)]
 struct PrintOrder {
     proof: UuidKey<Proof>,
-    url: String,
-    hash: String,
+    master: Document,
+    preview: Document,
     task: String,
     request: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Document {
+    url: String,
+    hash: String,
+}
+
+fn file_url<'a>(listing: &'a Value, slot: &str) -> &'a str {
+    listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["slot"] == slot)
+        .unwrap()["url"]
+        .as_str()
+        .unwrap()
+}
+
+impl Document {
+    async fn check(&self, reader: &mut Client) -> Result<()> {
+        let file = reader.get(&self.url).await?.expect_status(200);
+        assert_eq!(digest(file.bytes()), self.hash);
+        Ok(())
+    }
 }
 
 async fn login(app: &Application, username: &str, password: &str) -> Result<Client> {
@@ -241,17 +273,31 @@ async fn order(
         .json()?;
     let proof: UuidKey<Proof> = row["id"].as_str().unwrap().parse()?;
     let detail = format!("/api/proofs/{proof}/");
+    let preview = format!("Preview of {title}");
     let saved = client
         .upload_files(
             &format!("{detail}files/"),
             1,
-            &[("master", "proof.bin", data)],
+            &[
+                ("master", "proof.bin", data),
+                ("preview", "preview.txt", preview.as_bytes()),
+            ],
         )
         .await?
         .expect_status(200)
         .json()?;
-    let url = saved["files"][0]["url"].as_str().unwrap().to_owned();
-    assert_eq!(client.get(&url).await?.expect_status(200).bytes(), data);
+    let master = Document {
+        url: file_url(&saved, "master").into(),
+        hash: digest(data),
+    };
+    let preview = Document {
+        url: file_url(&saved, "preview").into(),
+        hash: digest(preview.as_bytes()),
+    };
+    master.check(client).await?;
+    let mut guest = app.client();
+    preview.check(&mut guest).await?;
+    guest.get(&master.url).await?.expect_status(404);
     client
         .post_json(&format!("{detail}send/"), json!({"version":2}))
         .await?
@@ -272,8 +318,8 @@ async fn order(
     assert_eq!(record.name, PRESS.name);
     Ok(PrintOrder {
         proof,
-        url,
-        hash: digest(data),
+        master,
+        preview,
         task: record.id,
         request,
     })
@@ -284,7 +330,7 @@ fn check_receipts(before: &Before) -> Result<()> {
         fs::read_to_string(RECEIPTS)?,
         format!(
             "{} {}\n{} {}\n",
-            before.early.task, before.early.hash, before.late.task, before.late.hash
+            before.early.task, before.early.master.hash, before.late.task, before.late.master.hash
         )
     );
     Ok(())
@@ -306,14 +352,19 @@ async fn reconcile(app: &Application, before: &Before, restoring: bool) -> Resul
         assert!(tasks.run_one().await?);
     }
     check_receipts(before)?;
-    tasks.resolve(&first, Resolution::Delivered).await?;
-    assert_eq!(tasks.get(&first.id).await?.state, State::Done);
-    let history = tasks.history(&first.id).await?;
-    assert_eq!(
-        history.iter().map(|step| step.state).collect::<Vec<_>>(),
-        [State::Queued, State::Running, State::Unknown, State::Done]
-    );
     if restoring {
+        assert!(matches!(
+            tasks.replay(&first).await,
+            Err(Error::Conflict("task_state"))
+        ));
+        assert!(matches!(
+            tasks.stop(&first).await,
+            Err(Error::Conflict("task_state"))
+        ));
+        assert!(matches!(
+            tasks.resolve(&queued, Resolution::Delivered).await,
+            Err(Error::Conflict("task_state"))
+        ));
         // No external attempt exists in this snapshot. Stop the queued
         // copy and retain the independent receipt instead of replaying it.
         tasks.stop(&queued).await?;
@@ -323,11 +374,29 @@ async fn reconcile(app: &Application, before: &Before, restoring: bool) -> Resul
             tasks.history(&held.id).await?.last().unwrap().reason,
             "operator_stop"
         );
+        // Once the queued copy is held, the remaining ambiguous order
+        // must not be claimed or silently marked as delivered.
+        assert!(!tasks.run_one().await?);
+        let pending = tasks.get(&first.id).await?;
+        assert_eq!((pending.state, pending.attempts), (State::Unknown, 1));
+        check_receipts(before)?;
     } else {
         tasks
             .resolve(&tasks.get(&queued.id).await?, Resolution::Delivered)
             .await?;
     }
+    tasks.resolve(&first, Resolution::Delivered).await?;
+    // A stale operator decision cannot overturn the verified receipt.
+    assert!(matches!(
+        tasks.resolve(&first, Resolution::NotDelivered).await,
+        Err(Error::StaleVersion)
+    ));
+    assert_eq!(tasks.get(&first.id).await?.state, State::Done);
+    let history = tasks.history(&first.id).await?;
+    assert_eq!(
+        history.iter().map(|step| step.state).collect::<Vec<_>>(),
+        [State::Queued, State::Running, State::Unknown, State::Done]
+    );
     assert!(!tasks.run_one().await?);
     check_receipts(before)
 }
@@ -344,8 +413,9 @@ async fn status(project: &Project) -> Result<String> {
 
 fn png(red: u8) -> Vec<u8> {
     let mut bytes = vec![];
+    // A single pixel would generate identical display and thumbnail files.
     PngEncoder::new(&mut bytes)
-        .write_image(&[red, 47, 63, 255], 1, 1, ColorType::Rgba8.into())
+        .write_image(&[red, 47, 63, 255].repeat(8), 4, 2, ColorType::Rgba8.into())
         .unwrap();
     bytes
 }
@@ -406,6 +476,7 @@ async fn seed(url: &str, password: &str) -> Result<()> {
     assert_eq!(notices[0].object_id, photo.to_string());
     let display = digest(&app.command(owner).await?.image(photo, false).await?.0);
     let thumbnail = digest(&app.command(owner).await?.image(photo, true).await?.0);
+    assert_ne!(display, thumbnail);
     let mut client = login(&app, "artist", password).await?;
     let early = order(&app, &mut client, "Snow", b"press\x00A").await?;
     assert!(app.tasks().run_one().await?);
@@ -482,25 +553,50 @@ async fn advanced(url: &str, before: &Before, password: &str, upgrade: bool) -> 
     let files = format!("/api/proofs/{}/files/", before.late.proof);
     if upgrade {
         editor
-            .upload_files(&files, 3, &[("master", "next.bin", b"changed")])
+            .upload_files(
+                &files,
+                3,
+                &[
+                    ("master", "next.bin", b"changed"),
+                    ("preview", "next.txt", b"revised preview"),
+                ],
+            )
             .await?
             .expect_status(200);
     }
-    editor.get(&before.late.url).await?.expect_status(404);
+    editor
+        .get(&before.late.master.url)
+        .await?
+        .expect_status(404);
+    editor
+        .get(&before.late.preview.url)
+        .await?
+        .expect_status(404);
     let latest = editor.get(&files).await?.expect_status(200).json()?;
     assert_eq!(latest["version"], 4);
-    let new_url = latest["files"][0]["url"].as_str().unwrap();
+    let master = file_url(&latest, "master");
+    let mut guest = app.client();
+    guest.get(master).await?.expect_status(404);
     assert_eq!(
-        editor.get(new_url).await?.expect_status(200).bytes(),
+        editor.get(master).await?.expect_status(200).bytes(),
         b"changed"
     );
-    let cmd = app.command(before.owner).await?;
-    assert!(!cmd.actor().can("gallery.print"));
-    let (image, _) = cmd.image(before.photo, false).await?;
     assert_eq!(
-        image::load_from_memory(&image).unwrap().to_rgba8()[(0, 0)][0],
-        200
+        guest
+            .get(file_url(&latest, "preview"))
+            .await?
+            .expect_status(200)
+            .bytes(),
+        b"revised preview"
     );
+    for (thumb, size) in [(false, (4, 2)), (true, (2, 1))] {
+        let cmd = app.command(before.owner).await?;
+        assert!(!cmd.actor().can("gallery.print"));
+        let (image, _) = cmd.image(before.photo, thumb).await?;
+        let pixels = image::load_from_memory(&image).unwrap().to_rgba8();
+        assert_eq!(pixels.dimensions(), size);
+        assert_eq!(pixels[(0, 0)][0], 200);
+    }
     let audit = app.audit_key(Photo::NAME, before.photo).await?;
     assert_eq!(audit.len(), 2);
     assert_eq!(audit[1].action, "replace");
@@ -528,20 +624,30 @@ async fn check_access(app: &Application, before: &Before, password: &str) -> Res
     let (thumb, _) = cmd.image(before.photo, true).await?;
     assert_eq!(digest(&thumb), before.thumbnail);
     let path = format!("/cards/{}/", before.card);
-    app.client().get(&path).await?.expect_status(401);
-    for (name, status) in [("visitor", 403), ("artist", 200)] {
-        let mut client = login(app, name, password).await?;
-        client.get(&before.late.url).await?.expect_status(404);
-        let response = client.get(&path).await?.expect_status(status);
-        if status == 200 {
-            assert_eq!(digest(response.bytes()), before.display);
-        }
-    }
+    let thumb = format!("{path}?thumbnail=true");
+    let mut guest = app.client();
+    let mut visitor = login(app, "visitor", password).await?;
+    let mut artist = login(app, "artist", password).await?;
     let mut editor = login(app, "editor", password).await?;
+    for (address, hash) in [(&path, &before.display), (&thumb, &before.thumbnail)] {
+        guest.get(address).await?.expect_status(401);
+        visitor.get(address).await?.expect_status(403);
+        let response = artist.get(address).await?.expect_status(200);
+        assert_eq!(&digest(response.bytes()), hash);
+    }
     for order in [&before.early, &before.late] {
-        app.client().get(&order.url).await?.expect_status(404);
-        let file = editor.get(&order.url).await?.expect_status(200);
-        assert_eq!(digest(file.bytes()), order.hash);
+        let path = format!("/api/proofs/{}/files/", order.proof);
+        let list = guest.get(&path).await?.expect_status(200).json()?;
+        assert_eq!(list["files"].as_array().unwrap().len(), 1);
+        assert_eq!(file_url(&list, "preview"), order.preview.url);
+        order.preview.check(&mut guest).await?;
+        for reader in [&mut guest, &mut visitor, &mut artist] {
+            reader.get(&order.master.url).await?.expect_status(404);
+        }
+        let private = editor.get(&path).await?.expect_status(200).json()?;
+        assert_eq!(private["files"].as_array().unwrap().len(), 2);
+        assert_eq!(file_url(&private, "master"), order.master.url);
+        order.master.check(&mut editor).await?;
         let audit = app.audit_key("gallery.proofs", order.proof).await?;
         assert_eq!(audit.len(), 3);
         assert_eq!(audit[1].action, "files.set");
