@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% set en = lang == "en" %}
+{% set title = tr("desk.summary") if page.french else ("Staff notices" if en else "공지 현황") %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ asset_url('desk/summary.css') }}">
+{% endblock %}
+{% block main %}
+<header class="page-head"><h1>{{ title }}</h1></header>
+<nav class="desk-summary" aria-label="{{ title }}">
+  <a href="{{ page.all_url|local_url }}">
+    {{ tr("desk.all") if page.french else ("All notices" if en else "전체 공지") }}
+    <strong>{{ page.total }}</strong>
+  </a>
+  <a href="{{ page.published_url|local_url }}">
+    {{ tr("desk.live") if page.french else ("Published" if en else "게시 중") }}
+    <strong>{{ page.published }}</strong>
+  </a>
+  <a href="{{ page.drafts_url|local_url }}">
+    {{ tr("desk.drafts") if page.french else ("Drafts" if en else "초안") }}
+    <strong>{{ page.drafts }}</strong>
+  </a>
+</nav>
+{% endblock %}

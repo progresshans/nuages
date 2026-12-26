@@ -1,0 +1,17 @@
+[package]
+name = "desk-kit"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = ["sqlite", "html"]
+sqlite = ["nuages/sqlite"]
+html = ["nuages/html", "dep:serde_json"]
+french = ["nuages/i18n"]
+
+[dependencies]
+nuages.workspace = true
+serde_json = { workspace = true, optional = true }
