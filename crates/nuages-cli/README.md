@@ -22,6 +22,8 @@ nuages run
 
 일반 열의 이름을 변경했다면 `nuages migrations make --dry-run --rename agenda.Event visible approved`처럼 등록한 모델 이름과 이전·이후 필드명을 지정한다. 변경할 열마다 `--rename`을 반복할 수 있다. 검토 후 `--dry-run`을 빼고 같은 명령을 실행하면 파일을 기록한다. [지원하는 열과 기존 앱 전환](../../docs/DATABASES.md#일반-열-이름-변경)
 
+모델 이름이나 물리 테이블을 바꾸려면 `nuages migrations make --dry-run --rename-model stock.Item stock.Product`로 이전·이후 모델과 테이블을 확인한다. 테이블만 바꾸면 두 인자에 같은 모델 이름을 사용한다. [기존 데이터와 파일 연결 보존](../../docs/DATABASES.md#모델과-테이블-이름-변경)
+
 기존 열의 외래키를 추가·교체·해제하려면 `nuages migrations make --dry-run --foreign-key example.Event venue_id`처럼 실제 열 이름을 지정한다. 한 파일에 한 관계만 기록하며 교체 시 이전·이후 대상 테이블을 보여 준다. [외래키 대상 교체와 중단 복구](../../docs/DATABASES.md#외래키-대상-교체)
 
 `manage rights`는 `Policy::STAFF_PERMISSIONS`를 켜고 전역 관리자에 등록한 모델에 사용한다. [Supply 예제](../../examples/supply/README.md#여러-직원에게-다른-역할-맡기기)에서는 가입한 계정에 `nuages manage staff clerk`로 직원 자격을 주고 `nuages manage rights clerk supply.Product view`로 재고 조회 권한을 부여한다. [개인 서재](../../examples/books/README.md#5-담당자-화면을-선택한-경우)는 등록자와 담당자에 따라 접근이 달라져 별도의 `library.manage` 권한을 사용한다. [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
