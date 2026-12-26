@@ -32,7 +32,7 @@ pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use migration::{
     DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
 };
-pub use nuages_derive::{Model, schema};
+pub use nuages_derive::{Model, ModelField, schema};
 pub use query::JsonLookup;
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,
@@ -50,7 +50,44 @@ pub use types::{Change, Key, Ref, Revision};
 #[doc(hidden)]
 pub use serde_json::Value as Json;
 #[doc(hidden)]
-pub use types::{Row, Store};
+pub use types::{Row, Scalar, Store};
+
+/// Transparent application scalar. Use `#[derive(ModelField)]` on a
+/// single-field tuple struct. Its inner type determines the physical
+/// storage, schema validation and JSON representation. Put optionality on
+/// the model field. Use a form or a CHECK for additional domain constraints.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(ModelField)]
+/// struct Code(Option<String>);
+/// ```
+pub trait ModelField: Store {
+    type Storage: Store;
+}
+
+impl<T: ModelField> ModelField for Option<T> {
+    type Storage = Option<T::Storage>;
+}
+
+/// A reusable application predicate. Build it with typed columns so normal
+/// parameter binding, permissions, and backend compilation continue to apply.
+pub trait Lookup<T> {
+    fn filter<M: Model>(self, column: Column<M, T>) -> Filter<M>;
+}
+
+impl<M: Model, T> Column<M, T> {
+    pub fn matches(self, lookup: impl Lookup<T>) -> Filter<M> {
+        lookup.filter(self)
+    }
+}
+
+impl<M, T: ModelField> Column<M, T> {
+    /// Use the inner scalar's existing lookups and expressions explicitly.
+    pub fn storage(self) -> Column<M, T::Storage> {
+        Column::__new(self.field())
+    }
+}
 
 #[doc(hidden)]
 pub type ColumnReader = fn(&Row, &str) -> Result<Json>;
