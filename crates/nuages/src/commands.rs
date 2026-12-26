@@ -18,6 +18,7 @@ Run with cargo run -- <command> in the project root.
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   migrations make [--dry-run] --rename-model <old.Model> <new.Model>
+  migrations make [--dry-run] --data <registered_name> <version>
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations plan [--reverse] | apply | revert | status
       Review and revert the last reversible key or check migration
@@ -124,11 +125,21 @@ fn operator_log() {
 
 fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Result<String> {
     let mut dry_run = false;
+    let mut data = None;
     let mut edits = Vec::new();
     while !args.is_empty() {
         match args {
             ["--dry-run", rest @ ..] if !dry_run => {
                 dry_run = true;
+                args = rest;
+            }
+            ["--data", name, version, rest @ ..] if data.is_none() && !name.starts_with('-') => {
+                let version = version
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|v| *v > 0)
+                    .ok_or(Error::Invalid("expected a positive data migration version"))?;
+                data = Some((*name, version));
                 args = rest;
             }
             ["--foreign-key", model, column, rest @ ..]
@@ -157,17 +168,28 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
             }
             _ => {
                 return Err(Error::Invalid(
-                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model>]",
+                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --data <name> <version>]",
                 ));
             }
         }
     }
-    if dry_run {
-        return Ok(serde_json::to_string_pretty(
-            &migrations.preview_with(&edits)?,
-        )?);
+    if data.is_some() && !edits.is_empty() {
+        return Err(Error::Invalid(
+            "record data changes separately from schema changes",
+        ));
     }
-    Ok(match migrations.make_with(&edits)? {
+    if dry_run {
+        let preview = match data {
+            Some((name, version)) => migrations.preview_data(name, version)?,
+            None => migrations.preview_with(&edits)?,
+        };
+        return Ok(serde_json::to_string_pretty(&preview)?);
+    }
+    let created = match data {
+        Some((name, version)) => migrations.make_data(name, version)?,
+        None => migrations.make_with(&edits)?,
+    };
+    Ok(match created {
         Some(file) => format!("Created {}", file.display()),
         None => "No storage changes.".into(),
     })
@@ -561,6 +583,52 @@ mod tests {
         after.check_history()?;
         assert_eq!(std::fs::read(&initial)?, bytes);
         Ok(())
+    }
+
+    #[test]
+    fn author_data_file_without_running_the_application_callback() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "test.Entry", table = "cli_entry")]
+        struct Entry {
+            id: Key<Self>,
+        }
+        let migration = DataMigration::new("test.backfill", 1, &["test.Entry"], |_| {
+            Box::pin(async { Err(Error::Storage) })
+        });
+        let dir = tempfile::tempdir()?;
+        let project = App::new("Records")
+            .model::<Entry>()
+            .data_migration(migration)
+            .project(dir.path())?;
+        let m = project.migrations();
+        m.make()?;
+        for args in [
+            &["--data", "test.backfill"][..],
+            &["--data", "test.backfill", "0"],
+            &[
+                "--data",
+                "test.backfill",
+                "1",
+                "--rename",
+                "test.Entry",
+                "a",
+                "b",
+            ],
+            &["--data", "unknown", "1"],
+        ] {
+            assert!(make_migration(m, args).is_err());
+        }
+        let args = ["--data", "test.backfill", "1", "--dry-run"];
+        let preview: serde_json::Value = serde_json::from_str(&make_migration(m, &args)?)?;
+        assert_eq!(preview["changes"][0]["op"], "data");
+        assert_eq!(
+            preview["changes"][0]["models"],
+            serde_json::json!(["test.Entry"])
+        );
+        assert!(!dir.path().join("migrations/000002.json").exists());
+        make_migration(m, &args[..3])?;
+        assert_eq!(make_migration(m, &args)?, "null");
+        m.check_history()
     }
 
     #[test]

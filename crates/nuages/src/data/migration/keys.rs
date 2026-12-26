@@ -301,7 +301,12 @@ impl Migration {
             parent: None,
             before: self.after.clone(),
             after: self.before.clone(),
-            operations: self.before.changes_from(&self.after)?,
+            program: self.program.clone(),
+            operations: if self.program.is_some() {
+                self.operations.clone()
+            } else {
+                self.before.changes_from(&self.after)?
+            },
             statements: Vec::new(),
             script: Vec::new(),
             reversible: true,

@@ -25,6 +25,9 @@ pub use migration::{
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
+pub use migration::{
+    DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
+};
 pub use nuages_derive::{Model, schema};
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,

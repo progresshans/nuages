@@ -19,6 +19,13 @@ pub struct MigrationPreview {
 #[non_exhaustive]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum MigrationChange {
+    Data {
+        name: String,
+        version: u32,
+        models: Vec<String>,
+        source_hash: Option<String>,
+        reversible: bool,
+    },
     AddModule {
         name: String,
     },
@@ -93,7 +100,7 @@ pub enum ColumnChange {
 }
 
 impl Migration {
-    fn into_preview(self) -> Result<MigrationPreview> {
+    pub(super) fn into_preview(self) -> Result<MigrationPreview> {
         // Include the writer's guard against overlapping keys and unreadable
         // deeply nested CHECK expressions. The bytes never leave this process.
         self.check_for_write()?;
@@ -101,6 +108,19 @@ impl Migration {
         let mut changes = Vec::new();
         for op in self.operations {
             match op {
+                Change::Data {
+                    name,
+                    version,
+                    models,
+                    source_hash,
+                    reversible,
+                } => changes.push(Summary::Data {
+                    name,
+                    version,
+                    models,
+                    source_hash,
+                    reversible,
+                }),
                 Change::AddModule { name } => changes.push(Summary::AddModule { name }),
                 Change::UpgradeModule { name, from, to } => {
                     changes.push(Summary::UpgradeModule { name, from, to })
@@ -232,6 +252,7 @@ pub(super) fn unrecorded(history: &History, steps: &[Change]) -> Error {
     let changes = steps
         .iter()
         .map(|step| match step {
+            Change::Data { name, version, .. } => format!("data migration {name} v{version}"),
             Change::AddModule { name } => format!("module {name}"),
             Change::UpgradeModule { name, from, to } => format!("module {name} v{from} to v{to}"),
             Change::CreateTable { model } => format!("model {model}"),

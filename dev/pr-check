@@ -13,7 +13,10 @@ def plan(paths):
 
     targets = []
     if touches("crates/nuages/src/data/migration/", "crates/nuages/src/commands"):
-        targets.append(("nuages", "nuages", ("data::migration::",)))
+        filters = ("data::migration::",)
+        if touches("crates/nuages/src/commands"):
+            filters += ("commands::tests::",)
+        targets.append(("nuages", "nuages", filters))
     if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/"):
         targets.append(("nuages", "storage", ("query_flow::on_local_sqlite", "resource_reads::")))
     if touches("examples/board/", "examples/desk-kit/"):

@@ -243,6 +243,21 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
     }
     for batch in pending {
         let steps = batch.steps(reverse);
+        if let Some((program, schema)) = &batch.data {
+            let tables = program
+                .models
+                .iter()
+                .map(|label| super::super::schema::ident(&schema.models[label].name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            sqlx::query(AssertSqlSafe(format!(
+                "LOCK TABLE {tables} IN SHARE ROW EXCLUSIVE MODE"
+            )))
+            .execute(&mut *conn)
+            .await?;
+            let db = super::super::Historical::postgres(&mut *conn, schema, &program.models);
+            program.run(db, reverse).await?;
+        }
         for owner in &batch.owners {
             if sqlx::query(AssertSqlSafe(owner.probe.as_str()))
                 .bind(&owner.to)
@@ -373,7 +388,7 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
             VALUES ($1,$2,$3,'applied',$4,$5,CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp())) AS BIGINT))")
             .bind(batch.id).bind(&batch.checksum).bind(&batch.ddl_checksum)
-            .bind(batch.steps.len() as i64).bind(current.hash()?).execute(&mut *conn).await?;
+            .bind(batch.step_count() as i64).bind(current.hash()?).execute(&mut *conn).await?;
     }
     let installed = inspect(conn, plan).await?;
     if reverse {

@@ -90,14 +90,7 @@ struct Schedule {
 const TICKET: &str = "392621b2-993a-4747-bfc4-e4401e43a799";
 
 fn history<S: Model, T: Model>(base: &Migrations) -> Migrations {
-    Migrations {
-        path: base.path.clone(),
-        modules: base.modules.clone(),
-        models: base.models.clone(),
-    }
-    .model::<S>()
-    .model::<T>()
-    .model::<Schedule>()
+    base.clone().model::<S>().model::<T>().model::<Schedule>()
 }
 
 #[test]

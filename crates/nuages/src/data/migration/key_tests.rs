@@ -67,11 +67,7 @@ struct ByEvent {
 }
 
 fn copy(base: &Migrations) -> Migrations {
-    Migrations {
-        path: base.path.clone(),
-        modules: base.modules.clone(),
-        models: base.models.clone(),
-    }
+    base.clone()
 }
 
 fn with_events<E: Model, R: Model>(base: &Migrations) -> Migrations {

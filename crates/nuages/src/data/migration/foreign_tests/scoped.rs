@@ -112,19 +112,15 @@ fn history<E: Model, B: Model>(base: &Migrations) -> Migrations {
 }
 
 fn with_ticket<E: Model, B: Model, T: Model>(base: &Migrations) -> Migrations {
-    Migrations {
-        path: base.path.clone(),
-        modules: base.modules.clone(),
-        models: base.models.clone(),
-    }
-    .model::<Company>()
-    .model::<Venue>()
-    .model::<E>()
-    .model::<T>()
-    .model::<Archive>()
-    .model::<Workspace>()
-    .model::<Room>()
-    .model::<B>()
+    base.clone()
+        .model::<Company>()
+        .model::<Venue>()
+        .model::<E>()
+        .model::<T>()
+        .model::<Archive>()
+        .model::<Workspace>()
+        .model::<Room>()
+        .model::<B>()
 }
 
 #[test]

@@ -137,7 +137,7 @@ impl Plan {
             }
             let count = usize::try_from(*steps).map_err(|_| mismatch(*id, "invalid step count"))?;
             match status.as_str() {
-                "applied" if count == batch.steps.len() => state.applied += 1,
+                "applied" if count == batch.step_count() => state.applied += 1,
                 "applying" | "reverting"
                     if self.dialect == Dialect::MySql
                         && i + 1 == records.len()
@@ -209,7 +209,7 @@ impl Plan {
             .checked_sub(1)
             .ok_or_else(|| Error::Schema("no applied migration to revert".into()))?;
         let batch = &self.batches[start];
-        if batch.inverse.is_empty() {
+        if !batch.reversible() {
             return Err(Error::Schema(format!(
                 "migration {} is irreversible. Restore a verified backup before rolling back this change",
                 batch.id
@@ -279,7 +279,7 @@ impl Plan {
             text.push_str(&format!("{};\n", self.history_ddl()));
         }
         for (i, batch) in pending.iter().enumerate() {
-            let mode = if batch.inverse.is_empty() {
+            let mode = if !batch.reversible() {
                 "irreversible"
             } else {
                 "reversible"
@@ -298,7 +298,9 @@ impl Plan {
             for check in &batch.minimum_checks {
                 text.push_str(&format!("{};\n", check.sql));
             }
-            if batch.steps.is_empty() {
+            if let Some((program, _)) = &batch.data {
+                text.push_str(&program.preview(reverse));
+            } else if batch.steps.is_empty() {
                 text.push_str("-- Record the model label without changing the physical table.\n");
             }
             for owner in &batch.owners {

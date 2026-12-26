@@ -203,6 +203,9 @@ async fn focused(database: Database, group: &str) -> Result<()> {
         }
         "backfill" => backfill::tests::exercise(&pool, &base, root.path()).await?,
         "columns" => column_changes(&pool, &base, root.path()).await?,
+        "data" => {
+            super::super::data_step_tests::exercise(&pool, &root.path().join("migrations")).await?
+        }
         "identity" => {
             super::super::identity_tests::exercise(&pool, &root.path().join("migrations")).await?
         }

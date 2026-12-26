@@ -43,11 +43,7 @@ async fn restricted(pool: &Pool, sql: &'static str) {
 }
 
 pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migrations> {
-    let history = || Migrations {
-        path: base.path.clone(),
-        modules: base.modules.clone(),
-        models: base.models.clone(),
-    };
+    let history = || base.clone();
     let initial = history().model::<Route>();
     initial.make()?;
     pool.migrate(&initial, "apply").await?;

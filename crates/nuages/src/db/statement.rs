@@ -74,9 +74,46 @@ pub(crate) fn query_scalar<T>(sql: impl SqlText) -> Statement<T> {
     query(sql).scalar()
 }
 
+// Migration runners already own the transaction and the driver connection.
+// Keep their execution on that connection without acquiring another lease.
+pub(crate) enum Borrowed<'a> {
+    #[cfg(feature = "sqlite")]
+    Sqlite(&'a mut sqlx::SqliteConnection),
+    #[cfg(feature = "postgres")]
+    Postgres(&'a mut sqlx::PgConnection),
+    #[cfg(feature = "mysql")]
+    MySql(&'a mut sqlx::MySqlConnection),
+}
+
+impl Borrowed<'_> {
+    pub(crate) fn dialect(&self) -> super::Dialect {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(_) => super::Dialect::Sqlite,
+            #[cfg(feature = "postgres")]
+            Self::Postgres(_) => super::Dialect::Postgres,
+            #[cfg(feature = "mysql")]
+            Self::MySql(_) => super::Dialect::MySql,
+        }
+    }
+}
+
 pub(crate) enum Target<'a> {
     Connection(&'a mut Conn),
     Pool(&'a Pool),
+    Borrowed(Borrowed<'a>),
+}
+impl<'a> From<&'a mut Borrowed<'_>> for Target<'a> {
+    fn from(conn: &'a mut Borrowed<'_>) -> Self {
+        Self::Borrowed(match conn {
+            #[cfg(feature = "sqlite")]
+            Borrowed::Sqlite(c) => Borrowed::Sqlite(c),
+            #[cfg(feature = "postgres")]
+            Borrowed::Postgres(c) => Borrowed::Postgres(c),
+            #[cfg(feature = "mysql")]
+            Borrowed::MySql(c) => Borrowed::MySql(c),
+        })
+    }
 }
 impl<'a> From<&'a Pool> for Target<'a> {
     fn from(p: &'a Pool) -> Self {
@@ -275,10 +312,20 @@ async fn execute(
             &mut acquired
         }
         Target::Connection(c) => c,
+        Target::Borrowed(c) => return execute_on(c, text, values, mode).await,
     };
     conn.ensure_active()?;
     conn.run(Phase::Statement, async move |conn| {
-        let result = execute_on(conn, text, values, mode).await;
+        let raw = match conn {
+            #[cfg(feature = "sqlite")]
+            Conn::Sqlite(c) => Borrowed::Sqlite(c.inner()),
+            #[cfg(feature = "postgres")]
+            Conn::Postgres(c) => Borrowed::Postgres(c.inner()),
+            #[cfg(feature = "mysql")]
+            Conn::MySql(c) => Borrowed::MySql(c.inner()),
+            Conn::Interrupted(_, reason) => return Err((*reason).into()),
+        };
+        let result = execute_on(raw, text, values, mode).await;
         #[cfg(any(feature = "postgres", feature = "mysql"))]
         if let Err(error) = &result {
             conn.statement_failed(error).await;
@@ -289,7 +336,7 @@ async fn execute(
 }
 
 async fn execute_on(
-    conn: &mut Conn,
+    conn: Borrowed<'_>,
     text: Cow<'static, str>,
     values: Vec<Param>,
     mode: Fetch,
@@ -299,7 +346,7 @@ async fn execute_on(
             let stmt = bound!($text, values);
             let rows = match mode {
                 Fetch::Execute => {
-                    let $r = stmt.execute($c.inner()).await?;
+                    let $r = stmt.execute($c).await?;
                     return Ok((
                         Outcome {
                             changed: $r.rows_affected(),
@@ -309,13 +356,13 @@ async fn execute_on(
                     ));
                 }
                 Fetch::Optional => stmt
-                    .fetch_optional($c.inner())
+                    .fetch_optional($c)
                     .await?
                     .map(Row::$row)
                     .into_iter()
                     .collect(),
                 Fetch::All => stmt
-                    .fetch_all($c.inner())
+                    .fetch_all($c)
                     .await?
                     .into_iter()
                     .map(Row::$row)
@@ -326,18 +373,17 @@ async fn execute_on(
     }
     match conn {
         #[cfg(feature = "sqlite")]
-        Conn::Sqlite(c) => send!(c, text.as_ref(), Sqlite, |r| Some(r.last_insert_rowid())),
+        Borrowed::Sqlite(c) => send!(c, text.as_ref(), Sqlite, |r| Some(r.last_insert_rowid())),
         #[cfg(feature = "postgres")]
-        Conn::Postgres(c) => {
+        Borrowed::Postgres(c) => {
             let sql = numbered(&text, values.len())?;
             send!(c, sql.as_ref(), Postgres, |r| None)
         }
         #[cfg(feature = "mysql")]
-        Conn::MySql(c) => send!(c, text.as_ref(), MySql, |r| i64::try_from(
+        Borrowed::MySql(c) => send!(c, text.as_ref(), MySql, |r| i64::try_from(
             r.last_insert_id()
         )
         .ok()),
-        Conn::Interrupted(_, reason) => Err((*reason).into()),
     }
 }
 

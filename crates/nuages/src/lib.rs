@@ -75,6 +75,9 @@ pub mod prelude {
         Ranking, ReadSchema, RecordKey, Ref, Revision, SqlPreview, Transaction, Upgrade, UuidKey,
         UuidRef, ValueExpr, schema,
     };
+    pub use crate::data::{
+        DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
+    };
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, PageLinks, Permission,
