@@ -9,6 +9,7 @@ use crate::{
 };
 mod body;
 use body::JsonBody;
+pub use body::JsonInput;
 mod form_view;
 pub use form_view::FormView;
 mod lifecycle;
@@ -66,7 +67,7 @@ impl<V: 'static> Route<V> {
         name: &str,
         path: &str,
         method: Method,
-        input: Option<SchemaFn>,
+        input: Option<JsonInput>,
         output: Output,
         f: F,
     ) -> Self
@@ -89,7 +90,7 @@ impl<V: 'static> Route<V> {
                 api_token: false,
                 query: vec![],
                 path: vec![],
-                input: input.map(JsonBody::declared),
+                input: input.map(|input| input.0),
                 output,
                 lifecycle: Default::default(),
                 body_limit: None,
@@ -211,8 +212,8 @@ impl<V: 'static> Route<V> {
             )));
         }
         self.contract.validate_params(&self.path)?;
-        self.contract.validate_input(&self.name)?;
         self.contract.compile_bodies(&self.name)?;
+        self.contract.validate_input(&self.name)?;
         let format = if matches!(self.contract.output, Output::Html) {
             Format::Html
         } else {
@@ -328,7 +329,15 @@ impl Route {
         Self::view(name, path, Method::GET, None, Output::Html, f)
     }
 
-    pub fn post<F, Fut>(name: &str, path: &str, input: SchemaFn, output: SchemaFn, f: F) -> Self
+    /// Read a JSON object using a schema function or the same Form used
+    /// for HTML. When given a form, bind and normalize before the handler.
+    pub fn post<F, Fut>(
+        name: &str,
+        path: &str,
+        input: impl Into<JsonInput>,
+        output: SchemaFn,
+        f: F,
+    ) -> Self
     where
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
@@ -337,7 +346,7 @@ impl Route {
             name,
             path,
             Method::POST,
-            Some(input),
+            Some(input.into()),
             Output::Json(JsonBody::declared(output)),
             f,
         )
@@ -346,7 +355,13 @@ impl Route {
     /// Accept a partial JSON object. Declare its writable `properties` and
     /// `additionalProperties: false`. A handler can use `#[serde(default)]`
     /// with [crate::data::Change] to distinguish omission from an explicit null.
-    pub fn patch<F, Fut>(name: &str, path: &str, input: SchemaFn, output: SchemaFn, f: F) -> Self
+    pub fn patch<F, Fut>(
+        name: &str,
+        path: &str,
+        input: impl Into<JsonInput>,
+        output: SchemaFn,
+        f: F,
+    ) -> Self
     where
         F: Fn(Context) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
@@ -355,7 +370,7 @@ impl Route {
             name,
             path,
             Method::PATCH,
-            Some(input),
+            Some(input.into()),
             Output::Json(JsonBody::declared(output)),
             f,
         )
@@ -367,7 +382,7 @@ impl Route {
     pub fn put_replace<F, Fut>(
         name: &str,
         path: &str,
-        input: SchemaFn,
+        input: impl Into<JsonInput>,
         output: SchemaFn,
         f: F,
     ) -> Self
@@ -379,7 +394,7 @@ impl Route {
             name,
             path,
             Method::PUT,
-            Some(input),
+            Some(input.into()),
             Output::Json(JsonBody::declared(output)),
             f,
         )

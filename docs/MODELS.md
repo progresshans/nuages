@@ -215,6 +215,25 @@ let orders = Resource::<Order>::new()
 
 결과는 해당 리소스의 일반 HTML 목록·상세와 JSON, 직접 작성한 목록에 적용된다. OpenAPI에는 선택적인 읽기 전용 문자열로 표시한다. 입력 폼, 저장 열, 관리자 열은 추가하지 않는다. [선언 검사](../crates/nuages/tests/storage/contracts.rs)는 저장 필드·별칭·추가 입력·화면 제어 키와 겹치는 이름, 비공개 열이나 다른 계산 필드에 의존하는 구성을 거부한다.
 
+### 모델 필드를 폼과 직접 만든 API에서 재사용하기
+
+```rust
+let submit = Form::new()
+    .field(Input::for_create(Article::TITLE).trim())
+    .field(Input::for_create(Article::CONTENT))
+    .field(Input::text("confirmation").required());
+
+let edit = Form::new()
+    .field(Input::for_update(Article::TITLE).trim())
+    .field(Input::for_update(Article::CONTENT));
+```
+
+`for_create`는 모델에서 생성 시 빠질 수 없는 필드를 필수로 둔다. `for_update`는 기본적으로 누락을 허용한다. 필요하면 `.required()`로 특정 작업의 필수 키를 정한다. 명시적으로 고른 열의 타입, 레이블, 여러 줄 표시, null 허용, 길이·최솟값을 가져온다. 저장 기본값을 요청에 주입하거나 문서에 공개하지 않는다. `max_len`을 더 짧게 정할 수 있으나 모델의 길이·최솟값·null 허용 범위를 넓힐 수 없다.
+
+선택한 작업에서 쓸 수 있는 일반 문자열·정수·불리언·날짜·시간·소수 필드에 사용한다. 키, 버전, 관계, 계정 자동 할당, JSON 문서나 비공개 열을 일반 폼으로 가져오지 않는다. 관계를 저장할 때는 [기존 대상의 ID 입력](#관계-키를-입력하고-중첩-객체로-읽기)을 사용한다. 리소스별 별칭과 현재 사용자의 권한은 모델 속성이 아니다. 직접 만든 핸들러는 저장 권한을 확인하고 허용된 값만 사용한다.
+
+위 `Form`을 [직접 만든 JSON 경로](WEB.md#직접-작성한-json-경로의-계약)나 `FormView`에 넘긴다. [동일한 열에서 만든 폼과 요청 사례](../crates/nuages/tests/storage/json_contracts.rs)
+
 ### 모델 없는 입력 폼
 
 [Form과 Input](../crates/nuages/src/forms.rs)은 모델에 저장하지 않는 값도 같은 스칼라 형식으로 검증한다. 예를 들어 방문자 이름, 인원과 재확인 코드를 한 번 선언한다.

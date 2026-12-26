@@ -1,7 +1,6 @@
-//! Applications supply one schema for the API and for execution. FormView
-//! already cleans and validates its own input. Resource CRUD has its own
-//! permission-aware binder, so neither input is walked twice.
-use super::{Contract, Method, Output, SchemaFn};
+//! A JSON handler uses a single schema or form for both documentation and
+//! execution. Generated CRUD retains its permission-aware binder.
+use super::{Contract, Method, Output};
 use crate::{Error, FieldError, Response, Result, input::Fields};
 use jsonschema::{Validator, error::ValidationErrorKind};
 use serde_json::{Value, json};
@@ -19,8 +18,31 @@ impl jsonschema::Retrieve for LocalOnly {
     }
 }
 
+/// An input for a custom JSON handler. Supply a schema function or a Form
+/// directly to Route::post, Route::patch or Route::put_replace. With a form,
+/// Context::input receives the cleaned values that passed the form's rules.
+pub struct JsonInput(pub(super) JsonBody);
+
+impl From<crate::Form> for JsonInput {
+    fn from(form: crate::Form) -> Self {
+        Self(JsonBody::Form {
+            form,
+            document: Value::Null,
+        })
+    }
+}
+
+impl<F: FnOnce() -> Value> From<F> for JsonInput {
+    fn from(generate: F) -> Self {
+        Self(JsonBody::declared(generate))
+    }
+}
+
 pub(crate) enum JsonBody {
-    Form(Value),
+    Form {
+        form: crate::Form,
+        document: Value,
+    },
     Declared {
         document: Value,
         validator: Option<Box<Validator>>,
@@ -28,7 +50,7 @@ pub(crate) enum JsonBody {
 }
 
 impl JsonBody {
-    pub(super) fn declared(generate: SchemaFn) -> Self {
+    pub(super) fn declared(generate: impl FnOnce() -> Value) -> Self {
         Self::Declared {
             document: generate(),
             validator: None,
@@ -37,25 +59,29 @@ impl JsonBody {
 
     pub(crate) fn document(&self) -> &Value {
         match self {
-            Self::Form(document) | Self::Declared { document, .. } => document,
+            Self::Form { document, .. } | Self::Declared { document, .. } => document,
         }
     }
 
     fn compile(&mut self, name: &str, direction: &str) -> Result<()> {
-        if let Self::Declared {
-            document,
-            validator,
-        } = self
-        {
-            let compiled = jsonschema::draft202012::options()
-                .with_retriever(LocalOnly)
-                .should_validate_formats(false)
-                .build(document)
-                .map_err(|e| Error::Schema(format!(
-                    "{name}: invalid {direction} JSON schema at {}. Check the declared constraints and local references",
-                    e.instance_path()
-                )))?;
-            *validator = Some(Box::new(compiled));
+        match self {
+            Self::Form { form, document } => *document = form.schema()?,
+            Self::Declared {
+                document,
+                validator,
+            } => {
+                let compiled = jsonschema::draft202012::options()
+                    .with_retriever(LocalOnly)
+                    .should_validate_formats(false)
+                    .build(document)
+                    .map_err(|e| {
+                        let path = e.instance_path();
+                        Error::Schema(format!(
+                            "{name}: invalid {direction} JSON schema at {path}. Check the constraints and local references"
+                        ))
+                    })?;
+                *validator = Some(Box::new(compiled));
+            }
         }
         Ok(())
     }
@@ -85,7 +111,7 @@ fn invalid_input(error: jsonschema::ValidationError<'_>) -> Error {
             "unknown_field"
         }
         Kind::Type { .. } => "invalid_type",
-        Kind::MinLength { limit: 1 } => "required",
+        Kind::MinLength { limit: 1 } => "blank",
         Kind::MaxLength { limit } => {
             params = json!({"max":limit});
             "too_long"
@@ -188,10 +214,16 @@ impl Contract {
     }
 
     pub(crate) fn bind_input(&self, values: &mut Fields) -> Result<()> {
-        let Some(JsonBody::Declared { validator, .. }) = &self.input else {
-            return Ok(());
+        let validator = match &self.input {
+            None => return Ok(()),
+            Some(JsonBody::Form { form, .. }) => {
+                *values = form.bind(values, false)?.0;
+                return Ok(());
+            }
+            Some(JsonBody::Declared { validator, .. }) => {
+                validator.as_ref().ok_or(Error::Internal)?
+            }
         };
-        let validator = validator.as_ref().ok_or(Error::Internal)?;
         let document = Value::Object(std::mem::take(values));
         validator.validate(&document).map_err(invalid_input)?;
         if let Value::Object(fields) = document {

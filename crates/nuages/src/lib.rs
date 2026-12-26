@@ -36,7 +36,7 @@ pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};
 #[cfg(feature = "i18n")]
 pub use i18n::{Locale, Localizer};
-pub use route::FormView;
+pub use route::{FormView, JsonInput};
 mod app;
 #[cfg(feature = "files")]
 mod attachments;
