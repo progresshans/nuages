@@ -69,7 +69,7 @@ pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Respo
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
-        Assignment, Backfill, BackfillPlan, BackfillStatus, BackfillStep, Change, Column,
+        Assignment, Average, Backfill, BackfillPlan, BackfillStatus, BackfillStep, Change, Column,
         ColumnChange, Compare, CursorKey, CursorPage, Entity, Field, Filter, Key, Kind,
         MigrationChange, MigrationPreview, Migrations, Model, ObjectId, Order, Page, Query, Ranked,
         Ranking, ReadSchema, RecordKey, Ref, Revision, SqlPreview, Transaction, Upgrade, UuidKey,

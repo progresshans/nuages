@@ -1,6 +1,8 @@
 //! All sales and talks have their own visibility and team boundaries.
 use nuages::prelude::*;
 
+mod aggregates;
+
 #[derive(Model)]
 #[model(name = "reports.Team", table = "report_team")]
 struct Team {
@@ -272,6 +274,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         .await?,
         (3, 2, Some(4), Some(14))
     );
+    aggregates::exercise(&mut tx, &visible, &events, jazz, blues).await?;
     let by_rating = tx
         .grouped(visible.group_by(Talk::RATING), Talk::ID.count())
         .await?;
@@ -307,13 +310,25 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     assert_eq!(tx.aggregate(&visible, totals).await?, (0, None, None));
     let third = tx.insert(event("Other")).await?.id;
     tx.insert_many(vec![
-        add(third, "A", "9999999999.99", None, true)?,
-        add(third, "B", "0.01", None, true)?,
+        add(third, "A", "9999999999.99", Some(-1), true)?,
+        add(third, "B", "0.01", Some(-2), true)?,
     ])
     .await?;
     assert!(matches!(
         tx.aggregate(&visible, Talk::PRICE.sum()).await,
         Err(Error::Constraint)
     ));
+    // The mean can fit the declared type even when the sum does not.
+    let (price, rating) = tx
+        .aggregate(&visible, (Talk::PRICE.avg(), Talk::RATING.avg()))
+        .await?;
+    assert_eq!(
+        price
+            .unwrap()
+            .decimal::<12, 2>(Rounding::Exact)?
+            .to_string(),
+        "5000000000.00"
+    );
+    assert_eq!(rating.unwrap().integer(Rounding::HalfEven)?, -2);
     tx.rollback().await
 }
