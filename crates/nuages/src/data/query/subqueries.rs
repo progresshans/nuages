@@ -43,8 +43,8 @@ enum LinkKind {
         forward: bool,
     },
     Select {
-        pairs: Vec<Pair>,
-        member: Option<Pair>,
+        pairs: Arc<Vec<Pair>>,
+        member: Option<Box<Pair>>,
     },
 }
 
@@ -152,7 +152,9 @@ impl<M> Filter<M> {
 #[must_use]
 pub struct Subquery<'q, P, C> {
     query: &'q Query<C>,
-    pairs: Vec<Pair>,
+    // Reusing a correlated selection for several filters or annotations
+    // must not copy each comparison. Only a new branch mutates the list.
+    pairs: Arc<Vec<Pair>>,
     parent: Marker<P>,
 }
 
@@ -171,7 +173,7 @@ impl<C: Model> Query<C> {
     pub fn subquery<P: Model>(&self) -> Subquery<'_, P, C> {
         Subquery {
             query: self,
-            pairs: Vec::new(),
+            pairs: Arc::default(),
             parent: PhantomData,
         }
     }
@@ -180,7 +182,7 @@ impl<C: Model> Query<C> {
 impl<'q, P: Model, C: Model> Subquery<'q, P, C> {
     /// Require an inner foreign key to reference the outer row.
     pub fn related(mut self, via: Column<C, impl Relation<P> + Store + 'static>) -> Result<Self> {
-        self.pairs.push(Pair {
+        Arc::make_mut(&mut self.pairs).push(Pair {
             inner: relations::reference::<C, P>(via)?,
             op: Compare::Eq,
             outer: relations::selected(Column::<P, P::Id>::__new(P::field("id")?))?,
@@ -196,7 +198,7 @@ impl<'q, P: Model, C: Model> Subquery<'q, P, C> {
         op: Compare,
         outer: Column<P, T>,
     ) -> Result<Self> {
-        self.pairs.push(Pair::new(inner, op, outer)?);
+        Arc::make_mut(&mut self.pairs).push(Pair::new(inner, op, outer)?);
         Ok(self)
     }
 
@@ -207,7 +209,7 @@ impl<'q, P: Model, C: Model> Subquery<'q, P, C> {
             link: Link {
                 kind: LinkKind::Select {
                     pairs: self.pairs.clone(),
-                    member,
+                    member: member.map(Box::new),
                 },
                 read: change::readable::<C>,
             },
@@ -251,9 +253,6 @@ impl<'q, P: Model, C: Model> Subquery<'q, P, C> {
         &self,
         value: ValueExpr<C, T>,
     ) -> Result<ScalarSubquery<'q, P, C, T>> {
-        if T::NULLABLE {
-            return Err(Error::Invalid("use first_optional or first_optional_expr"));
-        }
         self.scalar(value.node)
     }
 
@@ -265,6 +264,11 @@ impl<'q, P: Model, C: Model> Subquery<'q, P, C> {
     }
 
     fn scalar<T: Store>(&self, node: Node) -> Result<ScalarSubquery<'q, P, C, T>> {
+        // Both constructors produce Option<T>. The unwrapped type must be
+        // non-nullable, including when the source is an optional literal.
+        if T::NULLABLE {
+            return Err(Error::Invalid("expected a non-null scalar output"));
+        }
         node.visit_local(&mut change::readable::<C>)?;
         for order in &self.query.order {
             change::readable::<C>(order.field())?;

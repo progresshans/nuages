@@ -89,6 +89,10 @@ pub(super) async fn reads(
     assert!(matches!(any.first(Talk::COST), Err(Error::Forbidden)));
     assert!(matches!(any.first(Talk::RATING), Err(Error::Invalid(_))));
     assert!(matches!(
+        any.first_optional_expr(ValueExpr::literal(Some(None::<i64>))),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
         Talk::query()
             .desc(|t| t.cost)
             .subquery::<Event>()
