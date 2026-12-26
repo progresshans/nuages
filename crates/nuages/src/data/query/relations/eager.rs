@@ -1,8 +1,8 @@
 //! A page joins only to-one relations. Collections are attached after the
 //! parent slice has been chosen and before the caller releases the transaction.
 use super::{
-    Column, Field, Model, Page, Projection, Query, Relation, Row, Selection, Sql, Store,
-    Transaction, db, ident, page, reference, registered, select, selected,
+    Column, Field, Model, Page, Projection, Query, Relation, Row, Selection, SortDirection, Sql,
+    Store, Transaction, db, ident, page, reference, registered, select, selected,
 };
 use crate::{Error, Result};
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ pub struct JoinedQuery<'q, M, V> {
     source: &'q Query<M>,
     columns: String,
     joins: Vec<Box<AddJoin<'q>>>,
-    order: Vec<(usize, &'static Field, bool)>,
+    order: Vec<(usize, &'static Field, SortDirection)>,
     decode: Box<Read<V>>,
 }
 
@@ -123,7 +123,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
                 if !T::COLUMNS.contains(&field.column) {
                     return Err(Error::Forbidden);
                 }
-                self.order.push((level, field, term.descending()));
+                self.order.push((level, field, term.direction()));
                 if field.kind.is_key() {
                     break;
                 }

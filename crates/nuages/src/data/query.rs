@@ -57,10 +57,10 @@ impl<M, T> Column<M, T> {
         self.0
     }
     pub fn asc(self) -> Order<M> {
-        Order(self.0, false, PhantomData)
+        Order(self.0, SortDirection::ASC, PhantomData)
     }
     pub fn desc(self) -> Order<M> {
-        Order(self.0, true, PhantomData)
+        Order(self.0, SortDirection::DESC, PhantomData)
     }
 }
 
@@ -173,7 +173,62 @@ impl<M: Model> Assignment<M> {
     }
 }
 
-pub struct Order<M>(&'static Field, bool, Marker<M>);
+#[derive(Clone, Copy)]
+struct SortDirection {
+    descending: bool,
+    nulls_first: bool,
+}
+
+impl SortDirection {
+    const ASC: Self = Self {
+        descending: false,
+        nulls_first: false,
+    };
+    const DESC: Self = Self {
+        descending: true,
+        nulls_first: false,
+    };
+
+    /// The MySQL discriminator repeats the expression, including its binds.
+    /// Use the same writer for columns, projection aliases and aggregate terms.
+    fn write(
+        self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        nullable: bool,
+        value: impl Fn(&mut Sql) -> Result<()>,
+    ) -> Result<()> {
+        if nullable && dialect == Dialect::MySql {
+            sql.push("CASE WHEN ");
+            value(sql)?;
+            sql.push(if self.nulls_first {
+                " IS NULL THEN 0 ELSE 1 END, "
+            } else {
+                " IS NULL THEN 1 ELSE 0 END, "
+            });
+        }
+        value(sql)?;
+        sql.push(if self.descending { " DESC" } else { " ASC" });
+        if nullable && dialect != Dialect::MySql {
+            sql.push(if self.nulls_first {
+                " NULLS FIRST"
+            } else {
+                " NULLS LAST"
+            });
+        }
+        Ok(())
+    }
+
+    fn column(self, sql: &mut Sql, dialect: Dialect, column: &str, nullable: bool) -> Result<()> {
+        self.write(sql, dialect, nullable, |sql| {
+            sql.push(column);
+            Ok(())
+        })
+    }
+}
+
+/// One ordered column. Both ascending and descending orders default to NULL last.
+pub struct Order<M>(&'static Field, SortDirection, Marker<M>);
 
 impl<M> Copy for Order<M> {}
 impl<M> Clone for Order<M> {
@@ -182,16 +237,36 @@ impl<M> Clone for Order<M> {
     }
 }
 impl<M> Order<M> {
+    fn direction(self) -> SortDirection {
+        self.1
+    }
     pub fn field(self) -> &'static Field {
         self.0
     }
     pub fn descending(self) -> bool {
-        self.1
+        self.1.descending
+    }
+    /// Place NULL before non-NULL values, including missing joined rows.
+    #[must_use]
+    pub fn nulls_first(mut self) -> Self {
+        self.1.nulls_first = true;
+        self
+    }
+    /// Place NULL after non-NULL values, regardless of direction.
+    #[must_use]
+    pub fn nulls_last(mut self) -> Self {
+        self.1.nulls_first = false;
+        self
     }
 }
 impl<M: Model> Order<M> {
     pub fn new(field: &Field, descending: bool) -> Result<Self> {
-        Ok(Self(registered::<M>(field)?, descending, PhantomData))
+        let direction = if descending {
+            SortDirection::DESC
+        } else {
+            SortDirection::ASC
+        };
+        Ok(Self(registered::<M>(field)?, direction, PhantomData))
     }
 }
 
@@ -518,11 +593,11 @@ impl<M: Model> Query<M> {
         level: usize,
         more: bool,
     ) -> Result<bool> {
-        for (i, Order(field, desc, _)) in self.order.iter().enumerate() {
+        for (i, Order(field, direction, _)) in self.order.iter().enumerate() {
             if i > 0 {
                 sql.push(", ");
             }
-            order_term(sql, dialect, level, field, *desc, field.nullable)?;
+            order_term(sql, dialect, level, field, *direction, field.nullable)?;
             if field.kind.is_key() {
                 return Ok(true);
             }
@@ -574,25 +649,14 @@ fn order_term(
     dialect: Dialect,
     level: usize,
     field: &Field,
-    desc: bool,
+    direction: SortDirection,
     nullable: bool,
 ) -> Result<()> {
     if field.kind == Kind::Document {
         return Err(Error::Invalid("JSON document ordering"));
     }
     let column = format!("q{level}.{}", ident(field.column));
-    order_value(sql, dialect, &column, desc, nullable);
-    Ok(())
-}
-
-fn order_value(sql: &mut Sql, dialect: Dialect, column: &str, desc: bool, nullable: bool) {
-    if nullable && dialect == Dialect::MySql {
-        sql.push(format!("CASE WHEN {column} IS NULL THEN 1 ELSE 0 END, "));
-    }
-    sql.push(column).push(if desc { " DESC" } else { " ASC" });
-    if nullable && dialect != Dialect::MySql {
-        sql.push(" NULLS LAST");
-    }
+    direction.column(sql, dialect, &column, nullable)
 }
 
 pub(super) fn ident(name: &str) -> String {

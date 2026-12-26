@@ -1,6 +1,6 @@
 //! Typed result columns. A distinct page cannot include an implicit row ID:
 //! it would turn every distinct tuple back into a set of individual rows.
-use super::super::{Marker, Order, ValueExpr, order_value};
+use super::super::{Marker, Order, ValueExpr};
 use super::*;
 use std::marker::PhantomData;
 
@@ -59,29 +59,29 @@ impl Outputs {
     fn order<M: Model>(&mut self, query: &Query<M>, options: &Options<M>) -> Result<()> {
         let mut terms = Vec::new();
         let mut seen = vec![false; self.names.len()];
-        let mut add = |index: usize, desc| {
+        let mut add = |index: usize, direction| {
             if !seen[index] {
-                terms.push((index, desc));
+                terms.push((index, direction));
                 seen[index] = true;
             }
         };
         for order in &options.order {
-            add(self.position(&order.key)?, order.desc);
+            add(self.position(&order.key)?, order.direction);
         }
         if options.distinct {
             for term in &query.order {
                 add(
                     self.position(&SortKey::Column(term.field()))?,
-                    term.descending(),
+                    term.direction(),
                 );
             }
             for i in 0..self.names.len() {
-                add(i, false);
+                add(i, SortDirection::ASC);
             }
         }
         self.sql.push(" ORDER BY ");
         let mut separated = false;
-        for (index, desc) in terms {
+        for (index, direction) in terms {
             if separated {
                 self.sql.push(", ");
             }
@@ -91,7 +91,7 @@ impl Outputs {
                 return Err(Error::Invalid("JSON document ordering"));
             }
             let column = ident(&self.names[index]);
-            order_value(&mut self.sql, self.dialect, &column, desc, slot.nullable);
+            direction.column(&mut self.sql, self.dialect, &column, slot.nullable)?;
         }
         if !options.distinct {
             if separated {
@@ -217,18 +217,28 @@ pub(in crate::data::query) fn group_keys<M: Model, K: Projected<M>>(
 /// An explicit order over a selected column or a named result.
 pub struct ProjectionOrder<M> {
     key: SortKey,
-    desc: bool,
+    pub(in crate::data::query) direction: SortDirection,
     marker: Marker<M>,
 }
 
 impl<M> ProjectionOrder<M> {
-    pub(in crate::data::query) fn group_position(
-        &self,
-        keys: &[GroupKey],
-    ) -> Result<(usize, bool)> {
+    /// Place NULL before all non-NULL results.
+    #[must_use]
+    pub fn nulls_first(mut self) -> Self {
+        self.direction.nulls_first = true;
+        self
+    }
+
+    /// Restore the default placement after all non-NULL results.
+    #[must_use]
+    pub fn nulls_last(mut self) -> Self {
+        self.direction.nulls_first = false;
+        self
+    }
+
+    pub(in crate::data::query) fn group_position(&self, keys: &[GroupKey]) -> Result<usize> {
         keys.iter()
             .position(|key| self.key.matches(key.field, &key.alias))
-            .map(|index| (index, self.desc))
             .ok_or(Error::Invalid("order by a selected group key"))
     }
 }
@@ -237,7 +247,7 @@ impl<M> From<Order<M>> for ProjectionOrder<M> {
     fn from(value: Order<M>) -> Self {
         Self {
             key: SortKey::Column(value.field()),
-            desc: value.descending(),
+            direction: value.direction(),
             marker: PhantomData,
         }
     }
@@ -246,14 +256,14 @@ impl<M, T> ValueExpr<M, T> {
     pub fn asc(&self) -> ProjectionOrder<M> {
         ProjectionOrder {
             key: SortKey::Name(self.alias),
-            desc: false,
+            direction: SortDirection::ASC,
             marker: PhantomData,
         }
     }
     pub fn desc(&self) -> ProjectionOrder<M> {
         ProjectionOrder {
             key: SortKey::Name(self.alias),
-            desc: true,
+            direction: SortDirection::DESC,
             marker: PhantomData,
         }
     }

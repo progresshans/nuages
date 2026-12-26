@@ -1,7 +1,8 @@
 //! Forward-only keyset pagination. A cursor captures the last sort tuple,
 //! not the whole result set or a connection. Every call reapplies the query.
 use super::{
-    Field, Json, Kind, Model, Query, Scalar, Sql, bind, decode_window, ident, registered, scalar,
+    Field, Json, Kind, Model, Query, Scalar, SortDirection, Sql, bind, decode_window, ident,
+    registered, scalar,
 };
 use crate::{Error, Result, data::Transaction};
 use hmac::{Hmac, KeyInit, Mac};
@@ -33,19 +34,19 @@ pub struct CursorPage<M> {
 }
 type Signer = Hmac<Sha256>;
 const INVALID: Error = Error::Invalid("cursor");
-type Sort = (&'static Field, bool);
+type Sort = (&'static Field, SortDirection);
 
 fn order<M: Model>(query: &Query<M>) -> Result<Vec<Sort>> {
     let mut fields = Vec::new();
     for sort in &query.order {
         let field = registered::<M>(sort.field())?;
-        fields.push((field, sort.descending()));
+        fields.push((field, sort.direction()));
         if field.kind.is_key() {
             break;
         }
     }
     if fields.last().is_none_or(|(f, _)| !f.kind.is_key()) {
-        fields.push((M::field("id")?, false));
+        fields.push((M::field("id")?, SortDirection::ASC));
     }
     if fields
         .iter()
@@ -66,9 +67,27 @@ fn signer<M: Model>(
     mac.update(b"nuages/page/v1");
     mac.update(&sql.bound_digest()?);
     let organization = query.organization.map(|scope| (scope.table, scope.key));
+    // Keep the v1 tuple for existing NULL-last cursors. Bind the placement
+    // for each NULL-first term alongside its field and direction.
+    #[derive(serde::Serialize)]
+    struct SortKey(
+        &'static str,
+        Kind,
+        bool,
+        bool,
+        #[serde(skip_serializing_if = "Option::is_none")] Option<&'static str>,
+    );
     let sort = fields
         .iter()
-        .map(|(f, d)| (f.column, f.kind, f.nullable, d))
+        .map(|(f, d)| {
+            SortKey(
+                f.column,
+                f.kind,
+                f.nullable,
+                d.descending,
+                d.nulls_first.then_some("first"),
+            )
+        })
         .collect::<Vec<_>>();
     mac.update(&Sha256::digest(serde_json::to_vec(&(
         M::NAME,
@@ -107,22 +126,26 @@ fn decode(mut mac: Signer, fields: &[Sort], token: &str) -> Result<Vec<Scalar>> 
 }
 
 // Lexicographic comparison, using a linear number of bind parameters.
-// NULL sorts last in both directions and compares equal only to NULL here.
+// Each term's NULL placement is independent of ascending/descending direction.
 fn seek(sql: &mut Sql, fields: &[Sort], values: &[Scalar]) -> Result<()> {
     let mut close = 0;
-    for (i, ((field, desc), value)) in fields.iter().zip(values).enumerate() {
+    for (i, ((field, direction), value)) in fields.iter().zip(values).enumerate() {
         let column = format!("q0.{}", ident(field.column));
         sql.push("(");
         close += 1;
         if matches!(value, Scalar::Null) {
-            // Only a later term can move beyond a NULL sort key. The last
-            // key is always a non-null primary key.
+            // From a NULL-first position, every non-NULL value follows.
+            // Equal NULLs use the remaining terms, ending with a non-NULL key.
+            if direction.nulls_first {
+                sql.push(&column).push(" IS NOT NULL OR ");
+            }
             sql.push(column).push(" IS NULL AND ");
         } else {
-            if field.nullable {
+            if field.nullable && !direction.nulls_first {
                 sql.push(&column).push(" IS NULL OR ");
             }
-            sql.push(&column).push(if *desc { " < " } else { " > " });
+            sql.push(&column)
+                .push(if direction.descending { " < " } else { " > " });
             bind(sql, field, value)?;
             if i + 1 < fields.len() {
                 sql.push(" OR ").push(column).push(" = ");

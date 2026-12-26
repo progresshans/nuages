@@ -2,7 +2,7 @@
 //! HAVING; neither an input order nor a client-side sort can truncate a group.
 use super::super::{
     Column, Compare, Dialect, Model, Order, Ordered, Page, Projected, ProjectionOrder, Query, Row,
-    Scalar, Sql, Store, bind_value, db, decode_page, ident, order_value, paging, relations,
+    Scalar, SortDirection, Sql, Store, bind_value, db, decode_page, ident, paging, relations,
     relations::GroupKey,
 };
 use super::{
@@ -85,8 +85,30 @@ impl<M: Model> Having<M> {
 /// textual representation used to decode a wide integer sum.
 pub struct MeasureOrder<M>(Sort<M>);
 enum Sort<M> {
-    Metric(Term<M>, bool),
+    Metric(Term<M>, SortDirection),
     Key(ProjectionOrder<M>),
+}
+impl<M> MeasureOrder<M> {
+    fn direction(&mut self) -> &mut SortDirection {
+        match &mut self.0 {
+            Sort::Metric(_, direction) => direction,
+            Sort::Key(order) => &mut order.direction,
+        }
+    }
+
+    /// Place NULL groups or metric values before non-NULL results.
+    #[must_use]
+    pub fn nulls_first(mut self) -> Self {
+        self.direction().nulls_first = true;
+        self
+    }
+
+    /// Restore the default placement after all non-NULL results.
+    #[must_use]
+    pub fn nulls_last(mut self) -> Self {
+        self.direction().nulls_first = false;
+        self
+    }
 }
 impl<M> From<ProjectionOrder<M>> for MeasureOrder<M> {
     fn from(order: ProjectionOrder<M>) -> Self {
@@ -122,10 +144,10 @@ impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, T, I> {
         self.compare(Compare::Ne, value)
     }
     pub fn asc(&self) -> MeasureOrder<M> {
-        MeasureOrder(Sort::Metric(self.term(), false))
+        MeasureOrder(Sort::Metric(self.term(), SortDirection::ASC))
     }
     pub fn desc(&self) -> MeasureOrder<M> {
-        MeasureOrder(Sort::Metric(self.term(), true))
+        MeasureOrder(Sort::Metric(self.term(), SortDirection::DESC))
     }
 }
 impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, Option<T>, I> {
@@ -167,7 +189,7 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         self
     }
 
-    /// Order by a metric or selected key, with NULL last. Any remaining
+    /// Order by a metric or selected key, with NULL last by default. Any remaining
     /// group keys are final tie-breakers in projection order.
     pub fn order_by(mut self, order: impl Into<MeasureOrder<M>>) -> Self {
         self.order.push(order.into());
@@ -182,6 +204,7 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
 
     /// Take at most `limit` groups for each value of a selected group key.
     /// The output is ordered by partition, then by the stable group order.
+    /// An explicit order on the partition key controls its outer order.
     pub fn top_per<T: Store + 'static>(mut self, key: Column<M, T>, limit: u32) -> Self {
         self.partition = Some((
             AggregateColumn {
@@ -193,35 +216,38 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         self
     }
 
-    fn order(&self, sql: &mut Sql, dialect: Dialect, keys: &[GroupKey]) -> Result<()> {
+    fn order(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        keys: &[GroupKey],
+        partition: Option<&GroupKey>,
+    ) -> Result<SortDirection> {
         sql.push(" ORDER BY ");
+        let mut outer = SortDirection::ASC;
         let mut ordered = vec![false; keys.len()];
         let mut separator = "";
         for MeasureOrder(item) in &self.order {
             match item {
                 Sort::Key(order) => {
-                    let (index, desc) = order.group_position(keys)?;
+                    let index = order.group_position(keys)?;
                     if ordered[index] {
                         continue;
                     }
                     ordered[index] = true;
                     let key = &keys[index];
                     sql.push(separator);
-                    order_value(sql, dialect, &key.reference, desc, key.nullable);
+                    order
+                        .direction
+                        .column(sql, dialect, &key.reference, key.nullable)?;
+                    if partition.is_some_and(|p| p.alias == key.alias) {
+                        outer = order.direction;
+                    }
                 }
-                Sort::Metric(term, descending) => {
+                Sort::Metric(term, direction) => {
                     sql.push(separator);
                     let nullable = term.spec.op != Reduction::Count;
-                    if dialect == Dialect::MySql && nullable {
-                        sql.push("CASE WHEN ");
-                        term.value(sql, 0, dialect)?;
-                        sql.push(" IS NULL THEN 1 ELSE 0 END, ");
-                    }
-                    term.value(sql, 0, dialect)?;
-                    sql.push(if *descending { " DESC" } else { " ASC" });
-                    if dialect != Dialect::MySql && nullable {
-                        sql.push(" NULLS LAST");
-                    }
+                    direction.write(sql, dialect, nullable, |sql| term.value(sql, 0, dialect))?;
                 }
             }
             separator = ", ";
@@ -229,11 +255,11 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         for (key, used) in keys.iter().zip(ordered) {
             if !used {
                 sql.push(separator);
-                order_value(sql, dialect, &key.reference, false, key.nullable);
+                SortDirection::ASC.column(sql, dialect, &key.reference, key.nullable)?;
                 separator = ", ";
             }
         }
-        Ok(())
+        Ok(outer)
     }
 
     fn compile<A: Measures<M>>(
@@ -301,10 +327,11 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
             dialect,
             keys.iter().map(|k| k.alias.to_ascii_lowercase()),
         )?;
+        let mut outer = SortDirection::ASC;
         if let Some((key, _)) = partition {
             sql.push(", ROW_NUMBER() OVER (PARTITION BY ")
                 .push(&key.reference);
-            self.order(&mut sql, dialect, &keys)?;
+            outer = self.order(&mut sql, dialect, &keys, Some(key))?;
             sql.push(") AS \"$position\"");
         }
         if computed {
@@ -327,12 +354,10 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
             sql.push(") AS ranked WHERE \"$position\" <= ")
                 .push_bind(i64::from(count))
                 .push(" ORDER BY ");
-            if key.nullable {
-                sql.push(format!("CASE WHEN {alias} IS NULL THEN 1 ELSE 0 END, "));
-            }
-            sql.push(alias).push(", \"$position\"");
+            outer.column(&mut sql, dialect, &alias, key.nullable)?;
+            sql.push(", \"$position\"");
         } else {
-            self.order(&mut sql, dialect, &keys)?;
+            self.order(&mut sql, dialect, &keys, None)?;
         }
         match window {
             Some((limit, offset)) => {
