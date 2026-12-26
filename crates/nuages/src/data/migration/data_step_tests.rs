@@ -265,3 +265,12 @@ async fn apply_rollback_revert_and_replay_on_an_older_snapshot() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "sqlite")]
+mod references;
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_rebuild_keeps_immediate_reference_checks() -> Result<()> {
+    references::compare_replays().await
+}
