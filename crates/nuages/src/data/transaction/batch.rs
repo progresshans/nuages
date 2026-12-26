@@ -30,7 +30,9 @@ impl Transaction {
     }
 
     /// Delete distinct (key, expected revision) pairs under the same conditions
-    /// as [Self::delete]. The returned count includes only the requested rows.
+    /// as [Self::delete]. All keys must match before the first deletion. The
+    /// count includes each requested row once, even when a cascade deletes
+    /// it, and excludes any additional rows deleted by foreign key actions.
     /// Foreign keys still enforce Restrict, Cascade and SetNull. Missing rows,
     /// stale revisions and failed constraints prevent a partial commit.
     pub async fn delete_many<M: Model>(

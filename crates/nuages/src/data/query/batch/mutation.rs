@@ -21,11 +21,11 @@ impl<M: Model> Query<M> {
         conn: &mut Conn,
         keys: &[ObjectId],
         mut expected: impl Iterator<Item = Option<Revision>> + Send,
+        freeze: bool,
     ) -> Result<Cow<'_, Self>> {
         if keys.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(Error::Invalid("duplicate mutation key"));
         }
-        let freeze = !self.all_relations(|_, table| table != M::TABLE);
         if let Some(field) = version::<M>() {
             let versions = expected
                 .map(|v| v.ok_or(Error::Invalid("version")))
@@ -85,8 +85,9 @@ impl<M: Model> Query<M> {
         }
         rows.sort_unstable_by_key(|r| r.0.object_id());
         let keys = rows.iter().map(|r| r.0.object_id()).collect::<Vec<_>>();
+        let freeze = !self.all_relations(|_, table| table != M::TABLE);
         let target = self
-            .batch_target(conn, &keys, rows.iter().map(|r| r.1))
+            .batch_target(conn, &keys, rows.iter().map(|r| r.1), freeze)
             .await?;
         let dialect = conn.dialect();
         let mut offset = 0;
@@ -179,8 +180,11 @@ impl<M: Model> Query<M> {
         let mut sorted = keys.to_vec();
         sorted.sort_unstable_by_key(|r| r.0.object_id());
         let ids = sorted.iter().map(|r| r.0.object_id()).collect::<Vec<_>>();
+        // A cascade can remove later keys and SET NULL can change the
+        // original filter. Lock and check *every* requested row before the
+        // first DELETE, then keep only its key and mandatory scope.
         let target = self
-            .batch_target(conn, &ids, sorted.iter().map(|r| r.1))
+            .batch_target(conn, &ids, sorted.iter().map(|r| r.1), true)
             .await?;
         let mut remaining = ids.as_slice();
         while !remaining.is_empty() {
@@ -188,8 +192,20 @@ impl<M: Model> Query<M> {
             let width = batch_width(conn.dialect(), sql.bind_count())?.min(remaining.len());
             let (batch, rest) = remaining.split_at(width);
             restrict_keys(&mut sql, "id", batch);
-            if sql.execute(&mut *conn).await?.rows_affected() != width as u64 {
-                return Err(Error::NotFound);
+            let direct = sql.execute(&mut *conn).await?.rows_affected();
+            if direct > width as u64 {
+                return Err(Error::Storage);
+            }
+            if direct < width as u64 {
+                // Drivers can omit rows removed by FK actions in this or
+                // an earlier chunk. Only accept a short count if none of
+                // the previously locked keys remain.
+                let mut check = target.select(conn.dialect(), "SELECT 1")?;
+                restrict_keys(&mut check, "id", batch);
+                check.push(" LIMIT 1");
+                if check.fetch_optional(&mut *conn).await?.is_some() {
+                    return Err(Error::Storage);
+                }
             }
             remaining = rest;
         }

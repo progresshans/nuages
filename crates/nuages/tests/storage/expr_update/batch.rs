@@ -9,6 +9,8 @@ struct Count {
     id: Key<Self>,
     stock: i64,
     note: Option<String>,
+    #[column(on_delete=Cascade)]
+    parent: Option<Ref<Self>>,
     version: Revision,
 }
 
@@ -18,6 +20,8 @@ struct Sheet {
     id: Key<Self>,
     #[column(on_delete=Cascade)]
     count: Ref<Count>,
+    #[column(on_delete=Cascade)]
+    parent: Option<Ref<Self>>,
 }
 
 #[derive(Model)]
@@ -216,7 +220,8 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     );
     assert_eq!(tx.delete_many(&Event::query(), &[]).await?, 0);
     tx.rollback().await?;
-    self_reference(app).await
+    self_reference(app).await?;
+    cascading_delete(app).await
 }
 
 // Changing the active flag on an earlier child must not hide its parent
@@ -256,5 +261,63 @@ async fn self_reference(app: &Application) -> Result<()> {
         322
     );
     assert!(!tx.get(&Folder::query(), parent).await?.active);
+    tx.rollback().await
+}
+
+// A row removed by a foreign key action may not be counted by DELETE.
+// Validate the requested IDs and versions first, even across SQL batches.
+async fn cascading_delete(app: &Application) -> Result<()> {
+    let mut tx = app.transaction().await?;
+    let parent = tx.insert(vec![Count::STOCK.set(5)]).await?.id;
+    let child = tx
+        .insert(vec![
+            Count::STOCK.set(2),
+            Count::PARENT.set(Some(Ref::new(parent))),
+        ])
+        .await?
+        .id;
+    let v1 = Some(Revision::INITIAL);
+    let both = [(parent, v1), (child, v1)];
+    let counts = Count::filter(|c| c.id.is_in([parent, child]));
+    let stale = [(parent, v1), (child, Some(Revision::new(2)?))];
+    assert!(matches!(
+        tx.savepoint(async |t| t.delete_many(&counts, &stale).await)
+            .await,
+        Err(Error::StaleVersion)
+    ));
+    assert_eq!(tx.count(&counts).await?, 2);
+
+    // Select a parent, independent rows, and then its child in a later
+    // chunk. Its grandchild is not requested and must not inflate the count.
+    let sheet = || vec![Sheet::COUNT.set(Ref::new(parent))];
+    let root = tx.insert(sheet()).await?.id;
+    tx.insert_many((0..899).map(|_| sheet()).collect()).await?;
+    let descendant = |id| {
+        vec![
+            Sheet::COUNT.set(Ref::new(parent)),
+            Sheet::PARENT.set(Some(Ref::new(id))),
+        ]
+    };
+    let leaf = tx.insert(descendant(root)).await?.id;
+    let sheets = Sheet::filter(|s| s.count.belongs_to(parent));
+    let keys = tx
+        .keys(&sheets)
+        .await?
+        .into_iter()
+        .map(|id| (id, None))
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 901);
+    tx.insert(descendant(leaf)).await?;
+    let hidden = sheets.refine(Sheet::ID.lt(leaf));
+    assert!(matches!(
+        tx.savepoint(async |t| t.delete_many(&hidden, &keys).await)
+            .await,
+        Err(Error::NotFound)
+    ));
+    assert_eq!(tx.count(&sheets).await?, 902);
+    assert_eq!(tx.delete_many(&sheets, &keys).await?, 901);
+    assert_eq!(tx.count(&sheets).await?, 0);
+    assert_eq!(tx.delete_many(&counts, &both).await?, 2);
+    assert_eq!(tx.count(&counts).await?, 0);
     tx.rollback().await
 }
