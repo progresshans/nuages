@@ -1,0 +1,7 @@
+engine,operation,size,n,queries_median,queries_min,queries_max,latency_median_us
+sqlite,spending_by_order,20,9,45,45,45,4490
+sqlite,spending_batched,20,9,7,7,7,2445
+pg,spending_by_order,20,9,46,46,46,9238
+pg,spending_batched,20,9,8,8,8,3818
+mysql,spending_by_order,20,9,48,48,48,9441
+mysql,spending_batched,20,9,10,10,11,4073
