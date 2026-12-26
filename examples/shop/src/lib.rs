@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod models;
 pub mod orders;
 mod routes;
+pub mod spending;
 
 use nuages::prelude::*;
 use std::time::Duration;

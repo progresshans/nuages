@@ -53,8 +53,11 @@ order = {"idempotency_key": str(uuid4()), "lines": [
     {"product_id": notebook, "quantity": "3"},
     {"product_id": pen, "quantity": "2"},
 ]}
+status, receipt = post(root + "orders/", order)
+print(status, receipt)
 print(post(root + "orders/", order))
-print(post(root + "orders/", order))
+print(get(root + "spending/"))
+print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 ```
 
 새 DB라면 노트 3권과 펜 2자루의 합계는 **16,800원**이다. 첫 요청은 201, 두 번째는 200이며 주문 ID가 같다. 노트 재고는 8개에서 5개로, 펜 재고는 12개에서 10개로 줄어든다. `seed`는 등록된 계정에 `demo` 조직의 구매 자격을 처음 부여한다. 다시 실행해도 기존 상품의 가격·재고와 이미 설정한 회원 상태·권한을 덮어쓰지 않는다.
@@ -70,6 +73,8 @@ print(post(root + "orders/", order))
 | `POST orders/with-image/` | `multipart/form-data`로 같은 JSON을 문자열 필드 `data`에, 정적 JPEG 또는 PNG 한 장을 `file`에 보낸다. |
 | `GET orders/?page=1`, `GET orders/{id}/` | 본인의 주문 목록과 상세 영수증 |
 | `GET orders/{id}/image/`, `GET orders/{id}/thumb/` | 본인 주문의 화면용 이미지와 축소본 |
+| `GET spending/?page=1` | 본인 주문의 통화별 총액과 금액 순위, 수량, 현재 상품과 확인 표시 |
+| `POST spending/acknowledge/` | 선택한 본인 지출에 확인 표시를 남기고 이번에 바뀐 주문 수를 돌려준다. |
 | `GET approvals/?page=1` | 승인 대기 건수와 주문별 금액 요약 |
 | `GET orders/{id}/approval/` | 주문 합계·통화, 승인 여부와 현재 사용자의 승인 가능 여부 |
 | `POST orders/{id}/approval/` | 앞서 본 `{"approval_version":"…"}`을 보내 주문 합계를 한 번 승인한다. |
@@ -79,6 +84,16 @@ print(post(root + "orders/", order))
 [회원 확인](src/catalog.rs)은 `cmd.membership(org, Membership::USER, Membership::ACTIVE)`로 현재 계정의 가입 행을 읽는다. GET은 `ctx.snapshot()`을 사용해 자격과 목록·관계·첨부 정보를 한 시점에서 확인한다. 쓰기는 가입 행을 잠근다. 그 잠금을 기다리던 주문은 먼저 커밋된 회원 자격 회수가 반영되면 404로 종료한다. 다른 조직의 자격은 별도로 확인한다. [두 조직의 권한·대기 중 주문 검사](tests/commerce/membership.rs)
 
 목록은 페이지마다 20건과 다음 페이지 유무를 반환한다. 상위 행을 먼저 조회한 뒤 해당 페이지의 키로 분류·태그 또는 주문 항목을 묶어 조회한다. 같은 조직 안에서 상품 코드는 고유해야 한다. 분류·태그·주문 항목의 조직 일치는 복합 외래키로도 검사한다. 색인에 쓰는 상품 코드·분류명·태그명·조직 슬러그에는 이 예제에서 128자 상한을 두었다. 전체 값을 복합 색인에 넣을 수 있도록 [모델 선언](src/models.rs)에서 조정한다.
+
+## 개인 지출 보고서
+
+기존 Shop DB는 서버를 새 버전으로 띄우기 전에 위의 `migrations make`, `migrations plan`, `migrations apply`로 `Purchase.buyer_acknowledged`를 추가한다. 기존 주문은 모두 미확인으로 시작한다. 표시를 사용해도 구매 당시의 영수증, 승인 상태, 재고와 주문 생성·승인 감사는 그대로 남는다.
+
+[지출 보고서](src/spending.rs)는 회원 자격과 본인 주문을 한 스냅샷에서 읽는다. `totals`는 페이지와 무관하게 해당 조직의 본인 주문 전체를 통화별로 집계한다. `items`는 통화 코드 순으로 묶고 각 통화 안에서 금액이 큰 주문부터 20건씩 보여 준다. 같은 금액은 같은 순위이고 주문 ID 순서로 표시한다. 예를 들어 20, 20, 10달러라면 순위는 1, 1, 3이다. 주문 금액을 먼저 집계하므로 여러 상품이 든 주문도 한 번만 더한다. 금액이나 수량의 합이 64비트 정수 범위를 넘으면 [집계 규칙](../../docs/MODELS.md#그룹-집계)에 따라 조회가 실패한다.
+
+각 주문의 `units`는 주문 당시 수량의 합이다. `products`는 다시 구매할 때 쓸 현재 상품 ID와 이름이다. 상품명이 바뀌면 보고서의 이름은 바뀌고 영수증에는 당시 이름이 유지된다. 첫 예제라면 16,800원, 5개, 상품 2종이다. 수량은 페이지에 나온 주문에만 상관 서브쿼리로 합산하고 상품은 주문 항목을 경유해 한 번에 읽는다.
+
+개인 확인은 조회와 별개다. 한 페이지에서 선택한 주문을 한 번에 처리하도록 `{"order_ids":["1","2"]}`처럼 주문 ID를 1~20개 보낸다. ID가 잘못됐거나 목록이 비었거나 20개를 넘으면 422다. 현재 회원 자격을 잠금으로 다시 확인한 뒤 해당 조직·구매자·미확인 조건으로 한 번 갱신한다. 다른 사람이나 다른 조직의 주문, 없는 ID, 이미 확인한 주문은 건너뛴다. 같은 ID를 두 번 보내도 한 번만 집계한다. 첫 응답이 `{"updated":"2"}`였다면 동일 요청을 다시 보냈을 때 `{"updated":"0"}`이다. 개인 표시에는 주문 승인 권한이 필요 없으며 별도의 승인 감사나 알림을 만들지 않는다.
 
 ## 조직별 주문 승인
 
@@ -101,3 +116,5 @@ print(post(root + "orders/", order))
 저장소 루트에서 `cargo test -p shop --test commerce`는 격리된 SQLite 파일을 사용한다. 서버 DB까지 확인할 때는 준비한 엔진을 골라 `./db verify sqlite pg mysql --shop`으로 [같은 사용자 흐름](tests/commerce/main.rs)을 실행한다. 각 실행은 별도 임시 DB를 사용한다. 시나리오에는 조직 간 참조 거부, 같은 키의 동시 재전송, 마지막 재고 경쟁, 거래 롤백과 재시작 후 영수증·첨부 조회가 포함된다.
 
 `cargo test -p shop --features html --test commerce`는 [두 조직의 승인 검사](tests/commerce/approval.rs)에 브라우저 폼을 포함한다. 한 조직에서 권한 회수 중 대기한 변경과 이전 폼이 거부된 후에도 다른 조직의 조회는 유지된다.
+
+[지출 보고서 검사](tests/commerce/spending.rs)는 두 구매자와 두 조직의 노출 범위, 통화별 순위와 일괄 확인을 다룬다. 비용까지 비교하려면 `./db verify sqlite pg mysql --shop --workload`로 같은 검사 바이너리를 사용한다. [비교 코드](tests/commerce/workload/spending.rs)는 주문 20건과 주문 항목 210건을 고정하고 주문별로 수량과 상품을 읽는 검사 전용 경로와 실제 보고서 경로를 번갈아 호출한다. 같은 계정에서 응답 전체가 같은지 매번 확인한다. 경로마다 첫 회를 제외한 9회에 대해 SQL 실행 수와 요청 시간의 중앙값을 출력한다. 측정 후 주문 한 건을 추가해 동점이 두 페이지에 걸쳐도 순위와 전체 주문 구성이 유지되는지 확인한다.

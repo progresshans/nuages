@@ -4,6 +4,7 @@ mod approvals;
 use crate::{
     catalog::{self, List, ProductView},
     orders::{self, PlaceOrder, Receipt},
+    spending,
 };
 use nuages::prelude::*;
 use schemars::{JsonSchema, generate::SchemaSettings};
@@ -72,6 +73,32 @@ pub fn register(app: App) -> App {
         .created()
         .with_image(),
     )
+    .route(
+        Route::get(
+            "shop.spending",
+            "/api/organizations/{org}/spending/",
+            schema::<spending::Report>,
+            |ctx| async move {
+                let report =
+                    spending::report(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?)
+                        .await?;
+                ctx.json(report)
+            },
+        )
+        .paged(),
+    )
+    .route(Route::post(
+        "shop.acknowledge",
+        "/api/organizations/{org}/spending/acknowledge/",
+        schema::<spending::Selection>,
+        schema::<spending::Acknowledgement>,
+        |mut ctx| async move {
+            let input = ctx.input()?;
+            let result =
+                spending::acknowledge(ctx.command().await?, ctx.path_key("org")?, input).await?;
+            ctx.json(result)
+        },
+    ))
     .route(Route::image(
         "shop.attachment",
         "/api/organizations/{org}/orders/{id}/image/",

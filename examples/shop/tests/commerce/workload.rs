@@ -1,5 +1,7 @@
 //! Run this case alone. Its process-wide counter also observes SQLx events
 //! produced by the SQLite worker thread. No SQL text or bind values are read.
+mod spending;
+
 use std::{
     collections::HashSet,
     env,
@@ -128,7 +130,7 @@ async fn list(
 #[tokio::test]
 #[ignore = "run alone with --ignored workload:: --nocapture"]
 async fn order_and_replay_by_basket_size() -> Result<()> {
-    let mut definition = shop_app::app().connections(1);
+    let mut definition = shop_app::app().route(spending::reference()).connections(1);
     let selected = env::var("NUAGES_TEST_ENGINE");
     let engine = match selected.as_deref() {
         Err(env::VarError::NotPresent) | Ok("sqlite") => "sqlite",
@@ -253,6 +255,7 @@ async fn order_and_replay_by_basket_size() -> Result<()> {
         STOCK * PRODUCTS as i64 - demand.iter().sum::<i64>()
     );
     tx.commit().await?;
+    spending::compare(&counter, engine, &mut buyer, &f, &orders).await?;
     app.close().await;
 
     for ((size, created), replayed) in [1, PRODUCTS].into_iter().zip(creates).zip(replays) {

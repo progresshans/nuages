@@ -97,7 +97,7 @@ impl PlaceOrder {
     }
 }
 
-fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
+pub(crate) fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
     Query::new(Purchase::BUYER.eq(buyer))
 }
 

@@ -6,6 +6,7 @@ mod concurrency;
 mod isolated;
 mod isolation;
 mod membership;
+mod spending;
 mod workload;
 
 use nuages::{Client, prelude::*};
@@ -113,6 +114,7 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let mut buyer = login(&reopened, "buyer", password).await?;
     saved.replay(&reopened, &fixture, &mut buyer).await?;
     approval::check(&reopened, &fixture, &mut buyer, annex, foreign, password).await?;
+    spending::check(&reopened, &fixture, &mut buyer, annex, password).await?;
     reopened.close().await;
     Ok(())
 }

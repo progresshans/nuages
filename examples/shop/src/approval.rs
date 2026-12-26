@@ -136,8 +136,8 @@ pub async fn approve(
             vec![Purchase::APPROVED_BY.set(Some(reviewer.user))],
         )
         .await?;
-    // The immutable order is created at revision 1. Approval is its only
-    // transition and records revision 2 exactly once.
+    // Order placement and approval are the two audited events. The buyer's
+    // personal spending marker changes neither event nor the approval version.
     cmd.record(id, "shop.order_approved", &["approved_by"], 2, true)
         .await?;
     reviewer.review(&saved)
