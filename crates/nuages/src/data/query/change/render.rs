@@ -78,6 +78,49 @@ impl Node {
                 });
             }
             Self::TryInteger(input) => input.try_integer(sql, dialect, level)?,
+            Self::Divide(a, operation, b) => {
+                if dialect == Dialect::MySql {
+                    // MySQL rejects nested correlated derived operands (1247),
+                    // and its signed DIV overflows even on MIN / 1. DECIMAL
+                    // holds the full dividend exactly and DIV yields a BIGINT.
+                    // Derive the remainder from the checked quotient so that
+                    // MIN % -1 also rejects the unrepresentable quotient.
+                    let remainder = matches!(operation, Division::Remainder);
+                    if remainder {
+                        sql.push("(");
+                        a.render(sql, dialect, level, Kind::Integer)?;
+                        sql.push(" - ");
+                    }
+                    sql.push("(CAST(");
+                    a.render(sql, dialect, level, Kind::Integer)?;
+                    sql.push(" AS DECIMAL(20,0)) DIV NULLIF(");
+                    b.render(sql, dialect, level, Kind::Integer)?;
+                    sql.push(", 0))");
+                    if remainder {
+                        sql.push(" * (");
+                        b.render(sql, dialect, level, Kind::Integer)?;
+                        sql.push("))");
+                    }
+                    return Ok(());
+                }
+                // SQLite promotes MIN / -1 to REAL, while PostgreSQL can
+                // return zero for MIN % -1. Check the same pair for both
+                // operations and name each input once for nested expressions.
+                sql.push(
+                    "(SELECT CASE WHEN dividend = -9223372036854775808 AND divisor = -1 THEN ",
+                );
+                overflow(sql, dialect, level);
+                sql.push(" ELSE dividend ")
+                    .push(match operation {
+                        Division::Remainder => "%",
+                        Division::Quotient => "/",
+                    })
+                    .push(" NULLIF(divisor, 0) END FROM (SELECT ");
+                a.render(sql, dialect, level, Kind::Integer)?;
+                sql.push(" AS dividend, ");
+                b.render(sql, dialect, level, Kind::Integer)?;
+                sql.push(" AS divisor) AS operands)");
+            }
             Self::Math(..) => {
                 if let Kind::Decimal { .. } = kind {
                     // A fixed-scale expression must be representable even

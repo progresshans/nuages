@@ -168,6 +168,7 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
     );
     guards(&mut tx).await?;
     conversions(&mut tx).await?;
+    integer_rates(&mut tx).await?;
     tx.rollback().await?;
     overflow(app).await
 }
@@ -271,7 +272,86 @@ async fn conversions(tx: &mut Transaction) -> Result<()> {
     Ok(())
 }
 
+async fn integer_rates(tx: &mut Transaction) -> Result<()> {
+    let cases = [
+        (-7, Some(3), Some(-2), Some(-1)),
+        (7, Some(-3), Some(-2), Some(1)),
+        (-7, Some(-3), Some(2), Some(-1)),
+        (7, Some(0), None, None),
+        (7, None, None, None),
+        (i64::MIN, Some(1), Some(i64::MIN), Some(0)),
+        (i64::MIN, Some(3), Some(i64::MIN / 3), Some(-2)),
+        (i64::MAX, Some(3), Some(i64::MAX / 3), Some(1)),
+    ];
+    tx.insert_many(
+        cases
+            .iter()
+            .map(|&(price, divisor, _, _)| line("rate", 3, price, divisor, None))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    let rows = Line::query().filter(Line::AISLE.eq("rate".into()));
+    let dividend = Line::PRICE.expr();
+    let divisor = Line::DISCOUNT.expr().null_if(0);
+    let rate = dividend
+        .clone()
+        .quotient(divisor.clone())
+        .named("unit_rate");
+    let remainder = dividend.clone().remainder(Line::DISCOUNT);
+    // Both the required and the nullable operands participate in selected
+    // arithmetic. Reconstructing MAX proves the division stayed integral.
+    let calculated = rows
+        .project((
+            rate.clone(),
+            remainder.clone(),
+            rate.clone() * divisor.clone() + remainder.clone(),
+            (dividend.clone() - remainder).quotient(Line::DISCOUNT),
+        ))
+        .page(tx, 1, 10)
+        .await?;
+    assert_eq!(
+        calculated.items,
+        cases.map(|(n, _, q, r)| (q, r, q.map(|_| n), q))
+    );
+    assert_eq!(
+        tx.count(&rows.refine(divisor.remainder(Line::UNITS).is_null()))
+            .await?,
+        2
+    );
+    assert_eq!(tx.aggregate(&rows, rate.clone().count()).await?, 6);
+    let best = rows
+        .project(rate.clone())
+        .order_by(rate.desc())
+        .limit(1)
+        .page(tx, 1, 1)
+        .await?;
+    assert_eq!(best.items, [Some(i64::MAX / 3)]);
+    assert_eq!(
+        tx.update_where(
+            &rows,
+            vec![Line::DISCOUNT.set_expr(dividend.quotient(Line::DISCOUNT))]
+        )
+        .await?,
+        cases.len() as u64
+    );
+    assert_eq!(
+        rows.project(Line::DISCOUNT).page(tx, 1, 10).await?.items,
+        cases.map(|(_, _, q, _)| q)
+    );
+    Ok(())
+}
+
 async fn overflow(app: &Application) -> Result<()> {
+    let min = ValueExpr::<Price, i64>::literal(i64::MIN);
+    for bad in [min.clone().quotient(-1), min.remainder(-1)] {
+        let mut tx = app.snapshot().await?;
+        let result = Price::query()
+            .project(bad.coalesce(0))
+            .page(&mut tx, 1, 1)
+            .await;
+        assert!(matches!(result, Err(Error::Constraint)), "{result:?}");
+        tx.rollback().await?;
+    }
     let mut tx = app.snapshot().await?;
     let query = Event::query().filter(Event::USED.eq(11));
     let too_large = Event::USED.expr() + i64::MAX;

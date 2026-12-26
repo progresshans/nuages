@@ -6,12 +6,19 @@ mod comparison;
 mod render;
 pub(super) use comparison::Comparison;
 
+#[derive(Clone, Copy)]
+pub(super) enum Division {
+    Quotient,
+    Remainder,
+}
+
 #[derive(Clone)]
 pub(super) enum Node {
     Literal(Scalar),
     Column(&'static Field),
     InvalidColumn,
     Math(Arc<Node>, &'static str, Arc<Node>),
+    Divide(Arc<Node>, Division, Arc<Node>),
     Choose(Arc<Expr>, Arc<Node>, Arc<Node>),
     Coalesce(Arc<Node>, Arc<Node>),
     NullIf(Arc<Node>, Arc<Node>),
@@ -134,16 +141,61 @@ impl<M, T: Ordered> ValueExpr<M, T> {
     }
 }
 
-impl<M> ValueExpr<M, i64> {
-    pub fn as_text(self) -> ValueExpr<M, String> {
-        ValueExpr::new(Node::Text(self.node.into()))
+// An integer can be promoted to a nullable operand without changing
+// its SQL representation. The opposite direction requires coalesce().
+impl<M> From<i64> for ValueExpr<M, Option<i64>> {
+    fn from(value: i64) -> Self {
+        Self::literal(Some(value))
     }
 }
-impl<M> ValueExpr<M, Option<i64>> {
-    pub fn as_text(self) -> ValueExpr<M, Option<String>> {
-        ValueExpr::new(Node::Text(self.node.into()))
+impl<M> From<ValueExpr<M, i64>> for ValueExpr<M, Option<i64>> {
+    fn from(value: ValueExpr<M, i64>) -> Self {
+        Self::new(value.node)
     }
 }
+impl<M: Model> From<Column<M, i64>> for ValueExpr<M, Option<i64>> {
+    fn from(column: Column<M, i64>) -> Self {
+        column.expr().into()
+    }
+}
+
+macro_rules! integer {
+    ($number:ty, $text:ty) => {
+        impl<M> ValueExpr<M, $number> {
+            pub fn as_text(self) -> ValueExpr<M, $text> {
+                ValueExpr::new(Node::Text(self.node.into()))
+            }
+
+            /// Divide signed integers, truncating towards zero. A NULL
+            /// operand or a zero divisor returns None. MIN / -1 overflows.
+            pub fn quotient(
+                self,
+                divisor: impl Into<ValueExpr<M, Option<i64>>>,
+            ) -> ValueExpr<M, Option<i64>> {
+                ValueExpr::new(Node::Divide(
+                    self.node.into(),
+                    Division::Quotient,
+                    divisor.into().node.into(),
+                ))
+            }
+
+            /// The signed remainder of the same checked division. A nonzero
+            /// remainder has the dividend's sign. MIN % -1 is an overflow.
+            pub fn remainder(
+                self,
+                divisor: impl Into<ValueExpr<M, Option<i64>>>,
+            ) -> ValueExpr<M, Option<i64>> {
+                ValueExpr::new(Node::Divide(
+                    self.node.into(),
+                    Division::Remainder,
+                    divisor.into().node.into(),
+                ))
+            }
+        }
+    };
+}
+integer!(i64, String);
+integer!(Option<i64>, Option<String>);
 
 macro_rules! text_integer {
     ($ty:ty) => {
@@ -165,6 +217,18 @@ macro_rules! integer_op {
             type Output = Self;
             fn $method(self, other: Self) -> Self {
                 self.math($operator, other)
+            }
+        }
+        impl<M> $trait<ValueExpr<M, Option<i64>>> for ValueExpr<M, i64> {
+            type Output = ValueExpr<M, Option<i64>>;
+            fn $method(self, other: Self::Output) -> Self::Output {
+                Self::Output::from(self).math($operator, other)
+            }
+        }
+        impl<M, R: Into<ValueExpr<M, Option<i64>>>> $trait<R> for ValueExpr<M, Option<i64>> {
+            type Output = Self;
+            fn $method(self, other: R) -> Self {
+                self.math($operator, other.into())
             }
         }
         impl<M> $trait<i64> for ValueExpr<M, i64> {
@@ -240,7 +304,10 @@ impl Node {
             Self::Literal(_) => Ok(()),
             Self::InvalidColumn => Err(Error::Invalid("expression column")),
             Self::Column(source) => field(source),
-            Self::Math(a, _, b) | Self::Coalesce(a, b) | Self::NullIf(a, b) => {
+            Self::Math(a, _, b)
+            | Self::Divide(a, _, b)
+            | Self::Coalesce(a, b)
+            | Self::NullIf(a, b) => {
                 a.visit_local(field)?;
                 b.visit_local(field)
             }
