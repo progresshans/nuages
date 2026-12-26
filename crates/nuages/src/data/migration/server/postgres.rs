@@ -160,9 +160,9 @@ impl super::super::History {
         self,
         conn: &mut PgConnection,
     ) -> Result<()> {
-        let plan = Plan::compile(self, Dialect::Postgres)?;
         // Hold the shared migration lock through the range update and check.
         lock(conn, false).await?;
+        let plan = Plan::compile(self.for_postgres(conn).await?, Dialect::Postgres)?;
         plan.check(&inspect(conn, &plan).await?)
     }
 }
@@ -201,9 +201,10 @@ impl Migrations {
         conn: &mut PgConnection,
         preview: Option<bool>,
     ) -> Result<(Plan, State)> {
-        let plan = Plan::compile(self.ready()?, Dialect::Postgres)?;
+        let history = self.ready()?;
         let mut tx = conn.begin().await?;
         lock(&mut tx, false).await?;
+        let plan = Plan::compile(history.for_postgres(&mut tx).await?, Dialect::Postgres)?;
         let state = inspect(&mut tx, &plan).await?;
         if let Some(reverse) = preview
             && let Some(batch) = plan.pending(&state, reverse)?.first()
@@ -241,8 +242,10 @@ impl Migrations {
         self.run_pg(conn, true).await
     }
     async fn run_pg(&self, conn: &mut PgConnection, reverse: bool) -> Result<usize> {
-        let plan = Plan::compile(self.ready()?, Dialect::Postgres)?;
+        let history = self.ready()?;
         let mut tx = conn.begin().await?;
+        lock(&mut tx, true).await?;
+        let plan = Plan::compile(history.for_postgres(&mut tx).await?, Dialect::Postgres)?;
         let result = apply(&mut tx, &plan, reverse).await;
         match result {
             Ok(count) => {
@@ -267,13 +270,12 @@ async fn record_applied(conn: &mut PgConnection, batch: &Batch, current: &Catalo
 }
 
 async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<usize> {
-    lock(conn, true).await?;
     let state = inspect(conn, plan).await?;
     let pending = plan.pending(&state, reverse)?;
     let Some(last) = pending.last() else {
         return Ok(0);
     };
-    let target = last.id as usize - usize::from(reverse);
+    let target = plan.installed_count(last) - usize::from(reverse);
     if !state.installed {
         sqlx::query(AssertSqlSafe(plan.history_ddl()))
             .execute(&mut *conn)
@@ -403,7 +405,7 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             }
             continue;
         }
-        let current = catalog(conn, plan, batch.id as usize).await?;
+        let current = catalog(conn, plan, plan.installed_count(batch)).await?;
         if !current.has_history()
             || batch.steps.iter().any(|step| {
                 matches!(step.target, Target::Table(_))

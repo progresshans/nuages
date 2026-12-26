@@ -244,7 +244,8 @@ impl Plan {
         // An interrupted reverse still owns its journal row. The target
         // must include finishing that transition before crossing another.
         let current = state.applied + usize::from(state.reversing);
-        let range = super::target::steps(current, self.batches.len(), self.target, reverse)?;
+        let first = self.batches.first().map_or(1, |batch| batch.id as usize);
+        let range = super::squash::steps(first, current, self.batches.len(), self.target, reverse)?;
         if state.running && range.is_empty() {
             return Err(Error::Schema(
                 "finish the interrupted migration before stopping at this target".into(),
@@ -265,6 +266,11 @@ impl Plan {
         Ok(batches)
     }
 
+    // The first physical journal row can stand for multiple logical files.
+    fn installed_count(&self, batch: &Batch) -> usize {
+        self.batches.partition_point(|step| step.id <= batch.id)
+    }
+
     fn check(&self, state: &State) -> Result<()> {
         if state.reversing {
             return Err(Error::Schema(
@@ -282,6 +288,9 @@ impl Plan {
     fn status(&self, state: &State) -> String {
         let mut text = String::new();
         for (i, batch) in self.batches.iter().enumerate() {
+            if i == 0 && batch.id > 1 {
+                text.push_str(&super::squash::notice(batch.id as usize));
+            }
             let status = if i < state.applied {
                 "applied".into()
             } else if i == state.applied && state.running {
@@ -319,6 +328,11 @@ impl Plan {
             )
         };
         text.push_str("Back up before applying. Pause writers until verification is complete.\n");
+        if let Some(first) = self.batches.first()
+            && first.id > 1
+        {
+            text.push_str(&super::squash::notice(first.id as usize));
+        }
         if let Some(target) = self.target {
             text.push_str(&format!("-- Stop at migration {target:06}.\n"));
         } else if reverse {

@@ -384,7 +384,8 @@ impl PathPlan<'_> {
 
 impl History {
     fn path(&self, applied: usize, reverse: bool) -> Result<PathPlan<'_>> {
-        let range = super::target::steps(applied, self.entries.len(), self.target, reverse)?;
+        let first = self.entries.first().map_or(1, |(entry, _)| entry.id);
+        let range = super::squash::steps(first, applied, self.entries.len(), self.target, reverse)?;
         let selected = &self.entries[range.clone()];
         let (to, forward, inverses) = if reverse {
             let inverse = selected
@@ -411,11 +412,12 @@ impl History {
         Ok(count)
     }
 
-    pub(super) async fn check_backfill_sqlite(&self, conn: &mut SqliteConnection) -> Result<()> {
+    pub(super) async fn check_backfill_sqlite(self, conn: &mut SqliteConnection) -> Result<()> {
         // A copy never touches keys. Avoid scanning every child row on each
         // chunk, but still check the full journal and all object definitions.
-        let (count, _) = self.installed_schema(conn, false).await?;
-        if count != self.entries.len() {
+        let history = self.for_sqlite(conn).await?;
+        let (count, _) = history.installed_schema(conn, false).await?;
+        if count != history.entries.len() {
             return Err(Error::Schema(
                 "apply pending migrations before backfilling".into(),
             ));
@@ -469,6 +471,12 @@ impl History {
                 managed.insert(entry.before.models[from].name.to_ascii_lowercase());
             }
         }
+        managed.extend(
+            self.replacements
+                .retired
+                .iter()
+                .map(|s| s.to_ascii_lowercase()),
+        );
         managed.insert(HISTORY.into());
         // Include dependent objects and temporary shadows. A new unique index
         // or trigger changes writes even when CREATE TABLE itself is unchanged.
@@ -600,6 +608,7 @@ impl Migrations {
     async fn inspect(&self, conn: &mut SqliteConnection) -> Result<(History, usize)> {
         let history = self.ready()?;
         let mut tx = conn.begin().await?;
+        let history = history.for_sqlite(&mut tx).await?;
         let applied = history.applied(&mut tx, false).await;
         tx.rollback().await?;
         Ok((history, applied?))
@@ -608,8 +617,11 @@ impl Migrations {
     pub(crate) async fn status(&self, conn: &mut SqliteConnection) -> Result<String> {
         let (history, applied) = self.inspect(conn).await?;
         let mut output = String::new();
-        for (entry, checksum) in history.entries {
-            let state = if entry.id <= applied {
+        for (index, (entry, checksum)) in history.entries.into_iter().enumerate() {
+            if index == 0 && entry.id > 1 {
+                output.push_str(&super::squash::notice(entry.id));
+            }
+            let state = if index < applied {
                 "applied"
             } else {
                 "pending"
@@ -635,6 +647,11 @@ impl Migrations {
         let Some(first) = path.steps().next() else {
             return Ok("No pending migrations.".into());
         };
+        if let Some((entry, _)) = history.entries.first()
+            && entry.id > 1
+        {
+            output.push_str(&super::squash::notice(entry.id));
+        }
         if let Some(target) = history.target {
             output.push_str(&format!("-- Stop at migration {target:06}.\n"));
         } else if reverse {
@@ -674,7 +691,7 @@ impl Migrations {
     }
 
     async fn run(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<usize> {
-        let history = self.ready()?;
+        let history = self.ready()?.for_sqlite(conn).await?;
         // Only rewrites and reversals need an initial read before taking the
         // write lock. The actual installed version is rechecked under it.
         let prepared = if reverse || history.entries.iter().any(|(m, _)| m.rebuilds()) {
@@ -754,7 +771,7 @@ impl Migrations {
             sqlx::query(CREATE_HISTORY).execute(&mut *conn).await?;
         }
         for entry in path.steps() {
-            let checksum = &history.entries[entry.id - 1].1;
+            let checksum = &history.entries[entry.id - history.entries[0].0.id].1;
             entry.preflight(conn).await?;
             if let Some(program) = &entry.program {
                 let guards = if rebuild {
