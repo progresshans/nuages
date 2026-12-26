@@ -9,9 +9,9 @@ publish = false
 [features]
 default = ["sqlite", "html"]
 sqlite = ["nuages/sqlite"]
-html = ["nuages/html", "dep:serde_json"]
+html = ["nuages/html"]
 french = ["nuages/i18n"]
 
 [dependencies]
 nuages.workspace = true
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
