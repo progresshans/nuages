@@ -202,7 +202,11 @@ WHERE n.id=1 AND n.version=2 AND a.revision=n.version AND u.username='notice_ope
 """
     if name == "sqlite":
         import sqlite3
-        with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as conn:
+        # The test process has exited. Read a checkpointed WAL database
+        # without creating sidecars. Never ignore a pending WAL or journal.
+        pending = any(Path(str(target) + suffix).exists() for suffix in ("-wal", "-journal"))
+        mode = "?mode=ro" if pending else "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(target.as_uri() + mode, uri=True)) as conn:
             ok = conn.execute(query).fetchall() == [("desk_ok",)]
     else:
         ok = "desk_ok" in sql(name, "test", f"{target}\n{password}\n{query}").split()
