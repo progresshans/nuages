@@ -1,5 +1,5 @@
-//! The approval queue excludes buyer identities. The separate approver report
-//! groups approved totals by buyer key and never returns individual receipts.
+//! The queue and monthly report exclude buyer identities. Only the ranking
+//! groups approvals by buyer key. None of these endpoints exposes receipts.
 use nuages::prelude::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     catalog::{PAGE_SIZE, membership},
     models::{Membership, Organization, Purchase},
+    orders::{Total, totals_by_currency},
 };
 
 const APPROVER: &str = "approver";
@@ -97,14 +98,51 @@ pub struct BuyerTotal {
     pub total_minor: String,
 }
 
+async fn approved_orders(cmd: &mut Command, org: Key<Organization>) -> Result<Query<Purchase>> {
+    if !Reviewer::check(cmd, org).await?.approver {
+        return Err(Error::NotFound);
+    }
+    Ok(Purchase::filter(|p| p.approved_by.is_not_null()))
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct MonthlySales {
+    #[schemars(regex(pattern = "^[0-9]{4}-(0[1-9]|1[0-2])$"))]
+    pub month: String,
+    pub time_zone: String,
+    /// All undated approvals in this organization, outside every month's totals.
+    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    pub undated_orders: String,
+    pub items: Vec<Total>,
+}
+
+/// Month of approval in the requested IANA zone, not the time of checkout.
+pub async fn monthly_sales(
+    mut cmd: Command,
+    org: Key<Organization>,
+    month: &str,
+    time_zone: &str,
+) -> Result<MonthlySales> {
+    let approved = approved_orders(&mut cmd, org).await?;
+    let first: Date = format!("{month}-01").parse()?;
+    let at = Purchase::APPROVED_AT;
+    let selected = approved.refine(at.in_local_month(first, time_zone)?);
+    let items = totals_by_currency(&mut cmd, &selected).await?;
+    let undated = cmd.count(&approved.filter(at.is_null())).await?;
+    cmd.commit().await?;
+    Ok(MonthlySales {
+        month: month.to_owned(),
+        time_zone: time_zone.to_owned(),
+        undated_orders: undated.to_string(),
+        items,
+    })
+}
+
 /// Count each approved purchase once, independently of how many products
 /// it contains. A tie for tenth place goes to the smaller buyer key.
 pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<BuyerTotals> {
-    if !Reviewer::check(&mut cmd, org).await?.approver {
-        return Err(Error::NotFound);
-    }
+    let approved = approved_orders(&mut cmd, org).await?;
     let p = Purchase::cols();
-    let approved = Purchase::query().filter(p.approved_by.is_not_null());
     let total = p.total_minor.sum().named("total");
     let groups = approved
         .group_by((p.currency, p.buyer))
@@ -178,13 +216,22 @@ pub async fn approve(
             &Query::new(Purchase::APPROVED_BY.is_null()),
             id,
             None,
-            vec![Purchase::APPROVED_BY.set(Some(reviewer.user))],
+            vec![
+                Purchase::APPROVED_BY.set(Some(reviewer.user)),
+                Purchase::APPROVED_AT.set(Some(UtcDateTime::now()?)),
+            ],
         )
         .await?;
     // Order placement and approval are the two audited events. The buyer's
     // personal spending marker changes neither event nor the approval version.
-    cmd.record(id, "shop.order_approved", &["approved_by"], 2, true)
-        .await?;
+    cmd.record(
+        id,
+        "shop.order_approved",
+        &["approved_by", "approved_at"],
+        2,
+        true,
+    )
+    .await?;
     reviewer.review(&saved)
 }
 
