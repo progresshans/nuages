@@ -393,6 +393,22 @@ let page = tx.page(&query, 1, 10).await?;
 - `page`는 범위·필터를 적용한 뒤 유일한 보조 정렬 키를 더한다. 기본은 한 행을 더 읽어 다음 페이지 유무를 얻는다. 전체 건수는 요청 시에만 조회한다. 깊은 페이지에는 [커서 조회](#커서로-다음-페이지-읽기)를 사용할 수 있다.
 - 게시판은 작성자 이름을 JOIN으로 함께 읽고 권한 범위 안의 초안 수를 집계한다. 작성자별로 보이는 글이 있는지 확인하는 EXISTS는 [ORM 테스트](../crates/nuages/src/data/tests.rs)에 있다.
 
+### 조회 분기와 SQL 미리보기
+
+`Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`와 `order_by`는 현재 계획을 이어서 만들고, `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
+
+```rust
+let all = Tag::query().order_by(Tag::ID.desc());
+let matches = all.refine(Tag::NAME.contains("rust"));
+let planned = tx.preview_page(&matches, 2, 10)?;
+let total = tx.count(&all).await?;
+let subset = tx.page(&matches, 2, 10).await?;
+```
+
+`preview_all`, `preview_page`, `preview_count`는 실행할 트랜잭션에서 직접 조회 권한과 조직 조건을 적용한 뒤 `SqlPreview { sql, bind_count }`를 반환한다. 대상 SELECT는 실행하지 않는다. PostgreSQL의 번호 매개변수와 페이지의 다음 행 확인용 한도·오프셋도 실제 빌더를 따른다. 계정이나 조직 검사를 건너뛰는 저장소 API는 제공하지 않는다. 이름으로 등록한 리소스는 [권한을 적용하는 조회](API.md#등록한-리소스를-보고서에서-읽기)를 사용한다.
+
+SQL은 바인딩 값 없이 진단에 쓴다. 대소문자 비교 SQL의 따옴표 안 값도 가린다. 테이블·열 이름과 조건 구조가 있으므로 외부 응답에 노출하지 않는다. DB의 실행 계획과 구분한다. [세 엔진의 미리보기와 조회 대조](../crates/nuages/tests/storage/reports.rs)
+
 ### 한 트랜잭션에서 여러 행을 변경할 때
 
 `tx.lock_many(&query, &ids)`는 겹치지 않는 키를 오름차순으로 잠근다. 누락된 키와 현재 조직 범위 밖의 키를 구분해 노출하지 않는다. `tx.set_many(&query, Product::STOCK, changes)`는 버전 필드가 없는 모델의 같은 열에 서로 다른 값을 기록한다. `changes`는 `(키, 새 값)`의 목록이다. 현재 행을 기준으로 계산할 때는 아래의 조건부 갱신이나 잠근 값을 사용한다.
