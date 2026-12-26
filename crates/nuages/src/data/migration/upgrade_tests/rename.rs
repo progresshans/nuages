@@ -1,4 +1,6 @@
 //! Rename stored scalars in a live table, with the same migration on all engines.
+pub(in crate::data::migration) mod constrained;
+
 use crate::{
     App, Date, Decimal, Error, JsonDocument, LocalTime, Result, UtcDateTime,
     data::{Filter, Key, Model, Query, Upgrade},
@@ -195,14 +197,14 @@ pub(in crate::data::migration) async fn fresh(pool: &Pool, dir: &Path, replay: b
             Migrations::new(dir).model::<Original>().make()?;
             current.make_with(&edits())?;
         }
-    } else {
-        current.make()?;
     }
+    let current = constrained::fresh(dir, replay)?;
     let history = current.ready()?;
-    assert_eq!(history.entries.len(), if replay { 2 } else { 1 });
+    assert_eq!(history.entries.len(), if replay { 4 } else { 1 });
     assert!(history.latest == current.schema()?);
     pool.migrate(&current, "apply").await?;
     pool.migrate(&current, "check").await?;
+    constrained::fresh_data(pool).await?;
     let count: i64 = db::query_scalar("SELECT COUNT(*) FROM rename_show")
         .fetch_one(pool)
         .await?;

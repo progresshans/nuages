@@ -78,7 +78,12 @@ fn with_events<E: Model, R: Model>(base: &Migrations) -> Migrations {
     copy(base).model::<E>().model::<R>()
 }
 
-async fn verify_index(pool: &Pool, table: &str, column: &str, indexed: bool) -> Result<()> {
+pub(super) async fn verify_index(
+    pool: &Pool,
+    table: &str,
+    column: &str,
+    indexed: bool,
+) -> Result<()> {
     let sql = match pool.dialect() {
         Dialect::Sqlite => {
             "SELECT COUNT(*) FROM pragma_index_list(?) i,
