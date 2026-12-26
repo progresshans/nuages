@@ -29,7 +29,7 @@ pub use query::{
     Summable, ValueExpr, Window,
 };
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};
-pub use transaction::Transaction;
+pub use transaction::{SqlPreview, Transaction};
 pub use types::{Change, Key, Ref, Revision};
 
 #[doc(hidden)]
@@ -279,6 +279,12 @@ pub trait Model: Entity + Sized {
 
     #[doc(hidden)]
     fn decode(row: &Row) -> Result<Self>;
+
+    /// Start a reusable query over this model. The transaction still checks
+    /// registration and applies the current organization at execution.
+    fn query() -> Query<Self> {
+        Query::new(Filter::all())
+    }
 
     fn field(name: &str) -> Result<&'static Field> {
         Self::FIELDS

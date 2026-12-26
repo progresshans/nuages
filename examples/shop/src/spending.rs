@@ -82,10 +82,8 @@ pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Resu
     if !ids.is_empty() {
         // Limit the independent line totals and product links to this page.
         // Reapply ownership on both queries and preserve the window's order.
-        let selected = orders
-            .clone()
-            .filter(Purchase::ID.is_in(ids.iter().copied()));
-        let lines = Query::new(Filter::all());
+        let selected = orders.refine(Purchase::ID.is_in(ids.iter().copied()));
+        let lines = Line::query();
         let mut units: HashMap<_, _> = cmd
             .annotate_page(
                 selected.project(Purchase::ID),
@@ -97,7 +95,7 @@ pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Resu
             .items
             .into_iter()
             .collect();
-        let catalog = Query::new(Filter::all()).order_by(Product::ID.asc());
+        let catalog = Product::query().order_by(Product::ID.asc());
         let mut links = cmd
             .prefetch_through(
                 &orders,

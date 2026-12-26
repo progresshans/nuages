@@ -5,7 +5,7 @@ use super::{
     query::{self, Scope},
 };
 use crate::{
-    db::{Conn, Pool, Tx, TxMode},
+    db::{Conn, Dialect, Pool, Statement, Tx, TxMode},
     error::{Error, Result},
 };
 
@@ -16,6 +16,15 @@ enum MembershipState {
     Unchecked,
     Verified,
     Denied,
+}
+
+/// Diagnostic SQL for one direct read. It contains schema identifiers and
+/// placeholders, without bound values. Keep it in trusted developer tooling.
+/// The database has not executed the query or produced an execution plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SqlPreview {
+    pub sql: String,
+    pub bind_count: usize,
 }
 
 /// Application-owned storage transaction. Only models registered for direct
@@ -316,6 +325,41 @@ impl Transaction {
         self.prepare(query)?.first(&mut self.inner).await
     }
 
+    fn preview<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        compile: impl FnOnce(&Query<M>, Dialect) -> Result<Statement>,
+    ) -> Result<SqlPreview> {
+        let query = self.prepare(query)?;
+        let dialect = self.inner.dialect();
+        let statement = compile(&query, dialect)?;
+        Ok(SqlPreview {
+            bind_count: statement.bind_count(),
+            sql: statement.preview_sql(dialect)?,
+        })
+    }
+
+    /// Compile [Self::all] with this transaction's access and scope checks.
+    /// This does not execute a statement or retain any parameters.
+    pub fn preview_all<M: Model>(&mut self, query: &Query<M>) -> Result<SqlPreview> {
+        self.preview(query, Query::all_sql)
+    }
+
+    /// Compile [Self::page] including the lookahead limit and offset bindings.
+    pub fn preview_page<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        number: u32,
+        size: u32,
+    ) -> Result<SqlPreview> {
+        self.preview(query, |q, dialect| q.page_sql(dialect, number, size, &[]))
+    }
+
+    /// Compile [Self::count] without the list's ordering or pagination.
+    pub fn preview_count<M: Model>(&mut self, query: &Query<M>) -> Result<SqlPreview> {
+        self.preview(query, Query::count_sql)
+    }
+
     pub async fn all<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<M>> {
         self.prepare(query)?.all(&mut self.inner).await
     }
@@ -331,9 +375,7 @@ impl Transaction {
         query: &Query<M>,
         visit: impl FnMut(M) -> F,
     ) -> Result<u64> {
-        let sql = self
-            .prepare(query)?
-            .rows(self.inner.dialect(), &[], None, None)?;
+        let sql = self.prepare(query)?.all_sql(self.inner.dialect())?;
         sql.stream(&mut self.inner, |row| M::decode(&super::Row(row)), visit)
             .await
     }
