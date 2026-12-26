@@ -216,7 +216,7 @@ pub fn app() -> App {
 ## 2. 요청 수명
 
 1. 경로와 메서드를 결정하고 요청 ID를 발급한다. 허용된 Host를 확인한다.
-2. `lang=ko` 또는 `lang=en`, 언어 쿠키와 요청 헤더 순서로 언어를 선택한다. 브라우저의 변경 요청은 `Origin`이 앱의 공개 출처 또는 해당 작업에 허용한 출처와 일치해야 한다. `Origin: null`을 허용하지 않는다. 폼 제출 시 출처를 보존하고 복구 링크의 경로가 노출되지 않도록 `Referrer-Policy: strict-origin`을 보낸다.
+2. `lang=`에 지정한 등록 태그, 언어 쿠키와 요청 헤더 순서로 언어를 선택한다. 브라우저의 변경 요청은 `Origin`이 앱의 공개 출처 또는 해당 작업에 허용한 출처와 일치해야 한다. `Origin: null`을 허용하지 않는다. 폼 제출 시 출처를 보존하고 복구 링크의 경로가 노출되지 않도록 `Referrer-Policy: strict-origin`을 보낸다.
 3. 계정 기능을 켠 앱에서 경로의 인증 방식을 검사한다. [API 토큰 전용 서비스](SECURITY.md#독립-클라이언트용-api-토큰)는 `Authorization: Bearer`만 허용하고 `Origin`, `Cookie`, `X-CSRF-Token`을 거부한다. OpenAPI에서는 `apiToken`으로 구분한다. 세션 기반 JSON과 API 파일 업로드는 `X-CSRF-Token`을 본문보다 먼저 확인한다. `GET /api/session/`에서 받은 `csrf`와 쿠키를 사용하고 로그인 후 갱신한다.
 4. 본문은 한 번만 읽는다. HTML 폼 내부의 CSRF 토큰은 크기를 제한한 파싱 과정에서 추출해 검증을 마친다. 이때까지 업무 명령을 호출하지 않는다. 입력 추출기가 요청을 소비하면 다른 추출기가 다시 전체 본문을 읽지 않는다. 스트리밍 업로드는 메모리·디스크·기한과 정리를 함께 관리한다.
 5. 요청에 정한 스키마와 서비스 명령을 실행한다. 실제 객체 접근과 저장은 [정책](SECURITY.md)을 통과해야 한다.
@@ -532,6 +532,33 @@ let app = App::new("Festival")
 - `ctx.language()`은 선택한 태그다. 명시한 `?lang=`, HTML에서 저장한 언어 쿠키, `Accept-Language`의 가중치 순으로 선택한다. 등록되지 않은 명시적 선택은 400이다. 지역 태그에 맞는 언어가 없으면 상위 언어를 찾는다. 한글 외 언어의 기본 화면과 앱 문구의 대체 언어는 영어다. 없는 문구 키나 잘못된 표시값을 조용히 출력하지 않는다.
 - `ctx.locale().plural("seats", 3)?`처럼 사용한다. 복수형은 CLDR의 기수 분류를 따르며 `other`가 필수다. `number`는 정확한 십진수 자릿수를 보존한다. `date`와 `time`은 현지 값 그대로, `instant(when, "Asia/Seoul")`은 실제 시각을 지정한 시간대로 바꿔 표시한다.
 - 템플릿에서 `{{ tr("tickets") }}`, `{{ plural("seats", page.count) }}`, `{{ page.price|local_number }}`, `local_date`, `local_time`, `local_instant("Asia/Seoul")`을 사용한다. `locale`은 실제 태그, `lang`은 내장 문구용 언어다. [공개 경로 검사](../crates/nuages/tests/storage/i18n.rs)는 한국어·영어 이외의 언어, 이스케이프, 시차와 JSON 값 보존을 확인한다.
+
+#### 기본 화면과 메일에 같은 번역 쓰기
+
+`i18n`을 켠 앱에서 언어별로 한 번 등록한다. 여러 앱이 같은 번역을 쓸 때는 공통 함수가 반환한 `Locale`에 각 앱의 키를 추가하거나 서로 다른 앱에 복제해 등록한다. 같은 앱에서 한 언어를 두 번 등록하거나 한 언어 안에 같은 메시지 키를 두 번 쓰면 기동 전에 거부한다.
+
+```rust
+fn french() -> Locale {
+    Locale::new("fr", "Français")
+        .message("save", "Enregistrer")
+        .message("new", "Nouveau livre")
+        .message("add", "Ajouter")
+        .message("admin", "Bibliothèque")
+        .message("field.title", "Titre")
+        .message("error.validation_failed", "Vérifiez les champs")
+        .message("error.too_long", "Texte trop long")
+        .message("mail.receipt.subject", "Inscription")
+        .message("mail.receipt.body", "Vous êtes inscrit.")
+        .message("mail.reset.subject", "Mot de passe oublié")
+        .message("mail.reset.body", "Lien à usage unique\n{link}")
+}
+```
+
+- 문구는 요청 태그, 등록된 상위 태그, 한국어 계열이면 `ko` 아니면 `en` 순으로 찾는다. 예를 들어 `fr-CA`에서 빠진 버튼은 `fr`, `en`, 내장 영어 순서로 표시한다. 현재 언어의 일반 항목 추가 폼은 `save_draft`가 없으면 `save`를 쓴다. 게시판 초안은 `save_draft`를 별도로 지정한다. 임의의 앱 키를 찾는 `tr`는 앱 문구를 찾지 못하면 오류를 반환한다.
+- 기본 템플릿의 `t("save")`와 앱 템플릿의 `tr("save")`가 같은 번역을 사용한다. [내장 키 목록](../crates/nuages/src/ui/labels.rs)을 참고한다. 사용자 정의 화면에서 직접 쓴 문장과 앱의 별도 관리자 제목은 자동 번역하지 않는다.
+- `field.<이름>`은 폼과 기본 목록의 필드 이름에 적용한다. `error.<코드>`로 입력 오류와 API 오류 문구를 지정한다. HTML은 문구를 이스케이프하고 JSON은 상태·코드·경로·매개변수를 그대로 둔다. [프랑스어 관리자와 오류 예제](../crates/nuages/tests/storage/i18n.rs)
+- `ctx.locale().mail("receipt", "reader@example.test")?`는 같은 언어의 제목과 본문을 묶어 일반 텍스트 [Mail](MAIL.md)을 만든다. 앱이 명시적으로 보낸다. 계정 메일 전용 `reset`과 `verify`는 이 호출에 쓰지 않는다.
+- 인증 HTTP 요청의 비밀번호 재설정은 `mail.reset`, 주소 확인은 `mail.verify` 아래에 `subject`와 `body`를 함께 지정한다. 제목은 한 줄이며 링크를 넣을 수 없다. 본문에는 `{link}` 한 개만 별도 줄에 둔다. 실제 수신자와 일회용 URL은 인증 모듈이 정한다. 해당 번역이 없거나 요청 없이 인증 서비스를 직접 호출하면 기존 영어 문구를 사용한다. 언어를 바꿔도 확인 절차와 전송 시점은 같다.
 
 #### 클라이언트와 화면 확장
 

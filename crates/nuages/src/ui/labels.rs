@@ -497,3 +497,37 @@ fn text(key: &str, english: bool) -> &str {
     };
     if english { en } else { ko }
 }
+
+#[cfg(feature = "i18n")]
+pub(super) fn install(env: &mut minijinja::Environment<'static>, catalog: crate::i18n::Catalog) {
+    let messages = catalog.clone();
+    env.add_function(
+        "t",
+        move |state: &State<'_, '_>, key: &str, provider: Option<&str>| {
+            let locale = messages.current(state);
+            // Generic records use the same verb on creation and update unless
+            // a translation explicitly distinguishes saving a draft.
+            let fallback = (key == "save_draft" && generic(state)).then_some("save");
+            let custom = locale.lookup_or(key, fallback);
+            match (custom, provider) {
+                (Some(text), Some(name)) => text.replace("{provider}", name),
+                (Some(text), None) => text.to_owned(),
+                (None, _) => translate(state, key, provider),
+            }
+        },
+    );
+    let fields = catalog.clone();
+    env.add_function(
+        "field_label",
+        move |state: &State<'_, '_>, name: &str, label: Option<&str>| {
+            fields
+                .current(state)
+                .lookup(&format!("field.{name}"))
+                .map(str::to_owned)
+                .unwrap_or_else(|| field_label(state, name, label))
+        },
+    );
+    env.add_function("error_message", move |state: &State<'_, '_>, code: &str| {
+        catalog.current(state).error(code).map(str::to_owned)
+    });
+}

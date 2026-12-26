@@ -9,7 +9,7 @@ fn invalid(_: crate::Error) -> Error {
 }
 
 impl Catalog {
-    fn current(&self, state: &State<'_, '_>) -> Localizer<'_> {
+    pub(crate) fn current(&self, state: &State<'_, '_>) -> Localizer<'_> {
         let tag = state.lookup("locale").or_else(|| state.lookup("lang"));
         self.selected(tag.as_ref().and_then(|v| v.as_str()).unwrap_or("ko"))
     }

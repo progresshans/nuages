@@ -119,7 +119,9 @@
 {% endmacro %}
 
 {% macro message(problem) -%}
-{% if not problem.message and problem.code == 'too_small' and problem.params and problem.params.min is defined %}
+{% set translated = error_message(problem.code) if error_message is defined else none %}
+{% if translated %}{{ translated }}
+{% elif not problem.message and problem.code == 'too_small' and problem.params and problem.params.min is defined %}
   {% if lang == 'en' %}Enter a value of at least {{ problem.params.min }}.{% else %}{{ problem.params.min }} 이상의 값을 입력하세요.{% endif %}
 {% else %}
   {{ problem.message or t(problem.code) }}{% if not problem.message and problem.params and problem.params.max %} ({{ problem.params.max }}){% endif %}
@@ -133,17 +135,17 @@
 {% macro problems(inputs=[]) %}
 {% if errors %}
 <div class="errors" role="alert" tabindex="-1" autofocus>
-  <h2>{{ t("validation_failed") }}</h2>
+  <h2>{{ (error_message("validation_failed") if error_message is defined else none) or t("validation_failed") }}</h2>
   <ul>
   {% for error in errors %}
     {% set target = error.path[0] if error.path else none %}
     <li data-code="{{ error.code }}" data-path="{{ error.path|join('.') if error.path else '' }}">
     {% if target and target in inputs|map(attribute='name') %}
       {% set field = inputs|selectattr('name', 'equalto', target)|first %}
-      <a href="#field-{{ target }}">{{ field.label or field_label(target, none) }} · {{ message(error) }}</a>
+      <a href="#field-{{ target }}">{{ field_label(target, field.label) }} · {{ message(error) }}</a>
     {% elif target and target in inputs|selectattr('blank_name')|map(attribute='blank_name') %}
       {% set field = inputs|selectattr('blank_name', 'equalto', target)|first %}
-      <a href="#field-{{ field.name }}-blank">{{ field.label }} · {{ t("when_blank") }} · {{ message(error) }}</a>
+      <a href="#field-{{ field.name }}-blank">{{ field_label(field.name, field.label) }} · {{ t("when_blank") }} · {{ message(error) }}</a>
     {% else %}
       {{ message(error) }}
     {% endif %}

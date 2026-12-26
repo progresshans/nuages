@@ -12,7 +12,12 @@ impl Flow<'_> {
         Ok(())
     }
 
-    pub(crate) async fn request_email(&self, ticket: &str, address: &str) -> Result<()> {
+    pub(crate) async fn request_email(
+        &self,
+        ticket: &str,
+        address: &str,
+        text: Option<crate::auth::LinkText>,
+    ) -> Result<()> {
         self.can_verify()?;
         let address = email::canonical(address)?;
         let flows = self.provider.kind.storage().flow();
@@ -69,7 +74,7 @@ impl Flow<'_> {
         if custom.is_some() {
             mail.provider = Some(provider);
         }
-        delivery.deliver(Some(mail)).await
+        delivery.deliver(Some(mail), text).await
     }
 
     async fn find_verification(

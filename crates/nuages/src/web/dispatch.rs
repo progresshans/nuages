@@ -262,7 +262,14 @@ async fn handle_active(
             #[cfg(feature = "files")]
             files: None,
         });
-        problem(e, id, lang, context.as_ref())
+        super::response::localized_problem(
+            e,
+            id,
+            lang,
+            context.as_ref(),
+            #[cfg(feature = "i18n")]
+            Some(state.locales.selected(language)),
+        )
     };
     let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep.name), id);
     let mut grant = None;

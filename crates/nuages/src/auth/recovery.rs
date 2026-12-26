@@ -9,6 +9,13 @@ use super::{Auth, Error, Result, accounts, db, digest, random_bytes, token};
 use crate::mail::{DeliveryError, Mail, Mailer};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
+/// Only presentation data crosses the request / account-service boundary.
+/// The recipient and the complete URL always come from the account service.
+pub(crate) struct LinkText {
+    pub subject: String,
+    pub body: String,
+}
+
 /// Development mailbox contents are sensitive. Deliberately no Debug,
 /// Serialize, web route or logging implementation.
 pub struct ResetMail {
@@ -16,6 +23,7 @@ pub struct ResetMail {
     pub token: String,
     confirm_url: String,
     verification: bool,
+    text: Option<LinkText>,
     pub(super) provider: Option<&'static str>,
 }
 
@@ -38,6 +46,7 @@ impl ResetMail {
             confirm_url,
             verification,
             provider: None,
+            text: None,
         }
     }
 
@@ -51,16 +60,32 @@ impl ResetMail {
         self.link(&self.confirm_url)
     }
 
-    fn into_message(self) -> Result<Mail> {
-        let subject = if self.verification {
+    /// Preview the actual subject in the private development mailbox.
+    pub fn subject(&self) -> &str {
+        if let Some(text) = &self.text {
+            &text.subject
+        } else if self.verification {
             "Verify your email address"
         } else {
             "Reset your password"
-        };
-        let text = format!(
-            "{subject} using the link below. You can use it once.\n\n{}\n\nIf you did not request this, ignore this email.",
+        }
+    }
+
+    /// Sensitive plain text, including the single-use link. Never log it.
+    pub fn text(&self) -> String {
+        if let Some(text) = &self.text {
+            return text.body.replace("{link}", &self.url());
+        }
+        format!(
+            "{} using the link below. You can use it once.\n\n{}\n\nIf you did not request this, ignore this email.",
+            self.subject(),
             self.url()
-        );
+        )
+    }
+
+    fn into_message(self) -> Result<Mail> {
+        let text = self.text();
+        let subject = self.subject().to_owned();
         Mail::new(self.to, subject, text)
     }
 
@@ -124,7 +149,14 @@ pub(super) struct PendingMail<'a> {
 }
 
 impl PendingMail<'_> {
-    pub(super) async fn deliver(self, mail: Option<ResetMail>) -> Result<()> {
+    pub(super) async fn deliver(
+        self,
+        mut mail: Option<ResetMail>,
+        text: Option<LinkText>,
+    ) -> Result<()> {
+        if let Some(message) = &mut mail {
+            message.text = text;
+        }
         match self.mailbox {
             Mailbox::Memory(queue) => {
                 if let Some(mail) = mail {
@@ -277,7 +309,17 @@ fn write_mail(dir: &Path, mail: Option<ResetMail>) -> Result<()> {
         hex::encode(random_bytes::<16>()?)
     ));
     if let Some(mail) = &mail {
-        writeln!(file, "To: {}\n\n{}", mail.to, mail.url())?;
+        if mail.text.is_some() {
+            writeln!(
+                file,
+                "To: {}\nSubject: {}\n\n{}",
+                mail.to,
+                mail.subject(),
+                mail.text()
+            )?;
+        } else {
+            writeln!(file, "To: {}\n\n{}", mail.to, mail.url())?;
+        }
     }
     file.flush()?;
     if mail.is_some() {
@@ -359,6 +401,14 @@ impl Auth {
     /// Always return the same public outcome for unknown, suspended and
     /// unverified accounts. This never accepts an override recipient.
     pub async fn request_reset(&self, identifier: &str) -> Result<()> {
+        self.request_reset_with(identifier, None).await
+    }
+
+    pub(crate) async fn request_reset_with(
+        &self,
+        identifier: &str,
+        text: Option<LinkText>,
+    ) -> Result<()> {
         if !self.config.recovery_enabled() {
             return Err(Error::Forbidden);
         }
@@ -400,7 +450,7 @@ impl Auth {
             .as_deref()
             .unwrap_or(super::CONFIRM_PATH);
         let mail = recipient.map(|to| ResetMail::new(to, secret, &self.config.origin, url, false));
-        delivery.deliver(mail).await
+        delivery.deliver(mail, text).await
     }
 
     /// Check a GET link without consuming it or disclosing any account data.

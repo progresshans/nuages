@@ -131,6 +131,10 @@ fn title(error: &Error, ko: bool) -> &'static str {
 }
 
 pub(crate) fn fields(err: &Error, ko: bool) -> Value {
+    field_messages(err, |code| auth::message(code, ko))
+}
+
+fn field_messages<'a>(err: &Error, translate: impl Fn(&str) -> Option<&'a str>) -> Value {
     let Error::Validation(problems) = err else {
         return json!([]);
     };
@@ -139,7 +143,7 @@ pub(crate) fn fields(err: &Error, ko: bool) -> Value {
             .iter()
             .map(|f| {
                 let mut value = json!(f);
-                if let Some(message) = auth::message(f.code, ko) {
+                if let Some(message) = translate(f.code) {
                     value["message"] = message.into();
                 }
                 value
@@ -149,10 +153,35 @@ pub(crate) fn fields(err: &Error, ko: bool) -> Value {
 }
 
 pub(crate) fn problem(error: &Error, id: &str, ko: bool, html: Option<&Context>) -> Response {
+    localized_problem(
+        error,
+        id,
+        ko,
+        html,
+        #[cfg(feature = "i18n")]
+        html.map(Context::locale),
+    )
+}
+
+pub(super) fn localized_problem(
+    error: &Error,
+    id: &str,
+    ko: bool,
+    html: Option<&Context>,
+    #[cfg(feature = "i18n")] locale: Option<crate::Localizer<'_>>,
+) -> Response {
     let status = error.status();
-    let message = title(error, ko);
     let code = error.code();
-    let detail = fields(error, ko);
+    let message = title(error, ko);
+    #[cfg(feature = "i18n")]
+    let message = locale.and_then(|l| l.error(code)).unwrap_or(message);
+    let detail = field_messages(error, |key| {
+        #[cfg(feature = "i18n")]
+        if let Some(message) = locale.and_then(|l| l.error(key)) {
+            return Some(message);
+        }
+        auth::message(key, ko)
+    });
     let render = html.and_then(|ctx| {
         let mut data = ctx.base();
         data["status"] = status.into();

@@ -38,6 +38,7 @@ pub(crate) use identity::identity_ddl;
 pub(crate) use model::module_ddl;
 use model::{UserModel, UserTable};
 use password::Passwords;
+pub(crate) use recovery::LinkText;
 pub use recovery::ResetMail;
 use recovery::{Mailbox, MailboxConfig};
 pub use session::{Session, cookie_name, cookie_value};

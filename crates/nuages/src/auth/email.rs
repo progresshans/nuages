@@ -98,6 +98,18 @@ impl Auth {
         password: &str,
         password_confirm: &str,
     ) -> Result<()> {
+        self.request_email_signup_with(username, email, password, password_confirm, None)
+            .await
+    }
+
+    pub(crate) async fn request_email_signup_with(
+        &self,
+        username: &str,
+        email: &str,
+        password: &str,
+        password_confirm: &str,
+        text: Option<super::LinkText>,
+    ) -> Result<()> {
         if !self.config.signup_enabled() || !self.config.verification_enabled() {
             return Err(Error::Forbidden);
         }
@@ -128,7 +140,7 @@ impl Auth {
             }
             Err(error) => return Err(error),
         };
-        delivery.deliver(mail).await
+        delivery.deliver(mail, text).await
     }
 
     /// A live session plus the current password authorizes a change request.
@@ -139,7 +151,7 @@ impl Auth {
         email: &str,
         password: &str,
     ) -> Result<()> {
-        self.request_email_change_with(session, email, Some(password))
+        self.request_email_change_with(session, email, Some(password), None)
             .await
     }
 
@@ -148,6 +160,7 @@ impl Auth {
         session: &Session,
         email: &str,
         password: Option<&str>,
+        text: Option<super::LinkText>,
     ) -> Result<()> {
         if !self.config.verification_enabled() {
             return Err(Error::Forbidden);
@@ -186,7 +199,7 @@ impl Auth {
             accounts::audit(&mut tx, Some(id), None, None, "login.address_requested").await?;
         }
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        delivery.deliver(mail).await
+        delivery.deliver(mail, text).await
     }
 
     async fn issue_email(
