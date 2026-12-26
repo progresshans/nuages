@@ -2,6 +2,7 @@
 //! recorded storage states. Files cannot supply executable server SQL.
 mod account;
 mod backfill;
+pub(crate) mod catalog;
 mod checks;
 mod data_step;
 mod defaults;

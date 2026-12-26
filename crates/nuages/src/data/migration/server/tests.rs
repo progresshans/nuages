@@ -187,6 +187,7 @@ async fn focused(database: Database, group: &str) -> Result<()> {
     let migrations = Migrations::new(root.path().join("migrations"));
     let base = || App::new("Migration").database(database.clone());
     match group {
+        "inspect" => super::super::catalog::tests::exercise(&pool, &base, root.path()).await?,
         "targets" => super::super::target::tests::exercise(&pool, &base, root.path()).await?,
         "modules" => {
             super::super::module_tests::exercise(&pool, &root.path().join("migrations")).await?
