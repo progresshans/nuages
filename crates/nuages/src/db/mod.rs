@@ -21,6 +21,19 @@ pub(crate) enum TxMode {
     Snapshot,
 }
 
+/// How a locking read should handle rows already locked by another writer.
+/// Only PostgreSQL and MySQL offer nonblocking row locks. SQLite reserves
+/// the writer for the whole transaction when it begins.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockMode {
+    /// Wait under the transaction's existing deadline and driver settings.
+    Wait,
+    /// Return [crate::Error::LockBusy] on a conflicting row lock.
+    NoWait,
+    /// Ignore locked rows. Use for work queues, never as an inventory total.
+    SkipLocked,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(dead_code)] // All dialects exist even in a single-driver build.
 pub(crate) enum Dialect {
@@ -42,6 +55,15 @@ impl Dialect {
         match self {
             Self::Sqlite => "",
             Self::Postgres | Self::MySql => " FOR UPDATE",
+        }
+    }
+
+    pub(crate) fn lock_clause(self, mode: LockMode) -> crate::Result<&'static str> {
+        match mode {
+            LockMode::Wait => Ok(self.for_update()),
+            _ if self == Self::Sqlite => Err(crate::Error::UnsupportedLock),
+            LockMode::NoWait => Ok(" FOR UPDATE NOWAIT"),
+            LockMode::SkipLocked => Ok(" FOR UPDATE SKIP LOCKED"),
         }
     }
 }
