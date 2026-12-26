@@ -15,11 +15,11 @@ ROOT = HERE.parents[1]
 PAGES = (1, 25, 100, 200, 210, 211, 240, 241)
 MODES = ("static", "observer", "masked")
 KINDS = ("plain", "search", "flag")
-RUNS = 3
+RUNS = 6
 
 
 def environment():
-    # A fresh private project per policy and run. No application configuration.
+    # The db helper supplies an isolated database shared by the three policies in one run.
     return {k: v for k, v in os.environ.items()
             if not k.startswith(("NUAGES_", "AGENDA_", "SQLX_")) and k != "DATABASE_URL"}
 
@@ -55,12 +55,12 @@ def expected(mode, kind, page):
     ids = [i for i in range(4800, 0, -1)
            if mode != "masked" or kind == "plain" or i % 8]
     items = []
-    for i in ids[(page-1)*20:page*20]:
+    for i in ids[(page - 1) * 20:page * 20]:
         item = dict(id=str(i), amount="3", version=1, note=None)
         if mode != "masked" or i % 8:
             item.update(title="prod", enabled=True)
         items.append(item)
-    return dict(page=page, has_next=len(ids) > page*20, items=items)
+    return dict(page=page, has_next=len(ids) > page * 20, items=items)
 
 
 def check_run(output):
@@ -74,9 +74,9 @@ def check_run(output):
             responses[key] = True
         elif line.startswith("sample "):
             samples.append(json.loads(line[7:]))
-    keys = {(m,k,p) for m in MODES for k in KINDS for p in PAGES}
+    keys = {(m, k, p) for m in MODES for k in KINDS for p in PAGES}
     measured = {(*key, i) for key in keys if key[2] <= 200 for i in range(1, 8)}
-    actual = {(r["mode"],r["kind"],r["page"],r["sample"]) for r in samples}
+    actual = {(r["mode"], r["kind"], r["page"], r["sample"]) for r in samples}
     if responses.keys() != keys or len(samples) != len(measured) or measured != actual:
         raise ValueError("incomplete run")
     return samples
@@ -91,7 +91,7 @@ def write_csv(path, rows):
 
 def measure(binaries, out, engine):
     samples = []
-    for run in range(1, RUNS+1):
+    for run in range(1, RUNS + 1):
         order = ("before", "after") if run % 2 else ("after", "before")
         for side in order:
             output = sp.check_output([ROOT / "db", "test", engine, "--", binaries[side]],
@@ -102,14 +102,28 @@ def measure(binaries, out, engine):
             print(f"{engine} {side} round {run} verified {len(rows)} timed requests", flush=True)
     out.mkdir(parents=True, exist_ok=False)
     write_csv(out / "samples.csv", samples)
+    summary = summarize(samples, engine)
+    write_csv(out / "summary.csv", summary)
+    for record in summary:
+        if record["page"] == 200:
+            print(record)
+
+
+def summarize(samples, engine):
     summary = []
     for mode in MODES:
         for kind in KINDS:
             for page in PAGES[:4]:
                 for side in ("before", "after"):
-                    rows = [r for r in samples if (r["side"],r["mode"],r["kind"],r["page"])
-                            == (side,mode,kind,page)]
-                    record = dict(engine=engine, mode=mode, kind=kind, page=page, side=side, samples=len(rows))
+                    rows = [r for r in samples if (r["side"], r["mode"], r["kind"], r["page"])
+                            == (side, mode, kind, page)]
+                    record = dict(engine=engine, mode=mode, kind=kind, page=page,
+                                  side=side, samples=len(rows))
+                    expected_runs = {(i, j) for i in range(1, RUNS + 1) for j in range(1, 8)}
+                    if len(rows) != len(expected_runs) or expected_runs != {
+                        (r["run"], r["sample"]) for r in rows
+                    }:
+                        raise ValueError(f"incomplete samples for {record}")
                     for key in ("actor_fields", "row_rules", "sql", "rows_returned"):
                         values = {r[key] for r in rows}
                         if len(values) != 1:
@@ -120,18 +134,16 @@ def measure(binaries, out, engine):
                     record["total_sql_median"] = statistics.median(r["total_sql"] for r in rows)
                     times = sorted(r["ns"] for r in rows)
                     record.update(median_ns=statistics.median(times),
-                                  p95_ns=times[(95*len(times)+99)//100-1])
+                                  p95_ns=times[(95 * len(times) + 99) // 100 - 1])
                     summary.append(record)
-                    if page == 200:
-                        print(record)
-    write_csv(out / "summary.csv", summary)
+    return summary
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--after", default="HEAD", help="P17 commit to build")
-    parser.add_argument("--out", type=Path, required=True, help="new directory for two CSVs")
-    parser.add_argument("--engines", nargs="+", default=["sqlite"], choices=("sqlite","pg","mysql"))
+    parser.add_argument("--out", type=Path, required=True, help="new directory for per-engine CSVs")
+    parser.add_argument("--engines", nargs="+", default=["sqlite"], choices=("sqlite", "pg", "mysql"))
     args = parser.parse_args()
     revision = sp.check_output(["git", "rev-parse", "--verify", "--end-of-options",
                                 args.after + "^{commit}"], cwd=ROOT, text=True).strip()
