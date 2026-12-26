@@ -231,7 +231,8 @@ pub trait ReadSchema<M: Model> {
 /// implement this trait to keep using [Model::query].
 pub trait HasColumns: Model {
     type Columns: 'static;
-    fn cols() -> &'static Self::Columns;
+    #[doc(hidden)]
+    fn column_set() -> &'static Self::Columns;
 }
 
 /// Derive on a struct with an `id: Key<Self>` or `id: UuidKey<Self>`.
@@ -297,6 +298,15 @@ pub trait Model: Entity + Sized {
 
     #[doc(hidden)]
     fn decode(row: &Row) -> Result<Self>;
+
+    /// Borrow typed columns by Rust field name. An existing inherent method
+    /// with this name can coexist with `<Product as Model>::cols()`.
+    fn cols() -> &'static <Self as HasColumns>::Columns
+    where
+        Self: HasColumns,
+    {
+        Self::column_set()
+    }
 
     /// Start a reusable query over this model. The transaction still checks
     /// registration and applies the current organization at execution.

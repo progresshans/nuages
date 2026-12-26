@@ -620,20 +620,14 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 Ok(Self { #(#read),* })
             }
         }
-        impl #model {
-            #(#handles)*
-            /// Borrow this model's typed columns by their Rust field names.
-            pub fn cols() -> &'static <Self as #rt::HasColumns>::Columns {
-                <Self as #rt::HasColumns>::cols()
-            }
-        }
+        impl #model { #(#handles)* }
         // Keep the helper type out of the application's namespace. A single
         // shared set uses the existing handles, including for private fields.
         const _: () = {
             #vis struct #handle_set { #(#handle_fields),* }
             impl #rt::HasColumns for #model {
                 type Columns = #handle_set;
-                fn cols() -> &'static Self::Columns {
+                fn column_set() -> &'static Self::Columns {
                     static SET: #handle_set = #handle_set { #(#handle_values),* };
                     &SET
                 }
