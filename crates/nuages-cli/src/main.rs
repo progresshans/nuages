@@ -39,6 +39,8 @@ Nuages — create and run a Rust web application
   nuages migrations revert         Undo the last applied migration if reversible
   nuages migrations backfill plan|status <model> <from> <to>
   nuages migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
+  nuages migrations backfill resume <model> <from> <to> --plan <fingerprint> --checkpoint <name> --limit <rows>
+      Resume one step with a named project-local cursor. Check status before cutover.
       For two integer inputs replace <from> with --sum <left> <right> or --product <left> <right>.
       Fill only NULL destinations across all organizations, in one transaction per step.
   nuages manage staff <user>     Enable staff without joining a group
