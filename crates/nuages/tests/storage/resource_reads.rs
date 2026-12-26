@@ -42,8 +42,9 @@ schema!(Card for Item, fields(id, title), read_only);
 async fn stock_view(view: ListView<Item>) -> Result<Response> {
     let selection = view
         .objects()
-        .order_by(Item::STOCK.asc())
-        .order_by(Item::TITLE.desc());
+        .filter_with(|i| i.listed)
+        .asc(|i| i.stock)
+        .desc(|i| i.title);
     assert_eq!(selection.count().await?, 1);
     assert!(selection.exists().await?);
     let unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));
@@ -61,6 +62,48 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
             .is_err()
     );
     view.json(page)
+}
+
+async fn typed_reads(tx: &mut Transaction, ids: &[Key<Item>]) -> Result<()> {
+    let item = Item::cols();
+    let old = Item::query()
+        .filter(Item::LISTED.eq(true) & Item::STOCK.gt(0))
+        .order_by(Item::STOCK.asc())
+        .order_by(Item::ID.desc());
+    let named = Item::query()
+        .filter(item.listed & item.stock.gt(0))
+        .order_by(item.stock.asc())
+        .order_by(item.id.desc());
+    let minimum = 0;
+    let short = Item::filter(|i| i.listed & i.stock.gt(minimum))
+        .asc(|i| i.stock)
+        .desc(|i| i.id);
+    let preview = tx.preview_all(&old)?;
+    assert_eq!(preview, tx.preview_all(&named)?);
+    assert_eq!(preview, tx.preview_all(&short)?);
+    for query in [old, named, short.clone()] {
+        assert_eq!(tx.keys(&query).await?, [ids[1], ids[0]]);
+    }
+    let ordered = short.reorder_by(item.id.asc());
+    assert_eq!(tx.keys(&ordered).await?, [ids[0], ids[1]]);
+
+    // Combining a closure with an existing predicate must preserve that predicate.
+    let name = String::from("In store");
+    let only = ordered.filter_with(|i| i.title.eq(name) | !i.listed);
+    assert_eq!(tx.keys(&only).await?, [ids[0]]);
+    assert_eq!(tx.count(&Item::query().filter(item.listed)).await?, 2);
+    assert_eq!(tx.count(&Item::filter(|i| !i.listed)).await?, 1);
+    assert_eq!(
+        tx.count(&Item::filter(|i| i.stock.gt(0) & i.listed))
+            .await?,
+        2
+    );
+    assert_eq!(
+        tx.count(&Item::filter(|i| i.listed | i.stock.gt(0)))
+            .await?,
+        3
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -93,6 +136,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         );
     }
     assert_eq!(tx.count(&all).await?, 3);
+    typed_reads(&mut tx, &ids).await?;
     tx.commit().await?;
     app.close().await;
 
@@ -135,6 +179,10 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         Err(Error::NotFound)
     ));
     let items = "catalog.items";
+    assert!(matches!(
+        tx.all(&Item::filter(|i| i.listed)).await,
+        Err(Error::Forbidden)
+    ));
     assert_eq!(tx.resource::<Item>(items)?.count().await?, 2);
     assert_eq!(
         tx.resource::<Item>(items)?.page(1).await?.into_json(),
@@ -171,8 +219,9 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert_eq!(ROW_CHECKS.load(Ordering::Relaxed), 1);
     let mut ordered = tx
         .resource::<Item>(items)?
-        .order_by(Item::STOCK.asc())
-        .order_by(Item::TITLE.desc());
+        .filter_with(|i| i.stock.gt(0))
+        .asc(|i| i.stock)
+        .desc(|i| i.title);
     assert_eq!(ordered.page(1).await?.into_json(), viewed);
     assert_eq!(ordered.count().await?, 1);
     ROW_CHECKS.store(0, Ordering::Relaxed);
@@ -195,6 +244,13 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         Err(Error::Invalid(_))
     ));
     let cards = "catalog.cards";
+    assert!(matches!(
+        tx.resource::<Item>(cards)?
+            .filter_with(|i| i.listed)
+            .count()
+            .await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         tx.resource::<Item>(cards)?
             .order_by(Item::STOCK.asc())

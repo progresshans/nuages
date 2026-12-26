@@ -64,10 +64,12 @@ impl Transaction {
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     /// Apply an additional condition on visible, local scalar columns.
     /// Put private business conditions in the registered scope instead.
-    pub fn filter(mut self, predicate: Filter<M>) -> Self {
-        self.extra = self.extra.and(predicate);
+    pub fn filter(mut self, predicate: impl Into<Filter<M>>) -> Self {
+        self.extra = self.extra.and(predicate.into());
         self
     }
+
+    crate::data::column_selectors!(M);
 
     /// Narrow a branch on the same connection. Finishing it leaves the
     /// parent's predicates and ordering untouched.

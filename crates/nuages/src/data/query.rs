@@ -414,10 +414,13 @@ impl<M: Entity> Query<M> {
     }
 
     #[must_use]
-    pub fn filter(mut self, condition: Filter<M>) -> Self {
-        self.filters.push(condition);
+    pub fn filter(mut self, condition: impl Into<Filter<M>>) -> Self {
+        self.filters.push(condition.into());
         self
     }
+    crate::data::column_selectors!(M);
+
+    /// Append a sort key. Use [Self::reorder_by] to replace previous keys.
     #[must_use]
     pub fn order_by(mut self, order: Order<M>) -> Self {
         self.order.push(order);

@@ -384,10 +384,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     /// Filter on local, projected columns. See [Self::narrow] for a fixed
     /// application condition on a key omitted from a named view.
     #[must_use]
-    pub fn filter(mut self, extra: Filter<M>) -> Self {
-        self.extra = self.extra.and(extra);
+    pub fn filter(mut self, extra: impl Into<Filter<M>>) -> Self {
+        self.extra = self.extra.and(extra.into());
         self
     }
+
+    crate::data::column_selectors!(M);
 
     pub fn refine(&self, extra: Filter<M>) -> Self {
         Self {
