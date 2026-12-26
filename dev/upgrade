@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""Run two Agenda releases against disposable databases and a local mail sink."""
+
+import argparse
+import email.policy
+import json
+import os
+import runpy
+import secrets
+import shutil
+import signal
+import socket
+import socketserver
+import sqlite3
+import subprocess as sp
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from email.parser import BytesParser
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
+
+# Same isolation, backup and cleanup as ./db rehearse. Never accept a
+# database name, service URL or mail destination from the caller.
+DB = runpy.run_path(str(Path(__file__).resolve().parents[1] / "db"))
+CANCEL = threading.Event()
+ADDRESS = "operator@example.test"
+MAP = b"Keep this pickup note."
+BASE = "/api/reservations/"
+
+
+class MailSink(socketserver.StreamRequestHandler):
+    # Capture a receipt without forwarding it anywhere. On the first message
+    # stop before replying so that the old worker cannot record completion.
+    def handle(self):
+        self.request.settimeout(20)
+        self.wfile.write(b"220 relay.example.test ready\r\n")
+        for verb, reply in [
+            (b"EHLO ", b"250 OK"),
+            (b"MAIL FROM:", b"250 OK"),
+            (b"RCPT TO:<operator@example.test>", b"250 OK"),
+            (b"DATA", b"354 send"),
+        ]:
+            if not self.rfile.readline().startswith(verb):
+                return
+            self.wfile.write(reply + b"\r\n")
+        raw = []
+        for line in self.rfile:
+            if line == b".\r\n":
+                message = BytesParser(policy=email.policy.default).parsebytes(b"".join(raw))
+                self.server.receipts.append(message)
+                if len(self.server.receipts) == 1:
+                    self.server.seen.set()
+                    self.server.release.wait(20)
+                    return
+                self.wfile.write(b"250 accepted\r\n")
+                return
+            raw.append(line)
+
+
+@contextmanager
+def relay():
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), MailSink) as srv:
+        srv.seen, srv.release = threading.Event(), threading.Event()
+        srv.receipts = []
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield srv
+        finally:
+            srv.release.set()
+            srv.shutdown()
+            thread.join()
+
+
+class Browser:
+    def __init__(self, origin):
+        self.origin = origin
+        self.browser = build_opener(ProxyHandler({}), HTTPCookieProcessor())
+
+    def get(self, path, *, binary=False):
+        assert path.startswith("/") and not path.startswith("//")
+        with self.browser.open(self.origin + path, timeout=10) as r:
+            return r.read() if binary else json.load(r)
+
+    def write(self, path, data, *, upload=False, method="POST"):
+        token = self.get("/api/session/")["csrf"]
+        if upload:
+            kind = "multipart/form-data; boundary=--nuages"
+            data = (
+                b'----nuages\r\nContent-Disposition: form-data; name="version"\r\n\r\n1\r\n'
+                b'----nuages\r\nContent-Disposition: form-data; name="instructions"; filename="map.txt"\r\n'
+                b"Content-Type: text/plain\r\n\r\n" + MAP + b"\r\n----nuages--\r\n"
+            )
+        else:
+            kind, data = "application/json", json.dumps(data).encode()
+        request = Request(
+            self.origin + path,
+            data,
+            {"Content-Type": kind, "Origin": self.origin, "X-CSRF-Token": token},
+            method=method,
+        )
+        try:
+            with self.browser.open(request, timeout=10) as r:
+                self.request_id = r.headers["X-Request-ID"]
+                return json.load(r)
+        except HTTPError as exc:
+            raise RuntimeError(f"{method} {path.split('/')[2]} returned {exc.code}") from None
+
+
+class Release:
+    def __init__(self, binary, home, db, sink):
+        self.binary = binary
+        self.home = home
+        home.mkdir(exist_ok=True)
+        self.env = {k: v for k, v in os.environ.items() if k in ("HOME", "TMPDIR", "LANG", "PATH")}
+        self.env.update(DATABASE_URL=db[0], AGENDA_LOCAL_SMTP_PORT=str(sink.server_address[1]))
+
+    def cli(self, *args, fails=False):
+        p = sp.run(
+            [self.binary, *args],
+            cwd=self.home,
+            env=self.env,
+            capture_output=True,
+            timeout=45,
+            check=False,
+            text=True,
+        )
+        if p.returncode < 0 or (p.returncode != 0) != fails:
+            raise RuntimeError(f"{' '.join(args[:2])} unexpected status {p.returncode}")
+        return (p.stderr if fails else p.stdout).strip()
+
+    def migrate(self, *args, **kwargs):
+        return self.cli("migrations", *args, **kwargs)
+
+    def jobs(self):
+        return {row["id"]: row for row in map(json.loads, self.cli("tasks", "list").splitlines())}
+
+    def history(self):
+        return {key: self.cli("tasks", "history", key) for key in self.jobs()}
+
+    def backlog(self):
+        return json.loads(self.cli("tasks", "backlog"))
+
+    @contextmanager
+    def server(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            address = f"127.0.0.1:{sock.getsockname()[1]}"
+        proc = sp.Popen(
+            [self.binary, "run"],
+            cwd=self.home,
+            env=dict(self.env, NUAGES_BIND=address),
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+        )
+        try:
+            browser = Browser("http://" + address)
+            for _ in range(200):
+                if proc.poll() is not None:
+                    raise RuntimeError("server exited before startup")
+                try:
+                    browser.get("/openapi.json")
+                    break
+                except URLError:
+                    time.sleep(0.05)
+            else:
+                raise TimeoutError("starting Agenda")
+            yield browser, proc
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+                try:
+                    if proc.wait(timeout=20) != 0:
+                        raise RuntimeError("graceful shutdown failed")
+                except sp.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                    raise
+
+
+def reserve(client, performance, seat):
+    return client.write(
+        BASE,
+        {
+            "performance": performance,
+            "seat": seat,
+            "pickup_day": "2027-01-02",
+            "pickup_at": "14:45",
+            "booked_at": "2027-01-01T21:05:15.000001+09:00",
+            "price_usd": "42.50",
+            "preferences": {"value": {"early": True}},
+        },
+    )
+
+
+def performance(old, staff, credentials):
+    staff.write("/api/auth/signup/", dict(**credentials, password_confirm=credentials["password"]))
+    old.cli("manage", "staff", "desk", "agenda.manage")
+    old.cli("manage", "verify", "desk", ADDRESS)
+    staff.write("/api/auth/login/", credentials)
+    event = staff.write("/api/events/", {"title": "Booking", "track": "jazz", "room": "First"})
+    show = staff.write(
+        "/api/performances/", {"event": event["id"], "day": "2027-01-02", "doors_at": "15:00"}
+    )
+    return event, show
+
+
+def seed(old, credentials, sink):
+    old.migrate("make")
+    old.migrate("apply")
+    with old.server() as (staff, proc):
+        _, show = performance(old, staff, credentials)
+        seat = [reserve(staff, show["id"], name) for name in ("A", "B", "C")]
+
+        def route(i):
+            return BASE + seat[i]["id"] + "/"
+
+        ticket = staff.write("/api/tickets/", {"reservation": seat[1]["id"], "holder": "Reader"})
+        files = staff.write(route(1) + "files/", None, upload=True)
+        url = files["files"][0]["url"]
+        assert staff.get(url, binary=True) == MAP
+        seat[0] = staff.write(route(0) + "confirm/", {"version": 1})
+        sent_request = staff.request_id
+        if not sink.seen.wait(12):
+            raise TimeoutError("old worker did not reach the capture relay")
+        seat[1] = staff.write(route(1) + "confirm/", {"version": 2})
+        waiting_request = staff.request_id
+        # Terminate only the disposable old child with the first reply in flight.
+        proc.kill()
+        proc.wait(timeout=10)
+        sink.release.set()
+    jobs = old.jobs()
+    assert len(jobs) == 2
+    running = next(j for j in jobs.values() if j["state"] == "running")
+    queued = next(j for j in jobs.values() if j["state"] == "queued")
+    assert running["request_id"] == sent_request and queued["request_id"] == waiting_request
+    assert running["id"] in sink.receipts[0]["Message-Id"]
+    return seat, ticket, url, running, queued
+
+
+def inspect_app(release, credentials, bookings, ticket, attachment, current):
+    with release.server() as (staff, _):
+        staff.write("/api/auth/login/", credentials)
+        assert staff.get(attachment, binary=True) == MAP
+        assert staff.get("/api/tickets/" + ticket["id"] + "/") == ticket
+        for original in bookings:
+            found = staff.get(BASE + original["id"] + "/")
+            if current:
+                assert found.pop("pickup_desk") is None
+            assert found == original, "reservation did not survive the transition"
+        if current:
+            route = BASE + bookings[2]["id"] + "/"
+            updated = staff.write(route, {"version": 1, "pickup_desk": "Desk C"}, method="PATCH")
+            assert updated["pickup_desk"] == "Desk C" and updated["version"] == 2
+            assert staff.get(route) == updated
+
+
+def copy_project(src, dst):
+    for part in ("migrations", ".local/files"):
+        shutil.copytree(src / part, dst / part)
+
+
+def ledger(root):
+    return {p.name: p.read_bytes() for p in (root / "migrations").glob("*.json")}
+
+
+def delivery(name, before, after):
+    def log(text):
+        print(f"[{name}] {text}", flush=True)
+
+    def snapshot(snapshot_root, source):
+        if name == "sqlite":
+            DB["sqlite_backup"](source[1], snapshot_root / "copy.sqlite3")
+        else:
+            return DB["transfer"](name, source, "dump")
+
+    def restore(snapshot_root, dump, restored):
+        if name == "sqlite":
+            DB["sqlite_backup"](snapshot_root / "copy.sqlite3", restored[1])
+        else:
+            DB["transfer"](name, restored, "restore", dump)
+
+    with tempfile.TemporaryDirectory(prefix="agenda-") as tmp, relay() as sink:
+        root = Path(tmp)
+        credentials = {"username": "desk", "password": secrets.token_urlsafe(24)}
+        with DB["isolated"](name, sqlite_root=root) as source:
+            old = Release(before, root / "old", source, sink)
+            bookings, ticket, attachment, running, queued = seed(old, credentials, sink)
+            jobs, history = old.jobs(), old.history()
+            assert len(sink.receipts) == 1
+            log("old process interrupted after DATA, running=1 queued=1")
+            saved = ledger(old.home)
+            assert len(saved) == 1
+            backup = root / "backup"
+            copy_project(old.home, backup)
+            dump = snapshot(backup, source)
+            new = Release(after, root / "current", source, sink)
+            copy_project(old.home, new.home)
+            new.cli("check")
+            missing = new.migrate("check", fails=True)
+            assert "pickup_desk" in missing and "tasks" in missing
+            assert ledger(new.home) == saved
+            new.migrate("make")
+            new.migrate("check")
+            files = ledger(new.home)
+            assert len(files) == 2 and all(files[k] == v for k, v in saved.items())
+            assert "pending" in new.migrate("status")
+            plan = new.migrate("plan")
+            assert "pickup_desk" in plan and "nuages_task_created" in plan
+            new.migrate("apply")
+            assert new.migrate("apply").startswith("Applied 0 migration")
+            assert "No pending" in new.migrate("plan") and ledger(new.home) == files
+            assert jobs == new.jobs() and history == new.history()
+            old.migrate("status", fails=True)
+            # Moving the DB and migrations alone must not relink someone
+            # else's attachment storage, even when the DDL is up to date.
+            wrong = Release(after, root / "unpaired", source, sink)
+            shutil.copytree(new.home / "migrations", wrong.home / "migrations")
+            error = wrong.cli("tasks", "backlog", fails=True)
+            assert error and new.jobs() == jobs
+            queue = new.backlog()
+            assert queue["running"] == 1 and queue["queued"] == 1
+            for former in (running, queued):
+                page = json.loads(
+                    new.cli("tasks", "list", "--request-id", former["request_id"], "--limit", "1")
+                )
+                assert [v["id"] for v in page["items"]] == [former["id"]]
+                assert "payload" not in page["items"][0]
+            log("upgrade verified prior checksums, job identities, generations and histories")
+            with DB["isolated"](name, sqlite_root=root) as fresh_db:
+                fresh = Release(after, root / "fresh", fresh_db, sink)
+                fresh.migrate("make")
+                fresh.migrate("check")
+                fresh.migrate("apply")
+                assert (
+                    json.loads(ledger(fresh.home)["000001.json"])["after"]
+                    == json.loads(files["000002.json"])["after"]
+                )
+                assert fresh.jobs() == {}
+                assert "No pending" in fresh.migrate("plan")
+            log("fresh install has the same final schema and no inherited jobs")
+            new.cli("tasks", "run")
+            assert new.jobs()[queued["id"]]["state"] == "done"
+            assert len(sink.receipts) == 2 and queued["id"] in sink.receipts[1]["Message-Id"]
+            assert [part.get_payload(decode=True) for part in sink.receipts[1].iter_attachments()] == [MAP]
+            inspect_app(new, credentials, bookings, ticket, attachment, True)
+            log("verified original bookings, ticket, private file and one resumed delivery")
+            with DB["isolated"](name, sqlite_root=root) as target:
+                assert source[1] != target[1]
+                rollback = Release(before, root / "previous", target, sink)
+                copy_project(backup, rollback.home)
+                restore(backup, dump, target)
+                del dump
+                assert ledger(rollback.home) == saved
+                assert rollback.jobs() == jobs and rollback.history() == history
+                assert "No pending" in rollback.migrate("plan")
+                # Reconcile with the sink *before* starting a restored worker.
+                # The waiting copy was delivered by the new release.
+                rollback.cli("tasks", "stop", queued["id"], str(queued["generation"]))
+                log("previous release restored separately, duplicate on restored queue stopped")
+                deadline = time.monotonic() + 325
+                while True:
+                    left = running["ready_at"] - time.time()
+                    if left <= 0 and new.backlog()["expired"]:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("task lease did not expire")
+                    if CANCEL.wait(max(0.5, min(left, 30))):
+                        raise InterruptedError("upgrade rehearsal cancelled")
+                for app in (new, rollback):
+                    app.cli("tasks", "run")
+                    uncertain = app.jobs()[running["id"]]
+                    assert uncertain["state"] == "unknown"
+                    generation = str(uncertain["generation"])
+                    app.cli("tasks", "replay", running["id"], generation, fails=True)
+                    assert running["id"] in sink.receipts[0]["Message-Id"]
+                    app.cli("tasks", "resolve", running["id"], generation, "delivered")
+                    app.cli("tasks", "run")
+                    assert app.jobs()[running["id"]]["state"] == "done"
+                assert new.backlog()["unknown"] == 0
+                assert rollback.jobs()[queued["id"]]["state"] == "stopped"
+                inspect_app(rollback, credentials, bookings, ticket, attachment, False)
+                assert ledger(rollback.home) == saved and ledger(new.home) == files
+                assert len(sink.receipts) == 2
+                log(
+                    "PASS expired claim reconciled, restored old HTTP reads intact, 2 distinct receipts, no resend"
+                )
+
+
+def interruption(name, old_bin, new_bin):
+    def log(text):
+        print(f"[{name}] {text}", flush=True)
+
+    with tempfile.TemporaryDirectory(prefix="recovery-") as tmp, relay() as sink:
+        root = Path(tmp)
+        with DB["isolated"](name, sqlite_root=root) as source:
+            old = Release(old_bin, root / "prior", source, sink)
+            old.migrate("make")
+            old.migrate("apply")
+            login = {"username": "desk", "password": secrets.token_urlsafe(23)}
+            with old.server() as (staff, _):
+                event, show = performance(old, staff, login)
+                booking = reserve(staff, show["id"], "C-18")
+                ticket = staff.write("/api/tickets/", {"reservation": booking["id"], "holder": "Visitor"})
+            nxt = Release(new_bin, root / "updated", source, sink)
+            copy_project(old.home, nxt.home)
+            nxt.migrate("make")
+            expected = ledger(nxt.home)
+            plan = nxt.migrate("plan")
+            assert (
+                "pickup_desk" in plan
+                and "nuages_task_created" in plan
+                and "nuages_task_status_created" in plan
+            )
+            if name == "sqlite":
+                with sqlite3.connect(source[1]) as blocker:
+                    blocker.execute("BEGIN IMMEDIATE")
+                    # This is an actual competing write. No latency target
+                    # is required: failure plus the intact previous plan matter.
+                    nxt.migrate("apply", fails=True)
+                    blocker.rollback()
+                log("CLI failed under real SQLite writer contention")
+            else:
+                pg = name.startswith("pg")
+
+                def sql(text):
+                    result = DB["compose"](
+                        "exec",
+                        "-T",
+                        name,
+                        "sh",
+                        "/opt/rwf/client.sh",
+                        "test",
+                        input=source[1] + "\n" + source[2] + "\n" + text + "\n",
+                        stdout=sp.PIPE,
+                        stderr=sp.PIPE,
+                    )
+                    return result.stdout
+
+                # The reader keeps a metadata lock on the reservation table.
+                # Earlier indexes may proceed, but adding the column must wait.
+                hold = "SELECT pg_sleep(12)" if pg else "SELECT GET_LOCK(DATABASE(), 0); SELECT SLEEP(12)"
+                ready = (
+                    "SELECT 'reader' FROM pg_locks WHERE mode='AccessShareLock' AND granted AND relation='agenda_reservation'::regclass"
+                    if pg
+                    else "SELECT 'reader' WHERE IS_USED_LOCK(DATABASE()) IS NOT NULL"
+                )
+                blocked = (
+                    "SELECT 'held' FROM pg_locks WHERE NOT granted AND relation='agenda_reservation'::regclass"
+                    if pg
+                    else "SELECT 'held' FROM nuages_migrations WHERE status='applying' AND completed_steps>=2"
+                )
+                with ThreadPoolExecutor(max_workers=1) as workers:
+                    read = workers.submit(
+                        sql, f"BEGIN; SELECT COUNT(*) FROM agenda_reservation; {hold}; COMMIT;"
+                    )
+                    for _ in range(20):
+                        if "reader" in sql(ready + ";"):
+                            break
+                        time.sleep(0.1)
+                    else:
+                        raise RuntimeError("could not hold the temporary reservation table")
+                    proc = sp.Popen(
+                        [nxt.binary, "migrations", "apply"],
+                        cwd=nxt.home,
+                        env=nxt.env,
+                        stdout=sp.DEVNULL,
+                        stderr=sp.DEVNULL,
+                    )
+                    try:
+                        for _ in range(26):
+                            assert proc.poll() is None, "expected a waiting migration"
+                            if "held" in sql(blocked + ";"):
+                                break
+                            time.sleep(0.1)
+                        else:
+                            raise RuntimeError("did not observe in-flight migration")
+                        proc.kill()
+                        proc.wait(timeout=10)
+                        log("interrupted real CLI before final ALTER returned")
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait()
+                    read.result()
+            state = nxt.migrate("status")
+            pending = nxt.migrate("plan")
+            if name.startswith("mysql"):
+                assert "applying" in state and "recorded=2" in state
+                assert "nuages_task_created" not in pending and "nuages_task_status_created" not in pending
+                observed = state.split("observed=")[1].split(",")[0]
+                log("resume matched persisted DDL; recorded=2 observed=" + observed)
+            else:
+                assert "pending" in state and plan == pending
+                assert "No pending" in old.migrate("plan")
+                log("original release still valid, full change pending")
+            assert ledger(nxt.home) == expected
+            nxt.migrate("apply")
+            assert nxt.migrate("apply").startswith("Applied 0 migration") and ledger(nxt.home) == expected
+            assert "No pending" in nxt.migrate("plan")
+            with nxt.server() as (staff, _):
+                staff.write("/api/auth/login/", login)
+                assert staff.get(BASE + booking["id"] + "/") == dict(booking, pickup_desk=None)
+                assert staff.get("/api/tickets/" + ticket["id"] + "/") == ticket
+                assert staff.get("/api/events/" + event["id"] + "/") == event
+            log("PASS retry, identical files, booking and ticket intact, no-op reapply")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", choices=("interruption", "delivery"))
+    parser.add_argument("previous", type=Path, help="P17 Agenda binary with smtp")
+    parser.add_argument("current", type=Path, help="P18 Agenda binary with smtp")
+    parser.add_argument("engines", nargs="+", choices=("sqlite", "pg", "mysql"))
+    args = parser.parse_args()
+    previous = args.previous.resolve(strict=True)
+    current = args.current.resolve(strict=True)
+    if previous.samefile(current) or not __debug__:
+        parser.error("use distinct binaries and enable Python assertions")
+    engines = list(dict.fromkeys(DB["ALIASES"].get(e, e) for e in args.engines))
+    test = delivery if args.scenario == "delivery" else interruption
+    with ThreadPoolExecutor(max_workers=len(engines)) as pool:
+        jobs = [pool.submit(test, name, previous, current) for name in engines]
+        try:
+            for job in jobs:
+                job.result()
+        finally:
+            CANCEL.set()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda signum, frame: CANCEL.set())
+    main()
