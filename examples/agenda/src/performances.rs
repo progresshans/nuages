@@ -43,7 +43,9 @@ impl Policy for Performance {
 // without a confirmed instant does not belong in this time-based listing.
 async fn by_local_day(view: ListView<Performance>) -> Result<Response> {
     let day = view.query::<Date>("day")?.ok_or(Error::Invalid("day"))?;
-    let zone = view.query::<&str>("zone")?.ok_or(Error::Invalid("zone"))?;
+    let zone = view
+        .query::<&str>("time_zone")?
+        .ok_or(Error::Invalid("time_zone"))?;
     let shows = view
         .objects()
         .filter(Performance::STARTS_AT.in_local_day(day, zone)?)
@@ -62,7 +64,7 @@ pub(super) fn resource() -> Resource<Performance> {
                 by_local_day,
             )
             .query(QueryParam::text("day").required())
-            .query(QueryParam::text("zone").required()),
+            .query(QueryParam::text("time_zone").required()),
         )
         .order_by(Performance::DAY.asc());
     #[cfg(feature = "html")]

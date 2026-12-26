@@ -4,13 +4,13 @@ use serde_json::json;
 const PATH: &str = "/api/performances/day/";
 
 pub(super) async fn exercise(app: &Application, planner: &mut Client, event: &str) -> Result<()> {
-    let path = format!("{PATH}?day=2024-11-03&zone=America%2FNew_York");
+    let path = format!("{PATH}?day=2024-11-03&time_zone=America%2FNew_York");
     app.client().get(&path).await?.expect_status(401);
     for query in [
-        "zone=UTC",
+        "time_zone=UTC",
         "day=2024-11-03",
-        "day=2024-11-03&zone=Fake%2FZone",
-        "day=2023-02-29&zone=UTC",
+        "day=2024-11-03&time_zone=Fake%2FZone",
+        "day=2023-02-29&time_zone=UTC",
     ] {
         planner
             .get(&format!("{PATH}?{query}"))
@@ -19,7 +19,7 @@ pub(super) async fn exercise(app: &Application, planner: &mut Client, event: &st
     }
     let spec = planner.get("/openapi.json").await?.json()?;
     let params = spec["paths"][PATH]["get"]["parameters"].as_array().unwrap();
-    for name in ["day", "zone"] {
+    for name in ["day", "time_zone"] {
         assert!(
             params
                 .iter()
@@ -64,7 +64,9 @@ pub(super) async fn exercise(app: &Application, planner: &mut Client, event: &st
         ]
     );
     let next = planner
-        .get(&format!("{PATH}?day=2024-11-04&zone=America%2FNew_York"))
+        .get(&format!(
+            "{PATH}?day=2024-11-04&time_zone=America%2FNew_York"
+        ))
         .await?
         .expect_status(200)
         .json()?;
