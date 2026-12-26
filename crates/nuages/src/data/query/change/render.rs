@@ -83,6 +83,19 @@ impl Node {
                     // A fixed-scale expression must be representable even
                     // when used as a predicate rather than assigned.
                     let (min, max) = kind.encoded_range()?;
+                    if dialect == Dialect::Sqlite {
+                        // Cancellation can bring a promoted REAL back inside
+                        // the decimal range after it lost precision. Name
+                        // the result once so nesting doesn't copy operands.
+                        sql.push(format!(
+                            "(SELECT CASE WHEN typeof(units) = 'real' OR units NOT BETWEEN {min} AND {max} THEN "
+                        ));
+                        overflow(sql, dialect, level);
+                        sql.push(" ELSE units END FROM (SELECT ");
+                        self.arithmetic(sql, dialect, level, kind)?;
+                        sql.push(" AS units))");
+                        return Ok(());
+                    }
                     sql.push("CASE WHEN ");
                     self.arithmetic(sql, dialect, level, kind)?;
                     sql.push(format!(" NOT BETWEEN {min} AND {max} THEN "));

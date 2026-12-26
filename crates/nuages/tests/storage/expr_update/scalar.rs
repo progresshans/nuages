@@ -291,6 +291,21 @@ async fn overflow(app: &Application) -> Result<()> {
     ));
     tx.rollback().await?;
     let mut tx = app.snapshot().await?;
+    // Losing the low digit on a wide intermediate must not silently
+    // change a predicate when the mathematical result returns to one.
+    type Whole = Decimal<18, 0>;
+    let large = Whole::from_scaled(999_999_999_999_999_999)?;
+    let mut units = ValueExpr::<Price, Whole>::literal(Whole::from_scaled(1)?);
+    for _ in 0..10 {
+        units = units + large;
+    }
+    for _ in 0..10 {
+        units = units - large;
+    }
+    let lost = Price::query().filter(units.eq(Whole::from_scaled(0)?));
+    assert!(matches!(tx.count(&lost).await, Err(Error::Constraint)));
+    tx.rollback().await?;
+    let mut tx = app.snapshot().await?;
     let cap: Decimal<12, 2> = "9999999999.99".parse()?;
     assert!(matches!(
         Price::query()
