@@ -85,6 +85,12 @@ fn text(key: &str, english: bool) -> &str {
         "posts" => ("게시글", "Posts"),
         "latest" => ("최근 게시글", "Latest posts"),
         "admin" => ("글 관리", "Manage posts"),
+        "admin_home" => ("관리 홈", "Administration"),
+        "admin_empty" => (
+            "이 계정에서 관리할 수 있는 항목이 없습니다.",
+            "No sections are available for this account.",
+        ),
+        "admin_sections" => ("관리 항목", "Sections"),
         "login" => ("로그인", "Sign in"),
         "list_edit" => ("목록 편집", "Edit records"),
         "save_selected" => ("선택한 항목 저장", "Save selected records"),
