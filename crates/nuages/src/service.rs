@@ -17,6 +17,9 @@ use std::{
     sync::Arc,
 };
 
+mod retry;
+pub use retry::Retry;
+
 /// A trusted command borrows neither HTTP request data nor SQLx types.
 /// Returning an error before commit drops the transaction and rolls it back.
 pub struct Command {

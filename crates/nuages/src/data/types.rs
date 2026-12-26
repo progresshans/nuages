@@ -191,7 +191,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Change<T> {
 
 pub struct Row(pub(super) crate::db::Row);
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Scalar {
     Null,
     Integer(i64),

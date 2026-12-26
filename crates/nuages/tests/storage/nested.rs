@@ -1,9 +1,12 @@
 //! Exercise the same nested command and transaction against each driver.
 use nuages::prelude::*;
+mod locks;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+
+mod retry;
 
 #[derive(Model)]
 #[model(name = "nested.Team", table = "nested_team")]
@@ -84,10 +87,12 @@ pub(super) async fn exercise(app: &Application, root: &Path, engine: &str) -> Re
     assert_eq!(log.lock().unwrap().len(), 3);
 
     statement_errors(app, other, matches!(engine, "postgresql" | "postgres")).await?;
+    locks::exercise(app, team, other, engine).await?;
     if engine == "mysql" {
         deadlock(app, team, other).await?;
     }
     canceled(app, team).await?;
+    retry::exercise(app, engine).await?;
     command(app, root, team, seat).await
 }
 

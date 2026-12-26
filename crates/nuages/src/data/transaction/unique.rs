@@ -1,0 +1,162 @@
+use super::{
+    Assignment, Dialect, Error, Model, Query, Result, Transaction,
+    query::{self, Unique},
+};
+use crate::data::{Filter, Selection};
+
+/// How to handle an existing target of [Transaction::insert_many_on_conflict].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OnConflict {
+    /// Keep the stored row as it is.
+    Ignore,
+    /// Assign the supplied non-key fields. Not available for versioned rows.
+    Update,
+}
+
+impl Transaction {
+    /// Return a locked row and whether this call created it. Pass one non-NULL
+    /// value per column of a declared unique key, omitting the current scope.
+    /// Defaults apply only to a new row. Generated IDs stay database-owned.
+    /// A collision on a different key without a matching row is an error.
+    pub async fn get_or_create<M: Model>(
+        &mut self,
+        key: impl IntoIterator<Item = Assignment<M>>,
+        defaults: impl IntoIterator<Item = Assignment<M>>,
+    ) -> Result<(M, bool)> {
+        self.by_unique(key, defaults, false).await
+    }
+
+    /// Insert the key and values if missing, or update only those values on
+    /// the matching locked row. Return the stored row and whether it was
+    /// created. Versioned models require [Self::update] with a revision.
+    pub async fn update_or_create<M: Model>(
+        &mut self,
+        key: impl IntoIterator<Item = Assignment<M>>,
+        values: impl IntoIterator<Item = Assignment<M>>,
+    ) -> Result<(M, bool)> {
+        self.by_unique(key, values, true).await
+    }
+
+    async fn by_unique<M: Model>(
+        &mut self,
+        key: impl IntoIterator<Item = Assignment<M>>,
+        values: impl IntoIterator<Item = Assignment<M>>,
+        update: bool,
+    ) -> Result<(M, bool)> {
+        self.require_write()?;
+        self.authorize::<M>()?;
+        let mut row = key.into_iter().collect::<Vec<_>>();
+        let target = Unique::new(row.iter().map(Assignment::field).collect(), update)?;
+        row.extend(values);
+        self.write_unique(&target, row).await
+    }
+
+    async fn write_unique<M: Model>(
+        &mut self,
+        target: &Unique<M>,
+        mut row: Vec<Assignment<M>>,
+    ) -> Result<(M, bool)> {
+        let lookup = target.lookup(&row)?;
+        let current = match self.lock_one(&lookup).await {
+            Ok(found) => found,
+            Err(Error::NotFound) => {
+                // A concurrent creator may win after the missing-row read.
+                // A PostgreSQL duplicate aborts the statement's transaction;
+                // restore this exact savepoint before rereading the same key.
+                let insert = if target.update {
+                    row.clone()
+                } else {
+                    std::mem::take(&mut row)
+                };
+                match self.savepoint(async |tx| tx.insert(insert).await).await {
+                    Ok(created) => return Ok((created, true)),
+                    Err(Error::Duplicate) => match self.lock_one(&lookup).await {
+                        Err(Error::NotFound) => return Err(Error::Duplicate),
+                        result => result?,
+                    },
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        if !target.update {
+            return Ok((current, false));
+        }
+        row.retain(|a| !target.is_key(a.field()));
+        let updated = self
+            .savepoint(async |tx| tx.update(&lookup, current.id(), None, row).await)
+            .await?;
+        Ok((updated, false))
+    }
+    /// Insert rows against one declared unique column or tuple. The active
+    /// organization is implicit. Rows need distinct, non-NULL target values
+    /// and all required insert fields. Each update writes only supplied
+    /// non-key fields. Other constraint failures roll back the whole call.
+    ///
+    /// The count includes inserted rows and rows matched for Update (even
+    /// unchanged values), never ignored rows. Generated IDs are not inferred.
+    pub async fn insert_many_on_conflict<M: Model>(
+        &mut self,
+        rows: Vec<Vec<Assignment<M>>>,
+        key: impl Selection<M>,
+        action: OnConflict,
+    ) -> Result<usize> {
+        self.require_write()?;
+        self.authorize::<M>()?;
+        let mut fields = Vec::new();
+        key.fields(&mut fields)?;
+        let target = Unique::new(fields, action == OnConflict::Update)?;
+        target.validate_batch(&rows)?;
+        // Validate the scope even if the input is empty.
+        Query::<M>::new(Filter::all()).in_scope(self.scope)?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        self.savepoint(async |tx| {
+            if tx.inner.dialect() == Dialect::MySql {
+                // The fallback nests group and row savepoints inside this
+                // one. Keep that driver future out of the enclosing frame,
+                // with one allocation for the batch rather than per row.
+                return Box::pin(tx.mysql_batch(rows, &target)).await;
+            }
+            let n = query::insert_with_target(&mut tx.inner, rows, tx.scope, Some(&target)).await?;
+            #[cfg(feature = "cache")]
+            if n > 0 {
+                tx.cache_changed::<M>();
+            }
+            Ok(n)
+        })
+        .await
+    }
+
+    // INSERT IGNORE can suppress errors unrelated to uniqueness. ON DUPLICATE
+    // KEY UPDATE cannot select a key and may update another tenant's row.
+    // Try a bounded, ordinary multi-row insert first. If it collides, restore
+    // the group and use the same scoped identity checks as single-row writes.
+    async fn mysql_batch<M: Model>(
+        &mut self,
+        rows: Vec<Vec<Assignment<M>>>,
+        target: &Unique<M>,
+    ) -> Result<usize> {
+        let width = (query::GROUP_BINDS / M::FIELDS.len()).max(1);
+        let mut count = 0;
+        let mut rows = rows.into_iter();
+        while rows.len() > 0 {
+            let group: Vec<_> = rows.by_ref().take(width).collect();
+            match self
+                .savepoint(async |tx| tx.insert_many(group.clone()).await)
+                .await
+            {
+                Ok(n) => count += n,
+                Err(Error::Duplicate) => {
+                    for row in group {
+                        let (_, created) = self.write_unique(target, row).await?;
+                        count += usize::from(created || target.update);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(count)
+    }
+}

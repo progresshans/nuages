@@ -32,7 +32,7 @@ pub mod mail;
 pub mod tasks;
 #[cfg(feature = "cache")]
 pub use cache::{Cache, CacheKey};
-pub use db::Database;
+pub use db::{Database, LockMode};
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, Input, Values};
 #[cfg(feature = "i18n")]
@@ -55,9 +55,9 @@ mod route;
 mod service;
 mod spec;
 pub use route::{QueryParam, Route};
-pub use service::Command;
 #[cfg(feature = "images")]
 pub use service::StagedImage;
+pub use service::{Command, Retry};
 mod web;
 
 pub use app::{App, Application, Project};
@@ -69,6 +69,7 @@ pub use resource::{
 pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
+    pub use crate::data::OnConflict;
     pub use crate::data::{
         Assignment, Average, Backfill, BackfillPlan, BackfillProgress, BackfillResume,
         BackfillStatus, BackfillStep, Change, Column, ColumnChange, Compare, CursorKey, CursorPage,
@@ -82,9 +83,9 @@ pub mod prelude {
     };
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
-        Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, Middleware,
-        PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response, Rounding,
-        Route, RowAccess, User, UtcDateTime,
+        Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, LockMode,
+        Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response,
+        Retry, Rounding, Route, RowAccess, User, UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};

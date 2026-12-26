@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
 const STEP: &str = "library.split_publishers";
+const RECONCILE: &str = "library.reconcile_publishers";
 const PRESS_LIST: &str = "/api/staff/publishers/";
 
 fn project(site: App, root: &Path, database: Option<&str>) -> Result<Project> {
@@ -70,14 +71,41 @@ async fn seed(previous: &Project, password: &str) -> Result<Value> {
     Ok(saved)
 }
 
-fn record(root: &Path, current: &Project) -> Result<()> {
-    let cli = |args: &[&str]| -> Result<Vec<u8>> {
-        let out = Command::new(env!("CARGO_BIN_EXE_books"))
+fn record_links(links: &Project) -> Result<std::path::PathBuf> {
+    let files = links.migrations();
+    assert!(files.preview_data(STEP, 1).is_err());
+    let changes = files.preview()?.unwrap().changes;
+    assert!(changes.iter().any(
+        |change| matches!(change,MigrationChange::AddColumn {model,column}
+        if model == "library.Book" && column == "press_id")
+    ));
+    files.make()?.unwrap();
+    let preview = files.preview_data(STEP, 1)?.unwrap();
+    assert!(!preview.reversible);
+    assert!(
+        matches!(&preview.changes[..], [MigrationChange::Data {name, version:1, ..}] if name == STEP)
+    );
+    let file = files.make_data(STEP, 1)?.unwrap();
+    assert!(files.make_data(STEP, 1)?.is_none());
+    Ok(file)
+}
+
+fn record_removal(root: &Path, links: &Project, current: &Project) -> Result<()> {
+    links.migrations().make_data(RECONCILE, 1)?.unwrap();
+    // The ordinary diff must never infer a destructive operation.
+    assert!(current.migrations().make().is_err());
+    let cli = |dry_run| -> Result<Vec<u8>> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_books"));
+        command
             .current_dir(root)
             .env_remove("DATABASE_URL")
             .env_remove("NUAGES_ORIGIN")
-            .args(["migrations", "make"])
-            .args(args)
+            .args(["migrations", "make"]);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let out = command
+            .args(["--drop-column", "library.Book", "publisher"])
             .output()?;
         assert!(
             out.status.success(),
@@ -86,19 +114,28 @@ fn record(root: &Path, current: &Project) -> Result<()> {
         );
         Ok(out.stdout)
     };
-    assert!(current.migrations().preview_data(STEP, 1).is_err());
-    let changes = current.migrations().preview()?.unwrap().changes;
-    assert!(changes.iter().any(
-        |change| matches!(change,MigrationChange::AddColumn {model,column}
-        if model == "library.Book" && column == "press_id")
-    ));
-    current.migrations().make()?.unwrap();
-    let preview: Value = serde_json::from_slice(&cli(&["--dry-run", "--data", STEP, "1"])?)?;
-    assert_eq!(preview["changes"][0]["name"], STEP);
+    let preview: Value = serde_json::from_slice(&cli(true)?)?;
+    assert_eq!(
+        preview["changes"],
+        json!([{
+            "op":"drop_column", "model":"library.Book", "table":"library_book", "column":"publisher"
+        }])
+    );
     assert_eq!(preview["reversible"], false);
-    assert!(!root.join("migrations/000003.json").exists());
-    cli(&["--data", STEP, "1"])?;
-    assert!(current.migrations().make_data(STEP, 1)?.is_none());
+    let id = preview["id"].as_u64().unwrap();
+    let file = root.join(format!("migrations/{id:06}.json"));
+    assert!(!file.exists());
+    cli(false)?;
+    current.migrations().check_history()?;
+
+    // Compare the actual stored definitions without copying or editing the
+    // upgrade history. The independent fresh test also applies the new schema.
+    let blank = tempfile::tempdir()?;
+    let fresh = books_app::app().project(blank.path())?;
+    let initial = fresh.migrations().make()?.unwrap();
+    let planned: Value = serde_json::from_slice(&fs::read(file)?)?;
+    let direct: Value = serde_json::from_slice(&fs::read(initial)?)?;
+    assert_eq!(planned["after"], direct["after"]);
     Ok(())
 }
 
@@ -195,6 +232,7 @@ async fn verify(app: &Application, password: &str, saved: Value) -> Result<()> {
         .expect_status(201)
         .json()?;
     assert_eq!(own["press"], *press);
+    assert!(own["id"].as_str().unwrap().parse::<u64>().unwrap() > 6);
     // The other reader can also see the public book, but did not register it.
     let mine = outsider
         .get("/api/my-books/")
@@ -251,11 +289,16 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let saved = seed(&old, &password).await?;
     let initial = root.path().join("migrations/000001.json");
     let original = fs::read(&initial)?;
+    let links = project(books_app::publisher_links(), root.path(), database)?;
+    let split = record_links(&links)?;
+    let split_bytes = fs::read(&split)?;
+    assert!(links.migration_command("plan").await?.contains(STEP));
+    links.migration_command("apply").await?;
     let current = project(books_app::app(), root.path(), database)?;
-    record(root.path(), &current)?;
-    let plan = current.migration_command("plan").await?;
-    assert!(plan.contains(STEP));
+    record_removal(root.path(), &links, &current)?;
+    assert!(current.migration_command("plan").await?.contains(RECONCILE));
     current.migration_command("apply").await?;
+    assert_eq!(fs::read(split)?, split_bytes);
     current.migration_command("apply").await?;
     assert!(current.migration_command("revert").await.is_err());
     assert_eq!(fs::read(initial)?, original);
@@ -264,14 +307,53 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     app.close().await;
     #[cfg(feature = "sqlite")]
     if current.database_path().is_some() {
-        recovery::fresh_and_retry().await?;
+        recovery::retry().await?;
     }
+    Ok(())
+}
+
+async fn fresh(database: Option<&str>) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let site = project(books_app::app(), root.path(), database)?;
+    site.migrations().make()?;
+    site.migration_command("check").await?;
+    site.migration_command("apply").await?;
+    let app = site.start().await?;
+    let clerk = app.test_user("clerk").await?;
+    app.auth()?
+        .provision_staff(clerk.id(), "staff", "library.manage")
+        .await?;
+    let mut staff = clerk.login().await?;
+    let press = staff
+        .post_json(PRESS_LIST, json!({"name":"  봄  "}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(press["name"], "봄");
+    let book = staff
+        .post_json(
+            "/api/books/",
+            json!({"title":"봄 소식","press_id":press["id"],"is_public":true}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(book["press"], json!({"id":press["id"],"name":"봄"}));
+    staff
+        .delete(&format!(
+            "{PRESS_LIST}{}/?version=1",
+            press["id"].as_str().unwrap()
+        ))
+        .await?
+        .expect_status(409);
+    app.close().await;
     Ok(())
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn books_on_project_sqlite() -> Result<()> {
+    fresh(None).await?;
     exercise(None).await
 }
 
@@ -279,4 +361,10 @@ async fn books_on_project_sqlite() -> Result<()> {
 #[ignore = "use ./db test with NUAGES_TEST_ENGINE and its disposable DATABASE_URL"]
 async fn books_on_isolated_database() -> Result<()> {
     exercise(Some(&isolated::database_url()?)).await
+}
+
+#[tokio::test]
+#[ignore = "use ./db verify --books to give each history a separate database"]
+async fn fresh_library_on_isolated_database() -> Result<()> {
+    fresh(Some(&isolated::database_url()?)).await
 }

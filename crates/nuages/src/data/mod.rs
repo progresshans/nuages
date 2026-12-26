@@ -44,7 +44,7 @@ pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};
 pub use query::{ScalarSubquery, Subquery};
 pub use rows::{BoundedRows, ModelRows};
-pub use transaction::{RelationChanges, SqlPreview, Through, Transaction};
+pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};
 
 #[doc(hidden)]

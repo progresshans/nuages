@@ -75,19 +75,28 @@ pub(super) struct OwnerMove {
     pub from: String,
     pub to: String,
     pub probe: String,
-    pub update: String,
+    pub update: Option<String>,
 }
 
 impl super::Migration {
     pub(super) fn owner_moves(&self, dialect: crate::db::Dialect) -> Vec<OwnerMove> {
-        let [Change::RenameModel { from, to }] = self.operations.as_slice() else {
-            return Vec::new();
+        let (from, to) = match self.operations.as_slice() {
+            [Change::RenameModel { from, to }] => {
+                let from = &self.before.models[from].name;
+                let to = &self.after.models[to].name;
+                if from == to {
+                    return Vec::new();
+                }
+                (from, to)
+            }
+            // A table removal never discards attachments or leaves a stale
+            // key that could become visible on reusing the physical name.
+            [Change::DropTable { model }] => {
+                let table = &self.before.models[model].name;
+                (table, table)
+            }
+            _ => return Vec::new(),
         };
-        let from = &self.before.models[from].name;
-        let to = &self.after.models[to].name;
-        if from == to {
-            return Vec::new();
-        }
         let (target, source) = if dialect == crate::db::Dialect::Postgres {
             ("$1", "$2")
         } else {
@@ -117,7 +126,9 @@ impl super::Migration {
             from: from.clone(),
             to: to.clone(),
             probe: format!("SELECT 1 FROM {table} WHERE owner_table={target} LIMIT 1"),
-            update: format!("UPDATE {table} SET owner_table={target} WHERE owner_table={source}"),
+            update: (from != to).then(|| {
+                format!("UPDATE {table} SET owner_table={target} WHERE owner_table={source}")
+            }),
         })
         .collect()
     }
