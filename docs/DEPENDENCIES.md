@@ -90,7 +90,7 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 
 [P17 기준](https://github.com/progresshans/nuages/blob/a6aaa195c9c55044ea52c4194c1900826fd2f749/Cargo.lock)과 [P18 작업 조회 시점](https://github.com/progresshans/nuages/blob/86a832031d070b207476f4bf6df3b7301ac069b2/Cargo.lock)의 Rust 잠금 파일은 바이트까지 같다. 외부 항목은 레지스트리 453개와 [OpenID Connect Git 커밋](#openid-connect-의존성) 1개다. SHA-256은 `f5ea0650e57a9a7f2dd3dfe32d4e7f7326156ab189de20d7de1d57b99bc0a425`다. [React 잠금 파일](../examples/react/package-lock.json)의 외부 항목은 45개이며 아래 P5 시점과 파일 지문이 같다.
 
-로컬에 있는 레지스트리 패키지 453개에서 라이선스 선언을 확인했다. 최소 Rust 버전을 선언한 372개 중 가장 높은 값은 1.95다. `object_store`, `lock_api`, `parking_lot`, `parking_lot_core`가 해당한다. 나머지 81개는 최소 버전을 적지 않았다. Git으로 고정한 `openidconnect`의 선언은 Rust 1.88과 MIT다. [실제 빌드 범위](RELEASE.md)는 사용한 기능과 환경별로 확인한다. 이번 대조에는 최신 보안 공지 조회가 포함되지 않았다.
+로컬에 있는 레지스트리 패키지 453개의 원본 압축 파일을 잠금 파일의 체크섬과 대조하고 패키지별 라이선스 선언을 확인했다. React 예제의 외부 항목 45개에도 라이선스 선언이 있다. 최소 Rust 버전을 선언한 372개 중 가장 높은 값은 1.95다. `object_store`, `lock_api`, `parking_lot`, `parking_lot_core`가 해당한다. 나머지 81개는 최소 버전을 적지 않았다. Git으로 고정한 `openidconnect`의 선언은 Rust 1.88과 MIT다. [실제 빌드 범위](RELEASE.md)는 사용한 기능과 환경별로 확인한다. 이번 대조에는 최신 보안 공지 조회가 포함되지 않았다.
 
 [소스 묶음 도구](../dev/package)는 소스 전체와 독립 크레이트 두 개의 압축 파일을 구분한다. 런타임의 Git 의존성을 보존하려면 [묶음 설치 방법](PACKAGING.md)을 따른다. `source.json`은 작업 공간의 Rust 잠금 항목을 다룬다. [CLI](../crates/nuages-cli/src/new.rs)가 생성한 앱의 `licenses/nuages/NOTICE.md`와 두 라이선스는 Board 템플릿에 대한 고지다. 생성 앱에서 확정한 `Cargo.lock`과 실제 배포할 네이티브 라이브러리·JS 번들의 고지는 별도로 확인한다.
 
