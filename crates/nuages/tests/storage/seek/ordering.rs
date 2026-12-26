@@ -2,6 +2,29 @@
 use super::*;
 
 pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -> Result<()> {
+    // A repeated first value spans several continuations. Compare every
+    // position with the unsliced SQL order, including the nullable suffix.
+    for order in [Entry::LABEL.asc(), Entry::LABEL.desc()] {
+        let query = Entry::query()
+            .order_by(order)
+            .order_by(Entry::WEIGHT.desc().nulls_first());
+        let expected = tx.keys(&query).await?;
+        let mut actual = Vec::new();
+        let mut after = None;
+        for _ in 0..expected.len() {
+            let page = query
+                .project(Entry::ID)
+                .cursor_page(tx, key, after.as_deref(), 1)
+                .await?;
+            actual.extend(page.items);
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(actual, expected);
+        assert!(after.is_none());
+    }
     let entries = Query::new(Entry::GROUP.eq(1));
     let weight = Entry::WEIGHT.desc().nulls_first();
     let first = entries.clone().order_by(weight).asc(|e| e.label);
