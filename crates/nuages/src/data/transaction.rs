@@ -1,7 +1,8 @@
 use std::{any::TypeId, borrow::Cow, sync::Arc};
 
 use super::{
-    AccountRef, Assignment, Column, Entity, Kind, Model, Page, Query, RecordKey, Revision, Store,
+    AccountRef, Assignment, Column, Entity, Kind, Model, ModelRows, Page, Query, RecordKey,
+    Revision, Store,
     query::{self, Scope},
 };
 use crate::{
@@ -343,8 +344,9 @@ impl Transaction {
 
     /// Compile [Self::all] with this transaction's access and scope checks.
     /// This does not execute a statement or retain any parameters.
-    pub fn preview_all<M: Model>(&mut self, query: &Query<M>) -> Result<SqlPreview> {
-        self.preview(query, Query::all_sql)
+    pub fn preview_all<M: Model>(&mut self, query: &impl ModelRows<M>) -> Result<SqlPreview> {
+        let plan = query.row_plan();
+        self.preview(plan.query, |q, d| q.all_sql(d, plan.bounds))
     }
 
     /// Compile [Self::page] including the lookahead limit and offset bindings.
@@ -362,8 +364,13 @@ impl Transaction {
         self.preview(query, Query::count_sql)
     }
 
-    pub async fn all<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<M>> {
-        self.prepare(query)?.all(&mut self.inner).await
+    /// Load all matching rows or the exact range chosen by [Query::limit]
+    /// and [Query::offset]. Only [Self::page] asks for a lookahead row.
+    pub async fn all<M: Model>(&mut self, query: &impl ModelRows<M>) -> Result<Vec<M>> {
+        let plan = query.row_plan();
+        self.prepare(plan.query)?
+            .read_all(&mut self.inner, plan.bounds)
+            .await
     }
 
     /// Decode one row at a time in query order, waiting for each visitor.
@@ -374,10 +381,13 @@ impl Transaction {
     /// prevents commit. Already performed external actions cannot be undone.
     pub async fn stream<M: Model, F: Future<Output = Result<()>>>(
         &mut self,
-        query: &Query<M>,
+        query: &impl ModelRows<M>,
         visit: impl FnMut(M) -> F,
     ) -> Result<u64> {
-        let sql = self.prepare(query)?.all_sql(self.inner.dialect())?;
+        let plan = query.row_plan();
+        let sql = self
+            .prepare(plan.query)?
+            .all_sql(self.inner.dialect(), plan.bounds)?;
         sql.stream(&mut self.inner, |row| M::decode(&super::Row(row)), visit)
             .await
     }

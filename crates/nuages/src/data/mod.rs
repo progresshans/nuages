@@ -6,6 +6,7 @@ mod document;
 mod identity;
 mod migration;
 mod query;
+mod rows;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 mod transaction;
@@ -36,6 +37,7 @@ pub use query::{
 };
 pub use query::{Projected, ProjectionOrder, ProjectionRows};
 pub(crate) use query::{ReadColumns, SelectedRow, scalar};
+pub use rows::{BoundedRows, ModelRows};
 pub use transaction::{RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};
 

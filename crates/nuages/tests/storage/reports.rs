@@ -105,12 +105,57 @@ async fn previews(
     let hidden = events.refine(Filter::related(Pending::EVENT, Filter::all()));
     assert!(matches!(tx.preview_all(&hidden), Err(Error::Forbidden)));
     assert!(matches!(tx.count(&hidden).await, Err(Error::Forbidden)));
+    // Even an empty result must check the related model's permission.
+    let empty = hidden.limit(0);
+    assert!(matches!(tx.preview_all(&empty), Err(Error::Forbidden)));
+    assert!(matches!(tx.all(&empty).await, Err(Error::Forbidden)));
 
     // Refinement and inspection leave the base plan and its ordering intact.
     assert_eq!(tx.page(&jazz_events, 1, 20).await?.items[0].id, jazz);
     assert_eq!(tx.count(&jazz_events).await?, 1);
     assert_eq!(tx.count(events).await?, 3);
     Ok(())
+}
+
+async fn row_bounds(
+    tx: &mut Transaction,
+    events: &Query<Event>,
+    jazz: UuidKey<Event>,
+) -> Result<nuages::data::BoundedRows<Event>> {
+    // Title order is Blues, Festival, Later. A limit must not request
+    // the next item, even though page(1, 1) sets has_next.
+    let first = events.clone().limit(1);
+    let unbounded = tx.preview_all(&std::sync::Arc::new(events.clone()))?;
+    assert_eq!(tx.preview_all(&first)?.bind_count, unbounded.bind_count + 1);
+    let first_rows = tx.all::<Event>(&first).await?;
+    assert_eq!(first_rows.len(), 1);
+    assert_eq!(first_rows[0].title, "Blues");
+    assert!(tx.page(events, 1, 1).await?.has_next);
+    assert!(tx.all(&first.clone().limit(0)).await?.is_empty());
+
+    let second = first.offset(1);
+    let preview = tx.preview_all(&second)?;
+    assert_eq!(preview.bind_count, unbounded.bind_count + 2);
+    assert_eq!(preview, tx.preview_all(&events.clone().offset(7).limit(4))?);
+    let rows = tx.all(&second).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, jazz);
+
+    let tail = events.clone().offset(1);
+    assert_eq!(tx.preview_all(&tail)?.bind_count, unbounded.bind_count + 1);
+    let mut titles = vec![];
+    let count = tx
+        .stream(&tail, |row| {
+            titles.push(row.title);
+            std::future::ready(Ok(()))
+        })
+        .await?;
+    assert_eq!(count, 2);
+    assert_eq!(titles, ["Festival", "Later"]);
+    let replaced = std::sync::Arc::new(tail.offset(2).limit(1));
+    assert_eq!(tx.all(&replaced).await?[0].title, "Later");
+    assert!(tx.all(&events.clone().offset(u32::MAX)).await?.is_empty());
+    Ok(second)
 }
 
 pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
@@ -169,6 +214,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         .filter(Event::PUBLISHED.eq(true))
         .order_by(Event::TITLE.asc());
     previews(&mut tx, &events, engine, jazz).await?;
+    let second_event = row_bounds(&mut tx, &events, jazz).await?;
     let checked = Query::new(Attendance::CHECKED_IN.eq(true));
     let expensive = visible.clone().order_by(Talk::PRICE.desc());
     let metrics = (
@@ -301,6 +347,8 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     tx.commit().await?;
     let mut tx = app.transaction().await?;
     tx.scope(other)?;
+    // The exact same bounded plan binds to the current transaction.
+    assert!(tx.all(&second_event).await?.is_empty());
     assert!(
         tx.annotate_page(select, metrics, 1, 2)
             .await?
