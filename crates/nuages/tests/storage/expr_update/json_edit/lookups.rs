@@ -68,6 +68,18 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>, engine: &
     assert!(!tx.preview_all(&oversized)?.sql.contains(key));
     assert_eq!(tx.count(&oversized).await?, 1);
 
+    // Unlike numeric JSON -0, the text token "-0" is noncanonical. A
+    // constant expression should behave like a stored value on PostgreSQL.
+    let strings = q
+        .project((
+            ValueExpr::literal("-0".to_owned()).try_integer(),
+            ValueExpr::literal("1e+2".to_owned()).try_integer(),
+            ValueExpr::literal("9223372036854775808".to_owned()).try_integer(),
+            ValueExpr::literal("-9223372036854775808".to_owned()).try_integer(),
+        ))
+        .page(&mut tx, 1, 1)
+        .await?;
+    assert_eq!(strings.items, [(None, None, None, Some(i64::MIN))]);
     let numbers: JsonDocument = r#"[-0,"-0",1e2,9223372036854775807]"#.parse()?;
     let number = |i| {
         ValueExpr::<Layout, _>::literal(numbers.clone())
