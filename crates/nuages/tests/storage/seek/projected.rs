@@ -44,7 +44,8 @@ pub(super) async fn check(
         .await?;
     assert_eq!(count as usize, expected.len());
     assert_eq!(ids, expected);
-    let distinct = Entry::query()
+    let all = Entry::query();
+    let distinct = all
         .project(e.weight)
         .distinct()
         .order_by(e.weight.desc().nulls_first())
