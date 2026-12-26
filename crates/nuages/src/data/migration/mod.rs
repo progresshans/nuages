@@ -3,7 +3,11 @@
 mod account;
 mod backfill;
 mod checks;
+mod data_step;
 mod defaults;
+mod historical;
+pub use data_step::{DataMigration, DataStep};
+pub use historical::{Historical, HistoricalField, HistoricalRow, HistoricalValue};
 mod foreign;
 mod identity;
 mod keys;
@@ -26,6 +30,8 @@ mod sqlite;
 mod check_tests;
 #[cfg(test)]
 mod composite;
+#[cfg(test)]
+mod data_step_tests;
 #[cfg(test)]
 mod default_tests;
 #[cfg(test)]
@@ -83,6 +89,9 @@ struct Migration {
     #[serde(skip)]
     script: Vec<sqlite::Statement>,
     reversible: bool,
+    // Bound during replay, never deserialized from disk.
+    #[serde(skip)]
+    program: Option<DataMigration>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -109,10 +118,12 @@ impl History {
 
 type TableFactory = fn() -> Result<Table>;
 
+#[derive(Clone)]
 pub struct Migrations {
     path: PathBuf,
     modules: Vec<(String, Module)>,
     models: Vec<(&'static str, TableFactory)>,
+    programs: Vec<DataMigration>,
 }
 
 impl Migrations {
@@ -121,6 +132,7 @@ impl Migrations {
             path: path.into(),
             modules: Vec::new(),
             models: Vec::new(),
+            programs: Vec::new(),
         }
     }
 
@@ -159,10 +171,12 @@ impl Migrations {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validate_programs()?;
         self.schema().map(drop)
     }
 
     fn history(&self) -> Result<History> {
+        self.validate_programs()?;
         let mut history = History::default();
         if !self.path.try_exists()? {
             return Ok(history);
@@ -181,7 +195,7 @@ impl Migrations {
                 Error::Schema(format!("invalid migration {}: {err}", path.display()))
             })?;
             let id = history.entries.len() + 1;
-            let operations = if matches!(entry.version, 3 | 6) {
+            let operations = if matches!(entry.version, 3 | 6 | 7) {
                 std::mem::take(&mut entry.operations)
             } else {
                 entry.after.changes_from(&history.latest)?
@@ -194,6 +208,10 @@ impl Migrations {
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
                 2 | 4 | 5 => entry.statements.is_empty() && entry.operations == operations,
+                7 => {
+                    entry.program = Some(self.resolve_program(&history, &operations)?);
+                    entry.statements.is_empty() && entry.after == history.latest
+                }
                 6 => {
                     entry.statements.is_empty()
                         && identity::replay(&history.latest, &entry.after, &operations)?
@@ -209,7 +227,12 @@ impl Migrations {
                 || path != self.path.join(format!("{id:06}.json"))
                 || entry.parent != history.previous()
                 || entry.before != history.latest
-                || entry.reversible != matches!(entry.version, 4 | 5)
+                || entry.reversible
+                    != (matches!(entry.version, 4 | 5)
+                        || entry
+                            .program
+                            .as_ref()
+                            .is_some_and(DataMigration::reversible))
                 || operations
                     .iter()
                     .any(|op| op.reversible_version() != entry.reversible.then_some(entry.version))
@@ -290,6 +313,7 @@ impl Migrations {
             #[cfg(feature = "sqlite")]
             script: Vec::new(),
             reversible: reversible.is_some(),
+            program: None,
         }))
     }
 

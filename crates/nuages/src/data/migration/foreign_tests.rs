@@ -73,15 +73,11 @@ struct RawPass {
 }
 
 fn history<E: Model, P: Model>(base: &Migrations) -> Migrations {
-    Migrations {
-        path: base.path.clone(),
-        modules: base.modules.clone(),
-        models: base.models.clone(),
-    }
-    .model::<Venue>()
-    .model::<Hall>()
-    .model::<E>()
-    .model::<P>()
+    base.clone()
+        .model::<Venue>()
+        .model::<Hall>()
+        .model::<E>()
+        .model::<P>()
 }
 
 #[test]

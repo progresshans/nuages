@@ -47,12 +47,25 @@ pub(super) struct Batch {
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
     pub owners: Vec<super::super::identity::OwnerMove>,
+    pub data: Option<(super::super::DataMigration, super::super::Schema)>,
     pub checks: Vec<ConstraintProbe>,
     pub inverse: Vec<Step>,
     pub inverse_checks: Vec<ConstraintProbe>,
 }
 
 impl Batch {
+    pub fn reversible(&self) -> bool {
+        !self.inverse.is_empty()
+            || self
+                .data
+                .as_ref()
+                .is_some_and(|(operation, _)| operation.reversible())
+    }
+
+    pub fn step_count(&self) -> usize {
+        self.steps.len() + usize::from(self.data.is_some())
+    }
+
     pub fn steps(&self, reverse: bool) -> &[Step] {
         if reverse { &self.inverse } else { &self.steps }
     }
@@ -131,6 +144,7 @@ impl Plan {
             let mut restoring_names = false;
             for op in &entry.operations {
                 match op {
+                    Change::Data { .. } => continue,
                     Change::RenameModel { from, to } => {
                         let old = &entry.before.models[from];
                         let new = &entry.after.models[to];
@@ -464,7 +478,11 @@ impl Plan {
                 Vec::new()
             };
             // Preserve the original serialized DDL fingerprint for v1-v3.
-            let ddl_checksum = if entry.reversible {
+            let ddl_checksum = if entry.program.is_some() {
+                // Bind the registered operation and its snapshot, with no
+                // engine-specific DDL or serialized callback.
+                digest(&serde_json::to_vec(&("data-v1", &checksum))?)
+            } else if entry.reversible {
                 let reverse: Vec<_> = inverse.iter().map(|s| &s.sql).collect();
                 let probes: Vec<_> = checks
                     .iter()
@@ -483,6 +501,7 @@ impl Plan {
                 origins.resolve(entry.id, schema, &mut steps, &mut inverse)?;
             }
             batches.push(Batch {
+                data: entry.program.map(|program| (program, entry.before)),
                 owners,
                 id: entry.id as i64,
                 checksum,

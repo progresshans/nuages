@@ -48,7 +48,9 @@ impl Migrations {
             ));
         }
         let local = self.history()?;
-        let incoming = Self::new(source).history()?;
+        let mut incoming = Self::new(source);
+        incoming.programs.clone_from(&self.programs);
+        let incoming = incoming.history()?;
         let common = local
             .entries
             .iter()
@@ -121,6 +123,7 @@ impl Migrations {
             #[cfg(feature = "sqlite")]
             script: vec![],
             reversible: version.is_some(),
+            program: None,
         };
         file.check_key_declarations()?;
         preview.push_str(&format!("Append {id:06}.json\n"));
@@ -189,11 +192,12 @@ fn validate_suffix(branch: &History, common: usize, side: &str) -> Result<()> {
                 "keep the module upgrade in its own history before merging later changes",
             ));
         }
-        if matches!(entry.version, 3 | 6) {
+        if matches!(entry.version, 3 | 6 | 7) {
             let location = entry
                 .operations
                 .iter()
                 .find_map(|change| match change {
+                    Change::Data { name, version, .. } => Some(format!(" for {name} v{version}")),
                     Change::RenameModel { from, to } => Some(format!(" from {from} to {to}")),
                     Change::Transform { model, edits } => edits
                         .first()

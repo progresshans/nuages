@@ -21,14 +21,7 @@ stock!(Capped, "chain.Balance", "ck_balance", -3, check(units <= 3));
 stock!(Reserve, "chain.Reserve", "ck_reserve", -5);
 
 fn with_stock<A: Model, B: Model>(base: &Migrations) -> Migrations {
-    Migrations {
-        path: base.path.clone(),
-        modules: base.modules.clone(),
-        models: base.models.clone(),
-    }
-    .model::<A>()
-    .model::<B>()
-    .model::<Reserve>()
+    base.clone().model::<A>().model::<B>().model::<Reserve>()
 }
 
 pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migrations> {

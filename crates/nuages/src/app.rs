@@ -146,6 +146,7 @@ pub struct App {
     #[cfg(feature = "cache")]
     pub(crate) cache: Option<crate::Cache>,
     title: String,
+    data_migrations: Vec<crate::data::DataMigration>,
     accounts: Option<Accounts>,
     pub(crate) registry: Registry,
     pub(crate) failure: Option<Error>,
@@ -167,6 +168,7 @@ impl App {
             #[cfg(feature = "cache")]
             cache: None,
             title: title.to_owned(),
+            data_migrations: Vec::new(),
             accounts: None,
             #[cfg(feature = "i18n")]
             locales: Vec::new(),
@@ -184,6 +186,13 @@ impl App {
             database: Database::default(),
         }
     }
+    /// Register trusted, versioned maintenance code. Only explicit data
+    /// migration files can invoke this handler, during apply or revert.
+    pub fn data_migration(mut self, migration: crate::data::DataMigration) -> Self {
+        self.data_migrations.push(migration);
+        self
+    }
+
     pub fn accounts(mut self, accounts: Accounts) -> Self {
         self.accounts = Some(accounts);
         self
@@ -464,6 +473,9 @@ impl App {
         };
 
         let mut migrations = Migrations::new(root.join("migrations"));
+        for program in self.data_migrations {
+            migrations = migrations.data_migration(program);
+        }
         let storage = &mut reg.access.direct;
         for m in reg.models.values() {
             if m.policy_site.is_none() && !m.audit {

@@ -60,6 +60,9 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
         });
     }
     for op in &entry.operations {
+        if matches!(op, Change::Data { .. }) {
+            continue;
+        }
         if let Change::RenameModel { from, to } = op {
             let previous = &entry.before.models[from];
             let table = &entry.after.models[to];
@@ -266,14 +269,20 @@ impl Migration {
         Ok(())
     }
 
-    fn preview(&self, output: &mut String) -> Result<()> {
+    fn step_count(&self) -> i64 {
+        self.script.len() as i64 + i64::from(self.program.is_some())
+    }
+
+    fn preview(&self, output: &mut String, reverse: bool) -> Result<()> {
         let direction = if self.reversible {
             "reversible"
         } else {
             "irreversible"
         };
         output.push_str(&format!("-- {:06} {direction}\n", self.id));
-        if self.script.is_empty() {
+        if let Some(program) = &self.program {
+            output.push_str(&program.preview(reverse));
+        } else if self.script.is_empty() {
             output.push_str("-- Record the model label without changing the physical table.\n");
         }
         if self.rebuilds() {
@@ -417,7 +426,7 @@ impl History {
                 if entry.id as i64 != id
                     || *expected != digest
                     || status != "applied"
-                    || steps != entry.script.len() as i64
+                    || steps != entry.step_count()
                 {
                     return Err(Error::Schema(format!(
                         "migration {id} has a checksum or completion mismatch, restore the applied file and verify the database"
@@ -530,7 +539,7 @@ impl Migrations {
             let entry = history.undo(applied)?;
             output.push_str("-- Revert the last applied migration.\n");
             entry.preflight(conn).await?;
-            entry.preview(&mut output)?;
+            entry.preview(&mut output, reverse)?;
         } else {
             let Some((first, _)) = history.entries.get(applied) else {
                 return Ok("No pending migrations.".into());
@@ -541,7 +550,7 @@ impl Migrations {
                 output.push_str(&format!("{CREATE_HISTORY};\n"));
             }
             for (entry, _) in &history.entries[applied..] {
-                entry.preview(&mut output)?;
+                entry.preview(&mut output, reverse)?;
             }
         }
         Ok(output)
@@ -648,6 +657,23 @@ impl Migrations {
         for (forward, checksum) in pending {
             let entry = undo.unwrap_or(forward);
             entry.preflight(conn).await?;
+            if let Some(program) = &entry.program {
+                let db = super::Historical::sqlite(&mut *conn, &entry.before, &program.models);
+                program.run(db, undo.is_some()).await?;
+                // A later table rebuild can require foreign_keys=OFF for the
+                // entire transaction. Never let a later operation hide a broken link.
+                if rebuild
+                    && sqlx::query("PRAGMA main.foreign_key_check")
+                        .fetch_optional(&mut *conn)
+                        .await?
+                        .is_some()
+                {
+                    return Err(Error::Schema(format!(
+                        "foreign key check failed in data migration {}",
+                        entry.id
+                    )));
+                }
+            }
             for (index, step) in entry.script.iter().enumerate() {
                 let mut statement = sqlx::query(AssertSqlSafe(step.sql.as_str()));
                 for value in &step.values {
@@ -687,7 +713,7 @@ impl Migrations {
             )
             .bind(entry.id as i64)
             .bind(checksum)
-            .bind(entry.script.len() as i64)
+            .bind(entry.step_count())
             .execute(&mut *conn)
             .await?;
         }

@@ -71,14 +71,7 @@ const B: &str = "e9bd59fb-b7c4-4373-91ca-0945dcf48de0";
 const C: &str = "b3347c68-8037-4b96-8138-340c0774053c";
 
 fn history<M: Model>(base: &Migrations) -> Migrations {
-    Migrations {
-        path: base.path.clone(),
-        models: base.models.clone(),
-        modules: base.modules.clone(),
-    }
-    .model::<Zone>()
-    .model::<M>()
-    .model::<Claim>()
+    base.clone().model::<Zone>().model::<M>().model::<Claim>()
 }
 
 fn edits() -> [Upgrade; 9] {

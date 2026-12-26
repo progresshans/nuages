@@ -1060,6 +1060,26 @@ pub(super) async fn record_progress(
     tx.commit().await.map_err(|_| Error::CommitUnknown)
 }
 
+async fn record_applied(
+    conn: &mut MySqlConnection,
+    batch: &super::plan::Batch,
+    current: &Catalog,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO nuages_migrations
+                 (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
+                 VALUES (?,?,?,'applied',?,?,UNIX_TIMESTAMP())",
+    )
+    .bind(batch.id)
+    .bind(&batch.checksum)
+    .bind(&batch.ddl_checksum)
+    .bind(batch.step_count() as i64)
+    .bind(current.hash()?)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result<usize> {
     let (state, mut current) = inspect(conn, plan).await?;
     let pending = plan.pending(&state, reverse)?;
@@ -1073,19 +1093,32 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
         current = catalog(conn, plan).await?;
     }
     for (i, batch) in pending.iter().enumerate() {
+        if let Some((program, schema)) = &batch.data {
+            // Only bound DML is available to a data handler. There is no
+            // implicit DDL commit, so its history row shares the transaction.
+            let mut tx = conn.begin().await?;
+            let db = super::super::Historical::mysql(&mut tx, schema, &program.models);
+            program.run(db, reverse).await?;
+            if reverse {
+                let removed = sqlx::query(
+                    "DELETE FROM nuages_migrations WHERE id=? AND checksum=? AND status='applied'",
+                )
+                .bind(batch.id)
+                .bind(&batch.checksum)
+                .execute(&mut *tx)
+                .await?;
+                if removed.rows_affected() != 1 {
+                    return Err(mismatch(batch.id, "journal changed during data revert"));
+                }
+            } else {
+                record_applied(&mut tx, batch, &current).await?;
+            }
+            tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+            continue;
+        }
         if batch.steps.is_empty() {
             // A label-only migration has no DDL boundary to journal.
-            sqlx::query(
-                "INSERT INTO nuages_migrations
-                 (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
-                 VALUES (?,?,?,'applied',0,?,UNIX_TIMESTAMP())",
-            )
-            .bind(batch.id)
-            .bind(&batch.checksum)
-            .bind(&batch.ddl_checksum)
-            .bind(current.hash()?)
-            .execute(&mut *conn)
-            .await?;
+            record_applied(conn, batch, &current).await?;
             continue;
         }
         if !batch.inverse.is_empty() {

@@ -16,6 +16,13 @@ pub(super) fn ident(name: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Change {
+    Data {
+        name: String,
+        version: u32,
+        models: Vec<String>,
+        source_hash: Option<String>,
+        reversible: bool,
+    },
     AddModule {
         name: String,
     },
@@ -54,6 +61,9 @@ pub(super) enum Change {
 impl Change {
     pub(super) fn reversible_version(&self) -> Option<u32> {
         match self {
+            Self::Data {
+                reversible: true, ..
+            } => Some(7),
             Self::AlterKeys { .. } => Some(4),
             Self::AlterChecks { .. } => Some(5),
             _ => None,
@@ -737,6 +747,11 @@ impl Schema {
                 Change::AlterKeys { .. } => {
                     return Err(Error::Schema(
                         "key changes require migration format 4".into(),
+                    ));
+                }
+                Change::Data { .. } => {
+                    return Err(Error::Schema(
+                        "registered data changes require migration format 7".into(),
                     ));
                 }
                 Change::RenameModel { .. } => {
