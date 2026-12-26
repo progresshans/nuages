@@ -2,6 +2,8 @@
 //! already part of installed history. The rows themselves record progress,
 //! so a lost cursor or an uncertain commit can be replayed without a ledger.
 mod arithmetic;
+mod checkpoint;
+pub use checkpoint::BackfillResume;
 
 use super::{History, diagnostic_id, schema::ident, upgrade};
 use crate::{
@@ -228,6 +230,24 @@ impl BackfillStatus {
     }
 }
 
+/// Progress in one database snapshot, independent of any saved cursor.
+/// `matched` includes values already kept in sync by the application.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct BackfillProgress {
+    pub total: u64,
+    pub matched: u64,
+    pub pending: u64,
+    pub mismatched: u64,
+    pub first_mismatch: Option<ObjectId>,
+}
+
+impl BackfillProgress {
+    pub fn is_complete(&self) -> bool {
+        self.pending == 0 && self.mismatched == 0
+    }
+}
+
 impl Project {
     /// Prepare a data operation from local, recorded storage definitions.
     /// Execution and status additionally verify the installed DB catalog.
@@ -272,7 +292,17 @@ impl Project {
     /// necessary. Retire any old writers before the cutover check. A result
     /// outside the destination range is an error, even for a non-NULL row.
     pub async fn backfill_status(&self, plan: &BackfillPlan) -> Result<BackfillStatus> {
-        self.with_backfill(plan, false, async |tx| plan.status(tx).await)
+        let observed = self.backfill_progress(plan).await?;
+        Ok(BackfillStatus {
+            pending: observed.pending,
+            first_mismatch: observed.first_mismatch,
+        })
+    }
+
+    /// Count matching, pending and conflicting rows in a single statement.
+    /// This scans the whole destination, even after a previously complete pass.
+    pub async fn backfill_progress(&self, plan: &BackfillPlan) -> Result<BackfillProgress> {
+        self.with_backfill(plan, false, async |tx| plan.progress(tx).await)
             .await
     }
 
@@ -477,34 +507,52 @@ impl BackfillPlan {
         })
     }
 
-    async fn status(&self, tx: &mut Tx) -> Result<BackfillStatus> {
+    async fn progress(&self, tx: &mut Tx) -> Result<BackfillProgress> {
         let target = ident(self.target);
         let (expr, invalid) = self.expression(tx.dialect());
         let preflight = invalid
             .as_ref()
             .map(|guard| format!(", MIN(CASE WHEN {guard} THEN id END)"))
             .unwrap_or_default();
-        let mut count = format!("COUNT(CASE WHEN {target} IS NULL THEN 1 END)");
-        if tx.dialect() == Dialect::MySql {
-            count = format!("CAST({count} AS SIGNED)");
-        }
+        let count = |value: &str| {
+            if tx.dialect() == Dialect::MySql {
+                format!("CAST(COUNT({value}) AS SIGNED)")
+            } else {
+                format!("COUNT({value})")
+            }
+        };
+        let conflict = format!("CASE WHEN {target}<>{expr} THEN id END");
         let row = db::query(format!(
-            "SELECT {count}, MIN(CASE WHEN {target}<>{expr} THEN id END){preflight} FROM {}",
+            "SELECT {}, {}, {}, MIN({conflict}){preflight} FROM {}",
+            count("*"),
+            count(&format!("CASE WHEN {target} IS NULL THEN 1 END")),
+            count(&conflict),
             ident(&self.table)
         ))
         .fetch_one(tx)
         .await?;
-        if invalid.is_some() && !row.is_null(2)? {
-            return Err(self.range_error(diagnostic_id(&row, 2, self.key)?));
+        if invalid.is_some() && !row.is_null(4)? {
+            return Err(self.range_error(diagnostic_id(&row, 4, self.key)?));
         }
-        let pending = u64::try_from(row.try_get::<i64>(0)?).map_err(|_| Error::Storage)?;
-        let first_mismatch = if row.is_null(1)? {
+        let rows =
+            |index: usize| u64::try_from(row.try_get::<i64>(index)?).map_err(|_| Error::Storage);
+        let total = rows(0)?;
+        let pending = rows(1)?;
+        let mismatched = rows(2)?;
+        let matched = total
+            .checked_sub(pending)
+            .and_then(|n| n.checked_sub(mismatched))
+            .ok_or(Error::Storage)?;
+        let first_mismatch = if row.is_null(3)? {
             None
         } else {
-            Some(diagnostic_id(&row, 1, self.key)?)
+            Some(diagnostic_id(&row, 3, self.key)?)
         };
-        Ok(BackfillStatus {
+        Ok(BackfillProgress {
+            total,
+            matched,
             pending,
+            mismatched,
             first_mismatch,
         })
     }

@@ -306,11 +306,36 @@ async fn uuid_pass(pool: &Pool, project: &Project, integer: ObjectId) -> Result<
     add(high).execute(pool).await?;
     let first = project.backfill_step(&plan, None, 1).await?;
     assert_eq!(first.next.unwrap().to_string(), high);
+    let checkpoint = "seats";
+    let same = project.backfill_resume(&plan, checkpoint, 1).await?;
+    assert_eq!(
+        same.step,
+        BackfillStep {
+            scanned: 1,
+            filled: 0,
+            next: first.next
+        }
+    );
+    assert!(!same.is_complete() && same.progress.is_none());
+    let other = project.backfill(&Backfill::copy::<Price>("amount", "decimal_text"))?;
+    assert!(
+        project
+            .backfill_resume(&other, checkpoint, 1)
+            .await
+            .is_err()
+    );
     add(early).execute(pool).await?;
     let end = project.backfill_step(&plan, first.next, 1).await?;
     assert!(end.next.is_none());
     assert_eq!(project.backfill_status(&plan).await?.pending, 1);
-    assert_eq!(project.backfill_step(&plan, None, 3).await?.filled, 1);
+    let observed = project.backfill_resume(&plan, checkpoint, 1).await?;
+    assert!(!observed.is_complete());
+    let pending = observed.progress.unwrap();
+    assert_eq!((pending.total, pending.matched, pending.pending), (2, 1, 1));
+    let resumed = project.backfill_resume(&plan, checkpoint, 3).await?;
+    assert_eq!((resumed.pass, resumed.step.filled), (2, 1));
+    assert!(resumed.is_complete());
+    assert_eq!(project.backfill_step(&plan, None, 3).await?.filled, 0);
     db::query("UPDATE bf_seat SET replacement=8 WHERE id=?")
         .bind(early)
         .execute(pool)
@@ -321,6 +346,11 @@ async fn uuid_pass(pool: &Pool, project: &Project, integer: ObjectId) -> Result<
         .first_mismatch
         .unwrap();
     assert_eq!(first.to_string(), early);
+    let stale = project.backfill_resume(&plan, checkpoint, 2).await?;
+    assert!(!stale.is_complete());
+    let status = stale.progress.unwrap();
+    assert_eq!((status.first_mismatch, status.mismatched), (Some(first), 1));
+    assert_eq!((status.pending, status.matched), (0, 1));
     let Err(Error::Schema(message)) = project.backfill_step(&plan, None, 3).await else {
         panic!("expected divergent UUID row")
     };
@@ -330,6 +360,9 @@ async fn uuid_pass(pool: &Pool, project: &Project, integer: ObjectId) -> Result<
         .execute(pool)
         .await?;
     assert!(project.backfill_status(&plan).await?.is_complete());
+    let repeated = project.backfill_resume(&plan, checkpoint, 1).await?;
+    assert!(repeated.is_complete());
+    assert_eq!((repeated.step.scanned, repeated.step.filled), (0, 0));
     Ok(())
 }
 
@@ -372,5 +405,47 @@ async fn resumable_backfill_checks_the_installed_database_and_all_rows() -> Resu
     assert_eq!(project.backfill_status(&plan).await?, before);
     expressions::late_overflow(&pool, &project).await?;
     pool.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn checkpoint_is_local_exclusive_and_bound_to_the_database() -> Result<()> {
+    use std::fs;
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let setup = |path: &Path| App::new("Checkpoint").model::<Price>().project(path);
+    let a = setup(first.path())?;
+    let b = setup(second.path())?;
+    let request = Backfill::copy::<Price>("amount", "decimal_text");
+    for project in [&a, &b] {
+        project.migrations().make()?;
+        project.migration_command("apply").await?;
+    }
+    let plan = a.backfill(&request)?;
+    assert_eq!(plan, b.backfill(&request)?);
+    assert!(a.backfill_resume(&plan, "prices", 2).await?.is_complete());
+    let state = first.path().join(".local/backfills");
+    let path = state.join("prices.json");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state.join("prices.lock"))?;
+    lock.try_lock().unwrap();
+    assert!(matches!(
+        a.backfill_resume(&plan, "prices", 2).await,
+        Err(Error::Unavailable)
+    ));
+    drop(lock);
+    let other = second.path().join(".local/backfills");
+    fs::create_dir(&other)?;
+    fs::copy(&path, other.join("prices.json"))?;
+    assert!(matches!(
+        b.backfill_resume(&plan, "prices", 2).await,
+        Err(Error::Schema(ref msg)) if msg.contains("checkpoint")
+    ));
+    fs::write(&path, b"{")?;
+    assert!(a.backfill_resume(&plan, "prices", 2).await.is_err());
+    assert_eq!(fs::read(path)?, b"{");
     Ok(())
 }

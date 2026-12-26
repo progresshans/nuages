@@ -26,6 +26,8 @@ Run with cargo run -- <command> in the project root.
       Preview additions or one independent key or CHECK file, then append missing changes
   migrations backfill plan|status <model> <from> <to>
   migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
+  migrations backfill resume <model> <from> <to> --plan <fingerprint> --checkpoint <name> --limit <rows>
+      Resume one step with a named project-local cursor. Check status before cutover.
       For two integer inputs replace <from> with --sum <left> <right> or --product <left> <right>.
       Fill only NULL destinations across all organizations, in one transaction per step.
   manage staff <user>    Enable staff status without joining a group.
@@ -231,6 +233,15 @@ fn backfill_request<'a>(
     Ok((request, options))
 }
 
+fn backfill_progress(output: &mut serde_json::Value, status: crate::BackfillProgress) {
+    output["total"] = status.total.into();
+    output["matched"] = status.matched.into();
+    output["pending"] = status.pending.into();
+    output["mismatched"] = status.mismatched.into();
+    output["first_mismatch"] = serde_json::json!(status.first_mismatch);
+    output["complete"] = status.is_complete().into();
+}
+
 async fn backfill(
     project: &crate::Project,
     request: &crate::Backfill,
@@ -244,33 +255,51 @@ async fn backfill(
     match (op, args) {
         ("plan", []) => {}
         ("status", []) => {
-            let status = project.backfill_status(&plan).await?;
-            output["pending"] = status.pending.into();
-            output["first_mismatch"] = json!(status.first_mismatch);
-            output["complete"] = status.is_complete().into();
+            backfill_progress(&mut output, project.backfill_progress(&plan).await?);
         }
-        ("step", ["--plan", expected, "--limit", limit, rest @ ..]) => {
+        ("step" | "resume", ["--plan", expected, options @ ..]) => {
             if *expected != plan.fingerprint() {
                 return Err(Error::Schema(
                     "backfill plan changed. Review the new plan before continuing".into(),
                 ));
             }
-            let limit = limit
-                .parse::<u32>()
-                .map_err(|_| Error::Invalid("backfill limit"))?;
-            let after = match rest {
-                [] => None,
-                ["--after", id] => Some(id.parse::<crate::ObjectId>()?),
-                _ => return Err(Error::Invalid("expected --after <id>")),
+            let limit = |n: &str| {
+                n.parse::<u32>()
+                    .map_err(|_| Error::Invalid("backfill limit"))
             };
-            let step = project.backfill_step(&plan, after, limit).await?;
+            let step = match (op, options) {
+                ("step", ["--limit", n]) => project.backfill_step(&plan, None, limit(n)?).await?,
+                ("step", ["--limit", n, "--after", key]) => {
+                    project
+                        .backfill_step(&plan, Some(key.parse()?), limit(n)?)
+                        .await?
+                }
+                (
+                    "resume",
+                    ["--checkpoint", name, "--limit", n] | ["--limit", n, "--checkpoint", name],
+                ) => {
+                    let resumed = project.backfill_resume(&plan, name, limit(n)?).await?;
+                    output["checkpoint"] = json!(name);
+                    output["pass"] = resumed.pass.into();
+                    output["complete"] = resumed.is_complete().into();
+                    if let Some(status) = resumed.progress {
+                        backfill_progress(&mut output, status);
+                    }
+                    resumed.step
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "expected --limit <rows>, with --checkpoint <name> for resume or optional --after <id> for step",
+                    ));
+                }
+            };
             output["scanned"] = step.scanned.into();
             output["filled"] = step.filled.into();
             output["next"] = json!(step.next);
         }
         _ => {
             return Err(Error::Invalid(
-                "expected backfill plan, status or step with --plan and --limit",
+                "expected backfill plan, status, step or resume with --plan and --limit",
             ));
         }
     }
@@ -304,7 +333,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         [] | ["run"]
             | ["migrations", "apply" | "plan" | "revert" | "status"]
             | ["migrations", "plan", "--reverse"]
-            | ["migrations", "backfill", "status" | "step", ..]
+            | ["migrations", "backfill", "status" | "step" | "resume", ..]
             | ["manage", ..]
             | ["tasks", ..]
             | ["jobs" | "cleanup" | "check"]
@@ -752,7 +781,45 @@ mod tests {
         .await?;
         assert_eq!(second["filled"], 1);
         assert!(second["next"].is_null());
-        assert_eq!(backfill(&p, &task, "status", &[]).await?["complete"], true);
+        let state = backfill(&p, &task, "status", &[]).await?;
+        assert_eq!(state["complete"], true);
+        assert_eq!(state["total"], 2);
+        assert_eq!(state["mismatched"], 0);
+        assert_eq!(state["matched"], 2);
+        for args in [
+            [
+                "--plan",
+                "stale",
+                "--checkpoint",
+                "receipts",
+                "--limit",
+                "1",
+            ],
+            ["--plan", hash, "--checkpoint", "../escape", "--limit", "1"],
+            ["--plan", hash, "--after", cursor, "--limit", "1"],
+        ] {
+            assert!(backfill(&p, &task, "resume", &args).await.is_err());
+        }
+        let start = backfill(
+            &p,
+            &task,
+            "resume",
+            &["--plan", hash, "--checkpoint", "receipts", "--limit", "1"],
+        )
+        .await?;
+        assert_eq!(start["scanned"], 1);
+        assert_eq!(start["filled"], 0);
+        assert_eq!(start["complete"], false);
+        let end = backfill(
+            &p,
+            &task,
+            "resume",
+            &["--plan", hash, "--limit", "2", "--checkpoint", "receipts"],
+        )
+        .await?;
+        assert_eq!(end["pass"], 1);
+        assert_eq!(end["scanned"], 1);
+        assert_eq!(end["complete"], true);
         Ok(())
     }
 }

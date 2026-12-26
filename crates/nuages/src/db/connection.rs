@@ -103,6 +103,53 @@ impl Database {
         }
         Ok(file)
     }
+    /// Match a configured destination without storing credentials or TLS paths.
+    /// This cannot distinguish a replacement database at the same location.
+    pub(crate) fn backfill_target(&self, root: &Path) -> Result<String> {
+        self.backfill_target_using(root, |name| std::env::var(name).ok())
+    }
+
+    fn backfill_target_using(
+        &self,
+        root: &Path,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        let engine = self.dialect();
+        if engine == Dialect::Sqlite {
+            let file = self.sqlite_path(root)?.canonicalize()?;
+            digest.update(b"sqlite:");
+            digest.update(file.as_os_str().as_encoded_bytes());
+        } else {
+            let url = url::Url::parse(self.0.as_deref().ok_or(Error::Internal)?)
+                .map_err(|_| Error::Invalid("database URL"))?;
+            let host = url.host_str().ok_or(Error::Invalid("database host"))?;
+            let database = percent_encoding::percent_decode_str(url.path().trim_start_matches('/'))
+                .decode_utf8()
+                .map_err(|_| Error::Invalid("database name"))?;
+            // SQLx starts PostgreSQL options from the environment. An
+            // explicit URL port overrides PGPORT; setting the TLS host
+            // does not clear the TCP destination supplied by PGHOSTADDR.
+            // MySQL starts with port 3306 and uses neither PG override.
+            let (port, address) = if engine == Dialect::Postgres {
+                let port = url.port().or_else(|| env("PGPORT")?.parse::<u16>().ok());
+                let address = env("PGHOSTADDR").and_then(|s| s.parse::<std::net::IpAddr>().ok());
+                (port.unwrap_or(5432), address)
+            } else {
+                (url.port().unwrap_or(3306), None)
+            };
+            digest.update(serde_json::to_vec(&(
+                format!("{engine:?}"),
+                host,
+                port,
+                address,
+                database,
+            ))?);
+        }
+        Ok(hex::encode(digest.finalize()))
+    }
+
     pub(crate) fn is_local_default(&self) -> bool {
         self.0.is_none()
     }
@@ -936,11 +983,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backfill_target_tracks_driver_routing_without_credentials() -> Result<()> {
+        // Simulate separate processes without changing the test runner's env.
+        let target = |raw: &str, port: &str, address: &str| {
+            Database(Some(raw.to_owned())).backfill_target_using(Path::new("."), |key| match key {
+                "PGPORT" => Some(port.to_owned()),
+                "PGHOSTADDR" => Some(address.to_owned()),
+                _ => None,
+            })
+        };
+        let pg = "postgres://writer:one@db.example/app";
+        let explicit = "postgresql://other:two@db.example:5444/%61pp?sslmode=verify-full";
+        let default = target(pg, "", "")?;
+        let alternate = target(pg, "5444", "")?;
+        assert_ne!(default, alternate);
+        assert_eq!(alternate, target(explicit, "5432", "")?);
+        assert_ne!(alternate, target(explicit, "5432", "192.0.2.10")?);
+        assert_ne!(
+            target(pg, "5444", "192.0.2.10")?,
+            target(pg, "5444", "192.0.2.11")?
+        );
+        assert_eq!(
+            target(pg, "5444", "2001:db8::1")?,
+            target(explicit, "", "2001:0db8::1")?
+        );
+        assert_ne!(
+            default,
+            target("postgres://writer@db.example/other", "", "")?
+        );
+        assert_ne!(
+            default,
+            target("postgres://writer@alt.example/app", "", "")?
+        );
+
+        let mysql = "mysql://writer:one@db.example/app";
+        assert_eq!(
+            target(mysql, "", "")?,
+            target(
+                "mysql://other:two@db.example:3306/app?ssl-ca=/example",
+                "5444",
+                "192.0.2.10"
+            )?
+        );
+        assert_ne!(
+            target(mysql, "", "")?,
+            target("mysql://writer@db.example:3310/app", "", "")?
+        );
+        assert_ne!(
+            default,
+            target("mysql://writer@db.example:5432/app", "", "")?
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_database_choice_never_downgrades_or_prints_credentials() {
         for raw in [
             "postgres://writer:demo@db.example/app?sslmode=disable",
             "postgresql://writer:demo@db.example/app?sslmode=verify-full&sslmode=prefer",
             "postgres://writer:demo@db.example/app?host=untrusted",
+            "postgres://writer:demo@db.example/app?hostaddr=192.0.2.10",
+            "postgres://writer:demo@db.example/app?port=5433",
+            "postgres://writer:demo@db.example/app?dbname=other",
             "mysql://writer:demo@db.example/app?ssl-mode=REQUIRED",
             "mysql://writer:demo@db.example/app?socket=/tmp/untrusted",
             "mysql://writer:demo@db.example/",

@@ -9,6 +9,8 @@ mod assets;
 #[cfg(feature = "files")]
 mod attachments;
 mod audit_scope;
+#[cfg(unix)]
+mod backfill_process;
 #[cfg(feature = "cache")]
 mod cache;
 mod comparisons;

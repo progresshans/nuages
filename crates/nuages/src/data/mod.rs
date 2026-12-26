@@ -24,8 +24,8 @@ pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use migration::{
-    Backfill, BackfillPlan, BackfillStatus, BackfillStep, ColumnChange, MigrationChange,
-    MigrationPreview, Migrations, Upgrade,
+    Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
+    ColumnChange, MigrationChange, MigrationPreview, Migrations, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
