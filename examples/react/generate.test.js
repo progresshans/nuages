@@ -4,6 +4,10 @@ import { connect } from "./api.js";
 import { schema } from "./fixture.js";
 import { generate } from "./generate.js";
 
+import { connectSupply } from "./supply-api.js";
+import { operations as stock } from "./supply.generated.js";
+import { InvalidInput } from "./wire.js";
+
 test("emit executable operation methods and constraints for a changed Board deployment", async () => {
   const document = schema();
   const patch = document.paths["/v1/posts/{id}/"].patch;
@@ -44,5 +48,111 @@ test("unsafe or unsupported operation contracts fail before dispatch", async () 
     const calls = [];
     await assert.rejects(connect(url => { calls.push(url); return Response.json(document); }));
     assert.deepEqual(calls, ["/openapi.json"]);
+  }
+});
+
+function catalogDocument() {
+  const doc = schema();
+  doc.paths = {};
+  for (const [name, version] of [["names", "v1"], ["catalog", "v2"]]) {
+    const operation = stock[name];
+    const headers = {
+      "API-Version": { required: true, schema: { type: "string", const: version } },
+    };
+    doc.paths[operation.path] = { get: {
+      operationId: "supply.catalog_" + version,
+      "x-api-version": version,
+      security: [{}, { session: [] }],
+      parameters: Object.entries(operation.query).map(([name, schema]) =>
+        ({ name, in: "query", required: false, schema: structuredClone(schema) })),
+      responses: {
+        200: { headers, content: { "application/json": { schema: structuredClone(operation.responses[200]) } } },
+        400: { headers: structuredClone(headers),
+          content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } } },
+      },
+    } };
+  }
+  return doc;
+}
+
+test("generated Supply calls enforce separate query, header and visibility contracts", async () => {
+  const doc = catalogDocument();
+  const code = generate(doc, "supply");
+  assert.throws(() => generate(doc, "../../path"));
+  const emitted = await import("data:text/javascript;charset=utf-8," + encodeURIComponent(code));
+  assert.deepEqual(emitted.operations, stock);
+  const v1 = { page: 1, has_next: false, items: [{ name: "Old catalog" }] };
+  const v2 = { page: 2, has_next: false, items: [{ id: "9007199254740993", sku: "A" }, {}] };
+  const calls = [];
+  const api = await connectSupply(url => {
+    calls.push(url);
+    if (url === "/openapi.json") return Response.json(doc);
+    const legacy = url.startsWith("/api/v1/");
+    return Response.json(legacy ? v1 : v2, { headers: { "API-Version": legacy ? "v1" : "v2" } });
+  });
+  await assert.rejects(api.names({ q: "unsupported" }), InvalidInput);
+  await assert.rejects(api.catalog({ page: 0 }), InvalidInput);
+  assert.deepEqual(await api.names({ page: 1 }), v1);
+  assert.deepEqual(await api.catalog({ page: 2, q: "A & B" }), v2);
+  assert.deepEqual(calls, ["/openapi.json", "/api/v1/catalog/?page=1", "/api/v2/catalog/?page=2&q=A+%26+B"]);
+  for (const [data, version, fails] of [
+    [v2, "v1", /Unexpected API-Version/],
+    [v2, null, /Unexpected API-Version/],
+    [{ ...v2, items: [{ on_hand: "100" }] }, "v2", /response shape/],
+  ]) {
+    const client = await connectSupply(url => url === "/openapi.json" ? Response.json(doc) :
+      Response.json(data, { headers: version ? { "API-Version": version } : {} }));
+    await assert.rejects(client.catalog(), fails);
+  }
+});
+
+test("reject version or shape drift before any catalog call, allow added languages", async () => {
+  for (const alter of [
+    op => { op["x-api-version"] = "stale"; },
+    op => { delete op.responses[400].headers; },
+    op => { op.responses[200].headers["API-Version"].schema.const = "v3"; },
+    op => { op.security = [{ session: [] }]; },
+    op => { op.parameters.find(p => p.name === "lang").schema.enum = ["en"]; },
+    op => { delete op.responses[200].content["application/json"].schema.properties.items.items.properties.sku; },
+  ]) {
+    const doc = catalogDocument();
+    alter(doc.paths["/api/v2/catalog/"].get);
+    const calls = [];
+    await assert.rejects(connectSupply(url => { calls.push(url); return Response.json(doc); }));
+    assert.deepEqual(calls, ["/openapi.json"]);
+  }
+  const localized = catalogDocument();
+  localized.paths["/api/v1/catalog/"].get.parameters.find(p => p.name === "lang").schema.enum.push("fr");
+  const client = await connectSupply(url => {
+    if (url === "/openapi.json") return Response.json(localized);
+    assert.equal(url, "/api/v1/catalog/?lang=fr");
+    return Response.json({ page: 1, has_next: false, items: [] }, { headers: { "API-Version": "v1" } });
+  });
+  await client.names({ lang: "fr" });
+});
+
+test("deprecation metadata must match the dates and headers of each response", async () => {
+  const doc = catalogDocument();
+  const op = doc.paths["/api/v1/catalog/"].get;
+  op.deprecated = true;
+  op["x-deprecated-since"] = "2026-01-01";
+  op["x-sunset"] = "2027-01-01";
+  assert.throws(() => generate(doc, "supply"));
+  const start = "@" + Date.parse("2026-01-01") / 1000;
+  const end = new Date("2027-01-01").toUTCString();
+  for (const response of Object.values(op.responses)) {
+    response.headers.Deprecation = { required: true, schema: { type: "string", const: start } };
+    response.headers.Sunset = { required: true, schema: { type: "string", const: end } };
+  }
+  const source = generate(doc, "supply");
+  const emitted = await import("data:text/javascript;charset=utf-8," + encodeURIComponent(source));
+  assert.deepEqual(emitted.operations.names.headers, {
+    "API-Version": "v1", Deprecation: start, Sunset: end,
+  });
+  assert.deepEqual(emitted.operations.catalog.headers, { "API-Version": "v2" });
+  await assert.rejects(connectSupply(() => Response.json(doc)), /Regenerate the Supply client/);
+  for (const date of ["2025-12-31", "2027-02-29", "not-a-date"]) {
+    op["x-sunset"] = date;
+    assert.throws(() => generate(doc, "supply"));
   }
 });

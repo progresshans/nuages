@@ -1,0 +1,13 @@
+.catalog-heading { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; margin: 1rem 0; }
+.catalog-heading h1, .catalog-search input { margin: 0; }
+.catalog-heading button { margin-left: .4rem; min-width: 3.5rem; }
+.catalog-heading button[aria-pressed=true] { background: var(--blue); color: white; border-color: var(--blue); }
+.catalog-hint { margin-bottom: 1.5rem; color: #536379; }
+.catalog-search { display: flex; gap: .6rem; margin-bottom: 1.5rem; max-width: 32rem; }
+.catalog-search input { min-width: 0; }
+.catalog-search button { white-space: nowrap; padding-inline: 1.4rem; }
+.catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+.catalog-grid article { border: 1px solid var(--line); padding: 1.25rem; border-radius: .75rem; background: white; }
+.catalog-grid h2 { margin: .45rem 0; }
+.catalog-grid article p { color: #536379; }
+.catalog-grid bdi { font-weight: 600; color: var(--blue); }

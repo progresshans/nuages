@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 const target = new URL(process.env.NUAGES_BACKEND || "http://127.0.0.1:8000");
@@ -13,6 +14,14 @@ const backend = {
 };
 
 export default defineConfig({
+  build: {
+    rolldownOptions: {
+      input: {
+        board: fileURLToPath(new URL("./index.html", import.meta.url)),
+        supply: fileURLToPath(new URL("./supply.html", import.meta.url)),
+      },
+    },
+  },
   server: {
     host: "127.0.0.1",
     port: 5173,
