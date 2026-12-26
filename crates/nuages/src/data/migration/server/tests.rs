@@ -104,6 +104,67 @@ async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+pub(in crate::data::migration) async fn interrupt_identity(
+    pool: &Pool,
+    current: &super::Migrations,
+    _after_keys: bool,
+) -> Result<()> {
+    let plan = Plan::compile(current.ready()?, pool.dialect())?;
+    let batch = plan.batches.last().unwrap();
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p, _) => {
+            let mut tx = p.begin().await?;
+            for step in &batch.steps {
+                sqlx::query(AssertSqlSafe(step.sql.as_str()))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.rollback().await?;
+        }
+        #[cfg(feature = "mysql")]
+        Pool::MySql(p, _) => {
+            let mut conn = p.acquire().await?;
+            conn.close_on_drop();
+            let catalog = super::mysql::catalog(&mut conn, &plan).await?;
+            let step = &batch.steps[0];
+            let (before, moved) =
+                super::mysql::identity::checkpoint(&mut conn, step, &catalog).await?;
+            assert!(!moved);
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum)
+                VALUES (?,?,?,'applying',0,?)",
+            )
+            .bind(batch.id)
+            .bind(&batch.checksum)
+            .bind(&batch.ddl_checksum)
+            .bind(&before)
+            .execute(&mut *conn)
+            .await?;
+            // Simulate a disconnect after the implicit commit but before
+            // advancing the journal. Status and apply reopen a new session.
+            super::mysql::execute_step(&mut conn, step, &catalog, &before, batch.id, 0).await?;
+            if _after_keys {
+                let current = super::mysql::catalog(&mut conn, &plan).await?;
+                assert_eq!(
+                    super::mysql::identity::checkpoint(&mut conn, step, &current).await?,
+                    (before, true)
+                );
+                super::mysql::record_progress(&mut conn, batch, 1, &current).await?;
+                let step = &batch.steps[1];
+                let (proof, changed) =
+                    super::mysql::identity::checkpoint(&mut conn, step, &current).await?;
+                assert!(!changed);
+                super::mysql::execute_step(&mut conn, step, &current, &proof, batch.id, 1).await?;
+            }
+        }
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_, _) => return Err(Error::Internal),
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL or MySQL database via ./db verify"]
 async fn isolated_migrations() -> Result<()> {
@@ -142,6 +203,9 @@ async fn focused(database: Database, group: &str) -> Result<()> {
         }
         "backfill" => backfill::tests::exercise(&pool, &base, root.path()).await?,
         "columns" => column_changes(&pool, &base, root.path()).await?,
+        "identity" => {
+            super::super::identity_tests::exercise(&pool, &root.path().join("migrations")).await?
+        }
         // Each mode runs via ./db test on its own fresh server database.
         "rename-replay" | "rename-direct" => {
             upgrade_tests::rename::fresh(

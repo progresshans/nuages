@@ -2,6 +2,7 @@
 //! Foreign keys are installed after all referenced tables exist, including
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
 mod account;
+mod identity;
 mod rename;
 #[cfg(feature = "mysql")]
 pub(super) use account::Phase;
@@ -45,6 +46,7 @@ pub(super) struct Batch {
     pub ddl_checksum: String,
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
+    pub owners: Vec<super::super::identity::OwnerMove>,
     pub checks: Vec<ConstraintProbe>,
     pub inverse: Vec<Step>,
     pub inverse_checks: Vec<ConstraintProbe>,
@@ -85,6 +87,9 @@ pub(super) enum Target {
     },
     #[cfg(feature = "mysql")]
     Keys(Box<super::mysql_keys::Alter>),
+    #[cfg(feature = "mysql")]
+    Move(Box<identity::Move>),
+    RenameObject,
     Foreign {
         link: Link,
         #[cfg(feature = "mysql")]
@@ -107,6 +112,9 @@ pub(super) enum Target {
 impl Plan {
     pub fn compile(history: History, dialect: Dialect) -> Result<Self> {
         let mut tables = BTreeSet::from([HISTORY.to_owned()]);
+        // Catalog inspection needs every historical name. Validation of
+        // CREATE and ALTER requires only objects live at this point in time.
+        let mut live = tables.clone();
         let mut batches = Vec::new();
         // A v4 RENAME INDEX can rename the supporting MySQL index while
         // leaving the original, explicitly named constraint in place.
@@ -123,6 +131,29 @@ impl Plan {
             let mut restoring_names = false;
             for op in &entry.operations {
                 match op {
+                    Change::RenameModel { from, to } => {
+                        let old = &entry.before.models[from];
+                        let new = &entry.after.models[to];
+                        if old.name != new.name {
+                            // Keep both names visible to the catalog reader,
+                            // including a restart on either side of the DDL.
+                            validate_name(&new.name, dialect)?;
+                            if !live.remove(&old.name) || !live.insert(new.name.clone()) {
+                                return Err(Error::Schema(format!(
+                                    "cannot rename {} to {}",
+                                    old.name, new.name
+                                )));
+                            }
+                            tables.insert(new.name.clone());
+                            steps.extend(identity::steps(
+                                dialect,
+                                schema,
+                                old,
+                                new,
+                                &mut original_names,
+                            )?);
+                        }
+                    }
                     Change::AlterChecks { model, add, remove } => {
                         steps.extend(check_steps(dialect, &schema.models[model], add, remove)?);
                         inverse.extend(check_steps(
@@ -388,7 +419,8 @@ impl Plan {
                 validate_name(&step.table, dialect)?;
                 match &step.target {
                     Target::Table(checks) => {
-                        if !tables.insert(step.table.clone()) {
+                        tables.insert(step.table.clone());
+                        if !live.insert(step.table.clone()) {
                             return Err(Error::Schema(format!("duplicate table {}", step.table)));
                         }
                         for check in checks {
@@ -402,7 +434,7 @@ impl Plan {
                         if let Target::ForeignIndex { symbol, .. } = &step.target {
                             validate_name(symbol, dialect)?;
                         }
-                        if !tables.contains(&step.table) {
+                        if !live.contains(&step.table) {
                             return Err(Error::Schema(format!(
                                 "missing target table {}",
                                 step.table
@@ -412,6 +444,7 @@ impl Plan {
                     _ => {}
                 }
             }
+            let owners = entry.owner_moves(dialect);
             let minimum_checks = minimum_checks(&entry)?;
             let checks = entry.checks(dialect, false)?;
             // Forward-only probes are part of the v3 SQL sequence. Earlier
@@ -421,7 +454,9 @@ impl Plan {
                 .filter(|_| !entry.reversible)
                 .map(|c| c.sql.clone())
                 .chain(minimum_checks.iter().map(|c| c.sql.clone()))
+                .chain(owners.iter().map(|o| o.probe.clone()))
                 .chain(steps.iter().flat_map(|s| s.statements(dialect)))
+                .chain(owners.iter().map(|o| o.update.clone()))
                 .collect::<Vec<_>>();
             let inverse_checks = if entry.reversible {
                 entry.checks(dialect, true)?
@@ -448,6 +483,7 @@ impl Plan {
                 origins.resolve(entry.id, schema, &mut steps, &mut inverse)?;
             }
             batches.push(Batch {
+                owners,
                 id: entry.id as i64,
                 checksum,
                 ddl_checksum,

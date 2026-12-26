@@ -105,7 +105,12 @@ impl Plan {
         }
     }
 
-    fn state(&self, records: &[Record], catalog: &Catalog) -> Result<State> {
+    fn state(
+        &self,
+        records: &[Record],
+        catalog: &Catalog,
+        _move_checkpoint: Option<(String, bool)>,
+    ) -> Result<State> {
         let mut state = State {
             installed: catalog.has_history(),
             ..Default::default()
@@ -152,6 +157,14 @@ impl Plan {
         #[cfg(feature = "mysql")]
         if state.running {
             let step = &self.batches[state.applied].steps(state.reversing)[state.recorded];
+            if matches!(step.target, Target::Move(_)) {
+                let (proof, moved) = _move_checkpoint.ok_or(Error::Internal)?;
+                if proof != *recorded_hash {
+                    return Err(mismatch(*id, "unexpected changes during table rename"));
+                }
+                state.observed += usize::from(moved);
+                return Ok(state);
+            }
             if let Target::Keys(keys) = &step.target {
                 let (proof, changed) = keys.checkpoint(&step.table, catalog)?;
                 if proof != *recorded_hash {
@@ -285,6 +298,15 @@ impl Plan {
             for check in &batch.minimum_checks {
                 text.push_str(&format!("{};\n", check.sql));
             }
+            if batch.steps.is_empty() {
+                text.push_str("-- Record the model label without changing the physical table.\n");
+            }
+            for owner in &batch.owners {
+                text.push_str(&format!(
+                    "-- Check for existing file owners at {}\n{};\n",
+                    owner.to, owner.probe
+                ));
+            }
             for step in &batch.steps(reverse)[skip..] {
                 #[cfg(feature = "mysql")]
                 if let Target::Keys(keys) = &step.target {
@@ -316,6 +338,12 @@ impl Plan {
                     text.push_str(&statement);
                     text.push_str(";\n");
                 }
+            }
+            for owner in &batch.owners {
+                text.push_str(&format!(
+                    "-- Move file ownership from {} to {} with the completion record\n{};\n",
+                    owner.from, owner.to, owner.update
+                ));
             }
         }
         Ok(text)

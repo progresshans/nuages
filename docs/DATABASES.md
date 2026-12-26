@@ -243,6 +243,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations make --dry-run` | 새 파일에 기록할 변경을 JSON으로 보여 준다. DB에 접속하거나 이력 파일을 쓰지 않는다. |
 | `nuages migrations make` | DB에 접속하지 않고 마지막 파일과 현재 저장 정의를 비교한다. 변경이 있으면 `migrations/000001.json`부터 순서대로 새 파일을 만든다. |
 | `nuages migrations make --rename <앱.모델> <이전> <이후>` | 기존 제약을 유지할 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
+| `nuages migrations make --rename-model <이전.모델> <새.모델>` | [모델 또는 테이블 이름 변경](#모델과-테이블-이름-변경) 한 건을 명시한다. 등록 이름이 같으면 두 번 쓴다. |
 | `nuages migrations make --foreign-key <앱.모델> <실제 열>` | 기존 열의 외래키를 추가·교체·해제한다. 한 번에 한 관계를 지정한다. `--dry-run`으로 교체 전후 대상 테이블을 확인한다. |
 | `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
@@ -281,6 +282,24 @@ SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태
 - 변경이 없으면 `null`을 출력한다. 두 경우 모두 성공이다. 기록하지 않은 변경을 실패로 처리하려면 `migrations check`를 사용한다. 손상된 이력이나 명시적 결정이 필요한 변경은 미리 보기와 생성 양쪽에서 오류로 알린다.
 - Rust에서는 `project.migrations().preview()?`로 `Option<nuages::data::MigrationPreview>`를 받는다. 명시적 변경은 `preview_with(&edits)?`로 확인한 뒤 같은 변경을 `make_with(&edits)?`에 넘긴다. [구조화한 변경](../crates/nuages/src/data/migration/preflight.rs)은 모듈 SQL, 기본값과 기존 행에 채울 값을 출력하지 않는다. 생성하는 이력에는 복원에 필요한 값이 기록된다.
 - 미리 보기는 DB와 이력 디렉터리가 없어도 가능하다. 이력 번호를 예약하지 않으며 실제 생성 시 파일을 다시 읽는다. 생성된 파일을 검토한 다음 DB별 SQL과 적용 상태는 대상 DB에서 `migrations plan`과 `migrations status`로 확인한다.
+
+### 모델과 테이블 이름 변경
+
+Rust 구조체만 바꾸고 `#[model(name = "...", table = "...")]`의 두 값이 그대로면 저장 변경은 없다. 등록 이름이나 테이블이 달라지면 새 선언과 참조를 먼저 맞춘다. 예를 들어 등록 이름을 `stock.Item`에서 `stock.Product`로 바꾸고 테이블도 `id_item`에서 `id_product`로 바꿀 때 다음 순서를 사용한다.
+
+```sh
+nuages migrations make --dry-run --rename-model stock.Item stock.Product
+nuages migrations make --rename-model stock.Item stock.Product
+nuages migrations check
+nuages migrations plan
+```
+
+- 미리 보기에서 `from`, `to`, `from_table`, `to_table`을 검토한다. 테이블만 바꾸면 `--rename-model stock.Product stock.Product`처럼 현재 이름을 두 번 쓴다. Rust의 `Upgrade::rename_model::<Product>("stock.Item")`도 같은 `preview_with`와 `make_with` 경로를 쓴다.
+- [저장 상태 비교](../crates/nuages/src/data/migration/identity.rs)는 이전 정의에서 모델 한 건과 이를 가리키는 외래키 대상만 바꿔 현재 선언과 대조한다. 자기 참조와 조직별 복합키를 포함한다. 열과 제약 등 다른 변경은 별도 파일로 작성한다. 대소문자만 다른 테이블로 옮기려면 중간 이름을 사용한다.
+- v6 파일은 이전 파일을 그대로 둔다. 등록 이름만 바꾸면 DDL 없이 적용 기록을 남긴다. 테이블 이동 시 SQLite는 참조를 갱신하고 이름이 들어간 고유 제약·검사식이 있으면 테이블을 재작성한다. PostgreSQL은 같은 트랜잭션에서 제약과 인덱스 이름까지 바꾼다. [서버 실행 계획](../crates/nuages/src/data/migration/server/plan/identity.rs)
+- 이전 작성자와 워커를 멈추고 복원 가능한 백업을 확보한 뒤 `migrations apply`를 실행한다. MySQL 8.4.13의 검증 사례에서 테이블 이동과 CHECK 교체를 한 ALTER에 담으면 참조 중인 부모 삭제가 허용됐다. 두 동작을 분리하고 진행 중에는 외래키의 실제 대상과 다음 발급 번호도 확인한다. 중단 후 `status`와 `plan`으로 확인하고 같은 이력의 `apply`로 재개한다. 불일치가 남으면 쓰기를 열기 전에 원인을 확인하고 복원한다. v6은 자동 역적용과 분기 간 자동 병합을 지원하지 않는다. [MySQL 재개 검사](../crates/nuages/src/data/migration/server/mysql/identity.rs)
+- 내장 대표 이미지와 첨부파일은 물리 테이블 이름을 소유자로 저장한다. 기존 소유 연결과 적용 완료를 함께 기록하며 파일 본문과 저장 키는 유지한다. 목적지 이름에 소유 데이터가 남아 있으면 먼저 대조한다. [세 DB의 기존 행·제약·파일 연결과 중단 복구](../crates/nuages/src/data/migration/identity_tests.rs)는 `./db verify sqlite pg mysql --migrations=identity`로 확인한다.
+- 앱에서 모델 이름을 권한 키에 쓴다면 이전 권한과 새 권한을 별도로 검토한다. 기존 감사 기록과 업무 이벤트를 일괄 변경하지 않는다. 리소스 이름은 필요한 경우 명시적으로 유지한다. 이전 이름을 담은 대기 작업을 정리하고 캐시와 외부 SQL의 참조도 점검한다. 특히 예전 이름을 다른 용도로 다시 쓰기 전에 남은 권한·이력의 의미를 확인한다.
 
 ### 일반 열 이름 변경
 
@@ -653,7 +672,7 @@ nuages migrations plan
 
 - 같은 방향으로 바꾼 동일한 선언은 중복 기록하지 않는다. 열의 `unique`와 모델 단위 `unique(field)`는 생성·복원 방식이 달라 별개로 취급한다.
 - 같은 열에 서로 다른 규칙을 적용하거나 로컬에서 여러 단계에 걸쳐 같은 열의 제약을 교체했으면 충돌한 열과 파일을 확인한다. 적용된 순서를 유지하고 합의한 최종 규칙을 별도 이력으로 작성한다.
-- 외부에 여러 단계의 제약 변경, 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환이 있으면 자동으로 하나의 이력에 섞지 않는다. 각 단계의 값·참조 의존성을 확인해 순서대로 다시 기록한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
+- 외부에 여러 단계의 제약 변경, 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환 또는 v6 이름 변경이 있으면 자동으로 하나의 이력에 섞지 않는다. 각 단계의 값·참조 의존성을 확인해 순서대로 다시 기록한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
 
 #### 남은 전환 범위
 

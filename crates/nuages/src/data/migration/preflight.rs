@@ -46,6 +46,12 @@ pub enum MigrationChange {
         name: String,
         add: bool,
     },
+    RenameModel {
+        from: String,
+        to: String,
+        from_table: String,
+        to_table: String,
+    },
     RenameColumn {
         model: String,
         from: String,
@@ -98,6 +104,14 @@ impl Migration {
                 Change::AddModule { name } => changes.push(Summary::AddModule { name }),
                 Change::UpgradeModule { name, from, to } => {
                     changes.push(Summary::UpgradeModule { name, from, to })
+                }
+                Change::RenameModel { from, to } => {
+                    changes.push(Summary::RenameModel {
+                        from_table: self.before.models[&from].name.clone(),
+                        to_table: self.after.models[&to].name.clone(),
+                        from,
+                        to,
+                    });
                 }
                 Change::CreateTable { model } => {
                     let table = self.after.models[&model].name.clone();
@@ -224,6 +238,7 @@ pub(super) fn unrecorded(history: &History, steps: &[Change]) -> Error {
             Change::AddColumn { model, column } => format!("column {model}.{column}"),
             Change::AlterKeys { model, .. } => format!("keys on {model}"),
             Change::AlterChecks { model, .. } => format!("checks on {model}"),
+            Change::RenameModel { from, to } => format!("rename {from} to {to}"),
             Change::Transform { model, .. } => format!("transformation of {model}"),
         })
         .collect::<Vec<_>>()

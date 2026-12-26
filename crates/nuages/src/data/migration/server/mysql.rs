@@ -3,6 +3,7 @@
 //! markers, while index edits also verify the unchanged catalog in key_journal.
 mod account;
 mod foreign;
+pub(super) mod identity;
 pub(super) mod key_journal;
 mod model_checks;
 mod rename;
@@ -79,7 +80,24 @@ pub(super) async fn catalog(conn: &mut MySqlConnection, plan: &Plan) -> Result<C
                 }
             }
             let detail = if kind == "constraint" && name.starts_with("nuages_ck_") {
-                model_checks::canonical(&table, &name, &detail)?
+                // Between RENAME TABLE and the following ALTER, the CHECK
+                // still carries its previous table-derived identifier.
+                let owner = plan
+                    .batches
+                    .iter()
+                    .flat_map(|b| &b.steps)
+                    .find_map(|step| {
+                        if let Target::Move(moved) = &step.target
+                            && step.table == table
+                            && moved.checks.values().any(|old| old == &name)
+                        {
+                            Some(&moved.from)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(&table);
+                model_checks::canonical(owner, &name, &detail)?
             } else {
                 detail
             };
@@ -126,7 +144,9 @@ impl Step {
                 continue;
             }
             let (primary, effect) = match &self.target {
-                Target::Keys(_) => return Err(Error::Internal),
+                Target::Keys(_) | Target::Move(_) | Target::RenameObject => {
+                    return Err(Error::Internal);
+                }
                 Target::Account(op) => {
                     let next = self.saved_counter(catalog)?;
                     let expected = account::marker(self, catalog, before, next, true)?;
@@ -688,7 +708,11 @@ pub(super) async fn execute_step(
     }
     let mut sql = step.sql.clone();
     let mut high = None;
-    if let Target::Keys(keys) = &step.target {
+    if let Target::Move(moved) = &step.target {
+        if moved.rekey && moved.auto_increment {
+            high = Some(next_key(conn, &step.table).await?);
+        }
+    } else if let Target::Keys(keys) = &step.target {
         sql = keys.statement(&step.table, Some(current))?;
         if keys.auto_increment {
             high = Some(next_key(conn, &step.table).await?);
@@ -758,7 +782,7 @@ async fn inspect(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Cata
 
 async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(State, Catalog)> {
     let current = catalog(conn, plan).await?;
-    let records = if current.has_history() {
+    let records: Vec<super::Record> = if current.has_history() {
         sqlx::query_as(READ_HISTORY)
             .fetch_all(&mut *conn)
             .await
@@ -766,7 +790,19 @@ async fn installed_schema(conn: &mut MySqlConnection, plan: &Plan) -> Result<(St
     } else {
         Vec::new()
     };
-    let state = plan.state(&records, &current)?;
+    // Reading a running move's key counter requires this connection.
+    // Do not query it for applied migrations or normal writes.
+    let mut checkpoint = None;
+    if let Some((_, _, _, status, done, _)) = records.last()
+        && status == "applying"
+        && let Some(batch) = plan.batches.get(records.len() - 1)
+        && let Ok(index) = usize::try_from(*done)
+        && let Some(step) = batch.steps.get(index)
+        && matches!(step.target, Target::Move(_))
+    {
+        checkpoint = Some(identity::checkpoint(conn, step, &current).await?);
+    }
+    let state = plan.state(&records, &current, checkpoint)?;
     if state.observed > state.recorded {
         // The DDL committed but the caller may have lost its session before
         // checking either the preserved key or the fill. Repeat both checks.
@@ -911,6 +947,7 @@ impl Migrations {
             let (state, current) = inspect(conn, &plan).await?;
             if let Some(batch) = plan.pending(&state, reverse)?.first() {
                 super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
+                identity::check_owners(conn, batch).await?;
                 foreign::preflight(conn, batch).await?;
                 account::preflight(conn, batch, state.observed).await?;
                 key_journal::preflight(conn, batch, reverse).await?;
@@ -941,6 +978,16 @@ pub(super) async fn advance(
     last: bool,
     catalog: &Catalog,
 ) -> Result<()> {
+    advance_with_hash(conn, id, done, last, catalog.hash()?).await
+}
+
+async fn advance_with_hash(
+    conn: &mut MySqlConnection,
+    id: i64,
+    done: usize,
+    last: bool,
+    proof: String,
+) -> Result<()> {
     let result = sqlx::query(
         "UPDATE nuages_migrations SET status=?,completed_steps=?,catalog_checksum=?,
             applied_at=IF(?,UNIX_TIMESTAMP(),NULL)
@@ -948,7 +995,7 @@ pub(super) async fn advance(
     )
     .bind(if last { "applied" } else { "applying" })
     .bind(done as i64)
-    .bind(catalog.hash()?)
+    .bind(proof)
     .bind(last)
     .bind(id)
     .bind(done as i64 - 1)
@@ -964,13 +1011,31 @@ pub(super) async fn advance(
 // recheck *all* copied columns, including previously recorded ones. A full
 // locking scan at REPEATABLE READ holds InnoDB record and gap locks through
 // the journal update, preventing a writer slipping past the final check.
-async fn record_progress(
+pub(super) async fn record_progress(
     conn: &mut MySqlConnection,
     batch: &super::plan::Batch,
     done: usize,
     current: &Catalog,
 ) -> Result<()> {
     let last = done == batch.steps.len();
+    if !last && matches!(batch.steps[done].target, Target::Move(_)) {
+        let proof = identity::before(conn, &batch.steps[done], current).await?;
+        return advance_with_hash(conn, batch.id, done, false, proof).await;
+    }
+    if last && !batch.owners.is_empty() {
+        // The DDL is already durable. Ownership and the final journal
+        // update must become visible together, including after a restart.
+        let mut tx = conn.begin().await?;
+        for owner in &batch.owners {
+            sqlx::query(AssertSqlSafe(owner.update.as_str()))
+                .bind(&owner.to)
+                .bind(&owner.from)
+                .execute(&mut *tx)
+                .await?;
+        }
+        advance(&mut tx, batch.id, done, true, current).await?;
+        return tx.commit().await.map_err(|_| Error::CommitUnknown);
+    }
     if !last
         || !batch.steps.iter().any(|s| {
             matches!(
@@ -1008,6 +1073,21 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
         current = catalog(conn, plan).await?;
     }
     for (i, batch) in pending.iter().enumerate() {
+        if batch.steps.is_empty() {
+            // A label-only migration has no DDL boundary to journal.
+            sqlx::query(
+                "INSERT INTO nuages_migrations
+                 (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
+                 VALUES (?,?,?,'applied',0,?,UNIX_TIMESTAMP())",
+            )
+            .bind(batch.id)
+            .bind(&batch.checksum)
+            .bind(&batch.ddl_checksum)
+            .bind(current.hash()?)
+            .execute(&mut *conn)
+            .await?;
+            continue;
+        }
         if !batch.inverse.is_empty() {
             super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
             let resume = (i == 0 && state.running).then_some(&state);
@@ -1028,6 +1108,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 )));
             }
         }
+        identity::check_owners(conn, batch).await?;
         foreign::preflight(conn, batch).await?;
         account::preflight(conn, batch, if i == 0 { state.observed } else { 0 }).await?;
         // Validate all conversions before the first implicit commit, also
@@ -1048,13 +1129,13 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
             .bind(batch.id)
             .bind(&batch.checksum)
             .bind(&batch.ddl_checksum)
-            .bind(current.hash()?)
+            .bind(identity::before(conn, &batch.steps[0], &current).await?)
             .execute(&mut *conn)
             .await?;
             0
         };
         for (index, step) in batch.steps.iter().enumerate().skip(skip) {
-            let before = current.hash()?;
+            let before = identity::before(conn, step, &current).await?;
             if let Err(error) = execute_step(conn, step, &current, &before, batch.id, index).await {
                 if matches!(error, Error::Schema(_)) {
                     // A writer may have inserted an invalid value after the probe.
@@ -1063,7 +1144,13 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 return Err(error);
             }
             current = catalog(conn, plan).await?;
-            if !step.completed(&current, &before)? {
+            let complete = if matches!(step.target, Target::Move(_)) {
+                let (proof, changed) = identity::checkpoint(conn, step, &current).await?;
+                changed && proof == before
+            } else {
+                step.completed(&current, &before)?
+            };
+            if !complete {
                 return Err(mismatch(batch.id, "DDL completion could not be verified"));
             }
             record_progress(conn, batch, index + 1, &current).await?;

@@ -107,6 +107,20 @@ pub(super) async fn exercise(pool: &Pool, migrations: &Migrations) -> Result<()>
 
     let history = migrations.ready()?;
     let table = &history.latest.models["test.Item"];
+    for fields in [
+        ["organization_id", "category_id"],
+        ["organization_id", "units"],
+    ] {
+        verify_index(pool, table, &fields).await?;
+    }
+    pool.migrate(migrations, "apply").await?;
+    pool.migrate(migrations, "check").await?;
+    Ok(())
+}
+
+pub(super) async fn verify_index(pool: &Pool, table: &super::Table, fields: &[&str]) -> Result<()> {
+    let columns: Vec<String> = fields.iter().map(|field| field.to_string()).collect();
+    let index = table.index_name(&columns);
     let sql = match pool.dialect() {
         Dialect::Sqlite => "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
         Dialect::Postgres => {
@@ -114,23 +128,19 @@ pub(super) async fn exercise(pool: &Pool, migrations: &Migrations) -> Result<()>
             JOIN pg_class c ON c.oid=i.indexrelid
             JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(n,ord) ON true
             JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.n
-            WHERE c.relname=? AND i.indrelid='fixture_item'::regclass ORDER BY k.ord"
+            WHERE c.relname=? AND i.indrelid=to_regclass(?) ORDER BY k.ord"
         }
         Dialect::MySql => {
             "SELECT COLUMN_NAME FROM information_schema.statistics WHERE TABLE_SCHEMA=DATABASE()
-            AND TABLE_NAME='fixture_item' AND INDEX_NAME=? ORDER BY SEQ_IN_INDEX"
+            AND INDEX_NAME=? AND TABLE_NAME=? ORDER BY SEQ_IN_INDEX"
         }
     };
-    for fields in [
-        ["organization_id", "category_id"],
-        ["organization_id", "units"],
-    ] {
-        let index = table.index_name(&fields.map(str::to_owned));
-        let columns: Vec<String> = db::query_scalar(sql).bind(index).fetch_all(pool).await?;
-        assert_eq!(columns, fields);
+    let mut query = db::query_scalar(sql).bind(index);
+    if pool.dialect() != Dialect::Sqlite {
+        query = query.bind(table.name.clone());
     }
-    pool.migrate(migrations, "apply").await?;
-    pool.migrate(migrations, "check").await?;
+    let actual: Vec<String> = query.fetch_all(pool).await?;
+    assert_eq!(actual, columns);
     Ok(())
 }
 

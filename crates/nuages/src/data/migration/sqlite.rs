@@ -51,8 +51,39 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
             violation: Some(check.violation),
         })
         .collect();
+    let owners = entry.owner_moves(Dialect::Sqlite);
+    for owner in &owners {
+        script.push(Statement {
+            sql: owner.probe.clone(),
+            values: vec![owner.to.clone()],
+            violation: Some(format!("file owners already exist at {}", owner.to)),
+        });
+    }
     for op in &entry.operations {
-        if let Change::Transform { model, edits } = op {
+        if let Change::RenameModel { from, to } = op {
+            let previous = &entry.before.models[from];
+            let table = &entry.after.models[to];
+            if previous.name != table.name {
+                // Native RENAME rewrites inbound FKs. Rebuild only if the
+                // CREATE statement embeds table-derived constraint names.
+                script.push(Statement::new(format!(
+                    "ALTER TABLE main.{} RENAME TO {}",
+                    ident(&previous.name),
+                    ident(&table.name)
+                )));
+                if !table.unique.is_empty() || !table.checks.is_empty() {
+                    rebuild(&mut script, &entry.after, table, &[])?;
+                } else {
+                    for index in &previous.indexes {
+                        script.push(Statement::new(format!(
+                            "DROP INDEX main.{}",
+                            ident(&previous.index_name(index))
+                        )));
+                    }
+                    script.extend(table.index_sql().map(|(_, sql)| Statement::new(sql)));
+                }
+            }
+        } else if let Change::Transform { model, edits } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], edits)?;
         } else if let Change::AlterChecks { model, .. } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], &[])?;
@@ -85,6 +116,9 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
                     .map(Statement::new),
             );
         }
+    }
+    for owner in owners {
+        script.push(Statement::bind(owner.update, vec![owner.to, owner.from]));
     }
     Ok(script)
 }
@@ -205,6 +239,11 @@ fn rebuild(
 impl Migration {
     fn rebuilds(&self) -> bool {
         self.operations.iter().any(|op| match op {
+            Change::RenameModel { from, to } => {
+                let table = &self.after.models[to];
+                self.before.models[from].name != table.name
+                    && (!table.unique.is_empty() || !table.checks.is_empty())
+            }
             Change::Transform { .. } | Change::AlterChecks { .. } => true,
             Change::AlterKeys { add, remove, .. } => add.iter().chain(remove).any(|key| key.unique),
             _ => false,
@@ -234,6 +273,9 @@ impl Migration {
             "irreversible"
         };
         output.push_str(&format!("-- {:06} {direction}\n", self.id));
+        if self.script.is_empty() {
+            output.push_str("-- Record the model label without changing the physical table.\n");
+        }
         if self.rebuilds() {
             output.push_str(
                 "-- Table rewrite on a dedicated connection, foreign_key_check before commit.\n",
@@ -320,6 +362,13 @@ impl History {
         }
         let latest = self.latest.catalog()?;
         let mut managed: BTreeSet<_> = latest.keys().map(|s| s.to_ascii_lowercase()).collect();
+        // Until an explicit rename is applied the old name is still live.
+        // Afterwards, a stale table with that name is drift, not a second copy.
+        for (entry, _) in &self.entries {
+            if let [Change::RenameModel { from, .. }] = entry.operations.as_slice() {
+                managed.insert(entry.before.models[from].name.to_ascii_lowercase());
+            }
+        }
         managed.insert(HISTORY.into());
         // Include dependent objects and temporary shadows. A new unique index
         // or trigger changes writes even when CREATE TABLE itself is unchanged.

@@ -118,7 +118,7 @@ async fn inspect(conn: &mut PgConnection, plan: &Plan) -> Result<State> {
     } else {
         Vec::new()
     };
-    plan.state(&records, &current)
+    plan.state(&records, &current, None)
 }
 
 async fn lock(conn: &mut PgConnection, write: bool) -> Result<()> {
@@ -243,6 +243,19 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
     }
     for batch in pending {
         let steps = batch.steps(reverse);
+        for owner in &batch.owners {
+            if sqlx::query(AssertSqlSafe(owner.probe.as_str()))
+                .bind(&owner.to)
+                .fetch_optional(&mut *conn)
+                .await?
+                .is_some()
+            {
+                return Err(Error::Schema(format!(
+                    "file owners already exist at {}",
+                    owner.to
+                )));
+            }
+        }
         if !batch.inverse.is_empty()
             || !batch.checks(reverse).is_empty()
             || steps
@@ -348,6 +361,13 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
                 batch.id,
                 "PostgreSQL did not create the expected tables",
             ));
+        }
+        for owner in &batch.owners {
+            sqlx::query(AssertSqlSafe(owner.update.as_str()))
+                .bind(&owner.to)
+                .bind(&owner.from)
+                .execute(&mut *conn)
+                .await?;
         }
         sqlx::query("INSERT INTO nuages_migrations
             (id,checksum,ddl_checksum,status,completed_steps,catalog_checksum,applied_at)
