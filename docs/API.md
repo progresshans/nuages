@@ -132,6 +132,23 @@ let app = App::new("Directory")
 
 [이메일 로그인](SECURITY.md#확인된-이메일로-로그인하기)을 선택한 앱은 가입 처리 직후 202를 반환한다. 주소 확인 전에는 계정을 발급하지 않는다. `/api/auth/login/`과 복구 요청의 식별자는 `email`이다. 기본 사용자명 방식과 각 모드의 OpenAPI 입력을 구분한다.
 
+### 로그인한 계정의 표시와 프로필
+
+```rust
+let app = App::new("Directory")
+    .accounts(Accounts::username())
+    .account_display(|_, username| format!("@{username}"))
+    .profile_route("directory.me")
+    .route(Route::page("directory.me", "/me/", |ctx| async move {
+        let account = ctx.account_display().ok_or(Error::LoginRequired)?;
+        ctx.template("me.html", account)
+    }));
+```
+
+예제의 `me.html`은 앱이 등록한 템플릿이다. 표시 함수와 링크는 서로 독립적이다. 표시 함수는 현재 계정의 공개 `ObjectId`와 사용자 이름만 받는다. 빈 표시명은 사용자 이름으로 대체한다. 기본 상단 메뉴와 `ctx.account_display()`가 같은 이름과 링크를 쓴다. 템플릿에서는 `user.display_name`, `user.profile_url`을 참조할 수 있다. 비회원의 표시 정보는 없다. 로그인·세션 JSON과 일반 계정 관계의 필드는 그대로 유지한다. [정수와 UUID 계정의 표시](../crates/nuages/src/web/profile.rs)
+
+`profile_route`는 필수 경로·조회 인자가 없는 인증된 HTML GET 이름을 받는다. API 전용 앱에서는 HTML 경로와 링크를 함께 생략한다. [Agenda 프로필](../examples/agenda/src/profile.rs)은 본인의 명찰 이름과 자기소개를 앱 테이블에 둔다. 추가 개인정보는 권한을 확인하는 전용 화면에서만 조회한다. 표시 함수에 DB 접근이나 권한 판정을 넣지 않는다.
+
 ### 예약과 티켓
 
 [Agenda 모델](../examples/agenda/src/reservations.rs)에는 정수 키를 쓰는 공연과 UUID 키를 쓰는 예약·티켓이 함께 있다. `UuidRef::new(reservation.id)`로 예약을 가리킨다. `price_usd: Decimal<18, 2>`와 `booked_at: UtcDateTime`은 각각 `"42.50"`, `"2027-01-01T12:05:15.000001Z"` 같은 문자열로 응답한다. [좌석 예약 따라 하기](../examples/agenda/README.md#좌석-하나를-예약하고-확인하기) · [저장 형식](DATABASES.md#p7-타입별-왕복과-호환)
@@ -654,6 +671,19 @@ app.close().await;
 - [금지 필드, 동시 수정, 감사 실패와 재시작](../examples/board/tests/flows/policy.rs)
 - [계정 교체와 복구](../examples/board/tests/flows/accounts.rs) · [이미지 교체와 삭제](../examples/board/tests/flows/covers.rs)
 - [API 전용 모드와 OpenAPI](../examples/board/tests/flows/contract.rs) · [다른 크레이트의 모델·정책·템플릿](../examples/board/tests/flows/reuse.rs)
+
+### 테스트 계정과 브라우저 준비
+
+[테스트 클라이언트](../crates/nuages/src/client.rs)의 픽스처는 임시 프로젝트와 격리한 테스트 DB에서만 사용한다. 다음은 이미 시작한 앱에 계정을 만들고 권한을 명시적으로 부여한 뒤 로그인하는 예다.
+
+```rust
+let editor = app.test_user("editor").await?;
+app.auth()?.provision_staff(editor.id(), "editors", "board.publish").await?;
+let mut client = editor.login().await?;
+let response = client.get("/admin/articles/").await?.expect_status(200);
+```
+
+`test_user`는 실제 사용자 이름 계정을 만들며 기존 사용자를 덮어쓰거나 권한을 자동으로 부여하지 않는다. `id()`는 테스트 설정용 로컬 번호, `public_id()`는 앱의 정수 또는 UUID 키다. `login()`은 매번 새 클라이언트에서 일반 세션과 CSRF를 거쳐 로그인한다. 비밀번호를 반환하거나 인증 검사를 건너뛰지 않는다. 이메일 로그인과 다중 인증, 정확한 거부 사유를 확인할 때는 전용 절차와 `app.client()`를 사용한다. [Agenda의 사용자 흐름](../examples/agenda/tests/agenda.rs)
 
 ## 10. 확장 순서
 

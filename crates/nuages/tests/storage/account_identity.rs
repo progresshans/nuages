@@ -107,6 +107,17 @@ fn directory(url: Option<&str>, accounts: Accounts) -> App {
 }
 fn site(url: Option<&str>) -> App {
     directory(url, accounts().uuid_identity::<Person>())
+        .account_display(|id, name| format!("{name} ({id})"))
+        .profile_route("identity.page")
+        .route(Route::page("identity.page", "/profile/", |_| async {
+            Response::html(200, String::new())
+        }))
+        .route(Route::get(
+            "identity.card",
+            "/card/",
+            || json!({"type":"object"}),
+            |ctx| async move { ctx.json(ctx.account_display().ok_or(Error::LoginRequired)?) },
+        ))
         .model::<Mention>()
         .mount(
             Resource::<Draft>::new()
@@ -164,6 +175,12 @@ async fn fresh_install(url: Option<String>) -> Result<()> {
         signup
     );
     assert_eq!(client.get("/api/session/").await?.json()?["user"], signup);
+    // API-only installation drops the HTML route and the profile link.
+    let card = client.get("/card/").await?.expect_status(200).json()?;
+    assert_eq!(
+        card,
+        json!({"id":id,"username":"reporter","display_name":format!("reporter ({id})"),"profile_url":null})
+    );
     let mut cmd = app.command_uuid(id).await?;
     let team = cmd.insert(vec![Team::LABEL.set("Local".into())]).await?.id;
     cmd.scope(team)?;

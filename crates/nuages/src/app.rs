@@ -53,6 +53,7 @@ pub(crate) struct ModelAccess {
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    pub profile: web::Profile,
     pub extensions: crate::commands::Extensions,
     models: BTreeMap<&'static str, ModelPlan>,
     memberships: Vec<MembershipPlan>,
@@ -652,6 +653,9 @@ impl App {
                 .filter(|t| !matches!(*t, "ko" | "en")),
         );
         reg.catalog.index(&mut reg.endpoints)?;
+        if !self.api_only {
+            reg.profile.resolve(&reg.catalog, &reg.endpoints)?;
+        }
         reg.cors.validate(&reg.endpoints)?;
         let api = spec::document(
             &self.title,
@@ -673,6 +677,7 @@ impl App {
             #[cfg(feature = "files")]
             files: reg.files,
             definition: Definition {
+                profile: reg.profile,
                 #[cfg(feature = "i18n")]
                 locales,
                 #[cfg(feature = "cache")]
@@ -715,6 +720,7 @@ impl App {
 }
 
 pub(crate) struct Definition {
+    pub profile: web::Profile,
     pub(crate) admin_homes: crate::resource::site::HomeLinks,
     #[cfg(feature = "i18n")]
     pub locales: crate::i18n::Catalog,

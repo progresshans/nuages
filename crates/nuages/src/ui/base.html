@@ -24,7 +24,11 @@
     </div>
     <div class="account">
       {% if user %}
-        <bdi class="username">{{ user.username }}</bdi>
+        {% if user.profile_url %}
+        <a class="quiet profile-link" href="{{ user.profile_url|local_url }}"><bdi>{{ user.display_name }}</bdi></a>
+        {% else %}
+        <bdi class="username">{{ user.display_name or user.username }}</bdi>
+        {% endif %}
         {% if urls.methods %}
         <a class="quiet methods-link" href="{{ urls.methods|local_url }}"{% if section == 'methods' %} aria-current="page"{% endif %}>{{ t("methods") }}</a>
         {% elif social_providers and social_providers|length == 1 %}

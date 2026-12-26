@@ -6,6 +6,7 @@ mod delivery;
 pub use delivery::app_with_mailer;
 mod performances;
 mod presentations;
+mod profile;
 mod reservations;
 mod talks;
 mod workshops;
@@ -192,6 +193,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
     let app = app.mount(presentations::resource());
     app.module("agenda.talks", talks::register)
         .module("agenda.workshops", workshops::register)
+        .module("agenda.profile", profile::register)
 }
 
 async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {
