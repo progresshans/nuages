@@ -31,7 +31,7 @@ pub enum HistoricalValue {
 }
 
 impl HistoricalValue {
-    fn validate(&self, column: &Column) -> Result<()> {
+    pub(super) fn validate(&self, column: &Column) -> Result<()> {
         let valid = match (column.kind, self) {
             (_, Self::Null) => column.nullable,
             (Kind::Key | Kind::Ref, Self::Key(ObjectId::Integer(_)))
@@ -91,7 +91,7 @@ impl HistoricalValue {
         Ok(())
     }
 
-    fn read(row: &Row, position: usize, column: &Column) -> Result<Self> {
+    pub(super) fn read(row: &Row, position: usize, column: &Column) -> Result<Self> {
         let value = if row.is_null(position)? {
             Self::Null
         } else {
