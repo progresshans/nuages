@@ -13,15 +13,15 @@ use crate::{
 
 pub(super) struct Visible<M> {
     pub row: M,
-    username: Option<String>,
+    usernames: BTreeMap<&'static str, String>,
     pub(super) nested: BTreeMap<&'static str, Value>,
 }
 
 impl<M> Visible<M> {
-    fn new(row: M, username: Option<String>) -> Self {
+    fn new((row, usernames): (M, BTreeMap<&'static str, String>)) -> Self {
         Self {
             row,
-            username,
+            usernames,
             nested: BTreeMap::new(),
         }
     }
@@ -70,7 +70,7 @@ impl<M> Visible<M> {
                 continue;
             }
             let value = self.row.value(field);
-            if field.related.is_empty() {
+            if field.related.is_empty() || value.is_null() {
                 out[resource.rules.name(field)] = value;
                 continue;
             }
@@ -79,7 +79,7 @@ impl<M> Visible<M> {
                 relation["id"] = value;
             }
             if field.related.contains(&"username") {
-                relation["username"] = json!(self.username);
+                relation["username"] = json!(self.usernames.get(field.name));
             }
             out[resource.rules.name(field)] = relation;
         }
@@ -118,6 +118,16 @@ impl<M> Rows<M> {
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    // The public account key is already stored on the model. Only join
+    // the username columns the selected read schema actually requests.
+    fn username_joins(&self) -> Vec<(&'static Field, &'static str)> {
+        M::FIELDS
+            .iter()
+            .filter(|f| self.readable(f) && f.related.contains(&"username"))
+            .map(|f| (f, "username"))
+            .collect()
+    }
+
     pub(super) async fn one(
         &self,
         conn: &mut Conn,
@@ -125,13 +135,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         id: M::Id,
     ) -> Result<Visible<M>> {
         let query = self.query(actor)?;
-        let mut item = if let Some(f) = self.relation().filter(|f| f.related.contains(&"username"))
-        {
-            let (row, name) = query.get_with(conn, id, f, "username").await?;
-            Visible::new(row, Some(name))
-        } else {
-            Visible::new(query.get(conn, id).await?, None)
-        };
+        let mut item = Visible::new(query.get_with(conn, id, &self.username_joins()).await?);
         self.expand(conn, actor, std::slice::from_mut(&mut item))
             .await?;
         Ok(item)
@@ -156,32 +160,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         page: u32,
         size: u32,
     ) -> Result<Rows<M>> {
-        let (items, has_next) =
-            if let Some(f) = self.relation().filter(|f| f.related.contains(&"username")) {
-                let result = query.page_with(conn, page, size, f, "username").await?;
-                (
-                    result
-                        .items
-                        .into_iter()
-                        .map(|(row, name)| Visible::new(row, Some(name)))
-                        .collect(),
-                    result.has_next,
-                )
-            } else {
-                let result = query.page(conn, page, size).await?;
-                (
-                    result
-                        .items
-                        .into_iter()
-                        .map(|row| Visible::new(row, None))
-                        .collect(),
-                    result.has_next,
-                )
-            };
+        let result = query
+            .page_with(conn, page, size, &self.username_joins())
+            .await?;
         Ok(Rows {
-            items,
+            items: result.items.into_iter().map(Visible::new).collect(),
             page,
-            has_next,
+            has_next: result.has_next,
         })
     }
 
@@ -196,9 +181,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if inputs.is_empty() {
             return self.rows(db, actor, query, page).await;
         }
-        let account = self.relation().filter(|f| f.related.contains(&"username"));
         let result = query
-            .permitted_page(db, page, self.size, account, |row| {
+            .permitted_page(db, page, self.size, &self.username_joins(), |row| {
                 let fields = Self::access(actor, Some(row));
                 inputs.permits(row, &fields)
             })
@@ -206,7 +190,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let mut items = result
             .items
             .into_iter()
-            .map(|(row, username)| Visible::new(row, username))
+            .map(Visible::new)
             .collect::<Vec<_>>();
         self.expand(db, actor, &mut items).await?;
         Ok(Rows {

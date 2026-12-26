@@ -440,12 +440,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         M::FIELDS.iter().find(|f| f.kind == Kind::Revision)
     }
 
-    fn relation(&self) -> Option<&'static Field> {
-        M::FIELDS
-            .iter()
-            .find(|f| self.readable(f) && !f.related.is_empty())
-    }
-
     fn admin_allows(&self, actor: Option<&Actor>) -> bool {
         self.admin.is_some() && actor.is_some_and(|a| a.is_staff() && M::can_admin(a))
     }
@@ -610,14 +604,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(fail(&format!("invalid base path {base}")));
             }
         }
-        if M::FIELDS.iter().filter(|f| !f.related.is_empty()).count() > 1 {
-            return Err(fail("only one account projection is supported"));
-        }
         for f in M::FIELDS {
-            if !f.related.is_empty()
-                && (f.nullable || f.related.iter().any(|s| !["id", "username"].contains(s)))
-            {
-                return Err(fail("only non-null public account fields may be projected"));
+            if f.related.iter().any(|s| !["id", "username"].contains(s)) {
+                return Err(fail("only public account fields may be projected"));
             }
         }
         for f in self

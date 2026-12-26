@@ -157,7 +157,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 query = query.filter(Filter::contains(self.label, term)?);
             }
             let rows = query
-                .permitted_page(db, page, self.resource.size, None, |row| {
+                .permitted_page(db, page, self.resource.size, &[], |row| {
                     self.caption(Some(actor), row).is_some()
                 })
                 .await?;
