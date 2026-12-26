@@ -93,6 +93,17 @@ impl IndexOrigins {
                         indexes.remove(name);
                     }
                 }
+                Target::Transform {
+                    renamed_indexes, ..
+                } => {
+                    for (from, to) in renamed_indexes {
+                        // Only secondary indexes and FK backing indexes carry
+                        // a CREATE marker. RENAME INDEX retains that marker.
+                        if let Some(origin) = indexes.remove(from) {
+                            indexes.insert(to.clone(), origin);
+                        }
+                    }
+                }
                 Target::Keys(alter) => {
                     for old in alter.old.iter_mut().filter(|k| !k.unique) {
                         let origin = indexes.remove(&old.name).ok_or(Error::Internal)?;
@@ -233,7 +244,7 @@ fn supporting(schema: &Schema, t: &Table, key: &Key) -> Result<Option<String>> {
 
 // MySQL uses the column name as the index name for an inline UNIQUE.
 // Do not guess a suffix if an existing or generated name would collide.
-fn inline_name(before: &Table, after: &Table, column: &str) -> Result<String> {
+pub(super) fn inline_name(before: &Table, after: &Table, column: &str) -> Result<String> {
     let same = |name: String| column.eq_ignore_ascii_case(&name);
     if column.eq_ignore_ascii_case("primary")
         || [before, after].iter().any(|t| {

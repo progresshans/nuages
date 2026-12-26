@@ -2,6 +2,7 @@
 //! Foreign keys are installed after all referenced tables exist, including
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
 mod account;
+mod rename;
 #[cfg(feature = "mysql")]
 pub(super) use account::Phase;
 use std::collections::{BTreeMap, BTreeSet};
@@ -92,6 +93,8 @@ pub(super) enum Target {
         edit: Edit,
         column: Column,
         primary: Kind,
+        #[cfg(feature = "mysql")]
+        renamed_indexes: Vec<(String, String)>,
     },
 }
 
@@ -173,7 +176,24 @@ impl Plan {
                             steps.push(step);
                             continue;
                         }
+                        // A composite key can contain several renamed fields.
+                        // Each DDL step starts with the previous key names.
+                        let mut current = std::borrow::Cow::Borrowed(&entry.before.models[model]);
                         for edit in edits {
+                            if let Edit::Rename { from, to } = edit {
+                                steps.extend(rename::steps(
+                                    dialect, schema, &current, table, from, to,
+                                )?);
+                                current.to_mut().rename_keys(from, to);
+                                if dialect == Dialect::MySql && table.column(to)?.kind.is_ref() {
+                                    // InnoDB rewrites member columns and keeps the original FK name.
+                                    let name = original_names
+                                        .remove(&(table.name.clone(), from.clone()))
+                                        .unwrap_or_else(|| constraint(&table.name, from));
+                                    original_names.insert((table.name.clone(), to.clone()), name);
+                                }
+                                continue;
+                            }
                             if let Edit::AccountUuid { column } = edit {
                                 let name =
                                     original_names.get(&(table.name.clone(), column.clone()));
@@ -756,6 +776,24 @@ fn foreign_columns(field: &str, scope: Option<(&str, &str)>) -> (String, String)
     }
 }
 
+fn supporting_key<'a>(
+    dialect: Dialect,
+    t: &'a Table,
+    c: &Column,
+    scope: Option<(&str, &str)>,
+) -> Option<&'a Vec<String>> {
+    t.indexes.iter().find(|key| {
+        if dialect != Dialect::MySql || c.unique {
+            return false;
+        }
+        match (scope, key.as_slice()) {
+            (Some((local, _)), [scope, name]) => scope == local && name == &c.name,
+            (None, [name]) => name == &c.name,
+            _ => false,
+        }
+    })
+}
+
 fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>) -> Result<Step> {
     let target = c
         .target
@@ -773,16 +811,7 @@ fn foreign(dialect: Dialect, t: &Table, c: &Column, scope: Option<(&str, &str)>)
             )));
         }
     };
-    let supporting = t.indexes.iter().find(|key| {
-        if dialect != Dialect::MySql || c.unique {
-            return false;
-        }
-        match (scope, key.as_slice()) {
-            (Some((local, _)), [scope, name]) => scope == local && name == &c.name,
-            (None, [name]) => name == &c.name,
-            _ => false,
-        }
-    });
+    let supporting = supporting_key(dialect, t, c, scope);
     let key = supporting.map_or_else(|| constraint(&t.name, &c.name), |key| t.index_name(key));
     let name = ident(&key);
     let field = ident(&c.name);
@@ -911,45 +940,17 @@ fn transform(
         edit: edit.clone(),
         column: column.clone(),
         primary: t.column("id")?.kind,
+        #[cfg(feature = "mysql")]
+        renamed_indexes: Vec::new(),
     };
     let (definition, check) = definition(dialect, t, column)?;
-    let checked = check.is_some();
     let tail = check
         .as_ref()
         .map(|c| format!(", ADD {c}"))
         .unwrap_or_default();
     match edit {
-        Edit::AccountUuid { .. } | Edit::ForeignKey { .. } => return Err(Error::Internal),
-        Edit::Rename { from, .. } => {
-            let old = ident(from);
-            let previous = ident(&constraint(&t.name, from));
-            if dialect == Dialect::Postgres {
-                let sql = format!("ALTER TABLE {table} RENAME COLUMN {old} TO {new}");
-                steps.push(Step::new(dialect, &t.name, target, &sql, ""));
-                if checked {
-                    let constraint = constraint(&t.name, &column.name);
-                    let sql = format!(
-                        "ALTER TABLE {table} RENAME CONSTRAINT {previous} TO {}",
-                        ident(&constraint)
-                    );
-                    steps.push(Step::new(
-                        dialect,
-                        &t.name,
-                        Target::Index(constraint),
-                        &sql,
-                        "",
-                    ));
-                }
-            } else {
-                // MySQL requires the old CHECK to be dropped in this same DDL.
-                let drop = if checked {
-                    format!("DROP CHECK {previous}, ")
-                } else {
-                    String::new()
-                };
-                let head = format!("ALTER TABLE {table} {drop}CHANGE COLUMN {old} {definition}");
-                steps.push(Step::new(dialect, &t.name, target, &head, &tail));
-            }
+        Edit::AccountUuid { .. } | Edit::ForeignKey { .. } | Edit::Rename { .. } => {
+            return Err(Error::Internal);
         }
         Edit::Widen { field } => {
             let previous = ident(&constraint(&t.name, field));

@@ -85,10 +85,7 @@ fn a_rename_cannot_reinterpret_stored_values_or_bypass_column_dependencies() -> 
             negated: false,
         })
     });
-    refuses(|before, after| {
-        field(before, "enabled").unique = true;
-        field(after, "published").unique = true;
-    });
+    refuses(|before, _| field(before, "enabled").unique = true);
     Ok(())
 }
 
