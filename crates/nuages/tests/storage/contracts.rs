@@ -454,6 +454,9 @@ async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_s
             assert!(view.input().get("version").is_none());
             assert!(view.input().get("title").is_none());
             assert!(view.input().get("internal").is_none());
+            for name in ["title", "pin", "internal", "series", "reason", "version"] {
+                assert!(view.previous().get(name).is_none());
+            }
             assert!(matches!(
                 view.one::<Post>(&Query::new(Filter::all())).await,
                 Err(Error::Forbidden)
@@ -461,9 +464,12 @@ async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_s
             let headline = view.input().text("headline")?.to_owned();
             if view.id().is_none() {
                 assert!(view.expected().is_none());
+                assert!(view.previous().get("headline").is_none());
                 assert_eq!(view.input().text("invite")?, "accept");
             } else {
                 assert_eq!(view.expected().unwrap().get(), 1);
+                assert_eq!(view.previous().text("headline")?, "First");
+                assert_eq!(view.previous().get("notes"), Some(&Value::Null));
                 assert_eq!(view.input().text("reason")?, "revise");
             }
             view.insert(vec![Draft::LABEL.set(headline.clone())])
@@ -518,7 +524,8 @@ async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_s
     let made = c.post_json(base, valid).await?.expect_status(201).json()?;
     assert_eq!(made["headline"], "First");
     let url = "/api/posts/1/";
-    let patch = json!({"version":1,"headline":"rollback","notes":"Ready","reason":"revise"});
+    let patch =
+        json!({"version":1,"headline":"rollback","notes":"Ready","reason":"revise","pin":"trial"});
     c.patch_json(url, patch.clone()).await?.expect_status(422);
     assert_eq!(c.get(url).await?.json()?, made);
     assert_eq!(site.audit("posts", 1).await?.len(), 1);

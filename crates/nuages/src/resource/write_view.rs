@@ -40,6 +40,7 @@ pub struct WriteView<M> {
     tx: Transaction,
     actor: Actor,
     input: Values,
+    previous: Values,
     changes: Vec<Assignment<M>>,
     update: Option<(Query<M>, ObjectId, Option<Revision>)>,
     request: Arc<()>,
@@ -68,6 +69,13 @@ impl<M: Model> WriteView<M> {
     /// Normalized input, excluding server assignments and confirmation fields.
     pub fn input(&self) -> &Values {
         &self.input
+    }
+    /// Values from the locked row for readable, bound update fields, under
+    /// the same names as [Self::input]. A NULL value is present as JSON null.
+    /// Omits references, write-only fields, omitted inputs and extra controls.
+    /// Empty for creates. Reading these values issues no additional query.
+    pub fn previous(&self) -> &Values {
+        &self.previous
     }
     /// None when creating. On updates this is the key of the locked row.
     pub fn id(&self) -> Option<ObjectId> {
@@ -177,6 +185,7 @@ impl<M: Model> Writers<M> {
         let view = WriteView {
             tx,
             input: bound.input,
+            previous: bound.previous,
             actor: actor.clone(),
             changes: bound.changes,
             update: target.map(|(q, id, version)| (q.clone(), id.object_id(), version)),

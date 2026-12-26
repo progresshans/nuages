@@ -259,6 +259,17 @@ async fn supply_cli_moves_unique_code_to_sku_without_changing_the_catalog() -> R
     assert_eq!(row["on_hand"], "7");
     assert_eq!(row["reorder_at"], "3");
     assert_eq!(row["version"], 1);
+    let history = "/api/inventory/2/movements/";
+    let opening = staff.get(history).await?.expect_status(200).json()?;
+    assert_eq!(opening["on_hand"], "7");
+    assert_eq!(opening["items"], json!([]));
+    staff
+        .patch_json("/api/inventory/2/", json!({"version":1,"on_hand":"10"}))
+        .await?
+        .expect_status(200);
+    let moved = staff.get(history).await?.expect_status(200).json()?;
+    assert_eq!(moved["items"].as_array().unwrap().len(), 1);
+    assert_eq!(moved["items"][0]["delta"], "3");
     let added = staff
         .post_json("/api/inventory/", create("P-11"))
         .await?
