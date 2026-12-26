@@ -13,7 +13,12 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
 {%- endset %}
 <div class="field">
   <label for="{{ id }}">{{ label }}{% if not field.required and not field.conditional_required %} <small>{{ t("optional") }}</small>{% endif %}</label>
-  {% if field.widget == 'textarea' %}
+  {% if field.template and not field.write_only and field.widget != 'password' %}
+  {% include field.template %}
+  {% elif field.widget == 'lines' %}
+  <textarea {{ attrs }} rows="4" dir="auto">
+{{ value|join('\n') if value else '' }}</textarea>
+  {% elif field.widget == 'textarea' %}
   <textarea {{ attrs }} rows="{{ field.rows or (10 if not generic and name == 'content' else 4) }}" dir="auto">
 {{ value if value is not none else '' }}</textarea>
   {% elif field.widget == 'checkbox' %}
@@ -30,6 +35,8 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
     {% if field.picker %}
     {% if field.picker.keep %}<option value="keep"{% if value == 'keep' %} selected{% endif %}>{{ t("keep_current") }}</option>{% endif %}
     <option value=""{% if not field.nullable %} disabled{% endif %}{% if value == '' %} selected{% endif %}>{{ t('empty_value' if field.nullable else 'choose_option') }}</option>
+    {% elif not field.multiple %}
+    <option value=""{% if field.required %} disabled{% endif %}{% if not value %} selected{% endif %}>{{ t('empty_value' if field.nullable else 'choose_option') }}</option>
     {% endif %}
     {% for option in field.options %}
     <option value="{{ option.value }}"{% if (field.multiple and value and option.value in value) or option.value == value %} selected{% endif %}>{{ option.label }}</option>

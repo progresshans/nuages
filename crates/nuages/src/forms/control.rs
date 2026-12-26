@@ -1,0 +1,126 @@
+//! Rendering hints and the finite set of wire values belong to the same
+//! input declaration. A template changes presentation only.
+use super::{Actor, Error, Field, FieldError, Kind, Result, Value, bind, json};
+use std::collections::BTreeSet;
+
+type Choices = &'static [(&'static str, &'static str)];
+type Provider = fn(Option<&Actor>) -> Vec<(String, String)>;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Control {
+    pub help: Option<&'static str>,
+    pub widget: Option<&'static str>,
+    pub choices: Option<Choices>,
+    pub provider: Option<Provider>,
+}
+
+impl Control {
+    pub fn select(self) -> bool {
+        self.choices.is_some() || self.provider.is_some()
+    }
+
+    pub fn validate(self, field: &Field, trim: bool) -> Result<()> {
+        let invalid = |reason: &str| Error::Schema(format!("{}: {reason}", field.name));
+        if self.help.is_some_and(|s| s.trim().is_empty()) {
+            return Err(invalid("expected nonempty help text"));
+        }
+        if self
+            .widget
+            .is_some_and(|s| s.trim().is_empty() || s == "fields.html" || s == "nuages/fields.html")
+        {
+            return Err(invalid("select a widget template"));
+        }
+        if (self.widget.is_some() || self.select())
+            && (!field.readable || matches!(field.name, "password" | "password_confirm" | "token"))
+        {
+            return Err(invalid("secret inputs cannot customize widgets or choices"));
+        }
+        if self.select() && (!matches!(field.kind, Kind::Text | Kind::Integer) || field.multiline) {
+            return Err(invalid("choices need a single-line text or integer input"));
+        }
+        if let Some(choices) = self.choices {
+            if choices.is_empty() || self.provider.is_some() {
+                return Err(invalid("declare one nonempty choice list or one provider"));
+            }
+            let mut keys = BTreeSet::new();
+            for &(key, label) in choices {
+                if key.is_empty()
+                    || (trim && key.trim() != key)
+                    || !keys.insert(key)
+                    || label.trim().is_empty()
+                    || bind::decode(field, &json!(key)).is_err()
+                {
+                    return Err(invalid(
+                        "choices need distinct valid values and visible labels",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Evaluate a dynamic list once per field, even for repeated controls.
+    pub fn options(self, actor: Option<&Actor>) -> Option<Vec<(String, String)>> {
+        if let Some(provider) = self.provider {
+            return Some(provider(actor));
+        }
+        self.choices.map(|pairs| {
+            pairs
+                .iter()
+                .map(|&(key, label)| (key.to_owned(), label.to_owned()))
+                .collect()
+        })
+    }
+
+    pub fn check(
+        name: &str,
+        value: Value,
+        options: Option<&[(String, String)]>,
+    ) -> std::result::Result<Value, FieldError> {
+        if let Some(options) = options
+            && !value.is_null()
+            && !options
+                .iter()
+                .any(|(key, _)| value.as_str() == Some(key.as_str()))
+        {
+            return Err(FieldError::new(name, "invalid_value"));
+        }
+        Ok(value)
+    }
+
+    pub fn render(self, actor: Option<&Actor>, field: &mut Value) {
+        if let Some(help) = self.help {
+            field["help"] = help.into();
+        }
+        if let Some(widget) = self.widget {
+            field["template"] = widget.into();
+        }
+        if let Some(pairs) = self.options(actor) {
+            field["widget"] = "select".into();
+            field["options"] = pairs
+                .into_iter()
+                .map(|(value, label)| json!({"value":value,"label":label}))
+                .collect();
+        }
+    }
+
+    pub fn describe(self, schema: &mut Value, nullable: bool) {
+        if let Some(help) = self.help {
+            schema["description"] = help.into();
+        }
+        if let Some(choices) = self.choices {
+            let mut keys = choices
+                .iter()
+                .map(|&(key, _)| json!(key))
+                .collect::<Vec<_>>();
+            if nullable {
+                keys.push(Value::Null);
+            }
+            schema["enum"] = keys.into();
+        }
+        // Never call a request-specific provider when generating public docs.
+        if self.provider.is_some() {
+            schema["x-dynamic-choices"] = true.into();
+        }
+    }
+}

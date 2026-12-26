@@ -58,6 +58,7 @@ pub struct Route<V = Context> {
     name: String,
     path: String,
     body: BodyKind,
+    repeated: crate::forms::Repeated,
     handler: Handler<V>,
     contract: Contract,
 }
@@ -78,6 +79,7 @@ impl<V: 'static> Route<V> {
         Self {
             name: name.into(),
             path: path.into(),
+            repeated: Default::default(),
             body: if input.is_some() {
                 BodyKind::Json
             } else {
@@ -229,6 +231,7 @@ impl<V: 'static> Route<V> {
             format,
             method: self.contract.method.clone(),
             body: self.body,
+            repeated: self.repeated,
             spec: Some(Operation::Service(Arc::new(self.contract))),
             handler: Arc::new(move |ctx| (self.handler)(view(ctx))),
         });

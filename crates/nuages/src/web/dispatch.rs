@@ -310,7 +310,7 @@ async fn handle_active(
                 // A form can call an application validator. Run it after
                 // admission and inside the same error boundary as the view.
                 if let Some(contract) = ep.service() {
-                    contract.bind_input(&mut ctx.data)?;
+                    contract.bind_input(&mut ctx)?;
                 }
                 let response = (ep.handler)(ctx).await?;
                 if let Some(contract) = ep.service() {
@@ -516,12 +516,7 @@ async fn prepare(
             .map_or(state.read_timeout, |limit| limit.min(state.read_timeout));
         timeout(
             read_timeout,
-            read(
-                &mut ctx,
-                ep.body,
-                Request::from_parts(parts, body),
-                body_limit,
-            ),
+            read(&mut ctx, ep, Request::from_parts(parts, body), body_limit),
         )
         .await
         .map_err(|_| Error::Timeout)??;
@@ -534,7 +529,8 @@ async fn prepare(
     Ok((ctx, fresh, lang.is_some()))
 }
 
-async fn read(ctx: &mut Context, kind: BodyKind, req: Request, body_limit: usize) -> Result<()> {
+async fn read(ctx: &mut Context, ep: &Endpoint, req: Request, body_limit: usize) -> Result<()> {
+    let kind = ep.body;
     #[cfg(feature = "images")]
     if let BodyKind::Upload { limit } = kind {
         let (data, file) = super::upload::receive(req, limit, ctx.form).await?;
@@ -583,14 +579,8 @@ async fn read(ctx: &mut Context, kind: BodyKind, req: Request, body_limit: usize
     })?;
     ctx.data = match kind {
         BodyKind::Json => input::json(&bytes)?,
-        BodyKind::Form | BodyKind::Selection => input::encoded(
-            &bytes,
-            if kind == BodyKind::Selection {
-                Some("selected")
-            } else {
-                None
-            },
-        )?,
+        BodyKind::Form => input::encoded_with(&bytes, |name| ep.repeated.contains(name))?,
+        BodyKind::Selection => input::encoded(&bytes, Some("selected"))?,
         _ if bytes.is_empty() => input::Fields::new(),
         _ => return Err(Error::Invalid("unexpected body")),
     };

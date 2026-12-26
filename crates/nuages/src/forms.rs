@@ -1,15 +1,46 @@
 //! Standalone inputs and fields selected from a model share scalar
 //! conversion and field errors. Selecting a field grants no storage access.
+mod control;
+pub(crate) use control::Control;
 use std::collections::BTreeSet;
 
 use crate::{
     Error, FieldError, Result,
+    auth::Actor,
     data::{Column, Field, Kind, Model},
     input::{self, Fields},
     resource::bind,
     spec,
 };
 use serde_json::{Value, json};
+
+/// Decode arrays only for declared keys. Inline names also include a group
+/// and a row slot, which the inline binder separately validates.
+#[derive(Clone, Default)]
+pub(crate) struct Repeated(Vec<(&'static str, &'static str)>);
+impl Repeated {
+    pub fn include(&mut self, group: &'static str, form: &Form) {
+        self.0
+            .extend(form.repeated_names().map(|name| (group, name)));
+    }
+    pub fn contains(&self, key: &str) -> bool {
+        let (group, name) = match key.strip_prefix("inline.") {
+            Some(path) => {
+                let Some((group, rest)) = path.split_once('.') else {
+                    return false;
+                };
+                let Some((_, name)) = rest.split_once('.') else {
+                    return false;
+                };
+                (group, name)
+            }
+            None => ("", key),
+        };
+        self.0
+            .iter()
+            .any(|&(candidate, field)| candidate == group && field == name)
+    }
+}
 
 /// Validated external input names. Kept out of Debug and Serialize so a
 /// password or invitation cannot be accidentally echoed as an entire record.
@@ -24,6 +55,13 @@ impl Values {
     pub fn text(&self, name: &str) -> Result<&str> {
         self.get(name)
             .and_then(Value::as_str)
+            .ok_or_else(|| Error::field(name, "required"))
+    }
+    /// Read a validated repeated input. Use get to check whether it was sent.
+    pub fn list(&self, name: &str) -> Result<&[Value]> {
+        self.get(name)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
             .ok_or_else(|| Error::field(name, "required"))
     }
     pub fn integer(&self, name: &str) -> Result<i64> {
@@ -42,6 +80,8 @@ impl Values {
 /// omitted. Use `nullable` to also allow an explicit null.
 #[derive(Clone)]
 pub struct Input {
+    control: Control,
+    repeated: bool,
     source: Option<(&'static Field, bool)>,
     pub(crate) field: Field,
     required: bool,
@@ -51,6 +91,8 @@ pub struct Input {
 impl Input {
     fn new(name: &'static str, kind: Kind) -> Self {
         Self {
+            control: Control::default(),
+            repeated: false,
             source: None,
             field: Field {
                 name,
@@ -130,8 +172,39 @@ impl Input {
             },
         )
     }
+    /// Show plain text next to the control and in the request description.
+    pub fn help(mut self, text: &'static str) -> Self {
+        self.control.help = Some(text);
+        self
+    }
+    /// Use an application template for the control inside its existing label
+    /// and errors. It receives field, attrs and value with HTML autoescaping.
+    pub fn widget(mut self, template: &'static str) -> Self {
+        self.control.widget = Some(template);
+        self
+    }
+    /// A select with (wire value, displayed label) pairs, checked on writes.
+    pub fn choices(mut self, options: &'static [(&'static str, &'static str)]) -> Self {
+        self.control.choices = Some(options);
+        self
+    }
+    /// Get the choices for the current actor. Never included in public API
+    /// schemas. Recheck business permissions when committing a change.
+    pub fn choices_for(
+        mut self,
+        provider: fn(Option<&crate::auth::Actor>) -> Vec<(String, String)>,
+    ) -> Self {
+        self.control.provider = Some(provider);
+        self
+    }
     pub fn label(mut self, label: &'static str) -> Self {
         self.field.label = label;
+        self
+    }
+    /// Accept a JSON array or repeated HTML controls with the same name.
+    /// The standard widget is a multi-select for a choice list.
+    pub fn repeated(mut self) -> Self {
+        self.repeated = true;
         self
     }
     pub fn required(mut self) -> Self {
@@ -170,6 +243,18 @@ impl Input {
     }
     fn validate(&self) -> Result<()> {
         let f = &self.field;
+        self.control.validate(f, self.trim)?;
+        if self.repeated
+            && (!f.readable
+                || f.nullable
+                || self.confirm.is_some()
+                || (f.multiline && self.control.widget.is_none()))
+        {
+            return Err(Error::Schema(format!(
+                "{}: repeated items must be non-null, public scalar inputs",
+                f.name
+            )));
+        }
         if let Some((source, create)) = self.source {
             let allowed = if create { source.create } else { source.update };
             if !allowed
@@ -283,6 +368,7 @@ impl Form {
                             x.field.name == other
                                 && x.field.kind == Kind::Text
                                 && x.confirm.is_none()
+                                && !x.repeated
                         })))
             {
                 return Err(Error::Schema(format!(
@@ -292,6 +378,17 @@ impl Form {
         }
         Ok(())
     }
+    pub(crate) fn repeated_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.fields
+            .iter()
+            .filter(|i| i.repeated)
+            .map(|i| i.field.name)
+    }
+
+    pub(crate) fn templates(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.fields.iter().filter_map(|i| i.control.widget)
+    }
+
     pub(crate) fn accepts(&self, name: &str) -> bool {
         self.fields.iter().any(|i| i.field.name == name)
     }
@@ -302,6 +399,7 @@ impl Form {
         &self,
         fields: &Fields,
         html: bool,
+        actor: Option<&Actor>,
         values: &mut Values,
         errors: &mut Vec<FieldError>,
     ) {
@@ -319,13 +417,61 @@ impl Form {
                 {
                     continue;
                 }
-                match input.clean(value, html) {
+                let options = input.control.options(actor);
+                let clean = |value: &Value| {
+                    input
+                        .clean(value, html)
+                        .and_then(|value| Control::check(f.name, value, options.as_deref()))
+                };
+                if input.repeated {
+                    let Some(items) = value.as_array() else {
+                        errors.push(FieldError::new(f.name, "invalid_type"));
+                        continue;
+                    };
+                    // Plain repeated HTML controls use one item per line.
+                    // Custom widgets and selects submit one value per key.
+                    let lines;
+                    let items = if html && !input.control.select() && input.control.widget.is_none()
+                    {
+                        lines = items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .flat_map(str::lines)
+                            .filter(|line| !line.is_empty())
+                            .map(Value::from)
+                            .collect::<Vec<_>>();
+                        &lines
+                    } else {
+                        items
+                    };
+                    let mut normalized = Vec::with_capacity(items.len());
+                    for (index, item) in items.iter().enumerate() {
+                        match clean(item) {
+                            Ok(v) => normalized.push(v),
+                            Err(mut e) => {
+                                e.path.push(index.to_string());
+                                errors.push(e);
+                            }
+                        }
+                    }
+                    if items.is_empty() && input.required {
+                        errors.push(FieldError::new(f.name, "required"));
+                    }
+                    values.0.insert(f.name.to_owned(), Value::Array(normalized));
+                    continue;
+                }
+                match clean(value) {
                     Ok(v) => {
                         values.0.insert(f.name.to_owned(), v);
                     }
                     Err(e) => errors.push(e),
                 }
-            } else if html && f.kind == Kind::Bool && !f.nullable && !input.required {
+            } else if html
+                && !input.repeated
+                && f.kind == Kind::Bool
+                && !f.nullable
+                && !input.required
+            {
                 values.0.insert(f.name.into(), false.into());
             } else if input.required {
                 errors.push(FieldError::new(f.name, "required"))
@@ -347,13 +493,18 @@ impl Form {
         }
         Ok(values)
     }
-    pub(crate) fn bind(&self, fields: &Fields, html: bool) -> Result<Values> {
+    pub(crate) fn bind(
+        &self,
+        fields: &Fields,
+        html: bool,
+        actor: Option<&Actor>,
+    ) -> Result<Values> {
         if fields.keys().any(|n| !self.accepts(n)) {
             return Err(Error::field("", "invalid_input"));
         }
         let mut errors = vec![];
         let mut values = Values::default();
-        self.collect(fields, html, &mut values, &mut errors);
+        self.collect(fields, html, actor, &mut values, &mut errors);
         if !errors.is_empty() {
             return Err(Error::Validation(errors));
         }
@@ -362,30 +513,40 @@ impl Form {
     /// Validate a complete JSON object, including duplicate key detection.
     pub fn json(&self, bytes: &[u8]) -> Result<Values> {
         self.validate(&[])?;
-        self.bind(&input::json(bytes)?, false)
+        self.bind(&input::json(bytes)?, false, None)
     }
     /// Validate URL-encoded data after transport controls have been removed.
     pub fn encoded(&self, bytes: &[u8]) -> Result<Values> {
         self.validate(&[])?;
-        self.bind(&input::encoded(bytes, None)?, true)
+        self.bind(
+            &input::encoded_with(bytes, |name| self.repeated_names().any(|key| key == name))?,
+            true,
+            None,
+        )
     }
-    pub(crate) fn widgets(&self) -> impl Iterator<Item = Value> + '_ {
-        self.fields.iter().map(|input| {
+    pub(crate) fn widgets<'a>(
+        &'a self,
+        actor: Option<&'a Actor>,
+    ) -> impl Iterator<Item = Value> + 'a {
+        self.fields.iter().map(move |input| {
             let field = &input.field;
             let confirmed = self.confirms(field.name);
             let widget = match field.kind {
+                _ if input.repeated => "lines",
                 Kind::Bool if field.nullable || input.required => "tristate",
                 Kind::Bool => "checkbox",
                 _ if !field.readable => "password",
                 _ if field.multiline => "textarea",
                 _ => "text",
             };
-            json!({
+            let mut descriptor = json!({
                 "name":field.name, "label":field.label,
                 "required":confirmed || (input.required && !field.nullable),
                 "nullable":field.nullable && !confirmed,
-                "widget":widget, "write_only":!field.readable
-            })
+                "widget":widget, "write_only":!field.readable, "multiple":input.repeated
+            });
+            input.control.render(actor, &mut descriptor);
+            descriptor
         })
     }
     pub(crate) fn properties(&self, properties: &mut Fields, required: &mut Vec<&'static str>) {
@@ -397,6 +558,16 @@ impl Form {
             }
             if let Some(other) = i.confirm {
                 schema["x-confirms"] = other.into();
+            }
+            i.control.describe(&mut schema, f.nullable);
+            if i.repeated {
+                schema = json!({"type":"array","title":f.label,"items":schema});
+                if i.required {
+                    schema["minItems"] = 1.into();
+                }
+                if let Some(help) = i.control.help {
+                    schema["description"] = help.into();
+                }
             }
             properties.insert(f.name.into(), schema);
             if i.required {

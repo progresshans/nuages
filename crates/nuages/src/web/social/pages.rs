@@ -79,7 +79,7 @@ pub(super) async fn confirmation(
     match pending.action {
         Action::Signup => {
             let form = ctx.auth()?.config().social_form().ok_or(Error::NotFound)?;
-            data["fields"] = Value::Array(form.widgets().collect());
+            data["fields"] = Value::Array(form.widgets(None).collect());
             if error.is_some() {
                 for item in &form.fields {
                     let key = item.field.name;

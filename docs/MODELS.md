@@ -254,6 +254,37 @@ let booking = Form::new()
 
 목록이나 승인 대상을 확인하고 폼을 그려야 할 때는 `.page(...)` 대신 `.submit_at("/review/{id}/")`을 사용한다. 같은 주소의 GET은 앱이 `Route::page`로 등록하고 이 폼은 POST만 처리한다. 실패하면 일반 오류 화면을 사용해 예전에 허용된 화면이나 제출값을 다시 보여 주지 않는다. POST 명령에서 현재 회원 자격과 승인 대상 버전을 다시 확인한다. `.api(...)`를 함께 등록해 JSON도 같은 명령에 연결할 수 있다.
 
+### 선택지와 반복 입력, 사용자 위젯
+
+```rust
+let topics = &[("news", "소식"), ("books", "도서")];
+let report = Form::new()
+    .field(Input::text("topic").choices(topics).repeated().required()
+        .help("한 개 이상의 주제를 고르세요."))
+    .field(Input::text("format").required().choices_for(|actor| {
+        let mut choices = vec![("short".into(), "요약".into())];
+        if actor.is_some_and(Actor::is_staff) {
+            choices.push(("full".into(), "전체".into()));
+        }
+        choices
+    }))
+    .field(Input::text("caption").widget("reports/caption.html"));
+```
+
+`Input`과 모델의 `FieldOptions`는 `help`, `choices`, `choices_for`, `widget`을 함께 제공한다. 예를 들어 `Schema::new().field(Story::TOPIC, FieldOptions::new().choices(topics))`는 일반 폼과 관리 화면에 선택 목록을 만들고 생성·수정 API도 같은 선택지를 검사한다. 선택지는 한 줄 문자열 또는 정수의 전송값과 레이블 쌍이다. 정수는 `"3"`처럼 정규화한 문자열을 사용한다. nullable인 단일 선택의 빈 HTML 값은 NULL이다. 기존 DB의 열이나 제약은 변경하지 않는다.
+
+- `choices`는 고정 선택지를 선언한다. 공개 요청 스키마의 `enum`에 값이 포함된다. `choices_for`는 폼 표시와 제출 시 현재 계정에 맞는 값을 다시 구한다. 공개 스키마에는 `x-dynamic-choices`만 표시한다. DB를 조회하지 않는 동기 함수이며, 직접 호출하는 `Form::json`·`encoded`와 가입 전 추가 폼에는 계정이 없다. 사용자의 실제 작업 권한은 저장 명령에서 따로 확인한다.
+- `Input::repeated`는 추가 입력 또는 독립 폼에서 쓴다. HTML은 `topic=books&topic=news`, JSON은 `{"topic":["books","news"]}`처럼 보내고 `values.list("topic")?`로 순서가 유지된 값을 읽는다. 항목별 변환·길이·선택지 오류는 `["topic","1"]`처럼 0부터 세는 위치를 포함한다. 키 생략과 빈 배열은 구분하고 `required`이면 둘 다 거부한다. 배열에 NULL이나 비밀값은 허용하지 않는다. 고정 항목 수 상한은 추가하지 않는다.
+- 선택지가 있는 반복 입력은 다중 선택이다. 선택지가 없는 반복 입력의 기본 위젯은 줄마다 한 항목을 받고 빈 줄을 건너뛴다. 여러 줄을 하나의 항목으로 보내려면 사용자 위젯에서 같은 이름의 컨트롤을 여러 개 보낸다. 단일 입력에 같은 키를 두 번 제출하면 계속 거부한다.
+
+사용자 위젯은 앱이 등록한 템플릿으로 표시 부분만 바꾼다. 예를 들어 `app.template_in("reports", "caption.html", source)`의 `source`에는 아래와 같이 작성한다. `attrs`에 입력 이름과 ID, 필수 여부, 도움말·오류 연결이 있다. 레이블과 도움말은 기본 폼이 그린다. `value`와 `field.options`는 템플릿의 HTML 자동 이스케이프를 유지한다. 비밀값에 사용자 위젯을 붙일 수 없다.
+
+```html
+<input class="heading" {{ attrs }} value="{{ value if value is not none else '' }}">
+```
+
+[선택지·동적 계정·반복 입력·템플릿과 모델 폼 사례](../crates/nuages/tests/storage/forms.rs)
+
 ### 오버라이드와 추가 값
 
 현재는 `#[column(label = "제목", max_len = 120)]`과 `#[column(multiline)]`처럼 모델에 표시·검증 규칙을 지정한다. 다음은 스키마별 오버라이드와 추가 입력을 확장할 때의 규칙이다.
