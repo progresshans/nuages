@@ -17,6 +17,7 @@ mod modules;
 mod preflight;
 mod removal;
 mod schema;
+mod squash;
 mod target;
 mod units;
 mod upgrade;
@@ -109,6 +110,7 @@ struct Previous {
 #[derive(Default)]
 struct History {
     entries: Vec<(Migration, String)>,
+    replacements: squash::Replacements,
     latest: Schema,
     target: Option<usize>,
 }
@@ -131,6 +133,7 @@ pub struct Migrations {
     models: Vec<(&'static str, TableFactory)>,
     programs: Vec<DataMigration>,
     target: Option<usize>,
+    prefer_squash: bool,
 }
 
 impl Migrations {
@@ -141,6 +144,7 @@ impl Migrations {
             models: Vec::new(),
             programs: Vec::new(),
             target: None,
+            prefer_squash: false,
         }
     }
 
@@ -190,6 +194,7 @@ impl Migrations {
             ..History::default()
         };
         if !self.path.try_exists()? {
+            history.read_squashes(&self.path, self.prefer_squash)?;
             return Ok(history);
         }
         let mut files = Vec::new();
@@ -269,6 +274,7 @@ impl Migrations {
                 .entries
                 .push((entry, hex::encode(Sha256::digest(bytes))));
         }
+        history.read_squashes(&self.path, self.prefer_squash)?;
         Ok(history)
     }
 

@@ -1,5 +1,7 @@
 //! A personal library extending Board, with a versioned publisher migration.
+mod authors;
 mod book;
+mod loans;
 mod press;
 mod publisher_links;
 mod reconcile_publishers;
@@ -8,7 +10,21 @@ mod split_publishers;
 use nuages::prelude::*;
 
 pub fn app() -> App {
+    loans::register(with_authors())
+}
+
+/// The library after removing the reconciled free-text publisher (P24).
+pub fn catalog() -> App {
     migrations(book::mount(press::mount(board_app::app())))
+}
+
+/// Independent migration branches. Each starts from the same catalog.
+pub fn with_authors() -> App {
+    authors::register(catalog())
+}
+
+pub fn with_loans() -> App {
+    loans::register(catalog())
 }
 
 /// Author the intermediate schema and data files before retiring the source.

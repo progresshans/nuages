@@ -34,6 +34,70 @@ fn identifier(name: &str) -> bool {
 }
 
 impl App {
+    /// Resolve a group of reusable applications before installing any of
+    /// them. Dependencies may also name a previously installed module.
+    /// Unrelated modules keep their relative declaration order when ready.
+    pub fn modules(mut self, modules: impl IntoIterator<Item = AppModule>) -> Self {
+        let mut pending: Vec<_> = modules.into_iter().collect();
+        let mut known = self.registry.extensions.modules.clone();
+        let mut names = known.clone();
+        for module in &pending {
+            if !identifier(module.name) || !names.insert(module.name) {
+                self.failure = Some(Error::Schema(format!(
+                    "invalid or duplicate application module {}",
+                    module.name
+                )));
+                return self;
+            }
+        }
+        for module in &pending {
+            for dependency in &module.requires {
+                if !names.contains(dependency) {
+                    self.failure = Some(Error::Schema(format!(
+                        "module {} requires missing module {dependency}",
+                        module.name
+                    )));
+                    return self;
+                }
+            }
+        }
+        let mut ordered = Vec::with_capacity(pending.len());
+        while !pending.is_empty() {
+            let Some(index) = pending.iter().position(|m| m.requires.is_subset(&known)) else {
+                let mut chain = Vec::new();
+                let mut next = pending[0].name;
+                while !chain.contains(&next) {
+                    chain.push(next);
+                    let Some(required) = pending
+                        .iter()
+                        .find(|m| m.name == next)
+                        .and_then(|m| m.requires.difference(&known).next())
+                    else {
+                        self.failure = Some(Error::Internal);
+                        return self;
+                    };
+                    next = required;
+                }
+                chain.push(next);
+                self.failure = Some(Error::Schema(format!(
+                    "application dependency cycle: {}",
+                    chain.join(" -> ")
+                )));
+                return self;
+            };
+            let module = pending.remove(index);
+            known.insert(module.name);
+            ordered.push(module);
+        }
+        for module in ordered {
+            if self.failure.is_some() {
+                break;
+            }
+            self = self.module(module.name, module.install);
+        }
+        self
+    }
+
     /// Install an app's resources, routes, templates, assets, translations or
     /// local commands together, in declaration order. The name identifies the
     /// installation. It does not silently rewrite route names or URL paths.
@@ -83,6 +147,7 @@ impl App {
                     | "describe"
                     | "collectstatic"
                     | "schema"
+                    | "inspectdb"
             )
             || params
                 .iter()
@@ -110,6 +175,29 @@ impl App {
                 run: Box::new(move |app, args| Box::pin(async move { handler(app, args).await })),
             },
         );
+        self
+    }
+}
+
+/// A reusable installer and its prerequisites. Storage is still authored
+/// from the host's combined model declarations, with one history per app.
+pub struct AppModule {
+    name: &'static str,
+    requires: BTreeSet<&'static str>,
+    install: Box<dyn FnOnce(App) -> App>,
+}
+
+impl AppModule {
+    pub fn new(name: &'static str, install: impl FnOnce(App) -> App + 'static) -> Self {
+        Self {
+            name,
+            requires: BTreeSet::new(),
+            install: Box::new(install),
+        }
+    }
+
+    pub fn requires(mut self, dependency: &'static str) -> Self {
+        self.requires.insert(dependency);
         self
     }
 }

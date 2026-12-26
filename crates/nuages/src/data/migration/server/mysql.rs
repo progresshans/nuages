@@ -786,9 +786,9 @@ impl super::super::History {
         self,
         conn: &mut MySqlConnection,
     ) -> Result<()> {
-        let plan = Plan::compile(self, Dialect::MySql)?;
         // The caller discards this dedicated session after one chunk.
         acquire(conn).await?;
+        let plan = Plan::compile(self.for_mysql(conn).await?, Dialect::MySql)?;
         let (state, _) = installed_schema(conn, &plan).await?;
         plan.check(&state)
     }
@@ -939,11 +939,15 @@ async fn release<T>(conn: &mut MySqlConnection, result: Result<T>) -> Result<T> 
 
 impl Migrations {
     async fn inspect_mysql(&self, conn: &mut MySqlConnection) -> Result<(Plan, State)> {
-        let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
+        let history = self.ready()?;
         acquire(conn).await?;
-        let result = inspect(conn, &plan).await;
-        let (state, _) = release(conn, result).await?;
-        Ok((plan, state))
+        let result = async {
+            let plan = Plan::compile(history.for_mysql(conn).await?, Dialect::MySql)?;
+            let (state, _) = inspect(conn, &plan).await?;
+            Ok((plan, state))
+        }
+        .await;
+        release(conn, result).await
     }
 
     pub(crate) async fn check_mysql(&self, conn: &mut MySqlConnection) -> Result<()> {
@@ -961,9 +965,10 @@ impl Migrations {
         self.preview_mysql(conn, true).await
     }
     async fn preview_mysql(&self, conn: &mut MySqlConnection, reverse: bool) -> Result<String> {
-        let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
+        let history = self.ready()?;
         acquire(conn).await?;
         let result = async {
+            let plan = Plan::compile(history.for_mysql(conn).await?, Dialect::MySql)?;
             let (state, current) = inspect(conn, &plan).await?;
             if let Some(batch) = plan.pending(&state, reverse)?.first() {
                 super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
@@ -988,9 +993,13 @@ impl Migrations {
         self.run_mysql(conn, true).await
     }
     async fn run_mysql(&self, conn: &mut MySqlConnection, reverse: bool) -> Result<usize> {
-        let plan = Plan::compile(self.ready()?, Dialect::MySql)?;
+        let history = self.ready()?;
         acquire(conn).await?;
-        let result = apply(conn, &plan, reverse).await;
+        let result = async {
+            let plan = Plan::compile(history.for_mysql(conn).await?, Dialect::MySql)?;
+            apply(conn, &plan, reverse).await
+        }
+        .await;
         release(conn, result).await
     }
 }
@@ -1113,7 +1122,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
     let Some(last) = pending.last() else {
         return Ok(0);
     };
-    let target = last.id as usize - usize::from(reverse);
+    let target = plan.installed_count(last) - usize::from(reverse);
     if !state.installed {
         sqlx::query(AssertSqlSafe(plan.history_ddl()))
             .execute(&mut *conn)

@@ -1,6 +1,7 @@
 use nuages::prelude::*;
 
 mod batch;
+mod custom;
 mod json_edit;
 mod number;
 mod scalar;
@@ -24,6 +25,7 @@ struct Price {
     version: Revision,
 }
 pub(super) fn register(app: App) -> App {
+    let app = custom::register(app);
     let app = json_edit::register(batch::register(app));
     scalar::register(app.model::<Event>().model::<Price>().model::<Folder>())
 }
@@ -45,6 +47,7 @@ async fn reserve(app: &Application, id: UuidKey<Event>) -> Result<u64> {
 }
 
 pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
+    custom::exercise(app).await?;
     let mut tx = app.transaction().await?;
     let event = tx
         .insert(vec![

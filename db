@@ -27,7 +27,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
 ./db verify pg [mysql ...]        verify 프로필로 한 번 빌드해 격리 DB 비교
            [--board] [--shop] [--books] [--supply] [--migrations] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]  필요한 검사만 선택
-           --migrations=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect  해당 작업만 격리 실행
+           --migrations=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash  해당 작업만 격리 실행
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
 ./db rehearse sqlite [pg mysql]   임시 앱의 비가역 변경 전 백업을 별도 DB에 복원
 ./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
@@ -206,6 +206,7 @@ def verify(names):
     scopes = {
         "inspect": ("catalog::tests::",),
         "targets": ("target::tests::",),
+        "squash": ("squash::tests::",),
         "modules": ("module_tests::",),
         "keys": ("key_tests::", "server::mysql_keys::"),
         "foreign": ("foreign_tests::", "account::tests::"),
@@ -250,7 +251,7 @@ def verify(names):
     selected = selected or default
     names = list(dict.fromkeys(n for n in names if n not in choices and n not in ("--accounts", "--social")))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
     engines, binaries = build_tests(names, selected, extra)
 
     def passed(name, binary, result):
@@ -279,12 +280,15 @@ def verify(names):
                        "data::migration::" if migration else group]
             if group == "workload::":
                 command.append("--nocapture")
-            with isolated(name) as (url, _, _):
-                result = sp.run(command, cwd=ROOT, text=True, stdout=sp.PIPE,
-                                stderr=sp.STDOUT, env={**os.environ, "DATABASE_URL": url,
-                                "NUAGES_TEST_ENGINE": engine, "NUAGES_TEST_MIGRATIONS": scope})
-            if not passed(name, label, result):
-                return False
+            # Compare the compact and historical installation paths on
+            # separate databases using the same compiled migration runner.
+            for variant in (("squash", "squash-legacy") if scope == "squash" else (scope,)):
+                with isolated(name) as (url, _, _):
+                    result = sp.run(command, cwd=ROOT, text=True, stdout=sp.PIPE,
+                                    stderr=sp.STDOUT, env={**os.environ, "DATABASE_URL": url,
+                                    "NUAGES_TEST_ENGINE": engine, "NUAGES_TEST_MIGRATIONS": variant})
+                if not passed(name, label if variant == scope else f"migrations={variant}", result):
+                    return False
         return True
 
     with ThreadPoolExecutor(max_workers=len(names)) as workers:
