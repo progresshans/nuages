@@ -14,8 +14,9 @@ mod deadline;
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
-    Backfill, BackfillPlan, BackfillStatus, BackfillStep, Date, Decimal, JsonDocument, JsonPatch,
-    JsonPath, LocalTime, ObjectId, RecordKey, Rounding, UtcDateTime, UuidKey, UuidRef,
+    Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep, Date,
+    Decimal, JsonDocument, JsonPatch, JsonPath, LocalTime, ObjectId, RecordKey, Rounding,
+    UtcDateTime, UuidKey, UuidRef,
 };
 pub use error::{Error, FieldError, Result};
 
@@ -69,11 +70,11 @@ pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Respo
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
-        Assignment, Average, Backfill, BackfillPlan, BackfillStatus, BackfillStep, Change, Column,
-        ColumnChange, Compare, CursorKey, CursorPage, Entity, Field, Filter, HasColumns, Key, Kind,
-        MigrationChange, MigrationPreview, Migrations, Model, ObjectId, Order, Page, Query, Ranked,
-        Ranking, ReadSchema, RecordKey, Ref, Revision, SqlPreview, Transaction, Upgrade, UuidKey,
-        UuidRef, ValueExpr, schema,
+        Assignment, Average, Backfill, BackfillPlan, BackfillProgress, BackfillResume,
+        BackfillStatus, BackfillStep, Change, Column, ColumnChange, Compare, CursorKey, CursorPage,
+        Entity, Field, Filter, HasColumns, Key, Kind, MigrationChange, MigrationPreview,
+        Migrations, Model, ObjectId, Order, Page, Query, Ranked, Ranking, ReadSchema, RecordKey,
+        Ref, Revision, SqlPreview, Transaction, Upgrade, UuidKey, UuidRef, ValueExpr, schema,
     };
     pub use crate::data::{
         DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,

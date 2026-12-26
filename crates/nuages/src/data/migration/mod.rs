@@ -17,7 +17,9 @@ mod preflight;
 mod schema;
 mod units;
 mod upgrade;
-pub use backfill::{Backfill, BackfillPlan, BackfillStatus, BackfillStep};
+pub use backfill::{
+    Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
+};
 pub use checks::{CheckExpr, CheckOp, CheckValue};
 pub use preflight::{ColumnChange, MigrationChange, MigrationPreview};
 pub use upgrade::Upgrade;

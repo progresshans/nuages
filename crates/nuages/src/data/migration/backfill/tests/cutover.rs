@@ -266,6 +266,7 @@ pub(super) async fn exercise(
     assert!(history.make()?.is_none());
     assert_eq!(fs::read(deployed)?, recorded);
     assert!(old.backfill_step(&text, None, 1).await.is_err());
+    assert!(old.backfill_resume(&quantity, "seats", 1).await.is_err());
     verify_required(pool, &installed, retired, &seat).await?;
 
     // Relaxation is another explicit forward edit, never an inferred revert.

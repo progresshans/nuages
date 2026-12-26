@@ -883,6 +883,15 @@ impl Project {
         ))
     }
 
+    pub(crate) fn backfill_state(&self) -> Result<(PathBuf, String)> {
+        let target = self.database.backfill_target(&self.root)?;
+        let local = self.root.join(".local");
+        private_dir(&local)?;
+        let directory = local.join("backfills");
+        private_dir(&directory)?;
+        Ok((directory, target))
+    }
+
     pub(crate) async fn backfill_pool(&self) -> Result<Pool> {
         self.connect(Open::Start).await
     }

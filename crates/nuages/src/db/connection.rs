@@ -103,6 +103,30 @@ impl Database {
         }
         Ok(file)
     }
+    /// Identify the configured backfill destination, excluding user names,
+    /// credentials, TLS options and application paths from the persisted state.
+    pub(crate) fn backfill_target(&self, root: &Path) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        let engine = self.dialect();
+        if engine == Dialect::Sqlite {
+            let file = self.sqlite_path(root)?.canonicalize()?;
+            digest.update(b"sqlite:");
+            digest.update(file.as_os_str().as_encoded_bytes());
+        } else {
+            let url = url::Url::parse(self.0.as_deref().ok_or(Error::Internal)?)
+                .map_err(|_| Error::Invalid("database URL"))?;
+            let port = url.port().unwrap_or(if engine == Dialect::Postgres {
+                5432
+            } else {
+                3306
+            });
+            let host = url.host_str().ok_or(Error::Invalid("database host"))?;
+            digest.update(format!("{engine:?}://{host}:{port}{}", url.path()));
+        }
+        Ok(hex::encode(digest.finalize()))
+    }
+
     pub(crate) fn is_local_default(&self) -> bool {
         self.0.is_none()
     }
