@@ -1,6 +1,6 @@
 # 의존성 공지와 재배포 조건
 
-이 문서 첫 검사는 P5 기준이다. 이후 변경은 단계별로 기록했다. [P13 선택 기능과 의존성](#p13-선택-기능과-의존성) · [재배포 전 확인](#재배포-전에-확인할-것)
+이 문서 첫 검사는 P5 기준이다. 이후 변경은 단계별로 기록했다. [P18 잠금 파일과 고지](#p18-잠금-파일과-고지) · [재배포 전 확인](#재배포-전에-확인할-것)
 
 2026-12-19 15:20 UTC에 받은 공개 공지를 [잠금 버전별 목록](reference/dependency-licenses.csv)의 외부 의존성 317개와 로컬에서 대조했다. **취약점 공지와 일치한 버전은 없었고, 유지보수 중단 공지 한 건이 일치했다.** 검사 뒤에 공개된 문제나 애플리케이션 자체의 안전성은 이 결과로 판단할 수 없다.
 
@@ -25,7 +25,7 @@ P5의 잠금 파일과 비교해 기존 외부 패키지 272개의 버전과 체
 
 ## P8과 P9의 의존성 변경
 
-P8·P9 시작 전과 비교했을 때 [Cargo.lock](../Cargo.lock)의 외부 패키지 279개는 이름·버전·체크섬이 같다. [Agenda](../examples/agenda/Cargo.toml)는 발표 등록과 입장 영수증의 JSON 표현 및 공개 명세에 기존 `serde`와 `schemars`를 직접 사용한다.
+P8·P9 시작 전과 비교했을 때 [Cargo.lock](https://github.com/progresshans/nuages/blob/c433febb1771a11759a1e902e5e39a98123260e0/Cargo.lock)의 외부 패키지 279개는 이름·버전·체크섬이 같다. [Agenda](../examples/agenda/Cargo.toml)는 발표 등록과 입장 영수증의 JSON 표현 및 공개 명세에 기존 `serde`와 `schemars`를 직접 사용한다.
 
 P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접 사용한다. 이전 SHA-256 지문은 같은 입력에 같은 값으로 유지한다. 기한이 끝난 연결의 폐기와 행 단위 조회에는 기존 잠금 파일의 `sqlx-core`와 `futures-util`을 직접 사용한다.
 
@@ -35,7 +35,7 @@ P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접
 
 ## P11 선택 인증 기능과 P12 관리자
 
-[이번 잠금 파일](../Cargo.lock)에는 기존 외부 Rust 패키지 279개의 버전과 체크섬을 유지한 채 23개가 추가됐다. `Cargo.lock`의 SHA-256은 `d5104ce3efc843e857e728322291c20390298a9acd64dd2f67d3115b52bb9ada`다. 모든 잠금 항목이 각 실행 파일에 포함되지는 않는다.
+[이번 잠금 파일](https://github.com/progresshans/nuages/blob/916066dd56a449576ed9df3f10dd62eb6d3de2c0/Cargo.lock)에는 기존 외부 Rust 패키지 279개의 버전과 체크섬을 유지한 채 23개가 추가됐다. `Cargo.lock`의 SHA-256은 `d5104ce3efc843e857e728322291c20390298a9acd64dd2f67d3115b52bb9ada`다. 모든 잠금 항목이 각 실행 파일에 포함되지는 않는다.
 
 | 기능 | 사용하는 라이브러리 | 원본의 라이선스 확인 |
 | --- | --- | --- |
@@ -53,11 +53,11 @@ P9 커서에는 잠금 파일에 있던 `hmac` 0.13.0과 `sha2` 0.11.3을 직접
 
 Google과 Microsoft는 같은 `openidconnect`와 `oauth2 5.0.0`을 공유한다. GitHub만 선택한 앱은 OIDC 코드와 RSA 의존성을 컴파일하지 않는다. `microsoft`는 테넌트 후보를 읽을 때, `google`은 검증한 토큰의 Workspace 도메인과 이메일을 대조할 때 OIDC가 사용하는 `base64 0.22`를 직접 참조한다. 실제 신원은 [서명 검증 후에만](../crates/nuages/src/auth/social/oidc.rs) 사용한다.
 
-2026-12-21 UTC에 [변경 전](https://github.com/progresshans/nuages/blob/916066dd56a449576ed9df3f10dd62eb6d3de2c0/Cargo.lock)의 레지스트리 패키지 302개가 모두 같은 버전·체크섬임을 확인했다. 추가 레지스트리 패키지 58개의 SHA-256과 라이선스 선언을 확인하고 앞 절과 같은 RustSec·OSV 자료에서 버전 범위에 일치하는 공지를 찾지 못했다. Git 원본 1개는 별도로 커밋과 MIT 선언을 확인했다. [갱신된 잠금 파일](../Cargo.lock)의 SHA-256은 `b89526881c1cba26b6519ae38e51497362868aaca273e25467ae42ad0249de7b`다.
+2026-12-21 UTC에 [변경 전](https://github.com/progresshans/nuages/blob/916066dd56a449576ed9df3f10dd62eb6d3de2c0/Cargo.lock)의 레지스트리 패키지 302개가 모두 같은 버전·체크섬임을 확인했다. 추가 레지스트리 패키지 58개의 SHA-256과 라이선스 선언을 확인하고 앞 절과 같은 RustSec·OSV 자료에서 버전 범위에 일치하는 공지를 찾지 못했다. Git 원본 1개는 별도로 커밋과 MIT 선언을 확인했다. [갱신된 잠금 파일](https://github.com/progresshans/nuages/blob/1e6403f8787a199b154311788e1e2f0a93b4489c/Cargo.lock)의 SHA-256은 `b89526881c1cba26b6519ae38e51497362868aaca273e25467ae42ad0249de7b`다.
 
 ## P13 선택 기능과 의존성
 
-[변경 전 잠금 파일](https://github.com/progresshans/nuages/blob/1e6403f8787a199b154311788e1e2f0a93b4489c/Cargo.lock)의 레지스트리 패키지 360개가 같은 버전·체크섬으로 유지됐다. P13의 [Cargo.lock](../Cargo.lock)에는 레지스트리 패키지 418개와 기존 Git 의존성 한 개가 있다. SHA-256은 `e3b7321b8a671f8200cbb13a90364f8be47030d9cf80237700c962af8a5c5a77`이다.
+[변경 전 잠금 파일](https://github.com/progresshans/nuages/blob/1e6403f8787a199b154311788e1e2f0a93b4489c/Cargo.lock)의 레지스트리 패키지 360개가 같은 버전·체크섬으로 유지됐다. P13의 [Cargo.lock](https://github.com/progresshans/nuages/blob/568a35aa8762c6fd3378fef8de42eca9a003d830/Cargo.lock)에는 레지스트리 패키지 418개와 기존 Git 의존성 한 개가 있다. SHA-256은 `e3b7321b8a671f8200cbb13a90364f8be47030d9cf80237700c962af8a5c5a77`이다.
 
 | 선택 기능 | 추가 또는 재사용한 구현과 고지 |
 | --- | --- |
@@ -72,7 +72,7 @@ Google과 Microsoft는 같은 `openidconnect`와 `oauth2 5.0.0`을 공유한다.
 
 ## P14 소스 묶음과 고지
 
-P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c6fd3378fef8de42eca9a003d830/Cargo.lock)과 비교해 외부 패키지의 이름·버전·출처·체크섬은 유지됐다. Agenda의 개발 의존성에 기존 `tracing`과 `tracing-subscriber`를 직접 연결했다. [새 잠금 파일](../Cargo.lock)의 SHA-256은 `0752073c0a0fbda6cd6a0bc9d241131a8f640b88cbf939b130ff2ab5917c7ce2`다.
+P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c6fd3378fef8de42eca9a003d830/Cargo.lock)과 비교해 외부 패키지의 이름·버전·출처·체크섬은 유지됐다. Agenda의 개발 의존성에 기존 `tracing`과 `tracing-subscriber`를 직접 연결했다. [새 잠금 파일](https://github.com/progresshans/nuages/blob/f58f4dff63569158766bc629f6531a413cb0fb0b/Cargo.lock)의 SHA-256은 `0752073c0a0fbda6cd6a0bc9d241131a8f640b88cbf939b130ff2ab5917c7ce2`다.
 
 [패키지 도구](PACKAGING.md)로 작성한 `source.json`을 기준으로 레지스트리 패키지 418개 전부의 원본 아카이브를 SHA-256으로 대조하고 Git 원본 한 개의 실제 커밋을 확인했다. 모든 항목에 라이선스 선언이 있었다. 이 목록은 선택 기능과 개발 의존성도 포함한다. 개별 실행 파일의 링크 결과·필수 고지 원문이나 최신 보안 공지 전체를 대체하지 않는다. JS 패키지는 [React 예제의 잠금 파일](../examples/react/package-lock.json)을 기준으로 구분한다.
 
@@ -80,11 +80,19 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 
 [jsonschema 0.67.0](https://docs.rs/jsonschema/0.67.0/jsonschema/)으로 앱이 작성한 JSON 선언을 실행한다. `default-features = false`, `arbitrary-precision`을 선택했다. 참조 해석기는 외부 문서를 가져오지 않는다. Nuages 공개 타입에는 검증 라이브러리의 타입을 노출하지 않는다. 폼과 자동 리소스 입력에는 기존 변환기를 적용한다. [계약과 예외](WEB.md#직접-작성한-json-경로의-계약)
 
-기존 잠금 버전을 유지하면서 [Cargo.lock](../Cargo.lock)에 외부 패키지 33개가 추가됐다. 새로 빌드하는 환경에서는 초기 컴파일 비용이 든다. `jsonschema` 0.67 계열은 MIT이고 패키지 메타데이터에 Rust 1.85를 명시한다. 새 항목의 라이선스 표기는 MIT, Apache-2.0, 두 조건 중 선택, MIT-0, Unlicense 또는 MIT를 포함한다. 이 기록은 메타데이터 확인 범위다. 배포 시 해당 선택의 고지를 다시 확인한다.
+기존 잠금 버전을 유지하면서 [Cargo.lock](https://github.com/progresshans/nuages/blob/16d0ece812d3f4eda715b928a146fbd9823be696/Cargo.lock)에 외부 패키지 33개가 추가됐다. 새로 빌드하는 환경에서는 초기 컴파일 비용이 든다. `jsonschema` 0.67 계열은 MIT이고 패키지 메타데이터에 Rust 1.85를 명시한다. 새 항목의 라이선스 표기는 MIT, Apache-2.0, 두 조건 중 선택, MIT-0, Unlicense 또는 MIT를 포함한다. 이 기록은 메타데이터 확인 범위다. 배포 시 해당 선택의 고지를 다시 확인한다.
 
 ## P16 선택형 CSV 응답
 
 `csv` 기능을 선택한 앱은 [csv 1.4.0](https://docs.rs/csv/1.4.0/csv/)과 `csv-core 0.1.13`으로 행을 인코딩한다. 두 패키지의 라이선스 표기는 Unlicense/MIT다. [Supply 예제](../examples/supply/README.md#재고-현황-내려받기)는 이미 허용된 열과 행만 전달하고 스프레드시트에 표시할 값을 앱에서 정한다. 일반 바이트 전송과 JSON은 이 기능을 요구하지 않는다.
+
+## P18 잠금 파일과 고지
+
+[P17 기준](https://github.com/progresshans/nuages/blob/a6aaa195c9c55044ea52c4194c1900826fd2f749/Cargo.lock)과 [P18 작업 조회 시점](https://github.com/progresshans/nuages/blob/86a832031d070b207476f4bf6df3b7301ac069b2/Cargo.lock)의 Rust 잠금 파일은 바이트까지 같다. 외부 항목은 레지스트리 453개와 [OpenID Connect Git 커밋](#openid-connect-의존성) 1개다. SHA-256은 `f5ea0650e57a9a7f2dd3dfe32d4e7f7326156ab189de20d7de1d57b99bc0a425`다. [React 잠금 파일](../examples/react/package-lock.json)의 외부 항목은 45개이며 아래 P5 시점과 파일 지문이 같다.
+
+로컬에 있는 레지스트리 패키지 453개의 원본 압축 파일을 잠금 파일의 체크섬과 대조하고 패키지별 라이선스 선언을 확인했다. React 예제의 외부 항목 45개에도 라이선스 선언이 있다. 최소 Rust 버전을 선언한 372개 중 가장 높은 값은 1.95다. `object_store`, `lock_api`, `parking_lot`, `parking_lot_core`가 해당한다. 나머지 81개는 최소 버전을 적지 않았다. Git으로 고정한 `openidconnect`의 선언은 Rust 1.88과 MIT다. [실제 빌드 범위](RELEASE.md)는 사용한 기능과 환경별로 확인한다. 이번 대조에는 최신 보안 공지 조회가 포함되지 않았다.
+
+[소스 묶음 도구](../dev/package)는 소스 전체와 독립 크레이트 두 개의 압축 파일을 구분한다. 런타임의 Git 의존성을 보존하려면 [묶음 설치 방법](PACKAGING.md)을 따른다. `source.json`은 작업 공간의 Rust 잠금 항목을 다룬다. [CLI](../crates/nuages-cli/src/new.rs)가 생성한 앱의 `licenses/nuages/NOTICE.md`와 두 라이선스는 Board 템플릿에 대한 고지다. 생성 앱에서 확정한 `Cargo.lock`과 실제 배포할 네이티브 라이브러리·JS 번들의 고지는 별도로 확인한다.
 
 ## 검사 범위와 갱신 방법
 
@@ -116,7 +124,7 @@ cargo tree --offline --locked --target aarch64-apple-darwin -e normal,build -p b
 
 ## 재배포 전에 확인할 것
 
-로컬에서 확인한 `nuages`, `nuages-derive`, `nuages-cli`의 `0.1.0-dev` 소스 패키지는 각 크레이트의 소스·테스트·README·Cargo 파일과 프로젝트의 [MIT](../LICENSE-MIT) 및 [Apache-2.0](../LICENSE-APACHE) 원문을 담는다. CLI는 Board의 `articles.rs`, `lib.rs`, `main.rs`, `views.rs`도 템플릿 파일로 담는다. 예제 프로젝트 전체, React 번들, 의존성 소스 일체와 이 CSV는 포함하지 않는다. 최종 배포본을 만들 때는 실제 압축 파일과 실행 파일, JS 번들, 함께 제공하는 원본을 기준으로 고지를 준비한다.
+P5에서 로컬로 확인한 `nuages`, `nuages-derive`, `nuages-cli`의 `0.1.0-dev` 소스 패키지는 각 크레이트의 소스·테스트·README·Cargo 파일과 프로젝트의 [MIT](../LICENSE-MIT) 및 [Apache-2.0](../LICENSE-APACHE) 원문을 담는다. CLI는 Board의 `articles.rs`, `lib.rs`, `main.rs`, `views.rs`도 템플릿 파일로 담는다. 예제 프로젝트 전체, React 번들, 의존성 소스 일체와 이 CSV는 포함하지 않는다. 최종 배포본을 만들 때는 실제 압축 파일과 실행 파일, JS 번들, 함께 제공하는 원본을 기준으로 고지를 준비한다.
 
 1. `OR`는 적용할 조건을 선택하고 `AND`는 양쪽을 충족한다. 과거의 `/` 표기나 선언과 동봉 파일의 차이는 원본을 확인한다. 예를 들어 `object_store`의 선언은 `MIT/Apache-2.0`이며 `LICENSE.txt`와 `NOTICE.txt`에는 Apache 조건과 humantime 출처가 있다. [Apache-2.0 제4조](https://www.apache.org/licenses/LICENSE-2.0#redistribution)와 각 의존성의 저작권·허가·변경 고지를 적용한다.
 2. `matchit`의 `LICENSE.httprouter`, `encoding_rs`의 `LICENSE-WHATWG`, [Unicode-3.0](https://spdx.org/licenses/Unicode-3.0.html) 조건이 붙은 데이터처럼 별도 고지가 있는 부분을 확인한다.
