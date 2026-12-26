@@ -1,3 +1,6 @@
+#[path = "restock/rename.rs"]
+mod rename;
+
 use nuages::{Application, Client, Result, UuidKey};
 use serde_json::json;
 

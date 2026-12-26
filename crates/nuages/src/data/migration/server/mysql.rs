@@ -5,6 +5,7 @@ mod account;
 mod foreign;
 pub(super) mod key_journal;
 mod model_checks;
+mod rename;
 
 use super::super::{
     schema::{Column, ident},
@@ -146,7 +147,22 @@ impl Step {
                             && f.stamp == expected
                     }));
                 }
-                Target::Transform { edit, column, .. } => {
+                Target::Transform {
+                    edit,
+                    column,
+                    renamed_indexes,
+                    ..
+                } => {
+                    if !renamed_indexes.is_empty() {
+                        let next = self.saved_counter(catalog)?;
+                        let expected = rename::marker(self, catalog, before, next, true)?;
+                        return Ok(catalog.0.iter().any(|f| {
+                            f.table == self.table
+                                && f.kind == "column"
+                                && f.name == column.name
+                                && f.stamp == expected
+                        }));
+                    }
                     return self.transformed(catalog, before, edit, column);
                 }
                 Target::Table(_) => (fact.kind == "table", true),
@@ -281,6 +297,7 @@ fn legacy_counter_proof_and_uuid_proof_cannot_be_interchanged() -> Result<()> {
         marker: "nuages:rename".into(),
         target: Target::Transform {
             primary,
+            renamed_indexes: vec![],
             edit: Edit::Rename {
                 from: "old_units".into(),
                 to: "units".into(),
@@ -651,6 +668,9 @@ pub(super) async fn execute_step(
             high = Some(next_key(conn, &step.table).await?);
         }
         let guarded = match &step.target {
+            Target::Transform {
+                renamed_indexes, ..
+            } if !renamed_indexes.is_empty() => rename::marker(step, current, before, high, false)?,
             Target::Transform { edit, .. } => {
                 step.transform_marker(current, before, edit, high, false)?
             }

@@ -54,6 +54,21 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 
 저장소 루트에서 `cargo test --locked -p supply --features report-cache --test restock`으로 승인 대기 건수와 부족 상품의 갱신, 직원별 공개 범위와 권한 회수를 확인할 수 있다.
 
+## 기존 상품의 고유 품번 옮기기
+
+[이전 카탈로그 예제](tests/restock/rename.rs)는 외부에 `sku`로 제공하던 고유 열 `supply.Product.code`를 [현재 모델](src/inventory.rs)의 `sku`로 옮긴다. 두 열의 최대 길이는 40자이며 기존 고유 제약을 유지한다. 과거 이력에 이 정의의 `code`가 있을 때만 해당 프로젝트 디렉터리에서 다음 명령을 실행한다. 새 설치와 이미 `sku`를 쓰는 프로젝트는 위의 일반 절차를 따른다.
+
+```sh
+"$SUPPLY" migrations make --dry-run --rename supply.Product code sku
+"$SUPPLY" migrations make --rename supply.Product code sku
+"$SUPPLY" migrations check
+"$SUPPLY" migrations plan
+```
+
+생성된 변경에서 `code`가 `sku`로 바뀌는지와 추가 모듈·발주 테이블 등 모든 변경을 확인한다. 이전 실행 파일을 멈추고 백업을 준비한 뒤 `"$SUPPLY" migrations apply`와 `"$SUPPLY" migrations status`를 실행한다. [v3 열 이름 변경과 복구](../../docs/DATABASES.md#일반-열-이름-변경)
+
+저장소 루트의 `cargo test --locked -p supply --test restock rename::`은 별도 임시 디렉터리에 이전 앱으로 직원을 만들고 재고를 등록한 뒤 실제 Supply 명령으로 이전한다. 기존 카탈로그 응답, 직원 로그인과 수량·버전, 중복 품번 거부와 다음 상품 ID를 확인한다.
+
 ## 두 버전의 카탈로그 사용하기
 
 [선택적인 React 화면](../react/README.md#supply-카탈로그)은 `GET /api/v1/catalog/`의 상품 이름과 ID, `GET /api/v2/catalog/?q=연필`의 검색과 품번을 비교한다. 별도 지원 종료일은 없다. 기존 `/api/catalog/`와 관리자·직원 API는 그대로 유지한다. [클라이언트 생성과 명세 비교](../react/README.md#openapi에서-클라이언트-생성하기)는 앱의 `describe` 출력을 사용한다.
