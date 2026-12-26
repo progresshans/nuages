@@ -23,6 +23,7 @@ pub struct DataMigration {
     forward: Program,
     backward: Option<DataStep>,
     pub(super) skip_empty: bool,
+    requires: BTreeSet<(String, u32)>,
 }
 
 #[derive(Clone)]
@@ -44,6 +45,7 @@ impl DataMigration {
             source_hash: None,
             forward: Program::Handler(forward),
             skip_empty: false,
+            requires: BTreeSet::new(),
             backward: None,
         }
     }
@@ -67,12 +69,33 @@ impl DataMigration {
             models: vec![model.to_owned()],
             source_hash: None,
             skip_empty: true,
+            requires: BTreeSet::new(),
             forward: Program::Convert(Conversion {
                 from: from.to_owned(),
                 to: to.to_owned(),
             }),
             backward: None,
         }
+    }
+
+    /// Require an earlier registered data step, including one owned by
+    /// another app. The name and exact version must already occur in the
+    /// verified prefix. This never inserts steps or rewrites old checksums.
+    pub fn requires(mut self, name: &str, version: u32) -> Self {
+        self.requires.insert((name.to_owned(), version));
+        self
+    }
+
+    fn check_predecessors(&self, history: &History) -> Result<()> {
+        for (name, version) in &self.requires {
+            if !history.contains_program(name, *version) {
+                return Err(Error::Schema(format!(
+                    "data migration {} v{} requires {name} v{version} earlier in history. Record the prerequisite first",
+                    self.name, self.version
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Pin a self-contained migration source file in addition to its version.
@@ -116,15 +139,21 @@ impl DataMigration {
     }
 
     pub(super) fn preview(&self, reverse: bool) -> String {
+        let mut prefix = String::new();
+        for (name, version) in &self.requires {
+            prefix.push_str(&format!(
+                "-- Requires earlier data migration {name} v{version}.\n"
+            ));
+        }
         if !reverse && let Program::Convert(pair) = &self.forward {
             return format!(
-                "-- Convert {} v{} on {} from {} to {} without replacing existing values. Stop writers first.\n",
+                "{prefix}-- Convert {} v{} on {} from {} to {} without replacing existing values. Stop writers first.\n",
                 self.name, self.version, self.models[0], pair.from, pair.to
             );
         }
         let action = if reverse { "Reverse" } else { "Run" };
         format!(
-            "-- {action} data migration {} v{} using historical models {}. Stop writers first.\n",
+            "{prefix}-- {action} data migration {} v{} using historical models {}. Stop writers first.\n",
             self.name,
             self.version,
             self.models.join(", ")
@@ -204,6 +233,53 @@ impl Migrations {
                 )));
             }
         }
+        // Declarations may be registered in any order. Diagnose invalid
+        // graphs even when neither endpoint has a history file yet.
+        for program in &self.programs {
+            for (name, version) in &program.requires {
+                if !keys.contains(&(name, *version)) {
+                    return Err(Error::Schema(format!(
+                        "data migration {} v{} requires unregistered {name} v{version}",
+                        program.name, program.version
+                    )));
+                }
+            }
+        }
+        let mut pending = self
+            .programs
+            .iter()
+            .filter(|p| !p.requires.is_empty())
+            .collect::<Vec<_>>();
+        let mut resolved = self
+            .programs
+            .iter()
+            .filter(|p| p.requires.is_empty())
+            .map(|p| (&p.name, p.version))
+            .collect::<BTreeSet<_>>();
+        while !pending.is_empty() {
+            let previous = pending.len();
+            pending.retain(|p| {
+                if p.requires
+                    .iter()
+                    .all(|(name, v)| resolved.contains(&(name, *v)))
+                {
+                    resolved.insert((&p.name, p.version));
+                    false
+                } else {
+                    true
+                }
+            });
+            if pending.len() == previous {
+                let names = pending
+                    .iter()
+                    .map(|p| format!("{} v{}", p.name, p.version))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(Error::Schema(format!(
+                    "data migration dependency cycle blocks {names}"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -223,6 +299,7 @@ impl Migrations {
             ));
         };
         let program = self.program(name, *version)?;
+        program.check_predecessors(history)?;
         program.check_inputs(&history.latest)?;
         if program.operation() != *op || history.contains_program(name, *version) {
             return Err(Error::Schema(format!(
@@ -238,6 +315,7 @@ impl Migrations {
         if history.contains_program(name, version) {
             return Ok(None);
         }
+        program.check_predecessors(&history)?;
         program.check_inputs(&history.latest)?;
         Ok(Some(Migration {
             version: 7,

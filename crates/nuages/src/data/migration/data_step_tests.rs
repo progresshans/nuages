@@ -138,6 +138,61 @@ fn schema<M: Model>(root: &Path) -> Migrations {
 }
 
 #[test]
+fn cross_app_dependencies_use_the_full_version_and_the_verified_prefix() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let raw = schema::<Line>(root.path());
+    let a = DataMigration::new("catalog.load", 2, &[ITEM], |_| Box::pin(async { Ok(()) }));
+    let b = DataMigration::new("billing.link", 3, &[LINE, ITEM], |_| {
+        Box::pin(async { Ok(()) })
+    });
+    let pipeline = raw
+        .clone()
+        .data_migration(b.clone().requires("catalog.load", 2))
+        .data_migration(a.clone());
+    let first = pipeline.make()?.unwrap();
+    let original = std::fs::read(&first)?;
+    for bad in [
+        raw.clone()
+            .data_migration(b.clone().requires("catalog.load", 1))
+            .data_migration(a.clone()),
+        raw.clone()
+            .data_migration(a.clone().requires("billing.link", 3))
+            .data_migration(b.clone().requires("catalog.load", 2)),
+        raw.clone()
+            .data_migration(a.clone().requires("catalog.load", 2)),
+    ] {
+        let err = bad.validate().unwrap_err();
+        assert!(err.to_string().contains("catalog.load"), "{err}");
+    }
+    for err in [
+        pipeline.preview_data("billing.link", 3).unwrap_err(),
+        pipeline.make_data("billing.link", 3).unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("catalog.load v2"));
+    }
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    pipeline.make_data("catalog.load", 2)?.unwrap();
+    let last = pipeline.make_data("billing.link", 3)?.unwrap();
+    let bytes = std::fs::read(&last)?;
+    pipeline.check_history()?;
+    // Replaying an old declaration with a new, impossible prerequisite
+    // must fail instead of rewriting files or silently reordering callbacks.
+    let incompatible = raw
+        .data_migration(a.requires("billing.link", 3))
+        .data_migration(b);
+    assert!(
+        incompatible
+            .check_history()
+            .unwrap_err()
+            .to_string()
+            .contains("billing.link v3")
+    );
+    assert_eq!(std::fs::read(&first)?, original);
+    assert_eq!(std::fs::read(last)?, bytes);
+    Ok(())
+}
+
+#[test]
 fn author_once_check_registration_and_refuse_ambiguous_replay() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path();
