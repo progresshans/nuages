@@ -35,6 +35,7 @@ Run with cargo run -- <command> in the project root.
   manage verify <user> <email>
       Set a verified recovery address for an existing local account.
   jobs       Deliver ready local notifications.
+  tasks backlog                      Sample the shared queue as JSON without claiming work
   tasks run | worker                 Drain ready work once or poll continuously
   tasks list [filters] | history <id>   Inspect task states. See tasks list --help
   tasks stop|replay <id> <generation>

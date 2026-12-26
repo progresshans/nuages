@@ -1245,6 +1245,11 @@ impl Application {
         socket: Option<tokio::net::TcpListener>,
         signal: impl Future<Output = ()>,
     ) -> Result<()> {
+        let action = if socket.is_some() {
+            "server_shutdown"
+        } else {
+            "worker_shutdown"
+        };
         let state = self.state.clone();
         let (stop, done) = tokio::sync::watch::channel(false);
         let mut http_done = done.clone();
@@ -1291,18 +1296,38 @@ impl Application {
 
         // The budget starts here, not at startup. Sharing one clock prevents
         // successive HTTP, worker, mail and pool drains each taking a full grace.
+        let start = std::time::Instant::now();
         state.metrics.drain();
         stop.send_replace(true);
-        let Some(grace) = state.shutdown_timeout else {
-            return lifetime.await;
-        };
-        match tokio::time::timeout(grace, lifetime).await {
-            Ok(result) => result,
-            Err(_) => {
-                state.abort_remaining();
-                Err(Error::ShutdownTimeout)
+        tracing::info!(action, outcome = "draining", "shutdown requested");
+        let result = if let Some(grace) = state.shutdown_timeout {
+            match tokio::time::timeout(grace.saturating_sub(start.elapsed()), lifetime).await {
+                Ok(result) => result,
+                Err(_) => {
+                    state.abort_remaining();
+                    Err(Error::ShutdownTimeout)
+                }
             }
+        } else {
+            lifetime.await
+        };
+        let elapsed_us = start.elapsed().as_micros() as u64;
+        match &result {
+            Ok(()) => tracing::info!(
+                action,
+                outcome = "drained",
+                elapsed_us,
+                "shutdown completed"
+            ),
+            Err(error) => tracing::warn!(
+                action,
+                outcome = "failed",
+                elapsed_us,
+                code = crate::operations::log::Failure::from_error(error).0,
+                "shutdown incomplete, reconcile outstanding operations and deliveries"
+            ),
         }
+        result
     }
 }
 
@@ -1324,10 +1349,6 @@ impl Runtime {
         if closing.as_mut().now_or_never().is_none() {
             tokio::spawn(closing);
         }
-        tracing::warn!(
-            code = "shutdown_timeout",
-            "shutdown grace elapsed, reconcile outstanding operations and deliveries"
-        );
     }
 }
 

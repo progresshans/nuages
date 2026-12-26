@@ -36,7 +36,7 @@ nuages app viewer reviewer
 
 **로컬 개발** · `nuages new my-board`가 만드는 `Cargo.toml`은 로컬 `crates/nuages`에 상대 경로로 의존한다.
 
-[DB 작업](https://github.com/progresshans/nuages/blob/main/docs/TASKS.md)을 등록한 앱에서는 `nuages tasks list`와 `nuages tasks history <id>`로 현재 상태와 이력을 확인한다. `nuages tasks run`은 처리 가능한 작업을 한 번 비우고, `nuages tasks worker`는 계속 처리한다. `nuages jobs`는 기존 로컬 알림에 쓴다.
+[DB 작업](https://github.com/progresshans/nuages/blob/main/docs/TASKS.md)을 등록한 앱에서는 `nuages tasks backlog`로 대기·실행·중단·미확정 수와 지연을 JSON으로 읽는다. `nuages tasks list`와 `nuages tasks history <id>`로 현재 상태와 이력을 확인한다. `nuages tasks run`은 처리 가능한 작업을 한 번 비우고, `nuages tasks worker`는 계속 처리한다. `nuages jobs`는 기존 로컬 알림에 쓴다.
 
 체크아웃은 `NUAGES_SOURCE`, CLI를 빌드한 체크아웃, 현재 디렉터리와 상위 디렉터리 순서로 찾는다. `NUAGES_SOURCE`를 지정하면 해당 경로만 검사한다. 로컬 패키지에서 설치했거나 저장소를 옮겼다면 새 앱을 만들기 전에 `NUAGES_SOURCE`를 Nuages 저장소 루트로 설정한다. 이미 만든 앱의 상대 위치가 바뀌면 해당 앱의 `Cargo.toml`을 수정한다.
 

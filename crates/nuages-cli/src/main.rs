@@ -47,6 +47,7 @@ Nuages — create and run a Rust web application
   nuages manage mfa <user>      Enroll a staff authenticator when configured
       Set a verified recovery address for an existing local account.
   nuages jobs                      Process local notifications
+  nuages tasks backlog             Sample the shared queue as JSON without claiming work
   nuages tasks run | worker         Drain due tasks once or poll continuously
   nuages tasks list [--state queued|running|done|stopped|unknown]
       [--since <RFC3339>] [--until <RFC3339>] [--request-id <32 hex digits>]

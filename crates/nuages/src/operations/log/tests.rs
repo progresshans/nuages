@@ -313,3 +313,63 @@ async fn account_delivery_reports_only_its_disposition() -> Result<()> {
     assert!(!event["message"].contains("token"));
     Ok(())
 }
+
+#[tokio::test]
+async fn worker_shutdown_reports_drain_completion_or_timeout() -> Result<()> {
+    use crate::tasks::{Outcome, Retry, Task, TaskKey};
+    use std::time::Duration;
+
+    let _outside = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let log = Capture::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(filter_fn(crate::commands::operator_event))
+        .with(log.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let dir = tempfile::tempdir()?;
+    let definition = || {
+        App::new("sentinel").api_only().task(Task::idempotent(
+            TaskKey::new("sentinel.task", 1),
+            Retry::new(1, Duration::from_secs(1), Duration::from_secs(1)),
+            |_| async { Outcome::Done },
+        ))
+    };
+    let project = definition().project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let limited = definition()
+        .shutdown_timeout(Duration::from_millis(25))
+        .project(dir.path())?;
+
+    for (stall, project) in [(false, project), (true, limited)] {
+        let app = project.start().await?;
+        // Even a worker with no active handlers can time out if an
+        // independent operation still holds a connection during pool close.
+        let lease = if stall {
+            Some(app.state.pool.acquire().await?)
+        } else {
+            None
+        };
+        log.take();
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), app.worker_with_shutdown(async {}))
+                .await
+                .map_err(|_| Error::Timeout)?;
+        drop(lease);
+        let events = log.take();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|r| r["action"] == "worker_shutdown"));
+        assert_eq!(events[0]["outcome"], "draining");
+        assert!(events[1]["elapsed_us"].parse::<u64>().is_ok());
+        if stall {
+            assert!(matches!(result, Err(Error::ShutdownTimeout)));
+            assert_eq!(events[1]["outcome"], "failed");
+            assert_eq!(events[1]["code"], "shutdown_timeout");
+        } else {
+            result?;
+            assert_eq!(events[1]["outcome"], "drained");
+            assert!(!events[1].contains_key("code"));
+        }
+    }
+    Ok(())
+}

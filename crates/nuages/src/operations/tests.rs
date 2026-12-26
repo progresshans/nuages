@@ -65,13 +65,28 @@ async fn an_interrupted_external_attempt_requires_reconciliation_after_restart()
     let app = project.start().await?;
     let tasks = app.tasks();
     assert_eq!(tasks.get(&id).await?.state, State::Running);
+    let pending = tasks.backlog().await?;
+    assert_eq!(
+        (pending.running, pending.expired, pending.unknown),
+        (1, 0, 0)
+    );
     // Advance the stored lease only. No waiting on the default five-minute timer.
     db::query("UPDATE nuages_task SET ready_at=0 WHERE id=?")
         .bind(&id)
         .execute(&app.state.pool)
         .await?;
+    let expired = tasks.backlog().await?;
+    assert_eq!(
+        (expired.running, expired.expired, expired.unknown),
+        (1, 1, 0)
+    );
     assert!(tasks.run_one().await?);
     assert_eq!(tasks.get(&id).await?.state, State::Unknown);
+    let uncertain = tasks.backlog().await?;
+    assert_eq!(
+        (uncertain.running, uncertain.expired, uncertain.unknown),
+        (0, 0, 1)
+    );
     assert!(!tasks.run_one().await?);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     app.close().await;
