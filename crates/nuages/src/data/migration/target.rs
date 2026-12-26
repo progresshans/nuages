@@ -56,4 +56,4 @@ pub(super) fn steps(
 
 #[cfg(test)]
 #[path = "target_tests.rs"]
-mod tests;
+pub(super) mod tests;
