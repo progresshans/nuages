@@ -14,8 +14,8 @@ mod deadline;
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
-    Backfill, BackfillPlan, BackfillStatus, BackfillStep, Date, Decimal, JsonDocument, LocalTime,
-    ObjectId, RecordKey, Rounding, UtcDateTime, UuidKey, UuidRef,
+    Backfill, BackfillPlan, BackfillStatus, BackfillStep, Date, Decimal, JsonDocument, JsonPatch,
+    JsonPath, LocalTime, ObjectId, RecordKey, Rounding, UtcDateTime, UuidKey, UuidRef,
 };
 pub use error::{Error, FieldError, Result};
 
@@ -80,9 +80,9 @@ pub mod prelude {
     };
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
-        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, PageLinks, Permission,
-        Policy, QueryParam, RequestInfo, Resource, Response, Rounding, Route, RowAccess, User,
-        UtcDateTime,
+        Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, Middleware,
+        PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response, Rounding,
+        Route, RowAccess, User, UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};

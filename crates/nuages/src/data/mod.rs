@@ -2,7 +2,7 @@
 //! belong to the service that owns the transaction, never to a SQL column.
 mod calendar;
 mod decimal;
-mod document;
+pub(crate) mod document;
 mod identity;
 mod migration;
 mod query;
@@ -20,7 +20,7 @@ pub use crate::error::Result;
 use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use decimal::{Decimal, Rounding};
-pub use document::JsonDocument;
+pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use migration::{

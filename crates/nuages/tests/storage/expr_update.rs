@@ -1,5 +1,6 @@
 use nuages::prelude::*;
 
+mod json_edit;
 mod number;
 mod scalar;
 
@@ -22,6 +23,7 @@ struct Price {
     version: Revision,
 }
 pub(super) fn register(app: App) -> App {
+    let app = json_edit::register(app);
     scalar::register(app.model::<Event>().model::<Price>().model::<Folder>())
 }
 
@@ -125,6 +127,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     tx.rollback().await?;
     number::exercise(app, price.id).await?;
     scalar::exercise(app, event.id).await?;
+    json_edit::exercise(app, event.id).await?;
     related_writes(app).await
 }
 

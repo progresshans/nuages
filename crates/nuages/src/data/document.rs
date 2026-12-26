@@ -6,6 +6,15 @@ use serde_json::{Deserializer, Map, Number, Value};
 
 use crate::{Error, Result};
 
+mod edit;
+pub use edit::{JsonField, JsonPatch, JsonPath};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum JsonSegment {
+    Key(String),
+    Index(u32),
+}
+
 // Match serde_json's default limit on recursively decoded containers. Its
 // 128th opening bracket is rejected before descending into the next level.
 const MAX_DEPTH: usize = 127;
@@ -282,6 +291,10 @@ mod tests {
         assert!(JsonDocument::from_value(value.clone()).is_ok());
         assert!(JsonDocument::from_value(Value::Array(vec![value])).is_err());
         assert!(format!("[{nested}]").parse::<JsonDocument>().is_err());
+        let mut doc: JsonDocument = "[true]".parse()?;
+        let deep = JsonPatch::Set(nested.parse()?);
+        assert!(doc.patch(&JsonPath::new().index(0), deep).is_err());
+        assert_eq!(doc.as_value(), &json!([true]));
         Ok(())
     }
 }
