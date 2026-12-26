@@ -115,6 +115,22 @@ async fn staff_use_the_same_model_grants_on_the_menu_forms_and_api() -> Result<(
         .expect_status(303);
     reader.get(item).await?.expect_status(404);
 
+    // Only the signed-in operator's committed actions, including deletion.
+    // The row no longer exists, so the home does not attempt a detail lookup.
+    for (client, action) in [
+        (&mut creator, "create"),
+        (&mut editor, "edit"),
+        (&mut remover, "delete"),
+    ] {
+        let home = client.get("/admin/").await?.expect_status(200);
+        let html = home.text()?;
+        assert_eq!(html.matches("data-action=").count(), 1);
+        assert!(html.contains(&format!("data-action=\"{action}\"")));
+        assert!(html.contains("<time datetime="));
+        assert!(!html.contains("First") && !html.contains("Second"));
+    }
+    let read = reader.get("/admin/").await?.expect_status(200);
+    assert!(!read.text()?.contains("data-action="));
     let events = app.audit("library.books", 1).await?;
     assert_eq!(
         events.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
@@ -123,6 +139,56 @@ async fn staff_use_the_same_model_grants_on_the_menu_forms_and_api() -> Result<(
     assert_eq!(events[1].fields, ["title"]);
     assert_ne!(events[0].actor_id, events[1].actor_id);
     assert_eq!(events[2].version, Some(2));
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_personal_summary_tracks_the_current_view_grant_and_limits_only_the_display() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let app = start(root.path(), library().audit_scopes()).await?;
+    let auth = app.auth()?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let actor = auth.create_user("cataloguer", &password).await?;
+    let view = Permission::View.for_model::<Book>();
+    auth.provision_staff(actor.id, "cataloguers", &view).await?;
+    for permission in [Permission::Add, Permission::Delete] {
+        auth.set_permission("cataloguers", &permission.for_model::<Book>(), true)
+            .await?;
+    }
+    let mut client = app.client();
+    let login = json!({"username":"cataloguer","password":password});
+    client
+        .post_json("/api/auth/login/", login.clone())
+        .await?
+        .expect_status(200);
+    for _ in 0..10 {
+        client
+            .post_form("/admin/books/add/", &[("title", "Private draft")])
+            .await?
+            .expect_status(303);
+    }
+    client
+        .post_form("/admin/books/1/delete/", &[("version", "1")])
+        .await?
+        .expect_status(303);
+    let home = client.get("/admin/?lang=en").await?.expect_status(200);
+    let html = home.text()?;
+    assert!(html.contains("My recent actions") && !html.contains("Private draft"));
+    let mut events = html.split("data-action=\"").skip(1);
+    assert!(events.next().unwrap().starts_with("delete\""));
+    assert_eq!(events.filter(|e| e.starts_with("create\"")).count(), 9);
+    assert_eq!(app.audit("library.books", 1).await?.len(), 2);
+
+    auth.set_permission("cataloguers", &view, false).await?;
+    let mut client = app.client();
+    client
+        .post_json("/api/auth/login/", login)
+        .await?
+        .expect_status(200);
+    let home = client.get("/admin/").await?.expect_status(200);
+    assert!(!home.text()?.contains("Books") && !home.text()?.contains("data-action="));
     app.close().await;
     Ok(())
 }

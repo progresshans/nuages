@@ -415,6 +415,47 @@ impl Offices {
 }
 
 #[cfg(feature = "html")]
+async fn personal_history(
+    app: &Application,
+    user: &mut Client,
+    me: Key<User>,
+    a: UuidKey<Office>,
+    b: UuidKey<Office>,
+) -> Result<()> {
+    let own = user.get(&format!("/review/{a}/")).await?.expect_status(200);
+    let html = own.text()?;
+    assert!(html.contains("data-action=\"create\"") && html.contains("data-action=\"edit\""));
+    assert!(!html.contains("A-private") && !html.contains("North revised"));
+    // Give the same account access to the same resource in B. B has a
+    // different writer. Neither that write nor our own A events can appear.
+    for manager in [true, false] {
+        let mut tx = app.transaction().await?;
+        tx.scope(b)?;
+        let members = Query::new(Member::USER.belongs_to(me));
+        let member = tx.one(&members).await?;
+        tx.update(
+            &members,
+            member.id,
+            None,
+            vec![Member::MANAGER.set(manager)],
+        )
+        .await?;
+        tx.commit().await?;
+        if manager {
+            let other = user.get(&format!("/review/{b}/")).await?.expect_status(200);
+            assert!(
+                other
+                    .text()?
+                    .replace("&#x2f;", "/")
+                    .contains(&format!("/review/{b}/stories/"))
+            );
+            assert!(!other.text()?.contains("data-action="));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "html")]
 async fn pages(
     client: &mut Client,
     peer: &mut Client,
@@ -760,6 +801,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     assert_eq!(history[1].fields, ["title"]);
     #[cfg(feature = "html")]
     {
+        personal_history(app, &mut user, me, a, b).await?;
         let metadata = user
             .get(&format!("/review/{a}/stories/{id}/history/"))
             .await?

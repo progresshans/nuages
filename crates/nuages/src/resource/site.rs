@@ -14,7 +14,18 @@ use crate::{
 };
 
 type Root = Option<&'static str>;
-type Item<'a> = Pin<Box<dyn Future<Output = Result<Option<Value>>> + Send + 'a>>;
+type Item<'a> = Pin<Box<dyn Future<Output = Result<Option<Section>>> + Send + 'a>>;
+
+#[derive(serde::Serialize)]
+struct Section {
+    name: &'static str,
+    label: &'static str,
+    list: String,
+    add: Option<String>,
+    pages: Vec<Value>,
+    #[serde(skip)]
+    history: bool,
+}
 
 trait Entry: Send + Sync {
     fn item<'a>(&'a self, ctx: &'a mut Context) -> Item<'a>;
@@ -39,11 +50,14 @@ impl<M: Policy<Site>, Site: 'static> Entry for Resource<M, Site> {
             let add = (self.manages(ctx.actor()) && self.can_create(ctx.actor()))
                 .then(|| self.link(ctx, "admin", "add", None))
                 .transpose()?;
-            Ok(Some(json!({
-                "name":self.name, "label":admin.label.unwrap_or(self.prefix()),
-                "list":self.link(ctx, "admin", "list", None)?,
-                "add":add, "pages":self.admin_links(ctx)?,
-            })))
+            Ok(Some(Section {
+                name: self.name,
+                label: admin.label.unwrap_or(self.prefix()),
+                list: self.link(ctx, "admin", "list", None)?,
+                add,
+                pages: self.admin_links(ctx)?,
+                history: admin.history && Self::audited(),
+            }))
         })
     }
 }
@@ -159,9 +173,13 @@ impl Directory {
             return Err(Error::Forbidden);
         }
         crate::input::only(&ctx.query, &[])?;
-        let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+        let mut groups: BTreeMap<&str, Vec<Section>> = BTreeMap::new();
+        let mut tracked = BTreeMap::new();
         for (label, entry) in &self.entries {
             if let Some(item) = entry.item(&mut ctx).await? {
+                if item.history {
+                    tracked.insert(item.name, item.label);
+                }
                 groups.entry(label).or_default().push(item);
             }
         }
@@ -170,6 +188,28 @@ impl Directory {
         }
         let mut layout = ctx.base();
         layout["groups"] = json!(groups);
+        if !tracked.is_empty() {
+            let actor = ctx.require_user()?;
+            let selected = actor.selected_organization();
+            if selected.is_some() != ctx.params.contains_key("org") {
+                return Err(Error::Forbidden);
+            }
+            let events = crate::effects::recent_actions(
+                &ctx.state.pool,
+                actor.id,
+                ctx.state.audit_scope(selected),
+                tracked.keys().copied(),
+            )
+            .await?;
+            let mut recent = Vec::with_capacity(events.len());
+            for (resource, action, seconds) in events {
+                // Match the exact registered name even on a case-insensitive server.
+                let label = tracked.get(resource.as_str()).ok_or(Error::Storage)?;
+                let time = jiff::Timestamp::from_second(seconds).map_err(|_| Error::Storage)?;
+                recent.push(json!({"label":label,"action":action,"time":time.to_string()}));
+            }
+            layout["recent"] = recent.into();
+        }
         ctx.render("admin_home.html", layout, 200)
     }
 }
