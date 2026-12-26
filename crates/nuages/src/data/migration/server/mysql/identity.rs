@@ -49,6 +49,12 @@ pub(in crate::data::migration::server) fn checkpoint(
             if let Some(normalized) = stable_minimum(&fact) {
                 fact = normalized;
             }
+            if fact.kind == "table" {
+                if fact.name != fact.table {
+                    return Err(invalid());
+                }
+                fact.name.clone_from(from);
+            }
             fact.table.clone_from(from);
         }
         let mut rename_index = fact.kind == "index";
