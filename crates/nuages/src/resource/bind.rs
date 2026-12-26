@@ -186,7 +186,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 && self.rules.options(f).writable(f, create)
         };
         if input.keys().any(|key| {
-            if extra.is_some_and(|e| e.accepts(key)) {
+            if columns.is_none() && extra.is_some_and(|e| e.accepts(key)) {
                 return false;
             }
             let blank = key.strip_suffix(":blank").filter(|_| form);
@@ -324,7 +324,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
         }
-        if let Some(extra) = extra {
+        // A list edit submits only its declared columns. Omitted controls
+        // must stay absent, even checkboxes that a full form maps to false.
+        // Form-wide checks below still see the submitted model fields.
+        if columns.is_none()
+            && let Some(extra) = extra
+        {
             extra.collect(input, form, Some(actor), &mut normalized, &mut errors);
         }
         if !errors.is_empty() {
