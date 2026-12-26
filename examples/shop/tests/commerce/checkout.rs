@@ -355,6 +355,15 @@ async fn check_membership(
     upload(buyer, &saved.path, &saved.data, &saved.photo)
         .await?
         .expect_status(404);
+    let spending = format!("/api/organizations/{}/spending/", f.org);
+    buyer.get(&spending).await?.expect_status(404);
+    buyer
+        .post_json(
+            &format!("{spending}acknowledge/"),
+            json!({"order_ids":[saved.id]}),
+        )
+        .await?
+        .expect_status(404);
     super::membership::after_revocation(app, f, buyer, annex, saved.id).await?;
     let mut tx = f.tx(app).await?;
     tx.update(
