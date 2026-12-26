@@ -20,7 +20,12 @@ fn library() -> App {
         .mount(
             Resource::<Book>::new()
                 .name("library.books")
-                .admin(Admin::at("/admin/books/").label("Books").group("Library"))
+                .admin(
+                    Admin::at("/admin/books/")
+                        .label("Books")
+                        .group("Library")
+                        .history_with_names(),
+                )
                 .api("/api/books/"),
         )
         .mount(requests())
@@ -104,6 +109,7 @@ async fn staff_use_the_same_model_grants_on_the_menu_forms_and_api() -> Result<(
         .await?
         .expect_status(200);
     assert!(history.text()?.contains("title"));
+    assert!(history.text()?.contains("creator") && history.text()?.contains("editor"));
     assert!(!history.text()?.contains("Second"));
     remover
         .post_form(delete, &[("version", "1")])

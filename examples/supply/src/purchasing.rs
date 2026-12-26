@@ -82,6 +82,6 @@ pub(super) fn orders() -> Resource<Purchase> {
                 .action_label("승인")
                 .action(REJECT)
                 .action_label("반려")
-                .history(),
+                .history_with_names(),
         )
 }

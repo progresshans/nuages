@@ -70,7 +70,7 @@ async fn edit(ctx: Context) -> Result<Response> {
     if !permission_manager(ctx.require_user()?) {
         return Err(Error::Forbidden);
     }
-    input::only(&ctx.query, &["user"])?;
+    input::only(&ctx.query, &["user", "result"])?;
     let mut layout = ctx.base();
     layout["edit_rights"] = ctx.path.clone().into();
     if let Some(username) = ctx
@@ -89,6 +89,14 @@ async fn edit(ctx: Context) -> Result<Response> {
             });
             json!({"model":model,"label":label,"previous":granted.selected(model),"options":options})
         }).collect::<Vec<_>>();
+        if let Some(result) = ctx.query.get("result").and_then(Value::as_str) {
+            let receipt = ctx
+                .state
+                .results(ctx.require_user()?, "@staff/permissions", result)?;
+            if receipt["user"] == account.id {
+                layout["saved"] = receipt["model"].clone();
+            }
+        }
         layout["target"] = account.username.into();
         layout["models"] = rows.into();
     }
@@ -129,6 +137,20 @@ async fn save(ctx: Context) -> Result<Response> {
     let target = auth.find_user(username).await?;
     auth.assign_model(target.id, model, &grants, Some((&ctx, previous)))
         .await?;
-    let query = crate::web::encode([("user", target.username.as_str())]);
+    // A receipt is optional feedback. Losing it cannot undo or replay a save.
+    let mut params = vec![("user", target.username.as_str())];
+    if ctx
+        .state
+        .remember(
+            ctx.require_user()?,
+            "@staff/permissions",
+            ctx.request_id(),
+            json!({"user":target.id, "model":model}),
+        )
+        .is_ok()
+    {
+        params.push(("result", ctx.request_id()));
+    }
+    let query = crate::web::encode(params);
     Response::redirect(&format!("{}?{query}", ctx.path))
 }

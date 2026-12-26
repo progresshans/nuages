@@ -24,7 +24,7 @@ pub fn app() -> App {
     let posts = posts.pages("/articles/").article_layout().admin(
         Admin::at("/admin/articles/")
             .group("Board")
-            .history()
+            .history_with_names()
             .column(Article::TITLE)
             .column(Article::AUTHOR)
             .column(Article::PUBLISHED)

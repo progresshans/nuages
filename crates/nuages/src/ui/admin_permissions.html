@@ -5,10 +5,12 @@
 <header class="page-head">
   <h1>{{ t("staff_rights") }}</h1>
 </header>
-<p class="help">{{ t("staff_rights_help") }}</p>
-<form action="{{ edit_rights|local_url }}" method="get" class="tools">
+<p class="rights-help">{{ t("staff_rights_help") }}</p>
+<form action="{{ edit_rights|local_url }}" method="get" class="tools staff-search">
+  <div class="field">
   <label for="staff-username">{{ t("staff_account") }}</label>
   <input required autocomplete="off" spellcheck="false" id="staff-username" name="user" value="{{ target or '' }}">
+  </div>
   <button class="button secondary" type="submit">{{ t("search") }}</button>
 </form>
 {% if target %}
@@ -27,6 +29,7 @@
       {% if grant.inherited %}<small>{{ t("via_group") }}</small>{% endif %}
     </label>
     {% endfor %}
+    {% if saved == row.model %}<span class="saved" role="status">{{ t("staff_saved") }}</span>{% endif %}
     <button type="submit" class="button small">{{ t("save") }}<span class="sr-only"> · {{ row.label }}</span></button>
   </fieldset>
 </form>

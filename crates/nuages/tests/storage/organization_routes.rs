@@ -248,7 +248,7 @@ pub(super) fn register(app: App) -> App {
         .pages("/places/{org}/stories/")
         .admin(
             Admin::at("/review/{org}/stories/")
-                .history()
+                .history_with_names()
                 .column(Story::TITLE)
                 .column(Story::MEMO)
                 .inline("notes", Note::STORY, notes, 1),
@@ -807,6 +807,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
             .await?
             .expect_status(200);
         assert!(metadata.text()?.contains(&history[1].request_id));
+        assert!(metadata.text()?.contains(EDITOR));
         assert!(!metadata.text()?.contains("A-private"));
         user.get(&format!("/review/{a}/stories/{outside}/history/"))
             .await?

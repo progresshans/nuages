@@ -1,20 +1,41 @@
 {% extends "base.html" %}
 {% set section = "admin" %}
-{% block title %}{{ t("history") }} #{{ object_id }}{% endblock %}
+{% block title %}{{ t("history") }} · {{ model_label }} #{{ object_id }}{% endblock %}
 {% block main %}
-<div class="reader-bar">
-  <a class="back" href="{{ detail_url|local_url }}">{{ ui.icon("back") }}{{ t("view") }} #{{ object_id }}</a>
-</div>
-<h1>{{ t("history") }}</h1>
+<header class="page-head">
+  <h1>{{ t("history") }}</h1>
+  <a class="back" href="{{ detail_url|local_url }}">{{ ui.icon("back") }}{{ model_label }} <bdi>#{{ object_id }}</bdi></a>
+</header>
+<ol class="audit-events">
 {% for event in events %}
-  <article class="reader" data-action="{{ event.action }}">
-    <div class="byline"><time datetime="{{ event.time }}">{{ event.time }}</time> · {{ t("operator") }} #{{ event.actor }}</div>
-    <h2>{{ event.action }}{% if event.version %} · {{ t("version") }} {{ event.version }}{% endif %}</h2>
-    {% if event.fields %}<p>{{ event.fields|join(", ") }}</p>{% endif %}
-    <small><code>{{ event.request_id }}</code></small>
-  </article>
+  <li data-action="{{ event.action }}">
+    <div class="audit-event-head">
+      <h2>
+        {% if event.action == 'create' %}{{ t("recent_create") }}
+        {% elif event.action == 'edit' %}{{ t("recent_edit") }}
+        {% elif event.action == 'delete' %}{{ t("recent_delete") }}
+        {% else %}{{ event.operation or event.action }}{% endif %}
+        {% if event.version %}<span>{{ t("version") }} {{ event.version }}</span>{% endif %}
+      </h2>
+      <time datetime="{{ event.time }}">{{ event.when }}</time>
+    </div>
+    <div class="audit-operator">
+      {{ t("operator") }}
+      {% if event.username %}<strong><bdi>{{ event.username }}</bdi></strong>{% endif %}
+      <bdi>#{{ event.actor }}</bdi>
+    </div>
+    {% if event.labels %}
+    <div class="audit-fields">{{ t("changed_fields") }}
+      {% for field in event.labels %}
+      <span data-field="{{ field.name }}">{{ field_label(field.name, field.label) }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <details><summary>{{ t("request_number") }}</summary><code>{{ event.request_id }}</code></details>
+  </li>
 {% else %}
-  <p class="empty">{{ t("no_history") }}</p>
+  <li class="empty">{{ t("no_history") }}</li>
 {% endfor %}
+</ol>
 {{ ui.pager() }}
 {% endblock %}

@@ -181,6 +181,7 @@ pub struct Admin<M> {
     read_only: bool,
     detail: &'static str,
     history: bool,
+    history_names: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
     list_edit: Vec<&'static Field>,
@@ -204,6 +205,7 @@ impl<M> Admin<M> {
             read_only: false,
             detail: "admin_detail.html",
             history: false,
+            history_names: false,
             list: "admin.html",
             columns: vec![],
             list_edit: vec![],
@@ -234,6 +236,13 @@ impl<M> Admin<M> {
         self.history = true;
         self
     }
+    /// Also show the operator's current public username to authorized history
+    /// readers. The audit log itself retains the account identifier only.
+    pub fn history_with_names(mut self) -> Self {
+        self.history_names = true;
+        self.history()
+    }
+
     pub fn list_template(mut self, name: &'static str) -> Self {
         self.list = name;
         self
