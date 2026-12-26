@@ -856,7 +856,7 @@ mod unique;
 pub(super) use unique::Unique;
 mod batch;
 mod through;
-pub(super) use batch::insert_many;
+pub(super) use batch::{GROUP_BINDS, insert_many, insert_with_target};
 
 fn prepare_insert<M: Model>(
     values: &mut Vec<Assignment<M>>,

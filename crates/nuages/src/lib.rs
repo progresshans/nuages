@@ -69,6 +69,7 @@ pub use resource::{
 pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
+    pub use crate::data::OnConflict;
     pub use crate::data::{
         Assignment, Average, Backfill, BackfillPlan, BackfillProgress, BackfillResume,
         BackfillStatus, BackfillStep, Change, Column, ColumnChange, Compare, CursorKey, CursorPage,

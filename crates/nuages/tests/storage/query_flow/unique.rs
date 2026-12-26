@@ -142,6 +142,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         Err(Error::Forbidden)
     ));
     read.rollback().await?;
+    batch(app, first.id).await?;
     concurrent(app).await
 }
 
@@ -169,4 +170,92 @@ async fn concurrent(app: &Application) -> Result<()> {
     assert!(!created);
     assert_eq!((same.id, same.units), (row.id, 20));
     Ok(())
+}
+
+async fn batch(app: &Application, depot: UuidKey<Depot>) -> Result<()> {
+    let mut tx = app.transaction().await?;
+    let d = Depot::cols();
+    let row = |code: &str, units| vec![d.code.set(code.into()), d.units.set(units)];
+    // A supplied value equal to the existing one still counts as matched.
+    assert_eq!(
+        tx.insert_many_on_conflict(vec![row("A", 40), row("C", 50)], d.code, OnConflict::Ignore)
+            .await?,
+        1
+    );
+    let before = tx.one(&Depot::filter(|d| d.code.eq("A".into()))).await?;
+    assert_eq!((before.id, before.units), (depot, 3));
+    assert_eq!(
+        tx.insert_many_on_conflict(
+            vec![
+                row("A", 40),
+                row("C", 50),
+                vec![d.code.set("D".into()), d.alternate.set(Some("west".into()))]
+            ],
+            d.code,
+            OnConflict::Update
+        )
+        .await?,
+        3
+    );
+    let after = tx.get(&Depot::query(), depot).await?;
+    assert_eq!(after.units, 40);
+    assert_eq!(after.alternate.as_deref(), Some("north"));
+    assert_eq!(
+        tx.one(&Depot::filter(|d| d.code.eq("D".into())))
+            .await?
+            .units,
+        12
+    );
+
+    // The first shape starts a separate SQL group. A later collision on
+    // another key must undo that insert too, even if the error is caught.
+    for mode in [OnConflict::Update, OnConflict::Ignore] {
+        assert!(matches!(
+            tx.insert_many_on_conflict(
+                vec![
+                    row("E", 60),
+                    vec![
+                        d.code.set("F".into()),
+                        d.alternate.set(Some("north".into()))
+                    ]
+                ],
+                d.code,
+                mode
+            )
+            .await,
+            Err(Error::Duplicate)
+        ));
+        assert!(!tx.exists(&Depot::filter(|d| d.code.eq("E".into()))).await?);
+    }
+    for invalid in [vec![row("X", 1), row("X", 2)], vec![vec![d.units.set(0)]]] {
+        assert!(matches!(
+            tx.insert_many_on_conflict(invalid, d.code, OnConflict::Ignore)
+                .await,
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        tx.insert_many_on_conflict(
+            vec![vec![Label::CODE.set(1), Label::ACTIVE.set(false)]],
+            Label::CODE,
+            OnConflict::Update
+        )
+        .await,
+        Err(Error::Invalid(_))
+    ));
+    let key = (Bin::SLOT, Bin::AISLE);
+    assert!(matches!(
+        tx.insert_many_on_conflict(Vec::new(), key, OnConflict::Ignore)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    tx.scope(depot)?;
+    let bin = |slot| vec![Bin::AISLE.set(7), Bin::SLOT.set(slot), Bin::UNITS.set(9)];
+    assert_eq!(
+        tx.insert_many_on_conflict(vec![bin(3), bin(4)], key, OnConflict::Update)
+            .await?,
+        2
+    );
+    assert_eq!(tx.count(&Bin::filter(|b| b.units.eq(9))).await?, 2);
+    tx.commit().await
 }

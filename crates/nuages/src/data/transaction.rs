@@ -14,6 +14,7 @@ mod savepoint;
 mod through;
 mod unique;
 pub use through::{RelationChanges, Through};
+pub use unique::OnConflict;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MembershipState {
