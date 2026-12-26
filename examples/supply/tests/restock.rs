@@ -1,0 +1,197 @@
+use nuages::{Application, Client, Result, UuidKey};
+use serde_json::json;
+
+const EXPORT: &str = "/admin/inventory/pages/low/?page=1";
+const QUEUE: &str = "/admin/purchases/?status=pending";
+
+async fn login(app: &Application, user: &str, password: &str) -> Result<Client> {
+    let mut client = app.client();
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":user,"password":password}),
+        )
+        .await?
+        .expect_status(200);
+    Ok(client)
+}
+
+async fn inventory(client: &mut Client) -> Result<()> {
+    // Equality with the reorder point counts as low stock.
+    client
+        .post_form(
+            "/admin/inventory/add/",
+            &[
+                ("name", "Pencil"),
+                ("sku", "P-10"),
+                ("on_hand", "3"),
+                ("reorder_at", "3"),
+            ],
+        )
+        .await?
+        .expect_status(303);
+    client
+        .post_json(
+            "/api/inventory/",
+            json!({"name":"Notebook","sku":"N-10","on_hand":"4","reorder_at":"3"}),
+        )
+        .await?
+        .expect_status(201);
+    let screen = client.get("/staff/").await?.expect_status(200);
+    let html = screen.text()?.replace("&#x2f;", "/");
+    assert!(html.contains("Pencil") && !html.contains("Notebook"));
+    assert!(html.contains(QUEUE) && html.contains(EXPORT));
+    assert!(html.contains("/admin/inventory/1/change/"));
+    let file = client.get(EXPORT).await?.expect_status(200);
+    assert_eq!(
+        file.header("content-disposition"),
+        Some("attachment; filename=\"restock.json\"")
+    );
+    assert_eq!(
+        file.json()?["items"],
+        json!([
+            {"id":"1","sku":"P-10","name":"Pencil","on_hand":"3","reorder_at":"3"}
+        ])
+    );
+    Ok(())
+}
+
+async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
+    let card = json!({"id":"1","sku":"P-10","name":"Pencil"});
+    let public = app
+        .client()
+        .get("/api/catalog/?q=Pen")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(public["items"], json!([card]));
+    assert_eq!(client.get("/api/catalog/1/").await?.json()?, card);
+
+    let form = client
+        .get("/admin/purchases/add/")
+        .await?
+        .expect_status(200);
+    assert!(form.text()?.contains("name=\"product_id\""));
+    let submitted = client
+        .post_json(
+            "/api/purchases/",
+            json!({"product_id":"1","supplier":"Paper Mill","quantity":"12"}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(submitted["product"], card);
+    assert_eq!(submitted["requester"]["username"], "buyer");
+    assert_eq!(submitted["status"], "pending");
+    assert!(
+        client
+            .get(QUEUE)
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Paper Mill")
+    );
+
+    client
+        .post_form("/admin/purchases/1/approve/", &[("version", "1")])
+        .await?
+        .expect_status(303);
+    client
+        .post_json("/api/purchases/1/reject/", json!({"version":2}))
+        .await?
+        .expect_status(403);
+    let decision = client.get("/api/purchases/?q=Mill").await?.json()?;
+    assert_eq!(decision["items"][0]["status"], "approved");
+    assert!(
+        !client
+            .get(QUEUE)
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Paper Mill")
+    );
+    let audit = app.audit("purchasing.items", 1).await?;
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[1].action, "supply.approve");
+
+    client
+        .post_form(
+            "/admin/purchases/add/",
+            &[
+                ("product_id", "1"),
+                ("supplier", "Backup"),
+                ("quantity", "10"),
+            ],
+        )
+        .await?
+        .expect_status(303);
+    let rejected = client
+        .post_json("/api/purchases/2/reject/", json!({"version":1}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(rejected["product"], card);
+    assert_eq!(rejected["status"], "rejected");
+
+    // Only a physical receipt changes the count on hand.
+    assert_eq!(
+        client.get(EXPORT).await?.json()?["items"][0]["on_hand"],
+        "3"
+    );
+    client
+        .patch_json("/api/inventory/1/", json!({"version":1,"on_hand":"15"}))
+        .await?
+        .expect_status(200);
+    assert_eq!(client.get(EXPORT).await?.json()?["items"], json!([]));
+    assert!(
+        !client
+            .get("/staff/")
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Pencil")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = supply::app().project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let buyer = app.auth()?.create_user("buyer", &password).await?;
+    app.auth()?
+        .provision_staff(buyer.id, "buyers", "supply.manage")
+        .await?;
+    let mut staff = login(&app, "buyer", &password).await?;
+    inventory(&mut staff).await?;
+    purchase(&app, &mut staff).await?;
+
+    // The same account is still staff, but no longer manages this shop.
+    app.auth()?
+        .set_membership(buyer.id, "buyers", false)
+        .await?;
+    let mut former = login(&app, "buyer", &password).await?;
+    for path in ["/staff/", "/admin/inventory/", QUEUE, EXPORT] {
+        former.get(path).await?.expect_status(403);
+    }
+    for path in ["/api/inventory/?q=Pen", "/api/purchases/?q=Mill"] {
+        assert_eq!(
+            former.get(path).await?.expect_status(200).json()?["items"],
+            json!([])
+        );
+    }
+    assert_eq!(
+        former
+            .get("/api/catalog/1/")
+            .await?
+            .expect_status(200)
+            .json()?,
+        json!({"id":"1","sku":"P-10","name":"Pencil"})
+    );
+    app.close().await;
+    Ok(())
+}

@@ -1,0 +1,30 @@
+//! A public catalog and a staff desk for a single shop.
+mod inventory;
+mod purchasing;
+mod restock;
+
+use nuages::prelude::*;
+
+fn manager(actor: &Actor) -> bool {
+    actor.is_staff() && actor.can("supply.manage")
+}
+
+fn managers_only<M>(actor: Option<&Actor>) -> Filter<M> {
+    if actor.is_some_and(manager) {
+        Filter::all()
+    } else {
+        Filter::none()
+    }
+}
+
+pub fn app() -> App {
+    App::new("Supply")
+        .accounts(Accounts::username().signup().password_confirmation())
+        .commands()
+        .mount(inventory::catalog())
+        .mount(inventory::stock())
+        .mount(purchasing::orders())
+        .template("admin.html", include_str!("admin.html"))
+        .template("restock.html", include_str!("restock.html"))
+        .route(Route::page("supply.restock", "/staff/", restock::desk).paged())
+}
