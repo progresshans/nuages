@@ -17,6 +17,16 @@ fn managers_only<M>(actor: Option<&Actor>) -> Filter<M> {
     }
 }
 
+/// Share only the authorized stock report across requests. An app using a
+/// different store can pass it here without changing the report handler.
+#[cfg(feature = "report-cache")]
+pub fn cached_app(cache: Cache) -> App {
+    app()
+        .cache(cache)
+        .invalidate_cache_on::<inventory::Product>(restock::REPORT)
+        .invalidate_cache_on::<purchasing::Purchase>(restock::REPORT)
+}
+
 pub fn app() -> App {
     let app = App::new("Supply")
         .admin_site("/admin/")

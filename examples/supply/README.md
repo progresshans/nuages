@@ -46,6 +46,14 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 
 기존 설치에는 공지 테이블을 추가한다. 앱을 전환하기 전에 `migrations make`, `migrations plan`, `migrations apply` 순서로 확인한다. 프랑스어 예제는 빌드 때 `--features french`를 추가한다.
 
+## 재고 현황을 여러 요청에서 재사용하기
+
+기본 앱은 매번 현황을 읽는다. 공유 캐시를 시험할 때는 위의 빌드에 `--features report-cache`를 추가한다. 기존 DB에서는 백업을 준비하고 같은 기능을 켠 실행 파일로 `migrations make`, `migrations plan`, `migrations apply`를 실행해 `cache_generation`을 추가한다. 이후 서버와 쓰기 명령에 같은 구성을 사용한다. 기능을 끄는 것만으로 이전 DB 구조로 돌아가지는 않는다.
+
+[앱](src/lib.rs)은 상품과 발주의 변경을 한 그룹에 연결한다. [재고 현황](src/restock.rs)은 현재 계정의 재고 조회 권한을 매번 확인하고, 부족 건수·해당 페이지·매장 운영자용 대기 건수만 최대 60초 동안 메모리에서 재사용한다. 계정·권한 세대·언어·페이지·매장 운영자 여부를 구분한다. 화면과 수정 링크는 요청마다 만든다. 상품 입고, 발주 등록과 승인·반려를 저장하면 같은 트랜잭션에서 해당 그룹을 무효화한다. [캐시 적용 범위와 예외](../../docs/CACHE.md#자동-저장과-직접-저장을-함께-무효화하기)
+
+저장소 루트에서 `cargo test --locked -p supply --features report-cache --test restock`으로 승인 대기 건수와 부족 상품의 갱신, 직원별 공개 범위와 권한 회수를 확인할 수 있다.
+
 ## 두 버전의 카탈로그 사용하기
 
 [선택적인 React 화면](../react/README.md#supply-카탈로그)은 `GET /api/v1/catalog/`의 상품 이름과 ID, `GET /api/v2/catalog/?q=연필`의 검색과 품번을 비교한다. 별도 지원 종료일은 없다. 기존 `/api/catalog/`와 관리자·직원 API는 그대로 유지한다. [클라이언트 생성과 명세 비교](../react/README.md#openapi에서-클라이언트-생성하기)는 앱의 `describe` 출력을 사용한다.

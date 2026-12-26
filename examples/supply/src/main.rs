@@ -1,3 +1,7 @@
 fn main() -> nuages::Result<()> {
-    supply::app().run()
+    #[cfg(feature = "report-cache")]
+    let app = supply::cached_app(nuages::Cache::memory("supply-dev", 128)?);
+    #[cfg(not(feature = "report-cache"))]
+    let app = supply::app();
+    app.run()
 }
