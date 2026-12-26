@@ -352,7 +352,7 @@ impl Policy for Article {
 }
 ```
 
-`scope`는 조회할 수 있는 행을 정한다. `allows`는 현재 행에 대해 수행할 수 있는 작업, `fields`는 공개하고 받을 필드를 결정한다. 행마다 더 좁은 제한이 필요할 때는 `restrict`를 추가한다. 관리 화면은 직원 자격과 `can_admin`을 확인하고 실제 변경 시 같은 정책을 다시 검사한다.
+`scope`는 조회할 수 있는 행을 정한다. `allows`는 현재 행에 대해 수행할 수 있는 작업, `fields`는 공개하고 받을 필드를 결정한다. 행마다 더 좁은 제한이 필요할 때는 `ROW_ACCESS`를 추가한다. 관리 화면은 직원 자격과 `can_admin`을 확인하고 실제 변경 시 같은 정책을 다시 검사한다.
 
 ### 다른 크레이트의 모델에 프로젝트 정책 적용하기
 
@@ -382,11 +382,11 @@ impl Policy<MySite> for Article {
         fields
     }
 
-    fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
-        if self.published {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+        if row.published {
             fields.hide(Self::REVIEW_NOTE);
         }
-    }
+    });
 
     fn can_create(actor: &Actor) -> bool {
         actor.can(RELEASE.name())
@@ -440,7 +440,7 @@ fn press() -> App {
 ```
 
 - `Resource::<Article, MySite>`와 직접 작성한 `ListView<Article, MySite>`는 Press 정책을 사용한다. `press.release` 권한을 가진 사용자는 초안을 생성하고 `POST /stories/{id}/release/`로 게시할 수 있다. 일반 수정과 삭제는 작성자에게도 허용하지 않는다. 다른 사용자는 게시된 글만 읽을 수 있다.
-- `fields`는 작성자 정보를 항상 숨긴다. `restrict`는 게시된 글에서 검토 메모도 숨긴다. HTML 상세 화면 `/news/{id}/`와 JSON `/stories/{id}/`에는 같은 제한이 적용된다. `detail_template`으로 선택한 이름에 `App::template`으로 프로젝트의 HTML을 등록한다.
+- `fields`는 작성자 정보를 항상 숨긴다. `ROW_ACCESS`는 게시된 글에서 검토 메모도 숨긴다. HTML 상세 화면 `/news/{id}/`와 JSON `/stories/{id}/`에는 같은 제한이 적용된다. `detail_template`으로 선택한 이름에 `App::template`으로 프로젝트의 HTML을 등록한다.
 - `narrow`를 여러 번 호출하면 정책의 조회 범위와 각 조건을 모두 AND로 묶는다. 따라서 `/archive/`에는 게시 권한이 있는 사용자에게도 제목에 `Sky`가 들어간 게시글만 보인다. `read_only()`는 이 리소스의 쓰기 경로를 만들지 않는다.
 
 정책을 선택할 때는 컴파일 오류와 앱 구성 오류를 구분한다.

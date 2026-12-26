@@ -36,6 +36,7 @@ mod isolated;
 mod json_contracts;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod list_edit;
+mod listing;
 mod login;
 mod nested;
 mod nested_reads;

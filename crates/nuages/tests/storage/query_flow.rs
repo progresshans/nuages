@@ -5,6 +5,7 @@ use super::comparisons;
 use super::deadlines;
 use super::expr_update;
 use super::isolated;
+use super::listing;
 use super::nested;
 use super::nested_reads;
 use super::organization_routes;
@@ -30,6 +31,7 @@ async fn run(url: Option<String>) -> Result<()> {
         let app = expr_update::register(app);
         let app = nested::register(app);
         let app = nested_reads::register(app, published);
+        let app = listing::register(app, published);
         let app = if published {
             organization_routes::register(app)
         } else {
@@ -61,6 +63,7 @@ async fn run(url: Option<String>) -> Result<()> {
     let app = legacy.start().await?;
     let prior = audit_scope::seed(&app).await?;
     let directory = nested_reads::seed(&app).await?;
+    listing::seed(&app).await?;
     app.close().await;
     let (app, snapshot_gate) = definition(true);
     let project = app.audit_scopes().project(root.path())?;
@@ -72,6 +75,7 @@ async fn run(url: Option<String>) -> Result<()> {
     expr_update::exercise(&app, root.path()).await?;
     nested::exercise(&app, root.path(), engine).await?;
     relations::exercise(&app, root.path()).await?;
+    listing::exercise(&app).await?;
     nested_reads::exercise(&app, &directory).await?;
     reports::exercise(&app, root.path()).await?;
     seek::exercise(&app, root.path()).await?;

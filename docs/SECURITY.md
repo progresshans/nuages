@@ -303,18 +303,22 @@ fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
     mask
 }
 
-fn restrict(&self, _: Option<&Actor>, mask: &mut FieldAccess<Self>) {
-    if self.featured {
+const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, mask| {
+    if row.featured {
         mask.deny_update(Self::DESK);
     }
-}
+});
 ```
 
 `hide`는 조회와 양쪽 입력을 막는다. `read_only`는 입력만 막고 `deny_create`와 `deny_update`는 해당 동작만 막는다. 행 정책은 사용자 정책을 완화할 수 없다. 요청 시점의 폼에는 허용한 입력만 표시한다. 제출 시에는 잠근 행과 최신 계정을 사용해 다시 검사한다. 읽기 전용 값을 다른 값과 섞어 보내도 전체 변경을 거부한다. 행별 권한은 요청마다 다르므로 OpenAPI의 필드 목록만으로 권한을 판단하지 않는다.
 
 [자동 검색과 필터](../crates/nuages/tests/storage/field_access.rs)는 입력에 사용한 열이 해당 행에서 숨겨져 있으면 그 행을 결과에서 제외한다. 예를 들어 상태를 볼 수 없는 기사는 `front=true`와 `front=false` 어느 결과에도 나타나지 않는다. 검색어와 필터가 없으면 원래의 행 범위로 조회하고 공개 필드만 표시한다. 관리자 초안 건수도 표시할 수 있는 상태만 센다.
 
-DB가 먼저 조직·업무 범위와 검색 조건을 적용한다. Rust의 `Policy::restrict`는 개별 행을 확인해야 하므로 [결과를 순서대로 읽어](../crates/nuages/src/data/query.rs) 허용된 행만 페이지 위치와 다음 페이지 판단에 사용한다. 깊은 검색 페이지와 관리자 초안 집계는 더 많은 후보 행을 읽을 수 있다. 일반 목록은 기존 DB 페이지 처리를 유지한다. 고정 정렬 열과 직접 작성한 서비스의 필터·집계는 앱이 대상 사용자에게 공개할 수 있는 값으로 선택한다.
+요청한 검색·필터·정렬 열은 먼저 계정별 공개 범위로 제한한다. 관리자 검색은 볼 수 있는 열로만 OR 조건을 만든다. DB가 조직, `scope`, `narrow`와 그 조건을 함께 적용한다.
+
+- `ROW_ACCESS`가 없으면 [일반 페이지와 동일한 SQL](../crates/nuages/src/resource/read.rs)로 정렬·오프셋·다음 행까지 처리한다. 등록된 리소스의 필터 건수와 관리자의 공개된 초안 건수는 SQL에서 센다.
+- `ROW_ACCESS`가 있고 검색·필터·관리자 지정 정렬을 사용하면 [후보를 순서대로 판정](../crates/nuages/src/data/query.rs)한다. 숨겨진 값만 검색어에 일치한 행은 건너뛴다. 허용된 행만 페이지와 다음 페이지, 건수에 포함한다. 깊은 페이지에서는 앞 행도 읽을 수 있다. 일반 목록은 DB가 페이지를 고르고 그 페이지에만 행 규칙을 적용한다.
+- 판정은 해당 조회 안에서만 공유한다. 관계 표시, JSON, HTML, 편집 가능 여부로 나눠 다시 호출하지 않는다. 저장 시에는 잠근 행으로 새로 판단한다. 앱의 고정 정렬과 직접 작성한 서비스의 필터·집계에는 대상 사용자가 볼 수 있는 열을 선택한다.
 
 ## 서비스의 읽기와 쓰기
 [등록된 조회](API.md#등록한-리소스를-보고서에서-읽기)에서 일반 `Application::transaction`과 `Application::snapshot`에는 로그인 계정이 없다. 요청에서 계정 권한이 필요하면 `Context::snapshot` 또는 `Context::command`로 현재 계정을 다시 확인한 후 조회한다. 관리자만 등록한 리소스에는 관리자 진입 조건과 열 선택을 적용한다. 별도 핸들러만 있는 조회는 그 핸들러 안의 검사를 거칠 수 있도록 독립 조회 대상으로 열지 않는다.
