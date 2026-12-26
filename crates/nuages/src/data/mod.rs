@@ -11,6 +11,9 @@ mod tests;
 mod transaction;
 mod types;
 
+mod selectors;
+pub(crate) use selectors::column_selectors;
+
 #[doc(hidden)]
 pub use crate::error::Result;
 use crate::error::{Error, FieldError};
@@ -312,6 +315,38 @@ pub trait Model: Entity + Sized {
     /// registration and applies the current organization at execution.
     fn query() -> Query<Self> {
         Query::new(Filter::all())
+    }
+
+    /// Start a model query with typed column names. The closure runs once,
+    /// while building the query. Use [Query::filter_with] on an existing scope.
+    ///
+    /// ```
+    /// use nuages::prelude::*;
+    /// #[derive(Model)]
+    /// #[model(name = "shop.Product", table = "product", crate = "nuages")]
+    /// struct Product { id: Key<Self>, is_active: bool, stock: i64, price: i64 }
+    /// let minimum = 0;
+    /// let query = Product::filter(|p| p.is_active & p.stock.gt(minimum))
+    ///     .desc(|p| p.price);
+    /// ```
+    ///
+    /// A condition must belong to the queried model.
+    /// ```compile_fail
+    /// use nuages::prelude::*;
+    /// #[derive(Model)]
+    /// #[model(name = "shop.Product", table = "product", crate = "nuages")]
+    /// struct Product { id: Key<Self>, stock: i64 }
+    /// #[derive(Model)]
+    /// #[model(name = "shop.Order", table = "shop_order", crate = "nuages")]
+    /// struct OrderLine { id: Key<Self>, stock: i64 }
+    /// let _ = Product::filter(|_| OrderLine::STOCK.gt(0));
+    /// ```
+    fn filter<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    where
+        Self: HasColumns,
+        P: Into<Filter<Self>>,
+    {
+        Self::query().filter_with(predicate)
     }
 
     fn field(name: &str) -> Result<&'static Field> {

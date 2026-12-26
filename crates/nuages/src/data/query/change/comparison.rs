@@ -2,16 +2,45 @@
 use super::*;
 use std::ops::{BitAnd, BitOr};
 
-impl<M> BitAnd for Filter<M> {
-    type Output = Self;
-    fn bitand(self, rhs: Self) -> Self {
-        self.and(rhs)
+// Only a non-nullable flag can stand alone. Optional flags keep their
+// explicit eq(Some(...)) and is_null() semantics.
+impl<M> From<Column<M, bool>> for Filter<M> {
+    fn from(flag: Column<M, bool>) -> Self {
+        flag.eq(true)
     }
 }
-impl<M> BitOr for Filter<M> {
+
+impl<M> std::ops::Not for Column<M, bool> {
+    type Output = Filter<M>;
+    fn not(self) -> Self::Output {
+        self.eq(false)
+    }
+}
+
+impl<M, P: Into<Filter<M>>> BitAnd<P> for Column<M, bool> {
+    type Output = Filter<M>;
+    fn bitand(self, rhs: P) -> Self::Output {
+        self.eq(true) & rhs
+    }
+}
+
+impl<M, P: Into<Filter<M>>> BitOr<P> for Column<M, bool> {
+    type Output = Filter<M>;
+    fn bitor(self, rhs: P) -> Self::Output {
+        self.eq(true) | rhs
+    }
+}
+
+impl<M, P: Into<Filter<M>>> BitAnd<P> for Filter<M> {
     type Output = Self;
-    fn bitor(self, rhs: Self) -> Self {
-        self.or(rhs)
+    fn bitand(self, rhs: P) -> Self {
+        self.and(rhs.into())
+    }
+}
+impl<M, P: Into<Filter<M>>> BitOr<P> for Filter<M> {
+    type Output = Self;
+    fn bitor(self, rhs: P) -> Self {
+        self.or(rhs.into())
     }
 }
 
