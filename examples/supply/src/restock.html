@@ -34,5 +34,8 @@
   <span>{{ page.number }}</span>
   {% if page.next %}<a href="{{ page.next|local_url }}">{{ 'Next' if en else '다음' }}</a>{% endif %}
 </nav>
+<div class="actions">
+<a class="quiet" href="{{ page.csv|local_url }}">{{ 'Download this page as CSV' if en else '현재 페이지 CSV 내려받기' }}</a>
 <a class="quiet" href="{{ page.download|local_url }}">{{ 'Download this page as JSON' if en else '현재 페이지 JSON 내려받기' }}</a>
+</div>
 {% endblock %}

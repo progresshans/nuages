@@ -2,6 +2,7 @@ use nuages::{Application, Client, Result, UuidKey};
 use serde_json::json;
 
 const EXPORT: &str = "/admin/inventory/pages/low/?page=1";
+const CSV: &str = "/admin/inventory/pages/low-csv/?page=1";
 const QUEUE: &str = "/admin/purchases/?status=pending";
 
 async fn login(app: &Application, user: &str, password: &str) -> Result<Client> {
@@ -40,7 +41,18 @@ async fn inventory(client: &mut Client) -> Result<()> {
     let screen = client.get("/staff/").await?.expect_status(200);
     let html = screen.text()?.replace("&#x2f;", "/");
     assert!(html.contains("Pencil") && !html.contains("Notebook"));
-    assert!(html.contains(QUEUE) && html.contains(EXPORT));
+    assert!(html.contains(QUEUE) && html.contains(EXPORT) && html.contains(CSV));
+    let csv = client.get(CSV).await?.expect_status(200);
+    assert_eq!(csv.header("x-app-page"), Some("1"));
+    assert_eq!(csv.header("content-type"), Some("text/csv; charset=utf-8"));
+    assert_eq!(
+        csv.header("content-disposition"),
+        Some("attachment; filename=\"restock.csv\"")
+    );
+    let data = csv.text()?;
+    assert!(data.contains("상품명"));
+    assert!(data.contains("\"1\",\"P-10\",\"Pencil\",\"3\",\"3\""));
+    assert!(!data.contains("Notebook"));
     assert!(html.contains("/admin/inventory/1/change/"));
     let file = client.get(EXPORT).await?.expect_status(200);
     assert_eq!(
@@ -165,6 +177,16 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .await?
         .expect_status(200);
     assert_eq!(client.get(EXPORT).await?.json()?["items"], json!([]));
+    assert_eq!(
+        client
+            .get(CSV)
+            .await?
+            .expect_status(200)
+            .text()?
+            .lines()
+            .count(),
+        1
+    );
     assert!(
         !client
             .get("/staff/")
@@ -192,12 +214,28 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     inventory(&mut staff).await?;
     purchase(&app, &mut staff).await?;
 
+    // CSV uses the same projected data. Spreadsheet escaping is a local
+    // presentation choice and never changes the value in the database.
+    staff
+        .post_json(
+            "/api/inventory/",
+            json!({"name":"=표시, \"test\"","sku":"+SALE","on_hand":"1","reorder_at":"1"}),
+        )
+        .await?
+        .expect_status(201);
+    let file = staff.get(CSV).await?.expect_status(200);
+    assert!(
+        file.text()?
+            .contains("\"\t+SALE\",\"\t=표시, \"\"test\"\"\"")
+    );
+    assert_eq!(staff.get(EXPORT).await?.json()?["items"][0]["sku"], "+SALE");
+
     // The same account is still staff, but no longer manages this shop.
     app.auth()?
         .set_membership(buyer.id, "buyers", false)
         .await?;
     let mut former = login(&app, "buyer", &password).await?;
-    for path in ["/staff/", "/admin/inventory/", QUEUE, EXPORT] {
+    for path in ["/staff/", "/admin/inventory/", QUEUE, EXPORT, CSV] {
         former.get(path).await?.expect_status(403);
     }
     for path in ["/api/inventory/?q=Pen", "/api/purchases/?q=Mill"] {

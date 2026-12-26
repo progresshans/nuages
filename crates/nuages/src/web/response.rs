@@ -7,6 +7,8 @@ use axum::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+mod download;
+
 use super::Context;
 use crate::{Error, Result, auth};
 
@@ -29,24 +31,32 @@ impl Response {
     /// Download a JSON response. Use an ASCII basename and a .json suffix.
     /// The caller selects the authorized data and the page size.
     pub fn json_attachment(name: &str, value: impl Serialize) -> Result<Self> {
-        let invalid = || Error::Invalid("JSON attachment name");
-        let stem = name.strip_suffix(".json").ok_or_else(invalid)?;
-        if stem.is_empty()
-            || name.len() > 255
-            || !stem
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(invalid());
-        }
-        let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
-            .map_err(|_| invalid())?;
+        let disposition = download::disposition(name, Some("json"))?;
         let mut response = Self::json(200, value)?;
         response
             .0
             .headers_mut()
             .insert(header::CONTENT_DISPOSITION, disposition);
         Ok(response)
+    }
+
+    /// Add an ETag, Last-Modified, Server-Timing or application-owned
+    /// X-App-* header. Transport, security, cache and cookie policies are
+    /// owned by Nuages and cannot be replaced here.
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self> {
+        let invalid = || Error::Invalid("response header");
+        let name = header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
+        let allowed = matches!(name.as_str(), "etag" | "last-modified" | "server-timing")
+            || name
+                .as_str()
+                .strip_prefix("x-app-")
+                .is_some_and(|suffix| !suffix.is_empty());
+        if !allowed || value.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        let value = HeaderValue::from_str(value).map_err(|_| invalid())?;
+        self.0.headers_mut().insert(name, value);
+        Ok(self)
     }
 
     pub fn empty() -> Self {

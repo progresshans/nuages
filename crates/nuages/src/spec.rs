@@ -578,6 +578,11 @@ impl Operation {
                     Output::Json(body) => body.document().clone(),
                     Output::Empty => return json!({"204":{"description":"No content"}}),
                     Output::List(fields) => page(fields),
+                    Output::Download(mime) => {
+                        return json!({"200":{"description":"Download","content":{
+                            (*mime):{"schema":{"type":"string","format":"binary"}}
+                        }}});
+                    }
                     Output::Html => return Value::Null,
                     #[cfg(feature = "images")]
                     Output::Image => return Self::Image.responses(accounts),

@@ -231,3 +231,138 @@ async fn service_body_limits_can_only_tighten_the_application_ceiling() -> Resul
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn download_metadata_and_streams_follow_normal_admission_and_completion() -> Result<()> {
+    use futures_util::{StreamExt, stream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let trace = Trace::default();
+    let chunks = Arc::new(AtomicUsize::new(0));
+    let sent = chunks.clone();
+    let get = Route::download("export", "/report/{id}/", move |ctx| {
+        let sent = sent.clone();
+        async move {
+            assert_eq!(ctx.route_name(), "export");
+            assert_eq!(ctx.route_pattern(), "/report/{id}/");
+            assert_eq!(ctx.language(), "en");
+            let data =
+                stream::iter([Ok(b"first".to_vec()), Ok(b"second".to_vec())]).inspect(move |_| {
+                    sent.fetch_add(1, Ordering::Relaxed);
+                });
+            Response::stream_attachment("report.bin", data)?
+                .with_header("X-App-Method", ctx.method())?
+                .with_header("ETag", "\"example\"")
+        }
+    })
+    .public();
+    let dir = tempfile::tempdir()?;
+    let project = App::new("Reports")
+        .api_only()
+        .middleware(layer(&trace, "reports"))
+        .route(get)
+        .route(
+            Route::download("broken", "/broken/", |ctx| async move {
+                ctx.json("wrong content")
+            })
+            .public(),
+        )
+        .route(
+            Route::download("interrupted", "/interrupted/", |_| async move {
+                Response::stream_attachment(
+                    "report.bin",
+                    stream::iter([Ok(b"prefix".to_vec()), Err(Error::Storage)]),
+                )
+            })
+            .public(),
+        )
+        .project(dir.path())?;
+    let responses = &project.describe()["paths"]["/report/{id}/"]["get"]["responses"];
+    assert!(responses["200"]["content"]["application/octet-stream"].is_object());
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut client = app.client();
+    for method in ["HEAD", "GET"] {
+        let response = client
+            .raw(method, "/report/713/?lang=en", &[], &[])
+            .await?
+            .expect_status(200);
+        assert_eq!(response.header("x-app-method"), Some(method));
+        assert_eq!(response.header("etag"), Some("\"example\""));
+        assert_eq!(response.header("content-language"), Some("en"));
+        assert_eq!(response.header("cache-control"), Some("private, no-store"));
+        if method == "GET" {
+            assert_eq!(response.bytes(), b"firstsecond");
+            assert_eq!(chunks.load(Ordering::Relaxed), 2);
+        } else {
+            assert!(response.bytes().is_empty());
+            assert_eq!(chunks.load(Ordering::Relaxed), 0);
+        }
+        let calls = std::mem::take(&mut *trace.lock().unwrap());
+        assert_eq!(calls.len(), 2);
+        for (_, info, status) in calls {
+            assert_eq!(info.route_pattern(), Some("/report/{id}/"));
+            assert_eq!(info.language(), status.map(|_| "en"));
+        }
+    }
+    client.get("/broken/").await?.expect_status(500);
+    assert!(matches!(
+        client.get("/interrupted/").await,
+        Err(Error::Internal)
+    ));
+    app.close().await;
+    Ok(())
+}
+
+#[test]
+fn application_headers_and_download_names_cannot_replace_framework_controls() -> Result<()> {
+    for key in [
+        "set-cookie",
+        "Cache-Control",
+        "access-control-allow-origin",
+        "Content-Type",
+        "x-request-id",
+        "location",
+        "content-security-policy",
+        "connection",
+        "X-App-",
+    ] {
+        assert!(Response::empty().with_header(key, "x").is_err());
+    }
+    assert!(
+        Response::empty()
+            .with_header("x-app-note", "bad\r\nvalue")
+            .is_err()
+    );
+    assert!(Response::stream_attachment("../work.bin", futures_util::stream::empty()).is_err());
+    Ok(())
+}
+
+#[cfg(feature = "csv")]
+#[tokio::test]
+async fn csv_routes_publish_their_format_and_preserve_multiline_input() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = App::new("Exports")
+        .api_only()
+        .route(
+            Route::csv("sample", "/sample/", |_| async {
+                Response::csv_attachment("sample.csv", ["name", "text"], [["연필", "a,\"b\"\nc"]])
+            })
+            .public(),
+        )
+        .project(root.path())?;
+    assert!(
+        project.describe()["paths"]["/sample/"]["get"]["responses"]["200"]["content"]["text/csv"]
+            .is_object()
+    );
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let file = app.client().get("/sample/").await?.expect_status(200);
+    let mut reader = csv::Reader::from_reader(file.bytes());
+    let record = reader.records().next().unwrap().unwrap();
+    assert_eq!(&record[0], "연필");
+    assert_eq!(&record[1], "a,\"b\"\nc");
+    assert!(reader.records().next().is_none());
+    app.close().await;
+    Ok(())
+}

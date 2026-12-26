@@ -214,7 +214,7 @@ async fn other_active(
     {
         res.0.headers_mut().insert(header::ALLOW, value);
     }
-    chain.finish(status);
+    chain.finish(status, None);
     let elapsed_us = observation.finish(status);
     log_response(&res, id, "fallback", status, elapsed_us);
     finish(res, id, "ko")
@@ -241,11 +241,14 @@ async fn handle_active(
 ) -> HttpResponse {
     let observation = state.metrics.start();
     let mut language = "ko";
+    let method = req.method().clone();
     let failure = |e: &Error, language: &'static str| {
         let lang = korean(language);
         // Keep even malformed form submissions in the HTML flow. No submitted
         // body, cookie or request-derived location is passed to this template.
         let context = (ep.format == Format::Html).then(|| Context {
+            endpoint: ep.clone(),
+            method: method.clone(),
             state: state.clone(),
             params: BTreeMap::new(),
             credential: None,
@@ -271,7 +274,7 @@ async fn handle_active(
             Some(state.locales.selected(language)),
         )
     };
-    let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep.name), id);
+    let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep), id);
     let mut grant = None;
     let prepared = async {
         check_host(&req, state)?;
@@ -354,7 +357,7 @@ async fn handle_active(
     }
     state.cors.finish(&ep.name, grant, result.0.headers_mut());
     let status = result.0.status().as_u16();
-    chain.finish(status);
+    chain.finish(status, Some(language));
     let elapsed_us = observation.finish(status);
     log_response(&result, id, &ep.name, status, elapsed_us);
     finish(result, id, language)
@@ -377,7 +380,7 @@ fn valid_escapes(path: &str) -> bool {
 
 async fn prepare(
     state: &Arc<Runtime>,
-    ep: &Endpoint,
+    ep: &Arc<Endpoint>,
     req: Request,
     id: &str,
     language: &mut &'static str,
@@ -470,6 +473,8 @@ async fn prepare(
         BTreeMap::new()
     };
     let mut ctx = Context {
+        endpoint: ep.clone(),
+        method: parts.method.clone(),
         state: state.clone(),
         params,
         credential,

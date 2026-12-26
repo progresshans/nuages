@@ -55,6 +55,7 @@ pub(super) async fn desk(ctx: Context) -> Result<Response> {
             "items": items, "count": count, "pending": pending,
             "number": page, "prev": prev, "next": next,
             "download": link("inventory.admin_items_page_low", page)?,
+            "csv": link("inventory.admin_items_page_low-csv", page)?,
             "inventory": ctx.url_for("inventory.admin_items_list", &[])?,
             "purchases": ctx.url_for("purchasing.admin_items_list", &[])?,
             "queue": ctx.url_for_query("purchasing.admin_items_list", &[], &[("status","pending")])?,

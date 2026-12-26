@@ -233,13 +233,28 @@ impl Contract {
     }
 
     pub(crate) fn check_response(&self, response: &Response) -> Result<()> {
-        let Output::Json(JsonBody::Declared { validator, .. }) = &self.output else {
-            return Ok(());
-        };
         let status = response.0.status();
         if !status.is_success() {
             return Ok(());
         }
+        if let Output::Download(mime) = &self.output {
+            use axum::http::header;
+            let headers = response.0.headers();
+            let actual = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next());
+            if status.as_u16() != 200
+                || !headers.contains_key(header::CONTENT_DISPOSITION)
+                || actual != Some(*mime)
+            {
+                return Err(Error::Internal);
+            }
+            return Ok(());
+        }
+        let Output::Json(JsonBody::Declared { validator, .. }) = &self.output else {
+            return Ok(());
+        };
         let expected = status.as_u16() == 200 || (self.created && status.as_u16() == 201);
         let value = response.json_value().ok_or(Error::Internal)?;
         if !expected || !validator.as_ref().is_some_and(|v| v.is_valid(value)) {

@@ -29,6 +29,7 @@ pub(crate) enum Output {
     Json(JsonBody),
     Empty,
     List(Fields),
+    Download(&'static str),
     Html,
     #[cfg(feature = "images")]
     Image,
@@ -323,6 +324,39 @@ impl Route {
             f,
         )
     }
+    /// Return a binary attachment. Session and public-read behavior match GET.
+    pub fn download<F, Fut>(name: &str, path: &str, f: F) -> Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(
+            name,
+            path,
+            Method::GET,
+            None,
+            Output::Download("application/octet-stream"),
+            f,
+        )
+    }
+
+    /// Return a UTF-8 CSV attachment using Response::csv_attachment.
+    #[cfg(feature = "csv")]
+    pub fn csv<F, Fut>(name: &str, path: &str, f: F) -> Self
+    where
+        F: Fn(Context) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(
+            name,
+            path,
+            Method::GET,
+            None,
+            Output::Download("text/csv"),
+            f,
+        )
+    }
+
     /// Register an HTML GET page. API-only apps omit this route entirely.
     pub fn page<F, Fut>(name: &str, path: &str, f: F) -> Self
     where
