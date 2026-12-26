@@ -22,6 +22,7 @@ pub fn app() -> App {
         .accounts(Accounts::username().signup().password_confirmation())
         .commands()
         .mount(inventory::catalog())
+        .mount(inventory::names())
         .mount(inventory::stock())
         .mount(purchasing::orders())
         .template("admin.html", include_str!("admin.html"))

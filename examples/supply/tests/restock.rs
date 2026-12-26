@@ -65,6 +65,28 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .expect_status(200)
         .json()?;
     assert_eq!(public["items"], json!([card]));
+    let mut visitor = app.client();
+    let v1 = visitor
+        .get("/api/v1/catalog/?page=1")
+        .await?
+        .expect_status(200);
+    assert_eq!(v1.header("api-version"), Some("v1"));
+    assert_eq!(
+        v1.json()?["items"],
+        json!([
+            {"id":"2", "name":"Notebook"}, {"id":"1","name":"Pencil"}
+        ])
+    );
+    visitor
+        .get("/api/v1/catalog/?q=Pen")
+        .await?
+        .expect_status(400);
+    let v2 = visitor
+        .get("/api/v2/catalog/?q=Pen")
+        .await?
+        .expect_status(200);
+    assert_eq!(v2.header("api-version"), Some("v2"));
+    assert_eq!(v2.json()?, public);
     assert_eq!(client.get("/api/catalog/1/").await?.json()?, card);
 
     let form = client

@@ -51,7 +51,34 @@ impl Policy for Product {
     }
 }
 
+schema!(ProductName for Product, fields(id, name), read_only);
 schema!(ProductCard for Product, fields(id, sku, name), read_only);
+
+pub(super) fn names() -> Resource<Product> {
+    Resource::new()
+        .name("catalog.names")
+        .schema::<ProductName>()
+        .order_by(Product::NAME.asc())
+        .view(
+            Route::list(
+                "supply.catalog_v1",
+                "/api/v1/catalog/",
+                |view: ListView<Product>| async move {
+                    view.json(view.objects().page(view.page()?).await?)
+                },
+            )
+            .public()
+            .version("v1"),
+        )
+}
+
+async fn search(view: ListView<Product>) -> Result<Response> {
+    let mut items = view.objects();
+    if let Some(term) = view.query::<&str>("q")?.filter(|q| !q.is_empty()) {
+        items = items.filter(Product::NAME.contains(term));
+    }
+    view.json(items.page(view.page()?).await?)
+}
 
 // Purchase responses and the public catalog show the same product details.
 // A staff member opening either view still sees only this projection.
@@ -64,6 +91,12 @@ pub(super) fn catalog() -> Resource<Product> {
         .name("catalog.items")
         .pages("/catalog/")
         .api("/api/catalog/")
+        .view(
+            Route::list("supply.catalog_v2", "/api/v2/catalog/", search)
+                .public()
+                .query("q")
+                .version("v2"),
+        )
         .search(Product::NAME)
         .order_by(Product::NAME.asc())
 }
