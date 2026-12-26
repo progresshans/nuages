@@ -1,7 +1,7 @@
 //! Forward-only keyset pagination. A cursor captures the last sort tuple,
 //! not the whole result set or a connection. Every call reapplies the query.
 use super::{
-    Field, Json, Kind, Model, Query, Scalar, Sql, bind, decode_page, ident, registered, scalar,
+    Field, Json, Kind, Model, Query, Scalar, Sql, bind, decode_window, ident, registered, scalar,
 };
 use crate::{Error, Result, data::Transaction};
 use hmac::{Hmac, KeyInit, Mac};
@@ -161,19 +161,12 @@ impl Transaction {
         }
         query.order(&mut sql, dialect)?;
         sql.push(" LIMIT ").push_bind(i64::from(size) + 1);
-        let page = decode_page(sql.fetch_all(conn).await?, size, M::decode)?;
-        let next = if page.has_next {
-            Some(encode(
-                mac,
-                &fields,
-                page.items.last().ok_or(Error::Internal)?,
-            )?)
+        let (items, has_next) = decode_window(sql.fetch_all(conn).await?, size, M::decode)?;
+        let next = if has_next {
+            Some(encode(mac, &fields, items.last().ok_or(Error::Internal)?)?)
         } else {
             None
         };
-        Ok(CursorPage {
-            items: page.items,
-            next,
-        })
+        Ok(CursorPage { items, next })
     }
 }

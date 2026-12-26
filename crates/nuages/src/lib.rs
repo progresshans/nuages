@@ -65,7 +65,7 @@ pub use resource::{
     Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Permission, Policy, Resource,
     ResourceQuery, RowAccess, Saved, Schema, WriteView,
 };
-pub use web::{AccountDisplay, Context, Middleware, RequestInfo, Response};
+pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response};
 pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
@@ -77,8 +77,9 @@ pub mod prelude {
     };
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
-        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, Permission, Policy,
-        QueryParam, RequestInfo, Resource, Response, Rounding, Route, RowAccess, User, UtcDateTime,
+        Decimal, FieldAccess, JsonDocument, ListView, LocalTime, Middleware, PageLinks, Permission,
+        Policy, QueryParam, RequestInfo, Resource, Response, Rounding, Route, RowAccess, User,
+        UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};

@@ -114,7 +114,7 @@ impl Transaction {
             .push_bind(limit)
             .push(" OFFSET ")
             .push_bind(offset);
-        decode_page(sql.fetch_all(conn).await?, size, |row| {
+        decode_page(sql.fetch_all(conn).await?, number, size, |row| {
             Ok(Ranked {
                 partition: p.read(row)?,
                 value: items.read(row)?,

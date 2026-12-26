@@ -294,6 +294,21 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
             .get("/guide/jazz/?q=live&page=0")
             .await?
             .expect_status(400);
+        // The previous page and its JSON counterpart keep the same track
+        // and search term, even when a visitor opens an empty page directly.
+        let later = guest
+            .get("/guide/jazz/?q=live+%26&page=2")
+            .await?
+            .expect_status(200);
+        let html = later.text()?.replace("&#x2f;", "/").replace("&amp;", "&");
+        assert!(html.contains(r#"href="/guide/jazz/?q=live+%26&page=1""#));
+        assert!(html.contains(r#"href="/api/guide/jazz/?q=live+%26&page=2""#));
+        assert!(!html.contains("page=3"));
+        let first = guest
+            .get("/api/guide/jazz/?q=live+%26&page=1")
+            .await?
+            .expect_status(200);
+        assert_eq!(first.json()?, list);
     }
     #[cfg(not(feature = "html"))]
     {

@@ -7,7 +7,7 @@ use super::{FieldAccess, ListView, Policy, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Field, Filter, Query, ReadColumns, RecordKey, SelectedRow},
+    data::{Field, Filter, Page, Query, ReadColumns, RecordKey, SelectedRow},
     web::Context,
 };
 
@@ -92,35 +92,7 @@ fn display_value(field: &Field, value: Value, usernames: &BTreeMap<&'static str,
     relation
 }
 
-pub(super) struct Rows<M> {
-    pub items: Vec<Visible<M>>,
-    pub has_next: bool,
-    pub page: u32,
-}
-
-impl<M> Rows<M> {
-    pub fn project<Site: 'static>(
-        &self,
-        resource: &Resource<M, Site>,
-        columns: Option<&[&Field]>,
-    ) -> Value
-    where
-        M: Policy<Site>,
-    {
-        let items: Vec<_> = self
-            .items
-            .iter()
-            .map(|item| item.select(resource, columns))
-            .collect();
-        page_value(items, self.has_next, self.page)
-    }
-}
-
-fn page_value(items: Vec<Value>, has_next: bool, page: u32) -> Value {
-    let mut response = json!({"has_next":has_next,"page":page});
-    response["items"] = Value::Array(items);
-    response
-}
+pub(super) type Rows<M> = Page<Visible<M>>;
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn projects(&self, field: &Field, fields: &FieldAccess<M>, columns: Option<&[&Field]>) -> bool {
@@ -185,18 +157,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         inputs: &Inputs<'_>,
         page: u32,
         columns: Option<&[&Field]>,
-    ) -> Result<Value> {
+    ) -> Result<Page<Value>> {
         if let Some(selection) = self.read_columns(actor, columns) {
             let rows = selection.page(conn, query, page, self.size).await?;
-            let items = rows
-                .items
-                .into_iter()
-                .map(|row| self.selected_value(row, columns))
-                .collect();
-            return Ok(page_value(items, rows.has_next, page));
+            return Ok(rows.map(|row| self.selected_value(row, columns)));
         }
         let rows = self.listed(conn, actor, query, inputs, page).await?;
-        Ok(rows.project(self, columns))
+        Ok(rows.map(|row| row.select(self, columns)))
     }
 
     // The public account key is already stored on the model. Only join
@@ -395,10 +362,10 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         self
     }
 
-    pub async fn page(self, page: u32) -> Result<Value> {
+    pub async fn page(&self, page: u32) -> Result<Page<Value>> {
         let view = self.view;
         let actor = view.actor();
-        let query = view.resource.query(actor)?.filter(self.extra);
+        let query = view.resource.query(actor)?.filter(self.extra.clone());
         read_on(view, view.member.as_deref(), async |db| {
             view.resource
                 .projected_page(
@@ -414,9 +381,12 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         .await
     }
 
-    pub async fn count(self) -> Result<i64> {
+    pub async fn count(&self) -> Result<i64> {
         let view = self.view;
-        let query = view.resource.query(view.actor())?.filter(self.extra);
+        let query = view
+            .resource
+            .query(view.actor())?
+            .filter(self.extra.clone());
         read_on(view, view.member.as_deref(), async |db| {
             query.count(db).await
         })

@@ -311,6 +311,38 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
     Ok(())
 }
 
+async fn paged_stock_desk(staff: &mut Client) -> Result<()> {
+    // One existing low-stock product plus a full page of new products.
+    for n in 1..=20 {
+        staff.post_json("/api/inventory/", json!({
+            "name":format!("Refill {n}"),"sku":format!("R-{n}"),"on_hand":"0","reorder_at":"1"
+        })).await?.expect_status(201);
+    }
+    let first = staff.get("/staff/").await?.expect_status(200);
+    let html = first.text()?.replace("&#x2f;", "/");
+    assert!(html.contains("<strong>21</strong>") && html.contains(r#"href="/staff/?page=2""#));
+    assert!(!html.contains("Refill 20"));
+    let second = staff.get("/staff/?page=2").await?.expect_status(200);
+    let html = second.text()?.replace("&#x2f;", "/");
+    assert!(html.contains("Refill 20") && !html.contains("Refill 19"));
+    assert!(html.contains(r#"href="/staff/?page=1""#) && !html.contains("/staff/?page=3"));
+    let export = "/admin/inventory/pages/low/?page=2";
+    let csv = "/admin/inventory/pages/low-csv/?page=2";
+    assert!(html.contains(export) && html.contains(csv));
+    let data = staff.get(export).await?.expect_status(200).json()?;
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data["items"][0]["sku"], "R-20");
+    assert_eq!(data["page"], 2);
+    assert_eq!(data["has_next"], false);
+    let file = staff.get(csv).await?.expect_status(200);
+    assert_eq!(file.header("x-app-page"), Some("2"));
+    assert!(file.text()?.contains("R-20") && !file.text()?.contains("R-19"));
+    // A shared report still builds the links for this request.
+    let again = staff.get("/staff/?page=2").await?.expect_status(200);
+    assert!(again.text()?.replace("&#x2f;", "/").contains(csv));
+    Ok(())
+}
+
 #[tokio::test]
 async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -424,6 +456,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
             .expect_status(200);
         assert!(summary.text()?.contains("Annonces du personnel"));
     }
+    paged_stock_desk(&mut staff).await?;
     // The same account is still staff, but no longer manages this shop.
     app.auth()?
         .set_membership(buyer.id, "buyers", false)

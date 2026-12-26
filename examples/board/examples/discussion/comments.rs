@@ -119,7 +119,7 @@ pub fn app() -> App {
     desk_kit::install(app.mount(comments))
 }
 
-async fn thread(view: &ListView<Comment>) -> Result<serde_json::Value> {
+async fn thread(view: &ListView<Comment>) -> Result<Page<serde_json::Value>> {
     view.objects()
         .filter(Comment::POST.belongs_to(view.path_key("id")?))
         .page(view.page()?)
@@ -135,34 +135,24 @@ async fn thread_page(view: ListView<Comment>) -> Result<Response> {
     use serde_json::json;
 
     let rows = thread(&view).await?;
-    let items = rows["items"]
-        .as_array()
-        .ok_or(Error::Internal)?
-        .iter()
+    let path = [("id", view.param("id")?)];
+    let links = view.page_links(&rows, "discussion.thread", &path, &[])?;
+    let items = rows
+        .items
+        .into_iter()
         .map(|comment| {
             let id = comment["id"].as_str().ok_or(Error::Internal)?;
             let url = view.url_for("board.page_comments_detail", &[("id", id)])?;
             Ok(json!({"comment":comment, "url":url}))
         })
         .collect::<Result<Vec<_>>>()?;
-    let page = view.page()?;
-    let path = [("id", view.param("id")?)];
-    let link = |name, n: u32| view.url_for_query(name, &path, &[("page", &n.to_string())]);
-    let prev = (page > 1)
-        .then(|| link("discussion.thread", page - 1))
-        .transpose()?;
-    let next = page
-        .checked_add(1)
-        .filter(|_| rows["has_next"] == true)
-        .map(|n| link("discussion.thread", n))
-        .transpose()?;
     view.template(
         "thread.html",
         json!({
             "post":view.url_for("board.page_articles_detail", &path)?,
             "all":view.url_for("board.page_comments_list", &[])?,
-            "api":link("discussion.api", page)?,
-            "items":items,"prev":prev,"next":next,"number":page,
+            "api":view.page_url(rows.page, "discussion.api", &path, &[])?,
+            "items":items,"prev":links.prev,"next":links.next,"number":rows.page,
         }),
     )
 }

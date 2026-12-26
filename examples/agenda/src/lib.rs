@@ -197,7 +197,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
         .module("agenda.profile", profile::register)
 }
 
-async fn schedule(ctx: &ListView<Event>) -> Result<serde_json::Value> {
+async fn schedule(ctx: &ListView<Event>) -> Result<Page<serde_json::Value>> {
     let mut rows = ctx
         .objects()
         .filter(Event::TRACK.eq(ctx.param("slug")?.to_owned()));
@@ -217,19 +217,15 @@ async fn program(ctx: ListView<Event>) -> Result<Response> {
     let slug = ctx.param("slug")?;
     let q = ctx.query::<&str>("q")?.unwrap_or("");
     let path = [("slug", slug)];
-    let url = |name, n: u32| ctx.url_for_query(name, &path, &[("q", q), ("page", &n.to_string())]);
-    let page = ctx.page()?;
-    let prev = (page > 1).then(|| url("program", page - 1)).transpose()?;
-    let next = page
-        .checked_add(1)
-        .filter(|_| result["has_next"] == true)
-        .map(|n| url("program", n))
-        .transpose()?;
+    let query = [("q", q)];
+    let links = ctx.page_links(&result, "program", &path, &query)?;
     ctx.template(
         "guide.html",
         serde_json::json!({
-            "slug":slug,"q":q,"items":result["items"],"number":page,"prev":prev,"next":next,
-            "action":ctx.url_for("program",&path)?, "api":url("program_json", page)?,
+            "slug":slug,"q":q,"items":result.items,"number":result.page,
+            "prev":links.prev,"next":links.next,
+            "action":ctx.url_for("program",&path)?,
+            "api":ctx.page_url(result.page, "program_json", &path, &query)?,
         }),
     )
 }

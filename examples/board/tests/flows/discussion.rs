@@ -82,6 +82,14 @@ async fn moderate(app: &Application, writer: &mut Client, editor: &mut Client) -
     let thread = "/api/articles/1/comments/";
     let html = guest.get("/articles/1/comments/").await?.expect_status(200);
     assert!(html.text()?.contains("Edited &lt;reply&gt;"));
+    let later = guest
+        .get("/articles/1/comments/?page=2")
+        .await?
+        .expect_status(200);
+    let links = later.text()?.replace("&#x2f;", "/");
+    assert!(links.contains(r#"href="/articles/1/comments/?page=1""#));
+    assert!(links.contains(r#"href="/api/articles/1/comments/?page=2""#));
+    assert!(!links.contains("page=3"));
     assert_eq!(
         guest.get(thread).await?.expect_status(200).json()?["items"][0]["body"],
         "Edited <reply>"

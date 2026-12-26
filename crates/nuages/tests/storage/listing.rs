@@ -72,16 +72,13 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     let name = "catalog.offers";
     let filter = || Offer::ENABLED.eq(true);
     RETURNED.store(0, Relaxed);
-    assert_eq!(
-        tx.resource::<Offer>(name)?.filter(filter()).count().await?,
-        4800
-    );
+    let mut offers = tx.resource::<Offer>(name)?.filter(filter());
+    assert_eq!(offers.count().await?, 4800);
     assert_eq!(RETURNED.swap(0, Relaxed), 1);
-    let via_report = tx
-        .resource::<Offer>(name)?
-        .filter(filter())
-        .page(200)
-        .await?;
+    let via_report = offers.page(200).await?;
+    assert_eq!(via_report.page, 200);
+    assert_eq!(via_report.previous_number(), Some(199));
+    assert_eq!(via_report.next_number(), Some(201));
     assert_eq!(RETURNED.swap(0, Relaxed), 21);
     assert!(matches!(
         tx.resource::<Offer>(name)?
@@ -91,10 +88,11 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         Err(Error::Forbidden)
     ));
     tx.commit().await?;
-    assert_eq!(via_report["items"][0]["title"], "prod-3982");
-    assert_eq!(via_report["items"][19]["title"], "prod-4001");
-    assert!(via_report["items"][0].get("note").is_none());
-    assert_eq!(via_report["has_next"], true);
+    assert_eq!(via_report.items[0]["title"], "prod-3982");
+    assert_eq!(via_report.items[19]["title"], "prod-4001");
+    assert!(via_report.items[0].get("note").is_none());
+    assert!(via_report.has_next);
+    let via_report = via_report.into_json();
     for query in ["q=prod", "enabled=true", "q=prod&enabled=true"] {
         let url = format!("/offers/?page=200&{query}");
         let page = client.get(&url).await?.expect_status(200).json()?;
