@@ -280,6 +280,7 @@ async fn integer_rates(tx: &mut Transaction) -> Result<()> {
         (7, Some(0), None, None),
         (7, None, None, None),
         (i64::MIN, Some(1), Some(i64::MIN), Some(0)),
+        (i64::MIN, Some(3), Some(i64::MIN / 3), Some(-2)),
         (i64::MAX, Some(3), Some(i64::MAX / 3), Some(1)),
     ];
     tx.insert_many(
@@ -317,7 +318,7 @@ async fn integer_rates(tx: &mut Transaction) -> Result<()> {
             .await?,
         2
     );
-    assert_eq!(tx.aggregate(&rows, rate.clone().count()).await?, 5);
+    assert_eq!(tx.aggregate(&rows, rate.clone().count()).await?, 6);
     let best = rows
         .project(rate.clone())
         .order_by(rate.desc())
