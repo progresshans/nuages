@@ -370,15 +370,17 @@ impl Transaction {
         values: Vec<Assignment<M>>,
     ) -> Result<u64> {
         self.require_write()?;
-        let count = self
+        let result = self
             .prepare(query)?
             .update_where(&mut self.inner, values)
-            .await?;
+            .await;
+        // A caller can catch a statement error and commit. SQLite FAIL can
+        // leave some rows changed. Only a successful zero count is a known no-op.
         #[cfg(feature = "cache")]
-        if count > 0 {
+        if !matches!(result, Ok(0)) {
             self.cache_changed::<M>();
         }
-        Ok(count)
+        result
     }
 
     pub async fn update<M: Model>(

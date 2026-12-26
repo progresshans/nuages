@@ -291,22 +291,55 @@ async fn generation_failure_aborts_the_business_write() -> Result<()> {
         &SqliteConnectOptions::new().filename(project.database_path().unwrap()),
     )
     .await?;
-    sqlx::raw_sql(
+    for sql in [
         "CREATE TRIGGER blocked BEFORE INSERT ON nuages_cache_generation
          BEGIN SELECT RAISE(ABORT, 'generation unavailable'); END;",
+        // A discarded write reports success but leaves the generation untouched.
+        "CREATE TRIGGER blocked BEFORE INSERT ON nuages_cache_generation
+         BEGIN SELECT RAISE(IGNORE); END;",
+    ] {
+        sqlx::raw_sql(sql).execute(&mut db).await?;
+        let mut tx = app.transaction().await?;
+        tx.insert(vec![Branch::NAME.set("rolled back".into())])
+            .await?;
+        assert!(tx.commit().await.is_err());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cache_branch")
+                .fetch_one(&mut db)
+                .await?,
+            0
+        );
+        sqlx::raw_sql("DROP TRIGGER blocked")
+            .execute(&mut db)
+            .await?;
+    }
+
+    // Force a statement error that leaves a changed row. Even if a caller
+    // catches that error and commits, the old shared result must expire.
+    let mut tx = app.transaction().await?;
+    tx.insert(vec![Branch::NAME.set("earlier".into())]).await?;
+    tx.commit().await?;
+    sqlx::raw_sql(
+        "CREATE TRIGGER partial AFTER UPDATE ON cache_branch
+         BEGIN SELECT RAISE(FAIL, 'interrupted after write'); END;",
     )
     .execute(&mut db)
     .await?;
     let mut tx = app.transaction().await?;
-    tx.insert(vec![Branch::NAME.set("rolled back".into())])
-        .await?;
-    assert!(tx.commit().await.is_err());
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cache_branch")
-            .fetch_one(&mut db)
-            .await?,
-        0
-    );
+    let result = tx
+        .update_where(
+            &Query::new(Filter::all()),
+            vec![Branch::NAME.set("later".into())],
+        )
+        .await;
+    assert!(result.is_err());
+    tx.commit().await?;
+    let state: (String, i64) = sqlx::query_as(
+        "SELECT name,generation FROM cache_branch CROSS JOIN nuages_cache_generation",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(state, ("later".into(), 2));
     db.close().await?;
     app.close().await;
     Ok(())
