@@ -10,6 +10,23 @@
 - 프레임워크 작업은 **이 저장소 루트**에서 [관련 검사](DELIVERY.md#변경별-검사-고르기)만 실행한다. Board 통합 테스트가 각자 임시 SQLite 파일을 준비한다. 앱의 CLI는 `DATABASE_URL`이 설정돼 있으면 해당 DB를 사용한다. 로컬 파일을 쓰려면 먼저 다른 프로젝트의 설정이 남아 있지 않은지 확인한다.
 - 별도 앱을 생성하지 않고 예제를 확인하려면 `examples/board`에서 `cargo run --locked -- migrations make`, `cargo run --locked -- migrations apply`, `cargo run --locked -- run`을 사용한다. 이때 예제 아래에 변경 이력이 생긴다. 테스트용으로만 만든 이력은 프로젝트 변경에 섞지 않는다.
 
+## 반복 개발과 여러 DB 검증의 캐시
+
+- 자주 수정하는 앱은 평소처럼 같은 작업 공간에서 `cargo test --locked -p nuages --test storage resource_reads::` 등으로 좁힌다. 개발·일반 테스트에는 증분 컴파일과 줄 번호를 남긴다.
+- `./db verify`와 `./db rehearse`는 [verify 프로필](../Cargo.toml)을 쓴다. 테스트 프로필을 상속하고 증분 컴파일과 디버그 정보 생성을 끈다. 디버그 단언, 오버플로 검사, DB·기능·테스트 선택은 유지한다. 소스 변경 후 재컴파일이 느려지고 스택의 파일·줄 정보가 줄어든다. 실패 위치가 필요하면 해당 테스트만 기본 프로필로 실행한다.
+- 같은 엔진과 기능을 함께 확인할 수 있으면 `./db verify sqlite pg mysql --queries --migrations=columns`처럼 묶는다. 새 조합마다 의존성 빌드가 달라질 수 있다. 화면 없는 빌드처럼 실제 동작이 다른 구성은 별도로 유지한다. 확인용 수동 빌드에도 같은 프로필·패키지·기능을 맞춘다. `cargo test --profile verify --locked -p nuages --test storage --features postgres,mysql resource_reads::`가 한 예다.
+- 병렬 작업은 담당자별로 전체 빌드를 만들지 않는다. 같은 작업의 공통 출력이 필요하면 절대 경로의 `CARGO_TARGET_DIR`를 통합 담당자가 지정하고 한 번 빌드한 실행 파일을 **별도 임시 DB**에서 사용한다. 소스가 다른 실행 파일을 같은 결과로 취급하지 않는다. 같은 디렉터리의 최종 바이너리는 나중 빌드로 바뀔 수 있다.
+- 개발 캐시와 별도로 검증 캐시가 생기므로 첫 빌드 비용과 기본 의존성의 중복이 있다. 대규모 기능 검증을 마쳤거나 공간이 부족하면 실행 중인 빌드와 테스트를 먼저 확인한다. 전용 프로필의 크기와 삭제 예정 범위를 보고 필요할 때만 정리한다. 프로젝트의 기본 캐시와 다른 프로젝트, Cargo의 전역 의존성 캐시를 자동 삭제하지 않는다.
+
+```sh
+du -sh "${CARGO_TARGET_DIR:-target}/verify"
+cargo clean --profile verify --dry-run
+# 보관할 실행 파일이 없고 검증을 끝낸 경우에만
+cargo clean --profile verify
+```
+
+사용자 지정 빌드 디렉터리나 공유 대상이 있다면 해당 Cargo 설정과 정리 범위도 확인한다. 디렉터리별 사용량을 따로 더하면 하드링크가 중복 집계된다. [실험 결과와 비용](DELIVERY.md#검증-프로필의-디스크-비용) · [Cargo 프로필](https://doc.rust-lang.org/cargo/reference/profiles.html#custom-profiles) · [정리 범위](https://doc.rust-lang.org/cargo/commands/cargo-clean.html)
+
 ## 서버 DB를 사용하는 앱
 
 생성한 앱은 기본적으로 `sqlite`, `html`, `images`를 켠다. PostgreSQL만 사용하는 앱은 `Cargo.toml`에서 `default = ["postgres", "html", "images"]`로 바꾼다. MySQL은 `mysql`을 선택한다. 추가 기능을 포함한 빌드는 실행할 때 URL로 한 DB를 선택한다. 예를 들어 앱 디렉터리에서 관리자가 제공한 TLS 연결을 현재 셸의 `DATABASE_URL`로 설정한 뒤 다음처럼 사용한다.

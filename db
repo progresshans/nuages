@@ -25,7 +25,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db url    pg                    개발용 DATABASE_URL 출력 (비밀번호 포함)
 ./db shell  pg                    개발 DB 콘솔
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
-./db verify pg [mysql ...]        한 번 빌드한 제품 검사로 격리 DB 비교
+./db verify pg [mysql ...]        verify 프로필로 한 번 빌드해 격리 DB 비교
            [--board] [--shop] [--migrations] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]  필요한 검사만 선택
            --migrations=keys|foreign|checks|columns|backfill|modules  해당 작업만 격리 실행
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
@@ -157,7 +157,8 @@ def build_tests(names, selected, extra_features=()):
             if not PROJECT.is_file():
                 raise SystemExit(f"먼저 ./db up {name} 을 실행하세요.")
             endpoint(name)
-    args = ["cargo", "test", "--locked", "--no-run", "--message-format=json-render-diagnostics"]
+    args = ["cargo", "test", "--profile", "verify", "--locked", "--no-run",
+            "--message-format=json-render-diagnostics"]
     features = set(extra_features)
     for package in dict.fromkeys(p for p,_,_ in selected):
         args.extend(["-p", package])
