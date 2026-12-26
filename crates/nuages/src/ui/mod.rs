@@ -61,6 +61,7 @@ pub(crate) struct Renderer {
 impl Renderer {
     #[cfg(feature = "i18n")]
     pub(crate) fn localized(mut self, catalog: crate::i18n::Catalog) -> Self {
+        labels::install(&mut self.env, catalog.clone());
         catalog.install(&mut self.env);
         self
     }

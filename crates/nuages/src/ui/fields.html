@@ -1,5 +1,6 @@
 {% for field in fields %}
 {% set name = field.name %}
+{% set label = field_label(name, field.label) %}
 {% set input_name = (field_prefix or '') ~ name %}
 {% set id = 'field-' ~ input_name %}
 {% set value = values[name] %}
@@ -11,7 +12,7 @@
 id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ field.placeholder }}"{% endif %}{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help %} aria-describedby="{{ id }}-info"{% endif %}
 {%- endset %}
 <div class="field">
-  <label for="{{ id }}">{{ field.label }}{% if not field.required and not field.conditional_required %} <small>{{ t("optional") }}</small>{% endif %}</label>
+  <label for="{{ id }}">{{ label }}{% if not field.required and not field.conditional_required %} <small>{{ t("optional") }}</small>{% endif %}</label>
   {% if field.widget == 'textarea' %}
   <textarea {{ attrs }} rows="{{ field.rows or (10 if not generic and name == 'content' else 4) }}" dir="auto">
 {{ value if value is not none else '' }}</textarea>
@@ -55,7 +56,7 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
   {% set blank = values[field.blank_name] %}
   {% set blank_issues = errors|selectattr('path')|selectattr('path.0', 'equalto', field.blank_name) if errors else [] %}
   <div class="blank-mode">
-    <label for="{{ blank_id }}"><span class="sr-only">{{ field.label }} · </span>{{ t("when_blank") }}</label>
+    <label for="{{ blank_id }}"><span class="sr-only">{{ label }} · </span>{{ t("when_blank") }}</label>
     <select id="{{ blank_id }}" name="{{ (field_prefix or '') ~ field.blank_name }}" aria-describedby="{{ blank_id }}-info"{% if blank_issues %} aria-invalid="true"{% endif %}>
       <option value="null"{% if blank == 'null' %} selected{% endif %}>{{ t("empty_value") }}</option>
       <option value="empty"{% if blank == 'empty' %} selected{% endif %}>{{ t("empty_string") }}</option>

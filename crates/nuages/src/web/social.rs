@@ -238,8 +238,12 @@ async fn apply(ctx: &Context, kind: Kind, step: SocialStep) -> Result<Response> 
                 Action::Signup => return signup(ctx, &flow, ticket).await,
                 Action::Email => {
                     input::only(&ctx.data, &["action", "ticket", "email"])?;
-                    flow.request_email(ticket, input::required(&ctx.data, "email")?)
-                        .await?;
+                    flow.request_email(
+                        ticket,
+                        input::required(&ctx.data, "email")?,
+                        ctx.link_text("verify"),
+                    )
+                    .await?;
                     if ctx.form {
                         let mut data = view(ctx, kind)?;
                         data["sent"] = true.into();

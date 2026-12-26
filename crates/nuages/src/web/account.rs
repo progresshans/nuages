@@ -219,6 +219,24 @@ async fn submit(ctx: Context, form: Form) -> Result<Response> {
     }
 }
 
+impl Context {
+    pub(super) fn link_text(&self, kind: &str) -> Option<auth::LinkText> {
+        #[cfg(feature = "i18n")]
+        {
+            let (subject, body) = self.locale().mail_copy(kind)?;
+            Some(auth::LinkText {
+                subject: subject.to_owned(),
+                body: body.to_owned(),
+            })
+        }
+        #[cfg(not(feature = "i18n"))]
+        {
+            let _ = kind;
+            None
+        }
+    }
+}
+
 async fn apply(ctx: &Context, form: Form) -> Result<Response> {
     input::only(&ctx.query, &[])?;
     let service = ctx.auth()?;
@@ -254,7 +272,13 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             };
             if email {
                 service
-                    .request_email_signup(username, required("email")?, password, confirmation)
+                    .request_email_signup_with(
+                        username,
+                        required("email")?,
+                        password,
+                        confirmation,
+                        ctx.link_text("verify"),
+                    )
                     .await?;
                 return email_requested(ctx);
             }
@@ -294,7 +318,9 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
         }
         Form::Reset => {
             input::only(fields, &[login])?;
-            service.request_reset(required(login)?).await?;
+            service
+                .request_reset_with(required(login)?, ctx.link_text("reset"))
+                .await?;
             if ctx.form {
                 login_page(ctx)
             } else {
@@ -305,7 +331,12 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             ctx.require_user()?;
             input::only(fields, &["email", "password"])?;
             service
-                .request_email_change_with(ctx.session()?, required("email")?, current_password()?)
+                .request_email_change_with(
+                    ctx.session()?,
+                    required("email")?,
+                    current_password()?,
+                    ctx.link_text("verify"),
+                )
                 .await?;
             email_requested(ctx)
         }

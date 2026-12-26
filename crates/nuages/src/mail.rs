@@ -186,7 +186,7 @@ impl Attachment {
     }
 }
 
-fn single_line(s: &str) -> bool {
+pub(crate) fn single_line(s: &str) -> bool {
     !s.trim().is_empty()
         && !s
             .chars()

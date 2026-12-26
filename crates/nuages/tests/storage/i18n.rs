@@ -150,3 +150,218 @@ fn invalid_languages_or_plural_rules_fail_before_serving() {
         ));
     }
 }
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "catalog.Book", table = "i18n_book")]
+    #[schema(fields(id, title, version))]
+    struct Book {
+        id: Key<Self>,
+        #[column(max_len = 5)]
+        title: String,
+        version: Revision,
+    }
+    impl Policy for Book {
+        fn scope(_: Option<&Actor>) -> Filter<Self> {
+            Filter::all()
+        }
+        fn can_create(actor: &Actor) -> bool {
+            actor.is_staff()
+        }
+        fn can_admin(actor: &Actor) -> bool {
+            actor.is_staff()
+        }
+    }
+    let fr = Locale::new("fr", "Français")
+        .message("save", "Enregistrer")
+        .message("new", "Nouveau livre")
+        .message("admin", "Bibliothèque")
+        .message("add", "Ajouter")
+        .message("field.title", "Titre <court>")
+        .message("error.validation_failed", "Entrée incorrecte")
+        .message("error.too_long", "Trop long <cinq>");
+    let root = tempfile::tempdir()?;
+    let project = App::new("Books")
+        .accounts(Accounts::username())
+        .locale(fr)
+        .locale(Locale::new("fr-CA", "Français canadien").message("new", "Nouvel ouvrage"))
+        .template("start.html", r#"{{ tr("save") }} · {{ t("save") }}"#)
+        .route(
+            Route::page("start", "/start/", |ctx| async move {
+                ctx.template("start.html", json!({}))
+            })
+            .public(),
+        )
+        .mount(
+            Resource::<Book>::new()
+                .pages("/books/")
+                .api("/api/books/")
+                .admin(Admin::at("/admin/books/")),
+        )
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let actor = app.auth()?.create_user("librarian", &password).await?;
+    app.auth()?.set_staff(actor.id, true).await?;
+    let mut browser = app.client();
+    browser
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"librarian","password":password}),
+        )
+        .await?
+        .expect_status(200);
+    let start = browser.get("/start/?lang=fr-CA").await?.expect_status(200);
+    assert!(start.text()?.contains("Enregistrer · Enregistrer"));
+    for (url, heading) in [
+        ("/books/new/?lang=fr-CA", "Nouvel ouvrage"),
+        ("/admin/books/add/?lang=fr", "Ajouter"),
+    ] {
+        let response = browser.get(url).await?.expect_status(200);
+        let text = response.text()?;
+        assert!(text.contains(heading) && text.contains("Enregistrer"));
+        assert!(text.contains("Titre &lt;court&gt;"));
+    }
+    assert!(
+        browser
+            .get("/admin/books/?lang=fr")
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Bibliothèque")
+    );
+    let invalid = browser
+        .post_form("/admin/books/add/?lang=fr", &[("title", "invalid")])
+        .await?
+        .expect_status(422);
+    assert!(invalid.text()?.contains("Trop long &lt;cinq&gt;"));
+    assert!(!invalid.text()?.contains("Trop long <cinq>"));
+    let api = browser
+        .post_json("/api/books/?lang=fr", json!({"title":"invalid"}))
+        .await?
+        .expect_status(422)
+        .json()?;
+    assert_eq!(api["title"], "Entrée incorrecte");
+    assert_eq!(api["errors"][0]["message"], "Trop long <cinq>");
+    assert_eq!(api["errors"][0]["path"], json!(["title"]));
+    assert_eq!(api["errors"][0]["code"], "too_long");
+    assert_eq!(api["errors"][0]["params"]["max"], 5);
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_links_and_app_mail_follow_the_request_locale() -> Result<()> {
+    let mailer = nuages::mail::Mailer::local();
+    let root = tempfile::tempdir()?;
+    let project = App::new("Contacts")
+        .api_only()
+        .locale(
+            Locale::new("fr", "Français")
+                .message("mail.verify.subject", "Vérifier votre adresse")
+                .message(
+                    "mail.verify.body",
+                    "Lien de vérification\n{link}\nUsage unique.",
+                )
+                .message("mail.reset.subject", "Mot de passe oublié")
+                .message("mail.reset.body", "Voici le lien\n{link}")
+                .message("mail.receipt.subject", "Inscription")
+                .message("mail.receipt.body", "Vous êtes inscrit."),
+        )
+        .accounts(
+            Accounts::email()
+                .signup()
+                .password_confirmation()
+                .verification_url("https://client.example.test/verify")
+                .reset_url("https://client.example.test/recover")
+                .mailer(mailer.clone()),
+        )
+        .route(
+            Route::get(
+                "preview",
+                "/preview/",
+                || json!({"type":"string"}),
+                |ctx| async move {
+                    let mail = ctx.locale().mail("receipt", "reader@example.test")?;
+                    assert_eq!(mail.subject(), "Inscription");
+                    ctx.json(mail.text())
+                },
+            )
+            .public(),
+        )
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut client = app.client();
+    assert_eq!(
+        client
+            .get("/preview/?lang=fr")
+            .await?
+            .expect_status(200)
+            .json()?,
+        "Vous êtes inscrit."
+    );
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let email = "reader@example.test";
+    client
+        .post_json(
+            "/api/auth/signup/?lang=fr",
+            json!({
+                "username":"reader","email":email,"password":password,"password_confirm":password
+            }),
+        )
+        .await?
+        .expect_status(202);
+    let mail = mailer.take().ok_or(Error::Internal)?;
+    assert_eq!(mail.subject(), "Vérifier votre adresse");
+    let secret = mail
+        .text()
+        .lines()
+        .nth(1)
+        .and_then(|line| line.strip_prefix("https://client.example.test/verify?token="))
+        .ok_or(Error::Internal)?;
+    app.auth()?.confirm_email(secret, &password).await?;
+    for (tag, subject) in [("fr", "Mot de passe oublié"), ("en", "Reset your password")] {
+        client
+            .post_json(
+                &format!("/api/auth/password/reset/?lang={tag}"),
+                json!({"email":email}),
+            )
+            .await?
+            .expect_status(204);
+        let reset = mailer.take().ok_or(Error::Internal)?;
+        assert_eq!(reset.subject(), subject);
+        assert_eq!(
+            reset
+                .text()
+                .matches("https://client.example.test/recover?token=")
+                .count(),
+            1
+        );
+    }
+    app.close().await;
+    Ok(())
+}
+
+#[test]
+fn account_copy_must_keep_the_authoritative_link_on_a_line_by_itself() {
+    for (subject, body) in [
+        ("Broken\nheader", "{link}"),
+        ("Reset", "No link"),
+        ("Reset", "{link}\n{link}"),
+        ("Reset", "other={link}"),
+    ] {
+        let invalid = Locale::new("fr", "Français")
+            .message("mail.reset.subject", subject)
+            .message("mail.reset.body", body);
+        assert!(matches!(
+            App::new("Invalid").locale(invalid).project("."),
+            Err(Error::Schema(_))
+        ));
+    }
+}

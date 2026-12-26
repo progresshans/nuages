@@ -16,6 +16,7 @@ mod templates;
 type Messages = BTreeMap<String, String>;
 
 /// One application's language. Use CLDR plural names and `{count}` for a formatted quantity.
+#[derive(Clone)]
 pub struct Locale {
     tag: &'static str,
     label: String,
@@ -99,6 +100,26 @@ impl Language {
         if let Some(msg) = &texts.error {
             return Err(Error::Schema(msg.clone()));
         }
+        // Keep the authority-issued URL on its own line, never in a
+        // translated header or appended to a different URL.
+        for kind in ["reset", "verify"] {
+            let subject = texts.messages.get(&format!("mail.{kind}.subject"));
+            let body = texts.messages.get(&format!("mail.{kind}.body"));
+            match (subject, body) {
+                (None, None) => {}
+                (Some(subject), Some(body))
+                    if crate::mail::single_line(subject)
+                        && !subject.contains("{link}")
+                        && body.matches("{link}").count() == 1
+                        && body.lines().any(|line| line.trim() == "{link}") => {}
+                _ => {
+                    return Err(Error::Schema(format!(
+                        "{} mail.{kind} requires a single-line subject and a body with one standalone {{link}}",
+                        texts.tag
+                    )));
+                }
+            }
+        }
         Ok(Self {
             numbers: DecimalFormatter::try_new(tag.clone().into(), Default::default())
                 .map_err(|_| invalid())?,
@@ -134,9 +155,10 @@ impl Catalog {
     pub(crate) fn labels(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.0.iter().map(|(&tag, l)| (tag, l.texts.label.as_str()))
     }
-    fn selected(&self, tag: &str) -> Localizer<'_> {
+    pub(crate) fn selected(&self, tag: &str) -> Localizer<'_> {
         let selected = self.0.get(tag).unwrap_or(&self.0["ko"]);
         Localizer {
+            catalog: self,
             selected,
             fallback: &self.0[if crate::web::korean(selected.texts.tag) {
                 "ko"
@@ -157,24 +179,75 @@ impl Context {
 /// A request's locale and built-in fallback. No global language state.
 #[derive(Clone, Copy)]
 pub struct Localizer<'a> {
+    catalog: &'a Catalog,
     selected: &'a Language,
     fallback: &'a Language,
 }
 
 impl<'a> Localizer<'a> {
+    // Prefer the exact locale, then registered ancestors (e.g. fr-CA →
+    // fr), then the application's Korean or English fallback.
+    fn languages(self) -> impl Iterator<Item = &'a Language> {
+        std::iter::successors(Some(self.selected.texts.tag), |tag| {
+            (*tag).rsplit_once('-').map(|(parent, _)| parent)
+        })
+        .filter(move |tag| *tag != self.fallback.texts.tag)
+        .filter_map(move |tag| self.catalog.0.get(tag))
+        .chain([self.fallback])
+    }
+
+    pub(crate) fn lookup(self, key: &str) -> Option<&'a str> {
+        self.lookup_or(key, None)
+    }
+
+    pub(crate) fn lookup_or(self, key: &str, alternate: Option<&str>) -> Option<&'a str> {
+        self.languages().find_map(|lang| {
+            let texts = &lang.texts.messages;
+            texts
+                .get(key)
+                .or_else(|| alternate.and_then(|alt| texts.get(alt)))
+                .map(String::as_str)
+        })
+    }
+
     pub fn message(self, key: &str) -> Result<&'a str> {
-        self.selected
-            .texts
-            .messages
-            .get(key)
-            .or_else(|| self.fallback.texts.messages.get(key))
-            .map(String::as_str)
+        self.lookup(key)
             .ok_or(Error::Invalid("unknown translation key"))
     }
+
+    pub(crate) fn error(self, code: &str) -> Option<&'a str> {
+        self.lookup(&format!("error.{code}"))
+    }
+
+    // Treat the subject and body as one translation. Never take a
+    // partial translation and pair it with a different language.
+    pub(crate) fn mail_copy(self, name: &str) -> Option<(&'a str, &'a str)> {
+        let subject = format!("mail.{name}.subject");
+        let body = format!("mail.{name}.body");
+        self.languages().find_map(|l| {
+            Some((
+                l.texts.messages.get(&subject)?.as_str(),
+                l.texts.messages.get(&body)?.as_str(),
+            ))
+        })
+    }
+
+    /// Build a plain-text application message using the `mail.<name>.subject`
+    /// and `mail.<name>.body` keys. Sending or enqueuing it remains explicit.
+    pub fn mail(self, name: &str, recipient: impl Into<String>) -> Result<crate::mail::Mail> {
+        if matches!(name, "verify" | "reset") {
+            return Err(Error::Invalid("reserved account message"));
+        }
+        let (subject, body) = self
+            .mail_copy(name)
+            .ok_or(Error::Invalid("unknown mail translation"))?;
+        crate::mail::Mail::new(recipient, subject, body)
+    }
+
     pub fn plural(self, key: &str, count: i64) -> Result<String> {
         // Fallback text uses the grammatical rules of its source language.
-        let (lang, messages) = [self.selected, self.fallback]
-            .into_iter()
+        let (lang, messages) = self
+            .languages()
             .find_map(|l| l.texts.plurals.get(key).map(|v| (l, v)))
             .ok_or(Error::Invalid("unknown plural key"))?;
         let form = match lang.rules.category_for(count) {
