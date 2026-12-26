@@ -26,6 +26,8 @@ nuages run
 
 기존 열의 외래키를 추가·교체·해제하려면 `nuages migrations make --dry-run --foreign-key example.Event venue_id`처럼 실제 열 이름을 지정한다. 한 파일에 한 관계만 기록하며 교체 시 이전·이후 대상 테이블을 보여 준다. [외래키 대상 교체와 중단 복구](../../docs/DATABASES.md#외래키-대상-교체)
 
+사용자 정의 데이터 변환을 앱에 등록한 뒤 `nuages migrations make --dry-run --data billing.copy_rates 1`로 적용할 이전을 선택한다. 미리보기는 DB에 연결하거나 앱의 변환 함수를 호출하지 않는다. [과거 모델과 트랜잭션 범위](../../docs/DATABASES.md#과거-모델로-데이터-옮기기)
+
 `manage rights`는 `Policy::STAFF_PERMISSIONS`를 켜고 전역 관리자에 등록한 모델에 사용한다. [Supply 예제](../../examples/supply/README.md#여러-직원에게-다른-역할-맡기기)에서는 가입한 계정에 `nuages manage staff clerk`로 직원 자격을 주고 `nuages manage rights clerk supply.Product view`로 재고 조회 권한을 부여한다. [개인 서재](../../examples/books/README.md#5-담당자-화면을-선택한-경우)는 등록자와 담당자에 따라 접근이 달라져 별도의 `library.manage` 권한을 사용한다. [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
 
 ## 앱 명령

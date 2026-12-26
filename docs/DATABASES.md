@@ -245,6 +245,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations make --rename <앱.모델> <이전> <이후>` | 기존 제약을 유지할 열의 이름 변경을 명시한다. 여러 열에 반복할 수 있다. `--dry-run`과 함께 쓰면 파일을 만들지 않는다. |
 | `nuages migrations make --rename-model <이전.모델> <새.모델>` | [모델 또는 테이블 이름 변경](#모델과-테이블-이름-변경) 한 건을 명시한다. 등록 이름이 같으면 두 번 쓴다. |
 | `nuages migrations make --foreign-key <앱.모델> <실제 열>` | 기존 열의 외래키를 추가·교체·해제한다. 한 번에 한 관계를 지정한다. `--dry-run`으로 교체 전후 대상 테이블을 확인한다. |
+| `nuages migrations make --data <이름> <버전>` | [등록된 데이터 이전](#과거-모델로-데이터-옮기기) 한 건을 별도 파일로 기록한다. `--dry-run`은 함수를 실행하지 않는다. |
 | `nuages migrations merge <다른-이력-디렉터리> [--write]` | [독립 추가 변경](#분기한-추가-이력-병합)을 미리 본다. `--write`를 붙이면 현재 이력 뒤에 누락분을 기록한다. |
 | `nuages migrations plan` | 선택한 DB에 남은 SQL, 잠금과 복구 조건을 보여 준다. MySQL에서 중단된 단계의 완료를 확인하면 해당 SQL을 제외한다. |
 | `nuages migrations apply` | 같은 DB의 동시 적용을 직렬화하고, 이력과 실제 구조를 확인한 뒤 남은 작업을 적용한다. 모두 적용된 상태에서 다시 실행하면 적용 건수는 0이다. |
@@ -252,7 +253,7 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations plan --reverse` | 마지막으로 적용한 파일 하나의 역연산과 중복 가능성을 검토한다. 역연산이 없으면 중단한다. |
 | `nuages migrations revert` | 마지막으로 적용한 가역 파일 하나를 되돌리고 이전 구조를 확인한다. 파일은 보존하고 DB에서는 다시 `pending`으로 표시한다. |
 
-SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태를 확인한다. 최초 파일 DB는 `apply`로 준비한다. 서버 DB는 접속할 DB와 DDL 권한이 있는 계정이 필요하다. 서버 시작이나 요청 처리 중에는 마이그레이션을 자동 적용하지 않는다. 중요한 데이터가 있으면 적용 전에 복원 가능한 백업을 준비한다. 역적용은 [가역으로 기록한 인덱스·고유 제약·검사식 변경](#p8-기존-테이블-변경)에 한해 명시적으로 실행한다.
+SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태를 확인한다. 최초 파일 DB는 `apply`로 준비한다. 서버 DB는 접속할 DB와 DDL 권한이 있는 계정이 필요하다. 서버 시작이나 요청 처리 중에는 마이그레이션을 자동 적용하지 않는다. 중요한 데이터가 있으면 적용 전에 복원 가능한 백업을 준비한다. 역적용은 [가역으로 기록한 인덱스·고유 제약·검사식 변경](#p8-기존-테이블-변경)과 역방향 함수를 등록한 데이터 이전에서만 명시적으로 실행한다.
 
 ### 선언과 이력의 차이만 확인하기
 
@@ -404,11 +405,61 @@ project.migrations().make_with(&[
 
 ### 파일과 적용 기록
 
-[이력 파일](../crates/nuages/src/data/migration/mod.rs)은 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. 새 테이블·모듈과 선택 열 추가는 v2, 이름·값·단위·NULL 허용·기본값·참조의 명시적 변경은 v3, 기존 모델의 인덱스·고유 제약 변경은 v4, 모델 검사식 변경은 v5로 기록한다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 모든 형식에서 저장 상태와 명시한 지시로 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
+[이력 파일](../crates/nuages/src/data/migration/mod.rs)은 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. 새 테이블·모듈과 선택 열 추가는 v2, 이름·값·단위·NULL 허용·기본값·참조의 명시적 변경은 v3, 기존 모델의 인덱스·고유 제약 변경은 v4, 모델 검사식 변경은 v5, 모델·테이블 이름 변경은 v6, 등록한 사용자 정의 데이터 이전은 v7로 기록한다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 모든 형식에서 저장 상태와 명시한 지시로 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
 
 각 DB의 `nuages_migrations`에는 번호·파일 지문·상태·완료한 단계 수·적용 시각을 기록한다. 서버 DB에서는 대상별 실행 SQL과 실제 카탈로그의 지문도 보관한다. 이력 검사에는 열·기본값·인덱스·제약 등 저장 동작을 바꾸는 정의를 포함한다. 행 수나 현재 시퀀스 값은 기록 지문에 포함하지 않는다.
 
 적용된 파일의 지문이 다르면 버전 관리에서 원본을 복원한다. 같은 선행 상태에서 여러 사람이 변경했을 때도 이미 적용한 파일은 보존한다. 미적용 변경은 선언을 합친 뒤 순서와 의존성을 다시 확인한다. 같은 번호의 파일을 자동으로 덮어쓰지 않는다.
+
+### 과거 모델로 데이터 옮기기
+
+모델 두 개에 걸친 계산이나 앱에 고유한 변환은 [`DataMigration`](../crates/nuages/src/data/migration/data_step.rs)으로 등록한다. 출발 열과 대상 테이블이 함께 존재하는 시점에 저장 정의 파일을 먼저 만든다. 기존 복사·채우기처럼 선언만으로 실행할 수 있는 변경은 그 연산을 그대로 사용한다.
+
+```rust
+use nuages::prelude::*;
+
+async fn copy_rates(mut db: Historical<'_>) -> Result<()> {
+    let mut after = None;
+    loop {
+        let lines = db.page("billing.Line", after, 100).await?;
+        if lines.is_empty() { break; }
+        for line in lines {
+            after = Some(line.id());
+            let product = line.reference("item_id")?.ok_or(Error::Storage)?;
+            let item = db.get("billing.Item", product).await?;
+            let rate = item.integer("price")?.ok_or(Error::Storage)?;
+            let units = line.integer("quantity")?.ok_or(Error::Storage)?;
+            let amount = rate.checked_mul(units).ok_or(Error::Constraint)?;
+            db.update("billing.Line", line.id(), &[("total", HistoricalValue::Integer(amount))]).await?;
+        }
+    }
+    Ok(())
+}
+
+fn register(app: App) -> App {
+    app.data_migration(DataMigration::new(
+        "billing.copy_rates", 1, &["billing.Line", "billing.Item"],
+        |db| Box::pin(copy_rates(db)),
+    ))
+}
+```
+
+이 예는 기존 가격이 고정돼 있고 `total`은 아직 사용하지 않는다는 전제에서 실행한다. 이미 쓰는 데이터는 원본과 대상의 일치 조건부터 확인한다. [계산과 역변환 예제](../crates/nuages/src/data/migration/data_step_tests.rs)는 다른 작성자가 결과를 바꿨다면 역적용을 거부한다.
+
+```sh
+nuages migrations make
+nuages migrations make --dry-run --data billing.copy_rates 1
+nuages migrations make --data billing.copy_rates 1
+nuages migrations check
+nuages migrations plan
+```
+
+- 등록만으로 파일을 만들거나 데이터를 바꾸지 않는다. Rust에서는 `migrations.preview_data("billing.copy_rates", 1)?`와 `make_data`를 쓴다. 같은 이름·버전이 이미 기록됐다면 새 파일을 만들지 않는다. 분기한 이력에 이 변환이 있으면 자동으로 섞지 않는다.
+- 이름은 영문자·숫자·마침표·밑줄·하이픈으로 구성하며 하이픈으로 시작하지 않는다. 양의 정수 버전과 접근할 모델 목록을 지정한다. `source(include_str!("copy_rates_v1.rs"))`를 추가하면 해당 소스의 지문만 기록해 이후 변경을 검사한다. 외부 헬퍼나 의존성까지 추적하지 않으므로 각 버전의 코드는 별도로 보존한다. 버전이나 접근 모델, 지문, 역방향 지원이 이력과 다르면 실행 전에 거부한다.
+- [`Historical`](../crates/nuages/src/data/migration/historical.rs)은 이력 시점의 등록 이름과 물리 열 이름을 사용한다. `field`로 타입과 제약을, `related_model`로 참조 대상을 확인한다. `page`는 키 순서로 읽는다. `find`는 일치하는 행이 없으면 `None`, 중복이면 오류다. `insert`는 정수 또는 UUID 키를 발급하고 `update`는 지정한 행의 열만 바꾼다. 기본 키·버전 카운터는 재지정할 수 없다.
+- 운영자가 실행하는 신뢰된 코드다. 요청 권한, 조직 필터, 모델 저장 훅과 일반 CRUD 감사가 적용되지 않는다. 조직별 입력 조건은 이전 코드에서 직접 확인한다. 계정 같은 모듈 테이블은 이 경로로 열지 않는다. 외부 발송이나 다른 DB 쓰기를 섞지 말고 실패를 호출자에게 반환한다.
+- 백업 후 관련 작성자와 워커를 멈추고 `migrations apply`를 실행한다. 한 데이터 파일의 변경과 완료 기록은 같은 트랜잭션에서 확정한다. 실패하면 입력을 복구하고 `status`와 `plan`을 확인한 다음 같은 이력으로 재시도한다. MySQL에서 앞서 완료한 DDL은 남는다. `page` 크기는 읽는 행 수만 나누며 별도 커밋 지점이 아니다. 장기 온라인 복사에는 [구간별 이전](#온라인-구간별-복사와-대사)을 검토한다.
+- 역방향 함수가 있으면 `.reverse(|db| Box::pin(restore(db)))`로 같은 버전에 등록한다. 기본값은 역적용 불가다. 마지막 파일의 복원 조건을 확인한 다음 `migrations plan --reverse`, `migrations revert`를 사용한다. 역방향 함수가 실패하면 적용 상태도 유지한다. 빈 설치에서도 모든 파일이 재생되므로 예전 등록과 빈 입력 처리를 유지한다.
 
 ### 작업 모듈의 저장 버전
 
@@ -672,7 +723,7 @@ nuages migrations plan
 
 - 같은 방향으로 바꾼 동일한 선언은 중복 기록하지 않는다. 열의 `unique`와 모델 단위 `unique(field)`는 생성·복원 방식이 달라 별개로 취급한다.
 - 같은 열에 서로 다른 규칙을 적용하거나 로컬에서 여러 단계에 걸쳐 같은 열의 제약을 교체했으면 충돌한 열과 파일을 확인한다. 적용된 순서를 유지하고 합의한 최종 규칙을 별도 이력으로 작성한다.
-- 외부에 여러 단계의 제약 변경, 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환 또는 v6 이름 변경이 있으면 자동으로 하나의 이력에 섞지 않는다. 각 단계의 값·참조 의존성을 확인해 순서대로 다시 기록한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
+- 외부에 여러 단계의 제약 변경, 로컬의 새 SQL 모듈, 어느 쪽이든 v3 변환, v6 이름 변경 또는 v7 데이터 이전이 있으면 자동으로 하나의 이력에 섞지 않는다. 각 단계의 값·참조 의존성을 확인해 순서대로 다시 기록한다. [충돌·기존 데이터·역적용 검사](../crates/nuages/src/data/migration/merge/tests/constraints.rs)
 
 #### 남은 전환 범위
 
@@ -681,7 +732,7 @@ nuages migrations plan
 | 추가할 동작 | 계획에서 확인할 위험 | 완료 판단 |
 | --- | --- | --- |
 | 단위 환산·길이 축소·기본 키 교체 | 반올림, 허용 범위 변경, 참조·업무 번호 손실 | 원래 값과 변환 결과를 대사하는 명시적 계획이 필요하다. |
-| 사용자 정의 데이터 이전 | 외부 데이터·여러 행·업무 규칙과 동시 쓰기 | 고정한 복사·합계·곱 이외의 연산은 별도의 재시도·대사 기준이 필요하다. |
+| 장기 온라인 데이터 이전 | 외부 데이터·업무 규칙과 동시 쓰기 | 한 트랜잭션을 넘는 사용자 정의 작업에는 중단 위치와 대사 기준이 필요하다. |
 | 두 DB에 별도로 적용된 분기 | 공통 지문 이후 서로 다른 데이터와 외부 작업 | 이력 파일 병합만으로 복구할 수 없다. 별도 DB와 데이터 대사, [백업과 복귀 시점](OPERATIONS.md#백업과-복원)을 정한다. |
 
 데이터를 잃을 수 있는 열 삭제·축소·키 교체는 자동 추론하지 않는다. 계획에는 엔진별 SQL, 테이블 재작성·잠금, 호환 배포 구간, 검증과 취소·복구 방법을 표시한다. SQLite 외부 뷰·트리거를 보존할 수 없으면 작업 전에 거부한다. PostgreSQL의 트랜잭션 밖 연산과 MySQL의 암묵적 커밋은 재개 단위를 구분한다.
