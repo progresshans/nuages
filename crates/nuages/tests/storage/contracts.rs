@@ -650,10 +650,7 @@ async fn data_named_like_controls_cannot_change_links_or_disclose_admin_cells() 
         "locked|/replace/|-|/issues/1/|-|0|-|/issues/1/|-|-"
     );
     let desk = staff.get("/staff/books/").await?.expect_status(200);
-    assert_eq!(
-        normalized(desk.text()?),
-        "locked|-|1|/staff/books/1/|-|-|1"
-    );
+    assert_eq!(normalized(desk.text()?), "locked|-|1|/staff/books/1/|-|-|1");
     for path in ["/books/", "/books/1/"] {
         let page = guest.get(path).await?.expect_status(200);
         let html = normalized(page.text()?);

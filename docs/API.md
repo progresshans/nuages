@@ -56,6 +56,8 @@ pub fn app() -> App {
     #[cfg(feature = "html")]
     let posts = posts.pages("/articles/").article_layout().admin(
         Admin::at("/admin/articles/")
+            .group("Board")
+            .history_with_names()
             .column(Article::TITLE)
             .column(Article::AUTHOR)
             .column(Article::PUBLISHED)
@@ -72,15 +74,17 @@ pub fn app() -> App {
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");
 
-    App::new("Board")
-        .accounts(
-            Accounts::username()
-                .signup()
-                .password_confirmation()
-                .local_mailbox(),
-        )
-        .mount(posts)
-        .mount(cards)
+    let app = App::new("Board");
+    #[cfg(feature = "html")]
+    let app = app.admin_site("/admin/");
+    app.accounts(
+        Accounts::username()
+            .signup()
+            .password_confirmation()
+            .local_mailbox(),
+    )
+    .mount(posts)
+    .mount(cards)
 }
 ```
 
@@ -266,6 +270,39 @@ pub struct Article {
 
 ## 4. 권한
 
+### 직원 전용 CRUD로 시작하기
+
+```rust
+use nuages::prelude::*;
+
+#[derive(Model)]
+#[model(name = "library.Book", table = "library_book")]
+#[schema(fields(id, title, version))]
+struct Book {
+    id: Key<Self>,
+    title: String,
+    version: Revision,
+}
+
+impl Policy for Book {
+    const STAFF_PERMISSIONS: bool = true;
+}
+
+fn app() -> App {
+    App::new("Library")
+        .accounts(Accounts::username())
+        .admin_site("/admin/")
+        .mount(Resource::<Book>::new()
+            .admin(Admin::at("/admin/books/").label("도서"))
+            .api("/api/books/"))
+}
+```
+
+`.api(...)`는 JSON이 필요할 때만 붙인다. 모델을 등록한 것만으로는 직원에게 권한이 생기지 않는다. 기존 계정을 직원으로 등록하고 [직원별 권한](SECURITY.md#직원별-권한을-지정하는-방법)에서 맡길 작업을 선택한다. [도서 사례](../crates/nuages/tests/storage/admin/staff.rs)는 조회·추가·수정·삭제 담당자가 같은 모델의 서로 다른 동작을 수행한다. 작업별 권한을 직접 확인하려면 `actor.can_model::<Book>(Permission::Change)`를 사용한다.
+
+### 공개 게시판의 업무 규칙
+
+
 ```rust
 pub const PUBLISH: Action = Action::named("board.publish");
 
@@ -303,6 +340,10 @@ impl Policy for Article {
             fields.hide(Self::REVIEW_NOTE);
         }
         fields
+    }
+
+    fn can_view_history(&self, user: &Actor) -> bool {
+        Self::can_admin(user)
     }
 
     fn can_admin(user: &Actor) -> bool {
