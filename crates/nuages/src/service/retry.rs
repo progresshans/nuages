@@ -58,9 +58,13 @@ impl Retry {
             let mut owner = begin().await?;
             let conn = transaction(&mut owner).connection_mut();
             let token = conn.transaction_token()?;
+            // Work can include a whole checkout, with nested savepoints and
+            // driver futures. Keep a single copy out of the enclosing retry
+            // and deadline futures, including when multiple attempts race.
+            let attempt = Box::pin(work(&mut owner));
             let result = match &self.deadline {
-                Some(limit) => limit.wait(work(&mut owner)).await?,
-                None => work(&mut owner).await,
+                Some(limit) => limit.wait(attempt).await?,
+                None => attempt.await,
             };
             let conn = transaction(&mut owner).connection_mut();
             conn.check_deadline()?;
