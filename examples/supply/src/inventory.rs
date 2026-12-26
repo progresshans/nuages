@@ -113,7 +113,12 @@ pub(super) fn catalog() -> Resource<Product> {
                 .version("v2"),
         )
         .search(Product::NAME)
+        .search(Product::SKU)
+        .filter_by(Product::SKU)
+        .sortable(Product::NAME)
+        .sortable(Product::SKU)
         .order_by(Product::NAME.asc())
+        .order_by(Product::SKU.asc())
 }
 
 pub(super) fn low_stock() -> Filter<Product> {
@@ -132,6 +137,11 @@ pub(super) fn stock() -> Resource<Product> {
         })
         .api("/api/inventory/")
         .search(Product::NAME)
+        .search(Product::SKU)
+        .filter_by(Product::ON_HAND)
+        .filter_by_as(Product::REORDER_AT, "threshold")
+        .sortable(Product::ON_HAND)
+        .sortable(Product::REORDER_AT)
         .order_by(Product::ID.asc())
         .admin(
             Admin::at("/admin/inventory/")
@@ -142,8 +152,6 @@ pub(super) fn stock() -> Resource<Product> {
                 .column(Product::SKU)
                 .column(Product::ON_HAND)
                 .column(Product::REORDER_AT)
-                .search(Product::NAME)
-                .search(Product::SKU)
                 .sortable(Product::ON_HAND)
                 .list_edit(Product::ON_HAND),
         )

@@ -326,10 +326,8 @@ pub struct Resource<M, Site = ()> {
     pages: Option<String>,
     api: Option<String>,
     admin: Option<Admin<M>>,
-    search: Option<&'static Field>,
-    flag: Option<&'static Field>,
-    flag_key: Option<&'static str>,
-    order: Option<Order<M>>,
+    listing: listing::Settings,
+    order: Vec<Order<M>>,
     size: u32,
     transitions: Vec<Operation<M>>,
     notify: Vec<Action>,
@@ -365,10 +363,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             pages: None,
             api: None,
             admin: None,
-            search: None,
-            flag: None,
-            flag_key: None,
-            order: None,
+            listing: listing::Settings::default(),
+            order: Vec::new(),
             size: 20,
             transitions: vec![],
             notify: vec![],
@@ -413,23 +409,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.admin = Some(admin);
         self
     }
-    pub fn search(mut self, text: Column<M, String>) -> Self {
-        self.search = Some(text.field());
-        self
-    }
-    pub fn filter_by(mut self, flag: Column<M, bool>) -> Self {
-        self.flag = Some(flag.field());
-        self.flag_key = None;
-        self
-    }
-    /// Override just the query key, leaving the JSON and form fields intact.
-    pub fn filter_by_as(mut self, flag: Column<M, bool>, key: &'static str) -> Self {
-        self.flag = Some(flag.field());
-        self.flag_key = Some(key);
-        self
-    }
+    /// Append a term to the default list ordering. Unless explicitly ordered,
+    /// the primary key breaks ties ascending. No terms means descending key.
     pub fn order_by(mut self, order: Order<M>) -> Self {
-        self.order = Some(order);
+        self.order.push(order);
         self
     }
     /// Register an authenticated JSON list view on this resource. The schema,
@@ -546,17 +529,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     fn query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
-        self.ordered_query(actor, self.order)
-    }
-
-    fn ordered_query(&self, actor: Option<&Actor>, order: Option<Order<M>>) -> Result<Query<M>> {
-        let order = order.unwrap_or(Order::new(M::field("id")?, true)?);
-        if !M::fields(actor).permits(order.field()) {
-            return Err(Error::Forbidden);
-        }
-        Query::new(self.visibility(actor))
-            .order_by(order)
-            .for_organization(actor.and_then(Actor::selected_organization))
+        self.query_with_order(actor, &[])
     }
 
     fn validate(&self, embedded: bool) -> Result<()> {
@@ -574,16 +547,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             return Err(fail("invalid resource name"));
         }
-        if self.order.is_some_and(|o| o.field().kind == Kind::Document) {
-            return Err(fail("cannot order a resource by a JSON document"));
-        }
         self.validate_schema()?;
+        self.validate_order()?;
         self.writers.validate(self.name, self.read_only)?;
         self.validate_presentation()?;
         self.validate_admin_pages()?;
-        if self.pages.is_some() || self.api.is_some() {
-            self.validate_list_keys(false)?;
-        }
+        self.validate_listing()?;
         if let Some(admin) = &self.admin {
             if admin.label.is_some_and(|s| s.trim().is_empty()) {
                 return Err(fail("admin labels need visible text"));
@@ -594,7 +563,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !self.admin_writable() && (!admin.actions.is_empty() || !admin.bulk.is_empty()) {
                 return Err(fail("read-only admin cannot declare actions"));
             }
-            self.validate_listing(admin)?;
             self.validate_list_edit(admin)?;
             if !admin.bulk.is_empty() && Self::revision().is_none() {
                 return Err(fail("bulk changes require a revision"));
@@ -615,9 +583,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 || self.pages.is_some()
                 || self.api.is_some()
                 || !self.views.is_empty()
-                || self.search.is_some()
-                || self.flag.is_some()
-                || self.order.is_some()
+                || !self.listing.is_empty()
+                || !self.order.is_empty()
             {
                 return Err(fail(
                     "nested reads require an explicit schema and no routes or list settings",
@@ -682,14 +649,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(fail("only public account fields may be projected"));
             }
         }
-        for f in self
-            .search
-            .iter()
-            .chain(self.flag.iter())
-            .copied()
-            .chain(self.order.iter().map(|o| o.field()))
-            .chain(self.admin.iter().flat_map(|a| a.columns.iter().copied()))
-        {
+        for &f in self.admin.iter().flat_map(|a| &a.columns) {
             if !self.readable(f) || M::field(f.name)? != f {
                 return Err(fail(&format!("{} is not a readable column", f.name)));
             }

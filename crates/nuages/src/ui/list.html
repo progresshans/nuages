@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% set section = "list" %}
-{% set filtered = q or filter_value is boolean or filter_value in ['true', 'false'] %}
+{% set filtered = listing.active if listing else (q or filter_value is boolean or filter_value in ['true', 'false']) %}
 {% block title %}{{ heading or t("latest") }}{% endblock %}
 {% block main %}
 <div class="page-head">
   <h1>{{ heading or t("latest") }}</h1>
-  {% if urls.list %}{{ ui.search(urls.list) }}{% endif %}
+  {% if urls.list and not listing %}{{ ui.search(urls.list) }}{% endif %}
 </div>
-{% if filtered %}<a class="clear" href="{{ urls.list|local_url }}">{{ t("clear") }}</a>{% endif %}
+{% if listing %}
+{% include "list_filters.html" %}
+{% elif filtered %}<a class="clear" href="{{ urls.list|local_url }}">{{ t("clear") }}</a>{% endif %}
 {% for row in records %}
 {% set item = row.record %}
 <article class="entry">

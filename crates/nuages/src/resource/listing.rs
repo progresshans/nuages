@@ -3,7 +3,7 @@
 use super::{
     Admin, Column, Context, Field, FieldAccess, Filter, Kind, Model, Order, Policy, Query, Resource,
 };
-use crate::{Error, Result, data::Ordered, input};
+use crate::{Error, Result, auth::Actor, data::Ordered, input};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +17,47 @@ pub(super) struct Settings {
     sortable: Fields,
 }
 
+impl Settings {
+    pub(super) fn is_empty(&self) -> bool {
+        self.search.is_empty() && self.filters.is_empty() && self.sortable.is_empty()
+    }
+
+    fn add_filter(&mut self, field: &'static Field, key: Option<&'static str>) {
+        self.filters.push(field);
+        if let Some(key) = key {
+            self.filter_keys.insert(field.name, key);
+        }
+    }
+}
+
+impl<M, Site> Resource<M, Site> {
+    /// Add a text column to `q`. Any visible match qualifies, including
+    /// matches in optional text columns.
+    pub fn search(mut self, text: Column<M, impl Ordered<Bound = String>>) -> Self {
+        self.listing.search.push(text.field());
+        self
+    }
+
+    /// Add an exact-match list filter under the public column name.
+    /// All supplied filters must match.
+    pub fn filter_by<T>(mut self, column: Column<M, T>) -> Self {
+        self.listing.add_filter(column.field(), None);
+        self
+    }
+
+    /// Use a different query key without changing JSON or form field names.
+    pub fn filter_by_as<T>(mut self, column: Column<M, T>, key: &'static str) -> Self {
+        self.listing.add_filter(column.field(), Some(key));
+        self
+    }
+
+    /// Allow `sort=name` or `sort=-name` to replace the list's default order.
+    pub fn sortable<T>(mut self, column: Column<M, T>) -> Self {
+        self.listing.sortable.push(column.field());
+        self
+    }
+}
+
 impl<M> Admin<M> {
     /// Search the listed text columns with one literal substring, matching
     /// any readable value. The first declaration replaces the resource default.
@@ -25,20 +66,19 @@ impl<M> Admin<M> {
         self
     }
     /// Add an equality filter using the field's public name. The first
-    /// declaration replaces the resource's default boolean filter.
+    /// declaration replaces the resource's default filters.
     pub fn filter<T>(mut self, column: Column<M, T>) -> Self {
-        self.listing.filters.push(column.field());
+        self.listing.add_filter(column.field(), None);
         self
     }
     /// Add an equality filter using a query key independent of the column's
     /// name, label or JSON representation.
     pub fn filter_as<T>(mut self, column: Column<M, T>, key: &'static str) -> Self {
-        let field = column.field();
-        self.listing.filters.push(field);
-        self.listing.filter_keys.insert(field.name, key);
+        self.listing.add_filter(column.field(), Some(key));
         self
     }
-    /// Allow `sort=name` or `sort=-name` on the admin list only.
+    /// Set the admin list's own sortable columns instead of inheriting
+    /// the resource's set.
     pub fn sortable<T>(mut self, column: Column<M, T>) -> Self {
         self.listing.sortable.push(column.field());
         self
@@ -103,8 +143,14 @@ impl Inputs<'_> {
     }
 }
 
-fn has_blank_option(field: &Field) -> bool {
-    field.kind == Kind::Text || field.nullable && field.kind != Kind::Bool
+fn blank_options(field: &Field) -> &'static [&'static str] {
+    match (field.kind, field.nullable) {
+        (Kind::Bool, _) => &[],
+        (Kind::Text, true) => &["null", "empty"],
+        (Kind::Text, false) => &["empty"],
+        (_, true) => &["null"],
+        _ => &[],
+    }
 }
 
 fn filter_value(
@@ -115,7 +161,7 @@ fn filter_value(
     value: &str,
 ) -> Result<Option<Value>> {
     let invalid = || Error::Invalid("list filter");
-    if blank && !has_blank_option(field) {
+    if blank && blank_options(field).is_empty() {
         return Err(invalid());
     }
     if value.is_empty() {
@@ -125,11 +171,14 @@ fn filter_value(
         if values.get(name).is_some_and(|v| v != "") {
             return Err(invalid());
         }
-        return match value {
-            "null" if field.nullable => Ok(Some(Value::Null)),
-            "empty" if field.kind == Kind::Text => Ok(Some(json!(""))),
-            _ => Err(invalid()),
-        };
+        if !blank_options(field).contains(&value) {
+            return Err(invalid());
+        }
+        return Ok(Some(if value == "null" {
+            Value::Null
+        } else {
+            json!("")
+        }));
     }
     Ok(Some(match field.kind {
         Kind::Bool => match value {
@@ -146,17 +195,25 @@ fn filter_value(
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn controls(&self, admin: bool) -> Controls<'_> {
         let custom = self.admin.as_ref().filter(|_| admin).map(|a| &a.listing);
+        let search = custom
+            .filter(|c| !c.search.is_empty())
+            .map_or(&self.listing.search, |c| &c.search);
+        let filters = custom
+            .filter(|c| !c.filters.is_empty())
+            .map_or(&self.listing.filters, |c| &c.filters);
+        let sortable = custom
+            .filter(|c| !c.sortable.is_empty())
+            .map_or(&self.listing.sortable, |c| &c.sortable);
         Controls {
-            search: custom
-                .filter(|c| !c.search.is_empty())
-                .map_or(self.search.as_slice(), |c| &c.search),
-            filters: custom
-                .filter(|c| !c.filters.is_empty())
-                .map_or(self.flag.as_slice(), |c| &c.filters),
-            sortable: custom.map(|c| c.sortable.as_slice()).unwrap_or_default(),
-            custom: custom.is_some_and(|c| {
-                !c.search.is_empty() || !c.filters.is_empty() || !c.sortable.is_empty()
-            }),
+            search,
+            filters,
+            sortable,
+            // Keep the compact search and yes/no form for existing sites.
+            custom: custom.is_some_and(|c| !c.is_empty())
+                || search.len() > 1
+                || filters.len() > 1
+                || filters.iter().any(|f| f.kind != Kind::Bool || f.nullable)
+                || !sortable.is_empty(),
         }
     }
 
@@ -165,12 +222,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             Some(a) if admin && !a.listing.filters.is_empty() => {
                 a.listing.filter_keys.get(field.name).copied()
             }
-            _ => self.flag_key,
+            _ => self.listing.filter_keys.get(field.name).copied(),
         };
         key.unwrap_or_else(|| self.rules.name(field))
     }
 
-    pub(super) fn validate_list_keys(&self, admin: bool) -> Result<()> {
+    pub(super) fn list_parameters(&self) -> Vec<Value> {
+        let controls = self.controls(false);
+        crate::spec::list_parameters(
+            !controls.search.is_empty(),
+            controls
+                .filters
+                .iter()
+                .map(|&f| (self.filter_key(f, false), f, blank_options(f))),
+            controls.sortable.iter().map(|&f| self.rules.name(f)),
+        )
+    }
+
+    fn validate_list_keys(&self, admin: bool) -> Result<()> {
         let controls = self.controls(admin);
         let mut keys = BTreeSet::from(["page", "lang"]);
         if !controls.search.is_empty() {
@@ -199,8 +268,27 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
-    pub(super) fn validate_listing(&self, admin: &Admin<M>) -> Result<()> {
-        let settings = &admin.listing;
+    pub(super) fn validate_listing(&self) -> Result<()> {
+        if self.pages.is_some() || self.api.is_some() {
+            self.validate_list_keys(false)?;
+        }
+        if let Some(admin) = &self.admin {
+            self.validate_list_keys(true)?;
+            self.validate_controls(&admin.listing)?;
+        }
+        self.validate_controls(&self.listing)
+    }
+
+    fn list_scalar(&self, field: &Field) -> bool {
+        self.readable(field)
+            && M::field(field.name).is_ok_and(|f| f == field)
+            && field.kind != Kind::Document
+            && !self.is_nested(field)
+            && !self.has_picker(field)
+            && (field.related.is_empty() || field.related.contains(&"id"))
+    }
+
+    fn validate_controls(&self, settings: &Settings) -> Result<()> {
         let invalid = |field: &Field, why: &str| {
             Error::Schema(format!("{}.{}: {why}", self.name, field.name))
         };
@@ -208,19 +296,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let mut seen = BTreeSet::new();
             for &field in fields {
                 if !seen.insert(field.name) {
-                    return Err(invalid(field, "duplicate admin list control"));
+                    return Err(invalid(field, "duplicate list control"));
                 }
-                if !self.readable(field)
-                    || M::field(field.name)? != field
-                    || field.kind == Kind::Document
-                    || self.is_nested(field)
-                    || self.has_picker(field)
-                    || !field.related.is_empty() && !field.related.contains(&"id")
-                {
-                    return Err(invalid(
-                        field,
-                        "admin list controls require a readable scalar",
-                    ));
+                if !self.list_scalar(field) {
+                    return Err(invalid(field, "list controls require a readable scalar"));
                 }
             }
         }
@@ -229,13 +308,82 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(invalid(field, "search requires text"));
             }
         }
-        self.validate_list_keys(true)?;
         for &field in &settings.sortable {
             if self.rules.name(field).starts_with('-') {
-                return Err(invalid(field, "ambiguous admin sort name"));
+                return Err(invalid(field, "ambiguous sort name"));
             }
         }
         Ok(())
+    }
+
+    // A repeated term never breaks a tie. No term after a unique primary
+    // key can affect the ordering either. Diagnose both at the declaration.
+    fn ineffective_order(order: &[Order<M>]) -> Option<&'static Field> {
+        for (i, column) in order.iter().enumerate() {
+            if order[..i].iter().any(|previous| {
+                previous.field().kind.is_key() || previous.field().name == column.field().name
+            }) {
+                return Some(column.field());
+            }
+        }
+        None
+    }
+
+    pub(super) fn validate_order(&self) -> Result<()> {
+        if let Some(field) = Self::ineffective_order(&self.order) {
+            return Err(Error::Schema(format!(
+                "{}.{}: duplicate order column or term after primary key",
+                self.name, field.name
+            )));
+        }
+        for term in &self.order {
+            if !self.list_scalar(term.field()) {
+                return Err(Error::Schema(format!(
+                    "{}.{}: list ordering requires a readable scalar",
+                    self.name,
+                    term.field().name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// A caller's selection replaces the registered defaults. As with filters,
+    /// callers must include selected columns in the per-row visibility check.
+    pub(super) fn query_with_order(
+        &self,
+        actor: Option<&Actor>,
+        order: &[Order<M>],
+    ) -> Result<Query<M>> {
+        let order = if order.is_empty() {
+            &self.order[..]
+        } else {
+            if Self::ineffective_order(order).is_some() {
+                return Err(Error::Invalid(
+                    "duplicate order column or term after primary key",
+                ));
+            }
+            if !order.iter().all(|term| self.list_scalar(term.field())) {
+                return Err(Error::Forbidden);
+            }
+            order
+        };
+        let default;
+        let order = if order.is_empty() {
+            default = Order::new(M::field("id")?, true)?;
+            std::slice::from_ref(&default)
+        } else {
+            order
+        };
+        let access = M::fields(actor);
+        let mut query = Query::new(self.visibility(actor));
+        for &term in order {
+            if !access.permits(term.field()) {
+                return Err(Error::Forbidden);
+            }
+            query = query.order_by(term);
+        }
+        query.for_organization(actor.and_then(Actor::selected_organization))
     }
 
     pub(super) fn filtered<'a>(
@@ -244,7 +392,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
     ) -> Result<(Query<M>, Inputs<'a>)> {
         let criteria = self.criteria(&ctx.query, admin, &M::fields(ctx.actor()))?;
-        let mut query = self.ordered_query(ctx.actor(), criteria.order)?;
+        let mut query = self.query_with_order(ctx.actor(), criteria.order.as_slice())?;
         for filter in criteria.filters {
             query = query.filter(filter);
         }
@@ -268,7 +416,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let controls = self.controls(admin);
         let mut filters = Vec::new();
         let mut inputs = Inputs::default();
-        let mut order = self.order;
+        let mut order = None;
         if !controls.sortable.is_empty()
             && let Some(value) = values
                 .get("sort")
@@ -393,7 +541,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     _ => "integer",
                 }
                 .into();
-                if has_blank_option(field) {
+                if !blank_options(field).is_empty() {
                     let key = format!("{name}:blank");
                     description["blank"] = ctx.query.get(&key).cloned().unwrap_or_default();
                     description["blank_name"] = key.into();
@@ -431,8 +579,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let active = ctx
             .query
             .iter()
-            .any(|(key, value)| !matches!(key.as_str(), "page" | "result") && value != "");
+            .any(|(key, value)| key != "page" && (!admin || key != "result") && value != "");
         layout["listing"] = json!({
+            "action":ctx.path,
             "search":search.iter().map(descriptor).collect::<Vec<_>>(),
             "filters":filters,
             "sortable":sortable.iter().map(descriptor).collect::<Vec<_>>(),

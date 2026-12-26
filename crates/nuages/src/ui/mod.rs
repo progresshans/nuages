@@ -33,7 +33,9 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("admin_edit_list.html", include_str!("admin_edit_list.html")),
     ("admin_history.html", include_str!("admin_history.html")),
     ("admin_detail.html", include_str!("admin_detail.html")),
-    ("admin_filters.html", include_str!("admin_filters.html")),
+    // Share one form without applying a project's admin override to public lists.
+    ("admin_filters.html", include_str!("list_filters.html")),
+    ("list_filters.html", include_str!("list_filters.html")),
     ("detail.html", include_str!("detail.html")),
     ("cover.html", include_str!("cover.html")),
     ("attachments.html", include_str!("attachments.html")),

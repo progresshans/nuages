@@ -75,7 +75,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 || !field.related.is_empty()
                 || M::SCOPE == Some(field.name)
                 || self.is_nested(field)
-                || self.order.is_some_and(|order| order.field() == field)
+                || self.order.iter().any(|order| order.field() == field)
                 || matches!(
                     self.rules.name(field),
                     "password" | "password_confirm" | "token"

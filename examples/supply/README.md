@@ -68,8 +68,8 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 
 | 등록한 리소스 | 읽기와 쓰기 |
 | --- | --- |
-| [`catalog.items`](src/inventory.rs) | `GET /api/catalog/?q=연필`에서 상품명을 검색한다. 공개 읽기 전용이다. |
-| [`inventory.items`](src/inventory.rs) | `/admin/inventory/`와 `/api/inventory/`에서 재고를 관리한다. 직원용 [부족 목록](http://127.0.0.1:18789/admin/inventory/pages/low/)은 현재 페이지를 JSON으로 내려받는다. |
+| [`catalog.items`](src/inventory.rs) | `/catalog/`와 `/api/catalog/`에서 이름과 품번을 검색한다. `?q=연필&sku=P-10&sort=-sku`로 정확한 품번과 선택 정렬을 조합할 수 있다. 선택하지 않으면 상품명, 품번 순이다. 수량은 공개하지 않는다. |
+| [`inventory.items`](src/inventory.rs) | `/admin/inventory/`와 `/api/inventory/`에서 재고를 관리한다. `?q=P-10&on_hand=3&threshold=3&sort=on_hand`으로 수량과 기준을 함께 지정한다. API에서는 `sort=-reorder_at`도 허용한다. 직원용 [부족 목록](http://127.0.0.1:18789/admin/inventory/pages/low/)은 현재 페이지를 JSON으로 내려받는다. |
 | [`purchasing.items`](src/purchasing.rs) | `/admin/purchases/`와 `/api/purchases/`에서 발주를 신청하고 처리한다. `q`는 공급처를 검색한다. |
 
 [앱](src/lib.rs)은 직원 자격과 리소스별 권한을 확인한다. 재고나 발주에 해당 권한이 없으면 해당 목록 API에 행이 보이지 않는다. 매장별 발주 기준이나 승인 절차는 앱이 결정한다. 이 예제에는 복수 매장, 결제, 자동 입고나 복수 결재선이 없다.

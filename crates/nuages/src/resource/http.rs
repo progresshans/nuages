@@ -115,8 +115,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let fields = self.description();
             let spec = Operation::List {
                 fields: fields.clone(),
-                search: self.search.is_some(),
-                flag: self.flag.map(|f| self.filter_key(f, false)),
+                parameters: self.list_parameters(),
             };
             registry.endpoints.extend([
                 route(H::GET, "", "list", Empty, Some(spec), V::List),

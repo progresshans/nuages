@@ -52,6 +52,31 @@ let url = ctx.url_for_query(
 - 목록 조회 키의 중복과 충돌은 HTML·관리자·API 각각에 실제로 쓰이는 설정으로 등록할 때 검사한다. `page`와 `lang`은 공통, `q`는 검색을 켰을 때, `sort`는 정렬 선택을 켰을 때, `result`는 관리자에서 예약된다. 필터 키는 영문자·숫자·밑줄·하이픈으로 구성한다.
 - 역방향 링크는 등록된 목록의 페이지·언어·검색·필터·정렬 인자를 요청과 같은 방식으로 검사하고 한 번 인코딩한다. 반복 키나 다른 목록의 전용 필터는 거부한다. 링크를 만들 때 DB를 조회하거나 사용자 권한을 부여하지 않는다. 실제 요청에서 로그인과 접근 가능한 열·행을 다시 확인한다. [목록과 링크의 왕복](../crates/nuages/tests/storage/routes.rs)
 
+### 여러 열에서 검색하고 정렬하기
+
+[Supply 카탈로그](../examples/supply/src/inventory.rs)는 일반 HTML 화면과 JSON 목록이 같은 이름과 품번을 검색한다. 방문자는 상품명 또는 품번으로 정렬할 수 있다.
+
+```rust
+let catalog = Resource::<Product>::new()
+    .name("catalog.items")
+    .schema::<ProductCard>()
+    .pages("/catalog/")
+    .api("/api/catalog/")
+    .search(Product::NAME)
+    .search(Product::SKU)
+    .filter_by(Product::SKU)
+    .sortable(Product::NAME)
+    .sortable(Product::SKU)
+    .order_by(Product::NAME.asc())
+    .order_by(Product::SKU.asc());
+```
+
+- `?q=P-10&sku=P-10`은 이름과 품번 중 한 곳 이상에 `P-10`이 있고 품번이 정확히 `P-10`인 상품을 찾는다. 선택 문자열도 검색할 수 있다. 여러 필터를 보내면 모두 일치해야 한다. 입력값과 빈 값은 [관리 목록과 같은 규칙](#관리-목록의-검색과-정렬)을 따른다.
+- 기본 순서는 상품명, 같은 상품명 안에서는 품번 오름차순이다. `order_by`를 생략하면 기본 키 내림차순이다. 지정한 열이 모두 같고 기본 키를 명시하지 않았을 때는 기본 키 오름차순으로 순서를 고정한다. 고정 정렬에는 해당 사용자에게 공개하는 열을 사용한다.
+- `?sort=-sku`는 기본 순서를 품번 내림차순으로 교체한다. 한 요청에서 `sortable`로 허용한 한 열을 선택한다. 필터 전용 별칭과 정렬 이름은 독립적이다. 예를 들어 재고 API에서 `threshold=3&sort=-reorder_at`을 쓴다. 허용하지 않은 이름은 400, 계정에게 숨긴 열을 직접 지정하면 403이다. 행마다 감춘 검색·필터·선택 정렬 값은 [페이지를 정할 때](SECURITY.md#읽기와-쓰기-권한을-따로-제한하기) 제외한다.
+- 관리자는 검색·필터·선택 정렬을 각각 상속하거나 교체한다. [OpenAPI](../crates/nuages/src/spec.rs)는 일반 API에서 쓸 수 있는 필터와 빈 값 선택, 정렬 이름을 설명한다. `Route::list`처럼 앱이 직접 만든 목록에서는 계속 앱이 선언한 조회 인자만 받는다.
+- P19부터 `Resource`의 `search`, `filter_by`·`filter_by_as`, `order_by`는 호출한 순서대로 열을 추가한다. 예전처럼 마지막 열만 쓰려면 앞선 호출을 지운다. 같은 용도로 열을 거듭 지정하거나 기본 키 뒤에 다른 정렬 기준을 붙이면 앱을 등록할 때 오류를 돌려준다. [등록과 세 DB의 목록 검사](../crates/nuages/tests/storage/admin_listing.rs)
+
 ### 게시판의 기본 경로
 
 | 경로 | 메서드 | 성공 동작 |
@@ -509,7 +534,7 @@ let desk = Admin::at("/desk/{org}/")
 
 #### 관리 목록의 검색과 정렬
 
-[관리 목록](../crates/nuages/src/resource/listing.rs)의 `search`, `filter`, `sortable`은 호출할 때마다 열을 추가한다. 검색과 필터는 각각 관리자에 선언하지 않은 경우 기존 `Resource::search`와 `Resource::filter_by`를 사용한다. 리소스에서 같은 메서드를 다시 호출하면 계속 마지막 한 열만 사용한다. 관리 목록 설정은 일반 목록과 JSON API의 허용 입력을 바꾸지 않는다.
+[관리 목록](../crates/nuages/src/resource/listing.rs)의 `search`, `filter`·`filter_as`, `sortable`은 호출할 때마다 열을 추가한다. 각각 관리자에 설정하지 않은 항목은 [리소스 설정](#여러-열에서-검색하고-정렬하기)을 따른다. 예를 들어 관리자가 `sortable`만 지정하면 선택 정렬 열만 교체하고 검색·필터는 그대로 사용한다. 관리 목록 설정은 일반 목록과 JSON API의 허용 입력을 바꾸지 않는다.
 
 ```rust
 let desk = Admin::at("/admin/events/")
