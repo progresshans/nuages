@@ -1,8 +1,8 @@
 //! Typed reductions. Values are aggregated at the source row's grain.
 //! A group key and its metrics share the same scoped WHERE expression.
 use super::{
-    Column, Field, Filter, Kind, Marker, Model, Ordered, Query, Row, Sql, Store, db, ident,
-    predicate, registered, relations,
+    Column, Field, Filter, Kind, Marker, Model, Node, Ordered, Query, Row, Sql, Store, ValueExpr,
+    change::readable, db, ident, predicate, relations,
 };
 use crate::{Decimal, Error, Result, data::Transaction, db::Dialect};
 use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
@@ -68,17 +68,32 @@ pub struct AggregateColumn {
     check: fn(&'static Field) -> Result<()>,
 }
 
-/// Unfiltered metrics remain Copy. A filtered one owns its immutable
-/// predicate so callers may build it from a temporary expression.
+#[derive(Clone)]
+enum Source {
+    Column(AggregateColumn),
+    Expression(Node, Kind),
+}
+
+impl Source {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Column(column) => column.field.kind,
+            Self::Expression(_, kind) => *kind,
+        }
+    }
+}
+
+/// Plain column metrics remain Copy. Computed metrics and conditions own
+/// their input so callers may build them from temporary expressions.
 #[doc(hidden)]
 pub struct AggregateInput<M> {
-    column: AggregateColumn,
+    source: Source,
     filter: Option<Filter<M>>,
 }
 impl<M> From<AggregateColumn> for AggregateInput<M> {
     fn from(column: AggregateColumn) -> Self {
         Self {
-            column,
+            source: Source::Column(column),
             filter: None,
         }
     }
@@ -86,7 +101,7 @@ impl<M> From<AggregateColumn> for AggregateInput<M> {
 impl<M> Clone for AggregateInput<M> {
     fn clone(&self) -> Self {
         Self {
-            column: self.column,
+            source: self.source.clone(),
             filter: self.filter.clone(),
         }
     }
@@ -123,9 +138,7 @@ impl<M: Model> Term<M> {
         op: Reduction,
     ) -> Result<()> {
         let input = &self.input;
-        let field = input.column.field;
-        (input.column.check)(field)?;
-        if field.kind == Kind::Document && (op != Reduction::Count || self.spec.distinct) {
+        if input.source.kind() == Kind::Document && (op != Reduction::Count || self.spec.distinct) {
             return Err(Error::Invalid("document aggregation"));
         }
         sql.push(match op {
@@ -141,17 +154,18 @@ impl<M: Model> Term<M> {
         if let Some(condition) = &input.filter {
             // A conditional projection can expose a hidden value through a
             // count. Apply the same local read boundary as a CASE expression.
-            for f in condition.local_fields()? {
-                let f = registered::<M>(f)?;
-                if !M::COLUMNS.contains(&f.column) {
-                    return Err(Error::Forbidden);
-                }
-            }
+            condition.0.visit_local(&mut readable::<M>)?;
             sql.push("CASE WHEN ");
             predicate(sql, dialect, None, &condition.0, level)?;
             sql.push(" THEN ");
         }
-        sql.push(format!("q{level}.{}", ident(field.column)));
+        match &input.source {
+            Source::Column(column) => {
+                (column.check)(column.field)?;
+                sql.push(format!("q{level}.{}", ident(column.field.column)));
+            }
+            Source::Expression(node, kind) => node.render_read::<M>(sql, dialect, level, *kind)?,
+        }
         if input.filter.is_some() {
             sql.push(" END");
         }
@@ -267,40 +281,72 @@ impl<M: Model, T: Store + 'static> Column<M, T> {
             model: PhantomData,
         }
     }
-    /// Count non-null values. Use the primary key to count matching rows.
-    pub fn count(self) -> Measure<M, i64> {
-        self.reduce(Reduction::Count, i64::read)
-    }
-    pub fn count_distinct(self) -> Measure<M, i64> {
-        self.count().distinct()
+}
+
+impl<M: Model, T: Store + 'static> ValueExpr<M, T> {
+    fn reduce<R>(
+        self,
+        op: Reduction,
+        read: fn(&Row, &str) -> Result<R>,
+    ) -> Measure<M, R, AggregateInput<M>> {
+        Measure {
+            input: AggregateInput {
+                source: Source::Expression(self.node, T::KIND),
+                filter: None,
+            },
+            spec: Spec {
+                op,
+                alias: self.alias,
+                distinct: false,
+            },
+            read,
+            model: PhantomData,
+        }
     }
 }
 
-impl<M: Model, T: Summable + 'static> Column<M, T> {
-    pub fn sum(self) -> Measure<M, Option<T::Number>> {
-        self.reduce(Reduction::Sum, |row, alias| {
-            let Some(raw) = row.0.try_get::<Option<String>>(alias)? else {
-                return Ok(None);
-            };
-            let units = raw.parse::<i64>().map_err(|_| Error::Constraint)?;
-            Ok(Some(T::from_units(units)?))
-        })
-    }
-    /// Exact arithmetic mean, with explicit rounding at the point of use.
-    pub fn avg(self) -> Measure<M, Option<Average>> {
-        self.reduce(Reduction::Average, |row, alias| {
-            Average::read(row, alias, T::KIND)
-        })
-    }
+// Column and expression reductions share the same type bounds and decoders.
+macro_rules! reductions {
+    ($value:ident, $input:ty) => {
+        impl<M: Model, T: Store + 'static> $value<M, T> {
+            /// Count non-null values. Use the primary key to count matching rows.
+            pub fn count(self) -> Measure<M, i64, $input> {
+                self.reduce(Reduction::Count, i64::read)
+            }
+            pub fn count_distinct(self) -> Measure<M, i64, $input> {
+                self.count().distinct()
+            }
+        }
+
+        impl<M: Model, T: Summable + 'static> $value<M, T> {
+            pub fn sum(self) -> Measure<M, Option<T::Number>, $input> {
+                self.reduce(Reduction::Sum, |row, alias| {
+                    let Some(raw) = row.0.try_get::<Option<String>>(alias)? else {
+                        return Ok(None);
+                    };
+                    let units = raw.parse::<i64>().map_err(|_| Error::Constraint)?;
+                    Ok(Some(T::from_units(units)?))
+                })
+            }
+            /// Exact arithmetic mean, with explicit rounding at the point of use.
+            pub fn avg(self) -> Measure<M, Option<Average>, $input> {
+                self.reduce(Reduction::Average, |row, alias| {
+                    Average::read(row, alias, T::KIND)
+                })
+            }
+        }
+        impl<M: Model, T: Ordered + 'static> $value<M, T> {
+            pub fn min(self) -> Measure<M, Option<T::Bound>, $input> {
+                self.reduce(Reduction::Min, Option::<T::Bound>::read)
+            }
+            pub fn max(self) -> Measure<M, Option<T::Bound>, $input> {
+                self.reduce(Reduction::Max, Option::<T::Bound>::read)
+            }
+        }
+    };
 }
-impl<M: Model, T: Ordered + 'static> Column<M, T> {
-    pub fn min(self) -> Measure<M, Option<T::Bound>> {
-        self.reduce(Reduction::Min, Option::<T::Bound>::read)
-    }
-    pub fn max(self) -> Measure<M, Option<T::Bound>> {
-        self.reduce(Reduction::Max, Option::<T::Bound>::read)
-    }
-}
+reductions!(Column, AggregateColumn);
+reductions!(ValueExpr, AggregateInput<M>);
 
 /// One measure or a tuple of measures. The result has the same structure.
 pub trait Measures<M>: sealed::Measures + Send + Sync {
@@ -372,18 +418,6 @@ pub(super) fn check_binds(sql: &Sql, dialect: Dialect) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn aggregate_error(error: sqlx::Error) -> Error {
-    // SQLite's integer SUM signals overflow instead of returning a float.
-    #[cfg(feature = "sqlite")]
-    if let sqlx::Error::Database(ref db) = error
-        && db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some()
-        && db.message() == "integer overflow"
-    {
-        return Error::Constraint;
-    }
-    error.into()
-}
-
 impl Transaction {
     /// Reduce all matching rows in one statement, without a GROUP BY.
     pub async fn aggregate<M: Model, A: Measures<M>>(
@@ -399,7 +433,7 @@ impl Transaction {
         sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
         query.predicates(&mut sql, dialect)?;
         check_binds(&sql, dialect)?;
-        let row = Row(sql.fetch_one(conn).await.map_err(aggregate_error)?);
+        let row = Row(sql.fetch_one(conn).await?);
         measures.decode(&row, &mut names.iter())
     }
 }

@@ -71,8 +71,7 @@ impl<M, T: Store> ValueExpr<M, T> {
 
 impl<M: Model, T: Store> ValueExpr<M, T> {
     pub(super) fn render(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
-        self.node.visit_local(&mut readable::<M>)?;
-        self.node.render(sql, dialect, level, T::KIND)
+        self.node.render_read::<M>(sql, dialect, level, T::KIND)
     }
 }
 
@@ -203,7 +202,7 @@ macro_rules! decimal_op {
 decimal_op!(Add, add, "+");
 decimal_op!(Sub, sub, "-");
 
-fn readable<M: Model>(field: &'static Field) -> Result<()> {
+pub(super) fn readable<M: Model>(field: &'static Field) -> Result<()> {
     registered::<M>(field)?;
     if !M::COLUMNS.contains(&field.column) {
         return Err(Error::Forbidden);
@@ -212,6 +211,19 @@ fn readable<M: Model>(field: &'static Field) -> Result<()> {
 }
 
 impl Node {
+    // Both a scalar projection and an aggregate input must authorize
+    // every operand, even in an unselected branch of a CASE.
+    pub(super) fn render_read<M: Model>(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        level: usize,
+        kind: Kind,
+    ) -> Result<()> {
+        self.visit_local(&mut readable::<M>)?;
+        self.render(sql, dialect, level, kind)
+    }
+
     pub(super) fn literal(&self) -> Result<&Scalar> {
         if let Self::Literal(v) = self {
             Ok(v)

@@ -3,7 +3,7 @@
 use super::{
     Column, Field, Marker, Measure, Model, Page, Projection, Query, Relation, Row, Selection, Sql,
     Store,
-    aggregate::{AggregateColumn, AggregateInput, Spec, Term, aggregate_error, check_binds},
+    aggregate::{AggregateColumn, AggregateInput, Spec, Term, check_binds},
     db, decode_page, ident, paging, relations,
 };
 use crate::{Error, Result, data::Transaction, db::Dialect};
@@ -210,10 +210,7 @@ impl Transaction {
             .push(" OFFSET ")
             .push_bind(offset);
         check_binds(&sql, dialect)?;
-        let rows = sql
-            .fetch_all(self.connection_mut())
-            .await
-            .map_err(aggregate_error)?;
+        let rows = sql.fetch_all(self.connection_mut()).await?;
         decode_page(rows, number, size, |row| {
             Ok((
                 fields.read(row)?,
