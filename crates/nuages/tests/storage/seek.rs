@@ -1,6 +1,7 @@
 use nuages::prelude::*;
 
 mod ordering;
+mod projected;
 
 #[derive(Model)]
 #[model(name = "seek.Team", table = "seek_team")]
@@ -55,6 +56,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     };
     let query = feed(1);
     let expected = tx.keys(&query).await?;
+    let partial = projected::check(&mut tx, &query, &key, &expected).await?;
     let mut ids = Vec::new();
     let mut cursor = None;
     for _ in 0..expected.len() {
@@ -79,6 +81,12 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         expected[2..]
     );
     assert!(after.next.is_none());
+    let keys = query
+        .project(Entry::ID)
+        .cursor_page(&mut tx, &key, Some(&partial), 8)
+        .await?;
+    assert_eq!(keys.items, expected[2..]);
+    assert!(keys.next.is_none());
     assert!(tx.cursor_page(&query, &key, None, 0).await.is_err());
     assert!(
         tx.cursor_page(&feed(2), &key, Some(&token), 1)
@@ -117,6 +125,13 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         Err(Error::Forbidden)
     ));
     tx.scope(b)?;
+    assert!(matches!(
+        feed(1)
+            .project(Entry::ID)
+            .cursor_page(&mut tx, &key, Some(&partial), 1)
+            .await,
+        Err(Error::Invalid("cursor"))
+    ));
     assert!(matches!(
         tx.cursor_page(&feed(1), &key, Some(&token), 1).await,
         Err(Error::Invalid("cursor"))
