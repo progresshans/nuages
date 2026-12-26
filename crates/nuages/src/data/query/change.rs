@@ -4,6 +4,7 @@ use std::ops::{Add, Mul, Sub};
 
 mod comparison;
 mod render;
+mod text;
 pub(super) use comparison::Comparison;
 
 #[derive(Clone, Copy)]
@@ -17,6 +18,7 @@ pub(super) enum Node {
     Literal(Scalar),
     Column(&'static Field),
     InvalidColumn,
+    TextCall(Arc<text::Call>),
     Math(Arc<Node>, &'static str, Arc<Node>),
     Divide(Arc<Node>, Division, Arc<Node>),
     Choose(Arc<Expr>, Arc<Node>, Arc<Node>),
@@ -304,6 +306,7 @@ impl Node {
             Self::Literal(_) => Ok(()),
             Self::InvalidColumn => Err(Error::Invalid("expression column")),
             Self::Column(source) => field(source),
+            Self::TextCall(call) => call.visit_local(field),
             Self::Math(a, _, b)
             | Self::Divide(a, _, b)
             | Self::Coalesce(a, b)

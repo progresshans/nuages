@@ -12,6 +12,7 @@ impl Node {
     ) -> Result<()> {
         match self {
             Self::InvalidColumn => return Err(Error::Invalid("expression column")),
+            Self::TextCall(call) => call.render(sql, dialect, level)?,
             Self::Literal(value) => {
                 if dialect == Dialect::MySql {
                     // An untyped parameter inside CASE or arithmetic can be
