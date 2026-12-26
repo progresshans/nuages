@@ -30,7 +30,21 @@ fn local_ranges_follow_the_calendar_and_the_bundled_zone_rules() -> Result<()> {
         day("2009-11-01", "America/St_Johns"),
         Err(Error::Invalid("disjoint_local_range"))
     ));
-    assert!(day("9999-12-31", "UTC").is_err());
+    let last: Date = "9999-12-31".parse()?;
+    let seoul = last.day_range("Asia/Seoul")?;
+    assert_eq!(seoul.start.to_string(), "9999-12-30T15:00:00Z");
+    assert_eq!(seoul.end.to_string(), "9999-12-31T15:00:00Z");
+    let december = last.month_range("Asia/Seoul")?;
+    assert_eq!(december.start.to_string(), "9999-11-30T15:00:00Z");
+    assert_eq!(december.end, seoul.end);
+    assert_eq!(
+        last.day_range("Asia/Kathmandu")?.end.to_string(),
+        "9999-12-31T18:15:00Z"
+    );
+    for zone in ["UTC", ny] {
+        assert!(last.day_range(zone).is_err());
+        assert!(last.month_range(zone).is_err());
+    }
     assert!(day("0001-01-01", "Asia/Seoul").is_err());
     assert!(day("2024-02-29", "Etc/Unknown").is_err());
     let now = UtcDateTime::now()?;
@@ -110,6 +124,34 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         ]
     );
     let epoch: UtcDateTime = "1970-01-01T00:00:00Z".parse::<UtcDateTime>()?;
+    let source = s.opening.expr().coalesce(epoch);
+    let mut repeated = source.clone().trunc_month();
+    for _ in 0..8 {
+        repeated = repeated.trunc_month();
+    }
+    let january: Date = "2024-01-01".parse()?;
+    let nested = repeated.trunc_year().trunc_month().trunc_year();
+    // Each copy of the fallback consumes a bind, even in a predicate.
+    let expanded = tx.preview_all(&slots.refine(nested.eq(january)))?;
+    let single = tx.preview_all(&slots.refine(source.trunc_year().eq(january)))?;
+    assert_eq!(expanded.bind_count, single.bind_count);
+
+    let truncated = slots
+        .project((
+            s.day.trunc_month().trunc_year(),
+            s.opening.trunc_month().trunc_month(),
+            s.opening.trunc_year().trunc_month().trunc_year(),
+        ))
+        .page(&mut tx, 1, 10)
+        .await?;
+    assert_eq!(truncated.items.len(), calendar.items.len());
+    for ((year, month, _), original) in truncated.items.iter().zip(&calendar.items) {
+        assert_eq!((*year, *month), (original.3, original.4));
+    }
+    assert_eq!(truncated.items[1].2, None);
+    assert_eq!(truncated.items[2].2, Some(january));
+    assert_eq!(truncated.items[3].2, Some("1969-01-01".parse::<Date>()?));
+
     let before = slots.refine(s.opening.micros_since(epoch).eq(Some(-1)));
     let value = before
         .project((

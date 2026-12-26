@@ -176,7 +176,6 @@ fn zone(name: &str) -> Result<TimeZone> {
 
 fn date_range(first: civil::Date, last: civil::Date, name: &str) -> Result<Range<UtcDateTime>> {
     let zone = zone(name)?;
-    let after = last.tomorrow().map_err(|_| Error::Invalid("date"))?;
     let boundary = |day: civil::Date| {
         let midnight = day.to_datetime(civil::Time::midnight());
         let offset = zone.to_ambiguous_timestamp(midnight).offset();
@@ -201,7 +200,20 @@ fn date_range(first: civil::Date, last: civil::Date, name: &str) -> Result<Range
         }
         UtcDateTime::from_raw(start.as_microsecond())
     };
-    Ok(boundary(first)?..boundary(after)?)
+    let start = boundary(first)?;
+    let end = if last == civil::Date::MAX {
+        // The next civil year is outside Jiff, but the end can still fit in
+        // UTC. Resolve the last local microsecond itself before advancing it.
+        let tick = last.at(23, 59, 59, 999_999_000);
+        let AmbiguousOffset::Unambiguous { offset } = zone.to_ambiguous_timestamp(tick).offset()
+        else {
+            return Err(Error::Invalid("utc_datetime"));
+        };
+        UtcDateTime::from_raw(UtcDateTime::at_offset(tick, offset)?.raw() + 1)?
+    } else {
+        boundary(last.tomorrow().map_err(|_| Error::Invalid("date"))?)?
+    };
+    Ok(start..end)
 }
 
 impl UtcDateTime {
