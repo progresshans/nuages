@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Small PR feedback using the repository's SQLite harnesses. Run from the root."""
+import os
+import re
+import runpy
+import subprocess as sp
+import sys
+
+
+def plan(paths):
+    def touches(*prefixes):
+        return any(path.startswith(prefixes) for path in paths)
+
+    targets = []
+    if touches("crates/nuages/src/data/migration/", "crates/nuages/src/commands"):
+        targets.append(("nuages", "nuages", ("data::migration::",)))
+    if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/"):
+        targets.append(("nuages", "storage", ("query_flow::on_local_sqlite", "resource_reads::")))
+    if touches("examples/board/", "examples/desk-kit/"):
+        targets.append(("board", "flows", ("discussion::", "policy::")))
+    if touches("examples/shop/"):
+        targets.append(("shop", "commerce", ("shop_on_project_sqlite",)))
+    if touches("examples/agenda/"):
+        targets.append(("agenda", "agenda", ("portable::", "guide_and_api_only_")))
+    if touches("examples/supply/", "examples/desk-kit/"):
+        targets.append(("supply", "restock", ()))
+    if touches("crates/nuages-cli/", ".github/workflows/", "dev/pr-check"):
+        targets.append(("nuages-cli", "new", ()))
+    return targets
+
+
+def main(base):
+    sp.run(["git", "diff", "--check", base, "HEAD"], check=True)
+    names = sp.check_output(["git", "diff", "--name-only", "-z", "--no-renames", base, "HEAD"])
+    paths = [os.fsdecode(p) for p in names.split(b"\0") if p and not p.endswith(b".md")]
+    if not paths:
+        print("Documentation change. No Rust build selected.")
+        return
+    if any(p.startswith("examples/react/") for p in paths):
+        sp.run(["node", "--test", "api.test.js", "generate.test.js"],
+               cwd="examples/react", check=True)
+    if all(p.startswith("examples/react/") for p in paths):
+        return
+    sp.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
+    targets = plan(paths)
+    if not targets:
+        # Unknown product paths still get a real compile.
+        sp.run(["cargo", "check", "--locked", "--profile", "verify", "-p", "nuages"], check=True)
+        return
+    # The default features of all selected apps already include SQLite.
+    # No server credentials, new build matrix or second Cargo invocation.
+    print("Selected:", ", ".join(t for _, t, _ in targets), flush=True)
+    _, binaries = runpy.run_path("db")["build_tests"]([], targets)
+    for package, target, filters in targets:
+        print(f"Running {package}/{target}", flush=True)
+        result = sp.run([binaries[target], *filters], text=True,
+                        stdout=sp.PIPE, stderr=sp.STDOUT)
+        print(result.stdout, flush=True)
+        if result.returncode or not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
+            raise SystemExit(f"{target} failed or selected no tests")
+        for pattern in filters:
+            if not any(pattern in line and line.endswith(" ... ok")
+                       for line in result.stdout.splitlines() if line.startswith("test ")):
+                raise SystemExit(f"{target}: no passing test matched {pattern}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

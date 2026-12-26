@@ -168,7 +168,8 @@ def build_tests(names, selected, extra_features=()):
     targets = {binary: "lib" if binary == "nuages" else "test" for _, binary, _ in selected}
     for binary, kind in targets.items():
         args.extend(["--lib"] if kind == "lib" else ["--test", binary])
-    args.extend(["--features", ",".join(sorted(features))])
+    if features:
+        args.extend(["--features", ",".join(sorted(features))])
     data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, check=True)
     binaries = {}
     for line in data.stdout.splitlines():

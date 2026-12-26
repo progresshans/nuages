@@ -1,0 +1,28 @@
+name: PR checks
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuages-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # Include both parents of the PR merge so changes are relative to main.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the PR diff and selected tests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 dev/pr-check "$BASE_SHA"
