@@ -1,7 +1,7 @@
 //! Rank within a filtered partition before applying a top-N limit or page.
 use super::{
     Conn, Dialect, Expr, Field, Filter, Joined, Kind, Model, ObjectId, Page, Projection, Query,
-    Row, Selection, Sql, db, decode_join, decode_page, ident, paging, relations,
+    Row, Selection, SortDirection, Sql, db, decode_join, decode_page, ident, paging, relations,
 };
 use crate::{Error, Result, data::Transaction};
 
@@ -21,6 +21,8 @@ pub struct Window<'q, M, S, K> {
     top: Option<u32>,
 }
 impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
+    /// Partitions appear in key order. Ordering an individual partition
+    /// column explicitly selects its direction and NULL placement.
     pub fn partition_by<K: Selection<M>>(self, keys: K, ranking: Ranking) -> Window<'q, M, S, K> {
         Window {
             projection: self,
@@ -86,10 +88,10 @@ impl Transaction {
         sql.push(" ORDER BY ");
         for (index, key) in keys.iter().enumerate() {
             let name = ident(&format!("$part{index}"));
-            if key.nullable {
-                sql.push(format!("CASE WHEN {name} IS NULL THEN 1 ELSE 0 END, "));
-            }
-            sql.push(name).push(", ");
+            query
+                .partition_order(key)
+                .column(&mut sql, dialect, &name, key.nullable)?;
+            sql.push(", ");
         }
         sql.push("\"$position\", \"$rid\" LIMIT ")
             .push_bind(limit)
@@ -106,6 +108,18 @@ impl Transaction {
 }
 
 impl<M: Model> Query<M> {
+    fn partition_order(&self, key: &Field) -> SortDirection {
+        for term in &self.order {
+            if term.field() == key {
+                return term.direction();
+            }
+            if term.field().kind.is_key() {
+                break;
+            }
+        }
+        SortDirection::ASC
+    }
+
     pub(super) fn write_rank(
         &self,
         sql: &mut Sql,

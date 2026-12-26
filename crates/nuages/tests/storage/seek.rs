@@ -1,4 +1,7 @@
 use nuages::prelude::*;
+
+mod ordering;
+
 #[derive(Model)]
 #[model(name = "seek.Team", table = "seek_team")]
 struct Team {
@@ -65,6 +68,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
     let first = tx.cursor_page(&query, &key, None, 2).await?;
     let last = first.items[1].id;
     let token = first.next.unwrap();
+    ordering::exercise(&mut tx, &key, &token).await?;
     // Removing the boundary row and inserting a new row before it does not
     // move a different row across the continuation boundary.
     tx.delete(&query, last, None).await?;

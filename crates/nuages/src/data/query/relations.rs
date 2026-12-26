@@ -3,8 +3,8 @@
 use std::{any::TypeId, collections::HashMap, slice::Iter};
 
 use super::{
-    Column, Dialect, Field, Kind, Model, Page, Query, RecordKey, Relation, Row, Sql, Store,
-    batch::GROUP_BINDS, bind_key, db, decode_page, ident, paging, registered,
+    Column, Dialect, Field, Kind, Model, Page, Query, RecordKey, Relation, Row, SortDirection, Sql,
+    Store, batch::GROUP_BINDS, bind_key, db, decode_page, ident, paging, registered,
 };
 use crate::{Error, Result, data::Transaction};
 
@@ -224,7 +224,7 @@ async fn page<M: Model, T>(
     tx: &mut Transaction,
     query: &Query<M>,
     mut sql: Sql,
-    relation_order: &[(usize, &'static Field, bool)],
+    relation_order: &[(usize, &'static Field, SortDirection)],
     number: u32,
     size: u32,
     decode: impl Fn(&Row) -> Result<T>,
@@ -234,9 +234,9 @@ async fn page<M: Model, T>(
     let dialect = conn.dialect();
     query.predicates(&mut sql, dialect)?;
     sql.push(" ORDER BY ");
-    for &(level, field, desc) in relation_order {
+    for &(level, field, direction) in relation_order {
         // Even a required column can be absent after a LEFT JOIN.
-        super::order_term(&mut sql, dialect, level, field, desc, true)?;
+        super::order_term(&mut sql, dialect, level, field, direction, true)?;
         sql.push(", ");
     }
     query.order_terms(&mut sql, dialect, 0)?;

@@ -87,6 +87,13 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             .await,
         Err(Error::Forbidden)
     ));
+    assert!(matches!(
+        tx.resource::<Offer>(name)?
+            .order_by(Offer::NOTE.desc().nulls_first())
+            .page(1)
+            .await,
+        Err(Error::Forbidden)
+    ));
     tx.commit().await?;
     assert_eq!(via_report.items[0]["title"], "prod-3982");
     assert_eq!(via_report.items[19]["title"], "prod-4001");
