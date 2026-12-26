@@ -1,0 +1,31 @@
+{% extends "nuages/detail.html" %}
+{% set en = lang == 'en' %}
+{% block content %}
+{{ super() }}
+{% if not generic and article.published %}
+<div class="tools">
+  <a href="/articles/{{ article.id }}/comments/">{{ 'View comments' if en else '댓글 보기' }}</a>
+  {% if not user and urls.login %}
+  <a class="quiet" href="{{ urls.login|local_url }}">{{ 'Sign in to comment' if en else '로그인하고 댓글 쓰기' }}</a>
+  {% endif %}
+</div>
+{% if user %}
+<form class="fields" method="post" action="/comments/new/">
+  {{ ui.csrf_input() }}
+  <input type="hidden" name="post_id" value="{{ article.id }}">
+  <div class="field">
+    <label for="reply">{{ 'Your comment' if en else '댓글' }}</label>
+    <textarea id="reply" name="body" required rows="3"></textarea>
+  </div>
+  <div class="form-actions">
+    <button class="button" type="submit">{{ 'Post comment' if en else '댓글 등록' }}</button>
+  </div>
+</form>
+{% endif %}
+{% elif generic and article.post %}
+<nav class="tools">
+  <a href="/articles/{{ article.post.id }}/">{{ article.post.title }}</a>
+  <a href="/articles/{{ article.post.id }}/comments/">{{ 'View thread' if en else '같은 글의 댓글' }}</a>
+</nav>
+{% endif %}
+{% endblock %}
