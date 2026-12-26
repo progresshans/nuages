@@ -143,7 +143,7 @@ Nuages 코드의 이식성을 확인할 때는 아래처럼 제품 검사를 선
 | `--migrations=keys` | 정수·UUID 인덱스와 단일·복합 고유 제약, 충돌 정리와 역적용 |
 | `--migrations=foreign` | 참조 추가·제거, 고아 행, 조직별 복합 FK와 인덱스 보존 |
 | `--migrations=checks` | 모델 검사식 추가·교체·제거와 여러 테이블 연속 복귀 |
-| `--migrations=columns` | 정수 하한·기본값, 날짜·금액·시각 단위 전환 |
+| `--migrations=columns` | 정수 하한·기본값, 날짜·금액·시각 단위 전환, 이름 변경과 중단 후 재개 |
 | `--migrations=backfill` | 구간 복사·계산, 중단과 대사, 필수 열 전환 |
 | `--migrations` | 전체 이력과 신규 설치 경합, 이력 간 상호작용, 수동 변경 감지 |
 
