@@ -6,7 +6,7 @@ if [ "${1:-}" = admin ]; then
     if [ -n "${POSTGRES_DB:-}" ]; then
         exec psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres
     fi
-    exec mysql --defaults-extra-file=/run/rwf/admin.cnf --protocol=SOCKET -uroot
+    exec mysql --defaults-extra-file=/run/rwf/admin.cnf --default-character-set=utf8mb4 --protocol=SOCKET -uroot
 fi
 mode=query
 if [ "${1:-}" = test ]; then
@@ -42,13 +42,13 @@ cfg=$(mktemp /run/rwf/client.XXXXXX)
 trap 'rm -f "$cfg"' EXIT
 printf '[client]\npassword=%s\n' "$password" > "$cfg"
 set -- --defaults-extra-file="$cfg" --protocol=TCP --ssl-mode=VERIFY_IDENTITY \
-    --ssl-ca=/run/rwf/ca.pem -h 127.0.0.1 -u "$user"
+    --ssl-ca=/run/rwf/ca.pem --default-character-set=utf8mb4 -h 127.0.0.1 -u "$user"
 if [ "$mode" = dump ]; then
-    mysqldump "$@" --default-character-set=utf8mb4 --single-transaction --hex-blob \
+    mysqldump "$@" --single-transaction --hex-blob \
         --no-tablespaces --set-gtid-purged=OFF --skip-add-drop-table --skip-add-locks "$user"
 else
     if [ "$mode" = restore ]; then
-        set -- "$@" --binary-mode --default-character-set=utf8mb4
+        set -- "$@" --binary-mode
     fi
     mysql "$@" "$user"
 fi
