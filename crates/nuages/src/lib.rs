@@ -62,8 +62,8 @@ mod web;
 pub use app::{App, Application, Project};
 pub use client::{Client, TestResponse};
 pub use resource::{
-    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Policy, Resource, Saved, Schema,
-    WriteView,
+    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Policy, Resource, ResourceQuery,
+    Saved, Schema, WriteView,
 };
 pub use web::{Context, Middleware, RequestInfo, Response};
 pub mod prelude {

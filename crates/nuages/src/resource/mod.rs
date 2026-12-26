@@ -17,6 +17,8 @@ mod organization;
 mod picker;
 mod presentation;
 mod read;
+mod report;
+pub use report::ResourceQuery;
 mod tasks;
 mod write_view;
 pub use write_view::{Saved, WriteView};
@@ -686,12 +688,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             options.validate()?;
             registry.image_options.insert(self.name, options.clone());
         }
-        if !registry.resources.insert(self.name) {
+        if registry.access.resources.contains_key(self.name) {
             return Err(Error::Schema(format!("duplicate resource {}", self.name)));
         }
         let views = std::mem::take(&mut self.views);
         registry.requires_accounts |= !self.read_only || self.admin.is_some();
         let resource = Arc::new(self);
+        registry
+            .access
+            .resources
+            .insert(resource.name, resource.clone());
         if !resource.tasks.is_empty() {
             registry
                 .tasks

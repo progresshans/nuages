@@ -41,6 +41,8 @@ mod organization_routes;
 mod query_flow;
 mod relations;
 mod reports;
+#[cfg(feature = "sqlite")]
+mod resource_reads;
 #[cfg(feature = "images")]
 mod restore;
 #[cfg(feature = "sqlite")]

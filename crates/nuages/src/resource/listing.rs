@@ -65,6 +65,13 @@ struct Criteria<'a, M> {
 }
 
 impl Inputs<'_> {
+    pub(super) fn requiring(required: Fields) -> Self {
+        Self {
+            required,
+            search: None,
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.required.is_empty() && self.search.is_none()
     }

@@ -1,0 +1,182 @@
+use nuages::prelude::*;
+use serde_json::json;
+
+#[derive(Model)]
+#[model(name = "catalog.Item", table = "catalog_item")]
+#[schema(fields(id, title, stock, target, listed))]
+struct Item {
+    id: Key<Self>,
+    title: String,
+    stock: i64,
+    target: i64,
+    listed: bool,
+}
+
+impl Policy for Item {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(Actor::is_staff) {
+            Filter::all()
+        } else {
+            Self::LISTED.eq(true)
+        }
+    }
+    fn restrict(&self, _: Option<&Actor>, mask: &mut FieldAccess<Self>) {
+        if self.title == "Private stock" {
+            mask.hide(Self::STOCK);
+        }
+    }
+    fn can_admin(actor: &Actor) -> bool {
+        actor.is_staff()
+    }
+}
+
+schema!(Card for Item, fields(id, title), read_only);
+
+#[tokio::test]
+async fn an_existing_report_can_move_to_a_named_projection_without_changing_storage() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let project = || App::new("Inventory").model::<Item>();
+    let initial = project().project(dir.path())?;
+    assert!(initial.has_direct_access::<Item>());
+    initial.migrations().make()?;
+    initial.migration_command("apply").await?;
+    let app = initial.start().await?;
+    let all = Query::<Item>::new(Filter::all());
+    let mut tx = app.transaction().await?;
+    let mut ids = Vec::new();
+    for (title, listed) in [
+        ("In store", true),
+        ("Private stock", true),
+        ("Unlisted", false),
+    ] {
+        ids.push(
+            tx.insert(vec![
+                Item::TITLE.set(title.into()),
+                Item::STOCK.set(1),
+                Item::TARGET.set(2),
+                Item::LISTED.set(listed),
+            ])
+            .await?
+            .id,
+        );
+    }
+    assert_eq!(tx.count(&all).await?, 3);
+    tx.commit().await?;
+    app.close().await;
+
+    let mounted = project()
+        .mount(
+            Resource::<Item>::new()
+                .name("catalog.items")
+                .read_only()
+                .api("/items/")
+                .page_size(1),
+        )
+        .mount(
+            Resource::<Item>::new()
+                .name("catalog.cards")
+                .schema::<Card>()
+                .narrow(|_| Item::TITLE.eq("In store".into()))
+                .api("/cards/"),
+        )
+        .project(dir.path())?;
+    assert!(!mounted.has_direct_access::<Item>());
+    assert!(mounted.migrations().make()?.is_none());
+    let app = mounted.start().await?;
+    let visible = app
+        .client()
+        .get("/items/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let mut tx = app.snapshot().await?;
+    assert!(matches!(tx.count(&all).await, Err(Error::Forbidden)));
+    assert!(matches!(
+        tx.resource::<Item>("missing"),
+        Err(Error::NotFound)
+    ));
+    let items = "catalog.items";
+    assert_eq!(tx.resource::<Item>(items)?.count().await?, 2);
+    assert_eq!(tx.resource::<Item>(items)?.page(1).await?, visible);
+    assert!(visible["items"][0].get("stock").is_none());
+    assert!(matches!(
+        tx.resource::<Item>(items)?.get(ids[2]).await,
+        Err(Error::NotFound)
+    ));
+    let low = || Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
+    assert_eq!(tx.resource::<Item>(items)?.filter(low()).count().await?, 1);
+    let first = tx.resource::<Item>(items)?.filter(low()).page(1).await?;
+    assert_eq!(first["items"][0]["id"], json!(ids[0]));
+    assert_eq!(first["has_next"], false);
+    assert!(matches!(
+        tx.resource::<Item>(items)?.filter(low()).get(ids[1]).await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        tx.resource::<Item>(items)?.in_organization(7).count().await,
+        Err(Error::Forbidden)
+    ));
+    let cards = "catalog.cards";
+    assert_eq!(tx.resource::<Item>(cards)?.count().await?, 1);
+    assert_eq!(
+        tx.resource::<Item>(cards)?.get(ids[0]).await?,
+        json!({"id":ids[0], "title":"In store"})
+    );
+    // A hidden column on either side of a comparison may not be inferred from counts.
+    assert!(matches!(
+        tx.resource::<Item>(cards)?.filter(!low()).count().await,
+        Err(Error::Forbidden)
+    ));
+    tx.commit().await?;
+    app.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn admin_only_reports_do_not_grant_anonymous_access() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = App::new("Inventory")
+        .accounts(Accounts::username())
+        .commands()
+        .mount(
+            Resource::<Item>::new()
+                .read_only()
+                .admin(Admin::at("/stock/").column(Item::TITLE)),
+        )
+        .project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut tx = app.snapshot().await?;
+    assert!(matches!(
+        tx.resource::<Item>(Item::NAME)?.count().await,
+        Err(Error::Forbidden)
+    ));
+    tx.commit().await?;
+    let user = app
+        .auth()?
+        .create_user("reader", &UuidKey::<()>::new_v4()?.to_string())
+        .await?;
+    let id = user.key_for::<User>().unwrap();
+    let mut cmd = app.command(id).await?;
+    assert!(matches!(
+        cmd.resource::<Item>(Item::NAME)?.count().await,
+        Err(Error::Forbidden)
+    ));
+    cmd.rollback().await?;
+    app.auth()?.set_staff(user.id, true).await?;
+    let mut cmd = app.command(id).await?;
+    assert_eq!(cmd.resource::<Item>(Item::NAME)?.count().await?, 0);
+    assert!(matches!(
+        cmd.resource::<Item>(Item::NAME)?
+            .filter(Item::TARGET.lt(3))
+            .page(1)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    cmd.commit().await?;
+    app.close().await;
+    Ok(())
+}
