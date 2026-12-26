@@ -42,11 +42,14 @@ fn contract(spec: &Value) {
     assert!(fields["performance"]["pattern"].is_string());
     assert_ne!(fields["performance"]["format"], "uuid");
     assert_eq!(fields["pickup_day"]["format"], "date");
+    assert_eq!(fields["pickup_desk"]["type"], json!(["string", "null"]));
+    assert_eq!(fields["pickup_desk"]["maxLength"], 100);
     assert_eq!(fields["booked_at"]["format"], "date-time");
     assert_eq!(fields["price_usd"]["x-scale"], 2);
     assert_eq!(fields["preferences"]["type"], json!(["object", "null"]));
     let output = &create["responses"]["201"]["content"]["application/json"]["schema"]["properties"];
     assert_eq!(output["id"]["format"], "uuid");
+    assert_eq!(output["pickup_desk"]["type"], json!(["string", "null"]));
     let ticket = &paths[TICKETS]["post"]["requestBody"]["content"]["application/json"]["schema"];
     assert_eq!(ticket["properties"]["reservation"]["format"], "uuid");
 }
@@ -133,6 +136,7 @@ async fn reassign_seat(c: &mut Client, id: UuidKey<Reservation>) -> Result<()> {
             .await?
             .expect_status(200);
         assert!(form.text()?.contains("B-17"));
+        assert!(form.text()?.contains(r#"name="pickup_desk""#));
         let path = format!("/admin/reservations/{id}/change/");
         c.get(&path).await?.expect_status(200);
         c.post_form(
@@ -141,6 +145,7 @@ async fn reassign_seat(c: &mut Client, id: UuidKey<Reservation>) -> Result<()> {
                 ("seat", "B-18"),
                 ("pickup_day", "2027-01-02"),
                 ("pickup_at", "14:45"),
+                ("pickup_desk", "동문 B"),
                 ("price_usd", "42.50"),
                 ("preferences", r#"{"aisle":true}"#),
                 ("version", "1"),
@@ -152,7 +157,7 @@ async fn reassign_seat(c: &mut Client, id: UuidKey<Reservation>) -> Result<()> {
     #[cfg(not(feature = "html"))]
     c.patch_json(
         &format!("{RESERVATIONS}{id}/"),
-        json!({"seat":"B-18","version":1}),
+        json!({"seat":"B-18","pickup_desk":"동문 B","version":1}),
     )
     .await?
     .expect_status(200);
@@ -175,6 +180,7 @@ async fn confirm(c: &mut Client, id: UuidKey<Reservation>) -> Result<String> {
             .expect_status(200);
         let selected = format!("{id}:2");
         assert!(list.text()?.contains(&selected));
+        assert!(list.text()?.contains("동문 B"));
         let bulk = "/admin/reservations/confirm-selected/";
         // A duplicate or an integer key invalidates the entire selection,
         // including the valid reservation submitted first.
@@ -227,6 +233,7 @@ pub(super) async fn exercise(
     let reservation: UuidKey<Reservation> = row["id"].as_str().unwrap().parse()?;
     let path = format!("{RESERVATIONS}{reservation}/");
     assert_eq!(row["performance"], performance);
+    assert_eq!(row.get("pickup_desk"), Some(&Value::Null));
     assert_eq!(row["confirmed"], false);
     assert_eq!(row["version"], 1);
     c.post_json(RESERVATIONS, booking(performance))
@@ -269,6 +276,7 @@ pub(super) async fn exercise(
         .await?
         .expect_status(403);
     visitor.get(&ticket_url).await?.expect_status(404);
+    visitor.get(&path).await?.expect_status(404);
     #[cfg(feature = "html")]
     visitor
         .get("/admin/reservations/")
@@ -285,6 +293,9 @@ pub(super) async fn exercise(
         .expect_status(200);
     reassign_seat(c, reservation).await?;
     let confirmation = confirm(c, reservation).await?;
+    c.patch_json(&path, json!({"version":3,"pickup_desk":"West"}))
+        .await?
+        .expect_status(403);
     c.patch_json(&path, json!({"version":3,"seat":"B-19"}))
         .await?
         .expect_status(403);
@@ -328,6 +339,7 @@ pub(super) async fn reopen(
     assert_eq!(row["id"], json!(reservation));
     assert_eq!(row["seat"], "B-18");
     assert_eq!(row["pickup_day"], "2027-01-02");
+    assert_eq!(row["pickup_desk"], "동문 B");
     assert_eq!(row["pickup_at"], "14:45:00");
     assert_eq!(row["booked_at"], "2027-01-01T12:05:15.000001Z");
     assert_eq!(row["price_usd"], "42.50");
@@ -343,7 +355,7 @@ pub(super) async fn reopen(
     assert_eq!(named["holder"], "Lee J.");
     let audit = app.audit_key("agenda.reservations", reservation).await?;
     assert_eq!(audit.len(), 3);
-    assert_eq!(audit[1].fields, ["seat"]);
+    assert_eq!(audit[1].fields, ["seat", "pickup_desk"]);
     assert_eq!(audit[2].fields, ["confirmed"]);
     assert_eq!(audit[2].version, Some(3));
     assert_eq!(audit[2].actor_id, actor.to_string());
