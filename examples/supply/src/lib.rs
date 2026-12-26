@@ -21,13 +21,17 @@ fn managers_only<M>(actor: Option<&Actor>) -> Filter<M> {
 /// different store can pass it here without changing the report handler.
 #[cfg(feature = "report-cache")]
 pub fn cached_app(cache: Cache) -> App {
-    app()
+    build(true)
         .cache(cache)
         .invalidate_cache_on::<inventory::Product>(restock::REPORT)
         .invalidate_cache_on::<purchasing::Purchase>(restock::REPORT)
 }
 
 pub fn app() -> App {
+    build(false)
+}
+
+fn build(share_report: bool) -> App {
     let app = App::new("Supply")
         .admin_site("/admin/")
         .accounts(Accounts::username().signup().password_confirmation())
@@ -37,6 +41,11 @@ pub fn app() -> App {
         .mount(purchasing::orders())
         .template("admin.html", include_str!("admin.html"))
         .template("restock.html", include_str!("restock.html"))
-        .route(Route::page("supply.restock", "/staff/", restock::desk).paged());
+        .route(
+            Route::page("supply.restock", "/staff/", move |ctx| {
+                restock::desk(ctx, share_report)
+            })
+            .paged(),
+        );
     desk_kit::install(app)
 }

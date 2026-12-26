@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[cfg(feature = "report-cache")]
 pub(super) const REPORT: &str = "supply.restock";
 
-pub(super) async fn desk(ctx: Context) -> Result<Response> {
+pub(super) async fn desk(ctx: Context, share_report: bool) -> Result<Response> {
     let page = ctx.page()?;
     // Grants, both totals and the current page reflect the same point in time.
     let mut report = ctx.snapshot().await?;
@@ -17,19 +17,20 @@ pub(super) async fn desk(ctx: Context) -> Result<Response> {
         return Err(Error::Forbidden);
     }
     let can_edit = inventory_editor(report.actor());
-    #[cfg(feature = "report-cache")]
-    let (count, stock, pending) = {
-        let key = CacheKey::new(REPORT, 1)
-            .vary(manager(report.actor()))?
-            .shared(std::time::Duration::from_secs(60))?;
-        report
-            .cached(&key, inventory_reader, async move |reader| {
-                summary(reader, page).await
-            })
-            .await?
+    let (count, stock, pending) = match share_report {
+        #[cfg(feature = "report-cache")]
+        true => {
+            let key = CacheKey::new(REPORT, 1)
+                .vary(manager(report.actor()))?
+                .shared(std::time::Duration::from_secs(60))?;
+            report
+                .cached(&key, inventory_reader, async move |reader| {
+                    summary(reader, page).await
+                })
+                .await?
+        }
+        _ => summary(&mut report, page).await?,
     };
-    #[cfg(not(feature = "report-cache"))]
-    let (count, stock, pending) = summary(&mut report, page).await?;
     report.commit().await?;
 
     let items = stock["items"]
