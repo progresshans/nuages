@@ -195,8 +195,24 @@ async fn verify(app: &Application, password: &str, saved: Value) -> Result<()> {
         .expect_status(201)
         .json()?;
     assert_eq!(own["press"], *press);
+    // The other reader can also see the public book, but did not register it.
+    let mine = outsider
+        .get("/api/my-books/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(mine["items"].as_array().unwrap().len(), 1);
+    assert_eq!(mine["items"][0]["id"], own["id"]);
 
     let mut staff = login(app, "librarian", password).await?;
+    assert_eq!(
+        staff
+            .get("/api/my-books/")
+            .await?
+            .expect_status(200)
+            .json()?["items"],
+        json!([])
+    );
     let current = staff
         .get("/api/books/1/")
         .await?

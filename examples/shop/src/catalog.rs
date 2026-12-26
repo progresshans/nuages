@@ -48,7 +48,7 @@ pub async fn list(
     page: u32,
 ) -> Result<List<ProductView>> {
     membership(&mut cmd, org).await?;
-    let products = Product::query().order_by(Product::ID.asc());
+    let products = Product::query().asc(|p| p.id);
     let rows = project(&mut cmd, &products, page, PAGE_SIZE).await?;
     cmd.commit().await?;
     Ok(List {
@@ -64,7 +64,7 @@ pub async fn get(
     id: Key<Product>,
 ) -> Result<ProductView> {
     membership(&mut cmd, org).await?;
-    let products = Product::query().filter(Product::ID.eq(id));
+    let products = Product::filter(|p| p.id.eq(id));
     let view = project(&mut cmd, &products, 1, 1)
         .await?
         .items
@@ -83,20 +83,14 @@ async fn project(
     size: u32,
 ) -> Result<Page<ProductView>> {
     let categories = Category::query();
-    let tags = Tag::query().order_by(Tag::ID.asc());
+    let tags = Tag::query().asc(|tag| tag.id);
     let links = ProductTag::query();
-    let fields = (
-        Product::ID,
-        Product::CODE,
-        Product::NAME,
-        Product::CURRENCY,
-        Product::PRICE_MINOR,
-        Product::STOCK,
-    );
+    let p = Product::cols();
+    let fields = (p.id, p.code, p.name, p.currency, p.price_minor, p.stock);
     let page = products
         .project(fields)
         .select_related(
-            Product::CATEGORY,
+            p.category,
             categories.project((Category::ID, Category::NAME)),
         )?
         .load_page(cmd, number, size)

@@ -131,7 +131,7 @@ pub async fn place(
     let intent = input.normalize(image.as_ref())?;
     // The membership lock serializes requests by this buyer in this org.
     // The unique constraint independently protects the persisted receipt.
-    let previous = owned_by(member.user).filter(Purchase::KEY_HASH.eq(intent.key_hash.clone()));
+    let previous = owned_by(member.user).filter_with(|p| p.key_hash.eq(intent.key_hash.clone()));
     if let Some(order) = cmd.first(&previous).await? {
         if order.request_hash != intent.request_hash {
             return Err(Error::Conflict("idempotency_conflict"));
@@ -291,7 +291,7 @@ pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) ->
 
 pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<List<Receipt>> {
     let member = membership(&mut cmd, org).await?;
-    let query = owned_by(member.user).order_by(Purchase::ID.desc());
+    let query = owned_by(member.user).desc(|p| p.id);
     let purchases = cmd.page(&query, page, PAGE_SIZE).await?;
     let mut grouped = HashMap::<Key<Purchase>, Vec<Line>>::new();
     if !purchases.items.is_empty() {
