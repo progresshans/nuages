@@ -192,12 +192,16 @@ fn validate_suffix(branch: &History, common: usize, side: &str) -> Result<()> {
                 "keep the module upgrade in its own history before merging later changes",
             ));
         }
-        if matches!(entry.version, 3 | 6 | 7) {
+        if matches!(entry.version, 3 | 6 | 7 | 8) {
             let location = entry
                 .operations
                 .iter()
                 .find_map(|change| match change {
                     Change::Data { name, version, .. } => Some(format!(" for {name} v{version}")),
+                    Change::DropTable { model } => Some(format!(" removing {model}")),
+                    Change::DropColumn { model, column } => {
+                        Some(format!(" removing {model}.{column}"))
+                    }
                     Change::RenameModel { from, to } => Some(format!(" from {from} to {to}")),
                     Change::Transform { model, edits } => edits
                         .first()
