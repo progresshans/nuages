@@ -26,7 +26,7 @@ macro_rules! parts {
         impl<M> ValueExpr<M, $ty> {
             $(
                 pub fn $name(self) -> ValueExpr<M, $out> {
-                    ValueExpr::new(Node::Calendar(self.node.into(), <$ty as Store>::KIND, Part::$part))
+                    ValueExpr::new(Part::$part.apply(self.node, <$ty as Store>::KIND))
                 }
             )+
         }
@@ -157,6 +157,22 @@ duration!(LocalTime, micros_since);
 duration!(UtcDateTime, micros_since);
 
 impl Part {
+    // Truncation needs its operand twice in SQL. Repeating month/year
+    // truncation is equivalent to the coarsest one over the original input.
+    // Retain its source kind: a timestamp is not already an epoch day.
+    fn apply(self, input: Node, kind: Kind) -> Node {
+        match (self, input) {
+            (Self::StartMonth | Self::StartYear, year @ Node::Calendar(_, _, Self::StartYear)) => {
+                year
+            }
+            (
+                Self::StartMonth | Self::StartYear,
+                Node::Calendar(value, source, Self::StartMonth),
+            ) => Node::Calendar(value, source, self),
+            (_, input) => Node::Calendar(input.into(), kind, self),
+        }
+    }
+
     pub(super) fn render(
         self,
         input: &Node,
