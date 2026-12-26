@@ -1,0 +1,104 @@
+use super::{manager, managers_only};
+use nuages::prelude::*;
+
+pub(super) const STOCK: &str = "inventory.items";
+
+#[derive(Model)]
+#[model(name = "supply.Product", table = "supply_product", audit = Required)]
+#[schema(fields(id, name, sku(create_only), on_hand, reorder_at, version))]
+pub(super) struct Product {
+    #[column(label = "상품 ID")]
+    id: Key<Self>,
+    #[column(label = "상품명", max_len = 120)]
+    name: String,
+    #[column(label = "품번", unique, max_len = 40)]
+    sku: String,
+    #[column(label = "현재 수량", min = 0)]
+    on_hand: i64,
+    #[column(label = "발주 기준 수량", min = 0)]
+    reorder_at: i64,
+    version: Revision,
+}
+
+impl Policy for Product {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if !actor.is_some_and(manager) {
+            fields.hide(Self::ON_HAND);
+            fields.hide(Self::REORDER_AT);
+        }
+        fields
+    }
+
+    fn can_create(actor: &Actor) -> bool {
+        manager(actor)
+    }
+
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        manager(actor) && action == Action::Edit
+    }
+
+    fn can_admin(actor: &Actor) -> bool {
+        manager(actor)
+    }
+
+    fn can_view_history(&self, actor: &Actor) -> bool {
+        manager(actor)
+    }
+}
+
+schema!(ProductCard for Product, fields(id, sku, name), read_only);
+
+// Purchase responses and the public catalog show the same product details.
+// A staff member opening either view still sees only this projection.
+pub(super) fn card() -> Resource<Product> {
+    Resource::new().schema::<ProductCard>()
+}
+
+pub(super) fn catalog() -> Resource<Product> {
+    card()
+        .name("catalog.items")
+        .pages("/catalog/")
+        .api("/api/catalog/")
+        .search(Product::NAME)
+        .order_by(Product::NAME.asc())
+}
+
+pub(super) fn low_stock() -> Filter<Product> {
+    Product::ON_HAND.compare_column(Compare::Lte, Product::REORDER_AT)
+}
+
+pub(super) fn stock() -> Resource<Product> {
+    Resource::new()
+        .name(STOCK)
+        .narrow(managers_only)
+        .api("/api/inventory/")
+        .search(Product::NAME)
+        .order_by(Product::ID.asc())
+        .admin(
+            Admin::at("/admin/inventory/")
+                .label("재고 관리")
+                .column(Product::NAME)
+                .column(Product::ID)
+                .column(Product::SKU)
+                .column(Product::ON_HAND)
+                .column(Product::REORDER_AT)
+                .search(Product::NAME)
+                .search(Product::SKU)
+                .sortable(Product::ON_HAND)
+                .list_edit(Product::ON_HAND)
+                .history(),
+        )
+        .admin_page("low", "재고 부족 목록 내려받기", |view| async move {
+            let page = view
+                .objects()
+                .filter(low_stock())
+                .page(view.page()?)
+                .await?;
+            Response::json_attachment("restock.json", page)
+        })
+}

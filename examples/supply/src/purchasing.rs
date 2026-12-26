@@ -1,0 +1,86 @@
+use super::{inventory, manager, managers_only};
+use nuages::prelude::*;
+
+pub(super) const ORDERS: &str = "purchasing.items";
+const APPROVE: Action = Action::named("supply.approve");
+const REJECT: Action = Action::named("supply.reject");
+
+#[derive(Model)]
+#[model(name = "supply.Purchase", table = "supply_purchase", audit = Required)]
+#[schema(fields(
+    id,
+    product(create_only),
+    supplier,
+    quantity,
+    requester(fields(id, username)),
+    status(read_only),
+    version
+))]
+pub(super) struct Purchase {
+    id: Key<Self>,
+    #[column(label = "상품 ID", on_delete = Restrict)]
+    product: Ref<inventory::Product>,
+    #[column(label = "공급처", max_len = 120)]
+    supplier: String,
+    #[column(label = "발주 수량", min = 1)]
+    quantity: i64,
+    #[column(label = "신청자", from_actor, on_delete = Restrict)]
+    requester: Ref<User>,
+    #[column(label = "처리 상태", max_len = 16, default = "pending")]
+    status: String,
+    version: Revision,
+}
+
+impl Policy for Purchase {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        managers_only(actor)
+    }
+
+    fn can_create(actor: &Actor) -> bool {
+        manager(actor)
+    }
+
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        manager(actor)
+            && self.status == "pending"
+            && matches!(action, Action::Edit | APPROVE | REJECT)
+    }
+
+    fn can_admin(actor: &Actor) -> bool {
+        manager(actor)
+    }
+
+    fn can_view_history(&self, actor: &Actor) -> bool {
+        manager(actor)
+    }
+}
+
+pub(super) fn orders() -> Resource<Purchase> {
+    // The audit records who decided. An approval does not imply receipt.
+    Resource::new()
+        .name(ORDERS)
+        .api("/api/purchases/")
+        .nested(Purchase::PRODUCT, inventory::card())
+        .search(Purchase::SUPPLIER)
+        .action(APPROVE, "approve", |_| {
+            Ok(vec![Purchase::STATUS.set("approved".into())])
+        })
+        .action(REJECT, "reject", |_| {
+            Ok(vec![Purchase::STATUS.set("rejected".into())])
+        })
+        .admin(
+            Admin::at("/admin/purchases/")
+                .label("발주 관리")
+                .column(Purchase::PRODUCT)
+                .column(Purchase::SUPPLIER)
+                .column(Purchase::QUANTITY)
+                .column(Purchase::REQUESTER)
+                .column(Purchase::STATUS)
+                .filter(Purchase::STATUS)
+                .action(APPROVE)
+                .action_label("승인")
+                .action(REJECT)
+                .action_label("반려")
+                .history(),
+        )
+}

@@ -1,0 +1,53 @@
+# Supply · 상품 카탈로그와 발주 관리
+
+작은 매장에서 상품을 공개하고 직원이 재고를 확인해 발주를 신청한다. [재고 현황](src/restock.rs)은 현재 수량이 발주 기준 이하인 상품과 승인 대기 건수를 한 시점에서 읽는다. 입고 때 실제 수량을 반영하므로 발주 승인만으로 재고가 바뀌지 않는다.
+
+## SQLite로 실행하기
+
+저장소 루트의 새 터미널에서 시작한다. 아래 명령은 예제 전용 작업 디렉터리에 변경 이력과 데이터를 만든다. 다른 앱의 `DATABASE_URL`과 `NUAGES_ORIGIN`이 이 터미널에 설정되어 있다면 먼저 해제한다.
+
+```sh
+cargo build --locked -p supply
+SUPPLY="$PWD/target/debug/supply"
+mkdir -p .local/supply
+cd .local/supply
+"$SUPPLY" migrations make
+"$SUPPLY" migrations apply
+NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
+```
+
+`CARGO_TARGET_DIR`을 변경했다면 실행 파일 경로도 그에 맞춘다. 다시 시작할 때는 위와 같은 작업 디렉터리에서 서버를 실행한다.
+
+1. [회원가입](http://127.0.0.1:18789/auth/signup/)으로 `buyer` 계정을 만든다.
+2. 같은 저장소 루트의 다른 터미널에서 아래 명령을 실행한다. 이 예제의 `editors` 그룹 전체에 `supply.manage` 권한이 부여된다. 예제 전용 DB에서만 사용한다.
+
+   ```sh
+   SUPPLY="$PWD/target/debug/supply"
+   cd .local/supply
+   "$SUPPLY" manage staff buyer supply.manage
+   ```
+
+3. [다시 로그인](http://127.0.0.1:18789/auth/login/)하고 [직원용 재고 현황](http://127.0.0.1:18789/staff/)을 연다. **재고 관리 → 추가**에서 상품명 `연필`, 품번 `P-10`, 현재 수량 `3`, 발주 기준 수량 `3`을 저장한다.
+4. [공개 카탈로그](http://127.0.0.1:18789/catalog/)에서 상품을 검색한다. 직원도 여기서는 상품 ID·상품명·품번만 본다.
+5. [재고 현황](http://127.0.0.1:18789/staff/)의 상품 ID를 **발주 신청**에 입력하고 공급처와 발주 수량 `12`를 지정한다. **승인 대기**에서 신청을 확인하고 승인하거나 반려한다. 결정된 건은 수정할 수 없다. 상세 화면의 변경 이력에서 처리자를 확인할 수 있다.
+6. 상품이 도착하면 재고 현황에서 상품명을 눌러 현재 수량을 `15`로 바꾼다. 기준을 초과한 상품은 현황과 JSON 내려받기에서 빠진다. 재고 관리 화면에서는 여러 상품의 수량을 한 번에 수정할 수도 있다.
+
+## 공개 API와 앱의 역할
+
+| 등록한 리소스 | 읽기와 쓰기 |
+| --- | --- |
+| [`catalog.items`](src/inventory.rs) | `GET /api/catalog/?q=연필`에서 상품명을 검색한다. 공개 읽기 전용이다. |
+| [`inventory.items`](src/inventory.rs) | `/admin/inventory/`와 `/api/inventory/`에서 재고를 관리한다. 직원용 [부족 목록](http://127.0.0.1:18789/admin/inventory/pages/low/)은 현재 페이지를 JSON으로 내려받는다. |
+| [`purchasing.items`](src/purchasing.rs) | `/admin/purchases/`와 `/api/purchases/`에서 발주를 신청하고 처리한다. `q`는 공급처를 검색한다. |
+
+[앱](src/lib.rs)은 직원 자격과 `supply.manage`를 함께 확인한다. 권한이 없으면 내부 목록 API에 행이 보이지 않고 관리자·현황·내려받기에 접근할 수 없다. 매장별 발주 기준이나 승인 절차는 앱이 결정한다. 이 예제에는 복수 매장, 결제, 자동 입고나 복수 결재선이 없다.
+
+[API 명세](http://127.0.0.1:18789/openapi.json)와 같은 출처의 로그인 쿠키를 사용한다. 변경 요청에는 `GET /api/session/`이 반환한 `csrf`를 `X-CSRF-Token`에 넣는다. 아래는 `POST /api/purchases/`에 보내는 예시다. ID와 수량은 문자열이고 버전은 숫자다.
+
+```json
+{"product_id":"1","supplier":"문구상사","quantity":"12"}
+```
+
+응답의 `product`에는 공개 상품 정보가 들어간다. `requester`는 로그인한 계정으로 채운다. 승인과 반려는 `POST /api/purchases/{id}/approve/` 또는 `POST /api/purchases/{id}/reject/`로 현재 버전만 보낸다. 예를 들어 처음 등록한 발주의 본문은 `{"version":1}`이다.
+
+저장소 루트에서 `cargo test --locked -p supply --test restock`을 실행하면 [격리한 SQLite 시나리오](tests/restock.rs)가 관리자 폼과 JSON, 발주 결정, 입고, 권한 회수를 한 흐름으로 확인한다.

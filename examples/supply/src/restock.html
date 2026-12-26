@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block title %}{{ 'Stock desk' if en else '재고 현황' }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <h1>{{ 'Stock desk' if en else '재고 현황' }}</h1>
+  <nav class="actions" aria-label="{{ 'Manage' if en else '관리' }}">
+    <a class="button secondary" href="{{ page.inventory|local_url }}">{{ 'Inventory' if en else '재고 관리' }}</a>
+    <a class="button secondary" href="{{ page.purchases|local_url }}">{{ 'Purchases' if en else '발주 관리' }}</a>
+    <a class="button" href="{{ page.order|local_url }}">{{ 'New purchase' if en else '발주 신청' }}</a>
+  </nav>
+</header>
+<div class="tools">
+  <span class="count">{{ 'Low stock' if en else '발주 기준 이하' }} <strong>{{ page.count }}</strong></span>
+  <a class="count" href="{{ page.queue|local_url }}">{{ 'Pending purchases' if en else '승인 대기' }} <strong>{{ page.pending }}</strong></a>
+</div>
+<p class="help">{{ 'Choose a product to update its stock when a delivery arrives.' if en else '입고를 확인한 뒤 상품명을 눌러 현재 수량을 수정하세요.' }}</p>
+{% for row in page.items %}
+<article class="entry">
+  <div>
+    <p class="byline">#{{ row.product.id }} · <bdi>{{ row.product.sku }}</bdi></p>
+    <h2><a dir="auto" href="{{ row.edit|local_url }}">{{ row.product.name }}</a></h2>
+    <dl class="attributes">
+      <div><dt>{{ 'On hand' if en else '현재 수량' }}</dt><dd>{{ row.product.on_hand }}</dd></div>
+      <div><dt>{{ 'Reorder at' if en else '발주 기준 수량' }}</dt><dd>{{ row.product.reorder_at }}</dd></div>
+    </dl>
+  </div>
+</article>
+{% else %}
+<div class="empty"><p>{{ 'No low-stock products on this page.' if en else '이 페이지에는 발주 기준 이하인 상품이 없습니다.' }}</p></div>
+{% endfor %}
+<nav class="pager" aria-label="{{ 'Pages' if en else '페이지 이동' }}">
+  {% if page.prev %}<a href="{{ page.prev|local_url }}">{{ 'Previous' if en else '이전' }}</a>{% endif %}
+  <span>{{ page.number }}</span>
+  {% if page.next %}<a href="{{ page.next|local_url }}">{{ 'Next' if en else '다음' }}</a>{% endif %}
+</nav>
+<a class="quiet" href="{{ page.download|local_url }}">{{ 'Download this page as JSON' if en else '현재 페이지 JSON 내려받기' }}</a>
+{% endblock %}
