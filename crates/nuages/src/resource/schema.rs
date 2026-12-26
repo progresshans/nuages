@@ -11,6 +11,7 @@ use std::{
 /// Per-resource input and display options. They never modify stored metadata.
 #[derive(Default, Clone, Copy)]
 pub struct FieldOptions {
+    pub(crate) control: crate::forms::Control,
     alias: Option<&'static str>,
     relation_key: Option<&'static str>,
     label: Option<&'static str>,
@@ -35,6 +36,31 @@ impl FieldOptions {
     /// Defaults to `<field>_id`. The nested response uses the field alias.
     pub fn relation_key(mut self, name: &'static str) -> Self {
         self.relation_key = Some(name);
+        self
+    }
+    /// Show plain text next to the control and in the request description.
+    pub fn help(mut self, text: &'static str) -> Self {
+        self.control.help = Some(text);
+        self
+    }
+    /// Use an application template for the control inside its existing label
+    /// and errors. It receives field, attrs and value with HTML autoescaping.
+    pub fn widget(mut self, template: &'static str) -> Self {
+        self.control.widget = Some(template);
+        self
+    }
+    /// A select with (wire value, displayed label) pairs, checked on writes.
+    pub fn choices(mut self, options: &'static [(&'static str, &'static str)]) -> Self {
+        self.control.choices = Some(options);
+        self
+    }
+    /// Get the choices for the current actor. Never included in public API
+    /// schemas. Recheck business permissions when committing a change.
+    pub fn choices_for(
+        mut self,
+        provider: fn(Option<&crate::auth::Actor>) -> Vec<(String, String)>,
+    ) -> Self {
+        self.control.provider = Some(provider);
         self
     }
     pub fn label(mut self, label: &'static str) -> Self {
@@ -211,6 +237,18 @@ pub(crate) struct Rules {
     pub(super) duplicate: Option<&'static str>,
 }
 impl Rules {
+    pub(super) fn widget_templates(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.columns
+            .values()
+            .filter_map(|(_, o)| o.control.widget)
+            .chain(
+                self.create
+                    .iter()
+                    .chain(&self.update)
+                    .flat_map(Form::templates),
+            )
+    }
+
     pub(crate) fn computed_texts(&self) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
         self.computed.iter().map(|c| (c.name, c.label))
     }
@@ -350,6 +388,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         "needs a distinct input key on a writable nested reference",
                     ));
                 }
+            }
+            options.control.validate(
+                &options.descriptor(f, false, self.is_nested(f)),
+                options.trim,
+            )?;
+            if options.control.select() && (self.read_only || !(create || update)) {
+                return Err(bad("requires a writable field for choices"));
             }
             if options.label.is_some_and(|s| s.trim().is_empty())
                 || (options.multiline || options.trim || options.max_len.is_some())

@@ -16,7 +16,13 @@ use axum::http::Method;
 pub(super) use methods::register_methods;
 use serde_json::{Value, json};
 
-pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind, verify: bool) {
+pub(super) fn register(
+    routes: &mut Vec<Endpoint>,
+    html: bool,
+    kind: Kind,
+    verify: bool,
+    signup: Option<&crate::Form>,
+) {
     let slug = kind.slug();
     for (step, suffix) in [
         (SocialStep::Start, "start"),
@@ -39,7 +45,7 @@ pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind, verif
             move |ctx| post(ctx, kind, step),
         ));
         if html {
-            routes.push(Endpoint::new(
+            let mut endpoint = Endpoint::new(
                 format!("page_{name}"),
                 Method::POST,
                 path,
@@ -47,7 +53,13 @@ pub(super) fn register(routes: &mut Vec<Endpoint>, html: bool, kind: Kind, verif
                 BodyKind::Form,
                 None,
                 move |ctx| post(ctx, kind, step),
-            ));
+            );
+            if matches!(step, SocialStep::Confirm)
+                && let Some(form) = signup
+            {
+                endpoint.repeated.include("", form);
+            }
+            routes.push(endpoint);
         }
     }
     routes.push(Endpoint::new(
@@ -309,7 +321,7 @@ async fn signup(ctx: &Context, flow: &Flow<'_>, ticket: &str) -> Result<Response
         .filter(|(key, _)| !matches!(key.as_str(), "action" | "ticket" | "username"))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    form.bind(&extras, ctx.form)?;
+    form.bind(&extras, ctx.form, None)?;
     let (session, key) = flow.signup(ticket, username).await?;
     let response = if ctx.form {
         methods::page(ctx, &session, Some(&key), None, 201).await?

@@ -436,6 +436,10 @@ impl App {
                 crate::ui::Renderer::for_site(self.templates, self.app_templates, assets.clone())?;
             #[cfg(feature = "i18n")]
             let templates = templates.localized(locales.clone());
+            #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
+            if let Some(form) = self.accounts.as_ref().and_then(Accounts::social_form) {
+                reg.detail_templates.extend(form.templates());
+            }
             for name in &reg.detail_templates {
                 templates.check(name)?;
             }

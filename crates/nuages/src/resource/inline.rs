@@ -45,6 +45,7 @@ impl From<Error> for Issue {
 
 pub(super) trait Group: Send + Sync {
     fn name(&self) -> &'static str;
+    fn repeated(&self, repeated: &mut crate::forms::Repeated);
     fn list_link<'a>(
         &'a self,
         tx: &'a mut Transaction,

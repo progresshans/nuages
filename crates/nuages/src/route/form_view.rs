@@ -86,6 +86,7 @@ impl FormView {
         }
         if let Some(path) = this.html {
             if this.page_title.is_some() {
+                registry.detail_templates.extend(this.form.templates());
                 let view = this.clone();
                 Route::page(&format!("page_{}", this.name), path, move |ctx| {
                     let view = view.clone();
@@ -103,6 +104,7 @@ impl FormView {
                 move |ctx| action.clone().run(ctx),
             );
             html.body = BodyKind::Form;
+            html.repeated.include("", &this.form);
             html.bind(registry, std::convert::identity)?;
         }
         Ok(())
@@ -113,13 +115,13 @@ impl FormView {
         layout["kind"] = "standalone".into();
         layout["heading"] = json!(self.page_title);
         layout["action"] = ctx.path.clone().into();
-        layout["fields"] = self.form.widgets().collect::<Vec<_>>().into();
+        layout["fields"] = self.form.widgets(ctx.actor()).collect::<Vec<_>>().into();
         layout
     }
 
     async fn run(self: Arc<Self>, mut ctx: Context) -> Result<Response> {
         let fields = std::mem::take(&mut ctx.data);
-        let values = self.form.bind(&fields, true);
+        let values = self.form.bind(&fields, true, ctx.actor());
         if self.page_title.is_none() {
             return (self.submit)(ctx, values?).await;
         }

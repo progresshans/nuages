@@ -200,6 +200,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         && (search.is_none() || self.has_picker(f))
                         && (blank.is_none()
                             || (blank_choice(f)
+                                && !self.rules.options(f).control.select()
                                 && self.rules.options(f).readable(f)
                                 && input.contains_key(name)))
                 }
@@ -260,11 +261,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 } else {
                     submitted
                 };
-                if form {
+                let result = if form && options.control.select() && field.nullable && value == "" {
+                    Ok(Value::Null)
+                } else if form {
                     decode_form(&field, name, value, input, row)
                 } else {
                     decode(&field, value)
-                }
+                };
+                result.and_then(|v| {
+                    crate::forms::Control::check(
+                        name,
+                        v,
+                        options.control.options(Some(actor)).as_deref(),
+                    )
+                })
             } else if form
                 && columns.is_none()
                 && f.kind == Kind::Bool
@@ -304,7 +314,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
         }
         if let Some(extra) = extra {
-            extra.collect(input, form, &mut normalized, &mut errors);
+            extra.collect(input, form, Some(actor), &mut normalized, &mut errors);
         }
         if !errors.is_empty() {
             return Err(Error::Validation(errors));
@@ -378,7 +388,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Kind::UtcDateTime => field["placeholder"] = "2027-05-03T19:30:00+09:00".into(),
                     _ => {}
                 }
-                if blank_choice(f) && !confirmed {
+                options.control.render(Some(actor), &mut field);
+                if blank_choice(f) && !confirmed && !options.control.select() {
                     field["blank_name"] = format!("{name}:blank").into();
                     field["blank_mode"] = if field["initial"].is_null() {
                         "null"
@@ -393,7 +404,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 self.rules
                     .inputs(create)
                     .into_iter()
-                    .flat_map(crate::Form::widgets),
+                    .flat_map(|form|form.widgets(Some(actor))),
             )
             .collect()
     }

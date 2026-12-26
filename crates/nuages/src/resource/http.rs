@@ -88,6 +88,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     },
                 )
                 .for_resource(key_kind, organization);
+                if body == Form && matches!(view, V::Create | V::Update) {
+                    if let Some(form) = self.rules.inputs(matches!(view, V::Create)) {
+                        endpoint.repeated.include("", form);
+                    }
+                    if admin {
+                        for group in self.inlines() {
+                            group.repeated(&mut endpoint.repeated);
+                        }
+                    }
+                }
                 if matches!(view, V::List | V::ListEdit) {
                     let resource = self.clone();
                     endpoint.list_query = Some(Arc::new(move |values| {

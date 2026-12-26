@@ -1,7 +1,7 @@
 //! A JSON handler uses a single schema or form for both documentation and
 //! execution. Generated CRUD retains its permission-aware binder.
 use super::{Contract, Method, Output};
-use crate::{Error, FieldError, Response, Result, input::Fields};
+use crate::{Error, FieldError, Response, Result};
 use jsonschema::{Validator, error::ValidationErrorKind};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -213,21 +213,21 @@ impl Contract {
         Ok(())
     }
 
-    pub(crate) fn bind_input(&self, values: &mut Fields) -> Result<()> {
+    pub(crate) fn bind_input(&self, ctx: &mut crate::Context) -> Result<()> {
         let validator = match &self.input {
             None => return Ok(()),
             Some(JsonBody::Form { form, .. }) => {
-                *values = form.bind(values, false)?.0;
+                ctx.data = form.bind(&ctx.data, false, ctx.actor())?.0;
                 return Ok(());
             }
             Some(JsonBody::Declared { validator, .. }) => {
                 validator.as_ref().ok_or(Error::Internal)?
             }
         };
-        let document = Value::Object(std::mem::take(values));
+        let document = Value::Object(std::mem::take(&mut ctx.data));
         validator.validate(&document).map_err(invalid_input)?;
         if let Value::Object(fields) = document {
-            *values = fields;
+            ctx.data = fields;
         }
         Ok(())
     }

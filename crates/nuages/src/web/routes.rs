@@ -57,6 +57,7 @@ pub(crate) struct Endpoint {
     pub spec: Option<Operation>,
     pub format: Format,
     pub body: BodyKind,
+    pub repeated: crate::forms::Repeated,
     pub handler: Handler,
 }
 
@@ -150,6 +151,7 @@ impl Endpoint {
             spec,
             format,
             body,
+            repeated: Default::default(),
             handler: Arc::new(move |ctx| Box::pin(handler(ctx))),
         }
     }

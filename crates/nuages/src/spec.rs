@@ -360,6 +360,9 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
         if shape == Shape::Patch && !token {
             changes.push(name);
         }
+        if shape != Shape::Read {
+            options.control.describe(&mut schema, f.nullable);
+        }
         if shape != Shape::Read && options.trims() {
             schema["x-trim"] = true.into();
         }

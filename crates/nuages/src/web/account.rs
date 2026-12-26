@@ -61,6 +61,7 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
                 html,
                 kind,
                 accounts.allows_social_signup() && accounts.email_login(),
+                accounts.social_form(),
             );
         }
     }

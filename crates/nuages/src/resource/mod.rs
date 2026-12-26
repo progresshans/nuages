@@ -679,6 +679,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             registry.home.get_or_insert_with(|| base.clone());
         }
         self.mount_inlines(registry)?;
+        if self.pages.is_some() || self.admin.is_some() {
+            registry
+                .detail_templates
+                .extend(self.rules.widget_templates());
+        }
         if self.pages.is_some() {
             registry.detail_templates.insert(self.detail);
         }

@@ -242,6 +242,9 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                         value == "null"
                     } else {
                         value == ""
+                            || value
+                                .as_array()
+                                .is_some_and(|parts| parts.iter().all(|part| part == ""))
                     }
                 }) {
                     continue;
@@ -270,6 +273,14 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
+    fn repeated(&self, repeated: &mut crate::forms::Repeated) {
+        for create in [true, false] {
+            if let Some(form) = self.resource.rules.inputs(create) {
+                repeated.include(self.name, form);
+            }
+        }
+    }
+
     fn name(&self) -> &'static str {
         self.name
     }
