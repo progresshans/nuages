@@ -4,6 +4,7 @@ use std::ops::{Add, Mul, Sub};
 
 mod calendar;
 mod comparison;
+mod number;
 mod render;
 mod text;
 pub(super) use comparison::Comparison;
@@ -22,6 +23,7 @@ pub(super) enum Node {
     TextCall(Arc<text::Call>),
     Math(Arc<Node>, &'static str, Arc<Node>),
     Divide(Arc<Node>, Division, Arc<Node>),
+    Number(Arc<Node>, Kind, number::Op),
     Choose(Arc<Expr>, Arc<Node>, Arc<Node>),
     Coalesce(Arc<Node>, Arc<Node>),
     NullIf(Arc<Node>, Arc<Node>),
@@ -316,6 +318,7 @@ impl Node {
                 a.visit_local(field)?;
                 b.visit_local(field)
             }
+            Self::Number(input, ..) => input.visit_local(field),
             Self::Choose(test, a, b) => {
                 test.visit_local(field)?;
                 a.visit_local(field)?;

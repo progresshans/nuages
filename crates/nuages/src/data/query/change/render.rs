@@ -36,6 +36,7 @@ impl Node {
             Self::Column(field) => {
                 sql.push(format!("q{level}.{}", ident(field.column)));
             }
+            Self::Number(input, source, op) => op.render(input, *source, sql, dialect, level)?,
             Self::Choose(test, yes, no) => {
                 sql.push("CASE WHEN ");
                 predicate(sql, dialect, None, test, level)?;
@@ -223,7 +224,7 @@ impl Node {
 
 // The failing branch must depend on the current row on servers that
 // pre-evaluate constant arithmetic during planning. Keys are nonempty.
-fn overflow(sql: &mut Sql, dialect: Dialect, level: usize) {
+pub(super) fn overflow(sql: &mut Sql, dialect: Dialect, level: usize) {
     match dialect {
         Dialect::Sqlite => sql.push("abs(-9223372036854775808)"),
         Dialect::Postgres => sql.push(format!("9223372036854775807::bigint + length(CAST(q{level}.id AS TEXT))::bigint")),
