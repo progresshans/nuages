@@ -365,6 +365,32 @@ async fn existing_rows_and_empty_install_share_reversible_key_history() -> Resul
 }
 
 #[test]
+fn upgrade_task_storage_before_adding_a_reversible_model_index() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let legacy = Migrations::new(root.path())
+        .module("tasks", crate::tasks::SCHEMA)
+        .model::<Event>();
+    let first = legacy.make()?.unwrap();
+    let previous = std::fs::read(&first)?;
+    let current = || Migrations::new(root.path()).task_queue();
+    let indexed = current().model::<Indexed>();
+    assert!(
+        matches!(indexed.check_history(), Err(Error::Schema(message)) if message.contains("tasks") && message.contains("v2"))
+    );
+    assert!(indexed.make().is_err());
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+
+    current().model::<Event>().make()?.unwrap();
+    indexed.make()?.unwrap();
+    indexed.check_history()?;
+    let history = indexed.history()?;
+    assert!(!history.entries[1].0.reversible);
+    assert!(history.entries[2].0.reversible);
+    assert_eq!(std::fs::read(first)?, previous);
+    Ok(())
+}
+
+#[test]
 fn reject_mixed_or_tampered_reversible_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let base = Migrations::new(dir.path());
