@@ -30,6 +30,7 @@ pub(in crate::data::migration) async fn exercise(
         db::query(sql).execute(pool).await?;
     }
     let project = base().project(root)?;
+    crate::data::sql::exercise(&project).await?;
     let catalog = read(pool).await?;
     let t = &catalog["legacy_book"];
     assert_eq!(t.columns[0].primary_key, Some(1));
