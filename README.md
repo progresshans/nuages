@@ -12,9 +12,11 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p14-개발판-검토) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p15-소비-앱과-공개-api) · [공개 API](docs/API.md) · [P6 이후 로드맵](docs/ROADMAP.md#p6-이후-개발-순서) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p14-이전-안내의-기준) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p15-화면을-추가하는-앱) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+
+**같은 모델을 여러 화면에서 사용하기** · [폼과 API에 모델 필드 재사용](docs/MODELS.md#모델-필드를-폼과-직접-만든-api에서-재사용하기) · [관계의 ID 입력과 중첩 응답](docs/MODELS.md#관계-키를-입력하고-중첩-객체로-읽기) · [이름 있는 경로와 목록 필터](docs/WEB.md#자동-목록의-링크와-필터-이름) · [권한을 적용한 보고서 조회](docs/API.md#등록한-리소스를-보고서에서-읽기)
 
 **게시판에 댓글 추가하기** · [Discussion 실행 안내](examples/board/README.md)에서는 기본 Board를 가져와 게시된 글에 대한 댓글, 검색, 내 댓글 수정과 관리자 숨김·복원을 추가한다. 기존 앱과 CLI가 생성하는 게시판은 그대로 사용할 수 있다.
 
