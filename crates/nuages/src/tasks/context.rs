@@ -5,6 +5,7 @@ use crate::{
     auth::Actor,
     data::{AccountRef, Column, Entity, Model, RecordKey, Transaction},
     db::TxMode,
+    service::CommandSource,
 };
 use futures_util::future::BoxFuture;
 use std::{any::Any, sync::Arc};
@@ -121,8 +122,7 @@ impl TaskContext {
         let request = self.request.as_ref().ok_or(Error::Forbidden)?;
         self.runtime
             .command(
-                request.actor,
-                None,
+                CommandSource::Task(request.actor),
                 request.request_id.clone(),
                 TxMode::Write,
                 None,

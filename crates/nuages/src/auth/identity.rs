@@ -16,6 +16,33 @@ mod schema;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) use schema::identity_ddl;
 
+/// A typed public account key for trusted local reports. Pass the account's
+/// `Key<M>` or `UuidKey<M>` directly to [crate::Application::snapshot_for].
+/// A bare identifier cannot establish which account marker it belongs to.
+#[derive(Clone, Copy)]
+pub struct AccountKey {
+    model: TypeId,
+    id: ObjectId,
+}
+
+impl<M: Entity> From<Key<M>> for AccountKey {
+    fn from(key: Key<M>) -> Self {
+        Self {
+            model: TypeId::of::<M>(),
+            id: key.into(),
+        }
+    }
+}
+
+impl<M: Entity> From<UuidKey<M>> for AccountKey {
+    fn from(key: UuidKey<M>) -> Self {
+        Self {
+            model: TypeId::of::<M>(),
+            id: key.into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Identity {
     pub public: UserModel,
@@ -332,18 +359,34 @@ impl Auth {
         Ok(ObjectId::Integer(Key::new(id)?))
     }
 
-    pub(crate) async fn uuid_principal<M: Entity>(&self, key: UuidKey<M>) -> Result<i64> {
-        if !self.config.uses_uuid() || self.config.account_type() != TypeId::of::<M>() {
+    /// Resolve the public key, account and grants on the command connection.
+    /// Recheck the mapping after locking a writer's login principal.
+    pub(crate) async fn operator_on(
+        &self,
+        conn: &mut Conn,
+        key: AccountKey,
+        write: bool,
+    ) -> Result<Actor> {
+        if self.config.account_type() != key.model {
             return Err(Error::Forbidden);
         }
-        db::query_scalar::<i64>(format!(
-            "SELECT principal_id FROM \"{}\" WHERE id=?",
-            self.config.user_table()
-        ))
-        .bind(key.to_string())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(Error::LoginRequired)
+        let id = match key.id {
+            ObjectId::Integer(id) if !self.config.uses_uuid() => id.get(),
+            ObjectId::Uuid(id) if self.config.uses_uuid() => db::query_scalar::<i64>(format!(
+                "SELECT principal_id FROM \"{}\" WHERE id=?",
+                self.config.user_table()
+            ))
+            .bind(id.to_string())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(Error::LoginRequired)?,
+            _ => return Err(Error::Forbidden),
+        };
+        let actor = self.command_actor(conn, id, write).await?;
+        if actor.public_id() != key.id {
+            return Err(Error::Forbidden);
+        }
+        Ok(actor)
     }
 
     /// Resolve all actors on the caller's connection. Never substitute a

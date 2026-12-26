@@ -33,6 +33,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, FieldError, Result};
+pub use identity::AccountKey;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 pub(crate) use identity::identity_ddl;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
