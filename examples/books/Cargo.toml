@@ -1,0 +1,28 @@
+[package]
+name = "books"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = ["sqlite", "html", "images"]
+sqlite = ["board_app/sqlite"]
+postgres = ["board_app/postgres"]
+mysql = ["board_app/mysql"]
+html = ["board_app/html"]
+images = ["board_app/images"]
+
+[dependencies]
+board_app = { package = "board", path = "../board", default-features = false }
+nuages.workspace = true
+
+[dev-dependencies]
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[lib]
+name = "books_app"

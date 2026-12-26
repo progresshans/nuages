@@ -309,6 +309,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "books"
+version = "0.1.0-dev"
+dependencies = [
+ "board",
+ "nuages",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "borrow-or-share"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
