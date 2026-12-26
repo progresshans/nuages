@@ -1,0 +1,266 @@
+#[path = "../../../crates/nuages/tests/support/isolated.rs"]
+mod isolated;
+#[path = "../examples/publisher_text/app.rs"]
+mod previous;
+#[cfg(feature = "sqlite")]
+#[path = "library/recovery.rs"]
+mod recovery;
+
+use nuages::{Client, Project, prelude::*};
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const STEP: &str = "library.split_publishers";
+const PRESS_LIST: &str = "/api/staff/publishers/";
+
+fn project(site: App, root: &Path, database: Option<&str>) -> Result<Project> {
+    match database {
+        Some(url) => site.database_url(url),
+        None => site,
+    }
+    .project(root)
+}
+
+async fn login(app: &Application, name: &str, password: &str) -> Result<Client> {
+    let mut client = app.client();
+    client
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":name,"password":password}),
+        )
+        .await?
+        .expect_status(200);
+    Ok(client)
+}
+
+async fn seed(previous: &Project, password: &str) -> Result<Value> {
+    previous.migrations().make()?;
+    previous.migration_command("apply").await?;
+    let app = previous.start().await?;
+    let staff = app.auth()?.create_user("librarian", password).await?;
+    app.auth()?
+        .provision_staff(staff.id, "library", "library.manage")
+        .await?;
+    app.auth()?.create_user("reader", password).await?;
+    let mut reader = login(&app, "reader", password).await?;
+    for (title, publisher, public) in [
+        ("Public", Some("  Day's Press  "), true),
+        ("Secret", Some("비공개 출판사"), false),
+        ("Shared", Some("Day's Press"), false),
+        ("Blank", Some("   "), false),
+        ("Unknown", None, false),
+        ("Distinct", Some("day's press"), false),
+    ] {
+        reader.post_json("/api/books/",json!({
+            "title":title, "publisher":publisher, "is_public":public, "published_on":"2024-02-29"
+        })).await?.expect_status(201);
+    }
+    let mut staff = login(&app, "librarian", password).await?;
+    let saved = staff
+        .patch_json(
+            "/api/books/1/",
+            json!({"version":1,"staff_note":"내부 확인"}),
+        )
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(saved["publisher"], "  Day's Press  ");
+    assert_eq!(saved["version"], 2);
+    app.close().await;
+    Ok(saved)
+}
+
+fn record(root: &Path, current: &Project) -> Result<()> {
+    let cli = |args: &[&str]| -> Result<Vec<u8>> {
+        let out = Command::new(env!("CARGO_BIN_EXE_books"))
+            .current_dir(root)
+            .env_remove("DATABASE_URL")
+            .env_remove("NUAGES_ORIGIN")
+            .args(["migrations", "make"])
+            .args(args)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(out.stdout)
+    };
+    assert!(current.migrations().preview_data(STEP, 1).is_err());
+    let changes = current.migrations().preview()?.unwrap().changes;
+    assert!(changes.iter().any(
+        |change| matches!(change,MigrationChange::AddColumn {model,column}
+        if model == "library.Book" && column == "press_id")
+    ));
+    current.migrations().make()?.unwrap();
+    let preview: Value = serde_json::from_slice(&cli(&["--dry-run", "--data", STEP, "1"])?)?;
+    assert_eq!(preview["changes"][0]["name"], STEP);
+    assert_eq!(preview["reversible"], false);
+    assert!(!root.join("migrations/000003.json").exists());
+    cli(&["--data", STEP, "1"])?;
+    assert!(current.migrations().make_data(STEP, 1)?.is_none());
+    Ok(())
+}
+
+async fn verify(app: &Application, password: &str, saved: Value) -> Result<()> {
+    let mut guest = app.client();
+    let public = guest
+        .get("/api/books/1/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    for field in [
+        "id",
+        "title",
+        "owner",
+        "published_on",
+        "is_public",
+        "version",
+    ] {
+        assert_eq!(public[field], saved[field]);
+    }
+    assert_eq!(public["owner"]["username"], "reader");
+    let press = &public["press"];
+    assert_eq!(press["name"], "Day's Press");
+    assert_eq!(press.as_object().unwrap().len(), 2);
+    assert!(public.get("publisher").is_none() && public.get("staff_note").is_none());
+    guest.get("/api/books/2/").await?.expect_status(404);
+    assert_eq!(
+        guest.get(PRESS_LIST).await?.expect_status(200).json()?["items"],
+        json!([])
+    );
+
+    let mut reader = login(app, "reader", password).await?;
+    let private = reader
+        .get("/api/books/2/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(private["press"]["name"], "비공개 출판사");
+    let hidden = private["press"]["id"].as_str().unwrap();
+    let same = reader
+        .get("/api/books/3/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(same["press"], *press);
+    for id in [4, 5] {
+        let book = reader
+            .get(&format!("/api/books/{id}/"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(book.get("press"), Some(&Value::Null));
+    }
+    let other = reader
+        .get("/api/books/6/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_ne!(other["press"]["id"], press["id"]);
+    assert_eq!(
+        reader.get("/api/my-books/").await?.json()?["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    for denied in [
+        json!({"staff_note":"x","version":2}),
+        json!({"publisher":"x","version":2}),
+    ] {
+        reader
+            .patch_json("/api/books/1/", denied)
+            .await?
+            .expect_status(403);
+    }
+    let mut outsider = app.test_user("other").await?.login().await?;
+    outsider.get("/api/books/2/").await?.expect_status(404);
+    outsider
+        .get(&format!("{PRESS_LIST}{hidden}/"))
+        .await?
+        .expect_status(404);
+    for key in [hidden, "999999"] {
+        outsider
+            .post_json("/api/books/", json!({"title":"Guess","press_id":key}))
+            .await?
+            .expect_status(422);
+    }
+    let own = outsider
+        .post_json(
+            "/api/books/",
+            json!({"title":"Allowed","press_id":press["id"]}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(own["press"], *press);
+
+    let mut staff = login(app, "librarian", password).await?;
+    let current = staff
+        .get("/api/books/1/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(current["staff_note"], saved["staff_note"]);
+    assert!(current.get("publisher").is_none());
+    assert_eq!(app.audit("library.books", 1).await?.len(), 2);
+    let names = staff.get(PRESS_LIST).await?.expect_status(200).json()?;
+    assert_eq!(names["items"].as_array().unwrap().len(), 3);
+    staff
+        .post_json(PRESS_LIST, json!({"name":"  Day's Press "}))
+        .await?
+        .expect_status(409);
+    for name in ["  ".to_owned(), "x".repeat(256)] {
+        staff
+            .post_json(PRESS_LIST, json!({"name":name}))
+            .await?
+            .expect_status(422);
+    }
+    #[cfg(feature = "html")]
+    {
+        let page = guest.get("/books/1/").await?.expect_status(200);
+        assert!(page.text()?.contains("Press") && !page.text()?.contains("내부 확인"));
+        reader.get("/admin/books/").await?.expect_status(403);
+        staff.get("/admin/books/").await?.expect_status(200);
+        staff.get("/admin/publishers/").await?.expect_status(200);
+    }
+    Ok(())
+}
+
+async fn exercise(database: Option<&str>) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let old = project(previous::app(), root.path(), database)?;
+    let saved = seed(&old, &password).await?;
+    let initial = root.path().join("migrations/000001.json");
+    let original = fs::read(&initial)?;
+    let current = project(books_app::app(), root.path(), database)?;
+    record(root.path(), &current)?;
+    let plan = current.migration_command("plan").await?;
+    assert!(plan.contains(STEP));
+    current.migration_command("apply").await?;
+    current.migration_command("apply").await?;
+    assert!(current.migration_command("revert").await.is_err());
+    assert_eq!(fs::read(initial)?, original);
+    let app = current.start().await?;
+    verify(&app, &password, saved).await?;
+    app.close().await;
+    #[cfg(feature = "sqlite")]
+    if current.database_path().is_some() {
+        recovery::fresh_and_retry().await?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn books_on_project_sqlite() -> Result<()> {
+    exercise(None).await
+}
+
+#[tokio::test]
+#[ignore = "use ./db test with NUAGES_TEST_ENGINE and its disposable DATABASE_URL"]
+async fn books_on_isolated_database() -> Result<()> {
+    exercise(Some(&isolated::database_url()?)).await
+}
