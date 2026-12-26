@@ -183,11 +183,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 }
 
 impl<M: Model> Visible<M> {
-    pub(super) fn html<Site: 'static>(&self, resource: &Resource<M, Site>, ctx: &Context) -> Value
+    pub(super) fn html<Site: 'static>(
+        &self,
+        resource: &Resource<M, Site>,
+        ctx: &Context,
+        columns: Option<&[&Field]>,
+    ) -> Value
     where
         M: Policy<Site>,
     {
-        let mut output = self.project(resource, ctx.actor());
+        let mut output = self.select(resource, ctx.actor(), columns);
         for picker in resource.pickers() {
             let name = resource.rules.name(picker.field);
             if let Some(value) = output.get_mut(name)

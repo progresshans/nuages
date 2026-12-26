@@ -4,6 +4,92 @@ use super::{Context, Field, Filter, Kind, Policy, Resource};
 use crate::{Error, Result, db::Conn};
 use serde_json::{Value, json};
 
+/// The two branches are kept disjoint even when a column is literally
+/// named "cover", "actions" or "edit_url". Only the renderer writes controls.
+pub(super) struct Row {
+    record: Value,
+    pub(super) controls: Value,
+    admin: bool,
+}
+
+impl Row {
+    pub(super) fn new(record: Value, controls: Value, admin: bool) -> Self {
+        Self {
+            record,
+            controls,
+            admin,
+        }
+    }
+
+    /// Older templates use a flat article or items array. Never let a
+    /// value create a control, even when its real action is unavailable.
+    pub(super) fn legacy(&self) -> Value {
+        let mut old = self.controls.clone();
+        if !self.admin
+            && let Some(fields) = self.record.as_object()
+        {
+            for (name, value) in fields {
+                if !matches!(
+                    name.as_str(),
+                    "action_url"
+                        | "action_options"
+                        | "edit_url"
+                        | "delete_url"
+                        | "detail_url"
+                        | "history_url"
+                        | "cover_url"
+                        | "cover_delete_url"
+                        | "cover"
+                        | "selectable"
+                        | "version"
+                        | "display_label"
+                        | "display_fields"
+                        | "can_edit"
+                        | "can_delete"
+                ) {
+                    old[name] = value.clone();
+                }
+            }
+        }
+        old
+    }
+
+    pub(super) fn split(self) -> (Value, Value) {
+        let legacy = self.legacy();
+        let mut view = json!({"links":{}, "media":{}, "actions":[], "fields":[]});
+        view["record"] = self.record;
+        if let Value::Object(controls) = self.controls {
+            for (key, value) in controls {
+                match key.as_str() {
+                    "action_options" => view["actions"] = value,
+                    "display_fields" => view["fields"] = value,
+                    "display_label" => view["caption"] = value,
+                    "cover" => view["media"]["cover"] = value,
+                    "version" => view["revision"] = value,
+                    "selectable" => view["selectable"] = value,
+                    "action_url" | "id" => {}
+                    _ => {
+                        if let Some(name) = key.strip_suffix("_url") {
+                            view["links"][name] = value;
+                        }
+                    }
+                }
+            }
+        }
+        (legacy, view)
+    }
+
+    pub(super) fn detail(self, layout: &mut Value) {
+        let (legacy, view) = self.split();
+        layout["article"] = legacy;
+        if let Value::Object(values) = view {
+            for (name, value) in values {
+                layout[name] = value;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Layout {
     Fields,

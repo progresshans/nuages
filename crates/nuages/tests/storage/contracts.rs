@@ -112,16 +112,7 @@ fn property<'a>(object: &'a Value, name: &str) -> &'a Value {
 fn overrides_cannot_disclose_private_columns_or_reuse_input_names() -> Result<()> {
     let root = tempfile::tempdir()?;
     for name in [
-        "id",
-        "csrf",
-        "selectable",
-        "cover_delete_url",
-        "detail_url",
-        "summary",
-        "headline",
-        "title",
-        "internal",
-        "invite",
+        "id", "csrf", "version", "selected", "summary", "headline", "title", "internal", "invite",
         "reason",
     ] {
         let invalid = rules().computed_text(name, "Conflict", &["headline"], |_| None);
@@ -589,5 +580,96 @@ async fn the_same_write_view_guards_json_and_admin_and_rolls_back_an_abandoned_s
     assert_eq!(notices[0].action, "create");
     assert_eq!(notices[1].action, "edit");
     site.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn data_named_like_controls_cannot_change_links_or_disclose_admin_cells() -> Result<()> {
+    let schema = || {
+        Schema::new()
+            .field(Post::TITLE, FieldOptions::new().alias("cover"))
+            .field(Post::SERIES, FieldOptions::new().alias("edit_url"))
+            .field(Post::EDITOR_NOTE, FieldOptions::new().alias("delete_url"))
+            .field(Post::PIN, FieldOptions::new().alias("action_url"))
+            .field(Post::FEATURED, FieldOptions::new().alias("selectable"))
+            .computed_text("detail_url", "Other link", &["cover"], |_| {
+                Some("/other/".into())
+            })
+            .computed_text("cover_delete_url", "Other cover", &["cover"], |_| {
+                Some("/remove/".into())
+            })
+    };
+    let direct = Resource::<Post>::new()
+        .name("public.books")
+        .api("/api/books/")
+        .pages("/books/")
+        .with_schema(schema())
+        .admin(
+            Admin::at("/staff/books/")
+                .column(Post::TITLE)
+                .list_template("shelf.html"),
+        );
+    let custom = Resource::<Post>::new()
+        .name("library.issues")
+        .pages("/issues/")
+        .with_schema(schema())
+        .detail_template("issue.html");
+    let dir = tempfile::tempdir()?;
+    let site = App::new("Library").accounts(Accounts::username()).mount(direct).mount(custom)
+        .template("issue.html", r#"{{ record.cover }}|{{ record.edit_url }}|{{ record.delete_url is defined }}|{{ links.detail|local_url }}|{{ links.edit is defined }}|{{ actions|length }}|{{ media.cover is defined }}|{{ article.detail_url|local_url }}|{{ article.action_url is defined }}|{{ article.cover_delete_url is defined }}"#)
+        .template("shelf.html", r#"{% for row in records %}{{ row.record.cover }}|{{ row.record.edit_url is defined }}|{{ row.fields|length }}|{{ row.links.detail|local_url }}|{{ row.record.detail_url is defined }}|{{ row.selectable is defined }}|{{ items[0].display_fields|length }}{% endfor %}"#)
+        .project(dir.path())?;
+    site.migrations().make()?;
+    site.migration_command("apply").await?;
+    let app = site.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let user = app.auth()?.create_user("editor", &password).await?;
+    app.auth()?.set_staff(user.id, true).await?;
+    let mut staff = app.client();
+    staff
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"editor","password":password}),
+        )
+        .await?
+        .expect_status(200);
+    let saved = staff.post_json("/api/books/",json!({
+        "cover":"locked","edit_url":"/replace/","delete_url":"invisible","action_url":"/action/","selectable":true
+    })).await?.expect_status(201).json()?;
+    assert_eq!(saved["cover"], "locked");
+    assert_eq!(saved["detail_url"], "/other/");
+    assert_eq!(saved["edit_url"], "/replace/");
+    assert!(saved.get("delete_url").is_none());
+
+    let mut guest = app.client();
+    let normalized = |html: &str| html.replace("&#x2f;", "/");
+    let custom = guest.get("/issues/1/").await?.expect_status(200);
+    assert_eq!(
+        normalized(custom.text()?),
+        "locked|/replace/|false|/issues/1/|false|0|false|/issues/1/|false|false"
+    );
+    let desk = staff.get("/staff/books/").await?.expect_status(200);
+    assert_eq!(
+        normalized(desk.text()?),
+        "locked|false|1|/staff/books/1/|false|false|1"
+    );
+    for path in ["/books/", "/books/1/"] {
+        let page = guest.get(path).await?.expect_status(200);
+        let html = normalized(page.text()?);
+        assert!(html.contains("locked") && !html.contains("invisible"));
+        for target in ["/replace/", "/other/", "/action/", "/remove/"] {
+            assert!(html.contains(target));
+            for attribute in ["href", "src", "action"] {
+                assert!(!html.contains(&format!(r#"{attribute}="{target}""#)));
+            }
+        }
+        if path == "/books/" {
+            assert!(html.contains(r#"href="/books/1/""#));
+        }
+    }
+    let detail = staff.get("/books/1/").await?.expect_status(200);
+    assert!(normalized(detail.text()?).contains(r#"href="/books/1/edit/""#));
+    app.close().await;
     Ok(())
 }

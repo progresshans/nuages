@@ -287,16 +287,19 @@ fn admin_uses_only_configured_columns_and_keeps_actions_independent() -> Result<
 fn generic_list_and_detail_escape_supplied_fields_without_repeating_the_heading() -> Result<()> {
     let renderer = Renderer::new(&BTreeMap::new())?;
     let item = json!({
-        "display_label":"<Cloud>", "detail_url":"/tags/8/",
-        "display_fields":[{"name":"name","label":"Name","value":"<Cloud>","heading":true},
+        "caption":"<Cloud>", "links":{"detail":"/tags/8/"}, "actions":[], "media":{},
+        "fields":[{"name":"name","label":"Name","value":"<Cloud>","heading":true},
                           {"name":"slug","label":"Slug <code>","value":"rain & sun"},
                           {"name":"active","label":"Active","value":true}],
-        "content":"unconfigured text", "author":{"username":"unconfigured user"}
+        "record":{"content":"unconfigured text", "author":{"username":"unconfigured user"}}
     });
-    let context = json!({
-        "lang":"en","generic":true,"urls":{"list":"/tags/"},"searchable":false,
-        "filter_name":null,"items":[item],"article":item
-    });
+    let mut context = item.clone();
+    context.as_object_mut().unwrap().extend([
+        ("lang".into(), json!("en")),
+        ("generic".into(), json!(true)),
+        ("urls".into(), json!({"list":"/tags/"})),
+        ("records".into(), json!([item])),
+    ]);
     for name in ["list.html", "detail.html"] {
         let html = renderer.render(name, &context)?;
         let main = html.split_once("<main").unwrap().1;
@@ -315,7 +318,7 @@ fn generic_field_names_and_action_slugs_are_not_translation_keys() -> Result<()>
     let mut view = json!({
         "generic":true, "publishing":false, "lang":"ko", "urls":{"list":"/catalog/"},
         "search_name":"title", "searchable":true, "filter_name":"publish",
-        "items":[], "csrf":"csrf-value", "kind":"change", "action":"/catalog/2/edit/",
+        "records":[], "csrf":"csrf-value", "kind":"change", "action":"/catalog/2/edit/",
         "fields":[{"name":"publish","widget":"checkbox"}],
         "errors":[{"path":["publish"],"code":"invalid_value"}],
         "article":{"id":"2","version":3, "display_label":"Sample",
@@ -329,11 +332,15 @@ fn generic_field_names_and_action_slugs_are_not_translation_keys() -> Result<()>
     assert!(edit.contains("이미지 첨부") && !edit.contains("글 수정"));
     assert!(edit.contains("publish") && !edit.contains("게시"));
     view["errors"] = json!([]);
+    view["record"] = json!({"id":"2"});
+    view["links"] = json!({});
+    view["media"] = json!({});
+    view["actions"] = json!([{"url":"/catalog/2/resolve/", "label":""}]);
     let detail = renderer.render("detail.html", &view)?;
     assert!(detail.contains("실행"));
     assert!(!detail.contains("게시"));
     // A supplied slug is literal, even when it collides with an internal key.
-    view["action_label"] = "publish".into();
+    view["actions"][0]["label"] = "publish".into();
     let named = renderer.render("detail.html", &view)?;
     assert!(named.contains("publish") && !named.contains("게시"));
     Ok(())
@@ -345,9 +352,10 @@ fn editorial_layout_keeps_the_resource_action_when_it_is_not_publishing() -> Res
     let html = renderer.render(
         "detail.html",
         &json!({
-            "generic":false, "publishing":false, "action_label":"보관 <완료>",
+            "generic":false, "publishing":false, "links":{}, "media":{},
             "urls":{}, "csrf":"csrf-value",
-            "article":{"id":"4", "title":"Story","published":false, "action_url":"/4/archive/"}
+            "record":{"id":"4", "title":"Story","published":false},
+            "actions":[{"label":"보관 <완료>", "url":"/4/archive/"}]
         }),
     )?;
     assert!(html.contains("초안") && html.contains("보관 &lt;완료&gt;"));

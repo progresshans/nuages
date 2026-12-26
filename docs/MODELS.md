@@ -215,7 +215,21 @@ let orders = Resource::<Order>::new()
 
 위 `computed_text`는 제목과 발표자 이름을 합쳐 `listing`을 만든다. 함수는 [행·필드 권한을 적용한 응답](../crates/nuages/src/resource/read.rs)에서 선언한 입력만 받는다. 별칭을 썼다면 `title` 대신 `headline`처럼 실제 응답 이름을 지정한다. 입력이 빠지거나 `null`이면 함수 호출을 건너뛴다. 중첩 객체에서 이름이 가려진 경우처럼 함수가 `None`을 반환해도 결과를 생략한다. 같은 입력에 같은 결과를 주도록 DB 조회나 외부 작업 없이 작성한다.
 
-결과는 해당 리소스의 일반 HTML 목록·상세와 JSON, 직접 작성한 목록에 적용된다. OpenAPI에는 선택적인 읽기 전용 문자열로 표시한다. 입력 폼, 저장 열, 관리자 열은 추가하지 않는다. [선언 검사](../crates/nuages/tests/storage/contracts.rs)는 저장 필드·별칭·추가 입력·화면 제어 키와 겹치는 이름, 비공개 열이나 다른 계산 필드에 의존하는 구성을 거부한다.
+결과는 해당 리소스의 일반 HTML 목록·상세와 JSON, 직접 작성한 목록에 적용된다. OpenAPI에는 선택적인 읽기 전용 문자열로 표시한다. 입력 폼, 저장 열, 관리자 열은 추가하지 않는다. [선언 검사](../crates/nuages/tests/storage/contracts.rs)는 저장 필드·별칭·추가 입력과 겹치는 이름, 비공개 열이나 다른 계산 필드에 의존하는 구성을 거부한다.
+
+### 데이터와 화면 조작을 구분하는 템플릿
+
+[기본 상세](../crates/nuages/src/ui/detail.html)와 [도서 상세 예제](../examples/books/detail.html)는 `record`에서 공개한 필드를 읽는다. [목록](../crates/nuages/src/ui/list.html)에서는 `{% for row in records %}` 안에 같은 구조로 `row.record`, `row.links`, `row.fields` 등이 제공된다. 이 형식은 자동 HTML 화면용이다. JSON은 기존처럼 모델의 공개 이름으로 응답한다.
+
+| 상세 화면 | 전달하는 값 |
+| --- | --- |
+| `record` | 해당 사용자가 볼 수 있는 데이터와 선택한 관계. 관리자 화면은 지정한 열로 한 번 더 제한한다. 선택기로 보호하는 참조는 허용한 표시값을 사용한다. |
+| `caption`, `fields` | 제목과 일반 화면에서 순서대로 표시할 열. `field.heading`인 열은 제목과 중복되므로 본문에서 생략할 수 있다. 전용 게시글 레이아웃은 제목·본문을 따로 그린다. 입력 폼의 `fields`는 기존처럼 입력 위젯이다. |
+| `links` | 행별로 만든 `detail`, `edit`, `delete`, `history` 등. 권한이나 경로가 없으면 해당 키가 없다. 목록·관리자 등 화면 전체의 주소는 `urls`에서 읽는다. |
+| `actions`, `revision` | 허용된 이름 있는 작업의 주소와 레이블, 변경 시 확인할 현재 버전. 서버는 실제 요청에서 권한과 버전을 다시 확인한다. |
+| `media.cover` | 등록된 대표 이미지의 표시 정보. 교체와 삭제 주소는 `links.cover`와 `links.cover_delete`에 있다. |
+
+기존 템플릿의 `article`과 `items`는 유지한다. 새 템플릿은 `article.title`을 `record.title`로, `article.edit_url`을 `links.edit`으로 옮길 수 있다. 일반 열이나 별칭에 `cover`, `detail_url`, `action_url` 같은 이름을 써도 해당 데이터는 `record` 안에서만 그 이름을 갖는다. 예를 들어 `record.cover`는 사용자가 작성한 값일 수 있으므로 이미지 주소로 쓰지 않는다. [같은 이름을 쓴 데이터와 조작 링크의 분리](../crates/nuages/tests/storage/contracts.rs)를 확인할 수 있다. `id`, `version`, `csrf`, `selected` 등 식별·전송 규칙은 유지한다.
 
 ### 모델 필드를 폼과 직접 만든 API에서 재사용하기
 

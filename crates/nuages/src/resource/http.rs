@@ -460,18 +460,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(layout)
     }
 
-    pub(super) fn decorate(
+    fn present_row(
         &self,
         ctx: &Context,
-        model: &M,
+        item: &super::read::Visible<M>,
         admin: bool,
-        mut out: Value,
-    ) -> Result<Value> {
-        let id = Some(model.id().object_id());
-        if let Some(title) = self.presentation.caption(&out, admin) {
+        selected: &[&crate::data::Field],
+    ) -> Result<super::presentation::Row> {
+        let model = &item.row;
+        // The projection applies row masks, picker visibility and admin
+        // columns before either the legacy or the structured view is built.
+        let record = item.html(self, ctx, admin.then_some(selected));
+        let mut out = self.row_controls(ctx, model, admin)?;
+        if let Some(title) = self.presentation.caption(&record, admin) {
             out["display_label"] = title;
         } else {
-            let selected = self.columns(ctx.actor(), admin);
             // A wire string can be a key, date or document. Use only
             // readable text for the caption, then skip just that one field.
             let caption = selected
@@ -479,7 +482,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .find(|f| {
                     !admin
                         && f.kind == Kind::Text
-                        && out
+                        && record
                             .get(self.rules.name(f))
                             .and_then(Value::as_str)
                             .is_some_and(|s| !s.trim().is_empty())
@@ -488,7 +491,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let mut fields = selected
                 .iter()
                 .filter_map(|f| {
-                    out.get(self.rules.name(f)).map(|v| {
+                    record.get(self.rules.name(f)).map(|v| {
                         let mut field =
                             json!({"name":self.rules.name(f),"label":self.rules.label(f)});
                         field["value"] = if self.is_nested(f) {
@@ -503,30 +506,30 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     })
                 })
                 .collect::<Vec<_>>();
-            if admin {
-                // An app-supplied admin template also only sees selected cells.
-                out = json!({"id":model.id()});
-            } else {
+            if !admin {
                 fields.extend(self.rules.computed_texts().filter_map(|(name, label)| {
-                    out.get(name)
+                    record
+                        .get(name)
                         .map(|value| json!({"name":name,"label":label,"value":value}))
                 }));
                 out["display_label"] = if caption == "id" {
                     json!(format!("#{}", model.id()))
                 } else {
-                    out[caption].clone()
+                    record[caption].clone()
                 };
             }
             out["display_fields"] = fields.into();
         }
-        // Links and controls belong to the renderer. A projected column
-        // with the same name may appear as a display value, never as a
-        // form target, an attachment URL or an authorization decision.
-        if let Some(object) = out.as_object_mut() {
-            for &key in super::schema::CONTROLS {
-                object.remove(key);
-            }
-        }
+        Ok(super::presentation::Row::new(record, out, admin))
+    }
+
+    fn row_controls(&self, ctx: &Context, model: &M, admin: bool) -> Result<Value> {
+        let id = Some(model.id().object_id());
+        let mut out = if admin {
+            json!({"id":model.id()})
+        } else {
+            json!({})
+        };
         if let Some(f) = Self::revision()
             && self.includes(f)
             && Self::access(ctx.actor(), Some(model)).permits(f)
@@ -575,8 +578,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         db: &mut crate::db::Conn,
         item: &super::read::Visible<M>,
         admin: bool,
-    ) -> Result<Value> {
-        let out = self.decorate(ctx, &item.row, admin, item.html(self, ctx))?;
+    ) -> Result<super::presentation::Row> {
+        let out = self.present_row(ctx, item, admin, &self.columns(ctx.actor(), admin))?;
         #[cfg(feature = "images")]
         if self.has_cover()
             && let Some(file) = self
@@ -585,7 +588,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .await?
         {
             let mut out = out;
-            out["cover"] =
+            out.controls["cover"] =
                 self.cover_metadata(ctx, item.row.id().object_id(), &file, item.row.revision())?;
             return Ok(out);
         }
@@ -654,7 +657,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let db = read.connection();
         let row = self.one(db, ctx.actor(), id).await?;
         let mut layout = self.layout(ctx)?;
-        layout["article"] = self.show(ctx, db, &row, true).await?;
+        self.show(ctx, db, &row, true).await?.detail(&mut layout);
         drop(read);
         ctx.render(cfg.detail, layout, 200)
     }
@@ -682,7 +685,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return ctx.json(row.project(self, ctx.actor()));
         }
         let mut layout = self.layout(ctx)?;
-        layout["article"] = self.show(ctx, db, &row, false).await?;
+        self.show(ctx, db, &row, false).await?.detail(&mut layout);
         #[cfg(feature = "files")]
         if with_files {
             layout["attachments"] = self.file_controls(ctx, db, &row.row).await?;
@@ -721,8 +724,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         } else {
             Default::default()
         };
-        layout["columns"] = self
-            .columns(ctx.actor(), admin)
+        let columns = self.columns(ctx.actor(), admin);
+        layout["columns"] = columns
             .iter()
             .map(|f| json!({"name":self.rules.name(f),"label":self.rules.label(f)}))
             .collect::<Vec<_>>()
@@ -740,20 +743,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             layout["urls"]["list_edit"] = self.listing_link(ctx, "list_edit")?.into();
         }
         let mut items = Vec::with_capacity(rows.items.len());
+        let mut records = Vec::with_capacity(rows.items.len());
         for item in rows.items {
-            let out = self.decorate(ctx, &item.row, admin, item.html(self, ctx))?;
+            let out = self.present_row(ctx, &item, admin, &columns)?;
             #[cfg(feature = "images")]
             let out = if let Some(file) = covers.get(&item.row.id().object_id()) {
                 let mut out = out;
-                out["cover"] =
+                out.controls["cover"] =
                     self.cover_metadata(ctx, item.row.id().object_id(), file, item.row.revision())?;
                 out
             } else {
                 out
             };
-            items.push(out);
+            let (legacy, row) = out.split();
+            items.push(legacy);
+            records.push(row);
         }
         layout["items"] = items.into();
+        layout["records"] = records.into();
         layout["page"] = page.into();
         if admin && let Some(flag) = flag {
             self.present_summary(&mut layout, ctx, flag, db).await?;
@@ -833,7 +840,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !visible.row.allows(actor, Action::Edit) {
                 return Err(Error::Forbidden);
             }
-            layout["article"] = self.show(ctx, db, &visible, admin).await?;
+            layout["article"] = self.show(ctx, db, &visible, admin).await?.legacy();
             // A stale form must not silently acquire the newest revision.
             layout["version"] = ctx
                 .data

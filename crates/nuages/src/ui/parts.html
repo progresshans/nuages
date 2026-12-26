@@ -49,10 +49,10 @@
 {% endif %}
 {% endmacro %}
 
-{% macro attributes(item) %}
-{% if item.display_fields %}
+{% macro record_fields(cells) %}
+{% if cells %}
 <dl class="attributes">
-  {% for field in item.display_fields %}
+  {% for field in cells %}
   {% if not field.heading %}
   <div>
     <dt>{{ field_label(field.name, field.label) }}</dt>
@@ -64,6 +64,8 @@
 {% endif %}
 {% endmacro %}
 
+{% macro attributes(item) %}{{ record_fields(item.display_fields) }}{% endmacro %}
+
 {% macro action_name(multiple=false, option=none) -%}
 {% if (option.publishing if option else publishing) and not generic %}
   {{ icon("check") }}{{ t("publish_selected" if multiple else "publish") }}
@@ -73,14 +75,18 @@
 {% endif %}
 {%- endmacro %}
 
-{% macro action(item) %}
-{% if item.action_url %}
-{% for option in item.action_options or [none] %}
-<form method="post" action="{{ (option.url if option else item.action_url)|local_url }}">
-  {{ csrf_input(item.version) }}
-  <button type="submit" class="button small secondary">{{ action_name(false, option) }}<span class="sr-only"> #{{ item.id }}</span></button>
+{% macro record_actions(id, version, options, legacy_url=none) %}
+{% for option in options %}
+<form method="post" action="{{ (option.url if option else legacy_url)|local_url }}">
+  {{ csrf_input(version) }}
+  <button type="submit" class="button small secondary">{{ action_name(false, option) }}<span class="sr-only"> #{{ id }}</span></button>
 </form>
 {% endfor %}
+{% endmacro %}
+
+{% macro action(item) %}
+{% if item.action_url %}
+  {{ record_actions(item.id, item.version, item.action_options or [none], item.action_url) }}
 {% endif %}
 {% endmacro %}
 

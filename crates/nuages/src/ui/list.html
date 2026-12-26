@@ -8,18 +8,19 @@
   {% if urls.list %}{{ ui.search(urls.list) }}{% endif %}
 </div>
 {% if filtered %}<a class="clear" href="{{ urls.list|local_url }}">{{ t("clear") }}</a>{% endif %}
-{% for item in items %}
+{% for row in records %}
+{% set item = row.record %}
 <article class="entry">
   <div>
     {% if not generic %}
     <div class="byline">{{ ui.author(item.author) }}{% if user %}{{ ui.status(item.published) }}{% endif %}</div>
     {% endif %}
-    <h2><a href="{{ item.detail_url|local_url }}" dir="auto">{{ item.display_label or ('#' ~ item.id if generic else item.title) }}</a></h2>
-    {% if generic %}{{ ui.attributes(item) }}
+    <h2><a href="{{ row.links.detail|local_url }}" dir="auto">{{ row.caption or ('#' ~ item.id if generic else item.title) }}</a></h2>
+    {% if generic %}{{ ui.record_fields(row.fields) }}
     {% elif item.content %}<p class="excerpt" dir="auto">{{ item.content[:180] }}{% if item.content|length > 180 %}…{% endif %}</p>{% endif %}
   </div>
-  {% if item.cover and item.cover.thumbnail_url %}
-  <img class="thumb" alt="" src="{{ item.cover.thumbnail_url|local_url }}" loading="lazy">
+  {% if row.media.cover and row.media.cover.thumbnail_url %}
+  <img class="thumb" alt="" src="{{ row.media.cover.thumbnail_url|local_url }}" loading="lazy">
   {% endif %}
 </article>
 {% else %}
