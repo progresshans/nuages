@@ -374,6 +374,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut descriptors = Vec::new();
     let mut account_refs = Vec::new();
     let mut handles = Vec::new();
+    let mut handle_fields = Vec::new();
+    let mut handle_values = Vec::new();
     let mut columns = Vec::new();
     let mut read = Vec::new();
     let mut readers = Vec::new();
@@ -551,6 +553,8 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             pub const #handle: #rt::Column<Self,#ty> =
                 #rt::Column::__new(&<Self as #rt::Model>::FIELDS[#index]);
         });
+        handle_fields.push(quote!(pub #ident: #rt::Column<#model, #ty>));
+        handle_values.push(quote!(#ident: #model::#handle));
         // Keep the decoder's local binding in the same hygiene context as
         // its declaration, even when an outer macro supplied the field type.
         read.push(quote! {
@@ -586,6 +590,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     });
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
+    let handle_set = format_ident!("__Nuages{}Columns", model);
     Ok(quote! {
         #(#checks)*
         impl #rt::Entity for #model {
@@ -615,7 +620,25 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 Ok(Self { #(#read),* })
             }
         }
-        impl #model { #(#handles)* }
+        impl #model {
+            #(#handles)*
+            /// Borrow this model's typed columns by their Rust field names.
+            pub fn cols() -> &'static <Self as #rt::HasColumns>::Columns {
+                <Self as #rt::HasColumns>::cols()
+            }
+        }
+        // Keep the helper type out of the application's namespace. A single
+        // shared set uses the existing handles, including for private fields.
+        const _: () = {
+            #vis struct #handle_set { #(#handle_fields),* }
+            impl #rt::HasColumns for #model {
+                type Columns = #handle_set;
+                fn cols() -> &'static Self::Columns {
+                    static SET: #handle_set = #handle_set { #(#handle_values),* };
+                    &SET
+                }
+            }
+        };
 
         #vis struct #create { #(#create_fields),* }
         impl #create {

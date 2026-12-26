@@ -70,7 +70,7 @@ pub mod prelude {
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::{
         Assignment, Average, Backfill, BackfillPlan, BackfillStatus, BackfillStep, Change, Column,
-        ColumnChange, Compare, CursorKey, CursorPage, Entity, Field, Filter, Key, Kind,
+        ColumnChange, Compare, CursorKey, CursorPage, Entity, Field, Filter, HasColumns, Key, Kind,
         MigrationChange, MigrationPreview, Migrations, Model, ObjectId, Order, Page, Query, Ranked,
         Ranking, ReadSchema, RecordKey, Ref, Revision, SqlPreview, Transaction, Upgrade, UuidKey,
         UuidRef, ValueExpr, schema,
