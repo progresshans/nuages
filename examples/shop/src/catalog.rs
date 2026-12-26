@@ -144,44 +144,24 @@ pub async fn seed(app: &Application, username: &str) -> Result<Seed> {
         .key_for::<User>()
         .ok_or(Error::Forbidden)?;
     let mut cmd = app.command(user).await?;
-    let orgs = Query::new(Organization::SLUG.eq("demo".into()));
-    let org = match cmd.first(&orgs).await? {
-        Some(row) => cmd.lock(&orgs, row.id).await?,
-        None => {
-            cmd.insert::<Organization>(vec![
-                Organization::SLUG.set("demo".into()),
-                Organization::NAME.set("Demo Stationery".into()),
-            ])
-            .await?
-        }
-    };
-    cmd.scope(org.id)?;
-    if !cmd
-        .exists(&Query::new(Membership::USER.belongs_to(user)))
-        .await?
-    {
-        cmd.insert::<Membership>(vec![
-            Membership::USER.set(Ref::new(user)),
-            Membership::CAN_ORDER.set(true),
-        ])
+    let (org, _) = cmd
+        .get_or_create(
+            [Organization::SLUG.set("demo".into())],
+            [Organization::NAME.set("Demo Stationery".into())],
+        )
         .await?;
-    }
-    let category = match cmd
-        .first(&Query::new(Category::NAME.eq("Notebooks".into())))
-        .await?
-    {
-        Some(row) => row,
-        None => {
-            cmd.insert::<Category>(vec![Category::NAME.set("Notebooks".into())])
-                .await?
-        }
-    };
+    cmd.scope(org.id)?;
+    cmd.get_or_create(
+        [Membership::USER.set(Ref::new(user))],
+        [Membership::CAN_ORDER.set(true)],
+    )
+    .await?;
+    let (category, _) = cmd
+        .get_or_create([Category::NAME.set("Notebooks".into())], [])
+        .await?;
     let mut tags = Vec::new();
     for name in ["Stationery", "Paper"] {
-        let tag = match cmd.first(&Query::new(Tag::NAME.eq(name.into()))).await? {
-            Some(row) => row,
-            None => cmd.insert::<Tag>(vec![Tag::NAME.set(name.into())]).await?,
-        };
+        let (tag, _) = cmd.get_or_create([Tag::NAME.set(name.into())], []).await?;
         tags.push(tag.id);
     }
     let mut product_ids = Vec::new();
@@ -196,34 +176,29 @@ pub async fn seed(app: &Application, username: &str) -> Result<Seed> {
         ),
         ("PEN-05", "Gel Pen", 1200, 12, None, 1),
     ] {
-        let product = match cmd
-            .first(&Query::new(Product::CODE.eq(code.into())))
-            .await?
-        {
-            Some(row) => row,
-            None => {
-                let product = cmd
-                    .insert::<Product>(vec![
-                        Product::CODE.set(code.into()),
-                        Product::NAME.set(name.into()),
-                        Product::PRICE_MINOR.set(price),
-                        Product::CURRENCY.set("KRW".into()),
-                        Product::STOCK.set(stock),
-                        Product::CATEGORY.set(category),
-                    ])
-                    .await?;
-                cmd.through(
-                    &Product::query(),
-                    product.id,
-                    ProductTag::PRODUCT,
-                    ProductTag::TAG,
-                    &Tag::query(),
-                )?
-                .add(&tags[..tag_count])
-                .await?;
-                product
-            }
-        };
+        let (product, created) = cmd
+            .get_or_create(
+                [Product::CODE.set(code.into())],
+                [
+                    Product::NAME.set(name.into()),
+                    Product::PRICE_MINOR.set(price),
+                    Product::CURRENCY.set("KRW".into()),
+                    Product::STOCK.set(stock),
+                    Product::CATEGORY.set(category),
+                ],
+            )
+            .await?;
+        if created {
+            cmd.through(
+                &Product::query(),
+                product.id,
+                ProductTag::PRODUCT,
+                ProductTag::TAG,
+                &Tag::query(),
+            )?
+            .add(&tags[..tag_count])
+            .await?;
+        }
         product_ids.push(product.id);
     }
     cmd.commit().await?;
