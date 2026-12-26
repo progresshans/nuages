@@ -2,11 +2,10 @@
 //! HAVING; neither an input order nor a client-side sort can truncate a group.
 use super::super::{
     Column, Compare, Dialect, Field, Kind, Model, Ordered, Page, Query, Row, Scalar, Selection,
-    Sql, Store, bind, db, decode_page, ident, order_term, paging, relations,
+    Sql, Store, bind_value, db, decode_page, ident, order_term, paging, relations,
 };
 use super::{
-    AggregateColumn, AggregateInput, Measure, Measures, Reduction, Term, aggregate_error,
-    check_binds, outputs,
+    AggregateColumn, AggregateInput, Measure, Measures, Reduction, Term, check_binds, outputs,
 };
 use crate::{
     Error, Result,
@@ -43,7 +42,7 @@ impl<M: Model> Having<M> {
             Condition::Test(term, comparison, value) => {
                 term.value(sql, 0, dialect)?;
                 sql.push(comparison.sql());
-                bind(sql, term.input.column.field, value)?;
+                bind_value(sql, term.input.source.kind(), "aggregate", value)?;
             }
             Condition::Null(term, is_null) => {
                 term.value(sql, 0, dialect)?;
@@ -323,8 +322,7 @@ impl Transaction {
             names,
         } = group.compile(&query, conn.dialect(), &measures, None)?;
         sql.fetch_all(conn)
-            .await
-            .map_err(aggregate_error)?
+            .await?
             .into_iter()
             .map(|row| {
                 let row = Row(row);
@@ -356,7 +354,7 @@ impl Transaction {
             &measures,
             Some(paging(number, size)?),
         )?;
-        let rows = sql.fetch_all(conn).await.map_err(aggregate_error)?;
+        let rows = sql.fetch_all(conn).await?;
         decode_page(rows, number, size, |row| {
             Ok((
                 selected.read(row)?,

@@ -9,6 +9,7 @@ pub(super) async fn exercise(
     jazz: UuidKey<Event>,
     blues: UuidKey<Event>,
 ) -> Result<()> {
+    computed(tx, visible, events, jazz).await?;
     let rated = Talk::RATING.is_not_null();
     let high = Talk::PRICE.sum().filter(Talk::RATING.gte(5)).named("high");
     let (sum, mean, distinct, prices, empty, count) = tx
@@ -168,6 +169,67 @@ pub(super) async fn exercise(
         tx.aggregate(visible, Talk::ID.count().named("bad alias"))
             .await,
         Err(Error::Invalid(_))
+    ));
+    Ok(())
+}
+
+async fn computed(
+    tx: &mut Transaction,
+    visible: &Query<Talk>,
+    events: &Query<Event>,
+    jazz: UuidKey<Event>,
+) -> Result<()> {
+    let score = Talk::RATING.expr().coalesce(0) + 1;
+    let adjusted = Talk::PRICE.expr() + Usd::from_scaled(1)?;
+    let (sum, mean, unique) = tx
+        .aggregate(
+            visible,
+            (
+                adjusted.clone().sum(),
+                adjusted.avg(),
+                score.clone().count_distinct(),
+            ),
+        )
+        .await?;
+    assert_eq!(sum, Some("50.03".parse()?));
+    assert_eq!(
+        mean.unwrap().decimal::<8, 4>(Rounding::Exact)?.to_string(),
+        "12.5075"
+    );
+    assert_eq!(unique, 3);
+
+    // The same expression occurs at the child level and as a grouped
+    // projection, predicate, HAVING condition and numeric ORDER BY term.
+    let points = score.clone().named("points").sum().filter(score.gt(1));
+    let groups = visible
+        .group_by(Talk::EVENT)
+        .having(points.gte(17))
+        .order_by(points.desc());
+    assert_eq!(
+        tx.grouped(groups, points.clone()).await?,
+        [(UuidRef::new(jazz), Some(17))]
+    );
+    let page = tx
+        .annotate_page(
+            events.project(Event::ID),
+            visible.related_measure(Talk::EVENT, points.clone()),
+            1,
+            5,
+        )
+        .await?;
+    assert_eq!(page.items.len(), 3);
+    for (id, value) in page.items {
+        assert_eq!(value, (id == jazz).then_some(17));
+    }
+    assert!(matches!(
+        tx.aggregate(visible, (points, Talk::ID.count().named("POINTS")))
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    let hidden = ValueExpr::when(Filter::none(), Talk::COST.expr(), ValueExpr::literal(0));
+    assert!(matches!(
+        tx.aggregate(visible, hidden.sum()).await,
+        Err(Error::Forbidden)
     ));
     Ok(())
 }
