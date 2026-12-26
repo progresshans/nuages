@@ -5,6 +5,7 @@
 {% if not generic and article.published %}
 <div class="tools">
   <a href="/articles/{{ article.id }}/comments/">{{ 'View comments' if en else '댓글 보기' }}</a>
+  {% if user %}<a href="/discussions/">{{ 'Discussion digest' if en else '토론 모아보기' }}</a>{% endif %}
   {% if not user and urls.login %}
   <a class="quiet" href="{{ urls.login|local_url }}">{{ 'Sign in to comment' if en else '로그인하고 댓글 쓰기' }}</a>
   {% endif %}

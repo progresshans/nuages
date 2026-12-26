@@ -2,6 +2,9 @@
 use board_app::Article;
 use nuages::prelude::*;
 
+#[path = "tags.rs"]
+mod tags;
+
 const HIDE: Action = Action::named("board.hide_comment");
 const RESTORE: Action = Action::named("board.restore_comment");
 
@@ -67,15 +70,18 @@ impl Policy for Comment {
 
 schema!(Topic for Article, fields(id, title), read_only);
 
-pub fn app() -> App {
+fn topic() -> Resource<Article> {
     // Publication is one-way in Board. Only published posts can start a
     // thread, even for the draft owner. The parent cannot change on edit.
-    let topic = Resource::<Article>::new()
+    Resource::<Article>::new()
         .schema::<Topic>()
-        .narrow(|_| Article::PUBLISHED.eq(true));
+        .narrow(|_| Article::PUBLISHED.eq(true))
+}
+
+pub fn app() -> App {
     let comments = Resource::<Comment>::new()
         .name("board.comments")
-        .nested(Comment::POST, topic)
+        .nested(Comment::POST, topic())
         .with_schema(Schema::new().field(Comment::BODY, FieldOptions::new().trim()))
         .api("/api/comments/")
         .search(Comment::BODY)
@@ -116,7 +122,7 @@ pub fn app() -> App {
                     .history_with_names(),
             ),
     );
-    desk_kit::install(app.mount(comments))
+    desk_kit::install(tags::install(app.mount(comments)))
 }
 
 async fn thread(view: &ListView<Comment>) -> Result<Page<serde_json::Value>> {
