@@ -67,3 +67,58 @@ pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Res
     };
     Ok(project(before, after, from, to)? == *after)
 }
+
+// These module rows use the physical table name as part of the owner key.
+// Only rewrite the two known module layouts, never arbitrary user SQL,
+// immutable audit entries, permission names or application payloads.
+pub(super) struct OwnerMove {
+    pub from: String,
+    pub to: String,
+    pub probe: String,
+    pub update: String,
+}
+
+impl super::Migration {
+    pub(super) fn owner_moves(&self, dialect: crate::db::Dialect) -> Vec<OwnerMove> {
+        let [Change::RenameModel { from, to }] = self.operations.as_slice() else {
+            return Vec::new();
+        };
+        let from = &self.before.models[from].name;
+        let to = &self.after.models[to].name;
+        if from == to {
+            return Vec::new();
+        }
+        let (target, source) = if dialect == crate::db::Dialect::Postgres {
+            ("$1", "$2")
+        } else {
+            ("?", "?")
+        };
+        [
+            (
+                "media",
+                "nuages_cover",
+                include_str!("../../media/schema.sql"),
+            ),
+            (
+                "attachments",
+                "nuages_attachment",
+                include_str!("../../attachments/schema.sql"),
+            ),
+        ]
+        .into_iter()
+        .filter(|(module, _, sql)| {
+            self.before
+                .modules
+                .get(*module)
+                .and_then(super::Module::legacy)
+                == Some(sql.trim())
+        })
+        .map(|(_, table, _)| OwnerMove {
+            from: from.clone(),
+            to: to.clone(),
+            probe: format!("SELECT 1 FROM {table} WHERE owner_table={target} LIMIT 1"),
+            update: format!("UPDATE {table} SET owner_table={target} WHERE owner_table={source}"),
+        })
+        .collect()
+    }
+}

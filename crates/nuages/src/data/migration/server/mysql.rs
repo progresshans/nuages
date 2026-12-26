@@ -947,6 +947,7 @@ impl Migrations {
             let (state, current) = inspect(conn, &plan).await?;
             if let Some(batch) = plan.pending(&state, reverse)?.first() {
                 super::mysql_keys::validate_guards(batch.steps(reverse), &current)?;
+                identity::check_owners(conn, batch).await?;
                 foreign::preflight(conn, batch).await?;
                 account::preflight(conn, batch, state.observed).await?;
                 key_journal::preflight(conn, batch, reverse).await?;
@@ -1021,6 +1022,20 @@ pub(super) async fn record_progress(
         let proof = identity::before(conn, &batch.steps[done], current).await?;
         return advance_with_hash(conn, batch.id, done, false, proof).await;
     }
+    if last && !batch.owners.is_empty() {
+        // The DDL is already durable. Ownership and the final journal
+        // update must become visible together, including after a restart.
+        let mut tx = conn.begin().await?;
+        for owner in &batch.owners {
+            sqlx::query(AssertSqlSafe(owner.update.as_str()))
+                .bind(&owner.to)
+                .bind(&owner.from)
+                .execute(&mut *tx)
+                .await?;
+        }
+        advance(&mut tx, batch.id, done, true, current).await?;
+        return tx.commit().await.map_err(|_| Error::CommitUnknown);
+    }
     if !last
         || !batch.steps.iter().any(|s| {
             matches!(
@@ -1093,6 +1108,7 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 )));
             }
         }
+        identity::check_owners(conn, batch).await?;
         foreign::preflight(conn, batch).await?;
         account::preflight(conn, batch, if i == 0 { state.observed } else { 0 }).await?;
         // Validate all conversions before the first implicit commit, also

@@ -125,3 +125,23 @@ pub(in crate::data::migration::server) async fn checkpoint(
     };
     Ok((proof, if plan.rekey { renamed } else { moved }))
 }
+
+pub(super) async fn check_owners(
+    conn: &mut MySqlConnection,
+    batch: &super::super::Batch,
+) -> Result<()> {
+    for owner in &batch.owners {
+        if sqlx::query(sqlx::AssertSqlSafe(owner.probe.as_str()))
+            .bind(&owner.to)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some()
+        {
+            return Err(Error::Schema(format!(
+                "file owners already exist at {}",
+                owner.to
+            )));
+        }
+    }
+    Ok(())
+}

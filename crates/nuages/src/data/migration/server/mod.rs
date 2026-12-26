@@ -298,6 +298,15 @@ impl Plan {
             for check in &batch.minimum_checks {
                 text.push_str(&format!("{};\n", check.sql));
             }
+            if batch.steps.is_empty() {
+                text.push_str("-- Record the model label without changing the physical table.\n");
+            }
+            for owner in &batch.owners {
+                text.push_str(&format!(
+                    "-- Check for existing file owners at {}\n{};\n",
+                    owner.to, owner.probe
+                ));
+            }
             for step in &batch.steps(reverse)[skip..] {
                 #[cfg(feature = "mysql")]
                 if let Target::Keys(keys) = &step.target {
@@ -329,6 +338,12 @@ impl Plan {
                     text.push_str(&statement);
                     text.push_str(";\n");
                 }
+            }
+            for owner in &batch.owners {
+                text.push_str(&format!(
+                    "-- Move file ownership from {} to {} with the completion record\n{};\n",
+                    owner.from, owner.to, owner.update
+                ));
             }
         }
         Ok(text)

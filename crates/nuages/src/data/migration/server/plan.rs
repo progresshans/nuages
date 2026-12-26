@@ -46,6 +46,7 @@ pub(super) struct Batch {
     pub ddl_checksum: String,
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
+    pub owners: Vec<super::super::identity::OwnerMove>,
     pub checks: Vec<ConstraintProbe>,
     pub inverse: Vec<Step>,
     pub inverse_checks: Vec<ConstraintProbe>,
@@ -443,6 +444,7 @@ impl Plan {
                     _ => {}
                 }
             }
+            let owners = entry.owner_moves(dialect);
             let minimum_checks = minimum_checks(&entry)?;
             let checks = entry.checks(dialect, false)?;
             // Forward-only probes are part of the v3 SQL sequence. Earlier
@@ -452,7 +454,9 @@ impl Plan {
                 .filter(|_| !entry.reversible)
                 .map(|c| c.sql.clone())
                 .chain(minimum_checks.iter().map(|c| c.sql.clone()))
+                .chain(owners.iter().map(|o| o.probe.clone()))
                 .chain(steps.iter().flat_map(|s| s.statements(dialect)))
+                .chain(owners.iter().map(|o| o.update.clone()))
                 .collect::<Vec<_>>();
             let inverse_checks = if entry.reversible {
                 entry.checks(dialect, true)?
@@ -479,6 +483,7 @@ impl Plan {
                 origins.resolve(entry.id, schema, &mut steps, &mut inverse)?;
             }
             batches.push(Batch {
+                owners,
                 id: entry.id as i64,
                 checksum,
                 ddl_checksum,

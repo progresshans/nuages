@@ -51,6 +51,14 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
             violation: Some(check.violation),
         })
         .collect();
+    let owners = entry.owner_moves(Dialect::Sqlite);
+    for owner in &owners {
+        script.push(Statement {
+            sql: owner.probe.clone(),
+            values: vec![owner.to.clone()],
+            violation: Some(format!("file owners already exist at {}", owner.to)),
+        });
+    }
     for op in &entry.operations {
         if let Change::RenameModel { from, to } = op {
             let previous = &entry.before.models[from];
@@ -108,6 +116,9 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
                     .map(Statement::new),
             );
         }
+    }
+    for owner in owners {
+        script.push(Statement::bind(owner.update, vec![owner.to, owner.from]));
     }
     Ok(script)
 }
@@ -262,6 +273,9 @@ impl Migration {
             "irreversible"
         };
         output.push_str(&format!("-- {:06} {direction}\n", self.id));
+        if self.script.is_empty() {
+            output.push_str("-- Record the model label without changing the physical table.\n");
+        }
         if self.rebuilds() {
             output.push_str(
                 "-- Table rewrite on a dedicated connection, foreign_key_check before commit.\n",

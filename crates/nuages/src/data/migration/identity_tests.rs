@@ -53,6 +53,8 @@ catalog!(Changed, ChangedSale, "stock.Entry", "id_entry", 40);
 
 fn history<M: Model, S: Model>(path: &Path) -> Migrations {
     Migrations::new(path)
+        .module("media", include_str!("../../media/schema.sql"))
+        .module("attachments", include_str!("../../attachments/schema.sql"))
         .model::<Owner>()
         .model::<M>()
         .model::<S>()
@@ -143,6 +145,14 @@ async fn interrupt(pool: &Pool, current: &Migrations) -> Result<()> {
     Ok(())
 }
 
+async fn file_owner(pool: &Pool) -> Result<String> {
+    let name: String=db::query_scalar(
+        "SELECT c.owner_table FROM nuages_cover c JOIN nuages_attachment a ON a.owner_table=c.owner_table
+         WHERE c.object_id=2 AND c.file_id='media-1' AND a.owner_key='2' AND a.status='linked' AND a.id='file-1'"
+    ).fetch_one(pool).await?;
+    Ok(name)
+}
+
 pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
     let old = history::<Old, OldSale>(path);
     let first = old.make()?.unwrap();
@@ -175,6 +185,21 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
         .execute(pool)
         .await?;
 
+    db::query("INSERT INTO nuages_media(id,status,expires_at) VALUES ('media-1','linked',0)")
+        .execute(pool)
+        .await?;
+    db::query(
+        "INSERT INTO nuages_cover(owner_table,object_id,file_id) VALUES ('id_item',2,'media-1')",
+    )
+    .execute(pool)
+    .await?;
+    db::query("INSERT INTO nuages_attachment_store(id,backend) VALUES (1,'local')")
+        .execute(pool)
+        .await?;
+    db::query("INSERT INTO nuages_attachment(id,batch_id,owner_table,owner_key,slot,position_in_slot,
+               file_name,backend,storage_key,size,digest,status,expires_at)
+               VALUES ('file-1','batch','id_item','2','manual',0,'notes.txt','local',?,1,?,'linked',0)")
+        .bind(vec![1u8;32]).bind(vec![2u8;32]).execute(pool).await?;
     let labeled = history::<Labeled, LabeledSale>(path);
     record::<Old, Labeled>(&labeled)?;
     pool.migrate(&labeled, "apply").await?;
@@ -182,11 +207,15 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
     record::<Labeled, Moved>(&moved)?;
     pool.migrate(&moved, "plan").await?;
     interrupt(pool, &moved).await?;
+    // Before completion, an interrupted operation must not expose the
+    // existing owner's files under another table.
+    assert_eq!(file_owner(pool).await?, "id_item");
     pool.migrate(&moved, "apply").await?;
     let kept: i64 = db::query_scalar("SELECT sold FROM id_product WHERE sku='blue'")
         .fetch_one(pool)
         .await?;
     assert_eq!(kept, 3);
+    assert_eq!(file_owner(pool).await?, "id_product");
     let final_state = history::<Entry, Sale>(path);
     record::<Moved, Entry>(&final_state)?;
     #[cfg(feature = "mysql")]
@@ -256,6 +285,7 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
             "{sql}"
         );
     }
+    assert_eq!(file_owner(pool).await?, "id_entry");
     let schema = final_state.schema()?;
     super::composite::verify_index(pool, &schema.models[Entry::NAME], &["sold"]).await?;
     // Reuse the released label and physical table for independent data.
