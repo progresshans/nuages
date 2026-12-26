@@ -107,6 +107,7 @@ async fn interrupt(pool: &Pool, plan: &Plan) -> Result<()> {
 pub(in crate::data::migration) async fn interrupt_identity(
     pool: &Pool,
     current: &super::Migrations,
+    _after_keys: bool,
 ) -> Result<()> {
     let plan = Plan::compile(current.ready()?, pool.dialect())?;
     let batch = plan.batches.last().unwrap();
@@ -143,6 +144,15 @@ pub(in crate::data::migration) async fn interrupt_identity(
             // Simulate a disconnect after the implicit commit but before
             // advancing the journal. Status and apply reopen a new session.
             super::mysql::execute_step(&mut conn, step, &catalog, &before, batch.id, 0).await?;
+            if _after_keys {
+                let current = super::mysql::catalog(&mut conn, &plan).await?;
+                assert!(step.completed(&current, &before)?);
+                super::mysql::record_progress(&mut conn, batch, 1, &current).await?;
+                let step = &batch.steps[1];
+                let (proof, changed) = super::mysql::identity::checkpoint(step, &current)?;
+                assert!(!changed);
+                super::mysql::execute_step(&mut conn, step, &current, &proof, batch.id, 1).await?;
+            }
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(_, _) => return Err(Error::Internal),

@@ -80,7 +80,24 @@ pub(super) async fn catalog(conn: &mut MySqlConnection, plan: &Plan) -> Result<C
                 }
             }
             let detail = if kind == "constraint" && name.starts_with("nuages_ck_") {
-                model_checks::canonical(&table, &name, &detail)?
+                // Between RENAME TABLE and the following ALTER, the CHECK
+                // still carries its previous table-derived identifier.
+                let owner = plan
+                    .batches
+                    .iter()
+                    .flat_map(|b| &b.steps)
+                    .find_map(|step| {
+                        if let Target::Move(moved) = &step.target
+                            && step.table == table
+                            && moved.checks.values().any(|old| old == &name)
+                        {
+                            Some(&moved.from)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(&table);
+                model_checks::canonical(owner, &name, &detail)?
             } else {
                 detail
             };
@@ -696,8 +713,8 @@ pub(super) async fn execute_step(
     let mut sql = step.sql.clone();
     let mut high = None;
     if let Target::Move(moved) = &step.target {
-        if moved.auto_increment {
-            high = Some(next_key(conn, &moved.from).await?);
+        if moved.rekey && moved.auto_increment {
+            high = Some(next_key(conn, &step.table).await?);
         }
     } else if let Target::Keys(keys) = &step.target {
         sql = keys.statement(&step.table, Some(current))?;
@@ -952,6 +969,16 @@ pub(super) async fn advance(
     last: bool,
     catalog: &Catalog,
 ) -> Result<()> {
+    advance_with_hash(conn, id, done, last, catalog.hash()?).await
+}
+
+async fn advance_with_hash(
+    conn: &mut MySqlConnection,
+    id: i64,
+    done: usize,
+    last: bool,
+    proof: String,
+) -> Result<()> {
     let result = sqlx::query(
         "UPDATE nuages_migrations SET status=?,completed_steps=?,catalog_checksum=?,
             applied_at=IF(?,UNIX_TIMESTAMP(),NULL)
@@ -959,7 +986,7 @@ pub(super) async fn advance(
     )
     .bind(if last { "applied" } else { "applying" })
     .bind(done as i64)
-    .bind(catalog.hash()?)
+    .bind(proof)
     .bind(last)
     .bind(id)
     .bind(done as i64 - 1)
@@ -975,13 +1002,17 @@ pub(super) async fn advance(
 // recheck *all* copied columns, including previously recorded ones. A full
 // locking scan at REPEATABLE READ holds InnoDB record and gap locks through
 // the journal update, preventing a writer slipping past the final check.
-async fn record_progress(
+pub(super) async fn record_progress(
     conn: &mut MySqlConnection,
     batch: &super::plan::Batch,
     done: usize,
     current: &Catalog,
 ) -> Result<()> {
     let last = done == batch.steps.len();
+    if !last && matches!(batch.steps[done].target, Target::Move(_)) {
+        let proof = identity::before(&batch.steps[done], current)?;
+        return advance_with_hash(conn, batch.id, done, false, proof).await;
+    }
     if !last
         || !batch.steps.iter().any(|s| {
             matches!(

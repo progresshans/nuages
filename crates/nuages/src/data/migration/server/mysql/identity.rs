@@ -1,4 +1,4 @@
-//! InnoDB renames the table and its generated objects in a single ALTER.
+//! InnoDB commits a table rename and the subsequent object changes separately.
 //! The in-flight checksum covers the complete catalog on both sides, using
 //! the old identifiers for comparison. Never guess completion by name alone.
 use super::{Catalog, Error, Result, Step, Target, stable_minimum};
@@ -36,9 +36,18 @@ pub(in crate::data::migration::server) fn checkpoint(
             "unexpected catalog for table rename {from} to {to}"
         ))
     };
-    if present(from) == moved {
+    if present(from) == moved || (plan.rekey && !moved) {
         return Err(invalid());
     }
+    let renamed = plan.rekey
+        && catalog.0.iter().any(|fact| {
+            fact.table == *to
+                && match fact.kind {
+                    "index" => plan.indexes.contains_key(&fact.name),
+                    "constraint" => plan.checks.contains_key(&fact.name),
+                    _ => false,
+                }
+        });
     let current = if moved { to } else { from };
     let absent = if moved { from } else { to };
     let mut previous = Catalog::default();
@@ -46,9 +55,6 @@ pub(in crate::data::migration::server) fn checkpoint(
         let mut fact = original.clone();
         let owner = &fact.table == current;
         if owner {
-            if let Some(normalized) = stable_minimum(&fact) {
-                fact = normalized;
-            }
             if fact.kind == "table" {
                 if fact.name != fact.table {
                     return Err(invalid());
@@ -67,7 +73,8 @@ pub(in crate::data::migration::server) fn checkpoint(
             // its parent key. The local symbol and column names stay intact.
             if moved && values[2] == *to {
                 values[2] = Value::String(from.clone());
-                if fact.kind == "foreign"
+                if renamed
+                    && fact.kind == "foreign"
                     && let Some(key) = values.get(3).and_then(Value::as_str)
                     && let Some(old) = plan.indexes.get(key)
                 {
@@ -76,7 +83,7 @@ pub(in crate::data::migration::server) fn checkpoint(
             }
             rename_index = fact.kind == "member" && values[2].is_null();
             fact.detail = serde_json::to_string(&values)?;
-        } else if moved && owner && fact.kind == "constraint" {
+        } else if renamed && owner && fact.kind == "constraint" {
             let meta: Value = serde_json::from_str(&fact.detail)?;
             if meta[0] == "CHECK" {
                 fact.name = plan.checks.get(&fact.name).ok_or_else(invalid)?.clone();
@@ -85,16 +92,19 @@ pub(in crate::data::migration::server) fn checkpoint(
         }
         // An explicitly named FK may share a name with its support index.
         // Only the latter (and its UNIQUE member metadata) changes name.
-        if moved && owner && rename_index {
+        if renamed && owner && rename_index {
             if let Some(old) = plan.indexes.get(&fact.name) {
                 fact.name.clone_from(old);
             } else if plan.indexes.values().any(|old| old == &fact.name) {
                 return Err(invalid());
             }
         }
+        if owner && let Some(normalized) = stable_minimum(&fact) {
+            fact = normalized;
+        }
         if !previous.0.insert(fact) {
             return Err(invalid());
         }
     }
-    Ok((previous.hash()?, moved))
+    Ok((previous.hash()?, if plan.rekey { renamed } else { moved }))
 }

@@ -115,7 +115,7 @@ async fn interrupt(pool: &Pool, current: &Migrations) -> Result<()> {
     }
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     if pool.dialect() != Dialect::Sqlite {
-        super::server::tests::interrupt_identity(pool, current).await?;
+        super::server::tests::interrupt_identity(pool, current, false).await?;
     }
     let status = pool.migrate(current, "status").await?;
     if pool.dialect() == Dialect::MySql {
@@ -168,6 +168,12 @@ pub(super) async fn exercise(pool: &Pool, path: &Path) -> Result<()> {
     assert_eq!(kept, 3);
     let final_state = history::<Entry, Sale>(path);
     record::<Moved, Entry>(&final_state)?;
+    #[cfg(feature = "mysql")]
+    if pool.dialect() == Dialect::MySql {
+        super::server::tests::interrupt_identity(pool, &final_state, true).await?;
+        let status = pool.migrate(&final_state, "status").await?;
+        assert!(status.contains("observed=2/2"), "{status}");
+    }
     pool.migrate(&final_state, "apply").await?;
     pool.migrate(&final_state, "apply").await?;
     pool.migrate(&final_state, "check").await?;

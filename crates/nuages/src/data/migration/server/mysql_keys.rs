@@ -57,6 +57,9 @@ impl IndexOrigins {
         for step in steps {
             let table = &step.table;
             if let Target::Move(moved) = &step.target {
+                if moved.rekey {
+                    continue;
+                }
                 let mut previous = self.0.remove(&moved.from).ok_or(Error::Internal)?;
                 for (new, old) in &moved.indexes {
                     if let Some(origin) = previous.indexes.remove(old) {

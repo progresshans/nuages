@@ -6,7 +6,10 @@ use super::{
 use crate::data::migration::Schema;
 
 #[cfg(feature = "mysql")]
+#[derive(Clone)]
 pub(in crate::data::migration::server) struct Move {
+    // First move the table, then rename its generated objects.
+    pub rekey: bool,
     pub from: String,
     // Reverse mappings are used for catalog verification after implicit DDL.
     pub indexes: BTreeMap<String, String>,
@@ -93,24 +96,43 @@ pub(super) fn steps(
     }
     #[cfg(feature = "mysql")]
     {
-        let mut sql = rename;
+        // Combining RENAME and a CHECK replacement in one ALTER on
+        // MySQL 8.4 can leave a visible inbound FK that permits DELETE.
+        // Keep the native move and object changes separately recoverable.
+        let mut changes = Vec::new();
         for (from, to) in &indexes {
-            sql.push_str(&format!(", RENAME INDEX {} TO {}", ident(from), ident(to)));
+            changes.push(format!("RENAME INDEX {} TO {}", ident(from), ident(to)));
         }
         for (from, _, declaration) in &checks {
-            sql.push_str(&format!(", DROP CHECK {}, ADD {declaration}", ident(from)));
+            changes.push(format!("DROP CHECK {}, ADD {declaration}", ident(from)));
         }
-        Ok(vec![Step {
+        let metadata = Move {
+            from: old.name.clone(),
+            rekey: false,
+            indexes: indexes.into_iter().map(|(a, b)| (b, a)).collect(),
+            checks: checks.into_iter().map(|(a, b, _)| (b, a)).collect(),
+            auto_increment: new.column("id")?.kind == Kind::Key,
+        };
+        let step = |sql, info| Step {
             sql,
             table: new.name.clone(),
             marker: String::new(),
-            target: Target::Move(Box::new(Move {
-                from: old.name.clone(),
-                indexes: indexes.into_iter().map(|(a, b)| (b, a)).collect(),
-                checks: checks.into_iter().map(|(a, b, _)| (b, a)).collect(),
-                auto_increment: new.column("id")?.kind == Kind::Key,
-            })),
-        }])
+            target: Target::Move(Box::new(info)),
+        };
+        let mut result = vec![step(
+            format!("RENAME TABLE {} TO {table}", ident(&old.name)),
+            metadata.clone(),
+        )];
+        if !changes.is_empty() {
+            result.push(step(
+                format!("ALTER TABLE {table} {}", changes.join(", ")),
+                Move {
+                    rekey: true,
+                    ..metadata
+                },
+            ));
+        }
+        Ok(result)
     }
     #[cfg(not(feature = "mysql"))]
     Err(crate::Error::Internal)
