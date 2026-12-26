@@ -900,6 +900,25 @@ impl Project {
         self.connect(Open::Catalog).await
     }
 
+    /// Check an existing, unjournaled database against one initial schema
+    /// migration without changing it. SQLite uses its exact stored DDL.
+    /// PostgreSQL and MySQL need a separate, trusted installation of that
+    /// same migration on the same engine. No reference rows are copied.
+    pub async fn preview_baseline(&self, reference: Option<&Database>) -> Result<String> {
+        self.migrations
+            .adopt(&self.root, &self.database, reference, false)
+            .await
+    }
+
+    /// Recheck the existing tables and register migration 1 without running
+    /// their DDL or changing existing keys. Back up and stop other writers
+    /// until verification completes. An existing history is never replaced.
+    pub async fn baseline(&self, reference: Option<&Database>) -> Result<String> {
+        self.migrations
+            .adopt(&self.root, &self.database, reference, true)
+            .await
+    }
+
     /// SQLite's file location, or None for a server database.
     pub fn database_path(&self) -> Option<PathBuf> {
         self.database.sqlite_path(&self.root).ok()

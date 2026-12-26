@@ -2,6 +2,7 @@
 //! verified prefix. A session lock spans commits. Additions carry operation
 //! markers, while index edits also verify the unchanged catalog in key_journal.
 mod account;
+mod baseline;
 mod foreign;
 pub(super) mod identity;
 pub(super) mod key_journal;

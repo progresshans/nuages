@@ -18,6 +18,9 @@ Run with cargo run -- <command> in the project root.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
   migrations check       Compare declarations with migration files without opening a database
+  migrations baseline [--write]
+      Verify existing tables against migration 1. Register only with --write
+      Server databases need a trusted NUAGES_BASELINE_REFERENCE_URL
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   migrations make [--dry-run] --rename-model <old.Model> <new.Model>
@@ -356,6 +359,8 @@ pub(crate) fn run(app: App) -> Result<()> {
         args.as_slice(),
         [] | ["run"]
             | ["migrations", "apply" | "plan" | "revert" | "status"]
+            | ["migrations", "baseline"]
+            | ["migrations", "baseline", "--write"]
             | ["migrations", "plan", "--reverse"]
             | ["migrations", "plan" | "apply", "--squashed"]
             | ["migrations", "plan" | "apply" | "revert", "--target", _]
@@ -496,6 +501,22 @@ pub(crate) fn run(app: App) -> Result<()> {
                     "{}",
                     backfill(&project, &request, operation, options).await?
                 );
+                Ok(())
+            });
+        }
+        ["migrations", "baseline"] | ["migrations", "baseline", "--write"] => {
+            let reference = option("NUAGES_BASELINE_REFERENCE_URL")?
+                .as_deref()
+                .map(crate::Database::from_url)
+                .transpose()?;
+            let project = app.project(".")?;
+            return execute(async {
+                let report = if args.len() == 2 {
+                    project.preview_baseline(reference.as_ref()).await?
+                } else {
+                    project.baseline(reference.as_ref()).await?
+                };
+                println!("{report}");
                 Ok(())
             });
         }
