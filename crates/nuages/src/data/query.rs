@@ -8,7 +8,7 @@ pub use correlate::{Annotations, Correlated};
 mod window;
 pub use window::{Ranked, Ranking, Window};
 mod aggregate;
-pub use aggregate::{Grouped, Having, Measure, Measures, Summable};
+pub use aggregate::{Average, Grouped, Having, Measure, MeasureOrder, Measures, Summable};
 mod relations;
 pub use relations::{JoinedQuery, Projection, RelatedPage, Selection};
 mod columns;

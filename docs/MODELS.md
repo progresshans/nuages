@@ -533,9 +533,43 @@ let groups = tx.grouped(
 ).await?;
 ```
 
-- 원래 필터와 조직 조건은 그룹을 만들기 전에 적용한다. `having`은 그룹을 만든 뒤 적용한다. 결과 순서는 그룹 키의 오름차순이며 NULL은 마지막이다.
+- 원래 필터와 조직 조건은 그룹을 만들기 전에 적용한다. `having`은 그룹을 만든 뒤 적용한다. 명시한 지표 정렬 뒤에는 모든 그룹 키를 오름차순으로 붙여 동점을 푼다. NULL은 마지막이다.
 - `count`와 `count_distinct`는 NULL을 제외하고 센다. 행 수를 구하려면 기본 키를 센다. `sum`은 정수와 고정 소수점을, `min`과 `max`는 순서 비교가 가능한 열을 받는다. 합산할 값이 없으면 `None`이다.
 - 같은 금액을 가진 두 행은 따로 더한다. 고정 소수점은 저장 단위로 합산하며 최종 결과를 선언한 타입에 담을 수 없으면 `Error::Constraint`를 반환한다. SQLite 정수 합계가 계산 중 64비트 범위를 벗어나도 실패한다. 앱에서 가져온 전체 행을 부동 소수점으로 합산하지 않는다.
+
+#### 조건부 집계와 상위 그룹
+
+[조건부 보고서](../crates/nuages/tests/storage/reports/aggregates.rs)는 같은 행사 안에서 평점별로 묶고 각 그룹의 총액 순으로 조회한다. `filter`는 해당 지표에만 적용한다. 조건에 맞는 행이 없는 그룹도 남으며 해당 건수는 0이고 합계는 `None`이다.
+
+```rust
+let talks = Talk::query().filter(Talk::VISIBLE.eq(true));
+let total = Talk::PRICE.sum().named("total");
+let highly_rated = Talk::ID.count().filter(Talk::RATING.gte(5));
+let groups = talks.group_by((Talk::EVENT, Talk::RATING))
+    .having(highly_rated.gt(0).or(total.gt("10.00".parse()?)))
+    .order_by(total.desc())
+    .top_per(Talk::EVENT, 3);
+let metrics = (total, highly_rated);
+let plan = tx.preview_grouped(&groups, &metrics)?;
+let rows = tx.grouped(groups, metrics).await?;
+```
+
+- 한 지표의 `filter`에 여러 조건을 붙이면 AND로 결합한다. 조건은 같은 모델에서 읽을 수 있는 열에만 적용한다. 관계 조건은 원래 쿼리에 지정하고 자식별 지표는 `related_measure`로 연결한다. 선택·정렬·그룹·조건에서 권한을 검사한다.
+- `having`을 반복하면 AND로 결합한다. 조건끼리 `.and()`, `.or()`, `!`를 사용한다. 합계와 최솟값·최댓값에는 `.is_null()`과 `.is_not_null()`도 쓴다. 별칭은 영문자·숫자·밑줄로 1~63자다. 같은 결과에서 대소문자만 다른 중복 별칭을 거부한다.
+- `count().distinct()`는 `count_distinct()`와 같다. `sum().distinct()`와 `avg().distinct()`는 NULL을 제외하고 같은 **값**을 한 번만 사용한다. 금액이 같은 두 결제의 합계를 구할 때는 일반 `sum()`을 쓴다.
+- `order_by(total.desc())`는 DB에서 숫자로 정렬한다. 여러 지표로 순서를 지정할 수 있다. `top_per(그룹_열, n)`은 `HAVING` 이후 `ROW_NUMBER()`로 각 기준값마다 최대 n개 그룹을 골라 기준값과 순위 순으로 반환한다. 동점에서도 n개를 넘지 않는다. `limit(n)`은 전체 결과의 상한이다. `tx.grouped_page(groups, metrics, 페이지, 크기)`는 같은 제한 안에서 다음 행을 하나 더 읽어 `has_next`를 계산한다.
+- `preview_grouped`는 `grouped`에 사용할 SQL과 바인딩 수를 보여 준다. 필터 값과 제한은 매개변수로 전달하고 미리 보기에 노출하지 않는다.
+
+#### 평균의 정밀도
+
+```rust
+let mean = tx.aggregate(&talks, Talk::PRICE.avg()).await?;
+let amount = mean.map(|m| m.decimal::<12, 2>(Rounding::HalfEven)).transpose()?;
+```
+
+정수와 고정 소수점의 `avg()`는 `Option<Average>`다. 세 DB에서 동일한 조건의 합계와 건수를 받고 `sum_units()`, `count()`, `scale()`로 정확한 비율을 보존한다. 예를 들어 소수 둘째 자리까지 저장한 49.99를 네 건으로 나누면 12.4975다. `decimal::<12, 4>(Rounding::Exact)`는 12.4975를, `decimal::<12, 2>(Rounding::HalfEven)`는 12.50을 반환한다. `integer`로 정수도 얻는다. 나머지가 있을 때 `Exact`는 오류를 반환하고 `HalfAwayFromZero`는 절반에서 0과 먼 쪽을 택한다. 대상 타입의 자릿수를 초과하면 오류다.
+
+평균은 결과와 관계 주석으로 읽을 수 있다. 비율 자체에 대한 SQL 정렬·HAVING은 지원하지 않는다. SQLite는 집계 도중 정수 합계가 64비트 범위를 넘으면 평균도 실패한다. PostgreSQL과 MySQL은 넓은 정수 합계를 받아 평균을 계산할 수 있다. [값 변환과 반올림](../crates/nuages/src/data/query/aggregate/average.rs)
 
 #### 여러 관계의 독립 집계
 

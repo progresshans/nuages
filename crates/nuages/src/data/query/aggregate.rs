@@ -1,11 +1,16 @@
 //! Typed reductions. Values are aggregated at the source row's grain.
 //! A group key and its metrics share the same scoped WHERE expression.
 use super::{
-    Column, Compare, Field, Kind, Marker, Model, Ordered, Query, Row, Scalar, Selection, Store,
-    bind, db, ident, relations,
+    Column, Field, Filter, Kind, Marker, Model, Ordered, Query, Row, Sql, Store, db, ident,
+    predicate, registered, relations,
 };
 use crate::{Decimal, Error, Result, data::Transaction, db::Dialect};
 use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
+
+mod average;
+mod group;
+pub use average::Average;
+pub use group::{Grouped, Having, MeasureOrder};
 
 mod sealed {
     pub trait Measures {}
@@ -43,46 +48,57 @@ impl<T: Summable> Summable for Option<T> {
 #[derive(Clone, Copy, PartialEq)]
 enum Reduction {
     Count,
-    Distinct,
     Sum,
+    Average,
     Min,
     Max,
 }
 
-#[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct Term {
-    field: &'static Field,
-    check: fn(&'static Field) -> Result<()>,
+pub(super) struct Spec {
     op: Reduction,
+    distinct: bool,
     alias: Option<&'static str>,
 }
-impl Term {
-    pub(super) fn sql(&self, level: usize, dialect: Dialect, project: bool) -> Result<String> {
-        (self.check)(self.field)?;
-        if self.field.kind == Kind::Document && self.op != Reduction::Count {
-            return Err(Error::Invalid("document aggregation"));
+
+#[derive(Clone, Copy)]
+#[doc(hidden)]
+pub struct AggregateColumn {
+    field: &'static Field,
+    check: fn(&'static Field) -> Result<()>,
+}
+
+/// Unfiltered metrics remain Copy. A filtered one owns its immutable
+/// predicate so callers may build it from a temporary expression.
+#[doc(hidden)]
+pub struct AggregateInput<M> {
+    column: AggregateColumn,
+    filter: Option<Filter<M>>,
+}
+impl<M> From<AggregateColumn> for AggregateInput<M> {
+    fn from(column: AggregateColumn) -> Self {
+        Self {
+            column,
+            filter: None,
         }
-        let field = format!("q{level}.{}", ident(self.field.column));
-        Ok(match self.op {
-            Reduction::Count => format!("COUNT({field})"),
-            Reduction::Distinct => format!("COUNT(DISTINCT {field})"),
-            Reduction::Min => format!("MIN({field})"),
-            Reduction::Max => format!("MAX({field})"),
-            Reduction::Sum if project => {
-                // PostgreSQL SUM(bigint) and MySQL SUM(bigint) return wide
-                // exact numerics. Do not cast them to a possibly clamped
-                // integer or a binary float. Check the result in Rust.
-                let ty = if dialect == Dialect::MySql {
-                    "CHAR"
-                } else {
-                    "TEXT"
-                };
-                format!("CAST(SUM({field}) AS {ty})")
-            }
-            Reduction::Sum => format!("SUM({field})"),
-        })
     }
+}
+impl<M> Clone for AggregateInput<M> {
+    fn clone(&self) -> Self {
+        Self {
+            column: self.column,
+            filter: self.filter.clone(),
+        }
+    }
+}
+
+#[doc(hidden)]
+pub struct Term<M> {
+    pub(super) input: AggregateInput<M>,
+    pub(super) spec: Spec,
+}
+
+impl Spec {
     pub(super) fn name(&self, index: usize) -> Result<String> {
         match self.alias {
             None => Ok(format!("$metric{index}")),
@@ -98,33 +114,154 @@ impl Term {
     }
 }
 
-/// One typed output of an aggregate. Count is always present. Empty sums
+impl<M: Model> Term<M> {
+    fn reduction(
+        &self,
+        sql: &mut Sql,
+        level: usize,
+        dialect: Dialect,
+        op: Reduction,
+    ) -> Result<()> {
+        let input = &self.input;
+        let field = input.column.field;
+        (input.column.check)(field)?;
+        if field.kind == Kind::Document && (op != Reduction::Count || self.spec.distinct) {
+            return Err(Error::Invalid("document aggregation"));
+        }
+        sql.push(match op {
+            Reduction::Count => "COUNT(",
+            Reduction::Sum => "SUM(",
+            Reduction::Min => "MIN(",
+            Reduction::Max => "MAX(",
+            Reduction::Average => return Err(Error::Internal),
+        });
+        if self.spec.distinct && matches!(op, Reduction::Count | Reduction::Sum) {
+            sql.push("DISTINCT ");
+        }
+        if let Some(condition) = &input.filter {
+            // A conditional projection can expose a hidden value through a
+            // count. Apply the same local read boundary as a CASE expression.
+            for f in condition.local_fields()? {
+                let f = registered::<M>(f)?;
+                if !M::COLUMNS.contains(&f.column) {
+                    return Err(Error::Forbidden);
+                }
+            }
+            sql.push("CASE WHEN ");
+            predicate(sql, dialect, None, &condition.0, level)?;
+            sql.push(" THEN ");
+        }
+        sql.push(format!("q{level}.{}", ident(field.column)));
+        if input.filter.is_some() {
+            sql.push(" END");
+        }
+        sql.push(")");
+        Ok(())
+    }
+
+    fn value(&self, sql: &mut Sql, level: usize, dialect: Dialect) -> Result<()> {
+        self.reduction(sql, level, dialect, self.spec.op)
+    }
+
+    pub(super) fn project(&self, sql: &mut Sql, level: usize, dialect: Dialect) -> Result<()> {
+        if !matches!(self.spec.op, Reduction::Sum | Reduction::Average) {
+            return self.value(sql, level, dialect);
+        }
+        // Cast only at the wire boundary. HAVING and ordering must retain
+        // the native numeric result even when a wide SUM is out of i64.
+        let average = self.spec.op == Reduction::Average;
+        let mysql = dialect == Dialect::MySql;
+        if average && mysql {
+            sql.push("CONCAT(");
+        }
+        sql.push("CAST(");
+        self.reduction(sql, level, dialect, Reduction::Sum)?;
+        sql.push(if mysql { " AS CHAR)" } else { " AS TEXT)" });
+        if average {
+            // Both parts use exactly the same NULL, DISTINCT and filter
+            // rules. NULL SUM propagates through both forms of concatenation.
+            sql.push(if mysql { ", '/', " } else { " || '/' || " });
+            self.reduction(sql, level, dialect, Reduction::Count)?;
+            if mysql {
+                sql.push(")");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One typed reduction. Count is always present. Empty sums, averages
 /// and extrema (including all-NULL groups) return None.
-pub struct Measure<M, T> {
-    pub(super) term: Term,
+pub struct Measure<M, T, I = AggregateColumn> {
+    pub(super) input: I,
+    pub(super) spec: Spec,
     pub(super) read: fn(&Row, &str) -> Result<T>,
     model: Marker<M>,
 }
-impl<M, T> Copy for Measure<M, T> {}
-impl<M, T> Clone for Measure<M, T> {
+impl<M, T, I: Copy> Copy for Measure<M, T, I> {}
+impl<M, T, I: Clone> Clone for Measure<M, T, I> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            input: self.input.clone(),
+            spec: self.spec,
+            read: self.read,
+            model: PhantomData,
+        }
     }
 }
-impl<M, T> Measure<M, T> {
+
+impl<M, T, I> Measure<M, T, I> {
     pub fn named(mut self, name: &'static str) -> Self {
-        self.term.alias = Some(name);
+        self.spec.alias = Some(name);
         self
     }
+
+    /// Reduce each non-NULL value once. Does not deduplicate source rows.
+    pub fn distinct(mut self) -> Self {
+        self.spec.distinct = true;
+        self
+    }
+
+    /// Narrow this metric only. Repeated conditions are combined with AND.
+    pub fn filter(self, condition: Filter<M>) -> Measure<M, T, AggregateInput<M>>
+    where
+        I: Into<AggregateInput<M>>,
+    {
+        let mut input = self.input.into();
+        input.filter = Some(match input.filter {
+            Some(previous) => previous.and(condition),
+            None => condition,
+        });
+        Measure {
+            input,
+            spec: self.spec,
+            read: self.read,
+            model: PhantomData,
+        }
+    }
+
+    fn term(&self) -> Term<M>
+    where
+        I: Clone + Into<AggregateInput<M>>,
+    {
+        Term {
+            input: self.input.clone().into(),
+            spec: self.spec,
+        }
+    }
 }
+
 impl<M: Model, T: Store + 'static> Column<M, T> {
     fn reduce<R>(self, op: Reduction, read: fn(&Row, &str) -> Result<R>) -> Measure<M, R> {
         Measure {
-            term: Term {
+            input: AggregateColumn {
                 field: self.0,
+                check: |f| relations::selected(Column::<M, T>::__new(f)).map(drop),
+            },
+            spec: Spec {
                 op,
                 alias: None,
-                check: |f| relations::selected(Column::<M, T>::__new(f)).map(drop),
+                distinct: false,
             },
             read,
             model: PhantomData,
@@ -135,9 +272,10 @@ impl<M: Model, T: Store + 'static> Column<M, T> {
         self.reduce(Reduction::Count, i64::read)
     }
     pub fn count_distinct(self) -> Measure<M, i64> {
-        self.reduce(Reduction::Distinct, i64::read)
+        self.count().distinct()
     }
 }
+
 impl<M: Model, T: Summable + 'static> Column<M, T> {
     pub fn sum(self) -> Measure<M, Option<T::Number>> {
         self.reduce(Reduction::Sum, |row, alias| {
@@ -146,6 +284,12 @@ impl<M: Model, T: Summable + 'static> Column<M, T> {
             };
             let units = raw.parse::<i64>().map_err(|_| Error::Constraint)?;
             Ok(Some(T::from_units(units)?))
+        })
+    }
+    /// Exact arithmetic mean, with explicit rounding at the point of use.
+    pub fn avg(self) -> Measure<M, Option<Average>> {
+        self.reduce(Reduction::Average, |row, alias| {
+            Average::read(row, alias, T::KIND)
         })
     }
 }
@@ -158,65 +302,23 @@ impl<M: Model, T: Ordered + 'static> Column<M, T> {
     }
 }
 
-/// One HAVING condition. Repeated conditions are ANDed after grouping.
-pub struct Having<M>(Term, Compare, Scalar, Marker<M>);
-impl<M, T: Ordered> Measure<M, T> {
-    pub fn compare(self, op: Compare, value: T::Bound) -> Having<M> {
-        Having(self.term, op, value.scalar(), PhantomData)
-    }
-    pub fn gte(self, value: T::Bound) -> Having<M> {
-        self.compare(Compare::Gte, value)
-    }
-    pub fn gt(self, value: T::Bound) -> Having<M> {
-        self.compare(Compare::Gt, value)
-    }
-    pub fn lt(self, value: T::Bound) -> Having<M> {
-        self.compare(Compare::Lt, value)
-    }
-    pub fn lte(self, value: T::Bound) -> Having<M> {
-        self.compare(Compare::Lte, value)
-    }
-    pub fn eq(self, value: T::Bound) -> Having<M> {
-        self.compare(Compare::Eq, value)
-    }
-}
-
-pub struct Grouped<'a, M, K> {
-    query: &'a Query<M>,
-    keys: K,
-    having: Vec<Having<M>>,
-}
-impl<M: Model> Query<M> {
-    pub fn group_by<K: Selection<M>>(&self, keys: K) -> Grouped<'_, M, K> {
-        Grouped {
-            query: self,
-            keys,
-            having: Vec::new(),
-        }
-    }
-}
-impl<M, K> Grouped<'_, M, K> {
-    pub fn having(mut self, condition: Having<M>) -> Self {
-        self.having.push(condition);
-        self
-    }
-}
-
 /// One measure or a tuple of measures. The result has the same structure.
-pub trait Measures<M>: sealed::Measures + Copy + Send + Sync {
+pub trait Measures<M>: sealed::Measures + Send + Sync {
     type Output: Send;
     #[doc(hidden)]
-    fn terms(self, out: &mut Vec<Term>);
+    fn terms(&self, out: &mut Vec<Term<M>>);
     #[doc(hidden)]
-    fn decode(self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
+    fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
 }
-impl<M, T> sealed::Measures for Measure<M, T> {}
-impl<M, T: Send> Measures<M> for Measure<M, T> {
+impl<M, T, I> sealed::Measures for Measure<M, T, I> {}
+impl<M, T: Send, I: Clone + Into<AggregateInput<M>> + Send + Sync> Measures<M>
+    for Measure<M, T, I>
+{
     type Output = T;
-    fn terms(self, out: &mut Vec<Term>) {
-        out.push(self.term)
+    fn terms(&self, out: &mut Vec<Term<M>>) {
+        out.push(self.term())
     }
-    fn decode(self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
+    fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
         (self.read)(row, aliases.next().ok_or(Error::Internal)?)
     }
 }
@@ -225,8 +327,8 @@ macro_rules! metrics {
         impl<$($t:sealed::Measures),+> sealed::Measures for ($($t,)+) {}
         impl<M,$($t:Measures<M>),+> Measures<M> for ($($t,)+) {
             type Output=($($t::Output,)+);
-            fn terms(self,out:&mut Vec<Term>){$(self.$index.terms(out);)+}
-            fn decode(self,row:&Row,aliases:&mut Iter<'_,String>)->Result<Self::Output>{
+            fn terms(&self,out:&mut Vec<Term<M>>){$(self.$index.terms(out);)+}
+            fn decode(&self,row:&Row,aliases:&mut Iter<'_,String>)->Result<Self::Output>{
                 Ok(($(self.$index.decode(row,aliases)?,)+))
             }
         }
@@ -239,25 +341,35 @@ metrics!(A:0,B:1,C:2,D:3);
 metrics!(A:0,B:1,C:2,D:3,E:4);
 metrics!(A:0,B:1,C:2,D:3,E:4,F:5);
 
-fn outputs<M, A: Measures<M>>(measures: A, dialect: Dialect) -> Result<(String, Vec<String>)> {
+fn outputs<M: Model, A: Measures<M>>(
+    sql: &mut Sql,
+    measures: &A,
+    dialect: Dialect,
+) -> Result<Vec<String>> {
     let mut terms = Vec::new();
     measures.terms(&mut terms);
     let mut aliases = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut outputs = Vec::new();
     for (i, term) in terms.iter().enumerate() {
-        let alias = term.name(i)?;
+        let alias = term.spec.name(i)?;
         if !seen.insert(alias.to_ascii_lowercase()) {
             return Err(Error::Invalid("duplicate aggregate alias"));
         }
-        outputs.push(format!(
-            "{} AS {}",
-            term.sql(0, dialect, true)?,
-            ident(&alias)
-        ));
+        if i > 0 {
+            sql.push(", ");
+        }
+        term.project(sql, 0, dialect)?;
+        sql.push(" AS ").push(ident(&alias));
         aliases.push(alias);
     }
-    Ok((outputs.join(", "), aliases))
+    Ok(aliases)
+}
+
+pub(super) fn check_binds(sql: &Sql, dialect: Dialect) -> Result<()> {
+    if sql.bind_count() > relations::bind_limit(dialect) {
+        return Err(Error::Invalid("query parameter limit"));
+    }
+    Ok(())
 }
 
 pub(super) fn aggregate_error(error: sqlx::Error) -> Error {
@@ -282,68 +394,12 @@ impl Transaction {
         let query = self.prepare(query)?;
         let conn = self.connection_mut();
         let dialect = conn.dialect();
-        let (fields, names) = outputs(measures, dialect)?;
-        let mut sql = db::query(format!("SELECT {fields} FROM {} AS q0", ident(M::TABLE)));
+        let mut sql = db::query("SELECT ");
+        let names = outputs(&mut sql, &measures, dialect)?;
+        sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
         query.predicates(&mut sql, dialect)?;
+        check_binds(&sql, dialect)?;
         let row = Row(sql.fetch_one(conn).await.map_err(aggregate_error)?);
         measures.decode(&row, &mut names.iter())
-    }
-
-    /// Group by selected, authorized keys. The input's filters are applied
-    /// before reduction. Groups are ordered by key with NULL last.
-    pub async fn grouped<M: Model, K: Selection<M>, A: Measures<M>>(
-        &mut self,
-        group: Grouped<'_, M, K>,
-        measures: A,
-    ) -> Result<Vec<(K::Output, A::Output)>> {
-        let query = self.prepare(group.query)?;
-        let mut keys = Vec::new();
-        group.keys.fields(&mut keys)?;
-        if keys.iter().any(|f| f.kind == Kind::Document) {
-            return Err(Error::Invalid("JSON document grouping"));
-        }
-        let selected = relations::select::<M, K>(group.keys, 0, "group")?;
-        let conn = self.connection_mut();
-        let dialect = conn.dialect();
-        let (fields, names) = outputs(measures, dialect)?;
-        let mut sql = db::query(format!(
-            "SELECT {}, {fields} FROM {} AS q0",
-            selected.sql,
-            ident(M::TABLE)
-        ));
-        query.predicates(&mut sql, dialect)?;
-        let columns = keys
-            .iter()
-            .map(|f| format!("q0.{}", ident(f.column)))
-            .collect::<Vec<_>>();
-        sql.push(" GROUP BY ").push(columns.join(", "));
-        for (i, Having(term, op, value, _)) in group.having.iter().enumerate() {
-            sql.push(if i == 0 { " HAVING " } else { " AND " })
-                .push(term.sql(0, dialect, false)?)
-                .push(op.sql());
-            bind(&mut sql, term.field, value)?;
-        }
-        sql.push(" ORDER BY ");
-        for (i, (field, col)) in keys.iter().zip(columns).enumerate() {
-            if i > 0 {
-                sql.push(", ");
-            }
-            if field.nullable {
-                sql.push(format!("CASE WHEN {col} IS NULL THEN 1 ELSE 0 END, "));
-            }
-            sql.push(col);
-        }
-        sql.fetch_all(conn)
-            .await
-            .map_err(aggregate_error)?
-            .into_iter()
-            .map(|row| {
-                let row = Row(row);
-                Ok((
-                    selected.read(&row)?,
-                    measures.decode(&row, &mut names.iter())?,
-                ))
-            })
-            .collect()
     }
 }

@@ -3,42 +3,49 @@
 use super::{
     Column, Field, Marker, Measure, Model, Page, Projection, Query, Relation, Row, Selection, Sql,
     Store,
-    aggregate::{Term, aggregate_error},
+    aggregate::{AggregateColumn, AggregateInput, Spec, Term, aggregate_error, check_binds},
     db, decode_page, ident, paging, relations,
 };
 use crate::{Error, Result, data::Transaction, db::Dialect};
 use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
 
 #[derive(Clone, Copy)]
-enum Output {
-    Aggregate(Term),
+enum Output<I> {
+    Aggregate(Spec, I),
     First(&'static Field, fn(&'static Field) -> Result<()>),
 }
 
 /// A single result from the visible children of a parent. A scalar
 /// subquery is evaluated in the database alongside the parent page.
-pub struct Correlated<'q, P, C, T> {
+pub struct Correlated<'q, P, C, T, I = AggregateColumn> {
     query: &'q Query<C>,
     via: &'static Field,
     validate: fn(&'static Field) -> Result<()>,
-    output: Output,
+    output: Output<I>,
     read: fn(&Row, &str) -> Result<T>,
     parent: Marker<P>,
 }
-impl<P, C, T> Copy for Correlated<'_, P, C, T> {}
-impl<P, C, T> Clone for Correlated<'_, P, C, T> {
+impl<P, C, T, I: Copy> Copy for Correlated<'_, P, C, T, I> {}
+impl<P, C, T, I: Clone> Clone for Correlated<'_, P, C, T, I> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            query: self.query,
+            via: self.via,
+            validate: self.validate,
+            output: self.output.clone(),
+            read: self.read,
+            parent: PhantomData,
+        }
     }
 }
 
 impl<C: Model> Query<C> {
-    fn correlate<P: Model, T, R: Relation<P> + Store + 'static>(
+    fn correlate<P: Model, T, I, R: Relation<P> + Store + 'static>(
         &self,
         via: Column<C, R>,
-        output: Output,
+        output: Output<I>,
         read: fn(&Row, &str) -> Result<T>,
-    ) -> Correlated<'_, P, C, T> {
+    ) -> Correlated<'_, P, C, T, I> {
         Correlated {
             query: self,
             via: via.field(),
@@ -49,12 +56,16 @@ impl<C: Model> Query<C> {
         }
     }
     /// Annotate each parent with a reduction over this child query.
-    pub fn related_measure<P: Model, T>(
+    pub fn related_measure<P: Model, T, I>(
         &self,
         via: Column<C, impl Relation<P> + Store + 'static>,
-        measure: Measure<C, T>,
-    ) -> Correlated<'_, P, C, T> {
-        self.correlate(via, Output::Aggregate(measure.term), measure.read)
+        measure: Measure<C, T, I>,
+    ) -> Correlated<'_, P, C, T, I> {
+        self.correlate(
+            via,
+            Output::Aggregate(measure.spec, measure.input),
+            measure.read,
+        )
     }
     /// Select a required child column using this query's order and its key
     /// tie-breaker. A parent with no matching visible child receives None.
@@ -89,34 +100,45 @@ pub struct AnnotationList<'a> {
 mod sealed {
     pub trait Sealed {}
 }
-pub trait Annotations<P>: sealed::Sealed + Copy + Send + Sync {
+pub trait Annotations<P>: sealed::Sealed + Send + Sync {
     type Output: Send;
     #[doc(hidden)]
-    fn append(self, list: &mut AnnotationList<'_>) -> Result<()>;
+    fn append(&self, list: &mut AnnotationList<'_>) -> Result<()>;
     #[doc(hidden)]
-    fn decode(self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
+    fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<Self::Output>;
 }
 
-impl<P, C, T> sealed::Sealed for Correlated<'_, P, C, T> {}
-impl<P: Model, C: Model, T: Send> Annotations<P> for Correlated<'_, P, C, T> {
+impl<P, C, T, I> sealed::Sealed for Correlated<'_, P, C, T, I> {}
+impl<P: Model, C: Model, T: Send, I: Clone + Into<AggregateInput<C>> + Send + Sync> Annotations<P>
+    for Correlated<'_, P, C, T, I>
+{
     type Output = T;
-    fn append(self, list: &mut AnnotationList<'_>) -> Result<()> {
+    fn append(&self, list: &mut AnnotationList<'_>) -> Result<()> {
         let child = list.transaction.prepare(self.query)?;
         (self.validate)(self.via)?;
         let i = list.aliases.len();
-        let (projection, alias) = match self.output {
-            Output::Aggregate(term) => (term.sql(1, list.dialect, true)?, term.name(i)?),
+        let sql = &mut *list.sql;
+        sql.push(", (SELECT ");
+        let alias = match &self.output {
+            Output::Aggregate(spec, input) => {
+                let term = Term::<C> {
+                    spec: *spec,
+                    input: input.clone().into(),
+                };
+                term.project(sql, 1, list.dialect)?;
+                spec.name(i)?
+            }
             Output::First(field, check) => {
                 check(field)?;
-                (format!("q1.{}", ident(field.column)), format!("$first{i}"))
+                sql.push(format!("q1.{}", ident(field.column)));
+                format!("$first{i}")
             }
         };
         if !list.names.insert(alias.to_ascii_lowercase()) {
             return Err(Error::Invalid("duplicate annotation alias"));
         }
-        let sql = &mut *list.sql;
         sql.push(format!(
-            ", (SELECT {projection} FROM {} AS q1 WHERE q1.{} = q0.id AND ",
+            " FROM {} AS q1 WHERE q1.{} = q0.id AND ",
             ident(C::TABLE),
             ident(self.via.column)
         ));
@@ -130,7 +152,7 @@ impl<P: Model, C: Model, T: Send> Annotations<P> for Correlated<'_, P, C, T> {
         list.aliases.push(alias);
         Ok(())
     }
-    fn decode(self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
+    fn decode(&self, row: &Row, aliases: &mut Iter<'_, String>) -> Result<T> {
         (self.read)(row, aliases.next().ok_or(Error::Internal)?)
     }
 }
@@ -139,10 +161,10 @@ macro_rules! annotations{
         impl<$($t:sealed::Sealed),+> sealed::Sealed for ($($t,)+) {}
         impl<M,$($t:Annotations<M>),+> Annotations<M> for ($($t,)+) {
             type Output=($($t::Output,)+);
-            fn append(self,list:&mut AnnotationList<'_>)->Result<()>{
+            fn append(&self,list:&mut AnnotationList<'_>)->Result<()>{
                 $(self.$index.append(list)?;)+ Ok(())
             }
-            fn decode(self,row:&Row,aliases:&mut Iter<'_,String>)->Result<Self::Output>{
+            fn decode(&self,row:&Row,aliases:&mut Iter<'_,String>)->Result<Self::Output>{
                 Ok(($(self.$index.decode(row,aliases)?,)+))
             }
         }
@@ -187,6 +209,7 @@ impl Transaction {
             .push_bind(limit)
             .push(" OFFSET ")
             .push_bind(offset);
+        check_binds(&sql, dialect)?;
         let rows = sql
             .fetch_all(self.connection_mut())
             .await

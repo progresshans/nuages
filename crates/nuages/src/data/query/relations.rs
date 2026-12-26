@@ -200,7 +200,7 @@ pub(super) fn select<M: Model, S: Selection<M>>(
     })
 }
 
-fn bind_limit(dialect: Dialect) -> usize {
+pub(super) fn bind_limit(dialect: Dialect) -> usize {
     // SQLx's two server protocols use u16 counts. SQLite 3.38+ defaults
     // to 32766 variables. A stricter driver setting still fails explicitly.
     match dialect {
