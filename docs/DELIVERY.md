@@ -8,6 +8,7 @@
 
 | 변경 | 예시 |
 | --- | --- |
+| 기존 Board에 댓글 추가 | `cargo test --locked -p board --test flows discussion::`으로 글과 계정 이력을 이어서 쓰고 공개·숨김·복원을 대조한다. |
 | 공개 카탈로그·발주·재고 현황 | `cargo test --locked -p supply --test restock`으로 직원과 비회원의 범위를 한 설치에서 비교한다. |
 | 모델·마이그레이션 | `cargo test --locked -p nuages --lib data::` 또는 [변경한 기능](LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)만 `./db verify mysql --migrations=keys`처럼 선택 |
 | 조직·상품·주문 | `cargo test --locked -p shop --test commerce shop_on_project_sqlite` 또는 서버 경계가 바뀌면 `./db verify pg mysql --shop` |
