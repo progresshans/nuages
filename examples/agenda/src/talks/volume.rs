@@ -4,6 +4,9 @@ use super::*;
 use nuages::Application;
 use serde_json::json;
 use std::{env, future::ready, path::PathBuf};
+#[cfg(target_os = "linux")]
+#[path = "../../../../dev/bulk_rss.rs"]
+mod rss;
 
 const STAFF: &str = "volume_editor";
 const PAGE: u32 = 512;
@@ -150,5 +153,7 @@ async fn measure() -> Result<()> {
     app.close().await;
     let checksum = result?;
     println!("NUAGES_BULK rows={rows} checksum={checksum}");
+    #[cfg(target_os = "linux")]
+    rss::report()?;
     Ok(())
 }

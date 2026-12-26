@@ -1,6 +1,9 @@
 //! Each invocation of dev/bulk runs one mode in a fresh test process.
 //! Keep validation constant-space even for a full traversal.
 use super::*;
+#[cfg(target_os = "linux")]
+#[path = "../../../../../dev/bulk_rss.rs"]
+mod rss;
 use std::{env, fs, future::ready, io::ErrorKind, path::PathBuf};
 
 fn balance(i: i64) -> i64 {
@@ -205,5 +208,9 @@ async fn measure() -> Result<()> {
         read(&app, i64::from(n), &mode).await
     };
     app.close().await;
+    #[cfg(target_os = "linux")]
+    if mode != "seed" {
+        rss::report()?;
+    }
     outcome
 }

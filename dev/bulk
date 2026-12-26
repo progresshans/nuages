@@ -23,14 +23,16 @@ def build(apps):
            "--message-format=json-render-diagnostics"]
     for app in apps:
         cmd.extend(["-p", app])
-    result = subprocess.run(cmd, cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)
     binaries = {}
-    for line in result.stdout.splitlines():
-        item = json.loads(line)
-        if item.get("executable") and item.get("profile", {}).get("test"):
-            target = item["target"]
-            if "lib" in target["kind"] and target["name"] in apps:
-                binaries[target["name"]] = item["executable"]
+    with tempfile.TemporaryFile(mode="w+") as output:
+        subprocess.run(cmd, cwd=ROOT, stdout=output, check=True)
+        output.seek(0)
+        for line in output:
+            item = json.loads(line)
+            if item.get("executable") and item.get("profile", {}).get("test"):
+                target = item["target"]
+                if "lib" in target["kind"] and target["name"] in apps:
+                    binaries[target["name"]] = item["executable"]
     if set(binaries) != set(apps):
         raise SystemExit("Missing a requested consumer test binary")
     return binaries
@@ -41,8 +43,8 @@ def run(exe, app, root, rows, mode):
            if key != "DATABASE_URL" and not key.startswith("NUAGES_")}
     env.update(NUAGES_BULK_ROOT=str(root), NUAGES_BULK_ROWS=str(rows), NUAGES_BULK_MODE=mode)
     cmd = [exe, "--ignored", "--exact", TESTS[app], "--nocapture", "--test-threads=1"]
-    # wait4 returns this child only. A previous build/seed must never be
-    # counted as the peak of a reader. Keep test diagnostics out of the CSV.
+    # Keep test diagnostics out of the CSV. On Linux wait4 may include the
+    # launcher's pre-exec high water mark, so use the reader's own VmHWM.
     with tempfile.TemporaryFile() as output:
         start = time.monotonic_ns()
         with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output,
@@ -63,7 +65,13 @@ def run(exe, app, root, rows, mode):
     matches = re.findall(r"NUAGES_BULK rows=(\d+) checksum=(\d+)", log)
     if matches != [(str(rows), str(rows * (rows + 1) // 2))]:
         raise SystemExit(f"{app} {mode} returned an invalid count or checksum\n{log}")
-    rss = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    if sys.platform == "darwin":
+        rss = usage.ru_maxrss
+    else:
+        peaks = re.findall(r"NUAGES_BULK peak_rss_bytes=(\d+)", log)
+        if len(peaks) != 1:
+            raise SystemExit("Missing unique post-exec Linux peak RSS")
+        rss = int(peaks[0])
     if rss <= 0:
         raise SystemExit("Missing peak RSS for the reader process")
     return matches[0][1], rss, round(elapsed_ms, 3)
