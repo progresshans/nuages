@@ -34,6 +34,20 @@ Rust 모델 선언을 컴파일해 정적 설명자와 모델별 타입을 만�
 
 매크로는 타입이 있는 열과 입력 타입을 생성한다. 공통 런타임이 검증·쿼리 조립·실행을 맡는다. 런타임 메타데이터는 관리자, CLI, 동적 필터, 문서 생성에 사용한다. 하나의 조건을 동적 경로와 정적 경로가 서로 다르게 해석하지 않도록 공통 조건 표현을 사용한다.
 
+### 내장 필드 타입을 추가할 때
+
+[Agenda의 `fee_usd: Option<Decimal<18, 2>>`](../examples/agenda/src/performances.rs)를 따라가면 관리자가 입력한 `"-1.5"`가 정수 `-150`으로 저장되고 JSON에서 `"-1.50"`으로 나온다. 자리수와 단위의 의미는 [Decimal](../crates/nuages/src/data/decimal.rs)이 정한다. 다음은 프레임워크에 이런 타입을 추가할 때 살펴볼 코드다.
+
+| 경계 | 구현과 확인할 동작 |
+| --- | --- |
+| 선언과 저장 | [`Kind`와 `Field`](../crates/nuages/src/data/mod.rs)에 논리 타입과 필요한 매개변수를 보존한다. [`Store`](../crates/nuages/src/data/types.rs)의 `KIND`, `read`, `scalar`, `json`을 [모델 매크로](../crates/nuages-derive/src/lib.rs)가 사용한다. `Option<T>`는 같은 타입에 NULL 허용을 더한다. 앱에 공개할 타입은 [내보내기와 prelude](../crates/nuages/src/lib.rs)도 확인한다. |
+| 쿼리 | [`query.rs`](../crates/nuages/src/data/query.rs)의 `scalar`는 동적 입력을 변환하고 `validate`와 `bind`는 저장값과 SQL 매개변수 타입을 처리한다. NULL 바인딩도 포함한다. [비교](../crates/nuages/src/data/query/comparison.rs)와 [합계](../crates/nuages/src/data/query/aggregate.rs)는 각각 순서와 합산이 정의되는 타입에만 제공한다. |
+| DDL과 이력 | [`Table::from_model`과 `Schema::changes_from`](../crates/nuages/src/data/migration/schema.rs)이 저장 스냅샷과 자동 변경을 결정한다. 같은 파일의 SQLite DDL과 [서버 DB의 `column_definition`](../crates/nuages/src/data/migration/server/plan.rs)은 날짜와 고정 소수점의 범위를 `Kind::encoded_range`에서 얻는다. 기존 정수를 새 단위로 해석하려면 [변환 규칙](../crates/nuages/src/data/migration/units.rs)과 [MySQL 재개 시 실제 열 대조](../crates/nuages/src/data/migration/server/mysql.rs)도 필요하다. |
+| 입력과 검증 | [리소스 바인딩](../crates/nuages/src/resource/bind.rs)은 허용된 입력을 `decode_form`·`decode`로 읽고 `Model::assignment`에서 저장값으로 변환한다. [독립 폼의 `Input::clean`](../crates/nuages/src/forms.rs)은 저장 없이 끝날 수 있어 날짜·시각·소수의 파싱을 직접 요청한다. 두 경로 모두 같은 파서를 사용해야 한다. |
+| 표시와 명세 | [리소스 조회](../crates/nuages/src/resource/read.rs)는 모델을 읽은 경우 `Model::value`를 사용한다. 필요한 열만 읽을 때는 [열별 디코더](../crates/nuages/src/data/query/columns.rs)가 같은 `Store`를 통해 값을 변환한다. HTML의 `form_fields`와 `Form::widgets`는 각각 리소스와 독립 폼의 입력 모양을 정한다. [관리자 목록 필터](../crates/nuages/src/resource/listing.rs)와 [목록 편집](../crates/nuages/src/resource/list_edit.rs)은 지원 타입을 따로 정한다. 두 입력 경로가 공유하는 [`spec::field_type`](../crates/nuages/src/spec.rs)에서 입력·응답의 형식, NULL과 정밀도를 구분한다. |
+
+새 테이블을 만들 수 있어도 기존 테이블의 필수 열 추가에는 [기존 행을 채울 명시적 변경](DATABASES.md#기존-주문의-열-이름-변경과-통화-채우기)이 필요하다. [Agenda의 기존 DB 전환과 왕복 검사](../examples/agenda/tests/types/portable.rs)는 선택 열을 추가하고, JSON·관리자 입력과 OpenAPI, 재시작 후 값을 확인한다. 해당 동작은 `cargo test -p agenda --test agenda portable::`로 확인하고, 엔진별 저장 동작까지 바뀌면 `./db verify sqlite pg mysql --types`로 같은 사례를 실행할 수 있다.
+
 ### 앱에 저장 전용 Tag 등록하기
 
 `App::new("Catalog").model::<Tag>()`로 모델을 등록하고 [마이그레이션](DATABASES.md)을 적용한다. 실행 중인 `Application`에서는 SQLx 타입을 가져올 필요가 없다.
