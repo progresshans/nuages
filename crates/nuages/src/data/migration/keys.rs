@@ -278,6 +278,14 @@ impl Migration {
                         && !table.column(field)?.nullable
                     {
                         checks.push(ConstraintProbe::required(table, field)?);
+                    } else if let Edit::Narrow { field } = edit {
+                        let max = table.column(field)?.max_len.ok_or(Error::Internal)?;
+                        let length = match dialect {
+                            Dialect::Sqlite => "length",
+                            Dialect::Postgres | Dialect::MySql => "CHAR_LENGTH",
+                        };
+                        let condition = format!("({length}({}) <= {max})", ident(field));
+                        checks.push(ConstraintProbe::condition(table, field, &condition)?);
                     } else if let Some(check) = self.unit_check(model, edit)? {
                         checks.push(check);
                     }

@@ -97,6 +97,8 @@ pub enum ColumnChange {
     Nullability,
     FromUnits,
     ToUnits,
+    Narrow,
+    Precision,
 }
 
 impl Migration {
@@ -200,6 +202,8 @@ impl Migration {
                                 }
                             }
                             Edit::Widen { .. } => change(ColumnChange::Widen),
+                            Edit::Narrow { .. } => change(ColumnChange::Narrow),
+                            Edit::Precision { .. } => change(ColumnChange::Precision),
                             Edit::Minimum { .. } => change(ColumnChange::Minimum),
                             Edit::BoolDefault { .. } | Edit::LiteralDefault { .. } => {
                                 change(ColumnChange::Default)

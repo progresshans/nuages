@@ -501,7 +501,11 @@ impl Step {
             .collect();
         let proof = if matches!(
             edit,
-            Edit::Nullability { .. } | Edit::FromUnits { .. } | Edit::ToUnits { .. }
+            Edit::Nullability { .. }
+                | Edit::FromUnits { .. }
+                | Edit::ToUnits { .. }
+                | Edit::Narrow { .. }
+                | Edit::Precision { .. }
         ) {
             // The column must retain its storage type, ordinal, collation and default.
             let column = catalog

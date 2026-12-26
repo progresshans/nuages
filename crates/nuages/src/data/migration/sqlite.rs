@@ -185,6 +185,8 @@ fn rebuild(
                 | Edit::FromUnits { .. }
                 | Edit::ToUnits { .. }
                 | Edit::Widen { .. }
+                | Edit::Narrow { .. }
+                | Edit::Precision { .. }
                 | Edit::Minimum { .. }
                 | Edit::Nullability { .. }
                 | Edit::BoolDefault { .. }
