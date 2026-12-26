@@ -342,8 +342,7 @@ impl Migrations {
         file.check_for_write()?;
         fs::create_dir_all(&self.path)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.path)?;
-        serde_json::to_writer_pretty(&mut temp, file)?;
-        temp.write_all(b"\n")?;
+        temp.write_all(&file.encoded()?)?;
         temp.as_file().sync_all()?;
         let path = self.path.join(format!("{:06}.json", file.id));
         temp.persist_noclobber(&path).map_err(|err| err.error)?;
@@ -352,6 +351,12 @@ impl Migrations {
 }
 
 impl Migration {
+    fn encoded(&self) -> Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec_pretty(self)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
     fn check_for_write(&self) -> Result<()> {
         self.check_key_declarations()?;
         // A deeply nested expression can exceed the JSON reader's recursion

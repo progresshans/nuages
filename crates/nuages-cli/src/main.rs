@@ -37,7 +37,8 @@ Nuages — create and run a Rust web application
       Review or write a replacement for empty installs. Keep the original files
   nuages migrations plan --squashed | apply --squashed
       Use the latest reviewed prefix on a new installation
-  nuages migrations merge <incoming-migrations> [--write]
+  nuages migrations branch <new-directory> [--at N]
+  nuages migrations merge <incoming-migrations> [--ordered] [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
   nuages migrations plan [--target N]   Review pending statements through N
   nuages migrations apply [--target N]  Apply pending migrations through N
