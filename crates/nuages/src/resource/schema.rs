@@ -12,6 +12,7 @@ use std::{
 #[derive(Default, Clone, Copy)]
 pub struct FieldOptions {
     alias: Option<&'static str>,
+    relation_key: Option<&'static str>,
     label: Option<&'static str>,
     max_len: Option<usize>,
     pub(super) trim: bool,
@@ -28,6 +29,12 @@ impl FieldOptions {
     }
     pub fn alias(mut self, name: &'static str) -> Self {
         self.alias = Some(name);
+        self
+    }
+    /// Set the scalar input name for an assignable nested reference.
+    /// Defaults to `<field>_id`. The nested response uses the field alias.
+    pub fn relation_key(mut self, name: &'static str) -> Self {
+        self.relation_key = Some(name);
         self
     }
     pub fn label(mut self, label: &'static str) -> Self {
@@ -94,9 +101,11 @@ impl FieldOptions {
     }
     // This copy is only used to validate/display external data. Keep the
     // logical model name for value access and the original Field for SQL.
-    pub(crate) fn descriptor(self, f: &Field, read: bool) -> Field {
+    pub(crate) fn descriptor(self, f: &Field, read: bool, nested: bool) -> Field {
         let mut field = f.clone();
-        field.readable = self.readable(f);
+        // The scalar key is input only. Never prefill an edit form from
+        // the stored FK when a nested read might hide the target or its id.
+        field.readable = self.readable(f) && (read || !nested);
         field.create = self.writable(f, true);
         field.update = self.writable(f, false);
         if !read {
@@ -223,6 +232,13 @@ impl Rules {
     pub(crate) fn name(&self, f: &Field) -> &'static str {
         self.options(f).alias.unwrap_or(f.name)
     }
+    pub(crate) fn input_name(&self, f: &Field, nested: bool) -> &'static str {
+        if nested {
+            self.options(f).relation_key.unwrap_or(f.column)
+        } else {
+            self.name(f)
+        }
+    }
     pub(crate) fn label(&self, f: &Field) -> &'static str {
         self.options(f).label.unwrap_or(f.label)
     }
@@ -268,6 +284,10 @@ fn output_name(name: &str) -> bool {
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    pub(super) fn input_name(&self, f: &Field) -> &'static str {
+        self.rules.input_name(f, self.is_nested(f))
+    }
+
     /// Apply a model-bound schema to generated pages, the admin and JSON.
     pub fn with_schema(mut self, schema: Schema<M>) -> Self {
         let mut rules = schema.rules;
@@ -317,6 +337,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     || alias != f.name && !names.insert(alias)
                 {
                     return Err(bad("has an invalid or colliding external name"));
+                }
+            }
+            if let Some(key) = options.relation_key {
+                if self.read_only
+                    || !self.is_nested(f)
+                    || !(create || update)
+                    || !output_name(key)
+                    || (key != f.column && !names.insert(key))
+                {
+                    return Err(bad(
+                        "needs a distinct input key on a writable nested reference",
+                    ));
                 }
             }
             if options.label.is_some_and(|s| s.trim().is_empty())
@@ -369,7 +401,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let sources = M::FIELDS
                 .iter()
                 .filter(|f| rules.options(f).writable(f, create))
-                .map(|f| (rules.name(f), f.kind))
+                .map(|f| (self.input_name(f), f.kind))
                 .collect::<Vec<_>>();
             for extra in &form.fields {
                 if names.contains(extra.field.name) {

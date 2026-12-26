@@ -195,8 +195,8 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
     ] {
         assert!(matches!(project(invalid), Err(Error::Schema(_))));
     }
-    // The same office reference used in a read schema above cannot be
-    // nested on a resource that still accepts assignments to that field.
+    // The office model has no public id. It can be displayed but cannot
+    // authorize assigning an existing office by a client-supplied key.
     let writable = Resource::<Speaker>::new().api("/people/").nested(
         Speaker::OFFICE,
         Resource::<Office>::new().schema::<Location>(),

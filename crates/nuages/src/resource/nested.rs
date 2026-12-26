@@ -19,18 +19,30 @@ use crate::{
 };
 
 pub(super) struct Nested {
-    via: &'static Field,
+    pub(super) via: &'static Field,
     valid: bool,
     child: Box<dyn Child>,
 }
 
 type Batch = BTreeMap<ObjectId, Value>;
-type Read<'a> = Pin<Box<dyn Future<Output = Result<Batch>> + Send + 'a>>;
+type Read<'a, T = Batch> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 // Different columns may target different models and policy sites. Erase
 // those types only after checking the typed relation at registration.
 trait Child: Send + Sync {
-    fn register(&self, registry: &mut Registry, parent: Option<&'static str>) -> Result<()>;
+    fn register(
+        &self,
+        registry: &mut Registry,
+        parent: Option<&'static str>,
+        writable: bool,
+    ) -> Result<()>;
+    fn accepts<'a>(
+        &'a self,
+        conn: &'a mut Conn,
+        actor: &'a Actor,
+        id: ObjectId,
+        locked: bool,
+    ) -> Read<'a, bool>;
     fn contract(&self) -> Fields;
     fn read<'a>(
         &'a self,
@@ -41,8 +53,40 @@ trait Child: Send + Sync {
 }
 
 impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
-    fn register(&self, registry: &mut Registry, parent: Option<&'static str>) -> Result<()> {
+    fn register(
+        &self,
+        registry: &mut Registry,
+        parent: Option<&'static str>,
+        writable: bool,
+    ) -> Result<()> {
+        // The response may select only a label, but assigning by id must
+        // be allowed by the target model's public schema and policy.
+        if writable && !M::field("id")?.readable {
+            return Err(Error::Schema(format!(
+                "{}: assigning a nested reference requires a public model id",
+                self.name
+            )));
+        }
         self.register_models(registry, true, parent)
+    }
+
+    fn accepts<'a>(
+        &'a self,
+        conn: &'a mut Conn,
+        actor: &'a Actor,
+        id: ObjectId,
+        locked: bool,
+    ) -> Read<'a, bool> {
+        Box::pin(async move {
+            let Some(row) = self.find_target(conn, actor, id, locked).await? else {
+                return Ok(false);
+            };
+            let access = Self::access(Some(actor), Some(&row));
+            Ok(access.permits(M::field("id")?)
+                && M::FIELDS
+                    .iter()
+                    .any(|f| self.readable(f) && access.permits(f)))
+        })
     }
 
     fn contract(&self) -> Fields {
@@ -58,8 +102,7 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
         Box::pin(async move {
             // An internal lookup does not require the id to be publicly
             // readable. Order and page bounds belong to the caller's list.
-            let query = Query::new(self.visibility(actor))
-                .for_organization(actor.and_then(Actor::selected_organization))?;
+            let query = self.target_query(actor)?;
             let width = query.page_key_capacity(conn.dialect())?;
             let id = Column::<M, M::Id>::__new(M::field("id")?);
             let keys = ids
@@ -89,10 +132,41 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    // Pickers and nested projections must resolve a key in the same
+    // scope. The caller checks the projected id and fields for this row.
+    pub(super) fn target_query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
+        Query::new(self.visibility(actor))
+            .for_organization(actor.and_then(Actor::selected_organization))
+    }
+
+    pub(super) async fn find_target(
+        &self,
+        conn: &mut Conn,
+        actor: &Actor,
+        id: ObjectId,
+        locked: bool,
+    ) -> Result<Option<M>> {
+        let Ok(key) = M::Id::from_object_id(id) else {
+            return Ok(None);
+        };
+        let query = self.target_query(Some(actor))?;
+        let found = if locked {
+            query.get_for_update(conn, key).await
+        } else {
+            query.get(conn, key).await
+        };
+        match found {
+            Ok(row) => Ok(Some(row)),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Replace a readable foreign key with a nullable object in responses.
     /// Select a named read schema on the child and declare each additional
-    /// level explicitly. A writable resource must mark the key read-only.
-    /// No child routes or nested writes are installed.
+    /// level explicitly. For writable references only the scalar key
+    /// (`<field>_id` by default) is accepted, checked against the child
+    /// scope and id visibility. No child routes or writes are installed.
     pub fn nested<T: Policy<ChildSite>, ChildSite: 'static>(
         mut self,
         via: Column<M, impl Relation<T> + Store + 'static>,
@@ -126,15 +200,26 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !seen.insert(f.name) {
                 return Err(fail("duplicate nested read"));
             }
-            if !self.read_only
-                && (self.rules.options(f).writable(f, true)
-                    || self.rules.options(f).writable(f, false))
-            {
-                return Err(fail("mark the reference read_only before nesting it"));
-            }
-            nested.child.register(registry, parent)?;
+            let options = self.rules.options(f);
+            let writable =
+                !self.read_only && (options.writable(f, true) || options.writable(f, false));
+            nested.child.register(registry, parent, writable)?;
         }
         Ok(())
+    }
+
+    pub(super) async fn nested_allowed(
+        &self,
+        conn: &mut Conn,
+        actor: &Actor,
+        via: &Field,
+        id: ObjectId,
+        locked: bool,
+    ) -> Result<bool> {
+        match self.nested.iter().find(|nested| nested.via == via) {
+            Some(nested) => nested.child.accepts(conn, actor, id, locked).await,
+            None => Ok(true),
+        }
     }
 
     pub(super) fn description(&self) -> Fields {

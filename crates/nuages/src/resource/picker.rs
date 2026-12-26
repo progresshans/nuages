@@ -102,7 +102,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         locked: bool,
     ) -> Result<bool> {
         let Some(picker) = self.pickers().iter().find(|p| p.field == via) else {
-            return Ok(true);
+            return self.nested_allowed(db, actor, via, parent, locked).await;
         };
         if locked {
             picker.choices.accepts(db, actor, parent).await
@@ -124,8 +124,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: &Actor,
         bound: &Bound<M>,
     ) -> Result<()> {
-        for picker in self.pickers() {
-            let name = self.rules.name(picker.field);
+        for field in self
+            .pickers()
+            .iter()
+            .map(|p| p.field)
+            .chain(self.nested.iter().map(|n| n.via))
+        {
+            let name = self.input_name(field);
             let Some(value) = bound.input.get(name) else {
                 continue;
             };
@@ -133,7 +138,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 continue;
             }
             let id = value.as_str().ok_or(Error::Internal)?.parse()?;
-            if !picker.choices.accepts(conn, actor, id).await? {
+            if !self.parent_allowed(conn, actor, field, id, true).await? {
                 return Err(Error::field(name, "invalid_value"));
             }
         }
