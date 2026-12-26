@@ -1,5 +1,7 @@
 use nuages::prelude::*;
 
+mod scalar;
+
 #[derive(Model)]
 #[model(name = "capacity.Event", table = "capacity_event")]
 struct Event {
@@ -19,7 +21,7 @@ struct Price {
     version: Revision,
 }
 pub(super) fn register(app: App) -> App {
-    app.model::<Event>().model::<Price>().model::<Folder>()
+    scalar::register(app.model::<Event>().model::<Price>().model::<Folder>())
 }
 
 async fn reserve(app: &Application, id: UuidKey<Event>) -> Result<u64> {
@@ -120,6 +122,7 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         .await;
     assert!(matches!(overflow, Err(Error::Constraint)), "{overflow:?}");
     tx.rollback().await?;
+    scalar::exercise(app, event.id).await?;
     related_writes(app).await
 }
 

@@ -1,0 +1,172 @@
+//! Compile a scalar in its actual query level, including correlated filters.
+//! The declared Rust type decides the physical type of NULL parameters.
+use super::*;
+
+impl Node {
+    pub(super) fn render(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        level: usize,
+        kind: Kind,
+    ) -> Result<()> {
+        match self {
+            Self::InvalidColumn => return Err(Error::Invalid("expression column")),
+            Self::Literal(value) => {
+                if dialect == Dialect::MySql {
+                    // An untyped parameter inside CASE or arithmetic can be
+                    // inferred as a string or double in a prepared statement.
+                    sql.push("CAST(");
+                    bind_value(sql, kind, "expression", value)?;
+                    sql.push(
+                        if matches!(
+                            kind,
+                            Kind::Text | Kind::UuidRef | Kind::UuidKey | Kind::Document
+                        ) {
+                            " AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin"
+                        } else {
+                            " AS SIGNED)"
+                        },
+                    );
+                } else {
+                    bind_value(sql, kind, "expression", value)?;
+                }
+            }
+            Self::Column(field) => {
+                sql.push(format!("q{level}.{}", ident(field.column)));
+            }
+            Self::Choose(test, yes, no) => {
+                sql.push("CASE WHEN ");
+                predicate(sql, dialect, None, test, level)?;
+                sql.push(" THEN ");
+                yes.render(sql, dialect, level, kind)?;
+                sql.push(" ELSE ");
+                no.render(sql, dialect, level, kind)?;
+                sql.push(" END");
+            }
+            Self::Boolean(test) => {
+                sql.push(if dialect == Dialect::Postgres {
+                    "CAST(CAST("
+                } else {
+                    "CAST("
+                });
+                predicate(sql, dialect, None, test, level)?;
+                sql.push(match dialect {
+                    Dialect::Postgres => " AS INTEGER) AS BIGINT)",
+                    Dialect::Sqlite => " AS INTEGER)",
+                    Dialect::MySql => " AS SIGNED)",
+                });
+            }
+            Self::NullIf(a, b) | Self::Coalesce(a, b) => {
+                sql.push(if matches!(self, Self::NullIf(..)) {
+                    "NULLIF("
+                } else {
+                    "COALESCE("
+                });
+                a.render(sql, dialect, level, kind)?;
+                sql.push(", ");
+                b.render(sql, dialect, level, kind)?;
+                sql.push(")");
+            }
+            Self::Text(input) => {
+                sql.push("CAST(");
+                input.render(sql, dialect, level, Kind::Integer)?;
+                sql.push(if dialect == Dialect::MySql {
+                    " AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_bin"
+                } else {
+                    " AS TEXT)"
+                });
+            }
+            Self::TryInteger(input) => input.try_integer(sql, dialect, level)?,
+            Self::Math(..) => {
+                if let Kind::Decimal { .. } = kind {
+                    // A fixed-scale expression must be representable even
+                    // when used as a predicate rather than assigned.
+                    let (min, max) = kind.encoded_range()?;
+                    sql.push("CASE WHEN ");
+                    self.arithmetic(sql, dialect, level, kind)?;
+                    sql.push(format!(" NOT BETWEEN {min} AND {max} THEN "));
+                    overflow(sql, dialect, level);
+                    sql.push(" ELSE ");
+                    self.arithmetic(sql, dialect, level, kind)?;
+                    sql.push(" END");
+                } else if dialect == Dialect::Sqlite {
+                    // SQLite promotes an out-of-range operation to REAL.
+                    // Catch it before a cast, test or update could hide it.
+                    sql.push("CASE WHEN typeof(");
+                    self.arithmetic(sql, dialect, level, kind)?;
+                    sql.push(") = 'real' THEN ");
+                    overflow(sql, dialect, level);
+                    sql.push(" ELSE ");
+                    self.arithmetic(sql, dialect, level, kind)?;
+                    sql.push(" END");
+                } else {
+                    self.arithmetic(sql, dialect, level, kind)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Adjacent arithmetic nodes share one range check. If SQLite promotes
+    // an integer to REAL, that type survives further +, - and * operations.
+    fn arithmetic(&self, sql: &mut Sql, dialect: Dialect, level: usize, kind: Kind) -> Result<()> {
+        if let Self::Math(a, op, b) = self {
+            sql.push("(");
+            a.arithmetic(sql, dialect, level, kind)?;
+            sql.push(*op);
+            b.arithmetic(sql, dialect, level, kind)?;
+            sql.push(")");
+            Ok(())
+        } else {
+            self.render(sql, dialect, level, kind)
+        }
+    }
+
+    fn try_integer(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
+        let text = |sql: &mut Sql| self.render(sql, dialect, level, Kind::Text);
+        if dialect == Dialect::Sqlite {
+            // SQLite clamps and accepts prefixes. A binary round trip
+            // rejects those results, whitespace, leading zeros and -0.
+            sql.push("CASE WHEN CAST(CAST(");
+            text(sql)?;
+            sql.push(" AS INTEGER) AS TEXT) = ");
+            text(sql)?;
+            sql.push(" COLLATE BINARY THEN CAST(");
+            text(sql)?;
+            sql.push(" AS INTEGER) END");
+        } else {
+            // Suffix the input so a newline before the regex end anchor
+            // cannot be mistaken for the end of the original value.
+            sql.push("CASE WHEN CONCAT(");
+            text(sql)?;
+            sql.push(if dialect == Dialect::MySql {
+                ", 'x') REGEXP "
+            } else {
+                ", 'x') ~ "
+            })
+            .push_bind("^(0|-?[1-9][0-9]{0,18})x$");
+            sql.push(" THEN CASE WHEN CAST(");
+            text(sql)?;
+            sql.push(" AS DECIMAL(20,0)) BETWEEN -9223372036854775808 AND 9223372036854775807 THEN CAST(");
+            text(sql)?;
+            sql.push(if dialect == Dialect::MySql {
+                " AS SIGNED)"
+            } else {
+                " AS BIGINT)"
+            });
+            sql.push(" END END");
+        }
+        Ok(())
+    }
+}
+
+// The failing branch must depend on the current row on servers that
+// pre-evaluate constant arithmetic during planning. Keys are nonempty.
+fn overflow(sql: &mut Sql, dialect: Dialect, level: usize) {
+    match dialect {
+        Dialect::Sqlite => sql.push("abs(-9223372036854775808)"),
+        Dialect::Postgres => sql.push(format!("9223372036854775807::bigint + length(CAST(q{level}.id AS TEXT))::bigint")),
+        Dialect::MySql => sql.push(format!("CAST(9223372036854775807 AS SIGNED) + CAST(length(CAST(q{level}.id AS CHAR)) AS SIGNED)")),
+    };
+}

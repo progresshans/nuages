@@ -498,6 +498,42 @@ let totals = tx.annotate_page(
 
 `referenced_by`는 해당 대상을 가리키는 행을, `related`는 해당 자식이 있는 부모를 찾는다. 둘 다 원래 필터와 조직 조건을 적용한다. 순서는 존재 여부에 영향을 주지 않는다. 선택 참조가 비어 있으면 대상이 없으므로 부정한 조건에는 포함된다. 중간 행이 여럿이어도 `tagged`에서 상품 하나는 한 번만 나온다. `related_count`는 조건에 맞는 중간 **행** 수를 센다. 서로 다른 태그 수가 필요하면 연결 쌍의 고유성을 선언하거나 `related_measure`와 `count_distinct`를 사용한다. [다중 관계와 집계 예제](../crates/nuages/tests/storage/relations/eager.rs)
 
+#### 한 행에서 값을 계산하고 결과별로 정렬하기
+
+[공연 판매 내역](../crates/nuages/tests/storage/expr_update/scalar.rs)의 수량·단가·할인은 정수 단위다. 할인이 없는 행은 0을 빼고, 같은 구역에서 최종 금액이 같은 내역을 한 번씩만 표시한다. 트랜잭션에는 해당 공연 범위를 먼저 지정한다.
+
+```rust
+let net = (Line::UNITS.expr() * Line::PRICE.expr()
+    - Line::DISCOUNT.expr().coalesce(0)).named("net");
+let lines = Line::query().filter(net.clone().gt(0));
+let top = lines.project((Line::AISLE, net.clone()))
+    .distinct()
+    .order_by(net.desc())
+    .limit(10);
+let first = top.page(&mut tx, 1, 5).await?;
+let second = top.page(&mut tx, 2, 5).await?;
+```
+
+- `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 기본 조회는 `tx.project_page(lines.project(net), 1, 5)`처럼 호출해도 된다. 계산식은 저장 열을 추가하지 않는다.
+- `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
+- 결과의 정렬 항목을 먼저 적용한 뒤 원래 조회 순서를 따른다. 동률은 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. NULL은 마지막이다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
+- 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. 관계 조인과 그룹 키처럼 실제 열을 요구하는 위치에는 계산 결과를 넣지 않는다.
+
+```rust
+let discount = Line::DISCOUNT.expr().null_if(0);
+let special = discount.clone().is_not_null()
+    & (Line::UNITS.gt(1) | Line::PRICE.gt(100));
+let label = ValueExpr::when(
+    special.clone(),
+    ValueExpr::literal("sale".to_owned()),
+    Line::AISLE.expr(),
+);
+let rows = lines.project((label, special.expr(), discount)).page(&mut tx, 1, 20).await?;
+```
+
+- `compare_expr(Compare::Gt, other)`는 같은 타입의 열이나 식과 비교한다. 조건을 `&`, `|`, `!` 또는 `and`, `or`로 합친다. SQL에서 NULL 비교를 부정해도 결과가 미정이면 해당 행은 필터를 통과하지 않는다. `Filter::expr()`은 미정을 `None`으로 보존한다. 명시적인 거짓이 필요하면 `.coalesce(false)`를 붙인다. `when`의 조건이 미정이면 두 번째 분기를 택한다.
+- `null_if(0)`은 0을 NULL로 바꾼다. NULL이면 `or_else`로 다른 선택 값을 시도하거나 `coalesce`로 마지막 기본값을 지정한다. 정수의 `as_text()`는 십진 문자열을 만든다. 텍스트의 `try_integer()`는 정규화된 부호 있는 64비트 십진수만 읽는다. 빈 문자열, 공백, 소수, 양수의 `+`, 불필요한 선행 0, `-0`, 범위 초과와 NULL은 모두 `None`이다. 계산 자체에서 일어난 정수 오버플로는 변환 전에 오류가 된다.
+
 #### 현재 값으로 조건부 수정하기
 
 [마지막 좌석 검사](../crates/nuages/tests/storage/expr_update.rs)는 같은 공연의 마지막 좌석을 두 트랜잭션에서 요청한다. 아래 UPDATE의 결과가 1이면 그 트랜잭션에서 좌석을 배정했다. 0이면 조건을 만족하는 행이 없다. 요청 처리자는 결제 등 후속 작업을 진행하기 전에 커밋 결과도 확인한다.

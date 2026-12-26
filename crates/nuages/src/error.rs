@@ -133,8 +133,14 @@ impl From<sqlx::Error> for Error {
         match &err {
             sqlx::Error::RowNotFound => Self::NotFound,
             sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => Self::Unavailable,
-            // Numeric overflow in a checked calculation. A STRICT SQLite
-            // column rejects the noninteger sentinel with CONSTRAINT_DATATYPE.
+            // Numeric overflow in an aggregate, expression or write.
+            #[cfg(feature = "sqlite")]
+            sqlx::Error::Database(e)
+                if e.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some()
+                    && e.message() == "integer overflow" =>
+            {
+                Self::Constraint
+            }
             sqlx::Error::Database(e) if e.code().as_deref() == Some("22003") => Self::Constraint,
             #[cfg(feature = "sqlite")]
             sqlx::Error::Database(e)
