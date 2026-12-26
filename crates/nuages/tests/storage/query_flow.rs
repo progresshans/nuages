@@ -13,6 +13,7 @@ use super::relations;
 use super::reports;
 use super::seek;
 use super::snapshot;
+use super::through;
 use nuages::prelude::*;
 
 #[cfg(feature = "html")]
@@ -44,6 +45,7 @@ async fn run(url: Option<String>) -> Result<()> {
             app
         };
         let app = relations::register(app);
+        let app = through::register(app);
         let app = reports::register(app);
         let app = seek::register(app);
         let app = deadlines::register(app);
@@ -75,6 +77,7 @@ async fn run(url: Option<String>) -> Result<()> {
     expr_update::exercise(&app, root.path()).await?;
     nested::exercise(&app, root.path(), engine).await?;
     relations::exercise(&app, root.path()).await?;
+    through::exercise(&app).await?;
     listing::exercise(&app).await?;
     nested_reads::exercise(&app, &directory).await?;
     reports::exercise(&app, engine).await?;

@@ -366,6 +366,7 @@ impl tracing::field::Visit for Observe {
         }
         self.offers = value.contains("list_offer");
         super::nested_reads::observe(value);
+        super::through::observe(value);
         if ["rel_show", "rel_speaker", "rel_ticket", "rel_appearance"]
             .iter()
             .any(|table| value.contains(*table))

@@ -693,6 +693,25 @@ pub struct Product {
 
 [실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
 
+### 중간 모델로 관계 집합 바꾸기
+
+[Shop의 상품과 태그](../examples/shop/src/catalog.rs)는 `ProductTag`에 조직·상품·태그 조합의 고유 제약을 선언한다. 다음은 업무 권한과 조직을 확인한 쓰기 명령에서 현재 상품의 태그를 교체하는 예다.
+
+```rust
+let mut tags = cmd.through(
+    &Product::query(), product_id,
+    ProductTag::PRODUCT, ProductTag::TAG,
+    &Tag::query(),
+)?;
+let changes = tags.replace(&selected_tag_ids).await?;
+cmd.commit().await?;
+```
+
+- `add(&ids)`는 빠진 관계를 추가하고 `remove(&ids)`는 지정한 관계만 해제한다. `replace(&ids)`는 전달한 집합과의 차이만 적용한다. 빈 집합으로 교체하면 모두 해제한다. 같은 키의 중복은 한 번으로 센다. 유지한 관계의 행 ID는 보존하며 `changes.added`와 `changes.removed`는 실제 변경 건수다.
+- 세 모델 모두 직접 접근 가능한 저장 모델이어야 한다. 조직의 선택·회원 자격과 앱의 권한 검사는 호출자가 맡는다. 부모와 대상 쿼리에 업무 조건을 넣을 수 있다. 부모를 잠그고 요청한 대상 키를 묶어서 확인한다. 대상이 사라졌거나 범위 밖이면 `Error::NotFound`다. 교체할 때는 이미 연결된 대상도 확인하므로 제한된 조회가 보이지 않는 관계를 지우지 않는다.
+- 중간 모델에는 기본 키와 선택한 조직 범위 외에 필수 참조 두 개만 두고 두 참조와 조직을 포함하는 고유 키를 선언한다. 같은 모델 사이의 방향 있는 관계도 두 참조로 구분한다. 수량·역할 등 추가 데이터가 있거나 필수 감사·첨부 처리가 필요한 중간 모델은 해당 업무 명령으로 다룬다.
+- [변경 연산](../crates/nuages/src/data/transaction/through.rs)이 시작된 뒤 실패하거나 취소되면 부분 변경을 커밋할 수 없다. 전체를 롤백하거나 복구 가능한 오류를 예상하면 미리 `savepoint`를 사용한다. [UUID 자기 참조와 충돌 복구](../crates/nuages/tests/storage/through.rs) · [타 조직 키 거부](../examples/shop/tests/commerce/isolation.rs)
+
 ### 예약에 파일과 확정 메일 연결하기
 
 [Agenda](../examples/agenda/README.md#첨부와-확정-메일)에서 `delivery`를 켜면 같은 예약에 안내문과 직원용 기록을 붙인다. `smtp`를 켜면 SMTP도 선택할 수 있다. 로컬 테스트에서는 다음과 같이 앱을 초기화한다.

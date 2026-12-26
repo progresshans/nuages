@@ -546,7 +546,7 @@ mod images {
         ) -> Result<()> {
             self.tx.require_write()?;
             if !Arc::ptr_eq(&self.state, &image.state)
-                || self.state.command_image != Some(TypeId::of::<M>())
+                || self.state.storage.command_image != Some(TypeId::of::<M>())
             {
                 self.tx.rollback_only = true;
                 return Err(Error::Forbidden);
@@ -574,7 +574,7 @@ mod images {
             id: impl RecordKey<M>,
             thumbnail: bool,
         ) -> Result<(Vec<u8>, &'static str)> {
-            if self.state.command_image != Some(TypeId::of::<M>()) {
+            if self.state.storage.command_image != Some(TypeId::of::<M>()) {
                 return Err(Error::Forbidden);
             }
             self.tx.get(&Query::<M>::new(Filter::all()), id).await?;
