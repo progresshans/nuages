@@ -16,10 +16,11 @@
 | 선언과 이력 비교 | `nuages migrations check` | [로컬 이력과 저장 선언](DATABASES.md#선언과-이력의-차이만-확인하기)이 다르면 실패한다. DB의 설치 상태는 확인하지 않는다. |
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
 | 온라인 데이터 이전 | `nuages migrations backfill plan`, `step`, `status` | [선택 열 복사](DATABASES.md#온라인-구간별-복사와-대사)와 [두 열의 합·곱](DATABASES.md#두-열로-금액-계산하기)을 구간별로 적용한 뒤 대사한다. |
+| 앱의 데이터 이전 | `nuages migrations make --dry-run --data library.split_publishers 1` | [이름·버전과 과거 입력 모델](DATABASES.md#과거-모델로-데이터-옮기기)을 검토한다. 저장 정의를 기록한 뒤 `--dry-run`을 빼고 별도 이력 파일을 만든다. |
 | 분기한 이력 | `nuages migrations merge ../other/migrations` | [독립적인 추가](DATABASES.md#분기한-추가-이력-병합) 또는 [키·검사식 변경 한 파일](DATABASES.md#분기한-제약-변경-병합)을 검토한다. `--write`로 누락된 작업만 새 파일에 기록한다. |
-| 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL을 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
+| 반영 전 확인 | `nuages migrations plan` | 선택한 DB에서 적용할 SQL과 등록된 데이터 이전 순서를 검토한다. SQLite 파일이 아직 없으면 메모리에서 계획을 확인한다. |
 | 적용과 조회 | `nuages migrations apply`, `nuages migrations status` | 선택한 DB에 적용하고 이력을 확인한다. 기본은 `.local/nuages.sqlite3`다. |
-| 키·검사식 변경 복귀 | `nuages migrations plan --reverse`, `nuages migrations revert` | [검증된 역연산](DATABASES.md#되돌리기와-재개)이 있는 마지막 적용 파일 한 건을 검토하고 되돌린다. |
+| 가역 변경 복귀 | `nuages migrations plan --reverse`, `nuages migrations revert` | [검증된 역연산](DATABASES.md#되돌리기와-재개) 또는 [등록한 역방향 함수](DATABASES.md#과거-모델로-데이터-옮기기)가 있는 마지막 적용 파일 한 건을 확인하고 되돌린다. |
 | HTTP 시작 | `nuages run` | 기본 포트는 8000이다. `NUAGES_BIND=127.0.0.1:0 nuages run`은 빈 포트를 고르고 실제 주소를 출력한다. |
 | 공개 정적 파일 수집 | `nuages collectstatic release-01` | 등록한 자산을 [새 디렉터리에 수집](WEB.md#p10-앱별-화면과-api)한다. |
 | 등록한 작업 실행 | `nuages tasks run`, `nuages tasks worker` | 한 번 처리하거나 계속 대기한다. HTTP 서버도 등록된 작업을 처리한다. |
@@ -708,6 +709,28 @@ pub struct Product {
 4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. `cmd.commit().await?`까지 성공해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
 
 [실제 요청과 재시작](../examples/shop/tests/commerce/checkout.rs) · [경합](../examples/shop/tests/commerce/concurrency.rs) · [조직 간 격리](../examples/shop/tests/commerce/isolation.rs)
+
+### 통화별로 상위 구매자 조회하기
+
+[Shop 승인 보고서](../examples/shop/src/approval.rs)의 `GET /api/organizations/{org}/approvals/top-buyers/`는 선택한 조직의 활성 승인 담당자만 호출할 수 있다. [경로](../examples/shop/src/routes/approvals.rs)가 읽기 스냅샷을 시작한다. 같은 스냅샷에서 `Reviewer::check`가 회원과 조직을 결정한 뒤 집계한다.
+
+```rust
+let approved = Purchase::query().filter(Purchase::APPROVED_BY.is_not_null());
+let total = Purchase::TOTAL_MINOR.sum().named("total");
+let groups = approved
+    .group_by((Purchase::CURRENCY, Purchase::BUYER))
+    .order_by(total.desc())
+    .top_per(Purchase::CURRENCY, 10);
+let rows = cmd.grouped(groups, (Purchase::ID.count(), total)).await?;
+```
+
+예를 들어 원화로 5,000원짜리 주문 두 건을 승인했다면 응답의 해당 구매자 항목은 다음과 같다.
+
+```json
+{"currency":"KRW","buyer_id":"17","orders":"2","total_minor":"10000"}
+```
+
+응답의 `items`는 통화별로 최대 열 건이다. 같은 금액의 주문도 각각 한 번 더한다. 대기 주문은 순위에서 제외하며 동점은 구매자 키가 작은 순서로 정한다. 회원의 다른 조직 거래와 구매자 이름·영수증·첨부는 포함하지 않는다. 조회자와 구매자의 기존 개별 주문 권한은 유지한다. [데이터베이스가 반환한 행 수](LOAD.md#p21-통화별-상위-구매자) · [다중 그룹과 조건부 집계](MODELS.md#조건부-집계와-상위-그룹)
 
 ### 중간 모델로 관계 집합 바꾸기
 
