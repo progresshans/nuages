@@ -365,12 +365,74 @@ let report = Form::new()
 
 ## 4. 쿼리 의미
 
-Tag를 다루는 트랜잭션에서 이름에 `rust`가 들어가는 태그의 첫 페이지를 읽는 예다.
+### 모델에서 조건과 정렬 선택하기
+
+저장 전용 모델을 등록했다면 `use nuages::prelude::*`로 시작한다. 다음은 판매 여부와 재고를 따로 저장하는 상품 예다. 실제 [Shop 상품](../examples/shop/src/models.rs)은 가격을 통화별 최소 단위인 `price_minor`에 저장하고 판매 여부 필드는 두지 않는다.
 
 ```rust
-let query = Query::<Tag>::new(Filter::all())
-    .filter(Tag::NAME.contains("rust"))
-    .order_by(Tag::ID.desc());
+#[derive(Model)]
+#[model(name = "catalog.Product", table = "catalog_product")]
+struct Product {
+    id: Key<Self>,
+    is_active: bool,
+    stock: i64,
+    price: i64,
+}
+
+async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
+    let query = Product::filter(|p| p.is_active & p.stock.gt(0))
+        .desc(|p| p.price)
+        .limit(20);
+    tx.all(&query).await
+}
+```
+
+`p`는 모델의 열을 모은 값이다. `p.stock.gt(0)`은 DB에서 평가할 조건을 만든다. 클로저는 쿼리를 구성할 때 한 번 호출되고 행을 읽지 않는다. `tx.all`에서 권한과 조직 범위를 적용한 뒤 가격이 높은 순으로 최대 20행을 읽는다.
+
+| 하려는 일 | 작성법 |
+| --- | --- |
+| 조건 없이 시작 | `Product::query()` |
+| 첫 조건으로 시작 | `Product::filter(\|p\| p.is_active)` |
+| 기존 조건에 추가 | `query.filter_with(\|p\| p.stock.gt(minimum))` 또는 `query.filter(Product::STOCK.gt(minimum))` |
+| 원본을 보존하며 분기 | `query.refine(Product::STOCK.gt(minimum))` |
+| 정렬 기준 추가 | `query.desc(\|p\| p.price).asc(\|p\| p.id)` |
+| 기존 정렬 기준 교체 | `query.reorder_by(Product::STOCK.desc())` |
+
+같은 열을 여러 곳에서 쓰면 `cols()`로 한 번만 가져온다. 다음 코드는 위와 같은 조건과 정렬을 만든다. [Shop의 구매자 집계](API.md#통화별로-상위-구매자-조회하기)도 이 방식으로 여러 그룹과 합계를 구성한다.
+
+```rust
+let p = Product::cols();
+let query = Product::query()
+    .filter(p.is_active & p.stock.gt(0))
+    .order_by(p.price.desc());
+let rows = tx.all(&query.limit(20)).await?;
+```
+
+- `p.stock`과 `Product::STOCK`은 같은 타입의 열이다. 상수·열 묶음·클로저는 한 조회 안에서 섞어 쓸 수 있다. 이미 만든 쿼리에서 `.filter(...)`는 조건을, `.filter_with(...)`는 열에서 조건을 만드는 클로저를 받는다.
+- `bool` 열은 위 필터에서 그대로 쓰면 `.eq(true)`, `!p.is_active`는 `.eq(false)`다. 조건을 합칠 때는 `&`, `|`와 괄호를 쓴다. `Option<bool>`은 `.eq(Some(true))`, `.eq(Some(false))`, `.is_null()`로 구분한다. `refine`이나 집계의 조건처럼 `Filter`를 직접 받는 곳에서는 명시적 비교를 쓴다.
+- `asc`, `desc`, `order_by`를 이어 쓰면 앞선 기준이 같을 때 다음 기준을 쓴다. 일반 모델 조회는 기본 키가 빠져 있으면 마지막에 기본 키 오름차순을 추가한다. 이미 키로 순서를 정했다면 이후 기준은 결과에 영향을 주지 않는다.
+- [목록과 보고서](API.md#5-orm-자동-처리와-직접-작성한-뷰)에서는 `ctx.objects()`나 `tx.resource::<M>(...)?`에서 이어서 `filter_with`와 정렬을 쓴다. 이 경로의 필드 공개 정책과 행별 제한은 그대로다. `Model::filter`로 다시 시작하면 원래 조회에 붙은 조건을 물려받지 않는다.
+
+### 정해진 행 수와 페이지 구분하기
+
+페이지 정보가 필요 없으면 필터와 정렬을 마친 뒤 `limit`·`offset`을 지정한다. 예를 들어 가격순으로 21번째부터 최대 10개를 가져오려면 다음과 같이 쓴다.
+
+```rust
+let base = Product::filter(|p| p.is_active).desc(|p| p.price);
+let range = base.clone().offset(20).limit(10);
+let sql = tx.preview_all(&range)?;
+let rows = tx.all(&range).await?;
+let total = tx.count(&base).await?;
+```
+
+`limit(0)`은 권한 검사를 거쳐 빈 결과를 돌려준다. `offset(n)`만 지정하면 처음 n행을 건너뛴 뒤 나머지를 읽는다. 두 인자는 `u32`이며 호출 순서를 바꿔도 같다. 각각 다시 지정하면 해당 값만 교체한다.
+
+첫 제한을 지정하면 [읽기 전용 범위](../crates/nuages/src/data/rows.rs)인 `BoundedRows<M>`이 된다. `all`, `stream`, `preview_all`에만 전달할 수 있다. 전체 건수·집계·수정이나 다른 페이지에는 원래의 `Query<M>`을 사용한다. 투영과 그룹 조회는 각자 결과에 맞는 제한을 제공한다.
+
+다음 페이지가 필요한 화면은 기존처럼 `page`로 한 행을 더 요청한다. 다음은 이름에 `rust`가 들어가는 태그의 첫 페이지다.
+
+```rust
+let query = Tag::filter(|t| t.name.contains("rust")).desc(|t| t.id);
 let page = tx.page(&query, 1, 10).await?;
 ```
 

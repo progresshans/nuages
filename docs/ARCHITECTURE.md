@@ -217,6 +217,12 @@ OIDC는 OAuth 클라이언트를 내부적으로 공유한다. ID 토큰을 검�
 - [등록된 변환](../crates/nuages/src/data/migration/data_step.rs)은 명시적으로 작성한 v7 파일이 있을 때만 적용한다. [과거 모델 접근](../crates/nuages/src/data/migration/historical.rs)은 그 파일의 열과 참조를 사용한다. 요청 시점의 모델이나 정책에 의존하지 않는다. 이전 함수와 완료 기록은 같은 연결과 트랜잭션을 사용한다. 변환 코드는 외부 전송과 별도 연결을 열지 않고 입력이 잘못되면 오류를 반환한다.
 - SQLite는 뒤따르는 테이블 재작성 때문에 외래키 동작을 잠시 꺼야 할 때 [이전 함수 실행 중에만 참조를 검사](../crates/nuages/src/data/migration/sqlite/references.rs)한다. PostgreSQL은 이전에 참여하는 테이블의 쓰기를 잠근다. MySQL은 별도 파일에서 이미 확정한 DDL과 데이터 이전의 성공 여부를 각각 기록한다. [실패 후 재개](RECOVERY.md#p21-데이터-이전-실패와-복구)
 
+### 모델 열과 조회 구간
+
+- [모델 생성기](../crates/nuages-derive/src/lib.rs)는 기존 열 상수에서 모델별 열 묶음을 한 번 만든다. `Model::cols()`는 `HasColumns`를 구현한 모델에서 공유 참조를 반환한다. Rust 이름, DB 열 이름, 리소스의 공개 이름을 구분한다. 새 스키마나 이전 이력을 만들지 않는다.
+- [열 선택 클로저](../crates/nuages/src/data/selectors.rs)는 호출한 빌더의 `filter`와 `order_by`로 연결한다. 같은 `Filter<M>`과 `Order<M>`을 만들고 클로저를 보관하지 않는다. 사용자별 조회를 새 직접 쿼리로 바꾸거나 클로저에서 SQL을 생성하지 않는다. 조건을 추가해도 모델 쿼리의 타입은 `Query<M>`으로 유지한다.
+- [행 범위](../crates/nuages/src/data/rows.rs)는 정렬한 모델 조회를 읽기 전용 `BoundedRows<M>`으로 감싼다. 트랜잭션은 원래 조회의 접근권과 관계·조직을 확인하고 방언에 맞게 제한과 시작 위치를 적용한다. 제한이 사라진 채 전체 범위를 수정하지 않도록 쓰기용 쿼리로 자동 변환하지 않는다. 미리보기와 일반 읽기·스트리밍은 같은 SQL을 사용한다.
+
 ## 3. 안정성의 다섯 경계
 
 | 경계 | 사용자에게 남는 계약 | 교체할 때 대조할 것 |

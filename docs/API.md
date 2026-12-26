@@ -479,15 +479,18 @@ fn press() -> App {
 
 ## 5. ORM, 자동 처리와 직접 작성한 뷰
 
+저장 전용 모델에서 새로 시작할 때는 [조건과 정렬](MODELS.md#모델에서-조건과-정렬-선택하기)을 지정한다. 이미 등록된 뷰는 현재 사용자의 `ctx.objects()`에서 이어 간다. 실패할 수 있는 사용자 키 조회는 조건을 만들기 전에 처리한다.
+
 ```rust
 use crate::articles::Article;
 use nuages::prelude::*;
 
 pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
     let me = ctx.require_user()?;
+    let author = me.key_for::<User>().ok_or(Error::Forbidden)?;
     let page = ctx
         .objects()
-        .filter(Article::AUTHOR.belongs_to(me.key_for().ok_or(Error::Forbidden)?))
+        .filter_with(|a| a.author.belongs_to(author))
         .page(ctx.page()?)
         .await?;
     ctx.json(page)
@@ -715,13 +718,14 @@ pub struct Product {
 [Shop 승인 보고서](../examples/shop/src/approval.rs)의 `GET /api/organizations/{org}/approvals/top-buyers/`는 선택한 조직의 활성 승인 담당자만 호출할 수 있다. [경로](../examples/shop/src/routes/approvals.rs)가 읽기 스냅샷을 시작한다. 같은 스냅샷에서 `Reviewer::check`가 회원과 조직을 결정한 뒤 집계한다.
 
 ```rust
-let approved = Purchase::query().filter(Purchase::APPROVED_BY.is_not_null());
-let total = Purchase::TOTAL_MINOR.sum().named("total");
+let p = Purchase::cols();
+let approved = Purchase::query().filter(p.approved_by.is_not_null());
+let total = p.total_minor.sum().named("total");
 let groups = approved
-    .group_by((Purchase::CURRENCY, Purchase::BUYER))
+    .group_by((p.currency, p.buyer))
     .order_by(total.desc())
-    .top_per(Purchase::CURRENCY, 10);
-let rows = cmd.grouped(groups, (Purchase::ID.count(), total)).await?;
+    .top_per(p.currency, 10);
+let rows = cmd.grouped(groups, (p.id.count(), total)).await?;
 ```
 
 예를 들어 원화로 5,000원짜리 주문 두 건을 승인했다면 응답의 해당 구매자 항목은 다음과 같다.

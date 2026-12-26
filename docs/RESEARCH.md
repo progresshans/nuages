@@ -2,6 +2,22 @@
 
 [현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P18 재검토](#p18-소비-앱과-django-비교)는 다음 개발의 근거다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
 
+## P21 이후 ORM 작성 방식 비교
+
+[Shop 상품 조회](../examples/shop/src/catalog.rs)에서는 한두 열로 조건과 순서만 지정한다. [승인 보고서](../examples/shop/src/approval.rs)에서는 같은 구매 열이 조건, 그룹 키와 집계에 반복해서 등장한다. [Books](../examples/books/src/book.rs)는 책을 읽을 수 있어도 본인이 등록한 책만 내 서재에 넣는다. 이 차이에 맞춰 [세 표기](MODELS.md#모델에서-조건과-정렬-선택하기)를 선택했다.
+
+| 사용 상황 | 선택과 이유 |
+| --- | --- |
+| 한 번의 조건과 정렬 | `Product::filter(\|p\| p.stock.gt(0)).desc(\|p\| p.price)`처럼 모델에서 시작한다. 이미 조건이나 권한을 적용한 조회에는 `filter_with`로 조건을 더한다. 일반 필터 값과 클로저의 타입을 같은 인자에서 추론할 필요가 없다. |
+| 여러 조건·집계·관리 열 | `let p = Purchase::cols();`로 묶음을 빌려 쓴다. [Diesel의 테이블 모듈](https://docs.rs/diesel/latest/diesel/macro.table.html)은 한 테이블의 열을 한꺼번에 가져올 수 있다. Nuages에서는 두 모델의 `id`나 지역 변수 `price`가 겹치지 않게 모델별로 접근한다. |
+| 기존 설정이나 공유 조건 | `Purchase::CURRENCY` 등 기존 상수를 그대로 쓴다. 세 표기는 같은 열을 선택하므로 별도의 SQL 컴파일러나 이름 조회가 필요 없다. |
+
+[Rust의 비교 연산](https://doc.rust-lang.org/std/cmp/trait.PartialOrd.html#method.gt)은 `bool`을 돌려준다. DB에서 평가할 조건은 `gt(0)`처럼 만들고 `&`, `|`, `!`로 조합한다. 호출할 때마다 별도 문법을 해석하는 쿼리 매크로는 도입하지 않았다.
+
+[Django의 정렬](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#order-by)과 [Diesel의 정렬](https://docs.rs/diesel/latest/diesel/query_dsl/trait.QueryDsl.html#method.then_order_by)은 `order_by`를 다시 쓰면 이전 정렬을 교체한다. Nuages에서 이를 그대로 적용하면 기존 목록의 첫 기준과 페이지 경계가 달라진다. 기존 누적 순서를 지키고, 교체할 때만 `reorder_by`를 명시한다. 상위 n개만 필요하면 `limit(n)`, 다음 페이지의 유무도 필요하면 `page`를 사용한다.
+
+이 비교는 API의 사용성과 의미를 다룬다. [동일 SQL과 결과 비교](../crates/nuages/tests/storage/resource_reads.rs)는 이 예제의 동등성을 확인한다. 프레임워크 사이의 성능 순위나 IDE별 자동완성은 측정하지 않았다.
+
 ## P18 소비 앱과 Django 비교
 
 2026-12-26 UTC에 [P18 통합본](https://github.com/progresshans/nuages/tree/f42695901ce46dbc53d38e516ca20776f5fd41c7)을 [Django 안정판 6.1.4](https://docs.djangoproject.com/en/6.1/releases/6.1.4/)의 공개 동작과 대조했다. 소스 분석과 기존 실행 기록의 재검토다. 아래의 동시 실행 가능성과 API 제약은 정적 분석이고 [실제 P18 전환 시험](RELEASE.md#p18-기존-앱-이전과-운영)은 별도다. Django와 동일 환경의 처리량 순위나 기능 완성률을 산출하지 않았다.
