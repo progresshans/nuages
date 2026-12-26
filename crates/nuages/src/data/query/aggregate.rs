@@ -201,8 +201,33 @@ impl<M: Model> Term<M> {
     }
 
     pub(super) fn project(&self, sql: &mut Sql, level: usize, dialect: Dialect) -> Result<()> {
+        self.project_with(sql, level, dialect, |_| Ok(()))
+    }
+
+    pub(super) fn project_window(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        over: impl Fn(&mut Sql) -> Result<()>,
+    ) -> Result<()> {
+        if self.spec.distinct {
+            return Err(Error::Invalid("DISTINCT window aggregate"));
+        }
+        self.project_with(sql, 0, dialect, over)
+    }
+
+    // An OVER clause belongs to each reduction before wire casts. In an
+    // average the SUM and COUNT must see the exact same frame and predicate.
+    fn project_with(
+        &self,
+        sql: &mut Sql,
+        level: usize,
+        dialect: Dialect,
+        over: impl Fn(&mut Sql) -> Result<()>,
+    ) -> Result<()> {
         if !matches!(self.spec.op, Reduction::Sum | Reduction::Average) {
-            return self.value(sql, level, dialect);
+            self.value(sql, level, dialect)?;
+            return over(sql);
         }
         // Cast only at the wire boundary. HAVING and ordering must retain
         // the native numeric result even when a wide SUM is out of i64.
@@ -213,12 +238,14 @@ impl<M: Model> Term<M> {
         }
         sql.push("CAST(");
         self.reduction(sql, level, dialect, Reduction::Sum)?;
+        over(sql)?;
         sql.push(if mysql { " AS CHAR)" } else { " AS TEXT)" });
         if average {
             // Both parts use exactly the same NULL, DISTINCT and filter
             // rules. NULL SUM propagates through both forms of concatenation.
             sql.push(if mysql { ", '/', " } else { " || '/' || " });
             self.reduction(sql, level, dialect, Reduction::Count)?;
+            over(sql)?;
             if mysql {
                 sql.push(")");
             }
