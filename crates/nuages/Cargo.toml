@@ -50,6 +50,7 @@ zeroize = { version = "1", optional = true }
 nuages-derive.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+jsonschema = { version = "0.67", default-features = false, features = ["arbitrary-precision"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 thiserror = "2"
 tokio.workspace = true

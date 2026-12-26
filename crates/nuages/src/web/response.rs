@@ -11,14 +11,19 @@ use super::Context;
 use crate::{Error, Result, auth};
 
 /// The application can construct a response without importing the HTTP engine.
-pub struct Response(pub(crate) axum::response::Response);
+pub struct Response(pub(crate) axum::response::Response, Option<Value>);
 
 impl Response {
     pub fn json<T: Serialize>(status: u16, value: T) -> Result<Self> {
         let status = StatusCode::from_u16(status).map_err(|_| Error::Internal)?;
-        Ok(Self(
-            (status, Json(serde_json::to_value(value)?)).into_response(),
-        ))
+        // Keep the exact value until the route has checked it. Never parse
+        // serialized bytes or invoke user serialization a second time.
+        let value = serde_json::to_value(value)?;
+        Ok(Self((status, Json(&value)).into_response(), Some(value)))
+    }
+
+    pub(crate) fn json_value(&self) -> Option<&Value> {
+        self.1.as_ref()
     }
 
     /// Download a JSON response. Use an ASCII basename and a .json suffix.
@@ -45,12 +50,12 @@ impl Response {
     }
 
     pub fn empty() -> Self {
-        Self(StatusCode::NO_CONTENT.into_response())
+        Self(StatusCode::NO_CONTENT.into_response(), None)
     }
 
     pub fn html(status: u16, text: String) -> Result<Self> {
         let status = StatusCode::from_u16(status).map_err(|_| Error::Internal)?;
-        Ok(Self((status, Html(text)).into_response()))
+        Ok(Self((status, Html(text)).into_response(), None))
     }
 
     pub fn redirect(location: &str) -> Result<Self> {
@@ -62,7 +67,7 @@ impl Response {
         {
             return Err(Error::Invalid("redirect"));
         }
-        Ok(Self(Redirect::to(location).into_response()))
+        Ok(Self(Redirect::to(location).into_response(), None))
     }
 
     pub(crate) fn bytes(data: impl Into<Body>, mime: &'static str) -> Self {
@@ -70,7 +75,7 @@ impl Response {
         response
             .headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-        Self(response)
+        Self(response, None)
     }
 
     pub(crate) fn cookie(mut self, value: &str) -> Result<Self> {
@@ -167,7 +172,7 @@ pub(crate) fn problem(error: &Error, id: &str, ko: bool, html: Option<&Context>)
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/problem+json"),
         );
-        Response(r)
+        Response(r, None)
     });
     response
         .0

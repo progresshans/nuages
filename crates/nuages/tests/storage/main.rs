@@ -32,6 +32,8 @@ mod i18n;
 mod inline;
 #[path = "../support/isolated.rs"]
 mod isolated;
+#[cfg(feature = "sqlite")]
+mod json_contracts;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod list_edit;
 mod login;

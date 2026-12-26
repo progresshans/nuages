@@ -76,6 +76,12 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 
 [패키지 도구](PACKAGING.md)로 작성한 `source.json`을 기준으로 레지스트리 패키지 418개 전부의 원본 아카이브를 SHA-256으로 대조하고 Git 원본 한 개의 실제 커밋을 확인했다. 모든 항목에 라이선스 선언이 있었다. 이 목록은 선택 기능과 개발 의존성도 포함한다. 개별 실행 파일의 링크 결과·필수 고지 원문이나 최신 보안 공지 전체를 대체하지 않는다. JS 패키지는 [React 예제의 잠금 파일](../examples/react/package-lock.json)을 기준으로 구분한다.
 
+## P15 수동 API의 JSON 스키마
+
+[jsonschema 0.67.0](https://docs.rs/jsonschema/0.67.0/jsonschema/)으로 앱이 작성한 JSON 선언을 실행한다. `default-features = false`, `arbitrary-precision`을 선택했다. 참조 해석기는 외부 문서를 가져오지 않는다. Nuages 공개 타입에는 검증 라이브러리의 타입을 노출하지 않는다. 폼과 자동 리소스 입력에는 기존 변환기를 적용한다. [계약과 예외](WEB.md#직접-작성한-json-경로의-계약)
+
+기존 잠금 버전을 유지하면서 [Cargo.lock](../Cargo.lock)에 외부 패키지 33개가 추가됐다. 새로 빌드하는 환경에서는 초기 컴파일 비용이 든다. `jsonschema` 0.67 계열은 MIT이고 패키지 메타데이터에 Rust 1.85를 명시한다. 새 항목의 라이선스 표기는 MIT, Apache-2.0, 두 조건 중 선택, MIT-0, Unlicense 또는 MIT를 포함한다. 이 기록은 메타데이터 확인 범위다. 배포 시 해당 선택의 고지를 다시 확인한다.
+
 ## 검사 범위와 갱신 방법
 
 아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.

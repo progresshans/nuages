@@ -100,6 +100,15 @@ let url = ctx.url_for_query(
 
 JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없이 400을 반환한다. `ctx.input::<PlaceOrder>()?`는 파싱한 입력을 꺼내 앱의 요청 타입으로 변환한다. 타입 변환에 실패하면 422와 `invalid_input` 필드 오류를 반환한다. OpenAPI에 제공한 스키마만으로 앱의 업무 규칙을 검사하지는 않는다. [실제 요청 예시](../examples/shop/README.md)
 
+### 직접 작성한 JSON 경로의 계약
+
+`Route::get`, `post`, `patch`, `put_replace`에 제공하는 JSON 스키마 함수는 경로를 만들 때 평가한다. 등록 단계에서 [검사기](../crates/nuages/src/route/body.rs)를 준비하고 같은 선언을 OpenAPI에 넣는다. 잘못된 선언과 해석할 수 없는 외부 참조는 앱 구성 오류다. 단일 스키마 안의 참조를 사용한다. 파일이나 네트워크에서 참조를 불러오지 않는다.
+
+- 수동 JSON 입력은 객체다. 파싱한 값을 핸들러 호출 전에 검사한다. 추가 키를 금지하려면 POST에서 `additionalProperties: false`를 선언한다. PATCH·전체 교체는 기존의 닫힌 필드 집합 규칙을 유지한다. 키 생략과 명시적인 null은 서로 다르며 기본값을 주입하지 않는다. `with_image`는 JSON으로 전달하는 `data` 부분에 적용한다.
+- 일반 스키마는 JSON Schema Draft 2020-12의 타입, 길이, 필수 항목, 중첩 객체·배열, 수치 조건 등을 쓴다. `format`, `readOnly`, `writeOnly`, `x-*`는 주석이다. 형식 변환과 앱별 업무 검사는 별도로 작성한다. `FormView`와 자동 리소스는 기존 입력 변환과 검증을 유지한다.
+- 선언에 맞지 않는 입력은 422와 경로별 오류다. 자동 리소스에서 허용하지 않은 필드에 접근하면 403일 수 있다. 파싱 오류·권한 오류와 구분한다. 성공 JSON의 타입과 제약은 직렬화에 사용한 값으로 확인한다. 선언한 200 또는 `.created()`의 201에 맞지 않는 성공 응답은 본문을 공개하지 않고 500을 반환한다. HTML, 파일, 오류 응답과 자동 생성 목록에는 일반 JSON 검사기를 추가하지 않는다.
+- **저장이 먼저 끝났을 수 있다.** 응답 검사는 이미 커밋한 변경을 롤백하지 않는다. 같은 쓰기를 자동으로 재시도하지 않는다. [공통 입력 시나리오](../crates/nuages/tests/storage/json_contracts.rs)에서 수동 POST·PATCH, 폼 API와 자동 CRUD의 명세와 실행 결과를 비교한다.
+
 ### P6 공개 경로와 입력 선언
 
 [P5에서 확인한 제약](RESEARCH.md#p5-범용성-검토)을 줄이기 위해 [서비스 경로](../crates/nuages/src/route.rs)에 공개 여부와 [인자 규칙](../crates/nuages/src/route/params.rs)을 선언한다. 아래 앱은 계정 등록 없이 동작한다. 프로젝트의 DB 준비는 다른 앱처럼 `migrations apply`로 한다.
@@ -281,7 +290,7 @@ pub fn app() -> App {
 
 ### P10 앱별 화면과 API
 
-[버전별 예약 API](../crates/nuages/tests/storage/http_contract.rs)는 같은 주소에 부분 수정, 전체 교체와 삭제를 등록한다. PATCH와 PUT의 입력은 `type: object`, 명시적 `properties`와 `additionalProperties: false`를 사용한다. PUT은 모든 필드를 `required`에 포함해야 한다. 핸들러 전에 키·필수값·항목 개수를 확인하고, 값의 타입과 업무 검사는 요청 타입 및 명령에서 처리한다. 이 예제의 쓰기에는 인증과 세션별 CSRF 검사가 적용된다.
+[버전별 예약 API](../crates/nuages/tests/storage/http_contract.rs)는 같은 주소에 부분 수정, 전체 교체와 삭제를 등록한다. PATCH와 PUT의 입력은 `type: object`, 명시적 `properties`와 `additionalProperties: false`를 사용한다. PUT은 모든 필드를 `required`에 포함해야 한다. 핸들러 전에 [선언된 요청 제약](#직접-작성한-json-경로의-계약)을 확인한다. 요청 타입으로의 변환과 업무 검사는 앱에서 처리한다. 이 예제의 쓰기에는 인증과 세션별 CSRF 검사가 적용된다.
 
 경로에 `.version("v1").deprecated("2026-07-01", "2027-07-01")`을 붙이면 `API-Version`, `Deprecation`과 `Sunset` 헤더 및 OpenAPI에 버전과 일정이 표시된다. 날짜는 UTC 자정 기준이다. 버전마다 URL, 입력과 유지 기간을 앱이 정한다. 이 선언이 다른 URL을 등록하거나 종료일에 자동으로 요청을 거부하지 않는다.
 
@@ -304,7 +313,7 @@ app.cors("http://127.0.0.1:5173", &["session", "count"], &[])
 
 [공통 변경 명령](API.md#p10-자동-처리를-교체하는-경계)을 사용하면 생성과 수정 중 한쪽만 바꿀 수 있다. 예를 들어 [Agenda 좌석 변경](../examples/agenda/src/workshops/bookings.rs)은 요청한 좌석 변경과 비공개 사유 저장을 한 번에 처리한다. 독립적인 HTML 제출에는 [`FormView::submit_at`](MODELS.md#모델-없는-입력-폼)을 쓸 수 있다.
 
-공개 API의 버전별 지원 기간은 앱이 정한다. [HTTP 검사](../crates/nuages/tests/storage/http_contract.rs)에서 권한 오류·충돌·호출 제한과 버전 헤더를 명세에 대조한다. 임의의 앱 응답을 런타임에서 검증하거나 범용 SDK를 발행하지 않는다. [Board용 생성기](../examples/react/generate.js)는 명세에서 해당 클라이언트의 여섯 작업을 선택한다. 동적 권한에 따라 응답 필드가 생략될 수 있다.
+공개 API의 버전별 지원 기간은 앱이 정한다. [HTTP 검사](../crates/nuages/tests/storage/http_contract.rs)에서 권한 오류·충돌·호출 제한과 버전 헤더를 명세에 대조한다. 직접 작성한 JSON 서비스에 [성공 응답 검사](#직접-작성한-json-경로의-계약)를 적용한다. 범용 SDK는 발행하지 않는다. [Board용 생성기](../examples/react/generate.js)는 명세에서 해당 클라이언트의 여섯 작업을 선택한다. 동적 권한에 따라 응답 필드가 생략될 수 있다.
 
 ### 모델별 관리 작업과 표시
 

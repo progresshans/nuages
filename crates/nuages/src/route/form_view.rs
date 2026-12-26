@@ -74,11 +74,11 @@ impl FormView {
                 path,
                 Method::POST,
                 None,
-                Output::Json(this.output),
+                Output::Json(super::JsonBody::declared(this.output)),
                 move |ctx| action.clone().run(ctx),
             );
             api.body = BodyKind::Json;
-            api.contract.input = Some(schema);
+            api.contract.input = Some(super::JsonBody::Form(schema));
             api.bind(registry, std::convert::identity)?;
         }
         if let Some(path) = this.html {
