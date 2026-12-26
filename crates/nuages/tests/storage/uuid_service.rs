@@ -171,6 +171,22 @@ async fn uuid_attachments_and_events_follow_the_service_transaction() -> Result<
     app.auth()?.create_user("visitor", password).await?;
     let (card, photo, other) = create(&app, owner).await?;
 
+    // Both UUID covers retire with their owners. Rollback restores the
+    // attached files and the cascading card deletion.
+    let mut cmd = app.command(owner).await?;
+    assert!(matches!(
+        cmd.delete_where(&Photo::query()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(
+        cmd.delete_many(&Photo::query(), &[(other, None), (photo, None)])
+            .await?,
+        2
+    );
+    assert_eq!(cmd.count(&Card::query()).await?, 0);
+    cmd.rollback().await?;
+    assert_eq!(app.cleanup().await?, 0);
+
     let mut artist = app.client();
     let mut guest = app.client();
     login(&mut artist, "artist", password).await?;
@@ -260,6 +276,10 @@ async fn uuid_attachments_and_events_follow_the_service_transaction() -> Result<
             (Photo::NAME, photo.object_id(), "remove", 3),
         ]
     );
+    let mut cmd = app.command(owner).await?;
+    cmd.delete_many(&Photo::query(), &[(other, None)]).await?;
+    cmd.commit().await?;
+    assert_eq!(app.cleanup().await?, 1);
     app.close().await;
     Ok(())
 }

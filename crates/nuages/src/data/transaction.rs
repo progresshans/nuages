@@ -10,6 +10,7 @@ use crate::{
     error::{Error, Result},
 };
 
+mod batch;
 mod savepoint;
 mod through;
 pub use through::{RelationChanges, Through};
