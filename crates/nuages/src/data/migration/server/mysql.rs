@@ -1110,16 +1110,17 @@ async fn record_applied(
 async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result<usize> {
     let (state, mut current) = inspect(conn, plan).await?;
     let pending = plan.pending(&state, reverse)?;
-    if pending.is_empty() {
+    let Some(last) = pending.last() else {
         return Ok(0);
-    }
+    };
+    let target = last.id as usize - usize::from(reverse);
     if !state.installed {
         sqlx::query(AssertSqlSafe(plan.history_ddl()))
             .execute(&mut *conn)
             .await?;
         current = catalog(conn, plan).await?;
     }
-    for (i, batch) in pending.iter().enumerate() {
+    for (i, &batch) in pending.iter().enumerate() {
         if let Some((program, schema)) = &batch.data {
             // Only bound DML is available to a data handler. There is no
             // implicit DDL commit, so its history row shares the transaction.
@@ -1217,12 +1218,9 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
         }
     }
     let (installed, _) = inspect(conn, plan).await?;
-    if reverse {
-        if installed.applied + 1 != pending[0].id as usize || installed.running {
-            return Err(mismatch(pending[0].id, "revert did not finish"));
-        }
-    } else {
-        plan.check(&installed)?;
+    // inspect also checks the resulting catalog against its journal.
+    if installed.applied != target || installed.running {
+        return Err(mismatch(last.id, "migration target was not reached"));
     }
     Ok(pending.len())
 }

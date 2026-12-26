@@ -23,8 +23,8 @@ Run with cargo run -- <command> in the project root.
       Review and back up before applying an irreversible removal
   migrations make [--dry-run] --data <registered_name> <version>
       Preview the next file as JSON without writing (--dry-run), or record changes
-  migrations plan [--reverse] | apply | revert | status
-      Review and revert the last reversible key or check migration
+  migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
+      Apply through N, or undo the reversible steps after N (default one)
   migrations merge <incoming-migrations> [--write]
       Preview additions or one independent key or CHECK file, then append missing changes
   migrations backfill plan|status <model> <from> <to>
@@ -348,6 +348,8 @@ pub(crate) fn run(app: App) -> Result<()> {
         [] | ["run"]
             | ["migrations", "apply" | "plan" | "revert" | "status"]
             | ["migrations", "plan", "--reverse"]
+            | ["migrations", "plan" | "apply" | "revert", "--target", _]
+            | ["migrations", "plan", "--reverse", "--target", _]
             | ["migrations", "backfill", "status" | "step" | "resume", ..]
             | ["manage", ..]
             | ["tasks", ..]
@@ -413,6 +415,25 @@ pub(crate) fn run(app: App) -> Result<()> {
         ["migrations", "make", options @ ..] => {
             let project = app.project(".")?;
             println!("{}", make_migration(project.migrations(), options)?);
+        }
+        ["migrations", "plan" | "apply" | "revert", "--target", id]
+        | ["migrations", "plan", "--reverse", "--target", id] => {
+            let command = if args.len() == 5 {
+                "plan-reverse"
+            } else {
+                args[1]
+            };
+            if !id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::Invalid("migration target"));
+            }
+            let target = id
+                .parse::<usize>()
+                .map_err(|_| Error::Invalid("migration target"))?;
+            let project = app.project(".")?;
+            return execute(async {
+                println!("{}", project.migration_to(command, target).await?);
+                Ok(())
+            });
         }
         ["migrations", "plan", "--reverse"]
         | [

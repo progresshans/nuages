@@ -39,6 +39,7 @@ const UUID_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 pub(super) struct Plan {
     pub dialect: Dialect,
     pub batches: Vec<Batch>,
+    pub target: Option<usize>,
     pub tables: BTreeSet<String>,
 }
 
@@ -540,6 +541,7 @@ impl Plan {
         Ok(Self {
             dialect,
             batches,
+            target: history.target,
             tables,
         })
     }

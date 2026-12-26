@@ -16,6 +16,7 @@ mod modules;
 mod preflight;
 mod removal;
 mod schema;
+mod target;
 mod units;
 mod upgrade;
 pub use backfill::{
@@ -108,6 +109,7 @@ struct Previous {
 struct History {
     entries: Vec<(Migration, String)>,
     latest: Schema,
+    target: Option<usize>,
 }
 
 impl History {
@@ -127,6 +129,7 @@ pub struct Migrations {
     modules: Vec<(String, Module)>,
     models: Vec<(&'static str, TableFactory)>,
     programs: Vec<DataMigration>,
+    target: Option<usize>,
 }
 
 impl Migrations {
@@ -136,6 +139,7 @@ impl Migrations {
             modules: Vec::new(),
             models: Vec::new(),
             programs: Vec::new(),
+            target: None,
         }
     }
 
@@ -180,7 +184,10 @@ impl Migrations {
 
     fn history(&self) -> Result<History> {
         self.validate_programs()?;
-        let mut history = History::default();
+        let mut history = History {
+            target: self.target,
+            ..History::default()
+        };
         if !self.path.try_exists()? {
             return Ok(history);
         }

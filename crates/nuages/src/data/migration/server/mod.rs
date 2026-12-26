@@ -202,7 +202,7 @@ impl Plan {
         Ok(state)
     }
 
-    fn pending(&self, state: &State, reverse: bool) -> Result<&[Batch]> {
+    fn pending(&self, state: &State, reverse: bool) -> Result<Vec<&Batch>> {
         if state.running && state.reversing != reverse {
             return Err(Error::Schema(if state.reversing {
                 "interrupted reverse migration, resume with migrations revert".into()
@@ -210,21 +210,28 @@ impl Plan {
                 "interrupted forward migration, finish migrations apply first".into()
             }));
         }
-        if !reverse {
-            return Ok(&self.batches[state.applied..]);
+        // An interrupted reverse still owns its journal row. The target
+        // must include finishing that transition before crossing another.
+        let current = state.applied + usize::from(state.reversing);
+        let range = super::target::steps(current, self.batches.len(), self.target, reverse)?;
+        if state.running && range.is_empty() {
+            return Err(Error::Schema(
+                "finish the interrupted migration before stopping at this target".into(),
+            ));
         }
-        let end = state.applied + usize::from(state.reversing);
-        let start = end
-            .checked_sub(1)
-            .ok_or_else(|| Error::Schema("no applied migration to revert".into()))?;
-        let batch = &self.batches[start];
-        if !batch.reversible() {
-            return Err(Error::Schema(format!(
-                "migration {} is irreversible. Restore a verified backup before rolling back this change",
-                batch.id
-            )));
+        let mut batches = self.batches[range].iter().collect::<Vec<_>>();
+        if reverse {
+            batches.reverse();
+            for batch in &batches {
+                if !batch.reversible() {
+                    return Err(Error::Schema(format!(
+                        "migration {} is irreversible. Restore a verified backup before rolling back this change",
+                        batch.id
+                    )));
+                }
+            }
         }
-        Ok(&self.batches[start..end])
+        Ok(batches)
     }
 
     fn check(&self, state: &State) -> Result<()> {
@@ -281,7 +288,9 @@ impl Plan {
             )
         };
         text.push_str("Back up before applying. Pause writers until verification is complete.\n");
-        if reverse {
+        if let Some(target) = self.target {
+            text.push_str(&format!("-- Stop at migration {target:06}.\n"));
+        } else if reverse {
             text.push_str("-- Revert the last applied migration.\n");
         }
         if !state.installed {

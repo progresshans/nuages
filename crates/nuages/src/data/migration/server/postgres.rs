@@ -260,15 +260,16 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
     lock(conn, true).await?;
     let state = inspect(conn, plan).await?;
     let pending = plan.pending(&state, reverse)?;
-    if pending.is_empty() {
+    let Some(last) = pending.last() else {
         return Ok(0);
-    }
+    };
+    let target = last.id as usize - usize::from(reverse);
     if !state.installed {
         sqlx::query(AssertSqlSafe(plan.history_ddl()))
             .execute(&mut *conn)
             .await?;
     }
-    for batch in pending {
+    for &batch in &pending {
         let steps = batch.steps(reverse);
         if let Some((program, schema)) = &batch.data {
             let tables = program
@@ -421,13 +422,9 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             .bind(batch.step_count() as i64).bind(current.hash()?).execute(&mut *conn).await?;
     }
     let installed = inspect(conn, plan).await?;
-    if reverse {
-        // inspect compares the restored catalog with the untouched predecessor.
-        if installed.applied + 1 != state.applied {
-            return Err(Error::Storage);
-        }
-    } else {
-        plan.check(&installed)?;
+    // inspect also checks the resulting catalog against its journal.
+    if installed.applied != target || installed.running {
+        return Err(mismatch(last.id, "migration target was not reached"));
     }
     Ok(pending.len())
 }
