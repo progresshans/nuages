@@ -2,6 +2,9 @@
 //! Only the explicitly ignored SMTP case connects to a capture server.
 #![cfg(all(feature = "delivery", feature = "sqlite"))]
 
+#[path = "delivery/upgrade.rs"]
+mod upgrade;
+
 use agenda::Reservation;
 use nuages::{
     Client, Project,
@@ -24,7 +27,7 @@ struct Site {
     editor_id: i64,
     event: String,
     password: String,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 async fn login(app: &Application, name: &str, password: &str) -> Result<Client> {
@@ -40,10 +43,12 @@ async fn login(app: &Application, name: &str, password: &str) -> Result<Client> 
 }
 
 async fn site(mailer: Mailer) -> Result<Site> {
+    setup(agenda::app_with_mailer(mailer)).await
+}
+
+async fn setup(definition: App) -> Result<Site> {
     let root = tempfile::tempdir()?;
-    let project = agenda::app_with_mailer(mailer)
-        .connections(1)
-        .project(root.path())?;
+    let project = definition.connections(1).project(root.path())?;
     project.migration_command("make").await?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -76,7 +81,7 @@ async fn site(mailer: Mailer) -> Result<Site> {
         editor_id,
         event: event["id"].as_str().unwrap().into(),
         password,
-        _root: root,
+        root,
     })
 }
 
@@ -184,7 +189,7 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
     Ok(())
 }
 
-async fn booking(site: &mut Site) -> Result<UuidKey<Reservation>> {
+async fn reserve(site: &mut Site, desk: Option<&str>) -> Result<UuidKey<Reservation>> {
     let performance = site
         .author
         .post_json(
@@ -196,20 +201,26 @@ async fn booking(site: &mut Site) -> Result<UuidKey<Reservation>> {
         .await?
         .expect_status(201)
         .json()?;
+    let mut input = json!({
+        "performance":performance["id"], "seat":"B-17", "pickup_day":"2027-01-02",
+        "pickup_at":"14:45", "booked_at":"2027-01-01T21:05:15+09:00",
+        "price_usd":"42.50", "preferences":{"value":{"email":"preferences@example.test"}}
+    });
+    if let Some(desk) = desk {
+        input["pickup_desk"] = desk.into();
+    }
     let row = site
         .author
-        .post_json(
-            "/api/reservations/",
-            json!({
-                "performance":performance["id"], "seat":"B-17", "pickup_day":"2027-01-02",
-                "pickup_at":"14:45", "booked_at":"2027-01-01T21:05:15+09:00",
-                "price_usd":"42.50", "preferences":{"value":{"email":"preferences@example.test"}}
-            }),
-        )
+        .post_json("/api/reservations/", input)
         .await?
         .expect_status(201)
         .json()?;
     let id: UuidKey<Reservation> = row["id"].as_str().unwrap().parse()?;
+    Ok(id)
+}
+
+async fn booking(site: &mut Site) -> Result<UuidKey<Reservation>> {
+    let id = reserve(site, Some("  동문\u{2028}B  ")).await?;
     site.author
         .post_json(
             "/api/tickets/",
@@ -222,6 +233,12 @@ async fn booking(site: &mut Site) -> Result<UuidKey<Reservation>> {
         .upload_files(&path, 1, &[("instructions", "disguised.txt", &[0xff, 0])])
         .await?
         .expect_status(415);
+    attach(site, id).await?;
+    Ok(id)
+}
+
+async fn attach(site: &mut Site, id: UuidKey<Reservation>) -> Result<()> {
+    let path = format!("/api/reservations/{id}/files/");
     let saved = site
         .author
         .upload_files(
@@ -242,7 +259,7 @@ async fn booking(site: &mut Site) -> Result<UuidKey<Reservation>> {
         .get(url(&saved, "arrival.txt"))
         .await?
         .expect_status(404);
-    Ok(id)
+    Ok(())
 }
 
 async fn rollback(site: &mut Site, id: UuidKey<Reservation>) -> Result<()> {
@@ -370,7 +387,14 @@ async fn rollback_restart_and_concurrent_consumers_keep_one_confirmation() -> Re
     assert_ne!(first?, second?);
     assert_eq!(a.get(&receipt).await?.state, State::Done);
     assert!(!a.run_one().await?);
-    check_mail(mailer.take().unwrap(), id, &receipt, RECIPIENT);
+    let message = mailer.take().unwrap();
+    assert!(
+        message
+            .text()
+            .lines()
+            .any(|line| line == "수령 창구 동문 B")
+    );
+    check_mail(message, id, &receipt, RECIPIENT);
     assert!(mailer.take().is_none());
     let notices = app.jobs().unwrap();
     assert!(notices.deliver_one().await?);

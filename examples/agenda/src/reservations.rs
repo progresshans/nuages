@@ -13,6 +13,7 @@ pub(super) const CONFIRM: Action = Action::named("agenda.confirm");
     performance(create_only),
     pickup_day,
     pickup_at,
+    pickup_desk,
     booked_at(create_only),
     price_usd,
     preferences,
@@ -38,6 +39,8 @@ pub struct Reservation {
     #[column(label = "예약 확정", default = false)]
     pub confirmed: bool,
     pub version: Revision,
+    #[column(label = "티켓 수령 창구", max_len = 100)]
+    pub pickup_desk: Option<String>,
 }
 
 impl Policy for Reservation {
@@ -101,6 +104,7 @@ pub(super) fn resource() -> Resource<Reservation> {
             .column(Reservation::SEAT)
             .column(Reservation::PERFORMANCE)
             .column(Reservation::PICKUP_DAY)
+            .column(Reservation::PICKUP_DESK)
             .column(Reservation::PRICE_USD)
             .column(Reservation::CONFIRMED)
             .action(CONFIRM)

@@ -77,11 +77,24 @@ async fn message(ctx: &TaskContext) -> Result<Mail> {
         return Err(Error::Forbidden);
     }
     let address = email.ok_or(Error::Forbidden)?;
-    let seat = booking
-        .seat
-        .replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
+    let single_line = |value: &str| {
+        value.replace(
+            |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+            " ",
+        )
+    };
+    let seat = single_line(&booking.seat);
+    // The existing task contains a booking key and revision, not a copy
+    // of the location. Confirmations queued before the upgrade lack a desk.
+    let desk = booking
+        .pickup_desk
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("수령 창구 {}\n", single_line(value)))
+        .unwrap_or_default();
     let text = format!(
-        "직원 계정으로 좌석 예약을 확정했습니다.\n\n공연 {} · 좌석 {seat}\n티켓 수령 {} {} (현지 시각)\n예약 번호 {}\n",
+        "직원 계정으로 좌석 예약을 확정했습니다.\n\n공연 {} · 좌석 {seat}\n티켓 수령 {} {} (현지 시각)\n{desk}예약 번호 {}\n",
         booking.performance.id(),
         booking.pickup_day,
         booking.pickup_at,
