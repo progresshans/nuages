@@ -64,7 +64,21 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
         if matches!(op, Change::Data { .. }) {
             continue;
         }
-        if let Change::RenameModel { from, to } = op {
+        if let Change::DropTable { model } = op {
+            let name = &entry.before.models[model].name;
+            // An unmanaged child with ON DELETE CASCADE must not lose rows
+            // when its parent is dropped. Check even empty and external tables.
+            script.push(Statement {
+                sql: r#"SELECT 1 FROM main.sqlite_schema AS child,
+                       pragma_foreign_key_list(child.name,'main') AS fk
+                       WHERE child.type='table' AND child.name<>? COLLATE NOCASE
+                       AND fk."table"=? COLLATE NOCASE LIMIT 1"#
+                    .into(),
+                values: vec![name.clone(), name.clone()],
+                violation: Some(format!("remove inbound references before dropping {name}")),
+            });
+            script.push(Statement::new(format!("DROP TABLE main.{}", ident(name))));
+        } else if let Change::RenameModel { from, to } = op {
             let previous = &entry.before.models[from];
             let table = &entry.after.models[to];
             if previous.name != table.name {
@@ -89,7 +103,7 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
             }
         } else if let Change::Transform { model, edits } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], edits)?;
-        } else if let Change::AlterChecks { model, .. } = op {
+        } else if let Change::AlterChecks { model, .. } | Change::DropColumn { model, .. } = op {
             rebuild(&mut script, &entry.after, &entry.after.models[model], &[])?;
         } else if let Change::AlterKeys { model, add, remove } = op {
             let table = &entry.after.models[model];
@@ -122,7 +136,9 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
         }
     }
     for owner in owners {
-        script.push(Statement::bind(owner.update, vec![owner.to, owner.from]));
+        if let Some(update) = owner.update {
+            script.push(Statement::bind(update, vec![owner.to, owner.from]));
+        }
     }
     Ok(script)
 }
@@ -250,7 +266,10 @@ impl Migration {
                 self.before.models[from].name != table.name
                     && (!table.unique.is_empty() || !table.checks.is_empty())
             }
-            Change::Transform { .. } | Change::AlterChecks { .. } => true,
+            Change::Transform { .. }
+            | Change::AlterChecks { .. }
+            | Change::DropColumn { .. }
+            | Change::DropTable { .. } => true,
             Change::AlterKeys { add, remove, .. } => add.iter().chain(remove).any(|key| key.unique),
             _ => false,
         })
@@ -287,6 +306,17 @@ impl Migration {
             output.push_str(&program.preview(reverse));
         } else if self.script.is_empty() {
             output.push_str("-- Record the model label without changing the physical table.\n");
+        }
+        match self.operations.as_slice() {
+            [Change::DropColumn { model, column }] => output.push_str(&format!(
+                "-- Permanently discard {}.{column}. Restore from backup to undo.\n",
+                self.before.models[model].name
+            )),
+            [Change::DropTable { model }] => output.push_str(&format!(
+                "-- Permanently discard {} and all its rows. Restore from backup to undo.\n",
+                self.before.models[model].name
+            )),
+            _ => {}
         }
         if self.rebuilds() {
             output.push_str(
@@ -377,7 +407,9 @@ impl History {
         // Until an explicit rename is applied the old name is still live.
         // Afterwards, a stale table with that name is drift, not a second copy.
         for (entry, _) in &self.entries {
-            if let [Change::RenameModel { from, .. }] = entry.operations.as_slice() {
+            if let [Change::RenameModel { from, .. } | Change::DropTable { model: from }] =
+                entry.operations.as_slice()
+            {
                 managed.insert(entry.before.models[from].name.to_ascii_lowercase());
             }
         }

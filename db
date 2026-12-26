@@ -208,7 +208,7 @@ def verify(names):
         "keys": ("key_tests::", "server::mysql_keys::"),
         "foreign": ("foreign_tests::", "account::tests::"),
         "checks": ("checks::", "server::mysql::model_checks::"),
-        "columns": ("default_tests::", "check_tests::", "units::tests::", "upgrade_tests::rename::"),
+        "columns": ("default_tests::", "check_tests::", "units::tests::", "upgrade_tests::rename::", "removal::tests::"),
         "identity": ("identity_tests::",),
         "data": ("data_step_tests::","historical::"),
         "backfill": ("backfill::tests::",),

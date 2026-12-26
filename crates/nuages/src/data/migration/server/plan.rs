@@ -3,9 +3,11 @@
 //! cycles. Never translate arbitrary SQLite statements by substituting tokens.
 mod account;
 mod identity;
+mod removal;
 mod rename;
 #[cfg(feature = "mysql")]
 pub(super) use account::Phase;
+pub(super) use removal::DroppedColumn;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
@@ -88,6 +90,8 @@ pub(super) struct Step {
 }
 
 pub(super) enum Target {
+    DropTable,
+    DropColumn(Box<DroppedColumn>),
     Table(Vec<String>),
     Account(Box<account::Account>),
     Column(String),
@@ -145,6 +149,26 @@ impl Plan {
             for op in &entry.operations {
                 match op {
                     Change::Data { .. } => continue,
+                    Change::DropTable { model } => {
+                        let old = &entry.before.models[model];
+                        if !live.remove(&old.name) {
+                            return Err(Error::Schema(format!(
+                                "missing target table {}",
+                                old.name
+                            )));
+                        }
+                        // Keep the old table in the catalog filter for drift
+                        // detection even after it no longer exists.
+                        steps.push(removal::table(old, &mut original_names));
+                    }
+                    Change::DropColumn { model, column } => {
+                        steps.push(removal::column(
+                            dialect,
+                            &entry.before.models[model],
+                            column,
+                            &mut original_names,
+                        )?);
+                    }
                     Change::RenameModel { from, to } => {
                         let old = &entry.before.models[from];
                         let new = &entry.after.models[to];
@@ -470,7 +494,7 @@ impl Plan {
                 .chain(minimum_checks.iter().map(|c| c.sql.clone()))
                 .chain(owners.iter().map(|o| o.probe.clone()))
                 .chain(steps.iter().flat_map(|s| s.statements(dialect)))
-                .chain(owners.iter().map(|o| o.update.clone()))
+                .chain(owners.iter().filter_map(|o| o.update.clone()))
                 .collect::<Vec<_>>();
             let inverse_checks = if entry.reversible {
                 entry.checks(dialect, true)?

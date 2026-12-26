@@ -6,23 +6,31 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 // PostgreSQL deparses expressions and constraints itself. Do not guess from
 // SQL spelling or include changing row counts, physical OIDs or sequence values.
+// DROP COLUMN leaves holes in pg_attribute that pg_dump/restore compacts.
+// Fingerprint column order and sequence ownership by live ordinal instead.
 const CATALOG: &str = r#"
 SELECT t.relname::text, t.relkind::text, n.oid = pg_my_temp_schema(),
     json_build_array(t.relpersistence, t.relrowsecurity, t.relforcerowsecurity,
-        (SELECT json_agg(json_build_array(a.attname,a.attnum,format_type(a.atttypid,a.atttypmod),
+        (SELECT json_agg(json_build_array(a.attname,CASE WHEN $2 THEN a.ordinal ELSE a.attnum END,
+            format_type(a.atttypid,a.atttypmod),
             a.attnotnull,a.attidentity,a.attgenerated,cl.collname,pg_get_expr(d.adbin,d.adrelid))
             ORDER BY a.attnum)
-         FROM pg_attribute a
+         FROM (SELECT *, row_number() OVER (ORDER BY attnum) AS ordinal
+               FROM pg_attribute WHERE attrelid=t.oid AND attnum>0 AND NOT attisdropped) a
          LEFT JOIN pg_collation cl ON cl.oid=a.attcollation
-         LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
-         WHERE a.attrelid=t.oid AND a.attnum>0 AND NOT a.attisdropped),
+         LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum),
         (SELECT json_agg(json_build_array(c.conname,c.convalidated,pg_get_constraintdef(c.oid))
             ORDER BY c.conname) FROM pg_constraint c WHERE c.conrelid=t.oid),
         (SELECT json_agg(json_build_array(i.indisvalid,i.indisready,pg_get_indexdef(i.indexrelid))
             ORDER BY pg_get_indexdef(i.indexrelid)) FROM pg_index i WHERE i.indrelid=t.oid),
         (SELECT json_agg(json_build_array(g.tgenabled,pg_get_triggerdef(g.oid)) ORDER BY g.tgname)
          FROM pg_trigger g WHERE g.tgrelid=t.oid AND NOT g.tgisinternal),
-        (SELECT json_agg(json_build_array(d.refobjsubid,s.seqstart,s.seqincrement,s.seqmin,s.seqmax,
+        (SELECT json_agg(json_build_array(
+            CASE WHEN $2 THEN
+                (SELECT COUNT(*) FROM pg_attribute a WHERE a.attrelid=t.oid AND a.attnum>0
+                 AND a.attnum<=d.refobjsubid AND NOT a.attisdropped)
+                ELSE d.refobjsubid END,
+            s.seqstart,s.seqincrement,s.seqmin,s.seqmax,
             s.seqcycle,s.seqcache) ORDER BY d.refobjsubid)
          FROM pg_depend d JOIN pg_sequence s ON s.seqrelid=d.objid
          WHERE d.refobjid=t.oid AND d.classid='pg_class'::regclass
@@ -75,10 +83,22 @@ fn stable_checks(table: &str, mut detail: String) -> String {
     detail
 }
 
-async fn catalog(conn: &mut PgConnection, plan: &Plan) -> Result<Catalog> {
+async fn catalog(conn: &mut PgConnection, plan: &Plan, applied: usize) -> Result<Catalog> {
     let names = plan.tables.iter().cloned().collect::<Vec<_>>();
-    let facts: Vec<(String, String, bool, String)> =
-        sqlx::query_as(CATALOG).bind(&names).fetch_all(conn).await?;
+    // The v3 account conversion could leave a gap before later additions.
+    // Keep historical fingerprints byte-for-byte until a v8 DROP COLUMN is
+    // actually applied. Its irreversible boundary starts the new encoding.
+    let compact = plan
+        .batches
+        .iter()
+        .take(applied)
+        .flat_map(|b| &b.steps)
+        .any(|s| matches!(s.target, Target::DropColumn(_)));
+    let facts: Vec<(String, String, bool, String)> = sqlx::query_as(CATALOG)
+        .bind(&names)
+        .bind(compact)
+        .fetch_all(conn)
+        .await?;
     let mut catalog = Catalog::default();
     for (table, kind, temp, detail) in facts {
         if kind != "r" || temp {
@@ -99,8 +119,11 @@ async fn catalog(conn: &mut PgConnection, plan: &Plan) -> Result<Catalog> {
 }
 
 async fn inspect(conn: &mut PgConnection, plan: &Plan) -> Result<State> {
-    let (version, encoding): (i32, String) = sqlx::query_as(
-        "SELECT current_setting('server_version_num')::int, current_setting('server_encoding')",
+    let (version, encoding, installed): (i32, String, bool) = sqlx::query_as(
+        "SELECT current_setting('server_version_num')::int, current_setting('server_encoding'),
+         EXISTS (SELECT 1 FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+                 WHERE n.nspname=current_schema() AND t.relname='nuages_migrations'
+                   AND t.relkind='r' AND pg_table_is_visible(t.oid))",
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -109,15 +132,15 @@ async fn inspect(conn: &mut PgConnection, plan: &Plan) -> Result<State> {
             "PostgreSQL needs UTF8 and generated-column catalog support".into(),
         ));
     }
-    let current = catalog(conn, plan).await?;
-    let records = if current.has_history() {
+    let records = if installed {
         sqlx::query_as(READ_HISTORY)
-            .fetch_all(conn)
+            .fetch_all(&mut *conn)
             .await
             .map_err(|_| mismatch(0, "cannot read history"))?
     } else {
         Vec::new()
     };
+    let current = catalog(conn, plan, records.len()).await?;
     plan.state(&records, &current, None)
 }
 
@@ -369,7 +392,7 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             }
             continue;
         }
-        let current = catalog(conn, plan).await?;
+        let current = catalog(conn, plan, batch.id as usize).await?;
         if !current.has_history()
             || batch.steps.iter().any(|step| {
                 matches!(step.target, Target::Table(_))
@@ -382,7 +405,10 @@ async fn apply(conn: &mut PgConnection, plan: &Plan, reverse: bool) -> Result<us
             ));
         }
         for owner in &batch.owners {
-            sqlx::query(AssertSqlSafe(owner.update.as_str()))
+            let Some(update) = &owner.update else {
+                continue;
+            };
+            sqlx::query(AssertSqlSafe(update.as_str()))
                 .bind(&owner.to)
                 .bind(&owner.from)
                 .execute(&mut *conn)

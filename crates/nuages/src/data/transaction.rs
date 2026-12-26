@@ -279,6 +279,29 @@ impl Transaction {
         self.prepare(query)?.lock_many(&mut self.inner, ids).await
     }
 
+    /// Lock up to `limit` rows in query order, without locking a lookahead
+    /// row for pagination. The DB may lock additional records while scanning.
+    /// Nonblocking modes apply to row locks, not to connection or table waits.
+    /// Use [Self::savepoint] to recover from a lock error within the same unit.
+    pub async fn lock_rows<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        limit: u32,
+        mode: crate::LockMode,
+    ) -> Result<Vec<M>> {
+        self.require_write()?;
+        let query = self.prepare(query)?;
+        let dialect = self.inner.dialect();
+        let clause = dialect.lock_clause(mode)?;
+        let mut sql = query.rows(dialect, &[], None, Some((i64::from(limit), 0)))?;
+        sql.push(clause);
+        sql.fetch_all(&mut self.inner)
+            .await?
+            .into_iter()
+            .map(|row| M::decode(&super::Row(row)))
+            .collect()
+    }
+
     /// Write a single column on unversioned rows. A partial match or any
     /// failed chunk poisons the transaction, including when the future is dropped.
     pub async fn set_many<M: Model, T: Store>(

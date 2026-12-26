@@ -18,6 +18,9 @@ Run with cargo run -- <command> in the project root.
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   migrations make [--dry-run] --rename-model <old.Model> <new.Model>
+  migrations make [--dry-run] --drop-column <app.Model> <old_field>
+  migrations make [--dry-run] --drop-table <old.Model>
+      Review and back up before applying an irreversible removal
   migrations make [--dry-run] --data <registered_name> <version>
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations plan [--reverse] | apply | revert | status
@@ -144,6 +147,18 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
                 data = Some((*name, version));
                 args = rest;
             }
+            ["--drop-column", model, field, rest @ ..]
+                if ![model, field]
+                    .iter()
+                    .any(|s| s.is_empty() || s.starts_with('-')) =>
+            {
+                edits.push(migrations.drop_column(model, field)?);
+                args = rest;
+            }
+            ["--drop-table", model, rest @ ..] if !model.is_empty() && !model.starts_with('-') => {
+                edits.push(crate::data::Upgrade::drop_table(model));
+                args = rest;
+            }
             ["--foreign-key", model, column, rest @ ..]
                 if ![model, column]
                     .iter()
@@ -170,7 +185,7 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
             }
             _ => {
                 return Err(Error::Invalid(
-                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --data <name> <version>]",
+                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --drop-column <app.Model> <old_field> | --drop-table <old.Model> | --data <name> <version>]",
                 ));
             }
         }
@@ -542,6 +557,41 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::prelude::*;
+
+    #[test]
+    fn removal_cli_requires_an_exact_single_confirmation() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "example.Venue", table = "legacy_venue")]
+        struct Venue {
+            id: Key<Self>,
+            address: String,
+        }
+        #[derive(Model)]
+        #[model(name = "example.Venue", table = "legacy_venue")]
+        struct Shorter {
+            id: Key<Self>,
+        }
+        let dir = tempfile::tempdir()?;
+        let empty = Migrations::new(dir.path());
+        empty.clone().model::<Venue>().make()?.unwrap();
+        let current = empty.clone().model::<Shorter>();
+        let remove = ["--drop-column", "example.Venue", "address"];
+        assert!(make_migration(&current, &[]).is_err());
+        assert!(make_migration(&current, &["--drop-column", "Venue", "address"]).is_err());
+        assert!(make_migration(&current, &["--drop-table", "example.Venue"]).is_err());
+        let preview: serde_json::Value = serde_json::from_str(&make_migration(
+            &current,
+            &["--dry-run", "--drop-column", "example.Venue", "address"],
+        )?)?;
+        assert_eq!(preview["reversible"], false);
+        assert_eq!(preview["changes"][0]["op"], "drop_column");
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        make_migration(&current, &remove)?;
+        assert!(make_migration(&empty, &["--drop-table", "legacy_venue"]).is_err());
+        make_migration(&empty, &["--drop-table", "example.Venue"])?;
+        empty.check_history()?;
+        Ok(())
+    }
 
     #[test]
     fn foreign_key_cli_previews_and_records_only_the_requested_retarget() -> Result<()> {
