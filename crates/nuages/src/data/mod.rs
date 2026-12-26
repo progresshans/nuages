@@ -19,7 +19,7 @@ pub(crate) use selectors::column_selectors;
 pub use crate::error::Result;
 use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
-pub use catalog::ModelDraft;
+pub use catalog::{Existing, ExistingComparison, ModelDraft};
 pub use decimal::{Decimal, Rounding};
 pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
