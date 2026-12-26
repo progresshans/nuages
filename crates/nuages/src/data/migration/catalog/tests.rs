@@ -119,7 +119,7 @@ pub(in crate::data::migration) async fn exercise(
         assert_eq!(rows[1].try_get::<i64>("maximum")?, -2147483648);
         assert!(rows[0].try_get::<i64>(3).is_err());
     }
-    Ok(())
+    super::existing::tests::exercise(pool, base, root, &project).await
 }
 
 #[cfg(feature = "sqlite")]
