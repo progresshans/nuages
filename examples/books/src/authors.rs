@@ -1,0 +1,158 @@
+//! Author codes identify people. A credit identifies one connection to a book.
+//! The mounted Book keeps its policy and is never opened as a storage model.
+use super::book::{Book, librarian};
+use nuages::prelude::*;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Model)]
+#[model(name = "library.Author", table = "library_author")]
+#[schema(fields(id, code, name))]
+struct Author {
+    id: Key<Self>,
+    #[column(unique, max_len = 64)]
+    code: String,
+    #[column(max_len = 160)]
+    name: String,
+}
+
+#[derive(Model)]
+#[model(
+    name = "library.Credit",
+    table = "library_credit",
+    unique(book, author),
+    index(author, book)
+)]
+struct Credit {
+    id: Key<Self>,
+    #[column(on_delete = Cascade)]
+    book: Ref<Book>,
+    #[column(on_delete = Restrict)]
+    author: Ref<Author>,
+}
+
+const AUTHORS: &str = "/api/books/{id}/authors/";
+
+pub(super) fn register(app: App) -> App {
+    app.commands()
+        .model::<Author>()
+        .model::<Credit>()
+        .route(Route::get("library.authors", AUTHORS, page, list).paged())
+        .route(
+            Route::post(
+                "library.credit",
+                AUTHORS,
+                Form::new()
+                    .field(Input::for_create(Author::CODE).trim())
+                    .field(Input::for_create(Author::NAME).trim()),
+                card,
+                attach,
+            )
+            .created(),
+        )
+        .route(Route::delete(
+            "library.uncredit",
+            "/api/books/{id}/authors/{credit}/",
+            detach,
+        ))
+}
+
+fn card() -> Value {
+    let key = json!({"type":"string","pattern":"^[1-9][0-9]*$"});
+    json!({"type":"object","additionalProperties":false,"required":["id","author_id","name"],
+        "properties":{"id":key,"author_id":key,"name":{"type":"string"}}})
+}
+
+fn page() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["items","page","has_next"],
+        "properties":{"items":{"type":"array","items":card()},"page":{"type":"integer","minimum":1},
+            "has_next":{"type":"boolean"}}})
+}
+
+fn credit(id: Key<Credit>, author: Key<Author>, name: &str) -> Value {
+    json!({"id":id,"author_id":author,"name":name})
+}
+
+async fn list(ctx: Context) -> Result<Response> {
+    let id = ctx.path_key::<Book>("id")?;
+    let mut read = ctx.snapshot().await?;
+    read.resource::<Book>("library.books")?.get(id).await?;
+    let rows = Credit::filter(|c| c.book.belongs_to(id))
+        .asc(|c| c.id)
+        .project(Credit::ID)
+        .select_related(
+            Credit::AUTHOR,
+            Author::query().project((Author::ID, Author::NAME)),
+        )?
+        .page(&mut read, ctx.page()?, 20)
+        .await?;
+    let mut items = Vec::with_capacity(rows.items.len());
+    for (id, author) in rows.items {
+        let (key, name) = author.ok_or(Error::Storage)?;
+        items.push(credit(id, key, &name));
+    }
+    read.commit().await?;
+    ctx.json(json!({"items":items,"page":rows.page,"has_next":rows.has_next}))
+}
+
+async fn manage(cmd: &mut Command, book: Key<Book>) -> Result<()> {
+    if !librarian(cmd.actor()) {
+        return Err(Error::Forbidden);
+    }
+    cmd.resource::<Book>("library.books")?.get(book).await?;
+    Ok(())
+}
+
+async fn attach(mut ctx: Context) -> Result<Response> {
+    let book = ctx.path_key::<Book>("id")?;
+    let mut input = ctx.input::<BTreeMap<String, String>>()?;
+    let code = input.remove("code").ok_or(Error::Invalid("code"))?;
+    let name = input.remove("name").ok_or(Error::Invalid("name"))?;
+    let (entry, created) = ctx
+        .retry_command(Retry::new(2), async move |cmd| {
+            manage(cmd, book).await?;
+            let (author, new_author) = cmd
+                .get_or_create(
+                    [Author::CODE.set(code.clone())],
+                    [Author::NAME.set(name.clone())],
+                )
+                .await?;
+            if author.name != name {
+                return Err(Error::Conflict("author_name_mismatch"));
+            }
+            if new_author {
+                cmd.record(author.id, "create", &["code", "name"], 1, false)
+                    .await?;
+            }
+            let (row, added) = cmd
+                .get_or_create(
+                    [
+                        Credit::BOOK.set(Ref::new(book)),
+                        Credit::AUTHOR.set(Ref::new(author.id)),
+                    ],
+                    [],
+                )
+                .await?;
+            if added {
+                cmd.record(row.id, "attach", &["book", "author"], 1, false)
+                    .await?;
+            }
+            Ok((credit(row.id, author.id, &author.name), added))
+        })
+        .await?;
+    Response::json(if created { 201 } else { 200 }, entry)
+}
+
+async fn detach(ctx: Context) -> Result<()> {
+    let mut cmd = ctx.command().await?;
+    let book = ctx.path_key::<Book>("id")?;
+    manage(&mut cmd, book).await?;
+    let key = ctx.path_key::<Credit>("credit")?;
+    let credits = Credit::filter(|c| c.book.belongs_to(book));
+    cmd.lock(&credits, key).await?;
+    // Record while the credit still exists. The delete shares its commit.
+    cmd.record(key, "detach", &["book", "author"], 2, false)
+        .await?;
+    cmd.delete(&credits, key, None).await?;
+    cmd.commit().await
+}

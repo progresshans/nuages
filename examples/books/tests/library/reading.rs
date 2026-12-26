@@ -1,0 +1,209 @@
+use super::branches::{AUTHORS, LOANS, attach};
+use super::{Application, Client, Result, Value, json};
+
+fn key(value: &Value) -> i64 {
+    value["id"].as_str().unwrap().parse().unwrap()
+}
+
+fn return_url(receipt: &Value) -> String {
+    format!("{LOANS}{}/return/", key(receipt))
+}
+
+async fn status(client: &mut Client) -> Result<Value> {
+    client.get(LOANS).await?.expect_status(200).json()
+}
+
+pub(super) async fn fresh(staff: &mut Client) -> Result<()> {
+    let first = attach(staff, AUTHORS, "R-1", 201).await?;
+    assert_eq!(
+        staff.get(AUTHORS).await?.expect_status(200).json()?["items"],
+        json!([first])
+    );
+    let loan = staff
+        .post_json(LOANS, json!({}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(status(staff).await?["loan"], loan);
+    staff
+        .post_json(&return_url(&loan), json!({}))
+        .await?
+        .expect_status(200);
+    assert_eq!(status(staff).await?, json!({"available":true,"loan":null}));
+    Ok(())
+}
+
+pub(super) async fn authors(
+    app: &Application,
+    staff: &mut Client,
+    other: &mut Client,
+    prior: &Value,
+) -> Result<()> {
+    let mut guest = app.client();
+    guest.get(AUTHORS).await?.expect_status(401);
+    guest.get(LOANS).await?.expect_status(401);
+    let private = "/api/books/2/authors/";
+    other.get(private).await?.expect_status(404);
+    other.get("/api/books/2/loans/").await?.expect_status(404);
+    other
+        .post_json(AUTHORS, json!({"code":"X","name":"Forged"}))
+        .await?
+        .expect_status(403);
+    staff
+        .post_json(AUTHORS, json!({"code":"X","name":"   "}))
+        .await?
+        .expect_status(422);
+
+    // Same catalog code across books, and two distinct people with the same
+    // display name. Retry must not allocate a credit or add another audit.
+    assert_eq!(&attach(staff, AUTHORS, "R-1", 200).await?, prior);
+    assert_eq!(app.audit("library.Credit", key(prior)).await?.len(), 1);
+    staff
+        .post_json(AUTHORS, json!({"code":"R-1","name":"Someone else"}))
+        .await?
+        .expect_status(409);
+    let shared = attach(staff, private, "R-1", 201).await?;
+    assert_eq!(shared["author_id"], prior["author_id"]);
+    let distinct = attach(staff, AUTHORS, "R-2", 201).await?;
+    assert_ne!(distinct["author_id"], prior["author_id"]);
+    assert_eq!(
+        other.get(AUTHORS).await?.json()?["items"],
+        json!([prior, distinct])
+    );
+    let wrong = format!("{AUTHORS}{}/", key(&shared));
+    staff.delete(&wrong).await?.expect_status(404);
+    let link = format!("{AUTHORS}{}/", key(&distinct));
+    other.delete(&link).await?.expect_status(403);
+    staff.delete(&link).await?.expect_status(204);
+    staff.delete(&link).await?.expect_status(404);
+    assert_eq!(app.audit("library.Credit", key(&distinct)).await?.len(), 2);
+    assert_eq!(staff.get(private).await?.json()?["items"], json!([shared]));
+    assert_eq!(other.get(AUTHORS).await?.json()?["items"], json!([prior]));
+    Ok(())
+}
+
+pub(super) async fn loans(
+    app: &Application,
+    staff: &mut Client,
+    mut reader: Client,
+    mut other: Client,
+) -> Result<()> {
+    reader
+        .post_json("/api/books/2/loans/", json!({}))
+        .await?
+        .expect_status(404);
+    reader
+        .post_json(LOANS, json!({"reader":"1"}))
+        .await?
+        .expect_status(422);
+    assert_eq!(
+        status(&mut reader).await?,
+        json!({"available":true,"loan":null})
+    );
+    let (a, b) = tokio::join!(
+        reader.post_json(LOANS, json!({})),
+        other.post_json(LOANS, json!({}))
+    );
+    let (a, b) = (a?, b?);
+    let (mut winner, mut contender, receipt) = match (a.status(), b.status()) {
+        (201, 409) => (reader, other, a.json()?),
+        (409, 201) => (other, reader, b.json()?),
+        pair => panic!("expected one borrower and one conflict, got {pair:?}"),
+    };
+    assert_eq!(receipt["book_id"], "1");
+    assert!(receipt["returned_at"].is_null() && receipt.get("reader").is_none());
+    assert_eq!(status(&mut winner).await?["loan"], receipt);
+    assert_eq!(
+        status(&mut contender).await?,
+        json!({"available":false,"loan":null})
+    );
+    assert_eq!(status(staff).await?["loan"], receipt);
+    assert_eq!(
+        winner
+            .post_json(LOANS, json!({}))
+            .await?
+            .expect_status(200)
+            .json()?,
+        receipt
+    );
+    let path = return_url(&receipt);
+    contender
+        .post_json(&path, json!({}))
+        .await?
+        .expect_status(404);
+    staff
+        .post_json(&path.replace("/books/1/", "/books/2/"), json!({}))
+        .await?
+        .expect_status(404);
+    let closed = winner
+        .post_json(&path, json!({}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert!(closed["returned_at"].is_string());
+    let next = contender
+        .post_json(LOANS, json!({}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_ne!(next["id"], receipt["id"]);
+    assert_eq!(
+        winner
+            .post_json(&path, json!({}))
+            .await?
+            .expect_status(200)
+            .json()?,
+        closed
+    );
+    assert_eq!(status(&mut contender).await?["loan"], next);
+    staff
+        .post_json(&return_url(&next), json!({}))
+        .await?
+        .expect_status(200);
+    for row in [receipt, next] {
+        let events = app.audit("library.Loan", key(&row)).await?;
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.action == "borrow" && e.version == Some(1))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e.action == "return" && e.version == Some(2))
+        );
+    }
+    assert_eq!(status(staff).await?, json!({"available":true,"loan":null}));
+    staff
+        .delete("/api/books/1/?version=2")
+        .await?
+        .expect_status(409);
+    // Hide an already borrowed book. A previous receipt remains usable
+    // for return even though book fields are no longer visible.
+    let book = staff
+        .post_json("/api/books/", json!({"title":"Limited", "is_public":true}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    let detail = format!("/api/books/{}/", key(&book));
+    let path = format!("{detail}loans/");
+    let receipt = contender
+        .post_json(&path, json!({}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    staff
+        .patch_json(&detail, json!({"version":1,"is_public":false}))
+        .await?
+        .expect_status(200);
+    contender.get(&path).await?.expect_status(404);
+    let back = format!("{path}{}/return/", key(&receipt));
+    let result = contender
+        .post_json(&back, json!({}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert!(result["returned_at"].is_string() && result.get("title").is_none());
+    Ok(())
+}

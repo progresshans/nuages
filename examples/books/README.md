@@ -2,7 +2,7 @@
 
 새 책은 등록한 사람과 도서 담당자만 볼 수 있다. 등록할 때 공개를 선택하거나 나중에 공개로 바꾸면 누구나 책 제목, 출간일과 등록자를 읽을 수 있다. 직원 메모는 공개 도서에서도 담당자에게만 보인다. 도서 목록과 상세 화면, JSON API, 선택한 관리자 화면이 한 모델과 권한 규칙을 공유한다.
 
-1~7절은 [모델](books.rs)과 [템플릿](detail.html)을 직접 복사하는 실습이다. 바로 실행할 수 있는 [Books 앱](src/lib.rs)과 기존 출판사 문자열을 별도 테이블로 옮기는 과정은 [8절](#8-실행-예제에서-출판사-연결하기)에 있다.
+1~7절은 [모델](books.rs)과 [템플릿](detail.html)을 직접 복사하는 실습이다. 바로 실행할 수 있는 [Books 앱](src/lib.rs)과 기존 출판사 문자열을 별도 테이블로 옮기는 과정은 [8절](#8-실행-예제에서-출판사-연결하기)에 있다. [9절](#9-저자와-대출을-분리해서-추가하기)은 기존 서재에 저자 다대다와 대출·반납을 추가하고 서로 다른 이력을 합친다.
 
 ## 1. 모델과 화면 연결하기
 
@@ -220,7 +220,7 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 저장소 루트에서 아래 명령으로 현재 앱과 두 단계의 이전용 실행 파일을 준비한다. 다른 디렉터리를 `CARGO_TARGET_DIR`로 지정했다면 실행 파일 경로도 바꾼다. 이 예에서는 기본 기능인 SQLite·HTML·이미지를 세 실행 파일에서 동일하게 사용한다.
 
 ```sh
-unset DATABASE_URL NUAGES_ORIGIN
+unset DATABASE_URL NUAGES_ORIGIN BOOKS_MIGRATION_STAGE
 cargo build --locked -p books --bin books --example publisher_text --example publisher_links
 BOOKS="$PWD/target/debug/books"
 EARLIER="$PWD/target/debug/examples/publisher_text"
@@ -284,21 +284,22 @@ await bookRequest("POST", "/api/books/", {
 
 ```sh
 "$LINKS" migrations make --data library.reconcile_publishers 1
-"$BOOKS" migrations make --dry-run --drop-column library.Book publisher
-"$BOOKS" migrations make --drop-column library.Book publisher
-"$BOOKS" migrations check
-"$BOOKS" migrations plan
+BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations make --dry-run --drop-column library.Book publisher
+BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations make --drop-column library.Book publisher
+BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations check
+BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations plan
 ```
 
 `--drop-column`은 데이터 손실을 명시적으로 선택하는 명령이다. **반드시 대사 파일을 먼저 작성한다.** 계획에 `library.reconcile_publishers`와 그 뒤의 `library_book.publisher` 제거가 순서대로 있는지 확인한다. 대사에서 오류가 발생하면 변경 작업을 중단하고 원문·참조·업무 기록을 확인해 잘못된 쪽을 정정한 뒤 같은 이력을 다시 적용한다. 출판사명을 의도적으로 수정한 경우 원문을 검토 없이 덮어쓰지 않는다. 이미 대사를 통과한 뒤에 쓰기가 재개됐다면 이전 대사 결과를 신뢰할 수 없다. 삭제를 보류하고 백업과 대사 이후 변경을 확인한다.
 
 ```sh
-"$BOOKS" migrations apply
-"$BOOKS" migrations status
-NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
+BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations apply
+BOOKS_MIGRATION_STAGE=catalog "$BOOKS" migrations status
 ```
 
 제거한 원문의 양 끝 공백, NULL과 공백 문자열의 구분은 관계만으로 복원할 수 없다. 이력과 적용 전 백업을 보존한다. [기존 서재 전환과 새 설치](tests/library.rs)는 `./db verify sqlite pg mysql --books`가 엔진마다 두 임시 DB로 나누어 실행한다. [SQLite 복구 예제](tests/library/recovery.rs)에서는 두 번째 페이지의 불일치와 누락을 각각 고친 뒤 130권의 연결과 참조 무결성을 확인한다.
+
+기존 서재는 이제 출판사 연결만 있는 P24 상태다. 다음 [9절](#9-저자와-대출을-분리해서-추가하기)에서 이력을 확장하고 현재 서버를 실행한 뒤 도서를 확인한다.
 
 ### 도서와 출판사 확인
 
@@ -317,4 +318,70 @@ NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 - 기본 키 순서로 128권씩 읽고 한 이전 작업을 하나의 트랜잭션에서 처리한다. 페이지 경계에서 커밋하지 않는다. 실패하면 `migrations status`와 `migrations plan`을 확인하고 원문과 기존 연결을 대조한다. DDL 적용 여부는 엔진에 따라 달라질 수 있다. 쓰기를 중지하고 해당 기록을 올바르게 정정한 뒤 같은 이력으로 `migrations apply`를 다시 실행한다.
 - 이전 후 새 책과 출판사 수정까지 일괄 취소하면 데이터가 손실될 수 있어 자동 역적용을 제공하지 않는다. 이전 상태로 돌아가려면 같은 시점의 백업과 그 이후 쓰기를 함께 검토한다. 이력 재생에 필요한 [버전 1 소스](src/split_publishers.rs)를 보존하고 데이터 규칙 변경은 새 버전으로 기록한다. [과거 모델 이전과 복구](../../docs/DATABASES.md#과거-모델로-데이터-옮기기)
 
-저장소 루트에서 `cargo test --locked -p books --test library`로 SQLite를 확인하거나 `./db verify sqlite pg mysql --books`로 선택한 엔진을 함께 확인한다. [공통 시나리오](tests/library.rs)는 기존 책과 권한, 공개 응답과 출판사 연결을 검증한다. [SQLite 복구 검사](tests/library/recovery.rs)는 새 설치와 130번째 책에서 실패한 후의 전체 롤백, 원문 보존과 재시도를 확인한다.
+저장소 루트에서 `cargo test --locked -p books --test library`로 SQLite를 확인하거나 `./db verify sqlite pg mysql --books`로 선택한 엔진을 함께 확인한다. [공통 시나리오](tests/library.rs)는 기존 책과 권한, 공개 응답과 출판사 연결을 검증한다. [SQLite 복구 검사](tests/library/recovery.rs)는 130번째 책에서 실패한 후의 전체 롤백, 원문 보존과 재시도를 확인한다.
+
+## 9. 저자와 대출을 분리해서 추가하기
+
+[앱의 네 가지 선언](src/lib.rs)에서 `catalog()`는 원문 열을 제거한 기존 서재다. `with_authors()`와 `with_loans()`는 각각 저자와 대출만 추가한다. `app()`은 두 기능을 함께 제공한다. [실행 파일](src/main.rs)의 `BOOKS_MIGRATION_STAGE`는 `migrations` 명령에서만 사용하며 서버를 시작할 때는 지정하지 않는다.
+
+### 기존 DB 유지와 이력 병합
+
+8절의 출판사 전환까지 적용한 앱 디렉터리에서 시작한다. 적용한 파일은 그대로 두고 코드와 이력·DB를 함께 백업한다. 새 서재에 이미 최신 이력을 적용했다면 바로 [대출과 반납](#대출과-반납)으로 이동한다.
+
+팀에서 별도 분기를 만들 필요가 없다면 `"$BOOKS" migrations make`로 새 테이블을 한 번에 기록할 수 있다. 두 분기가 다른 이력을 만든 상황을 재현하려면 대신 아래 순서로 진행한다. `LOANS`에는 공통 이력 파일만 복사한다. 해당 디렉터리에서 DB를 만들거나 기존 DB에 연결하지 않는다.
+
+```sh
+LOANS="$(mktemp -d)"
+cp -R migrations "$LOANS/migrations"
+(
+  cd "$LOANS" || exit 1
+  BOOKS_MIGRATION_STAGE=loans "$BOOKS" migrations make
+)
+BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations make
+BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations plan
+BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations apply
+"$BOOKS" migrations merge "$LOANS/migrations"
+```
+
+미리보기에서 공통 파일과 양쪽 끝의 체크섬을 확인한다. 로컬에는 이미 저자와 연결 테이블이 있으므로 추가할 작업은 `library.Loan` 테이블 생성이다. 같은 번호를 가진 다른 분기의 파일로 기존 파일을 교체하면 적용한 이력이 손상된다. 아래 첫 줄은 두 분기를 만든 경우에만 실행한다.
+
+```sh
+"$BOOKS" migrations merge "$LOANS/migrations" --write
+"$BOOKS" migrations check
+"$BOOKS" migrations plan
+"$BOOKS" migrations apply
+"$BOOKS" migrations status
+NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
+```
+
+[분기 검사](tests/library/branches.rs)는 저자 이력 적용 후 실제 도서에 저자를 연결한 상태에서 대출 이력만 병합한다. 양쪽 원본 파일, 병합 재실행, 새 설치와 최종 저장 정의의 일치, 기존 도서와 연결 보존을 확인한다.
+
+### 저자 연결
+
+기존 도서 화면과 공개 API는 그대로 유지한다. 아래 추가 경로는 로그인해야 사용할 수 있다. 먼저 `library.manage` 권한을 가진 도서 담당자로 로그인한 뒤 4절의 `bookRequest`를 사용한다. `1`은 실제 도서 ID로 바꾼다.
+
+```js
+const authors = "/api/books/1/authors/"
+const credit = await bookRequest("POST", authors, {code: "A-17", name: "이서진"})
+console.log(await (await fetch(authors)).json())
+```
+
+[저자와 연결](src/authors.rs)의 기준은 담당자가 부여하는 저자 코드다. 이름이 같아도 코드가 다르면 다른 사람이다. 같은 코드를 다른 책에도 쓸 수 있다. 이름이 다르면 409로 거부한다. 책과 저자의 조합은 한 번만 연결되고 재전송은 같은 연결을 반환한다. 응답의 `id`는 연결 ID, `author_id`는 저자 ID다. 담당자는 `DELETE /api/books/{id}/authors/{credit}/`로 해당 연결만 지울 수 있다. 독자는 볼 수 있는 책에 한해 연결 목록을 20개씩 조회한다. 담당자용 저자 코드는 응답에 포함하지 않는다.
+
+### 대출과 반납
+
+로그인한 독자는 공개 도서 한 권을 대출할 수 있다. 한 도서 레코드는 한 권의 실물을 의미한다. [대출 처리](src/loans.rs)는 로그인한 계정과 서버 시각을 사용하므로 본문에는 빈 객체를 보낸다.
+
+```js
+const loans = "/api/books/1/loans/"
+const { data: receipt } = await bookRequest("POST", loans, {})
+console.log(await (await fetch(loans)).json())
+console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
+```
+
+- 대출 중에는 `(book, active)` 고유 제약에서 한 권당 `active=true`인 행 하나만 허용한다. 같은 독자의 진행 중인 대출 요청은 기존 영수증을 반환한다. 다른 독자가 먼저 대출했다면 409다.
+- `GET`은 도서 접근 정책과 대출 상태를 같은 스냅샷에서 읽는다. 대출자와 담당자에게만 진행 중인 영수증을 보여 준다. 다른 독자에게는 `available`과 `loan: null`을 반환한다. 대출자의 계정 정보는 공개하지 않는다.
+- 대출자와 담당자는 영수증 ID를 지정해 반납한다. 반납 후 `active`는 NULL이고 반납 시각은 보존된다. 이전 영수증으로 다시 반납해도 다음 대출은 영향을 받지 않는다. 반납 후 다시 대출을 요청하면 새 대출이다.
+- 소유자가 책을 비공개로 전환하더라도 기존 대출자는 보관한 영수증으로 반납할 수 있다. 대출 이력이 있는 도서의 삭제는 제한된다. 대출·반납 및 저자 연결 변경은 감사 기록과 같은 트랜잭션에 담는다.
+
+[독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환과 별도 DB의 새 설치를 각각 실행한다.
