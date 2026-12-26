@@ -223,6 +223,13 @@ let secret = issued.into_secret();
 - 기본 HTML 앱은 `/auth/password/reset/`에서 요청하고 `/auth/password/confirm/`에서 확인한다. GET은 유효한 링크의 폼을 연다. POST에서만 비밀번호를 바꾼다. DB에는 토큰 해시를 저장하며, 새 요청은 이전 링크를 대체한다. 기본 만료는 15분이고 `reset_lifetime`으로 조정한다. 한 링크를 동시에 제출해도 한 번만 성공한다.
 - HTML 화면이 없는 앱은 명시적인 `reset_url`이 없으면 `/api/auth/password/reset/`, `/api/auth/password/confirm/` 경로를 비활성화한다. OpenAPI에서도 두 경로를 뺀다. `verification_url`이 있는 이메일 로그인 앱은 주소 확인용 메일함을 계속 사용한다. 별도 프런트엔드가 있으면 메일함과 함께 `reset_url`에 쿼리·프래그먼트 없는 같은 출처의 절대 경로나 HTTPS 주소를 지정한다. 로컬 개발용 HTTP도 허용한다. 주소 설정만으로 다른 출처에 API 접근 권한이 생기지는 않는다. 실제 활성 여부는 `app.auth()?.config().recovery_enabled()`로 확인한다.
 
+## 작은 앱에서 시작하는 권한
+
+- 앱은 공개해도 되는 행을 골라 읽기를 연다. 인증이 필요하면 로그인한 계정으로 제한한다. 쓰기는 필요한 작업만 별도로 허용한다. 직원 여부만으로 편집·삭제를 허용하지 않는다.
+- 관리자 진입에는 직원 여부와 모델의 관리 권한, 변경에는 해당 작업 권한을 추가로 적용한다. 앱이 이름을 붙인 권한은 `Actor::can`으로 확인한다. [게시판](../examples/board/src/articles.rs)은 게시 승인만 별도 작업으로 정한다.
+- 개인 블로그에 조직, 직원 역할표나 승인 단계를 등록할 이유가 없다. 앱이 선택한 경우에만 행·필드 제한, 조직별 회원 확인과 필수 감사가 추가된다. [Shop](../examples/shop/src/approval.rs)의 승인 기준은 Shop이 소유한다.
+- 사용자 입력에 따라 임의의 리소스, 조직 또는 주체를 선택하지 않는다. 앱이 등록한 조회 대상과 서버에서 확인한 현재 계정을 사용한다. 별도 배치에 암묵적인 관리자 권한을 주지 않는다.
+
 ## 게시판 권한과 감사
 
 [Board 정책](../examples/board/src/articles.rs)은 직원 자격과 `board.publish` 권한을 구분한다. `cargo run -- manage staff <user> board.publish`는 기존 사용자에게 직원 자격과 `editors` 소속을 부여하고 **그룹 전체**에 게시 권한을 준다. 세 변경은 한 트랜잭션으로 처리한다.

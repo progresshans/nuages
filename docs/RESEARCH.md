@@ -51,6 +51,25 @@ API 비교에서는 [DRF ModelSerializer](https://www.django-rest-framework.org/
 | 공개 화면·별도 앱 | [직접 만든 뷰](API.md#p10-자동-처리를-교체하는-경계), [도서 예제](../examples/books/README.md), [Board 클라이언트](../examples/react/README.md) | 클라이언트 생성은 선택한 작업에 한정된다. 일반 SDK와 SSR·HMR 통합은 보류한다. |
 | 운영 지원 | [개발판 설치와 업그레이드](RELEASE.md#p14-개발판-검토), [지원 기준](SUPPORT.md) | 공개 레지스트리 설치와 장기 지원, 실서비스별 장기 부하와 장애 대응은 미확정이다. |
 
+## P14 소비 앱으로 확인한 조합 문제
+
+[분석 기준 f58f4df](https://github.com/progresshans/nuages/tree/f58f4dff63569158766bc629f6531a413cb0fb0b)에서 독립 Rust 앱과 SQLite로 확인했다. 비교용 버전은 Django 6.1.4, Django REST framework 3.18.3, FastAPI 0.168.4다. 아래는 수정 전의 관찰이다. [후속 단계](ROADMAP.md#p15-기능을-함께-쓸-때의-일관성)에 구현 상태를 기록한다. 운영 애플리케이션의 오류율이나 프레임워크별 속도 순위를 뜻하지 않는다.
+
+| 비교한 업무 | 실제로 관찰한 차이 | 결정 |
+| --- | --- | --- |
+| 모델에 화면 추가 | 동일한 1건에서 읽기 API 장착 후 직접 트랜잭션의 `count`가 거부됐다. API는 200이고 DDL은 같았다. Django의 관리 사이트 등록 전후 기본 조회는 1건을 유지했다. | 직접 접근 제한을 유지하고 등록한 표현과 권한으로 조회·집계하는 경로와 이전 안내를 제공한다. |
+| 앱과 API 버전 | `catalog.items`와 `library.items`가 모두 `items_list`였다. 목록이 받던 `q`를 링크로 만들 수 없었다. `page`라는 필터는 API에서는 등록 거부, HTML에서는 생성한 폼을 제출할 때 400이었다. | [Django URL 네임스페이스](https://docs.djangoproject.com/en/6.1/topics/http/urls/)처럼 모듈을 구분하고 인자를 한 곳에서 정한다. |
+| 직접 작성한 경로 | 자동 생성, FormView, 직접 작성한 POST와 PATCH에 입력 6종을 보냈다. 24건 중 길이 0·6과 추가 키 등 명세 위반 5건을 수동 경로가 받아들였다. 문자열 응답 선언에 정수 42도 성공했다. | Serde 역직렬화와 입력 제약을 구분한다. [FastAPI 응답 모델](https://fastapi.tiangolo.com/tutorial/response-model/)처럼 실행 결과와 문서의 일치를 확인한다. 비공개 필드의 거부와 일반 검증 오류는 구분한다. |
+| 기존 외래키 연결 | 필수 관계를 중첩하면 읽기 전용을 요구했고, 읽기 전용으로 바꾸면 생성할 수 없었다. 계정 두 개와 빈 검토자도 제약이 있었다. | [DRF 관계 실험](https://www.django-rest-framework.org/api-guide/relations/)에서 성공한 ID 입력과 중첩 응답을 지원한다. 자식의 동시 생성·수정은 별도 문제다. |
+| 목록 비용 | 4,800건에서 200페이지의 20건을 읽을 때 검색 유무에 따라 정책이 4,021회 또는 20회 호출됐다. | [조회 측정](LOAD.md#목록의-필터-비용)에서 SQL 실행 횟수와 앱의 판정 비용을 나눴다. |
+| 관리 사이트·번역 | 두 관리자 목록은 200, 공통 진입점은 404였다. 프랑스어로 언어를 선택해도 앱의 `tr`만 번역되고 기본 버튼은 영어였다. | [Django AdminSite](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/#adminsite-objects)와 비교해 공통 메뉴와 번역 대체 규칙을 우선한다. |
+| 템플릿과 위젯 | 일반 도서도 `article`을 참조했다. 실제 열 `cover`와 달리 같은 외부 별칭은 거부됐다. 문자열 길이는 서버에서 검사하지만 기본 입력 위젯에 표시되지 않았다. | 데이터와 버튼·파일 링크를 분리한다. 문자 수 기준이 다른 HTML 위젯에 서버 제약을 기계적으로 복제하지 않는다. |
+| 이력과 배포 | 선언 검사와 마지막 이력은 검사 대상이 다르다. 선택 열 추가 후 `check`는 성공하고 `plan`은 거부했다. 이름 변경은 명시적 `Upgrade::rename`을 주면 이력을 만들었다. | 자동 삭제·이름 변경 추측을 피한다. 이전 이력 판독과 읽기 전용 차이 확인을 강화한다. 이 실험은 생성까지 확인했다. |
+
+**소스와 변경 이력에서 본 경계** · PR #3~#128의 126개 병합 중 `app.rs`는 30회, `spec.rs`는 26회, 두 파일은 14회 함께 바뀌었다. 테스트 모듈도 포함한 값이다. 변경 빈도만으로 파일을 분리하지 않는다. [공통 의미가 달라진 위치](ARCHITECTURE.md#여러-화면과-명령에서-공유하는-결정)를 먼저 고친다. 미들웨어의 사전 통과·사후 관측, 응답 종류, 등록 가능한 명령, 계정의 공개 필드와 모듈 이전 방식은 코드 검토 사항이다.
+
+**비교 기준** · [Django의 객체 권한 확장](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/#handling-object-permissions), [작업 실행의 책임](https://docs.djangoproject.com/en/6.1/topics/tasks/), [관리 명령](https://docs.djangoproject.com/en/6.1/howto/custom-management-commands/), [마이그레이션](https://docs.djangoproject.com/en/6.1/topics/migrations/), [DRF의 버전 선택](https://www.django-rest-framework.org/api-guide/versioning/)을 참고한다. 객체 권한의 모든 경우를 기본 엔진으로 옮기지 않는다. 기존 인증·복구와 DB 워커, 선택형 외부 연동을 유지한다. 한 앱에서 검증한 개발판을 장기 호환, 생태계 패키지, 실제 배포 또는 공식 지원 약속으로 확대하지 않는다.
+
 ## 1. 검증 비용을 줄여야 하는 이유
 
 GoDj의 [실행 기록](https://github.com/progresshans/godj/blob/d459e187347b20f1722197c673e9ed84f5360ca2/docs/status/TEST_EVIDENCE.md#L797-L811)과 [이전 행렬](https://github.com/progresshans/godj/blob/d459e187347b20f1722197c673e9ed84f5360ca2/docs/status/TEST_EVIDENCE.md#L862-L870)에서 확인한 사례다. 소스와 분담 방식이 바뀐 과거 실행이므로 동일 조건의 전후 속도 비교로 쓰지 않는다.
