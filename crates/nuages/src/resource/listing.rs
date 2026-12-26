@@ -74,8 +74,12 @@ impl Inputs<'_> {
 
     // The caller has already checked the actor's access to every input
     // (including sort and the actual search disjunction) before building SQL.
-    pub(super) fn needs_row_check<M: Policy<Site>, Site>(&self) -> bool {
-        M::ROW_ACCESS.is_some() && (!self.required.is_empty() || self.search.is_some())
+    pub(super) fn row_rule<M: Policy<Site>, Site>(&self) -> Option<super::RowAccess<M>> {
+        if self.required.is_empty() && self.search.is_none() {
+            None
+        } else {
+            M::ROW_ACCESS
+        }
     }
 
     pub(super) fn permits<M: Model>(&self, row: &M, access: &FieldAccess<M>) -> bool {

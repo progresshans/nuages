@@ -6,6 +6,7 @@ use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 static DECISIONS: AtomicUsize = AtomicUsize::new(0);
+static ACTOR_FIELDS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Model)]
 #[model(name = "district.Session", table = "district_session", scope = office)]
@@ -56,6 +57,7 @@ impl Policy for Session {
         action == Action::Edit && manager(actor)
     }
     fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        ACTOR_FIELDS.fetch_add(1, Relaxed);
         let mut fields = FieldAccess::schema();
         if !actor.is_some_and(manager) {
             fields.hide(Self::ROOM);
@@ -207,12 +209,17 @@ pub(super) async fn exercise(
         user.get(&format!("{api}?{bad}")).await?.expect_status(400);
     }
     let search = "q=Signal%25_%26";
+    let mut first_page_cost = None;
     for (number, title) in [(1, "Studio"), (2, "Locked Signal"), (3, "Balcony")] {
         DECISIONS.store(0, Relaxed);
+        ACTOR_FIELDS.store(0, Relaxed);
         let html = page(user, &format!("{desk}?{search}&page={number}")).await?;
         // One hidden prefix, visible items and one lookahead (hidden at the end).
         // HTML, revision controls and the list editor reuse the same mask.
         assert_eq!(DECISIONS.load(Relaxed), number + 2);
+        let checks = ACTOR_FIELDS.load(Relaxed);
+        assert!(checks > 0);
+        assert_eq!(checks, *first_page_cost.get_or_insert(checks));
         assert!(rows(&html).contains(title));
         assert_eq!(html.contains("rel=\"next\""), number < 3);
     }

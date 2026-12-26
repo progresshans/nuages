@@ -171,7 +171,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Ok(self.selected_value(selection.get(conn, query, id).await?, columns));
         }
         let item = self.one_matching(conn, actor, query, id).await?;
-        if inputs.needs_row_check::<M, Site>() && !inputs.permits(&item.row, &item.access) {
+        if inputs.row_rule::<M, Site>().is_some() && !inputs.permits(&item.row, &item.access) {
             return Err(Error::NotFound);
         }
         Ok(item.select(self, columns))
@@ -257,15 +257,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let result = query
             .page_with(conn, page, size, &self.username_joins())
             .await?;
-        let shared = M::ROW_ACCESS.is_none().then(|| Arc::new(M::fields(actor)));
+        let shared = Arc::new(M::fields(actor));
         Ok(Rows {
             items: result
                 .items
                 .into_iter()
                 .map(|pair| {
-                    let access = shared
-                        .clone()
-                        .unwrap_or_else(|| Arc::new(Self::access(actor, Some(&pair.0))));
+                    let access = match M::ROW_ACCESS {
+                        Some(rule) => Arc::new(shared.with_row(&pair.0, actor, rule)),
+                        None => shared.clone(),
+                    };
                     Visible::new(pair, access)
                 })
                 .collect(),
@@ -282,12 +283,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         inputs: &Inputs<'_>,
         page: u32,
     ) -> Result<Rows<M>> {
-        if !inputs.needs_row_check::<M, Site>() {
+        let Some(rule) = inputs.row_rule::<M, Site>() else {
             return self.rows(db, actor, query, page).await;
-        }
+        };
+        let base = M::fields(actor);
         let result = query
             .permitted_page(db, page, self.size, &self.username_joins(), |row| {
-                let fields = Self::access(actor, Some(row));
+                let fields = base.with_row(row, actor, rule);
                 inputs.permits(row, &fields).then_some(fields)
             })
             .await?;

@@ -1048,7 +1048,8 @@ impl<M: Model> Query<M> {
     ) -> Result<Page<(Joined<M>, A)>> {
         let (width, mut skip) = paging(number, size)?;
         let mut offset = 0i64;
-        let mut take = width.saturating_add(skip);
+        let mut remaining = width.saturating_add(skip);
+        let mut take = remaining;
         let mut items = Vec::new();
         let mut has_next = false;
         // Include any previous pages in the first window. When rows are
@@ -1077,9 +1078,20 @@ impl<M: Model> Query<M> {
             if has_next || count < take as u64 {
                 break;
             }
-            let first = offset == 0;
             offset = offset.checked_add(take).ok_or(Error::Invalid("page"))?;
-            take = if first { width } else { take.saturating_mul(2) };
+            // Use only the last window's yield to size the next one.
+            // A run of hidden rows must still grow the window even if
+            // earlier pages were full. Never infer visibility from the rate.
+            let prior = remaining;
+            remaining = width.saturating_add(skip) - items.len() as i64;
+            let admitted = prior - remaining;
+            let upper = take.saturating_mul(2);
+            take = if admitted == 0 {
+                upper
+            } else {
+                let estimate = (remaining as u128 * take as u128).div_ceil(admitted as u128);
+                estimate.clamp(width as u128, upper as u128) as i64
+            };
         }
         Ok(Page { items, has_next })
     }

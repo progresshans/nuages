@@ -152,16 +152,17 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     pub async fn count(mut self) -> Result<i64> {
         let selected = self.prepare().await?;
         let db = self.tx.connection_mut();
-        if !selected.inputs.needs_row_check::<M, Site>() {
+        let Some(rule) = selected.inputs.row_rule::<M, Site>() else {
             return selected.query.count(db).await;
-        }
+        };
         let actor = self.actor.as_deref();
+        let base = M::fields(actor);
         selected
             .query
             .permitted_count(db, |row| {
                 selected
                     .inputs
-                    .permits(row, &Resource::<M, Site>::access(actor, Some(row)))
+                    .permits(row, &base.with_row(row, actor, rule))
             })
             .await
     }
