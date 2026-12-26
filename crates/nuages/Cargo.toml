@@ -9,6 +9,7 @@ description = "Model-driven web applications in Rust"
 publish = false
 
 [features]
+csv = ["dep:csv"]
 cache = ["dep:hashlink"]
 redis = ["cache", "dep:redis", "dep:rustls"]
 files = ["dep:object_store", "axum/multipart"]
@@ -28,6 +29,7 @@ html = ["dep:minijinja", "dep:rustix"]
 images = ["dep:image", "dep:object_store", "axum/multipart"]
 
 [dependencies]
+csv = { version = "1.4", optional = true }
 hashlink = { version = "0.11.1", optional = true }
 redis = { version = "1.8.5", optional = true, default-features = false, features = ["tokio-rustls-comp", "connection-manager"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "aws_lc_rs", "tls12"] }

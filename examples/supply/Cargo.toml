@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-nuages = { workspace = true, features = ["sqlite", "html"] }
+nuages = { workspace = true, features = ["sqlite", "html", "csv"] }
 serde_json.workspace = true
 
 [dev-dependencies]

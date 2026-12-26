@@ -11,6 +11,8 @@ use std::{panic::AssertUnwindSafe, pin::Pin, sync::Arc};
 pub struct RequestInfo {
     method: Method,
     route: Option<Arc<str>>,
+    pattern: Option<Arc<str>>,
+    language: Option<&'static str>,
     id: Arc<str>,
 }
 
@@ -23,6 +25,17 @@ impl RequestInfo {
     /// automatically handled OPTIONS have no application handler.
     pub fn route_name(&self) -> Option<&str> {
         self.route.as_deref()
+    }
+
+    /// The registered path template, never the concrete URL or query.
+    pub fn route_pattern(&self) -> Option<&str> {
+        self.pattern.as_deref()
+    }
+
+    /// Available on completion of a matched route. Before admission the
+    /// request's language selection has not yet been processed.
+    pub fn language(&self) -> Option<&'static str> {
+        self.language
     }
 
     pub fn request_id(&self) -> &str {
@@ -77,13 +90,20 @@ pub(super) struct Chain<'a> {
 }
 
 impl<'a> Chain<'a> {
-    pub fn new(layers: &'a [Middleware], method: &Method, route: Option<&str>, id: &str) -> Self {
+    pub fn new(
+        layers: &'a [Middleware],
+        method: &Method,
+        route: Option<&super::Endpoint>,
+        id: &str,
+    ) -> Self {
         Self {
             layers,
             entered: 0,
             request: (!layers.is_empty()).then(|| RequestInfo {
                 method: method.clone(),
-                route: route.map(Arc::from),
+                route: route.map(|ep| Arc::from(ep.name.as_str())),
+                pattern: route.map(|ep| Arc::from(ep.path.as_str())),
+                language: None,
                 id: Arc::from(id),
             }),
         }
@@ -99,8 +119,9 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
-    pub fn finish(self, status: u16) {
-        if let Some(request) = &self.request {
+    pub fn finish(mut self, status: u16, language: Option<&'static str>) {
+        if let Some(request) = &mut self.request {
+            request.language = language;
             for layer in self.layers[..self.entered].iter().rev() {
                 if let Some(observe) = &layer.after
                     && std::panic::catch_unwind(AssertUnwindSafe(|| observe(request, status)))

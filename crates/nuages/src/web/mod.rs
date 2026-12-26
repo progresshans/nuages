@@ -45,6 +45,8 @@ pub(crate) enum Credential {
 /// Context handed to an application view. The raw SQL pool and request body
 /// are private. A view can only select one of the registered resources.
 pub struct Context {
+    endpoint: Arc<Endpoint>,
+    method: axum::http::Method,
     pub(crate) state: Arc<Runtime>,
     pub(crate) params: BTreeMap<String, String>,
     pub(crate) credential: Option<Credential>,
@@ -71,6 +73,17 @@ impl Context {
     }
     pub fn require_user(&self) -> Result<&Actor> {
         self.actor().ok_or(Error::LoginRequired)
+    }
+    /// The request's HTTP verb, including HEAD when routed to a GET view.
+    pub fn method(&self) -> &str {
+        self.method.as_str()
+    }
+    pub fn route_name(&self) -> &str {
+        &self.endpoint.name
+    }
+    /// Safe to use as a metric label. Values from the URL are not substituted.
+    pub fn route_pattern(&self) -> &str {
+        &self.endpoint.path
     }
     pub fn request_id(&self) -> &str {
         &self.id

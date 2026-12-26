@@ -226,11 +226,17 @@ pub fn app() -> App {
 
 ### 앱 미들웨어와 경로별 예산
 
-`App::middleware(Middleware::new(before).after(observe))`를 추가할 수 있다. [요청 처리기](../crates/nuages/src/web/dispatch.rs)가 Host를 확인한 뒤 등록 순서대로 `before(RequestInfo)`를 기다린다. 요청 ID, 메서드, 등록된 작업 이름을 제공한다. URL 원문·쿠키·본문은 전달하지 않는다. 메서드가 없거나 일치하지 않는 요청과 자동 OPTIONS는 작업 이름이 없다.
+`App::middleware(Middleware::new(before).after(observe))`를 추가할 수 있다. [요청 처리기](../crates/nuages/src/web/dispatch.rs)가 Host를 확인한 뒤 등록 순서대로 `before(RequestInfo)`를 기다린다. 요청 ID, 메서드, 등록된 작업 이름과 경로 패턴을 제공한다. `RequestInfo::route_pattern()`은 `/orders/{id}/`와 같은 등록 패턴을 돌려준다. 실제 경로 인자, URL 원문·쿠키·본문은 전달하지 않는다. `language()`는 진입 시와 일치하는 경로가 없을 때 `None`이며, 등록된 경로의 완료 시 응답에 선택한 언어를 알려 준다. 뷰에서는 `Context::method()`, `route_name()`, `route_pattern()`, `language()`, `request_id()`를 쓸 수 있다. 메서드가 없거나 일치하지 않는 요청과 자동 OPTIONS는 작업 이름이 없다.
 
 진입 중 오류를 반환하면 뒤의 미들웨어와 핸들러를 호출하지 않는다. 응답이 결정되면 진입한 미들웨어의 `observe(&RequestInfo, status)`를 역순으로 실행한다. 관찰자는 응답이나 커밋 결과를 바꾸지 않는다. unwind 빌드에서 처리기 패닉은 같은 요청 ID의 500 응답으로 바뀐다. [404·405·오류와 호출 순서](../crates/nuages/tests/storage/http_contract/middleware.rs)
 
 본문을 받는 앱 경로에는 `.body_limit(bytes)`와 `.read_timeout(duration)`으로 더 작은 한도를 지정할 수 있다. 앱의 전역 한도와 경로별 한도 중 작은 값이 적용된다. SQL과 외부 I/O는 각각의 [기한](DATABASES.md#서비스의-기한과-결과-스트리밍)을 사용한다.
+
+#### 입력을 공개하거나 다른 시스템과 연결할 때
+
+- `public()`은 읽기 경로에만 적용한다. 일반 브라우저의 변경 요청은 현재 세션과 출처·CSRF를 검사한다. 별도 로그인 없는 신청 화면을 추가한다면 제출 전용 세션, CSRF 발급과 확인, 입력 제한·중복 처리와 호출 한도를 함께 결정한다. 기존 폼을 공개 쓰기로 바꾸는 옵션은 제공하지 않는다.
+- 서버 간 웹훅은 브라우저의 세션 규칙을 재사용하기 어렵다. 공급자가 정의한 원문 검증, 시간·이벤트 식별자와 재전송 처리, 업무 저장과 수신 확인의 순서를 전용 엔드포인트에서 정한다. 현재의 JSON 라우트를 공급자 서명 검증기로 간주하지 않는다.
+- `rate_limit`은 인증된 경로와 계정을 기준으로 앱 프로세스마다 적용한다. 여러 인스턴스가 같은 한도를 공유해야 하면 게이트웨이 또는 공용 저장소에서 제한 키, 기간, 원자적 갱신과 장애 시 동작을 정한다. 미들웨어의 완료 콜백에서 저장 작업을 재실행하지 않는다.
 
 ### 본문 한도와 파일
 
@@ -241,6 +247,27 @@ pub fn app() -> App {
 - 대표 이미지의 수신은 Axum, 임시 보관은 tempfile, 변환은 image, 로컬 저장은 object_store를 우선 사용한다. 전체 본문을 메모리에 올리지 않고 원래 요청의 필드와 한도 정보를 유지한다. [구현 경계와 실패 처리](FILES.md)
 
 ## 3. 응답과 오류
+
+### 응답 헤더와 내려받기
+
+`Response::with_header(name, value)`는 `ETag`, `Last-Modified`, `Server-Timing`과 `X-App-*`를 설정한다. 쿠키, 캐시 정책, `Content-Type`, CORS·보안 헤더와 요청 ID는 기존 처리기가 관리한다. 앱이 공개해도 되는 값만 사용한다. `ETag`를 추가해도 조건부 요청 처리나 공유 캐시가 자동으로 켜지지 않는다.
+
+```rust
+let report = Route::download("reports.export", "/reports/", |ctx| async move {
+    let user = ctx.require_user()?;
+    if !user.can("reports.export") {
+        return Err(Error::Forbidden);
+    }
+    let chunks = futures_util::stream::iter([Ok(b"report\n".to_vec())]);
+    Response::stream_attachment("report.txt", chunks)?
+        .with_header("X-App-Report", "summary")
+});
+```
+
+- `Route::download`는 `application/octet-stream` 응답과 파일 이름을 요구한다. `Response::stream_attachment`는 `Stream<Item = nuages::Result<Vec<u8>>>`을 받아 클라이언트가 읽는 속도에 맞춰 전달한다. 예제의 스트림 생성에는 앱의 `futures-util` 의존성을 사용한다. 이름은 경로 없이 영숫자, 밑줄, 하이픈과 영숫자 확장자로 구성한다. 기존 JSON 첨부 파일과 같은 255바이트 파일명 한도를 적용한다.
+- 인증과 데이터 선택은 응답을 반환하기 전에 마친다. 이미 전송을 시작한 후 스트림이 실패하면 본문을 중단한다. 성공 상태가 오류 상태로 바뀌거나 저장이 다시 실행되지 않는다. `HEAD`는 동일한 진입 조건을 검사하고 본문을 소비하지 않는다. 미들웨어의 완료 상태는 **응답 결정**을 나타내며 파일 전체 전달을 보장하지 않는다.
+- `csv` 기능을 선택하면 `Route::csv`와 `Response::csv_attachment("items.csv", ["id", "name"], rows)`를 사용할 수 있다. UTF-8 `text/csv`이며 첫 행과 행별 열 개수를 배열 크기로 맞춘다. [CSV 인코더](https://docs.rs/csv/1.4.0/csv/struct.WriterBuilder.html)가 따옴표와 줄바꿈을 처리한다. 셀의 원문을 유지하므로 스프레드시트에서 열 파일의 사용자 입력은 [소비 프로그램의 해석](https://owasp.org/www-community/attacks/CSV_Injection)에 맞게 앱이 처리한다.
+- [Supply 재고 현황](../examples/supply/src/inventory.rs)은 허용한 관리자 열에서 부족한 상품의 한 페이지만 읽는다. 같은 페이지의 원문 JSON과 직원용 CSV를 별도 링크로 제공한다. 다운로드 중에는 조회용 트랜잭션을 유지하지 않는다. [헤더·스트림·오류 검사](../crates/nuages/tests/storage/http_contract/middleware.rs)
 
 게시글 목록에서 독자가 볼 수 있는 응답 예다. 작성자와 게시글 ID는 문자열이고 `version`은 낙관적 잠금에 쓰는 정수다. 조건부 공개 필드는 호출자가 읽을 수 있을 때만 등장한다.
 
