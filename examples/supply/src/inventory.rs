@@ -162,13 +162,10 @@ pub(super) fn stock() -> Resource<Product> {
             Response::json_attachment("restock.json", stock_page(&view).await?)
         })
         .admin_page("low-csv", "재고 부족 CSV", |view| async move {
-            let mut page = stock_page(&view).await?;
-            let serde_json::Value::Array(items) = page["items"].take() else {
-                return Err(Error::Internal);
-            };
+            let stock = stock_page(&view).await?;
             // Stream only the projected page. A slow reader does not keep
             // the membership check or its database snapshot open.
-            let rows = items.into_iter().map(|item| {
+            let rows = stock.items.into_iter().map(|item| {
                 ["id", "sku", "name", "on_hand", "reorder_at"]
                     .map(|field| spreadsheet_text(item[field].as_str().unwrap_or_default()))
             });
@@ -177,11 +174,11 @@ pub(super) fn stock() -> Resource<Product> {
                 ["상품 ID", "품번", "상품명", "현재 수량", "발주 기준 수량"],
                 rows,
             )?
-            .with_header("X-App-Page", &view.page()?.to_string())
+            .with_header("X-App-Page", &stock.page.to_string())
         })
 }
 
-async fn stock_page(view: &ListView<Product>) -> Result<serde_json::Value> {
+async fn stock_page(view: &ListView<Product>) -> Result<Page<serde_json::Value>> {
     view.objects().filter(low_stock()).page(view.page()?).await
 }
 
