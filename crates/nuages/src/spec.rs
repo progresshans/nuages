@@ -417,7 +417,7 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
     object
 }
 
-fn page(fields: &Fields) -> Value {
+pub(crate) fn page(fields: &Fields) -> Value {
     json!({
         "type":"object","additionalProperties":false,"required":["items","page","has_next"],
         "properties":{

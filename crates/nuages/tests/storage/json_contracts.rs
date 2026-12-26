@@ -26,6 +26,8 @@ impl Policy for Entry {
     }
 }
 
+schema!(Title for Entry, fields(id, title), read_only);
+
 #[derive(Deserialize)]
 struct Message {
     title: String,
@@ -45,6 +47,18 @@ fn app() -> App {
     App::new("Contract")
         .accounts(Accounts::username())
         .mount(Resource::<Entry>::new().api("/items/"))
+        .mount(Resource::<Entry>::new()
+            .name("catalog.titles")
+            .schema::<Title>()
+            .view(Route::list("bad_page", "/bad-page/", |view: ListView<Entry>| async move {
+                view.json(json!({"items":[], "page":1}))
+            }).public())
+            .view(Route::list("bad_row", "/bad-row/", |view: ListView<Entry>| async move {
+                view.json(Page {
+                    items: vec![json!({"id":"1", "note":"internal text"})],
+                    page:1, has_next:false,
+                })
+            }).public()))
         .route(Route::post("save", "/manual/", title, title, echo))
         .route(Route::patch("edit", "/manual/", title, title, echo))
         .route(Route::post(
@@ -113,7 +127,7 @@ async fn all_json_paths_apply_their_published_input_and_response() -> Result<()>
     project.migration_command("apply").await?;
     let app = project.start().await?;
     let mut client = app.client();
-    for path in ["/bad/", "/bad-content/"] {
+    for path in ["/bad/", "/bad-content/", "/bad-page/", "/bad-row/"] {
         let response = client.get(path).await?.expect_status(500);
         assert_eq!(response.json()?["code"], "internal");
         assert!(!response.text()?.contains("internal text"));
