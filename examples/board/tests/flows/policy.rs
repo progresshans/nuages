@@ -76,6 +76,7 @@ async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<(
     let item = draft(&mut writer, "100%_완료").await?;
     let id = item["id"].as_str().unwrap();
     let url = format!("/api/articles/{id}/");
+    let card_url = format!("/api/cards/{id}/");
     let publish = format!("{url}publish/");
     #[cfg(feature = "html")]
     for client in [&mut reviewer, &mut other] {
@@ -113,6 +114,7 @@ async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<(
         .expect_status(422);
     assert_eq!(writer.get(&url).await?.json()?, item);
     assert_eq!(writer.get("/api/cards/").await?.json()?["items"], json!([]));
+    writer.get(&card_url).await?.expect_status(404);
     assert_eq!(
         writer.get("/api/mine/").await?.json()?["items"],
         json!([item])
@@ -157,6 +159,29 @@ async fn actor_scope_redaction_and_atomic_fields_hold_across_views() -> Result<(
         cards["items"],
         json!([{"id":id,"title":"100%_완료","author":public["author"]}])
     );
+    assert_eq!(
+        guest.get(&card_url).await?.expect_status(200).json()?,
+        cards["items"][0]
+    );
+    let mut tx = f.app.transaction().await?;
+    let report = tx
+        .resource::<board_app::Article>("board.cards")?
+        .filter(board_app::Article::TITLE.contains("100%_"));
+    assert_eq!(report.page(1).await?, cards);
+    assert_eq!(
+        tx.resource::<board_app::Article>("board.cards")?
+            .get(id.parse()?)
+            .await?,
+        cards["items"][0]
+    );
+    assert!(matches!(
+        tx.resource::<board_app::Article>("board.cards")?
+            .filter(board_app::Article::CONTENT.contains("draft"))
+            .page(1)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    tx.rollback().await?;
     guest
         .post_json("/api/cards/", json!({}))
         .await?

@@ -376,6 +376,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut handles = Vec::new();
     let mut columns = Vec::new();
     let mut read = Vec::new();
+    let mut readers = Vec::new();
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
@@ -555,6 +556,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         read.push(quote! {
             #ident: #store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?
         });
+        readers.push(quote!(#rt::read_column::<#ty>));
         values.push(quote!(#key => #store::json(&self.#ident)));
         revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
     }
@@ -596,6 +598,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const NAME: &'static str = #name;
             const RUST_NAME: &'static str = stringify!(#model);
             const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
+            const COLUMN_READERS: &'static [#rt::ColumnReader] = &[#(#readers),*];
             const AUDIT_REQUIRED: bool = #audit;
             const READ_ALL: bool = #read_all;
             const SCOPE: Option<&'static str> = #scope;

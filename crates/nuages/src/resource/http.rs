@@ -3,7 +3,10 @@ use std::{collections::BTreeSet, sync::Arc};
 use axum::http::Method;
 use serde_json::{Value, json};
 
-use super::{Action, Policy, Resource, actions::Batch, command::Mutation, organization::Read};
+use super::{
+    Action, Policy, Resource, actions::Batch, command::Mutation, listing::Inputs,
+    organization::Read,
+};
 use crate::{
     Error, Result,
     app::Registry,
@@ -722,10 +725,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         };
         let mut read = Read::open(ctx, member).await?;
         let db = read.connection();
-        let row = self.one(db, ctx.actor(), id).await?;
         if !ctx.form {
-            return ctx.json(row.project(self));
+            let actor = ctx.actor();
+            let value = self
+                .projected_get(db, actor, &self.query(actor)?, &Inputs::default(), id, None)
+                .await?;
+            return ctx.json(value);
         }
+        let row = self.one(db, ctx.actor(), id).await?;
         let mut layout = self.layout(ctx)?;
         self.show(ctx, db, &row, false).await?.detail(&mut layout);
         #[cfg(feature = "files")]
@@ -752,10 +759,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let mut read = Read::open(ctx, snapshot).await?;
         let db = read.connection();
-        let rows = self.listed(db, ctx.actor(), &query, &inputs, page).await?;
         if !ctx.form {
-            return ctx.json(rows.project(self, None));
+            let value = self
+                .projected_page(db, ctx.actor(), &query, &inputs, page, None)
+                .await?;
+            return ctx.json(value);
         }
+        let rows = self.listed(db, ctx.actor(), &query, &inputs, page).await?;
         let mut layout = self.layout(ctx)?;
         #[cfg(feature = "images")]
         let covers = if self.has_cover() {

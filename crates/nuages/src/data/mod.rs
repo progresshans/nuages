@@ -23,12 +23,12 @@ pub use migration::{Backfill, BackfillPlan, BackfillStatus, BackfillStep, Migrat
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use nuages_derive::{Model, schema};
-pub(crate) use query::scalar;
 pub use query::{
     Annotations, Assignment, Column, Compare, Correlated, CursorKey, CursorPage, Filter, Grouped,
     Having, Measure, Measures, Order, Ordered, Page, Projection, Query, Ranked, Ranking, Selection,
     Summable, ValueExpr, Window,
 };
+pub(crate) use query::{ReadColumns, SelectedRow, scalar};
 pub use transaction::Transaction;
 pub use types::{Change, Key, Ref, Revision};
 
@@ -36,6 +36,14 @@ pub use types::{Change, Key, Ref, Revision};
 pub use serde_json::Value as Json;
 #[doc(hidden)]
 pub use types::{Row, Store};
+
+#[doc(hidden)]
+pub type ColumnReader = fn(&Row, &str) -> Result<Json>;
+
+#[doc(hidden)]
+pub fn read_column<T: Store>(row: &Row, column: &str) -> Result<Json> {
+    Ok(T::read(row, column)?.json())
+}
 
 use serde::{Deserialize, Serialize};
 
@@ -238,6 +246,10 @@ pub trait Model: Entity + Sized {
     /// Rust identifier for generated declarations, independent of the storage label.
     const RUST_NAME: &'static str = Self::NAME;
     const FIELDS: &'static [Field];
+    /// One decoder per field in declaration order. Hand-written models
+    /// without these codecs keep their complete-row decoding path.
+    #[doc(hidden)]
+    const COLUMN_READERS: &'static [ColumnReader] = &[];
     const AUDIT_REQUIRED: bool;
     /// Opt into a dynamic read selection. Never enables resource mutations.
     const READ_ALL: bool = false;

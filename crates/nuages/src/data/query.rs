@@ -11,6 +11,8 @@ mod aggregate;
 pub use aggregate::{Grouped, Having, Measure, Measures, Summable};
 mod relations;
 pub use relations::{Projection, Selection};
+mod columns;
+pub(crate) use columns::{ReadColumns, SelectedRow};
 
 use std::{
     any::TypeId,
@@ -898,10 +900,20 @@ impl<M: Model> Query<M> {
         id: Option<M::Id>,
         limit: Option<(i64, i64)>,
     ) -> Result<Sql> {
+        self.select_rows(dialect, M::FIELDS.iter(), joins, id, limit)
+    }
+
+    fn select_rows(
+        &self,
+        dialect: Dialect,
+        fields: impl Iterator<Item = &'static Field>,
+        joins: &[(&Field, &str)],
+        id: Option<M::Id>,
+        limit: Option<(i64, i64)>,
+    ) -> Result<Sql> {
         let mut sql = db::query("SELECT ");
         sql.push(
-            M::FIELDS
-                .iter()
+            fields
                 .map(|f| format!("q0.{}", ident(f.column)))
                 .collect::<Vec<_>>()
                 .join(","),
@@ -1204,11 +1216,19 @@ impl<M: Model> Query<M> {
 
 fn decode_join<M: Model>(row: &Row, joins: &[(&Field, &str)]) -> Result<Joined<M>> {
     let model = M::decode(row)?;
+    Ok((model, decode_relations(row, M::FIELDS.len(), joins)?))
+}
+
+fn decode_relations(
+    row: &Row,
+    width: usize,
+    joins: &[(&Field, &str)],
+) -> Result<BTreeMap<&'static str, String>> {
     let mut values = BTreeMap::new();
     for (offset, &(field, projection)) in joins.iter().enumerate() {
-        let index = M::FIELDS.len() + offset;
+        let index = width + offset;
         if field.nullable && row.0.is_null(index)? {
-            if !model.value(field).is_null() {
+            if !row.0.is_null(field.column)? {
                 return Err(Error::Storage);
             }
             continue;
@@ -1227,5 +1247,5 @@ fn decode_join<M: Model>(row: &Row, joins: &[(&Field, &str)]) -> Result<Joined<M
             return Err(Error::Invalid("duplicate relation"));
         }
     }
-    Ok((model, values))
+    Ok(values)
 }

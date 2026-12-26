@@ -7,7 +7,7 @@ use super::{FieldAccess, ListView, Policy, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Field, Filter, Query, RecordKey},
+    data::{Field, Filter, Query, ReadColumns, RecordKey, SelectedRow},
     web::Context,
 };
 
@@ -49,10 +49,7 @@ impl<M> Visible<M> {
     {
         let mut out = json!({});
         for field in M::FIELDS {
-            if !resource.readable(field)
-                || !self.access.permits(field)
-                || columns.is_some_and(|allowed| !allowed.contains(&field))
-            {
+            if !resource.projects(field, &self.access, columns) {
                 continue;
             }
             if resource.is_nested(field) {
@@ -69,19 +66,8 @@ impl<M> Visible<M> {
                 }
                 continue;
             }
-            let value = self.row.value(field);
-            if field.related.is_empty() || value.is_null() {
-                out[resource.rules.name(field)] = value;
-                continue;
-            }
-            let mut relation = json!({});
-            if field.related.contains(&"id") {
-                relation["id"] = value;
-            }
-            if field.related.contains(&"username") {
-                relation["username"] = json!(self.usernames.get(field.name));
-            }
-            out[resource.rules.name(field)] = relation;
+            out[resource.rules.name(field)] =
+                display_value(field, self.row.value(field), &self.usernames);
         }
         // Admin::column names actual fields only. A computed value does not
         // implicitly become an admin column, even if all its inputs appear.
@@ -90,6 +76,20 @@ impl<M> Visible<M> {
         }
         out
     }
+}
+
+fn display_value(field: &Field, value: Value, usernames: &BTreeMap<&'static str, String>) -> Value {
+    if field.related.is_empty() || value.is_null() {
+        return value;
+    }
+    let mut relation = json!({});
+    if field.related.contains(&"id") {
+        relation["id"] = value;
+    }
+    if field.related.contains(&"username") {
+        relation["username"] = json!(usernames.get(field.name));
+    }
+    relation
 }
 
 pub(super) struct Rows<M> {
@@ -112,11 +112,93 @@ impl<M> Rows<M> {
             .iter()
             .map(|item| item.select(resource, columns))
             .collect();
-        json!({"items":items,"has_next":self.has_next,"page":self.page})
+        page_value(items, self.has_next, self.page)
     }
 }
 
+fn page_value(items: Vec<Value>, has_next: bool, page: u32) -> Value {
+    let mut response = json!({"has_next":has_next,"page":page});
+    response["items"] = Value::Array(items);
+    response
+}
+
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    fn projects(&self, field: &Field, fields: &FieldAccess<M>, columns: Option<&[&Field]>) -> bool {
+        self.readable(field)
+            && fields.permits(field)
+            && columns.is_none_or(|allowed| allowed.contains(&field))
+    }
+
+    // A row callback can use *any* column. Pickers and nested references
+    // need their own visibility checks before the response can be composed.
+    pub(super) fn read_columns(
+        &self,
+        actor: Option<&Actor>,
+        columns: Option<&[&Field]>,
+    ) -> Option<ReadColumns<M>> {
+        if !self.read_only
+            || M::ROW_ACCESS.is_some()
+            || !self.nested.is_empty()
+            || !self.pickers().is_empty()
+        {
+            return None;
+        }
+        let access = M::fields(actor);
+        ReadColumns::new(|field| self.projects(field, &access, columns))
+    }
+
+    pub(super) fn selected_value(&self, item: SelectedRow<M>, columns: Option<&[&Field]>) -> Value {
+        let mut out = json!({});
+        for (field, value) in item.fields {
+            out[self.rules.name(field)] = display_value(field, value, &item.usernames);
+        }
+        if columns.is_none() {
+            self.rules.compute(&mut out);
+        }
+        out
+    }
+
+    pub(super) async fn projected_get(
+        &self,
+        conn: &mut Conn,
+        actor: Option<&Actor>,
+        query: &Query<M>,
+        inputs: &Inputs<'_>,
+        id: M::Id,
+        columns: Option<&[&Field]>,
+    ) -> Result<Value> {
+        if let Some(selection) = self.read_columns(actor, columns) {
+            return Ok(self.selected_value(selection.get(conn, query, id).await?, columns));
+        }
+        let item = self.one_matching(conn, actor, query, id).await?;
+        if inputs.needs_row_check::<M, Site>() && !inputs.permits(&item.row, &item.access) {
+            return Err(Error::NotFound);
+        }
+        Ok(item.select(self, columns))
+    }
+
+    pub(super) async fn projected_page(
+        &self,
+        conn: &mut Conn,
+        actor: Option<&Actor>,
+        query: &Query<M>,
+        inputs: &Inputs<'_>,
+        page: u32,
+        columns: Option<&[&Field]>,
+    ) -> Result<Value> {
+        if let Some(selection) = self.read_columns(actor, columns) {
+            let rows = selection.page(conn, query, page, self.size).await?;
+            let items = rows
+                .items
+                .into_iter()
+                .map(|row| self.selected_value(row, columns))
+                .collect();
+            return Ok(page_value(items, rows.has_next, page));
+        }
+        let rows = self.listed(conn, actor, query, inputs, page).await?;
+        Ok(rows.project(self, columns))
+    }
+
     // The public account key is already stored on the model. Only join
     // the username columns the selected read schema actually requests.
     fn username_joins(&self) -> Vec<(&'static Field, &'static str)> {
@@ -278,11 +360,21 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
             std::collections::hash_map::Entry::Occupied(hit) => hit.into_mut(),
             std::collections::hash_map::Entry::Vacant(miss) => {
                 let resource = &self.resource;
-                let row = read_on(&self.ctx, self.member.as_deref(), async |db| {
-                    resource.one(db, actor, id).await
+                let columns = self.admin_columns.as_deref();
+                let item = read_on(&self.ctx, self.member.as_deref(), async |db| {
+                    resource
+                        .projected_get(
+                            db,
+                            actor,
+                            &resource.query(actor)?,
+                            &Inputs::default(),
+                            id,
+                            columns,
+                        )
+                        .await
                 })
                 .await?;
-                miss.insert(row.select(&self.resource, self.admin_columns.as_deref()))
+                miss.insert(item)
             }
         };
         Ok(result)
@@ -305,11 +397,19 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         let view = self.view;
         let actor = view.actor();
         let query = view.resource.query(actor)?.filter(self.extra);
-        let response = read_on(view, view.member.as_deref(), async |db| {
-            view.resource.rows(db, actor, &query, page).await
+        read_on(view, view.member.as_deref(), async |db| {
+            view.resource
+                .projected_page(
+                    db,
+                    actor,
+                    &query,
+                    &Inputs::default(),
+                    page,
+                    view.admin_columns.as_deref(),
+                )
+                .await
         })
-        .await?;
-        Ok(response.project(&view.resource, view.admin_columns.as_deref()))
+        .await
     }
 
     pub async fn count(self) -> Result<i64> {
