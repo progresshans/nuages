@@ -179,9 +179,29 @@ let talks = Resource::<Talk>::new()
         .narrow(|_| Speaker::LISTED.eq(true)));
 ```
 
-발표자가 보이면 `"speaker": {"name": "Jo"}`를 반환한다. 외래키가 없거나 자식의 행·필드 정책으로 공개할 내용이 없으면 `null`로 응답한다. 부모 정책에서 `speaker`를 숨기면 그 항목 자체를 생략한다. 자식에게 독립 URL이나 쓰기 권한이 생기지 않는다. 쓰기가 가능한 부모에서는 중첩하는 관계를 읽기 전용으로 선언한다.
+발표자가 보이면 `"speaker": {"name": "Jo"}`를 반환한다. 외래키가 없거나 자식의 행·필드 정책으로 공개할 내용이 없으면 `null`로 응답한다. 부모 정책에서 `speaker`를 숨기면 그 항목 자체를 생략한다. 자식에게 독립 URL이나 쓰기 권한이 생기지 않는다. 발표자 연결을 편집할 수 없도록 이 예제에서는 `speaker(read_only)`를 선택했다.
 
 다음 단계가 필요하면 자식에 다시 `.nested(...)`를 등록한다. [읽기 구현](../crates/nuages/src/resource/nested.rs)은 각 단계의 키를 모아 같은 연결에서 DB 인자 한도에 맞춰 조회한다. 자동 HTML과 관리자, JSON, 사용자 지정 목록과 OpenAPI가 같은 공개 선언을 쓴다. 관계를 함께 변경하는 업무에는 별도 명령이 필요하다.
+
+### 관계 키를 입력하고 중첩 객체로 읽기
+
+기존 상품을 주문에 연결하려면 주문 모델의 `#[schema(fields(id, product, quantity))]`에서 `product: Ref<Product>`를 쓰기 가능하게 둔다. 상품 모델에서는 `id`와 `title`을 공개한다. 주문 응답에 상품명만 표시하는 경우는 다음과 같다.
+
+```rust
+schema!(ProductCard for Product, fields(title), read_only);
+
+let orders = Resource::<Order>::new()
+    .api("/api/orders/")
+    .nested(Order::PRODUCT, Resource::<Product>::new().schema::<ProductCard>());
+```
+
+`{"product_id":"7","quantity":"2"}`로 기존 상품을 연결하면 응답의 `product`는 `{"title":"Coffee"}`다. 정수와 UUID 키 모두 JSON 문자열로 전송한다. 등록 때만 키를 받으려면 `product(create_only)`를 사용한다. 중첩 객체 자체를 입력하거나 자식의 열을 바꾸는 작업은 허용하지 않는다.
+
+- **이름** · 쓰기 가능한 중첩 참조의 기본 입력 이름은 `<필드명>_id`다. `Schema::new().field(Order::PRODUCT, FieldOptions::new().relation_key("sku_id").alias("item"))`을 `.with_schema(...)`로 적용하면 입력은 `sku_id`, 출력은 `item`이다. HTML과 API, 입력 오류, OpenAPI가 같은 이름을 쓴다. 중첩하지 않은 참조의 기존 이름은 유지한다.
+- **권한** · 부모가 쓸 수 있는 키만 받는다. 저장 트랜잭션에서 대상의 조회 조건과 조직 범위를 적용해 행을 잠그고 대상 ID와 선택된 필드의 가시성을 확인한다. 대상이 없거나 접근할 수 없으면 키 필드에 같은 `invalid_value` 오류가 생긴다. 기존 연결을 읽을 때도 항상 현재 권한으로 다시 조회한다.
+- **수정** · JSON PATCH에서 키를 생략하면 기존 연결을 유지하고 선택 관계에 `null`을 보내면 연결을 해제한다. 일반 HTML 편집 폼은 기존 키를 채우지 않으며 빈 입력으로 기존 값을 유지한다. `required_on_update`이면 새 입력이 필요하다. 같은 참조에 관리자 선택기와 중첩 응답을 동시에 등록하지 않는다.
+
+[실행 예제](../crates/nuages/tests/storage/admin_relation/assignments.rs)는 필수 행사와 선택 행사, 다른 조직의 행사 및 공개가 중단된 연결을 함께 다룬다. 입력과 응답 구분은 기존 외래키의 저장 표현이나 이력을 바꾸지 않는다.
 
 ### 신청자와 검토자를 함께 보여 주기
 

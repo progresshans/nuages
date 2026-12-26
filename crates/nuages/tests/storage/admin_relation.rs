@@ -2,6 +2,8 @@
 use nuages::{Client, prelude::*};
 use serde_json::{Value, json};
 
+mod assignments;
+
 #[derive(Model)]
 #[model(name = "choice.Office", table = "choice_office")]
 struct Office {
@@ -135,6 +137,7 @@ fn app() -> App {
     App::new("Office")
         .accounts(Accounts::username())
         .mount(events)
+        .mount(assignments::resource())
         .mount(proposals().admin(desk))
 }
 
@@ -156,6 +159,7 @@ fn selectors_require_an_explicit_unambiguous_target() -> Result<()> {
         )),
         proposals().admin(pick().relation(Proposal::EVENT, choices(), Event::TITLE)),
         proposals().admin(pick()).order_by(Proposal::EVENT.asc()),
+        proposals().admin(pick()).nested(Proposal::EVENT, choices()),
     ] {
         let site = App::new("Office").accounts(Accounts::username()).mount(bad);
         assert!(matches!(site.project(dir.path()), Err(Error::Schema(_))));
@@ -288,6 +292,14 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
         .expect_status(200);
     assert!(filtered.text()?.contains(&bravo) && !filtered.text()?.contains(&alpha));
     let absent = UuidKey::<()>::new_v4()?.to_string();
+    let assigned = assignments::exercise(
+        &mut c,
+        a,
+        &alpha,
+        &bravo,
+        [&foreign, &unlisted, &inactive, &no_name, &no_key, &absent],
+    )
+    .await?;
     for forbidden in [&foreign, &unlisted, &inactive, &no_name, &no_key, &absent] {
         assert!(!html.contains(forbidden) && !next.contains(forbidden));
         let rejection = c
@@ -346,6 +358,7 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
     c.patch_json(&event_url, json!({"version":1,"listed":false}))
         .await?
         .expect_status(200);
+    assignments::revoked(&mut c, a, &assigned, &bravo).await?;
     let forged = [
         ("version", "1"),
         ("title", "Forged"),

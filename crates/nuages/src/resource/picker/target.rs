@@ -2,7 +2,7 @@
 use super::{
     Actor, Column, Conn, Error, Field, ObjectId, Policy, RecordKey, Registry, Resource, Result,
 };
-use crate::data::{Filter, Kind, Order, Page, Query};
+use crate::data::{Filter, Kind, Order, Page};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -54,11 +54,6 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
         }
     }
 
-    fn query(&self, actor: Option<&Actor>) -> Result<Query<T>> {
-        Query::new(self.resource.visibility(actor))
-            .for_organization(actor.and_then(Actor::selected_organization))
-    }
-
     async fn find(
         &self,
         db: &mut Conn,
@@ -69,20 +64,11 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
         if !self.visible(Some(actor), None) {
             return Ok(None);
         }
-        let Ok(key) = T::Id::from_object_id(id) else {
-            return Ok(None);
-        };
-        let query = self.query(Some(actor))?;
-        let found = if lock {
-            query.get_for_update(db, key).await
-        } else {
-            query.get(db, key).await
-        };
-        match found {
-            Ok(row) => Ok(self.caption(Some(actor), &row)),
-            Err(Error::NotFound) => Ok(None),
-            Err(e) => Err(e),
-        }
+        Ok(self
+            .resource
+            .find_target(db, actor, id, lock)
+            .await?
+            .and_then(|row| self.caption(Some(actor), &row)))
     }
 }
 
@@ -116,7 +102,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
             if !self.visible(actor, None) {
                 return Ok(labels);
             }
-            let query = self.query(actor)?;
+            let query = self.resource.target_query(actor)?;
             let width = query.page_key_capacity(db.dialect())?;
             let key = Column::<T, T::Id>::__new(T::field("id")?);
             let keys = ids
@@ -151,7 +137,8 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 });
             }
             let mut query = self
-                .query(Some(actor))?
+                .resource
+                .target_query(Some(actor))?
                 .order_by(Order::new(self.label, false)?);
             if !term.is_empty() {
                 query = query.filter(Filter::contains(self.label, term)?);

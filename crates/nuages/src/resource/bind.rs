@@ -194,7 +194,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 if !create && f.kind == Kind::Revision {
                     key == if form { "version" } else { f.name }
                 } else {
-                    let name = self.rules.name(f);
+                    let name = self.input_name(f);
                     name == blank.or(search).unwrap_or(key)
                         && accepts(f)
                         && (search.is_none() || self.has_picker(f))
@@ -228,8 +228,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 continue;
             }
-            let name = self.rules.name(f);
-            let field = options.descriptor(f, false);
+            let name = self.input_name(f);
+            let nested = self.is_nested(f);
+            let field = options.descriptor(f, false, nested);
             let submitted = input.get(name);
             // A revoked choice cannot be re-emitted as a key. Keep the
             // relation by omission, distinct from explicitly clearing it.
@@ -281,7 +282,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             };
             match decoded {
                 Ok(v) => {
-                    if extra.is_some() || self.writers.custom(create) || picker {
+                    if extra.is_some() || self.writers.custom(create) || picker || nested {
                         normalized.0.insert(name.into(), v.clone());
                     }
                     // Only original model fields are assignable. Options never
@@ -325,8 +326,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .filter(|f| mask.permits_input(f, create) && self.rules.options(f).writable(f, create))
             .map(|model| {
                 let options = self.rules.options(model);
-                let name = self.rules.name(model);
-                let f = &options.descriptor(model, false);
+                let name = self.input_name(model);
+                let f = &options.descriptor(model, false, self.is_nested(model));
                 let confirmed = self.rules.inputs(create).is_some_and(|form| form.confirms(name));
                 let hidden_edit = !create && !f.readable;
                 let required = confirmed || if hidden_edit {

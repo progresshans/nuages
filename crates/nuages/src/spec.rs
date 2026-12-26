@@ -315,8 +315,13 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
     let mut changes = Vec::new();
     for source in fields.iter() {
         let options = fields.rules.options(source);
-        let name = fields.rules.name(source);
-        let f = &options.descriptor(source, shape == Shape::Read);
+        let nested = fields.nested.get(source.name);
+        let name = if shape == Shape::Read {
+            fields.rules.name(source)
+        } else {
+            fields.rules.input_name(source, nested.is_some())
+        };
+        let f = &options.descriptor(source, shape == Shape::Read, nested.is_some());
         let token = f.kind == Kind::Revision;
         let include = match shape {
             Shape::Read => f.readable,
@@ -327,10 +332,7 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
         if !include {
             continue;
         }
-        let mut schema = if let Some(child) = fields.nested.get(f.name) {
-            if shape != Shape::Read {
-                continue;
-            }
+        let mut schema = if let Some(child) = nested.filter(|_| shape == Shape::Read) {
             let mut projected = record(child, Shape::Read);
             // A required FK can still point at a row hidden by policy.
             projected["type"] = json!(["object", "null"]);

@@ -39,7 +39,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
 
     fn controls(&self, actor: &Actor, row: Option<&M>) -> Vec<Value> {
         let mut controls = self.resource.form_fields(actor, row);
-        let parent = self.resource.rules.name(self.via);
+        let parent = self.resource.input_name(self.via);
         controls.retain(|f| f["name"] != parent);
         controls
     }
@@ -207,7 +207,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         if !r.manages(Some(&actor)) {
             return Err(Error::Forbidden.into());
         }
-        let parent_field = r.rules.name(self.via);
+        let parent_field = r.input_name(self.via);
         let mut ordered = vec![];
         let mut seen = BTreeSet::new();
         self.slots(&submitted, self.can_add(&actor))?;
