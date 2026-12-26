@@ -14,7 +14,7 @@ pub use relations::{Projection, Selection};
 
 use std::{
     any::TypeId,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     marker::PhantomData,
     sync::Arc,
 };
@@ -36,6 +36,7 @@ use comparison::Operand;
 pub use comparison::{Compare, Ordered};
 
 type Marker<M> = PhantomData<fn() -> M>;
+type Joined<M> = (M, BTreeMap<&'static str, String>);
 
 pub struct Column<M, T>(&'static Field, Marker<(M, T)>);
 impl<M, T> Copy for Column<M, T> {}
@@ -867,7 +868,7 @@ impl<M: Model> Query<M> {
     pub(super) fn rows(
         &self,
         dialect: Dialect,
-        join: Option<(&Field, &str)>,
+        joins: &[(&Field, &str)],
         id: Option<M::Id>,
         limit: Option<(i64, i64)>,
     ) -> Result<Sql> {
@@ -879,29 +880,32 @@ impl<M: Model> Query<M> {
                 .collect::<Vec<_>>()
                 .join(","),
         );
-        if let Some((field, projection)) = join {
+        for (index, &(field, projection)) in joins.iter().enumerate() {
             let field = registered::<M>(field)?;
             if !field.kind.is_ref()
-                || field.nullable
                 || !field.related.contains(&projection)
                 || !field.target_columns.contains(&projection)
             {
                 return Err(Error::Invalid("projection"));
             }
-            // Decode the extra cell by position. The alias cannot collide
-            // with a model column during lookup by name.
-            sql.push(", rel.")
+            // Projection slots are positional. Distinct aliases also keep
+            // lookup by a model column name unambiguous on every driver.
+            sql.push(format!(", rel{index}."))
                 .push(ident(projection))
-                .push(r#" AS "$relation""#);
+                .push(format!(r#" AS "$relation{index}""#));
         }
         sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
-        if let Some((field, _)) = join {
+        for (index, &(field, _)) in joins.iter().enumerate() {
             let target = field.target.ok_or(Error::Invalid("relation"))?;
-            sql.push(" JOIN ")
-                .push(ident(target))
-                .push(" AS rel ON q0.")
-                .push(ident(field.column))
-                .push(" = rel.id");
+            sql.push(if field.nullable {
+                " LEFT JOIN "
+            } else {
+                " JOIN "
+            })
+            .push(ident(target))
+            .push(format!(" AS rel{index} ON q0."))
+            .push(ident(field.column))
+            .push(format!(" = rel{index}.id"));
         }
         self.predicates(&mut sql, dialect)?;
         if let Some(id) = id {
@@ -920,14 +924,14 @@ impl<M: Model> Query<M> {
     }
 
     pub(crate) async fn get(&self, conn: &mut Conn, id: M::Id) -> Result<M> {
-        let sql = self.rows(conn.dialect(), None, Some(id), None)?;
+        let sql = self.rows(conn.dialect(), &[], Some(id), None)?;
         M::decode(&Row(sql.fetch_one(conn).await?))
     }
 
     /// Lock a scoped row before checking the policy for a write. SQLite's
     /// equivalent protection is its transaction-wide write reservation.
     pub(crate) async fn get_for_update(&self, conn: &mut Conn, id: M::Id) -> Result<M> {
-        let mut sql = self.rows(conn.dialect(), None, Some(id), None)?;
+        let mut sql = self.rows(conn.dialect(), &[], Some(id), None)?;
         sql.push(conn.dialect().for_update());
         M::decode(&Row(sql.fetch_one(conn).await?))
     }
@@ -936,11 +940,10 @@ impl<M: Model> Query<M> {
         &self,
         conn: &mut Conn,
         id: M::Id,
-        relation: &Field,
-        projection: &str,
-    ) -> Result<(M, String)> {
-        let sql = self.rows(conn.dialect(), Some((relation, projection)), Some(id), None)?;
-        decode_join(&Row(sql.fetch_one(conn).await?), relation.kind, projection)
+        joins: &[(&Field, &str)],
+    ) -> Result<Joined<M>> {
+        let sql = self.rows(conn.dialect(), joins, Some(id), None)?;
+        decode_join(&Row(sql.fetch_one(conn).await?), joins)
     }
 
     pub(crate) async fn one(&self, conn: &mut Conn) -> Result<M> {
@@ -948,7 +951,7 @@ impl<M: Model> Query<M> {
     }
 
     pub(super) async fn single(&self, conn: &mut Conn, lock: bool) -> Result<M> {
-        let mut sql = self.rows(conn.dialect(), None, None, Some((2, 0)))?;
+        let mut sql = self.rows(conn.dialect(), &[], None, Some((2, 0)))?;
         if lock {
             sql.push(conn.dialect().for_update());
         }
@@ -960,7 +963,7 @@ impl<M: Model> Query<M> {
     }
 
     pub(crate) async fn first(&self, conn: &mut Conn) -> Result<Option<M>> {
-        self.rows(conn.dialect(), None, None, Some((1, 0)))?
+        self.rows(conn.dialect(), &[], None, Some((1, 0)))?
             .fetch_optional(conn)
             .await?
             .map(|row| M::decode(&Row(row)))
@@ -968,7 +971,7 @@ impl<M: Model> Query<M> {
     }
 
     pub(crate) async fn all(&self, conn: &mut Conn) -> Result<Vec<M>> {
-        self.rows(conn.dialect(), None, None, None)?
+        self.rows(conn.dialect(), &[], None, None)?
             .fetch_all(conn)
             .await?
             .into_iter()
@@ -977,7 +980,7 @@ impl<M: Model> Query<M> {
     }
 
     pub(crate) async fn page(&self, conn: &mut Conn, number: u32, size: u32) -> Result<Page<M>> {
-        self.read_page(conn, number, size, None, M::decode).await
+        self.read_page(conn, number, size, &[], M::decode).await
     }
 
     pub(crate) async fn page_with(
@@ -985,13 +988,10 @@ impl<M: Model> Query<M> {
         conn: &mut Conn,
         number: u32,
         size: u32,
-        relation: &Field,
-        projection: &str,
-    ) -> Result<Page<(M, String)>> {
-        self.read_page(conn, number, size, Some((relation, projection)), |row| {
-            decode_join::<M>(row, relation.kind, projection)
-        })
-        .await
+        joins: &[(&Field, &str)],
+    ) -> Result<Page<Joined<M>>> {
+        self.read_page(conn, number, size, joins, |row| decode_join(row, joins))
+            .await
     }
 
     // A field that is readable for this actor can still be suppressed by
@@ -1003,9 +1003,9 @@ impl<M: Model> Query<M> {
         conn: &mut Conn,
         number: u32,
         size: u32,
-        account: Option<&Field>,
+        joins: &[(&Field, &str)],
         allows: impl Fn(&M) -> bool,
-    ) -> Result<Page<(M, Option<String>)>> {
+    ) -> Result<Page<Joined<M>>> {
         let (width, mut skip) = paging(number, size)?;
         let mut offset = 0i64;
         let mut take = width.saturating_add(skip);
@@ -1015,23 +1015,11 @@ impl<M: Model> Query<M> {
         // hidden, read additional windows rather than materializing all
         // matches or exposing the raw row count as the next-page marker.
         loop {
-            let sql = self.rows(
-                conn.dialect(),
-                account.map(|f| (f, "username")),
-                None,
-                Some((take, offset)),
-            )?;
+            let sql = self.rows(conn.dialect(), joins, None, Some((take, offset)))?;
             let count = sql
                 .stream(
                     conn,
-                    |raw| {
-                        let row = Row(raw);
-                        match account {
-                            Some(f) => decode_join::<M>(&row, f.kind, "username")
-                                .map(|(m, user)| (m, Some(user))),
-                            None => M::decode(&row).map(|m| (m, None)),
-                        }
-                    },
+                    |raw| decode_join::<M>(&Row(raw), joins),
                     |item| {
                         if !has_next && allows(&item.0) {
                             if skip > 0 {
@@ -1084,10 +1072,10 @@ impl<M: Model> Query<M> {
         conn: &mut Conn,
         number: u32,
         size: u32,
-        join: Option<(&Field, &str)>,
+        joins: &[(&Field, &str)],
         decode: impl Fn(&Row) -> Result<T>,
     ) -> Result<Page<T>> {
-        let sql = self.rows(conn.dialect(), join, None, Some(paging(number, size)?))?;
+        let sql = self.rows(conn.dialect(), joins, None, Some(paging(number, size)?))?;
         decode_page(sql.fetch_all(conn).await?, size, decode)
     }
 
@@ -1186,17 +1174,30 @@ impl<M: Model> Query<M> {
     }
 }
 
-fn decode_join<M: Model>(row: &Row, kind: Kind, projection: &str) -> Result<(M, String)> {
-    let index = M::FIELDS.len();
-    let value = match (projection, kind) {
-        ("id", Kind::Ref) => row.0.try_get::<i64>(index)?.to_string(),
-        ("id", Kind::UuidRef) => row
-            .0
-            .try_get::<String>(index)?
-            .parse::<UuidKey<()>>()
-            .map_err(|_| Error::Storage)?
-            .to_string(),
-        _ => row.0.try_get::<String>(index)?,
-    };
-    Ok((M::decode(row)?, value))
+fn decode_join<M: Model>(row: &Row, joins: &[(&Field, &str)]) -> Result<Joined<M>> {
+    let model = M::decode(row)?;
+    let mut values = BTreeMap::new();
+    for (offset, &(field, projection)) in joins.iter().enumerate() {
+        let index = M::FIELDS.len() + offset;
+        if field.nullable && row.0.is_null(index)? {
+            if !model.value(field).is_null() {
+                return Err(Error::Storage);
+            }
+            continue;
+        }
+        let value = match (projection, field.kind) {
+            ("id", Kind::Ref) => row.0.try_get::<i64>(index)?.to_string(),
+            ("id", Kind::UuidRef) => row
+                .0
+                .try_get::<String>(index)?
+                .parse::<UuidKey<()>>()
+                .map_err(|_| Error::Storage)?
+                .to_string(),
+            _ => row.0.try_get::<String>(index)?,
+        };
+        if values.insert(field.name, value).is_some() {
+            return Err(Error::Invalid("duplicate relation"));
+        }
+    }
+    Ok((model, values))
 }

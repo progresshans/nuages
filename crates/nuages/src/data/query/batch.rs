@@ -27,7 +27,7 @@ impl<M: Model> Query<M> {
                 M::field("id")?,
                 keys.iter().map(|k| k.scalar()).collect(),
             )));
-            let mut sql = query.rows(conn.dialect(), None, None, None)?;
+            let mut sql = query.rows(conn.dialect(), &[], None, None)?;
             sql.push(conn.dialect().for_update());
             let rows = sql.fetch_all(&mut *conn).await?;
             if rows.len() != keys.len() {

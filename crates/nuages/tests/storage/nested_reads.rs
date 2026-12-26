@@ -54,12 +54,23 @@ impl Policy for Speaker {
 
 #[derive(Model)]
 #[model(name = "directory.Talk", table = "dir_talk")]
-#[schema(fields(id, title, speaker(read_only), version))]
+#[schema(fields(
+    id,
+    title,
+    speaker(read_only),
+    requester(fields(id, username)),
+    reviewer(fields(id, username)),
+    version
+))]
 struct Talk {
     id: Key<Self>,
     title: String,
     #[column(on_delete=Restrict)]
     speaker: Option<UuidRef<Speaker>>,
+    #[column(from_actor, on_delete=Restrict)]
+    requester: Ref<User>,
+    #[column(on_delete=Restrict)]
+    reviewer: Option<Ref<User>>,
     version: Revision,
 }
 
@@ -70,6 +81,7 @@ impl Policy for Talk {
     fn restrict(&self, _: Option<&Actor>, fields: &mut FieldAccess<Self>) {
         if self.title == "Redacted" {
             fields.hide(Self::SPEAKER);
+            fields.hide(Self::REVIEWER);
         }
     }
     fn can_admin(actor: &Actor) -> bool {
@@ -96,6 +108,7 @@ pub(super) fn register(app: App, published: bool) -> App {
     }
     let talks = Resource::<Talk>::new()
         .api("/talks/")
+        .search(Talk::TITLE)
         .with_schema(Schema::new().computed_text(
             "listing",
             "Listing",
@@ -201,6 +214,8 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
 pub(super) struct Directory {
     first: Key<Talk>,
     speaker: UuidKey<Speaker>,
+    requester: Key<User>,
+    reviewer: Key<User>,
     password: String,
 }
 
@@ -208,6 +223,13 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
     let password = UuidKey::<()>::new_v4()?.to_string();
     let actor = app.auth()?.create_user("curator", &password).await?;
     app.auth()?.set_staff(actor.id, true).await?;
+    let requester = actor.key_for::<User>().unwrap();
+    let reviewer = app
+        .auth()?
+        .create_user("reviewer", &password)
+        .await?
+        .key_for::<User>()
+        .unwrap();
     let mut tx = app.transaction().await?;
     let office = tx
         .insert(vec![Office::LABEL.set("Library".into())])
@@ -231,6 +253,8 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
         vec![
             Talk::TITLE.set(title.into()),
             Talk::SPEAKER.set(id.map(UuidRef::new)),
+            Talk::REQUESTER.set(Ref::new(requester)),
+            Talk::REVIEWER.set(matches!(title, "Opening" | "Redacted").then(|| Ref::new(reviewer))),
         ]
     };
     let first = tx.insert(talk("Opening", Some(speaker))).await?.id;
@@ -247,6 +271,8 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
     Ok(Directory {
         first,
         speaker,
+        requester,
+        reviewer,
         password,
     })
 }
@@ -266,6 +292,9 @@ fn output<'a>(paths: &'a Value, path: &str) -> &'a Value {
 fn check_spec(paths: &Value) {
     let detail = output(paths, "/talks/{id}/");
     let person = &detail["speaker"];
+    assert_eq!(detail["requester"]["type"], "object");
+    assert_eq!(detail["reviewer"]["type"], json!(["object", "null"]));
+    assert_eq!(detail["reviewer"]["readOnly"], true);
     assert_eq!(detail["listing"]["readOnly"], true);
     assert_eq!(person["type"], json!(["object", "null"]));
     assert_eq!(person["readOnly"], true);
@@ -274,6 +303,7 @@ fn check_spec(paths: &Value) {
     for (path, method) in [("/talks/", "post"), ("/talks/{id}/", "patch")] {
         let input = &paths[path][method]["requestBody"]["content"]["application/json"]["schema"]["properties"];
         assert!(input["title"].is_object() && input.get("speaker").is_none());
+        assert!(input.get("requester").is_none() && input.get("reviewer").is_none());
     }
     let cards = &output(paths, "/cards/")["items"]["items"]["properties"];
     assert_eq!(cards, output(paths, "/badges/{id}/"));
@@ -305,6 +335,21 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     check_spec(&spec["paths"]);
     let url = format!("/talks/{}/", data.first);
     let id = data.speaker.to_string();
+    let opening = client.get(&url).await?.expect_status(200).json()?;
+    assert_eq!(
+        opening["requester"],
+        json!({"id":data.requester,"username":"curator"})
+    );
+    assert_eq!(
+        opening["reviewer"],
+        json!({"id":data.reviewer,"username":"reviewer"})
+    );
+    let search = client
+        .get("/talks/?q=Opening")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(search["items"], json!([opening]));
     QUERIES.store(0, Ordering::Relaxed);
     let list = client.get("/talks/").await?.expect_status(200).json()?;
     assert_eq!(QUERIES.swap(0, Ordering::Relaxed), 1);
@@ -312,6 +357,12 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     let items = list["items"].as_array().unwrap();
     assert_eq!(items.len(), 7);
     for item in items {
+        assert_eq!(item["requester"], opening["requester"]);
+        match item["title"].as_str().unwrap() {
+            "Opening" => assert_eq!(item["reviewer"], opening["reviewer"]),
+            "Redacted" => assert!(item.get("reviewer").is_none()),
+            _ => assert_eq!(item.get("reviewer"), Some(&Value::Null)),
+        }
         match item["title"].as_str().unwrap() {
             title @ ("Opening" | "Closing") => {
                 assert_eq!(item["speaker"], json!({"name":"Leila"}));
@@ -359,6 +410,10 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     assert_eq!(card["speaker"]["contact"], "Phone private-number");
     assert_eq!(card["speaker"]["office"], badge["speaker"]["office"]);
     assert!(!cards.to_string().contains(&id));
+    client
+        .patch_json(&url, json!({"version":1,"reviewer":data.requester}))
+        .await?
+        .expect_status(403);
     for denied in [json!({"name":"Changed"}), json!(id)] {
         client
             .patch_json(&url, json!({"version":1,"speaker":denied}))

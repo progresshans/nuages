@@ -68,7 +68,7 @@ async fn add_tag(app: &Application, name: String) -> Result<Key<Tag>> {
 
 - `id: Key<Self>`는 양의 64비트 자동 증가 정수다. `id: UuidKey<Self>`를 선언하면 Nuages가 새 행마다 UUIDv4를 발급한다. `Model::Id`와 `RecordKey<M>`는 모델별 키 타입을 보존한다. `Key<Article>`과 `Key<User>`는 타입이 다르다. 키의 복사 가능성과 비교는 저장 표현에 달려 있다. `String`을 갖는 모델 때문에 정수 키를 다시 전달할 수 없게 만들지 않는다. 공개 키의 재사용과 이전은 [발급 이력](DATABASES.md) 규칙을 따른다.
 - 정수 키를 가리킬 때는 `Ref<T>`, UUID 키를 가리킬 때는 `UuidRef<T>`를 선언한다. 두 참조 모두 키만 가진다. 관계 접근만으로 DB에 접속하지 않는다. 조회하지 않은 값은 허용된 null로 가장하지 않는다.
-- 현재 저장 타입은 `Key<M>`, `Ref<T>`, [`UuidKey<M>`, `UuidRef<T>`](DATABASES.md#uuid-키와-기존-정수-앱), `String`, `bool`, `i64`, `Date`, `LocalTime`, `UtcDateTime`, `Decimal<P, S>`, [`JsonDocument`](DATABASES.md#json-문서와-없는-값), `Revision`과 일반 필드의 `Option<T>`다. 두 종류의 참조에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 관계의 중첩 응답은 필수 계정 참조 한 개에서 명시한 `id`·`username`을 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
+- 현재 저장 타입은 `Key<M>`, `Ref<T>`, [`UuidKey<M>`, `UuidRef<T>`](DATABASES.md#uuid-키와-기존-정수-앱), `String`, `bool`, `i64`, `Date`, `LocalTime`, `UtcDateTime`, `Decimal<P, S>`, [`JsonDocument`](DATABASES.md#json-문서와-없는-값), `Revision`과 일반 필드의 `Option<T>`다. 두 종류의 참조에는 `on_delete`를 지정한다. HTTP 리소스나 필수 감사 모델의 외래키는 `Restrict`를 요구한다. 각 계정 참조에서 공개할 `id`·`username`을 선택한다. [신청자와 검토자](../crates/nuages/tests/storage/nested_reads.rs)처럼 복수 참조나 미지정 검토자도 지원한다. [현재 타입 변환](../crates/nuages/src/data/types.rs) · [P7 확장](DATABASES.md#p7-타입별-왕복과-호환)
 
 다음은 관계를 확장할 때도 적용할 규칙이다.
 
@@ -182,6 +182,12 @@ let talks = Resource::<Talk>::new()
 발표자가 보이면 `"speaker": {"name": "Jo"}`를 반환한다. 외래키가 없거나 자식의 행·필드 정책으로 공개할 내용이 없으면 `null`로 응답한다. 부모 정책에서 `speaker`를 숨기면 그 항목 자체를 생략한다. 자식에게 독립 URL이나 쓰기 권한이 생기지 않는다. 쓰기가 가능한 부모에서는 중첩하는 관계를 읽기 전용으로 선언한다.
 
 다음 단계가 필요하면 자식에 다시 `.nested(...)`를 등록한다. [읽기 구현](../crates/nuages/src/resource/nested.rs)은 각 단계의 키를 모아 같은 연결에서 DB 인자 한도에 맞춰 조회한다. 자동 HTML과 관리자, JSON, 사용자 지정 목록과 OpenAPI가 같은 공개 선언을 쓴다. 관계를 함께 변경하는 업무에는 별도 명령이 필요하다.
+
+### 신청자와 검토자를 함께 보여 주기
+
+`#[schema(fields(id, requester(fields(id, username)), reviewer(fields(username))))]`에서 신청자는 `#[column(from_actor, on_delete = Restrict)] requester: Ref<User>`, 검토자는 `#[column(on_delete = Restrict)] reviewer: Option<Ref<User>>`로 선언할 수 있다. 신청자는 요청자로 채운다. 검토자 지정은 앱이 맡고 일반 생성·수정 요청으로 두 계정을 바꿀 수 없다.
+
+검토자가 미지정이면 `"reviewer": null`이다. 행 정책에서 관계를 가리면 해당 키를 생략한다. 계정의 공개 키만 필요하면 추가 조인이 없고 이름을 선택한 참조는 같은 조회에 각각 조인한다. UUID 계정도 앱에서 설정한 공개 식별자를 사용한다.
 
 ### 공개한 값으로 텍스트 계산하기
 

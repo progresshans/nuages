@@ -342,22 +342,23 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         .or(Article::AUTHOR.belongs_to(a));
     let visible = Query::new(scope.clone()).order_by(Article::ID.desc());
     let joined = visible
-        .page_with(&mut db, 1, 1, Article::AUTHOR.field(), "username")
+        .page_with(&mut db, 1, 1, &[(Article::AUTHOR.field(), "username")])
         .await?;
     assert!(joined.has_next);
     assert_eq!(joined.items[0].0.id, public.id);
-    assert_eq!(joined.items[0].1, "B");
+    assert_eq!(joined.items[0].1["author"], "B");
     let (row, author_id) = visible
-        .get_with(&mut db, draft.id, Article::AUTHOR.field(), "id")
+        .get_with(&mut db, draft.id, &[(Article::AUTHOR.field(), "id")])
         .await?;
-    assert_eq!((row.id, author_id), (draft.id, a.to_string()));
+    assert_eq!(row.id, draft.id);
+    assert_eq!(author_id["author"], a.to_string());
     assert_eq!(
         visible.get_for_update(&mut db, public.id).await?.version,
         touched.version
     );
     assert!(
         visible
-            .get_with(&mut db, draft.id, Article::AUTHOR.field(), "secret")
+            .get_with(&mut db, draft.id, &[(Article::AUTHOR.field(), "secret")])
             .await
             .is_err()
     );

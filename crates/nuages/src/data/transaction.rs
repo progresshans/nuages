@@ -314,7 +314,7 @@ impl Transaction {
     ) -> Result<u64> {
         let sql = self
             .prepare(query)?
-            .rows(self.inner.dialect(), None, None, None)?;
+            .rows(self.inner.dialect(), &[], None, None)?;
         sql.stream(&mut self.inner, |row| M::decode(&super::Row(row)), visit)
             .await
     }
