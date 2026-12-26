@@ -24,7 +24,7 @@ use std::{
 
 use super::{
     Entity, Field, Json, Key, Kind, Model, ObjectId, RecordKey, Ref, Revision, Row, Store, UuidKey,
-    UuidRef, identity::Relation, types::Scalar,
+    UuidRef, identity::Relation, rows::Bounds, types::Scalar,
 };
 use crate::{
     db::{self, Conn, Dialect, Statement as Sql},
@@ -1097,12 +1097,18 @@ impl<M: Model> Query<M> {
             .transpose()
     }
 
-    pub(super) fn all_sql(&self, dialect: Dialect) -> Result<Sql> {
-        self.rows(dialect, &[], None, None)
+    pub(super) fn all_sql(&self, dialect: Dialect, bounds: Bounds) -> Result<Sql> {
+        let mut sql = self.rows(dialect, &[], None, None)?;
+        bounds.apply(&mut sql, dialect);
+        Ok(sql)
     }
 
     pub(crate) async fn all(&self, conn: &mut Conn) -> Result<Vec<M>> {
-        self.all_sql(conn.dialect())?
+        self.read_all(conn, Bounds::default()).await
+    }
+
+    pub(super) async fn read_all(&self, conn: &mut Conn, bounds: Bounds) -> Result<Vec<M>> {
+        self.all_sql(conn.dialect(), bounds)?
             .fetch_all(conn)
             .await?
             .into_iter()
