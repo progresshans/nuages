@@ -52,6 +52,48 @@ let later = queue.enqueue_at(REPORT, "report-2027-01", at).await?;
 
 시도 횟수와 지연은 작업별로 정한다. 지연과 `Task::timeout`은 양의 정수 초 단위다. 기본 제한 시간은 5분이며 선점과 처리를 포함한다. 워커가 사라지면 DB 시계로 선점이 만료된 뒤 다른 워커가 복구한다. 외부 전달용 `Task::external`의 시간 초과·중단은 `unknown`으로 남긴다. 같은 ID로 다시 수행해도 안전한 `Task::idempotent`는 재시도 정책을 따른다. 핸들러가 별도 프로세스나 백그라운드 작업에 넘긴 동작은 제한 시간 뒤에도 계속될 수 있다.
 
+## 상태와 요청별 작업 조회
+
+DB 운영자는 작업이 생긴 시각과 현재 상태를 기준으로 [한 페이지씩 조회](../crates/nuages/src/tasks/listing.rs)할 수 있다. `nuages tasks list`만 실행하면 기존처럼 모든 작업을 한 줄에 하나씩 JSON으로 출력한다. 옵션을 하나라도 주면 `{"items":[...],"next":...}` 한 페이지를 출력한다. 기본 20건이며 `--limit`에 양의 정수를 지정해 크기를 바꾼다.
+
+```sh
+nuages tasks list --help
+nuages tasks list --state unknown --since 2026-12-01T00:00:00Z --until 2027-01-01T00:00:00Z
+nuages tasks list --state stopped --limit 10
+# 같은 필터로 앞 페이지의 next 값을 전달한다.
+nuages tasks list --state stopped --limit 10 --after "$next"
+nuages tasks list --request-id "$request_id"
+```
+
+- `--state`는 `queued`, `running`, `done`, `stopped`, `unknown` 중 하나다. 여러 종류의 필터를 주면 모두 만족하는 작업을 표시한다.
+- `--since`는 시작 시각을 포함하고 `--until`은 끝 시각을 제외한다. 두 값은 `Z` 또는 시차를 붙인 RFC 3339다. 기준은 DB가 초 단위로 기록한 생성 시각 `created_at`이다. `ready_at`은 대기 중에는 실행 가능 시각, 실행 중에는 선점 만료 시각이다. 두 출력값 모두 Unix 초 단위다.
+- `--request-id`는 작업을 처음 등록한 요청의 32자리 소문자 16진수 ID다. 감사·운영 로그와 대조할 수 있다. 중복 제출과 재처리로 최초 ID가 바뀌지 않는다. 독립 작업과 정기 작업에는 요청 ID가 없다. 기존 입력에서 이 값만 SQL로 추출하므로 과거 작업을 다시 쓸 필요가 없다. 이 값에는 별도 인덱스가 없으므로 큰 큐에서는 기간과 상태도 지정한다.
+- `created_at` 오름차순에 이어 같은 초는 작업 ID 오름차순이다. `next`가 `null`이면 끝이다. 커서는 필터를 바꾸면 거부되며, 이전 결과와 같은 시점의 DB를 보장하지 않는다. 앞선 위치에 새로 들어온 작업이나 나중에 상태가 바뀐 작업을 보려면 첫 페이지부터 다시 조회한다. 이 커서는 신뢰된 운영자를 위한 위치 표시이며 외부 HTTP API에 노출하지 않는다.
+
+```rust
+use nuages::tasks::{State, TaskQuery};
+
+let queue = app.tasks();
+let query = TaskQuery::default()
+    .state(State::Unknown)
+    .since("2026-12-01T00:00:00Z".parse()?)
+    .until("2027-01-01T00:00:00Z".parse()?);
+let mut page = queue.page(query, 20).await?;
+loop {
+    for task in &page.items {
+        println!("{} {}", task.id, task.generation);
+    }
+    let Some(next) = page.next.as_deref() else { break };
+    page = queue.page(query.after(next), 20).await?;
+}
+```
+
+`page`는 핸들러가 다른 버전으로 바뀐 작업도 `TaskSummary`로 보여 준다. 작업 ID, 이름, 버전, 상태, 시도 횟수, 세대 번호, 시각, 최초 요청 ID만 받는다. 작업 입력·대상 키·계정·조직 정보는 출력하지 않는다. 기존 Rust `list()`와 `get(id)`는 작업 입력이 있는 `TaskRecord`를 반환하므로 운영 화면에는 `page`를 사용한다. 변경하려면 본인이 검토한 세대 번호를 아래 운영 명령에 전달한다.
+
+### 보존과 중복 방지
+
+완료된 작업도 동일한 업무를 재발행하지 않게 하는 이벤트 키와 처리 이력을 보존한다. `unknown`은 제공자 대조가 필요하며 `stopped`에는 재처리 가능성이 있다. 프레임워크가 일괄 만료일을 정하거나 상태만 보고 삭제하지 않는다. 서비스에서 보존 기한을 정할 때는 중복 요청을 허용하는 기간, 외부 전달 대조, 감사와 백업 복원 시점을 함께 검토한다. 대조 기록과 중복 방지 키를 따로 유지할 수 없는 상태에서 큐나 이력 행을 지우면 복원 후 같은 작업이 다시 실행될 수 있다.
+
 ## 운영자 복구
 
 DB 관리 권한이 있는 운영자가 앱 디렉터리에서 실행한다. 관리 명령은 HTTP에 노출하지 않는다.

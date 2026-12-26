@@ -1,4 +1,4 @@
-use super::{Envelope, Registry, Request, Task, TaskInput, TaskKey, Tasks};
+use super::{Envelope, Registry, Request, Task, TaskInput, TaskKey, TaskSummary, Tasks};
 use crate::{
     Error, Result, UtcDateTime, UuidKey,
     auth::Actor,
@@ -27,7 +27,7 @@ impl State {
         }
     }
 
-    fn decode(value: &str) -> Result<Self> {
+    pub(super) fn decode(value: &str) -> Result<Self> {
         Ok(match value {
             "queued" => Self::Queued,
             "running" => Self::Running,
@@ -100,22 +100,20 @@ const SELECT: &str = "SELECT id, route, payload, status, attempts, generation, r
 impl Entry {
     fn decode(row: Row) -> Result<Self> {
         let route: String = row.try_get("route")?;
-        let (name, version, _): (String, u32, bool) = serde_json::from_str(&route)?;
         let Envelope { input, request } = serde_json::from_str(&row.try_get::<String>("payload")?)?;
+        let summary =
+            TaskSummary::decode(&row, &route, request.as_ref().map(|r| r.request_id.clone()))?;
         let record = TaskRecord {
-            id: row.try_get("id")?,
-            name,
-            version,
+            id: summary.id,
+            name: summary.name,
+            version: summary.version,
             input,
-            request_id: request.as_ref().map(|r| r.request_id.clone()),
-            state: State::decode(&row.try_get::<String>("status")?)?,
-            attempts: row
-                .try_get::<i64>("attempts")?
-                .try_into()
-                .map_err(|_| Error::Storage)?,
-            generation: row.try_get("generation")?,
-            ready_at: row.try_get("ready_at")?,
-            created_at: row.try_get("created_at")?,
+            request_id: summary.request_id,
+            state: summary.state,
+            attempts: summary.attempts,
+            generation: summary.generation,
+            ready_at: summary.ready_at,
+            created_at: summary.created_at,
         };
         Ok(Self {
             record,
@@ -174,9 +172,14 @@ impl Registry {
     }
 }
 
+// The database compares whole Unix seconds. Round up to the first
+// representable second at or after this instant, including before 1970.
+pub(super) fn first_second(at: UtcDateTime) -> i64 {
+    let micros = at.raw();
+    micros.div_euclid(1_000_000) + i64::from(micros.rem_euclid(1_000_000) != 0)
+}
+
 impl TaskInput {
-    // The database compares whole Unix seconds. Round up to ensure the
-    // worker never takes a fractional-second appointment early.
     fn earliest(&self) -> Option<i64> {
         let Self::Job {
             not_before: Some(at),
@@ -185,8 +188,7 @@ impl TaskInput {
         else {
             return None;
         };
-        let micros = at.raw();
-        Some(micros.div_euclid(1_000_000) + i64::from(micros.rem_euclid(1_000_000) != 0))
+        Some(first_second(*at))
     }
 }
 
@@ -366,7 +368,8 @@ impl Tasks {
     }
 
     /// List all task states, including earlier input versions without a
-    /// current worker. Only expose this information to trusted operators.
+    /// current worker. Includes the full task inputs. Use [Self::page]
+    /// for bounded operator reads without inputs.
     pub async fn list(&self) -> Result<Vec<TaskRecord>> {
         if !self.0.tasks.enabled() {
             return Ok(Vec::new());

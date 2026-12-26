@@ -188,6 +188,7 @@ fn subcommand_help_does_not_require_a_project_or_cargo() {
         &["migrations", "apply", "-h"],
         &["schema", "init", "--help"],
         &["jobs", "--help"],
+        &["tasks", "list", "--help"],
         &["cleanup", "-h"],
     ] {
         let output = cli(tmp.path())
