@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 #[model(
     name = "supply.Movement",
     table = "supply_movement",
-    index(product, recorded_at, id)
+    index(product, id)
 )]
 struct Movement {
     id: Key<Self>,
@@ -53,9 +53,9 @@ pub(super) async fn record(mut view: WriteView<Product>) -> Result<Saved<Product
 }
 
 fn movements(product: Key<Product>) -> Query<Movement> {
-    Movement::filter(|m| m.product.belongs_to(product))
-        .asc(|m| m.recorded_at)
-        .asc(|m| m.id)
+    // The product lock serializes ID allocation for its movements. A clock
+    // adjustment may change displayed timestamps, never the balance sequence.
+    Movement::filter(|m| m.product.belongs_to(product)).asc(|m| m.id)
 }
 
 async fn history(ctx: Context) -> Result<Response> {
@@ -128,4 +128,70 @@ fn schema() -> Value {
             }}
         }
     })
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+#[tokio::test]
+async fn stock_order_survives_clock_rollback() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let project = crate::app().project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let keeper = app.test_user("keeper").await?;
+    app.auth()?
+        .provision_staff(keeper.id(), "keepers", "supply.manage")
+        .await?;
+    let mut client = keeper.login().await?;
+    client
+        .post_json(
+            "/api/inventory/",
+            json!({
+                "sku":"A", "name":"Book", "on_hand":"5", "reorder_at":"1"
+            }),
+        )
+        .await?
+        .expect_status(201);
+    for (version, balance) in [(1, "12"), (2, "8")] {
+        client
+            .patch_json(
+                "/api/inventory/1/",
+                json!({"version":version, "on_hand":balance}),
+            )
+            .await?
+            .expect_status(200);
+    }
+    // Keep the real edits and simulate a host clock moving back by one day.
+    let mut tx = app.transaction().await?;
+    let all = Movement::query();
+    let keys = tx.keys(&all).await?;
+    assert_eq!(keys.len(), 2);
+    for (id, time) in keys
+        .into_iter()
+        .zip(["2024-01-02T00:00:00Z", "2024-01-01T00:00:00Z"])
+    {
+        tx.update(
+            &all,
+            id,
+            None,
+            vec![Movement::RECORDED_AT.set(time.parse()?)],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    let result = client
+        .get("/api/inventory/1/movements/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let first = &result["items"][0];
+    let last = &result["items"][1];
+    assert!(first["recorded_at"].as_str().unwrap() > last["recorded_at"].as_str().unwrap());
+    assert_eq!(first["running_delta"], "7");
+    assert_eq!(first["next_balance"], "8");
+    assert_eq!(last["previous_balance"], "12");
+    assert_eq!(last["running_delta"], "3");
+    assert_eq!(last["balance"], result["on_hand"]);
+    app.close().await;
+    Ok(())
 }
