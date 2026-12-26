@@ -24,6 +24,30 @@ struct Visit {
     present: bool,
 }
 
+#[derive(Model)]
+#[model(name = "snap.Notice", table = "snap_notice")]
+#[schema(fields(id, published, version))]
+struct Notice {
+    id: Key<Self>,
+    published: bool,
+    version: Revision,
+}
+
+impl Policy for Notice {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        if actor.is_some_and(Self::can_create) {
+            Filter::all()
+        } else {
+            Filter::none()
+        }
+    }
+
+    fn can_create(actor: &Actor) -> bool {
+        actor.can(VIEW)
+    }
+}
+
+const NOTICES: &str = "/snapshot-notices/";
 const VIEW: &str = "snap.view";
 const GROUP: &str = "snap.staff";
 const PATH: &str = "/snapshots/{room}/";
@@ -102,6 +126,7 @@ pub(super) fn register(app: App) -> (App, Arc<Gate>) {
         app.commands()
             .model::<Room>()
             .model::<Visit>()
+            .mount(Resource::<Notice>::new().api(NOTICES))
             .route(view)
             .route(preview),
         gate,
@@ -201,6 +226,48 @@ async fn local(app: &Application, room: Key<Room>) -> Result<()> {
     app.transaction().await?.rollback().await
 }
 
+// A second connection commits a published notice between the two reads of
+// the CLI report. The report must not lock the writer or count the new row.
+async fn operator_counts(app: &Application, key: Key<User>, writer: &mut Client) -> Result<()> {
+    let budget = Deadline::cancellable();
+    let mut report = app.snapshot_for_with(key, &budget).await?;
+    assert!(report.is_read_only());
+    assert_eq!(report.actor().key_for::<User>(), Some(key));
+    assert!(report.actor().can(VIEW));
+    let total = report.resource::<Notice>(Notice::NAME)?.count().await?;
+    assert_eq!(total, 0);
+    writer
+        .post_json(NOTICES, json!({"published":true}))
+        .await?
+        .expect_status(201);
+    let published = report
+        .resource::<Notice>(Notice::NAME)?
+        .filter(Notice::PUBLISHED.eq(true))
+        .count()
+        .await?;
+    assert_eq!(published, 0);
+    assert!(matches!(
+        report.insert(vec![Room::REMAINING.set(1)]).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(report.after_commit(|| {}), Err(Error::Forbidden)));
+    report.commit().await?;
+
+    let mut next = app.snapshot_for_with(key, &budget).await?;
+    assert_eq!(next.resource::<Notice>(Notice::NAME)?.count().await?, 1);
+    budget.cancel();
+    assert!(matches!(next.commit().await, Err(Error::Cancelled)));
+    assert!(matches!(
+        app.snapshot_for_with(key, &budget).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        app.snapshot_for(Key::<Room>::new(key.get())?).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
 async fn login(app: &Application, user: &str, password: &str) -> Result<Client> {
     let mut client = app.client();
     client
@@ -286,6 +353,9 @@ pub(super) async fn exercise(app: &Application, gate: Arc<Gate>, sqlite: bool) -
         totals(2, 3)
     );
 
+    let key = owner.key_for::<User>().unwrap();
+    operator_counts(app, key, &mut client).await?;
+    let mut before = app.snapshot_for(key).await?;
     gate.during(
         &mut client,
         &format!("{path}?mode=revoke"),
@@ -295,5 +365,17 @@ pub(super) async fn exercise(app: &Application, gate: Arc<Gate>, sqlite: bool) -
     .expect_status(401);
     let mut fresh = login(app, "snap_owner", &password).await?;
     fresh.get(&path).await?.expect_status(403);
+
+    assert_eq!(before.resource::<Notice>(Notice::NAME)?.count().await?, 1);
+    before.commit().await?;
+    let mut after = app.snapshot_for(key).await?;
+    assert!(!after.actor().can(VIEW));
+    assert_eq!(after.resource::<Notice>(Notice::NAME)?.count().await?, 0);
+    after.commit().await?;
+    auth.set_active(owner.id, false).await?;
+    assert!(matches!(
+        app.snapshot_for(key).await,
+        Err(Error::LoginRequired)
+    ));
     Ok(())
 }

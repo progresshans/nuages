@@ -17,6 +17,64 @@ async fn login(app: &Application, user: &str, password: &str) -> Result<Client> 
     Ok(client)
 }
 
+async fn notice_counts(root: &std::path::Path, clerk: &mut Client) -> Result<()> {
+    // The installed command must open the test project's private SQLite file.
+    let summary = |username: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_supply"))
+            .current_dir(root)
+            .env_remove("DATABASE_URL")
+            .env_remove("NUAGES_ORIGIN")
+            .args(["app", "desk.summary", username])
+            .output()
+    };
+    // The clerk has already added one draft. A new command must see a later
+    // publication while the number of drafts stays the same.
+    for (total, published) in [(1, 0), (2, 1)] {
+        if published == 1 {
+            clerk
+                .post_json(
+                    "/api/notices/",
+                    json!({"title":"Arrived","body":"The new stock is here","published":true}),
+                )
+                .await?
+                .expect_status(201);
+        }
+        let page = clerk
+            .get("/admin/notices/pages/summary/?lang=en")
+            .await?
+            .expect_status(200);
+        let text = page
+            .text()?
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for (label, count) in [
+            ("All notices", total),
+            ("Published", published),
+            ("Drafts", 1),
+        ] {
+            assert!(
+                text.contains(&format!("{label} <strong>{count}</strong>")),
+                "{label}"
+            );
+        }
+        let output = summary("stock_reader")?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("total={total} published={published} drafts=1")
+        );
+    }
+    // Managing the shop does not grant the independent notice permission.
+    let denied = summary("buyer")?;
+    assert!(!denied.status.success() && denied.stdout.is_empty());
+    Ok(())
+}
+
 async fn inventory(client: &mut Client) -> Result<()> {
     // Equality with the reorder point counts as low stock.
     client
@@ -289,6 +347,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
         .json()?;
     assert_eq!(notice["published"], false);
     assert_eq!(app.audit(desk_kit::NOTICES, 1).await?.len(), 1);
+    notice_counts(root.path(), &mut clerk).await?;
     #[cfg(feature = "french")]
     {
         let editor = clerk

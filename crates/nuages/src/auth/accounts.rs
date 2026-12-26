@@ -136,14 +136,21 @@ impl Auth {
     /// Recheck an active background recipient in the caller's read snapshot.
     #[cfg(feature = "files")]
     pub(crate) async fn active_recipient(&self, conn: &mut Conn, id: i64) -> Result<Actor> {
-        db::query_scalar::<i64>(
-            self.users
-                .sql("SELECT id FROM nuages_user WHERE id = ? AND active = 1"),
-        )
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or(Error::NotFound)?;
+        self.active_version(conn, id, false)
+            .await?
+            .ok_or(Error::NotFound)?;
+        self.actor_by_id(conn, id).await
+    }
+
+    pub(crate) async fn command_actor(
+        &self,
+        conn: &mut Conn,
+        id: i64,
+        write: bool,
+    ) -> Result<Actor> {
+        self.active_version(conn, id, write)
+            .await?
+            .ok_or(Error::LoginRequired)?;
         self.actor_by_id(conn, id).await
     }
 
@@ -174,10 +181,18 @@ impl Auth {
     /// Every write requiring an actor, including a login following a slow
     /// password check, locks this user before any session or recovery row.
     pub(crate) async fn lock_active(&self, conn: &mut Conn, id: i64) -> Result<Option<i64>> {
+        self.active_version(conn, id, true).await
+    }
+
+    async fn active_version(&self, conn: &mut Conn, id: i64, lock: bool) -> Result<Option<i64>> {
         Ok(db::query_scalar::<i64>(format!(
             "SELECT auth_version FROM {} WHERE id = ? AND active = 1{}",
             self.users.name(),
-            conn.dialect().for_update(),
+            if lock {
+                conn.dialect().for_update()
+            } else {
+                ""
+            },
         ))
         .bind(id)
         .fetch_optional(conn)

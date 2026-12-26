@@ -79,6 +79,35 @@ pub fn install(app: App) -> App {
     })
 }
 
+// Never open another connection for a summary inside the admin snapshot.
+enum Notices<'a> {
+    Local(&'a mut Command),
+    #[cfg(feature = "html")]
+    Admin(&'a ListView<Notice>),
+}
+
+impl Notices<'_> {
+    async fn count(&mut self, filter: Filter<Notice>) -> Result<i64> {
+        match self {
+            Self::Local(report) => {
+                report
+                    .resource::<Notice>(NOTICES)?
+                    .filter(filter)
+                    .count()
+                    .await
+            }
+            #[cfg(feature = "html")]
+            Self::Admin(view) => view.objects().filter(filter).count().await,
+        }
+    }
+
+    async fn counts(mut self) -> Result<(i64, i64, i64)> {
+        let total = self.count(Filter::all()).await?;
+        let published = self.count(Notice::PUBLISHED.eq(true)).await?;
+        Ok((total, published, total - published))
+    }
+}
+
 async fn summary(app: &nuages::Application, username: &str) -> Result<()> {
     let operator = app
         .auth()?
@@ -86,38 +115,24 @@ async fn summary(app: &nuages::Application, username: &str) -> Result<()> {
         .await?
         .key_for::<User>()
         .ok_or(Error::Forbidden)?;
-    let mut cmd = app.command(operator).await?;
-    if !cmd.actor().can_model::<Notice>(Permission::View) {
+    let mut report = app.snapshot_for(operator).await?;
+    if !report.actor().can_model::<Notice>(Permission::View) {
         return Err(Error::Forbidden);
     }
-    let total = cmd.resource::<Notice>(NOTICES)?.count().await?;
-    let published = cmd
-        .resource::<Notice>(NOTICES)?
-        .filter(Notice::PUBLISHED.eq(true))
-        .count()
-        .await?;
-    cmd.commit().await?;
-    println!(
-        "total={total} published={published} drafts={}",
-        total - published
-    );
+    let (total, published, drafts) = Notices::Local(&mut report).counts().await?;
+    report.commit().await?;
+    println!("total={total} published={published} drafts={drafts}");
     Ok(())
 }
 
 #[cfg(feature = "html")]
 async fn overview(view: ListView<Notice>) -> Result<Response> {
-    // The admin page checks admission and keeps both counts on its snapshot.
-    let total = view.objects().count().await?;
-    let published = view
-        .objects()
-        .filter(Notice::PUBLISHED.eq(true))
-        .count()
-        .await?;
+    let (total, published, drafts) = Notices::Admin(&view).counts().await?;
     let list = "desk.admin_notices_list";
     view.template(
         "desk/summary.html",
         serde_json::json!({
-            "total":total, "published":published, "drafts":total - published,
+            "total":total, "published":published, "drafts":drafts,
             "all_url":view.url_for(list, &[])?,
             "published_url":view.url_for_query(list, &[], &[("published", "true")])?,
             "drafts_url":view.url_for_query(list, &[], &[("published", "false")])?,

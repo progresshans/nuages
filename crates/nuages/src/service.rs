@@ -3,7 +3,7 @@
 use crate::{
     Application, Context, Deadline, Error, Result,
     app::Runtime,
-    auth::Actor,
+    auth::{AccountKey, Actor},
     data::{
         AccountRef, Column, Entity, Filter, Key, Model, Query, RecordKey, Transaction, UuidKey,
     },
@@ -43,6 +43,12 @@ impl DerefMut for Command {
     }
 }
 
+pub(crate) enum CommandSource<'a> {
+    Request(&'a Credential),
+    Local(AccountKey),
+    Task(i64),
+}
+
 impl Runtime {
     pub(crate) async fn transaction(&self) -> Result<Transaction> {
         self.transaction_for(TxMode::Write, None).await
@@ -67,8 +73,7 @@ impl Runtime {
 
     pub(crate) async fn command(
         self: &Arc<Self>,
-        id: i64,
-        credential: Option<&Credential>,
+        source: CommandSource<'_>,
         request_id: String,
         mode: TxMode,
         deadline: Option<&Deadline>,
@@ -83,21 +88,19 @@ impl Runtime {
         let conn = tx.connection_mut();
         // The credential lookup pins the same view used by subsequent
         // snapshot queries. Writes additionally lock the current authority.
-        let actor = match credential {
-            Some(Credential::Token(access)) => {
+        let actor = match source {
+            CommandSource::Request(Credential::Token(access)) => {
                 auth.token_actor_on(conn, access, mode == TxMode::Write)
                     .await?
             }
-            Some(Credential::Session(session)) if mode == TxMode::Write => {
+            CommandSource::Request(Credential::Session(session)) if mode == TxMode::Write => {
                 auth.actor_on(conn, session).await?
             }
-            Some(Credential::Session(session)) => auth.reader_on(conn, session).await?,
-            None => {
-                auth.lock_active(conn, id)
-                    .await?
-                    .ok_or(Error::LoginRequired)?;
-                auth.actor_by_id(conn, id).await?
+            CommandSource::Request(Credential::Session(session)) => {
+                auth.reader_on(conn, session).await?
             }
+            CommandSource::Local(key) => auth.operator_on(conn, key, mode == TxMode::Write).await?,
+            CommandSource::Task(id) => auth.command_actor(conn, id, true).await?,
         };
         let actor = Arc::new(actor);
         tx.reader = Some(actor.clone());
@@ -145,10 +148,30 @@ impl Application {
         Ok(tx)
     }
 
+    /// Open a read-only report for a trusted local operator. A typed
+    /// `Key<M>` or `UuidKey<M>` selects an active account. Its grants and
+    /// the data are read from the same snapshot. Authorize the report with
+    /// [Command::actor] and use [Transaction::resource] for mounted models.
+    /// For an HTTP request use [Context::snapshot] instead.
+    pub async fn snapshot_for(&self, user: impl Into<AccountKey>) -> Result<Command> {
+        self.start_local(user.into(), TxMode::Snapshot, None).await
+    }
+
+    /// [Self::snapshot_for] with one budget for acquisition, identity,
+    /// queries and commit.
+    pub async fn snapshot_for_with(
+        &self,
+        user: impl Into<AccountKey>,
+        deadline: &Deadline,
+    ) -> Result<Command> {
+        self.start_local(user.into(), TxMode::Snapshot, Some(deadline))
+            .await
+    }
+
     /// Start a trusted local command for a real, active account. Network
     /// callers must use Context::command to bind the current credential.
     pub async fn command<M: Entity>(&self, user: Key<M>) -> Result<Command> {
-        self.local_command(user, None).await
+        self.start_local(user.into(), TxMode::Write, None).await
     }
 
     /// Apply a deadline to a trusted local command, including actor validation.
@@ -157,45 +180,29 @@ impl Application {
         user: Key<M>,
         deadline: &Deadline,
     ) -> Result<Command> {
-        self.local_command(user, Some(deadline)).await
-    }
-
-    async fn local_command<M: Entity>(
-        &self,
-        user: Key<M>,
-        deadline: Option<&Deadline>,
-    ) -> Result<Command> {
-        self.start_local(user.get(), deadline, |actor| {
-            actor.key_for::<M>() == Some(user)
-        })
-        .await
+        self.start_local(user.into(), TxMode::Write, Some(deadline))
+            .await
     }
 
     /// Start a trusted local command using a UUID account's public key.
     /// Both the registered Rust marker and live mapping must still match
     /// when the current account is locked.
     pub async fn command_uuid<M: Entity>(&self, user: UuidKey<M>) -> Result<Command> {
-        let id = self.auth()?.uuid_principal(user).await?;
-        self.start_local(id, None, |actor| actor.uuid_key_for::<M>() == Some(user))
-            .await
+        self.start_local(user.into(), TxMode::Write, None).await
     }
 
     async fn start_local(
         &self,
-        principal: i64,
+        user: AccountKey,
+        mode: TxMode,
         deadline: Option<&Deadline>,
-        matches: impl FnOnce(&Actor) -> bool,
     ) -> Result<Command> {
         let mut local = LocalCommand::new();
         let mut command = self
             .state
-            .command(principal, None, local.id.clone(), TxMode::Write, deadline)
+            .command(CommandSource::Local(user), local.id.clone(), mode, deadline)
             .await
             .inspect_err(|error| local.failed(error))?;
-        if !matches(&command.actor) {
-            local.failed(&Error::Forbidden);
-            return Err(Error::Forbidden);
-        }
         command.local = Some(local);
         Ok(command)
     }
@@ -238,11 +245,16 @@ impl Context {
     }
 
     async fn request_command(&self, mode: TxMode, deadline: Option<&Deadline>) -> Result<Command> {
-        let id = self.require_user()?.id;
+        self.require_user()?;
         let credential = self.credential.as_ref().ok_or(Error::LoginRequired)?;
         let cmd = self
             .state
-            .command(id, Some(credential), self.id.clone(), mode, deadline)
+            .command(
+                CommandSource::Request(credential),
+                self.id.clone(),
+                mode,
+                deadline,
+            )
             .await?;
         #[cfg(feature = "cache")]
         let cmd = if mode == TxMode::Snapshot && self.read_only {

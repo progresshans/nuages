@@ -203,6 +203,35 @@ async fn fresh_install(url: Option<String>) -> Result<()> {
         .patch_json(&item, json!({"title":"Revised","version":1}))
         .await?
         .expect_status(200);
+    // Only the public UUID and the configured Rust account type may select
+    // a local operator. Resolve the organization on the same read view.
+    struct Alias;
+    impl Entity for Alias {
+        const TABLE: &'static str = Person::TABLE;
+        const COLUMNS: &'static [&'static str] = Person::COLUMNS;
+        const KEY_KIND: Kind = Person::KEY_KIND;
+    }
+    let wrong = id.to_string().parse::<UuidKey<Alias>>()?;
+    assert!(matches!(
+        app.snapshot_for(wrong).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        app.snapshot_for(Key::<Person>::new(actor.id)?).await,
+        Err(Error::Forbidden)
+    ));
+    let mut report = app.snapshot_for(id).await?;
+    assert!(report.is_read_only());
+    assert_eq!(report.actor().uuid_key_for::<Person>(), Some(id));
+    assert_eq!(
+        report
+            .resource::<Draft>(Draft::NAME)?
+            .in_organization(team)
+            .count()
+            .await?,
+        1
+    );
+    report.commit().await?;
     let history = app.audit(Draft::NAME, 1).await?;
     assert_eq!(history.len(), 2);
     assert!(history.iter().all(|a| a.actor_id == id.to_string()));
