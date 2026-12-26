@@ -117,6 +117,9 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
     assert_eq!(submitted["product"], card);
     assert_eq!(submitted["requester"]["username"], "buyer");
     assert_eq!(submitted["status"], "pending");
+    // Warm the same staff URL before and after the approval action.
+    let staff = client.get("/staff/").await?.expect_status(200);
+    assert!(staff.text()?.contains("승인 대기 <strong>1</strong>"));
     assert!(
         client
             .get(QUEUE)
@@ -136,6 +139,8 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .expect_status(403);
     let decision = client.get("/api/purchases/?q=Mill").await?.json()?;
     assert_eq!(decision["items"][0]["status"], "approved");
+    let staff = client.get("/staff/").await?.expect_status(200);
+    assert!(staff.text()?.contains("승인 대기 <strong>0</strong>"));
     assert!(
         !client
             .get(QUEUE)
@@ -167,6 +172,15 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
     assert_eq!(rejected["product"], card);
     assert_eq!(rejected["status"], "rejected");
 
+    // Warm the same page once more before changing the stock itself.
+    assert!(
+        client
+            .get("/staff/")
+            .await?
+            .expect_status(200)
+            .text()?
+            .contains("Pencil")
+    );
     // Only a physical receipt changes the count on hand.
     assert_eq!(
         client.get(EXPORT).await?.json()?["items"][0]["on_hand"],
@@ -201,7 +215,11 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
 #[tokio::test]
 async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let project = supply::app().project(root.path())?;
+    #[cfg(feature = "report-cache")]
+    let site = supply::cached_app(nuages::Cache::memory("restock", 16)?);
+    #[cfg(not(feature = "report-cache"))]
+    let site = supply::app();
+    let project = site.project(root.path())?;
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
