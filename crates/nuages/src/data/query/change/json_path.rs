@@ -195,6 +195,9 @@ impl Lookup {
                 (Read::Text, Dialect::Sqlite) => " = 'text'",
                 (Read::Text, _) => " = 'string'",
                 (Read::IntegerToken, Dialect::Postgres) => " = 'number'",
+                // MySQL can label a positive number UNSIGNED INTEGER even
+                // below i64::MAX. try_integer checks the actual token range.
+                (Read::IntegerToken, Dialect::MySql) => " IN ('integer', 'unsigned integer')",
                 (Read::IntegerToken, _) => " = 'integer'",
                 (Read::Boolean, _) => " = 'boolean'",
                 _ => unreachable!(),
