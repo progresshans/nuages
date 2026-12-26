@@ -332,3 +332,100 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
     app.close().await;
     Ok(())
 }
+
+#[test]
+fn management_registration_rejects_duplicates_and_builtin_names() -> Result<()> {
+    use nuages::App;
+
+    let root = tempfile::tempdir()?;
+    let install =
+        |app: App| app.management("notify", &["name"], "Send a notice", async |_, _| Ok(()));
+    App::new("Team")
+        .module("schedule", install)
+        .project(root.path())?;
+    for site in [
+        App::new("Team")
+            .module("schedule", install)
+            .module("schedule", |_| {
+                panic!("duplicate module should never be installed")
+            }),
+        App::new("Team")
+            .module("one", install)
+            .module("two", install),
+        App::new("Team").management("migrations", &[], "List", async |_, _| Ok(())),
+        App::new("Team").management("assign", &["a", "a"], "Assign", async |_, _| Ok(())),
+    ] {
+        assert!(matches!(
+            site.project(root.path()),
+            Err(nuages::Error::Schema(_))
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn management_help_needs_no_database_and_viewer_uses_the_selected_project() -> Result<()> {
+    use std::process::Command;
+
+    let root = tempfile::tempdir()?;
+    let cli = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agenda"));
+        cmd.current_dir(root.path())
+            .args(args)
+            .env_remove("DATABASE_URL")
+            .env_remove("NUAGES_ORIGIN")
+            .env_remove("AGENDA_LOCAL_SMTP_PORT");
+        cmd
+    };
+    let help = cli(&["app", "--help"])
+        .env("DATABASE_URL", "not-a-connection")
+        .output()?;
+    let text = String::from_utf8_lossy(&help.stdout);
+    assert!(help.status.success());
+    assert!(
+        text.contains("app viewer <username>") && text.contains("app invite <workshop> <username>")
+    );
+    let detail = cli(&["app", "viewer", "--help"]).output()?;
+    assert!(detail.status.success());
+    assert!(!String::from_utf8_lossy(&detail.stdout).contains("app invite"));
+    for args in [
+        &["app", "invite", "private-input"][..],
+        &["app", "private-input"][..],
+    ] {
+        let invalid = cli(args).output()?;
+        assert!(!invalid.status.success());
+        assert!(!String::from_utf8_lossy(&invalid.stderr).contains("private-input"));
+    }
+    assert!(std::fs::read_dir(root.path())?.next().is_none());
+
+    #[cfg(feature = "delivery")]
+    let app = agenda::app_with_mailer(nuages::mail::Mailer::local());
+    #[cfg(not(feature = "delivery"))]
+    let app = agenda::app();
+    // A nondefault file catches accidental use of the CLI process's default DB.
+    let db = root.path().join("agenda-commands.sqlite3");
+    let url = format!("sqlite://{}", db.display());
+    let project = app.database_url(&url).project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    app.auth()?
+        .create_user("visitor", &nuages::UuidKey::<()>::new_v4()?.to_string())
+        .await?;
+    app.close().await;
+    let granted = cli(&["app", "viewer", "visitor"])
+        .env("DATABASE_URL", &url)
+        .output()?;
+    assert!(granted.status.success());
+    let app = project.start().await?;
+    let user = app.auth()?.find_user("visitor").await?;
+    assert!(user.is_staff() && user.can("agenda.view") && !user.can("agenda.manage"));
+    app.close().await;
+    // The short standalone form reaches the same guard against changing existing staff.
+    let repeated = cli(&["viewer", "visitor"])
+        .env("DATABASE_URL", &url)
+        .output()?;
+    assert!(!repeated.status.success());
+    assert!(String::from_utf8_lossy(&repeated.stderr).contains("non-staff"));
+    Ok(())
+}

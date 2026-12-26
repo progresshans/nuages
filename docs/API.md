@@ -88,6 +88,37 @@ pub fn app() -> App {
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 
+### 모듈과 관리 명령
+
+[모듈](../crates/nuages/src/commands/extensions.rs)은 앱을 받아 앱을 돌려주는 Rust 함수나 클로저다. 한 기능에 필요한 모델, 경로, 관리자, 템플릿, 정적 자산, 번역과 관리 명령을 묶을 수 있다. 선언한 순서대로 실행한다. 모듈 이름은 앱 안에서 고유하며 경로나 리소스 이름을 자동으로 바꾸지 않는다.
+
+```rust
+use nuages::prelude::*;
+
+fn install_directory(app: App) -> App {
+    app.management(
+        "directory.check",
+        &["username"],
+        "Check that the local account exists",
+        async |app, args| {
+            app.auth()?.find_user(args[0]).await?;
+            println!("Account found.");
+            Ok(())
+        },
+    )
+}
+
+let app = App::new("Directory")
+    .accounts(Accounts::username())
+    .module("directory", install_directory);
+```
+
+- 앱 실행 파일에서 `app --help`, `app directory.check --help`, `app directory.check alice`를 사용한다. 설치한 [CLI](../crates/nuages-cli/README.md#앱-명령)에서는 앞에 `nuages`를 붙인다. 실행 파일은 `directory.check alice`도 직접 받는다.
+- 명령은 앱 전체에서 고유하다. 내장 명령과 같은 이름, 중복된 인자 이름이나 여러 줄 설명을 거부한다. 도움말은 선언된 명령·인자 이름과 한 줄 설명에서 만든다. 필요한 위치 인자가 맞지 않으면 DB 연결 전에 사용법을 알려 준다. 값의 타입과 업무 제약은 핸들러에서 확인한다.
+- 명령에는 `&Application`과 위치별 `&[&str]`이 전달된다. 런타임, `DATABASE_URL`과 `NUAGES_ORIGIN` 처리, 정상·오류 종료 시 연결 반납은 앱 실행기가 맡는다. 임의 명령의 자동 재시도는 없다. `App::management`만으로 모델, 감사 테이블, 계정 권한이나 웹 경로가 추가되지 않는다.
+- 실행 주체는 로컬 운영자다. 명령을 HTTP 요청에 직접 연결하거나 외부에서 받은 임의의 계정 키로 실행하지 않는다. 계정이 수행하는 업무는 `App::commands()`와 `Application::command`를 사용해 현재 권한과 감사를 적용한다. 비밀값은 명령 인자, 도움말, 오류에 넣지 않는다.
+- [Agenda의 일정과 발표](../examples/agenda/src/lib.rs), [워크숍](../examples/agenda/src/workshops.rs)은 같은 앱에 설치한 모듈이다. `viewer`는 기존 계정에 조회 권한을 설정하고 `invite`는 워크숍 초대를 발급한다. [실행 예](../examples/agenda/README.md#앱-명령-확인하기)
+
 ## 2. 회원가입
 
 `Accounts::username().signup().password_confirmation()`으로 가입과 비밀번호 확인을 켠다. `username`, `password`, `password_confirm`을 같은 검증 경로에서 처리한다. 확인용 값은 저장하지 않는다. 가입이 끝나면 로그인해야 한다. 회원가입 요청에 직원 자격이나 권한을 추가하면 요청 전체를 거부한다.

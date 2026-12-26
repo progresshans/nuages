@@ -148,6 +148,23 @@ fn forwards_arguments_verbatim_and_preserves_exit_status() {
         output.stdout,
         b"<run>\n<--quiet>\n<-->\n<manage>\n<staff>\n<A B>\n"
     );
+    // Only the project's binary knows the list of application commands.
+    for (args, forwarded) in [
+        (&["app", "viewer", "A B"][..], "<app>\n<viewer>\n<A B>\n"),
+        (&["app", "--help"][..], "<app>\n<--help>\n"),
+        (&["app", "invite", "-h"][..], "<app>\n<invite>\n<-h>\n"),
+    ] {
+        let app = cli(tmp.path())
+            .env("PATH", tmp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(app.status.code(), Some(23));
+        assert_eq!(
+            String::from_utf8(app.stdout).unwrap(),
+            format!("<run>\n<--quiet>\n<-->\n{forwarded}")
+        );
+    }
     let static_files = cli(tmp.path())
         .env("PATH", tmp.path())
         .args(["collectstatic", "release"])

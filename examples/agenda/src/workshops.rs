@@ -116,5 +116,16 @@ pub(super) fn register(app: App) -> App {
             .pages("/workshops/")
             .detail_template("workshop.html"),
     );
-    bookings::register(app.mount(speakers).mount(workshops).mount(directory))
+    bookings::register(app.mount(speakers).mount(workshops).mount(directory)).management(
+        "invite",
+        &["workshop", "username"],
+        "Issue a workshop invitation to an existing user",
+        async |app, args| {
+            // Single delivery to the trusted operator. Never accept the code as
+            // a command argument or pass it to the server's diagnostic logs.
+            let code = issue_invite(app, args[0], args[1]).await?;
+            println!("{code}");
+            Ok(())
+        },
+    )
 }
