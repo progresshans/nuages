@@ -1,6 +1,6 @@
 //! A planner prepares two submissions, a concurrent correction makes
 //! the saved draft stale, and a viewer follows the final decisions.
-use nuages::{Application, Client, Result};
+use nuages::{Application, Client, Result, data::measure_queries};
 use serde_json::{Value, json};
 
 const API: &str = "/api/presentations/";
@@ -279,7 +279,8 @@ async fn review(
     let approve = format!("/admin/presentations/{first}/approve/");
     let selected = format!("{REVIEW}?q=Welcome&status=pending&sort=title");
     for (user, editable) in [(&mut *viewer, false), (&mut *editor, true)] {
-        let screen = user.get(&selected).await?.expect_status(200);
+        let (screen, single) = measure_queries(user.get(&selected)).await;
+        let screen = screen?.expect_status(200);
         let html = screen.text()?.replace("&#x2f;", "/").replace("&amp;", "&");
         assert!(
             html.contains("Welcome") && html.contains("Dawn conference") && html.contains("Lee")
@@ -293,6 +294,23 @@ async fn review(
         );
         assert_eq!(html.contains(&approve), editable);
         assert_eq!(html.contains("일괄 심사"), editable);
+        if editable {
+            // Same editor and query shape. "o" matches both a title
+            // (Welcome) and a speaker (Jo) at a different event.
+            assert_eq!(html.matches("/history/").count(), 1);
+            let broad = format!("{REVIEW}?q=o&status=pending&sort=title");
+            let (page, multiple) = measure_queries(user.get(&broad)).await;
+            let html = page?.expect_status(200).text()?.replace("&#x2f;", "/");
+            assert!(html.contains("Welcome") && html.contains("Dawn conference"));
+            assert!(html.contains("Lighting") && html.contains("Cedar panel"));
+            assert!(html.contains("Closing panel") && html.contains(CHOOSER));
+            let rows = html.matches("/history/").count();
+            assert!(rows >= 3 && multiple.rows_returned > single.rows_returned);
+            // Session renewal can add a write. Related reads must stay batched.
+            assert!(single.fetches > 0);
+            assert_eq!(single.fetches, multiple.fetches);
+            eprintln!("Agenda review (1 vs {rows} submissions) {single:?} {multiple:?}");
+        }
     }
     editor.post_form(REVIEW, &[]).await?.expect_status(405);
     viewer

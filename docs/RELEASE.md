@@ -1,6 +1,16 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p27-모델-폼과-api) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p28-반복-입력과-자식-저장) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P28 반복 입력과 자식 저장
+
+[폼셋](MODELS.md#여러-행을-받는-formset) · [부모·자식 편집](WEB.md#일반-폼과-api의-자식-저장) · [전환 안내](UPGRADING.md#p28-반복-입력과-자식-저장)
+
+- SQLite와 격리된 PostgreSQL 17, MySQL 8.4에서 [Shop](../examples/shop/tests/commerce/checkout/browser.rs)의 부분 입력과 합산 오류, 주문 저장과 JSON 재전송을 확인했다. 재고 12개에서 같은 상품 2개와 1개를 주문해 재고 9개, 주문과 항목 및 주문 감사 각 한 건이 남았다. [Agenda](../examples/agenda/tests/types/event_submissions.rs)에서 다른 행사·권한·중간 행 오류와 오래된 버전을 거부한 뒤 정상 편집과 감사 요청 ID를 대조했다.
+- SQLite에서 [인라인 검사](../crates/nuages/tests/storage/inline/children.rs)는 삭제 권한만 있는 행도 선택을 해제한 상태에서 소속과 버전을 확인했다. 두 앱의 HTML 기능을 끈 구성에서도 기존 JSON 흐름을 실행했다.
+- P27 `bfcd99d`에서 만든 별도 SQLite 앱 두 개를 로컬 HTTP로 전환했다. 추가 DDL 없이 기존 주문과 입장 영수증을 재사용했다. Shop에서 중간 줄을 비우고 합산 오류를 고친 후 API로 다시 제출했다. Agenda에서 기존 자식 삭제와 뒤 행의 버전 충돌을 함께 보낸 경우 409로 전체 변경을 취소했다. 버전을 바로잡아 저장한 다음 두 앱을 종료하고 다시 띄워 결과를 확인했다.
+
+이는 해당 동작의 개발 검증이다. 이후 단계의 설치·운영·복원 판단은 [P34](ROADMAP.md#p34-통합-검증과-릴리스-판단)에서 다룬다.
 
 ## P27 모델, 폼과 API
 

@@ -43,6 +43,13 @@ def plan(paths):
                   src + "ui/inline", tests + "inline") or touches(
                 src + "ui/form.html", src + "ui/admin_inlines.html"):
             filters += ("inline::",)
+        if module(src + "resource/admin_page", src + "resource/presentation",
+                  src + "resource/site", src + "resource/computed",
+                  tests + "admin", tests + "admin_relation") or touches(src + "ui/admin"):
+            filters += ("admin::", "admin_relation::")
+        if module(src + "resource/listing", src + "resource/list_edit",
+                  tests + "listing", tests + "list_edit") or touches(src + "ui/list_filters.html"):
+            filters += ("listing::", "list_edit::")
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))

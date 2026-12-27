@@ -27,6 +27,9 @@
     <dl class="attributes">
       <div><dt>{{ 'On hand' if en else '현재 수량' }}</dt><dd>{{ row.product.on_hand }}</dd></div>
       <div><dt>{{ 'Reorder at' if en else '발주 기준 수량' }}</dt><dd>{{ row.product.reorder_at }}</dd></div>
+      {% if row.shortage is not none %}
+      <div><dt>{{ 'Shortage' if en else '부족 수량' }}</dt><dd>{{ row.shortage }}</dd></div>
+      {% endif %}
     </dl>
   </div>
 </article>
