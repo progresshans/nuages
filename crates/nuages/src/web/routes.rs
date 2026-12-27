@@ -12,7 +12,7 @@ use axum::{
 
 use super::{Context, Response, dispatch, rate::Limiter};
 use crate::{
-    Error, Result,
+    Check, Error, Result,
     app::Runtime,
     route::{Contract, PathKind},
     spec::Operation,
@@ -227,18 +227,40 @@ impl Catalog {
             .find(|l| l.eq_ignore_ascii_case(tag))
     }
 
-    pub(crate) fn index(&mut self, endpoints: &mut [Endpoint]) -> Result<()> {
+    pub(crate) fn index(
+        &mut self,
+        endpoints: &mut [Endpoint],
+        issues: &mut Vec<Check>,
+    ) -> Result<()> {
+        let mut first = None;
+        let mut reject = |check, error| {
+            issues.push(check);
+            first.get_or_insert(error);
+        };
         // Resolve short aliases for reverse links after API-only filtering.
         // Never silently retarget an explicit name or change a public ID.
         let mut seen = BTreeMap::new();
         let mut shared = BTreeSet::new();
-        for ep in endpoints.iter() {
+        let mut rejected = BTreeSet::new();
+        for (index, ep) in endpoints.iter().enumerate() {
             if let Some(other) = seen.insert(&ep.name, ep) {
                 if other.namespace.is_none() || ep.namespace.is_none() {
-                    return Err(Error::Schema(format!(
-                        "route name {} conflicts at {} ({}) and {} ({}). Give both resources a namespace or rename the explicit route",
-                        ep.name, other.path, other.origin, ep.path, ep.origin
-                    )));
+                    reject(
+                        Check::error(
+                            "nuages.route.name",
+                            "Conflicting route name.",
+                            "Give both resources a namespace or rename the explicit route.",
+                        )
+                        .subject(&ep.name)
+                        .at(ep.origin)
+                        .related(other.origin),
+                        Error::Schema(format!(
+                            "route name {} conflicts at {} ({}) and {} ({}). Give both resources a namespace or rename the explicit route",
+                            ep.name, other.path, other.origin, ep.path, ep.origin
+                        )),
+                    );
+                    rejected.insert(index);
+                    continue;
                 }
                 shared.insert(ep.name.clone());
             }
@@ -247,8 +269,20 @@ impl Catalog {
         let mut registered = BTreeMap::new();
         let mut operations = BTreeMap::new();
         let mut named = BTreeMap::new();
-        for ep in endpoints {
+        for (index, ep) in endpoints.iter_mut().enumerate() {
+            if rejected.contains(&index) {
+                continue;
+            }
             let origin = std::mem::take(&mut ep.origin);
+            let shape = match route_shape(&ep.path) {
+                Ok(shape) => shape,
+                Err(err) => {
+                    reject(Check::error("nuages.route.path", "Invalid route path.",
+                        "Start with a slash, remove empty segments and use distinct whole-segment captures.")
+                        .subject(&ep.name).at(origin), origin.explain(err, "route", &ep.name));
+                    continue;
+                }
+            };
             let path = Arc::new(NamedPath {
                 pattern: ep.path.clone(),
                 service: ep.service().cloned(),
@@ -257,61 +291,114 @@ impl Catalog {
             });
             let mut add = |name: &str| {
                 if name.is_empty() {
-                    return Err(Error::Schema(format!(
-                        "empty route name for {} ({origin})",
-                        ep.path
-                    )));
+                    reject(
+                        Check::error(
+                            "nuages.route.name",
+                            "Empty route name.",
+                            "Choose a unique route name.",
+                        )
+                        .at(origin),
+                        Error::Schema(format!("empty route name for {} ({origin})", ep.path)),
+                    );
+                    return false;
                 }
                 if let Some((other, previous)) =
                     named.insert(name.to_owned(), (path.clone(), origin))
                 {
-                    return Err(Error::Schema(format!(
-                        "duplicate route name {name} for {} ({previous}) and {} ({origin})",
-                        other.pattern, ep.path
-                    )));
+                    reject(
+                        Check::error(
+                            "nuages.route.name",
+                            "Duplicate qualified route name.",
+                            "Rename one of the two declarations.",
+                        )
+                        .subject(name)
+                        .at(origin)
+                        .related(previous),
+                        Error::Schema(format!(
+                            "duplicate route name {name} for {} ({previous}) and {} ({origin})",
+                            other.pattern, ep.path
+                        )),
+                    );
+                    return false;
                 }
-                Ok(())
+                true
             };
             if let Some(ns) = ep.namespace {
                 let full = format!("{ns}.{}", ep.name);
-                add(&full)?;
+                if !add(&full) {
+                    continue;
+                }
                 if shared.contains(&ep.name) {
                     ep.name = full;
-                } else {
-                    add(&ep.name)?;
+                } else if !add(&ep.name) {
+                    continue;
                 }
-            } else {
-                add(&ep.name)?;
+            } else if !add(&ep.name) {
+                continue;
             }
-            let shape = route_shape(&ep.path).map_err(|e| origin.explain(e, "route", &ep.name))?;
             if let Some((other, operation, previous)) =
                 shapes.insert(shape, (&ep.path, &ep.name, origin))
                 && *other != ep.path
             {
-                return Err(Error::Schema(format!(
-                    "overlapping paths {other} ({operation} at {previous}) and {} ({} at {origin})",
-                    ep.path, ep.name
-                )));
+                reject(
+                    Check::error(
+                        "nuages.route.overlap",
+                        "Overlapping route paths.",
+                        "Use one capture name per segment or distinct literal paths.",
+                    )
+                    .subject(&ep.name)
+                    .at(origin)
+                    .related(previous),
+                    Error::Schema(format!(
+                        "overlapping paths {other} ({operation} at {previous}) and {} ({} at {origin})",
+                        ep.path, ep.name
+                    )),
+                );
+                continue;
             }
             if let Some((other, previous)) =
                 registered.insert((&ep.path, ep.method.as_str()), (&ep.name, origin))
             {
-                return Err(Error::Schema(format!(
-                    "{} {} mapped to {other} ({previous}) and {} ({origin})",
-                    ep.method, ep.path, ep.name
-                )));
+                reject(
+                    Check::error(
+                        "nuages.route.method",
+                        "Duplicate method and path.",
+                        "Provide distinct paths for two handlers of the same method.",
+                    )
+                    .subject(&ep.name)
+                    .at(origin)
+                    .related(previous),
+                    Error::Schema(format!(
+                        "{} {} mapped to {other} ({previous}) and {} ({origin})",
+                        ep.method, ep.path, ep.name
+                    )),
+                );
+                continue;
             }
             if ep.format == Format::Api
                 && let Some((method, path, previous)) =
                     operations.insert(ep.operation_id(), (&ep.method, &ep.path, origin))
             {
-                return Err(Error::Schema(format!(
-                    "duplicate OpenAPI operationId {} for {method} {path} ({previous}) and {} {} ({origin})",
-                    ep.operation_id(),
-                    ep.method,
-                    ep.path
-                )));
+                reject(
+                    Check::error(
+                        "nuages.route.operation_id",
+                        "Duplicate OpenAPI operationId.",
+                        "Set a distinct operation prefix or override the conflicting ID.",
+                    )
+                    .subject(ep.operation_id())
+                    .at(origin)
+                    .related(previous),
+                    Error::Schema(format!(
+                        "duplicate OpenAPI operationId {} for {method} {path} ({previous}) and {} {} ({origin})",
+                        ep.operation_id(),
+                        ep.method,
+                        ep.path
+                    )),
+                );
             }
+        }
+        if let Some(error) = first {
+            return Err(error);
         }
         self.paths = named
             .into_iter()

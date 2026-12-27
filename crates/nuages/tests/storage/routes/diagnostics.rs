@@ -3,6 +3,122 @@ use super::{Item, items, start};
 use nuages::prelude::*;
 use serde_json::json;
 
+#[test]
+fn checks_keep_independent_registration_errors_and_only_safe_context() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let broken = |reverse| {
+        let app = App::new("private diagnostic value")
+            .module("stock", |app| {
+                app.add_check(Check::warning(
+                    "stock.catalog",
+                    "The public catalog is disabled.",
+                    "Review the selected sales channel.",
+                ))
+            })
+            .module("stock", |app| app)
+            .connections(0)
+            .body_limit(0);
+        let first = route("billing.orders", "/billing//orders/");
+        let second = route("inventory.stock", "/inventory//stock/");
+        let app = if reverse {
+            app.route(second).route(first)
+        } else {
+            app.route(first).route(second)
+        };
+        app.route(route("private", "/bad?credential=DO_NOT_LOG"))
+            .route(route("one", "/same/"))
+            .route(route("two", "/same/"))
+    };
+    let record = |reverse| serde_json::to_value(broken(reverse).diagnostics(root.path()));
+    let issues = record(false)?;
+    assert_eq!(issues, record(false)?);
+    for values in [issues, record(true)?] {
+        let data = values.to_string();
+        for private in [
+            "DO_NOT_LOG",
+            "private diagnostic value",
+            env!("CARGO_MANIFEST_DIR"),
+        ] {
+            assert!(!data.contains(private));
+        }
+        let all = values.as_array().unwrap();
+        assert_eq!(
+            all.iter()
+                .filter(|v| v["code"] == "nuages.app.setting")
+                .count(),
+            2
+        );
+        for subject in ["billing.orders", "inventory.stock"] {
+            let issue = all.iter().find(|v| v["subject"] == subject).unwrap();
+            assert_eq!(issue["code"], "nuages.route.path");
+            assert_eq!(issue["severity"], "error");
+            assert_eq!(issue["location"]["file"], "diagnostics.rs");
+            assert!(issue["location"]["line"].as_u64().unwrap() > 0);
+            assert!(!issue["hint"].as_str().unwrap().is_empty());
+        }
+        let conflict = all
+            .iter()
+            .find(|v| v["code"] == "nuages.route.method")
+            .unwrap();
+        assert_eq!(conflict["related"]["file"], "diagnostics.rs");
+        assert!(all.iter().any(|v| v["code"] == "nuages.module.name"));
+        assert!(
+            all.iter()
+                .any(|v| v["code"] == "stock.catalog" && v["severity"] == "warning")
+        );
+    }
+    assert!(broken(false).project(root.path()).is_err());
+    assert!(root.path().read_dir()?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn application_and_module_checks_have_distinct_startup_and_deployment_scopes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let site = || {
+        App::new("Catalog")
+            .add_check(Check::warning(
+                "shop.empty",
+                "Catalog disabled.",
+                "Select an inventory source.",
+            ))
+            .module("exports", |app| {
+                app.add_check(
+                    Check::error(
+                        "exports.target",
+                        "Missing export target.",
+                        "Choose a delivery provider.",
+                    )
+                    .deploy_only(),
+                )
+            })
+    };
+    site().project(dir.path())?;
+    let offline = site().diagnostics(dir.path());
+    assert_eq!(offline.len(), 1);
+    assert_eq!(offline[0].code(), "shop.empty");
+    assert!(!offline[0].is_error());
+    let failure = site().add_check(Check::error(
+        "shop.currency",
+        "Unknown currency.",
+        "Configure the shop currency.",
+    ));
+    assert!(
+        matches!(failure.project(dir.path()),Err(Error::Schema(message)) if message.contains("shop.currency"))
+    );
+    assert!(
+        App::new("Catalog")
+            .add_check(Check::warning(
+                "nuages.fake",
+                "App declaration.",
+                "Choose an app namespace."
+            ))
+            .project(dir.path())
+            .is_err()
+    );
+    Ok(())
+}
+
 fn route(name: &str, path: &str) -> Route {
     Route::get(
         name,

@@ -2,6 +2,7 @@
 //! consumes a command before constructing the project. HTTP workers do not
 //! need the command table or its closures.
 use super::{App, Application, Error, Result};
+use crate::Check;
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
@@ -37,29 +38,42 @@ impl App {
     /// Resolve a group of reusable applications before installing any of
     /// them. Dependencies may also name a previously installed module.
     /// Unrelated modules keep their relative declaration order when ready.
+    #[track_caller]
     pub fn modules(mut self, modules: impl IntoIterator<Item = AppModule>) -> Self {
         let mut pending: Vec<_> = modules.into_iter().collect();
         let mut known = self.registry.extensions.modules.clone();
         let mut names = known.clone();
         for module in &pending {
             if !identifier(module.name) || !names.insert(module.name) {
-                self.failure = Some(Error::Schema(format!(
-                    "invalid or duplicate application module {}",
-                    module.name
-                )));
-                return self;
+                self.reject(
+                    Error::Schema(format!(
+                        "invalid or duplicate application module {}",
+                        module.name
+                    )),
+                    Check::module(module.name),
+                );
             }
         }
         for module in &pending {
             for dependency in &module.requires {
                 if !names.contains(dependency) {
-                    self.failure = Some(Error::Schema(format!(
-                        "module {} requires missing module {dependency}",
-                        module.name
-                    )));
-                    return self;
+                    self.reject(
+                        Error::Schema(format!(
+                            "module {} requires missing module {dependency}",
+                            module.name
+                        )),
+                        Check::error(
+                            "nuages.module.dependency",
+                            "Missing module dependency.",
+                            "Install every required module in this group or a preceding group.",
+                        )
+                        .subject(module.name),
+                    );
                 }
             }
+        }
+        if self.failure.is_some() {
+            return self;
         }
         let mut ordered = Vec::with_capacity(pending.len());
         while !pending.is_empty() {
@@ -73,16 +87,24 @@ impl App {
                         .find(|m| m.name == next)
                         .and_then(|m| m.requires.difference(&known).next())
                     else {
-                        self.failure = Some(Error::Internal);
+                        self.reject(Error::Internal, Check::module(next));
                         return self;
                     };
                     next = required;
                 }
                 chain.push(next);
-                self.failure = Some(Error::Schema(format!(
-                    "application dependency cycle: {}",
-                    chain.join(" -> ")
-                )));
+                self.reject(
+                    Error::Schema(format!(
+                        "application dependency cycle: {}",
+                        chain.join(" -> ")
+                    )),
+                    Check::error(
+                        "nuages.module.cycle",
+                        "Application module dependency cycle.",
+                        "Remove the circular dependency before installing this group.",
+                    )
+                    .subject(next),
+                );
                 return self;
             };
             let module = pending.remove(index);
@@ -101,13 +123,20 @@ impl App {
     /// Install an app's resources, routes, templates, assets, translations or
     /// local commands together, in declaration order. The name identifies the
     /// installation. It does not silently rewrite route names or URL paths.
+    #[track_caller]
     pub fn module(mut self, name: &'static str, install: impl FnOnce(Self) -> Self) -> Self {
         if !identifier(name) {
-            self.failure = Some(Error::Schema("invalid module name".into()));
+            self.reject(
+                Error::Schema("invalid module name".into()),
+                Check::module(name),
+            );
             return self;
         }
         if !self.registry.extensions.modules.insert(name) {
-            self.failure = Some(Error::Schema(format!("duplicate module {name}")));
+            self.reject(
+                Error::Schema(format!("duplicate module {name}")),
+                Check::module(name),
+            );
             return self;
         }
         install(self)
@@ -120,6 +149,7 @@ impl App {
     ///
     /// The callback borrows the started application. If the operation acts
     /// for an account, use [Application::command] and check its actor.
+    #[track_caller]
     pub fn management<F>(
         mut self,
         name: &'static str,
@@ -155,16 +185,28 @@ impl App {
             || summary.trim().is_empty()
             || summary.chars().any(char::is_control)
         {
-            self.failure = Some(Error::Schema(
-                "invalid or reserved application command".into(),
-            ));
+            self.reject(
+                Error::Schema("invalid or reserved application command".into()),
+                Check::error(
+                    "nuages.command.definition",
+                    "Invalid application command.",
+                    "Choose a non-reserved name, distinct parameters and a one-line summary.",
+                )
+                .subject(name),
+            );
             return self;
         }
         let commands = &mut self.registry.extensions.commands;
         if commands.contains_key(name) {
-            self.failure = Some(Error::Schema(format!(
-                "duplicate application command {name}"
-            )));
+            self.reject(
+                Error::Schema(format!("duplicate application command {name}")),
+                Check::error(
+                    "nuages.command.duplicate",
+                    "Duplicate application command.",
+                    "Give each management command its own name.",
+                )
+                .subject(name),
+            );
             return self;
         }
         commands.insert(

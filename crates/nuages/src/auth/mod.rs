@@ -230,6 +230,14 @@ impl Accounts {
         self
     }
 
+    pub(crate) fn local_delivery(&self) -> bool {
+        match &self.mailbox {
+            None => false,
+            Some(MailboxConfig::Mailer(mailer)) => !mailer.requires_https(),
+            Some(_) => true,
+        }
+    }
+
     /// Development only. Use a private directory outside any served tree.
     #[must_use]
     pub fn mailbox_dir(mut self, path: impl Into<PathBuf>) -> Self {

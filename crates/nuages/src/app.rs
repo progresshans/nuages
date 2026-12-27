@@ -24,9 +24,13 @@ use axum::{
 };
 use serde_json::Value;
 
+mod checks;
+pub use checks::Check;
+const LOCAL_ORIGIN: &str = "http://127.0.0.1:8000";
+
 /// Only the source basename and line belong in developer diagnostics.
 /// Built-in routes have no application registration site.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 pub(crate) struct Registration {
     file: &'static str,
     line: u32,
@@ -199,6 +203,7 @@ pub struct App {
     accounts: Option<Accounts>,
     pub(crate) registry: Registry,
     pub(crate) failure: Option<Error>,
+    diagnostics: Vec<Check>,
     origin: Option<String>,
     templates: BTreeMap<String, String>,
     app_templates: Vec<(String, String, String)>,
@@ -223,6 +228,7 @@ impl App {
             locales: Vec::new(),
             registry: Registry::default(),
             failure: None,
+            diagnostics: Vec::new(),
             origin: None,
             templates: BTreeMap::new(),
             app_templates: Vec::new(),
@@ -266,6 +272,7 @@ impl App {
     /// An owner must be deleted explicitly so its image can be retired.
     /// Use Restrict or a nullable SetNull reference on the owner itself.
     #[cfg(feature = "images")]
+    #[track_caller]
     pub fn command_images<M: Model>(mut self, options: crate::ImageOptions) -> Self {
         if self
             .registry
@@ -274,12 +281,26 @@ impl App {
             .replace(TypeId::of::<M>())
             .is_some()
         {
-            self.failure = Some(Error::Schema(
-                "only one command image owner may be declared".into(),
-            ));
+            self.reject(
+                Error::Schema("only one command image owner may be declared".into()),
+                Check::error(
+                    "nuages.images.owner",
+                    "Duplicate command image owner.",
+                    "Register images on a single service model.",
+                )
+                .subject(M::NAME),
+            );
         }
         if let Err(error) = options.validate() {
-            self.failure = Some(error)
+            self.reject(
+                error,
+                Check::error(
+                    "nuages.images.options",
+                    "Invalid image options.",
+                    "Review the model's dimensions and upload limits.",
+                )
+                .subject(M::NAME),
+            );
         }
         self.registry
             .image_options
@@ -290,9 +311,17 @@ impl App {
     /// Configure storage for registered document slots. Image covers have
     /// their own storage and are unaffected by this setting.
     #[cfg(feature = "files")]
+    #[track_caller]
     pub fn file_storage(mut self, storage: crate::FileStorage) -> Self {
         if let Err(error) = storage.validate() {
-            self.failure = Some(error);
+            self.reject(
+                error,
+                Check::error(
+                    "nuages.storage.settings",
+                    "Invalid storage settings.",
+                    "Check storage paths and provider configuration.",
+                ),
+            );
         }
         self.registry.files.options = storage;
         self
@@ -318,7 +347,13 @@ impl App {
                     endpoint.origin = origin;
                 }
             }
-            Err(err) => self.failure = Some(origin.explain(err, kind, name)),
+            Err(err) => {
+                self.registry.endpoints.truncate(start);
+                self.reject(
+                    origin.explain(err, kind, name),
+                    Check::declaration(kind, name),
+                );
+            }
         }
         self
     }
@@ -330,6 +365,7 @@ impl App {
     }
     /// Apply a guard to all routes in registration order, independent of
     /// when the routes were added. Completed responses unwind in reverse.
+    #[track_caller]
     pub fn middleware(mut self, layer: web::Middleware) -> Self {
         if self
             .registry
@@ -337,9 +373,14 @@ impl App {
             .iter()
             .any(|other| layer.conflicts(other))
         {
-            self.failure = Some(Error::Schema(
-                "duplicate middleware data type; use distinct request types".into(),
-            ));
+            self.reject(
+                Error::Schema("duplicate middleware data type; use distinct request types".into()),
+                Check::error(
+                    "nuages.middleware.duplicate",
+                    "Duplicate middleware data type.",
+                    "Use distinct request types for independent middleware.",
+                ),
+            );
         } else {
             self.registry.middleware.push(layer);
         }
@@ -350,9 +391,17 @@ impl App {
     /// credentials. Supply the exact origin and permitted request headers.
     /// Each operation grants its registered method (GET includes HEAD).
     /// Writes still require a session, Origin and a valid X-CSRF-Token.
+    #[track_caller]
     pub fn cors(mut self, origin: &str, operations: &[&str], headers: &[&str]) -> Self {
         if let Err(e) = self.registry.cors.add(origin, operations, headers) {
-            self.failure = Some(e);
+            self.reject(
+                e,
+                Check::error(
+                    "nuages.cors.grant",
+                    "Invalid cross-origin grant.",
+                    "Check the exact origin, request headers and unique route names.",
+                ),
+            );
         }
         self
     }
@@ -399,10 +448,11 @@ impl App {
     }
     /// Select a driver from a checked server URL or explicit SQLite file.
     /// This value is scoped to this app and never saved in its migrations.
+    #[track_caller]
     pub fn database_url(mut self, url: &str) -> Self {
         match Database::from_url(url) {
             Ok(db) => self.database = db,
-            Err(e) => self.failure = Some(e),
+            Err(e) => self.reject(e, Check::database_url()),
         }
         self
     }
@@ -465,44 +515,30 @@ impl App {
     }
 
     /// Create the application definition without touching the database.
-    pub fn project(mut self, root: impl Into<PathBuf>) -> Result<Project> {
-        if let Some(e) = self.failure.take() {
-            return Err(e);
-        }
-        if self
-            .shutdown_timeout
-            .is_some_and(|d| d.is_zero() || std::time::Instant::now().checked_add(d).is_none())
-        {
-            return Err(Error::Invalid(
-                "shutdown_timeout requires a positive, representable duration",
-            ));
-        }
-        let root = root.into();
-        if self.title.trim().is_empty()
-            || self.connections == 0
-            || self.body_limit == 0
-            || self.read_timeout.is_zero()
-        {
-            return Err(Error::Invalid("invalid application settings"));
-        }
-        let public_origin = self
-            .origin
-            .unwrap_or_else(|| "http://127.0.0.1:8000".to_owned());
-        let origin: Uri = public_origin
-            .parse()
-            .map_err(|_| Error::Invalid("origin"))?;
+    pub fn project(self, root: impl Into<PathBuf>) -> Result<Project> {
+        self.assemble(root.into(), &mut Vec::new())
+    }
+
+    fn assemble(mut self, root: PathBuf, issues: &mut Vec<Check>) -> Result<Project> {
+        let settings = self.check_settings(issues);
+        let origin = match self.failure.take().map_or(settings, Err) {
+            Ok(origin) => origin,
+            Err(err) => {
+                // Independent paths can still be checked without resolving
+                // dependent templates, models or a partially installed app.
+                if self.api_only {
+                    self.registry.endpoints.retain(|e| e.format != Format::Html);
+                }
+                let _ = self
+                    .registry
+                    .catalog
+                    .index(&mut self.registry.endpoints, issues);
+                return Err(err);
+            }
+        };
+        let public_origin = self.origin.unwrap_or_else(|| LOCAL_ORIGIN.to_owned());
         let authority = origin.authority().ok_or(Error::Invalid("origin"))?;
         let secure = origin.scheme_str() == Some("https");
-        let local = matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]");
-        if !(secure || (origin.scheme_str() == Some("http") && local))
-            || authority.as_str().contains('@')
-            || origin.query().is_some()
-            || origin.path() != "/"
-        {
-            return Err(Error::Schema(
-                "use an HTTPS origin or a loopback HTTP origin without a path".into(),
-            ));
-        }
         let mut reg = self.registry;
         #[cfg(feature = "cache")]
         reg.access.cache.validate(self.cache.is_some(), |id| {
@@ -517,10 +553,22 @@ impl App {
             reg.endpoints.retain(|e| e.format != Format::Html);
             reg.home = None;
         }
-        if !reg.commands
-            && let Some(ep) = reg.endpoints.iter().find(|ep| ep.webhook().is_some())
+        let mut dependency = None;
+        for ep in reg
+            .endpoints
+            .iter()
+            .filter(|ep| !reg.commands && ep.webhook().is_some())
         {
-            return Err(ep.origin.explain(
+            issues.push(
+                Check::error(
+                    "nuages.route.webhook",
+                    "Webhook commands are disabled.",
+                    "Enable App::commands on this application.",
+                )
+                .subject(&ep.name)
+                .at(ep.origin),
+            );
+            dependency.get_or_insert(ep.origin.explain(
                 Error::Schema("enable App::commands to receive webhooks".into()),
                 "route",
                 &ep.name,
@@ -528,19 +576,33 @@ impl App {
         }
         if self.accounts.is_none() {
             let missing = || Error::Schema("this resource requires accounts".into());
+            let account = || {
+                Check::error(
+                    "nuages.accounts.required",
+                    "This registration requires accounts.",
+                    "Configure App::accounts or remove the protected registration.",
+                )
+            };
             if let Some((model, origin)) = reg.account_model {
-                return Err(origin.explain(missing(), "model", model));
+                issues.push(account().subject(model).at(origin));
+                dependency.get_or_insert(origin.explain(missing(), "model", model));
             }
-            if let Some(ep) = reg
+            for ep in reg
                 .endpoints
                 .iter()
-                .find(|ep| ep.service().is_some_and(|s| !s.public))
+                .filter(|ep| ep.service().is_some_and(|s| !s.public))
             {
-                return Err(ep.origin.explain(missing(), "route", &ep.name));
+                issues.push(account().subject(&ep.name).at(ep.origin));
+                dependency.get_or_insert(ep.origin.explain(missing(), "route", &ep.name));
             }
-            if reg.requires_accounts {
-                return Err(missing());
+            if reg.requires_accounts && dependency.is_none() {
+                issues.push(account());
+                dependency = Some(missing());
             }
+        }
+        if let Some(error) = dependency {
+            let _ = reg.catalog.index(&mut reg.endpoints, issues);
+            return Err(error);
         }
         if let Some(base) = admin_homes.get(&None)
             && !reg.staff_models.is_empty()
@@ -792,7 +854,7 @@ impl App {
                 .map(|(tag, _)| tag)
                 .filter(|t| !matches!(*t, "ko" | "en")),
         );
-        reg.catalog.index(&mut reg.endpoints)?;
+        reg.catalog.index(&mut reg.endpoints, issues)?;
         if !self.api_only {
             reg.profile.resolve(&reg.catalog, &reg.endpoints)?;
         }

@@ -78,11 +78,13 @@ impl<M> Admin<M> {
 
 impl App {
     /// Mount the unscoped staff directory. Registration order is immaterial.
+    #[track_caller]
     pub fn admin_site(self, base: &str) -> Self {
         self.add_site(base, None, None)
     }
 
     /// A separate home for a scoped admin, e.g. "/offices/{org}/admin/".
+    #[track_caller]
     pub fn admin_site_for<Root: Model>(self, base: &str) -> Self {
         let key = if Root::KEY_KIND == Kind::UuidKey {
             PathKind::Uuid
@@ -92,6 +94,7 @@ impl App {
         self.add_site(base, Some(Root::TABLE), Some(key))
     }
 
+    #[track_caller]
     fn add_site(mut self, base: &str, root: Root, kind: Option<PathKind>) -> Self {
         if !Endpoint::valid_resource_base(base, kind)
             || self
@@ -101,9 +104,14 @@ impl App {
                 .insert(root, (base.to_owned(), kind))
                 .is_some()
         {
-            self.failure = Some(Error::Schema(format!(
-                "invalid or duplicate administration home {base}"
-            )));
+            self.reject(
+                Error::Schema(format!("invalid or duplicate administration home {base}")),
+                crate::Check::error(
+                    "nuages.admin.home",
+                    "Invalid or duplicate admin site.",
+                    "Choose one valid admin path per scope.",
+                ),
+            );
         }
         self
     }
