@@ -39,6 +39,10 @@ def plan(paths):
             filters += ("json_contracts::",)
         if scalar or forms or module(tests + "forms"):
             filters += ("forms::",)
+        if module(src + "resource/inline", src + "resource/children",
+                  src + "ui/inline", tests + "inline") or touches(
+                src + "ui/form.html", src + "ui/admin_inlines.html"):
+            filters += ("inline::",)
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))
@@ -46,6 +50,9 @@ def plan(paths):
         targets.append(("books", "library", ()))
     if touches("examples/shop/"):
         targets.append(("shop", "commerce", ("shop_on_project_sqlite",)))
+        if touches("examples/shop/src/routes", "examples/shop/tests/commerce/approval",
+                   "examples/shop/tests/commerce/checkout"):
+            features.add("shop/html")
     if touches("examples/agenda/"):
         targets.append(("agenda", "agenda", ("portable::", "guide_and_api_only_")))
     if touches("examples/supply/", "examples/desk-kit/"):

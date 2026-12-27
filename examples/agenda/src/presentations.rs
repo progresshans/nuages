@@ -45,7 +45,7 @@ impl Policy for Presentation {
     fn allows(&self, actor: &Actor, action: Action) -> bool {
         editor(actor)
             && self.status == "pending"
-            && matches!(action, Action::Edit | APPROVE | REJECT)
+            && matches!(action, Action::Edit | Action::Delete | APPROVE | REJECT)
     }
 }
 

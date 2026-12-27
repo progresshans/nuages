@@ -369,6 +369,26 @@ let booking = Form::new()
 
 목록이나 승인 대상을 확인하고 폼을 그려야 할 때는 `.page(...)` 대신 `.submit_at("/review/{id}/")`을 사용한다. 같은 주소의 GET은 앱이 `Route::page`로 등록하고 이 폼은 POST만 처리한다. 실패하면 일반 오류 화면을 사용해 예전에 허용된 화면이나 제출값을 다시 보여 주지 않는다. POST 명령에서 현재 회원 자격과 승인 대상 버전을 다시 확인한다. `.api(...)`를 함께 등록해 JSON도 같은 명령에 연결할 수 있다.
 
+### 여러 행을 받는 FormSet
+
+[Shop의 주문 폼](../examples/shop/src/routes/checkout.rs)은 한 번에 여러 상품과 수량을 받는다. 같은 폼을 `Route::post`의 JSON 입력과 `FormView::page`에 전달한다. `FormSet`은 입력을 행별로 검사하고 저장은 앱이 맡는다.
+
+```rust
+let line = Form::new()
+    .field(Input::positive_i64("product_id").required())
+    .field(Input::positive_i64("quantity").required());
+
+let order = Form::new()
+    .field(Input::text("idempotency_key").required().non_blank())
+    .formset(FormSet::new("lines", line).label("주문 상품").min_rows(1).extra(3));
+```
+
+- `Input::positive_i64`는 양의 64비트 정수를 십진 문자열로 받는다. `"2"`는 유효하고 `2`, `"02"`, `"0"`은 거절한다. `Values::list("lines")?`로 배열을 읽거나 `values.into_typed::<PlaceOrder>()?`로 역직렬화한다.
+- HTML의 `lines.2.quantity`와 JSON의 `lines[2].quantity` 오류는 `["lines","2","quantity"]`다. 브라우저가 보낸 새 행이 완전히 비었을 때만 건너뛴다. 행 중간에 공백이 있어도 다음 행의 번호는 원래 위치다. JSON의 빈 객체도 검사한다. 선택 그룹은 키 생략과 명시한 빈 배열을 구분한다.
+- `extra(3)`은 처음 보여 줄 행 수다. `min_rows`와 `max_rows`로 유효한 제출 행 수를 정할 수 있다. 최대 행 수를 지정하지 않아도 요청 본문 예산과 폼 파서의 제한이 적용된다.
+- 행의 `Form::validate_with`는 행 안의 필드를, `FormSet::validate_with`는 정리된 행 전체를 본다. 그룹 검사에서 `row.error("quantity", "invalid_quantity")`로 원래 행을 가리킨다. 상위 폼과 저장 명령에는 빈 행을 뺀 배열이 전달된다. 그 배열의 인덱스로 만든 필드 오류는 기본 HTML 폼이 제출 당시 위치로 복원한다.
+- 중복 상품은 [Shop 명령](../examples/shop/src/orders.rs)이 합산하고 오버플로를 거부한다. 다른 앱은 중복을 별도로 처리할 수 있다. 이 폼셋은 독립 폼에 한 단계만 둔다. 모델을 함께 저장할 때는 [자식 쓰기](WEB.md#일반-폼과-api의-자식-저장)를 선언한다.
+
 ### 선택지와 반복 입력, 사용자 위젯
 
 ```rust

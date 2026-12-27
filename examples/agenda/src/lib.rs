@@ -1,4 +1,5 @@
 //! Event editing and a public schedule. Only the editor sees internal notes.
+use nuages::ChildWrites;
 use nuages::prelude::*;
 #[cfg(feature = "delivery")]
 mod delivery;
@@ -123,7 +124,13 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
     let events = events
         .name("agenda.events")
         .api("/api/events/")
-        .search(Event::TITLE);
+        .search(Event::TITLE)
+        .children(
+            "talks",
+            Presentation::EVENT,
+            presentations::resource(),
+            ChildWrites::new().create().update().delete().extra(2),
+        );
     #[cfg(feature = "html")]
     let events = events
         .pages("/events/")
@@ -144,8 +151,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
                 .sortable(Event::ROOM)
                 .sortable(Event::SEATS)
                 .history()
-                .list_edit(Event::TITLE)
-                .inline("talks", Presentation::EVENT, presentations::resource(), 2),
+                .list_edit(Event::TITLE),
         )
         .admin_page("pending", "승인 대기 행사 JSON", |view| async move {
             let pending = view
@@ -189,9 +195,6 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
         .mount(performances::resource())
         .mount(bookings)
         .mount(reservations::tickets());
-    // The inline registration mounts all child routes in HTML builds.
-    #[cfg(not(feature = "html"))]
-    let app = app.mount(presentations::resource());
     app.module("agenda.talks", talks::register)
         .module("agenda.workshops", workshops::register)
         .module("agenda.profile", profile::register)

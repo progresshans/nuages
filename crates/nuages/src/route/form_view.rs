@@ -66,7 +66,7 @@ impl FormView {
             ));
         }
         if self.api.is_none() {
-            self.form.validate(&[])?;
+            self.form.validate_standalone()?;
         }
         let this = Arc::new(self);
         if let Some(path) = this.api {
@@ -90,7 +90,12 @@ impl FormView {
                 let view = this.clone();
                 Route::page(&format!("page_{}", this.name), path, move |ctx| {
                     let view = view.clone();
-                    async move { ctx.render("form.html", view.layout(&ctx), 200) }
+                    async move {
+                        let mut layout = view.layout(&ctx);
+                        view.form
+                            .layout_rows(&mut layout, &Default::default(), ctx.actor());
+                        ctx.render("form.html", layout, 200)
+                    }
                 })
                 .bind(registry, std::convert::identity)?;
             }
@@ -123,19 +128,26 @@ impl FormView {
         let fields = std::mem::take(&mut ctx.data);
         let values = self.form.bind(&fields, true, ctx.actor());
         if self.page_title.is_none() {
-            return (self.submit)(ctx, values?).await;
+            return (self.submit)(ctx, values?)
+                .await
+                .map_err(|e| self.form.row_positions(&fields, e));
         }
         // Preserve only declared, non-secret values, including for errors
         // returned by the application's asynchronous business checks.
         let state = ctx.state.clone();
         let ko = ctx.ko;
+        let actor = ctx.actor().cloned();
         let mut layout = self.layout(&ctx);
         let outcome = match values {
-            Ok(values) => (self.submit)(ctx, values).await,
+            Ok(values) => (self.submit)(ctx, values)
+                .await
+                .map_err(|e| self.form.row_positions(&fields, e)),
             Err(e) => Err(e),
         };
         match outcome {
             Err(e @ Error::Validation(_)) => {
+                layout["errors"] = response::fields(&e, ko);
+                self.form.layout_rows(&mut layout, &fields, actor.as_ref());
                 layout["values"] = Value::Object(
                     fields
                         .into_iter()
@@ -147,7 +159,6 @@ impl FormView {
                         })
                         .collect(),
                 );
-                layout["errors"] = response::fields(&e, ko);
                 state.render("form.html", &layout, e.status())
             }
             other => other,

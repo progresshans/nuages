@@ -1,15 +1,17 @@
 //! Route declarations, response schemas and handlers in one application.
 mod approvals;
+mod checkout;
 
 use crate::{
     catalog::{self, List, ProductView},
-    orders::{self, PlaceOrder, Receipt},
+    orders::{self, Receipt},
     spending,
 };
 use nuages::{dto, prelude::*};
 
 pub fn register(app: App) -> App {
     let app = approvals::register(app);
+    let app = checkout::register(app);
     app.route(
         Route::get(
             "shop.products",
@@ -40,27 +42,6 @@ pub fn register(app: App) -> App {
         dto::response::<Receipt>,
         purchase,
     ))
-    .route(
-        Route::post(
-            "shop.place",
-            "/api/organizations/{org}/orders/",
-            dto::request::<PlaceOrder>,
-            dto::response::<Receipt>,
-            |ctx| place(ctx, false),
-        )
-        .created(),
-    )
-    .route(
-        Route::post(
-            "shop.place_with_image",
-            "/api/organizations/{org}/orders/with-image/",
-            dto::request::<PlaceOrder>,
-            dto::response::<Receipt>,
-            |ctx| place(ctx, true),
-        )
-        .created()
-        .with_image(),
-    )
     .route(
         Route::get(
             "shop.spending",
@@ -124,24 +105,6 @@ async fn purchase(ctx: Context) -> Result<Response> {
     )
     .await?;
     ctx.json(result)
-}
-async fn place(mut ctx: Context, with_image: bool) -> Result<Response> {
-    let org = ctx.path_key("org")?;
-    let input = ctx.input::<PlaceOrder>()?;
-    // Complete upload I/O and image transformation before taking a write lock.
-    let (receipt, created) = if with_image {
-        orders::authorize_upload(ctx.command().await?, org).await?;
-        let file = ctx.stage_image().await?;
-        // A staged upload is consumed once. An application retry must use
-        // the original idempotency key and supply the same bytes again.
-        orders::place(ctx.command().await?, org, input, Some(file)).await?
-    } else {
-        ctx.retry_command(Retry::new(2), async move |cmd| {
-            orders::reserve(cmd, org, &input, None).await
-        })
-        .await?
-    };
-    Response::json(if created { 201 } else { 200 }, receipt)
 }
 async fn image(ctx: Context, thumb: bool) -> Result<Response> {
     let (bytes, mime) = orders::image(
