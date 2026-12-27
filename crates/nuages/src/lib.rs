@@ -37,7 +37,7 @@ pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, FormRow, FormSet, Input, Values};
 #[cfg(feature = "i18n")]
 pub use i18n::{Locale, Localizer};
-pub use route::{FormView, JsonInput};
+pub use route::{FormView, JsonInput, Webhook, WebhookRequest};
 mod app;
 #[cfg(feature = "files")]
 mod attachments;
@@ -70,7 +70,9 @@ pub use resource::{
     Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Permission, Policy, Resource,
     ResourceQuery, RowAccess, Saved, Schema, WriteView,
 };
-pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response};
+pub use web::{
+    AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
+};
 pub mod prelude {
     pub use crate::AppModule;
     pub use crate::ChildWrites;
@@ -92,7 +94,7 @@ pub mod prelude {
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, LockMode,
         Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response,
-        Retry, Rounding, Route, RowAccess, User, UtcDateTime,
+        ResponseHeaders, Retry, Rounding, Route, RowAccess, User, UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
@@ -106,6 +108,7 @@ pub mod prelude {
     pub use crate::{ImageOptions, StagedImage};
     #[cfg(feature = "i18n")]
     pub use crate::{Locale, Localizer};
+    pub use crate::{Webhook, WebhookRequest};
 }
 
 /// The default account relation. Credential fields are never projectable.

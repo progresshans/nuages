@@ -1,5 +1,5 @@
-//! One fixed-window counter per authenticated actor and operation. A router
-//! owns its counters. No state is shared with login or another app instance.
+//! A protected operation counts per actor. An explicit guest form counts
+//! per browser session across both transports. Each router owns its counters.
 use crate::{Error, Result};
 use std::{
     collections::{HashMap, VecDeque},
@@ -13,10 +13,16 @@ pub(super) struct Limiter {
     counters: Mutex<Counters>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Bucket {
+    Actor(i64),
+    Session([u8; 32]),
+}
+
 #[derive(Default)]
 struct Counters {
-    active: HashMap<i64, (Instant, u32)>,
-    order: VecDeque<(Instant, i64)>,
+    active: HashMap<Bucket, (Instant, u32)>,
+    order: VecDeque<(Instant, Bucket)>,
 }
 
 impl Limiter {
@@ -28,24 +34,29 @@ impl Limiter {
         }
     }
 
-    pub fn admit(&self, actor: i64) -> Result<()> {
+    pub fn admit(&self, ctx: &super::Context) -> Result<()> {
+        let key = if ctx.endpoint.service().is_some_and(|c| c.guest.is_some()) {
+            Bucket::Session(ctx.session()?.rate_key())
+        } else {
+            Bucket::Actor(ctx.require_user()?.id)
+        };
         let mut counters = self.counters.lock().map_err(|_| Error::Unavailable)?;
-        counters.admit(actor, self.requests, self.window, Instant::now())
+        counters.admit(key, self.requests, self.window, Instant::now())
     }
 }
 
 impl Counters {
-    fn admit(&mut self, actor: i64, requests: u32, window: Duration, now: Instant) -> Result<()> {
+    fn admit(&mut self, key: Bucket, requests: u32, window: Duration, now: Instant) -> Result<()> {
         // Windows never slide. Under the operation's lock their start times
-        // are ordered, so only expired accounts need to be visited.
+        // are ordered, so only expired buckets need to be visited.
         while let Some(&(start, id)) = self.order.front()
             && now.duration_since(start) >= window
         {
             self.order.pop_front();
             self.active.remove(&id);
         }
-        let (start, count) = self.active.entry(actor).or_insert_with(|| {
-            self.order.push_back((now, actor));
+        let (start, count) = self.active.entry(key).or_insert_with(|| {
+            self.order.push_back((now, key));
             (now, 0)
         });
         if *count >= requests {
@@ -69,24 +80,27 @@ mod tests {
         let mut counters = Counters::default();
         let start = Instant::now();
         let window = Duration::from_millis(1800);
-        counters.admit(1, 1, window, start)?;
+        counters.admit(Bucket::Actor(1), 1, window, start)?;
         assert!(matches!(
-            counters.admit(1, 1, window, start),
+            counters.admit(Bucket::Actor(1), 1, window, start),
             Err(Error::RateLimited(2))
         ));
         let later = start + Duration::from_secs(1);
-        counters.admit(2, 1, window, later)?;
+        counters.admit(Bucket::Actor(2), 1, window, later)?;
         assert!(matches!(
-            counters.admit(1, 1, window, later),
+            counters.admit(Bucket::Actor(1), 1, window, later),
             Err(Error::RateLimited(1))
         ));
-        counters.admit(1, 1, window, start + window)?;
+        counters.admit(Bucket::Actor(1), 1, window, start + window)?;
         assert!(matches!(
-            counters.admit(2, 1, window, start + window),
+            counters.admit(Bucket::Actor(2), 1, window, start + window),
             Err(Error::RateLimited(1))
         ));
-        counters.admit(3, 1, window, start + window * 2)?;
-        assert!(!counters.active.contains_key(&1) && !counters.active.contains_key(&2));
+        counters.admit(Bucket::Actor(3), 1, window, start + window * 2)?;
+        assert!(
+            !counters.active.contains_key(&Bucket::Actor(1))
+                && !counters.active.contains_key(&Bucket::Actor(2))
+        );
         Ok(())
     }
 }

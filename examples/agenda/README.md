@@ -65,6 +65,8 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked --features signup-profile -- run
 
 | 주소 | 동작 |
 | --- | --- |
+| `/inquiries/`, `/api/inquiries/` | 로그인 없이 [운영진에게 문의](#운영진에게-문의하기)를 제출한다. 접수 여부만 돌려준다. |
+| `/staff/inquiries/`, `/api/staff/inquiries/` | `agenda.manage`를 가진 직원만 접수 내용을 읽는다. |
 | `/events/`, `/api/events/` | 방문자는 승인된 항목을 읽는다. 직원 중 `agenda.view` 또는 `agenda.manage` 권한이 있으면 모든 일정과 승인 상태를 읽는다. `agenda.manage`가 있는 직원만 내부 메모를 보고 작성·수정·삭제할 수 있다. |
 | `/admin/`, `/admin/presentations/pages/review/` | 일정 조회 직원과 편집자는 [발표 심사](#발표-신청-검토하기)에서 발표, 발표자, 행사명, 심사 상태와 변경 이력을 본다. 신청 추가·수정·심사와 예약·티켓 관리 메뉴는 편집자만 사용할 수 있다. |
 | `/admin/events/` | 조회 직원과 편집자가 목록·상세·변경 이력과 미결정 행사 JSON을 본다. 편집자가 행사명 일괄 수정과 한 행사의 발표 신청 편집을 맡는다. |
@@ -80,6 +82,29 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked --features signup-profile -- run
 | `/openapi.json` | 명시적으로 등록한 JSON API의 경로·인증·입출력이다. HTML 안내와 내부 메모가 공개 안내 응답에 포함되지 않는다. |
 
 분야 코드는 안내 주소에서 영문자·숫자·하이픈·밑줄을 허용하는 `slug`다. 예제의 저장 열은 일반 문자열이므로 주소에 맞는 코드를 입력한다. 임의의 한글 경로 인자를 받는 방법은 [문자열 경로와 쿼리](../../docs/WEB.md#p6-공개-경로와-입력-선언)를 참고한다.
+
+## 운영진에게 문의하기
+
+[공개 일정](http://127.0.0.1:18788/guide/jazz/)의 **운영진에게 문의**를 누르거나 [문의 폼](http://127.0.0.1:18788/inquiries/)을 연다. 회원과 비회원이 같은 폼을 쓴다. 새로 설치하거나 기존 DB를 갱신할 때 위의 `migrations make`, `migrations plan`, `migrations apply`로 `agenda_inquiry` 테이블을 추가한다. 기존 행사와 계정은 유지한다.
+
+제목은 120자, 내용은 2,000자까지 받는다. 답변을 원할 때만 연락처를 160자 이내로 적는다. 앞뒤 공백을 뺀 뒤 제목과 내용이 비어 있으면 해당 입력을 고쳐 제출할 수 있다. 연락처는 작성자가 남긴 텍스트로 표시하며 자동으로 메일을 보내지 않는다. 편집자는 [관리 홈](http://127.0.0.1:18788/admin/)의 **문의함**에서 최근 접수한 순서로 20건씩 볼 수 있다. 일정 조회 직원도 문의함에 접근할 수 없다.
+
+JSON에서는 같은 출처의 브라우저가 `GET /api/session/`으로 받은 쿠키와 CSRF 값을 사용한다. 성공하면 처음 제출과 재전송 모두 `200`과 `{"received":true}`를 받는다. 일반 폼은 접수 안내로 이동한다. 두 응답 모두 문의 내용과 연락처를 노출하지 않는다.
+
+```js
+const { csrf } = await fetch("/api/session/").then(r => r.json())
+const response = await fetch("/api/inquiries/", {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+  body: JSON.stringify({ subject: "입장 시간", message: "몇 시부터 입장할 수 있나요?" })
+})
+```
+
+- 같은 세션으로 같은 문의를 다시 보내면 기존 접수를 유지한다. HTML과 JSON을 바꾸거나 필드 순서를 바꿔도 같다. 빈 연락처, 생략, `null`은 같은 의미다. 바뀐 내용이나 새 세션의 문의는 별도로 접수한다.
+- Agenda의 기본 세션은 30분 동안 사용하지 않거나 발급 후 12시간이 지나면 만료된다. 로그인으로 세션이 교체되거나 출처·CSRF 확인에 실패하면 기존 제출은 403으로 거절된다. 새 세션에서 보낼 때는 앞선 접수와 중복될 수 있다.
+- URL 인코딩한 한글도 담을 수 있도록 요청 본문은 32 KiB까지 받는다. 반복 제출을 줄이기 위해 앱 인스턴스마다 한 세션의 HTML·JSON 제출을 합쳐 60초에 5회로 정했다. 입력 검증에서 거절된 요청도 횟수에 포함된다. 초과 시 429와 `Retry-After`를 받는다. 여러 인스턴스나 새 세션 사이의 한도는 공유하지 않는다.
+
+[문의 처리 코드](src/inquiries.rs)는 저장용 식별자를 클라이언트에게 받지 않는다. [브라우저와 API 검사](tests/types/inquiries.rs)는 동시에 보낸 두 요청, 이전 세션의 재제출, 직원별 접근과 재시작 후 보존을 확인한다.
 
 ## 현지 날짜로 공연 찾기
 

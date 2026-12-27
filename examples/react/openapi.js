@@ -1,5 +1,6 @@
 // Only these app-owned aliases become JavaScript identifiers. A server can
 // describe a new URL or shape, never add an operation to the application.
+const session = { method: "GET", access: "public" };
 const clients = {
   board: {
     title: "Board",
@@ -10,6 +11,27 @@ const clients = {
       articles_list: { method: "GET", paged: true },
       articles_detail: { method: "GET", key: true },
       articles_update: { method: "PATCH", key: true, body: ["version"], conflict: true },
+    },
+  },
+  shop: {
+    title: "Shop",
+    methods: {
+      session,
+      login: { method: "POST", body: ["username", "password"], access: "session" },
+      logout: { method: "POST", success: "204", access: "session" },
+      products: { method: "GET", id: "shop.products", org: true, paged: true, access: "session" },
+      orders: { method: "GET", id: "shop.orders", org: true, paged: true, access: "session" },
+      place: {
+        method: "POST", id: "shop.place", org: true, body: ["idempotency_key", "lines"],
+        access: "session", conflict: true, withStatus: true,
+      },
+    },
+  },
+  agenda: {
+    title: "Agenda",
+    methods: {
+      session,
+      inquiry: { method: "POST", body: ["subject", "message"], access: "guest" },
     },
   },
   supply: {
@@ -30,7 +52,9 @@ function requireContract(condition, name, title = "Nuages") {
   if (!condition) throw new Error(`Unsupported ${title} contract: ${name}`);
 }
 
-const keyPattern = "^[1-9][0-9]*$";
+export const keyPattern = "^[1-9][0-9]*$";
+export const amountPattern = "^(0|[1-9][0-9]*)$";
+export const nonBlankPattern = "[^\\s\\u0085]|\\uFEFF";
 export const maxKey = "9223372036854775807";
 
 // Recognize the exact decimal overflow condition emitted by Nuages. This
@@ -44,56 +68,100 @@ const overflow = [...maxKey].reduceRight((suffix, digit) => {
 const overflowRule = { minLength: maxKey.length, pattern: "^" + overflow, type: "string" };
 const nulRule = { pattern: "\\u0000", type: "string" };
 
-function exclusion({ type, anyOf, not, pattern, maxLength }) {
+function exclusion({ type, anyOf, not, pattern, maxLength }, location) {
   const nullable = Array.isArray(type) && type.length === 2 && type.includes("string") && type.includes("null");
-  requireContract((type === "string" || nullable) && !anyOf, "string exclusion");
   const key = pattern === keyPattern;
   const expected = key ? overflowRule : nulRule;
-  requireContract((!key || maxLength === maxKey.length) && not?.type === "string" &&
+  requireContract((type === "string" || nullable) && !anyOf &&
+    (!key || maxLength === maxKey.length) && not?.type === "string" &&
     Object.keys(not).length === Object.keys(expected).length &&
-    Object.entries(expected).every(([name, value]) => not[name] === value), "string exclusion");
+    Object.entries(expected).every(([name, value]) => not[name] === value), location + ".not");
   return { ...expected };
 }
 
-// A deliberately narrow subset of the schemas produced by Nuages. Refuse
-// unknown constraints rather than generate a client that silently ignores them.
-function schema(source) {
+function record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Compile only shapes whose semantics the browser runtime implements. Keep
+// the operation and nested location even for an unsupported item constraint.
+function schema(source, location, input = false) {
+  const check = (ok, key) => requireContract(ok, location + "." + key);
+  requireContract(record(source), location);
   const result = {};
+  const kinds = [source.type].flat();
   for (const key of Object.keys(source).sort()) {
     const value = source[key];
     switch (key) {
-      case "description": case "title": case "default": case "format":
+      case "description": case "title": case "default":
+        break;
+      case "format":
+        check(["uint32", "password"].includes(value), key);
+        break;
       case "readOnly": case "writeOnly":
+        check(typeof value === "boolean" && (!value || (key === "writeOnly") === input), key);
         break;
       case "type":
-        requireContract([value].flat().every(t =>
-          ["object", "array", "string", "boolean", "integer", "null"].includes(t)), "type");
+        check((kinds.length === 1 || (kinds.length === 2 && kinds.includes("null"))) &&
+          new Set(kinds).size === kinds.length && kinds.every(t =>
+            ["object", "array", "string", "boolean", "integer", "null"].includes(t)), key);
         result.type = value;
         break;
       case "properties":
+        check(record(value) && kinds.includes("object"), key);
         result.properties = Object.fromEntries(Object.keys(value).sort().map(field => {
-          requireContract(/^[a-z][a-z0-9_]*$/.test(field), "field");
-          return [field, schema(value[field])];
+          const path = location + ".properties." + field;
+          requireContract(/^[a-z][a-z0-9_]*$/.test(field), path);
+          return [field, schema(value[field], path, input)];
         }));
         break;
-      case "items": result.items = schema(value); break;
-      case "anyOf": result.anyOf = value.map(schema); break;
-      case "required": result.required = [...value].sort(); break;
-      case "not": result.not = exclusion(source); break;
+      case "items":
+        check(kinds.includes("array"), key);
+        result.items = schema(value, location + ".items", input);
+        break;
+      case "anyOf":
+        check(Array.isArray(value) && value.length > 0, key);
+        result.anyOf = value.map((option, index) => schema(option, location + ".anyOf." + index, input));
+        break;
+      case "required":
+        check(Array.isArray(value) && new Set(value).size === value.length &&
+          value.every(name => typeof name === "string" && Object.hasOwn(source.properties ?? {}, name)), key);
+        result.required = [...value].sort();
+        break;
+      case "not": result.not = exclusion(source, location); break;
       case "pattern":
-        // Do not run arbitrary regular expressions supplied by an API host.
-        requireContract(value === keyPattern, "key pattern");
+        // Never compile a regular expression supplied by the server.
+        check(kinds.includes("string") && [keyPattern, amountPattern, nonBlankPattern].includes(value), key);
         result.pattern = value;
         break;
-      case "minItems": case "maxItems": case "maxProperties":
-      case "additionalProperties": case "minProperties": case "enum":
-      case "minimum": case "maximum": case "minLength": case "maxLength":
+      case "x-trim":
+        check(input && kinds.includes("string") && value === true, key);
         result[key] = value;
         break;
-      default: throw new Error(`Unsupported Nuages schema keyword: ${key}`);
+      case "additionalProperties":
+        check(kinds.includes("object") && typeof value === "boolean", key);
+        result[key] = value;
+        break;
+      case "enum":
+        check(Array.isArray(value) && value.length > 0 &&
+          value.every(v => v === null || ["string", "boolean"].includes(typeof v) || Number.isSafeInteger(v)), key);
+        result[key] = value;
+        break;
+      case "minItems": case "maxItems": case "maxProperties": case "minProperties":
+      case "minimum": case "maximum": case "minLength": case "maxLength": {
+        const type = key.endsWith("Items") ? "array" : key.endsWith("Properties") ? "object" :
+          key.endsWith("Length") ? "string" : "integer";
+        check(kinds.includes(type) && Number.isSafeInteger(value) && (type === "integer" || value >= 0), key);
+        result[key] = value;
+        break;
+      }
+      default: throw new Error("Unsupported Nuages schema keyword: " + location + "." + key);
     }
   }
-  requireContract(result.type || result.anyOf, "schema");
+  if (result.anyOf) check(Object.keys(result).length === 1, "anyOf");
+  else check(result.type, "type");
+  if (kinds.includes("array")) check(result.items, "items");
+  if (kinds.includes("object")) check(result.properties, "properties");
   return result;
 }
 
@@ -131,74 +199,102 @@ function lifecycle(source, definition, contract, ok) {
 
 function operation(name, method, path, source, definition, title) {
   const write = method !== "GET";
-  const { key = false, body } = definition;
-  const ok = condition => requireContract(condition, name, title);
-  // Only literal local segments and the declared whole {id} segment are used.
-  // Encoded traversal, authority prefixes, queries and fragments are rejected.
-  ok(/^\/(?:[A-Za-z0-9_-]+\/)+(?:\{id\}\/)?$/.test(path));
-  ok(key === path.includes("{id}"));
-  ok(method === definition.method);
-  const security = source.security;
-  ok(security?.some(rule => Array.isArray(rule.session)));
-  ok(security.every(rule => Object.keys(rule).length === 0
-    ? !write
-    : Object.keys(rule).length === 1 && Array.isArray(rule.session) && !rule.session.length));
+  const { key = false, org = false, body, access } = definition;
+  const id = definition.id ?? name;
+  const ok = (condition, reason = "") =>
+    requireContract(condition, id + (reason ? "." + reason : ""), title);
 
-  if (definition.version) ok(security.some(rule => !Object.keys(rule).length));
+  // Literal same-origin segments only. Organization keys sit between the
+  // collection and the requested resource. An object key is always final.
+  const segments = path.split("/");
+  ok(segments.shift() === "" && segments.pop() === "" && segments.length > 0, "path");
+  if (key) ok(segments.pop() === "{id}", "path.id");
+  if (org) {
+    const at = segments.indexOf("{org}");
+    ok(at > 0 && at < segments.length - 1, "path.org");
+    segments.splice(at, 1);
+  }
+  ok(segments.length > 0 && segments.every(part => /^[A-Za-z0-9_-]+$/.test(part)), "path");
+  ok(method === definition.method, "method");
+  const security = source.security;
+  ok(!Object.hasOwn(source, "x-webhook") && (access === "guest"
+    ? source["x-guest"] === true : !Object.hasOwn(source, "x-guest")), "security");
+  ok(Array.isArray(security) && security.every(record) &&
+    security.some(rule => Array.isArray(rule.session)) &&
+    security.every(rule => Object.keys(rule).length === 0
+      ? !write && access !== "session"
+      : Object.keys(rule).length === 1 && Array.isArray(rule.session) && !rule.session.length), "security");
+  if (definition.version || access === "public") ok(security.some(rule => !Object.keys(rule).length), "security");
+
   const params = new Map();
+  ok(Array.isArray(source.parameters), "parameters");
   for (const param of source.parameters) {
-    ok(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(param.name) && !params.has(param.name));
+    ok(typeof param?.name === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(param.name) &&
+      !params.has(param.name), "parameters");
     params.set(param.name, param);
   }
   for (const header of ["X-CSRF-Token", "Origin"]) {
     const param = params.get(header);
     ok(write
-      ? param?.in === "header" && param.required && param.schema.type === "string"
-      : !param);
+      ? param?.in === "header" && param.required === true && param.schema?.type === "string"
+      : !param, "parameters." + header);
     params.delete(header);
   }
   const contract = { method, path };
+  if (access) contract.access = access;
+  if (definition.withStatus) contract.withStatus = true;
   lifecycle(source, definition, contract, ok);
-  if (key) {
-    const id = params.get("id");
-    ok(id?.in === "path" && id.required && id.schema.type === "string");
-    contract.id = schema(id.schema);
-    params.delete("id");
+  for (const property of [...(org ? ["org"] : []), ...(key ? ["id"] : [])]) {
+    const param = params.get(property);
+    const where = "parameters." + property;
+    ok(param?.in === "path" && param.required === true && param.schema?.type === "string" &&
+      param.schema.pattern === keyPattern, where);
+    contract[property] = schema(param.schema, id + "." + where, true);
+    params.delete(property);
   }
-  if (definition.paged) ok(params.get("page")?.schema.type === "integer");
+  if (definition.paged) ok(params.get("page")?.schema?.type === "integer", "parameters.page");
   contract.query = Object.fromEntries([...params.keys()].sort().map(field => {
     const param = params.get(field);
-    ok(param.in === "query" && !param.required);
-    return [field, schema(param.schema)];
+    ok(param.in === "query" && param.required === false, "parameters." + field);
+    const rule = schema(param.schema, id + ".parameters." + field, true);
+    ok(["string", "integer", "boolean"].includes(rule.type), "parameters." + field);
+    return [field, rule];
   }));
   if (body) {
-    ok(source.requestBody?.required);
-    contract.body = schema(source.requestBody.content["application/json"].schema);
-    ok(contract.body.type === "object" && contract.body.additionalProperties === false);
-    ok(body.every(field => contract.body.required?.includes(field)));
+    ok(source.requestBody?.required === true && record(source.requestBody.content) &&
+      Object.keys(source.requestBody.content).length === 1, "requestBody");
+    contract.body = schema(source.requestBody.content["application/json"]?.schema, id + ".requestBody", true);
+    ok(contract.body.type === "object" && contract.body.additionalProperties === false, "requestBody");
+    for (const field of body) ok(contract.body.required?.includes(field), "requestBody." + field);
   } else {
-    ok(!source.requestBody);
+    ok(!source.requestBody, "requestBody");
   }
+  ok(record(source.responses), "responses");
   contract.responses = {};
   for (const [status, reply] of Object.entries(source.responses)) {
+    const where = "responses." + status;
+    ok(record(reply), where);
     for (const [header, value] of Object.entries(contract.headers ?? {})) {
       const field = reply.headers?.[header];
-      ok(field?.required === true && field.schema?.type === "string" && field.schema.const === value);
+      ok(field?.required === true && field.schema?.type === "string" && field.schema.const === value, where + "." + header);
     }
-    if (status === "200") contract.responses[status] = schema(reply.content["application/json"].schema);
-    else if (status === "204") {
-      ok(!reply.content);
+    if (status === "200" || (status === "201" && definition.withStatus)) {
+      ok(definition.success !== "204", where);
+      contract.responses[status] = schema(reply.content?.["application/json"]?.schema, id + "." + where);
+    } else if (status === "204") {
+      ok(!reply.content && (definition.success === "204" || name === "articles_update"), where);
       contract.responses[status] = null;
     } else {
-      ok(/^[45]\d\d$/.test(status));
+      ok(/^[45]\d\d$/.test(status), where);
       // Nuages expands shared errors when attaching lifecycle headers.
       ok(contract.headers
         ? reply.content?.["application/problem+json"]?.schema?.$ref === "#/components/schemas/Problem"
-        : /^#\/components\/responses\/(Problem|Unauthorized|RateLimited)$/.test(reply.$ref));
+        : /^#\/components\/responses\/(Problem|Unauthorized|RateLimited)$/.test(reply.$ref), where);
     }
   }
-  ok(Object.hasOwn(contract.responses, definition.success ?? "200"));
-  if (definition.conflict) ok(source.responses["409"]);
+  ok(Object.hasOwn(contract.responses, definition.success ?? "200"), "responses");
+  if (definition.withStatus) ok(Object.hasOwn(contract.responses, "201"), "responses.201");
+  if (definition.conflict) ok(source.responses["409"], "responses.409");
   return contract;
 }
 
@@ -206,11 +302,13 @@ export function select(document, client = "board") {
   const { methods, title } = profile(client);
   const selected = new Map(Object.entries(methods).map(([name, definition]) =>
     [definition.id ?? name, [name, definition]]));
+  requireContract(typeof document?.openapi === "string" && document.openapi.startsWith("3.1.") &&
+    record(document.paths), "OpenAPI 3.1");
   const scheme = document.components?.securitySchemes?.session;
-  requireContract(document.openapi?.startsWith("3.1."), "OpenAPI 3.1");
   requireContract(scheme?.type === "apiKey" && scheme.in === "cookie", "session cookie");
   const contracts = new Map();
   for (const [path, item] of Object.entries(document.paths)) {
+    requireContract(record(item), "paths." + path);
     for (const [method, source] of Object.entries(item)) {
       const entry = selected.get(source?.operationId);
       if (!entry) continue;
