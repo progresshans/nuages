@@ -2,6 +2,8 @@
 //! have already been issued. The same scenario runs on every query backend.
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod profile;
+#[cfg(feature = "sqlite")]
+mod test_app;
 
 use nuages::prelude::*;
 use serde_json::json;
