@@ -236,6 +236,13 @@ pub(super) async fn check(
         )
         .await?
         .expect_status(409);
+    // Previously issued values are opaque to clients. An old representation
+    // still reaches the authorized stale-version check.
+    let stale = client
+        .post_json(&path, json!({"approval_version":"old"}))
+        .await?
+        .expect_status(409);
+    assert_eq!(stale.json()?["code"], "stale_version");
     #[cfg(feature = "html")]
     {
         client

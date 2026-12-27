@@ -6,19 +6,7 @@ use crate::{
     orders::{self, PlaceOrder, Receipt},
     spending,
 };
-use nuages::prelude::*;
-use schemars::{JsonSchema, generate::SchemaSettings};
-use serde_json::Value;
-
-fn schema<T: JsonSchema>() -> Value {
-    let mut options = SchemaSettings::draft2020_12();
-    options.inline_subschemas = true;
-    options.meta_schema = None;
-    options
-        .into_generator()
-        .into_root_schema_for::<T>()
-        .to_value()
-}
+use nuages::{dto, prelude::*};
 
 pub fn register(app: App) -> App {
     let app = approvals::register(app);
@@ -26,7 +14,7 @@ pub fn register(app: App) -> App {
         Route::get(
             "shop.products",
             "/api/organizations/{org}/products/",
-            schema::<List<ProductView>>,
+            dto::response::<List<ProductView>>,
             products,
         )
         .paged(),
@@ -34,14 +22,14 @@ pub fn register(app: App) -> App {
     .route(Route::get(
         "shop.product",
         "/api/organizations/{org}/products/{id}/",
-        schema::<ProductView>,
+        dto::response::<ProductView>,
         product,
     ))
     .route(
         Route::get(
             "shop.orders",
             "/api/organizations/{org}/orders/",
-            schema::<List<Receipt>>,
+            dto::response::<List<Receipt>>,
             purchases,
         )
         .paged(),
@@ -49,15 +37,15 @@ pub fn register(app: App) -> App {
     .route(Route::get(
         "shop.order",
         "/api/organizations/{org}/orders/{id}/",
-        schema::<Receipt>,
+        dto::response::<Receipt>,
         purchase,
     ))
     .route(
         Route::post(
             "shop.place",
             "/api/organizations/{org}/orders/",
-            schema::<PlaceOrder>,
-            schema::<Receipt>,
+            dto::request::<PlaceOrder>,
+            dto::response::<Receipt>,
             |ctx| place(ctx, false),
         )
         .created(),
@@ -66,8 +54,8 @@ pub fn register(app: App) -> App {
         Route::post(
             "shop.place_with_image",
             "/api/organizations/{org}/orders/with-image/",
-            schema::<PlaceOrder>,
-            schema::<Receipt>,
+            dto::request::<PlaceOrder>,
+            dto::response::<Receipt>,
             |ctx| place(ctx, true),
         )
         .created()
@@ -77,7 +65,7 @@ pub fn register(app: App) -> App {
         Route::get(
             "shop.spending",
             "/api/organizations/{org}/spending/",
-            schema::<spending::Report>,
+            dto::response::<spending::Report>,
             |ctx| async move {
                 let report =
                     spending::report(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?)
@@ -90,8 +78,8 @@ pub fn register(app: App) -> App {
     .route(Route::post(
         "shop.acknowledge",
         "/api/organizations/{org}/spending/acknowledge/",
-        schema::<spending::Selection>,
-        schema::<spending::Acknowledgement>,
+        dto::request::<spending::Selection>,
+        dto::response::<spending::Acknowledgement>,
         |mut ctx| async move {
             let input = ctx.input()?;
             let result =

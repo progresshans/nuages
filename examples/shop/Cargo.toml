@@ -14,7 +14,7 @@ postgres = ["nuages/postgres"]
 mysql = ["nuages/mysql"]
 
 [dependencies]
-nuages = { workspace = true, features = ["images"] }
+nuages = { workspace = true, features = ["images", "dto"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 schemars = "1"
