@@ -141,6 +141,24 @@ const FIELD_MASKS: &'static [FieldMask<Self>] = &[
 
 JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없이 400을 반환한다. `ctx.input::<PlaceOrder>()?`는 파싱한 입력을 꺼내 앱의 요청 타입으로 변환한다. 타입 변환에 실패하면 422와 `invalid_input` 필드 오류를 반환한다. OpenAPI에 제공한 스키마만으로 앱의 업무 규칙을 검사하지는 않는다. [실제 요청 예시](../examples/shop/README.md)
 
+### 요청과 응답 타입으로 JSON 경로 선언하기
+
+`dto` 기능을 켜면 `Route::get_typed`는 핸들러의 반환 타입에서, `post_typed`·`patch_typed`·`put_replace_typed`는 입력과 반환 타입에서 검증 규칙과 OpenAPI를 만든다. 입력 타입에 `Deserialize`와 `schemars::JsonSchema`를, 출력 타입에 `Serialize`와 `schemars::JsonSchema`를 구현한다. 쓰기 핸들러는 변환이 끝난 객체를 두 번째 인자로 받는다. `ctx.input()`을 다시 호출할 필요가 없다.
+
+```rust
+Route::post_typed(
+    "shop.acknowledge",
+    "/api/organizations/{org}/spending/acknowledge/",
+    |ctx, selection: spending::Selection| async move {
+        spending::acknowledge(ctx.command().await?, ctx.path_key("org")?, selection).await
+    },
+)
+```
+
+[Shop의 지출 확인](../examples/shop/src/routes.rs)은 `Result<spending::Acknowledgement>`를 반환한다. 성공 상태는 200이다. 최초 생성과 중복 요청을 구별하는 POST에는 `Route::create_typed`를 사용한다. 앱이 `dto::Creation::Created(value)`를 반환하면 201, `Replayed(value)`를 반환하면 200이며 두 경우 모두 내부 값만 JSON으로 보낸다. 중복 판정은 앱이 맡는다.
+
+기존 인증·CSRF와 아래의 객체·오류 규칙을 그대로 적용한다. PATCH와 PUT은 `#[serde(deny_unknown_fields)]` 등으로 허용 필드를 닫고 전체 교체에는 모든 키를 요구한다. HTML과 같은 `Form`을 쓰거나 응답 헤더를 직접 붙일 때는 일반 경로에 `dto::request`나 `dto::response`를 조합할 수 있다. [방향별 필드와 응답 상태 검사](../crates/nuages/tests/storage/dto/typed.rs)
+
 ### 직접 작성한 JSON 경로의 계약
 입력에는 스키마를 반환하는 함수 또는 `Form`을 직접 전달할 수 있다. 다음 예시는 모델에서 가져온 제목을 정리하고 길이를 확인한다. 핸들러의 `ctx.input()`은 정리된 필드를 받는다. 이 경로는 내용을 미리 볼 뿐 저장하지 않는다.
 
