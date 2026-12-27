@@ -76,6 +76,9 @@ def plan(paths):
         targets.append(("supply", "restock", ()))
     if touches("crates/nuages-cli/", ".github/workflows/", "dev/pr-check"):
         targets.append(("nuages-cli", "new", ()))
+    if touches("crates/nuages-cli/", "dev/pr-check"):
+        targets.append(("nuages-cli", "nuages-cli", ()))
+        targets.append(("nuages-cli", "module", ()))
     return targets, features
 
 
