@@ -3,43 +3,32 @@ mod approvals;
 pub(super) mod checkout;
 
 use crate::{
-    catalog::{self, List, ProductView},
+    catalog::{self, ProductView},
     orders::{self, Receipt},
     spending,
 };
-use nuages::{dto, prelude::*};
+use nuages::prelude::*;
 
 pub fn register(app: App) -> App {
     let app = approvals::register(app);
     let app = checkout::register(app);
     app.route(
-        Route::get(
+        Route::get_typed(
             "shop.products",
             "/api/organizations/{org}/products/",
-            dto::response::<List<ProductView>>,
             products,
         )
         .paged(),
     )
-    .route(Route::get(
+    .route(Route::get_typed(
         "shop.product",
         "/api/organizations/{org}/products/{id}/",
-        dto::response::<ProductView>,
         product,
     ))
-    .route(
-        Route::get(
-            "shop.orders",
-            "/api/organizations/{org}/orders/",
-            dto::response::<List<Receipt>>,
-            purchases,
-        )
-        .paged(),
-    )
-    .route(Route::get(
+    .route(Route::get_typed("shop.orders", "/api/organizations/{org}/orders/", purchases).paged())
+    .route(Route::get_typed(
         "shop.order",
         "/api/organizations/{org}/orders/{id}/",
-        dto::response::<Receipt>,
         purchase,
     ))
     .route(
@@ -71,32 +60,32 @@ pub fn register(app: App) -> App {
     ))
 }
 
-async fn products(ctx: Context) -> Result<Response> {
-    let result = catalog::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await?;
-    ctx.json(result)
+async fn products(ctx: Context) -> Result<Page<ProductView>> {
+    catalog::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await
 }
-async fn product(ctx: Context) -> Result<Response> {
-    let result = catalog::get(
+
+async fn product(ctx: Context) -> Result<ProductView> {
+    catalog::get(
         ctx.snapshot().await?,
         ctx.path_key("org")?,
         ctx.path_key("id")?,
     )
-    .await?;
-    ctx.json(result)
+    .await
 }
-async fn purchases(ctx: Context) -> Result<Response> {
-    let result = orders::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await?;
-    ctx.json(result)
+
+async fn purchases(ctx: Context) -> Result<Page<Receipt>> {
+    orders::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await
 }
-async fn purchase(ctx: Context) -> Result<Response> {
-    let result = orders::get(
+
+async fn purchase(ctx: Context) -> Result<Receipt> {
+    orders::get(
         ctx.snapshot().await?,
         ctx.path_key("org")?,
         ctx.path_key("id")?,
     )
-    .await?;
-    ctx.json(result)
+    .await
 }
+
 async fn image(ctx: Context, thumb: bool) -> Result<Response> {
     let (bytes, mime) = orders::image(
         ctx.snapshot().await?,

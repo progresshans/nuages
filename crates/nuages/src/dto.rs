@@ -9,7 +9,7 @@
 
 use crate::{
     Date, Decimal, LocalTime, ObjectId, UtcDateTime, UuidKey, UuidRef,
-    data::{Key, Kind, Revision},
+    data::{Key, Kind, Page, Revision},
     spec,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
@@ -36,6 +36,23 @@ fn schema<T: JsonSchema + ?Sized>(mut settings: SchemaSettings) -> Value {
         .into_generator()
         .into_root_schema_for::<T>()
         .to_value()
+}
+
+// Keep the resource list envelope. Derive the items with the caller's
+// generator so nested references and Serde's input/output names still work.
+impl<T: JsonSchema> JsonSchema for Page<T> {
+    fn schema_name() -> Cow<'static, str> {
+        format!("NuagesPage_{}", T::schema_name()).into()
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        format!("nuages::data::Page<{}>", T::schema_id()).into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let item = generator.subschema_for::<T>().to_value();
+        Schema::try_from(spec::page_of(item)).expect("A page schema is an object")
+    }
 }
 
 /// A schema marker for a positive base-10 integer carried as a string.

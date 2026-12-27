@@ -6,13 +6,6 @@ use crate::models::{Category, Membership, Organization, Product, ProductTag, Tag
 
 pub(crate) const PAGE_SIZE: u32 = 20;
 
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub struct List<T> {
-    pub items: Vec<T>,
-    pub page: u32,
-    pub has_next: bool,
-}
-
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema, FromQuery)]
 #[from_query(Category, Tag)]
 pub struct NamedRef {
@@ -52,18 +45,14 @@ pub async fn list(
     mut cmd: Command,
     org: Key<Organization>,
     page: u32,
-) -> Result<List<ProductView>> {
+) -> Result<Page<ProductView>> {
     membership(&mut cmd, org).await?;
     let products = Product::query().asc(|p| p.id);
     let rows = products
         .page_as::<ProductView>(&mut cmd, page, PAGE_SIZE)
         .await?;
     cmd.commit().await?;
-    Ok(List {
-        items: rows.items,
-        page: rows.page,
-        has_next: rows.has_next,
-    })
+    Ok(rows)
 }
 
 pub async fn get(

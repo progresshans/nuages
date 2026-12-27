@@ -25,6 +25,28 @@ async fn handlers_preserve_wire_schemas_validation_and_replay_status() -> Result
     let project = App::new("Orders")
         .accounts(Accounts::username())
         .route(Route::get_typed("page", "/page/", |ctx| async move { ctx.page() }).paged())
+        .route(
+            Route::get_typed("quantities", "/quantities/", |ctx| async move {
+                let page = ctx.page()?;
+                Ok(Page {
+                    items: vec![Quantity { quantity: 7 }],
+                    page,
+                    has_next: page == 1,
+                })
+            })
+            .paged(),
+        )
+        .route(Route::get_typed(
+            "invalid_page",
+            "/invalid-page/",
+            |_| async {
+                Ok(Page::<Quantity> {
+                    items: vec![],
+                    page: 0,
+                    has_next: false,
+                })
+            },
+        ))
         .route(Route::create_typed(
             "submit",
             "/orders/",
@@ -52,6 +74,9 @@ async fn handlers_preserve_wire_schemas_validation_and_replay_status() -> Result
         .route(Route::put_replace_typed("replace", "/lines/", change))
         .project(root.path())?;
     let paths = &project.describe()["paths"];
+    let output =
+        &paths["/quantities/"]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!(*output, dto::response::<Page<Quantity>>());
     let submit = &paths["/orders/"]["post"];
     assert_eq!(
         submit["requestBody"]["content"]["application/json"]["schema"],
@@ -77,6 +102,23 @@ async fn handlers_preserve_wire_schemas_validation_and_replay_status() -> Result
             .json()?,
         2
     );
+
+    client.get("/quantities/?page=0").await?.expect_status(400);
+    let quantities = client
+        .get("/quantities/?page=2")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(
+        quantities,
+        json!({"items":[{"quantity":7}], "page":2, "has_next":false})
+    );
+    assert!(
+        jsonschema::draft202012::new(output)
+            .unwrap()
+            .is_valid(&quantities)
+    );
+    client.get("/invalid-page/").await?.expect_status(500);
 
     let input = json!({
         "lines":[{"product":"9007199254740993","price":"12.5","quantity":"2"}],

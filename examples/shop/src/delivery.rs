@@ -1,13 +1,12 @@
 //! A local carrier example. The signed request records an immutable delivery
 //! event and queues work. Only the worker publishes the buyer's notification.
 use crate::{
-    catalog::{self, List, PAGE_SIZE},
+    catalog::{self, PAGE_SIZE},
     models::{Membership, Organization, Purchase},
     orders,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use nuages::{
-    dto,
     prelude::*,
     tasks::{Outcome, Task, TaskContext, TaskInput, TaskKey},
 };
@@ -109,10 +108,9 @@ pub(super) fn register(app: App) -> App {
             notify,
         ))
         .route(
-            Route::get(
+            Route::get_typed(
                 "shop.deliveries",
                 "/api/organizations/{org}/orders/{id}/deliveries/",
-                dto::response::<List<Notice>>,
                 history,
             )
             .paged(),
@@ -305,7 +303,7 @@ async fn publish(ctx: &TaskContext) -> Result<()> {
     cmd.commit().await
 }
 
-async fn history(ctx: Context) -> Result<Response> {
+async fn history(ctx: Context) -> Result<Page<Notice>> {
     let mut cmd = ctx.snapshot().await?;
     let member = catalog::membership(&mut cmd, ctx.path_key("org")?).await?;
     let order = cmd
@@ -314,16 +312,8 @@ async fn history(ctx: Context) -> Result<Response> {
     let notices = DeliveryNotice::filter(|r| r.purchase.belongs_to(order.id)).desc(|r| r.id);
     let rows = cmd.page(&notices, ctx.page()?, PAGE_SIZE).await?;
     cmd.commit().await?;
-    ctx.json(List {
-        items: rows
-            .items
-            .into_iter()
-            .map(|row| Notice {
-                id: row.id,
-                status: row.status,
-            })
-            .collect(),
-        page: rows.page,
-        has_next: rows.has_next,
-    })
+    Ok(rows.map(|row| Notice {
+        id: row.id,
+        status: row.status,
+    }))
 }

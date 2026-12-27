@@ -613,10 +613,14 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
 }
 
 pub(crate) fn page(fields: &Fields) -> Value {
+    page_of(record(fields, Shape::Read))
+}
+
+pub(crate) fn page_of(item: Value) -> Value {
     json!({
         "type":"object","additionalProperties":false,"required":["items","page","has_next"],
         "properties":{
-            "items":{"type":"array","items":record(fields,Shape::Read)},
+            "items":{"type":"array","items":item},
             "page":{"type":"integer","minimum":1},"has_next":{"type":"boolean"}
         }
     })
