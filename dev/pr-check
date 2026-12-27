@@ -64,6 +64,8 @@ def plan(paths):
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         board = ("discussion::", "policy::")
+        if touches("examples/board/tests/flows/reuse"):
+            board += ("reuse::",)
         if touches("examples/board/tests/flows/contract"):
             board += ("contract::api_only_serves_its_description_and_omits_html_routes",)
         targets.append(("board", "flows", board))

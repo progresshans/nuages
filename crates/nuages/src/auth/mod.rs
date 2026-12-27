@@ -487,6 +487,9 @@ pub struct Auth {
     users: UserTable,
     pool: Pool,
     config: Arc<Accounts>,
+    // Mounted resource types include the owning policy marker. Keep only
+    // type IDs here, not another reference to the whole application.
+    resources: Arc<[TypeId]>,
     passwords: Passwords,
     mailbox: Option<Mailbox>,
 }
@@ -506,7 +509,30 @@ impl Auth {
                 .map(|m| Mailbox::open(m, config.mail_capacity))
                 .transpose()?,
             config: Arc::new(config),
+            resources: Arc::default(),
         })
+    }
+
+    pub(crate) fn with_resources(mut self, access: &crate::app::ModelAccess) -> Self {
+        self.resources = access
+            .resources
+            .values()
+            .map(|r| r.as_ref().type_id())
+            .collect();
+        self
+    }
+
+    pub(crate) fn check_staff_policy<M: crate::Policy<Site>, Site: 'static>(&self) -> Result<()> {
+        if !M::STAFF_PERMISSIONS
+            || !self
+                .resources
+                .contains(&TypeId::of::<crate::Resource<M, Site>>())
+        {
+            return Err(Error::Invalid(
+                "expected a mounted resource with this staff policy",
+            ));
+        }
+        Ok(())
     }
 
     async fn actor(

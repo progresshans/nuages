@@ -1312,7 +1312,9 @@ impl Project {
         let auth = self
             .accounts
             .clone()
-            .map(|a| Auth::new(pool.clone(), a))
+            .map(|a| {
+                Auth::new(pool.clone(), a).map(|auth| auth.with_resources(&self.definition.storage))
+            })
             .transpose()?;
         #[cfg(feature = "images")]
         let media = {
