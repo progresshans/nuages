@@ -13,6 +13,7 @@ mod talks;
 mod workshops;
 pub use performances::Performance;
 pub use presentations::Presentation;
+pub use profile::accounts_with_profile;
 pub use reservations::{Reservation, Ticket};
 pub use talks::talk_directory;
 pub use workshops::issue_invite;
@@ -173,7 +174,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
                 .slug("slug")
                 .query("q"),
         );
-    let app = app.accounts(Accounts::username().signup().password_confirmation());
+    let app = app.accounts(profile::accounts());
     #[cfg(feature = "html")]
     let app = app
         .admin_site("/admin/")
