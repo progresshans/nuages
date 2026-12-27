@@ -15,6 +15,8 @@ mod inline;
 pub use inline::ChildWrites;
 mod list_edit;
 mod listing;
+mod mask;
+pub use mask::FieldMask;
 mod nested;
 mod organization;
 mod permission;
@@ -177,11 +179,15 @@ pub trait Policy<Site = ()>: Model {
         FieldAccess::schema()
     }
 
-    /// Supply a rule only when the record itself affects field access.
-    /// Without one, validated list controls and counts can run entirely in SQL.
-    /// With one, the result may be reused for this record in the same read.
-    /// Keep the rule free of side effects. Writes recheck under lock.
+    /// Use a full mask for record-dependent write restrictions or rules
+    /// that may change arbitrary fields. Keep it free of side effects.
+    /// Writes recheck under lock. This rule may affect every list input.
     const ROW_ACCESS: Option<RowAccess<Self>> = None;
+
+    /// Hide individual columns with `Self::NOTE.hide_if(|row, _| row.closed)`.
+    /// SQL can still page on unaffected fields. When [Self::ROW_ACCESS] is
+    /// also set, its conservative input checks remain in force.
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[];
 
     fn can_create(actor: &Actor) -> bool {
         Self::STAFF_PERMISSIONS && actor.can_model::<Self>(Permission::Add)
@@ -532,7 +538,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     fn access(actor: Option<&Actor>, row: Option<&M>) -> FieldAccess<M> {
         let fields = M::fields(actor);
-        match (row, M::ROW_ACCESS) {
+        match (row, mask::rule::<M, Site>()) {
             (Some(row), Some(rule)) => fields.with_row(row, actor, rule),
             _ => fields,
         }
@@ -554,6 +560,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn validate(&self, embedded: bool) -> Result<()> {
         let fail = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
         self.validate_actions()?;
+        mask::validate::<M, Site>()?;
         #[cfg(feature = "files")]
         if embedded && !self.attachments.is_empty() {
             return Err(fail("nested projections cannot register file attachments"));

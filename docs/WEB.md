@@ -77,6 +77,20 @@ let catalog = Resource::<Product>::new()
 - 관리자는 검색·필터·선택 정렬을 각각 상속하거나 교체한다. [OpenAPI](../crates/nuages/src/spec.rs)는 일반 API에서 쓸 수 있는 필터와 빈 값 선택, 정렬 이름을 설명한다. `Route::list`처럼 앱이 직접 만든 목록에서는 계속 앱이 선언한 조회 인자만 받는다.
 - P19부터 `Resource`의 `search`, `filter_by`·`filter_by_as`, `order_by`는 호출한 순서대로 열을 추가한다. 예전처럼 마지막 열만 쓰려면 앞선 호출을 지운다. 같은 용도로 열을 거듭 지정하거나 기본 키 뒤에 다른 정렬 기준을 붙이면 앱을 등록할 때 오류를 돌려준다. [등록과 세 DB의 목록 검사](../crates/nuages/tests/storage/admin_listing.rs)
 
+### 검색과 무관한 열만 행마다 숨기기
+
+[Press의 게시글](../examples/board/tests/flows/reuse.rs)은 제목 검색을 열어 두고 게시한 글의 검토 메모를 숨긴다. `Policy`에서 제한할 열마다 `hide_if`를 선언한다.
+
+```rust
+const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+    Self::REVIEW_NOTE.hide_if(|row, _| row.published),
+];
+```
+
+함수의 인자는 모델과 `Option<&Actor>`다. 참을 반환하면 그 열을 응답과 해당 행의 수정 입력에서 제외한다. 다른 열이나 사용자별 제한은 바꿀 수 없다. 같은 열에 여러 조건을 두면 하나만 참이어도 숨긴다. 결과를 여러 곳에서 재사용하므로 함수는 외부 상태를 변경하지 않아야 한다. 생성 전에는 대상 행이 없으므로 생성 제한은 `fields`나 `can_create` 등에 지정한다.
+
+검색·필터·요청 정렬의 어떤 열도 숨길 수 없다면 DB가 페이지를 선택하고 응답에 담는 행에만 규칙을 적용한다. 메모도 검색하면 메모가 숨겨진 행에서는 다른 공개 열의 일치를 확인한다. 이 판단을 마친 뒤에만 행을 페이지와 `has_next`에 포함한다. `ROW_ACCESS`를 함께 쓰면 모든 입력 열을 가릴 수 있다고 본다. [입력 판정](../crates/nuages/src/resource/listing.rs) · [전체 규칙과 열별 규칙의 페이지 비교](../crates/nuages/tests/storage/listing.rs)
+
 ### 게시판의 기본 경로
 
 | 경로 | 메서드 | 성공 동작 |

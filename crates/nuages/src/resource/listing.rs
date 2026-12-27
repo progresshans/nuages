@@ -134,11 +134,17 @@ impl Inputs<'_> {
     // The caller has already checked the actor's access to every input
     // (including sort and the actual search disjunction) before building SQL.
     pub(super) fn row_rule<M: Policy<Site>, Site>(&self) -> Option<super::RowAccess<M>> {
-        if self.required.is_empty() && self.search.is_none() {
-            None
-        } else {
-            M::ROW_ACCESS
-        }
+        let rule = super::mask::rule::<M, Site>()?;
+        self.required
+            .iter()
+            .copied()
+            .chain(
+                self.search
+                    .iter()
+                    .flat_map(|(_, columns)| columns.iter().map(|s| s.field)),
+            )
+            .any(super::mask::affects::<M, Site>)
+            .then_some(rule)
     }
 
     pub(super) fn permits<M: Model>(&self, row: &M, access: &FieldAccess<M>) -> bool {
