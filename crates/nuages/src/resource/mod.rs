@@ -23,7 +23,7 @@ mod picker;
 mod presentation;
 mod read;
 mod report;
-pub use report::ResourceQuery;
+pub use report::{ResourceHandle, ResourceQuery};
 mod tasks;
 mod write_view;
 pub use write_view::{Saved, WriteView};
@@ -82,6 +82,7 @@ pub struct FieldAccess<M> {
     hidden: BTreeSet<&'static str>,
     no_create: BTreeSet<&'static str>,
     no_update: BTreeSet<&'static str>,
+    no_aggregate: BTreeSet<&'static str>,
     marker: PhantomData<fn() -> M>,
 }
 
@@ -91,6 +92,7 @@ impl<M> FieldAccess<M> {
             hidden: BTreeSet::new(),
             no_create: BTreeSet::new(),
             no_update: BTreeSet::new(),
+            no_aggregate: BTreeSet::new(),
             marker: PhantomData,
         }
     }
@@ -103,6 +105,13 @@ impl<M> FieldAccess<M> {
     pub fn deny_create<T>(&mut self, column: Column<M, T>) {
         self.no_create.insert(column.field().name);
     }
+    /// Disallow this visible field as a report group key, metric input
+    /// or metric condition. Use [Self::hide] to prohibit reading or
+    /// filtering on the value itself, including ordinary counts.
+    pub fn deny_aggregate<T>(&mut self, column: Column<M, T>) {
+        self.no_aggregate.insert(column.field().name);
+    }
+
     /// Keep a visible value while refusing changes to it.
     pub fn deny_update<T>(&mut self, column: Column<M, T>) {
         self.no_update.insert(column.field().name);
@@ -121,6 +130,7 @@ impl<M> FieldAccess<M> {
         fields.hidden.extend(&self.hidden);
         fields.no_create.extend(&self.no_create);
         fields.no_update.extend(&self.no_update);
+        fields.no_aggregate.extend(&self.no_aggregate);
         fields
     }
 

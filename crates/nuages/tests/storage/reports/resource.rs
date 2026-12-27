@@ -1,0 +1,244 @@
+//! The same reusable stock predicate before and after publishing an API.
+use nuages::{data::measure_queries, prelude::*};
+
+#[derive(Model)]
+#[model(name = "stock.Item", table = "stock_item")]
+#[schema(fields(id, category, units, reserve, price, note))]
+struct Item {
+    id: Key<Self>,
+    #[column(max_len = 8)]
+    category: String,
+    units: i64,
+    reserve: Option<i64>,
+    price: i64,
+    note: String,
+    live: bool,
+}
+
+impl Policy for Item {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Self::LIVE.eq(true)
+    }
+
+    fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        fields.hide(Self::PRICE);
+        fields.deny_aggregate(Self::NOTE);
+        fields
+    }
+}
+
+const STOCK: ResourceHandle<Item> = ResourceHandle::new("stock.items");
+schema!(Labels for Item, fields(id, category), read_only);
+
+fn stocked() -> Filter<Item> {
+    Item::UNITS.gt(0)
+}
+
+async fn report(view: ListView<Item>) -> Result<Response> {
+    let items = view.objects().filter(stocked());
+    let c = Item::cols();
+    let metrics = (c.id.count(), c.units.sum());
+    let page = view.page()?;
+    assert_eq!(
+        items.project_page((c.category, c.units), page).await?.items,
+        [("A".into(), 3)]
+    );
+    assert_eq!(items.aggregate(metrics).await?, (4, Some(16)));
+    assert_eq!(items.grouped(c.category, metrics).await?, totals());
+    assert_eq!(
+        items.grouped_page(c.category, metrics, page).await?.items,
+        [("B".into(), (2, Some(11)))]
+    );
+    view.json(items.page(page).await?)
+}
+
+pub(crate) fn register(app: App, published: bool) -> App {
+    let app = app.model::<Item>();
+    if !published {
+        return app;
+    }
+    app.mount(
+        STOCK
+            .builder()
+            .api("/stock/")
+            .read_only()
+            .order_by(Item::ID.asc())
+            .view(Route::list("stock.report", "/stock-summary/", report).public())
+            .page_size(1),
+    )
+    .mount(
+        Resource::<Item>::new()
+            .name("stock.labels")
+            .schema::<Labels>()
+            .narrow(|_| Item::CATEGORY.eq("B".into()))
+            .api("/stock-labels/"),
+    )
+}
+
+fn totals() -> Vec<(String, (i64, Option<i64>))> {
+    vec![("A".into(), (2, Some(5))), ("B".into(), (2, Some(11)))]
+}
+
+pub(crate) async fn seed(app: &Application) -> Result<()> {
+    let mut tx = app.transaction().await?;
+    let c = Item::cols();
+    for (category, units, live) in [
+        ("A", 2, true),
+        ("A", 3, true),
+        ("A", 10, false),
+        ("B", 0, true),
+        ("B", 7, true),
+        ("B", 4, true),
+    ] {
+        tx.insert(vec![
+            c.category.set(category.into()),
+            c.units.set(units),
+            c.reserve.set(None),
+            c.price.set(99),
+            c.note.set("public".into()),
+            c.live.set(live),
+        ])
+        .await?;
+    }
+    let query = Item::query().filter(Item::scope(None)).filter(stocked());
+    assert_eq!(
+        tx.grouped(query.group_by(c.category), (c.id.count(), c.units.sum()))
+            .await?,
+        totals()
+    );
+    tx.commit().await
+}
+
+pub(crate) async fn exercise(app: &Application) -> Result<()> {
+    let c = Item::cols();
+    let metrics = (c.id.count(), c.units.sum());
+    let mut tx = app.snapshot().await?;
+    assert!(matches!(
+        tx.grouped(Item::query().group_by(c.category), metrics)
+            .await,
+        Err(Error::Forbidden)
+    ));
+    let mut items = STOCK.read(&mut tx)?.filter(stocked());
+    let (groups, stats) = measure_queries(items.grouped(c.category, metrics)).await;
+    assert_eq!(groups?, totals());
+    assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    assert_eq!(items.count().await?, 4);
+    assert_eq!(
+        items
+            .aggregate((
+                c.units.min(),
+                c.units.max(),
+                c.reserve.sum(),
+                c.reserve.count()
+            ))
+            .await?,
+        (Some(2), Some(7), None, 0)
+    );
+    assert_eq!(
+        items
+            .aggregate(c.units.sum().filter(c.category.eq("B".into())))
+            .await?,
+        Some(11)
+    );
+    let mut empty = items.refine(c.units.gt(7));
+    assert_eq!(empty.aggregate(metrics).await?, (0, None));
+    assert!(empty.grouped(c.category, metrics).await?.is_empty());
+    let first = items.grouped_page(c.category, metrics, 1).await?;
+    let second = items.grouped_page(c.category, metrics, 2).await?;
+    assert!(first.has_next && !second.has_next);
+    assert_eq!([first.items, second.items].concat(), totals());
+    let page = items
+        .project_page((c.category, c.units, c.reserve), 1)
+        .await?;
+    assert_eq!(page.items, [("A".into(), 2, None)]);
+    let mut values = vec![];
+    let n = items
+        .stream(c.units, |units| {
+            values.push(units);
+            std::future::ready(Ok(()))
+        })
+        .await?;
+    assert_eq!(n, 4);
+    assert_eq!(values, [2, 3, 7, 4]);
+
+    // A safe column cannot launder a hidden condition, CASE dependency,
+    // omitted schema field or actor-hidden grouping key.
+    let (result, stats) = measure_queries(async {
+        let mut items = STOCK.read(&mut tx)?.filter(stocked());
+        assert!(matches!(
+            items.grouped(c.price, metrics).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.aggregate(c.price.sum()).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.project_page((c.units, c.price), 1).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.aggregate(c.id.count().filter(c.price.gt(0))).await,
+            Err(Error::Forbidden)
+        ));
+        let conditional = ValueExpr::when(c.price.gt(0), c.units.expr(), ValueExpr::literal(0));
+        assert!(matches!(
+            items.aggregate(conditional.sum()).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.aggregate(c.live.count()).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.grouped(c.note, metrics).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items.aggregate(c.note.count()).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            items
+                .aggregate(c.id.count().filter(c.note.eq("public".into())))
+                .await,
+            Err(Error::Forbidden)
+        ));
+        let mut labels = tx.resource::<Item>("stock.labels")?;
+        assert!(matches!(
+            labels.grouped(c.category, metrics).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            labels.stream(c.units, |_| std::future::ready(Ok(()))).await,
+            Err(Error::Forbidden)
+        ));
+        Ok::<_, Error>(())
+    })
+    .await;
+    result?;
+    assert_eq!(stats.statements, 0);
+    assert_eq!(
+        tx.resource::<Item>("stock.labels")?
+            .grouped(c.category, c.id.count())
+            .await?,
+        [("B".into(), 3)]
+    );
+    assert_eq!(
+        STOCK.read(&mut tx)?.project_page(c.note, 1).await?.items,
+        ["public"]
+    );
+    tx.commit().await?;
+
+    let http = app
+        .client()
+        .get("/stock-summary/?page=2")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(http["items"][0]["category"], "A");
+    assert_eq!(http["items"][0]["units"], "3");
+    assert!(http["items"][0].get("price").is_none());
+    Ok(())
+}

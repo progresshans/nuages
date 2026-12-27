@@ -8,9 +8,44 @@ use crate::{
     db::Conn,
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::{marker::PhantomData, sync::Arc};
 
 mod prefetch;
+mod typed;
+
+/// A typed name shared by a resource builder and its readers. Holds
+/// neither an actor nor a query. Each read resolves the actual mount
+/// in the caller's application and checks its model and policy type.
+pub struct ResourceHandle<M, Site = ()> {
+    name: &'static str,
+    marker: PhantomData<fn() -> (M, Site)>,
+}
+
+impl<M, Site> Copy for ResourceHandle<M, Site> {}
+impl<M, Site> Clone for ResourceHandle<M, Site> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M: Policy<Site>, Site: 'static> ResourceHandle<M, Site> {
+    pub const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            marker: PhantomData,
+        }
+    }
+
+    /// Start the named builder, to be registered with [crate::App::mount].
+    pub fn builder(self) -> Resource<M, Site> {
+        Resource::new().name(self.name)
+    }
+
+    /// Read on the transaction or command's existing connection.
+    pub fn read(self, tx: &mut Transaction) -> Result<ResourceQuery<'_, M, Site>> {
+        tx.resource_for(self.name)
+    }
+}
 
 /// A reusable selection through the named resource's projection and policy.
 /// Obtain this from [Transaction::resource] or an authenticated [crate::Command].
@@ -181,12 +216,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         if !fields.is_empty() {
             let allowed = M::fields(actor);
             for f in &fields {
-                if !resource.list_scalar(f)
-                    || !allowed.permits(f)
-                    || columns.as_ref().is_some_and(|c| !c.contains(f))
-                {
-                    return Err(Error::Forbidden);
-                }
+                Self::require_scalar(resource, &allowed, columns.as_deref(), f)?;
             }
         }
         Ok(Self {
@@ -198,6 +228,21 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
             inputs: Inputs::requiring(fields),
             columns,
         })
+    }
+
+    fn require_scalar(
+        resource: &Resource<M, Site>,
+        access: &super::FieldAccess<M>,
+        columns: Option<&[&Field]>,
+        field: &Field,
+    ) -> Result<()> {
+        if !resource.list_scalar(field)
+            || !access.permits(field)
+            || columns.is_some_and(|allowed| !allowed.contains(&field))
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
     }
 
     // An app may group a named view by a route key (e.g. an event track)

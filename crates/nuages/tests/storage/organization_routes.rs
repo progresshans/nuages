@@ -789,6 +789,25 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     peer.post_json(&links(b), json!({"story":outside}))
         .await?
         .expect_status(201);
+    // A report must select a membership and must not group on a nested
+    // foreign key even if the underlying column is model-readable.
+    let headlines_report = ResourceHandle::<Feature>::new("district.headlines");
+    let mut cmd = app.command(me).await?;
+    let mut features = headlines_report.read(&mut cmd)?.in_organization(a);
+    assert_eq!(features.aggregate(Feature::ID.count()).await?, 1);
+    assert!(matches!(
+        features.grouped(Feature::STORY, Feature::ID.count()).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        headlines_report
+            .read(&mut cmd)?
+            .in_organization(b)
+            .aggregate(Feature::ID.count())
+            .await,
+        Err(Error::Forbidden)
+    ));
+    cmd.rollback().await?;
     for (org, nested) in [
         (a, json!({"title":"North","memo":"A-private"})),
         (b, json!({"title":"South"})),
@@ -867,6 +886,16 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     user.get(&api(a)).await?.expect_status(404);
     user.get(&detail).await?.expect_status(404);
     user.get(&headlines(a)).await?.expect_status(404);
+    let mut cmd = app.command(me).await?;
+    assert!(matches!(
+        headlines_report
+            .read(&mut cmd)?
+            .in_organization(a)
+            .aggregate(Feature::ID.count())
+            .await,
+        Err(Error::NotFound)
+    ));
+    cmd.rollback().await?;
     user.get(&headlines(b)).await?.expect_status(200);
     user.get(&format!("/brief/{a}/")).await?.expect_status(404);
     user.get(&format!("/brief/{b}/")).await?.expect_status(200);

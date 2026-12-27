@@ -68,7 +68,7 @@ pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;
 pub use resource::{
     Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Permission, Policy, Resource,
-    ResourceQuery, RowAccess, Saved, Schema, WriteView,
+    ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
 };
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
@@ -93,8 +93,9 @@ pub mod prelude {
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, LockMode,
-        Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource, Response,
-        ResponseHeaders, Retry, Rounding, Route, RowAccess, User, UtcDateTime,
+        Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource,
+        ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess, User,
+        UtcDateTime,
     };
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};

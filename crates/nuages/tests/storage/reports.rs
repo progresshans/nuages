@@ -4,6 +4,7 @@ use nuages::prelude::*;
 mod aggregates;
 mod explain;
 mod projections;
+pub(super) mod resource;
 mod subqueries;
 mod windows;
 
