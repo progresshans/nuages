@@ -163,6 +163,9 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     let project = || App::new("Inventory").model::<Item>();
     let initial = project().project(dir.path())?;
     assert!(initial.has_direct_access::<Item>());
+    let old = initial.access_plan();
+    assert!(old[Item::NAME].direct);
+    assert!(old[Item::NAME].reports.is_empty());
     initial.migrations().make()?;
     initial.migration_command("apply").await?;
     let app = initial.start().await?;
@@ -215,6 +218,14 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         )
         .project(dir.path())?;
     assert!(!mounted.has_direct_access::<Item>());
+    let access = mounted.access_plan();
+    assert!(access[Item::NAME].mounted);
+    assert!(!access[Item::NAME].direct);
+    assert!(!access[Item::NAME].audit_required);
+    assert_eq!(
+        access[Item::NAME].reports,
+        ["catalog.cards", "catalog.items", "catalog.nonlocal"]
+    );
     assert!(mounted.migrations().make()?.is_none());
     let app = mounted.start().await?;
     let visible = app
@@ -470,5 +481,37 @@ async fn admin_only_reports_do_not_grant_anonymous_access() -> Result<()> {
     ));
     cmd.commit().await?;
     app.close().await;
+    Ok(())
+}
+
+#[test]
+fn access_inspection_names_changes_required_for_a_protected_child() -> Result<()> {
+    #[derive(Model)]
+    #[model(name="catalog.Line",table="access_line",audit=Required)]
+    struct Line {
+        id: Key<Self>,
+        #[column(on_delete=Cascade)]
+        item: Ref<Item>,
+        #[column(on_delete=SetNull)]
+        alternative: Option<Ref<Item>>,
+    }
+    let root = tempfile::tempdir()?;
+    let app = || App::new("Access").model::<Item>().model::<Line>();
+    let issues = app().diagnostics(root.path());
+    let errors = issues
+        .iter()
+        .filter(|c| c.code() == "nuages.model.restrict_delete" && c.is_error())
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 2);
+    let report = serde_json::to_string(&errors)?;
+    assert!(
+        report.contains("catalog.Line.item") && report.contains("catalog.Line.alternative"),
+        "{report}"
+    );
+    assert!(!report.contains(&root.path().display().to_string()));
+    assert!(
+        matches!(app().project(root.path()), Err(Error::Schema(ref reason)) if reason.contains("Restrict"))
+    );
+    assert!(std::fs::read_dir(root.path())?.next().is_none());
     Ok(())
 }
