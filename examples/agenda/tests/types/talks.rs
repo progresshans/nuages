@@ -207,6 +207,7 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
     assert_eq!(fields["title"]["maxLength"], 120);
     assert_eq!(fields["track"]["maxLength"], 48);
     assert_eq!(fields["capacity"]["type"], "integer");
+    assert_eq!(fields["capacity"]["x-integer-token"], true);
     assert_eq!(fields["capacity"]["minimum"], 1);
     assert_eq!(fields["capacity"]["maximum"], u32::MAX);
     assert_eq!(fields["price_usd"]["type"], "string");
@@ -234,6 +235,7 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
     let valid = json!({"title":"Demo","track":"main","price_usd":"1.00","capacity":2});
     for (name, value) in [
         ("title", json!("한".repeat(121))),
+        ("title", json!("한\0글")),
         ("title", json!(" \t ")),
         ("track", json!("bad track")),
         ("track", json!("A".repeat(49))),
@@ -243,6 +245,7 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
         ("capacity", json!(0)),
         ("capacity", json!(4_294_967_296_u64)),
         ("capacity", json!("12")),
+        ("capacity", json!(1.0)),
         ("remaining", json!(1)),
     ] {
         let mut body = valid.clone();
