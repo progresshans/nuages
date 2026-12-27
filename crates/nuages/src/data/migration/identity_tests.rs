@@ -112,6 +112,49 @@ fn record<From: Model, To: Model>(current: &Migrations) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn grant_renames_require_a_single_record_and_continuous_names() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let original = root.path().join("original");
+    let path = original.as_path();
+    history::<Old, OldSale>(path).make()?;
+    record::<Old, Labeled>(&history::<Labeled, LabeledSale>(path))?;
+    let moved = history::<Moved, MovedSale>(path);
+    record::<Labeled, Moved>(&moved)?;
+    // A later physical table move did not rename the permission namespace.
+    let h = moved.ready()?;
+    assert_eq!(h.grant_rename(Old::NAME, Moved::NAME)?.0, 2);
+    assert!(h.grant_rename(Moved::NAME, Labeled::NAME).is_err());
+    assert!(h.grant_rename(Moved::NAME, Old::NAME).is_err());
+    let current = history::<Entry, Sale>(path);
+    record::<Moved, Entry>(&current)?;
+    let h = current.ready()?;
+    assert!(h.grant_rename(Old::NAME, Entry::NAME).is_err());
+    assert!(h.grant_rename(Old::NAME, Moved::NAME).is_err());
+    assert_eq!(h.grant_rename(Moved::NAME, Entry::NAME)?.0, 4);
+    // Reusing the source for a new table or recycling an earlier destination
+    // cannot authorize moving grants belonging to either incarnation.
+    let branch = root.path().join("reuse");
+    current.branch_to(&branch, None)?;
+    let reused = history::<Entry, Sale>(&branch).model::<Moved>();
+    reused.make()?;
+    assert!(
+        reused
+            .ready()?
+            .grant_rename(Moved::NAME, Entry::NAME)
+            .is_err()
+    );
+    let recycled = history::<Old, OldSale>(path);
+    record::<Entry, Old>(&recycled)?;
+    assert!(
+        recycled
+            .ready()?
+            .grant_rename(Entry::NAME, Old::NAME)
+            .is_err()
+    );
+    Ok(())
+}
+
 async fn interrupt(pool: &Pool, current: &Migrations) -> Result<()> {
     #[cfg(feature = "sqlite")]
     if pool.dialect() == Dialect::Sqlite {

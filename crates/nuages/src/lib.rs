@@ -61,7 +61,7 @@ pub use service::{Command, Retry, Retry as TransactionRetry};
 pub use tasks::Retry as TaskRetry;
 mod web;
 
-pub use app::{App, Application, Check, Project};
+pub use app::{App, Application, Check, GrantRename, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;
 pub use resource::{

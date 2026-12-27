@@ -31,6 +31,8 @@ Run with cargo run -- <command> in the project root.
       The migration file records the value. Use only values safe to commit.
   migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   migrations make [--dry-run] --rename-model <old.Model> <new.Model>
+  migrations rename-grants <old.Model> <new.Model> [--apply]
+      Inspect staff CRUD grants after a recorded rename. Stop writers before --apply.
   migrations make [--dry-run] --drop-column <app.Model> <old_field>
   migrations make [--dry-run] --drop-table <old.Model>
       Review and back up before applying an irreversible removal
@@ -395,6 +397,8 @@ pub(crate) fn run(app: App) -> Result<()> {
             | ["migrations", "plan" | "apply" | "revert", "--target", _]
             | ["migrations", "plan", "--reverse", "--target", _]
             | ["migrations", "backfill", "status" | "step" | "resume", ..]
+            | ["migrations", "rename-grants", _, _]
+            | ["migrations", "rename-grants", _, _, "--apply"]
             | ["manage", ..]
             | ["tasks", ..]
             | ["jobs" | "cleanup"]
@@ -529,6 +533,20 @@ pub(crate) fn run(app: App) -> Result<()> {
             let project = app.project(".")?;
             return execute(async {
                 println!("{}", project.migration_squashed(args[1]).await?);
+                Ok(())
+            });
+        }
+        ["migrations", "rename-grants", from, to]
+        | ["migrations", "rename-grants", from, to, "--apply"] => {
+            let project = app.project(".")?;
+            let apply = args.len() == 5;
+            return execute(async {
+                let report = if apply {
+                    project.rename_grants(from, to).await?
+                } else {
+                    project.preview_grant_rename(from, to).await?
+                };
+                println!("{}", serde_json::to_string_pretty(&report)?);
                 Ok(())
             });
         }
