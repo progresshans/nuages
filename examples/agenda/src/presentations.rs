@@ -65,29 +65,32 @@ pub(super) fn resource() -> Resource<Presentation> {
         })
         .notify(APPROVE);
     #[cfg(feature = "html")]
-    let submissions = submissions.pages("/presentations/").admin(
-        Admin::at("/admin/presentations/")
-            .label("발표 신청")
-            .column(Presentation::TITLE)
-            .column(Presentation::SPEAKER)
-            .column(Presentation::EVENT)
-            .column(Presentation::STATUS)
-            .search(Presentation::TITLE)
-            .search(Presentation::SPEAKER)
-            .filter(Presentation::STATUS)
-            .sortable(Presentation::TITLE)
-            .history()
-            .relation(
-                Presentation::EVENT,
-                Resource::<Event>::new().schema::<Picker>(),
-                Event::TITLE,
-            )
-            .action(APPROVE)
-            .bulk_action(APPROVE)
-            .action_label("승인")
-            .action(REJECT)
-            .atomic_bulk_action(REJECT)
-            .action_label("반려"),
-    );
+    let submissions = submissions
+        .pages("/presentations/")
+        .admin(
+            Admin::at("/admin/presentations/")
+                .label("발표 신청")
+                .column(Presentation::TITLE)
+                .column(Presentation::SPEAKER)
+                .column(Presentation::EVENT)
+                .column(Presentation::STATUS)
+                .search(Presentation::TITLE)
+                .search(Presentation::SPEAKER)
+                .filter(Presentation::STATUS)
+                .sortable(Presentation::TITLE)
+                .history()
+                .relation(
+                    Presentation::EVENT,
+                    Resource::<Event>::new().schema::<Picker>(),
+                    Event::TITLE,
+                )
+                .action(APPROVE)
+                .bulk_action(APPROVE)
+                .action_label("승인")
+                .action(REJECT)
+                .atomic_bulk_action(REJECT)
+                .action_label("반려"),
+        )
+        .admin_list_page_for("review", "발표 심사", schedule_staff, "agenda/review.html");
     submissions
 }
