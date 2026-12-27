@@ -350,12 +350,25 @@ def verify(names):
     return 0 if all(results) else 1
 
 
+@contextmanager
+def sqlite_fixture_reader(path):
+    """Read an existing, private drill DB, including any uncheckpointed WAL."""
+    import sqlite3
+    # SQLite 3.54 can fail the first read of a closed WAL database opened
+    # mode=ro when both sidecars have been removed. Allow SQLite to rebuild
+    # them, but never create a missing source or permit SQL writes. Do not
+    # open immutable: the WAL may contain committed rows that need copying.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        yield conn
+
+
 def sqlite_backup(source, destination):
     import sqlite3
     # Never open a missing source or silently replace an existing database.
     destination.touch(mode=0o600, exist_ok=False)
     try:
-        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
+        with sqlite_fixture_reader(source) as src, \
                 closing(sqlite3.connect(destination.as_uri() + "?mode=rw", uri=True)) as dst:
             src.backup(dst)
             if (dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
