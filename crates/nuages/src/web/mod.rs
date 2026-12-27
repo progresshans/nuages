@@ -7,7 +7,7 @@ mod dispatch;
 pub(crate) use dispatch::korean;
 pub(crate) use dispatch::request_id;
 mod middleware;
-pub use middleware::{Middleware, RequestInfo};
+pub use middleware::{Middleware, RequestInfo, ResponseHeaders};
 #[cfg(any(feature = "images", feature = "files"))]
 pub(crate) mod multipart;
 mod profile;
@@ -64,6 +64,7 @@ pub struct Context {
     pub(crate) data: Fields,
     pub(crate) path: String,
     pub(crate) id: String,
+    data_scope: middleware::RequestData,
     pub(crate) form: bool,
     pub(crate) read_only: bool,
     pub(crate) ko: bool,
@@ -101,6 +102,11 @@ impl Context {
     }
     pub fn request_id(&self) -> &str {
         &self.id
+    }
+    /// Read this request's typed middleware value. Repeated reads borrow
+    /// the same value. No other request or application state is consulted.
+    pub fn request_data<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.data_scope.get()
     }
     pub fn language(&self) -> &'static str {
         self.language
