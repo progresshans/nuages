@@ -79,6 +79,7 @@ pub(super) fn orders() -> Resource<Purchase> {
                 .column(Purchase::STATUS)
                 .filter(Purchase::STATUS)
                 .action(APPROVE)
+                .bulk_action(APPROVE)
                 .action_label("승인")
                 .action(REJECT)
                 .action_label("반려")

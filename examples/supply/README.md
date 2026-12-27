@@ -81,7 +81,30 @@ Content-Type: application/json
 "$SUPPLY" manage rights clerk desk.Notice view,add
 ```
 
-재고 조회 직원은 부족 목록과 내려받기를 사용할 수 있다. `supply.Product.change`가 있어야 수량을 바꿀 수 있다. 재고 전용 직원에게는 발주 메뉴와 승인 대기 건수도 표시하지 않는다. 발주 신청과 승인·반려는 매장 운영자가 기존 `supply.manage` 권한으로 처리한다. 이 권한만으로 상품 삭제나 직원 공지 접근을 허용하지 않는다.
+아래 명령은 같은 직원에게 재고 조회·등록·수정 권한을 지정한다. 권한을 바꾼 뒤에는 다시 로그인한다.
+
+```sh
+"$SUPPLY" manage rights clerk supply.Product view,add,change
+```
+
+| 직원 권한 | [재고 관리](http://127.0.0.1:18789/admin/inventory/)에서 할 수 있는 일 |
+| --- | --- |
+| `supply.Product.view` | 상품명 일부로 검색하고 수량·발주 기준·부족 수량과 변경 이력을 확인한다. [재고 현황](http://127.0.0.1:18789/staff/)에서 현재 페이지를 내려받는다. |
+| 조회와 `supply.Product.add` | 새 상품을 등록하며 최초 수량과 발주 기준을 입력한다. |
+| 조회와 `supply.Product.change` | 상품명과 현재 수량을 수정한다. 기존 발주 기준은 수정 폼에 읽기 전용으로 표시한다. HTML이나 JSON으로 `reorder_at`을 직접 보내도 해당 변경 전체가 거부된다. |
+| `supply.manage` | 발주 기준을 변경하고, 정확한 품번 검색과 기준 이하 필터를 사용한다. 재고 관리 화면의 **승인 대기 발주** 메뉴에서 발주 신청을 검토한다. |
+
+재고 전용 직원에게는 승인 대기 메뉴와 건수를 표시하지 않는다. 메뉴 주소로 직접 접근해도 HTTP 403이 반환된다. 상품 삭제와 직원 공지에는 각각 별도 권한이 필요하다. 직원에게 허용된 재고 열도 공개 카탈로그에는 추가되지 않는다.
+
+### 발주 기준과 재고 변경 확인하기
+
+[운영자용 필터 예시](http://127.0.0.1:18789/admin/inventory/?q=P-10&low=true&sort=on_hand)에서 `q=P-10`은 상품명에 `P-10`이 포함되거나 품번이 정확히 `P-10`인 상품을 찾는다. `low=true`는 현재 수량이 발주 기준 이하인 상품, `low=false`는 기준을 넘은 상품만 남긴다. 재고 전용 직원은 상품명으로 검색할 수 있고 `low` 조건은 사용할 수 없다. [상품의 표시 규칙](src/inventory.rs)은 목록과 상세에서 이미 조회한 수량으로 **부족 수량**을 계산한다. 기준이 9개이고 재고가 2개라면 7개다. 기준과 같을 때도 재고 현황에 포함되며 부족 수량은 0개다.
+
+- [재고 목록 수정](http://127.0.0.1:18789/admin/inventory/edit-list/)은 선택한 수량을 한 번에 저장한다. 한 행의 버전이 오래되면 모든 행의 수량 변경·이동 기록·감사를 취소한다. 최신 재고를 다시 확인하고 제출한다.
+- [승인 대기 발주](http://127.0.0.1:18789/admin/purchases/?status=pending)에서 여러 발주를 선택해 승인하면 발주별로 결과를 보여준다. 오래된 행이 있어도 성공한 승인은 유지한다. 승인은 입고량에 영향을 주지 않는다.
+- 상품 상세에서 **변경 이력**을 열면 처리 계정 ID와 UTC 시각, 작업, 요청 번호와 실제로 바뀐 공개 항목을 확인할 수 있다. 부족 수량은 저장하는 열이 아니므로 변경 이력에 추가되지 않는다.
+
+[직원별 화면과 저장 검사](tests/restock/desk.rs)는 [재고 이동 검사](tests/restock/movements.rs)와 같은 DB에서 실행된다. 저장소 루트에서 `cargo test --locked -p supply --test restock movements::supply_on_project_sqlite`로 SQLite 흐름을 확인한다.
 
 기존 설치에는 공지 테이블을 추가한다. 앱을 전환하기 전에 `migrations make`, `migrations plan`, `migrations apply` 순서로 확인한다. 프랑스어 예제는 빌드 때 `--features french`를 추가한다.
 
@@ -114,7 +137,7 @@ Content-Type: application/json
 
 ## 재고 현황 내려받기
 
-[직원용 재고 현황](http://127.0.0.1:18789/staff/)에서 현재 페이지의 부족 상품을 JSON이나 CSV로 내려받는다. [관리자에 등록한 두 경로](src/inventory.rs)는 같은 직원 권한과 재고 조건을 확인한다. `/admin/inventory/pages/low-csv/?page=1`은 첫 페이지의 UTF-8 CSV다. 상품 ID·품번·상품명·현재 수량·발주 기준 수량을 한 행씩 보낸다. 재고가 충분하면 열 이름만 남는다.
+[직원용 재고 현황](http://127.0.0.1:18789/staff/)에서 현재 페이지의 부족 상품을 JSON이나 CSV로 내려받는다. [관리자에 등록한 두 경로](src/inventory.rs)는 같은 직원 권한과 재고 조건을 확인한다. `/admin/inventory/pages/low-csv/?page=1`은 첫 페이지의 UTF-8 CSV다. CSV는 상품 ID·품번·상품명·현재 수량·발주 기준 수량 뒤에 부족 수량을 마지막 열로 추가한다. 재고가 충분하면 열 이름만 남는다. JSON 내려받기는 기존 다섯 항목을 그대로 제공한다.
 
 직원용 CSV는 스프레드시트가 수식으로 해석할 수 있는 선행 부호가 있으면 셀 앞에 탭을 넣는다. 이 처리는 모든 프로그램의 재저장·재열기 동작까지 보장하지 않는다. 원문이나 숫자 문자열을 그대로 다시 처리하려면 JSON을 사용한다. [프레임워크의 응답과 전송 범위](../../docs/WEB.md#응답-헤더와-내려받기)
 
@@ -123,7 +146,7 @@ Content-Type: application/json
 | 등록한 리소스 | 읽기와 쓰기 |
 | --- | --- |
 | [`catalog.items`](src/inventory.rs) | `/catalog/`와 `/api/catalog/`에서 이름과 품번을 검색한다. `?q=연필&sku=P-10&sort=-sku`로 정확한 품번과 선택 정렬을 조합할 수 있다. 선택하지 않으면 상품명, 품번 순이다. 수량은 공개하지 않는다. |
-| [`inventory.items`](src/inventory.rs) | `/admin/inventory/`와 `/api/inventory/`에서 재고를 관리한다. `?q=P-10&on_hand=3&threshold=3&sort=on_hand`으로 수량과 기준을 함께 지정한다. API에서는 `sort=-reorder_at`도 허용한다. 직원용 [부족 목록](http://127.0.0.1:18789/admin/inventory/pages/low/)은 현재 페이지를 JSON으로 내려받는다. |
+| [`inventory.items`](src/inventory.rs) | `/admin/inventory/`와 `/api/inventory/`에서 재고를 관리한다. `?on_hand=3&threshold=3&sort=on_hand`으로 수량과 기준을 함께 지정한다. API는 상품명·품번의 부분 검색과 `sort=-reorder_at`을 허용한다. 관리자 검색과 조건은 [직원 권한](#여러-직원에게-다른-역할-맡기기)에 따른다. 직원용 [부족 목록](http://127.0.0.1:18789/admin/inventory/pages/low/)은 현재 페이지를 JSON으로 내려받는다. |
 | [`purchasing.items`](src/purchasing.rs) | `/admin/purchases/`와 `/api/purchases/`에서 발주를 신청하고 처리한다. `q`는 공급처를 검색한다. |
 
 [앱](src/lib.rs)은 직원 자격과 리소스별 권한을 확인한다. 재고나 발주에 해당 권한이 없으면 해당 목록 API에 행이 보이지 않는다. 매장별 발주 기준이나 승인 절차는 앱이 결정한다. 이 예제에는 복수 매장, 결제, 자동 입고나 복수 결재선이 없다.

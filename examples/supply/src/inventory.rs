@@ -43,6 +43,10 @@ impl Policy for Product {
         if !actor.is_some_and(inventory_reader) {
             fields.hide(Self::ON_HAND);
             fields.hide(Self::REORDER_AT);
+        } else if !actor.is_some_and(manager) {
+            // New products need an opening threshold. Only a manager
+            // may revise it after the stock record has been created.
+            fields.deny_update(Self::REORDER_AT);
         }
         fields
     }
@@ -127,6 +131,17 @@ pub(super) fn low_stock() -> Filter<Product> {
     Product::ON_HAND.compare_column(Compare::Lte, Product::REORDER_AT)
 }
 
+// Compute from already visible values, including in the CSV and stock
+// report. Equality still qualifies for the low-stock list with zero deficit.
+pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
+    let count = |key: &str| item.get(key)?.as_str()?.parse::<u64>().ok();
+    Some(
+        count("reorder_at")?
+            .saturating_sub(count("on_hand")?)
+            .to_string(),
+    )
+}
+
 pub(super) fn stock() -> Resource<Product> {
     Resource::new()
         .name(STOCK)
@@ -156,11 +171,27 @@ pub(super) fn stock() -> Resource<Product> {
                 .column(Product::SKU)
                 .column(Product::ON_HAND)
                 .column(Product::REORDER_AT)
+                .computed_text(
+                    "shortage",
+                    "부족 수량",
+                    &["on_hand", "reorder_at"],
+                    shortage,
+                )
+                .search(Product::NAME)
+                .search_exact_if(Product::SKU, manager)
+                .condition_if("low", "발주 기준 이하", low_stock(), manager)
                 .sortable(Product::ON_HAND)
                 .list_edit(Product::ON_HAND),
         )
         .admin_page("stock", "재고 현황", |view| async move {
             Response::redirect(&view.url_for("supply.restock", &[])?)
+        })
+        .admin_page_for("pending", "승인 대기 발주", manager, |view| async move {
+            Response::redirect(&view.url_for_query(
+                "purchasing.admin_items_list",
+                &[],
+                &[("status", "pending")],
+            )?)
         })
         .admin_page("low", "재고 부족 목록 내려받기", |view| async move {
             Response::json_attachment("restock.json", stock_page(&view).await?)
@@ -170,12 +201,28 @@ pub(super) fn stock() -> Resource<Product> {
             // Stream only the projected page. A slow reader does not keep
             // the membership check or its database snapshot open.
             let rows = stock.items.into_iter().map(|item| {
-                ["id", "sku", "name", "on_hand", "reorder_at"]
-                    .map(|field| spreadsheet_text(item[field].as_str().unwrap_or_default()))
+                let [id, sku, name, count, threshold] =
+                    ["id", "sku", "name", "on_hand", "reorder_at"]
+                        .map(|field| spreadsheet_text(item[field].as_str().unwrap_or_default()));
+                [
+                    id,
+                    sku,
+                    name,
+                    count,
+                    threshold,
+                    shortage(&item).unwrap_or_default(),
+                ]
             });
             Response::csv_attachment(
                 "restock.csv",
-                ["상품 ID", "품번", "상품명", "현재 수량", "발주 기준 수량"],
+                [
+                    "상품 ID",
+                    "품번",
+                    "상품명",
+                    "현재 수량",
+                    "발주 기준 수량",
+                    "부족 수량",
+                ],
                 rows,
             )?
             .with_header("X-App-Page", &stock.page.to_string())
