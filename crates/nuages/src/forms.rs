@@ -662,12 +662,6 @@ impl Form {
             } else {
                 spec::field_type(f, false)
             };
-            if f.kind == Kind::Text {
-                // The common text binder also rejects embedded NULs.
-                // Keep null valid on nullable inputs and compose with a
-                // user pattern or the form's non-blank requirement.
-                schema["not"] = json!({"type":"string","pattern":r"\u0000"});
-            }
             if i.non_negative {
                 // Stronger than the default exclusion of negative zero.
                 schema["not"] = json!({"type":"string", "pattern":"^-"});

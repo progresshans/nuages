@@ -141,7 +141,7 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 
 ## 주문 입력과 OpenAPI
 
-Shop은 `nuages/dto` 기능을 켜고 [경로 등록](src/routes.rs)에서 요청은 `dto::request::<PlaceOrder>`, 응답은 `dto::response::<Receipt>`로 선언한다. 같은 주문 형식을 JSON 본문과 첨부 요청의 `data` 부분에 사용한다. [주문 명령](src/orders.rs)과 [지출 보고서](src/spending.rs)의 `Key<Product>`, `Vec<Key<Purchase>>`가 ID의 전송 형식을 제공한다. 수량과 금액은 각각 `dto::PositiveInteger`와 `dto::NonNegativeInteger`로 문자열 형식을 설명한다.
+Shop은 `nuages/dto` 기능을 켜고 [경로 등록](src/routes.rs)에서 요청은 `dto::request::<PlaceOrder>`, 응답은 `dto::response::<Receipt>`로 선언한다. 같은 주문 형식을 JSON 본문과 첨부 요청의 `data` 부분에 사용한다. [주문 명령](src/orders.rs)과 [지출 보고서](src/spending.rs)의 `Key<Product>`, `Vec<Key<Purchase>>`가 ID의 전송 형식을 제공한다. 주문 수량은 저장 범위와 같은 `dto::PositiveI64`, 음수가 될 수 없는 금액은 `dto::NonNegativeInteger`로 문자열 형식을 설명한다. 양수인 순위와 건수에는 `dto::PositiveInteger`를 사용한다.
 
 수량이 두 번째 항목에서 잘못되면 두 요청 형식 모두 422와 `["lines", "1", "quantity"]` 경로를 돌려준다. 주문 명령을 직접 호출해도 `Line::QUANTITY.parse_integer`가 저장 모델의 정수 범위와 최솟값을 적용한다. 같은 상품의 합산, 재고와 통화, 주문 재전송은 Shop이 검사한다. [주문 입력과 영수증 검사](tests/commerce/checkout.rs)
 

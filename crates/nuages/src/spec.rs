@@ -207,9 +207,33 @@ pub(crate) fn positive_integer() -> Value {
     json!({"type":"string","pattern":"^[1-9][0-9]*$"})
 }
 
+// JSON Schema's maximum only applies to numbers, but the wire value is a
+// decimal string. The length check excludes longer strings. At equal
+// length the first differing digit determines whether the value is too large.
 fn key() -> Value {
+    static OVERFLOW: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        let limit = i64::MAX.to_string();
+        // For each position accept a larger digit or the same digit
+        // followed by an overflowing suffix. Shorter numbers always fit.
+        let mut prefix = String::new();
+        for digit in limit.bytes().rev() {
+            if !prefix.is_empty() {
+                prefix.insert(0, char::from(digit));
+            }
+            if digit < b'9' {
+                let greater = format!("[{}-9]", char::from(digit + 1));
+                prefix = if prefix.is_empty() {
+                    greater
+                } else {
+                    format!("(?:{greater}|{prefix})")
+                };
+            }
+        }
+        json!({"type":"string","minLength":limit.len(),"pattern":format!("^{prefix}")})
+    });
     let mut schema = positive_integer();
-    schema["maxLength"] = 19.into();
+    schema["maxLength"] = (i64::MAX.ilog10() + 1).into();
+    schema["not"] = OVERFLOW.clone();
     schema
 }
 
@@ -298,8 +322,13 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
         if let Some(limit) = field.max_len {
             result["maxLength"] = limit.into();
         }
-        if !read && !field.nullable {
-            result["minLength"] = 1.into();
+        if !read {
+            // Resource and form binding both reject embedded NULs, even
+            // for otherwise optional or nullable text.
+            result["not"] = json!({"type":"string","pattern":r"\u0000"});
+            if !field.nullable {
+                result["minLength"] = 1.into();
+            }
         }
     }
     if field.nullable {

@@ -1,4 +1,4 @@
-import { select, profile } from "./openapi.js";
+import { maxKey, select, profile } from "./openapi.js";
 
 export class Problem extends Error {
   constructor(status, problem) {
@@ -26,7 +26,13 @@ function matches(value, rule) {
   if (rule.enum && !rule.enum.includes(value)) return false;
   switch (type) {
     case "string": {
-      if (rule.pattern && !/^[1-9][0-9]*$/.test(value)) return false;
+      if (rule.pattern) {
+        if (!/^[1-9][0-9]*$/.test(value)) return false;
+        // Equal-length ASCII digits can be compared without losing precision.
+        if (rule.not && value.length === maxKey.length && value > maxKey) return false;
+      } else if (rule.not && value.includes("\0")) {
+        return false;
+      }
       if (rule.minLength === undefined && rule.maxLength === undefined) return true;
       const length = [...value].length;
       return !(length < rule.minLength || length > rule.maxLength);

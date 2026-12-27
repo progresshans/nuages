@@ -30,6 +30,31 @@ function requireContract(condition, name, title = "Nuages") {
   if (!condition) throw new Error(`Unsupported ${title} contract: ${name}`);
 }
 
+const keyPattern = "^[1-9][0-9]*$";
+export const maxKey = "9223372036854775807";
+
+// Recognize the exact decimal overflow condition emitted by Nuages. This
+// constructs a comparison string only. The client never compiles a pattern.
+const overflow = [...maxKey].reduceRight((suffix, digit) => {
+  const equal = suffix && digit + suffix;
+  if (digit === "9") return equal;
+  const greater = `[${Number(digit) + 1}-9]`;
+  return equal ? `(?:${greater}|${equal})` : greater;
+}, "");
+const overflowRule = { minLength: maxKey.length, pattern: "^" + overflow, type: "string" };
+const nulRule = { pattern: "\\u0000", type: "string" };
+
+function exclusion({ type, anyOf, not, pattern, maxLength }) {
+  const nullable = Array.isArray(type) && type.length === 2 && type.includes("string") && type.includes("null");
+  requireContract((type === "string" || nullable) && !anyOf, "string exclusion");
+  const key = pattern === keyPattern;
+  const expected = key ? overflowRule : nulRule;
+  requireContract((!key || maxLength === maxKey.length) && not?.type === "string" &&
+    Object.keys(not).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([name, value]) => not[name] === value), "string exclusion");
+  return { ...expected };
+}
+
 // A deliberately narrow subset of the schemas produced by Nuages. Refuse
 // unknown constraints rather than generate a client that silently ignores them.
 function schema(source) {
@@ -54,9 +79,10 @@ function schema(source) {
       case "items": result.items = schema(value); break;
       case "anyOf": result.anyOf = value.map(schema); break;
       case "required": result.required = [...value].sort(); break;
+      case "not": result.not = exclusion(source); break;
       case "pattern":
         // Do not run arbitrary regular expressions supplied by an API host.
-        requireContract(value === "^[1-9][0-9]*$", "key pattern");
+        requireContract(value === keyPattern, "key pattern");
         result.pattern = value;
         break;
       case "minItems": case "maxItems": case "maxProperties":

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { connect } from "./api.js";
+import { board, operations } from "./board.generated.js";
 import { schema } from "./fixture.js";
 import { generate } from "./generate.js";
 
 import { connectSupply } from "./supply-api.js";
 import { operations as stock } from "./supply.generated.js";
-import { InvalidInput } from "./wire.js";
+import { connectGenerated, InvalidInput } from "./wire.js";
 
 test("emit executable operation methods and constraints for a changed Board deployment", async () => {
   const document = schema();
@@ -75,6 +76,63 @@ function catalogDocument() {
   return doc;
 }
 
+test("bounded decimal keys and NUL-free writes keep null and omission distinct", async () => {
+  const document = schema();
+  const writes = [];
+  const client = await connectGenerated("board", board, operations, (url, options) => {
+    if (url === "/openapi.json") return Response.json(document);
+    writes.push([url, JSON.parse(options.body)]);
+    return new Response(null, { status: 204 });
+  }, () => "token");
+  const id = "9223372036854775807";
+  const body = { title: "한 😀", version: 1 };
+  await client.articles_update(id, body);
+  await client.articles_update("999999999999999999", { review_note: null, version: 2 });
+  for (const bad of ["9223372036854775808", "9999999999999999999", "10000000000000000000", "01"]) {
+    await assert.rejects(client.articles_update(bad, body), InvalidInput);
+  }
+  for (const field of ["title", "content", "review_note"]) {
+    await assert.rejects(client.articles_update(id, { ...body, [field]: "x\0y" }), InvalidInput);
+  }
+  assert.deepEqual(writes, [
+    ["/v1/posts/" + id + "/", body],
+    ["/v1/posts/999999999999999999/", { review_note: null, version: 2 }],
+  ]);
+});
+
+test("only exact supported string exclusions are accepted", async () => {
+  for (const change of [
+    (id, title) => { title.not.pattern = "^anything"; },
+    (id, title) => { title.not.minLength = 1; },
+    (id, title) => { title.type = "integer"; },
+    (id, title) => { title.anyOf = [{ type: "string" }]; },
+    id => { id.not.minLength = 18; },
+    id => { id.not.pattern += "$"; },
+    id => { id.not.unexpected = 1; },
+    id => { id.maxLength = 20; },
+    id => { delete id.pattern; },
+  ]) {
+    const document = schema();
+    const patch = document.paths["/v1/posts/{id}/"].patch;
+    const id = patch.parameters.find(p => p.name === "id").schema;
+    change(id, patch.requestBody.content["application/json"].schema.properties.title);
+    assert.throws(() => generate(document), /Unsupported/);
+    await assert.rejects(connect(() => Response.json(document)), /Unsupported/);
+  }
+});
+
+test("legacy schemas without exclusions still round-trip with their original rules", async () => {
+  const document = schema();
+  const patch = document.paths["/v1/posts/{id}/"].patch;
+  delete patch.parameters.find(p => p.name === "id").schema.not;
+  delete patch.requestBody.content["application/json"].schema.properties.title.not;
+  const client = await import("data:text/javascript;charset=utf-8," + encodeURIComponent(generate(document)));
+  const send = url => url === "/openapi.json" ? Response.json(document) : new Response(null, { status: 204 });
+  const api = await connectGenerated("board", client.board, client.operations, send, () => "token");
+  await api.articles_update("42", { title: "a\0b", version: 1 });
+  await assert.rejects(connect(send), /Regenerate/);
+});
+
 test("generated Supply calls enforce separate query, header and visibility contracts", async () => {
   const doc = catalogDocument();
   const code = generate(doc, "supply");
@@ -99,6 +157,7 @@ test("generated Supply calls enforce separate query, header and visibility contr
     [v2, "v1", /Unexpected API-Version/],
     [v2, null, /Unexpected API-Version/],
     [{ ...v2, items: [{ on_hand: "100" }] }, "v2", /response shape/],
+    [{ ...v2, items: [{ id: "9223372036854775808" }] }, "v2", /response shape/],
   ]) {
     const client = await connectSupply(url => url === "/openapi.json" ? Response.json(doc) :
       Response.json(data, { headers: version ? { "API-Version": version } : {} }));
