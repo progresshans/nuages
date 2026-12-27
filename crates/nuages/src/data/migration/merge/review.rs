@@ -48,7 +48,7 @@ impl BranchStep {
             },
             checksum,
             stage: migration.rollout_stage()?,
-            migration: migration.into_preview()?,
+            migration: migration.as_preview()?,
         })
     }
 }

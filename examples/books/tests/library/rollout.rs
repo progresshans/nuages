@@ -1,7 +1,10 @@
 //! Two application releases share a disposable installation while a shelf
 //! note is added. The old writer knows neither the column nor its value.
 use super::{isolated, project};
-use nuages::{data::RolloutStage, prelude::*};
+use nuages::{
+    data::{MigrationRisk, RolloutStage},
+    prelude::*,
+};
 
 #[derive(Model)]
 #[model(name = "library.Shelf", table = "library_shelf")]
@@ -54,6 +57,13 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     assert!(!expanded.migrations().rollout_from(0)?.allows_old_http);
     assert!(!expanded.migrations().rollout_from(2)?.allows_old_http);
     assert!(expanded.migrations().rollout_from(3).is_err());
+    let assessed = expanded.rollout_impact(1)?;
+    assert!(assessed.allows_old_http);
+    assert_eq!(assessed.through_checksum, plan.through_checksum);
+    let note = assessed.steps[0].impact.as_ref().unwrap();
+    assert!(note.tables.contains("library_shelf"));
+    assert!(note.rebuilt_tables.is_empty());
+    assert!(!note.risks.contains(&MigrationRisk::ExistingRowUpdate));
     let tip = plan.through_checksum.unwrap();
     assert!(prev.start_during_expansion(1, &tip).await.is_err());
     expanded.migration_command("apply").await?;
@@ -110,6 +120,14 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let changed = later.migrations().rollout_from(1)?;
     assert!(!changed.allows_old_http);
     assert_eq!(changed.steps[1].stage, RolloutStage::Coordinate);
+    let impact = later.rollout_impact(2)?;
+    let required = impact.steps[0].impact.as_ref().unwrap();
+    assert!(!impact.allows_old_http);
+    if impact.engine == Some("sqlite") {
+        assert!(required.rebuilt_tables.contains("library_shelf"));
+    } else {
+        assert!(required.risks.contains(&MigrationRisk::ExistingRowUpdate));
+    }
     later.migration_command("apply").await?;
     assert!(prev.start_during_expansion(1, &tip).await.is_err());
     assert!(
@@ -131,4 +149,56 @@ async fn optional_shelf_note_allows_only_the_pinned_expansion() -> Result<()> {
 #[ignore = "run once per disposable server database"]
 async fn shelf_rollout_on_isolated_database() -> Result<()> {
     exercise(Some(&isolated::database_url()?)).await
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn command_selects_the_engine_only_for_impact_and_never_opens_the_file() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("untouched.sqlite3");
+    let catalog = books_app::catalog().project(root.path())?;
+    catalog.migrations().make()?.unwrap();
+    let review = |url: &str, impact: bool| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_books"));
+        command
+            .current_dir(root.path())
+            .env("BOOKS_MIGRATION_STAGE", "catalog")
+            .env("DATABASE_URL", url)
+            .args(["migrations", "rollout", "--from", "0"]);
+        if impact {
+            command.arg("--impact");
+        }
+        command.output()
+    };
+    let bad = "unknown://reader:private-url@unused.invalid/books";
+    let plain = review(bad, false)?;
+    assert!(plain.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&plain.stdout)?,
+        serde_json::to_value(catalog.migrations().rollout_from(0)?)?
+    );
+    let invalid = review(bad, true)?;
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("private-url"));
+    let actual = review(&format!("sqlite://{}", file.display()), true)?;
+    assert!(actual.status.success());
+    let output: serde_json::Value = serde_json::from_slice(&actual.stdout)?;
+    assert_eq!(output, serde_json::to_value(catalog.rollout_impact(0)?)?);
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[cfg(feature = "mysql")]
+#[test]
+fn checking_the_target_rejects_unsupported_partial_indexes_even_in_the_prefix() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = books_app::with_holds()
+        .database_url("mysql://planner@unused.invalid/books?ssl-mode=VERIFY_IDENTITY")
+        .project(root.path())?;
+    app.migrations().make()?.unwrap();
+    assert!(app.migrations().rollout_from(1)?.steps.is_empty());
+    let error = app.rollout_impact(1).unwrap_err();
+    assert!(error.to_string().contains("unique_if"));
+    Ok(())
 }

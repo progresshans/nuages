@@ -1,7 +1,13 @@
 //! Review a transition from a known history prefix. Older binaries can
 //! opt in only to checked, nullable scalar additions, at one pinned tip.
 use super::{Change, Error, History, Migration, MigrationPreview, Migrations, Result};
+use crate::db::Dialect;
 use serde::Serialize;
+
+mod impact;
+#[cfg(test)]
+mod tests;
+pub use impact::{MigrationImpact, MigrationRisk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +29,9 @@ pub struct RolloutStep {
     pub stage: RolloutStage,
     pub checksum: String,
     pub migration: MigrationPreview,
+    /// Present only for [crate::Project::rollout_impact].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact: Option<MigrationImpact>,
 }
 
 /// Offline comparison of the current app with a checked local history.
@@ -37,6 +46,9 @@ pub struct Rollout {
     pub through_checksum: Option<String>,
     pub allows_old_http: bool,
     pub steps: Vec<RolloutStep>,
+    /// The configured compiler used for the optional impact report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<&'static str>,
 }
 
 impl Migration {
@@ -93,6 +105,10 @@ impl Migrations {
     /// Plan the recorded migrations after `from`. Zero describes a new
     /// installation, which can never authorize an old process.
     pub fn rollout_from(&self, from: usize) -> Result<Rollout> {
+        self.rollout_for(from, None)
+    }
+
+    pub(crate) fn rollout_for(&self, from: usize, dialect: Option<Dialect>) -> Result<Rollout> {
         let history = self.ready()?;
         let through = history.entries.len();
         if from > through {
@@ -105,15 +121,32 @@ impl Migrations {
             through_checksum: history.entries.last().map(|v| v.1.clone()),
             allows_old_http: from > 0 && from < through,
             steps: Vec::new(),
+            engine: dialect.map(Dialect::name),
         };
-        for (entry, checksum) in history.entries.into_iter().skip(from) {
+        for (entry, checksum) in history.entries.iter().skip(from) {
             let stage = entry.rollout_stage()?;
             plan.allows_old_http &= stage == RolloutStage::Expand;
             plan.steps.push(RolloutStep {
                 stage,
-                checksum,
-                migration: entry.into_preview()?,
+                checksum: checksum.clone(),
+                migration: entry.as_preview()?,
+                impact: dialect
+                    .map(|engine| entry.impact(engine, stage))
+                    .transpose()?,
             });
+        }
+        // Compile the entire prefix too. A removed key or old physical name
+        // can determine the DDL and recovery markers of a later migration.
+        #[cfg(any(feature = "postgres", feature = "mysql"))]
+        if let Some(engine @ (Dialect::Postgres | Dialect::MySql)) = dialect {
+            super::server::rollout_impact(history, engine, &mut plan)?;
+        }
+        for impact in plan
+            .steps
+            .iter_mut()
+            .filter_map(|step| step.impact.as_mut())
+        {
+            impact.advise();
         }
         Ok(plan)
     }

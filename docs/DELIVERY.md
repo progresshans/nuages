@@ -321,6 +321,8 @@ PR의 Linux 실행기 하나에서 선택한 SQLite 검사만 실행한다. 실�
 | 소비 앱 | Board·Shop·Books·Agenda·Supply 또는 CLI에서 관련된 대표 경로. Shop 경로나 주문·승인 검사 변경에는 같은 commerce 실행 파일에 `shop/html`을 켠다. | 업무 조합과 실제 HTTP가 변경된 부분, HTML 기능을 끈 앱의 실행 |
 | React | 예제 디렉터리의 `*.test.js`를 Node 내장 실행기로 검사한다. React만 바뀌면 Cargo를 생략한다. | 생성기 변경은 네 명세 `--check`와 `npm run check:types`, 화면 변경은 해당 브라우저 동작과 `npm run build` |
 
+테스트 파일을 함께 고치지 않아도 앱 등록·세션 키·템플릿 필터의 변경에 맞춰 `login::preferences::`와 `routes::filters::`를 고른다. 조건부 응답의 경로·명세·CORS와 화면별 템플릿에는 `http_contract::middleware::conditional::`, `admin::editorial::`, `admin::fields::` 중 해당 범위만 추가한다. 상위 검사가 이미 포함하면 하위 필터를 생략하고 모두 같은 `storage` 실행 파일에서 확인한다.
+
 독립 PR을 병합하는 동안 이벤트에 적힌 기준 커밋과 GitHub가 실제로 만든 임시 머지의 기준이 달라질 수 있다. CI는 임시 머지와 두 부모만 가져오고 첫 부모인 `HEAD^1`과 비교한다. 다른 PR이 추가한 변경까지 중복 검사하거나 이전 기준을 찾기 위해 전체 이력을 받을 필요가 없다.
 
 문제 재현이 필요하면 저장소 루트에서 `python3 dev/pr-check <기준 커밋>`을 실행한다. 이 명령은 기준 커밋과 HEAD를 비교해 해당 검사를 실제로 수행한다. CI가 맡은 경로를 로컬에서도 매번 실행할 필요는 없다. 테스트 결과가 없거나 선택한 필터의 성공이 빠지면 실패로 본다. 리뷰와 직접 검증할 동작은 PR 설명에서 구분한다.

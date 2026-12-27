@@ -443,3 +443,60 @@ impl Plan {
         Ok(text)
     }
 }
+
+/// Use the same checked forward batches as the engine. The local history
+/// alone cannot tell whether MySQL will copy a table or how long locks last.
+pub(super) fn rollout_impact(
+    history: super::History,
+    dialect: Dialect,
+    rollout: &mut super::Rollout,
+) -> Result<()> {
+    use super::MigrationRisk::*;
+    let plan = Plan::compile(history, dialect)?;
+    if plan.batches.len() != rollout.through {
+        return Err(Error::Internal);
+    }
+    for (step, batch) in rollout.steps.iter_mut().zip(&plan.batches[rollout.from..]) {
+        if step.migration.id as i64 != batch.id || step.checksum != batch.checksum {
+            return Err(Error::Internal);
+        }
+        let impact = step.impact.as_mut().ok_or(Error::Internal)?;
+        impact.engine_steps = batch.step_count();
+        if !batch.checks.is_empty() || !batch.minimum_checks.is_empty() {
+            impact.risks.insert(ConstraintValidation);
+        }
+        for ddl in &batch.steps {
+            impact.tables.insert(ddl.table.clone());
+            if ddl.backfill(dialect).is_some() || ddl.row_copy(dialect).is_some() {
+                impact.risks.insert(ExistingRowUpdate);
+            }
+            // Target::Index also represents checks and foreign keys. Only
+            // direct CREATE INDEX statements use the ordinary blocking build.
+            let create_index =
+                ddl.sql.starts_with("CREATE INDEX ") || ddl.sql.starts_with("CREATE UNIQUE INDEX ");
+            if create_index {
+                impact.risks.insert(IndexChange);
+            }
+            if dialect == Dialect::MySql {
+                impact.risks.extend([MySqlMetadataLock, MySqlDdlCommit]);
+                if ddl.sql.starts_with("ALTER TABLE ") {
+                    impact.risks.insert(MySqlPossibleTableCopy);
+                }
+                if matches!(
+                    &ddl.target,
+                    Target::Foreign { .. } | Target::ForeignIndex { .. }
+                ) {
+                    impact.risks.insert(IndexChange);
+                }
+            } else if create_index {
+                impact.risks.insert(PostgresIndexBlocksWrites);
+            } else if !matches!(&ddl.target, Target::Table(_)) {
+                impact.risks.insert(PostgresTableLock);
+                if matches!(&ddl.target, Target::Account(_)) {
+                    impact.risks.insert(PostgresPossibleTableRewrite);
+                }
+            }
+        }
+    }
+    Ok(())
+}

@@ -25,6 +25,9 @@ def plan(paths):
         filters = ("query_flow::on_local_sqlite", "resource_reads::")
         src = "crates/nuages/src/"
         tests = "crates/nuages/tests/storage/"
+        # App assembly installs both session storage and template filters.
+        # Select the small subgroups unless their parent suite already runs.
+        assembly = src + "app.rs" in paths
         # The scalar schema lives in spec.rs. Unrelated spec submodules,
         # such as optional identity providers, do not need the DTO feature.
         scalar = src + "spec.rs" in paths
@@ -49,20 +52,34 @@ def plan(paths):
                   src + "resource/site", src + "resource/computed",
                   tests + "admin", tests + "admin_relation") or touches(src + "ui/admin"):
             filters += ("admin::", "admin_relation::")
+        else:
+            layout = module(src + "resource/http", src + "ui/mod", src + "ui/labels")
+            if layout or module(src + "resource/listing") or touches(
+                    src + "ui/detail.html", src + "ui/list.html", src + "ui/list_filters.html",
+                    src + "ui/parts.html"):
+                filters += ("admin::editorial::",)
+            if layout or touches(src + "ui/form.html", src + "ui/fields.html"):
+                filters += ("admin::fields::",)
         if module(src + "resource/listing", src + "resource/list_edit",
                   tests + "listing", tests + "list_edit") or touches(src + "ui/list_filters.html"):
             filters += ("listing::", "list_edit::")
         if module(src + "auth/profile", src + "auth/accounts", src + "auth/email",
                   src + "web/account", src + "app/testing", tests + "login", tests + "signup_profile"):
             filters += ("login::", "signup_profile::")
+        elif assembly or module(src + "auth/session", src + "auth/mod") or src + "auth/schema.sql" in paths:
+            filters += ("login::preferences::",)
         if module(src + "web/middleware", src + "web/dispatch", src + "web/response",
                   src + "web/conditional", tests + "http_contract/middleware"):
             filters += ("http_contract::middleware::",)
+        elif scalar or src + "route.rs" in paths or module(src + "web/cors"):
+            filters += ("http_contract::middleware::conditional::",)
         if module(src + "route/webhook", src + "web/dispatch", tests + "webhook"):
             filters += ("webhook::",)
         if module(src + "web/routes", src + "web/cors", tests + "routes",
                   tests + "http_contract/cors"):
             filters += ("routes::", "http_contract::cors::")
+        elif assembly or module(src + "ui/filters", src + "ui/mod"):
+            filters += ("routes::filters::",)
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/") or module("crates/nuages/src/app/access"):
         board = ("discussion::", "policy::")

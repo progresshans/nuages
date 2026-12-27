@@ -1065,6 +1065,15 @@ impl Project {
         &self.migrations
     }
 
+    /// Compile a checked local history for the configured engine and review
+    /// the changes after `from`. Never connects, runs data handlers or checks
+    /// installed state. Compare the prefix with migration status before use.
+    pub fn rollout_impact(&self, from: usize) -> Result<crate::data::Rollout> {
+        self.database.validate()?;
+        self.migrations
+            .rollout_for(from, Some(self.database_dialect()))
+    }
+
     pub(crate) fn backfill_model(&self, name: &str) -> Result<(TypeId, bool, &'static [Field])> {
         let model = self
             .models
