@@ -1,5 +1,9 @@
 //! The same reusable stock predicate before and after publishing an API.
-use nuages::{data::measure_queries, prelude::*};
+use nuages::{
+    ReadScope,
+    data::{assert_queries, measure_queries},
+    prelude::*,
+};
 
 #[derive(Model)]
 #[model(name = "stock.Item", table = "stock_item")]
@@ -35,19 +39,45 @@ fn stocked() -> Filter<Item> {
     Item::UNITS.gt(0)
 }
 
+// Do not select a fresh resource here. The caller may have narrowed the
+// fields or rows, or already opened an authenticated snapshot.
+async fn totals_for(source: impl ReadScope<Item>) -> Result<Vec<(String, (i64, Option<i64>))>> {
+    source
+        .filter(stocked())
+        .grouped_with(|c| (c.category, (c.id.count(), c.units.sum())))
+        .await
+}
+
+async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(String, i64)>> {
+    source
+        .filter_with(|c| c.units.gt(0))
+        .asc(|c| c.id)
+        .project_page_with(number, |c| (c.category, c.units))
+        .await
+}
+
 async fn report(view: ListView<Item>) -> Result<Response> {
-    let items = view.objects().filter(stocked());
-    let c = Item::cols();
-    let metrics = (c.id.count(), c.units.sum());
+    let mut items = view.objects().filter(stocked());
     let page = view.page()?;
     assert_eq!(
-        items.project_page((c.category, c.units), page).await?.items,
+        stock_page(view.objects(), page).await?.items,
         [("A".into(), 3)]
     );
-    assert_eq!(items.aggregate(metrics).await?, (4, Some(16)));
-    assert_eq!(items.grouped(c.category, metrics).await?, totals());
     assert_eq!(
-        items.grouped_page(c.category, metrics, page).await?.items,
+        items
+            .aggregate_with(|c| (c.id.count(), c.units.sum()))
+            .await?,
+        (4, Some(16))
+    );
+    assert_eq!(
+        assert_queries(1, totals_for(view.objects())).await?,
+        totals()
+    );
+    assert_eq!(
+        items
+            .grouped_page_with(page, |c| (c.category, (c.id.count(), c.units.sum())))
+            .await?
+            .items,
         [("B".into(), (2, Some(11)))]
     );
     let rows = items.page(page).await?;
@@ -124,10 +154,22 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
             .await,
         Err(Error::Forbidden)
     ));
-    let mut items = STOCK.read(&mut tx)?.filter(stocked());
-    let (groups, stats) = measure_queries(items.grouped(c.category, metrics)).await;
+    let (groups, stats) = measure_queries(totals_for(STOCK.read(&mut tx)?)).await;
     assert_eq!(groups?, totals());
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    // The caller's descending order is primary. The helper's ID order
+    // can break ties but must not replace it.
+    assert_eq!(
+        stock_page(STOCK.read(&mut tx)?.desc(|c| c.units), 1)
+            .await?
+            .items,
+        [("B".into(), 7)]
+    );
+    let mut items = STOCK.read(&mut tx)?.filter(stocked());
+    assert_eq!(
+        totals_for(items.refine(c.category.eq("B".into()))).await?,
+        [("B".into(), (2, Some(11)))]
+    );
     assert_eq!(items.count().await?, 4);
     assert_eq!(
         items
@@ -254,6 +296,10 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
             items
                 .aggregate(c.id.count().filter(c.note.eq("public".into())))
                 .await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            totals_for(tx.resource::<Item>("stock.labels")?).await,
             Err(Error::Forbidden)
         ));
         let mut labels = tx.resource::<Item>("stock.labels")?;

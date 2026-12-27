@@ -65,7 +65,7 @@ pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;
 pub use resource::{
     Action, Admin, FieldAccess, FieldMask, FieldOptions, ListView, Objects, Permission, Policy,
-    Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
+    ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
 };
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
