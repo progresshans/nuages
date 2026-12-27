@@ -12,9 +12,9 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p32-브라우저-클라이언트) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p33-프로젝트-생성과-개발-서버) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p32-브라우저-클라이언트) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p33-프로젝트-생성과-개발-서버) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
 
 **폼과 API** · [여러 행 입력](docs/MODELS.md#여러-행을-받는-formset) · [부모·자식 편집](docs/WEB.md#일반-폼과-api의-자식-저장) · [모델의 입력 규칙 재사용](docs/MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기) · [요청과 응답 구조체](docs/API.md#p27-폼과-api-선언-선택하기) · [오류 위치와 OpenAPI](docs/WEB.md#p27-입력-오류와-스키마-참조) · [P27~P34 개발 계획](docs/ROADMAP.md#p27부터-p34까지-풀스택-개발)
 
@@ -72,7 +72,9 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 2. 승인용 계정 `reviewer`를 따로 가입시킨다. 새 터미널에서 생성한 앱 디렉터리로 이동해 `cargo run -- manage staff reviewer board.publish`를 실행한다. 해당 계정을 직원으로 등록하고 `editors` 그룹 전체에 게시 권한을 준다.
 3. `reviewer`로 다시 로그인하고 [관리 홈](http://127.0.0.1:18787/admin/)에서 글 목록을 열고 초안을 승인한다. 글 상세에서 변경 이력을 확인한다. 로그아웃한 뒤 [게시글 API](http://127.0.0.1:18787/api/articles/)를 열면 승인된 글만 보이고 검토 메모는 보이지 않는다.
 
-일상적인 수정은 앱 디렉터리에서 `nuages run`으로 시작한다. 기본 주소는 `127.0.0.1:8000`이다. 위 주소를 유지하려면 같은 `NUAGES_BIND`를 사용한다. 원격 DB나 Node.js 없이 실행된다. [CLI와 데이터 변경](docs/API.md) · [선택형 React 예제](examples/react/README.md)
+게시판이 필요 없으면 `nuages new ../my-notes --template minimal`로 개인 메모 앱을, `nuages new ../notes-api --template api`로 HTML이 없는 API를 만들 수 있다. [여러 앱에서 쓰는 모듈](docs/API.md#재사용-모듈을-두-앱에-추가하기)은 별도 디렉터리에 생성한다.
+
+한 번 실행할 때는 앱 디렉터리에서 `nuages run`을 쓴다. macOS와 Linux에서는 [`nuages dev`](docs/LOCAL_DEVELOPMENT.md#서버-자동-재시작과-오류-확인)로 소스가 바뀔 때마다 다시 빌드한다. 기본 주소는 `127.0.0.1:8000`이다. 위 주소를 유지하려면 같은 `NUAGES_BIND`를 사용한다. 원격 DB나 Node.js 없이 실행된다. [CLI와 데이터 변경](docs/API.md) · [선택형 React 예제](examples/react/README.md)
 
 ## Start with a model. Build the whole app.
 
