@@ -335,7 +335,8 @@ impl Migrations {
     /// Preview one registered data change offline. Never calls its handler.
     pub fn preview_data(&self, name: &str, version: u32) -> Result<Option<MigrationPreview>> {
         self.draft_data(name, version)?
-            .map(Migration::into_preview)
+            .as_ref()
+            .map(Migration::as_preview)
             .transpose()
     }
 

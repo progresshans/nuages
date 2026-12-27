@@ -1,0 +1,470 @@
+{
+  "version": 2,
+  "id": 4,
+  "parent": {
+    "id": 3,
+    "checksum": "8f51557e6eed7884844de24bda478c068874d3bde9b17de33584178a3f14a764"
+  },
+  "before": {
+    "modules": {
+      "accounts": "CREATE TABLE nuages_user (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    username TEXT COLLATE NOCASE NOT NULL UNIQUE,\n    password_hash TEXT NOT NULL,\n    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),\n    staff INTEGER NOT NULL DEFAULT 0 CHECK (staff IN (0, 1)),\n    verified_email TEXT COLLATE NOCASE UNIQUE,\n    auth_version INTEGER NOT NULL DEFAULT 1\n);\nCREATE TABLE nuages_membership (\n    user_id INTEGER NOT NULL REFERENCES nuages_user(id) ON DELETE CASCADE,\n    group_name TEXT NOT NULL,\n    PRIMARY KEY (user_id, group_name)\n);\nCREATE INDEX nuages_membership_group ON nuages_membership (group_name, user_id);\nCREATE TABLE nuages_permission (\n    group_name TEXT NOT NULL,\n    permission TEXT NOT NULL,\n    PRIMARY KEY (group_name, permission)\n);\nCREATE TABLE nuages_session (\n    selector BLOB NOT NULL PRIMARY KEY,\n    verifier BLOB NOT NULL,\n    user_id INTEGER REFERENCES nuages_user(id) ON DELETE CASCADE,\n    idle_until INTEGER NOT NULL,\n    expires_at INTEGER NOT NULL CHECK (idle_until <= expires_at)\n);\nCREATE INDEX nuages_session_user ON nuages_session (user_id);\nCREATE INDEX nuages_session_expiry ON nuages_session (idle_until);\nCREATE TABLE nuages_attempt (\n    subject BLOB NOT NULL PRIMARY KEY,\n    attempts INTEGER NOT NULL,\n    retry_at INTEGER NOT NULL\n);\nCREATE INDEX nuages_attempt_expiry ON nuages_attempt (retry_at);\nCREATE TABLE nuages_reset (\n    user_id INTEGER PRIMARY KEY REFERENCES nuages_user(id) ON DELETE CASCADE,\n    token_hash BLOB NOT NULL UNIQUE,\n    expires_at INTEGER NOT NULL\n);\nCREATE TABLE nuages_account_audit (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    operation_id TEXT NOT NULL UNIQUE,\n    user_id INTEGER,\n    group_name TEXT,\n    permission TEXT,\n    action TEXT NOT NULL,\n    created_at INTEGER NOT NULL DEFAULT (unixepoch())\n);",
+      "audit": "CREATE TABLE nuages_audit (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    request_id TEXT NOT NULL,\n    actor_id INTEGER NOT NULL,\n    resource TEXT NOT NULL,\n    object_id INTEGER NOT NULL,\n    action TEXT NOT NULL,\n    changed_fields TEXT NOT NULL,\n    version INTEGER,\n    created_at INTEGER NOT NULL DEFAULT (unixepoch())\n);\nCREATE INDEX nuages_audit_object ON nuages_audit(resource, object_id, id);",
+      "outbox": "CREATE TABLE nuages_outbox (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    resource TEXT NOT NULL,\n    object_id INTEGER NOT NULL,\n    action TEXT NOT NULL,\n    version INTEGER NOT NULL,\n    attempts INTEGER NOT NULL DEFAULT 0,\n    ready_at INTEGER NOT NULL DEFAULT (unixepoch()),\n    delivered_at INTEGER,\n    UNIQUE(resource, object_id, action, version)\n);\nCREATE INDEX nuages_jobs_ready ON nuages_outbox(delivered_at, ready_at, id);\nCREATE TABLE nuages_notification (\n    event_id INTEGER PRIMARY KEY REFERENCES nuages_outbox(id) ON DELETE RESTRICT,\n    delivered_at INTEGER NOT NULL DEFAULT (unixepoch())\n);"
+    },
+    "models": {
+      "notes.Note": {
+        "name": "notes_note",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "title",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 120,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "content",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          }
+        ]
+      },
+      "orchard.Ticket": {
+        "name": "orchard_ticket",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "subject",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 120,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "location",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 80,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "details",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "status",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "text": "open"
+            },
+            "max_len": 16,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "priority",
+            "kind": "Integer",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "integer": 2
+            },
+            "max_len": null,
+            "min": 1,
+            "target": null,
+            "on_delete": null
+          }
+        ],
+        "indexes": [
+          [
+            "owner_id",
+            "status"
+          ]
+        ]
+      },
+      "requests_log.Entry": {
+        "name": "requests_log_entry",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "title",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "body",
+            "kind": "Text",
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          }
+        ],
+        "indexes": [
+          [
+            "owner_id"
+          ]
+        ]
+      }
+    }
+  },
+  "after": {
+    "modules": {
+      "accounts": "CREATE TABLE nuages_user (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    username TEXT COLLATE NOCASE NOT NULL UNIQUE,\n    password_hash TEXT NOT NULL,\n    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),\n    staff INTEGER NOT NULL DEFAULT 0 CHECK (staff IN (0, 1)),\n    verified_email TEXT COLLATE NOCASE UNIQUE,\n    auth_version INTEGER NOT NULL DEFAULT 1\n);\nCREATE TABLE nuages_membership (\n    user_id INTEGER NOT NULL REFERENCES nuages_user(id) ON DELETE CASCADE,\n    group_name TEXT NOT NULL,\n    PRIMARY KEY (user_id, group_name)\n);\nCREATE INDEX nuages_membership_group ON nuages_membership (group_name, user_id);\nCREATE TABLE nuages_permission (\n    group_name TEXT NOT NULL,\n    permission TEXT NOT NULL,\n    PRIMARY KEY (group_name, permission)\n);\nCREATE TABLE nuages_session (\n    selector BLOB NOT NULL PRIMARY KEY,\n    verifier BLOB NOT NULL,\n    user_id INTEGER REFERENCES nuages_user(id) ON DELETE CASCADE,\n    idle_until INTEGER NOT NULL,\n    expires_at INTEGER NOT NULL CHECK (idle_until <= expires_at)\n);\nCREATE INDEX nuages_session_user ON nuages_session (user_id);\nCREATE INDEX nuages_session_expiry ON nuages_session (idle_until);\nCREATE TABLE nuages_attempt (\n    subject BLOB NOT NULL PRIMARY KEY,\n    attempts INTEGER NOT NULL,\n    retry_at INTEGER NOT NULL\n);\nCREATE INDEX nuages_attempt_expiry ON nuages_attempt (retry_at);\nCREATE TABLE nuages_reset (\n    user_id INTEGER PRIMARY KEY REFERENCES nuages_user(id) ON DELETE CASCADE,\n    token_hash BLOB NOT NULL UNIQUE,\n    expires_at INTEGER NOT NULL\n);\nCREATE TABLE nuages_account_audit (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    operation_id TEXT NOT NULL UNIQUE,\n    user_id INTEGER,\n    group_name TEXT,\n    permission TEXT,\n    action TEXT NOT NULL,\n    created_at INTEGER NOT NULL DEFAULT (unixepoch())\n);",
+      "audit": "CREATE TABLE nuages_audit (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    request_id TEXT NOT NULL,\n    actor_id INTEGER NOT NULL,\n    resource TEXT NOT NULL,\n    object_id INTEGER NOT NULL,\n    action TEXT NOT NULL,\n    changed_fields TEXT NOT NULL,\n    version INTEGER,\n    created_at INTEGER NOT NULL DEFAULT (unixepoch())\n);\nCREATE INDEX nuages_audit_object ON nuages_audit(resource, object_id, id);",
+      "outbox": "CREATE TABLE nuages_outbox (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    resource TEXT NOT NULL,\n    object_id INTEGER NOT NULL,\n    action TEXT NOT NULL,\n    version INTEGER NOT NULL,\n    attempts INTEGER NOT NULL DEFAULT 0,\n    ready_at INTEGER NOT NULL DEFAULT (unixepoch()),\n    delivered_at INTEGER,\n    UNIQUE(resource, object_id, action, version)\n);\nCREATE INDEX nuages_jobs_ready ON nuages_outbox(delivered_at, ready_at, id);\nCREATE TABLE nuages_notification (\n    event_id INTEGER PRIMARY KEY REFERENCES nuages_outbox(id) ON DELETE RESTRICT,\n    delivered_at INTEGER NOT NULL DEFAULT (unixepoch())\n);"
+    },
+    "models": {
+      "notes.Note": {
+        "name": "notes_note",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "title",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 120,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "content",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          }
+        ]
+      },
+      "orchard.Ticket": {
+        "name": "orchard_ticket",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "subject",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 120,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "location",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 80,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "details",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "status",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "text": "open"
+            },
+            "max_len": 16,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "priority",
+            "kind": "Integer",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "integer": 2
+            },
+            "max_len": null,
+            "min": 1,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "asset_tag",
+            "kind": "Text",
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": 32,
+            "target": null,
+            "on_delete": null
+          }
+        ],
+        "indexes": [
+          [
+            "owner_id",
+            "status"
+          ]
+        ]
+      },
+      "requests_log.Entry": {
+        "name": "requests_log_entry",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "title",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "body",
+            "kind": "Text",
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          }
+        ],
+        "indexes": [
+          [
+            "owner_id"
+          ]
+        ]
+      }
+    }
+  },
+  "operations": [
+    {
+      "op": "add_column",
+      "model": "orchard.Ticket",
+      "column": "asset_tag"
+    }
+  ],
+  "reversible": false
+}

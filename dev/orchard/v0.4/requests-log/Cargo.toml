@@ -1,0 +1,27 @@
+[package]
+name = "requests-log"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[package.metadata.nuages]
+template = "module"
+
+[workspace]
+
+[lib]
+name = "requests_log"
+
+[features]
+default = ["sqlite"]
+sqlite = ["nuages/sqlite"]
+postgres = ["nuages/postgres"]
+mysql = ["nuages/mysql"]
+html = ["nuages/html"]
+
+[dependencies]
+nuages = { path = "../nuages/crates/nuages", default-features = false }
+
+[profile.dev]
+debug = "line-tables-only"

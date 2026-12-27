@@ -1,0 +1,31 @@
+[package]
+name = "orchard"
+default-run = "orchard"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[package.metadata.nuages]
+template = "minimal"
+
+[workspace]
+
+[lib]
+name = "notes_app"
+
+[features]
+default = ["sqlite"]
+sqlite = ["nuages/sqlite"]
+postgres = ["nuages/postgres"]
+mysql = ["nuages/mysql"]
+
+[dependencies]
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+requests-log = { path = "../requests-log", default-features = false, features = ["html"] }
+nuages = { path = "../nuages/crates/nuages", default-features = false, features = ["html", "i18n", "dto"] }
+
+[profile.dev]
+debug = "line-tables-only"

@@ -56,6 +56,36 @@
 
 기존 SQLite 연결에서 테이블 열 수가 달라져도 INSERT·UPDATE의 결과가 바뀌지 않도록 [ORM의 반환 열](../crates/nuages/src/data/query.rs)을 해당 앱의 모델 선언으로 제한했다. Books에서는 두 앱이 같은 DB에서 기존 행을 수정하고 구버전을 재기동해 새 행을 추가한다. 잘못된 지문, 미적용 DB, 틀린 선언과 후속 필수 열 전환은 거절한다. 서버 실습은 해당 엔진이 설정된 격리 DB에서 `library` 테스트의 `rollout::shelf_rollout_on_isolated_database` 한 건을 선택한다.
 
+### 배포 전에 대상 DB의 작업 확인
+
+`nuages migrations rollout --from 1 --impact`는 기본 보고서에 `engine`과 각 단계의 `impact`를 추가한다. 앱에 설정한 DB를 사용하며 CLI에서 `DATABASE_URL`을 지정하면 그 값을 우선한다. 잘못된 URL이나 비활성 드라이버는 거부한다. DB 접속, SQLite 파일 생성, 데이터 이전 함수 호출은 하지 않는다. 기존 `rollout --from 1`은 환경의 DB URL을 읽지 않고 이전 JSON 형식을 유지한다.
+
+```rust
+let plan = project.rollout_impact(1)?;
+for step in &plan.steps {
+    if let Some(impact) = &step.impact {
+        println!("{} {:?} {:?}", step.migration.id, impact.tables, impact.risks);
+        for reminder in &impact.coordination {
+            println!("{reminder}");
+        }
+    }
+}
+```
+
+이력 전체와 현재 선언을 대조하고 대상 엔진에서 이전 단계까지 컴파일한다. 지정 번호 이후의 단계만 표시한다. MySQL에서 지원하지 않는 조건부 고유 인덱스처럼 앞선 이력에 문제가 있는 경우도 실패한다. 사용자 정의 모듈의 SQL, 채움 값, 비밀 설정은 보고서에 포함하지 않는다.
+
+- `tables`는 그 시점의 실제 테이블 이름이다. 데이터 함수는 선언한 입력 모델까지 표시하며 실제로 몇 행을 변경할지는 알 수 없다. `related_tables`에는 변경하는 외래키의 이전·신규 부모 등 함께 검토할 대상이 들어간다. 외부 트리거, 임의 SQL, 등록되지 않은 의존성은 직접 확인한다.
+- `engine_steps`는 각 엔진이 이력에 기록하는 완료 단위다. 하나의 단위 안에서 여러 SQL이 실행될 수 있으므로 SQL 횟수나 엔진 간 비용을 비교하는 숫자로 쓰지 않는다. `migration.reversible`은 해당 단계에 역방향 동작이 있는지 나타낸다. 연속된 모든 단계를 되돌릴 수 있는지는 `migrations plan --reverse --target N`으로 다시 확인한다.
+- `risks`는 자동화에 쓸 수 있는 분류이고 `coordination`은 운영자가 확인할 항목이다. 데이터 변환에서는 쓰기와 작업자를 조율하고 결과를 대조한다. 인덱스 작업은 쓰기 중단과 여유 공간을, 삭제 단계는 원본 백업과 복구 절차를 검토한다. `allows_old_http`는 전체 구간에 적용되며 한 단계의 `expand` 표시만으로 구버전 기동을 허용할 수 없다.
+
+| 엔진 | 보고서에서 검토할 점 |
+| --- | --- |
+| SQLite | `sqlite_writer`는 한 번에 한 쓰기 트랜잭션이 가능하다는 뜻이다. `rebuilt_tables`에 이름이 있으면 새 테이블로 행을 복사하고 인덱스를 다시 구성한다. Books의 선택 메모는 복사 없이 추가하지만 기존 행을 채우는 필수 열은 서가 테이블을 복사한다. [쓰기 트랜잭션](https://www.sqlite.org/lang_transaction.html) |
+| PostgreSQL | `postgres_table_lock`은 변경 종류에 따라 읽기까지 막을 수 있는 테이블 잠금을 검토하라는 표시다. 일반 인덱스 생성은 `postgres_index_blocks_writes`로 구분한다. `CONCURRENTLY`로 바꾸어 실행하지 않는다. [ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html) · [CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html) |
+| MySQL | `mysql_metadata_lock`과 `mysql_ddl_commit`이 있으면 장기 트랜잭션과 이미 완료된 DDL을 확인한다. `mysql_possible_table_copy`는 서버와 작업 종류에 따라 테이블 복사가 필요할 수 있다는 뜻이다. [메타데이터 잠금](https://dev.mysql.com/doc/refman/8.4/en/metadata-locking.html) · [InnoDB DDL](https://dev.mysql.com/doc/refman/8.4/en/innodb-online-ddl-operations.html) |
+
+잠금 시간과 실행 알고리즘은 예측하지 않는다. 같은 버전과 비슷한 데이터량의 복원본에서 실행해 대기·중단 기준을 정하고, 실제 배포 직전에는 대상 DB의 `migrations status`와 `migrations plan`으로 적용 위치와 복구 필요 여부를 대조한다.
+
 ## 시점별 대조
 
 | 단계 | 확인할 결과 |
