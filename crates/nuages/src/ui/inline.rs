@@ -36,6 +36,11 @@ pub(super) fn bind(form: &mut Value) -> Result<()> {
             .filter(|s| !s.is_empty())
             .unwrap_or(&name)
             .to_owned();
+        let prefix = if group["formset"] == true {
+            ""
+        } else {
+            "inline."
+        };
         let mut has_new = false;
         let rows = group["rows"].as_array_mut().ok_or(Error::Internal)?;
         rows.retain(|row| {
@@ -46,7 +51,7 @@ pub(super) fn bind(form: &mut Value) -> Result<()> {
         for row in rows {
             let index = row["index"].as_u64().ok_or(Error::Internal)?;
             let number = index.checked_add(1).ok_or(Error::Internal)?;
-            let anchor = format!("inline.{name}.{index}");
+            let anchor = format!("{prefix}{name}.{index}");
             let new = row["id"].is_null();
             has_new |= new;
             let mut local = json!({

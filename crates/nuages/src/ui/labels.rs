@@ -444,6 +444,8 @@ fn text(key: &str, english: bool) -> &str {
             "입력할 수 있는 길이를 초과했습니다.",
             "This entry is too long.",
         ),
+        "too_few_rows" => ("작성한 행이 부족합니다.", "Add more rows."),
+        "too_many_rows" => ("작성한 행이 너무 많습니다.", "Remove one or more rows."),
         "too_small" => ("최솟값보다 작습니다.", "This value is below the minimum."),
         "invalid_type" | "invalid_value" => ("올바른 값을 입력하세요.", "Enter a valid value."),
         "unknown_field" => ("허용되지 않은 항목입니다.", "This field is not accepted."),

@@ -34,7 +34,7 @@ pub mod tasks;
 pub use cache::{Cache, CacheKey};
 pub use db::{Database, LockMode};
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
-pub use forms::{Form, Input, Values};
+pub use forms::{Form, FormRow, FormSet, Input, Values};
 #[cfg(feature = "i18n")]
 pub use i18n::{Locale, Localizer};
 pub use route::{FormView, JsonInput};
@@ -97,8 +97,8 @@ pub mod prelude {
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{
-        Error, FieldError, FieldOptions, Form, FormView, Input, Result, Saved, Schema, Values,
-        WriteView,
+        Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
+        Schema, Values, WriteView,
     };
     #[cfg(feature = "images")]
     pub use crate::{ImageOptions, StagedImage};
