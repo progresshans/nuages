@@ -7,6 +7,8 @@ use serde_json::json;
 use super::isolated;
 #[path = "calendar_sql.rs"]
 mod calendar_sql;
+#[path = "event_submissions.rs"]
+mod event_submissions;
 #[path = "performance_day.rs"]
 mod performance_day;
 #[cfg(feature = "html")]
@@ -445,6 +447,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     documents(&app, &mut c, &detail).await?;
     let booking =
         reservations::exercise(&app, &mut c, first["id"].as_str().unwrap(), password).await?;
+    event_submissions::exercise(&app, &mut c, key).await?;
     app.close().await;
     p.migration_command("apply").await?;
     let reopened = p.start().await?;
