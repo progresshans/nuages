@@ -78,7 +78,7 @@ fn diagnostic_id(row: &crate::db::Row, index: usize, kind: super::Kind) -> Resul
     use super::{Key, Kind, ObjectId};
     match kind {
         Kind::Key => Key::new(row.try_get(index)?).map(ObjectId::Integer),
-        Kind::UuidKey => row.try_get::<String>(index)?.parse().map(ObjectId::Uuid),
+        Kind::UuidKey => row.uuid_text(index)?.parse().map(ObjectId::Uuid),
         _ => return Err(Error::Internal),
     }
     .map_err(|_| Error::Storage)

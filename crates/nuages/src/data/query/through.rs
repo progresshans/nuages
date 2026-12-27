@@ -9,13 +9,20 @@ use super::{
 use crate::{Error, Result};
 use std::{collections::BTreeSet, marker::PhantomData};
 
-pub(super) fn restrict_keys(sql: &mut Sql, column: &str, ids: &[ObjectId]) {
-    sql.push(" AND q0.").push(ident(column)).push(" IN (");
+pub(super) fn restrict_keys(
+    sql: &mut Sql,
+    dialect: super::Dialect,
+    column: &Field,
+    ids: &[ObjectId],
+) {
+    sql.push(" AND q0.")
+        .push(ident(column.column))
+        .push(" IN (");
     for (i, &key) in ids.iter().enumerate() {
         if i > 0 {
             sql.push(",");
         }
-        bind_key(sql, key);
+        bind_key(sql, key, dialect, column.native);
     }
     sql.push(")");
 }
@@ -40,7 +47,7 @@ impl<M: Model> Query<M> {
             let mut sql = self.select(dialect, "SELECT q0.id")?;
             let width = batch_width(dialect, sql.bind_count())?.min(remaining.len());
             let (batch, next) = remaining.split_at(width);
-            restrict_keys(&mut sql, "id", batch);
+            restrict_keys(&mut sql, dialect, M::field("id")?, batch);
             sql.push(" ORDER BY q0.id").push(dialect.for_update());
             if sql.fetch_all(&mut *db).await?.len() != batch.len() {
                 return Err(Error::NotFound);
@@ -68,7 +75,7 @@ impl<M: Model> Query<M> {
             let mut sql = db::query(format!("SELECT q0.{field} FROM {} AS q0", ident(M::TABLE)));
             self.predicates(&mut sql, dialect)?;
             if let Some(keys) = batch {
-                restrict_keys(&mut sql, column.column, keys);
+                restrict_keys(&mut sql, dialect, column, keys);
             }
             sql.push(format!(" ORDER BY q0.{field}"))
                 .push(dialect.for_update());
@@ -98,7 +105,7 @@ impl<M: Model> Query<M> {
         for batch in targets.chunks(GROUP_BINDS) {
             let mut sql = db::query(format!("DELETE FROM {} AS q0", ident(M::TABLE)));
             self.write_predicates(&mut sql, db.dialect())?;
-            restrict_keys(&mut sql, column.column, batch);
+            restrict_keys(&mut sql, db.dialect(), column, batch);
             if sql.execute(&mut *db).await?.rows_affected() != batch.len() as u64 {
                 return Err(Error::Storage);
             }

@@ -351,6 +351,14 @@ pub(super) fn store(sql: &mut Sql, dialect: Dialect, field: &Field, node: &Node)
     if let Node::Literal(value) = node {
         return bind(sql, dialect, field, value);
     }
+    if field.native && field.kind == Kind::Document && dialect != Dialect::Sqlite {
+        // Expressions can introduce a lossless text document that the
+        // server's binary JSON format cannot represent. Validate the final
+        // literal after an application edit, before issuing any write.
+        return Err(Error::Invalid(
+            "native document assignments require a value or JSON patch",
+        ));
+    }
     crate::data::native::store(sql, dialect, field.kind, field.native, |sql| {
         node.render(sql, dialect, 0, field.kind)
     })

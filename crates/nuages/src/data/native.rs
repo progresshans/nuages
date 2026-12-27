@@ -44,6 +44,53 @@ pub(super) fn validate_raw(driver: Dialect, kind: Kind, value: i64) -> Result<()
     Ok(())
 }
 
+/// PostgreSQL 16 and 17 do not define MIN or MAX on UUID. The fixed
+/// lowercase spelling has the same order as its bytes in the C collation.
+pub(super) fn aggregate_key(driver: Dialect, native: bool) -> &'static str {
+    if native && driver == Dialect::Postgres {
+        "CAST(id AS TEXT) COLLATE \"C\""
+    } else {
+        "id"
+    }
+}
+
+/// PostgreSQL jsonb cannot represent an embedded zero in a key or
+/// string. MySQL's JSON text parser routes fractional and very large
+/// numbers through DOUBLE. Reject values whose precision is not guaranteed
+/// instead of changing the default lossless JsonDocument codec.
+pub(super) fn validate_document(
+    driver: Dialect,
+    document: &super::JsonDocument,
+) -> std::result::Result<(), &'static str> {
+    use serde_json::Value;
+    fn check(value: &Value, driver: Dialect) -> std::result::Result<(), &'static str> {
+        let string = |s: &str| {
+            if driver == Dialect::Postgres && s.contains('\0') {
+                Err("jsonb_zero_character")
+            } else {
+                Ok(())
+            }
+        };
+        match value {
+            Value::Object(object) => object.iter().try_for_each(|(k, v)| {
+                string(k)?;
+                check(v, driver)
+            }),
+            Value::Array(items) => items.iter().try_for_each(|v| check(v, driver)),
+            Value::String(s) => string(s),
+            Value::Number(n) if driver == Dialect::MySql && !n.is_i64() && !n.is_u64() => {
+                Err("mysql_json_requires_integer")
+            }
+            _ => Ok(()),
+        }
+    }
+    if driver == Dialect::Sqlite {
+        Ok(())
+    } else {
+        check(document.as_value(), driver)
+    }
+}
+
 /// Extract microseconds with integer/numeric operations. In particular,
 /// UNIX_TIMESTAMP has a limited domain and TIMESTAMP + floating point
 /// epoch seconds loses low digits at the far ends of a calendar.
@@ -51,6 +98,9 @@ pub(super) fn read(driver: Dialect, kind: Kind, col: &str) -> String {
     use Dialect::*;
     use Kind::*;
     match (driver, kind) {
+        (Postgres, UuidKey | UuidRef) => format!("CAST({col} AS TEXT) COLLATE \"C\""),
+        (Postgres, Document) => format!("CAST({col} AS TEXT)"),
+        (MySql, Document) => format!("CAST({col} AS CHAR CHARACTER SET utf8mb4)"),
         (Postgres, Bool) => format!("CAST(CAST({col} AS INTEGER) AS BIGINT)"),
         (Postgres, Date) => format!("CAST(({col} - DATE '1970-01-01') AS BIGINT)"),
         (Postgres, LocalTime | UtcDateTime) => {
@@ -93,6 +143,10 @@ pub(super) fn store(
         return emit(stmt);
     }
     let (prefix, suffix) = match (driver, kind) {
+        (Postgres, UuidKey | UuidRef) => ("CAST(", " AS UUID)"),
+        (MySql, UuidKey | UuidRef) => return emit(stmt),
+        (Postgres, Document) => ("CAST(", " AS JSONB)"),
+        (MySql, Document) => ("CAST(", " AS JSON)"),
         (Postgres, Bool) => ("(", " <> 0)"),
         (MySql, Bool) => ("CAST(", " AS SIGNED)"),
         (Postgres, Date) => ("(DATE '1970-01-01' + CAST(", " AS INTEGER))"),

@@ -837,6 +837,8 @@ pub(super) fn column_definition(
             checks.push(format!("{name} > 0"));
             "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY".into()
         }
+        Kind::UuidKey if c.native && !mysql => "UUID PRIMARY KEY".into(),
+        Kind::UuidRef if c.native && !mysql => "UUID".into(),
         Kind::UuidKey | Kind::UuidRef => {
             let mut storage = if mysql {
                 // MySQL disallows CHECK on columns with cascading referential
@@ -888,6 +890,8 @@ pub(super) fn column_definition(
             "BIGINT".into()
         }
         Kind::Ref => "BIGINT".into(),
+        Kind::Document if c.native && mysql => "JSON".into(),
+        Kind::Document if c.native => "JSONB".into(),
         // Keep the document text. Native JSON columns can normalize numbers
         // or reject otherwise valid values (including escaped NUL).
         Kind::Document if mysql => "LONGTEXT COLLATE utf8mb4_0900_bin".into(),

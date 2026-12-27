@@ -32,7 +32,8 @@ impl Conversion {
         }
         use Kind::{Date, Decimal, Integer, LocalTime, Text, UtcDateTime};
         match (source.kind, target.kind) {
-            (Kind::Bool, Kind::Bool)
+            (Kind::Document, Kind::Document)
+            | (Kind::Bool, Kind::Bool)
             | (Text, Text | Integer | Decimal { .. } | Date | LocalTime | UtcDateTime)
             | (Integer | Decimal { .. }, Text | Integer | Decimal { .. })
             | (Date | UtcDateTime, Text | Date | UtcDateTime)
@@ -138,6 +139,7 @@ fn exact(value: Value, target: &Column) -> Convert<Value> {
     let result = match (value, target.kind) {
         (V::Null, _) => V::Null,
         (V::Bool(b), K::Bool) => V::Bool(b),
+        (V::Document(d), K::Document) => V::Document(d),
         (V::Integer(n), K::Integer) => V::Integer(n),
         (V::Text(s), K::Text) => V::Text(s),
         (V::Date(d), K::Date) => V::Date(d),
