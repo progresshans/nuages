@@ -377,6 +377,119 @@ fn management_registration_rejects_duplicates_and_builtin_names() -> Result<()> 
     Ok(())
 }
 
+#[test]
+fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -> Result<()> {
+    use std::process::Command;
+
+    let root = tempfile::tempdir()?;
+    let cli = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agenda"));
+        cmd.current_dir(root.path())
+            .args(args)
+            .env_remove("DATABASE_URL")
+            .env_remove("NUAGES_ORIGIN")
+            .env_remove("NUAGES_BIND")
+            .env_remove("AGENDA_CURSOR_KEY")
+            .env_remove("AGENDA_LOCAL_SMTP_PORT");
+        cmd
+    };
+    let report = |cmd: &mut Command, ok: bool| -> Result<serde_json::Value> {
+        let out = cmd.output()?;
+        assert_eq!(out.status.success(), ok);
+        for bytes in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains("PRIVATE_VALUE"));
+            assert!(!text.contains(root.path().to_str().unwrap()));
+        }
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(v["ok"], ok);
+        assert_eq!(v["version"], 1);
+        assert!(!v["binary"].as_str().unwrap().contains('/'));
+        Ok(v)
+    };
+    let plain = report(
+        cli(&["check", "--format", "json"])
+            .env("DATABASE_URL", "invalid/PRIVATE_VALUE")
+            .env("NUAGES_BIND", "PRIVATE_VALUE"),
+        true,
+    )?;
+    assert_eq!(plain["database"], "not_requested");
+    let deploy = report(&mut cli(&["check", "--deploy", "--format", "json"]), true)?;
+    assert_eq!(deploy["deploy"], true);
+    let issues = deploy["issues"].as_array().unwrap();
+    for code in ["nuages.deploy.https", "agenda.directory.disabled"] {
+        assert!(
+            issues
+                .iter()
+                .any(|v| v["code"] == code && v["severity"] == "warning")
+        );
+        assert!(
+            plain["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["code"] != code)
+        );
+    }
+    let args = ["check", "--database", "--deploy", "--format", "json"];
+    let bad = report(
+        cli(&args)
+            .env("AGENDA_CURSOR_KEY", "PRIVATE_VALUE")
+            .env("NUAGES_ORIGIN", "https://bad.example/PRIVATE_VALUE")
+            .env("NUAGES_BIND", "PRIVATE_VALUE")
+            .env("DATABASE_URL", "invalid://PRIVATE_VALUE"),
+        false,
+    )?;
+    assert_eq!(bad["database"], "skipped");
+    for code in [
+        "agenda.directory.key",
+        "nuages.deploy.bind",
+        "nuages.app.origin",
+        "nuages.database.url",
+    ] {
+        assert!(
+            bad["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["code"] == code)
+        );
+    }
+    let human = cli(&["check", "--deploy"]).output()?;
+    assert!(human.status.success());
+    assert!(String::from_utf8_lossy(&human.stderr).contains("agenda.directory.disabled"));
+    let database = ["check", "--format", "json", "--database"];
+    let missing = report(&mut cli(&database), false)?;
+    assert_eq!(missing["database"], "failed");
+    assert_eq!(missing["engine"], "sqlite");
+    assert!(root.path().read_dir()?.next().is_none());
+    assert!(cli(&["migrations", "make"]).output()?.status.success());
+    // An explicit, already existing SQLite file with no installed
+    // migrations must stay untouched even when verification fails.
+    let other = root.path().join("PRIVATE_VALUE.db");
+    std::fs::File::create_new(&other)?;
+    let pending = report(
+        cli(&database).env("DATABASE_URL", format!("sqlite://{}", other.display())),
+        false,
+    )?;
+    assert_eq!(pending["database"], "failed");
+    assert_eq!(other.metadata()?.len(), 0);
+    assert!(
+        cli(&["migrations", "check"])
+            .env("DATABASE_URL", "invalid://PRIVATE_VALUE")
+            .output()?
+            .status
+            .success()
+    );
+    assert!(cli(&["migrations", "apply"]).output()?.status.success());
+    let db = agenda::app().project(root.path())?.database_path().unwrap();
+    let saved = std::fs::read(&db)?;
+    let applied = report(&mut cli(&database), true)?;
+    assert_eq!(applied["database"], "passed");
+    assert_eq!(saved, std::fs::read(&db)?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn management_help_needs_no_database_and_viewer_uses_the_selected_project() -> Result<()> {
     use std::process::Command;

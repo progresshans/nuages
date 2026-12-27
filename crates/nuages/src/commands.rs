@@ -4,6 +4,7 @@ use std::{env, net::SocketAddr, path::PathBuf};
 
 use crate::{App, Application, Error, Result};
 
+mod checks;
 mod extensions;
 pub use extensions::AppModule;
 pub(crate) use extensions::Extensions;
@@ -11,7 +12,9 @@ pub(crate) use extensions::Extensions;
 const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
-  check | describe | schema init <model>
+  check [--deploy] [--database] [--format human|json]
+      Validate declarations offline. --database verifies installed migrations.
+  describe | schema init <model>
   inspectdb [table ...]  Draft Rust models from existing database metadata.
       Select physical table names or inspect all user tables. Review warnings on stderr.
   app [<command> [arguments]]     List or run application commands.
@@ -96,6 +99,14 @@ fn configured_app(app: App) -> Result<App> {
         Some(origin) => app.origin(&origin),
         None => app,
     })
+}
+
+fn bind_address() -> Result<SocketAddr> {
+    option("NUAGES_BIND")?
+        .as_deref()
+        .unwrap_or("127.0.0.1:8000")
+        .parse()
+        .map_err(|_| Error::Schema("NUAGES_BIND must be an IP address and port".into()))
 }
 
 // Do not enable SQL, URI or body logging through an ambient RUST_LOG.
@@ -384,7 +395,7 @@ pub(crate) fn run(app: App) -> Result<()> {
             | ["migrations", "backfill", "status" | "step" | "resume", ..]
             | ["manage", ..]
             | ["tasks", ..]
-            | ["jobs" | "cleanup" | "check"]
+            | ["jobs" | "cleanup"]
     ) {
         with_database(app)?
     } else {
@@ -398,15 +409,7 @@ pub(crate) fn run(app: App) -> Result<()> {
             app.registry.extensions.help();
         }
         ["-V" | "--version"] => println!("nuages {}", env!("CARGO_PKG_VERSION")),
-        ["check"] => {
-            let project = configured_app(app)?.project(".")?;
-            for model in project.access_notes() {
-                eprintln!(
-                    "Note: {model} is mounted or audited. App::model does not enable direct storage access. Use a registered resource for reads and its authorized command for writes."
-                );
-            }
-            println!("Application checks passed.");
-        }
+        ["check", options @ ..] => return checks::run(app, options),
         ["describe"] => {
             let app = configured_app(app)?;
             println!(
@@ -576,11 +579,7 @@ pub(crate) fn run(app: App) -> Result<()> {
             });
         }
         [] | ["run"] => {
-            let addr: SocketAddr = option("NUAGES_BIND")?
-                .as_deref()
-                .unwrap_or("127.0.0.1:8000")
-                .parse()
-                .map_err(|_| Error::Schema("NUAGES_BIND must be an IP address and port".into()))?;
+            let addr = bind_address()?;
             let app = configured_app(app)?.for_cli(PathBuf::from(".local/mail"));
             operator_log();
             return execute(async {

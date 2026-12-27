@@ -8,7 +8,7 @@ Nuages — create and run a Rust web application
 
   nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit>]
   nuages new-module <directory> [--rev <40-hex-commit>]
-  nuages check                    Validate the application
+  nuages check                    Validate declarations or inspect deployment settings and a DB
   nuages describe                 Print OpenAPI JSON
   nuages run                      Run the server once
   nuages dev                      Rebuild on edits (macOS and Linux)
@@ -296,7 +296,11 @@ fn reference(command: &str, action: &str) -> Option<&'static str> {
         "dev" => DEV,
         "run" => RUN,
         "check" => {
-            "nuages check\n\nValidate declarations, model registrations and configuration without applying migrations."
+            "nuages check [--deploy] [--database] [--format human|json]\n\n\
+Validate application and module declarations without opening a database.\n\
+--deploy also checks listener, public origin, mail and shutdown settings.\n\
+--database reads installed migrations on the selected database. No writes.\n\
+--format json writes one report to stdout. Errors return a non-zero status."
         }
         "describe" => {
             "nuages describe\n\nPrint the application's OpenAPI document as JSON without starting a server."

@@ -39,9 +39,24 @@ fn main() -> Result<()> {
     }
     if let Some(value) = std::env::var_os("AGENDA_CURSOR_KEY") {
         let mut bytes = [0; 32];
-        hex::decode_to_slice(value.as_encoded_bytes(), &mut bytes)
-            .map_err(|_| Error::Invalid("AGENDA_CURSOR_KEY requires 64 hexadecimal digits"))?;
-        app = app.route(agenda::talk_directory(CursorKey::new(bytes)));
+        app = if hex::decode_to_slice(value.as_encoded_bytes(), &mut bytes).is_ok() {
+            app.route(agenda::talk_directory(CursorKey::new(bytes)))
+        } else {
+            app.add_check(nuages::Check::error(
+                "agenda.directory.key",
+                "Invalid directory configuration.",
+                "AGENDA_CURSOR_KEY requires 64 hexadecimal digits.",
+            ))
+        };
+    } else {
+        app = app.add_check(
+            nuages::Check::warning(
+                "agenda.directory.disabled",
+                "The cursor-based talk directory is disabled.",
+                "Set AGENDA_CURSOR_KEY only if this deployment should expose the directory.",
+            )
+            .deploy_only(),
+        );
     }
     app.run()
 }
