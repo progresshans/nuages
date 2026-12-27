@@ -56,8 +56,8 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         }
         Some("new-module") => scaffold::create(&args[1..])?,
         Some(
-            "check" | "describe" | "migrations" | "schema" | "inspectdb" | "run" | "manage"
-            | "jobs" | "tasks" | "cleanup" | "collectstatic",
+            "check" | "describe" | "migrations" | "schema" | "inspectdb" | "preview-delete" | "run"
+            | "manage" | "jobs" | "tasks" | "cleanup" | "collectstatic",
         ) => return forward(args),
         _ => return Err(io::Error::other("unknown command. See nuages --help")),
     }

@@ -9,6 +9,7 @@ mod constraints;
 pub use constraints::{ConstraintPlan, ForeignConstraint, ModelConstraints};
 mod data_step;
 mod defaults;
+mod deletion;
 mod historical;
 pub use data_step::{DataMigration, DataStep};
 pub use historical::{Historical, HistoricalField, HistoricalRow, HistoricalValue};
