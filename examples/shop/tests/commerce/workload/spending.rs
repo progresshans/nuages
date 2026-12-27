@@ -146,7 +146,10 @@ pub(super) async fn compare(
     }
     let single = before.report(engine, "spending_by_order", orders.len());
     let batch = after.report(engine, "spending_batched", orders.len());
-    assert!(batch < single, "batching did not reduce spending queries");
+    assert!(
+        batch > 0 && batch < single,
+        "batching did not reduce spending fetches"
+    );
 
     // Add a purchase just above the cheapest tied baskets after timing.
     // Equal totals now span the page boundary, with no missing or repeated ID.

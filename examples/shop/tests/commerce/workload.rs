@@ -76,7 +76,9 @@ impl Samples {
         response.json()
     }
 
-    fn report(self, engine: &str, operation: &str, size: usize) -> u64 {
+    // The comparison concerns result fetches. A request can also issue a
+    // session renewal UPDATE independently of the shape of the order list.
+    fn report(self, engine: &str, operation: &str, size: usize) -> u128 {
         let samples = &self.0[1..];
         let n = samples.len();
         let median = |value: fn(&Sample) -> u128| {
@@ -85,18 +87,18 @@ impl Samples {
             values[n / 2]
         };
         let statements = median(|s| s.stats.statements.into());
+        let fetches = median(|s| s.stats.fetches.into());
         println!(
-            "shop engine={engine} operation={operation} size={size} n={n} statements_median={statements} statements_min={} statements_max={} fetches_median={} returned_median={} affected_median={} bytes_median={} sqlx_events_median={} latency_median_us={}",
+            "shop engine={engine} operation={operation} size={size} n={n} statements_median={statements} statements_min={} statements_max={} fetches_median={fetches} returned_median={} affected_median={} bytes_median={} sqlx_events_median={} latency_median_us={}",
             samples.iter().map(|s| s.stats.statements).min().unwrap(),
             samples.iter().map(|s| s.stats.statements).max().unwrap(),
-            median(|s| s.stats.fetches.into()),
             median(|s| s.stats.rows_returned.into()),
             median(|s| s.stats.rows_affected.into()),
             median(|s| s.response_bytes as u128),
             median(|s| s.driver_events as u128),
             median(|s| s.micros),
         );
-        statements as u64
+        fetches
     }
 }
 
@@ -290,6 +292,6 @@ async fn order_and_replay_by_basket_size() -> Result<()> {
     }
     let one = list_one.report(engine, "list", 1);
     let full = list_full.report(engine, "list", orders.len());
-    assert!(full <= one, "order list query count grew with the page");
+    assert!(full > 0 && full <= one, "unexpected order list fetch count");
     Ok(())
 }
