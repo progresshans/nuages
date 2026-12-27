@@ -15,6 +15,8 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = ("nuages-cli", "nuages-derive")
+LICENSES = ("LICENSE-APACHE", "LICENSE-MIT")
 
 
 def output(*command):
@@ -36,6 +38,44 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def package_inputs(commit, tree):
+    """Take names from Git, contents from the same tree used for the bundle."""
+    def read(path):
+        try:
+            entry = tree.getmember(path)
+            require(entry.isfile() or entry.issym(), f"Invalid source input {path}")
+            # Resolve links against the archive, independent of checkout location.
+            with tree.extractfile(entry) as source:
+                return source.read()
+        except KeyError:
+            raise SystemExit(f"Tracked input absent from source archive: {path}") from None
+
+    licenses = {relative: read(relative) for relative in LICENSES}
+    expected = {name: licenses.copy() for name in PACKAGES}
+    for name in PACKAGES:
+        for relative, text in licenses.items():
+            require(read(f"crates/{name}/{relative}") == text,
+                    f"License mismatch in source archive: {name}/{relative}")
+
+    # Include the Rust generators themselves. Some notices are embedded
+    # strings, others are separate files alongside the template sources.
+    paths = output("git", "ls-tree", "-r", "-z", "--name-only", commit, "--",
+                   "crates/nuages-cli/templates", *[f"crates/{name}/src" for name in PACKAGES])
+    for path in os.fsdecode(paths).split("\0"):
+        if not path:
+            continue
+        _, name, relative = path.split("/", 2)
+        data = read(path)
+        if relative.startswith("templates/board/") and relative.endswith(".rs"):
+            original = relative.removeprefix("templates/board/")
+            require(data == read(f"examples/board/src/{original}"),
+                    f"Board template mismatch: {relative}")
+        expected[name][relative] = data
+    require(any(path.startswith("templates/") for path in expected["nuages-cli"]),
+            "The CLI has no tracked templates.")
+    return expected
+
+
 def source_bundle(out, commit, version):
     # Only committed inputs, including the workspace manifest, the precise Git
     # dependency in Cargo.lock and example sources. Resolve template and license
@@ -49,6 +89,7 @@ def source_bundle(out, commit, version):
     with tarfile.open(fileobj=io.BytesIO(tracked), mode="r:") as tree, \
             bundle.open("xb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz, \
             tarfile.open(fileobj=gz, mode="w|") as archive:
+        expected = package_inputs(commit, tree)
         lock = tree.extractfile("Cargo.lock").read()
         require(lock == output("git", "show", f"{commit}:Cargo.lock"),
                 "The archived lock file differs from the commit.")
@@ -69,38 +110,54 @@ def source_bundle(out, commit, version):
                 member.linkname = ""
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
-    return lock
+    return lock, expected
 
 
-def cargo_archives(out, target, commit, version):
+def verify_package(crate, name, version, commit, expected):
+    prefix = f"{name}-{version}/"
+    files = {}
+    for member in crate.getmembers():
+        if member.isdir():
+            continue
+        require(member.name.startswith(prefix) and member.isfile(),
+                f"Unexpected or unresolved package file {member.name}")
+        relative = member.name.removeprefix(prefix)
+        require(relative not in files, f"Repeated package file {name}/{relative}")
+        files[relative] = member
+
+    def read(relative):
+        require(relative in files, f"Missing package file {name}/{relative}")
+        with crate.extractfile(files[relative]) as source:
+            return source.read()
+
+    vcs = json.loads(read(".cargo_vcs_info.json"))["git"]
+    require(vcs["sha1"] == commit and not vcs.get("dirty"), f"Source mismatch in {name}")
+    meta = tomllib.loads(read("Cargo.toml").decode())["package"]
+    require(meta["name"] == name and meta["version"] == version, f"Manifest mismatch in {name}")
+    require(meta["license"] == "MIT OR Apache-2.0", f"License mismatch in {name}")
+    if name == "nuages-cli":
+        # Installation from an extracted crate must support cargo install --locked.
+        lock = tomllib.loads(read("Cargo.lock").decode())
+        require(any(item.get("name") == name and item.get("version") == version
+                    and "source" not in item for item in lock.get("package", [])),
+                "The packaged lock file does not identify this CLI.")
+    for relative, data in expected.items():
+        require(read(relative) == data, f"Package content mismatch: {name}/{relative}")
+    for relative in files:
+        if relative.startswith(("src/", "templates/")):
+            require(relative in expected, f"Unexpected package input {name}/{relative}")
+
+
+def cargo_archives(out, target, commit, version, expected):
     # Cargo strips Git sources when creating a registry archive. Until the
     # runtime can use a registry release, package only the independent crates.
-    names = ("nuages-cli", "nuages-derive")
     subprocess.run(["cargo", "package", "--locked", "--offline", "--no-verify",
-                    "--target-dir", target, *[arg for name in names for arg in ("-p", name)]],
+                    "--target-dir", target, *[arg for name in PACKAGES for arg in ("-p", name)]],
                    cwd=ROOT, check=True)
-    for name in names:
-        package = f"{name}-{version}"
-        path = target / "package" / f"{package}.crate"
+    for name in PACKAGES:
+        path = target / "package" / f"{name}-{version}.crate"
         with tarfile.open(path, "r:gz") as crate:
-            def read(relative):
-                member = crate.getmember(f"{package}/{relative}")
-                require(member.isfile(), f"Unresolved package file {relative}")
-                with crate.extractfile(member) as source:
-                    return source.read()
-
-            vcs = json.loads(read(".cargo_vcs_info.json"))["git"]
-            require(vcs["sha1"] == commit and not vcs.get("dirty"), f"Source mismatch in {name}")
-            meta = tomllib.loads(read("Cargo.toml").decode())["package"]
-            require(meta["license"] == "MIT OR Apache-2.0", f"License mismatch in {name}")
-            for license_name in ("LICENSE-APACHE", "LICENSE-MIT"):
-                require(read(license_name) == (ROOT / license_name).read_bytes(),
-                        f"Missing license text in {name}")
-            if name == "nuages-cli":
-                for template in (ROOT / "crates/nuages-cli/templates/board").glob("*.rs"):
-                    require(read(f"templates/board/{template.name}") ==
-                            (ROOT / "examples/board/src" / template.name).read_bytes(),
-                            f"Template mismatch in {name}")
+            verify_package(crate, name, version, commit, expected[name])
         shutil.copyfile(path, out / path.name)
 
 
@@ -136,9 +193,9 @@ def main():
         stage = Path(temp)
         out = stage / "bundle"
         out.mkdir()
-        lock = source_bundle(out, commit, version)
+        lock, expected = source_bundle(out, commit, version)
         inventory(out, commit, lock)
-        cargo_archives(out, stage / "build", commit, version)
+        cargo_archives(out, stage / "build", commit, version, expected)
         sums = "".join(f"{sha(p.read_bytes())}  {p.name}\n" for p in sorted(out.iterdir()))
         (out / "SHA256SUMS").write_text(sums, encoding="ascii")
         require(clean_commit() == commit, "Source changed while packaging.")

@@ -4,28 +4,78 @@
 
 ## 소스 묶음에서 새 앱 설치하기
 
-신뢰하는 경로에서 받은 한 후보의 파일만 빈 디렉터리에 모은다. 제공자가 알려 준 커밋 ID와 `source.json`을 대조한다. 다음 예는 macOS 기준이다. Linux에서는 `sha256sum -c SHA256SUMS`를 쓸 수 있다.
+신뢰하는 경로에서 받은 한 후보의 파일만 빈 디렉터리에 모은다. 제공자가 알려 준 전체 커밋 ID와 `source.json`의 `git`을 대조한 뒤 체크섬을 확인한다. 다음 예는 macOS 기준이다. Linux에서는 `sha256sum -c SHA256SUMS`를 쓸 수 있다. 확인이 실패하면 압축을 풀기 전에 같은 후보의 파일을 다시 받는다.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-tar -xzf nuages-*-source.tar.gz
-cd nuages-*/
-export NUAGES_SOURCE="$PWD"
-cargo install --path crates/nuages-cli --locked --root "$PWD/.local/cli"
-export PATH="$PWD/.local/cli/bin:$PATH"
-cd ..
+mkdir source
+tar -xzf nuages-*-source.tar.gz -C source
+export NUAGES_SOURCE="$(cd source/nuages-* && pwd -P)"
+shasum -a 256 "$NUAGES_SOURCE/Cargo.lock"
+```
+
+마지막 값과 `source.json`의 `cargo_lock_sha256`이 같아야 한다. 소스 묶음에는 라이선스·매크로·런타임·CLI·예제·설계 문서와 원래의 `Cargo.lock`이 있다. 설치할 때 Git 작업 트리나 심볼릭 링크가 필요 없다. 외부 Rust 의존성 원본은 포함하지 않으므로 인터넷이 없는 환경에서는 먼저 의존성을 준비한다.
+
+같은 디렉터리에서 CLI를 설치하고 소스 트리 밖에 앱을 만든다. 여기서는 로컬 검사용으로 디버그 빌드를 사용한다. 여러 앱을 함께 확인할 때는 하나의 빌드 디렉터리를 공유할 수 있다. 앱마다 별도의 작업 공간, 잠금 파일, 마이그레이션과 DB를 사용한다.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/build"
+cargo install --path "$NUAGES_SOURCE/crates/nuages-cli" --locked --debug --root "$PWD/tools"
+export PATH="$PWD/tools/bin:$PATH"
+nuages new --help
+nuages new my-notes --template minimal
+nuages new notes-api --template api
 nuages new my-board
-cd my-board
+nuages new-module desk-notes
+```
+
+| 생성 경로 | 용도 |
+| --- | --- |
+| `my-notes` | 개인 메모를 HTML과 JSON으로 읽고 쓴다. |
+| `notes-api` | 같은 메모를 JSON으로 처리한다. HTML과 이미지 의존성을 제외한다. |
+| `my-board` | 기본 Board 앱에서 게시글, 발행, 관리자와 대표 이미지를 사용한다. |
+| `desk-notes` | 여러 앱에 설치할 라이브러리다. 생성한 `README.md`에 따라 호스트에 의존성과 등록 코드를 추가한다. 호스트와 같은 Nuages 소스를 선택하고 각 호스트에서 마이그레이션을 만든다. |
+
+기존 경로에는 새 프로젝트를 만들지 않는다. 위 네 명령 중 필요한 것만 실행해도 된다. 로컬 앱의 `Cargo.toml`이 상대 경로로 소스 묶음을 참조하므로 앱과 소스의 상대 위치를 유지한다.
+
+## CLI 아카이브와 Git으로 설치하기
+
+다른 방법으로, 확인한 `nuages-cli-*.crate`만 풀어 CLI를 설치할 수 있다. 별도의 빈 작업 디렉터리에서 시작한다. `revision`을 실제 저장소에서 읽을 수 있는 후보의 전체 40자리 커밋 ID로 바꾼다. CLI 설치와 앱의 Nuages 의존성을 같은 후보에 맞춘다.
+
+```sh
+mkdir cli-source
+tar -xzf nuages-cli-*.crate -C cli-source
+cargo install --path cli-source/nuages-cli-* --locked --debug --root "$PWD/tools"
+export PATH="$PWD/tools/bin:$PATH"
+unset NUAGES_SOURCE
+revision='<전체-커밋-ID>'
+nuages new notes-api --template api --rev "$revision"
+nuages new-module desk-notes --rev "$revision"
+```
+
+프로젝트를 만들 때는 Git에 접속하지 않는다. 앱에서 처음 의존성을 해결할 때 Cargo가 지정한 커밋을 사용한다. `--rev`와 `NUAGES_SOURCE`는 동시에 지정할 수 없다.
+
+## 독립 앱 확인하기
+
+생성한 앱 디렉터리에서 실행한다. 새 앱의 첫 `nuages check`에서 Cargo가 앱 자체의 `Cargo.lock`을 만든다. 기존 프로젝트를 갱신할 때는 [이전 안내](UPGRADING.md)에 따라 기존 잠금 파일과 적용 이력을 보존한다.
+
+```sh
 nuages check
+cargo tree --locked -i nuages
+cargo tree --locked -i nuages-derive
+nuages describe
+nuages migrations make --dry-run
 nuages migrations make
+nuages migrations check
 nuages migrations plan
 nuages migrations apply
+nuages migrations status
 nuages run
 ```
 
-소스 묶음에는 라이선스·매크로·런타임·CLI·예제·설계 문서와 원래의 `Cargo.lock`이 있다. Git 작업 트리와 심볼릭 링크는 필요 없다. 외부 Rust 의존성 원본은 포함하지 않는다. 인터넷이 없는 환경에서는 해당 의존성을 미리 준비한다. 새 앱은 별도 작업 공간이다. 앱의 자체 `Cargo.lock`을 소스와 함께 관리한다. 상대 경로로 연결했으므로 소스 디렉터리도 보관한다.
-
-CLI 아카이브만 받은 경우에는 해당 `.crate`를 풀고 그 안에서 `cargo install --path . --locked`를 실행한다. `NUAGES_SOURCE`를 해제하고 `nuages new my-board --rev <전체-커밋-ID>`를 사용하면 Cargo가 해당 Git 커밋에서 런타임과 매크로를 함께 가져온다. 이 경로에는 저장소에서 읽을 수 있는 커밋이 필요하다.
+- 두 의존성의 출처를 확인한다. 로컬에서는 압축을 푼 같은 소스의 `crates/nuages`와 `crates/nuages-derive`를 가리켜야 한다. Git에서는 앱의 `Cargo.lock`에서 두 패키지의 `source` 끝에 있는 전체 커밋 ID를 대조한다. 같은 개발 버전 문자열만으로는 출처를 알 수 없다.
+- `my-notes`는 [메모 목록](http://127.0.0.1:8000/notes/)에서 가입·로그인 후 메모를 만들고 수정한다. 다른 계정에서 목록과 상세 화면이 분리되는지 확인한다. `notes-api`에서는 생성한 `README.md`의 예제로 같은 동작을 시험한다. `/api/notes/`와 `/openapi.json`은 열리고 `/notes/`는 404다. 같은 포트를 사용할 때는 앞의 서버를 먼저 종료한다.
+- 앱과 모듈에 있는 `licenses/nuages/`의 라이선스 원문 두 개와 `NOTICE.md`를 확인한다. 고지 대상은 원본 템플릿이다. 앱의 `Cargo.lock`과 마이그레이션은 앱 소스와 함께 보관한다.
 
 ## 유지관리자가 로컬 후보 만들기
 
@@ -41,9 +91,11 @@ cargo fetch --locked
 | 결과 | 확인할 내용 |
 | --- | --- |
 | `nuages-<버전>-<커밋 앞 12자리>-source.tar.gz` | 해당 커밋의 Git 아카이브에서 라이선스와 CLI 템플릿의 저장소 내부 링크를 실제 파일로 변환한다. Git의 자동 줄바꿈 변환을 끄고 묶은 잠금 파일을 커밋의 원본과 대조한다. 로컬 DB·빌드 캐시·미추적 파일은 넣지 않는다. |
-| `nuages-cli-*.crate`, `nuages-derive-*.crate` | Cargo가 작성한 두 아카이브다. 커밋·라이선스 원문·템플릿을 확인한다. 자동 빌드는 생략하고 설치할 후보를 실제로 사용하는 앱에서 확인한다. |
+| `nuages-cli-*.crate`, `nuages-derive-*.crate` | Cargo가 작성한 두 아카이브다. 커밋, 패키지 이름·버전, 라이선스 선언과 원문, 소스와 CLI 템플릿의 내용, CLI 잠금 파일의 패키지 정보를 확인한다. |
 | `source.json` | 전체 커밋 ID, 잠금 파일 SHA-256, Rust 외부 패키지별 버전·출처·레지스트리 체크섬과 라이선스 선언이다. Git 의존성은 출처의 전체 커밋으로 구분한다. |
 | `SHA256SUMS` | 위 네 파일의 전송 오류를 확인한다. 파일 출처의 신뢰성과 서명은 별도 확인이 필요하다. |
+
+파일 목록은 후보 커밋이 추적하는 두 크레이트의 `src/`와 CLI의 `templates/`에서 가져온다. Board의 Rust 원본과 Notes·공용 모듈의 소스, 안내문과 별도 고지 파일을 포함한다. 생성기에 직접 들어 있는 고지도 소스와 함께 대조한다. 해당 경로에서 파일이 빠지거나 추가되거나 내용이 다르면 패키지 생성을 중지한다. 줄바꿈 자동 변환이나 링크 처리로 내용이 다르다면 체크아웃 설정을 확인한다. 패키지 생성은 `--no-verify`로 자동 빌드를 생략하므로 [실제 설치와 실행](#독립-앱-확인하기)을 따로 확인한다.
 
 런타임 `nuages`는 현재 [OpenID Connect의 수정 커밋](DEPENDENCIES.md#openid-connect-의존성)에 의존한다. [Cargo의 패키징 규칙](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#multiple-locations)에 따라 Git 의존성에 버전을 추가해도 배포용 매니페스트는 레지스트리를 사용한다. 따라서 수정이 포함된 레지스트리 버전이 나올 때까지 런타임은 원래 Git 의존성을 보존하는 소스 묶음으로 전달한다.
 
