@@ -2,7 +2,7 @@
 use super::{
     Actor, Column, Conn, Error, Field, ObjectId, Policy, RecordKey, Registry, Resource, Result,
 };
-use crate::data::{Filter, Kind, Order, Page};
+use crate::data::{Filter, Kind, Order, Page, Query};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,9 +13,21 @@ type Read<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 type Labels = BTreeMap<ObjectId, String>;
 type Options = Page<(ObjectId, String)>;
 
+pub(super) enum Check {
+    Existing,
+    Candidate,
+    Assign,
+}
+
 pub(super) trait Choices: Send + Sync {
     fn register(&self, registry: &mut Registry, parent: Option<&'static str>) -> Result<()>;
-    fn accepts<'a>(&'a self, db: &'a mut Conn, actor: &'a Actor, id: ObjectId) -> Read<'a, bool>;
+    fn accepts<'a>(
+        &'a self,
+        db: &'a mut Conn,
+        actor: &'a Actor,
+        id: ObjectId,
+        check: Check,
+    ) -> Read<'a, bool>;
     fn labels<'a>(
         &'a self,
         db: &'a mut Conn,
@@ -35,6 +47,7 @@ pub(super) trait Choices: Send + Sync {
 pub(super) struct Source<T, Site> {
     pub resource: Resource<T, Site>,
     pub label: &'static Field,
+    pub eligible: Option<fn(&Actor) -> Filter<T>>,
 }
 
 impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
@@ -63,19 +76,30 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
         })
     }
 
+    fn candidates(&self, actor: &Actor) -> Result<Query<T>> {
+        let query = self.resource.target_query(Some(actor))?;
+        match self.eligible {
+            Some(eligible) => Ok(query.filter(eligible(actor).resource_scope()?)),
+            None => Ok(query),
+        }
+    }
+
     async fn find(
         &self,
         db: &mut Conn,
         actor: &Actor,
         id: ObjectId,
-        lock: bool,
+        check: Check,
     ) -> Result<Option<String>> {
         let Some(caption) = self.captions(Some(actor)) else {
             return Ok(None);
         };
-        Ok(self
-            .resource
-            .find_target(db, actor, id, lock)
+        let query = match check {
+            Check::Existing => self.resource.target_query(Some(actor))?,
+            Check::Candidate | Check::Assign => self.candidates(actor)?,
+        };
+        let lock = !matches!(check, Check::Candidate);
+        Ok(Resource::<T, Site>::find_target(db, query, id, lock)
             .await?
             .and_then(|row| caption(&row)))
     }
@@ -96,8 +120,14 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
         self.resource.register_models(registry, true, parent)
     }
 
-    fn accepts<'a>(&'a self, db: &'a mut Conn, actor: &'a Actor, id: ObjectId) -> Read<'a, bool> {
-        Box::pin(async move { Ok(self.find(db, actor, id, true).await?.is_some()) })
+    fn accepts<'a>(
+        &'a self,
+        db: &'a mut Conn,
+        actor: &'a Actor,
+        id: ObjectId,
+        check: Check,
+    ) -> Read<'a, bool> {
+        Box::pin(async move { Ok(self.find(db, actor, id, check).await?.is_some()) })
     }
 
     fn labels<'a>(
@@ -147,8 +177,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 });
             };
             let mut query = self
-                .resource
-                .target_query(Some(actor))?
+                .candidates(actor)?
                 .order_by(Order::new(self.label, false)?);
             if !term.is_empty() {
                 query = query.filter(Filter::contains(self.label, term)?);
@@ -164,7 +193,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
             // Keep the current authorized selection even on a different page.
             if let Some(id) = selected
                 && !items.iter().any(|(key, _)| *key == id)
-                && let Some(label) = self.find(db, actor, id, false).await?
+                && let Some(label) = self.find(db, actor, id, Check::Candidate).await?
             {
                 items.push((id, label));
             }

@@ -25,10 +25,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(name) = requested {
             // Use exactly the controls permitted by the parent row's current
             // write policy, including its create-only and edit-only inputs.
-            if !self
-                .pickers()
-                .iter()
-                .any(|p| self.rules.name(p.field) == name)
+            if !self.pickers().any(|p| self.rules.name(p.field) == name)
                 || !controls.iter().any(|f| f["name"] == name)
             {
                 return Err(Error::Forbidden);
@@ -58,19 +55,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if term.contains('\0') {
                 return Err(Error::Invalid("relation search"));
             }
-            let raw = submitted
-                .as_ref()
-                .and_then(|values| values.get(name))
-                .unwrap_or(&field["initial"])
-                .as_str();
+            let attempted = submitted.as_ref().and_then(|values| values.get(name));
+            let raw = attempted.unwrap_or(&field["initial"]).as_str();
             let selected = raw.and_then(|value| value.parse::<ObjectId>().ok());
             let page = picker
                 .choices
                 .page(db, actor, term, number, selected)
                 .await?;
             let keep = edit && !self.rules.options(picker.field).required(false);
-            let safe = match selected {
-                Some(id) if page.items.iter().any(|(key, _)| *key == id) => json!(id),
+            let allowed = selected.filter(|id| page.items.iter().any(|(key, _)| key == id));
+            let unavailable = !ctx.read_only
+                && allowed.is_none()
+                && attempted
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty() && s != "keep");
+            let safe = match allowed {
+                Some(id) => json!(id),
                 _ if keep && raw != Some("") => json!("keep"),
                 _ => json!(""),
             };
@@ -93,7 +93,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .filter(|_| page.has_next)
                 .map(|n| search_url(ctx, name, n));
             field["picker"] = json!({
-                "keep":keep, "name":search, "q":term, "page":number,
+                "keep":keep, "unavailable":unavailable, "name":search, "q":term, "page":number,
                 "prev":previous, "next":next,
                 "search":search_url(ctx, name, 1),
             });

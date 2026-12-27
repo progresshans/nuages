@@ -500,6 +500,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         let updated = query
                             .update(tx.connection_mut(), id, version, values)
                             .await?;
+                        if !submitted.is_empty() && self.has_pickers() {
+                            self.check_action_choices(
+                                tx.connection_mut(),
+                                &actor,
+                                &submitted,
+                                &updated,
+                            )
+                            .await?;
+                        }
                         (action_name, submitted, updated, notify)
                     };
                     // Compare the locked row against the actual stored values,

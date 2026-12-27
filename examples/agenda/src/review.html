@@ -12,6 +12,11 @@
   <a class="button" href="{{ urls.pickers.event|local_url }}">{{ ui.icon("pen") }}{{ "Choose an event and add a submission" if en else "행사를 골라 신청 추가" }}</a>
   {% endif %}
 </header>
+{% if urls.pickers.event %}
+<p class="help">{{ "New submissions are open for pending and approved events." if en else "승인 대기 중이거나 승인된 행사에 발표를 신청할 수 있습니다." }}</p>
+{% else %}
+<p class="help">{{ "Read-only access. You can review submissions and their history." if en else "조회 전용 계정입니다. 신청 내용과 변경 이력을 확인할 수 있습니다." }}</p>
+{% endif %}
 <nav class="tools actions" aria-label="{{ "Review status" if en else "심사 상태" }}">
   {% for code in ["pending", "approved", "rejected"] %}
   <a href="{{ (urls.listing ~ '?status=' ~ code)|local_url }}">{{ states[code] }}</a>

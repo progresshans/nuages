@@ -8,8 +8,9 @@
 {% set password_help = name == 'password' and kind in ['signup','confirm','set_password','recover'] and min_password %}
 {% set keep = field.keep_if_blank and kind in ['edit', 'change'] %}
 {% set keep_help = keep and field.widget != 'tristate' %}
+{% set choice_help = field.picker and field.picker.unavailable %}
 {% set attrs -%}
-id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ field.placeholder }}"{% endif %}{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help %} aria-describedby="{{ id }}-info"{% endif %}
+id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ field.placeholder }}"{% endif %}{% if field.required %} required{% endif %}{% if field.autocomplete %} autocomplete="{{ field.autocomplete }}"{% endif %}{% if issues %} aria-invalid="true"{% endif %}{% if issues or field.help or password_help or keep_help or choice_help %} aria-describedby="{{ id }}-info"{% endif %}
 {%- endset %}
 <div class="field">
   <label for="{{ id }}">{{ label }}{% if not field.required and not field.conditional_required %} <small>{{ t("optional") }}</small>{% endif %}</label>
@@ -48,8 +49,9 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
   {% else %}
   <input type="{{ 'email' if field.widget == 'email' else 'text' }}" {{ attrs }} value="{{ value if value is not none else '' }}" dir="auto"{% if name == 'username' %} autocapitalize="none" spellcheck="false"{% endif %}>
   {% endif %}
-  {% if issues or field.help or password_help or keep_help %}
+  {% if issues or field.help or password_help or keep_help or choice_help %}
   <div id="{{ id }}-info">
+    {% if choice_help %}<span class="help">{{ t("choice_unavailable") }}</span>{% endif %}
     {% if field.help %}<span class="help">{{ field.help }}</span>
     {% elif password_help %}
     <span class="help">{% if lang == 'en' %}Use at least {{ min_password }} characters.{% else %}{{ min_password }}자 이상 입력하세요.{% endif %}</span>

@@ -503,6 +503,8 @@ let app = App::new("Library")
 
 `admin_site`는 등록된 관리자 목록을 모은다. 먼저 리소스를 등록해도 된다. `Admin::group`을 생략하면 리소스 네임스페이스로 분류한다. 현재 계정이 들어갈 수 있는 관리자와 그 관리자의 부가 페이지를 표시하고 생성 권한이 있어야 추가 링크가 나타난다. 목록, 상세, 변경 경로는 요청마다 권한을 확인한다. 기존 URL은 자동으로 덮어쓰지 않으며 API 전용 구성은 홈을 등록하지 않는다.
 
+`Policy::STAFF_PERMISSIONS`를 사용하면 **내 기본 권한**에 현재 직원이 해당 관리 화면에서 쓸 수 있는 모델 권한을 표시한다. 조회·추가·수정·삭제 중 부여된 권한을 표시하고 조회 전용 관리자에는 변경 권한을 표시하지 않는다. 개별 행의 수정·삭제와 별도 업무 동작은 해당 행의 정책을 다시 확인한다. 앱이 직접 정한 역할을 기본 CRUD 권한으로 추정하지 않는다. [직원별 관리 홈과 API 검사](../crates/nuages/tests/storage/admin/staff.rs)
+
 조직이 필요한 앱은 `.admin_site_for::<Office>("/review/{org}/")`로 해당 조직의 관리자만 모을 수 있다. 각 리소스의 실제 회원과 역할을 확인한 뒤 같은 조직 키를 모든 링크에 유지한다. 다른 조직이나 전역 관리자를 한 화면에 섞지 않는다. 일반 앱에는 조직 등록이 필요 없다. [관리 홈 구현](../crates/nuages/src/resource/site.rs) · [조직 예제](../crates/nuages/tests/storage/organization_routes.rs)
 
 **내 최근 작업**은 지금 이 홈에서 관리할 수 있고 변경 이력을 켠 리소스에서 본인이 완료한 작업을 최근 10건까지 표시한다. 추가·수정·삭제와 앱이 기록한 작업의 시각, 리소스 이름, 작업명만 제공한다. 같은 리소스 명령을 사용한 API의 변경도 포함된다. 현재 조직과 일치하는 기록만 사용하고, 조직 기록을 켠 이후에는 소속을 확인할 수 없는 옛 기록을 섞지 않는다.
@@ -600,7 +602,7 @@ let desk = Admin::at("/review/{org}/sessions/")
 
 1. 관리자 목록에서 **목록 편집**을 열면 현재 검색·필터·정렬·페이지가 `edit-list/`에 유지된다. 편집 가능한 행과 열만 표시한다. 같은 페이지에서 수정할 행을 체크하고 **선택한 항목 저장**을 누른다. 체크하지 않은 행의 입력은 버려진다.
 2. 서버는 제출 시점에 같은 조건의 페이지를 다시 조회한다. 현재 화면에 없는 행이나 허용하지 않은 필드, 중복 선택을 보내면 전체 요청을 거부한다. 저장할 때 트랜잭션 안에서 직원 자격·조직 소속·수정 권한·행별 버전을 다시 확인한다. [조직별 목록 예제](../crates/nuages/tests/storage/admin_listing.rs)
-3. 선택한 행의 저장 훅, 감사, 알림 대기는 한 트랜잭션에서 처리한다. 한 행이라도 실패하면 모두 취소한다. 검증 오류는 처음 실패한 행과 해당 필드에 표시한다. 이전 버전이 거절되면 최신 내용을 다시 열어 확인한다. [버전 충돌과 롤백 검사](../crates/nuages/tests/storage/list_edit.rs)
+3. 선택한 행의 저장 훅, 감사, 알림 대기는 한 트랜잭션에서 처리한다. 한 행이라도 실패하면 모두 취소한다. 현재 권한으로 다시 표시할 수 있는 경우 선택한 행의 입력과 제출한 버전을 유지한다. 오류 요약에서 실패한 행과 편집 가능한 해당 필드로 바로 이동할 수 있다. 이전 버전이 거절되면 최신 내용을 다시 열어 확인한다. [버전 충돌과 롤백 검사](../crates/nuages/tests/storage/list_edit.rs)
 
 텍스트·정수·고정소수점·날짜와 시간·불리언 중 읽고 수정할 수 있는 열만 등록한다. 목록 열을 직접 골랐다면 그 안에서 선택한다. 관계·계정·조직·JSON 문서·쓰기 전용 값은 목록에서 수정할 수 없다. 별도의 필수 수정 입력이 있거나 수정 시 항상 필요한 열을 빼면 등록에 실패한다. 선택적인 추가 입력은 상세 화면과 API에서만 받는다. 목록에서는 해당 입력을 보내면 거부하고, 생략한 체크박스도 값이 없는 상태로 둔다. 폼 전체 검증과 저장 훅은 선택한 행의 입력으로 실행한다.
 
@@ -618,7 +620,7 @@ let desk = Admin::at("/review/{org}/sessions/")
 
 #### 관계 선택과 검색
 
-[관계 선택기](../crates/nuages/src/resource/picker.rs)는 기존 참조 열, 후보를 읽을 리소스와 화면에 표시할 텍스트 열을 받는다. 후보의 이름 있는 읽기 스키마에서 `id`와 표시 열을 모두 선택한다. 다음은 공개 목록에 올린 행사만 선택할 수 있는 구성이다.
+[관계 선택기](../crates/nuages/src/resource/picker.rs)는 기존 참조 열, 후보를 읽을 리소스와 화면에 표시할 텍스트 열을 받는다. 후보의 이름 있는 읽기 스키마에서 `id`와 표시 열을 모두 선택한다. 리소스에 선언하면 관리 화면을 등록하지 않거나 `html` 기능을 꺼도 같은 조건을 검사한다.
 
 ```rust
 schema!(Picker for Event, fields(id, title), read_only);
@@ -627,11 +629,36 @@ let events = Resource::<Event>::new()
     .schema::<Picker>()
     .narrow(|_| Event::LISTED.eq(true))
     .page_size(20);
-let desk = Admin::at("/desk/{org}/")
-    .column(Proposal::TITLE)
-    .column(Proposal::EVENT)
-    .relation(Proposal::EVENT, events, Event::TITLE);
+let submissions = Resource::<Proposal>::new()
+    .relation(Proposal::EVENT, events, Event::TITLE)
+    .api("/api/submissions/");
 ```
+
+기존 `Admin::relation`도 같은 리소스에 적용된다. 같은 열을 두 번 등록할 수 없다. 화면 등록을 `#[cfg(feature = "html")]`로 감싼 앱은 관계 규칙도 함께 빠질 수 있다. 이때는 화면 바깥의 `Resource::relation`으로 옮긴다. 조직별 경로에는 다른 리소스와 마찬가지로 `membership`을 선언한다.
+
+**지금 선택 가능한 대상과 이미 연결한 대상을 구분한다.** 행사 접수를 마감해도 과거 신청에는 행사명을 표시할 수 있다. [Agenda의 발표 신청](../examples/agenda/src/presentations.rs)은 승인 대기 중이거나 승인된 행사만 새로 연결한다.
+
+```rust
+let submissions = Resource::<Presentation>::new()
+    .api("/api/presentations/")
+    .relation_for(
+        Presentation::EVENT,
+        Resource::<Event>::new().schema::<Picker>(),
+        Event::TITLE,
+        |actor| {
+            if editor(actor) {
+                Event::APPROVED.is_null() | Event::APPROVED.eq(Some(true))
+            } else {
+                Filter::none()
+            }
+        },
+    );
+```
+
+- `relation_for`의 마지막 인자는 현재 사용자로부터 `Filter<T>`를 만든다. 이 조건은 후보를 검색하고 페이지를 나누기 전에 적용된다. 저장 명령은 사용자와 조직 소속을 다시 확인하고 같은 트랜잭션에서 대상 행을 잠글 때 이 조건을 적용한다. 선택 당시의 페이지나 캐시를 신뢰하지 않는다.
+- 새 키를 명시하면 기존 키와 같아도 현재 후보여야 한다. 참조를 생략한 PATCH와 HTML의 `keep`은 원래 연결을 유지한다. 기존 관계의 열람도 막으려면 대상의 `Policy::scope` 또는 `narrow`로 제한한다. 새 조건은 이 읽기 범위를 넓히지 않는다.
+- 앱이 등록한 `action`에서 관계 키를 계산해 넣을 수도 있다. 이 경우 명령이 실제 저장한 대상도 커밋 전에 같은 조건으로 확인한다. 허용되지 않는 대상이면 409로 거절하고 키·버전 변경과 감사 기록을 남기지 않는다.
+- 마감된 부모의 기존 자식은 여전히 권한에 따라 편집할 수 있다. 새 자식은 부모 변경까지 반영한 상태에서 확인한다. 부모를 마감하면서 새 자식을 추가하면 전체 변경과 감사가 함께 취소된다. [두 직원의 조직별 권한과 후보 변경](../crates/nuages/tests/storage/admin_relation/eligibility.rs) · [Agenda의 같은 요청 안에서 마감과 신청](../examples/agenda/tests/types/presentations.rs)
 
 조직별 등록은 [검증된 부모의 회원 자격](SECURITY.md#조직별-자동-리소스)을 상속한다. 후보의 행 범위와 추가 조건, 키·표시 열 권한도 확인한다. 다른 조직의 행, 표시 열이 비었거나 숨겨진 행, 키가 비공개인 행은 선택지와 페이지 수 계산에서 제외한다. 같은 열에 중첩 응답이나 원래 키 정렬을 함께 지정할 수 없다.
 

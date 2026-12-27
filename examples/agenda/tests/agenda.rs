@@ -232,6 +232,23 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
     );
     assert_eq!(c.get(api).await?.json()?, list);
     assert_eq!(c.get("/api/events/2/").await?.status(), 200);
+    // The assignment rule is attached to the resource, even without an
+    // installed admin screen. A declined and an unknown event look alike.
+    for event in ["3", "9999999"] {
+        let denied = c
+            .post_json(
+                "/api/presentations/",
+                json!({"event":event,"title":"Closed","speaker":"Kim"}),
+            )
+            .await?
+            .expect_status(422)
+            .json()?;
+        assert_eq!(denied["errors"][0]["path"], json!(["event"]));
+    }
+    assert_eq!(
+        c.get("/api/presentations/").await?.json()?["items"],
+        json!([])
+    );
     guest.get("/api/events/2/").await?.expect_status(404);
     guest
         .get("/api/guide/jazz/?q=one&q=two")

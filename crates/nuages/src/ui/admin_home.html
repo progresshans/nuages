@@ -14,6 +14,11 @@
     <li>
       <a href="{{ item.list|local_url }}"><strong>{{ label_or("admin." ~ item.name, item.label) }}</strong></a>
       <div class="actions">
+        {% if item.grants %}
+        <small class="help">{{ t("my_model_grants") }} ·
+          {% for grant in item.grants %}<span data-permission="{{ grant }}">{{ t("grant_" ~ grant) }}</span>{% if not loop.last %}, {% endif %}{% endfor %}
+        </small>
+        {% endif %}
         {% for screen in item.pages %}
         <a class="quiet" href="{{ screen.url|local_url }}">{{ screen.label }}</a>
         {% endfor %}

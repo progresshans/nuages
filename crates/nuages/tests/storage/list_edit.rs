@@ -189,6 +189,9 @@ async fn selected_rows_their_audit_and_notifications_commit_together() -> Result
         assert!(html.contains(&format!("value=\"{selector}\" checked")));
         if status == 422 {
             assert!(html.contains(&format!("aria-describedby=\"field-{field}-info\"")));
+            assert!(html.contains(&format!("href=\"#field-{field}\"")));
+        } else {
+            assert!(!html.contains("href=\"#field-row:"));
         }
         assert_eq!(read(&mut browser, &a).await?, original);
         assert_eq!(read(&mut browser, &b).await?, untouched);

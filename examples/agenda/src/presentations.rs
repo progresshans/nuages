@@ -49,13 +49,28 @@ impl Policy for Presentation {
     }
 }
 
-#[cfg(feature = "html")]
 schema!(Picker for Event, fields(id, title), read_only);
+
+// A declined event retains its historical submissions, but does not
+// accept new ones. This rule also runs for the event's inline form.
+fn accepting(actor: &Actor) -> Filter<Event> {
+    if editor(actor) {
+        Event::APPROVED.is_null() | Event::APPROVED.eq(Some(true))
+    } else {
+        Filter::none()
+    }
+}
 
 pub(super) fn resource() -> Resource<Presentation> {
     let submissions = Resource::new()
         .name("agenda.presentations")
         .api("/api/presentations/")
+        .relation_for(
+            Presentation::EVENT,
+            Resource::<Event>::new().schema::<Picker>(),
+            Event::TITLE,
+            accepting,
+        )
         .search(Presentation::TITLE)
         .action(APPROVE, "approve", |_| {
             Ok(vec![Presentation::STATUS.set("approved".into())])
@@ -79,11 +94,6 @@ pub(super) fn resource() -> Resource<Presentation> {
                 .filter_by(Presentation::STATUS)
                 .sortable(Presentation::TITLE)
                 .history()
-                .relation(
-                    Presentation::EVENT,
-                    Resource::<Event>::new().schema::<Picker>(),
-                    Event::TITLE,
-                )
                 .action(APPROVE)
                 .bulk_action(APPROVE)
                 .action_label("승인")

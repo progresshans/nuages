@@ -45,6 +45,7 @@ async fn schedule(editor: &mut Client, viewer: &mut Client) -> Result<String> {
         let html = screen.text()?.replace("&#x2f;", "/");
         assert!(html.contains("발표 심사"));
         assert_eq!(html.contains(CHOOSER), editable);
+        assert_eq!(html.contains("조회 전용 계정"), !editable);
     }
     viewer.get(CHOOSER).await?.expect_status(403);
     let main = event(editor, "Dawn rehearsal", "Cedar room").await?;
@@ -119,7 +120,12 @@ async fn schedule(editor: &mut Client, viewer: &mut Client) -> Result<String> {
         ("title", "Lighting"),
         ("speaker", "Jo"),
     ];
-    editor.post_form(add, &data).await?.expect_status(422);
+    let invalid = editor.post_form(add, &data).await?.expect_status(422);
+    assert!(
+        invalid.text()?.contains("Lighting")
+            && invalid.text()?.contains("선택한 항목을 사용할 수 없습니다")
+    );
+    assert!(!invalid.text()?.contains("9999999"));
     data[0].1 = &other;
     editor.post_form(add, &data).await?.expect_status(303);
     let made = editor.get("/api/presentations/?q=Lighting").await?.json()?;
@@ -466,6 +472,7 @@ pub(super) async fn exercise(app: &Application, password: &str) -> Result<()> {
     let report = format!("/api/events/{event}/report/");
     viewer.get(&report).await?.expect_status(403);
     review(app, &mut editor, &mut viewer, &first, &second).await?;
+    closed_event(app, &mut editor, &mut viewer).await?;
 
     // A saved link and an unsubmitted decision must not outlive the grant.
     let pending = viewer.get("/api/presentations/?q=Lighting").await?.json()?;
@@ -494,6 +501,87 @@ pub(super) async fn exercise(app: &Application, password: &str) -> Result<()> {
             .await?
             .len(),
         1
+    );
+    Ok(())
+}
+
+async fn closed_event(app: &Application, editor: &mut Client, viewer: &mut Client) -> Result<()> {
+    let id = event(editor, "Final deadline", "Main hall").await?;
+    let path = format!("/api/events/{id}/");
+    let form = "/presentations/new/";
+    let initial = editor.get(form).await?.expect_status(200);
+    assert!(initial.text()?.contains("Final deadline"));
+    let first = editor
+        .post_json(
+            API,
+            json!({"event":id,"title":"Earlier proposal","speaker":"Lee"}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    let prior = format!("{API}{}/", first["id"].as_str().unwrap());
+    // Declining a visible event stops new assignments without erasing
+    // its existing submissions. A nested write sees the parent's new
+    // status inside the same transaction and rolls back the whole edit.
+    let rejected = editor
+        .patch_json(
+            &path,
+            json!({
+                "version":1,"approved":false,
+                "talks":[{"title":"Too late","speaker":"Park"}]
+            }),
+        )
+        .await?
+        .expect_status(422)
+        .json()?;
+    assert_eq!(
+        rejected["errors"][0]["path"],
+        json!(["talks", "0", "event"])
+    );
+    assert!(editor.get(&path).await?.json()?["approved"].is_null());
+    assert_eq!(
+        app.audit("agenda.events", id.parse().unwrap()).await?.len(),
+        1
+    );
+    editor
+        .patch_json(&path, json!({"version":1,"approved":false}))
+        .await?
+        .expect_status(200);
+    let old = viewer.get(&prior).await?.expect_status(200).json()?;
+    assert_eq!(old["event"], id);
+    let page = editor
+        .get(&format!("/admin/events/{id}/change/"))
+        .await?
+        .expect_status(200);
+    assert!(
+        page.text()?.contains("Earlier proposal") && !page.text()?.contains("inline.talks.1.title")
+    );
+    let attempt = [
+        ("event", id.as_str()),
+        ("title", "Too late"),
+        ("speaker", "Park"),
+    ];
+    for uri in [form, "/admin/presentations/add/"] {
+        let denied = editor.post_form(uri, &attempt).await?.expect_status(422);
+        let html = denied.text()?;
+        assert!(html.contains("Too late") && !html.contains("Final deadline"));
+    }
+    editor
+        .post_json(API, json!({"event":id,"title":"Too late","speaker":"Park"}))
+        .await?
+        .expect_status(422);
+    assert_eq!(
+        editor.get("/api/presentations/?q=Too+late").await?.json()?["items"],
+        json!([])
+    );
+    editor
+        .patch_json(&path, json!({"version":2,"approved":true}))
+        .await?
+        .expect_status(200);
+    editor.post_form(form, &attempt).await?.expect_status(303);
+    assert_eq!(
+        viewer.get("/api/presentations/?q=Too+late").await?.json()?["items"][0]["event"],
+        id
     );
     Ok(())
 }

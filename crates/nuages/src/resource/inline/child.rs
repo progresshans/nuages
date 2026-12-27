@@ -127,7 +127,19 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         }
         let mut forms = vec![];
         let mut more = false;
-        let allow_add = self.can_add(&actor);
+        let mut allow_add = self.can_add(&actor);
+        // A failed submission still needs its original slots to let the
+        // editor correct or clear a draft. The command rechecks the link.
+        let candidate = if allow_add
+            && draft.is_none()
+            && let Some(parent) = parent
+        {
+            r.parent_candidate(tx.connection_mut(), &actor, self.via, parent)
+                .await?
+        } else {
+            None
+        };
+        allow_add &= candidate != Some(false);
         let slots = draft.map(|rows| self.slots(rows, allow_add)).transpose()?;
         let mut existing = BTreeMap::new();
         let mut order = vec![];
@@ -135,9 +147,10 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
             && (self.writes.update || self.writes.delete)
         {
             let db = tx.connection_mut();
-            if !r
-                .parent_allowed(db, &actor, self.via, parent, false)
-                .await?
+            if candidate != Some(true)
+                && !r
+                    .parent_allowed(db, &actor, self.via, parent, false)
+                    .await?
             {
                 return Err(Error::NotFound);
             }
