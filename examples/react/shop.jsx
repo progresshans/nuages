@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { Language } from "./shop-language.js";
 import { connectShop } from "./shop-api.js";
 import { estimate, lineIssue, money, orderIntent, positive } from "./checkout.js";
 import { InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./wire.js";
@@ -7,7 +8,6 @@ import { Cloud, DeskArt, ProductArt } from "./shop-art.jsx";
 import "./style.css";
 import "./shop.css";
 
-const Language = createContext("en");
 const copy = { ko: ko => ko, en: (_, en) => en };
 const useText = () => copy[useContext(Language)];
 const signedOut = error => error instanceof SessionChanged || error?.status === 401 || error?.code === "csrf_failed";
@@ -229,7 +229,13 @@ function Checkout({ api, user, org, switchOrg, reset, onBusy, onDirty }) {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty, onDirty]);
-  useEffect(() => () => { pending.current = null; }, []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    // Refresh may reconnect effects while a submission is in flight. A
+    // genuinely unmounted checkout must not touch a subsequent session.
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   function edit(next) {
     if (pending.current) return;
@@ -253,16 +259,16 @@ function Checkout({ api, user, org, switchOrg, reset, onBusy, onDirty }) {
     setOrder({ intent, waiting: true, result: order?.result });
     try {
       const result = await api.place(intent, lang);
-      if (pending.current !== intent) return;
+      if (!mounted.current || pending.current !== intent) return;
       setOrder({ intent, result });
       catalog.reload();
     } catch (error) {
-      if (pending.current !== intent) return;
+      if (!mounted.current || pending.current !== intent) return;
       if (signedOut(error)) return reset(error);
       setOrder({ intent, error, unknown: !receipt && (order?.unknown || uncertain(error)), result: order?.result });
       if (error.status === 409) catalog.reload();
     } finally {
-      if (pending.current === intent) {
+      if (mounted.current && pending.current === intent) {
         pending.current = null;
         onBusy(false);
       }
@@ -387,7 +393,7 @@ export default function Shop() {
       }
     }
   }
-  useEffect(() => { void account(); }, []);
+  useEffect(() => { if (!api) void account(); }, []);
   useEffect(() => {
     document.documentElement.lang = lang;
     document.title = t("주문 데스크", "Order desk") + " · Nuages Shop";

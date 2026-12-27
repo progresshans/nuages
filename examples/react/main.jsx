@@ -158,7 +158,8 @@ export default function App() {
     if (account) await browse(client, 1);
   }
 
-  useEffect(() => { void run(start); }, []);
+  // Fast Refresh can reconnect effects while a draft is open.
+  useEffect(() => { if (!api) void run(start); }, []);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event) => { event.preventDefault(); event.returnValue = true; };
