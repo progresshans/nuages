@@ -85,6 +85,28 @@ async fn append_to_an_applied_branch_preserving_data_and_all_input_files() -> Re
         .execute(&mut conn)
         .await?;
 
+    // The other deployed branch has a valid but different migration 2.
+    // Refuse it, identify both versions, and leave the original ledger alone.
+    let incoming_app = Migrations::new(source.path())
+        .model::<Slugs>()
+        .model::<Link>();
+    let before: String = sqlx::query_scalar("SELECT checksum FROM nuages_migrations WHERE id=2")
+        .fetch_one(&mut conn)
+        .await?;
+    let Err(Error::Schema(reason)) = incoming_app.apply(&mut conn).await else {
+        panic!("divergent migration accepted")
+    };
+    assert!(
+        reason.contains("migration 2: file checksum mismatch")
+            && reason.contains(&before[..12])
+            && reason.contains("applied branch"),
+        "{reason}"
+    );
+    let after: String = sqlx::query_scalar("SELECT checksum FROM nuages_migrations WHERE id=2")
+        .fetch_one(&mut conn)
+        .await?;
+    assert_eq!(before, after);
+
     // The combined Rust declaration puts slug first, but the local database
     // has already appended note. Its ordinal and checksum must stay intact.
     let app = Migrations::new(local.path())

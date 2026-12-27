@@ -1007,6 +1007,10 @@ impl Project {
         self.connect(Open::Start).await
     }
 
+    pub(crate) fn database_dialect(&self) -> crate::db::Dialect {
+        self.database.dialect()
+    }
+
     pub(crate) async fn catalog_pool(&self) -> Result<Pool> {
         self.connect(Open::Catalog).await
     }

@@ -149,12 +149,50 @@ pub(super) async fn verify_index(pool: &Pool, table: &super::Table, fields: &[&s
 async fn sqlite_checks_scoped_keys_and_nullable_relationships() -> Result<()> {
     let root = tempfile::tempdir()?;
     let project = register(App::new("constraints")).project(root.path())?;
+    let expected = project.constraint_plan()?;
+    assert_eq!(expected.engine, "sqlite");
+    assert!(!expected.verified);
+    let keys = &expected.models["test.Item"];
+    assert_eq!(keys.minimums["units"], 1);
+    assert!(
+        keys.references
+            .iter()
+            .any(|fk| fk.columns == ["organization_id", "category_id"]
+                && fk.target_columns == ["owner_id", "id"])
+    );
+    assert!(project.verified_constraints().await.is_err());
+    assert!(!project.database_path().unwrap().exists());
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let pool = db::Database::sqlite()
         .connect(root.path(), 1, db::Open::Start)
         .await?;
     exercise(&pool, project.migrations()).await?;
+    let actual = project.verified_constraints().await?;
+    assert!(actual.verified);
+    assert_eq!(actual.models, expected.models);
+    // A conditional index must not stand in for a declared full one.
+    let index = project.migrations().schema()?.models["test.Item"]
+        .index_name(&["organization_id".into(), "units".into()]);
+    db::query(format!("DROP INDEX {index}"))
+        .execute(&pool)
+        .await?;
+    db::query(format!(
+        "CREATE INDEX {index} ON fixture_item(organization_id, units) WHERE units > 2"
+    ))
+    .execute(&pool)
+    .await?;
+    let Err(Error::Schema(reason)) = project.verified_constraints().await else {
+        panic!("partial index accepted as full")
+    };
+    assert!(
+        reason.contains("fixture_item: missing index (organization_id, units)"),
+        "{reason}"
+    );
+    let count: i64 = db::query_scalar("SELECT COUNT(*) FROM fixture_item")
+        .fetch_one(&pool)
+        .await?;
+    assert!(count > 0);
     pool.close().await;
     Ok(())
 }

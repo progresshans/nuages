@@ -5,6 +5,8 @@ mod backfill;
 mod baseline;
 pub(crate) mod catalog;
 mod checks;
+mod constraints;
+pub use constraints::{ConstraintPlan, ForeignConstraint, ModelConstraints};
 mod data_step;
 mod defaults;
 mod historical;
@@ -123,6 +125,23 @@ impl History {
             checksum: checksum.clone(),
         })
     }
+}
+
+// A different file in the same slot is a common outcome when two
+// branches were already deployed. Never echo arbitrary journal text.
+fn checksum_conflict(id: i64, source: &str, stored: &str, local: &str) -> Error {
+    fn short(value: &str) -> &str {
+        if value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit()) {
+            &value[..12]
+        } else {
+            "invalid"
+        }
+    }
+    Error::Schema(format!(
+        "migration {id}: {source} checksum mismatch (database {}, local {}). Restore the exact deployed history and generator. If branches diverged, base the merge on the applied branch. Do not edit the migration ledger",
+        short(stored),
+        short(local)
+    ))
 }
 
 type TableFactory = fn() -> Result<Table>;
