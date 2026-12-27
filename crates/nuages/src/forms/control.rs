@@ -79,11 +79,12 @@ impl Control {
     ) -> std::result::Result<Value, FieldError> {
         if let Some(options) = options
             && !value.is_null()
-            && !options
-                .iter()
-                .any(|(key, _)| value.as_str() == Some(key.as_str()))
         {
-            return Err(FieldError::new(name, "invalid_value"));
+            let number = value.as_u64().map(|n| n.to_string());
+            let wire = value.as_str().or(number.as_deref());
+            if !options.iter().any(|(key, _)| wire == Some(key.as_str())) {
+                return Err(FieldError::new(name, "invalid_value"));
+            }
         }
         Ok(value)
     }
