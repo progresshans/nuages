@@ -133,6 +133,12 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 - [패키지 도구](../dev/package)가 만드는 개별 `.crate`는 CLI와 파생 매크로 두 개다. CLI에서는 Board·Notes·재사용 모듈 템플릿의 포함 여부와 내용을 확인하고, 풀어 설치한 CLI에서도 생성한 파일을 확인한다.
 - `nuages new`의 `board`, `minimal`, `api`와 `nuages new-module`은 [생성 프로젝트](../crates/nuages-cli/src)의 `licenses/nuages/`에 `LICENSE-MIT`, `LICENSE-APACHE`, 템플릿별 `NOTICE.md`를 둔다. 해당 표기는 원본 템플릿에 적용된다. 앱 관리자는 추가 코드에 적용할 라이선스를 정하고, 함께 배포할 의존성의 고지는 해당 패키지의 조건에 맞춰 준비한다.
 
+## P50 후보의 의존성
+
+[검증한 소스](PACKAGING.md#p50-후보의-식별자)는 P42와 같은 작업 공간 잠금 파일을 쓴다. 소스 목록의 외부 항목 454개에 라이선스 선언이 있다. 453개는 레지스트리, `openidconnect`는 [고정 Git 커밋](https://github.com/ramosbugs/openidconnect-rs/commit/9edc936b331641cf3e4841bd192c9268ad70e004)이다. 독립 앱의 잠금 파일은 앱별로 보관한다.
+
+2026-12-27 15:18 UTC에 확인한 [레지스트리의 4.1.0 의존성](https://crates.io/api/v1/crates/openidconnect/4.1.0/dependencies)은 여전히 `rsa ^0.9.2`다. 같은 버전 문자열만 보고 고정 소스를 바꾸지 않는다. [앞서 확인한 발행 조건](#p42-후보의-의존성과-발행-조건)이 남아 있다. 세 이름을 다시 조회해 모두 404를 받았고 예약이나 발행은 하지 않았다.
+
 ## P42 후보의 의존성과 발행 조건
 
 [후보의 잠금 파일](https://github.com/progresshans/nuages/blob/69202e7cdb577806a8de1c1a632d92a80f3f880f/Cargo.lock)은 P34 이후 그대로다. 레지스트리 아카이브 453개의 SHA-256과 한 개의 Git 출처, 모든 잠금 항목의 라이선스 선언을 검사했다. 선택형 React 예제의 패키지 68개에도 라이선스 선언이 있었다. 이는 의존성 목록과 실제 입력의 대조다. 배포처별 고지 의무의 판단, 별도 위험 평가나 외부 서비스 연동 승인까지 포함하지 않는다.

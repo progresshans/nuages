@@ -2,6 +2,19 @@
 
 개발판은 전체 커밋 ID로 구분한다. [설치할 소스 선택](../crates/nuages-cli/README.md#nuages-소스-선택) · [버전 정책](SUPPORT.md) · [기존 앱 이전](UPGRADING.md)
 
+## P50 후보의 식별자
+
+[소스 `4244ba81652acfc84429de2ea001197af87b52d3`](https://github.com/progresshans/nuages/tree/4244ba81652acfc84429de2ea001197af87b52d3)에서 `python3 dev/package <새-출력-경로>`로 후보를 만들었다. 세 아카이브와 `source.json`의 SHA-256을 대조하고, 독립 앱 두 버전이 사용하는 런타임의 소스 묶음 773개 파일을 각각 대조했다. 검사한 원본은 아래와 같다. 압축 도구가 다를 때는 커밋과 풀어 놓은 파일의 내용도 확인한다.
+
+| 파일 | SHA-256 |
+| --- | --- |
+| 작업 공간 `Cargo.lock` | `9c409487a43dac6b6586157b49b86af8954ef02d62e07d92f2997d411c0dc726` |
+| `nuages-0.1.0-dev-4244ba81652a-source.tar.gz` | `8bad7140753b49380b7b6d1b23211c94771ebb5b6d1302bcb17f9478a41457ef` |
+| `nuages-cli-0.1.0-dev.crate` | `725cd66d3be0f9b7d08e49195bbf85b7fa04b0f2c1d1cd866306fd7e4e86e340` |
+| `nuages-derive-0.1.0-dev.crate` | `ed34710937d361bca17ccfc231f1cfb4619ec0a1afcc994d94cc401b6ba819c9` |
+
+외부 의존성은 미리 준비했다. 별도 설치 경로에 CLI 아카이브를 풀어 `--locked --offline --debug`로 설치했다. 런타임은 소스 묶음을 사용한다. [독립 설치 결과](RELEASE.md#p50-독립-앱과-배포-판단) · [발행 조건](DEPENDENCIES.md#p50-후보의-의존성)
+
 ## P42 후보의 식별자
 
 검증한 소스는 [`69202e7cdb577806a8de1c1a632d92a80f3f880f`](https://github.com/progresshans/nuages/tree/69202e7cdb577806a8de1c1a632d92a80f3f880f)다. 후속 설명 문서의 커밋과 구분한다. 이 후보의 원본 작업 공간 `Cargo.lock` SHA-256은 `9c409487a43dac6b6586157b49b86af8954ef02d62e07d92f2997d411c0dc726`이다. 같은 버전 번호를 쓰는 다른 후보의 산출물과 섞지 않는다. 공개 레지스트리로 발행하지 않았다.
