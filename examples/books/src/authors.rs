@@ -5,13 +5,19 @@ use nuages::prelude::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+// Keep the existing case-sensitive identity. The form and ORM now share
+// the same whitespace rule, even for future non-HTTP imports.
+#[derive(ModelField, Clone)]
+#[model_field(trim)]
+struct AuthorCode(String);
+
 #[derive(Model)]
 #[model(name = "library.Author", table = "library_author")]
 #[schema(fields(id, code, name))]
 struct Author {
     id: Key<Self>,
     #[column(unique, max_len = 64)]
-    code: String,
+    code: AuthorCode,
     #[column(max_len = 160)]
     name: String,
 }
@@ -43,7 +49,7 @@ pub(super) fn register(app: App) -> App {
                 "library.credit",
                 AUTHORS,
                 Form::new()
-                    .field(Input::for_create(Author::CODE).trim())
+                    .field(Input::for_create(Author::CODE))
                     .field(Input::for_create(Author::NAME).trim()),
                 card,
                 attach,
@@ -105,7 +111,7 @@ async fn manage(cmd: &mut Command, book: Key<Book>) -> Result<()> {
 async fn attach(mut ctx: Context) -> Result<Response> {
     let book = ctx.path_key::<Book>("id")?;
     let mut input = ctx.input::<BTreeMap<String, String>>()?;
-    let code = input.remove("code").ok_or(Error::Invalid("code"))?;
+    let code = AuthorCode(input.remove("code").ok_or(Error::Invalid("code"))?);
     let name = input.remove("name").ok_or(Error::Invalid("name"))?;
     let (entry, created) = ctx
         .retry_command(Retry::new(2), async move |cmd| {

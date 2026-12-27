@@ -164,8 +164,22 @@ pub(crate) fn scalar(field: &Field, value: Json) -> Result<Scalar> {
 pub struct Assignment<M>(&'static Field, Node, Marker<M>);
 
 impl<M: Model> Assignment<M> {
-    pub(super) fn from_json(field: &Field, value: Json) -> Result<Self> {
+    pub(super) fn from_json(field: &Field, mut value: Json) -> Result<Self> {
         let field = registered::<M>(field)?;
+        if let Some(rule) = M::text_rule(field.name)
+            && let Json::String(s) = value
+        {
+            value = Json::String(
+                rule.prepare(s)
+                    .map_err(|code| Error::field(field.name, code))?,
+            );
+        }
+        Self::from_decoded(field, value)
+    }
+
+    // Bound resources have already checked the raw input *before* trimming.
+    // Never apply raw length rules to a potentially expanded result.
+    pub(crate) fn from_decoded(field: &'static Field, value: Json) -> Result<Self> {
         if field.kind.is_key() || field.kind == Kind::Revision {
             return Err(Error::Invalid(field.name));
         }
@@ -437,17 +451,37 @@ impl<M: Model> Filter<M> {
                     .integer_literal(&s)
                     .map_err(|_| Error::Invalid(field.name))?,
             ),
-            (Kind::Text, Json::String(s)) if !s.contains('\0') => Scalar::Text(s),
+            (Kind::Text, Json::String(s)) if !s.contains('\0') => {
+                if let Some(rule) = M::text_rule(field.name) {
+                    // Query controls use a 400 response. A model name can
+                    // differ from the caller's public filter key.
+                    Scalar::Text(rule.prepare(s).map_err(|_| Error::Invalid(field.name))?)
+                } else {
+                    Scalar::Text(s)
+                }
+            }
             (_, v) => scalar(field, v)?,
         };
         Ok(Self::new(Expr::Eq(field, literal)))
     }
 
-    pub fn contains(field: &Field, text: &str) -> Result<Self> {
+    fn text_field(field: &Field, text: &str) -> Result<&'static Field> {
         let field = registered::<M>(field)?;
         if field.kind != Kind::Text || text.contains('\0') {
             return Err(Error::Invalid(field.name));
         }
+        Ok(field)
+    }
+
+    // Admin literal search must agree with its post-query row mask recheck.
+    // The explicit blank selector also refers to a stored empty string.
+    pub(crate) fn exact_text(field: &Field, text: &str) -> Result<Self> {
+        let field = Self::text_field(field, text)?;
+        Ok(Self::new(Expr::Eq(field, Scalar::Text(text.to_owned()))))
+    }
+
+    pub fn contains(field: &Field, text: &str) -> Result<Self> {
+        let field = Self::text_field(field, text)?;
         Ok(Self::new(Expr::Contains(field, text.to_owned())))
     }
 }
@@ -698,6 +732,7 @@ fn bind_value(sql: &mut Sql, kind: Kind, name: &'static str, value: &Scalar) -> 
         Scalar::Text(s) if s.contains('\0') => return Err(Error::Invalid(name)),
         Scalar::Text(s) => sql.push_bind(s.as_str()),
         Scalar::Bool(b) => sql.push_bind(i64::from(*b)),
+        Scalar::Rejected(code) => return Err(Error::field(name, code)),
     };
     Ok(())
 }
@@ -814,11 +849,24 @@ fn validate<M: Model>(values: &[Assignment<M>], insert: bool) -> Result<()> {
             if insert {
                 return Err(Error::Invalid("row expression on insert"));
             }
+            // An arbitrary SQL expression cannot run a Rust value codec.
+            // Reject before changing any rows, including bulk updates.
+            if M::text_rule(field.name).is_some() {
+                return Err(Error::Invalid("expression for a custom text field"));
+            }
             continue;
         };
         match (field.kind, value) {
             (_, Scalar::Null) if field.nullable => (),
-            (Kind::Text, Scalar::Text(text)) => field.validate_text(text)?,
+            (_, Scalar::Rejected(code)) => return Err(Error::field(field.name, code)),
+            (Kind::Text, Scalar::Text(text)) => {
+                field.validate_text(text)?;
+                // Explicit storage() and expression literals can supply a
+                // plain String. Do not let them bypass the model's rule.
+                if M::text_rule(field.name).is_some_and(|rule| !rule.accepts_stored(text)) {
+                    return Err(Error::Invalid(field.name));
+                }
+            }
             (Kind::Bool, Scalar::Bool(_)) | (Kind::Document, Scalar::Text(_)) => (),
             (Kind::Integer, Scalar::Integer(n)) => field
                 .validate_integer(*n)

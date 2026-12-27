@@ -254,6 +254,15 @@ impl Table {
             )));
         }
         for field in fields {
+            if let Some(LiteralDefault::Text(value)) = field.literal_default
+                && let Some(rule) = M::text_rule(field.name)
+                && !rule.accepts_stored(value)
+            {
+                return Err(Error::Schema(format!(
+                    "{name}.{} requires a canonical text default",
+                    field.name
+                )));
+            }
             if !names.insert(field.column.to_ascii_lowercase()) {
                 return Err(Error::Schema(format!(
                     "duplicate column {name}.{}",

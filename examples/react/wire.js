@@ -41,7 +41,7 @@ function invalid(value, rule, path = []) {
   const type = value === null ? "null" : Array.isArray(value) ? "array" :
     Number.isSafeInteger(value) ? "integer" : typeof value;
   if (![rule.type].flat().includes(type)) return path;
-  if (type === "string" && rule["x-trim"]) {
+  if (type === "string" && rule["x-trim"] && !rule["x-custom-normalization"]) {
     // Preserve the original request for the server to bind. A conditional
     // schema may also impose a separate outer limit on the raw spelling.
     const trimmed = trimText(value);

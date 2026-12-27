@@ -21,7 +21,7 @@ pub fn derive_model(input: TokenStream) -> TokenStream {
 
 /// Give an application's scalar newtype the storage, input and wire
 /// representation of its single field. The wrapper retains its Rust type.
-#[proc_macro_derive(ModelField)]
+#[proc_macro_derive(ModelField, attributes(model_field))]
 pub fn derive_field(input: TokenStream) -> TokenStream {
     field_value(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
@@ -44,6 +44,59 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
     let inner = &fields.unnamed[0].ty;
     let rt = runtime(None)?;
     let stored = quote!(<#inner as #rt::Store>);
+    let mut seen = BTreeSet::new();
+    let mut normalize = quote!(None);
+    let mut validate = quote!(None);
+    let mut raw_max_len = quote!(None);
+    let mut trim = false;
+    for attr in input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("model_field"))
+    {
+        attr.parse_nested_meta(|meta| {
+            match option_name(&meta, &mut seen)?.as_str() {
+                "trim" => trim = true,
+                "normalize" => {
+                    let path: Path = meta.value()?.parse()?;
+                    normalize = quote!(Some(#path));
+                }
+                "validate" => {
+                    let path: Path = meta.value()?.parse()?;
+                    validate = quote!(Some(#path));
+                }
+                "raw_max_len" => {
+                    let n: usize = meta.value()?.parse::<LitInt>()?.base10_parse()?;
+                    if n == 0 {
+                        return Err(meta.error("raw_max_len must be positive"));
+                    }
+                    raw_max_len = quote!(Some(#n));
+                }
+                _ => return Err(meta.error("expected trim, normalize, validate or raw_max_len")),
+            }
+            Ok(())
+        })?;
+    }
+    let conversion = if seen.is_empty() {
+        quote! {
+            const TEXT_RULE: Option<#rt::TextRule> = #stored::TEXT_RULE;
+            fn read(row: &#rt::Row, column: &str) -> #rt::Result<Self> {
+                #stored::read(row, column).map(Self)
+            }
+            fn scalar(self) -> #rt::Scalar { #stored::scalar(self.0) }
+        }
+    } else {
+        let rule = quote!(#rt::TextRule::new(#raw_max_len, #trim, #normalize, #validate));
+        // Using String directly also accepts aliases, and prevents adding
+        // an unrelated text codec to a non-text or already wrapped value.
+        quote_spanned! {inner.span()=>
+            const TEXT_RULE: Option<#rt::TextRule> = Some(#rule);
+            fn read(row: &#rt::Row, column: &str) -> #rt::Result<Self> {
+                #rule.read(row, column).map(Self)
+            }
+            fn scalar(self) -> #rt::Scalar { #rule.scalar(self.0) }
+        }
+    };
     Ok(quote! {
         const _: () = {
             assert!(!#stored::NULLABLE, "put Option around the ModelField, not inside it");
@@ -56,10 +109,7 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
         }
         impl #rt::Store for #name {
             const KIND: #rt::Kind = #stored::KIND;
-            fn read(row: &#rt::Row, column: &str) -> #rt::Result<Self> {
-                #stored::read(row, column).map(Self)
-            }
-            fn scalar(self) -> #rt::Scalar { #stored::scalar(self.0) }
+            #conversion
             fn json(&self) -> #rt::Json { #stored::json(&self.0) }
         }
     })
@@ -468,6 +518,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut columns = Vec::new();
     let mut read = Vec::new();
     let mut readers = Vec::new();
+    let mut text_rules = Vec::new();
     let mut values = Vec::new();
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
@@ -657,6 +708,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             #ident: #store::read(row, <Self as #rt::Model>::FIELDS[#index].column)?
         });
         readers.push(quote!(#rt::read_column::<#ty>));
+        text_rules.push(quote!(#key => #store::TEXT_RULE));
         values.push(quote!(#key => #store::json(&self.#ident)));
         revisions.push(quote!(.or_else(||#store::revision(&self.#ident))));
     }
@@ -700,6 +752,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const RUST_NAME: &'static str = stringify!(#model);
             const FIELDS: &'static [#rt::Field] = &[#(#descriptors),*];
             const COLUMN_READERS: &'static [#rt::ColumnReader] = &[#(#readers),*];
+            fn text_rule(field: &str) -> Option<#rt::TextRule> {
+                match field { #(#text_rules,)* _ => None }
+            }
             const AUDIT_REQUIRED: bool = #audit;
             const READ_ALL: bool = #read_all;
             const SCOPE: Option<&'static str> = #scope;
