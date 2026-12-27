@@ -377,7 +377,12 @@ fn offline_help_selects_the_requested_operation_and_never_dispatches_user_data()
     assert!(offline(&["help", "new-module"]).contains("--rev"));
     assert!(offline(&["help", "login"]).contains("/api/auth/login/"));
     let testing = offline(&["help", "testing"]);
-    for operation in ["Database::sqlite()", "test_user(", "measure_queries("] {
+    for operation in [
+        ".test().await?",
+        "app.user(",
+        "measure_queries(",
+        "app.close().await",
+    ] {
         assert!(testing.contains(operation));
     }
     assert!(offline(&["help", "troubleshooting"]).contains("nuages check"));

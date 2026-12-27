@@ -9,24 +9,19 @@ mod load;
 #[path = "types/portable.rs"]
 mod portable;
 
-use nuages::{Application, Client, Result};
+use nuages::{Client, Result, TestApp};
 #[cfg(feature = "html")]
 use serde_json::Value;
 use serde_json::json;
-use tempfile::TempDir;
 
-async fn fixture() -> Result<(TempDir, Application, Client)> {
-    let root = tempfile::Builder::new().rand_bytes(24).tempdir()?;
-    let p = agenda::app().project(root.path())?;
-    p.migration_command("make").await?;
-    p.migration_command("apply").await?;
-    let app = p.start().await?;
+async fn fixture() -> Result<(TestApp, Client)> {
+    let app = agenda::app().test().await?;
     let staff = app.test_user("organizer").await?;
     app.auth()?
         .provision_staff(staff.id(), "organizers", "agenda.manage")
         .await?;
     let client = staff.login().await?;
-    Ok((root, app, client))
+    Ok((app, client))
 }
 
 #[cfg(feature = "html")]
@@ -46,7 +41,7 @@ fn edit<'a>(title: &'a str, version: &'a str) -> Vec<(&'a str, &'a str)> {
 #[cfg(feature = "html")]
 #[tokio::test]
 async fn form_admin_and_json_keep_empty_null_zero_and_false_distinct() -> Result<()> {
-    let (_root, app, mut c) = fixture().await?;
+    let (app, mut c) = fixture().await?;
     let form = c.get("/events/new/").await?.expect_status(200);
     for name in ["approved", "note:blank"] {
         assert!(form.text()?.contains(&format!("name=\"{name}\"")));
@@ -155,14 +150,13 @@ async fn form_admin_and_json_keep_empty_null_zero_and_false_distinct() -> Result
     assert_eq!(audit[1].fields, ["title"]);
     assert_eq!(audit[2].fields, ["seats", "note", "approved"]);
     assert_eq!(audit[3].fields, ["note"]);
-    app.close().await;
-    Ok(())
+    app.close().await
 }
 
 #[cfg(feature = "html")]
 #[tokio::test]
 async fn blank_choice_is_scoped_to_a_present_editable_text_field() -> Result<()> {
-    let (_root, app, mut c) = fixture().await?;
+    let (app, mut c) = fixture().await?;
     c.post_json(
         "/api/events/",
         json!({"title":"Morning","room":"A","track":"jazz","note":null}),
@@ -200,13 +194,12 @@ async fn blank_choice_is_scoped_to_a_present_editable_text_field() -> Result<()>
         .expect_status(422);
     assert_eq!(record(&mut c).await?, state);
     assert_eq!(app.audit("agenda.events", 1).await?.len(), 2);
-    app.close().await;
-    Ok(())
+    app.close().await
 }
 
 #[tokio::test]
 async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
-    let (_root, app, mut c) = fixture().await?;
+    let (app, mut c) = fixture().await?;
     let mut guest = app.client();
     for (title, track, approved) in [
         ("live & <blue>", "jazz", Some(true)),
@@ -360,8 +353,7 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
         .await?
         .expect_status(200);
     assert_eq!(guest.get(api).await?.json()?["items"], json!([]));
-    app.close().await;
-    Ok(())
+    app.close().await
 }
 
 #[test]
@@ -590,15 +582,10 @@ async fn management_help_needs_no_database_and_viewer_uses_the_selected_project(
 #[tokio::test]
 async fn account_profile_belongs_to_the_session_and_never_changes_the_login_payload() -> Result<()>
 {
-    let root = tempfile::tempdir()?;
-    let project = agenda::app().project(root.path())?;
-    project.migrations().make()?;
-    project.migration_command("apply").await?;
-    let app = project.start().await?;
+    let app = agenda::app().test().await?;
     let owner = app.test_user("attendee").await?;
-    let colleague = app.test_user("colleague").await?;
     let mut user = owner.login().await?;
-    let mut peer = colleague.login().await?;
+    let mut peer = app.user("colleague").await?;
     let mut guest = app.client();
     #[cfg(feature = "html")]
     {
@@ -669,8 +656,7 @@ async fn account_profile_belongs_to_the_session_and_never_changes_the_login_payl
         user.get("/api/session/").await?.json()?["user"],
         json!({"id":owner.public_id(),"username":"attendee"})
     );
-    app.close().await;
-    Ok(())
+    app.close().await
 }
 
 #[cfg(feature = "html")]

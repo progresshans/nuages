@@ -33,6 +33,22 @@ enum Backend {
 }
 
 impl Cache {
+    /// Reusing an Arc-backed cache from another database could return data
+    /// from a different fixture with identical account and model IDs.
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn for_test(&self) -> Result<Self> {
+        match self.backend.as_ref() {
+            Backend::Memory(cache) => {
+                let entries = cache.lock().map_err(|_| Error::Internal)?.capacity();
+                Self::memory(&self.namespace, entries)
+            }
+            #[cfg(feature = "redis")]
+            Backend::Redis(_) => Err(Error::Schema(
+                "App::test requires an in-memory cache".into(),
+            )),
+        }
+    }
+
     pub fn memory(namespace: &str, entries: usize) -> Result<Self> {
         if entries == 0 {
             return Err(Error::Invalid("zero cache capacity"));

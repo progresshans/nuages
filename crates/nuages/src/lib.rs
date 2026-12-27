@@ -60,6 +60,8 @@ pub use service::StagedImage;
 pub use service::{Command, Retry};
 mod web;
 
+#[cfg(feature = "sqlite")]
+pub use app::TestApp;
 pub use app::{App, Application, Check, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;

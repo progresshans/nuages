@@ -997,18 +997,21 @@ HTML을 켠 앱에서 `posts.detail_template("article.html")`을 선택하고 `a
 
 ## 9. 실제 사용자 흐름을 확인하는 코드
 
-다음은 앱의 `async` 테스트에서 실행할 수 있는 첫 조회다. `tempfile`을 개발 의존성으로 쓰고 `board_app`이 테스트 대상인 경우다.
+`nuages new`로 생성한 Board에서 `cargo add --dev tokio@1 --features macros,rt`로 테스트 런타임을 준비한다. 다음 코드를 `tests/reader.rs`에 저장하고 `cargo test --test reader`를 실행한다. `nuages help testing`에는 공개 목록의 SQL 횟수를 세는 예시도 있다.
 
 ```rust
-let dir = tempfile::tempdir()?;
-let project = board_app::app().project(dir.path())?;
-project.migrations().make()?;
-project.migration_command("apply").await?;
-let app = project.start().await?;
-let mut visitor = app.client();
-let page = visitor.get("/api/articles/").await?.expect_status(200).json()?;
-assert_eq!(page["items"].as_array().unwrap().len(), 0);
-app.close().await;
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn reader() -> nuages::Result<()> {
+    let app = board_app::app().test().await?;
+    let mut guest = app.client();
+    let mut reader = app.user("reader").await?;
+    let page = guest.get("/api/articles/").await?.expect_status(200).json()?;
+    assert_eq!(page["items"].as_array().unwrap().len(), 0);
+    guest.get("/api/mine/").await?.expect_status(401);
+    reader.get("/api/mine/").await?.expect_status(200);
+    app.close().await
+}
 ```
 
 앱 관리 코드에서 `app.audit("board.articles", id).await?`로 작업·행위자·변경한 필드 이름·버전·요청 ID를 확인할 수 있다. 필드 값은 저장하지 않는다. 직접 HTTP에 노출할 때는 앱이 감사 조회 권한을 확인해야 한다.
@@ -1022,7 +1025,13 @@ app.close().await;
 
 ### 테스트 계정과 브라우저 준비
 
-[테스트 클라이언트](../crates/nuages/src/client.rs)의 픽스처는 임시 프로젝트와 격리한 테스트 DB에서만 사용한다. 다음은 이미 시작한 앱에 계정을 만들고 권한을 명시적으로 부여한 뒤 로그인하는 예다.
+`sqlite` 기능이 켜진 앱에서 `App::test().await?`를 호출하면 [TestApp](../crates/nuages/src/app/testing.rs)이 새 임시 프로젝트에 현재 선언으로 이력 파일을 만들고 SQLite에 적용한다. 앱에 지정한 기존 DB나 CLI의 `DATABASE_URL`을 열지 않는다. 일반 시작 검사와 계정 ID 설정을 거치며 [테스트 클라이언트](../crates/nuages/src/client.rs)는 서버 포트를 열지 않고 실제 라우터를 호출한다.
+
+- `app.user(name)`은 새 계정을 만든 후 실제 로그인한 클라이언트를 반환한다. `app.staff::<M>(name, grants)`는 아래의 직원 권한 부여와 로그인을 한 번에 처리한다. ID가 필요하거나 같은 사용자로 여러 번 로그인하려면 `test_user` 또는 `test_staff`를 사용한다. [Board의 두 세션](../examples/board/tests/flows/policy.rs)
+- 이미지와 로컬 파일은 임시 프로젝트에 저장하며 메모리 캐시는 빈 상태에서 시작한다. 계정 메일은 `Accounts::local_mailbox()`나 `Mailer::local()`로 받는다. 직접 넘긴 `Mailer::local()`의 복제본은 하나의 받은편지함을 공유한다. 디렉터리·외부 계정 메일, 소셜 로그인 제공자, S3와 Redis가 설정되면 시작을 거부한다. 앱 코드가 직접 호출하는 외부 서비스는 따로 격리한다.
+- 테스트에서 직접 연 `database_path()`의 SQLite 연결과 트랜잭션을 마친 뒤 `app.close().await?`로 앱을 종료하고 임시 디렉터리 삭제 결과를 확인한다. 이전 버전에서 업그레이드하거나 같은 DB로 재시작하는 검사는 별도 테스트 디렉터리에서 `Project`를 직접 구성한다. [DB 격리와 계정 권한 검사](../crates/nuages/tests/storage/login/test_app.rs)
+
+일반 `Application`에도 계정을 만드는 도구가 있다. 실제로 DB를 변경하므로 격리한 테스트 DB에서만 사용한다. Board의 게시 권한을 로그인 전에 부여하려면 다음처럼 쓴다.
 
 ```rust
 let editor = app.test_user("editor").await?;
