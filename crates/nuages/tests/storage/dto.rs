@@ -117,6 +117,56 @@ fn scalar_contracts_keep_wire_formats_and_wide_counts() {
     assert!(!accepted(dto::request::<Decimal<1, 2>>(), json!("0.00")));
 }
 
+#[test]
+fn signed_storage_bound_is_exact_for_string_keys_and_quantities() {
+    let schemas = [
+        dto::request::<Key<Product>>(),
+        dto::request::<dto::PositiveI64>(),
+        dto::response::<dto::PositiveI64>(),
+    ];
+    let validators = schemas
+        .iter()
+        .map(|s| jsonschema::draft202012::new(s).unwrap())
+        .collect::<Vec<_>>();
+    let check = |raw: &str| {
+        let expected = raw.parse::<Key<Product>>().is_ok();
+        for validator in &validators {
+            assert_eq!(validator.is_valid(&json!(raw)), expected, "{raw}");
+        }
+    };
+    let maximum = i64::MAX.to_string();
+    check(&maximum);
+    // The first unshared digit can be anywhere in a 19-digit number.
+    for i in 0..maximum.len() {
+        for digit in 0..=9 {
+            let mut value = maximum.clone();
+            value.replace_range(i..=i, &digit.to_string());
+            check(&value);
+        }
+    }
+    for raw in [
+        "0",
+        "01",
+        "-1",
+        "999999999999999999",
+        "9223372036854775808",
+        "10000000000000000000",
+    ] {
+        check(raw);
+    }
+    let wider = json!("9223372036854775808");
+    assert!(
+        jsonschema::draft202012::new(&dto::response::<dto::PositiveInteger>())
+            .unwrap()
+            .is_valid(&wider)
+    );
+    assert!(
+        !jsonschema::draft202012::new(&dto::request::<ObjectId>())
+            .unwrap()
+            .is_valid(&wider)
+    );
+}
+
 #[cfg(feature = "sqlite")]
 #[test]
 fn route_uses_the_same_documents_for_openapi() -> Result<()> {
