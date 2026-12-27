@@ -525,13 +525,17 @@ impl History {
                         "missing migration {id} on disk, restore the applied history"
                     )));
                 };
-                if entry.id as i64 != id
-                    || *expected != digest
-                    || status != "applied"
-                    || steps != entry.step_count()
-                {
+                if entry.id as i64 != id {
                     return Err(Error::Schema(format!(
-                        "migration {id} has a checksum or completion mismatch, restore the applied file and verify the database"
+                        "migration {id}: unexpected migration order, restore the applied history"
+                    )));
+                }
+                if *expected != digest {
+                    return Err(super::checksum_conflict(id, "file", &digest, expected));
+                }
+                if status != "applied" || steps != entry.step_count() {
+                    return Err(Error::Schema(format!(
+                        "migration {id}: completion mismatch, verify the recorded steps before retrying"
                     )));
                 }
                 count += 1;
