@@ -144,7 +144,7 @@ impl CheckExpr {
         }
     }
 
-    fn validate(&self, table: &Table) -> Result<()> {
+    pub(super) fn validate(&self, table: &Table) -> Result<()> {
         let invalid = || Error::Schema(format!("invalid model CHECK on {}", table.name));
         let column = |name: &str| {
             if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {

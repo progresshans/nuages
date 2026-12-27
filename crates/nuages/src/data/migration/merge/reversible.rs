@@ -27,7 +27,7 @@ fn actions(entry: &Migration) -> Result<Vec<Action<'_>>> {
                 for (add, keys) in [(false, remove), (true, add)] {
                     let schema = if add { &entry.after } else { &entry.before };
                     for key in keys {
-                        let rule = if key.unique
+                        let rule = if key.table_unique()
                             && let [field] = key.columns.as_slice()
                             && schema.models[model].column(field)?.unique
                         {
@@ -64,7 +64,12 @@ impl Action<'_> {
             Rule::ColumnUnique(field) => format!("{verb} column UNIQUE {model}.{field}"),
             Rule::Key(key) => {
                 let kind = if key.unique { "UNIQUE" } else { "INDEX" };
-                format!("{verb} {model} {kind}({})", key.columns.join(", "))
+                let when = key
+                    .predicate
+                    .as_ref()
+                    .map(|p| format!(" WHERE {}", p.sql()))
+                    .unwrap_or_default();
+                format!("{verb} {model} {kind}({}){when}", key.columns.join(", "))
             }
             Rule::Check(check) => format!("{verb} {model} CHECK {}", check.sql()),
         }
@@ -73,7 +78,10 @@ impl Action<'_> {
     fn uses(self, column: &str) -> bool {
         match self.rule {
             Rule::ColumnUnique(name) => name == column,
-            Rule::Key(key) => key.columns.iter().any(|name| name == column),
+            Rule::Key(key) => {
+                key.columns.iter().any(|name| name == column)
+                    || key.predicate.as_ref().is_some_and(|rule| rule.uses(column))
+            }
             Rule::Check(check) => check.uses(column),
         }
     }
@@ -131,6 +139,13 @@ impl Action<'_> {
                 Ok(())
             }
             Rule::Key(key) => {
+                if let Some(predicate) = &key.predicate {
+                    let item = super::super::keys::ConditionalKey {
+                        columns: key.columns.clone(),
+                        predicate: predicate.clone(),
+                    };
+                    return update(&mut table.conditional_unique, &item, self.add);
+                }
                 let keys = if key.unique {
                     &mut table.unique
                 } else {

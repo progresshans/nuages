@@ -1,6 +1,7 @@
 //! A personal library extending Board, with a versioned publisher migration.
 mod authors;
 mod book;
+mod holds;
 mod loans;
 mod press;
 mod publisher_links;
@@ -11,6 +12,12 @@ use nuages::prelude::*;
 
 pub fn app() -> App {
     loans::register(with_authors())
+}
+
+/// Opt in to pickup reservations on SQLite and PostgreSQL. Keep the
+/// default library's loan and migration contracts portable across engines.
+pub fn with_holds() -> App {
+    holds::register(app())
 }
 
 /// The library after removing the reconciled free-text publisher (P24).

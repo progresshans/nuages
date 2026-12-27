@@ -332,6 +332,20 @@ fn require_table(model: &str, expected: &Table, actual: &Table, reason: &str) ->
             ));
         }
     }
+    if let Some(key) = expected
+        .conditional_unique
+        .iter()
+        .find(|key| !actual.conditional_unique.contains(key))
+    {
+        return Err(conflict(
+            &format!(
+                "{model} UNIQUE({}) WHERE {}",
+                key.columns.join(", "),
+                key.predicate.sql()
+            ),
+            reason,
+        ));
+    }
     if let Some(rule) = expected
         .checks
         .iter()
