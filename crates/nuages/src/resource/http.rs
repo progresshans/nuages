@@ -95,10 +95,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     if let Some(form) = self.rules.inputs(matches!(view, V::Create)) {
                         endpoint.repeated.include("", form);
                     }
-                    if admin {
-                        for group in self.inlines() {
-                            group.repeated(&mut endpoint.repeated);
-                        }
+                    for group in self.inlines(admin) {
+                        group.repeated(&mut endpoint.repeated);
                     }
                 }
                 if matches!(view, V::List | V::ListEdit) {
@@ -346,9 +344,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     View::Transition(action) => Mutation::Transition(action, &ctx.data),
                     _ => return Err(Error::Method),
                 };
-                let editing = ctx.form && matches!(view, View::Create | View::Update);
-                let outcome = if admin && editing && !self.inlines().is_empty() {
-                    self.submit_inlines(&ctx, id).await
+                let editing = matches!(view, View::Create | View::Update);
+                let outcome = if editing && self.inlines(admin).next().is_some() {
+                    self.submit_inlines(&ctx, id, admin).await
                 } else {
                     self.change(&ctx, id, mutation, admin)
                         .await
@@ -357,17 +355,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 match outcome {
                     Err(issue)
                         if editing
-                            && matches!(
-                                issue.error,
-                                Error::Validation(_)
-                                    | Error::StaleVersion
-                                    | Error::Duplicate
-                                    | Error::Constraint
-                            ) =>
+                            && ctx.form
+                            && ((issue.row.is_some()
+                                && matches!(issue.error, Error::NotFound))
+                                || matches!(
+                                    issue.error,
+                                    Error::Validation(_)
+                                        | Error::StaleVersion
+                                        | Error::Duplicate
+                                        | Error::Constraint
+                                )) =>
                     {
                         self.form(&mut ctx, id, admin, Some(&issue)).await
                     }
-                    Err(issue) => Err(issue.error),
+                    Err(issue) => Err(issue.into_error()),
                     Ok(change) if ctx.form => {
                         let url = if admin {
                             self.link(&ctx, "admin", "list", None)?
@@ -826,7 +827,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             let mut links = self.admin_links(ctx)?;
             if let Read::Snapshot(tx) = &mut read {
-                for group in self.inlines() {
+                for group in self.inlines(admin) {
                     if let Some(link) = group.list_link(tx, ctx).await? {
                         links.push(link);
                     }
@@ -872,7 +873,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
         issue: Option<&super::inline::Issue>,
     ) -> Result<Response> {
-        let member = if self.pickers().is_empty() {
+        let inline = self.inlines(admin).next().is_some();
+        let member = if self.pickers().is_empty() && !inline {
             self.member_snapshot(ctx, admin).await?
         } else {
             Some(self.actor_snapshot(ctx, admin).await?)
@@ -882,7 +884,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::Forbidden);
         }
         let mut layout = self.layout(ctx)?;
-        let inline = admin && !self.inlines().is_empty();
         let mut read = if inline || id.is_some() || !self.pickers().is_empty() {
             Some(Read::open(ctx, member).await?)
         } else {
@@ -929,7 +930,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let Some(Read::Snapshot(tx)) = &mut read else {
                 return Err(Error::Internal);
             };
-            self.inline_fields(tx, ctx, id, &mut layout, issue).await?;
+            self.inline_fields(tx, ctx, id, &mut layout, issue, admin)
+                .await?;
         }
         drop(read);
         if let Some(error) = issue.filter(|e| e.row.is_none()).map(|e| &e.error) {

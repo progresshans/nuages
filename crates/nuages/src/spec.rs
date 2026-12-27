@@ -27,6 +27,15 @@ pub(crate) struct Fields {
     pub projection: Option<&'static [&'static str]>,
     pub rules: Arc<crate::resource::Rules>,
     pub nested: Arc<BTreeMap<&'static str, Fields>>,
+    pub children: Arc<Vec<Children>>,
+}
+
+pub(crate) struct Children {
+    pub name: &'static str,
+    pub parent: &'static str,
+    pub fields: Fields,
+    pub hidden: BTreeSet<&'static str>,
+    pub writes: crate::ChildWrites,
 }
 
 impl Fields {
@@ -36,6 +45,7 @@ impl Fields {
             projection: None,
             rules: Arc::default(),
             nested: Arc::default(),
+            children: Arc::default(),
         }
     }
 
@@ -352,7 +362,41 @@ enum Shape<'a> {
     Action,
 }
 
+impl Children {
+    fn schema(&self, creating: bool) -> Option<Value> {
+        let mut choices = vec![];
+        if self.writes.create {
+            choices.push(record_inner(
+                &self.fields,
+                Shape::Create(&self.hidden),
+                Some(self.parent),
+            ));
+        }
+        if !creating && self.writes.update {
+            choices.push(record_inner(&self.fields, Shape::Patch, Some(self.parent)));
+        }
+        if !creating && self.writes.delete {
+            choices.push(record_inner(&self.fields, Shape::Action, Some(self.parent)));
+        }
+        if choices.is_empty() {
+            return None;
+        }
+        let mut schema = json!({
+            "type":"array","items":{"oneOf":choices},"writeOnly":true,
+            "description":"Only submitted rows are considered. A missing row is preserved."
+        });
+        if let Some(max) = self.writes.max_rows {
+            schema["maxItems"] = max.into();
+        }
+        Some(schema)
+    }
+}
+
 fn record(fields: &Fields, shape: Shape<'_>) -> Value {
+    record_inner(fields, shape, None)
+}
+
+fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     let mut changes = Vec::new();
@@ -364,6 +408,15 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
         } else {
             fields.rules.input_name(source, nested.is_some())
         };
+        if Some(name) == parent {
+            continue;
+        }
+        if parent.is_some() && source.kind.is_key() && matches!(shape, Shape::Patch | Shape::Action)
+        {
+            properties.insert("id".into(), field_type(source, false));
+            required.push("id");
+            continue;
+        }
         let f = &options.descriptor(source, shape == Shape::Read, nested.is_some());
         let token = f.kind == Kind::Revision;
         let include = match shape {
@@ -427,6 +480,20 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
             );
         }
     }
+    if parent.is_some() && shape == Shape::Action {
+        properties.insert("delete".into(), json!({"type":"boolean","const":true}));
+        required.push("delete");
+    }
+    if matches!(shape, Shape::Create(_) | Shape::Patch) {
+        for group in fields.children.iter() {
+            if let Some(schema) = group.schema(shape != Shape::Patch) {
+                properties.insert(group.name.into(), schema);
+                if shape == Shape::Patch {
+                    changes.push(group.name);
+                }
+            }
+        }
+    }
     let extras = match shape {
         Shape::Create(_) => fields.rules.inputs(true),
         Shape::Patch => fields.rules.inputs(false),
@@ -439,12 +506,19 @@ fn record(fields: &Fields, shape: Shape<'_>) -> Value {
     if shape == Shape::Patch {
         let needs_change = !changes.iter().any(|name| required.contains(name));
         object["minProperties"] = (required.len() + usize::from(needs_change)).into();
-        if needs_change && extras.is_some() && !changes.is_empty() {
+        if needs_change && (extras.is_some() || !fields.children.is_empty()) && !changes.is_empty()
+        {
             // A request containing only the version and virtual inputs does
             // not change the model even when it meets the property count.
             object["anyOf"] = changes
                 .iter()
-                .map(|name| json!({"required":[name]}))
+                .map(|name| {
+                    if fields.children.iter().any(|g| g.name == *name) {
+                        json!({"required":[name],"properties":{(*name):{"minItems":1}}})
+                    } else {
+                        json!({"required":[name]})
+                    }
+                })
                 .collect::<Vec<_>>()
                 .into();
         }
