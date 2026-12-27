@@ -16,7 +16,7 @@ mod lifecycle;
 mod webhook;
 pub use webhook::{Webhook, WebhookRequest};
 mod params;
-pub use params::QueryParam;
+pub use params::{HeaderParam, QueryParam};
 pub(crate) use params::{PathKind, QueryKind};
 
 use axum::http::Method;
@@ -45,6 +45,7 @@ pub(crate) struct Contract {
     pub api_token: bool,
     pub webhook: Option<Webhook>,
     pub query: Vec<QueryParam>,
+    pub headers: Vec<HeaderParam>,
     path: Vec<(&'static str, PathKind)>,
     pub input: Option<JsonBody>,
     pub output: Output,
@@ -99,6 +100,7 @@ impl<V: 'static> Route<V> {
                 api_token: false,
                 webhook: None,
                 query: vec![],
+                headers: vec![],
                 path: vec![],
                 input: input.map(|input| input.0),
                 output,
@@ -140,6 +142,14 @@ impl<V: 'static> Route<V> {
     /// Declare a query field. `.query("q")` is optional, single-valued text.
     pub fn query(mut self, param: impl Into<QueryParam>) -> Self {
         self.contract.query.push(param.into());
+        self
+    }
+
+    /// Share one non-sensitive text header with this handler and its
+    /// middleware. A plain string declares an optional singleton. CORS
+    /// permission is separate. Signed webhooks keep their own header list.
+    pub fn header(mut self, param: impl Into<HeaderParam>) -> Self {
+        self.contract.headers.push(param.into());
         self
     }
 

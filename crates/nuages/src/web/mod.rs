@@ -67,6 +67,7 @@ pub struct Context {
     pub(crate) path: String,
     pub(crate) id: String,
     data_scope: middleware::RequestData,
+    headers: middleware::RequestHeaders,
     pub(crate) form: bool,
     pub(crate) read_only: bool,
     pub(crate) ko: bool,
@@ -78,6 +79,12 @@ pub struct Context {
 }
 
 impl Context {
+    /// Read a public, singleton request header declared with [crate::Route::header].
+    /// Names are case-insensitive. Undeclared and absent headers return None.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)
+    }
+
     pub(crate) fn input_schema(&self) -> Option<&Value> {
         Some(self.endpoint.service()?.input.as_ref()?.document())
     }

@@ -998,6 +998,13 @@ impl Operation {
         match self {
             Self::Service(api) => {
                 params.extend(api.query.iter().map(service_query));
+                for header in &api.headers {
+                    let mut schema = json!({"type":"string","pattern":"^[ -~]*$"});
+                    if let Some(limit) = header.max_len {
+                        schema["maxLength"] = limit.into();
+                    }
+                    params.push(parameter(header.name, "header", header.required, schema));
+                }
                 if let Some(schema) = api.input.as_ref().map(|input| input.document()) {
                     operation["requestBody"] = body("application/json", schema.clone());
                     #[cfg(feature = "images")]

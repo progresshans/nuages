@@ -66,6 +66,12 @@ pub enum MigrationChange {
         unique: bool,
         add: bool,
     },
+    AlterConditionalUnique {
+        model: String,
+        columns: Vec<String>,
+        predicate: String,
+        add: bool,
+    },
     AlterCheck {
         model: String,
         name: String,
@@ -192,6 +198,15 @@ impl Migration {
                 Change::AlterKeys { model, add, remove } => {
                     for (add, keys) in [(false, remove), (true, add)] {
                         for key in keys {
+                            if let Some(predicate) = key.predicate {
+                                changes.push(Summary::AlterConditionalUnique {
+                                    model: model.clone(),
+                                    columns: key.columns,
+                                    predicate: predicate.sql(),
+                                    add,
+                                });
+                                continue;
+                            }
                             changes.push(Summary::AlterKey {
                                 model: model.clone(),
                                 columns: key.columns,

@@ -2,7 +2,7 @@
 //! generated draft intentionally leaves unknown CHECK expressions and
 //! database defaults out of Rust. Never turn this comparison into a
 //! migration fingerprint or a claim about the contents of a row.
-use super::{ExistingComparison, Result, Schema, Table};
+use super::{ExistingComparison, Result, Schema, Table, native::Layout};
 use crate::{
     data::{Kind, OnDelete, catalog},
     db::Dialect,
@@ -14,6 +14,7 @@ pub(super) fn models(
     expected: &Schema,
     actual: &BTreeMap<String, catalog::Table>,
     partial: &BTreeSet<&str>,
+    native: Option<&Layout>,
 ) -> Result<ExistingComparison> {
     let mut report = ExistingComparison::default();
     for table in expected.models.values() {
@@ -29,6 +30,7 @@ pub(super) fn models(
             table,
             found,
             partial.contains(table.name.as_str()),
+            native.filter(|layout| layout.table == table.name),
         );
         links(&mut report, expected, table, found)?;
         keys(&mut report, table, found);
@@ -42,6 +44,7 @@ fn columns(
     table: &Table,
     found: &catalog::Table,
     partial: bool,
+    native: Option<&Layout>,
 ) {
     let name = &table.name;
     let mut unmatched = found
@@ -71,7 +74,12 @@ fn columns(
             Kind::Text | Kind::Document | Kind::UuidKey | Kind::UuidRef => "String",
             _ => "i64",
         };
-        if column.scalar(dialect) != Some(physical) {
+        let adapter = native.and_then(|layout| layout.fields.get(expected.name.as_str()));
+        if let Some(adapter) = adapter {
+            if let Err(detail) = adapter.check(dialect, column) {
+                report.differences.push(format!("{field}: {detail}"));
+            }
+        } else if column.scalar(dialect) != Some(physical) {
             report.differences.push(format!(
                 "{field}: incompatible storage for {physical}, found {}",
                 catalog::inspection::storage(column)
@@ -98,7 +106,8 @@ fn columns(
                 .differences
                 .push(format!("{field}: too short for a textual UUID"));
         }
-        if !native_bool
+        if adapter.is_none()
+            && !native_bool
             && !matches!(
                 expected.kind,
                 Kind::Text | Kind::Integer | Kind::Key | Kind::Ref
@@ -211,6 +220,14 @@ fn links(
 }
 
 fn keys(report: &mut ExistingComparison, table: &Table, found: &catalog::Table) {
+    // A partial external index cannot be verified from key columns alone.
+    // Only managed installations have the expected DDL fingerprint.
+    if !table.conditional_unique.is_empty() {
+        report.differences.push(format!(
+            "{}: external conditional unique predicates cannot be verified",
+            table.name
+        ));
+    }
     let mut required = BTreeSet::new();
     for field in &table.columns {
         if field.unique {

@@ -26,6 +26,10 @@ use serde_json::Value;
 
 mod checks;
 pub use checks::Check;
+#[cfg(feature = "sqlite")]
+mod testing;
+#[cfg(feature = "sqlite")]
+pub use testing::TestApp;
 const LOCAL_ORIGIN: &str = "http://127.0.0.1:8000";
 
 /// Only the source basename and line belong in developer diagnostics.
@@ -1297,8 +1301,26 @@ impl Project {
     }
 
     pub async fn start(&self) -> Result<Application> {
+        self.start_checked(&self.migrations).await
+    }
+
+    /// Run a previous model revision after optional scalar columns were added.
+    /// Supply the complete newer history, the previous revision number and the
+    /// exact target checksum from [Migrations::rollout_from]. The installed
+    /// database must match the new tip. Automatic workers remain stopped.
+    /// HTTP writes can still run, so review business compatibility separately.
+    pub async fn start_during_expansion(
+        &self,
+        from: usize,
+        through_checksum: &str,
+    ) -> Result<Application> {
+        let expanded = self.migrations.expanded(from, through_checksum)?;
+        Ok(self.start_checked(&expanded).await?.without_workers())
+    }
+
+    async fn start_checked(&self, migrations: &Migrations) -> Result<Application> {
         let pool = self.connect(Open::Start).await?;
-        if let Err(e) = pool.migrate(&self.migrations, "check").await {
+        if let Err(e) = pool.migrate(migrations, "check").await {
             pool.close().await;
             return Err(e);
         }
@@ -1312,7 +1334,9 @@ impl Project {
         let auth = self
             .accounts
             .clone()
-            .map(|a| Auth::new(pool.clone(), a))
+            .map(|a| {
+                Auth::new(pool.clone(), a).map(|auth| auth.with_resources(&self.definition.storage))
+            })
             .transpose()?;
         #[cfg(feature = "images")]
         let media = {

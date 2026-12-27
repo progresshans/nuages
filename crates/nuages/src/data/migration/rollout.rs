@@ -1,0 +1,163 @@
+//! Review a transition from a known history prefix. Older binaries can
+//! opt in only to checked, nullable scalar additions, at one pinned tip.
+use super::{Change, Error, History, Migration, MigrationPreview, Migrations, Result};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RolloutStage {
+    /// Only optional scalar columns without constraints on existing columns.
+    Expand,
+    /// Run a registered data migration and confirm the results before cutover.
+    Data,
+    /// Retire earlier readers and writers first.
+    Contract,
+    /// Review locks, key semantics or module behavior with the operator.
+    Coordinate,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct RolloutStep {
+    pub stage: RolloutStage,
+    pub checksum: String,
+    pub migration: MigrationPreview,
+}
+
+/// Offline comparison of the current app with a checked local history.
+/// Compare the prefix against the actual database's migration status.
+/// This does not predict engine lock durations or inspect application code.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Rollout {
+    pub from: usize,
+    pub from_checksum: Option<String>,
+    pub through: usize,
+    pub through_checksum: Option<String>,
+    pub allows_old_http: bool,
+    pub steps: Vec<RolloutStep>,
+}
+
+impl Migration {
+    fn rollout_stage(&self) -> Result<RolloutStage> {
+        use RolloutStage::*;
+        let mut phase = None;
+        for change in &self.operations {
+            let next = match change {
+                Change::AddColumn { model, column } => {
+                    let field = self
+                        .after
+                        .models
+                        .get(model)
+                        .ok_or(Error::Internal)?
+                        .column(column)?;
+                    if field.nullable
+                        && field.default.is_none()
+                        && field.literal_default.is_none()
+                        && field.target.is_none()
+                        && !field.unique
+                        && !field.kind.is_key()
+                        && !field.kind.is_ref()
+                        && field.kind != crate::data::Kind::Revision
+                    {
+                        Expand
+                    } else {
+                        Coordinate
+                    }
+                }
+                Change::Data { .. } => Data,
+                Change::DropTable { .. }
+                | Change::DropColumn { .. }
+                | Change::RenameModel { .. } => Contract,
+                Change::Transform { edits, .. }
+                    if edits
+                        .iter()
+                        .any(|e| matches!(e, super::upgrade::Edit::Rename { .. })) =>
+                {
+                    Contract
+                }
+                _ => Coordinate,
+            };
+            phase = Some(match (phase, next) {
+                (Some(Contract), _) | (_, Contract) => Contract,
+                (Some(prior), _) if prior != next => Coordinate,
+                _ => next,
+            });
+        }
+        Ok(phase.unwrap_or(Coordinate))
+    }
+}
+
+impl Migrations {
+    /// Plan the recorded migrations after `from`. Zero describes a new
+    /// installation, which can never authorize an old process.
+    pub fn rollout_from(&self, from: usize) -> Result<Rollout> {
+        let history = self.ready()?;
+        let through = history.entries.len();
+        if from > through {
+            return Err(Error::Invalid("rollout starts after the last migration"));
+        }
+        let mut plan = Rollout {
+            from,
+            through,
+            from_checksum: from.checked_sub(1).map(|i| history.entries[i].1.clone()),
+            through_checksum: history.entries.last().map(|v| v.1.clone()),
+            allows_old_http: from > 0 && from < through,
+            steps: Vec::new(),
+        };
+        for (entry, checksum) in history.entries.into_iter().skip(from) {
+            let stage = entry.rollout_stage()?;
+            plan.allows_old_http &= stage == RolloutStage::Expand;
+            plan.steps.push(RolloutStep {
+                stage,
+                checksum,
+                migration: entry.into_preview()?,
+            });
+        }
+        Ok(plan)
+    }
+
+    // Only Project's startup check receives this copy. Never change the
+    // migration handle used for apply/revert, normal startup or diagnostics.
+    pub(crate) fn expanded(&self, from: usize, checksum: &str) -> Result<Self> {
+        if from == 0 || checksum.len() != 64 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Invalid(
+                "expected a nonzero source migration and full expansion checksum",
+            ));
+        }
+        let mut copy = self.clone();
+        copy.expansion = Some((from, checksum.to_owned()));
+        Ok(copy)
+    }
+
+    pub(super) fn expanded_history(&self, from: usize, checksum: &str) -> Result<History> {
+        let history = self.history()?;
+        if from == 0
+            || from >= history.entries.len()
+            || history.entries.last().is_none_or(|e| e.1 != checksum)
+        {
+            return Err(Error::Schema(
+                "migration window or expansion checksum does not match local history".into(),
+            ));
+        }
+        let before = &history.entries[from - 1].0.after;
+        let mut source = self.schema()?;
+        source.align(before);
+        if &source != before {
+            return Err(Error::Schema(
+                "old declarations do not match the requested source migration".into(),
+            ));
+        }
+        for (step, _) in &history.entries[from..] {
+            if step.rollout_stage()? != RolloutStage::Expand {
+                return Err(Error::Schema(format!(
+                    "migration {} requires coordinated deployment. Stop old writers and use the current app",
+                    step.id
+                )));
+            }
+        }
+        // The engine still verifies the ledger and the full physical schema.
+        Ok(history)
+    }
+}

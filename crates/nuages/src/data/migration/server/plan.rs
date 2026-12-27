@@ -129,6 +129,20 @@ pub(super) enum Target {
 
 impl Plan {
     pub fn compile(history: History, dialect: Dialect) -> Result<Self> {
+        // Reject the entire history before executing even the first DDL.
+        // A non-unique or unconditional index cannot enforce the same rule.
+        if dialect == Dialect::MySql
+            && let Some(table) = history
+                .entries
+                .iter()
+                .flat_map(|(entry, _)| entry.after.models.values())
+                .find(|table| !table.conditional_unique.is_empty())
+        {
+            return Err(Error::Schema(format!(
+                "MySQL does not support conditional unique indexes on {} (unique_if)",
+                table.name
+            )));
+        }
         let mut tables = BTreeSet::from([HISTORY.to_owned()]);
         // Catalog inspection needs every historical name. Validation of
         // CREATE and ALTER requires only objects live at this point in time.
@@ -1320,10 +1334,17 @@ fn key_steps(
                 ));
                 continue;
             }
-            let name = after.key_name(if key.unique { "uq" } else { "ix" }, &key.columns);
+            let name = key.name(after);
             let quoted = ident(&name);
             let columns = column_list(&key.columns);
-            let sql = match (adding, key.unique) {
+            let sql = match (adding, key.table_unique()) {
+                (true, false) if key.predicate.is_some() => {
+                    after
+                        .index_sql()
+                        .find(|(n, _)| *n == name)
+                        .ok_or(Error::Internal)?
+                        .1
+                }
                 (true, true) => {
                     format!("ALTER TABLE {table} ADD CONSTRAINT {quoted} UNIQUE ({columns})")
                 }

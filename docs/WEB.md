@@ -141,6 +141,24 @@ const FIELD_MASKS: &'static [FieldMask<Self>] = &[
 
 JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없이 400을 반환한다. `ctx.input::<PlaceOrder>()?`는 파싱한 입력을 꺼내 앱의 요청 타입으로 변환한다. 타입 변환에 실패하면 422와 `invalid_input` 필드 오류를 반환한다. OpenAPI에 제공한 스키마만으로 앱의 업무 규칙을 검사하지는 않는다. [실제 요청 예시](../examples/shop/README.md)
 
+### 요청과 응답 타입으로 JSON 경로 선언하기
+
+`dto` 기능을 켜면 `Route::get_typed`는 핸들러의 반환 타입에서, `post_typed`·`patch_typed`·`put_replace_typed`는 입력과 반환 타입에서 검증 규칙과 OpenAPI를 만든다. 입력 타입에 `Deserialize`와 `schemars::JsonSchema`를, 출력 타입에 `Serialize`와 `schemars::JsonSchema`를 구현한다. 쓰기 핸들러는 변환이 끝난 객체를 두 번째 인자로 받는다. `ctx.input()`을 다시 호출할 필요가 없다.
+
+```rust
+Route::post_typed(
+    "shop.acknowledge",
+    "/api/organizations/{org}/spending/acknowledge/",
+    |ctx, selection: spending::Selection| async move {
+        spending::acknowledge(ctx.command().await?, ctx.path_key("org")?, selection).await
+    },
+)
+```
+
+[Shop의 지출 확인](../examples/shop/src/routes.rs)은 `Result<spending::Acknowledgement>`를 반환한다. 성공 상태는 200이다. 최초 생성과 중복 요청을 구별하는 POST에는 `Route::create_typed`를 사용한다. 앱이 `dto::Creation::Created(value)`를 반환하면 201, `Replayed(value)`를 반환하면 200이며 두 경우 모두 내부 값만 JSON으로 보낸다. 중복 판정은 앱이 맡는다.
+
+기존 인증·CSRF와 아래의 객체·오류 규칙을 그대로 적용한다. PATCH와 PUT은 `#[serde(deny_unknown_fields)]` 등으로 허용 필드를 닫고 전체 교체에는 모든 키를 요구한다. HTML과 같은 `Form`을 쓰거나 응답 헤더를 직접 붙일 때는 일반 경로에 `dto::request`나 `dto::response`를 조합할 수 있다. [방향별 필드와 응답 상태 검사](../crates/nuages/tests/storage/dto/typed.rs)
+
 ### 직접 작성한 JSON 경로의 계약
 입력에는 스키마를 반환하는 함수 또는 `Form`을 직접 전달할 수 있다. 다음 예시는 모델에서 가져온 제목을 정리하고 길이를 확인한다. 핸들러의 `ctx.input()`은 정리된 필드를 받는다. 이 경로는 내용을 미리 볼 뿐 저장하지 않는다.
 
@@ -333,6 +351,23 @@ pub fn app() -> App {
 진입 중 오류를 반환하면 뒤의 미들웨어와 핸들러를 호출하지 않는다. 응답이 결정되면 진입한 미들웨어의 `observe(&RequestInfo, status)`를 역순으로 실행한다. 관찰자는 응답이나 커밋 결과를 바꾸지 않는다. unwind 빌드에서 처리기 패닉은 같은 요청 ID의 500 응답으로 바뀐다. [404·405·오류와 호출 순서](../crates/nuages/tests/storage/http_contract/middleware.rs)
 
 본문을 받는 앱 경로에는 `.body_limit(bytes)`와 `.read_timeout(duration)`으로 더 작은 한도를 지정할 수 있다. 앱의 전역 한도와 경로별 한도 중 작은 값이 적용된다. SQL과 외부 I/O는 각각의 [기한](DATABASES.md#서비스의-기한과-결과-스트리밍)을 사용한다.
+
+#### 경로에서 선택한 요청 헤더
+
+`Route::header`로 선언한 공개 헤더만 `RequestInfo::header`와 `Context::header`에서 읽는다. 이름은 대소문자를 구분하지 않는다. 미선언·생략한 값과 미등록 경로에서는 `None`을 반환한다. `Accept-Language` 원문과 앱이 선택한 `language()`는 다를 수 있다.
+
+```rust
+Route::get("build", "/build/", build_schema, |ctx| async move {
+    ctx.json(build_info(ctx.header("X-Client-Version")))
+})
+.header(HeaderParam::text("X-Client-Version").required().max_len(24))
+.header("Accept-Language")
+.header("If-None-Match")
+```
+
+문자열 이름만 쓰면 선택 항목이다. 값은 인쇄 가능한 ASCII 한 줄이며 빈 값도 제출로 본다. 같은 이름의 여러 줄, 필수 헤더 누락, 길이 초과는 Host 확인 뒤 미들웨어 진입 전에 400으로 거절한다. 쉼표로 구분된 한 줄은 그대로 전달한다. OpenAPI에 헤더의 필수 여부와 길이를 표시한다. `If-None-Match`나 `Idempotency-Key`에 따른 동작과 교차 출처 전송 허용은 앱이 별도로 정한다.
+
+인증·쿠키·CSRF·Host·Origin·전송 제어 등 예약된 이름은 등록할 수 없다. 서명 웹훅은 기존 전용 헤더 선언을 쓴다. `RequestInfo`의 디버그 출력은 값을 숨긴다. 앱 고유의 비밀 헤더도 이 목록에 넣지 않고, 미들웨어에서는 인증 전 입력을 권한 근거로 쓰지 않는다. [헤더 선언과 요청 검사](../crates/nuages/tests/storage/http_contract/middleware/headers.rs)
 
 #### 요청 상태와 응답 헤더
 

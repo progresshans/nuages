@@ -30,6 +30,7 @@ and nuages help troubleshooting. Use nuages --version to inspect this CLI.";
 
 const RUN: &str = "\
 nuages run [--no-workers]
+nuages run --expanded-from N --through CHECKSUM
 
 Run the application's default Cargo binary from the directory with Cargo.toml.
 --no-workers disables automatic notification delivery, scheduling and task
@@ -65,6 +66,7 @@ nuages migrations <command> [options]
   constraints [--verify] Report model keys, references, checks and index support as JSON
   status                 Compare installed and recorded migrations
   plan                   Review pending database steps
+  rollout --from N       Inspect a recorded transition and its expansion window
   apply                  Apply the reviewed steps
   revert                 Undo a reversible migration
   baseline               Compare an existing database with migration 1
@@ -189,27 +191,28 @@ Use nuages manage verify --help after verifying address ownership.";
 
 const TESTING: &str = r#"Testing a generated application
 
-In an async Rust test, use a new temporary directory and a local SQLite
-database. The example uses the Board template, the sqlite feature and
-tempfile as a development dependency. For Notes use notes_app::app()
-and request /api/notes/.
+For a new Board project, run cargo add --dev tokio@1 --features macros,rt
+and save this in tests/reader.rs. Run cargo test --test reader.
+For Notes use notes_app::app() and /api/notes/.
 
-  let root = tempfile::tempdir()?;
-  let project = board_app::app().database(nuages::Database::sqlite()).project(root.path())?;
-  project.migrations().make()?;
-  project.migration_command("apply").await?;
-  let app = project.start().await?;
-  let user = app.test_user("reader").await?;
-  let mut client = user.login().await?;
-  let (reply, stats) = nuages::data::measure_queries(client.get("/api/articles/")).await;
-  reply?.expect_status(200);
-  println!("SQL statements = {}", stats.statements);
-  app.close().await;
+  #[cfg(feature = "sqlite")]
+  #[tokio::test]
+  async fn reader() -> nuages::Result<()> {
+      let app = board_app::app().test().await?;
+      let mut client = app.user("reader").await?;
+      let (reply, stats) = nuages::data::measure_queries(client.get("/api/articles/")).await;
+      reply?.expect_status(200);
+      println!("SQL statements = {}", stats.statements);
+      app.close().await
+  }
 
-test_user creates a real username account and grants no staff permissions.
-The client uses the app router without opening a port. For email or MFA
-use app.client() and the application's normal sign-in steps. Keep the
-temporary directory alive until the app closes."#;
+Each TestApp builds the current schema in a temporary SQLite project.
+It never opens the configured database or starts a listener. Use app.client()
+for a guest, app.test_user("reader") for explicit setup before login and
+app.staff::<M>(name, grants) for a model with staff permissions enabled.
+Use normal sign-in for email and MFA. Use in-memory account mail and local
+storage. Isolate external services called by your own handlers separately.
+For migration history and restart tests, use an explicit test Project."#;
 
 const TROUBLESHOOTING: &str = "\
 Troubleshooting
@@ -233,6 +236,9 @@ fn migrations(action: &str) -> Option<&'static str> {
         "make" => MAKE,
         "check" => {
             "nuages migrations check\n\nCompare current declarations with the migration files without opening a database."
+        }
+        "rollout" => {
+            "nuages migrations rollout --from N\n\nCompare a checked local history prefix to this app. No database is opened. Verify the source against migrations status. Only nullable scalar additions can enable run --expanded-from N --through CHECKSUM on a previous binary supplied with the complete newer migration files. This disables automatic workers and still requires the installed tip to match."
         }
         "constraints" => {
             "nuages migrations constraints [--verify]\n\nShow the model constraint plan for the configured database as JSON. Add --verify to inspect the existing database and require current, matching migrations without applying changes."

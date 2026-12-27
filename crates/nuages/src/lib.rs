@@ -54,24 +54,26 @@ mod resource;
 mod route;
 mod service;
 mod spec;
-pub use route::{QueryParam, Route};
+pub use route::{HeaderParam, QueryParam, Route};
 #[cfg(feature = "images")]
 pub use service::StagedImage;
-pub use service::{Command, Retry};
+pub use service::{Command, Retry, Retry as TransactionRetry};
+pub use tasks::Retry as TaskRetry;
 mod web;
 
+#[cfg(feature = "sqlite")]
+pub use app::TestApp;
 pub use app::{App, Application, Check, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;
 pub use resource::{
     Action, Admin, FieldAccess, FieldMask, FieldOptions, ListView, Objects, Permission, Policy,
-    Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
+    ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
 };
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
 pub mod prelude {
-    pub use crate::ChildWrites;
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::OnConflict;
     pub use crate::data::{
@@ -93,11 +95,12 @@ pub mod prelude {
         ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess, User,
         UtcDateTime,
     };
-    pub use crate::{AppModule, Check};
+    pub use crate::{AppModule, Check, HeaderParam};
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
+    pub use crate::{ChildWrites, TaskRetry, TransactionRetry};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
         Schema, Values, WriteView,

@@ -6,7 +6,7 @@ mod baseline;
 pub(crate) mod catalog;
 mod checks;
 mod constraints;
-pub use constraints::{ConstraintPlan, ForeignConstraint, ModelConstraints};
+pub use constraints::{ConditionalUnique, ConstraintPlan, ForeignConstraint, ModelConstraints};
 mod data_step;
 mod defaults;
 mod historical;
@@ -19,6 +19,7 @@ mod merge;
 mod modules;
 mod preflight;
 mod removal;
+mod rollout;
 mod schema;
 mod squash;
 mod target;
@@ -29,6 +30,7 @@ pub use backfill::{
 };
 pub use checks::{CheckExpr, CheckOp, CheckValue};
 pub use preflight::{ColumnChange, MigrationChange, MigrationPreview};
+pub use rollout::{Rollout, RolloutStage, RolloutStep};
 pub use upgrade::Upgrade;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;
@@ -154,6 +156,7 @@ pub struct Migrations {
     programs: Vec<DataMigration>,
     target: Option<usize>,
     prefer_squash: bool,
+    expansion: Option<(usize, String)>,
 }
 
 impl Migrations {
@@ -165,6 +168,7 @@ impl Migrations {
             programs: Vec::new(),
             target: None,
             prefer_squash: false,
+            expansion: None,
         }
     }
 
@@ -240,7 +244,11 @@ impl Migrations {
                 1 => {
                     entry.operations.is_empty()
                         && entry.after.modules.values().all(|m| m.legacy().is_some())
-                        && entry.after.models.values().all(|t| t.checks.is_empty())
+                        && entry
+                            .after
+                            .models
+                            .values()
+                            .all(|t| t.checks.is_empty() && t.conditional_unique.is_empty())
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
                 2 | 4 | 5 => entry.statements.is_empty() && entry.operations == operations,
@@ -307,6 +315,9 @@ impl Migrations {
     }
 
     fn ready(&self) -> Result<History> {
+        if let Some((from, checksum)) = &self.expansion {
+            return self.expanded_history(*from, checksum);
+        }
         let (history, _, steps) = self.pending()?;
         if !steps.is_empty() {
             return Err(preflight::unrecorded(&history, &steps));

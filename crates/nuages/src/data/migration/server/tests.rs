@@ -251,7 +251,8 @@ async fn focused(database: Database, group: &str) -> Result<()> {
         }
         "keys" => {
             let indexed = key_tests::exercise(&pool, &migrations).await?;
-            key_tests::uuid::exercise(&pool, &indexed).await?;
+            let latest = key_tests::uuid::exercise(&pool, &indexed).await?;
+            key_tests::conditional::exercise(&pool, &latest).await?;
         }
         "foreign" => {
             let current = foreign_tests::exercise(&pool, &migrations).await?;

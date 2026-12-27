@@ -31,6 +31,11 @@ impl Default for FileStorage {
 }
 
 impl FileStorage {
+    #[cfg(all(feature = "sqlite", feature = "s3"))]
+    pub(crate) fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
     pub fn local() -> Self {
         Self::default()
     }

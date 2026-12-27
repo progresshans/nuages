@@ -19,8 +19,14 @@ pub struct Retry {
 }
 
 impl Retry {
-    /// Maximum number of additional attempts, with no delay by default.
+    /// Compatibility spelling of [Self::max_retries].
     pub fn new(retries: u32) -> Self {
+        Self::max_retries(retries)
+    }
+
+    /// Additional attempts after the initial transaction. Zero still runs
+    /// the operation once. Never retry an unknown commit outcome.
+    pub fn max_retries(retries: u32) -> Self {
         Self {
             retries,
             delay: Duration::ZERO,

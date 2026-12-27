@@ -292,6 +292,19 @@ nuages manage rights owner --manager off
 - 그룹 테이블과 권한 변경 시의 세션 무효화를 재사용한다. `@nuages/staff/`로 시작하는 그룹은 계정별 전용 이름이다. 다른 계정에 공유된 기존 그룹이나 소유자 없는 기존 권한을 개인 권한으로 가져오지 않는다. 이 접두사를 직접 사용한 앱은 전환 전에 이름과 소속을 확인한다. 개인 권한을 실제로 바꾸면 대상 직원은 다시 로그인한다. 그룹 소속이나 다른 모델의 직접 권한에는 영향이 없다.
 - 위임한 웹 변경은 운영자·요청·대상·바뀐 권한 이름을 같은 트랜잭션에서 감사한다. 운영자가 `Application::audit("@staff/permissions", target_id)`로 확인한다. 기존 계정 변경 이력도 유지한다. [실제 세션·그룹·권한 회수 시나리오](../crates/nuages/tests/storage/permissions.rs)
 
+### 공용 모델에 호스트의 직원 정책 적용하기
+
+외부 모델에 `impl Policy<Newsroom> for Article`을 두고 기본 CRUD 권한을 선택했다면 마운트한 `Resource::<Article, Newsroom>`과 같은 두 타입을 지정한다. [Board 호스트 시나리오](../examples/board/tests/flows/reuse.rs)는 다른 정책을 잘못 지정한 경우, 조회 전용, 추가 부여와 직접 권한 회수를 함께 확인한다.
+
+```rust
+let staff = app.test_staff_for::<Article, Newsroom>("reporter", &[Permission::View]).await?;
+app.auth()?.set_model_permissions_for::<Article, Newsroom>(
+    staff.id(), &[Permission::View, Permission::Add],
+).await?;
+```
+
+기본 정책은 이전처럼 `test_staff::<Article>`와 `set_model_permissions::<Article>`로 지정한다. 직접 부여할 때도 실행 앱에 해당 모델과 정책이 함께 등록되어 있어야 한다. 등록되지 않은 타입으로 미리 권한을 부여하던 앱은 해당 모델을 마운트한 뒤 설정한다. 권한을 실제로 변경하면 기존 로그인은 갱신해야 한다. 정책 타입은 권한 이름이나 DB의 그룹 이름을 바꾸지 않는다.
+
 ## 게시판 권한과 감사
 
 [Board 정책](../examples/board/src/articles.rs)은 직원 자격과 `board.publish` 권한을 구분한다. `cargo run -- manage staff <user> board.publish`는 기존 사용자에게 직원 자격과 `editors` 소속을 부여하고 **그룹 전체**에 게시 권한을 준다. 세 변경은 한 트랜잭션으로 처리한다.

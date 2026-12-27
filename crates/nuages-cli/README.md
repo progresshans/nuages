@@ -64,7 +64,7 @@ macOS와 Linux에서 `nuages dev`를 사용하면 앱을 수정할 때 빌드하
 
 `nuages run --no-workers`는 해당 HTTP 서버에서 자동 로컬 알림 전달, 예약과 DB 작업 처리를 끈다. 요청에 의한 변경과 외부 전송은 가능하므로 복원 연습에서는 외부 연결도 별도로 격리한다. [작업자 분리와 정상 종료](../../docs/RUNTIME.md#자동-작업자-없이-http-실행하기)
 
-- `nuages help testing`은 임시 DB와 테스트 계정, 요청의 SQL 횟수를 확인하는 방법을 보여 준다.
+- `nuages help testing`은 생성한 앱의 `tests/reader.rs`에 넣을 예제를 보여 준다. 기본 `sqlite` 기능에서 `board_app::app().test().await?`를 호출하면 독립된 임시 DB에 현재 모델을 설치한다. [테스트 계정과 브라우저 준비](../../docs/API.md#테스트-계정과-브라우저-준비)에서 직원 권한·메일·정리 범위를 확인한다.
 - `nuages migrations make --help`는 계정이나 DB 연결 없이 `--fill`과 이력 생성 방법을 보여 준다. `--dry-run`은 이력을 쓰지 않는다.
 - `nuages help troubleshooting`은 빌드·등록·이전 오류를 구분한다. `nuages check`가 중복 등록을 보고하면 표시된 두 파일명과 줄 번호를 함께 살핀다. 이 위치는 외부 API 응답에 포함하지 않는다.
 

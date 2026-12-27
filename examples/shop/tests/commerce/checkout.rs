@@ -1,7 +1,7 @@
 use image::{ColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
-use nuages::{Client, TestResponse, prelude::*};
+use nuages::{Client, TestResponse, dto, prelude::*};
 use serde_json::{Value, json};
-use shop_app::{catalog, models::*, orders};
+use shop_app::{catalog, models::*, orders, spending};
 
 use super::{Fixture, ORIGIN, product};
 
@@ -88,8 +88,20 @@ async fn contracts(buyer: &mut Client) -> Result<()> {
         request["product_id"]["pattern"]
     );
     assert_eq!(receipt["properties"]["total_minor"]["type"], "string");
-    let ids = &paths["/api/organizations/{org}/spending/acknowledge/"]["post"]["requestBody"]["content"]
-        ["application/json"]["schema"]["properties"]["order_ids"];
+    let report = &paths["/api/organizations/{org}/spending/"]["get"];
+    assert_eq!(
+        report["responses"]["200"]["content"]["application/json"]["schema"],
+        dto::response::<spending::Report>()
+    );
+    let acknowledge = &paths["/api/organizations/{org}/spending/acknowledge/"]["post"];
+    let selection = &acknowledge["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(selection, &dto::request::<spending::Selection>());
+    assert_eq!(
+        acknowledge["responses"]["200"]["content"]["application/json"]["schema"],
+        dto::response::<spending::Acknowledgement>()
+    );
+    assert!(acknowledge["responses"].get("201").is_none());
+    let ids = &selection["properties"]["order_ids"];
     assert_eq!(ids["minItems"], 1);
     assert_eq!(ids["maxItems"], 20);
     assert_eq!(

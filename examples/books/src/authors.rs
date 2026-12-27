@@ -114,7 +114,7 @@ async fn attach(mut ctx: Context) -> Result<Response> {
     let code = AuthorCode(input.remove("code").ok_or(Error::Invalid("code"))?);
     let name = input.remove("name").ok_or(Error::Invalid("name"))?;
     let (entry, created) = ctx
-        .retry_command(Retry::new(2), async move |cmd| {
+        .retry_command(TransactionRetry::max_retries(2), async move |cmd| {
             manage(cmd, book).await?;
             let (author, new_author) = cmd
                 .get_or_create(

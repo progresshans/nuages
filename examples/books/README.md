@@ -16,6 +16,19 @@ cargo run --locked -p books --example legacy_codes -- 1
 
 서버 DB는 `--example` 앞에 `--features postgres` 또는 `--features mysql`을 추가한다. `has_next`가 참이면 마지막 인수를 다음 페이지 번호로 바꾼다. 이 도구에는 HTTP 권한 판정이 없으므로 사용자용 API에 바로 연결하지 않는다. [부분 매핑의 검증 범위](../../docs/EXISTING_DATABASES.md#외부-테이블의-일부-열만-읽기)
 
+### PostgreSQL과 MySQL의 원래 타입으로 도서 조회하기
+
+별도 서점이 관리하는 `legacy_native_editions` 테이블을 읽을 때는 [네이티브 조회 예제](examples/native_editions.rs)를 사용한다. 기존 서점에서 부여받은 읽기 전용 계정으로 `DATABASE_URL`을 설정한다. 이 예제는 해당 테이블을 새로 만들거나 책을 자동으로 가져오지 않는다.
+
+`code`에는 일반 인덱스가 있고, `amount`는 정밀도 18·소수점 이하 4자리의 금액이다. `received_at`은 시점이 확정된 열이고, 시간대 정보가 없는 `returned_at`은 UTC로 저장한다고 확인한 경우다. 테이블과 값의 의미가 다르면 [열별 선언](../../docs/EXISTING_DATABASES.md#열별-선언과-경계)을 검토해 모델을 먼저 맞춘다.
+
+```sh
+cargo run --locked -p books --no-default-features --features postgres --example native_editions -- 15.5000 1
+cargo run --locked -p books --no-default-features --features postgres --example native_editions -- 15.5000 1 --explain
+```
+
+MySQL에서는 `postgres`를 `mysql`로 바꾼다. 첫 명령은 사용 중인 도서 중 금액이 15.5000 이상인 도서를 코드 순서로 20건씩 읽는다. JSON 본문 전체는 출력하지 않고 값이 있는지, SQL NULL인지, JSON null인지 구별한다. 두 번째 명령은 같은 조건과 페이지의 계획을 확인한다.
+
 ## 1. 모델과 화면 연결하기
 
 Nuages 0.1.0-dev의 기본 [Board 앱](../board)과 로컬 SQLite를 사용한다. Rust와 Cargo를 설치하고 새 터미널에서 저장소 또는 [소스 묶음](../../docs/PACKAGING.md)의 루트로 이동한다. 아래는 macOS·Linux 기준이다. 이 터미널에서 외부 DB와 출처 설정을 해제하고 현재 소스의 CLI를 준비한다. 같은 CLI가 이미 설치돼 있다면 설치 명령은 생략한다.
@@ -418,6 +431,22 @@ console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
 - 소유자가 책을 비공개로 전환하더라도 기존 대출자는 보관한 영수증으로 반납할 수 있다. 대출 이력이 있는 도서의 삭제는 제한된다. 대출·반납 및 저자 연결 변경은 감사 기록과 같은 트랜잭션에 담는다.
 
 [독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환, 압축 설치와 현재 모델의 직접 설치를 비교한다.
+
+## 선택형 수령 예약
+
+SQLite와 PostgreSQL에서 [수령 예약 예제](examples/conditional_holds.rs)를 실행하면 [수령 예약](src/holds.rs)만 추가한 서재를 사용할 수 있다. 기존 앱과 분리한 실습용 사본에서 실행한다. 아래 명령은 저장소 루트를 기준으로 하며 SQLite를 사용한다. PostgreSQL은 별도 실습용 DB의 `DATABASE_URL`과 `--features postgres`를 지정한다.
+
+```sh
+cargo run --locked -p books --example conditional_holds -- migrations make
+cargo run --locked -p books --example conditional_holds -- migrations plan
+cargo run --locked -p books --example conditional_holds -- migrations apply
+cargo run --locked -p books --example conditional_holds -- migrations constraints --verify
+cargo run --locked -p books --example conditional_holds -- run
+```
+
+- 로그인한 사용자가 공개 도서에 `POST /api/books/{id}/holds/`로 빈 JSON 객체를 보내면 수령 예약 영수증을 받는다. 동시에 같은 책을 예약하면 한 건만 생성되고 다른 요청은 409다.
+- 신청자가 `POST /api/books/{id}/holds/{hold}/cancel/`에 빈 객체를 보내면 해당 예약만 취소한다. 다음 신청자에게 같은 책을 배정해도 이전 영수증을 다시 취소해서 새 예약을 바꿀 수 없다. 다른 독자의 영수증은 조회하지 않는다.
+- [조건부 고유 키](../../docs/DATABASES.md#조건에-맞는-행의-고유-키)는 취소되지 않은 예약만 제한한다. 수령 예약과 대출은 서로 다른 기록이다. 기본 `books_app::app()`에는 예약 모듈이 없으며 MySQL을 포함한 세 엔진의 기존 대출 방식을 유지한다. MySQL에서 예약 모듈을 설치하려 하면 적용 전에 실패한다.
 
 ## 적용 전후의 키와 참조 확인
 
