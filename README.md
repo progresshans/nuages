@@ -12,9 +12,9 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p28-반복-입력과-자식-저장) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p29-관리자-화면과-권한) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p28-반복-입력과-자식-저장) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p29-관리자-화면과-권한) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
 
 **폼과 API** · [여러 행 입력](docs/MODELS.md#여러-행을-받는-formset) · [부모·자식 편집](docs/WEB.md#일반-폼과-api의-자식-저장) · [모델의 입력 규칙 재사용](docs/MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기) · [요청과 응답 구조체](docs/API.md#p27-폼과-api-선언-선택하기) · [오류 위치와 OpenAPI](docs/WEB.md#p27-입력-오류와-스키마-참조) · [P27~P34 개발 계획](docs/ROADMAP.md#p27부터-p34까지-풀스택-개발)
 
