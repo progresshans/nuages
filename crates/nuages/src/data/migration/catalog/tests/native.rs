@@ -186,6 +186,7 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
     let last = mapped.page(&Edition::query(), 2, 2).await?;
     assert!(!last.has_next);
     let three = &last.items[0];
+    assert_eq!(three.reading_time, "00:00:00.000001".parse::<LocalTime>()?);
     assert_eq!(three.amount.scaled(), 999_999_999_999_999_999);
     assert!(three.payload.as_ref().unwrap().as_value().is_null());
     let matching = Edition::filter(|e| e.active)

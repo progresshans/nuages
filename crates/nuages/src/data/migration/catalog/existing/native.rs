@@ -304,7 +304,12 @@ impl Adapter {
             }
             (Postgres, Json) => format!("CAST({value} AS TEXT)"),
             (MySql, Flag) => format!("CAST({value} AS SIGNED)"),
-            (MySql, Time) => format!("CAST(TIME_TO_SEC({value}) * 1000000 AS SIGNED)"),
+            // MySQL 8.4 TIME_TO_SEC drops the fractional part. A fixed
+            // anchor preserves microseconds and the sign of negative times,
+            // which the ordinary LocalTime decoder rejects as out of range.
+            (MySql, Time) => format!(
+                "CAST(TIMESTAMPDIFF(MICROSECOND, TIMESTAMP '2000-01-01 00:00:00', ADDTIME(TIMESTAMP '2000-01-01 00:00:00', {value})) AS SIGNED)"
+            ),
             (MySql, Date) => mysql_temporal(value, false),
             (MySql, Instant | NaiveUtc) => mysql_temporal(value, true),
             (MySql, Json) => format!("CAST({value} AS CHAR CHARACTER SET utf8mb4)"),
