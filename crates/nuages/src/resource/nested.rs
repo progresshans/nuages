@@ -109,12 +109,12 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
             let key = M::field("id")?;
             let id = M::Id::from_object_id(id)?;
             let query = self.target_query(actor)?;
-            let Some(_) = M::ROW_ACCESS else {
+            if !super::mask::affects::<M, Site>(key) {
                 return query
                     .filter(Column::<M, M::Id>::__new(key).eq(id))
                     .exists(conn)
                     .await;
-            };
+            }
             match query.get(conn, id).await {
                 Ok(row) => Ok(Self::access(actor, Some(&row)).permits(key)),
                 Err(Error::NotFound) => Ok(false),
@@ -317,6 +317,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn description(&self) -> Fields {
         Fields {
             model: M::FIELDS,
+            text_rule: M::text_rule,
             rules: self.rules.clone(),
             projection: self.projection,
             children: Arc::new(self.inlines(false).map(|group| group.contract()).collect()),

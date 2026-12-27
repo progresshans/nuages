@@ -2,18 +2,19 @@
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod criteria;
 
-use nuages::prelude::*;
-use serde_json::json;
+use nuages::{data::measure_queries, prelude::*};
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Model)]
 #[model(name = "catalog.Offer", table = "list_offer")]
-#[schema(fields(id, title, enabled, note))]
+#[schema(fields(id, title, enabled, note, memo))]
 struct Offer {
     id: Key<Self>,
     title: String,
     enabled: bool,
     note: String,
+    memo: String,
     published: bool,
     archived: bool,
 }
@@ -28,6 +29,36 @@ impl Policy for Offer {
         fields.hide(Self::NOTE);
         fields
     }
+
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[Self::MEMO.hide_if(hide_memo)];
+}
+
+// The API-only reopen uses the same table, scope and column rule expressed
+// as an unrestricted mask. It cannot give the planner a narrower guarantee.
+pub(super) enum Masks {
+    Columns,
+    Full,
+}
+struct Full;
+impl Policy<Full> for Offer {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        <Self as Policy>::scope(actor)
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        <Self as Policy>::fields(actor)
+    }
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, actor, access| {
+        if hide_memo(row, actor) {
+            access.hide(Self::MEMO);
+        }
+    });
+}
+
+static CHECKS: AtomicU64 = AtomicU64::new(0);
+
+fn hide_memo(row: &Offer, _: Option<&Actor>) -> bool {
+    CHECKS.fetch_add(1, Relaxed);
+    row.id.get() % 8 == 0
 }
 
 static RETURNED: AtomicU64 = AtomicU64::new(0);
@@ -36,12 +67,22 @@ pub(super) fn observe(rows: u64) {
     RETURNED.fetch_add(rows, Relaxed);
 }
 
-pub(super) fn register(app: App, published: bool) -> App {
+pub(super) fn register(app: App, published: bool, masks: Masks) -> App {
     if !published {
         return app.model::<Offer>();
     }
+    match masks {
+        Masks::Columns => mount::<()>(app),
+        Masks::Full => mount::<Full>(app),
+    }
+}
+
+fn mount<Site: 'static>(app: App) -> App
+where
+    Offer: Policy<Site>,
+{
     app.mount(
-        Resource::<Offer>::new()
+        Resource::<Offer, Site>::new()
             .name("catalog.offers")
             .api("/offers/")
             .read_only()
@@ -50,6 +91,20 @@ pub(super) fn register(app: App, published: bool) -> App {
             .page_size(20)
             .search(Offer::TITLE)
             .filter_by(Offer::ENABLED),
+    )
+    .mount(
+        Resource::<Offer, Site>::new()
+            .name("catalog.preview")
+            .api("/offer-preview/")
+            .read_only()
+            .narrow(|_| Offer::ARCHIVED.eq(false))
+            .narrow(|_| Offer::TITLE.lt("prod-0008".into()))
+            .order_by(Offer::TITLE.asc())
+            .page_size(5)
+            .search(Offer::TITLE)
+            .search(Offer::MEMO)
+            .sortable(Offer::MEMO)
+            .filter_by(Offer::MEMO),
     )
 }
 
@@ -63,26 +118,49 @@ pub(super) async fn seed(app: &Application) -> Result<()> {
             Offer::PUBLISHED.set(index != 0),
             Offer::ARCHIVED.set(index == 1),
             Offer::NOTE.set("internal".into()),
+            Offer::MEMO.set("review".into()),
         ]
     });
     tx.insert_many(entries.collect()).await?;
     tx.commit().await
 }
 
-pub(super) async fn exercise(app: &Application) -> Result<()> {
+async fn title_search(app: &Application, rows: u64, calls: u64) -> Result<Value> {
+    let mut client = app.client();
+    CHECKS.store(0, Relaxed);
+    RETURNED.store(0, Relaxed);
+    let (reply, stats) = measure_queries(client.get("/offers/?q=prod&page=200")).await;
+    let page = reply?.expect_status(200).json()?;
+    assert_eq!((stats.statements, stats.rows_returned), (1, rows));
+    assert_eq!(RETURNED.swap(0, Relaxed), rows);
+    assert_eq!(CHECKS.swap(0, Relaxed), calls);
+    Ok(page)
+}
+
+pub(super) async fn compare_full_mask(app: &Application, expected: Value) -> Result<()> {
+    assert_eq!(title_search(app, 4001, 4001).await?, expected);
+    Ok(())
+}
+
+pub(super) async fn exercise(app: &Application) -> Result<Value> {
     let mut client = app.client();
     let mut tx = app.snapshot().await?;
     let name = "catalog.offers";
     let filter = || Offer::ENABLED.eq(true);
     RETURNED.store(0, Relaxed);
+    CHECKS.store(0, Relaxed);
     let mut offers = tx.resource::<Offer>(name)?.filter(filter());
     assert_eq!(offers.count().await?, 4800);
     assert_eq!(RETURNED.swap(0, Relaxed), 1);
+    assert!(offers.exists().await?);
+    assert_eq!(RETURNED.swap(0, Relaxed), 1);
+    assert_eq!(CHECKS.load(Relaxed), 0);
     let via_report = offers.page(200).await?;
     assert_eq!(via_report.page, 200);
     assert_eq!(via_report.previous_number(), Some(199));
     assert_eq!(via_report.next_number(), Some(201));
     assert_eq!(RETURNED.swap(0, Relaxed), 21);
+    assert_eq!(CHECKS.load(Relaxed), 20);
     assert!(matches!(
         tx.resource::<Offer>(name)?
             .filter(Offer::NOTE.eq("internal".into()))
@@ -103,11 +181,17 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     assert!(via_report.items[0].get("note").is_none());
     assert!(via_report.has_next);
     let via_report = via_report.into_json();
-    for query in ["q=prod", "enabled=true", "q=prod&enabled=true"] {
+    for item in via_report["items"].as_array().unwrap() {
+        let id: i64 = item["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(item.get("memo").is_none(), id % 8 == 0);
+    }
+    assert_eq!(title_search(app, 21, 20).await?, via_report);
+    for query in ["enabled=true", "q=prod&enabled=true"] {
         let url = format!("/offers/?page=200&{query}");
         let page = client.get(&url).await?.expect_status(200).json()?;
         assert_eq!(page, via_report);
         assert_eq!(RETURNED.swap(0, Relaxed), 21);
+        assert_eq!(CHECKS.swap(0, Relaxed), 20);
     }
     let last = client
         .get("/offers/?q=prod&page=240")
@@ -124,5 +208,89 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         .json()?;
     assert_eq!(empty, json!({"items":[], "has_next":false,"page":241}));
     assert_eq!(RETURNED.load(Relaxed), 0);
-    Ok(())
+    affected_columns(app).await?;
+    Ok(via_report)
+}
+
+async fn affected_columns(app: &Application) -> Result<()> {
+    // The sixth offer's memo is hidden. A title match still qualifies it,
+    // but a match on the memo alone must not provide a next-page hint.
+    let mut client = app.client();
+    let base = "/offer-preview/";
+    let first = client.get(base).await?.expect_status(200).json()?;
+    assert_eq!(first["has_next"], true);
+    for query in ["q=review", "memo=review", "sort=memo"] {
+        let page = client
+            .get(&format!("{base}?{query}"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(page["items"], first["items"]);
+        assert_eq!(page["has_next"], false);
+    }
+    let mixed = client
+        .get("/offer-preview/?q=prod&page=2")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let row = &mixed["items"][0];
+    assert_eq!(row["title"], "prod-0007");
+    assert!(row.get("memo").is_none());
+    let id = row["id"].as_str().unwrap().parse()?;
+
+    let mut tx = app.snapshot().await?;
+    let mut preview = tx.resource::<Offer>("catalog.preview")?;
+    let mut last = preview.refine(Offer::TITLE.eq("prod-0007".into()));
+    assert_eq!(last.get(id).await?, *row);
+    assert_eq!(last.first().await?.as_ref(), Some(row));
+    assert_eq!(
+        last.project_page(Offer::TITLE, 1).await?.items,
+        ["prod-0007"]
+    );
+    assert_eq!(last.aggregate(Offer::ID.count()).await?, 1);
+    let restricted = || Offer::MEMO.eq("review".into());
+    {
+        let mut hidden = last.refine(restricted());
+        assert!(matches!(hidden.get(id).await, Err(Error::NotFound)));
+        assert_eq!(hidden.count().await?, 0);
+        assert!(!hidden.exists().await?);
+        assert!(hidden.first().await?.is_none());
+    }
+    let ((), stats) = measure_queries(async {
+        let mut hidden = last.refine(restricted());
+        assert!(matches!(
+            hidden.project_page(Offer::TITLE, 1).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            hidden.aggregate(Offer::ID.count()).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            last.project_page(Offer::MEMO, 1).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            last.grouped(Offer::MEMO, Offer::ID.count()).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            last.aggregate(Offer::MEMO.count()).await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            last.aggregate(Offer::ID.count().filter(Offer::MEMO.eq("review".into())))
+                .await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            last.order_by(Offer::MEMO.asc())
+                .aggregate(Offer::ID.count())
+                .await,
+            Err(Error::Invalid(_))
+        ));
+    })
+    .await;
+    assert_eq!(stats.statements, 0);
+    tx.commit().await
 }

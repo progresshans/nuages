@@ -18,14 +18,17 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
     // Returning NULL or silently dropping the record would change the
     // result. The projected JSON paths retain their dynamic behavior.
     fn check_fields(&self, aggregate: bool) -> Result<impl Fn(&'static Field) -> Result<()> + '_> {
-        if M::ROW_ACCESS.is_some() {
-            return Err(Error::Invalid(
-                "typed resource reads require row-independent field access",
-            ));
+        let dynamic =
+            || Error::Invalid("typed resource reads require row-independent field access");
+        if M::ROW_ACCESS.is_some() || self.inputs.row_rule::<M, Site>().is_some() {
+            return Err(dynamic());
         }
         let access = M::fields(self.actor);
         Ok(move |field| {
             Self::require_scalar(self.resource, &access, self.columns.as_deref(), field)?;
+            if crate::resource::mask::affects::<M, Site>(field) {
+                return Err(dynamic());
+            }
             if aggregate && access.no_aggregate.contains(field.name) {
                 return Err(Error::Forbidden);
             }
@@ -104,7 +107,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
 
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     /// A page of visible scalar columns in the current order. Typed
-    /// reads require a policy without per-record field masks.
+    /// reads require row-independent access to all participating columns.
     pub async fn project_page<S: Columns<M>>(
         &mut self,
         columns: S,
@@ -115,7 +118,8 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     }
 
     /// Visit only the selected local columns, in order, on this transaction.
-    /// The visitor runs with the connection held. Row masks are not supported.
+    /// The visitor runs with the connection held. Masked inputs and outputs
+    /// cannot be streamed as plain scalar values.
     pub async fn stream<S: Columns<M>, F: Future<Output = Result<()>>>(
         &mut self,
         columns: S,
@@ -127,7 +131,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
 
     /// Reduce this selection without paging. Every metric input, including
     /// conditional expressions, must be visible and allowed for aggregation.
-    /// Per-record masks cannot be represented by this SQL reduction.
+    /// Per-record masks on any participating field block this SQL reduction.
     pub async fn aggregate<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
         let (db, selected) = self.prepare().await?;
         selected.aggregate(db, measures).await

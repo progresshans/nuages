@@ -60,12 +60,10 @@ impl Policy for Speaker {
         }
         fields
     }
-    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
-        if row.name == "Anonymous" {
-            fields.hide(Self::NAME);
-            fields.hide(Self::ID);
-        }
-    });
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+        Self::NAME.hide_if(|row, _| row.name == "Anonymous"),
+        Self::ID.hide_if(|row, _| row.name == "Anonymous"),
+    ];
 }
 
 #[derive(Model)]
@@ -124,6 +122,8 @@ impl Policy for Note {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
+    const FIELD_MASKS: &'static [FieldMask<Self>] =
+        &[Self::AUTHOR.hide_if(|row, actor| actor.is_none() && row.body == "two")];
 }
 
 schema!(PublicKey for Speaker, fields(id,name), read_only);
@@ -459,6 +459,9 @@ async fn previews(app: &Application, data: &Directory) -> Result<()> {
     assert_eq!(first.items[0]["author"]["username"], "curator");
     assert_eq!(first.items[0]["talk"]["title"], "Opening");
     assert_eq!(pages[&data.second].items[0]["body"], "two");
+    // Neither the ordering key nor the reference can be hidden. SQL may
+    // limit by parent, but must still apply the child's output mask.
+    assert!(pages[&data.second].items[0].get("author").is_none());
     assert!(!pages[&data.second].has_next);
     assert!(pages[&missing].items.is_empty() && !pages[&missing].has_next);
     let speakers = [data.speaker];

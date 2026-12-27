@@ -1,0 +1,96 @@
+//! A model text codec is local to the running app, unlike the physical
+//! constraints retained in migration history.
+use super::{Error, FieldError, Result, Row, Scalar, Store};
+
+type Check<T> = std::result::Result<T, &'static str>;
+
+#[derive(Clone, Copy)]
+pub struct TextRule {
+    pub(crate) raw_max_len: Option<usize>,
+    pub(crate) trim: bool,
+    pub(crate) normalize: Option<fn(&str) -> String>,
+    pub(crate) validate: Option<fn(&str) -> Check<()>>,
+}
+
+impl TextRule {
+    pub const fn new(
+        raw_max_len: Option<usize>,
+        trim: bool,
+        normalize: Option<fn(&str) -> String>,
+        validate: Option<fn(&str) -> Check<()>>,
+    ) -> Self {
+        Self {
+            raw_max_len,
+            trim,
+            normalize,
+            validate,
+        }
+    }
+
+    fn raw(self, text: &str) -> Check<()> {
+        if text.contains('\0') {
+            return Err("invalid_value");
+        }
+        if self.raw_max_len.is_some_and(|n| text.chars().count() > n) {
+            return Err("raw_too_long");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_raw(self, name: &str, text: &str) -> std::result::Result<(), FieldError> {
+        self.raw(text).map_err(|code| {
+            let err = FieldError::new(name, code);
+            if code == "raw_too_long" {
+                err.with_params(serde_json::json!({"max":self.raw_max_len}))
+            } else {
+                err
+            }
+        })
+    }
+
+    pub(crate) fn canonical(self, text: &str) -> Check<()> {
+        if text.contains('\0') {
+            return Err("invalid_value");
+        }
+        if let Some(validate) = self.validate {
+            validate(text)?;
+        }
+        Ok(())
+    }
+
+    /// Reading is not a data migration. In particular a previously distinct
+    /// unique key must never be silently replaced with another spelling.
+    pub(crate) fn accepts_stored(self, text: &str) -> bool {
+        (!self.trim || text.trim() == text)
+            && self.normalize.is_none_or(|f| f(text) == text)
+            && self.canonical(text).is_ok()
+    }
+
+    pub fn read(self, row: &Row, column: &str) -> Result<String> {
+        let text = String::read(row, column)?;
+        if self.accepts_stored(&text) {
+            Ok(text)
+        } else {
+            Err(Error::Storage)
+        }
+    }
+
+    pub(crate) fn prepare(self, mut text: String) -> Check<String> {
+        self.raw(&text)?;
+        let trimmed = if self.trim { text.trim() } else { &text };
+        if let Some(normalize) = self.normalize {
+            text = normalize(trimmed);
+        } else if trimmed.len() != text.len() {
+            text = trimmed.to_owned();
+        }
+        self.canonical(&text)?;
+        Ok(text)
+    }
+
+    pub fn scalar(self, text: String) -> Scalar {
+        match self.prepare(text) {
+            Ok(text) => Scalar::Text(text),
+            Err(code) => Scalar::Rejected(code),
+        }
+    }
+}

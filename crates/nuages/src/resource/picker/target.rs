@@ -51,7 +51,7 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
             return None;
         }
         Some(move |row: &T| {
-            if let Some(rule) = T::ROW_ACCESS
+            if let Some(rule) = crate::resource::mask::rule::<T, Site>()
                 && !visible(&base.with_row(row, actor, rule))
             {
                 return None;

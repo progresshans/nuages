@@ -2,6 +2,8 @@ use super::*;
 use crate::App;
 use std::path::Path;
 
+mod types;
+
 pub(in crate::data::migration) async fn exercise(
     pool: &Pool,
     base: &impl Fn() -> App,
@@ -120,6 +122,7 @@ pub(in crate::data::migration) async fn exercise(
         assert_eq!(rows[1].try_get::<i64>("maximum")?, -2147483648);
         assert!(rows[0].try_get::<i64>(3).is_err());
     }
+    types::exercise(pool, &project).await?;
     super::existing::tests::exercise(pool, base, root, &project).await
 }
 
@@ -183,6 +186,10 @@ async fn read_only_external_file_and_safe_identifiers() -> Result<()> {
             .iter()
             .any(|w| w.contains("do not print") || w.contains('\n'))
     );
+    let output = serde_json::to_string(&draft)?;
+    for hidden in ["do not print", "fn injected", "bad-name"] {
+        assert!(!output.contains(hidden));
+    }
     assert_eq!(std::fs::read(&path)?, original);
     assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
     Ok(())

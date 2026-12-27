@@ -22,14 +22,10 @@ impl Policy<MySite> for Article {
         fields
     }
 
-    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
-        if row.published {
-            fields.hide(Self::REVIEW_NOTE);
-        }
-        if row.title == "Sky draft" {
-            fields.hide(Self::PUBLISHED);
-        }
-    });
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+        Self::REVIEW_NOTE.hide_if(|row, _| row.published),
+        Self::PUBLISHED.hide_if(|row, _| row.title == "Sky draft"),
+    ];
 
     fn can_admin(actor: &Actor) -> bool {
         actor.can(RELEASE.name())
@@ -57,6 +53,7 @@ fn press() -> App {
     let articles = Resource::<Article, MySite>::new()
         .name("press.stories")
         .api("/stories/")
+        .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
         .list_view("press.released", "/released/", released)
         .action(RELEASE, "release", |_| {
@@ -165,7 +162,7 @@ async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() 
         reader.get(&detail).await?.expect_status(200).json()?,
         public
     );
-    for path in ["/stories/", "/archive/"] {
+    for path in ["/stories/", "/stories/?q=Sky", "/archive/"] {
         assert_eq!(
             reader.get(path).await?.expect_status(200).json()?["items"],
             json!([public])
