@@ -1,0 +1,353 @@
+//! The bundled reference runs without a Cargo project, compiler or database.
+//! Application commands continue to own their own argument handling and help.
+use crate::{new, scaffold};
+use std::{ffi::OsString, io};
+
+const OVERVIEW: &str = "\
+Nuages — create and run a Rust web application
+
+  nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit>]
+  nuages new-module <directory> [--rev <40-hex-commit>]
+  nuages check                    Validate the application
+  nuages describe                 Print OpenAPI JSON
+  nuages run                      Run the server once
+  nuages dev                      Rebuild on edits (macOS and Linux)
+  nuages app --help               List this project's commands through Cargo
+  nuages app <name> [arguments]   Run a project command
+
+  nuages migrations --help        Make, review, apply or undo migrations
+  nuages schema init <model>      Print a read-only Rust schema draft
+  nuages inspectdb [table ...]    Draft models from a database
+  nuages manage --help            Manage existing accounts and staff permissions
+  nuages tasks --help             Run workers and inspect or resolve queued work
+  nuages jobs                     Deliver ready local notifications
+  nuages collectstatic <dir>      Collect registered static assets
+  nuages cleanup                  Remove eligible unused files
+
+Use nuages <command> --help for a command or nuages help migrations make
+for a subcommand. Other topics include nuages help login, nuages help testing
+and nuages help troubleshooting. Use nuages --version to inspect this CLI.";
+
+const RUN: &str = "\
+nuages run
+
+Run the application's default Cargo binary from the directory with Cargo.toml.
+NUAGES_BIND defaults to 127.0.0.1:8000. NUAGES_ORIGIN overrides App::origin.
+With neither origin set, the origin defaults to HTTP on the bound address.
+DATABASE_URL selects a configured database. Review pending migrations with
+nuages migrations plan.";
+
+const DEV: &str = "\
+nuages dev
+
+Run on macOS or Linux from the application package directory. Set package.default-run
+in Cargo.toml if it declares multiple binaries. The server uses the same bind and
+origin settings as nuages run.
+
+Watch Cargo.toml, build.rs, the binary entry point, src/, templates/, assets/
+and static/. After a successful build, stop the previous server and start the
+selected binary with run. A compiler error leaves the previous server running.
+Fix the source and save again. Ctrl+C stops development and its child processes.
+
+Run migrations and workers separately. Start the frontend's development server
+separately when using browser hot reload.";
+
+const MIGRATIONS: &str = "\
+nuages migrations <command> [options]
+
+  check                  Compare declarations and local migration files offline
+  make [--dry-run]       Record a migration or preview its contents
+  status                 Compare installed and recorded migrations
+  plan                   Review pending database steps
+  apply                  Apply the reviewed steps
+  revert                 Undo a reversible migration
+  baseline               Compare an existing database with migration 1
+  branch | merge         Copy or combine histories
+  squash                 Prepare a shorter history for new installs
+  backfill               Plan, run and resume a data copy in batches
+
+Use nuages migrations make --help for --fill and schema changes.
+Use nuages migrations <command> --help for each command's arguments.";
+
+const MAKE: &str = r#"nuages migrations make [--dry-run] [schema changes ...]
+nuages migrations make [--dry-run] --data <registered_name> <positive_version>
+
+Run --dry-run first to preview the next migration as JSON without writing
+files or opening the database. Omit it to record the migration. Record a
+registered data migration separately from schema changes.
+
+  --rename <app.Model> <from> <to>
+  --rename-model <old.Model> <new.Model>
+  --foreign-key <app.Model> <physical_column>
+  --fill <app.Model> <field> <JSON literal>
+  --drop-column <app.Model> <old_field>
+  --drop-table <old.Model>
+
+Use --fill for a new required field on existing rows. Supply one JSON string,
+boolean or signed integer per flag. A fill applies once. It does not set a
+default for future inserts. The migration records the value, so never include
+secrets. In a POSIX shell, quote the entire JSON string as follows.
+
+  nuages migrations make --dry-run --fill library.Book section '"general"'
+  nuages migrations make --dry-run --fill library.Book copies 1
+
+Review the file and nuages migrations plan before applying it. Back up the
+database before irreversible removals."#;
+
+const BACKFILL: &str = "\
+nuages migrations backfill plan <model> <from> <to>
+nuages migrations backfill status <model> <from> <to>
+nuages migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
+nuages migrations backfill resume <model> <from> <to> --plan <fingerprint> --checkpoint <name> --limit <rows>
+
+For two integer inputs replace <from> with --sum <left> <right> or
+--product <left> <right>. Only NULL destinations are filled. A step uses
+one transaction across organizations. Resume uses a project-local cursor.
+Check status before switching readers to the new field.";
+
+const MANAGE: &str = "\
+nuages manage <command> <username> [arguments]
+
+  staff     Enable staff status and optionally grant a group permission
+  rights    Set direct model permissions or delegate permission editing
+  verify    Record an address after independent ownership verification
+  mfa       Set up a staff authenticator when configured
+
+Each command names an existing local account by username, including when
+the app uses email for login. See nuages manage <command> --help.";
+
+const STAFF: &str = "\
+nuages manage staff <username>
+nuages manage staff <username> <permission>
+
+The first form enables staff status without changing groups. The second
+also adds this user to editors and grants the permission to the entire
+editors group. Affected users must sign in again. To set one person's
+model permissions, see nuages manage rights --help.";
+
+const RIGHTS: &str = "\
+nuages manage rights <username> <app.Model> view,add,change,delete|none
+nuages manage rights <username> --manager on|off
+
+Choose comma-separated actions to replace one staff user's direct model
+permissions. Use none to remove the direct grant. Group grants remain.
+--manager controls the permission editor separately from model access.
+
+  nuages manage rights editor library.Book view,change";
+
+const VERIFY: &str = "\
+nuages manage verify <username> <email>
+
+Record an address for an existing local account only after independently
+confirming ownership. This command sends no verification email. In email
+login mode this changes the login address. In username mode it sets the
+verified recovery address. See nuages help login for sign-in and recovery.";
+
+const TASKS: &str = "\
+nuages tasks <command> [arguments]
+
+  backlog           Inspect aggregate queue state without claiming work
+  list              Inspect task metadata and generations
+  history <id>      Inspect one task's state changes
+  run               Schedule and process due tasks once
+  worker            Run continuously
+  stop | replay     Act on one current generation
+  resolve           Reconcile an uncertain delivery against a receipt
+
+Use nuages tasks list --help for filters and pagination.";
+
+const TASK_LIST: &str = "\
+nuages tasks list [--state queued|running|done|stopped|unknown]
+                  [--since <RFC3339>] [--until <RFC3339>]
+                  [--request-id <32 hex digits>] [--limit <rows>] [--after <cursor>]
+
+With no options, print all task metadata as JSON Lines. Options select one
+JSON page (default 20 rows). Pass --after the returned next cursor and keep
+the same filters until next is null. Creation times include --since and
+exclude --until. Use an explicit UTC offset or Z.";
+
+const LOGIN: &str = "\
+Signing in
+
+Use /auth/login/ in an HTML application with accounts. Where enabled,
+register at /auth/signup/ and sign in separately. Username mode accepts
+the username. Email mode requires the verified login address.
+
+For the browser API, read /api/session/ first. Keep the session cookie
+and send the current CSRF token and matching Origin to /api/auth/login/.
+Keep passwords out of shell arguments. Use the configured recovery flow
+at /auth/password/reset/ when available.
+
+Use nuages manage staff --help for staff access.
+Use nuages manage verify --help after verifying address ownership.";
+
+const TESTING: &str = r#"Testing a generated application
+
+In an async Rust test, use a new temporary directory and a local SQLite
+database. The example uses the Board template, the sqlite feature and
+tempfile as a development dependency. For Notes use notes_app::app()
+and request /api/notes/.
+
+  let root = tempfile::tempdir()?;
+  let project = board_app::app().database(nuages::Database::sqlite()).project(root.path())?;
+  project.migrations().make()?;
+  project.migration_command("apply").await?;
+  let app = project.start().await?;
+  let user = app.test_user("reader").await?;
+  let mut client = user.login().await?;
+  let (reply, stats) = nuages::data::measure_queries(client.get("/api/articles/")).await;
+  reply?.expect_status(200);
+  println!("SQL statements = {}", stats.statements);
+  app.close().await;
+
+test_user creates a real username account and grants no staff permissions.
+The client uses the app router without opening a port. For email or MFA
+use app.client() and the application's normal sign-in steps. Keep the
+temporary directory alive until the app closes."#;
+
+const TROUBLESHOOTING: &str = "\
+Troubleshooting
+
+Run project commands in the directory containing the application's Cargo.toml.
+For compiler diagnostics run cargo check there. Start with the source location
+and the named model or field. For registration errors run nuages check.
+Inspect operation names and request fields with nuages describe.
+
+For local history, run nuages migrations check. Preview changes with
+nuages migrations make --dry-run. Verify DATABASE_URL before running
+nuages migrations status and nuages migrations plan. Review the reported steps
+before changing data.
+
+For a busy port, stop the other listener or set NUAGES_BIND and a matching
+NUAGES_ORIGIN. For SQL query counts in isolation see nuages help testing.";
+
+fn migrations(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "" => MIGRATIONS,
+        "make" => MAKE,
+        "check" => {
+            "nuages migrations check\n\nCompare current declarations with the migration files without opening a database."
+        }
+        "status" => {
+            "nuages migrations status\n\nCompare the selected database's installed migrations with local history.\nUse nuages migrations plan to review pending steps."
+        }
+        "plan" => {
+            "nuages migrations plan [--target N]\nnuages migrations plan --reverse [--target N]\nnuages migrations plan --squashed\n\nPreview forward or reverse steps for the selected database. Use --squashed\nonly for an empty installation with a reviewed replacement history."
+        }
+        "apply" => {
+            "nuages migrations apply [--target N]\nnuages migrations apply --squashed\n\nApply migrations through N or all pending migrations. Review nuages migrations\nplan first. Use --squashed only for a fresh installation."
+        }
+        "revert" => {
+            "nuages migrations revert [--target N]\n\nUndo one reversible step by default or return to N. Back up the database\nand review nuages migrations plan --reverse before reverting."
+        }
+        "baseline" => {
+            "nuages migrations baseline [--write]\n\nCompare existing tables with migration 1. Only --write registers it. Server\ndatabases need a trusted NUAGES_BASELINE_REFERENCE_URL."
+        }
+        "branch" => {
+            "nuages migrations branch <new-directory> [--at N]\n\nCopy the history through N and applicable squash manifests to a new directory."
+        }
+        "merge" => {
+            "nuages migrations merge <incoming-migrations> [--ordered] [--write]\n\nPreview combined history. Use --ordered to retain separate model and\nconstraint steps. Only --write creates the merged files."
+        }
+        "squash" => {
+            "nuages migrations squash <through> [--write]\n\nPreview or write a replacement for new installs. Keep the original files."
+        }
+        "backfill" => BACKFILL,
+        _ => return None,
+    })
+}
+
+fn tasks(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "" => TASKS,
+        "list" => TASK_LIST,
+        "backlog" => {
+            "nuages tasks backlog\n\nPrint a JSON sample of queue counts without claiming work."
+        }
+        "history" => {
+            "nuages tasks history <id>\n\nPrint the state changes for one task as JSON Lines."
+        }
+        "run" => {
+            "nuages tasks run\n\nSchedule due tasks and process ready work until the queue has no due items."
+        }
+        "worker" => {
+            "nuages tasks worker\n\nPoll continuously for scheduled and queued work. Stop with Ctrl+C."
+        }
+        "stop" => {
+            "nuages tasks stop <id> <generation>\n\nRequest a stop using the current generation from nuages tasks list."
+        }
+        "replay" => {
+            "nuages tasks replay <id> <generation>\n\nCheck delivery history before replaying a task. Use its current generation."
+        }
+        "resolve" => {
+            "nuages tasks resolve <id> <generation> delivered|not-delivered\n\nCheck the provider's receipt first. Record its delivery outcome for the\ncurrent generation from nuages tasks list."
+        }
+        _ => return None,
+    })
+}
+
+fn reference(command: &str, action: &str) -> Option<&'static str> {
+    Some(match command {
+        "new" => new::HELP,
+        "new-module" => scaffold::HELP,
+        "app" => {
+            "nuages app --help\nnuages app <name> [arguments]\n\nRun these in the project root. The app provides its own command list."
+        }
+        "dev" => DEV,
+        "run" => RUN,
+        "check" => {
+            "nuages check\n\nValidate declarations, model registrations and configuration without applying migrations."
+        }
+        "describe" => {
+            "nuages describe\n\nPrint the application's OpenAPI document as JSON without starting a server."
+        }
+        "schema" if matches!(action, "" | "init") => {
+            "nuages schema init <model>\n\nPrint a read-only schema draft for a registered model. Review it before use."
+        }
+        "inspectdb" => {
+            "nuages inspectdb [table ...]\n\nRead the selected database catalog. Use physical table names or omit them\nto inspect all user tables. Review the Rust draft on stdout and any warnings on stderr."
+        }
+        "collectstatic" => {
+            "nuages collectstatic <directory>\n\nCollect registered /static/ assets into a new project subdirectory."
+        }
+        "cleanup" => "nuages cleanup\n\nRemove eligible unused local attachments.",
+        "jobs" => "nuages jobs\n\nDeliver ready local notifications and exit.",
+        "migrations" => return migrations(action),
+        "manage" => match action {
+            "" => MANAGE,
+            "staff" => STAFF,
+            "rights" => RIGHTS,
+            "verify" => VERIFY,
+            "mfa" => {
+                "nuages manage mfa <username>\n\nEnroll or replace a staff authenticator on a trusted terminal when staff MFA\nis configured. Save the one-time recovery codes offline."
+            }
+            _ => return None,
+        },
+        "tasks" => return tasks(action),
+        _ => return None,
+    })
+}
+
+// Never interpolate supplied operands into help or diagnostics. They may
+// contain account names, addresses, or private local paths.
+pub(super) fn print(args: &[OsString], topics: bool) -> io::Result<()> {
+    let args = match args.split_last() {
+        Some((last, prefix)) if last == "--help" || last == "-h" => prefix,
+        _ => args,
+    };
+    let command = args.first().and_then(|arg| arg.to_str());
+    let action = args.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
+    let text = match command {
+        None if args.is_empty() => Some(OVERVIEW),
+        Some("login") if topics => Some(LOGIN),
+        Some("testing") if topics => Some(TESTING),
+        Some("troubleshooting") if topics => Some(TROUBLESHOOTING),
+        Some(command) => reference(command, action),
+        None => None,
+    };
+    println!(
+        "{}",
+        text.ok_or_else(|| io::Error::other("unknown help topic. See nuages --help"))?
+    );
+    Ok(())
+}
