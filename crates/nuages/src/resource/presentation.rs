@@ -23,7 +23,7 @@ impl Row {
 
     /// Older templates use a flat article or items array. Never let a
     /// value create a control, even when its real action is unavailable.
-    pub(super) fn legacy(&self) -> Value {
+    fn legacy(&self) -> Value {
         let mut old = self.controls.clone();
         if !self.admin
             && let Some(fields) = self.record.as_object()
@@ -67,7 +67,8 @@ impl Row {
                     "cover" => view["media"]["cover"] = value,
                     "version" => view["revision"] = value,
                     "selectable" => view["selectable"] = value,
-                    "action_url" | "id" => {}
+                    "id" => view["key"] = value,
+                    "action_url" => {}
                     _ => {
                         if let Some(name) = key.strip_suffix("_url") {
                             view["links"][name] = value;

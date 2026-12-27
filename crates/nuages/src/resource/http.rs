@@ -457,6 +457,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn layout(&self, ctx: &Context) -> Result<Value> {
         let mut layout = ctx.base();
         self.present_actions(&mut layout);
+        layout["resource_name"] = self.name.into();
         let urls = &mut layout["urls"];
         if self.pages.is_some() {
             urls["list"] = self.link(ctx, "page", "list", None)?.into();
@@ -929,7 +930,28 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !visible.row.allows(actor, Action::Edit) {
                 return Err(Error::Forbidden);
             }
-            layout["article"] = self.show(ctx, db, &visible, admin).await?.legacy();
+            self.show(ctx, db, &visible, admin)
+                .await?
+                .detail(&mut layout);
+            if admin {
+                // A visible column can become read-only for one staff role
+                // or row. Never reuse untrusted submitted values here.
+                let cells = layout["fields"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|cell| {
+                        M::FIELDS.iter().any(|field| {
+                            let options = self.rules.options(field);
+                            self.rules.name(field) == cell["name"]
+                                && options.writable(field, false)
+                                && !visible.access.permits_input(field, false)
+                        })
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                layout["read_only_fields"] = cells.into();
+            }
             // A stale form must not silently acquire the newest revision.
             layout["version"] = ctx
                 .data
