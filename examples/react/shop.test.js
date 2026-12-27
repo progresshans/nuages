@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { estimate, lineIssue, money, orderIntent, positive } from "./checkout.js";
+import { estimate, lineIssue, money, orderIntent, positive, stepQuantity } from "./checkout.js";
 import { Pending } from "./browser-session.js";
 import { InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./wire.js";
 import { connectShop } from "./shop-api.js";
@@ -22,6 +22,15 @@ const order = {
   }],
 };
 const account = { user: buyer, csrf: "buyer-session" };
+
+test("both quantity buttons step exactly within the positive i64 range", () => {
+  assert.equal(stepQuantity("2", -1), "1");
+  assert.equal(stepQuantity("1", -1), null);
+  assert.equal(stepQuantity("9007199254740993", 1), "9007199254740994");
+  assert.equal(stepQuantity("9223372036854775807", -1), "9223372036854775806");
+  assert.equal(stepQuantity("9223372036854775807", 1), null);
+  assert.equal(stepQuantity("", 1), null);
+});
 
 test("checkout quantities, prices and identifiers do not round through a JS number", () => {
   assert.equal(positive("9223372036854775807"), true);

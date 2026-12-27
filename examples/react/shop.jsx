@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Language } from "./shop-language.js";
 import { connectShop } from "./shop-api.js";
-import { estimate, lineIssue, money, orderIntent, positive } from "./checkout.js";
+import { estimate, lineIssue, money, orderIntent, positive, stepQuantity } from "./checkout.js";
 import { InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./wire.js";
 import { useRequest, useSessionWatch } from "./react-client.js";
 import { Cloud, DeskArt, ProductArt } from "./shop-art.jsx";
@@ -174,7 +174,8 @@ function CartLine({ row, index, issue, change, remove, locked }) {
   const t = useText();
   const { quantity, product } = row;
   const valid = positive(quantity);
-  const step = n => change(String(BigInt(quantity) + n));
+  const previous = stepQuantity(quantity, -1);
+  const next = stepQuantity(quantity, 1);
   const description = t("수량은 1부터 9223372036854775807까지 앞에 0 없이 입력하세요.", "Use whole digits from 1 to 9223372036854775807 without leading zeros.");
   const message = !valid ? description : issue?.message || (issue && t("이 상품과 수량을 확인하세요.", "Check this item and its quantity."));
   const errorId = "line-error-" + row.key;
@@ -187,14 +188,14 @@ function CartLine({ row, index, issue, change, remove, locked }) {
     </div>
     <div className="spread">
       <div className="stepper">
-        <button type="button" disabled={locked || !valid || quantity === "1"} onClick={() => step(-1)}
+        <button type="button" disabled={locked || !previous} onClick={() => change(previous)}
           aria-label={product.name + t(" 수량 줄이기", " decrease quantity")}>−</button>
         <input type="text" inputMode="numeric" name={"lines." + index + ".quantity"} value={quantity}
           aria-label={t("수량", "Quantity") + " " + (index + 1) + " · " + product.name}
           aria-invalid={Boolean(message)} aria-describedby={message ? errorId : undefined}
           onChange={event => change(event.target.value)} disabled={locked} />
-        <button type="button" disabled={locked || !valid || !positive(String(BigInt(quantity) + 1n))}
-          onClick={() => step(1n)} aria-label={product.name + t(" 수량 늘리기", " increase quantity")}>+</button>
+        <button type="button" disabled={locked || !next}
+          onClick={() => change(next)} aria-label={product.name + t(" 수량 늘리기", " increase quantity")}>+</button>
       </div>
       <Amount currency={product.currency} minor={valid ? BigInt(product.price_minor) * BigInt(quantity) : null} />
     </div>

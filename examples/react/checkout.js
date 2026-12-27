@@ -7,6 +7,12 @@ export function positive(value) {
     /^[1-9][0-9]*$/.test(value) && (value.length < maxKey.length || value <= maxKey);
 }
 
+export function stepQuantity(value, delta) {
+  if (!positive(value) || (delta !== -1 && delta !== 1)) return null;
+  const next = String(BigInt(value) + BigInt(delta));
+  return positive(next) ? next : null;
+}
+
 export function money(minor, currency, lang) {
   if (minor == null) return "—";
   if (!/^[A-Z]{3}$/.test(currency)) return currency + " " + minor;
