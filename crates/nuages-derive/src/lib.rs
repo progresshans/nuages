@@ -121,7 +121,50 @@ fn unknown_field(kind: &str, key: &str, model: &syn::FieldsNamed) -> String {
         .map(|name| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    format!("unknown {kind} field `{key}`. This model declares {declared}")
+    let message = field_hint(kind, key, model);
+    format!("{message} This model declares {declared}")
+}
+
+// This runs only while reporting an error. Preserve the spelling the user
+// wrote and never pick between multiple plausible model fields.
+fn field_hint(kind: &str, key: &str, model: &syn::FieldsNamed) -> String {
+    let mut message = format!("unknown {kind} field `{key}`.");
+    let mut candidates = model.named.iter().filter_map(|field| {
+        let name = field.ident.as_ref()?.to_string();
+        if !similar(key, &name) {
+            return None;
+        }
+        if kind == "schema" && Column::parse(field).ok()?.private {
+            return None;
+        }
+        Some(name)
+    });
+    if let (Some(name), None) = (candidates.next(), candidates.next()) {
+        message.push_str(&format!(" Did you mean `{name}`?"));
+    }
+    message
+}
+
+// Handles are ASCII. Allow a case mismatch, one insertion, deletion,
+// substitution or adjacent transposition without allocating an edit matrix.
+fn similar(key: &str, name: &str) -> bool {
+    if !key.is_ascii() || !name.is_ascii() {
+        return false;
+    }
+    if key.eq_ignore_ascii_case(name) {
+        return true;
+    }
+    let common = key
+        .bytes()
+        .zip(name.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    match (&key.as_bytes()[common..], &name.as_bytes()[common..]) {
+        ([_, rest @ ..], other) | (other, [_, rest @ ..]) if rest == other => true,
+        ([_, a @ ..], [_, b @ ..]) if a == b => true,
+        ([a, b, left @ ..], [c, d, right @ ..]) => a == d && b == c && left == right,
+        _ => false,
+    }
 }
 
 type Selections = BTreeMap<String, (Span, Selection)>;
@@ -460,7 +503,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                 "use a plain ASCII field identifier",
             ));
         }
-        let handle = format_ident!("{}", key.to_ascii_uppercase());
+        let handle = format_ident!("{}", key.to_ascii_uppercase(), span = ident.span());
         if !constants.insert(handle.to_string()) {
             return Err(Error::new_spanned(ident, "duplicate column handle"));
         }
@@ -595,11 +638,18 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         if !private && !write_only && (schema.is_none() || exposed) {
             columns.push(column);
         }
+        let column_doc = format!(
+            "Typed column for `{model}.{ident}`. Use `{model}::{handle}` or `{model}::cols().{ident}`."
+        );
         handles.push(quote! {
+            #[doc = #column_doc]
             pub const #handle: #rt::Column<Self,#ty> =
                 #rt::Column::__new(&<Self as #rt::Model>::FIELDS[#index]);
         });
-        handle_fields.push(quote!(pub #ident: #rt::Column<#model, #ty>));
+        handle_fields.push(quote! {
+            #[doc = #column_doc]
+            pub #ident: #rt::Column<#model, #ty>
+        });
         handle_values.push(quote!(#ident: #model::#handle));
         // Keep the decoder's local binding in the same hygiene context as
         // its declaration, even when an outer macro supplied the field type.
@@ -619,7 +669,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             // Give each unknown selection its own span. List the model fields once.
             let mut first = Error::new(span, unknown_field("schema", &key, fields));
             for (key, (span, _)) in errors {
-                first.combine(Error::new(span, format!("unknown schema field `{key}`")));
+                first.combine(Error::new(span, field_hint("schema", &key, fields)));
             }
             return Err(first);
         }
@@ -738,6 +788,66 @@ mod tests {
             assert!(expand(syn::parse_str(&src).unwrap()).is_err(), "{args}");
         }
     }
+
+    #[test]
+    fn each_misspelling_points_to_its_own_identifier_and_best_candidate() {
+        for (attribute, typo) in [
+            ("#[model(check(stock >= 0 && stcok < 99))]", "stcok"),
+            ("#[model(index(STOCK))]", "STOCK"),
+            ("#[model(unique(stok))]", "stok"),
+            ("#[schema(read_all, exclude(stockk))]", "stockk"),
+            ("#[schema(fields(id, stack))]", "stack"),
+        ] {
+            let src = format!(
+                r#"#[model(name="shop.Item", table="shop_item", crate="nuages")]
+{attribute}
+struct Item {{ id: Key<Self>, stock: i64, title: String }}"#
+            );
+            let error = expand(syn::parse_str(&src).unwrap()).unwrap_err();
+            assert_eq!(error.span().start().line, 2);
+            assert_eq!(error.span().start().column, attribute.find(typo).unwrap());
+            assert!(error.to_string().contains(typo), "{error}");
+            assert!(
+                error.to_string().contains("Did you mean `stock`?"),
+                "{error}"
+            );
+        }
+
+        let model = syn::parse_quote! {
+            #[model(name="shop.Item", table="shop_item", crate="nuages")]
+            #[schema(fields(id, stcok, titel))]
+            struct Item { id: Key<Self>, stock: i64, title: String }
+        };
+        let errors = expand(model).unwrap_err().into_iter().collect::<Vec<_>>();
+        assert_eq!(errors.len(), 2);
+        for (typo, expected) in [("stcok", "stock"), ("titel", "title")] {
+            assert!(errors.iter().any(|error| {
+                let message = error.to_string();
+                message.contains(typo) && message.contains(&format!("Did you mean `{expected}`?"))
+            }));
+        }
+    }
+
+    #[test]
+    fn schema_hints_do_not_guess_between_fields_or_suggest_private_fields() {
+        let model = syn::parse_quote! {
+            #[model(name="shop.Item", table="shop_item", crate="nuages")]
+            #[schema(fields(id, seet, tokne, missing))]
+            struct Item {
+                id: Key<Self>,
+                seed: i64,
+                seat: i64,
+                #[column(private)]
+                token: String,
+            }
+        };
+        let errors = expand(model).unwrap_err().into_iter().collect::<Vec<_>>();
+        assert_eq!(errors.len(), 3);
+        for error in errors {
+            assert!(!error.to_string().contains("Did you mean"), "{error}");
+        }
+    }
+
     #[test]
     fn diagnostics_point_at_the_declaration_that_needs_repair() {
         let source = r#"#[model(name = "catalog.Tag", table = "catalog_tag", crate = "cloud")]
