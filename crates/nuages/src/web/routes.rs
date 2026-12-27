@@ -213,6 +213,7 @@ pub(crate) struct Catalog {
 }
 
 struct NamedPath {
+    canonical: String,
     pattern: String,
     service: Option<Arc<Contract>>,
     resource_key: Option<ResourceKeys>,
@@ -220,6 +221,17 @@ struct NamedPath {
 }
 
 impl Catalog {
+    // Configuration and reverse links use the same alias table. Public
+    // OpenAPI IDs are deliberately not lookup keys for route permissions.
+    pub(super) fn endpoint<'a>(
+        &self,
+        name: &str,
+        endpoints: &'a [Endpoint],
+    ) -> Option<&'a Endpoint> {
+        let target = self.paths.get(name)?;
+        endpoints.iter().find(|ep| ep.name == target.canonical)
+    }
+
     pub(crate) fn language(&self, tag: &str) -> Option<&'static str> {
         self.languages
             .iter()
@@ -283,7 +295,14 @@ impl Catalog {
                     continue;
                 }
             };
+            // Runtime identity is independent of sibling mounts. Only the
+            // availability of an unqualified alias depends on uniqueness.
+            let short = ep.namespace.map(|ns| {
+                let full = format!("{ns}.{}", ep.name);
+                std::mem::replace(&mut ep.name, full)
+            });
             let path = Arc::new(NamedPath {
+                canonical: ep.name.clone(),
                 pattern: ep.path.clone(),
                 service: ep.service().cloned(),
                 resource_key: ep.resource_key,
@@ -323,17 +342,13 @@ impl Catalog {
                 }
                 true
             };
-            if let Some(ns) = ep.namespace {
-                let full = format!("{ns}.{}", ep.name);
-                if !add(&full) {
-                    continue;
-                }
-                if shared.contains(&ep.name) {
-                    ep.name = full;
-                } else if !add(&ep.name) {
-                    continue;
-                }
-            } else if !add(&ep.name) {
+            if !add(&ep.name) {
+                continue;
+            }
+            if let Some(alias) = short
+                && !shared.contains(&alias)
+                && !add(&alias)
+            {
                 continue;
             }
             if let Some((other, operation, previous)) =

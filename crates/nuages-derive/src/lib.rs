@@ -1,5 +1,6 @@
 //! Derive the storage description, typed handles and selected inputs together.
 mod check;
+mod named;
 mod projection;
 
 use proc_macro::TokenStream;
@@ -15,6 +16,14 @@ use syn::{
 #[proc_macro_derive(Model, attributes(model, column, schema))]
 pub fn derive_model(input: TokenStream) -> TokenStream {
     expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Select a named result from a model, optionally including related rows.
+#[proc_macro_derive(FromQuery, attributes(from_query))]
+pub fn derive_from_query(input: TokenStream) -> TokenStream {
+    named::expand(parse_macro_input!(input as DeriveInput))
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }

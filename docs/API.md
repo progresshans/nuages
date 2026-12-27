@@ -2,6 +2,11 @@
 
 [Board](../examples/board/src)는 `nuages new`로 만드는 기본 앱이다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [Press](#다른-크레이트의-모델에-프로젝트-정책-적용하기)는 Board의 모델에 다른 정책과 화면을 연결하고, [Shop](#7-주문과-재고를-함께-저장할-때)은 여러 모델을 한 명령에서 처리한다. 현재 지원 범위는 [로드맵](ROADMAP.md)을 참고한다.
 
+## 읽기와 재시도 이름 선택
+
+- `Resource::read_as::<Card>()`는 허용된 열 일부만 내보내는 읽기 전용 마운트를 만든다. 생성·수정 폼의 입력과 표시 설정은 `with_schema(Schema::new()...)`로 지정한다. 이전의 `schema::<Card>()`도 같은 읽기 투영을 만든다. [Board의 카드](../examples/board/src/lib.rs)
+- [주문 트랜잭션](../examples/shop/src/routes/checkout.rs)의 `TransactionRetry::max_retries(2)`는 최초 실행 후 최대 두 번 더 허용한다. [알림](../examples/shop/src/delivery.rs)의 `TaskRetry::max_attempts(2, first, ceiling)`는 최초 실행을 포함해 총 두 번까지다. 각각 기존 `nuages::Retry::new`와 `nuages::tasks::Retry::new`의 횟수와 실패 처리 규칙을 유지한다.
+
 ## 1. 기본 앱
 
 [처음 실행하기](../README.md#run-your-first-app)에 따라 앱을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 프로젝트와 모듈 생성, 자체 도움말과 개발 서버를 담당한다. 일반 실행과 DB 명령은 앱의 [main 함수](../examples/board/src/main.rs)로 전달한다. 앱 디렉터리에서 `nuages check`와 `cargo run -- check`는 같은 선언을 검사한다.
@@ -82,7 +87,7 @@ pub fn app() -> App {
     let cards = Resource::<Article>::new()
         .name("board.cards")
         .operation_prefix("cards")
-        .schema::<ArticleCard>()
+        .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");
 
@@ -359,7 +364,7 @@ pub struct Article {
 
 ### 스키마가 더 필요할 때
 
-등록 예제의 `schema!(ArticleCard for Article, fields(id, title, author), read_only);`는 기존 필드 정의를 참조한다. `.schema::<ArticleCard>()`와 `.narrow(...)`를 함께 사용하면 작성자 본인에게도 게시된 글의 선택한 필드만 반환한다. 원래 리소스의 쓰기 권한은 상속하지 않는다.
+등록 예제의 `schema!(ArticleCard for Article, fields(id, title, author), read_only);`는 기존 필드 정의를 참조한다. `.read_as::<ArticleCard>()`와 `.narrow(...)`를 함께 사용하면 작성자 본인에게도 게시된 글의 선택한 필드만 반환한다. 원래 리소스의 쓰기 권한은 상속하지 않는다.
 
 `nuages schema init Article`의 출력을 검토해 필요한 필드만 남기고 앱에 명시적으로 추가한다. 새 모델 열이 기존 응답에 자동으로 포함되지 않는다. [입력과 출력의 예외](MODELS.md)에서 `read_only`·`write_only`·`create_only`·`update_only`의 범위를 설명한다.
 
@@ -917,7 +922,7 @@ pub struct Product {
 3. `lock_many`로 상품을 키 순서대로 잠그고 모든 상품의 잔여 재고, 통화 일치와 금액 계산의 정수 넘침을 확인한다. `set_many`로 재고를 차감하고, 여러 주문 항목은 `insert_many`로 저장한 뒤 주문 키로 다시 읽는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다. [여러 행 변경](MODELS.md#한-트랜잭션에서-여러-행을-변경할-때)
 4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. 최상위 명령이 커밋을 확인해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
 
-5. [일반 JSON 주문](../examples/shop/src/routes.rs)은 `ctx.retry_command(Retry::new(2), async move |cmd| { ... })` 안에서 처리한다. [서버가 보고한 교착·직렬화 실패와 전체 롤백](DATABASES.md#행-잠금과-재시도)을 확인하면 거래를 처음부터 다시 계산한다. 첨부 주문의 임시 파일은 재사용하지 않는다.
+5. [일반 JSON 주문](../examples/shop/src/routes.rs)은 `ctx.retry_command(TransactionRetry::max_retries(2), async move |cmd| { ... })` 안에서 처리한다. [서버가 보고한 교착·직렬화 실패와 전체 롤백](DATABASES.md#행-잠금과-재시도)을 확인하면 거래를 처음부터 다시 계산한다. 첨부 주문의 임시 파일은 재사용하지 않는다.
 
 Shop의 주문 키와 Supply의 전표 번호는 앱마다 다른 응답을 만든다. Shop은 저장해 둔 영수증을 다시 반환한다. [Supply 처리기](../examples/supply/src/inventory/movements.rs)는 `WriteView::get_or_create`로 상품과 전표 번호를 함께 식별한다. 이미 반영한 번호는 충돌로 돌려주며 수량을 바꾸지 않는다. 수량에 변화가 없는 새 전표는 검증에서 실패하고 전표 기록도 롤백된다. 이 처리기는 등록된 저장 전용 모델에만 직접 생성 권한을 가지며 상품 자체는 기존 쓰기 권한과 감사 절차를 거친다.
 

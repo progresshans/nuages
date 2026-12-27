@@ -1072,6 +1072,61 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 - `prefetch`의 결과는 부모 키를 기준으로 묶은 목록이다. 보이는 자식이 없는 키는 결과 맵에서 빠진다. 부모 조건을 다시 검사하므로 다른 조직의 키를 섞거나 페이지 조회 후 접근 권한이 바뀌어도 범위를 넓히지 않는다.
 - `prefetch_through`는 중간 모델의 필터와 정렬도 적용한다. 다중 관계마다 별도 목록을 얻으며 페이지를 증식시키지 않는다. 키를 중복 제거하고 기존 필터의 바인딩 수를 반영해 나눈다. [혼합 키와 조회 횟수 검사](../crates/nuages/tests/storage/relations.rs)는 1개, 20개, 905개의 부모를 읽는다.
 
+#### 이름 있는 조회 결과와 관계
+
+[Shop 상품 목록과 상세](../examples/shop/src/catalog.rs)는 같은 결과 구조체를 사용한다. `FromQuery`가 구조체와 같은 이름의 열을 선택한다. 서버가 조직 소속을 확인한 뒤 만든 쿼리와 스냅샷은 호출자가 전달한다.
+
+```rust
+#[derive(FromQuery)]
+#[from_query(Category, Tag)]
+struct Label {
+    #[from_query(display)]
+    id: String,
+    name: String,
+}
+
+#[derive(FromQuery)]
+#[from_query(Product)]
+struct ProductCard {
+    id: Key<Product>,
+    #[from_query(column = name)]
+    title: String,
+    #[from_query(one = Category)]
+    category: Option<Label>,
+    #[from_query(many = Tag, through(ProductTag, product, tag))]
+    tags: Vec<Label>,
+}
+
+let products = Product::filter(|p| p.stock.gt(0)).asc(|p| p.id);
+let page = products.page_as::<ProductCard>(&mut tx, 1, 20).await?;
+```
+
+- `column`은 다른 이름의 모델 필드를 선택한다. 기본값은 Rust 타입을 그대로 유지한다. `display`를 선택한 필드만 문자열로 변환한다. [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 같은 이름의 다섯 열을 선택하고 내부 제출 키를 읽지 않는다.
+- `one`은 부모의 참조를 따라 LEFT JOIN한다. 참조가 없거나 대상이 조건을 통과하지 못하면 `None`이다. 별도 결과 타입 `Person`에서 이름을 `Option<String>`으로 선언했다면 이름이 NULL인 행은 `Some(Person { name: None })`으로 구분된다.
+- `many = Ticket, via = show`는 자식의 `show` 참조를 기준으로 묶는다. `through(ProductTag, product, tag)`는 연결 모델, 부모를 가리키는 필드, 대상을 가리키는 필드 순서다. 현재 페이지에 속한 부모 키로 묶음 조회하며 일치하는 자식이 없으면 빈 벡터다. 한 페이지가 바인딩 한도 안에 들면 상품과 분류는 SQL 한 번, 태그 목록은 추가 한 번이다.
+- 관계 대상의 기본 쿼리는 해당 모델의 `query()`다. 연결 모델의 기본 쿼리도 마찬가지다. 추가 조건과 정렬은 아래처럼 `Query<T>`를 돌려주는 인자 없는 함수로 지정한다. 대상의 순서와 연결 모델의 순서는 [기존 관계 조회](#한-페이지에-관계를-연결하기)와 같다. 부모 쿼리에서 사용한 별도 조건이 대상 모델에 자동 전파되지는 않는다.
+
+```rust
+fn visible_tags() -> Query<Tag> {
+    Tag::filter(|t| t.name.ne(String::new())).asc(|t| t.name)
+}
+
+fn ordered_links() -> Query<ProductTag> {
+    ProductTag::query().desc(|l| l.id)
+}
+
+#[derive(FromQuery)]
+#[from_query(Product)]
+struct Tagged {
+    id: Key<Product>,
+    #[from_query(many = Tag, through(ProductTag, product, tag),
+                 query = visible_tags, links = ordered_links)]
+    tags: Vec<Label>,
+}
+```
+
+이 방법은 한 개 이상의 부모 열과 한 단계의 관계에 쓴다. 각 관계의 결과 타입은 일반 열만 선택해야 한다. 요청별 값이나 별도로 만든 대상 쿼리를 전달하려면 기존 `project`, `select_related`, `prefetch`, `prefetch_through`를 직접 조합한다. 직접 읽을 수 없는 모델과 비공개 열은 이 경로로도 읽지 못한다. 권한을 적용하는 리소스에는 기존 보호된 조회 API를 사용한다. [NULL·필터·정렬·빈 페이지와 SQL 횟수 검사](../crates/nuages/tests/storage/relations/named.rs)
+
 #### 한 페이지에 관계를 연결하기
 
 [Shop 카탈로그](../examples/shop/src/catalog.rs)는 상품에 분류 한 건과 태그 여러 개를 붙인다. 회원 자격을 확인한 같은 스냅샷에서 분류를 LEFT JOIN으로 읽고, 그 페이지의 상품에 연결된 태그만 추가로 읽는다.

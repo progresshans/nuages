@@ -57,7 +57,8 @@ mod spec;
 pub use route::{QueryParam, Route};
 #[cfg(feature = "images")]
 pub use service::StagedImage;
-pub use service::{Command, Retry};
+pub use service::{Command, Retry, Retry as TransactionRetry};
+pub use tasks::Retry as TaskRetry;
 mod web;
 
 pub use app::{App, Application, Check, Project};
@@ -71,7 +72,6 @@ pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
 pub mod prelude {
-    pub use crate::ChildWrites;
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::OnConflict;
     pub use crate::data::{
@@ -85,7 +85,7 @@ pub mod prelude {
     pub use crate::data::{
         DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
     };
-    pub use crate::data::{Lookup, ModelField};
+    pub use crate::data::{FromQuery, Lookup, ModelField};
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,
@@ -98,6 +98,7 @@ pub mod prelude {
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
+    pub use crate::{ChildWrites, TaskRetry, TransactionRetry};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
         Schema, Values, WriteView,

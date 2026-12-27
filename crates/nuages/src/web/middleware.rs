@@ -53,7 +53,8 @@ impl RequestInfo {
         self.method.as_str()
     }
 
-    /// Registered operation name. Unmatched paths, unsupported methods and
+    /// Canonical route name, including any generated resource namespace.
+    /// Unmatched paths, unsupported methods and
     /// automatically handled OPTIONS have no application handler.
     pub fn route_name(&self) -> Option<&str> {
         self.route.as_deref()

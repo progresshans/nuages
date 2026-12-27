@@ -95,6 +95,8 @@ impl Context {
     pub fn method(&self) -> &str {
         self.method.as_str()
     }
+    /// The canonical route name. Generated routes include their resource
+    /// namespace, even when a short URL alias is available.
     pub fn route_name(&self) -> &str {
         &self.endpoint.name
     }
