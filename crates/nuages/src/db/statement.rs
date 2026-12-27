@@ -397,9 +397,28 @@ async fn execute_on(
                     .collect(),
                 Fetch::Each(append) => {
                     let mut cursor = stmt.fetch($c);
+                    // SQLite copies values on its worker thread. Alternating
+                    // collection and decoding in small batches avoids doing
+                    // both per row while keeping raw storage independent of
+                    // the result length. Server drivers can decode directly.
+                    const SQLITE_BATCH: usize = 256;
+                    let sqlite = matches!(super::Dialect::$row, super::Dialect::Sqlite);
+                    let mut batch = Vec::new();
                     while let Some(row) = cursor.try_next().await? {
                         stats.returned(1);
-                        append(Row::$row(row));
+                        if sqlite {
+                            batch.push(row);
+                            if batch.len() == SQLITE_BATCH {
+                                for item in batch.drain(..) {
+                                    append(Row::$row(item));
+                                }
+                            }
+                        } else {
+                            append(Row::$row(row));
+                        }
+                    }
+                    for item in batch {
+                        append(Row::$row(item));
                     }
                     return Ok((Outcome::default(), Vec::new()));
                 }
