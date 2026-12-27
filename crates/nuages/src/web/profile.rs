@@ -83,9 +83,8 @@ impl Profile {
                 "{name}: profile_route needs a protected HTML GET without required parameters"
             ))
         };
-        if !routes.iter().any(|route| {
-            route.name == name
-                && route.method == Method::GET
+        if !catalog.endpoint(name, routes).is_some_and(|route| {
+            route.method == Method::GET
                 && route.format == Format::Html
                 && route.service().is_some_and(|service| !service.public)
         }) {

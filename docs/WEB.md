@@ -26,7 +26,9 @@ let site = App::new("Catalog")
 
 - `ctx.url_for("catalog.v1.items_list", &[])?`는 `/v1/items/`를 만든다. 상세는 `catalog.v1.items_detail`에 `id`를 넘긴다. 같은 리소스에 HTML·관리자를 등록하면 목록 이름은 `catalog.v1.page_items_list`와 `catalog.v1.admin_items_list`다. 직접 지정한 서비스 이름에는 이름 공간이 자동으로 붙지 않는다.
 - 같은 작업의 짧은 이름이 유일하면 역방향 URL에 전체 이름과 짧은 이름을 모두 쓸 수 있다. 예를 들어 Board의 `board.articles_list`는 `articles_list`와 같은 경로다. 위 두 버전처럼 이름이 겹치면 짧은 별칭 `items_list`는 사라진다. 이름 공간을 생략한 리소스나 명시한 서비스가 같은 이름을 차지하면 두 경로를 알려 주고 등록을 중단한다. [이름과 경로 검사](../crates/nuages/tests/storage/routes.rs)
-- CORS와 미들웨어는 경로 이름을 사용한다. 짧은 이름이 유일하면 짧은 이름, 여러 곳에서 쓰이면 전체 이름이다. 새 버전을 추가할 때 해당 설정을 확인한다. OpenAPI의 [공개 작업 ID](API.md#공개-작업-id)는 처음부터 각 리소스의 전체 이름을 사용한다. `catalog.v1.items_list`는 v2를 등록하거나 삭제해도 유지된다.
+- `Context::route_name()`과 미들웨어의 `RequestInfo::route_name()`은 첫 등록부터 `catalog.v1.items_list` 같은 전체 이름을 사용한다. 같은 모델의 v2를 추가하거나 등록 순서를 바꿔도 v1의 이름을 유지한다. 직접 등록한 서비스는 지정한 이름을 그대로 쓴다.
+- OpenAPI의 [공개 작업 ID](API.md#공개-작업-id)는 기본적으로 전체 이름과 같다. `operation_prefix`나 `operation_id`로 기존 클라이언트의 식별자를 고정해도 경로 이름은 바뀌지 않는다. 예를 들어 [Board](../examples/board/tests/flows/contract.rs)의 첫 목록은 `board.articles_list`로 찾고 SDK는 `articles_list`로 연결한다.
+- CORS와 프로필 경로 설정은 역방향 링크와 같은 이름표를 사용한다. 유일한 짧은 별칭도 받아들이지만, 겹치는 별칭으로 특정 경로를 선택하면 앱 구성이 실패한다. 기존 앱의 [전환 예](UPGRADING.md#p43-자동-경로-이름-전환)를 참고한다.
 - 한 리소스의 `api`, `pages`, `admin`은 각각 마지막 호출로 해당 설정을 교체한다. 동시에 여러 주소를 제공하려면 위 예처럼 별도 이름과 경로로 마운트한다. 두 리소스의 필드 구성과 조회 조건은 따로 지정하며 모델의 공통 정책은 유지한다.
 
 ### 자동 목록의 링크와 필터 이름
@@ -474,7 +476,9 @@ app.cors("http://127.0.0.1:5173", &["session", "count"], &[])
    .cors("http://127.0.0.1:5173", &["login", "book"], &["Content-Type", "X-CSRF-Token"])
 ```
 
-메서드별로 등록한 작업 이름과 정확한 출처를 사용한다. HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청은 업무나 로그인 한도를 소비하지 않는다. 쿠키를 보내는 프런트엔드는 `credentials: "include"`와 세션별 CSRF를 함께 사용한다. CORS를 설정해도 브라우저의 SameSite·타사 쿠키 정책은 유지된다.
+메서드별 경로 이름과 정확한 출처를 사용한다. 자동 API는 `.cors("https://store.example", &["catalog.v1.items_list"], &[])`처럼 전체 이름으로 허용한다. v2는 별도로 설정해야 한다. 같은 출처에 전체 이름과 짧은 별칭을 중복 지정하면 등록이 거절된다. 임의로 지정한 공개 작업 ID는 CORS 대상에 추가되지 않는다. [경로별 확인 사례](../crates/nuages/tests/storage/routes.rs)
+
+HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청은 업무나 로그인 한도를 소비하지 않는다. 쿠키를 보내는 프런트엔드는 `credentials: "include"`와 세션별 CSRF를 함께 사용한다. CORS를 설정해도 브라우저의 SameSite·타사 쿠키 정책은 유지된다.
 
 `Route::rate_limit(30, Duration::from_secs(60))`은 인증이 끝난 사용자와 작업별로 고정 구간을 센다. 구간이 끝나기 전에 한도를 넘으면 `429`와 남은 초를 `Retry-After`에 돌려준다. 요청 준비에서 거부한 시도는 세지 않고 핸들러에 진입한 요청은 업무가 실패해도 센다. 라우터 인스턴스의 메모리를 쓰므로 여러 서버가 자동으로 한도를 공유하지 않는다. 로그인 보호와 본문 제한은 별도로 설정한다.
 

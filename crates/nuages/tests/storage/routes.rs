@@ -459,6 +459,137 @@ async fn generated_route_names_preserve_namespaces_and_unique_operation_ids() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn generated_route_names_are_stable_for_guards_preflight_and_responses() -> Result<()> {
+    const FRONT: &str = "https://store.example";
+    const OTHER: &str = "https://archive.example";
+    const NAME: &str = "catalog.v1.items_list";
+    for second in [false, true] {
+        let v1 = items("catalog.v1.items")
+            .api("/v1/")
+            .operation_prefix("legacy");
+        let app = App::new("Catalog").cors(FRONT, &[NAME], &[]).middleware(
+            Middleware::new(|request| async move {
+                if request.route_pattern() == Some("/v1/") && request.route_name() != Some(NAME) {
+                    return Err(Error::Forbidden);
+                }
+                Ok(())
+            })
+            .on_response(|request, _, headers| {
+                if let Some(name) = request.route_name() {
+                    headers.set("X-App-Route", name)?;
+                }
+                Ok(())
+            }),
+        );
+        let app = if second {
+            app.mount(items("catalog.v2.items").api("/v2/")).mount(v1)
+        } else {
+            app.mount(v1).cors(OTHER, &["items_list"], &[])
+        };
+        let (_root, app) = start(app).await?;
+        let mut client = app.client();
+        for method in ["GET", "HEAD"] {
+            let reply = client
+                .raw(method, "/v1/", &[("origin", FRONT)], &[])
+                .await?
+                .expect_status(200);
+            assert_eq!(reply.header("x-app-route"), Some(NAME));
+            assert_eq!(reply.header("access-control-allow-origin"), Some(FRONT));
+            let preflight = client
+                .raw(
+                    "OPTIONS",
+                    "/v1/",
+                    &[("origin", FRONT), ("access-control-request-method", method)],
+                    &[],
+                )
+                .await?
+                .expect_status(204);
+            assert_eq!(preflight.header("access-control-allow-origin"), Some(FRONT));
+        }
+        let spec = client
+            .get("/openapi.json")
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(spec["paths"]["/v1/"]["get"]["operationId"], "legacy_list");
+        if second {
+            let v2 = client
+                .raw("GET", "/v2/", &[("origin", FRONT)], &[])
+                .await?
+                .expect_status(200);
+            assert_eq!(v2.header("x-app-route"), Some("catalog.v2.items_list"));
+            assert_eq!(v2.header("access-control-allow-origin"), None);
+        } else {
+            let reply = client
+                .raw("GET", "/v1/", &[("origin", OTHER)], &[])
+                .await?
+                .expect_status(200);
+            assert_eq!(reply.header("access-control-allow-origin"), Some(OTHER));
+        }
+        app.close().await;
+    }
+    Ok(())
+}
+
+#[test]
+fn grants_reject_ambiguous_aliases_duplicate_spellings_and_public_ids() -> Result<()> {
+    const FRONT: &str = "https://store.example";
+    let single = || {
+        App::new("Catalog").mount(
+            items("catalog.items")
+                .api("/v1/")
+                .operation_prefix("public"),
+        )
+    };
+    let ambiguous = || {
+        single()
+            .cors(FRONT, &["items_list"], &[])
+            .mount(items("archive.items").api("/v2/"))
+    };
+    let root = tempdir()?;
+    for app in [
+        ambiguous(),
+        single().cors(FRONT, &["items_list", "catalog.items_list"], &[]),
+        single().cors(FRONT, &["public_list"], &[]),
+    ] {
+        assert!(
+            matches!(app.project(root.path()), Err(Error::Schema(message)) if message.contains("CORS"))
+        );
+    }
+    assert!(
+        ambiguous()
+            .diagnostics(root.path())
+            .iter()
+            .any(|issue| issue.code() == "nuages.cors.operation")
+    );
+    Ok(())
+}
+
+#[cfg(feature = "html")]
+#[tokio::test]
+async fn a_generated_staff_page_keeps_its_profile_alias_and_canonical_context() -> Result<()> {
+    let catalog = items("catalog.items")
+        .admin(Admin::at("/desk/"))
+        .admin_page("stats", "Stats", |view| async move {
+            Response::html(200, view.route_name().to_owned())
+        });
+    let (_root, app) = start(
+        App::new("Catalog")
+            .accounts(Accounts::username())
+            .profile_route("admin_items_page_stats")
+            .mount(catalog),
+    )
+    .await?;
+    let staff = app.test_user("supervisor").await?;
+    app.auth()?.set_staff(staff.id(), true).await?;
+    let mut client = staff.login().await?;
+    let page = client.get("/desk/pages/stats/").await?.expect_status(200);
+    assert_eq!(page.text()?, "catalog.admin_items_page_stats");
+    app.close().await;
+    Ok(())
+}
+
 #[test]
 fn explicit_routes_cannot_shadow_qualified_names_or_claim_legacy_links() -> Result<()> {
     let root = tempdir()?;

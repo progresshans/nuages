@@ -231,7 +231,23 @@ fn input_output_and_revision_contracts_follow_the_registered_board() -> Result<(
 #[tokio::test]
 async fn api_only_serves_its_description_and_omits_html_routes() -> Result<()> {
     let root = tempdir()?;
-    let project = board_app::app().api_only().project(root.path())?;
+    const FRONT: &str = "https://editor.example";
+    let project = board_app::app()
+        .cors(FRONT, &["board.articles_list"], &[])
+        // Only the original mount creates articles, so this alias remains unique.
+        .cors(
+            FRONT,
+            &["articles_create"],
+            &["Content-Type", "X-CSRF-Token"],
+        )
+        .mount(
+            Resource::<board_app::Article>::new()
+                .name("v2.articles")
+                .read_only()
+                .api("/api/v2/articles/"),
+        )
+        .api_only()
+        .project(root.path())?;
     project.migrations().make()?;
     project.migration_command("plan").await?;
     assert!(!project.database_path().expect("local SQLite").exists());
@@ -244,6 +260,41 @@ async fn api_only_serves_its_description_and_omits_html_routes() -> Result<()> {
         .expect_status(200)
         .json()?;
     assert_eq!(spec, project.describe());
+    assert_eq!(
+        spec["paths"]["/api/articles/"]["get"]["operationId"],
+        "articles_list"
+    );
+    assert_eq!(
+        spec["paths"]["/api/v2/articles/"]["get"]["operationId"],
+        "v2.articles_list"
+    );
+    let allowed = client
+        .raw("GET", "/api/articles/", &[("origin", FRONT)], &[])
+        .await?
+        .expect_status(200);
+    assert_eq!(allowed.header("access-control-allow-origin"), Some(FRONT));
+    let v2 = client
+        .raw("GET", "/api/v2/articles/", &[("origin", FRONT)], &[])
+        .await?
+        .expect_status(200);
+    assert_eq!(v2.header("access-control-allow-origin"), None);
+    let preflight = client
+        .raw(
+            "OPTIONS",
+            "/api/articles/",
+            &[
+                ("origin", FRONT),
+                ("access-control-request-method", "POST"),
+                (
+                    "access-control-request-headers",
+                    "Content-Type, X-CSRF-Token",
+                ),
+            ],
+            &[],
+        )
+        .await?
+        .expect_status(204);
+    assert_eq!(preflight.header("access-control-allow-origin"), Some(FRONT));
     for path in [
         "/",
         "/auth/login/",
