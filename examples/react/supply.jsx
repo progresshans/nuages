@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
+import { useRequest } from "./react-client.js";
 import { createRoot } from "react-dom/client";
 import { connectSupply } from "./supply-api.js";
 import { operations } from "./supply.generated.js";
@@ -8,18 +9,8 @@ import "./supply.css";
 function Catalog({ client, mode }) {
   const searchable = Object.hasOwn(operations[mode].query, "q");
   const [query, setQuery] = useState({ page: 1 });
-  const [result, setResult] = useState(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let active = true;
-    setFailed(false);
-    setResult(null);
-    client[mode](query).then(
-      data => { if (active) setResult(data); },
-      () => { if (active) setFailed(true); },
-    );
-    return () => { active = false; };
-  }, [client, mode, query]);
+  const load = useCallback(() => client[mode](query), [client, mode, query]);
+  const { data: result, error: failed, reload } = useRequest(load);
 
   function search(event) {
     event.preventDefault();
@@ -37,7 +28,7 @@ function Catalog({ client, mode }) {
     </form>}
     {failed ? <div className="error" role="alert">
       상품을 불러올 수 없습니다. 서버의 API 버전과 응답 형식을 확인하세요.
-      <button onClick={() => setQuery({ ...query })}>다시 시도</button>
+      <button onClick={reload}>다시 시도</button>
     </div> : !result ? <p role="status">상품을 불러오는 중입니다.</p> : <>
       <div className="catalog-grid">
         {result.items.map((item, index) => <article key={item.id ?? index}>
@@ -62,11 +53,7 @@ function Catalog({ client, mode }) {
 
 function Supply() {
   const [mode, setMode] = useState("catalog");
-  const [client, setClient] = useState(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    connectSupply().then(setClient, () => setFailed(true));
-  }, []);
+  const { data: client, error: failed, reload } = useRequest(connectSupply);
   return <>
     <header><strong>Nuages</strong><span>Supply</span></header>
     <main>
@@ -81,6 +68,7 @@ function Supply() {
       </div>
       {failed ? <p role="alert" className="error">
         Supply 서버에 연결할 수 없습니다. 서버 주소와 클라이언트 생성 버전을 확인하세요.
+        <button onClick={reload}>다시 시도</button>
       </p> : client ? <Catalog key={mode} client={client} mode={mode} /> :
         <p role="status">API 명세를 확인하고 있습니다.</p>}
     </main>
