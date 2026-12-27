@@ -68,7 +68,7 @@ nuages migrations <command> [options]
   constraints [--verify] Report model keys, references, checks and index support as JSON
   status                 Compare installed and recorded migrations
   plan                   Review pending database steps
-  rollout --from N       Inspect a recorded transition and its expansion window
+  rollout --from N [--impact]  Inspect a transition and optional engine risks offline
   apply                  Apply the reviewed steps
   revert                 Undo a reversible migration
   baseline               Compare an existing database with migration 1
@@ -245,7 +245,7 @@ fn migrations(action: &str) -> Option<&'static str> {
             "nuages migrations check\n\nCompare current declarations with the migration files without opening a database."
         }
         "rollout" => {
-            "nuages migrations rollout --from N\n\nCompare a checked local history prefix to this app. No database is opened. Verify the source against migrations status. Only nullable scalar additions can enable run --expanded-from N --through CHECKSUM on a previous binary supplied with the complete newer migration files. This disables automatic workers and still requires the installed tip to match."
+            "nuages migrations rollout --from N [--impact]\n\nCompare a checked local history prefix to this app. No database is opened. --impact validates DATABASE_URL and compiles the configured plan to show affected tables, lock and copy risks, and worker coordination. No durations or online guarantees. Verify the source against migrations status. Only nullable scalar additions can enable run --expanded-from N --through CHECKSUM on a previous binary supplied with the complete newer migration files. This disables automatic workers and still requires the installed tip to match."
         }
         "constraints" => {
             "nuages migrations constraints [--verify]\n\nShow the model constraint plan for the configured database as JSON. Add --verify to inspect the existing database and require current, matching migrations without applying changes."

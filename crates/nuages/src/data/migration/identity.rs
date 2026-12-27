@@ -147,6 +147,7 @@ impl super::Migrations {
 // Only rewrite the two known module layouts, never arbitrary user SQL,
 // immutable audit entries, permission names or application payloads.
 pub(super) struct OwnerMove {
+    pub table: &'static str,
     pub from: String,
     pub to: String,
     pub probe: String,
@@ -198,6 +199,7 @@ impl super::Migration {
                 == Some(sql.trim())
         })
         .map(|(_, table, _)| OwnerMove {
+            table,
             from: from.clone(),
             to: to.clone(),
             probe: format!("SELECT 1 FROM {table} WHERE owner_table={target} LIMIT 1"),

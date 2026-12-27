@@ -39,8 +39,8 @@ Run with cargo run -- <command> in the project root.
       Review and back up before applying an irreversible removal
   migrations make [--dry-run] --data <registered_name> <version>
       Preview the next file as JSON without writing (--dry-run), or record changes
-  migrations rollout --from N
-      Review recorded changes after N and the checksum for a nullable expansion
+  migrations rollout --from N [--impact]
+      Review the expansion window. --impact compiles for DATABASE_URL without connecting.
   migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
       Apply through N, or undo the reversible steps after N (default one)
   migrations squash <through> [--write]
@@ -449,12 +449,16 @@ pub(crate) fn run(app: App) -> Result<()> {
             let project = app.project(".")?;
             println!("{}", serde_json::to_string_pretty(&project.access_plan())?);
         }
-        ["migrations", "rollout", "--from", from] => {
+        ["migrations", "rollout", "--from", from]
+        | ["migrations", "rollout", "--from", from, "--impact"] => {
             let from = from
                 .parse::<usize>()
                 .map_err(|_| Error::Invalid("expected source migration number"))?;
-            let project = app.project(".")?;
-            let plan = project.migrations().rollout_from(from)?;
+            let plan = if args.len() == 5 {
+                with_database(app)?.project(".")?.rollout_impact(from)?
+            } else {
+                app.project(".")?.migrations().rollout_from(from)?
+            };
             println!("{}", serde_json::to_string_pretty(&plan)?);
         }
         ["migrations", "constraints"] | ["migrations", "constraints", "--verify"] => {
