@@ -705,7 +705,7 @@ pub(super) fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn bind_key(sql: &mut Sql, key: ObjectId) {
+pub(super) fn bind_key(sql: &mut Sql, key: ObjectId) {
     match key {
         ObjectId::Integer(key) => sql.push_bind(key.get()),
         ObjectId::Uuid(key) => sql.push_bind(key.to_string()),

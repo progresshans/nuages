@@ -15,6 +15,7 @@ Run with cargo run -- <command> in the project root.
   check [--deploy] [--database] [--format human|json]
       Validate declarations offline. --database verifies installed migrations and declared indexes.
   describe | schema init <model>
+  preview-delete <app.Model> <id>  Count managed references without authorizing or deleting.
   inspectdb [--json] [table ...]  Draft models or report table and column compatibility.
       Select physical table names or inspect all user tables. Review warnings on stderr.
   app [<command> [arguments]]     List or run application commands.
@@ -446,6 +447,15 @@ pub(crate) fn run(app: App) -> Result<()> {
                     project.constraint_plan()?
                 };
                 println!("{}", serde_json::to_string_pretty(&plan)?);
+                Ok(())
+            });
+        }
+        ["preview-delete", model, id] => {
+            let key = id.parse::<crate::ObjectId>()?;
+            let project = with_database(app)?.project(".")?;
+            return execute(async {
+                let preview = project.preview_delete(model, key).await?;
+                println!("{}", serde_json::to_string_pretty(&preview)?);
                 Ok(())
             });
         }

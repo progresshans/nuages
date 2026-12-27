@@ -505,5 +505,23 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
         .fetch_one(pool)
         .await?;
     assert_eq!(saved, EVENT);
+    // A retargeted, scoped reference joins the new model's actual scope
+    // column even when the child uses a different physical name.
+    let impact = serde_json::to_value(
+        archived
+            .delete_impact(pool, "sales.Archive", EVENT.parse()?)
+            .await?,
+    )?;
+    let ticket = impact["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["child"] == "sales.Ticket")
+        .unwrap();
+    assert_eq!(ticket["direct_rows"], 1);
+    assert_eq!(
+        ticket["scope_columns"],
+        serde_json::json!(["tenant_id", "owner_id"])
+    );
     Ok(archived)
 }

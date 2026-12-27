@@ -320,6 +320,43 @@ nuages migrations apply --target 4
 - [계획](../crates/nuages/src/data/migration/target.rs)은 보존한 전체 이력과 실제 설치 상태를 확인한다. 역방향은 범위 안에 비가역 파일이 하나라도 있으면 첫 변경 전에 중단한다. 현재 데이터로 가능한 검사는 첫 단계에서 수행하며, 이후 단계는 앞 단계가 만든 상태를 사용한다. `plan`이 성공해도 이후 값 검사가 실패할 수 있다.
 - SQLite와 PostgreSQL은 선택한 범위를 한 트랜잭션에서 실행한다. MySQL의 DDL은 앞 단계가 이미 반영됐을 수 있다. `applying`이나 `reverting`이 남으면 [같은 방향으로 재개](#되돌리기와-재개)한다. 중단된 단계를 제외하는 목표는 거부한다. [세 DB의 버전 이동 검사](../crates/nuages/src/data/migration/target_tests.rs)
 
+### 한 행을 삭제하기 전에 참조 확인하기
+
+신뢰하는 운영자가 프로젝트 루트에서 `nuages preview-delete <app.Model> <id>`를 실행한다. 설치된 마이그레이션과 제약을 확인한 뒤 읽기 전용 스냅샷에서 해당 행을 참조하는 외래키를 따라간다. [Books의 출판사 확인](../examples/books/tests/library.rs)은 다음 명령으로 검사한다.
+
+```sh
+nuages preview-delete library.Publisher 1
+```
+
+`library.Publisher`는 앱이 관리하는 모델의 전체 이름이다. 키는 해당 모델에 맞는 양의 정수나 하이픈을 넣은 소문자 UUID로 적는다. 모르는 모델, 일치하지 않는 키 타입, 없는 행, 미적용 이력이나 실제 구조의 차이가 있으면 실패한다. 대상의 ID나 행 내용은 보고서에 포함하지 않는다. Books에서 도서 한 권이 출판사를 참조하면 다음과 같은 결과가 나온다.
+
+```json
+{
+  "model": "library.Publisher",
+  "scope": "managed_model_foreign_keys",
+  "preview_only": true,
+  "authorization_checked": false,
+  "cascade_rows": 0,
+  "references": [
+    {
+      "parent": "library.Publisher",
+      "child": "library.Book",
+      "column": "press_id",
+      "on_delete": "Restrict",
+      "direct_rows": 1,
+      "via_cascade_rows": 0
+    }
+  ]
+}
+```
+
+- `direct_rows`는 대상 행을 직접 참조한 행 수다. `via_cascade_rows`는 다른 행에서 시작하는 연쇄 삭제를 따라가며 같은 외래키로 확인한 행 수다. 조직 범위를 공유하는 복합 참조에는 `scope_columns`에 자식·부모의 범위 열을 함께 표시한다.
+- `Restrict`는 삭제를 제한할 수 있는 참조다. `SetNull`은 참조를 해제하는 규칙이다. 두 경우 모두 해당 참조에서 더 내려가지 않는다. `Cascade`에서만 다음 행을 추적한다. `cascade_rows`는 시작 행을 제외하고 경로가 겹치거나 순환하는 행을 한 번씩 센다. 한 행이 여러 참조에 걸릴 수 있으므로 외래키별 수를 더하면 중복될 수 있다.
+- [판정 범위](../crates/nuages/src/data/migration/deletion.rs)는 관리 모델에 선언된 외래키다. 별도 SQL 모듈, 외부 테이블, 트리거, 파일, 앱의 후속 동작까지 대신 계산하지 않는다. 대규모 연쇄에서는 도달한 키 수에 비례해 메모리를 사용한다.
+- 이 명령은 DB에 접근할 수 있는 운영자용이다. 사용자별 접근 범위는 판정하지 않으므로 HTTP에서 호출하거나 사용자에게 직접 노출하지 않는다. 조회 후 데이터가 달라질 수 있고, 참조가 0건이어도 실제 삭제가 거절될 수 있다. 삭제는 기존 앱의 권한·버전·감사 절차를 거쳐야 한다. 쓰기를 수행하는 옵션은 없다.
+
+[세 엔진의 참조와 순환 검사](../crates/nuages/src/data/migration/foreign_tests/preview.rs)와 [조직별 UUID 참조](../crates/nuages/src/data/migration/foreign_tests/scoped.rs)는 `./db verify sqlite pg mysql --migrations=foreign`에서 실행한다.
+
 ### 열과 테이블을 명시적으로 제거하기
 
 **실행 전 쓰기 프로세스를 멈추고 복원할 수 있는 백업을 확보한다.** 모델에서 필드를 없앤 것만으로 삭제 파일을 만들지 않는다. 예를 들어 Books에서 기존 출판사 원문을 없애려면 먼저 [중간 버전에서 참조를 연결하고 대사](../examples/books/README.md#대사와-원문-열-제거)한다. 다음 명령은 원문 열을 뺀 버전에서 이력을 작성하는 예다.

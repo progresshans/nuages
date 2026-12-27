@@ -178,6 +178,7 @@ impl App {
                     | "collectstatic"
                     | "schema"
                     | "inspectdb"
+                    | "preview-delete"
             )
             || params
                 .iter()
