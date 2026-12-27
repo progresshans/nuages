@@ -33,6 +33,9 @@ use std::marker::PhantomData;
 /// `query = visible_tags` and optionally `links = active_links` to retain
 /// explicit filters and order. Each factory returns a typed [Query].
 ///
+/// Use [crate::ReadScope::page_as] on a mounted resource with a scalar-only
+/// result. It checks resource and actor visibility before reading any field.
+///
 /// A result struct cannot silently decode a different Rust type.
 /// ```compile_fail
 /// use nuages::prelude::*;
@@ -71,6 +74,10 @@ impl<M: Model> Query<M> {
 // A relation target contributes a sealed selection and a pure conversion.
 // Its storage types stay inferred even when the output uses display text.
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a scalar projection of `{M}`",
+    note = "derive FromQuery for this model using only local columns"
+)]
 pub trait FlatProjection<M: Model>: Sized {
     fn __fields() -> ProjectionFields<M, Self, impl Selection<M>>;
 }

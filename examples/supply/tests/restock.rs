@@ -22,6 +22,7 @@ const THRESHOLDS: &str = "/admin/inventory/pages/thresholds/?page=1";
 const CSV: &str = "/admin/inventory/pages/low-csv/?page=1";
 const SCAN: &str = "/api/stock-check/?id=2&id=1&id=999&id=2";
 const QUEUE: &str = "/admin/purchases/?status=pending";
+const SUPPLIERS: &str = "/admin/purchases/pages/suppliers/";
 
 async fn login(app: &Application, user: &str, password: &str) -> Result<Client> {
     let mut client = app.client();
@@ -296,6 +297,14 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
     // Warm the same staff URL before and after the approval action.
     let staff = client.get("/staff/").await?.expect_status(200);
     assert!(staff.text()?.contains("승인 대기 <strong>1</strong>"));
+    let totals = client.get(SUPPLIERS).await?.expect_status(200).json()?;
+    assert_eq!(totals["pending"], "1");
+    assert_eq!(
+        totals["suppliers"]["items"],
+        json!([
+            {"supplier":"Paper Mill", "orders":"1", "units":"12"}
+        ])
+    );
     assert!(
         client
             .get(QUEUE)
@@ -317,6 +326,9 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
     assert_eq!(decision["items"][0]["status"], "approved");
     let staff = client.get("/staff/").await?.expect_status(200);
     assert!(staff.text()?.contains("승인 대기 <strong>0</strong>"));
+    let totals = client.get(SUPPLIERS).await?.expect_status(200).json()?;
+    assert_eq!(totals["pending"], "0");
+    assert_eq!(totals["suppliers"]["items"], json!([]));
     assert!(
         !client
             .get(QUEUE)
@@ -498,6 +510,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
             && !html.contains("/admin/purchases/")
     );
     clerk.get("/admin/purchases/").await?.expect_status(403);
+    clerk.get(SUPPLIERS).await?.expect_status(403);
     clerk.get(CSV).await?.expect_status(200);
     clerk.get(THRESHOLDS).await?.expect_status(200);
     clerk.get(SCAN).await?.expect_status(200);
@@ -543,6 +556,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
         "/staff/",
         "/admin/inventory/",
         QUEUE,
+        SUPPLIERS,
         EXPORT,
         CSV,
         THRESHOLDS,

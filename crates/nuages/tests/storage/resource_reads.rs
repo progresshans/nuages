@@ -42,8 +42,48 @@ impl Policy for Item {
 
 schema!(Card for Item, fields(id, title), read_only);
 
-async fn stock_total(mut items: impl nuages::ReadScope<Item>) -> Result<Option<i64>> {
+#[derive(FromQuery)]
+#[from_query(Item)]
+struct StockValue {
+    #[from_query(column = stock)]
+    _units: i64,
+}
+
+async fn stock_total(mut items: impl ReadScope<Item>) -> Result<Option<i64>> {
     items.aggregate_with(|i| i.stock.sum()).await
+}
+
+// Both concrete sources must keep ordering inputs and visibility checks
+// when the report branches, looks up a key, or batches positional scans.
+async fn masked_page(
+    mut selection: impl ReadScope<Item>,
+    number: u32,
+) -> Result<Page<serde_json::Value>> {
+    // A fixed Rust result cannot represent row-by-row missing values.
+    assert!(matches!(
+        selection.page_as::<StockValue>(number).await,
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(selection.count().await?, 1);
+    assert!(selection.exists().await?);
+    assert_eq!(selection.first().await?.unwrap()["title"], "In store");
+    let page = selection.page(number).await?;
+    let item = &page.items[0];
+    let id = item["id"].as_str().unwrap().parse()?;
+    {
+        let mut unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));
+        assert!(!unavailable.exists().await?);
+        assert!(unavailable.first().await?.is_none());
+        assert_eq!(unavailable.count().await?, 0);
+        assert!(matches!(unavailable.get(id).await, Err(Error::NotFound)));
+        assert_eq!(unavailable.get_many(&[id]).await?, [None]);
+    }
+    assert_eq!(selection.get(id).await?, *item);
+    let rows = selection
+        .get_many(&[id, Key::new(2)?, Key::new(3)?, id])
+        .await?;
+    assert_eq!(rows, [Some(item.clone()), None, None, Some(item.clone())]);
+    Ok(page)
 }
 
 async fn stock_view(view: ListView<Item>) -> Result<Response> {
@@ -52,7 +92,6 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         .filter_with(|i| i.listed)
         .asc(|i| i.stock)
         .desc(|i| i.title);
-    assert_eq!(selection.count().await?, 1);
     // A SQL aggregate or typed projection must not skip the dynamic mask.
     assert!(matches!(
         stock_total(selection.refine(Filter::all())).await,
@@ -66,18 +105,7 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         selection.project_page(Item::STOCK, 1).await,
         Err(Error::Invalid(_))
     ));
-    assert!(selection.exists().await?);
-    assert_eq!(selection.first().await?.unwrap()["title"], "In store");
-    let unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));
-    assert!(!unavailable.exists().await?);
-    assert!(unavailable.first().await?.is_none());
-    assert_eq!(unavailable.count().await?, 0);
-    let page = selection.page(view.page()?).await?;
-    if let Some(item) = page.items.first() {
-        let id = item["id"].as_str().unwrap().parse()?;
-        assert_eq!(selection.get(id).await?, *item);
-        assert!(matches!(unavailable.get(id).await, Err(Error::NotFound)));
-    }
+    let page = masked_page(selection, view.page()?).await?;
     assert!(view.page_url(0, "stock", &[], &[]).is_err());
     assert!(
         view.page_links(&page, "stock", &[], &[("page", "3")])
@@ -291,7 +319,12 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         .filter_with(|i| i.stock.gt(0))
         .asc(|i| i.stock)
         .desc(|i| i.title);
-    assert_eq!(ordered.page(1).await?.into_json(), viewed);
+    assert_eq!(
+        masked_page(ordered.refine(Filter::all()), 1)
+            .await?
+            .into_json(),
+        viewed
+    );
     assert_eq!(ordered.count().await?, 1);
     ROW_CHECKS.store(0, Ordering::Relaxed);
     assert!(ordered.exists().await?);
