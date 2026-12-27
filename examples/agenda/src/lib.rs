@@ -5,6 +5,7 @@ use nuages::prelude::*;
 mod delivery;
 #[cfg(feature = "delivery")]
 pub use delivery::app_with_mailer;
+mod inquiries;
 mod performances;
 mod presentations;
 mod profile;
@@ -154,6 +155,9 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
                 .history()
                 .list_edit(Event::TITLE),
         )
+        .admin_page_for("inquiries", "문의함", editor, |view| async move {
+            Response::redirect(&view.page_url(view.page()?, "inquiry.inbox", &[], &[])?)
+        })
         .admin_page("pending", "승인 대기 행사 JSON", |view| async move {
             let pending = view
                 .objects()
@@ -200,6 +204,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
         .mount(bookings)
         .mount(reservations::tickets());
     app.module("agenda.talks", talks::register)
+        .module("agenda.inquiries", inquiries::register)
         .module("agenda.workshops", workshops::register)
         .module("agenda.profile", profile::register)
 }
@@ -232,6 +237,7 @@ async fn program(ctx: ListView<Event>) -> Result<Response> {
             "slug":slug,"q":q,"items":result.items,"number":result.page,
             "prev":links.prev,"next":links.next,
             "action":ctx.url_for("program",&path)?,
+            "inquiry":ctx.url_for("page_inquiry",&[])?,
             "api":ctx.page_url(result.page, "program_json", &path, &query)?,
         }),
     )

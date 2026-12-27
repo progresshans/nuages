@@ -33,5 +33,8 @@
   <span>{{ page.number }}</span>
   {% if page.next %}<a href="{{ page.next|local_url }}">{{ 'Next' if en else '다음' }}</a>{% endif %}
 </nav>
-<a class="quiet" href="{{ page.api|local_url }}">JSON</a>
+<div class="actions">
+  <a class="button secondary" href="{{ page.inquiry|local_url }}">{{ "Ask the organizers" if en else "운영진에게 문의" }}</a>
+  <a class="quiet" href="{{ page.api|local_url }}">JSON</a>
+</div>
 {% endblock %}

@@ -14,6 +14,10 @@ use tower::ServiceExt;
 
 use crate::{Error, Result, auth};
 
+/// Clone a browser to exercise concurrent requests from the same session.
+/// Each copy starts with the same cookies and CSRF value. Subsequent cookie
+/// changes apply only to the client that received the response.
+#[derive(Clone)]
 pub struct Client {
     router: Router,
     origin: String,
