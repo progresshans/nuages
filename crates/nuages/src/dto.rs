@@ -62,45 +62,16 @@ macro_rules! scalar {
     };
 }
 
-// JSON Schema's maximum only applies to numbers, but the wire value is a
-// decimal string. The key schema already excludes longer strings. At equal
-// length the first differing digit determines whether the value is too large.
-fn positive_i64() -> Value {
-    static OVERFLOW: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-        let limit = i64::MAX.to_string();
-        // For each position accept a larger digit or the same digit
-        // followed by an overflowing suffix. Shorter numbers always fit.
-        let mut prefix = String::new();
-        for digit in limit.bytes().rev() {
-            if !prefix.is_empty() {
-                prefix.insert(0, char::from(digit));
-            }
-            if digit < b'9' {
-                let greater = format!("[{}-9]", char::from(digit + 1));
-                prefix = if prefix.is_empty() {
-                    greater
-                } else {
-                    format!("(?:{greater}|{prefix})")
-                };
-            }
-        }
-        json!({"type":"string","minLength":limit.len(),"pattern":format!("^{prefix}")})
-    });
-    let mut schema = spec::scalar_type(Kind::Key, false);
-    schema["not"] = OVERFLOW.clone();
-    schema
-}
-
-scalar!(Key<M> => positive_i64());
+scalar!(Key<M> => spec::scalar_type(Kind::Key, false));
 scalar!(UuidKey<M> => spec::scalar_type(Kind::UuidKey, false));
 scalar!(UuidRef<M> => spec::scalar_type(Kind::UuidRef, false));
-scalar!(ObjectId => json!({"oneOf": [positive_i64(), spec::scalar_type(Kind::UuidKey, false)]}));
+scalar!(ObjectId => json!({"oneOf": [spec::scalar_type(Kind::Key, false), spec::scalar_type(Kind::UuidKey, false)]}));
 scalar!(Revision => spec::scalar_type(Kind::Revision, false));
 scalar!(Date => spec::scalar_type(Kind::Date, false));
 scalar!(LocalTime => spec::scalar_type(Kind::LocalTime, false));
 scalar!(UtcDateTime => spec::scalar_type(Kind::UtcDateTime, false));
 scalar!(PositiveInteger => spec::positive_integer());
-scalar!(PositiveI64 => positive_i64());
+scalar!(PositiveI64 => spec::scalar_type(Kind::Key, false));
 scalar!(NonNegativeInteger => json!({"type":"string","pattern":"^(0|[1-9][0-9]*)$"}));
 
 impl<const P: u8, const S: u8> JsonSchema for Decimal<P, S> {

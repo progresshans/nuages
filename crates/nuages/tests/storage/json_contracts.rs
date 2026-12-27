@@ -227,6 +227,42 @@ fn app() -> App {
         )
 }
 
+#[test]
+fn published_model_inputs_use_the_same_key_and_text_bounds() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = app().project(dir.path())?;
+    let document = project.describe();
+    let paths = &document["paths"];
+    for path in ["/items/", "/form/", "/normalized/"] {
+        let rule = &paths[path]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+            ["title"];
+        let validator = jsonschema::draft202012::new(rule).unwrap();
+        assert!(validator.is_valid(&json!("봄")));
+        assert!(!validator.is_valid(&json!("x\0y")));
+    }
+    let note = &paths["/items/"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+        ["note"];
+    let validator = jsonschema::draft202012::new(note).unwrap();
+    assert!(validator.is_valid(&Value::Null));
+    assert!(!validator.is_valid(&json!("\0")));
+
+    let get = &paths["/items/{id}/"]["get"];
+    let path_key = get["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["in"] == "path" && v["name"] == "id")
+        .unwrap();
+    let output =
+        &get["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["id"];
+    for key in [&path_key["schema"], output] {
+        let validator = jsonschema::draft202012::new(key).unwrap();
+        assert!(validator.is_valid(&json!(i64::MAX.to_string())));
+        assert!(!validator.is_valid(&json!("9223372036854775808")));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn all_json_paths_apply_their_published_input_and_response() -> Result<()> {
     let dir = tempfile::tempdir()?;
