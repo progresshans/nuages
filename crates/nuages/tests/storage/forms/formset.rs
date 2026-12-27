@@ -102,6 +102,26 @@ fn cleaned_rows_have_shared_typed_and_openapi_shapes() -> Result<()> {
 }
 
 #[test]
+fn omitted_optional_group_stays_distinct_from_explicit_empty_input() -> Result<()> {
+    let form = Form::new().formset(FormSet::new("lines", line()));
+    assert!(form.json(b"{}")?.get("lines").is_none());
+    assert!(form.encoded(b"")?.get("lines").is_none());
+    assert!(form.json(br#"{"lines":[]}"#)?.list("lines")?.is_empty());
+    assert!(
+        form.encoded(b"lines.4.units=&lines.4.product=")?
+            .list("lines")?
+            .is_empty()
+    );
+
+    // A failed application check never becomes a successful, missing row,
+    // even if the check neglected to return a field-level explanation.
+    let reject = Form::new()
+        .formset(FormSet::new("rows", line()).validate_with(|_| Err(Error::Validation(vec![]))));
+    assert!(reject.json(br#"{"rows":[]}"#).is_err());
+    Ok(())
+}
+
+#[test]
 fn skip_only_blank_html_rows_and_keep_original_slots_for_each_issue() -> Result<()> {
     let form = order();
     for bad in [br#"{}"#.as_slice(), br#"{"lines":[]}"#] {

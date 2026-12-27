@@ -39,6 +39,8 @@ fn locate(group: &str, index: usize, mut error: FieldError) -> FieldError {
 
 /// Input-only array of forms. JSON uses `{"lines":[{"sku":"x"}]}` and HTML
 /// uses `lines.0.sku=x`. Only a completely empty new HTML row is skipped.
+/// An omitted optional group stays absent, while an explicit JSON empty
+/// array or a submitted group of blank HTML rows yields an empty list.
 /// Nested formsets and model-backed writes are outside this declaration.
 #[derive(Clone)]
 pub struct FormSet {
@@ -160,6 +162,9 @@ impl FormSet {
     ) -> Result<()> {
         if html {
             let slots = self.html_rows(fields);
+            if slots.is_empty() && self.min == 0 {
+                return Ok(());
+            }
             self.check_rows(
                 slots
                     .iter()
@@ -173,6 +178,7 @@ impl FormSet {
         } else {
             let rows = match fields.get(self.name) {
                 Some(Value::Array(rows)) => rows.as_slice(),
+                None if self.min == 0 => return Ok(()),
                 None => &[],
                 _ => {
                     errors.push(FieldError::new(self.name, "invalid_type"));
@@ -224,7 +230,7 @@ impl FormSet {
                     index,
                     values,
                 }),
-                Err(Error::Validation(issues)) => {
+                Err(Error::Validation(issues)) if !issues.is_empty() => {
                     errors.extend(issues.into_iter().map(|e| locate(self.name, index, e)))
                 }
                 Err(e) => return Err(e),
@@ -244,7 +250,7 @@ impl FormSet {
         for check in &self.checks {
             match check(&rows) {
                 Ok(()) => (),
-                Err(Error::Validation(issues)) => {
+                Err(Error::Validation(issues)) if !issues.is_empty() => {
                     errors.extend(issues);
                     return Ok(());
                 }
@@ -331,9 +337,7 @@ impl Form {
         }
         error
     }
-}
 
-impl Form {
     /// Reuse the row widgets, conditional required controls, redaction and
     /// error summary used by the model-backed editor. Slots are local to a
     /// group and are not evidence of a saved child.
