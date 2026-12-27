@@ -17,6 +17,13 @@
 
 [로컬 빌드 비교](LOCAL_DEVELOPMENT.md#p43-로컬-빌드-비교)는 동일 테스트 28개의 중복 제거 효과다. 별도 개발 중 약 75분간 장치 전체 쓰기는 124.265 GB였다. 다른 앱, VM과 운영체제 작업도 겹쳤다. 파일 크기·논리 쓰기·메타데이터·스왑아웃을 장치 카운터와 합산하거나 특정 앱의 물리 기록량으로 환산하지 않는다. [Apple의 측정 구분](https://developer.apple.com/documentation/xcode/reducing-disk-writes)에 따라 같은 시나리오로 실행 위치 변경을 따로 측정한다. 프로젝트와 무관한 프로세스 기록을 공개하지 않는다.
 
+### P58에서 다시 확인한 개발 경험
+
+- [Supply의 승인 대기 발주](API.md#화면과-명령에서-같은-보고서-쓰기)는 화면과 명령에서, [Orchard의 수리비](../dev/orchard/v0.5/orchard/src/tickets/costs.rs)는 관리 화면과 API에서 같은 조회 함수를 쓴다. [재고 목록의 `projection!`](API.md#보이는-열을-구조체로-읽기)은 타입 재입력을 줄인다. 모델에서 내보낼 필드는 명시하고 행마다 가림이 다르면 동적 응답을 유지한다.
+- [P50 앱 전환](UPGRADING.md#p50-앱을-p58로-옮기기)에서 기존 마이그레이션과 API 작업 27개를 유지했다. 직원 그룹 부여는 운영 스크립트를 고쳐야 한다. HTML 폼은 오류가 나면 일반 필드는 보존하고, 응답에서 숨긴 선택 입력은 다시 받는다. 화면에서 한 번에 여러 값을 받을 때는 [실제 재입력 비용](../dev/orchard/v0.5/orchard/README.md)도 고려한다.
+- [서버 저장 표현](NATIVE_STORAGE.md)은 관리 모델과 선택 열의 전환까지 넓어졌다. [분기 검토](DATABASES.md#두-이력의-부모와-검토한-결과-고정하기)와 [복원 후 쓰기](RECOVERY.md#p58-수리비-추가와-복원-후-쓰기)를 확인했다. 여러 앱의 임의 의존성 그래프, 이미 따로 적용한 변경의 자동 합류와 다중 DB 운용은 계속 앱별 검토가 필요하다.
+- [오프라인 설치](PACKAGING.md#로컬-레지스트리에서-새-앱-설치-검토)와 [격리 공급자](PROVIDER_TESTS.md)는 독립 앱과 서비스 경계를 재현하는 수단이다. 공개 패키지의 장기 호환, 실제 공급자의 장애·재전송과 지원 이력은 운영 근거가 더 필요하다. 프레임워크를 도입할 때는 기능 유무와 기존 서비스를 이전하는 비용을 함께 본다.
+
 ## P42 이후 실제 앱과 Django 비교
 
 [소스 892c9547](https://github.com/progresshans/nuages/commit/892c9547b1632dff7db654140c49a529dafab347)의 제품 코드와 예제는 [P42 통합 후보](RELEASE.md#p42-첫-배포-후보-검증)와 같다. [Django 6.1.4](https://docs.djangoproject.com/en/6.1/releases/6.1/)와 별도 패키지 [DRF 3.18.3](https://www.django-rest-framework.org/community/release-notes/)의 역할을 구분했다. 기존 [Fielddesk 측정](reference/p34-fielddesk.csv)은 P34 결과이며 후보 간 속도 순위를 뜻하지 않는다.
