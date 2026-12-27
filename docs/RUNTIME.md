@@ -32,6 +32,14 @@ let delivery = mailer.snapshot(); // 앱에 연결하기 전에 복제한 Mailer
 
 [외부 모니터용 적체 명령](OPERATIONS.md#작업-적체를-외부에서-확인하기)은 활성화된 DB 작업 통계를 한 번 조회한다. 별도 프로세스에서 현재 서버의 HTTP·풀·메일 통계를 조회하는 용도로는 사용할 수 없다.
 
+## 자동 작업자 없이 HTTP 실행하기
+
+`nuages run`은 기본적으로 HTTP 요청 처리와 함께 등록한 로컬 알림 전달, 예약 실행과 DB 작업 선점을 시작한다. 복원한 사본을 점검하거나 작업자를 별도 프로세스에서 운용할 때는 `nuages run --no-workers`를 쓴다. 배포한 실행 파일도 `./agenda run --no-workers`처럼 같은 인자를 받는다. 정상 종료 절차와 대기 기한은 그대로 적용한다.
+
+Rust에서는 `project.start().await?.without_workers().serve(addr).await?`로 시작하거나 `without_workers()` 뒤에 `serve_with_shutdown(listener, signal)`을 호출한다. [실제 HTTP와 대기 작업 검사](../crates/nuages/src/operations/tests.rs)에서는 같은 DB로 기본 서버를 다시 열었을 때 보류한 로컬 알림과 작업·예약 회차가 처리된다.
+
+**이 옵션은 읽기 전용 모드를 제공하지 않는다.** 요청은 여전히 데이터를 변경하고 작업을 등록하거나 외부 서비스를 호출할 수 있다. 앱이 직접 구동한 작업, 다른 프로세스의 작업자, 명시적으로 실행한 `jobs`와 `tasks` 명령도 동작한다. 복원 연습은 DB 사본과 외부 메일·파일·서비스 연결까지 격리한다. 별도 운영에서는 `nuages tasks worker`가 예약과 DB 작업을 맡고, 로컬 알림은 `nuages jobs` 또는 자동 처리를 켠 서버가 전달한다.
+
 ## 종료 시간과 중단된 업무
 
 `nuages run`과 `nuages tasks worker`는 Ctrl+C와 Unix의 SIGTERM을 받으면 종료 절차를 시작한다. 기본값은 진행 중인 작업이 끝날 때까지 기다린다. 배포 환경의 종료 유예 시간이 정해져 있다면 DB·전송기의 기한과 프로세스 종료에 필요한 여유를 고려해 앱별로 대기 시간을 설정한다.

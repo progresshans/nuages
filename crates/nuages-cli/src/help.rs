@@ -10,7 +10,7 @@ Nuages — create and run a Rust web application
   nuages new-module <directory> [--rev <40-hex-commit>]
   nuages check                    Validate declarations or inspect deployment settings and a DB
   nuages describe                 Print OpenAPI JSON
-  nuages run                      Run the server once
+  nuages run [--no-workers]       Serve HTTP with or without automatic workers
   nuages dev                      Rebuild on edits (macOS and Linux)
   nuages app --help               List this project's commands through Cargo
   nuages app <name> [arguments]   Run a project command
@@ -29,9 +29,13 @@ for a subcommand. Other topics include nuages help login, nuages help testing
 and nuages help troubleshooting. Use nuages --version to inspect this CLI.";
 
 const RUN: &str = "\
-nuages run
+nuages run [--no-workers]
 
 Run the application's default Cargo binary from the directory with Cargo.toml.
+--no-workers disables automatic notification delivery, scheduling and task
+processing in this server. HTTP can still write and call external services.
+Isolate other workers and service clients separately. Explicit jobs and
+tasks commands still run.
 NUAGES_BIND defaults to 127.0.0.1:8000. NUAGES_ORIGIN overrides App::origin.
 With neither origin set, the origin defaults to HTTP on the bound address.
 DATABASE_URL selects a configured database. Review pending migrations with
@@ -49,8 +53,9 @@ and static/. After a successful build, stop the previous server and start the
 selected binary with run. A compiler error leaves the previous server running.
 Fix the source and save again. Ctrl+C stops development and its child processes.
 
-Run migrations and workers separately. Start the frontend's development server
-separately when using browser hot reload.";
+Run migrations separately. The child runs automatic workers by default.
+Use nuages run --no-workers for HTTP only. Start a separate frontend dev
+server when using browser hot reload.";
 
 const MIGRATIONS: &str = "\
 nuages migrations <command> [options]

@@ -1345,7 +1345,11 @@ impl Project {
             files,
         });
         let router = web::router(state.clone(), &self.routes)?;
-        Ok(Application { state, router })
+        Ok(Application {
+            state,
+            router,
+            http_workers: true,
+        })
     }
 }
 
@@ -1402,6 +1406,7 @@ impl Runtime {
 pub struct Application {
     pub(crate) state: Arc<Runtime>,
     router: Router,
+    http_workers: bool,
 }
 
 impl Application {
@@ -1470,6 +1475,15 @@ impl Application {
         count
     }
 
+    /// Serve HTTP without automatically draining notifications, scheduling
+    /// or claiming tasks in this process. Requests can still write, enqueue
+    /// and perform external work. Explicit worker and job calls are unchanged.
+    #[must_use]
+    pub fn without_workers(mut self) -> Self {
+        self.http_workers = false;
+        self
+    }
+
     pub async fn serve(self, addr: SocketAddr) -> Result<()> {
         self.serve_on(tokio::net::TcpListener::bind(addr).await?)
             .await
@@ -1519,7 +1533,14 @@ impl Application {
         let mut http_done = done.clone();
         let mut tasks_done = done.clone();
         let http_stop = stop.clone();
-        let jobs = socket.as_ref().and_then(|_| self.jobs());
+        // Only an HTTP server supplies a socket. The explicitly requested
+        // dedicated worker must still run, and never drains local notices.
+        let jobs = if socket.is_some() && self.http_workers {
+            self.jobs()
+        } else {
+            None
+        };
+        let run_tasks = (socket.is_none() || self.http_workers) && self.state.tasks.enabled();
         let lifetime = async move {
             let http = async {
                 let Some(socket) = socket else {
@@ -1539,7 +1560,7 @@ impl Application {
                 }
             };
             let worker = async {
-                if self.state.tasks.enabled() {
+                if run_tasks {
                     self.tasks()
                         .run_until(async {
                             let _ = tasks_done.wait_for(|stopped| *stopped).await;

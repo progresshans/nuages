@@ -16,6 +16,136 @@ use tokio::{net::TcpListener, sync::Notify, time::timeout};
 
 const WATCHDOG: Duration = Duration::from_secs(5);
 
+fn request(
+    addr: std::net::SocketAddr,
+    path: &'static str,
+) -> tokio::task::JoinHandle<std::io::Result<String>> {
+    tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        let mut stream = std::net::TcpStream::connect_timeout(&addr, WATCHDOG)?;
+        stream.set_read_timeout(Some(WATCHDOG))?;
+        stream.set_write_timeout(Some(WATCHDOG))?;
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut body = String::new();
+        stream.read_to_string(&mut body)?;
+        Ok(body)
+    })
+}
+
+#[tokio::test]
+async fn http_only_leaves_committed_work_and_schedule_for_the_next_server() -> Result<()> {
+    use crate::{
+        prelude::{Accounts, Key, Model, User},
+        tasks::{Missed, Schedule},
+    };
+
+    #[derive(Model)]
+    #[model(name = "dispatch.Note", table = "dispatch_note")]
+    struct Note {
+        id: Key<Self>,
+        title: String,
+    }
+
+    const KEY: TaskKey = TaskKey::new("dispatch.refresh", 1);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let retry = Retry::new(2, Duration::from_secs(1), Duration::from_secs(3));
+    let root = tempfile::tempdir()?;
+    let socket = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = socket.local_addr()?;
+    let project = App::new("Dispatch")
+        .api_only()
+        .listener_origin(addr)
+        .health_checks("/ops/", Duration::from_secs(1))
+        .accounts(Accounts::username())
+        .commands()
+        .model::<Note>()
+        .task(Task::idempotent(KEY, retry, move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Outcome::Done)
+        }))
+        .schedule(
+            Schedule::daily("daily", KEY, "UTC", "00:00".parse()?, Missed::Latest)
+                .starting("2000-01-01".parse()?),
+        )
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?.without_workers();
+    let sender = app.test_user("operator").await?;
+    let mut command = app.command(Key::<User>::new(sender.id())?).await?;
+    let note = command
+        .insert(vec![Note::TITLE.set("ready".into())])
+        .await?;
+    command
+        .record(note.id, "saved", &["title"], 1, true)
+        .await?;
+    command.commit().await?;
+    let task = app.tasks().enqueue(KEY, "manual").await?;
+    assert_eq!(app.tasks().backlog().await?.due, 1);
+    let metrics = app.metrics();
+    let pool = app.state.pool.clone();
+    let probe = request(addr, "/ops/ready/");
+    timeout(
+        WATCHDOG,
+        app.serve_with_shutdown(socket, async {
+            let response = probe.await.unwrap().unwrap();
+            assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+            // Both automatic loops normally tick immediately on startup.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }),
+    )
+    .await
+    .map_err(|_| Error::Timeout)??;
+    assert!(metrics.snapshot().draining);
+    assert!(pool.acquire().await.is_err());
+
+    let app = project.start().await?;
+    let tasks = app.tasks();
+    let jobs = app.jobs().unwrap();
+    assert!(jobs.notifications().await?.is_empty());
+    assert_eq!(tasks.get(&task).await?.state, State::Queued);
+    assert_eq!(tasks.list().await?.len(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let scheduled = db::query_scalar::<i64>("SELECT COUNT(*) FROM nuages_task_schedule")
+        .fetch_one(&app.state.pool)
+        .await?;
+    assert_eq!(scheduled, 0);
+
+    // The normal server processes the manual job, the first due schedule
+    // and exactly one local notification without any explicit drain call.
+    let socket = TcpListener::bind("127.0.0.1:0").await?;
+    timeout(
+        WATCHDOG,
+        app.serve_with_shutdown(socket, async {
+            loop {
+                let records = tasks.list().await.unwrap();
+                if records.len() >= 2
+                    && records.iter().all(|r| r.state == State::Done)
+                    && !jobs.notifications().await.unwrap().is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }),
+    )
+    .await
+    .map_err(|_| Error::Timeout)??;
+    let checked = project.start().await?;
+    let jobs = checked.jobs().unwrap();
+    let delivered = jobs.notifications().await?;
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].object_id, note.id.to_string());
+    assert!(!jobs.deliver_one().await?);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(checked.tasks().get(&task).await?.state, State::Done);
+    checked.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn closed_pool_is_a_failed_checkout_not_a_cancellation() -> Result<()> {
     let pool = Pool::from(sqlx::SqlitePool::connect("sqlite::memory:").await?);
@@ -145,22 +275,7 @@ async fn real_http_shutdown_drains_or_cancels_pending_handlers_and_closes_the_po
         let metrics = app.metrics();
         let pool = app.state.pool.clone();
         let mut probe = app.client();
-        let call = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
-            let mut stream = std::net::TcpStream::connect_timeout(&addr, WATCHDOG)?;
-            stream.set_read_timeout(Some(WATCHDOG))?;
-            stream.set_write_timeout(Some(WATCHDOG))?;
-            write!(
-                stream,
-                "GET /slow/ HTTP/1.1
-Host: {addr}
-Connection: close
-
-"
-            )?;
-            let mut body = String::new();
-            stream.read_to_string(&mut body)?;
-            Ok(body)
-        });
+        let call = request(addr, "/slow/");
         let observe = async {
             while !metrics.snapshot().draining {
                 tokio::task::yield_now().await;
