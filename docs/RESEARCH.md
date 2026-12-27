@@ -2,6 +2,26 @@
 
 [현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P30 재검토](#p30-이후-django와-공개-api-재검토)와 [P18 비교](#p18-소비-앱과-django-비교)는 각 시점의 앱 개발 과정을 다룬다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
 
+## P42 이후 실제 앱과 Django 비교
+
+[소스 892c9547](https://github.com/progresshans/nuages/commit/892c9547b1632dff7db654140c49a529dafab347)의 제품 코드와 예제는 [P42 통합 후보](RELEASE.md#p42-첫-배포-후보-검증)와 같다. [Django 6.1.4](https://docs.djangoproject.com/en/6.1/releases/6.1/)와 별도 패키지 [DRF 3.18.3](https://www.django-rest-framework.org/community/release-notes/)의 역할을 구분했다. 기존 [Fielddesk 측정](reference/p34-fielddesk.csv)은 P34 결과이며 후보 간 속도 순위를 뜻하지 않는다.
+
+| 앱이 겪은 일 | 유지할 동작과 보완점 |
+| --- | --- |
+| Shop에서 카테고리와 태그를 함께 조회 | [Django 관계 조회](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#prefetch-related)처럼 관계를 지정한 뒤 필드 이름으로 결과를 쓴다. 기존 선택 열, 조직 범위, 정렬과 일괄 로딩을 보존하고 중첩 튜플 변환을 줄인다. |
+| Desk Kit의 공지 개수와 Orchard의 집계 | 요청과 트랜잭션의 권한 있는 조회가 같은 결과 정의를 쓸 수 있어야 한다. [QuerySet 재사용](https://docs.djangoproject.com/en/6.1/topics/db/managers/#creating-a-manager-with-queryset-methods)을 참고하되 결과를 전역에 저장하거나 별도 연결에서 주체를 재구성하지 않는다. |
+| 동적 필드와 여러 키 | P38에서 검색과 무관한 열만 가린 경우 4,001행 수신과 4,001회 판단이 21행과 20회로 줄었다. 일반 행별 판단에서는 같은 절감이 보장되지 않는다. 키 6개는 1회 조회로 중복·누락 위치를 보존했다. |
+| 기존 DB와 신규 모델 | [P39 SQLite 표본](RELEASE.md#p35부터-p39까지-소비-앱과-기존-데이터)은 초안 6개, 부분 2개, 건너뜀 12개였다. 물리 타입의 표현, 해석과 제약을 구분한다. [inspectdb](https://docs.djangoproject.com/en/6.1/ref/django-admin/#inspectdb)도 초안이므로 자동 쓰기 전환을 약속하지 않는다. |
+| 스키마 변경과 삭제 | [Django의 의존성 그래프](https://docs.djangoproject.com/en/6.1/topics/migrations/#dependencies)와 DB 전용 변경은 유연하다. 순번 기반 이력을 보존하면서 이미 배포된 분기와 잠금 범위, 참조 영향, 기본 권한의 이전을 먼저 해결한다. 조건부 고유 키는 DB가 보장할 수 있는 형태만 허용한다. |
+| 관리자와 계정 | [기본 직원 권한](https://docs.djangoproject.com/en/6.1/topics/auth/default/#default-permissions), 조건별 편집 화면과 [삭제 영향 확인](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/#django.contrib.admin.ModelAdmin.get_deleted_objects)이 유용하다. 기존 직원별 화면·감사는 유지한다. 접근 규칙을 임의의 업무 승인 언어로 확대하지 않는다. |
+| HTML과 API에 새 입력 추가 | 모델 필드, 독립 Form, 반환 DTO와 명세의 역할을 구별한다. [ModelForm](https://docs.djangoproject.com/en/6.1/topics/forms/modelforms/)과 [ModelSerializer](https://www.django-rest-framework.org/api-guide/serializers/#modelserializer)를 별도 프레임워크로 복제하지 않는다. 정규화 후 길이가 늘 때의 재사용과 닫힌 응답의 새 열을 확인한다. |
+| API 버전 추가 | P37에서 공개 작업 ID를 고정했어도 짧은 URL 이름은 중복될 수 있다. CORS, 미들웨어와 링크를 함께 검토한다. Orchard는 새 자산 조회를 분리해 20개 작업을 유지했다. [DRF 스키마 지원의 범위](https://www.django-rest-framework.org/api-guide/schemas/)와 Nuages의 선택형 생성기를 구분한다. |
+| 일반 HTTP와 화면 확장 | [요청 헤더](https://docs.djangoproject.com/en/6.1/ref/request-response/#django.http.HttpRequest.headers), [세션](https://docs.djangoproject.com/en/6.1/topics/http/sessions/), 템플릿 확장, 번역 추출과 [큰 파일의 분할 처리](https://docs.djangoproject.com/en/6.1/topics/http/file-uploads/)가 Django에서 편리하다. 민감한 세션 정보의 소유권과 파일 처리 용량을 먼저 정한다. |
+| 테스트와 문제 해결 | [테스트 DB 준비](https://docs.djangoproject.com/en/6.1/topics/testing/overview/#the-test-database), 설정 검사와 관리 명령 재사용을 참고한다. P41의 실제 계정·SQL 검사에 앱 준비와 종료 도우미를 더한다. |
+| 운영과 장기 호환 | Nuages는 작업자와 전달 결과 대조까지 포함한다. [Django Tasks](https://docs.djangoproject.com/en/6.1/topics/tasks/)의 실행기는 외부에서 구성한다. P34 로그인 동시 12건에서 엔진별 24건 중 4건이 포화로 거절됐다. 운영 용량, 다중 프로세스 제한, 발행·지원 기간은 별도 검증 대상이다. |
+
+[후속 우선순위](ROADMAP.md#p43부터-p50까지-앱을-유지하는-비용)를 정할 때는 기존 앱의 전환 비용을 기준으로 삼는다. [DB별 실행 계획과 드라이버 비교](ORM_PERFORMANCE.md#p34-이후-드라이버와-왕복-비교)에서 전체 교체의 근거를 찾지 못했다. MySQL은 일부 데이터 분포에서 개선됐으나 다른 검색의 지연은 늘었다. SQL 수와 읽은 행, 조건·인덱스와 꼬리 지연을 함께 본다.
+
 ## P34 이후 독립 서비스 비교
 
 2026-12-27에 [P34의 마지막 통합본](https://github.com/progresshans/nuages/tree/dc5fb486f76527dcf0d0b6f106cbd84e0aa2f47c)을 [Django 6.1.4](https://docs.djangoproject.com/en/6.1/) 및 별도 패키지 [Django REST framework 3.18.3](https://www.django-rest-framework.org/)과 대조했다. 독립 앱 Fielddesk의 글·작성자·상품을 각각 별도 DB에 설치했다. SQLite에서 버전 충돌·관리자 변경·입력·스키마 이전과 되돌리기를 비교했다. 목록·초안 생성과 추가 재고 실험은 SQLite·PostgreSQL 17.12·MySQL 8.4.13에서 실행했다. 아래는 P34 당시의 관측이다. [후속 단계](ROADMAP.md#p35부터-p42까지-첫-배포-후보-개발)에서 개선한 기능의 상태와 구분한다.
