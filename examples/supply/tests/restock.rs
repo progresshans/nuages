@@ -93,13 +93,20 @@ async fn notice_counts(root: &std::path::Path, clerk: &mut Client) -> Result<()>
 }
 
 async fn inventory(client: &mut Client) -> Result<()> {
+    client
+        .post_json(
+            "/api/inventory/",
+            json!({"name":"Invalid","sku":"P-\n10","on_hand":"8","reorder_at":"2"}),
+        )
+        .await?
+        .expect_status(422);
     // Equality with the reorder point counts as low stock.
     client
         .post_form(
             "/admin/inventory/add/",
             &[
                 ("name", "Pencil"),
-                ("sku", "P-10"),
+                ("sku", "　P-10  "),
                 ("on_hand", "3"),
                 ("reorder_at", "3"),
             ],
@@ -109,7 +116,7 @@ async fn inventory(client: &mut Client) -> Result<()> {
     client
         .post_json(
             "/api/inventory/",
-            json!({"name":"Notebook","sku":"N-10","on_hand":"4","reorder_at":"3"}),
+            json!({"name":"Notebook","sku":" N-10 ","on_hand":"4","reorder_at":"3"}),
         )
         .await?
         .expect_status(201);
@@ -165,6 +172,12 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .expect_status(200)
         .json()?;
     assert_eq!(by_sku, public);
+    let padded = visitor
+        .get("/api/catalog/?sku=%20P-10%E3%80%80")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(padded, public);
     for key in ["on_hand=3", "threshold=3", "sort=-on_hand"] {
         visitor
             .get(&format!("/api/catalog/?{key}"))

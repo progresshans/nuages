@@ -207,11 +207,20 @@ async fn stock_order_survives_clock_rollback() -> Result<()> {
         .post_json(
             "/api/inventory/",
             json!({
-                "sku":"A", "name":"Book", "on_hand":"5", "reorder_at":"1"
+                "sku":" A ", "name":"Book", "on_hand":"5", "reorder_at":"1"
             }),
         )
         .await?
         .expect_status(201);
+    let mut tx = app.snapshot().await?;
+    let by_code = tx
+        .resource::<super::Product>("catalog.items")?
+        .filter(super::Product::SKU.eq(super::Sku("　A ".into())))
+        .first()
+        .await?
+        .ok_or(nuages::Error::NotFound)?;
+    assert_eq!(by_code["sku"], "A");
+    tx.commit().await?;
     for (version, balance) in [(1, "12"), (2, "8")] {
         client
             .patch_json(

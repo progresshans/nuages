@@ -11,14 +11,24 @@ async fn history(client: &mut Client) -> Result<Value> {
 
 async fn changes(app: &nuages::Application, manager: &mut Client) -> Result<()> {
     for sku in ["A", "B"] {
-        manager
+        let created = manager
             .post_json(
                 "/api/inventory/",
-                json!({"sku":sku,"name":"Book","on_hand":"5","reorder_at":"1"}),
+                json!({"sku":format!("　{sku} "),"name":"Book","on_hand":"5","reorder_at":"1"}),
             )
             .await?
-            .expect_status(201);
+            .expect_status(201)
+            .json()?;
+        assert_eq!(created["sku"], sku);
     }
+    let catalog = app
+        .client()
+        .get("/api/catalog/?sku=%20A%20")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(catalog["items"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["items"][0]["sku"], "A");
     assert_eq!(history(manager).await?["items"], json!([]));
     manager
         .patch_json(ITEM, json!({"version":1,"on_hand":"12"}))
