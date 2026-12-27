@@ -138,23 +138,28 @@
 {% for issue in issues %}<span class="invalid" data-code="{{ issue.code }}" data-path="{{ prefix }}{{ issue.path|join('.') }}">{{ message(issue) }}</span>{% endfor %}
 {% endmacro %}
 
+{# Link only to controls actually rendered for this actor and row. #}
+{% macro problem_link(error, inputs, prefix='') %}
+  {% set target = error.path[0] if error.path else none %}
+  {% if target and target in inputs|map(attribute='name') %}
+    {% set field = inputs|selectattr('name', 'equalto', target)|first %}
+    <a href="#field-{{ prefix }}{{ target }}">{{ field_label(target, field.label) }} · {{ message(error) }}</a>
+  {% elif target and target in inputs|selectattr('blank_name')|map(attribute='blank_name') %}
+    {% set field = inputs|selectattr('blank_name', 'equalto', target)|first %}
+    <a href="#field-{{ prefix }}{{ field.name }}-blank">{{ field_label(field.name, field.label) }} · {{ t("when_blank") }} · {{ message(error) }}</a>
+  {% else %}
+    {{ message(error) }}
+  {% endif %}
+{% endmacro %}
+
 {% macro problems(inputs=[]) %}
 {% if errors %}
 <div class="errors" role="alert" tabindex="-1" autofocus>
   <h2>{{ (error_message("validation_failed") if error_message is defined else none) or t("validation_failed") }}</h2>
   <ul>
   {% for error in errors %}
-    {% set target = error.path[0] if error.path else none %}
     <li data-code="{{ error.code }}" data-path="{{ error.path|join('.') if error.path else '' }}">
-    {% if target and target in inputs|map(attribute='name') %}
-      {% set field = inputs|selectattr('name', 'equalto', target)|first %}
-      <a href="#field-{{ target }}">{{ field_label(target, field.label) }} · {{ message(error) }}</a>
-    {% elif target and target in inputs|selectattr('blank_name')|map(attribute='blank_name') %}
-      {% set field = inputs|selectattr('blank_name', 'equalto', target)|first %}
-      <a href="#field-{{ field.name }}-blank">{{ field_label(field.name, field.label) }} · {{ t("when_blank") }} · {{ message(error) }}</a>
-    {% else %}
-      {{ message(error) }}
-    {% endif %}
+      {{ problem_link(error, inputs) }}
     </li>
   {% endfor %}
   </ul>

@@ -8,7 +8,10 @@
 <section class="errors" role="alert" tabindex="-1" autofocus>
   <h2>{{ t("list_edit_failed") }}</h2>
   <a href="#row-{{ failed }}">{{ t("edit") }} #{{ failed }}</a>
-  <ul>{% for error in errors %}<li data-code="{{ error.code }}">{{ ui.message(error) }}</li>{% endfor %}</ul>
+  {% set problem_row = rows|selectattr('id', 'equalto', failed)|first %}
+  <ul>{% for error in errors %}
+    <li data-code="{{ error.code }}">{{ ui.problem_link(error, problem_row.fields, 'row:' ~ failed ~ ':') }}</li>
+  {% endfor %}</ul>
   <a href="{{ action|local_url }}">{{ t("reload") }}</a>
 </section>
 {% endif %}
