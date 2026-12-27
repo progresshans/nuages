@@ -53,6 +53,9 @@ def plan(paths):
         if module(src + "auth/profile", src + "auth/accounts", src + "auth/email",
                   src + "web/account", tests + "login", tests + "signup_profile"):
             filters += ("login::", "signup_profile::")
+        if module(src + "web/middleware", src + "web/dispatch", src + "web/response",
+                  tests + "http_contract/middleware"):
+            filters += ("http_contract::middleware::",)
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))
