@@ -33,14 +33,9 @@ struct Receipt {
     received: bool,
 }
 
-#[derive(Serialize, JsonSchema, FromQuery)]
-#[from_query(Inquiry)]
-struct Message {
-    id: Key<Inquiry>,
-    subject: String,
-    message: String,
-    contact: Option<String>,
-    received_at: UtcDateTime,
+projection! {
+    #[derive(Serialize, JsonSchema)]
+    Message for Inquiry { id, subject, message, contact, received_at }
 }
 
 #[derive(Serialize, JsonSchema)]
