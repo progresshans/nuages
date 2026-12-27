@@ -10,7 +10,8 @@
     "generate": "node generate.js",
     "check:api": "node generate.js --check",
     "test": "node --test *.test.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:types": "tsc -p tsconfig.types.json"
   },
   "dependencies": {
     "react": "19.3.1",

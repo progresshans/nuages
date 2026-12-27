@@ -1,12 +1,12 @@
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { profile, select } from "./openapi.js";
+import { declarations } from "./typescript.js";
 
 // Share repeated shapes such as the session and article response. Values from
 // the document are serialized as data; method names come from the allowlist.
-export function generate(document, client = "board") {
-  const { title } = profile(client);
-  const operations = select(document, client);
+function javascript(client, title, operations) {
   const shapes = new Map();
   function shape(value) {
     const json = JSON.stringify(value);
@@ -50,6 +50,70 @@ export function generate(document, client = "board") {
   ].join("\n");
 }
 
+// Finish both renderers before creating any files. The standalone JS API
+// remains available for callers that load a generated module in memory.
+export function generatePair(document, client = "board") {
+  const definition = profile(client);
+  const operations = select(document, client);
+  return {
+    javascript: javascript(client, definition.title, operations),
+    types: declarations(document, client, definition, operations),
+  };
+}
+
+export function generate(document, client = "board") {
+  return generatePair(document, client).javascript;
+}
+
+// Stage and back up both files next to their destinations. Each rename is
+// atomic. Roll back earlier renames on a later I/O failure.
+export function update(document, client, directory, check = false) {
+  const pair = generatePair(document, client);
+  const files = [["js", pair.javascript], ["d.ts", pair.types]].map(([ext, source]) => {
+    const name = client + ".generated." + ext;
+    const path = join(directory, name);
+    const old = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (old && !old.isFile()) throw new Error("Expected a regular file: " + name);
+    return { name, path, old, source };
+  });
+  if (check) {
+    for (const file of files) {
+      if (!file.old || fs.readFileSync(file.path, "utf8") !== file.source) {
+        throw new Error(`Regenerate the ${profile(client).title} client: ${file.name}`);
+      }
+    }
+    return;
+  }
+  const staging = fs.mkdtempSync(join(directory, "." + client + "-"));
+  const published = [];
+  let retained = false;
+  try {
+    for (const file of files) {
+      file.next = join(staging, file.name);
+      file.backup = file.next + ".previous";
+      if (file.old) fs.copyFileSync(file.path, file.backup);
+      fs.writeFileSync(file.next, file.source, { flag: "wx", mode: file.old?.mode });
+    }
+    for (const file of files) {
+      fs.renameSync(file.next, file.path);
+      published.push(file);
+    }
+  } catch (failure) {
+    for (const file of published.reverse()) {
+      try {
+        if (file.old) fs.renameSync(file.backup, file.path);
+        else fs.unlinkSync(file.path);
+      } catch (rollback) {
+        retained = true;
+        throw new AggregateError([failure, rollback], "Previous client files retained at " + staging);
+      }
+    }
+    throw failure;
+  } finally {
+    if (!retained) fs.rmSync(staging, { force: true, recursive: true });
+  }
+}
+
 function main(args) {
   let client = "board";
   let check = false;
@@ -59,22 +123,10 @@ function main(args) {
     else if (flag === "--client") client = args.shift();
     else throw new Error("Unknown generator option");
   }
-  if (args.length > 1) throw new Error("Usage: node generate.js [--check] [--client board|supply|shop|agenda] [document.json]");
-  const { title } = profile(client);
-  const input = readFileSync(args[0] ?? 0, "utf8");
-  const source = generate(JSON.parse(input), client);
-  const output = new URL(`./${client}.generated.js`, import.meta.url);
-  if (check) {
-    if (readFileSync(output, "utf8") !== source) throw new Error(`Regenerate the ${title} client`);
-    return;
-  }
-  const pending = new URL(`./.${client}.${process.pid}.tmp`, import.meta.url);
-  writeFileSync(pending, source, { flag: "wx" });
-  try {
-    renameSync(pending, output);
-  } finally {
-    rmSync(pending, { force: true });
-  }
+  if (args.length > 1) throw new Error("Usage: node generate.js [--check] [--client NAME] [document.json]");
+  profile(client);
+  const input = fs.readFileSync(args[0] ?? 0, "utf8");
+  update(JSON.parse(input), client, fileURLToPath(new URL(".", import.meta.url)), check);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));
