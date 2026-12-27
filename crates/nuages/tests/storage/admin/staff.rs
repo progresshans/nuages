@@ -67,9 +67,23 @@ async fn staff_use_the_same_model_grants_on_the_menu_forms_and_api() -> Result<(
 
     let home = guest.get("/admin/").await?.expect_status(200);
     assert!(!home.text()?.contains("Books"));
+    assert!(!home.text()?.contains("data-permission="));
     guest.get("/admin/books/").await?.expect_status(403);
     let home = reader.get("/admin/").await?.expect_status(200);
     assert!(home.text()?.contains("Books") && !home.text()?.contains("books/add/"));
+    assert_eq!(home.text()?.matches("data-permission=").count(), 1);
+    assert!(home.text()?.contains(r#"data-permission="view""#));
+    for (client, grant) in [
+        (&mut creator, Add),
+        (&mut editor, Change),
+        (&mut remover, Delete),
+    ] {
+        let home = client.get("/admin/?lang=en").await?.expect_status(200);
+        let html = home.text()?;
+        assert!(html.contains("My model permissions"));
+        assert!(html.contains(&format!("data-permission=\"{}\"", grant.name())));
+        assert_eq!(html.matches("data-permission=").count(), 2);
+    }
     let create = "/admin/books/add/";
     reader
         .post_form(create, &[("title", "Unauthorized")])

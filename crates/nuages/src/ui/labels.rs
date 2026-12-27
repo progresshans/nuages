@@ -87,6 +87,7 @@ fn text(key: &str, english: bool) -> &str {
         "admin" => ("글 관리", "Manage posts"),
         "admin_home" => ("관리 홈", "Administration"),
         "staff_rights" => ("직원별 권한", "Staff permissions"),
+        "my_model_grants" => ("내 기본 권한", "My model permissions"),
         "staff_account" => ("직원 사용자 이름", "Staff username"),
         "staff_rights_help" => (
             "계정을 검색하고 모델별로 저장하세요. 쓰기에는 조회 권한도 필요합니다. 그룹 권한은 유지됩니다. 변경한 직원은 다시 로그인해야 합니다.",
