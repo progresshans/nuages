@@ -58,6 +58,8 @@ def plan(paths):
             filters += ("http_contract::middleware::",)
         if module(src + "route/webhook", src + "web/dispatch", tests + "webhook"):
             filters += ("webhook::",)
+        if module(src + "web/routes", tests + "routes"):
+            filters += ("routes::",)
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))
@@ -74,6 +76,9 @@ def plan(paths):
         targets.append(("supply", "restock", ()))
     if touches("crates/nuages-cli/", ".github/workflows/", "dev/pr-check"):
         targets.append(("nuages-cli", "new", ()))
+    if touches("crates/nuages-cli/", "dev/pr-check"):
+        targets.append(("nuages-cli", "nuages-cli", ()))
+        targets.append(("nuages-cli", "module", ()))
     return targets, features
 
 

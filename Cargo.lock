@@ -2338,7 +2338,10 @@ dependencies = [
 name = "nuages-cli"
 version = "0.1.0-dev"
 dependencies = [
+ "rustix",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -1,4 +1,6 @@
 //! Service routes and named links, including links to a mounted resource.
+mod diagnostics;
+
 use nuages::prelude::*;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};

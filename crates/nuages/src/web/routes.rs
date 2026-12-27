@@ -48,6 +48,7 @@ pub(crate) enum BodyKind {
 
 #[derive(Clone)]
 pub(crate) struct Endpoint {
+    pub origin: crate::app::Registration,
     pub path: String,
     pub method: Method,
     pub name: String,
@@ -146,6 +147,7 @@ impl Endpoint {
         Fut: Future<Output = Result<Response>> + Send + 'static,
     {
         Self {
+            origin: Default::default(),
             path: path.into(),
             method,
             name: name.into(),
@@ -227,8 +229,8 @@ impl Catalog {
             if let Some(other) = seen.insert(&ep.name, ep) {
                 if other.namespace.is_none() || ep.namespace.is_none() {
                     return Err(Error::Schema(format!(
-                        "route name {} conflicts at {} and {}. Give both resources a namespace or rename the explicit route",
-                        ep.name, other.path, ep.path
+                        "route name {} conflicts at {} ({}) and {} ({}). Give both resources a namespace or rename the explicit route",
+                        ep.name, other.path, other.origin, ep.path, ep.origin
                     )));
                 }
                 shared.insert(ep.name.clone());
@@ -236,7 +238,9 @@ impl Catalog {
         }
         let mut shapes = BTreeMap::new();
         let mut registered = BTreeMap::new();
+        let mut named = BTreeMap::new();
         for ep in endpoints {
+            let origin = std::mem::take(&mut ep.origin);
             let path = Arc::new(NamedPath {
                 pattern: ep.path.clone(),
                 service: ep.service().cloned(),
@@ -245,11 +249,16 @@ impl Catalog {
             });
             let mut add = |name: &str| {
                 if name.is_empty() {
-                    return Err(Error::Schema(format!("empty route name for {}", ep.path)));
-                }
-                if let Some(other) = self.paths.insert(name.to_owned(), path.clone()) {
                     return Err(Error::Schema(format!(
-                        "duplicate route name {name} for {} and {}",
+                        "empty route name for {} ({origin})",
+                        ep.path
+                    )));
+                }
+                if let Some((other, previous)) =
+                    named.insert(name.to_owned(), (path.clone(), origin))
+                {
+                    return Err(Error::Schema(format!(
+                        "duplicate route name {name} for {} ({previous}) and {} ({origin})",
                         other.pattern, ep.path
                     )));
                 }
@@ -266,22 +275,29 @@ impl Catalog {
             } else {
                 add(&ep.name)?;
             }
-            let shape = route_shape(&ep.path)?;
-            if let Some(other) = shapes.insert(shape, &ep.path)
+            let shape = route_shape(&ep.path).map_err(|e| origin.explain(e, "route", &ep.name))?;
+            if let Some((other, operation, previous)) =
+                shapes.insert(shape, (&ep.path, &ep.name, origin))
                 && *other != ep.path
             {
                 return Err(Error::Schema(format!(
-                    "overlapping paths {other} and {}",
-                    ep.path
+                    "overlapping paths {other} ({operation} at {previous}) and {} ({} at {origin})",
+                    ep.path, ep.name
                 )));
             }
-            if let Some(other) = registered.insert((&ep.path, ep.method.as_str()), &ep.name) {
+            if let Some((other, previous)) =
+                registered.insert((&ep.path, ep.method.as_str()), (&ep.name, origin))
+            {
                 return Err(Error::Schema(format!(
-                    "{} {} mapped to {other} and {}",
+                    "{} {} mapped to {other} ({previous}) and {} ({origin})",
                     ep.method, ep.path, ep.name
                 )));
             }
         }
+        self.paths = named
+            .into_iter()
+            .map(|(name, (path, _))| (name, path))
+            .collect();
         Ok(())
     }
 
