@@ -390,7 +390,7 @@ impl Plan {
                         }
                         fields.extend(checks);
                         fields.extend(t.unique_sql());
-                        fields.extend(t.check_sql());
+                        fields.extend(t.checks.iter().map(|rule| rule.declaration(t, dialect)));
                         let engine = if dialect == Dialect::MySql {
                             INNODB
                         } else {
@@ -403,7 +403,7 @@ impl Plan {
                         );
                         let checks = t.checks.iter().map(|c| c.name(t)).collect();
                         steps.push(Step::new(dialect, &t.name, Target::Table(checks), &sql, ""));
-                        for (index, sql) in t.index_sql() {
+                        for (index, sql) in t.index_sql_for(dialect) {
                             // MySQL installs an exact supporting index and FK
                             // atomically. Avoid creating a second copy here.
                             if dialect == Dialect::MySql && foreign_keys.iter().any(|step| {
@@ -787,6 +787,49 @@ pub(super) fn column_definition(
     let mysql = dialect == Dialect::MySql;
     let mut checks = Vec::new();
     let ty = match c.kind {
+        Kind::Bool if c.native => {
+            if mysql {
+                checks.push(format!("{name} IN (0, 1)"));
+                "TINYINT(1)".into()
+            } else {
+                "BOOLEAN".into()
+            }
+        }
+        Kind::Date if c.native => {
+            checks.push(if mysql {
+                format!("YEAR({name}) >= 1000")
+            } else {
+                format!("{name} BETWEEN DATE '0001-01-01' AND DATE '9999-12-31'")
+            });
+            "DATE".into()
+        }
+        Kind::LocalTime if c.native => {
+            // MySQL TIME is also a signed duration. A decimal clock retains
+            // the fractional sign on e.g. -00:00:00.000001.
+            checks.push(if mysql {
+                format!("CAST({name} AS DECIMAL(13,6)) BETWEEN 0 AND 235959.999999")
+            } else {
+                format!("{name} < TIME '24:00:00'")
+            });
+            "TIME(6)".into()
+        }
+        Kind::UtcDateTime if c.native => {
+            if mysql {
+                checks.push(format!("YEAR({name}) >= 1000"));
+                "DATETIME(6)".into()
+            } else {
+                checks.push(format!("{name} BETWEEN TIMESTAMPTZ '0001-01-01 00:00:00+00' AND TIMESTAMPTZ '9999-12-31 23:59:59.999999+00'"));
+                "TIMESTAMPTZ(6)".into()
+            }
+        }
+        Kind::Decimal { precision, scale } if c.native => {
+            if mysql {
+                format!("DECIMAL({precision},{scale})")
+            } else {
+                checks.push(format!("{name} <> CAST('NaN' AS NUMERIC)"));
+                format!("NUMERIC({precision},{scale})")
+            }
+        }
         // MySQL forbids CHECK on AUTO_INCREMENT. The ORM never binds an
         // explicit key and rejects nonpositive values when decoding rows.
         Kind::Key if mysql => "BIGINT AUTO_INCREMENT PRIMARY KEY".into(),
@@ -1195,7 +1238,7 @@ fn transform(
             let previous = before.column(field)?;
             // All editable fields here except an unbounded i64 have a
             // generated CHECK. Restoring raw units removes that bound.
-            let drop = previous.kind != Kind::Integer || previous.min.is_some();
+            let drop = column_definition(dialect, before, previous)?.1.is_some();
             let name = ident(&constraint(&t.name, field));
             let mut head = format!("ALTER TABLE {table} ");
             if dialect == Dialect::MySql {
@@ -1285,7 +1328,7 @@ fn check_steps(
         for rule in rules {
             let name = rule.name(table);
             let action = if adding {
-                format!("ADD {}", rule.declaration(table))
+                format!("ADD {}", rule.declaration(table, dialect))
             } else {
                 format!("DROP CONSTRAINT {}", ident(&name))
             };
@@ -1340,7 +1383,7 @@ fn key_steps(
             let sql = match (adding, key.table_unique()) {
                 (true, false) if key.predicate.is_some() => {
                     after
-                        .index_sql()
+                        .index_sql_for(dialect)
                         .find(|(n, _)| *n == name)
                         .ok_or(Error::Internal)?
                         .1

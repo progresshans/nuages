@@ -150,7 +150,7 @@ impl<P: Model, C: Model, T: Send, I: Clone + Into<AggregateInput<C>> + Send + Sy
             }
             Output::First(field, check) => {
                 check(field)?;
-                sql.push(format!("q1.{}", ident(field.column)));
+                sql.push(field.expression(list.dialect, 1));
                 format!("$first{i}")
             }
         };
@@ -210,7 +210,7 @@ impl Transaction {
         let parent = self.prepare(source.query)?;
         let fields = relations::select::<M, S>(source.selection, 0, "parent")?;
         let dialect = self.connection_mut().dialect();
-        let mut sql = db::query(format!("SELECT {}", fields.sql));
+        let mut sql = db::query(format!("SELECT {}", fields.sql(dialect)));
         let aliases = {
             let mut list = AnnotationList {
                 transaction: self,

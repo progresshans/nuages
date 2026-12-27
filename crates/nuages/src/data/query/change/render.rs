@@ -34,7 +34,7 @@ impl Node {
                 }
             }
             Self::Column(field) => {
-                sql.push(format!("q{level}.{}", ident(field.column)));
+                sql.push(field.expression(dialect, level));
             }
             Self::Number(input, source, op) => op.render(input, *source, sql, dialect, level)?,
             Self::Choose(test, yes, no) => {

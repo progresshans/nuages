@@ -130,7 +130,7 @@ fn decode(mut mac: Signer, fields: &[Sort], token: &str) -> Result<Vec<Scalar>> 
 
 // Lexicographic comparison, using a linear number of bind parameters.
 // Each term's NULL placement is independent of ascending/descending direction.
-fn seek(sql: &mut Sql, fields: &[Sort], values: &[Scalar]) -> Result<()> {
+fn seek(sql: &mut Sql, dialect: Dialect, fields: &[Sort], values: &[Scalar]) -> Result<()> {
     let mut close = 0;
     for (i, ((field, direction), value)) in fields.iter().zip(values).enumerate() {
         let column = format!("q0.{}", ident(field.column));
@@ -143,9 +143,9 @@ fn seek(sql: &mut Sql, fields: &[Sort], values: &[Scalar]) -> Result<()> {
             // x >= a AND (x <> a OR tail), using the same two bindings.
             sql.push(&column)
                 .push(if direction.descending { " <= " } else { " >= " });
-            bind(sql, field, value)?;
+            bind(sql, dialect, field, value)?;
             sql.push(" AND (").push(column).push(" <> ");
-            bind(sql, field, value)?;
+            bind(sql, dialect, field, value)?;
             sql.push(" OR ");
             close += 1;
         } else if matches!(value, Scalar::Null) {
@@ -161,10 +161,10 @@ fn seek(sql: &mut Sql, fields: &[Sort], values: &[Scalar]) -> Result<()> {
             }
             sql.push(&column)
                 .push(if direction.descending { " < " } else { " > " });
-            bind(sql, field, value)?;
+            bind(sql, dialect, field, value)?;
             if i + 1 < fields.len() {
                 sql.push(" OR ").push(column).push(" = ");
-                bind(sql, field, value)?;
+                bind(sql, dialect, field, value)?;
                 sql.push(" AND ");
             }
         }
@@ -186,7 +186,7 @@ fn position<M: Model>(
     if let Some(token) = after {
         let values = decode(mac.clone(), fields, token)?;
         sql.push(" AND ");
-        seek(sql, fields, &values)?;
+        seek(sql, dialect, fields, &values)?;
     }
     query.order(sql, dialect)?;
     sql.push(" LIMIT ").push_bind(i64::from(size) + 1);

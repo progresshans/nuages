@@ -347,6 +347,15 @@ impl Node {
     }
 }
 
+pub(super) fn store(sql: &mut Sql, dialect: Dialect, field: &Field, node: &Node) -> Result<()> {
+    if let Node::Literal(value) = node {
+        return bind(sql, dialect, field, value);
+    }
+    crate::data::native::store(sql, dialect, field.kind, field.native, |sql| {
+        node.render(sql, dialect, 0, field.kind)
+    })
+}
+
 pub(super) fn assignments<M: Model>(
     sql: &mut Sql,
     dialect: Dialect,
@@ -358,11 +367,7 @@ pub(super) fn assignments<M: Model>(
             sql.push(", ");
         }
         sql.push(ident(field.column)).push(" = ");
-        if let Node::Literal(value) = node {
-            bind(sql, field, value)?;
-        } else {
-            node.render(sql, dialect, 0, field.kind)?;
-        }
+        store(sql, dialect, field, node)?;
     }
     Ok(())
 }

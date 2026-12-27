@@ -154,7 +154,7 @@ pub(in crate::data::migration) async fn exercise(pool: &Pool, base: &Migrations)
         .iter()
         .find(|key| key.columns[0] == "card")
         .unwrap();
-    let (name, correct) = key.create(table);
+    let (name, correct) = key.create(table, pool.dialect());
     replace_index(
         pool,
         &name,

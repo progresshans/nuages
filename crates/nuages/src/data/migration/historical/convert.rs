@@ -32,7 +32,8 @@ impl Conversion {
         }
         use Kind::{Date, Decimal, Integer, LocalTime, Text, UtcDateTime};
         match (source.kind, target.kind) {
-            (Text, Text | Integer | Decimal { .. } | Date | LocalTime | UtcDateTime)
+            (Kind::Bool, Kind::Bool)
+            | (Text, Text | Integer | Decimal { .. } | Date | LocalTime | UtcDateTime)
             | (Integer | Decimal { .. }, Text | Integer | Decimal { .. })
             | (Date | UtcDateTime, Text | Date | UtcDateTime)
             | (LocalTime, Text | LocalTime) => Ok(()),
@@ -60,10 +61,11 @@ impl Conversion {
         let key = table.column("id")?;
         let source = table.column(&self.from)?;
         let target = table.column(&self.to)?;
+        let dialect = db.connection.dialect();
         let select = format!(
             "SELECT id, {}, {} FROM {}",
-            ident(&source.name),
-            ident(&target.name),
+            source.read_sql(dialect),
+            target.read_sql(dialect),
             ident(&table.name)
         );
         let mut after = None;
@@ -74,7 +76,7 @@ impl Conversion {
             let mut sql = db::query(select.clone());
             if let Some(id) = after {
                 sql.push(" WHERE id > ");
-                Value::Key(id).bind(&mut sql, key)?;
+                Value::Key(id).bind(&mut sql, dialect, key)?;
             }
             sql.push(" ORDER BY id LIMIT ").push_bind(BATCH);
             if write {
@@ -91,6 +93,9 @@ impl Conversion {
                     .map_err(|_| self.conflict(label, id, "invalid destination value"))?;
                 let value =
                     exact(input, target).map_err(|reason| self.conflict(label, id, reason))?;
+                value.validate_storage(dialect, target).map_err(|_| {
+                    self.conflict(label, id, "value outside destination storage range")
+                })?;
                 if current == value {
                     continue;
                 }
@@ -132,6 +137,7 @@ fn exact(value: Value, target: &Column) -> Convert<Value> {
     const DAY: i64 = LocalTime::MAX_RAW + 1;
     let result = match (value, target.kind) {
         (V::Null, _) => V::Null,
+        (V::Bool(b), K::Bool) => V::Bool(b),
         (V::Integer(n), K::Integer) => V::Integer(n),
         (V::Text(s), K::Text) => V::Text(s),
         (V::Date(d), K::Date) => V::Date(d),
@@ -206,6 +212,7 @@ mod tests {
         Column {
             name: "destination".into(),
             kind,
+            native: false,
             nullable: true,
             unique: false,
             default: None,

@@ -2,6 +2,7 @@ use super::*;
 use crate::App;
 use std::path::Path;
 
+mod managed;
 mod native;
 mod types;
 
@@ -125,7 +126,24 @@ pub(in crate::data::migration) async fn exercise(
     }
     types::exercise(pool, &project).await?;
     native::exercise(pool, &project).await?;
-    super::existing::tests::exercise(pool, base, root, &project).await
+    super::existing::tests::exercise(pool, base, root, &project).await?;
+    if pool.dialect() != Dialect::Sqlite {
+        managed::exercise(pool, base, root).await?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn native_fields_keep_portable_units_on_sqlite() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join(".local"))?;
+    let pool = db::Database::sqlite()
+        .connect(root.path(), 1, db::Open::Apply)
+        .await?;
+    managed::exercise(&pool, &|| App::new("Native"), root.path()).await?;
+    pool.close().await;
+    Ok(())
 }
 
 #[cfg(feature = "sqlite")]

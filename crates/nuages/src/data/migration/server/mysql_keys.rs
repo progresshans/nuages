@@ -235,9 +235,10 @@ pub(super) fn compile_checks(
         alter.old_checks.push(name);
     }
     for rule in add {
-        alter
-            .parts
-            .push(Clause::Fixed(format!("ADD {}", rule.declaration(table))));
+        alter.parts.push(Clause::Fixed(format!(
+            "ADD {}",
+            rule.declaration(table, crate::db::Dialect::MySql)
+        )));
         alter.new_checks.push(rule.name(table));
     }
     Ok(Step {

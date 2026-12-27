@@ -106,7 +106,7 @@ pub(in crate::data) async fn insert_with_target<M: Model>(
                 if i != 0 {
                     sql.push(",");
                 }
-                bind(sql, field, value.literal()?)?;
+                bind(sql, conn.dialect(), field, value.literal()?)?;
             }
             sql.push(")");
             Ok(())

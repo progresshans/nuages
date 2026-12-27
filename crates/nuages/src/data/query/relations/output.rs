@@ -214,7 +214,7 @@ impl<M: Model, T: Store + Send + 'static> Projected<M> for Column<M, T> {
     fn write(&self, out: &mut Outputs) -> Result<()> {
         let field = selected(*self)?;
         out.start();
-        out.sql.push("q0.").push(ident(field.column));
+        out.sql.push(field.expression(out.dialect, 0));
         out.end(
             None,
             Slot {
@@ -300,7 +300,10 @@ pub(in crate::data::query) fn group_keys<M: Model, K: Projected<M>>(
         prefix: "group",
     };
     keys.write(&mut out)?;
-    let computed = out.slots.iter().any(|s| s.column.is_none());
+    let computed = out.slots.iter().any(|s| {
+        s.column
+            .is_none_or(|f| f.native && dialect != Dialect::Sqlite)
+    });
     let mut groups = Vec::with_capacity(out.slots.len());
     for (alias, slot) in out.names.into_iter().zip(out.slots) {
         if slot.kind == Kind::Document {
@@ -549,8 +552,8 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
                 // reserved aliases so a named calculation cannot shadow one.
                 let alias = format!("$cursor{}", readers.len());
                 out.sql
-                    .push(", q0.")
-                    .push(ident(key.column))
+                    .push(", ")
+                    .push(key.expression(dialect, 0))
                     .push(" AS ")
                     .push(ident(&alias));
                 alias

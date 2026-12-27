@@ -1,4 +1,5 @@
 //! A personal library extending Board, with a versioned publisher migration.
+mod acquisitions;
 mod authors;
 mod book;
 mod holds;
@@ -12,6 +13,11 @@ use nuages::prelude::*;
 
 pub fn app() -> App {
     loans::register(with_authors())
+}
+
+/// Add an audited acquisition register to a new or existing library.
+pub fn with_acquisitions() -> App {
+    acquisitions::register(app())
 }
 
 /// Opt in to pickup reservations on SQLite and PostgreSQL. Keep the

@@ -14,7 +14,7 @@ type Read<T> = dyn Fn(&Row) -> Result<T> + Send + Sync;
 /// queries, never a connection, and can be used on multiple transactions.
 pub struct JoinedQuery<'q, M, V> {
     source: &'q Query<M>,
-    columns: String,
+    columns: Vec<super::SelectedFields>,
     joins: Vec<Box<AddJoin<'q>>>,
     order: Vec<(usize, &'static Field, SortDirection)>,
     decode: Box<Read<V>>,
@@ -61,7 +61,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         let fields = select::<M, S>(source.selection, 0, "p")?;
         Ok(Self {
             source: source.query,
-            columns: fields.sql.clone(),
+            columns: vec![fields.fields.clone()],
             joins: vec![],
             order: vec![],
             decode: Box::new(move |row| fields.read(row)),
@@ -131,11 +131,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         }
         let fields = select::<T, U>(targets.selection, level, &format!("r{level}_"))?;
         let present = format!("$present{level}");
-        self.columns.push_str(&format!(
-            ", {}, q{level}.id IS NOT NULL AS {}",
-            fields.sql,
-            ident(&present)
-        ));
+        self.columns.push(fields.fields.clone());
         self.joins.push(Box::new(move |tx, sql| {
             let target = tx.prepare(query)?;
             sql.push(format!(
@@ -168,11 +164,22 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         decode: impl Fn(&Row) -> Result<R>,
     ) -> Result<Page<R>> {
         let source = tx.prepare(self.source)?;
-        let mut sql = db::query(format!(
-            "SELECT {key}{} FROM {} AS q0",
-            self.columns,
-            ident(M::TABLE)
-        ));
+        let dialect = tx.connection_mut().dialect();
+        let mut sql = db::query(format!("SELECT {key}"));
+        for fields in &self.columns {
+            if fields.level > 0 {
+                sql.push(", ");
+            }
+            sql.push(fields.sql(dialect));
+            if fields.level > 0 {
+                let level = fields.level;
+                sql.push(format!(
+                    ", q{level}.id IS NOT NULL AS {}",
+                    ident(&format!("$present{level}"))
+                ));
+            }
+        }
+        sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
         for join in &self.joins {
             join(tx, &mut sql)?;
         }

@@ -1,3 +1,5 @@
+#[path = "library/acquisitions.rs"]
+mod acquisitions;
 #[path = "library/branches.rs"]
 mod branches;
 #[path = "../../../crates/nuages/tests/support/isolated.rs"]
@@ -357,7 +359,8 @@ async fn fresh(database: Option<&str>) -> Result<()> {
     site.migrations().make()?;
     site.migration_command("check").await?;
     site.migration_command("apply").await?;
-    use_library(&site, root.path(), database).await
+    use_library(&site, root.path(), database).await?;
+    acquisitions::exercise(root.path(), database).await
 }
 
 async fn preview_publisher(

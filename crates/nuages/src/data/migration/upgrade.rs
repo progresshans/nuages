@@ -405,6 +405,12 @@ pub(super) fn missing_fill(model: &str, table: &Table, column: &Column) -> Optio
     {
         return None;
     }
+    if column.native {
+        return Some(invalid(
+            model,
+            "add a nullable native column, convert values and enforce nullability separately",
+        ));
+    }
     let kind = match non_key(table, &column.name).ok()?.kind {
         Kind::Text => "JSON string",
         Kind::Integer => "signed 64-bit integer",
@@ -535,6 +541,16 @@ fn transform(model: &str, before: &Table, after: &Table, edits: &[Edit]) -> Resu
                 }
             })?,
         };
+        if target.native
+            && !matches!(
+                edit,
+                Edit::Rename { .. } | Edit::Nullability { .. } | Edit::BoolDefault { .. }
+            )
+        {
+            return Err(fail(
+                "add a nullable native column and convert values in a separate data migration",
+            ));
+        }
         match edit {
             Edit::ForeignKey { .. } | Edit::AccountUuid { .. } => {
                 return Err(fail("record a foreign key change separately"));

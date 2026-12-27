@@ -139,7 +139,7 @@ impl<M: Model> Query<M> {
             for Assignment(field, node, _) in values.as_ref() {
                 changes.entry(field.column).or_insert_with(Vec::new).push((
                     id.object_id(),
-                    field.kind,
+                    *field,
                     node,
                 ));
             }
@@ -152,11 +152,15 @@ impl<M: Model> Query<M> {
             }
             let column = ident(name);
             sql.push(&column).push(" = CASE q0.id");
-            for &(id, kind, node) in cases {
+            for &(id, field, node) in cases {
                 sql.push(" WHEN ");
                 bind_key(&mut sql, id);
                 sql.push(" THEN ");
-                node.render(&mut sql, dialect, 0, kind)?;
+                if field.native {
+                    change::store(&mut sql, dialect, field, node)?;
+                } else {
+                    node.render(&mut sql, dialect, 0, field.kind)?;
+                }
             }
             sql.push(" ELSE q0.").push(column).push(" END");
         }

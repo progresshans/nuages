@@ -37,6 +37,9 @@ impl Column {
 
     pub(super) fn default_sql(&self, dialect: Dialect) -> Option<String> {
         match &self.literal_default {
+            None if self.native && dialect == Dialect::Postgres => {
+                self.default.map(|value| value.to_string())
+            }
             None => self.default.map(|value| i64::from(value).to_string()),
             Some(LiteralDefault::Integer(value)) => Some(value.to_string()),
             Some(LiteralDefault::Text(text)) => Some(match dialect {
