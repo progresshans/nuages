@@ -3,6 +3,7 @@
 //! so a lost cursor or an uncertain commit can be replayed without a ledger.
 mod arithmetic;
 mod checkpoint;
+mod storage;
 pub use checkpoint::BackfillResume;
 
 use super::{History, diagnostic_id, schema::ident, upgrade};
@@ -14,6 +15,7 @@ use crate::{
 use arithmetic::{Calculation, Operator};
 use sha2::{Digest, Sha256};
 use std::any::TypeId;
+use storage::{Expressions, Operation};
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -21,12 +23,13 @@ pub(super) mod tests;
 // Version the conversion and reconciliation rules independently of DDL.
 const COPY_VERSION: u32 = 1;
 const ARITHMETIC_VERSION: u32 = 2;
+const STORAGE_VERSION: u32 = 3;
 const DIALECTS: [Dialect; 3] = [Dialect::Sqlite, Dialect::Postgres, Dialect::MySql];
 // Keep each statement below even SQLite's historical 999 parameter limit.
 // Larger operator-selected batches use several statements in one transaction.
 const WINDOW: u32 = 900;
 
-/// Populate an existing nullable column from one or two required integers
+/// Populate an existing nullable column from one or two required source fields
 /// on the same row. The source columns are never modified.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Backfill {
@@ -39,6 +42,10 @@ pub struct Backfill {
 
 impl Backfill {
     /// Copy to an integer of sufficient range or its exact decimal spelling.
+    /// To change a bool, date, clock, UTC instant or decimal between portable
+    /// and native storage, declare the same logical type in the destination.
+    /// The source must be required, the destination nullable. Scale and
+    /// precision cannot change as part of a storage copy.
     pub fn copy<M: Model>(from: &str, to: &str) -> Self {
         Self {
             rust_type: Some(TypeId::of::<M>()),
@@ -120,12 +127,12 @@ impl Backfill {
             .models
             .get(&self.model)
             .ok_or(Error::Internal)?;
-        let from = upgrade::non_key(table, source.column)?;
-        let to = upgrade::non_key(table, target.column)?;
+        let from = upgrade::scalar(table, source.column)?;
+        let to = upgrade::scalar(table, target.column)?;
         let key = table.column("id")?.kind;
         // The tip transitively identifies every predecessor. Bind the
         // exact conversion and range checks on each supported engine.
-        let (calculation, rule) = if let Some((operator, right)) = &self.calculation {
+        let (operation, rule) = if let Some((operator, right)) = &self.calculation {
             let right_column = field(right)?.column;
             let other = upgrade::non_key(table, right_column)?;
             if from.name == other.name
@@ -156,7 +163,25 @@ impl Backfill {
                 to,
                 expressions,
             ))?;
-            (Some(calculation), rule)
+            (Operation::Arithmetic(calculation), rule)
+        } else if from.native != to.native {
+            let operation = Operation::storage(from, to)?;
+            let expressions = DIALECTS
+                .into_iter()
+                .map(|engine| operation.sql(engine, source.column, target.column))
+                .collect::<Result<Vec<_>>>()?;
+            let rule = serde_json::to_vec(&(
+                "nuages.backfill.storage",
+                STORAGE_VERSION,
+                &previous,
+                (&self.model, &self.from, &self.to),
+                &table.name,
+                key,
+                from,
+                to,
+                expressions,
+            ))?;
+            (operation, rule)
         } else {
             if !to.nullable || !upgrade::fits_copy(from, to) {
                 return Err(Error::Schema("copy needs a required integer and a nullable integer of sufficient range or text of at least 20 characters".into()));
@@ -176,17 +201,16 @@ impl Backfill {
                 to,
                 expressions,
             ))?;
-            (None, rule)
+            (Operation::Copy(to.kind), rule)
         };
         let plan = BackfillPlan {
             request: self.clone(),
             table: table.name.clone(),
             source: source.column,
-            calculation,
+            operation,
             target: target.column,
             native_key: table.column("id")?.native,
             key,
-            kind: to.kind,
             migration: previous.id,
             fingerprint: hex::encode(Sha256::digest(rule)),
         };
@@ -201,11 +225,10 @@ pub struct BackfillPlan {
     request: Backfill,
     table: String,
     source: &'static str,
-    calculation: Option<Calculation>,
+    operation: Operation,
     target: &'static str,
     key: Kind,
     native_key: bool,
-    kind: Kind,
     migration: usize,
     fingerprint: String,
 }
@@ -383,35 +406,29 @@ impl BackfillPlan {
         &self.fingerprint
     }
     pub fn version(&self) -> u32 {
-        if self.calculation.is_some() {
-            ARITHMETIC_VERSION
-        } else {
-            COPY_VERSION
+        match self.operation {
+            Operation::Copy(_) => COPY_VERSION,
+            Operation::Arithmetic(_) => ARITHMETIC_VERSION,
+            Operation::Storage { .. } => STORAGE_VERSION,
         }
     }
     pub fn migration_id(&self) -> usize {
         self.migration
     }
 
-    fn expression(&self, dialect: Dialect) -> (String, Option<String>) {
-        match self.calculation {
-            Some(calculation) => {
-                let (value, invalid) = calculation.sql(dialect, self.source);
-                (value, Some(invalid))
-            }
-            None => (
-                upgrade::copy_expression(dialect, self.source, self.kind),
-                None,
-            ),
-        }
-    }
-
     fn range_error(&self, id: ObjectId) -> Error {
-        let minimum = self
-            .calculation
-            .filter(|c| c.minimum != i64::MIN)
-            .map(|c| format!(" of at least {}", c.minimum))
-            .unwrap_or_default();
+        if let Operation::Storage { kind, .. } = self.operation {
+            return Error::Schema(format!(
+                "cannot copy {}.{} to {} at id {id}: value outside the native {kind:?} storage range",
+                self.table, self.source, self.target
+            ));
+        }
+        let minimum = match self.operation {
+            Operation::Arithmetic(c) if c.minimum != i64::MIN => {
+                format!(" of at least {}", c.minimum)
+            }
+            _ => String::new(),
+        };
         Error::Schema(format!(
             "backfill overflow or range violation on {}.{} at id {id}. Expected a signed 64-bit integer{minimum}",
             self.table, self.target
@@ -460,10 +477,13 @@ impl BackfillPlan {
     ) -> Result<BackfillStep> {
         let table = ident(&self.table);
         let target = ident(self.target);
-        let (expression, invalid) = self.expression(tx.dialect());
-        let update = format!("UPDATE {table} SET {target}={expression} WHERE {target} IS NULL");
-        let check =
-            format!("SELECT id FROM {table} WHERE ({target} IS NULL OR {target}<>{expression})");
+        let Expressions {
+            assignment,
+            different,
+            invalid,
+        } = self.operation.sql(tx.dialect(), self.source, self.target)?;
+        let update = format!("UPDATE {table} SET {target}={assignment} WHERE {target} IS NULL");
+        let check = format!("SELECT id FROM {table} WHERE ({target} IS NULL OR {different})");
         let mut scanned = 0;
         let mut filled = 0;
         while scanned < limit {
@@ -514,7 +534,9 @@ impl BackfillPlan {
 
     async fn progress(&self, tx: &mut Tx) -> Result<BackfillProgress> {
         let target = ident(self.target);
-        let (expr, invalid) = self.expression(tx.dialect());
+        let Expressions {
+            different, invalid, ..
+        } = self.operation.sql(tx.dialect(), self.source, self.target)?;
         let id = super::super::native::aggregate_key(tx.dialect(), self.native_key);
         let preflight = invalid
             .as_ref()
@@ -527,7 +549,7 @@ impl BackfillPlan {
                 format!("COUNT({value})")
             }
         };
-        let conflict = format!("CASE WHEN {target}<>{expr} THEN {id} END");
+        let conflict = format!("CASE WHEN {different} THEN {id} END");
         let row = db::query(format!(
             "SELECT {}, {}, {}, MIN({conflict}){preflight} FROM {}",
             count("*"),

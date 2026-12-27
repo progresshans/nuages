@@ -89,10 +89,15 @@ registered data migration separately from schema changes.
 
   --rename <app.Model> <from> <to>
   --rename-model <old.Model> <new.Model>
+  --nullability <app.Model> <field> required|optional
   --foreign-key <app.Model> <physical_column>
   --fill <app.Model> <field> <JSON literal>
   --drop-column <app.Model> <old_field>
   --drop-table <old.Model>
+
+Use --nullability after changing the model. The direction must match
+the new declaration. Reconcile the data and stop old writers before
+applying a required column. This command never fills rows.
 
 Use --fill for a new required field on existing rows. Supply one JSON string,
 boolean or signed integer per flag. A fill applies once. It does not set a
@@ -111,6 +116,9 @@ nuages migrations backfill status <model> <from> <to>
 nuages migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
 nuages migrations backfill resume <model> <from> <to> --plan <fingerprint> --checkpoint <name> --limit <rows>
 
+A single source can also copy between portable and native representations
+of the same bool, date, local time, UTC or decimal type. Use a required
+source and a nullable destination with the same precision and scale.
 For two integer inputs replace <from> with --sum <left> <right> or
 --product <left> <right>. Only NULL destinations are filled. A step uses
 one transaction across organizations. Resume uses a project-local cursor.

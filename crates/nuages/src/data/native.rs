@@ -30,15 +30,19 @@ impl Field {
 
 /// The documented lower bound of MySQL DATE and DATETIME is 1000-01-01.
 /// Never reinterpret a rejected value as NULL on a nullable column.
-pub(super) fn validate_raw(driver: Dialect, kind: Kind, value: i64) -> Result<()> {
+pub(super) fn minimum(driver: Dialect, kind: Kind) -> Option<i64> {
     const MYSQL_MIN_DAY: i64 = -354_285;
-    if driver == Dialect::MySql
-        && match kind {
-            Kind::Date => value < MYSQL_MIN_DAY,
-            Kind::UtcDateTime => value < MYSQL_MIN_DAY * super::calendar::MICROS_PER_DAY,
-            _ => false,
+    match (driver, kind) {
+        (Dialect::MySql, Kind::Date) => Some(MYSQL_MIN_DAY),
+        (Dialect::MySql, Kind::UtcDateTime) => {
+            Some(MYSQL_MIN_DAY * super::calendar::MICROS_PER_DAY)
         }
-    {
+        _ => None,
+    }
+}
+
+pub(super) fn validate_raw(driver: Dialect, kind: Kind, value: i64) -> Result<()> {
+    if minimum(driver, kind).is_some_and(|min| value < min) {
         return Err(Error::Invalid("native MySQL date before year 1000"));
     }
     Ok(())
@@ -137,14 +141,32 @@ pub(super) fn store(
     native: bool,
     emit: impl FnOnce(&mut Statement) -> Result<()>,
 ) -> Result<()> {
-    use Dialect::*;
-    use Kind::*;
-    if !native || driver == Sqlite {
+    if !native || driver == Dialect::Sqlite {
         return emit(stmt);
     }
+    let (prefix, suffix) = encoding(driver, kind)?;
+    stmt.push(prefix);
+    emit(stmt)?;
+    stmt.push(suffix);
+    Ok(())
+}
+
+/// Apply the same conversion to a historical, trusted column expression.
+/// Callers bind their own values through store(), never through this API.
+pub(super) fn store_column(driver: Dialect, kind: Kind, expression: &str) -> Result<String> {
+    if driver == Dialect::Sqlite {
+        return Ok(expression.to_owned());
+    }
+    let (prefix, suffix) = encoding(driver, kind)?;
+    Ok(format!("{prefix}{expression}{suffix}"))
+}
+
+fn encoding(driver: Dialect, kind: Kind) -> Result<(&'static str, std::borrow::Cow<'static, str>)> {
+    use Dialect::*;
+    use Kind::*;
     let (prefix, suffix) = match (driver, kind) {
         (Postgres, UuidKey | UuidRef) => ("CAST(", " AS UUID)"),
-        (MySql, UuidKey | UuidRef) => return emit(stmt),
+        (MySql, UuidKey | UuidRef) => ("", ""),
         (Postgres, Document) => ("CAST(", " AS JSONB)"),
         (MySql, Document) => ("CAST(", " AS JSON)"),
         (Postgres, Bool) => ("(", " <> 0)"),
@@ -172,21 +194,20 @@ pub(super) fn store(
         (Postgres | MySql, Decimal { scale, .. }) => {
             // MySQL DECIMAL division depends on div_precision_increment.
             // Multiply by a fixed-point literal to preserve every digit.
-            stmt.push("(CAST(");
-            emit(stmt)?;
-            stmt.push(" AS DECIMAL(20,0))");
-            if scale != 0 {
-                stmt.push(format!(" * 0.{}1", "0".repeat(usize::from(scale - 1))));
-            }
-            stmt.push(")");
-            return Ok(());
+            let suffix = if scale == 0 {
+                " AS DECIMAL(20,0)))".into()
+            } else {
+                format!(
+                    " AS DECIMAL(20,0)) * 0.{}1)",
+                    "0".repeat(usize::from(scale - 1))
+                )
+                .into()
+            };
+            return Ok(("(CAST(", suffix));
         }
         _ => return Err(Error::Invalid("unsupported native column")),
     };
-    stmt.push(prefix);
-    emit(stmt)?;
-    stmt.push(suffix);
-    Ok(())
+    Ok((prefix, suffix.into()))
 }
 
 // Historical MySQL tables may contain incomplete or impossible dates.

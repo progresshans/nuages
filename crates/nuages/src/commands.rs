@@ -30,6 +30,8 @@ Run with cargo run -- <command> in the project root.
   migrations make [--dry-run] --fill <app.Model> <field> <JSON literal> ...
       Fill a new required field on existing rows using a string, boolean or signed integer.
       The migration file records the value. Use only values safe to commit.
+  migrations make [--dry-run] --nullability <app.Model> <field> required|optional
+      Match the new declaration. Reconcile backfills before requiring a column.
   migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   migrations make [--dry-run] --rename-model <old.Model> <new.Model>
   migrations rename-grants <old.Model> <new.Model> [--apply]
@@ -198,6 +200,20 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
                     "expected --fill <app.Model> <field> <JSON literal>",
                 ));
             }
+            ["--nullability", model, field, direction, rest @ ..]
+                if ![model, field]
+                    .iter()
+                    .any(|s| s.is_empty() || s.starts_with('-'))
+                    && matches!(*direction, "required" | "optional") =>
+            {
+                edits.push(migrations.nullability(model, field, *direction == "optional")?);
+                args = rest;
+            }
+            ["--nullability", ..] => {
+                return Err(Error::Invalid(
+                    "expected --nullability <app.Model> <field> required|optional",
+                ));
+            }
             ["--drop-column", model, field, rest @ ..]
                 if ![model, field]
                     .iter()
@@ -236,7 +252,7 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
             }
             _ => {
                 return Err(Error::Invalid(
-                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --fill <app.Model> <field> <JSON literal> | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --drop-column <app.Model> <old_field> | --drop-table <old.Model> | --data <name> <version>]",
+                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --fill <app.Model> <field> <JSON literal> | --nullability <app.Model> <field> required|optional | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --drop-column <app.Model> <old_field> | --drop-table <old.Model> | --data <name> <version>]",
                 ));
             }
         }
@@ -872,6 +888,64 @@ mod tests {
         }
         assert_eq!(log.borrow().len(), 3);
         Ok(())
+    }
+
+    #[test]
+    fn cli_nullability_confirms_the_new_declaration_before_writing() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "library.Quote", table = "price_quote")]
+        struct Bridge {
+            id: Key<Self>,
+            #[column(native)]
+            price: Option<Decimal<18, 4>>,
+        }
+        #[derive(Model)]
+        #[model(name = "library.Quote", table = "price_quote")]
+        struct Contract {
+            id: Key<Self>,
+            #[column(native)]
+            price: Decimal<18, 4>,
+        }
+        let root = tempfile::tempdir()?;
+        let bridge = Migrations::new(root.path()).model::<Bridge>();
+        let contract = Migrations::new(root.path()).model::<Contract>();
+        bridge.make()?;
+        let apply = ["--nullability", Contract::NAME, "price", "required"];
+        for invalid in [
+            &[][..],
+            &apply[..3],
+            &["--nullability", "Quote", "price", "required"],
+            &["--nullability", Contract::NAME, "unknown", "required"],
+            &["--nullability", Contract::NAME, "price", "optional"],
+            &["--nullability", Contract::NAME, "price", "yes"],
+        ] {
+            assert!(make_migration(&contract, invalid).is_err());
+        }
+        let preview = make_migration(
+            &contract,
+            &[
+                "--dry-run",
+                "--nullability",
+                Contract::NAME,
+                "price",
+                "required",
+            ],
+        )?;
+        let expected = contract
+            .preview_with(&[Upgrade::nullability::<Contract>("price")])?
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&preview)?,
+            serde_json::to_value(expected)?
+        );
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        make_migration(&contract, &apply)?;
+        contract.check_history()?;
+        make_migration(
+            &bridge,
+            &["--nullability", Bridge::NAME, "price", "optional"],
+        )?;
+        bridge.check_history()
     }
 
     #[test]

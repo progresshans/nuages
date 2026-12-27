@@ -268,8 +268,12 @@ impl Upgrade {
     /// any backfill and reconcile the data. This operation reports a row
     /// with a missing value and never fills one, even if a default exists.
     pub fn nullability<M: Model>(field: &str) -> Self {
+        Self::nullability_on(M::NAME, field)
+    }
+
+    fn nullability_on(model: &str, field: &str) -> Self {
         Self {
-            model: M::NAME.into(),
+            model: model.into(),
             action: Action::Column(Edit::Nullability {
                 field: field.into(),
             }),
@@ -329,6 +333,18 @@ impl Migrations {
 
     pub(crate) fn drop_column(&self, model: &str, field: &str) -> Result<Upgrade> {
         Ok(Upgrade::drop_column_on(self.registered_name(model)?, field))
+    }
+
+    pub(crate) fn nullability(&self, model: &str, field: &str, nullable: bool) -> Result<Upgrade> {
+        let name = self.registered_name(model)?;
+        let schema = self.schema()?;
+        let table = schema.models.get(name).ok_or(Error::Internal)?;
+        if table.column(field)?.nullable != nullable {
+            return Err(Error::Schema(format!(
+                "{model}.{field}: --nullability must match the new model declaration"
+            )));
+        }
+        Ok(Upgrade::nullability_on(name, field))
     }
 
     pub(crate) fn foreign_key(&self, model: &str, column: &str) -> Result<Upgrade> {
@@ -462,7 +478,7 @@ pub(super) fn non_key<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     Ok(column)
 }
 
-fn scalar<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
+pub(super) fn scalar<'a>(table: &'a Table, name: &str) -> Result<&'a Column> {
     let c = table.column(name)?;
     if c.kind.is_key()
         || c.kind.is_ref()

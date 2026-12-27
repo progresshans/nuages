@@ -6,6 +6,7 @@ mod holds;
 mod loans;
 mod press;
 mod publisher_links;
+pub mod quotes;
 mod reconcile_publishers;
 mod split_publishers;
 
