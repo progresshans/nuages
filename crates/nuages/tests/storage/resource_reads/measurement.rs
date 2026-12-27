@@ -1,5 +1,5 @@
 use nuages::{
-    data::{QueryStats, measure_queries},
+    data::{QueryStats, assert_queries, measure_queries},
     prelude::*,
 };
 
@@ -16,6 +16,18 @@ fn counts(stats: QueryStats, statements: u64, returned: u64, affected: u64) {
         (stats.statements, stats.rows_returned, stats.rows_affected),
         (statements, returned, affected)
     );
+}
+
+#[tokio::test]
+async fn query_assertions_do_not_format_the_output_or_require_debug() {
+    struct Hidden(&'static str);
+    let ok = assert_queries(0, async { Hidden("private-output") }).await;
+    assert_eq!(ok.0, "private-output");
+    let task = tokio::spawn(assert_queries(1, async { "private-output" }));
+    let panic = task.await.unwrap_err().into_panic();
+    let message = panic.downcast_ref::<String>().unwrap();
+    assert!(message.contains("measurement.rs:") && message.contains("statements: 0"));
+    assert!(!message.contains("private-output"));
 }
 
 #[tokio::test]
@@ -140,7 +152,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     tx.commit().await?;
 
     let mut tx = app.transaction().await?;
-    let (duplicate, stats) = measure_queries(tx.insert_many(entries())).await;
+    let (duplicate, stats) = measure_queries(assert_queries(1, tx.insert_many(entries()))).await;
     assert!(matches!(duplicate, Err(Error::Duplicate)));
     counts(stats, 1, 0, 0);
     assert_eq!(stats.fetches, 0);

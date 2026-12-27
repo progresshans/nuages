@@ -71,7 +71,9 @@ Run with cargo run -- <command> in the project root.
   tasks resolve <id> <generation> delivered|not-delivered
       Resolve only after checking the provider's receipt for the task ID.
   cleanup    Remove eligible unused attachments.
-  run        Start the development server. This is the default command.
+  run [--no-workers]    Start the HTTP server. By default, also process queued work.
+      --no-workers skips automatic notifications, scheduling and task processing
+      in this process. HTTP requests can still write and trigger external effects.
 
 DATABASE_URL selects a configured server or SQLite file.
 NUAGES_BIND defaults to 127.0.0.1:8000. NUAGES_ORIGIN takes precedence
@@ -385,8 +387,7 @@ pub(crate) fn run(app: App) -> Result<()> {
     // Declarations, schema init and migration files need no credentials.
     let app = if matches!(
         args.as_slice(),
-        [] | ["run"]
-            | ["migrations", "apply" | "plan" | "revert" | "status"]
+        ["migrations", "apply" | "plan" | "revert" | "status"]
             | ["migrations", "baseline"]
             | ["migrations", "baseline", "--write"]
             | ["migrations", "plan", "--reverse"]
@@ -597,16 +598,23 @@ pub(crate) fn run(app: App) -> Result<()> {
                 Ok(())
             });
         }
-        [] | ["run"] => {
+        [] | ["run"] | ["run", "--no-workers"] => {
             let addr = bind_address()?;
-            let app = configured_app(app)?.for_cli(PathBuf::from(".local/mail"));
+            let app = configured_app(with_database(app)?)?.for_cli(PathBuf::from(".local/mail"));
+            let no_workers = args.ends_with(&["--no-workers"]);
             operator_log();
             return execute(async {
                 // Bind once so :0 gets the same port in the trusted origin,
                 // generated links and the actual listening socket.
                 let listener = tokio::net::TcpListener::bind(addr).await?;
                 let project = app.listener_origin(listener.local_addr()?).project(".")?;
-                project.start().await?.serve_on(listener).await
+                let app = project.start().await?;
+                let server = if no_workers {
+                    app.without_workers()
+                } else {
+                    app
+                };
+                server.serve_on(listener).await
             });
         }
         ["manage", "rights", _, _, _]

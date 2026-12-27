@@ -2,6 +2,29 @@
 
 **개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p34-독립-설치와-운영-복구) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
 
+## P40 관리자와 P41 운영 진단
+
+- [Agenda 관계 선택](https://github.com/progresshans/nuages/pull/349)은 SQLite에서 직원별 후보, 권한을 바꾼 뒤 제출, 인라인 자식과 이름 있는 동작 실패, 버전과 감사 이력의 롤백을 확인했다. HTML 기능을 끈 빌드에서도 비활성·존재하지 않는 대상을 거절했다. PostgreSQL과 MySQL에서 Agenda의 모델 값과 조회 시나리오를 실행했다. 모든 브라우저 상호작용을 각 엔진에서 재현한 것은 아니다.
+- [앱 검사](https://github.com/progresshans/nuages/pull/350)는 서로 독립적인 경로와 모듈 진단, 잘못된 설정의 민감한 값 생략, CLI 인수 전달과 일반·배포 검사의 차이를 확인했다. 실제 Agenda에서 없는 SQLite 파일을 만들지 않았고, 준비된 DB를 대조한 뒤 인덱스 하나를 제거한 별도 시험에서는 원인을 점검할 명령을 안내했다. 각 읽기 검사 전후에 DB 파일 내용이 같았다.
+- 운영자가 확인할 [기존 앱 전환 방법](UPGRADING.md#p40과-p41의-관리자와-운영-명령)과 [진단 출력 형식](OPERATIONS.md#앱-선언과-배포-설정-검사)을 제공한다. 정상 진단 결과가 배포를 승인하거나 장애 복구 성공을 보증하지는 않는다.
+
+## P35부터 P39까지 소비 앱과 기존 데이터
+
+[P34 비교](RESEARCH.md#p34-이후-독립-서비스-비교)에서 확인한 문제를 실제 앱과 격리한 DB에 적용했다. 아래 결과는 기능별 브랜치에서 확인한 범위다. [후보 전체의 설치](PACKAGING.md)와 운영 지원은 별도로 판단한다.
+
+| 변경 | 실행한 경로와 관측 |
+| --- | --- |
+| [P35 권한 적용 보고서](https://github.com/progresshans/nuages/pull/340) | SQLite·PostgreSQL 17.12·MySQL 8.4.13에서 6개 상품 중 허용한 4개를 두 그룹으로 집계했다. 한 SQL의 합계가 5와 11이었다. Supply에서 재고 부족과 발주 기준별 합계를 직원 권한으로 확인했다. |
+| [P36 필드](https://github.com/progresshans/nuages/pull/342)와 [Supply](https://github.com/progresshans/nuages/pull/348) | Books 저자 코드와 품번을 저장하고 다시 편집했다. HTML·관리자·JSON·직접 저장과 동등 조건은 SQLite에서, 공백이 있는 품번과 재고 변경은 세 DB에서 확인했다. 기존에 서로 다른 키를 자동으로 합치지 않았다. |
+| [P37 명세](https://github.com/progresshans/nuages/pull/341) | 읽기 리소스를 추가하고 순서를 바꿔도 기존 작업 6개의 ID를 유지했다. Board와 Agenda의 생성 코드와 타입을 실제 출력에 대조하고 원문 입력 11개, 공백 제거와 사용자 정의 변환에 대한 클라이언트 처리를 확인했다. |
+| [P38 열별 권한](https://github.com/progresshans/nuages/pull/343) | 세 DB에서 같은 200페이지의 ID·순서·숨김·다음 페이지를 대조했다. 전체 행 규칙에서는 SQL 1회, 반환 4,001행과 판단 4,001회였다. 제목과 무관한 열만 제한한다고 선언하면 1회, 21행, 20회였다. 제한 대상 검색·필터·정렬은 판정을 유지했다. |
+| [P38 일괄 키](https://github.com/progresshans/nuages/pull/347) | 같은 6개 위치를 개별 조회하면 SQL 6회와 5행, 일괄 조회하면 1회와 4행이었다. 세 DB에서 중복과 누락, 조직별 UUID 범위, 2,002개 입력과 관계 확장을 검사했다. Supply의 직원 재고 조회에도 적용했다. |
+| [P38 MySQL 목록](https://github.com/progresshans/nuages/pull/345) | Board의 이전·재시작과 세 DB의 계정 열, 서버 DB의 복수·선택 참조를 확인했다. [독립 서비스의 네 번 측정](ORM_PERFORMANCE.md#mysql에서-작성자를-표시하는-페이지)은 작성자가 적은 사례에서 큰 비용을 줄였으나 일부 검색에서는 비용이 증가했다. |
+| [P39 기존 DB](https://github.com/progresshans/nuages/pull/344) | 세 DB에서 필요한 두 열을 읽고 키 검사와 쓰기 금지를 확인했다. Books의 실제 예제는 SQLite 원본 파일 바이트가 그대로였다. P34의 SQLite 20개 표본을 다시 조사하니 완전한 초안 6개, 일부 지원 2개, 건너뜀 12개로 원인을 구분할 수 있었다. |
+| [P39 무결성](https://github.com/progresshans/nuages/pull/346) | Books의 실제 CLI로 세 DB마다 모델 6개의 선언을 조회했다. 적용 전 검증은 거절되고 적용 후 통과했다. 검증 전후 이력이 같고 재적용은 0건이었다. 서버 DB의 기존·신규·압축 설치와 키 추가·제거, SQLite의 분기 충돌과 부분 인덱스 거절을 확인했다. |
+
+SQL 한 번은 외부 네트워크 왕복 한 번을 보장하지 않는다. 운영 데이터의 분포, 원격 네트워크와 연결 경합은 [성능 자료](ORM_PERFORMANCE.md)의 한계와 함께 판단한다. PostgreSQL의 네이티브 불리언, 임의의 복합 기본 키, 조건부 고유 선언과 이미 각각 배포한 임의 이력의 자동 합류는 지원 대상으로 넓히지 않았다.
+
 ## P34 독립 설치와 운영 복구
 
 2026-12-27 UTC에 [후보 `e9dac033623a`](https://github.com/progresshans/nuages/tree/e9dac033623a3eda3a1730922f15593c3e2294b9)를 **소스와 고정 Git 커밋으로 설치해 평가할 수 있는 개발판**으로 판단했다. 독립 서비스에서 신규 설치, 기존 데이터 이전과 장애 복귀를 확인했다. [P30 이후의 Django 비교](RESEARCH.md#p30-이후-django와-공개-api-재검토)에서 남은 장기 운용·확장 생태계·지원 정책의 차이는 유지된다.

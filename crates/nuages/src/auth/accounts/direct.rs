@@ -63,6 +63,16 @@ impl Grants {
     }
 }
 
+fn model_changes(
+    model: &str,
+    grants: &[Permission],
+) -> Result<[(String, bool); Permission::ALL.len()]> {
+    if !grants.is_empty() && !grants.contains(&Permission::View) {
+        return Err(Error::field("view", "required"));
+    }
+    Ok(Permission::ALL.map(|p| (p.key(model), grants.contains(&p))))
+}
+
 impl Auth {
     /// Replace the direct permissions of one staff member for a model.
     /// Group grants are independent. An empty slice revokes direct access.
@@ -81,8 +91,32 @@ impl Auth {
     /// Delegate or revoke control of the staff permission screen. This is a
     /// trusted local operation and cannot be performed from that screen.
     pub async fn set_permission_manager(&self, id: i64, enabled: bool) -> Result<()> {
-        self.assign_direct(id, &[(MANAGE.to_owned(), enabled)], None)
+        let tx = self.pool.begin_write().await?;
+        self.assign_direct(tx, id, &[(MANAGE.to_owned(), enabled)], None)
             .await
+    }
+
+    /// The only staff fixture path starts with a fresh insert. Reuse the
+    /// normal account, audit and individual grant operations in one commit.
+    pub(crate) async fn create_test_staff(
+        &self,
+        username: &str,
+        password: &str,
+        model: &str,
+        grants: &[Permission],
+    ) -> Result<(i64, crate::ObjectId)> {
+        let changes = model_changes(model, grants)?;
+        let (mut tx, actor) = self
+            .stage_user(username, password, None, "user.created")
+            .await?;
+        let promotion = self
+            .change_on(&mut tx, actor.id, Change::Staff(true))
+            .await?;
+        self.assign_direct(tx, actor.id, &changes, None).await?;
+        if let Some(event) = promotion {
+            event.committed();
+        }
+        Ok((actor.id, actor.public_id()))
     }
 
     pub(crate) async fn staff_grants(&self, ctx: &Context, id: i64) -> Result<Grants> {
@@ -110,11 +144,9 @@ impl Auth {
         grants: &[Permission],
         editor: Option<(&Context, &str)>,
     ) -> Result<()> {
-        if !grants.is_empty() && !grants.contains(&Permission::View) {
-            return Err(Error::field("view", "required"));
-        }
-        let changes = Permission::ALL.map(|p| (p.key(model), grants.contains(&p)));
+        let changes = model_changes(model, grants)?;
         self.assign_direct(
+            self.pool.begin_write().await?,
             id,
             &changes,
             editor.map(|(ctx, previous)| (ctx, model, previous)),
@@ -124,11 +156,11 @@ impl Auth {
 
     async fn assign_direct(
         &self,
+        mut tx: db::Tx,
         id: i64,
         changes: &[(String, bool)],
         editor: Option<(&Context, &str, &str)>,
     ) -> Result<()> {
-        let mut tx = self.pool.begin_write().await?;
         let group = group_name(id);
         lock_group(&mut tx, &group).await?;
 

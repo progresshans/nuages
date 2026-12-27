@@ -60,7 +60,9 @@ nuages check --database
 
 `nuages new-module stock-notes`는 새 디렉터리에 재사용 라이브러리를 만든다. 명령 출력과 만든 라이브러리의 README에 의존성 예제와 `.module("stock_notes", stock_notes::install)` 등록 방법이 있다. [두 앱에 설치하기](https://github.com/progresshans/nuages/blob/main/docs/API.md#재사용-모듈을-두-앱에-추가하기)를 참고한다. 기존 앱 파일은 직접 고치고 각 앱의 변경 이력을 별도로 만든다.
 
-macOS와 Linux에서 `nuages dev`를 사용하면 앱을 수정할 때 빌드하고 성공한 실행 파일로 서버를 교체한다. 빌드 중에는 이전 서버가 계속 응답한다. 기본 `nuages run`은 파일 변경을 감시하지 않는다. `dev`에서 마이그레이션이나 작업자를 자동으로 실행하지 않는다. 상세 범위는 `nuages dev --help`에서 확인한다.
+macOS와 Linux에서 `nuages dev`를 사용하면 앱을 수정할 때 빌드하고 성공한 실행 파일로 서버를 교체한다. 빌드 중에는 이전 서버가 계속 응답한다. 기본 `nuages run`은 파일 변경을 감시하지 않는다. `dev`는 마이그레이션을 자동 적용하지 않으며 자식 서버를 기본 `run`으로 시작한다. 상세 범위는 `nuages dev --help`에서 확인한다.
+
+`nuages run --no-workers`는 해당 HTTP 서버에서 자동 로컬 알림 전달, 예약과 DB 작업 처리를 끈다. 요청에 의한 변경과 외부 전송은 가능하므로 복원 연습에서는 외부 연결도 별도로 격리한다. [작업자 분리와 정상 종료](../../docs/RUNTIME.md#자동-작업자-없이-http-실행하기)
 
 - `nuages help testing`은 임시 DB와 테스트 계정, 요청의 SQL 횟수를 확인하는 방법을 보여 준다.
 - `nuages migrations make --help`는 계정이나 DB 연결 없이 `--fill`과 이력 생성 방법을 보여 준다. `--dry-run`은 이력을 쓰지 않는다.
