@@ -5,6 +5,22 @@ pub(super) mod movements;
 
 pub(super) const STOCK: ResourceHandle<Product> = ResourceHandle::new("inventory.items");
 
+// Treat surrounding whitespace from a scanner or paste as input noise.
+// Case and internal punctuation remain part of the shop's identifier.
+#[derive(ModelField)]
+#[model_field(trim, validate = Sku::validate)]
+struct Sku(String);
+
+impl Sku {
+    fn validate(value: &str) -> std::result::Result<(), &'static str> {
+        if value.is_empty() || value.chars().any(char::is_control) {
+            Err("invalid_sku")
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[derive(Model)]
 #[model(name = "supply.Product", table = "supply_product", audit = Required)]
 #[schema(fields(id, name, sku(create_only), on_hand, reorder_at, version))]
@@ -14,7 +30,7 @@ pub(super) struct Product {
     #[column(label = "상품명", max_len = 120)]
     name: String,
     #[column(label = "품번", unique, max_len = 40)]
-    sku: String,
+    sku: Sku,
     #[column(label = "현재 수량", min = 0)]
     on_hand: i64,
     #[column(label = "발주 기준 수량", min = 0)]
@@ -119,7 +135,7 @@ pub(super) fn catalog() -> Resource<Product> {
                 .version("v2"),
         )
         .search(Product::NAME)
-        .search(Product::SKU)
+        .search(Product::SKU.storage())
         .filter_by(Product::SKU)
         .sortable(Product::NAME)
         .sortable(Product::SKU)
@@ -156,7 +172,7 @@ pub(super) fn stock() -> Resource<Product> {
         .with_schema(Schema::new().update_inputs(movements::inputs()))
         .on_update(movements::record)
         .search(Product::NAME)
-        .search(Product::SKU)
+        .search(Product::SKU.storage())
         .filter_by(Product::ON_HAND)
         .filter_by_as(Product::REORDER_AT, "threshold")
         .sortable(Product::ON_HAND)
@@ -178,7 +194,7 @@ pub(super) fn stock() -> Resource<Product> {
                     shortage,
                 )
                 .search(Product::NAME)
-                .search_exact_if(Product::SKU, manager)
+                .search_exact_if(Product::SKU.storage(), manager)
                 .condition_if("low", "발주 기준 이하", low_stock(), manager)
                 .sortable(Product::ON_HAND)
                 .list_edit(Product::ON_HAND),
