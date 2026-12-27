@@ -64,8 +64,19 @@ impl Transaction {
         mode: TxMode,
         deadline: Option<&crate::Deadline>,
     ) -> Result<Self> {
-        Ok(Self {
-            inner: pool.begin_with(mode, deadline).await?,
+        let inner = pool.begin_with(mode, deadline).await?;
+        Ok(Self::from_inner(inner, storage, mode))
+    }
+
+    /// An account signup already owns its write transaction. Keep ownership
+    /// of that exact connection when staging a mounted profile and effects.
+    pub(crate) fn from_signup(inner: Tx, storage: Arc<crate::app::ModelAccess>) -> Self {
+        Self::from_inner(inner, storage, TxMode::Write)
+    }
+
+    fn from_inner(inner: Tx, storage: Arc<crate::app::ModelAccess>, mode: TxMode) -> Self {
+        Self {
+            inner,
             storage,
             reader: None,
             scope: None,
@@ -78,7 +89,7 @@ impl Transaction {
             #[cfg(feature = "images")]
             media: None,
             rollback_only: false,
-        })
+        }
     }
 
     /// A read-only service operation permits queries and scope selection.

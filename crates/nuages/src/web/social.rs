@@ -20,9 +20,9 @@ pub(super) fn register(
     routes: &mut Vec<Endpoint>,
     html: bool,
     kind: Kind,
-    verify: bool,
-    signup: Option<&crate::Form>,
+    accounts: &crate::auth::Accounts,
 ) {
+    let verify = accounts.allows_social_signup() && accounts.email_login();
     let slug = kind.slug();
     for (step, suffix) in [
         (SocialStep::Start, "start"),
@@ -55,9 +55,12 @@ pub(super) fn register(
                 move |ctx| post(ctx, kind, step),
             );
             if matches!(step, SocialStep::Confirm)
-                && let Some(form) = signup
+                && let Some(form) = accounts.social_form()
             {
                 endpoint.repeated.include("", form);
+                if let Some(profile) = accounts.profile_form() {
+                    endpoint.repeated.include("", profile);
+                }
             }
             routes.push(endpoint);
         }
@@ -219,7 +222,9 @@ fn password(ctx: &Context) -> Result<Option<&str>> {
 async fn post(ctx: Context, kind: Kind, step: SocialStep) -> Result<Response> {
     input::only(&ctx.query, &[])?;
     match apply(&ctx, kind, step).await {
-        Err(e @ (Error::Validation(_) | Error::Duplicate)) if ctx.form => match step {
+        Err(
+            e @ (Error::Validation(_) | Error::Duplicate | Error::Conflict("duplicate_profile")),
+        ) if ctx.form => match step {
             SocialStep::Confirm => pages::retry(&ctx, kind, e).await,
             SocialStep::Unlink => pages::settings(&ctx, kind, Some(&e)).await,
             _ => Err(e),
@@ -309,20 +314,20 @@ async fn apply(ctx: &Context, kind: Kind, step: SocialStep) -> Result<Response> 
 }
 
 async fn signup(ctx: &Context, flow: &Flow<'_>, ticket: &str) -> Result<Response> {
-    let form = ctx.auth()?.config().social_form().ok_or(Error::Forbidden)?;
+    let config = ctx.auth()?.config();
+    let form = config.social_form().ok_or(Error::Forbidden)?;
     let username = ctx
         .data
         .contains_key("username")
         .then(|| input::required(&ctx.data, "username"))
         .transpose()?;
-    let extras = ctx
-        .data
-        .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "action" | "ticket" | "username"))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    form.bind(&extras, ctx.form, None)?;
-    let (session, key) = flow.signup(ticket, username).await?;
+    let (profile, admission) = account::signup_parts(
+        &ctx.data,
+        &["action", "ticket", "username"],
+        config.profile_form(),
+    );
+    form.bind(&admission, ctx.form, None)?;
+    let (session, key) = flow.signup_for(ticket, username, ctx, &profile).await?;
     let response = if ctx.form {
         methods::page(ctx, &session, Some(&key), None, 201).await?
     } else {
