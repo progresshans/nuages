@@ -2,6 +2,9 @@
 //! stock tests. An inventory editor can count stock without managing purchases.
 use super::{Application, CSV, Client, QUEUE, Result, json};
 
+#[path = "grants.rs"]
+mod grants;
+
 const PENDING: &str = "/admin/inventory/pages/pending/";
 const BULK: &str = "/admin/purchases/approve-selected/";
 
