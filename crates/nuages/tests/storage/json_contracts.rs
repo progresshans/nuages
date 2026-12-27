@@ -369,6 +369,80 @@ fn inputs_from_columns_only_narrow_declared_limits() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn post_input_must_allow_an_object_even_in_multipart_data() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let route = |input: Value| {
+        Route::post(
+            "batch",
+            "/batch/",
+            move || input,
+            || json!({"type":"array"}),
+            |mut ctx| async move {
+                #[derive(Deserialize)]
+                struct Batch {
+                    entries: Vec<i64>,
+                }
+                let batch: Batch = ctx.input()?;
+                ctx.json(batch.entries)
+            },
+        )
+    };
+    let reject = |app: App| {
+        let result = app.accounts(Accounts::username()).project(dir.path());
+        assert!(
+            matches!(result, Err(Error::Schema(msg)) if msg.contains("batch") && msg.contains("JSON object"))
+        );
+    };
+    for schema in [
+        json!({"type":"array"}),
+        json!({"type":"integer"}),
+        json!({"type":["string","null"]}),
+        json!(false),
+        #[cfg(feature = "dto")]
+        nuages::dto::request::<Vec<i64>>(),
+    ] {
+        reject(App::new("Invalid").route(route(schema)));
+    }
+    #[cfg(feature = "images")]
+    reject(
+        App::new("Invalid")
+            .model::<Entry>()
+            .command_images::<Entry>(ImageOptions::default())
+            .route(route(json!({"type":"array"})).with_image()),
+    );
+
+    // An open schema may still match objects. Neither the response nor
+    // nested fields are constrained to the top-level request type.
+    for schema in [
+        json!(true),
+        json!({"type":["object","null"]}),
+        json!({"$defs":{"batch":{"type":"object"}},"$ref":"#/$defs/batch"}),
+    ] {
+        App::new("Valid")
+            .accounts(Accounts::username())
+            .route(route(schema))
+            .project(dir.path())?;
+    }
+    let project = App::new("Valid")
+        .accounts(Accounts::username())
+        .route(route(json!({
+            "type":"object", "required":["entries"],
+            "properties":{"entries":{"type":"array","items":{"type":"integer"}}}
+        })))
+        .project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut client = app.test_user("batch-reader").await?.login().await?;
+    let response = client
+        .post_json("/batch/", json!({"entries":[7,11]}))
+        .await?;
+    assert_eq!(response.expect_status(200).json()?, json!([7, 11]));
+    app.close().await;
+    Ok(())
+}
+
 #[test]
 fn invalid_schemas_fail_before_serving_requests() -> Result<()> {
     let dir = tempfile::tempdir()?;

@@ -18,9 +18,10 @@ impl jsonschema::Retrieve for LocalOnly {
     }
 }
 
-/// An input for a custom JSON handler. Supply a schema function or a Form
-/// directly to Route::post, Route::patch or Route::put_replace. With a form,
-/// Context::input receives the cleaned values that passed the form's rules.
+/// Input for a custom JSON handler. Supply a schema function or a Form to
+/// Route::post, Route::patch or Route::put_replace. The request, including
+/// multipart `data`, must be an object. Wrap a list in a field such as
+/// `{"entries":[1,2]}`. With a form, Context::input receives cleaned values.
 pub struct JsonInput(pub(super) JsonBody);
 
 impl From<crate::Form> for JsonInput {
@@ -131,6 +132,24 @@ impl Contract {
             return Err(Error::Schema(format!(
                 "{name}: request limits require a declared input body and positive values"
             )));
+        }
+        // Both a JSON request and the data part of a multipart request are
+        // parsed into an object. Only reject explicit root exclusions here;
+        // references and composed schemas remain the validator's job.
+        if self.method == Method::POST
+            && let Some(input) = &self.input
+        {
+            let schema = input.document();
+            let allows_object = match schema.get("type") {
+                Some(Value::String(kind)) => kind == "object",
+                Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "object"),
+                _ => schema.as_bool() != Some(false),
+            };
+            if !allows_object {
+                return Err(Error::Schema(format!(
+                    "{name} POST: request data must allow a JSON object. Wrap arrays or scalars in a named field"
+                )));
+            }
         }
         if !matches!(self.method, Method::PATCH | Method::PUT) {
             return Ok(());
