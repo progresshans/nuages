@@ -91,9 +91,9 @@ pub mod prelude {
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,
-        LockMode, Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource,
-        ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess, User,
-        UtcDateTime,
+        LockMode, Middleware, PageLinks, Permission, Policy, QueryParam, ReadScope, RequestInfo,
+        Resource, ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess,
+        User, UtcDateTime,
     };
     pub use crate::{AppModule, Check, HeaderParam};
     #[cfg(feature = "files")]

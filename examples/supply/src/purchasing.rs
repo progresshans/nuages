@@ -1,5 +1,5 @@
 use super::{inventory, manager, managers_only};
-use nuages::{ReadScope, prelude::*};
+use nuages::prelude::*;
 
 pub(super) const ORDERS: &str = "purchasing.items";
 const APPROVE: Action = Action::named("supply.approve");

@@ -1,6 +1,5 @@
 //! The same reusable stock predicate before and after publishing an API.
 use nuages::{
-    ReadScope,
     data::{assert_queries, measure_queries},
     prelude::*,
 };
@@ -35,6 +34,31 @@ impl Policy for Item {
 const STOCK: ResourceHandle<Item> = ResourceHandle::new("stock.items");
 schema!(Labels for Item, fields(id, category), read_only);
 
+#[derive(FromQuery, Debug, PartialEq)]
+#[from_query(Item)]
+struct Entry {
+    #[from_query(column = category)]
+    section: String,
+    #[from_query(display)]
+    units: String,
+    reserve: Option<i64>,
+}
+
+#[derive(FromQuery)]
+#[from_query(Item)]
+struct Hidden {
+    #[from_query(column = price)]
+    _cost: i64,
+}
+
+async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Page<Entry>> {
+    let page = assert_queries(1, items.page_as::<Entry>(number)).await?;
+    let (result, sql) = measure_queries(items.page_as::<Hidden>(number)).await;
+    assert!(matches!(result, Err(Error::Forbidden)));
+    assert_eq!(sql.statements, 0);
+    Ok(page)
+}
+
 fn stocked() -> Filter<Item> {
     Item::UNITS.gt(0)
 }
@@ -59,6 +83,16 @@ async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(S
 async fn report(view: ListView<Item>) -> Result<Response> {
     let mut items = view.objects().filter(stocked());
     let page = view.page()?;
+    let named = visible_page(items.refine(Filter::all()), page).await?;
+    assert_eq!(
+        named.items,
+        [Entry {
+            section: "A".into(),
+            units: "3".into(),
+            reserve: None
+        }]
+    );
+    assert_eq!((named.page, named.has_next), (2, true));
     assert_eq!(
         stock_page(view.objects(), page).await?.items,
         [("A".into(), 3)]
@@ -166,6 +200,17 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
         [("B".into(), 7)]
     );
     let mut items = STOCK.read(&mut tx)?.filter(stocked());
+    let branch = items.refine(c.category.eq("B".into())).desc(|c| c.units);
+    let last = visible_page(branch, 2).await?;
+    assert_eq!(
+        last.items,
+        [Entry {
+            section: "B".into(),
+            units: "4".into(),
+            reserve: None
+        }]
+    );
+    assert_eq!((last.page, last.has_next), (2, false));
     assert_eq!(
         totals_for(items.refine(c.category.eq("B".into()))).await?,
         [("B".into(), (2, Some(11)))]
@@ -303,6 +348,10 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
             Err(Error::Forbidden)
         ));
         let mut labels = tx.resource::<Item>("stock.labels")?;
+        assert!(matches!(
+            labels.page_as::<Entry>(1).await,
+            Err(Error::Forbidden)
+        ));
         assert!(matches!(
             labels.grouped(c.category, metrics).await,
             Err(Error::Forbidden)

@@ -3,7 +3,7 @@ use super::{
     manager,
     purchasing::{ORDERS, Purchase, pending_queue},
 };
-use nuages::{ReadScope, prelude::*};
+use nuages::prelude::*;
 use serde_json::{Value, json};
 
 #[cfg(feature = "report-cache")]

@@ -3,7 +3,9 @@
 use super::{Objects, Policy, ResourceQuery};
 use crate::{
     Result,
-    data::{Filter, HasColumns, Measures, Model, Order, Page, Selection},
+    data::{
+        Filter, FlatProjection, FromQuery, HasColumns, Measures, Model, Order, Page, Selection,
+    },
 };
 use serde_json::Value;
 
@@ -16,7 +18,7 @@ mod sealed {
 /// query, replace membership or open another connection through this API.
 ///
 /// ```no_run
-/// use nuages::{ReadScope, prelude::*};
+/// use nuages::prelude::*;
 /// #[derive(Model)]
 /// #[model(name = "shop.Stock", table = "stock")]
 /// #[schema(fields(id, units))]
@@ -76,6 +78,38 @@ pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
         columns: S,
         number: u32,
     ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
+
+    /// Select named, visible scalar columns and keep the resource page size.
+    /// Use a [`FromQuery`](trait@FromQuery) struct without joined or prefetched relations.
+    /// The ordinary typed projection checks every column before any value
+    /// reaches the result constructor. Use [Self::page] for dynamic masks
+    /// or nested resources.
+    ///
+    /// ```no_run
+    /// use nuages::prelude::*;
+    /// #[derive(Model)]
+    /// #[model(name = "catalog.Item", table = "catalog_item")]
+    /// #[schema(fields(id, name))]
+    /// struct Item { id: Key<Self>, name: String }
+    /// #[derive(FromQuery)]
+    /// #[from_query(Item)]
+    /// struct Card { name: String }
+    /// async fn cards(mut items: impl ReadScope<Item>) -> Result<Page<Card>> {
+    ///     items.page_as::<Card>(1).await
+    /// }
+    /// ```
+    fn page_as<V: FromQuery<M> + FlatProjection<M>>(
+        &mut self,
+        number: u32,
+    ) -> impl Future<Output = Result<Page<V>>> + Send {
+        // Never call FromQuery::__page here. Its raw query path has no
+        // resource projection, namespace or actor-specific field mask.
+        async move {
+            let fields = V::__fields();
+            let page = self.project_page(fields.columns, number).await?;
+            Ok(page.map(fields.build))
+        }
+    }
 
     /// Reduce all matches, including any per-measure filters, in SQL.
     fn aggregate<A: Measures<M>>(

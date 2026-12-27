@@ -2,7 +2,7 @@ mod columns;
 mod first;
 mod measurement;
 
-use nuages::{ReadScope, prelude::*};
+use nuages::prelude::*;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -42,6 +42,13 @@ impl Policy for Item {
 
 schema!(Card for Item, fields(id, title), read_only);
 
+#[derive(FromQuery)]
+#[from_query(Item)]
+struct StockValue {
+    #[from_query(column = stock)]
+    _units: i64,
+}
+
 async fn stock_total(mut items: impl ReadScope<Item>) -> Result<Option<i64>> {
     items.aggregate_with(|i| i.stock.sum()).await
 }
@@ -52,6 +59,11 @@ async fn masked_page(
     mut selection: impl ReadScope<Item>,
     number: u32,
 ) -> Result<Page<serde_json::Value>> {
+    // A fixed Rust result cannot represent row-by-row missing values.
+    assert!(matches!(
+        selection.page_as::<StockValue>(number).await,
+        Err(Error::Invalid(_))
+    ));
     assert_eq!(selection.count().await?, 1);
     assert!(selection.exists().await?);
     assert_eq!(selection.first().await?.unwrap()["title"], "In store");
