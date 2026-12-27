@@ -59,6 +59,9 @@ impl Policy for Seal {
 pub(super) fn attach(desk: Admin<Batch>) -> Admin<Batch> {
     let flags = Resource::<Flag>::new()
         .api(FLAGS)
+        .with_schema(
+            Schema::new().create_inputs(Form::new().field(Input::text("notes").repeated())),
+        )
         .admin(Admin::at("/admin/flags/"));
     let seals = Resource::<Seal>::new()
         .api(SEALS)
@@ -110,7 +113,11 @@ async fn an_unchecked_first_row_does_not_hide_the_checked_second_row() -> Result
     // The browser sends no key at all for an unchecked checkbox.
     c.post_form(
         ADD,
-        &[("title", "Dispatch"), ("inline.flags.1.enabled", "1")],
+        &[
+            ("title", "Dispatch"),
+            ("inline.flags.0.notes", "\r\n\r\n"),
+            ("inline.flags.1.enabled", "1"),
+        ],
     )
     .await?
     .expect_status(303);

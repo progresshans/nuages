@@ -246,6 +246,32 @@ impl Input {
         self.repeated = true;
         self
     }
+    fn textarea_items(&self) -> bool {
+        self.repeated && !self.control.select() && self.control.widget.is_none()
+    }
+
+    fn lines(parts: &[Value]) -> impl Iterator<Item = &str> {
+        parts
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(str::lines)
+            .filter(|s| !s.is_empty())
+    }
+
+    // Empty extra rows and actual binding must agree on the browser's
+    // line endings. A select or custom widget sends discrete values instead.
+    fn blank_control(&self, value: &Value) -> bool {
+        let blank = |s: &str| s.is_empty() || (self.trim && s.trim().is_empty());
+        match value {
+            Value::Array(parts) if self.textarea_items() => {
+                parts.iter().all(Value::is_string) && Self::lines(parts).all(blank)
+            }
+            Value::Array(parts) if self.repeated => {
+                parts.iter().all(|part| part.as_str().is_some_and(blank))
+            }
+            _ => value.as_str().is_some_and(blank),
+        }
+    }
     pub fn required(mut self) -> Self {
         self.required = true;
         self
@@ -517,6 +543,12 @@ impl Form {
             .filter(|i| i.repeated)
             .map(|i| i.field.name)
     }
+    pub(crate) fn blank_control(&self, name: &str, value: &Value) -> Option<bool> {
+        self.fields
+            .iter()
+            .find(|input| input.field.name == name)
+            .map(|input| input.blank_control(value))
+    }
 
     pub(crate) fn templates(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.fields
@@ -570,15 +602,8 @@ impl Form {
                     // Plain repeated HTML controls use one item per line.
                     // Custom widgets and selects submit one value per key.
                     let lines;
-                    let items = if html && !input.control.select() && input.control.widget.is_none()
-                    {
-                        lines = items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .flat_map(str::lines)
-                            .filter(|line| !line.is_empty())
-                            .map(Value::from)
-                            .collect::<Vec<_>>();
+                    let items = if html && input.textarea_items() {
+                        lines = Input::lines(items).map(Value::from).collect::<Vec<_>>();
                         &lines
                     } else {
                         items
