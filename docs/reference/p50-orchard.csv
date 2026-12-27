@@ -1,0 +1,4 @@
+engine,version,kept_ops,current_ops,blocker,applied,reapplied,accounts,before_tickets,after_tickets,before_audits,after_audits,overlap_delivery,resumed_delivery,repeats,restored_tickets,restored_delivery
+sqlite,3.54.0,24,27,sqlite writer,1,0,4,3,7,7,14,0,2,0,3,0
+pg,17.12,24,27,postgres table lock,1,0,4,3,7,7,14,0,2,0,3,0
+mysql,8.4.13,24,27,mysql migration lock,1,0,4,3,7,7,14,0,2,0,3,0
