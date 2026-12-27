@@ -34,7 +34,7 @@ pub mod tasks;
 pub use cache::{Cache, CacheKey};
 pub use db::{Database, LockMode};
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
-pub use forms::{Form, Input, Values};
+pub use forms::{Form, FormRow, FormSet, Input, Values};
 #[cfg(feature = "i18n")]
 pub use i18n::{Locale, Localizer};
 pub use route::{FormView, JsonInput};
@@ -65,6 +65,7 @@ mod web;
 
 pub use app::{App, Application, Project};
 pub use client::{Client, TestResponse, TestUser};
+pub use resource::ChildWrites;
 pub use resource::{
     Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Permission, Policy, Resource,
     ResourceQuery, RowAccess, Saved, Schema, WriteView,
@@ -72,6 +73,7 @@ pub use resource::{
 pub use web::{AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response};
 pub mod prelude {
     pub use crate::AppModule;
+    pub use crate::ChildWrites;
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::OnConflict;
     pub use crate::data::{
@@ -97,8 +99,8 @@ pub mod prelude {
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{
-        Error, FieldError, FieldOptions, Form, FormView, Input, Result, Saved, Schema, Values,
-        WriteView,
+        Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
+        Schema, Values, WriteView,
     };
     #[cfg(feature = "images")]
     pub use crate::{ImageOptions, StagedImage};

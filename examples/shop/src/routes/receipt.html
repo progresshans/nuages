@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% set en = lang == 'en' %}
+{% block title %}{{ 'Receipt' if en else '주문 영수증' }} #{{ page.id }}{% endblock %}
+{% block main %}
+<article class="reader">
+  <header>
+    <h1>{{ 'Receipt' if en else '주문 영수증' }} #{{ page.id }}</h1>
+    <p class="byline">{{ 'Organization' if en else '조직' }} #{{ page.organization_id }}</p>
+  </header>
+  <dl class="attributes">
+    {% for line in page.lines %}
+    <div>
+      <dt>{{ line.name }} ({{ line.code }})</dt>
+      <dd>{{ line.unit_price_minor }} × {{ line.quantity }} = {{ page.currency }} {{ line.subtotal_minor }}</dd>
+    </div>
+    {% endfor %}
+    <div>
+      <dt>{{ 'Order total' if en else '주문 합계' }}</dt>
+      <dd><strong>{{ page.currency }} {{ page.total_minor }}</strong>
+        {% if page.currency != "KRW" %}{{ '(minor units)' if en else '(최소 단위)' }}{% endif %}
+      </dd>
+    </div>
+  </dl>
+</article>
+{% endblock %}

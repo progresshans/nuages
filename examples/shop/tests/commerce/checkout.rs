@@ -5,6 +5,9 @@ use shop_app::{catalog, models::*, orders};
 
 use super::{Fixture, ORIGIN, product};
 
+#[cfg(feature = "html")]
+pub(super) mod browser;
+
 fn png(red: u8) -> Vec<u8> {
     let mut out = Vec::new();
     let pixels = RgbaImage::from_pixel(3, 2, Rgba([red, 11, 7, 255]));
