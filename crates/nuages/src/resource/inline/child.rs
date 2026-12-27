@@ -4,7 +4,8 @@ pub(super) struct Children<M, Site> {
     pub(super) name: &'static str,
     pub(super) via: &'static Field,
     pub(super) resource: Arc<Resource<M, Site>>,
-    pub(super) extra: usize,
+    pub(super) writes: ChildWrites,
+    pub(super) admin_only: bool,
 }
 
 impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
@@ -17,14 +18,20 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         if existing > self.resource.size as usize {
             return Err(Error::Invalid("inline page"));
         }
-        let extra = if allow_add { self.extra } else { 0 };
+        let extra = if allow_add { self.writes.extras() } else { 0 };
         if rows.len() - existing > extra {
             return Err(Error::Forbidden);
         }
-        let slots = existing
-            .checked_add(extra)
-            .ok_or(Error::Invalid("inline page"))?;
-        if rows.last_key_value().is_some_and(|(&i, _)| i >= slots) {
+        let maximum = self.writes.max_rows.unwrap_or(usize::MAX);
+        let slots = (existing + extra).min(maximum);
+        // A rejected foreign id is removed during redisplay. Its missing
+        // position must not invalidate later authorized controls on retry.
+        let limit = if self.admin_only {
+            slots
+        } else {
+            (self.resource.size as usize + extra).min(maximum)
+        };
+        if rows.len() > slots || rows.last_key_value().is_some_and(|(&i, _)| i >= limit) {
             return Err(Error::Invalid("inline index"));
         }
         Ok(slots)
@@ -38,22 +45,25 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
     }
 
     fn controls(&self, actor: &Actor, row: Option<&M>) -> Vec<Value> {
+        if row.is_some_and(|m| !self.writes.update || !m.allows(actor, Action::Edit)) {
+            return vec![];
+        }
         let mut controls = self.resource.form_fields(actor, row);
         let parent = self.resource.input_name(self.via);
         controls.retain(|f| f["name"] != parent);
         controls
     }
 
-    fn can_edit(&self, actor: &Actor, row: &M) -> Result<bool> {
+    fn visible(&self, actor: &Actor, row: &M) -> Result<bool> {
         let fields = Resource::<M, Site>::access(Some(actor), Some(row));
-        Ok(row.allows(actor, Action::Edit)
-            && fields.permits(self.via)
+        Ok(fields.permits(self.via)
             && fields.permits(M::field("id")?)
             && fields.permits(Resource::<M, Site>::revision().ok_or(Error::Internal)?))
     }
 
     fn can_add(&self, actor: &Actor) -> bool {
-        self.resource.can_create(Some(actor))
+        self.writes.create
+            && self.resource.can_create(Some(actor))
             && Resource::<M, Site>::access(Some(actor), None).permits_input(self.via, true)
     }
 
@@ -73,6 +83,12 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
             None => json!(row.and_then(Model::revision)),
         };
         let mut out = json!({"index":index,"fields":self.controls(actor,row),"id":row.map(|m|m.id().object_id().to_string()),"version":version,"values":draft});
+        if self.writes.delete && row.is_some_and(|m| m.allows(actor, Action::Delete)) {
+            out["can_delete"] = true.into();
+            out["deleting"] = draft
+                .is_some_and(|v| v.get("delete").is_some_and(|v| v == "on"))
+                .into();
+        }
         if let Some(issue) = issue.filter(|e| e.row == Some((self.name, index))) {
             out["errors"] = match &issue.error {
                 Error::Validation(_) => response::fields(&issue.error, ctx.ko),
@@ -82,14 +98,14 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         out
     }
 
-    async fn admit(&self, tx: &mut Transaction, ctx: &Context) -> Result<Actor> {
+    async fn admit(&self, tx: &mut Transaction, ctx: &Context, admin: bool) -> Result<Actor> {
         let mut actor = ctx.require_user()?.clone();
         // A child's membership declaration may narrow the role even when
         // the organization key is identical.
         if let Some(org) = &self.resource.organization {
             org.admit(tx, &mut actor, ctx.param("org")?).await?;
         }
-        if !self.resource.admin_allows(Some(&actor)) {
+        if admin && !self.resource.admin_allows(Some(&actor)) {
             return Err(Error::Forbidden);
         }
         Ok(actor)
@@ -102,10 +118,11 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         parent: Option<ObjectId>,
         draft: Option<&Rows>,
         issue: Option<&Issue>,
+        admin: bool,
     ) -> Result<Value> {
         let r = &self.resource;
-        let actor = self.admit(tx, ctx).await?;
-        if !r.manages(Some(&actor)) {
+        let actor = self.admit(tx, ctx, admin).await?;
+        if admin && !r.manages(Some(&actor)) {
             return Err(Error::Forbidden);
         }
         let mut forms = vec![];
@@ -114,7 +131,9 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         let slots = draft.map(|rows| self.slots(rows, allow_add)).transpose()?;
         let mut existing = BTreeMap::new();
         let mut order = vec![];
-        if let Some(parent) = parent {
+        if let Some(parent) = parent
+            && (self.writes.update || self.writes.delete)
+        {
             let db = tx.connection_mut();
             if !r
                 .parent_allowed(db, &actor, self.via, parent, false)
@@ -146,12 +165,20 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 }
                 items
             } else {
-                let page = query.page(db, 1, r.size).await?;
+                let limit = self
+                    .writes
+                    .max_rows
+                    .unwrap_or(usize::MAX)
+                    .min(r.size as usize);
+                let page = query.page(db, 1, limit as u32).await?;
                 more = page.has_next;
                 page.items
             };
             for row in items {
-                if self.can_edit(&actor, &row)? && !self.controls(&actor, Some(&row)).is_empty() {
+                if self.visible(&actor, &row)?
+                    && (self.writes.delete && row.allows(&actor, Action::Delete)
+                        || !self.controls(&actor, Some(&row)).is_empty())
+                {
                     let key = row.id().object_id();
                     order.push(key);
                     existing.insert(key, row);
@@ -160,14 +187,31 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         }
         if let (Some(draft), Some(slots)) = (draft, slots) {
             let mut seen = BTreeSet::new();
+            let mut indexes = draft.keys().copied().collect::<BTreeSet<_>>();
             for index in 0..slots {
+                if indexes.len() == slots {
+                    break;
+                }
+                indexes.insert(index);
+            }
+            for index in indexes {
                 let values = draft.get(&index);
                 let key = values.map(Self::key).transpose()?.flatten();
                 let row = if let Some(key) = key {
                     if !seen.insert(key.object_id()) {
                         return Err(Error::Invalid("duplicate inline row"));
                     }
-                    Some(existing.get(&key.object_id()).ok_or(Error::NotFound)?)
+                    let Some(row) = existing.get(&key.object_id()) else {
+                        // Do not reflect the submitted key, values or any
+                        // inaccessible data. Keep the other rows in place.
+                        if !self.admin_only && issue.is_some() {
+                            forms.push(json!({"index": index, "fields":[], "unavailable":true,
+                                "errors":[{"path":[],"code":Error::NotFound.code()}]}));
+                            continue;
+                        }
+                        return Err(Error::NotFound);
+                    };
+                    Some(row)
                 } else {
                     None
                 };
@@ -178,7 +222,8 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 forms.push(self.form(&actor, ctx, forms.len(), existing.get(&key), None, None));
             }
             if allow_add {
-                for _ in 0..self.extra {
+                let room = self.writes.max_rows.unwrap_or(usize::MAX) - forms.len();
+                for _ in 0..self.writes.extras().min(room) {
                     forms.push(self.form(&actor, ctx, forms.len(), None, None, None));
                 }
             }
@@ -189,10 +234,39 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
             .and_then(|admin| admin.label)
             .unwrap_or(self.name);
         let mut group = json!({"name":self.name,"label":label,"rows":forms});
-        if more {
-            group["more_url"] = r.link(ctx, "admin", "list", None)?.into();
+        if more && (admin || r.pages.is_some()) {
+            let area = if admin { "admin" } else { "page" };
+            group["more_url"] = r.link(ctx, area, "list", None)?.into();
         }
         Ok(group)
+    }
+
+    // Only a browser's unused blank forms are optional. Empty objects
+    // explicitly supplied by a JSON client go through normal create binding.
+    fn blank_extra(&self, actor: &Actor, values: &Fields) -> Result<bool> {
+        let fields = self.controls(actor, None);
+        if values.keys().any(|k| {
+            !fields
+                .iter()
+                .any(|f| f["name"] == *k || f["blank_name"] == *k)
+        }) {
+            return Err(Error::Forbidden);
+        }
+        Ok(values.iter().all(|(name, value)| {
+            if name.ends_with(":blank") {
+                value == "null"
+            } else {
+                value == ""
+                    || value
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().all(|part| part == ""))
+                    || value.as_str().is_some_and(|v| v.trim().is_empty())
+                        && M::FIELDS.iter().any(|f| {
+                            self.resource.input_name(f) == name
+                                && self.resource.rules.options(f).trims()
+                        })
+            }
+        }))
     }
 
     async fn write(
@@ -201,78 +275,125 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         ctx: &Context,
         parent: ObjectId,
         submitted: Rows,
+        admin: bool,
+        retired: &mut Retired,
     ) -> std::result::Result<Transaction, Issue> {
         let r = &self.resource;
         let actor = r.authorize_write(ctx, &mut tx).await?;
-        if !r.manages(Some(&actor)) {
+        if admin && !r.manages(Some(&actor)) {
             return Err(Error::Forbidden.into());
         }
         let parent_field = r.input_name(self.via);
         let mut ordered = vec![];
         let mut seen = BTreeSet::new();
-        self.slots(&submitted, self.can_add(&actor))?;
+        if ctx.form {
+            self.slots(&submitted, self.can_add(&actor))?;
+        }
         for (index, mut values) in submitted {
-            let key = Self::key(&values)?;
+            let at = |error| Issue::at(self.name, index, error);
+            let key = Self::key(&values).map_err(|error| {
+                if ctx.form {
+                    at(error)
+                } else {
+                    at(Error::field("id", "invalid_value"))
+                }
+            })?;
             values.remove("id");
             if values.contains_key(parent_field)
                 || values.contains_key(&format!("{parent_field}:q"))
             {
                 return Err(Error::Forbidden.into());
             }
+            let deleting = if self.admin_only {
+                false
+            } else {
+                match values.remove("delete") {
+                    None => false,
+                    Some(_) if !self.writes.delete || key.is_none() => {
+                        return Err(Error::Forbidden.into());
+                    }
+                    Some(value) if (ctx.form && value == "on") || (!ctx.form && value == true) => {
+                        true
+                    }
+                    Some(_) => return Err(at(Error::field("delete", "invalid_value"))),
+                }
+            };
             if let Some(id) = key {
+                if !deleting
+                    && !self.writes.update
+                    && !(ctx.form && self.writes.delete && values.keys().all(|k| k == "version"))
+                {
+                    return Err(Error::Forbidden.into());
+                }
                 if !seen.insert(id.object_id()) {
-                    return Err(Error::Invalid("duplicate inline row").into());
+                    return Err(at(if ctx.form {
+                        Error::Invalid("duplicate inline row")
+                    } else {
+                        Error::field("id", "duplicate")
+                    }));
                 }
             } else {
-                if values.contains_key("version") {
-                    return Err(Error::Forbidden.into());
-                }
-                // Empty extra rows are not insert commands. First check every
-                // submitted name, even for a field whose value is empty.
-                let fields = self.controls(&actor, None);
-                if values.keys().any(|k| {
-                    !fields
-                        .iter()
-                        .any(|f| f["name"] == *k || f["blank_name"] == *k)
-                }) {
-                    return Err(Error::Forbidden.into());
-                }
-                if values.iter().all(|(name, value)| {
-                    if name.ends_with(":blank") {
-                        value == "null"
+                if !self.can_add(&actor)
+                    || values.contains_key(if ctx.form {
+                        "version"
                     } else {
-                        value == ""
-                            || value
-                                .as_array()
-                                .is_some_and(|parts| parts.iter().all(|part| part == ""))
-                    }
-                }) {
+                        Resource::<M, Site>::revision().ok_or(Error::Internal)?.name
+                    })
+                {
+                    return Err(Error::Forbidden.into());
+                }
+                if ctx.form && self.blank_extra(&actor, &values)? {
                     continue;
                 }
                 values.insert(parent_field.into(), parent.to_string().into());
             }
-            ordered.push((key, index, values));
+            ordered.push((key, index, values, deleting));
         }
-        ordered.sort_by_key(|(key, _, _)| key.map(|id| id.object_id()));
-        for (id, index, values) in ordered {
+        ordered.sort_by_key(|(key, ..)| key.map(|id| id.object_id()));
+        for (id, index, values, deleting) in ordered {
             let mutation = if id.is_some() {
-                Mutation::InlineEdit(&values, self.via, parent)
+                Mutation::Child {
+                    values: &values,
+                    via: self.via,
+                    parent,
+                    writes: self.writes,
+                    delete: deleting,
+                }
             } else {
                 Mutation::Create(&values)
             };
-            let result = r.stage(tx, ctx, id, mutation, true).await;
-            tx = result
-                .map_err(|error| Issue {
-                    error,
-                    row: Some((self.name, index)),
-                })?
-                .0;
+            let (next, changed) = r
+                .stage(tx, ctx, id, mutation, admin)
+                .await
+                .map_err(|error| Issue::at(self.name, index, error))?;
+            if deleting {
+                retired.record(M::TABLE, &changed, true);
+            }
+            tx = next;
         }
         Ok(tx)
     }
 }
 
 impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
+    fn admin_only(&self) -> bool {
+        self.admin_only
+    }
+
+    fn writes(&self) -> ChildWrites {
+        self.writes
+    }
+
+    fn contract(&self) -> crate::spec::Children {
+        crate::spec::Children {
+            name: self.name,
+            parent: self.resource.input_name(self.via),
+            fields: self.resource.description(),
+            hidden: Resource::<M, Site>::access(None, None).hidden,
+            writes: self.writes,
+        }
+    }
+
     fn repeated(&self, repeated: &mut crate::forms::Repeated) {
         for create in [true, false] {
             if let Some(form) = self.resource.rules.inputs(create) {
@@ -293,7 +414,7 @@ impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
             let Some(label) = self.resource.admin.as_ref().and_then(|a| a.label) else {
                 return Ok(None);
             };
-            match self.admit(tx, ctx).await {
+            match self.admit(tx, ctx, true).await {
                 Ok(_) => Ok(Some(
                     json!({"label":label,"url":self.resource.link(ctx,"admin","list",None)?}),
                 )),
@@ -309,9 +430,10 @@ impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
         parent: Option<ObjectId>,
         draft: Option<&'a Rows>,
         issue: Option<&'a Issue>,
+        admin: bool,
     ) -> FormFuture<'a, Result<Value>> {
         Box::pin(async move {
-            match self.read(tx, ctx, parent, draft, issue).await {
+            match self.read(tx, ctx, parent, draft, issue, admin).await {
                 Err(Error::Forbidden | Error::NotFound) if draft.is_none() => Ok(Value::Null),
                 other => other,
             }
@@ -323,7 +445,9 @@ impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
         ctx: &'a Context,
         parent: ObjectId,
         submitted: Rows,
+        admin: bool,
+        retired: &'a mut Retired,
     ) -> FormFuture<'a, std::result::Result<Transaction, Issue>> {
-        Box::pin(self.write(tx, ctx, parent, submitted))
+        Box::pin(self.write(tx, ctx, parent, submitted, admin, retired))
     }
 }

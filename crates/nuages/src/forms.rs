@@ -1,7 +1,9 @@
 //! Standalone inputs and fields selected from a model share scalar
 //! conversion and field errors. Selecting a field grants no storage access.
 mod control;
+mod formset;
 pub(crate) use control::Control;
+pub use formset::{FormRow, FormSet};
 use std::{collections::BTreeSet, sync::Arc};
 
 use crate::{
@@ -14,31 +16,35 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-/// Decode arrays only for declared keys. Inline names also include a group
-/// and a row slot, which the inline binder separately validates.
+/// Decode arrays only for explicitly declared fields. Keep standalone row
+/// names distinct from model-backed inline controls.
 #[derive(Clone, Default)]
-pub(crate) struct Repeated(Vec<(&'static str, &'static str)>);
+pub(crate) struct Repeated {
+    plain: Vec<&'static str>,
+    inlines: Vec<(&'static str, &'static str)>,
+    formsets: Vec<(&'static str, &'static str)>,
+}
 impl Repeated {
     pub fn include(&mut self, group: &'static str, form: &Form) {
-        self.0
-            .extend(form.repeated_names().map(|name| (group, name)));
+        if group.is_empty() {
+            self.plain.extend(form.repeated_names());
+            for set in &form.formsets {
+                self.formsets
+                    .extend(set.row.repeated_names().map(|field| (set.name, field)));
+            }
+        } else {
+            self.inlines
+                .extend(form.repeated_names().map(|field| (group, field)));
+        }
     }
     pub fn contains(&self, key: &str) -> bool {
-        let (group, name) = match key.strip_prefix("inline.") {
-            Some(path) => {
-                let Some((group, rest)) = path.split_once('.') else {
-                    return false;
-                };
-                let Some((_, name)) = rest.split_once('.') else {
-                    return false;
-                };
-                (group, name)
-            }
-            None => ("", key),
-        };
-        self.0
-            .iter()
-            .any(|&(candidate, field)| candidate == group && field == name)
+        self.plain.contains(&key)
+            || formset::parts(key)
+                .is_some_and(|(group, _, name)| self.formsets.contains(&(group, name)))
+            || key
+                .strip_prefix("inline.")
+                .and_then(formset::parts)
+                .is_some_and(|(group, _, name)| self.inlines.contains(&(group, name)))
     }
 }
 
@@ -48,6 +54,11 @@ impl Repeated {
 pub struct Values(pub(crate) Fields);
 
 impl Values {
+    /// Consume the cleaned inputs, including arrays of form rows. JSON
+    /// field names and scalar representations apply to both transports.
+    pub fn into_typed<T: serde::de::DeserializeOwned>(self) -> Result<T> {
+        input::typed(self.0, None)
+    }
     /// Distinguish omission (None) from an explicit null (Some(Value::Null)).
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.0.get(name)
@@ -100,6 +111,7 @@ pub struct Input {
     non_blank: bool,
     pattern: Option<Arc<Pattern>>,
     json_u32: bool,
+    positive_i64: bool,
     non_negative: bool,
     confirm: Option<&'static str>,
 }
@@ -135,6 +147,7 @@ impl Input {
             non_blank: false,
             pattern: None,
             json_u32: false,
+            positive_i64: false,
             non_negative: false,
             confirm: None,
         }
@@ -169,6 +182,13 @@ impl Input {
     }
     pub fn integer(name: &'static str) -> Self {
         Self::new(name, Kind::Integer)
+    }
+    /// Canonical positive decimal string up to i64::MAX, including the
+    /// same JSON Schema bounds as a model key. Does not resolve a record.
+    pub fn positive_i64(name: &'static str) -> Self {
+        let mut input = Self::integer(name).min(1);
+        input.positive_i64 = true;
+        input
     }
     pub fn boolean(name: &'static str) -> Self {
         Self::new(name, Kind::Bool)
@@ -332,6 +352,7 @@ impl Input {
             || (f.min.is_some() && f.kind != Kind::Integer)
             || (self.json_u32
                 && (f.kind != Kind::Integer || f.min.is_some_and(|n| n > i64::from(u32::MAX))))
+            || (self.positive_i64 && (self.json_u32 || f.min != Some(1)))
             || (self.non_negative && !matches!(f.kind, Kind::Decimal { .. }))
             || ((self.trim
                 || self.non_blank
@@ -427,6 +448,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 #[derive(Default, Clone)]
 pub struct Form {
     pub(crate) fields: Vec<Input>,
+    formsets: Vec<FormSet>,
     checks: Vec<fn(&Values) -> Result<()>>,
 }
 
@@ -438,13 +460,28 @@ impl Form {
         self.fields.push(input);
         self
     }
-    /// Runs after all scalar conversions and confirmation comparisons.
+    /// Add an input-only array of independent rows. Use a standalone form
+    /// for HTML or JSON. A formset never saves records on its own.
+    pub fn formset(mut self, set: FormSet) -> Self {
+        self.formsets.push(set);
+        self
+    }
+    /// Runs after all scalar conversions, row checks and confirmation comparisons.
     pub fn validate_with(mut self, check: fn(&Values) -> Result<()>) -> Self {
         self.checks.push(check);
         self
     }
 
     pub(crate) fn validate(&self, existing: &[(&str, Kind)]) -> Result<()> {
+        if !self.formsets.is_empty() {
+            return Err(Error::Schema(
+                "formsets require a top-level standalone form".into(),
+            ));
+        }
+        self.validate_fields(existing)
+    }
+
+    fn validate_fields(&self, existing: &[(&str, Kind)]) -> Result<()> {
         let mut names = existing
             .iter()
             .map(|(name, _)| *name)
@@ -482,7 +519,10 @@ impl Form {
     }
 
     pub(crate) fn templates(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.fields.iter().filter_map(|i| i.control.widget)
+        self.fields
+            .iter()
+            .chain(self.formsets.iter().flat_map(|s| &s.row.fields))
+            .filter_map(|i| i.control.widget)
     }
 
     pub(crate) fn has_required_inputs(&self) -> bool {
@@ -598,27 +638,41 @@ impl Form {
         html: bool,
         actor: Option<&Actor>,
     ) -> Result<Values> {
-        if let Some(name) = fields.keys().find(|n| !self.accepts(n)) {
+        if let Some(name) = fields
+            .keys()
+            .find(|n| !self.accepts(n) && !self.accepts_row(n, html))
+        {
             return Err(Error::field(name, "unknown_field"));
         }
         let mut errors = vec![];
         let mut values = Values::default();
         self.collect(fields, html, actor, &mut values, &mut errors);
+        for set in &self.formsets {
+            set.collect(fields, html, actor, &mut values, &mut errors)?;
+        }
         if !errors.is_empty() {
             return Err(Error::Validation(errors));
         }
-        self.finish(values)
+        self.finish(values).map_err(|error| {
+            if html {
+                self.row_positions(fields, error)
+            } else {
+                error
+            }
+        })
     }
     /// Validate a complete JSON object, including duplicate key detection.
     pub fn json(&self, bytes: &[u8]) -> Result<Values> {
-        self.validate(&[])?;
+        self.validate_standalone()?;
         self.bind(&input::json(bytes)?, false, None)
     }
     /// Validate URL-encoded data after transport controls have been removed.
     pub fn encoded(&self, bytes: &[u8]) -> Result<Values> {
-        self.validate(&[])?;
+        self.validate_standalone()?;
+        let mut repeated = Repeated::default();
+        repeated.include("", self);
         self.bind(
-            &input::encoded_with(bytes, |name| self.repeated_names().any(|key| key == name))?,
+            &input::encoded_with(bytes, |name| repeated.contains(name))?,
             true,
             None,
         )
@@ -651,7 +705,14 @@ impl Form {
     pub(crate) fn properties(&self, properties: &mut Fields, required: &mut Vec<&'static str>) {
         for i in &self.fields {
             let f = &i.field;
-            let mut schema = if i.json_u32 {
+            let mut schema = if i.positive_i64 {
+                let mut schema = spec::scalar_type(Kind::Key, false);
+                schema["title"] = f.label.into();
+                if f.nullable {
+                    schema["type"] = json!(["string", "null"]);
+                }
+                schema
+            } else if i.json_u32 {
                 let mut schema = json!({"type":"integer", "format":"uint32", "title":f.label,
                     "x-integer-token":true,
                     "minimum":f.min.unwrap_or(0).max(0), "maximum":u32::MAX});
@@ -724,10 +785,13 @@ impl Form {
         }
     }
     pub fn schema(&self) -> Result<Value> {
-        self.validate(&[])?;
+        self.validate_standalone()?;
         let mut fields = Fields::new();
         let mut required = Vec::new();
         self.properties(&mut fields, &mut required);
+        for set in &self.formsets {
+            set.describe(&mut fields, &mut required)?;
+        }
         let mut schema = json!({"type":"object","properties":fields,"additionalProperties":false});
         if !required.is_empty() {
             schema["required"] = required.into();
