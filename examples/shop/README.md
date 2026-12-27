@@ -111,6 +111,14 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 
 [그룹 집계](../../docs/MODELS.md#조건부-집계와-상위-그룹) 한 번으로 승인된 주문만 통화와 구매자별로 합산한다. 주문 항목 수나 같은 금액의 다른 주문 때문에 합계가 바뀌지 않도록 주문 자체를 각각 한 번씩 센다. 통화 오름차순, 통화 안에서는 합계 내림차순이고 동점이면 구매자 ID가 작은 쪽이 먼저다. 공동 10위도 DB에서 10명까지만 선택한다. [여러 통화와 조직을 함께 쓰는 검사](tests/commerce/approval/top_buyers.rs)는 11명씩 비교하고 대기 중인 주문과 다른 조직 주문이 제외되는지 확인한다.
 
+### 브라우저 주문과 다시 보내기
+
+`cargo run --features html -- run`으로 실행하고 구매자로 로그인해 `/organizations/{org}/orders/new/`를 연다. 요청 번호는 새 주문마다 다르게 정한다. 상품 ID와 수량을 한 행에 입력한다. 예를 들어 첫 줄과 셋째 줄에 같은 상품을 2개와 1개로 넣고 가운데 줄을 비우면 수량 3개로 주문한다. 수량만 빠뜨리거나 합계가 정수 범위를 넘으면 해당 줄을 고쳐 다시 보낼 수 있다. 처음 보여 주는 세 줄은 제출 가능한 항목 수의 상한이 아니다.
+
+성공하면 구매자 전용 영수증 `/organizations/{org}/orders/{id}/`로 이동한다. 같은 번호와 같은 품목·수량을 JSON으로 다시 보내도 원래 영수증을 받는다. 상품 순서는 관계없다. 다른 주문 내용이나 첨부 파일로 번호를 재사용하면 409다. [재고·영수증·감사 검사](tests/commerce/checkout/browser.rs)
+
+### 승인 화면
+
 화면도 사용하려면 주문을 만든 뒤 `examples/shop`에서 서버를 `cargo run --features html -- run`으로 다시 실행한다. 브라우저에서 `/auth/signup/`으로 구매자와 다른 개발 계정 `reviewer`를 만들고 별도 터미널에서 `cargo run --features html -- seed-approver reviewer`를 실행한다. 이 로컬 명령은 `demo` 조직의 새 회원만 추가한다. 기존 회원의 권한을 바꾸거나 자격을 되살리지 않는다. `/auth/login/`에서 로그인한 뒤 출력된 `organization_id`를 넣어 `/organizations/{org}/approvals/`를 연다.
 
 [화면과 API](src/routes/approvals.rs)는 같은 제출 검증과 승인 명령을 쓴다. `approval_version`은 조직·주문·통화·합계·승인 상태를 비교하는 값이다. 쓰기 시 현재 회원과 주문을 잠가 권한과 값을 다시 확인한다. 자격을 회수하면 404, 조회자나 본인 주문의 승인은 403, 이전 화면이나 중복 승인은 409다. 응답이 유실되면 승인 상태를 다시 조회한다. 주문 생성 감사는 1회차이고 승인 감사는 2회차다. 조직과 담당자가 기록되고 알림 대기까지 함께 커밋된다.
@@ -141,7 +149,7 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 
 ## 주문 입력과 OpenAPI
 
-Shop은 `nuages/dto` 기능을 켜고 [경로 등록](src/routes.rs)에서 요청은 `dto::request::<PlaceOrder>`, 응답은 `dto::response::<Receipt>`로 선언한다. 같은 주문 형식을 JSON 본문과 첨부 요청의 `data` 부분에 사용한다. [주문 명령](src/orders.rs)과 [지출 보고서](src/spending.rs)의 `Key<Product>`, `Vec<Key<Purchase>>`가 ID의 전송 형식을 제공한다. 주문 수량은 저장 범위와 같은 `dto::PositiveI64`, 음수가 될 수 없는 금액은 `dto::NonNegativeInteger`로 문자열 형식을 설명한다. 양수인 순위와 건수에는 `dto::PositiveInteger`를 사용한다.
+[주문 경로](src/routes/checkout.rs)는 `FormSet`으로 상품과 수량을 검사하고 `PlaceOrder`로 변환한다. 응답은 `dto::response::<Receipt>`로 선언한다. 일반 JSON과 첨부 요청의 `data` 부분, 브라우저에서 모두 같은 주문 규칙을 사용한다. [주문 명령](src/orders.rs)과 [지출 보고서](src/spending.rs)의 `Key<Product>`, `Vec<Key<Purchase>>`가 ID의 전송 형식을 제공한다. 주문 수량은 저장 범위와 같은 `dto::PositiveI64`, 음수가 될 수 없는 금액은 `dto::NonNegativeInteger`로 문자열 형식을 설명한다. 양수인 순위와 건수에는 `dto::PositiveInteger`를 사용한다.
 
 수량이 두 번째 항목에서 잘못되면 두 요청 형식 모두 422와 `["lines", "1", "quantity"]` 경로를 돌려준다. 주문 명령을 직접 호출해도 `Line::QUANTITY.parse_integer`가 저장 모델의 정수 범위와 최솟값을 적용한다. 같은 상품의 합산, 재고와 통화, 주문 재전송은 Shop이 검사한다. [주문 입력과 영수증 검사](tests/commerce/checkout.rs)
 
