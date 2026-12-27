@@ -1,0 +1,7 @@
+engine,strategy,n,p50_ms,p95_ms,p99_ms
+pg,lease-per-id,480,0.938083,0.986959,1.040917
+pg,hold-one-lease,480,0.578021,0.617125,0.6355
+pg,in-one-query,480,0.243313,0.268167,0.279667
+mysql,lease-per-id,480,0.911291,0.983125,1.01425
+mysql,hold-one-lease,480,0.575959,0.612875,0.630291
+mysql,in-one-query,480,0.247417,0.267209,0.296125

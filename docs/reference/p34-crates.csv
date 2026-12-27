@@ -1,0 +1,31 @@
+crate,stable,nuages_lock,license,released,msrv,repo,archived,default_commit,commit_date,default_branch_commits_90d,extra_packages
+sqlx,0.9.1,0.9.1,MIT OR Apache-2.0,2026-11-18,1.94.0,https://github.com/launchbadge/sqlx,False,b509740f5f65c31547f9565ffbb69809926abdda,2026-12-20,46,
+sea-schema,0.18.1,,MIT OR Apache-2.0,2026-07-01,1.85.0,https://github.com/SeaQL/sea-schema,False,8c30cb50c3c3b4a7ea5bd4d3b78e2d9fd8ada419,2026-12-27,2,12
+sqlparser,0.64.0,,Apache-2.0,2026-11-09,,https://github.com/apache/datafusion-sqlparser-rs,False,0238f5fe6215e80e00afca51994b565d2d805f0c,2026-12-21,276,1
+sea-query,1.0.2,,MIT OR Apache-2.0,2026-08-12,1.88.0,https://github.com/SeaQL/sea-query,False,26407865240906917b8a5e553ad5e7516343a535,2026-12-27,34,8
+sea-orm,2.0.4,,MIT OR Apache-2.0,2026-09-27,1.94.0,https://github.com/SeaQL/sea-orm,False,84f933dc2e5fd191f0553b19d4f341d295783799,2026-12-15,36,24
+diesel,2.4.1,,MIT OR Apache-2.0,2026-12-04,1.88.0,https://github.com/diesel-rs/diesel,False,7418251144f204db416ca29eb76fcd0bdf121d6f,2026-12-23,575,15
+refinery,0.10.0,,MIT,2026-10-02,1.92,https://github.com/rust-db/refinery,False,d0e34a38be44b4bba617116e95f33efb98309588,2026-12-08,14,11
+sea-orm-migration,2.0.4,,MIT OR Apache-2.0,2026-09-27,1.85.0,https://github.com/SeaQL/sea-orm,False,84f933dc2e5fd191f0553b19d4f341d295783799,2026-12-15,36,
+garde,0.23.0,,MIT OR Apache-2.0,2026-05-23,1.87,https://github.com/jprochazk/garde,False,c67cda4573fee55865811eefc7fb7f22a692336c,2026-05-29,0,7
+validator,0.21.0,,MIT,2026-07-27,1.88,https://github.com/Keats/validator,False,68f2e33d236f579ae7bf42c82cf2ca7986f176f6,2026-07-27,0,9
+schemars,1.2.3,1.2.3,MIT,2026-10-12,1.74,https://github.com/GREsau/schemars,False,4791bb7352555d339e45658ca09c092ed9fa1f5d,2026-10-12,5,0
+jsonschema,0.67.0,0.67.0,MIT,2026-12-20,1.85.0,https://github.com/Stranger6667/jsonschema,False,6e83ba8f4a98b90d5e1c2a5c2d3a5666476fc363,2026-12-27,925,0
+serde_path_to_error,0.1.20,0.1.20,MIT OR Apache-2.0,2025-09-15,1.61,https://github.com/dtolnay/path-to-error,False,7aad3f59acd6d239615ee8b315e0c666915a13bf,2026-06-24,0,0
+utoipa,6.0.0,,MIT OR Apache-2.0,2026-09-22,1.88,https://github.com/juhaku/utoipa,False,f63684b21ead09391cdb7df2ff6fce61ba60a9c5,2026-12-25,18,2
+aide,0.15.1,,MIT OR Apache-2.0,2025-08-19,,https://github.com/tamasfe/aide,False,217138cd866f6197f4b27d1e7234c80386fc07d5,2026-11-15,1,
+proptest,1.12.0,,MIT OR Apache-2.0,2026-10-10,1.88,https://github.com/proptest-rs/proptest,False,70cf37d46b7d83393b6ed94c611f8c52209f585d,2026-10-10,10,4
+trybuild,1.0.128,,MIT OR Apache-2.0,2026-12-16,1.88,https://github.com/dtolnay/trybuild,False,c224867ff60ef8006f00749d938fffc6e95a437f,2026-12-16,27,7
+insta,1.49.0,,Apache-2.0,2026-10-03,1.66.0,https://github.com/mitsuhiko/insta,False,3b8de08af2eb873050055e19fe204c553e852e92,2026-12-24,30,3
+annotate-snippets,0.12.18,,MIT OR Apache-2.0,2026-11-11,1.88.0,https://github.com/rust-lang/annotate-snippets-rs,False,2d04ec8dea280c92ed609b2ed8218a493f26185a,2026-12-09,74,3
+miette,7.6.0,,Apache-2.0,2025-04-27,1.70.0,https://github.com/zkat/miette,False,e853bbf9bc78bbe0b225995de54a3108d77dcaf8,2026-06-25,0,
+clap,4.6.10,,MIT OR Apache-2.0,2026-11-24,1.85,https://github.com/clap-rs/clap,False,275db34ea9ac56b0f07bba784ab77a535bb492cc,2026-12-01,47,12
+rust_decimal,1.43.0,,MIT,2026-09-02,1.67.1,https://github.com/paupino/rust-decimal,False,e50f9eada3f43994a829b44b6ab81aa2db5c2f57,2026-12-13,102,
+bigdecimal,0.4.11,,MIT/Apache-2.0,2026-09-28,,https://github.com/akubera/bigdecimal-rs,False,f0a1f920f222d9776584b26659a3c9326dd1aca1,2026-09-28,7,
+jiff,1.1.1,1.1.1,Unlicense OR MIT,2026-12-09,1.85,https://github.com/BurntSushi/jiff,False,3655c2fe0a546984b8b6e64bc77db44e7ad25eaf,2026-12-24,162,
+minijinja,3.1.0,2.24.0,Apache-2.0,2026-11-07,1.70,https://github.com/mitsuhiko/minijinja,False,f42734b6e4458aa3bfc8c7b8a05ea4eb84f474db,2026-12-12,171,
+tower-http,0.7.1,0.6.11,MIT,2026-08-31,1.65,https://github.com/tower-rs/tower-http,False,a24deaeb5ca0de19012adff611f0221dae839ff4,2026-12-27,10,
+axum,0.8.9,0.8.9,MIT,2026-04-14,1.80,https://github.com/tokio-rs/axum,False,de3d9b5265bcf389a9e3a2763fec1b3768c56bc1,2026-12-26,65,
+object_store,0.14.3,0.14.3,MIT/Apache-2.0,2026-12-13,1.95,https://github.com/apache/arrow-rs-object-store,False,50e87218b7f1d7bcc20efe1bfc403c36b9999298,2026-12-20,36,
+sqlx-cli,0.9.1,,MIT OR Apache-2.0,2026-11-18,1.94.0,https://github.com/launchbadge/sqlx,False,b509740f5f65c31547f9565ffbb69809926abdda,2026-12-20,46,
+tokio-postgres,0.7.19,,MIT OR Apache-2.0,2026-12-03,1.85,https://github.com/rust-postgres/rust-postgres,False,fba8a4ba40e3bda6cdee5b821c7ebc4e4e5e5d33,2026-12-05,15,
