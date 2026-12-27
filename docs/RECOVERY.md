@@ -171,6 +171,8 @@
 
 ## P34 Agenda 후보 전환과 복원
 
+이 훈련은 자체 생성한 폐기용 DB만 연다. SQLite 3.54.0에서 종료된 WAL 데이터베이스에 보조 파일이 없을 때 `mode=ro` 연결 후 첫 조회가 실패하는 경우를 확인했다. [훈련용 읽기 연결](../db)은 `mode=rw`로 기존 파일을 열어 필요한 [WAL 보조 파일](https://sqlite.org/wal.html#read_only_databases)을 만들 수 있게 하고 `PRAGMA query_only=ON`으로 SQL 변경을 차단한다. 원본이 없으면 새로 만들지 않는다. 진행 중인 WAL의 커밋을 무시할 수 있는 `immutable` 옵션은 이 백업에 쓰지 않는다. 실제 서비스의 백업 권한이나 운영 설정을 변경하지 않는다.
+
 [`dev/upgrade candidate`](../dev/upgrade)는 [P30 기준점](https://github.com/progresshans/nuages/tree/19083c44a6290680306fd7344eac25dc1f847110)과 검토할 커밋에서 준비한 **서로 다른 Agenda 실행 파일 두 개**를 사용한다. 두 버전 모두 기본 기능에 `--features smtp`를 추가한다. 서버 DB까지 확인할 때는 `--features smtp,postgres,mysql`로 한 번씩만 빌드해 재사용한다. 이전 버전과 후보의 가입 프로필 기능 선택도 일치시킨다. 실행 파일을 준비하는 방법은 [두 버전 빌드 예시](#실행-방법)를 참고하되 해당 예시의 P17·P18 커밋을 이번 기준점과 후보로 바꾼다.
 
 저장소 루트에서 두 경로를 실제 실행 파일로 지정한다. SQLite만 쓰면 Docker나 별도 메일 서버가 필요 없다.
