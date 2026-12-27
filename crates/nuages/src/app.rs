@@ -24,7 +24,48 @@ use axum::{
 };
 use serde_json::Value;
 
+/// Only the source basename and line belong in developer diagnostics.
+/// Built-in routes have no application registration site.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Registration {
+    file: &'static str,
+    line: u32,
+}
+
+impl Registration {
+    #[track_caller]
+    fn caller() -> Self {
+        let location = std::panic::Location::caller();
+        Self {
+            file: location
+                .file()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("source"),
+            line: location.line(),
+        }
+    }
+
+    pub(crate) fn explain(self, error: Error, kind: &str, name: &str) -> Error {
+        match error {
+            Error::Schema(reason) => Error::Schema(format!("{reason} ({kind} {name} at {self})")),
+            other => other,
+        }
+    }
+}
+
+impl std::fmt::Display for Registration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.line == 0 {
+            f.write_str("Nuages")
+        } else {
+            write!(f, "{}:{}", self.file, self.line)
+        }
+    }
+}
+
 struct ModelPlan {
+    origin: Registration,
     rust_type: TypeId,
     rust_name: &'static str,
     projectable: &'static [&'static str],
@@ -59,6 +100,8 @@ pub(crate) struct ModelAccess {
 pub(crate) struct Registry {
     pub profile: web::Profile,
     pub extensions: crate::commands::Extensions,
+    pub origin: Registration,
+    pub resource_origins: BTreeMap<&'static str, Registration>,
     models: BTreeMap<&'static str, ModelPlan>,
     memberships: Vec<MembershipPlan>,
     middleware: Vec<web::Middleware>,
@@ -71,6 +114,7 @@ pub(crate) struct Registry {
     pub endpoints: Vec<Endpoint>,
     pub home: Option<String>,
     pub requires_accounts: bool,
+    account_model: Option<(&'static str, Registration)>,
     pub jobs: bool,
     pub tasks: crate::tasks::Registry,
     #[cfg(feature = "files")]
@@ -117,13 +161,18 @@ impl Registry {
     pub(crate) fn model<M: Model>(&mut self) -> Result<()> {
         if let Some(old) = self.models.get(M::NAME) {
             if old.rust_type != TypeId::of::<M>() {
-                return Err(Error::Schema(format!("duplicate model {}", M::NAME)));
+                return Err(Error::Schema(format!(
+                    "duplicate model {} first registered at {}",
+                    M::NAME,
+                    old.origin
+                )));
             }
             return Ok(());
         }
         self.models.insert(
             M::NAME,
             ModelPlan {
+                origin: self.origin,
                 rust_type: TypeId::of::<M>(),
                 rust_name: M::RUST_NAME,
                 projectable: M::COLUMNS,
@@ -249,12 +298,35 @@ impl App {
         self
     }
 
-    /// Register a standalone form and its optional JSON endpoint.
-    pub fn form(mut self, view: crate::FormView) -> Self {
-        if let Err(err) = view.bind(&mut self.registry) {
-            self.failure = Some(err);
+    #[track_caller]
+    fn register(
+        mut self,
+        kind: &str,
+        name: &str,
+        bind: impl FnOnce(&mut Registry) -> Result<()>,
+    ) -> Self {
+        let origin = Registration::caller();
+        let start = self.registry.endpoints.len();
+        self.registry.origin = origin;
+        let result = bind(&mut self.registry);
+        self.registry.origin = Registration::default();
+        match result {
+            Ok(()) => {
+                // An app mount may create multiple routes, including inline
+                // children. Keep the site with the endpoint through api_only.
+                for endpoint in &mut self.registry.endpoints[start..] {
+                    endpoint.origin = origin;
+                }
+            }
+            Err(err) => self.failure = Some(origin.explain(err, kind, name)),
         }
         self
+    }
+
+    /// Register a standalone form and its optional JSON endpoint.
+    #[track_caller]
+    pub fn form(self, view: crate::FormView) -> Self {
+        self.register("form", view.name, |registry| view.bind(registry))
     }
     /// Apply a guard to all routes in registration order, independent of
     /// when the routes were added. Completed responses unwind in reverse.
@@ -285,20 +357,21 @@ impl App {
         self
     }
 
-    pub fn route(mut self, route: crate::Route) -> Self {
-        if let Err(e) = route.bind(&mut self.registry, std::convert::identity) {
-            self.failure = Some(e)
-        }
-        self
+    #[track_caller]
+    pub fn route(self, route: crate::Route) -> Self {
+        let name = route.name.clone();
+        self.register("route", &name, |registry| {
+            route.bind(registry, std::convert::identity)
+        })
     }
     /// Register optional GET and HEAD probes under a static path prefix.
     /// Liveness never uses the database. Readiness includes pool acquisition
     /// and a small database query, bounded by the configured timeout.
-    pub fn health_checks(mut self, base: &str, timeout: Duration) -> Self {
-        if let Err(e) = crate::operations::register(&mut self.registry, base, timeout) {
-            self.failure = Some(e);
-        }
-        self
+    #[track_caller]
+    pub fn health_checks(self, base: &str, timeout: Duration) -> Self {
+        self.register("health checks", base, |registry| {
+            crate::operations::register(registry, base, timeout)
+        })
     }
     pub fn api_only(mut self) -> Self {
         self.api_only = true;
@@ -361,19 +434,26 @@ impl App {
         self.assets.push((namespace.into(), name.into(), bytes));
         self
     }
-    pub fn model<M: Model>(mut self) -> Self {
-        if let Err(e) = self.registry.model::<M>() {
-            self.failure = Some(e)
-        } else if let Some(model) = self.registry.models.get_mut(M::NAME) {
-            model.explicit_model = true;
-        }
-        self
+    #[track_caller]
+    pub fn model<M: Model>(self) -> Self {
+        self.register("model", M::NAME, |registry| {
+            registry.model::<M>()?;
+            if let Some(model) = registry.models.get_mut(M::NAME) {
+                model.explicit_model = true;
+            }
+            Ok(())
+        })
     }
-    pub fn mount<M: Policy<Site>, Site: 'static>(mut self, resource: Resource<M, Site>) -> Self {
-        if let Err(e) = resource.install(&mut self.registry) {
-            self.failure = Some(e)
-        }
-        self
+    #[track_caller]
+    pub fn mount<M: Policy<Site>, Site: 'static>(self, resource: Resource<M, Site>) -> Self {
+        self.register("model", M::NAME, |registry| {
+            let previous = registry.requires_accounts;
+            resource.install(registry)?;
+            if !previous && registry.requires_accounts {
+                registry.account_model = Some((M::NAME, registry.origin));
+            }
+            Ok(())
+        })
     }
     pub(crate) fn listener_origin(mut self, addr: SocketAddr) -> Self {
         self.origin.get_or_insert_with(|| format!("http://{addr}"));
@@ -437,19 +517,30 @@ impl App {
             reg.endpoints.retain(|e| e.format != Format::Html);
             reg.home = None;
         }
-        if !reg.commands && reg.endpoints.iter().any(|ep| ep.webhook().is_some()) {
-            return Err(Error::Schema(
-                "enable App::commands to receive webhooks".into(),
+        if !reg.commands
+            && let Some(ep) = reg.endpoints.iter().find(|ep| ep.webhook().is_some())
+        {
+            return Err(ep.origin.explain(
+                Error::Schema("enable App::commands to receive webhooks".into()),
+                "route",
+                &ep.name,
             ));
         }
-        if self.accounts.is_none()
-            && (reg.requires_accounts
-                || reg
-                    .endpoints
-                    .iter()
-                    .any(|ep| ep.service().is_some_and(|s| !s.public)))
-        {
-            return Err(Error::Schema("this resource requires accounts".into()));
+        if self.accounts.is_none() {
+            let missing = || Error::Schema("this resource requires accounts".into());
+            if let Some((model, origin)) = reg.account_model {
+                return Err(origin.explain(missing(), "model", model));
+            }
+            if let Some(ep) = reg
+                .endpoints
+                .iter()
+                .find(|ep| ep.service().is_some_and(|s| !s.public))
+            {
+                return Err(ep.origin.explain(missing(), "route", &ep.name));
+            }
+            if reg.requires_accounts {
+                return Err(missing());
+            }
         }
         if let Some(base) = admin_homes.get(&None)
             && !reg.staff_models.is_empty()
