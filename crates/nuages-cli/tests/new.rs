@@ -266,6 +266,7 @@ fn forwards_arguments_verbatim_and_preserves_exit_status() {
     );
     // Only the project's binary knows the list of application commands.
     for (args, forwarded) in [
+        (&["run", "--no-workers"][..], "<run>\n<--no-workers>\n"),
         (
             &["check", "--deploy", "--database", "--format", "json"][..],
             "<check>\n<--deploy>\n<--database>\n<--format>\n<json>\n",
@@ -341,6 +342,7 @@ fn offline_help_selects_the_requested_operation_and_never_dispatches_user_data()
         text
     };
 
+    assert!(offline(&["run", "--help"]).contains("--no-workers"));
     let make = offline(&["migrations", "make", "--help"]);
     assert_eq!(make, offline(&["help", "migrations", "make"]));
     for flag in ["--dry-run", "--fill", "--rename", "--data"] {
