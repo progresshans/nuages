@@ -92,12 +92,15 @@ impl Flow<'_> {
         Ok(())
     }
 
-    pub(crate) async fn signup(
+    pub(crate) async fn signup_for(
         &self,
         ticket: &str,
         username: Option<&str>,
+        ctx: &crate::Context,
+        fields: &crate::input::Fields,
     ) -> Result<(Session, String)> {
         self.registration_open()?;
+        let profile = self.auth.prepare_profile(Some((ctx, fields)))?;
         let username = (self.auth.config.identifier)(username.unwrap_or(&suggestion(ticket)));
         if !accounts::valid_name(&username)
             || (self.auth.config.email_login() && username.contains('@'))
@@ -164,7 +167,7 @@ impl Flow<'_> {
         let key = access.issue_on(&mut tx, id, version).await?;
         access.mark_recent(&mut tx, id, version).await?;
         let issued = accounts::audit(&mut tx, Some(id), None, None, "recovery_key.issued").await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        crate::auth::profile::finish(tx, session.actor().ok_or(Error::Internal)?, profile).await?;
         if let Some(event) = bound {
             event.committed();
         }
