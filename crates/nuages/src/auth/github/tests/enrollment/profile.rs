@@ -52,7 +52,12 @@ async fn fixture(root: &Path, server: &Mock, html: bool) -> Result<Application> 
     let app = App::new("Festival")
         .origin(ORIGIN)
         .accounts(accounts)
-        .mount(Resource::<Badge>::new().name(RESOURCE).api(BADGES));
+        .mount(
+            Resource::<Badge>::new()
+                .name(RESOURCE)
+                .api(BADGES)
+                .pages("/badges/"),
+        );
     let project = if html { app } else { app.api_only() }.project(root)?;
     project.migrations().make()?;
     project.migration_command("apply").await?;
