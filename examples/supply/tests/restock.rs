@@ -270,7 +270,11 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
     let html = invalid.text()?;
     assert!(html.contains("href=\"#field-quantity\""));
     assert!(html.contains("value=\"Paper Mill\""));
-    assert!(html.contains("name=\"product_id\"") && html.contains("value=\"1\""));
+    // The nested product exposes a card on read. Its scalar write-only
+    // key must not be repopulated, even though the supplier can be shown.
+    let (_, control) = html.split_once(r#"name="product_id""#).unwrap();
+    let (attrs, _) = control.split_once('>').unwrap();
+    assert!(!attrs.contains(r#"value="1""#));
     let submitted = client
         .post_json(
             "/api/purchases/",
