@@ -4,7 +4,7 @@
 
 ## 1. 기본 앱
 
-[처음 실행하기](../README.md#run-your-first-app)에 따라 앱을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 프로젝트를 생성하고, 나머지 명령은 앱의 [main 함수](../examples/board/src/main.rs)가 호출하는 `board_app::app().run()`으로 전달한다. 앱 디렉터리에서 `nuages check`와 `cargo run -- check`는 같은 선언을 검사한다.
+[처음 실행하기](../README.md#run-your-first-app)에 따라 앱을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 프로젝트와 모듈 생성, 자체 도움말과 개발 서버를 담당한다. 일반 실행과 DB 명령은 앱의 [main 함수](../examples/board/src/main.rs)로 전달한다. 앱 디렉터리에서 `nuages check`와 `cargo run -- check`는 같은 선언을 검사한다.
 
 ### 첫 프로젝트에서 사용할 명령
 
@@ -36,7 +36,7 @@
 
 이미 적용한 이력은 그대로 두고 새 변경을 별도 파일에 기록한다. [`nuages new`](../crates/nuages-cli/README.md#nuages-소스-선택)에 `--rev`와 전체 커밋 ID를 넘기면 그 커밋의 Git 의존성을 사용한다. 로컬 소스를 쓸 때는 `NUAGES_SOURCE`로 지정한 디렉터리를 사용한다. 지정하지 않으면 CLI를 빌드한 저장소, 현재 디렉터리와 그 상위 디렉터리 순으로 찾는다. 로컬 방식은 `Cargo.toml`의 상대 경로로 프레임워크를 참조한다. 앱이나 저장소를 옮기면 이 경로를 확인한다.
 
-생성된 앱의 기본 Cargo 기능은 `sqlite`, `html`, `images`다. PostgreSQL이나 MySQL을 쓰려면 해당 기능을 켜고 검증된 TLS 연결용 `DATABASE_URL`을 설정한다. 예를 들어 PostgreSQL은 앱 루트에서 `cargo run --features postgres -- migrations plan`으로 확인하고 `apply`와 `run`에도 같은 기능을 사용한다. Rust 코드에서 직접 프로젝트를 구성할 때는 `App::database_url`이나 `App::database`로 대상을 지정한다.
+기본 Board의 Cargo 기능은 `sqlite`, `html`, `images`다. [메모 템플릿](../crates/nuages-cli/README.md#시작-앱-선택하기)은 SQLite에 서버 HTML을 포함한 `minimal`과 JSON 전용 `api`로 나뉜다. PostgreSQL이나 MySQL을 쓰려면 해당 기능을 켜고 검증된 TLS 연결용 `DATABASE_URL`을 설정한다. 예를 들어 PostgreSQL은 앱 루트에서 `cargo run --features postgres -- migrations plan`으로 확인하고 `apply`와 `run`에도 같은 기능을 사용한다. Rust 코드에서 직접 프로젝트를 구성할 때는 `App::database_url`이나 `App::database`로 대상을 지정한다.
 
 ### 게시판 구성
 
@@ -101,6 +101,20 @@ pub fn app() -> App {
 [실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
+
+### 재사용 모듈을 두 앱에 추가하기
+
+`nuages new notes --template minimal`과 `nuages new notes-api --template api`로 두 앱을 만들고, 같은 상위 디렉터리에서 `nuages new-module stock-notes`를 한 번 실행한다. 생성기는 앱 소스와 이미 존재하는 디렉터리를 덮어쓰지 않는다. 로컬 소스를 쓰거나 앱과 모듈에 같은 전체 Git 커밋을 `--rev`로 지정한다.
+
+두 앱의 `Cargo.toml`에서 `[dependencies]`에 아래 한 줄을 추가한다. API 전용 앱에는 `features = ["html"]` 부분을 생략한다.
+
+```toml
+stock-notes = { path = "../stock-notes", default-features = false, features = ["html"] }
+```
+
+각 앱의 `src/lib.rs`에서 `app()`의 기존 `.mount(...)` 뒤에 `.module("stock_notes", stock_notes::install)`을 추가한다. 두 앱에서 차례로 `nuages check`, `nuages migrations make --dry-run`, `nuages migrations make`, `nuages migrations plan`, `nuages migrations apply`를 실행한다. 모듈은 모델과 등록 함수를 제공하고 각 호스트가 DB와 이력을 소유한다.
+
+[모듈 모델](../crates/nuages-cli/templates/module/lib.rs)은 로그인한 사용자가 소유한다. 같은 출처의 세션으로 `POST /api/stock-notes/`에 `{"title":"첫 기록","body":"입고 확인"}`을 보낸다. 다음 변경에는 `version`도 넣는다. HTML 호스트는 `/stock-notes/`에서 같은 데이터를 편집한다. [임시 DB와 테스트 계정](#테스트-계정과-브라우저-준비) · [기존 데이터에 새 필드 추가](DATABASES.md#기존-행을-명령에서-채우기)
 
 ### 모듈과 관리 명령
 
