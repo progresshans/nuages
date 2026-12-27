@@ -21,6 +21,29 @@ const SIGNATURE: &str = "x-shop-signature";
 const TIMESTAMP: &str = "x-shop-timestamp";
 const PROVIDER: &str = "demo-carrier";
 
+/// Add a membership for a previously provisioned carrier operator. Existing
+/// users' rights, including deactivated memberships, must remain unchanged.
+pub async fn seed_carrier(app: &Application, username: &str) -> Result<serde_json::Value> {
+    let user = app
+        .auth()?
+        .find_user(username)
+        .await?
+        .key_for::<User>()
+        .ok_or(Error::Forbidden)?;
+    let mut cmd = app.command(user).await?;
+    permitted(cmd.actor())?;
+    let org = cmd
+        .lock_one(&Organization::filter(|o| o.slug.eq("demo".into())))
+        .await?;
+    cmd.scope(org.id)?;
+    let (member, _) = cmd
+        .get_or_create([Membership::USER.set(Ref::new(user))], [])
+        .await?;
+    check_operator(&member)?;
+    cmd.commit().await?;
+    Ok(serde_json::json!({"organization_id": org.id, "operator_id": user}))
+}
+
 #[derive(Model)]
 #[model(name = "shop.DeliveryEvent", table = "shop_delivery_event", scope = organization,
     unique(organization, provider, event_id))]
@@ -165,9 +188,17 @@ fn permitted(actor: &Actor) -> Result<()> {
     }
 }
 
+fn check_operator(member: &Membership) -> Result<()> {
+    if member.active && !member.can_order && member.approval_role.is_none() {
+        Ok(())
+    } else {
+        Err(Error::Forbidden)
+    }
+}
+
 async fn receive(cmd: &mut Command, org: Key<Organization>, event: Delivery) -> Result<()> {
     permitted(cmd.actor())?;
-    catalog::membership(cmd, org).await?;
+    check_operator(&catalog::membership(cmd, org).await?)?;
     let order = cmd.get(&Purchase::query(), event.order_id).await?;
     let status = match event.status {
         Status::Shipped => "shipped",
@@ -226,10 +257,11 @@ async fn publish(ctx: &TaskContext) -> Result<()> {
     if model != DeliveryEvent::NAME {
         return Err(Error::Forbidden);
     }
-    let (mut cmd, _) = ctx
+    let (mut cmd, member) = ctx
         .member_command::<Organization, Membership, User>(Membership::USER, Membership::ACTIVE)
         .await?;
     permitted(cmd.actor())?;
+    check_operator(&member)?;
     let event = cmd
         .get(
             &DeliveryEvent::query(),
