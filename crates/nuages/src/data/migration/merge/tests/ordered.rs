@@ -52,6 +52,17 @@ fn branch_boundaries_and_late_conflicts_never_overwrite_a_file() -> Result<()> {
     schema::<Conflict>(&incoming).make()?;
     let prev = fs::read(path.join("000002.json"))?;
     let merged = schema::<Both>(&path);
+    let conflict = merged.review_merge(&incoming)?;
+    assert!(
+        conflict
+            .conflict
+            .as_deref()
+            .unwrap()
+            .contains("inventory.Lot.note")
+    );
+    assert!(conflict.fingerprint.is_none() && conflict.append.is_empty());
+    assert_eq!(conflict.local.len(), 1);
+    assert_eq!(conflict.incoming.len(), 4);
     for error in [
         merged.preview_ordered_merge(&incoming).unwrap_err(),
         merged.merge_ordered_from(&incoming).unwrap_err(),
@@ -60,6 +71,62 @@ fn branch_boundaries_and_late_conflicts_never_overwrite_a_file() -> Result<()> {
     }
     assert_eq!(fs::read(path.join("000002.json"))?, prev);
     assert!(!path.join("000003.json").exists());
+    Ok(())
+}
+
+#[test]
+fn approval_binds_both_checked_branches_and_the_exact_append() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("local");
+    let other = root.path().join("incoming");
+    let first = schema::<Base>(&path);
+    first.make()?;
+    first.branch_to(&other, None)?;
+    schema::<Local>(&path).make()?;
+    schema::<Incoming>(&other).make()?;
+    schema::<Unique>(&other).make()?;
+    let incoming = schema::<Guarded>(&other);
+    incoming.make()?;
+    let combined = schema::<Both>(&path);
+    let review = combined.review_merge(&other)?;
+    assert_eq!(review.common.id, 1);
+    assert_eq!(review.local[0].parent, review.common);
+    assert_eq!(review.incoming[0].parent, review.common);
+    assert_ne!(review.incoming[0].checksum, review.local[0].checksum);
+    assert_eq!(review.append.len(), 3);
+    assert_eq!(review.append[0].parent.checksum, review.local[0].checksum);
+    assert_eq!(review.append[2].parent.checksum, review.append[1].checksum);
+    let fingerprint = review.fingerprint.unwrap();
+    let original = files(&path)?;
+    let tip = other.join("000004.json");
+    let bytes = fs::read(&tip)?;
+    // Change only the valid file's whitespace. The resulting model and
+    // planned changes are identical but the reviewed predecessor is stale.
+    fs::write(&tip, [&bytes[..], b" "].concat())?;
+    assert!(combined.merge_reviewed(&other, &fingerprint).is_err());
+    assert_eq!(files(&path)?, original);
+    fs::write(&tip, bytes)?;
+    let written = combined.merge_reviewed(&other, &fingerprint)?;
+    assert_eq!(written.len(), 3);
+    let final_files = files(&path)?;
+    assert!(combined.merge_reviewed(&other, &fingerprint).is_err());
+    assert_eq!(files(&path)?, final_files);
+    // Recover after a partial copy by reviewing just the remaining work.
+    let partial = root.path().join("partial");
+    combined.branch_to(&partial, Some(3))?;
+    let partial = schema::<Both>(&partial);
+    assert!(partial.merge_reviewed(&other, &fingerprint).is_err());
+    let rest = partial.review_merge(&other)?;
+    assert_eq!(rest.append.len(), 2);
+    partial.merge_reviewed(&other, &rest.fingerprint.unwrap())?;
+    assert_eq!(files(&partial.path)?, final_files);
+    let current = combined.review_merge(&other)?;
+    assert!(current.append.is_empty());
+    assert!(
+        combined
+            .merge_reviewed(&other, &current.fingerprint.unwrap())?
+            .is_empty()
+    );
     Ok(())
 }
 
