@@ -56,7 +56,8 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
     let mut seen = BTreeSet::new();
     let mut normalize = quote!(None);
     let mut validate = quote!(None);
-    let mut raw_max_len = quote!(None);
+    let mut raw_max_len = None;
+    let mut canonical_input = None;
     let mut trim = false;
     for attr in input
         .attrs
@@ -79,9 +80,15 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
                     if n == 0 {
                         return Err(meta.error("raw_max_len must be positive"));
                     }
-                    raw_max_len = quote!(Some(#n));
+                    raw_max_len = Some(n);
                 }
-                _ => return Err(meta.error("expected trim, normalize, validate or raw_max_len")),
+                "canonical_input_max_len" => {
+                    canonical_input =
+                        Some(meta.value()?.parse::<LitInt>()?.base10_parse::<usize>()?);
+                }
+                _ => return Err(meta.error(
+                    "expected trim, normalize, validate, raw_max_len or canonical_input_max_len",
+                )),
             }
             Ok(())
         })?;
@@ -95,7 +102,20 @@ fn field_value(input: DeriveInput) -> Result<Tokens> {
             fn scalar(self) -> #rt::Scalar { #stored::scalar(self.0) }
         }
     } else {
-        let rule = quote!(#rt::TextRule::new(#raw_max_len, #trim, #normalize, #validate));
+        let allow_canonical = match canonical_input {
+            Some(limit) if seen.contains("normalize") && raw_max_len.is_some_and(|n| n < limit) => {
+                quote!(.with_canonical_input(#limit))
+            }
+            Some(_) => {
+                return Err(Error::new_spanned(
+                    name,
+                    "canonical_input_max_len requires normalize and a smaller raw_max_len",
+                ));
+            }
+            None => quote!(),
+        };
+        let raw = raw_max_len.map_or_else(|| quote!(None), |n| quote!(Some(#n)));
+        let rule = quote!(#rt::TextRule::new(#raw, #trim, #normalize, #validate)#allow_canonical);
         // Using String directly also accepts aliases, and prevents adding
         // an unrelated text codec to a non-text or already wrapped value.
         quote_spanned! {inner.span()=>

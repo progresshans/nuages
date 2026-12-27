@@ -103,7 +103,10 @@ pub use types::{Row, Scalar, Store};
 /// ```
 ///
 /// The optional raw limit counts Unicode scalar values before trimming or
-/// normalization. The column limit and validator apply to the result. Supply
+/// normalization. A longer spelling that is already canonical can be
+/// permitted with `canonical_input_max_len` and an explicit normalizer.
+/// Omit both input limits when only the stored length matters.
+/// The column limit and validator apply to the result. Supply
 /// a deterministic, idempotent normalizer. Stored values must already be
 /// canonical, including defaults. Migrate any old values before enabling
 /// a rule that would change them.

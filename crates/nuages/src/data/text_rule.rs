@@ -7,6 +7,7 @@ type Check<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Copy)]
 pub struct TextRule {
     pub(crate) raw_max_len: Option<usize>,
+    pub(crate) canonical_input_max_len: Option<usize>,
     pub(crate) trim: bool,
     pub(crate) normalize: Option<fn(&str) -> String>,
     pub(crate) validate: Option<fn(&str) -> Check<()>>,
@@ -21,18 +22,37 @@ impl TextRule {
     ) -> Self {
         Self {
             raw_max_len,
+            canonical_input_max_len: None,
             trim,
             normalize,
             validate,
         }
     }
 
+    // A longer wire spelling is valid only if it already represents an
+    // unchanged canonical value. Plain raw_max_len keeps its strict meaning.
+    pub const fn with_canonical_input(mut self, limit: usize) -> Self {
+        self.canonical_input_max_len = Some(limit);
+        self
+    }
+
+    fn stable(self, text: &str) -> bool {
+        (!self.trim || text.trim() == text) && self.normalize.is_none_or(|f| f(text) == text)
+    }
+
     fn raw(self, text: &str) -> Check<()> {
         if text.contains('\0') {
             return Err("invalid_value");
         }
-        if self.raw_max_len.is_some_and(|n| text.chars().count() > n) {
-            return Err("raw_too_long");
+        if let Some(raw) = self.raw_max_len {
+            let len = text.chars().count();
+            // Bound work before calling a user-supplied normalizer.
+            if len > raw
+                && !(self.canonical_input_max_len.is_some_and(|max| len <= max)
+                    && self.stable(text))
+            {
+                return Err("raw_too_long");
+            }
         }
         Ok(())
     }
@@ -48,6 +68,10 @@ impl TextRule {
         })
     }
 
+    pub(crate) fn normalized(self, text: &str) -> Option<String> {
+        self.normalize.map(|normalize| normalize(text))
+    }
+
     pub(crate) fn canonical(self, text: &str) -> Check<()> {
         if text.contains('\0') {
             return Err("invalid_value");
@@ -61,9 +85,7 @@ impl TextRule {
     /// Reading is not a data migration. In particular a previously distinct
     /// unique key must never be silently replaced with another spelling.
     pub(crate) fn accepts_stored(self, text: &str) -> bool {
-        (!self.trim || text.trim() == text)
-            && self.normalize.is_none_or(|f| f(text) == text)
-            && self.canonical(text).is_ok()
+        self.stable(text) && self.canonical(text).is_ok()
     }
 
     pub fn read(self, row: &Row, column: &str) -> Result<String> {
@@ -78,8 +100,8 @@ impl TextRule {
     pub(crate) fn prepare(self, mut text: String) -> Check<String> {
         self.raw(&text)?;
         let trimmed = if self.trim { text.trim() } else { &text };
-        if let Some(normalize) = self.normalize {
-            text = normalize(trimmed);
+        if let Some(normalized) = self.normalized(trimmed) {
+            text = normalized;
         } else if trimmed.len() != text.len() {
             text = trimmed.to_owned();
         }
