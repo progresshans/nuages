@@ -333,10 +333,10 @@ fn generic_field_names_and_action_slugs_are_not_translation_keys() -> Result<()>
     assert!(edit.contains("publish") && !edit.contains("게시"));
     // The record's own fields cannot add links to the structured form.
     view["record"] = json!({"id":"2","cover_url":"/catalog/2/untrusted/"});
-    view["links"] = json!({"cover":"/catalog/2/cover/"});
+    view["links"] = json!({"cover":"/catalog/2/authorized-upload/"});
     view["revision"] = json!(3);
     let form = renderer.render("form.html", &view)?;
-    assert!(form.contains("/catalog/2/cover/") && !form.contains("untrusted"));
+    assert!(form.contains("authorized-upload") && !form.contains("untrusted"));
     view["errors"] = json!([]);
     view["links"] = json!({});
     view["media"] = json!({});
