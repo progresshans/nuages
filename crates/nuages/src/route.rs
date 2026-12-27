@@ -13,6 +13,8 @@ pub use body::JsonInput;
 mod form_view;
 pub use form_view::FormView;
 mod lifecycle;
+mod webhook;
+pub use webhook::{Webhook, WebhookRequest};
 mod params;
 pub use params::QueryParam;
 pub(crate) use params::{PathKind, QueryKind};
@@ -38,7 +40,10 @@ pub(crate) enum Output {
 pub(crate) struct Contract {
     pub method: Method,
     pub public: bool,
+    /// Both POST transports of one explicit, session-backed guest form.
+    pub guest: Option<&'static str>,
     pub api_token: bool,
+    pub webhook: Option<Webhook>,
     pub query: Vec<QueryParam>,
     path: Vec<(&'static str, PathKind)>,
     pub input: Option<JsonBody>,
@@ -90,7 +95,9 @@ impl<V: 'static> Route<V> {
             contract: Contract {
                 method,
                 public: false,
+                guest: None,
                 api_token: false,
+                webhook: None,
                 query: vec![],
                 path: vec![],
                 input: input.map(|input| input.0),
@@ -198,6 +205,7 @@ impl<V: 'static> Route<V> {
         }
         if self.contract.api_token
             && (self.contract.public
+                || self.contract.guest.is_some()
                 || !matches!(self.contract.output, Output::Json(_) | Output::Empty)
                 || !matches!(self.body, BodyKind::Json | BodyKind::Empty))
         {
@@ -214,9 +222,10 @@ impl<V: 'static> Route<V> {
                 self.name
             )));
         }
+        self.validate_webhook()?;
         self.contract.validate_params(&self.path)?;
         self.contract.compile_bodies(&self.name)?;
-        self.contract.validate_input(&self.name)?;
+        self.contract.validate_input(&self.name, self.body)?;
         let format = if matches!(self.contract.output, Output::Html) {
             Format::Html
         } else {

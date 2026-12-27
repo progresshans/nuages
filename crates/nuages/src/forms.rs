@@ -703,6 +703,43 @@ impl Form {
             }
         })
     }
+    /// Form transports represent empty optional controls differently. Use
+    /// one identity for retries without changing the handler's input values.
+    pub(crate) fn submission_values(&self, values: &Values) -> Value {
+        fn normalize(form: &Form, fields: &mut Fields) {
+            for input in &form.fields {
+                let f = &input.field;
+                if !input.required
+                    && fields.get(f.name).is_some_and(|v| {
+                        v.is_null()
+                            || v == ""
+                            || v.as_array().is_some_and(Vec::is_empty)
+                            || (!f.nullable && f.kind == Kind::Bool && v == false)
+                    })
+                {
+                    fields.remove(f.name);
+                }
+            }
+            for group in &form.formsets {
+                if let Some(rows) = fields.get_mut(group.name).and_then(Value::as_array_mut) {
+                    if rows.is_empty() {
+                        fields.remove(group.name);
+                    } else {
+                        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                            normalize(&group.row, row);
+                        }
+                    }
+                }
+            }
+        }
+        let mut fields = values.0.clone();
+        normalize(self, &mut fields);
+        let mut payload = Value::Object(fields);
+        // Cargo feature unification can enable serde_json's preserve_order.
+        payload.sort_all_objects();
+        payload
+    }
+
     /// Validate a complete JSON object, including duplicate key detection.
     pub fn json(&self, bytes: &[u8]) -> Result<Values> {
         self.validate_standalone()?;

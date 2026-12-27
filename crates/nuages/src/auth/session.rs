@@ -44,6 +44,21 @@ impl Session {
         Ok(())
     }
 
+    // Rate buckets and persistent form receipts are separate purposes.
+    // Neither value is a session credential or a token the browser can use.
+    pub(crate) fn rate_key(&self) -> [u8; 32] {
+        digest("guest-rate", self.token())
+    }
+
+    pub(crate) fn submission_key(&self, message: &[u8]) -> Result<[u8; 32]> {
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.token.as_bytes())
+            .map_err(|_| Error::Internal)?;
+        mac.update(b"nuages/guest-submission/v1");
+        mac.update(message);
+        Ok(mac.finalize().into_bytes().into())
+    }
+
     pub fn csrf(&self) -> &str {
         &self.csrf
     }
@@ -254,6 +269,32 @@ impl Auth {
         .execute(&mut *conn)
         .await?;
         Ok(Session::new(value, actor))
+    }
+
+    /// A guest form accepts either kind of browser session. Recheck expiry
+    /// and rotation after locking, including for a request that began before
+    /// a concurrent login replaced its anonymous session.
+    pub(crate) async fn form_session_on(&self, conn: &mut Conn, session: &Session) -> Result<()> {
+        if session.actor().is_some() {
+            return match self.actor_on(conn, session).await {
+                Ok(_) => Ok(()),
+                Err(Error::LoginRequired) => Err(Error::Csrf),
+                Err(error) => Err(error),
+            };
+        }
+        if conn.dialect() != Dialect::Sqlite {
+            db::query_scalar::<i64>(
+                "SELECT idle_until FROM nuages_session WHERE selector = ? AND user_id IS NULL FOR UPDATE",
+            )
+            .bind(self.selector(session.token()).as_slice())
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(Error::Csrf)?;
+        }
+        match self.resolve(conn, session.token()).await? {
+            Some((current, _)) if current.actor().is_none() => Ok(()),
+            _ => Err(Error::Csrf),
+        }
     }
 
     /// Re-authorize inside the caller's write transaction. Do not trust the
