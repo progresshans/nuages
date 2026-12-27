@@ -156,12 +156,15 @@ async fn author_queries(reader: &mut Client, id: i64, credits: &[Value]) -> Resu
     );
     assert!(stats.statements > 0 && stats.rows_returned > 0);
     println!(
-        "NUAGES_BOOK_AUTHORS id={id} statements={} rows_returned={} response_bytes={}",
+        "NUAGES_BOOK_AUTHORS id={id} statements={} fetches={} rows_returned={} response_bytes={}",
         stats.statements,
+        stats.fetches,
         stats.rows_returned,
         response.bytes().len()
     );
-    Ok((stats.statements, stats.rows_returned))
+    // Crossing a database clock tick can renew the session with an UPDATE.
+    // Compare every result-producing query, including empty publisher reads.
+    Ok((stats.fetches, stats.rows_returned))
 }
 
 async fn verify(app: &Application, password: &str, saved: Value, credit: &Value) -> Result<()> {

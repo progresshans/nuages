@@ -75,6 +75,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     .await;
     write?;
     counts(stats, 1, 0, 4);
+    assert_eq!(stats.fetches, 0);
 
     let mut tx = app.snapshot().await?;
     let (read, stats) = measure_queries(async {
@@ -100,6 +101,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     .await;
     read?;
     counts(stats, 5, 5, 0);
+    assert_eq!(stats.fetches, 5);
 
     // Concurrent branches on one runtime thread have independent scopes.
     let mut left = app.snapshot().await?;
@@ -113,6 +115,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     assert_eq!(stream?, 4);
     counts(a, 1, 2, 0);
     counts(b, 1, 4, 0);
+    assert_eq!((a.fetches, b.fetches), (1, 1));
     left.commit().await?;
     right.commit().await?;
 
@@ -140,6 +143,7 @@ async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -
     let (duplicate, stats) = measure_queries(tx.insert_many(entries())).await;
     assert!(matches!(duplicate, Err(Error::Duplicate)));
     counts(stats, 1, 0, 0);
+    assert_eq!(stats.fetches, 0);
     tx.rollback().await?;
 
     // A visitor can reject the first row even though the driver returned it.

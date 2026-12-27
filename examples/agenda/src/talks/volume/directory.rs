@@ -129,7 +129,7 @@ async fn profile() -> Result<()> {
     let result = json!({
         "engine":env::var("NUAGES_TEST_ENGINE").unwrap(),
         "plan":plan,"talks":TALKS,"page_size":PAGE_SIZE,"samples":SAMPLES,
-        "request":{"statements":request.statements,"rows":request.rows_returned,"bytes":response.bytes().len()},
+        "request":{"statements":request.statements,"fetches":request.fetches,"rows":request.rows_returned,"bytes":response.bytes().len()},
         "cursor":{"statements":cursor.statements,"rows":cursor.rows_returned},
         "summary_bytes":expected_summary.len(),"model":materialized.report(),"projection":projected.report()
     });

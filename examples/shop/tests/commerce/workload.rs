@@ -86,9 +86,10 @@ impl Samples {
         };
         let statements = median(|s| s.stats.statements.into());
         println!(
-            "shop engine={engine} operation={operation} size={size} n={n} statements_median={statements} statements_min={} statements_max={} returned_median={} affected_median={} bytes_median={} sqlx_events_median={} latency_median_us={}",
+            "shop engine={engine} operation={operation} size={size} n={n} statements_median={statements} statements_min={} statements_max={} fetches_median={} returned_median={} affected_median={} bytes_median={} sqlx_events_median={} latency_median_us={}",
             samples.iter().map(|s| s.stats.statements).min().unwrap(),
             samples.iter().map(|s| s.stats.statements).max().unwrap(),
+            median(|s| s.stats.fetches.into()),
             median(|s| s.stats.rows_returned.into()),
             median(|s| s.stats.rows_affected.into()),
             median(|s| s.response_bytes as u128),
