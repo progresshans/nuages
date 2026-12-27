@@ -6,7 +6,7 @@ use super::{
     query::{self, Scope},
 };
 use crate::{
-    db::{Conn, Pool, QueryPlan, Statement, Tx, TxMode},
+    db::{Conn, Dialect, Pool, QueryPlan, Statement, Tx, TxMode},
     error::{Error, Result},
 };
 
