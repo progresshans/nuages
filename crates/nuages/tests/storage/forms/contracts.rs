@@ -1,0 +1,252 @@
+use nuages::prelude::*;
+use serde_json::{Value, json};
+
+#[derive(Model)]
+#[model(name = "schedule.Talk", table = "schedule_talk")]
+#[schema(fields(id, title, track, price, capacity))]
+struct Talk {
+    id: Key<Self>,
+    #[column(max_len = 12)]
+    title: String,
+    #[column(max_len = 4)]
+    track: String,
+    price: Decimal<4, 2>,
+    #[column(min = 1)]
+    capacity: i64,
+    #[column(private)]
+    note: String,
+}
+
+fn talk() -> Form {
+    Form::new()
+        .field(Input::for_create(Talk::TITLE).non_blank())
+        .field(Input::for_create(Talk::TRACK).pattern("^[A-Z]+$"))
+        .field(Input::for_create(Talk::PRICE).non_negative())
+        .field(Input::for_create(Talk::CAPACITY).json_u32())
+}
+
+#[test]
+fn form_and_schema_agree_on_narrowed_columns() -> Result<()> {
+    let form = talk();
+    let schema = form.schema()?;
+    let validate = jsonschema::draft202012::new(&schema).unwrap();
+    let fields = &schema["properties"];
+    assert_eq!(fields["title"]["maxLength"], 12);
+    assert_eq!(fields["price"]["x-precision"], 4);
+    assert_eq!(fields["price"]["x-scale"], 2);
+    assert_eq!(fields["capacity"]["type"], "integer");
+    assert_eq!(fields["capacity"]["minimum"], 1);
+    assert_eq!(fields["capacity"]["maximum"], u32::MAX);
+    let input = json!({"title":"  제목  ", "track":"AB", "price":"99.99", "capacity":u32::MAX});
+    assert!(validate.is_valid(&input));
+    let bound = form.json(&serde_json::to_vec(&input)?)?;
+    assert_eq!(bound.integer("capacity")?, i64::from(u32::MAX));
+    assert_eq!(bound.text("title")?, "  제목  ");
+    let html = form.encoded(b"title=+T+&track=AB&price=0&capacity=4294967295")?;
+    assert_eq!(html.get("capacity"), bound.get("capacity"));
+    assert_eq!(html.text("title")?, " T ");
+    for (name, value) in [
+        ("title", json!("\u{0085}\t ")),
+        ("title", json!("\u{feff}")),
+        ("title", json!("A".repeat(13))),
+        ("track", json!("ABCDE")),
+        ("track", json!("A4")),
+        ("price", json!("-0.01")),
+        ("price", json!("-0.0")),
+        ("price", json!("0.001")),
+        ("price", json!("100")),
+        ("price", json!(1.5)),
+        ("capacity", json!("1")),
+        ("capacity", json!(0)),
+        ("capacity", json!(4294967296_u64)),
+        ("capacity", Value::Null),
+    ] {
+        let mut attempt = input.clone();
+        attempt[name] = value;
+        let expected = attempt["title"] == "\u{feff}";
+        assert_eq!(validate.is_valid(&attempt), expected, "{attempt}");
+        assert_eq!(
+            form.json(&serde_json::to_vec(&attempt)?).is_ok(),
+            expected,
+            "{attempt}"
+        );
+    }
+    for capacity in ["0", "01", "-1", "4294967296", "1.5"] {
+        assert!(
+            form.encoded(format!("title=T&track=AB&price=0&capacity={capacity}").as_bytes())
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn optional_and_repeated_numbers_keep_their_shape() -> Result<()> {
+    let form = Form::new()
+        .field(
+            Input::integer("count")
+                .json_u32()
+                .nullable()
+                .choices(&[("0", "none"), ("7", "seven")]),
+        )
+        .field(Input::integer("levels").json_u32().repeated())
+        .field(Input::integer("balance"));
+    let schema = form.schema()?;
+    let validate = jsonschema::draft202012::new(&schema).unwrap();
+    let payload = json!({"count":7,"levels":[0,1],"balance":"-2"});
+    assert!(validate.is_valid(&payload));
+    assert!(validate.is_valid(&json!({"count":null})));
+    assert!(!validate.is_valid(&json!({"count":"7"})));
+    assert!(form.json(b"{}")?.get("count").is_none());
+    assert_eq!(
+        form.json(br#"{"count":null}"#)?.get("count"),
+        Some(&Value::Null)
+    );
+    assert!(form.json(br#"{"count":3}"#).is_err());
+    assert!(form.json(br#"{"balance":7}"#).is_err());
+    for v in [
+        form.json(&serde_json::to_vec(&payload)?)?,
+        form.encoded(b"count=7&levels=0&levels=1&balance=-2")?,
+    ] {
+        assert_eq!(v.integer("count")?, 7);
+        assert_eq!(v.list("levels")?, [json!(0), json!(1)]);
+        assert_eq!(v.text("balance")?, "-2");
+    }
+    let Err(Error::Validation(errors)) = form.json(br#"{"levels":[0,"1"]}"#) else {
+        panic!("wrong element type accepted")
+    };
+    assert_eq!(errors[0].path, ["levels", "1"]);
+    Ok(())
+}
+
+#[test]
+fn invalid_rules_fail_at_declaration() {
+    for field in [
+        Input::text("x").pattern("("),
+        Input::integer("x").pattern("[a-z]"),
+        Input::text("x").json_u32(),
+        Input::integer("x").json_u32().min(4294967296),
+        Input::integer("x")
+            .json_u32()
+            .choices(&[("-1", "negative")]),
+        Input::for_create(Talk::NOTE).non_blank(),
+        Input::for_create(Talk::TITLE).max_len(60).non_blank(),
+        Input::for_create(Talk::CAPACITY).min(0).json_u32(),
+        Input::for_create(Talk::CAPACITY).non_negative(),
+        Input::for_create(Talk::PRICE).non_blank(),
+        Input::text("x")
+            .pattern("^[a-z]+$")
+            .choices(&[("A", "first")]),
+    ] {
+        assert!(matches!(
+            Form::new().field(field).schema(),
+            Err(Error::Schema(_))
+        ));
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn actual_routes_use_one_form_pass_and_do_not_echo_unknown_values() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(serde::Deserialize)]
+    struct Request {
+        capacity: u32,
+        price: Decimal<4, 2>,
+    }
+    let form = talk().validate_with(|_| {
+        CHECKS.fetch_add(1, Relaxed);
+        Ok(())
+    });
+    let output = || json!({"type":"object"});
+    let action = FormView::new("tickets", form.clone(), output, |ctx, v| async move {
+        assert_eq!(v.integer("capacity")?, 3);
+        if ctx.is_form() {
+            Response::redirect("/tickets/")
+        } else {
+            ctx.json(json!({}))
+        }
+    })
+    .page("/tickets/", "Talk")
+    .api("/api/tickets/");
+    let definition = App::new("Tickets")
+        .accounts(Accounts::username())
+        .form(action)
+        .route(Route::post(
+            "custom",
+            "/api/custom/",
+            form,
+            output,
+            |mut ctx| async move {
+                let input: Request = ctx.input()?;
+                ctx.json(json!({"capacity":input.capacity,"price":input.price}))
+            },
+        ));
+    #[cfg(not(feature = "html"))]
+    let definition = definition.api_only();
+    let root = tempfile::tempdir()?;
+    let project = definition.project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut client = app.test_user("editor").await?.login().await?;
+    let spec = client
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let mut good = json!({"title":"한글","track":"A","capacity":3,"price":"0.5"});
+    for path in ["/api/tickets/", "/api/custom/"] {
+        let declared =
+            &spec["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"];
+        assert_eq!(declared, &talk().schema()?);
+        let response = client
+            .post_json(path, good.clone())
+            .await?
+            .expect_status(200);
+        if path == "/api/custom/" {
+            assert_eq!(response.json()?, json!({"capacity":3,"price":"0.50"}));
+        }
+    }
+    assert_eq!(CHECKS.load(Relaxed), 2);
+    good["extra"] = json!("not-a-public-value");
+    let rejected = client
+        .post_json("/api/custom/", good)
+        .await?
+        .expect_status(422);
+    assert!(!rejected.text()?.contains("not-a-public-value"));
+    assert_eq!(rejected.json()?["errors"][0]["path"], json!(["extra"]));
+    assert_eq!(rejected.json()?["errors"][0]["code"], "unknown_field");
+    assert_eq!(CHECKS.load(Relaxed), 2);
+    #[cfg(feature = "html")]
+    {
+        client
+            .post_form(
+                "/tickets/",
+                &[
+                    ("title", " "),
+                    ("track", "A"),
+                    ("capacity", "3"),
+                    ("price", "1.20"),
+                ],
+            )
+            .await?
+            .expect_status(422);
+        client
+            .post_form(
+                "/tickets/",
+                &[
+                    ("title", "T"),
+                    ("track", "A"),
+                    ("capacity", "3"),
+                    ("price", "1.20"),
+                ],
+            )
+            .await?
+            .expect_status(303);
+        assert_eq!(CHECKS.load(Relaxed), 3);
+    }
+    app.close().await;
+    Ok(())
+}

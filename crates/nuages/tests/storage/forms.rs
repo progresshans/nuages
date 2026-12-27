@@ -1,4 +1,6 @@
 //! An independent confirmation form with one set of fields for both transports.
+mod contracts;
+
 use nuages::prelude::*;
 use serde_json::{Value, json};
 
