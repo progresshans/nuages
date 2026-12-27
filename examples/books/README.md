@@ -432,6 +432,12 @@ console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
 
 [독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환, 압축 설치와 현재 모델의 직접 설치를 비교한다.
 
+## 출판사를 삭제하기 전에 도서 수 확인하기
+
+Books가 설치된 프로젝트 루트에서 실제 출판사 ID를 넣어 `nuages preview-delete library.Publisher 1`을 실행한다. 앱 실행 파일을 직접 사용하는 경우에는 `"$BOOKS" preview-delete library.Publisher 1`을 쓸 수 있다. [보고서의 범위](../../docs/DATABASES.md#한-행을-삭제하기-전에-참조-확인하기)는 앱이 관리하는 외래키다. `library.Book`의 `press_id`에 해당하는 `direct_rows`가 1이면 도서 한 권이 이 출판사를 참조한다. `Restrict`는 실제 참조가 남은 출판사의 삭제를 제한한다.
+
+[실행 검사](tests/library.rs)는 새 설치와 압축 이력 설치에서 같은 명령을 실행해 출판사명과 책 제목이 보고서에 없고 감사 기록이 그대로인지 확인한다. 이후 담당자가 기존 HTTP 삭제 요청을 보내면 해당 참조 때문에 409를 받는다. 명령은 삭제 권한을 부여하지 않는다.
+
 ## 적용 전후의 키와 참조 확인
 
 `nuages migrations constraints`로 선언된 물리 열·고유 키·인덱스와 참조 대상부터 확인한다. 이 단계는 DB에 접속하지 않는다. `nuages migrations apply` 이후 `nuages migrations constraints --verify`를 실행하면 설치된 DB와 등록한 이력을 검사한다. [제약 목록과 한계](../../docs/DATABASES.md#선언한-제약과-설치된-제약-확인하기)를 참고한다. 외부에서 읽기만 하는 테이블은 앱이 관리하는 모델의 검증 범위에 추가되지 않는다.
