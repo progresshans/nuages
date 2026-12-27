@@ -591,12 +591,17 @@ let app = App::new("Library")
 
 #### 등록·수정 폼의 순서와 묶음
 
-[Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 상품과 수량을 나란한 순서로 두고 공급처를 따로 묶는다.
+[Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 등록할 때 상품과 수량을 먼저 받고 공급처를 따로 묶는다. 수정할 때는 기존 상품을 유지하며 공급처와 수량을 한 묶음으로 표시한다.
 
 ```rust
 Admin::at("/admin/purchases/")
-    .fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
-    .fieldset("거래처", Purchase::SUPPLIER)
+    .add_fields(|f| {
+        f.fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
+            .fieldset("거래처", Purchase::SUPPLIER)
+    })
+    .change_fields(|f| {
+        f.fieldset("발주 내용 수정", (Purchase::SUPPLIER, Purchase::QUANTITY))
+    })
     .action(APPROVE)
     .bulk_action(APPROVE)
     .action(REJECT)
@@ -604,8 +609,20 @@ Admin::at("/admin/purchases/")
     .action_label_for(REJECT, "반려")
 ```
 
-- 제목 없이 순서만 지정할 때는 `.field_order((Purchase::QUANTITY, Purchase::SUPPLIER))`를 쓴다. 두 메서드는 열 하나 또는 같은 모델의 열 튜플을 받는다. 선언한 순서대로 표시하고, 지정하지 않은 입력과 폼 추가 항목은 기존 순서로 뒤에 둔다. 같은 열을 두 번 지정하거나, 읽기 전용 관리자·편집할 수 없는 열·빈 제목을 설정하면 등록에 실패한다.
-- 등록·수정 구분과 현재 사용자·행의 정책을 통과한 입력만 배치한다. 등록할 때 `Purchase::PRODUCT`는 `product_id`로 제출하고 수정할 때는 수량만 첫 묶음에 남는다. 모든 입력을 감춘 묶음은 제목도 숨긴다. 목록 열, 읽기 전용 표시, 인라인 자식, 공개 페이지와 JSON 스키마는 이 설정으로 바뀌지 않는다.
+- `Admin::fieldset`과 `Admin::field_order`로 공통 구성을 정한다. 등록 전용 `add_fields`와 수정 전용 `change_fields`에는 `nuages::AdminFields`를 받아 같은 방식으로 구성하는 함수를 넘긴다. 전용 구성이 있으면 그 화면에서는 공통 구성 대신 전용 구성을 적용한다. 같은 화면에서 여러 번 호출하면 선언 순서로 이어진다.
+- `fields_when`으로 직원과 현재 행에 따라 구성을 선택할 수 있다. 첫 번째로 일치한 구성을 사용하고, 일치하지 않으면 등록·수정 전용 구성과 공통 구성 순으로 찾는다. 조건에는 등록 시 `None`, 수정 시 권한을 확인해 읽은 저장 행을 전달한다. 실패한 제출을 다시 표시할 때도 서버의 저장 행을 기준으로 한다. 화면의 차이로 드러내도 되는 정보만 조건에 사용한다.
+
+```rust
+Admin::at("/office/")
+    .field_order((Request::TITLE, Request::NOTE))
+    .fields_when(
+        |actor, row| actor.can("clinic.priority") && row.is_some_and(|r| r.accepted),
+        |f| f.fieldset("Priority", Request::TITLE).fieldset("Internal", Request::NOTE),
+    )
+```
+
+- 모든 구성을 앱 등록 시 검사한다. 같은 구성에서 열을 중복 지정하거나 읽기 전용 관리자·편집할 수 없는 열·빈 제목을 설정하면 실패한다. 등록 전용에는 생성 가능한 열, 수정 전용에는 변경 가능한 열을 쓴다.
+- 현재 사용자와 행의 정책을 통과한 입력만 배치한다. 등록할 때 `Purchase::PRODUCT`는 `product_id`로 제출하고 수정할 때는 생성 전용 설정에 따라 제외된다. 지정하지 않은 입력과 폼 추가 항목은 기존 순서로 뒤에 둔다. 입력을 전부 감춘 묶음은 제목도 숨긴다. 읽기 전용 처리와 필드 가림은 정책과 스키마가 담당한다. 이 설정으로 목록 열, 인라인 자식, 공개 페이지와 JSON은 바뀌지 않는다.
 - 기본 폼은 `fieldset`과 `legend`로 제목을 연결한다. 오류 요약은 해당 입력으로 이동하고 입력은 `aria-describedby`로 오류 내용을 연결한다. 재표시할 때 쓰기 전용 값은 비운다. [정책·별칭·오류·감사 검사](../crates/nuages/tests/storage/admin/fields.rs) · [실제 승인·반려와 발주 폼](../examples/supply/tests/restock.rs)
 
 #### 조회 전용 관리자

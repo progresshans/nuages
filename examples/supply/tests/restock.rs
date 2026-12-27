@@ -292,7 +292,11 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .await?
         .expect_status(200);
     let html = edit.text()?;
-    assert!(html.contains("<legend>품목과 수량</legend>") && html.contains("name=\"quantity\""));
+    let change = html.find("<legend>발주 내용 수정</legend>").unwrap();
+    let supplier = html.find("name=\"supplier\"").unwrap();
+    let quantity = html.find("name=\"quantity\"").unwrap();
+    assert!(change < supplier && supplier < quantity);
+    assert!(!html.contains("<legend>품목과 수량</legend>"));
     assert!(!html.contains("name=\"product_id\""));
     // Warm the same staff URL before and after the approval action.
     let staff = client.get("/staff/").await?.expect_status(200);
