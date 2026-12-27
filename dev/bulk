@@ -18,8 +18,8 @@ TESTS = {
 }
 
 
-def build(apps):
-    cmd = ["cargo", "test", "--locked", "--profile", "verify", "--lib", "--no-run",
+def build(apps, profile="verify"):
+    cmd = ["cargo", "test", "--locked", "--profile", profile, "--lib", "--no-run",
            "--message-format=json-render-diagnostics"]
     for app in apps:
         cmd.extend(["-p", app])
@@ -105,6 +105,8 @@ def main():
     parser.add_argument("--app", choices=TESTS)
     parser.add_argument("--rows", nargs="+", type=int, default=[10000, 100000])
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--release", action="store_true",
+                        help="measure optimized readers instead of the fast verify profile")
     parser.add_argument("--skip-collect", action="store_true",
                         help="omit tx.all when materializing the full data set would be expensive")
     args = parser.parse_args()
@@ -112,7 +114,9 @@ def main():
         parser.error("peak RSS is supported on macOS and Linux")
     if any(n <= 0 or n > 2**32 - 1 for n in args.rows) or args.repeat < 1:
         parser.error("use positive u32 row counts and a positive repeat count")
-    measure(build([args.app] if args.app else list(TESTS)), args.rows, args.repeat, args.skip_collect)
+    apps = [args.app] if args.app else list(TESTS)
+    measure(build(apps, "release" if args.release else "verify"),
+            args.rows, args.repeat, args.skip_collect)
 
 
 if __name__ == "__main__":
