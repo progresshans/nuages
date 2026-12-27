@@ -54,6 +54,7 @@ schema!(ArticleCard for Article, fields(id, title, author), read_only);
 pub fn app() -> App {
     let posts = Resource::<Article>::new()
         .name("board.articles")
+        .operation_prefix("articles")
         .api("/api/articles/")
         .list_view("mine", "/api/mine/", views::mine)
         .search(Article::TITLE)
@@ -80,6 +81,7 @@ pub fn app() -> App {
 
     let cards = Resource::<Article>::new()
         .name("board.cards")
+        .operation_prefix("cards")
         .schema::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");
@@ -101,6 +103,24 @@ pub fn app() -> App {
 [실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
+
+### 공개 작업 ID
+
+OpenAPI의 `operationId`로 SDK의 메서드를 찾는 앱이 있다. 이제 자동 생성하는 작업은 리소스 전체 이름과 작업을 `_`로 연결한다. `desk.posts`의 목록은 `desk.posts_list`다. `reader.posts`를 별도로 마운트하거나 등록 순서를 바꿔도 기존 식별자를 유지한다. 직접 등록한 `Route`, `list_view` 등은 개발자가 지정한 이름을 쓴다. [경로 별칭](WEB.md#리소스의-이름-공간과-api-버전)은 계속 URL을 만들 때 쓸 수 있다.
+
+**이전 앱을 갱신할 때**는 갱신 전 `nuages describe`에서 경로·메서드별 공개 ID를 확인한다. 이전 버전은 작업의 짧은 이름이 유일하면 그 이름을 내보냈다. [Board](../examples/board/src/lib.rs)처럼 `.operation_prefix("articles")`를 지정하면 `articles_list`, `articles_detail`, `articles_publish` 등 기존 접두사를 보존한다. 이름 공간이 없는 리소스와 이미 전체 이름만 사용한 리소스는 설정을 추가할 필요가 없다.
+
+```rust
+// 기존 앱에서 목록과 상세만 다른 리소스와 이름이 겹쳤던 경우
+let posts = Resource::<Post>::new()
+    .name("desk.posts")
+    .api("/api/posts/")
+    .operation_prefix("posts")
+    .operation_id("list", "desk.posts_list")
+    .operation_id("detail", "desk.posts_detail");
+```
+
+이 경우 쓰기는 `posts_create`, `posts_update`, `posts_delete`를 유지한다. `operation_id`에는 생성되는 작업의 접미사나 등록한 작업의 URL 슬러그를 준다. 목록에 없는 작업, 같은 작업의 중복 지정, 두 작업에 같은 공개 ID를 부여한 경우 `nuages check`에서 오류를 낸다. 이름에는 영문자·숫자·`_`·`-`를 쓰고 `.`로 비어 있지 않은 단위를 나눌 수 있다. 공개 ID를 지정해도 경로 이름, CORS 설정이나 URL은 바뀌지 않는다. [구현](../crates/nuages/src/resource/operation_ids.rs) · [확인 예](../crates/nuages/tests/storage/routes.rs)
 
 ### 재사용 모듈을 두 앱에 추가하기
 

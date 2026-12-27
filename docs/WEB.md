@@ -25,8 +25,8 @@ let site = App::new("Catalog")
 ```
 
 - `ctx.url_for("catalog.v1.items_list", &[])?`는 `/v1/items/`를 만든다. 상세는 `catalog.v1.items_detail`에 `id`를 넘긴다. 같은 리소스에 HTML·관리자를 등록하면 목록 이름은 `catalog.v1.page_items_list`와 `catalog.v1.admin_items_list`다. 직접 지정한 서비스 이름에는 이름 공간이 자동으로 붙지 않는다.
-- 같은 작업의 짧은 이름이 유일하면 역방향 URL에 전체 이름과 짧은 이름을 모두 쓸 수 있다. 예를 들어 Board의 `board.articles_list`는 기존 `articles_list`와 같은 경로다. OpenAPI의 `operationId`, CORS 설정과 미들웨어에는 기존 짧은 이름이 유지된다.
-- 위 두 버전처럼 짧은 이름이 겹치면 `items_list`는 사라지고 각 작업의 전체 이름이 `operationId`가 된다. 두 번째 버전을 추가할 때 링크·CORS·호출 코드의 작업 이름도 확인한다. 이름 공간을 생략한 리소스나 명시한 서비스가 같은 이름을 차지하면 두 경로를 알려 주고 등록을 중단한다. [이름과 경로 검사](../crates/nuages/tests/storage/routes.rs)
+- 같은 작업의 짧은 이름이 유일하면 역방향 URL에 전체 이름과 짧은 이름을 모두 쓸 수 있다. 예를 들어 Board의 `board.articles_list`는 `articles_list`와 같은 경로다. 위 두 버전처럼 이름이 겹치면 짧은 별칭 `items_list`는 사라진다. 이름 공간을 생략한 리소스나 명시한 서비스가 같은 이름을 차지하면 두 경로를 알려 주고 등록을 중단한다. [이름과 경로 검사](../crates/nuages/tests/storage/routes.rs)
+- CORS와 미들웨어는 경로 이름을 사용한다. 짧은 이름이 유일하면 짧은 이름, 여러 곳에서 쓰이면 전체 이름이다. 새 버전을 추가할 때 해당 설정을 확인한다. OpenAPI의 [공개 작업 ID](API.md#공개-작업-id)는 처음부터 각 리소스의 전체 이름을 사용한다. `catalog.v1.items_list`는 v2를 등록하거나 삭제해도 유지된다.
 - 한 리소스의 `api`, `pages`, `admin`은 각각 마지막 호출로 해당 설정을 교체한다. 동시에 여러 주소를 제공하려면 위 예처럼 별도 이름과 경로로 마운트한다. 두 리소스의 필드 구성과 조회 조건은 따로 지정하며 모델의 공통 정책은 유지한다.
 
 ### 자동 목록의 링크와 필터 이름

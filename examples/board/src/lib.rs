@@ -11,6 +11,7 @@ schema!(ArticleCard for Article, fields(id, title, author), read_only);
 pub fn app() -> App {
     let posts = Resource::<Article>::new()
         .name("board.articles")
+        .operation_prefix("articles")
         .api("/api/articles/")
         .list_view("mine", "/api/mine/", views::mine)
         .search(Article::TITLE)
@@ -37,6 +38,7 @@ pub fn app() -> App {
 
     let cards = Resource::<Article>::new()
         .name("board.cards")
+        .operation_prefix("cards")
         .schema::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");

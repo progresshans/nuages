@@ -109,7 +109,6 @@ pub(crate) fn document(
 ) -> Result<Value> {
     let components = components(secure, accounts, routes);
     let mut paths = json!({});
-    let mut names = BTreeSet::new();
     for route in routes {
         if route.format != Format::Api {
             continue;
@@ -119,7 +118,7 @@ pub(crate) fn document(
             .as_ref()
             .ok_or_else(|| Error::Schema(format!("missing API description for {}", route.name)))?;
         let method = route.method.as_str().to_ascii_lowercase();
-        if !names.insert(&route.name) || paths[&route.path][&method] != Value::Null {
+        if paths[&route.path][&method] != Value::Null {
             return Err(Error::Schema(format!(
                 "duplicate OpenAPI operation {}",
                 route.name
@@ -876,7 +875,7 @@ impl Operation {
         accounts: Option<&Accounts>,
         languages: &[&str],
     ) -> Result<Value> {
-        let mut operation = json!({"operationId":route.name});
+        let mut operation = json!({"operationId":route.operation_id()});
         let mut params = vec![parameter(
             "lang",
             "query",

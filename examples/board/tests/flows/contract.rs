@@ -133,6 +133,18 @@ fn input_output_and_revision_contracts_follow_the_registered_board() -> Result<(
     let detail = &paths["/api/articles/{id}/"];
     let action = &paths["/api/articles/{id}/publish/"]["post"];
     let list = &posts["get"];
+    for (operation, name) in [
+        (list, "articles_list"),
+        (&posts["post"], "articles_create"),
+        (&detail["get"], "articles_detail"),
+        (&detail["patch"], "articles_update"),
+        (&detail["delete"], "articles_delete"),
+        (action, "articles_publish"),
+        (&paths["/api/mine/"]["get"], "mine"),
+        (&paths["/api/cards/"]["get"], "cards_list"),
+    ] {
+        assert_eq!(operation["operationId"], name);
+    }
     for name in ["q", "page", "published"] {
         assert!(has_parameter(list, "query", name));
     }
