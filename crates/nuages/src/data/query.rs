@@ -943,6 +943,19 @@ fn prepare_insert<M: Model>(
     Ok(None)
 }
 
+// Keep the prepared statement's result columns stable while another
+// deployment adds an optional field. RETURNING * changes shape even
+// for an old application whose input and decoder have not changed.
+fn returning<M: Model>(sql: &mut Sql) {
+    sql.push(" RETURNING ");
+    for (i, field) in M::FIELDS.iter().enumerate() {
+        if i != 0 {
+            sql.push(",");
+        }
+        sql.push(ident(field.column));
+    }
+}
+
 pub(super) async fn insert_scoped<M: Model>(
     conn: &mut Conn,
     mut values: Vec<Assignment<M>>,
@@ -988,7 +1001,7 @@ pub(super) async fn insert_scoped<M: Model>(
         };
         return read_written::<M>(conn, id, organization).await;
     }
-    sql.push(" RETURNING *");
+    returning::<M>(&mut sql);
     M::decode(&Row(sql.fetch_one(conn).await?))
 }
 
@@ -1570,7 +1583,7 @@ impl<M: Model> Query<M> {
                 _ => Err(Error::Storage),
             };
         }
-        sql.push(" RETURNING *");
+        returning::<M>(&mut sql);
         match sql.fetch_optional(&mut *conn).await? {
             Some(row) => M::decode(&Row(row)),
             None => self.missing(conn, id, expected).await,
