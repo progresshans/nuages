@@ -16,15 +16,11 @@ export function generate(document, client = "board") {
   const descriptors = [];
   const methods = [];
   for (const [name, operation] of Object.entries(operations)) {
-    const args = [];
+    const args = ["org", "id", "body"].filter(key => Object.hasOwn(operation, key));
     const fields = [];
     for (const [key, value] of Object.entries(operation)) {
       let encoded = JSON.stringify(value);
-      if (key === "id" || key === "body") {
-        args.push(key);
-        encoded = shape(value);
-      }
-      if (key === "query") encoded = shape(value);
+      if (args.includes(key) || key === "query") encoded = shape(value);
       if (key === "responses") {
         const variants = Object.entries(value).map(([status, reply]) =>
           `${status}: ${reply ? shape(reply) : "null"}`);
@@ -63,7 +59,7 @@ function main(args) {
     else if (flag === "--client") client = args.shift();
     else throw new Error("Unknown generator option");
   }
-  if (args.length > 1) throw new Error("Usage: node generate.js [--check] [--client board|supply] [document.json]");
+  if (args.length > 1) throw new Error("Usage: node generate.js [--check] [--client board|supply|shop|agenda] [document.json]");
   const { title } = profile(client);
   const input = readFileSync(args[0] ?? 0, "utf8");
   const source = generate(JSON.parse(input), client);
