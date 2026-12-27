@@ -6,7 +6,8 @@ use super::super::{
     relations::GroupKey,
 };
 use super::{
-    AggregateColumn, AggregateInput, Measure, Measures, Reduction, Term, check_binds, outputs,
+    AggregateColumn, AggregateInput, BoundMeasures, Measure, Measures, Reduction, Term,
+    check_binds, outputs,
 };
 use crate::{
     Error, Result,
@@ -266,7 +267,7 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         &self,
         query: &Query<M>,
         dialect: Dialect,
-        measures: &A,
+        bound: &BoundMeasures<'_, M, A>,
         window: Option<(i64, i64)>,
     ) -> Result<GroupQuery> {
         let (keys, input) = relations::group_keys::<M, K>(&self.keys, dialect)?;
@@ -281,15 +282,13 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
                 Ok::<_, Error>((key, n))
             })
             .transpose()?;
-        let mut terms = Vec::new();
-        measures.terms(&mut terms);
         // A bound expression must appear only once. Re-rendering it in
         // GROUP BY produces new PostgreSQL parameters and a different
         // expression. Project it in the scoped input and refer to its alias.
         let computed = input.is_some();
         let mut sql = if let Some(mut sql) = input {
             let mut columns = BTreeSet::new();
-            for term in &terms {
+            for term in &bound.terms {
                 term.columns(&mut columns)?;
             }
             for condition in &self.having {
@@ -323,7 +322,7 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         }
         let names = outputs(
             &mut sql,
-            &terms,
+            &bound.terms,
             dialect,
             keys.iter().map(|k| k.alias.to_ascii_lowercase()),
         )?;
@@ -399,7 +398,7 @@ impl Transaction {
     ) -> Result<SqlPreview> {
         let query = self.prepare(group.query)?;
         let dialect = self.connection_mut().dialect();
-        let plan = group.compile(&query, dialect, measures, None)?;
+        let plan = group.compile(&query, dialect, &BoundMeasures::new(measures), None)?;
         Ok(SqlPreview {
             bind_count: plan.sql.bind_count(),
             sql: plan.sql.preview_sql(dialect)?,
@@ -415,7 +414,7 @@ impl Transaction {
         let query = self.prepare(group.query)?;
         let conn = self.connection_mut();
         group
-            .compile(&query, conn.dialect(), measures, None)?
+            .compile(&query, conn.dialect(), &BoundMeasures::new(measures), None)?
             .sql
             .explain(conn)
             .await
@@ -428,23 +427,9 @@ impl Transaction {
         measures: A,
     ) -> Result<Vec<(K::Output, A::Output)>> {
         let query = self.prepare(group.query)?;
-        let conn = self.connection_mut();
-        let GroupQuery {
-            sql,
-            key_names,
-            names,
-        } = group.compile(&query, conn.dialect(), &measures, None)?;
-        sql.fetch_all(conn)
-            .await?
-            .into_iter()
-            .map(|row| {
-                let row = Row(row);
-                Ok((
-                    K::decode(&row, &mut key_names.iter())?,
-                    measures.decode(&row, &mut names.iter())?,
-                ))
-            })
-            .collect()
+        group
+            .read_on(&query, self.connection_mut(), BoundMeasures::new(&measures))
+            .await
     }
 
     /// Page reduced groups with one lookahead row, after HAVING and top_per.
@@ -456,22 +441,61 @@ impl Transaction {
         size: u32,
     ) -> Result<Page<(K::Output, A::Output)>> {
         let query = self.prepare(group.query)?;
-        let conn = self.connection_mut();
+        group
+            .page_on(
+                &query,
+                self.connection_mut(),
+                BoundMeasures::new(&measures),
+                number,
+                size,
+            )
+            .await
+    }
+}
+
+impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
+    pub(crate) async fn read_on<A: Measures<M>>(
+        &self,
+        query: &Query<M>,
+        conn: &mut db::Conn,
+        bound: BoundMeasures<'_, M, A>,
+    ) -> Result<Vec<(K::Output, A::Output)>> {
         let GroupQuery {
             sql,
             key_names,
             names,
-        } = group.compile(
-            &query,
-            conn.dialect(),
-            &measures,
-            Some(paging(number, size)?),
-        )?;
+        } = self.compile(query, conn.dialect(), &bound, None)?;
+        sql.fetch_all(conn)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let row = Row(row);
+                Ok((
+                    K::decode(&row, &mut key_names.iter())?,
+                    bound.measures.decode(&row, &mut names.iter())?,
+                ))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn page_on<A: Measures<M>>(
+        &self,
+        query: &Query<M>,
+        conn: &mut db::Conn,
+        bound: BoundMeasures<'_, M, A>,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<(K::Output, A::Output)>> {
+        let GroupQuery {
+            sql,
+            key_names,
+            names,
+        } = self.compile(query, conn.dialect(), &bound, Some(paging(number, size)?))?;
         let rows = sql.fetch_all(conn).await?;
         decode_page(rows, number, size, |row| {
             Ok((
                 K::decode(row, &mut key_names.iter())?,
-                measures.decode(row, &mut names.iter())?,
+                bound.measures.decode(row, &mut names.iter())?,
             ))
         })
     }

@@ -48,6 +48,19 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         .asc(|i| i.stock)
         .desc(|i| i.title);
     assert_eq!(selection.count().await?, 1);
+    // A SQL aggregate or typed projection must not skip the dynamic mask.
+    assert!(matches!(
+        selection.aggregate(Item::STOCK.sum()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        selection.grouped(Item::STOCK, Item::ID.count()).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        selection.project_page(Item::STOCK, 1).await,
+        Err(Error::Invalid(_))
+    ));
     assert!(selection.exists().await?);
     assert_eq!(selection.first().await?.unwrap()["title"], "In store");
     let unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));

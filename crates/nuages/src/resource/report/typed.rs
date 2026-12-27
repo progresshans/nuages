@@ -1,0 +1,157 @@
+//! Typed reads for a prepared resource. The selection already owns the
+//! actor's row scope, organization and additional local predicates.
+use super::{Field, Policy, ResourceQuery, Selection};
+use crate::{
+    Error, Result,
+    data::{BoundMeasures, Measures, Model, Page, Projection, Selection as Columns},
+    db::Conn,
+};
+
+fn fields<M: Model>(selection: impl Columns<M>) -> Result<Vec<&'static Field>> {
+    let mut fields = Vec::new();
+    selection.fields(&mut fields)?;
+    Ok(fields)
+}
+
+impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
+    // A row mask can hide even a non-NULL field for a single record.
+    // Returning NULL or silently dropping the record would change the
+    // result. The projected JSON paths retain their dynamic behavior.
+    fn check_fields(&self, aggregate: bool) -> Result<impl Fn(&'static Field) -> Result<()> + '_> {
+        if M::ROW_ACCESS.is_some() {
+            return Err(Error::Invalid(
+                "typed resource reads require row-independent field access",
+            ));
+        }
+        let access = M::fields(self.actor);
+        Ok(move |field| {
+            Self::require_scalar(self.resource, &access, self.columns.as_deref(), field)?;
+            if aggregate && access.no_aggregate.contains(field.name) {
+                return Err(Error::Forbidden);
+            }
+            Ok(())
+        })
+    }
+
+    fn project<S: Columns<M>>(&self, columns: S) -> Result<Projection<'_, M, S>> {
+        let check = self.check_fields(false)?;
+        for field in fields(columns)? {
+            check(field)?;
+        }
+        Ok(self.query.project(columns))
+    }
+
+    fn bind<'a, A: Measures<M>>(
+        &self,
+        keys: &[&'static Field],
+        measures: &'a A,
+    ) -> Result<BoundMeasures<'a, M, A>> {
+        let check = self.check_fields(true)?;
+        for &key in keys {
+            check(key)?;
+        }
+        let bound = BoundMeasures::new(measures);
+        bound.visit_fields(check)?;
+        Ok(bound)
+    }
+
+    pub(in crate::resource) async fn project_page<S: Columns<M>>(
+        &self,
+        db: &mut Conn,
+        columns: S,
+        page: u32,
+    ) -> Result<Page<S::Output>> {
+        self.project(columns)?
+            .page_on(db, page, self.resource.size)
+            .await
+    }
+
+    pub(in crate::resource) async fn aggregate<A: Measures<M>>(
+        &self,
+        db: &mut Conn,
+        measures: A,
+    ) -> Result<A::Output> {
+        self.query.reduce(db, self.bind(&[], &measures)?).await
+    }
+
+    pub(in crate::resource) async fn grouped<K: Columns<M>, A: Measures<M>>(
+        &self,
+        db: &mut Conn,
+        keys: K,
+        measures: A,
+    ) -> Result<Vec<(K::Output, A::Output)>> {
+        let bound = self.bind(&fields(keys)?, &measures)?;
+        self.query
+            .group_by(keys)
+            .read_on(&self.query, db, bound)
+            .await
+    }
+
+    pub(in crate::resource) async fn grouped_page<K: Columns<M>, A: Measures<M>>(
+        &self,
+        db: &mut Conn,
+        keys: K,
+        measures: A,
+        page: u32,
+    ) -> Result<Page<(K::Output, A::Output)>> {
+        let bound = self.bind(&fields(keys)?, &measures)?;
+        self.query
+            .group_by(keys)
+            .page_on(&self.query, db, bound, page, self.resource.size)
+            .await
+    }
+}
+
+impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
+    /// A page of visible scalar columns in the current order. Typed
+    /// reads require a policy without per-record field masks.
+    pub async fn project_page<S: Columns<M>>(
+        &mut self,
+        columns: S,
+        page: u32,
+    ) -> Result<Page<S::Output>> {
+        let (db, selected) = self.prepare().await?;
+        selected.project_page(db, columns, page).await
+    }
+
+    /// Visit only the selected local columns, in order, on this transaction.
+    /// The visitor runs with the connection held. Row masks are not supported.
+    pub async fn stream<S: Columns<M>, F: Future<Output = Result<()>>>(
+        &mut self,
+        columns: S,
+        visit: impl FnMut(S::Output) -> F,
+    ) -> Result<u64> {
+        let (db, selected) = self.prepare().await?;
+        selected.project(columns)?.stream_on(db, visit).await
+    }
+
+    /// Reduce this selection without paging. Every metric input, including
+    /// conditional expressions, must be visible and allowed for aggregation.
+    /// Per-record masks cannot be represented by this SQL reduction.
+    pub async fn aggregate<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
+        let (db, selected) = self.prepare().await?;
+        selected.aggregate(db, measures).await
+    }
+
+    /// Reduce all matching rows in SQL, ordered by the typed local group
+    /// keys. Uses the same permission checks as [Self::aggregate].
+    pub async fn grouped<K: Columns<M>, A: Measures<M>>(
+        &mut self,
+        keys: K,
+        measures: A,
+    ) -> Result<Vec<(K::Output, A::Output)>> {
+        let (db, selected) = self.prepare().await?;
+        selected.grouped(db, keys, measures).await
+    }
+
+    /// Page groups after aggregation, using the resource's page size.
+    pub async fn grouped_page<K: Columns<M>, A: Measures<M>>(
+        &mut self,
+        keys: K,
+        measures: A,
+        page: u32,
+    ) -> Result<Page<(K::Output, A::Output)>> {
+        let (db, selected) = self.prepare().await?;
+        selected.grouped_page(db, keys, measures, page).await
+    }
+}

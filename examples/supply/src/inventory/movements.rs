@@ -126,7 +126,7 @@ async fn history(ctx: Context) -> Result<Response> {
         return Err(Error::Forbidden);
     }
     // Keep the product resource's policy and field mask in the same snapshot.
-    let item = report.resource::<Product>(STOCK)?.get(product).await?;
+    let item = STOCK.read(&mut report)?.get(product).await?;
     let on_hand = item["on_hand"].as_str().ok_or(Error::Forbidden)?;
     let m = Movement::cols();
     let entries = movements(product);

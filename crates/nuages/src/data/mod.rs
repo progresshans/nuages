@@ -47,8 +47,8 @@ pub use query::{
     Projection, Query, Ranked, Ranking, RelatedPage, Rows, Selection, Summable, ValueExpr, Window,
     WindowExpr, WindowFunctions, WindowRow, WindowRows,
 };
+pub(crate) use query::{BoundMeasures, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
-pub(crate) use query::{ReadColumns, SelectedRow, scalar};
 pub use query::{ScalarSubquery, Subquery};
 pub use rows::{BoundedRows, ModelRows};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};

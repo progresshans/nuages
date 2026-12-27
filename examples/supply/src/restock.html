@@ -14,6 +14,7 @@
 </header>
 <div class="tools">
   <span class="count">{{ 'Low stock' if en else '발주 기준 이하' }} <strong>{{ page.count }}</strong></span>
+  <span class="count">{{ 'Out of stock' if en else '품절' }} <strong>{{ page.empty }}</strong></span>
   {% if page.pending is not none %}
   <a class="count" href="{{ page.queue|local_url }}">{{ 'Pending purchases' if en else '승인 대기' }} <strong>{{ page.pending }}</strong></a>
   {% endif %}
@@ -43,6 +44,7 @@
 </nav>
 <div class="actions">
 <a class="quiet" href="{{ page.csv|local_url }}">{{ 'Download this page as CSV' if en else '현재 페이지 CSV 내려받기' }}</a>
+<a class="quiet" href="{{ page.thresholds|local_url }}">{{ 'Stock totals by threshold · first page (JSON)' if en else '발주 기준별 재고 집계 첫 페이지 JSON' }}</a>
 <a class="quiet" href="{{ page.download|local_url }}">{{ 'Download this page as JSON' if en else '현재 페이지 JSON 내려받기' }}</a>
 </div>
 {% endblock %}

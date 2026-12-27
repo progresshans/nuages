@@ -3,7 +3,7 @@ use nuages::prelude::*;
 
 pub(super) mod movements;
 
-pub(super) const STOCK: &str = "inventory.items";
+pub(super) const STOCK: ResourceHandle<Product> = ResourceHandle::new("inventory.items");
 
 #[derive(Model)]
 #[model(name = "supply.Product", table = "supply_product", audit = Required)]
@@ -143,8 +143,8 @@ pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
 }
 
 pub(super) fn stock() -> Resource<Product> {
-    Resource::new()
-        .name(STOCK)
+    STOCK
+        .builder()
         .narrow(|actor| {
             if actor.is_some_and(inventory_reader) {
                 Filter::all()
@@ -195,6 +195,22 @@ pub(super) fn stock() -> Resource<Product> {
         })
         .admin_page("low", "재고 부족 목록 내려받기", |view| async move {
             Response::json_attachment("restock.json", stock_page(&view).await?)
+        })
+        .admin_page("thresholds", "발주 기준별 재고 집계", |view| async move {
+            let c = Product::cols();
+            let groups = view
+                .objects()
+                .filter(low_stock())
+                .grouped_page(c.reorder_at, (c.id.count(), c.on_hand.sum()), view.page()?)
+                .await?;
+            let totals = groups.map(|(threshold, (items, units))| {
+                serde_json::json!({
+                    "reorder_at": threshold.to_string(),
+                    "products": items.to_string(),
+                    "on_hand": units.map(|value| value.to_string()),
+                })
+            });
+            Response::json_attachment("thresholds.json", totals)
         })
         .admin_page("low-csv", "재고 부족 CSV", |view| async move {
             let stock = stock_page(&view).await?;

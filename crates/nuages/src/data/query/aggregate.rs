@@ -130,6 +130,19 @@ impl Spec {
 }
 
 impl<M: Model> Term<M> {
+    // The source and every predicate matter. A hidden column used only
+    // in CASE or a metric's filter can change an otherwise visible count.
+    fn visit_local(&self, visit: &mut dyn FnMut(&'static Field) -> Result<()>) -> Result<()> {
+        match &self.input.source {
+            Source::Column(c) => visit(c.field)?,
+            Source::Expression(node, _) => node.visit_local(visit)?,
+        }
+        if let Some(condition) = &self.input.filter {
+            condition.0.visit_local(visit)?;
+        }
+        Ok(())
+    }
+
     // A computed grouping key adds one inner SELECT. Carry only columns
     // required by the outer reductions, including filters and CASE arms.
     fn columns(&self, columns: &mut BTreeSet<&'static str>) -> Result<()> {
@@ -138,13 +151,7 @@ impl<M: Model> Term<M> {
             columns.insert(f.column);
             Ok(())
         };
-        match &self.input.source {
-            Source::Column(c) => collect(c.field)?,
-            Source::Expression(node, _) => node.visit_local(&mut collect)?,
-        }
-        if let Some(condition) = &self.input.filter {
-            condition.0.visit_local(&mut collect)?;
-        }
+        self.visit_local(&mut collect)?;
         // The scalar overflow branch may reference the row key to keep
         // constant folding from evaluating an unselected failure branch.
         if matches!(self.input.source, Source::Expression(..)) || self.input.filter.is_some() {
@@ -467,6 +474,31 @@ pub(super) fn check_binds(sql: &Sql, dialect: Dialect) -> Result<()> {
     Ok(())
 }
 
+// Resource reports check these exact terms against the caller's field mask
+// before handing them to the same compiler used by storage-only queries.
+pub(crate) struct BoundMeasures<'a, M, A> {
+    measures: &'a A,
+    terms: Vec<Term<M>>,
+}
+
+impl<'a, M: Model, A: Measures<M>> BoundMeasures<'a, M, A> {
+    pub(crate) fn new(measures: &'a A) -> Self {
+        let mut terms = Vec::new();
+        measures.terms(&mut terms);
+        Self { measures, terms }
+    }
+
+    pub(crate) fn visit_fields(
+        &self,
+        mut visit: impl FnMut(&'static Field) -> Result<()>,
+    ) -> Result<()> {
+        for term in &self.terms {
+            term.visit_local(&mut visit)?;
+        }
+        Ok(())
+    }
+}
+
 impl Transaction {
     /// Reduce all matching rows in one statement, without a GROUP BY.
     pub async fn aggregate<M: Model, A: Measures<M>>(
@@ -475,16 +507,25 @@ impl Transaction {
         measures: A,
     ) -> Result<A::Output> {
         let query = self.prepare(query)?;
-        let conn = self.connection_mut();
+        query
+            .reduce(self.connection_mut(), BoundMeasures::new(&measures))
+            .await
+    }
+}
+
+impl<M: Model> Query<M> {
+    pub(crate) async fn reduce<A: Measures<M>>(
+        &self,
+        conn: &mut db::Conn,
+        bound: BoundMeasures<'_, M, A>,
+    ) -> Result<A::Output> {
         let dialect = conn.dialect();
         let mut sql = db::query("SELECT ");
-        let mut terms = Vec::new();
-        measures.terms(&mut terms);
-        let names = outputs(&mut sql, &terms, dialect, std::iter::empty())?;
+        let names = outputs(&mut sql, &bound.terms, dialect, std::iter::empty())?;
         sql.push(format!(" FROM {} AS q0", ident(M::TABLE)));
-        query.predicates(&mut sql, dialect)?;
+        self.predicates(&mut sql, dialect)?;
         check_binds(&sql, dialect)?;
         let row = Row(sql.fetch_one(conn).await?);
-        measures.decode(&row, &mut names.iter())
+        bound.measures.decode(&row, &mut names.iter())
     }
 }
