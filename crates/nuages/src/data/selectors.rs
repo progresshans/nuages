@@ -4,9 +4,19 @@
 
 macro_rules! column_selectors {
     ($model:ident) => {
+        $crate::data::column_selectors!(pub for $model);
+
+        /// Replace all explicit sort keys. Further `order_by` calls append.
+        #[must_use]
+        pub fn reorder_by(mut self, order: $crate::data::Order<$model>) -> Self {
+            self.order.clear();
+            self.order_by(order)
+        }
+    };
+    ($vis:vis for $model:ident) => {
         /// Add a predicate built once from the model's typed columns.
         #[must_use]
-        pub fn filter_with<P>(
+        $vis fn filter_with<P>(
             self,
             predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Columns) -> P,
         ) -> Self
@@ -19,7 +29,7 @@ macro_rules! column_selectors {
 
         /// Append an ascending sort key, just like `order_by(column.asc())`.
         #[must_use]
-        pub fn asc<T>(
+        $vis fn asc<T>(
             self,
             field: impl FnOnce(
                 &<$model as $crate::data::HasColumns>::Columns,
@@ -33,7 +43,7 @@ macro_rules! column_selectors {
 
         /// Append a descending sort key, just like `order_by(column.desc())`.
         #[must_use]
-        pub fn desc<T>(
+        $vis fn desc<T>(
             self,
             field: impl FnOnce(
                 &<$model as $crate::data::HasColumns>::Columns,
@@ -43,13 +53,6 @@ macro_rules! column_selectors {
             $model: $crate::data::HasColumns,
         {
             self.order_by(field($model::cols()).desc())
-        }
-
-        /// Replace all explicit sort keys. Further `order_by` calls append.
-        #[must_use]
-        pub fn reorder_by(mut self, order: $crate::data::Order<$model>) -> Self {
-            self.order.clear();
-            self.order_by(order)
         }
     };
 }

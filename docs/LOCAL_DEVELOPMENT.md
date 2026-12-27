@@ -2,6 +2,34 @@
 
 [첫 앱](../README.md#run-your-first-app)은 로컬 Rust와 SQLite로 실행한다. 개발은 최신 stable을 권장한다. `Cargo.toml`의 [rust-version](https://doc.rust-lang.org/cargo/reference/rust-version.html) 1.95는 이 소스를 사용할 수 있는 최소 Rust 버전이다. `rustup update stable`로 개발 도구를 최신화해도 이 값은 유지한다. Linux ARM64에서 1.95.0, Apple Silicon Mac에서 1.100.1로 확인했다. [CLI 설치](../crates/nuages-cli/README.md) · [기존 앱 전환](UPGRADING.md) OrbStack은 PostgreSQL이나 MySQL이 필요한 개발을 위한 선택 도구다.
 
+## 같은 소스에서 검사를 묶는 방법
+
+여러 담당자가 같은 체크아웃의 같은 기능으로 확인할 항목을 모았다면 저장소 루트에서 한 번 실행한다. `--plan`을 붙이면 빌드 없이 선택을 확인한다.
+
+```sh
+./dev/verify nuages/storage=resource_reads:: nuages/storage=routes:: nuages/storage=query_flow::on_local_sqlite
+./dev/verify --features shop/html shop/commerce=shop_on_project_sqlite
+```
+
+- 형식은 `패키지/검사대상=테스트필터`다. 필터는 Rust 테스트 이름의 부분 문자열이다. 빼면 해당 실행 파일의 기본 테스트 전체를 실행한다. 같은 실행 파일은 한 번만 실행한다. 필터를 여럿 주면 각각 통과한 테스트가 하나 이상 있어야 한다. 무시된 검사와 잘못된 이름은 통과로 세지 않는다.
+- 기본 기능의 조합이 호환되는 검사만 묶는다. 기능을 합치면 의미가 달라지는 API 전용 앱 등은 해당 명령을 따로 유지한다. 서버 DB는 격리와 초기화가 필요한 [기존 DB 도구](../db)를 사용한다. 소스와 설정이 다르면 결과를 재사용하지 않는다.
+- `dev/verify`, 로컬 PR 검사와 `db verify`의 공통 Cargo 빌드는 macOS·Linux에서 같은 Git 작업 공간의 연결된 작업 트리끼리 순서를 조율한다. 컴파일이 끝나면 실행 파일별 테스트는 독립적이다. 일반 `cargo`, 다른 clone, 외부 VM에는 적용되지 않는다. 로컬 기본 Cargo 작업 수는 2이며 `CARGO_BUILD_JOBS`로 선택한다. 외부에서 지정한 공용 출력 경로는 격리하지 않으므로 비교용 앱에서 같은 경로를 지정하지 않는다.
+- 변경이 작으면 한 담당자가 같은 소스 트리와 출력 경로에서 반복한다. 검사 직전의 `cargo check`나 별도 `cargo build`를 생략한다. 필요할 때만 캐시 소유자와 대상 경로를 확인하고 정리한다. 공간 회수와 누적 쓰기는 별개다.
+
+### P43 로컬 빌드 비교
+
+macOS ARM64, Cargo 1.100.1, 작업 수 2, `verify`, 기본 SQLite, 네트워크 없이 위 첫 명령의 세 필터를 비교했다. [실측표](reference/p43-builds.csv)는 같은 P42 제품 소스와 잠금 파일 기준이다. 최초 의존성 준비와 복제는 제외했다. 독립 방식은 기존 `db.build_tests`를 필터마다 호출했다. 같은 캐시를 APFS로 복제한 별도 출력 세 곳과 통합 출력 한 곳을 사용했다. 두 조건에서 런타임 소스의 수정 시간만 갱신해 공통 의존성은 다시 만들지 않았다. 각 조건이 통과한 테스트 28개의 이름과 중복 여부를 대조했다.
+
+| 실행 | Nuages 패키지 재빌드 | 경과 시간 | 호스트 쓰기량 |
+| --- | ---: | ---: | ---: |
+| 독립 | 3회 | 203.006초 | 5.684 GB |
+| 통합 | 1회 | 60.463초 | 2.220 GB |
+| 통합 후 소스 변경 없이 같은 테스트 | 0회 | 12.873초 | 0.083 GB |
+
+통합은 Cargo 대상 2개를 빌드하고 228개를 재사용했다. 변경 없는 실행은 230개 모두 재사용했다. 같은 실행에 중복 필터를 추가해도 28개만 실행하고, 없는 필터를 섞으면 실패했다. 두 작업 트리에서 빌드 잠금의 획득과 해제도 대조했다.
+
+시간은 빌드와 테스트가 끝날 때까지다. [NVMe 데이터 단위](https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log)의 차이에 512,000을 곱해 장치 전체 호스트 쓰기 바이트를 구했다. 늦은 반영을 위해 종료 후 약 4초까지 포함했고 내장 장치 블록 쓰기와 스왑아웃 카운터를 별도로 관찰했다. 동시 작업과 스왑을 포함한 단일 비교다. 관찰된 약 61%의 차이를 전체 개발 시간의 개선율, 특정 프로세스의 쓰기나 NAND 마모율로 해석하지 않는다. 측정값은 CI 통과 조건이 아니다.
+
 ## 앱을 실행할 때
 
 - 저장소의 `cargo build --locked -p nuages-cli`는 프로젝트 생성 도구를 준비한다. `export PATH="$PWD/target/debug:$PATH"`를 적용하고 `nuages new ../my-board`로 생성한다. CLI가 참조할 소스 위치가 바뀌었다면 생성 시 `NUAGES_SOURCE`에 Nuages 저장소 루트를 지정한다.
@@ -258,3 +286,15 @@ Cargo가 출력한 `Executable tests/storage/main.rs`의 실제 실행 파일 �
 docker --context orbstack compose --env-file /dev/null \
   -p "$(cat .local/db/project)" -f dev/compose.yaml logs --tail 40 pg17
 ```
+
+## 후보의 Linux 전체 검사
+
+[Candidate workspace](../.github/workflows/candidate.yml)는 GitHub Actions의 수동 실행이다. 통합한 소스를 선택하고 실행 기록의 커밋과 `rustc -vV`를 확인한다. CLI에서는 원격의 기존 브랜치 또는 태그를 지정한다.
+
+```sh
+gh workflow run candidate.yml --ref main
+```
+
+Ubuntu x86_64에서 작업 공간의 최소 Rust 버전을 읽고 `verify`로 일반 테스트와 문서 예제를 한 번의 Cargo 호출로 실행한다. 선택형 외부 서비스, 서버 DB 및 기본 제외 테스트는 여기서 검증하지 않는다. 검사 실패 시 해당 원인을 고친 후 새 커밋을 식별한다. 이전 실행을 새 후보의 결과로 사용하지 않는다.
+
+PR을 열거나 병합할 때 전체 작업이 추가로 실행되지 않는다. 이 검사를 위해 개발용 Mac에 별도의 Linux 의존성 사본과 전체 빌드 볼륨을 만들 필요가 없다. Linux 도구를 직접 진단하거나 다른 아키텍처를 확인할 때만 해당 환경을 준비한다.

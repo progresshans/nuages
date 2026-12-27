@@ -146,6 +146,14 @@ Board의 기존 `.notify(...)`와 `nuages jobs`, 대표 이미지·개발용 복
 4. **캐시** · 그룹에 영향을 주는 모든 쓰기 경로에 무효화를 적용한 뒤 공유 읽기를 켠다. 이전 코드가 계속 쓰고 있다면 이전 코드도 세대를 올리거나, 전환이 끝날 때까지 공유 읽기를 보류한다. DB를 복원하면 새 캐시 이름을 사용한다. [캐시](CACHE.md)
 5. **메일과 화면** · [계정 발송 설정](MAIL.md#가입주소-변경복구에-연결하기)과 공개 출처를 확인한다. 인증 링크 원문은 옛 메일함에서 이관하거나 재전송하지 않는다. Board의 공개 API를 바꾼 앱은 [선택한 클라이언트 작업](../examples/react/README.md)을 다시 생성해 대조한다.
 
+## P43 자동 경로 이름 전환
+
+`Resource::name("board.articles")`에 연결한 목록은 이제 미들웨어와 뷰에서 항상 `board.articles_list`로 보인다. 이전 버전에서 같은 작업 이름이 하나뿐이면 `articles_list`가 보였다. 데이터 이력과 HTTP 주소는 변하지 않는다.
+
+1. 요청 분기, 권한을 검사하는 미들웨어, 로그와 지표 분류에서 `request.route_name() == Some("articles_list")`를 `request.route_name() == Some("board.articles_list")`로 고친다. 뷰의 `ctx.route_name()`은 같은 전체 이름을 `&str`로 돌려준다. `Route::get("mine", …)`처럼 직접 지정한 이름은 그대로 둔다.
+2. `url_for`·`url_for_query`, `cors`, `profile_route`는 짧은 이름이 유일하면 기존 코드도 동작한다. 두 번째 리소스를 추가하기 전에 전체 이름으로 바꾼다. 겹치는 별칭은 링크 조회에서 실패하며 CORS와 프로필 설정은 앱 구성에서 거절된다. `nuages check`로 확인하고 v1에 준 CORS 허용이 v2에는 없는지 검증한다.
+3. `operation_prefix("articles")`를 사용한 앱은 [기존 SDK 작업 ID](API.md#공개-작업-id)를 계속 사용한다. 경로 이름을 바꾸려고 이 설정을 지울 필요가 없다. [Board의 두 버전](../examples/board/tests/flows/contract.rs) · [경로와 별칭 규칙](WEB.md#리소스의-이름-공간과-api-버전)
+
 ## P42 후보로 옮기기
 
 [후보 69202e7cdb57](https://github.com/progresshans/nuages/tree/69202e7cdb577806a8de1c1a632d92a80f3f880f)에 맞춰 CLI, 런타임과 파생 매크로를 함께 선택한다. 기존 클라이언트가 있다면 먼저 현재 앱에서 명세와 이력 파일, 앱의 잠금 파일을 보관한다. 후보와 이전 실행 파일은 서로 다른 경로에 둔다.

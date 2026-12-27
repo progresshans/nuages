@@ -26,7 +26,9 @@ let site = App::new("Catalog")
 
 - `ctx.url_for("catalog.v1.items_list", &[])?`는 `/v1/items/`를 만든다. 상세는 `catalog.v1.items_detail`에 `id`를 넘긴다. 같은 리소스에 HTML·관리자를 등록하면 목록 이름은 `catalog.v1.page_items_list`와 `catalog.v1.admin_items_list`다. 직접 지정한 서비스 이름에는 이름 공간이 자동으로 붙지 않는다.
 - 같은 작업의 짧은 이름이 유일하면 역방향 URL에 전체 이름과 짧은 이름을 모두 쓸 수 있다. 예를 들어 Board의 `board.articles_list`는 `articles_list`와 같은 경로다. 위 두 버전처럼 이름이 겹치면 짧은 별칭 `items_list`는 사라진다. 이름 공간을 생략한 리소스나 명시한 서비스가 같은 이름을 차지하면 두 경로를 알려 주고 등록을 중단한다. [이름과 경로 검사](../crates/nuages/tests/storage/routes.rs)
-- CORS와 미들웨어는 경로 이름을 사용한다. 짧은 이름이 유일하면 짧은 이름, 여러 곳에서 쓰이면 전체 이름이다. 새 버전을 추가할 때 해당 설정을 확인한다. OpenAPI의 [공개 작업 ID](API.md#공개-작업-id)는 처음부터 각 리소스의 전체 이름을 사용한다. `catalog.v1.items_list`는 v2를 등록하거나 삭제해도 유지된다.
+- `Context::route_name()`과 미들웨어의 `RequestInfo::route_name()`은 첫 등록부터 `catalog.v1.items_list` 같은 전체 이름을 사용한다. 같은 모델의 v2를 추가하거나 등록 순서를 바꿔도 v1의 이름을 유지한다. 직접 등록한 서비스는 지정한 이름을 그대로 쓴다.
+- OpenAPI의 [공개 작업 ID](API.md#공개-작업-id)는 기본적으로 전체 이름과 같다. `operation_prefix`나 `operation_id`로 기존 클라이언트의 식별자를 고정해도 경로 이름은 바뀌지 않는다. 예를 들어 [Board](../examples/board/tests/flows/contract.rs)의 첫 목록은 `board.articles_list`로 찾고 SDK는 `articles_list`로 연결한다.
+- CORS와 프로필 경로 설정은 역방향 링크와 같은 이름표를 사용한다. 유일한 짧은 별칭도 받아들이지만, 겹치는 별칭으로 특정 경로를 선택하면 앱 구성이 실패한다. 기존 앱의 [전환 예](UPGRADING.md#p43-자동-경로-이름-전환)를 참고한다.
 - 한 리소스의 `api`, `pages`, `admin`은 각각 마지막 호출로 해당 설정을 교체한다. 동시에 여러 주소를 제공하려면 위 예처럼 별도 이름과 경로로 마운트한다. 두 리소스의 필드 구성과 조회 조건은 따로 지정하며 모델의 공통 정책은 유지한다.
 
 ### 자동 목록의 링크와 필터 이름
@@ -138,6 +140,24 @@ const FIELD_MASKS: &'static [FieldMask<Self>] = &[
 | `Route::post(...).with_image()` | multipart의 `data`에 JSON 객체를, `file`에 이미지 한 장을 받는다. `App::command_images`로 저장 전용 소유 모델 하나를 등록해야 한다. |
 
 JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없이 400을 반환한다. `ctx.input::<PlaceOrder>()?`는 파싱한 입력을 꺼내 앱의 요청 타입으로 변환한다. 타입 변환에 실패하면 422와 `invalid_input` 필드 오류를 반환한다. OpenAPI에 제공한 스키마만으로 앱의 업무 규칙을 검사하지는 않는다. [실제 요청 예시](../examples/shop/README.md)
+
+### 요청과 응답 타입으로 JSON 경로 선언하기
+
+`dto` 기능을 켜면 `Route::get_typed`는 핸들러의 반환 타입에서, `post_typed`·`patch_typed`·`put_replace_typed`는 입력과 반환 타입에서 검증 규칙과 OpenAPI를 만든다. 입력 타입에 `Deserialize`와 `schemars::JsonSchema`를, 출력 타입에 `Serialize`와 `schemars::JsonSchema`를 구현한다. 쓰기 핸들러는 변환이 끝난 객체를 두 번째 인자로 받는다. `ctx.input()`을 다시 호출할 필요가 없다.
+
+```rust
+Route::post_typed(
+    "shop.acknowledge",
+    "/api/organizations/{org}/spending/acknowledge/",
+    |ctx, selection: spending::Selection| async move {
+        spending::acknowledge(ctx.command().await?, ctx.path_key("org")?, selection).await
+    },
+)
+```
+
+[Shop의 지출 확인](../examples/shop/src/routes.rs)은 `Result<spending::Acknowledgement>`를 반환한다. 성공 상태는 200이다. 최초 생성과 중복 요청을 구별하는 POST에는 `Route::create_typed`를 사용한다. 앱이 `dto::Creation::Created(value)`를 반환하면 201, `Replayed(value)`를 반환하면 200이며 두 경우 모두 내부 값만 JSON으로 보낸다. 중복 판정은 앱이 맡는다.
+
+기존 인증·CSRF와 아래의 객체·오류 규칙을 그대로 적용한다. PATCH와 PUT은 `#[serde(deny_unknown_fields)]` 등으로 허용 필드를 닫고 전체 교체에는 모든 키를 요구한다. HTML과 같은 `Form`을 쓰거나 응답 헤더를 직접 붙일 때는 일반 경로에 `dto::request`나 `dto::response`를 조합할 수 있다. [방향별 필드와 응답 상태 검사](../crates/nuages/tests/storage/dto/typed.rs)
 
 ### 직접 작성한 JSON 경로의 계약
 입력에는 스키마를 반환하는 함수 또는 `Form`을 직접 전달할 수 있다. 다음 예시는 모델에서 가져온 제목을 정리하고 길이를 확인한다. 핸들러의 `ctx.input()`은 정리된 필드를 받는다. 이 경로는 내용을 미리 볼 뿐 저장하지 않는다.
@@ -332,6 +352,23 @@ pub fn app() -> App {
 
 본문을 받는 앱 경로에는 `.body_limit(bytes)`와 `.read_timeout(duration)`으로 더 작은 한도를 지정할 수 있다. 앱의 전역 한도와 경로별 한도 중 작은 값이 적용된다. SQL과 외부 I/O는 각각의 [기한](DATABASES.md#서비스의-기한과-결과-스트리밍)을 사용한다.
 
+#### 경로에서 선택한 요청 헤더
+
+`Route::header`로 선언한 공개 헤더만 `RequestInfo::header`와 `Context::header`에서 읽는다. 이름은 대소문자를 구분하지 않는다. 미선언·생략한 값과 미등록 경로에서는 `None`을 반환한다. `Accept-Language` 원문과 앱이 선택한 `language()`는 다를 수 있다.
+
+```rust
+Route::get("build", "/build/", build_schema, |ctx| async move {
+    ctx.json(build_info(ctx.header("X-Client-Version")))
+})
+.header(HeaderParam::text("X-Client-Version").required().max_len(24))
+.header("Accept-Language")
+.header("If-None-Match")
+```
+
+문자열 이름만 쓰면 선택 항목이다. 값은 인쇄 가능한 ASCII 한 줄이며 빈 값도 제출로 본다. 같은 이름의 여러 줄, 필수 헤더 누락, 길이 초과는 Host 확인 뒤 미들웨어 진입 전에 400으로 거절한다. 쉼표로 구분된 한 줄은 그대로 전달한다. OpenAPI에 헤더의 필수 여부와 길이를 표시한다. `If-None-Match`나 `Idempotency-Key`에 따른 동작과 교차 출처 전송 허용은 앱이 별도로 정한다.
+
+인증·쿠키·CSRF·Host·Origin·전송 제어 등 예약된 이름은 등록할 수 없다. 서명 웹훅은 기존 전용 헤더 선언을 쓴다. `RequestInfo`의 디버그 출력은 값을 숨긴다. 앱 고유의 비밀 헤더도 이 목록에 넣지 않고, 미들웨어에서는 인증 전 입력을 권한 근거로 쓰지 않는다. [헤더 선언과 요청 검사](../crates/nuages/tests/storage/http_contract/middleware/headers.rs)
+
 #### 요청 상태와 응답 헤더
 
 `Middleware::provide`가 반환한 타입은 뒤 미들웨어의 `request.request_data::<T>()`와 뷰의 `ctx.request_data::<T>()`에서 빌려 쓴다. 타입 하나에 공급자 하나만 등록한다. 다른 요청의 값은 보이지 않는다.
@@ -474,7 +511,9 @@ app.cors("http://127.0.0.1:5173", &["session", "count"], &[])
    .cors("http://127.0.0.1:5173", &["login", "book"], &["Content-Type", "X-CSRF-Token"])
 ```
 
-메서드별로 등록한 작업 이름과 정확한 출처를 사용한다. HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청은 업무나 로그인 한도를 소비하지 않는다. 쿠키를 보내는 프런트엔드는 `credentials: "include"`와 세션별 CSRF를 함께 사용한다. CORS를 설정해도 브라우저의 SameSite·타사 쿠키 정책은 유지된다.
+메서드별 경로 이름과 정확한 출처를 사용한다. 자동 API는 `.cors("https://store.example", &["catalog.v1.items_list"], &[])`처럼 전체 이름으로 허용한다. v2는 별도로 설정해야 한다. 같은 출처에 전체 이름과 짧은 별칭을 중복 지정하면 등록이 거절된다. 임의로 지정한 공개 작업 ID는 CORS 대상에 추가되지 않는다. [경로별 확인 사례](../crates/nuages/tests/storage/routes.rs)
+
+HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청은 업무나 로그인 한도를 소비하지 않는다. 쿠키를 보내는 프런트엔드는 `credentials: "include"`와 세션별 CSRF를 함께 사용한다. CORS를 설정해도 브라우저의 SameSite·타사 쿠키 정책은 유지된다.
 
 `Route::rate_limit(30, Duration::from_secs(60))`은 인증이 끝난 사용자와 작업별로 고정 구간을 센다. 구간이 끝나기 전에 한도를 넘으면 `429`와 남은 초를 `Retry-After`에 돌려준다. 요청 준비에서 거부한 시도는 세지 않고 핸들러에 진입한 요청은 업무가 실패해도 센다. 라우터 인스턴스의 메모리를 쓰므로 여러 서버가 자동으로 한도를 공유하지 않는다. 로그인 보호와 본문 제한은 별도로 설정한다.
 

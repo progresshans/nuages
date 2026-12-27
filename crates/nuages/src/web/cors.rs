@@ -1,6 +1,6 @@
 //! Cross-origin grants are explicit for each API operation, including
 //! session and login. Never infer an allowlist from the request itself.
-use super::{BodyKind, Endpoint, Format, Response, dispatch::single};
+use super::{BodyKind, Catalog, Endpoint, Format, Response, dispatch::single};
 use crate::{Error, Result};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use std::{
@@ -75,13 +75,16 @@ impl Cors {
         Ok(())
     }
 
-    pub(crate) fn validate(&self, endpoints: &[Endpoint]) -> Result<()> {
-        for (name, grants) in &self.operations {
-            let ep = endpoints
-                .iter()
-                .find(|e| &e.name == name)
+    pub(crate) fn resolve(&mut self, catalog: &Catalog, endpoints: &[Endpoint]) -> Result<()> {
+        for (name, grants) in std::mem::take(&mut self.operations) {
+            let ep = catalog
+                .endpoint(&name, endpoints)
                 .filter(|e| e.format == Format::Api || e.name == "openapi")
-                .ok_or_else(|| Error::Schema(format!("unknown CORS API operation {name}")))?;
+                .ok_or_else(|| {
+                    Error::Schema(format!(
+                        "unknown or ambiguous CORS route {name}. Use a qualified API route name"
+                    ))
+                })?;
             if ep.webhook().is_some() {
                 return Err(Error::Schema(format!(
                     "{name}: webhooks do not accept CORS grants"
@@ -101,6 +104,17 @@ impl Cors {
                             "{name}: cross-origin writes require X-CSRF-Token and JSON bodies also require Content-Type"
                         )));
                     }
+                }
+            }
+            // A full name and its short alias can grant different origins,
+            // but must never give the same origin conflicting header sets.
+            let resolved = self.operations.entry(ep.name.clone()).or_default();
+            for (origin, grant) in grants {
+                if resolved.insert(origin, grant).is_some() {
+                    return Err(Error::Schema(format!(
+                        "duplicate CORS grant for {}",
+                        ep.name
+                    )));
                 }
             }
         }

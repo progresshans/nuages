@@ -1,5 +1,5 @@
 use super::manager;
-use nuages::prelude::*;
+use nuages::{ReadScope, prelude::*};
 
 pub(super) mod movements;
 
@@ -143,19 +143,25 @@ pub(super) fn catalog() -> Resource<Product> {
         .order_by(Product::SKU.asc())
 }
 
-pub(super) fn low_stock() -> Filter<Product> {
+fn low_stock() -> Filter<Product> {
     Product::ON_HAND.compare_column(Compare::Lte, Product::REORDER_AT)
+}
+
+// Keep the caller's authenticated resource, order and page size. This
+// selection powers the stock desk, grouped report and both exports.
+pub(super) fn low_inventory<S: ReadScope<Product>>(stock: S) -> S {
+    stock.filter(low_stock())
+}
+
+fn deficit(count: i64, threshold: i64) -> String {
+    threshold.saturating_sub(count).max(0).to_string()
 }
 
 // Compute from already visible values, including in the CSV and stock
 // report. Equality still qualifies for the low-stock list with zero deficit.
 pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
-    let count = |key: &str| item.get(key)?.as_str()?.parse::<u64>().ok();
-    Some(
-        count("reorder_at")?
-            .saturating_sub(count("on_hand")?)
-            .to_string(),
-    )
+    let count = |key: &str| item.get(key)?.as_str()?.parse::<i64>().ok();
+    Some(deficit(count("on_hand")?, count("reorder_at")?))
 }
 
 pub(super) fn stock() -> Resource<Product> {
@@ -210,14 +216,16 @@ pub(super) fn stock() -> Resource<Product> {
             )?)
         })
         .admin_page("low", "재고 부족 목록 내려받기", |view| async move {
-            Response::json_attachment("restock.json", stock_page(&view).await?)
+            Response::json_attachment(
+                "restock.json",
+                low_inventory(view.objects()).page(view.page()?).await?,
+            )
         })
         .admin_page("thresholds", "발주 기준별 재고 집계", |view| async move {
-            let c = Product::cols();
-            let groups = view
-                .objects()
-                .filter(low_stock())
-                .grouped_page(c.reorder_at, (c.id.count(), c.on_hand.sum()), view.page()?)
+            let groups = low_inventory(view.objects())
+                .grouped_page_with(view.page()?, |p| {
+                    (p.reorder_at, (p.id.count(), p.on_hand.sum()))
+                })
                 .await?;
             let totals = groups.map(|(threshold, (items, units))| {
                 serde_json::json!({
@@ -229,22 +237,26 @@ pub(super) fn stock() -> Resource<Product> {
             Response::json_attachment("thresholds.json", totals)
         })
         .admin_page("low-csv", "재고 부족 CSV", |view| async move {
-            let stock = stock_page(&view).await?;
+            let stock = low_inventory(view.objects())
+                .project_page_with(view.page()?, |p| {
+                    (p.id, p.sku, p.name, p.on_hand, p.reorder_at)
+                })
+                .await?;
             // Stream only the projected page. A slow reader does not keep
             // the membership check or its database snapshot open.
-            let rows = stock.items.into_iter().map(|item| {
-                let [id, sku, name, count, threshold] =
-                    ["id", "sku", "name", "on_hand", "reorder_at"]
-                        .map(|field| spreadsheet_text(item[field].as_str().unwrap_or_default()));
-                [
-                    id,
-                    sku,
-                    name,
-                    count,
-                    threshold,
-                    shortage(&item).unwrap_or_default(),
-                ]
-            });
+            let rows = stock
+                .items
+                .into_iter()
+                .map(|(id, sku, name, count, threshold)| {
+                    [
+                        id.to_string(),
+                        spreadsheet_text(&sku.0),
+                        spreadsheet_text(&name),
+                        count.to_string(),
+                        threshold.to_string(),
+                        deficit(count, threshold),
+                    ]
+                });
             Response::csv_attachment(
                 "restock.csv",
                 [
@@ -259,10 +271,6 @@ pub(super) fn stock() -> Resource<Product> {
             )?
             .with_header("X-App-Page", &stock.page.to_string())
         })
-}
-
-async fn stock_page(view: &ListView<Product>) -> Result<Page<serde_json::Value>> {
-    view.objects().filter(low_stock()).page(view.page()?).await
 }
 
 // This staff download targets spreadsheet users. The JSON download keeps

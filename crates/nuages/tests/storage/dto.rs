@@ -199,3 +199,5 @@ fn route_uses_the_same_documents_for_openapi() -> Result<()> {
 
 #[cfg(feature = "sqlite")]
 mod references;
+#[cfg(feature = "sqlite")]
+mod typed;

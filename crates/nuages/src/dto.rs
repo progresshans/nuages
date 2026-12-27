@@ -1,6 +1,8 @@
 //! Request and response schemas for custom JSON routes (feature `dto`).
 //!
-//! Pass `dto::request::<Input>` and `dto::response::<Output>` to the route.
+//! [crate::Route::get_typed] and [crate::Route::post_typed] infer the
+//! schemas from your handler. For a custom response or a form, supply
+//! [request] or [response] directly to the ordinary route constructors.
 //! Use `#[serde(deny_unknown_fields)]` on closed request objects. The same
 //! schema is used for validation and OpenAPI. Deserialization and application
 //! rules still check values such as calendar dates and integer overflow.
@@ -13,6 +15,9 @@ use crate::{
 use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+
+mod routes;
+pub use routes::Creation;
 
 /// Generate a schema for the JSON accepted by `T`, including input defaults.
 pub fn request<T: JsonSchema + ?Sized>() -> Value {

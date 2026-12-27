@@ -2,6 +2,11 @@
 
 [Board](../examples/board/src)는 `nuages new`로 만드는 기본 앱이다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [Press](#다른-크레이트의-모델에-프로젝트-정책-적용하기)는 Board의 모델에 다른 정책과 화면을 연결하고, [Shop](#7-주문과-재고를-함께-저장할-때)은 여러 모델을 한 명령에서 처리한다. 현재 지원 범위는 [로드맵](ROADMAP.md)을 참고한다.
 
+## 읽기와 재시도 이름 선택
+
+- `Resource::read_as::<Card>()`는 허용된 열 일부만 내보내는 읽기 전용 마운트를 만든다. 생성·수정 폼의 입력과 표시 설정은 `with_schema(Schema::new()...)`로 지정한다. 이전의 `schema::<Card>()`도 같은 읽기 투영을 만든다. [Board의 카드](../examples/board/src/lib.rs)
+- [주문 트랜잭션](../examples/shop/src/routes/checkout.rs)의 `TransactionRetry::max_retries(2)`는 최초 실행 후 최대 두 번 더 허용한다. [알림](../examples/shop/src/delivery.rs)의 `TaskRetry::max_attempts(2, first, ceiling)`는 최초 실행을 포함해 총 두 번까지다. 각각 기존 `nuages::Retry::new`와 `nuages::tasks::Retry::new`의 횟수와 실패 처리 규칙을 유지한다.
+
 ## 1. 기본 앱
 
 [처음 실행하기](../README.md#run-your-first-app)에 따라 앱을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 프로젝트와 모듈 생성, 자체 도움말과 개발 서버를 담당한다. 일반 실행과 DB 명령은 앱의 [main 함수](../examples/board/src/main.rs)로 전달한다. 앱 디렉터리에서 `nuages check`와 `cargo run -- check`는 같은 선언을 검사한다.
@@ -82,7 +87,7 @@ pub fn app() -> App {
     let cards = Resource::<Article>::new()
         .name("board.cards")
         .operation_prefix("cards")
-        .schema::<ArticleCard>()
+        .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");
 
@@ -359,7 +364,7 @@ pub struct Article {
 
 ### 스키마가 더 필요할 때
 
-등록 예제의 `schema!(ArticleCard for Article, fields(id, title, author), read_only);`는 기존 필드 정의를 참조한다. `.schema::<ArticleCard>()`와 `.narrow(...)`를 함께 사용하면 작성자 본인에게도 게시된 글의 선택한 필드만 반환한다. 원래 리소스의 쓰기 권한은 상속하지 않는다.
+등록 예제의 `schema!(ArticleCard for Article, fields(id, title, author), read_only);`는 기존 필드 정의를 참조한다. `.read_as::<ArticleCard>()`와 `.narrow(...)`를 함께 사용하면 작성자 본인에게도 게시된 글의 선택한 필드만 반환한다. 원래 리소스의 쓰기 권한은 상속하지 않는다.
 
 `nuages schema init Article`의 출력을 검토해 필요한 필드만 남기고 앱에 명시적으로 추가한다. 새 모델 열이 기존 응답에 자동으로 포함되지 않는다. [입력과 출력의 예외](MODELS.md)에서 `read_only`·`write_only`·`create_only`·`update_only`의 범위를 설명한다.
 
@@ -699,6 +704,32 @@ for id in &ids {
 - `Resource::nested`로 등록한 참조와 읽을 수 있는 부모 ID가 필요하다. 참조를 제외한 자식 스키마나 허용하지 않은 필터·정렬은 거부한다. 부모가 없거나 부모의 범위·출력 규칙으로 ID가 보이지 않으면 그 키의 페이지는 비어 있다. 자식의 행별 규칙이 참조를 숨긴 경우에도 해당 행을 표시 수나 다음 페이지 판정에 포함하지 않는다.
 - [묶음 조회](../crates/nuages/src/resource/report/prefetch.rs)는 중복 키를 합치고 각 키의 첫 페이지를 반환한다. 크기는 양수로 정한다. 앱은 원래 부모 페이지 순서대로 결과를 결합한다. 키를 SQL 매개변수 한도에 맞춰 나누고 관계별로 조회한다. 일반적인 경우 SQL 창 함수로 부모마다 한 행을 더 읽는다. Rust 행 규칙을 먼저 적용해야 할 때는 조건에 맞는 행을 순서대로 스트리밍하며 부모별 표시 범위와 확인용 한 행만 보관한다. 이 경우 DB에서 읽는 행 수는 더 많을 수 있다.
 
+### 화면과 명령에서 같은 보고서 쓰기
+
+[Desk Kit의 공지 현황](../examples/desk-kit/src/lib.rs)은 관리자 페이지와 관리 명령에서 전체·게시·초안 건수를 함께 표시한다. 보고서에는 조회할 수 있는 범위가 이미 정해진 `impl ReadScope<Notice>`를 넘긴다.
+
+```rust
+use nuages::{ReadScope, prelude::*};
+
+async fn counts(mut notices: impl ReadScope<Notice>) -> Result<(i64, i64, i64)> {
+    let (total, published) = notices.aggregate_with(|n| {
+        (n.published.count(), n.published.count().filter(n.published.eq(true)))
+    }).await?;
+    Ok((total, published, total - published))
+}
+
+// 관리자 화면
+let totals = counts(view.objects()).await?;
+// 같은 공지 리소스를 읽을 권한을 확인한 관리 명령
+let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
+```
+
+두 호출은 각각 현재 범위에서 한 번 집계한다. `count()`는 NULL을 세지 않으므로 두 화면 모두에 공개되고 항상 값이 있는 게시 여부 열을 골랐다. [두 앱의 공지 검사](../examples/desk-kit/tests/support/receipts.rs)는 특정 공지만 골라 집계 SQL 한 번으로 세 건수를 확인한다. 로그인·조직 확인·부모 조회는 별도의 SQL을 쓸 수 있다.
+
+- `ReadScope`를 가져오면 `Objects`와 `ResourceQuery`에 모두 `project_page_with(page, |p| (p.id, p.name))`, `aggregate_with(|p| p.on_hand.sum())`, `grouped_with(|p| (p.reorder_at, p.id.count()))`, `grouped_page_with(page, |p| (p.reorder_at, p.id.count()))`를 쓸 수 있다. 선택 함수는 열 구성을 정할 때 한 번 실행한다. 기존 열 상수와 `project_page`, `aggregate`, `grouped`, `grouped_page`도 그대로 쓴다.
+- [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 `fn low_inventory<S: ReadScope<Product>>(stock: S) -> S`에서 `stock.filter(low_stock())`를 반환한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
+- 요청의 부모·관리자 열, 기존 조건, 사용자의 권한과 조직, 호출자의 연결을 유지한다. 일반 화면의 여러 독립 호출에는 공통 스냅샷이 생기지 않는다. [접근할 수 없는 열](../crates/nuages/tests/storage/reports/resource.rs)이나 [행마다 가릴 수 있는 값](../crates/nuages/tests/storage/resource_reads.rs)을 타입이 고정된 결과로 읽을 수 없다. 행별로 달라지는 출력은 `page`로 받는다.
+
 ### 직접 작성한 목록에서 페이지 사용하기
 
 `ListView::objects()`도 같은 필터·정렬·분기와 조회 연산을 제공한다. 필터를 적용한 `objects.get(id)`와 요청 단위로 원본 리소스의 공개 결과를 보관하는 `view.get(id)`를 구분한다.
@@ -891,7 +922,7 @@ pub struct Product {
 3. `lock_many`로 상품을 키 순서대로 잠그고 모든 상품의 잔여 재고, 통화 일치와 금액 계산의 정수 넘침을 확인한다. `set_many`로 재고를 차감하고, 여러 주문 항목은 `insert_many`로 저장한 뒤 주문 키로 다시 읽는다. 주문 항목은 당시 상품명·코드와 통화·단가·수량을 보존한다. 금액은 해당 통화의 최소 단위를 나타내는 십진 문자열로 전송한다. [여러 행 변경](MODELS.md#한-트랜잭션에서-여러-행을-변경할-때)
 4. `cmd.attach`는 선택한 이미지를 연결한다. `cmd.record`는 행위자와 감사 정보, 선택한 알림을 추가한다. 최상위 명령이 커밋을 확인해야 결과가 반영된다. 재고가 부족하거나 다른 조직의 참조가 섞이면 전체 주문을 되돌린다. 커밋 응답이 유실되면 동일한 요청 키와 내용으로 확인한다.
 
-5. [일반 JSON 주문](../examples/shop/src/routes.rs)은 `ctx.retry_command(Retry::new(2), async move |cmd| { ... })` 안에서 처리한다. [서버가 보고한 교착·직렬화 실패와 전체 롤백](DATABASES.md#행-잠금과-재시도)을 확인하면 거래를 처음부터 다시 계산한다. 첨부 주문의 임시 파일은 재사용하지 않는다.
+5. [일반 JSON 주문](../examples/shop/src/routes.rs)은 `ctx.retry_command(TransactionRetry::max_retries(2), async move |cmd| { ... })` 안에서 처리한다. [서버가 보고한 교착·직렬화 실패와 전체 롤백](DATABASES.md#행-잠금과-재시도)을 확인하면 거래를 처음부터 다시 계산한다. 첨부 주문의 임시 파일은 재사용하지 않는다.
 
 Shop의 주문 키와 Supply의 전표 번호는 앱마다 다른 응답을 만든다. Shop은 저장해 둔 영수증을 다시 반환한다. [Supply 처리기](../examples/supply/src/inventory/movements.rs)는 `WriteView::get_or_create`로 상품과 전표 번호를 함께 식별한다. 이미 반영한 번호는 충돌로 돌려주며 수량을 바꾸지 않는다. 수량에 변화가 없는 새 전표는 검증에서 실패하고 전표 기록도 롤백된다. 이 처리기는 등록된 저장 전용 모델에만 직접 생성 권한을 가지며 상품 자체는 기존 쓰기 권한과 감사 절차를 거친다.
 

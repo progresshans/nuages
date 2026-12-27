@@ -27,6 +27,8 @@ mod presentation;
 mod read;
 mod report;
 pub use report::{ResourceHandle, ResourceQuery};
+mod scope;
+pub use scope::ReadScope;
 mod tasks;
 mod write_view;
 pub use write_view::{Saved, WriteView};
@@ -468,8 +470,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.detail = name;
         self
     }
-    /// A named, immutable subset of the allowed response. Never enables writes.
-    pub fn schema<S: ReadSchema<M>>(mut self) -> Self {
+    /// Original spelling of [Self::read_as]. For input rules and display
+    /// options on an editable resource, use [Self::with_schema].
+    pub fn schema<S: ReadSchema<M>>(self) -> Self {
+        self.read_as::<S>()
+    }
+    /// Select a named response projection and disable writes on this mount.
+    /// The policy and per-field restrictions still apply to the selected fields.
+    #[must_use]
+    pub fn read_as<S: ReadSchema<M>>(mut self) -> Self {
         self.projection = Some(S::FIELDS);
         self.read_only = true;
         self

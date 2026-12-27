@@ -42,6 +42,10 @@ impl Policy for Item {
 
 schema!(Card for Item, fields(id, title), read_only);
 
+async fn stock_total(mut items: impl nuages::ReadScope<Item>) -> Result<Option<i64>> {
+    items.aggregate_with(|i| i.stock.sum()).await
+}
+
 async fn stock_view(view: ListView<Item>) -> Result<Response> {
     let selection = view
         .objects()
@@ -51,7 +55,7 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
     assert_eq!(selection.count().await?, 1);
     // A SQL aggregate or typed projection must not skip the dynamic mask.
     assert!(matches!(
-        selection.aggregate(Item::STOCK.sum()).await,
+        stock_total(selection.refine(Filter::all())).await,
         Err(Error::Invalid(_))
     ));
     assert!(matches!(

@@ -13,7 +13,7 @@ mod draft;
 mod inspection;
 pub use inspection::{DraftColumn, DraftIssue, DraftStatus, DraftTable};
 mod existing;
-pub use existing::{Existing, ExistingComparison};
+pub use existing::{Existing, ExistingComparison, NativeRead};
 mod queries;
 #[cfg(test)]
 pub(in crate::data::migration) mod tests;

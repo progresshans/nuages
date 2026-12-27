@@ -389,6 +389,8 @@ impl App {
 
     /// Allow a specific browser origin to access named API operations with
     /// credentials. Supply the exact origin and permitted request headers.
+    /// Use the qualified route name for a generated resource. A short name
+    /// is accepted only while unique. OpenAPI overrides do not grant CORS.
     /// Each operation grants its registered method (GET includes HEAD).
     /// Writes still require a session, Origin and a valid X-CSRF-Token.
     #[track_caller]
@@ -858,7 +860,13 @@ impl App {
         if !self.api_only {
             reg.profile.resolve(&reg.catalog, &reg.endpoints)?;
         }
-        reg.cors.validate(&reg.endpoints)?;
+        reg.cors.resolve(&reg.catalog, &reg.endpoints).inspect_err(|_| {
+            issues.push(Check::error(
+                "nuages.cors.operation",
+                "Invalid cross-origin route configuration.",
+                "Use qualified API route names and one grant per origin with the required request headers.",
+            ));
+        })?;
         let api = spec::document(
             &self.title,
             secure,
@@ -1304,7 +1312,9 @@ impl Project {
         let auth = self
             .accounts
             .clone()
-            .map(|a| Auth::new(pool.clone(), a))
+            .map(|a| {
+                Auth::new(pool.clone(), a).map(|auth| auth.with_resources(&self.definition.storage))
+            })
             .transpose()?;
         #[cfg(feature = "images")]
         let media = {

@@ -82,9 +82,17 @@ impl Auth {
         id: i64,
         grants: &[Permission],
     ) -> Result<()> {
-        if !M::STAFF_PERMISSIONS {
-            return Err(Error::Invalid("model has no staff CRUD policy"));
-        }
+        self.set_model_permissions_for::<M, ()>(id, grants).await
+    }
+
+    /// Apply direct grants using the policy marker selected by this host.
+    /// A different type with the same model name cannot select the grant.
+    pub async fn set_model_permissions_for<M: Policy<Site>, Site: 'static>(
+        &self,
+        id: i64,
+        grants: &[Permission],
+    ) -> Result<()> {
+        self.check_staff_policy::<M, Site>()?;
         self.assign_model(id, M::NAME, grants, None).await
     }
 

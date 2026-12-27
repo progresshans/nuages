@@ -6,6 +6,7 @@ pub(crate) mod document;
 mod identity;
 pub(crate) mod measurement;
 mod migration;
+mod named;
 mod query;
 mod rows;
 #[cfg(all(test, feature = "sqlite"))]
@@ -26,6 +27,7 @@ use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use catalog::{
     DraftColumn, DraftIssue, DraftStatus, DraftTable, Existing, ExistingComparison, ModelDraft,
+    NativeRead,
 };
 pub use decimal::{Decimal, Rounding};
 pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
@@ -43,7 +45,10 @@ pub use migration::{CheckExpr, CheckOp, CheckValue};
 pub use migration::{
     DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
 };
-pub use nuages_derive::{Model, ModelField, schema};
+pub use named::FromQuery;
+#[doc(hidden)]
+pub use named::{FlatProjection, ProjectionFields};
+pub use nuages_derive::{FromQuery, Model, ModelField, schema};
 pub use query::JsonLookup;
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,

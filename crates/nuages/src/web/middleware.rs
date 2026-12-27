@@ -14,6 +14,52 @@ use std::{
 
 type Shared = Arc<dyn Any + Send + Sync>;
 
+// Capture only the declared singleton values. Copy strings rather than
+// retaining a transport buffer that could also contain credentials.
+#[derive(Default, Clone)]
+pub(super) struct RequestHeaders(Option<Arc<[(&'static str, String)]>>);
+
+impl fmt::Debug for RequestHeaders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RequestHeaders(..)")
+    }
+}
+
+impl RequestHeaders {
+    pub(super) fn capture(route: &super::Endpoint, source: &axum::http::HeaderMap) -> Result<Self> {
+        let Some(contract) = route.service() else {
+            return Ok(Self::default());
+        };
+        let mut fields = Vec::new();
+        for field in &contract.headers {
+            let Some(value) = super::dispatch::single(source, field.name)? else {
+                if field.required {
+                    return Err(Error::Invalid("missing request header"));
+                }
+                continue;
+            };
+            if field.max_len.is_some_and(|limit| value.len() > limit)
+                || value.bytes().any(|b| b.is_ascii_control())
+                || source
+                    .get(field.name)
+                    .is_some_and(HeaderValue::is_sensitive)
+            {
+                return Err(Error::Invalid("invalid request header"));
+            }
+            fields.push((field.name, value.to_owned()));
+        }
+        Ok(Self((!fields.is_empty()).then(|| Arc::from(fields))))
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .as_ref()?
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
 /// Snapshot the bindings of earlier guards. No map is allocated for a
 /// request with no providers. A retained RequestInfo cannot change bindings.
 #[derive(Clone, Default)]
@@ -46,14 +92,22 @@ pub struct RequestInfo {
     language: Option<&'static str>,
     id: Arc<str>,
     data: RequestData,
+    headers: RequestHeaders,
 }
 
 impl RequestInfo {
+    /// Read a public header declared on the matched route. All other
+    /// headers, including credentials, are absent.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)
+    }
+
     pub fn method(&self) -> &str {
         self.method.as_str()
     }
 
-    /// Registered operation name. Unmatched paths, unsupported methods and
+    /// Canonical route name, including any generated resource namespace.
+    /// Unmatched paths, unsupported methods and
     /// automatically handled OPTIONS have no application handler.
     pub fn route_name(&self) -> Option<&str> {
         self.route.as_deref()
@@ -219,12 +273,14 @@ impl<'a> Chain<'a> {
                 language: None,
                 id: Arc::from(id),
                 data: RequestData::default(),
+                headers: RequestHeaders::default(),
             }),
         }
     }
 
-    pub async fn enter(&mut self) -> Result<()> {
+    pub async fn enter(&mut self, headers: &RequestHeaders) -> Result<()> {
         if let Some(request) = &mut self.request {
+            request.headers = headers.clone();
             for layer in self.layers {
                 self.entered += 1;
                 if let Some(value) =

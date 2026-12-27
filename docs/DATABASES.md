@@ -236,7 +236,7 @@ cmd.commit().await?;
 ```rust
 async fn reserve(app: &Application, id: Key<Bin>) -> Result<i64> {
     let deadline = Deadline::after(std::time::Duration::from_secs(3))?;
-    let policy = Retry::new(2).deadline(&deadline);
+    let policy = TransactionRetry::max_retries(2).deadline(&deadline);
     app.retry_transaction(policy, async move |tx| {
         let bins = Bin::query();
         let bin = tx.lock(&bins, id).await?;
@@ -259,7 +259,7 @@ async fn reserve(app: &Application, id: Key<Bin>) -> Result<i64> {
 
 연결 풀 대기, 테이블 잠금, 정렬과 인덱스 탐색은 별개다. DB가 실제로 잠그는 레코드 수는 실행 계획에 따라 달라질 수 있다. 읽기 전용 트랜잭션은 잠금을 요청할 수 없다. [PostgreSQL 잠금](https://www.postgresql.org/docs/17/sql-select.html#SQL-FOR-UPDATE-SHARE) · [MySQL 잠금](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html) · [세 연결의 경합 검사](../crates/nuages/tests/storage/nested/locks.rs)
 
-[`Retry::new(2)`](../crates/nuages/src/service/retry.rs)는 첫 실행 후 최대 두 번을 더 허용한다. 예제의 횟수와 기한은 앱에서 고른다. `delay(duration)`을 주면 이전 연결을 놓고 지정한 시간만큼 기다린다. `deadline(&limit)`은 연결 획득, 모든 시도와 대기, 최종 커밋에 같은 시간과 취소 신호를 적용한다.
+[`TransactionRetry::max_retries(2)`](../crates/nuages/src/service/retry.rs)는 첫 실행 후 최대 두 번을 더 허용한다. 예제의 횟수와 기한은 앱에서 고른다. `delay(duration)`을 주면 이전 연결을 놓고 지정한 시간만큼 기다린다. `deadline(&limit)`은 연결 획득, 모든 시도와 대기, 최종 커밋에 같은 시간과 취소 신호를 적용한다.
 
 - 작업 함수 안에서 현재 트랜잭션의 PostgreSQL `40P01`·`40001` 또는 MySQL `1213`을 확인하고 해당 오류를 반환해야 한다. 전체 롤백까지 성공한 경우에만 새 트랜잭션에서 처음부터 반복한다. 중첩 저장점에서 발생한 교착도 같은 기준이다. [PostgreSQL 직렬화 오류](https://www.postgresql.org/docs/17/mvcc-serialization-failure-handling.html) · [InnoDB 롤백 범위](https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html)
 - 성공하면 프레임워크가 커밋한다. 실패한 시도의 `after_commit` 콜백은 버린다. 네트워크 호출과 파일 저장처럼 롤백할 수 없는 부작용을 함수 안에 두지 않는다. 다른 서비스가 받아야 할 일은 같은 트랜잭션에 이벤트로 남긴다.

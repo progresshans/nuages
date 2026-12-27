@@ -199,3 +199,65 @@ fn a_single_application_cannot_mix_policy_sites_for_one_model() {
         matches!(combined.project("."),Err(Error::Schema(reason)) if reason.contains("policy"))
     );
 }
+
+// A second host uses only model grants. It never wraps the shared Article.
+struct Newsroom;
+impl Policy<Newsroom> for Article {
+    const STAFF_PERMISSIONS: bool = true;
+}
+
+#[tokio::test]
+async fn host_selected_staff_policy_is_shared_by_fixtures_and_operator_grants() -> Result<()> {
+    use Permission::{Add, View};
+    struct Other;
+    impl Policy<Other> for Article {
+        const STAFF_PERMISSIONS: bool = true;
+    }
+    let root = tempfile::tempdir()?;
+    let p = App::new("Newsroom")
+        .accounts(Accounts::username())
+        .mount(
+            Resource::<Article, Newsroom>::new()
+                .name("news.articles")
+                .api("/news/"),
+        )
+        .project(root.path())?;
+    p.migrations().make()?;
+    p.migration_command("apply").await?;
+    let app = p.start().await?;
+    assert!(matches!(
+        app.test_staff_for::<Article, Other>("reporter", &[View])
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    let user = app
+        .test_staff_for::<Article, Newsroom>("reporter", &[View])
+        .await?;
+    let auth = app.auth()?;
+    let mut client = user.login().await?;
+    let post = json!({"title":"New edition","content":"Lead"});
+    client
+        .post_json("/news/", post.clone())
+        .await?
+        .expect_status(403);
+    assert!(matches!(
+        auth.set_model_permissions_for::<Article, Other>(user.id(), &[View, Add])
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    auth.set_model_permissions_for::<Article, Newsroom>(user.id(), &[View, Add])
+        .await?;
+    let mut editor = user.login().await?;
+    editor.post_json("/news/", post).await?.expect_status(201);
+    let visible = editor.get("/news/").await?.expect_status(200).json()?;
+    assert_eq!(visible["items"][0]["title"], "New edition");
+    auth.set_model_permissions_for::<Article, Newsroom>(user.id(), &[])
+        .await?;
+    let mut viewer = user.login().await?;
+    assert_eq!(
+        viewer.get("/news/").await?.expect_status(200).json()?["items"],
+        json!([])
+    );
+    app.close().await;
+    Ok(())
+}

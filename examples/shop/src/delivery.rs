@@ -9,7 +9,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use nuages::{
     dto,
     prelude::*,
-    tasks::{Outcome, Retry as TaskRetry, Task, TaskContext, TaskInput, TaskKey},
+    tasks::{Outcome, Task, TaskContext, TaskInput, TaskKey},
 };
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -105,7 +105,7 @@ pub(super) fn register(app: App) -> App {
         .model::<DeliveryNotice>()
         .task(Task::idempotent(
             NOTIFY,
-            TaskRetry::new(4, Duration::from_secs(1), Duration::from_secs(30)),
+            TaskRetry::max_attempts(4, Duration::from_secs(1), Duration::from_secs(30)),
             notify,
         ))
         .route(

@@ -49,7 +49,7 @@ pub(super) fn register(app: App) -> App {
 // current membership on every attempt, including submissions outside HTTP.
 async fn reserve(ctx: &Context, input: PlaceOrder) -> Result<(Receipt, bool)> {
     let org = ctx.path_key("org")?;
-    ctx.retry_command(Retry::new(2), async move |cmd| {
+    ctx.retry_command(TransactionRetry::max_retries(2), async move |cmd| {
         orders::reserve(cmd, org, &input, None).await
     })
     .await
