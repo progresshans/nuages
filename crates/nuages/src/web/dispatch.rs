@@ -254,6 +254,7 @@ async fn handle_active(
             credential: None,
             query: input::Fields::new(),
             data: input::Fields::new(),
+            guest_submission: None,
             path: "/".into(),
             id: id.to_owned(),
             form: true,
@@ -301,7 +302,7 @@ async fn handle_active(
         chain.enter().await?;
         let prepared = prepare(state, &ep, req, id, &mut language, origin).await?;
         if let Some(limiter) = limiter {
-            limiter.admit(prepared.0.require_user()?.id)?;
+            limiter.admit(&prepared.0)?;
         }
         Ok::<_, Error>(prepared)
     }
@@ -425,7 +426,9 @@ async fn prepare(
     } else if let Some(auth) = &state.auth
         && ep.format != Format::Static
     {
-        if auth.config().api_tokens_enabled() && req.headers().contains_key(header::AUTHORIZATION) {
+        if (auth.config().api_tokens_enabled() || service.is_some_and(|c| c.guest.is_some()))
+            && req.headers().contains_key(header::AUTHORIZATION)
+        {
             return Err(Error::Forbidden);
         }
         let raw_cookie = cookie(req.headers(), auth::cookie_name(state.secure))?;
@@ -480,6 +483,7 @@ async fn prepare(
         credential,
         query,
         data: input::Fields::new(),
+        guest_submission: None,
         path: parts.uri.path().to_owned(),
         id: id.to_owned(),
         form,
@@ -492,7 +496,9 @@ async fn prepare(
         files: None,
     };
     if let Some(contract) = service {
-        if !contract.public {
+        if contract.guest.is_some() {
+            ctx.session()?;
+        } else if !contract.public {
             ctx.require_user()?;
         }
         if ctx

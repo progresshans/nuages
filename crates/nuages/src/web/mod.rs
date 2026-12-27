@@ -62,6 +62,8 @@ pub struct Context {
     pub(crate) credential: Option<Credential>,
     pub(crate) query: Fields,
     pub(crate) data: Fields,
+    // Set only after a guest form has passed validation, never serialized.
+    pub(crate) guest_submission: Option<[u8; 32]>,
     pub(crate) path: String,
     pub(crate) id: String,
     pub(crate) form: bool,
