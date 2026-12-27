@@ -251,13 +251,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let query = self.query(Some(&actor))?;
         #[cfg(feature = "images")]
         let mut media_changed = matches!(mutation, Mutation::Attach(_) | Mutation::Detach);
+        let signup = matches!(mutation, Mutation::Signup(_));
         let (key, action, fields, rev, deleted, notify) = match mutation {
             Mutation::Create(input) | Mutation::Signup(input) => {
                 if !self.can_create(Some(&actor)) {
                     return Err(Error::Forbidden);
                 }
                 // A signup Form already normalized browser controls into wire values.
-                let html = ctx.form && matches!(mutation, Mutation::Create(_));
+                let html = ctx.form && !signup;
                 let values = self.bind(&actor, None, input, html)?;
                 self.check_relations(tx.connection_mut(), &actor, &values)
                     .await?;
@@ -564,7 +565,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         // A transition may legitimately move the item out of the writer's
         // read scope. Never undo it or expose the post-transition values.
-        let data = if deleted {
+        // Registration returns only the account. No profile projection is
+        // needed after the writer, required audit and effects have succeeded.
+        let data = if deleted || signup {
             Value::Null
         } else {
             match self.one(tx.connection_mut(), Some(&actor), key).await {
