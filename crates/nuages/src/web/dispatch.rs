@@ -280,13 +280,14 @@ async fn handle_active(
         check_host(&req, state)?;
         // Resolve a grant even for a guard error, but report origin errors
         // through the ordinary language and credential validation path.
-        let origin = if ep.api_token() {
+        let origin = if ep.api_token() || ep.webhook().is_some() {
             // These endpoints are exclusively for non-browser clients.
-            // Never downgrade a missing or bad bearer token to a cookie.
+            // A webhook cannot fall back to a bearer token either.
             let headers = req.headers();
             if headers.contains_key(header::ORIGIN)
                 || headers.contains_key(header::COOKIE)
                 || headers.contains_key("x-csrf-token")
+                || (ep.webhook().is_some() && headers.contains_key(header::AUTHORIZATION))
             {
                 Err(Error::Forbidden)
             } else {
@@ -387,6 +388,9 @@ async fn prepare(
     origin: Result<()>,
 ) -> Result<(Context, Option<String>, bool)> {
     let service = ep.service();
+    if ep.webhook().is_some() && req.uri().query().is_some() {
+        return Err(Error::Invalid("unexpected webhook query"));
+    }
     let mut query = input::encoded_with(req.uri().query().unwrap_or("").as_bytes(), |name| {
         service.is_some_and(|c| c.repeated(name))
     })?;
@@ -413,7 +417,11 @@ async fn prepare(
     let form = ep.format == Format::Html;
     origin?;
     let mut fresh = None;
-    let credential = if ep.api_token() {
+    let credential = if ep.webhook().is_some() {
+        // Verification takes place on the original bytes in read(). No
+        // browser principal or session is loaded for this operation.
+        None
+    } else if ep.api_token() {
         let auth = state.auth.as_ref().ok_or(Error::LoginRequired)?;
         let (_, secret) = single(req.headers(), "authorization")?
             .and_then(|header| header.split_once(' '))
@@ -492,7 +500,7 @@ async fn prepare(
         files: None,
     };
     if let Some(contract) = service {
-        if !contract.public {
+        if !contract.public && contract.webhook.is_none() {
             ctx.require_user()?;
         }
         if ctx
@@ -575,13 +583,34 @@ async fn read(ctx: &mut Context, ep: &Endpoint, req: Request, body_limit: usize)
     {
         return Err(Error::UnsupportedMedia);
     }
-    let bytes = to_bytes(req.into_body(), body_limit).await.map_err(|e| {
+    let (parts, body) = req.into_parts();
+    let proof = if let Some(hook) = ep.webhook() {
+        if parts.headers.contains_key(header::CONTENT_ENCODING) {
+            return Err(Error::UnsupportedMedia);
+        }
+        let mut fields = Vec::with_capacity(hook.headers.len());
+        for &name in hook.headers {
+            let value = single(&parts.headers, name)?
+                .filter(|value| !value.trim().is_empty())
+                .ok_or(Error::Forbidden)?;
+            fields.push((name, value));
+        }
+        Some((hook, fields))
+    } else {
+        None
+    };
+    let bytes = to_bytes(body, body_limit).await.map_err(|e| {
         if e.source().is_some_and(|s| s.is::<LengthLimitError>()) {
             Error::BodyLimit
         } else {
             Error::Invalid("body interrupted")
         }
     })?;
+    if let Some((hook, fields)) = proof {
+        // The verifier is application code. Give it the same panic
+        // boundary as a view, before even checking JSON syntax.
+        guarded(async { hook.verify(&fields, &bytes) }).await?;
+    }
     ctx.data = match kind {
         BodyKind::Json => input::json(&bytes)?,
         BodyKind::Form => input::encoded_with(&bytes, |name| ep.repeated.contains(name))?,

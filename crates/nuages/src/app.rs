@@ -426,6 +426,11 @@ impl App {
             reg.endpoints.retain(|e| e.format != Format::Html);
             reg.home = None;
         }
+        if !reg.commands && reg.endpoints.iter().any(|ep| ep.webhook().is_some()) {
+            return Err(Error::Schema(
+                "enable App::commands to receive webhooks".into(),
+            ));
+        }
         if self.accounts.is_none()
             && (reg.requires_accounts
                 || reg

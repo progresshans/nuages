@@ -13,6 +13,8 @@ pub use body::JsonInput;
 mod form_view;
 pub use form_view::FormView;
 mod lifecycle;
+mod webhook;
+pub use webhook::{Webhook, WebhookRequest};
 mod params;
 pub use params::QueryParam;
 pub(crate) use params::{PathKind, QueryKind};
@@ -39,6 +41,7 @@ pub(crate) struct Contract {
     pub method: Method,
     pub public: bool,
     pub api_token: bool,
+    pub webhook: Option<Webhook>,
     pub query: Vec<QueryParam>,
     path: Vec<(&'static str, PathKind)>,
     pub input: Option<JsonBody>,
@@ -91,6 +94,7 @@ impl<V: 'static> Route<V> {
                 method,
                 public: false,
                 api_token: false,
+                webhook: None,
                 query: vec![],
                 path: vec![],
                 input: input.map(|input| input.0),
@@ -214,6 +218,7 @@ impl<V: 'static> Route<V> {
                 self.name
             )));
         }
+        self.validate_webhook()?;
         self.contract.validate_params(&self.path)?;
         self.contract.compile_bodies(&self.name)?;
         self.contract.validate_input(&self.name)?;

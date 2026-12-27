@@ -113,6 +113,10 @@ impl Endpoint {
         captured == org.is_some()
     }
 
+    pub(crate) fn webhook(&self) -> Option<&crate::Webhook> {
+        self.service().and_then(|service| service.webhook.as_ref())
+    }
+
     pub(crate) fn api_token(&self) -> bool {
         self.service().is_some_and(|service| service.api_token)
     }

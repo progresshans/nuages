@@ -37,7 +37,7 @@ pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, FormRow, FormSet, Input, Values};
 #[cfg(feature = "i18n")]
 pub use i18n::{Locale, Localizer};
-pub use route::{FormView, JsonInput};
+pub use route::{FormView, JsonInput, Webhook, WebhookRequest};
 mod app;
 #[cfg(feature = "files")]
 mod attachments;
@@ -106,6 +106,7 @@ pub mod prelude {
     pub use crate::{ImageOptions, StagedImage};
     #[cfg(feature = "i18n")]
     pub use crate::{Locale, Localizer};
+    pub use crate::{Webhook, WebhookRequest};
 }
 
 /// The default account relation. Credential fields are never projectable.
