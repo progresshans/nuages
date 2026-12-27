@@ -454,3 +454,91 @@ exec "$OTHER_CLI" "$@"
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("application directory"));
 }
+
+#[test]
+fn registry_selection_is_explicit_offline_and_consistent_across_apps_and_modules() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    for (name, args) in [
+        (
+            "notes",
+            vec!["new", "--template", "api", "notes", "--registry", "demo-1"],
+        ),
+        (
+            "minimal",
+            vec![
+                "new",
+                "minimal",
+                "--registry",
+                "demo-1",
+                "--template",
+                "minimal",
+            ],
+        ),
+        ("store", vec!["new", "--registry", "demo-1", "store"]),
+        ("log", vec!["new-module", "log", "--registry", "demo-1"]),
+    ] {
+        let out = cli(root).env("PATH", root).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let file = fs::read_to_string(root.join(name).join("Cargo.toml")).unwrap();
+        let spec = file.lines().find(|l| l.starts_with("nuages = ")).unwrap();
+        assert!(spec.contains(&format!(
+            r#"version = "={}", registry = "demo-1""#,
+            env!("CARGO_PKG_VERSION")
+        )));
+        assert!(!spec.contains("git = ") && !spec.contains("path = "));
+        assert!(!root.join(name).join("Cargo.lock").exists());
+    }
+    let output = cli(root)
+        .env("PATH", root)
+        .args(["new-module", "--registry", "crates-io", "public-log"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let file = fs::read_to_string(root.join("public-log/Cargo.toml")).unwrap();
+    assert!(!file.contains("registry ="));
+    assert!(file.contains(&format!(
+        r#"nuages = {{ version = "={}""#,
+        env!("CARGO_PKG_VERSION")
+    )));
+    for command in ["new", "new-module"] {
+        for name in [
+            "",
+            "--rev",
+            "https://host.invalid",
+            "a/b",
+            "a\n",
+            "a\"b",
+            ".",
+        ] {
+            assert!(
+                !cli(root)
+                    .args([command, "other/app", "--registry", name])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        for args in [
+            [command, "other/app", "--registry", "x", "--rev", "3"],
+            [command, "other/app", "--registry", "x", "--registry", "y"],
+        ] {
+            assert!(!cli(root).args(args).output().unwrap().status.success());
+        }
+        assert!(
+            !cli(root)
+                .env("NUAGES_SOURCE", root)
+                .args([command, "other/app", "--registry", "x"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    assert!(!root.join("other").exists());
+}
