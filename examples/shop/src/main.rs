@@ -12,7 +12,7 @@ fn main() -> Result<()> {
         [command, ..] if matches!(command.as_str(), "seed" | "seed-approver") => Err(
             Error::Invalid("usage: seed|seed-approver <existing username>"),
         ),
-        _ => shop_app::app().run(),
+        _ => shop_app::delivery::from_env(shop_app::app())?.run(),
     }
 }
 
