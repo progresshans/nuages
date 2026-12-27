@@ -59,6 +59,18 @@ async fn duplicate(pool: &Pool, sql: &'static str) {
     ));
 }
 
+// Simulate one external schema edit. SQLite can reject CREATE on a
+// different pooled connection whose cached schema still has this name.
+async fn replace_index(pool: &Pool, name: &str, definition: String) -> Result<()> {
+    let mut edit = pool.begin_write().await?;
+    db::query(format!("DROP INDEX \"{name}\""))
+        .execute(&mut edit)
+        .await?;
+    db::query(definition).execute(&mut edit).await?;
+    edit.commit().await?;
+    Ok(())
+}
+
 pub(in crate::data::migration) async fn exercise(pool: &Pool, base: &Migrations) -> Result<()> {
     let old = base.clone().model::<Old>();
     let original = old.make()?.unwrap();
@@ -143,19 +155,17 @@ pub(in crate::data::migration) async fn exercise(pool: &Pool, base: &Migrations)
         .find(|key| key.columns[0] == "card")
         .unwrap();
     let (name, correct) = key.create(table);
-    let drop = format!("DROP INDEX \"{name}\"");
-    db::query(drop.clone()).execute(pool).await?;
-    db::query(format!(
-        "CREATE UNIQUE INDEX \"{name}\" ON conditional_slot (card) WHERE active=0"
-    ))
-    .execute(pool)
+    replace_index(
+        pool,
+        &name,
+        format!("CREATE UNIQUE INDEX \"{name}\" ON conditional_slot (card) WHERE active=0"),
+    )
     .await?;
     assert!(matches!(
         plan.verify(pool, &indexed).await,
         Err(Error::Schema(_))
     ));
-    db::query(drop).execute(pool).await?;
-    db::query(correct).execute(pool).await?;
+    replace_index(pool, &name, correct).await?;
     plan.verify(pool, &indexed).await?;
 
     pool.migrate(&indexed, "revert").await?;
