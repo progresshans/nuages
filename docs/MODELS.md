@@ -510,6 +510,83 @@ let subset = tx.page(&matches, 2, 10).await?;
 
 SQL은 바인딩 값 없이 진단에 쓴다. 대소문자 비교 SQL의 따옴표 안 값도 가린다. 테이블·열 이름과 조건 구조가 있으므로 외부 응답에 노출하지 않는다. DB의 실행 계획과 구분한다. [세 엔진의 미리보기와 조회 대조](../crates/nuages/tests/storage/reports.rs)
 
+### 필요한 열을 벡터로 받기
+
+목록에 ID와 상품 코드만 필요하면 두 값만 선택할 수 있다. 기존 `project((Item::ID, Item::SKU))`, `let c = Item::cols()`를 쓰는 방식과 `project_with`에서 열을 고르는 방식은 같은 계획을 만든다. 기존 쿼리의 필터·정렬과 조직 범위를 이어 간다.
+
+```rust
+use nuages::{data::measure_queries, prelude::*};
+
+#[derive(Model)]
+#[model(name = "store.Item", table = "store_item", index(stock, id), check(stock >= 0))]
+pub struct Item {
+    pub id: Key<Self>,
+    #[column(unique, max_len = 24)]
+    pub sku: String,
+    pub title: String,
+    pub description: String,
+    pub stock: i64,
+}
+
+pub async fn in_stock(tx: &mut Transaction) -> Result<Vec<(Key<Item>, String)>> {
+    let available = Item::filter(|i| i.stock.gt(0)).asc(|i| i.stock);
+    let selected = available.project_with(|i| (i.id, i.sku)).limit(20);
+    let (items, stats) = measure_queries(selected.all(tx)).await;
+    let items = items?;
+    assert_eq!(stats.statements, 1);
+    assert_eq!(stats.rows_returned, items.len() as u64);
+    Ok(items)
+}
+```
+
+위 함수는 `App::model::<Item>()`으로 등록한 저장 모델의 트랜잭션을 받는다. [리소스로 공개한 모델](API.md#등록한-리소스를-보고서에서-읽기)은 현재 사용자와 함께 `Command::resource`로 접근한다. 조회를 계측하거나 실행 계획을 요청해도 저장 API의 권한은 달라지지 않는다.
+
+- `tx.all(&query)`는 완전한 모델을, `query.project_with(...).all(tx)`는 선택한 값의 벡터를 돌려준다. `.distinct()`, `.limit(n)`이나 [집합 연산](#조회-결과의-집합-연산) 후에도 `.all(tx)`를 호출할 수 있다. 다음 페이지 확인용 행은 추가하지 않는다.
+- 열 선택은 원본 쿼리를 빌린다. 나중에 재사용하려면 위처럼 원본을 지역 변수에 보관한다. 선택 열만으로 불완전한 모델을 만들어 쓰기에 넘기지 않는다.
+- 결과를 오래 보관할 필요가 없으면 [스트리밍](#대량-조회와-sql-조합)을 고른다. `all`은 최종 벡터의 크기만큼 메모리가 필요하다. 반환 개수는 앱의 요구에 맞춰 `limit`이나 페이지로 결정한다.
+
+### SQL 실행 횟수와 계획 확인하기
+
+같은 `Item` 예제에서 [실행 계획](../crates/nuages/src/db/statement/explain.rs)과 실제 조회를 따로 볼 수 있다. 아래 함수는 열린 트랜잭션을 사용한다.
+
+```rust
+pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
+    let q = Item::filter(|i| i.stock.gt(0)).asc(|i| i.stock);
+    let preview = tx.preview_page(&q, 1, 20)?;
+    let plan = tx.explain_page(&q, 1, 20).await?;
+    assert_eq!(preview.bind_count, plan.bind_count);
+    for node in &plan.nodes {
+        eprintln!("{} {:?} {:?}", node.operation, node.table, node.index);
+    }
+
+    let (page, stats) = measure_queries(tx.page(&q, 1, 20)).await;
+    let page = page?;
+    assert_eq!(stats.fetches, 1);
+    assert_eq!(stats.rows_returned, page.items.len() as u64 + u64::from(page.has_next));
+    Ok(())
+}
+```
+
+| 필요한 정보 | 호출 방식 | DB에서 하는 일 |
+| --- | --- | --- |
+| SQL 모양과 바인딩 개수 | `preview_all`, `preview_page`, `preview_count` | 쿼리 구성만 한다. |
+| DB가 선택한 접근 방법 | `explain_all`, `explain_page`, `explain_count`, `explain_grouped`, `explain_cursor` | 해당 조회를 실제 인자로 준비하고 EXPLAIN을 한 번 실행한다. ANALYZE를 요청하지 않는다. |
+| 선택 열·집합 | `selected.explain_stream(tx)`, 기본 열 선택의 `explain_cursor` | 선택·정렬·제한과 커서 위치까지 해당 조회 경로를 따른다. |
+| 실제로 실행한 문장과 행 | [`nuages::data::measure_queries(future).await`](../crates/nuages/src/data/measurement.rs) | 원래 작업 결과와 `QueryStats`를 함께 반환한다. 관측을 위한 SQL을 보내지 않는다. |
+
+`QueryPlan.nodes`는 엔진별 연산, 테이블 또는 별칭, 인덱스 이름과 선택적 추정 행 수를 담는다. PostgreSQL은 노드의 예상 출력 행, MySQL은 접근 한 번에 조사할 예상 행을 표시한다. SQLite는 이 수치를 생략한다. 옵티마이저의 조건식·인자·전체 계획은 공개하지 않는다. 객체 이름과 선택도 자체에도 운영 정보가 있으므로 신뢰하는 개발 환경에서만 사용한다.
+
+| `QueryStats` 필드 | 읽는 방법 |
+| --- | --- |
+| `statements` | 프레임워크가 드라이버에 전달한 시도 횟수다. 오류와 재시도를 포함한다. |
+| `fetches` | 위 문장 중 결과 행을 요청한 횟수다. 빈 조회, 스트림, `RETURNING` 쓰기도 포함한다. |
+| `rows_returned` | 모델 변환·정책 판정·다음 페이지 확인 행 제거 전 받은 행 수다. `COUNT(*)`가 0을 돌려줘도 결과 행은 하나다. |
+| `rows_affected` | 결과 행을 요청하지 않은 실행에서 드라이버가 보고한 값이다. 읽기나 나중에 롤백한 쓰기도 영향을 줄 수 있어 커밋된 변경 건수로 사용하지 않는다. |
+
+측정 범위 안에서 기다린 작업과 중첩 계측을 포함한다. 두 범위를 더하면 중복될 수 있다. 별도 `tokio::spawn` 작업, 연결 초기화, 직접 실행한 마이그레이션 SQL과 드라이버 트랜잭션 제어는 범위 밖이다. 전체 요청에는 인증·권한 확인, 세션 갱신, 스냅샷 고정 SQL이 더해질 수 있다. ORM 자체를 비교할 때는 스냅샷을 먼저 연다. 원본 SQL·행·바인딩 값은 계측기가 보관하지 않는다.
+
+[실제 앱별 측정](ORM_PERFORMANCE.md) · [열 선택과 조직 경계 검사](../crates/nuages/tests/storage/reports/projections.rs) · [동시성·오류 검사](../crates/nuages/tests/storage/resource_reads/measurement.rs)
+
 ### 번호 기반 페이지와 커서
 
 `tx.page`와 열 선택·관계·순위 조회의 `Page<T>`는 `items: Vec<T>`, `page: u32`, `has_next: bool`을 제공한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)에서 T는 정책을 적용한 공개 값이다. `previous_number()`와 `next_number()`는 이동할 수 있는 번호를 `Option<u32>`로 돌려준다. 첫 페이지, 마지막 페이지, 최대 번호에서 경계를 넘어가지 않는다. `map`은 각 행을 바꾸고 이동 정보는 유지한다.
