@@ -54,7 +54,7 @@ fn issued_key() -> Value {
 
 // Each pending action accepts only its own fields. A custom signup form
 // must not broaden the input accepted by login, linking or reauthentication.
-fn confirmation(action: &str, form: Option<&Form>) -> Value {
+fn confirmation(action: &str, admission: Option<&Form>, profile: Option<&Form>) -> Value {
     let mut required = vec!["action", "ticket"];
     let mut properties = Map::new();
     properties.insert("action".into(), json!({"type":"string","const":action}));
@@ -72,7 +72,7 @@ fn confirmation(action: &str, form: Option<&Form>) -> Value {
         }
         "signup" => {
             properties.insert("username".into(), json!({"type":"string"}));
-            if let Some(form) = form {
+            for form in admission.into_iter().chain(profile) {
                 form.properties(&mut properties, &mut required);
             }
         }
@@ -168,7 +168,9 @@ impl SocialStep {
             Self::Confirm => {
                 let variants = actions(accounts.allows_social_signup(), accounts.email_login())
                     .into_iter()
-                    .map(|action| confirmation(action, accounts.social_form()))
+                    .map(|action| {
+                        confirmation(action, accounts.social_form(), accounts.profile_form())
+                    })
                     .collect::<Vec<_>>();
                 json!({"oneOf":variants})
             }
@@ -255,7 +257,15 @@ impl MethodStep {
 #[test]
 fn signup_fields_and_one_time_keys_are_confined_to_their_respective_steps() {
     let form = Form::new().field(crate::Input::text("invite").secret().required());
-    let signup = confirmation("signup", Some(&form));
+    let profile = Form::new().field(crate::Input::text("alias").required());
+    let signup = confirmation("signup", Some(&form), Some(&profile));
+    assert_eq!(signup["properties"]["alias"]["type"], "string");
+    assert!(
+        signup["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("alias"))
+    );
     assert_eq!(signup["properties"]["invite"]["writeOnly"], true);
     assert!(
         signup["required"]
@@ -263,7 +273,11 @@ fn signup_fields_and_one_time_keys_are_confined_to_their_respective_steps() {
             .unwrap()
             .contains(&json!("invite"))
     );
-    let link = confirmation("link", Some(&form));
+    for action in ["email", "login", "connect", "link", "reauth"] {
+        let step = confirmation(action, Some(&form), Some(&profile));
+        assert!(step["properties"].get("alias").is_none());
+    }
+    let link = confirmation("link", Some(&form), Some(&profile));
     assert!(link["properties"].get("invite").is_none());
     assert_eq!(link["properties"]["password"]["writeOnly"], true);
     assert!(
