@@ -216,4 +216,9 @@ impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
     pub fn preview_stream(&self, tx: &mut Transaction) -> Result<SqlPreview> {
         self.plan(tx, None)?.preview()
     }
+
+    /// Explain the final [Self::stream] statement, including result ordering.
+    pub async fn explain_stream(&self, tx: &mut Transaction) -> Result<QueryPlan> {
+        self.plan(tx, None)?.sql.explain(tx.connection_mut()).await
+    }
 }

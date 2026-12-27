@@ -416,3 +416,6 @@ fn numbered(text: &str, count: usize) -> Result<Cow<'_, str>> {
     }
     Ok(Cow::Owned(sql))
 }
+
+mod explain;
+pub use explain::{PlanNode, QueryPlan};

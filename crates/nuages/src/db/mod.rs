@@ -6,6 +6,7 @@ mod connection;
 mod ddl;
 mod row;
 mod statement;
+pub use statement::{PlanNode, QueryPlan};
 
 pub use connection::Database;
 pub(crate) use connection::{Conn, Open, Pool, Tx};

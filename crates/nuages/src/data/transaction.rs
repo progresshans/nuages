@@ -6,7 +6,7 @@ use super::{
     query::{self, Scope},
 };
 use crate::{
-    db::{Conn, Dialect, Pool, Statement, Tx, TxMode},
+    db::{Conn, Dialect, Pool, QueryPlan, Statement, Tx, TxMode},
     error::{Error, Result},
 };
 
@@ -354,25 +354,38 @@ impl Transaction {
         self.prepare(query)?.first(&mut self.inner).await
     }
 
-    fn preview<M: Model>(
+    fn all_statement<M: Model>(&mut self, query: &impl ModelRows<M>) -> Result<Statement> {
+        let plan = query.row_plan();
+        self.prepare(plan.query)?
+            .all_sql(self.inner.dialect(), plan.bounds)
+    }
+
+    fn page_statement<M: Model>(
         &mut self,
         query: &Query<M>,
-        compile: impl FnOnce(&Query<M>, Dialect) -> Result<Statement>,
-    ) -> Result<SqlPreview> {
-        let query = self.prepare(query)?;
-        let dialect = self.inner.dialect();
-        let statement = compile(&query, dialect)?;
+        number: u32,
+        size: u32,
+    ) -> Result<Statement> {
+        self.prepare(query)?
+            .page_sql(self.inner.dialect(), number, size, &[])
+    }
+
+    fn count_statement<M: Model>(&mut self, query: &Query<M>) -> Result<Statement> {
+        self.prepare(query)?.count_sql(self.inner.dialect())
+    }
+
+    fn preview(&self, statement: Statement) -> Result<SqlPreview> {
         Ok(SqlPreview {
             bind_count: statement.bind_count(),
-            sql: statement.preview_sql(dialect)?,
+            sql: statement.preview_sql(self.inner.dialect())?,
         })
     }
 
     /// Compile [Self::all] with this transaction's access and scope checks.
     /// This does not execute a statement or retain any parameters.
     pub fn preview_all<M: Model>(&mut self, query: &impl ModelRows<M>) -> Result<SqlPreview> {
-        let plan = query.row_plan();
-        self.preview(plan.query, |q, d| q.all_sql(d, plan.bounds))
+        let statement = self.all_statement(query)?;
+        self.preview(statement)
     }
 
     /// Compile [Self::page] including the lookahead limit and offset bindings.
@@ -382,12 +395,38 @@ impl Transaction {
         number: u32,
         size: u32,
     ) -> Result<SqlPreview> {
-        self.preview(query, |q, dialect| q.page_sql(dialect, number, size, &[]))
+        let statement = self.page_statement(query, number, size)?;
+        self.preview(statement)
     }
 
     /// Compile [Self::count] without the list's ordering or pagination.
     pub fn preview_count<M: Model>(&mut self, query: &Query<M>) -> Result<SqlPreview> {
-        self.preview(query, Query::count_sql)
+        let statement = self.count_statement(query)?;
+        self.preview(statement)
+    }
+
+    /// Ask the database for the [Self::all] or [Self::stream] plan.
+    /// Unlike [Self::preview_all], this sends one bound EXPLAIN through
+    /// the current transaction. It never requests ANALYZE.
+    pub async fn explain_all<M: Model>(&mut self, query: &impl ModelRows<M>) -> Result<QueryPlan> {
+        self.all_statement(query)?.explain(&mut self.inner).await
+    }
+
+    /// Explain the scoped [Self::page] query, including the lookahead row.
+    pub async fn explain_page<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        number: u32,
+        size: u32,
+    ) -> Result<QueryPlan> {
+        self.page_statement(query, number, size)?
+            .explain(&mut self.inner)
+            .await
+    }
+
+    /// Explain [Self::count] with its own projection and no list ordering.
+    pub async fn explain_count<M: Model>(&mut self, query: &Query<M>) -> Result<QueryPlan> {
+        self.count_statement(query)?.explain(&mut self.inner).await
     }
 
     /// Load all matching rows or the exact range chosen by [Query::limit]
@@ -410,11 +449,8 @@ impl Transaction {
         query: &impl ModelRows<M>,
         visit: impl FnMut(M) -> F,
     ) -> Result<u64> {
-        let plan = query.row_plan();
-        let sql = self
-            .prepare(plan.query)?
-            .all_sql(self.inner.dialect(), plan.bounds)?;
-        sql.stream(&mut self.inner, |row| M::decode(&super::Row(row)), visit)
+        self.all_statement(query)?
+            .stream(&mut self.inner, |row| M::decode(&super::Row(row)), visit)
             .await
     }
 

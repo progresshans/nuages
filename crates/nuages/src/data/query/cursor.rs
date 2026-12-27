@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    data::{ColumnReader, SqlPreview, Transaction},
+    data::{ColumnReader, QueryPlan, SqlPreview, Transaction},
 };
 use hmac::{Hmac, KeyInit, Mac};
 use rand::{RngCore, rngs::OsRng};
@@ -197,15 +197,13 @@ fn position<M: Model>(
 }
 
 impl Transaction {
-    /// Read a page after an authenticated position. The ordering is extended
-    /// with the primary key if necessary. A cursor can outlive its last row.
-    pub async fn cursor_page<M: Model>(
+    fn cursor_statement<M: Model>(
         &mut self,
         query: &Query<M>,
         key: &CursorKey,
         after: Option<&str>,
         size: u32,
-    ) -> Result<CursorPage<M>> {
+    ) -> Result<(Sql, Signer, Vec<Sort>)> {
         if size == 0 {
             return Err(Error::Invalid("page"));
         }
@@ -215,6 +213,32 @@ impl Transaction {
         let dialect = conn.dialect();
         let mut sql = query.select(dialect, "SELECT q0.*")?;
         let mac = position(&query, &fields, &mut sql, dialect, key, after, size)?;
+        Ok((sql, mac, fields))
+    }
+
+    /// Explain a [Self::cursor_page] read, validating the same cursor and scope.
+    pub async fn explain_cursor<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<QueryPlan> {
+        let (sql, _, _) = self.cursor_statement(query, key, after, size)?;
+        sql.explain(self.connection_mut()).await
+    }
+
+    /// Read a page after an authenticated position. The ordering is extended
+    /// with the primary key if necessary. A cursor can outlive its last row.
+    pub async fn cursor_page<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<CursorPage<M>> {
+        let (sql, mac, fields) = self.cursor_statement(query, key, after, size)?;
+        let conn = self.connection_mut();
         let (items, has_next) = decode_window(sql.fetch_all(conn).await?, size, M::decode)?;
         let next = if has_next {
             let row = items.last().ok_or(Error::Internal)?;
@@ -267,6 +291,18 @@ impl<M: Model, S: Projected<M>> Projection<'_, M, S> {
             bind_count: columns.sql.bind_count(),
             sql: columns.sql.preview_sql(tx.connection_mut().dialect())?,
         })
+    }
+
+    /// Explain the projected cursor read including its necessary sort keys.
+    pub async fn explain_cursor(
+        &self,
+        tx: &mut Transaction,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<QueryPlan> {
+        let (columns, _) = self.cursor_plan(tx, key, after, size)?;
+        columns.sql.explain(tx.connection_mut()).await
     }
 
     /// Page over the base query's order. Only the projection and required

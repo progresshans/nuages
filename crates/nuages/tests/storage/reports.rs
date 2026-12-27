@@ -2,6 +2,7 @@
 use nuages::prelude::*;
 
 mod aggregates;
+mod explain;
 mod subqueries;
 mod windows;
 
@@ -168,6 +169,10 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     let any_talk = Team::query().filter(visible.subquery::<Team>().exists());
     assert!(matches!(tx.preview_all(&any_talk), Err(Error::Forbidden)));
     assert!(matches!(tx.preview_all(&visible), Err(Error::Forbidden)));
+    assert!(matches!(
+        tx.explain_all(&visible).await,
+        Err(Error::Forbidden)
+    ));
     let totals = (
         Talk::ID.count().named("talks"),
         Talk::PRICE.sum().named("total"),
@@ -218,6 +223,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         .filter(Event::PUBLISHED.eq(true))
         .order_by(Event::TITLE.asc());
     previews(&mut tx, &events, engine, jazz).await?;
+    explain::exercise(&mut tx, &events, engine).await?;
     let second_event = row_bounds(&mut tx, &events, jazz).await?;
     let checked = Query::new(Attendance::CHECKED_IN.eq(true));
     let expensive = visible.clone().order_by(Talk::PRICE.desc());

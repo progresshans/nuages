@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    data::{SqlPreview, Transaction},
+    data::{QueryPlan, SqlPreview, Transaction},
 };
 
 use std::collections::BTreeSet;
@@ -404,6 +404,21 @@ impl Transaction {
             bind_count: plan.sql.bind_count(),
             sql: plan.sql.preview_sql(dialect)?,
         })
+    }
+
+    /// Explain the same scoped reduction as [Self::grouped].
+    pub async fn explain_grouped<M: Model, K: Projected<M>, A: Measures<M>>(
+        &mut self,
+        group: &Grouped<'_, M, K>,
+        measures: &A,
+    ) -> Result<QueryPlan> {
+        let query = self.prepare(group.query)?;
+        let conn = self.connection_mut();
+        group
+            .compile(&query, conn.dialect(), measures, None)?
+            .sql
+            .explain(conn)
+            .await
     }
 
     /// Reduce matching rows at the selected key grain in one SQL statement.
