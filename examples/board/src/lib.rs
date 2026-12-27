@@ -39,7 +39,7 @@ pub fn app() -> App {
     let cards = Resource::<Article>::new()
         .name("board.cards")
         .operation_prefix("cards")
-        .schema::<ArticleCard>()
+        .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");
 

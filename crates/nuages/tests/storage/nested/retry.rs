@@ -49,7 +49,7 @@ async fn deadlock(app: &Application, retries: u32) -> Result<()> {
     let log = Log::default();
     let gate = Arc::new(Barrier::new(2));
     let deadline = Deadline::after(Duration::from_secs(12))?;
-    let policy = Retry::new(retries)
+    let policy = nuages::TransactionRetry::max_retries(retries)
         .deadline(&deadline)
         .delay(Duration::from_millis(1));
     let (left, right) = tokio::join!(

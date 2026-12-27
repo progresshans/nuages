@@ -2,7 +2,7 @@
 use nuages::{
     prelude::*,
     tasks::{
-        Missed, Outcome, Resolution, Retry, Schedule, State, Task, TaskContext, TaskInput, TaskKey,
+        Missed, Outcome, Resolution, Schedule, State, Task, TaskContext, TaskInput, TaskKey,
         TaskQuery, Tasks,
     },
 };
@@ -15,7 +15,8 @@ const PROCESS: TaskKey = TaskKey::new("delivery.process", 1);
 const SCOPED: TaskKey = TaskKey::new("delivery.scoped", 1);
 const REVIEW: TaskKey = TaskKey::new("delivery.review", 1);
 const DAILY: TaskKey = TaskKey::new("delivery.daily", 1);
-const RETRY: Retry = Retry::new(2, Duration::from_secs(60), Duration::from_secs(300));
+const RETRY: TaskRetry =
+    TaskRetry::max_attempts(2, Duration::from_secs(60), Duration::from_secs(300));
 
 #[derive(Model)]
 #[model(name = "delivery.Company", table = "delivery_company")]

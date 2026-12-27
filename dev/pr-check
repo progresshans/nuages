@@ -39,6 +39,8 @@ def plan(paths):
             filters += ("json_contracts::",)
         if scalar or forms or module(tests + "forms"):
             filters += ("forms::",)
+        if module(src + "tasks", tests + "tasks"):
+            filters += ("tasks::on_local_sqlite",)
         if module(src + "resource/inline", src + "resource/children",
                   src + "ui/inline", tests + "inline") or touches(
                 src + "ui/form.html", src + "ui/admin_inlines.html"):

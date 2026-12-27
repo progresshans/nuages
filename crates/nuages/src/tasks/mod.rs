@@ -49,7 +49,14 @@ pub struct Retry {
 }
 
 impl Retry {
+    /// Compatibility spelling of [Self::max_attempts].
     pub const fn new(attempts: u32, first: Duration, ceiling: Duration) -> Self {
+        Self::max_attempts(attempts, first, ceiling)
+    }
+
+    /// Total delivery attempts, including the first. For example, two
+    /// permits at most one retry. Registration validates the budget and delays.
+    pub const fn max_attempts(attempts: u32, first: Duration, ceiling: Duration) -> Self {
         Self {
             attempts,
             first,

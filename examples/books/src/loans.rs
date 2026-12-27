@@ -84,7 +84,7 @@ async fn availability(ctx: Context) -> Result<Response> {
 async fn borrow(ctx: Context) -> Result<Response> {
     let book = ctx.path_key::<Book>("id")?;
     let (receipt, created) = ctx
-        .retry_command(Retry::new(2), async move |cmd| {
+        .retry_command(TransactionRetry::max_retries(2), async move |cmd| {
             let reader = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
             Book::require_visible(cmd, book, Book::IS_PUBLIC.eq(true)).await?;
             let (loan, created) = cmd
