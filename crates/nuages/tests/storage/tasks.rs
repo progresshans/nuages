@@ -388,12 +388,7 @@ async fn resource(
     Ok(())
 }
 
-async fn run(url: Option<String>) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let project = definition(url.as_deref(), PROCESS)?.project(dir.path())?;
-    project.migrations().make()?;
-    project.migration_command("apply").await?;
-    let app = project.start().await?;
+async fn operator(app: &Application) -> Result<(Actor, String, UuidKey<Company>)> {
     let password = UuidKey::<()>::new_v4()?.to_string();
     let actor = app.auth()?.create_user("task_operator", &password).await?;
     app.auth()?.set_staff(actor.id, true).await?;
@@ -410,41 +405,55 @@ async fn run(url: Option<String>) -> Result<()> {
     ])
     .await?;
     tx.commit().await?;
-    let id = service(&app, &actor, company).await?;
-    app.close().await;
+    Ok((actor, password, company))
+}
 
-    // A different release must not claim an input it cannot decode.
-    let other = definition(url.as_deref(), TaskKey::new(PROCESS.name, 2))?
-        .project(dir.path())?
-        .start()
-        .await?;
-    let pending = other.tasks().backlog().await?;
+// A different release must not claim an input it cannot decode.
+async fn incompatible_worker(other: &Tasks, id: &str) -> Result<()> {
+    let pending = other.backlog().await?;
     assert_eq!((pending.queued, pending.due), (1, 1));
     assert!(pending.oldest_due_secs.is_some());
-    assert!(!other.tasks().run_one().await?);
-    let old = other.tasks().get(&id).await?;
+    assert!(!other.run_one().await?);
+    let old = other.get(id).await?;
     assert_eq!(old.attempts, 0);
     let query = TaskQuery::default()
         .state(State::Queued)
         .request_id(old.request_id.as_deref().unwrap());
-    let page = other.tasks().page(query, 1).await?;
+    let page = other.page(query, 1).await?;
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].id, id);
     assert_eq!(page.items[0].version, PROCESS.version);
     assert_eq!(page.items[0].generation, 0);
     assert!(page.next.is_none());
-    let app = project.start().await?;
-    let peer = project.start().await?;
+    Ok(())
+}
+
+fn run(url: Option<String>) -> Result<()> {
+    let runtime = super::scenario_runtime()?;
+    let dir = tempfile::tempdir()?;
+    let project = definition(url.as_deref(), PROCESS)?.project(dir.path())?;
+    project.migrations().make()?;
+    runtime.block_on(project.migration_command("apply"))?;
+    let app = runtime.block_on(project.start())?;
+    let (actor, password, company) = runtime.block_on(operator(&app))?;
+    let id = runtime.block_on(service(&app, &actor, company))?;
+    runtime.block_on(app.close());
+
+    let other = definition(url.as_deref(), TaskKey::new(PROCESS.name, 2))?.project(dir.path())?;
+    let other = runtime.block_on(other.start())?;
+    runtime.block_on(incompatible_worker(&other.tasks(), &id))?;
+    let app = runtime.block_on(project.start())?;
+    let peer = runtime.block_on(project.start())?;
     let (a, b) = (app.tasks(), peer.tasks());
-    concurrent_claim(&a, &b, &id).await?;
-    reconcile(&app, &actor, company).await?;
-    resource(&app, &actor, &password, company).await?;
-    daily_schedule(&a, &b, &other.tasks()).await?;
-    standalone_jobs(&a, &b).await?;
-    inspect(&a).await?;
-    other.close().await;
-    peer.close().await;
-    app.close().await;
+    runtime.block_on(concurrent_claim(&a, &b, &id))?;
+    runtime.block_on(reconcile(&app, &actor, company))?;
+    runtime.block_on(resource(&app, &actor, &password, company))?;
+    runtime.block_on(daily_schedule(&a, &b, &other.tasks()))?;
+    runtime.block_on(standalone_jobs(&a, &b))?;
+    runtime.block_on(inspect(&a))?;
+    runtime.block_on(other.close());
+    runtime.block_on(peer.close());
+    runtime.block_on(app.close());
     Ok(())
 }
 
@@ -557,13 +566,13 @@ async fn inspect(tasks: &Tasks) -> Result<()> {
 }
 
 #[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn on_local_sqlite() -> Result<()> {
-    run(None).await
+#[test]
+fn on_local_sqlite() -> Result<()> {
+    run(None)
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "use ./db test with an isolated database"]
-async fn on_isolated_database() -> Result<()> {
-    run(Some(super::isolated::database_url()?)).await
+fn on_isolated_database() -> Result<()> {
+    run(Some(super::isolated::database_url()?))
 }

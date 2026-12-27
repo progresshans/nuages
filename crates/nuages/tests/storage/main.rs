@@ -69,3 +69,12 @@ mod tokens;
 mod uuid_service;
 #[cfg(feature = "sqlite")]
 mod webhook;
+
+// Drive each top-level scenario on the same runtime. Awaiting them all
+// from one large async function adds its unoptimized poll frame to every
+// nested call, overflowing the default Linux test stack in long suites.
+fn scenario_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}

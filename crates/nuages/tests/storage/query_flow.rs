@@ -21,7 +21,8 @@ use nuages::prelude::*;
 mod permissions;
 mod unique;
 
-async fn run(url: Option<String>) -> Result<()> {
+fn run(url: Option<String>) -> Result<()> {
+    let runtime = super::scenario_runtime()?;
     let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
     let engine = url
         .as_deref()
@@ -63,60 +64,69 @@ async fn run(url: Option<String>) -> Result<()> {
     let legacy = definition(false).0.project(root.path())?;
     let first = legacy.migrations().make()?.unwrap();
     let original = std::fs::read(&first)?;
-    legacy.migration_command("apply").await?;
-    let app = legacy.start().await?;
-    let prior = audit_scope::seed(&app).await?;
-    let directory = nested_reads::seed(&app).await?;
-    listing::seed(&app).await?;
-    app.close().await;
+    runtime.block_on(legacy.migration_command("apply"))?;
+    let app = runtime.block_on(legacy.start())?;
+    let prior = runtime.block_on(audit_scope::seed(&app))?;
+    let directory = runtime.block_on(nested_reads::seed(&app))?;
+    runtime.block_on(listing::seed(&app))?;
+    runtime.block_on(app.close());
     let (app, snapshot_gate) = definition(true);
     let project = app.audit_scopes().project(root.path())?;
     assert!(project.migrations().make()?.is_some());
     assert_eq!(std::fs::read(first)?, original);
-    project.migration_command("apply").await?;
-    let app = project.start().await?;
-    comparisons::exercise(&app, root.path()).await?;
-    expr_update::exercise(&app, engine).await?;
-    nested::exercise(&app, root.path(), engine).await?;
-    relations::exercise(&app, root.path()).await?;
-    through::exercise(&app).await?;
-    unique::exercise(&app).await?;
-    listing::exercise(&app).await?;
-    nested_reads::exercise(&app, &directory).await?;
-    reports::exercise(&app, engine).await?;
-    seek::exercise(&app, root.path()).await?;
-    deadlines::exercise(&app, root.path()).await?;
-    snapshot::exercise(&app, snapshot_gate, project.database_path().is_some()).await?;
-    audit_scope::exercise(&app, &prior).await?;
-    app.close().await;
-    let reopened = project.start().await?;
-    audit_scope::verify(&reopened, &prior).await?;
+    runtime.block_on(project.migration_command("apply"))?;
+    let app = runtime.block_on(project.start())?;
+    runtime.block_on(comparisons::exercise(&app, root.path()))?;
+    runtime.block_on(expr_update::exercise(&app, engine))?;
+    runtime.block_on(nested::exercise(&app, root.path(), engine))?;
+    runtime.block_on(relations::exercise(&app, root.path()))?;
+    runtime.block_on(through::exercise(&app))?;
+    runtime.block_on(unique::exercise(&app))?;
+    runtime.block_on(listing::exercise(&app))?;
+    runtime.block_on(nested_reads::exercise(&app, &directory))?;
+    runtime.block_on(reports::exercise(&app, engine))?;
+    runtime.block_on(seek::exercise(&app, root.path()))?;
+    runtime.block_on(deadlines::exercise(&app, root.path()))?;
+    runtime.block_on(snapshot::exercise(
+        &app,
+        snapshot_gate,
+        project.database_path().is_some(),
+    ))?;
+    runtime.block_on(audit_scope::exercise(&app, &prior))?;
+    runtime.block_on(app.close());
+    let reopened = runtime.block_on(project.start())?;
+    runtime.block_on(audit_scope::verify(&reopened, &prior))?;
     #[cfg(feature = "html")]
-    permissions::exercise(&reopened).await?;
-    let offices = organization_routes::exercise(&reopened).await?;
-    reopened.close().await;
+    runtime.block_on(permissions::exercise(&reopened))?;
+    let offices = runtime.block_on(organization_routes::exercise(&reopened))?;
+    runtime.block_on(reopened.close());
     let api = definition(true)
         .0
         .audit_scopes()
         .api_only()
-        .project(root.path())?
-        .start()
-        .await?;
-    offices.reopen(&api).await?;
-    api.close().await;
-    super::login::exercise(|| definition(true).0.audit_scopes(), root.path()).await?;
-    super::tokens::exercise(|| definition(true).0.audit_scopes(), root.path()).await?;
+        .project(root.path())?;
+    let api = runtime.block_on(api.start())?;
+    runtime.block_on(offices.reopen(&api))?;
+    runtime.block_on(api.close());
+    runtime.block_on(super::login::exercise(
+        || definition(true).0.audit_scopes(),
+        root.path(),
+    ))?;
+    runtime.block_on(super::tokens::exercise(
+        || definition(true).0.audit_scopes(),
+        root.path(),
+    ))?;
     Ok(())
 }
 
 #[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn on_local_sqlite() -> Result<()> {
-    run(None).await
+#[test]
+fn on_local_sqlite() -> Result<()> {
+    run(None)
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "run ./db verify sqlite pg mysql --queries"]
-async fn on_isolated_database() -> Result<()> {
-    run(Some(isolated::database_url()?)).await
+fn on_isolated_database() -> Result<()> {
+    run(Some(isolated::database_url()?))
 }
