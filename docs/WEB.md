@@ -716,4 +716,14 @@ fn french() -> Locale {
 
 - 표시 언어에 따라 권한, 오류 코드·경로, API의 날짜·금액 형식이나 저장값이 달라지지 않는다. 시간대 없는 날짜와 실제 발생 시각을 구별한다.
 - [Board React](../examples/react/README.md)는 `board describe` 또는 `/openapi.json`에서 읽은 OpenAPI 3.1 문서로 [작업별 함수](../examples/react/board.generated.js)를 생성한다. 세션 교체 뒤 이전 응답을 폐기하고 중복 저장을 차단한다. 같은 글의 버전이 다르면 최신 값을 보여 주고 사용자가 선택한 변경만 다시 저장한다. React가 없어도 기본 HTML과 관리자는 실행되고, API 전용 앱은 화면 자산을 초기화하지 않는다.
-- 전용 어댑터·SDK 발행·SSR·HMR은 실제 소비 앱에서 필요한 경우 결정한다. 브라우저가 접근하는 주소, 개발 도구의 프로세스와 포트, 배포에 필요한 런타임을 각각 문서화한다.
+- [선택형 호출 코드](../examples/react/README.md#타입스크립트와-비회원-문의)는 앱의 OpenAPI에서 선택한 작업만 JavaScript와 타입 선언으로 만든다. React를 사용하는 앱은 [공통 훅](../examples/react/react-client.js)을 추가로 사용할 수 있다. 생성기 자체를 별도의 SDK로 발행하지 않았다.
+
+#### 프런트엔드 개발과 배포
+
+| 실행 구성 | 프로세스·포트 | 적용 범위 |
+| --- | --- | --- |
+| Nuages HTML·관리 또는 JSON 전용 | 앱 서버 하나 | Rust 서버 실행에 별도 프런트엔드 도구가 필요 없다. |
+| React 개발 | 루프백 Nuages와 Vite 두 프로세스, 포트 두 개, 브라우저는 Vite 주소 하나 | `NUAGES_BACKEND`와 `NUAGES_FRONTEND_PORT`로 [개발 프록시](../examples/react/local-server.js)를 정하고 서버의 `NUAGES_ORIGIN`을 브라우저 주소에 맞춘다. API와 명세만 전달한다. |
+| 빌드 결과 확인 | 같은 로컬 설정으로 `npm run preview` | [Vite 미리보기](https://vite.dev/guide/static-deploy.html)는 로컬 검사에만 쓴다. 운영에서는 정적 파일을 제공하고 같은 출처에서 API로 연결한다. |
+
+[React Fast Refresh](https://vite.dev/plugins/)는 컴포넌트를 교체할 때 편집 상태 보존을 돕는다. 루트 생성과 컴포넌트를 분리했다. 모듈 전체나 훅 구성이 바뀌면 상태가 초기화될 수 있다. 개발 도구는 Node.js와 Vite로 한정한다. Nuages에 개발용 번들러 프로세스를 내장하거나 Node.js 없는 React 빌드를 별도로 관리하는 비용을 당장 부담하지 않는다. 관리자와 서버 HTML이 있고 선택형 세 앱은 주로 로그인 후 상호작용과 카탈로그에 사용한다. [서버 렌더링](https://vite.dev/guide/ssr.html)에 필요한 서버용 번들·실행 환경과 수화 과정은 기본 제공하지 않는다. 이 결정은 정적 산출물 제공이나 독립 프런트엔드 선택을 막지 않는다.

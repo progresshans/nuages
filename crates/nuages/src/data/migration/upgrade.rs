@@ -122,8 +122,12 @@ impl Upgrade {
     /// Populate a new required text column for existing rows only. The value
     /// is stored in the migration file and must be safe to commit as source.
     pub fn fill<M: Model>(field: &str, value: &str) -> Self {
+        Self::fill_on(M::NAME, field, value)
+    }
+
+    fn fill_on(model: &'static str, field: &str, value: &str) -> Self {
         Self {
-            model: M::NAME.into(),
+            model: model.into(),
             action: Action::Column(Edit::Fill {
                 field: field.into(),
                 value: value.into(),
@@ -134,8 +138,12 @@ impl Upgrade {
     /// Populate a new required boolean on existing rows. A default for future
     /// inserts, if desired, is declared separately on the model field.
     pub fn fill_bool<M: Model>(field: &str, value: bool) -> Self {
+        Self::fill_bool_on(M::NAME, field, value)
+    }
+
+    fn fill_bool_on(model: &'static str, field: &str, value: bool) -> Self {
         Self {
-            model: M::NAME.into(),
+            model: model.into(),
             action: Action::Column(Edit::FillBool {
                 field: field.into(),
                 value,
@@ -271,8 +279,12 @@ impl Upgrade {
     /// Populate a new required integer column on existing rows only.
     /// A separate model default, if present, applies to later inserts.
     pub fn fill_integer<M: Model>(field: &str, value: i64) -> Self {
+        Self::fill_integer_on(M::NAME, field, value)
+    }
+
+    fn fill_integer_on(model: &'static str, field: &str, value: i64) -> Self {
         Self {
-            model: M::NAME.into(),
+            model: model.into(),
             action: Action::Column(Edit::FillInteger {
                 field: field.into(),
                 value,
@@ -290,6 +302,29 @@ impl Migrations {
             .ok_or_else(|| Error::Schema(format!(
                 "unregistered model {model}. Use the exact model name, including the application namespace"
             )))
+    }
+
+    // The literal selects an existing Upgrade variant. Both typed Rust
+    // callers and the CLI use the same comparison with the prior schema.
+    // Never include the literal or a parser's input snippet in diagnostics.
+    pub(crate) fn fill(&self, model: &str, field: &str, literal: &str) -> Result<Upgrade> {
+        let model = self.registered_name(model)?;
+        let invalid = || {
+            Error::Schema(format!(
+                "{model}.{field}: --fill expects a JSON string, boolean, or signed 64-bit integer"
+            ))
+        };
+        let value = literal
+            .parse::<crate::JsonDocument>()
+            .map_err(|_| invalid())?;
+        Ok(match value.as_value() {
+            serde_json::Value::String(text) => Upgrade::fill_on(model, field, text),
+            serde_json::Value::Bool(flag) => Upgrade::fill_bool_on(model, field, *flag),
+            serde_json::Value::Number(n) => {
+                Upgrade::fill_integer_on(model, field, n.as_i64().ok_or_else(invalid)?)
+            }
+            _ => return Err(invalid()),
+        })
     }
 
     pub(crate) fn drop_column(&self, model: &str, field: &str) -> Result<Upgrade> {
@@ -356,6 +391,30 @@ impl Edit {
 
 fn invalid(model: &str, reason: &str) -> Error {
     Error::Schema(format!("invalid upgrade for {model}: {reason}"))
+}
+
+// Only suggest a literal where the ordinary column transformation can
+// accept it. A default on the model applies to future inserts separately.
+pub(super) fn missing_fill(model: &str, table: &Table, column: &Column) -> Option<Error> {
+    if column.nullable
+        || table
+            .indexes
+            .iter()
+            .flatten()
+            .any(|key| key == &column.name)
+    {
+        return None;
+    }
+    let kind = match non_key(table, &column.name).ok()?.kind {
+        Kind::Text => "JSON string",
+        Kind::Integer => "signed 64-bit integer",
+        Kind::Bool => "true or false",
+        _ => return None,
+    };
+    let name = &column.name;
+    Some(Error::Schema(format!(
+        "{model}.{name} needs a value for existing rows. Review with migrations make --dry-run --fill {model} {name} <{kind}>. A model default applies to future inserts."
+    )))
 }
 
 fn ordinary<'a>(table: &'a Table, name: &str, edit: &Edit) -> Result<&'a Column> {
@@ -439,12 +498,12 @@ pub(super) fn copy_expression(driver: crate::db::Dialect, from: &str, kind: Kind
     }
 }
 
-fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
-    let fail = |reason: &str| invalid(&before.name, reason);
+fn transform(model: &str, before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
     let mut mapped = before.clone();
     let mut destinations = BTreeSet::new();
     for edit in edits {
         let dest = edit.destination();
+        let fail = |reason: &str| invalid(&format!("{model}.{dest}"), reason);
         if !destinations.insert(dest) {
             return Err(fail("a field may only have one edit"));
         }
@@ -468,7 +527,13 @@ fn transform(before: &Table, after: &Table, edits: &[Edit]) -> Result<Table> {
         }
         let target = match edit {
             Edit::FromUnits { .. } | Edit::ToUnits { .. } => after.column(dest)?,
-            _ => ordinary(after, dest, edit)?,
+            _ => ordinary(after, dest, edit).map_err(|error| {
+                if after.columns.iter().any(|c| c.name == dest) {
+                    error
+                } else {
+                    fail("unknown field in the current model. Use the declared field name")
+                }
+            })?,
         };
         match edit {
             Edit::ForeignKey { .. } | Edit::AccountUuid { .. } => {
@@ -791,9 +856,19 @@ fn compile<'a>(
             {
                 return Err(invalid(model, "record a foreign key change separately"));
             }
-            _ => transform(old, new, &edits)?,
+            _ => transform(model, old, new, &edits)?,
         };
         if mapped.columns.len() != new.columns.len() {
+            if !account
+                && !foreign_key
+                && let Some(error) = new
+                    .columns
+                    .iter()
+                    .filter(|field| !mapped.columns.iter().any(|old| old.name == field.name))
+                    .find_map(|field| missing_fill(model, new, field))
+            {
+                return Err(error);
+            }
             return Err(invalid(
                 model,
                 "record other column changes in a separate migration",

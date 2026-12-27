@@ -61,7 +61,7 @@ pub(crate) struct Contract {
 /// positive integer keys unless explicitly declared otherwise. Your handler
 /// remains responsible for authorizing the selected objects.
 pub struct Route<V = Context> {
-    name: String,
+    pub(crate) name: String,
     path: String,
     body: BodyKind,
     repeated: crate::forms::Repeated,
@@ -233,6 +233,7 @@ impl<V: 'static> Route<V> {
         };
         self.contract.lifecycle.prepare(&self.name, format)?;
         registry.endpoints.push(Endpoint {
+            origin: registry.origin,
             path: self.path,
             name: self.name,
             namespace: None,
