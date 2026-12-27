@@ -120,10 +120,10 @@ pub(super) async fn exercise(project: &Project, app: &Application, driver: Diale
     let plan = |from, to| project.backfill(&Backfill::copy::<Change>(from, to));
     let money = plan("price", "destination")?;
     assert_eq!(money.version(), 3);
-    assert_eq!(
-        money,
-        project.backfill(&Backfill::named(Change::NAME, "price", "destination"))?
-    );
+    // The CLI carries a model name while Rust also remembers the concrete
+    // TypeId. A saved checkpoint must identify the same conversion for both.
+    let named = project.backfill(&Backfill::named(Change::NAME, "price", "destination"))?;
+    assert_eq!(money.fingerprint(), named.fingerprint());
     let first = project.backfill_resume(&money, "prices", 1).await?;
     assert_eq!(first.step.next, Some(ids[0].into()));
     assert_eq!(first.step.filled, 1);
@@ -132,9 +132,7 @@ pub(super) async fn exercise(project: &Project, app: &Application, driver: Diale
     tx.update(&rows, ids[0], None, vec![c.price.set(revised)])
         .await?;
     tx.commit().await?;
-    let resumed = project
-        .backfill_resume(&plan("price", "destination")?, "prices", 2)
-        .await?;
+    let resumed = project.backfill_resume(&named, "prices", 2).await?;
     let summary = resumed.progress.unwrap();
     assert_eq!(
         (summary.matched, summary.pending, summary.mismatched),
