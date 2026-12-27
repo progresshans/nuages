@@ -85,8 +85,12 @@ def main(base):
         print("Documentation change. No Rust build selected.")
         return
     if any(p.startswith("examples/react/") for p in paths):
-        sp.run(["node", "--test", "api.test.js", "generate.test.js"],
-               cwd="examples/react", check=True)
+        # The boundary and generator tests use only built-in Node modules.
+        tests = sorted(name for name in os.listdir("examples/react")
+                       if name.endswith(".test.js"))
+        if not tests:
+            raise SystemExit("no browser client contract tests found")
+        sp.run(["node", "--test", *tests], cwd="examples/react", check=True)
     if all(p.startswith("examples/react/") for p in paths):
         return
     sp.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
