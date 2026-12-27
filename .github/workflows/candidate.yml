@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Full workspace and DB recovery, servers only, or release with isolated providers
+        description: Select the workspace, server checks, independent app, or both with providers
         type: choice
         default: full
         options:
           - full
           - servers
           - release
+          - orchard
 
 permissions:
   contents: read
@@ -23,6 +24,7 @@ concurrency:
 
 jobs:
   workspace:
+    if: inputs.scope != 'orchard'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -51,5 +53,36 @@ jobs:
       - name: Run candidate checks in a single Cargo build
         run: ./db candidate "$SCOPE"
       - name: Stop both disposable services
+        if: always()
+        run: ./db stop pg mysql
+
+  orchard:
+    if: inputs.scope == 'release' || inputs.scope == 'orchard'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      RWF_PG17_PORT: "25433"
+      RWF_MYSQL84_PORT: "23306"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 4244ba81652acfc84429de2ea001197af87b52d3
+          path: .local/orchard-baseline
+          persist-credentials: false
+      - name: Prepare private test clients and isolated servers
+        run: |
+          git rev-parse HEAD
+          rustc -vV
+          python3 -m venv "$RUNNER_TEMP/consumers"
+          "$RUNNER_TEMP/consumers/bin/pip" install --disable-pip-version-check 'psycopg[binary]==3.3.11' 'mysqlclient==2.3.2'
+          test ! -e .local/db
+          ./db up pg mysql
+      - name: Install and upgrade the independent application across three databases
+        run: |
+          "$RUNNER_TEMP/consumers/bin/python" -B dev/orchard/check.py --previous .local/orchard-baseline --servers
+      - name: Stop the isolated servers
         if: always()
         run: ./db stop pg mysql
