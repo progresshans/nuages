@@ -97,3 +97,57 @@ ORDER BY purchased_on
 4. 적용 후 NULL 수, 원본과 목적지 값, 키와 이력, 새 앱의 저장·조회 결과를 확인한다. 쓰기 전환과 필수 제약, 원본 열 제거는 개별 배포로 진행한다. 호환 실행이 필요하면 새 이력 형식을 읽도록 빌드한 기존 앱과 [전환 절차](RECOVERY.md#선택-열-추가-중-이전-앱-재기동)를 사용한다.
 
 [타입·이전 검사](../crates/nuages/src/data/migration/catalog/tests/managed.rs)는 `./db verify pg mysql --migrations=inspect`에, [기존 도서관의 구입·수정·접근 거절·감사 사례](../examples/books/tests/library/acquisitions.rs)는 `--books`에 포함된다. 두 범위를 한 번에 선택할 수 있다.
+
+## 운영 중인 금액을 새 표현으로 구간 복사하기
+
+[Books 견적](../examples/books/src/quotes.rs)은 `library.Quote.price`와 `native_price`에 같은 `Decimal<18, 4>`를 사용한다. 원래 열을 유지한 채 서버에서 직접 읽을 수 있는 금액 열을 추가한다. `POST /api/staff/books/{id}/quotes/`의 입력 `{"price":"179.9901"}`과 `GET /api/staff/quotes/{id}/`의 응답은 세 단계에서 같다. 도서 관리 권한이 있는 직원만 견적을 보거나 추가할 수 있다.
+
+| `BOOKS_QUOTE_STAGE` | 새 견적 쓰기 | 응답이 읽는 금액 |
+| --- | --- | --- |
+| `portable` | 기존 필수 열 `price` | `price` |
+| `both` | 기존 열과 선택 열 `native_price`를 같은 INSERT로 저장 | `price` |
+| `native` | 둘 다 필수 열로 유지 | `native_price` |
+
+기존 개발 DB를 건드리지 않도록 독립 개발 사본에서 시작한다. 현재 이력과 최신 백업을 보존한다. 예제는 저장소 루트에서 SQLite를 쓴다. 서버 DB의 경우 같은 드라이버 기능과 격리 DB 설정을 세 버전에 적용한다. 각 단계의 `run`은 해당 단계의 이력을 적용한 뒤에만 시작한다.
+
+```sh
+export BOOKS_QUOTE_STAGE=portable
+cargo run -p books --example quote_prices -- migrations make
+cargo run -p books --example quote_prices -- migrations apply
+```
+
+기존 회원과 도서로 견적을 등록한 후 이전 프로세스를 멈춘다. 다음 버전에서 열을 추가하고 읽기 전환보다 먼저 모든 쓰기 경로에 이중 쓰기를 배포한다. 기존 견적에는 새 금액이 없어도 된다.
+
+```sh
+export BOOKS_QUOTE_STAGE=both
+cargo run -p books --example quote_prices -- migrations make
+cargo run -p books --example quote_prices -- migrations plan
+cargo run -p books --example quote_prices -- migrations apply
+cargo run -p books --example quote_prices -- migrations backfill plan library.Quote price native_price
+```
+
+`plan` 결과의 전체 지문을 `PLAN`에 지정한다. 다음 `resume`은 최대 500행을 하나의 트랜잭션으로 처리한다. 작업이 끊기면 같은 지문과 체크포인트 이름으로 다시 실행한다. 성공하더라도 `complete`가 참일 때까지 구간을 이어 간다. 숫자 500은 이 예제의 구간 크기다.
+
+```sh
+cargo run -p books --example quote_prices -- migrations backfill resume library.Quote price native_price \
+  --plan "$PLAN" --checkpoint quotes --limit 500
+cargo run -p books --example quote_prices -- migrations backfill status library.Quote price native_price
+```
+
+- v3 저장 표현 복사는 한쪽에만 `native`를 선언한 필수 원본과 선택 목적지를 사용한다. 불리언·날짜·현지 시각·UTC 시점·금액의 양방향을 지원한다. 금액의 자릿수와 소수점 위치도 같아야 한다. SQL NULL인 원본, 문서와 키의 변환은 이 경로로 처리하지 않는다. 기존 정수 복사 v1과 덧셈·곱셈 v2의 지문 계산은 유지한다.
+- 금액은 정수 단위로 대조한다. 목적지에 이미 다른 값이 있으면 해당 구간을 롤백하고 키를 보고한다. MySQL 날짜 범위에 맞지 않는 값도 기록 전에 거절한다. 이력이나 변환 지문이 바뀌었을 때는 원인을 확인하고 처음부터 다시 대사한다.
+- 체크포인트는 완료를 보증하지 않는다. 기존 쓰기 프로세스를 모두 내리고 이중 쓰기도 잠시 멈춘 뒤에 `both` 버전에서 다시 전체 `status`를 확인한다. `pending`과 `mismatched`가 0이고 `complete`가 참이어야 한다. 차이가 있으면 해당 키와 원래 업무 결정을 확인하고 승인된 정정 작업으로 일치시킨다. 복사는 이미 저장한 값을 덮어쓰지 않는다.
+
+다음 버전에서는 **전체 대사를 통과한 뒤에만** `native_price`를 필수로 바꾼다. `--nullability`의 방향은 선언과 같아야 한다. `required`는 필수, `optional`은 선택이다. 이 옵션은 이력을 작성한다. 독립된 값 대사나 쓰기 중지를 대신하지 않는다.
+
+```sh
+export BOOKS_QUOTE_STAGE=native
+cargo run -p books --example quote_prices -- migrations make --dry-run --nullability library.Quote native_price required
+cargo run -p books --example quote_prices -- migrations make --nullability library.Quote native_price required
+cargo run -p books --example quote_prices -- migrations plan
+cargo run -p books --example quote_prices -- migrations apply
+```
+
+전환 전 문제가 생기면 선택 열과 기존 값을 유지한 채 `both` 단계에서 원인을 해결한다. 필수 제약 적용 후에는 새 열을 생략하는 버전을 시작하면 안 된다. MySQL에서 DDL이 중단됐으면 같은 이력을 사용해 `status`와 `plan`으로 적용 지점을 확인하고, 실제 정의가 예상과 일치할 때만 재개한다. 이전 단계로 돌아갈 때도 새 명시적 선택 전환과 기존 금액 대사가 필요하다. 이전 버전의 이력과 원본 열을 미리 제거하지 않는다.
+
+[구간 재개·충돌 대사](../crates/nuages/src/data/migration/catalog/tests/managed/bridge.rs)와 [도서관의 직원 견적 전환](../examples/books/tests/library/quotes.rs)을 같은 `--migrations=inspect`와 `--books` 검사에서 실행한다.

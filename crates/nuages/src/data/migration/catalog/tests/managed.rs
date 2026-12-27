@@ -3,6 +3,7 @@
 use super::*;
 use crate::data::{DataMigration, Date, Decimal, Entity, Key, LocalTime, Model, UtcDateTime};
 
+mod bridge;
 mod identifiers;
 
 type Price = Decimal<18, 4>;
@@ -71,6 +72,7 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
     assert_eq!(std::fs::read(&initial)?, bytes);
 
     let site = identifiers::register(base())
+        .model::<bridge::Change>()
         .model::<Receipt>()
         .model::<Pickup>()
         .data_migration(DataMigration::convert(
@@ -100,6 +102,7 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
     assert_eq!(&types[1..=5], &expected);
     let app = site.start().await?;
     identifiers::exercise(&site, &app, pool).await?;
+    bridge::exercise(&site, &app, pool.dialect()).await?;
     let mut tx = app.transaction().await?;
     let receipt = tx.one(&Receipt::query()).await?;
     assert_eq!(old_id.to_string(), receipt.id.to_string());

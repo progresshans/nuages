@@ -6,6 +6,8 @@ mod branches;
 mod isolated;
 #[path = "../examples/publisher_text/app.rs"]
 mod previous;
+#[path = "library/quotes.rs"]
+mod quotes;
 #[path = "library/reading.rs"]
 mod reading;
 #[cfg(feature = "sqlite")]
@@ -360,7 +362,8 @@ async fn fresh(database: Option<&str>) -> Result<()> {
     site.migration_command("check").await?;
     site.migration_command("apply").await?;
     use_library(&site, root.path(), database).await?;
-    acquisitions::exercise(root.path(), database).await
+    acquisitions::exercise(root.path(), database).await?;
+    quotes::exercise(root.path(), database).await
 }
 
 async fn preview_publisher(

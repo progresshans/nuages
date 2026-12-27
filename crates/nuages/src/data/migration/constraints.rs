@@ -120,7 +120,7 @@ impl Migrations {
                         .map(|key| ConditionalUnique {
                             index: key.name(table),
                             columns: key.columns.clone(),
-                            predicate: key.predicate.sql(),
+                            predicate: key.predicate.sql_for(table, dialect),
                         })
                         .collect(),
                     indexes: table.indexes.clone(),
