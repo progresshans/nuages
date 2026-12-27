@@ -491,8 +491,11 @@ impl Context {
     }
 
     /// Consume a parsed JSON object without reading the body again.
+    /// A conversion failure points to declared input fields and array indexes.
+    /// The rejected value and deserializer message stay out of the response.
     pub fn input<T: DeserializeOwned>(&mut self) -> Result<T> {
-        crate::input::typed(std::mem::take(&mut self.data))
+        let fields = std::mem::take(&mut self.data);
+        crate::input::typed(fields, self.input_schema())
     }
     /// Take the parsed request object without deserializing it a second
     /// time. This preserves arbitrary document keys and numeric precision.

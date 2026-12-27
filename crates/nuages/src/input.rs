@@ -15,7 +15,10 @@ pub(crate) fn json(bytes: &[u8]) -> Result<Fields> {
 // their input type. Its private keys would cause an ordinary object to be
 // silently reinterpreted as a number or raw JSON. Document inputs bypass
 // that second deserialization entirely.
-pub(crate) fn typed<T: serde::de::DeserializeOwned>(fields: Fields) -> Result<T> {
+pub(crate) fn typed<T: serde::de::DeserializeOwned>(
+    fields: Fields,
+    schema: Option<&Value>,
+) -> Result<T> {
     fn reserved(v: &Value) -> bool {
         match v {
             Value::Array(a) => a.iter().any(reserved),
@@ -31,7 +34,34 @@ pub(crate) fn typed<T: serde::de::DeserializeOwned>(fields: Fields) -> Result<T>
     if reserved(&value) {
         return Err(Error::field("", "invalid_input"));
     }
-    serde_json::from_value(value).map_err(|_| Error::field("", "invalid_input"))
+    serde_path_to_error::deserialize(value).map_err(|error| {
+        // Serde paths may contain arbitrary map keys or enum values. Only
+        // expose the prefix we can associate with declared wire fields.
+        let mut field = crate::FieldError::new("", "invalid_input");
+        let mut shape = schema;
+        for part in error.path() {
+            use serde_path_to_error::Segment;
+            let Some(current) = shape else { break };
+            match part {
+                Segment::Map { key } => {
+                    shape = current.get("properties").and_then(|p| p.get(key));
+                    if shape.is_none() {
+                        break;
+                    }
+                    field.path.push(key.clone());
+                }
+                Segment::Seq { index } => {
+                    shape = current.get("items");
+                    if shape.is_none() {
+                        break;
+                    }
+                    field.path.push(index.to_string());
+                }
+                Segment::Enum { .. } | Segment::Unknown => break,
+            }
+        }
+        Error::Validation(vec![field])
+    })
 }
 
 fn decode(s: &[u8]) -> Result<String> {
@@ -168,8 +198,11 @@ mod tests {
             fields["price"].to_string(),
             "0.12345678901234567890123456789"
         );
-        assert!(typed::<Value>(fields).is_err());
-        let ok = typed::<Value>(json(br#"{"number":0.12345678901234567890123456789}"#)?)?;
+        assert!(typed::<Value>(fields, None).is_err());
+        let ok = typed::<Value>(
+            json(br#"{"number":0.12345678901234567890123456789}"#)?,
+            None,
+        )?;
         assert_eq!(ok["number"].to_string(), "0.12345678901234567890123456789");
         assert!(json(b"0.12345678901234567890123456789").is_err());
         Ok(())
