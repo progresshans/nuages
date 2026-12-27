@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% set en = lang == "en" %}
+{% set title = "Organizer inbox" if en else "문의함" %}
+{% block title %}{{ title }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <h1>{{ title }}</h1>
+  <a href="{{ urls.admin_home|local_url }}">{{ t("admin_home") }}</a>
+</header>
+{% for item in page.items %}
+<article class="reader">
+  <header>
+    <p class="byline">#{{ item.id }} · <time datetime="{{ item.received_at }}">{{ item.received_at }}</time></p>
+    <h2 dir="auto">{{ item.subject }}</h2>
+    {% if item.contact %}
+    <p class="byline">{{ "Contact provided by sender" if en else "작성자가 남긴 연락처" }} · <bdi>{{ item.contact }}</bdi></p>
+    {% endif %}
+  </header>
+  <div class="prose" dir="auto">{{ item.message }}</div>
+</article>
+{% else %}
+<p class="empty">{{ "No inquiries on this page." if en else "이 페이지에 접수된 문의가 없습니다." }}</p>
+{% endfor %}
+{% if page.prev or page.next %}
+<nav class="pager" aria-label="{{ t('page') }}">
+  {% if page.prev %}<a rel="prev" href="{{ page.prev|local_url }}">{{ t("prev") }}</a>{% endif %}
+  <span aria-current="page">{{ t("page") }} {{ page.number }}</span>
+  {% if page.next %}<a rel="next" href="{{ page.next|local_url }}">{{ t("next") }}</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}
