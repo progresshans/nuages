@@ -100,7 +100,7 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 
 ## P34 후보의 소스와 고지
 
-[기준 커밋 P30](https://github.com/progresshans/nuages/tree/970dd77cd384d5ec42695a7f5debdf1d7f5d0ffd)과 P31~P33 변경을 소스 수준에서 대조했다. 아래 수치는 잠금 파일과 로컬 패키지의 선언을 기준으로 한다. 실제 후보의 커밋·파일 지문은 [묶음의 `source.json`과 `SHA256SUMS`](PACKAGING.md)에서, 설치와 실행 범위는 [검증 기록](RELEASE.md)에서 확인한다. P5의 공지 대조와 P18의 라이선스 확인은 각각 당시 잠금 파일에 대한 기록이다.
+[기준 커밋 P30](https://github.com/progresshans/nuages/tree/970dd77cd384d5ec42695a7f5debdf1d7f5d0ffd)과 [P34 후보](https://github.com/progresshans/nuages/tree/e9dac033623a3eda3a1730922f15593c3e2294b9) 사이의 변경을 소스 수준에서 대조했다. 아래 수치는 잠금 파일과 로컬 패키지의 선언을 기준으로 한다. 실제 후보의 커밋·파일 지문은 [묶음의 `source.json`과 `SHA256SUMS`](PACKAGING.md)에서, 설치와 실행 범위는 [검증 기록](RELEASE.md)에서 확인한다. P5의 공지 대조와 P18의 라이선스 확인은 각각 당시 잠금 파일에 대한 기록이다.
 
 ### Rust 의존성의 변경
 
