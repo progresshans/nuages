@@ -100,10 +100,8 @@ pub(crate) fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Total {
     pub currency: String,
-    #[schemars(with = "dto::PositiveInteger")]
-    pub orders: String,
-    #[schemars(with = "dto::NonNegativeInteger")]
-    pub total_minor: String,
+    pub orders: dto::PositiveCount,
+    pub total_minor: dto::Count,
 }
 
 /// Aggregate the caller's authorized purchases directly. A purchase with
@@ -122,8 +120,8 @@ pub(crate) async fn totals_by_currency(
     .map(|(currency, (count, amount))| {
         Ok(Total {
             currency,
-            orders: count.to_string(),
-            total_minor: amount.ok_or(Error::Storage)?.to_string(),
+            orders: dto::PositiveCount::new(count)?,
+            total_minor: dto::Count::new(amount.ok_or(Error::Storage)?)?,
         })
     })
     .collect()
