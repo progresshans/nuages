@@ -50,6 +50,8 @@ Run with cargo run -- <command> in the project root.
   migrations branch <new-directory> [--at N]
       Copy an exact history prefix and its applicable squash manifests
   migrations merge <incoming-migrations> [--ordered] [--write]
+  migrations merge <incoming-migrations> --ordered --json
+  migrations merge <incoming-migrations> --ordered --write --reviewed SHA256
       Preview a combined file, or preserve separate model and constraint steps with --ordered
   migrations backfill plan|status <model> <from> <to>
   migrations backfill step <model> <from> <to> --plan <fingerprint> --limit <rows> [--after <id>]
@@ -516,6 +518,33 @@ pub(crate) fn run(app: App) -> Result<()> {
                 .migrations()
                 .branch_to(destination, through)?;
             println!("Branched migrations through {end:06} into {destination}");
+        }
+        ["migrations", "merge", source, "--ordered", "--json"] if !source.starts_with('-') => {
+            let review = app.project(".")?.migrations().review_merge(source)?;
+            println!("{}", serde_json::to_string_pretty(&review)?);
+            if review.conflict.is_some() {
+                return Err(Error::Schema("ordered merge requires manual review".into()));
+            }
+        }
+        [
+            "migrations",
+            "merge",
+            source,
+            "--ordered",
+            "--write",
+            "--reviewed",
+            fingerprint,
+        ] if !source.starts_with('-') => {
+            let files = app
+                .project(".")?
+                .migrations()
+                .merge_reviewed(source, fingerprint)?;
+            if files.is_empty() {
+                println!("No missing changes.");
+            }
+            for file in files {
+                println!("Created {}", file.display());
+            }
         }
         ["migrations", "merge", source, "--ordered"]
         | ["migrations", "merge", source, "--ordered", "--write"]

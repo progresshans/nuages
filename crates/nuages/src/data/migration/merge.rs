@@ -1,6 +1,8 @@
 //! Append independent changes on top of the local chain. The incoming
 //! branch provides evidence of intent. The registered app supplies the DDL.
 mod ordered;
+mod review;
+pub use review::{BranchPoint, BranchStep, MergeReview};
 mod reversible;
 use std::{
     collections::BTreeSet,
@@ -43,6 +45,13 @@ impl Migrations {
     }
 
     fn branches(&self, source: &Path) -> Result<(History, History, usize, String)> {
+        let (local, incoming, common, preview) = self.branch_pair(source)?;
+        validate_suffix(&local, common, "Local")?;
+        validate_suffix(&incoming, common, "Incoming")?;
+        Ok((local, incoming, common, preview))
+    }
+
+    fn branch_pair(&self, source: &Path) -> Result<(History, History, usize, String)> {
         if !source.is_dir() {
             return Err(Error::Schema(
                 "supply the incoming migrations directory".into(),
@@ -68,7 +77,6 @@ impl Migrations {
         for (side, branch) in [("Local", &local), ("Incoming", &incoming)] {
             let tip = branch.previous().ok_or(Error::Internal)?;
             preview.push_str(&format!("{side} {:06} {}\n", tip.id, tip.checksum));
-            validate_suffix(branch, common, side)?;
         }
 
         Ok((local, incoming, common, preview))

@@ -365,13 +365,15 @@ LOANS="$(mktemp -d)"
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations make
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations plan
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations apply
-"$BOOKS" migrations merge "$LOANS/migrations" --ordered
+"$BOOKS" migrations merge "$LOANS/migrations" --ordered --json
 ```
 
-미리보기에서 공통 파일과 양쪽 끝의 체크섬을 확인한다. 로컬에는 이미 저자와 연결 테이블이 있으므로 추가할 작업은 `library.Loan` 테이블 생성이다. 같은 번호를 가진 다른 분기의 파일로 기존 파일을 교체하면 적용한 이력이 손상된다. 아래 첫 줄은 두 분기를 만든 경우에만 실행한다.
+미리보기에서 공통 파일과 양쪽 끝의 체크섬을 확인한다. 로컬에는 이미 저자와 연결 테이블이 있으므로 추가할 작업은 `library.Loan` 테이블 생성이다. 같은 번호를 가진 다른 분기의 파일로 기존 파일을 교체하면 적용한 이력이 손상된다. 두 분기를 만들었다면 아래 명령에서 검토한 지문을 입력한다. 한 이력에서 작업했다면 바로 `migrations check`부터 실행한다.
 
 ```sh
-"$BOOKS" migrations merge "$LOANS/migrations" --ordered --write
+printf 'Reviewed fingerprint > '
+IFS= read -r FINGERPRINT
+"$BOOKS" migrations merge "$LOANS/migrations" --ordered --write --reviewed "$FINGERPRINT"
 "$BOOKS" migrations check
 "$BOOKS" migrations plan
 "$BOOKS" migrations apply
@@ -379,7 +381,7 @@ BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations apply
 NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 ```
 
-[분기 검사](tests/library/branches.rs)는 저자 이력 적용 후 실제 도서에 저자를 연결한 상태에서 대출 이력만 병합한다. 양쪽 원본 파일, 병합 재실행, 새 설치와 최종 저장 정의의 일치, 기존 도서와 연결 보존을 확인한다.
+[검토 지문](../../docs/DATABASES.md#두-이력의-부모와-검토한-결과-고정하기)은 계보와 실제로 추가할 파일을 고정한다. [분기 검사](tests/library/branches.rs)는 저자 이력 적용 후 실제 도서에 저자를 연결한 상태에서 대출 이력만 병합한다. 양쪽 원본 파일, 병합 재실행, 새 설치와 최종 저장 정의의 일치, 기존 도서와 연결 보존을 확인한다.
 
 ### 일곱 단계를 한 번에 설치하기
 

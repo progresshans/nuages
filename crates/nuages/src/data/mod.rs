@@ -37,8 +37,9 @@ pub use measurement::{QueryStats, assert_queries, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
     Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
-    ColumnChange, ConditionalUnique, ConstraintPlan, ForeignConstraint, MigrationChange,
-    MigrationPreview, Migrations, ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
+    BranchPoint, BranchStep, ColumnChange, ConditionalUnique, ConstraintPlan, ForeignConstraint,
+    MergeReview, MigrationChange, MigrationPreview, Migrations, ModelConstraints, Rollout,
+    RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};

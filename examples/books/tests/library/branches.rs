@@ -51,7 +51,20 @@ pub(super) async fn record_branches(
             .preview_ordered_merge(&source)?
             .contains("library.Loan")
     );
-    let [merged]: [std::path::PathBuf; 1] = files.merge_ordered_from(&source)?.try_into().unwrap();
+    let review = files.review_merge(&source)?;
+    assert_eq!(review.common.id, 5);
+    assert_eq!(review.local[0].migration.id, 6);
+    assert_eq!(review.incoming[0].migration.id, 6);
+    assert_eq!(review.append[0].migration.id, 7);
+    assert_eq!(review.append[0].parent.checksum, review.local[0].checksum);
+    let pin = review.fingerprint.unwrap();
+    let [merged]: [std::path::PathBuf; 1] =
+        files.merge_reviewed(&source, &pin)?.try_into().unwrap();
+    assert!(files.merge_reviewed(&source, &pin).is_err());
+    assert_eq!(
+        files.rollout_from(6)?.through_checksum.as_ref(),
+        Some(&review.append[0].checksum)
+    );
     assert_eq!(fs::read(local)?, left);
     assert_eq!(fs::read(remote)?, right);
     assert!(files.merge_ordered_from(&source)?.is_empty());

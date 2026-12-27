@@ -271,7 +271,7 @@ fn migrations(action: &str) -> Option<&'static str> {
             "nuages migrations branch <new-directory> [--at N]\n\nCopy the history through N and applicable squash manifests to a new directory."
         }
         "merge" => {
-            "nuages migrations merge <incoming-migrations> [--ordered] [--write]\n\nPreview combined history. Use --ordered to retain separate model and\nconstraint steps. Only --write creates the merged files."
+            "nuages migrations merge <incoming-migrations> [--ordered] [--write]\nnuages migrations merge <incoming-migrations> --ordered --json\nnuages migrations merge <incoming-migrations> --ordered --write --reviewed SHA256\n\nReview each parent, fork and proposed append without opening a DB. Use\nthe review fingerprint when writing to reject changed inputs. A conflict\nprints a JSON report and exits unsuccessfully. Rerun the preview after\na partial write or any change.\n\nPreview combined history. Use --ordered to retain separate model and\nconstraint steps. Only --write creates the merged files."
         }
         "squash" => {
             "nuages migrations squash <through> [--write]\n\nPreview or write a replacement for new installs. Keep the original files."
