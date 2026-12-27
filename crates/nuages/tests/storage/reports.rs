@@ -3,6 +3,7 @@ use nuages::prelude::*;
 
 mod aggregates;
 mod explain;
+mod projections;
 mod subqueries;
 mod windows;
 
@@ -173,6 +174,10 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         tx.explain_all(&visible).await,
         Err(Error::Forbidden)
     ));
+    let scoped_titles = visible.project_with(|c| c.title);
+    let (unscoped, stats) = nuages::data::measure_queries(scoped_titles.all(&mut tx)).await;
+    assert!(matches!(unscoped, Err(Error::Forbidden)));
+    assert_eq!(stats.statements, 0);
     let totals = (
         Talk::ID.count().named("talks"),
         Talk::PRICE.sum().named("total"),
@@ -224,6 +229,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         .order_by(Event::TITLE.asc());
     previews(&mut tx, &events, engine, jazz).await?;
     explain::exercise(&mut tx, &events, engine).await?;
+    projections::exercise(&mut tx, &visible).await?;
     let second_event = row_bounds(&mut tx, &events, jazz).await?;
     let checked = Query::new(Attendance::CHECKED_IN.eq(true));
     let expensive = visible.clone().order_by(Talk::PRICE.desc());
@@ -360,6 +366,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
     subqueries::writes(app, team, &visible).await?;
     let mut tx = app.transaction().await?;
     tx.scope(other)?;
+    assert!(scoped_titles.all(&mut tx).await?.is_empty());
     // The uncorrelated subquery must not see the first team's talks.
     assert!(!tx.exists(&any_talk).await?);
     // The exact same bounded plan binds to the current transaction.
