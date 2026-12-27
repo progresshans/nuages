@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Offline consumer rehearsal. No registry server, publish command or credentials."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess as sp
+import tarfile
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+CRATES = "https://github.com/rust-lang/crates.io-index"
+# No server listens here. Cargo replaces the source with a fresh local registry.
+INDEX = "file:///nuages-standalone-rehearsal"
+PACKAGE = runpy.run_path(str(ROOT / "dev/package"))
+require = PACKAGE["require"]
+
+
+def metadata():
+    raw = sp.check_output(["cargo", "metadata", "--all-features", "--format-version=1",
+                           "--locked", "--offline"], cwd=ROOT)
+    return json.loads(raw)["packages"]
+
+
+def add_crate(registry, archive):
+    """Index the normalized Cargo manifest, including renamed and target dependencies."""
+    name = archive.stem
+    with tarfile.open(archive, "r:gz") as files:
+        manifest = tomllib.loads(files.extractfile(name + "/Cargo.toml").read().decode())
+    package = manifest["package"]
+    name = package["name"]
+    require(name in ("nuages", "nuages-cli", "nuages-derive", "openidconnect"),
+            "Unexpected private package.")
+    dependencies = []
+    for target, tables in [(None, manifest), *manifest.get("target", {}).items()]:
+        for section, kind in [("dependencies", "normal"), ("build-dependencies", "build"),
+                              ("dev-dependencies", "dev")]:
+            for key, dep in tables.get(section, {}).items():
+                source = dep.get("registry-index", CRATES)
+                require(source in (CRATES, INDEX), "Unexpected registry in candidate.")
+                dependencies.append({
+                    "name": key, "req": dep["version"], "features": dep.get("features", []),
+                    "optional": dep.get("optional", False), "kind": kind, "target": target,
+                    "default_features": dep.get("default-features", True),
+                    "registry": None if source == INDEX else source, "package": dep.get("package")
+                })
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    record = dict(name=name, vers=package["version"], deps=dependencies, cksum=checksum,
+                  features={}, features2=manifest.get("features", {}), v=2, yanked=False,
+                  rust_version=package.get("rust-version"))
+    path = registry / "index" / name[:2] / name[2:4] / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record) + "\n")
+    shutil.copyfile(archive, registry / archive.name)
+    return checksum
+
+
+def repack(work, directory, name, version, env):
+    sp.run(["cargo", "package", "--offline", "--registry", "rehearsal",
+            "--exclude-lockfile", "--no-verify", "--allow-dirty"], cwd=directory,
+           check=True, env=env)
+    return add_crate(work / "registry", work / "target/package" / f"{name}-{version}.crate")
+
+
+def setup(work):
+    # Isolate registry identities and compiled artifacts across commits with
+    # identical versions. Reuse only pre-fetched crates.io inputs.
+    home = work / "home"
+    registry = work / "registry"
+    registry.mkdir()
+    cache = Path(os.environ.get("CARGO_HOME", Path.home()/".cargo")).resolve() / "registry"
+    for child in ("index", "cache", "src"):
+        dst = home / "registry" / child
+        dst.mkdir(parents=True)
+        for source in (cache / child).glob("index.crates.io-*"):
+            (dst / source.name).symlink_to(source, target_is_directory=True)
+    (home / "config.toml").write_text(
+        f'[registries.rehearsal]\nindex = "{INDEX}"\n'
+        f'[source.rehearsal]\nregistry = "{INDEX}"\nreplace-with = "disk"\n'
+        f'[source.disk]\nlocal-registry = {json.dumps(str(registry))}\n')
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN",
+                                           "TMPDIR", "CARGO_BUILD_JOBS", "LANG") if key in os.environ}
+    env.setdefault("CARGO_BUILD_JOBS", "2")
+    return dict(env, CARGO_HOME=str(home), CARGO_NET_OFFLINE="true", CARGO_INCREMENTAL="0",
+                CARGO_PROFILE_DEV_DEBUG="0", CARGO_TARGET_DIR=str(work/"target"))
+
+
+def stage(work, env, bundle, revision, version):
+    # Only accept archives of this exact clean checkout, not arbitrary source URLs.
+    tree_bytes = PACKAGE["output"]("git", "archive", "--format=tar", revision)
+    with tarfile.open(fileobj=io.BytesIO(tree_bytes)) as tree:
+        expected = PACKAGE["package_inputs"](revision, tree)
+    staged = {}
+    for name in PACKAGE["PACKAGES"]:
+        archive = bundle / f"{name}-{version}.crate"
+        with tarfile.open(archive, "r:gz") as crate:
+            PACKAGE["verify_package"](crate, name, version, revision, expected[name])
+        staged[name] = add_crate(work / "registry", archive)
+
+    # This is an explicit stand-in for the unpublished Git dependency. It
+    # must never be substituted for a real crates.io release with the same name.
+    source = ROOT / "crates/nuages"
+    manifest = (source / "Cargo.toml").read_text()
+    pin = tomllib.loads(manifest)["dependencies"]["openidconnect"]
+    dep = next(d for d in metadata() if d["name"] == "openidconnect" and
+               d["source"] == f'git+{pin["git"]}?rev={pin["rev"]}#{pin["rev"]}')
+    oidc = work / "pinned"
+    data = sp.check_output(["git", "archive", "--format=tar", pin["rev"]],
+                           cwd=Path(dep["manifest_path"]).parent)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tree:
+        tree.extractall(oidc, filter="data")
+    staged["openidconnect"] = repack(work, oidc, "openidconnect", dep["version"], env)
+    # Use the workspace declarations for every other input. Only the two
+    # links into this temporary registry change. The real checkout stays clean.
+    root = work / "runtime"
+    library = root / "crates/nuages"
+    with tarfile.open(fileobj=io.BytesIO(tree_bytes)) as tree:
+        for entry in tree.getmembers():
+            if not entry.name.startswith("crates/nuages/") or entry.isdir():
+                continue
+            require(entry.isfile() or entry.issym(), "Unexpected runtime source type.")
+            dest = root / entry.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tree.extractfile(entry) as content:
+                dest.write_bytes(content.read())
+    lines = []
+    for line in (ROOT / "Cargo.toml").read_text().splitlines():
+        if line.startswith("members ="):
+            line = 'members = ["crates/nuages"]'
+        if line.startswith("nuages-derive ="):
+            line = f'nuages-derive = {{ version = "={version}", registry = "rehearsal" }}'
+        lines.append(line)
+    (root / "Cargo.toml").write_text("\n".join(lines) + "\n")
+    old = f'git = "{pin["git"]}", rev = "{pin["rev"]}"'
+    require(manifest.count(old) == 1, "Review the runtime registry inputs.")
+    (library / "Cargo.toml").write_text(manifest.replace(
+        old, f'version = "={dep["version"]}", registry = "rehearsal"'))
+    staged["nuages"] = repack(work, library, "nuages", version, env)
+    return staged, pin["rev"]
+
+
+def rehearse(work, bundle, revision):
+    version = tomllib.loads((ROOT/"Cargo.toml").read_text())["workspace"]["package"]["version"]
+    env = setup(work)
+    staged, pin = stage(work, env, bundle, revision, version)
+    tools = work / "tools"
+    sp.run(["cargo", "install", "--offline", "--locked", "--debug", "--root", tools,
+            "--registry", "rehearsal", "--version", f"={version}", "nuages-cli"],
+           cwd=work, env=env, check=True)
+    cli = tools / "bin/nuages"
+    for template in ("api", "minimal", "board"):
+        sp.run([cli, "new", template, "--template", template, "--registry", "rehearsal"],
+               cwd=work, env=env, check=True, stdout=sp.DEVNULL)
+    sp.run([cli, "new-module", "visits", "--registry", "rehearsal"],
+           cwd=work, env=env, check=True, stdout=sp.DEVNULL)
+    app = work / "api"
+    manifest = app / "Cargo.toml"
+    manifest.write_text(manifest.read_text().replace(
+        "[dependencies]", '[dependencies]\nvisits = { path = "../visits", default-features = false }'))
+    (app / "src/main.rs").write_text(
+        'fn main() -> nuages::Result<()> { notes_app::app().module("visits", visits::install).run() }\n')
+    for template in ("api", "minimal", "board"):
+        cwd = work / template
+        sp.run(["cargo", "generate-lockfile", "--offline"], cwd=cwd, env=env, check=True)
+        lock = tomllib.loads((cwd/"Cargo.lock").read_text())["package"]
+        for name in ("nuages", "nuages-derive"):
+            found = [row for row in lock if row["name"] == name]
+            require(len(found) == 1 and found[0]["version"] == version
+                    and found[0].get("source") == "registry+" + INDEX
+                    and found[0].get("checksum") == staged[name], f"Wrong source for {name}")
+    sp.run(["cargo", "build", "--offline", "--locked"], cwd=app, env=env, check=True)
+    def command(*args):
+        return sp.check_output([work / "target/debug/api", *args], cwd=app, env=env, text=True)
+    paths = json.loads(command("describe"))["paths"]
+    require("/api/visits/" in paths and "/api/notes/" in paths, "Module registration failed.")
+    command("migrations", "make")
+    applied = [command("migrations", "apply") for _ in range(2)]
+    require("Applied 1 migration" in applied[0] and "Applied 0 migration" in applied[1],
+            "Unexpected fresh install or repeat.")
+    print(json.dumps(dict(source=revision, version=version, registry="isolated local test only",
+                          staged_checksums=staged, pinned_git_input=pin, routes=len(paths),
+                          applications_resolved=["api","minimal","board"], built="api with visits",
+                          applied=[1,0], published=False), indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path, help="trusted dev/package output from this commit")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="nuages-registry-") as directory:
+        rehearse(Path(directory).resolve(), args.bundle.resolve(), PACKAGE["clean_commit"]())

@@ -2,6 +2,18 @@
 
 개발판은 전체 커밋 ID로 구분한다. [설치할 소스 선택](../crates/nuages-cli/README.md#nuages-소스-선택) · [버전 정책](SUPPORT.md) · [기존 앱 이전](UPGRADING.md)
 
+## 로컬 레지스트리에서 새 앱 설치 검토
+
+개발용 릴리스 담당자가 [소스 묶음](#유지관리자가-로컬-후보-만들기)을 만든 소스에서만 실행한다. Cargo의 [대체 레지스트리](https://doc.rust-lang.org/cargo/reference/registries.html)와 [로컬 레지스트리](https://doc.rust-lang.org/cargo/reference/source-replacement.html#local-registry-sources)를 이용한다. 외부 Rust 의존성을 한 번 준비한 뒤 아래 작업은 오프라인이다.
+
+```sh
+python3 dev/registry-check "$bundle"
+```
+
+`bundle`은 현재 커밋에서 `dev/package`로 만든 신뢰하는 새 경로다. [검사](../dev/registry-check)는 이번 실행을 위한 임시 Cargo 홈에서 CLI와 매크로 아카이브의 출처와 파일 내용을 확인한다. 독립 CLI를 설치한 뒤 `new --registry rehearsal`로 세 템플릿의 잠금 파일에서 런타임과 매크로의 버전·출처·체크섬을 대조한다. API 앱에 `new-module`로 만든 모듈을 연결해 빌드하고 경로 등록과 초기 DB 적용 및 재적용을 확인한다. 끝나면 임시 산출물을 정리한다.
+
+이때만 런타임 복사본에서 매크로와 고정 Git 의존성이 임시 레지스트리를 가리키게 한다. OpenID Connect는 검토한 Git 커밋을 그대로 묶는다. 같은 이름과 버전을 가진 crates.io 의존성으로 대체하지 않는다. 검사 도구는 발행이나 사용자 Cargo 설정 변경을 수행하지 않는다. 실제 발행 전에는 레지스트리 의존성 결정, 소유 권한 확인, 원래 매니페스트의 설치와 고지 검토가 추가로 필요하다.
+
 ## P50 후보의 식별자
 
 [소스 `4244ba81652acfc84429de2ea001197af87b52d3`](https://github.com/progresshans/nuages/tree/4244ba81652acfc84429de2ea001197af87b52d3)에서 `python3 dev/package <새-출력-경로>`로 후보를 만들었다. 세 아카이브와 `source.json`의 SHA-256을 대조하고, 독립 앱 두 버전이 사용하는 런타임의 소스 묶음 773개 파일을 각각 대조했다. 검사한 원본은 아래와 같다. 압축 도구가 다를 때는 커밋과 풀어 놓은 파일의 내용도 확인한다.
