@@ -53,6 +53,7 @@ pub fn accounts_with_profile() -> Accounts {
 pub(super) fn register(app: App) -> App {
     let profiles = Resource::<Profile>::new()
         .name(PROFILES)
+        .with_schema(Schema::new().field(Profile::BADGE_NAME, FieldOptions::new().trim()))
         .api("/api/profiles/");
     #[cfg(feature = "html")]
     let (app, profiles) = (
