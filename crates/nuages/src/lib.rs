@@ -54,7 +54,7 @@ mod resource;
 mod route;
 mod service;
 mod spec;
-pub use route::{QueryParam, Route};
+pub use route::{HeaderParam, QueryParam, Route};
 #[cfg(feature = "images")]
 pub use service::StagedImage;
 pub use service::{Command, Retry, Retry as TransactionRetry};
@@ -93,7 +93,7 @@ pub mod prelude {
         ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess, User,
         UtcDateTime,
     };
-    pub use crate::{AppModule, Check};
+    pub use crate::{AppModule, Check, HeaderParam};
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
     #[cfg(feature = "cache")]
