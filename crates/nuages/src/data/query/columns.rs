@@ -73,6 +73,9 @@ impl<M: Model> ReadColumns<M> {
         query: &Query<M>,
         id: M::Id,
     ) -> Result<SelectedRow<M>> {
+        if !self.show_key {
+            return Err(super::Error::Forbidden);
+        }
         let sql = query.select_rows(conn.dialect(), self.columns(), &self.joins, Some(id), None)?;
         self.decode(&Row(sql.fetch_one(conn).await?))
     }

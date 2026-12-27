@@ -511,6 +511,8 @@ report.commit().await?;
 
 ### 여러 키를 한 번에 조회하기
 
+키를 직접 넣어 찾는 `ResourceQuery::get`, `ListView::get`과 `view.objects().get`도 일괄 조회와 같은 ID 선택 권한을 요구한다. 등록된 조회가 ID를 공개하지 않으면 `Forbidden`이다. 해당 행에서만 가려진 ID는 단건 조회에서 `NotFound`, 일괄 조회에서 그 위치의 `None`으로 처리한다. `first`나 목록에서 해당 행을 볼 수 있어도 가려진 키로 결과를 연결하지 않는다. [개별 키와 일괄 조회의 대조](../crates/nuages/tests/storage/resource_reads.rs)
+
 [Supply 직원의 재고 확인](../examples/supply/src/stock_check.rs)은 스캔한 순서대로 같은 상품을 여러 번 요청할 수 있다. `get_many`는 요청한 키가 있는 위치에 공개 결과를 놓는다. 아래 예시는 앞의 `STOCK`과 `Product`를 사용한다.
 
 ```rust
