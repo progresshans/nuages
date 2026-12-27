@@ -199,7 +199,7 @@ let drafts = total - posted;
 `Accounts::username().signup().password_confirmation()`으로 가입과 비밀번호 확인을 켠다. `username`, `password`, `password_confirm`을 같은 검증 경로에서 처리한다. 확인용 값은 저장하지 않는다. 가입이 끝나면 로그인해야 한다. 회원가입 요청에 직원 자격이나 권한을 추가하면 요청 전체를 거부한다.
 
 - HTML은 `/auth/signup/`와 `/auth/login/`의 폼을 사용한다. JSON은 먼저 `GET /api/session/`으로 쿠키와 `csrf`를 받는다. 변경 요청에는 같은 출처, 쿠키와 `X-CSRF-Token`이 필요하다. 로그인 후 세션이 교체된다.
-- 앱 디렉터리에서 `nuages manage staff reviewer board.publish`를 실행하면 기존 사용자 `reviewer`를 직원과 `editors` 그룹에 추가하고 그 그룹에 게시 권한을 부여한다. 영향을 받은 계정은 다시 로그인한다.
+- 앱 디렉터리에서 `nuages manage staff reviewer --group editors --grant board.publish`를 실행하면 기존 사용자 `reviewer`를 직원과 `editors` 그룹에 추가하고 그 그룹에 게시 권한을 부여한다. 영향을 받은 계정은 다시 로그인한다.
 - `.local_mailbox()`를 켠 개발용 앱에서 `nuages manage verify reviewer reviewer@example.test`로 해당 계정의 복구 주소를 설정한다. 재설정 링크는 `.local/mail/`에 저장한다. API 전용 구성에 별도의 확인 화면이 없으면 복구 경로를 열지 않는다.
 - 사용자 정의 계정은 정수 키와 사용자명 계약 안에서 `Accounts::username().user_model::<Member>()`로 선언할 수 있다. [사용자 정의 앱](../crates/nuages/tests/custom_app.rs)과 [계정의 현재 범위](SECURITY.md)를 참고한다.
 

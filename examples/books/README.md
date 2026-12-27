@@ -165,10 +165,10 @@ console.log(await bookRequest("PATCH", path, { version, title: "이전 버전으
 
 ```sh
 unset DATABASE_URL NUAGES_ORIGIN
-cargo run --locked -- manage staff librarian library.manage
+cargo run --locked -- manage staff librarian --group librarians --grant library.manage
 ```
 
-이 명령은 해당 계정에 직원 자격과 `editors` 소속을 부여하고 **그룹 전체에 권한을 추가**한다. 기존 그룹을 사용하는 환경에서는 영향을 먼저 확인한다. 권한 변경 후 다시 로그인한다.
+이 명령은 해당 계정에 직원 자격과 `librarians` 소속을 부여하고 **그룹 전체에 권한을 추가**한다. 기존 그룹을 사용하는 환경에서는 영향을 먼저 확인한다. 권한 변경 후 다시 로그인한다.
 
 [도서 관리자](http://127.0.0.1:18787/admin/books/)에서 비공개 도서도 조회하고 공개 도서와 비공개 도서에 각각 직원 메모를 저장한다. 담당자는 일반 상세 화면과 API에서도 메모를 볼 수 있다. `reader1`과 `reader2`에게는 메모가 노출되지 않아야 한다. 담당자의 내 책 목록은 담당자가 직접 등록한 책으로 한정된다.
 

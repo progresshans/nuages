@@ -8,7 +8,7 @@ use tempfile::TempDir;
 const PASSWORD: &str = "paper plane over the valley";
 
 struct Fixture {
-    _dir: TempDir,
+    dir: TempDir,
     project: Project,
     app: Application,
     db: SqliteConnection,
@@ -26,7 +26,7 @@ impl Fixture {
         )
         .await?;
         Ok(Self {
-            _dir: dir,
+            dir,
             project,
             app,
             db,
@@ -65,6 +65,80 @@ async fn draft(c: &mut Client, title: &str) -> Result<Value> {
     .await?
     .expect_status(201)
     .json()
+}
+
+#[tokio::test]
+async fn staff_cli_changes_only_the_named_group() -> Result<()> {
+    let f = Fixture::new().await?;
+    let auth = f.app.auth()?;
+    auth.create_user("reviewer", PASSWORD).await?;
+    let peer = auth.create_user("colleague", PASSWORD).await?;
+    let unrelated = auth.create_user("unrelated", PASSWORD).await?;
+    auth.set_membership(peer.id, "press team", true).await?;
+    auth.set_membership(unrelated.id, "editors", true).await?;
+    let staff = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_board"));
+        command
+            .current_dir(f.dir.path())
+            .env_remove("DATABASE_URL")
+            .args(["manage", "staff"])
+            .args(args);
+        command
+    };
+
+    let old = staff(&["reviewer", "board.publish"]).output()?;
+    assert!(!old.status.success());
+    let diagnostic = String::from_utf8_lossy(&old.stderr);
+    assert!(diagnostic.contains("--group") && diagnostic.contains("--grant"));
+    assert!(!auth.find_user("reviewer").await?.is_staff());
+    assert!(!auth.find_user("unrelated").await?.can("board.publish"));
+
+    // Even an invalid database configuration must not hide the migration advice.
+    let incomplete = staff(&["reviewer", "--group", "press team"])
+        .env("DATABASE_URL", "")
+        .output()?;
+    assert!(!incomplete.status.success());
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("--grant"));
+
+    let status = staff(&["unrelated"]).output()?;
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let grant = staff(&[
+        "reviewer",
+        "--group",
+        "press team",
+        "--grant",
+        "board.publish",
+    ])
+    .output()?;
+    assert!(
+        grant.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grant.stderr)
+    );
+    let reviewer = auth.find_user("reviewer").await?;
+    assert!(reviewer.is_staff() && reviewer.can("board.publish"));
+    let peer = auth.find_user("colleague").await?;
+    assert!(!peer.is_staff() && peer.can("board.publish"));
+    let unrelated = auth.find_user("unrelated").await?;
+    assert!(unrelated.is_staff() && !unrelated.can("board.publish"));
+    #[cfg(feature = "html")]
+    {
+        f.login("reviewer")
+            .await?
+            .get("/admin/articles/")
+            .await?
+            .expect_status(200);
+        f.login("unrelated")
+            .await?
+            .get("/admin/articles/")
+            .await?
+            .expect_status(403);
+    }
+    Ok(())
 }
 
 #[tokio::test]

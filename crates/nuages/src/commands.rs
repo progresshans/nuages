@@ -62,9 +62,9 @@ Run with cargo run -- <command> in the project root.
       Replace one staff account's direct model permissions.
   manage rights <user> --manager on|off
       Delegate or revoke the permission editor for a staff account.
-  manage staff <user> <permission>
-      Promote an existing user, add them to editors, and grant the permission
-      to the entire editors group. Affected users must sign in again.
+  manage staff <user> --group <group> --grant <permission>
+      Enable staff status, add the user to the named group and grant the
+      permission to the entire group. Affected users must sign in again.
   manage mfa <user>   Enroll or replace a staff authenticator in a trusted terminal
   manage verify <user> <email>
       Set a verified recovery address for an existing local account.
@@ -384,6 +384,20 @@ pub(crate) fn run(app: App) -> Result<()> {
             println!("{}", crate::tasks::LIST_HELP);
             return Ok(());
         }
+        // Check scope even in a standalone app, before reading DATABASE_URL.
+        // The old positional form could change grants for unrelated accounts.
+        ["manage", "staff", .., "--help" | "-h"] => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        ["manage", "staff", _] | ["manage", "staff", _, "--group", _, "--grant", _] => {
+            return operator(with_database(app)?, &args, None);
+        }
+        ["manage", "staff", ..] => {
+            return Err(Error::Invalid(
+                "use manage staff <user> for staff status, manage rights for personal model grants, or manage staff <user> --group <group> --grant <permission> for the entire group",
+            ));
+        }
         ["app", values @ ..] => return extensions::run(app, values),
         [name, ..] if app.registry.extensions.contains(name) => {
             return extensions::run(app, &args);
@@ -662,8 +676,7 @@ pub(crate) fn run(app: App) -> Result<()> {
             });
         }
         ["manage", "rights", _, _, _]
-        | ["manage", "staff", _]
-        | ["manage", "staff" | "verify", _, _]
+        | ["manage", "verify", _, _]
         | ["manage", "mfa", _]
         | ["jobs" | "cleanup"]
         | ["tasks", ..] => return operator(app, &args, None),
@@ -738,12 +751,19 @@ async fn manage(application: &Application, args: &[&str]) -> Result<()> {
             application.manage_rights(username, model, value).await?;
             println!("Staff permissions saved. Group grants unchanged.");
         }
-        ["manage", "staff", username, permission] => {
+        [
+            "manage",
+            "staff",
+            username,
+            "--group",
+            group,
+            "--grant",
+            permission,
+        ] => {
             let auth = application.auth()?;
             let actor = auth.find_user(username).await?;
-            auth.provision_staff(actor.id, "editors", permission)
-                .await?;
-            println!("Staff account and editors group permission provisioned.");
+            auth.provision_staff(actor.id, group, permission).await?;
+            println!("Staff status enabled. Permission granted to the entire named group.");
         }
         ["manage", "verify", username, email] => {
             let auth = application.auth()?;

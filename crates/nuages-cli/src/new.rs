@@ -78,9 +78,9 @@ nuages migrations apply
 nuages run
 ```
 
-After registering a local account, use
-`nuages manage staff <username> board.publish` to grant staff access, add the
-account to editors and grant publishing permission to the entire group.
+After registering a local account, review who belongs to the editors group.
+`nuages manage staff <username> --group editors --grant board.publish` enables
+staff status, adds the account to editors and grants publishing permission to the entire group.
 Sign in again after the change.
 
 Review and commit the generated migrations with your model changes.

@@ -214,6 +214,8 @@ def performance(old, staff, credentials, *, profile=None):
     if profile:
         signup.update(profile)
     staff.write("/api/auth/signup/", signup)
+    # The P18/P30 baseline binary predates explicit --group/--grant.
+    # This step only seeds its own fresh disposable copy.
     old.cli("manage", "staff", "desk", "agenda.manage")
     old.cli("manage", "verify", "desk", ADDRESS)
     staff.write("/api/auth/login/", credentials)

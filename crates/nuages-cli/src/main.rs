@@ -37,6 +37,10 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         // The project defines its own commands, arguments and help.
         Some("app") => return forward(args),
         _ if help => return help::print(&args, false),
+        // Do not forward the old implicit group grant to a pre-upgrade app.
+        Some("manage") if args.len() == 4 && args[1] == "staff" => {
+            return Err(io::Error::other(help::STAFF));
+        }
         Some("-V" | "--version") => println!("nuages {}", env!("CARGO_PKG_VERSION")),
         Some("new") => {
             let destination = new::create(&args[1..])?;

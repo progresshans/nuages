@@ -126,14 +126,18 @@ nuages manage <command> <username> [arguments]
 Each command names an existing local account by username, including when
 the app uses email for login. See nuages manage <command> --help.";
 
-const STAFF: &str = "\
+pub(super) const STAFF: &str = "\
 nuages manage staff <username>
-nuages manage staff <username> <permission>
+nuages manage staff <username> --group <group> --grant <permission>
 
-The first form enables staff status without changing groups. The second
-also adds this user to editors and grants the permission to the entire
-editors group. Affected users must sign in again. To set one person's
-model permissions, see nuages manage rights --help.";
+The first form only enables staff status. To set one person's model
+permissions, see nuages manage rights --help.
+
+The second form also adds this user to the named group and grants the
+permission to the entire group. Review the membership before running it.
+Affected users must sign in again.
+
+  nuages manage staff reviewer --group editors --grant board.publish";
 
 const RIGHTS: &str = "\
 nuages manage rights <username> <app.Model> view,add,change,delete|none
