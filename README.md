@@ -12,9 +12,11 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p50-독립-앱과-배포-판단) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p58-독립-앱과-배포-판단) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p42-앱을-p50으로-옮기기) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md#p50-방문-일정-추가와-이전-시점-복원) · [동시 부하 측정](docs/LOAD.md#p34-동시-요청과-보고서)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p50-앱을-p58로-옮기기) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md#p58-수리비-추가와-복원-후-쓰기) · [동시 부하 측정](docs/LOAD.md#p34-동시-요청과-보고서)
+
+**독립 앱으로 확인하기** · [수리 접수 앱 Orchard](dev/orchard/README.md) · [조회와 폼 선택](docs/API.md#작업에-맞는-선언-고르기) · [서버 DB의 날짜와 금액](docs/NATIVE_STORAGE.md) · [이전 전 영향 확인](docs/RECOVERY.md#배포-전에-대상-db의-작업-확인)
 
 **기존 앱에 기능 추가** · [관계를 이름으로 읽기](docs/MODELS.md#이름-있는-조회-결과와-관계) · [화면과 관리 명령의 공통 조회](docs/API.md#화면과-명령에서-같은-보고서-쓰기) · [타입으로 JSON 경로 선언](docs/WEB.md#요청과-응답-타입으로-json-경로-선언하기) · [관리자 화면 구성](docs/WEB.md#모델별-관리-작업과-표시) · [테스트 앱 시작](docs/API.md#테스트-계정과-브라우저-준비) · [빌드 중복 줄이기](docs/LOCAL_DEVELOPMENT.md#같은-소스에서-검사를-묶는-방법)
 

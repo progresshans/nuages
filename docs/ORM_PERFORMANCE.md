@@ -1,5 +1,18 @@
 # ORM 성능과 공개 API 사용성
 
+## P58 네이티브 날짜 조회
+
+[후보 0739850f6add](https://github.com/progresshans/nuages/actions/runs/52161393861/job/161294924784)에서 [관리 모델의 날짜 열](../crates/nuages/src/data/migration/catalog/tests/managed.rs)에 인덱스를 만들었다. `day`의 동등 조건에 날짜 하나를 바인딩했다. 쿼리는 입력값을 서버 날짜 타입으로 변환하고 필터의 열에는 변환식을 씌우지 않았다. `explain_count` 결과와 별도로 전체 건수·일치 건수·반환 키를 대조했다.
+
+| DB | 전체 행 | 일치 행 | 관찰한 인덱스 접근 | 해당 단계의 추정 행 |
+| --- | ---: | ---: | --- | ---: |
+| PostgreSQL 17.12 | 4,097 | 1 | Bitmap Index Scan → Bitmap Heap Scan → Aggregate | 17 |
+| MySQL 8.4.13 | 4,097 | 1 | ref | 1 |
+
+두 계획에서 [선언한 날짜 인덱스](reference/p58-native-plans.csv)를 사용했다. PostgreSQL의 추정 행 수와 실제 건수는 다르다. 표본과 통계, 분포, 엔진 버전과 조건이 바뀌면 계획도 달라진다. 이 수치로 두 엔진의 지연 시간이나 SQLx 교체 효과를 판단할 수 없다. [수동 후보 검사](LOCAL_DEVELOPMENT.md#후보의-linux-전체-검사)에서 `full` 또는 `release`를 선택하면 해당 카탈로그 검사의 `native-date-plan` 출력을 확인할 수 있다.
+
+## P26의 측정 기준
+
 **P26에서 먼저 줄인 비용은 관계를 따라가며 반복하는 조회와 대량 조회의 원본 행 보관이다.** 적은 수의 열로 충분한 보고서에는 선택 열 벡터가 유용했다. 작은 페이지에서는 DB의 정렬 방법에 따라 결과가 달랐다.
 
 [측정 API](MODELS.md#sql-실행-횟수와-계획-확인하기) · [독립 앱 설치와 복구](RELEASE.md#p26-성능과-공개-api) · [재현 명령](#필요한-측정만-다시-실행하기) · [이전 부하 측정](LOAD.md)

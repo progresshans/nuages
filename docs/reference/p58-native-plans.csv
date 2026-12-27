@@ -1,0 +1,5 @@
+commit,engine,rows,matched,bind_count,declared_index,used,plan_node,operation,estimated_rows,index,table
+0739850f6add23b4ef46013508f06d4286f271b8,mysql,4097,1,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,1,ref,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,q0
+0739850f6add23b4ef46013508f06d4286f271b8,postgres,4097,1,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,1,Aggregate,1,,
+0739850f6add23b4ef46013508f06d4286f271b8,postgres,4097,1,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,2,Bitmap Heap Scan,17,,archive_pickup
+0739850f6add23b4ef46013508f06d4286f271b8,postgres,4097,1,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,3,Bitmap Index Scan,17,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,
