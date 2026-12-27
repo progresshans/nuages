@@ -1169,11 +1169,8 @@ impl<M: Model> Query<M> {
 
     pub(super) async fn read_all(&self, conn: &mut Conn, bounds: Bounds) -> Result<Vec<M>> {
         self.all_sql(conn.dialect(), bounds)?
-            .fetch_all(conn)
-            .await?
-            .into_iter()
-            .map(|r| M::decode(&Row(r)))
-            .collect()
+            .collect_rows(conn, |row| M::decode(&Row(row)))
+            .await
     }
 
     pub(crate) async fn page(&self, conn: &mut Conn, number: u32, size: u32) -> Result<Page<M>> {

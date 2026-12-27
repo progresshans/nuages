@@ -19,6 +19,42 @@ fn counts(stats: QueryStats, statements: u64, returned: u64, affected: u64) {
 }
 
 #[tokio::test]
+async fn collecting_rows_drains_an_invalid_result_without_losing_the_snapshot() -> Result<()> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let root = tempfile::tempdir()?;
+    let project = App::new("Parts").project(root.path())?;
+    let file = project.database_path().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    let opts = SqliteConnectOptions::new()
+        .filename(file)
+        .create_if_missing(true);
+    let mut db = SqliteConnection::connect_with(&opts).await?;
+    // An externally managed database can contain an ID Nuages can't decode.
+    sqlx::query("CREATE TABLE stock_part(id INTEGER PRIMARY KEY, code INTEGER NOT NULL UNIQUE)")
+        .execute(&mut db)
+        .await?;
+    sqlx::query("INSERT INTO stock_part(id, code) VALUES (1, 1), (-2, 2), (3, 3)")
+        .execute(&mut db)
+        .await?;
+    db.close().await?;
+    project
+        .existing()
+        .model::<Part>()
+        .read(async |tx| {
+            let parts = Part::query().asc(|c| c.code);
+            let (bad, stats) = measure_queries(tx.all(&parts)).await;
+            assert!(bad.is_err());
+            counts(stats, 1, 3, 0);
+            let (last, stats) = measure_queries(tx.all(&parts.offset(2))).await;
+            let last = last?;
+            counts(stats, 1, 1, 0);
+            assert_eq!((last.len(), last[0].id.get(), last[0].code), (1, 3, 3));
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let project = App::new("Stock").model::<Part>().project(dir.path())?;
