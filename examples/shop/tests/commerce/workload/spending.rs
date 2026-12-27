@@ -3,8 +3,7 @@
 //! visible orders load quantity totals and current catalog names.
 use std::{collections::HashSet, sync::atomic::AtomicUsize};
 
-use nuages::{Client, prelude::*};
-use schemars::generate::SchemaSettings;
+use nuages::{Client, dto, prelude::*};
 use serde_json::json;
 use shop_app::{
     catalog::NamedRef,
@@ -18,15 +17,7 @@ pub(super) fn reference() -> Route {
     Route::get(
         "shop.reference_spending",
         "/api/organizations/{org}/reference-spending/",
-        || {
-            let mut schema = SchemaSettings::draft2020_12();
-            schema.inline_subschemas = true;
-            schema.meta_schema = None;
-            schema
-                .into_generator()
-                .into_root_schema_for::<Report>()
-                .to_value()
-        },
+        dto::response::<Report>,
         by_order,
     )
     .paged()

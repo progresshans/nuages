@@ -2,7 +2,7 @@
 //! links point to the current catalog for a possible repeat purchase.
 use std::collections::HashMap;
 
-use nuages::prelude::*;
+use nuages::{dto, prelude::*};
 use serde::{Deserialize, Serialize};
 
 pub use crate::orders::Total;
@@ -22,14 +22,13 @@ pub struct Report {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Expense {
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub id: Key<Purchase>,
     pub currency: String,
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    #[schemars(with = "dto::PositiveInteger")]
     pub rank: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub total_minor: String,
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    #[schemars(with = "dto::PositiveInteger")]
     pub units: String,
     pub products: Vec<NamedRef>,
     pub acknowledged: bool,
@@ -120,17 +119,13 @@ pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Resu
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
-    #[schemars(
-        with = "Vec<String>",
-        length(min = 1, max = PAGE_SIZE),
-        inner(regex(pattern = "^[1-9][0-9]*$"))
-    )]
+    #[schemars(length(min = 1, max = PAGE_SIZE))]
     pub order_ids: Vec<Key<Purchase>>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Acknowledgement {
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub updated: String,
 }
 

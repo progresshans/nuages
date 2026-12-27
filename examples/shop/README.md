@@ -139,6 +139,14 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 
 [뉴욕의 2024년 3월](tests/commerce/approval/monthly_sales.rs)은 UTC로 3월 1일 05시부터 4월 1일 04시 직전까지다. 일광절약시간이 시작되므로 두 경계의 오프셋이 다르다. `in_local_month`가 두 경계를 각각 계산해 승인 시각을 마이크로초 단위로 비교한다. DB에서 주문 하나를 한 번씩 세고 통화별 최소 단위로 합산한다. 해당 월에 승인한 주문이 없으면 `items`는 빈 배열이다. `undated_orders`는 같은 조직의 전체 기간 중 승인 시각이 없는 승인 건수다. 이 주문은 어느 달의 합계에도 넣지 않으며 승인 대기 주문은 두 결과 모두에서 제외한다.
 
+## 주문 입력과 OpenAPI
+
+Shop은 `nuages/dto` 기능을 켜고 [경로 등록](src/routes.rs)에서 요청은 `dto::request::<PlaceOrder>`, 응답은 `dto::response::<Receipt>`로 선언한다. 같은 주문 형식을 JSON 본문과 첨부 요청의 `data` 부분에 사용한다. [주문 명령](src/orders.rs)과 [지출 보고서](src/spending.rs)의 `Key<Product>`, `Vec<Key<Purchase>>`가 ID의 전송 형식을 제공한다. 수량과 금액은 각각 `dto::PositiveInteger`와 `dto::NonNegativeInteger`로 문자열 형식을 설명한다.
+
+수량이 두 번째 항목에서 잘못되면 두 요청 형식 모두 422와 `["lines", "1", "quantity"]` 경로를 돌려준다. 주문 명령을 직접 호출해도 `Line::QUANTITY.parse_integer`가 저장 모델의 정수 범위와 최솟값을 적용한다. 같은 상품의 합산, 재고와 통화, 주문 재전송은 Shop이 검사한다. [주문 입력과 영수증 검사](tests/commerce/checkout.rs)
+
+[승인 폼](src/routes/approvals.rs)은 API와 HTML에서 같은 입력 규칙을 사용한다. 현재 응답은 64자리 버전 값을 제공한다. 빈 값이거나 64자보다 긴 입력은 폼에서 거부한다. 허용 길이의 이전 버전 값은 권한과 현재 주문을 확인한 뒤 409 `stale_version`으로 응답한다.
+
 ## 금액, 재전송과 실패 처리
 
 - ID·수량·재고·금액은 JSON의 십진 문자열이다. 수량은 앞에 0이 없는 양의 정수다. 서버는 금액을 통화의 최소 단위로 저장한다. 예제의 `KRW`는 원 단위다. 통화는 대문자 세 글자이고 한 주문은 한 통화만 사용한다. 환율 변환은 하지 않는다.

@@ -51,6 +51,55 @@ pub(super) struct Saved {
     id: Key<Purchase>,
 }
 
+async fn contracts(buyer: &mut Client) -> Result<()> {
+    let spec = buyer
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let paths = &spec["paths"];
+    let checkout = &paths["/api/organizations/{org}/orders/"]["post"];
+    let order = &checkout["requestBody"]["content"]["application/json"]["schema"];
+    let upload = &paths["/api/organizations/{org}/orders/with-image/"]["post"]["requestBody"]["content"]
+        ["multipart/form-data"]["schema"]["properties"]["data"];
+    assert_eq!(order, upload);
+    assert_eq!(order["additionalProperties"], false);
+    let lines = &order["properties"]["lines"];
+    assert_eq!(lines["minItems"], 1);
+    assert_eq!(lines["items"]["additionalProperties"], false);
+    let request = &lines["items"]["properties"];
+    assert_eq!(request["product_id"]["type"], "string");
+    assert_eq!(request["product_id"]["maxLength"], 19);
+    assert_eq!(request["quantity"]["type"], "string");
+    assert!(request["quantity"]["pattern"].is_string());
+    let responses = &checkout["responses"];
+    let receipt = &responses["201"]["content"]["application/json"]["schema"];
+    assert_eq!(
+        receipt,
+        &responses["200"]["content"]["application/json"]["schema"]
+    );
+    let line = &receipt["properties"]["lines"]["items"]["properties"];
+    assert_eq!(line["quantity"]["pattern"], request["quantity"]["pattern"]);
+    assert_eq!(
+        line["product_id"]["pattern"],
+        request["product_id"]["pattern"]
+    );
+    assert_eq!(receipt["properties"]["total_minor"]["type"], "string");
+    let ids = &paths["/api/organizations/{org}/spending/acknowledge/"]["post"]["requestBody"]["content"]
+        ["application/json"]["schema"]["properties"]["order_ids"];
+    assert_eq!(ids["minItems"], 1);
+    assert_eq!(ids["maxItems"], 20);
+    assert_eq!(
+        ids["items"]["pattern"],
+        receipt["properties"]["id"]["pattern"]
+    );
+    let approval = &paths["/api/organizations/{org}/orders/{id}/approval/"]["post"]["requestBody"]
+        ["content"]["application/json"]["schema"];
+    assert_eq!(approval["properties"]["approval_version"]["maxLength"], 64);
+    assert_eq!(approval["required"], json!(["approval_version"]));
+    Ok(())
+}
+
 impl Saved {
     pub(super) async fn replay(
         &self,
@@ -94,6 +143,7 @@ pub(super) async fn check(
     annex: Key<Organization>,
     foreign: Key<Product>,
 ) -> Result<Saved> {
+    contracts(buyer).await?;
     let path = format!("/api/organizations/{}/orders/", f.org);
     let with_image = format!("{path}with-image/");
     let line =
@@ -108,6 +158,41 @@ pub(super) async fn check(
         response.json()?["errors"][0]["path"],
         json!(["lines", "0", "quantity"])
     );
+    let mut bad_line = normalized.clone();
+    bad_line["lines"][1]["quantity"] = json!(1);
+    for response in [
+        buyer.post_json(&path, bad_line.clone()).await?,
+        upload(buyer, &with_image, &bad_line, &photo).await?,
+    ] {
+        let error = &response.expect_status(422).json()?["errors"][0];
+        assert_eq!(error["path"], json!(["lines", "1", "quantity"]));
+        assert_eq!(error["code"], "invalid_type");
+    }
+    // Calling the command directly skips the HTTP schema. A bad quantity or
+    // overflowing cart must still reject the entire order before any writes.
+    for quantity in [
+        "0",
+        "+1",
+        "01",
+        "9223372036854775808",
+        "9223372036854775807",
+    ] {
+        let order = orders::PlaceOrder {
+            idempotency_key: key.to_owned(),
+            lines: ["1", quantity]
+                .map(|value| orders::RequestedLine {
+                    product_id: f.notebook,
+                    quantity: value.to_owned(),
+                })
+                .into(),
+        };
+        let result = orders::place(app.command(f.buyer).await?, f.org, order, None).await;
+        let Err(Error::Validation(fields)) = result else {
+            panic!("expected a quantity validation error");
+        };
+        assert_eq!(fields[0].code, "invalid_quantity");
+        assert_eq!(fields[0].path, ["lines", "1", "quantity"]);
+    }
     let mut forged = normalized.clone();
     forged["buyer"] = json!(f.peer);
     buyer.post_json(&path, forged).await?.expect_status(422);

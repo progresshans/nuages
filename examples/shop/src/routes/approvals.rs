@@ -1,6 +1,5 @@
-use super::schema;
 use crate::approval::{self, Queue, Review};
-use nuages::prelude::*;
+use nuages::{dto, prelude::*};
 
 const API: &str = "/api/organizations/{org}/orders/{id}/approval/";
 
@@ -10,7 +9,7 @@ pub(super) fn register(app: App) -> App {
             Route::get(
                 "shop.pending",
                 "/api/organizations/{org}/approvals/",
-                schema::<Queue>,
+                dto::response::<Queue>,
                 |ctx| async move { ctx.json(pending(&ctx).await?) },
             )
             .paged(),
@@ -18,7 +17,7 @@ pub(super) fn register(app: App) -> App {
         .route(Route::get(
             "shop.top_buyers",
             "/api/organizations/{org}/approvals/top-buyers/",
-            schema::<approval::BuyerTotals>,
+            dto::response::<approval::BuyerTotals>,
             |ctx| async move {
                 let report =
                     approval::top_buyers(ctx.snapshot().await?, ctx.path_key("org")?).await?;
@@ -29,7 +28,7 @@ pub(super) fn register(app: App) -> App {
             Route::get(
                 "shop.monthly_sales",
                 "/api/organizations/{org}/approvals/monthly-sales/",
-                schema::<approval::MonthlySales>,
+                dto::response::<approval::MonthlySales>,
                 |ctx| async move {
                     let month = ctx.query::<&str>("month")?.ok_or(Error::Invalid("month"))?;
                     let zone = ctx
@@ -51,11 +50,11 @@ pub(super) fn register(app: App) -> App {
         .route(Route::get(
             "shop.review",
             API,
-            schema::<Review>,
+            dto::response::<Review>,
             |ctx| async move { ctx.json(review(&ctx).await?) },
         ));
     let form = Form::new().field(Input::text("approval_version").required().max_len(64));
-    let action = FormView::new("shop.approve", form, schema::<Review>, submit).api(API);
+    let action = FormView::new("shop.approve", form, dto::response::<Review>, submit).api(API);
     #[cfg(feature = "html")]
     let (app, action) = html::pages(app, action);
     app.form(action)

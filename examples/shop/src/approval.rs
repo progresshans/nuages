@@ -1,6 +1,6 @@
 //! The queue and monthly report exclude buyer identities. Only the ranking
 //! groups approvals by buyer key. None of these endpoints exposes receipts.
-use nuages::prelude::*;
+use nuages::{dto, prelude::*};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -60,12 +60,10 @@ impl Reviewer {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Review {
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub id: Key<Purchase>,
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub organization_id: Key<Organization>,
     pub currency: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub total_minor: String,
     pub approved: bool,
     pub can_approve: bool,
@@ -76,7 +74,7 @@ pub struct Review {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Queue {
     pub items: Vec<Review>,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub pending_count: String,
     pub page: u32,
     pub has_next: bool,
@@ -90,11 +88,10 @@ pub struct BuyerTotals {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct BuyerTotal {
     pub currency: String,
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub buyer_id: Key<User>,
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    #[schemars(with = "dto::PositiveInteger")]
     pub orders: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub total_minor: String,
 }
 
@@ -111,7 +108,7 @@ pub struct MonthlySales {
     pub month: String,
     pub time_zone: String,
     /// All undated approvals in this organization, outside every month's totals.
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub undated_orders: String,
     pub items: Vec<Total>,
 }

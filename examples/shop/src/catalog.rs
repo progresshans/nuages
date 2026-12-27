@@ -1,5 +1,5 @@
 //! Application-owned authorization and batched product projections.
-use nuages::prelude::*;
+use nuages::{dto, prelude::*};
 use serde::Serialize;
 
 use crate::models::{Category, Membership, Organization, Product, ProductTag, Tag};
@@ -15,21 +15,20 @@ pub struct List<T> {
 
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 pub struct NamedRef {
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    #[schemars(with = "dto::PositiveInteger")]
     pub id: String,
     pub name: String,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ProductView {
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub id: Key<Product>,
     pub code: String,
     pub name: String,
     pub currency: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub price_minor: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub stock: String,
     pub category: Option<NamedRef>,
     pub tags: Vec<NamedRef>,
@@ -128,9 +127,7 @@ async fn project(
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct Seed {
-    #[schemars(with = "String")]
     pub organization_id: Key<Organization>,
-    #[schemars(with = "Vec<String>")]
     pub product_ids: Vec<Key<Product>>,
 }
 

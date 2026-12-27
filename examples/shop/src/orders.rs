@@ -2,7 +2,7 @@
 //! attachment, audit and notification. An idempotent replay only reads them.
 use std::collections::{BTreeMap, HashMap};
 
-use nuages::prelude::*;
+use nuages::{dto, prelude::*};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -23,20 +23,17 @@ pub struct PlaceOrder {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RequestedLine {
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub product_id: Key<Product>,
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    #[schemars(with = "dto::PositiveInteger")]
     pub quantity: String,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Receipt {
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub id: Key<Purchase>,
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub organization_id: Key<Organization>,
     pub currency: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub total_minor: String,
     pub has_image: bool,
     pub lines: Vec<ReceiptLine>,
@@ -44,15 +41,14 @@ pub struct Receipt {
 
 #[derive(Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct ReceiptLine {
-    #[schemars(with = "String", regex(pattern = "^[1-9][0-9]*$"))]
     pub product_id: Key<Product>,
     pub code: String,
     pub name: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub unit_price_minor: String,
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    #[schemars(with = "dto::PositiveInteger")]
     pub quantity: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub subtotal_minor: String,
 }
 
@@ -80,11 +76,11 @@ impl PlaceOrder {
                 field.path.extend([index.to_string(), "quantity".into()]);
                 Error::Validation(vec![field])
             };
-            if line.quantity.starts_with('0') || !line.quantity.bytes().all(|c| c.is_ascii_digit())
-            {
-                return Err(invalid());
-            }
-            let quantity = line.quantity.parse::<i64>().map_err(|_| invalid())?;
+            // A trusted caller may submit PlaceOrder without a JSON route.
+            // Reuse the model's integer grammar and minimum on both paths.
+            let quantity = Line::QUANTITY
+                .parse_integer(&line.quantity)
+                .map_err(|_| invalid())?;
             let count = quantities.entry(line.product_id.get()).or_default();
             *count = count.checked_add(quantity).ok_or_else(invalid)?;
         }
@@ -104,9 +100,9 @@ pub(crate) fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Total {
     pub currency: String,
-    #[schemars(regex(pattern = "^[1-9][0-9]*$"))]
+    #[schemars(with = "dto::PositiveInteger")]
     pub orders: String,
-    #[schemars(regex(pattern = "^(0|[1-9][0-9]*)$"))]
+    #[schemars(with = "dto::NonNegativeInteger")]
     pub total_minor: String,
 }
 
