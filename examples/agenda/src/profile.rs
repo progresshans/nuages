@@ -53,6 +53,7 @@ pub fn accounts_with_profile() -> Accounts {
 pub(super) fn register(app: App) -> App {
     let profiles = Resource::<Profile>::new()
         .name(PROFILES)
+        .with_schema(Schema::new().field(Profile::BADGE_NAME, FieldOptions::new().trim()))
         .api("/api/profiles/");
     #[cfg(feature = "html")]
     let (app, profiles) = (
@@ -71,9 +72,11 @@ pub(super) fn register(app: App) -> App {
 async fn my_profile(view: ListView<Profile>) -> Result<Response> {
     // The route takes no account ID. The owner is the current session and
     // the unique foreign key also prevents two simultaneous first submissions.
-    let page = view.objects().page(1).await?;
-    let url = match page.items.first().and_then(|row| row["id"].as_str()) {
-        Some(id) => view.url_for("agenda.page_profiles_edit", &[("id", id)])?,
+    let url = match view.objects().first().await? {
+        Some(row) => {
+            let id = row["id"].as_str().ok_or(Error::Internal)?;
+            view.url_for("agenda.page_profiles_edit", &[("id", id)])?
+        }
         None => view.url_for("agenda.page_profiles_new", &[])?,
     };
     Response::redirect(&url)

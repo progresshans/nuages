@@ -67,3 +67,5 @@ mod through;
 mod tokens;
 #[cfg(all(feature = "sqlite", feature = "images"))]
 mod uuid_service;
+#[cfg(feature = "sqlite")]
+mod webhook;

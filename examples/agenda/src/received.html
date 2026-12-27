@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% set en = lang == "en" %}
+{% block title %}{{ "Inquiry received" if en else "문의 접수 완료" }}{% endblock %}
+{% block main %}
+<section class="empty">
+  <h1>{{ "Inquiry received" if en else "문의 접수 완료" }}</h1>
+  <p>{{ "The organizers can now review your question." if en else "운영진에게 문의를 전달했습니다." }}</p>
+  <a class="button secondary" href="{{ page|local_url }}">{{ "Ask another question" if en else "다른 문의 작성" }}</a>
+</section>
+{% endblock %}

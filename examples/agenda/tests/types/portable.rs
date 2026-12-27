@@ -9,6 +9,8 @@ use super::isolated;
 mod calendar_sql;
 #[path = "event_submissions.rs"]
 mod event_submissions;
+#[path = "inquiries.rs"]
+mod inquiries;
 #[path = "performance_day.rs"]
 mod performance_day;
 #[cfg(feature = "html")]
@@ -452,6 +454,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     let booking =
         reservations::exercise(&app, &mut c, first["id"].as_str().unwrap(), password).await?;
     event_submissions::exercise(&app, &mut c, key).await?;
+    let messages = inquiries::exercise(&app, &mut c, password).await?;
     let existing = profile_signup::before(&app, &mut c, password).await?;
     app.close().await;
 
@@ -461,6 +464,7 @@ async fn exercise(url: Option<String>) -> Result<()> {
     assert!(updated.migrations().make()?.is_none());
     updated.migration_command("apply").await?;
     let reopened = updated.start().await?;
+    inquiries::reopen(&reopened, password, messages).await?;
     profile_signup::exercise(&reopened, password, existing).await?;
     let mut tx = reopened.transaction().await?;
     assert_eq!(

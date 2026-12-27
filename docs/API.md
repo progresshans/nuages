@@ -600,6 +600,8 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 
 ### 등록한 리소스를 보고서에서 읽기
 
+`view.objects().first().await?`와 `cmd.resource::<Item>("catalog.items")?.first().await?`는 현재 정렬과 공개 범위에서 첫 번째로 허용된 행을 읽는다. 결과는 `Option<serde_json::Value>`다. 다음 페이지를 확인하기 위해 한 행을 더 읽지 않는다. 행별 정책이 있으면 허용될 때까지 추가 후보를 읽을 수 있다. [Agenda 프로필](../examples/agenda/src/profile.rs) · [조회 측정](../crates/nuages/tests/storage/resource_reads/first.rs)
+
 모델에 API나 관리자 화면을 붙인 뒤에도 같은 DB에서 조회할 수 있다. 기존 `ListView`는 `ctx.objects()`를 계속 쓴다. 다른 업무와 같은 트랜잭션에서 읽을 때는 [등록된 리소스](../crates/nuages/src/resource/report.rs)를 **앱 코드가 고른다**. 경로 이름인 `items_list`와 리소스 이름인 `catalog.items`를 구분한다.
 
 ```rust
@@ -607,7 +609,7 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 let mut tx = app.snapshot().await?;
 let mut items = tx.resource::<Item>("catalog.items")?;
 let total = items.count().await?;
-let first = items.page(1).await?;
+let first = items.first().await?;
 tx.commit().await?;
 
 // 사용자의 권한을 확인하고 같은 시점의 재고를 읽는 서비스.
