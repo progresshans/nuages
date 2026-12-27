@@ -146,7 +146,7 @@ async fn measure() -> Result<()> {
         project.migration_command("make").await?;
         project.migration_command("apply").await?;
         let app = project.start().await?;
-        let result = seed(&app, i64::from(rows)).await;
+        let result = seed(&app, i64::from(rows)).await.map(drop);
         app.close().await;
         return result;
     }
