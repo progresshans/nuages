@@ -105,11 +105,11 @@ fn approval_forms_keep_revisions_and_csrf_per_action() -> Result<()> {
         "urls":{"admin":"/admin/","bulk":"/admin/bulk/"}, "csrf":"csrf-value",
         "generic":false, "publishing":true, "action_label":"publish",
         "columns":[{"name":"title"},{"name":"author"},{"name":"published"}],
-        "items":[
-            {"id":"7","version":4,"selectable":true,"detail_url":"/7/","action_url":"/7/publish/",
-             "display_fields":[{"name":"title","value":"<draft>"},{"name":"author","value":{"username":"writer"}},{"name":"published","value":false}]},
-            {"id":"2","version":5,"selectable":false,"detail_url":"/2/",
-             "display_fields":[{"name":"title","value":"Public"},{"name":"published","value":true}]}
+        "records":[
+            {"key":"7","revision":4,"selectable":true,"links":{"detail":"/7/"},"actions":[{"url":"/7/publish/","publishing":true}],
+             "fields":[{"name":"title","value":"<draft>"},{"name":"author","value":{"username":"writer"}},{"name":"published","value":false}]},
+            {"key":"2","revision":5,"selectable":false,"links":{"detail":"/2/"},"actions":[],
+             "fields":[{"name":"title","value":"Public"},{"name":"published","value":true}]}
         ]
     }))?;
     assert!(html.contains(r#"name="selected" value="7:4""#));
@@ -252,17 +252,17 @@ fn admin_uses_only_configured_columns_and_keeps_actions_independent() -> Result<
         "publishing":false, "action_label":"Archive <stock> & wait",
         "results":[{"id":"1","code":"stale_version"},{"id":"2","code":"completed"}],
         "columns":[{"name":"owner","label":"Contact"},{"name":"available","label":"In stock"},{"name":"slug","label":"Code"}],
-        "items":[
-            {"id":"1","version":2,"selectable":true,"edit_url":"/catalog/1/edit/",
-             "title":"hidden-title", "display_label":"hidden-label", "author":{"username":"hidden-name"},
-             "display_fields":[
+        "records":[
+            {"key":"1","revision":2,"selectable":true,"links":{"edit":"/catalog/1/edit/"},"actions":[],
+             "record":{"title":"hidden-title","edit_url":"/hidden-url","author":{"username":"hidden-name"}}, "caption":"hidden-label",
+             "fields":[
                {"name":"slug","value":"apple&pear"},
                {"name":"owner","value":{"username":"<guest>","secret":"hidden-secret"}},
                {"name":"title","value":"hidden-column"},
                {"name":"available","value":false}
              ]},
-            {"id":"2","version":9,"selectable":false,"action_url":"/catalog/2/archive/",
-             "display_fields":[{"name":"slug","value":"second"}]}
+            {"key":"2","revision":9,"selectable":false,"links":{},"actions":[{"url":"/catalog/2/archive/","label":"Archive <stock> & wait"}],
+             "fields":[{"name":"slug","value":"second"}]}
         ]
     }))?;
     assert!(!html.contains("hidden-"));
