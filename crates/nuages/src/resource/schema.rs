@@ -19,6 +19,7 @@ pub struct FieldOptions {
     pub(super) trim: bool,
     multiline: bool,
     no_read: bool,
+    omit_response: bool,
     no_create: bool,
     no_update: bool,
     require_create: bool,
@@ -92,10 +93,30 @@ impl FieldOptions {
         self.no_update = true;
         self
     }
+    /// Hide the value on reads and use a masked entry for text. For ordinary
+    /// intake data on a closed response see [Self::omit_from_response].
     pub fn write_only(mut self) -> Self {
         self.no_read = true;
         self
     }
+    /// Keep a non-secret input out of this response while showing the user
+    /// what they type. Never prefill or echo it, even on validation failure.
+    /// Model-level write-only fields, nested keys and [Self::write_only]
+    /// retain their original masking irrespective of builder order.
+    #[must_use]
+    pub fn omit_from_response(mut self) -> Self {
+        self.omit_response = true;
+        self
+    }
+
+    pub(super) fn plain_entry(self, field: &Field) -> bool {
+        self.omit_response
+            && !self.no_read
+            && field.readable
+            && !field.kind.is_ref()
+            && !matches!(field.name, "password" | "password_confirm" | "token")
+    }
+
     pub fn required_on_create(mut self) -> Self {
         self.require_create = true;
         self
@@ -109,7 +130,7 @@ impl FieldOptions {
         self.trim
     }
     pub(crate) fn readable(self, f: &Field) -> bool {
-        f.readable && !self.no_read
+        f.readable && !self.no_read && !self.omit_response
     }
     pub(crate) fn writable(self, f: &Field, create: bool) -> bool {
         if create {

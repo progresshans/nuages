@@ -418,7 +418,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 let widget = match f.kind {
                     Kind::Bool if hidden_edit || f.nullable || options.required(create) => "tristate",
                     Kind::Bool => "checkbox",
-                    _ if !f.readable => "password",
+                    _ if !f.readable && !options.plain_entry(model) => "password",
+                    Kind::Date if options.plain_entry(model) => "date",
                     Kind::Document => "textarea",
                     Kind::Text if multiline => "textarea",
                     _ => "text",
