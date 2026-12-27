@@ -45,6 +45,15 @@ struct Talk {
     unique(talk, badge),
     index(event, badge)
 )]
+// This is a storage model. The staff report needs COUNT(DISTINCT badge).
+// Only the command form accepts a badge, and the receipt never returns it.
+#[schema(fields(
+    id,
+    talk(read_only),
+    badge(create_only),
+    event(read_only),
+    paid_usd(read_only)
+))]
 struct Admission {
     id: Key<Self>,
     #[column(on_delete = Restrict)]
