@@ -1,5 +1,5 @@
 use super::{inventory, manager, managers_only};
-use nuages::prelude::*;
+use nuages::{ReadScope, prelude::*};
 
 pub(super) const ORDERS: &str = "purchasing.items";
 const APPROVE: Action = Action::named("supply.approve");
@@ -55,6 +55,33 @@ impl Policy for Purchase {
     }
 }
 
+// The stock desk only needs the number. The purchasing download groups the
+// same filtered rows on its already authorized staff snapshot.
+pub(super) async fn pending_queue<S: ReadScope<Purchase>>(orders: S) -> Result<(i64, S)> {
+    let mut queue = orders.filter_with(|p| p.status.eq("pending".into()));
+    Ok((queue.count().await?, queue))
+}
+
+async fn suppliers(view: ListView<Purchase>) -> Result<Response> {
+    let (pending, mut orders) = pending_queue(view.objects()).await?;
+    let groups = orders
+        .grouped_page_with(view.page()?, |p| {
+            (p.supplier, (p.quantity.count(), p.quantity.sum()))
+        })
+        .await?;
+    let suppliers = groups.map(|(supplier, (orders, units))| {
+        serde_json::json!({
+            "supplier": supplier,
+            "orders": orders.to_string(),
+            "units": units.map(|n| n.to_string()),
+        })
+    });
+    Response::json_attachment(
+        "pending.json",
+        serde_json::json!({"pending":pending.to_string(),"suppliers":suppliers}),
+    )
+}
+
 pub(super) fn orders() -> Resource<Purchase> {
     // The audit records who decided. An approval does not imply receipt.
     Resource::new()
@@ -87,4 +114,5 @@ pub(super) fn orders() -> Resource<Purchase> {
                 .action_label_for(REJECT, "반려")
                 .history_with_names(),
         )
+        .admin_page("suppliers", "공급처별 승인 대기 발주", suppliers)
 }

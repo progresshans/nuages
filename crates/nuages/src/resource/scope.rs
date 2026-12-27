@@ -36,11 +36,36 @@ pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
     #[must_use]
     fn filter(self, condition: impl Into<Filter<M>>) -> Self;
 
+    /// Read a filtered branch, leaving this scope reusable. The branch
+    /// keeps the same connection or request and all prior restrictions.
+    #[must_use]
+    fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_;
+
     /// Append a visible sort key with the source's usual ordering rules.
     #[must_use]
     fn order_by(self, order: Order<M>) -> Self;
 
     crate::data::column_selectors!(for M);
+
+    /// A projected row by its model key. Missing and individually hidden
+    /// keys return NotFound. A projection that excludes the key is forbidden.
+    fn get(&mut self, id: M::Id) -> impl Future<Output = Result<Value>> + Send;
+
+    /// One position per key, preserving order and duplicates. Missing or
+    /// individually hidden keys yield None. The source owns batching.
+    fn get_many(
+        &mut self,
+        ids: &[M::Id],
+    ) -> impl Future<Output = Result<Vec<Option<Value>>>> + Send;
+
+    /// The first visible projection in the current order, if any.
+    fn first(&mut self) -> impl Future<Output = Result<Option<Value>>> + Send;
+
+    /// Count visible matches without fetching a page.
+    fn count(&mut self) -> impl Future<Output = Result<i64>> + Send;
+
+    /// Check for a visible match, respecting row-specific filters.
+    fn exists(&mut self) -> impl Future<Output = Result<bool>> + Send;
 
     /// Read a page of projected JSON, including per-record field policies.
     fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<Value>>> + Send;
@@ -131,8 +156,26 @@ macro_rules! source {
             fn filter(self, condition: impl Into<Filter<M>>) -> Self {
                 $source::filter(self, condition)
             }
+            fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_ {
+                $source::refine(self, condition)
+            }
             fn order_by(self, order: Order<M>) -> Self {
                 $source::order_by(self, order)
+            }
+            async fn get(&mut self, id: M::Id) -> Result<Value> {
+                $source::get(self, id).await
+            }
+            async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
+                $source::get_many(self, ids).await
+            }
+            async fn first(&mut self) -> Result<Option<Value>> {
+                $source::first(self).await
+            }
+            async fn count(&mut self) -> Result<i64> {
+                $source::count(self).await
+            }
+            async fn exists(&mut self) -> Result<bool> {
+                $source::exists(self).await
             }
             async fn page(&mut self, number: u32) -> Result<Page<Value>> {
                 $source::page(self, number).await

@@ -1,7 +1,7 @@
 use super::{
     inventory::{STOCK, inventory_editor, inventory_reader, low_inventory, shortage},
     manager,
-    purchasing::{ORDERS, Purchase},
+    purchasing::{ORDERS, Purchase, pending_queue},
 };
 use nuages::{ReadScope, prelude::*};
 use serde_json::{Value, json};
@@ -76,13 +76,8 @@ async fn summary(
         .await?;
     let stock = products.page(page).await?;
     let pending = if manager(report.actor()) {
-        Some(
-            report
-                .resource::<Purchase>(ORDERS)?
-                .filter(Purchase::STATUS.eq("pending".into()))
-                .count()
-                .await?,
-        )
+        let (total, _) = pending_queue(report.resource::<Purchase>(ORDERS)?).await?;
+        Some(total)
     } else {
         None
     };
