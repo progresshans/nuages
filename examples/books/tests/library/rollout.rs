@@ -36,6 +36,14 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let live = prev.start().await?;
     let mut tx = live.transaction().await?;
     let old = tx.insert(vec![Before::TITLE.set("Rust".into())]).await?;
+    // Prepare the very same write before and after the migration.
+    tx.update(
+        &Before::query(),
+        old.id,
+        None,
+        vec![Before::TITLE.set("Rust 1".into())],
+    )
+    .await?;
     tx.commit().await?;
     let expanded = project(App::new("During").model::<During>(), root.path(), database)?;
     expanded.migrations().make()?.unwrap();
@@ -94,7 +102,11 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     tx.commit().await?;
     new.close().await;
     let later = project(App::new("After").model::<After>(), root.path(), database)?;
-    later.migrations().make()?.unwrap();
+    assert!(later.migrations().make().is_err());
+    later
+        .migrations()
+        .make_with(&[Upgrade::fill_bool::<After>("confirmed", false)])?
+        .unwrap();
     let changed = later.migrations().rollout_from(1)?;
     assert!(!changed.allows_old_http);
     assert_eq!(changed.steps[1].stage, RolloutStage::Coordinate);
