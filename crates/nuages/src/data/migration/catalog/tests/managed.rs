@@ -100,6 +100,11 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
         Dialect::Sqlite => ["integer"; 5],
     };
     assert_eq!(&types[1..=5], &expected);
+    let date_index = catalog[Pickup::TABLE]
+        .indexes
+        .iter()
+        .find(|index| index.plain && index.columns == ["day"])
+        .expect("declared day index in the installed catalog");
     let app = site.start().await?;
     identifiers::exercise(&site, &app, pool).await?;
     bridge::exercise(&site, &app, pool.dialect()).await?;
@@ -178,7 +183,64 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
         Some(later)
     );
     tx.commit().await?;
+    Box::pin(selective_day(&app, pool.dialect(), &row, &date_index.name)).await?;
     app.close().await;
     assert_eq!(std::fs::read(&initial)?, bytes);
+    Ok(())
+}
+
+// A single pre-epoch pickup among 4,096 later days. Check the actual
+// predicate, index and returned row. Statistics and planner costs vary,
+// so report which access path this server chose without prescribing it.
+async fn selective_day(
+    app: &crate::Application,
+    engine: Dialect,
+    sample: &Pickup,
+    index: &str,
+) -> Result<()> {
+    let c = Pickup::cols();
+    let mut write = app.transaction().await?;
+    for batch in 0..8 {
+        let mut records = Vec::with_capacity(512);
+        for day in 0..512 {
+            records.push(vec![
+                c.receipt.set(sample.receipt),
+                c.day.set(Date::from_raw(batch * 512 + day)?),
+                c.slot.set(sample.slot),
+                c.price.set(sample.price),
+            ]);
+        }
+        assert_eq!(write.insert_many(records).await?, 512);
+    }
+    write.commit().await?;
+
+    let mut tx = app.snapshot().await?;
+    let all = Pickup::query();
+    let lookup = all.refine(c.day.eq(sample.day));
+    let sql = tx.preview_count(&lookup)?;
+    assert!(
+        sql.sql.contains("\"day\" = "),
+        "convert only the bound date"
+    );
+    let plan = tx.explain_count(&lookup).await?;
+    assert_eq!(plan.bind_count, 1);
+    assert!(plan.nodes.iter().any(|step| step.table.is_some()));
+    let rows = tx.count(&all).await?;
+    let matched = tx.count(&lookup).await?;
+    assert_eq!((rows, matched), (4097, 1));
+    assert_eq!(tx.one(&lookup).await?.id, sample.id);
+    tx.commit().await?;
+
+    if std::env::var("NUAGES_NATIVE_EXPLAIN").as_deref() == Ok("1") {
+        let used = plan
+            .nodes
+            .iter()
+            .any(|node| node.index.as_deref() == Some(index));
+        let report = serde_json::json!({
+            "engine": engine.name(), "index": index,
+            "used": used, "rows": rows, "matched": matched, "plan": plan,
+        });
+        println!("\nnative-date-plan {report}");
+    }
     Ok(())
 }

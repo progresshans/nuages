@@ -98,6 +98,12 @@ ORDER BY purchased_on
 
 [타입·이전 검사](../crates/nuages/src/data/migration/catalog/tests/managed.rs)는 `./db verify pg mysql --migrations=inspect`에, [기존 도서관의 구입·수정·접근 거절·감사 사례](../examples/books/tests/library/acquisitions.rs)는 `--books`에 포함된다. 두 범위를 한 번에 선택할 수 있다.
 
+### 날짜 검색의 실제 실행 계획
+
+검사 DB에 서로 다른 구입일 4,097개를 넣고 1970년 이전의 한 날짜만 찾는다. 카탈로그에서 날짜 인덱스를 확인하고 조회할 날짜를 한 번 바인딩해 행 수와 해당 행의 ID를 대조한다. 같은 연결에서 `explain_count`로 선택된 인덱스와 접근 방식을 읽는다. 통계와 비용에 따라 옵티마이저가 다른 계획을 선택할 수 있다.
+
+테스트 바이너리를 `NUAGES_NATIVE_EXPLAIN=1`과 `--nocapture`로 실행하면 `native-date-plan` 줄에 엔진, 선언한 인덱스, 사용 여부, 조회 행 수와 실행 계획 요약을 남긴다. 실행 계획의 예상 행 수와 실제로 일치한 행 수는 구분한다. SQL과 바인딩 값은 출력하지 않는다.
+
 ## 운영 중인 금액을 새 표현으로 구간 복사하기
 
 [Books 견적](../examples/books/src/quotes.rs)은 `library.Quote.price`와 `native_price`에 같은 `Decimal<18, 4>`를 사용한다. 원래 열을 유지한 채 서버에서 직접 읽을 수 있는 금액 열을 추가한다. `POST /api/staff/books/{id}/quotes/`의 입력 `{"price":"179.9901"}`과 `GET /api/staff/quotes/{id}/`의 응답은 세 단계에서 같다. 도서 관리 권한이 있는 직원만 견적을 보거나 추가할 수 있다.
