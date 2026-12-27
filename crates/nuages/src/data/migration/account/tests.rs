@@ -123,7 +123,29 @@ pub(in crate::data::migration) async fn exercise(
     if pool.dialect() != Dialect::Sqlite {
         super::super::server::tests::account::interrupt(pool, &after, &id, &other).await?;
     }
+    // Make the same idle PostgreSQL connection observe both column types.
+    // A round-robin test may otherwise re-acquire a new session by chance.
+    #[cfg(feature = "postgres")]
+    let mut observer = match pool {
+        Pool::Postgres(pg, _) => {
+            let mut connection = pg.acquire().await?;
+            let owner: i64 = sqlx::query_scalar("SELECT owner_id FROM switch_office")
+                .fetch_one(&mut *connection)
+                .await?;
+            assert_eq!(owner, first.id);
+            Some(connection)
+        }
+        #[cfg(any(feature = "mysql", feature = "sqlite"))]
+        _ => None,
+    };
     pool.migrate(&after, "apply").await?;
+    #[cfg(feature = "postgres")]
+    if let Some(mut connection) = observer.take() {
+        let owner: String = sqlx::query_scalar("SELECT owner_id FROM switch_office")
+            .fetch_one(&mut *connection)
+            .await?;
+        assert_eq!(owner, id);
+    }
     let active = prepared.clone().uuid_identity::<Person>();
     assert!(matches!(
         active.reconcile_identity(pool, false, false).await,
