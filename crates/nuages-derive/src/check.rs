@@ -89,7 +89,12 @@ impl Compiler<'_> {
             .named
             .iter()
             .position(|f| f.ident.as_ref() == Some(name))
-            .ok_or_else(|| Error::new_spanned(name, "unknown model field in CHECK"))?;
+            .ok_or_else(|| {
+                Error::new_spanned(
+                    name,
+                    super::unknown_field("CHECK", &name.to_string(), self.fields),
+                )
+            })?;
         Ok((
             name.to_string(),
             quote!(<#model as #rt::Model>::FIELDS[#position]),
