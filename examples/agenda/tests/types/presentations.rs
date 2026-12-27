@@ -1,9 +1,11 @@
 //! A planner prepares two submissions, a concurrent correction makes
 //! the saved draft stale, and a viewer follows the final decisions.
-use nuages::{Application, Client, Result};
+use nuages::{Application, Client, Result, data::measure_queries};
 use serde_json::{Value, json};
 
 const API: &str = "/api/presentations/";
+const REVIEW: &str = "/admin/presentations/pages/review/";
+const CHOOSER: &str = "/admin/presentations/add/?pick=event";
 const LIST_EDIT: &str = "/admin/events/edit-list/";
 const PENDING: &str = "/admin/events/pages/pending/";
 
@@ -34,6 +36,17 @@ async fn event(c: &mut Client, title: &str, room: &str) -> Result<String> {
 }
 
 async fn schedule(editor: &mut Client, viewer: &mut Client) -> Result<String> {
+    for (user, editable) in [(&mut *viewer, false), (&mut *editor, true)] {
+        let home = user.get("/admin/").await?.expect_status(200);
+        let html = home.text()?.replace("&#x2f;", "/");
+        assert!(html.contains(REVIEW) && html.contains(PENDING));
+        assert_eq!(html.contains("/admin/reservations/"), editable);
+        let screen = user.get(REVIEW).await?.expect_status(200);
+        let html = screen.text()?.replace("&#x2f;", "/");
+        assert!(html.contains("발표 심사"));
+        assert_eq!(html.contains(CHOOSER), editable);
+    }
+    viewer.get(CHOOSER).await?.expect_status(403);
     let main = event(editor, "Dawn rehearsal", "Cedar room").await?;
     let other = event(editor, "Cedar summit", "Ballroom").await?;
     let page = viewer
@@ -96,7 +109,7 @@ async fn schedule(editor: &mut Client, viewer: &mut Client) -> Result<String> {
     // The stand-alone form finds the newly named event through its picker.
     let add = "/admin/presentations/add/";
     let choices = editor
-        .get(&format!("{add}?pick=event&q=Cedar"))
+        .get(&format!("{CHOOSER}&q=Cedar"))
         .await?
         .expect_status(200);
     assert!(choices.text()?.contains("Cedar panel"));
@@ -262,7 +275,44 @@ async fn review(
         .expect_status(200);
     assert!(list.text()?.contains("Welcome"));
     assert!(!list.text()?.contains("approve-selected"));
+    assert!(list.text()?.replace("&#x2f;", "/").contains(REVIEW));
     let approve = format!("/admin/presentations/{first}/approve/");
+    let selected = format!("{REVIEW}?q=Welcome&status=pending&sort=title");
+    for (user, editable) in [(&mut *viewer, false), (&mut *editor, true)] {
+        let (screen, single) = measure_queries(user.get(&selected)).await;
+        let screen = screen?.expect_status(200);
+        let html = screen.text()?.replace("&#x2f;", "/").replace("&amp;", "&");
+        assert!(
+            html.contains("Welcome") && html.contains("Dawn conference") && html.contains("Lee")
+        );
+        assert!(!html.contains("Closing panel") && !html.contains("editor-only"));
+        assert!(html.contains(&format!(r#"action="{REVIEW}""#)));
+        assert!(html.contains(&format!("/admin/presentations/{first}/history/")));
+        assert_eq!(
+            html.contains(&format!("/admin/presentations/{first}/change/")),
+            editable
+        );
+        assert_eq!(html.contains(&approve), editable);
+        assert_eq!(html.contains("일괄 심사"), editable);
+        if editable {
+            // Same editor and query shape. "o" matches both a title
+            // (Welcome) and a speaker (Jo) at a different event.
+            assert_eq!(html.matches("/history/").count(), 1);
+            let broad = format!("{REVIEW}?q=o&status=pending&sort=title");
+            let (page, multiple) = measure_queries(user.get(&broad)).await;
+            let html = page?.expect_status(200).text()?.replace("&#x2f;", "/");
+            assert!(html.contains("Welcome") && html.contains("Dawn conference"));
+            assert!(html.contains("Lighting") && html.contains("Cedar panel"));
+            assert!(html.contains("Closing panel") && html.contains(CHOOSER));
+            let rows = html.matches("/history/").count();
+            assert!(rows >= 3 && multiple.rows_returned > single.rows_returned);
+            // Session renewal can add a write. Related reads must stay batched.
+            assert!(single.fetches > 0);
+            assert_eq!(single.fetches, multiple.fetches);
+            eprintln!("Agenda review (1 vs {rows} submissions) {single:?} {multiple:?}");
+        }
+    }
+    editor.post_form(REVIEW, &[]).await?.expect_status(405);
     viewer
         .post_form(&approve, &[("version", "2")])
         .await?
@@ -305,15 +355,46 @@ async fn review(
         assert_eq!(viewer.get(&b).await?.json()?["status"], "pending");
     }
     let reject = format!("/admin/presentations/{second}/reject/");
+    let queue = editor
+        .get(&format!("{REVIEW}?q=Closing&status=pending&lang=en"))
+        .await?
+        .expect_status(200);
+    let html = queue.text()?.replace("&#x2f;", "/");
+    assert!(html.contains("Presentation review") && html.contains("History"));
+    assert!(html.contains("Closing panel") && html.contains("Reject"));
+    assert!(html.contains(&format!(r#"action="{reject}""#)));
+    assert!(html.contains(r#"name="version" value="3""#));
     editor
         .post_form(&reject, &[("version", "3")])
         .await?
         .expect_status(303);
-    assert_eq!(viewer.get(&b).await?.json()?["status"], "rejected");
+    let reviewed = viewer.get(&b).await?.json()?;
+    assert_eq!(reviewed["status"], "rejected");
+    let event = reviewed["event"].as_str().unwrap();
+    let form = editor
+        .get(&format!("/admin/events/{event}/change/"))
+        .await?
+        .expect_status(200);
+    assert!(!form.text()?.contains("Welcome") && !form.text()?.contains("Closing panel"));
     editor
         .post_json(&format!("{b}approve/"), json!({"version":4}))
         .await?
         .expect_status(403);
+    editor
+        .delete(&format!("{b}?version=4"))
+        .await?
+        .expect_status(403);
+    let result = editor
+        .get(&format!("{REVIEW}?status=approved&q=Welcome&lang=en"))
+        .await?
+        .expect_status(200);
+    let html = result.text()?.replace("&#x2f;", "/");
+    assert!(html.contains("Welcome") && !html.contains("Closing panel"));
+    assert!(
+        !html.contains(&approve)
+            && !html.contains(&format!("/admin/presentations/{first}/change/"))
+    );
+    let planner = app.auth()?.find_user("planner").await?.id.to_string();
     for (id, action, version) in [(first, "agenda.approve", 3), (second, "agenda.reject", 4)] {
         let history = app
             .audit("agenda.presentations", id.parse().unwrap())
@@ -326,7 +407,29 @@ async fn review(
             .get(&format!("/admin/presentations/{id}/history/"))
             .await?
             .expect_status(200);
-        assert!(page.text()?.contains(&decision.request_id));
+        assert_eq!(decision.actor_id, planner);
+        let marker = format!(r#"data-action="{action}""#);
+        let entry = page
+            .text()?
+            .split_once(marker.as_str())
+            .unwrap()
+            .1
+            .split_once("</li>")
+            .unwrap()
+            .0;
+        assert!(entry.contains(&decision.request_id) && entry.contains(&format!("#{planner}")));
+        assert!(
+            entry.contains(r#"data-field="status""#) && !entry.contains(r#"data-field="title""#)
+        );
+        let time = entry
+            .split_once(r#"<time datetime=""#)
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        time.parse::<nuages::UtcDateTime>()?;
+        assert!(entry.contains(" UTC"));
     }
     let jobs = app.jobs().unwrap();
     assert!(jobs.deliver_one().await?);
@@ -352,6 +455,7 @@ pub(super) async fn exercise(app: &Application, password: &str) -> Result<()> {
     let mut viewer = login(app, "reviewer", password).await?;
     let mut editor = login(app, "planner", password).await?;
     app.client().get(PENDING).await?.expect_status(401);
+    app.client().get(REVIEW).await?.expect_status(401);
     let event = schedule(&mut editor, &mut viewer).await?;
     let (first, second) = inline(app, &mut editor, &mut viewer, &event).await?;
     let history = viewer
@@ -361,5 +465,35 @@ pub(super) async fn exercise(app: &Application, password: &str) -> Result<()> {
     assert!(!history.text()?.contains("editor-only"));
     let report = format!("/api/events/{event}/report/");
     viewer.get(&report).await?.expect_status(403);
-    review(app, &mut editor, &mut viewer, &first, &second).await
+    review(app, &mut editor, &mut viewer, &first, &second).await?;
+
+    // A saved link and an unsubmitted decision must not outlive the grant.
+    let pending = viewer.get("/api/presentations/?q=Lighting").await?.json()?;
+    let row = &pending["items"][0];
+    let id = row["id"].as_str().unwrap();
+    let approve = format!("/admin/presentations/{id}/approve/");
+    let screen = editor
+        .get(&format!("{REVIEW}?q=Lighting"))
+        .await?
+        .expect_status(200);
+    assert!(screen.text()?.replace("&#x2f;", "/").contains(&approve));
+    app.auth()?
+        .set_permission("team", "agenda.manage", false)
+        .await?;
+    let mut former = login(app, "planner", password).await?;
+    let home = former.get("/admin/").await?.expect_status(200);
+    assert!(!home.text()?.replace("&#x2f;", "/").contains(REVIEW));
+    former.get(REVIEW).await?.expect_status(403);
+    former
+        .post_form(&approve, &[("version", "1")])
+        .await?
+        .expect_status(403);
+    assert_eq!(viewer.get(&format!("{API}{id}/")).await?.json()?, *row);
+    assert_eq!(
+        app.audit("agenda.presentations", id.parse().unwrap())
+            .await?
+            .len(),
+        1
+    );
+    Ok(())
 }
