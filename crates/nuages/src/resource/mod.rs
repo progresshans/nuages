@@ -26,6 +26,7 @@ mod permission;
 pub use permission::Permission;
 mod picker;
 mod presentation;
+pub use presentation::Editorial;
 mod read;
 mod report;
 pub use report::{ResourceHandle, ResourceQuery};
@@ -381,7 +382,7 @@ pub struct Resource<M, Site = ()> {
     admin_pages: Vec<admin_page::Page<M, Site>>,
     read_only: bool,
     detail: &'static str,
-    presentation: presentation::Layout,
+    presentation: presentation::Layout<M>,
     #[cfg(feature = "images")]
     image: Option<crate::ImageOptions>,
     #[cfg(feature = "files")]

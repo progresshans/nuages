@@ -19,11 +19,12 @@
   {% elif kind == 'email_confirm' and passwordless %}<p>{{ t("bound_address_confirm") }}</p>
   {% elif kind == 'email_change' %}<p>{{ t("email_change_help") }}</p>
   {% elif kind == 'email_confirm' %}<p>{{ t("email_confirm_help") }}</p>
-  {% elif kind in ['new', 'add'] and not heading and not generic %}<p>{{ t("draft_hint") }}</p>
+  {% elif kind in ['new', 'add'] and not heading and editorial and editorial.status %}<p>{{ t("draft_hint") }}</p>
   {% endif %}
-  {% if record and not generic %}
+  {% if record and editorial %}
   <div class="byline">
-    {{ ui.author(record.author) }}{{ ui.status(record.published) }}
+    {% if editorial.byline %}{{ ui.author(record[editorial.byline]) }}{% endif %}
+    {% if editorial.status %}{{ ui.status(record[editorial.status]) }}{% endif %}
     {% if version %}<small>{{ t("version") }} {{ version }}</small>{% endif %}
   </div>
   {% endif %}

@@ -14,12 +14,12 @@
 {% set item = row.record %}
 <article class="entry">
   <div>
-    {% if not generic %}
-    <div class="byline">{{ ui.author(item.author) }}{% if user %}{{ ui.status(item.published) }}{% endif %}</div>
+    {% if editorial and (editorial.byline or (user and editorial.status)) %}
+    <div class="byline">{% if editorial.byline %}{{ ui.author(item[editorial.byline]) }}{% endif %}{% if user and editorial.status %}{{ ui.status(item[editorial.status]) }}{% endif %}</div>
     {% endif %}
-    <h2><a href="{{ row.links.detail|local_url }}" dir="auto">{{ row.caption or ('#' ~ item.id if generic else item.title) }}</a></h2>
+    <h2><a href="{{ row.links.detail|local_url }}" dir="auto">{{ row.caption or ('#' ~ item.id if generic else '') }}</a></h2>
     {% if generic %}{{ ui.record_fields(row.fields) }}
-    {% elif item.content %}<p class="excerpt" dir="auto">{{ item.content[:180] }}{% if item.content|length > 180 %}…{% endif %}</p>{% endif %}
+    {% elif editorial and editorial.body and item[editorial.body] %}{% set body = item[editorial.body] %}<p class="excerpt" dir="auto">{{ body[:180] }}{% if body|length > 180 %}…{% endif %}</p>{% endif %}
   </div>
   {% if row.media.cover and row.media.cover.thumbnail_url %}
   <img class="thumb" alt="" src="{{ row.media.cover.thumbnail_url|local_url }}" loading="lazy">

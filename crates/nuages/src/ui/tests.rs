@@ -104,6 +104,7 @@ fn approval_forms_keep_revisions_and_csrf_per_action() -> Result<()> {
     let html = renderer.render("admin.html", &json!({
         "urls":{"admin":"/admin/","bulk":"/admin/bulk/"}, "csrf":"csrf-value",
         "generic":false, "publishing":true, "action_label":"publish",
+        "editorial":{"heading":"title","byline":"author","status":"published"},
         "columns":[{"name":"title"},{"name":"author"},{"name":"published"}],
         "records":[
             {"key":"7","revision":4,"selectable":true,"links":{"detail":"/7/"},"actions":[{"url":"/7/publish/","publishing":true}],
@@ -358,6 +359,7 @@ fn editorial_layout_keeps_the_resource_action_when_it_is_not_publishing() -> Res
         "detail.html",
         &json!({
             "generic":false, "publishing":false, "links":{}, "media":{},
+            "editorial":{"heading":"title","status":"published"}, "caption":"Story",
             "urls":{}, "csrf":"csrf-value",
             "record":{"id":"4", "title":"Story","published":false},
             "actions":[{"label":"보관 <완료>", "url":"/4/archive/"}]

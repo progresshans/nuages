@@ -70,16 +70,24 @@ pub fn app() -> App {
         .notify(PUBLISH);
 
     #[cfg(feature = "html")]
-    let posts = posts.pages("/articles/").article_layout().admin(
-        Admin::at("/admin/articles/")
-            .group("Board")
-            .history_with_names()
-            .column(Article::TITLE)
-            .column(Article::AUTHOR)
-            .column(Article::PUBLISHED)
-            .action(PUBLISH)
-            .bulk_action(PUBLISH),
-    );
+    let posts = posts
+        .pages("/articles/")
+        .editorial(
+            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+                .byline(Article::AUTHOR)
+                .aside(Article::REVIEW_NOTE)
+                .publication(Article::PUBLISHED, PUBLISH),
+        )
+        .admin(
+            Admin::at("/admin/articles/")
+                .group("Board")
+                .history_with_names()
+                .column(Article::TITLE)
+                .column(Article::AUTHOR)
+                .column(Article::PUBLISHED)
+                .action(PUBLISH)
+                .bulk_action(PUBLISH),
+        );
 
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
@@ -105,7 +113,7 @@ pub fn app() -> App {
 }
 ```
 
-[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
+[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. [`Editorial`](WEB.md#게시물의-표시-역할-선택하기)로 제목·본문·작성자·검토 메모와 게시 동작을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 

@@ -550,7 +550,22 @@ HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청�
 
 기본 관리 화면에서 `Admin::action_label_for(작업, 표시명)`을 지정하면 단건과 일괄 버튼에 같은 업무 이름을 표시한다. 이름을 생략하면 일반 관리자는 등록한 작업의 URL 조각을 사용한다. [메모 앱 예제](../crates/nuages/tests/custom_app.rs)는 `resolve` 경로에 `Resolve note`를 표시하고 선택한 항목마다 성공(`completed`)과 버전 충돌을 구분한다. 언어를 바꾸면 현재 목록의 검색어·페이지와 해당 모델에서 허용한 필터를 보존한다.
 
-[게시글 표시 방식](../crates/nuages/src/resource/presentation.rs)은 `.article_layout()`을 선택한 리소스에만 적용된다. Board의 `publish` 동작은 기존 게시 승인 문구와 `published` 결과를 유지한다. 일반 모델에서 필드 이름이 비슷하다는 이유로 게시 작업을 등록하지 않는다. 템플릿에 제공하는 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`과 같은 이름의 데이터 열은 일반 필드 값으로 표시할 수 있지만 그 값 자체를 폼 제출 주소로 해석하지 않는다.
+### 게시물의 표시 역할 선택하기
+
+[Board](../examples/board/src/lib.rs)와 새로 생성한 게시판은 모델 열과 작업을 직접 연결한다. `Editorial::new`의 두 문자열 열은 제목과 본문이다. 작성자·별도 메모·게시 상태는 필요한 경우에만 선택한다.
+
+```rust
+let reader = nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+    .byline(Article::AUTHOR)
+    .aside(Article::REVIEW_NOTE)
+    .publication(Article::PUBLISHED, PUBLISH);
+let posts = posts.pages("/articles/").editorial(reader);
+```
+
+- `byline`에는 `username`을 읽도록 선언한 계정 참조를 지정한다. `aside`는 상세 화면에 표시할 문자열 열이다. 템플릿은 각 역할의 별칭으로 이미 권한을 확인한 응답 값을 읽는다. 필드가 가려졌을 때 원본 모델에서 값을 다시 가져오지 않는다.
+- `publication`은 불리언 열과 등록한 작업을 연결한다. URL 조각을 바꿔도 작업이 같으면 게시 문구와 기본 `published` 결과를 유지한다. 관리자에서 작업 이름을 직접 설정하면 해당 이름과 일반 완료 표시를 사용한다. 필터로도 선언한 상태 열은 관리자에게 보이는 초안만 센다. 상태 열의 집계를 허용하지 않은 직원에게는 초안 합계를 표시하지 않는다.
+- 여러 필터가 있을 때 일반 관리자의 기본 불리언은 선언 순서로 선택한다. 게시물 화면이 명시적으로 선택한 상태 열만 게시 의미를 갖는다. 중복된 역할 열이나 읽기 불가 열, 미등록 게시 작업은 앱 등록 단계에서 거부한다. [별칭과 직원별 화면 검증](../crates/nuages/tests/storage/admin/editorial.rs)
+- 기존 `.article_layout()`은 `title`, `content`와 기존 게시판 이름을 사용하는 앱용으로 유지한다. 템플릿의 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`처럼 이름이 같은 데이터 열의 값을 폼 제출 주소로 해석하지 않는다.
 
 ### 여러 모델을 묶는 관리 홈
 
