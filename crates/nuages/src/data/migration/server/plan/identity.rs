@@ -30,6 +30,9 @@ pub(super) fn steps(
     for key in &new.indexes {
         indexes.push((old.index_name(key), new.index_name(key)));
     }
+    for key in &new.conditional_unique {
+        indexes.push((key.name(old), key.name(new)));
+    }
     for key in &new.unique {
         let pair = (old.key_name("uq", key), new.key_name("uq", key));
         if dialect == Dialect::Postgres {

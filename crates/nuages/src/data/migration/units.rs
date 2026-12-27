@@ -54,6 +54,7 @@ pub(super) fn transform(
                     .chain(&t.indexes)
                     .flatten()
                     .any(|c| c == field)
+                || t.conditional_uses(field)
                 || t.checks.iter().any(|expr| expr.uses(field))
         })
     {
