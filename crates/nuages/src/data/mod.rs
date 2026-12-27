@@ -38,8 +38,9 @@ pub use measurement::{QueryStats, assert_queries, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
     Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
-    ColumnChange, ConditionalUnique, ConstraintPlan, ForeignConstraint, MigrationChange,
-    MigrationPreview, Migrations, ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
+    BranchPoint, BranchStep, ColumnChange, ConditionalUnique, ConstraintPlan, ForeignConstraint,
+    MergeReview, MigrationChange, MigrationPreview, Migrations, ModelConstraints, Rollout,
+    RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
@@ -48,8 +49,8 @@ pub use migration::{
 };
 pub use named::FromQuery;
 #[doc(hidden)]
-pub use named::{FlatProjection, ProjectionFields};
-pub use nuages_derive::{FromQuery, Model, ModelField, schema};
+pub use named::{FlatProjection, ProjectionFields, ProjectionSlot};
+pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 pub use query::JsonLookup;
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,

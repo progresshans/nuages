@@ -1,5 +1,5 @@
 use super::manager;
-use nuages::{ReadScope, prelude::*};
+use nuages::prelude::*;
 
 pub(super) mod movements;
 
@@ -164,6 +164,10 @@ pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
     Some(deficit(count("on_hand")?, count("reorder_at")?))
 }
 
+// Columns shared with the inventory admin. Each is checked against the
+// caller before the report maps the page into spreadsheet cells.
+projection!(StockLine for Product { id, sku, name, on_hand, reorder_at });
+
 pub(super) fn stock() -> Resource<Product> {
     STOCK
         .builder()
@@ -238,25 +242,20 @@ pub(super) fn stock() -> Resource<Product> {
         })
         .admin_page("low-csv", "재고 부족 CSV", |view| async move {
             let stock = low_inventory(view.objects())
-                .project_page_with(view.page()?, |p| {
-                    (p.id, p.sku, p.name, p.on_hand, p.reorder_at)
-                })
+                .page_as::<StockLine>(view.page()?)
                 .await?;
             // Stream only the projected page. A slow reader does not keep
             // the membership check or its database snapshot open.
-            let rows = stock
-                .items
-                .into_iter()
-                .map(|(id, sku, name, count, threshold)| {
-                    [
-                        id.to_string(),
-                        spreadsheet_text(&sku.0),
-                        spreadsheet_text(&name),
-                        count.to_string(),
-                        threshold.to_string(),
-                        deficit(count, threshold),
-                    ]
-                });
+            let rows = stock.items.into_iter().map(|line| {
+                [
+                    line.id.to_string(),
+                    spreadsheet_text(&line.sku.0),
+                    spreadsheet_text(&line.name),
+                    line.on_hand.to_string(),
+                    line.reorder_at.to_string(),
+                    deficit(line.on_hand, line.reorder_at),
+                ]
+            });
             Response::csv_attachment(
                 "restock.csv",
                 [

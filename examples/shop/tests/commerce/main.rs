@@ -1,4 +1,7 @@
 //! Exercise the same app, handlers, storage and business commands on each DB.
+#[path = "../../../../crates/nuages/tests/support/phase.rs"]
+mod phase;
+use phase::phase;
 mod approval;
 mod checkout;
 mod concurrency;
@@ -93,12 +96,29 @@ async fn exercise(database: Option<&str>) -> Result<()> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or(Error::Internal)?;
-    let previous = upgrade::previous(root.path(), database, password).await?;
-    let mut definition = shop_app::app().origin(ORIGIN);
-    if let Some(url) = database {
-        definition = definition.database_url(url);
+    let previous = phase(|| upgrade::previous(root.path(), database, password)).await?;
+    let configured = |app: App| {
+        let app = app.origin(ORIGIN);
+        if let Some(url) = database {
+            app.database_url(url)
+        } else {
+            app
+        }
+    };
+    let original = configured(shop_app::app()).project(root.path())?.describe();
+    assert!(
+        original["paths"]
+            .get("/api/organizations/{org}/order-requests/")
+            .is_none()
+    );
+    let project = configured(shop_app::with_order_requests()).project(root.path())?;
+    let expanded = project.describe();
+    for path in [
+        "/api/organizations/{org}/orders/",
+        "/api/organizations/{org}/orders/{id}/",
+    ] {
+        assert_eq!(original["paths"][path], expanded["paths"][path]);
     }
-    let project = definition.project(root.path())?;
     // Only this fixture's old contract guarantees one item per link.
     assert!(project.migrations().preview().is_err());
     project
@@ -106,41 +126,40 @@ async fn exercise(database: Option<&str>) -> Result<()> {
         .make_with(&[Upgrade::fill_integer::<Line>("quantity", 1)])?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
-    upgrade::check(&app, previous, password).await?;
-    let fixture = Fixture::seed(&app, password).await?;
+    phase(|| upgrade::check(&app, previous, password)).await?;
+    let fixture = phase(|| Fixture::seed(&app, password)).await?;
     let mut buyer = login(&app, "buyer", password).await?;
     let mut peer = login(&app, "peer", password).await?;
-    let (annex, foreign) = isolation::check(&app, &fixture, &mut buyer, &mut peer).await?;
-    let saved = checkout::check(&app, &fixture, &mut buyer, &mut peer, annex, foreign).await?;
-    concurrency::check(&app, &fixture).await?;
-    let operator = delivery::seed(&app, fixture.org).await?;
+    let (annex, foreign) =
+        phase(|| isolation::check(&app, &fixture, &mut buyer, &mut peer)).await?;
+    let saved =
+        phase(|| checkout::check(&app, &fixture, &mut buyer, &mut peer, annex, foreign)).await?;
+    phase(|| concurrency::check(&app, &fixture)).await?;
+    let operator = phase(|| delivery::seed(&app, fixture.org)).await?;
     app.close().await;
 
     // Replay the durable receipt after the original response and process
     // are gone. A price change and later orders must not alter the result.
-    let mut definition = shop_app::delivery::with_carrier(
-        shop_app::app().origin(ORIGIN),
+    let definition = shop_app::delivery::with_carrier(
+        configured(shop_app::with_order_requests()),
         fixture.org,
         operator,
         delivery::TEST_KEY,
     );
-    if let Some(url) = database {
-        definition = definition.database_url(url);
-    }
     let project = definition.project(root.path())?;
     project.migration_command("apply").await?;
     let reopened = project.start().await?;
     let mut buyer = login(&reopened, "buyer", password).await?;
-    saved.replay(&reopened, &fixture, &mut buyer).await?;
-    delivery::receive(&reopened, &fixture, saved.id, &mut buyer).await?;
-    approval::check(&reopened, &fixture, &mut buyer, annex, foreign, password).await?;
-    spending::check(&reopened, &fixture, &mut buyer, annex, password).await?;
-    concurrency::http_race(&reopened).await?;
+    phase(|| saved.replay(&reopened, &fixture, &mut buyer)).await?;
+    phase(|| delivery::receive(&reopened, &fixture, saved.id, &mut buyer)).await?;
+    phase(|| approval::check(&reopened, &fixture, &mut buyer, annex, foreign, password)).await?;
+    phase(|| spending::check(&reopened, &fixture, &mut buyer, annex, password)).await?;
+    phase(|| concurrency::http_race(&reopened)).await?;
     #[cfg(feature = "html")]
-    checkout::browser::submit_and_replay(&reopened).await?;
+    phase(|| checkout::browser::submit_and_replay(&reopened)).await?;
     reopened.close().await;
     let worker = project.start().await?;
-    delivery::recover(&worker, &fixture, saved.id, password).await?;
+    phase(|| delivery::recover(&worker, &fixture, saved.id, password)).await?;
     worker.close().await;
     Ok(())
 }

@@ -30,6 +30,21 @@ macOS ARM64, Cargo 1.100.1, 작업 수 2, `verify`, 기본 SQLite, 네트워크 
 
 시간은 빌드와 테스트가 끝날 때까지다. [NVMe 데이터 단위](https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log)의 차이에 512,000을 곱해 장치 전체 호스트 쓰기 바이트를 구했다. 늦은 반영을 위해 종료 후 약 4초까지 포함했고 내장 장치 블록 쓰기와 스왑아웃 카운터를 별도로 관찰했다. 동시 작업과 스왑을 포함한 단일 비교다. 관찰된 약 61%의 차이를 전체 개발 시간의 개선율, 특정 프로세스의 쓰기나 NAND 마모율로 해석하지 않는다. 측정값은 CI 통과 조건이 아니다.
 
+### P51 서버 DB 검사의 실행 위치 비교
+
+[같은 소스 9b364de7c7b3](https://github.com/progresshans/nuages/tree/9b364de7c7b342d3ccb63514728a7229d5348879)에서 `./db candidate servers`를 한 번은 Mac에서, 한 번은 [원격 러너](https://github.com/progresshans/nuages/actions/runs/52155198045)에서 실행했다. PostgreSQL 17.12와 MySQL 8.4.13에서 각각 격리된 검사 27개가 성공했다. 엔진·검사 범위·테스트 이름을 짝지어 비교했다. 백필 재개의 하위 프로세스 출력은 다른 검사로 세지 않았다.
+
+| 실행 | Cargo 새 대상 / 재사용 | 완료까지 | Mac 호스트 쓰기 | Mac 스왑아웃 증가 |
+| --- | ---: | ---: | ---: | ---: |
+| macOS ARM64, Rust 1.100.1 | 23 / 362 | 199.893초 | 20.192 GB | 0 |
+| Ubuntu x86_64, Rust 1.101.0 | 385 / 0 | 335.024초 | 0.579 GB | 0 |
+
+[측정값](reference/p51-servers.csv)은 P43과 같은 장치 카운터 기준이다. 로컬은 OrbStack이 실행 중인 상태에서 새 두 서버를 준비하기 직전부터 검사와 서버 정지를 거쳐 4초 뒤까지다. 원격은 요청 직전부터 러너 대기, 빌드·검사 및 상태 확인을 거쳐 4초 뒤까지다. 그동안 Mac에서는 Cargo와 서버 DB를 실행하지 않았다. 원격 컴파일과 가상 디스크의 쓰기량은 측정하지 않았다.
+
+이 비교에서는 Mac 호스트 쓰기가 약 19.61 GB 줄었고(97.1%) 완료 대기는 약 135초 길어졌다. 로컬은 이미 준비한 의존성을 재사용했다. 서로 다른 하드웨어·Rust 버전·부하의 단일 관찰이다. 개발 전체의 절감률이나 SSD 수명으로 환산하지 않는다. 작은 SQLite 검사는 로컬에 남기고, 서버 조합은 독립 작업 중에 원격으로 확인한다.
+
+[첫 시도](https://github.com/progresshans/nuages/actions/runs/52153477013)에서는 PostgreSQL의 계정 참조 타입 전환 후 일부 연결에 이전 실행 계획이 남아 실패했다. 같은 연결에서 변경 전후를 읽도록 재현해 [마이그레이션 전용 연결](../crates/nuages/src/db/connection.rs)의 계획 재사용을 막았다. 앱 요청의 캐시는 유지했다. 수정 전 결과는 표에 포함하지 않았다.
+
 ## 앱을 실행할 때
 
 - 저장소의 `cargo build --locked -p nuages-cli`는 프로젝트 생성 도구를 준비한다. `export PATH="$PWD/target/debug:$PATH"`를 적용하고 `nuages new ../my-board`로 생성한다. CLI가 참조할 소스 위치가 바뀌었다면 생성 시 `NUAGES_SOURCE`에 Nuages 저장소 루트를 지정한다.
@@ -289,12 +304,15 @@ docker --context orbstack compose --env-file /dev/null \
 
 ## 후보의 Linux 전체 검사
 
-[Candidate workspace](../.github/workflows/candidate.yml)는 GitHub Actions의 수동 실행이다. 통합한 소스를 선택하고 실행 기록의 커밋과 `rustc -vV`를 확인한다. CLI에서는 원격의 기존 브랜치 또는 태그를 지정한다.
+[Candidate workspace](../.github/workflows/candidate.yml)는 GitHub에서 수동으로 실행한다. 원격의 기존 브랜치나 태그를 선택하고 실행 기록에서 실제 소스 커밋과 `rustc -vV`를 확인한다. 두 명령 중 필요한 것을 하나만 고른다.
 
 ```sh
-gh workflow run candidate.yml --ref main
+gh workflow run candidate.yml --ref main -f scope=full
+gh workflow run candidate.yml --ref my-feature -f scope=servers
 ```
 
-Ubuntu x86_64에서 작업 공간의 최소 Rust 버전을 읽고 `verify`로 일반 테스트와 문서 예제를 한 번의 Cargo 호출로 실행한다. 선택형 외부 서비스, 서버 DB 및 기본 제외 테스트는 여기서 검증하지 않는다. 검사 실패 시 해당 원인을 고친 후 새 커밋을 식별한다. 이전 실행을 새 후보의 결과로 사용하지 않는다.
+- **full**은 최소 Rust 버전으로 일반 테스트·문서 예제와 서버 DB 검사를 한 번에 준비한다. Cargo의 같은 실행이 보고한 테스트 실행 파일을 이어서 사용한다. 파일·캐시·이력 병합·구간별 백필·열 변경과 SQLite·PostgreSQL·MySQL의 Gallery 백업 복원도 확인한다. SMTP·S3·Redis와 장시간 부하는 해당 환경이 필요할 때 별도로 확인한다.
+- **servers**는 전체 작업 공간 검사 없이 stable Rust로 PostgreSQL 17과 MySQL 8.4의 공통 검사만 실행한다. Board·Shop·Agenda·Books·Supply, Desk Kit 업그레이드와 압축, 쿼리·작업, 키·외래키·기존 열·이름 변경, 계정과 시험용 소셜 인증을 포함한다. 입력마다 다른 임시 DB와 계정을 쓰며 두 서버는 같은 실행 파일을 공유한다. 이전 앱과 새 열 공존, 권한 이전 및 백필 도중 프로세스 중단·재개도 검사한다.
+- Ubuntu의 일회용 러너에서는 기본 Docker 데몬에 임시 프로젝트를 만들고 종료 시 두 서비스를 멈춘다. 개발용 볼륨과 인증 파일을 업로드하지 않는다. 서버 인증서와 임시 비밀번호는 해당 실행에서 준비하고 실제 서비스 주소나 자격 증명을 받지 않는다.
 
-PR을 열거나 병합할 때 전체 작업이 추가로 실행되지 않는다. 이 검사를 위해 개발용 Mac에 별도의 Linux 의존성 사본과 전체 빌드 볼륨을 만들 필요가 없다. Linux 도구를 직접 진단하거나 다른 아키텍처를 확인할 때만 해당 환경을 준비한다.
+일상적인 PR과 main 병합에는 위 작업이 자동으로 붙지 않는다. 실패한 엔진을 진단할 때만 Mac에서 `./db up pg` 다음 `./db verify pg --queries` 등 좁은 경로를 실행한다. 두 DB의 공통 범위 자체를 대조하려면 `./db up pg mysql` 후 `./db candidate servers`를 사용한다. 기존에 가동 중이던 서비스는 그대로 두고 이번에 직접 시작한 서비스만 멈춘다.

@@ -992,6 +992,20 @@ nuages migrations apply
 - SQL 모듈 추가나 업그레이드, 이름·값 변환, 사용자 데이터 이전, 삭제는 독립적인 모델 변경과 같은 방식으로 옮기지 않는다. 원래 적용 순서를 확인하고 필요한 변경을 별도 이력에 기록한다. 상대 분기에만 있는 압축 명세가 있으면 병합한 파일 기준으로 다시 검토한다.
 - [Rust API](../crates/nuages/src/data/migration/merge/ordered.rs)는 `files.branch_to(destination, Some(5))?`, `files.preview_ordered_merge(source)?`, `files.merge_ordered_from(source)?`다. 단순한 추가 변경을 한 파일로 합치려면 다음 절의 기본 명령을 사용한다.
 
+#### 두 이력의 부모와 검토한 결과 고정하기
+
+아래 명령은 현재 앱을 두 변경이 모두 반영된 선언으로 빌드한 뒤 실행한다. 실제로 설치한 쪽을 로컬에 두고 다른 디렉터리를 입력한다. `migrations status`에서 확인한 운영 DB의 적용 지문과 파일을 먼저 대조한다.
+
+```sh
+nuages migrations merge ../loans/migrations --ordered --json
+IFS= read -r FINGERPRINT
+nuages migrations merge ../loans/migrations --ordered --write --reviewed "$FINGERPRINT"
+```
+
+- `review_merge`는 파일만 읽는다. `common`은 마지막 공통 파일이고 `local`과 `incoming`은 그 뒤에 각자 쌓인 이력이다. 같은 번호여도 지문이 다르면 다른 변경이다. 각 노드는 부모의 번호와 지문, 현재 지문, 변경 종류와 [전환 단계](RECOVERY.md#선택-열-추가-중-이전-앱-재기동)를 보여 준다. `append`는 로컬 뒤에 실제로 쓸 순서다. 선언에서 SQL이나 채울 값을 복사하지 않는다.
+- 충돌 시 CLI는 `conflict`와 양쪽 이력을 보여 주고 실패한다. 이때 검토 지문은 없다. 공통 조상이 없거나 원본이 깨졌다면 정상적인 비교를 만들 수 없어 오류를 반환한다. 임의의 두 운영 DB를 하나로 변경하지 않는다.
+- `merge_reviewed`는 다시 읽은 두 끝의 지문과 작성할 각 파일의 바이트를 확인한다. 어느 한쪽이 바뀌면 파일을 쓰기 전에 거절한다. 같은 경로를 동시에 편집하지 않는다. 일부 파일 생성 뒤 중단됐다면 현재 상태를 다시 검토해 남은 단계만 기록한다. 검토 지문은 작업 승인이나 동시 편집 잠금이 아니다. 파일을 기록한 뒤에는 여전히 DB별 `plan`과 `apply`가 필요하다.
+
 #### 분기한 추가 이력 병합
 
 같은 `000001.json`에서 갈라져 이쪽은 `note`, 다른 쪽은 `slug` 열을 각각 `000002.json`에 추가했다고 가정한다. **이미 적용한 파일은 로컬 이력에 남긴다.** 상대 분기의 미적용 파일은 그 분기의 전체 `migrations/`와 함께 별도 경로에 둔다. 최종 모델에는 두 열을 모두 선언한다.

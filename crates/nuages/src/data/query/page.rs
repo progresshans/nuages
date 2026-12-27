@@ -4,7 +4,9 @@ use serde_json::{Value, json};
 
 /// A one-based page. Getting a page does not issue a separate COUNT query.
 /// With resources the items are already projected for the caller; missing
-/// keys and explicit nulls have distinct meanings.
+/// keys and explicit nulls have distinct meanings. With the `dto` feature,
+/// return `Page<T>` directly from a typed route when `T` implements
+/// `Serialize` and `schemars::JsonSchema`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -32,6 +34,15 @@ impl<T> Page<T> {
             has_next: self.has_next,
         }
     }
+
+    /// Map rows in order, stopping at the first error without returning a partial page.
+    pub fn try_map<U, E>(self, f: impl FnMut(T) -> Result<U, E>) -> Result<Page<U>, E> {
+        Ok(Page {
+            items: self.items.into_iter().map(f).collect::<Result<_, E>>()?,
+            page: self.page,
+            has_next: self.has_next,
+        })
+    }
 }
 
 impl Page<Value> {
@@ -46,6 +57,24 @@ impl Page<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallible_mapping_preserves_the_window_and_stops_on_error() {
+        let rows = Page {
+            items: vec![3, 2, 1],
+            page: 4,
+            has_next: true,
+        };
+        let mapped = rows.clone().try_map(|n| Ok::<_, ()>(n * 10)).unwrap();
+        assert_eq!(mapped, rows.clone().map(|n| n * 10));
+        let mut seen = Vec::new();
+        let result = rows.try_map(|n| {
+            seen.push(n);
+            if n == 2 { Err("invalid item") } else { Ok(n) }
+        });
+        assert_eq!(result, Err("invalid item"));
+        assert_eq!(seen, [3, 2]);
+    }
 
     #[test]
     fn numbered_pages_keep_lookahead_and_never_wrap() {

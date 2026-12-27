@@ -45,6 +45,8 @@ fn declared_request_and_response_follow_both_serde_contracts() -> Result<()> {
         assert_eq!(fields["price"]["x-scale"], 2);
         assert_eq!(fields["price"]["x-precision"], 6);
     }
+    let page_input = jsonschema::draft202012::new(&dto::request::<Page<Order>>()).unwrap();
+    let page_output = jsonschema::draft202012::new(&dto::response::<Page<Order>>()).unwrap();
     let accepts = jsonschema::draft202012::new(&input).unwrap();
     let emits = jsonschema::draft202012::new(&output).unwrap();
     let request = json!({
@@ -64,6 +66,18 @@ fn declared_request_and_response_follow_both_serde_contracts() -> Result<()> {
     assert!(emits.is_valid(&response));
     assert!(!emits.is_valid(&request));
     assert!(!accepts.is_valid(&response));
+
+    // Items keep the parent generator's serialization direction, including
+    // the date alias, the decimal scale and the request-only field.
+    let page = |item: &Value| json!({"items":[item],"page":1,"has_next":true});
+    assert!(page_input.is_valid(&page(&request)));
+    assert!(!page_output.is_valid(&page(&request)));
+    assert!(page_output.is_valid(&page(&response)));
+    assert!(!page_input.is_valid(&page(&response)));
+    let mut extra = page(&response);
+    extra["total"] = json!(10);
+    assert!(!page_output.is_valid(&extra));
+
     response.as_object_mut().unwrap().remove("urgent");
     assert!(!emits.is_valid(&response));
     response["urgent"] = false.into();
@@ -81,6 +95,60 @@ fn declared_request_and_response_follow_both_serde_contracts() -> Result<()> {
         let mut bad = request.clone();
         bad["lines"][0][name] = invalid;
         assert!(!accepts.is_valid(&bad), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn checked_counts_keep_string_contracts_and_reject_noncanonical_input() -> Result<()> {
+    use dto::{Count, PositiveCount};
+    let count = dto::response::<Count>();
+    let positive = dto::response::<PositiveCount>();
+    assert_eq!(count, dto::response::<dto::NonNegativeInteger>());
+    assert_eq!(positive, dto::response::<dto::PositiveInteger>());
+    assert_eq!(count, dto::request::<Count>());
+    assert_eq!(positive, dto::request::<PositiveCount>());
+    let zero_or_more = jsonschema::draft202012::new(&count).unwrap();
+    let one_or_more = jsonschema::draft202012::new(&positive).unwrap();
+    let wide = "9".repeat(80);
+    for raw in ["1", "9007199254740993", &wide] {
+        let wire = json!(raw);
+        assert!(zero_or_more.is_valid(&wire) && one_or_more.is_valid(&wire));
+        assert_eq!(json!(raw.parse::<Count>()?), wire);
+        assert_eq!(
+            json!(serde_json::from_value::<PositiveCount>(wire.clone())?),
+            wire
+        );
+    }
+    assert_eq!(Count::new(u64::MAX)?.as_str(), "18446744073709551615");
+    assert_eq!(
+        PositiveCount::new(i64::MAX)?.as_str(),
+        "9223372036854775807"
+    );
+    assert_eq!(json!(Count::new(0)?), "0");
+    assert!(Count::new(-1).is_err());
+    assert!(PositiveCount::new(-1).is_err());
+    assert!(PositiveCount::new(0).is_err());
+    assert!(serde_json::from_value::<PositiveCount>(json!("0")).is_err());
+    assert!(zero_or_more.is_valid(&json!("0")) && !one_or_more.is_valid(&json!("0")));
+    let absent: Option<Count> = serde_json::from_value(Value::Null)?;
+    assert_eq!(json!(absent), Value::Null);
+    for wire in [
+        json!(""),
+        json!("01"),
+        json!("-0"),
+        json!("-1"),
+        json!("+1"),
+        json!("1.0"),
+        json!(" 1"),
+        json!("１"),
+        json!(1),
+        json!(false),
+        Value::Null,
+    ] {
+        assert!(!zero_or_more.is_valid(&wire) && !one_or_more.is_valid(&wire));
+        assert!(serde_json::from_value::<Count>(wire.clone()).is_err());
+        assert!(serde_json::from_value::<PositiveCount>(wire).is_err());
     }
     Ok(())
 }
@@ -115,6 +183,46 @@ fn scalar_contracts_keep_wire_formats_and_wide_counts() {
         json!("-1")
     ));
     assert!(!accepted(dto::request::<Decimal<1, 2>>(), json!("0.00")));
+}
+
+#[test]
+fn references_only_round_trip_the_typed_key() -> Result<()> {
+    // The target deliberately implements no Serde or schema traits.
+    #[derive(Deserialize, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Links {
+        product: Ref<Product>,
+        replacement: Option<Ref<Product>>,
+        partner: UuidRef<Product>,
+    }
+    let input = dto::request::<Links>();
+    let output = dto::response::<Links>();
+    let accepts = jsonschema::draft202012::new(&input).unwrap();
+    let emits = jsonschema::draft202012::new(&output).unwrap();
+    let wire = json!({
+        "product": "9223372036854775807", "replacement": null,
+        "partner": "01234567-89ab-4cde-8fab-0123456789ab"
+    });
+    let links: Links = serde_json::from_value(wire.clone())?;
+    assert_eq!(links.product.id().get(), i64::MAX);
+    assert!(links.replacement.is_none());
+    assert_eq!(json!(links), wire);
+    assert!(accepts.is_valid(&wire) && emits.is_valid(&wire));
+
+    for invalid in [
+        json!({"id":"1"}),
+        json!("01"),
+        json!("0"),
+        json!(42),
+        json!("9223372036854775808"),
+        Value::Null,
+    ] {
+        let mut bad = wire.clone();
+        bad["product"] = invalid;
+        assert!(!accepts.is_valid(&bad) && !emits.is_valid(&bad));
+        assert!(serde_json::from_value::<Links>(bad).is_err());
+    }
+    Ok(())
 }
 
 #[test]

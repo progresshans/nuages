@@ -85,8 +85,7 @@ pub(super) async fn exercise(pool: &Pool, base: &impl Fn() -> App, root: &Path) 
         .project(root)?;
     site.migrations().make()?.unwrap();
     site.migrations().make_data("archive.price", 1)?.unwrap();
-    identifiers::record(&site)?;
-    site.migration_command("apply").await?;
+    identifiers::install(&site, pool).await?;
     site.migration_command("apply").await?;
     let catalog = read(pool).await?;
     let columns = &catalog[Pickup::TABLE].columns;

@@ -1,5 +1,7 @@
 //! Run exactly once in a fresh database supplied by ./db test.
 pub(in crate::data::migration) mod account;
+#[path = "../../../../tests/support/phase.rs"]
+mod phase;
 use super::super::{composite, upgrade_tests};
 use super::{
     super::tests::{Extended, Tag, legacy},
@@ -10,6 +12,7 @@ use crate::{
     data::{Filter, Key, Model, Query, Ref},
     db::{Database, Open, Pool},
 };
+use phase::phase;
 use sqlx::AssertSqlSafe;
 use std::env;
 use tempfile::tempdir;
@@ -215,9 +218,9 @@ async fn isolated_migrations() -> Result<()> {
     let database = isolated("DATABASE_URL")?;
     match env::var("NUAGES_TEST_MIGRATIONS").as_deref() {
         Ok("all") | Err(env::VarError::NotPresent) => {
-            install_race_interrupt_resume_and_detect_drift(database).await
+            phase(|| install_race_interrupt_resume_and_detect_drift(database)).await
         }
-        Ok(group) => focused(database, group).await,
+        Ok(group) => phase(|| focused(database, group)).await,
         Err(_) => Err(Error::Invalid("migration test group")),
     }
 }
@@ -228,7 +231,8 @@ async fn focused(database: Database, group: &str) -> Result<()> {
     use super::super::{Migrations, backfill, checks, foreign_tests, key_tests};
     let root = tempdir()?;
     let pool = database.connect(root.path(), 3, Open::Apply).await?;
-    let migrations = Migrations::new(root.path().join("migrations"));
+    let directory = root.path().join("migrations");
+    let migrations = Migrations::new(&directory);
     let base = || App::new("Migration").database(database.clone());
     match group {
         "baseline" => {
@@ -236,47 +240,47 @@ async fn focused(database: Database, group: &str) -> Result<()> {
             if reference.backfill_target(root.path())? == database.backfill_target(root.path())? {
                 return Err(Error::Invalid("expected two disposable databases"));
             }
-            super::super::baseline::tests::exercise(&pool, &base, root.path(), Some(&reference))
-                .await?
+            phase(|| {
+                super::super::baseline::tests::exercise(&pool, &base, root.path(), Some(&reference))
+            })
+            .await?
         }
-        "merge" => super::super::merge::tests::ordered::exercise(&pool, root.path()).await?,
-        "inspect" => super::super::catalog::tests::exercise(&pool, &base, root.path()).await?,
+        "merge" => {
+            phase(|| super::super::merge::tests::ordered::exercise(&pool, root.path())).await?
+        }
+        "inspect" => {
+            phase(|| super::super::catalog::tests::exercise(&pool, &base, root.path())).await?
+        }
         "squash" | "squash-legacy" => {
-            super::super::squash::tests::exercise(&pool, &base, root.path(), group == "squash")
-                .await?
+            phase(|| {
+                super::super::squash::tests::exercise(&pool, &base, root.path(), group == "squash")
+            })
+            .await?
         }
-        "targets" => super::super::target::tests::exercise(&pool, &base, root.path()).await?,
-        "modules" => {
-            super::super::module_tests::exercise(&pool, &root.path().join("migrations")).await?
+        "targets" => {
+            phase(|| super::super::target::tests::exercise(&pool, &base, root.path())).await?
         }
+        "modules" => phase(|| super::super::module_tests::exercise(&pool, &directory)).await?,
         "keys" => {
-            let indexed = key_tests::exercise(&pool, &migrations).await?;
-            let latest = key_tests::uuid::exercise(&pool, &indexed).await?;
-            key_tests::conditional::exercise(&pool, &latest).await?;
+            let indexed = phase(|| key_tests::exercise(&pool, &migrations)).await?;
+            let latest = phase(|| key_tests::uuid::exercise(&pool, &indexed)).await?;
+            phase(|| key_tests::conditional::exercise(&pool, &latest)).await?;
         }
         "foreign" => {
-            let current = foreign_tests::exercise(&pool, &migrations).await?;
-            super::super::account::tests::exercise(&pool, current).await?;
+            let current = phase(|| foreign_tests::exercise(&pool, &migrations)).await?;
+            phase(|| super::super::account::tests::exercise(&pool, current)).await?;
         }
         "checks" => {
-            checks::tests::exercise(&pool, &migrations).await?;
+            phase(|| checks::tests::exercise(&pool, &migrations)).await?;
         }
-        "backfill" => backfill::tests::exercise(&pool, &base, root.path()).await?,
-        "columns" => column_changes(&pool, &base, root.path()).await?,
-        "data" => {
-            super::super::data_step_tests::exercise(&pool, &root.path().join("migrations")).await?
-        }
-        "identity" => {
-            super::super::identity_tests::exercise(&pool, &root.path().join("migrations")).await?
-        }
+        "backfill" => phase(|| backfill::tests::exercise(&pool, &base, root.path())).await?,
+        "columns" => phase(|| column_changes(&pool, &base, root.path())).await?,
+        "data" => phase(|| super::super::data_step_tests::exercise(&pool, &directory)).await?,
+        "identity" => phase(|| super::super::identity_tests::exercise(&pool, &directory)).await?,
         // Each mode runs via ./db test on its own fresh server database.
         "rename-replay" | "rename-direct" => {
-            upgrade_tests::rename::fresh(
-                &pool,
-                &root.path().join("migrations"),
-                group == "rename-replay",
-            )
-            .await?
+            phase(|| upgrade_tests::rename::fresh(&pool, &directory, group == "rename-replay"))
+                .await?
         }
         _ => return Err(Error::Invalid("migration test group")),
     }

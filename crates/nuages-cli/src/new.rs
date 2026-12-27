@@ -78,9 +78,9 @@ nuages migrations apply
 nuages run
 ```
 
-After registering a local account, use
-`nuages manage staff <username> board.publish` to grant staff access, add the
-account to editors and grant publishing permission to the entire group.
+After registering a local account, review who belongs to the editors group.
+`nuages manage staff <username> --group editors --grant board.publish` enables
+staff status, adds the account to editors and grants publishing permission to the entire group.
 Sign in again after the change.
 
 Review and commit the generated migrations with your model changes.
@@ -103,15 +103,17 @@ The original Board template comes with [Nuages notices](licenses/nuages/NOTICE.m
 ];
 
 pub(super) const HELP: &str = "\
-Usage: nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit>]
+Usage: nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit> | --registry NAME]
 
   board     Board with publishing, staff pages and images (default)
   minimal   Personal notes with HTML pages and a JSON API
   api       Personal notes with only a JSON API, without HTML dependencies
 
-Choose a new directory. Existing paths are never replaced. Without --rev,
-the CLI uses NUAGES_SOURCE or discovers a local checkout or source bundle.
-Do not combine NUAGES_SOURCE and --rev. Generation never fetches dependencies.
+Choose a new directory. Existing paths are never replaced.
+Use exactly one source: a local checkout (NUAGES_SOURCE or automatic discovery),
+--rev for a reviewed commit or --registry NAME for the exact CLI version.
+Registry selection is opt-in. Check availability before using crates-io.
+Generation never fetches dependencies.
 
   nuages new my-board
   nuages new notes --template minimal
@@ -204,18 +206,34 @@ fn find_runtime(explicit: Option<&Path>, built: &Path, cwd: &Path) -> io::Result
 pub(super) enum Source {
     Directory(PathBuf),
     Revision(String),
+    Registry(String),
 }
 
 impl Source {
-    pub(super) fn resolve(rev: Option<&OsStr>) -> io::Result<Self> {
+    pub(super) fn resolve(selection: Option<(&OsStr, &OsStr)>) -> io::Result<Self> {
         let explicit = env::var_os("NUAGES_SOURCE").map(PathBuf::from);
-        if let Some(rev) = rev {
+        if let Some((flag, value)) = selection {
             if explicit.is_some() {
                 return Err(io::Error::other(
-                    "choose either --rev or NUAGES_SOURCE, then retry",
+                    "choose one of --rev, --registry or NUAGES_SOURCE, then retry",
                 ));
             }
-            let rev = rev.to_str().filter(|s| {
+            if flag == "--registry" {
+                // A configured Cargo registry name, never a URL, a directory
+                // or a credential. Do not try to access the registry here.
+                let name = value.to_str().filter(|s| {
+                    !s.is_empty()
+                        && !s.starts_with('-')
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                }).ok_or_else(|| io::Error::other(
+                    "pass a Cargo registry name (letters, digits, hyphens, underscores) or crates-io"
+                ))?;
+                return Ok(Self::Registry(name.to_owned()));
+            }
+            if flag != "--rev" {
+                return Err(io::Error::other("expected --rev or --registry"));
+            }
+            let rev = value.to_str().filter(|s| {
                 s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit())
             }).ok_or_else(|| io::Error::other(
                 "use the full 40-digit hexadecimal commit ID from the Nuages repository for --rev"
@@ -230,6 +248,14 @@ impl Source {
         match self {
             Self::Directory(source) => {
                 Ok(format!(r#"path = "{}""#, relative_path(project, source)?))
+            }
+            Self::Registry(name) => {
+                let version = env!("CARGO_PKG_VERSION");
+                if name == "crates-io" {
+                    Ok(format!(r#"version = "={version}""#))
+                } else {
+                    Ok(format!(r#"version = "={version}", registry = "{name}""#))
+                }
             }
             Self::Revision(commit) => Ok(format!(
                 r#"git = "{}", rev = "{commit}", version = "={}""#,
@@ -386,7 +412,7 @@ debug = "line-tables-only"
 
 pub(super) fn create(args: &[OsString]) -> io::Result<&Path> {
     let mut destination = None;
-    let mut revision = None;
+    let mut selection = None;
     let mut template = None;
     let mut args = args.iter();
     let usage = || io::Error::other(HELP);
@@ -395,8 +421,8 @@ pub(super) fn create(args: &[OsString]) -> io::Result<&Path> {
             Some("--template") if template.is_none() => {
                 template = Some(Template::parse(args.next().ok_or_else(usage)?)?);
             }
-            Some("--rev") if revision.is_none() => {
-                revision = Some(args.next().ok_or_else(usage)?.as_os_str());
+            Some("--rev" | "--registry") if selection.is_none() => {
+                selection = Some((arg.as_os_str(), args.next().ok_or_else(usage)?.as_os_str()));
             }
             Some(option) if option.starts_with('-') => return Err(usage()),
             _ if destination.is_none() => destination = Some(Path::new(arg)),
@@ -405,7 +431,7 @@ pub(super) fn create(args: &[OsString]) -> io::Result<&Path> {
     }
     let destination = destination.ok_or_else(usage)?;
     let name = package_name(destination)?;
-    let source = Source::resolve(revision)?;
+    let source = Source::resolve(selection)?;
     let template = template.unwrap_or(Template::Board);
     write_project(
         destination,

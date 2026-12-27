@@ -24,7 +24,7 @@ NUAGES_BIND=127.0.0.1:18790 "$BOARD" run
    ```sh
    BOARD="$PWD/target/debug/examples/discussion"
    cd .local/discussion
-   "$BOARD" manage staff reviewer board.publish
+   "$BOARD" manage staff reviewer --group editors --grant board.publish
    ```
 
 3. `reviewer`로 [다시 로그인](http://127.0.0.1:18790/auth/login/)하고 [글 관리](http://127.0.0.1:18790/admin/articles/)에서 글을 게시한다. 작성자는 [글 목록](http://127.0.0.1:18790/articles/)에서 글을 다시 열고 본문 아래에 댓글을 쓴다. **댓글 보기**로 해당 글의 댓글을 읽거나 [전체 댓글](http://127.0.0.1:18790/comments/)에서 본문을 검색한다.

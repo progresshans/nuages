@@ -593,7 +593,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let flag = filters
             .iter()
             .copied()
-            .find(|f| f.kind == Kind::Bool && f.name == "published")
+            .find(|f| self.presentation.is_status(f))
             .or_else(|| filters.iter().copied().find(|f| f.kind == Kind::Bool));
         layout["searchable"] = (!search.is_empty()).into();
         layout["search_name"] = json!(search.first().map(|s| self.rules.name(s.field)));

@@ -20,7 +20,7 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
   <textarea {{ attrs }} rows="4" dir="auto">
 {{ value|join('\n') if value else '' }}</textarea>
   {% elif field.widget == 'textarea' %}
-  <textarea {{ attrs }} rows="{{ field.rows or (10 if not generic and name == 'content' else 4) }}" dir="auto">
+  <textarea {{ attrs }} rows="{{ field.rows or (10 if not generic and editorial and name == editorial.body else 4) }}" dir="auto">
 {{ value if value is not none else '' }}</textarea>
   {% elif field.widget == 'checkbox' %}
   <input type="checkbox" {{ attrs }} value="1"{% if value %} checked{% endif %}>

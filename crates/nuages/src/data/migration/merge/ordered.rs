@@ -97,7 +97,17 @@ impl Migrations {
     }
 
     fn ordered(&self, source: &Path) -> Result<(String, Vec<Migration>)> {
-        let (local, incoming, common, mut preview) = self.branches(source)?;
+        let (local, incoming, common, preview) = self.branches(source)?;
+        self.ordered_files(&local, &incoming, common, preview)
+    }
+
+    pub(super) fn ordered_files(
+        &self,
+        local: &History,
+        incoming: &History,
+        common: usize,
+        mut preview: String,
+    ) -> Result<(String, Vec<Migration>)> {
         let retained = &local.entries[common..];
         let proposed = &incoming.entries[common..];
         reversible::independent_sequence(proposed)?;
@@ -109,7 +119,7 @@ impl Migrations {
             if entry.reversible {
                 reversible::combine(retained, entry, &mut union)?;
             } else {
-                additions(&local, entry, &mut union)?;
+                additions(local, entry, &mut union)?;
             }
             let operations = union.changes_from(&before)?;
             if operations.is_empty() {

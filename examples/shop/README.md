@@ -76,6 +76,8 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 | --- | --- |
 | `GET products/?page=1`, `GET products/{id}/` | 상품 코드·이름·가격·재고, 선택 분류와 태그 목록 |
 | `POST orders/` | 위의 주문 JSON을 제출하고 영수증을 받는다. |
+| 선택 `POST order-requests/` | 같은 주문을 신청하고 승인 진행 상태를 확인할 접수증을 받는다. |
+| 선택 `GET order-requests/{id}/` | 구매자가 본인 주문의 승인 여부를 확인한다. |
 | `POST orders/with-image/` | `multipart/form-data`로 같은 JSON을 문자열 필드 `data`에, 정적 JPEG 또는 PNG 한 장을 `file`에 보낸다. |
 | `GET orders/?page=1`, `GET orders/{id}/` | 본인의 주문 목록과 상세 영수증 |
 | `GET orders/{id}/image/`, `GET orders/{id}/thumb/` | 본인 주문의 화면용 이미지와 축소본 |
@@ -147,6 +149,22 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 
 [뉴욕의 2024년 3월](tests/commerce/approval/monthly_sales.rs)은 UTC로 3월 1일 05시부터 4월 1일 04시 직전까지다. 일광절약시간이 시작되므로 두 경계의 오프셋이 다르다. `in_local_month`가 두 경계를 각각 계산해 승인 시각을 마이크로초 단위로 비교한다. DB에서 주문 하나를 한 번씩 세고 통화별 최소 단위로 합산한다. 해당 월에 승인한 주문이 없으면 `items`는 빈 배열이다. `undated_orders`는 같은 조직의 전체 기간 중 승인 시각이 없는 승인 건수다. 이 주문은 어느 달의 합계에도 넣지 않으며 승인 대기 주문은 두 결과 모두에서 제외한다.
 
+## 구매자가 승인 진행 상태만 확인하기
+
+기본 Shop에는 두 경로가 없다. 기존 앱 등록을 `shop_app::with_order_requests()`로 바꾸거나 `examples/shop`에서 기존 Shop 서버 대신 `cargo run --locked --example order_requests -- run`을 실행한다. 기본 Shop과 같은 프로젝트 디렉터리와 DB를 사용한다. 별도 마이그레이션은 필요 없다.
+
+`POST /api/organizations/{org}/order-requests/`에 기존 주문과 같은 `idempotency_key`와 `lines`를 보낸다. 새 신청은 기존 주문 명령이 재고를 차감하고 승인 대기 주문을 커밋한 뒤 `202`와 접수증을 돌려준다. 이미지를 받지 않는다.
+
+```json
+{"id":"17","status_url":"/api/organizations/3/order-requests/17/"}
+```
+
+구매자는 같은 세션에서 `status_url`에 GET을 보내 `{"id":"17","approved":false}`를 확인한다. 담당자가 승인하면 `approved`가 `true`로 바뀐다. 주문 소유자와 현재 조직 소속을 매번 확인한다. 다른 구매자에게는 404를 돌려준다.
+
+같은 사용자가 진행 상태를 다시 확인할 때 응답의 `ETag`를 `If-None-Match`에 넣을 수 있다. 그대로라면 본문 없이 304를 받고, 승인 후에는 새 태그와 200을 받는다. 다른 직원이 같은 태그를 알아도 구매자의 상태를 확인할 수 없다. [조건부 조회](../../docs/WEB.md#변경되지-않은-json-응답-확인하기)
+
+같은 사용자가 같은 조직에서 같은 키로 같은 주문을 다시 보내면 200과 기존 접수증을 받는다. 200은 재전송 결과다. 실제 승인 상태는 조회 경로에서 확인한다. 같은 키에 다른 장바구니를 보내면 409다. [기존 주문 경로와 키를 공유](src/routes/checkout.rs)하므로 경로를 바꿔도 재고를 두 번 차감하지 않는다. 전체 영수증을 주는 `/orders/` 경로는 최초 201, 재전송 200을 유지한다.
+
 ## 주문 입력과 OpenAPI
 
 [주문 경로](src/routes/checkout.rs)는 `FormSet`으로 상품과 수량을 검사하고 `PlaceOrder`로 변환한다. 응답은 `dto::response::<Receipt>`로 선언한다. 일반 JSON과 첨부 요청의 `data` 부분, 브라우저에서 모두 같은 주문 규칙을 사용한다. [주문 명령](src/orders.rs)과 [지출 보고서](src/spending.rs)의 `Key<Product>`, `Vec<Key<Purchase>>`가 ID의 전송 형식을 제공한다. 주문 수량에는 `Input::positive_i64`와 응답용 `dto::PositiveI64`를 쓰고, 음수가 될 수 없는 금액은 `dto::NonNegativeInteger`로 문자열 형식을 설명한다. 양수인 순위와 건수에는 `dto::PositiveInteger`를 사용한다.
@@ -172,7 +190,7 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 [배송 예제](src/delivery.rs)는 한 조직의 모의 배송사 `demo-carrier`를 연결한다. `GET /api/organizations/{org}/orders/{id}/deliveries/`에서 구매자 본인이 알림을 읽는다. 표시는 작업자가 게시한 최신 순이다. 늦게 도착한 알림도 그대로 남으므로 현재 배송 상태를 계산하는 기능으로 사용하지 않는다.
 
 1. 기존 앱이면 서버와 작업자 모두 같은 소스로 `migrations make`, `migrations plan`, `migrations apply`를 진행한다. 배송 이벤트·구매자 알림 테이블과 DB 작업 큐를 추가한다. 수신을 끈 프로세스도 같은 모델·작업을 사용한다.
-2. 개발용 `demo` 조직에 구매·승인 역할이 없는 전용 운영 계정을 준비한다. 이 계정에는 직원 자격과 `shop.delivery` 권한이 필요하다. 다른 업무와 공유하지 않는 시험 DB에서만 `manage staff carrier shop.delivery`를 사용할 수 있다. 이 명령은 `editors` 그룹 전체에 권한을 준다. 실제 앱은 필요한 사용자만 속한 별도 그룹을 지정한다. `seed-carrier carrier`로 기존 조직에 가입시키고 출력한 조직과 운영자 ID를 확인한다. 기존 역할을 부여하거나 되살리지 않는다.
+2. 개발용 `demo` 조직에 구매·승인 역할이 없는 전용 운영 계정을 준비한다. 이 계정에는 직원 자격과 `shop.delivery` 권한이 필요하다. 다른 업무와 공유하지 않는 시험 DB에서만 `manage staff carrier --group carriers --grant shop.delivery`를 사용할 수 있다. 이 명령은 `carriers` 그룹 전체에 권한을 준다. 실제 앱은 필요한 사용자만 속한 별도 그룹을 지정한다. `seed-carrier carrier`로 기존 조직에 가입시키고 출력한 조직과 운영자 ID를 확인한다. 기존 역할을 부여하거나 되살리지 않는다.
 3. 수신 서버에만 `SHOP_CARRIER_ORG`, `SHOP_CARRIER_USER`와 개발용 32바이트 키의 64자리 16진 문자열 `SHOP_CARRIER_KEY`를 설정한다. 세 값이 모두 없으면 수신 경로를 등록하지 않으며 일부만 설정하면 시작이 실패한다. 이 값은 브라우저·저장소·터미널 출력에 남기지 않는다.
 4. `POST /hooks/carrier/`에 `Content-Type: application/json`, `X-Shop-Timestamp`(Unix 초), `X-Shop-Signature`를 보낸다. 본문은 `{"event_id":"parcel-458","order_id":"7","status":"shipped"}`처럼 작성한다. `status`는 `shipped` 또는 `delivered`다. 서명 대상은 `v1.demo-carrier.{조직 ID}.{시각}.`의 ASCII 바이트에 전송할 원문 바이트를 그대로 붙인 값이다. [RustCrypto HMAC](https://docs.rs/hmac/0.13.0/hmac/)으로 HMAC-SHA256을 검증한다. 서명은 16진수다. 이 예제의 시각 허용 오차는 300초다. 재시도할 때는 같은 이벤트 ID를 유지하고 새 시각과 원문으로 다시 서명한다.
 5. 짧은 상태 알림을 받는 앱이므로 본문은 8,192바이트, 읽기는 4초, 처리 명령은 5초로 정했다. `X-App-Carrier-Ms`에는 [미들웨어](../../docs/WEB.md#앱-미들웨어와-경로별-예산)가 측정한 응답 준비 시간을 넣는다. 204는 이벤트와 후속 작업이 DB에 있음을 뜻한다. 같은 ID에 다른 주문이나 상태를 보내면 409다.

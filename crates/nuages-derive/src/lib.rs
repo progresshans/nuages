@@ -2,6 +2,7 @@
 mod check;
 mod named;
 mod projection;
+mod shorthand;
 
 use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
@@ -24,6 +25,20 @@ pub fn derive_model(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(FromQuery, attributes(from_query))]
 pub fn derive_from_query(input: TokenStream) -> TokenStream {
     named::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Declare a named result whose scalar types come from the source model.
+///
+/// Use `projection!(Card for Product { id, name as label, price });`.
+/// Attributes such as `#[derive(serde::Serialize)]` may precede the name.
+/// For an explicitly typed relation, use the same `#[from_query(...)]`
+/// field attribute and `Option<View>` or `Vec<View>` as with `FromQuery`.
+#[proc_macro]
+pub fn projection(input: TokenStream) -> TokenStream {
+    parse_macro_input!(input as shorthand::Projection)
+        .expand()
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
@@ -576,6 +591,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut handles = Vec::new();
     let mut handle_fields = Vec::new();
     let mut handle_values = Vec::new();
+    let mut readable_types = Vec::new();
     let mut columns = Vec::new();
     let mut read = Vec::new();
     let mut readers = Vec::new();
@@ -763,6 +779,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         });
         if !private && !write_only && (schema.is_none() || exposed) {
             columns.push(column);
+            readable_types.push((ident, ty.clone(), index));
         }
         let column_doc = format!(
             "Typed column for `{model}.{ident}`. Use `{model}::{handle}` or `{model}::cols().{ident}`."
@@ -814,6 +831,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let create = format_ident!("{}Create", model);
     let patch = format_ident!("{}Patch", model);
     let handle_set = format_ident!("__Nuages{}Columns", model);
+    let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
     Ok(quote! {
         #(#checks)*
         impl #rt::Entity for #model {
@@ -852,6 +870,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         // shared set uses the existing handles, including for private fields.
         const _: () = {
             #vis struct #handle_set { #(#handle_fields),* }
+            #slots
             impl #rt::HasColumns for #model {
                 type Columns = #handle_set;
                 fn column_set() -> &'static Self::Columns {

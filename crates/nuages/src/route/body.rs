@@ -282,7 +282,8 @@ impl Contract {
         let Output::Json(JsonBody::Declared { validator, .. }) = &self.output else {
             return Ok(());
         };
-        let expected = status.as_u16() == 200 || (self.created && status.as_u16() == 201);
+        let expected =
+            status == axum::http::StatusCode::OK || self.additional_success() == Some(status);
         let value = response.json_value().ok_or(Error::Internal)?;
         if !expected || !validator.as_ref().is_some_and(|v| v.is_valid(value)) {
             return Err(Error::Internal);

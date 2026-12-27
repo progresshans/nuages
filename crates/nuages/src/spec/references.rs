@@ -18,11 +18,28 @@ pub(super) fn embed(operation: &mut Value, path: &str, method: &str) {
         "/requestBody/content/application~1json/schema",
         #[cfg(feature = "images")]
         "/requestBody/content/multipart~1form-data/schema/properties/data",
-        "/responses/200/content/application~1json/schema",
-        "/responses/201/content/application~1json/schema",
     ] {
         if let Some(schema) = operation.pointer_mut(slot) {
             relocate(schema, &format!("#/paths/{token}/{method}{slot}"));
+        }
+    }
+    // Visit the actual success contracts. Each status has its own root,
+    // even if several of them share the same Rust response type.
+    if let Some(responses) = operation
+        .get_mut("responses")
+        .and_then(Value::as_object_mut)
+    {
+        for (status, response) in responses {
+            if status.starts_with('2')
+                && let Some(schema) = response.pointer_mut("/content/application~1json/schema")
+            {
+                relocate(
+                    schema,
+                    &format!(
+                        "#/paths/{token}/{method}/responses/{status}/content/application~1json/schema"
+                    ),
+                );
+            }
         }
     }
 }

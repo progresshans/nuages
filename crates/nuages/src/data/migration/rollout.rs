@@ -40,7 +40,7 @@ pub struct Rollout {
 }
 
 impl Migration {
-    fn rollout_stage(&self) -> Result<RolloutStage> {
+    pub(super) fn rollout_stage(&self) -> Result<RolloutStage> {
         use RolloutStage::*;
         let mut phase = None;
         for change in &self.operations {

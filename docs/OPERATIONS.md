@@ -52,6 +52,15 @@ let site = App::new("Store").module("reports", |app| reports(app, false));
 
 Rust에서 선언 문제는 `app.diagnostics(root)`로 조회한다. 앱을 소비하므로 그 뒤 실제로 실행할 때는 같은 등록 함수로 다시 구성한다. 유효한 프로젝트는 `project.check_database().await?`로 DB만 별도 검사할 수 있다. 이 호출은 앱의 DB 설정을 사용하며 자체적으로 환경 변수를 읽지 않는다. [오류 합산과 위치 검사](../crates/nuages/tests/storage/routes/diagnostics.rs) · [DB 파일 보존과 명령 예제](../examples/agenda/tests/agenda.rs)
 
+### 모델에 리소스를 추가하기 전에
+
+`nuages schema access`는 앱을 조립한 뒤 모델 이름별로 가능한 접근 경로를 JSON으로 출력한다. 서버나 DB를 열지 않는다. 기능과 설정을 맞춘 두 버전에서 결과를 비교하면 기존 관리 명령과 보고서를 어디로 옮길지 판단할 수 있다. 운영자 전용이며 HTTP 응답과 OpenAPI에는 포함하지 않는다.
+
+- `direct`는 직접 저장 모델 등록 여부다. 조직 범위나 읽기 전용 트랜잭션 같은 기존 규칙은 그대로 적용한다.
+- `mounted`, `audit_required`, `staff_permissions`는 각각 모델 정책, 필수 감사, 직원 CRUD 사용 여부다. 필수 감사를 켜거나 조회 전용 리소스를 하나 붙여도 기존 직접 조회는 거절될 수 있다.
+- `reports`에는 [등록된 조회](API.md#등록한-리소스를-보고서에서-읽기)의 이름만 정렬해 표시한다. Board에서는 `board.articles`와 `board.cards`가 나온다. 페이지 내부의 하위 모델과 전용 뷰에 별도 보고서 권한이 생기지 않는다. 실제 호출에서는 주체와 조직, 현재 행과 열의 권한을 다시 검사한다.
+- `nuages check --format json`의 `nuages.model.restrict_delete`는 보호된 자식에서 자동 삭제·참조 해제가 요청된 필드를 가리킨다. 관계를 Restrict로 전환하고 별도 업무 명령에서 관련 행의 권한과 감사를 거친다. 기존 DB라면 변경 이력을 먼저 검토한다.
+
 ### DB 검사 실패 시 조치
 
 주소 형식 등 선언 오류가 있으면 `database`는 `skipped`다. 먼저 `nuages.database.url` 등 해당 오류를 해결한다. 검사를 시작한 뒤 실패하면 `database`는 `failed`, 오류 `code`는 `nuages.database.verify`다. JSON의 선택 항목 `detail`과 터미널에서 코드 옆에 표시하는 값으로 다음 조치를 고른다. 이전 버전에서 이 항목이 없거나 모르는 값이 나와도 실패로 처리한다.

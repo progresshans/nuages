@@ -40,7 +40,7 @@
 {% elif field and field.value is mapping and field.value.id %}
   <bdi>#{{ field.value.id }}</bdi>
 {% elif field and field.value is boolean %}
-  {% if field.name == 'published' and not generic %}{{ status(field.value) }}
+  {% if not generic and editorial and field.name == editorial.status %}{{ status(field.value) }}
   {% else %}<span>{{ t("yes") if field.value else t("no") }}</span>{% endif %}
 {% elif field and (field.value is string or field.value is number) and field.value != '' %}
   <bdi>{{ field.value }}</bdi>
@@ -94,19 +94,19 @@
 {% if searchable or filter_name %}
 <form class="search" role="search" method="get" action="{{ url|local_url }}">
   {% if searchable %}
-  {% set prompt = t("search_title") if not generic and search_name == 'title' else t("search") %}
+  {% set prompt = t("search_title") if editorial and search_name == editorial.heading else t("search") %}
   <label class="sr-only" for="search">{{ prompt }}</label>
   <input id="search" type="search" name="q" placeholder="{{ prompt }}" value="{{ q or '' }}">
   {% endif %}
   {% if filter_name %}
-  {% set board_status = filter_name == 'published' and not generic %}
+  {% set publication_status = editorial and filter_name == editorial.status %}
   {% set filter_column = columns|selectattr('name', 'equalto', filter_name)|first if columns else none %}
   {% set filter_label = field_label(filter_name, filter_column.label if filter_column else none) %}
   <label class="sr-only" for="status">{{ filter_label }}</label>
   <select name="{{ filter_key or filter_name }}" id="status">
-    <option value="">{{ t("all") if board_status else filter_label ~ ' · ' ~ t("all_values") }}</option>
-    <option value="false"{% if filter_value == 'false' or filter_value is false %} selected{% endif %}>{{ t("draft") if board_status else t("no") }}</option>
-    <option value="true"{% if filter_value == 'true' or filter_value is true %} selected{% endif %}>{{ t("published") if board_status else t("yes") }}</option>
+    <option value="">{{ t("all") if publication_status else filter_label ~ ' · ' ~ t("all_values") }}</option>
+    <option value="false"{% if filter_value == 'false' or filter_value is false %} selected{% endif %}>{{ t("draft") if publication_status else t("no") }}</option>
+    <option value="true"{% if filter_value == 'true' or filter_value is true %} selected{% endif %}>{{ t("published") if publication_status else t("yes") }}</option>
   </select>
   {% endif %}
   <button type="submit" aria-label="{{ t('search') }}">{{ icon("search") }}</button>

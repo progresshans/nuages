@@ -73,7 +73,7 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 ```
 
 1. [게시판](http://127.0.0.1:18787/)에서 가입하고 로그인한 뒤 초안을 쓴다. [내 글](http://127.0.0.1:18787/api/mine/)과 [공개 카드](http://127.0.0.1:18787/api/cards/)의 차이를 확인한다.
-2. 승인용 계정 `reviewer`를 따로 가입시킨다. 새 터미널에서 생성한 앱 디렉터리로 이동해 `cargo run -- manage staff reviewer board.publish`를 실행한다. 해당 계정을 직원으로 등록하고 `editors` 그룹 전체에 게시 권한을 준다.
+2. 승인용 계정 `reviewer`를 따로 가입시킨다. 새 터미널에서 생성한 앱 디렉터리로 이동해 `cargo run -- manage staff reviewer --group editors --grant board.publish`를 실행한다. 해당 계정을 직원으로 등록하고 `editors` 그룹 전체에 게시 권한을 준다.
 3. `reviewer`로 다시 로그인하고 [관리 홈](http://127.0.0.1:18787/admin/)에서 글 목록을 열고 초안을 승인한다. 글 상세에서 변경 이력을 확인한다. 로그아웃한 뒤 [게시글 API](http://127.0.0.1:18787/api/articles/)를 열면 승인된 글만 보이고 검토 메모는 보이지 않는다.
 
 게시판이 필요 없으면 `nuages new ../my-notes --template minimal`로 개인 메모 앱을, `nuages new ../notes-api --template api`로 HTML이 없는 API를 만들 수 있다. [여러 앱에서 쓰는 모듈](docs/API.md#재사용-모듈을-두-앱에-추가하기)은 별도 디렉터리에 생성한다.

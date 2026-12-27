@@ -456,7 +456,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     pub(super) fn layout(&self, ctx: &Context) -> Result<Value> {
         let mut layout = ctx.base();
-        self.present_actions(&mut layout);
+        self.present_actions(&mut layout, ctx.actor());
         layout["resource_name"] = self.name.into();
         let urls = &mut layout["urls"];
         if self.pages.is_some() {
@@ -486,7 +486,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // columns before either the legacy or the structured view is built.
         let record = item.html(self, admin.then_some(selected));
         let mut out = self.row_controls(ctx, item, admin)?;
-        if let Some(title) = self.presentation.caption(&record, admin) {
+        if let Some(title) = self.presentation.caption(&record, admin, &self.rules) {
             out["display_label"] = title;
         } else {
             // A wire string can be a key, date or document. Use only
@@ -975,7 +975,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         layout["action"] = ctx.path.clone().into();
         let mut fields = self.form_fields(actor, row.as_ref());
         if admin {
-            self.arrange_admin_fields(&mut fields, &mut layout);
+            self.arrange_admin_fields(actor, row.as_ref(), &mut fields, &mut layout);
         }
         layout["fields"] = fields.into();
         if !ctx.read_only {

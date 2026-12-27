@@ -70,16 +70,24 @@ pub fn app() -> App {
         .notify(PUBLISH);
 
     #[cfg(feature = "html")]
-    let posts = posts.pages("/articles/").article_layout().admin(
-        Admin::at("/admin/articles/")
-            .group("Board")
-            .history_with_names()
-            .column(Article::TITLE)
-            .column(Article::AUTHOR)
-            .column(Article::PUBLISHED)
-            .action(PUBLISH)
-            .bulk_action(PUBLISH),
-    );
+    let posts = posts
+        .pages("/articles/")
+        .editorial(
+            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+                .byline(Article::AUTHOR)
+                .aside(Article::REVIEW_NOTE)
+                .publication(Article::PUBLISHED, PUBLISH),
+        )
+        .admin(
+            Admin::at("/admin/articles/")
+                .group("Board")
+                .history_with_names()
+                .column(Article::TITLE)
+                .column(Article::AUTHOR)
+                .column(Article::PUBLISHED)
+                .action(PUBLISH)
+                .bulk_action(PUBLISH),
+        );
 
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
@@ -105,7 +113,7 @@ pub fn app() -> App {
 }
 ```
 
-[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
+[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. [`Editorial`](WEB.md#게시물의-표시-역할-선택하기)로 제목·본문·작성자·검토 메모와 게시 동작을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 
@@ -199,7 +207,7 @@ let drafts = total - posted;
 `Accounts::username().signup().password_confirmation()`으로 가입과 비밀번호 확인을 켠다. `username`, `password`, `password_confirm`을 같은 검증 경로에서 처리한다. 확인용 값은 저장하지 않는다. 가입이 끝나면 로그인해야 한다. 회원가입 요청에 직원 자격이나 권한을 추가하면 요청 전체를 거부한다.
 
 - HTML은 `/auth/signup/`와 `/auth/login/`의 폼을 사용한다. JSON은 먼저 `GET /api/session/`으로 쿠키와 `csrf`를 받는다. 변경 요청에는 같은 출처, 쿠키와 `X-CSRF-Token`이 필요하다. 로그인 후 세션이 교체된다.
-- 앱 디렉터리에서 `nuages manage staff reviewer board.publish`를 실행하면 기존 사용자 `reviewer`를 직원과 `editors` 그룹에 추가하고 그 그룹에 게시 권한을 부여한다. 영향을 받은 계정은 다시 로그인한다.
+- 앱 디렉터리에서 `nuages manage staff reviewer --group editors --grant board.publish`를 실행하면 기존 사용자 `reviewer`를 직원과 `editors` 그룹에 추가하고 그 그룹에 게시 권한을 부여한다. 영향을 받은 계정은 다시 로그인한다.
 - `.local_mailbox()`를 켠 개발용 앱에서 `nuages manage verify reviewer reviewer@example.test`로 해당 계정의 복구 주소를 설정한다. 재설정 링크는 `.local/mail/`에 저장한다. API 전용 구성에 별도의 확인 화면이 없으면 복구 경로를 열지 않는다.
 - 사용자 정의 계정은 정수 키와 사용자명 계약 안에서 `Accounts::username().user_model::<Member>()`로 선언할 수 있다. [사용자 정의 앱](../crates/nuages/tests/custom_app.rs)과 [계정의 현재 범위](SECURITY.md)를 참고한다.
 
@@ -620,7 +628,9 @@ pub fn preview_route() -> Route {
 
 `{"requested":"2028-02-29"}`를 제출하면 `{"day":"2028-02-29","notify":false}`를 받는다. `notify`의 기본값은 Serde가 적용한다. `deny_unknown_fields`를 선언하면 알 수 없는 키도 거부한다. 다른 모양의 응답이 필요하면 [Shop](../examples/shop/src/routes.rs)처럼 요청과 성공 응답에 다른 타입을 지정한다. 한 쪽에만 필요한 항목은 Serde의 `skip_serializing` 또는 `skip_deserializing`으로 구분한다.
 
-- `Key<M>`·`UuidKey<M>`·`UuidRef<M>`·`ObjectId`·`Revision`·`Date`·`LocalTime`·`UtcDateTime`·`Decimal<P, S>`는 [기본 스칼라 명세](../crates/nuages/src/dto.rs)를 사용한다. 키는 연결된 모델 전체를 전송하지 않는다. 날짜 형식 표시만으로 실제 달력 값까지 검증되지는 않는다.
+- `Key<M>`·`Ref<M>`·`UuidKey<M>`·`UuidRef<M>`·`ObjectId`·`Revision`·`Date`·`LocalTime`·`UtcDateTime`·`Decimal<P, S>`는 [기본 스칼라 명세](../crates/nuages/src/dto.rs)를 사용한다. 직접 선언한 DTO의 `Ref<M>`는 양의 정수 문자열, `UuidRef<M>`는 UUID 문자열로 키만 전달한다. 대상 모델을 조회하거나 권한을 부여하지 않는다. 등록한 리소스의 중첩 응답과 필드 정책은 그대로 유지한다. 날짜 형식 표시만으로 실제 달력 값까지 검증되지는 않는다.
+- 집계 결과를 문자열로 보내려면 응답 필드의 타입을 `nuages::dto::Count` 또는 `nuages::dto::PositiveCount`로 선언한다. `Count::new(updated)?`는 0 이상을, `PositiveCount::new(rank)?`는 1 이상을 검사한다. 두 타입 모두 JSON 문자열로 직렬화되고 기존 문자열 스키마를 유지한다. `"9007199254740993"`처럼 큰 정수도 자릿수가 보존된다. [Shop의 지출 보고서](../examples/shop/src/spending.rs)와 [승인 집계](../examples/shop/src/approval.rs)에서는 별도 `#[schemars(with = ...)]` 없이 이 타입을 쓴다.
+- `new`에는 `i64`·`u64` 등 `i128`로 변환할 수 있는 정수를 넣는다. 더 큰 값은 정규 십진 문자열을 `parse`하거나 역직렬화한다. 부호·공백·선행 0과 JSON 숫자는 허용하지 않는다. 누락된 집계는 `Option<Count>`로 표현하면 값 없음과 0을 구별할 수 있다. 음수도 유효한 증감량에는 기존 부호 있는 형식을 유지한다.
 - 문자열로 받는 양의 `i64`는 `#[schemars(with = "nuages::dto::PositiveI64")]`로 선언한다. [주문 수량](../examples/shop/src/orders.rs)이 여기에 해당한다. 같은 범위를 적용할 수 없는 큰 집계에는 `PositiveInteger` 또는 `NonNegativeInteger`를 쓴다. 두 표기는 각각 양수와 0 이상의 정규 십진 문자열로, 64비트 저장 한도를 추가하지 않는다.
 - 요청은 객체로 감싼다. `{"lines":[...]}` 같은 중첩 배열과 최상위 배열 응답을 사용할 수 있다. 요청 명세의 최상위 타입으로 배열만 지정하면 앱 구성 단계에서 오류가 난다.
 - `Route::post`의 입력 선언과 `ctx.input::<T>()`는 같은 타입을 선택한다. 수동 선언과 Rust 처리기 사이의 타입 일치를 컴파일러가 전부 확인할 수는 없다. [오류 경로와 응답 검사](WEB.md#p27-입력-오류와-스키마-참조) 및 [변경 안내](UPGRADING.md#p27-모델-폼과-api)를 참고한다.
@@ -709,7 +719,7 @@ for id in &ids {
 [Desk Kit의 공지 현황](../examples/desk-kit/src/lib.rs)은 관리자 페이지와 관리 명령에서 전체·게시·초안 건수를 함께 표시한다. 보고서에는 조회할 수 있는 범위가 이미 정해진 `impl ReadScope<Notice>`를 넘긴다.
 
 ```rust
-use nuages::{ReadScope, prelude::*};
+use nuages::prelude::*;
 
 async fn counts(mut notices: impl ReadScope<Notice>) -> Result<(i64, i64, i64)> {
     let (total, published) = notices.aggregate_with(|n| {
@@ -726,9 +736,35 @@ let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
 
 두 호출은 각각 현재 범위에서 한 번 집계한다. `count()`는 NULL을 세지 않으므로 두 화면 모두에 공개되고 항상 값이 있는 게시 여부 열을 골랐다. [두 앱의 공지 검사](../examples/desk-kit/tests/support/receipts.rs)는 특정 공지만 골라 집계 SQL 한 번으로 세 건수를 확인한다. 로그인·조직 확인·부모 조회는 별도의 SQL을 쓸 수 있다.
 
-- `ReadScope`를 가져오면 `Objects`와 `ResourceQuery`에 모두 `project_page_with(page, |p| (p.id, p.name))`, `aggregate_with(|p| p.on_hand.sum())`, `grouped_with(|p| (p.reorder_at, p.id.count()))`, `grouped_page_with(page, |p| (p.reorder_at, p.id.count()))`를 쓸 수 있다. 선택 함수는 열 구성을 정할 때 한 번 실행한다. 기존 열 상수와 `project_page`, `aggregate`, `grouped`, `grouped_page`도 그대로 쓴다.
+- `ReadScope`의 `get(id)`, `get_many(&ids)`, `first()`, `count()`, `exists()`는 두 입력 모두에서 같은 호출법을 쓴다. `get`은 숨겨진 키를 찾으면 `NotFound`를, `get_many`는 같은 위치에 `None`을 돌려준다. 키를 공개하지 않는 리소스에서는 두 연산을 모두 거절한다. `first`는 조회에 지정한 정렬과 필터를 유지한다.
+- `let mut subset = notices.refine(Notice::PUBLISHED.eq(false));`처럼 현재 조건을 좁혀 읽고 나면 다시 원래 범위를 사용할 수 있다. 분기를 쓰는 동안 원본을 함께 사용할 수 없다. 반복한 조회를 같은 시점으로 고정하려면 호출자가 스냅샷을 연다.
+- [Supply의 승인 대기 발주](../examples/supply/src/purchasing.rs)는 `pending_queue(orders)`에서 현재 범위에 대기 조건을 추가해 건수와 조건을 적용한 조회를 함께 반환한다. 재고 현황은 건수만 사용하고 관리자 내려받기는 같은 스냅샷에서 공급처별로 묶는다. 관리자에 표시하지 않는 열은 사용하지 않는다.
+- `ReadScope`는 `nuages::prelude::*`에 포함된다. `Objects`와 `ResourceQuery`에 모두 `project_page_with(page, |p| (p.id, p.name))`, `aggregate_with(|p| p.on_hand.sum())`, `grouped_with(|p| (p.reorder_at, p.id.count()))`, `grouped_page_with(page, |p| (p.reorder_at, p.id.count()))`를 쓸 수 있다. 선택 함수는 열 구성을 정할 때 한 번 실행한다. 기존 열 상수와 `project_page`, `aggregate`, `grouped`, `grouped_page`도 그대로 쓴다.
 - [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 `fn low_inventory<S: ReadScope<Product>>(stock: S) -> S`에서 `stock.filter(low_stock())`를 반환한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
 - 요청의 부모·관리자 열, 기존 조건, 사용자의 권한과 조직, 호출자의 연결을 유지한다. 일반 화면의 여러 독립 호출에는 공통 스냅샷이 생기지 않는다. [접근할 수 없는 열](../crates/nuages/tests/storage/reports/resource.rs)이나 [행마다 가릴 수 있는 값](../crates/nuages/tests/storage/resource_reads.rs)을 타입이 고정된 결과로 읽을 수 없다. 행별로 달라지는 출력은 `page`로 받는다.
+
+#### 보이는 열을 구조체로 읽기
+
+[Supply의 재고 CSV](../examples/supply/src/inventory.rs)처럼 고정된 필드를 원하면 로컬 열만 선택하는 `FromQuery` 구조체를 쓴다. 앱이 반환받은 구조체의 필드 이름을 바꿔도 원본 모델의 열로 접근 허용 여부를 확인한다.
+
+```rust
+#[derive(FromQuery)]
+#[from_query(Product)]
+struct StockLine {
+    id: Key<Product>,
+    #[from_query(column = name)]
+    label: String,
+    on_hand: i64,
+}
+
+async fn stock_lines(mut products: impl ReadScope<Product>, page: u32)
+    -> Result<Page<StockLine>>
+{
+    products.page_as::<StockLine>(page).await
+}
+```
+
+`scope.page_as::<StockLine>(page)`는 등록된 페이지 크기, 호출자의 조건과 정렬을 따른다. [직접 저장소 조회](MODELS.md#이름-있는-조회-결과와-관계)의 `query.page_as::<StockLine>(&mut tx, page, size)`와 같은 구조체를 사용할 수 있다. 리소스나 사용자에게 허용하지 않은 열은 거부한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
 
 ### 직접 작성한 목록에서 페이지 사용하기
 

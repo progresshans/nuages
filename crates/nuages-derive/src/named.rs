@@ -16,11 +16,11 @@ struct Through {
 }
 
 #[derive(Default)]
-struct Options {
-    column: Option<Ident>,
-    display: bool,
-    one: Option<Path>,
-    many: Option<Path>,
+pub(super) struct Options {
+    pub(super) column: Option<Ident>,
+    pub(super) display: bool,
+    pub(super) one: Option<Path>,
+    pub(super) many: Option<Path>,
     via: Option<Ident>,
     through: Option<Through>,
     query: Option<Path>,
@@ -28,7 +28,7 @@ struct Options {
 }
 
 impl Options {
-    fn parse(field: &syn::Field) -> Result<Self> {
+    pub(super) fn parse(field: &syn::Field) -> Result<Self> {
         let mut options = Self::default();
         let mut seen = BTreeSet::new();
         for attr in field

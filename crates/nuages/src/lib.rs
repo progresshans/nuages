@@ -63,13 +63,14 @@ mod web;
 
 #[cfg(feature = "sqlite")]
 pub use app::TestApp;
-pub use app::{App, Application, Check, GrantRename, Project};
+pub use app::{AccessPlan, App, Application, Check, GrantRename, Project};
 pub use client::{Client, TestResponse, TestUser};
-pub use resource::ChildWrites;
 pub use resource::{
-    Action, Admin, FieldAccess, FieldMask, FieldOptions, ListView, Objects, Permission, Policy,
-    ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
+    Action, Admin, Editorial, FieldAccess, FieldMask, FieldOptions, ListView, Objects, Permission,
+    Policy, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema,
+    WriteView,
 };
+pub use resource::{AdminFields, ChildWrites};
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
@@ -87,13 +88,13 @@ pub mod prelude {
     pub use crate::data::{
         DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
     };
-    pub use crate::data::{FromQuery, Lookup, ModelField};
+    pub use crate::data::{FromQuery, Lookup, ModelField, projection};
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,
-        LockMode, Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource,
-        ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess, User,
-        UtcDateTime,
+        LockMode, Middleware, PageLinks, Permission, Policy, QueryParam, ReadScope, RequestInfo,
+        Resource, ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess,
+        User, UtcDateTime,
     };
     pub use crate::{AppModule, Check, HeaderParam};
     #[cfg(feature = "files")]

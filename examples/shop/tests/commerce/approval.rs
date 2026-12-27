@@ -197,6 +197,21 @@ pub(super) async fn check(
     let receipts = orders::list(app.command(f.buyer).await?, f.org, 1).await?;
     let saved = receipts.items.iter().find(|order| order.has_image).unwrap();
     let path = detail(f.org, saved.id);
+    let monitor = format!("/api/organizations/{}/order-requests/{}/", f.org, saved.id);
+    let before = buyer.get(&monitor).await?.expect_status(200);
+    assert_eq!(before.json()?, json!({"id":saved.id, "approved":false}));
+    let tag = before.header("etag").unwrap();
+    let check = [("If-None-Match", tag)];
+    buyer
+        .raw("GET", &monitor, &check, &[])
+        .await?
+        .expect_status(304);
+    // The approver has an independent capability to review this order,
+    // never to read or revalidate the buyer's own progress representation.
+    client
+        .raw("GET", &monitor, &check, &[])
+        .await?
+        .expect_status(404);
     let original = client.get(&path).await?.expect_status(200).json()?;
     assert_eq!(original["total_minor"], saved.total_minor);
     let version = original["approval_version"].as_str().unwrap();
@@ -297,6 +312,12 @@ pub(super) async fn check(
     let signed_at = signed(app, f.org, saved.id, reviewer, &result).await?;
     let approved = result.json()?;
     assert_eq!(approved["approved"], true);
+    let after = buyer
+        .raw("GET", &monitor, &check, &[])
+        .await?
+        .expect_status(200);
+    assert_ne!(after.header("etag"), Some(tag));
+    assert_eq!(after.json()?, json!({"id":saved.id, "approved":true}));
     let summary = json!({"items":[{
         "currency":saved.currency,
         "buyer_id":f.buyer,

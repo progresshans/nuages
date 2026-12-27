@@ -6,8 +6,8 @@ use std::{ffi::OsString, io};
 const OVERVIEW: &str = "\
 Nuages — create and run a Rust web application
 
-  nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit>]
-  nuages new-module <directory> [--rev <40-hex-commit>]
+  nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit> | --registry NAME]
+  nuages new-module <directory> [--rev <40-hex-commit> | --registry NAME]
   nuages check                    Validate declarations or inspect deployment settings and a DB
   nuages describe                 Print OpenAPI JSON
   nuages run [--no-workers]       Serve HTTP with or without automatic workers
@@ -17,6 +17,7 @@ Nuages — create and run a Rust web application
 
   nuages migrations --help        Make, review, apply or undo migrations
   nuages schema init <model>      Print a read-only Rust schema draft
+  nuages schema access            Inspect registered model access paths
   nuages inspectdb [--json] [table ...]  Draft models from a database
   nuages preview-delete <app.Model> <id>  Count managed references without deleting
   nuages manage --help            Manage existing accounts and staff permissions
@@ -134,14 +135,18 @@ nuages manage <command> <username> [arguments]
 Each command names an existing local account by username, including when
 the app uses email for login. See nuages manage <command> --help.";
 
-const STAFF: &str = "\
+pub(super) const STAFF: &str = "\
 nuages manage staff <username>
-nuages manage staff <username> <permission>
+nuages manage staff <username> --group <group> --grant <permission>
 
-The first form enables staff status without changing groups. The second
-also adds this user to editors and grants the permission to the entire
-editors group. Affected users must sign in again. To set one person's
-model permissions, see nuages manage rights --help.";
+The first form only enables staff status. To set one person's model
+permissions, see nuages manage rights --help.
+
+The second form also adds this user to the named group and grants the
+permission to the entire group. Review the membership before running it.
+Affected users must sign in again.
+
+  nuages manage staff reviewer --group editors --grant board.publish";
 
 const RIGHTS: &str = "\
 nuages manage rights <username> <app.Model> view,add,change,delete|none
@@ -275,7 +280,7 @@ fn migrations(action: &str) -> Option<&'static str> {
             "nuages migrations branch <new-directory> [--at N]\n\nCopy the history through N and applicable squash manifests to a new directory."
         }
         "merge" => {
-            "nuages migrations merge <incoming-migrations> [--ordered] [--write]\n\nPreview combined history. Use --ordered to retain separate model and\nconstraint steps. Only --write creates the merged files."
+            "nuages migrations merge <incoming-migrations> [--ordered] [--write]\nnuages migrations merge <incoming-migrations> --ordered --json\nnuages migrations merge <incoming-migrations> --ordered --write --reviewed SHA256\n\nReview each parent, fork and proposed append without opening a DB. Use\nthe review fingerprint when writing to reject changed inputs. A conflict\nprints a JSON report and exits unsuccessfully. Rerun the preview after\na partial write or any change.\n\nPreview combined history. Use --ordered to retain separate model and\nconstraint steps. Only --write creates the merged files."
         }
         "squash" => {
             "nuages migrations squash <through> [--write]\n\nPreview or write a replacement for new installs. Keep the original files."
@@ -332,6 +337,9 @@ Validate application and module declarations without opening a database.\n\
         }
         "describe" => {
             "nuages describe\n\nPrint the application's OpenAPI document as JSON without starting a server."
+        }
+        "schema" if action == "access" => {
+            "nuages schema access\n\nList model and named report paths as JSON. No database connection, permission grant or per-user decision is made."
         }
         "schema" if matches!(action, "" | "init") => {
             "nuages schema init <model>\n\nPrint a read-only schema draft for a registered model. Review it before use."

@@ -6,7 +6,7 @@ use crate::{
         DataMigration, Entity, Historical, HistoricalValue, JsonDocument, JsonPatch, JsonPath, Key,
         Migrations, Model, UuidKey, UuidRef, catalog,
     },
-    db::{Dialect, Pool},
+    db::{self, Dialect, Pool},
 };
 
 #[derive(Model)]
@@ -93,9 +93,79 @@ pub(super) fn register(app: App) -> App {
         ))
 }
 
-pub(super) fn record(site: &Project) -> Result<()> {
+pub(super) async fn install(site: &Project, pool: &Pool) -> Result<()> {
     site.migrations().make_data("archive.files", 1)?.unwrap();
+    if pool.dialect() == Dialect::Postgres {
+        // Prepare the installed table before exercising a dual-written row.
+        site.migration_command("apply").await?;
+    }
     site.migrations().make_data("archive.payload", 1)?.unwrap();
+    if pool.dialect() == Dialect::Postgres {
+        return Box::pin(prefilled_jsonb(site.migrations(), pool)).await;
+    }
+    site.migration_command("apply").await?;
+    Ok(())
+}
+
+async fn prefilled_jsonb(files: &Migrations, pool: &Pool) -> Result<()> {
+    const ID: &str = "9be3f9d8-e585-44b8-8502-1c1957587d92";
+    const LEGACY: &str = r#"{"nested":[{"n":1e2,"p":0.12345678901234567890123456789}]}"#;
+    const EQUAL: &str = r#"{"nested":[{"p":0.123456789012345678901234567890,"n":100.00}]}"#;
+    const OTHER: &str = r#"{"nested":[{"p":0.12345678901234567890123456788,"n":100.00}]}"#;
+    let insert = |from: &'static str, to: Option<&'static str>| {
+        db::query(
+            "INSERT INTO archive_file (id,original,payload) VALUES (CAST(? AS UUID),?,CAST(? AS JSONB))",
+        )
+        .bind(ID)
+        .bind(from)
+        .bind(to.map(str::to_owned))
+    };
+    let remove = || db::query("DELETE FROM archive_file WHERE id=CAST(? AS UUID)").bind(ID);
+    let status = pool.migrate(files, "status").await?;
+    for (from, to, reason) in [
+        (LEGACY, Some(OTHER), "different value"),
+        (r#"{"nested":["\u0000"]}"#, Some(EQUAL), "storage range"),
+        (r#"{"nested":[1e1000000]}"#, None, "storage range"),
+        (
+            r#"{"n":1,"n":2}"#,
+            Some(r#"{"n":2}"#),
+            "invalid source value",
+        ),
+    ] {
+        insert(from, to).execute(pool).await?;
+        for operation in ["plan", "apply"] {
+            let Err(Error::Schema(message)) = pool.migrate(files, operation).await else {
+                panic!("expected a row conflict during {operation}");
+            };
+            assert!(
+                message.contains(ID) && message.contains(reason),
+                "{message}"
+            );
+            assert!(!message.contains("nested"));
+            assert_eq!(pool.migrate(files, "status").await?, status);
+        }
+        remove().execute(pool).await?;
+    }
+
+    // JSONB numeric equality differs from arbitrary-precision token equality.
+    // Neither a matching target nor the original source should be rewritten.
+    insert(LEGACY, Some(EQUAL)).execute(pool).await?;
+    let snapshot = || {
+        db::query_as::<(String, String)>(
+            "SELECT original, CAST(payload AS TEXT) FROM archive_file WHERE id=CAST(? AS UUID)",
+        )
+        .bind(ID)
+    };
+    let before = snapshot().fetch_one(pool).await?;
+    assert_eq!(before.0, LEGACY);
+    assert_ne!(
+        before.0.parse::<JsonDocument>()?,
+        before.1.parse::<JsonDocument>()?
+    );
+    pool.migrate(files, "plan").await?;
+    pool.migrate(files, "apply").await?;
+    assert_eq!(snapshot().fetch_one(pool).await?, before);
+    remove().execute(pool).await?;
     Ok(())
 }
 

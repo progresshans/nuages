@@ -17,6 +17,7 @@ mod foreign;
 mod identity;
 mod keys;
 mod merge;
+pub use merge::{BranchPoint, BranchStep, MergeReview};
 mod modules;
 mod preflight;
 mod removal;

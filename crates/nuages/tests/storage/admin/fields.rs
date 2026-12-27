@@ -11,12 +11,37 @@ fn sections_must_select_distinct_model_inputs() -> Result<()> {
             .fieldset("More", (Request::ACCEPTED, Request::TITLE)),
         Admin::at("/staff/").read_only().field_order(Request::TITLE),
         Admin::at("/staff/").fieldset("Notes", Request::NOTE),
+        Admin::at("/staff/").fields_when(|_, _| false, |f| f.field_order(Request::ID)),
+        Admin::at("/staff/")
+            .add_fields(|f| f.field_order(Request::TITLE))
+            .add_fields(|f| f.fieldset("Repeat", Request::TITLE)),
+        Admin::at("/staff/")
+            .read_only()
+            .change_fields(|f| f.field_order(Request::TITLE)),
     ] {
         let site = App::new("Clinic").accounts(Accounts::username()).mount(
             requests()
                 .admin(invalid)
                 .with_schema(Schema::new().field(Request::NOTE, FieldOptions::new().read_only())),
         );
+        assert!(matches!(site.project(root.path()), Err(Error::Schema(_))));
+    }
+    for (admin, options) in [
+        (
+            Admin::at("/staff/").add_fields(|f| f.field_order(Request::NOTE)),
+            FieldOptions::new().update_only(),
+        ),
+        (
+            Admin::at("/staff/").change_fields(|f| f.field_order(Request::NOTE)),
+            FieldOptions::new().create_only(),
+        ),
+    ] {
+        let resource = requests()
+            .admin(admin)
+            .with_schema(Schema::new().field(Request::NOTE, options));
+        let site = App::new("Clinic")
+            .accounts(Accounts::username())
+            .mount(resource);
         assert!(matches!(site.project(root.path()), Err(Error::Schema(_))));
     }
     Ok(())
@@ -37,7 +62,22 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
         .admin(
             Admin::at("/office/")
                 .fieldset("Internal <notes>", Request::NOTE)
-                .field_order(Request::TITLE),
+                .field_order(Request::TITLE)
+                .change_fields(|f| f.fieldset("Pending", (Request::TITLE, Request::NOTE)))
+                .fields_when(
+                    |actor, row| actor.can("clinic.priority") && row.is_some_and(|r| r.accepted),
+                    |f| {
+                        f.fieldset("Priority", Request::TITLE)
+                            .fieldset("Secret", Request::NOTE)
+                    },
+                )
+                .fields_when(
+                    |_, row| row.is_some_and(|r| r.accepted),
+                    |f| {
+                        f.fieldset("Accepted", Request::TITLE)
+                            .fieldset("Internal", Request::NOTE)
+                    },
+                ),
         );
     let app = start(root.path(), App::new("Clinic").mount(site)).await?;
     let mut editor = sign_in(&app, "editor", true).await?;
@@ -71,11 +111,21 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
         .expect_status(303);
     let change = "/office/1/change/";
     let errors = editor
-        .post_form(change, &[invalid[0], invalid[1], ("version", "1")])
+        .post_form(
+            change,
+            &[
+                invalid[0],
+                invalid[1],
+                ("accepted", "true"),
+                ("version", "1"),
+            ],
+        )
         .await?
         .expect_status(422);
     let html = errors.text()?;
-    assert!(html.contains(legend) && html.contains("href=\"#field-subject\""));
+    // Invalid submitted values cannot switch layouts or modify the record.
+    assert!(html.contains("<legend>Pending</legend>") && html.contains("href=\"#field-subject\""));
+    assert!(!html.contains("<legend>Accepted</legend>") && !html.contains(legend));
     assert!(!html.contains("original secret") && !html.contains("not for redisplay"));
     assert_eq!(app.audit("clinic.inbox", 1).await?.len(), 1);
     let saved = editor
@@ -87,6 +137,9 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
     assert!(saved.get("note").is_none());
     let page = editor.get(change).await?.expect_status(200);
     let html = page.text()?;
+    assert!(
+        html.contains("<legend>Accepted</legend>") && !html.contains("<legend>Pending</legend>")
+    );
     assert!(!html.contains("Internal") && !html.contains("name=\"note\""));
     assert!(html.contains("name=\"subject\"") && html.contains("name=\"accepted\""));
     editor
@@ -96,6 +149,22 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
         )
         .await?
         .expect_status(403);
+    let delegate = app.test_user("delegate").await?;
+    let auth = app.auth()?;
+    auth.provision_staff(delegate.id(), "priority", "clinic.edit")
+        .await?;
+    auth.set_permission("priority", "clinic.priority", true)
+        .await?;
+    let mut client = delegate.login().await?;
+    let page = client.get(change).await?.expect_status(200);
+    let html = page.text()?;
+    // Both rules match. Only the first should apply and the note stays hidden.
+    assert!(
+        html.contains("<legend>Priority</legend>") && !html.contains("<legend>Accepted</legend>")
+    );
+    assert!(!html.contains("Secret") && !html.contains("name=\"note\""));
+    assert_eq!(html.matches("name=\"subject\"").count(), 1);
+    assert!(html.contains("name=\"accepted\""));
     assert_eq!(app.audit("clinic.inbox", 1).await?.len(), 2);
     app.close().await;
     Ok(())

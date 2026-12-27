@@ -13,7 +13,37 @@ fn generic(state: &State<'_, '_>) -> bool {
 /// Only the editorial layout gives built-in meanings to article fields.
 /// Generic resources can freely name a field after an action or status.
 pub(super) fn field_label(state: &State<'_, '_>, name: &str, label: Option<&str>) -> String {
-    label_for(name, label, english(state), generic(state))
+    let generic = generic(state);
+    if !generic && let Some(roles) = state.lookup("editorial") {
+        return editorial_label(name, label, english(state), |role| {
+            roles
+                .get_attr(role)
+                .is_ok_and(|wire| wire.as_str() == Some(name))
+        });
+    }
+    label_for(name, label, english(state), generic)
+}
+
+// Translate only selected roles. A different field using an old Board name
+// has no special meaning, even on the same editorial resource.
+pub(super) fn editorial_label(
+    name: &str,
+    label: Option<&str>,
+    english: bool,
+    is_role: impl Fn(&str) -> bool,
+) -> String {
+    for (role, key) in [
+        ("heading", "title"),
+        ("body", "content"),
+        ("byline", "author"),
+        ("aside", "review_note"),
+        ("status", "status"),
+    ] {
+        if is_role(role) {
+            return label_for(key, label.filter(|v| *v != name), english, false);
+        }
+    }
+    label_for(name, label, english, true)
 }
 
 pub(super) fn label_for(name: &str, label: Option<&str>, en: bool, generic: bool) -> String {
@@ -30,7 +60,7 @@ pub(super) fn label_for(name: &str, label: Option<&str>, en: bool, generic: bool
     {
         return custom.to_owned();
     }
-    text(if name == "published" { "status" } else { name }, en).to_owned()
+    text(name, en).to_owned()
 }
 
 pub(super) fn translate(state: &State<'_, '_>, key: &str, provider: Option<&str>) -> String {
