@@ -1,25 +1,42 @@
 //! Query controls for generated lists. The admin can opt into a wider
 //! selection without changing the public list or its OpenAPI contract.
+mod criteria;
 use super::{
     Admin, Column, Context, Field, FieldAccess, Filter, Kind, Model, Order, Policy, Query, Resource,
 };
 use crate::{Error, Result, auth::Actor, data::Ordered, input};
+use criteria::{Condition, Search};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Fields = Vec<&'static Field>;
 
-#[derive(Default)]
-pub(super) struct Settings {
-    search: Fields,
+pub(super) struct Settings<M> {
+    search: Vec<Search>,
+    conditions: Vec<Condition<M>>,
     filters: Fields,
     filter_keys: BTreeMap<&'static str, &'static str>,
     sortable: Fields,
 }
 
-impl Settings {
+impl<M> Default for Settings<M> {
+    fn default() -> Self {
+        Self {
+            search: vec![],
+            conditions: vec![],
+            filters: vec![],
+            filter_keys: BTreeMap::new(),
+            sortable: vec![],
+        }
+    }
+}
+
+impl<M> Settings<M> {
     pub(super) fn is_empty(&self) -> bool {
-        self.search.is_empty() && self.filters.is_empty() && self.sortable.is_empty()
+        self.search.is_empty()
+            && self.filters.is_empty()
+            && self.sortable.is_empty()
+            && self.conditions.is_empty()
     }
 
     fn add_filter(&mut self, field: &'static Field, key: Option<&'static str>) {
@@ -34,7 +51,7 @@ impl<M, Site> Resource<M, Site> {
     /// Add a text column to `q`. Any visible match qualifies, including
     /// matches in optional text columns.
     pub fn search(mut self, text: Column<M, impl Ordered<Bound = String>>) -> Self {
-        self.listing.search.push(text.field());
+        self.listing.search.push(Search::contains(text.field()));
         self
     }
 
@@ -62,7 +79,7 @@ impl<M> Admin<M> {
     /// Search the listed text columns with one literal substring, matching
     /// any readable value. The first declaration replaces the resource default.
     pub fn search(mut self, text: Column<M, impl Ordered<Bound = String>>) -> Self {
-        self.listing.search.push(text.field());
+        self.listing.search.push(Search::contains(text.field()));
         self
     }
     /// Add an equality filter using the field's public name. The first
@@ -85,8 +102,9 @@ impl<M> Admin<M> {
     }
 }
 
-struct Controls<'a> {
-    search: &'a [&'static Field],
+struct Controls<'a, M> {
+    search: &'a [Search],
+    conditions: &'a [Condition<M>],
     filters: &'a [&'static Field],
     sortable: &'a [&'static Field],
     custom: bool,
@@ -95,7 +113,7 @@ struct Controls<'a> {
 #[derive(Default)]
 pub(super) struct Inputs<'a> {
     required: Fields,
-    search: Option<(&'a str, Fields)>,
+    search: Option<(&'a str, Vec<Search>)>,
 }
 
 struct Criteria<'a, M> {
@@ -134,15 +152,14 @@ impl Inputs<'_> {
             return true;
         };
         // SQL already matched at least one column. If a row mask removed
-        // any of them, require a match in a remaining public value. The SQL
-        // contains predicate has the same literal, case-sensitive semantics.
-        fields.iter().all(|f| access.permits(f))
-            || fields.iter().any(|f| {
-                access.permits(f)
+        // any of them, recheck the same match mode on visible values.
+        fields.iter().all(|search| access.permits(search.field))
+            || fields.iter().any(|search| {
+                access.permits(search.field)
                     && row
-                        .value(f)
+                        .value(search.field)
                         .as_str()
-                        .is_some_and(|text| text.contains(*needle))
+                        .is_some_and(|text| search.matches(text, needle))
             })
     }
 }
@@ -197,7 +214,7 @@ fn filter_value(
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
-    fn controls(&self, admin: bool) -> Controls<'_> {
+    fn controls(&self, admin: bool) -> Controls<'_, M> {
         let custom = self.admin.as_ref().filter(|_| admin).map(|a| &a.listing);
         let search = custom
             .filter(|c| !c.search.is_empty())
@@ -210,6 +227,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .map_or(&self.listing.sortable, |c| &c.sortable);
         Controls {
             search,
+            conditions: custom.map_or(&[], |settings| settings.conditions.as_slice()),
             filters,
             sortable,
             // Keep the compact search and yes/no form for existing sites.
@@ -255,6 +273,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if admin {
             keys.insert("result");
         }
+        for condition in controls.conditions {
+            let key = condition.key;
+            if key.is_empty()
+                || matches!(key, "q" | "sort")
+                || !key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                || !keys.insert(key)
+            {
+                return Err(Error::Schema(format!(
+                    "{}: invalid or ambiguous condition key {key}",
+                    self.name
+                )));
+            }
+        }
         for &field in controls.filters {
             let key = self.filter_key(field, admin);
             if key.is_empty()
@@ -279,6 +312,30 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(admin) = &self.admin {
             self.validate_list_keys(true)?;
             self.validate_controls(&admin.listing)?;
+            let selected =
+                |field: &&Field| admin.columns.is_empty() || admin.columns.contains(field);
+            for condition in &admin.listing.conditions {
+                if condition.label.trim().is_empty()
+                    || condition.fields.is_empty()
+                    || !condition
+                        .fields
+                        .iter()
+                        .all(|f| selected(f) && self.list_scalar(f))
+                {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: admin conditions need a label and selected readable local scalar fields",
+                        self.name, condition.key
+                    )));
+                }
+            }
+            for search in &admin.listing.search {
+                if search.exact && !selected(&search.field) {
+                    return Err(Error::Schema(format!(
+                        "{}.{}: exact search needs a selected admin column",
+                        self.name, search.field.name
+                    )));
+                }
+            }
         }
         self.validate_controls(&self.listing)
     }
@@ -296,11 +353,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             && (field.related.is_empty() || field.related.contains(&"id"))
     }
 
-    fn validate_controls(&self, settings: &Settings) -> Result<()> {
+    fn validate_controls(&self, settings: &Settings<M>) -> Result<()> {
         let invalid = |field: &Field, why: &str| {
             Error::Schema(format!("{}.{}: {why}", self.name, field.name))
         };
-        for fields in [&settings.search, &settings.filters, &settings.sortable] {
+        let search = settings.search.iter().map(|s| s.field).collect::<Fields>();
+        for fields in [&search, &settings.filters, &settings.sortable] {
             let mut seen = BTreeSet::new();
             for &field in fields {
                 if !seen.insert(field.name) {
@@ -311,7 +369,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
             }
         }
-        for &field in &settings.search {
+        for &field in &search {
             if field.kind != Kind::Text {
                 return Err(invalid(field, "search requires text"));
             }
@@ -399,7 +457,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx: &'a Context,
         admin: bool,
     ) -> Result<(Query<M>, Inputs<'a>)> {
-        let criteria = self.criteria(&ctx.query, admin, &M::fields(ctx.actor()))?;
+        let criteria = self.criteria(&ctx.query, admin, Some(ctx))?;
         let mut query = self.query_with_order(ctx.actor(), criteria.order.as_slice())?;
         for filter in criteria.filters {
             query = query.filter(filter);
@@ -411,7 +469,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     // scope, run a database query or grant access to the destination here.
     pub(super) fn check_list_link(&self, values: &input::Fields, admin: bool) -> Result<()> {
         input::page(values)?;
-        self.criteria(values, admin, &FieldAccess::schema())?;
+        self.criteria(values, admin, None)?;
         Ok(())
     }
 
@@ -419,9 +477,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         &self,
         values: &'a input::Fields,
         admin: bool,
-        access: &FieldAccess<M>,
+        request: Option<&Context>,
     ) -> Result<Criteria<'a, M>> {
         let controls = self.controls(admin);
+        let access = request.map_or_else(FieldAccess::schema, |ctx| M::fields(ctx.actor()));
         let mut filters = Vec::new();
         let mut inputs = Inputs::default();
         let mut order = None;
@@ -448,25 +507,35 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 "result" if admin => {}
                 "sort" if !controls.sortable.is_empty() => {}
                 "q" if !controls.search.is_empty() => {
-                    let fields: Fields = controls
+                    let fields: Vec<_> = controls
                         .search
                         .iter()
                         .copied()
-                        .filter(|f| access.permits(f))
+                        .filter(|s| s.allowed(request, &access))
                         .collect();
                     if fields.is_empty() {
                         return Err(Error::Forbidden);
                     }
                     if !raw.is_empty() {
-                        let mut predicate = Filter::contains(fields[0], raw)?;
-                        for &field in &fields[1..] {
-                            predicate = predicate.or(Filter::contains(field, raw)?);
+                        let mut predicate = fields[0].filter(raw)?;
+                        for search in &fields[1..] {
+                            predicate = predicate.or(search.filter(raw)?);
                         }
                         filters.push(predicate);
                         inputs.search = Some((raw, fields));
                     }
                 }
                 key => {
+                    if let Some(condition) = controls.conditions.iter().find(|c| c.key == key) {
+                        if !condition.allowed(request, &access) {
+                            return Err(Error::Forbidden);
+                        }
+                        if let Some(filter) = condition.selected(raw)? {
+                            inputs.required.extend(condition.fields.iter().copied());
+                            filters.push(filter);
+                        }
+                        continue;
+                    }
                     let blank = key.strip_suffix(":blank");
                     let name = blank.unwrap_or(key);
                     let field = controls
@@ -507,7 +576,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .filter(|field| access.permits(field))
                 .collect()
         };
-        let search = visible(controls.search);
+        let search = controls
+            .search
+            .iter()
+            .filter(|s| s.allowed(Some(ctx), &access))
+            .collect::<Vec<_>>();
         let filters = visible(controls.filters);
         let sortable = visible(controls.sortable);
         let flag = filters
@@ -516,7 +589,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .find(|f| f.kind == Kind::Bool && f.name == "published")
             .or_else(|| filters.iter().copied().find(|f| f.kind == Kind::Bool));
         layout["searchable"] = (!search.is_empty()).into();
-        layout["search_name"] = json!(search.first().map(|f| self.rules.name(f)));
+        layout["search_name"] = json!(search.first().map(|s| self.rules.name(s.field)));
         layout["filter_name"] = json!(flag.map(|f| self.rules.name(f)));
         layout["q"] = ctx.query.get("q").cloned().unwrap_or_default();
         if let Some(flag) = flag {
@@ -530,7 +603,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
 
         let descriptor = |field: &&Field| json!({"name":self.rules.name(field), "label":self.rules.label(field)});
-        let filters = filters
+        let mut filters = filters
             .iter()
             .map(|field| {
                 let name = self.filter_key(field, admin);
@@ -557,6 +630,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 description
             })
             .collect::<Vec<_>>();
+        filters.extend(controls.conditions.iter().filter(|c| c.allowed(Some(ctx), &access)).map(|c| {
+            json!({"name":c.key, "key":c.key, "label":c.label, "kind":"condition", "value":ctx.query.get(c.key)})
+        }));
         let sort = ctx.query.get("sort").and_then(Value::as_str).unwrap_or("");
         if let Some(columns) = layout["columns"].as_array_mut() {
             for column in columns {
@@ -590,7 +666,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .any(|(key, value)| key != "page" && (!admin || key != "result") && value != "");
         layout["listing"] = json!({
             "action":ctx.path,
-            "search":search.iter().map(descriptor).collect::<Vec<_>>(),
+            "search":search.iter().map(|s| {
+                let mut field = descriptor(&s.field);
+                if s.exact { field["exact"] = true.into(); }
+                field
+            }).collect::<Vec<_>>(),
             "filters":filters,
             "sortable":sortable.iter().map(descriptor).collect::<Vec<_>>(),
             "sort":sort, "active":active,

@@ -643,6 +643,25 @@ view.template("recent.html", serde_json::json!({
 
 직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 `schema!(Program for Event, fields(id, title, room, seats), read_only)`와 `narrow`로 승인된 항목의 네 필드만 제공한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
 
+### 행사와 발표 신청 함께 저장하기
+
+`Resource::children`이 선택된 경우에만 요청에 자식 배열을 추가할 수 있다. [Agenda](../examples/agenda/README.md)의 `PATCH /api/events/{id}/`에서 기존 신청 한 건을 변경하고 한 건을 취소한 뒤 새 신청을 넣는 예다.
+
+```json
+{
+  "version": 3,
+  "talks": [
+    {"id": "11", "version": 1, "speaker": "Kim"},
+    {"id": "15", "version": 2, "delete": true},
+    {"title": "Rust for web teams", "speaker": "Lee"}
+  ]
+}
+```
+
+`talks`는 이 요청에서 `Presentation` 신청을 뜻한다. 별도의 유료 발표와 입장 처리 경로에는 영향을 주지 않는다. 실제 키와 버전은 조회한 값으로 바꾼다. 다른 모델은 선언한 버전 필드명을 쓴다. 생성 요청에는 새 자식만 전달한다. 수정에서 기존 행의 생략이나 빈 배열로는 삭제되지 않는다. 삭제 항목은 키와 버전, `delete: true`로 한정한다. 부모나 조직을 지정하거나 다른 부모의 항목을 재사용할 수 없다. 응답은 부모 표현을 유지하며 필요한 자식은 허용된 목록에서 다시 읽는다.
+
+유효하지 않은 두 번째 연사의 오류 경로는 `["talks", "1", "speaker"]`다. 정상적인 나머지 행도 함께 취소된다. 변경할 수 있는 필드와 동작은 현재 사용자와 데이터에 따라 다시 판단한다. [버전 충돌과 감사 검사](../examples/agenda/tests/types/event_submissions.rs) · [관리자와 일반 폼](WEB.md#일반-폼과-api의-자식-저장) · [저장하지 않는 반복 입력](MODELS.md#여러-행을-받는-formset)
+
 ### 저장 모델이 필요 없는 폼
 
 [독립 폼](MODELS.md#모델-없는-입력-폼)은 `FormView`에 페이지와 JSON 주소를 붙여 한 핸들러로 처리한다. 새 테이블을 만들 필요가 없다. `Form::schema()`를 통해 JSON 요청 명세를 만들고, 반환할 필드는 핸들러가 출력 명세와 함께 명시한다. HTML을 사용하지 않는 앱은 `.api(...)`만 지정하거나 `App::api_only()`로 모든 페이지를 닫을 수 있다.
@@ -766,7 +785,7 @@ pub struct Product {
 }
 ```
 
-[라우팅](../examples/shop/src/routes.rs)에서 `Route::post`로 JSON을 받고, `.with_image()`를 붙인 경로는 multipart 안의 `data`와 `file`을 받는다. `ctx.input::<PlaceOrder>()`는 같은 타입을 읽는다. DB에 연결하기 전 경로와 입출력 타입에서 OpenAPI를 만든다. Shop과 Agenda는 [`nuages/dto`](#전송-구조체에서-요청과-응답-만들기)를 선택하고 공통 생성기를 사용한다.
+[주문 폼과 라우팅](../examples/shop/src/routes/checkout.rs)에서 `Route::post`로 JSON을 받고, `.with_image()`를 붙인 경로는 multipart 안의 `data`와 `file`을 받는다. `ctx.input::<PlaceOrder>()`는 같은 타입을 읽는다. DB에 연결하기 전 경로와 입출력 타입에서 OpenAPI를 만든다. Shop과 Agenda는 [`nuages/dto`](#전송-구조체에서-요청과-응답-만들기)를 선택하고 공통 생성기를 사용한다.
 
 ### 조회와 주문의 권한 경계
 

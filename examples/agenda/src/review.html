@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% set section = "admin" %}
+{% set en = lang == "en" %}
+{% set title = "Presentation review" if en else heading %}
+{% set labels = {"title": "Presentation", "event": "Event", "speaker": "Speaker", "status": "Review status", "승인": "Approve", "반려": "Reject"} %}
+{% set states = {"pending": "Pending", "approved": "Approved", "rejected": "Rejected"} if en else {"pending": "심사 대기", "approved": "승인됨", "rejected": "반려됨"} %}
+{% block title %}{{ title }}{% endblock %}
+{% block main %}
+<header class="page-head">
+  <h1>{{ title }}</h1>
+  {% if urls.pickers.event %}
+  <a class="button" href="{{ urls.pickers.event|local_url }}">{{ ui.icon("pen") }}{{ "Choose an event and add a submission" if en else "행사를 골라 신청 추가" }}</a>
+  {% endif %}
+</header>
+<nav class="tools actions" aria-label="{{ "Review status" if en else "심사 상태" }}">
+  {% for code in ["pending", "approved", "rejected"] %}
+  <a href="{{ (urls.listing ~ '?status=' ~ code)|local_url }}">{{ states[code] }}</a>
+  {% endfor %}
+  {% if bulk_options %}
+  <a class="button secondary small" href="{{ urls.admin|local_url }}">{{ "Bulk review" if en else "일괄 심사" }}</a>
+  {% endif %}
+</nav>
+{% set filtered = listing.active %}
+{% include "admin_filters.html" %}
+{% if records %}
+<table class="records custom">
+  <caption class="sr-only">{{ title }}</caption>
+  <thead>
+    <tr>
+      {% for column in columns %}
+      <th scope="col">{{ field_label(column.name, labels[column.name] if en else column.label) }}</th>
+      {% endfor %}
+      <th scope="col" class="end"><span class="sr-only">{{ t("actions") }}</span></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in records %}
+    <tr>
+      {% for column in columns %}
+      {% set value = row.record[column.name] %}
+      {% if loop.first %}<th class="record" scope="row">{% else %}<td class="cell">{% endif %}
+        <span class="column-label" aria-hidden="true">{{ field_label(column.name, labels[column.name] if en else column.label) }}</span>
+        {% if column.name == "title" %}
+        <a href="{{ row.links.detail|local_url }}"><bdi>{{ value }}</bdi></a>
+        {% elif column.name == "status" and value %}
+        <span class="status{% if value == 'approved' %} live{% elif value == 'pending' %} draft{% endif %}">{{ states[value] or value }}</span>
+        {% else %}
+        <bdi>{{ value or "—" }}</bdi>
+        {% endif %}
+      {% if loop.first %}</th>{% else %}</td>{% endif %}
+      {% endfor %}
+      <td class="end">
+        <div class="actions">
+          {% if row.links.history %}<a href="{{ row.links.history|local_url }}">{{ t("history") }}<span class="sr-only"> #{{ row.key }}</span></a>{% endif %}
+          {% if row.links.edit %}<a href="{{ row.links.edit|local_url }}">{{ t("edit") }}<span class="sr-only"> #{{ row.key }}</span></a>{% endif %}
+          {% for action in row.actions %}
+          {% set label = labels[action.label] if en and labels[action.label] else action.label %}
+          {{ ui.record_actions(row.key, row.revision, [{"url": action.url, "label": label}]) }}
+          {% endfor %}
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">{{ t("no_results") if filtered or prev_url else t("empty_title") }}</p>
+{% endif %}
+{{ ui.pager() }}
+{% endblock %}
