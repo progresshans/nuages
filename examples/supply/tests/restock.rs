@@ -448,19 +448,14 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     assert_eq!(staff.get(EXPORT).await?.json()?["items"][0]["sku"], "+SALE");
 
     // A stock reader can inspect the current counts, never the order queue.
-    let clerk = app.test_user("stock_reader").await?;
-    app.auth()?.set_staff(clerk.id(), true).await?;
-    app.auth()?
-        .set_permission("stock", "supply.Product.view", true)
-        .await?;
-    app.auth()?
-        .set_membership(clerk.id(), "stock", true)
-        .await?;
-    app.auth()?
-        .set_model_permissions::<desk_kit::Notice>(
-            clerk.id(),
+    let clerk = app
+        .test_staff::<desk_kit::Notice>(
+            "stock_reader",
             &[nuages::Permission::View, nuages::Permission::Add],
         )
+        .await?;
+    app.auth()?
+        .provision_staff(clerk.id(), "stock", "supply.Product.view")
         .await?;
     let mut clerk = clerk.login().await?;
     let page = clerk.get("/staff/").await?.expect_status(200);

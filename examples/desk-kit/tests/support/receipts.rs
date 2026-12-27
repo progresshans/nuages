@@ -1,7 +1,10 @@
 //! Use the exact host installation, its existing staff member and an account
 //! that can use the host but has no notice access. Both hosts start with draft 1.
 use desk_kit::{ACKNOWLEDGMENTS, NOTICES, Notice};
-use nuages::{Application, Client, Permission, Result};
+use nuages::{
+    Application, Client, Permission, Result, User,
+    data::{Key, assert_queries},
+};
 use serde_json::json;
 
 pub async fn exercise(
@@ -31,11 +34,19 @@ pub async fn exercise(
         .await?
         .expect_status(422);
 
-    let viewer = app.test_user("notice_reader").await?;
-    let auth = app.auth()?;
-    auth.set_staff(viewer.id(), true).await?;
-    auth.set_model_permissions::<Notice>(viewer.id(), &[Permission::View])
+    let viewer = app
+        .test_staff::<Notice>("notice_reader", &[Permission::View])
         .await?;
+    let auth = app.auth()?;
+    // Count only the policy-filtered query. Login, authorization, opening
+    // the snapshot and completing it can each perform independent work.
+    let mut report = app.snapshot_for(Key::<User>::new(viewer.id())?).await?;
+    // Hosts may already have other publications. Look up exactly this one.
+    let mut notices = report
+        .resource::<Notice>(NOTICES)?
+        .filter(Notice::PUBLISHED & Notice::ID.eq(id.parse()?));
+    assert_eq!(assert_queries(1, notices.count()).await?, 1);
+    report.commit().await?;
     let mut reader = viewer.login().await?;
     let saved = reader
         .post_json(&path, first())
@@ -72,6 +83,8 @@ pub async fn exercise(
         .patch_json(&detail, json!({"body":"Changed","version":1}))
         .await?
         .expect_status(403);
+    assert_eq!(publisher.get(&detail).await?.json()?, published);
+    assert_eq!(app.audit(NOTICES, id.parse().unwrap()).await?.len(), 1);
 
     auth.set_model_permissions::<Notice>(viewer.id(), &[Permission::View, Permission::Change])
         .await?;

@@ -82,6 +82,34 @@ pub async fn measure_queries<F: Future>(work: F) -> (F::Output, QueryStats) {
     (output, stats)
 }
 
+/// Assert an exact number of statement attempts in a focused test and
+/// return the original future's output, including errors. The same dispatch
+/// boundary and nesting rules as [measure_queries] apply. No Debug bound is
+/// required on the result. A mismatch reports only counts and the call site.
+///
+/// ```no_run
+/// # use nuages::{data::assert_queries, prelude::*};
+/// # async fn example<M: Model>(tx: &mut Transaction, items: &Query<M>) -> Result<()> {
+/// let count = assert_queries(1, tx.count(items)).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[track_caller]
+pub fn assert_queries<F: Future>(expected: u64, work: F) -> impl Future<Output = F::Output> {
+    let caller = std::panic::Location::caller();
+    async move {
+        let (output, stats) = measure_queries(work).await;
+        let file = caller.file().rsplit(['/', '\\']).next().unwrap_or("source");
+        assert_eq!(
+            stats.statements,
+            expected,
+            "unexpected SQL statement count at {file}:{} ({stats:?})",
+            caller.line()
+        );
+        output
+    }
+}
+
 // Capture the scope at dispatch. A long stream must not look up task-local
 // state for every row. Unmeasured statements allocate no counter or guard.
 pub(crate) struct StatementStats(Option<Arc<Counters>>);

@@ -1033,6 +1033,45 @@ let response = client.get("/admin/articles/").await?.expect_status(200);
 
 `test_user`는 실제 사용자 이름 계정을 만들며 기존 사용자를 덮어쓰거나 권한을 자동으로 부여하지 않는다. `id()`는 테스트 설정용 로컬 번호, `public_id()`는 앱의 정수 또는 UUID 키다. `login()`은 매번 새 클라이언트에서 일반 세션과 CSRF를 거쳐 로그인한다. 비밀번호를 반환하거나 인증 검사를 건너뛰지 않는다. 이메일 로그인과 다중 인증, 정확한 거부 사유를 확인할 때는 전용 절차와 `app.client()`를 사용한다. [Agenda의 사용자 흐름](../examples/agenda/tests/agenda.rs)
 
+### 직원별 권한과 거절된 변경 확인
+
+이미 시작한 격리 앱에서 `test_staff::<M>(username, grants)`는 새 계정, 직원 자격, 한 모델의 직접 권한과 관련 감사 기록을 함께 저장한다. 앱에 등록한 기본 `Policy`의 `STAFF_PERMISSIONS`가 활성화된 모델에 사용한다. 비어 있지 않은 권한 목록은 `Permission::View`를 포함해야 한다. 빈 목록은 직원 자격만 부여한다.
+
+예를 들어 [Supply](../examples/supply/tests/restock.rs)와 [Board](../examples/board/tests/flows/discussion.rs)가 설치한 공지 모듈에서 등록 담당자와 조회 담당자는 별도 브라우저로 로그인한다. 조회 담당자에게 수정을 거부한 뒤 작성자 화면과 감사 기록을 다시 읽는다.
+
+```rust
+use desk_kit::{NOTICES, Notice};
+use nuages::{data::assert_queries, prelude::*};
+use serde_json::json;
+
+let writer = app.test_staff::<Notice>("writer", &[Permission::View, Permission::Add]).await?;
+let reader = app.test_staff::<Notice>("reader", &[Permission::View]).await?;
+let mut desk = writer.login().await?;
+let mut viewer = reader.login().await?;
+let saved = desk.post_json("/api/notices/", json!({
+    "title":"Open", "body":"Today", "published":true,
+})).await?.expect_status(201).json()?;
+let id: Key<Notice> = saved["id"].as_str().unwrap().parse()?;
+let url = format!("/api/notices/{id}/");
+viewer.patch_json(&url, json!({"version":1, "body":"Changed"}))
+    .await?.expect_status(403);
+assert_eq!(desk.get(&url).await?.json()?, saved);
+assert_eq!(app.audit(NOTICES, id.get()).await?.len(), 1);
+
+// 기본 정수 계정 키를 쓰는 이 앱의 조회 스냅샷을 먼저 연다.
+let mut report = app.snapshot_for(Key::<User>::new(reader.id())?).await?;
+let mut notices = report.resource::<Notice>(NOTICES)?
+    .filter(Notice::PUBLISHED & Notice::ID.eq(id));
+assert_eq!(assert_queries(1, notices.count()).await?, 1);
+report.commit().await?;
+```
+
+기존 이름으로 생성하면 실패하고 기존 사용자의 직원 여부를 바꾸지 않는다. 권한 저장 중 오류로 롤백하면 새 계정과 부분 권한을 남기지 않는다. 다른 모델의 직접 권한은 `Auth::set_model_permissions`로 설정하고 조직 소속과 앱별 그룹은 직접 준비한다. 앱이 직원 자격 자체에 부여한 권한도 그대로 적용된다. 이미 만든 프로젝트와 DB 설정을 그대로 사용하므로 실서비스나 개발 데이터가 든 DB에는 이 설정을 실행하지 않는다. [실패와 복구 검사](../crates/nuages/tests/storage/admin/staff.rs)
+
+`assert_queries(n, work).await`는 [`measure_queries`](../crates/nuages/src/data/measurement.rs)와 같은 범위에서 프레임워크가 실행을 요청한 SQL 문장 수를 검사한다. 실패한 문장과 재시도도 센다. 횟수가 맞으면 원래 반환값 또는 오류를 그대로 전달하고, 다르면 호출자의 파일명과 줄 번호, 숫자 통계를 포함한 단언 오류를 낸다. SQL 본문·인자·반환 행을 수집하지 않는다.
+
+전체 HTTP 요청에는 인증이나 세션 갱신이 추가될 수 있다. 위와 같이 조건이 분명한 조회만 감싸고, 전달 행 수가 필요하면 `measure_queries`를 쓴다. 따로 시작한 작업과 드라이버의 트랜잭션 제어는 집계 범위 밖이다. [두 앱이 함께 쓰는 공지 테스트](../examples/desk-kit/tests/support/receipts.rs) · [실패한 쓰기와 중첩 집계](../crates/nuages/tests/storage/resource_reads/measurement.rs)
+
 ## 10. 확장 순서
 
 | 필요한 작업 | 시작할 API | 확장할 때 |

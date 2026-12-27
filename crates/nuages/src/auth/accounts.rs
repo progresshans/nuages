@@ -284,6 +284,22 @@ impl Auth {
         action: &'static str,
         profile: Option<super::profile::Submission<'_>>,
     ) -> Result<Actor> {
+        let (tx, actor) = self
+            .stage_user(username, password, confirmation, action)
+            .await?;
+        super::profile::finish(tx, &actor, profile).await?;
+        Ok(actor)
+    }
+
+    // Hash before taking a lease. The caller completes the profile or
+    // fixture grants in this transaction, never by reopening an account.
+    async fn stage_user(
+        &self,
+        username: &str,
+        password: &str,
+        confirmation: Option<&str>,
+        action: &'static str,
+    ) -> Result<(db::Tx, Actor)> {
         let username = (self.config.identifier)(username);
         if !valid_name(&username) || (self.config.email_login() && username.contains('@')) {
             return Err(Error::field("username", "invalid_username"));
@@ -292,8 +308,7 @@ impl Auth {
         let hash = self.passwords.hash(password).await?;
         let mut tx = self.pool.begin_write().await?;
         let actor = self.insert_user(&mut tx, username, hash, action).await?;
-        super::profile::finish(tx, &actor, profile).await?;
-        Ok(actor)
+        Ok((tx, actor))
     }
 
     pub(super) async fn insert_user(
