@@ -2,6 +2,21 @@
 
 [현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P30 재검토](#p30-이후-django와-공개-api-재검토)와 [P18 비교](#p18-소비-앱과-django-비교)는 각 시점의 앱 개발 과정을 다룬다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
 
+## P50 이후 앱 코드와 운영 비용
+
+[소스 e698d060](https://github.com/progresshans/nuages/tree/e698d0607e82acf3fdf20bbc95579cdc251218c8)과 [P50 독립 앱](RELEASE.md#p50-독립-앱과-배포-판단)을 [Django 6.1](https://docs.djangoproject.com/en/6.1/releases/6.1/) 및 별도 [DRF](https://www.django-rest-framework.org/)와 비교했다. 아래는 당시 상태이며 이후 결과와 구분한다.
+
+| 개발자가 한 일 | 확인한 마찰과 채택 기준 |
+| --- | --- |
+| ORM으로 카탈로그 작성 | Django의 [QuerySet](https://docs.djangoproject.com/en/6.1/ref/models/querysets/)과 [공통 조회](https://docs.djangoproject.com/en/6.1/topics/db/managers/)는 짧고 조합하기 쉽다. 6.1에는 FETCH_PEERS와 FETCH_RAISE도 있다. Nuages는 명시적 관계와 컴파일 단계 검사를 유지하고 구조체의 타입 반복과 접근 경로에 따른 메서드 차이를 줄인다. |
+| 화면과 동일한 보고서 | [DRF의 목록 권한](https://www.django-rest-framework.org/api-guide/permissions/#limitations-of-object-level-permissions)은 조회 조건을 별도로 구성해야 한다. Nuages는 Desk Kit의 두 경로가 같은 권한과 SQL 집계를 사용한다. 행별 제한을 안전하게 SQL에서 판단할 수 없는 깊은 페이지의 비용은 계속 남는다. |
+| 서버 DB를 외부 서비스와 공유 | P50은 네이티브 열을 명시적으로 읽지만 관리 테이블은 일부 값을 정수와 텍스트로 저장한다. [Django PostgreSQL](https://github.com/django/django/blob/6.1.4/django/db/backends/postgresql/base.py)과 [MySQL](https://github.com/django/django/blob/6.1.4/django/db/backends/mysql/base.py)처럼 일반 SQL과 BI에서 다루기 쉬운 물리 타입을 선택할 수 있어야 한다. JSON 원문·숫자와 구조화 인덱스의 차이도 보존한다. |
+| 서로 다른 변경을 배포 | Django의 [이력 의존성](https://docs.djangoproject.com/en/6.1/topics/migrations/#dependencies)과 [상태 변경](https://docs.djangoproject.com/en/6.1/ref/migration-operations/)은 유연하다. 기존 순번과 지문을 보존하면서 충돌 이유와 실제 전환 순서를 보여 준다. 지원하는 단순 확장과 보편적인 무중단 보장을 구별한다. |
+| API와 관리자 확장 | P50 예제의 `src`에서 이전 `schema::<…>`가 7곳, `read_as::<…>`가 1곳이었다. Shop과 Agenda는 Page와 같은 응답을 따로 만들었다. Orchard의 방문 일정은 기존 24개 응답을 보존하면서 집계 결과와 정수 표시를 직접 변환했다. [ModelForm](https://docs.djangoproject.com/en/6.1/topics/forms/modelforms/)과 [ModelSerializer](https://www.django-rest-framework.org/api-guide/serializers/#modelserializer)의 필드 재사용을 참고한다. |
+| 운영과 테스트 | Nuages의 작업자·전달 대조와 필수 감사는 장점이다. [Django Tasks](https://docs.djangoproject.com/en/6.1/topics/tasks/)는 실행 인프라를 별도로 정한다. 반대로 [관리자의 동적 구성](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/), 일반 세션, 사용자 템플릿 필터, 번역 추출, 큰 파일의 분할 처리와 [테스트 DB 재사용](https://docs.djangoproject.com/en/6.1/topics/testing/overview/#the-test-database)은 Django가 편리하다. 계정·제공자·장기 부하와 다중 서버는 실제 지원 약속에 맞춰 검증한다. |
+
+[로컬 빌드 비교](LOCAL_DEVELOPMENT.md#p43-로컬-빌드-비교)는 동일 테스트 28개의 중복 제거 효과다. 별도 개발 중 약 75분간 장치 전체 쓰기는 124.265 GB였다. 다른 앱, VM과 운영체제 작업도 겹쳤다. 파일 크기·논리 쓰기·메타데이터·스왑아웃을 장치 카운터와 합산하거나 특정 앱의 물리 기록량으로 환산하지 않는다. [Apple의 측정 구분](https://developer.apple.com/documentation/xcode/reducing-disk-writes)에 따라 같은 시나리오로 실행 위치 변경을 따로 측정한다. 프로젝트와 무관한 프로세스 기록을 공개하지 않는다.
+
 ## P42 이후 실제 앱과 Django 비교
 
 [소스 892c9547](https://github.com/progresshans/nuages/commit/892c9547b1632dff7db654140c49a529dafab347)의 제품 코드와 예제는 [P42 통합 후보](RELEASE.md#p42-첫-배포-후보-검증)와 같다. [Django 6.1.4](https://docs.djangoproject.com/en/6.1/releases/6.1/)와 별도 패키지 [DRF 3.18.3](https://www.django-rest-framework.org/community/release-notes/)의 역할을 구분했다. 기존 [Fielddesk 측정](reference/p34-fielddesk.csv)은 P34 결과이며 후보 간 속도 순위를 뜻하지 않는다.
