@@ -28,7 +28,7 @@ nuages run
 
 두 메모 앱은 SQLite로 시작한다. 별도 프런트엔드 빌드가 필요 없다. `src/lib.rs`에 `notes.Note` 모델과 소유자 정책, 경로 등록이 있다. 로그인한 사용자는 제목과 내용을 작성하며 소유자는 세션에서 정해진다. 기존 메모를 변경할 때는 서버가 반환한 `version`을 함께 보낸다. 생성된 `README.md`에 화면 또는 API 사용 예시가 있다.
 
-`nuages new --help`로 앱을 만들기 전에 선택지를 확인한다. 모든 템플릿에서 [로컬 소스 또는 Git 리비전](#nuages-소스-선택)을 선택할 수 있다. 예를 들어 `nuages new notes-api --template api --rev <전체-커밋-ID>`는 해당 커밋을 고정한다.
+`nuages new --help`로 앱을 만들기 전에 선택지를 확인한다. 모든 템플릿에서 [로컬 소스·Git 리비전·레지스트리](#nuages-소스-선택)을 선택할 수 있다. 예를 들어 `nuages new notes-api --template api --rev <전체-커밋-ID>`는 해당 커밋을 고정한다.
 
 `nuages check`는 앱 선언, `nuages migrations check`는 저장 선언과 이력 파일의 일치를 확인한다. `nuages migrations make --dry-run`은 파일을 쓰거나 DB를 열지 않고 다음 변경 목록을 JSON으로 보여 준다. 변경이 없으면 `null`이다. 실제 DB에 적용할 변경은 `nuages migrations plan`으로 검토한다. [개인 서재 실습](../../examples/books/README.md#6-기존-책을-유지하며-출판사-추가하기)에서 저장한 책을 유지하며 선택 열을 추가해 볼 수 있다.
 
@@ -90,6 +90,8 @@ nuages app viewer reviewer
 `viewer`는 [Agenda](https://github.com/progresshans/nuages/tree/main/examples/agenda)에서 등록한 명령이다. 실행할 때는 실제 계정과 대상 DB를 먼저 확인한다. 앱 바이너리로 같은 명령을 호출하려면 `cargo run --locked -- app viewer reviewer`를 쓴다. 명령 인자는 프로세스 목록에 나타날 수 있으므로 비밀번호나 토큰을 넘기지 않는다. [모듈과 명령 등록](https://github.com/progresshans/nuages/blob/main/docs/API.md#모듈과-관리-명령)
 
 ## Nuages 소스 선택
+
+**명시한 레지스트리** · `nuages new notes --template api --registry staging`과 `nuages new-module notes-log --registry staging`은 Cargo에 설정한 동일한 레지스트리에서 CLI와 정확히 같은 버전의 Nuages를 사용한다. `--registry crates-io`는 기본 레지스트리 의존성을 기록한다. 개발판은 crates.io에 발행하지 않았다. 실제 이름과 버전의 제공 여부를 먼저 확인한다. 이름에 URL·토큰을 넣지 않는다. 생성은 네트워크를 사용하지 않으며 의존성을 해결하는 순간에 Cargo가 해당 소스를 확인한다. `--rev`나 `NUAGES_SOURCE`와 함께 쓰지 않는다. 기본 소스 탐색 실패 시 외부 패키지로 조용히 전환하지 않는다.
 
 **Git 커밋으로 고정** · `nuages new my-board --rev <전체-커밋-ID>`는 로컬 소스 디렉터리 없이 앱을 만든다. [Nuages](https://github.com/progresshans/nuages)의 검토한 커밋 ID 40자리를 지정한다. 브랜치명이나 축약 ID는 받지 않는다. `NUAGES_SOURCE`와 함께 지정할 수 없다. 생성 시 네트워크를 사용하지 않고 이후 Cargo가 런타임과 매크로를 해당 커밋에서 가져온다. CLI와 런타임 버전이 다르면 의존성 해석이 실패한다. 같은 개발 버전 안에서도 공개 API가 달라질 수 있으므로 CLI와 같은 커밋을 권장한다.
 

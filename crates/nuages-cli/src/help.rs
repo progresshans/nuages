@@ -6,8 +6,8 @@ use std::{ffi::OsString, io};
 const OVERVIEW: &str = "\
 Nuages — create and run a Rust web application
 
-  nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit>]
-  nuages new-module <directory> [--rev <40-hex-commit>]
+  nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit> | --registry NAME]
+  nuages new-module <directory> [--rev <40-hex-commit> | --registry NAME]
   nuages check                    Validate declarations or inspect deployment settings and a DB
   nuages describe                 Print OpenAPI JSON
   nuages run [--no-workers]       Serve HTTP with or without automatic workers
