@@ -1,5 +1,6 @@
 //! An integer line belongs to exactly one UUID batch. A staff member
 //! allowed to change the batch need not hold the line-management grant.
+mod children;
 mod controls;
 
 use nuages::{Client, prelude::*};

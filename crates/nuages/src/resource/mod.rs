@@ -12,6 +12,7 @@ mod covers;
 mod files;
 mod http;
 mod inline;
+pub use inline::ChildWrites;
 mod list_edit;
 mod listing;
 mod nested;
@@ -210,7 +211,6 @@ pub struct Admin<M> {
     computed: Vec<computed::ComputedText>,
     list_edit: Vec<&'static Field>,
     inline_plans: Vec<inline::Plan>,
-    inlines: Vec<Box<dyn inline::Group>>,
     listing: listing::Settings,
     pickers: Vec<picker::Picker>,
     actions: Vec<Action>,
@@ -235,7 +235,6 @@ impl<M> Admin<M> {
             computed: vec![],
             list_edit: vec![],
             inline_plans: vec![],
-            inlines: vec![],
             listing: listing::Settings::default(),
             pickers: vec![],
             actions: vec![],
@@ -329,6 +328,9 @@ pub struct Resource<M, Site = ()> {
     pages: Option<String>,
     api: Option<String>,
     admin: Option<Admin<M>>,
+    child_plans: Vec<inline::Plan>,
+    children: Vec<Box<dyn inline::Group>>,
+    child_only: bool,
     listing: listing::Settings,
     order: Vec<Order<M>>,
     size: u32,
@@ -366,6 +368,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             pages: None,
             api: None,
             admin: None,
+            child_plans: vec![],
+            children: vec![],
+            child_only: false,
             listing: listing::Settings::default(),
             order: Vec::new(),
             size: 20,
@@ -583,6 +588,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         // require an extra generated collection or detail route for it.
         if embedded {
             if self.projection.is_none()
+                || !self.child_plans.is_empty()
                 || self.admin.is_some()
                 || self.pages.is_some()
                 || self.api.is_some()
@@ -594,7 +600,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "nested reads require an explicit schema and no routes or list settings",
                 ));
             }
-        } else if self.pages.is_none() && self.api.is_none() && self.admin.is_none() {
+        } else if !self.child_only
+            && self.pages.is_none()
+            && self.api.is_none()
+            && self.admin.is_none()
+        {
             if self.views.is_empty() {
                 return Err(fail("register a page, API, admin path or read-only view"));
             }
@@ -694,7 +704,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             registry.home.get_or_insert_with(|| base.clone());
         }
         self.mount_inlines(registry)?;
-        if self.pages.is_some() || self.admin.is_some() {
+        if self.pages.is_some() || self.admin.is_some() || self.child_only {
             registry
                 .detail_templates
                 .extend(self.rules.widget_templates());
