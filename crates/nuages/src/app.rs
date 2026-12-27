@@ -106,6 +106,7 @@ pub(crate) struct ModelAccess {
     pub command_image: Option<TypeId>,
     #[cfg(feature = "cache")]
     pub cache: crate::cache::Dependencies,
+    pub session_keys: BTreeMap<&'static str, TypeId>,
     pub direct: HashSet<TypeId>,
     pub resources: BTreeMap<&'static str, Arc<dyn std::any::Any + Send + Sync>>,
 }
@@ -710,6 +711,9 @@ impl App {
                 }
             }
             migrations = migrations.module("accounts", accounts.schema()?);
+            if !reg.access.session_keys.is_empty() {
+                migrations = migrations.module("session_values", crate::auth::SESSION_VALUE_SCHEMA);
+            }
             #[cfg(feature = "mfa")]
             if accounts.staff_mfa_enabled() {
                 migrations = migrations.module("staff_mfa", crate::auth::STAFF_MFA_SCHEMA);

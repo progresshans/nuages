@@ -4,6 +4,8 @@ mod acquisitions;
 mod branches;
 #[path = "../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
+#[path = "library/preferences.rs"]
+mod preferences;
 #[path = "../examples/publisher_text/app.rs"]
 mod previous;
 #[path = "library/reading.rs"]
@@ -345,6 +347,7 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let app = merged.start().await?;
     verify(&app, &password, saved, &credit).await?;
     app.close().await;
+    preferences::exercise(root.path(), database, &password).await?;
     assert_eq!(fs::read(&initial)?, original);
     #[cfg(feature = "sqlite")]
     if current.database_path().is_some() {

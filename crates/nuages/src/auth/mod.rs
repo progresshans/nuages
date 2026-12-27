@@ -44,7 +44,7 @@ use password::Passwords;
 pub(crate) use recovery::LinkText;
 pub use recovery::ResetMail;
 use recovery::{Mailbox, MailboxConfig};
-pub use session::{Session, cookie_name, cookie_value};
+pub use session::{Session, SessionKey, cookie_name, cookie_value};
 pub use tokens::IssuedToken;
 pub(crate) use tokens::TokenAccess;
 
@@ -52,6 +52,7 @@ pub(crate) const SCHEMA: &str = include_str!("schema.sql");
 pub(crate) const CONFIRM_PATH: &str = "/auth/password/confirm/";
 pub(crate) const VERIFY_PATH: &str = "/auth/email/confirm/";
 pub(crate) const EMAIL_SCHEMA: &str = include_str!("email.sql");
+pub(crate) const SESSION_VALUE_SCHEMA: &str = include_str!("session/values.sql");
 pub(crate) const TOKEN_SCHEMA: &str = include_str!("tokens.sql");
 
 /// Defaults for a standalone app. Enable recovery by choosing a mailbox.
