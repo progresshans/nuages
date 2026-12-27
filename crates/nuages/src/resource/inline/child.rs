@@ -319,19 +319,18 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                 }
             };
             if let Some(id) = key {
+                if !deleting
+                    && !self.writes.update
+                    && !(ctx.form && self.writes.delete && values.keys().all(|k| k == "version"))
+                {
+                    return Err(Error::Forbidden.into());
+                }
                 if !seen.insert(id.object_id()) {
                     return Err(at(if ctx.form {
                         Error::Invalid("duplicate inline row")
                     } else {
                         Error::field("id", "duplicate")
                     }));
-                }
-                if !deleting && !self.writes.update {
-                    // An unchecked delete-only row submits its hidden fields.
-                    if ctx.form && self.writes.delete && values.keys().all(|k| k == "version") {
-                        continue;
-                    }
-                    return Err(Error::Forbidden.into());
                 }
             } else {
                 if !self.can_add(&actor)
@@ -352,10 +351,14 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         }
         ordered.sort_by_key(|(key, ..)| key.map(|id| id.object_id()));
         for (id, index, values, deleting) in ordered {
-            let mutation = if deleting {
-                Mutation::InlineDelete(&values, self.via, parent)
-            } else if id.is_some() {
-                Mutation::InlineEdit(&values, self.via, parent)
+            let mutation = if id.is_some() {
+                Mutation::Child {
+                    values: &values,
+                    via: self.via,
+                    parent,
+                    writes: self.writes,
+                    delete: deleting,
+                }
             } else {
                 Mutation::Create(&values)
             };

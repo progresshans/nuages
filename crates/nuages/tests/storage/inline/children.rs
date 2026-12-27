@@ -22,8 +22,8 @@ impl Policy for Label {
     fn can_create(actor: &Actor) -> bool {
         actor.is_staff()
     }
-    fn allows(&self, actor: &Actor, _: Action) -> bool {
-        actor.is_staff()
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        actor.is_staff() && (self.text != "Frozen" || action == Action::Delete)
     }
     const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
         if row.text == "Private" {
@@ -32,7 +32,7 @@ impl Policy for Label {
     });
 }
 
-async fn start(root: &std::path::Path) -> Result<(Application, Client)> {
+async fn start(root: &std::path::Path, labels: ChildWrites) -> Result<(Application, Client)> {
     let parent = Resource::<Batch>::new()
         .api(BATCHES)
         .pages("/batches/")
@@ -42,15 +42,18 @@ async fn start(root: &std::path::Path) -> Result<(Application, Client)> {
             Resource::new().api(LINES),
             ChildWrites::new().create().update().max_rows(2),
         )
-        .children(
-            "labels",
-            Label::BATCH,
-            Resource::new(),
-            ChildWrites::new().create().delete(),
-        );
+        .children("labels", Label::BATCH, Resource::new(), labels);
     let project = App::new("Packing")
         .accounts(Accounts::username())
         .mount(parent)
+        // Observe committed rows through the policy. Direct ORM access to
+        // audited resources is deliberately unavailable.
+        .mount(
+            Resource::<Label>::new()
+                .name("packing.directory")
+                .api("/directory/")
+                .read_only(),
+        )
         .project(root)?;
     project.migrations().make()?;
     project.migration_command("apply").await?;
@@ -64,7 +67,7 @@ async fn start(root: &std::path::Path) -> Result<(Application, Client)> {
 #[tokio::test]
 async fn json_children_keep_their_positions_and_rollback_parent_rows_and_audits() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (app, mut client) = start(root.path()).await?;
+    let (app, mut client) = start(root.path(), ChildWrites::new().create().delete()).await?;
     let paths = read(&mut client, "/openapi.json").await?["paths"].clone();
     let schema = |op: &Value| {
         jsonschema::draft202012::new(&op["requestBody"]["content"]["application/json"]["schema"])
@@ -172,7 +175,7 @@ async fn json_children_keep_their_positions_and_rollback_parent_rows_and_audits(
 async fn delete_only_controls_require_a_visible_parent_reference_and_declared_revision()
 -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (app, mut client) = start(root.path()).await?;
+    let (app, mut client) = start(root.path(), ChildWrites::new().create().delete()).await?;
     let parent = super::create(
         &mut client,
         BATCHES,
@@ -181,13 +184,9 @@ async fn delete_only_controls_require_a_visible_parent_reference_and_declared_re
         }),
     )
     .await?;
-    let labels = app
-        .transaction()
-        .await?
-        .all(&Label::query().asc(|l| l.id))
-        .await?;
-    let public = labels[0].id.to_string();
-    let private = labels[1].id.to_string();
+    let labels = read(&mut client, "/directory/").await?;
+    let public = labels["items"][1]["id"].as_str().unwrap();
+    let private = labels["items"][0]["id"].as_str().unwrap();
     let detail = format!("{BATCHES}{parent}/");
     let edit = format!("/batches/{parent}/edit/");
     let page = client.get(&edit).await?.expect_status(200);
@@ -197,18 +196,35 @@ async fn delete_only_controls_require_a_visible_parent_reference_and_declared_re
     assert!(!html.contains("inline.labels.1.id"));
     assert!(!html.contains("Private"));
     // An unchecked delete box still submits the row's id and revision.
+    // Both the row guard and expected version are checked under lock.
+    for (row, version, status) in [(private, "1", 403), (public, "2", 409)] {
+        client
+            .post_form(
+                &edit,
+                &[
+                    ("version", "1"),
+                    ("title", "Attempt"),
+                    ("inline.labels.0.id", row),
+                    ("inline.labels.0.version", version),
+                ],
+            )
+            .await?
+            .expect_status(status);
+    }
+    assert_eq!(read(&mut client, &detail).await?["version"], 1);
     client
         .post_form(
             &edit,
             &[
                 ("version", "1"),
                 ("title", "Packed"),
-                ("inline.labels.0.id", &public),
+                ("inline.labels.0.id", public),
                 ("inline.labels.0.version", "1"),
             ],
         )
         .await?
         .expect_status(303);
+    assert_eq!(read(&mut client, "/directory/").await?, labels);
     let delete = json!({"id":public,"revision":1,"delete":true});
     for (row, status) in [
         (json!({"id":private,"revision":1,"delete":true}), 403),
@@ -232,15 +248,46 @@ async fn delete_only_controls_require_a_visible_parent_reference_and_declared_re
         !patch.is_valid(&json!({"version":2,"labels":[{"id":public,"version":1,"delete":true}]}))
     );
     client.patch_json(&detail, draft).await?.expect_status(200);
-    assert_eq!(
-        app.transaction()
-            .await?
-            .one(&Label::query())
-            .await?
-            .id
-            .to_string(),
-        private
-    );
+    let remaining = read(&mut client, "/directory/").await?;
+    assert_eq!(remaining["items"], json!([labels["items"][0]]));
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_delete_only_row_does_not_require_edit_permission() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let writes = ChildWrites::new().create().update().delete();
+    let (app, mut client) = start(root.path(), writes).await?;
+    let parent = super::create(
+        &mut client,
+        BATCHES,
+        json!({
+            "title":"Moving","labels":[{"text":"Frozen"}]
+        }),
+    )
+    .await?;
+    let labels = read(&mut client, "/directory/").await?;
+    let id = labels["items"][0]["id"].as_str().unwrap();
+    let edit = format!("/batches/{parent}/edit/");
+    let page = client.get(&edit).await?.expect_status(200);
+    assert!(page.text()?.contains("inline.labels.0.delete"));
+    assert!(!page.text()?.contains("inline.labels.0.text"));
+    let mut fields = vec![
+        ("version", "1"),
+        ("title", "Moved"),
+        ("inline.labels.0.id", id),
+        ("inline.labels.0.version", "1"),
+    ];
+    fields.push(("inline.labels.0.text", "Attempt"));
+    client.post_form(&edit, &fields).await?.expect_status(403);
+    fields.pop();
+    client.post_form(&edit, &fields).await?.expect_status(303);
+    assert_eq!(read(&mut client, "/directory/").await?, labels);
+    fields[0].1 = "2";
+    fields.push(("inline.labels.0.delete", "on"));
+    client.post_form(&edit, &fields).await?.expect_status(303);
+    assert_eq!(read(&mut client, "/directory/").await?["items"], json!([]));
     app.close().await;
     Ok(())
 }

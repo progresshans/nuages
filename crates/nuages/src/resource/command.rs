@@ -14,8 +14,13 @@ pub(super) enum Mutation<'a> {
     Create(&'a Fields),
     Edit(&'a Fields),
     ParentEdit(&'a Fields),
-    InlineDelete(&'a Fields, &'static crate::data::Field, ObjectId),
-    InlineEdit(&'a Fields, &'static crate::data::Field, ObjectId),
+    Child {
+        values: &'a Fields,
+        via: &'static crate::data::Field,
+        parent: ObjectId,
+        writes: super::ChildWrites,
+        delete: bool,
+    },
     ListEdit(&'a Fields, &'a [&'static crate::data::Field]),
     Delete,
     Transition(Action, &'a Fields),
@@ -31,7 +36,10 @@ impl Mutation<'_> {
     fn is_edit(&self) -> bool {
         matches!(
             self,
-            Self::Edit(_) | Self::ParentEdit(_) | Self::InlineEdit(..) | Self::ListEdit(..)
+            Self::Edit(_)
+                | Self::ParentEdit(_)
+                | Self::Child { delete: false, .. }
+                | Self::ListEdit(..)
         )
     }
 }
@@ -43,6 +51,19 @@ pub(super) struct Changed {
     media_changed: bool,
     #[cfg(any(feature = "images", feature = "files"))]
     pub revision: Option<crate::data::Revision>,
+}
+
+impl Changed {
+    fn unchanged<M: crate::data::Model>(row: &M) -> Self {
+        Self {
+            id: row.id().object_id(),
+            data: Value::Null,
+            #[cfg(feature = "images")]
+            media_changed: false,
+            #[cfg(any(feature = "images", feature = "files"))]
+            revision: row.revision(),
+        }
+    }
 }
 
 /// Physical cleanup must wait for the transaction containing *all* the
@@ -158,8 +179,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             _ => {
                 let id = id.ok_or(Error::Invalid("id"))?;
                 let child = match mutation {
-                    Mutation::InlineEdit(_, via, parent)
-                    | Mutation::InlineDelete(_, via, parent) => Some((via, parent)),
+                    Mutation::Child { via, parent, .. } => Some((via, parent)),
                     _ => None,
                 };
                 let query = if let Some((via, parent)) = child {
@@ -183,8 +203,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         return Err(Error::Forbidden);
                     }
                 }
+                // A browser submits id/version even when a delete-only
+                // row's checkbox is unchecked. Verify the same locked row
+                // and delete permission before retaining it. A normal edit
+                // may also contain only hidden inputs (unchecked booleans).
+                let keep = matches!(mutation,
+                    Mutation::Child { values, writes, delete: false, .. }
+                        if ctx.form && writes.delete && values.keys().all(|k| k == "version")
+                            && (!writes.update || !current.allows(&actor, Action::Edit))
+                );
                 let action = match mutation {
-                    Mutation::Delete | Mutation::InlineDelete(..) => Action::Delete,
+                    Mutation::Delete | Mutation::Child { delete: true, .. } => Action::Delete,
+                    _ if keep => Action::Delete,
                     Mutation::Transition(action, _) => action,
                     _ => Action::Edit,
                 };
@@ -203,8 +233,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         }
                     }
                     Mutation::Transition(_, item)
-                    | Mutation::InlineEdit(item, _, _)
-                    | Mutation::InlineDelete(item, _, _)
+                    | Mutation::Child { values: item, .. }
                     | Mutation::ParentEdit(item)
                     | Mutation::Edit(item)
                     | Mutation::ListEdit(item, _) => item,
@@ -237,12 +266,21 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     if ctx.form { "version" } else { field.name }
                 });
-                if let Mutation::InlineDelete(_, via, _) = mutation
+                if let Mutation::Child {
+                    via,
+                    writes,
+                    delete: true,
+                    ..
+                } = mutation
                     && ctx.form
                 {
                     // Browsers submit ordinary controls alongside a checked
                     // delete box. Ignore values, never hidden or unknown keys.
-                    let controls = self.form_fields(&actor, Some(&current));
+                    let controls = if writes.update && current.allows(&actor, Action::Edit) {
+                        self.form_fields(&actor, Some(&current))
+                    } else {
+                        vec![]
+                    };
                     if incoming.keys().any(|key| {
                         key != "version"
                             && (key == self.input_name(via)
@@ -259,7 +297,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 if version != current.revision() {
                     return Err(Error::StaleVersion);
                 }
-                if matches!(mutation, Mutation::Delete | Mutation::InlineDelete(..)) {
+                if keep {
+                    return Ok((tx, Changed::unchanged(&current)));
+                }
+                if matches!(
+                    mutation,
+                    Mutation::Delete | Mutation::Child { delete: true, .. }
+                ) {
                     #[cfg(feature = "images")]
                     // A row can be deleted through another writable resource
                     // that has no upload endpoints. All local stores share the
@@ -303,23 +347,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                             .await?;
                         // Only a parent submission may carry a child with
                         // no assignments after blank secrets were retained.
-                        if matches!(mutation, Mutation::InlineEdit(..))
+                        if matches!(mutation, Mutation::Child { delete: false, .. })
                             && (ctx.form || !inputs.changes.is_empty())
                             && (inputs.changes.is_empty()
                                 || (self.rules.inputs(false).is_none()
                                     && inputs.changes.iter().all(|a| a.unchanged(&current))))
                         {
-                            return Ok((
-                                tx,
-                                Changed {
-                                    id: id.object_id(),
-                                    data: Value::Null,
-                                    #[cfg(feature = "images")]
-                                    media_changed: false,
-                                    #[cfg(any(feature = "images", feature = "files"))]
-                                    revision: current.revision(),
-                                },
-                            ));
+                            return Ok((tx, Changed::unchanged(&current)));
                         }
                         // A children-only PATCH still advances the parent
                         // revision, runs its writer and records its audit.
