@@ -58,11 +58,15 @@ def plan(paths):
             filters += ("http_contract::middleware::",)
         if module(src + "route/webhook", src + "web/dispatch", tests + "webhook"):
             filters += ("webhook::",)
-        if module(src + "web/routes", tests + "routes"):
-            filters += ("routes::",)
+        if module(src + "web/routes", src + "web/cors", tests + "routes",
+                  tests + "http_contract/cors"):
+            filters += ("routes::", "http_contract::cors::")
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
-        targets.append(("board", "flows", ("discussion::", "policy::")))
+        board = ("discussion::", "policy::")
+        if touches("examples/board/tests/flows/contract"):
+            board += ("contract::api_only_serves_its_description_and_omits_html_routes",)
+        targets.append(("board", "flows", board))
     if touches("examples/books/"):
         targets.append(("books", "library", ()))
     if touches("examples/shop/"):
