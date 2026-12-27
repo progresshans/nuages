@@ -26,12 +26,16 @@ impl Policy for Story {
         }
         mask
     }
+    const FIELD_MASKS: &'static [FieldMask<Self>] =
+        &[Self::TITLE.hide_if(|row, _| row.desk.as_deref() == Some("Protected"))];
     const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, mask| {
+        // Replacing the ordinary row mask must not undo field-specific or
+        // actor restrictions.
+        *mask = FieldAccess::schema();
         if row.featured {
             mask.deny_update(Self::DESK);
         }
         if row.desk.as_deref() == Some("Protected") {
-            mask.hide(Self::TITLE);
             mask.hide(Self::FEATURED);
         }
     });
@@ -203,6 +207,10 @@ async fn search_and_boolean_filters_never_match_a_hidden_value_even_at_page_boun
         first["items"][0],
         json!({"id":"1","desk":"Protected","version":1})
     );
+    client
+        .patch_json("/api/stories/1/", json!({"version":1,"title":"replace"}))
+        .await?
+        .expect_status(403);
     for needle in ["q=private", "front=false", "q=private&front=true"] {
         let page = client
             .get(&format!("{base}?{needle}"))

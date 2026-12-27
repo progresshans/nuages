@@ -17,7 +17,7 @@ Nuages — create and run a Rust web application
 
   nuages migrations --help        Make, review, apply or undo migrations
   nuages schema init <model>      Print a read-only Rust schema draft
-  nuages inspectdb [table ...]    Draft models from a database
+  nuages inspectdb [--json] [table ...]  Draft models from a database
   nuages manage --help            Manage existing accounts and staff permissions
   nuages tasks --help             Run workers and inspect or resolve queued work
   nuages jobs                     Deliver ready local notifications
@@ -309,7 +309,7 @@ fn reference(command: &str, action: &str) -> Option<&'static str> {
             "nuages schema init <model>\n\nPrint a read-only schema draft for a registered model. Review it before use."
         }
         "inspectdb" => {
-            "nuages inspectdb [table ...]\n\nRead the selected database catalog. Use physical table names or omit them\nto inspect all user tables. Review the Rust draft on stdout and any warnings on stderr."
+            "nuages inspectdb [--json] [table ...]\n\nUse physical table names or omit them to inspect all user tables.\nReview the Rust draft on stdout and warnings on stderr. With --json,\ncheck each table status and column issue, including missing tables.\nOnly generated tables are included in the Rust source."
         }
         "collectstatic" => {
             "nuages collectstatic <directory>\n\nCollect registered /static/ assets into a new project subdirectory."

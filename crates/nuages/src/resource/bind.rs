@@ -4,7 +4,7 @@ use super::{Policy, Resource};
 use crate::{
     Error, FieldError, Result,
     auth::Actor,
-    data::{Assignment, Field, Kind, Model, Revision},
+    data::{Assignment, Field, Kind, Model, Revision, TextRule},
     input::{self, Fields},
 };
 
@@ -55,6 +55,7 @@ fn decode_form<M: Model>(
     value: &Value,
     input: &Fields,
     row: Option<&M>,
+    rule: Option<TextRule>,
 ) -> std::result::Result<Value, FieldError> {
     let invalid_type = || FieldError::new(field.name, "invalid_type");
     let text = value.as_str().ok_or_else(invalid_type)?;
@@ -99,9 +100,9 @@ fn decode_form<M: Model>(
             .as_str()
             .is_some_and(|old| form_chars(old).eq(form_chars(text)))
     {
-        return decode(field, &original);
+        return decode(field, &original, rule);
     }
-    decode(field, value)
+    decode(field, value, rule)
 }
 
 pub(crate) fn form_bool(field: &Field, value: &Value) -> std::result::Result<Value, FieldError> {
@@ -112,7 +113,32 @@ pub(crate) fn form_bool(field: &Field, value: &Value) -> std::result::Result<Val
     }
 }
 
-pub(crate) fn decode(field: &Field, value: &Value) -> std::result::Result<Value, FieldError> {
+// Called only for allowed inputs. The raw bound applies even when a view
+// trims its control. HTML blank/null decisions precede the model codec.
+pub(crate) fn prepare<'a>(
+    field: &Field,
+    value: &'a Value,
+    trim: bool,
+    rule: Option<TextRule>,
+) -> std::result::Result<std::borrow::Cow<'a, Value>, FieldError> {
+    if let Some(text) = value.as_str() {
+        if let Some(rule) = rule {
+            rule.check_raw(field.name, text)?;
+        }
+        if trim || rule.is_some_and(|r| r.trim) {
+            return Ok(std::borrow::Cow::Owned(Value::String(
+                text.trim().to_string(),
+            )));
+        }
+    }
+    Ok(std::borrow::Cow::Borrowed(value))
+}
+
+pub(crate) fn decode(
+    field: &Field,
+    value: &Value,
+    rule: Option<TextRule>,
+) -> std::result::Result<Value, FieldError> {
     let fail = |code| FieldError::new(field.name, code);
     if field.kind == Kind::Document {
         return Ok(value.clone());
@@ -126,7 +152,9 @@ pub(crate) fn decode(field: &Field, value: &Value) -> std::result::Result<Value,
     }
     match field.kind {
         Kind::Text => {
-            let s = value.as_str().ok_or_else(|| fail("invalid_type"))?;
+            let raw = value.as_str().ok_or_else(|| fail("invalid_type"))?;
+            let normalized = rule.and_then(|r| r.normalize).map(|f| f(raw));
+            let s = normalized.as_deref().unwrap_or(raw);
             if s.is_empty() && !field.nullable {
                 return Err(fail("blank"));
             }
@@ -137,6 +165,12 @@ pub(crate) fn decode(field: &Field, value: &Value) -> std::result::Result<Value,
                 && s.chars().count() > limit
             {
                 return Err(fail("too_long").with_params(json!({"max":limit})));
+            }
+            if let Some(rule) = rule {
+                rule.canonical(s).map_err(fail)?;
+            }
+            if let Some(text) = normalized {
+                return Ok(Value::String(text));
             }
         }
         Kind::Integer => {
@@ -253,23 +287,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 }
                 continue;
             }
+            let rule = M::text_rule(f.name);
             let decoded = if let Some(submitted) = submitted {
-                let trimmed;
-                let value = if options.trim
-                    && let Some(text) = submitted.as_str()
-                {
-                    trimmed = Value::String(text.trim().to_string());
-                    &trimmed
-                } else {
-                    submitted
-                };
-                let result = if form && options.control.select() && field.nullable && value == "" {
-                    Ok(Value::Null)
-                } else if form {
-                    decode_form(&field, name, value, input, row)
-                } else {
-                    decode(&field, value)
-                };
+                let result = prepare(&field, submitted, options.trim, rule).and_then(|v| {
+                    let value = v.as_ref();
+                    if form && options.control.select() && field.nullable && value == "" {
+                        Ok(Value::Null)
+                    } else if form {
+                        decode_form(&field, name, value, input, row, rule)
+                    } else {
+                        decode(&field, value, rule)
+                    }
+                });
                 result.and_then(|v| {
                     crate::forms::Control::check(
                         name,
@@ -308,7 +337,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     // Only original model fields are assignable. Options never
                     // change the identity used for SQL or business auditing.
-                    match M::assignment(f, v) {
+                    let assignment = if rule.is_some() {
+                        Assignment::from_decoded(f, v)
+                    } else {
+                        M::assignment(f, v)
+                    };
+                    match assignment {
                         Ok(change) => values.push(change),
                         Err(Error::Invalid(_)) => {
                             errors.push(FieldError::new(name, "invalid_value"))
@@ -449,10 +483,11 @@ fn optional_reference_clears_on_empty_form_input_and_still_requires_a_positive_k
     }
 
     let host = Event::HOST.field();
-    let form = |text: &str| decode_form::<Event>(host, "host", &json!(text), &Fields::new(), None);
+    let form =
+        |text: &str| decode_form::<Event>(host, "host", &json!(text), &Fields::new(), None, None);
     assert_eq!(form("").unwrap(), Value::Null);
     assert_eq!(form("7").unwrap(), "7");
     assert!(form("0").is_err());
-    assert!(decode(host, &json!("")).is_err());
-    assert_eq!(decode(host, &Value::Null).unwrap(), Value::Null);
+    assert!(decode(host, &json!(""), None).is_err());
+    assert_eq!(decode(host, &Value::Null, None).unwrap(), Value::Null);
 }

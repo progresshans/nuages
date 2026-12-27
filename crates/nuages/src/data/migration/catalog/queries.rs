@@ -64,6 +64,16 @@ const POSTGRES: Queries = Queries {
                 WHEN 'pg_catalog.int2'::regtype THEN 'smallint'
                 WHEN 'pg_catalog.varchar'::regtype THEN 'varchar'
                 WHEN 'pg_catalog.text'::regtype THEN 'text'
+                WHEN 'pg_catalog.bool'::regtype THEN 'boolean'
+                WHEN 'pg_catalog.numeric'::regtype THEN 'numeric'
+                WHEN 'pg_catalog.date'::regtype THEN 'date'
+                WHEN 'pg_catalog.time'::regtype THEN 'time'
+                WHEN 'pg_catalog.timestamp'::regtype THEN 'timestamp'
+                WHEN 'pg_catalog.timestamptz'::regtype THEN 'timestamptz'
+                WHEN 'pg_catalog.json'::regtype THEN 'json'
+                WHEN 'pg_catalog.jsonb'::regtype THEN 'jsonb'
+                WHEN 'pg_catalog.uuid'::regtype THEN 'uuid'
+                WHEN 'pg_catalog.bytea'::regtype THEN 'bytea'
                 ELSE 'unsupported' END,
             CASE WHEN a.atttypid='pg_catalog.varchar'::regtype AND a.atttypmod>=4
                 THEN (a.atttypmod - 4)::bigint END,
@@ -116,7 +126,7 @@ const MYSQL: Queries = Queries {
     tables: "SELECT TABLE_NAME, CAST(TABLE_TYPE='BASE TABLE' AS SIGNED)
         FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()",
     columns: "SELECT c.TABLE_NAME, c.COLUMN_NAME,
-            IF(c.DATA_TYPE IN ('bigint','varchar','char'), c.COLUMN_TYPE, c.DATA_TYPE),
+            IF(c.DATA_TYPE IN ('bigint','tinyint','varchar','char','decimal'), c.COLUMN_TYPE, c.DATA_TYPE),
             IF(c.COLUMN_TYPE LIKE '% unsigned%', CONCAT(c.DATA_TYPE,' unsigned'),c.DATA_TYPE),
             IF(c.DATA_TYPE IN ('varchar','char'), CAST(c.CHARACTER_MAXIMUM_LENGTH AS SIGNED), NULL),
             CAST(c.IS_NULLABLE='YES' AS SIGNED), CAST(pk.ORDINAL_POSITION AS SIGNED),

@@ -87,6 +87,37 @@ function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// A Rust callback has no browser equivalent. Keep the canonical constraints
+// as inert, deterministic contract data so a change still invalidates an old
+// client. In particular, never evaluate an app-supplied regular expression.
+function canonicalText(source, nullable, location) {
+  requireContract(record(source) && Object.keys(source).length > 0, location);
+  const result = {};
+  for (const key of Object.keys(source).sort()) {
+    const value = source[key];
+    const path = location + "." + key;
+    switch (key) {
+      case "minLength": case "maxLength":
+        requireContract(Number.isSafeInteger(value) && value >= 0, path);
+        break;
+      case "pattern":
+        requireContract(typeof value === "string", path);
+        break;
+      case "enum":
+        requireContract(Array.isArray(value) && value.length > 0 &&
+          value.every(item => typeof item === "string" || (nullable && item === null)), path);
+        break;
+      case "allOf":
+        requireContract(Array.isArray(value) && value.length === 1 && record(value[0]) &&
+          Object.keys(value[0]).length === 1 && value[0].pattern === nonBlankPattern, path);
+        break;
+      default: throw new Error("Unsupported normalized text constraint: " + path);
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
 // Compile only shapes whose semantics the browser runtime implements. Keep
 // the operation and nested location even for an unsupported item constraint.
 function schema(source, location, input = false) {
@@ -96,7 +127,7 @@ function schema(source, location, input = false) {
   const kinds = [source.type].flat();
   if (Object.hasOwn(source, "if") || Object.hasOwn(source, "else")) {
     const { if: condition, else: canonical, ...raw } = source;
-    check(input && raw["x-trim"] === true && kinds.includes("string") &&
+    check(input && raw["x-trim"] === true && !raw["x-custom-normalization"] && kinds.includes("string") &&
       record(condition) && Object.keys(condition).length === 1 && condition.pattern === paddedPattern, "if");
     check(record(canonical) && Object.keys(canonical).length > 0 &&
       Object.keys(canonical).every(name => ["enum", "maxLength", "pattern"].includes(name)), "else");
@@ -163,9 +194,13 @@ function schema(source, location, input = false) {
         check(kinds.includes("string") && [keyPattern, amountPattern, nonBlankPattern].includes(value), key);
         result.pattern = value;
         break;
-      case "x-trim":
+      case "x-trim": case "x-custom-normalization": case "x-custom-validation":
         check(input && kinds.includes("string") && value === true, key);
         result[key] = value;
+        break;
+      case "x-normalized-schema":
+        check(input && kinds.includes("string") && source["x-custom-normalization"] === true, key);
+        result[key] = canonicalText(value, kinds.includes("null"), location + "." + key);
         break;
       case "additionalProperties":
         check(kinds.includes("object") && typeof value === "boolean", key);

@@ -12,7 +12,7 @@ const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
   check | describe | schema init <model>
-  inspectdb [table ...]  Draft Rust models from existing database metadata.
+  inspectdb [--json] [table ...]  Draft models or report table and column compatibility.
       Select physical table names or inspect all user tables. Review warnings on stderr.
   app [<command> [arguments]]     List or run application commands.
   collectstatic <new-directory>
@@ -432,6 +432,11 @@ pub(crate) fn run(app: App) -> Result<()> {
         ["inspectdb", tables @ ..] => {
             let project = with_database(app)?.project(".")?;
             return execute(async {
+                if let ["--json", selected @ ..] = tables {
+                    let report = project.inspect_db_report(selected).await?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    return Ok(());
+                }
                 let draft = project.inspect_db(tables).await?;
                 for warning in draft.warnings {
                     eprintln!("Warning: {warning}");

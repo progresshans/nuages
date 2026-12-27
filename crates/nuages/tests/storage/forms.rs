@@ -2,6 +2,7 @@
 mod contracts;
 mod formset;
 mod guest;
+mod model_text;
 
 use nuages::prelude::*;
 use serde_json::{Value, json};

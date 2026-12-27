@@ -151,7 +151,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .query(ctx.actor())?
                 .filter(Filter::eq(flag, json!(false))?);
             // present_listing only returns actor-visible filters.
-            let count = if let Some(rule) = M::ROW_ACCESS {
+            let count = if let Some(rule) =
+                super::mask::rule::<M, Site>().filter(|_| super::mask::affects::<M, Site>(flag))
+            {
                 let base = M::fields(ctx.actor());
                 query
                     .permitted_count(db, |row| {
