@@ -280,6 +280,7 @@ PR의 Linux 실행기 하나에서 선택한 SQLite 검사만 실행한다. 실�
 | 요청 처리 | 미들웨어·응답·요청 처리 변경은 `http_contract::middleware::`, 웹훅과 공통 처리 변경은 `webhook::`, 비회원 폼은 기존 `forms::`을 사용한다. | 실제 요청 취소·프로세스 종료, 중복 전달과 작업 재개 |
 | 관리자 화면 | 관리자·계산 열·관계 선택기 변경은 `admin::`과 `admin_relation::`, 검색·목록 편집 변경은 `listing::`과 `list_edit::`을 기존 storage 실행 파일에서 선택한다. | 템플릿 공통 동작과 실제 역할별 화면, 관계 표시의 요청당 SQL 수 |
 | 가입 프로필 | 프로필·계정 제출·관련 저장 검사 변경은 `login::`과 `signup_profile::`을 같은 storage 실행 파일에서 선택한다. | 켜진 제공자의 모의 가입과 이메일 확인, 권한 변경과 재시도 |
+| CLI 생성기와 실행 | `new`·`module` 통합 검사와 CLI 단위 검사를 한 번의 Cargo 호출로 준비한다. 프레임워크 라이브러리와 이름이 같은 실행 파일은 대상 종류로 구분한다. | 새 디렉터리 생성, 코드 수정과 재시작, 포트 반환이나 실제 설치가 달라진 경우에만 해당 단계 실행 |
 | 저장과 조회 | SQLite의 로컬 조회 및 리소스 읽기, 이력 변경 시 마이그레이션 단위 검사 | PostgreSQL·MySQL의 SQL과 복구, 실제 중단이 중요한 경우만 별도 실험 |
 | 소비 앱 | Board·Shop·Books·Agenda·Supply 또는 CLI에서 관련된 대표 경로. Shop 경로나 주문·승인 검사 변경에는 같은 commerce 실행 파일에 `shop/html`을 켠다. | 업무 조합과 실제 HTTP가 변경된 부분, HTML 기능을 끈 앱의 실행 |
 | React | 예제 디렉터리의 `*.test.js`를 Node 내장 실행기로 검사한다. React만 바뀌면 Cargo를 생략한다. | 생성기 변경은 네 명세 `--check`와 `npm run check:types`, 화면 변경은 해당 브라우저 동작과 `npm run build` |

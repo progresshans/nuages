@@ -42,6 +42,16 @@ nuages run
 
 `manage rights`는 `Policy::STAFF_PERMISSIONS`를 켜고 전역 관리자에 등록한 모델에 사용한다. [Supply 예제](../../examples/supply/README.md#여러-직원에게-다른-역할-맡기기)에서는 가입한 계정에 `nuages manage staff clerk`로 직원 자격을 주고 `nuages manage rights clerk supply.Product view`로 재고 조회 권한을 부여한다. [개인 서재](../../examples/books/README.md#5-담당자-화면을-선택한-경우)는 등록자와 담당자에 따라 접근이 달라져 별도의 `library.manage` 권한을 사용한다. [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
 
+## 모듈과 개발 서버
+
+`nuages new-module stock-notes`는 새 디렉터리에 재사용 라이브러리를 만든다. 명령 출력과 만든 라이브러리의 README에 의존성 예제와 `.module("stock_notes", stock_notes::install)` 등록 방법이 있다. [두 앱에 설치하기](https://github.com/progresshans/nuages/blob/main/docs/API.md#재사용-모듈을-두-앱에-추가하기)를 참고한다. 기존 앱 파일은 직접 고치고 각 앱의 변경 이력을 별도로 만든다.
+
+macOS와 Linux에서 `nuages dev`를 사용하면 앱을 수정할 때 빌드하고 성공한 실행 파일로 서버를 교체한다. 빌드 중에는 이전 서버가 계속 응답한다. 기본 `nuages run`은 파일 변경을 감시하지 않는다. `dev`에서 마이그레이션이나 작업자를 자동으로 실행하지 않는다. 상세 범위는 `nuages dev --help`에서 확인한다.
+
+- `nuages help testing`은 임시 DB와 테스트 계정, 요청의 SQL 횟수를 확인하는 방법을 보여 준다.
+- `nuages migrations make --help`는 계정이나 DB 연결 없이 `--fill`과 이력 생성 방법을 보여 준다. `--dry-run`은 이력을 쓰지 않는다.
+- `nuages help troubleshooting`은 빌드·등록·이전 오류를 구분한다. `nuages check`가 중복 등록을 보고하면 표시된 두 파일명과 줄 번호를 함께 살핀다. 이 위치는 외부 API 응답에 포함하지 않는다.
+
 ## 기존 DB와 변경 이력
 
 - `nuages inspectdb legacy_book legacy_publisher`는 기존 테이블에서 Rust 모델 초안을 만든다. [지원 타입과 읽기 전용 연결](../../docs/EXISTING_DATABASES.md)을 확인한다.
