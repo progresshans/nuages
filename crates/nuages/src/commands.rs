@@ -22,6 +22,9 @@ Run with cargo run -- <command> in the project root.
       Verify existing tables against migration 1. Register only with --write
       Server databases need a trusted NUAGES_BASELINE_REFERENCE_URL
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
+  migrations make [--dry-run] --fill <app.Model> <field> <JSON literal> ...
+      Fill a new required field on existing rows using a string, boolean or signed integer.
+      The migration file records the value. Use only values safe to commit.
   migrations make [--dry-run] --foreign-key <app.Model> <physical_column>
   migrations make [--dry-run] --rename-model <old.Model> <new.Model>
   migrations make [--dry-run] --drop-column <app.Model> <old_field>
@@ -159,6 +162,19 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
                 data = Some((*name, version));
                 args = rest;
             }
+            ["--fill", model, field, value, rest @ ..]
+                if ![model, field]
+                    .iter()
+                    .any(|s| s.is_empty() || s.starts_with('-')) =>
+            {
+                edits.push(migrations.fill(model, field, value)?);
+                args = rest;
+            }
+            ["--fill", ..] => {
+                return Err(Error::Invalid(
+                    "expected --fill <app.Model> <field> <JSON literal>",
+                ));
+            }
             ["--drop-column", model, field, rest @ ..]
                 if ![model, field]
                     .iter()
@@ -197,7 +213,7 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
             }
             _ => {
                 return Err(Error::Invalid(
-                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --drop-column <app.Model> <old_field> | --drop-table <old.Model> | --data <name> <version>]",
+                    "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --fill <app.Model> <field> <JSON literal> | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --drop-column <app.Model> <old_field> | --drop-table <old.Model> | --data <name> <version>]",
                 ));
             }
         }
@@ -763,6 +779,140 @@ mod tests {
         assert!(make_migration(&empty, &["--drop-table", "legacy_venue"]).is_err());
         make_migration(&empty, &["--drop-table", "example.Venue"])?;
         empty.check_history()?;
+        Ok(())
+    }
+
+    #[test]
+    fn fill_cli_shares_typed_history_and_keeps_literals_out_of_diagnostics() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "store.Item", table = "store_item")]
+        struct Before {
+            id: Key<Self>,
+            code: String,
+        }
+        #[derive(Model)]
+        #[model(name = "store.Item", table = "store_item")]
+        struct After {
+            id: Key<Self>,
+            code: String,
+            #[column(max_len = 32, default = "future-default")]
+            label: String,
+            #[column(min = -10, default = 42)]
+            quantity: i64,
+            #[column(default = false)]
+            checked: bool,
+        }
+        let root = tempfile::tempdir()?;
+        let old = Migrations::new(root.path()).model::<Before>();
+        let original = old.make()?.unwrap();
+        let before = std::fs::read(&original)?;
+        let next = Migrations::new(root.path()).model::<After>();
+        let model = After::NAME;
+        let literal = r#""기존 \"상품\"""#;
+        let marker = "기존";
+        let failure = |args: &[&str]| {
+            let error = make_migration(&next, args).unwrap_err().to_string();
+            assert!(!error.contains(marker) && !error.contains("future-default"));
+            error
+        };
+        assert!(failure(&[]).contains("--fill store.Item label"));
+        assert!(failure(&["--fill", "Item", "label", literal]).contains("unregistered model Item"));
+        assert!(failure(&["--fill", model, "labelled", literal]).contains("store.Item.labelled"));
+        assert!(
+            failure(&["--fill", model, "label", literal]).contains("--fill store.Item quantity")
+        );
+        for invalid in [
+            &["--fill", model, "label"][..],
+            &["--fill", model, "label", "--dry-run"],
+            &["--fill", model, "code", literal],
+            &["--fill", model, "checked", literal],
+            &["--fill", model, "label", r#""기존\u0000""#],
+            &[
+                "--fill",
+                model,
+                "label",
+                r#""기존123456789012345678901234567890123""#,
+            ],
+            &[
+                "--fill", model, "label", literal, "--fill", model, "label", literal,
+            ],
+            &[
+                "--fill",
+                model,
+                "label",
+                literal,
+                "--data",
+                "app.prepare",
+                "1",
+            ],
+        ] {
+            failure(invalid);
+        }
+        for invalid in [
+            "기존",
+            "null",
+            "[]",
+            "{}",
+            "1.5",
+            "1e2",
+            "-11",
+            "9223372036854775808",
+            "-9223372036854775809",
+            r#"{"$serde_json::private::Number":"7"}"#,
+        ] {
+            let error = failure(&["--fill", model, "quantity", invalid]);
+            assert!(error.contains("store.Item.quantity"));
+            assert!(!error.contains(invalid), "{error}");
+        }
+        let args = [
+            "--fill",
+            model,
+            "label",
+            literal,
+            "--fill",
+            model,
+            "quantity",
+            "-6",
+            "--fill",
+            model,
+            "checked",
+            "true",
+            "--dry-run",
+        ];
+        let typed = [
+            Upgrade::fill::<After>("label", "기존 \"상품\""),
+            Upgrade::fill_integer::<After>("quantity", -6),
+            Upgrade::fill_bool::<After>("checked", true),
+        ];
+        let preview = make_migration(&next, &args)?;
+        assert_eq!(
+            preview,
+            serde_json::to_string_pretty(&next.preview_with(&typed)?)?
+        );
+        assert!(
+            !preview.contains(marker)
+                && !preview.contains("future-default")
+                && !preview.contains("-6")
+        );
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        assert_eq!(std::fs::read(&original)?, before);
+
+        let reference = tempfile::tempdir()?;
+        Migrations::new(reference.path()).model::<Before>().make()?;
+        let expected = Migrations::new(reference.path())
+            .model::<After>()
+            .make_with(&typed)?
+            .unwrap();
+        let write = &args[..args.len() - 1];
+        make_migration(&next, write)?;
+        next.check_history()?;
+        failure(write);
+        assert_eq!(std::fs::read(&original)?, before);
+        assert_eq!(
+            std::fs::read(root.path().join("000002.json"))?,
+            std::fs::read(expected)?
+        );
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 2);
         Ok(())
     }
 
