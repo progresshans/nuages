@@ -1,7 +1,7 @@
 //! Local operator checks. Parse all flags before reading optional settings
 //! and never include error chains or the raw environment in either format.
 use super::{App, Error, Result, bind_address, execute, option};
-use crate::{Check, Database};
+use crate::{Check, Database, Project};
 use serde_json::json;
 
 #[derive(Default)]
@@ -38,6 +38,66 @@ impl Options {
             };
         }
         Ok(flags)
+    }
+}
+
+fn migration_files() -> Check {
+    Check::database_verification(
+        "migration_files",
+        "The local migration history could not be validated against this application.",
+        "Run nuages migrations check. Restore the release's original files or review unrecorded changes with nuages migrations make --dry-run.",
+    )
+}
+
+fn unavailable() -> Check {
+    Check::database_verification(
+        "database_unavailable",
+        "The database was unavailable for verification.",
+        "Check that the selected database exists and is accessible. Review the SQLite path or the server address, TLS trust, access and lock availability.",
+    )
+}
+
+fn incomplete() -> Check {
+    Check::database_verification(
+        "inspection_incomplete",
+        "Database verification could not finish.",
+        "Check runtime resources and catalog read permissions, then retry nuages check --database.",
+    )
+}
+
+// The stage and typed error variant are evidence. Never infer a cause from
+// driver prose or print a database error, path, URL or migration text.
+async fn verify_database(project: &Project) -> Option<Check> {
+    if project.migrations().check_history().is_err() {
+        return Some(migration_files());
+    }
+    let Ok(plan) = project.constraint_plan() else {
+        return Some(migration_files());
+    };
+    if !plan.engine_supports_partial_index
+        && plan
+            .models
+            .values()
+            .any(|m| !m.conditional_unique.is_empty())
+    {
+        return Some(Check::database_verification(
+            "unsupported_constraints",
+            "The configured engine cannot enforce a declared conditional unique index.",
+            "Review nuages migrations constraints and choose a supported engine or an explicit alternative before applying migrations.",
+        ));
+    }
+    let Ok(pool) = project.catalog_pool().await else {
+        return Some(unavailable());
+    };
+    match project.verify_constraints_on(plan, pool).await {
+        Ok(_) => None,
+        Err(Error::Unavailable | Error::LockBusy | Error::Timeout) => Some(unavailable()),
+        Err(Error::Schema(_)) => Some(Check::database_verification(
+            "installed_schema",
+            "The installed schema or migration history did not pass verification.",
+            "Compare nuages migrations status with the release and run nuages migrations constraints --verify. Review nuages migrations plan before changing the database.",
+        )),
+        Err(_) => Some(incomplete()),
     }
 }
 
@@ -85,14 +145,14 @@ pub(super) fn run(mut app: App, args: &[&str]) -> Result<()> {
         && let Some(project) = project
     {
         engine = Some(project.database_dialect().name());
-        database = match execute(project.check_database()) {
-            Ok(()) => "passed",
+        database = match execute(async { Ok(verify_database(&project).await) }) {
+            Ok(None) => "passed",
+            Ok(Some(issue)) => {
+                issues.push(issue);
+                "failed"
+            }
             Err(_) => {
-                issues.push(Check::error(
-                    "nuages.database.verify",
-                    "Unable to verify the installed schema.",
-                    "Check connectivity and run nuages migrations constraints --verify for details.",
-                ));
+                issues.push(incomplete());
                 "failed"
             }
         };

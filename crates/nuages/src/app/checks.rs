@@ -19,6 +19,8 @@ pub struct Check {
     message: &'static str,
     hint: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     location: Option<Registration>,
@@ -36,6 +38,7 @@ impl Check {
             severity: Severity::Error,
             message,
             hint,
+            detail: None,
             subject: None,
             location: None,
             related: None,
@@ -109,6 +112,17 @@ impl Check {
         .subject(name)
     }
 
+    pub(crate) fn database_verification(
+        detail: &'static str,
+        message: &'static str,
+        hint: &'static str,
+    ) -> Self {
+        Self {
+            detail: Some(detail),
+            ..Self::error("nuages.database.verify", message, hint)
+        }
+    }
+
     pub(crate) fn database_url() -> Self {
         Self::error(
             "nuages.database.url",
@@ -143,6 +157,9 @@ impl fmt::Display for Check {
             if self.is_error() { "Error" } else { "Warning" },
             self.code
         )?;
+        if let Some(detail) = self.detail {
+            write!(f, " ({detail})")?;
+        }
         if let Some(subject) = &self.subject {
             write!(f, " {subject}")?;
         }

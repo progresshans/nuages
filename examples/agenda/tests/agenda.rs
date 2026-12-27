@@ -386,8 +386,9 @@ fn management_registration_rejects_duplicates_and_builtin_names() -> Result<()> 
     Ok(())
 }
 
-#[test]
-fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -> Result<()> {
+#[tokio::test]
+async fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -> Result<()> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     use std::process::Command;
 
     let root = tempfile::tempdir()?;
@@ -468,11 +469,56 @@ fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -> Resu
     assert!(human.status.success());
     assert!(String::from_utf8_lossy(&human.stderr).contains("agenda.directory.disabled"));
     let database = ["check", "--format", "json", "--database"];
+    let reason = |result: &serde_json::Value, detail: &str| {
+        assert_eq!(result["database"], "failed");
+        let verification: Vec<_> = result["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["code"] == "nuages.database.verify")
+            .collect();
+        assert_eq!(verification.len(), 1);
+        assert_eq!(verification[0]["severity"], "error");
+        assert_eq!(verification[0]["detail"], detail);
+        assert!(!verification[0]["hint"].as_str().unwrap().is_empty());
+    };
     let missing = report(&mut cli(&database), false)?;
-    assert_eq!(missing["database"], "failed");
+    reason(&missing, "migration_files");
     assert_eq!(missing["engine"], "sqlite");
     assert!(root.path().read_dir()?.next().is_none());
     assert!(cli(&["migrations", "make"]).output()?.status.success());
+    // Once the local chain is valid, a missing database is a different
+    // problem. Checking it must not initialize the file.
+    let absent = root.path().join("absent_PRIVATE_VALUE.db");
+    let url = format!("sqlite://{}", absent.display());
+    reason(
+        &report(cli(&database).env("DATABASE_URL", &url), false)?,
+        "database_unavailable",
+    );
+    assert!(!absent.exists());
+
+    // A malformed local file takes precedence over opening even a
+    // syntactically valid URL. Do not log its contents or full path.
+    let extra = root.path().join("migrations/000002.json");
+    std::fs::File::create_new(&extra)?;
+    std::fs::write(&extra, br#"{"invalid":"PRIVATE_VALUE"}"#)?;
+    reason(
+        &report(cli(&database).env("DATABASE_URL", &url), false)?,
+        "migration_files",
+    );
+    let human = cli(&["check", "--database"])
+        .env("DATABASE_URL", &url)
+        .output()?;
+    assert!(!human.status.success());
+    let text = String::from_utf8_lossy(&human.stderr);
+    assert!(
+        text.contains("[nuages.database.verify] (migration_files)")
+            && text.contains("nuages migrations check")
+    );
+    assert!(!text.contains("PRIVATE_VALUE") && !text.contains(root.path().to_str().unwrap()));
+    assert!(!absent.exists());
+    std::fs::remove_file(extra)?;
+
     // An explicit, already existing SQLite file with no installed
     // migrations must stay untouched even when verification fails.
     let other = root.path().join("PRIVATE_VALUE.db");
@@ -481,7 +527,7 @@ fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -> Resu
         cli(&database).env("DATABASE_URL", format!("sqlite://{}", other.display())),
         false,
     )?;
-    assert_eq!(pending["database"], "failed");
+    reason(&pending, "installed_schema");
     assert!(pending["issues"].as_array().unwrap().iter().any(|issue| {
         issue["code"] == "nuages.database.verify"
             && issue["hint"]
@@ -502,7 +548,34 @@ fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -> Resu
     let saved = std::fs::read(&db)?;
     let applied = report(&mut cli(&database), true)?;
     assert_eq!(applied["database"], "passed");
+    assert!(
+        applied["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue.get("detail").is_none())
+    );
     assert_eq!(saved, std::fs::read(&db)?);
+
+    // Introduce real DDL drift in a separate installation. Its table
+    // definition and filename must not become part of the safe report.
+    let altered = root.path().join("changed_PRIVATE_VALUE.db");
+    std::fs::copy(&db, &altered)?;
+    let mut conn =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&altered)).await?;
+    sqlx::query("ALTER TABLE agenda_event ADD COLUMN PRIVATE_VALUE TEXT")
+        .execute(&mut conn)
+        .await?;
+    conn.close().await?;
+    let saved = std::fs::read(&altered)?;
+    reason(
+        &report(
+            cli(&database).env("DATABASE_URL", format!("sqlite://{}", altered.display())),
+            false,
+        )?,
+        "installed_schema",
+    );
+    assert_eq!(saved, std::fs::read(altered)?);
     Ok(())
 }
 

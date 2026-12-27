@@ -77,8 +77,11 @@ def plan(paths):
         if touches("examples/shop/src/routes", "examples/shop/tests/commerce/approval",
                    "examples/shop/tests/commerce/checkout"):
             features.add("shop/html")
-    if touches("examples/agenda/"):
-        targets.append(("agenda", "agenda", ("portable::", "guide_and_api_only_")))
+    agenda = ("portable::", "guide_and_api_only_") if touches("examples/agenda/") else ()
+    if module("examples/agenda/tests/agenda", "crates/nuages/src/commands/checks"):
+        agenda += ("checks_distinguish_offline_deploy_and_read_only_database_inspection",)
+    if agenda:
+        targets.append(("agenda", "agenda", agenda))
     if touches("examples/supply/", "examples/desk-kit/"):
         targets.append(("supply", "restock", ()))
     if touches("crates/nuages-cli/", ".github/workflows/", "dev/pr-check"):
