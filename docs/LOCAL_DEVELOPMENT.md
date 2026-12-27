@@ -10,6 +10,15 @@
 - 프레임워크 작업은 **이 저장소 루트**에서 [관련 검사](DELIVERY.md#변경별-검사-고르기)만 실행한다. Board 통합 테스트가 각자 임시 SQLite 파일을 준비한다. 앱의 CLI는 `DATABASE_URL`이 설정돼 있으면 해당 DB를 사용한다. 로컬 파일을 쓰려면 먼저 다른 프로젝트의 설정이 남아 있지 않은지 확인한다.
 - 별도 앱을 생성하지 않고 예제를 확인하려면 `examples/board`에서 `cargo run --locked -- migrations make`, `cargo run --locked -- migrations apply`, `cargo run --locked -- run`을 사용한다. 이때 예제 아래에 변경 이력이 생긴다. 테스트용으로만 만든 이력은 프로젝트 변경에 섞지 않는다.
 
+## 서버 자동 재시작과 오류 확인
+
+애플리케이션 패키지에서 `nuages dev`를 실행한다. macOS·Linux에서 Cargo 메타데이터로 현재 패키지와 실행 파일을 찾는다. 실행 대상이 여러 개면 `[package]`의 `default-run`을 지정한다. `nuages run`은 한 번만 실행한다.
+
+- `src/`, `templates/`, `assets/`, `static/`, `build.rs`, `Cargo.toml`과 앱의 실행 진입점을 감시한다. 변경이 안정된 뒤 Cargo에 해당 실행 파일을 한 번 요청한다. 형제 경로 모듈이나 심볼릭 링크 대상의 수정은 자동 감시하지 않는다. 다른 크레이트만 수정했다면 호스트에서 다시 실행한다.
+- 컴파일에 실패하면 이전 서버를 유지한다. 성공하면 기존 프로세스를 종료하고 새 실행 파일에 `run`만 전달한다. 새 프로세스 자체가 시작에 실패하면 오류를 확인하고 수정한다. 무중단 배포를 보장하지 않는다. 종료 신호는 자식 프로세스까지 전달한다.
+- 마이그레이션과 작업자를 자동 시작하지 않는다. [React Fast Refresh](WEB.md#프런트엔드-개발과-배포)는 별도 Vite 프로세스에서 수행한다.
+- `nuages migrations make --help`, `nuages help testing`, `nuages help troubleshooting`은 프로젝트나 DB 없이 읽는다. `nuages app --help`는 현재 앱이 제공한다. Rust 분석기는 앱 루트에서 실행하고 IDE와 터미널의 기능 조합과 대상을 맞춘다. `cargo check`로 타입 오류를 확인하고 `nuages check`로 실제 경로와 모델 조합을 점검한다. 에디터 설정만 확인하는데 이 둘을 반복할 필요는 없다.
+
 ## 반복 개발과 여러 DB 검증의 캐시
 
 - 자주 수정하는 앱은 평소처럼 같은 작업 공간에서 `cargo test --locked -p nuages --test storage resource_reads::` 등으로 좁힌다. 개발·일반 테스트에는 증분 컴파일과 줄 번호를 남긴다.
@@ -29,7 +38,7 @@ cargo clean --profile verify
 
 ## 서버 DB를 사용하는 앱
 
-생성한 앱은 기본적으로 `sqlite`, `html`, `images`를 켠다. PostgreSQL만 사용하는 앱은 `Cargo.toml`에서 `default = ["postgres", "html", "images"]`로 바꾼다. MySQL은 `mysql`을 선택한다. 추가 기능을 포함한 빌드는 실행할 때 URL로 한 DB를 선택한다. 예를 들어 앱 디렉터리에서 관리자가 제공한 TLS 연결을 현재 셸의 `DATABASE_URL`로 설정한 뒤 다음처럼 사용한다.
+기본 Board는 `sqlite`, `html`, `images`를 켠다. `minimal`과 `api`는 SQLite로 시작하며 `minimal`만 Nuages의 HTML 기능을 사용한다. 아래의 `html`·`images` 예시는 Board에 해당한다. PostgreSQL만 사용하는 앱은 `Cargo.toml`에서 `default = ["postgres", "html", "images"]`로 바꾼다. MySQL은 `mysql`을 선택한다. 추가 기능을 포함한 빌드는 실행할 때 URL로 한 DB를 선택한다. 예를 들어 앱 디렉터리에서 관리자가 제공한 TLS 연결을 현재 셸의 `DATABASE_URL`로 설정한 뒤 다음처럼 사용한다.
 
 ```sh
 cargo run --features postgres -- migrations plan
