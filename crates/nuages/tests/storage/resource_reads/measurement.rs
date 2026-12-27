@@ -1,0 +1,129 @@
+use nuages::{
+    data::{QueryStats, measure_queries},
+    prelude::*,
+};
+
+#[derive(Model)]
+#[model(name = "stock.Part", table = "stock_part")]
+struct Part {
+    id: Key<Self>,
+    #[column(unique)]
+    code: i64,
+}
+
+fn counts(stats: QueryStats, statements: u64, returned: u64, affected: u64) {
+    assert_eq!(
+        (stats.statements, stats.rows_returned, stats.rows_affected),
+        (statements, returned, affected)
+    );
+}
+
+#[tokio::test]
+async fn statement_counts_follow_the_future_and_include_lookahead_and_errors() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = App::new("Stock").model::<Part>().project(dir.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let all = Part::query();
+    let entries = || (1..=4).map(|i| vec![Part::CODE.set(i)]).collect();
+    let (write, stats) = measure_queries(async {
+        let mut tx = app.transaction().await?;
+        assert_eq!(tx.insert_many(entries()).await?, 4);
+        tx.commit().await
+    })
+    .await;
+    write?;
+    counts(stats, 1, 0, 4);
+
+    let mut tx = app.snapshot().await?;
+    let (read, stats) = measure_queries(async {
+        tx.preview_all(&all)?;
+        assert!(matches!(
+            tx.insert_many(entries()).await,
+            Err(Error::Forbidden)
+        ));
+        let (page, inner) = measure_queries(tx.page(&all, 1, 2)).await;
+        assert!(page?.has_next);
+        counts(inner, 1, 3, 0);
+        let missing = Part::filter(|p| p.code.gt(9));
+        assert!(tx.first(&missing).await?.is_none());
+        assert_eq!(tx.count(&missing).await?, 0);
+        let row = tx.get(&all, Key::<Part>::new(1)?).await?;
+        assert_eq!(row.code, 1);
+        assert!(matches!(
+            tx.get(&all, Key::<Part>::new(9)?).await,
+            Err(Error::NotFound)
+        ));
+        tx.commit().await
+    })
+    .await;
+    read?;
+    counts(stats, 5, 5, 0);
+
+    // Concurrent branches on one runtime thread have independent scopes.
+    let mut left = app.snapshot().await?;
+    let mut right = app.snapshot().await?;
+    let limited = all.clone().limit(2);
+    let ((result, a), (stream, b)) = tokio::join!(
+        measure_queries(left.all(&limited)),
+        measure_queries(right.stream(&all, |_| async { Ok(()) })),
+    );
+    assert_eq!(result?.len(), 2);
+    assert_eq!(stream?, 4);
+    counts(a, 1, 2, 0);
+    counts(b, 1, 4, 0);
+    left.commit().await?;
+    right.commit().await?;
+
+    // Even a nested scope cancelled before returning its counters contributes
+    // the work it actually dispatched to the outer measurement.
+    let mut tx = app.snapshot().await?;
+    let (value, stats) = measure_queries(async {
+        let finished = tokio::sync::Notify::new();
+        tokio::select! {
+            _ = measure_queries(async {
+                assert_eq!(tx.count(&all).await.unwrap(), 4);
+                finished.notify_one();
+                std::future::pending::<()>().await
+            }) => unreachable!(),
+            _ = finished.notified() => {}
+        }
+        tx.first(&all).await
+    })
+    .await;
+    assert!(value?.is_some());
+    counts(stats, 2, 2, 0);
+    tx.commit().await?;
+
+    let mut tx = app.transaction().await?;
+    let (duplicate, stats) = measure_queries(tx.insert_many(entries())).await;
+    assert!(matches!(duplicate, Err(Error::Duplicate)));
+    counts(stats, 1, 0, 0);
+    tx.rollback().await?;
+
+    // A visitor can reject the first row even though the driver returned it.
+    let mut tx = app.snapshot().await?;
+    let (stopped, stats) =
+        measure_queries(tx.stream(&all, |_| async { Err(Error::Invalid("visitor stopped")) }))
+            .await;
+    assert!(stopped.is_err());
+    counts(stats, 1, 1, 0);
+    drop(tx);
+
+    let (child_result, stats) = measure_queries(async {
+        tokio::spawn(async move {
+            let mut child = app.snapshot().await?;
+            let n = child.count(&all).await?;
+            child.commit().await?;
+            app.close().await;
+            Ok::<_, Error>(n)
+        })
+        .await
+        .unwrap()
+    })
+    .await;
+    assert_eq!(child_result?, 4);
+    counts(stats, 0, 0, 0);
+    Ok(())
+}

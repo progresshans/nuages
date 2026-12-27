@@ -1,6 +1,7 @@
 //! Templates and identifiers come from the framework. Values always travel
 //! as bound SQLx arguments. No user-supplied SQL passes through this layer.
 use super::{Conn, Pool, Row, Tx, connection::Phase, row::Read};
+use crate::data::measurement::StatementStats;
 use futures_util::TryStreamExt;
 use std::{borrow::Cow, marker::PhantomData};
 type Result<T> = std::result::Result<T, sqlx::Error>;
@@ -235,9 +236,12 @@ impl Statement {
             let Self { text, values, .. } = self;
             macro_rules! read {
                 ($c:expr, $text:expr, $row:ident) => {{
-                    let mut rows = bound!($text, values).fetch($c.inner());
+                    let stmt = bound!($text, values);
+                    let stats = StatementStats::start();
+                    let mut rows = stmt.fetch($c.inner());
                     let mut count = 0_u64;
                     while let Some(row) = rows.try_next().await? {
+                        stats.returned(1);
                         // A buffered driver can supply many ready rows before
                         // yielding. Keep cancellation responsive there too.
                         tokio::task::consume_budget().await;
@@ -344,9 +348,11 @@ async fn execute_on(
     macro_rules! send {
         ($c:expr,$text:expr,$row:ident,|$r:ident|$id:expr) => {{
             let stmt = bound!($text, values);
-            let rows = match mode {
+            let stats = StatementStats::start();
+            let rows: Vec<Row> = match mode {
                 Fetch::Execute => {
                     let $r = stmt.execute($c).await?;
+                    stats.affected($r.rows_affected());
                     return Ok((
                         Outcome {
                             changed: $r.rows_affected(),
@@ -368,6 +374,7 @@ async fn execute_on(
                     .map(Row::$row)
                     .collect(),
             };
+            stats.returned(rows.len() as u64);
             Ok((Outcome::default(), rows))
         }};
     }

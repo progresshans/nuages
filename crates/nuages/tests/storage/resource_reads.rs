@@ -1,4 +1,5 @@
 mod columns;
+mod measurement;
 
 use nuages::prelude::*;
 use serde_json::json;
