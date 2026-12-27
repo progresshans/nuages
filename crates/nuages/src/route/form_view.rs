@@ -1,7 +1,11 @@
 use super::{BodyKind, Method, Output, Registry, Route, SchemaFn};
-use crate::{Context, Error, Form, Response, Result, Values, web::response};
+use crate::{
+    Context, Error, Form, Response, Result, Values,
+    data::{Assignment, Column, Kind, Model},
+    web::response,
+};
 use serde_json::{Value, json};
-use std::{pin::Pin, sync::Arc};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 type Submit =
     dyn Fn(Context, Values) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> + Send + Sync;
@@ -17,6 +21,10 @@ pub struct FormView {
     page_title: Option<&'static str>,
     api: Option<&'static str>,
     duplicate: bool,
+    guest: bool,
+    body_limit: Option<usize>,
+    read_timeout: Option<Duration>,
+    rate_limit: Option<(u32, Duration)>,
 }
 impl FormView {
     pub fn new<F, Fut>(name: &'static str, form: Form, output: SchemaFn, submit: F) -> Self
@@ -33,6 +41,10 @@ impl FormView {
             page_title: None,
             api: None,
             duplicate: false,
+            guest: false,
+            body_limit: None,
+            read_timeout: None,
+            rate_limit: None,
         }
     }
     pub fn page(mut self, path: &'static str, title: &'static str) -> Self {
@@ -53,6 +65,41 @@ impl FormView {
         self
     }
 
+    /// Open the form to visitors with a valid browser session. Origin and
+    /// CSRF checks remain mandatory. JSON clients obtain both a cookie and
+    /// the CSRF value from GET /api/session/ before submitting.
+    pub fn guest(mut self) -> Self {
+        self.guest = true;
+        self
+    }
+
+    /// Cap each HTML or JSON request body within the application's limit.
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        self.body_limit = Some(bytes);
+        self
+    }
+
+    /// Lower the time budget for receiving either submission format.
+    pub fn read_timeout(mut self, duration: Duration) -> Self {
+        self.read_timeout = Some(duration);
+        self
+    }
+
+    /// Limit submissions per account, or per browser session on a guest
+    /// form. Guest HTML and JSON share a counter for this application instance.
+    pub fn rate_limit(mut self, requests: u32, window: Duration) -> Self {
+        self.rate_limit = Some((requests, window));
+        self
+    }
+
+    fn submission_route(&self, mut route: Route) -> Route {
+        route.contract.guest = self.guest.then_some(self.name);
+        route.contract.body_limit = self.body_limit;
+        route.contract.read_timeout = self.read_timeout;
+        route.contract.rate_limit = self.rate_limit;
+        route
+    }
+
     pub(crate) fn bind(self, registry: &mut Registry) -> Result<()> {
         if self.duplicate {
             return Err(Error::Schema(format!(
@@ -65,13 +112,21 @@ impl FormView {
                 "a standalone form requires a name and at least one path".into(),
             ));
         }
+        if self.guest
+            && registry
+                .endpoints
+                .iter()
+                .any(|ep| ep.service().is_some_and(|c| c.guest == Some(self.name)))
+        {
+            return Err(Error::Schema(format!("duplicate guest form {}", self.name)));
+        }
         if self.api.is_none() {
             self.form.validate_standalone()?;
         }
         let this = Arc::new(self);
         if let Some(path) = this.api {
             let action = this.clone();
-            Route::post(
+            let api = Route::post(
                 this.name,
                 path,
                 this.form.clone(),
@@ -79,16 +134,18 @@ impl FormView {
                 move |mut ctx| {
                     // The JSON route has already applied the form exactly once.
                     let values = Values(std::mem::take(&mut ctx.data));
-                    (action.submit)(ctx, values)
+                    let action = action.clone();
+                    async move { action.invoke(ctx, values).await }
                 },
-            )
-            .bind(registry, std::convert::identity)?;
+            );
+            this.submission_route(api)
+                .bind(registry, std::convert::identity)?;
         }
         if let Some(path) = this.html {
             if this.page_title.is_some() {
                 registry.detail_templates.extend(this.form.templates());
                 let view = this.clone();
-                Route::page(&format!("page_{}", this.name), path, move |ctx| {
+                let page = Route::page(&format!("page_{}", this.name), path, move |ctx| {
                     let view = view.clone();
                     async move {
                         let mut layout = view.layout(&ctx);
@@ -96,8 +153,9 @@ impl FormView {
                             .layout_rows(&mut layout, &Default::default(), ctx.actor());
                         ctx.render("form.html", layout, 200)
                     }
-                })
-                .bind(registry, std::convert::identity)?;
+                });
+                let page = if this.guest { page.public() } else { page };
+                page.bind(registry, std::convert::identity)?;
             }
             let action = this.clone();
             let mut html = Route::view(
@@ -110,7 +168,8 @@ impl FormView {
             );
             html.body = BodyKind::Form;
             html.repeated.include("", &this.form);
-            html.bind(registry, std::convert::identity)?;
+            this.submission_route(html)
+                .bind(registry, std::convert::identity)?;
         }
         Ok(())
     }
@@ -124,11 +183,21 @@ impl FormView {
         layout
     }
 
+    async fn invoke(&self, mut ctx: Context, values: Values) -> Result<Response> {
+        if self.guest {
+            let input = self.form.submission_values(&values);
+            let message = serde_json::to_vec(&(self.name, &ctx.params, input))?;
+            ctx.guest_submission = Some(ctx.session()?.submission_key(&message)?);
+        }
+        (self.submit)(ctx, values).await
+    }
+
     async fn run(self: Arc<Self>, mut ctx: Context) -> Result<Response> {
         let fields = std::mem::take(&mut ctx.data);
         let values = self.form.bind(&fields, true, ctx.actor());
         if self.page_title.is_none() {
-            return (self.submit)(ctx, values?)
+            return self
+                .invoke(ctx, values?)
                 .await
                 .map_err(|e| self.form.row_positions(&fields, e));
         }
@@ -139,7 +208,8 @@ impl FormView {
         let actor = ctx.actor().cloned();
         let mut layout = self.layout(&ctx);
         let outcome = match values {
-            Ok(values) => (self.submit)(ctx, values)
+            Ok(values) => self
+                .invoke(ctx, values)
                 .await
                 .map_err(|e| self.form.row_positions(&fields, e)),
             Err(e) => Err(e),
@@ -166,6 +236,45 @@ impl FormView {
     }
 }
 impl Context {
+    /// Insert a guest form into an application storage model at most once.
+    /// The required unique text column must hold a 64-character receipt.
+    /// Keep this column private. The form's name, path arguments, current
+    /// session and validated fields identify a retry across HTML and JSON.
+    /// Missing and empty optional controls count alike. Array order matters.
+    ///
+    /// Returns true for a committed insert and false for an existing receipt.
+    /// Complete business checks before calling. A retry after an uncertain
+    /// commit is safe in the same session while the row is retained. This
+    /// operation does not open access to mounted or audited resources.
+    pub async fn insert_once<M: Model>(
+        &self,
+        receipt: Column<M, String>,
+        values: Vec<Assignment<M>>,
+    ) -> Result<bool> {
+        let key = self.guest_submission.ok_or(Error::Forbidden)?;
+        let field = receipt.field();
+        if M::SCOPE.is_some()
+            || field.kind != Kind::Text
+            || field.nullable
+            || field.max_len.is_some_and(|limit| limit < 64)
+        {
+            return Err(Error::Invalid(
+                "expected an unscoped model and a required guest receipt column",
+            ));
+        }
+        let mut tx = self.state.transaction().await?;
+        self.auth()?
+            .form_session_on(tx.connection_mut(), self.session()?)
+            .await?;
+        // The ORM verifies the declared unique key and resolves a concurrent
+        // insert by that key alone. Other uniqueness failures stay errors.
+        let (_, inserted) = tx
+            .get_or_create([receipt.set(hex::encode(key))], values)
+            .await?;
+        tx.commit().await?;
+        Ok(inserted)
+    }
+
     /// True on the HTML submission of a standalone form.
     pub fn is_form(&self) -> bool {
         self.form

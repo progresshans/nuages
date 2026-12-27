@@ -1047,6 +1047,9 @@ impl Operation {
             responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
         }
         operation["responses"] = responses;
+        if matches!(self, Self::Service(api) if api.guest.is_some()) {
+            operation["x-guest"] = true.into();
+        }
         if let Self::Service(api) = self
             && let Some((requests, window)) = api.rate_limit
         {
@@ -1054,7 +1057,7 @@ impl Operation {
             operation["x-rate-limit"] = json!({
                 "requests": requests,
                 "windowSeconds": window.as_secs_f64(),
-                "scope": "account",
+                "scope": if api.guest.is_some() { "session" } else { "account" },
                 "storage": "application-instance"
             });
         }

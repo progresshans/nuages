@@ -127,6 +127,9 @@ async fn real_http_shutdown_drains_or_cancels_pending_handlers_and_closes_the_po
         )
         .public();
         let mut app = App::new("HTTP")
+            .middleware(crate::Middleware::new(|_| async { Ok(()) }).on_response(
+                |_, status, headers| headers.set("X-App-Outcome", &status.to_string()),
+            ))
             .connections(1)
             .api_only()
             .listener_origin(addr)
@@ -163,7 +166,8 @@ Connection: close
                 tokio::task::yield_now().await;
             }
             probe.get("/ops/ready/").await?.expect_status(503);
-            probe.get("/slow/").await?.expect_status(503);
+            let stopped = probe.get("/slow/").await?.expect_status(503);
+            assert!(stopped.header("x-app-outcome").is_none());
             if !expire {
                 finish.notify_one();
             }
@@ -180,6 +184,12 @@ Connection: close
         .map_err(|_| Error::Timeout)?;
         observed?;
         let response = response.map_err(|_| Error::Internal)??;
+        let expected = if expire { "408" } else { "200" };
+        assert!(
+            response
+                .to_ascii_lowercase()
+                .contains(&format!("x-app-outcome: {expected}"))
+        );
         if expire {
             assert!(matches!(result, Err(Error::ShutdownTimeout)));
             assert!(response.starts_with("HTTP/1.1 408"));
