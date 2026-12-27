@@ -87,6 +87,78 @@ fn title() -> Value {
         "additionalProperties":false,"required":["title"]})
 }
 
+#[tokio::test]
+async fn typed_input_paths_stop_at_declared_names_and_never_echo_custom_errors() -> Result<()> {
+    #[derive(Deserialize)]
+    struct Day {
+        #[serde(rename = "startsOn")]
+        starts_on: Date,
+    }
+    #[derive(Deserialize)]
+    struct Schedule {
+        days: Vec<Day>,
+        notes: std::collections::BTreeMap<String, Date>,
+    }
+    let route = Route::post(
+        "dates",
+        "/dates/",
+        || {
+            json!({"type":"object","required":["days","notes"],"additionalProperties":false,"properties":{
+                "days":{"type":"array","items":{"type":"object","required":["startsOn"],
+                    "properties":{"startsOn":{"type":"string","format":"date"}}}},
+                "notes":{"type":"object","additionalProperties":{"type":"string"}}
+            }})
+        },
+        || json!({"type":"integer"}),
+        |mut ctx| async move {
+            let value: Schedule = ctx.input()?;
+            let valid = value
+                .days
+                .iter()
+                .filter(|day| day.starts_on.to_string() == "2028-02-29")
+                .count();
+            ctx.json(valid + value.notes.len())
+        },
+    );
+    let root = tempfile::tempdir()?;
+    let project = App::new("Dates")
+        .accounts(Accounts::username())
+        .route(route)
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut client = app.test_user("planner").await?.login().await?;
+    let valid = json!({"startsOn":"2028-02-29"});
+    let input = json!({"days":[valid,valid],"notes":{}});
+    assert_eq!(
+        client
+            .post_json("/dates/", input.clone())
+            .await?
+            .expect_status(200)
+            .json()?,
+        json!(2)
+    );
+    let mut invalid = input.clone();
+    invalid["days"][1]["startsOn"] = json!("2027-02-29");
+    let mut dynamic = input;
+    dynamic["notes"]["name-must-not-leak"] = json!("not-a-date");
+    for (body, path) in [
+        (invalid, json!(["days", "1", "startsOn"])),
+        (dynamic, json!(["notes"])),
+    ] {
+        let response = client.post_json("/dates/", body).await?.expect_status(422);
+        let problem = response.json()?;
+        assert_eq!(problem["errors"][0]["path"], path);
+        assert_eq!(problem["errors"][0]["code"], "invalid_input");
+        for private in ["2027-02-29", "name-must-not-leak", "not-a-date"] {
+            assert!(!response.text()?.contains(private));
+        }
+    }
+    app.close().await;
+    Ok(())
+}
+
 async fn echo(mut ctx: Context) -> Result<Response> {
     let msg: Message = ctx.input()?;
     ctx.json(json!({"title":msg.title}))

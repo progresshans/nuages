@@ -75,6 +75,10 @@ pub struct Context {
 }
 
 impl Context {
+    pub(crate) fn input_schema(&self) -> Option<&Value> {
+        Some(self.endpoint.service()?.input.as_ref()?.document())
+    }
+
     pub fn actor(&self) -> Option<&Actor> {
         match self.credential.as_ref()? {
             Credential::Session(session) => session.actor(),
