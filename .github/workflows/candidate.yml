@@ -1,31 +1,54 @@
 name: Candidate workspace
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Full workspace with database recovery, or server suites only
+        type: choice
+        default: full
+        options:
+          - full
+          - servers
 
 permissions:
   contents: read
 
-# Run the expensive Linux check only for an explicitly selected revision.
-# The normal PR job already checks the change-specific SQLite paths.
+# Only an explicit candidate dispatch starts databases. A PR still has
+# one path-selected job and does not repeat these checks on merge.
 concurrency:
-  group: candidate-${{ github.sha }}
+  group: candidate-${{ github.sha }}-${{ inputs.scope }}
   cancel-in-progress: false
 
 jobs:
   workspace:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      SCOPE: ${{ inputs.scope }}
+      RWF_PG17_PORT: "25433"
+      RWF_MYSQL84_PORT: "23306"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Use the declared minimum Rust release
+      - name: Select minimum Rust for full candidates or stable for DB iteration
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')
+          case "$SCOPE" in
+            full) version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])') ;;
+            servers) version=stable ;;
+            *) exit 2 ;;
+          esac
           rustup toolchain install "$version" --profile minimal --no-self-update
           echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
-      - name: Run workspace tests and doctests in one build
+      - name: Prepare isolated TLS servers
         run: |
+          test ! -e .local/db
           git rev-parse HEAD
           rustc -vV
-          cargo test --profile verify --workspace --all-features --locked --no-fail-fast
+          ./db up pg mysql
+      - name: Run candidate checks in a single Cargo build
+        run: ./db candidate "$SCOPE"
+      - name: Stop both disposable services
+        if: always()
+        run: ./db stop pg mysql

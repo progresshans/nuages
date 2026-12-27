@@ -877,9 +877,13 @@ impl Operation {
                     #[cfg(feature = "images")]
                     Output::Image => return Self::Image.responses(accounts),
                 };
-                let mut responses = success("200", schema.clone());
-                if api.created {
-                    responses["201"] = success("201", schema)["201"].take();
+                let mut responses = success("200", schema);
+                if let Some(status) = api.additional_success() {
+                    let code = status.as_str();
+                    responses[code] = responses["200"].clone();
+                    if code == "202" {
+                        responses[code]["description"] = "Accepted for processing".into();
+                    }
                 }
                 responses
             }

@@ -70,3 +70,43 @@ fn metadata_construction_defaults_to_storage_only_while_derived_fields_keep_thei
     assert_eq!(parent.on_delete, Some(OnDelete::Restrict));
     assert_eq!(parent.target, Some("catalog_folder"));
 }
+
+#[test]
+fn shorthand_uses_the_declared_model_even_after_an_import_alias() {
+    use catalog::Folder as Source;
+    cloud::data::projection! {
+        #[derive(serde::Serialize)]
+        Card for Source { id, title as label }
+    }
+    let card = Card {
+        id: Key::<Source>::new(7).unwrap(),
+        label: "Plans".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(card).unwrap(),
+        serde_json::json!({"id":"7","label":"Plans"})
+    );
+}
+
+#[derive(cloud::data::ModelField, Debug, PartialEq)]
+struct Units(i64);
+
+#[derive(Model)]
+#[model(name = "catalog.Stock", table = "catalog_stock", crate = "cloud")]
+struct Stock {
+    id: cloud::UuidKey<Self>,
+    amount: Option<Units>,
+}
+
+cloud::data::projection!(StockCard for Stock { id, amount as available });
+
+#[test]
+fn inferred_slots_preserve_uuid_nullable_and_domain_types() {
+    let id = cloud::UuidKey::<Stock>::new_v4().unwrap();
+    let card = StockCard {
+        id,
+        available: Some(Units(3)),
+    };
+    assert_eq!(card.id, id);
+    assert_eq!(card.available, Some(Units(3)));
+}

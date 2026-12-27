@@ -1,5 +1,9 @@
 //! One input contract for the browser, JSON and the data part of image uploads.
-use crate::orders::{self, PlaceOrder, Receipt};
+use crate::{
+    catalog,
+    models::Purchase,
+    orders::{self, PlaceOrder, Receipt},
+};
 use nuages::{dto, prelude::*};
 
 pub(super) fn register(app: App) -> App {
@@ -43,6 +47,66 @@ pub(super) fn register(app: App) -> App {
         .created()
         .with_image(),
     )
+}
+
+pub(crate) fn requests(app: App) -> App {
+    app.route(Route::accept_typed(
+        "shop.request_order",
+        "/api/organizations/{org}/order-requests/",
+        request_order,
+    ))
+    .route(Route::get_typed(
+        "shop.order_progress",
+        "/api/organizations/{org}/order-requests/{id}/",
+        progress,
+    ))
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct Submission {
+    id: Key<Purchase>,
+    status_url: String,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct Progress {
+    id: Key<Purchase>,
+    approved: bool,
+}
+
+// A purchaser can request approval without downloading every line of a
+// receipt. The existing command reserves stock and creates the pending
+// purchase before we issue a monitor link. Only a reviewer may approve it.
+async fn request_order(ctx: Context, input: PlaceOrder) -> Result<dto::Acceptance<Submission>> {
+    let (receipt, created) = reserve(&ctx, input).await?;
+    let submission = Submission {
+        id: receipt.id,
+        status_url: ctx.url_for(
+            "shop.order_progress",
+            &[
+                ("org", &receipt.organization_id.to_string()),
+                ("id", &receipt.id.to_string()),
+            ],
+        )?,
+    };
+    Ok(if created {
+        dto::Acceptance::Accepted(submission)
+    } else {
+        dto::Acceptance::Replayed(submission)
+    })
+}
+
+async fn progress(ctx: Context) -> Result<Progress> {
+    let mut cmd = ctx.snapshot().await?;
+    let member = catalog::membership(&mut cmd, ctx.path_key("org")?).await?;
+    let purchase = cmd
+        .get(&orders::owned_by(member.user), ctx.path_key("id")?)
+        .await?;
+    cmd.commit().await?;
+    Ok(Progress {
+        id: purchase.id,
+        approved: purchase.approved_by.is_some(),
+    })
 }
 
 // The command combines duplicate items and checks the sum, inventory and

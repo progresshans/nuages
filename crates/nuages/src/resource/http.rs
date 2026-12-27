@@ -975,7 +975,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         layout["action"] = ctx.path.clone().into();
         let mut fields = self.form_fields(actor, row.as_ref());
         if admin {
-            self.arrange_admin_fields(&mut fields, &mut layout);
+            self.arrange_admin_fields(actor, row.as_ref(), &mut fields, &mut layout);
         }
         layout["fields"] = fields.into();
         if !ctx.read_only {

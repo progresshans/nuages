@@ -165,10 +165,10 @@ console.log(await bookRequest("PATCH", path, { version, title: "이전 버전으
 
 ```sh
 unset DATABASE_URL NUAGES_ORIGIN
-cargo run --locked -- manage staff librarian library.manage
+cargo run --locked -- manage staff librarian --group librarians --grant library.manage
 ```
 
-이 명령은 해당 계정에 직원 자격과 `editors` 소속을 부여하고 **그룹 전체에 권한을 추가**한다. 기존 그룹을 사용하는 환경에서는 영향을 먼저 확인한다. 권한 변경 후 다시 로그인한다.
+이 명령은 해당 계정에 직원 자격과 `librarians` 소속을 부여하고 **그룹 전체에 권한을 추가**한다. 기존 그룹을 사용하는 환경에서는 영향을 먼저 확인한다. 권한 변경 후 다시 로그인한다.
 
 [도서 관리자](http://127.0.0.1:18787/admin/books/)에서 비공개 도서도 조회하고 공개 도서와 비공개 도서에 각각 직원 메모를 저장한다. 담당자는 일반 상세 화면과 API에서도 메모를 볼 수 있다. `reader1`과 `reader2`에게는 메모가 노출되지 않아야 한다. 담당자의 내 책 목록은 담당자가 직접 등록한 책으로 한정된다.
 
@@ -365,13 +365,15 @@ LOANS="$(mktemp -d)"
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations make
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations plan
 BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations apply
-"$BOOKS" migrations merge "$LOANS/migrations" --ordered
+"$BOOKS" migrations merge "$LOANS/migrations" --ordered --json
 ```
 
-미리보기에서 공통 파일과 양쪽 끝의 체크섬을 확인한다. 로컬에는 이미 저자와 연결 테이블이 있으므로 추가할 작업은 `library.Loan` 테이블 생성이다. 같은 번호를 가진 다른 분기의 파일로 기존 파일을 교체하면 적용한 이력이 손상된다. 아래 첫 줄은 두 분기를 만든 경우에만 실행한다.
+미리보기에서 공통 파일과 양쪽 끝의 체크섬을 확인한다. 로컬에는 이미 저자와 연결 테이블이 있으므로 추가할 작업은 `library.Loan` 테이블 생성이다. 같은 번호를 가진 다른 분기의 파일로 기존 파일을 교체하면 적용한 이력이 손상된다. 두 분기를 만들었다면 아래 명령에서 검토한 지문을 입력한다. 한 이력에서 작업했다면 바로 `migrations check`부터 실행한다.
 
 ```sh
-"$BOOKS" migrations merge "$LOANS/migrations" --ordered --write
+printf 'Reviewed fingerprint > '
+IFS= read -r FINGERPRINT
+"$BOOKS" migrations merge "$LOANS/migrations" --ordered --write --reviewed "$FINGERPRINT"
 "$BOOKS" migrations check
 "$BOOKS" migrations plan
 "$BOOKS" migrations apply
@@ -379,7 +381,7 @@ BOOKS_MIGRATION_STAGE=authors "$BOOKS" migrations apply
 NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 ```
 
-[분기 검사](tests/library/branches.rs)는 저자 이력 적용 후 실제 도서에 저자를 연결한 상태에서 대출 이력만 병합한다. 양쪽 원본 파일, 병합 재실행, 새 설치와 최종 저장 정의의 일치, 기존 도서와 연결 보존을 확인한다.
+[검토 지문](../../docs/DATABASES.md#두-이력의-부모와-검토한-결과-고정하기)은 계보와 실제로 추가할 파일을 고정한다. [분기 검사](tests/library/branches.rs)는 저자 이력 적용 후 실제 도서에 저자를 연결한 상태에서 대출 이력만 병합한다. 양쪽 원본 파일, 병합 재실행, 새 설치와 최종 저장 정의의 일치, 기존 도서와 연결 보존을 확인한다.
 
 ### 일곱 단계를 한 번에 설치하기
 

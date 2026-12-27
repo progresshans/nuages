@@ -157,6 +157,8 @@ Route::post_typed(
 
 [Shop의 지출 확인](../examples/shop/src/routes.rs)은 `Result<spending::Acknowledgement>`를 반환한다. 성공 상태는 200이다. 최초 생성과 중복 요청을 구별하는 POST에는 `Route::create_typed`를 사용한다. 앱이 `dto::Creation::Created(value)`를 반환하면 201, `Replayed(value)`를 반환하면 200이며 두 경우 모두 내부 값만 JSON으로 보낸다. 중복 판정은 앱이 맡는다.
 
+주문 승인처럼 접수한 뒤에 별도 처리가 필요하면 [`Route::accept_typed`](../examples/shop/src/routes/checkout.rs)를 선택한다. `dto::Acceptance::Accepted(receipt)`는 202, `Replayed(receipt)`는 200과 함께 같은 형식의 접수증을 보낸다. [202 Accepted](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.3)는 처리 완료를 보장하지 않는다. 실제 저장, 재시도 여부와 중복 판정은 앱이 맡는다. 접수증에는 사용자가 현재 상태를 확인할 수 있는 경로를 함께 제공하는 것이 좋다.
+
 기존 인증·CSRF와 아래의 객체·오류 규칙을 그대로 적용한다. PATCH와 PUT은 `#[serde(deny_unknown_fields)]` 등으로 허용 필드를 닫고 전체 교체에는 모든 키를 요구한다. HTML과 같은 `Form`을 쓰거나 응답 헤더를 직접 붙일 때는 일반 경로에 `dto::request`나 `dto::response`를 조합할 수 있다. [방향별 필드와 응답 상태 검사](../crates/nuages/tests/storage/dto/typed.rs)
 
 ### 직접 작성한 JSON 경로의 계약
@@ -182,9 +184,10 @@ let preview = Route::post(
 
 `Route::get`, `post`, `patch`, `put_replace`에 제공하는 JSON 스키마 함수는 경로를 만들 때 평가한다. 등록 단계에서 [검사기](../crates/nuages/src/route/body.rs)를 준비하고 같은 선언을 OpenAPI에 넣는다. 잘못된 선언과 해석할 수 없는 외부 참조는 앱 구성 오류다. 단일 스키마 안의 참조를 사용한다. 파일이나 네트워크에서 참조를 불러오지 않는다.
 
+- 직접 상태를 정하는 `Route::post(...).accepted()`는 200과 202를 허용한다. `Response::json(202, receipt)`처럼 상태를 명시하고 두 응답에 같은 출력 스키마를 사용한다. `.created()`와 `.accepted()`를 함께 쓰거나 다른 HTTP 메서드에 붙이면 등록을 거부한다. 기본 POST 성공은 200이다.
 - 수동 JSON 입력은 객체다. 파싱한 값을 핸들러 호출 전에 검사한다. 추가 키를 금지하려면 POST에서 `additionalProperties: false`를 선언한다. PATCH·전체 교체는 기존의 닫힌 필드 집합 규칙을 유지한다. 키 생략과 명시적인 null은 서로 다르며 기본값을 주입하지 않는다. `with_image`는 JSON으로 전달하는 `data` 부분에 적용한다.
 - 일반 스키마는 JSON Schema Draft 2020-12의 타입, 길이, 필수 항목, 중첩 객체·배열, 수치 조건 등을 쓴다. `format`, `readOnly`, `writeOnly`, `x-*`는 주석이다. 형식 변환과 앱별 업무 검사는 별도로 작성한다. `FormView`와 자동 리소스는 기존 입력 변환과 검증을 유지한다. 수동 경로의 입력 검사는 인증과 본문 처리, 요청 한도 판정 후 핸들러 호출 전에 수행한다.
-- 선언에 맞지 않는 입력은 422와 경로별 오류다. 자동 리소스에서 허용하지 않은 필드에 접근하면 403일 수 있다. 파싱 오류·권한 오류와 구분한다. 성공 JSON의 타입과 제약은 직렬화에 사용한 값으로 확인한다. 선언한 200 또는 `.created()`의 201에 맞지 않는 성공 응답은 본문을 공개하지 않고 500을 반환한다. HTML, 파일, 오류 응답과 자동 생성 목록에는 일반 JSON 검사기를 추가하지 않는다.
+- 선언에 맞지 않는 입력은 422와 경로별 오류다. 자동 리소스에서 허용하지 않은 필드에 접근하면 403일 수 있다. 파싱 오류·권한 오류와 구분한다. 성공 JSON의 타입과 제약은 직렬화에 사용한 값으로 확인한다. 기본 200과 명시한 추가 상태(`.created()`의 201 또는 `.accepted()`의 202)에 맞지 않는 성공 응답은 본문을 공개하지 않고 500을 반환한다. HTML, 파일, 오류 응답과 자동 생성 목록에는 일반 JSON 검사기를 추가하지 않는다.
 - **직접 작성한 JSON 목록**은 `Route::list`를 리소스에 등록할 때 해당 공개 필드로 페이지 응답 명세를 한 번 준비한다. 페이지 번호·목록·다음 페이지 여부가 빠지거나 명세 밖의 필드를 포함한 성공 응답은 내부 오류로 처리한다. [공개 행의 조회](API.md#직접-작성한-목록에서-페이지-사용하기)는 실제 사용자와 행별 권한을 적용한다. 스키마 검사는 접근 판정을 대신할 수 없다.
 - **저장이 먼저 끝났을 수 있다.** 응답 검사는 이미 커밋한 변경을 롤백하지 않는다. 같은 쓰기를 자동으로 재시도하지 않는다. [공통 입력 시나리오](../crates/nuages/tests/storage/json_contracts.rs)에서 수동 POST·PATCH, 폼 API와 자동 CRUD의 명세와 실행 결과를 비교한다.
 
@@ -264,7 +267,7 @@ struct Mark(String);
 | 알려지지 않은 맵 키나 열거형 값에서 역직렬화 실패 | 명세에서 확정할 수 있는 속성과 배열 위치까지만 표시한다. 값과 내부 오류 원문은 보내지 않는다. |
 | 유효한 주문의 재고 부족이나 대출·입장 중복 | 업무 명령이 해당 앱의 충돌·재전송 정책을 적용한다. 입력 검사로 대체하지 않는다. |
 
-요청용 JSON Schema는 역직렬화 방향, 응답용은 직렬화 방향으로 생성한다. 재귀 구조체는 모든 하위 스키마를 인라인으로 만들 수 없다. [OpenAPI 생성기](../crates/nuages/src/spec/references.rs)는 각 작업의 JSON 본문, 첨부 `data`, 200·201 응답 아래에 들어간 로컬 JSON Pointer 참조를 해당 문서 위치로 연결한다. 실행 중 검사기는 원래 스키마를 사용한다. 별도 `$id`가 지정된 하위 스키마, 예시와 기본값의 데이터는 바꾸지 않는다. 임의의 사용자 정의 키워드와 이름 기반 앵커까지 재작성하지 않는다.
+요청용 JSON Schema는 역직렬화 방향, 응답용은 직렬화 방향으로 생성한다. 재귀 구조체는 모든 하위 스키마를 인라인으로 만들 수 없다. [OpenAPI 생성기](../crates/nuages/src/spec/references.rs)는 각 작업의 JSON 본문, 첨부 `data`, 각 성공 응답 아래에 들어간 로컬 JSON Pointer 참조를 해당 문서 위치로 연결한다. 실행 중 검사기는 원래 스키마를 사용한다. 별도 `$id`가 지정된 하위 스키마, 예시와 기본값의 데이터는 바꾸지 않는다. 임의의 사용자 정의 키워드와 이름 기반 앵커까지 재작성하지 않는다.
 
 [재귀 입력과 참조 검사](../crates/nuages/tests/storage/dto/references.rs) · [타입 변환과 응답 검사](../crates/nuages/tests/storage/json_contracts.rs) · [실제 앱 비교](RELEASE.md#p27-모델-폼과-api)
 
@@ -591,12 +594,17 @@ let app = App::new("Library")
 
 #### 등록·수정 폼의 순서와 묶음
 
-[Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 상품과 수량을 나란한 순서로 두고 공급처를 따로 묶는다.
+[Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 등록할 때 상품과 수량을 먼저 받고 공급처를 따로 묶는다. 수정할 때는 기존 상품을 유지하며 공급처와 수량을 한 묶음으로 표시한다.
 
 ```rust
 Admin::at("/admin/purchases/")
-    .fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
-    .fieldset("거래처", Purchase::SUPPLIER)
+    .add_fields(|f| {
+        f.fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
+            .fieldset("거래처", Purchase::SUPPLIER)
+    })
+    .change_fields(|f| {
+        f.fieldset("발주 내용 수정", (Purchase::SUPPLIER, Purchase::QUANTITY))
+    })
     .action(APPROVE)
     .bulk_action(APPROVE)
     .action(REJECT)
@@ -604,8 +612,20 @@ Admin::at("/admin/purchases/")
     .action_label_for(REJECT, "반려")
 ```
 
-- 제목 없이 순서만 지정할 때는 `.field_order((Purchase::QUANTITY, Purchase::SUPPLIER))`를 쓴다. 두 메서드는 열 하나 또는 같은 모델의 열 튜플을 받는다. 선언한 순서대로 표시하고, 지정하지 않은 입력과 폼 추가 항목은 기존 순서로 뒤에 둔다. 같은 열을 두 번 지정하거나, 읽기 전용 관리자·편집할 수 없는 열·빈 제목을 설정하면 등록에 실패한다.
-- 등록·수정 구분과 현재 사용자·행의 정책을 통과한 입력만 배치한다. 등록할 때 `Purchase::PRODUCT`는 `product_id`로 제출하고 수정할 때는 수량만 첫 묶음에 남는다. 모든 입력을 감춘 묶음은 제목도 숨긴다. 목록 열, 읽기 전용 표시, 인라인 자식, 공개 페이지와 JSON 스키마는 이 설정으로 바뀌지 않는다.
+- `Admin::fieldset`과 `Admin::field_order`로 공통 구성을 정한다. 등록 전용 `add_fields`와 수정 전용 `change_fields`에는 `nuages::AdminFields`를 받아 같은 방식으로 구성하는 함수를 넘긴다. 전용 구성이 있으면 그 화면에서는 공통 구성 대신 전용 구성을 적용한다. 같은 화면에서 여러 번 호출하면 선언 순서로 이어진다.
+- `fields_when`으로 직원과 현재 행에 따라 구성을 선택할 수 있다. 첫 번째로 일치한 구성을 사용하고, 일치하지 않으면 등록·수정 전용 구성과 공통 구성 순으로 찾는다. 조건에는 등록 시 `None`, 수정 시 권한을 확인해 읽은 저장 행을 전달한다. 실패한 제출을 다시 표시할 때도 서버의 저장 행을 기준으로 한다. 화면의 차이로 드러내도 되는 정보만 조건에 사용한다.
+
+```rust
+Admin::at("/office/")
+    .field_order((Request::TITLE, Request::NOTE))
+    .fields_when(
+        |actor, row| actor.can("clinic.priority") && row.is_some_and(|r| r.accepted),
+        |f| f.fieldset("Priority", Request::TITLE).fieldset("Internal", Request::NOTE),
+    )
+```
+
+- 모든 구성을 앱 등록 시 검사한다. 같은 구성에서 열을 중복 지정하거나 읽기 전용 관리자·편집할 수 없는 열·빈 제목을 설정하면 실패한다. 등록 전용에는 생성 가능한 열, 수정 전용에는 변경 가능한 열을 쓴다.
+- 현재 사용자와 행의 정책을 통과한 입력만 배치한다. 등록할 때 `Purchase::PRODUCT`는 `product_id`로 제출하고 수정할 때는 생성 전용 설정에 따라 제외된다. 지정하지 않은 입력과 폼 추가 항목은 기존 순서로 뒤에 둔다. 입력을 전부 감춘 묶음은 제목도 숨긴다. 읽기 전용 처리와 필드 가림은 정책과 스키마가 담당한다. 이 설정으로 목록 열, 인라인 자식, 공개 페이지와 JSON은 바뀌지 않는다.
 - 기본 폼은 `fieldset`과 `legend`로 제목을 연결한다. 오류 요약은 해당 입력으로 이동하고 입력은 `aria-describedby`로 오류 내용을 연결한다. 재표시할 때 쓰기 전용 값은 비운다. [정책·별칭·오류·감사 검사](../crates/nuages/tests/storage/admin/fields.rs) · [실제 승인·반려와 발주 폼](../examples/supply/tests/restock.rs)
 
 #### 조회 전용 관리자

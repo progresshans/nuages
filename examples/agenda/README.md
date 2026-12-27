@@ -14,11 +14,11 @@ cargo run --locked -- migrations apply
 NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 ```
 
-1. [회원가입](http://127.0.0.1:18788/auth/signup/)에서 개발용 계정 `organizer`를 만든다. 같은 저장소의 새 터미널에서 아래 명령으로 해당 계정에 직원 자격과 편집 권한을 준다. `editors` 그룹 전체에 이 권한이 부여되므로 격리된 예제 DB에서 실행한다.
+1. [회원가입](http://127.0.0.1:18788/auth/signup/)에서 개발용 계정 `organizer`를 만든다. 같은 저장소의 새 터미널에서 아래 명령으로 해당 계정에 직원 자격과 편집 권한을 준다. `organizers` 그룹 전체에 이 권한이 부여되므로 격리된 예제 DB에서 실행한다.
 
    ```sh
    cd examples/agenda
-   cargo run --locked -- manage staff organizer agenda.manage
+   cargo run --locked -- manage staff organizer --group organizers --grant agenda.manage
    ```
 
 2. [로그인](http://127.0.0.1:18788/auth/login/)한 뒤 [항목 추가](http://127.0.0.1:18788/events/new/)에서 행사명 `Sunset live quartet`, 분야 코드 `jazz`, 장소 `소극장`을 입력한다. 좌석 수·내부 메모는 비우고 승인 여부는 미결정으로 저장한다.

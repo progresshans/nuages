@@ -94,11 +94,28 @@ async fn exercise(database: Option<&str>) -> Result<()> {
         .and_then(|s| s.to_str())
         .ok_or(Error::Internal)?;
     let previous = upgrade::previous(root.path(), database, password).await?;
-    let mut definition = shop_app::app().origin(ORIGIN);
-    if let Some(url) = database {
-        definition = definition.database_url(url);
+    let configured = |app: App| {
+        let app = app.origin(ORIGIN);
+        if let Some(url) = database {
+            app.database_url(url)
+        } else {
+            app
+        }
+    };
+    let original = configured(shop_app::app()).project(root.path())?.describe();
+    assert!(
+        original["paths"]
+            .get("/api/organizations/{org}/order-requests/")
+            .is_none()
+    );
+    let project = configured(shop_app::with_order_requests()).project(root.path())?;
+    let expanded = project.describe();
+    for path in [
+        "/api/organizations/{org}/orders/",
+        "/api/organizations/{org}/orders/{id}/",
+    ] {
+        assert_eq!(original["paths"][path], expanded["paths"][path]);
     }
-    let project = definition.project(root.path())?;
     // Only this fixture's old contract guarantees one item per link.
     assert!(project.migrations().preview().is_err());
     project
@@ -118,15 +135,12 @@ async fn exercise(database: Option<&str>) -> Result<()> {
 
     // Replay the durable receipt after the original response and process
     // are gone. A price change and later orders must not alter the result.
-    let mut definition = shop_app::delivery::with_carrier(
-        shop_app::app().origin(ORIGIN),
+    let definition = shop_app::delivery::with_carrier(
+        configured(shop_app::with_order_requests()),
         fixture.org,
         operator,
         delivery::TEST_KEY,
     );
-    if let Some(url) = database {
-        definition = definition.database_url(url);
-    }
     let project = definition.project(root.path())?;
     project.migration_command("apply").await?;
     let reopened = project.start().await?;

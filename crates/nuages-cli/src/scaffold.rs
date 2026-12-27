@@ -2,16 +2,18 @@
 use crate::new::{COMMON, Source, module_manifest, package_name, write_project};
 use std::{ffi::OsString, io, path::Path};
 
-pub(super) const USAGE: &str = "nuages new-module <directory> [--rev <40-hex-commit>]";
+pub(super) const USAGE: &str =
+    "nuages new-module <directory> [--rev <40-hex-commit> | --registry NAME]";
 
 pub(super) const HELP: &str = "\
-nuages new-module <directory> [--rev <40-hex-commit>]
+nuages new-module <directory> [--rev <40-hex-commit> | --registry NAME]
 
 Create an independent Rust library in a new directory, for example:
   nuages new-module stock-notes
 
 Use NUAGES_SOURCE for a local Nuages checkout or --rev for a reviewed Git
-commit. Use the same source as the consuming applications. The command
+commit, or --registry NAME for the exact CLI version in a configured registry.
+Use the same source as the consuming applications. The command
 prints registration snippets for HTML and API-only apps and saves them
 in the module README. It never changes host files or applies migrations.";
 
@@ -98,16 +100,20 @@ nuages run
 }
 
 pub(super) fn create(args: &[OsString]) -> io::Result<()> {
-    let (directory, revision) = match args {
+    let (directory, selection) = match args {
         [directory] => (directory, None),
-        [directory, flag, rev] if flag == "--rev" => (directory, Some(rev.as_os_str())),
-        [flag, rev, directory] if flag == "--rev" => (directory, Some(rev.as_os_str())),
+        [directory, flag, rev] if flag == "--rev" || flag == "--registry" => {
+            (directory, Some((flag.as_os_str(), rev.as_os_str())))
+        }
+        [flag, rev, directory] if flag == "--rev" || flag == "--registry" => {
+            (directory, Some((flag.as_os_str(), rev.as_os_str())))
+        }
         _ => return Err(io::Error::other(USAGE)),
     };
     let destination = Path::new(directory);
     let package = package_name(destination)?;
     let library = identifier(package)?;
-    let source = Source::resolve(revision)?;
+    let source = Source::resolve(selection)?;
     let slug = package.to_ascii_lowercase();
     let steps = instructions(package, &library);
     let code = LIBRARY
