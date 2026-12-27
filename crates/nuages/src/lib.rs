@@ -49,6 +49,8 @@ mod client;
 mod commands;
 pub use commands::AppModule;
 pub mod data;
+#[cfg(feature = "dto")]
+pub mod dto;
 mod operations;
 pub use operations::{ActivitySnapshot, Metrics, Snapshot};
 mod resource;
