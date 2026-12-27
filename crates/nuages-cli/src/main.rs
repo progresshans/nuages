@@ -17,9 +17,9 @@ use std::{
 const HELP: &str = "\
 Nuages — create and run a Rust web application
 
-  nuages new <directory>           Use a local checkout or extracted source bundle
-  nuages new <directory> --rev <40-hex-commit>
-                                   Pin a Nuages Git commit without a local checkout
+  nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit>]
+                                   Create Board (default), HTML Notes or API-only Notes
+  nuages new --help                See examples and source selection
   nuages app --help                List application commands in this project
   nuages app <name> [arguments]    Run an application command
   nuages check                     Validate application declarations
@@ -107,19 +107,14 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
     match command {
         None if args.is_empty() => println!("{HELP}"),
         Some("-h" | "--help" | "help") => println!("{HELP}"),
-        Some("new") if help => println!("{HELP}"),
+        Some("new") if help => println!("{}", new::HELP),
         Some("-V" | "--version") => println!("nuages {}", env!("CARGO_PKG_VERSION")),
-        Some("new") if args.len() == 2 || (args.len() == 4 && args[2] == "--rev") => {
-            new::create(Path::new(&args[1]), args.get(3).map(OsString::as_os_str))?;
+        Some("new") => {
+            let destination = new::create(&args[1..])?;
             println!(
                 "Created {}. In that directory, run nuages check, then nuages migrations make, plan and apply.",
-                Path::new(&args[1]).display()
+                destination.display()
             );
-        }
-        Some("new") => {
-            return Err(io::Error::other(
-                "usage: nuages new <directory> [--rev <40-hex-commit>]",
-            ));
         }
         Some("dev") if help => println!("usage: nuages dev"),
         Some("dev") if args.len() != 1 => return Err(io::Error::other("usage: nuages dev")),

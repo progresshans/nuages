@@ -1,43 +1,12 @@
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
-// Cargo packages the targets of these in-crate links. The checkout keeps
-// one authoritative copy of Board and of the license texts.
-const FILES: &[(&str, &str)] = &[
-    ("src/main.rs", include_str!("../templates/board/main.rs")),
-    ("src/lib.rs", include_str!("../templates/board/lib.rs")),
-    (
-        "src/articles.rs",
-        include_str!("../templates/board/articles.rs"),
-    ),
-    ("src/views.rs", include_str!("../templates/board/views.rs")),
-    (
-        "licenses/nuages/LICENSE-APACHE",
-        include_str!("../LICENSE-APACHE"),
-    ),
-    (
-        "licenses/nuages/LICENSE-MIT",
-        include_str!("../LICENSE-MIT"),
-    ),
-    (
-        "licenses/nuages/NOTICE.md",
-        "\
-# Nuages Board template
-
-The original generated Rust source files come from the
-Board example in [Nuages](https://github.com/progresshans/nuages) (examples/board).
-The example is available under MIT OR Apache-2.0. The corresponding license
-texts are included here. This notice covers the Nuages template only.
-",
-    ),
-    (
-        ".gitignore",
-        "\
+pub(super) const GITIGNORE: &str = "\
 /target/
 /.local/
 .env
@@ -55,6 +24,39 @@ texts are included here. This notice covers the Nuages template only.
 *.pfx
 *.log
 .DS_Store
+";
+
+// Cargo packages the targets of the in-crate links. The checkout keeps
+// one authoritative copy of Board and of the license texts.
+const COMMON: &[(&str, &str)] = &[
+    (".gitignore", GITIGNORE),
+    (
+        "licenses/nuages/LICENSE-APACHE",
+        include_str!("../LICENSE-APACHE"),
+    ),
+    (
+        "licenses/nuages/LICENSE-MIT",
+        include_str!("../LICENSE-MIT"),
+    ),
+];
+
+const BOARD: &[(&str, &str)] = &[
+    ("src/main.rs", include_str!("../templates/board/main.rs")),
+    ("src/lib.rs", include_str!("../templates/board/lib.rs")),
+    (
+        "src/articles.rs",
+        include_str!("../templates/board/articles.rs"),
+    ),
+    ("src/views.rs", include_str!("../templates/board/views.rs")),
+    (
+        "licenses/nuages/NOTICE.md",
+        "\
+# Nuages Board template
+
+The original generated Rust source files come from the
+Board example in [Nuages](https://github.com/progresshans/nuages) (examples/board).
+The example is available under MIT OR Apache-2.0. The corresponding license
+texts are included here. This notice covers the Nuages template only.
 ",
     ),
     (
@@ -100,6 +102,81 @@ The original Board template comes with [Nuages notices](licenses/nuages/NOTICE.m
     ),
 ];
 
+pub(super) const HELP: &str = "\
+Usage: nuages new <directory> [--template board|minimal|api] [--rev <40-hex-commit>]
+
+  board     Board with publishing, staff pages and images (default)
+  minimal   Personal notes with HTML pages and a JSON API
+  api       Personal notes with only a JSON API, without HTML dependencies
+
+Choose a new directory. Existing paths are never replaced. Without --rev,
+the CLI uses NUAGES_SOURCE or discovers a local checkout or source bundle.
+Do not combine NUAGES_SOURCE and --rev. Generation never fetches dependencies.
+
+  nuages new my-board
+  nuages new notes --template minimal
+  nuages new notes-api --template api --rev <40-hex-commit>";
+
+#[derive(Clone, Copy)]
+enum Template {
+    Board,
+    Minimal,
+    Api,
+}
+
+impl Template {
+    fn parse(value: &OsStr) -> io::Result<Self> {
+        match value.to_str() {
+            Some("board") => Ok(Self::Board),
+            Some("minimal") => Ok(Self::Minimal),
+            Some("api") => Ok(Self::Api),
+            _ => Err(io::Error::other("choose --template board, minimal or api")),
+        }
+    }
+
+    fn files(self) -> Vec<(&'static str, &'static str)> {
+        let mut files = COMMON.to_vec();
+        let (source, readme) = match self {
+            Self::Board => {
+                files.extend_from_slice(BOARD);
+                return files;
+            }
+            Self::Minimal => (
+                concat!(
+                    include_str!("../templates/notes/model.rs"),
+                    "\n",
+                    include_str!("../templates/notes/minimal.rs")
+                ),
+                concat!(
+                    include_str!("../templates/notes/README.md"),
+                    include_str!("../templates/notes/html.md")
+                ),
+            ),
+            Self::Api => (
+                concat!(
+                    include_str!("../templates/notes/model.rs"),
+                    "\n",
+                    include_str!("../templates/notes/api.rs")
+                ),
+                concat!(
+                    include_str!("../templates/notes/README.md"),
+                    include_str!("../templates/notes/api.md")
+                ),
+            ),
+        };
+        files.extend([
+            ("src/main.rs", include_str!("../templates/notes/main.rs")),
+            ("src/lib.rs", source),
+            ("README.md", readme),
+            (
+                "licenses/nuages/NOTICE.md",
+                include_str!("../templates/notes/NOTICE.md"),
+            ),
+        ]);
+        files
+    }
+}
+
 fn checkout(root: &Path) -> Option<PathBuf> {
     if root.as_os_str().is_empty()
         || !root.join("Cargo.toml").is_file()
@@ -124,13 +201,13 @@ fn find_runtime(explicit: Option<&Path>, built: &Path, cwd: &Path) -> io::Result
     ))?.canonicalize()
 }
 
-enum Source {
+pub(super) enum Source {
     Directory(PathBuf),
     Revision(String),
 }
 
 impl Source {
-    fn resolve(rev: Option<&OsStr>) -> io::Result<Self> {
+    pub(super) fn resolve(rev: Option<&OsStr>) -> io::Result<Self> {
         let explicit = env::var_os("NUAGES_SOURCE").map(PathBuf::from);
         if let Some(rev) = rev {
             if explicit.is_some() {
@@ -149,7 +226,7 @@ impl Source {
         find_runtime(explicit.as_deref(), &built, &env::current_dir()?).map(Self::Directory)
     }
 
-    fn dependency(&self, project: &Path) -> io::Result<String> {
+    pub(super) fn dependency(&self, project: &Path) -> io::Result<String> {
         match self {
             Self::Directory(source) => {
                 Ok(format!(r#"path = "{}""#, relative_path(project, source)?))
@@ -163,7 +240,7 @@ impl Source {
     }
 }
 
-fn check_templates(files: &[(&str, &str)]) -> io::Result<()> {
+pub(super) fn check_templates(files: &[(&str, &str)]) -> io::Result<()> {
     // Git with core.symlinks=false writes the relative target as a one-line
     // file. Reject this before creating the project or any parent directory.
     if files.iter().any(|(_, text)| {
@@ -199,7 +276,7 @@ fn relative_path(project: &Path, source: &Path) -> io::Result<String> {
     Ok(text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn package_name(project: &Path) -> io::Result<&str> {
+pub(super) fn package_name(project: &Path) -> io::Result<&str> {
     let invalid = || {
         io::Error::other(
             "choose a Cargo project name starting with a letter and using ASCII letters, digits, '-' or '_'",
@@ -235,69 +312,164 @@ fn package_name(project: &Path) -> io::Result<&str> {
     Ok(name)
 }
 
-fn manifest(name: &str, dependency: &str) -> String {
+fn manifest(name: &str, dependency: &str, template: Template) -> String {
+    let (template, library, defaults, extra, features) = match template {
+        Template::Board => (
+            "board",
+            "board_app",
+            r#"["sqlite", "html", "images"]"#,
+            "html = [\"nuages/html\"]\nimages = [\"nuages/images\"]\n",
+            "",
+        ),
+        // The minimal application always registers pages. Keeping HTML on the
+        // dependency also supports selecting a server DB without SQLite.
+        Template::Minimal => (
+            "minimal",
+            "notes_app",
+            r#"["sqlite"]"#,
+            "",
+            r#", features = ["html"]"#,
+        ),
+        Template::Api => ("api", "notes_app", r#"["sqlite"]"#, "", ""),
+    };
     format!(
         r#"[package]
 name = "{name}"
+default-run = "{name}"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "{rust}"
 publish = false
+
+[package.metadata.nuages]
+template = "{template}"
 
 [workspace]
 
 [lib]
-name = "board_app"
+name = "{library}"
 
 [features]
-default = ["sqlite", "html", "images"]
+default = {defaults}
 sqlite = ["nuages/sqlite"]
 postgres = ["nuages/postgres"]
 mysql = ["nuages/mysql"]
-html = ["nuages/html"]
-images = ["nuages/images"]
-
+{extra}
 [dependencies]
-nuages = {{ {dependency}, default-features = false }}
+nuages = {{ {dependency}, default-features = false{features} }}
 
 [profile.dev]
 debug = "line-tables-only"
-"#
+"#,
+        rust = env!("CARGO_PKG_RUST_VERSION"),
     )
 }
 
-pub(super) fn create(destination: &Path, revision: Option<&OsStr>) -> io::Result<()> {
+pub(super) fn create(args: &[OsString]) -> io::Result<&Path> {
+    let mut destination = None;
+    let mut revision = None;
+    let mut template = None;
+    let mut args = args.iter();
+    let usage = || io::Error::other(HELP);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--template") if template.is_none() => {
+                template = Some(Template::parse(args.next().ok_or_else(usage)?)?);
+            }
+            Some("--rev") if revision.is_none() => {
+                revision = Some(args.next().ok_or_else(usage)?.as_os_str());
+            }
+            Some(option) if option.starts_with('-') => return Err(usage()),
+            _ if destination.is_none() => destination = Some(Path::new(arg)),
+            _ => return Err(usage()),
+        }
+    }
+    let destination = destination.ok_or_else(usage)?;
     let name = package_name(destination)?;
-    check_templates(FILES)?;
     let source = Source::resolve(revision)?;
+    let template = template.unwrap_or(Template::Board);
+    write_project(
+        destination,
+        name,
+        &source,
+        &template.files(),
+        |dependency| manifest(name, dependency, template),
+        true,
+    )?;
+    Ok(destination)
+}
+
+pub(super) fn write_project(
+    destination: &Path,
+    name: &str,
+    source: &Source,
+    files: &[(&str, &str)],
+    manifest: impl FnOnce(&str) -> String,
+    migrations: bool,
+) -> io::Result<()> {
+    check_templates(files)?;
+    if package_name(destination)? != name
+        || files.iter().any(|(file, _)| {
+            Path::new(file)
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        })
+    {
+        return Err(io::Error::other(
+            "project files must stay within the new directory",
+        ));
+    }
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    // The exact-name temporary directory is created exclusively. Drop removes
-    // only this new tree on a failed write. Existing directories never open.
-    let project = tempfile::Builder::new()
-        .prefix(name)
-        .rand_bytes(0)
-        .tempdir_in(parent)?;
-    let root = project.path();
-    let dependency = source.dependency(&root.canonicalize()?)?;
-    let manifest = manifest(name, &dependency);
-    for (file, text) in FILES
-        .iter()
-        .copied()
-        .chain([("Cargo.toml", manifest.as_str())])
-    {
-        let file = root.join(file);
-        fs::create_dir_all(file.parent().unwrap())?;
-        let mut output = fs::File::create_new(file)?;
-        output.write_all(text.as_bytes())?;
-        output.sync_all()?;
+    // Track only parents we actually created. A failure must not remove a
+    // preexisting directory or a concurrent writer's unrelated files.
+    let missing: Vec<_> = parent
+        .ancestors()
+        .take_while(|p| !p.as_os_str().is_empty() && !p.is_dir())
+        .collect();
+    let mut created = Vec::new();
+    let result = (|| {
+        for dir in missing.into_iter().rev() {
+            match fs::create_dir(dir) {
+                Ok(()) => created.push(dir),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Use an exclusive, exact-name temporary directory. Drop cleans up
+        // this application's files on error and never opens an existing path.
+        let project = tempfile::Builder::new()
+            .prefix(name)
+            .rand_bytes(0)
+            .tempdir_in(parent)?;
+        let root = project.path();
+        let dependency = source.dependency(&root.canonicalize()?)?;
+        let manifest = manifest(&dependency);
+        for (file, text) in files
+            .iter()
+            .copied()
+            .chain([("Cargo.toml", manifest.as_str())])
+        {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().unwrap())?;
+            let mut output = fs::File::create_new(file)?;
+            output.write_all(text.as_bytes())?;
+            output.sync_all()?;
+        }
+        if migrations {
+            fs::create_dir(root.join("migrations"))?;
+        }
+        let _ = project.keep();
+        Ok(())
+    })();
+    if result.is_err() {
+        for dir in created.into_iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
     }
-    fs::create_dir(root.join("migrations"))?;
-    let _ = project.keep();
-    Ok(())
+    result
 }
 
 #[cfg(test)]
@@ -332,6 +504,29 @@ mod tests {
         assert_eq!(find_runtime(Some(&local), &compiled, &cwd)?, expected);
         assert!(find_runtime(Some(&missing), &compiled, &cwd).is_err());
         assert!(find_runtime(Some(Path::new("")), &compiled, &cwd).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_writes_remove_only_new_directories() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let keep = tmp.path().join("keep");
+        fs::write(&keep, "existing")?;
+        let source = Source::Revision("f".repeat(40));
+        let path = tmp.path().join("nested/inside/site");
+        // The second exclusive write fails after the first source file has
+        // been fully written, exercising the cleanup path without a build.
+        let result = write_project(
+            &path,
+            "site",
+            &source,
+            &[("src/lib.rs", "first"), ("src/lib.rs", "second")],
+            |_| String::new(),
+            true,
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(!tmp.path().join("nested").exists());
+        assert_eq!(fs::read_to_string(keep)?, "existing");
         Ok(())
     }
 

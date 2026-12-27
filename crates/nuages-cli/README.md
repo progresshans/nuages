@@ -16,7 +16,19 @@ nuages migrations apply
 nuages run
 ```
 
-`nuages new`는 기존 경로를 덮어쓰지 않는다. Board 템플릿과 두 라이선스 원문은 CLI에 포함된다. 생성 후 의존성을 해석한 앱의 `Cargo.lock`과 마이그레이션을 함께 보관한다.
+`nuages new`는 기존 경로를 덮어쓰지 않는다. 템플릿과 두 라이선스 원문은 CLI에 포함된다. 생성 후 의존성을 해석한 앱의 `Cargo.lock`과 마이그레이션을 함께 보관한다.
+
+## 시작 앱 선택하기
+
+| 명령 | 생성되는 앱 |
+| --- | --- |
+| `nuages new my-board` | 기본 Board. 게시글, 발행, 직원용 관리 화면과 이미지 기능을 제공한다. `--template board`도 같다. |
+| `nuages new my-notes --template minimal` | 계정별 개인 메모. `/notes/`에서 등록·조회·수정하고 같은 메모를 `/api/notes/`에서도 읽고 쓴다. |
+| `nuages new notes-api --template api` | 같은 개인 메모 모델과 JSON API. HTML 기능을 의존성에서 제외하고 `.api_only()`로 실행한다. |
+
+두 메모 앱은 SQLite로 시작한다. 별도 프런트엔드 빌드가 필요 없다. `src/lib.rs`에 `notes.Note` 모델과 소유자 정책, 경로 등록이 있다. 로그인한 사용자는 제목과 내용을 작성하며 소유자는 세션에서 정해진다. 기존 메모를 변경할 때는 서버가 반환한 `version`을 함께 보낸다. 생성된 `README.md`에 화면 또는 API 사용 예시가 있다.
+
+`nuages new --help`로 앱을 만들기 전에 선택지를 확인한다. 모든 템플릿에서 [로컬 소스 또는 Git 리비전](#nuages-소스-선택)을 선택할 수 있다. 예를 들어 `nuages new notes-api --template api --rev <전체-커밋-ID>`는 해당 커밋을 고정한다.
 
 `nuages check`는 앱 선언, `nuages migrations check`는 저장 선언과 이력 파일의 일치를 확인한다. `nuages migrations make --dry-run`은 파일을 쓰거나 DB를 열지 않고 다음 변경 목록을 JSON으로 보여 준다. 변경이 없으면 `null`이다. 실제 DB에 적용할 변경은 `nuages migrations plan`으로 검토한다. [개인 서재 실습](../../examples/books/README.md#6-기존-책을-유지하며-출판사-추가하기)에서 저장한 책을 유지하며 선택 열을 추가해 볼 수 있다.
 

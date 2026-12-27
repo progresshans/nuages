@@ -699,6 +699,9 @@ impl Schema {
                             col.name
                         )));
                     }
+                    if let Some(error) = super::upgrade::missing_fill(name, after, col) {
+                        return Err(error);
+                    }
                     if !col.nullable
                         || col.unique
                         || col.default.is_some()
