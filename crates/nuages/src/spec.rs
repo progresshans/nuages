@@ -203,6 +203,15 @@ fn components(secure: bool, accounts: Option<&Accounts>, routes: &[Endpoint]) ->
         components["securitySchemes"] = json!({
             "session":{"type":"apiKey","in":"cookie","name":auth::cookie_name(secure)}
         });
+        for route in routes {
+            if let Some(hook) = route.webhook() {
+                let scheme = format!("webhook.{}", route.name);
+                components["securitySchemes"][scheme] = json!({
+                    "type":"apiKey","in":"header","name":hook.headers[0],
+                    "description":"Provider signature verified against the original JSON bytes. No session, browser origin or bearer credentials."
+                });
+            }
+        }
         if routes.iter().any(Endpoint::api_token) {
             components["securitySchemes"]["apiToken"] = json!({
                 "type":"http","scheme":"bearer","bearerFormat":"opaque",
@@ -883,7 +892,21 @@ impl Operation {
             }
         }
         let write = route.method != Method::GET;
-        if route.api_token() {
+        if let Some(hook) = route.webhook() {
+            let scheme = format!("webhook.{}", route.name);
+            operation["security"] = json!([{(scheme):[]}]);
+            operation["x-webhook"] = json!({"rawBody":true});
+            // The path is fixed. The first header is the security scheme.
+            params.clear();
+            for name in hook.headers.iter().skip(1) {
+                params.push(parameter(
+                    name,
+                    "header",
+                    true,
+                    json!({"type":"string","minLength":1}),
+                ));
+            }
+        } else if route.api_token() {
             operation["security"] = json!([{"apiToken":[]}]);
         } else if accounts.is_some() {
             let session_required = write
@@ -895,7 +918,7 @@ impl Operation {
                 json!([{},{"session":[]}])
             };
         }
-        if write && !route.api_token() {
+        if write && !route.api_token() && route.webhook().is_none() {
             params.push(parameter("X-CSRF-Token","header",true,json!({"type":"string","description":"Use csrf from the current session response."})));
             params.push(parameter(
                 "Origin",
@@ -1019,7 +1042,7 @@ impl Operation {
         for status in ["400", "403", "404", "408", "500", "503"] {
             responses[status] = json!({"$ref":"#/components/responses/Problem"});
         }
-        if accounts.is_some() {
+        if accounts.is_some() && route.webhook().is_none() {
             responses["401"] = json!({"$ref":"#/components/responses/Unauthorized"});
         }
         if write {
@@ -1047,6 +1070,9 @@ impl Operation {
             responses["429"] = json!({"$ref":"#/components/responses/RateLimited"});
         }
         operation["responses"] = responses;
+        if matches!(self, Self::Service(api) if api.guest.is_some()) {
+            operation["x-guest"] = true.into();
+        }
         if let Self::Service(api) = self
             && let Some((requests, window)) = api.rate_limit
         {
@@ -1054,7 +1080,7 @@ impl Operation {
             operation["x-rate-limit"] = json!({
                 "requests": requests,
                 "windowSeconds": window.as_secs_f64(),
-                "scope": "account",
+                "scope": if api.guest.is_some() { "session" } else { "account" },
                 "storage": "application-instance"
             });
         }
