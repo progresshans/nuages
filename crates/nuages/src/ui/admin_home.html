@@ -12,12 +12,12 @@
   <ul>
   {% for item in entries %}
     <li>
-      <a href="{{ item.list|local_url }}"><strong>{{ item.label }}</strong></a>
+      <a href="{{ item.list|local_url }}"><strong>{{ label_or("admin." ~ item.name, item.label) }}</strong></a>
       <div class="actions">
         {% for screen in item.pages %}
         <a class="quiet" href="{{ screen.url|local_url }}">{{ screen.label }}</a>
         {% endfor %}
-        {% if item.add %}<a class="button secondary small" href="{{ item.add|local_url }}">{{ t("add") }}<span class="sr-only"> · {{ item.label }}</span></a>{% endif %}
+        {% if item.add %}<a class="button secondary small" href="{{ item.add|local_url }}">{{ t("add") }}<span class="sr-only"> · {{ label_or("admin." ~ item.name, item.label) }}</span></a>{% endif %}
       </div>
     </li>
   {% endfor %}
@@ -32,7 +32,7 @@
   <ul>
   {% for event in recent %}
     <li data-action="{{ event.action }}">
-      <span><strong>{{ event.label }}</strong> ·
+      <span><strong>{{ label_or("admin." ~ event.name, event.label) }}</strong> ·
         {% if event.action == "create" %}{{ t("recent_create") }}
         {% elif event.action == "edit" %}{{ t("recent_edit") }}
         {% elif event.action == "delete" %}{{ t("recent_delete") }}

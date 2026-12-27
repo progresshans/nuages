@@ -158,8 +158,8 @@
     </li>
   {% endfor %}
   </ul>
-  {% if errors|selectattr('code', 'equalto', 'stale_version') and article and article.detail_url %}
-  <a href="{{ article.detail_url|local_url }}">{{ t("reload") }}</a>
+  {% if errors|selectattr('code', 'equalto', 'stale_version') and links and links.detail %}
+  <a href="{{ links.detail|local_url }}">{{ t("reload") }}</a>
   {% endif %}
 </div>
 {% endif %}
