@@ -1,0 +1,148 @@
+//! Consumer-side contracts: schemas and Serde must agree in both directions.
+use nuages::{dto, prelude::*};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+// Typed keys must not require the referenced model to expose a JSON schema.
+struct Product;
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    product: Key<Product>,
+    #[schemars(with = "dto::PositiveInteger")]
+    quantity: String,
+    price: Decimal<6, 2>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Order {
+    lines: Vec<Line>,
+    #[serde(rename(serialize = "received", deserialize = "requested"))]
+    day: Date,
+    #[serde(default)]
+    urgent: bool,
+    #[serde(skip_serializing)]
+    checkout_note: String,
+    #[serde(skip_deserializing)]
+    #[schemars(with = "dto::NonNegativeInteger")]
+    total: String,
+}
+
+#[test]
+fn declared_request_and_response_follow_both_serde_contracts() -> Result<()> {
+    let input = dto::request::<Order>();
+    let output = dto::response::<Order>();
+    for document in [&input, &output] {
+        assert!(document.get("$schema").is_none());
+        assert!(document.get("$defs").is_none());
+        let fields = &document["properties"]["lines"]["items"]["properties"];
+        assert_eq!(fields["product"]["type"], "string");
+        assert_eq!(fields["product"]["maxLength"], 19);
+        assert_eq!(fields["quantity"]["type"], "string");
+        assert_eq!(fields["price"]["x-scale"], 2);
+        assert_eq!(fields["price"]["x-precision"], 6);
+    }
+    let accepts = jsonschema::draft202012::new(&input).unwrap();
+    let emits = jsonschema::draft202012::new(&output).unwrap();
+    let request = json!({
+        "lines":[{"product":"9007199254740993","price":"12.5","quantity":"2"}],
+        "requested":"2028-02-29", "checkout_note":"request only"
+    });
+    assert!(accepts.is_valid(&request));
+    let mut order: Order = serde_json::from_value(request.clone())?;
+    assert_eq!(order.checkout_note, "request only");
+    assert_eq!(order.lines[0].product.get(), 9_007_199_254_740_993);
+    order.total = "0".into();
+    let mut response = serde_json::to_value(order)?;
+    assert_eq!(response["urgent"], false);
+    assert_eq!(response["received"], "2028-02-29");
+    assert!(response.get("checkout_note").is_none());
+    assert_eq!(response["lines"][0]["price"], "12.50");
+    assert!(emits.is_valid(&response));
+    assert!(!emits.is_valid(&request));
+    assert!(!accepts.is_valid(&response));
+    response.as_object_mut().unwrap().remove("urgent");
+    assert!(!emits.is_valid(&response));
+    response["urgent"] = false.into();
+    response["lines"][0]["price"] = "12.5".into();
+    assert!(!emits.is_valid(&response));
+    for (name, invalid) in [
+        ("quantity", json!("0")),
+        ("quantity", json!("01")),
+        ("product", json!(123)),
+        ("price", json!("-0.00")),
+        ("price", json!("1.239")),
+        ("price", json!("10000")),
+        ("extra", json!(true)),
+    ] {
+        let mut bad = request.clone();
+        bad["lines"][0][name] = invalid;
+        assert!(!accepts.is_valid(&bad), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn scalar_contracts_keep_wire_formats_and_wide_counts() {
+    let accepted = |schema: Value, value: Value| {
+        jsonschema::draft202012::new(&schema)
+            .unwrap()
+            .is_valid(&value)
+    };
+    let uuid = json!("01234567-89ab-4cde-8fab-0123456789ab");
+    assert!(accepted(dto::response::<UuidKey<Product>>(), uuid.clone()));
+    assert!(accepted(dto::request::<UuidRef<Product>>(), uuid.clone()));
+    assert!(accepted(dto::request::<ObjectId>(), uuid));
+    assert!(accepted(dto::response::<ObjectId>(), json!("42")));
+    assert!(!accepted(dto::request::<Revision>(), json!("1")));
+    assert!(!accepted(
+        dto::response::<Revision>(),
+        json!(9_007_199_254_740_992_i64)
+    ));
+    assert_eq!(dto::request::<Date>()["format"], "date");
+    assert_eq!(dto::response::<UtcDateTime>()["format"], "date-time");
+    assert!(accepted(dto::request::<LocalTime>(), json!("19:30")));
+    assert!(!accepted(dto::request::<LocalTime>(), json!("24:00")));
+    assert!(accepted(
+        dto::response::<dto::NonNegativeInteger>(),
+        json!("900719925474099300000")
+    ));
+    assert!(!accepted(
+        dto::response::<dto::NonNegativeInteger>(),
+        json!("-1")
+    ));
+    assert!(!accepted(dto::request::<Decimal<1, 2>>(), json!("0.00")));
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn route_uses_the_same_documents_for_openapi() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let project = App::new("Orders")
+        .accounts(Accounts::username())
+        .route(Route::post(
+            "orders.submit",
+            "/submit/",
+            dto::request::<Order>,
+            dto::response::<Order>,
+            |mut ctx| async move {
+                let mut order: Order = ctx.input()?;
+                order.total = "0".into();
+                ctx.json(order)
+            },
+        ))
+        .project(dir.path())?;
+    let operation = &project.describe()["paths"]["/submit/"]["post"];
+    assert_eq!(
+        operation["requestBody"]["content"]["application/json"]["schema"],
+        dto::request::<Order>()
+    );
+    assert_eq!(
+        operation["responses"]["200"]["content"]["application/json"]["schema"],
+        dto::response::<Order>()
+    );
+    Ok(())
+}

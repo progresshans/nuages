@@ -20,6 +20,8 @@ mod deadlines;
 #[cfg(feature = "sqlite")]
 mod defaults;
 mod drafts;
+#[cfg(feature = "dto")]
+mod dto;
 mod expr_update;
 #[cfg(feature = "sqlite")]
 mod field_access;
