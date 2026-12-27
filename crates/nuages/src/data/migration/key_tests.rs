@@ -274,6 +274,17 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
         .await?;
     pool.migrate(&new, "apply").await?;
 
+    let plan = new.constraints(pool.dialect())?;
+    assert!(!plan.verified);
+    assert_eq!(
+        plan.engine_supports_partial_index,
+        pool.dialect() != Dialect::MySql
+    );
+    assert!(!plan.model_supports_partial_index);
+    let event = &plan.models["agenda.Event"];
+    assert!(!event.unique.is_empty() && !event.indexes.is_empty());
+    plan.verify(pool, &new).await?;
+
     // Remove just the UNIQUE constraint and then only the indexes. A real
     // duplicate blocks undo of the former until the user resolves it.
     let indexed = with_events::<Indexed, ByEvent>(base);

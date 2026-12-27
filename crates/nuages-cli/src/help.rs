@@ -57,6 +57,7 @@ nuages migrations <command> [options]
 
   check                  Compare declarations and local migration files offline
   make [--dry-run]       Record a migration or preview its contents
+  constraints [--verify] Report model keys, references, checks and index support as JSON
   status                 Compare installed and recorded migrations
   plan                   Review pending database steps
   apply                  Apply the reviewed steps
@@ -227,6 +228,9 @@ fn migrations(action: &str) -> Option<&'static str> {
         "make" => MAKE,
         "check" => {
             "nuages migrations check\n\nCompare current declarations with the migration files without opening a database."
+        }
+        "constraints" => {
+            "nuages migrations constraints [--verify]\n\nShow the model constraint plan for the configured database as JSON. Add --verify to inspect the existing database and require current, matching migrations without applying changes."
         }
         "status" => {
             "nuages migrations status\n\nCompare the selected database's installed migrations with local history.\nUse nuages migrations plan to review pending steps."

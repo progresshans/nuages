@@ -479,6 +479,21 @@ async fn previews(app: &Application, data: &Directory) -> Result<()> {
     tx.commit().await?;
 
     let mut staff = app.snapshot_for(data.requester).await?;
+    // The two talks share a speaker and office. Their nested keys are
+    // internal joins, never public fields. Read each relation once.
+    let mut badges = staff.resource::<Talk>("directory.Badges")?;
+    let requested = [data.second, data.first, missing, data.second];
+    let (rows, stats) = nuages::data::measure_queries(badges.get_many(&requested)).await;
+    let rows = rows?;
+    assert_eq!((stats.statements, stats.rows_returned), (3, 4));
+    assert_eq!(rows[0].as_ref(), Some(&badges.get(data.second).await?));
+    assert_eq!(rows[1].as_ref(), Some(&badges.get(data.first).await?));
+    assert_eq!(rows[0], rows[3]);
+    assert!(rows[2].is_none());
+    let speaker = &rows[0].as_ref().unwrap()["speaker"];
+    assert!(speaker.get("id").is_none() && speaker["office"].get("id").is_none());
+    assert_eq!(speaker["office"]["label"], "Library");
+
     // Even a staff member cannot group a projection that omits the ID.
     let omitted = staff
         .resource::<Talk>("directory.Badges")?

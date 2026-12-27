@@ -418,3 +418,7 @@ console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
 - 소유자가 책을 비공개로 전환하더라도 기존 대출자는 보관한 영수증으로 반납할 수 있다. 대출 이력이 있는 도서의 삭제는 제한된다. 대출·반납 및 저자 연결 변경은 감사 기록과 같은 트랜잭션에 담는다.
 
 [독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환, 압축 설치와 현재 모델의 직접 설치를 비교한다.
+
+## 적용 전후의 키와 참조 확인
+
+`nuages migrations constraints`로 선언된 물리 열·고유 키·인덱스와 참조 대상부터 확인한다. 이 단계는 DB에 접속하지 않는다. `nuages migrations apply` 이후 `nuages migrations constraints --verify`를 실행하면 설치된 DB와 등록한 이력을 검사한다. [제약 목록과 한계](../../docs/DATABASES.md#선언한-제약과-설치된-제약-확인하기)를 참고한다. 외부에서 읽기만 하는 테이블은 앱이 관리하는 모델의 검증 범위에 추가되지 않는다.

@@ -4,11 +4,11 @@ use super::{Field, Filter, Order, Policy, Query, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Page, Transaction},
+    data::{Page, RecordKey, Transaction},
     db::Conn,
 };
 use serde_json::Value;
-use std::{marker::PhantomData, sync::Arc};
+use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 
 mod prefetch;
 mod typed;
@@ -167,6 +167,15 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         selected.get(db, id).await
     }
 
+    /// Read projected items in input order. Repeats retain their positions.
+    /// Missing, filtered and individually masked keys all yield None. The
+    /// projection itself must expose the key. Use a snapshot if multiple
+    /// statements must see one point in time.
+    pub async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
+        let (db, selected) = self.prepare().await?;
+        selected.get_many(db, ids).await
+    }
+
     /// Return the first projected record allowed by the current scope,
     /// predicates and ordering. A selection without matches returns None.
     pub async fn first(&mut self) -> Result<Option<Value>> {
@@ -306,6 +315,52 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
                 self.columns.as_deref(),
             )
             .await
+    }
+
+    pub(super) async fn get_many(
+        &self,
+        db: &mut Conn,
+        ids: &[M::Id],
+    ) -> Result<Vec<Option<Value>>> {
+        Self::require_scalar(
+            self.resource,
+            &M::fields(self.actor),
+            self.columns.as_deref(),
+            M::field("id")?,
+        )?;
+        let mut last = HashMap::new();
+        let mut keys = Vec::new();
+        for (position, &id) in ids.iter().enumerate() {
+            if last.insert(id, position).is_none() {
+                keys.push(id);
+            }
+        }
+        let mut values = self
+            .resource
+            .read_keys(
+                db,
+                self.actor,
+                &self.query,
+                &keys,
+                super::nested::KeyAccess::Lookup {
+                    inputs: &self.inputs,
+                    columns: self.columns.as_deref(),
+                },
+            )
+            .await?;
+        // Move each unique value on its last occurrence. Only duplicates
+        // need a deep copy of their nested projection.
+        Ok(ids
+            .iter()
+            .enumerate()
+            .map(|(position, &id)| {
+                if last.get(&id) == Some(&position) {
+                    values.remove(&id.object_id())
+                } else {
+                    values.get(&id.object_id()).cloned()
+                }
+            })
+            .collect())
     }
 
     pub(super) async fn first(&self, db: &mut Conn) -> Result<Option<Value>> {

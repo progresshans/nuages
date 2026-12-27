@@ -554,6 +554,15 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             .await
     }
 
+    /// Read the visible items positionally, on one request snapshot even
+    /// when the keys require multiple batches. See [crate::ResourceQuery::get_many].
+    pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
+        read_on(self.view, self.view.member.as_deref(), true, async |db| {
+            self.prepare(db).await?.get_many(db, ids).await
+        })
+        .await
+    }
+
     /// Unlike the request's cached ListView::get, this checks all added predicates.
     pub async fn get(&self, id: M::Id) -> Result<Value> {
         self.read(async |selected, db| selected.get(db, id).await)

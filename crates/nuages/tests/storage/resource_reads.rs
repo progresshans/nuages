@@ -32,6 +32,7 @@ impl Policy for Item {
         ROW_CHECKS.fetch_add(1, Ordering::Relaxed);
         if row.title == "Private stock" {
             mask.hide(Self::STOCK);
+            mask.hide(Self::ID);
         }
     });
     fn can_admin(actor: &Actor) -> bool {
@@ -224,6 +225,14 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         visible
     );
     assert!(visible["items"][0].get("stock").is_none());
+    // A title-only row in a list cannot identify itself in a positional batch.
+    assert!(visible["items"][0].get("id").is_none());
+    let rows = tx
+        .resource::<Item>(items)?
+        .get_many(&[ids[1], ids[0], ids[2]])
+        .await?;
+    assert!(rows[0].is_none() && rows[2].is_none());
+    assert_eq!(rows[1].as_ref(), Some(&viewed["items"][0]));
     // A hidden output field is omitted, while a hidden predicate or
     // ordering input excludes that row from matching in the first place.
     let (first, stats) = nuages::data::measure_queries(tx.resource::<Item>(items)?.first()).await;
@@ -382,6 +391,12 @@ async fn admin_only_reports_do_not_grant_anonymous_access() -> Result<()> {
     app.auth()?.set_staff(user.id, true).await?;
     let mut cmd = app.command(id).await?;
     assert_eq!(cmd.resource::<Item>(Item::NAME)?.count().await?, 0);
+    assert!(matches!(
+        cmd.resource::<Item>(Item::NAME)?
+            .get_many(&[Key::new(1)?])
+            .await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         cmd.resource::<Item>(Item::NAME)?
             .order_by(Item::TARGET.asc())
