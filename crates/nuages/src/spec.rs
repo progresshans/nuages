@@ -417,7 +417,15 @@ pub(crate) fn normalized_text(schema: &mut Value, trim: bool, rule: Option<TextR
         }
     }
     if let Some(limit) = raw_limit {
-        let raw = limit as u64;
+        let raw = if let Some(max) = rule.and_then(|r| r.canonical_input_max_len) {
+            // JSON Schema can bound the union but not execute an application's
+            // normalizer to decide if the longer spelling is canonical.
+            schema["x-raw-max-length"] = limit.into();
+            schema["x-canonical-input-max-length"] = max.into();
+            max as u64
+        } else {
+            limit as u64
+        };
         schema["maxLength"] = schema["maxLength"]
             .as_u64()
             .map_or(raw, |n| n.min(raw))

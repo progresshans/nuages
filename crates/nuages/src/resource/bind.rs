@@ -153,7 +153,7 @@ pub(crate) fn decode(
     match field.kind {
         Kind::Text => {
             let raw = value.as_str().ok_or_else(|| fail("invalid_type"))?;
-            let normalized = rule.and_then(|r| r.normalize).map(|f| f(raw));
+            let normalized = rule.and_then(|r| r.normalized(raw));
             let s = normalized.as_deref().unwrap_or(raw);
             if s.is_empty() && !field.nullable {
                 return Err(fail("blank"));

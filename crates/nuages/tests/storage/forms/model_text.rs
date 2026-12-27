@@ -390,3 +390,103 @@ async fn stored_values_and_exact_lookups_agree_before_and_after_a_resource_is_mo
     app.close().await;
     Ok(())
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn an_expanded_spelling_round_trips_only_when_explicitly_enabled() -> Result<()> {
+    // Unicode uppercasing of one letter can produce two letters.
+    #[derive(Debug, Clone, ModelField)]
+    #[model_field(normalize=str::to_uppercase, raw_max_len=1, canonical_input_max_len=2)]
+    struct Mark(String);
+    #[derive(ModelField)]
+    #[model_field(normalize=str::to_uppercase, raw_max_len=1)]
+    struct Strict(String);
+    #[derive(Model)]
+    #[model(name = "stamp.Label", table = "stamp_label")]
+    #[schema(fields(id, mark, strict, version))]
+    struct Label {
+        id: Key<Self>,
+        #[column(max_len = 2)]
+        mark: Mark,
+        #[column(max_len = 2)]
+        strict: Option<Strict>,
+        version: Revision,
+    }
+    impl Policy for Label {
+        const STAFF_PERMISSIONS: bool = true;
+    }
+    let form = Form::new()
+        .field(Input::for_create(Label::MARK))
+        .field(Input::for_update(Label::STRICT));
+    let spec = form.schema()?;
+    assert_eq!(spec["properties"]["mark"]["maxLength"], 2);
+    assert_eq!(spec["properties"]["mark"]["x-raw-max-length"], 1);
+    assert_eq!(spec["properties"]["strict"]["maxLength"], 1);
+    assert_eq!(form.encoded(b"mark=%C3%9F")?.text("mark")?, "SS");
+    assert_eq!(form.encoded(b"mark=SS")?.text("mark")?, "SS");
+    for invalid in [
+        r#"{"mark":"ss"}"#,
+        r#"{"mark":"SSS"}"#,
+        r#"{"mark":"SS","strict":"SS"}"#,
+    ] {
+        let Err(Error::Validation(errors)) = form.json(invalid.as_bytes()) else {
+            panic!("unexpected input success")
+        };
+        assert_eq!(errors[0].code, "raw_too_long");
+    }
+    let db = App::new("Stamps").model::<Label>().test().await?;
+    let mut tx = db.transaction().await?;
+    let first = tx.insert(vec![Label::MARK.set(Mark("ß".into()))]).await?;
+    assert_eq!(first.mark.0, "SS");
+    let query = Label::filter(|c| c.mark.eq(first.mark.clone()));
+    assert_eq!(tx.count(&query).await?, 1);
+    tx.update(
+        &query,
+        first.id,
+        Some(first.version),
+        vec![Label::MARK.set(first.mark)],
+    )
+    .await?;
+    tx.commit().await?;
+    db.close().await?;
+    let api = App::new("Labels").accounts(Accounts::username()).mount(
+        Resource::<Label>::new()
+            .name("stamp.labels")
+            .api("/api/labels/")
+            .filter_by(Label::MARK)
+            .admin(Admin::at("/admin/stamps/").column(Label::MARK)),
+    );
+    #[cfg(not(feature = "html"))]
+    let api = api.api_only();
+    let api = api.test().await?;
+    let mut client = api.staff::<Label>("operator", &Permission::ALL).await?;
+    let row = client
+        .post_json("/api/labels/", json!({"mark":"ß"}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(row["mark"], "SS");
+    let filtered = client
+        .get("/api/labels/?mark=SS")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(filtered["items"], json!([row]));
+    client
+        .patch_json("/api/labels/1/", json!({"mark":"ss","version":1}))
+        .await?
+        .expect_status(422);
+    client
+        .patch_json("/api/labels/1/", json!({"mark":"SS","version":1}))
+        .await?
+        .expect_status(200);
+    #[cfg(feature = "html")]
+    client
+        .post_form(
+            "/admin/stamps/1/change/",
+            &[("version", "2"), ("mark", "SS")],
+        )
+        .await?
+        .expect_status(303);
+    api.close().await
+}

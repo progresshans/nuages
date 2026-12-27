@@ -231,6 +231,20 @@ let item = Product::filter(|p| p.code.eq(Sku("  a11  ".into())));
 
 규칙은 DB 열이나 이전 마이그레이션을 다시 쓰지 않는다. 도입하기 전에 이전 모델로 모든 값을 읽어 새 표준값이 유효한지, 같은 고유 키로 합쳐지는 행이 있는지 확인한다. 예를 들어 `aa`와 `AA`를 모두 저장한 DB라면 어느 레코드를 유지할지 결정하고 참조를 정리한 뒤 데이터 이전을 끝내야 한다. DB 기본값도 표준값으로 지정한다. 표준값이 아닌 문자열을 새 타입으로 읽으면 `Error::Storage`가 발생한다. [폼과 실제 저장·재편집·이전 데이터 검사](../crates/nuages/tests/storage/forms/model_text.rs)
 
+#### 변환 후 더 긴 값을 다시 편집하기
+
+기본 `raw_max_len`은 정리 전 입력의 상한이다. 별도의 원문 한도가 필요 없으면 `#[column(max_len = ...)]`으로 **저장할 값**만 제한하는 방식이 가장 단순하다. 원문에 별도의 짧은 한도가 있고 한 글자가 여러 글자로 바뀐다면 이미 표준형인 입력을 허용할 길이를 명시할 수 있다.
+
+```rust
+#[derive(ModelField)]
+#[model_field(normalize = str::to_uppercase, raw_max_len = 1, canonical_input_max_len = 2)]
+struct Mark(String);
+```
+
+예를 들어 라벨 열의 저장 한도가 두 글자라면 `ß`에서 만든 `SS`를 그대로 검색하거나 다시 제출할 수 있다. `ss`는 아직 변환이 필요한 두 글자이므로 거절한다. 두 입력 한도 중 큰 값보다 길면 사용자 정리 함수를 호출하기 전에 거절한다. 저장 열의 최대 길이, 유효성 검사와 권한은 그대로 적용한다. 표준 입력 한도를 지정하려면 정리 함수와 더 작은 원문 한도가 필요하다. 기존 값의 최대 길이까지 재편집하려면 해당 길이를 포함하도록 정한다.
+
+[명세](../crates/nuages/src/spec.rs)는 전송 가능한 최대 길이를 `maxLength`로, 짧은 원문 한도와 표준 입력 한도를 `x-raw-max-length`, `x-canonical-input-max-length`로 제공한다. JSON Schema만으로 앱의 정리 함수를 재현할 수 없으므로 표준형 여부는 서버가 검사한다. [폼·관리자·JSON·ORM 왕복](../crates/nuages/tests/storage/forms/model_text.rs)
+
 ### P27 입력 오류와 스키마 참조
 
 [모델 기반 폼과 선택형 DTO](API.md#p27-폼과-api-선언-선택하기)는 기존 리소스·직접 작성한 경로와 같은 인증·요청 한도·저장 정책을 따른다. 입력 형식과 접근 거절을 구분한다.
