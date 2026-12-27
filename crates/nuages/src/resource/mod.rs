@@ -5,6 +5,7 @@ mod actions;
 mod admin_page;
 pub(crate) mod bind;
 mod command;
+mod computed;
 #[cfg(feature = "images")]
 mod covers;
 #[cfg(feature = "files")]
@@ -206,6 +207,7 @@ pub struct Admin<M> {
     history_names: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
+    computed: Vec<computed::ComputedText>,
     list_edit: Vec<&'static Field>,
     inline_plans: Vec<inline::Plan>,
     inlines: Vec<Box<dyn inline::Group>>,
@@ -230,6 +232,7 @@ impl<M> Admin<M> {
             history_names: false,
             list: "admin.html",
             columns: vec![],
+            computed: vec![],
             list_edit: vec![],
             inline_plans: vec![],
             inlines: vec![],
