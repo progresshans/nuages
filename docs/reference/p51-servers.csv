@@ -1,0 +1,3 @@
+commit,location,pg17_suites,mysql84_suites,cargo_built,cargo_fresh,elapsed_s,nvme_units_written,mac_host_bytes,mac_block_write_bytes,mac_swapouts
+9b364de7c7b342d3ccb63514728a7229d5348879,local,27,27,23,362,199.893,39437,20191744000,20191600640,0
+9b364de7c7b342d3ccb63514728a7229d5348879,remote,27,27,385,0,335.024,1131,579072000,579399680,0
