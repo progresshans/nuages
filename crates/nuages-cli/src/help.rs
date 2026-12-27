@@ -66,6 +66,7 @@ nuages migrations <command> [options]
   constraints [--verify] Report model keys, references, checks and index support as JSON
   status                 Compare installed and recorded migrations
   plan                   Review pending database steps
+  rollout --from N       Inspect a recorded transition and its expansion window
   apply                  Apply the reviewed steps
   revert                 Undo a reversible migration
   baseline               Compare an existing database with migration 1
