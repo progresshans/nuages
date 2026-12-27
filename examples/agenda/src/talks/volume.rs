@@ -4,6 +4,7 @@ use super::*;
 use nuages::Application;
 use serde_json::json;
 use std::{env, future::ready, path::PathBuf};
+mod directory;
 #[cfg(target_os = "linux")]
 #[path = "../../../../dev/bulk_rss.rs"]
 mod rss;
@@ -16,7 +17,7 @@ fn cents(rows: i64, id: i64) -> i64 {
     1200 + (rows - id) / 1024
 }
 
-async fn seed(app: &Application, rows: i64) -> Result<()> {
+async fn seed(app: &Application, rows: i64) -> Result<nuages::Client> {
     let editor = app.test_user(STAFF).await?;
     app.auth()?
         .provision_staff(editor.id(), "event_team", "agenda.manage")
@@ -54,7 +55,8 @@ async fn seed(app: &Application, rows: i64) -> Result<()> {
         }
         assert_eq!(tx.insert_many(batch).await?, (last - first + 1) as usize);
     }
-    tx.commit().await
+    tx.commit().await?;
+    Ok(client)
 }
 
 async fn read(app: &Application, rows: i64, mode: &str) -> Result<u64> {
