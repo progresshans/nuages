@@ -45,6 +45,7 @@ def plan(paths):
                 src + "ui/form.html", src + "ui/admin_inlines.html"):
             filters += ("inline::",)
         if module(src + "resource/admin_page", src + "resource/presentation",
+                  src + "resource/admin_fields", src + "resource/actions",
                   src + "resource/site", src + "resource/computed",
                   tests + "admin", tests + "admin_relation") or touches(src + "ui/admin"):
             filters += ("admin::", "admin_relation::")
@@ -52,10 +53,10 @@ def plan(paths):
                   tests + "listing", tests + "list_edit") or touches(src + "ui/list_filters.html"):
             filters += ("listing::", "list_edit::")
         if module(src + "auth/profile", src + "auth/accounts", src + "auth/email",
-                  src + "web/account", tests + "login", tests + "signup_profile"):
+                  src + "web/account", src + "app/testing", tests + "login", tests + "signup_profile"):
             filters += ("login::", "signup_profile::")
         if module(src + "web/middleware", src + "web/dispatch", src + "web/response",
-                  tests + "http_contract/middleware"):
+                  src + "web/conditional", tests + "http_contract/middleware"):
             filters += ("http_contract::middleware::",)
         if module(src + "route/webhook", src + "web/dispatch", tests + "webhook"):
             filters += ("webhook::",)
@@ -63,13 +64,15 @@ def plan(paths):
                   tests + "http_contract/cors"):
             filters += ("routes::", "http_contract::cors::")
         targets.append(("nuages", "storage", filters))
-    if touches("examples/board/", "examples/desk-kit/"):
+    if touches("examples/board/", "examples/desk-kit/") or module("crates/nuages/src/app/access"):
         board = ("discussion::", "policy::")
         if touches("examples/board/tests/flows/reuse"):
             board += ("reuse::",)
-        if touches("examples/board/tests/flows/contract"):
+        if touches("examples/board/tests/flows/contract") or module("crates/nuages/src/app/access"):
             board += ("contract::api_only_serves_its_description_and_omits_html_routes",
                       "contract::board_commands_inspect_the_project_without_creating_a_database")
+        if module("examples/board/src/lib", "examples/board/tests/flows/html"):
+            board += ("html::",)
         targets.append(("board", "flows", board))
     if touches("examples/books/"):
         targets.append(("books", "library", ()))
@@ -123,7 +126,8 @@ def main(base):
     targets, features = plan(paths)
     if not targets:
         # Unknown product paths still get a real compile.
-        sp.run(["cargo", "check", "--locked", "--profile", "verify", "-p", "nuages"], check=True)
+        runpy.run_path("db")["cargo"]("check", "--locked", "--profile", "verify",
+                                      "-p", "nuages", check=True)
         return
     # The default features of all selected apps already include SQLite.
     # No server credentials, new build matrix or second Cargo invocation.
