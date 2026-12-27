@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -362,7 +363,13 @@ def verify(names, *, candidate=None):
     names = list(dict.fromkeys(n for n in names if n not in choices and n not in ("--accounts", "--social", "--desk")))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
         raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--desk] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash|merge|baseline]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
-    engines, binaries = build_tests(names, selected, extra, workspace=candidate == "full")
+    full = candidate in ("full", "release")
+    targets = selected
+    if candidate == "release":
+        # Cargo builds Agenda delivery for the all-features workspace. Only
+        # the provider pass selects that binary, never the DB suite loop.
+        targets = [*selected, ("agenda", "delivery", "isolated_smtp_confirmation")]
+    engines, binaries = build_tests(names, targets, extra, workspace=full)
 
     def passed(name, binary, result):
         print(f"[{name} {binary}]\n{result.stdout.rstrip()}", flush=True)
@@ -425,7 +432,7 @@ def verify(names, *, candidate=None):
         results = list(workers.map(run_one, names))
     if not all(results):
         return 1
-    if candidate == "full":
+    if full:
         with isolated("sqlite") as (url, _, _):
             result = sp.run([binaries["storage"], "--ignored", "--exact",
                              "backfill_process::kill_and_resume"], cwd=ROOT, text=True,
@@ -433,7 +440,9 @@ def verify(names, *, candidate=None):
                             stdout=sp.PIPE, stderr=sp.STDOUT)
             if not passed("sqlite", "restart-backfill", result):
                 return 1
-        return rehearse(["sqlite", *names], built=(engines, binaries))
+        rehearse(["sqlite", *names], built=(engines, binaries))
+        if candidate == "release":
+            runpy.run_path(str(ROOT / "dev/providers.py"))["verify"](binaries)
     return 0
 
 
@@ -573,13 +582,19 @@ def main(args):
     if action == "verify":
         return verify(names)
     if action == "candidate":
-        if names not in (["servers"], ["full"]):
-            raise SystemExit("사용법  ./db candidate servers|full")
+        if names not in (["servers"], ["full"], ["release"]):
+            raise SystemExit("사용법  ./db candidate servers|full|release")
+        if names == ["release"] and not (
+            sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("SCOPE") == "release"
+        ):
+            raise SystemExit("release는 GitHub의 수동 후보 검사에서만 실행합니다.")
         groups = ["pg17", "mysql84", "--board", "--shop", "--supply", "--books",
                   "--desk", "--types", "--queries", "--tasks", "--migrations=identity",
                   "--migrations=keys", "--migrations=foreign", "--migrations=inspect",
                   "--accounts", "--social"]
-        if names == ["full"]:
+        if names != ["servers"]:
             groups += ["--cache", "--files", "--migrations=merge", "--migrations=backfill",
                        "--migrations=columns"]
         return verify(groups, candidate=names[0])
