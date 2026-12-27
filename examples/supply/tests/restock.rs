@@ -18,6 +18,7 @@ use serde_json::json;
 use supply::{app as desk_app, without_desk};
 
 const EXPORT: &str = "/admin/inventory/pages/low/?page=1";
+const THRESHOLDS: &str = "/admin/inventory/pages/thresholds/?page=1";
 const CSV: &str = "/admin/inventory/pages/low-csv/?page=1";
 const QUEUE: &str = "/admin/purchases/?status=pending";
 
@@ -116,6 +117,12 @@ async fn inventory(client: &mut Client) -> Result<()> {
     let html = screen.text()?.replace("&#x2f;", "/");
     assert!(html.contains("Pencil") && !html.contains("Notebook"));
     assert!(html.contains(QUEUE) && html.contains(EXPORT) && html.contains(CSV));
+    assert!(html.contains(THRESHOLDS) && html.contains("품절 <strong>0</strong>"));
+    let groups = client.get(THRESHOLDS).await?.expect_status(200).json()?;
+    assert_eq!(
+        groups["items"],
+        json!([{"reorder_at":"3", "products":"1", "on_hand":"3"}])
+    );
     let csv = client.get(CSV).await?.expect_status(200);
     assert_eq!(csv.header("x-app-page"), Some("1"));
     assert_eq!(csv.header("content-type"), Some("text/csv; charset=utf-8"));
@@ -341,6 +348,7 @@ async fn paged_stock_desk(staff: &mut Client) -> Result<()> {
     let second = staff.get("/staff/?page=2").await?.expect_status(200);
     let html = second.text()?.replace("&#x2f;", "/");
     assert!(html.contains("Refill 20") && !html.contains("Refill 19"));
+    assert!(html.contains("품절 <strong>20</strong>") && html.contains(THRESHOLDS));
     assert!(html.contains(r#"href="/staff/?page=1""#) && !html.contains("/staff/?page=3"));
     let export = "/admin/inventory/pages/low/?page=2";
     let csv = "/admin/inventory/pages/low-csv/?page=2";
@@ -441,6 +449,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     );
     clerk.get("/admin/purchases/").await?.expect_status(403);
     clerk.get(CSV).await?.expect_status(200);
+    clerk.get(THRESHOLDS).await?.expect_status(200);
     clerk
         .patch_json("/api/inventory/1/", json!({"version":2,"on_hand":"18"}))
         .await?
@@ -479,7 +488,14 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
         .set_membership(buyer.id, "buyers", false)
         .await?;
     let mut former = login(&app, "buyer", &password).await?;
-    for path in ["/staff/", "/admin/inventory/", QUEUE, EXPORT, CSV] {
+    for path in [
+        "/staff/",
+        "/admin/inventory/",
+        QUEUE,
+        EXPORT,
+        CSV,
+        THRESHOLDS,
+    ] {
         former.get(path).await?.expect_status(403);
     }
     for path in ["/api/inventory/?q=Pen", "/api/purchases/?q=Mill"] {

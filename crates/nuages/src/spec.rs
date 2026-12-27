@@ -111,7 +111,6 @@ pub(crate) fn document(
 ) -> Result<Value> {
     let components = components(secure, accounts, routes);
     let mut paths = json!({});
-    let mut names = BTreeSet::new();
     for route in routes {
         if route.format != Format::Api {
             continue;
@@ -121,7 +120,7 @@ pub(crate) fn document(
             .as_ref()
             .ok_or_else(|| Error::Schema(format!("missing API description for {}", route.name)))?;
         let method = route.method.as_str().to_ascii_lowercase();
-        if !names.insert(&route.name) || paths[&route.path][&method] != Value::Null {
+        if paths[&route.path][&method] != Value::Null {
             return Err(Error::Schema(format!(
                 "duplicate OpenAPI operation {}",
                 route.name
@@ -324,40 +323,6 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
     }
 }
 
-// An arbitrary Rust transformation cannot be represented by a JSON Schema
-// regex. Keep its constraints on the normalized value, not the wire string.
-pub(crate) fn describe_text_rule(schema: &mut Value, rule: TextRule) {
-    if rule.trim {
-        schema["x-trim"] = true.into();
-    }
-    if rule.normalize.is_some() {
-        schema["x-custom-normalization"] = true.into();
-    }
-    if rule.validate.is_some() {
-        schema["x-custom-validation"] = true.into();
-    }
-    if rule.normalize.is_some() || schema["x-trim"] == true {
-        let mut normalized = Map::new();
-        if let Some(object) = schema.as_object_mut() {
-            for key in ["minLength", "maxLength", "pattern", "allOf", "enum"] {
-                if let Some(value) = object.remove(key) {
-                    normalized.insert(key.into(), value);
-                }
-            }
-        }
-        if !normalized.is_empty() {
-            schema["x-normalized-schema"] = Value::Object(normalized);
-        }
-    }
-    if let Some(limit) = rule.raw_max_len {
-        let raw = limit as u64;
-        schema["maxLength"] = schema["maxLength"]
-            .as_u64()
-            .map_or(raw, |n| n.min(raw))
-            .into();
-    }
-}
-
 pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
         Kind::Ref | Kind::UuidRef if read && !field.related.is_empty() => {
@@ -397,6 +362,67 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     }
     result["title"] = field.label.into();
     result
+}
+
+// ECMAScript \s omits NEL and includes BOM. Use Rust's White_Space set
+// explicitly for edges so a standard validator cannot reject padded input
+// that the binder accepts. A trimmed value always enters the else branch.
+const WHITE_SPACE: &str =
+    r"\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000";
+pub(crate) const NON_BLANK: &str = r"[^\s\u0085]|\uFEFF";
+
+// Keep raw constraints on the wire value. An arbitrary application
+// transformation is server-side only, while trimming has a known contract.
+pub(crate) fn normalized_text(schema: &mut Value, trim: bool, rule: Option<TextRule>) {
+    let trim = trim || rule.is_some_and(|r| r.trim);
+    let custom = rule.is_some_and(|r| r.normalize.is_some());
+    let raw_limit = rule.and_then(|r| r.raw_max_len);
+    if rule.is_some_and(|r| r.validate.is_some()) {
+        schema["x-custom-validation"] = true.into();
+    }
+    if trim {
+        schema["x-trim"] = true.into();
+    }
+    if trim || custom {
+        let mut canonical = Map::new();
+        for key in ["minLength", "maxLength", "pattern", "enum"] {
+            if key == "minLength" && !custom {
+                continue;
+            }
+            if let Some(value) = schema.as_object_mut().and_then(|raw| raw.remove(key)) {
+                canonical.insert(key.into(), value);
+            }
+        }
+        if custom {
+            schema["x-custom-normalization"] = true.into();
+            if !canonical.is_empty() {
+                schema["x-normalized-schema"] = canonical.into();
+            }
+        } else {
+            // Trimming cannot increase length. Keeping the implied bound in
+            // the branch also distinguishes a raw-only limit from legacy
+            // clients' post-trim maxLength.
+            if canonical.is_empty()
+                && let Some(limit) = raw_limit
+            {
+                canonical.insert("maxLength".into(), limit.into());
+            }
+            if !canonical.is_empty() {
+                schema["if"] = json!({"pattern":format!("^[{WHITE_SPACE}]|[{WHITE_SPACE}]$")});
+                schema["else"] = canonical.into();
+            }
+            if schema["minLength"] == 1 {
+                schema["pattern"] = NON_BLANK.into();
+            }
+        }
+    }
+    if let Some(limit) = raw_limit {
+        let raw = limit as u64;
+        schema["maxLength"] = schema["maxLength"]
+            .as_u64()
+            .map_or(raw, |n| n.min(raw))
+            .into();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -503,14 +529,7 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
         }
         if shape != Shape::Read {
             options.control.describe(&mut schema, f.nullable);
-        }
-        if shape != Shape::Read && options.trims() {
-            schema["x-trim"] = true.into();
-        }
-        if shape != Shape::Read
-            && let Some(rule) = (fields.text_rule)(f.name)
-        {
-            describe_text_rule(&mut schema, rule);
+            normalized_text(&mut schema, options.trims(), (fields.text_rule)(f.name));
         }
         properties.insert(name.into(), schema);
         // A policy can omit readable keys, even nullable ones. Only fields
@@ -917,7 +936,7 @@ impl Operation {
         accounts: Option<&Accounts>,
         languages: &[&str],
     ) -> Result<Value> {
-        let mut operation = json!({"operationId":route.name});
+        let mut operation = json!({"operationId":route.operation_id()});
         let mut params = vec![parameter(
             "lang",
             "query",

@@ -104,16 +104,13 @@ impl Outputs {
 
     async fn page<M: Model, S: Projected<M>>(
         self,
-        tx: &mut Transaction,
+        conn: &mut db::Conn,
         number: u32,
         size: u32,
     ) -> Result<Page<S::Output>> {
-        decode_page(
-            self.sql.fetch_all(tx.connection_mut()).await?,
-            number,
-            size,
-            |row| S::decode(row, &mut self.names.iter()),
-        )
+        decode_page(self.sql.fetch_all(conn).await?, number, size, |row| {
+            S::decode(row, &mut self.names.iter())
+        })
     }
 
     fn preview(self) -> Result<SqlPreview> {
@@ -125,12 +122,12 @@ impl Outputs {
 
     async fn stream<M: Model, S: Projected<M>, F: Future<Output = Result<()>>>(
         self,
-        tx: &mut Transaction,
+        conn: &mut db::Conn,
         visit: impl FnMut(S::Output) -> F,
     ) -> Result<u64> {
         self.sql
             .stream(
-                tx.connection_mut(),
+                conn,
                 |row| S::decode(&Row(row), &mut self.names.iter()),
                 visit,
             )
@@ -441,7 +438,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         visit: impl FnMut(S::Output) -> F,
     ) -> Result<u64> {
         self.plan(tx, &Options::default(), None)?
-            .stream::<M, S, _>(tx, visit)
+            .stream::<M, S, _>(tx.connection_mut(), visit)
             .await
     }
 
@@ -466,7 +463,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         options: &Options<M>,
     ) -> Result<Page<S::Output>> {
         self.plan(tx, options, Some(paging(number, size)?))?
-            .page::<M, S>(tx, number, size)
+            .page::<M, S>(tx.connection_mut(), number, size)
             .await
     }
 
@@ -477,13 +474,50 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         page: Option<(i64, i64)>,
     ) -> Result<Outputs> {
         let query = tx.prepare(self.query)?;
-        let dialect = tx.connection_mut().dialect();
+        self.plan_on(&query, tx.connection_mut().dialect(), options, page)
+    }
+
+    // Resource reports already hold an authorized query. Never rebuild it
+    // from a model, which would discard its scope, filters, and order.
+    pub(crate) async fn page_on(
+        &self,
+        conn: &mut db::Conn,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<S::Output>> {
+        self.plan_on(
+            self.query,
+            conn.dialect(),
+            &Options::default(),
+            Some(paging(number, size)?),
+        )?
+        .page::<M, S>(conn, number, size)
+        .await
+    }
+
+    pub(crate) async fn stream_on<F: Future<Output = Result<()>>>(
+        &self,
+        conn: &mut db::Conn,
+        visit: impl FnMut(S::Output) -> F,
+    ) -> Result<u64> {
+        self.plan_on(self.query, conn.dialect(), &Options::default(), None)?
+            .stream::<M, S, _>(conn, visit)
+            .await
+    }
+
+    fn plan_on(
+        &self,
+        query: &Query<M>,
+        dialect: Dialect,
+        options: &Options<M>,
+        page: Option<(i64, i64)>,
+    ) -> Result<Outputs> {
         let mut out = Outputs::columns::<M, _>(&self.selection, dialect, options.distinct)?;
-        out.source(&query)?;
+        out.source(query)?;
         if options.distinct {
             out.sql.push(") AS projected");
         }
-        out.order(Some(&query), options)?;
+        out.order(Some(query), options)?;
         out.finish(page, options.limit)
     }
 
@@ -549,7 +583,7 @@ impl<M: Model, S: Projected<M>> ProjectionRows<'_, M, S> {
     ) -> Result<u64> {
         self.projection
             .plan(tx, &self.options, None)?
-            .stream::<M, S, _>(tx, visit)
+            .stream::<M, S, _>(tx.connection_mut(), visit)
             .await
     }
 

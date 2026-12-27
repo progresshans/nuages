@@ -9,8 +9,8 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, Field, Filter, Model, ObjectId, Page, Query, ReadColumns, RecordKey, Relation,
-        SelectedRow, Store,
+        Column, Field, Filter, Measures, Model, ObjectId, Page, Query, ReadColumns, RecordKey,
+        Relation, SelectedRow, Selection as Columns, Store,
     },
     web::Context,
 };
@@ -502,71 +502,83 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         Ok(selected)
     }
 
-    /// Unlike the request's cached ListView::get, this checks all added predicates.
-    pub async fn get(&self, id: M::Id) -> Result<Value> {
+    async fn read<T>(
+        &self,
+        operation: impl AsyncFnOnce(Selection<'_, M, Site>, &mut Conn) -> Result<T>,
+    ) -> Result<T> {
         read_on(
             self.view,
             self.view.member.as_deref(),
             self.snapshot(),
-            async |db| {
-                let selected = self.prepare(db).await?;
-                selected.get(db, id).await
-            },
+            async |db| operation(self.prepare(db).await?, db).await,
         )
         .await
+    }
+
+    /// Read visible scalar columns using the view's order and page size.
+    /// Typed projections and metrics require row-independent field access.
+    pub async fn project_page<S: Columns<M>>(
+        &self,
+        columns: S,
+        page: u32,
+    ) -> Result<Page<S::Output>> {
+        self.read(async |selected, db| selected.project_page(db, columns, page).await)
+            .await
+    }
+
+    /// Reduce this view's selection, including parent and admin restrictions.
+    /// Every metric input must be visible and permitted for aggregation.
+    pub async fn aggregate<A: Measures<M>>(&self, measures: A) -> Result<A::Output> {
+        self.read(async |selected, db| selected.aggregate(db, measures).await)
+            .await
+    }
+
+    /// Return all groups ordered by their visible key columns.
+    pub async fn grouped<K: Columns<M>, A: Measures<M>>(
+        &self,
+        keys: K,
+        measures: A,
+    ) -> Result<Vec<(K::Output, A::Output)>> {
+        self.read(async |selected, db| selected.grouped(db, keys, measures).await)
+            .await
+    }
+
+    /// Paginate groups after reduction, using the view's page size.
+    pub async fn grouped_page<K: Columns<M>, A: Measures<M>>(
+        &self,
+        keys: K,
+        measures: A,
+        page: u32,
+    ) -> Result<Page<(K::Output, A::Output)>> {
+        self.read(async |selected, db| selected.grouped_page(db, keys, measures, page).await)
+            .await
+    }
+
+    /// Unlike the request's cached ListView::get, this checks all added predicates.
+    pub async fn get(&self, id: M::Id) -> Result<Value> {
+        self.read(async |selected, db| selected.get(db, id).await)
+            .await
     }
 
     /// Return the first visible projection in the current order, or None.
     /// Filtering, row access and parent restrictions match [Self::page].
     pub async fn first(&self) -> Result<Option<Value>> {
-        read_on(
-            self.view,
-            self.view.member.as_deref(),
-            self.snapshot(),
-            async |db| {
-                let selected = self.prepare(db).await?;
-                selected.first(db).await
-            },
-        )
-        .await
+        self.read(async |selected, db| selected.first(db).await)
+            .await
     }
 
     pub async fn page(&self, page: u32) -> Result<Page<Value>> {
-        read_on(
-            self.view,
-            self.view.member.as_deref(),
-            self.snapshot(),
-            async |db| {
-                let selected = self.prepare(db).await?;
-                selected.page(db, page).await
-            },
-        )
-        .await
+        self.read(async |selected, db| selected.page(db, page).await)
+            .await
     }
 
     pub async fn count(&self) -> Result<i64> {
-        read_on(
-            self.view,
-            self.view.member.as_deref(),
-            self.snapshot(),
-            async |db| {
-                let selected = self.prepare(db).await?;
-                selected.count(db).await
-            },
-        )
-        .await
+        self.read(async |selected, db| selected.count(db).await)
+            .await
     }
 
     pub async fn exists(&self) -> Result<bool> {
-        read_on(
-            self.view,
-            self.view.member.as_deref(),
-            self.snapshot(),
-            async |db| {
-                let selected = self.prepare(db).await?;
-                selected.exists(db).await
-            },
-        )
-        .await
+        self.read(async |selected, db| selected.exists(db).await)
+            .await
     }
 }

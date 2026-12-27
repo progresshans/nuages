@@ -200,7 +200,7 @@ impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
         size: u32,
     ) -> Result<Page<S::Output>> {
         self.plan(tx, Some(paging(number, size)?))?
-            .page::<M, S>(tx, number, size)
+            .page::<M, S>(tx.connection_mut(), number, size)
             .await
     }
 
@@ -215,7 +215,9 @@ impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
         tx: &mut Transaction,
         visit: impl FnMut(S::Output) -> F,
     ) -> Result<u64> {
-        self.plan(tx, None)?.stream::<M, S, _>(tx, visit).await
+        self.plan(tx, None)?
+            .stream::<M, S, _>(tx.connection_mut(), visit)
+            .await
     }
 
     pub fn preview_stream(&self, tx: &mut Transaction) -> Result<SqlPreview> {

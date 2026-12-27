@@ -110,6 +110,46 @@ fn input_bounds_precede_transforms_and_view_checks_follow_them() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn model_trimming_keeps_an_independent_limit_on_untrimmed_text() -> Result<()> {
+    #[derive(ModelField)]
+    #[model_field(trim, raw_max_len = 6)]
+    struct Label(String);
+    #[derive(Model)]
+    #[model(name = "stock.Bin", table = "stock_bin")]
+    #[schema(fields(id, label, short))]
+    struct Bin {
+        id: Key<Self>,
+        label: Label,
+        #[column(max_len = 3)]
+        short: Label,
+    }
+    let form = Form::new().field(Input::for_create(Bin::LABEL)).field(
+        Input::for_create(Bin::SHORT)
+            .pattern("^[a-z]+$")
+            .non_blank(),
+    );
+    let schema = form.schema()?;
+    let validator = jsonschema::draft202012::new(&schema).unwrap();
+    let good = json!({"label":"　한글　","short":" abc "});
+    assert!(validator.is_valid(&good));
+    let values = form.json(&serde_json::to_vec(&good)?)?;
+    assert_eq!(values.text("label")?, "한글");
+    assert_eq!(values.text("short")?, "abc");
+    for (field, text) in [
+        ("label", "    e  "),
+        ("short", "    e  "),
+        ("short", "abcd"),
+        ("short", "   "),
+    ] {
+        let mut invalid = good.clone();
+        invalid[field] = text.into();
+        assert!(!validator.is_valid(&invalid), "{invalid}");
+        assert!(form.json(&serde_json::to_vec(&invalid)?).is_err());
+    }
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn adopting_new_rules_does_not_rewrite_legacy_keys_or_defaults() -> Result<()> {

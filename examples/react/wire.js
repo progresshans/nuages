@@ -23,6 +23,17 @@ export class InvalidInput extends Error {
   }
 }
 
+// Rust trim uses Unicode White_Space, which differs from JS trim for NEL
+// and BOM. Scan only the edges, even for long runs of interior whitespace.
+function trimText(value) {
+  const space = /\p{White_Space}/u;
+  let first = 0;
+  let last = value.length;
+  while (first < last && space.test(value[first])) first++;
+  while (last > first && space.test(value[last - 1])) last--;
+  return value.slice(first, last);
+}
+
 // Return the first invalid input path, matching the server's string indices.
 // Only fixed, reviewed patterns are executed. Keys and amounts stay strings.
 function invalid(value, rule, path = []) {
@@ -30,12 +41,19 @@ function invalid(value, rule, path = []) {
   const type = value === null ? "null" : Array.isArray(value) ? "array" :
     Number.isSafeInteger(value) ? "integer" : typeof value;
   if (![rule.type].flat().includes(type)) return path;
+  if (type === "string" && rule["x-trim"]) {
+    // Preserve the original request for the server to bind. A conditional
+    // schema may also impose a separate outer limit on the raw spelling.
+    const trimmed = trimText(value);
+    if (rule.else) {
+      if (invalid(trimmed, { type: "string", ...rule.else }, path)) return path;
+    } else {
+      value = trimmed;
+    }
+  }
   if (rule.enum && !rule.enum.includes(value)) return path;
   switch (type) {
     case "string": {
-      // Rust trim uses Unicode White_Space, which differs from JS trim for
-      // NEL and BOM. Preserve the original request for the server to bind.
-      if (rule["x-trim"]) value = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
       if (rule.pattern === keyPattern) {
         if (!/^[1-9][0-9]*$/.test(value)) return path;
         if (rule.not && value.length === maxKey.length && value > maxKey) return path;

@@ -223,7 +223,14 @@ async fn aliases_and_operation_only_inputs_follow_the_same_policy_on_every_surfa
     let create = &collection["post"]["requestBody"]["content"]["application/json"]["schema"];
     let update = &item["patch"]["requestBody"]["content"]["application/json"]["schema"];
     let result = &item["get"]["responses"]["200"]["content"]["application/json"]["schema"];
-    assert_eq!(property(create, "headline")["maxLength"], 8);
+    for schema in [create, update] {
+        let rule = property(schema, "headline");
+        let standard = jsonschema::draft202012::new(rule).unwrap();
+        assert!(standard.is_valid(&json!(" 12345678 ")));
+        assert!(!standard.is_valid(&json!("123456789")));
+        assert!(!standard.is_valid(&json!("\u{3000}")));
+        assert_eq!(rule["else"]["maxLength"], 8);
+    }
     assert_eq!(property(result, "headline")["maxLength"], 20);
     assert_eq!(
         property(result, "summary"),

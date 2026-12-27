@@ -12,6 +12,7 @@ pub use window::{
     Ranked, Ranking, Rows, Window, WindowExpr, WindowFunctions, WindowRow, WindowRows,
 };
 mod aggregate;
+pub(crate) use aggregate::BoundMeasures;
 pub use aggregate::{Average, Grouped, Having, Measure, MeasureOrder, Measures, Summable};
 mod relations;
 pub use relations::{JoinedQuery, Projection, RelatedPage, Selection};

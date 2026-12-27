@@ -369,7 +369,7 @@ async fn all_json_paths_apply_their_published_input_and_response() -> Result<()>
         .expect_status(422);
     assert_eq!(
         paths["/normalized/"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]
-            ["title"]["maxLength"],
+            ["title"]["else"]["maxLength"],
         5
     );
     app.close().await;

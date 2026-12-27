@@ -26,6 +26,94 @@ fn talk() -> Form {
 }
 
 #[test]
+fn a_standard_validator_accepts_every_valid_spelling_of_trimmed_text() -> Result<()> {
+    let form = Form::new().field(Input::text("title").trim().max_len(32).required());
+    let spec = form.schema()?;
+    let standard = jsonschema::draft202012::new(&spec).unwrap();
+    let limit = "가".repeat(32);
+    for (body, accepted) in [
+        (json!({"title":"Hello"}), true),
+        (json!({"title":"  Hello  "}), true),
+        (json!({"title":"   "}), false),
+        (json!({"title":"\u{3000}"}), false),
+        (json!({"title":""}), false),
+        (json!({"title":limit}), true),
+        (json!({"title":"가".repeat(33)}), false),
+        (json!({"title":format!(" {limit} ")}), true),
+        (json!({"title":123}), false),
+        (json!({"title":"Hello", "extra":false}), false),
+        (json!({"title":"Hello", "id":"1"}), false),
+        (json!({"title":"\u{0085}\t"}), false),
+        (json!({"title":"\u{feff}"}), true),
+        (json!({"title":" \x00 "}), false),
+        (
+            json!({"title":format!(" \u{0085}{}\u{3000}", "🌻".repeat(32))}),
+            true,
+        ),
+    ] {
+        assert_eq!(standard.is_valid(&body), accepted, "{body}");
+        assert_eq!(
+            form.json(&serde_json::to_vec(&body)?).is_ok(),
+            accepted,
+            "{body}"
+        );
+    }
+    // Only a consumer that applies x-trim can check the exact length of a
+    // padded value. Validate the same schema again on the canonical spelling.
+    let too_long = json!({"title":format!(" {} ", "🌻".repeat(33))});
+    assert!(standard.is_valid(&too_long));
+    assert!(!standard.is_valid(&json!({"title":"🌻".repeat(33)})));
+    assert!(matches!(
+        form.json(&serde_json::to_vec(&too_long)?),
+        Err(Error::Validation(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn trimmed_patterns_choices_and_items_apply_to_the_canonical_value() -> Result<()> {
+    let form = Form::new()
+        .field(
+            Input::text("area")
+                .nullable()
+                .trim()
+                .choices(&[("EU", "Europe")]),
+        )
+        .field(
+            Input::text("codes")
+                .repeated()
+                .trim()
+                .pattern("^[A-Z]+$")
+                .non_blank()
+                .max_len(2),
+        );
+    let spec = form.schema()?;
+    let standard = jsonschema::draft202012::new(&spec).unwrap();
+    for (body, accepted) in [
+        (json!({"area":" EU ", "codes":["A ","\u{3000}BC "]}), true),
+        (json!({"area":null,"codes":["AB"]}), true),
+        (json!({"area":"US"}), false),
+        (json!({"codes":["a"]}), false),
+        (json!({"codes":["\u{3000}"]}), false),
+    ] {
+        assert_eq!(standard.is_valid(&body), accepted, "{body}");
+        assert_eq!(
+            form.json(&serde_json::to_vec(&body)?).is_ok(),
+            accepted,
+            "{body}"
+        );
+    }
+    let invalid = json!({"area":" US ", "codes":[" X9 "]});
+    assert!(standard.is_valid(&invalid));
+    let Err(Error::Validation(errors)) = form.json(&serde_json::to_vec(&invalid)?) else {
+        panic!("invalid normalized values must still fail binding");
+    };
+    assert_eq!(errors[0].path, ["area"]);
+    assert_eq!(errors[1].path, ["codes", "0"]);
+    Ok(())
+}
+
+#[test]
 fn form_and_schema_agree_on_narrowed_columns() -> Result<()> {
     let form = talk();
     let schema = form.schema()?;

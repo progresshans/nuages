@@ -813,25 +813,22 @@ impl Form {
             if let Some(pattern) = &i.pattern {
                 schema["pattern"] = pattern.source.into();
             }
+            i.control.describe(&mut schema, f.nullable);
+            spec::normalized_text(&mut schema, i.trim, i.text_rule);
             if i.non_blank {
-                // ECMA-262 whitespace excludes U+0085 and includes U+FEFF.
-                // Rust's str::trim uses the opposite classification for both.
-                const NON_BLANK: &str = r"[^\s\u0085]|\uFEFF";
-                if i.pattern.is_some() {
-                    schema["allOf"] = json!([{"pattern":NON_BLANK}]);
+                let target = if schema["x-custom-normalization"] == true {
+                    &mut schema["x-normalized-schema"]
                 } else {
-                    schema["pattern"] = NON_BLANK.into();
+                    &mut schema
+                };
+                if target["pattern"].is_string() && target["pattern"] != spec::NON_BLANK {
+                    target["allOf"] = json!([{"pattern":spec::NON_BLANK}]);
+                } else {
+                    target["pattern"] = spec::NON_BLANK.into();
                 }
-            }
-            if i.trim {
-                schema["x-trim"] = true.into();
             }
             if let Some(other) = i.confirm {
                 schema["x-confirms"] = other.into();
-            }
-            i.control.describe(&mut schema, f.nullable);
-            if let Some(rule) = i.text_rule {
-                spec::describe_text_rule(&mut schema, rule);
             }
             if i.json_u32
                 && let Some(Value::Array(options)) = schema.get_mut("enum")
@@ -866,7 +863,14 @@ impl Form {
             }
             if let Some(field) = properties.get_mut(name) {
                 field["type"] = "string".into();
-                field["minLength"] = 1.into();
+                if field["x-custom-normalization"] == true {
+                    field["x-normalized-schema"]["minLength"] = 1.into();
+                } else {
+                    field["minLength"] = 1.into();
+                    if field["x-trim"] == true {
+                        field["pattern"] = spec::NON_BLANK.into();
+                    }
+                }
             }
         }
     }

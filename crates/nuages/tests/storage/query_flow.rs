@@ -50,6 +50,7 @@ fn run(url: Option<String>) -> Result<()> {
         let app = through::register(app);
         let app = unique::register(app);
         let app = reports::register(app);
+        let app = reports::resource::register(app, published);
         let app = seek::register(app);
         let app = deadlines::register(app);
         let app = audit_scope::register(app);
@@ -69,6 +70,7 @@ fn run(url: Option<String>) -> Result<()> {
     let prior = runtime.block_on(audit_scope::seed(&app))?;
     let directory = runtime.block_on(nested_reads::seed(&app))?;
     runtime.block_on(listing::seed(&app))?;
+    runtime.block_on(reports::resource::seed(&app))?;
     runtime.block_on(app.close());
     let (app, snapshot_gate) = definition(true);
     let project = app.audit_scopes().project(root.path())?;
@@ -85,6 +87,7 @@ fn run(url: Option<String>) -> Result<()> {
     runtime.block_on(listing::exercise(&app))?;
     runtime.block_on(nested_reads::exercise(&app, &directory))?;
     runtime.block_on(reports::exercise(&app, engine))?;
+    runtime.block_on(reports::resource::exercise(&app))?;
     runtime.block_on(seek::exercise(&app, root.path()))?;
     runtime.block_on(deadlines::exercise(&app, root.path()))?;
     runtime.block_on(snapshot::exercise(

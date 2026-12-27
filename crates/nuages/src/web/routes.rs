@@ -53,6 +53,9 @@ pub(crate) struct Endpoint {
     pub method: Method,
     pub name: String,
     pub namespace: Option<&'static str>,
+    // Generated resources choose their public ID before short URL aliases
+    // are resolved. An explicit service already has its own stable name.
+    pub operation_id: Option<String>,
     pub list_query: Option<ListQuery>,
     pub resource_key: Option<ResourceKeys>,
     pub spec: Option<Operation>,
@@ -87,6 +90,10 @@ fn path_kind(
 }
 
 impl Endpoint {
+    pub(crate) fn operation_id(&self) -> &str {
+        self.operation_id.as_deref().unwrap_or(&self.name)
+    }
+
     pub(crate) fn for_resource(mut self, id: PathKind, organization: Option<PathKind>) -> Self {
         self.resource_key = Some(ResourceKeys { id, organization });
         self
@@ -152,6 +159,7 @@ impl Endpoint {
             method,
             name: name.into(),
             namespace: None,
+            operation_id: None,
             list_query: None,
             resource_key: None,
             spec,
@@ -220,9 +228,8 @@ impl Catalog {
     }
 
     pub(crate) fn index(&mut self, endpoints: &mut [Endpoint]) -> Result<()> {
-        // Resolve names after API-only filtering. Keep existing operation IDs
-        // if unambiguous, independently of mount order. Only generated names
-        // can acquire a namespace; never silently retarget an explicit name.
+        // Resolve short aliases for reverse links after API-only filtering.
+        // Never silently retarget an explicit name or change a public ID.
         let mut seen = BTreeMap::new();
         let mut shared = BTreeSet::new();
         for ep in endpoints.iter() {
@@ -238,6 +245,7 @@ impl Catalog {
         }
         let mut shapes = BTreeMap::new();
         let mut registered = BTreeMap::new();
+        let mut operations = BTreeMap::new();
         let mut named = BTreeMap::new();
         for ep in endpoints {
             let origin = std::mem::take(&mut ep.origin);
@@ -291,6 +299,17 @@ impl Catalog {
                 return Err(Error::Schema(format!(
                     "{} {} mapped to {other} ({previous}) and {} ({origin})",
                     ep.method, ep.path, ep.name
+                )));
+            }
+            if ep.format == Format::Api
+                && let Some((method, path, previous)) =
+                    operations.insert(ep.operation_id(), (&ep.method, &ep.path, origin))
+            {
+                return Err(Error::Schema(format!(
+                    "duplicate OpenAPI operationId {} for {method} {path} ({previous}) and {} {} ({origin})",
+                    ep.operation_id(),
+                    ep.method,
+                    ep.path
                 )));
             }
         }

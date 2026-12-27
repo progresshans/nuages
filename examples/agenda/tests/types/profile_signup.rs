@@ -195,13 +195,13 @@ pub(super) async fn exercise(app: &Application, password: &str, existing: Value)
     let request =
         &spec["paths"][SIGNUP]["post"]["requestBody"]["content"]["application/json"]["schema"];
     let fields = &request["properties"];
-    assert_eq!(fields["badge_name"]["maxLength"], 48);
+    assert_eq!(fields["badge_name"]["else"]["maxLength"], 48);
     assert_eq!(fields["badge_name"]["x-trim"], true);
     for (url, method) in [(PROFILES, "post"), ("/api/profiles/{id}/", "patch")] {
         let badge = &spec["paths"][url][method]["requestBody"]["content"]["application/json"]["schema"]
             ["properties"]["badge_name"];
         assert_eq!(badge["x-trim"], true);
-        assert_eq!(badge["maxLength"], 48);
+        assert_eq!(badge["else"]["maxLength"], 48);
     }
     assert_eq!(fields["introduction"]["type"], json!(["string", "null"]));
     assert!(fields.get("owner").is_none());

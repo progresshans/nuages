@@ -476,6 +476,39 @@ let report = Form::new()
 
 ## 4. 쿼리 의미
 
+### 권한을 적용한 열 선택과 집계
+
+상품을 API나 관리자에 등록한 뒤에도 직원 화면과 보고서가 같은 조건을 사용할 수 있다. [Supply의 상품 등록](../examples/supply/src/inventory.rs)과 [재고 현황](../examples/supply/src/restock.rs)은 등록 이름과 모델을 묶은 `ResourceHandle<Product>` 하나를 공유한다. `builder()`에서 리소스를 구성하고 앱에 마운트한다. 직접 등록 이름을 고르는 기존 `tx.resource::<Product>("inventory.items")?`도 그대로 사용할 수 있다.
+
+```rust
+const STOCK: ResourceHandle<Product> = ResourceHandle::new("inventory.items");
+
+fn low_stock() -> Filter<Product> {
+    Product::ON_HAND.compare_column(Compare::Lte, Product::REORDER_AT)
+}
+
+// 요청을 보낸 직원을 확인해 연 스냅샷 안에서 읽는다.
+let mut report = ctx.snapshot().await?;
+let mut products = STOCK.read(&mut report)?.filter(low_stock());
+let p = Product::cols();
+let (count, empty) = products
+    .aggregate((p.id.count(), p.id.count().filter(p.on_hand.eq(0))))
+    .await?;
+let rows = products.project_page((p.id, p.name, p.on_hand), 1).await?;
+let by_threshold = products
+    .grouped_page(p.reorder_at, (p.id.count(), p.on_hand.sum()), 1)
+    .await?;
+report.commit().await?;
+```
+
+[핸들](../crates/nuages/src/resource/report.rs)은 이름과 타입만 보관한다. 실행하는 앱에 그 이름이 없으면 `NotFound`, 등록한 모델이나 정책 타입이 다르면 `Forbidden`이다. 별도 정책 표식은 `ResourceHandle<Product, Site>`로 지정한다. 일반 트랜잭션은 익명이고 명령은 해당 트랜잭션에서 확인한 사용자를 쓴다. 조직 리소스는 `in_organization`이나 현재 범위로 멤버십을 확인한다. 다른 앱이나 다음 명령으로 사용자 판정을 넘기지 않는다.
+
+- [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`와 [등록된 조회](../crates/nuages/src/resource/report/typed.rs)는 같은 `filter`, `filter_with`, `refine`과 열 선택·집계 경로를 쓴다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
+- `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
+- `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
+- 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
+- [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 목록, 상세, 건수, 존재 확인은 기존 경로를 유지한다.
+
 ### 모델에서 조건과 정렬 선택하기
 
 저장 전용 모델을 등록했다면 `use nuages::prelude::*`로 시작한다. 다음은 판매 여부와 재고를 따로 저장하는 상품 예다. 실제 [Shop 상품](../examples/shop/src/models.rs)은 가격을 통화별 최소 단위인 `price_minor`에 저장하고 판매 여부 필드는 두지 않는다.

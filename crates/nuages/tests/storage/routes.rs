@@ -350,6 +350,70 @@ fn items(name: &'static str) -> Resource<Item> {
     Resource::new().name(name).read_only()
 }
 
+#[test]
+fn mounting_a_second_projection_never_renames_published_operations() -> Result<()> {
+    let root = tempdir()?;
+    let posts = || {
+        Resource::<Item>::new()
+            .name("desk.posts")
+            .api("/api/posts/")
+            .action(Action::named("publish"), "publish", |_| {
+                Ok(vec![Item::PAGE.set(true)])
+            })
+    };
+    let cards = || items("reader.posts").api("/api/cards/");
+    let site = || App::new("Desk").accounts(Accounts::username());
+    let one = site().mount(posts()).project(root.path())?.describe();
+    for app in [
+        site().mount(posts()).mount(cards()),
+        site().mount(cards()).mount(posts()).api_only(),
+    ] {
+        let both = app.project(root.path())?.describe();
+        for (path, method, suffix) in [
+            ("/api/posts/", "get", "list"),
+            ("/api/posts/", "post", "create"),
+            ("/api/posts/{id}/", "get", "detail"),
+            ("/api/posts/{id}/", "patch", "update"),
+            ("/api/posts/{id}/", "delete", "delete"),
+            ("/api/posts/{id}/publish/", "post", "publish"),
+        ] {
+            let op = &one["paths"][path][method];
+            assert_eq!(op["operationId"], format!("desk.posts_{suffix}"));
+            assert_eq!(&both["paths"][path][method], op);
+        }
+        assert_eq!(
+            both["paths"]["/api/cards/"]["get"]["operationId"],
+            "reader.posts_list"
+        );
+    }
+    // A pre-existing document can have a mix of qualified and short IDs.
+    let pinned = posts()
+        .operation_id("list", "desk.posts_list")
+        .operation_prefix("posts")
+        .operation_id("detail", "desk.posts_detail")
+        .operation_id("publish", "publishPost");
+    let doc = site()
+        .mount(pinned)
+        .mount(cards())
+        .project(root.path())?
+        .describe();
+    let paths = &doc["paths"];
+    assert_eq!(
+        paths["/api/posts/"]["get"]["operationId"],
+        "desk.posts_list"
+    );
+    assert_eq!(
+        paths["/api/posts/{id}/"]["get"]["operationId"],
+        "desk.posts_detail"
+    );
+    assert_eq!(paths["/api/posts/"]["post"]["operationId"], "posts_create");
+    assert_eq!(
+        paths["/api/posts/{id}/publish/"]["post"]["operationId"],
+        "publishPost"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn generated_route_names_preserve_namespaces_and_unique_operation_ids() -> Result<()> {
     let links = Route::get(
@@ -386,7 +450,7 @@ async fn generated_route_names_preserve_namespaces_and_unique_operation_ids() ->
     for (base, id) in [
         ("/v1/", "catalog.v1.items_list"),
         ("/v2/", "catalog.v2.items_list"),
-        ("/articles/", "articles_list"),
+        ("/articles/", "board.articles_list"),
     ] {
         assert_eq!(spec["paths"][base]["get"]["operationId"], id);
         guest.get(base).await?.expect_status(200);
