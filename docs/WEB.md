@@ -1,6 +1,6 @@
 # Nuages의 HTTP·뷰·관리자·클라이언트
 
-Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다. 예를 들어 게시판을 HTML로 시작하고 JSON API와 관리 화면을 추가해도 필드 타입과 게시 승인 규칙은 그대로 쓴다. 직접 작성한 `/api/mine/`도 같은 리소스에서 허용된 글만 조회한다. 렌더러는 이미 허용된 결과를 각 형식으로 표현한다. [예제 코드](API.md) · [인증·권한](SECURITY.md)
+Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다. 예를 들어 게시판을 HTML로 시작하고 JSON API와 관리 화면을 추가해도 필드 타입과 게시 승인 규칙은 그대로 쓴다. 직접 작성한 `/api/mine/`도 같은 리소스에서 허용된 글만 조회한다. 렌더러는 이미 허용된 결과를 각 형식으로 표현한다. [작업에 맞는 선언 고르기](API.md#작업에-맞는-선언-고르기) · [인증·권한](SECURITY.md)
 
 ## 1. 등록과 역방향 URL
 
@@ -56,16 +56,18 @@ let url = ctx.url_for_query(
 
 ### 여러 열에서 검색하고 정렬하기
 
-[Supply 카탈로그](../examples/supply/src/inventory.rs)는 일반 HTML 화면과 JSON 목록이 같은 이름과 품번을 검색한다. 방문자는 상품명 또는 품번으로 정렬할 수 있다.
+[Supply 카탈로그](../examples/supply/src/inventory.rs)는 일반 HTML 화면과 JSON 목록이 같은 이름과 품번을 검색한다. 방문자는 상품명 또는 품번으로 정렬할 수 있다. 품번은 앱의 [사용자 정의 필드](MODELS.md#사용자-정의-필드와-조회-조건)라서 문자열 검색에는 `.storage()`로 안쪽 열을 지정한다.
 
 ```rust
+schema!(ProductCard for Product, fields(id, sku, name), read_only);
+
 let catalog = Resource::<Product>::new()
     .name("catalog.items")
-    .schema::<ProductCard>()
+    .read_as::<ProductCard>()
     .pages("/catalog/")
     .api("/api/catalog/")
     .search(Product::NAME)
-    .search(Product::SKU)
+    .search(Product::SKU.storage())
     .filter_by(Product::SKU)
     .sortable(Product::NAME)
     .sortable(Product::SKU)
@@ -143,6 +145,8 @@ JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없
 
 ### 요청과 응답 타입으로 JSON 경로 선언하기
 
+리소스의 필드를 그대로 쓰는 목록은 [`Route::list`와 `view.objects()`](API.md#직접-작성한-목록에서-페이지-사용하기)를 사용한다. 주문 영수증이나 지출 확인처럼 앱이 직접 정한 JSON 형식에는 전송 구조체(DTO)를 쓴다. 직접 만든 경로에서는 앱이 조회·변경 권한을 확인하고 응답에 담을 값도 선택한다.
+
 `dto` 기능을 켜면 `Route::get_typed`는 핸들러의 반환 타입에서, `post_typed`·`patch_typed`·`put_replace_typed`는 입력과 반환 타입에서 검증 규칙과 OpenAPI를 만든다. 입력 타입에 `Deserialize`와 `schemars::JsonSchema`를, 출력 타입에 `Serialize`와 `schemars::JsonSchema`를 구현한다. 쓰기 핸들러는 변환이 끝난 객체를 두 번째 인자로 받는다. `ctx.input()`을 다시 호출할 필요가 없다.
 
 ```rust
@@ -174,7 +178,9 @@ Route::get_typed("shop.products", "/api/organizations/{org}/products/", products
     .paged()
 ```
 
-응답은 리소스 목록과 같은 `items`, 1부터 시작하는 `page`, `has_next` 세 항목을 요구한다. 그 밖의 최상위 키는 허용하지 않는다. 각 행에는 `T`의 직렬화 규칙을 적용한다. 경로를 바꿀 때는 명세를 기준으로 생성한 클라이언트도 갱신한다. [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 직원 권한을 확인해 얻은 같은 페이지를 HTML과 JSON에 사용한다. 페이지 타입만으로는 사용자와 조직 범위를 검사할 수 없다.
+응답은 리소스 목록과 같은 `items`, 1부터 시작하는 `page`, `has_next` 세 항목을 요구한다. 그 밖의 최상위 키는 허용하지 않는다. 각 행에는 `T`의 직렬화 규칙을 적용한다. 경로를 바꿀 때는 명세를 기준으로 생성한 클라이언트도 갱신한다.
+
+[Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 직원 권한을 확인한 뒤 [`projection!`으로 지정한 열](MODELS.md#이름-있는-조회-결과와-관계)을 읽어 같은 `Page<Message>`를 HTML과 JSON에 사용한다. [Shop 상품 목록](../examples/shop/src/catalog.rs)은 조직 소속을 확인한 뒤 `FromQuery`로 상품과 분류, 태그를 함께 읽는다. 페이지 타입만으로는 사용자와 조직 범위를 검사할 수 없다.
 
 `rows.map(...)`은 항목을 바꾸며 페이지 번호와 다음 페이지 여부를 보존한다. [Shop 주문 내역](../examples/shop/src/orders.rs)처럼 변환이 실패할 수 있으면 `rows.try_map(...)?`으로 첫 오류를 반환한다. 두 메서드 자체는 SQL을 실행하지 않는다. 결과에 별도 합계가 필요한 [지출 보고서](../examples/shop/src/spending.rs)는 앱의 응답 구조체를 사용한다.
 
@@ -811,7 +817,7 @@ let desk = Admin::at("/review/{org}/sessions/")
 schema!(Picker for Event, fields(id, title), read_only);
 
 let events = Resource::<Event>::new()
-    .schema::<Picker>()
+    .read_as::<Picker>()
     .narrow(|_| Event::LISTED.eq(true))
     .page_size(20);
 let submissions = Resource::<Proposal>::new()
@@ -828,7 +834,7 @@ let submissions = Resource::<Presentation>::new()
     .api("/api/presentations/")
     .relation_for(
         Presentation::EVENT,
-        Resource::<Event>::new().schema::<Picker>(),
+        Resource::<Event>::new().read_as::<Picker>(),
         Event::TITLE,
         |actor| {
             if editor(actor) {

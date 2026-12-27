@@ -74,7 +74,7 @@ fn topic() -> Resource<Article> {
     // Publication is one-way in Board. Only published posts can start a
     // thread, even for the draft owner. The parent cannot change on edit.
     Resource::<Article>::new()
-        .schema::<Topic>()
+        .read_as::<Topic>()
         .narrow(|_| Article::PUBLISHED.eq(true))
 }
 

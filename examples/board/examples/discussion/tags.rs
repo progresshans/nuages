@@ -81,7 +81,7 @@ pub(super) fn install(app: App) -> App {
     let links = Resource::<ArticleTag>::new()
         .name("board.article_tags")
         .nested(ArticleTag::POST, topic())
-        .nested(ArticleTag::TAG, Resource::<Tag>::new().schema::<Label>())
+        .nested(ArticleTag::TAG, Resource::<Tag>::new().read_as::<Label>())
         .api("/api/article-tags/")
         .view(Route::list("discussion.tags", "/api/articles/{id}/tags/", for_article).public());
     #[cfg(feature = "html")]

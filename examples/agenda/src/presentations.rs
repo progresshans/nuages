@@ -67,7 +67,7 @@ pub(super) fn resource() -> Resource<Presentation> {
         .api("/api/presentations/")
         .relation_for(
             Presentation::EVENT,
-            Resource::<Event>::new().schema::<Picker>(),
+            Resource::<Event>::new().read_as::<Picker>(),
             Event::TITLE,
             accepting,
         )
