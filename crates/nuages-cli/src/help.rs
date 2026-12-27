@@ -17,6 +17,7 @@ Nuages — create and run a Rust web application
 
   nuages migrations --help        Make, review, apply or undo migrations
   nuages schema init <model>      Print a read-only Rust schema draft
+  nuages schema access            Inspect registered model access paths
   nuages inspectdb [--json] [table ...]  Draft models from a database
   nuages preview-delete <app.Model> <id>  Count managed references without deleting
   nuages manage --help            Manage existing accounts and staff permissions
@@ -328,6 +329,9 @@ Validate application and module declarations without opening a database.\n\
         }
         "describe" => {
             "nuages describe\n\nPrint the application's OpenAPI document as JSON without starting a server."
+        }
+        "schema" if action == "access" => {
+            "nuages schema access\n\nList model and named report paths as JSON. No database connection, permission grant or per-user decision is made."
         }
         "schema" if matches!(action, "" | "init") => {
             "nuages schema init <model>\n\nPrint a read-only schema draft for a registered model. Review it before use."

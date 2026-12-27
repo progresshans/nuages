@@ -24,6 +24,8 @@ use axum::{
 };
 use serde_json::Value;
 
+mod access;
+pub use access::AccessPlan;
 mod checks;
 pub use checks::Check;
 mod grants;
@@ -82,6 +84,7 @@ struct ModelPlan {
     policy_site: Option<TypeId>,
     staff_permissions: bool,
     explicit_model: bool,
+    reports: std::collections::BTreeSet<&'static str>,
     fields: &'static [Field],
     account_reference: fn(&str) -> Option<TypeId>,
     register: fn(Migrations) -> Migrations,
@@ -191,6 +194,7 @@ impl Registry {
                 policy_site: None,
                 staff_permissions: false,
                 explicit_model: false,
+                reports: Default::default(),
                 fields: M::FIELDS,
                 account_reference: M::account_reference,
                 register: Migrations::model::<M>,
@@ -659,30 +663,7 @@ impl App {
         for program in self.data_migrations {
             migrations = migrations.data_migration(program);
         }
-        for m in reg.models.values() {
-            if m.policy_site.is_none() && !m.audit {
-                #[cfg(feature = "images")]
-                if reg.access.command_image == Some(m.rust_type)
-                    && let Some(field) = m
-                        .fields
-                        .iter()
-                        .find(|f| f.on_delete == Some(crate::data::OnDelete::Cascade))
-                {
-                    return Err(Error::Schema(format!(
-                        "image owner {}.{} cannot use Cascade because the database would bypass image retirement. Use Restrict or a nullable SetNull reference",
-                        m.rust_name, field.name
-                    )));
-                }
-                reg.access.direct.insert(m.rust_type);
-            } else if m.fields.iter().any(|f| {
-                matches!(
-                    f.on_delete,
-                    Some(crate::data::OnDelete::Cascade | crate::data::OnDelete::SetNull)
-                )
-            }) {
-                return Err(Error::Schema("a mounted or audited child must use Restrict until cascades can run its policy".into()));
-            }
-        }
+        reg.resolve_storage(issues)?;
         let storage = &reg.access.direct;
         self.accounts = self.accounts.map(|a| a.for_web(html, &public_origin));
         if let Some(accounts) = &mut self.accounts {
@@ -1039,19 +1020,6 @@ impl Project {
     /// compare storage declarations with the migration files on disk.
     pub fn check(&self) -> Result<()> {
         self.migrations.validate()
-    }
-
-    /// Whether this project accepts raw transaction operations for M.
-    /// A mounted or audited model requires its authorized entry point.
-    pub fn has_direct_access<M: Model>(&self) -> bool {
-        self.definition.storage.direct.contains(&TypeId::of::<M>())
-    }
-
-    pub(crate) fn access_notes(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.models.iter().filter_map(|(name, model)| {
-            (model.explicit_model && !self.definition.storage.direct.contains(&model.rust_type))
-                .then_some(*name)
-        })
     }
 
     pub fn describe(&self) -> Value {

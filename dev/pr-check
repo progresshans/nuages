@@ -68,7 +68,8 @@ def plan(paths):
         if touches("examples/board/tests/flows/reuse"):
             board += ("reuse::",)
         if touches("examples/board/tests/flows/contract"):
-            board += ("contract::api_only_serves_its_description_and_omits_html_routes",)
+            board += ("contract::api_only_serves_its_description_and_omits_html_routes",
+                      "contract::board_commands_inspect_the_project_without_creating_a_database")
         targets.append(("board", "flows", board))
     if touches("examples/books/"):
         targets.append(("books", "library", ()))
