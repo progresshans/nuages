@@ -166,15 +166,7 @@ pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
 
 // Columns shared with the inventory admin. Each is checked against the
 // caller before the report maps the page into spreadsheet cells.
-#[derive(FromQuery)]
-#[from_query(Product)]
-struct StockLine {
-    id: Key<Product>,
-    sku: Sku,
-    name: String,
-    on_hand: i64,
-    reorder_at: i64,
-}
+projection!(StockLine for Product { id, sku, name, on_hand, reorder_at });
 
 pub(super) fn stock() -> Resource<Product> {
     STOCK

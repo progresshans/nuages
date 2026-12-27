@@ -1,7 +1,39 @@
 use super::{Model, Page, Projected, Query, Result, Selection, Transaction};
 use std::marker::PhantomData;
 
-/// A typed read result. Derive on a named struct and select a source with
+/// Internal type selector for `projection!`. A slot is local to its generated
+/// column set. It is never stored, used as a database ordinal or sent over HTTP.
+#[doc(hidden)]
+pub trait ProjectionSlot<const SLOT: usize> {
+    type Value;
+}
+
+/// A typed read result. Use `projection!` to infer the Rust types of selected
+/// columns. The macro uses the model's column set, including nullable and
+/// custom field types. Aliasing a field only changes its result name.
+///
+/// ```no_run
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item { id: Key<Self>, name: String, note: Option<String> }
+/// projection!(Card for Item { id, name as title, note });
+/// # async fn example(tx: &mut Transaction) -> Result<()> {
+/// let cards = Item::query().page_as::<Card>(tx, 1, 20).await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// A private column has no inferred result slot.
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item { id: Key<Self>, #[column(private)] note: String }
+/// projection!(Card for Item { id, note as label });
+/// ```
+///
+/// For exact type annotations, derive on a named struct and select a source with
 /// `#[from_query(Product)]`. Fields use the same names and Rust types as
 /// the model unless `column = other_name` or `display` is specified.
 ///

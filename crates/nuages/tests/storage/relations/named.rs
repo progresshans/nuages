@@ -3,17 +3,14 @@
 use super::*;
 use nuages::data::{assert_queries, measure_queries};
 
-#[derive(Debug, PartialEq, FromQuery)]
-#[from_query(Speaker)]
-struct Person {
-    name: Option<String>,
+projection! {
+    #[derive(Debug, PartialEq)]
+    Person for Speaker { name }
 }
 
-#[derive(Debug, PartialEq, FromQuery)]
-#[from_query(Ticket)]
-struct Seat {
-    #[from_query(column = seat, display)]
-    number: String,
+projection! {
+    #[derive(Debug, PartialEq)]
+    Seat for Ticket { #[from_query(display)] seat as number }
 }
 
 fn listed() -> Query<Speaker> {
@@ -32,19 +29,18 @@ fn valid() -> Query<Ticket> {
     Ticket::filter(|t| t.valid).desc(|t| t.seat)
 }
 
-#[derive(FromQuery)]
-#[from_query(Show)]
-struct Program {
-    #[from_query(column = name)]
-    title: String,
-    // Declaration order does not force a collection into the parent JOIN.
-    #[from_query(many = Ticket, via = show, query = valid)]
-    seats: Vec<Seat>,
-    #[from_query(one = Speaker, query = listed)]
-    lead: Option<Person>,
-    id: Key<Show>,
-    #[from_query(many = Speaker, through(Appearance, show, speaker), query = guests, links = lineup)]
-    panel: Vec<Person>,
+projection! {
+    Program for Show {
+        name as title,
+        // Declaration order does not force a collection into the parent JOIN.
+        #[from_query(many = Ticket, via = show, query = valid)]
+        seats: Vec<Seat>,
+        #[from_query(one = Speaker, query = listed)]
+        lead: Option<Person>,
+        id,
+        #[from_query(many = Speaker, through(Appearance, show, speaker), query = guests, links = lineup)]
+        panel: Vec<Person>,
+    }
 }
 
 pub(super) async fn without_scope(tx: &mut Transaction, shows: &Query<Show>) -> Result<()> {

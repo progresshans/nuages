@@ -1074,6 +1074,29 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 
 #### 이름 있는 조회 결과와 관계
 
+모델 열의 타입을 그대로 사용할 때는 `projection!`에서 열을 선택한다. 아래 예시의 `id`는 `Key<Inquiry>`, `contact`는 `Option<String>`이다. `as`는 결과 필드 이름만 바꾼다. 모델에 열을 추가해도 응답 범위는 늘어나지 않는다.
+
+```rust
+projection! {
+    #[derive(serde::Serialize, schemars::JsonSchema)]
+    pub Message for Inquiry {
+        id,
+        subject as title,
+        message,
+        contact,
+        received_at,
+    }
+}
+
+let page = Inquiry::query().desc(|i| i.id)
+    .page_as::<Message>(&mut tx, 1, 20).await?;
+```
+
+- 선언 앞의 `pub` 또는 `pub(crate)`가 구조체와 결과 필드에 함께 적용된다. 같은 모듈에서만 쓰면 생략한다. JSON이나 문서용 derive는 앱에서 선택한다.
+- [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 기존 응답 이름을 유지한다. 타입은 매크로로 작성한 모델의 열 선언에서 컴파일할 때 가져오며, DB나 선언을 만든 소스 파일을 읽지 않는다. 사용자 정의 필드는 감싼 Rust 타입을 유지한다. 문자열 표현을 원할 때만 `#[from_query(display)]`를 선택한다.
+- 아래의 `one`, `many`도 사용할 수 있다. 관계의 실제 표시 범위를 정하려면 `#[from_query(one = Category)] category: Option<Label>`처럼 관계 속성과 결과 타입을 함께 적는다. [관계 실습](../crates/nuages/tests/storage/relations/named.rs)에서 필터를 둔 참조와 두 컬렉션을 한 페이지로 묶는다. 저장용 쿼리에 필요한 권한과 조직 범위를 유지한다.
+- 여러 모델이 결과를 공유하거나 타입 자체를 명시적으로 고정하려면 기존 `#[derive(FromQuery)]`를 사용한다. 두 선언은 같은 필드 선택과 SQL 생성 경로를 쓴다. API 리소스의 노출 범위를 선언하는 `schema!`의 역할은 그대로 유지된다.
+
 [Shop 상품 목록과 상세](../examples/shop/src/catalog.rs)는 같은 결과 구조체를 사용한다. `FromQuery`가 구조체와 같은 이름의 열을 선택한다. 서버가 조직 소속을 확인한 뒤 만든 쿼리와 스냅샷은 호출자가 전달한다.
 
 ```rust
