@@ -245,6 +245,7 @@ fn text(key: &str, english: bool) -> &str {
             "This permanently deletes the post.",
         ),
         "delete_confirm" => ("영구 삭제", "Delete permanently"),
+        "read_only" => ("읽기 전용", "Read only"),
         "save" => ("변경 사항 저장", "Save changes"),
         "save_draft" => ("초안 저장", "Save draft"),
         "draft_hint" => (
@@ -538,6 +539,17 @@ pub(super) fn install(env: &mut minijinja::Environment<'static>, catalog: crate:
                 (Some(text), None) => text.to_owned(),
                 (None, _) => translate(state, key, provider),
             }
+        },
+    );
+    let titles = catalog.clone();
+    env.add_function(
+        "label_or",
+        move |state: &State<'_, '_>, key: &str, fallback: &str| {
+            titles
+                .current(state)
+                .lookup(key)
+                .unwrap_or(fallback)
+                .to_owned()
         },
     );
     let fields = catalog.clone();

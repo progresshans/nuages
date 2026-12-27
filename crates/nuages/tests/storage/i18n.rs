@@ -178,6 +178,7 @@ async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<
         .message("save", "Enregistrer")
         .message("new", "Nouveau livre")
         .message("admin", "Bibliothèque")
+        .message("admin.catalog.Book", "Livres <en stock>")
         .message("add", "Ajouter")
         .message("field.title", "Titre <court>")
         .message("error.validation_failed", "Entrée incorrecte")
@@ -198,7 +199,7 @@ async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<
             Resource::<Book>::new()
                 .pages("/books/")
                 .api("/api/books/")
-                .admin(Admin::at("/admin/books/")),
+                .admin(Admin::at("/admin/books/").label("Books")),
         )
         .project(root.path())?;
     project.migrations().make()?;
@@ -232,7 +233,7 @@ async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<
             .await?
             .expect_status(200)
             .text()?
-            .contains("Bibliothèque")
+            .contains("Livres &lt;en stock&gt;")
     );
     let invalid = browser
         .post_form("/admin/books/add/?lang=fr", &[("title", "invalid")])

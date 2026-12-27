@@ -1,4 +1,7 @@
 // Exercise page 200 on the three real drivers without a timing threshold.
+#[cfg(all(feature = "sqlite", feature = "html"))]
+mod criteria;
+
 use nuages::prelude::*;
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

@@ -212,7 +212,9 @@ impl Directory {
                 // Match the exact registered name even on a case-insensitive server.
                 let label = tracked.get(resource.as_str()).ok_or(Error::Storage)?;
                 let time = jiff::Timestamp::from_second(seconds).map_err(|_| Error::Storage)?;
-                recent.push(json!({"label":label,"action":action,"time":time.to_string()}));
+                recent.push(
+                    json!({"name":resource, "label":label,"action":action,"time":time.to_string()}),
+                );
             }
             layout["recent"] = recent.into();
         }

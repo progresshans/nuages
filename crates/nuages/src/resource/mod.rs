@@ -5,6 +5,7 @@ mod actions;
 mod admin_page;
 pub(crate) mod bind;
 mod command;
+mod computed;
 #[cfg(feature = "images")]
 mod covers;
 #[cfg(feature = "files")]
@@ -207,9 +208,10 @@ pub struct Admin<M> {
     history_names: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
+    computed: Vec<computed::ComputedText>,
     list_edit: Vec<&'static Field>,
     inline_plans: Vec<inline::Plan>,
-    listing: listing::Settings,
+    listing: listing::Settings<M>,
     pickers: Vec<picker::Picker>,
     actions: Vec<Action>,
     bulk: Vec<actions::Batch>,
@@ -230,6 +232,7 @@ impl<M> Admin<M> {
             history_names: false,
             list: "admin.html",
             columns: vec![],
+            computed: vec![],
             list_edit: vec![],
             inline_plans: vec![],
             listing: listing::Settings::default(),
@@ -328,7 +331,7 @@ pub struct Resource<M, Site = ()> {
     child_plans: Vec<inline::Plan>,
     children: Vec<Box<dyn inline::Group>>,
     child_only: bool,
-    listing: listing::Settings,
+    listing: listing::Settings<M>,
     order: Vec<Order<M>>,
     size: u32,
     transitions: Vec<Operation<M>>,
