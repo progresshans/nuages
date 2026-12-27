@@ -255,11 +255,15 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
         Ok(values.iter().all(|(name, value)| {
             if name.ends_with(":blank") {
                 value == "null"
+            } else if let Some(blank) = self
+                .resource
+                .rules
+                .inputs(true)
+                .and_then(|form| form.blank_control(name, value))
+            {
+                blank
             } else {
                 value == ""
-                    || value
-                        .as_array()
-                        .is_some_and(|parts| parts.iter().all(|part| part == ""))
                     || value.as_str().is_some_and(|v| v.trim().is_empty())
                         && M::FIELDS.iter().any(|f| {
                             self.resource.input_name(f) == name

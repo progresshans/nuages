@@ -122,6 +122,50 @@ fn omitted_optional_group_stays_distinct_from_explicit_empty_input() -> Result<(
 }
 
 #[test]
+fn a_blank_textarea_does_not_create_a_row_or_move_later_errors() -> Result<()> {
+    let group = |tags| {
+        Form::new().formset(FormSet::new(
+            "rows",
+            Form::new()
+                .field(Input::text("title").required())
+                .field(tags),
+        ))
+    };
+    let form = group(Input::text("tags").repeated());
+    let values =
+        form.encoded(b"rows.0.tags=%0D%0A&rows.2.title=ok&rows.2.tags=%0D%0Acloud%0D%0A")?;
+    assert_eq!(
+        values.list("rows")?,
+        &[json!({"title":"ok","tags":["cloud"]})]
+    );
+    issue(
+        form.encoded(b"rows.0.tags=%0A&rows.2.tags=item"),
+        &["rows", "2", "title"],
+        "required",
+    );
+    issue(
+        form.encoded(b"rows.0.extra="),
+        &["rows", "0", "extra"],
+        "unknown_field",
+    );
+    for field in [
+        Input::text("tags").repeated().choices(&[("a", "A")]),
+        Input::text("tags").repeated().widget("labels.html"),
+    ] {
+        let result = group(field).encoded(b"rows.0.tags=%0D%0A");
+        let Err(Error::Validation(errors)) = result else {
+            panic!("a discrete value is present");
+        };
+        assert!(
+            errors
+                .iter()
+                .any(|issue| issue.path == ["rows", "0", "title"])
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn skip_only_blank_html_rows_and_keep_original_slots_for_each_issue() -> Result<()> {
     let form = order();
     for bad in [br#"{}"#.as_slice(), br#"{"lines":[]}"#] {
