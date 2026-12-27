@@ -134,6 +134,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         out
     }
 
+    // Keyed projections and positional batches require the caller to
+    // see the key. Internal joins use a separate selection path.
+    pub(super) fn require_lookup_key(
+        &self,
+        actor: Option<&Actor>,
+        columns: Option<&[&Field]>,
+    ) -> Result<()> {
+        let key = M::field("id")?;
+        if !self.projects(key, &M::fields(actor), columns) {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     pub(super) async fn projected_get(
         &self,
         conn: &mut Conn,
@@ -143,13 +157,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         id: M::Id,
         columns: Option<&[&Field]>,
     ) -> Result<Value> {
+        self.require_lookup_key(actor, columns)?;
         if let Some(selection) = self.read_columns(actor, columns) {
             return Ok(self.selected_value(selection.get(conn, query, id).await?, columns));
         }
-        let item = self.one_matching(conn, actor, query, id).await?;
-        if inputs.row_rule::<M, Site>().is_some() && !inputs.permits(&item.row, &item.access) {
-            return Err(Error::NotFound);
-        }
+        let item = self
+            .one_matching(conn, actor, query, id, Some(inputs))
+            .await?;
         Ok(item.select(self, columns))
     }
 
@@ -232,19 +246,45 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: Option<&Actor>,
         id: M::Id,
     ) -> Result<Visible<M>> {
-        self.one_matching(conn, actor, &self.query(actor)?, id)
+        self.one_matching(
+            conn,
+            actor,
+            &self.query(actor)?,
+            id,
+            Some(&Inputs::default()),
+        )
+        .await
+    }
+
+    // The server already knows the key of the row it just wrote. Return
+    // the permitted fields even when the new state hides that key.
+    pub(super) async fn after_write(
+        &self,
+        conn: &mut Conn,
+        actor: &Actor,
+        id: M::Id,
+    ) -> Result<Visible<M>> {
+        self.one_matching(conn, Some(actor), &self.query(Some(actor))?, id, None)
             .await
     }
 
-    pub(super) async fn one_matching(
+    async fn one_matching(
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
         query: &Query<M>,
         id: M::Id,
+        lookup: Option<&Inputs<'_>>,
     ) -> Result<Visible<M>> {
         let pair = query.get_with(conn, id, &self.username_joins()).await?;
         let access = Self::access(actor, Some(&pair.0));
+        // An explicit match on a masked ID reveals the association even
+        // when the projected payload itself omits the key.
+        if let Some(inputs) = lookup
+            && (!access.permits(M::field("id")?) || !inputs.permits(&pair.0, &access))
+        {
+            return Err(Error::NotFound);
+        }
         let mut item = Visible::new(pair, Arc::new(access));
         self.expand(conn, actor, std::slice::from_mut(&mut item))
             .await?;

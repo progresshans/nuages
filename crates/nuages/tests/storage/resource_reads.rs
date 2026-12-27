@@ -233,6 +233,22 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         .await?;
     assert!(rows[0].is_none() && rows[2].is_none());
     assert_eq!(rows[1].as_ref(), Some(&viewed["items"][0]));
+    // A caller-supplied key should match the same records in a positional
+    // batch, an explicit filter, and a single-key resource query.
+    let filtered = tx
+        .resource::<Item>(items)?
+        .filter(Item::ID.eq(ids[1]))
+        .first()
+        .await?;
+    assert_eq!(filtered, rows[0]);
+    assert!(matches!(
+        tx.resource::<Item>(items)?.get(ids[1]).await,
+        Err(Error::NotFound)
+    ));
+    app.client()
+        .get(&format!("/items/{}/", ids[1]))
+        .await?
+        .expect_status(404);
     // A hidden output field is omitted, while a hidden predicate or
     // ordering input excludes that row from matching in the first place.
     let (first, stats) = nuages::data::measure_queries(tx.resource::<Item>(items)?.first()).await;
@@ -391,6 +407,10 @@ async fn admin_only_reports_do_not_grant_anonymous_access() -> Result<()> {
     app.auth()?.set_staff(user.id, true).await?;
     let mut cmd = app.command(id).await?;
     assert_eq!(cmd.resource::<Item>(Item::NAME)?.count().await?, 0);
+    let mut labels = cmd.resource::<Item>(Item::NAME)?;
+    let (result, stats) = nuages::data::measure_queries(labels.get(Key::new(1)?)).await;
+    assert!(matches!(result, Err(Error::Forbidden)));
+    assert_eq!(stats.statements, 0);
     assert!(matches!(
         cmd.resource::<Item>(Item::NAME)?
             .get_many(&[Key::new(1)?])

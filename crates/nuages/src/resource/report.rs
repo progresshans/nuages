@@ -322,12 +322,8 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         db: &mut Conn,
         ids: &[M::Id],
     ) -> Result<Vec<Option<Value>>> {
-        Self::require_scalar(
-            self.resource,
-            &M::fields(self.actor),
-            self.columns.as_deref(),
-            M::field("id")?,
-        )?;
+        self.resource
+            .require_lookup_key(self.actor, self.columns.as_deref())?;
         let mut last = HashMap::new();
         let mut keys = Vec::new();
         for (position, &id) in ids.iter().enumerate() {
