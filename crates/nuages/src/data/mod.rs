@@ -85,6 +85,16 @@ pub use types::{Row, Scalar, Store};
 ///         }
 ///     }
 /// }
+///
+/// #[derive(Model)]
+/// #[model(name = "catalog.Item", table = "catalog_item")]
+/// #[schema(fields(id, sku))]
+/// struct Item { id: Key<Self>, sku: Sku }
+/// schema!(ItemCard for Item, fields(id, sku), read_only);
+///
+/// let form = Form::new().field(Input::for_create(Item::SKU));
+/// let values = form.encoded(b"sku=+ab12+").unwrap();
+/// assert_eq!(values.text("sku").unwrap(), "AB12");
 /// ```
 ///
 /// The optional raw limit counts Unicode scalar values before trimming or

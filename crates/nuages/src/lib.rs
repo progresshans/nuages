@@ -3,11 +3,8 @@
 
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
 compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
-#[cfg(all(
-    test,
-    feature = "sqlite",
-    any(feature = "github", feature = "google", feature = "microsoft")
-))]
+// The derive macros use this same absolute path in the library, its
+// binaries and rustdoc's separate test crates.
 extern crate self as nuages;
 mod db;
 mod deadline;
