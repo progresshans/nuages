@@ -3,11 +3,11 @@
 예약 확정과 안내 메일 요청은 같은 DB 트랜잭션으로 저장한다. [리소스의 이름 있는 작업](../crates/nuages/src/resource/tasks.rs)에 `.enqueue(CONFIRM, CONFIRM_MAIL)`을 붙이고 앱에 처리 함수를 등록한다. `.notify(CONFIRM)`을 함께 쓰면 기존 로컬 알림도 남는다. 첫 작업을 추가할 때 `nuages migrations make`, `plan`, `apply`로 별도의 작업·이력·회차 테이블을 설치한다. SQLite, PostgreSQL, MySQL에서 같은 API를 쓴다.
 
 ```rust
-use nuages::tasks::{Retry, Task, TaskKey};
+use nuages::{TaskRetry, tasks::{Task, TaskKey}};
 use std::time::Duration;
 
 const CONFIRM_MAIL: TaskKey = TaskKey::new("agenda.confirmation", 1);
-const RETRY: Retry = Retry::new(4, Duration::from_secs(10), Duration::from_secs(30));
+const RETRY: TaskRetry = TaskRetry::max_attempts(4, Duration::from_secs(10), Duration::from_secs(30));
 
 let app = app.task(Task::external(CONFIRM_MAIL, RETRY, send_confirmation));
 ```
