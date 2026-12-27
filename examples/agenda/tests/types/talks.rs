@@ -202,9 +202,25 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
     let posted = &paths["paths"]["/api/events/{event}/talks/"]["post"];
     let schema = &posted["requestBody"]["content"]["application/json"]["schema"];
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(schema["properties"]["price_usd"]["type"], "string");
-    assert!(posted["responses"]["201"].is_object());
+    let fields = &schema["properties"];
+    assert_eq!(fields.as_object().unwrap().len(), 4);
+    assert_eq!(fields["title"]["maxLength"], 120);
+    assert_eq!(fields["track"]["maxLength"], 48);
+    assert_eq!(fields["capacity"]["type"], "integer");
+    assert_eq!(fields["capacity"]["minimum"], 1);
+    assert_eq!(fields["capacity"]["maximum"], u32::MAX);
+    assert_eq!(fields["price_usd"]["type"], "string");
+    assert_eq!(fields["price_usd"]["x-scale"], 2);
+    assert_eq!(fields["price_usd"]["x-precision"], 18);
+    let summary =
+        &posted["responses"]["201"]["content"]["application/json"]["schema"]["properties"];
+    assert_eq!(summary["price_usd"]["format"], "decimal");
+    assert_eq!(summary["id"]["type"], "string");
     let sales = &paths["paths"]["/api/talks/{talk}/admissions/"]["post"];
+    let check_in = &sales["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(check_in["required"], json!(["badge"]));
+    assert_eq!(check_in["properties"]["badge"]["maxLength"], 48);
+    assert_eq!(check_in["properties"]["badge"]["writeOnly"], true);
     for code in ["200", "201"] {
         assert!(sales["responses"][code]["content"]["application/json"]["schema"]["properties"]["paid_usd"].is_object());
     }
@@ -215,12 +231,34 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
 
     let mut desk = login(app, "planner", password).await?;
     desk.get(&report).await?.expect_status(404);
-    let invalid = json!({"title":"Demo","track":"main","price_usd":"-1.00","capacity":2});
-    desk.post_json(&add, invalid).await?.expect_status(422);
+    let valid = json!({"title":"Demo","track":"main","price_usd":"1.00","capacity":2});
+    for (name, value) in [
+        ("title", json!("한".repeat(121))),
+        ("title", json!(" \t ")),
+        ("track", json!("bad track")),
+        ("track", json!("A".repeat(49))),
+        ("price_usd", json!("-1.00")),
+        ("price_usd", json!("1.001")),
+        ("price_usd", json!(5)),
+        ("capacity", json!(0)),
+        ("capacity", json!(4_294_967_296_u64)),
+        ("capacity", json!("12")),
+        ("remaining", json!(1)),
+    ] {
+        let mut body = valid.clone();
+        body[name] = value;
+        let response = desk
+            .post_json(&add, body)
+            .await?
+            .expect_status(422)
+            .json()?;
+        assert_eq!(response["errors"][0]["path"], json!([name]));
+    }
+    desk.get(&report).await?.expect_status(404);
     let intro = talk(&mut desk, event, "Opening", "main", "19.99", 2).await?;
     let duet = talk(&mut desk, event, "Duet", "main", "19.99", 2).await?;
     let late = talk(&mut desk, event, "Finale", "main", "0.02", 1).await?;
-    talk(&mut desk, event, "Practice", "studio", "8.00", 1).await?;
+    talk(&mut desk, event, "Practice", "studio", "8", 1).await?;
     let empty = desk.get(&report).await?.expect_status(200).json()?;
     assert_eq!(empty["attendees"], 0);
     assert_eq!(empty["total_usd"], "0.00");
@@ -250,6 +288,14 @@ pub(super) async fn exercise(app: &Application, event: &str, password: &str) -> 
     let mut second = login(app, "gate_staff", password).await?;
 
     let badge = json!({"badge":"returning"});
+    for invalid in ["contains spaces".to_owned(), "a".repeat(49)] {
+        let response = desk
+            .post_json(&gate(&intro), json!({"badge":invalid}))
+            .await?
+            .expect_status(422);
+        assert_eq!(response.json()?["errors"][0]["path"], json!(["badge"]));
+        assert!(!response.text()?.contains(&invalid));
+    }
     let forged = json!({"badge":"returning","paid_usd":"0.00"});
     desk.post_json(&gate(&intro), forged)
         .await?

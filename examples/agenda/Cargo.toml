@@ -16,7 +16,7 @@ delivery = ["nuages/files"]
 smtp = ["delivery", "nuages/smtp"]
 
 [dependencies]
-nuages.workspace = true
+nuages = { workspace = true, features = ["dto"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
 serde_json.workspace = true

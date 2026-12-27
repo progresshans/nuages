@@ -1,10 +1,9 @@
 //! Staff sell a single admission per badge and talk. The public schedule
 //! and the existing performance reservations keep their own access policies.
 use super::{Event, editor};
-use nuages::prelude::*;
-use schemars::{JsonSchema, generate::SchemaSettings};
+use nuages::{dto, prelude::*};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::sync::Arc;
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -15,6 +14,15 @@ const PAGE_SIZE: u32 = 20;
 
 #[derive(Model)]
 #[model(name = "agenda.Talk", table = "agenda_talk", index(event, price_usd), check(remaining <= capacity))]
+#[schema(fields(
+    id,
+    event(read_only),
+    title,
+    track,
+    price_usd,
+    capacity,
+    remaining(read_only)
+))]
 struct Talk {
     id: Key<Self>,
     #[column(on_delete = Restrict)]
@@ -37,6 +45,15 @@ struct Talk {
     unique(talk, badge),
     index(event, badge)
 )]
+// This is a storage model. The staff report needs COUNT(DISTINCT badge).
+// Only the command form accepts a badge, and the receipt never returns it.
+#[schema(fields(
+    id,
+    talk(read_only),
+    badge(create_only),
+    event(read_only),
+    paid_usd(read_only)
+))]
 struct Admission {
     id: Key<Self>,
     #[column(on_delete = Restrict)]
@@ -50,59 +67,68 @@ struct Admission {
     paid_usd: Usd,
 }
 
-#[derive(Deserialize, JsonSchema)]
+// The URL supplies the event and the command sets the initial balance.
+// No declared field grants access to the staff-only operation.
+fn submission() -> Form {
+    let t = Talk::cols();
+    Form::new()
+        .field(Input::for_create(t.title).non_blank())
+        .field(Input::for_create(t.track).pattern(CODE))
+        .field(Input::for_create(t.price_usd).non_negative())
+        .field(Input::for_create(t.capacity).json_u32())
+}
+
+const CODE: &str = r"^[A-Za-z0-9_-]+$";
+
+fn check_in() -> Form {
+    Form::new().field(Input::for_create(Admission::BADGE).pattern(CODE).secret())
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewTalk {
-    #[schemars(length(min = 1, max = 120))]
     title: String,
-    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,48}$"))]
     track: String,
-    #[schemars(
-        with = "String",
-        regex(pattern = r"^(0|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$")
-    )]
     price_usd: Usd,
-    #[schemars(range(min = 1))]
     capacity: u32,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckIn {
-    #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,48}$"))]
     badge: String,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Summary {
-    id: String,
+    id: Key<Talk>,
     title: String,
-    price_usd: String,
+    price_usd: Usd,
 }
 
 impl Summary {
     fn new(id: Key<Talk>, title: String, price_usd: Usd) -> Self {
         Self {
-            id: id.to_string(),
+            id,
             title,
-            price_usd: price_usd.to_string(),
+            price_usd,
         }
     }
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Receipt {
-    id: String,
-    talk: String,
-    paid_usd: String,
+    id: Key<Admission>,
+    talk: Key<Talk>,
+    paid_usd: Usd,
 }
 
 impl From<Admission> for Receipt {
     fn from(row: Admission) -> Self {
         Self {
-            id: row.id.to_string(),
-            talk: row.talk.id().to_string(),
-            paid_usd: row.paid_usd.to_string(),
+            id: row.id,
+            talk: row.talk.id(),
+            paid_usd: row.paid_usd,
         }
     }
 }
@@ -131,24 +157,14 @@ struct RankedTalk {
 
 #[derive(Serialize, JsonSchema)]
 struct Report {
-    event: String,
+    event: Key<Event>,
     attendees: i64,
     admissions: i64,
-    total_usd: String,
+    total_usd: Usd,
     highest: Summary,
     items: Vec<RankedTalk>,
     page: u32,
     has_next: bool,
-}
-
-fn schema<T: JsonSchema>() -> Value {
-    let mut settings = SchemaSettings::draft2020_12();
-    settings.inline_subschemas = true;
-    settings.meta_schema = None;
-    settings
-        .into_generator()
-        .into_root_schema_for::<T>()
-        .to_value()
 }
 
 pub(super) fn register(app: App) -> App {
@@ -159,8 +175,8 @@ pub(super) fn register(app: App) -> App {
             Route::post(
                 "talk.create",
                 "/api/events/{event}/talks/",
-                schema::<NewTalk>,
-                schema::<Summary>,
+                submission(),
+                dto::response::<Summary>,
                 create,
             )
             .created(),
@@ -169,8 +185,8 @@ pub(super) fn register(app: App) -> App {
             Route::post(
                 "talk.admit",
                 "/api/talks/{talk}/admissions/",
-                schema::<CheckIn>,
-                schema::<Receipt>,
+                check_in(),
+                dto::response::<Receipt>,
                 admit,
             )
             .created(),
@@ -179,7 +195,7 @@ pub(super) fn register(app: App) -> App {
             Route::get(
                 "talk.report",
                 "/api/events/{event}/report/",
-                schema::<Report>,
+                dto::response::<Report>,
                 report,
             )
             .paged(),
@@ -193,7 +209,7 @@ pub fn talk_directory(key: CursorKey) -> Route {
     Route::get(
         "talk.directory",
         "/api/events/{event}/talks/",
-        schema::<Directory>,
+        dto::response::<Directory>,
         move |ctx| directory(ctx, key.clone()),
     )
     .query("track")
@@ -208,13 +224,15 @@ fn management(command: Command) -> Result<Command> {
     Ok(command)
 }
 
-fn code(name: &str, value: &str) -> Result<()> {
-    if !(1..=48).contains(&value.len())
+fn track_filter(value: &str) -> Result<()> {
+    let field = Talk::TRACK.field();
+    if value.is_empty()
+        || field.validate_text(value).is_err()
         || !value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
     {
-        return Err(Error::field(name, "invalid_value"));
+        return Err(Error::field(field.name, "invalid_value"));
     }
     Ok(())
 }
@@ -243,7 +261,7 @@ fn directory_query(
 ) -> Result<Query<Talk>> {
     let mut talks = by_price(event);
     if let Some(track) = track {
-        code("track", track)?;
+        track_filter(track)?;
         talks = talks.filter(Talk::TRACK.eq(track.to_owned()));
     }
     if let Some(admitted) = admitted {
@@ -294,19 +312,6 @@ async fn create(mut ctx: Context) -> Result<Response> {
     let mut cmd = management(ctx.command().await?)?;
     let event = ctx.path_key::<Event>("event")?;
     let input: NewTalk = ctx.input()?;
-    code("track", &input.track)?;
-    if input.title.trim().is_empty()
-        || input.title.contains('\0')
-        || input.title.chars().count() > 120
-    {
-        return Err(Error::field("title", "invalid_value"));
-    }
-    if input.price_usd.scaled() < 0 {
-        return Err(Error::field("price_usd", "too_small"));
-    }
-    if input.capacity == 0 {
-        return Err(Error::field("capacity", "too_small"));
-    }
     let capacity = i64::from(input.capacity);
     let talk = cmd
         .insert(vec![
@@ -341,7 +346,6 @@ async fn admit(mut ctx: Context) -> Result<Response> {
     let mut cmd = management(ctx.command().await?)?;
     let id = ctx.path_key::<Talk>("talk")?;
     let CheckIn { badge } = ctx.input()?;
-    code("badge", &badge)?;
 
     // The conditional UPDATE serializes contenders for the last seat.
     // Check the badge after that decision, including when the room is full.
@@ -440,10 +444,10 @@ async fn report(ctx: Context) -> Result<Response> {
         })
         .collect();
     ctx.json(Report {
-        event: event.to_string(),
+        event,
         attendees,
         admissions,
-        total_usd: total.unwrap_or(Usd::from_scaled(0)?).to_string(),
+        total_usd: total.unwrap_or(Usd::from_scaled(0)?),
         highest: Summary::new(highest.id, highest.title, highest.price_usd),
         items,
         page,
