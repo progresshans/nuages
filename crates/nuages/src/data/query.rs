@@ -92,6 +92,14 @@ impl<M, T> Column<M, Option<T>> {
     }
 }
 
+impl<M> Column<M, i64> {
+    /// Parse a canonical integer string for a custom input, preserving the
+    /// model's minimum and field error. This does not grant write access.
+    pub fn parse_integer(self, raw: &str) -> std::result::Result<i64, crate::FieldError> {
+        self.field().integer_input(raw)
+    }
+}
+
 impl<M> Column<M, String> {
     pub fn contains(self, value: &str) -> Filter<M> {
         Filter::new(Expr::Contains(self.0, value.to_owned()))
@@ -425,7 +433,7 @@ impl<M: Model> Filter<M> {
         let literal = match (field.kind, value) {
             (Kind::Integer, Json::String(s)) => Scalar::Integer(
                 field
-                    .integer_literal(&Json::String(s))
+                    .integer_literal(&s)
                     .map_err(|_| Error::Invalid(field.name))?,
             ),
             (Kind::Text, Json::String(s)) if !s.contains('\0') => Scalar::Text(s),
