@@ -10,7 +10,7 @@
   <fieldset class="inline-row{% if not row.id %} new-row{% endif %}{% if row.errors %} row-error{% endif %}" id="{{ row.anchor }}" tabindex="-1">
     <legend>
       <span class="sr-only">{{ group.label }} · </span>{{ t("inline_row") }} {{ row.number }}
-      {% if row.id %}<bdi>#{{ row.id }}</bdi>{% else %}<span>{{ t("inline_new") }}</span>{% endif %}
+      {% if row.id %}<bdi>#{{ row.id }}</bdi>{% elif not row.unavailable %}<span>{{ t("inline_new") }}</span>{% endif %}
     </legend>
     {% if row.id %}
     <input type="hidden" name="{{ row.anchor }}.id" value="{{ row.id }}">
@@ -24,6 +24,9 @@
       {% include "fields.html" %}
       {% endwith %}
     </div>
+    {% if row.can_delete %}
+    <label><input type="checkbox" name="{{ row.anchor }}.delete"{% if row.deleting %} checked{% endif %}> {{ t("grant_delete") }}</label>
+    {% endif %}
   </fieldset>
   {% endfor %}
 </section>

@@ -44,15 +44,17 @@ pub(super) fn bind(form: &mut Value) -> Result<()> {
         let mut has_new = false;
         let rows = group["rows"].as_array_mut().ok_or(Error::Internal)?;
         rows.retain(|row| {
-            row["fields"]
-                .as_array()
-                .is_some_and(|fields| !fields.is_empty())
+            row["can_delete"] == true
+                || row["unavailable"] == true
+                || row["fields"]
+                    .as_array()
+                    .is_some_and(|fields| !fields.is_empty())
         });
         for row in rows {
             let index = row["index"].as_u64().ok_or(Error::Internal)?;
             let number = index.checked_add(1).ok_or(Error::Internal)?;
             let anchor = format!("{prefix}{name}.{index}");
-            let new = row["id"].is_null();
+            let new = row["id"].is_null() && row["unavailable"] != true;
             has_new |= new;
             let mut local = json!({
                 "lang":language, "generic":true, "kind": if new { "add" } else { "change" },
@@ -69,8 +71,13 @@ pub(super) fn bind(form: &mut Value) -> Result<()> {
             safe["number"] = number.into();
             safe["anchor"] = anchor.clone().into();
             safe["id"] = row["id"].clone();
+            safe["unavailable"] = (row["unavailable"] == true).into();
             if !new {
                 safe["version"] = row["version"].clone();
+                if row["can_delete"] == true {
+                    safe["can_delete"] = true.into();
+                    safe["deleting"] = (row["deleting"] == true).into();
+                }
             }
             let fields = safe["fields"].as_array().ok_or(Error::Internal)?;
             let mut errors = Vec::new();
