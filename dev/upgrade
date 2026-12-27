@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from email.parser import BytesParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -33,8 +33,8 @@ BASE = "/api/reservations/"
 
 
 class MailSink(socketserver.StreamRequestHandler):
-    # Capture a receipt without forwarding it anywhere. On the first message
-    # stop before replying so that the old worker cannot record completion.
+    # Capture locally only. The historical exercise interrupts DATA. The
+    # candidate exercise defers before DATA and permits exactly one receipt.
     def handle(self):
         self.request.settimeout(20)
         self.wfile.write(b"220 relay.example.test ready\r\n")
@@ -46,13 +46,23 @@ class MailSink(socketserver.StreamRequestHandler):
         ]:
             if not self.rfile.readline().startswith(verb):
                 return
+            if verb == b"DATA" and self.server.defer:
+                # No message body has been submitted. A 451 is a confirmed
+                # temporary failure, unlike losing the final DATA response.
+                self.wfile.write(b"451 try again later\r\n")
+                self.server.seen.set()
+                return
+            if verb == b"DATA" and self.server.single and self.server.receipts:
+                self.server.duplicate.set()
+                self.wfile.write(b"550 unexpected duplicate\r\n")
+                return
             self.wfile.write(reply + b"\r\n")
         raw = []
         for line in self.rfile:
             if line == b".\r\n":
                 message = BytesParser(policy=email.policy.default).parsebytes(b"".join(raw))
                 self.server.receipts.append(message)
-                if len(self.server.receipts) == 1:
+                if not self.server.single and len(self.server.receipts) == 1:
                     self.server.seen.set()
                     self.server.release.wait(20)
                     return
@@ -62,9 +72,11 @@ class MailSink(socketserver.StreamRequestHandler):
 
 
 @contextmanager
-def relay():
+def relay(*, defer_first=False):
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), MailSink) as srv:
         srv.seen, srv.release = threading.Event(), threading.Event()
+        srv.defer = srv.single = defer_first
+        srv.duplicate = threading.Event()
         srv.receipts = []
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
@@ -197,8 +209,11 @@ def reserve(client, performance, seat):
     )
 
 
-def performance(old, staff, credentials):
-    staff.write("/api/auth/signup/", dict(**credentials, password_confirm=credentials["password"]))
+def performance(old, staff, credentials, *, profile=None):
+    signup = dict(**credentials, password_confirm=credentials["password"])
+    if profile:
+        signup.update(profile)
+    staff.write("/api/auth/signup/", signup)
     old.cli("manage", "staff", "desk", "agenda.manage")
     old.cli("manage", "verify", "desk", ADDRESS)
     staff.write("/api/auth/login/", credentials)
@@ -268,21 +283,23 @@ def ledger(root):
     return {p.name: p.read_bytes() for p in (root / "migrations").glob("*.json")}
 
 
+def snapshot(name, snapshot_root, source):
+    if name == "sqlite":
+        DB["sqlite_backup"](source[1], snapshot_root / "copy.sqlite3")
+    else:
+        return DB["transfer"](name, source, "dump")
+
+
+def restore(name, snapshot_root, dump, restored):
+    if name == "sqlite":
+        DB["sqlite_backup"](snapshot_root / "copy.sqlite3", restored[1])
+    else:
+        DB["transfer"](name, restored, "restore", dump)
+
+
 def delivery(name, before, after):
     def log(text):
         print(f"[{name}] {text}", flush=True)
-
-    def snapshot(snapshot_root, source):
-        if name == "sqlite":
-            DB["sqlite_backup"](source[1], snapshot_root / "copy.sqlite3")
-        else:
-            return DB["transfer"](name, source, "dump")
-
-    def restore(snapshot_root, dump, restored):
-        if name == "sqlite":
-            DB["sqlite_backup"](snapshot_root / "copy.sqlite3", restored[1])
-        else:
-            DB["transfer"](name, restored, "restore", dump)
 
     with tempfile.TemporaryDirectory(prefix="agenda-") as tmp, relay() as sink:
         root = Path(tmp)
@@ -297,7 +314,7 @@ def delivery(name, before, after):
             assert len(saved) == 1
             backup = root / "backup"
             copy_project(old.home, backup)
-            dump = snapshot(backup, source)
+            dump = snapshot(name, backup, source)
             new = Release(after, root / "current", source, sink)
             copy_project(old.home, new.home)
             new.cli("check")
@@ -353,7 +370,7 @@ def delivery(name, before, after):
                 assert source[1] != target[1]
                 rollback = Release(before, root / "previous", target, sink)
                 copy_project(backup, rollback.home)
-                restore(backup, dump, target)
+                restore(name, backup, dump, target)
                 del dump
                 assert ledger(rollback.home) == saved
                 assert rollback.jobs() == jobs and rollback.history() == history
@@ -389,6 +406,195 @@ def delivery(name, before, after):
                 log(
                     "PASS expired claim reconciled, restored old HTTP reads intact, 2 distinct receipts, no resend"
                 )
+
+
+def audit_snapshot(name, db):
+    # Read only the application audit ledger from a disposable DB. Preserve
+    # the mapping to reservation/ticket UUIDs as well as the original actor,
+    # request, action, time, changed fields and version. Never log row data.
+    query = """
+        SELECT a.id, a.request_id, a.actor_id, a.resource, a.object_id, u.object_uuid,
+               a.action, a.changed_fields, a.version, a.created_at
+        FROM nuages_audit a LEFT JOIN nuages_uuid_target u ON u.id = -a.object_id
+        WHERE a.resource LIKE 'agenda.%' ORDER BY a.id;
+    """
+    if name == "sqlite":
+        with closing(sqlite3.connect(db[1].as_uri() + "?mode=ro", uri=True)) as conn:
+            return json.dumps(conn.execute(query).fetchall())
+    return DB["compose"](
+        "exec", "-T", name, "sh", "/opt/rwf/client.sh", "test",
+        input=db[1] + "\n" + db[2] + "\n" + query,
+        stdout=sp.PIPE, stderr=sp.PIPE,
+    ).stdout
+
+
+def denied(client, path, status):
+    try:
+        client.get(path, binary=True)
+    except HTTPError as exc:
+        assert exc.code == status, f"expected HTTP {status}, got {exc.code}"
+        exc.close()
+    else:
+        raise AssertionError("restricted data unexpectedly visible")
+
+
+def candidate_seed(old, credentials, sink):
+    old.migrate("make")
+    old.migrate("apply")
+    with old.server() as (staff, _):
+        paths = staff.get("/openapi.json")["paths"]
+        assert "/api/inquiries/" not in paths
+        signup = paths["/api/auth/signup/"]["post"]["requestBody"]["content"]["application/json"]
+        badge = {"badge_name": "Desk", "introduction": "Before the upgrade"}
+        eager = "badge_name" in signup["schema"]["properties"]
+        event, show = performance(old, staff, credentials, profile=badge if eager else None)
+        user = staff.get("/api/session/")["user"]
+        if not eager:
+            staff.write("/api/profiles/", badge)
+        profiles = staff.get("/api/profiles/")
+        assert len(profiles["items"]) == 1 and profiles["items"][0]["badge_name"] == "Desk"
+        booking = reserve(staff, show["id"], "A-34")
+        route = BASE + booking["id"] + "/"
+        ticket = staff.write("/api/tickets/", {"reservation": booking["id"], "holder": "Reader"})
+        files = staff.write(route + "files/", None, upload=True)
+        url = files["files"][0]["url"]
+        assert staff.get(url, binary=True) == MAP
+        confirmed = staff.write(route + "confirm/", {"version": files["version"]})
+        assert confirmed["confirmed"] is True and confirmed["id"] == booking["id"]
+        request_id = staff.request_id
+        records = {
+            "/api/events/" + event["id"] + "/": event,
+            "/api/performances/" + show["id"] + "/": show,
+            "/api/profiles/": profiles,
+            route: confirmed,
+            "/api/tickets/" + ticket["id"] + "/": ticket,
+        }
+        if not sink.seen.wait(15):
+            raise TimeoutError("old worker did not attempt the confirmation")
+    # The HTTP process and its worker have both stopped before snapshotting.
+    assert not sink.receipts and not sink.duplicate.is_set()
+    return user, records, url, request_id, confirmed["id"], ticket["id"]
+
+
+def candidate_browser(release, credentials, user, records, url, upgraded):
+    with release.server() as (staff, _):
+        assert staff.write("/api/auth/login/", credentials)["user"] == user
+        for path, expected in records.items():
+            assert staff.get(path) == expected, "an existing application record changed"
+        assert staff.get(url, binary=True) == MAP
+        visitor = Browser(staff.origin)
+        denied(visitor, url, 404)
+        assert ("/api/inquiries/" in staff.get("/openapi.json")["paths"]) == upgraded
+        if upgraded:
+            inbox = "/api/staff/inquiries/"
+            denied(visitor, inbox, 401)
+            assert staff.get(inbox)["items"] == []
+            question = {"subject": "Arrival", "message": "Which entrance?"}
+            for _ in range(2):
+                assert visitor.write("/api/inquiries/", question) == {"received": True}
+            rows = staff.get(inbox)["items"]
+            assert len(rows) == 1 and all(rows[0][k] == v for k, v in question.items())
+            assert rows[0]["id"] and "submission" not in rows[0]
+
+
+def candidate(name, before, after):
+    def log(text):
+        print(f"[{name}] {text}", flush=True)
+
+    with tempfile.TemporaryDirectory(prefix="agenda-candidate-") as tmp, relay(defer_first=True) as sink:
+        root = Path(tmp)
+        credentials = {"username": "desk", "password": secrets.token_urlsafe(24)}
+        with DB["isolated"](name, sqlite_root=root) as source:
+            old = Release(before, root / "old", source, sink)
+            user, records, url, request, booking, ticket = candidate_seed(old, credentials, sink)
+            saved, jobs, history = ledger(old.home), old.jobs(), old.history()
+            assert len(saved) == 1 and len(jobs) == 1
+            job = next(iter(jobs.values()))
+            key = job["id"]
+            assert job["state"] == "queued" and job["attempts"] == 1
+            assert job["request_id"] == request and job["name"] == "agenda.confirmation"
+            audit = audit_snapshot(name, source)
+            assert all(value in audit for value in (request, booking, ticket, "agenda.confirm"))
+            backup = root / "backup"
+            copy_project(old.home, backup)
+            dump = snapshot(name, backup, source)
+            log("P30 stopped cleanly after SMTP 451 before DATA; 1 queued retry, 0 receipts; backup saved")
+
+            new = Release(after, root / "candidate", source, sink)
+            copy_project(old.home, new.home)
+            new.cli("check")
+            assert "agenda.Inquiry" in new.migrate("check", fails=True)
+            preview = json.loads(new.migrate("make", "--dry-run"))
+            assert preview["changes"] == [
+                {"op": "create_table", "model": "agenda.Inquiry", "table": "agenda_inquiry"}
+            ]
+            assert ledger(new.home) == saved
+            new.migrate("make")
+            new.migrate("check")
+            files = ledger(new.home)
+            assert len(files) == 2 and all(files[k] == v for k, v in saved.items())
+            assert "agenda_inquiry" in new.migrate("plan")
+            new.migrate("apply")
+            assert new.migrate("apply").startswith("Applied 0 migration")
+            assert "No pending" in new.migrate("plan") and ledger(new.home) == files
+            assert new.jobs() == jobs and new.history() == history
+            assert audit_snapshot(name, source) == audit
+            old.migrate("status", fails=True)
+            log("only Inquiry added; prior migration, audit, task ID, generation and history preserved")
+            with DB["isolated"](name, sqlite_root=root) as empty:
+                fresh = Release(after, root / "fresh", empty, sink)
+                fresh.migrate("make")
+                fresh.migrate("apply")
+                assert json.loads(ledger(fresh.home)["000001.json"])["after"] == json.loads(
+                    files["000002.json"]
+                )["after"]
+                assert fresh.jobs() == {}
+            log("fresh installation matches upgraded schema; continuing only the original queue")
+
+            # Let the database decide eligibility. Do not edit the task,
+            # shorten its retry delay, or replay a queued task manually.
+            deadline = time.monotonic() + 45
+            while not new.backlog()["due"]:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("queued confirmation did not become due")
+                left = max(0.5, min(job["ready_at"] - time.time(), 10))
+                log(f"waiting {left:.1f}s for the recorded retry time")
+                if CANCEL.wait(left):
+                    raise InterruptedError("upgrade rehearsal cancelled")
+            sink.defer = False
+            new.cli("tasks", "run")
+            done = new.jobs()[key]
+            assert done["state"] == "done" and done["attempts"] == 2
+            assert done["request_id"] == request and len(sink.receipts) == 1
+            receipt = sink.receipts[0]
+            assert key in receipt["Message-Id"] and booking in receipt.get_body().get_content()
+            assert [part.get_payload(decode=True) for part in receipt.iter_attachments()] == [MAP]
+            candidate_browser(new, credentials, user, records, url, True)
+            assert new.jobs() == {key: done} and audit_snapshot(name, source) == audit
+            log("candidate delivered once; original user, profile, event, ticket, private file and guest deduplication verified")
+
+            with DB["isolated"](name, sqlite_root=root) as target:
+                assert source[1] != target[1]
+                rollback = Release(before, root / "previous", target, sink)
+                copy_project(backup, rollback.home)
+                restore(name, backup, dump, target)
+                del dump
+                # Compare the untouched restored state before any HTTP or
+                # worker process can claim the now-eligible queue entry.
+                assert ledger(rollback.home) == saved and "No pending" in rollback.migrate("plan")
+                assert rollback.jobs() == jobs and rollback.history() == history
+                assert audit_snapshot(name, target) == audit
+                log("restored P30 backup matches the original queued state; checking the local receipt before worker startup")
+                assert len(sink.receipts) == 1 and key in sink.receipts[0]["Message-Id"]
+                log("receipt confirms delivery after backup; stopping the restored copy at its saved generation")
+                rollback.cli("tasks", "stop", key, str(job["generation"]))
+                stopped = rollback.jobs()[key]
+                assert stopped["state"] == "stopped" and stopped["attempts"] == job["attempts"]
+                candidate_browser(rollback, credentials, user, records, url, False)
+                assert rollback.jobs() == {key: stopped} and audit_snapshot(name, target) == audit
+                assert new.jobs() == {key: done} and ledger(new.home) == files
+                assert len(sink.receipts) == 1 and not sink.duplicate.is_set()
+                log("PASS restored HTTP reads intact; candidate done, restored copy stopped, one accepted mail, no resend")
 
 
 def interruption(name, old_bin, new_bin):
@@ -512,17 +718,20 @@ def interruption(name, old_bin, new_bin):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=("interruption", "delivery"))
-    parser.add_argument("previous", type=Path, help="P17 Agenda binary with smtp")
-    parser.add_argument("current", type=Path, help="P18 Agenda binary with smtp")
+    scenarios = {"interruption": interruption, "delivery": delivery, "candidate": candidate}
+    parser.add_argument("scenario", choices=scenarios)
+    parser.add_argument("previous", type=Path, help="P30 Agenda with smtp (P17 for historical cases)")
+    parser.add_argument("current", type=Path, help="Agenda candidate with smtp (P18 for historical cases)")
     parser.add_argument("engines", nargs="+", choices=("sqlite", "pg", "mysql"))
     args = parser.parse_args()
     previous = args.previous.resolve(strict=True)
     current = args.current.resolve(strict=True)
+    if not all(p.is_file() and os.access(p, os.X_OK) for p in (previous, current)):
+        parser.error("provide two executable Agenda files")
     if previous.samefile(current) or not __debug__:
         parser.error("use distinct binaries and enable Python assertions")
     engines = list(dict.fromkeys(DB["ALIASES"].get(e, e) for e in args.engines))
-    test = delivery if args.scenario == "delivery" else interruption
+    test = scenarios[args.scenario]
     with ThreadPoolExecutor(max_workers=len(engines)) as pool:
         jobs = [pool.submit(test, name, previous, current) for name in engines]
         try:
