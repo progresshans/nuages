@@ -1,6 +1,6 @@
 # Nuages 모델·ORM·스키마·폼
 
-Nuages의 [게시판 예시](API.md)에서는 `Article.title`의 타입과 길이를 한 번만 선언한다. ORM과 마이그레이션은 열 정의를, 폼과 JSON은 입력 검증 규칙을, 관리자는 제목 레이블을 같은 선언에서 얻는다. 저장할 수 있는 값, 클라이언트가 제출할 수 있는 값, 현재 사용자가 볼 수 있는 값은 구분한다.
+Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 `Article.title`의 타입과 길이를 한 번만 선언한다. ORM과 마이그레이션은 열 정의를, 폼과 JSON은 입력 검증 규칙을, 관리자는 제목 레이블을 같은 선언에서 얻는다. 저장할 수 있는 값, 클라이언트가 제출할 수 있는 값, 현재 사용자가 볼 수 있는 값은 구분한다.
 
 **현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 중간 모델을 통한 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
 
@@ -174,7 +174,11 @@ tx.commit().await?;
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
 ```
 
-[게시판 등록 코드](../examples/board/src/lib.rs)에서 `.schema::<ArticleCard>()`가 응답 필드를 제한하고 `.narrow(|_| Article::PUBLISHED.eq(true))`가 기존 정책에 게시 조건을 추가한다. 카드에는 작성자 본인의 초안도 나오지 않는다. `author`의 하위 필드는 모델이 선택한 범위를 유지한다. 매크로는 알 수 없거나 중복된 필드와 읽을 수 없는 필드를 거부한다. 독립 HTTP 리소스에는 `id`를 포함한다. [중첩해서 표시할 하위 대상](#발표자를-중첩해서-조회하기)은 이름처럼 필요한 필드만 고를 수 있다. 이 매크로는 현재 읽기 전용 선언만 지원한다.
+[게시판 등록 코드](../examples/board/src/lib.rs)에서 `.read_as::<ArticleCard>()`가 응답 필드를 제한하고 `.narrow(|_| Article::PUBLISHED.eq(true))`가 기존 정책에 게시 조건을 추가한다. 카드에는 작성자 본인의 초안도 나오지 않는다. `author`의 하위 필드는 모델이 선택한 범위를 유지한다. 매크로는 알 수 없거나 중복된 필드와 읽을 수 없는 필드를 거부한다. 독립 HTTP 리소스에는 `id`를 포함한다. [중첩해서 표시할 하위 대상](#발표자를-중첩해서-조회하기)은 이름처럼 필요한 필드만 고를 수 있다. 이 매크로는 현재 읽기 전용 선언만 지원한다.
+
+- `.read_only()`는 선택한 필드를 그대로 두고 쓰기를 닫는다. `.read_as::<ArticleCard>()`는 필드도 지정한 목록으로 좁힌다. 두 경우 모두 원래의 편집 경로는 별도 리소스로 유지할 수 있다.
+- `.with_schema(...)`로 같은 리소스의 표시도 조정할 수 있다. [Agenda 공개 일정](../examples/agenda/src/workshops.rs)은 `read_as`로 워크숍과 발표자의 필드를 고르고 `with_schema`로 레이블과 요약을 지정한다. 공개한 값만 요약 계산에 사용한다.
+- `schema!`는 리소스에서 선택할 필드를 정한다. 앱에서 각 행을 Rust 구조체로 다루려면 [`projection!` 또는 `FromQuery`](#이름-있는-조회-결과와-관계)를 사용한다.
 
 ### 선택을 생략할 때
 
@@ -211,6 +215,7 @@ let posts = Resource::<Post>::new().api("/api/posts/").with_schema(schema);
 [실제 입력과 응답](../crates/nuages/tests/storage/contracts.rs)에서 `headline`이 HTML·JSON·오류·OpenAPI의 이름이고 저장 열과 감사 필드 이름은 `title`이다. 별칭이 있으면 원래 이름으로 입력하지 못한다. 저장된 제목이 8자를 넘을 수 있으므로 응답 명세는 모델 한도를 쓴다. `trim`은 입력에만 적용한다. 모델에 공개하지 않은 열·다른 필드의 이름·더 넓은 길이 한도는 등록할 수 없다. 이 설정은 마이그레이션을 추가하지 않는다.
 
 - `create_only`와 `update_only`는 **쓰기 시점**을 정한다. 응답에서 숨기려면 `write_only`를 지정한다. 모든 입력에서 제외하려면 `read_only`를 사용한다. 필수 저장값을 누락하게 만드는 설정은 거부한다.
+- 사용자가 입력 중에 확인해야 하는 일반 값을 현재 리소스의 응답에서만 빼려면 [`FieldOptions::omit_from_response()`](WEB.md#기존-응답에-새-입력을-추가할-때)를 선택한다. 비밀 입력의 가림은 유지된다.
 - `required_on_create`와 `required_on_update`는 요청에 그 키가 있어야 한다는 뜻이다. 명시한 NULL은 열의 타입을 따른다. 명시적인 필수 입력을 정책이 숨기면 작업 자체를 거부한다. PATCH에는 버전과 가상 입력 외에 저장할 변경도 필요하다.
 - 가상 입력은 생성과 수정에서 각각 `Form`을 지정한다. 확인값은 비교 후 버린다. `validate_with`에서 선택한 입력끼리 비교할 수 있다. 금지된 키가 하나라도 섞이면 전체 요청을 거부한다. [초대 코드 사용처럼 저장이 필요한 검사](API.md#p10-자동-처리를-교체하는-경계)는 변경 명령에서 다시 확인한다.
 
@@ -228,7 +233,7 @@ let talks = Resource::<Talk>::new()
             Some(format!("{} · {}", row["title"].as_str()?, row["speaker"]["name"].as_str()?))
         }))
     .nested(Talk::SPEAKER, Resource::<Speaker>::new()
-        .schema::<NameOnly>()
+        .read_as::<NameOnly>()
         .narrow(|_| Speaker::LISTED.eq(true)));
 ```
 
@@ -245,7 +250,7 @@ schema!(ProductCard for Product, fields(title), read_only);
 
 let orders = Resource::<Order>::new()
     .api("/api/orders/")
-    .nested(Order::PRODUCT, Resource::<Product>::new().schema::<ProductCard>());
+    .nested(Order::PRODUCT, Resource::<Product>::new().read_as::<ProductCard>());
 ```
 
 `{"product_id":"7","quantity":"2"}`로 기존 상품을 연결하면 응답의 `product`는 `{"title":"Coffee"}`다. 정수와 UUID 키 모두 JSON 문자열로 전송한다. 등록 때만 키를 받으려면 `product(create_only)`를 사용한다. 중첩 객체 자체를 입력하거나 자식의 열을 바꾸는 작업은 허용하지 않는다.
@@ -503,7 +508,7 @@ report.commit().await?;
 
 [핸들](../crates/nuages/src/resource/report.rs)은 이름과 타입만 보관한다. 실행하는 앱에 그 이름이 없으면 `NotFound`, 등록한 모델이나 정책 타입이 다르면 `Forbidden`이다. 별도 정책 표식은 `ResourceHandle<Product, Site>`로 지정한다. 일반 트랜잭션은 익명이고 명령은 해당 트랜잭션에서 확인한 사용자를 쓴다. 조직 리소스는 `in_organization`이나 현재 범위로 멤버십을 확인한다. 다른 앱이나 다음 명령으로 사용자 판정을 넘기지 않는다.
 
-- [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`와 [등록된 조회](../crates/nuages/src/resource/report/typed.rs)는 같은 `filter`, `filter_with`, `refine`과 열 선택·집계 경로를 쓴다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
+- [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`는 `Objects`를, [등록된 조회](../crates/nuages/src/resource/report.rs)의 `STOCK.read(&mut report)?`는 `ResourceQuery`를 반환한다. [`impl ReadScope<Product>`](API.md#화면과-명령에서-같은-보고서-쓰기)를 받는 함수에서 양쪽에 같은 `filter`, `filter_with`, `refine`과 열 선택·집계를 적용할 수 있다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
 - `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
 - `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
@@ -1074,6 +1079,13 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 
 #### 이름 있는 조회 결과와 관계
 
+조회할 수 있는 범위에 따라 두 가지 호출법이 있다.
+
+| 조회 경로 | 호출 | 선택할 수 있는 값 |
+| --- | --- | --- |
+| 리소스의 `ReadScope` | [`scope.page_as::<StockLine>(number)`](API.md#보이는-열을-구조체로-읽기) | 현재 리소스와 사용자가 읽을 수 있는 고정된 로컬 열. 행별 생략이나 중첩 응답이 필요하면 `scope.page(number)`를 쓴다. |
+| 직접 접근이 가능한 모델의 `Query` | `query.page_as::<Message>(&mut tx, number, size)` | 모델의 일반 열과 명시한 관계. 관계를 포함할 때는 연결 모델과 대상도 직접 읽을 수 있어야 한다. |
+
 모델 열의 타입을 그대로 사용할 때는 `projection!`에서 열을 선택한다. 아래 예시의 `id`는 `Key<Inquiry>`, `contact`는 `Option<String>`이다. `as`는 결과 필드 이름만 바꾼다. 모델에 열을 추가해도 응답 범위는 늘어나지 않는다.
 
 ```rust
@@ -1093,7 +1105,7 @@ let page = Inquiry::query().desc(|i| i.id)
 ```
 
 - 선언 앞의 `pub` 또는 `pub(crate)`가 구조체와 결과 필드에 함께 적용된다. 같은 모듈에서만 쓰면 생략한다. JSON이나 문서용 derive는 앱에서 선택한다.
-- [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 기존 응답 이름을 유지한다. 타입은 매크로로 작성한 모델의 열 선언에서 컴파일할 때 가져오며, DB나 선언을 만든 소스 파일을 읽지 않는다. 사용자 정의 필드는 감싼 Rust 타입을 유지한다. 문자열 표현을 원할 때만 `#[from_query(display)]`를 선택한다.
+- 위 예시의 `subject as title`은 응답 이름도 `title`로 바꾼다. [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 별칭 없이 `subject`를 유지한다. 타입은 매크로로 작성한 모델의 열 선언에서 컴파일할 때 가져오며, DB나 선언을 만든 소스 파일을 읽지 않는다. 사용자 정의 필드는 감싼 Rust 타입을 유지한다. 문자열 표현을 원할 때만 `#[from_query(display)]`를 선택한다.
 - 아래의 `one`, `many`도 사용할 수 있다. 관계의 실제 표시 범위를 정하려면 `#[from_query(one = Category)] category: Option<Label>`처럼 관계 속성과 결과 타입을 함께 적는다. [관계 실습](../crates/nuages/tests/storage/relations/named.rs)에서 필터를 둔 참조와 두 컬렉션을 한 페이지로 묶는다. 저장용 쿼리에 필요한 권한과 조직 범위를 유지한다.
 - 여러 모델이 결과를 공유하거나 타입 자체를 명시적으로 고정하려면 기존 `#[derive(FromQuery)]`를 사용한다. 두 선언은 같은 필드 선택과 SQL 생성 경로를 쓴다. API 리소스의 노출 범위를 선언하는 `schema!`의 역할은 그대로 유지된다.
 

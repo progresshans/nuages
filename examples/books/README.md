@@ -434,6 +434,28 @@ console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
 
 [독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환, 압축 설치와 현재 모델의 직접 설치를 비교한다.
 
+## 선택형 브라우저별 도서 목록 설정
+
+[설정 예제](examples/preferences/app.rs)는 공개 도서만 보기 여부를 현재 브라우저의 로그인 세션에 저장한다. 같은 계정으로 로그인한 다른 브라우저의 설정에는 영향을 주지 않는다. [세션 설정과 수명](../../docs/WEB.md#브라우저별-화면-설정-저장하기)
+
+8~9절에서 준비한 일반 서재의 코드·이력·DB를 함께 백업한다. 아래는 저장소 루트에서 예제를 빌드하고 8절의 프로젝트에 적용한다. 프로젝트 경로나 빌드 디렉터리, DB 기능을 바꿨다면 같은 설정을 사용한다.
+
+```sh
+cargo build --locked -p books --example preferences
+PREFERENCES="$PWD/target/debug/examples/preferences"
+cd .local/books
+"$PREFERENCES" migrations make
+"$PREFERENCES" migrations plan
+"$PREFERENCES" migrations apply
+NUAGES_BIND=127.0.0.1:18787 "$PREFERENCES" run
+```
+
+- 로그인 후 `GET /api/reading-preferences/`를 호출하면 기본값은 `{"public_only":false,"books":"/api/books/"}`다.
+- 같은 출처와 CSRF 값을 사용해 `POST /api/reading-preferences/`에 `{"public_only":true}`를 보낸다. 응답의 `books` 주소를 열면 공개 도서만 조회한다. 기존 계정별 도서 정책과 직원 메모 제한을 유지한다.
+- `DELETE /api/reading-preferences/`를 호출하면 현재 브라우저의 선택만 초기화한다. 앱 재시작 후에도 유효한 세션의 설정은 유지된다. 로그아웃하고 새로 로그인하면 기본값으로 시작한다.
+
+이력을 만든 뒤에는 설정 예제로 실행한다. 저장 모듈을 선언하지 않는 원래 실행 파일로 최신 이력을 관리하지 않는다. [기존 서재 전환과 여러 브라우저 확인](tests/library/preferences.rs)
+
 ## 선택형 수령 예약
 
 SQLite와 PostgreSQL에서 [수령 예약 예제](examples/conditional_holds.rs)를 실행하면 [수령 예약](src/holds.rs)만 추가한 서재를 사용할 수 있다. 기존 앱과 분리한 실습용 사본에서 실행한다. 아래 명령은 저장소 루트를 기준으로 하며 SQLite를 사용한다. PostgreSQL은 별도 실습용 DB의 `DATABASE_URL`과 `--features postgres`를 지정한다.

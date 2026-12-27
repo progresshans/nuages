@@ -1,5 +1,6 @@
 //! Service routes and named links, including links to a mounted resource.
 mod diagnostics;
+mod filters;
 
 use nuages::prelude::*;
 use serde_json::{Value, json};

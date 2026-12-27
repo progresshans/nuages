@@ -106,6 +106,7 @@ pub(crate) struct ModelAccess {
     pub command_image: Option<TypeId>,
     #[cfg(feature = "cache")]
     pub cache: crate::cache::Dependencies,
+    pub session_keys: BTreeMap<&'static str, TypeId>,
     pub direct: HashSet<TypeId>,
     pub resources: BTreeMap<&'static str, Arc<dyn std::any::Any + Send + Sync>>,
 }
@@ -220,6 +221,8 @@ pub struct App {
     origin: Option<String>,
     templates: BTreeMap<String, String>,
     app_templates: Vec<(String, String, String)>,
+    #[cfg(feature = "html")]
+    template_filters: Vec<crate::ui::Filter>,
     assets: Vec<(String, String, &'static [u8])>,
     api_only: bool,
     body_limit: usize,
@@ -245,6 +248,8 @@ impl App {
             origin: None,
             templates: BTreeMap::new(),
             app_templates: Vec::new(),
+            #[cfg(feature = "html")]
+            template_filters: Vec::new(),
             assets: Vec::new(),
             api_only: false,
             body_limit: 2 * 1024 * 1024,
@@ -493,6 +498,33 @@ impl App {
             .push((namespace.into(), name.into(), source.into()));
         self
     }
+    /// Register a synchronous, fallible transformation for one template value.
+    /// Use a distinct identifier per app or module. Filters should be pure:
+    /// render time is not a place for I/O, mutations or permission checks.
+    /// Results are ordinary escaped data. API-only projects skip registration.
+    #[track_caller]
+    pub fn template_filter<I, O>(
+        self,
+        name: &str,
+        filter: impl Fn(I) -> Result<O> + Send + Sync + 'static,
+    ) -> Self
+    where
+        I: serde::de::DeserializeOwned,
+        O: serde::Serialize,
+    {
+        #[cfg(feature = "html")]
+        {
+            let mut app = self;
+            app.template_filters
+                .push(crate::ui::Filter::new(name, Registration::caller(), filter));
+            app
+        }
+        #[cfg(not(feature = "html"))]
+        {
+            let _ = (name, filter);
+            self
+        }
+    }
     /// Register public bytes under namespace/name. Only HTML sites publish
     /// assets. Never pass private files, upload paths or credentials here.
     pub fn asset(mut self, namespace: &str, name: &str, bytes: &'static [u8]) -> Self {
@@ -644,6 +676,7 @@ impl App {
                 crate::ui::Renderer::for_site(self.templates, self.app_templates, assets.clone())?;
             #[cfg(feature = "i18n")]
             let templates = templates.localized(locales.clone());
+            let templates = templates.with_filters(self.template_filters, issues)?;
             #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
             if let Some(form) = self.accounts.as_ref().and_then(Accounts::social_form) {
                 reg.detail_templates.extend(form.templates());
@@ -710,6 +743,9 @@ impl App {
                 }
             }
             migrations = migrations.module("accounts", accounts.schema()?);
+            if !reg.access.session_keys.is_empty() {
+                migrations = migrations.module("session_values", crate::auth::SESSION_VALUE_SCHEMA);
+            }
             #[cfg(feature = "mfa")]
             if accounts.staff_mfa_enabled() {
                 migrations = migrations.module("staff_mfa", crate::auth::STAFF_MFA_SCHEMA);

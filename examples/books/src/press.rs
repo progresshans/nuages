@@ -38,7 +38,7 @@ impl Policy for Publisher {
 schema!(PressCard for Publisher, fields(id, name), read_only);
 
 pub(super) fn card() -> Resource<Publisher> {
-    Resource::new().schema::<PressCard>()
+    Resource::new().read_as::<PressCard>()
 }
 
 pub(super) fn mount(app: App) -> App {

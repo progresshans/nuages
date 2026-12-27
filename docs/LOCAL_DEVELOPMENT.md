@@ -304,14 +304,16 @@ docker --context orbstack compose --env-file /dev/null \
 
 ## 후보의 Linux 전체 검사
 
-[Candidate workspace](../.github/workflows/candidate.yml)는 GitHub에서 수동으로 실행한다. 원격의 기존 브랜치나 태그를 선택하고 실행 기록에서 실제 소스 커밋과 `rustc -vV`를 확인한다. 두 명령 중 필요한 것을 하나만 고른다.
+[Candidate workspace](../.github/workflows/candidate.yml)는 GitHub에서 수동으로 실행한다. 원격의 기존 브랜치나 태그를 선택하고 실행 기록에서 실제 소스 커밋과 `rustc -vV`를 확인한다. 검증할 범위로 한 번만 실행한다.
 
 ```sh
 gh workflow run candidate.yml --ref main -f scope=full
 gh workflow run candidate.yml --ref my-feature -f scope=servers
+gh workflow run candidate.yml --ref main -f scope=release
 ```
 
 - **full**은 최소 Rust 버전으로 일반 테스트·문서 예제와 서버 DB 검사를 한 번에 준비한다. Cargo의 같은 실행이 보고한 테스트 실행 파일을 이어서 사용한다. 파일·캐시·이력 병합·구간별 백필·열 변경과 SQLite·PostgreSQL·MySQL의 Gallery 백업 복원도 확인한다. SMTP·S3·Redis와 장시간 부하는 해당 환경이 필요할 때 별도로 확인한다.
+- **release**는 full에 더해 같은 빌드에서 [선택형 공급자 검사](PROVIDER_TESTS.md)를 실행한다. SMTP는 실제 메일을 보내지 않고 같은 러너에서 수신한다. 임시 캐시와 객체 저장소는 러너에서만 생성한다. 배포·패키지 발행 단계가 없고 사용자의 외부 서비스 계정을 요구하지 않는다.
 - **servers**는 전체 작업 공간 검사 없이 stable Rust로 PostgreSQL 17과 MySQL 8.4의 공통 검사만 실행한다. Board·Shop·Agenda·Books·Supply, Desk Kit 업그레이드와 압축, 쿼리·작업, 키·외래키·기존 열·이름 변경, 계정과 시험용 소셜 인증을 포함한다. 입력마다 다른 임시 DB와 계정을 쓰며 두 서버는 같은 실행 파일을 공유한다. 이전 앱과 새 열 공존, 권한 이전 및 백필 도중 프로세스 중단·재개도 검사한다.
 - Ubuntu의 일회용 러너에서는 기본 Docker 데몬에 임시 프로젝트를 만들고 종료 시 두 서비스를 멈춘다. 개발용 볼륨과 인증 파일을 업로드하지 않는다. 서버 인증서와 임시 비밀번호는 해당 실행에서 준비하고 실제 서비스 주소나 자격 증명을 받지 않는다.
 

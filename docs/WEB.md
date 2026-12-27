@@ -1,6 +1,6 @@
 # Nuages의 HTTP·뷰·관리자·클라이언트
 
-Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다. 예를 들어 게시판을 HTML로 시작하고 JSON API와 관리 화면을 추가해도 필드 타입과 게시 승인 규칙은 그대로 쓴다. 직접 작성한 `/api/mine/`도 같은 리소스에서 허용된 글만 조회한다. 렌더러는 이미 허용된 결과를 각 형식으로 표현한다. [예제 코드](API.md) · [인증·권한](SECURITY.md)
+Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다. 예를 들어 게시판을 HTML로 시작하고 JSON API와 관리 화면을 추가해도 필드 타입과 게시 승인 규칙은 그대로 쓴다. 직접 작성한 `/api/mine/`도 같은 리소스에서 허용된 글만 조회한다. 렌더러는 이미 허용된 결과를 각 형식으로 표현한다. [작업에 맞는 선언 고르기](API.md#작업에-맞는-선언-고르기) · [인증·권한](SECURITY.md)
 
 ## 1. 등록과 역방향 URL
 
@@ -56,16 +56,18 @@ let url = ctx.url_for_query(
 
 ### 여러 열에서 검색하고 정렬하기
 
-[Supply 카탈로그](../examples/supply/src/inventory.rs)는 일반 HTML 화면과 JSON 목록이 같은 이름과 품번을 검색한다. 방문자는 상품명 또는 품번으로 정렬할 수 있다.
+[Supply 카탈로그](../examples/supply/src/inventory.rs)는 일반 HTML 화면과 JSON 목록이 같은 이름과 품번을 검색한다. 방문자는 상품명 또는 품번으로 정렬할 수 있다. 품번은 앱의 [사용자 정의 필드](MODELS.md#사용자-정의-필드와-조회-조건)라서 문자열 검색에는 `.storage()`로 안쪽 열을 지정한다.
 
 ```rust
+schema!(ProductCard for Product, fields(id, sku, name), read_only);
+
 let catalog = Resource::<Product>::new()
     .name("catalog.items")
-    .schema::<ProductCard>()
+    .read_as::<ProductCard>()
     .pages("/catalog/")
     .api("/api/catalog/")
     .search(Product::NAME)
-    .search(Product::SKU)
+    .search(Product::SKU.storage())
     .filter_by(Product::SKU)
     .sortable(Product::NAME)
     .sortable(Product::SKU)
@@ -143,6 +145,8 @@ JSON 객체 안에서 같은 키가 두 번 나오면 중첩 위치와 관계없
 
 ### 요청과 응답 타입으로 JSON 경로 선언하기
 
+리소스의 필드를 그대로 쓰는 목록은 [`Route::list`와 `view.objects()`](API.md#직접-작성한-목록에서-페이지-사용하기)를 사용한다. 주문 영수증이나 지출 확인처럼 앱이 직접 정한 JSON 형식에는 전송 구조체(DTO)를 쓴다. 직접 만든 경로에서는 앱이 조회·변경 권한을 확인하고 응답에 담을 값도 선택한다.
+
 `dto` 기능을 켜면 `Route::get_typed`는 핸들러의 반환 타입에서, `post_typed`·`patch_typed`·`put_replace_typed`는 입력과 반환 타입에서 검증 규칙과 OpenAPI를 만든다. 입력 타입에 `Deserialize`와 `schemars::JsonSchema`를, 출력 타입에 `Serialize`와 `schemars::JsonSchema`를 구현한다. 쓰기 핸들러는 변환이 끝난 객체를 두 번째 인자로 받는다. `ctx.input()`을 다시 호출할 필요가 없다.
 
 ```rust
@@ -174,7 +178,9 @@ Route::get_typed("shop.products", "/api/organizations/{org}/products/", products
     .paged()
 ```
 
-응답은 리소스 목록과 같은 `items`, 1부터 시작하는 `page`, `has_next` 세 항목을 요구한다. 그 밖의 최상위 키는 허용하지 않는다. 각 행에는 `T`의 직렬화 규칙을 적용한다. 경로를 바꿀 때는 명세를 기준으로 생성한 클라이언트도 갱신한다. [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 직원 권한을 확인해 얻은 같은 페이지를 HTML과 JSON에 사용한다. 페이지 타입만으로는 사용자와 조직 범위를 검사할 수 없다.
+응답은 리소스 목록과 같은 `items`, 1부터 시작하는 `page`, `has_next` 세 항목을 요구한다. 그 밖의 최상위 키는 허용하지 않는다. 각 행에는 `T`의 직렬화 규칙을 적용한다. 경로를 바꿀 때는 명세를 기준으로 생성한 클라이언트도 갱신한다.
+
+[Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 직원 권한을 확인한 뒤 [`projection!`으로 지정한 열](MODELS.md#이름-있는-조회-결과와-관계)을 읽어 같은 `Page<Message>`를 HTML과 JSON에 사용한다. [Shop 상품 목록](../examples/shop/src/catalog.rs)은 조직 소속을 확인한 뒤 `FromQuery`로 상품과 분류, 태그를 함께 읽는다. 페이지 타입만으로는 사용자와 조직 범위를 검사할 수 없다.
 
 `rows.map(...)`은 항목을 바꾸며 페이지 번호와 다음 페이지 여부를 보존한다. [Shop 주문 내역](../examples/shop/src/orders.rs)처럼 변환이 실패할 수 있으면 `rows.try_map(...)?`으로 첫 오류를 반환한다. 두 메서드 자체는 SQL을 실행하지 않는다. 결과에 별도 합계가 필요한 [지출 보고서](../examples/shop/src/spending.rs)는 앱의 응답 구조체를 사용한다.
 
@@ -417,6 +423,31 @@ Route::get("build", "/build/", build_schema, |ctx| async move {
 - 304의 `Content-Length`는 같은 [200 응답이 가졌을 바이트 수](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)다. 기본 `Cache-Control: private, no-store`를 유지한다. 브라우저가 응답을 저장하고 재검증할 것이라고 가정하지 않는다. 새 본문이 필요하면 조건 없이 다시 조회한다.
 - 자동 처리를 선택하면 같은 요청 헤더를 `.header(...)`로 등록하지 않는다. 핸들러에서 `ETag`를 덮어쓰지 않는다. 교차 출처 앱은 해당 경로와 출처의 CORS 허용 헤더에 `If-None-Match`를 추가해야 태그를 읽고 전송할 수 있다. [실행 사례](../crates/nuages/tests/storage/http_contract/middleware/conditional.rs)
 
+#### 브라우저별 화면 설정 저장하기
+
+같은 계정의 휴대전화와 노트북이 도서 목록을 서로 다르게 표시할 수 있다. [Books의 선택형 설정](../examples/books/examples/preferences/app.rs)은 `App::session_key`로 로그인한 브라우저에 저장할 값 하나를 선언한다.
+
+```rust
+use nuages::prelude::*;
+
+const PUBLIC_ONLY: SessionKey<bool> = SessionKey::new("library.public-only.v1");
+let app = books_app::app().session_key(PUBLIC_ONLY);
+
+// GET이나 HEAD 핸들러에서 읽는다.
+let public_only = ctx.session_get(PUBLIC_ONLY).await?.unwrap_or(false);
+
+// 변경 요청에서는 바인딩과 업무 검사를 마친 값을 저장한다.
+ctx.session_set(PUBLIC_ONLY, &public_only).await?;
+
+// 초기화 요청에서는 이전 값을 읽지 않고 지울 수 있다.
+ctx.session_remove(PUBLIC_ONLY).await?;
+```
+
+- **등록과 이전**. 계정 설정이 필요하다. 앱 안에서 이름이 겹치면 시작 전에 거절한다. 첫 키를 등록하면 `session_values` 모듈이 추가된다. 앱의 `migrations make`, `plan`, `apply`로 적용한다. 기존 계정 테이블과 이력은 유지한다. 추가 키마다 새 테이블이 생기지 않는다. 적용한 모듈을 제거하는 작업은 별도로 검토한다.
+- **수명**. 쿠키 값이나 세션 ID를 앱에 전달하지 않는다. 같은 계정의 다른 로그인, 로그인 전 방문자와 API 토큰은 이 설정을 공유하지 않는다. 로그아웃이나 권한 회수로 세션이 삭제되면 연결된 값도 삭제된다. 만료 시점부터 읽을 수 없고 만료된 세션을 정리할 때 저장값이 함께 사라진다. [계정과 브라우저 세션](SECURITY.md#브라우저-세션과-요청)
+- **저장 경계**. 각 호출은 세션을 다시 검사하는 독립된 짧은 DB 작업이다. 업무 트랜잭션이나 연결을 점유한 조회를 마친 뒤 호출한다. 같은 키에 대한 동시 변경은 마지막 커밋이 남는다. 여러 요청의 조회·수정, 주문 데이터와 설정 변경을 함께 커밋해야 한다면 별도 업무 모델과 명령을 사용한다.
+- **형식과 범위**. 값은 DB에 JSON으로 저장한다. 반환값 `None`은 저장값이 없다는 뜻이고 `SessionKey<Option<T>>`에 저장한 JSON null은 `Some(None)`이다. 형식이 바뀌면 새 이름을 쓰거나 `Error::SessionValue`를 처리하고 명시적인 변경 요청에서 기존 키를 제거한다. 비밀값·권한·조직 소속은 저장하지 않는다. 앱이 적절한 입력 크기와 유효 범위를 정한다. 설정값으로 화면을 바꿔도 데이터 접근 권한은 매 요청에서 검사한다.
+
 #### 요청 상태와 응답 헤더
 
 `Middleware::provide`가 반환한 타입은 뒤 미들웨어의 `request.request_data::<T>()`와 뷰의 `ctx.request_data::<T>()`에서 빌려 쓴다. 타입 하나에 공급자 하나만 등록한다. 다른 요청의 값은 보이지 않는다.
@@ -568,6 +599,26 @@ HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청�
 [공통 변경 명령](API.md#p10-자동-처리를-교체하는-경계)을 사용하면 생성과 수정 중 한쪽만 바꿀 수 있다. 예를 들어 [Agenda 좌석 변경](../examples/agenda/src/workshops/bookings.rs)은 요청한 좌석 변경과 비공개 사유 저장을 한 번에 처리한다. 독립적인 HTML 제출에는 [`FormView::submit_at`](MODELS.md#모델-없는-입력-폼)을 쓸 수 있다.
 
 공개 API의 버전별 지원 기간은 앱이 정한다. [HTTP 검사](../crates/nuages/tests/storage/http_contract.rs)에서 권한 오류·충돌·호출 제한과 버전 헤더를 명세에 대조한다. 직접 작성한 JSON 서비스에 [성공 응답 검사](#직접-작성한-json-경로의-계약)를 적용한다. 범용 SDK는 발행하지 않는다. [Board용 생성기](../examples/react/generate.js)는 명세에서 해당 클라이언트의 여섯 작업을 선택한다. 동적 권한에 따라 응답 필드가 생략될 수 있다.
+
+### 앱에서 템플릿 필터 만들기
+
+[Agenda 문의함](../examples/agenda/src/inquiries.rs)은 저장된 접수 시각과 JSON 응답을 UTC로 유지하고, 담당자가 보는 화면에서만 서울 시각으로 바꾼다. 앱이나 `App::module`의 설치 함수에서 한 값을 변환하는 동기 함수를 등록한다.
+
+```rust
+let app = app.template_filter("agenda_received", |at: UtcDateTime| {
+    let (date, time) = at.to_local("Asia/Seoul")?;
+    Ok(format!("{date} {time} KST"))
+});
+```
+
+```html
+<time datetime="{{ item.received_at }}">{{ item.received_at|agenda_received }}</time>
+```
+
+- 입력 타입은 `serde::de::DeserializeOwned`, 성공 결과는 `serde::Serialize`를 구현한다. 필터는 `nuages::Result`를 반환한다. 권한에 맞게 준비한 데이터에서 표시만 변환한다. DB 접근, 외부 전송과 쓰기는 요청 처리 단계에서 마친다.
+- 결과는 일반 데이터로 전달하며 HTML 자동 이스케이프를 유지한다. URL을 렌더링할 때는 마지막에 `local_url`을 적용한다. 입력 누락, 타입 불일치와 필터 오류는 응답에 내부 값과 오류 내용을 포함하지 않고 500으로 처리한다. 명시적인 null은 `Option<T>`로 받을 수 있다.
+- 이름은 영문자나 밑줄로 시작하고 영문자·숫자·밑줄만 쓴다. 각 모듈의 이름을 앞에 붙이면 같은 앱에서 충돌을 줄일 수 있다. 내장 필터, `nuages_` 계열과 `local_url`·`local_date` 같은 프레임워크 이름은 예약돼 있다. `nuages check`는 잘못된 이름, 예약어, 중복을 구분하며 중복이면 두 등록 위치를 알려 준다.
+- 앱마다 별도 필터를 구성한다. HTML 경로가 없는 앱과 `api_only()`는 템플릿과 필터를 불러오지 않는다. [필터와 진단 검사](../crates/nuages/tests/storage/routes/filters.rs)
 
 ### 모델별 관리 작업과 표시
 
@@ -766,7 +817,7 @@ let desk = Admin::at("/review/{org}/sessions/")
 schema!(Picker for Event, fields(id, title), read_only);
 
 let events = Resource::<Event>::new()
-    .schema::<Picker>()
+    .read_as::<Picker>()
     .narrow(|_| Event::LISTED.eq(true))
     .page_size(20);
 let submissions = Resource::<Proposal>::new()
@@ -783,7 +834,7 @@ let submissions = Resource::<Presentation>::new()
     .api("/api/presentations/")
     .relation_for(
         Presentation::EVENT,
-        Resource::<Event>::new().schema::<Picker>(),
+        Resource::<Event>::new().read_as::<Picker>(),
         Event::TITLE,
         |actor| {
             if editor(actor) {
