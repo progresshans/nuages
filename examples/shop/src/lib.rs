@@ -19,3 +19,9 @@ pub fn app() -> App {
         .command_images::<models::Purchase>(ImageOptions::default());
     delivery::register(routes::register(models::register(app)))
 }
+
+/// Add the lightweight submission and progress endpoints. The ordinary
+/// shop and all existing order receipts keep their original contracts.
+pub fn with_order_requests() -> App {
+    routes::checkout::requests(app())
+}

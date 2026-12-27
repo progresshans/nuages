@@ -62,6 +62,18 @@ async fn contracts(buyer: &mut Client) -> Result<()> {
         .json()?;
     let paths = &spec["paths"];
     let checkout = &paths["/api/organizations/{org}/orders/"]["post"];
+    assert!(checkout["responses"].get("202").is_none());
+    let request = &paths["/api/organizations/{org}/order-requests/"]["post"];
+    let accepted = &request["responses"];
+    assert!(accepted.get("201").is_none());
+    assert_eq!(
+        accepted["202"]["content"]["application/json"]["schema"],
+        accepted["200"]["content"]["application/json"]["schema"]
+    );
+    assert_eq!(
+        accepted["202"]["content"]["application/json"]["schema"]["properties"]["status_url"]["type"],
+        "string"
+    );
     let order = &checkout["requestBody"]["content"]["application/json"]["schema"];
     let upload = &paths["/api/organizations/{org}/orders/with-image/"]["post"]["requestBody"]["content"]
         ["multipart/form-data"]["schema"]["properties"]["data"];
@@ -442,9 +454,15 @@ async fn check_membership(
         .await?
         .expect_status(403);
     buyer.get(detail).await?.expect_status(200);
+    let requests = format!("/api/organizations/{}/order-requests/", f.org);
+    buyer
+        .post_json(&requests, saved.data.clone())
+        .await?
+        .expect_status(403);
     super::membership::revoke_while_order_waits(app, f, member.id).await?;
     for path in [
         detail.to_owned(),
+        format!("{requests}{}/", saved.id),
         format!("{detail}image/"),
         format!("{detail}thumb/"),
         format!("/api/organizations/{}/products/", f.org),

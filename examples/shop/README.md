@@ -76,6 +76,8 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 | --- | --- |
 | `GET products/?page=1`, `GET products/{id}/` | 상품 코드·이름·가격·재고, 선택 분류와 태그 목록 |
 | `POST orders/` | 위의 주문 JSON을 제출하고 영수증을 받는다. |
+| 선택 `POST order-requests/` | 같은 주문을 신청하고 승인 진행 상태를 확인할 접수증을 받는다. |
+| 선택 `GET order-requests/{id}/` | 구매자가 본인 주문의 승인 여부를 확인한다. |
 | `POST orders/with-image/` | `multipart/form-data`로 같은 JSON을 문자열 필드 `data`에, 정적 JPEG 또는 PNG 한 장을 `file`에 보낸다. |
 | `GET orders/?page=1`, `GET orders/{id}/` | 본인의 주문 목록과 상세 영수증 |
 | `GET orders/{id}/image/`, `GET orders/{id}/thumb/` | 본인 주문의 화면용 이미지와 축소본 |
@@ -146,6 +148,20 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 ```
 
 [뉴욕의 2024년 3월](tests/commerce/approval/monthly_sales.rs)은 UTC로 3월 1일 05시부터 4월 1일 04시 직전까지다. 일광절약시간이 시작되므로 두 경계의 오프셋이 다르다. `in_local_month`가 두 경계를 각각 계산해 승인 시각을 마이크로초 단위로 비교한다. DB에서 주문 하나를 한 번씩 세고 통화별 최소 단위로 합산한다. 해당 월에 승인한 주문이 없으면 `items`는 빈 배열이다. `undated_orders`는 같은 조직의 전체 기간 중 승인 시각이 없는 승인 건수다. 이 주문은 어느 달의 합계에도 넣지 않으며 승인 대기 주문은 두 결과 모두에서 제외한다.
+
+## 구매자가 승인 진행 상태만 확인하기
+
+기본 Shop에는 두 경로가 없다. 기존 앱 등록을 `shop_app::with_order_requests()`로 바꾸거나 `examples/shop`에서 기존 Shop 서버 대신 `cargo run --locked --example order_requests -- run`을 실행한다. 기본 Shop과 같은 프로젝트 디렉터리와 DB를 사용한다. 별도 마이그레이션은 필요 없다.
+
+`POST /api/organizations/{org}/order-requests/`에 기존 주문과 같은 `idempotency_key`와 `lines`를 보낸다. 새 신청은 기존 주문 명령이 재고를 차감하고 승인 대기 주문을 커밋한 뒤 `202`와 접수증을 돌려준다. 이미지를 받지 않는다.
+
+```json
+{"id":"17","status_url":"/api/organizations/3/order-requests/17/"}
+```
+
+구매자는 같은 세션에서 `status_url`에 GET을 보내 `{"id":"17","approved":false}`를 확인한다. 담당자가 승인하면 `approved`가 `true`로 바뀐다. 주문 소유자와 현재 조직 소속을 매번 확인한다. 다른 구매자에게는 404를 돌려준다.
+
+같은 사용자가 같은 조직에서 같은 키로 같은 주문을 다시 보내면 200과 기존 접수증을 받는다. 200은 재전송 결과다. 실제 승인 상태는 조회 경로에서 확인한다. 같은 키에 다른 장바구니를 보내면 409다. [기존 주문 경로와 키를 공유](src/routes/checkout.rs)하므로 경로를 바꿔도 재고를 두 번 차감하지 않는다. 전체 영수증을 주는 `/orders/` 경로는 최초 201, 재전송 200을 유지한다.
 
 ## 주문 입력과 OpenAPI
 
