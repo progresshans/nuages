@@ -12,6 +12,7 @@ use crate::{
 
 pub(super) enum Mutation<'a> {
     Create(&'a Fields),
+    Signup(&'a Fields),
     Edit(&'a Fields),
     ParentEdit(&'a Fields),
     Child {
@@ -149,15 +150,116 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if admin && !self.manages(Some(&actor)) {
             return Err(Error::Forbidden);
         }
+        self.stage_as(tx, ctx, id, mutation, admin, actor).await
+    }
+
+    pub(crate) fn validate_signup_profile(&self, form: &crate::Form) -> Result<()> {
+        let invalid = |reason: &str| Error::Schema(format!("{}: {reason}", self.name));
+        let mut owners = M::FIELDS.iter().filter(|f| f.from_actor);
+        if self.read_only
+            || self.organization.is_some()
+            || M::SCOPE.is_some()
+            || !owners
+                .next()
+                .is_some_and(|f| f.unique && !f.nullable && f.kind.is_ref())
+            || owners.next().is_some()
+        {
+            return Err(invalid(
+                "signup needs a writable unscoped profile with one unique non-null from_actor reference",
+            ));
+        }
+        if self
+            .rules
+            .inputs(true)
+            .is_some_and(crate::Form::has_required_inputs)
+        {
+            return Err(invalid(
+                "signup cannot provide additional required create controls",
+            ));
+        }
+        for input in &form.fields {
+            let f = &input.field;
+            if !M::FIELDS.iter().any(|column| {
+                self.input_name(column) == f.name
+                    && !column.from_actor
+                    && !column.kind.is_ref()
+                    && self.includes(column)
+                    && self.readable(column) == f.readable
+                    && self.rules.options(column).writable(column, true)
+                    && column.kind == f.kind
+                    && (!f.nullable || column.nullable)
+            }) {
+                return Err(invalid(&format!(
+                    "{} must name a writable scalar profile input",
+                    f.name
+                )));
+            }
+        }
+        let mut required = Vec::new();
+        let mut properties = Fields::new();
+        form.properties(&mut properties, &mut required);
+        if properties
+            .values()
+            .any(|field| field.get("x-confirms").is_some())
+        {
+            return Err(invalid(
+                "confirmation-only controls cannot supply stored profile values",
+            ));
+        }
+        for f in M::FIELDS {
+            let options = self.rules.options(f);
+            if !f.from_actor
+                && options.writable(f, true)
+                && (f.required_on_create() || options.required(true))
+                && !required.contains(&self.input_name(f))
+            {
+                return Err(invalid(&format!(
+                    "missing required profile field {}",
+                    self.input_name(f)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The newly inserted account, not a session that happened to be present
+    /// during registration, supplies the identity for this one create.
+    pub(crate) async fn stage_signup(
+        &self,
+        tx: crate::data::Transaction,
+        ctx: &Context,
+        actor: &crate::auth::Actor,
+        input: &Fields,
+    ) -> Result<crate::data::Transaction> {
+        if self.read_only || self.organization.is_some() || M::SCOPE.is_some() {
+            return Err(Error::Forbidden);
+        }
+        self.stage_as(tx, ctx, None, Mutation::Signup(input), false, actor.clone())
+            .await
+            .map(|(tx, _)| tx)
+    }
+
+    async fn stage_as(
+        &self,
+        mut tx: crate::data::Transaction,
+        ctx: &Context,
+        id: Option<M::Id>,
+        mutation: Mutation<'_>,
+        admin: bool,
+        actor: crate::auth::Actor,
+    ) -> Result<(crate::data::Transaction, Changed)> {
         let query = self.query(Some(&actor))?;
         #[cfg(feature = "images")]
         let mut media_changed = matches!(mutation, Mutation::Attach(_) | Mutation::Detach);
+        let signup = matches!(mutation, Mutation::Signup(_));
         let (key, action, fields, rev, deleted, notify) = match mutation {
-            Mutation::Create(input) => {
+            Mutation::Create(input) | Mutation::Signup(input) => {
                 if !self.can_create(Some(&actor)) {
                     return Err(Error::Forbidden);
                 }
-                let values = self.bind(&actor, None, input, ctx.form)?;
+                // A signup Form already normalized browser controls into wire values.
+                let html = ctx.form && !signup;
+                let values = self.bind(&actor, None, input, html)?;
                 self.check_relations(tx.connection_mut(), &actor, &values)
                     .await?;
                 let fields = values
@@ -463,7 +565,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         // A transition may legitimately move the item out of the writer's
         // read scope. Never undo it or expose the post-transition values.
-        let data = if deleted {
+        // Registration returns only the account. No profile projection is
+        // needed after the writer, required audit and effects have succeeded.
+        let data = if deleted || signup {
             Value::Null
         } else {
             match self.one(tx.connection_mut(), Some(&actor), key).await {

@@ -10,6 +10,8 @@ mod movements;
 mod receipts;
 #[path = "restock/rename.rs"]
 mod rename;
+#[path = "restock/rights.rs"]
+mod rights;
 
 use nuages::{Application, Client, Result, UuidKey};
 use serde_json::json;

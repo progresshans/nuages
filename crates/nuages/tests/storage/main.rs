@@ -56,6 +56,8 @@ mod restore;
 mod routes;
 mod scoped;
 mod seek;
+#[cfg(feature = "sqlite")]
+mod signup_profile;
 mod snapshot;
 #[cfg(feature = "mfa")]
 mod staff_mfa;
