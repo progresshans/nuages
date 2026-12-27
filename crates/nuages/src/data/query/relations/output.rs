@@ -2,7 +2,7 @@
 //! it would turn every distinct tuple back into a set of individual rows.
 use super::super::{Marker, Order, ValueExpr};
 use super::*;
-use crate::data::SqlPreview;
+use crate::data::{QueryPlan, SqlPreview};
 use std::marker::PhantomData;
 mod sets;
 pub use sets::SetQuery;
@@ -431,6 +431,14 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         self.plan(tx, &Options::default(), None)?.preview()
     }
 
+    /// Explain the final [Self::stream] statement, including result ordering.
+    pub async fn explain_stream(&self, tx: &mut Transaction) -> Result<QueryPlan> {
+        self.plan(tx, &Options::default(), None)?
+            .sql
+            .explain(tx.connection_mut())
+            .await
+    }
+
     async fn read(
         &self,
         tx: &mut Transaction,
@@ -520,6 +528,15 @@ impl<M: Model, S: Projected<M>> ProjectionRows<'_, M, S> {
 
     pub fn preview_stream(&self, tx: &mut Transaction) -> Result<SqlPreview> {
         self.projection.plan(tx, &self.options, None)?.preview()
+    }
+
+    /// Explain the final [Self::stream] statement, including result ordering.
+    pub async fn explain_stream(&self, tx: &mut Transaction) -> Result<QueryPlan> {
+        self.projection
+            .plan(tx, &self.options, None)?
+            .sql
+            .explain(tx.connection_mut())
+            .await
     }
 
     /// Deduplicate just the selected values, before ordering and slicing.

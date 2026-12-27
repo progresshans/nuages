@@ -17,6 +17,7 @@ mod sql;
 pub(crate) use selectors::column_selectors;
 pub use sql::{ReadSql, SqlParam, SqlRow};
 
+pub use crate::db::{PlanNode, QueryPlan};
 #[doc(hidden)]
 pub use crate::error::Result;
 use crate::error::{Error, FieldError};
