@@ -348,6 +348,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             options.control.validate(
                 &options.descriptor(f, false, self.is_nested(f)),
                 options.trim,
+                M::text_rule(f.name),
             )?;
             if options.control.select() && (self.read_only || !(create || update)) {
                 return Err(bad("requires a writable field for choices"));

@@ -4,6 +4,18 @@
 
 1~7절은 [모델](books.rs)과 [템플릿](detail.html)을 직접 복사하는 실습이다. 바로 실행할 수 있는 [Books 앱](src/lib.rs)과 기존 출판사 문자열을 별도 테이블로 옮기는 과정은 [8절](#8-실행-예제에서-출판사-연결하기)에 있다. [9절](#9-저자와-대출을-분리해서-추가하기)은 기존 서재에 저자 다대다와 대출·반납을 추가하고 서로 다른 이력을 합친다.
 
+## 기존 서점 DB의 도서 코드 확인하기
+
+관리자가 입고 전 기존 서점의 도서 코드를 대조할 때는 [도서 코드 예제](examples/legacy_codes.rs)를 사용한다. 외부 `legacy_editions` 테이블에서 단일 정수 기본 키 `id`와 NULL을 허용하지 않는 `VARCHAR(24)` 열 `code`를 읽는다. 기존 DB의 다른 열과 Books의 관리 대상은 건드리지 않는다.
+
+저장소 루트에서 `DATABASE_URL`을 별도 조회용 계정이나 기존 SQLite 파일의 절대 경로로 설정한다. 아래 명령은 한 페이지에 20개씩 ID 순으로 도서 코드를 출력한다.
+
+```sh
+cargo run --locked -p books --example legacy_codes -- 1
+```
+
+서버 DB는 `--example` 앞에 `--features postgres` 또는 `--features mysql`을 추가한다. `has_next`가 참이면 마지막 인수를 다음 페이지 번호로 바꾼다. 이 도구에는 HTTP 권한 판정이 없으므로 사용자용 API에 바로 연결하지 않는다. [부분 매핑의 검증 범위](../../docs/EXISTING_DATABASES.md#외부-테이블의-일부-열만-읽기)
+
 ## 1. 모델과 화면 연결하기
 
 Nuages 0.1.0-dev의 기본 [Board 앱](../board)과 로컬 SQLite를 사용한다. Rust와 Cargo를 설치하고 새 터미널에서 저장소 또는 [소스 묶음](../../docs/PACKAGING.md)의 루트로 이동한다. 아래는 macOS·Linux 기준이다. 이 터미널에서 외부 DB와 출처 설정을 해제하고 현재 소스의 CLI를 준비한다. 같은 CLI가 이미 설치돼 있다면 설치 명령은 생략한다.
@@ -377,6 +389,8 @@ NUAGES_BIND=127.0.0.1:18787 "$BOOKS" run
 
 ### 저자 연결
 
+[저자 코드](src/authors.rs)는 `#[model_field(trim)]`을 선언한 문자열 타입이다. 입력 폼, 직접 저장과 동등 조회에서 양끝 공백을 제거하고 대소문자는 그대로 둔다. `" R-1 "`과 `"R-1"`을 여러 번 전송해도 같은 저자와 연결되며, `"r-1"`은 별도 코드다. 이 규칙은 기존 폼이 사용하던 공백 처리와 같다. 이전에 DB에 직접 입력한 값이 있으면 도입 전에 [표준값과 충돌 여부](../../docs/WEB.md#모델-문자열의-입력과-저장)를 확인한다.
+
 기존 도서 화면과 공개 API는 그대로 유지한다. 아래 추가 경로는 로그인해야 사용할 수 있다. 먼저 `library.manage` 권한을 가진 도서 담당자로 로그인한 뒤 4절의 `bookRequest`를 사용한다. `1`은 실제 도서 ID로 바꾼다.
 
 ```js
@@ -404,3 +418,7 @@ console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
 - 소유자가 책을 비공개로 전환하더라도 기존 대출자는 보관한 영수증으로 반납할 수 있다. 대출 이력이 있는 도서의 삭제는 제한된다. 대출·반납 및 저자 연결 변경은 감사 기록과 같은 트랜잭션에 담는다.
 
 [독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환, 압축 설치와 현재 모델의 직접 설치를 비교한다.
+
+## 적용 전후의 키와 참조 확인
+
+`nuages migrations constraints`로 선언된 물리 열·고유 키·인덱스와 참조 대상부터 확인한다. 이 단계는 DB에 접속하지 않는다. `nuages migrations apply` 이후 `nuages migrations constraints --verify`를 실행하면 설치된 DB와 등록한 이력을 검사한다. [제약 목록과 한계](../../docs/DATABASES.md#선언한-제약과-설치된-제약-확인하기)를 참고한다. 외부에서 읽기만 하는 테이블은 앱이 관리하는 모델의 검증 범위에 추가되지 않는다.

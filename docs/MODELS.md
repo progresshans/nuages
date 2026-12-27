@@ -466,7 +466,7 @@ let report = Form::new()
 
 [리소스 조회](../crates/nuages/src/resource/read.rs)는 모델과 리소스가 선택한 필드, 현재 사용자에게 허용한 필드의 교집합을 JSON으로 반환한다. 가린 필드는 키를 생략해 허용된 NULL과 구분한다. 저장 모델의 범용 `Serialize`나 멤버의 Rust 가시성으로 공개 범위를 결정하지 않는다. 이 결과를 별도 타입으로 표현하는 `Item<M>`은 후속 설계다.
 
-읽기 전용 리소스에서 `Policy::ROW_ACCESS`가 없으면 응답에 필요한 열을 앞서 결정할 수 있다. [SQL 선택](../crates/nuages/src/data/query/columns.rs)은 자동 JSON 목록·상세, `ListView`, `Transaction::resource`와 중첩 조회의 마지막 대상에 적용한다. 기존 조직 범위·정책·검색 조건·정렬·페이지 처리를 그대로 사용한다.
+읽기 전용 리소스에서 `Policy::ROW_ACCESS`와 `Policy::FIELD_MASKS`가 모두 없으면 응답에 필요한 열을 앞서 결정할 수 있다. [SQL 선택](../crates/nuages/src/data/query/columns.rs)은 자동 JSON 목록·상세, `ListView`, `Transaction::resource`와 중첩 조회의 마지막 대상에 적용한다. 기존 조직 범위·정책·검색 조건·정렬·페이지 처리를 그대로 사용한다.
 
 - [Board 카드](../examples/board/tests/flows/policy.rs)는 게시 조건을 SQL에서 검사하고 글 ID·제목·작성자 키와 JOIN한 사용자 이름만 읽는다. 본문과 검토 메모는 DB에서 앱으로 가져오지 않는다. [Supply 카탈로그](../examples/supply/src/inventory.rs)는 v1에서 ID와 이름을, v2에서 품번까지 읽는다. 직원도 이 경로에서 재고 수량을 받지 않는다.
 - [중첩 조회](../crates/nuages/tests/storage/nested_reads.rs)는 부모들이 참조한 키를 모아 한도에 맞춰 나누어 읽는다. 관계를 연결하는 기본 키는 응답에서 숨겨도 내부적으로 읽는다. 계정 이름은 공개할 때만 함께 조회한다. 열마다 모델 선언의 `Store::read`와 `Store::json`을 사용해 키, 큰 정수와 선택값의 표현을 보존한다. 별칭을 적용하고 공개한 값으로 계산 필드를 만든다.
@@ -507,7 +507,7 @@ report.commit().await?;
 - `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
 - `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
-- [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 목록, 상세, 건수, 존재 확인은 기존 경로를 유지한다.
+- [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. `Policy::FIELD_MASKS`만 쓰면 요청한 필터·정렬, 선택 열, 그룹 키, 지표와 지표 내부 조건이 가림 대상에서 벗어날 때 허용한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 [일반 목록과 건수](../crates/nuages/tests/storage/listing.rs)는 보이는 값으로 판정한다.
 
 ### 모델에서 조건과 정렬 선택하기
 

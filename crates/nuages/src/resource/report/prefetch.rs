@@ -88,14 +88,17 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         let mut rows = Vec::new();
         let mut counts = HashMap::<ObjectId, usize>::new();
         let base = Arc::new(M::fields(self.actor));
-        let rule = self.inputs.row_rule::<M, Site>();
+        // Windowing depends on the requested inputs. Returned records still
+        // need the complete field mask even with a SQL limit per parent.
+        let limit = self.inputs.row_rule::<M, Site>().is_none().then_some(size);
+        let rule = crate::resource::mask::rule::<M, Site>();
         self.query
             .parent_rows(
                 db,
                 via,
                 keys,
                 &self.resource.username_joins(),
-                rule.is_none().then_some(size),
+                limit,
                 |pair| {
                     let access = match rule {
                         Some(rule) => Arc::new(base.with_row(&pair.0, self.actor, rule)),

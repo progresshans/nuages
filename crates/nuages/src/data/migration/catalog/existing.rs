@@ -8,7 +8,11 @@ use crate::{
         migration::schema::{Schema, Table},
     },
 };
-use std::{any::TypeId, sync::Arc};
+use std::{
+    any::TypeId,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 mod compare;
 #[cfg(test)]
@@ -27,6 +31,7 @@ struct Mapping {
     table: &'static str,
     model: TypeId,
     audited: bool,
+    partial: bool,
     declaration: fn() -> Result<Table>,
 }
 
@@ -40,6 +45,9 @@ pub struct ExistingComparison {
     pub differences: Vec<String>,
     /// Physical details outside the checked read contract.
     pub warnings: Vec<String>,
+    /// Extra physical columns excluded by an explicit partial read declaration,
+    /// grouped by physical table. An omitted primary key is always a mismatch.
+    pub omitted_columns: BTreeMap<String, Vec<String>>,
 }
 
 impl ExistingComparison {
@@ -63,8 +71,22 @@ impl Project {
 impl Existing<'_> {
     /// Include one external storage type. The project's own tables and
     /// required-audit models cannot be accessed through another declaration.
-    pub fn model<M: Model>(mut self) -> Self {
+    pub fn model<M: Model>(self) -> Self {
+        self.include::<M>(false)
+    }
+
+    /// Read a subset of one external table. Declare the entire primary key
+    /// and all columns the application needs, including any scope and
+    /// references it uses. Additional non-key columns are reported but
+    /// never selected. Other [Self::model] declarations remain strict.
+    /// This grants neither writes nor a migration baseline.
+    pub fn partial<M: Model>(self) -> Self {
+        self.include::<M>(true)
+    }
+
+    fn include<M: Model>(mut self, partial: bool) -> Self {
         self.models.push(Mapping {
+            partial,
             label: M::NAME,
             table: M::TABLE,
             model: TypeId::of::<M>(),
@@ -74,7 +96,7 @@ impl Existing<'_> {
         self
     }
 
-    fn declarations(&self) -> Result<(Schema, ModelAccess)> {
+    fn declarations(&self) -> Result<(Schema, ModelAccess, BTreeSet<&'static str>)> {
         if self.models.is_empty() {
             return Err(Error::Invalid("select at least one existing model"));
         }
@@ -82,6 +104,7 @@ impl Existing<'_> {
         let objects = managed.catalog()?;
         let mut schema = Schema::default();
         let mut storage = ModelAccess::default();
+        let mut partial = BTreeSet::new();
         for item in &self.models {
             if item.audited
                 || draft::reserved(item.table)
@@ -101,24 +124,27 @@ impl Existing<'_> {
             {
                 return Err(Error::Invalid("ambiguous existing model"));
             }
+            if item.partial {
+                partial.insert(item.table);
+            }
         }
         // Reuse the regular validation of references, scopes, column and
         // index identities. The result stays in memory and is never applied.
         schema.catalog()?;
-        Ok((schema, storage))
+        Ok((schema, storage, partial))
     }
 
     async fn snapshot<T>(
         &self,
         work: impl AsyncFnOnce(&mut Transaction, ExistingComparison) -> Result<T>,
     ) -> Result<T> {
-        let (expected, access) = self.declarations()?;
+        let (expected, access, partial) = self.declarations()?;
         let pool = self.project.catalog_pool().await?;
         let access = Arc::new(access);
         let mut tx = Transaction::begin(&pool, access.clone(), TxMode::Snapshot, None).await?;
         let result = async {
             let actual = read_on(tx.connection_mut()).await?;
-            let report = compare::models(pool.dialect(), &expected, &actual)?;
+            let report = compare::models(pool.dialect(), &expected, &actual, &partial)?;
             work(&mut tx, report).await
         }
         .await;

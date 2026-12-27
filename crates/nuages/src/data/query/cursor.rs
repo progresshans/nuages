@@ -211,7 +211,9 @@ impl Transaction {
         let fields = order(&query)?;
         let conn = self.connection_mut();
         let dialect = conn.dialect();
-        let mut sql = query.select(dialect, "SELECT q0.*")?;
+        // A read-only mapping can intentionally omit large or unsupported
+        // columns from an external table. Use the normal model selection.
+        let mut sql = query.row_selection(dialect, M::FIELDS.iter(), &[], None)?;
         let mac = position(&query, &fields, &mut sql, dialect, key, after, size)?;
         Ok((sql, mac, fields))
     }

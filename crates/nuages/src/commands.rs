@@ -13,14 +13,15 @@ const HELP: &str = "\
 Run with cargo run -- <command> in the project root.
 
   check [--deploy] [--database] [--format human|json]
-      Validate declarations offline. --database verifies installed migrations.
+      Validate declarations offline. --database verifies installed migrations and declared indexes.
   describe | schema init <model>
-  inspectdb [table ...]  Draft Rust models from existing database metadata.
+  inspectdb [--json] [table ...]  Draft models or report table and column compatibility.
       Select physical table names or inspect all user tables. Review warnings on stderr.
   app [<command> [arguments]]     List or run application commands.
   collectstatic <new-directory>
       Collect registered assets for /static/ into a new project subdirectory.
   migrations check       Compare declarations with migration files without opening a database
+  migrations constraints [--verify]   Report model guarantees as JSON and optionally check the database
   migrations baseline [--write]
       Verify existing tables against migration 1. Register only with --write
       Server databases need a trusted NUAGES_BASELINE_REFERENCE_URL
@@ -418,9 +419,27 @@ pub(crate) fn run(app: App) -> Result<()> {
             );
         }
         ["schema", "init", model] => println!("{}", app.project(".")?.schema(model)?),
+        ["migrations", "constraints"] | ["migrations", "constraints", "--verify"] => {
+            let project = with_database(app)?.project(".")?;
+            let verify = args.len() == 3;
+            return execute(async {
+                let plan = if verify {
+                    project.verified_constraints().await?
+                } else {
+                    project.constraint_plan()?
+                };
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+                Ok(())
+            });
+        }
         ["inspectdb", tables @ ..] => {
             let project = with_database(app)?.project(".")?;
             return execute(async {
+                if let ["--json", selected @ ..] = tables {
+                    let report = project.inspect_db_report(selected).await?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    return Ok(());
+                }
                 let draft = project.inspect_db(tables).await?;
                 for warning in draft.warnings {
                     eprintln!("Warning: {warning}");

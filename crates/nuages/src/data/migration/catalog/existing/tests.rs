@@ -5,6 +5,8 @@ use crate::{
 };
 use std::path::Path;
 
+mod partial;
+
 // The public source shape produced by inspect_db for the shared fixture.
 #[derive(Model)]
 #[model(
@@ -102,6 +104,7 @@ pub(in crate::data::migration::catalog) async fn exercise(
     ] {
         db::query(sql).execute(pool).await?;
     }
+    partial::exercise(pool, project).await?;
     let existing = project
         .existing()
         .model::<LegacyPublisher>()
@@ -175,6 +178,15 @@ pub(in crate::data::migration::catalog) async fn exercise(
     );
     forbidden(project.existing().model::<Protected>().compare().await);
     forbidden(project.existing().model::<Reserved>().compare().await);
+    forbidden(
+        managed
+            .existing()
+            .partial::<LegacyPublisher>()
+            .compare()
+            .await,
+    );
+    forbidden(project.existing().partial::<Protected>().compare().await);
+    forbidden(project.existing().partial::<Reserved>().compare().await);
     assert!(
         project
             .existing()

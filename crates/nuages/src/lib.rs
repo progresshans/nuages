@@ -67,8 +67,8 @@ pub use app::{App, Application, Check, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;
 pub use resource::{
-    Action, Admin, FieldAccess, FieldOptions, ListView, Objects, Permission, Policy, Resource,
-    ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
+    Action, Admin, FieldAccess, FieldMask, FieldOptions, ListView, Objects, Permission, Policy,
+    Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema, WriteView,
 };
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
@@ -91,8 +91,8 @@ pub mod prelude {
     pub use crate::data::{Lookup, ModelField};
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
-        Decimal, FieldAccess, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime, LockMode,
-        Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource,
+        Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,
+        LockMode, Middleware, PageLinks, Permission, Policy, QueryParam, RequestInfo, Resource,
         ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess, User,
         UtcDateTime,
     };

@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     Error, Result,
     auth::{self, Accounts},
-    data::{Field, Kind, Revision},
+    data::{Field, Kind, Revision, TextRule},
     route::{Contract, PathKind, QueryKind, QueryParam},
     web::{BodyKind, Endpoint, Format},
 };
@@ -24,6 +24,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Fields {
     pub model: &'static [Field],
+    pub text_rule: fn(&str) -> Option<TextRule>,
     pub projection: Option<&'static [&'static str]>,
     pub rules: Arc<crate::resource::Rules>,
     pub nested: Arc<BTreeMap<&'static str, Fields>>,
@@ -42,6 +43,7 @@ impl Fields {
     pub fn new(model: &'static [Field]) -> Self {
         Self {
             model,
+            text_rule: |_| None,
             projection: None,
             rules: Arc::default(),
             nested: Arc::default(),
@@ -369,25 +371,57 @@ const WHITE_SPACE: &str =
     r"\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000";
 pub(crate) const NON_BLANK: &str = r"[^\s\u0085]|\uFEFF";
 
-pub(crate) fn normalized_text(schema: &mut Value, trim: bool) {
-    if !trim {
-        return;
+// Keep raw constraints on the wire value. An arbitrary application
+// transformation is server-side only, while trimming has a known contract.
+pub(crate) fn normalized_text(schema: &mut Value, trim: bool, rule: Option<TextRule>) {
+    let trim = trim || rule.is_some_and(|r| r.trim);
+    let custom = rule.is_some_and(|r| r.normalize.is_some());
+    let raw_limit = rule.and_then(|r| r.raw_max_len);
+    if rule.is_some_and(|r| r.validate.is_some()) {
+        schema["x-custom-validation"] = true.into();
     }
-    schema["x-trim"] = true.into();
-    let mut canonical = Map::new();
-    for key in ["maxLength", "pattern", "enum"] {
-        if let Some(value) = schema.as_object_mut().and_then(|raw| raw.remove(key)) {
-            canonical.insert(key.into(), value);
+    if trim {
+        schema["x-trim"] = true.into();
+    }
+    if trim || custom {
+        let mut canonical = Map::new();
+        for key in ["minLength", "maxLength", "pattern", "enum"] {
+            if key == "minLength" && !custom {
+                continue;
+            }
+            if let Some(value) = schema.as_object_mut().and_then(|raw| raw.remove(key)) {
+                canonical.insert(key.into(), value);
+            }
+        }
+        if custom {
+            schema["x-custom-normalization"] = true.into();
+            if !canonical.is_empty() {
+                schema["x-normalized-schema"] = canonical.into();
+            }
+        } else {
+            // Trimming cannot increase length. Keeping the implied bound in
+            // the branch also distinguishes a raw-only limit from legacy
+            // clients' post-trim maxLength.
+            if canonical.is_empty()
+                && let Some(limit) = raw_limit
+            {
+                canonical.insert("maxLength".into(), limit.into());
+            }
+            if !canonical.is_empty() {
+                schema["if"] = json!({"pattern":format!("^[{WHITE_SPACE}]|[{WHITE_SPACE}]$")});
+                schema["else"] = canonical.into();
+            }
+            if schema["minLength"] == 1 {
+                schema["pattern"] = NON_BLANK.into();
+            }
         }
     }
-    if !canonical.is_empty() {
-        schema["if"] = json!({"pattern":format!("^[{WHITE_SPACE}]|[{WHITE_SPACE}]$")});
-        schema["else"] = canonical.into();
-    }
-    // Both the padded and canonical spelling must contain a non-space
-    // character whenever the text binder requires a nonempty result.
-    if schema["minLength"] == 1 {
-        schema["pattern"] = NON_BLANK.into();
+    if let Some(limit) = raw_limit {
+        let raw = limit as u64;
+        schema["maxLength"] = schema["maxLength"]
+            .as_u64()
+            .map_or(raw, |n| n.min(raw))
+            .into();
     }
 }
 
@@ -495,7 +529,7 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
         }
         if shape != Shape::Read {
             options.control.describe(&mut schema, f.nullable);
-            normalized_text(&mut schema, options.trims());
+            normalized_text(&mut schema, options.trims(), (fields.text_rule)(f.name));
         }
         properties.insert(name.into(), schema);
         // A policy can omit readable keys, even nullable ones. Only fields

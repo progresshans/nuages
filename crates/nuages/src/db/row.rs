@@ -86,7 +86,37 @@ impl Cell for i64 {
                 (_, Index::Name(i)) => r.try_get(i),
             };
         }
-        visit!(row, idx, |r, i| r.try_get::<i64, _>(i))
+        let signed = visit!(row, idx, |r, i| r.try_get::<i64, _>(i));
+        // Externally managed MySQL tables can use unsigned integers.
+        // SQLx requires their own decoder. Only the widths whose entire
+        // range fits in i64 are eligible; BIGINT UNSIGNED stays unsupported.
+        #[cfg(feature = "mysql")]
+        #[allow(irrefutable_let_patterns)]
+        if signed.is_err()
+            && let Row::MySql(r) = row
+        {
+            use sqlx::TypeInfo;
+            let raw = match idx {
+                Index::Column(i) => r.try_get_raw(i)?,
+                Index::Name(i) => r.try_get_raw(i)?,
+            };
+            // A display width of one can make SQLx label TINYINT as
+            // BOOLEAN. try_get::<u32> still checks the unsigned flag.
+            if matches!(
+                raw.type_info().name(),
+                "TINYINT UNSIGNED"
+                    | "SMALLINT UNSIGNED"
+                    | "MEDIUMINT UNSIGNED"
+                    | "INT UNSIGNED"
+                    | "BOOLEAN"
+            ) {
+                return match idx {
+                    Index::Column(i) => r.try_get::<u32, _>(i).map(i64::from),
+                    Index::Name(i) => r.try_get::<u32, _>(i).map(i64::from),
+                };
+            }
+        }
+        signed
     }
 }
 

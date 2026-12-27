@@ -173,6 +173,34 @@ test("padded input checks the post-trim rule and keeps the original spelling on 
   assert.deepEqual(writes, [body]);
 });
 
+test("custom text checks the raw bound and leaves canonical validation to the server", async () => {
+  const doc = agenda();
+  const fields = doc.paths["/api/inquiries/"].post.requestBody.content["application/json"].schema.properties;
+  fields.subject = {
+    type: "string", not: text.not, "x-trim": true, "x-custom-normalization": true,
+    "x-custom-validation": true, maxLength: 6,
+    "x-normalized-schema": { minLength: 1, maxLength: 3, pattern: "^[A-Z]+$" },
+  };
+  const saved = select(doc, "agenda");
+  const writes = [];
+  const invoke = await connect("agenda", doc, (_, init) => {
+    writes.push(JSON.parse(init.body));
+    return Response.json({ received: true });
+  });
+  const body = { subject: " abc ", message: "Question" };
+  await invoke("inquiry", { body });
+  for (const subject of ["   a   ", "a\0b", 1, null]) {
+    await assert.rejects(invoke("inquiry", { body: { ...body, subject } }), InvalidInput);
+  }
+  assert.deepEqual(writes, [body]);
+  fields.subject["x-normalized-schema"].maxLength = 4;
+  assert.notDeepEqual(select(doc, "agenda"), saved);
+  fields.subject["x-normalized-schema"].unknown = "extra";
+  assert.throws(() => select(doc, "agenda"), /subject.*x-normalized-schema.*unknown/);
+  delete fields.subject["x-custom-normalization"];
+  assert.throws(() => select(doc, "agenda"), /subject.*x-normalized-schema/);
+});
+
 test("conditional validation recognizes only the supported trim contract", () => {
   for (const change of [
     field => { field.if.pattern = ".*"; },

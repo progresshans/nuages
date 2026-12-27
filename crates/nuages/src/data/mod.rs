@@ -10,6 +10,7 @@ mod query;
 mod rows;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
+mod text_rule;
 mod transaction;
 mod types;
 
@@ -23,7 +24,9 @@ pub use crate::db::{PlanNode, QueryPlan};
 pub use crate::error::Result;
 use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
-pub use catalog::{Existing, ExistingComparison, ModelDraft};
+pub use catalog::{
+    DraftColumn, DraftIssue, DraftStatus, DraftTable, Existing, ExistingComparison, ModelDraft,
+};
 pub use decimal::{Decimal, Rounding};
 pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
@@ -32,7 +35,8 @@ pub use measurement::{QueryStats, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
     Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
-    ColumnChange, MigrationChange, MigrationPreview, Migrations, Upgrade,
+    ColumnChange, ConstraintPlan, ForeignConstraint, MigrationChange, MigrationPreview, Migrations,
+    ModelConstraints, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
@@ -57,12 +61,37 @@ pub use types::{Change, Key, Ref, Revision};
 #[doc(hidden)]
 pub use serde_json::Value as Json;
 #[doc(hidden)]
+pub use text_rule::TextRule;
+#[doc(hidden)]
 pub use types::{Row, Scalar, Store};
 
 /// Transparent application scalar. Use `#[derive(ModelField)]` on a
 /// single-field tuple struct. Its inner type determines the physical
 /// storage, schema validation and JSON representation. Put optionality on
-/// the model field. Use a form or a CHECK for additional domain constraints.
+/// the model field. For a string wrapper, opt into shared application rules
+/// with `model_field`. By default the wrapper remains transparent.
+///
+/// ```
+/// use nuages::prelude::*;
+/// #[derive(ModelField)]
+/// #[model_field(trim, normalize = str::to_ascii_uppercase, validate = Sku::validate, raw_max_len = 64)]
+/// struct Sku(String);
+/// impl Sku {
+///     fn validate(value: &str) -> std::result::Result<(), &'static str> {
+///         if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric()) {
+///             Ok(())
+///         } else {
+///             Err("invalid_sku")
+///         }
+///     }
+/// }
+/// ```
+///
+/// The optional raw limit counts Unicode scalar values before trimming or
+/// normalization. The column limit and validator apply to the result. Supply
+/// a deterministic, idempotent normalizer. Stored values must already be
+/// canonical, including defaults. Migrate any old values before enabling
+/// a rule that would change them.
 ///
 /// ```compile_fail
 /// use nuages::prelude::*;
@@ -329,6 +358,12 @@ pub trait Model: Entity + Sized {
     /// without these codecs keep their complete-row decoding path.
     #[doc(hidden)]
     const COLUMN_READERS: &'static [ColumnReader] = &[];
+    /// Runtime-only rules. Stored schemas describe physical values and
+    /// never serialize a callback or a Rust type name.
+    #[doc(hidden)]
+    fn text_rule(_name: &str) -> Option<TextRule> {
+        None
+    }
     const AUDIT_REQUIRED: bool;
     /// Opt into a dynamic read selection. Never enables resource mutations.
     const READ_ALL: bool = false;

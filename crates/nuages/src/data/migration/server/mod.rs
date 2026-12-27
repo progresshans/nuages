@@ -163,8 +163,24 @@ impl Plan {
                 .batches
                 .get(i)
                 .ok_or_else(|| mismatch(*id, "missing file"))?;
-            if batch.id != *id || batch.checksum != *checksum || batch.ddl_checksum != *ddl {
-                return Err(mismatch(*id, "file or generated SQL checksum mismatch"));
+            if batch.id != *id {
+                return Err(mismatch(*id, "unexpected migration order"));
+            }
+            if batch.checksum != *checksum {
+                return Err(super::checksum_conflict(
+                    *id,
+                    "file",
+                    checksum,
+                    &batch.checksum,
+                ));
+            }
+            if batch.ddl_checksum != *ddl {
+                return Err(super::checksum_conflict(
+                    *id,
+                    "generated SQL",
+                    ddl,
+                    &batch.ddl_checksum,
+                ));
             }
             let count = usize::try_from(*steps).map_err(|_| mismatch(*id, "invalid step count"))?;
             match status.as_str() {
