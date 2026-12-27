@@ -33,6 +33,10 @@ fn application() -> Result<nuages::App> {
 
 fn main() -> Result<()> {
     let mut app = application()?;
+    #[cfg(feature = "signup-profile")]
+    {
+        app = app.accounts(agenda::accounts_with_profile());
+    }
     if let Some(value) = std::env::var_os("AGENDA_CURSOR_KEY") {
         let mut bytes = [0; 32];
         hex::decode_to_slice(value.as_encoded_bytes(), &mut bytes)

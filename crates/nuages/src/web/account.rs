@@ -41,6 +41,16 @@ impl Form {
         }
     }
 
+    fn profile(self, config: &Accounts) -> Option<&crate::Form> {
+        match self {
+            Self::Signup if !config.email_login() => config.profile_form(),
+            Self::EmailConfirm if config.email_login() && config.signup_enabled() => {
+                config.profile_form()
+            }
+            _ => None,
+        }
+    }
+
     fn enabled(self, config: &Accounts) -> bool {
         match self {
             Self::Login => true,
@@ -56,13 +66,7 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
     if accounts.social_providers().next().is_some() {
         super::social::register_methods(routes, html);
         for kind in accounts.social_providers() {
-            super::social::register(
-                routes,
-                html,
-                kind,
-                accounts.allows_social_signup() && accounts.email_login(),
-                accounts.social_form(),
-            );
+            super::social::register(routes, html, kind, accounts);
         }
     }
     routes.push(Endpoint::new(
@@ -128,7 +132,7 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
                 None,
                 move |ctx| page(ctx, form),
             ));
-            routes.push(Endpoint::new(
+            let mut endpoint = Endpoint::new(
                 format!("page_{name}_post"),
                 Method::POST,
                 path,
@@ -136,7 +140,11 @@ pub(crate) fn register_accounts(routes: &mut Vec<Endpoint>, accounts: &Accounts,
                 BodyKind::Form,
                 None,
                 move |ctx| submit(ctx, form),
-            ));
+            );
+            if let Some(profile) = form.profile(accounts) {
+                endpoint.repeated.include("", profile);
+            }
+            routes.push(endpoint);
         }
     }
 }
@@ -207,9 +215,9 @@ fn email_requested(ctx: &Context) -> Result<Response> {
 
 async fn submit(ctx: Context, form: Form) -> Result<Response> {
     match apply(&ctx, form).await {
-        Err(err @ (Error::Validation(_) | Error::Duplicate)) if ctx.form => {
-            render_form(&ctx, form, Some(&err)).await
-        }
+        Err(
+            err @ (Error::Validation(_) | Error::Duplicate | Error::Conflict("duplicate_profile")),
+        ) if ctx.form => render_form(&ctx, form, Some(&err)).await,
         Err(err) if ctx.form => Ok(response::problem(
             &err,
             ctx.request_id(),
@@ -238,6 +246,55 @@ impl Context {
     }
 }
 
+// Keep the profile payload unbound. Only the signup service knows when
+// a proof creates an account and can validate it with the correct actor.
+// The remaining namespace is available to the social admission form.
+pub(super) fn signup_parts(
+    fields: &input::Fields,
+    credentials: &[&str],
+    profile: Option<&crate::Form>,
+) -> (input::Fields, input::Fields) {
+    fields
+        .iter()
+        .filter(|(key, _)| !credentials.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .partition(|(key, _)| profile.is_some_and(|form| form.accepts(key)))
+}
+
+// Do not send the complete request map to a template or widget override.
+// Only explicitly readable form controls can be redisplayed on a retry.
+pub(super) fn signup_fields<'a>(
+    forms: impl IntoIterator<Item = &'a crate::Form>,
+    submitted: Option<&input::Fields>,
+    values: &mut Value,
+) -> Value {
+    let mut fields = vec![];
+    for form in forms {
+        fields.extend(form.widgets(None));
+        if let Some(submitted) = submitted {
+            for item in &form.fields {
+                if item.field.readable
+                    && let Some(value) = submitted.get(item.field.name)
+                {
+                    values[item.field.name] = value.clone();
+                }
+            }
+        }
+    }
+    Value::Array(fields)
+}
+
+pub(super) fn form_errors(ctx: &Context, error: Option<&Error>) -> Value {
+    match error {
+        Some(Error::Duplicate) => response::fields(&Error::field("username", "duplicate"), ctx.ko),
+        Some(Error::Conflict("duplicate_profile")) => {
+            response::fields(&Error::field("", "duplicate_profile"), ctx.ko)
+        }
+        Some(err) => response::fields(err, ctx.ko),
+        None => json!([]),
+    }
+}
+
 async fn apply(ctx: &Context, form: Form) -> Result<Response> {
     input::only(&ctx.query, &[])?;
     let service = ctx.auth()?;
@@ -263,7 +320,10 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
             }
             // A mixed submission with administrative fields must fail as a
             // whole, before doing any password work or creating the account.
-            input::only(fields, &names).map_err(|_| Error::Forbidden)?;
+            let (profile, unknown) = signup_parts(fields, &names, form.profile(service.config()));
+            if !unknown.is_empty() {
+                return Err(Error::Forbidden);
+            }
             let username = required("username")?;
             let password = required("password")?;
             let confirmation = if confirm {
@@ -283,7 +343,9 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
                     .await?;
                 return email_requested(ctx);
             }
-            let user = service.signup(username, password, confirmation).await?;
+            let user = service
+                .signup_for(username, password, confirmation, ctx, &profile)
+                .await?;
             if ctx.form {
                 login_page(ctx)
             } else {
@@ -343,12 +405,21 @@ async fn apply(ctx: &Context, form: Form) -> Result<Response> {
         }
         Form::Confirm | Form::EmailConfirm => {
             let changed = if form == Form::EmailConfirm {
-                input::only(fields, &["token", "password"])?;
+                let (profile, unknown) = signup_parts(
+                    fields,
+                    &["token", "password"],
+                    form.profile(service.config()),
+                );
+                if !unknown.is_empty() {
+                    return Err(Error::Invalid("unknown field"));
+                }
                 service
-                    .confirm_email_for(
+                    .confirm_email_profile_for(
                         required("token")?,
                         current_password()?,
                         Some((ctx.session()?, &ctx.state.origin)),
+                        ctx,
+                        &profile,
                     )
                     .await?
             } else {
@@ -405,6 +476,7 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
     }
     // Do not pass the submitted map to any template, including overrides.
     view["values"] = json!({"username": ctx.data.get("username").and_then(Value::as_str)});
+    let mut profile = form.profile(config);
     if matches!(form, Form::Confirm | Form::EmailConfirm) {
         // Only a live, already issued secret can occupy the dedicated hidden
         // field. Invalid and expired links are never reflected on error pages.
@@ -416,9 +488,14 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
         let token = source.get("token").and_then(Value::as_str).unwrap_or("");
         let valid = if form == Form::EmailConfirm {
             service
-                .email_token_passwordless(token, ctx.session()?, &ctx.state.origin)
+                .email_token_kind(token, ctx.session()?, &ctx.state.origin)
                 .await
-                .map(|bound| view["passwordless"] = bound.into())
+                .map(|(bound, signup)| {
+                    view["passwordless"] = bound.into();
+                    if !signup {
+                        profile = None;
+                    }
+                })
         } else {
             service.check_reset_token(token).await
         };
@@ -427,10 +504,10 @@ async fn render_form(ctx: &Context, form: Form, error: Option<&Error>) -> Result
         }
         view["token"] = token.into();
     }
-    view["errors"] = match error {
-        Some(Error::Duplicate) => response::fields(&Error::field("username", "duplicate"), ctx.ko),
-        Some(err) => response::fields(err, ctx.ko),
-        None => json!([]),
-    };
+    if let Some(profile) = profile {
+        let fields = signup_fields([profile], error.map(|_| &ctx.data), &mut view["values"]);
+        view["signup_inputs"] = fields;
+    }
+    view["errors"] = form_errors(ctx, error);
     ctx.render("form.html", view, error.map_or(200, Error::status))
 }

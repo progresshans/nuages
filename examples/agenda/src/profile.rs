@@ -2,6 +2,8 @@
 //! response do not acquire any of these fields.
 use nuages::prelude::*;
 
+const PROFILES: &str = "agenda.profiles";
+
 #[derive(Model)]
 #[model(name = "agenda.Profile", table = "agenda_profile")]
 #[schema(fields(id, badge_name, introduction, version))]
@@ -33,9 +35,24 @@ impl Policy for Profile {
     }
 }
 
+pub(super) fn accounts() -> Accounts {
+    Accounts::username().signup().password_confirmation()
+}
+
+/// Opt in to collecting a badge at username signup. Agenda's default and
+/// existing accounts keep the same owner-only profile editor.
+pub fn accounts_with_profile() -> Accounts {
+    accounts().signup_profile::<Profile>(
+        PROFILES,
+        Form::new()
+            .field(Input::for_create(Profile::BADGE_NAME).trim().non_blank())
+            .field(Input::for_create(Profile::INTRODUCTION)),
+    )
+}
+
 pub(super) fn register(app: App) -> App {
     let profiles = Resource::<Profile>::new()
-        .name("agenda.profiles")
+        .name(PROFILES)
         .api("/api/profiles/");
     #[cfg(feature = "html")]
     let (app, profiles) = (

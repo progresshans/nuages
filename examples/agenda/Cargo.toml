@@ -12,6 +12,7 @@ sqlite = ["nuages/sqlite"]
 postgres = ["nuages/postgres"]
 mysql = ["nuages/mysql"]
 html = ["nuages/html"]
+signup-profile = []
 delivery = ["nuages/files"]
 smtp = ["delivery", "nuages/smtp"]
 
