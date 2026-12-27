@@ -258,7 +258,7 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
     })
 }
 
-fn execute(task: impl Future<Output = Result<()>>) -> Result<()> {
+fn execute<T>(task: impl Future<Output = Result<T>>) -> Result<T> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(Error::Schema(
             "App::run owns the runtime. Use Project::start in an async caller.".into(),

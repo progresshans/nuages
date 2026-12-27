@@ -150,8 +150,18 @@ impl Project {
     /// check that the model's declared indexes are present. This never calls
     /// migration programs, applies DDL or starts the application.
     pub async fn verified_constraints(&self) -> Result<ConstraintPlan> {
-        let mut plan = self.constraint_plan()?;
+        let plan = self.constraint_plan()?;
         let pool = self.catalog_pool().await?;
+        self.verify_constraints_on(plan, pool).await
+    }
+
+    // The check CLI distinguishes opening the catalog from inspecting an
+    // installed schema. Both paths use the same verifier and close its pool.
+    pub(crate) async fn verify_constraints_on(
+        &self,
+        mut plan: ConstraintPlan,
+        pool: Pool,
+    ) -> Result<ConstraintPlan> {
         let result = plan.verify(&pool, self.migrations()).await;
         pool.close().await;
         result?;
