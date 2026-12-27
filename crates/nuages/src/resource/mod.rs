@@ -2,6 +2,7 @@
 //! The model and the app do not depend on a particular HTTP or SQL backend.
 pub(crate) mod access;
 mod actions;
+mod admin_fields;
 mod admin_page;
 pub(crate) mod bind;
 mod command;
@@ -229,6 +230,7 @@ pub struct Admin<M> {
     columns: Vec<&'static Field>,
     computed: Vec<computed::ComputedText>,
     list_edit: Vec<&'static Field>,
+    form_sections: Vec<admin_fields::Section>,
     inline_plans: Vec<inline::Plan>,
     listing: listing::Settings<M>,
     pickers: Vec<picker::Picker>,
@@ -236,6 +238,7 @@ pub struct Admin<M> {
     bulk: Vec<actions::Batch>,
     last_action: Option<Action>,
     labels: std::collections::BTreeMap<&'static str, &'static str>,
+    named_labels: Vec<(Action, &'static str)>,
     _model: PhantomData<fn() -> M>,
 }
 
@@ -253,6 +256,7 @@ impl<M> Admin<M> {
             columns: vec![],
             computed: vec![],
             list_edit: vec![],
+            form_sections: vec![],
             inline_plans: vec![],
             listing: listing::Settings::default(),
             pickers: vec![],
@@ -260,6 +264,7 @@ impl<M> Admin<M> {
             bulk: vec![],
             last_action: None,
             labels: Default::default(),
+            named_labels: vec![],
             _model: PhantomData,
         }
     }
@@ -303,13 +308,20 @@ impl<M> Admin<M> {
         self.last_action = Some(a);
         self
     }
-    /// Human-readable label for the registered transition in this admin.
-    /// Without an override a generic resource displays the action slug.
+    /// Legacy shorthand for the most recently registered single or bulk
+    /// transition. Prefer [Self::action_label_for] for independent declarations.
     pub fn action_label(mut self, label: &'static str) -> Self {
         self.labels.insert(
             self.last_action.map(Action::name).unwrap_or_default(),
             label,
         );
+        self
+    }
+    /// Label a single and/or batch transition by identity, independent of
+    /// registration order. This takes precedence over [Self::action_label].
+    /// It does not register or grant the action.
+    pub fn action_label_for(mut self, action: Action, label: &'static str) -> Self {
+        self.named_labels.push((action, label));
         self
     }
     pub fn bulk_action(mut self, a: Action) -> Self {
@@ -599,6 +611,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(fail("read-only admin cannot declare actions"));
             }
             self.validate_list_edit(admin)?;
+            self.validate_form_sections(admin)?;
             if !admin.bulk.is_empty() && Self::revision().is_none() {
                 return Err(fail("bulk changes require a revision"));
             }

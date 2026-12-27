@@ -52,7 +52,20 @@
   <form method="post" action="{{ action|local_url }}" class="fields">
     {{ ui.csrf_input(version) }}
     {% if kind in ['confirm', 'email_confirm'] and token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
-    {% include "fields.html" %}
+    {% if admin and fieldsets %}
+      {% for group in fieldsets %}
+        {% if group.legend %}
+        <fieldset class="form-section">
+          <legend>{{ group.legend }}</legend>
+        {% endif %}
+        {% with fields = fields[group.start:group.end] %}
+          {% include "fields.html" %}
+        {% endwith %}
+        {% if group.legend %}</fieldset>{% endif %}
+      {% endfor %}
+    {% else %}
+      {% include "fields.html" %}
+    {% endif %}
     {% if inlines %}{% include "admin_inlines.html" %}{% endif %}
     {% if kind == 'login' and urls.recover %}
     <div class="login-help">

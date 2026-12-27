@@ -249,7 +249,32 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
         .get("/admin/purchases/add/")
         .await?
         .expect_status(200);
-    assert!(form.text()?.contains("name=\"product_id\""));
+    let html = form.text()?;
+    let goods = html.find("<legend>품목과 수량</legend>").unwrap();
+    let product = html.find("name=\"product_id\"").unwrap();
+    let quantity = html.find("name=\"quantity\"").unwrap();
+    let partner = html.find("<legend>거래처</legend>").unwrap();
+    let supplier = html.find("name=\"supplier\"").unwrap();
+    assert!(goods < product && product < quantity && quantity < partner && partner < supplier);
+    let invalid = client
+        .post_form(
+            "/admin/purchases/add/",
+            &[
+                ("product_id", "1"),
+                ("supplier", "Paper Mill"),
+                ("quantity", "0"),
+            ],
+        )
+        .await?
+        .expect_status(422);
+    let html = invalid.text()?;
+    assert!(html.contains("href=\"#field-quantity\""));
+    assert!(html.contains("value=\"Paper Mill\""));
+    // The nested product exposes a card on read. Its scalar write-only
+    // key must not be repopulated, even though the supplier can be shown.
+    let (_, control) = html.split_once(r#"name="product_id""#).unwrap();
+    let (attrs, _) = control.split_once('>').unwrap();
+    assert!(!attrs.contains(r#"value="1""#));
     let submitted = client
         .post_json(
             "/api/purchases/",
@@ -261,6 +286,13 @@ async fn purchase(app: &Application, client: &mut Client) -> Result<()> {
     assert_eq!(submitted["product"], card);
     assert_eq!(submitted["requester"]["username"], "buyer");
     assert_eq!(submitted["status"], "pending");
+    let edit = client
+        .get("/admin/purchases/1/change/")
+        .await?
+        .expect_status(200);
+    let html = edit.text()?;
+    assert!(html.contains("<legend>품목과 수량</legend>") && html.contains("name=\"quantity\""));
+    assert!(!html.contains("name=\"product_id\""));
     // Warm the same staff URL before and after the approval action.
     let staff = client.get("/staff/").await?.expect_status(200);
     assert!(staff.text()?.contains("승인 대기 <strong>1</strong>"));

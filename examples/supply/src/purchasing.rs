@@ -78,11 +78,13 @@ pub(super) fn orders() -> Resource<Purchase> {
                 .column(Purchase::REQUESTER)
                 .column(Purchase::STATUS)
                 .filter(Purchase::STATUS)
+                .fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
+                .fieldset("거래처", Purchase::SUPPLIER)
                 .action(APPROVE)
                 .bulk_action(APPROVE)
-                .action_label("승인")
                 .action(REJECT)
-                .action_label("반려")
+                .action_label_for(APPROVE, "승인")
+                .action_label_for(REJECT, "반려")
                 .history_with_names(),
         )
 }

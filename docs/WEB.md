@@ -525,7 +525,7 @@ HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청�
 
 일반 HTML 목록과 상세 화면은 현재 사용자에게 공개한 값 중 비어 있지 않은 첫 문자열 필드를 제목으로 사용한다. 본문에서는 그 필드만 한 번 생략한다. 문자열 필드가 없으면 `#`와 객체 키를 제목으로 사용하며, 같은 값을 가진 외래키도 이름과 함께 표시한다. [표시 항목 만들기](../crates/nuages/src/resource/http.rs)
 
-기본 관리 화면에서 개별 작업과 일괄 작업에 `Admin::action_label`을 지정하면 두 버튼에 같은 업무 이름을 표시한다. 이름을 생략하면 등록한 작업의 URL 조각을 사용한다. [메모 앱 예제](../crates/nuages/tests/custom_app.rs)는 `resolve` 경로에 `Resolve note`를 표시하고 선택한 항목마다 성공(`completed`)과 버전 충돌을 구분한다. 언어를 바꾸면 현재 목록의 검색어·페이지와 해당 모델에서 허용한 필터를 보존한다.
+기본 관리 화면에서 `Admin::action_label_for(작업, 표시명)`을 지정하면 단건과 일괄 버튼에 같은 업무 이름을 표시한다. 이름을 생략하면 일반 관리자는 등록한 작업의 URL 조각을 사용한다. [메모 앱 예제](../crates/nuages/tests/custom_app.rs)는 `resolve` 경로에 `Resolve note`를 표시하고 선택한 항목마다 성공(`completed`)과 버전 충돌을 구분한다. 언어를 바꾸면 현재 목록의 검색어·페이지와 해당 모델에서 허용한 필터를 보존한다.
 
 [게시글 표시 방식](../crates/nuages/src/resource/presentation.rs)은 `.article_layout()`을 선택한 리소스에만 적용된다. Board의 `publish` 동작은 기존 게시 승인 문구와 `published` 결과를 유지한다. 일반 모델에서 필드 이름이 비슷하다는 이유로 게시 작업을 등록하지 않는다. 템플릿에 제공하는 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`과 같은 이름의 데이터 열은 일반 필드 값으로 표시할 수 있지만 그 값 자체를 폼 제출 주소로 해석하지 않는다.
 
@@ -560,12 +560,33 @@ let app = App::new("Library")
 
 #### 여러 작업과 실패 단위
 
-`Resource::action`을 반복해 서로 다른 동작 이름과 URL을 등록한다. API가 있으면 각 `POST {id}/{slug}/`가 별도 문서와 같은 버전 검사를 갖는다. 관리자에서 허용할 단건은 `Admin::action`, 선택 처리는 아래 둘 중 하나로 등록한다. `action_label`은 바로 앞에서 지정한 동작의 단건과 선택 버튼에 함께 쓰인다. `notify`도 동작마다 선택한다.
+`Resource::action`을 반복해 서로 다른 동작 이름과 URL을 등록한다. API가 있으면 각 `POST {id}/{slug}/`가 별도 문서와 같은 버전 검사를 갖는다. 관리자에서 허용할 단건은 `Admin::action`, 선택 처리는 아래 둘 중 하나로 등록한다. `notify`도 동작마다 선택한다.
+
+`action_label_for(APPROVE, "승인")`은 선언 순서와 관계없이 `APPROVE`의 단건·선택 버튼과 처리 결과에 적용된다. 표시명만 지정해도 작업이 등록되거나 허용되지는 않는다. 관리자에 등록하지 않은 작업, 빈 표시명, 같은 작업에 서로 다른 명시적 표시명을 주면 등록에 실패한다. 기존 `action_label("승인")`은 직전에 등록한 작업을 따르며, 같은 작업에 `action_label_for`가 있으면 명시적 표시명이 우선한다.
 
 - `bulk_action`은 각 항목을 독립적으로 커밋한다. 다른 항목이 거절되거나 오래돼도 성공한 행과 그 감사·알림은 남는다.
 - `atomic_bulk_action`은 같은 요청의 항목을 키 순서로 잠그고 한 번에 커밋한다. 실패한 행은 해당 코드, 함께 취소된 행은 `rolled_back`을 표시한다. 커밋 결과가 불명확하면 성공이나 취소로 단정하지 않는다.
 
 두 방식 모두 `POST {slug}-selected/`에 같은 이름의 `selected=id:version`을 반복한다. 중복 키는 쓰기 전에 거절한다. 버튼은 현재 행에서 허용하는 작업만 표시하며 제출 시점의 회원 자격, 개체와 권한을 다시 읽는다. 숨긴 행의 거절과 없는 행의 오류는 구분하지 않는다. [두 모드의 변경·감사·알림 검사](../crates/nuages/tests/storage/admin/actions.rs)
+
+#### 등록·수정 폼의 순서와 묶음
+
+[Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 상품과 수량을 나란한 순서로 두고 공급처를 따로 묶는다.
+
+```rust
+Admin::at("/admin/purchases/")
+    .fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
+    .fieldset("거래처", Purchase::SUPPLIER)
+    .action(APPROVE)
+    .bulk_action(APPROVE)
+    .action(REJECT)
+    .action_label_for(APPROVE, "승인")
+    .action_label_for(REJECT, "반려")
+```
+
+- 제목 없이 순서만 지정할 때는 `.field_order((Purchase::QUANTITY, Purchase::SUPPLIER))`를 쓴다. 두 메서드는 열 하나 또는 같은 모델의 열 튜플을 받는다. 선언한 순서대로 표시하고, 지정하지 않은 입력과 폼 추가 항목은 기존 순서로 뒤에 둔다. 같은 열을 두 번 지정하거나, 읽기 전용 관리자·편집할 수 없는 열·빈 제목을 설정하면 등록에 실패한다.
+- 등록·수정 구분과 현재 사용자·행의 정책을 통과한 입력만 배치한다. 등록할 때 `Purchase::PRODUCT`는 `product_id`로 제출하고 수정할 때는 수량만 첫 묶음에 남는다. 모든 입력을 감춘 묶음은 제목도 숨긴다. 목록 열, 읽기 전용 표시, 인라인 자식, 공개 페이지와 JSON 스키마는 이 설정으로 바뀌지 않는다.
+- 기본 폼은 `fieldset`과 `legend`로 제목을 연결한다. 오류 요약은 해당 입력으로 이동하고 입력은 `aria-describedby`로 오류 내용을 연결한다. 재표시할 때 쓰기 전용 값은 비운다. [정책·별칭·오류·감사 검사](../crates/nuages/tests/storage/admin/fields.rs) · [실제 승인·반려와 발주 폼](../examples/supply/tests/restock.rs)
 
 #### 조회 전용 관리자
 

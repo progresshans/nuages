@@ -10,12 +10,13 @@ fn queue() -> Resource<Request> {
         .notify(REOPEN)
         .admin(
             Admin::at("/office/")
+                .action_label_for(REOPEN, "Review again")
                 .action(ACCEPT)
                 .atomic_bulk_action(ACCEPT)
-                .action_label("Admit")
+                .action_label("Old wording")
                 .action(REOPEN)
                 .bulk_action(REOPEN)
-                .action_label("Review again"),
+                .action_label_for(ACCEPT, "Admit"),
         )
 }
 
@@ -26,6 +27,22 @@ fn actions_need_distinct_routes_and_unambiguous_batch_modes() -> Result<()> {
         queue().action(Action::named("third"), "accept", |_| Ok(vec![])),
         queue().action(REOPEN, "second", |_| Ok(vec![])),
         queue().notify(Action::named("other")),
+        queue().admin(
+            Admin::at("/staff/")
+                .action(ACCEPT)
+                .action_label_for(REOPEN, "Unknown"),
+        ),
+        queue().admin(
+            Admin::at("/staff/")
+                .action(ACCEPT)
+                .action_label_for(ACCEPT, " "),
+        ),
+        queue().admin(
+            Admin::at("/staff/")
+                .action(ACCEPT)
+                .action_label_for(ACCEPT, "One")
+                .action_label_for(ACCEPT, "Two"),
+        ),
         queue().admin(
             Admin::at("/staff/")
                 .bulk_action(REOPEN)
@@ -63,6 +80,7 @@ async fn selection_failure_rolls_back_data_history_and_notifications_only_for_at
         .text()?
         .replace("&#x2f;", "/");
     assert!(html.contains("Admit") && html.contains("/office/1/accept/"));
+    assert!(!html.contains("Old wording"));
     assert!(!html.contains("Review again") && !html.contains("/reopen-selected/"));
     let stale = [("selected", "2:2"), ("selected", "1:1")];
     let url = "/office/accept-selected/";

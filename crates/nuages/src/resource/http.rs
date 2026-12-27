@@ -973,7 +973,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         .into();
         layout["action"] = ctx.path.clone().into();
-        layout["fields"] = self.form_fields(actor, row.as_ref()).into();
+        let mut fields = self.form_fields(actor, row.as_ref());
+        if admin {
+            self.arrange_admin_fields(&mut fields, &mut layout);
+        }
+        layout["fields"] = fields.into();
         if !ctx.read_only {
             layout["values"] = Value::Object(ctx.data.clone());
         }
