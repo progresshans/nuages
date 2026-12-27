@@ -317,6 +317,76 @@ fn subcommand_help_does_not_require_a_project_or_cargo() {
     }
 }
 
+#[test]
+fn offline_help_selects_the_requested_operation_and_never_dispatches_user_data() {
+    let tmp = tempdir().unwrap();
+    let offline = |args: &[&str]| {
+        let result = cli(tmp.path())
+            .env("PATH", tmp.path())
+            .env("DATABASE_URL", "not-a-valid-connection")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}");
+        assert!(result.stderr.is_empty());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            !text.contains("nuages collectstatic"),
+            "unexpected overview for {args:?}"
+        );
+        text
+    };
+
+    let make = offline(&["migrations", "make", "--help"]);
+    assert_eq!(make, offline(&["help", "migrations", "make"]));
+    for flag in ["--dry-run", "--fill", "--rename", "--data"] {
+        assert!(make.contains(flag));
+    }
+    assert_eq!(
+        make,
+        offline(&[
+            "migrations",
+            "make",
+            "--fill",
+            "demo.Item",
+            "title",
+            "private-value",
+            "-h"
+        ])
+    );
+    assert!(offline(&["migrations", "status", "-h"]).contains("installed"));
+    assert!(offline(&["tasks", "list", "--help"]).contains("--after"));
+    assert!(offline(&["manage", "rights", "--help"]).contains("--manager"));
+    assert!(offline(&["manage", "staff", "--help"]).contains("editors"));
+    let verify = offline(&[
+        "manage",
+        "verify",
+        "private-account",
+        "mail@example.test",
+        "--help",
+    ]);
+    assert!(verify.contains("email") && !verify.contains("mail@example.test"));
+    assert!(!offline(&["manage", "mfa", "--help"]).contains("recovery address"));
+    assert!(offline(&["dev", "--help"]).contains("Cargo.toml"));
+    assert!(offline(&["help", "new-module"]).contains("--rev"));
+    assert!(offline(&["help", "login"]).contains("/api/auth/login/"));
+    let testing = offline(&["help", "testing"]);
+    for operation in ["Database::sqlite()", "test_user(", "measure_queries("] {
+        assert!(testing.contains(operation));
+    }
+    assert!(offline(&["help", "troubleshooting"]).contains("nuages check"));
+    assert!(
+        !cli(tmp.path())
+            .env("PATH", tmp.path())
+            .args(["help", "migrations", "unknown"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(tmp.path().read_dir().unwrap().next().is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn forwarding_to_another_copy_of_the_cli_stops_before_the_next_cargo_call() {
