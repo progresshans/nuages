@@ -259,7 +259,18 @@ impl App {
     /// Apply a guard to all routes in registration order, independent of
     /// when the routes were added. Completed responses unwind in reverse.
     pub fn middleware(mut self, layer: web::Middleware) -> Self {
-        self.registry.middleware.push(layer);
+        if self
+            .registry
+            .middleware
+            .iter()
+            .any(|other| layer.conflicts(other))
+        {
+            self.failure = Some(Error::Schema(
+                "duplicate middleware data type; use distinct request types".into(),
+            ));
+        } else {
+            self.registry.middleware.push(layer);
+        }
         self
     }
 
@@ -425,6 +436,11 @@ impl App {
         if self.api_only {
             reg.endpoints.retain(|e| e.format != Format::Html);
             reg.home = None;
+        }
+        if !reg.commands && reg.endpoints.iter().any(|ep| ep.webhook().is_some()) {
+            return Err(Error::Schema(
+                "enable App::commands to receive webhooks".into(),
+            ));
         }
         if self.accounts.is_none()
             && (reg.requires_accounts

@@ -51,7 +51,7 @@ pub(super) struct Saved {
     data: Value,
     photo: Vec<u8>,
     receipt: Value,
-    id: Key<Purchase>,
+    pub(super) id: Key<Purchase>,
 }
 
 async fn contracts(buyer: &mut Client) -> Result<()> {

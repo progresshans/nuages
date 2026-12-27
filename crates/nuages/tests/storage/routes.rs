@@ -562,7 +562,7 @@ async fn namespaced_html_and_admin_filters_round_trip_independent_query_keys() -
         .filter_by_as(Item::PAGE, "has_page")
         .admin(
             Admin::at("/desk/")
-                .filter_as(Item::PAGE, "printed")
+                .filter_by_as(Item::PAGE, "printed")
                 .sortable(Item::TITLE),
         );
     let (_root, app) = start(

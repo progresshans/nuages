@@ -136,20 +136,10 @@ impl FormSet {
     }
 
     fn blank(&self, fields: &Fields) -> bool {
-        fields.iter().all(|(name, value)| {
-            let Some(input) = self.row.fields.iter().find(|i| i.field.name == name) else {
-                // Even an empty unknown field must go through the binder.
-                return false;
-            };
-            let blank = |v: &Value| {
-                v.as_str()
-                    .is_some_and(|s| s.is_empty() || (input.trim && s.trim().is_empty()))
-            };
-            match value {
-                Value::Array(items) => items.iter().all(blank),
-                _ => blank(value),
-            }
-        })
+        // Even an empty unknown field must go through the binder.
+        fields
+            .iter()
+            .all(|(name, value)| self.row.blank_control(name, value) == Some(true))
     }
 
     pub(super) fn collect(

@@ -153,6 +153,52 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(item.select(self, columns))
     }
 
+    pub(super) async fn projected_first(
+        &self,
+        conn: &mut Conn,
+        actor: Option<&Actor>,
+        query: &Query<M>,
+        inputs: &Inputs<'_>,
+        columns: Option<&[&Field]>,
+    ) -> Result<Option<Value>> {
+        if let Some(selection) = self.read_columns(actor, columns) {
+            return Ok(selection
+                .first(conn, query)
+                .await?
+                .map(|row| self.selected_value(row, columns)));
+        }
+
+        // Restrict relation work to the selected projection. A row rule may
+        // hide additional fields, including a filter or sort input. Keep its
+        // first permitted decision together with the row, without refetching.
+        let mut base = M::fields(actor);
+        if let Some(columns) = columns {
+            base.hidden.extend(
+                M::FIELDS
+                    .iter()
+                    .filter(|f| !columns.contains(f))
+                    .map(|f| f.name),
+            );
+        }
+        let mut joins = self.username_joins();
+        joins.retain(|(field, _)| base.permits(field));
+        let Some((pair, access)) = query
+            .permitted_first(conn, &joins, |row| {
+                let fields = M::ROW_ACCESS.map(|rule| base.with_row(row, actor, rule));
+                inputs
+                    .permits(row, fields.as_ref().unwrap_or(&base))
+                    .then_some(fields)
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut item = Visible::new(pair, Arc::new(access.unwrap_or(base)));
+        self.expand(conn, actor, std::slice::from_mut(&mut item))
+            .await?;
+        Ok(Some(item.select(self, columns)))
+    }
+
     pub(super) async fn projected_page(
         &self,
         conn: &mut Conn,
@@ -465,6 +511,21 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             async |db| {
                 let selected = self.prepare(db).await?;
                 selected.get(db, id).await
+            },
+        )
+        .await
+    }
+
+    /// Return the first visible projection in the current order, or None.
+    /// Filtering, row access and parent restrictions match [Self::page].
+    pub async fn first(&self) -> Result<Option<Value>> {
+        read_on(
+            self.view,
+            self.view.member.as_deref(),
+            self.snapshot(),
+            async |db| {
+                let selected = self.prepare(db).await?;
+                selected.first(db).await
             },
         )
         .await

@@ -82,11 +82,13 @@ impl Accounts {
             ));
         }
         profile.form.validate(&[])?;
-        if profile.form.repeated_names().next().is_some() {
-            return Err(Error::Schema("profile inputs must be scalar".into()));
-        }
         for input in &profile.form.fields {
             let key = input.field.name;
+            if !input.stores_scalar() {
+                return Err(Error::Schema(format!(
+                    "{key}: a profile input must supply one stored scalar"
+                )));
+            }
             if matches!(
                 key,
                 "action"

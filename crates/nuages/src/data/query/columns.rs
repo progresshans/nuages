@@ -77,6 +77,25 @@ impl<M: Model> ReadColumns<M> {
         self.decode(&Row(sql.fetch_one(conn).await?))
     }
 
+    pub(crate) async fn first(
+        &self,
+        conn: &mut Conn,
+        query: &Query<M>,
+    ) -> Result<Option<SelectedRow<M>>> {
+        query
+            .select_rows(
+                conn.dialect(),
+                self.columns(),
+                &self.joins,
+                None,
+                Some((1, 0)),
+            )?
+            .fetch_optional(conn)
+            .await?
+            .map(|row| self.decode(&Row(row)))
+            .transpose()
+    }
+
     pub(crate) async fn page(
         &self,
         conn: &mut Conn,

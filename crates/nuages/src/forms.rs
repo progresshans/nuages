@@ -236,6 +236,13 @@ impl Input {
         self.control.provider = Some(provider);
         self
     }
+    /// Rename the HTML/JSON input, its error path and the key in [Values].
+    /// A field copied from a model keeps its label, limits, write direction
+    /// and visibility. A resource's alias must be chosen explicitly here too.
+    pub fn alias(mut self, name: &'static str) -> Self {
+        self.field.name = name;
+        self
+    }
     pub fn label(mut self, label: &'static str) -> Self {
         self.field.label = label;
         self
@@ -245,6 +252,32 @@ impl Input {
     pub fn repeated(mut self) -> Self {
         self.repeated = true;
         self
+    }
+    fn textarea_items(&self) -> bool {
+        self.repeated && !self.control.select() && self.control.widget.is_none()
+    }
+
+    fn lines(parts: &[Value]) -> impl Iterator<Item = &str> {
+        parts
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(str::lines)
+            .filter(|s| !s.is_empty())
+    }
+
+    // Empty extra rows and actual binding must agree on the browser's
+    // line endings. A select or custom widget sends discrete values instead.
+    fn blank_control(&self, value: &Value) -> bool {
+        let blank = |s: &str| s.is_empty() || (self.trim && s.trim().is_empty());
+        match value {
+            Value::Array(parts) if self.textarea_items() => {
+                parts.iter().all(Value::is_string) && Self::lines(parts).all(blank)
+            }
+            Value::Array(parts) if self.repeated => {
+                parts.iter().all(|part| part.as_str().is_some_and(blank))
+            }
+            _ => value.as_str().is_some_and(blank),
+        }
     }
     pub fn required(mut self) -> Self {
         self.required = true;
@@ -306,6 +339,11 @@ impl Input {
     pub fn confirms(mut self, other: &'static str) -> Self {
         self.confirm = Some(other);
         self.secret().required()
+    }
+    /// A confirmation is consumed by the form. A repeated value needs
+    /// collection storage. Neither supplies a single model assignment.
+    pub(crate) fn stores_scalar(&self) -> bool {
+        !self.repeated && self.confirm.is_none()
     }
     fn validate(&self) -> Result<()> {
         let f = &self.field;
@@ -517,6 +555,12 @@ impl Form {
             .filter(|i| i.repeated)
             .map(|i| i.field.name)
     }
+    pub(crate) fn blank_control(&self, name: &str, value: &Value) -> Option<bool> {
+        self.fields
+            .iter()
+            .find(|input| input.field.name == name)
+            .map(|input| input.blank_control(value))
+    }
 
     pub(crate) fn templates(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.fields
@@ -527,6 +571,11 @@ impl Form {
 
     pub(crate) fn has_required_inputs(&self) -> bool {
         self.fields.iter().any(|input| input.required)
+    }
+    pub(crate) fn requires(&self, name: &str) -> bool {
+        self.fields
+            .iter()
+            .any(|i| (i.required && i.field.name == name) || i.confirm == Some(name))
     }
     pub(crate) fn accepts(&self, name: &str) -> bool {
         self.fields.iter().any(|i| i.field.name == name)
@@ -570,15 +619,8 @@ impl Form {
                     // Plain repeated HTML controls use one item per line.
                     // Custom widgets and selects submit one value per key.
                     let lines;
-                    let items = if html && !input.control.select() && input.control.widget.is_none()
-                    {
-                        lines = items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .flat_map(str::lines)
-                            .filter(|line| !line.is_empty())
-                            .map(Value::from)
-                            .collect::<Vec<_>>();
+                    let items = if html && input.textarea_items() {
+                        lines = Input::lines(items).map(Value::from).collect::<Vec<_>>();
                         &lines
                     } else {
                         items
@@ -661,6 +703,43 @@ impl Form {
             }
         })
     }
+    /// Form transports represent empty optional controls differently. Use
+    /// one identity for retries without changing the handler's input values.
+    pub(crate) fn submission_values(&self, values: &Values) -> Value {
+        fn normalize(form: &Form, fields: &mut Fields) {
+            for input in &form.fields {
+                let f = &input.field;
+                if !input.required
+                    && fields.get(f.name).is_some_and(|v| {
+                        v.is_null()
+                            || v == ""
+                            || v.as_array().is_some_and(Vec::is_empty)
+                            || (!f.nullable && f.kind == Kind::Bool && v == false)
+                    })
+                {
+                    fields.remove(f.name);
+                }
+            }
+            for group in &form.formsets {
+                if let Some(rows) = fields.get_mut(group.name).and_then(Value::as_array_mut) {
+                    if rows.is_empty() {
+                        fields.remove(group.name);
+                    } else {
+                        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                            normalize(&group.row, row);
+                        }
+                    }
+                }
+            }
+        }
+        let mut fields = values.0.clone();
+        normalize(self, &mut fields);
+        let mut payload = Value::Object(fields);
+        // Cargo feature unification can enable serde_json's preserve_order.
+        payload.sort_all_objects();
+        payload
+    }
+
     /// Validate a complete JSON object, including duplicate key detection.
     pub fn json(&self, bytes: &[u8]) -> Result<Values> {
         self.validate_standalone()?;

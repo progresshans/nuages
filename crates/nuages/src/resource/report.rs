@@ -132,6 +132,13 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         selected.get(db, id).await
     }
 
+    /// Return the first projected record allowed by the current scope,
+    /// predicates and ordering. A selection without matches returns None.
+    pub async fn first(&mut self) -> Result<Option<Value>> {
+        let (db, selected) = self.prepare().await?;
+        selected.first(db).await
+    }
+
     /// Read a numbered page without consuming the selection.
     pub async fn page(&mut self, number: u32) -> Result<Page<Value>> {
         let (db, selected) = self.prepare().await?;
@@ -251,6 +258,18 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
                 &self.query,
                 &self.inputs,
                 id,
+                self.columns.as_deref(),
+            )
+            .await
+    }
+
+    pub(super) async fn first(&self, db: &mut Conn) -> Result<Option<Value>> {
+        self.resource
+            .projected_first(
+                db,
+                self.actor,
+                &self.query,
+                &self.inputs,
                 self.columns.as_deref(),
             )
             .await
