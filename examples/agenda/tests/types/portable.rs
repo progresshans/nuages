@@ -14,6 +14,8 @@ mod performance_day;
 #[cfg(feature = "html")]
 #[path = "presentations.rs"]
 mod presentations;
+#[path = "profile_signup.rs"]
+mod profile_signup;
 #[path = "rename.rs"]
 mod rename;
 #[path = "reservations.rs"]
@@ -393,13 +395,15 @@ async fn exercise(url: Option<String>) -> Result<()> {
         .json()?;
     let detail = format!("/api/performances/{}/", first["id"].as_str().unwrap());
     app.close().await;
-    let p = project(
-        agenda::app()
-            .route(agenda::talk_directory(CursorKey::generate()?))
-            .model::<Slot>()
-            .model::<Charge>()
-            .model::<Packet>(),
-    )?;
+    let current = |app: App| {
+        project(
+            app.route(agenda::talk_directory(CursorKey::generate()?))
+                .model::<Slot>()
+                .model::<Charge>()
+                .model::<Packet>(),
+        )
+    };
+    let p = current(agenda::app())?;
     assert!(p.migrations().make()?.is_some());
     p.migration_command("apply").await?;
     assert!(p.migrations().make()?.is_none());
@@ -448,9 +452,16 @@ async fn exercise(url: Option<String>) -> Result<()> {
     let booking =
         reservations::exercise(&app, &mut c, first["id"].as_str().unwrap(), password).await?;
     event_submissions::exercise(&app, &mut c, key).await?;
+    let existing = profile_signup::before(&app, &mut c, password).await?;
     app.close().await;
-    p.migration_command("apply").await?;
-    let reopened = p.start().await?;
+
+    // Only the signup contract changes. Reopen the same database with the
+    // optional CLI configuration and the same installed resources.
+    let updated = current(agenda::app().accounts(agenda::accounts_with_profile()))?;
+    assert!(updated.migrations().make()?.is_none());
+    updated.migration_command("apply").await?;
+    let reopened = updated.start().await?;
+    profile_signup::exercise(&reopened, password, existing).await?;
     let mut tx = reopened.transaction().await?;
     assert_eq!(
         tx.one(&Query::new(Slot::OPENING.is_null()))
