@@ -27,6 +27,7 @@ use crate::error::{Error, FieldError};
 pub use calendar::{Date, LocalTime, UtcDateTime};
 pub use catalog::{
     DraftColumn, DraftIssue, DraftStatus, DraftTable, Existing, ExistingComparison, ModelDraft,
+    NativeRead,
 };
 pub use decimal::{Decimal, Rounding};
 pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};

@@ -1017,7 +1017,7 @@ fn paging(number: u32, size: u32) -> Result<(i64, i64)> {
     Ok((i64::from(size) + 1, offset))
 }
 
-fn decode_page<T>(
+pub(super) fn decode_page<T>(
     rows: Vec<db::Row>,
     number: u32,
     size: u32,
@@ -1069,6 +1069,41 @@ impl<M: Model> Query<M> {
                 .push(Filter::new(Expr::Eq(field, key.scalar())));
         }
         Ok(self)
+    }
+
+    /// Native existing-table reads project just the declared columns into
+    /// the representation consumed by the ordinary predicates and decoder.
+    /// No raw physical relation may enter the scope through a subquery.
+    pub(super) fn native_rows(
+        &self,
+        dialect: Dialect,
+        projection: String,
+        page: Option<(u32, u32)>,
+    ) -> Result<Sql> {
+        for condition in std::iter::once(&self.scope).chain(&self.filters) {
+            condition
+                .0
+                .visit_local(&mut |field| registered::<M>(field).map(drop))?;
+        }
+        for order in &self.order {
+            registered::<M>(order.field())?;
+        }
+        let mut sql = db::query("SELECT q0.* FROM (SELECT ");
+        sql.push(projection)
+            .push(" FROM ")
+            .push(ident(M::TABLE))
+            .push(" AS native_source) AS q0");
+        self.predicates(&mut sql, dialect)?;
+        self.order(&mut sql, dialect)?;
+        if let Some((number, size)) = page {
+            let (count, offset) = paging(number, size)?;
+            sql.push(" LIMIT ")
+                .push_bind(count)
+                .push(" OFFSET ")
+                .push_bind(offset);
+        }
+        aggregate::check_binds(&sql, dialect)?;
+        Ok(sql)
     }
 
     pub(super) fn rows(

@@ -15,6 +15,8 @@ use std::{
 };
 
 mod compare;
+mod native;
+pub use native::NativeRead;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -136,6 +138,7 @@ impl Existing<'_> {
 
     async fn snapshot<T>(
         &self,
+        native: Option<&native::Layout>,
         work: impl AsyncFnOnce(&mut Transaction, ExistingComparison) -> Result<T>,
     ) -> Result<T> {
         let (expected, access, partial) = self.declarations()?;
@@ -144,7 +147,7 @@ impl Existing<'_> {
         let mut tx = Transaction::begin(&pool, access.clone(), TxMode::Snapshot, None).await?;
         let result = async {
             let actual = read_on(tx.connection_mut()).await?;
-            let report = compare::models(pool.dialect(), &expected, &actual, &partial)?;
+            let report = compare::models(pool.dialect(), &expected, &actual, &partial, native)?;
             work(&mut tx, report).await
         }
         .await;
@@ -160,7 +163,7 @@ impl Existing<'_> {
 
     /// Compare model declarations with catalog metadata without reading rows.
     pub async fn compare(&self) -> Result<ExistingComparison> {
-        self.snapshot(async |_, report| Ok(report)).await
+        self.snapshot(None, async |_, report| Ok(report)).await
     }
 
     /// Recheck the mapped tables and run queries on that same read-only
@@ -171,7 +174,7 @@ impl Existing<'_> {
         &self,
         work: impl AsyncFnOnce(&mut Transaction) -> Result<T>,
     ) -> Result<T> {
-        self.snapshot(async move |tx, report| {
+        self.snapshot(None, async move |tx, report| {
             if !report.is_compatible() {
                 return Err(Error::Schema(report.differences.join(". ")));
             }

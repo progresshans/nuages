@@ -78,7 +78,7 @@ nuages inspectdb --json legacy_book legacy_editions missing_table
 
 `columns`에는 순서, 이름, 인식한 물리 형태(`storage`), 길이, NULL 허용, 기본 키 순번과 스칼라 후보가 있다. `scalar`는 키·관계·선택값을 적용하기 전의 타입이다. `issue`는 매핑이 막힌 이유, `caution`은 읽을 수 있어도 해석을 검토해야 하는 이유다. 숫자 정밀도를 확인할 수 있으면 `decimal(12,2)`처럼 표시한다. SQLite의 `decimal`처럼 선언에 정보가 없으면 자릿수를 만들지 않는다. 기본값 수식, 열의 원래 DDL이나 행 데이터는 출력하지 않는다. 안전하게 표시할 수 없는 이름은 생략한다.
 
-- SQLite의 `BOOL`·`BOOLEAN`은 `bool`로 제안한다. 실제로 읽은 값이 정수 0 또는 1이어야 한다. 명시적인 NULL 허용은 유지한다. PostgreSQL의 네이티브 `boolean`은 이 ORM의 정수 플래그 비교식과 다르므로 `native_boolean`으로 보류한다.
+- SQLite의 `BOOL`·`BOOLEAN`은 `bool`로 제안한다. 실제로 읽은 값이 정수 0 또는 1이어야 한다. 명시적인 NULL 허용은 유지한다. PostgreSQL의 `boolean`은 일반 저장용 초안에 포함하지 않는다. `native_boolean` 진단을 확인하고 [네이티브 열 읽기](#서버-db의-네이티브-열-읽기)에서 명시적으로 선택한다.
 - MySQL의 `TINYINT(1)`은 임의로 불리언으로 바꾸지 않는다. `UNSIGNED`인 `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT`는 드라이버에서 부호 없는 값으로 확인해 `i64`로 넓힌다. `BIGINT UNSIGNED`는 전체 범위를 표현할 수 없어 `unsigned_range`로 보류한다. [타입별 대조](../crates/nuages/src/data/migration/catalog/tests/types.rs)
 - 보고서 모드에서는 찾지 못한 이름이 있어도 다른 테이블을 계속 진단한다. 잘못된 요청 식별자나 내부 예약 이름은 그대로 오류다. 기존 Rust 초안 명령은 지정한 이름이 누락되거나 출력할 모델이 없으면 실패한다.
 
@@ -136,6 +136,56 @@ let rows = editions.read(async |tx| {
 - `partial`은 선언하지 않은 **기본 키 이외의 열**만 허용한다. 단일 키 전체와 선언한 열의 타입·NULL·생성 여부, 지정한 참조·인덱스는 기존 기준으로 확인한다. 구조 비교는 실제 데이터 형식의 보증이 아니다. 자료 형식이 확실하지 않으면 해당 열을 빼고 나중에 별도로 검토한다.
 - 같은 핸들에 `.partial::<Edition>().model::<Publisher>()`를 함께 써도 `Publisher`에는 전체 비교가 적용된다. 두 모델 사이의 관계를 사용하려면 필요한 참조를 모두 선언한다. [비교와 조회 검사](../crates/nuages/src/data/migration/catalog/existing/tests/partial.rs)에서 선택 범위와 쓰기 거부를 확인한다.
 - 매핑은 이 프로젝트가 관리하지 않는 테이블을 신뢰하는 운영자가 읽을 때만 사용한다. 운영 DB에는 최소 조회 권한의 계정을 사용하고, 부분 모델을 `App::model`에 등록해 마이그레이션을 만들지 않는다. 이 핸들에 등록한 타입은 프로젝트의 관리 대상, 초기 이력 등록, 쓰기 대상 또는 HTTP 응답에 추가되지 않는다.
+
+## 서버 DB의 네이티브 열 읽기
+
+PostgreSQL이나 MySQL이 직접 관리하는 테이블에서 날짜·시각·금액·JSON이 Nuages의 일반 저장 표현과 다를 수 있다. [`NativeRead`](../crates/nuages/src/data/migration/catalog/existing/native.rs)는 선언한 외부 열에 한해 SELECT에서 단위를 변환한다. 연결과 모델을 프로젝트의 HTTP 리소스나 마이그레이션에 등록하지 않는다. `inspectdb`의 기본 Rust 초안은 이 해석을 자동으로 선택하지 않는다.
+
+[Books의 외부 도서 조회](../examples/books/examples/native_editions.rs)는 서점에서 별도로 관리하는 `legacy_native_editions`의 대출·반납 시각과 금액을 읽는다. `project`는 조회 권한만 가진 계정으로 설정한 Books 프로젝트다.
+
+```rust
+let e = Edition::cols();
+let catalog = project.existing().native_partial::<Edition>()
+    .column(e.active)
+    .column(e.issued_on)
+    .column(e.reading_time)
+    .column(e.received_at)
+    .assume_utc(e.returned_at)
+    .column(e.amount)
+    .column(e.payload);
+
+let minimum = "15.5000".parse::<Decimal<18, 4>>()?;
+let titles = Edition::filter(|e| e.active & e.amount.gte(minimum))
+    .asc(|e| e.code);
+let page = catalog.page(&titles, 1, 20).await?;
+```
+
+- `native::<M>()`은 전체 구조를 확인한다. `native_partial::<M>()`은 [부분 매핑](#외부-테이블의-일부-열만-읽기)과 마찬가지로 추가된 일반 열만 허용한다. 두 경로 모두 기본 키 전체, NULL 허용, 생성 열, 선언한 참조·삭제 규칙·인덱스, 관리 대상과의 충돌을 검사한다. 명시하지 않은 열에는 기존 저장 형식 검사가 적용된다.
+- `compare()`는 메타데이터만 대조한다. `all`, `page`, `stream`, `explain_page`는 각 호출의 읽기 전용 스냅샷 안에서 구조를 다시 확인한다. 서로 다른 호출 사이에 바뀐 내용까지 같은 시점으로 고정하려면 입력 DB의 별도 일관된 복사본을 사용한다. 큰 테이블은 전체를 수집하기 전에 `page` 또는 `stream`으로 확인한다.
+- 이 경로는 한 모델과 그 모델의 열을 쓰는 조건·정렬에 한정한다. 관계 하위 쿼리, 조직을 선택해야 하는 모델, 필수 감사 모델이나 현재 프로젝트의 관리 테이블은 사용할 수 없다. 호출자에게 쓰기용 트랜잭션은 전달되지 않는다. HTTP 사용자 권한을 대행하는 기능도 없다.
+
+### 열별 선언과 경계
+
+| Rust 선언 | PostgreSQL | MySQL | 적용 기준 |
+| --- | --- | --- | --- |
+| `bool` | `boolean` | 부호 있는 `TINYINT(1)` | MySQL은 정수 0과 1만 불리언으로 읽는다. 일반 초안에서 1자리 정수를 자동으로 불리언으로 바꾸지 않는다. |
+| `UuidKey<Self>`, `String` | `uuid` | 미지원 | 기본 키는 타입이 있는 UUID다. 일반 UUID는 36자 소문자·하이픈 표기의 문자열로 읽는다. |
+| `Date` | `date` | `DATE` | 1970년 1월 1일 기준 일수로 변환한다. 지원 연도는 0001~9999다. |
+| `LocalTime` | 시간대 없는 `time` | `TIME` | 자정 기준 마이크로초다. 음수, 24시, 24시간 이상인 기간은 시각으로 읽지 않는다. |
+| `UtcDateTime`과 `column` | `timestamptz` | `TIMESTAMP` | UTC 시점으로 읽는다. 원래 입력한 지역명이나 오프셋을 복원하지 않는다. |
+| `UtcDateTime`과 `assume_utc` | 시간대 없는 `timestamp` | `DATETIME` | 저장값이 이미 UTC임을 관리자가 확인했을 때만 선택한다. 현지 시각이라면 먼저 원래 지역과 일광 절약 시간의 모호성을 검토한다. |
+| `Decimal<P, S>` | `numeric(P,S)` | 부호 있는 `DECIMAL(P,S)` | 정밀도와 소수 자릿수가 정확히 같고 `1 ≤ P ≤ 18`, `0 ≤ S ≤ P`여야 한다. 정수 배율을 사용하며 자릿수를 줄이거나 부동소수점으로 변환하지 않는다. |
+| `JsonDocument` | `json`, `jsonb` | `JSON` | UTF-8로 읽어 [문서 검증](../crates/nuages/src/data/document.rs)을 적용한다. `Option<JsonDocument>`의 SQL NULL은 `None`, JSON null은 `Some`인 문서다. |
+
+소수 정밀도가 없는 `numeric`, `BIGINT UNSIGNED`의 전체 값 범위, 시간대가 붙은 시각 단독 값, SQLite 네이티브 변환은 지원하지 않는다. [일반 모델 읽기](#기존-테이블을-읽기-전용으로-연결하기)에서는 SQLite의 명시적인 불리언 선언을 계속 읽을 수 있다. 지원하지 않는 물리 타입이나 정밀도는 `compare().differences`에서 해당 열과 함께 확인한다.
+
+메타데이터가 맞아도 행 전체가 유효하다는 보장은 없다. MySQL의 불완전한 날짜나 시각 범위 위반, PostgreSQL `json`의 중복 키처럼 실제 반환 시 해석할 수 없는 값은 실패한다. 서버가 이전에 JSON을 저장하며 정리한 중복 키, 공백, 숫자 표기 또는 이미 손실된 정밀도는 되살릴 수 없다.
+
+### 실행 계획과 검증
+
+형식이 맞는 열에만 변환식을 사용하고 검색값은 바인딩한다. 변환된 열에 조건을 걸거나 정렬하면 원래 열의 일반 인덱스를 DB가 쓰지 못할 수 있다. [책 예제](../examples/books/examples/native_editions.rs)는 코드 인덱스를 선언하고 `--explain`을 받으면 같은 페이지의 실행 계획을 출력한다. 인덱스 존재와 실제 스캔 방식은 구분한다. 데이터 분포에 따라 DB가 다른 계획을 고를 수 있다.
+
+[격리된 서버 검사](../crates/nuages/src/data/migration/catalog/tests/native.rs)는 정밀도 양쪽 경계, 1970년 이전 날짜와 마이크로초, UTC 해석, 한글·이모지, SQL NULL과 JSON null, UUID 기본 키·조건, 잘못된 시각과 열 추가 후 구조 차이를 확인한다. 필요한 엔진만 선택해 `./db verify pg mysql --migrations=inspect`를 실행한다.
 
 ## 신뢰하는 프로그램에서 직접 SELECT 실행하기
 
