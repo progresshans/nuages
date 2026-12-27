@@ -245,6 +245,27 @@ mod tests {
     use super::super::expand;
 
     #[test]
+    fn conditional_keys_accept_only_explicit_fields_and_local_predicates() {
+        for rule in [
+            "",
+            "active",
+            "code, code, active",
+            "missing, active",
+            "code, missing",
+            "code, 1",
+            "code, left > 0",
+            "code, active && active",
+            "code, active.call()",
+        ] {
+            let source = format!(
+                r#"#[model(name="app.Stock", table="stock", crate="app", unique_if({rule}))]
+                struct Stock {{ id: Key<Self>, code: String, active: bool, left: i64 }}"#
+            );
+            assert!(expand(syn::parse_str(&source).unwrap()).is_err(), "{rule}");
+        }
+    }
+
+    #[test]
     fn rejects_untyped_fragments_and_bad_operands() {
         for expr in [
             "",
