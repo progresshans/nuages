@@ -201,8 +201,14 @@ fn components(secure: bool, accounts: Option<&Accounts>, routes: &[Endpoint]) ->
     components
 }
 
+pub(crate) fn positive_integer() -> Value {
+    json!({"type":"string","pattern":"^[1-9][0-9]*$"})
+}
+
 fn key() -> Value {
-    json!({"type":"string","pattern":"^[1-9][0-9]*$","maxLength":19})
+    let mut schema = positive_integer();
+    schema["maxLength"] = 19.into();
+    schema
 }
 
 fn uuid() -> Value {
@@ -235,25 +241,16 @@ fn account(names: &[&str], uuid_account: bool) -> Value {
     json!({"type":"object","properties":properties,"required":names,"additionalProperties":false})
 }
 
-pub(crate) fn field_type(field: &Field, read: bool) -> Value {
-    let mut result = match field.kind {
-        Kind::Ref | Kind::UuidRef if read && !field.related.is_empty() => {
-            account(field.related, field.kind == Kind::UuidRef)
-        }
+// The scalar's wire representation is independent of model labels, resource
+// permissions and whether a particular field may be omitted or null.
+pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
+    match kind {
         Kind::Ref | Kind::Key => key(),
         Kind::UuidRef | Kind::UuidKey => uuid(),
-        Kind::Document if field.nullable => {
-            json!({"type":"object","properties":{"value":{}},"additionalProperties":false,"required":["value"],"description":"null clears the column. An object with a single value member stores that JSON document."})
-        }
         Kind::Document => json!({"description":"A JSON document, including JSON null."}),
         Kind::Bool => json!({"type":"boolean"}),
         Kind::Integer => {
-            let mut schema =
-                json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","format":"int64-decimal"});
-            if let Some(min) = field.min {
-                schema["x-minimum"] = min.to_string().into();
-            }
-            schema
+            json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$","format":"int64-decimal"})
         }
         Kind::Date => json!({"type":"string","format":"date","example":"2027-05-03"}),
         Kind::LocalTime => {
@@ -276,17 +273,33 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
                  "pattern":format!("^-?{whole}{fraction}$"),"not":{"type":"string","pattern":r"^-0(?:\.0+)?$"}})
         }
         Kind::Revision => revision(),
-        Kind::Text => {
-            let mut text = json!({"type":"string"});
-            if let Some(limit) = field.max_len {
-                text["maxLength"] = limit.into();
-            }
-            if !read && !field.nullable {
-                text["minLength"] = 1.into();
-            }
-            text
+        Kind::Text => json!({"type":"string"}),
+    }
+}
+
+pub(crate) fn field_type(field: &Field, read: bool) -> Value {
+    let mut result = match field.kind {
+        Kind::Ref | Kind::UuidRef if read && !field.related.is_empty() => {
+            account(field.related, field.kind == Kind::UuidRef)
         }
+        Kind::Document if field.nullable => {
+            json!({"type":"object","properties":{"value":{}},"additionalProperties":false,"required":["value"],"description":"null clears the column. An object with a single value member stores that JSON document."})
+        }
+        kind => scalar_type(kind, read),
     };
+    if field.kind == Kind::Integer
+        && let Some(min) = field.min
+    {
+        result["x-minimum"] = min.to_string().into();
+    }
+    if field.kind == Kind::Text {
+        if let Some(limit) = field.max_len {
+            result["maxLength"] = limit.into();
+        }
+        if !read && !field.nullable {
+            result["minLength"] = 1.into();
+        }
+    }
     if field.nullable {
         result["type"] = json!([result["type"], "null"]);
     }
