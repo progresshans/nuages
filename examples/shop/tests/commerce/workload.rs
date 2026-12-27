@@ -1,5 +1,5 @@
-//! Run this case alone. Its process-wide counter also observes SQLx events
-//! produced by the SQLite worker thread. No SQL text or bind values are read.
+//! Run alone. Driver events include the SQLite worker and transaction control.
+//! Use the scoped statement counts for comparing application queries instead.
 mod spending;
 
 use std::{
@@ -12,7 +12,11 @@ use std::{
     time::Instant,
 };
 
-use nuages::{Client, TestResponse, prelude::*};
+use nuages::{
+    Client, TestResponse,
+    data::{QueryStats, measure_queries},
+    prelude::*,
+};
 use serde_json::{Value, json};
 use shop_app::models::{Product, Purchase};
 use tracing_subscriber::prelude::*;
@@ -35,8 +39,15 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Queries {
     }
 }
 
+struct Sample {
+    stats: QueryStats,
+    driver_events: usize,
+    response_bytes: usize,
+    micros: u128,
+}
+
 #[derive(Default)]
-struct Samples(Vec<(usize, u128)>);
+struct Samples(Vec<Sample>);
 
 impl Samples {
     async fn request(
@@ -47,30 +58,44 @@ impl Samples {
     ) -> Result<Value> {
         counter.store(0, Ordering::SeqCst);
         let start = Instant::now();
-        let response = request.await?;
+        let (response, stats) = measure_queries(request).await;
         let micros = start.elapsed().as_micros();
-        let queries = counter.swap(0, Ordering::SeqCst);
-        let body = response.expect_status(expected).json()?;
-        if queries == 0 {
-            return Err(Error::Schema("No SQLx query events received".into()));
+        let driver_events = counter.swap(0, Ordering::SeqCst);
+        let response = response?.expect_status(expected);
+        if driver_events == 0 || stats.statements == 0 {
+            return Err(Error::Schema(
+                "No measured database work for this request".into(),
+            ));
         }
-        self.0.push((queries, micros));
-        Ok(body)
+        self.0.push(Sample {
+            stats,
+            driver_events,
+            response_bytes: response.bytes().len(),
+            micros,
+        });
+        response.json()
     }
 
-    fn report(self, engine: &str, operation: &str, size: usize) -> usize {
-        let (mut queries, mut latency): (Vec<_>, Vec<_>) = self.0.into_iter().skip(1).unzip();
-        queries.sort_unstable();
-        latency.sort_unstable();
-        let n = queries.len();
-        let median = queries[n / 2];
+    fn report(self, engine: &str, operation: &str, size: usize) -> u64 {
+        let samples = &self.0[1..];
+        let n = samples.len();
+        let median = |value: fn(&Sample) -> u128| {
+            let mut values: Vec<_> = samples.iter().map(value).collect();
+            values.sort_unstable();
+            values[n / 2]
+        };
+        let statements = median(|s| s.stats.statements.into());
         println!(
-            "shop engine={engine} operation={operation} size={size} n={n} queries_median={median} queries_min={} queries_max={} latency_median_us={}",
-            queries[0],
-            queries[n - 1],
-            latency[n / 2]
+            "shop engine={engine} operation={operation} size={size} n={n} statements_median={statements} statements_min={} statements_max={} returned_median={} affected_median={} bytes_median={} sqlx_events_median={} latency_median_us={}",
+            samples.iter().map(|s| s.stats.statements).min().unwrap(),
+            samples.iter().map(|s| s.stats.statements).max().unwrap(),
+            median(|s| s.stats.rows_returned.into()),
+            median(|s| s.stats.rows_affected.into()),
+            median(|s| s.response_bytes as u128),
+            median(|s| s.driver_events as u128),
+            median(|s| s.micros),
         );
-        median
+        statements as u64
     }
 }
 
