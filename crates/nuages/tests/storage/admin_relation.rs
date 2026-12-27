@@ -56,14 +56,10 @@ impl Policy for Event {
         }
         fields
     }
-    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
-        if row.title == "0 Hidden name" {
-            fields.hide(Self::TITLE);
-        }
-        if row.title == "0 Hidden key" {
-            fields.hide(Self::ID);
-        }
-    });
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+        Self::TITLE.hide_if(|row, _| row.title == "0 Hidden name"),
+        Self::ID.hide_if(|row, _| row.title == "0 Hidden key"),
+    ];
     fn can_create(actor: &Actor) -> bool {
         manager(actor)
     }
