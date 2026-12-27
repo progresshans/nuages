@@ -78,8 +78,13 @@ pub(super) fn orders() -> Resource<Purchase> {
                 .column(Purchase::REQUESTER)
                 .column(Purchase::STATUS)
                 .filter(Purchase::STATUS)
-                .fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
-                .fieldset("거래처", Purchase::SUPPLIER)
+                .add_fields(|f| {
+                    f.fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
+                        .fieldset("거래처", Purchase::SUPPLIER)
+                })
+                .change_fields(|f| {
+                    f.fieldset("발주 내용 수정", (Purchase::SUPPLIER, Purchase::QUANTITY))
+                })
                 .action(APPROVE)
                 .bulk_action(APPROVE)
                 .action(REJECT)

@@ -3,6 +3,7 @@
 pub(crate) mod access;
 mod actions;
 mod admin_fields;
+pub use admin_fields::AdminFields;
 mod admin_page;
 pub(crate) mod bind;
 mod command;
@@ -230,7 +231,7 @@ pub struct Admin<M> {
     columns: Vec<&'static Field>,
     computed: Vec<computed::ComputedText>,
     list_edit: Vec<&'static Field>,
-    form_sections: Vec<admin_fields::Section>,
+    form_layouts: admin_fields::Layouts<M>,
     inline_plans: Vec<inline::Plan>,
     listing: listing::Settings<M>,
     pickers: Vec<picker::Picker>,
@@ -256,7 +257,7 @@ impl<M> Admin<M> {
             columns: vec![],
             computed: vec![],
             list_edit: vec![],
-            form_sections: vec![],
+            form_layouts: Default::default(),
             inline_plans: vec![],
             listing: listing::Settings::default(),
             pickers: vec![],
