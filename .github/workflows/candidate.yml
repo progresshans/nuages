@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Full workspace with database recovery, or server suites only
+        description: Full workspace and DB recovery, servers only, or release with isolated providers
         type: choice
         default: full
         options:
           - full
           - servers
+          - release
 
 permissions:
   contents: read
@@ -35,7 +36,7 @@ jobs:
       - name: Select minimum Rust for full candidates or stable for DB iteration
         run: |
           case "$SCOPE" in
-            full) version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])') ;;
+            full|release) version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])') ;;
             servers) version=stable ;;
             *) exit 2 ;;
           esac
