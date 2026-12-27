@@ -585,7 +585,8 @@ async fn account_profile_belongs_to_the_session_and_never_changes_the_login_payl
     let app = agenda::app().test().await?;
     let owner = app.test_user("attendee").await?;
     let mut user = owner.login().await?;
-    let mut peer = app.user("colleague").await?;
+    let colleague = app.test_user("colleague").await?;
+    let mut peer = colleague.login().await?;
     let mut guest = app.client();
     #[cfg(feature = "html")]
     {
