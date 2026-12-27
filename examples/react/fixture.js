@@ -39,10 +39,12 @@ export function clientSchema(client, operations, relocate = path => path) {
     }
     (paths[path] ??= {})[contract.method.toLowerCase()] = operation;
   }
-  return structuredClone({
+  // Match a real describe response: shared generated schema objects become
+  // independent JSON values at each location in the document.
+  return JSON.parse(JSON.stringify({
     openapi: "3.1.1", paths,
     components: { securitySchemes: { session: { type: "apiKey", in: "cookie", name: "nuages" } } },
-  });
+  }));
 }
 
 // Verify relocated Board paths without keeping a second copy of the schema.
