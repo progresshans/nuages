@@ -154,6 +154,30 @@ pub(super) async fn reopen(app: &Application, saved: Published, password: &str) 
     assert_eq!(article["published"], true);
     assert_eq!(article["version"], 5);
     assert!(article.get("review_note").is_none());
+
+    // A username projection must preserve the published scope, search and
+    // page boundaries even though cards omit the body and staff note.
+    let page = guest
+        .get("/api/articles/?q=Board")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(page["items"][0]["id"], article["id"]);
+    assert_eq!(page["items"][0]["author"]["username"], "writer");
+    assert!(page["items"][0].get("review_note").is_none());
+    assert_eq!(page["has_next"], false);
+    let mut tx = app.snapshot().await?;
+    let mut cards = tx
+        .resource::<board_app::Article>("board.cards")?
+        .filter(board_app::Article::TITLE.contains("Board"))
+        .order_by(board_app::Article::TITLE.desc());
+    let card = json!({"id":article["id"],"title":article["title"],"author":article["author"]});
+    let cards_page = cards.page(1).await?;
+    assert_eq!(cards_page.items, [card.clone()]);
+    assert!(!cards_page.has_next);
+    assert_eq!(cards.first().await?, Some(card));
+    assert!(cards.page(2).await?.items.is_empty());
+    tx.commit().await?;
     for url in [&saved.display, &saved.thumbnail] {
         let response = guest.get(url).await?.expect_status(200);
         let pixels = image::load_from_memory(response.bytes())
