@@ -577,8 +577,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(fail("bulk changes require a revision"));
             }
             let mut unique = BTreeSet::new();
-            if !admin.columns.iter().all(|f| unique.insert(f.name)) {
-                return Err(fail("duplicate admin column"));
+            if let Some(field) = admin.columns.iter().find(|f| !unique.insert(f.name)) {
+                return Err(fail(&format!("duplicate admin column {}", field.name)));
             }
         }
         if self.size == 0 {
@@ -722,8 +722,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             registry.image_options.insert(self.name, options.clone());
         }
         if registry.access.resources.contains_key(self.name) {
-            return Err(Error::Schema(format!("duplicate resource {}", self.name)));
+            let previous = registry
+                .resource_origins
+                .get(self.name)
+                .copied()
+                .unwrap_or_default();
+            return Err(Error::Schema(format!(
+                "duplicate resource {} first registered at {previous}",
+                self.name
+            )));
         }
+        registry.resource_origins.insert(self.name, registry.origin);
         let views = std::mem::take(&mut self.views);
         registry.requires_accounts |= !self.read_only || self.admin.is_some();
         let resource = Arc::new(self);

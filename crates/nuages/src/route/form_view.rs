@@ -13,7 +13,7 @@ type Submit =
 /// A session-backed form action. The same declaration drives HTML controls,
 /// JSON input, field errors and the request portion of OpenAPI.
 pub struct FormView {
-    name: &'static str,
+    pub(crate) name: &'static str,
     form: Form,
     output: SchemaFn,
     submit: Arc<Submit>,
