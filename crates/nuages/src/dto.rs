@@ -7,15 +7,18 @@
 //! schema is used for validation and OpenAPI. Deserialization and application
 //! rules still check values such as calendar dates and integer overflow.
 
+use crate::data::Ref;
 use crate::{
     Date, Decimal, LocalTime, ObjectId, UtcDateTime, UuidKey, UuidRef,
-    data::{Key, Kind, Revision},
+    data::{Key, Kind, Page, Revision},
     spec,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
+mod count;
+pub use count::{Count, PositiveCount};
 mod routes;
 pub use routes::{Acceptance, Creation};
 
@@ -36,6 +39,23 @@ fn schema<T: JsonSchema + ?Sized>(mut settings: SchemaSettings) -> Value {
         .into_generator()
         .into_root_schema_for::<T>()
         .to_value()
+}
+
+// Keep the resource list envelope. Derive the items with the caller's
+// generator so nested references and Serde's input/output names still work.
+impl<T: JsonSchema> JsonSchema for Page<T> {
+    fn schema_name() -> Cow<'static, str> {
+        format!("NuagesPage_{}", T::schema_name()).into()
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        format!("nuages::data::Page<{}>", T::schema_id()).into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let item = generator.subschema_for::<T>().to_value();
+        Schema::try_from(spec::page_of(item)).expect("A page schema is an object")
+    }
 }
 
 /// A schema marker for a positive base-10 integer carried as a string.
@@ -68,6 +88,7 @@ macro_rules! scalar {
 }
 
 scalar!(Key<M> => spec::scalar_type(Kind::Key, false));
+scalar!(Ref<M> => spec::scalar_type(Kind::Ref, false));
 scalar!(UuidKey<M> => spec::scalar_type(Kind::UuidKey, false));
 scalar!(UuidRef<M> => spec::scalar_type(Kind::UuidRef, false));
 scalar!(ObjectId => json!({"oneOf": [spec::scalar_type(Kind::Key, false), spec::scalar_type(Kind::UuidKey, false)]}));

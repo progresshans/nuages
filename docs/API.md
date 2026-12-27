@@ -70,16 +70,24 @@ pub fn app() -> App {
         .notify(PUBLISH);
 
     #[cfg(feature = "html")]
-    let posts = posts.pages("/articles/").article_layout().admin(
-        Admin::at("/admin/articles/")
-            .group("Board")
-            .history_with_names()
-            .column(Article::TITLE)
-            .column(Article::AUTHOR)
-            .column(Article::PUBLISHED)
-            .action(PUBLISH)
-            .bulk_action(PUBLISH),
-    );
+    let posts = posts
+        .pages("/articles/")
+        .editorial(
+            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+                .byline(Article::AUTHOR)
+                .aside(Article::REVIEW_NOTE)
+                .publication(Article::PUBLISHED, PUBLISH),
+        )
+        .admin(
+            Admin::at("/admin/articles/")
+                .group("Board")
+                .history_with_names()
+                .column(Article::TITLE)
+                .column(Article::AUTHOR)
+                .column(Article::PUBLISHED)
+                .action(PUBLISH)
+                .bulk_action(PUBLISH),
+        );
 
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
@@ -105,7 +113,7 @@ pub fn app() -> App {
 }
 ```
 
-[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
+[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. [`Editorial`](WEB.md#게시물의-표시-역할-선택하기)로 제목·본문·작성자·검토 메모와 게시 동작을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 
@@ -620,7 +628,9 @@ pub fn preview_route() -> Route {
 
 `{"requested":"2028-02-29"}`를 제출하면 `{"day":"2028-02-29","notify":false}`를 받는다. `notify`의 기본값은 Serde가 적용한다. `deny_unknown_fields`를 선언하면 알 수 없는 키도 거부한다. 다른 모양의 응답이 필요하면 [Shop](../examples/shop/src/routes.rs)처럼 요청과 성공 응답에 다른 타입을 지정한다. 한 쪽에만 필요한 항목은 Serde의 `skip_serializing` 또는 `skip_deserializing`으로 구분한다.
 
-- `Key<M>`·`UuidKey<M>`·`UuidRef<M>`·`ObjectId`·`Revision`·`Date`·`LocalTime`·`UtcDateTime`·`Decimal<P, S>`는 [기본 스칼라 명세](../crates/nuages/src/dto.rs)를 사용한다. 키는 연결된 모델 전체를 전송하지 않는다. 날짜 형식 표시만으로 실제 달력 값까지 검증되지는 않는다.
+- `Key<M>`·`Ref<M>`·`UuidKey<M>`·`UuidRef<M>`·`ObjectId`·`Revision`·`Date`·`LocalTime`·`UtcDateTime`·`Decimal<P, S>`는 [기본 스칼라 명세](../crates/nuages/src/dto.rs)를 사용한다. 직접 선언한 DTO의 `Ref<M>`는 양의 정수 문자열, `UuidRef<M>`는 UUID 문자열로 키만 전달한다. 대상 모델을 조회하거나 권한을 부여하지 않는다. 등록한 리소스의 중첩 응답과 필드 정책은 그대로 유지한다. 날짜 형식 표시만으로 실제 달력 값까지 검증되지는 않는다.
+- 집계 결과를 문자열로 보내려면 응답 필드의 타입을 `nuages::dto::Count` 또는 `nuages::dto::PositiveCount`로 선언한다. `Count::new(updated)?`는 0 이상을, `PositiveCount::new(rank)?`는 1 이상을 검사한다. 두 타입 모두 JSON 문자열로 직렬화되고 기존 문자열 스키마를 유지한다. `"9007199254740993"`처럼 큰 정수도 자릿수가 보존된다. [Shop의 지출 보고서](../examples/shop/src/spending.rs)와 [승인 집계](../examples/shop/src/approval.rs)에서는 별도 `#[schemars(with = ...)]` 없이 이 타입을 쓴다.
+- `new`에는 `i64`·`u64` 등 `i128`로 변환할 수 있는 정수를 넣는다. 더 큰 값은 정규 십진 문자열을 `parse`하거나 역직렬화한다. 부호·공백·선행 0과 JSON 숫자는 허용하지 않는다. 누락된 집계는 `Option<Count>`로 표현하면 값 없음과 0을 구별할 수 있다. 음수도 유효한 증감량에는 기존 부호 있는 형식을 유지한다.
 - 문자열로 받는 양의 `i64`는 `#[schemars(with = "nuages::dto::PositiveI64")]`로 선언한다. [주문 수량](../examples/shop/src/orders.rs)이 여기에 해당한다. 같은 범위를 적용할 수 없는 큰 집계에는 `PositiveInteger` 또는 `NonNegativeInteger`를 쓴다. 두 표기는 각각 양수와 0 이상의 정규 십진 문자열로, 64비트 저장 한도를 추가하지 않는다.
 - 요청은 객체로 감싼다. `{"lines":[...]}` 같은 중첩 배열과 최상위 배열 응답을 사용할 수 있다. 요청 명세의 최상위 타입으로 배열만 지정하면 앱 구성 단계에서 오류가 난다.
 - `Route::post`의 입력 선언과 `ctx.input::<T>()`는 같은 타입을 선택한다. 수동 선언과 Rust 처리기 사이의 타입 일치를 컴파일러가 전부 확인할 수는 없다. [오류 경로와 응답 검사](WEB.md#p27-입력-오류와-스키마-참조) 및 [변경 안내](UPGRADING.md#p27-모델-폼과-api)를 참고한다.

@@ -24,12 +24,9 @@ pub struct Report {
 pub struct Expense {
     pub id: Key<Purchase>,
     pub currency: String,
-    #[schemars(with = "dto::PositiveInteger")]
-    pub rank: String,
-    #[schemars(with = "dto::NonNegativeInteger")]
-    pub total_minor: String,
-    #[schemars(with = "dto::PositiveInteger")]
-    pub units: String,
+    pub rank: dto::PositiveCount,
+    pub total_minor: dto::Count,
+    pub units: dto::PositiveCount,
     pub products: Vec<NamedRef>,
     pub acknowledged: bool,
 }
@@ -95,13 +92,9 @@ pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Resu
             items.push(Expense {
                 id,
                 currency: row.partition,
-                rank: row.rank.to_string(),
-                total_minor: amount.to_string(),
-                units: units
-                    .remove(&id)
-                    .flatten()
-                    .ok_or(Error::Storage)?
-                    .to_string(),
+                rank: dto::PositiveCount::new(row.rank)?,
+                total_minor: dto::Count::new(amount)?,
+                units: dto::PositiveCount::new(units.remove(&id).flatten().ok_or(Error::Storage)?)?,
                 products,
                 acknowledged: acknowledged.unwrap_or(false),
             });
@@ -125,8 +118,7 @@ pub struct Selection {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Acknowledgement {
-    #[schemars(with = "dto::NonNegativeInteger")]
-    pub updated: String,
+    pub updated: dto::Count,
 }
 
 /// Only the buyer's personal marker changes. No approval, receipt, stock,
@@ -153,8 +145,7 @@ pub async fn acknowledge(
             vec![Purchase::BUYER_ACKNOWLEDGED.set(Some(true))],
         )
         .await?;
+    let updated = dto::Count::new(updated)?;
     cmd.commit().await?;
-    Ok(Acknowledgement {
-        updated: updated.to_string(),
-    })
+    Ok(Acknowledgement { updated })
 }

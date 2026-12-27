@@ -613,10 +613,14 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
 }
 
 pub(crate) fn page(fields: &Fields) -> Value {
+    page_of(record(fields, Shape::Read))
+}
+
+pub(crate) fn page_of(item: Value) -> Value {
     json!({
         "type":"object","additionalProperties":false,"required":["items","page","has_next"],
         "properties":{
-            "items":{"type":"array","items":record(fields,Shape::Read)},
+            "items":{"type":"array","items":item},
             "page":{"type":"integer","minimum":1},"has_next":{"type":"boolean"}
         }
     })
@@ -878,6 +882,13 @@ impl Operation {
                     Output::Image => return Self::Image.responses(accounts),
                 };
                 let mut responses = success("200", schema);
+                if api.conditional {
+                    let etag = json!({"required":true,"schema":{"type":"string"}});
+                    responses["200"]["headers"]["ETag"] = etag.clone();
+                    responses["304"] = json!({
+                        "description":"Not modified", "headers":{"ETag":etag}
+                    });
+                }
                 if let Some(status) = api.additional_success() {
                     let code = status.as_str();
                     responses[code] = responses["200"].clone();
@@ -1010,6 +1021,14 @@ impl Operation {
         match self {
             Self::Service(api) => {
                 params.extend(api.query.iter().map(service_query));
+                if api.conditional {
+                    params.push(parameter(
+                        "If-None-Match",
+                        "header",
+                        false,
+                        json!({"type":"string"}),
+                    ));
+                }
                 for header in &api.headers {
                     let mut schema = json!({"type":"string","pattern":"^[ -~]*$"});
                     if let Some(limit) = header.max_len {

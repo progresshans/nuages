@@ -161,6 +161,23 @@ Route::post_typed(
 
 기존 인증·CSRF와 아래의 객체·오류 규칙을 그대로 적용한다. PATCH와 PUT은 `#[serde(deny_unknown_fields)]` 등으로 허용 필드를 닫고 전체 교체에는 모든 키를 요구한다. HTML과 같은 `Form`을 쓰거나 응답 헤더를 직접 붙일 때는 일반 경로에 `dto::request`나 `dto::response`를 조합할 수 있다. [방향별 필드와 응답 상태 검사](../crates/nuages/tests/storage/dto/typed.rs)
 
+#### 목록을 페이지 타입으로 반환하기
+
+`dto` 기능에서 `Page<T>`를 그대로 반환할 수 있다. 항목 타입 `T`는 `Serialize`와 `schemars::JsonSchema`를 구현한다. `.paged()`는 요청의 `page` 인자를 등록한다. 반환 타입은 응답에 쓰는 항목과 페이지 정보를 정한다. [Shop 상품 목록](../examples/shop/src/routes.rs)은 아래처럼 선언한다.
+
+```rust
+async fn products(ctx: Context) -> Result<Page<ProductView>> {
+    catalog::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await
+}
+
+Route::get_typed("shop.products", "/api/organizations/{org}/products/", products)
+    .paged()
+```
+
+응답은 리소스 목록과 같은 `items`, 1부터 시작하는 `page`, `has_next` 세 항목을 요구한다. 그 밖의 최상위 키는 허용하지 않는다. 각 행에는 `T`의 직렬화 규칙을 적용한다. 경로를 바꿀 때는 명세를 기준으로 생성한 클라이언트도 갱신한다. [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 직원 권한을 확인해 얻은 같은 페이지를 HTML과 JSON에 사용한다. 페이지 타입만으로는 사용자와 조직 범위를 검사할 수 없다.
+
+`rows.map(...)`은 항목을 바꾸며 페이지 번호와 다음 페이지 여부를 보존한다. [Shop 주문 내역](../examples/shop/src/orders.rs)처럼 변환이 실패할 수 있으면 `rows.try_map(...)?`으로 첫 오류를 반환한다. 두 메서드 자체는 SQL을 실행하지 않는다. 결과에 별도 합계가 필요한 [지출 보고서](../examples/shop/src/spending.rs)는 앱의 응답 구조체를 사용한다.
+
 ### 직접 작성한 JSON 경로의 계약
 입력에는 스키마를 반환하는 함수 또는 `Form`을 직접 전달할 수 있다. 다음 예시는 모델에서 가져온 제목을 정리하고 길이를 확인한다. 핸들러의 `ctx.input()`은 정리된 필드를 받는다. 이 경로는 내용을 미리 볼 뿐 저장하지 않는다.
 
@@ -388,9 +405,17 @@ Route::get("build", "/build/", build_schema, |ctx| async move {
 .header("If-None-Match")
 ```
 
-문자열 이름만 쓰면 선택 항목이다. 값은 인쇄 가능한 ASCII 한 줄이며 빈 값도 제출로 본다. 같은 이름의 여러 줄, 필수 헤더 누락, 길이 초과는 Host 확인 뒤 미들웨어 진입 전에 400으로 거절한다. 쉼표로 구분된 한 줄은 그대로 전달한다. OpenAPI에 헤더의 필수 여부와 길이를 표시한다. `If-None-Match`나 `Idempotency-Key`에 따른 동작과 교차 출처 전송 허용은 앱이 별도로 정한다.
+문자열 이름만 쓰면 선택 항목이다. 값은 인쇄 가능한 ASCII 한 줄이며 빈 값도 제출로 본다. 같은 이름의 여러 줄, 필수 헤더 누락, 길이 초과는 Host 확인 뒤 미들웨어 진입 전에 400으로 거절한다. 쉼표로 구분된 한 줄은 그대로 전달한다. OpenAPI에 헤더의 필수 여부와 길이를 표시한다. 수동 헤더 선언에서는 `If-None-Match`나 `Idempotency-Key`에 따른 동작과 교차 출처 전송 허용을 앱이 별도로 정한다.
 
 인증·쿠키·CSRF·Host·Origin·전송 제어 등 예약된 이름은 등록할 수 없다. 서명 웹훅은 기존 전용 헤더 선언을 쓴다. `RequestInfo`의 디버그 출력은 값을 숨긴다. 앱 고유의 비밀 헤더도 이 목록에 넣지 않고, 미들웨어에서는 인증 전 입력을 권한 근거로 쓰지 않는다. [헤더 선언과 요청 검사](../crates/nuages/tests/storage/http_contract/middleware/headers.rs)
+
+#### 변경되지 않은 JSON 응답 확인하기
+
+[Shop의 주문 진행 상태](../examples/shop/src/routes/checkout.rs)처럼 같은 값을 자주 확인하는 `Route::get` 또는 `Route::get_typed`에 `.conditional()`을 선택할 수 있다. GET과 HEAD 모두 먼저 인증, 권한, 핸들러와 성공 응답 검사를 수행한다. 200의 실제 JSON 바이트로 약한 `ETag`를 만든다. 이전 값과 현재 값이 같을 때 본문 전송량을 줄이지만 DB 조회 횟수는 그대로다.
+
+- `If-None-Match`에 이전 태그를 보내면 [약한 비교](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)를 적용한다. 목록 중 하나가 일치하거나 값이 `*`이면 승인된 200 응답을 본문 없는 304로 바꾼다. 값이 다르거나 문법이 잘못되면 200을 유지한다. 현재 보이지 않는 행은 기존 권한 결과를 반환한다.
+- 304의 `Content-Length`는 같은 [200 응답이 가졌을 바이트 수](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)다. 기본 `Cache-Control: private, no-store`를 유지한다. 브라우저가 응답을 저장하고 재검증할 것이라고 가정하지 않는다. 새 본문이 필요하면 조건 없이 다시 조회한다.
+- 자동 처리를 선택하면 같은 요청 헤더를 `.header(...)`로 등록하지 않는다. 핸들러에서 `ETag`를 덮어쓰지 않는다. 교차 출처 앱은 해당 경로와 출처의 CORS 허용 헤더에 `If-None-Match`를 추가해야 태그를 읽고 전송할 수 있다. [실행 사례](../crates/nuages/tests/storage/http_contract/middleware/conditional.rs)
 
 #### 요청 상태와 응답 헤더
 
@@ -550,7 +575,22 @@ HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청�
 
 기본 관리 화면에서 `Admin::action_label_for(작업, 표시명)`을 지정하면 단건과 일괄 버튼에 같은 업무 이름을 표시한다. 이름을 생략하면 일반 관리자는 등록한 작업의 URL 조각을 사용한다. [메모 앱 예제](../crates/nuages/tests/custom_app.rs)는 `resolve` 경로에 `Resolve note`를 표시하고 선택한 항목마다 성공(`completed`)과 버전 충돌을 구분한다. 언어를 바꾸면 현재 목록의 검색어·페이지와 해당 모델에서 허용한 필터를 보존한다.
 
-[게시글 표시 방식](../crates/nuages/src/resource/presentation.rs)은 `.article_layout()`을 선택한 리소스에만 적용된다. Board의 `publish` 동작은 기존 게시 승인 문구와 `published` 결과를 유지한다. 일반 모델에서 필드 이름이 비슷하다는 이유로 게시 작업을 등록하지 않는다. 템플릿에 제공하는 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`과 같은 이름의 데이터 열은 일반 필드 값으로 표시할 수 있지만 그 값 자체를 폼 제출 주소로 해석하지 않는다.
+### 게시물의 표시 역할 선택하기
+
+[Board](../examples/board/src/lib.rs)와 새로 생성한 게시판은 모델 열과 작업을 직접 연결한다. `Editorial::new`의 두 문자열 열은 제목과 본문이다. 작성자·별도 메모·게시 상태는 필요한 경우에만 선택한다.
+
+```rust
+let reader = nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+    .byline(Article::AUTHOR)
+    .aside(Article::REVIEW_NOTE)
+    .publication(Article::PUBLISHED, PUBLISH);
+let posts = posts.pages("/articles/").editorial(reader);
+```
+
+- `byline`에는 `username`을 읽도록 선언한 계정 참조를 지정한다. `aside`는 상세 화면에 표시할 문자열 열이다. 템플릿은 각 역할의 별칭으로 이미 권한을 확인한 응답 값을 읽는다. 필드가 가려졌을 때 원본 모델에서 값을 다시 가져오지 않는다.
+- `publication`은 불리언 열과 등록한 작업을 연결한다. URL 조각을 바꿔도 작업이 같으면 게시 문구와 기본 `published` 결과를 유지한다. 관리자에서 작업 이름을 직접 설정하면 해당 이름과 일반 완료 표시를 사용한다. 필터로도 선언한 상태 열은 관리자에게 보이는 초안만 센다. 상태 열의 집계를 허용하지 않은 직원에게는 초안 합계를 표시하지 않는다.
+- 여러 필터가 있을 때 일반 관리자의 기본 불리언은 선언 순서로 선택한다. 게시물 화면이 명시적으로 선택한 상태 열만 게시 의미를 갖는다. 중복된 역할 열이나 읽기 불가 열, 미등록 게시 작업은 앱 등록 단계에서 거부한다. [별칭과 직원별 화면 검증](../crates/nuages/tests/storage/admin/editorial.rs)
+- 기존 `.article_layout()`은 `title`, `content`와 기존 게시판 이름을 사용하는 앱용으로 유지한다. 템플릿의 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`처럼 이름이 같은 데이터 열의 값을 폼 제출 주소로 해석하지 않는다.
 
 ### 여러 모델을 묶는 관리 홈
 

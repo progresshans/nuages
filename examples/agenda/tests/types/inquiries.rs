@@ -17,6 +17,13 @@ async fn invalid(app: &Application) -> Result<()> {
         .await?
         .expect_status(200)
         .json()?;
+    let inbox =
+        &spec["paths"][INBOX]["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!(inbox["additionalProperties"], false);
+    assert_eq!(inbox["properties"]["page"]["minimum"], 1);
+    let message = &inbox["properties"]["items"]["items"]["properties"];
+    assert!(message.get("received_at").is_some());
+    assert!(message.get("submission").is_none());
     let submit = &spec["paths"][API]["post"];
     assert_eq!(submit["x-guest"], true);
     assert_eq!(submit["x-rate-limit"]["requests"], 5);

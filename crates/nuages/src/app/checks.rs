@@ -317,10 +317,7 @@ impl App {
                         "Set the trusted external HTTPS origin before serving public requests.",
                     ));
                 }
-                for model in project.access_notes() {
-                    issues.push(Check::warning("nuages.model.restricted", "The model is mounted or audited.",
-                        "Use a registered resource for reads and its authorized command for writes.").subject(model));
-                }
+                project.access_notes(&mut issues);
                 (issues, Some(project))
             }
             Err(_) => {

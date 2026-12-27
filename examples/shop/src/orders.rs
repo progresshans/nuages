@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    catalog::{List, PAGE_SIZE, membership},
+    catalog::{PAGE_SIZE, membership},
     models::{Line, Membership, Organization, Product, Purchase},
 };
 
@@ -100,10 +100,8 @@ pub(crate) fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Total {
     pub currency: String,
-    #[schemars(with = "dto::PositiveInteger")]
-    pub orders: String,
-    #[schemars(with = "dto::NonNegativeInteger")]
-    pub total_minor: String,
+    pub orders: dto::PositiveCount,
+    pub total_minor: dto::Count,
 }
 
 /// Aggregate the caller's authorized purchases directly. A purchase with
@@ -122,8 +120,8 @@ pub(crate) async fn totals_by_currency(
     .map(|(currency, (count, amount))| {
         Ok(Total {
             currency,
-            orders: count.to_string(),
-            total_minor: amount.ok_or(Error::Storage)?.to_string(),
+            orders: dto::PositiveCount::new(count)?,
+            total_minor: dto::Count::new(amount.ok_or(Error::Storage)?)?,
         })
     })
     .collect()
@@ -328,7 +326,7 @@ pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) ->
     Ok(receipt)
 }
 
-pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<List<Receipt>> {
+pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Page<Receipt>> {
     let member = membership(&mut cmd, org).await?;
     let query = owned_by(member.user).desc(|p| p.id);
     let purchases = cmd.page(&query, page, PAGE_SIZE).await?;
@@ -340,17 +338,12 @@ pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result
             grouped.entry(line.purchase.id()).or_default().push(line);
         }
     }
-    let mut items = Vec::with_capacity(purchases.items.len());
-    for purchase in purchases.items {
+    let receipts = purchases.try_map(|purchase| {
         let lines = grouped.remove(&purchase.id).ok_or(Error::Storage)?;
-        items.push(receipt(purchase, lines)?);
-    }
+        receipt(purchase, lines)
+    })?;
     cmd.commit().await?;
-    Ok(List {
-        items,
-        page,
-        has_next: purchases.has_next,
-    })
+    Ok(receipts)
 }
 
 pub async fn image(

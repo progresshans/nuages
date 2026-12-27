@@ -176,6 +176,15 @@ def build_slot():
         yield
 
 
+def cargo(*args, **options):
+    """Coordinate the local compiler even for the PR fallback check."""
+    env = os.environ.copy()
+    if env.get("GITHUB_ACTIONS") != "true":
+        env.setdefault("CARGO_BUILD_JOBS", "2")
+    with build_slot():
+        return sp.run(["cargo", *args], cwd=ROOT, text=True, env=env, **options)
+
+
 def build_tests(names, selected, extra_features=(), *, workspace=False):
     """One Cargo invocation for every selected driver and test target."""
     engines = {n: "pg" if n.startswith("pg") else "mysql" if n.startswith("mysql")
@@ -185,7 +194,7 @@ def build_tests(names, selected, extra_features=(), *, workspace=False):
             if not PROJECT.is_file():
                 raise SystemExit(f"먼저 ./db up {name} 을 실행하세요.")
             endpoint(name)
-    args = ["cargo", "test", "--profile", "verify", "--locked", "--no-run",
+    args = ["test", "--profile", "verify", "--locked", "--no-run",
             "--message-format=json-render-diagnostics"]
     features = set(extra_features)
     for package in dict.fromkeys(p for p,_,_ in selected):
@@ -205,13 +214,9 @@ def build_tests(names, selected, extra_features=(), *, workspace=False):
         # Cargo emits the test executable paths before build-finished.
         # Let Cargo run every ordinary test and doctest, including binaries
         # outside the server selection. Reuse this invocation's paths only.
-        args = ["cargo", "test", "--workspace", "--all-features", "--locked",
+        args = ["test", "--workspace", "--all-features", "--locked",
                 "--profile", "verify", "--no-fail-fast", "--message-format=json-render-diagnostics"]
-    env = os.environ.copy()
-    if env.get("GITHUB_ACTIONS") != "true":
-        env.setdefault("CARGO_BUILD_JOBS", "2")
-    with build_slot():
-        data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, env=env)
+    data = cargo(*args, stdout=sp.PIPE)
     binaries = {}
     built = reused = 0
     finished = False
@@ -575,7 +580,8 @@ def main(args):
                   "--migrations=keys", "--migrations=foreign", "--migrations=inspect",
                   "--accounts", "--social"]
         if names == ["full"]:
-            groups += ["--cache", "--files", "--migrations=merge"]
+            groups += ["--cache", "--files", "--migrations=merge", "--migrations=backfill",
+                       "--migrations=columns"]
         return verify(groups, candidate=names[0])
     if action == "rehearse":
         return rehearse(names)

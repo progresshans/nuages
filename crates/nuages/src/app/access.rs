@@ -1,0 +1,129 @@
+//! Resolve direct access once at assembly. Offline diagnostics use exactly
+//! that decision, not a second interpretation of model attributes.
+use super::{Check, Error, Model, Project, Registry, Result, TypeId};
+use crate::data::OnDelete;
+use std::collections::BTreeMap;
+
+/// Model registration, not a grant to any actor. A named read still has
+/// to pass the resource's policy, membership and field checks at runtime.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
+pub struct AccessPlan {
+    pub direct: bool,
+    pub mounted: bool,
+    pub audit_required: bool,
+    pub staff_permissions: bool,
+    /// Named transaction entry points. Embedded and handler-only views
+    /// do not create independent report routes.
+    pub reports: Vec<&'static str>,
+}
+
+impl Registry {
+    pub(crate) fn report_for<M: Model>(&mut self, name: &'static str) -> Result<()> {
+        self.models
+            .get_mut(M::NAME)
+            .ok_or(Error::Internal)?
+            .reports
+            .insert(name);
+        Ok(())
+    }
+
+    pub(super) fn resolve_storage(&mut self, issues: &mut Vec<Check>) -> Result<()> {
+        let mut first = None;
+        for (name, m) in &self.models {
+            let direct = m.policy_site.is_none() && !m.audit;
+            for field in m.fields {
+                let rule = match field.on_delete {
+                    Some(OnDelete::Cascade) => "Cascade",
+                    Some(OnDelete::SetNull) => "SetNull",
+                    _ => continue,
+                };
+                #[cfg(feature = "images")]
+                let image_cascade =
+                    self.access.command_image == Some(m.rust_type) && rule == "Cascade";
+                #[cfg(not(feature = "images"))]
+                let image_cascade = false;
+                let (code, reason, hint) = if !direct {
+                    (
+                        "nuages.model.restrict_delete",
+                        "A mounted or audited child requires Restrict.",
+                        "Use Restrict and change dependents through their policy and audit before deleting the parent.",
+                    )
+                } else if image_cascade {
+                    (
+                        "nuages.model.image_delete",
+                        "Deleting a parent cannot bypass image retirement.",
+                        "Use Restrict or a nullable SetNull reference on the image owner.",
+                    )
+                } else {
+                    continue;
+                };
+                let subject = format!("{name}.{}", field.name);
+                issues.push(
+                    Check::error(code, reason, hint)
+                        .subject(&subject)
+                        .at(m.origin),
+                );
+                first.get_or_insert_with(|| {
+                    Error::Schema(format!(
+                        "{}.{} cannot use {rule}. {reason} {hint}",
+                        m.rust_name, field.name
+                    ))
+                });
+            }
+            if direct {
+                self.access.direct.insert(m.rust_type);
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+}
+
+impl Project {
+    /// Whether this project accepts raw transaction operations for M.
+    /// A mounted or audited model requires its authorized entry point.
+    pub fn has_direct_access<M: Model>(&self) -> bool {
+        self.definition.storage.direct.contains(&TypeId::of::<M>())
+    }
+
+    /// Inspect model access after registering all resources. This is offline
+    /// and does not grant permissions or read an account or database.
+    pub fn access_plan(&self) -> BTreeMap<&'static str, AccessPlan> {
+        self.models
+            .iter()
+            .map(|(&name, m)| {
+                (
+                    name,
+                    AccessPlan {
+                        direct: self.definition.storage.direct.contains(&m.rust_type),
+                        mounted: m.policy_site.is_some(),
+                        audit_required: m.audit,
+                        staff_permissions: m.staff_permissions,
+                        reports: m.reports.iter().copied().collect(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn access_notes(&self, issues: &mut Vec<Check>) {
+        for (&name, m) in &self.models {
+            if m.explicit_model && !self.definition.storage.direct.contains(&m.rust_type) {
+                let hint = if m.reports.is_empty() {
+                    "No independent report is registered. Use an authorized command or mount a named resource."
+                } else {
+                    "Run nuages schema access for report names. Use an authorized command for writes."
+                };
+                issues.push(
+                    Check::warning(
+                        "nuages.model.restricted",
+                        "The model is mounted or audited.",
+                        hint,
+                    )
+                    .subject(name)
+                    .at(m.origin),
+                );
+            }
+        }
+    }
+}

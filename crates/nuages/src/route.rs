@@ -64,6 +64,7 @@ pub(crate) struct Contract {
     pub read_timeout: Option<Duration>,
     pub rate_limit: Option<(u32, Duration)>,
     pub paged: bool,
+    pub conditional: bool,
     post_success: PostSuccess,
 }
 
@@ -139,6 +140,7 @@ impl<V: 'static> Route<V> {
                 read_timeout: None,
                 rate_limit: None,
                 paged: false,
+                conditional: false,
                 post_success: PostSuccess::Standard,
             },
         }
@@ -219,6 +221,20 @@ impl<V: 'static> Route<V> {
         // DELETE has no request body but uses the same credential
         // requirements as the other writes.
         let write = self.contract.method != Method::GET;
+        if self.contract.conditional
+            && (write
+                || !matches!(self.contract.output, Output::Json(_))
+                || self
+                    .contract
+                    .headers
+                    .iter()
+                    .any(|p| p.name.eq_ignore_ascii_case("if-none-match")))
+        {
+            return Err(Error::Schema(format!(
+                "{}: conditional() requires a JSON GET and owns If-None-Match",
+                self.name
+            )));
+        }
         if self.contract.post_success == PostSuccess::Conflict {
             return Err(Error::Schema(format!(
                 "{}: choose either created() or accepted() for a POST",
@@ -381,6 +397,16 @@ impl Route {
             f,
         )
     }
+    /// Compare If-None-Match with a weak ETag computed from the validated
+    /// JSON representation of this GET or HEAD. Authorization, the handler
+    /// and all field checks run before comparison. A match returns a bodyless
+    /// 304. This retains the normal private, no-store response policy.
+    /// Do not also declare the header or set an ETag in the handler.
+    pub fn conditional(mut self) -> Self {
+        self.contract.conditional = true;
+        self
+    }
+
     /// Return a binary attachment. Session and public-read behavior match GET.
     pub fn download<F, Fut>(name: &str, path: &str, f: F) -> Self
     where

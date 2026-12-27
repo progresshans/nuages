@@ -82,7 +82,7 @@ impl Transaction {
             .map_err(|_| Error::Forbidden)?;
         // A view-only projection can carry additional rules in its handler.
         // It is never an independent collection available to a report.
-        if resource.api.is_none() && resource.pages.is_none() && resource.admin.is_none() {
+        if !resource.accepts_reports() {
             return Err(Error::Forbidden);
         }
         Ok(ResourceQuery {

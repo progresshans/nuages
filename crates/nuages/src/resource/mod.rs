@@ -26,6 +26,7 @@ mod permission;
 pub use permission::Permission;
 mod picker;
 mod presentation;
+pub use presentation::Editorial;
 mod read;
 mod report;
 pub use report::{ResourceHandle, ResourceQuery};
@@ -381,7 +382,7 @@ pub struct Resource<M, Site = ()> {
     admin_pages: Vec<admin_page::Page<M, Site>>,
     read_only: bool,
     detail: &'static str,
-    presentation: presentation::Layout,
+    presentation: presentation::Layout<M>,
     #[cfg(feature = "images")]
     image: Option<crate::ImageOptions>,
     #[cfg(feature = "files")]
@@ -731,6 +732,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.register_nested(registry, root)
     }
 
+    // A handler-only view may impose additional rules. Never expose it as
+    // an independent transaction report, even in offline operator guidance.
+    fn accepts_reports(&self) -> bool {
+        self.api.is_some() || self.pages.is_some() || self.admin.is_some()
+    }
+
     pub(crate) fn install(self, registry: &mut Registry) -> Result<()> {
         self.install_shared(registry).map(|_| ())
     }
@@ -774,6 +781,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )));
         }
         registry.resource_origins.insert(self.name, registry.origin);
+        if self.accepts_reports() {
+            registry.report_for::<M>(self.name)?;
+        }
         let views = std::mem::take(&mut self.views);
         let operation_ids = std::mem::take(&mut self.operation_ids);
         registry.requires_accounts |= !self.read_only || self.admin.is_some();

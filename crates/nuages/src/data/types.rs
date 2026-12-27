@@ -100,7 +100,8 @@ impl<'de, M> Deserialize<'de> for Key<M> {
     }
 }
 
-/// A reference stores only the key. No lookup occurs when it is accessed.
+/// A reference stores only the key. Serde uses the same decimal string as
+/// [Key] without looking up the target or serializing its fields.
 pub struct Ref<M>(Key<M>);
 impl<M> Ref<M> {
     pub const fn new(id: Key<M>) -> Self {
@@ -125,6 +126,17 @@ impl<M> Eq for Ref<M> {}
 impl<M> fmt::Debug for Ref<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Ref({})", self.0)
+    }
+}
+
+impl<M> Serialize for Ref<M> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+impl<'de, M> Deserialize<'de> for Ref<M> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        Key::<M>::deserialize(deserializer).map(Self)
     }
 }
 

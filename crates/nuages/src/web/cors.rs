@@ -153,17 +153,32 @@ impl Cors {
         Ok(Some(grant.origin.clone()))
     }
 
-    pub(super) fn finish(&self, name: &str, grant: Option<HeaderValue>, headers: &mut HeaderMap) {
+    pub(super) fn finish(
+        &self,
+        ep: &Endpoint,
+        grant: Option<HeaderValue>,
+        headers: &mut HeaderMap,
+    ) {
+        let name = &ep.name;
         if self.configured(name) {
             headers.append(header::VARY, HeaderValue::from_static("Origin"));
         }
         if let Some(origin) = grant {
+            let expose_tag = ep.service().is_some_and(|c| c.conditional)
+                && origin
+                    .to_str()
+                    .ok()
+                    .and_then(|s| self.grant(name, s))
+                    .is_some_and(|g| g.headers.contains("if-none-match"));
             permit(origin, headers);
+            let exposed = if expose_tag {
+                "X-Request-ID, WWW-Authenticate, Retry-After, API-Version, Deprecation, Sunset, ETag"
+            } else {
+                "X-Request-ID, WWW-Authenticate, Retry-After, API-Version, Deprecation, Sunset"
+            };
             headers.insert(
                 header::ACCESS_CONTROL_EXPOSE_HEADERS,
-                HeaderValue::from_static(
-                    "X-Request-ID, WWW-Authenticate, Retry-After, API-Version, Deprecation, Sunset",
-                ),
+                HeaderValue::from_static(exposed),
             );
         }
     }

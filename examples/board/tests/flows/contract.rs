@@ -30,6 +30,13 @@ fn board_commands_inspect_the_project_without_creating_a_database() -> Result<()
         .origin("https://board.example")
         .project(root.path())?;
     assert_eq!(spec, configured.describe());
+    let access: Value = serde_json::from_slice(&run(&["schema", "access"]))?;
+    assert_eq!(access, serde_json::to_value(configured.access_plan())?);
+    let article = &access["board.Article"];
+    assert_eq!(article["direct"], false);
+    assert_eq!(article["audit_required"], true);
+    assert_eq!(article["reports"], json!(["board.articles", "board.cards"]));
+    assert!(!spec.to_string().contains("audit_required"));
     assert_eq!(
         spec["components"]["securitySchemes"]["session"]["name"],
         "__Host-nuages"

@@ -14,7 +14,7 @@ Run with cargo run -- <command> in the project root.
 
   check [--deploy] [--database] [--format human|json]
       Validate declarations offline. --database verifies installed migrations and declared indexes.
-  describe | schema init <model>
+  describe | schema init <model> | schema access
   preview-delete <app.Model> <id>  Count managed references without authorizing or deleting.
   inspectdb [--json] [table ...]  Draft models or report table and column compatibility.
       Select physical table names or inspect all user tables. Review warnings on stderr.
@@ -445,6 +445,10 @@ pub(crate) fn run(app: App) -> Result<()> {
             );
         }
         ["schema", "init", model] => println!("{}", app.project(".")?.schema(model)?),
+        ["schema", "access"] => {
+            let project = app.project(".")?;
+            println!("{}", serde_json::to_string_pretty(&project.access_plan())?);
+        }
         ["migrations", "rollout", "--from", from] => {
             let from = from
                 .parse::<usize>()

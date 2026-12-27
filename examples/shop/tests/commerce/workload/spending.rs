@@ -44,8 +44,8 @@ async fn by_order(ctx: Context) -> Result<Response> {
     {
         totals.push(Total {
             currency,
-            orders: count.to_string(),
-            total_minor: amount.ok_or(Error::Storage)?.to_string(),
+            orders: dto::PositiveCount::new(count)?,
+            total_minor: dto::Count::new(amount.ok_or(Error::Storage)?)?,
         });
     }
     let ranked = cmd
@@ -94,9 +94,9 @@ async fn by_order(ctx: Context) -> Result<Response> {
         items.push(Expense {
             id,
             currency: row.partition,
-            rank: row.rank.to_string(),
-            total_minor: amount.to_string(),
-            units: units.to_string(),
+            rank: dto::PositiveCount::new(row.rank)?,
+            total_minor: dto::Count::new(amount)?,
+            units: dto::PositiveCount::new(units)?,
             products,
             acknowledged: acknowledged.unwrap_or(false),
         });

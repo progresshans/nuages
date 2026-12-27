@@ -22,16 +22,24 @@ pub fn app() -> App {
         .notify(PUBLISH);
 
     #[cfg(feature = "html")]
-    let posts = posts.pages("/articles/").article_layout().admin(
-        Admin::at("/admin/articles/")
-            .group("Board")
-            .history_with_names()
-            .column(Article::TITLE)
-            .column(Article::AUTHOR)
-            .column(Article::PUBLISHED)
-            .action(PUBLISH)
-            .bulk_action(PUBLISH),
-    );
+    let posts = posts
+        .pages("/articles/")
+        .editorial(
+            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+                .byline(Article::AUTHOR)
+                .aside(Article::REVIEW_NOTE)
+                .publication(Article::PUBLISHED, PUBLISH),
+        )
+        .admin(
+            Admin::at("/admin/articles/")
+                .group("Board")
+                .history_with_names()
+                .column(Article::TITLE)
+                .column(Article::AUTHOR)
+                .column(Article::PUBLISHED)
+                .action(PUBLISH)
+                .bulk_action(PUBLISH),
+        );
 
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
