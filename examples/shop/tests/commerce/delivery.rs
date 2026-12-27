@@ -99,6 +99,12 @@ pub(super) async fn receive(
     let replies = [one?.expect_status(204), two?.expect_status(204)];
     for reply in &replies {
         assert!(reply.bytes().is_empty() && reply.header("set-cookie").is_none());
+        assert!(
+            reply
+                .header("x-app-carrier-ms")
+                .and_then(|v| v.parse::<u128>().ok())
+                .is_some()
+        );
     }
     let clash = payload(order, "delivered");
     send(&mut first, f.org, &clash, ts, &clash)

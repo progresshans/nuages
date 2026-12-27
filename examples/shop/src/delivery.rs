@@ -141,7 +141,22 @@ pub fn with_carrier(app: App, org: Key<Organization>, operator: Key<User>, key: 
         mac.verify_slice(&bytes).map_err(|_| Error::Forbidden)
     })
     .command_timeout(Duration::from_secs(5));
-    app.route(
+    // Keep timing local to the request, including rejected carrier calls.
+    // Completion measures response preparation, not transfer or queue time.
+    struct Started(std::time::Instant);
+    let timing = Middleware::provide(|_| async { Ok(Started(std::time::Instant::now())) })
+        .on_response(|request, _, headers| {
+            if request.route_name() == Some("shop.carrier")
+                && let Some(started) = request.request_data::<Started>()
+            {
+                headers.set(
+                    "X-App-Carrier-Ms",
+                    &started.0.elapsed().as_millis().to_string(),
+                )?;
+            }
+            Ok(())
+        });
+    app.middleware(timing).route(
         Route::webhook(
             "shop.carrier",
             "/hooks/carrier/",
