@@ -195,12 +195,14 @@ pub(super) fn register(app: App, published: bool) -> App {
                 "/by-speaker/{speaker}/",
                 |view: ListView<Talk>| async move {
                     let key = view.path_uuid::<Speaker>("speaker")?;
-                    let cards = view.objects().for_parent(Talk::SPEAKER, key)?;
+                    let mut cards = view.objects().for_parent(Talk::SPEAKER, key)?;
                     // This projection includes a name, but its public schema omits
                     // the speaker ID. Do not match that private key on any path.
                     assert_eq!(cards.count().await?, 0);
                     assert!(!cards.exists().await?);
-                    view.json(cards.page(1).await?)
+                    // A shared report must retain the parent visibility
+                    // check rather than rebuilding a query for all talks.
+                    view.json(nuages::ReadScope::page(&mut cards, 1).await?)
                 },
             )
             .uuid("speaker")

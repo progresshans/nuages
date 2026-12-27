@@ -1,9 +1,9 @@
 use super::{
-    inventory::{Product, STOCK, inventory_editor, inventory_reader, low_stock, shortage},
+    inventory::{STOCK, inventory_editor, inventory_reader, low_inventory, shortage},
     manager,
     purchasing::{ORDERS, Purchase},
 };
-use nuages::prelude::*;
+use nuages::{ReadScope, prelude::*};
 use serde_json::{Value, json};
 
 #[cfg(feature = "report-cache")]
@@ -70,10 +70,9 @@ async fn summary(
     report: &mut Command,
     page: u32,
 ) -> Result<((i64, i64), Page<Value>, Option<i64>)> {
-    let mut products = STOCK.read(report)?.filter(low_stock());
-    let c = Product::cols();
+    let mut products = low_inventory(STOCK.read(report)?);
     let counts = products
-        .aggregate((c.id.count(), c.id.count().filter(c.on_hand.eq(0))))
+        .aggregate_with(|c| (c.id.count(), c.id.count().filter(c.on_hand.eq(0))))
         .await?;
     let stock = products.page(page).await?;
     let pending = if manager(report.actor()) {

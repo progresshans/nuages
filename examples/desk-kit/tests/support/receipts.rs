@@ -41,11 +41,15 @@ pub async fn exercise(
     // Count only the policy-filtered query. Login, authorization, opening
     // the snapshot and completing it can each perform independent work.
     let mut report = app.snapshot_for(Key::<User>::new(viewer.id())?).await?;
-    // Hosts may already have other publications. Look up exactly this one.
-    let mut notices = report
+    // Include the original draft and this publication, not unrelated
+    // notices installed by a particular host.
+    let notices = report
         .resource::<Notice>(NOTICES)?
-        .filter(Notice::PUBLISHED & Notice::ID.eq(id.parse()?));
-    assert_eq!(assert_queries(1, notices.count()).await?, 1);
+        .filter(Notice::ID.is_in([Key::new(1)?, id.parse()?]));
+    assert_eq!(
+        assert_queries(1, desk_kit::counts(notices)).await?,
+        (2, 1, 1)
+    );
     report.commit().await?;
     let mut reader = viewer.login().await?;
     let saved = reader

@@ -704,6 +704,32 @@ for id in &ids {
 - `Resource::nested`로 등록한 참조와 읽을 수 있는 부모 ID가 필요하다. 참조를 제외한 자식 스키마나 허용하지 않은 필터·정렬은 거부한다. 부모가 없거나 부모의 범위·출력 규칙으로 ID가 보이지 않으면 그 키의 페이지는 비어 있다. 자식의 행별 규칙이 참조를 숨긴 경우에도 해당 행을 표시 수나 다음 페이지 판정에 포함하지 않는다.
 - [묶음 조회](../crates/nuages/src/resource/report/prefetch.rs)는 중복 키를 합치고 각 키의 첫 페이지를 반환한다. 크기는 양수로 정한다. 앱은 원래 부모 페이지 순서대로 결과를 결합한다. 키를 SQL 매개변수 한도에 맞춰 나누고 관계별로 조회한다. 일반적인 경우 SQL 창 함수로 부모마다 한 행을 더 읽는다. Rust 행 규칙을 먼저 적용해야 할 때는 조건에 맞는 행을 순서대로 스트리밍하며 부모별 표시 범위와 확인용 한 행만 보관한다. 이 경우 DB에서 읽는 행 수는 더 많을 수 있다.
 
+### 화면과 명령에서 같은 보고서 쓰기
+
+[Desk Kit의 공지 현황](../examples/desk-kit/src/lib.rs)은 관리자 페이지와 관리 명령에서 전체·게시·초안 건수를 함께 표시한다. 보고서에는 조회할 수 있는 범위가 이미 정해진 `impl ReadScope<Notice>`를 넘긴다.
+
+```rust
+use nuages::{ReadScope, prelude::*};
+
+async fn counts(mut notices: impl ReadScope<Notice>) -> Result<(i64, i64, i64)> {
+    let (total, published) = notices.aggregate_with(|n| {
+        (n.published.count(), n.published.count().filter(n.published.eq(true)))
+    }).await?;
+    Ok((total, published, total - published))
+}
+
+// 관리자 화면
+let totals = counts(view.objects()).await?;
+// 같은 공지 리소스를 읽을 권한을 확인한 관리 명령
+let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
+```
+
+두 호출은 각각 현재 범위에서 한 번 집계한다. `count()`는 NULL을 세지 않으므로 두 화면 모두에 공개되고 항상 값이 있는 게시 여부 열을 골랐다. [두 앱의 공지 검사](../examples/desk-kit/tests/support/receipts.rs)는 특정 공지만 골라 집계 SQL 한 번으로 세 건수를 확인한다. 로그인·조직 확인·부모 조회는 별도의 SQL을 쓸 수 있다.
+
+- `ReadScope`를 가져오면 `Objects`와 `ResourceQuery`에 모두 `project_page_with(page, |p| (p.id, p.name))`, `aggregate_with(|p| p.on_hand.sum())`, `grouped_with(|p| (p.reorder_at, p.id.count()))`, `grouped_page_with(page, |p| (p.reorder_at, p.id.count()))`를 쓸 수 있다. 선택 함수는 열 구성을 정할 때 한 번 실행한다. 기존 열 상수와 `project_page`, `aggregate`, `grouped`, `grouped_page`도 그대로 쓴다.
+- [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 `fn low_inventory<S: ReadScope<Product>>(stock: S) -> S`에서 `stock.filter(low_stock())`를 반환한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
+- 요청의 부모·관리자 열, 기존 조건, 사용자의 권한과 조직, 호출자의 연결을 유지한다. 일반 화면의 여러 독립 호출에는 공통 스냅샷이 생기지 않는다. [접근할 수 없는 열](../crates/nuages/tests/storage/reports/resource.rs)이나 [행마다 가릴 수 있는 값](../crates/nuages/tests/storage/resource_reads.rs)을 타입이 고정된 결과로 읽을 수 없다. 행별로 달라지는 출력은 `page`로 받는다.
+
 ### 직접 작성한 목록에서 페이지 사용하기
 
 `ListView::objects()`도 같은 필터·정렬·분기와 조회 연산을 제공한다. 필터를 적용한 `objects.get(id)`와 요청 단위로 원본 리소스의 공개 결과를 보관하는 `view.get(id)`를 구분한다.

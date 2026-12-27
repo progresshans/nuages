@@ -27,6 +27,8 @@ mod presentation;
 mod read;
 mod report;
 pub use report::{ResourceHandle, ResourceQuery};
+mod scope;
+pub use scope::ReadScope;
 mod tasks;
 mod write_view;
 pub use write_view::{Saved, WriteView};
