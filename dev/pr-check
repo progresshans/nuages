@@ -82,10 +82,17 @@ def plan(paths):
     return targets, features
 
 
+def documentation(path):
+    # Only the tables published alongside the research notes are reports.
+    # A CSV in a fixture, app or build input still needs its normal checks.
+    parent, _, name = path.rpartition("/")
+    return path.endswith(".md") or (parent == "docs/reference" and name.endswith(".csv"))
+
+
 def main(base):
     sp.run(["git", "diff", "--check", base, "HEAD"], check=True)
     names = sp.check_output(["git", "diff", "--name-only", "-z", "--no-renames", base, "HEAD"])
-    paths = [os.fsdecode(p) for p in names.split(b"\0") if p and not p.endswith(b".md")]
+    paths = [p for p in map(os.fsdecode, names.split(b"\0")) if p and not documentation(p)]
     if not paths:
         print("Documentation change. No Rust build selected.")
         return
