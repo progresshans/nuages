@@ -408,6 +408,66 @@ async fn provisioning_failure_does_not_leave_a_staff_or_group_grant() -> Result<
 }
 
 #[tokio::test]
+async fn grant_rename_rolls_back_grants_sessions_and_audit_together() -> Result<()> {
+    let (_dir, auth) = fixture(Accounts::username()).await?;
+    let password = token()?;
+    let user = auth.create_user("manager", &password).await?;
+    auth.provision_staff(user.id, "team", "legacy.Post.view")
+        .await?;
+    let session = auth
+        .login(&auth.session(None).await?, "manager", &password)
+        .await?;
+    let pool = auth.pool.sqlite();
+    let entries = || {
+        sqlx::query_as::<_, (String, String)>(
+        "SELECT permission,action FROM nuages_account_audit WHERE permission IS NOT NULL ORDER BY id"
+    ).fetch_all(pool)
+    };
+    let before = entries().await?;
+    let transfer = || async {
+        auth.config()
+            .transfer_grants(
+                auth.pool.begin_write().await?,
+                2,
+                "legacy.Post",
+                "desk.Notice",
+                true,
+            )
+            .await
+    };
+    sqlx::query(
+        "CREATE TRIGGER reject_transfer BEFORE INSERT ON nuages_account_audit
+         WHEN NEW.permission='desk.Notice.view'
+         BEGIN SELECT RAISE(ABORT, 'unavailable'); END",
+    )
+    .execute(pool)
+    .await?;
+    assert!(transfer().await.is_err());
+    assert_eq!(entries().await?, before);
+    let actor = auth.existing_session(session.token()).await?.unwrap();
+    assert!(actor.actor().unwrap().can("legacy.Post.view"));
+    assert!(!actor.actor().unwrap().can("desk.Notice.view"));
+    sqlx::query("DROP TRIGGER reject_transfer")
+        .execute(pool)
+        .await?;
+    assert!(transfer().await?.applied);
+    assert!(auth.existing_session(session.token()).await?.is_none());
+    let mut expected = before;
+    expected.push(("legacy.Post.view".into(), "permission.revoked".into()));
+    expected.push(("desk.Notice.view".into(), "permission.granted".into()));
+    assert_eq!(entries().await?, expected);
+    assert!(!transfer().await?.applied);
+    assert_eq!(entries().await?, expected);
+
+    // A legacy direct group with no owner cannot be adopted.
+    sqlx::query(
+        "INSERT INTO nuages_permission (group_name,permission) VALUES ('@nuages/staff/21','legacy.Post.view')"
+    ).execute(pool).await?;
+    assert!(matches!(transfer().await, Err(Error::Constraint)));
+    Ok(())
+}
+
+#[tokio::test]
 async fn alternate_identity_applies_to_sessions_grants_and_recovery() -> Result<()> {
     use crate::data::Entity;
 

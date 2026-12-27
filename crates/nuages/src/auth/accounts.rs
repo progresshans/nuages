@@ -1,6 +1,7 @@
 use super::{Actor, Auth, Conn, Dialect, Error, Result, db, digest, random_bytes};
 
 pub(crate) mod direct;
+mod grants;
 
 /// The immutable SQLite history stores exact group names directly. The server
 /// tables index their fixed-size keys, so group names need no prefix limits.
@@ -436,7 +437,8 @@ impl Auth {
         direct::ordinary(group)?;
         let mut tx = self.pool.begin_write().await?;
         let changes = [
-            self.permission_on(&mut tx, group, permission, true, Some(id))
+            self.users
+                .permission_on(&mut tx, group, permission, true, Some(id))
                 .await?,
             self.change_on(&mut tx, id, Change::Staff(true)).await?,
             self.change_on(&mut tx, id, Change::Membership(group, true))
@@ -594,6 +596,7 @@ impl Auth {
         direct::ordinary(group)?;
         let mut tx = self.pool.begin_write().await?;
         let event = self
+            .users
             .permission_on(&mut tx, group, permission, granted, None)
             .await?;
         tx.commit().await.map_err(|_| Error::CommitUnknown)?;
@@ -602,7 +605,11 @@ impl Auth {
         }
         Ok(())
     }
+}
 
+// Group changes also run in the offline migration command. Use the same
+// configured account table without starting a mailer or login service.
+impl super::UserTable {
     async fn permission_on(
         &self,
         conn: &mut Conn,
@@ -640,7 +647,7 @@ impl Auth {
                 "SELECT id FROM {} WHERE id IN
                  (SELECT user_id FROM nuages_membership WHERE group_key = ?) OR id = ?
                  ORDER BY id FOR UPDATE",
-                self.users.name()
+                self.name()
             ))
             .bind(key.as_slice())
             .bind(new_member.unwrap_or(0))
@@ -669,7 +676,7 @@ impl Auth {
         for sql in [
             format!(
                 "UPDATE {} SET auth_version = auth_version + 1 WHERE id IN {members}",
-                self.users.name()
+                self.name()
             ),
             format!("DELETE FROM nuages_session WHERE user_id IN {members}"),
             format!("DELETE FROM nuages_reset WHERE user_id IN {members}"),

@@ -24,6 +24,52 @@ fn group_name(id: i64) -> String {
     format!("{PREFIX}{id}")
 }
 
+/// Migration may only move a reserved grant for its sole original owner.
+pub(super) async fn is_direct(conn: &mut Conn, group: &str) -> Result<bool> {
+    let Some(value) = group.strip_prefix(PREFIX) else {
+        return Ok(false);
+    };
+    let id = value.parse::<i64>().map_err(|_| Error::Constraint)?;
+    if id <= 0 || group_name(id) != group {
+        return Err(Error::Constraint);
+    }
+    check_owner(conn, group, id).await?;
+    Ok(true)
+}
+
+async fn check_owner(conn: &mut Conn, group: &str, id: i64) -> Result<()> {
+    // A legacy group using the reserved spelling must not turn into a
+    // shared direct grant or import unrelated permissions on first use.
+    let column = group_column(conn.dialect());
+    let key = digest("group", group);
+    let members = db::query_scalar::<i64>(format!(
+        "SELECT user_id FROM nuages_membership WHERE {column}=?"
+    ));
+    let members = if conn.dialect() == Dialect::Sqlite {
+        members.bind(group)
+    } else {
+        members.bind(key.as_slice())
+    };
+    let members = members.fetch_all(&mut *conn).await?;
+    if members.iter().any(|member| *member != id) {
+        return Err(Error::Constraint);
+    }
+    if members.is_empty() {
+        let q = db::query_scalar::<String>(format!(
+            "SELECT permission FROM nuages_permission WHERE {column}=? LIMIT 1"
+        ));
+        let q = if conn.dialect() == Dialect::Sqlite {
+            q.bind(group)
+        } else {
+            q.bind(key.as_slice())
+        };
+        if q.fetch_optional(&mut *conn).await?.is_some() {
+            return Err(Error::Constraint);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct Grants {
     pub direct: BTreeSet<String>,
     pub inherited: BTreeSet<String>,
@@ -197,35 +243,7 @@ impl Auth {
             return Err(Error::Invalid("select an active staff account first"));
         }
 
-        // A legacy group using the reserved spelling must not turn into a
-        // shared direct grant or import unrelated permissions on first use.
-        let column = group_column(tx.dialect());
-        let key = digest("group", &group);
-        let members = db::query_scalar::<i64>(format!(
-            "SELECT user_id FROM nuages_membership WHERE {column}=?"
-        ));
-        let members = if tx.dialect() == Dialect::Sqlite {
-            members.bind(&group)
-        } else {
-            members.bind(key.as_slice())
-        };
-        let members = members.fetch_all(&mut tx).await?;
-        if members.iter().any(|member| *member != id) {
-            return Err(Error::Constraint);
-        }
-        if members.is_empty() {
-            let q = db::query_scalar::<String>(format!(
-                "SELECT permission FROM nuages_permission WHERE {column}=? LIMIT 1"
-            ));
-            let q = if tx.dialect() == Dialect::Sqlite {
-                q.bind(&group)
-            } else {
-                q.bind(key.as_slice())
-            };
-            if q.fetch_optional(&mut tx).await?.is_some() {
-                return Err(Error::Constraint);
-            }
-        }
+        check_owner(&mut tx, &group, id).await?;
         let current = Grants::load(&mut tx, id).await?;
         if let Some((_, model, previous)) = editor
             && current.selected(model) != previous
@@ -239,6 +257,7 @@ impl Auth {
                 continue;
             }
             if let Some(event) = self
+                .users
                 .permission_on(&mut tx, &group, key, *enabled, Some(id))
                 .await?
             {

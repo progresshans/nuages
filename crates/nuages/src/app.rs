@@ -26,6 +26,8 @@ use serde_json::Value;
 
 mod checks;
 pub use checks::Check;
+mod grants;
+pub use grants::GrantRename;
 #[cfg(feature = "sqlite")]
 mod testing;
 #[cfg(feature = "sqlite")]
@@ -78,6 +80,7 @@ struct ModelPlan {
     rust_name: &'static str,
     projectable: &'static [&'static str],
     policy_site: Option<TypeId>,
+    staff_permissions: bool,
     explicit_model: bool,
     fields: &'static [Field],
     account_reference: fn(&str) -> Option<TypeId>,
@@ -163,6 +166,7 @@ impl Registry {
             )));
         }
         model.policy_site = Some(site);
+        model.staff_permissions = M::STAFF_PERMISSIONS;
         model.audit |= M::STAFF_PERMISSIONS;
         Ok(())
     }
@@ -185,6 +189,7 @@ impl Registry {
                 rust_name: M::RUST_NAME,
                 projectable: M::COLUMNS,
                 policy_site: None,
+                staff_permissions: false,
                 explicit_model: false,
                 fields: M::FIELDS,
                 account_reference: M::account_reference,

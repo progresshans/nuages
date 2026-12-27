@@ -68,6 +68,81 @@ pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Res
     Ok(project(before, after, from, to)? == *after)
 }
 
+impl super::History {
+    // Never infer a rename from equal tables or a transitive path. A dropped
+    // and reused name can carry grants for a different model incarnation.
+    pub(super) fn grant_rename(&self, from: &str, to: &str) -> Result<(usize, &str)> {
+        let (rename, checksum) = self
+            .entries
+            .iter()
+            .find(|(entry, _)| {
+                matches!(entry.operations.as_slice(), [Change::RenameModel { from: old, to: new }]
+                if old == from && new == to && old != new)
+            })
+            .ok_or_else(|| {
+                Error::Schema(
+                    "expected an explicit, direct model rename in migration history".into(),
+                )
+            })?;
+        let mut seen_source = false;
+        for (step, _) in &self.entries {
+            let source = step.after.models.contains_key(from);
+            let destination = step.after.models.contains_key(to);
+            let ambiguous = if step.id < rename.id {
+                destination || (seen_source && !source)
+            } else {
+                source || !destination
+            };
+            if ambiguous {
+                return Err(Error::Schema(
+                    "model name reused or no longer current. Review these grants manually".into(),
+                ));
+            }
+            seen_source |= source;
+        }
+        Ok((rename.id, checksum))
+    }
+}
+
+impl super::Migrations {
+    // The full catalog and journal were checked at connection time. Re-read
+    // the logical operation and tip on this transaction too. An empty install
+    // from a squash may have the same final schema but no such applied step.
+    pub(crate) async fn grant_rename_record(
+        &self,
+        db: &mut crate::db::Conn,
+        from: &str,
+        to: &str,
+        apply: bool,
+    ) -> Result<usize> {
+        let history = self.ready()?;
+        let (id, checksum) = history.grant_rename(from, to)?;
+        let tip = history.previous().ok_or(Error::Internal)?;
+        let lock = if apply { db.dialect().for_update() } else { "" };
+        let rows = crate::db::query_as::<(i64, String, String)>(format!(
+            "SELECT id, checksum, status FROM nuages_migrations
+             WHERE id = ? OR id >= ? ORDER BY id{lock}"
+        ))
+        .bind(id as i64)
+        .bind(tip.id as i64)
+        .fetch_all(db)
+        .await?;
+        if rows.len() != (if id == tip.id { 1 } else { 2 })
+            || rows[0].0 != id as i64
+            || rows[0].1 != checksum
+            || rows.iter().any(|(_, _, status)| status != "applied")
+            || !rows
+                .last()
+                .is_some_and(|(n, sum, _)| *n == tip.id as i64 && *sum == tip.checksum)
+        {
+            return Err(Error::Schema(
+                "the installed history must include the original rename and current head. Do not transfer grants for a skipped or reverted rename".into()
+            ));
+        }
+        Ok(id)
+    }
+}
+
 // These module rows use the physical table name as part of the owner key.
 // Only rewrite the two known module layouts, never arbitrary user SQL,
 // immutable audit entries, permission names or application payloads.
