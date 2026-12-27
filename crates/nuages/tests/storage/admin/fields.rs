@@ -100,3 +100,94 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
     app.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "service.Repair", table = "service_repair")]
+    #[schema(fields(id, title, tag, visit, code, masked(write_only), version))]
+    struct Repair {
+        id: Key<Self>,
+        #[column(max_len = 8)]
+        title: String,
+        tag: Option<String>,
+        visit: Option<Date>,
+        code: Option<String>,
+        masked: Option<String>,
+        version: Revision,
+    }
+    impl Policy for Repair {
+        const STAFF_PERMISSIONS: bool = true;
+    }
+    let intake = FieldOptions::new().omit_from_response();
+    let app = App::new("Repairs")
+        .accounts(Accounts::username())
+        .mount(
+            Resource::<Repair>::new()
+                .name("service.repairs")
+                .api("/api/repairs/")
+                .pages("/repairs/")
+                .with_schema(
+                    Schema::new()
+                        .field(Repair::TAG, intake)
+                        .field(Repair::VISIT, intake)
+                        .field(
+                            Repair::CODE,
+                            FieldOptions::new().write_only().omit_from_response(),
+                        )
+                        .field(Repair::MASKED, intake),
+                )
+                .admin(
+                    Admin::at("/repairs-admin/").fieldset("Schedule", (Repair::TAG, Repair::VISIT)),
+                ),
+        )
+        .test()
+        .await?;
+    let mut client = app.staff::<Repair>("operator", &Permission::ALL).await?;
+    for path in ["/repairs/new/", "/repairs-admin/add/"] {
+        let page = client.get(path).await?.expect_status(200);
+        let html = page.text()?;
+        for (field, kind) in [
+            ("tag", "text"),
+            ("visit", "date"),
+            ("code", "password"),
+            ("masked", "password"),
+        ] {
+            let label = format!(r#"name="{field}""#);
+            let input = html
+                .split("<input ")
+                .filter_map(|s| s.split_once('>'))
+                .map(|(s, _)| s)
+                .find(|attrs| attrs.contains(&label))
+                .unwrap();
+            assert!(input.contains(&format!(r#"type="{kind}""#)), "{field}");
+        }
+    }
+    let bad = client
+        .post_form(
+            "/repairs-admin/add/",
+            &[
+                ("title", "too long for this field"),
+                ("tag", "TAG-09"),
+                ("visit", "2032-02-29"),
+                ("code", "hidden-one"),
+                ("masked", "hidden-two"),
+            ],
+        )
+        .await?
+        .expect_status(422);
+    let html = bad.text()?;
+    assert!(html.contains("too long for this field"));
+    for omitted in ["TAG-09", "2032-02-29", "hidden-one", "hidden-two"] {
+        assert!(!html.contains(omitted));
+    }
+    let row=client.post_json("/api/repairs/", serde_json::json!({"title":"Fix","tag":"TAG-09","visit":"2032-02-29","code":"hidden-one","masked":"hidden-two"})).await?.expect_status(201).json()?;
+    assert_eq!(row, serde_json::json!({"id":"1","title":"Fix","version":1}));
+    let edit = client
+        .get("/repairs-admin/1/change/")
+        .await?
+        .expect_status(200);
+    let html = edit.text()?;
+    assert!(!html.contains("TAG-09") && !html.contains("2032-02-29"));
+    app.close().await
+}

@@ -245,6 +245,12 @@ struct Mark(String);
 
 [명세](../crates/nuages/src/spec.rs)는 전송 가능한 최대 길이를 `maxLength`로, 짧은 원문 한도와 표준 입력 한도를 `x-raw-max-length`, `x-canonical-input-max-length`로 제공한다. JSON Schema만으로 앱의 정리 함수를 재현할 수 없으므로 표준형 여부는 서버가 검사한다. [폼·관리자·JSON·ORM 왕복](../crates/nuages/tests/storage/forms/model_text.rs)
 
+#### 기존 응답에 새 입력을 추가할 때
+
+수리 접수의 장비 번호나 방문 희망일은 작성자가 입력 중에 확인해야 한다. 기존 앱이 허용하는 응답 키를 유지하려고 이 필드를 현재 리소스의 출력에서 뺄 때 `FieldOptions::new().omit_from_response()`를 지정한다. 일반 텍스트에는 텍스트 입력을, 날짜에는 달력 입력을 사용한다. 공개 화면과 관리자 모두 저장값을 미리 채우거나 오류 화면에 입력값을 돌려보내지 않는다. API 입력에는 `writeOnly`가 유지된다.
+
+비밀번호 등 비밀 입력에는 여전히 `write_only()`를 사용한다. 원래 모델이 읽기를 금지했거나 명시적으로 비밀 입력을 지정했다면 `omit_from_response`로도 가림을 풀 수 없다. [일반·관리자 폼과 저장 후 응답 검사](../crates/nuages/tests/storage/admin/fields.rs)
+
 ### P27 입력 오류와 스키마 참조
 
 [모델 기반 폼과 선택형 DTO](API.md#p27-폼과-api-선언-선택하기)는 기존 리소스·직접 작성한 경로와 같은 인증·요청 한도·저장 정책을 따른다. 입력 형식과 접근 거절을 구분한다.
