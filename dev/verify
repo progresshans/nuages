@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Build compatible local checks once, then run only the requested tests."""
+import argparse
+import os
+import re
+import runpy
+import subprocess as sp
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def plan(specs):
+    # None means the whole harness. Keep any explicitly requested filters as
+    # assertions even when a second request asks to run the entire binary.
+    targets = {}
+    for spec in specs:
+        pair, sep, pattern = spec.partition("=")
+        package, slash, target = pair.partition("/")
+        if (not slash or not all(re.fullmatch(r"[\w-]+", part) for part in (package, target))
+                or sep and not re.fullmatch(r"[\w:]+", pattern)):
+            raise ValueError(f"expected package/target[=test_filter], got {spec!r}")
+        owner, filters = targets.setdefault(target, (package, []))
+        if owner != package:
+            raise ValueError(f"{target} belongs to multiple packages, run them separately")
+        if (pattern or None) not in filters:
+            filters.append(pattern or None)
+    return [(owner, target, filters) for target, (owner, filters) in targets.items()]
+
+
+def run(targets, features):
+    _, binaries = runpy.run_path(str(ROOT / "db"))["build_tests"]([], targets, features)
+    for package, target, filters in targets:
+        print(f"Running {package}/{target}", flush=True)
+        args = [] if None in filters else filters
+        result = sp.run([binaries[target], *args], cwd=ROOT, text=True,
+                        stdout=sp.PIPE, stderr=sp.STDOUT)
+        print(result.stdout, flush=True)
+        if result.returncode or not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
+            raise SystemExit(f"{target} failed or selected no tests")
+        passed = [line[5:-7] for line in result.stdout.splitlines()
+                  if line.startswith("test ") and line.endswith(" ... ok")]
+        for pattern in filters:
+            if pattern and not any(pattern in test for test in passed):
+                raise SystemExit(f"{target}: no passing test matched {pattern}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("test", nargs="+", metavar="package/target[=filter]")
+    parser.add_argument("--features", action="append", default=[], metavar="package/feature")
+    parser.add_argument("--plan", action="store_true", help="list selections without compiling")
+    args = parser.parse_args()
+    try:
+        targets = plan(args.test)
+    except ValueError as err:
+        parser.error(str(err))
+    if args.plan:
+        for package, target, filters in targets:
+            print(f"{package}/{target}", *[p or "*" for p in filters])
+        print("Extra features", *sorted(set(args.features)))
+        return
+    os.chdir(ROOT)
+    run(targets, args.features)
+
+
+if __name__ == "__main__":
+    main()

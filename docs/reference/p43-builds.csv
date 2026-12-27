@@ -1,0 +1,4 @@
+condition,commit,tests,cargo_calls,nuages_package_rebuilds,elapsed_seconds,host_bytes,block_bytes,swapouts
+independent,892c9547b1632dff7db654140c49a529dafab347,28,3,3,203.006,5683712000,5684047872,188955
+batched,892c9547b1632dff7db654140c49a529dafab347,28,1,1,60.463,2220032000,2219941888,83152
+unchanged,892c9547b1632dff7db654140c49a529dafab347,28,1,0,12.873,82944000,79237120,928
