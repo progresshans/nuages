@@ -11,14 +11,35 @@ def plan(paths):
     def touches(*prefixes):
         return any(path.startswith(prefixes) for path in paths)
 
+    def module(*names):
+        return any(path == name + ".rs" or path.startswith(name + "/")
+                   for name in names for path in paths)
+
     targets = []
+    features = set()
     if touches("crates/nuages/src/data/migration/", "crates/nuages/src/commands"):
         filters = ("data::migration::",)
         if touches("crates/nuages/src/commands"):
             filters += ("commands::tests::",)
         targets.append(("nuages", "nuages", filters))
     if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/"):
-        targets.append(("nuages", "storage", ("query_flow::on_local_sqlite", "resource_reads::")))
+        filters = ("query_flow::on_local_sqlite", "resource_reads::")
+        src = "crates/nuages/src/"
+        tests = "crates/nuages/tests/storage/"
+        # The scalar schema lives in spec.rs. Unrelated spec submodules,
+        # such as optional identity providers, do not need the DTO feature.
+        scalar = src + "spec.rs" in paths
+        forms = module(src + "forms", src + "route/form_view",
+                       src + "resource/bind", src + "resource/schema")
+        if scalar or module(src + "dto", src + "spec/references", tests + "dto"):
+            filters += ("dto::",)
+            features.add("nuages/dto")
+        if scalar or forms or src + "route.rs" in paths or module(
+                src + "route/body", src + "input", tests + "json_contracts"):
+            filters += ("json_contracts::",)
+        if scalar or forms or module(tests + "forms"):
+            filters += ("forms::",)
+        targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))
     if touches("examples/books/"):
@@ -31,7 +52,7 @@ def plan(paths):
         targets.append(("supply", "restock", ()))
     if touches("crates/nuages-cli/", ".github/workflows/", "dev/pr-check"):
         targets.append(("nuages-cli", "new", ()))
-    return targets
+    return targets, features
 
 
 def main(base):
@@ -47,7 +68,7 @@ def main(base):
     if all(p.startswith("examples/react/") for p in paths):
         return
     sp.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
-    targets = plan(paths)
+    targets, features = plan(paths)
     if not targets:
         # Unknown product paths still get a real compile.
         sp.run(["cargo", "check", "--locked", "--profile", "verify", "-p", "nuages"], check=True)
@@ -55,7 +76,7 @@ def main(base):
     # The default features of all selected apps already include SQLite.
     # No server credentials, new build matrix or second Cargo invocation.
     print("Selected:", ", ".join(t for _, t, _ in targets), flush=True)
-    _, binaries = runpy.run_path("db")["build_tests"]([], targets)
+    _, binaries = runpy.run_path("db")["build_tests"]([], targets, features)
     for package, target, filters in targets:
         print(f"Running {package}/{target}", flush=True)
         result = sp.run([binaries[target], *filters], text=True,
