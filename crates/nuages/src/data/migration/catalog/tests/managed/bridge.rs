@@ -74,7 +74,11 @@ fn a_storage_copy_is_not_a_rescale_or_a_replacement_for_permissions() -> Result<
 #[test]
 fn conditional_indexes_report_the_engines_actual_boolean_predicate() -> Result<()> {
     #[derive(Model)]
-    #[model(name="archive.Indexed",table="archive_indexed",unique_if(code, open == true))]
+    #[model(
+        name = "archive.Indexed",
+        table = "archive_indexed",
+        unique_if(code, open)
+    )]
     struct Indexed {
         id: crate::data::Key<Self>,
         code: i64,
