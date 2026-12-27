@@ -638,11 +638,8 @@ impl<M: Model> Query<M> {
     pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<M::Id>> {
         let mut sql = self.select(conn.dialect(), "SELECT q0.id")?;
         self.order(&mut sql, conn.dialect())?;
-        sql.fetch_all(conn)
-            .await?
-            .into_iter()
-            .map(|row| M::Id::read(&Row(row), "id"))
-            .collect()
+        sql.collect_rows(conn, |row| M::Id::read(&Row(row), "id"))
+            .await
     }
 }
 
