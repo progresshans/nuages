@@ -410,7 +410,7 @@ pub(crate) fn run(app: App) -> Result<()> {
     match args.as_slice() {
         ["-h" | "--help" | "help"]
         | [_, "--help" | "-h"]
-        | ["migrations", "make", "--help" | "-h"] => {
+        | ["migrations", "make" | "rename-grants", "--help" | "-h"] => {
             println!("{HELP}");
             app.registry.extensions.help();
         }

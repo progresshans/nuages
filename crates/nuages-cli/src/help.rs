@@ -68,6 +68,7 @@ nuages migrations <command> [options]
   apply                  Apply the reviewed steps
   revert                 Undo a reversible migration
   baseline               Compare an existing database with migration 1
+  rename-grants          Inspect or transfer staff grants after a model rename
   branch | merge         Copy or combine histories
   squash                 Prepare a shorter history for new installs
   backfill               Plan, run and resume a data copy in batches
@@ -251,6 +252,9 @@ fn migrations(action: &str) -> Option<&'static str> {
         }
         "baseline" => {
             "nuages migrations baseline [--write]\n\nCompare existing tables with migration 1. Only --write registers it. Server\ndatabases need a trusted NUAGES_BASELINE_REFERENCE_URL."
+        }
+        "rename-grants" => {
+            "nuages migrations rename-grants <old.Model> <new.Model> [--apply]\n\nInspect direct, group and destination grants in the installed database.\nBack up and stop writers before --apply. Only the four exact staff CRUD\nnames move. Resolve any conflict before retrying. Affected accounts must\nsign in again. The original applied model rename must be present."
         }
         "branch" => {
             "nuages migrations branch <new-directory> [--at N]\n\nCopy the history through N and applicable squash manifests to a new directory."

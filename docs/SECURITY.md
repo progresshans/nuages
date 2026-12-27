@@ -305,6 +305,20 @@ app.auth()?.set_model_permissions_for::<Article, Newsroom>(
 
 기본 정책은 이전처럼 `test_staff::<Article>`와 `set_model_permissions::<Article>`로 지정한다. 직접 부여할 때도 실행 앱에 해당 모델과 정책이 함께 등록되어 있어야 한다. 등록되지 않은 타입으로 미리 권한을 부여하던 앱은 해당 모델을 마운트한 뒤 설정한다. 권한을 실제로 변경하면 기존 로그인은 갱신해야 한다. 정책 타입은 권한 이름이나 DB의 그룹 이름을 바꾸지 않는다.
 
+### 모델 이름을 바꾼 뒤 직원 권한 옮기기
+
+기본 직원 권한은 모델의 등록 이름에 연결된다. `desk.Bulletin`을 `desk.Notice`로 바꾸면 같은 행과 같은 화면을 써도 기존 `desk.Bulletin.view`로는 새 모델을 읽을 수 없다. [Supply의 공지 모듈 업그레이드](../examples/supply/tests/restock/grants.rs)처럼 부여 대상을 유지하려면 아래 순서로 전환한다.
+
+1. 이전 앱과 워커, 관리 명령 등 쓰기를 멈추고 복원 가능한 백업을 준비한다. [모델 이름 변경](DATABASES.md#모델과-테이블-이름-변경)을 적용한 뒤 새 앱을 열기 전에 진행한다.
+2. 새 앱에서 `nuages migrations rename-grants desk.Bulletin desk.Notice`를 실행한다. 기본 동작은 읽기 전용이다. `migration`은 실제로 적용된 이름 변경 번호다. `direct_grants`와 `group_grants`는 이전 이름으로 직접 또는 그룹에 부여한 권한 수다. 한 사람에게 네 동작을 직접 허용했다면 네 건이다. `destination_grants`는 이미 새 이름으로 부여한 건수다. 결과에 계정이나 그룹 이름은 출력하지 않는다.
+3. `conflict`가 참이면 두 이름 모두에 권한이 남았다. 서로 다른 그룹의 조회·변경 권한도 합쳐질 수 있으므로 대상과 소속을 대조해 개별적으로 정리하고 다시 확인한다. 이 상태에서 적용을 요청하면 전체를 거부한다.
+4. 이전 대상이 맞으면 `nuages migrations rename-grants desk.Bulletin desk.Notice --apply`를 실행한다. 현재 상태를 다시 검사하고 한 트랜잭션에서 [기존 권한 회수와 새 권한 부여](../crates/nuages/src/auth/accounts/grants.rs)를 기록한다. 계정·직원 자격과 그룹 소속은 유지한다. 해당 계정의 기존 세션과 비밀번호 재설정 링크는 무효화되므로 다시 로그인한다.
+5. 실제 변경을 커밋한 호출만 `applied: true`다. 이전 이름에 권한이 없으면 재실행해도 세션이나 감사가 추가로 바뀌지 않는다. 적용 결과를 받기 전에 연결이 끊겼다면 먼저 미리보기로 두 이름의 상태를 확인한다. 이름 변경의 자동 역적용은 지원하지 않는다. 복원 시에는 스키마와 권한이 같은 시점에 맞는지 대조한다.
+
+이전 범위는 정확히 `.view`, `.add`, `.change`, `.delete` 네 이름뿐이다. 앱의 게시 승인 권한이나 대소문자가 다른 이름, 과거 업무·계정 감사, 마이그레이션 이력은 보존한다. 예전 앱이 이 네 이름을 다른 업무 권한에 사용했다면 저장된 문자열만으로 구분할 수 없으므로 이 명령을 쓰지 않고 각각 대조한다.
+
+[현재 앱의 등록과 DB 이력](../crates/nuages/src/data/migration/identity.rs)에 맞는 직접 변경만 처리한다. 새 모델에 `STAFF_PERMISSIONS`를 사용한 리소스가 필요하다. 여러 변경을 건너뛰거나 방향을 뒤집은 요청, 이름 재사용, 압축 설치로 건너뛴 변경, 소유자가 다르거나 없는 개인 그룹은 거부한다. Rust에서는 [`Project::preview_grant_rename`과 `Project::rename_grants`](../crates/nuages/src/app/grants.rs)를 쓴다.
+
 ## 게시판 권한과 감사
 
 [Board 정책](../examples/board/src/articles.rs)은 직원 자격과 `board.publish` 권한을 구분한다. `cargo run -- manage staff <user> board.publish`는 기존 사용자에게 직원 자격과 `editors` 소속을 부여하고 **그룹 전체**에 게시 권한을 준다. 세 변경은 한 트랜잭션으로 처리한다.
