@@ -28,7 +28,7 @@ pub(super) const GITIGNORE: &str = "\
 
 // Cargo packages the targets of the in-crate links. The checkout keeps
 // one authoritative copy of Board and of the license texts.
-const COMMON: &[(&str, &str)] = &[
+pub(super) const COMMON: &[(&str, &str)] = &[
     (".gitignore", GITIGNORE),
     (
         "licenses/nuages/LICENSE-APACHE",
@@ -312,9 +312,22 @@ pub(super) fn package_name(project: &Path) -> io::Result<&str> {
     Ok(name)
 }
 
-fn manifest(name: &str, dependency: &str, template: Template) -> String {
-    let (template, library, defaults, extra, features) = match template {
-        Template::Board => (
+enum Target<'a> {
+    Application(Template),
+    Module(&'a str),
+}
+
+pub(super) fn module_manifest(name: &str, library: &str, dependency: &str) -> String {
+    manifest(name, dependency, Target::Module(library))
+}
+
+fn manifest(name: &str, dependency: &str, target: Target<'_>) -> String {
+    let binary = match target {
+        Target::Application(_) => format!("default-run = \"{name}\"\n"),
+        Target::Module(_) => String::new(),
+    };
+    let (template, library, defaults, extra, features) = match target {
+        Target::Application(Template::Board) => (
             "board",
             "board_app",
             r#"["sqlite", "html", "images"]"#,
@@ -323,20 +336,26 @@ fn manifest(name: &str, dependency: &str, template: Template) -> String {
         ),
         // The minimal application always registers pages. Keeping HTML on the
         // dependency also supports selecting a server DB without SQLite.
-        Template::Minimal => (
+        Target::Application(Template::Minimal) => (
             "minimal",
             "notes_app",
             r#"["sqlite"]"#,
             "",
             r#", features = ["html"]"#,
         ),
-        Template::Api => ("api", "notes_app", r#"["sqlite"]"#, "", ""),
+        Target::Application(Template::Api) => ("api", "notes_app", r#"["sqlite"]"#, "", ""),
+        Target::Module(library) => (
+            "module",
+            library,
+            r#"["sqlite"]"#,
+            "html = [\"nuages/html\"]\n",
+            "",
+        ),
     };
     format!(
         r#"[package]
 name = "{name}"
-default-run = "{name}"
-version = "0.1.0"
+{binary}version = "0.1.0"
 edition = "2024"
 rust-version = "{rust}"
 publish = false
@@ -393,7 +412,7 @@ pub(super) fn create(args: &[OsString]) -> io::Result<&Path> {
         name,
         &source,
         &template.files(),
-        |dependency| manifest(name, dependency, template),
+        |dependency| manifest(name, dependency, Target::Application(template)),
         true,
     )?;
     Ok(destination)
