@@ -28,6 +28,7 @@ pub(crate) struct Profile {
 impl App {
     /// Choose a plain text label for the signed-in account. The formatter
     /// receives only the public key and username. No per-page database lookup.
+    #[track_caller]
     pub fn account_display(
         mut self,
         display: impl Fn(ObjectId, &str) -> String + Send + Sync + 'static,
@@ -40,17 +41,33 @@ impl App {
             .replace(Box::new(display))
             .is_some()
         {
-            self.failure = Some(Error::Schema("duplicate account display".into()));
+            self.reject(
+                Error::Schema("duplicate account display".into()),
+                crate::Check::error(
+                    "nuages.profile.display",
+                    "Duplicate account display.",
+                    "Register one account display function.",
+                ),
+            );
         }
         self
     }
 
     /// Link the current account to a protected, parameter-free HTML GET route.
     /// The destination uses its authenticated actor instead of a supplied key.
+    #[track_caller]
     pub fn profile_route(mut self, route: &'static str) -> Self {
         self.registry.requires_accounts = true;
         if self.registry.profile.route.replace(route).is_some() {
-            self.failure = Some(Error::Schema("duplicate account profile route".into()));
+            self.reject(
+                Error::Schema("duplicate account profile route".into()),
+                crate::Check::error(
+                    "nuages.profile.route",
+                    "Duplicate profile route.",
+                    "Select one account profile route.",
+                )
+                .subject(route),
+            );
         }
         self
     }

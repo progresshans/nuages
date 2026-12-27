@@ -110,11 +110,7 @@ impl Migrations {
             );
         }
         Ok(ConstraintPlan {
-            engine: match dialect {
-                Dialect::Sqlite => "sqlite",
-                Dialect::Postgres => "postgres",
-                Dialect::MySql => "mysql",
-            },
+            engine: dialect.name(),
             verified: false,
             engine_supports_partial_index: dialect != Dialect::MySql,
             model_supports_partial_index: false,

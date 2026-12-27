@@ -266,6 +266,10 @@ fn forwards_arguments_verbatim_and_preserves_exit_status() {
     );
     // Only the project's binary knows the list of application commands.
     for (args, forwarded) in [
+        (
+            &["check", "--deploy", "--database", "--format", "json"][..],
+            "<check>\n<--deploy>\n<--database>\n<--format>\n<json>\n",
+        ),
         (&["app", "viewer", "A B"][..], "<app>\n<viewer>\n<A B>\n"),
         (&["app", "--help"][..], "<app>\n<--help>\n"),
         (&["app", "invite", "-h"][..], "<app>\n<invite>\n<-h>\n"),

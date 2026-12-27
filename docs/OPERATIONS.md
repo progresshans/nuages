@@ -11,6 +11,47 @@
 3. 앱 디렉터리에서 `nuages migrations status`와 `nuages migrations plan`으로 대상 DB와 작업 순서, 잠금 가능성과 재개 상태를 확인한다. 변경할 DB의 복원 가능한 백업을 준비한다. `nuages migrations apply` 후 상태를 다시 본다. 서버를 켜는 것만으로 미적용 이력이 자동 실행되지는 않는다.
 4. 로컬에서는 `NUAGES_BIND=127.0.0.1:0 nuages run`으로 빈 포트를 고를 수 있다. 배포 시에는 같은 기능으로 만든 앱의 실행 파일을 앱 디렉터리에서 `run` 인자와 함께 시작한다. 배포본에서 Cargo를 실행할 필요는 없다.
 
+### 앱 선언과 배포 설정 검사
+
+`nuages check`는 실행할 앱에서 선언을 평가한다. DB 연결과 서버 시작, 백그라운드 작업 없이 검사한다. 설치한 실행 파일로는 `./agenda check`와 같이 같은 인자를 사용한다. [CLI 인자](../crates/nuages-cli/README.md#검사-결과-읽기) · [검사 코드](../crates/nuages/src/commands/checks.rs)
+
+| 명령 | 확인할 내용 |
+|---|---|
+| `nuages check` | 독립적인 등록 실패, 설정, 경로·작업 ID 충돌, 앱과 모듈이 추가한 문제. `NUAGES_ORIGIN`은 반영하고 `DATABASE_URL`과 `NUAGES_BIND`는 읽지 않는다. |
+| `nuages check --deploy` | 수신 주소 형식과 적용할 공개 출처를 확인한다. 루프백 HTTP, 로컬 계정 메일, 종료 기한 미설정은 점검할 경고다. 리스너를 열거나 메일을 전송하지 않는다. |
+| `nuages migrations check` | 저장 선언과 로컬 이력 파일을 대조한다. 설치한 DB는 검사하지 않는다. |
+| `nuages check --database` | `DATABASE_URL`이 있으면 그 대상, 없으면 앱에 설정한 DB에서 관리 이력과 모델의 키·인덱스를 확인한다. 미적용 이력이나 잘못된 설치는 오류다. 파일 생성·이력 등록·DDL 적용은 하지 않는다. 서버 DB에서 검사를 위한 연결과 잠금은 사용할 수 있다. |
+
+두 선택을 함께 쓰면 선언과 배포 설정에 오류가 없을 때만 DB에 연결한다. 경고는 작업을 중단하지 않는다. 예를 들어 배포 환경에서 `nuages check --deploy --database --format json`을 실행하면 표준 출력에 JSON 한 건을 쓴다. 오류가 있으면 종료 코드도 실패다. 빌드 실패나 앱이 명령 처리 전에 종료한 경우 결과 문서가 없을 수 있으므로 종료 코드와 문서를 함께 본다.
+
+- `version`은 보고서 형식, `nuages`는 프레임워크 버전, `binary`는 실행 파일의 이름이다. 같은 이름의 다른 빌드를 구분하려면 배포한 커밋, 실행 파일의 체크섬, DB를 가리키는 비공개 운영 식별자를 별도로 기록한다. 연결 주소·검색값·키 원문을 기록하지 않는다.
+- `ok`는 오류가 없음을, `deploy`는 배포 검사를 요청했음을 나타낸다. `database`는 `not_requested`, `skipped`, `passed`, `failed` 중 하나다. 검사를 시도한 경우 `engine`은 `sqlite`, `postgres` 또는 `mysql`이다. `skipped`를 연결 성공으로 취급하면 안 된다.
+- `issues`의 각 항목은 `code`, `severity`, `message`, `hint`를 제공한다. 식별 가능한 등록은 `subject`와 `location`에 이름, 파일명과 줄을 담는다. 충돌한 다른 등록은 `related`에서 찾는다. 자동화는 메시지 번역이나 문구 대신 코드와 심각도를 읽는다.
+- 독립적인 오류를 모으되 일부 등록에 실패한 모듈의 후속 검사와 종속된 템플릿·저장 정의 검사는 중단될 수 있다. 알려진 문제를 고치고 다시 검사한다. `nuages.project.inconsistent`가 남으면 개발 환경에서 `App::project`의 상세 오류를 확인한다. 검사 결과는 공개 HTTP 응답에 넣지 않는다.
+
+앱이나 외부 모듈도 선언을 평가하는 곳에서 문제를 추가한다. 다음 코드는 특정 모듈의 선택 기능이 꺼진 경우에만 배포 경고를 추가한다.
+
+```rust
+use nuages::prelude::*;
+
+fn reports(app: App, enabled: bool) -> App {
+    if enabled {
+        return app;
+    }
+    app.add_check(Check::warning(
+        "reports.disabled",
+        "Daily reports are disabled.",
+        "Confirm the deployment's reporting schedule.",
+    ).deploy_only())
+}
+
+let site = App::new("Store").module("reports", |app| reports(app, false));
+```
+
+`Check::error`는 앱 구성과 시작도 막는다. `deploy_only`를 붙인 검사는 `check --deploy`에서만 효력을 갖는다. 코드에는 모듈별 이름을 쓰고 `nuages.`는 프레임워크에 남겨 둔다. 설명과 조치에는 로그에 공개해도 되는 고정 문구만 쓴다. [Agenda](../examples/agenda/src/main.rs)는 목록용 설정이 잘못되면 기동을 거부하고, 생략하면 해당 경로만 끄고 배포 점검에서 경고한다.
+
+Rust에서 선언 문제는 `app.diagnostics(root)`로 조회한다. 앱을 소비하므로 그 뒤 실제로 실행할 때는 같은 등록 함수로 다시 구성한다. 유효한 프로젝트는 `project.check_database().await?`로 DB만 별도 검사할 수 있다. 이 호출은 앱의 DB 설정을 사용하며 자체적으로 환경 변수를 읽지 않는다. `nuages.database.verify`가 나오면 연결을 확인하고 `nuages migrations constraints --verify`로 [키와 인덱스의 상세 결과](../crates/nuages/src/data/migration/constraints.rs)를 살핀다. [오류 합산과 위치 검사](../crates/nuages/tests/storage/routes/diagnostics.rs) · [DB 파일 보존과 명령 예제](../examples/agenda/tests/agenda.rs)
+
 ### 신뢰하는 프록시
 
 기본 HTTP 리스너 앞에서 TLS를 종료한다면 앱이 보는 공개 출처를 `NUAGES_ORIGIN=https://shop.example`처럼 등록한다. 백엔드는 사설 주소에서 수신하고, 프록시는 외부에서 들어온 헤더를 검토한 뒤 공개 Host를 정확히 전달한다. 기본 포트가 아닌 경우에는 포트까지 일치해야 한다. Nuages가 `X-Forwarded-Host`를 신뢰해 Host 검사를 통과시키지 않는다. HTTPS에서는 `__Host-nuages` 쿠키를 사용한다. 변경 요청은 브라우저가 보낸 원래 Origin을 전달한다.

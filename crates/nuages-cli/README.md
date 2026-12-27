@@ -42,6 +42,20 @@ nuages run
 
 `manage rights`는 `Policy::STAFF_PERMISSIONS`를 켜고 전역 관리자에 등록한 모델에 사용한다. [Supply 예제](../../examples/supply/README.md#여러-직원에게-다른-역할-맡기기)에서는 가입한 계정에 `nuages manage staff clerk`로 직원 자격을 주고 `nuages manage rights clerk supply.Product view`로 재고 조회 권한을 부여한다. [개인 서재](../../examples/books/README.md#5-담당자-화면을-선택한-경우)는 등록자와 담당자에 따라 접근이 달라져 별도의 `library.manage` 권한을 사용한다. [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
 
+## 검사 결과 읽기
+
+`nuages check --help`는 프로젝트 밖에서도 동작한다. 앱 디렉터리에서 필요한 검사만 선택한다.
+
+```sh
+nuages check
+nuages check --deploy --format json
+nuages check --database
+```
+
+기본 검사는 여러 독립 오류와 선언 위치, 조치 방법을 함께 표시한다. `--deploy`는 수신 주소·공개 출처·계정 메일·종료 설정과 배포 전용 앱 검사를 더한다. 두 명령 모두 DB가 필요하지 않다. `--database`를 추가하면 선언 검사가 성공한 뒤 선택한 DB의 설치 이력과 키·인덱스를 변경 없이 확인한다. `migrations check`는 로컬 이력 파일을 검사한다. 설치된 DB의 상세 결과가 필요하면 `nuages migrations constraints --verify`를 쓴다.
+
+`--format json`은 표준 출력에 `ok`, `database`, `engine`과 `issues`를 포함한 보고서 한 건을 쓴다. 경고만 있으면 성공하고, 오류가 있으면 실패 코드로 종료한다. [보고서의 범위와 모듈별 검사 추가](../../docs/OPERATIONS.md#앱-선언과-배포-설정-검사)
+
 ## 모듈과 개발 서버
 
 `nuages new-module stock-notes`는 새 디렉터리에 재사용 라이브러리를 만든다. 명령 출력과 만든 라이브러리의 README에 의존성 예제와 `.module("stock_notes", stock_notes::install)` 등록 방법이 있다. [두 앱에 설치하기](https://github.com/progresshans/nuages/blob/main/docs/API.md#재사용-모듈을-두-앱에-추가하기)를 참고한다. 기존 앱 파일은 직접 고치고 각 앱의 변경 이력을 별도로 만든다.

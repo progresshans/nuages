@@ -254,6 +254,7 @@ impl Registry {
 
 impl App {
     /// Install a versioned handler for this application only.
+    #[track_caller]
     pub fn task(mut self, task: Task) -> Self {
         if self
             .registry
@@ -262,12 +263,20 @@ impl App {
             .insert(task.key, task)
             .is_some()
         {
-            self.failure = Some(Error::Schema("duplicate task name and version".into()));
+            self.reject(
+                Error::Schema("duplicate task name and version".into()),
+                crate::Check::error(
+                    "nuages.task.duplicate",
+                    "Duplicate task name and version.",
+                    "Register each version of a task once.",
+                ),
+            );
         }
         self
     }
 
     /// Schedule a registered task, sharing the durable cursor across workers.
+    #[track_caller]
     pub fn schedule(mut self, schedule: Schedule) -> Self {
         if self
             .registry
@@ -276,7 +285,14 @@ impl App {
             .insert(schedule.name, schedule)
             .is_some()
         {
-            self.failure = Some(Error::Schema("duplicate schedule name".into()));
+            self.reject(
+                Error::Schema("duplicate schedule name".into()),
+                crate::Check::error(
+                    "nuages.schedule.duplicate",
+                    "Duplicate schedule name.",
+                    "Choose a unique schedule name.",
+                ),
+            );
         }
         self
     }

@@ -63,7 +63,7 @@ pub use service::StagedImage;
 pub use service::{Command, Retry};
 mod web;
 
-pub use app::{App, Application, Project};
+pub use app::{App, Application, Check, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;
 pub use resource::{
@@ -74,7 +74,6 @@ pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
 pub mod prelude {
-    pub use crate::AppModule;
     pub use crate::ChildWrites;
     pub use crate::auth::{Accounts, Actor};
     pub use crate::data::OnConflict;
@@ -97,6 +96,7 @@ pub mod prelude {
         ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess, User,
         UtcDateTime,
     };
+    pub use crate::{AppModule, Check};
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
     #[cfg(feature = "cache")]
