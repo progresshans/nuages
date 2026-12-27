@@ -519,7 +519,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     })
                 })
                 .collect::<Vec<_>>();
-            if !admin {
+            if admin {
+                let config = self.admin.as_ref().ok_or(Error::Internal)?;
+                fields.extend(config.computed_fields(&record));
+            } else {
                 fields.extend(self.rules.computed_texts().filter_map(|(name, label)| {
                     record
                         .get(name)
@@ -799,11 +802,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             Default::default()
         };
         let columns = self.columns(ctx.actor(), admin);
-        layout["columns"] = columns
+        let mut headers = columns
             .iter()
             .map(|f| json!({"name":self.rules.name(f),"label":self.rules.label(f)}))
-            .collect::<Vec<_>>()
-            .into();
+            .collect::<Vec<_>>();
+        if admin {
+            let config = self.admin.as_ref().ok_or(Error::Internal)?;
+            headers.extend(config.computed_headers(&self.rules, &columns));
+        }
+        layout["columns"] = headers.into();
         let flag = self.present_listing(ctx, admin, &mut layout);
         if admin {
             self.batch_controls(ctx, &rows.items, &mut layout)?;
