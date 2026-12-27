@@ -386,6 +386,22 @@ nuages migrations plan
 - 내장 대표 이미지와 첨부파일은 물리 테이블 이름을 소유자로 저장한다. 기존 소유 연결과 적용 완료를 함께 기록하며 파일 본문과 저장 키는 유지한다. 목적지 이름에 소유 데이터가 남아 있으면 먼저 대조한다. [세 DB의 기존 행·제약·파일 연결과 중단 복구](../crates/nuages/src/data/migration/identity_tests.rs)는 `./db verify sqlite pg mysql --migrations=identity`로 확인한다.
 - 앱에서 모델 이름을 권한 키에 쓴다면 이전 권한과 새 권한을 별도로 검토한다. 기존 감사 기록과 업무 이벤트를 일괄 변경하지 않는다. 리소스 이름은 필요한 경우 명시적으로 유지한다. 이전 이름을 담은 대기 작업을 정리하고 캐시와 외부 SQL의 참조도 점검한다. 특히 예전 이름을 다른 용도로 다시 쓰기 전에 남은 권한·이력의 의미를 확인한다.
 
+### 기존 행을 명령에서 채우기
+
+새 저장 열에 이미 존재하는 행이 사용할 값을 명시한다. 예를 들어 메모 앱에 `#[column(default = 42)] pub rank: i64`를 추가하고 기존 행만 다른 값으로 채우려면 다음처럼 실행한다.
+
+```sh
+nuages migrations make --dry-run --fill notes.Note rank -6
+nuages migrations make --fill notes.Note rank -6
+nuages migrations check
+nuages migrations plan
+nuages migrations apply
+```
+
+`--fill`은 등록한 모델, 저장 필드명과 JSON 리터럴 하나를 받는다. 문자열은 셸에서 `'"legacy"'`처럼 JSON 따옴표를 남긴다. 불리언이나 부호 있는 64비트 정수도 쓸 수 있다. 필드의 제약과 현재 변경에 맞지 않으면 이력을 쓰기 전에 거절한다. 여러 필드는 `--fill`을 각각 지정한다. [기존 Upgrade 계획기](../crates/nuages/src/data/migration/upgrade.rs)를 사용한다.
+
+이 예에서 이전 행은 -6이고 이후 새 행의 기본값은 42다. 미리보기에서 값을 생략해도 실제 이력에는 보관되므로 자격 증명이나 개인 데이터를 넣지 않는다. 행마다 다른 계산이나 대량 복사·재개에는 별도 데이터 이전 절차를 사용한다.
+
 ### 일반 열 이름 변경
 
 예를 들어 [Agenda의 기존 행사 목록을 옮기는 사례](../examples/agenda/tests/types/rename.rs)에서 장소 `hall`을 `room`으로, 선택 불리언 `visible`을 `approved`로 바꾼다. 새 모델을 선언하고 변경 전 필드와 변경 후 필드를 순서대로 지정한다. 공개 JSON 이름만 바꾸는 경우에는 저장 열을 변경하지 않고 [필드 별칭](MODELS.md#오버라이드와-추가-값)을 사용한다.
