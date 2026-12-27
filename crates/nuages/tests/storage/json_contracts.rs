@@ -28,6 +28,55 @@ impl Policy for Entry {
 
 schema!(Title for Entry, fields(id, title), read_only);
 
+#[test]
+fn direct_integer_inputs_use_the_same_rules_as_model_forms() -> Result<()> {
+    let form = Form::new().field(Input::for_create(Entry::AMOUNT));
+    for raw in ["0", "1", "9007199254740993", "9223372036854775807"] {
+        let json = serde_json::to_vec(&json!({"amount":raw}))?;
+        let parsed = Entry::AMOUNT.parse_integer(raw).unwrap();
+        assert_eq!(parsed, form.json(&json)?.integer("amount")?);
+        assert_eq!(parsed.to_string(), raw);
+    }
+    for raw in [
+        "",
+        "-0",
+        "+1",
+        "01",
+        "-01",
+        "1.0",
+        "1e3",
+        " 1",
+        "1 ",
+        "1é",
+        "9223372036854775808",
+        "-9223372036854775809",
+        "-9223372036854775808",
+        "-1",
+    ] {
+        let direct = Entry::cols().amount.parse_integer(raw).unwrap_err();
+        let json = serde_json::to_vec(&json!({"amount":raw}))?;
+        let Err(Error::Validation(errors)) = form.json(&json) else {
+            panic!("model form accepted a noncanonical or out-of-range value")
+        };
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&direct)?,
+            serde_json::to_value(&errors[0])?
+        );
+        assert_eq!(direct.path, ["amount"]);
+        let below_min = matches!(raw, "-9223372036854775808" | "-1");
+        assert_eq!(
+            direct.code,
+            if below_min {
+                "too_small"
+            } else {
+                "invalid_value"
+            }
+        );
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Message {
     title: String,
