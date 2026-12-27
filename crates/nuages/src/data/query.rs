@@ -1089,6 +1089,43 @@ impl<M: Model> Query<M> {
         id: Option<M::Id>,
         limit: Option<(i64, i64)>,
     ) -> Result<Sql> {
+        if dialect == Dialect::MySql
+            && id.is_none()
+            && let Some((count, offset)) = limit
+            && !joins.is_empty()
+            && self.all_relations(|_, _| false)
+        {
+            // These joins only project fields through a single FK to the
+            // target key. Neither filtering nor ordering depends on the
+            // joined alias. Page narrow keys before fetching wide columns.
+            let mut sql = self.row_projection(dialect, fields, joins, None)?;
+            sql.push(" FROM (SELECT q0.id FROM ")
+                .push(ident(M::TABLE))
+                .push(" AS q0");
+            self.predicates(&mut sql, dialect)?;
+            for &(field, _) in joins {
+                if !field.nullable {
+                    // Preserve the original inner join even with missing
+                    // targets. A left join never removes a parent row.
+                    sql.push(" AND EXISTS (SELECT 1 FROM ")
+                        .push(ident(field.target.ok_or(Error::Invalid("relation"))?))
+                        .push(" AS target_key WHERE target_key.id = q0.")
+                        .push(ident(field.column))
+                        .push(")");
+                }
+            }
+            self.order(&mut sql, dialect)?;
+            sql.push(" LIMIT ")
+                .push_bind(count)
+                .push(" OFFSET ")
+                .push_bind(offset);
+            sql.push(") AS page_keys JOIN ")
+                .push(ident(M::TABLE))
+                .push(" AS q0 ON q0.id = page_keys.id");
+            Self::projection_joins(&mut sql, joins)?;
+            self.order(&mut sql, dialect)?;
+            return Ok(sql);
+        }
         let mut sql = self.row_selection(dialect, fields, joins, None)?;
         if let Some(id) = id {
             sql.push(" AND q0.id = ");
@@ -1106,6 +1143,20 @@ impl<M: Model> Query<M> {
     }
 
     fn row_selection(
+        &self,
+        dialect: Dialect,
+        fields: impl Iterator<Item = &'static Field>,
+        joins: &[(&Field, &str)],
+        partition: Option<&Field>,
+    ) -> Result<Sql> {
+        let mut sql = self.row_projection(dialect, fields, joins, partition)?;
+        sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        Self::projection_joins(&mut sql, joins)?;
+        self.predicates(&mut sql, dialect)?;
+        Ok(sql)
+    }
+
+    fn row_projection(
         &self,
         dialect: Dialect,
         fields: impl Iterator<Item = &'static Field>,
@@ -1147,7 +1198,10 @@ impl<M: Model> Query<M> {
             )?;
             sql.push(r#" AS "$position""#);
         }
-        sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        Ok(sql)
+    }
+
+    fn projection_joins(sql: &mut Sql, joins: &[(&Field, &str)]) -> Result<()> {
         for (index, &(field, _)) in joins.iter().enumerate() {
             let target = field.target.ok_or(Error::Invalid("relation"))?;
             sql.push(if field.nullable {
@@ -1160,8 +1214,7 @@ impl<M: Model> Query<M> {
             .push(ident(field.column))
             .push(format!(" = rel{index}.id"));
         }
-        self.predicates(&mut sql, dialect)?;
-        Ok(sql)
+        Ok(())
     }
 
     pub(crate) async fn get(&self, conn: &mut Conn, id: M::Id) -> Result<M> {
