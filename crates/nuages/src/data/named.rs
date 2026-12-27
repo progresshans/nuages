@@ -1,0 +1,93 @@
+use super::{Model, Page, Projected, Query, Result, Selection, Transaction};
+use std::marker::PhantomData;
+
+/// A typed read result. Derive on a named struct and select a source with
+/// `#[from_query(Product)]`. Fields use the same names and Rust types as
+/// the model unless `column = other_name` or `display` is specified.
+///
+/// ```no_run
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// struct Item { id: Key<Self>, title: String, stock: i64 }
+///
+/// #[derive(FromQuery)]
+/// #[from_query(Item)]
+/// struct Card {
+///     #[from_query(column = title)]
+///     name: String,
+///     #[from_query(display)]
+///     stock: String,
+/// }
+/// # async fn example(tx: &mut Transaction) -> Result<()> {
+/// let cards = Item::filter(|i| i.stock.gt(0)).page_as::<Card>(tx, 1, 20).await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// A field of type `Option<Label>` with `#[from_query(one = Category)]`
+/// joins the matching reference. A `Vec<Label>` can use
+/// `#[from_query(many = Tag, through(ProductTag, product, tag))]` or
+/// `#[from_query(many = Comment, via = item)]`. The child derives
+/// `FromQuery` with scalar fields only. Pass a query factory with
+/// `query = visible_tags` and optionally `links = active_links` to retain
+/// explicit filters and order. Each factory returns a typed [Query].
+///
+/// A result struct cannot silently decode a different Rust type.
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "store_item")]
+/// struct Item { id: Key<Self>, stock: i64 }
+/// #[derive(FromQuery)]
+/// #[from_query(Item)]
+/// struct Card { stock: bool }
+/// ```
+pub trait FromQuery<M: Model>: Send + Sized + 'static {
+    #[doc(hidden)]
+    fn __page(
+        query: &Query<M>,
+        tx: &mut Transaction,
+        number: u32,
+        size: u32,
+    ) -> impl Future<Output = Result<Page<Self>>> + Send;
+}
+
+impl<M: Model> Query<M> {
+    /// Read exactly the named projection's columns and relations. Parent
+    /// filters and ordering are retained. Use a snapshot for consistency
+    /// across a parent page and its batched collections. Like [Self::project],
+    /// this requires direct storage access for every participating model.
+    pub async fn page_as<V: FromQuery<M>>(
+        &self,
+        tx: &mut Transaction,
+        number: u32,
+        size: u32,
+    ) -> Result<Page<V>> {
+        V::__page(self, tx, number, size).await
+    }
+}
+
+// A relation target contributes a sealed selection and a pure conversion.
+// Its storage types stay inferred even when the output uses display text.
+#[doc(hidden)]
+pub trait FlatProjection<M: Model>: Sized {
+    fn __fields() -> ProjectionFields<M, Self, impl Selection<M>>;
+}
+
+#[doc(hidden)]
+pub struct ProjectionFields<M: Model, V, S: Selection<M>> {
+    pub columns: S,
+    pub build: fn(<S as Projected<M>>::Output) -> V,
+    marker: PhantomData<fn() -> M>,
+}
+
+impl<M: Model, V, S: Selection<M>> ProjectionFields<M, V, S> {
+    pub fn new(columns: S, build: fn(S::Output) -> V) -> Self {
+        Self {
+            columns,
+            build,
+            marker: PhantomData,
+        }
+    }
+}
