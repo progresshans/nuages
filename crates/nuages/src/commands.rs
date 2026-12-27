@@ -37,6 +37,8 @@ Run with cargo run -- <command> in the project root.
       Review and back up before applying an irreversible removal
   migrations make [--dry-run] --data <registered_name> <version>
       Preview the next file as JSON without writing (--dry-run), or record changes
+  migrations rollout --from N
+      Review recorded changes after N and the checksum for a nullable expansion
   migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
       Apply through N, or undo the reversible steps after N (default one)
   migrations squash <through> [--write]
@@ -72,6 +74,8 @@ Run with cargo run -- <command> in the project root.
   tasks resolve <id> <generation> delivered|not-delivered
       Resolve only after checking the provider's receipt for the task ID.
   cleanup    Remove eligible unused attachments.
+  run --expanded-from N --through CHECKSUM
+      Verify an earlier HTTP app against a pinned nullable expansion. No automatic workers.
   run [--no-workers]    Start the HTTP server. By default, also process queued work.
       --no-workers skips automatic notifications, scheduling and task processing
       in this process. HTTP requests can still write and trigger external effects.
@@ -421,6 +425,14 @@ pub(crate) fn run(app: App) -> Result<()> {
             );
         }
         ["schema", "init", model] => println!("{}", app.project(".")?.schema(model)?),
+        ["migrations", "rollout", "--from", from] => {
+            let from = from
+                .parse::<usize>()
+                .map_err(|_| Error::Invalid("expected source migration number"))?;
+            let project = app.project(".")?;
+            let plan = project.migrations().rollout_from(from)?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+        }
         ["migrations", "constraints"] | ["migrations", "constraints", "--verify"] => {
             let project = with_database(app)?.project(".")?;
             let verify = args.len() == 3;
@@ -608,7 +620,7 @@ pub(crate) fn run(app: App) -> Result<()> {
                 Ok(())
             });
         }
-        [] | ["run"] | ["run", "--no-workers"] => {
+        [] | ["run"] | ["run", "--no-workers"] | ["run", "--expanded-from", _, "--through", _] => {
             let addr = bind_address()?;
             let app = configured_app(with_database(app)?)?.for_cli(PathBuf::from(".local/mail"));
             let no_workers = args.ends_with(&["--no-workers"]);
@@ -618,11 +630,15 @@ pub(crate) fn run(app: App) -> Result<()> {
                 // generated links and the actual listening socket.
                 let listener = tokio::net::TcpListener::bind(addr).await?;
                 let project = app.listener_origin(listener.local_addr()?).project(".")?;
-                let app = project.start().await?;
-                let server = if no_workers {
-                    app.without_workers()
-                } else {
-                    app
+                let server = match args.as_slice() {
+                    ["run", "--expanded-from", from, "--through", tip] => {
+                        let from = from
+                            .parse::<usize>()
+                            .map_err(|_| Error::Invalid("expected source migration number"))?;
+                        project.start_during_expansion(from, tip).await?
+                    }
+                    _ if no_workers => project.start().await?.without_workers(),
+                    _ => project.start().await?,
                 };
                 server.serve_on(listener).await
             });

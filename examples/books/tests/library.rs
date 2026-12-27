@@ -9,6 +9,8 @@ mod reading;
 #[cfg(feature = "sqlite")]
 #[path = "library/recovery.rs"]
 mod recovery;
+#[path = "library/rollout.rs"]
+mod rollout;
 
 use nuages::{Client, Project, prelude::*};
 use serde_json::{Value, json};

@@ -259,11 +259,13 @@ async fn failed_audit_unwinds_publish_and_pending_job_before_retry_and_restart()
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn two_sessions_cannot_overwrite_the_same_revision() -> Result<()> {
-    let mut f = Fixture::new().await?;
-    let mut a = f.account("writer", false, false).await?;
-    let mut b = f.login("writer").await?;
+    let app = board_app::app().test().await?;
+    let writer = app.test_user("writer").await?;
+    let mut a = writer.login().await?;
+    let mut b = writer.login().await?;
     let first = draft(&mut a, "initial").await?;
     let url = format!("/api/articles/{}/", first["id"].as_str().unwrap());
     let (left, right) = tokio::join!(
@@ -276,12 +278,16 @@ async fn two_sessions_cannot_overwrite_the_same_revision() -> Result<()> {
     let current = a.get(&url).await?.json()?;
     assert_eq!(current["version"], 2);
     assert_eq!(current["content"], "draft text");
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(app.database_path()))
+            .await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM nuages_audit WHERE action='edit'")
-            .fetch_one(&mut f.db)
+            .fetch_one(&mut db)
             .await?,
         1
     );
+    db.close().await?;
     a.delete(&format!("{url}?version=1"))
         .await?
         .expect_status(409);
@@ -289,5 +295,5 @@ async fn two_sessions_cannot_overwrite_the_same_revision() -> Result<()> {
         .await?
         .expect_status(204);
     a.get(&url).await?.expect_status(404);
-    Ok(())
+    app.close().await
 }

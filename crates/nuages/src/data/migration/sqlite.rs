@@ -93,11 +93,8 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
                 if !table.unique.is_empty() || !table.checks.is_empty() {
                     rebuild(&mut script, &entry.after, table, &[])?;
                 } else {
-                    for index in &previous.indexes {
-                        script.push(Statement::new(format!(
-                            "DROP INDEX main.{}",
-                            ident(&previous.index_name(index))
-                        )));
+                    for (name, _) in previous.index_sql() {
+                        script.push(Statement::new(format!("DROP INDEX main.{}", ident(&name))));
                     }
                     script.extend(table.index_sql().map(|(_, sql)| Statement::new(sql)));
                 }
@@ -108,17 +105,17 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
             rebuild(&mut script, &entry.after, &entry.after.models[model], &[])?;
         } else if let Change::AlterKeys { model, add, remove } = op {
             let table = &entry.after.models[model];
-            if add.iter().chain(remove).any(|key| key.unique) {
+            if add.iter().chain(remove).any(|key| key.table_unique()) {
                 // Named UNIQUE constraints are part of CREATE TABLE. Rebuild
                 // once per table and re-create its complete final index set.
                 rebuild(&mut script, &entry.after, table, &[])?;
             } else {
                 for key in remove {
-                    let name = table.index_name(&key.columns);
+                    let name = key.name(table);
                     script.push(Statement::new(format!("DROP INDEX main.{}", ident(&name))));
                 }
                 for key in add {
-                    let name = table.index_name(&key.columns);
+                    let name = key.name(table);
                     let (_, sql) = table
                         .index_sql()
                         .find(|(n, _)| *n == name)
@@ -271,7 +268,9 @@ impl Migration {
             | Change::AlterChecks { .. }
             | Change::DropColumn { .. }
             | Change::DropTable { .. } => true,
-            Change::AlterKeys { add, remove, .. } => add.iter().chain(remove).any(|key| key.unique),
+            Change::AlterKeys { add, remove, .. } => {
+                add.iter().chain(remove).any(|key| key.table_unique())
+            }
             _ => false,
         })
     }

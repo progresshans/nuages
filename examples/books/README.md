@@ -432,6 +432,22 @@ console.log(await bookRequest("POST", loans + receipt.id + "/return/", {}))
 
 [독자·담당자 검사](tests/library/reading.rs)는 같은 책에 대한 두 독자의 동시 요청, 재전송, 이전 영수증과 권한 범위를 확인한다. `./db verify sqlite pg mysql --books`로 기존 데이터 전환, 압축 설치와 현재 모델의 직접 설치를 비교한다.
 
+## 선택형 수령 예약
+
+SQLite와 PostgreSQL에서 [수령 예약 예제](examples/conditional_holds.rs)를 실행하면 [수령 예약](src/holds.rs)만 추가한 서재를 사용할 수 있다. 기존 앱과 분리한 실습용 사본에서 실행한다. 아래 명령은 저장소 루트를 기준으로 하며 SQLite를 사용한다. PostgreSQL은 별도 실습용 DB의 `DATABASE_URL`과 `--features postgres`를 지정한다.
+
+```sh
+cargo run --locked -p books --example conditional_holds -- migrations make
+cargo run --locked -p books --example conditional_holds -- migrations plan
+cargo run --locked -p books --example conditional_holds -- migrations apply
+cargo run --locked -p books --example conditional_holds -- migrations constraints --verify
+cargo run --locked -p books --example conditional_holds -- run
+```
+
+- 로그인한 사용자가 공개 도서에 `POST /api/books/{id}/holds/`로 빈 JSON 객체를 보내면 수령 예약 영수증을 받는다. 동시에 같은 책을 예약하면 한 건만 생성되고 다른 요청은 409다.
+- 신청자가 `POST /api/books/{id}/holds/{hold}/cancel/`에 빈 객체를 보내면 해당 예약만 취소한다. 다음 신청자에게 같은 책을 배정해도 이전 영수증을 다시 취소해서 새 예약을 바꿀 수 없다. 다른 독자의 영수증은 조회하지 않는다.
+- [조건부 고유 키](../../docs/DATABASES.md#조건에-맞는-행의-고유-키)는 취소되지 않은 예약만 제한한다. 수령 예약과 대출은 서로 다른 기록이다. 기본 `books_app::app()`에는 예약 모듈이 없으며 MySQL을 포함한 세 엔진의 기존 대출 방식을 유지한다. MySQL에서 예약 모듈을 설치하려 하면 적용 전에 실패한다.
+
 ## 출판사를 삭제하기 전에 도서 수 확인하기
 
 Books가 설치된 프로젝트 루트에서 실제 출판사 ID를 넣어 `nuages preview-delete library.Publisher 1`을 실행한다. 앱 실행 파일을 직접 사용하는 경우에는 `"$BOOKS" preview-delete library.Publisher 1`을 쓸 수 있다. [보고서의 범위](../../docs/DATABASES.md#한-행을-삭제하기-전에-참조-확인하기)는 앱이 관리하는 외래키다. `library.Book`의 `press_id`에 해당하는 `direct_rows`가 1이면 도서 한 권이 이 출판사를 참조한다. `Restrict`는 실제 참조가 남은 출판사의 삭제를 제한한다.

@@ -426,6 +426,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut scope: Option<Ident> = None;
     let mut unique = Vec::new();
     let mut indexes = Vec::new();
+    let mut conditional = Vec::new();
     let mut rules = Vec::new();
     let has_field = |key: &Ident| fields.named.iter().any(|f| f.ident.as_ref() == Some(key));
     let mut seen = BTreeSet::new();
@@ -442,6 +443,32 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                     if !content.is_empty() {
                         return Err(content.error("expected one CHECK expression"));
                     }
+                    return Ok(());
+                }
+                if meta.path.is_ident("unique_if") {
+                    let content;
+                    syn::parenthesized!(content in meta.input);
+                    let mut terms = content.parse_terminated(|input| input.parse::<syn::Expr>(), syn::Token![,])?;
+                    let predicate = terms.pop().ok_or_else(|| meta.error("unique_if requires key fields and one predicate"))?.into_value();
+                    if terms.is_empty() {
+                        return Err(meta.error("unique_if requires at least one key field before the predicate"));
+                    }
+                    let mut keys = Vec::new();
+                    for term in terms {
+                        let syn::Expr::Path(path) = term else {
+                            return Err(Error::new_spanned(term, "unique_if requires plain key fields before the predicate"));
+                        };
+                        let field = path.path.require_ident()?;
+                        if path.qself.is_some() || !has_field(field) {
+                            return Err(Error::new_spanned(field, unknown_field("unique_if", &field.to_string(), fields)));
+                        }
+                        let key = field.to_string();
+                        if keys.contains(&key) {
+                            return Err(Error::new_spanned(field, "repeated unique_if key field"));
+                        }
+                        keys.push(key);
+                    }
+                    conditional.push((keys, predicate));
                     return Ok(());
                 }
                 if meta.path.is_ident("unique") || meta.path.is_ident("index") {
@@ -488,7 +515,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                         audit = true;
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `index(...)`, `unique(...)` and `check(...)`"
+                        "unsupported model option `{other}`. Choose from `name`, `table`, `crate`, `scope`, `audit`, `index(...)`, `unique(...)`, `unique_if(...)` and `check(...)`"
                     ))),
                 }
                 Ok(())
@@ -535,6 +562,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let mut revisions = Vec::new();
     let mut checks = Vec::new();
     let model_checks = check::expand(&rules, model, fields, &rt, &mut checks)?;
+    let partial_keys = check::unique_if(&conditional, model, fields, &rt, &mut checks)?;
     let mut create_fields = Vec::new();
     let mut patch_fields = Vec::new();
     let mut create_assign = Vec::new();
@@ -773,6 +801,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             const UNIQUE: &'static [&'static [&'static str]] = &[#(#unique),*];
             const INDEXES: &'static [&'static [&'static str]] = &[#(#indexes),*];
             #model_checks
+            #partial_keys
             #account_reference
             fn id(&self) -> Self::Id { self.id }
             fn revision(&self) -> Option<#rt::Revision> { None #(#revisions)* }

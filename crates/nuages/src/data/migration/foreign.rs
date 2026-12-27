@@ -67,7 +67,8 @@ pub(super) fn transform(
             (Kind::Ref, Kind::Integer) => (destination, source),
             _ => return Err(invalid()),
         };
-        if before.unique.iter().flatten().any(|key| key == column)
+        if before.conditional_uses(column)
+            || before.unique.iter().flatten().any(|key| key == column)
             || before.indexes.iter().any(|key| {
                 key.iter().any(|name| name == column) && !supporting_index(before, column, key)
             })
