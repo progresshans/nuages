@@ -86,10 +86,7 @@ async fn borrow(ctx: Context) -> Result<Response> {
     let (receipt, created) = ctx
         .retry_command(Retry::new(2), async move |cmd| {
             let reader = cmd.actor().key_for::<User>().ok_or(Error::Forbidden)?;
-            cmd.resource::<Book>("library.books")?
-                .filter(Book::IS_PUBLIC.eq(true))
-                .get(book)
-                .await?;
+            Book::require_visible(cmd, book, Book::IS_PUBLIC.eq(true)).await?;
             let (loan, created) = cmd
                 .get_or_create(
                     [Loan::BOOK.set(Ref::new(book)), Loan::ACTIVE.set(Some(true))],

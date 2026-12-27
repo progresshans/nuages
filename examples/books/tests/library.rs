@@ -146,6 +146,24 @@ fn record_removal(root: &Path, links: &Project, current: &Project) -> Result<()>
     Ok(())
 }
 
+async fn author_queries(reader: &mut Client, id: i64, credits: &[Value]) -> Result<(u64, u64)> {
+    let path = format!("/api/books/{id}/authors/");
+    let (result, stats) = nuages::data::measure_queries(reader.get(&path)).await;
+    let response = result?.expect_status(200);
+    assert_eq!(
+        response.json()?,
+        json!({"items":credits, "page":1, "has_next":false})
+    );
+    assert!(stats.statements > 0 && stats.rows_returned > 0);
+    println!(
+        "NUAGES_BOOK_AUTHORS id={id} statements={} rows_returned={} response_bytes={}",
+        stats.statements,
+        stats.rows_returned,
+        response.bytes().len()
+    );
+    Ok((stats.statements, stats.rows_returned))
+}
+
 async fn verify(app: &Application, password: &str, saved: Value, credit: &Value) -> Result<()> {
     let mut guest = app.client();
     let public = guest
@@ -196,6 +214,12 @@ async fn verify(app: &Application, password: &str, saved: Value, credit: &Value)
             .json()?;
         assert_eq!(book.get("press"), Some(&Value::Null));
     }
+    // The same owner reads one credited book, then two private books
+    // with no credits. Only the first private book has a publisher.
+    author_queries(&mut reader, 1, std::slice::from_ref(credit)).await?;
+    let with_press = author_queries(&mut reader, 2, &[]).await?;
+    let without_press = author_queries(&mut reader, 5, &[]).await?;
+    assert_eq!(with_press, without_press);
     let other = reader
         .get("/api/books/6/")
         .await?
