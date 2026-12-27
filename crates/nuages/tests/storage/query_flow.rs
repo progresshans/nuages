@@ -21,8 +21,20 @@ use nuages::prelude::*;
 mod permissions;
 mod unique;
 
+// An unoptimized build can reserve space for every scenario's future
+// for the lifetime of run(). Construct and poll only the current step in
+// its own frame. Drop that frame before entering the next scenario.
+struct Steps(tokio::runtime::Runtime);
+
+impl Steps {
+    #[inline(never)]
+    fn run<F: Future>(&self, make: impl FnOnce() -> F) -> F::Output {
+        self.0.block_on(make())
+    }
+}
+
 fn run(url: Option<String>) -> Result<()> {
-    let runtime = super::scenario_runtime()?;
+    let steps = Steps(super::scenario_runtime()?);
     let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
     let engine = url
         .as_deref()
@@ -66,61 +78,51 @@ fn run(url: Option<String>) -> Result<()> {
     let legacy = definition(false).0.project(root.path())?;
     let first = legacy.migrations().make()?.unwrap();
     let original = std::fs::read(&first)?;
-    runtime.block_on(legacy.migration_command("apply"))?;
-    let app = runtime.block_on(legacy.start())?;
-    let prior = runtime.block_on(audit_scope::seed(&app))?;
-    let directory = runtime.block_on(nested_reads::seed(&app))?;
-    runtime.block_on(listing::seed(&app))?;
-    runtime.block_on(reports::resource::seed(&app))?;
-    runtime.block_on(app.close());
+    steps.run(|| legacy.migration_command("apply"))?;
+    let app = steps.run(|| legacy.start())?;
+    let prior = steps.run(|| audit_scope::seed(&app))?;
+    let directory = steps.run(|| nested_reads::seed(&app))?;
+    steps.run(|| listing::seed(&app))?;
+    steps.run(|| reports::resource::seed(&app))?;
+    steps.run(|| app.close());
     let (app, snapshot_gate) = definition(true);
     let project = app.audit_scopes().project(root.path())?;
     assert!(project.migrations().make()?.is_some());
     assert_eq!(std::fs::read(first)?, original);
-    runtime.block_on(project.migration_command("apply"))?;
-    let app = runtime.block_on(project.start())?;
-    runtime.block_on(comparisons::exercise(&app, root.path()))?;
-    runtime.block_on(expr_update::exercise(&app, engine))?;
-    runtime.block_on(nested::exercise(&app, root.path(), engine))?;
-    runtime.block_on(relations::exercise(&app, root.path()))?;
-    runtime.block_on(through::exercise(&app))?;
-    runtime.block_on(unique::exercise(&app))?;
-    let offers = runtime.block_on(listing::exercise(&app))?;
-    runtime.block_on(nested_reads::exercise(&app, &directory))?;
-    runtime.block_on(reports::exercise(&app, engine))?;
-    runtime.block_on(reports::resource::exercise(&app))?;
-    runtime.block_on(seek::exercise(&app, root.path()))?;
-    runtime.block_on(deadlines::exercise(&app, root.path()))?;
-    runtime.block_on(snapshot::exercise(
-        &app,
-        snapshot_gate,
-        project.database_path().is_some(),
-    ))?;
-    runtime.block_on(audit_scope::exercise(&app, &prior))?;
-    runtime.block_on(app.close());
-    let reopened = runtime.block_on(project.start())?;
-    runtime.block_on(audit_scope::verify(&reopened, &prior))?;
+    steps.run(|| project.migration_command("apply"))?;
+    let app = steps.run(|| project.start())?;
+    steps.run(|| comparisons::exercise(&app, root.path()))?;
+    steps.run(|| expr_update::exercise(&app, engine))?;
+    steps.run(|| nested::exercise(&app, root.path(), engine))?;
+    steps.run(|| relations::exercise(&app, root.path()))?;
+    steps.run(|| through::exercise(&app))?;
+    steps.run(|| unique::exercise(&app))?;
+    let offers = steps.run(|| listing::exercise(&app))?;
+    steps.run(|| nested_reads::exercise(&app, &directory))?;
+    steps.run(|| reports::exercise(&app, engine))?;
+    steps.run(|| reports::resource::exercise(&app))?;
+    steps.run(|| seek::exercise(&app, root.path()))?;
+    steps.run(|| deadlines::exercise(&app, root.path()))?;
+    steps.run(|| snapshot::exercise(&app, snapshot_gate, project.database_path().is_some()))?;
+    steps.run(|| audit_scope::exercise(&app, &prior))?;
+    steps.run(|| app.close());
+    let reopened = steps.run(|| project.start())?;
+    steps.run(|| audit_scope::verify(&reopened, &prior))?;
     #[cfg(feature = "html")]
-    runtime.block_on(permissions::exercise(&reopened))?;
-    let offices = runtime.block_on(organization_routes::exercise(&reopened))?;
-    runtime.block_on(reopened.close());
+    steps.run(|| permissions::exercise(&reopened))?;
+    let offices = steps.run(|| organization_routes::exercise(&reopened))?;
+    steps.run(|| reopened.close());
     let api = configured(true, listing::Masks::Full)
         .0
         .audit_scopes()
         .api_only()
         .project(root.path())?;
-    let api = runtime.block_on(api.start())?;
-    runtime.block_on(listing::compare_full_mask(&api, offers))?;
-    runtime.block_on(offices.reopen(&api))?;
-    runtime.block_on(api.close());
-    runtime.block_on(super::login::exercise(
-        || definition(true).0.audit_scopes(),
-        root.path(),
-    ))?;
-    runtime.block_on(super::tokens::exercise(
-        || definition(true).0.audit_scopes(),
-        root.path(),
-    ))?;
+    let api = steps.run(|| api.start())?;
+    steps.run(|| listing::compare_full_mask(&api, offers))?;
+    steps.run(|| offices.reopen(&api))?;
+    steps.run(|| api.close());
+    steps.run(|| super::login::exercise(|| definition(true).0.audit_scopes(), root.path()))?;
+    steps.run(|| super::tokens::exercise(|| definition(true).0.audit_scopes(), root.path()))?;
     Ok(())
 }
 
