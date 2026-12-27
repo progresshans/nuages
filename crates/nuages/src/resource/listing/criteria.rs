@@ -2,7 +2,7 @@
 //! same declarations. Checking a named link validates only its shape.
 use super::{
     Actor, Admin, Column, Context, Error, Field, FieldAccess, Fields, Filter, Model, Ordered,
-    Result, Value,
+    Result,
 };
 
 type Permit = fn(&Actor) -> bool;
@@ -33,7 +33,7 @@ impl Search {
 
     pub(super) fn filter<M: Model>(&self, value: &str) -> Result<Filter<M>> {
         if self.exact {
-            Filter::eq(self.field, Value::from(value))
+            Filter::exact_text(self.field, value)
         } else {
             Filter::contains(self.field, value)
         }

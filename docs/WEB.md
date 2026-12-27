@@ -77,6 +77,20 @@ let catalog = Resource::<Product>::new()
 - 관리자는 검색·필터·선택 정렬을 각각 상속하거나 교체한다. [OpenAPI](../crates/nuages/src/spec.rs)는 일반 API에서 쓸 수 있는 필터와 빈 값 선택, 정렬 이름을 설명한다. `Route::list`처럼 앱이 직접 만든 목록에서는 계속 앱이 선언한 조회 인자만 받는다.
 - P19부터 `Resource`의 `search`, `filter_by`·`filter_by_as`, `order_by`는 호출한 순서대로 열을 추가한다. 예전처럼 마지막 열만 쓰려면 앞선 호출을 지운다. 같은 용도로 열을 거듭 지정하거나 기본 키 뒤에 다른 정렬 기준을 붙이면 앱을 등록할 때 오류를 돌려준다. [등록과 세 DB의 목록 검사](../crates/nuages/tests/storage/admin_listing.rs)
 
+### 검색과 무관한 열만 행마다 숨기기
+
+[Press의 게시글](../examples/board/tests/flows/reuse.rs)은 제목 검색을 열어 두고 게시한 글의 검토 메모를 숨긴다. `Policy`에서 제한할 열마다 `hide_if`를 선언한다.
+
+```rust
+const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+    Self::REVIEW_NOTE.hide_if(|row, _| row.published),
+];
+```
+
+함수의 인자는 모델과 `Option<&Actor>`다. 참을 반환하면 그 열을 응답과 해당 행의 수정 입력에서 제외한다. 다른 열이나 사용자별 제한은 바꿀 수 없다. 같은 열에 여러 조건을 두면 하나만 참이어도 숨긴다. 결과를 여러 곳에서 재사용하므로 함수는 외부 상태를 변경하지 않아야 한다. 생성 전에는 대상 행이 없으므로 생성 제한은 `fields`나 `can_create` 등에 지정한다.
+
+검색·필터·요청 정렬의 어떤 열도 숨길 수 없다면 DB가 페이지를 선택하고 응답에 담는 행에만 규칙을 적용한다. 메모도 검색하면 메모가 숨겨진 행에서는 다른 공개 열의 일치를 확인한다. 이 판단을 마친 뒤에만 행을 페이지와 `has_next`에 포함한다. `ROW_ACCESS`를 함께 쓰면 모든 입력 열을 가릴 수 있다고 본다. [입력 판정](../crates/nuages/src/resource/listing.rs) · [전체 규칙과 열별 규칙의 페이지 비교](../crates/nuages/tests/storage/listing.rs)
+
 ### 게시판의 기본 경로
 
 | 경로 | 메서드 | 성공 동작 |
@@ -153,6 +167,49 @@ let preview = Route::post(
 - 선언에 맞지 않는 입력은 422와 경로별 오류다. 자동 리소스에서 허용하지 않은 필드에 접근하면 403일 수 있다. 파싱 오류·권한 오류와 구분한다. 성공 JSON의 타입과 제약은 직렬화에 사용한 값으로 확인한다. 선언한 200 또는 `.created()`의 201에 맞지 않는 성공 응답은 본문을 공개하지 않고 500을 반환한다. HTML, 파일, 오류 응답과 자동 생성 목록에는 일반 JSON 검사기를 추가하지 않는다.
 - **직접 작성한 JSON 목록**은 `Route::list`를 리소스에 등록할 때 해당 공개 필드로 페이지 응답 명세를 한 번 준비한다. 페이지 번호·목록·다음 페이지 여부가 빠지거나 명세 밖의 필드를 포함한 성공 응답은 내부 오류로 처리한다. [공개 행의 조회](API.md#직접-작성한-목록에서-페이지-사용하기)는 실제 사용자와 행별 권한을 적용한다. 스키마 검사는 접근 판정을 대신할 수 없다.
 - **저장이 먼저 끝났을 수 있다.** 응답 검사는 이미 커밋한 변경을 롤백하지 않는다. 같은 쓰기를 자동으로 재시도하지 않는다. [공통 입력 시나리오](../crates/nuages/tests/storage/json_contracts.rs)에서 수동 POST·PATCH, 폼 API와 자동 CRUD의 명세와 실행 결과를 비교한다.
+
+### 모델 문자열의 입력과 저장
+
+문자열 업무 타입 하나에 입력과 저장의 공통 규칙을 선언할 수 있다. 아래 품번은 앞뒤 공백을 제거하고 영문을 대문자로 통일한다. 공백을 포함해 64자까지 입력받고 정리한 결과는 16자로 제한한다. 숫자와 영문 이외의 문자는 앱이 지정한 오류 코드로 거절한다.
+
+```rust
+use nuages::prelude::*;
+
+#[derive(ModelField)]
+#[model_field(trim, normalize = str::to_ascii_uppercase, validate = Sku::validate, raw_max_len = 64)]
+struct Sku(String);
+
+impl Sku {
+    fn validate(value: &str) -> std::result::Result<(), &'static str> {
+        if !value.is_empty() && value.bytes().all(|ch| ch.is_ascii_alphanumeric()) {
+            Ok(())
+        } else {
+            Err("invalid_sku")
+        }
+    }
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Product", table = "catalog_product")]
+#[schema(fields(id, code))]
+struct Product {
+    id: Key<Self>,
+    #[column(unique, max_len = 16)]
+    code: Sku,
+}
+
+let form = Form::new().field(Input::for_create(Product::CODE));
+let item = Product::filter(|p| p.code.eq(Sku("  a11  ".into())));
+```
+
+`model_field`의 네 옵션은 독립적이다. [Books의 저자 코드](../examples/books/src/authors.rs)는 공백만 제거한다. 아무 옵션도 없으면 [기존 ModelField](MODELS.md#사용자-정의-필드와-조회-조건)는 안쪽 타입의 저장 방식을 그대로 쓴다. 문자열 규칙은 `String`을 감싸는 타입에 선언한다. 선택 항목은 모델에서 `Option<Sku>`로 쓴다.
+
+1. 일반 폼, 관리자, 자동 JSON 리소스는 입력 권한을 먼저 확인한다. 누락과 명시적인 null의 의미를 유지하고, 선택한 원문 길이 제한은 화면의 `trim`보다 먼저 적용한다. 길이는 유니코드 스칼라 수다.
+2. `trim` 뒤에 `normalize`가 실행된다. 정리 함수는 같은 표준값에 다시 적용해도 결과가 같아야 한다. 앱에서 부작용 없이 작성한다. `validate`는 표준값을 검사하고 원문을 포함하지 않는 고정 오류 코드를 반환한다. 입력 폼의 길이, 패턴과 선택지에도 표준값을 사용한다. 원문 길이 초과는 `raw_too_long`, 정리한 값의 길이 초과는 `too_long`으로 구별한다.
+3. `Input::for_create`와 `Input::for_update`는 모델 규칙을 공유한다. 별도 화면은 모델 제한을 좁힐 수 있다. `Input::text`로 새로 선언한 필드에는 모델 규칙이 자동으로 붙지 않는다. 양끝 공백만 정리하면 [공백 제거 명세](API.md#공백-제거와-요청-명세)를 사용한다. Rust 함수가 값을 바꾸면 `x-custom-normalization`과 `x-normalized-schema`로 변환 여부와 정리 후 검사를 표시한다. `x-custom-validation`은 앱 고유 검사를 나타낸다. 원문 한도는 입력의 `maxLength`로 검사할 수 있다. [브라우저 클라이언트](../examples/react/wire.js)는 원문을 보내며 앱 함수의 판정은 서버가 수행한다.
+4. 타입이 있는 `set`·`eq`·`is_in`, JSON 기반 모델 할당과 `filter_by` 동등 조건도 같은 규칙을 거친다. `storage()`는 실제 저장 표현을 사용한다. 관리자에서 `search_exact_if(Product::CODE.storage(), ...)`로 지정한 검색은 저장값과 원문을 그대로 대조한다. 부분 검색의 대소문자 정책도 자동 변경하지 않는다. 표준값과 다른 문자열을 직접 쓰거나 DB 표현식으로 앱 검증을 건너뛰는 변경은 거절한다.
+
+규칙은 DB 열이나 이전 마이그레이션을 다시 쓰지 않는다. 도입하기 전에 이전 모델로 모든 값을 읽어 새 표준값이 유효한지, 같은 고유 키로 합쳐지는 행이 있는지 확인한다. 예를 들어 `aa`와 `AA`를 모두 저장한 DB라면 어느 레코드를 유지할지 결정하고 참조를 정리한 뒤 데이터 이전을 끝내야 한다. DB 기본값도 표준값으로 지정한다. 표준값이 아닌 문자열을 새 타입으로 읽으면 `Error::Storage`가 발생한다. [폼과 실제 저장·재편집·이전 데이터 검사](../crates/nuages/tests/storage/forms/model_text.rs)
 
 ### P27 입력 오류와 스키마 참조
 

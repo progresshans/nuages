@@ -28,13 +28,13 @@ fn run(url: Option<String>) -> Result<()> {
         .as_deref()
         .and_then(|s| s.split_once(':'))
         .map_or("sqlite", |(scheme, _)| scheme);
-    let definition = |published| {
+    let configured = |published, masks| {
         let app = App::new("Sessions").accounts(Accounts::username());
         let app = comparisons::register(app);
         let app = expr_update::register(app);
         let app = nested::register(app);
         let app = nested_reads::register(app, published);
-        let app = listing::register(app, published);
+        let app = listing::register(app, published, masks);
         let app = if published {
             organization_routes::register(app)
         } else {
@@ -62,6 +62,7 @@ fn run(url: Option<String>) -> Result<()> {
         };
         (app, snapshot_gate)
     };
+    let definition = |published| configured(published, listing::Masks::Columns);
     let legacy = definition(false).0.project(root.path())?;
     let first = legacy.migrations().make()?.unwrap();
     let original = std::fs::read(&first)?;
@@ -84,7 +85,7 @@ fn run(url: Option<String>) -> Result<()> {
     runtime.block_on(relations::exercise(&app, root.path()))?;
     runtime.block_on(through::exercise(&app))?;
     runtime.block_on(unique::exercise(&app))?;
-    runtime.block_on(listing::exercise(&app))?;
+    let offers = runtime.block_on(listing::exercise(&app))?;
     runtime.block_on(nested_reads::exercise(&app, &directory))?;
     runtime.block_on(reports::exercise(&app, engine))?;
     runtime.block_on(reports::resource::exercise(&app))?;
@@ -103,12 +104,13 @@ fn run(url: Option<String>) -> Result<()> {
     runtime.block_on(permissions::exercise(&reopened))?;
     let offices = runtime.block_on(organization_routes::exercise(&reopened))?;
     runtime.block_on(reopened.close());
-    let api = definition(true)
+    let api = configured(true, listing::Masks::Full)
         .0
         .audit_scopes()
         .api_only()
         .project(root.path())?;
     let api = runtime.block_on(api.start())?;
+    runtime.block_on(listing::compare_full_mask(&api, offers))?;
     runtime.block_on(offices.reopen(&api))?;
     runtime.block_on(api.close());
     runtime.block_on(super::login::exercise(

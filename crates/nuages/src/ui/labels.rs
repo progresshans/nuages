@@ -450,6 +450,10 @@ fn text(key: &str, english: bool) -> &str {
             "입력할 수 있는 길이를 초과했습니다.",
             "This entry is too long.",
         ),
+        "raw_too_long" => (
+            "공백을 포함한 원래 입력이 너무 깁니다.",
+            "The original entry, including spaces, is too long.",
+        ),
         "too_few_rows" => ("작성한 행이 부족합니다.", "Add more rows."),
         "too_many_rows" => ("작성한 행이 너무 많습니다.", "Remove one or more rows."),
         "too_small" => ("최솟값보다 작습니다.", "This value is below the minimum."),

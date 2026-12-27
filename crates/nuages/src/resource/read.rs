@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use super::{Order, report::Selection};
+use super::{Order, mask, report::Selection};
 use crate::db::Conn;
 use serde_json::{Value, json};
 
@@ -113,7 +113,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         columns: Option<&[&Field]>,
     ) -> Option<ReadColumns<M>> {
         if !self.read_only
-            || M::ROW_ACCESS.is_some()
+            || mask::rule::<M, Site>().is_some()
             || !self.nested.is_empty()
             || self.has_pickers()
         {
@@ -184,7 +184,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         joins.retain(|(field, _)| base.permits(field));
         let Some((pair, access)) = query
             .permitted_first(conn, &joins, |row| {
-                let fields = M::ROW_ACCESS.map(|rule| base.with_row(row, actor, rule));
+                let fields = mask::rule::<M, Site>().map(|rule| base.with_row(row, actor, rule));
                 inputs
                     .permits(row, fields.as_ref().unwrap_or(&base))
                     .then_some(fields)
@@ -280,7 +280,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .items
                 .into_iter()
                 .map(|pair| {
-                    let access = match M::ROW_ACCESS {
+                    let access = match mask::rule::<M, Site>() {
                         Some(rule) => Arc::new(shared.with_row(&pair.0, actor, rule)),
                         None => shared.clone(),
                     };
@@ -482,7 +482,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
 
     fn snapshot(&self) -> bool {
         let resource = &self.view.resource;
-        M::ROW_ACCESS.is_some() || !resource.nested.is_empty() || resource.has_pickers()
+        mask::rule::<M, Site>().is_some() || !resource.nested.is_empty() || resource.has_pickers()
     }
 
     async fn prepare(&self, db: &mut Conn) -> Result<Selection<'_, M, Site>> {
