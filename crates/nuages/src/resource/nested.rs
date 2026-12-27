@@ -85,7 +85,8 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
         locked: bool,
     ) -> Read<'a, bool> {
         Box::pin(async move {
-            let Some(row) = self.find_target(conn, actor, id, locked).await? else {
+            let query = self.target_query(Some(actor))?;
+            let Some(row) = Self::find_target(conn, query, id, locked).await? else {
                 return Ok(false);
             };
             let access = Self::access(Some(actor), Some(&row));
@@ -189,16 +190,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     pub(super) async fn find_target(
-        &self,
         conn: &mut Conn,
-        actor: &Actor,
+        query: Query<M>,
         id: ObjectId,
         locked: bool,
     ) -> Result<Option<M>> {
         let Ok(key) = M::Id::from_object_id(id) else {
             return Ok(None);
         };
-        let query = self.target_query(Some(actor))?;
         let found = if locked {
             query.get_for_update(conn, key).await
         } else {

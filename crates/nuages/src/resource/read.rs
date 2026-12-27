@@ -115,7 +115,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if !self.read_only
             || M::ROW_ACCESS.is_some()
             || !self.nested.is_empty()
-            || !self.pickers().is_empty()
+            || self.has_pickers()
         {
             return None;
         }
@@ -395,7 +395,7 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
                 let item = read_on(
                     &self.ctx,
                     self.member.as_deref(),
-                    !resource.nested.is_empty() || !resource.pickers().is_empty(),
+                    !resource.nested.is_empty() || resource.has_pickers(),
                     async |db| {
                         resource
                             .projected_get(
@@ -482,7 +482,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
 
     fn snapshot(&self) -> bool {
         let resource = &self.view.resource;
-        M::ROW_ACCESS.is_some() || !resource.nested.is_empty() || !resource.pickers().is_empty()
+        M::ROW_ACCESS.is_some() || !resource.nested.is_empty() || resource.has_pickers()
     }
 
     async fn prepare(&self, db: &mut Conn) -> Result<Selection<'_, M, Site>> {

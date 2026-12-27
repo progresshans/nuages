@@ -1,11 +1,11 @@
-//! Admin selectors are a restriction of the whole resource. Its API and
-//! ordinary forms cannot disclose or assign a key rejected by the selector.
+//! Related fields share their target policy and assignment rules across
+//! browser forms, staff screens and JSON, including API-only applications.
 use super::{Admin, Context, Policy, Resource, bind::Bound, read::Visible};
 use crate::{
     Error, Result,
     app::Registry,
     auth::Actor,
-    data::{Column, Field, Model, ObjectId, Ordered, RecordKey, Relation, Store},
+    data::{Column, Field, Filter, Model, ObjectId, Ordered, RecordKey, Relation, Store},
     db::Conn,
 };
 use serde_json::Value;
@@ -18,6 +18,25 @@ pub(super) struct Picker {
     field: &'static Field,
     valid: bool,
     choices: Box<dyn target::Choices>,
+}
+
+impl Picker {
+    fn new<M: Model, T: Policy<Site>, Site: 'static>(
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        choices: Resource<T, Site>,
+        label: Column<T, impl Ordered<Bound = String>>,
+        eligible: Option<fn(&Actor) -> Filter<T>>,
+    ) -> Self {
+        Self {
+            field: via.field(),
+            valid: via.references::<T>(),
+            choices: Box::new(target::Source {
+                resource: choices,
+                label: label.field(),
+                eligible,
+            }),
+        }
+    }
 }
 
 impl<M: Model> Admin<M> {
@@ -34,30 +53,54 @@ impl<M: Model> Admin<M> {
         choices: Resource<T, Site>,
         label: Column<T, impl Ordered<Bound = String>>,
     ) -> Self {
-        self.pickers.push(Picker {
-            field: via.field(),
-            valid: via.references::<T>(),
-            choices: Box::new(target::Source {
-                resource: choices,
-                label: label.field(),
-            }),
-        });
+        self.pickers.push(Picker::new(via, choices, label, None));
         self
     }
 }
 
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
-    pub(super) fn pickers(&self) -> &[Picker] {
-        self.admin
-            .as_ref()
-            .map(|admin| admin.pickers.as_slice())
-            .unwrap_or_default()
+    /// Require a visible target with a readable key and nonempty label.
+    /// Works without an admin site or the HTML feature. Adding or replacing
+    /// the admin presentation does not change this rule.
+    pub fn relation<T: Policy<ChildSite>, ChildSite: 'static>(
+        mut self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        choices: Resource<T, ChildSite>,
+        label: Column<T, impl Ordered<Bound = String>>,
+    ) -> Self {
+        self.pickers.push(Picker::new(via, choices, label, None));
+        self
+    }
+
+    /// Restrict new assignments further without hiding readable historical
+    /// links. Candidates and submissions use the same predicate. On submit,
+    /// the command rechecks membership, policy and the locked target row.
+    /// Omit a key on PATCH to retain a link, even after enrollment closes.
+    /// To hide the link on reads as well, narrow the target resource.
+    pub fn relation_for<T: Policy<ChildSite>, ChildSite: 'static>(
+        mut self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        choices: Resource<T, ChildSite>,
+        label: Column<T, impl Ordered<Bound = String>>,
+        eligible: fn(&Actor) -> Filter<T>,
+    ) -> Self {
+        self.pickers
+            .push(Picker::new(via, choices, label, Some(eligible)));
+        self
+    }
+
+    pub(super) fn pickers(&self) -> impl Iterator<Item = &Picker> {
+        self.pickers
+            .iter()
+            .chain(self.admin.iter().flat_map(|a| &a.pickers))
+    }
+
+    pub(super) fn has_pickers(&self) -> bool {
+        self.pickers().next().is_some()
     }
 
     pub(super) fn has_picker(&self, field: &Field) -> bool {
-        self.pickers()
-            .iter()
-            .any(|picker| picker.field.name == field.name)
+        self.pickers().any(|picker| picker.field.name == field.name)
     }
 
     pub(super) fn register_pickers(
@@ -101,11 +144,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         parent: ObjectId,
         locked: bool,
     ) -> Result<bool> {
-        let Some(picker) = self.pickers().iter().find(|p| p.field == via) else {
+        let Some(picker) = self.pickers().find(|p| p.field == via) else {
             return self.nested_allowed(db, actor, via, parent, locked).await;
         };
         if locked {
-            picker.choices.accepts(db, actor, parent).await
+            picker
+                .choices
+                .accepts(db, actor, parent, target::Check::Existing)
+                .await
         } else {
             Ok(picker
                 .choices
@@ -113,6 +159,26 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .await?
                 .contains_key(&parent))
         }
+    }
+
+    /// In an existing parent editor, offer empty inline slots only when
+    /// new assignments to this parent are still allowed. A permitted
+    /// candidate also satisfies the regular visibility check.
+    pub(super) async fn parent_candidate(
+        &self,
+        db: &mut Conn,
+        actor: &Actor,
+        via: &Field,
+        parent: ObjectId,
+    ) -> Result<Option<bool>> {
+        let Some(picker) = self.pickers().find(|p| p.field == via) else {
+            return Ok(None);
+        };
+        picker
+            .choices
+            .accepts(db, actor, parent, target::Check::Candidate)
+            .await
+            .map(Some)
     }
 
     /// Called only after authorization and binding, before executing an
@@ -124,11 +190,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: &Actor,
         bound: &Bound<M>,
     ) -> Result<()> {
-        for field in self
+        for (field, picker) in self
             .pickers()
-            .iter()
-            .map(|p| p.field)
-            .chain(self.nested.iter().map(|n| n.via))
+            .map(|p| (p.field, Some(p)))
+            .chain(self.nested.iter().map(|n| (n.via, None)))
         {
             let name = self.input_name(field);
             let Some(value) = bound.input.get(name) else {
@@ -138,7 +203,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 continue;
             }
             let id = value.as_str().ok_or(Error::Internal)?.parse()?;
-            if !self.parent_allowed(conn, actor, field, id, true).await? {
+            let allowed = if let Some(picker) = picker {
+                picker
+                    .choices
+                    .accepts(conn, actor, id, target::Check::Assign)
+                    .await?
+            } else {
+                self.nested_allowed(conn, actor, field, id, true).await?
+            };
+            if !allowed {
                 return Err(Error::field(name, "invalid_value"));
             }
         }

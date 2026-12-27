@@ -419,6 +419,10 @@ fn text(key: &str, english: bool) -> &str {
         ),
         "undecided" => ("미결정", "Not set"),
         "choose_again" => ("다시 선택하세요", "Choose again"),
+        "choice_unavailable" => (
+            "선택한 항목을 사용할 수 없습니다. 현재 목록에서 다시 선택하세요.",
+            "This choice is unavailable. Choose again from the current list.",
+        ),
         "choose_option" => ("항목을 선택하세요", "Select an option"),
         "find_option" => ("선택할 항목 검색", "Find an option"),
         "no_choices" => ("선택할 항목이 없습니다.", "No options available."),

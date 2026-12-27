@@ -193,7 +193,7 @@ fn plan<M: Model, C: Policy<S>, S: 'static>(
                 .admin
                 .as_ref()
                 .is_some_and(|admin| !admin.inline_plans.is_empty())
-            || child.pickers().len() > usize::from(child.has_picker(via))
+            || child.pickers().count() > usize::from(child.has_picker(via))
         {
             return Err(fail(
                 "nested child groups and additional child pickers need a separate form",

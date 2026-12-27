@@ -287,7 +287,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let lookup = ctx.form
             && matches!(view, View::New | View::Edit | View::Create | View::Update)
-            && !self.pickers().is_empty()
+            && self.has_pickers()
             && ctx.query.contains_key("pick");
         let deleting = matches!(view, View::Delete) && !ctx.form;
         if lookup {
@@ -773,7 +773,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let page = ctx.page()?;
         // Additional windows and related reads must observe one snapshot.
         let expands =
-            !self.nested.is_empty() || !self.pickers().is_empty() || (ctx.form && self.has_cover());
+            !self.nested.is_empty() || self.has_pickers() || (ctx.form && self.has_cover());
         if snapshot.is_none() && (inputs.row_rule::<M, Site>().is_some() || expands) {
             snapshot = Some(
                 ctx.state
@@ -839,7 +839,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 out
             };
             let (legacy, mut row) = out.split();
-            if admin && !self.pickers().is_empty() {
+            if admin && self.has_pickers() {
                 row["links"]["pickers"] =
                     self.picker_links(row["links"]["edit"].as_str(), &item.access, false);
             }
@@ -858,7 +858,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 layout["heading"] = label.into();
             }
             layout["urls"]["listing"] = ctx.path.clone().into();
-            if !self.pickers().is_empty() {
+            if self.has_pickers() {
                 layout["urls"]["pickers"] = self.picker_links(
                     layout["urls"]["add"].as_str(),
                     &Self::access(ctx.actor(), None),
@@ -909,7 +909,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         issue: Option<&super::inline::Issue>,
     ) -> Result<Response> {
         let inline = self.inlines(admin).next().is_some();
-        let member = if self.pickers().is_empty() && !inline {
+        let member = if !self.has_pickers() && !inline {
             self.member_snapshot(ctx, admin).await?
         } else {
             Some(self.actor_snapshot(ctx, admin).await?)
@@ -919,7 +919,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::Forbidden);
         }
         let mut layout = self.layout(ctx)?;
-        let mut read = if inline || id.is_some() || !self.pickers().is_empty() {
+        let mut read = if inline || id.is_some() || self.has_pickers() {
             Some(Read::open(ctx, member).await?)
         } else {
             None
@@ -977,7 +977,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if !ctx.read_only {
             layout["values"] = Value::Object(ctx.data.clone());
         }
-        if !self.pickers().is_empty() {
+        if self.has_pickers() {
             let db = read.as_mut().ok_or(Error::Internal)?.connection();
             self.picker_fields(ctx, db, &mut layout, row.is_some())
                 .await?;

@@ -561,7 +561,7 @@ let desk = Admin::at("/review/{org}/sessions/")
 
 #### 관계 선택과 검색
 
-[관계 선택기](../crates/nuages/src/resource/picker.rs)는 기존 참조 열, 후보를 읽을 리소스와 화면에 표시할 텍스트 열을 받는다. 후보의 이름 있는 읽기 스키마에서 `id`와 표시 열을 모두 선택한다. 다음은 공개 목록에 올린 행사만 선택할 수 있는 구성이다.
+[관계 선택기](../crates/nuages/src/resource/picker.rs)는 기존 참조 열, 후보를 읽을 리소스와 화면에 표시할 텍스트 열을 받는다. 후보의 이름 있는 읽기 스키마에서 `id`와 표시 열을 모두 선택한다. 리소스에 선언하면 관리 화면을 등록하지 않거나 `html` 기능을 꺼도 같은 조건을 검사한다.
 
 ```rust
 schema!(Picker for Event, fields(id, title), read_only);
@@ -570,11 +570,35 @@ let events = Resource::<Event>::new()
     .schema::<Picker>()
     .narrow(|_| Event::LISTED.eq(true))
     .page_size(20);
-let desk = Admin::at("/desk/{org}/")
-    .column(Proposal::TITLE)
-    .column(Proposal::EVENT)
-    .relation(Proposal::EVENT, events, Event::TITLE);
+let submissions = Resource::<Proposal>::new()
+    .relation(Proposal::EVENT, events, Event::TITLE)
+    .api("/api/submissions/");
 ```
+
+기존 `Admin::relation`도 같은 리소스에 적용된다. 같은 열을 두 번 등록할 수 없다. 화면 등록을 `#[cfg(feature = "html")]`로 감싼 앱은 관계 규칙도 함께 빠질 수 있다. 이때는 화면 바깥의 `Resource::relation`으로 옮긴다. 조직별 경로에는 다른 리소스와 마찬가지로 `membership`을 선언한다.
+
+**지금 선택 가능한 대상과 이미 연결한 대상을 구분한다.** 행사 접수를 마감해도 과거 신청에는 행사명을 표시할 수 있다. [Agenda의 발표 신청](../examples/agenda/src/presentations.rs)은 승인 대기 중이거나 승인된 행사만 새로 연결한다.
+
+```rust
+let submissions = Resource::<Presentation>::new()
+    .api("/api/presentations/")
+    .relation_for(
+        Presentation::EVENT,
+        Resource::<Event>::new().schema::<Picker>(),
+        Event::TITLE,
+        |actor| {
+            if editor(actor) {
+                Event::APPROVED.is_null() | Event::APPROVED.eq(Some(true))
+            } else {
+                Filter::none()
+            }
+        },
+    );
+```
+
+- `relation_for`의 마지막 인자는 현재 사용자로부터 `Filter<T>`를 만든다. 이 조건은 후보를 검색하고 페이지를 나누기 전에 적용된다. 저장 명령은 사용자와 조직 소속을 다시 확인하고 같은 트랜잭션에서 대상 행을 잠글 때 이 조건을 적용한다. 선택 당시의 페이지나 캐시를 신뢰하지 않는다.
+- 새 키를 명시하면 기존 키와 같아도 현재 후보여야 한다. 참조를 생략한 PATCH와 HTML의 `keep`은 원래 연결을 유지한다. 기존 관계의 열람도 막으려면 대상의 `Policy::scope` 또는 `narrow`로 제한한다. 새 조건은 이 읽기 범위를 넓히지 않는다.
+- 마감된 부모의 기존 자식은 여전히 권한에 따라 편집할 수 있다. 새 자식은 부모 변경까지 반영한 상태에서 확인한다. 부모를 마감하면서 새 자식을 추가하면 전체 변경과 감사가 함께 취소된다. [두 직원의 조직별 권한과 후보 변경](../crates/nuages/tests/storage/admin_relation/eligibility.rs) · [Agenda의 같은 요청 안에서 마감과 신청](../examples/agenda/tests/types/presentations.rs)
 
 조직별 등록은 [검증된 부모의 회원 자격](SECURITY.md#조직별-자동-리소스)을 상속한다. 후보의 행 범위와 추가 조건, 키·표시 열 권한도 확인한다. 다른 조직의 행, 표시 열이 비었거나 숨겨진 행, 키가 비공개인 행은 선택지와 페이지 수 계산에서 제외한다. 같은 열에 중첩 응답이나 원래 키 정렬을 함께 지정할 수 없다.
 

@@ -3,6 +3,7 @@ use nuages::{Client, prelude::*};
 use serde_json::{Value, json};
 
 mod assignments;
+mod eligibility;
 
 #[derive(Model)]
 #[model(name = "choice.Office", table = "choice_office")]
@@ -178,6 +179,9 @@ fn selectors_require_an_explicit_unambiguous_target() -> Result<()> {
             Event::TITLE,
         )),
         proposals().admin(pick().relation(Proposal::EVENT, choices(), Event::TITLE)),
+        proposals()
+            .relation(Proposal::EVENT, choices(), Event::TITLE)
+            .admin(pick()),
         proposals().admin(pick()).order_by(Proposal::EVENT.asc()),
         proposals().admin(pick()).nested(Proposal::EVENT, choices()),
     ] {
