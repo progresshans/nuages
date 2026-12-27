@@ -509,6 +509,25 @@ report.commit().await?;
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
 - [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 목록, 상세, 건수, 존재 확인은 기존 경로를 유지한다.
 
+### 여러 키를 한 번에 조회하기
+
+[Supply 직원의 재고 확인](../examples/supply/src/stock_check.rs)은 스캔한 순서대로 같은 상품을 여러 번 요청할 수 있다. `get_many`는 요청한 키가 있는 위치에 공개 결과를 놓는다. 아래 예시는 앞의 `STOCK`과 `Product`를 사용한다.
+
+```rust
+let mut report = ctx.snapshot().await?;
+let mut products = STOCK.read(&mut report)?;
+let a = Key::<Product>::new(1)?;
+let b = Key::<Product>::new(2)?;
+let rows = products.get_many(&[b, a, b]).await?;
+assert_eq!(rows[0], rows[2]);
+report.commit().await?;
+```
+
+- [등록한 리소스](../crates/nuages/src/resource/report.rs)와 `view.objects().get_many(&ids)`의 결과는 `Vec<Option<Value>>`다. 입력의 순서와 중복을 보존하며, 없는 키·범위 밖의 키·행별로 가려진 키는 모두 `None`이다. 공개 스키마나 호출자의 권한이 ID 자체를 공개하지 않으면 요청 전체를 `Forbidden`으로 거부한다. 조직 선택과 부모 확인도 기존 조회와 같다.
+- [조회 실행](../crates/nuages/src/resource/nested.rs)은 중복을 제거한 뒤 조건과 페이지용 바인딩을 제외한 여유에 맞춰 키를 나눈다. 한 묶음을 읽을 때는 일반 목록의 페이지 크기를 적용하지 않는다. 여러 관계의 결과는 같은 연결에서 관계별로 모아 읽는다. 내부 조인에 키를 사용하더라도 이를 공개 필드에 추가하지 않는다.
+- [직렬 조회와 대조](../crates/nuages/tests/storage/reports/resource.rs)한 예시에서 서로 다른 상품 4건, 중복 1건과 없는 키 1건은 `get`을 각각 호출하면 SQL 6회·반환 5행, `get_many`로는 SQL 1회·반환 4행이다. 조직·부모 확인이나 [중첩 읽기](../crates/nuages/tests/storage/nested_reads.rs)의 추가 조회는 별도로 센다.
+- 여러 SQL의 결과가 같은 시점을 반영해야 하면 스냅샷을 사용한다. `view.objects()`에서는 해당 요청의 스냅샷을 사용한다. SQL 묶음 크기와 별개로 모든 결과를 메모리에 보관하므로 긴 전체 목록은 페이지나 `stream`으로 읽는다.
+
 ### 모델에서 조건과 정렬 선택하기
 
 저장 전용 모델을 등록했다면 `use nuages::prelude::*`로 시작한다. 다음은 판매 여부와 재고를 따로 저장하는 상품 예다. 실제 [Shop 상품](../examples/shop/src/models.rs)은 가격을 통화별 최소 단위인 `price_minor`에 저장하고 판매 여부 필드는 두지 않는다.

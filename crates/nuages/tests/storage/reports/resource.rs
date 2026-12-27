@@ -50,7 +50,12 @@ async fn report(view: ListView<Item>) -> Result<Response> {
         items.grouped_page(c.category, metrics, page).await?.items,
         [("B".into(), (2, Some(11)))]
     );
-    view.json(items.page(page).await?)
+    let rows = items.page(page).await?;
+    let id = rows.items[0]["id"].as_str().unwrap().parse()?;
+    let batch = items.get_many(&[id, id]).await?;
+    assert_eq!(batch[0].as_ref(), Some(&rows.items[0]));
+    assert_eq!(batch[0], batch[1]);
+    view.json(rows)
 }
 
 pub(crate) fn register(app: App, published: bool) -> App {
@@ -153,14 +158,60 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
         .await?;
     assert_eq!(page.items, [("A".into(), 2, None)]);
     let mut values = vec![];
+    let mut ids = vec![];
     let n = items
-        .stream(c.units, |units| {
+        .stream((c.id, c.units), |(id, units)| {
+            ids.push(id);
             values.push(units);
             std::future::ready(Ok(()))
         })
         .await?;
     assert_eq!(n, 4);
     assert_eq!(values, [2, 3, 7, 4]);
+
+    // The mount's page size is one. Four independent IDs still use one
+    // statement, and duplicates do not inflate reads or lose their slots.
+    let (empty, stats) = measure_queries(items.get_many(&[])).await;
+    assert!(empty?.is_empty());
+    assert_eq!(stats.statements, 0);
+    let request = [ids[3], ids[0], ids[2], ids[1], ids[3], Key::new(9900)?];
+    let (batch, stats) = measure_queries(items.get_many(&request)).await;
+    let batch = batch?;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 4));
+    assert_eq!(batch.len(), request.len());
+    let (serial, stats) = measure_queries(async {
+        for (&id, row) in request.iter().zip(&batch) {
+            match items.get(id).await {
+                Ok(item) => assert_eq!(row.as_ref(), Some(&item)),
+                Err(Error::NotFound) => assert!(row.is_none()),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    })
+    .await;
+    serial?;
+    assert_eq!((stats.statements, stats.rows_returned), (6, 5));
+    let mut filtered = items.refine(c.units.gt(4));
+    let (narrow, stats) = measure_queries(filtered.get_many(&request)).await;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+    assert_eq!(narrow?, [None, None, batch[2].clone(), None, None, None]);
+
+    // The same ID on both sides of a batch boundary is still read once.
+    let mut many = vec![ids[0]];
+    many.extend(
+        (1000..3000)
+            .map(Key::<Item>::new)
+            .collect::<Result<Vec<_>>>()?,
+    );
+    many.push(ids[0]);
+    let (wide, stats) = measure_queries(items.get_many(&many)).await;
+    let wide = wide?;
+    assert!((2..=4).contains(&stats.statements));
+    assert_eq!(stats.rows_returned, 1);
+    assert_eq!(wide[0], batch[1]);
+    assert_eq!(wide[0], wide[2001]);
+    assert!(wide[1..2001].iter().all(Option::is_none));
 
     // A safe column cannot launder a hidden condition, CASE dependency,
     // omitted schema field or actor-hidden grouping key.

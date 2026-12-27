@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::{Policy, Resource, read::Visible};
+use super::{Policy, Resource, listing::Inputs, read::Visible};
 use crate::{
     Error, Result,
     app::Registry,
@@ -142,45 +142,88 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
             // An internal lookup does not require the id to be publicly
             // readable. Order and page bounds belong to the caller's list.
             let query = self.target_query(actor)?;
-            let width = query.page_key_capacity(conn.dialect())?;
-            let id = Column::<M, M::Id>::__new(M::field("id")?);
             let keys = ids
                 .into_iter()
                 .map(M::Id::from_object_id)
                 .collect::<Result<Vec<_>>>()?;
-            let mut values = Batch::new();
-            let mut publish = |id, value: Value| {
-                if value.as_object().is_some_and(|v| !v.is_empty()) {
-                    values.insert(id, value);
-                }
-            };
-            let selection = self.read_columns(actor, None);
-            let mut rows = Vec::new();
-            for batch in keys.chunks(width) {
-                let selected = query.clone().filter(id.is_in(batch.iter().copied()));
-                if let Some(columns) = &selection {
-                    let page = columns.page(conn, &selected, 1, batch.len() as u32).await?;
-                    for row in page.items {
-                        publish(row.key.object_id(), self.selected_value(row, None));
-                    }
-                    continue;
-                }
-                rows.extend(
-                    self.raw_rows(conn, actor, &selected, 1, batch.len() as u32)
-                        .await?
-                        .items,
-                );
-            }
-            self.expand(conn, actor, &mut rows).await?;
-            for item in rows {
-                publish(item.row.id().object_id(), item.project(self));
-            }
-            Ok(values)
+            self.read_keys(conn, actor, &query, &keys, KeyAccess::Nested)
+                .await
         })
     }
 }
 
+// A nested edge knows the key from an already authorized relationship.
+// External lookup results are positional, so returning any item also
+// confirms the presence of the requested key.
+pub(super) enum KeyAccess<'a> {
+    Nested,
+    Lookup {
+        inputs: &'a Inputs<'static>,
+        columns: Option<&'a [&'static Field]>,
+    },
+}
+
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    pub(super) async fn read_keys(
+        &self,
+        conn: &mut Conn,
+        actor: Option<&Actor>,
+        query: &Query<M>,
+        keys: &[M::Id],
+        access: KeyAccess<'_>,
+    ) -> Result<Batch> {
+        let mut values = Batch::new();
+        if keys.is_empty() {
+            return Ok(values);
+        }
+        let columns = match access {
+            KeyAccess::Nested => None,
+            KeyAccess::Lookup { columns, .. } => columns,
+        };
+        let width = query.page_key_capacity(conn.dialect())?;
+        let key = M::field("id")?;
+        let id = Column::<M, M::Id>::__new(key);
+        let selection = self.read_columns(actor, columns);
+        let mut publish = |id, value: Value| {
+            if value.as_object().is_some_and(|v| !v.is_empty()) {
+                values.insert(id, value);
+            }
+        };
+        for batch in keys.chunks(width) {
+            // At most one row per supplied key. User page size must not
+            // truncate the batch. Reserve both bound pagination arguments.
+            let selected = query.clone().filter(id.is_in(batch.iter().copied()));
+            if let Some(selection) = &selection {
+                let page = selection
+                    .page(conn, &selected, 1, batch.len() as u32)
+                    .await?;
+                for row in page.items {
+                    if matches!(access, KeyAccess::Lookup { .. })
+                        && !row.fields.iter().any(|(f, _)| f.kind.is_key())
+                    {
+                        continue;
+                    }
+                    publish(row.key.object_id(), self.selected_value(row, columns));
+                }
+                continue;
+            }
+            let mut rows = self
+                .raw_rows(conn, actor, &selected, 1, batch.len() as u32)
+                .await?
+                .items;
+            if let KeyAccess::Lookup { inputs, .. } = access {
+                rows.retain(|item| {
+                    item.access.permits(key) && inputs.permits(&item.row, &item.access)
+                });
+            }
+            self.expand(conn, actor, &mut rows).await?;
+            for item in rows {
+                publish(item.row.id().object_id(), item.select(self, columns));
+            }
+        }
+        Ok(values)
+    }
+
     // Pickers and nested projections must resolve a key in the same
     // scope. The caller checks the projected id and fields for this row.
     pub(super) fn target_query(&self, actor: Option<&Actor>) -> Result<Query<M>> {
