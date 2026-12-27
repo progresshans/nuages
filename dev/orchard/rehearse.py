@@ -24,6 +24,9 @@ NEW = ROOT / "v0.5/orchard/migrations"
 PREFIX, THROUGH = 5, 6
 EARLY, LATE = "2032-02-28", "2032-02-29"
 QUOTE = "9999999999.90"
+# One resolution predates the backup. The second happens during the rollout.
+RESOLUTIONS = [("orchard.tickets", 1, "orchard.resolve", 3),
+               ("orchard.tickets", 6, "orchard.resolve", 2)]
 
 
 def digest(file):
@@ -139,6 +142,12 @@ def staff_access(state, group):
     assert state["permissions"] == [(group, "orchard.resolve")]
 
 
+def pending(state, expected):
+    assert [event[1:5] for event in state["events"]] == expected
+    assert all(event[-1] is None for event in state["events"])
+    assert not state["delivered"]
+
+
 def seed(store, old):
     assert f"{PREFIX} migration" in command(store, old, "migrations", "apply")
     check(store, old)
@@ -173,7 +182,7 @@ def seed(store, old):
     assert checkpoint["costs"] == []
     staff_access(checkpoint, "editors")
     assert len(checkpoint["audit"]) == 6
-    assert len(checkpoint["events"]) == 1 and not checkpoint["delivered"]
+    pending(checkpoint, RESOLUTIONS[:1])
     return checkpoint
 
 
@@ -344,7 +353,8 @@ def mixed(store, bridge, current, tip, before):
         # Both processes stay up through a worker polling interval.
         time.sleep(2.25)
         held = store.state()
-        assert len(held["events"]) == 2 and not held["delivered"]
+        pending(held, RESOLUTIONS)
+        assert held["events"][:1] == before["events"]
     store.audit(intake_request, "author", 5, "create", 1,
                 ["owner", "subject", "location", "details", "asset_tag", "follow_up", "estimated_cost"])
     store.audit(priority_request, "operator", 5, "orchard.prioritize", 3, ["priority"])
@@ -363,9 +373,15 @@ def mixed(store, bridge, current, tip, before):
 def resume(store, current, held):
     # Deliberately resume only the upgraded database. No external sink exists.
     assert "2 notification" in command(store, current, "jobs")
-    assert "0 notification" in command(store, current, "jobs")
     after = store.state()
-    assert after["delivered"] == [(event[0],) for event in held["events"]]
+    # Only delivery timestamps should change. The receipt IDs must identify
+    # the same two resolutions and include no unrelated event or duplicate.
+    assert [row[:-1] for row in after["events"]] == [row[:-1] for row in held["events"]]
+    assert all(row[-1] is not None for row in after["events"])
+    assert [event for event, _ in after["delivered"]] == [row[0] for row in held["events"]]
+    assert all(time_sent is not None for _, time_sent in after["delivered"])
+    assert "0 notification" in command(store, current, "jobs")
+    assert store.state() == after
     for key in held.keys() - {"events", "delivered"}:
         assert held[key] == after[key], key
     with serve(store, current, workers=True) as base:
@@ -432,7 +448,27 @@ def restore(reset, old, backup, checkpoint):
         Browser(base, "observer").request(CALENDAR, status=403)
         time.sleep(2.25)
         assert reset.state() == checkpoint, "restored workers must remain paused"
-    assert reset.state() == checkpoint
+        # Reading restored rows cannot detect a broken sequence or AUTO_INCREMENT.
+        # Append only on this disposable copy, after verifying the recovery point.
+        data = repair("Post-restore check")
+        created = owner.json(TICKETS, data, 201)
+        request_id = owner.request_id
+        key = int(created["id"])
+        assert key > checkpoint["tickets"][-1][0]
+        assert owner.json(path(key)) == created
+    written = reset.state()
+    author = next(row[0] for row in checkpoint["users"] if row[1] == "author")
+    expected = (key, author, data["subject"], data["location"], data["details"], "open", 2, 1, None)
+    assert written["tickets"] == checkpoint["tickets"] + [expected]
+    assert written["visits"] == checkpoint["visits"] + [(key, None)]
+    assert written["audit"][:-1] == checkpoint["audit"]
+    assert written["audit"][-1][0] > checkpoint["audit"][-1][0]
+    reset.audit(request_id, "author", key, "create", 1, ["owner", "subject", "location", "details"])
+    for field in checkpoint.keys() - {"tickets", "visits", "audit"}:
+        assert written[field] == checkpoint[field], field
+    return {"tickets": len(written["tickets"]), "audit": len(written["audit"]),
+            "new_ticket_and_audit_keys": True, "request_matched": True,
+            "pending": len(written["events"]), "delivered": len(written["delivered"])}
 
 
 def run(args, scratch):
@@ -470,10 +506,10 @@ def run(args, scratch):
             reinstall(fresh, current, upgraded, plan)
         with instance(scratch, "restore", engine, checkout) as reset:
             assert reset.home != live.home and (not live.account or reset.account[1] != live.account[1])
-            restore(reset, old, backup, checkpoint)
+            restored_write = restore(reset, old, backup, checkpoint)
             del backup
         assert live.state() == upgraded
-        print("5/5 Fresh schema and independent restore verified, original unchanged.", flush=True)
+        print("5/5 Fresh schema, restore and isolated write verified, original unchanged.", flush=True)
     assert fingerprints(args.binaries) == args.hashes, "an executable changed during rehearsal"
     return {
         "engine": engine, "version": db_version,
@@ -494,9 +530,13 @@ def run(args, scratch):
                   "after": len(upgraded["audit"]), "old_and_new_request_ids_matched": True},
         "notifications": {"held": len(held["events"]), "during_overlap": len(held["delivered"]),
                           "after_resume": len(upgraded["delivered"]), "repeated_delivery": 0},
+        "delivery_identity": [{"resource": row[1], "ticket": row[2], "action": row[3],
+                               "version": row[4]} for row in upgraded["events"]],
         "restore": {"separate_database": True, "original_executable": True,
                     "tickets": len(checkpoint["tickets"]), "pending": len(checkpoint["events"]),
-                    "delivered": 0, "later_decision_absent": True, "upgraded_source_unchanged": True},
+                    "delivered": len(checkpoint["delivered"]), "later_decision_absent": True,
+                    "upgraded_source_unchanged": True},
+        "restored_write": restored_write,
         "checks": ["old_and_bridge_contracts", "old_asset_normalization", "localized_html",
                    "closed_repair_responses", "owner_isolation", "staff_permissions",
                    "typed_daily_schedule", "admin_export", "optimistic_locking",

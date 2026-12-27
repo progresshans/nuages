@@ -128,6 +128,9 @@ class Store:
                                "JOIN nuages_auth_group g ON g.group_key=m.group_key ORDER BY 1,2")
             assert cols and all(entry[2] == "applied" for entry in journal)
             costs = self.cost_rows(rows, cols)
+            # Keep delivered_at last on every engine. MySQL also persists an
+            # opaque uniqueness key which must survive backup and delivery.
+            event_key = "event_key" if self.engine == "mysql" else "NULL"
             return {
                 "tickets": rows("SELECT id,owner_id,subject,location,details,status,priority,"
                                 "version,asset_tag FROM orchard_ticket ORDER BY id"),
@@ -136,8 +139,9 @@ class Store:
                 "columns": cols,
                 "history": journal,
                 "audit": rows("SELECT * FROM nuages_audit ORDER BY id"),
-                "events": rows("SELECT * FROM nuages_outbox ORDER BY id"),
-                "delivered": rows("SELECT event_id FROM nuages_notification ORDER BY event_id"),
+                "events": rows("SELECT id,resource,object_id,action,version,attempts,ready_at,"
+                               f"{event_key},delivered_at FROM nuages_outbox ORDER BY id"),
+                "delivered": rows("SELECT event_id,delivered_at FROM nuages_notification ORDER BY event_id"),
                 "notes": rows("SELECT * FROM notes_note ORDER BY id"),
                 "module": rows("SELECT * FROM requests_log_entry ORDER BY id"),
                 "users": rows("SELECT id,username,active,staff,auth_version FROM nuages_user ORDER BY id"),
@@ -150,12 +154,13 @@ class Store:
         import json
         marker = "?" if self.engine == "sqlite" else "%s"
         with self.connection() as (_, cur):
-            cur.execute("SELECT u.username,e.object_id,e.action,e.version,e.changed_fields "
+            cur.execute("SELECT u.username,e.resource,e.object_id,e.action,e.version,e.changed_fields "
                         "FROM nuages_audit e JOIN nuages_user u ON u.id=e.actor_id "
                         f"WHERE e.request_id={marker}", (request_id,))
             matches = cur.fetchall()
             assert len(matches) == 1
-            user, key, action, revision, fields = matches[0]
+            user, resource, key, action, revision, fields = matches[0]
+            assert resource == "orchard.tickets"
             assert (user, int(key), action, revision) == (actor, ticket, name, version)
             assert json.loads(fields) == changed
 
