@@ -303,6 +303,54 @@ let edit = Form::new()
 
 위 `Form`을 [직접 만든 JSON 경로](WEB.md#직접-작성한-json-경로의-계약)나 `FormView`에 넘긴다. [동일한 열에서 만든 폼과 요청 사례](../crates/nuages/tests/storage/json_contracts.rs)
 
+### P27 모델의 입력 규칙을 폼에서 좁히기
+
+[Agenda 발표 접수](../examples/agenda/src/talks.rs)처럼 필드마다 허용할 작업을 먼저 정한다. `#[schema(fields(...))]`에 입력으로 허용한 열 중 실제 명령에 필요한 것만 `Form`에 넣는다. 저장 모델의 모든 열이 자동으로 폼에 들어가지는 않는다. `App::model` 등록이나 폼 선언만으로 HTTP 경로가 열리지도 않는다.
+
+```rust
+use nuages::prelude::*;
+
+#[derive(Model)]
+#[model(name = "events.Talk", table = "events_talk")]
+#[schema(fields(id, title, track, price_usd, capacity, remaining(read_only)))]
+pub struct Talk {
+    pub id: Key<Self>,
+    #[column(max_len = 120)]
+    pub title: String,
+    #[column(max_len = 48)]
+    pub track: String,
+    pub price_usd: Decimal<18, 2>,
+    #[column(min = 1)]
+    pub capacity: i64,
+    #[column(min = 0)]
+    pub remaining: i64,
+}
+
+pub fn talk_form() -> Form {
+    let t = Talk::cols();
+    Form::new()
+        .field(Input::for_create(t.title).non_blank())
+        .field(Input::for_create(t.track).pattern(r"^[A-Za-z0-9_-]+$"))
+        .field(Input::for_create(t.price_usd).non_negative())
+        .field(Input::for_create(t.capacity).json_u32())
+}
+```
+
+`title`의 120자, `track`의 48자, 정원 최솟값 1과 금액의 정밀도·소수 자릿수는 모델에서 가져온다. 잔여 좌석은 서버가 계산하고 외부 입력으로 받지 않는다. 등록과 수정의 필드가 다르면 같은 열의 `for_update`를 별도 수정 폼에 선택한다. 조건에 맞는 열은 `Talk::CAPACITY`와 `Talk::cols().capacity`로 동일하게 지정할 수 있다.
+
+| 입력 규칙 | HTML·JSON에서 적용하는 동작 |
+| --- | --- |
+| `non_blank()` | 공백 문자만 있는 문자열을 거부한다. 값 자체를 자르려면 `trim()`을 별도로 선택한다. |
+| `pattern(...)` | 텍스트에 JSON Schema 정규식을 적용한다. 전체 값을 확인할 때는 시작과 끝을 지정한다. 잘못된 식은 폼 구성 오류다. |
+| `non_negative()` | 고정 소수점의 음수를 거부한다. `"8"`과 `"8.5"`를 받고 소수 둘째 자리 금액으로 표시할 수 있다. 음수 0·초과 자릿수는 기존 소수 규칙에서도 허용하지 않는다. |
+| `json_u32()` | 정수 열의 모델 최솟값과 0 중 큰 값부터 4,294,967,295까지 받는다. HTML은 정규 십진 표기, JSON은 숫자 토큰을 사용한다. `Values::integer`로 읽거나 `u32`에 역직렬화한다. |
+
+일반 정수 입력은 기존대로 십진 **문자열**이다. 위의 `capacity`처럼 작은 숫자를 받기로 한 경로에만 `json_u32`를 사용한다. `"2"`, `2.0`과 `2e0`은 정수 토큰 `2`와 구분한다. `x-integer-token: true`로 이 요구를 표시한다. 표준 JSON Schema의 `integer`는 수학적으로 정수인 `2.0`도 인정할 수 있다.
+
+`Form::json`과 `Form::encoded`는 같은 규칙으로 검증한다. HTML에서는 컨트롤이 보낸 문자열을 해석하고 JSON에서는 누락·빈 문자열·명시적 NULL·숫자·불리언을 구분한다. 예를 들어 `trim`을 켠 필드의 길이와 패턴은 정규화 후 검사한다. 클라이언트가 전송 전 검사를 한다면 `x-trim`부터 반영한다. [실제 HTML 제출과 JSON 요청 비교](../crates/nuages/tests/storage/forms/contracts.rs)
+
+다른 명령에서 십진 문자열을 직접 받는 경우 `Line::QUANTITY.parse_integer(raw)`로 정수 형식, `i64` 범위와 열 최솟값까지 확인한다. [Shop의 주문 명령](../examples/shop/src/orders.rs)은 이 결과로 같은 상품의 수량을 더할 때도 오버플로를 별도로 확인한다. 허용된 조직과 상품, 재고와 금액은 저장 시점에 확인한다.
+
 ### 모델 없는 입력 폼
 
 [Form과 Input](../crates/nuages/src/forms.rs)은 모델에 저장하지 않는 값도 같은 스칼라 형식으로 검증한다. 예를 들어 방문자 이름, 인원과 재확인 코드를 한 번 선언한다.

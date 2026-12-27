@@ -94,6 +94,10 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 
 [소스 묶음 도구](../dev/package)는 소스 전체와 독립 크레이트 두 개의 압축 파일을 구분한다. 런타임의 Git 의존성을 보존하려면 [묶음 설치 방법](PACKAGING.md)을 따른다. `source.json`은 작업 공간의 Rust 잠금 항목을 다룬다. [CLI](../crates/nuages-cli/src/new.rs)가 생성한 앱의 `licenses/nuages/NOTICE.md`와 두 라이선스는 Board 템플릿에 대한 고지다. 생성 앱에서 확정한 `Cargo.lock`과 실제 배포할 네이티브 라이브러리·JS 번들의 고지는 별도로 확인한다.
 
+## P27 입력과 스키마 생성
+
+[선택 기능 `dto`](../crates/nuages/Cargo.toml)는 기존 앱에서 사용하던 `schemars` 1.2.3을 활용한다. `nuages`의 일반 의존성 트리에서 `sqlite`만 선택하면 포함되지 않는다. `serde_path_to_error` 0.1.20을 직접 사용해 역직렬화 오류의 위치를 읽는다. [기존 잠금 파일](https://github.com/progresshans/nuages/blob/75f1e15fe5ea463bab199a46f5f07b11086f1f46/Cargo.lock)과 [기능 병합본](https://github.com/progresshans/nuages/blob/bb6ab54eef352f2569a4fc2ad058d55d20adf152/Cargo.lock)을 비교했다. `nuages`의 직접 의존성 목록 두 줄만 바뀌었고 외부 패키지 454개의 이름·버전·출처는 같다. 새 보안 공지 점검이나 재배포 승인을 뜻하지 않는다.
+
 ## 검사 범위와 갱신 방법
 
 아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.

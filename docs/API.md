@@ -484,6 +484,63 @@ fn press() -> App {
 | `struct OtherSite;` 선언 후 `Resource::<Article, OtherSite>::new()` 호출 | `Policy<OtherSite>`를 구현하지 않았다면 컴파일할 수 없다. `read_only()`를 붙여도 조회 정책은 필요하다. |
 | `press().mount(Resource::<Article>::new().name("other.catalog").api("/other/").read_only())` | 같은 앱에서 `Article`에 두 정책을 선택했다. URL과 이름이 달라도 `App::project`가 `Error::Schema`를 반환한다. |
 
+## P27 폼과 API 선언 선택하기
+
+| 하고 싶은 일 | 먼저 선택할 선언 |
+| --- | --- |
+| 모델 한 건의 기본 생성·수정과 조회 | `#[schema(fields(...))]`와 `Resource`. 이름·표시·입력만 바꾸면 `FieldOptions`나 `with_schema`를 쓴다. |
+| HTML과 JSON에서 한 업무를 제출 | [`Form`과 `FormView`](MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기). 추가 입력·확인값·선택지를 같은 곳에서 검사한다. |
+| 직접 작성한 JSON 명령에서 모델 필드를 재사용 | `Route::post` 또는 `patch`에 `Form`을 그대로 전달한다. `ctx.input()`에서 정리된 입력을 받는다. |
+| 주문 항목 배열, 여러 모델을 합친 요청이나 계산한 보고서 | `dto::request`와 `dto::response`에 앱의 전송 구조체를 지정한다. 이미 사용하는 수동 JSON Schema 함수도 그대로 쓸 수 있다. |
+
+### 전송 구조체에서 요청과 응답 만들기
+
+생성한 앱의 기존 `nuages` 의존성에 `dto` 기능을 추가한다. 기존의 소스·버전·DB 기능은 유지한다. 앱에서 derive를 직접 쓰려면 `serde`와 `schemars`도 선언한다.
+
+```toml
+[dependencies]
+nuages = { path = "../nuages/crates/nuages", default-features = false, features = ["sqlite", "dto"] }
+serde = { version = "1", features = ["derive"] }
+schemars = "1"
+```
+
+한 구조체가 양방향으로 쓰일 때도 입력·출력의 필드 이름과 필수 여부가 다를 수 있다. 아래 코드는 일정 입력을 확인하는 경로다. 앱의 경로 등록에 `.route(preview_route())`를 추가한다.
+
+```rust
+use nuages::{dto, prelude::*};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    #[serde(rename(deserialize = "requested", serialize = "day"))]
+    day: Date,
+    #[serde(default)]
+    notify: bool,
+}
+
+pub fn preview_route() -> Route {
+    Route::post(
+        "schedule.preview",
+        "/api/schedule/preview/",
+        dto::request::<Schedule>,
+        dto::response::<Schedule>,
+        |mut ctx| async move {
+            let schedule: Schedule = ctx.input()?;
+            ctx.json(schedule)
+        },
+    )
+}
+```
+
+`{"requested":"2028-02-29"}`를 제출하면 `{"day":"2028-02-29","notify":false}`를 받는다. `notify`의 기본값은 Serde가 적용한다. `deny_unknown_fields`를 선언하면 알 수 없는 키도 거부한다. 다른 모양의 응답이 필요하면 [Shop](../examples/shop/src/routes.rs)처럼 요청과 성공 응답에 다른 타입을 지정한다. 한 쪽에만 필요한 항목은 Serde의 `skip_serializing` 또는 `skip_deserializing`으로 구분한다.
+
+- `Key<M>`·`UuidKey<M>`·`UuidRef<M>`·`ObjectId`·`Revision`·`Date`·`LocalTime`·`UtcDateTime`·`Decimal<P, S>`는 [기본 스칼라 명세](../crates/nuages/src/dto.rs)를 사용한다. 키는 연결된 모델 전체를 전송하지 않는다. 날짜 형식 표시만으로 실제 달력 값까지 검증되지는 않는다.
+- 문자열로 받는 양의 `i64`는 `#[schemars(with = "nuages::dto::PositiveI64")]`로 선언한다. [주문 수량](../examples/shop/src/orders.rs)이 여기에 해당한다. 같은 범위를 적용할 수 없는 큰 집계에는 `PositiveInteger` 또는 `NonNegativeInteger`를 쓴다. 두 표기는 각각 양수와 0 이상의 정규 십진 문자열로, 64비트 저장 한도를 추가하지 않는다.
+- 요청은 객체로 감싼다. `{"lines":[...]}` 같은 중첩 배열과 최상위 배열 응답을 사용할 수 있다. 요청 명세의 최상위 타입으로 배열만 지정하면 앱 구성 단계에서 오류가 난다.
+- `Route::post`의 입력 선언과 `ctx.input::<T>()`는 같은 타입을 선택한다. 수동 선언과 Rust 처리기 사이의 타입 일치를 컴파일러가 전부 확인할 수는 없다. [오류 경로와 응답 검사](WEB.md#p27-입력-오류와-스키마-참조) 및 [변경 안내](UPGRADING.md#p27-모델-폼과-api)를 참고한다.
+
 ## 5. ORM, 자동 처리와 직접 작성한 뷰
 
 [열 선택과 벡터](MODELS.md#필요한-열을-벡터로-받기) · [SQL 미리보기와 실행 계획](MODELS.md#sql-실행-횟수와-계획-확인하기) · [실제 비용과 개발 도구](ORM_PERFORMANCE.md)
@@ -709,7 +766,7 @@ pub struct Product {
 }
 ```
 
-[라우팅](../examples/shop/src/routes.rs)에서 `Route::post`로 JSON을 받고, `.with_image()`를 붙인 경로는 multipart 안의 `data`와 `file`을 받는다. `ctx.input::<PlaceOrder>()`는 같은 타입을 읽는다. DB에 연결하기 전 경로와 입출력 타입에서 OpenAPI를 만든다. 사용자 정의 DTO의 JSON Schema를 만드는 `schemars`는 Shop이 선택한 의존성이다.
+[라우팅](../examples/shop/src/routes.rs)에서 `Route::post`로 JSON을 받고, `.with_image()`를 붙인 경로는 multipart 안의 `data`와 `file`을 받는다. `ctx.input::<PlaceOrder>()`는 같은 타입을 읽는다. DB에 연결하기 전 경로와 입출력 타입에서 OpenAPI를 만든다. Shop과 Agenda는 [`nuages/dto`](#전송-구조체에서-요청과-응답-만들기)를 선택하고 공통 생성기를 사용한다.
 
 ### 조회와 주문의 권한 경계
 
