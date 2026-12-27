@@ -65,14 +65,19 @@ fn columns(
                 .differences
                 .push(format!("{field}: nullability mismatch"));
         }
+        let native_bool = expected.kind == Kind::Bool && column.scalar(dialect) == Some("bool");
         let physical = match expected.kind {
+            Kind::Bool if native_bool => "bool",
             Kind::Text | Kind::Document | Kind::UuidKey | Kind::UuidRef => "String",
             _ => "i64",
         };
         if column.scalar(dialect) != Some(physical) {
-            report
-                .differences
-                .push(format!("{field}: incompatible storage for {physical}"));
+            report.differences.push(format!(
+                "{field}: incompatible storage for {physical}, found {}",
+                catalog::inspection::storage(column)
+            ));
+        } else if let Some(note) = catalog::inspection::caution(column, dialect) {
+            report.warnings.push(format!("{field}: {}", note.message));
         }
         if column.generated || (column.identity && !expected.kind.is_key()) {
             report
@@ -93,10 +98,12 @@ fn columns(
                 .differences
                 .push(format!("{field}: too short for a textual UUID"));
         }
-        if !matches!(
-            expected.kind,
-            Kind::Text | Kind::Integer | Kind::Key | Kind::Ref
-        ) {
+        if !native_bool
+            && !matches!(
+                expected.kind,
+                Kind::Text | Kind::Integer | Kind::Key | Kind::Ref
+            )
+        {
             report.warnings.push(format!(
                 "{field}: the physical type cannot confirm the declared encoding"
             ));

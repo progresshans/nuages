@@ -10,6 +10,8 @@ use crate::{
 };
 
 mod draft;
+mod inspection;
+pub use inspection::{DraftColumn, DraftIssue, DraftStatus, DraftTable};
 mod existing;
 pub use existing::{Existing, ExistingComparison};
 mod queries;
@@ -18,11 +20,13 @@ pub(in crate::data::migration) mod tests;
 
 /// Source for review. The result neither registers a model nor creates a
 /// migration. Review the warnings before keeping a generated declaration.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 #[non_exhaustive]
 pub struct ModelDraft {
     pub source: String,
     pub warnings: Vec<String>,
+    /// A result for each requested table, including ones omitted from source.
+    pub tables: Vec<DraftTable>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -51,10 +55,15 @@ pub(crate) struct Column {
 impl Column {
     pub(crate) fn scalar(&self, dialect: Dialect) -> Option<&'static str> {
         match (dialect, self.data_type.as_str()) {
+            (Dialect::Sqlite, "bool" | "boolean") => Some("bool"),
             (_, "bigint")
             | (Dialect::Sqlite, "int" | "integer" | "smallint")
             | (Dialect::Postgres, "integer" | "smallint")
-            | (Dialect::MySql, "tinyint" | "smallint" | "mediumint" | "int") => Some("i64"),
+            | (
+                Dialect::MySql,
+                "tinyint" | "smallint" | "mediumint" | "int" | "tinyint unsigned"
+                | "smallint unsigned" | "mediumint unsigned" | "int unsigned",
+            ) => Some("i64"),
             (_, "varchar" | "text") | (Dialect::MySql, "tinytext" | "mediumtext" | "longtext") => {
                 Some("String")
             }
@@ -88,6 +97,22 @@ impl Project {
     /// SQLite main, PostgreSQL public, or the configured MySQL database.
     /// This operation never runs migrations or reads application rows.
     pub async fn inspect_db(&self, tables: &[&str]) -> Result<ModelDraft> {
+        let result = self.inspect_db_report(tables).await?;
+        for table in &result.tables {
+            if table.issue == Some(inspection::MISSING) {
+                let name = table.table.as_deref().ok_or(Error::Internal)?;
+                return Err(Error::Schema(format!(
+                    "table {name} not found in the current catalog"
+                )));
+            }
+        }
+        Ok(result)
+    }
+
+    /// Inspect a mixed catalog without losing results for other tables if
+    /// a requested name is missing. Invalid or reserved request names are
+    /// still errors. Only complete drafts enter the generated Rust source.
+    pub async fn inspect_db_report(&self, tables: &[&str]) -> Result<ModelDraft> {
         let pool = self.catalog_pool().await?;
         let catalog = read(&pool).await;
         pool.close().await;

@@ -4,7 +4,7 @@
 
 | 필요한 결과 | 진입점 | DB에 쓰는 내용 |
 | --- | --- | --- |
-| 검토할 Rust 모델 | `nuages inspectdb` | 없음. 카탈로그 메타데이터만 읽는다. |
+| 검토할 Rust 모델과 열별 진단 | `nuages inspectdb` 또는 `nuages inspectdb --json` | 없음. 카탈로그 메타데이터만 읽는다. |
 | 외부에서 관리하는 테이블 조회 | `project.existing()` 또는 [직접 SELECT](#신뢰하는-프로그램에서-직접-select-실행하기) | 없음. 전용 읽기 스냅샷을 사용한다. |
 | 검증한 테이블의 이후 변경을 Nuages가 관리 | [기준점 등록](#기존-구조를-첫-이력으로-등록하기) | `--write`로 검증을 통과한 첫 이력을 등록한다. 기존 업무 테이블을 다시 만들거나 채번기를 초기화하지 않는다. |
 
@@ -30,7 +30,7 @@ cat "$draft"
 
 ```rust
 // Draft for read-only access. Verify keys, checks, collations and field semantics.
-// Encoded dates, decimals, revisions and flags are physical integers here.
+// Review the meaning of encoded dates, decimals, revisions and flags.
 use nuages::prelude::*;
 
 #[derive(Model)]
@@ -57,10 +57,30 @@ pub struct LegacyPublisher {
 
 **초안에서 직접 확인할 내용**
 
-- 단일 정수 `id`와 일반적인 정수·텍스트 열, 표현할 수 있는 인덱스와 단일 참조를 우선한다. 두 테이블을 함께 선택해야 타입이 있는 참조를 만들 수 있다. 대상이 빠졌거나 관계가 모호하면 물리 열과 경고를 남긴다.
+- `i64`에 들어가는 단일 정수 `id`와 일반적인 정수·텍스트 열, 표현할 수 있는 인덱스와 단일 참조를 우선한다. 두 테이블을 함께 선택해야 타입이 있는 참조를 만들 수 있다. 대상이 빠졌거나 관계가 모호하면 물리 열과 경고를 남긴다.
 - 복합 기본 키, 의미가 모호한 문자형 키, 지원하지 않는 타입·생성 열과 Rust 필드명으로 안전하게 쓸 수 없는 이름은 진단을 확인한다. 표현할 수 없는 테이블은 건너뛴다. PostgreSQL의 작은 부호 있는 정수는 `i64`로 읽는다. SQLite의 실제 값이 선언과 다른 경우에는 조회가 실패할 수 있다.
 - 날짜·소수·불리언·버전으로 쓰는 정수를 자동으로 해석하지 않는다. 기본값 식, 조건부 인덱스, 검사식, 정렬 규칙과 권한은 별도로 검토한다. 조회 중 키가 양수인지, 문자열 길이와 사용 범위가 올바른지도 확인한다.
 - 테이블 행이나 기본값 식을 소스에 복사하지 않는다. 테이블명과 열 이름은 소스에 들어가므로 공유 전에 확인한다. 리소스 공개, 권한, 감사와 조직 경계는 앱에서 별도로 선언한다.
+
+### 테이블별 결과와 열별 판단 보기
+
+```sh
+nuages inspectdb --json legacy_book legacy_editions missing_table
+```
+
+앱에서는 `project.inspect_db_report(&["legacy_book", "legacy_editions", "missing_table"]).await?`를 호출한다. [판단 기준](../crates/nuages/src/data/migration/catalog/inspection.rs)은 Rust 초안과 JSON 보고서가 공유한다. `source`는 생성한 전체 모델의 코드이고 `warnings`는 검토할 사항이다. `tables`의 각 항목에서 `table`, `model`, `status`, `issue`, `columns`를 확인한다. 보고서 출력에 성공해도 모든 테이블을 읽을 수 있다는 의미는 아니다.
+
+| `status` | 의미 | 다음 작업 |
+| --- | --- | --- |
+| `generated` | 모든 열을 물리 타입으로 표현할 수 있어 `source`에 포함했다. | 키 생성, 관계, 인덱스 경고와 실제 값의 의미를 확인한다. |
+| `partial` | 단일 키와 일부 일반 열을 읽을 수 있지만 전체 선언에는 제약이 있다. | `columns`의 이유를 확인하고 [필요한 열만 직접 선언](#외부-테이블의-일부-열만-읽기)한다. |
+| `skipped` | 조회할 수 있는 일반 테이블이 아니거나 키 또는 데이터 열을 매핑할 수 없다. | `issue.code`와 `issue.message`를 확인한다. `missing_table`이면 이름, 검색 대상과 DB 계정 권한을 점검한다. |
+
+`columns`에는 순서, 이름, 인식한 물리 형태(`storage`), 길이, NULL 허용, 기본 키 순번과 스칼라 후보가 있다. `scalar`는 키·관계·선택값을 적용하기 전의 타입이다. `issue`는 매핑이 막힌 이유, `caution`은 읽을 수 있어도 해석을 검토해야 하는 이유다. 숫자 정밀도를 확인할 수 있으면 `decimal(12,2)`처럼 표시한다. SQLite의 `decimal`처럼 선언에 정보가 없으면 자릿수를 만들지 않는다. 기본값 수식, 열의 원래 DDL이나 행 데이터는 출력하지 않는다. 안전하게 표시할 수 없는 이름은 생략한다.
+
+- SQLite의 `BOOL`·`BOOLEAN`은 `bool`로 제안한다. 실제로 읽은 값이 정수 0 또는 1이어야 한다. 명시적인 NULL 허용은 유지한다. PostgreSQL의 네이티브 `boolean`은 이 ORM의 정수 플래그 비교식과 다르므로 `native_boolean`으로 보류한다.
+- MySQL의 `TINYINT(1)`은 임의로 불리언으로 바꾸지 않는다. `UNSIGNED`인 `TINYINT`, `SMALLINT`, `MEDIUMINT`, `INT`는 드라이버에서 부호 없는 값으로 확인해 `i64`로 넓힌다. `BIGINT UNSIGNED`는 전체 범위를 표현할 수 없어 `unsigned_range`로 보류한다. [타입별 대조](../crates/nuages/src/data/migration/catalog/tests/types.rs)
+- 보고서 모드에서는 찾지 못한 이름이 있어도 다른 테이블을 계속 진단한다. 잘못된 요청 식별자나 내부 예약 이름은 그대로 오류다. 기존 Rust 초안 명령은 지정한 이름이 누락되거나 출력할 모델이 없으면 실패한다.
 
 ## 기존 테이블을 읽기 전용으로 연결하기
 

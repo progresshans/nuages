@@ -1,6 +1,6 @@
 //! Only the two declared columns of the six-column catalog may be read.
 use super::*;
-use crate::data::{CursorKey, catalog};
+use crate::data::{CursorKey, DraftStatus, catalog};
 
 #[derive(Model)]
 #[model(name = "legacy.Code", table = "legacy_codes")]
@@ -28,6 +28,42 @@ pub(super) async fn exercise(pool: &Pool, project: &Project) -> Result<()> {
              PRIMARY KEY(id, branch))",
     ] {
         db::query(statement).execute(pool).await?;
+    }
+    let draft = project
+        .inspect_db_report(&[
+            "legacy_codes",
+            "legacy_pair",
+            "legacy_publisher",
+            "no_such_table",
+        ])
+        .await?;
+    let table = |name: &str| {
+        draft
+            .tables
+            .iter()
+            .find(|t| t.table.as_deref() == Some(name))
+            .unwrap()
+    };
+    assert_eq!(draft.tables.len(), 4);
+    let codes = table("legacy_codes");
+    assert_eq!(codes.status, DraftStatus::Partial);
+    assert_eq!(codes.columns[1].scalar, Some("String"));
+    assert_eq!(codes.columns[3].issue.unwrap().code, "decimal_encoding");
+    assert!(codes.columns[3].storage.ends_with("(12,2)"));
+    assert_eq!(codes.columns[4].issue.unwrap().code, "temporal_encoding");
+    assert_eq!(table("legacy_publisher").status, DraftStatus::Generated);
+    assert_eq!(table("legacy_pair").status, DraftStatus::Skipped);
+    assert_eq!(table("legacy_pair").issue.unwrap().code, "primary_key");
+    assert_eq!(table("no_such_table").issue.unwrap().code, "missing_table");
+    assert!(draft.source.contains("LegacyPublisher") && !draft.source.contains("LegacyCodes"));
+    assert!(!serde_json::to_string(&draft)?.contains("SKU-A"));
+    match pool.dialect() {
+        db::Dialect::Postgres => assert_eq!(codes.columns[2].issue.unwrap().code, "native_boolean"),
+        db::Dialect::MySql => {
+            assert_eq!(codes.columns[2].scalar, Some("i64"));
+            assert_eq!(codes.columns[2].caution.unwrap().code, "integer_or_flag");
+        }
+        db::Dialect::Sqlite => assert_eq!(codes.columns[2].scalar, Some("bool")),
     }
     let before = catalog::read(pool).await?;
     let strict = project.existing().model::<Code>();
