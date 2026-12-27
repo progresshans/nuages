@@ -280,6 +280,8 @@ let orders = Resource::<Order>::new()
 | `caption`, `fields` | 제목과 일반 화면에서 순서대로 표시할 열. `field.heading`인 열은 제목과 중복되므로 본문에서 생략할 수 있다. 전용 게시글 레이아웃은 제목·본문을 따로 그린다. 입력 폼의 `fields`는 기존처럼 입력 위젯이다. |
 | `links` | 행별로 만든 `detail`, `edit`, `delete`, `history` 등. 권한이나 경로가 없으면 해당 키가 없다. 목록·관리자 등 화면 전체의 주소는 `urls`에서 읽는다. |
 | `actions`, `revision` | 허용된 이름 있는 작업의 주소와 레이블, 변경 시 확인할 현재 버전. 서버는 실제 요청에서 권한과 버전을 다시 확인한다. |
+| `key` | 관리 행을 식별하는 키. 목록 열에서 ID를 빼도 선택과 작업에 쓸 수 있다. 모델의 공개 값은 `record`에서 읽는다. |
+| `read_only_fields` | 관리 수정 폼에서 현재 권한상 변경이 제한된 표시 열. `fields`는 제출 가능한 입력이다. |
 | `media.cover` | 등록된 대표 이미지의 표시 정보. 교체와 삭제 주소는 `links.cover`와 `links.cover_delete`에 있다. |
 
 기존 템플릿의 `article`과 `items`는 유지한다. 새 템플릿은 `article.title`을 `record.title`로, `article.edit_url`을 `links.edit`으로 옮길 수 있다. 일반 열이나 별칭에 `cover`, `detail_url`, `action_url` 같은 이름을 써도 해당 데이터는 `record` 안에서만 그 이름을 갖는다. 예를 들어 `record.cover`는 사용자가 작성한 값일 수 있으므로 이미지 주소로 쓰지 않는다. [같은 이름을 쓴 데이터와 조작 링크의 분리](../crates/nuages/tests/storage/contracts.rs)를 확인할 수 있다. `id`, `version`, `csrf`, `selected` 등 식별·전송 규칙은 유지한다.
