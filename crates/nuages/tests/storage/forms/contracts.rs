@@ -35,6 +35,7 @@ fn form_and_schema_agree_on_narrowed_columns() -> Result<()> {
     assert_eq!(fields["price"]["x-precision"], 4);
     assert_eq!(fields["price"]["x-scale"], 2);
     assert_eq!(fields["capacity"]["type"], "integer");
+    assert_eq!(fields["capacity"]["x-integer-token"], true);
     assert_eq!(fields["capacity"]["minimum"], 1);
     assert_eq!(fields["capacity"]["maximum"], u32::MAX);
     let input = json!({"title":"  제목  ", "track":"AB", "price":"99.99", "capacity":u32::MAX});
@@ -49,6 +50,7 @@ fn form_and_schema_agree_on_narrowed_columns() -> Result<()> {
         ("title", json!("\u{0085}\t ")),
         ("title", json!("\u{feff}")),
         ("title", json!("A".repeat(13))),
+        ("title", json!("a\0b")),
         ("track", json!("ABCDE")),
         ("track", json!("A4")),
         ("price", json!("-0.01")),
@@ -70,6 +72,12 @@ fn form_and_schema_agree_on_narrowed_columns() -> Result<()> {
             expected,
             "{attempt}"
         );
+    }
+    // JSON Schema treats 1.0 as mathematically integral. Serde u32 and
+    // the checked form require an actual JSON integer token.
+    for token in ["1.0", "1e0"] {
+        let body = format!(r#"{{"title":"T","track":"AB","price":"0","capacity":{token}}}"#);
+        assert!(form.json(body.as_bytes()).is_err());
     }
     for capacity in ["0", "01", "-1", "4294967296", "1.5"] {
         assert!(
