@@ -2,9 +2,7 @@
 //! policy action, including when only a subset is enabled on the admin.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{
-    Action, Admin, Context, Operation, Policy, Resource, presentation::Layout, read::Visible,
-};
+use super::{Action, Admin, Context, Operation, Policy, Resource, read::Visible};
 use crate::{Error, Result, data::RecordKey};
 use serde_json::{Value, json};
 
@@ -149,7 +147,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     pub(super) fn publishing(&self, op: &Operation<M>) -> bool {
-        self.presentation == Layout::Article && self.label(op).is_none() && op.slug == "publish"
+        self.label(op).is_none() && self.presentation.publishes(op)
     }
 
     pub(super) fn success_code(&self, op: &Operation<M>) -> &'static str {

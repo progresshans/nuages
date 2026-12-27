@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ caption or ('#' ~ record.id if generic else record.title) }}{% endblock %}
+{% block title %}{{ caption or ('#' ~ record.id if generic else '') }}{% endblock %}
 {% block main %}
 <article class="reader">
   <div class="reader-bar">
@@ -11,10 +11,11 @@
   </div>
   {{ ui.problems() }}
   <header>
-    <h1 dir="auto">{{ caption or ('#' ~ record.id if generic else record.title) }}</h1>
-    {% if not generic %}
+    <h1 dir="auto">{{ caption or ('#' ~ record.id if generic else '') }}</h1>
+    {% if editorial %}
     <div class="byline">
-      {{ ui.author(record.author) }}{{ ui.status(record.published) }}
+      {% if editorial.byline %}{{ ui.author(record[editorial.byline]) }}{% endif %}
+      {% if editorial.status %}{{ ui.status(record[editorial.status]) }}{% endif %}
       {% if links.edit and revision %}<small>{{ t("version") }} {{ revision }}</small>{% endif %}
     </div>
     {% endif %}
@@ -24,10 +25,10 @@
   {% endif %}
   {% block content %}
   {% if generic %}{{ ui.record_fields(fields) }}
-  {% elif record.content %}<div class="prose" dir="auto">{{ record.content }}</div>{% endif %}
+  {% elif editorial and editorial.body and record[editorial.body] %}<div class="prose" dir="auto">{{ record[editorial.body] }}</div>{% endif %}
   {% endblock %}
-  {% if not generic and record.review_note %}
-  <aside class="review"><h2>{{ t("review_note") }}</h2><div dir="auto">{{ record.review_note }}</div></aside>
+  {% if editorial and editorial.aside and record[editorial.aside] %}
+  <aside class="review"><h2>{{ field_label(editorial.aside, editorial.aside_label|default(none)) }}</h2><div dir="auto">{{ record[editorial.aside] }}</div></aside>
   {% endif %}
   {% include "cover.html" %}
   {% if attachments %}{% include "attachments.html" %}{% endif %}

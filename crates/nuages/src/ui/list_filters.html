@@ -12,7 +12,7 @@
   <div class="criterion{% if field.blank_name %} with-mode{% endif %}">
     <label for="{{ control }}">{{ label }}</label>
     {% if field.kind in ['bool', 'condition'] %}
-    {% set status = field.kind == 'bool' and field.name == 'published' and not generic %}
+    {% set status = field.kind == 'bool' and editorial and field.name == editorial.status %}
     <select id="{{ control }}" name="{{ field.key or field.name }}">
       <option value="">{{ t("all" if status else "all_values") }}</option>
       <option value="true"{% if field.value == 'true' %} selected{% endif %}>{{ t("published" if status else "yes") }}</option>

@@ -367,8 +367,16 @@ fn bind_form(context: &Value) -> Result<Value> {
         } else {
             &name
         };
-        field["label"] =
-            labels::label_for(label_key, field["label"].as_str(), english, generic).into();
+        let label = field["label"].as_str();
+        let translated = if !generic
+            && !account
+            && let Some(roles) = context.get("editorial")
+        {
+            labels::editorial_label(&name, label, english, |role| roles[role] == name)
+        } else {
+            labels::label_for(label_key, label, english, generic)
+        };
+        field["label"] = translated.into();
         let secret = field["widget"] == "password"
             || matches!(name.as_str(), "password" | "password_confirm" | "token");
         if secret || field["write_only"] == true {

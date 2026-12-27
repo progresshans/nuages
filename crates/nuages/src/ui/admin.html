@@ -48,7 +48,7 @@
 {% endif %}
 {% if records %}
 {% set bulk = urls.bulk and records|selectattr("selectable") %}
-{% set standard = not generic and columns and columns|map(attribute="name")|list == ['title', 'author', 'published'] %}
+{% set standard = editorial and columns and columns|map(attribute="name")|list == [editorial.heading, editorial.byline, editorial.status] %}
 {% set actions = records|selectattr("links.edit") or records|selectattr("actions") or not columns %}
 <table class="records {{ 'standard' if standard else 'custom' }}">
   <caption class="sr-only">{{ title }}</caption>
@@ -89,7 +89,7 @@
       {% for column in columns %}
       {% set field = row.fields|selectattr("name", "equalto", column.name)|first %}
       {% if loop.first %}<th scope="row" class="record">
-      {% else %}<td class="cell{% if standard %} {{ 'owner' if column.name == 'author' else 'state' }}{% endif %}">
+      {% else %}<td class="cell{% if standard %} {{ 'owner' if column.name == editorial.byline else 'state' }}{% endif %}">
       {% endif %}
         {% if not standard %}<span class="column-label" aria-hidden="true">{{ field_label(column.name, column.label) }}</span>{% endif %}
         {% if loop.first and (row.links.detail or row.links.edit) %}
