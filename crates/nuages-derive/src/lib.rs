@@ -135,7 +135,10 @@ fn runtime(path: Option<Path>) -> Result<Tokens> {
             let dep = format_ident!("{}", name);
             Ok(quote!(::#dep::data))
         }
-        FoundCrate::Itself => Ok(quote!(crate::data)),
+        // Cargo identifies the package, not the target. A doctest or
+        // example has its own crate root. The runtime also aliases itself
+        // as nuages, so one absolute path works in all of these targets.
+        FoundCrate::Itself => Ok(quote!(::nuages::data)),
     }
 }
 
