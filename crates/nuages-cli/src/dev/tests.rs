@@ -98,6 +98,15 @@ fn watch_app_inputs_and_ignore_generated_files_and_symlink_cycles() -> io::Resul
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn completed_compilers_preserve_their_exit_status() -> io::Result<()> {
+    for code in [0, 23] {
+        let mut child = Group::start(Command::new("sh").arg("-c").arg(format!("exit {code}")))?;
+        assert_eq!(child.wait().await?.code(), Some(code));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_server_and_its_waiting_child_receive_the_stop_signal() -> io::Result<()> {
     let tmp = tempdir()?;
     let mut server = Command::new("sh");

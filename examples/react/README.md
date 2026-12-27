@@ -1,8 +1,8 @@
-# Board와 Supply의 React 클라이언트
+# Nuages의 선택형 브라우저 클라이언트
 
 Board의 같은 계정과 글을 별도 화면에서 사용한다. [생성된 클라이언트](board.generated.js)로 세션 조회·로그인·로그아웃·게시글 목록·상세·부분 수정을 호출한다. 이 예제에서는 본인이 작성한 초안만 수정하며 게시된 글은 읽기 전용으로 보여 준다. 실제 권한과 버전은 서버가 검사한다.
 
-[Supply 카탈로그](#supply-카탈로그)는 같은 생성기와 HTTP 호출기를 쓰는 공개 조회 화면이다. 두 화면은 같은 Vite 프로젝트에 있고 각각 해당 앱의 API 서버에 연결한다. 한 서버에 두 앱의 URL을 함께 마운트할 필요가 없다.
+[Supply 카탈로그](#supply-카탈로그)는 같은 생성기와 HTTP 호출기를 쓰는 공개 조회 화면이다. [Shop](#shop-주문과-재전송)은 조직별 상품과 주문을 다룬다. 세 화면은 같은 Vite 프로젝트를 쓰고 각각 해당 앱의 API 서버에 연결한다. [Agenda](#타입스크립트와-비회원-문의)는 React 없이 호출하는 예다.
 
 ## Board 실행
 
@@ -49,9 +49,17 @@ NUAGES_BACKEND=http://127.0.0.1:18789 npm run dev
 
 [버전별 등록](../supply/src/inventory.rs)은 같은 모델에서 읽기 필드를 명시한다. v1에 검색어를 보내면 요청 전 인자 검사에서 실패한다. 명세의 `x-api-version`과 성공·오류 응답의 `API-Version`이 다르면 연결하지 않는다. 실제 응답의 헤더도 대조한다. 서비스가 `deprecated`를 선언하면 `x-deprecated-since`, `x-sunset` 날짜와 대응하는 HTTP 헤더가 모두 일치해야 한다. 지원 일정이 바뀌면 생성물을 검토해 갱신한다. 이 예제에서 어느 버전에도 종료일을 정하지 않았다.
 
+## Shop 주문과 재전송
+
+[Shop](../shop/README.md#로컬에서-주문-한-건-만들기)에서 구매자 등록과 `seed`를 마치고 서버를 중지한다. 개발할 때는 Shop 디렉터리에서 `NUAGES_ORIGIN=http://127.0.0.1:5173 cargo run --locked -- run`을 실행한다. 별도 터미널의 `examples/react`에서 `npm ci`와 `npm run dev`를 실행한다. 기본 백엔드는 `127.0.0.1:8000`이다. [Shop 화면](http://127.0.0.1:5173/shop.html?lang=ko)에서 조직 ID와 구매자 계정으로 로그인한다.
+
+상품을 여러 번 담으면 행을 따로 수정할 수 있다. [수량과 금액](checkout.js)은 문자열과 `BigInt`로 처리한다. 두 번째 행의 수량 오류 `["lines","1","quantity"]`는 해당 행에 표시한다. 서버가 확정한 영수증에서 금액과 재고를 다시 확인한다. 성공한 주문을 같은 요청 번호로 보내면 새 주문 201과 구별해 원래 영수증 200을 표시한다.
+
+결과를 모르는 주문은 다시 조회하거나 같은 번호·같은 항목으로만 재시도한다. 자동 재전송은 하지 않는다. 미확정 주문은 현재 탭 메모리에만 있다. 탭을 닫거나 사용자를 바꾸기 전에 주문 번호와 내역을 확인한다. [세션과 주문 호출](shop-api.js) · [화면](shop.jsx)
+
 ## OpenAPI에서 클라이언트 생성하기
 
-[생성기](generate.js)는 [Board의 실제 경로와 스키마](../../crates/nuages/src/spec.rs)에서 이 화면이 호출하는 여섯 작업만 고른다. `--client supply`는 Supply 목록 두 개를 선택한다. 새 앱을 추가할 때는 [작업 선언](openapi.js)에 앱에서 사용할 별칭과 서버 작업 이름, 메서드, 예상 버전을 지정한다. 요청·응답 유형과 제약, 경로·조회 인자, 메서드와 성공 상태별 처리를 생성한다. 원본 명세를 별도로 복사해 관리할 필요가 없다. 저장소의 생성물이 있으므로 기본 빌드에는 실행 중인 서버가 필요 없다.
+[생성기](generate.js)는 [Board의 실제 경로와 스키마](../../crates/nuages/src/spec.rs)에서 이 화면이 호출하는 여섯 작업만 고른다. `--client supply`는 Supply 목록 두 개를 선택한다. `shop`은 조직 경로 인자와 주문을, `agenda`는 비회원 문의를 지원한다. 브라우저에 노출하지 않는 서명 웹훅과 미선택 작업은 생성 범위에서 제외한다. 새 앱을 추가할 때는 [작업 선언](openapi.js)에 앱에서 사용할 별칭과 서버 작업 이름, 메서드, 예상 버전을 지정한다. 요청·응답 유형과 제약, 경로·조회 인자, 메서드와 성공 상태별 처리를 생성한다. 원본 명세를 별도로 복사해 관리할 필요가 없다. 저장소의 생성물이 있으므로 기본 빌드에는 실행 중인 서버가 필요 없다.
 
 앱을 변경한 뒤 `examples/react`에서 실행한다. `describe`는 DB 연결 없이 명세를 내보낸다. `check:api`는 생성 결과가 다르면 실패하며 파일을 수정하지 않는다. 변경을 검토한 뒤 `generate`로 교체한다.
 
@@ -60,6 +68,9 @@ cargo run --locked --quiet -p board -- describe | npm run --silent check:api
 cargo run --locked --quiet -p board -- describe | npm run --silent generate
 cargo run --locked --quiet -p supply -- describe | npm run --silent check:api -- --client supply
 cargo run --locked --quiet -p supply -- describe | npm run --silent generate -- --client supply
+cargo run --locked --quiet -p shop -- describe | npm run --silent check:api -- --client shop
+cargo run --locked --quiet -p agenda -- describe | npm run --silent check:api -- --client agenda
+npm run check:types
 ```
 
 이미 내보낸 명세가 있다면 `npm run generate -- /path/to/board.json`과 `npm run check:api -- /path/to/board.json`을 쓴다. 생성과 비교에는 Node.js만 필요하다. 요청의 준비와 화면 동작은 [API 호출부](api.js)와 [React 화면](main.jsx)에 둔다.
@@ -67,6 +78,24 @@ cargo run --locked --quiet -p supply -- describe | npm run --silent generate -- 
 브라우저는 로그인 정보를 받기 전에 같은 출처의 `/openapi.json`을 읽는다. [계약 검사](openapi.js)가 OpenAPI 3.1의 `operationId`, 세션 쿠키, 쓰기의 Origin·CSRF 요구 사항을 확인한다. 실행 중인 서버의 경로 접두사나 추가 언어는 달라도 된다. 기존 언어가 없어지거나 메서드·인자·버전·사용 중인 JSON 구조가 생성물과 맞지 않으면 연결을 중단한다. 임의의 OpenAPI 문서, 외부 참조, 다른 인증 방식과 파일 전송은 이 생성기의 범위 밖이다.
 
 저장소의 생성물은 기본 언어 설정으로 만들었다. `--check`는 지원 언어 목록까지 포함한 정확한 파일 비교다. `--features french`로 추가 언어를 등록하면 기본 생성물과 달라진다. [실행 시 검사](wire.js)는 기존 언어가 유지되는 확장을 허용하며 실제 서버의 `lang` 목록과 경로를 사용한다. 기존 언어가 사라지거나 작업 버전·응답 모양이 달라지면 요청을 보내기 전에 중단한다.
+
+## 타입스크립트와 비회원 문의
+
+브라우저에서 요청하는 함수는 `*.generated.js`에 있고 대응하는 타입은 `*.generated.d.ts`에 있다. [생성기](generate.js)는 두 결과를 모두 계산한 뒤 교체한다. 지원하지 않는 스키마는 작업과 필드 위치를 표시하고 중지한다. 교체 중 일반 파일 오류가 발생하면 이전 파일로 복구한다. 프로세스를 강제로 종료한 경우에는 `--check`로 다시 대조한다.
+
+```ts
+import { agenda, operations } from "./agenda.generated.js";
+import type { Input } from "./agenda.generated.js";
+import { connectGenerated } from "./wire.js";
+
+let csrf: string | undefined;
+const client = await connectGenerated("agenda", agenda, operations, fetch, () => csrf);
+csrf = (await client.session()).csrf;
+const data: Input<"inquiry"> = { subject: "일정", message: "언제 시작하나요?" };
+const receipt = await client.inquiry(data);
+```
+
+이 코드는 Agenda와 같은 출처에서 실행한다. 비회원도 세션 쿠키와 CSRF 검사를 거친다. [타입 검사 예제](typecheck.ts)는 누락과 NULL, 금액과 키의 문자열, 페이지, 권한 오류, 버전 충돌과 작업별 응답을 구분한다. 문자열 범위·개별 행 권한 등은 실행 때도 확인한다. [React용 훅](react-client.js)은 세션 변경 감지와 조회 상태만 관리한다. `connectGenerated`와 생성된 클라이언트에는 React를 가져오지 않는다.
 
 ## 세션과 중복 제출
 
@@ -85,4 +114,4 @@ cargo run --locked --quiet -p supply -- describe | npm run --silent generate -- 
 
 ## 검사와 배포
 
-`npm test`는 Node.js의 테스트 실행기로 [생성물과 계약 변경](generate.test.js), [세션 전환, 중복 요청과 충돌](api.test.js)을 검사한다. 예시 응답을 사용하므로 실제 앱과의 일치는 `check:api`와 실행 중인 Board에서 확인한다. `npm run build`는 `dist/index.html`과 `dist/supply.html`의 정적 파일을 함께 만든다. 배포 시 동일 출처에서 정적 파일과 Board의 API·명세 경로를 제공한다. 빌드 뒤에는 Vite나 Node.js 서버가 필요 없다. Nuages 기본 HTML과 관리자, API 서버도 이 예제 없이 실행된다.
+`npm test`는 Node.js의 테스트 실행기로 [생성물과 계약 변경](generate.test.js), [세션 전환, 중복 요청과 충돌](api.test.js)을 검사한다. 예시 응답을 사용하므로 실제 앱과의 일치는 `check:api`와 실행 중인 Board에서 확인한다. `npm run check:types`는 네 클라이언트의 엄격 타입 검사를 수행한다. `npm run build`는 `dist/index.html`, `dist/supply.html`, `dist/shop.html`과 관련 자산을 만든다. 정적 파일과 해당 앱의 API·명세를 같은 출처에서 제공한다. 함께 생성한 `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.md`, `VITE-LICENSE.md`도 포함한다. 빌드 뒤에는 Vite나 Node.js 서버가 필요 없다. Nuages 기본 HTML과 관리자, API 서버도 이 예제 없이 실행된다.

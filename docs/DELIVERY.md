@@ -282,7 +282,7 @@ PR의 Linux 실행기 하나에서 선택한 SQLite 검사만 실행한다. 실�
 | 가입 프로필 | 프로필·계정 제출·관련 저장 검사 변경은 `login::`과 `signup_profile::`을 같은 storage 실행 파일에서 선택한다. | 켜진 제공자의 모의 가입과 이메일 확인, 권한 변경과 재시도 |
 | 저장과 조회 | SQLite의 로컬 조회 및 리소스 읽기, 이력 변경 시 마이그레이션 단위 검사 | PostgreSQL·MySQL의 SQL과 복구, 실제 중단이 중요한 경우만 별도 실험 |
 | 소비 앱 | Board·Shop·Books·Agenda·Supply 또는 CLI에서 관련된 대표 경로. Shop 경로나 주문·승인 검사 변경에는 같은 commerce 실행 파일에 `shop/html`을 켠다. | 업무 조합과 실제 HTTP가 변경된 부분, HTML 기능을 끈 앱의 실행 |
-| React | Node 내장 테스트, Rust 변경이 없으면 Cargo 생략 | 해당 계약 또는 화면 동작 |
+| React | 예제 디렉터리의 `*.test.js`를 Node 내장 실행기로 검사한다. React만 바뀌면 Cargo를 생략한다. | 생성기 변경은 네 명세 `--check`와 `npm run check:types`, 화면 변경은 해당 브라우저 동작과 `npm run build` |
 
 독립 PR을 병합하는 동안 이벤트에 적힌 기준 커밋과 GitHub가 실제로 만든 임시 머지의 기준이 달라질 수 있다. CI는 임시 머지와 두 부모만 가져오고 첫 부모인 `HEAD^1`과 비교한다. 다른 PR이 추가한 변경까지 중복 검사하거나 이전 기준을 찾기 위해 전체 이력을 받을 필요가 없다.
 
