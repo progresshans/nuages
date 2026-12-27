@@ -278,6 +278,7 @@ PR의 Linux 실행기 하나에서 선택한 SQLite 검사만 실행한다. 실�
 | Rust와 도구 | 포맷, 바뀐 영역의 대상만 한 번의 Cargo 호출로 준비 | 변경 이유별 별도 환경 또는 재현 |
 | 폼과 JSON 입력 | 기존 storage 실행 파일에서 바뀐 영역에 따라 `forms::`·`json_contracts::`와 부모·자식 편집의 `inline::`을 선택한다. 공통 스칼라·DTO·로컬 참조를 변경할 때는 `nuages/dto`와 `dto::`를 선택한다. | 실제 앱의 입력·응답과 권한·저장 상태, 이미지 첨부처럼 해당 조합이 필요한 경우 |
 | 관리자 화면 | 관리자·계산 열·관계 선택기 변경은 `admin::`과 `admin_relation::`, 검색·목록 편집 변경은 `listing::`과 `list_edit::`을 기존 storage 실행 파일에서 선택한다. | 템플릿 공통 동작과 실제 역할별 화면, 관계 표시의 요청당 SQL 수 |
+| 가입 프로필 | 프로필·계정 제출·관련 저장 검사 변경은 `login::`과 `signup_profile::`을 같은 storage 실행 파일에서 선택한다. | 켜진 제공자의 모의 가입과 이메일 확인, 권한 변경과 재시도 |
 | 저장과 조회 | SQLite의 로컬 조회 및 리소스 읽기, 이력 변경 시 마이그레이션 단위 검사 | PostgreSQL·MySQL의 SQL과 복구, 실제 중단이 중요한 경우만 별도 실험 |
 | 소비 앱 | Board·Shop·Books·Agenda·Supply 또는 CLI에서 관련된 대표 경로. Shop 경로나 주문·승인 검사 변경에는 같은 commerce 실행 파일에 `shop/html`을 켠다. | 업무 조합과 실제 HTTP가 변경된 부분, HTML 기능을 끈 앱의 실행 |
 | React | Node 내장 테스트, Rust 변경이 없으면 Cargo 생략 | 해당 계약 또는 화면 동작 |
