@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     Error, Result,
     auth::{self, Accounts},
-    data::{Field, Kind, Revision},
+    data::{Field, Kind, Revision, TextRule},
     route::{Contract, PathKind, QueryKind, QueryParam},
     web::{BodyKind, Endpoint, Format},
 };
@@ -24,6 +24,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Fields {
     pub model: &'static [Field],
+    pub text_rule: fn(&str) -> Option<TextRule>,
     pub projection: Option<&'static [&'static str]>,
     pub rules: Arc<crate::resource::Rules>,
     pub nested: Arc<BTreeMap<&'static str, Fields>>,
@@ -42,6 +43,7 @@ impl Fields {
     pub fn new(model: &'static [Field]) -> Self {
         Self {
             model,
+            text_rule: |_| None,
             projection: None,
             rules: Arc::default(),
             nested: Arc::default(),
@@ -322,6 +324,40 @@ pub(crate) fn scalar_type(kind: Kind, read: bool) -> Value {
     }
 }
 
+// An arbitrary Rust transformation cannot be represented by a JSON Schema
+// regex. Keep its constraints on the normalized value, not the wire string.
+pub(crate) fn describe_text_rule(schema: &mut Value, rule: TextRule) {
+    if rule.trim {
+        schema["x-trim"] = true.into();
+    }
+    if rule.normalize.is_some() {
+        schema["x-custom-normalization"] = true.into();
+    }
+    if rule.validate.is_some() {
+        schema["x-custom-validation"] = true.into();
+    }
+    if rule.normalize.is_some() || schema["x-trim"] == true {
+        let mut normalized = Map::new();
+        if let Some(object) = schema.as_object_mut() {
+            for key in ["minLength", "maxLength", "pattern", "allOf", "enum"] {
+                if let Some(value) = object.remove(key) {
+                    normalized.insert(key.into(), value);
+                }
+            }
+        }
+        if !normalized.is_empty() {
+            schema["x-normalized-schema"] = Value::Object(normalized);
+        }
+    }
+    if let Some(limit) = rule.raw_max_len {
+        let raw = limit as u64;
+        schema["maxLength"] = schema["maxLength"]
+            .as_u64()
+            .map_or(raw, |n| n.min(raw))
+            .into();
+    }
+}
+
 pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     let mut result = match field.kind {
         Kind::Ref | Kind::UuidRef if read && !field.related.is_empty() => {
@@ -470,6 +506,11 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
         }
         if shape != Shape::Read && options.trims() {
             schema["x-trim"] = true.into();
+        }
+        if shape != Shape::Read
+            && let Some(rule) = (fields.text_rule)(f.name)
+        {
+            describe_text_rule(&mut schema, rule);
         }
         properties.insert(name.into(), schema);
         // A policy can omit readable keys, even nullable ones. Only fields

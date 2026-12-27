@@ -274,6 +274,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn description(&self) -> Fields {
         Fields {
             model: M::FIELDS,
+            text_rule: M::text_rule,
             rules: self.rules.clone(),
             projection: self.projection,
             children: Arc::new(self.inlines(false).map(|group| group.contract()).collect()),

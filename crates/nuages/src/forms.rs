@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use crate::{
     Error, FieldError, Result,
     auth::Actor,
-    data::{Column, Field, Kind, Model},
+    data::{Column, Field, Kind, Model, TextRule},
     input::{self, Fields},
     resource::bind,
     spec,
@@ -105,6 +105,7 @@ pub struct Input {
     control: Control,
     repeated: bool,
     source: Option<(&'static Field, bool)>,
+    text_rule: Option<TextRule>,
     pub(crate) field: Field,
     required: bool,
     trim: bool,
@@ -121,6 +122,7 @@ impl Input {
             control: Control::default(),
             repeated: false,
             source: None,
+            text_rule: None,
             field: Field {
                 name,
                 column: name,
@@ -155,18 +157,19 @@ impl Input {
     /// Copy one declared scalar create input, including its label, limits,
     /// nullability and whether omission is allowed. No default is disclosed.
     pub fn for_create<M: Model, T>(column: Column<M, T>) -> Self {
-        Self::from_column(column.field(), true)
+        Self::from_column::<M>(column.field(), true)
     }
 
     /// Copy a scalar update input. Omission is allowed unless required() is
     /// added. A missing value remains distinct from an explicit null.
     pub fn for_update<M: Model, T>(column: Column<M, T>) -> Self {
-        Self::from_column(column.field(), false)
+        Self::from_column::<M>(column.field(), false)
     }
 
-    fn from_column(source: &'static Field, create: bool) -> Self {
+    fn from_column<M: Model>(source: &'static Field, create: bool) -> Self {
         let mut input = Self::new(source.name, source.kind);
         input.source = Some((source, create));
+        input.text_rule = M::text_rule(source.name);
         input.required = create && source.required_on_create();
         input.field.label = source.label;
         input.field.multiline = source.multiline;
@@ -268,7 +271,14 @@ impl Input {
     // Empty extra rows and actual binding must agree on the browser's
     // line endings. A select or custom widget sends discrete values instead.
     fn blank_control(&self, value: &Value) -> bool {
-        let blank = |s: &str| s.is_empty() || (self.trim && s.trim().is_empty());
+        let blank = |s: &str| {
+            s.is_empty()
+                || ((self.trim || self.text_rule.is_some_and(|r| r.trim))
+                    && s.trim().is_empty()
+                    && self
+                        .text_rule
+                        .is_none_or(|rule| rule.check_raw(self.field.name, s).is_ok()))
+        };
         match value {
             Value::Array(parts) if self.textarea_items() => {
                 parts.iter().all(Value::is_string) && Self::lines(parts).all(blank)
@@ -347,7 +357,7 @@ impl Input {
     }
     fn validate(&self) -> Result<()> {
         let f = &self.field;
-        self.control.validate(f, self.trim)?;
+        self.control.validate(f, self.trim, self.text_rule)?;
         if self.pattern.as_ref().is_some_and(|p| p.validator.is_none()) {
             return Err(Error::Schema(format!(
                 "{}: invalid JSON Schema pattern",
@@ -424,12 +434,7 @@ impl Input {
     fn clean(&self, value: &Value, html: bool) -> std::result::Result<Value, FieldError> {
         let f = &self.field;
         let invalid = || FieldError::new(f.name, "invalid_value");
-        let mut value = value.clone();
-        if self.trim
-            && let Value::String(s) = &mut value
-        {
-            *s = s.trim().to_string();
-        }
+        let mut value = bind::prepare(f, value, self.trim, self.text_rule)?.into_owned();
         if html {
             if f.nullable && value == "" {
                 value = Value::Null;
@@ -447,7 +452,7 @@ impl Input {
             let number = u32::try_from(f.parse_integer(&value)?).map_err(|_| invalid())?;
             return Ok(number.into());
         }
-        let decoded = bind::decode(f, &value)?;
+        let decoded = bind::decode(f, &value, self.text_rule)?;
         if decoded.is_null() {
             return Ok(decoded);
         }
@@ -599,9 +604,8 @@ impl Form {
                 if html
                     && !input.required
                     && !f.nullable
-                    && value
-                        .as_str()
-                        .is_some_and(|s| s.is_empty() || (input.trim && s.trim().is_empty()))
+                    && value.is_string()
+                    && input.blank_control(value)
                 {
                     continue;
                 }
@@ -826,6 +830,9 @@ impl Form {
                 schema["x-confirms"] = other.into();
             }
             i.control.describe(&mut schema, f.nullable);
+            if let Some(rule) = i.text_rule {
+                spec::describe_text_rule(&mut schema, rule);
+            }
             if i.json_u32
                 && let Some(Value::Array(options)) = schema.get_mut("enum")
             {

@@ -197,11 +197,15 @@ pub enum Scalar {
     Integer(i64),
     Text(String),
     Bool(bool),
+    // Typed predicates and assignments are infallible builders. Keep the
+    // error code, never the invalid input, until validation or binding.
+    Rejected(&'static str),
 }
 
 /// Resolve types through the compiler so aliases share the underlying codec.
 pub trait Store: Sized {
     const KIND: Kind;
+    const TEXT_RULE: Option<super::TextRule> = None;
     const NULLABLE: bool = false;
     const TARGET: Option<&'static str> = None;
     const TARGET_COLUMNS: &'static [&'static str] = &[];
@@ -352,6 +356,7 @@ impl Store for Revision {
 }
 impl<T: Store> Store for Option<T> {
     const KIND: Kind = T::KIND;
+    const TEXT_RULE: Option<super::TextRule> = T::TEXT_RULE;
     const NULLABLE: bool = {
         assert!(
             !T::NULLABLE,

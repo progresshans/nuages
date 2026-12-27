@@ -154,6 +154,49 @@ let preview = Route::post(
 - **직접 작성한 JSON 목록**은 `Route::list`를 리소스에 등록할 때 해당 공개 필드로 페이지 응답 명세를 한 번 준비한다. 페이지 번호·목록·다음 페이지 여부가 빠지거나 명세 밖의 필드를 포함한 성공 응답은 내부 오류로 처리한다. [공개 행의 조회](API.md#직접-작성한-목록에서-페이지-사용하기)는 실제 사용자와 행별 권한을 적용한다. 스키마 검사는 접근 판정을 대신할 수 없다.
 - **저장이 먼저 끝났을 수 있다.** 응답 검사는 이미 커밋한 변경을 롤백하지 않는다. 같은 쓰기를 자동으로 재시도하지 않는다. [공통 입력 시나리오](../crates/nuages/tests/storage/json_contracts.rs)에서 수동 POST·PATCH, 폼 API와 자동 CRUD의 명세와 실행 결과를 비교한다.
 
+### 모델 문자열의 입력과 저장
+
+문자열 업무 타입 하나에 입력과 저장의 공통 규칙을 선언할 수 있다. 아래 품번은 앞뒤 공백을 제거하고 영문을 대문자로 통일한다. 공백을 포함해 64자까지 입력받고 정리한 결과는 16자로 제한한다. 숫자와 영문 이외의 문자는 앱이 지정한 오류 코드로 거절한다.
+
+```rust
+use nuages::prelude::*;
+
+#[derive(ModelField)]
+#[model_field(trim, normalize = str::to_ascii_uppercase, validate = Sku::validate, raw_max_len = 64)]
+struct Sku(String);
+
+impl Sku {
+    fn validate(value: &str) -> std::result::Result<(), &'static str> {
+        if !value.is_empty() && value.bytes().all(|ch| ch.is_ascii_alphanumeric()) {
+            Ok(())
+        } else {
+            Err("invalid_sku")
+        }
+    }
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Product", table = "catalog_product")]
+#[schema(fields(id, code))]
+struct Product {
+    id: Key<Self>,
+    #[column(unique, max_len = 16)]
+    code: Sku,
+}
+
+let form = Form::new().field(Input::for_create(Product::CODE));
+let item = Product::filter(|p| p.code.eq(Sku("  a11  ".into())));
+```
+
+`model_field`의 네 옵션은 독립적이다. [Books의 저자 코드](../examples/books/src/authors.rs)는 공백만 제거한다. 아무 옵션도 없으면 [기존 ModelField](MODELS.md#사용자-정의-필드와-조회-조건)는 안쪽 타입의 저장 방식을 그대로 쓴다. 문자열 규칙은 `String`을 감싸는 타입에 선언한다. 선택 항목은 모델에서 `Option<Sku>`로 쓴다.
+
+1. 일반 폼, 관리자, 자동 JSON 리소스는 입력 권한을 먼저 확인한다. 누락과 명시적인 null의 의미를 유지하고, 선택한 원문 길이 제한은 화면의 `trim`보다 먼저 적용한다. 길이는 유니코드 스칼라 수다.
+2. `trim` 뒤에 `normalize`가 실행된다. 정리 함수는 같은 표준값에 다시 적용해도 결과가 같아야 한다. 앱에서 부작용 없이 작성한다. `validate`는 표준값을 검사하고 원문을 포함하지 않는 고정 오류 코드를 반환한다. 입력 폼의 길이, 패턴과 선택지에도 표준값을 사용한다. 원문 길이 초과는 `raw_too_long`, 정리한 값의 길이 초과는 `too_long`으로 구별한다.
+3. `Input::for_create`와 `Input::for_update`는 모델 규칙을 공유한다. 별도 화면은 모델 제한을 좁힐 수 있다. `Input::text`로 새로 선언한 필드에는 모델 규칙이 자동으로 붙지 않는다. 임의 Rust 함수를 표준 JSON Schema가 실행할 수 없으므로 입력 명세는 `x-custom-normalization`, `x-custom-validation`, `x-normalized-schema`로 해당 동작과 정리 후 검사를 표시한다. 실제 판정은 서버가 수행한다.
+4. 타입이 있는 `set`·`eq`·`is_in`, JSON 기반 모델 할당과 동등 조건도 같은 규칙을 거친다. `storage()`는 실제 저장 표현을 사용하므로 부분 검색의 대소문자 정책까지 자동 변경하지 않는다. 표준값과 다른 문자열을 직접 쓰거나 DB 표현식으로 앱 검증을 건너뛰는 변경은 거절한다.
+
+규칙은 DB 열이나 이전 마이그레이션을 다시 쓰지 않는다. 도입하기 전에 이전 모델로 모든 값을 읽어 새 표준값이 유효한지, 같은 고유 키로 합쳐지는 행이 있는지 확인한다. 예를 들어 `aa`와 `AA`를 모두 저장한 DB라면 어느 레코드를 유지할지 결정하고 참조를 정리한 뒤 데이터 이전을 끝내야 한다. DB 기본값도 표준값으로 지정한다. 표준값이 아닌 문자열을 새 타입으로 읽으면 `Error::Storage`가 발생한다. [폼과 실제 저장·재편집·이전 데이터 검사](../crates/nuages/tests/storage/forms/model_text.rs)
+
 ### P27 입력 오류와 스키마 참조
 
 [모델 기반 폼과 선택형 DTO](API.md#p27-폼과-api-선언-선택하기)는 기존 리소스·직접 작성한 경로와 같은 인증·요청 한도·저장 정책을 따른다. 입력 형식과 접근 거절을 구분한다.

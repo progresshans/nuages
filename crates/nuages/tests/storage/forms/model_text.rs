@@ -1,0 +1,321 @@
+use nuages::prelude::*;
+use serde_json::{Value, json};
+
+#[derive(Debug, PartialEq, Eq, ModelField)]
+#[model_field(trim, normalize = str::to_ascii_uppercase, validate = Sku::validate, raw_max_len = 8)]
+struct Sku(String);
+
+impl Sku {
+    fn validate(value: &str) -> std::result::Result<(), &'static str> {
+        if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            Ok(())
+        } else {
+            Err("invalid_sku")
+        }
+    }
+}
+
+#[derive(Model)]
+#[model(name = "stock.Item", table = "stock_item")]
+#[schema(fields(id, code, alternate, version))]
+struct Item {
+    id: Key<Self>,
+    #[column(max_len = 4, unique)]
+    code: Sku,
+    alternate: Option<Sku>,
+    #[column(private)]
+    secret: Option<Sku>,
+    version: Revision,
+}
+
+impl Policy for Item {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn can_create(_: &Actor) -> bool {
+        true
+    }
+    fn allows(&self, _: &Actor, action: Action) -> bool {
+        action == Action::Edit
+    }
+    fn can_admin(actor: &Actor) -> bool {
+        actor.is_staff()
+    }
+}
+
+#[test]
+fn input_bounds_precede_transforms_and_view_checks_follow_them() -> Result<()> {
+    let form = Form::new()
+        .field(
+            Input::for_create(Item::CODE)
+                .alias("sku")
+                .pattern("^[A-Z0-9]+$"),
+        )
+        .field(Input::for_update(Item::ALTERNATE));
+    let schema = form.schema()?;
+    let sku = &schema["properties"]["sku"];
+    assert_eq!(sku["maxLength"], 8);
+    assert_eq!(sku["x-normalized-schema"]["maxLength"], 4);
+    assert_eq!(sku["x-normalized-schema"]["pattern"], "^[A-Z0-9]+$");
+    assert_eq!(sku["x-custom-validation"], true);
+    let validate = jsonschema::draft202012::new(&schema).unwrap();
+    let raw = json!({"sku":"　ab12　", "alternate":null});
+    assert!(validate.is_valid(&raw));
+    assert!(!validate.is_valid(&json!({"sku":"      ab1"})));
+    let cleaned = form.json(&serde_json::to_vec(&raw)?)?;
+    assert_eq!(cleaned.text("sku")?, "AB12");
+    assert_eq!(cleaned.get("alternate"), Some(&Value::Null));
+    let html = form.encoded(b"sku=+ab12+")?;
+    assert_eq!(html.text("sku")?, "AB12");
+    assert!(html.get("alternate").is_none());
+    assert!(
+        Form::new()
+            .field(Input::for_update(Item::CODE))
+            .encoded(b"code=+++++++++")
+            .is_err()
+    );
+    for (raw, expected) in [
+        ("      ab1", "raw_too_long"),
+        (" a1234 ", "too_long"),
+        ("a/b", "invalid_sku"),
+        ("a\0b", "invalid_value"),
+    ] {
+        let bad = form.json(&serde_json::to_vec(&json!({"sku":raw}))?);
+        let Err(Error::Validation(errors)) = bad else {
+            panic!("accepted invalid code")
+        };
+        assert_eq!(errors[0].path, ["sku"]);
+        assert_eq!(errors[0].code, expected);
+    }
+    assert!(
+        Form::new()
+            .field(Input::for_create(Item::SECRET))
+            .schema()
+            .is_err()
+    );
+    assert!(
+        Form::new()
+            .field(Input::for_create(Item::CODE).choices(&[("aa", "A")]))
+            .schema()
+            .is_err()
+    );
+    assert!(
+        Form::new()
+            .field(Input::for_create(Item::CODE).choices(&[(" AA1 ", "A")]))
+            .schema()
+            .is_err()
+    );
+    let secret = Form::new().field(Input::for_create(Item::CODE).secret());
+    assert_eq!(secret.encoded(b"code=+ab12+")?.text("code")?, "AB12");
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn adopting_new_rules_does_not_rewrite_legacy_keys_or_defaults() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "stock.Keyed", table = "stock_keyed")]
+    struct Legacy {
+        id: Key<Self>,
+        #[column(unique)]
+        code: String,
+    }
+    #[derive(Model)]
+    #[model(name = "stock.Keyed", table = "stock_keyed")]
+    struct Keyed {
+        id: Key<Self>,
+        #[column(unique)]
+        code: Sku,
+    }
+    #[derive(Model)]
+    #[model(name = "stock.BadDefault", table = "stock_default")]
+    struct BadDefault {
+        id: Key<Self>,
+        #[column(default = "aa")]
+        code: Sku,
+    }
+    let temp = tempfile::tempdir()?;
+    let old = App::new("Stock").model::<Legacy>().project(temp.path())?;
+    old.migrations().make()?;
+    old.migration_command("apply").await?;
+    let app = old.start().await?;
+    let mut tx = app.transaction().await?;
+    tx.insert_many(vec![
+        vec![Legacy::CODE.set("a".into())],
+        vec![Legacy::CODE.set("A".into())],
+    ])
+    .await?;
+    tx.commit().await?;
+    app.close().await;
+
+    let new = App::new("Stock").model::<Keyed>().project(temp.path())?;
+    assert!(new.migrations().preview()?.is_none());
+    let app = new.start().await?;
+    let mut tx = app.transaction().await?;
+    assert!(matches!(tx.all(&Keyed::query()).await, Err(Error::Storage)));
+    tx.rollback().await?;
+    app.close().await;
+
+    let app = old.start().await?;
+    let mut tx = app.transaction().await?;
+    let rows = Legacy::query()
+        .asc(|c| c.id)
+        .project(Legacy::CODE)
+        .all(&mut tx)
+        .await?;
+    assert_eq!(rows, ["a", "A"]);
+    tx.commit().await?;
+    app.close().await;
+
+    assert!(matches!(
+        App::new("Stock")
+            .model::<BadDefault>()
+            .project(temp.path())
+            .and_then(|p| p.migrations().preview()),
+        Err(Error::Schema(_))
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn stored_values_and_exact_lookups_agree_before_and_after_a_resource_is_mounted() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let storage = App::new("Stock")
+        .accounts(Accounts::username())
+        .model::<Item>();
+    #[cfg(not(feature = "html"))]
+    let storage = storage.api_only();
+    let project = storage.project(temp.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let mut tx = app.transaction().await?;
+    let row = tx
+        .insert(vec![
+            Item::CODE.set(Sku(" aa1 ".to_owned())),
+            Item::assignment(Item::ALTERNATE.field(), json!(" bb1 "))?,
+        ])
+        .await?;
+    assert_eq!(row.code.0, "AA1");
+    assert_eq!(row.alternate.unwrap().0, "BB1");
+    let query = Item::filter(|c| c.code.eq(Sku("  aa1".into())))
+        .filter(Item::CODE.is_in([Sku("Aa1".into())]))
+        .filter(Filter::eq(Item::ALTERNATE.field(), json!("  bB1 "))?);
+    assert_eq!(tx.count(&query).await?, 1);
+    let invalid = Item::filter(|c| c.code.eq(Sku("a/b".into())));
+    assert!(tx.preview_all(&invalid).is_err());
+    assert!(
+        tx.insert(vec![Item::CODE.set(Sku("      ab1".into()))])
+            .await
+            .is_err()
+    );
+    // Never run a SQL expression whose result would skip Rust validation.
+    let storage_code = Item::CODE.storage();
+    for change in [
+        storage_code.set("aa".into()),
+        storage_code.set_expr(storage_code.expr()),
+    ] {
+        assert!(
+            tx.update(&query, row.id, Some(row.version), vec![change])
+                .await
+                .is_err()
+        );
+    }
+    tx.commit().await?;
+    app.close().await;
+
+    let resource = Resource::<Item>::new()
+        .api("/api/items/")
+        .pages("/items/")
+        .admin(Admin::at("/admin/items/"))
+        .with_schema(Schema::new().field(Item::CODE, FieldOptions::new().alias("sku")))
+        .on_create(|v| async move {
+            assert_eq!(v.input().text("sku")?, "CC3");
+            v.save().await
+        });
+    let site = App::new("Stock")
+        .accounts(Accounts::username())
+        .mount(resource);
+    #[cfg(not(feature = "html"))]
+    let site = site.api_only();
+    let project = site.project(temp.path())?;
+    assert!(project.migrations().preview()?.is_none());
+    let spec = project.describe();
+    let schema = &spec["paths"]["/api/items/"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"];
+    assert!(
+        jsonschema::draft202012::new(schema)
+            .unwrap()
+            .is_valid(&json!({"sku":"  cc3  "}))
+    );
+    assert_eq!(schema["properties"]["sku"]["x-custom-normalization"], true);
+    assert!(schema["properties"].get("secret").is_none());
+    let app = project.start().await?;
+    let user = app.test_user("inventory").await?;
+    app.auth()?.set_staff(user.id(), true).await?;
+    let mut client = user.login().await?;
+    let base = "/api/items/";
+    client
+        .post_json(base, json!({"sku":"!","secret":"hidden"}))
+        .await?
+        .expect_status(403);
+    let invalid = client
+        .post_json(base, json!({"sku":"!"}))
+        .await?
+        .expect_status(422)
+        .json()?;
+    assert_eq!(invalid["errors"][0]["path"], json!(["sku"]));
+    assert_eq!(invalid["errors"][0]["code"], "invalid_sku");
+    let saved = client
+        .post_json(base, json!({"sku":"  cc3  "}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(saved["sku"], "CC3");
+    let item = "/api/items/1/";
+    let first = client.get(item).await?.expect_status(200).json()?;
+    assert_eq!(first["sku"], "AA1");
+    assert!(first.get("secret").is_none());
+    let updated = client
+        .patch_json(item, json!({"version":1,"sku":" Dd4 ","alternate":null}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(updated["sku"], "DD4");
+    assert!(updated["alternate"].is_null());
+    #[cfg(feature = "html")]
+    {
+        let editor = "/admin/items/1/change/";
+        assert!(
+            client
+                .get(editor)
+                .await?
+                .expect_status(200)
+                .text()?
+                .contains("DD4")
+        );
+        client
+            .post_form(editor, &[("version", "2"), ("sku", "  ee5  ")])
+            .await?
+            .expect_status(303);
+        assert_eq!(client.get(item).await?.json()?["sku"], "EE5");
+        let public = "/items/1/edit/";
+        assert!(
+            client
+                .get(public)
+                .await?
+                .expect_status(200)
+                .text()?
+                .contains("EE5")
+        );
+        client
+            .post_form(public, &[("version", "3"), ("sku", "  ff6  ")])
+            .await?
+            .expect_status(303);
+        assert_eq!(client.get(item).await?.json()?["sku"], "FF6");
+    }
+    app.close().await;
+    Ok(())
+}

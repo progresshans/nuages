@@ -1,6 +1,6 @@
 //! Rendering hints and the finite set of wire values belong to the same
 //! input declaration. A template changes presentation only.
-use super::{Actor, Error, Field, FieldError, Kind, Result, Value, bind, json};
+use super::{Actor, Error, Field, FieldError, Kind, Result, TextRule, Value, bind, json};
 use std::collections::BTreeSet;
 
 type Choices = &'static [(&'static str, &'static str)];
@@ -19,7 +19,7 @@ impl Control {
         self.choices.is_some() || self.provider.is_some()
     }
 
-    pub fn validate(self, field: &Field, trim: bool) -> Result<()> {
+    pub fn validate(self, field: &Field, trim: bool, rule: Option<TextRule>) -> Result<()> {
         let invalid = |reason: &str| Error::Schema(format!("{}: {reason}", field.name));
         if self.help.is_some_and(|s| s.trim().is_empty()) {
             return Err(invalid("expected nonempty help text"));
@@ -45,10 +45,11 @@ impl Control {
             let mut keys = BTreeSet::new();
             for &(key, label) in choices {
                 if key.is_empty()
-                    || (trim && key.trim() != key)
+                    || ((trim || rule.is_some_and(|r| r.trim)) && key.trim() != key)
                     || !keys.insert(key)
                     || label.trim().is_empty()
-                    || bind::decode(field, &json!(key)).is_err()
+                    || rule.is_some_and(|r| r.check_raw(field.name, key).is_err())
+                    || !bind::decode(field, &json!(key), rule).is_ok_and(|v| v == key)
                 {
                     return Err(invalid(
                         "choices need distinct valid values and visible labels",

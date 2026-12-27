@@ -60,7 +60,7 @@ pub(super) async fn authors(
 
     // Same catalog code across books, and two distinct people with the same
     // display name. Retry must not allocate a credit or add another audit.
-    assert_eq!(&attach(staff, AUTHORS, "R-1", 200).await?, prior);
+    assert_eq!(&attach(staff, AUTHORS, "　R-1 ", 200).await?, prior);
     assert_eq!(app.audit("library.Credit", key(prior)).await?.len(), 1);
     staff
         .post_json(AUTHORS, json!({"code":"R-1","name":"Someone else"}))
