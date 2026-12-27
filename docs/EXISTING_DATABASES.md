@@ -88,6 +88,35 @@ async fn list_books(project: &nuages::Project) -> Result<Vec<LegacyBook>> {
 
 읽기 안에서는 매핑한 타입만 조회할 수 있다. 조직 모델의 필수 범위도 유지된다. 쓰기·잠금·커밋 후 처리와 현재 프로젝트가 관리하는 테이블의 별칭 등록은 거부한다. 이 API는 명시적인 관리 작업을 위한 것이다. 사용자의 요청에 데이터를 보여 줄 때는 앱의 권한과 필드 노출을 별도로 적용한다.
 
+### 외부 테이블의 일부 열만 읽기
+
+처음부터 모든 열을 이해하기 어려우면 `partial::<M>()`으로 그 테이블의 읽기 범위를 선언한다. [Books의 도서 코드 목록](../examples/books/examples/legacy_codes.rs)은 `legacy_editions`의 여섯 열 중 두 열만 사용한다. 아래 코드는 `use nuages::prelude::*;`와 DB 연결이 설정된 `project`를 사용한다.
+
+```rust
+#[derive(Model)]
+#[model(name = "legacy.Edition", table = "legacy_editions")]
+struct Edition {
+    id: Key<Self>,
+    #[column(max_len = 24)]
+    code: String,
+}
+
+let editions = project.existing().partial::<Edition>();
+let rows = editions.read(async |tx| {
+    let e = Edition::cols();
+    Edition::query()
+        .order_by(e.id.asc())
+        .project((e.id, e.code))
+        .page(tx, 1, 20)
+        .await
+}).await?;
+```
+
+- `compare().await?.omitted_columns`는 물리 테이블별로 읽지 않는 열 이름을 보여준다. `active`, `amount`, `sold_at`, `unit_id`를 해석하지 않아도 `id`와 `code`를 읽을 수 있다. 선언한 열이 사라지거나 호환되지 않으면 콜백을 실행하지 않는다.
+- `partial`은 선언하지 않은 **기본 키 이외의 열**만 허용한다. 단일 키 전체와 선언한 열의 타입·NULL·생성 여부, 지정한 참조·인덱스는 기존 기준으로 확인한다. 구조 비교는 실제 데이터 형식의 보증이 아니다. 자료 형식이 확실하지 않으면 해당 열을 빼고 나중에 별도로 검토한다.
+- 같은 핸들에 `.partial::<Edition>().model::<Publisher>()`를 함께 써도 `Publisher`에는 전체 비교가 적용된다. 두 모델 사이의 관계를 사용하려면 필요한 참조를 모두 선언한다. [비교와 조회 검사](../crates/nuages/src/data/migration/catalog/existing/tests/partial.rs)에서 선택 범위와 쓰기 거부를 확인한다.
+- 매핑은 이 프로젝트가 관리하지 않는 테이블을 신뢰하는 운영자가 읽을 때만 사용한다. 운영 DB에는 최소 조회 권한의 계정을 사용하고, 부분 모델을 `App::model`에 등록해 마이그레이션을 만들지 않는다. 이 핸들에 등록한 타입은 프로젝트의 관리 대상, 초기 이력 등록, 쓰기 대상 또는 HTTP 응답에 추가되지 않는다.
+
 ## 신뢰하는 프로그램에서 직접 SELECT 실행하기
 
 [`Project::read_sql`](../crates/nuages/src/data/sql.rs)은 애플리케이션 코드에 고정된 조회문으로 보고서를 읽는다. 요청의 사용자·조직·필드 정책을 대신 적용하지 않는다. DB에서 볼 수 있는 비공개 열도 조회할 수 있으므로 필요한 데이터만 읽을 수 있는 계정을 사용한다.

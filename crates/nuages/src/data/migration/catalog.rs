@@ -25,7 +25,7 @@ pub struct ModelDraft {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Table {
     pub base_table: bool,
     pub columns: Vec<Column>,
@@ -33,7 +33,7 @@ pub(crate) struct Table {
     pub references: Vec<ForeignKey>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Column {
     pub name: String,
     /// Lowercase storage type. MySQL unsigned integers retain " unsigned".
@@ -63,7 +63,7 @@ impl Column {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Index {
     pub name: String,
     pub columns: Vec<String>,
@@ -72,7 +72,7 @@ pub(crate) struct Index {
     pub plain: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ForeignKey {
     pub columns: Vec<String>,
     pub target: String,

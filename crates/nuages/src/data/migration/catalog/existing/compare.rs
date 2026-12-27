@@ -13,6 +13,7 @@ pub(super) fn models(
     dialect: Dialect,
     expected: &Schema,
     actual: &BTreeMap<String, catalog::Table>,
+    partial: &BTreeSet<&str>,
 ) -> Result<ExistingComparison> {
     let mut report = ExistingComparison::default();
     for table in expected.models.values() {
@@ -22,7 +23,13 @@ pub(super) fn models(
                 .push(format!("{}: ordinary table not found", table.name));
             continue;
         };
-        columns(&mut report, dialect, table, found);
+        columns(
+            &mut report,
+            dialect,
+            table,
+            found,
+            partial.contains(table.name.as_str()),
+        );
         links(&mut report, expected, table, found)?;
         keys(&mut report, table, found);
     }
@@ -34,6 +41,7 @@ fn columns(
     dialect: Dialect,
     table: &Table,
     found: &catalog::Table,
+    partial: bool,
 ) {
     let name = &table.name;
     let mut unmatched = found
@@ -104,10 +112,21 @@ fn columns(
                 .push(format!("{field}: default not compared"));
         }
     }
-    for column in unmatched.keys() {
-        report
-            .differences
-            .push(format!("{name}: unexpected column {column:?}"));
+    for (column, metadata) in unmatched {
+        if partial && metadata.primary_key.is_none() {
+            report
+                .omitted_columns
+                .entry(name.clone())
+                .or_default()
+                .push(column.to_owned());
+            report
+                .warnings
+                .push(format!("{name}: omitted column {column:?} in partial read"));
+        } else {
+            report
+                .differences
+                .push(format!("{name}: unexpected column {column:?}"));
+        }
     }
     if !table.checks.is_empty() {
         report
