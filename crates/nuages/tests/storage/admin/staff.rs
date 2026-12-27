@@ -55,6 +55,94 @@ async fn operator(app: &Application, user: &str, grants: &[Permission]) -> Resul
 }
 
 #[tokio::test]
+async fn staff_fixtures_never_promote_an_existing_user_or_leave_a_partial_grant() -> Result<()> {
+    use Permission::*;
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let root = tempfile::tempdir()?;
+    let project = library()
+        .accounts(Accounts::username())
+        .project(root.path())?;
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let auth = app.auth()?;
+    // A similarly named type cannot grant rights to a mounted model.
+    #[derive(Model)]
+    #[model(name = "library.Book", table = "shadow_book")]
+    struct Shadow {
+        id: Key<Self>,
+    }
+    impl Policy for Shadow {
+        const STAFF_PERMISSIONS: bool = true;
+    }
+    assert!(matches!(
+        app.test_staff::<Shadow>("existing", &[View]).await,
+        Err(Error::Invalid(_))
+    ));
+    let plain = app.test_user("existing").await?;
+    assert!(matches!(
+        app.test_staff::<Book>("existing", &[View]).await,
+        Err(Error::Duplicate)
+    ));
+    assert!(!auth.find_user("existing").await?.is_staff());
+    plain
+        .login()
+        .await?
+        .get("/admin/books/")
+        .await?
+        .expect_status(403);
+    assert!(matches!(
+        app.test_staff::<Book>("invalid", &[Change]).await,
+        Err(Error::Validation(_))
+    ));
+    assert!(matches!(
+        auth.find_user("invalid").await,
+        Err(Error::NotFound)
+    ));
+    let options = SqliteConnectOptions::new().filename(project.database_path().unwrap());
+    let mut db = SqliteConnection::connect_with(&options).await?;
+    sqlx::raw_sql(
+        "CREATE TRIGGER decline_change BEFORE INSERT ON nuages_permission
+        WHEN NEW.permission='library.Book.change' BEGIN SELECT RAISE(ABORT,'stop'); END",
+    )
+    .execute(&mut db)
+    .await?;
+    let effect = "SELECT (SELECT COUNT(*) FROM nuages_account_audit), (SELECT COUNT(*) FROM nuages_permission), (SELECT COUNT(*) FROM nuages_membership)";
+    let before: (i64, i64, i64) = sqlx::query_as(effect).fetch_one(&mut db).await?;
+    assert!(
+        app.test_staff::<Book>("new_editor", &[View, Change])
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        auth.find_user("new_editor").await,
+        Err(Error::NotFound)
+    ));
+    let after: (i64, i64, i64) = sqlx::query_as(effect).fetch_one(&mut db).await?;
+    assert_eq!(before, after);
+    sqlx::query("DROP TRIGGER decline_change")
+        .execute(&mut db)
+        .await?;
+    db.close().await?;
+    let editor = app
+        .test_staff::<Book>("new_editor", &[View, Change])
+        .await?;
+    let mut browser = editor.login().await?;
+    browser.get("/admin/books/").await?.expect_status(200);
+    browser.get("/admin/books/add/").await?.expect_status(403);
+    let current = auth.find_user("new_editor").await?;
+    assert!(current.can_model::<Book>(Change));
+    assert!(!current.can_model::<Book>(Add));
+    let observer = app.test_staff::<Book>("observer", &[]).await?;
+    let mut guest = observer.login().await?;
+    guest.get("/admin/").await?.expect_status(200);
+    guest.get("/admin/books/").await?.expect_status(403);
+    browser.get("/admin/books/").await?.expect_status(200);
+    app.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn staff_use_the_same_model_grants_on_the_menu_forms_and_api() -> Result<()> {
     use Permission::*;
     let root = tempfile::tempdir()?;

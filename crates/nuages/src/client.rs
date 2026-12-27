@@ -337,9 +337,46 @@ impl crate::Application {
     /// credentials, groups or permissions from existing accounts are reused.
     /// Email-only and multifactor scenarios should exercise their own flows.
     pub async fn test_user(&self, username: &str) -> Result<TestUser<'_>> {
+        self.fixture_user(username, None).await
+    }
+
+    /// Create a new staff account with direct grants for one mounted model
+    /// in an isolated test database. Nonempty grants must include
+    /// [crate::Permission::View]. No shared group or existing user is changed.
+    /// Account creation, promotion, grants and their audit entries commit
+    /// together. Login and organization membership remain explicit.
+    pub async fn test_staff<M: crate::Policy>(
+        &self,
+        username: &str,
+        grants: &[crate::Permission],
+    ) -> Result<TestUser<'_>> {
+        if !M::STAFF_PERMISSIONS
+            || !self
+                .state
+                .storage
+                .resources
+                .values()
+                .any(|resource| resource.is::<crate::Resource<M>>())
+        {
+            return Err(Error::Invalid(
+                "test_staff requires a mounted model with staff permissions",
+            ));
+        }
+        self.fixture_user(username, Some((M::NAME, grants))).await
+    }
+
+    async fn fixture_user(
+        &self,
+        username: &str,
+        staff: Option<(&str, &[crate::Permission])>,
+    ) -> Result<TestUser<'_>> {
         let auth = self.auth()?;
         if auth.config().email_login() {
-            return Err(Error::Invalid("test_user requires username login"));
+            return Err(Error::Invalid(if staff.is_some() {
+                "test_staff requires username login"
+            } else {
+                "test_user requires username login"
+            }));
         }
         let mut password = crate::UuidKey::<()>::new_v4()?.to_string();
         let minimum = auth.config().minimum_password_chars();
@@ -349,11 +386,17 @@ impl crate::Application {
         while password.len() < minimum {
             password.push_str(&crate::UuidKey::<()>::new_v4()?.to_string());
         }
-        let actor = auth.create_user(username, &password).await?;
+        let (id, public_id) = if let Some((model, grants)) = staff {
+            auth.create_test_staff(username, &password, model, grants)
+                .await?
+        } else {
+            let actor = auth.create_user(username, &password).await?;
+            (actor.id, actor.public_id())
+        };
         Ok(TestUser {
             app: self,
-            id: actor.id,
-            public_id: actor.public_id(),
+            id,
+            public_id,
             username: username.to_owned(),
             password,
         })
