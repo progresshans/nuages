@@ -27,6 +27,10 @@ mod sealed {
 pub trait Selection<M: Model>: Projected<M> + Copy {
     #[doc(hidden)]
     fn fields(self, out: &mut Vec<&'static Field>) -> Result<()>;
+    /// Declaration metadata, including write-only inputs. Never use this
+    /// for SQL projections, which must go through `fields` above.
+    #[doc(hidden)]
+    fn declared_fields(self, out: &mut Vec<&'static Field>);
 }
 
 /// A borrowed query plus selected columns, ready for a transaction to check
@@ -145,6 +149,10 @@ impl<M: Model, R: Store + 'static> Column<M, R> {
 
 impl<M, T> sealed::Columns for Column<M, T> {}
 impl<M: Model, T: Store + Send + 'static> Selection<M> for Column<M, T> {
+    fn declared_fields(self, out: &mut Vec<&'static Field>) {
+        out.push(self.field());
+    }
+
     fn fields(self, out: &mut Vec<&'static Field>) -> Result<()> {
         out.push(selected(self)?);
         Ok(())
@@ -155,6 +163,10 @@ macro_rules! tuple {
     ($($ty:ident:$index:tt),+) => {
         impl<$($ty: sealed::Columns),+> sealed::Columns for ($($ty,)+) {}
         impl<M: Model, $($ty: Selection<M>),+> Selection<M> for ($($ty,)+) {
+            fn declared_fields(self, out: &mut Vec<&'static Field>) {
+                $(self.$index.declared_fields(out);)+
+            }
+
             fn fields(self, out: &mut Vec<&'static Field>) -> Result<()> {
                 $(self.$index.fields(out)?;)+
                 Ok(())

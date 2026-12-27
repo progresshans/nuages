@@ -1,6 +1,7 @@
 //! A staff-only surface that shares policies with the public service.
 mod actions;
 mod computed;
+mod fields;
 mod pages;
 mod staff;
 const ACCEPT: Action = Action::named("clinic.accept");

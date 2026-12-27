@@ -1,6 +1,6 @@
 //! A transition is defined once. Each exposed route resolves to that same
 //! policy action, including when only a subset is enabled on the admin.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Action, Admin, Context, Operation, Policy, Resource, presentation::Layout, read::Visible,
@@ -108,16 +108,40 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     ));
                 }
             }
+            let mut named = BTreeMap::new();
+            for &(action, label) in &admin.named_labels {
+                let target = action.name();
+                if label.trim().is_empty() || !assigned.contains(target) {
+                    return Err(fail(
+                        "an action label needs text and a registered admin operation",
+                    ));
+                }
+                if named
+                    .insert(target, label)
+                    .is_some_and(|other| other != label)
+                {
+                    return Err(fail(&format!(
+                        "conflicting labels for admin action {target}"
+                    )));
+                }
+            }
         }
         Ok(())
     }
 
     fn label(&self, op: &Operation<M>) -> Option<&'static str> {
-        let labels = &self.admin.as_ref()?.labels;
-        labels
-            .get(op.action.name())
-            .or_else(|| labels.get(""))
-            .copied()
+        let admin = self.admin.as_ref()?;
+        admin
+            .named_labels
+            .iter()
+            .find_map(|&(action, label)| (action == op.action).then_some(label))
+            .or_else(|| {
+                admin
+                    .labels
+                    .get(op.action.name())
+                    .or_else(|| admin.labels.get(""))
+                    .copied()
+            })
     }
 
     pub(super) fn action_label(&self, op: &Operation<M>) -> &'static str {
