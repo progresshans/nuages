@@ -4,6 +4,98 @@ use crate::{Error, Result, input};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+/// A single, public, text request header, shared with the route's middleware.
+/// This is not a credential source. Do not declare sensitive custom headers.
+#[derive(Clone, Copy, Debug)]
+pub struct HeaderParam {
+    pub(crate) name: &'static str,
+    pub(crate) required: bool,
+    pub(crate) max_len: Option<usize>,
+}
+
+impl From<&'static str> for HeaderParam {
+    fn from(name: &'static str) -> Self {
+        Self::text(name)
+    }
+}
+
+impl HeaderParam {
+    pub const fn text(name: &'static str) -> Self {
+        Self {
+            name,
+            required: false,
+            max_len: None,
+        }
+    }
+    /// Require presence. As with query text, an empty value is present.
+    #[must_use]
+    pub const fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+    /// Bound the printable ASCII value in bytes, before copying it.
+    #[must_use]
+    pub const fn max_len(mut self, limit: usize) -> Self {
+        self.max_len = Some(limit);
+        self
+    }
+}
+
+fn reserved_header(name: &str) -> bool {
+    matches!(
+        name,
+        "*" | "accept"
+            | "host"
+            | "origin"
+            | "referer"
+            | "connection"
+            | "forwarded"
+            | "keep-alive"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "expect"
+            | "via"
+            | "x-real-ip"
+            | "x-request-id"
+            | "cf-connecting-ip"
+            | "true-client-ip"
+    ) || [
+        "content-",
+        "x-forwarded-",
+        "access-control-",
+        "proxy-",
+        "sec-",
+    ]
+    .iter()
+    .any(|&prefix| name.starts_with(prefix))
+        || name == "api-key"
+        || name.ends_with("-api-key")
+        || name.split('-').any(|part| {
+            matches!(
+                part,
+                "auth"
+                    | "authorization"
+                    | "authentication"
+                    | "token"
+                    | "cookie"
+                    | "cookie2"
+                    | "csrf"
+                    | "xsrf"
+                    | "csrftoken"
+                    | "xsrftoken"
+                    | "password"
+                    | "secret"
+                    | "signature"
+                    | "session"
+                    | "apikey"
+                    | "credential"
+                    | "credentials"
+            )
+        })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathKind {
     Key,
@@ -112,6 +204,18 @@ impl QueryParam {
 
 impl Contract {
     pub(crate) fn validate_params(&self, path: &str) -> Result<()> {
+        let mut headers = BTreeSet::new();
+        for header in &self.headers {
+            let name = header.name.to_ascii_lowercase();
+            if axum::http::HeaderName::from_bytes(name.as_bytes()).is_err()
+                || reserved_header(&name.replace('_', "-"))
+                || !headers.insert(name)
+            {
+                return Err(Error::Schema(format!(
+                    "{path}: invalid, reserved or duplicate application header"
+                )));
+            }
+        }
         let mut seen = BTreeSet::new();
         for &(name, _) in &self.path {
             let placeholder = format!("{{{name}}}");

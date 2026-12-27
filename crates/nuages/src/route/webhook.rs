@@ -197,6 +197,7 @@ impl<V> Route<V> {
             || self.body != crate::web::BodyKind::Json
             || self.path.contains('{')
             || !route.query.is_empty()
+            || !route.headers.is_empty()
             || route.paged
         {
             return Err(Error::Schema(format!(
