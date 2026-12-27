@@ -161,6 +161,23 @@ Route::post_typed(
 
 기존 인증·CSRF와 아래의 객체·오류 규칙을 그대로 적용한다. PATCH와 PUT은 `#[serde(deny_unknown_fields)]` 등으로 허용 필드를 닫고 전체 교체에는 모든 키를 요구한다. HTML과 같은 `Form`을 쓰거나 응답 헤더를 직접 붙일 때는 일반 경로에 `dto::request`나 `dto::response`를 조합할 수 있다. [방향별 필드와 응답 상태 검사](../crates/nuages/tests/storage/dto/typed.rs)
 
+#### 목록을 페이지 타입으로 반환하기
+
+`dto` 기능에서 `Page<T>`를 그대로 반환할 수 있다. 항목 타입 `T`는 `Serialize`와 `schemars::JsonSchema`를 구현한다. `.paged()`는 요청의 `page` 인자를 등록한다. 반환 타입은 응답에 쓰는 항목과 페이지 정보를 정한다. [Shop 상품 목록](../examples/shop/src/routes.rs)은 아래처럼 선언한다.
+
+```rust
+async fn products(ctx: Context) -> Result<Page<ProductView>> {
+    catalog::list(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await
+}
+
+Route::get_typed("shop.products", "/api/organizations/{org}/products/", products)
+    .paged()
+```
+
+응답은 리소스 목록과 같은 `items`, 1부터 시작하는 `page`, `has_next` 세 항목을 요구한다. 그 밖의 최상위 키는 허용하지 않는다. 각 행에는 `T`의 직렬화 규칙을 적용한다. 경로를 바꿀 때는 명세를 기준으로 생성한 클라이언트도 갱신한다. [Agenda의 문의함](../examples/agenda/src/inquiries.rs)은 직원 권한을 확인해 얻은 같은 페이지를 HTML과 JSON에 사용한다. 페이지 타입만으로는 사용자와 조직 범위를 검사할 수 없다.
+
+`rows.map(...)`은 항목을 바꾸며 페이지 번호와 다음 페이지 여부를 보존한다. [Shop 주문 내역](../examples/shop/src/orders.rs)처럼 변환이 실패할 수 있으면 `rows.try_map(...)?`으로 첫 오류를 반환한다. 두 메서드 자체는 SQL을 실행하지 않는다. 결과에 별도 합계가 필요한 [지출 보고서](../examples/shop/src/spending.rs)는 앱의 응답 구조체를 사용한다.
+
 ### 직접 작성한 JSON 경로의 계약
 입력에는 스키마를 반환하는 함수 또는 `Form`을 직접 전달할 수 있다. 다음 예시는 모델에서 가져온 제목을 정리하고 길이를 확인한다. 핸들러의 `ctx.input()`은 정리된 필드를 받는다. 이 경로는 내용을 미리 볼 뿐 저장하지 않는다.
 

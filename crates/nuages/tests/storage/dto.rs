@@ -45,6 +45,8 @@ fn declared_request_and_response_follow_both_serde_contracts() -> Result<()> {
         assert_eq!(fields["price"]["x-scale"], 2);
         assert_eq!(fields["price"]["x-precision"], 6);
     }
+    let page_input = jsonschema::draft202012::new(&dto::request::<Page<Order>>()).unwrap();
+    let page_output = jsonschema::draft202012::new(&dto::response::<Page<Order>>()).unwrap();
     let accepts = jsonschema::draft202012::new(&input).unwrap();
     let emits = jsonschema::draft202012::new(&output).unwrap();
     let request = json!({
@@ -64,6 +66,18 @@ fn declared_request_and_response_follow_both_serde_contracts() -> Result<()> {
     assert!(emits.is_valid(&response));
     assert!(!emits.is_valid(&request));
     assert!(!accepts.is_valid(&response));
+
+    // Items keep the parent generator's serialization direction, including
+    // the date alias, the decimal scale and the request-only field.
+    let page = |item: &Value| json!({"items":[item],"page":1,"has_next":true});
+    assert!(page_input.is_valid(&page(&request)));
+    assert!(!page_output.is_valid(&page(&request)));
+    assert!(page_output.is_valid(&page(&response)));
+    assert!(!page_input.is_valid(&page(&response)));
+    let mut extra = page(&response);
+    extra["total"] = json!(10);
+    assert!(!page_output.is_valid(&extra));
+
     response.as_object_mut().unwrap().remove("urgent");
     assert!(!emits.is_valid(&response));
     response["urgent"] = false.into();

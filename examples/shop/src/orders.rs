@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    catalog::{List, PAGE_SIZE, membership},
+    catalog::{PAGE_SIZE, membership},
     models::{Line, Membership, Organization, Product, Purchase},
 };
 
@@ -328,7 +328,7 @@ pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) ->
     Ok(receipt)
 }
 
-pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<List<Receipt>> {
+pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Page<Receipt>> {
     let member = membership(&mut cmd, org).await?;
     let query = owned_by(member.user).desc(|p| p.id);
     let purchases = cmd.page(&query, page, PAGE_SIZE).await?;
@@ -340,17 +340,12 @@ pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result
             grouped.entry(line.purchase.id()).or_default().push(line);
         }
     }
-    let mut items = Vec::with_capacity(purchases.items.len());
-    for purchase in purchases.items {
+    let receipts = purchases.try_map(|purchase| {
         let lines = grouped.remove(&purchase.id).ok_or(Error::Storage)?;
-        items.push(receipt(purchase, lines)?);
-    }
+        receipt(purchase, lines)
+    })?;
     cmd.commit().await?;
-    Ok(List {
-        items,
-        page,
-        has_next: purchases.has_next,
-    })
+    Ok(receipts)
 }
 
 pub async fn image(

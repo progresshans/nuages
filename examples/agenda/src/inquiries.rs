@@ -38,13 +38,6 @@ projection! {
     Message for Inquiry { id, subject, message, contact, received_at }
 }
 
-#[derive(Serialize, JsonSchema)]
-struct Inbox {
-    items: Vec<Message>,
-    page: u32,
-    has_next: bool,
-}
-
 pub(super) fn register(app: App) -> App {
     let form = Form::new()
         .field(Input::for_create(Inquiry::SUBJECT).trim().non_blank())
@@ -78,12 +71,9 @@ pub(super) fn register(app: App) -> App {
         submit.page("/inquiries/", "운영진에게 문의"),
     );
     app.commands().model::<Inquiry>().form(submit).route(
-        Route::get(
-            "inquiry.staff",
-            "/api/staff/inquiries/",
-            dto::response::<Inbox>,
-            inbox_json,
-        )
+        Route::get_typed("inquiry.staff", "/api/staff/inquiries/", |ctx| async move {
+            inbox(&ctx).await
+        })
         .paged(),
     )
 }
@@ -123,19 +113,6 @@ async fn inbox(ctx: &Context) -> Result<Page<Message>> {
         .await?;
     cmd.commit().await?;
     Ok(rows)
-}
-
-async fn inbox_json(ctx: Context) -> Result<Response> {
-    let Page {
-        items,
-        page,
-        has_next,
-    } = inbox(&ctx).await?;
-    ctx.json(Inbox {
-        items,
-        page,
-        has_next,
-    })
 }
 
 #[cfg(feature = "html")]
