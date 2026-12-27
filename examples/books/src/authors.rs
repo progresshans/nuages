@@ -76,7 +76,7 @@ fn credit(id: Key<Credit>, author: Key<Author>, name: &str) -> Value {
 async fn list(ctx: Context) -> Result<Response> {
     let id = ctx.path_key::<Book>("id")?;
     let mut read = ctx.snapshot().await?;
-    read.resource::<Book>("library.books")?.get(id).await?;
+    Book::require_visible(&mut read, id, Filter::all()).await?;
     let rows = Credit::filter(|c| c.book.belongs_to(id))
         .asc(|c| c.id)
         .project(Credit::ID)
@@ -99,8 +99,7 @@ async fn manage(cmd: &mut Command, book: Key<Book>) -> Result<()> {
     if !librarian(cmd.actor()) {
         return Err(Error::Forbidden);
     }
-    cmd.resource::<Book>("library.books")?.get(book).await?;
-    Ok(())
+    Book::require_visible(cmd, book, Filter::all()).await
 }
 
 async fn attach(mut ctx: Context) -> Result<Response> {

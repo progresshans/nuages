@@ -34,6 +34,27 @@ pub(super) fn librarian(user: &Actor) -> bool {
     user.is_staff() && user.can("library.manage")
 }
 
+impl Book {
+    // Check visibility on the caller's snapshot or write transaction.
+    // These commands need neither the owner's name nor the publisher card.
+    pub(super) async fn require_visible(
+        cmd: &mut Command,
+        id: Key<Self>,
+        extra: Filter<Self>,
+    ) -> Result<()> {
+        if cmd
+            .resource::<Self>("library.books")?
+            .filter(Self::ID.eq(id).and(extra))
+            .exists()
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(Error::NotFound)
+        }
+    }
+}
+
 impl Policy for Book {
     fn scope(user: Option<&Actor>) -> Filter<Self> {
         let public = Self::IS_PUBLIC.eq(true);

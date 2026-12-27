@@ -44,6 +44,10 @@ pub(super) async fn authors(
     guest.get(LOANS).await?.expect_status(401);
     let private = "/api/books/2/authors/";
     other.get(private).await?.expect_status(404);
+    other
+        .get("/api/books/999999/authors/")
+        .await?
+        .expect_status(404);
     other.get("/api/books/2/loans/").await?.expect_status(404);
     other
         .post_json(AUTHORS, json!({"code":"X","name":"Forged"}))
@@ -88,10 +92,23 @@ pub(super) async fn loans(
     mut reader: Client,
     mut other: Client,
 ) -> Result<()> {
+    other
+        .post_json("/api/books/2/loans/", json!({}))
+        .await?
+        .expect_status(404);
+    // The owner can see their private copy, but lending requires it to be public.
     reader
         .post_json("/api/books/2/loans/", json!({}))
         .await?
         .expect_status(404);
+    assert_eq!(
+        reader
+            .get("/api/books/2/loans/")
+            .await?
+            .expect_status(200)
+            .json()?,
+        json!({"available":false,"loan":null})
+    );
     reader
         .post_json(LOANS, json!({"reader":"1"}))
         .await?

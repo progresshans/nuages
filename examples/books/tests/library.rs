@@ -217,8 +217,9 @@ async fn verify(app: &Application, password: &str, saved: Value, credit: &Value)
     // The same owner reads one credited book, then two private books
     // with no credits. Only the first private book has a publisher.
     author_queries(&mut reader, 1, std::slice::from_ref(credit)).await?;
-    author_queries(&mut reader, 2, &[]).await?;
-    author_queries(&mut reader, 5, &[]).await?;
+    let with_press = author_queries(&mut reader, 2, &[]).await?;
+    let without_press = author_queries(&mut reader, 5, &[]).await?;
+    assert_eq!(with_press, without_press);
     let other = reader
         .get("/api/books/6/")
         .await?
