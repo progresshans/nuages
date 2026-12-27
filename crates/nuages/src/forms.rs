@@ -236,6 +236,13 @@ impl Input {
         self.control.provider = Some(provider);
         self
     }
+    /// Rename the HTML/JSON input, its error path and the key in [Values].
+    /// A field copied from a model keeps its label, limits, write direction
+    /// and visibility. A resource's alias must be chosen explicitly here too.
+    pub fn alias(mut self, name: &'static str) -> Self {
+        self.field.name = name;
+        self
+    }
     pub fn label(mut self, label: &'static str) -> Self {
         self.field.label = label;
         self
@@ -306,6 +313,11 @@ impl Input {
     pub fn confirms(mut self, other: &'static str) -> Self {
         self.confirm = Some(other);
         self.secret().required()
+    }
+    /// A confirmation is consumed by the form. A repeated value needs
+    /// collection storage. Neither supplies a single model assignment.
+    pub(crate) fn stores_scalar(&self) -> bool {
+        !self.repeated && self.confirm.is_none()
     }
     fn validate(&self) -> Result<()> {
         let f = &self.field;
@@ -527,6 +539,11 @@ impl Form {
 
     pub(crate) fn has_required_inputs(&self) -> bool {
         self.fields.iter().any(|input| input.required)
+    }
+    pub(crate) fn requires(&self, name: &str) -> bool {
+        self.fields
+            .iter()
+            .any(|i| (i.required && i.field.name == name) || i.confirm == Some(name))
     }
     pub(crate) fn accepts(&self, name: &str) -> bool {
         self.fields.iter().any(|i| i.field.name == name)

@@ -195,23 +195,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 )));
             }
         }
-        let mut required = Vec::new();
-        let mut properties = Fields::new();
-        form.properties(&mut properties, &mut required);
-        if properties
-            .values()
-            .any(|field| field.get("x-confirms").is_some())
-        {
-            return Err(invalid(
-                "confirmation-only controls cannot supply stored profile values",
-            ));
-        }
         for f in M::FIELDS {
             let options = self.rules.options(f);
             if !f.from_actor
                 && options.writable(f, true)
                 && (f.required_on_create() || options.required(true))
-                && !required.contains(&self.input_name(f))
+                && !form.requires(self.input_name(f))
             {
                 return Err(invalid(&format!(
                     "missing required profile field {}",
