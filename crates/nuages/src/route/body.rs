@@ -124,10 +124,12 @@ fn invalid_input(error: jsonschema::ValidationError<'_>) -> Error {
 }
 
 impl Contract {
-    pub(super) fn validate_input(&self, name: &str) -> Result<()> {
+    pub(super) fn validate_input(&self, name: &str, body: super::BodyKind) -> Result<()> {
         if self.body_limit == Some(0)
             || self.read_timeout.is_some_and(|d| d.is_zero())
-            || (self.input.is_none() && (self.body_limit.is_some() || self.read_timeout.is_some()))
+            || (self.input.is_none()
+                && body != super::BodyKind::Form
+                && (self.body_limit.is_some() || self.read_timeout.is_some()))
         {
             return Err(Error::Schema(format!(
                 "{name}: request limits require a declared input body and positive values"

@@ -53,6 +53,11 @@ def plan(paths):
         if module(src + "auth/profile", src + "auth/accounts", src + "auth/email",
                   src + "web/account", tests + "login", tests + "signup_profile"):
             filters += ("login::", "signup_profile::")
+        if module(src + "web/middleware", src + "web/dispatch", src + "web/response",
+                  tests + "http_contract/middleware"):
+            filters += ("http_contract::middleware::",)
+        if module(src + "route/webhook", src + "web/dispatch", tests + "webhook"):
+            filters += ("webhook::",)
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))
@@ -80,8 +85,12 @@ def main(base):
         print("Documentation change. No Rust build selected.")
         return
     if any(p.startswith("examples/react/") for p in paths):
-        sp.run(["node", "--test", "api.test.js", "generate.test.js"],
-               cwd="examples/react", check=True)
+        # The boundary and generator tests use only built-in Node modules.
+        tests = sorted(name for name in os.listdir("examples/react")
+                       if name.endswith(".test.js"))
+        if not tests:
+            raise SystemExit("no browser client contract tests found")
+        sp.run(["node", "--test", *tests], cwd="examples/react", check=True)
     if all(p.startswith("examples/react/") for p in paths):
         return
     sp.run(["cargo", "fmt", "--all", "--", "--check"], check=True)

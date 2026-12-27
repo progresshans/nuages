@@ -1,35 +1,37 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { localServer } from "./local-server.js";
 
-const target = new URL(process.env.NUAGES_BACKEND || "http://127.0.0.1:8000");
-// This development proxy carries session cookies and credentials.
-if (!["http:", "https:"].includes(target.protocol) ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(target.hostname) ||
-    target.username || target.password || target.search || target.hash || target.pathname !== "/") {
-  throw new Error("NUAGES_BACKEND must be a loopback HTTP(S) origin");
-}
-const backend = {
-  target: target.origin,
-  changeOrigin: false,
+// The optional static output travels independently of the Rust checkout.
+// Vite's dependency report does not cover its virtual preload module.
+const notices = {
+  name: "nuages:static-notices",
+  apply: "build",
+  generateBundle() {
+    for (const fileName of ["LICENSE-MIT", "LICENSE-APACHE"]) {
+      const source = readFileSync(new URL(`../../${fileName}`, import.meta.url));
+      this.emitFile({ type: "asset", fileName, source });
+    }
+    const vite = new URL("LICENSE.md", import.meta.resolve("vite/package.json"));
+    const [source] = readFileSync(vite, "utf8").split("\n# Licenses of bundled dependencies");
+    this.emitFile({ type: "asset", fileName: "VITE-LICENSE.md", source });
+  },
 };
 
 export default defineConfig({
+  plugins: [react(), notices],
   build: {
+    license: { fileName: "THIRD-PARTY-NOTICES.md" },
     rolldownOptions: {
       input: {
         board: fileURLToPath(new URL("./index.html", import.meta.url)),
         supply: fileURLToPath(new URL("./supply.html", import.meta.url)),
+        shop: fileURLToPath(new URL("./shop.html", import.meta.url)),
       },
     },
   },
-  server: {
-    host: "127.0.0.1",
-    port: 5173,
-    strictPort: true,
-    // The server validates both the original browser Host and Origin.
-    proxy: {
-      "/openapi.json": backend,
-      "/api/": backend,
-    },
-  },
+  server: localServer(),
+  preview: localServer(),
 });

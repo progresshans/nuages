@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
 import { connect, InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./api.js";
 import { changes, editable, rebase } from "./draft.js";
+import { useSessionWatch } from "./react-client.js";
 import "./style.css";
 
 const korean = navigator.language.startsWith("ko");
@@ -80,7 +80,7 @@ function Conflict({ base, draft, latest, canEdit, replace }) {
   );
 }
 
-function App() {
+export default function App() {
   const [api, setApi] = useState();
   const [user, setUser] = useState();
   const [page, setPage] = useState();
@@ -91,7 +91,11 @@ function App() {
   const [error, setError] = useState();
   const [saved, setSaved] = useState("");
   const active = useRef(null);
-  const channel = useRef(null);
+  const notifyAccount = useSessionWatch(api, "board", active, error => {
+    clearAccount();
+    setError(error);
+    setBusy(false);
+  }, setError);
 
   const dirty = post && Object.keys(changes(post, draft)).length > 0;
   const leave = () => !dirty || window.confirm(t("수정한 내용을 버릴까요?", "Discard your changes?"));
@@ -154,46 +158,8 @@ function App() {
     if (account) await browse(client, 1);
   }
 
-  useEffect(() => { void run(start); }, []);
-  useEffect(() => {
-    if (!api) return;
-    let disposed = false;
-    function changed() {
-      api.invalidate();
-      active.current = null;
-      clearAccount();
-      setError(new SessionChanged());
-      setBusy(false);
-    }
-    // Other React tabs send only a notification. Never broadcast credentials
-    // or account data. Returning from an HTML tab also checks the cookie.
-    const bus = typeof BroadcastChannel === "function" ? new BroadcastChannel("nuages.board.session") : null;
-    channel.current = bus;
-    if (bus) bus.onmessage = changed;
-    async function visible() {
-      if (disposed || document.visibilityState !== "visible") return;
-      if (active.current) {
-        active.current.onReturn = visible;
-        return;
-      }
-      try {
-        await api.checkSession();
-      } catch (err) {
-        // checkSession ignores responses from an earlier login. A current
-        // mismatch still invalidates a read or edit started during this check.
-        if (disposed) return;
-        if (err instanceof SessionChanged || err.status === 401) changed();
-        else if (!active.current) setError(err);
-      }
-    }
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      disposed = true;
-      document.removeEventListener("visibilitychange", visible);
-      bus?.close();
-      channel.current = null;
-    };
-  }, [api]);
+  // Fast Refresh can reconnect effects while a draft is open.
+  useEffect(() => { if (!api) void run(start); }, []);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event) => { event.preventDefault(); event.returnValue = true; };
@@ -204,7 +170,7 @@ function App() {
   function login(username, password) {
     run(async () => {
       const account = await api.login(username, password);
-      channel.current?.postMessage("changed");
+      notifyAccount();
       setUser(account);
       if (account) await browse(api, 1);
     });
@@ -215,7 +181,7 @@ function App() {
     run(async () => {
       clearAccount();
       const account = await api.logout();
-      channel.current?.postMessage("changed");
+      notifyAccount();
       setUser(account);
       if (account) await browse(api, 1);
     });
@@ -325,5 +291,3 @@ function App() {
     </>
   );
 }
-
-createRoot(document.getElementById("root")).render(<App />);

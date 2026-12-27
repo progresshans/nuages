@@ -1,55 +1,80 @@
-import { maxKey, select, profile } from "./openapi.js";
+import { amountPattern, keyPattern, maxKey, nonBlankPattern, select, profile } from "./openapi.js";
 
 export class Problem extends Error {
   constructor(status, problem) {
-    super(typeof problem.title === "string" ? problem.title : `HTTP ${status}`);
+    super(typeof problem?.title === "string" ? problem.title : `HTTP ${status}`);
     this.status = status;
-    this.code = problem.code;
-    this.errors = Array.isArray(problem.errors) ? problem.errors.filter(error =>
+    this.code = typeof problem?.code === "string" ? problem.code : "http_error";
+    if (typeof problem?.request_id === "string") this.request_id = problem.request_id;
+    this.errors = Array.isArray(problem?.errors) ? problem.errors.filter(error =>
       Array.isArray(error?.path) && error.path.every(part => typeof part === "string") &&
-      typeof error.code === "string" && (!error.message || typeof error.message === "string")
+      typeof error.code === "string" &&
+      (error.message === undefined || typeof error.message === "string")
     ) : [];
   }
 }
 
 export class SessionChanged extends Error {}
 export class OutcomeUnknown extends Error {}
-export class InvalidInput extends Error {}
+export class InvalidInput extends Error {
+  constructor(field, path = [field]) {
+    super(field);
+    this.path = path;
+  }
+}
 
-// Only the subset accepted by the generator. Preserve omitted keys,
-// null and false. Integer keys travel as strings, even above 2^53.
-function matches(value, rule) {
-  if (rule.anyOf) return rule.anyOf.some(option => matches(value, option));
+// Return the first invalid input path, matching the server's string indices.
+// Only fixed, reviewed patterns are executed. Keys and amounts stay strings.
+function invalid(value, rule, path = []) {
+  if (rule.anyOf) return rule.anyOf.some(option => !invalid(value, option, path)) ? undefined : path;
   const type = value === null ? "null" : Array.isArray(value) ? "array" :
     Number.isSafeInteger(value) ? "integer" : typeof value;
-  if (![rule.type].flat().includes(type)) return false;
-  if (rule.enum && !rule.enum.includes(value)) return false;
+  if (![rule.type].flat().includes(type)) return path;
+  if (rule.enum && !rule.enum.includes(value)) return path;
   switch (type) {
     case "string": {
-      if (rule.pattern) {
-        if (!/^[1-9][0-9]*$/.test(value)) return false;
-        // Equal-length ASCII digits can be compared without losing precision.
-        if (rule.not && value.length === maxKey.length && value > maxKey) return false;
-      } else if (rule.not && value.includes("\0")) {
-        return false;
+      // Rust trim uses Unicode White_Space, which differs from JS trim for
+      // NEL and BOM. Preserve the original request for the server to bind.
+      if (rule["x-trim"]) value = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+      if (rule.pattern === keyPattern) {
+        if (!/^[1-9][0-9]*$/.test(value)) return path;
+        if (rule.not && value.length === maxKey.length && value > maxKey) return path;
+      } else {
+        if (rule.not && value.includes("\0")) return path;
+        if (rule.pattern === amountPattern && !/^(0|[1-9][0-9]*)$/.test(value)) return path;
+        if (rule.pattern === nonBlankPattern && !/[^\s\u0085]|\uFEFF/u.test(value)) return path;
       }
-      if (rule.minLength === undefined && rule.maxLength === undefined) return true;
-      const length = [...value].length;
-      return !(length < rule.minLength || length > rule.maxLength);
+      if (rule.minLength !== undefined || rule.maxLength !== undefined) {
+        const length = [...value].length;
+        if (length < rule.minLength || length > rule.maxLength) return path;
+      }
+      break;
     }
-    case "integer": return !(value < rule.minimum || value > rule.maximum);
+    case "integer":
+      if (value < rule.minimum || value > rule.maximum) return path;
+      break;
     case "array":
-      return !(value.length < rule.minItems || value.length > rule.maxItems) &&
-        value.every(item => matches(item, rule.items));
-    case "object":
-      const count = Object.keys(value).length;
-      if (count < rule.minProperties || count > rule.maxProperties) return false;
-      if (rule.required?.some(key => !Object.hasOwn(value, key))) return false;
-      return Object.entries(value).every(([key, field]) =>
-        Object.hasOwn(rule.properties, key)
-          ? matches(field, rule.properties[key])
-          : rule.additionalProperties !== false);
-    default: return true;
+      if (value.length < rule.minItems || value.length > rule.maxItems) return path;
+      for (let i = 0; i < value.length; i++) {
+        const issue = invalid(value[i], rule.items, [...path, String(i)]);
+        if (issue) return issue;
+      }
+      break;
+    case "object": {
+      for (const key of rule.required ?? []) {
+        if (!Object.hasOwn(value, key)) return [...path, key];
+      }
+      const keys = Object.keys(value);
+      if (keys.length < rule.minProperties || keys.length > rule.maxProperties) return path;
+      for (const key of keys) {
+        if (!Object.hasOwn(rule.properties, key)) {
+          if (rule.additionalProperties === false) return [...path, key];
+          continue;
+        }
+        const issue = invalid(value[key], rule.properties[key], [...path, key]);
+        if (issue) return issue;
+      }
+    }
   }
 }
 
@@ -58,7 +83,7 @@ async function request(send, path, method, csrf, body, operation) {
   const write = method !== "GET";
   const headers = { Accept: "application/json, application/problem+json" };
   if (write) {
-    if (!csrf) throw new SessionChanged();
+    if (typeof csrf !== "string" || !/^[\x21-\x7e]+$/.test(csrf)) throw new SessionChanged();
     headers["X-CSRF-Token"] = csrf;
     if (body !== undefined) headers["Content-Type"] = "application/json";
   }
@@ -70,12 +95,18 @@ async function request(send, path, method, csrf, body, operation) {
     for (const [name, value] of Object.entries(operation?.headers ?? {})) {
       if (response.headers.get(name) !== value) throw new Error(`Unexpected ${name} header`);
     }
-    if (!response.ok) throw new Problem(response.status, await response.json());
+    if (!response.ok) {
+      const detail = await response.json();
+      if (typeof detail?.code !== "string" || (detail.status !== undefined && detail.status !== response.status)) {
+        throw new Error("Unexpected problem response");
+      }
+      throw new Problem(response.status, detail);
+    }
     if (responses && !Object.hasOwn(responses, response.status)) throw new Error("Unexpected HTTP status");
     if (response.status === 204) return;
     const result = await response.json();
-    if (responses && !matches(result, responses[response.status])) throw new Error("Unexpected response shape");
-    return result;
+    if (responses && invalid(result, responses[response.status])) throw new Error("Unexpected response shape");
+    return operation?.withStatus ? { status: response.status, body: result } : result;
   } catch (error) {
     // The server may have committed even if the response was lost or malformed.
     if (write && !(error instanceof Problem)) throw new OutcomeUnknown();
@@ -102,18 +133,23 @@ export async function connectGenerated(client, bind, operations, send, token = (
       throw new Error(`Regenerate the ${profile(client).title} client: ${name}`);
     }
   }
-  return bind(async (name, { id, body, query }) => {
+  return bind(async (name, { org, id, body, query = {} }) => {
     const operation = live[name];
     let path = operation.path;
-    if (operation.id) {
-      if (!matches(id, operation.id)) throw new InvalidInput("id");
-      path = path.replace("{id}", encodeURIComponent(id));
+    for (const [key, value] of [["org", org], ["id", id]]) {
+      if (!operation[key]) continue;
+      if (invalid(value, operation[key])) throw new InvalidInput(key);
+      path = path.replace("{" + key + "}", encodeURIComponent(value));
     }
-    if (operation.body && !matches(body, operation.body)) throw new InvalidInput("body");
+    if (operation.body) {
+      const issue = invalid(body, operation.body);
+      if (issue) throw new InvalidInput("body", issue);
+    }
     const params = new URLSearchParams();
+    if (!query || typeof query !== "object" || Array.isArray(query)) throw new InvalidInput("query");
     for (const [key, value] of Object.entries(query)) {
-      if (!Object.hasOwn(operation.query, key) || !matches(value, operation.query[key])) {
-        throw new InvalidInput("query");
+      if (!Object.hasOwn(operation.query, key) || invalid(value, operation.query[key])) {
+        throw new InvalidInput("query", [key]);
       }
       params.set(key, value);
     }
