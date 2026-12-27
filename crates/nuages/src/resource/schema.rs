@@ -1,8 +1,8 @@
 //! A resource may narrow an existing declaration. Storage identity and the
 //! model's upper bounds stay on the original typed column.
-use super::{Column, Field, Kind, Policy, Resource};
+use super::{Column, Field, Kind, Policy, Resource, computed::ComputedText};
 use crate::{Error, Form, Result, forms::valid_name};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     marker::PhantomData,
@@ -209,24 +209,6 @@ impl<M> Schema<M> {
     }
 }
 
-struct ComputedText {
-    name: &'static str,
-    label: &'static str,
-    inputs: &'static [&'static str],
-    compute: fn(&Value) -> Option<String>,
-}
-
-impl ComputedText {
-    fn evaluate(&self, projected: &Value) -> Option<String> {
-        let mut selected = Map::new();
-        for &name in self.inputs {
-            let value = projected.get(name).filter(|v| !v.is_null())?;
-            selected.insert(name.into(), value.clone());
-        }
-        (self.compute)(&Value::Object(selected))
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Rules {
     declared: bool,
@@ -383,7 +365,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 ));
             }
         }
-        for text in &rules.computed {
+        let mut validate_text = |text: &ComputedText, columns: &[&Field]| {
             if !output_name(text.name) || !names.insert(text.name) || text.label.trim().is_empty() {
                 return Err(invalid(
                     text.name,
@@ -396,15 +378,26 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if text.inputs.is_empty()
                 || text.inputs.iter().any(|&source| {
                     !seen.insert(source)
-                        || !M::FIELDS
-                            .iter()
-                            .any(|f| self.readable(f) && rules.name(f) == source)
+                        || !M::FIELDS.iter().any(|f| {
+                            self.readable(f)
+                                && rules.name(f) == source
+                                && (columns.is_empty() || columns.contains(&f))
+                        })
                 })
             {
                 return Err(invalid(
                     text.name,
-                    "needs distinct readable fields by their response names",
+                    "needs distinct selected, readable fields by their response names",
                 ));
+            }
+            Ok(())
+        };
+        for text in &rules.computed {
+            validate_text(text, &[])?;
+        }
+        if let Some(admin) = &self.admin {
+            for text in &admin.computed {
+                validate_text(text, &admin.columns)?;
             }
         }
         for create in [true, false] {

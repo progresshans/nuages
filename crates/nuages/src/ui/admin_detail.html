@@ -1,28 +1,28 @@
 {% extends "base.html" %}
 {% set section = "admin" %}
-{% block title %}{{ t("view") }} #{{ article.id }}{% endblock %}
+{% block title %}{{ t("view") }} #{{ key }}{% endblock %}
 {% block main %}
 <article class="reader">
   <div class="reader-bar">
     <a class="back" href="{{ urls.admin|local_url }}">{{ ui.icon("back") }}{{ t("admin") }}</a>
     <div class="actions">
-      {% if article.history_url %}<a class="button secondary small" href="{{ article.history_url|local_url }}">{{ t("history") }}</a>{% endif %}
-      {% if article.edit_url %}<a class="button secondary small" href="{{ article.edit_url|local_url }}">{{ ui.icon("pen") }}{{ t("edit") }}</a>{% endif %}
-      {{ ui.action(article) }}
+      {% if links.history %}<a class="button secondary small" href="{{ links.history|local_url }}">{{ t("history") }}</a>{% endif %}
+      {% if links.edit %}<a class="button secondary small" href="{{ links.edit|local_url }}">{{ ui.icon("pen") }}{{ t("edit") }}</a>{% endif %}
+      {{ ui.record_actions(key, revision, actions) }}
     </div>
   </div>
-  <header><h1>{{ t("view") }} <bdi>#{{ article.id }}</bdi></h1></header>
+  <header><h1>{{ t("view") }} <bdi>#{{ key }}</bdi></h1></header>
   <dl class="fields">
-    {% for field in article.display_fields %}
+    {% for field in fields %}
     <dt>{{ field_label(field.name, field.label) }}</dt>
     <dd dir="auto">{{ ui.field_value(field) }}</dd>
     {% endfor %}
   </dl>
-  {% if article.delete_url %}
+  {% if links.delete %}
   <details class="danger-zone">
     <summary>{{ t("delete") }}</summary>
-    <form action="{{ article.delete_url|local_url }}" method="post">
-      {{ ui.csrf_input(article.version) }}
+    <form action="{{ links.delete|local_url }}" method="post">
+      {{ ui.csrf_input(revision) }}
       <p>{{ t("delete_warning") }}</p>
       <button class="button danger" type="submit">{{ t("delete_confirm") }}</button>
     </form>

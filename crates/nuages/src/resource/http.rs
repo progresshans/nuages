@@ -4,8 +4,8 @@ use axum::http::Method;
 use serde_json::{Value, json};
 
 use super::{
-    Action, Policy, Resource, actions::Batch, command::Mutation, listing::Inputs,
-    organization::Read,
+    Action, Policy, Resource, actions::Batch, admin_page::ListPage, command::Mutation,
+    listing::Inputs, organization::Read,
 };
 use crate::{
     Error, Result,
@@ -19,7 +19,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum View {
-    List,
+    List(Option<ListPage>),
     ListEdit,
     Detail,
     AdminDetail,
@@ -95,13 +95,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     if let Some(form) = self.rules.inputs(matches!(view, V::Create)) {
                         endpoint.repeated.include("", form);
                     }
-                    if admin {
-                        for group in self.inlines() {
-                            group.repeated(&mut endpoint.repeated);
-                        }
+                    for group in self.inlines(admin) {
+                        group.repeated(&mut endpoint.repeated);
                     }
                 }
-                if matches!(view, V::List | V::ListEdit) {
+                if matches!(view, V::List(_) | V::ListEdit) {
                     let resource = self.clone();
                     endpoint.list_query = Some(Arc::new(move |values| {
                         resource.check_list_link(values, admin)
@@ -118,7 +116,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 parameters: self.list_parameters(),
             };
             registry.endpoints.extend([
-                route(H::GET, "", "list", Empty, Some(spec), V::List),
+                route(H::GET, "", "list", Empty, Some(spec), V::List(None)),
                 route(
                     H::GET,
                     "{id}/",
@@ -178,7 +176,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(base) = &self.pages {
             let route = attach(base, Format::Html, false);
             registry.endpoints.extend([
-                route(H::GET, "", "list", Empty, None, V::List),
+                route(H::GET, "", "list", Empty, None, V::List(None)),
                 route(H::GET, "{id}/", "detail", Empty, None, V::Detail),
             ]);
             if !self.read_only {
@@ -194,9 +192,19 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if let Some(admin) = &self.admin {
             let route = attach(&admin.base, Format::Html, true);
             registry.endpoints.extend([
-                route(H::GET, "", "list", Empty, None, V::List),
+                route(H::GET, "", "list", Empty, None, V::List(None)),
                 route(H::GET, "{id}/", "detail", Empty, None, V::AdminDetail),
             ]);
+            for (slug, page) in self.admin_pages.iter().filter_map(|page| page.listing()) {
+                registry.endpoints.push(route(
+                    H::GET,
+                    &format!("pages/{slug}/"),
+                    &format!("page_{slug}"),
+                    Empty,
+                    None,
+                    V::List(Some(page)),
+                ));
+            }
             if admin.history {
                 registry.endpoints.push(route(
                     H::GET,
@@ -295,7 +303,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )?;
         } else if matches!(view, View::History) {
             input::only(&ctx.query, &["page"])?;
-        } else if !matches!(view, View::List | View::ListEdit) && !ctx.query.is_empty() {
+        } else if !matches!(view, View::List(_) | View::ListEdit) && !ctx.query.is_empty() {
             #[cfg(feature = "images")]
             if matches!(view, View::Cover(super::covers::Route::Detach)) && !ctx.form {
                 input::only(&ctx.query, &["version"])?;
@@ -315,7 +323,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return self.form(&mut ctx, id, admin, None).await;
         }
         match view {
-            View::List => self.list(&mut ctx, admin).await,
+            View::List(screen) => self.list(&mut ctx, admin, screen).await,
             View::ListEdit => self.edit_list(&mut ctx).await,
             View::History => self.history(&mut ctx, id.ok_or(Error::NotFound)?).await,
             View::AdminDetail => {
@@ -346,9 +354,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     View::Transition(action) => Mutation::Transition(action, &ctx.data),
                     _ => return Err(Error::Method),
                 };
-                let editing = ctx.form && matches!(view, View::Create | View::Update);
-                let outcome = if admin && editing && !self.inlines().is_empty() {
-                    self.submit_inlines(&ctx, id).await
+                let editing = matches!(view, View::Create | View::Update);
+                let outcome = if editing && self.inlines(admin).next().is_some() {
+                    self.submit_inlines(&ctx, id, admin).await
                 } else {
                     self.change(&ctx, id, mutation, admin)
                         .await
@@ -357,17 +365,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 match outcome {
                     Err(issue)
                         if editing
-                            && matches!(
-                                issue.error,
-                                Error::Validation(_)
-                                    | Error::StaleVersion
-                                    | Error::Duplicate
-                                    | Error::Constraint
-                            ) =>
+                            && ctx.form
+                            && ((issue.row.is_some()
+                                && matches!(issue.error, Error::NotFound))
+                                || matches!(
+                                    issue.error,
+                                    Error::Validation(_)
+                                        | Error::StaleVersion
+                                        | Error::Duplicate
+                                        | Error::Constraint
+                                )) =>
                     {
                         self.form(&mut ctx, id, admin, Some(&issue)).await
                     }
-                    Err(issue) => Err(issue.error),
+                    Err(issue) => Err(issue.into_error()),
                     Ok(change) if ctx.form => {
                         let url = if admin {
                             self.link(&ctx, "admin", "list", None)?
@@ -446,6 +457,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn layout(&self, ctx: &Context) -> Result<Value> {
         let mut layout = ctx.base();
         self.present_actions(&mut layout);
+        layout["resource_name"] = self.name.into();
         let urls = &mut layout["urls"];
         if self.pages.is_some() {
             urls["list"] = self.link(ctx, "page", "list", None)?.into();
@@ -508,7 +520,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     })
                 })
                 .collect::<Vec<_>>();
-            if !admin {
+            if admin {
+                let config = self.admin.as_ref().ok_or(Error::Internal)?;
+                fields.extend(config.computed_fields(&record));
+            } else {
                 fields.extend(self.rules.computed_texts().filter_map(|(name, label)| {
                     record
                         .get(name)
@@ -742,8 +757,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx.render(self.detail, layout, 200)
     }
 
-    async fn list(&self, ctx: &mut Context, admin: bool) -> Result<Response> {
+    async fn list(
+        &self,
+        ctx: &mut Context,
+        admin: bool,
+        screen: Option<ListPage>,
+    ) -> Result<Response> {
         let mut snapshot = self.member_snapshot(ctx, admin).await?;
+        if let Some(page) = screen
+            && !(page.permit)(ctx.require_user()?)
+        {
+            return Err(Error::Forbidden);
+        }
         let (query, inputs) = self.filtered(ctx, admin)?;
         let page = ctx.page()?;
         // Additional windows and related reads must observe one snapshot.
@@ -778,11 +803,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             Default::default()
         };
         let columns = self.columns(ctx.actor(), admin);
-        layout["columns"] = columns
+        let mut headers = columns
             .iter()
             .map(|f| json!({"name":self.rules.name(f),"label":self.rules.label(f)}))
-            .collect::<Vec<_>>()
-            .into();
+            .collect::<Vec<_>>();
+        if admin {
+            let config = self.admin.as_ref().ok_or(Error::Internal)?;
+            headers.extend(config.computed_headers(&self.rules, &columns));
+        }
+        layout["columns"] = headers.into();
         let flag = self.present_listing(ctx, admin, &mut layout);
         if admin {
             self.batch_controls(ctx, &rows.items, &mut layout)?;
@@ -809,7 +838,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             } else {
                 out
             };
-            let (legacy, row) = out.split();
+            let (legacy, mut row) = out.split();
+            if admin && !self.pickers().is_empty() {
+                row["links"]["pickers"] =
+                    self.picker_links(row["links"]["edit"].as_str(), &item.access, false);
+            }
             items.push(legacy);
             records.push(row);
         }
@@ -819,14 +852,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if admin && let Some(flag) = flag {
             self.present_summary(&mut layout, ctx, flag, db).await?;
         }
-        if admin {
+        let template = if admin {
             let config = self.admin.as_ref().ok_or(Error::Internal)?;
-            if let Some(label) = config.label {
+            if let Some(label) = screen.map(|page| page.label).or(config.label) {
                 layout["heading"] = label.into();
+            }
+            layout["urls"]["listing"] = ctx.path.clone().into();
+            if !self.pickers().is_empty() {
+                layout["urls"]["pickers"] = self.picker_links(
+                    layout["urls"]["add"].as_str(),
+                    &Self::access(ctx.actor(), None),
+                    true,
+                );
             }
             let mut links = self.admin_links(ctx)?;
             if let Read::Snapshot(tx) = &mut read {
-                for group in self.inlines() {
+                for group in self.inlines(admin) {
                     if let Some(link) = group.list_link(tx, ctx).await? {
                         links.push(link);
                     }
@@ -835,7 +876,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !links.is_empty() {
                 layout["admin_pages"] = links.into();
             }
-        }
+            screen.map_or(config.list, |page| page.template)
+        } else {
+            "list.html"
+        };
         drop(read);
         if admin && let Some(receipt) = ctx.query.get("result").and_then(Value::as_str) {
             let receipt = ctx.state.results(ctx.require_user()?, self.name, receipt)?;
@@ -854,15 +898,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             layout["next_url"] = url(next).into()
         }
-        ctx.render(
-            if admin {
-                self.admin.as_ref().ok_or(Error::Internal)?.list
-            } else {
-                "list.html"
-            },
-            layout,
-            200,
-        )
+        ctx.render(template, layout, 200)
     }
 
     async fn form(
@@ -872,7 +908,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
         issue: Option<&super::inline::Issue>,
     ) -> Result<Response> {
-        let member = if self.pickers().is_empty() {
+        let inline = self.inlines(admin).next().is_some();
+        let member = if self.pickers().is_empty() && !inline {
             self.member_snapshot(ctx, admin).await?
         } else {
             Some(self.actor_snapshot(ctx, admin).await?)
@@ -882,7 +919,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(Error::Forbidden);
         }
         let mut layout = self.layout(ctx)?;
-        let inline = admin && !self.inlines().is_empty();
         let mut read = if inline || id.is_some() || !self.pickers().is_empty() {
             Some(Read::open(ctx, member).await?)
         } else {
@@ -894,7 +930,28 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !visible.row.allows(actor, Action::Edit) {
                 return Err(Error::Forbidden);
             }
-            layout["article"] = self.show(ctx, db, &visible, admin).await?.legacy();
+            self.show(ctx, db, &visible, admin)
+                .await?
+                .detail(&mut layout);
+            if admin {
+                // A visible column can become read-only for one staff role
+                // or row. Never reuse untrusted submitted values here.
+                let cells = layout["fields"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|cell| {
+                        M::FIELDS.iter().any(|field| {
+                            let options = self.rules.options(field);
+                            self.rules.name(field) == cell["name"]
+                                && options.writable(field, false)
+                                && !visible.access.permits_input(field, false)
+                        })
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                layout["read_only_fields"] = cells.into();
+            }
             // A stale form must not silently acquire the newest revision.
             layout["version"] = ctx
                 .data
@@ -929,7 +986,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             let Some(Read::Snapshot(tx)) = &mut read else {
                 return Err(Error::Internal);
             };
-            self.inline_fields(tx, ctx, id, &mut layout, issue).await?;
+            self.inline_fields(tx, ctx, id, &mut layout, issue, admin)
+                .await?;
         }
         drop(read);
         if let Some(error) = issue.filter(|e| e.row.is_none()).map(|e| &e.error) {

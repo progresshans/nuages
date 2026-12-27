@@ -123,6 +123,8 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     approval::check(&reopened, &fixture, &mut buyer, annex, foreign, password).await?;
     spending::check(&reopened, &fixture, &mut buyer, annex, password).await?;
     concurrency::http_race(&reopened).await?;
+    #[cfg(feature = "html")]
+    checkout::browser::submit_and_replay(&reopened).await?;
     reopened.close().await;
     Ok(())
 }

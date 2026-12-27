@@ -96,6 +96,9 @@ impl Policy for Proposal {
     fn can_manage(actor: &Actor) -> bool {
         manager(actor)
     }
+    fn can_view_history(&self, actor: &Actor) -> bool {
+        manager(actor)
+    }
     fn can_create(actor: &Actor) -> bool {
         manager(actor)
     }
@@ -131,6 +134,7 @@ fn app() -> App {
         .membership(Event::OFFICE, Member::ACCOUNT, Member::ACTIVE, role)
         .api("/api/{org}/events/");
     let desk = Admin::at("/desk/{org}/")
+        .history()
         .column(Proposal::TITLE)
         .column(Proposal::EVENT)
         .relation(Proposal::EVENT, choices(), Event::TITLE);
@@ -138,7 +142,23 @@ fn app() -> App {
         .accounts(Accounts::username())
         .mount(events)
         .mount(assignments::resource())
-        .mount(proposals().admin(desk))
+        .admin_site_for::<Office>("/staff/{org}/")
+        .template_in(
+            "desk",
+            "review.html",
+            r#"{% if urls.pickers.session %}{{ urls.pickers.session|local_url }}{% endif %}
+            {% for row in records %}
+            {{ row.record.title }} · {{ row.record.session }}
+            {% if row.links.pickers.session %}{{ row.links.pickers.session|local_url }}{% endif %}
+            {% if row.links.history %}{{ row.links.history|local_url }}{% endif %}
+            {% endfor %}"#,
+        )
+        .mount(proposals().admin(desk).admin_list_page_for(
+            "review",
+            "Review",
+            manager,
+            "desk/review.html",
+        ))
 }
 
 #[test]
@@ -336,6 +356,30 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
             .text()?
             .contains(&format!("value=\"{bravo}\" selected"))
     );
+    let review = format!("{base}pages/review/");
+    let home = format!("/staff/{a}/");
+    for path in [&base, &home] {
+        assert!(
+            c.get(path)
+                .await?
+                .expect_status(200)
+                .text()?
+                .replace("&#x2f;", "/")
+                .contains(&review)
+        );
+    }
+    let history = format!("{base}{id}/history/");
+    let screen = c.get(&review).await?.expect_status(200);
+    let page = screen.text()?.replace("&#x2f;", "/");
+    assert!(page.contains("Panel") && page.contains("Bravo") && !page.contains(&bravo));
+    for path in [
+        format!("{add}?pick=session"),
+        format!("{edit}?pick=session"),
+        history.clone(),
+    ] {
+        assert!(page.contains(&path));
+        c.get(&path).await?.expect_status(200);
+    }
     assert!(c.get(&base).await?.text()?.contains("Bravo"));
     let search = submit(
         &mut c,
@@ -409,6 +453,10 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
     c.patch_json(&item, json!({"version":3,"title":"Locked","session":alpha}))
         .await?
         .expect_status(200);
+    let locked = c.get(&review).await?.expect_status(200);
+    let html = locked.text()?.replace("&#x2f;", "/");
+    assert!(html.contains(&format!("{add}?pick=session")));
+    assert!(!html.contains(&format!("{edit}?pick=session")));
     c.get(&format!("{edit}?pick=session&q=Alpha"))
         .await?
         .expect_status(403);
@@ -430,6 +478,21 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
     .await?;
     tx.commit().await?;
     c.get(&edit).await?.expect_status(403);
+    c.get(&review).await?.expect_status(403);
+    c.get(&history).await?.expect_status(403);
+    for path in [&base, &home] {
+        assert!(
+            !c.get(path)
+                .await?
+                .expect_status(200)
+                .text()?
+                .replace("&#x2f;", "/")
+                .contains(&review)
+        );
+    }
+    c.get(&format!("/desk/{b}/pages/review/"))
+        .await?
+        .expect_status(200);
     assert!(
         c.get(&format!("/desk/{b}/add/"))
             .await?
@@ -452,6 +515,7 @@ async fn choosing_a_target_and_saving_it_recheck_both_policies() -> Result<()> {
     let only = app().api_only().project(dir.path())?.start().await?;
     let mut c = login(&only, &password).await?;
     c.get(&edit).await?.expect_status(404);
+    c.get(&review).await?.expect_status(404);
     assert!(!c.get(&item).await?.text()?.contains(&alpha));
     c.patch_json(&item, json!({"version":6,"session":alpha}))
         .await?
