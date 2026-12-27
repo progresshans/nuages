@@ -12,6 +12,10 @@ pub struct QueryStats {
     /// Statement attempts handed to the driver, including errors and retries.
     /// SQL previews or access checks that stop before dispatch add nothing.
     pub statements: u64,
+    /// Subset of statements that requested result rows, including streams,
+    /// empty results and writes using RETURNING. One fetch can return many
+    /// rows. This counts dispatches, not protocol messages or cursor polls.
+    pub fetches: u64,
     /// Raw rows delivered by successful fetches or yielded by a stream, before
     /// model decoding, policy filtering and pagination lookahead removal.
     /// A COUNT query returns one row even when its result is zero.
@@ -24,7 +28,8 @@ pub struct QueryStats {
 #[derive(Default)]
 struct Counters {
     parent: Option<Arc<Counters>>,
-    statements: AtomicU64,
+    executions: AtomicU64,
+    fetches: AtomicU64,
     rows_returned: AtomicU64,
     rows_affected: AtomicU64,
 }
@@ -67,8 +72,10 @@ pub async fn measure_queries<F: Future>(work: F) -> (F::Output, QueryStats) {
         ..Counters::default()
     });
     let output = CURRENT.scope(counters.clone(), work).await;
+    let fetches = counters.fetches.load(Relaxed);
     let stats = QueryStats {
-        statements: counters.statements.load(Relaxed),
+        statements: counters.executions.load(Relaxed) + fetches,
+        fetches,
         rows_returned: counters.rows_returned.load(Relaxed),
         rows_affected: counters.rows_affected.load(Relaxed),
     };
@@ -80,9 +87,15 @@ pub async fn measure_queries<F: Future>(work: F) -> (F::Output, QueryStats) {
 pub(crate) struct StatementStats(Option<Arc<Counters>>);
 
 impl StatementStats {
-    pub(crate) fn start() -> Self {
+    pub(crate) fn execute() -> Self {
         let stats = Self(current());
-        stats.add(|c| &c.statements, 1);
+        stats.add(|c| &c.executions, 1);
+        stats
+    }
+
+    pub(crate) fn fetch() -> Self {
+        let stats = Self(current());
+        stats.add(|c| &c.fetches, 1);
         stats
     }
 
