@@ -119,21 +119,29 @@ fn scalar_contracts_keep_wire_formats_and_wide_counts() {
 
 #[test]
 fn signed_storage_bound_is_exact_for_string_keys_and_quantities() {
-    let schema = dto::request::<Key<Product>>();
-    assert_eq!(schema, dto::response::<dto::PositiveI64>());
-    let validator = jsonschema::draft202012::new(&schema).unwrap();
+    let schemas = [
+        dto::request::<Key<Product>>(),
+        dto::request::<dto::PositiveI64>(),
+        dto::response::<dto::PositiveI64>(),
+    ];
+    let validators = schemas
+        .iter()
+        .map(|s| jsonschema::draft202012::new(s).unwrap())
+        .collect::<Vec<_>>();
+    let check = |raw: &str| {
+        let expected = raw.parse::<Key<Product>>().is_ok();
+        for validator in &validators {
+            assert_eq!(validator.is_valid(&json!(raw)), expected, "{raw}");
+        }
+    };
     let maximum = i64::MAX.to_string();
-    assert!(validator.is_valid(&json!(&maximum)));
+    check(&maximum);
     // The first unshared digit can be anywhere in a 19-digit number.
     for i in 0..maximum.len() {
         for digit in 0..=9 {
             let mut value = maximum.clone();
             value.replace_range(i..=i, &digit.to_string());
-            assert_eq!(
-                validator.is_valid(&json!(&value)),
-                value.parse::<Key<Product>>().is_ok(),
-                "{value}"
-            );
+            check(&value);
         }
     }
     for raw in [
@@ -144,10 +152,7 @@ fn signed_storage_bound_is_exact_for_string_keys_and_quantities() {
         "9223372036854775808",
         "10000000000000000000",
     ] {
-        assert_eq!(
-            validator.is_valid(&json!(raw)),
-            raw.parse::<Key<Product>>().is_ok()
-        );
+        check(raw);
     }
     let wider = json!("9223372036854775808");
     assert!(

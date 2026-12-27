@@ -66,25 +66,28 @@ macro_rules! scalar {
 // decimal string. The key schema already excludes longer strings. At equal
 // length the first differing digit determines whether the value is too large.
 fn positive_i64() -> Value {
-    static OVERFLOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    static OVERFLOW: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
         let limit = i64::MAX.to_string();
-        let alternatives = limit
-            .bytes()
-            .enumerate()
-            .filter_map(|(i, digit)| {
-                if digit == b'9' {
-                    return None;
-                }
-                let prefix = &limit[..i];
-                let first = char::from(digit + 1);
-                let rest = limit.len() - i - 1;
-                Some(format!("{prefix}[{first}-9][0-9]{{{rest}}}"))
-            })
-            .collect::<Vec<_>>();
-        format!("^(?:{})$", alternatives.join("|"))
+        // For each position accept a larger digit or the same digit
+        // followed by an overflowing suffix. Shorter numbers always fit.
+        let mut prefix = String::new();
+        for digit in limit.bytes().rev() {
+            if !prefix.is_empty() {
+                prefix.insert(0, char::from(digit));
+            }
+            if digit < b'9' {
+                let greater = format!("[{}-9]", char::from(digit + 1));
+                prefix = if prefix.is_empty() {
+                    greater
+                } else {
+                    format!("(?:{greater}|{prefix})")
+                };
+            }
+        }
+        json!({"type":"string","minLength":limit.len(),"pattern":format!("^{prefix}")})
     });
     let mut schema = spec::scalar_type(Kind::Key, false);
-    schema["not"] = json!({"type":"string","pattern":OVERFLOW.as_str()});
+    schema["not"] = OVERFLOW.clone();
     schema
 }
 
