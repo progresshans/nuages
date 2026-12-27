@@ -259,6 +259,7 @@ PR의 Linux 실행기 하나에서 선택한 SQLite 검사만 실행한다. 실�
 | --- | --- | --- |
 | Markdown만 변경 | PR의 변경 줄 공백 검사, 제품 빌드 생략 | 바꾼 링크와 사용 예 |
 | Rust와 도구 | 포맷, 바뀐 영역의 대상만 한 번의 Cargo 호출로 준비 | 변경 이유별 별도 환경 또는 재현 |
+| 폼과 JSON 입력 | 기존 storage 실행 파일에 변경한 영역의 `forms::`·`json_contracts::` 필터만 추가한다. 공통 스칼라·DTO·로컬 참조를 변경할 때는 `nuages/dto`와 `dto::`를 선택한다. | 실제 앱의 입력·응답과 권한·저장 상태, 이미지 첨부처럼 해당 조합이 필요한 경우 |
 | 저장과 조회 | SQLite의 로컬 조회 및 리소스 읽기, 이력 변경 시 마이그레이션 단위 검사 | PostgreSQL·MySQL의 SQL과 복구, 실제 중단이 중요한 경우만 별도 실험 |
 | 소비 앱 | Board·Shop·Books·Agenda·Supply 또는 CLI에서 관련된 대표 경로 | 업무 조합과 실제 HTTP가 변경된 부분 |
 | React | Node 내장 테스트, Rust 변경이 없으면 Cargo 생략 | 해당 계약 또는 화면 동작 |
