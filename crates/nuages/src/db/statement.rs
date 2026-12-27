@@ -224,6 +224,33 @@ impl Statement {
             .0)
     }
 
+    // A materializing read consumes the entire result even if decoding a
+    // model fails. An ordinary decoding error must leave the transaction
+    // usable, and a later driver failure still takes precedence.
+    pub(crate) async fn collect_rows<T: Send>(
+        self,
+        conn: &mut Conn,
+        mut decode: impl FnMut(Row) -> crate::Result<T> + Send,
+    ) -> crate::Result<Vec<T>> {
+        let mut items = Ok(Vec::new());
+        let mut append = |row| {
+            if let Ok(values) = &mut items {
+                match decode(row) {
+                    Ok(item) => values.push(item),
+                    Err(error) => items = Err(error),
+                }
+            }
+        };
+        execute(
+            self.text,
+            self.values,
+            conn.into(),
+            Fetch::Each(&mut append),
+        )
+        .await?;
+        items
+    }
+
     pub(crate) async fn stream<M, F: Future<Output = crate::Result<()>>>(
         self,
         conn: &mut Conn,
@@ -270,8 +297,9 @@ impl Statement {
         .await
     }
 }
-enum Fetch {
+enum Fetch<'a> {
     All,
+    Each(&'a mut (dyn FnMut(Row) + Send)),
     Optional,
     Execute,
 }
@@ -307,7 +335,7 @@ async fn execute(
     text: Cow<'static, str>,
     values: Vec<Param>,
     dest: Target<'_>,
-    mode: Fetch,
+    mode: Fetch<'_>,
 ) -> Result<(Outcome, Vec<Row>)> {
     let mut acquired;
     let conn = match dest {
@@ -343,7 +371,7 @@ async fn execute_on(
     conn: Borrowed<'_>,
     text: Cow<'static, str>,
     values: Vec<Param>,
-    mode: Fetch,
+    mode: Fetch<'_>,
 ) -> Result<(Outcome, Vec<Row>)> {
     macro_rules! send {
         ($c:expr,$text:expr,$row:ident,|$r:ident|$id:expr) => {{
@@ -367,6 +395,14 @@ async fn execute_on(
                     .map(Row::$row)
                     .into_iter()
                     .collect(),
+                Fetch::Each(append) => {
+                    let mut cursor = stmt.fetch($c);
+                    while let Some(row) = cursor.try_next().await? {
+                        stats.returned(1);
+                        append(Row::$row(row));
+                    }
+                    return Ok((Outcome::default(), Vec::new()));
+                }
                 Fetch::All => stmt
                     .fetch_all($c)
                     .await?
