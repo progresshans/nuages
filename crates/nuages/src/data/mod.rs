@@ -37,8 +37,8 @@ pub use measurement::{QueryStats, assert_queries, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
     Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
-    ColumnChange, ConstraintPlan, ForeignConstraint, MigrationChange, MigrationPreview, Migrations,
-    ModelConstraints, Upgrade,
+    ColumnChange, ConditionalUnique, ConstraintPlan, ForeignConstraint, MigrationChange,
+    MigrationPreview, Migrations, ModelConstraints, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
@@ -387,6 +387,12 @@ pub trait Model: Entity + Sized {
     /// Ordered groups of logical field names, independent of SQL identifiers.
     const UNIQUE: &'static [&'static [&'static str]] = &[];
     const INDEXES: &'static [&'static [&'static str]] = &[];
+
+    /// Logical key fields and a typed partial-index predicate.
+    #[doc(hidden)]
+    fn conditional_unique() -> Vec<(&'static [&'static str], CheckExpr)> {
+        Vec::new()
+    }
 
     /// Model-level database constraints, declared with `#[model(check(...))]`.
     /// The derive checks storage types, then each migration stores a typed tree.

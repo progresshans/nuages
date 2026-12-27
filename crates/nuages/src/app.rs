@@ -28,6 +28,10 @@ mod checks;
 pub use checks::Check;
 mod grants;
 pub use grants::GrantRename;
+#[cfg(feature = "sqlite")]
+mod testing;
+#[cfg(feature = "sqlite")]
+pub use testing::TestApp;
 const LOCAL_ORIGIN: &str = "http://127.0.0.1:8000";
 
 /// Only the source basename and line belong in developer diagnostics.

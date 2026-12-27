@@ -17,10 +17,9 @@ use std::collections::BTreeMap;
 pub struct ConstraintPlan {
     pub engine: &'static str,
     pub verified: bool,
-    /// The server can express a unique partial index with WHERE. This does
-    /// not mean that Nuages accepts a conditional model declaration.
+    /// Whether this engine can express the declared partial unique indexes.
     pub engine_supports_partial_index: bool,
-    /// Conditional keys cannot be requested through a model in this release.
+    /// Model support for the restricted unique_if predicate syntax.
     pub model_supports_partial_index: bool,
     pub models: BTreeMap<String, ModelConstraints>,
 }
@@ -36,9 +35,21 @@ pub struct ModelConstraints {
     pub max_lengths: BTreeMap<String, usize>,
     pub minimums: BTreeMap<String, i64>,
     pub unique: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditional_unique: Vec<ConditionalUnique>,
     pub indexes: Vec<Vec<String>>,
     pub references: Vec<ForeignConstraint>,
     pub checks: Vec<String>,
+}
+
+/// A physical unique index and its coverage. A full UNIQUE constraint
+/// never satisfies a declaration that permits repeated inactive rows.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ConditionalUnique {
+    pub index: String,
+    pub columns: Vec<String>,
+    pub predicate: String,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize)]
@@ -103,6 +114,15 @@ impl Migrations {
                         .filter_map(|f| Some((f.name.clone(), f.min?)))
                         .collect(),
                     unique,
+                    conditional_unique: table
+                        .conditional_unique
+                        .iter()
+                        .map(|key| ConditionalUnique {
+                            index: key.name(table),
+                            columns: key.columns.clone(),
+                            predicate: key.predicate.sql(),
+                        })
+                        .collect(),
                     indexes: table.indexes.clone(),
                     references,
                     checks: table.checks.iter().map(|c| c.name(table)).collect(),
@@ -113,7 +133,7 @@ impl Migrations {
             engine: dialect.name(),
             verified: false,
             engine_supports_partial_index: dialect != Dialect::MySql,
-            model_supports_partial_index: false,
+            model_supports_partial_index: true,
             models,
         })
     }
@@ -151,6 +171,19 @@ impl ConstraintPlan {
                 missing.push(format!("{}: missing table", expected.table));
                 continue;
             };
+            // Identity and key columns are necessary but insufficient.
+            // The complete journal check below verifies the predicate via
+            // sqlite_schema or PostgreSQL's pg_get_indexdef fingerprint.
+            for key in &expected.conditional_unique {
+                if !table.indexes.iter().any(|i| {
+                    i.name == key.index && i.unique && !i.plain && i.columns == key.columns
+                }) {
+                    missing.push(format!(
+                        "{}: missing conditional unique index {} WHERE {}",
+                        expected.table, key.index, key.predicate
+                    ));
+                }
+            }
             for (unique, keys) in [(false, &expected.indexes), (true, &expected.unique)] {
                 for columns in keys {
                     if !table

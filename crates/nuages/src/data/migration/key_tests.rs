@@ -1,6 +1,7 @@
 //! A live event catalog with bookings. The same history is exercised on the
 //! local SQLite app and in the existing isolated server test.
 mod column;
+pub(super) mod conditional;
 pub(super) mod uuid;
 
 use super::Migrations;
@@ -280,7 +281,8 @@ pub(super) async fn exercise(pool: &Pool, base: &Migrations) -> Result<Migration
         plan.engine_supports_partial_index,
         pool.dialect() != Dialect::MySql
     );
-    assert!(!plan.model_supports_partial_index);
+    assert!(plan.model_supports_partial_index);
+    assert!(plan.models["agenda.Event"].conditional_unique.is_empty());
     let event = &plan.models["agenda.Event"];
     assert!(!event.unique.is_empty() && !event.indexes.is_empty());
     plan.verify(pool, &new).await?;

@@ -101,6 +101,8 @@ pub(super) struct Table {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional_unique: Vec<super::keys::ConditionalKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckExpr>,
 }
 
@@ -238,6 +240,15 @@ impl Table {
             }
         }
         let indexes = groups(M::INDEXES)?;
+        let mut conditional_unique = Vec::new();
+        for (keys, predicate) in M::conditional_unique() {
+            let columns = keys
+                .iter()
+                .map(|field| physical(field))
+                .collect::<Result<_>>()?;
+            conditional_unique.push(super::keys::ConditionalKey { columns, predicate });
+        }
+        conditional_unique.sort();
         let mut checks = M::checks();
         checks.sort();
         let mut names = BTreeSet::new();
@@ -301,11 +312,13 @@ impl Table {
             scope,
             unique,
             indexes,
+            conditional_unique,
             checks,
         })
     }
 
     fn validate_keys(&self) -> Result<()> {
+        self.validate_conditional()?;
         let id = self.column("id")?;
         if !id.kind.is_key()
             || id.nullable
@@ -410,16 +423,19 @@ impl Table {
     }
 
     pub fn index_sql(&self) -> impl Iterator<Item = (String, String)> + '_ {
-        self.indexes.iter().map(|key| {
-            let name = self.index_name(key);
-            let sql = format!(
-                "CREATE INDEX {} ON {} ({})",
-                ident(&name),
-                ident(&self.name),
-                column_list(key)
-            );
-            (name, sql)
-        })
+        self.indexes
+            .iter()
+            .map(|key| {
+                let name = self.index_name(key);
+                let sql = format!(
+                    "CREATE INDEX {} ON {} ({})",
+                    ident(&name),
+                    ident(&self.name),
+                    column_list(key)
+                );
+                (name, sql)
+            })
+            .chain(self.conditional_unique.iter().map(|key| key.create(self)))
     }
 
     pub(super) fn key_name(&self, kind: &str, columns: &[String]) -> String {

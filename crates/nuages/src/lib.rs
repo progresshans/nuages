@@ -61,6 +61,8 @@ pub use service::{Command, Retry, Retry as TransactionRetry};
 pub use tasks::Retry as TaskRetry;
 mod web;
 
+#[cfg(feature = "sqlite")]
+pub use app::TestApp;
 pub use app::{App, Application, Check, GrantRename, Project};
 pub use client::{Client, TestResponse, TestUser};
 pub use resource::ChildWrites;

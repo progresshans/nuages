@@ -106,6 +106,19 @@ pub(super) enum MailboxConfig {
     Mailer(Mailer),
 }
 
+#[cfg(feature = "sqlite")]
+impl super::Accounts {
+    pub(crate) fn check_test_delivery(&self) -> Result<()> {
+        match &self.mailbox {
+            None | Some(MailboxConfig::Memory) => Ok(()),
+            Some(MailboxConfig::Mailer(mailer)) if mailer.is_local() => Ok(()),
+            _ => Err(Error::Schema(
+                "App::test requires in-memory account mail. Use Accounts::local_mailbox()".into(),
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MailState {
     Active,

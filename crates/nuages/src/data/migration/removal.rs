@@ -88,6 +88,7 @@ pub(super) fn replay(before: &Schema, after: &Schema, changes: &[Change]) -> Res
                 .iter()
                 .chain(&table.unique)
                 .any(|key| key.contains(column))
+                || table.conditional_uses(column)
                 || table.checks.iter().any(|check| check.uses(column))
             {
                 return Err(Error::Schema(format!(

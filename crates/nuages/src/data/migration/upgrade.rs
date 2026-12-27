@@ -835,6 +835,12 @@ fn compile<'a>(
                 Edit::Rename { from, .. } => from,
                 _ => edit.destination(),
             };
+            if old.conditional_uses(modified) {
+                return Err(invalid(
+                    model,
+                    "remove conditional unique indexes on the affected field before changing it",
+                ));
+            }
             if old.checks.iter().any(|check| check.uses(modified)) {
                 return Err(invalid(
                     model,

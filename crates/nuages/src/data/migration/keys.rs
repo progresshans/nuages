@@ -1,7 +1,9 @@
 //! Check existing rows before installing constraints. Reversible changes
 //! use the same diff with swapped snapshots.
 use super::{Change, CheckExpr, Migration, Table, schema::ident, upgrade::Edit};
+mod conditional;
 use crate::{Error, Result, data::Kind, db::Dialect};
+pub(super) use conditional::ConditionalKey;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -9,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Key {
     pub unique: bool,
     pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<CheckExpr>,
 }
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -17,6 +21,7 @@ impl Key {
     // generated name even when its column also carries the legacy flag.
     pub(super) fn inline_column(&self, before: &Table, after: &Table) -> Result<Option<&str>> {
         if self.unique
+            && self.predicate.is_none()
             && let [name] = self.columns.as_slice()
             && before.column(name)?.unique != after.column(name)?.unique
         {
@@ -54,8 +59,18 @@ impl Table {
                     keys.push(Key {
                         unique,
                         columns: columns.clone(),
+                        predicate: None,
                     });
                 }
+            }
+        }
+        for index in &self.conditional_unique {
+            if !other.conditional_unique.contains(index) {
+                keys.push(Key {
+                    unique: true,
+                    columns: index.columns.clone(),
+                    predicate: Some(index.predicate.clone()),
+                });
             }
         }
         keys
@@ -73,6 +88,7 @@ impl Table {
         if self.columns.starts_with(&before.columns)
             && self.indexes == before.indexes
             && self.unique == before.unique
+            && self.conditional_unique == before.conditional_unique
         {
             return Ok(None);
         }
@@ -113,6 +129,7 @@ impl Table {
             keys.push(Key {
                 unique: true,
                 columns,
+                predicate: None,
             });
         }
         if add.is_empty() && remove.is_empty() {
@@ -165,6 +182,12 @@ impl ConstraintProbe {
                 group.push(name);
             }
         }
+        let mut label = format!("{}({})", table.name, key.columns.join(", "));
+        if let Some(predicate) = &key.predicate {
+            let sql = predicate.sql();
+            label.push_str(&format!(" WHERE {sql}"));
+            present.push(sql);
+        }
         Ok(Self {
             sql: format!(
                 "SELECT MIN(id), MAX(id) FROM {} WHERE {} GROUP BY {} HAVING COUNT(*) > 1 ORDER BY MIN(id) LIMIT 1",
@@ -172,7 +195,7 @@ impl ConstraintProbe {
                 present.join(" AND "),
                 group.join(", ")
             ),
-            label: format!("{}({})", table.name, key.columns.join(", ")),
+            label,
             primary: table.column("id")?.kind,
             violation: Violation::Duplicate,
         })
