@@ -7,6 +7,7 @@ use crate::{
 };
 use hmac::{Hmac, KeyInit, Mac};
 use nuages::{
+    dto,
     prelude::*,
     tasks::{Outcome, Task, TaskContext, TaskInput, TaskKey},
 };
