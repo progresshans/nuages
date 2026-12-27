@@ -226,6 +226,17 @@ def expand(store, bridge, current, before):
     assert rollout["from_checksum"] == digest(files / f"{PREFIX:06}.json") == before["history"][-1][1]
     tip = rollout["through_checksum"]
     assert tip == digest(files / f"{THROUGH:06}.json")
+    # A preview describes potential effects. The observed lock below is
+    # independent, especially on MySQL where we hold the migration mutex.
+    review = json.loads(command(store, current, "migrations", "rollout", "--from", str(PREFIX),
+                                "--impact"))
+    assert review.pop("engine") == {"sqlite": "sqlite", "pg": "postgres", "mysql": "mysql"}[store.engine]
+    impact = review["steps"][0].pop("impact")
+    assert review == rollout
+    assert "orchard_ticket" in impact["tables"] and impact["engine_steps"] > 0
+    expected_risks = {"sqlite": {"sqlite_writer"}, "pg": {"postgres_table_lock"},
+                      "mysql": {"mysql_metadata_lock", "mysql_ddl_commit"}}
+    assert expected_risks[store.engine].issubset(impact["risks"])
     command(store, current, "migrations", "plan")
     check(store, current, expected=False)
     with store.block_migration() as obstacle:
@@ -250,7 +261,7 @@ def expand(store, bridge, current, before):
     command(store, bridge, "migrations", "check", failure=r"schema|migration|column|field")
     command(store, bridge, "run", "--expanded-from", str(PREFIX), "--through", "0" * 64,
             failure=r"checksum|expansion")
-    return tip, plan, obstacle
+    return tip, plan, obstacle, impact
 
 
 def mixed(store, bridge, current, tip, before):
@@ -496,7 +507,7 @@ def run(args, scratch):
         backup = live.backup()
         before = bridge_install(live, old, bridge, checkpoint)
         print("2/5 Established a separate recovery point with one pending notification.", flush=True)
-        tip, plan, obstacle = expand(live, bridge, current, before)
+        tip, plan, obstacle, impact = expand(live, bridge, current, before)
         print("3/5 Blocked apply preserved history. Retry applied one nullable addition.", flush=True)
         held = mixed(live, bridge, current, tip, before)
         upgraded = resume(live, current, held)
@@ -515,6 +526,7 @@ def run(args, scratch):
         "engine": engine, "version": db_version,
         "binary_sha256": args.hashes,
         "operations": contracts,
+        "planned_impact": {key: impact[key] for key in ("tables", "risks", "engine_steps")},
         "migrations": {"before": PREFIX, "after": THROUGH, "through_checksum": tip,
                        "blocked_by": obstacle, "unchanged_on_failure": True,
                        "retry_applied": 1, "reapply": 0, "wrong_checksum_refused": True,
