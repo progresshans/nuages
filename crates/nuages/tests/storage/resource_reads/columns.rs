@@ -53,3 +53,20 @@ fn existing_application_methods_and_fields_can_share_the_name() {
     let g = <Grid as Model>::cols();
     assert_eq!(g.cols.field(), Grid::COLS.field());
 }
+
+#[test]
+fn metadata_construction_defaults_to_storage_only_while_derived_fields_keep_their_rules() {
+    use cloud::data::{Field, Kind, OnDelete};
+    const MANUAL: Field = Field::new("title", "book_title", Kind::Text);
+    assert_eq!(
+        (MANUAL.name, MANUAL.column, MANUAL.label),
+        ("title", "book_title", "title")
+    );
+    assert!(!MANUAL.readable && !MANUAL.create && !MANUAL.update);
+    let title = catalog::Folder::TITLE.field();
+    assert!(title.readable && title.create && title.update);
+    let parent = catalog::Folder::PARENT.field();
+    assert!(parent.nullable && !parent.readable);
+    assert_eq!(parent.on_delete, Some(OnDelete::Restrict));
+    assert_eq!(parent.target, Some("catalog_folder"));
+}

@@ -715,15 +715,25 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         let on_delete =
             on_delete.map_or(quote!(None), |action| quote!(Some(#rt::OnDelete::#action)));
         descriptors.push(quote! {
-            #rt::Field {
-                name:#key, column:#column, kind:#store::KIND, nullable:#store::NULLABLE,
-                unique:#unique, default:#boolean, literal_default:#literal,
-                max_len:#max_len, min:#min, target:#store::TARGET,
-                target_columns:#store::TARGET_COLUMNS, on_delete:#on_delete, from_actor:#from_actor,
-                label:#label, multiline:#multiline, readable:#exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document)),
-                create:#exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision),
-                update:#exposed && #update && !matches!(#store::KIND,#rt::Kind::Revision),
-                related:&[#(#related),*],
+            {
+                let mut __nuages_field = #rt::Field::new(#key, #column, #store::KIND);
+                __nuages_field.nullable = #store::NULLABLE;
+                __nuages_field.unique = #unique;
+                __nuages_field.default = #boolean;
+                __nuages_field.literal_default = #literal;
+                __nuages_field.max_len = #max_len;
+                __nuages_field.min = #min;
+                __nuages_field.target = #store::TARGET;
+                __nuages_field.target_columns = #store::TARGET_COLUMNS;
+                __nuages_field.on_delete = #on_delete;
+                __nuages_field.from_actor = #from_actor;
+                __nuages_field.label = #label;
+                __nuages_field.multiline = #multiline;
+                __nuages_field.readable = #exposed && !#write_only && !(#read_all && matches!(#store::KIND,#rt::Kind::Document));
+                __nuages_field.create = #exposed && #create && !matches!(#store::KIND,#rt::Kind::Revision);
+                __nuages_field.update = #exposed && #update && !matches!(#store::KIND,#rt::Kind::Revision);
+                __nuages_field.related = &[#(#related),*];
+                __nuages_field
             }
         });
         if !private && !write_only && (schema.is_none() || exposed) {
