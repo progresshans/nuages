@@ -13,7 +13,14 @@ use crate::{
 pub(super) enum Mutation<'a> {
     Create(&'a Fields),
     Edit(&'a Fields),
-    InlineEdit(&'a Fields, &'static crate::data::Field, ObjectId),
+    ParentEdit(&'a Fields),
+    Child {
+        values: &'a Fields,
+        via: &'static crate::data::Field,
+        parent: ObjectId,
+        writes: super::ChildWrites,
+        delete: bool,
+    },
     ListEdit(&'a Fields, &'a [&'static crate::data::Field]),
     Delete,
     Transition(Action, &'a Fields),
@@ -29,7 +36,10 @@ impl Mutation<'_> {
     fn is_edit(&self) -> bool {
         matches!(
             self,
-            Self::Edit(_) | Self::InlineEdit(..) | Self::ListEdit(..)
+            Self::Edit(_)
+                | Self::ParentEdit(_)
+                | Self::Child { delete: false, .. }
+                | Self::ListEdit(..)
         )
     }
 }
@@ -43,6 +53,60 @@ pub(super) struct Changed {
     pub revision: Option<crate::data::Revision>,
 }
 
+impl Changed {
+    fn unchanged<M: crate::data::Model>(row: &M) -> Self {
+        Self {
+            id: row.id().object_id(),
+            data: Value::Null,
+            #[cfg(feature = "images")]
+            media_changed: false,
+            #[cfg(any(feature = "images", feature = "files"))]
+            revision: row.revision(),
+        }
+    }
+}
+
+/// Physical cleanup must wait for the transaction containing *all* the
+/// mutations. Retirement itself is part of the authorized row change.
+#[derive(Default)]
+pub(super) struct Retired {
+    #[cfg(feature = "images")]
+    media: bool,
+    #[cfg(feature = "files")]
+    files: Vec<(&'static str, ObjectId)>,
+}
+
+impl Retired {
+    pub(super) fn record(&mut self, _table: &'static str, _change: &Changed, _files: bool) {
+        #[cfg(feature = "images")]
+        {
+            self.media |= _change.media_changed;
+        }
+        #[cfg(feature = "files")]
+        if _files {
+            self.files.push((_table, _change.id));
+        }
+    }
+
+    pub(super) async fn cleanup(self, _ctx: &Context) {
+        #[cfg(feature = "images")]
+        if self.media
+            && let Some(media) = _ctx.state.media.values().next()
+            && let Err(e) = media.cleanup().await
+        {
+            tracing::warn!(code = e.code(), "retired media cleanup deferred");
+        }
+        #[cfg(feature = "files")]
+        if let Some(files) = &_ctx.state.files {
+            for (table, id) in self.files {
+                if let Err(error) = files.cleanup(Some((table, &id.to_string()))).await {
+                    tracing::warn!(code = error.code(), "retired attachment cleanup deferred");
+                }
+            }
+        }
+    }
+}
+
 impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// Reserve the SQLite writer first, then authorize against the newest
     /// account, scope, object and field policy on the very same connection.
@@ -54,27 +118,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         admin: bool,
     ) -> Result<Changed> {
         ctx.require_user()?;
+        #[cfg(not(feature = "files"))]
+        let cleanup_files = false;
         #[cfg(feature = "files")]
         let cleanup_files = matches!(mutation, Mutation::Files(_) | Mutation::Delete);
         let tx = ctx.state.transaction().await?;
         let (tx, result) = self.stage(tx, ctx, id, mutation, admin).await?;
         tx.commit().await?;
-        #[cfg(feature = "images")]
-        if result.media_changed
-            && let Some(media) = ctx.state.media.values().next()
-            && let Err(e) = media.cleanup().await
-        {
-            tracing::warn!(code = e.code(), "retired media cleanup deferred");
-        }
-        #[cfg(feature = "files")]
-        if cleanup_files
-            && let Some(files) = &ctx.state.files
-            && let Err(error) = files
-                .cleanup(Some((M::TABLE, &result.id.to_string())))
-                .await
-        {
-            tracing::warn!(code = error.code(), "retired attachment cleanup deferred");
-        }
+        let mut retired = Retired::default();
+        retired.record(M::TABLE, &result, cleanup_files);
+        retired.cleanup(ctx).await;
         Ok(result)
     }
 
@@ -125,11 +178,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             }
             _ => {
                 let id = id.ok_or(Error::Invalid("id"))?;
-                let query = if let Mutation::InlineEdit(_, via, parent) = mutation {
-                    if !admin
-                        || !self
-                            .parent_allowed(tx.connection_mut(), &actor, via, parent, true)
-                            .await?
+                let child = match mutation {
+                    Mutation::Child { via, parent, .. } => Some((via, parent)),
+                    _ => None,
+                };
+                let query = if let Some((via, parent)) = child {
+                    if !self
+                        .parent_allowed(tx.connection_mut(), &actor, via, parent, true)
+                        .await?
                     {
                         return Err(Error::NotFound);
                     }
@@ -138,17 +194,27 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     query
                 };
                 let current = query.get_for_update(tx.connection_mut(), id).await?;
-                if let Mutation::InlineEdit(_, via, _) = mutation {
+                if child.is_some() || matches!(mutation, Mutation::ParentEdit(_)) {
                     let access = Self::access(Some(&actor), Some(&current));
-                    if !access.permits(via)
+                    if child.is_some_and(|(via, _)| !access.permits(via))
                         || !access.permits(M::field("id")?)
                         || Self::revision().is_none_or(|f| !access.permits(f))
                     {
                         return Err(Error::Forbidden);
                     }
                 }
+                // A browser submits id/version even when a delete-only
+                // row's checkbox is unchecked. Verify the same locked row
+                // and delete permission before retaining it. A normal edit
+                // may also contain only hidden inputs (unchecked booleans).
+                let keep = matches!(mutation,
+                    Mutation::Child { values, writes, delete: false, .. }
+                        if ctx.form && writes.delete && values.keys().all(|k| k == "version")
+                            && (!writes.update || !current.allows(&actor, Action::Edit))
+                );
                 let action = match mutation {
-                    Mutation::Delete => Action::Delete,
+                    Mutation::Delete | Mutation::Child { delete: true, .. } => Action::Delete,
+                    _ if keep => Action::Delete,
                     Mutation::Transition(action, _) => action,
                     _ => Action::Edit,
                 };
@@ -167,7 +233,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         }
                     }
                     Mutation::Transition(_, item)
-                    | Mutation::InlineEdit(item, _, _)
+                    | Mutation::Child { values: item, .. }
+                    | Mutation::ParentEdit(item)
                     | Mutation::Edit(item)
                     | Mutation::ListEdit(item, _) => item,
                     Mutation::Delete if !ctx.form => {
@@ -199,14 +266,44 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     if ctx.form { "version" } else { field.name }
                 });
-                if !mutation.is_edit() {
+                if let Mutation::Child {
+                    via,
+                    writes,
+                    delete: true,
+                    ..
+                } = mutation
+                    && ctx.form
+                {
+                    // Browsers submit ordinary controls alongside a checked
+                    // delete box. Ignore values, never hidden or unknown keys.
+                    let controls = if writes.update && current.allows(&actor, Action::Edit) {
+                        self.form_fields(&actor, Some(&current))
+                    } else {
+                        vec![]
+                    };
+                    if incoming.keys().any(|key| {
+                        key != "version"
+                            && (key == self.input_name(via)
+                                || !controls
+                                    .iter()
+                                    .any(|f| f["name"] == *key || f["blank_name"] == *key))
+                    }) {
+                        return Err(Error::Forbidden);
+                    }
+                } else if !mutation.is_edit() {
                     input::only(incoming, revision.as_slice())?;
                 }
                 let version = expected(incoming, is_text, revision)?;
                 if version != current.revision() {
                     return Err(Error::StaleVersion);
                 }
-                if matches!(mutation, Mutation::Delete) {
+                if keep {
+                    return Ok((tx, Changed::unchanged(&current)));
+                }
+                if matches!(
+                    mutation,
+                    Mutation::Delete | Mutation::Child { delete: true, .. }
+                ) {
                     #[cfg(feature = "images")]
                     // A row can be deleted through another writable resource
                     // that has no upload endpoints. All local stores share the
@@ -250,24 +347,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                             .await?;
                         // Only a parent submission may carry a child with
                         // no assignments after blank secrets were retained.
-                        if matches!(mutation, Mutation::InlineEdit(..))
+                        if matches!(mutation, Mutation::Child { delete: false, .. })
+                            && (ctx.form || !inputs.changes.is_empty())
                             && (inputs.changes.is_empty()
                                 || (self.rules.inputs(false).is_none()
                                     && inputs.changes.iter().all(|a| a.unchanged(&current))))
                         {
-                            return Ok((
-                                tx,
-                                Changed {
-                                    id: id.object_id(),
-                                    data: Value::Null,
-                                    #[cfg(feature = "images")]
-                                    media_changed: false,
-                                    #[cfg(any(feature = "images", feature = "files"))]
-                                    revision: current.revision(),
-                                },
-                            ));
+                            return Ok((tx, Changed::unchanged(&current)));
                         }
-                        if inputs.changes.is_empty() {
+                        // A children-only PATCH still advances the parent
+                        // revision, runs its writer and records its audit.
+                        if inputs.changes.is_empty() && !matches!(mutation, Mutation::ParentEdit(_))
+                        {
                             return Err(Error::field("", "empty_change"));
                         }
                         let fields = inputs.changes.iter().map(|v| v.field()).collect::<Vec<_>>();

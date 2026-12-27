@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% set section = "admin" %}
-{% block title %}{{ heading or t("admin") }}{% endblock %}
+{% set title = label_or("admin." ~ resource_name, heading or t("admin")) %}
+{% block title %}{{ title }}{% endblock %}
 {% block main %}
 <div class="page-head">
-  <h1>{{ heading or t("admin") }}</h1>
+  <h1>{{ title }}</h1>
   {% if urls.list_edit %}<a class="button secondary" href="{{ urls.list_edit|local_url }}">{{ t("list_edit") }}</a>{% endif %}
   {% if urls.add %}<a class="button" href="{{ urls.add|local_url }}">{{ ui.icon("pen") }}{{ t("add") }}</a>{% endif %}
 </div>
@@ -23,12 +24,12 @@
   </h2>
   <ul>
     {% for result in results %}
-    {% set current = items|selectattr("id", "equalto", result.id)|first %}
+    {% set current = records|selectattr("key", "equalto", result.id)|first %}
     <li data-id="{{ result.id }}" data-code="{{ result.code }}">
       <strong>#{{ result.id }}</strong>
       <span>{{ result.message or t(result.code) }}</span>
-      {% if result.code == 'stale_version' and current and current.edit_url %}
-      <a href="{{ current.edit_url|local_url }}">{{ t("reload") }}<span class="sr-only"> #{{ result.id }}</span></a>
+      {% if result.code == 'stale_version' and current and current.links.edit %}
+      <a href="{{ current.links.edit|local_url }}">{{ t("reload") }}<span class="sr-only"> #{{ result.id }}</span></a>
       {% endif %}
     </li>
     {% endfor %}
@@ -45,12 +46,12 @@
   {{ ui.search(urls.admin) }}
 </div>
 {% endif %}
-{% if items %}
-{% set bulk = urls.bulk and items|selectattr("selectable") %}
+{% if records %}
+{% set bulk = urls.bulk and records|selectattr("selectable") %}
 {% set standard = not generic and columns and columns|map(attribute="name")|list == ['title', 'author', 'published'] %}
-{% set actions = items|selectattr("edit_url") or items|selectattr("action_url") or not columns %}
+{% set actions = records|selectattr("links.edit") or records|selectattr("actions") or not columns %}
 <table class="records {{ 'standard' if standard else 'custom' }}">
-  <caption class="sr-only">{{ heading or t("admin") }}</caption>
+  <caption class="sr-only">{{ title }}</caption>
   <thead>
     <tr>
       {% if bulk %}<th scope="col" class="selection"><span class="sr-only">{{ t("select") }}</span></th>{% endif %}
@@ -73,35 +74,35 @@
     </tr>
   </thead>
   <tbody>
-    {% for item in items %}
+    {% for row in records %}
     <tr>
       {% if bulk %}
       <td class="selection">
-        {% if item.selectable %}
+        {% if row.selectable %}
         <label>
-          <input type="checkbox" form="bulk" name="selected" value="{{ item.id }}:{{ item.version }}">
-          <span class="sr-only">{{ t("select") }} #{{ item.id }}</span>
+          <input type="checkbox" form="bulk" name="selected" value="{{ row.key }}:{{ row.revision }}">
+          <span class="sr-only">{{ t("select") }} #{{ row.key }}</span>
         </label>
         {% endif %}
       </td>
       {% endif %}
       {% for column in columns %}
-      {% set field = item.display_fields|selectattr("name", "equalto", column.name)|first %}
+      {% set field = row.fields|selectattr("name", "equalto", column.name)|first %}
       {% if loop.first %}<th scope="row" class="record">
       {% else %}<td class="cell{% if standard %} {{ 'owner' if column.name == 'author' else 'state' }}{% endif %}">
       {% endif %}
         {% if not standard %}<span class="column-label" aria-hidden="true">{{ field_label(column.name, column.label) }}</span>{% endif %}
-        {% if loop.first and (item.detail_url or item.edit_url) %}
-        <a href="{{ (item.detail_url or item.edit_url)|local_url }}">{{ ui.field_value(field) }}</a>
+        {% if loop.first and (row.links.detail or row.links.edit) %}
+        <a href="{{ (row.links.detail or row.links.edit)|local_url }}">{{ ui.field_value(field) }}</a>
         {% else %}{{ ui.field_value(field) }}{% endif %}
       {% if loop.first %}</th>{% else %}</td>{% endif %}
       {% endfor %}
       {% if actions %}
       <td class="end">
         <div class="actions">
-          {% if not columns and item.detail_url %}<a href="{{ item.detail_url|local_url }}">{{ t("view") }} #{{ item.id }}</a>{% endif %}
-          {% if item.edit_url %}<a href="{{ item.edit_url|local_url }}">{{ t("edit") }}<span class="sr-only"> #{{ item.id }}</span></a>{% endif %}
-          {{ ui.action(item) }}
+          {% if not columns and row.links.detail %}<a href="{{ row.links.detail|local_url }}">{{ t("view") }} #{{ row.key }}</a>{% endif %}
+          {% if row.links.edit %}<a href="{{ row.links.edit|local_url }}">{{ t("edit") }}<span class="sr-only"> #{{ row.key }}</span></a>{% endif %}
+          {{ ui.record_actions(row.key, row.revision, row.actions) }}
         </div>
       </td>
       {% endif %}

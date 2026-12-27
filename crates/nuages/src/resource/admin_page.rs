@@ -4,20 +4,50 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use serde_json::{Value, json};
 
-use super::{ListView, Policy, Resource};
+use super::{FieldAccess, ListView, Policy, Resource};
 use crate::{
-    Context, Error, Response, Result, Route, app::Registry, route::PathKind, web::Handler,
+    Context, Error, Response, Result, Route, app::Registry, auth::Actor, route::PathKind,
+    web::Handler,
 };
+
+enum Screen<M, Site> {
+    Custom(Handler<ListView<M, Site>>),
+    Listing(&'static str),
+}
 
 pub(super) struct Page<M, Site> {
     slug: &'static str,
     label: &'static str,
-    handler: Handler<ListView<M, Site>>,
+    permit: fn(&Actor) -> bool,
+    screen: Screen<M, Site>,
+}
+
+/// Only the presentation and the additional access check vary between list
+/// pages. The registered resource still owns the query and every row action.
+#[derive(Clone, Copy)]
+pub(super) struct ListPage {
+    pub(super) label: &'static str,
+    pub(super) template: &'static str,
+    pub(super) permit: fn(&Actor) -> bool,
 }
 
 impl<M, Site> Page<M, Site> {
     fn name(&self, prefix: &str) -> String {
         format!("admin_{prefix}_page_{}", self.slug)
+    }
+
+    pub(super) fn listing(&self) -> Option<(&'static str, ListPage)> {
+        let Screen::Listing(template) = &self.screen else {
+            return None;
+        };
+        Some((
+            self.slug,
+            ListPage {
+                label: self.label,
+                template,
+                permit: self.permit,
+            },
+        ))
     }
 }
 
@@ -26,7 +56,24 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// The handler sees the current membership and the selected admin columns
     /// through the same read snapshot. Only the usual page and language query
     /// parameters are accepted. API-only applications omit these pages.
-    pub fn admin_page<F, Fut>(mut self, slug: &'static str, label: &'static str, handler: F) -> Self
+    pub fn admin_page<F, Fut>(self, slug: &'static str, label: &'static str, handler: F) -> Self
+    where
+        F: Fn(ListView<M, Site>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        self.admin_page_for(slug, label, |_| true, handler)
+    }
+
+    /// Restrict a custom page (including a download) on the directory,
+    /// the resource menu and direct visits. The predicate can only narrow
+    /// access after the normal staff, organization and model checks.
+    pub fn admin_page_for<F, Fut>(
+        mut self,
+        slug: &'static str,
+        label: &'static str,
+        permit: fn(&Actor) -> bool,
+        handler: F,
+    ) -> Self
     where
         F: Fn(ListView<M, Site>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response>> + Send + 'static,
@@ -34,7 +81,38 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.admin_pages.push(Page {
             slug,
             label,
-            handler: Arc::new(move |view| Box::pin(handler(view))),
+            permit,
+            screen: Screen::Custom(Arc::new(move |view| Box::pin(handler(view)))),
+        });
+        self
+    }
+
+    /// Add a named GET screen using the normal admin list's columns,
+    /// controls, search, filters, ordering, pagination and row permissions.
+    /// Its template receives the same context as `Admin::list_template`.
+    pub fn admin_list_page(
+        self,
+        slug: &'static str,
+        label: &'static str,
+        template: &'static str,
+    ) -> Self {
+        self.admin_list_page_for(slug, label, |_| true, template)
+    }
+
+    /// Like [Self::admin_list_page], with an additional page permission.
+    /// This does not grant or revoke access to the underlying model routes.
+    pub fn admin_list_page_for(
+        mut self,
+        slug: &'static str,
+        label: &'static str,
+        permit: fn(&Actor) -> bool,
+        template: &'static str,
+    ) -> Self {
+        self.admin_pages.push(Page {
+            slug,
+            label,
+            permit,
+            screen: Screen::Listing(template),
         });
         self
     }
@@ -71,8 +149,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Ok(());
         };
         for page in &self.admin_pages {
+            let handler = match &page.screen {
+                Screen::Listing(template) => {
+                    // Registered with the built-in list's query validation.
+                    registry.detail_templates.insert(*template);
+                    continue;
+                }
+                Screen::Custom(handler) => handler.clone(),
+            };
             let path = format!("{}pages/{}/", admin.base, page.slug);
-            let handler = page.handler.clone();
+            let permit = page.permit;
             let mut route = Route::list_page(
                 &page.name(self.prefix()),
                 &path,
@@ -81,6 +167,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     async move {
                         // Even a handler returning a constant must pass admission.
                         view.authorize(true).await?;
+                        if !permit(view.require_user()?) {
+                            return Err(Error::Forbidden);
+                        }
                         handler(view).await
                     }
                 },
@@ -97,10 +186,35 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub(super) fn admin_links(&self, ctx: &Context) -> Result<Vec<Value>> {
         self.admin_pages
             .iter()
+            .filter(|page| ctx.actor().is_some_and(page.permit))
             .map(|page| {
                 let url = self.resource_url(ctx, &page.name(self.prefix()), &[])?;
                 Ok(json!({"url":url,"label":page.label}))
             })
             .collect()
+    }
+
+    /// Reuse the existing form and its selector query. Never fetch choices
+    /// while building a list, or infer permission from readable columns.
+    pub(super) fn picker_links(
+        &self,
+        target: Option<&str>,
+        access: &FieldAccess<M>,
+        create: bool,
+    ) -> Value {
+        let mut links = json!({});
+        if let Some(path) = target {
+            for field in M::FIELDS {
+                if self.has_picker(field)
+                    && access.permits_input(field, create)
+                    && self.rules.options(field).writable(field, create)
+                {
+                    let name = self.input_name(field);
+                    let query = crate::web::encode([("pick", name)]);
+                    links[name] = format!("{path}?{query}").into();
+                }
+            }
+        }
+        links
     }
 }
