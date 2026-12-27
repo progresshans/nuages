@@ -90,7 +90,7 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
                     ident(&previous.name),
                     ident(&table.name)
                 )));
-                if !table.unique.is_empty() || !table.checks.is_empty() {
+                if entry.sqlite_copy_target(op).is_some() {
                     rebuild(&mut script, &entry.after, table, &[])?;
                 } else {
                     for (name, _) in previous.index_sql() {
@@ -105,7 +105,7 @@ pub(super) fn compile(entry: &Migration) -> Result<Vec<Statement>> {
             rebuild(&mut script, &entry.after, &entry.after.models[model], &[])?;
         } else if let Change::AlterKeys { model, add, remove } = op {
             let table = &entry.after.models[model];
-            if add.iter().chain(remove).any(|key| key.table_unique()) {
+            if entry.sqlite_copy_target(op).is_some() {
                 // Named UNIQUE constraints are part of CREATE TABLE. Rebuild
                 // once per table and re-create its complete final index set.
                 rebuild(&mut script, &entry.after, table, &[])?;
@@ -257,21 +257,31 @@ fn rebuild(
 }
 
 impl Migration {
-    fn rebuilds(&self) -> bool {
-        self.operations.iter().any(|op| match op {
+    // A DROP TABLE needs the same dedicated connection but does not copy rows.
+    pub(super) fn sqlite_copy_target(&self, op: &Change) -> Option<&Table> {
+        let model = match op {
             Change::RenameModel { from, to } => {
                 let table = &self.after.models[to];
-                self.before.models[from].name != table.name
-                    && (!table.unique.is_empty() || !table.checks.is_empty())
+                return (self.before.models[from].name != table.name
+                    && (!table.unique.is_empty() || !table.checks.is_empty()))
+                .then_some(table);
             }
-            Change::Transform { .. }
-            | Change::AlterChecks { .. }
-            | Change::DropColumn { .. }
-            | Change::DropTable { .. } => true,
-            Change::AlterKeys { add, remove, .. } => {
-                add.iter().chain(remove).any(|key| key.table_unique())
+            Change::Transform { model, .. }
+            | Change::AlterChecks { model, .. }
+            | Change::DropColumn { model, .. } => model,
+            Change::AlterKeys { model, add, remove }
+                if add.iter().chain(remove).any(|key| key.table_unique()) =>
+            {
+                model
             }
-            _ => false,
+            _ => return None,
+        };
+        Some(&self.after.models[model])
+    }
+
+    fn rebuilds(&self) -> bool {
+        self.operations.iter().any(|op| {
+            matches!(op, Change::DropTable { .. }) || self.sqlite_copy_target(op).is_some()
         })
     }
 
@@ -304,7 +314,7 @@ impl Migration {
         Ok(())
     }
 
-    fn step_count(&self) -> i64 {
+    pub(super) fn step_count(&self) -> i64 {
         self.script.len() as i64 + i64::from(self.program.is_some())
     }
 

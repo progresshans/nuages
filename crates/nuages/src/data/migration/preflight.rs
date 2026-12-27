@@ -126,13 +126,13 @@ pub enum ColumnChange {
 }
 
 impl Migration {
-    pub(super) fn into_preview(self) -> Result<MigrationPreview> {
+    pub(super) fn as_preview(&self) -> Result<MigrationPreview> {
         // Include the writer's guard against overlapping keys and unreadable
         // deeply nested CHECK expressions. The bytes never leave this process.
         self.check_for_write()?;
         use MigrationChange as Summary;
         let mut changes = Vec::new();
-        for op in self.operations {
+        for op in self.operations.iter().cloned() {
             match op {
                 Change::Data {
                     name,
@@ -297,7 +297,8 @@ impl Migrations {
     /// Preview [Self::make_with] with the same explicit transformations.
     pub fn preview_with(&self, upgrades: &[Upgrade]) -> Result<Option<MigrationPreview>> {
         self.draft(upgrades)?
-            .map(Migration::into_preview)
+            .as_ref()
+            .map(Migration::as_preview)
             .transpose()
     }
 

@@ -32,7 +32,7 @@ pub use backfill::{
 };
 pub use checks::{CheckExpr, CheckOp, CheckValue};
 pub use preflight::{ColumnChange, MigrationChange, MigrationPreview};
-pub use rollout::{Rollout, RolloutStage, RolloutStep};
+pub use rollout::{MigrationImpact, MigrationRisk, Rollout, RolloutStage, RolloutStep};
 pub use upgrade::Upgrade;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;
