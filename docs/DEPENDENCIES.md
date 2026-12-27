@@ -1,12 +1,12 @@
 # 의존성 공지와 재배포 조건
 
-이 문서 첫 검사는 P5 기준이다. 이후 변경은 단계별로 기록했다. [P18 잠금 파일과 고지](#p18-잠금-파일과-고지) · [재배포 전 확인](#재배포-전에-확인할-것)
+배포할 파일에 따라 확인할 라이선스와 고지가 달라진다. [P34 후보의 소스와 고지](#p34-후보의-소스와-고지)에서 Rust 실행 파일, 생성 프로젝트, 브라우저 번들과 개발 도구를 구분한다. [재배포 전 확인](#재배포-전에-확인할-것) · [지원 범위](SUPPORT.md#p34-후보별-지원-범위)
 
-2026-12-19 15:20 UTC에 받은 공개 공지를 [잠금 버전별 목록](reference/dependency-licenses.csv)의 외부 의존성 317개와 로컬에서 대조했다. **취약점 공지와 일치한 버전은 없었고, 유지보수 중단 공지 한 건이 일치했다.** 검사 뒤에 공개된 문제나 애플리케이션 자체의 안전성은 이 결과로 판단할 수 없다.
+[공개 공지와 대조한 이력](#검사-범위와-갱신-방법)은 P5의 잠금 버전 기준이다. P34 후보에 대해 여기서 확인한 범위는 소스의 의존성 변경과 고지 파일이다.
 
 ## 이미지와 일반 첨부를 사용할 때
 
-`nuages/images` → `object_store 0.14.3` (`fs`) → `chrono 0.4.46`이 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)에 해당한다. 공지에 수정 버전이 없다. P13의 `nuages/files`와 `nuages/s3`도 같은 `object_store`를 사용한다. 이미지나 일반 첨부 저장소를 배포할 때는 `object_store`의 의존성 변경과 유지보수되는 대체 경로를 다시 확인한다.
+`nuages/images` → `object_store 0.14.3` (`fs`) → `chrono 0.4.46`이 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)에 해당한다. 당시 대조한 공지에는 수정 버전이 없었다. P13의 `nuages/files`와 `nuages/s3`도 같은 `object_store`를 사용한다. 이미지나 일반 첨부 저장소를 배포할 때는 `object_store`의 의존성 변경과 유지보수되는 대체 경로를 다시 확인한다.
 
 - Board는 기본으로 이미지를 켠다. 이미지가 필요 없으면 `--no-default-features --features sqlite,html`로 제외할 수 있다. Shop은 주문 첨부를 위해 항상 켠다.
 - `nuages` 기본 구성(`sqlite,html`), 각 DB 기능만 선택한 구성, `nuages-cli`와 `nuages-derive` 자체에는 이 경로가 없다. CLI가 생성한 Board 앱에는 Board의 설정이 적용된다.
@@ -88,24 +88,61 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 
 ## P18 잠금 파일과 고지
 
-[P17 기준](https://github.com/progresshans/nuages/blob/a6aaa195c9c55044ea52c4194c1900826fd2f749/Cargo.lock)과 [P18 작업 조회 시점](https://github.com/progresshans/nuages/blob/86a832031d070b207476f4bf6df3b7301ac069b2/Cargo.lock)의 Rust 잠금 파일은 바이트까지 같다. 외부 항목은 레지스트리 453개와 [OpenID Connect Git 커밋](#openid-connect-의존성) 1개다. SHA-256은 `f5ea0650e57a9a7f2dd3dfe32d4e7f7326156ab189de20d7de1d57b99bc0a425`다. [React 잠금 파일](../examples/react/package-lock.json)의 외부 항목은 45개이며 아래 P5 시점과 파일 지문이 같다.
+[P17 기준](https://github.com/progresshans/nuages/blob/a6aaa195c9c55044ea52c4194c1900826fd2f749/Cargo.lock)과 [P18 작업 조회 시점](https://github.com/progresshans/nuages/blob/86a832031d070b207476f4bf6df3b7301ac069b2/Cargo.lock)의 Rust 잠금 파일은 바이트까지 같다. 외부 항목은 레지스트리 453개와 [OpenID Connect Git 커밋](#openid-connect-의존성) 1개다. SHA-256은 `f5ea0650e57a9a7f2dd3dfe32d4e7f7326156ab189de20d7de1d57b99bc0a425`다. [P18 React 잠금 파일](https://github.com/progresshans/nuages/blob/86a832031d070b207476f4bf6df3b7301ac069b2/examples/react/package-lock.json)의 외부 항목은 45개이며 아래 P5 시점과 파일 지문이 같다.
 
 로컬에 있는 레지스트리 패키지 453개의 원본 압축 파일을 잠금 파일의 체크섬과 대조하고 패키지별 라이선스 선언을 확인했다. React 예제의 외부 항목 45개에도 라이선스 선언이 있다. 최소 Rust 버전을 선언한 372개 중 가장 높은 값은 1.95다. `object_store`, `lock_api`, `parking_lot`, `parking_lot_core`가 해당한다. 나머지 81개는 최소 버전을 적지 않았다. Git으로 고정한 `openidconnect`의 선언은 Rust 1.88과 MIT다. [실제 빌드 범위](RELEASE.md)는 사용한 기능과 환경별로 확인한다. 이번 대조에는 최신 보안 공지 조회가 포함되지 않았다.
 
-[소스 묶음 도구](../dev/package)는 소스 전체와 독립 크레이트 두 개의 압축 파일을 구분한다. 런타임의 Git 의존성을 보존하려면 [묶음 설치 방법](PACKAGING.md)을 따른다. `source.json`은 작업 공간의 Rust 잠금 항목을 다룬다. [CLI](../crates/nuages-cli/src/new.rs)가 생성한 앱의 `licenses/nuages/NOTICE.md`와 두 라이선스는 Board 템플릿에 대한 고지다. 생성 앱에서 확정한 `Cargo.lock`과 실제 배포할 네이티브 라이브러리·JS 번들의 고지는 별도로 확인한다.
+[소스 묶음 도구](../dev/package)는 소스 전체와 독립 크레이트 두 개의 압축 파일을 구분한다. 런타임의 Git 의존성을 보존하려면 [묶음 설치 방법](PACKAGING.md)을 따른다. `source.json`은 작업 공간의 Rust 잠금 항목을 다룬다. P18 당시 [CLI](../crates/nuages-cli/src/new.rs)가 생성한 앱의 `licenses/nuages/NOTICE.md`와 두 라이선스는 Board 템플릿에 대한 고지다. 생성 앱에서 확정한 `Cargo.lock`과 실제 배포할 네이티브 라이브러리·JS 번들의 고지는 별도로 확인한다.
 
 ## P27 입력과 스키마 생성
 
 [선택 기능 `dto`](../crates/nuages/Cargo.toml)는 기존 앱에서 사용하던 `schemars` 1.2.3을 활용한다. `nuages`의 일반 의존성 트리에서 `sqlite`만 선택하면 포함되지 않는다. `serde_path_to_error` 0.1.20을 직접 사용해 역직렬화 오류의 위치를 읽는다. [기존 잠금 파일](https://github.com/progresshans/nuages/blob/75f1e15fe5ea463bab199a46f5f07b11086f1f46/Cargo.lock)과 [기능 병합본](https://github.com/progresshans/nuages/blob/bb6ab54eef352f2569a4fc2ad058d55d20adf152/Cargo.lock)을 비교했다. `nuages`의 직접 의존성 목록 두 줄만 바뀌었고 외부 패키지 454개의 이름·버전·출처는 같다. 새 보안 공지 점검이나 재배포 승인을 뜻하지 않는다.
 
+## P34 후보의 소스와 고지
+
+[기준 커밋 P30](https://github.com/progresshans/nuages/tree/970dd77cd384d5ec42695a7f5debdf1d7f5d0ffd)과 P31~P33 변경을 소스 수준에서 대조했다. 아래 수치는 잠금 파일과 로컬 패키지의 선언을 기준으로 한다. 실제 후보의 커밋·파일 지문은 [묶음의 `source.json`과 `SHA256SUMS`](PACKAGING.md)에서, 설치와 실행 범위는 [검증 기록](RELEASE.md)에서 확인한다. P5의 공지 대조와 P18의 라이선스 확인은 각각 당시 잠금 파일에 대한 기록이다.
+
+### Rust 의존성의 변경
+
+[Cargo.lock](../Cargo.lock)의 외부 패키지 중 레지스트리 453개와 Git 1개는 P30과 이름·버전·출처가 같고 레지스트리 체크섬도 같다. [Shop](../examples/shop/Cargo.toml)과 [CLI](../crates/nuages-cli/Cargo.toml)가 직접 사용하는 패키지가 달라졌으므로 배포 대상별로 의존성을 다시 구분한다.
+
+| 대상 | 달라진 사용 경로 | 로컬 패키지의 라이선스 선언 |
+| --- | --- | --- |
+| Shop | [배송 요청 처리](../examples/shop/src/delivery.rs)에 `hmac 0.13.0`을 추가하고 주문·승인에도 쓰는 `sha2`를 0.10.9에서 0.11.3으로 변경했다. 잠금 파일에는 두 `sha2` 버전이 모두 남는다. | 두 패키지 모두 `MIT OR Apache-2.0` |
+| macOS·Linux용 CLI | `nuages dev`가 `rustix 1.1.6`으로 프로세스 그룹을 관리하고 `tokio 1.54.2`로 신호와 대기를 처리한다. Cargo 메시지는 `serde_json 1.0.157`으로 읽는다. | `rustix`는 `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`, `tokio`는 `MIT`, `serde_json`은 `MIT OR Apache-2.0` |
+| 모든 CLI 대상 | 기존 `tempfile 3.27.0`을 사용한다. 생성 앱은 별도의 Cargo 작업 공간에서 자체 의존성을 결정한다. | `MIT OR Apache-2.0` |
+
+표에 나온 직접 의존성 여섯 개의 로컬 패키지에서 라이선스 파일과 최소 Rust 버전 선언을 확인했다. 이 중 가장 높은 선언은 `sha2 0.11.3`의 Rust 1.88이다. 앱 전체의 최소 버전은 간접 의존성까지 포함해 확인한다. 잠금 파일에 있는 패키지 중 실제로 어떤 코드를 함께 전달하는지는 선택한 기능, 운영체제, 빌드 도구와 최종 산출물에 따라 달라진다. [Git으로 고정한 OpenID Connect](#openid-connect-의존성)의 출처도 보존한다.
+
+### 브라우저 코드와 개발 도구
+
+[React 예제의 잠금 파일](../examples/react/package-lock.json)에서 루트 프로젝트를 제외한 68개 항목에 `license`와 `integrity`가 있다. P30의 45개 항목에 React 플러그인 1개, TypeScript 1개와 플랫폼별 TypeScript 패키지 21개를 더했다. 기존 항목의 버전은 유지했다. 이 대조에 사용한 P32 잠금 파일의 SHA-256은 `9bfe2b46c5db0f2b10feca54afd305b9752a5fbb63c352c4ee1370890354f57c`다.
+
+| 구분 | 잠금 파일에서 확인한 범위 | 배포할 때 확인할 파일 |
+| --- | --- | --- |
+| 브라우저용 실행 의존성 3개 | `react 19.3.1`, `react-dom 19.3.1`, `scheduler 0.28.0` 모두 MIT다. 세 로컬 패키지의 `LICENSE` 원문은 동일하다. | 실제 JS에 포함된 코드와 저작권·허가 고지 |
+| 개발 의존성 65개 | 플랫폼별 선택 항목 50개를 포함한다. `vite 8.4.4`와 `@vitejs/plugin-react 6.4.0`은 MIT, `typescript 7.1.2`와 플랫폼별 패키지는 Apache-2.0으로 표기한다. | 개발 환경까지 전달할 때는 설치한 패키지별 원문과 추가 고지를 확인한다. 로컬 TypeScript와 macOS ARM64용 컴파일러에는 각각 `NOTICE.txt`가 있다. |
+
+[빌드 설정](../examples/react/vite.config.js)은 Board·Supply·Shop의 정적 파일과 함께 `dist/THIRD-PARTY-NOTICES.md`, `dist/VITE-LICENSE.md`, `dist/LICENSE-MIT`, `dist/LICENSE-APACHE`를 내보내도록 구성한다. Vite가 브라우저 코드에 삽입하는 모듈 사전 로딩 코드처럼 패키지의 `dev` 표시만으로 구분할 수 없는 부분이 있다. 제3자 고지의 패키지 이름·버전을 최종 번들과 대조하고 Vite의 라이선스 원문과 Nuages의 두 원문도 정적 배포본에 함께 보관한다. `node_modules` 전체를 전달하는 경우에는 `lightningcss`와 네이티브 도구의 별도 고지도 확인한다.
+
+[클라이언트 생성기](../examples/react/generate.js)는 앱별로 `*.generated.js`와 `*.generated.d.ts`를 쓴다. 이 파일들만 다른 앱으로 옮기면 `dist`의 고지가 자동으로 따라가지 않는다. 함께 쓰는 호출 코드와 명세 해석 코드, `wire.d.ts`와 원본 라이선스를 별도로 챙긴다. React를 선택하지 않은 앱의 배포 목록에는 실제로 포함한 코드만 기록한다.
+
+### 소스 묶음과 생성 프로젝트
+
+- [전체 소스 묶음](PACKAGING.md)에는 저장소에 기록된 예제 소스·잠금 파일과 Nuages의 [MIT](../LICENSE-MIT)·[Apache-2.0](../LICENSE-APACHE) 원문이 들어간다. 로컬 `node_modules`, 프런트엔드 빌드 결과, 외부 크레이트 원본은 포함하지 않는다. `source.json`의 의존성 목록은 Rust 작업 공간 기준이다.
+- [패키지 도구](../dev/package)가 만드는 개별 `.crate`는 CLI와 파생 매크로 두 개다. CLI에서는 Board·Notes·재사용 모듈 템플릿의 포함 여부와 내용을 확인하고, 풀어 설치한 CLI에서도 생성한 파일을 확인한다.
+- `nuages new`의 `board`, `minimal`, `api`와 `nuages new-module`은 [생성 프로젝트](../crates/nuages-cli/src)의 `licenses/nuages/`에 `LICENSE-MIT`, `LICENSE-APACHE`, 템플릿별 `NOTICE.md`를 둔다. 해당 표기는 원본 템플릿에 적용된다. 앱 관리자는 추가 코드에 적용할 라이선스를 정하고, 함께 배포할 의존성의 고지는 해당 패키지의 조건에 맞춰 준비한다.
+
 ## 검사 범위와 갱신 방법
 
-아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.
+아래 지문과 기능별 선택 목록은 [P5 검토 시점](RELEASE.md)의 기록이다. 2026-12-19 15:20 UTC에 받은 공개 공지를 [잠금 버전별 목록](reference/dependency-licenses.csv)의 외부 의존성 317개와 로컬에서 대조했다. 그때의 자료에서는 취약점 공지와 일치한 버전이 없었고 유지보수 중단 공지 한 건이 일치했다. 검사 뒤에 공개된 문제나 애플리케이션 자체의 안전성은 이 결과로 판단할 수 없다.
+
+P6에서 로컬 예제 `agenda`를 추가해 Cargo.lock 파일 지문은 달라졌다. 외부 Rust 의존성 272개의 잠금 항목은 그대로다. 이 비교에 새 보안 공지 대조는 포함하지 않았다.
 
 | 잠금 파일 | 외부 패키지·버전 수 | 파일 SHA-256 |
 | --- | ---: | --- |
 | [P5 Cargo.lock](https://github.com/progresshans/nuages/blob/ed9d3fc61187ff6b5ac170289f49d685e4e430a1/Cargo.lock) | 272 | `25babf77ad8c893600c44ec8eb928062e5e15f8ca1d0899914afed42a2dd91a1` |
-| [React 예제의 package-lock.json](../examples/react/package-lock.json) | 45 | `23f896690907c7248cead2f0a6608a82ec8c658fecfc2d94652aaefa5eacb48a` |
+| [P5 React 예제의 package-lock.json](https://github.com/progresshans/nuages/blob/ed9d3fc61187ff6b5ac170289f49d685e4e430a1/examples/react/package-lock.json) | 45 | `23f896690907c7248cead2f0a6608a82ec8c658fecfc2d94652aaefa5eacb48a` |
 
 [당시 RustSec 자료](https://github.com/RustSec/advisory-db/tree/c5d0516f42507460e57f18636b3dccc07e4344cb) 1,643건과 [OSV 생태계별 자료](https://google.github.io/osv.dev/data/#per-ecosystem-downloads) 중 crates.io 3,328건과 npm 234,594건을 사용했다. OSV 파일의 마지막 변경 시각은 각각 12월 18일 23:18, 19일 10:34 UTC였다. 대조 과정에서 외부 서비스에 의존성 목록을 보내지 않았다.
 
@@ -128,7 +165,7 @@ cargo tree --offline --locked --target aarch64-apple-darwin -e normal,build -p b
 
 ## 재배포 전에 확인할 것
 
-P5에서 로컬로 확인한 `nuages`, `nuages-derive`, `nuages-cli`의 `0.1.0-dev` 소스 패키지는 각 크레이트의 소스·테스트·README·Cargo 파일과 프로젝트의 [MIT](../LICENSE-MIT) 및 [Apache-2.0](../LICENSE-APACHE) 원문을 담는다. CLI는 Board의 `articles.rs`, `lib.rs`, `main.rs`, `views.rs`도 템플릿 파일로 담는다. 예제 프로젝트 전체, React 번들, 의존성 소스 일체와 이 CSV는 포함하지 않는다. 최종 배포본을 만들 때는 실제 압축 파일과 실행 파일, JS 번들, 함께 제공하는 원본을 기준으로 고지를 준비한다.
+[후보별 자료](#p34-후보의-소스와-고지)와 실제로 전달할 압축 파일·실행 파일·JS 번들·의존성 원본을 대조한다. [기존 CSV](reference/dependency-licenses.csv)는 P5의 기록이다. 생성 앱의 잠금 파일이나 현재 실행 파일의 고지 목록으로 사용하지 않는다.
 
 1. `OR`는 적용할 조건을 선택하고 `AND`는 양쪽을 충족한다. 과거의 `/` 표기나 선언과 동봉 파일의 차이는 원본을 확인한다. 예를 들어 `object_store`의 선언은 `MIT/Apache-2.0`이며 `LICENSE.txt`와 `NOTICE.txt`에는 Apache 조건과 humantime 출처가 있다. [Apache-2.0 제4조](https://www.apache.org/licenses/LICENSE-2.0#redistribution)와 각 의존성의 저작권·허가·변경 고지를 적용한다.
 2. `matchit`의 `LICENSE.httprouter`, `encoding_rs`의 `LICENSE-WHATWG`, [Unicode-3.0](https://spdx.org/licenses/Unicode-3.0.html) 조건이 붙은 데이터처럼 별도 고지가 있는 부분을 확인한다.
