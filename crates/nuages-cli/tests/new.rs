@@ -264,12 +264,35 @@ fn forwards_arguments_verbatim_and_preserves_exit_status() {
         output.stdout,
         b"<run>\n<--quiet>\n<-->\n<manage>\n<staff>\n<A B>\n"
     );
+    // An older app would interpret this as a grant to every editor.
+    let ambiguous = cli(tmp.path())
+        .env("PATH", tmp.path())
+        .args(["manage", "staff", "private-name", "private-permission"])
+        .output()
+        .unwrap();
+    assert!(!ambiguous.status.success());
+    assert!(ambiguous.stdout.is_empty());
+    let message = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(message.contains("--group") && message.contains("--grant"));
+    assert!(!message.contains("private-"));
     // Only the project's binary knows the list of application commands.
     for (args, forwarded) in [
         (&["run", "--no-workers"][..], "<run>\n<--no-workers>\n"),
         (
             &["check", "--deploy", "--database", "--format", "json"][..],
             "<check>\n<--deploy>\n<--database>\n<--format>\n<json>\n",
+        ),
+        (
+            &[
+                "manage",
+                "staff",
+                "reviewer",
+                "--group",
+                "press team",
+                "--grant",
+                "board.publish",
+            ][..],
+            "<manage>\n<staff>\n<reviewer>\n<--group>\n<press team>\n<--grant>\n<board.publish>\n",
         ),
         (&["app", "viewer", "A B"][..], "<app>\n<viewer>\n<A B>\n"),
         (&["app", "--help"][..], "<app>\n<--help>\n"),
@@ -363,7 +386,9 @@ fn offline_help_selects_the_requested_operation_and_never_dispatches_user_data()
     assert!(offline(&["migrations", "status", "-h"]).contains("installed"));
     assert!(offline(&["tasks", "list", "--help"]).contains("--after"));
     assert!(offline(&["manage", "rights", "--help"]).contains("--manager"));
-    assert!(offline(&["manage", "staff", "--help"]).contains("editors"));
+    let staff = offline(&["manage", "staff", "--help"]);
+    assert!(staff.contains("--group") && staff.contains("--grant"));
+    assert!(staff.contains("manage rights"));
     let verify = offline(&[
         "manage",
         "verify",

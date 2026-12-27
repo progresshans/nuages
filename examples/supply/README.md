@@ -19,12 +19,12 @@ NUAGES_BIND=127.0.0.1:18789 "$SUPPLY" run
 `CARGO_TARGET_DIR`을 변경했다면 실행 파일 경로도 그에 맞춘다. 다시 시작할 때는 위와 같은 작업 디렉터리에서 서버를 실행한다.
 
 1. [회원가입](http://127.0.0.1:18789/auth/signup/)으로 `buyer` 계정을 만든다.
-2. 같은 저장소 루트의 다른 터미널에서 아래 명령을 실행한다. 이 예제의 `editors` 그룹 전체에 `supply.manage` 권한이 부여된다. 예제 전용 DB에서만 사용한다.
+2. 같은 저장소 루트의 다른 터미널에서 아래 명령을 실행한다. 이 예제의 `buyers` 그룹 전체에 `supply.manage` 권한이 부여된다. 예제 전용 DB에서만 사용한다.
 
    ```sh
    SUPPLY="$PWD/target/debug/supply"
    cd .local/supply
-   "$SUPPLY" manage staff buyer supply.manage
+   "$SUPPLY" manage staff buyer --group buyers --grant supply.manage
    ```
 
 3. [다시 로그인](http://127.0.0.1:18789/auth/login/)하고 [직원용 재고 현황](http://127.0.0.1:18789/staff/)을 연다. **재고 관리 → 추가**에서 상품명 `연필`, 품번 `P-10`, 현재 수량 `3`, 발주 기준 수량 `3`을 저장한다.
