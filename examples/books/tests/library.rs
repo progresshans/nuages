@@ -376,7 +376,7 @@ async fn preview_publisher(
         command.env("DATABASE_URL", url);
     }
     let key = id.parse::<i64>().unwrap();
-    let before = app.audit("library.Publisher", key).await?;
+    let before = app.audit("library.publishers", key).await?;
     assert_eq!(before.len(), 1);
     let out = command
         .args(["preview-delete", "library.Publisher", id])
@@ -399,7 +399,7 @@ async fn preview_publisher(
         .unwrap();
     assert_eq!(books["on_delete"], "Restrict");
     assert_eq!(books["direct_rows"], 1);
-    let after = app.audit("library.Publisher", key).await?;
+    let after = app.audit("library.publishers", key).await?;
     assert_eq!(serde_json::to_value(after)?, serde_json::to_value(before)?);
     Ok(())
 }
