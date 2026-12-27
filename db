@@ -411,6 +411,10 @@ def verify(names, *, candidate=None):
                 with isolated(name) as (url, target, password), ExitStack() as extra_db:
                     env = {**os.environ, "DATABASE_URL": url, "NUAGES_TEST_ENGINE": engine,
                            "NUAGES_TEST_MIGRATIONS": variant}
+                    if full and scope == "inspect":
+                        # Only the isolated native-type fixture emits the
+                        # anonymized plan. Never enable global test tracing.
+                        env.update(NUAGES_NATIVE_EXPLAIN="1", RUST_TEST_NOCAPTURE="1")
                     private = [password]
                     if variant == "baseline":
                         reference, _, reference_password = extra_db.enter_context(isolated(name))
