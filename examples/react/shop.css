@@ -97,7 +97,7 @@ input[aria-invalid=true] { border-color: #b83c2c; background-color: #fff9f8; }
 @media (max-width: 28rem) {
   header { gap: .4rem .6rem; padding: .8rem 0; }
   header strong { font-size: 1.47rem; }
-  header strong svg { width: 1.8rem; }
+  header strong img { width: 1.8rem; height: auto; }
   .languages { margin-inline-start: auto; }
   header bdi { flex-basis: 60%; max-width: 60%; }
   header .quiet { margin-inline-start: auto; padding-inline-end: .2rem; }

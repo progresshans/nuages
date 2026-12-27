@@ -1,6 +1,5 @@
 import React, { useCallback, useState } from "react";
 import { useRequest } from "./react-client.js";
-import { createRoot } from "react-dom/client";
 import { connectSupply } from "./supply-api.js";
 import { operations } from "./supply.generated.js";
 import "./style.css";
@@ -51,7 +50,7 @@ function Catalog({ client, mode }) {
   </>;
 }
 
-function Supply() {
+export default function Supply() {
   const [mode, setMode] = useState("catalog");
   const { data: client, error: failed, reload } = useRequest(connectSupply);
   return <>
@@ -74,5 +73,3 @@ function Supply() {
     </main>
   </>;
 }
-
-createRoot(document.getElementById("root")).render(<Supply />);

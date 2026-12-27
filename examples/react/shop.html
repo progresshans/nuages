@@ -4,10 +4,15 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
+    <link rel="icon" href="/nuages.svg" type="image/svg+xml">
     <title>Shop · Nuages</title>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/shop.jsx"></script>
+    <script type="module">
+      import { mount } from "/mount.js";
+      import Shop from "/shop.jsx";
+      mount(Shop);
+    </script>
   </body>
 </html>

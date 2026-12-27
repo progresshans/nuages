@@ -1,5 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
 import { connectShop } from "./shop-api.js";
 import { estimate, lineIssue, money, orderIntent, positive } from "./checkout.js";
 import { InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./wire.js";
@@ -341,7 +340,7 @@ const params = new URLSearchParams(location.search);
 const initialLanguage = ["ko", "en"].includes(params.get("lang")) ? params.get("lang") :
   (navigator.language.startsWith("ko") ? "ko" : "en");
 
-function Shop() {
+export default function Shop() {
   const [lang, setLang] = useState(initialLanguage);
   const t = copy[lang];
   const [org, setOrg] = useState(params.get("org") ?? "1");
@@ -427,5 +426,3 @@ function Shop() {
       </>}
   </Language.Provider>;
 }
-
-createRoot(document.getElementById("root")).render(<Shop />);

@@ -1,10 +1,8 @@
+import mark from "./nuages.svg";
 import React from "react";
 
 export function Cloud() {
-  return <svg aria-hidden="true" viewBox="0 0 48 36" width="38" height="30">
-    <path d="M12 33a11 11 0 0 1-1-22 14 14 0 0 1 27 1 11 11 0 0 1-1 21Z" fill="#204ebb"/>
-    <path d="M8 27h14l5-8h12M13 22h6l5-8h9" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"/>
-  </svg>;
+  return <img src={mark} alt="" width="38" height="30" />;
 }
 
 function Notebook() {

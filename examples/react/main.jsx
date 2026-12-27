@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
 import { connect, InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./api.js";
 import { changes, editable, rebase } from "./draft.js";
 import { useSessionWatch } from "./react-client.js";
@@ -81,7 +80,7 @@ function Conflict({ base, draft, latest, canEdit, replace }) {
   );
 }
 
-function App() {
+export default function App() {
   const [api, setApi] = useState();
   const [user, setUser] = useState();
   const [page, setPage] = useState();
@@ -291,5 +290,3 @@ function App() {
     </>
   );
 }
-
-createRoot(document.getElementById("root")).render(<App />);
