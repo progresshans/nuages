@@ -1,0 +1,31 @@
+name: Candidate workspace
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+# Run the expensive Linux check only for an explicitly selected revision.
+# The normal PR job already checks the change-specific SQLite paths.
+concurrency:
+  group: candidate-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Use the declared minimum Rust release
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+      - name: Run workspace tests and doctests in one build
+        run: |
+          git rev-parse HEAD
+          rustc -vV
+          cargo test --profile verify --workspace --all-features --locked --no-fail-fast

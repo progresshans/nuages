@@ -258,3 +258,15 @@ Cargo가 출력한 `Executable tests/storage/main.rs`의 실제 실행 파일 �
 docker --context orbstack compose --env-file /dev/null \
   -p "$(cat .local/db/project)" -f dev/compose.yaml logs --tail 40 pg17
 ```
+
+## 후보의 Linux 전체 검사
+
+[Candidate workspace](../.github/workflows/candidate.yml)는 GitHub Actions의 수동 실행이다. 통합한 소스를 선택하고 실행 기록의 커밋과 `rustc -vV`를 확인한다. CLI에서는 원격의 기존 브랜치 또는 태그를 지정한다.
+
+```sh
+gh workflow run candidate.yml --ref main
+```
+
+Ubuntu x86_64에서 작업 공간의 최소 Rust 버전을 읽고 `verify`로 일반 테스트와 문서 예제를 한 번의 Cargo 호출로 실행한다. 선택형 외부 서비스, 서버 DB 및 기본 제외 테스트는 여기서 검증하지 않는다. 검사 실패 시 해당 원인을 고친 후 새 커밋을 식별한다. 이전 실행을 새 후보의 결과로 사용하지 않는다.
+
+PR을 열거나 병합할 때 전체 작업이 추가로 실행되지 않는다. 이 검사를 위해 개발용 Mac에 별도의 Linux 의존성 사본과 전체 빌드 볼륨을 만들 필요가 없다. Linux 도구를 직접 진단하거나 다른 아키텍처를 확인할 때만 해당 환경을 준비한다.
