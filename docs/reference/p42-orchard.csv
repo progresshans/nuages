@@ -1,0 +1,4 @@
+engine,prior_version,updated_version,operations_kept,operations_total,applied,reapplied,tickets_upgrade,tickets_live,audits_backup,audits_upgrade,audits_live,delivered
+sqlite,0.2,0.3,20,24,1,0,3,6,6,7,13,3
+pg,0.2,0.3,20,24,1,0,3,6,6,7,13,3
+mysql,0.2,0.3,20,24,1,0,3,6,6,7,13,3
