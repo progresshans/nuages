@@ -6,7 +6,7 @@ mod baseline;
 pub(crate) mod catalog;
 mod checks;
 mod constraints;
-pub use constraints::{ConstraintPlan, ForeignConstraint, ModelConstraints};
+pub use constraints::{ConditionalUnique, ConstraintPlan, ForeignConstraint, ModelConstraints};
 mod data_step;
 mod defaults;
 mod historical;
@@ -240,7 +240,11 @@ impl Migrations {
                 1 => {
                     entry.operations.is_empty()
                         && entry.after.modules.values().all(|m| m.legacy().is_some())
-                        && entry.after.models.values().all(|t| t.checks.is_empty())
+                        && entry
+                            .after
+                            .models
+                            .values()
+                            .all(|t| t.checks.is_empty() && t.conditional_unique.is_empty())
                         && entry.statements == entry.after.sqlite_steps(&operations)?
                 }
                 2 | 4 | 5 => entry.statements.is_empty() && entry.operations == operations,

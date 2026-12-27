@@ -211,6 +211,14 @@ fn links(
 }
 
 fn keys(report: &mut ExistingComparison, table: &Table, found: &catalog::Table) {
+    // A partial external index cannot be verified from key columns alone.
+    // Only managed installations have the expected DDL fingerprint.
+    if !table.conditional_unique.is_empty() {
+        report.differences.push(format!(
+            "{}: external conditional unique predicates cannot be verified",
+            table.name
+        ));
+    }
     let mut required = BTreeSet::new();
     for field in &table.columns {
         if field.unique {

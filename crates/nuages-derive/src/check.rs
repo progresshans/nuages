@@ -31,6 +31,46 @@ pub(super) fn expand(
     })
 }
 
+/// Reuse the typed CHECK parser but keep the partial-index predicate
+/// deliberately small. Both supported engines store flags as zero or one.
+pub(super) fn unique_if(
+    declarations: &[(Vec<String>, Expr)],
+    model: &Ident,
+    fields: &FieldsNamed,
+    rt: &Tokens,
+    assertions: &mut Vec<Tokens>,
+) -> Result<Tokens> {
+    if declarations.is_empty() {
+        return Ok(Tokens::new());
+    }
+    let mut compiler = Compiler {
+        model,
+        fields,
+        rt,
+        assertions,
+    };
+    let mut entries = Vec::new();
+    for (keys, expr) in declarations {
+        let operand = match inner(expr) {
+            Expr::Unary(v) if matches!(v.op, UnOp::Not(_)) => inner(&v.expr),
+            term => term,
+        };
+        if !matches!(operand, Expr::Path(_) | Expr::MethodCall(_)) {
+            return Err(Error::new_spanned(
+                expr,
+                "unique_if expects a boolean field, its negation, or an is_null()/is_not_null() test",
+            ));
+        }
+        let predicate = compiler.predicate(expr, false)?;
+        entries.push(quote!((&[#(#keys),*] as &'static [&'static str], #predicate)));
+    }
+    Ok(quote! {
+        fn conditional_unique() -> ::std::vec::Vec<(&'static [&'static str], #rt::CheckExpr)> {
+            ::std::vec![#(#entries),*]
+        }
+    })
+}
+
 struct Compiler<'a> {
     model: &'a Ident,
     fields: &'a FieldsNamed,
