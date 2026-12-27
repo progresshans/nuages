@@ -172,6 +172,46 @@ fn scalar_contracts_keep_wire_formats_and_wide_counts() {
 }
 
 #[test]
+fn references_only_round_trip_the_typed_key() -> Result<()> {
+    // The target deliberately implements no Serde or schema traits.
+    #[derive(Deserialize, Serialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct Links {
+        product: Ref<Product>,
+        replacement: Option<Ref<Product>>,
+        partner: UuidRef<Product>,
+    }
+    let input = dto::request::<Links>();
+    let output = dto::response::<Links>();
+    let accepts = jsonschema::draft202012::new(&input).unwrap();
+    let emits = jsonschema::draft202012::new(&output).unwrap();
+    let wire = json!({
+        "product": "9223372036854775807", "replacement": null,
+        "partner": "01234567-89ab-4cde-8fab-0123456789ab"
+    });
+    let links: Links = serde_json::from_value(wire.clone())?;
+    assert_eq!(links.product.id().get(), i64::MAX);
+    assert!(links.replacement.is_none());
+    assert_eq!(json!(links), wire);
+    assert!(accepts.is_valid(&wire) && emits.is_valid(&wire));
+
+    for invalid in [
+        json!({"id":"1"}),
+        json!("01"),
+        json!("0"),
+        json!(42),
+        json!("9223372036854775808"),
+        Value::Null,
+    ] {
+        let mut bad = wire.clone();
+        bad["product"] = invalid;
+        assert!(!accepts.is_valid(&bad) && !emits.is_valid(&bad));
+        assert!(serde_json::from_value::<Links>(bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn signed_storage_bound_is_exact_for_string_keys_and_quantities() {
     let schemas = [
         dto::request::<Key<Product>>(),

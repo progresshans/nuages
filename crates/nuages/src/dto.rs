@@ -7,6 +7,7 @@
 //! schema is used for validation and OpenAPI. Deserialization and application
 //! rules still check values such as calendar dates and integer overflow.
 
+use crate::data::Ref;
 use crate::{
     Date, Decimal, LocalTime, ObjectId, UtcDateTime, UuidKey, UuidRef,
     data::{Key, Kind, Revision},
@@ -70,6 +71,7 @@ macro_rules! scalar {
 }
 
 scalar!(Key<M> => spec::scalar_type(Kind::Key, false));
+scalar!(Ref<M> => spec::scalar_type(Kind::Ref, false));
 scalar!(UuidKey<M> => spec::scalar_type(Kind::UuidKey, false));
 scalar!(UuidRef<M> => spec::scalar_type(Kind::UuidRef, false));
 scalar!(ObjectId => json!({"oneOf": [spec::scalar_type(Kind::Key, false), spec::scalar_type(Kind::UuidKey, false)]}));
