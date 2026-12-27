@@ -28,6 +28,16 @@ pub fn cached_app(cache: Cache) -> App {
         .invalidate_cache_on::<purchasing::Purchase>(restock::REPORT)
 }
 
+/// The installed Supply executable and its upgrade fixtures must agree on
+/// every storage module, including optional report-cache generations.
+pub fn configured_app() -> Result<App> {
+    #[cfg(feature = "report-cache")]
+    let app = cached_app(Cache::memory("supply-dev", 128)?);
+    #[cfg(not(feature = "report-cache"))]
+    let app = app();
+    Ok(app)
+}
+
 pub fn app() -> App {
     desk_kit::install(without_desk())
 }
