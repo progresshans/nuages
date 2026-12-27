@@ -22,11 +22,7 @@ mod permissions;
 mod unique;
 
 fn run(url: Option<String>) -> Result<()> {
-    // Poll each scenario at the root of the same runtime. A single async
-    // wrapper otherwise retains a large debug stack frame across all of them.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = super::scenario_runtime()?;
     let root = tempfile::Builder::new().rand_bytes(20).tempdir()?;
     let engine = url
         .as_deref()
