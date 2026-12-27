@@ -347,6 +347,7 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
         grouped.entry(&ep.path).or_default().push(ep)
     }
     let mut router = Router::new();
+    let mut guest_limits = BTreeMap::new();
     for (path, routes) in grouped {
         let mut methods = MethodRouter::new();
         let mut allow = vec!["OPTIONS".to_owned()];
@@ -372,10 +373,14 @@ pub(crate) fn router(state: Arc<Runtime>, endpoints: &[Endpoint]) -> Result<Rout
             if state.cors.configured(&ep.name) {
                 cross_origin.push((ep.method.clone(), ep.name.clone()));
             }
-            let limiter = ep
-                .service()
-                .and_then(|s| s.rate_limit)
-                .map(|(requests, window)| Arc::new(Limiter::new(requests, window)));
+            let limiter = ep.service().and_then(|service| {
+                let (requests, window) = service.rate_limit?;
+                let create = || Arc::new(Limiter::new(requests, window));
+                Some(match service.guest {
+                    Some(form) => guest_limits.entry(form).or_insert_with(create).clone(),
+                    None => create(),
+                })
+            });
             let ep = Arc::new(ep.clone());
             let state = state.clone();
             methods = methods.on(filter, move |req| {

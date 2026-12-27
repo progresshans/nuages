@@ -305,6 +305,8 @@ let edit = Form::new()
 
 위 `Form`을 [직접 만든 JSON 경로](WEB.md#직접-작성한-json-경로의-계약)나 `FormView`에 넘긴다. [동일한 열에서 만든 폼과 요청 사례](../crates/nuages/tests/storage/json_contracts.rs)
 
+공개 이름이 다르면 `Input::for_create(Profile::NICKNAME).alias("badge")`처럼 전송 키만 지정한다. 필드의 저장 열이나 모델 이름을 바꾸지 않고 길이·표시 이름·생성 또는 수정 규칙을 가져온다. [입력 별칭과 프로필 등록 검사](../crates/nuages/tests/storage/signup_profile.rs)
+
 ### P27 모델의 입력 규칙을 폼에서 좁히기
 
 [Agenda 발표 접수](../examples/agenda/src/talks.rs)처럼 필드마다 허용할 작업을 먼저 정한다. `#[schema(fields(...))]`에 입력으로 허용한 열 중 실제 명령에 필요한 것만 `Form`에 넣는다. 저장 모델의 모든 열이 자동으로 폼에 들어가지는 않는다. `App::model` 등록이나 폼 선언만으로 HTTP 경로가 열리지도 않는다.

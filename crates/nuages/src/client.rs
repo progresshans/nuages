@@ -404,10 +404,14 @@ mod tests {
             ctx.json(json!({}))
         })
         .read_timeout(Duration::from_millis(20));
-        let project = App::new("Intake")
-            .accounts(Accounts::username())
-            .route(route)
-            .project(root.path())?;
+        let project =
+            App::new("Intake")
+                .middleware(Middleware::new(|_| async { Ok(()) }).on_response(
+                    |request, _, headers| headers.set("X-App-Trace", request.request_id()),
+                ))
+                .accounts(Accounts::username())
+                .route(route)
+                .project(root.path())?;
         project.migrations().make()?;
         project.migration_command("apply").await?;
         let app = project.start().await?;
@@ -434,6 +438,10 @@ mod tests {
                 .expect("operation fell back to the application's 30 second deadline")
                 .unwrap();
         assert_eq!(response.status().as_u16(), 408);
+        assert_eq!(
+            response.headers()["x-app-trace"],
+            response.headers()["x-request-id"]
+        );
         app.close().await;
         Ok(())
     }

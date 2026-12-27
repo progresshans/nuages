@@ -1,4 +1,5 @@
 //! The same hooks surround matched handlers, early rejections and fallbacks.
+mod lifecycle;
 use nuages::{TestResponse, prelude::*};
 use serde_json::json;
 use std::{
@@ -27,6 +28,10 @@ fn layer(trace: &Trace, name: &'static str) -> Middleware {
             Ok(())
         }
     })
+    .on_response(|req, status, headers| {
+        headers.set("X-App-Trace", req.request_id())?;
+        headers.set("X-App-Status", &status.to_string())
+    })
     .after(move |req, status| {
         leaving
             .lock()
@@ -49,6 +54,8 @@ fn observed(
 ) -> Result<()> {
     let response = response.expect_status(status);
     let id = response.header("x-request-id").unwrap();
+    assert_eq!(response.header("x-app-trace"), Some(id));
+    assert_eq!(response.header("x-app-status").unwrap(), status.to_string());
     assert_eq!(response.header("cache-control"), Some("private, no-store"));
     if status >= 400 {
         assert_eq!(response.json()?["request_id"], id);
@@ -157,10 +164,11 @@ async fn app_guards_run_in_order_and_observe_the_common_error_path() -> Result<(
         let response = client.get(&format!("/{route}/")).await?;
         observed(&trace, response, status, "GET", Some(route), &all[..2])?;
     }
-    client
+    let rejected = client
         .raw("GET", "/open/", &[("host", "untrusted.invalid")], &[])
         .await?
         .expect_status(400);
+    assert!(rejected.header("x-app-trace").is_none());
     assert!(trace.lock().unwrap().is_empty());
     app.close().await;
     Ok(())

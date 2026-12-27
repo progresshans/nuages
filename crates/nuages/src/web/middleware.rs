@@ -1,9 +1,40 @@
 //! App-wide admission and completion hooks. They cannot consume a body,
 //! bypass authentication, or turn a committed operation into a retry.
 use crate::{Error, Result};
-use axum::http::Method;
+use axum::http::{HeaderName, HeaderValue, Method};
 use futures_util::FutureExt;
-use std::{panic::AssertUnwindSafe, pin::Pin, sync::Arc};
+use std::{
+    any::{Any, TypeId},
+    collections::HashMap,
+    fmt,
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::Pin,
+    sync::Arc,
+};
+
+type Shared = Arc<dyn Any + Send + Sync>;
+
+/// Snapshot the bindings of earlier guards. No map is allocated for a
+/// request with no providers. A retained RequestInfo cannot change bindings.
+#[derive(Clone, Default)]
+pub(super) struct RequestData(Option<Arc<HashMap<TypeId, Shared>>>);
+
+impl RequestData {
+    pub(super) fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.0.as_ref()?.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    fn insert(&mut self, value: Shared) {
+        let key = value.as_ref().type_id();
+        Arc::make_mut(self.0.get_or_insert_with(Arc::default)).insert(key, value);
+    }
+}
+
+impl fmt::Debug for RequestData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RequestData(..)")
+    }
+}
 
 /// Request metadata available before authentication. No raw URL, query
 /// values, credentials or body are shared with middleware.
@@ -14,6 +45,7 @@ pub struct RequestInfo {
     pattern: Option<Arc<str>>,
     language: Option<&'static str>,
     id: Arc<str>,
+    data: RequestData,
 }
 
 impl RequestInfo {
@@ -41,18 +73,59 @@ impl RequestInfo {
     pub fn request_id(&self) -> &str {
         &self.id
     }
+
+    /// Before admission only earlier providers are visible. Completion
+    /// hooks see all providers that returned successfully for this request.
+    pub fn request_data<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.data.get()
+    }
 }
 
-type Guard = dyn Fn(RequestInfo) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync;
+/// Application response additions. No status, body, cookies or existing
+/// header values are exposed to a completion hook.
+pub struct ResponseHeaders(Vec<(HeaderName, HeaderValue)>);
+
+impl ResponseHeaders {
+    /// Use the same allowlist as [crate::Response::with_header]. Existing
+    /// handler and inner middleware headers win on name collisions.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
+        self.0
+            .push(super::response::application_header(name, value)?);
+        Ok(())
+    }
+}
+
+type Guard = dyn Fn(RequestInfo) -> Pin<Box<dyn Future<Output = Result<Option<Shared>>> + Send>>
+    + Send
+    + Sync;
 type Observer = dyn Fn(&RequestInfo, u16) + Send + Sync;
+type Headers = dyn Fn(&RequestInfo, u16, &mut ResponseHeaders) -> Result<()> + Send + Sync;
+type Cancel = dyn Fn(&RequestInfo) + Send + Sync;
 
 /// A request guard and optional completion observer for [crate::App::middleware].
 pub struct Middleware {
     before: Box<Guard>,
+    provides: Option<TypeId>,
+    headers: Option<Box<Headers>>,
     after: Option<Box<Observer>>,
+    cancel: Option<Box<Cancel>>,
 }
 
 impl Middleware {
+    fn layer(before: Box<Guard>, provides: Option<TypeId>) -> Self {
+        Self {
+            before,
+            provides,
+            headers: None,
+            after: None,
+            cancel: None,
+        }
+    }
+
+    pub(crate) fn conflicts(&self, other: &Self) -> bool {
+        self.provides.is_some() && self.provides == other.provides
+    }
+
     /// Run after trusted-host validation and before reading the session or
     /// body. Returning an error skips later middleware and the handler.
     pub fn new<F, Fut>(before: F) -> Self
@@ -60,16 +133,56 @@ impl Middleware {
         F: Fn(RequestInfo) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        Self {
-            before: Box::new(move |request| Box::pin(before(request))),
-            after: None,
-        }
+        Self::layer(
+            Box::new(move |request| {
+                let future = before(request);
+                Box::pin(async move { future.await.map(|()| None) })
+            }),
+            None,
+        )
+    }
+
+    /// Like [Self::new], but publish a typed result to later guards and
+    /// [crate::Context::request_data]. Each type may be provided once.
+    /// Use a dedicated type per purpose. The value need not implement Clone.
+    pub fn provide<T, F, Fut>(before: F) -> Self
+    where
+        T: Send + Sync + 'static,
+        F: Fn(RequestInfo) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        Self::layer(
+            Box::new(move |request| {
+                let future = before(request);
+                Box::pin(async move { Ok(Some(Arc::new(future.await?) as Shared)) })
+            }),
+            Some(TypeId::of::<T>()),
+        )
+    }
+
+    /// Add headers before this layer's observer, including on errors. Throw
+    /// away this layer's additions on failure. A completed response never
+    /// becomes a failed write. Public immutable assets ignore these additions.
+    pub fn on_response(
+        mut self,
+        apply: impl Fn(&RequestInfo, u16, &mut ResponseHeaders) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.headers = Some(Box::new(apply));
+        self
     }
 
     /// Observe completed responses in reverse registration order, including
     /// errors from this guard. Keep the observer short and synchronous.
     pub fn after(mut self, observe: impl Fn(&RequestInfo, u16) + Send + Sync + 'static) -> Self {
         self.after = Some(Box::new(observe));
+        self
+    }
+
+    /// Called in reverse order when the request future is dropped before a
+    /// response is decided. A timeout that produces an HTTP response instead
+    /// calls [Self::after]. Keep cleanup synchronous. Never retry a write.
+    pub fn on_cancel(mut self, cancel: impl Fn(&RequestInfo) + Send + Sync + 'static) -> Self {
+        self.cancel = Some(Box::new(cancel));
         self
     }
 }
@@ -105,30 +218,80 @@ impl<'a> Chain<'a> {
                 pattern: route.map(|ep| Arc::from(ep.path.as_str())),
                 language: None,
                 id: Arc::from(id),
+                data: RequestData::default(),
             }),
         }
     }
 
     pub async fn enter(&mut self) -> Result<()> {
-        if let Some(request) = &self.request {
+        if let Some(request) = &mut self.request {
             for layer in self.layers {
                 self.entered += 1;
-                guarded(async { (layer.before)(request.clone()).await }).await?;
+                if let Some(value) =
+                    guarded(async { (layer.before)(request.clone()).await }).await?
+                {
+                    request.data.insert(value);
+                }
             }
         }
         Ok(())
     }
 
-    pub fn finish(mut self, status: u16, language: Option<&'static str>) {
-        if let Some(request) = &mut self.request {
-            request.language = language;
-            for layer in self.layers[..self.entered].iter().rev() {
-                if let Some(observe) = &layer.after
-                    && std::panic::catch_unwind(AssertUnwindSafe(|| observe(request, status)))
-                        .is_err()
-                {
-                    tracing::error!(request_id=%request.request_id(), "middleware observer panicked");
+    pub fn data(&self) -> RequestData {
+        self.request
+            .as_ref()
+            .map(|r| r.data.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn finish(mut self, response: &mut axum::response::Response, language: &'static str) {
+        let Some(mut request) = self.request.take() else {
+            return;
+        };
+        request.language = request.route.is_some().then_some(language);
+        let status = response.status().as_u16();
+        let shared_asset = response
+            .extensions()
+            .get::<super::VersionedAsset>()
+            .is_some();
+        for layer in self.layers[..self.entered].iter().rev() {
+            if let Some(apply) = &layer.headers {
+                let mut pending = ResponseHeaders(Vec::new());
+                match catch_unwind(AssertUnwindSafe(|| apply(&request, status, &mut pending))) {
+                    Ok(Ok(())) if !shared_asset => {
+                        for (key, value) in pending.0.into_iter().rev() {
+                            let target = response.headers_mut();
+                            if !target.contains_key(&key) && target.try_insert(key, value).is_err()
+                            {
+                                tracing::error!(request_id=%request.request_id(), "middleware header capacity exceeded");
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Ok(())) => (),
+                    _ => {
+                        tracing::error!(request_id=%request.request_id(), "middleware response headers discarded")
+                    }
                 }
+            }
+            if let Some(observe) = &layer.after
+                && catch_unwind(AssertUnwindSafe(|| observe(&request, status))).is_err()
+            {
+                tracing::error!(request_id=%request.request_id(), "middleware observer panicked");
+            }
+        }
+    }
+}
+
+impl Drop for Chain<'_> {
+    fn drop(&mut self) {
+        // finish takes the request before calling any application code.
+        let Some(request) = &self.request else { return };
+        for layer in self.layers[..self.entered].iter().rev() {
+            if let Some(cancel) = &layer.cancel
+                && catch_unwind(AssertUnwindSafe(|| cancel(request))).is_err()
+            {
+                tracing::error!(request_id=%request.request_id(), "middleware cancellation hook panicked");
             }
         }
     }

@@ -15,6 +15,24 @@ use crate::{Error, Result, auth};
 /// The application can construct a response without importing the HTTP engine.
 pub struct Response(pub(crate) axum::response::Response, Option<Value>);
 
+pub(super) fn application_header(
+    name: &str,
+    value: &str,
+) -> Result<(header::HeaderName, HeaderValue)> {
+    let invalid = || Error::Invalid("response header");
+    let name = header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
+    let allowed = matches!(name.as_str(), "etag" | "last-modified" | "server-timing")
+        || name
+            .as_str()
+            .strip_prefix("x-app-")
+            .is_some_and(|suffix| !suffix.is_empty());
+    if !allowed || value.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let value = HeaderValue::from_str(value).map_err(|_| invalid())?;
+    Ok((name, value))
+}
+
 impl Response {
     pub fn json<T: Serialize>(status: u16, value: T) -> Result<Self> {
         let status = StatusCode::from_u16(status).map_err(|_| Error::Internal)?;
@@ -44,17 +62,7 @@ impl Response {
     /// X-App-* header. Transport, security, cache and cookie policies are
     /// owned by Nuages and cannot be replaced here.
     pub fn with_header(mut self, name: &str, value: &str) -> Result<Self> {
-        let invalid = || Error::Invalid("response header");
-        let name = header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
-        let allowed = matches!(name.as_str(), "etag" | "last-modified" | "server-timing")
-            || name
-                .as_str()
-                .strip_prefix("x-app-")
-                .is_some_and(|suffix| !suffix.is_empty());
-        if !allowed || value.chars().any(char::is_control) {
-            return Err(invalid());
-        }
-        let value = HeaderValue::from_str(value).map_err(|_| invalid())?;
+        let (name, value) = application_header(name, value)?;
         self.0.headers_mut().insert(name, value);
         Ok(self)
     }

@@ -259,7 +259,18 @@ impl App {
     /// Apply a guard to all routes in registration order, independent of
     /// when the routes were added. Completed responses unwind in reverse.
     pub fn middleware(mut self, layer: web::Middleware) -> Self {
-        self.registry.middleware.push(layer);
+        if self
+            .registry
+            .middleware
+            .iter()
+            .any(|other| layer.conflicts(other))
+        {
+            self.failure = Some(Error::Schema(
+                "duplicate middleware data type; use distinct request types".into(),
+            ));
+        } else {
+            self.registry.middleware.push(layer);
+        }
         self
     }
 
