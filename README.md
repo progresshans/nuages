@@ -12,9 +12,11 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p25-기존-프로젝트와-장기-유지) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
+[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p26-성능과-공개-api) · [공개 API](docs/API.md) · [ORM·마이그레이션 로드맵](docs/ROADMAP.md#p19부터-p26까지-orm과-마이그레이션) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
 
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p25-기존-프로젝트와-장기-유지) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p26-성능과-공개-api) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md) · [동시 부하 측정](docs/LOAD.md#p14-측정-결과)
+
+**ORM** · [선택 열을 벡터로 받기](docs/MODELS.md#필요한-열을-벡터로-받기) · [SQL 횟수와 실행 계획](docs/MODELS.md#sql-실행-횟수와-계획-확인하기) · [앱별 메모리와 빌드 비용](docs/ORM_PERFORMANCE.md) · [데이터 API 안정화 범위](docs/SUPPORT.md#p26-데이터-api-안정화-범위)
 
 **기존 프로젝트** · [기존 DB에서 모델 생성과 조회](docs/EXISTING_DATABASES.md) · [분기와 병합](docs/DATABASES.md#이력-분기와-순서를-보존하는-병합) · [새 설치 압축](docs/DATABASES.md#빈-db에-압축-이력-적용하기) · [Books 저자와 대출](examples/books/README.md#9-저자와-대출을-분리해서-추가하기) · [공용 모듈](examples/desk-kit/README.md#기존-공지에-읽음-확인-추가하기)
 

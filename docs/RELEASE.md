@@ -1,6 +1,30 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p25-기존-프로젝트와-장기-유지) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p26-성능과-공개-api) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P26 성능과 공개 API
+
+[ORM과 실행 계획](ORM_PERFORMANCE.md) · [공개 조회 API](MODELS.md#필요한-열을-벡터로-받기) · [변경 안내](UPGRADING.md#p26-성능과-공개-api) · [안정화 범위](SUPPORT.md#p26-데이터-api-안정화-범위)
+
+2026-12-27 UTC에 [P25](https://github.com/progresshans/nuages/tree/48e9b0d83b298e17559481ebc871f9f601b1dcf1)에서 [P26](https://github.com/progresshans/nuages/tree/c15849127cecf46acc4d994478b5b26513e79c6b)까지 실제 소비 코드의 동작을 확인했다. macOS 27.2.1 ARM64, Rust 1.100.1, SQLite와 OrbStack의 PostgreSQL 17.12·MySQL 8.4.13을 사용했다. 서버 DB의 쓰기와 DDL은 `./db test`와 동일한 임시 DB 생성기로 격리했다.
+
+### 독립 앱으로 버전을 올리는 과정
+
+`nuages new fieldnotes`로 저장소 워크스페이스 밖에 별도 게시판을 만들었다. 공개 API와 앱 자체 Cargo.lock을 사용했다. 기본 기능의 빌드·언어 서버 검증과 별도로 PostgreSQL·MySQL 기능도 켜서 두 버전의 릴리스 실행 파일을 준비했다.
+
+1. 기존 앱의 첫 이력을 적용했다. 실제 로컬 HTTP 서버에서 두 사용자가 가입하고 로그인했다. 작성자가 작은따옴표와 한글을 포함한 초안을 만들었고 다른 사용자에게는 같은 글이 404였다.
+2. 새 앱에 선택적 `subtitle`과 독립 상품 모델을 추가했다. 2번 이력을 작성하고 `migrations check`를 통과한 뒤 격리 DB에 이름이 같은 별도 테이블과 식별용 행을 만들었다. 실제 `apply`가 세 DB 모두에서 구조 충돌을 보고했다. 첫 이력만 적용된 상태에서 글 ID 1, 작성자, 내용·버전·공개 상태와 충돌 테이블의 행을 SQL로 대조했다.
+3. 충돌 테이블을 새 이름으로 보존한 뒤 같은 이력으로 `plan`과 `apply`를 다시 실행했다. 1·2번 원본 이력 파일은 바이트 단위로 그대로였고 두 번째 적용은 변경 0건이었다. 새 부제는 NULL, 이전 글의 내용은 그대로였다. 재로그인 후 다른 사용자는 계속 404를 받았다. 작성자가 부제를 수정하자 버전이 1 → 2로 올랐고 다음 글은 ID 2를 받았다.
+4. 상품 관리 명령에서 [실제 조회와 할당](ORM_PERFORMANCE.md#조회와-json-할당)을 확인했다. 게시판 리소스를 일반 저장 모델처럼 조회하는 시도는 거부됐다.
+5. `squash 2` 미리보기와 저장한 명세가 일치했다. 기존 설치에서는 `--squashed` 전환을 거부하고, 같은 파일을 가진 별도 빈 DB에서는 2번 한 건으로 설치했다. 관리 명령으로 채운 상품 보고서가 같고 기존 글은 원래 DB에만 남았다.
+
+복구 검사는 이력 적용 전 실물 테이블 충돌을 대상으로 했다. DB 내부 작업 도중 전원이 끊어지는 모든 경우를 포함하지 않는다. 일부 DDL이나 데이터 이전이 끝난 경우에는 [단계별 복구 안내](RECOVERY.md#p25-기존-db와-이력-복구)를 따른다.
+
+### 검사와 비용의 경계
+
+- 세 DB에서 [조회 계획](../crates/nuages/tests/storage/reports/explain.rs), [선택 열과 집합](../crates/nuages/tests/storage/reports/projections.rs), 권한과 조직 경계를 확인했다. SQLite에서 [중첩·동시 측정과 잘못된 행](../crates/nuages/tests/storage/resource_reads/measurement.rs)을 검사했다. 잘못된 키를 포함한 777행 조회는 오류를 반환했고, 같은 스냅샷의 후속 조회로 나머지 465행의 값을 검증했다.
+- [기능별 PR 검사](DELIVERY.md#4-pr의-가벼운-ci)와 위 로컬 앱·서버 DB 실행을 구분한다. 상시 CI에 빌드 시간·메모리 수치와 부하 실험을 추가하지 않았다.
+- SQLx·풀 교체, 운영 환경의 처리량 및 p99, 다른 OS에서의 성능과 crates.io 배포는 이번 결과에 포함되지 않는다.
 
 ## P25 기존 프로젝트와 장기 유지
 

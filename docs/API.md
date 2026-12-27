@@ -486,6 +486,10 @@ fn press() -> App {
 
 ## 5. ORM, 자동 처리와 직접 작성한 뷰
 
+[열 선택과 벡터](MODELS.md#필요한-열을-벡터로-받기) · [SQL 미리보기와 실행 계획](MODELS.md#sql-실행-횟수와-계획-확인하기) · [실제 비용과 개발 도구](ORM_PERFORMANCE.md)
+
+`Item::filter(|i| i.stock.gt(0)).asc(|i| i.stock)`으로 조회를 선언하고 `query.project_with(|i| (i.id, i.sku)).limit(20).all(&mut tx).await?`로 필요한 값만 가져온다. 기존 상수, `cols()`와 클로저가 같은 열을 가리킨다. 모델 필드를 추가해도 API의 공개 필드와 쓰기 권한은 그대로 유지한다.
+
 저장 전용 모델에서 새로 시작할 때는 [조건과 정렬](MODELS.md#모델에서-조건과-정렬-선택하기)을 지정한다. 이미 등록된 뷰는 현재 사용자의 `ctx.objects()`에서 이어 간다. 실패할 수 있는 사용자 키 조회는 조건을 만들기 전에 처리한다.
 
 ```rust
