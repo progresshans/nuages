@@ -1,5 +1,25 @@
 # Nuages 개발 버전 설치와 업그레이드
 
+## 메타데이터 확장과 기존 수동 모델
+
+일반 앱의 `#[derive(Model)]` 선언, 생성한 열, `field()`로 읽는 값과 저장 이력은 유지한다. 런타임과 파생 매크로는 같은 후보의 소스를 사용한다.
+
+- `Kind`를 외부에서 전부 열거한 match에는 새 저장 종류를 위한 기본 분기를 추가한다. 처리할 수 없는 종류를 기존 타입으로 조용히 변환하지 않는다.
+- 수동으로 `Field`의 모든 멤버를 채운 코드는 `Field::new`로 시작한 뒤 필요한 속성을 지정한다. 구조 분해는 `..`을 둔다. 생성자는 기본적으로 저장 전용이며, 입력과 출력을 명시해야 한다. 모델의 관계·소유자·버전·권한 검사는 계속 적용된다.
+
+```rust
+use nuages::data::{Field, Kind};
+
+const TITLE: Field = {
+    let mut field = Field::new("title", "book_title", Kind::Text);
+    field.max_len = Some(120);
+    field.readable = true;
+    field
+};
+```
+
+[열 설명자와 수동 생성 비교](../crates/nuages/tests/storage/resource_reads/columns.rs) · [Cargo 호환성 지침](https://doc.rust-lang.org/cargo/reference/semver.html)
+
 ## 새 프로젝트
 
 [첫 실행](../README.md#run-your-first-app)은 현재 체크아웃에서 CLI를 빌드해 새 프로젝트를 만든다. CLI를 별도 경로에 설치하려면 [설치 명령](../crates/nuages-cli/README.md)을 사용한다. Rust 1.95 이상이 필요하다. 공개 레지스트리에는 발행하지 않았다. 팀에서는 [전체 Git 커밋으로 고정](../crates/nuages-cli/README.md#nuages-소스-선택)하거나 로컬 소스를 앱과 같은 위치 관계에 두고 버전을 함께 고정한다. 기존 앱의 소스를 전환하려면 `Cargo.toml`의 `nuages` 항목에서 기존 `default-features`와 기능 목록은 보존하고 `path` 또는 `git`·`rev`·`version`을 변경한다. 변경한 뒤 `cargo check`로 잠금 파일을 갱신하고 두 Nuages 크레이트의 출처와 추가 변경을 확인한다. 별도 빌드가 필요한 경우에는 그 명령으로 대신한다.

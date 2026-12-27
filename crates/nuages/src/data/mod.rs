@@ -161,6 +161,7 @@ pub trait Entity: Send + Sync + 'static {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Kind {
     Key,
     Ref,
@@ -196,6 +197,7 @@ pub enum LiteralDefault<T = &'static str> {
 /// Storage and request metadata produced from one field declaration.
 /// The public read/write flags are upper bounds that policy may narrow.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Field {
     pub name: &'static str,
     pub column: &'static str,
@@ -243,6 +245,39 @@ impl Kind {
 }
 
 impl Field {
+    /// Create storage-only metadata, for a hand-written model. Prefer
+    /// `#[derive(Model)]` and [Column::field] for ordinary application code.
+    /// Opt into any required public capabilities explicitly.
+    ///
+    /// ```
+    /// use nuages::data::{Field, Kind};
+    /// const NAME: Field = Field::new("name", "display_name", Kind::Text);
+    /// assert!(!NAME.readable && !NAME.create && !NAME.update);
+    /// ```
+    pub const fn new(name: &'static str, column: &'static str, kind: Kind) -> Self {
+        Self {
+            name,
+            column,
+            kind,
+            nullable: false,
+            unique: false,
+            default: None,
+            literal_default: None,
+            max_len: None,
+            min: None,
+            target: None,
+            target_columns: &[],
+            on_delete: None,
+            from_actor: false,
+            label: name,
+            multiline: false,
+            readable: false,
+            create: false,
+            update: false,
+            related: &[],
+        }
+    }
+
     /// Whether omitting this writable field would leave no value to store.
     pub fn required_on_create(&self) -> bool {
         !self.nullable && self.default.is_none() && self.literal_default.is_none()
