@@ -355,10 +355,56 @@ async fn fresh(database: Option<&str>) -> Result<()> {
     site.migrations().make()?;
     site.migration_command("check").await?;
     site.migration_command("apply").await?;
-    use_library(&site).await
+    use_library(&site, root.path(), database).await
 }
 
-async fn use_library(site: &Project) -> Result<()> {
+async fn preview_publisher(
+    app: &Application,
+    root: &Path,
+    database: Option<&str>,
+    id: &str,
+) -> Result<()> {
+    // Use the installed application binary against this test's private DB.
+    // Neither the title nor a publisher's ID belongs in the report.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_books"));
+    command
+        .current_dir(root)
+        .env_remove("BOOKS_MIGRATION_STAGE")
+        .env_remove("NUAGES_ORIGIN")
+        .env_remove("DATABASE_URL");
+    if let Some(url) = database {
+        command.env("DATABASE_URL", url);
+    }
+    let key = id.parse::<i64>().unwrap();
+    let before = app.audit("library.Publisher", key).await?;
+    assert_eq!(before.len(), 1);
+    let out = command
+        .args(["preview-delete", "library.Publisher", id])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "preview-delete failed: {}",
+        out.status
+    );
+    let report: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(report["preview_only"], true);
+    assert_eq!(report["authorization_checked"], false);
+    assert!(report.get("id").is_none());
+    assert!(!report.to_string().contains("봄"));
+    let books = report["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["child"] == "library.Book" && r["column"] == "press_id")
+        .unwrap();
+    assert_eq!(books["on_delete"], "Restrict");
+    assert_eq!(books["direct_rows"], 1);
+    let after = app.audit("library.Publisher", key).await?;
+    assert_eq!(serde_json::to_value(after)?, serde_json::to_value(before)?);
+    Ok(())
+}
+
+async fn use_library(site: &Project, root: &Path, database: Option<&str>) -> Result<()> {
     let app = site.start().await?;
     let clerk = app.test_user("clerk").await?;
     app.auth()?
@@ -380,6 +426,7 @@ async fn use_library(site: &Project) -> Result<()> {
         .expect_status(201)
         .json()?;
     assert_eq!(book["press"], json!({"id":press["id"],"name":"봄"}));
+    preview_publisher(&app, root, database, press["id"].as_str().unwrap()).await?;
     staff
         .delete(&format!(
             "{PRESS_LIST}{}/?version=1",
@@ -430,7 +477,7 @@ async fn compact(database: Option<&str>) -> Result<()> {
     );
     assert!(site.migration_to("revert", 6).await.is_err());
     site.migration_command("apply").await?;
-    use_library(&site).await?;
+    use_library(&site, path, database).await?;
     assert_eq!(fs::read_to_string(manifest)?, digest);
     let reopened = site.start().await?;
     assert_eq!(reopened.audit("library.Loan", 1).await?.len(), 2);
