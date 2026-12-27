@@ -430,7 +430,7 @@ impl Transaction {
                 if i != 0 {
                     sql.push(",");
                 }
-                bind_key(&mut sql, key.object_id());
+                bind_key(&mut sql, key.object_id(), dialect, M::field("id")?.native);
             }
             sql.push(")");
             if let Some((links, _)) = &through {

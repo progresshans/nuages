@@ -593,6 +593,19 @@ impl Schema {
                 source.name, field.name
             )));
         }
+        if field.kind == Kind::UuidRef {
+            // The account UUID module keeps its published text schema.
+            let inherited = match target_model {
+                Some(table) => table.column("id")?.native,
+                None => false,
+            };
+            if inherited != field.native {
+                return Err(Error::Schema(format!(
+                    "use matching UUID storage on {}.{} and {target}.id",
+                    source.name, field.name
+                )));
+            }
+        }
         let parent = target_model.and_then(|t| t.scope.as_deref());
         let fail = || {
             Error::Schema(format!(

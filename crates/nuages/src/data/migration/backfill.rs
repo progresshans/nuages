@@ -184,6 +184,7 @@ impl Backfill {
             source: source.column,
             calculation,
             target: target.column,
+            native_key: table.column("id")?.native,
             key,
             kind: to.kind,
             migration: previous.id,
@@ -203,6 +204,7 @@ pub struct BackfillPlan {
     calculation: Option<Calculation>,
     target: &'static str,
     key: Kind,
+    native_key: bool,
     kind: Kind,
     migration: usize,
     fingerprint: String,
@@ -364,20 +366,13 @@ impl History {
     }
 }
 
-fn bind_key(statement: &mut Statement, key: ObjectId) {
-    match key {
-        ObjectId::Integer(id) => statement.push_bind(id.get()),
-        ObjectId::Uuid(id) => statement.push_bind(id.to_string()),
-    };
-}
-
-fn selected(mut query: Statement, keys: &[ObjectId]) -> Statement {
+fn selected(mut query: Statement, keys: &[ObjectId], driver: Dialect, native: bool) -> Statement {
     query.push(" AND id IN (");
     for (i, key) in keys.iter().copied().enumerate() {
         if i > 0 {
             query.push(",");
         }
-        bind_key(&mut query, key);
+        super::super::query::bind_key(&mut query, key, driver, native);
     }
     query.push(")");
     query
@@ -437,7 +432,7 @@ impl BackfillPlan {
         sql.push(" FROM ").push(ident(&self.table));
         if let Some(key) = after {
             sql.push(" WHERE id > ");
-            bind_key(&mut sql, key);
+            super::super::query::bind_key(&mut sql, key, tx.dialect(), self.native_key);
         }
         // Lock only this bounded set. A concurrent worker can rediscover a
         // row after waiting, but cannot replace a previously written value.
@@ -475,11 +470,21 @@ impl BackfillPlan {
             let size = WINDOW.min(limit - scanned);
             let keys = self.window(tx, after, size, invalid.as_deref()).await?;
             if !keys.is_empty() {
-                filled += selected(db::query(update.clone()), &keys)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                let mut verify = selected(db::query(check.clone()), &keys);
+                filled += selected(
+                    db::query(update.clone()),
+                    &keys,
+                    tx.dialect(),
+                    self.native_key,
+                )
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                let mut verify = selected(
+                    db::query(check.clone()),
+                    &keys,
+                    tx.dialect(),
+                    self.native_key,
+                );
                 verify.push(" ORDER BY id LIMIT 1");
                 if let Some(row) = verify.fetch_optional(&mut *tx).await? {
                     let key = diagnostic_id(&row, 0, self.key)?;
@@ -510,9 +515,10 @@ impl BackfillPlan {
     async fn progress(&self, tx: &mut Tx) -> Result<BackfillProgress> {
         let target = ident(self.target);
         let (expr, invalid) = self.expression(tx.dialect());
+        let id = super::super::native::aggregate_key(tx.dialect(), self.native_key);
         let preflight = invalid
             .as_ref()
-            .map(|guard| format!(", MIN(CASE WHEN {guard} THEN id END)"))
+            .map(|guard| format!(", MIN(CASE WHEN {guard} THEN {id} END)"))
             .unwrap_or_default();
         let count = |value: &str| {
             if tx.dialect() == Dialect::MySql {
@@ -521,7 +527,7 @@ impl BackfillPlan {
                 format!("COUNT({value})")
             }
         };
-        let conflict = format!("CASE WHEN {target}<>{expr} THEN id END");
+        let conflict = format!("CASE WHEN {target}<>{expr} THEN {id} END");
         let row = db::query(format!(
             "SELECT {}, {}, {}, MIN({conflict}){preflight} FROM {}",
             count("*"),

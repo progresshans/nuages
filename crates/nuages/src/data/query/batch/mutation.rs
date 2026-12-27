@@ -37,7 +37,7 @@ impl<M: Model> Query<M> {
                 let columns = [M::field("id")?, field];
                 let mut sql = self.row_selection(dialect, columns.into_iter(), &[], None)?;
                 let end = (start + batch_width(dialect, sql.bind_count())?).min(keys.len());
-                restrict_keys(&mut sql, "id", &keys[start..end]);
+                restrict_keys(&mut sql, dialect, M::field("id")?, &keys[start..end]);
                 sql.push(" ORDER BY q0.id").push(dialect.for_update());
                 let found = sql.fetch_all(&mut *conn).await?;
                 if found.len() != end - start {
@@ -154,7 +154,7 @@ impl<M: Model> Query<M> {
             sql.push(&column).push(" = CASE q0.id");
             for &(id, field, node) in cases {
                 sql.push(" WHEN ");
-                bind_key(&mut sql, id);
+                bind_key(&mut sql, id, dialect, M::field("id")?.native);
                 sql.push(" THEN ");
                 if field.native {
                     change::store(&mut sql, dialect, field, node)?;
@@ -172,7 +172,7 @@ impl<M: Model> Query<M> {
             sql.push(format!("{column} = {column} + 1"));
         }
         self.write_predicates(&mut sql, dialect)?;
-        restrict_keys(&mut sql, "id", keys);
+        restrict_keys(&mut sql, dialect, M::field("id")?, keys);
         Ok(sql)
     }
 
@@ -195,7 +195,7 @@ impl<M: Model> Query<M> {
             let mut sql = target.delete_sql(conn.dialect())?;
             let width = batch_width(conn.dialect(), sql.bind_count())?.min(remaining.len());
             let (batch, rest) = remaining.split_at(width);
-            restrict_keys(&mut sql, "id", batch);
+            restrict_keys(&mut sql, conn.dialect(), M::field("id")?, batch);
             let direct = sql.execute(&mut *conn).await?.rows_affected();
             if direct > width as u64 {
                 return Err(Error::Storage);
@@ -205,7 +205,7 @@ impl<M: Model> Query<M> {
                 // an earlier chunk. Only accept a short count if none of
                 // the previously locked keys remain.
                 let mut check = target.select(conn.dialect(), "SELECT 1")?;
-                restrict_keys(&mut check, "id", batch);
+                restrict_keys(&mut check, conn.dialect(), M::field("id")?, batch);
                 check.push(" LIMIT 1");
                 if check.fetch_optional(&mut *conn).await?.is_some() {
                     return Err(Error::Storage);

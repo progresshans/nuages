@@ -42,7 +42,25 @@ pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> 
         .json()?;
     assert_eq!(updated["received_at"], "2024-02-29T16:01:00.000001Z");
     assert_eq!(updated["paid"], true);
+    let manifest = json!({"copies":2,"codes":["BK-01","BK-02"],"comment":null});
+    let shipment = staff
+        .post_json(
+            "/api/staff/shipments/",
+            json!({"purchase_id":key,"manifest":manifest}),
+        )
+        .await?
+        .expect_status(201)
+        .json()?;
+    let id = shipment["id"].as_str().unwrap().parse::<UuidKey<()>>()?;
+    assert_eq!(shipment["purchase"]["price"], "42.10");
+    assert_eq!(shipment["manifest"], manifest);
+    let tracking = format!("/api/staff/shipments/{id}/");
+    assert_eq!(
+        staff.get(&tracking).await?.expect_status(200).json()?,
+        shipment
+    );
     let mut member = app.test_user("shelfreader").await?.login().await?;
+    member.get(&tracking).await?.expect_status(404);
     member.post_json(PATH, data).await?.expect_status(403);
     member.get(&detail).await?.expect_status(404);
     #[cfg(feature = "html")]

@@ -75,6 +75,10 @@ impl HistoricalValue {
     ) -> Result<()> {
         if column.native {
             let raw = match self {
+                Self::Document(d) => {
+                    return crate::data::native::validate_document(driver, d)
+                        .map_err(Error::Invalid);
+                }
                 Self::Date(d) => d.raw(),
                 Self::UtcDateTime(d) => d.raw(),
                 _ => return Ok(()),

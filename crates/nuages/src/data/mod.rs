@@ -240,7 +240,14 @@ impl Kind {
     pub const fn supports_native(self) -> bool {
         matches!(
             self,
-            Self::Bool | Self::Date | Self::LocalTime | Self::UtcDateTime | Self::Decimal { .. }
+            Self::Bool
+                | Self::Date
+                | Self::LocalTime
+                | Self::UtcDateTime
+                | Self::Decimal { .. }
+                | Self::UuidKey
+                | Self::UuidRef
+                | Self::Document
         )
     }
 

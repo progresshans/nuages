@@ -1,5 +1,6 @@
-//! A built-in v7 operation with a read-only planning path. SQL never casts
-//! user data: all three engines share historical codecs and exact unit math.
+//! A built-in v7 operation with a read-only planning path. Every engine
+//! shares historical codecs and exact unit math. An opt-in JSONB target
+//! delegates document equivalence to the destination engine.
 use super::{Column, Historical, HistoricalValue as Value, Table, diagnostic_id, ident};
 use crate::{
     Date, Error, LocalTime, Result, UtcDateTime,
@@ -32,7 +33,8 @@ impl Conversion {
         }
         use Kind::{Date, Decimal, Integer, LocalTime, Text, UtcDateTime};
         match (source.kind, target.kind) {
-            (Kind::Bool, Kind::Bool)
+            (Kind::Document, Kind::Document)
+            | (Kind::Bool, Kind::Bool)
             | (Text, Text | Integer | Decimal { .. } | Date | LocalTime | UtcDateTime)
             | (Integer | Decimal { .. }, Text | Integer | Decimal { .. })
             | (Date | UtcDateTime, Text | Date | UtcDateTime)
@@ -62,14 +64,17 @@ impl Conversion {
         let source = table.column(&self.from)?;
         let target = table.column(&self.to)?;
         let dialect = db.connection.dialect();
+        let jsonb = jsonb_comparison(dialect, source, target);
         let select = format!(
-            "SELECT id, {}, {} FROM {}",
+            "SELECT id, {}, {}{} FROM {}",
             source.read_sql(dialect),
             target.read_sql(dialect),
+            jsonb.as_deref().unwrap_or_default(),
             ident(&table.name)
         );
         let mut after = None;
-        // Keep only the three selected columns from one keyset page in memory.
+        // Keep one keyset page in memory. Compare prefilled JSONB in the
+        // same snapshot and statement, without one extra query per row.
         // The migration transaction owns all writes and the history row.
         const BATCH: i64 = 256;
         loop {
@@ -96,7 +101,14 @@ impl Conversion {
                 value.validate_storage(dialect, target).map_err(|_| {
                     self.conflict(label, id, "value outside destination storage range")
                 })?;
-                if current == value {
+                let matches = if jsonb.is_some() {
+                    row.try_get::<Option<bool>>(3)?.ok_or_else(|| {
+                        self.conflict(label, id, "value outside destination storage range")
+                    })?
+                } else {
+                    current == value
+                };
+                if matches {
                     continue;
                 }
                 if current != Value::Null {
@@ -115,6 +127,30 @@ impl Conversion {
             }
         }
     }
+}
+
+// JSONB can change the spelling of numbers at any depth. Compare using
+// PostgreSQL's exact numeric semantics, keeping SQL NULL distinct from
+// JSON null. A text destination retains the ordinary document comparison.
+// PostgreSQL 16+ can check representability before casting a text source.
+// CASE guards the cast even when the planner reorders WHERE conditions.
+// An invalid source yields a NULL comparison, never a match or a write.
+fn jsonb_comparison(driver: db::Dialect, from: &Column, to: &Column) -> Option<String> {
+    if driver != db::Dialect::Postgres || !to.native || to.kind != Kind::Document {
+        return None;
+    }
+    let source = ident(&from.name);
+    let target = ident(&to.name);
+    Some(if from.native {
+        format!(", {source} IS NOT DISTINCT FROM {target}")
+    } else {
+        format!(
+            ", CASE WHEN {source} IS NULL THEN {target} IS NULL \
+             WHEN pg_catalog.pg_input_is_valid({source}, 'pg_catalog.jsonb') \
+             THEN CAST({source} AS pg_catalog.jsonb) IS NOT DISTINCT FROM {target} \
+             ELSE NULL END"
+        )
+    })
 }
 
 type Convert<T> = std::result::Result<T, &'static str>;
@@ -138,6 +174,7 @@ fn exact(value: Value, target: &Column) -> Convert<Value> {
     let result = match (value, target.kind) {
         (V::Null, _) => V::Null,
         (V::Bool(b), K::Bool) => V::Bool(b),
+        (V::Document(d), K::Document) => V::Document(d),
         (V::Integer(n), K::Integer) => V::Integer(n),
         (V::Text(s), K::Text) => V::Text(s),
         (V::Date(d), K::Date) => V::Date(d),

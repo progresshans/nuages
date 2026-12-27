@@ -85,7 +85,7 @@ async fn inspect(
 ) -> Result<Preview> {
     let mut exists = db::query("SELECT 1 FROM ");
     exists.push(ident(&target.name)).push(" WHERE id = ");
-    bind_key(&mut exists, id);
+    bind_key(&mut exists, id, conn.dialect(), target.column("id")?.native);
     if exists.fetch_optional(&mut *conn).await?.is_none() {
         return Err(Error::NotFound);
     }
@@ -192,7 +192,7 @@ fn referencing(
         if index > 0 {
             sql.push(", ");
         }
-        bind_key(&mut sql, *key);
+        bind_key(&mut sql, *key, dialect, field.native);
     }
     sql.push(")");
     sql

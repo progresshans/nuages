@@ -156,6 +156,33 @@ impl<T: Cell> Cell for Option<T> {
     }
 }
 impl Row {
+    /// Only a typed key reader may consume a native UUID. Other String
+    /// reads retain SQLx's normal type checks (including external tables).
+    pub(crate) fn uuid_text<'a>(&self, index: impl Into<Index<'a>>) -> Result<String> {
+        let index = index.into();
+        #[cfg(feature = "postgres")]
+        #[allow(irrefutable_let_patterns)]
+        if let Self::Postgres(row) = self {
+            use sqlx::{TypeInfo, postgres::PgValueFormat};
+            let value = match index {
+                Index::Column(i) => row.try_get_raw(i)?,
+                Index::Name(name) => row.try_get_raw(name)?,
+            };
+            if value.type_info().name() == "UUID" {
+                let bytes = value.as_bytes().map_err(sqlx::Error::Decode)?;
+                return match value.format() {
+                    PgValueFormat::Binary => uuid::Uuid::from_slice(bytes)
+                        .map(|id| id.to_string())
+                        .map_err(|e| sqlx::Error::Decode(e.into())),
+                    PgValueFormat::Text => {
+                        String::from_utf8(bytes.to_vec()).map_err(|e| sqlx::Error::Decode(e.into()))
+                    }
+                };
+            }
+        }
+        self.try_get(index)
+    }
+
     pub(crate) fn try_get<'a, T: Cell>(&self, index: impl Into<Index<'a>>) -> Result<T> {
         T::decode(self, index.into())
     }

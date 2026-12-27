@@ -705,9 +705,13 @@ pub(super) fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-pub(super) fn bind_key(sql: &mut Sql, key: ObjectId) {
+pub(super) fn bind_key(sql: &mut Sql, key: ObjectId, driver: Dialect, native: bool) {
     match key {
         ObjectId::Integer(key) => sql.push_bind(key.get()),
+        ObjectId::Uuid(key) if native && driver == Dialect::Postgres => sql
+            .push("CAST(")
+            .push_bind(key.to_string())
+            .push(" AS UUID)"),
         ObjectId::Uuid(key) => sql.push_bind(key.to_string()),
     };
 }
@@ -717,6 +721,14 @@ fn bind(sql: &mut Sql, dialect: Dialect, field: &Field, value: &Scalar) -> Resul
         && let Scalar::Integer(raw) = value
     {
         super::native::validate_raw(dialect, field.kind, *raw)?;
+    }
+    if field.native
+        && field.kind == Kind::Document
+        && dialect != Dialect::Sqlite
+        && let Scalar::Text(text) = value
+    {
+        super::native::validate_document(dialect, &text.parse()?)
+            .map_err(|code| Error::field(field.name, code))?;
     }
     super::native::store(sql, dialect, field.kind, field.native, |sql| {
         bind_value(sql, field.kind, field.name, value)
@@ -839,7 +851,7 @@ fn predicate(
             link.open(sql, dialect, level, table, child)?;
             if let Some((field, key)) = restriction(organization)? {
                 sql.push(format!("q{next}.{} = ", ident(field.column)));
-                bind_key(sql, key);
+                bind_key(sql, key, dialect, field.native);
                 sql.push(" AND ");
             }
             predicate(sql, dialect, organization, child, next)?;
@@ -1192,7 +1204,7 @@ impl<M: Model> Query<M> {
         let mut sql = self.row_selection(dialect, fields, joins, None)?;
         if let Some(id) = id {
             sql.push(" AND q0.id = ");
-            bind_key(&mut sql, id.object_id());
+            bind_key(&mut sql, id.object_id(), dialect, M::field("id")?.native);
         } else {
             self.order(&mut sql, dialect)?;
         }
@@ -1536,7 +1548,7 @@ impl<M: Model> Query<M> {
     ) -> Result<()> {
         self.write_predicates(sql, dialect)?;
         sql.push(" AND q0.id = ");
-        bind_key(sql, id.object_id());
+        bind_key(sql, id.object_id(), dialect, M::field("id")?.native);
         match (
             M::FIELDS.iter().find(|f| f.kind == Kind::Revision),
             expected,

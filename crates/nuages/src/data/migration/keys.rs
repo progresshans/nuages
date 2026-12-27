@@ -194,9 +194,10 @@ impl ConstraintProbe {
             label.push_str(&format!(" WHERE {sql}"));
             present.push(sql);
         }
+        let identifier = super::super::native::aggregate_key(dialect, table.column("id")?.native);
         Ok(Self {
             sql: format!(
-                "SELECT MIN(id), MAX(id) FROM {} WHERE {} GROUP BY {} HAVING COUNT(*) > 1 ORDER BY MIN(id) LIMIT 1",
+                "SELECT MIN({identifier}), MAX({identifier}) FROM {} WHERE {} GROUP BY {} HAVING COUNT(*) > 1 ORDER BY MIN({identifier}) LIMIT 1",
                 ident(&table.name),
                 present.join(" AND "),
                 group.join(", ")

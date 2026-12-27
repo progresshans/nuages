@@ -263,8 +263,7 @@ uuid_value!(UuidRef);
 impl<M> Store for UuidKey<M> {
     const KIND: Kind = Kind::UuidKey;
     fn read(row: &Row, column: &str) -> Result<Self> {
-        let raw: String = row.0.try_get(column)?;
-        raw.parse().map_err(|_| Error::Storage)
+        row.0.uuid_text(column)?.parse().map_err(|_| Error::Storage)
     }
     fn scalar(self) -> Scalar {
         Scalar::Text(self.to_string())
