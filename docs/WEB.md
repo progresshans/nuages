@@ -275,11 +275,32 @@ pub fn app() -> App {
 
 본문을 받는 앱 경로에는 `.body_limit(bytes)`와 `.read_timeout(duration)`으로 더 작은 한도를 지정할 수 있다. 앱의 전역 한도와 경로별 한도 중 작은 값이 적용된다. SQL과 외부 I/O는 각각의 [기한](DATABASES.md#서비스의-기한과-결과-스트리밍)을 사용한다.
 
+#### 요청 상태와 응답 헤더
+
+`Middleware::provide`가 반환한 타입은 뒤 미들웨어의 `request.request_data::<T>()`와 뷰의 `ctx.request_data::<T>()`에서 빌려 쓴다. 타입 하나에 공급자 하나만 등록한다. 다른 요청의 값은 보이지 않는다.
+
+```rust
+struct Started(std::time::Instant);
+
+let timing = Middleware::provide(|_| async { Ok(Started(std::time::Instant::now())) })
+    .on_response(|request, _, headers| {
+        if let Some(when) = request.request_data::<Started>() {
+            headers.set("X-App-Elapsed-Ms", &when.0.elapsed().as_millis().to_string())?;
+        }
+        Ok(())
+    });
+let app = App::new("Reports").middleware(timing);
+```
+
+- 응답 경로는 진입한 순서의 역순으로 `on_response`와 `after`를 호출한다. 조기 거절, 오류와 처리 중 종료 응답도 실제 상태를 전달한다. 요청 ID는 전체 처리에서 동일하다. 응답이 만들어지기 전 요청 처리가 폐기되면 진입한 미들웨어의 `on_cancel`만 역순으로 정리한다. 응답 본문 전송이 끝났다는 알림은 아니다.
+- `Response::with_header`와 같은 `X-App-*`·`Server-Timing`·`ETag`·`Last-Modified`만 추가할 수 있다. 원래 응답과 더 안쪽에서 이미 설정한 값이 우선한다. 잘못된 설정으로 실패한 콜백의 추가 헤더는 버리고 원래 상태와 커밋을 유지한다. 버전이 있는 공용 정적 자산에는 요청별 추가 헤더를 넣지 않는다.
+- [Shop의 수신 처리 시간](../examples/shop/src/delivery.rs)과 [취소·동시 요청 검사](../crates/nuages/tests/storage/http_contract/middleware/lifecycle.rs)를 참고한다.
+
 #### 입력을 공개하거나 다른 시스템과 연결할 때
 
-- `public()`은 읽기 경로에만 적용한다. 일반 브라우저의 변경 요청은 현재 세션과 출처·CSRF를 검사한다. 별도 로그인 없는 신청 화면을 추가한다면 제출 전용 세션, CSRF 발급과 확인, 입력 제한·중복 처리와 호출 한도를 함께 결정한다. 기존 폼을 공개 쓰기로 바꾸는 옵션은 제공하지 않는다.
-- 서버 간 웹훅은 브라우저의 세션 규칙을 재사용하기 어렵다. 공급자가 정의한 원문 검증, 시간·이벤트 식별자와 재전송 처리, 업무 저장과 수신 확인의 순서를 전용 엔드포인트에서 정한다. 현재의 JSON 라우트를 공급자 서명 검증기로 간주하지 않는다.
-- `rate_limit`은 인증된 경로와 계정을 기준으로 앱 프로세스마다 적용한다. 여러 인스턴스가 같은 한도를 공유해야 하면 게이트웨이 또는 공용 저장소에서 제한 키, 기간, 원자적 갱신과 장애 시 동작을 정한다. 미들웨어의 완료 콜백에서 저장 작업을 재실행하지 않는다.
+- `public()`은 읽기에만 사용한다. [Agenda 문의](../examples/agenda/src/inquiries.rs)처럼 `FormView::guest()`를 명시하면 로그인 전에도 현재 브라우저 세션으로 제출할 수 있다. 허용 출처·세션·CSRF를 확인한다. HTML과 JSON이 하나의 폼 이름으로 호출 한도를 공유한다. [스펙과 재시도](SECURITY.md#비회원-양식과-서버-알림)
+- 서버 간 알림에는 `Route::webhook`과 `Webhook::new`로 고정 POST 주소와 검증기·운영 계정을 선언한다. 서명한 원문 검증을 통과한 뒤에만 지정된 계정으로 처리한다. [Shop의 구현과 수신 확인](../examples/shop/README.md#배송사-알림과-재전송)
+- `rate_limit`은 일반 인증 경로에서 계정별로, 비회원 폼에서 세션별로 각 앱 프로세스 안에서 적용한다. 여러 인스턴스가 같은 한도를 공유해야 하면 게이트웨이 또는 공용 저장소에서 제한 키, 기간, 원자적 갱신과 장애 시 동작을 정한다. 미들웨어의 완료 콜백에서 저장 작업을 재실행하지 않는다.
 
 ### 본문 한도와 파일
 
