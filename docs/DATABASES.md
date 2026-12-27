@@ -981,6 +981,10 @@ nuages migrations status
 
 ## 6. 드라이버 교체 기준
 
+첫 배포 후보는 세 DB 모두 SQLx를 쓴다. [P34 후속 측정](ORM_PERFORMANCE.md#p34-이후-드라이버와-왕복-비교)에서 같은 SQL의 처리량보다 왕복 횟수와 MySQL 계획의 영향이 큰 경로를 확인했다. 실제 부하에서 목표를 못 맞추면 풀 획득·실행·수신과 변환·잠금·앱 CPU를 구분한다. 지원해야 하는 필수 기능을 제공하지 못하는 경우에는 배포 전이라도 해당 경로를 비교한다.
+
+비교할 때는 드라이버별로 연결 예산, 인증서·호스트 검증, 격리 수준, 시간대, 대소문자와 정렬, [갱신 행 수](https://docs.rs/sqlx/latest/sqlx/mysql/struct.MySqlConnectOptions.html#method.found_rows), 준비 문장과 [풀 반환 시 세션 재설정](https://docs.rs/mysql_async/latest/mysql_async/struct.PoolOpts.html#method.with_reset_connection)을 맞춘다. 같은 값 저장, 위반 제약의 식별, 기한과 취소, 저장점 복원, 커밋 결과 불명과 동일한 업무 감사도 대조한다. 결과가 불확실한 쓰기를 자동 재실행하지 않는다. 대량 적재는 기존 [PostgreSQL COPY](https://docs.rs/sqlx/latest/sqlx/postgres/struct.PgConnection.html#method.copy_in_raw)의 적합성도 먼저 확인한다.
+
 PostgreSQL은 독립 조회의 왕복과 풀 대기가 실제 병목이면 tokio-postgres를 비교한다. 트랜잭션 중인 연결을 독립 요청과 공유하지 않는다. MySQL은 mysql_async와 비교할 때 세션 초기화·명령 캐시·TLS·취소 보장을 맞춘다. SQLite는 목록 변환, 사용자 함수, 메모리 비용이 중요한 경우 rusqlite 전용 워커를 비교한다. [실험별 수치와 제한](RESEARCH.md)을 먼저 읽는다.
 
 새 드라이버의 기능이 기존 사용자 계약을 충족하고 실제 앱 부하에서 이득이 반복될 때만 채택한다. 다른 DB로 저장 데이터를 옮기는 작업은 드라이버 교체와 따로 계획한다. 이전에는 타입 범위, 키 시퀀스, 정렬·유일성, 파일·인덱스, 데이터 대사와 복귀 시점도 필요하다.
