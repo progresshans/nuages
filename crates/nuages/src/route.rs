@@ -19,7 +19,7 @@ mod params;
 pub use params::{HeaderParam, QueryParam};
 pub(crate) use params::{PathKind, QueryKind};
 
-use axum::http::Method;
+use axum::http::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
@@ -35,6 +35,16 @@ pub(crate) enum Output {
     Html,
     #[cfg(feature = "images")]
     Image,
+}
+
+// JSON service POSTs always support a 200 reply. The app may distinguish
+// an initial creation or a submission for processing from a replay.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PostSuccess {
+    Standard,
+    Created,
+    Accepted,
+    Conflict,
 }
 
 pub(crate) struct Contract {
@@ -54,7 +64,27 @@ pub(crate) struct Contract {
     pub read_timeout: Option<Duration>,
     pub rate_limit: Option<(u32, Duration)>,
     pub paged: bool,
-    pub created: bool,
+    post_success: PostSuccess,
+}
+
+impl Contract {
+    fn allow(&mut self, outcome: PostSuccess) {
+        self.post_success =
+            if self.post_success == PostSuccess::Standard || self.post_success == outcome {
+                outcome
+            } else {
+                PostSuccess::Conflict
+            };
+    }
+
+    // Validation and OpenAPI share one status declaration.
+    pub(crate) fn additional_success(&self) -> Option<StatusCode> {
+        match self.post_success {
+            PostSuccess::Standard | PostSuccess::Conflict => None,
+            PostSuccess::Created => Some(StatusCode::CREATED),
+            PostSuccess::Accepted => Some(StatusCode::ACCEPTED),
+        }
+    }
 }
 
 /// Application service view. Services require a session by default.
@@ -109,7 +139,7 @@ impl<V: 'static> Route<V> {
                 read_timeout: None,
                 rate_limit: None,
                 paged: false,
-                created: false,
+                post_success: PostSuccess::Standard,
             },
         }
     }
@@ -189,7 +219,13 @@ impl<V: 'static> Route<V> {
         // DELETE has no request body but uses the same credential
         // requirements as the other writes.
         let write = self.contract.method != Method::GET;
-        if (self.contract.created && self.contract.method != Method::POST)
+        if self.contract.post_success == PostSuccess::Conflict {
+            return Err(Error::Schema(format!(
+                "{}: choose either created() or accepted() for a POST",
+                self.name
+            )));
+        }
+        if (self.contract.additional_success().is_some() && self.contract.method != Method::POST)
             || (self.contract.paged && write)
             || !self
                 .name
@@ -482,7 +518,15 @@ impl Route {
     }
     /// The first delivery can return 201 while an idempotent replay uses 200.
     pub fn created(mut self) -> Self {
-        self.contract.created = true;
+        self.contract.allow(PostSuccess::Created);
+        self
+    }
+    /// Allow a JSON POST to return 202 when processing is pending, in
+    /// addition to 200 for a replay. Both replies use the declared schema.
+    /// The handler decides the status and owns durability and deduplication.
+    /// Mutually exclusive with [Self::created].
+    pub fn accepted(mut self) -> Self {
+        self.contract.allow(PostSuccess::Accepted);
         self
     }
     /// Require a multipart file and a JSON object in the "data" part.

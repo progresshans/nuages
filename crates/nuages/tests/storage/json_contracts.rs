@@ -164,6 +164,29 @@ async fn echo(mut ctx: Context) -> Result<Response> {
     ctx.json(json!({"title":msg.title}))
 }
 
+fn post_with_status(name: &str, path: &str, status: u16, value: &'static str) -> Route {
+    Route::post(name, path, title, title, move |_| async move {
+        Response::json(status, json!({"title":value}))
+    })
+}
+
+#[test]
+fn a_submission_declares_one_post_outcome_besides_replay() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let post = || post_with_status("pending", "/pending/", 202, "ready");
+    for route in [
+        post().created().accepted(),
+        post().accepted().created(),
+        Route::patch("patch", "/pending/", title, title, echo).accepted(),
+    ] {
+        let app = App::new("Invalid")
+            .accounts(Accounts::username())
+            .route(route);
+        assert!(matches!(app.project(dir.path()), Err(Error::Schema(_))));
+    }
+    Ok(())
+}
+
 fn app() -> App {
     App::new("Contract")
         .accounts(Accounts::username())
@@ -181,6 +204,10 @@ fn app() -> App {
                 })
             }).public()))
         .route(Route::post("save", "/manual/", title, title, echo))
+        .route(post_with_status("queue", "/queue/", 202, "ready").accepted())
+        .route(post_with_status("undeclared", "/undeclared/", 202, "ready"))
+        .route(post_with_status("wrong", "/wrong/", 201, "ready").accepted())
+        .route(post_with_status("broken", "/broken/", 202, "secret data").accepted())
         .route(Route::patch("edit", "/manual/", title, title, echo))
         .route(Route::post(
             "normalized",
@@ -298,6 +325,20 @@ async fn all_json_paths_apply_their_published_input_and_response() -> Result<()>
         )
         .await?
         .expect_status(200);
+    let submission = json!({"title":"short"});
+    let accepted = client
+        .post_json("/queue/", submission.clone())
+        .await?
+        .expect_status(202);
+    assert_eq!(accepted.json()?, json!({"title":"ready"}));
+    for path in ["/undeclared/", "/wrong/", "/broken/"] {
+        let error = client
+            .post_json(path, submission.clone())
+            .await?
+            .expect_status(500);
+        assert_eq!(error.json()?["code"], "internal");
+        assert!(!error.text()?.contains("secret data"));
+    }
     for (request, expected) in [
         (json!({"title":"short"}), 200),
         (json!({"title":"excess"}), 422),

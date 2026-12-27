@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 
 mod routes;
-pub use routes::Creation;
+pub use routes::{Acceptance, Creation};
 
 /// Generate a schema for the JSON accepted by `T`, including input defaults.
 pub fn request<T: JsonSchema + ?Sized>() -> Value {

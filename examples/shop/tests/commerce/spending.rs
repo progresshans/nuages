@@ -5,6 +5,45 @@ use shop_app::models::*;
 
 use super::{Fixture, login, product};
 
+async fn request_approval(
+    app: &Application,
+    f: &Fixture,
+    peer: &mut Client,
+    buyer: &mut Client,
+    cart: &serde_json::Value,
+) -> Result<()> {
+    let path = format!("/api/organizations/{}/order-requests/", f.org);
+    let submit = peer
+        .post_json(&path, cart.clone())
+        .await?
+        .expect_status(202)
+        .json()?;
+    let id = submit["id"].as_str().unwrap();
+    let monitor = format!("{path}{id}/");
+    assert_eq!(submit, json!({"id": id, "status_url":monitor}));
+    assert_eq!(
+        peer.get(&monitor).await?.expect_status(200).json()?,
+        json!({"id":id,"approved":false})
+    );
+    app.client().get(&monitor).await?.expect_status(401);
+    buyer.get(&monitor).await?.expect_status(404);
+    assert_eq!(
+        peer.post_json(&path, cart.clone())
+            .await?
+            .expect_status(200)
+            .json()?,
+        submit
+    );
+    let mut conflict = cart.clone();
+    conflict["lines"][0]["quantity"] = json!("1");
+    peer.post_json(&path, conflict).await?.expect_status(409);
+    assert_eq!(
+        app.audit("shop.Purchase", id.parse().unwrap()).await?.len(),
+        1
+    );
+    Ok(())
+}
+
 pub(super) async fn check(
     app: &Application,
     f: &Fixture,
@@ -71,10 +110,18 @@ pub(super) async fn check(
             "idempotency_key":format!("usd-{index}"),
             "lines":[{"product_id":item.id,"quantity":units}]
         });
+        // A first submission to the short approval endpoint is a replay
+        // through ordinary checkout. Both share one stock reservation.
+        let status = if index == 0 {
+            request_approval(app, f, &mut peer, buyer, &order).await?;
+            200
+        } else {
+            201
+        };
         receipts.push(
             peer.post_json(&format!("/api/organizations/{}/orders/", f.org), order)
                 .await?
-                .expect_status(201)
+                .expect_status(status)
                 .json()?,
         );
     }

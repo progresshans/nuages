@@ -192,7 +192,7 @@ impl<V> Route<V> {
         let route = &self.contract;
         if route.public
             || route.api_token
-            || route.created
+            || route.additional_success().is_some()
             || route.rate_limit.is_some()
             || self.body != crate::web::BodyKind::Json
             || self.path.contains('{')

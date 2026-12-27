@@ -98,6 +98,7 @@ fn webhook_declarations_require_an_exclusive_authentication_mode() -> Result<()>
         site().commands().route(route().public()),
         site().commands().route(route().api_token()),
         site().commands().route(route().created()),
+        site().commands().route(route().accepted()),
         site().commands().route(route().query("account")),
         site().commands().route(route().header("X-Client-Version")),
         site()

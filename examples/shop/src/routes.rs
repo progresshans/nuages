@@ -1,6 +1,6 @@
 //! Route declarations, response schemas and handlers in one application.
 mod approvals;
-mod checkout;
+pub(super) mod checkout;
 
 use crate::{
     catalog::{self, List, ProductView},

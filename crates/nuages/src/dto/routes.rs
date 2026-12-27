@@ -15,6 +15,16 @@ pub enum Creation<T> {
     Replayed(T),
 }
 
+/// Submission result for [Route::accept_typed]. Only the enclosed DTO
+/// is serialized. The application records the request and any queued work.
+#[derive(Debug)]
+pub enum Acceptance<T> {
+    /// Processing is still pending (202).
+    Accepted(T),
+    /// Return the prior receipt (200), irrespective of current progress.
+    Replayed(T),
+}
+
 macro_rules! typed_write {
     ($name:ident, $method:ident, $doc:literal) => {
         #[doc = $doc]
@@ -29,6 +39,30 @@ macro_rules! typed_write {
                 let work = ctx.input::<I>().map(|input| handler(ctx, input));
                 async move { Response::json(200, work?.await?) }
             })
+        }
+    };
+}
+
+macro_rules! typed_submission {
+    ($name:ident, $declare:ident, $result:ident, $first:ident, $status:literal, $doc:literal) => {
+        #[doc = $doc]
+        pub fn $name<I, O, F, Fut>(name: &str, path: &str, handler: F) -> Self
+        where
+            I: DeserializeOwned + JsonSchema + 'static,
+            O: Serialize + JsonSchema + 'static,
+            F: Fn(Context, I) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<$result<O>>> + Send + 'static,
+        {
+            Self::post(name, path, request::<I>, response::<O>, move |mut ctx| {
+                let work = ctx.input::<I>().map(|input| handler(ctx, input));
+                async move {
+                    match work?.await? {
+                        $result::$first(value) => Response::json($status, value),
+                        $result::Replayed(value) => Response::json(200, value),
+                    }
+                }
+            })
+            .$declare()
         }
     };
 }
@@ -63,24 +97,20 @@ impl Route {
         "PUT a complete, closed input DTO and return the output DTO with 200. See [Self::put_replace]."
     );
 
-    /// POST an input DTO and let the command distinguish creation from a
-    /// replay. The same output schema applies to both successful responses.
-    pub fn create_typed<I, O, F, Fut>(name: &str, path: &str, handler: F) -> Self
-    where
-        I: DeserializeOwned + JsonSchema + 'static,
-        O: Serialize + JsonSchema + 'static,
-        F: Fn(Context, I) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Creation<O>>> + Send + 'static,
-    {
-        Self::post(name, path, request::<I>, response::<O>, move |mut ctx| {
-            let work = ctx.input::<I>().map(|input| handler(ctx, input));
-            async move {
-                match work?.await? {
-                    Creation::Created(value) => Response::json(201, value),
-                    Creation::Replayed(value) => Response::json(200, value),
-                }
-            }
-        })
-        .created()
-    }
+    typed_submission!(
+        create_typed,
+        created,
+        Creation,
+        Created,
+        201,
+        "POST an input DTO and return 201 for creation or 200 for replay. Both outcomes use the same output schema."
+    );
+    typed_submission!(
+        accept_typed,
+        accepted,
+        Acceptance,
+        Accepted,
+        202,
+        "POST an input DTO and return 202 for pending work or 200 for replay. Both outcomes use the same output schema."
+    );
 }

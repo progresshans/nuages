@@ -42,13 +42,22 @@ async fn recursive_references_resolve_at_each_body_and_validate_locally() -> Res
         .accounts(Accounts::username())
         .route(tree("create_tree", "/trees/"))
         .route(tree("copy_tree", "/trees/{id}/copy/"))
+        .route(Route::accept_typed(
+            "import_tree",
+            "/import/",
+            |_, node: Node| async move { Ok(dto::Acceptance::Accepted(node)) },
+        ))
         .project(dir.path())?;
     let api = project.describe();
-    for path in ["/trees/", "/trees/{id}/copy/"] {
+    for (path, initial) in [
+        ("/trees/", "201"),
+        ("/trees/{id}/copy/", "201"),
+        ("/import/", "202"),
+    ] {
         let operation = &api["paths"][path]["post"];
         let input = &operation["requestBody"]["content"]["application/json"]["schema"];
         check(&api, input, "children");
-        for status in ["200", "201"] {
+        for status in ["200", initial] {
             let output = &operation["responses"][status]["content"]["application/json"]["schema"];
             check(&api, output, "branches");
         }
@@ -60,7 +69,12 @@ async fn recursive_references_resolve_at_each_body_and_validate_locally() -> Res
     let app = project.start().await?;
     let mut client = app.test_user("tree-reader").await?.login().await?;
     let body = json!({"children":[{"children":[]}]});
+    let queued = client
+        .post_json("/import/", body.clone())
+        .await?
+        .expect_status(202);
     let response = client.post_json("/trees/", body).await?.expect_status(200);
+    assert_eq!(queued.json()?, response.json()?);
     assert_eq!(response.json()?, json!({"branches":[{"branches":[]}]}));
     client
         .post_json("/trees/", json!({"children":[{"branches":[]}]}))
