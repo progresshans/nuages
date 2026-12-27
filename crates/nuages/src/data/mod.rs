@@ -217,19 +217,27 @@ impl Field {
     /// JSON and form input both use canonical decimal strings, including
     /// signed values outside the exact integer range of JavaScript numbers.
     pub(crate) fn parse_integer(&self, value: &Json) -> std::result::Result<i64, FieldError> {
-        let number = self.integer_literal(value)?;
+        let raw = value
+            .as_str()
+            .ok_or_else(|| FieldError::new(self.name, "invalid_type"))?;
+        self.integer_input(raw)
+    }
+
+    fn integer_input(&self, raw: &str) -> std::result::Result<i64, FieldError> {
+        let number = self.integer_literal(raw)?;
         self.validate_integer(number)?;
         Ok(number)
     }
 
-    fn integer_literal(&self, value: &Json) -> std::result::Result<i64, FieldError> {
-        let fail = |code| FieldError::new(self.name, code);
-        let raw = value.as_str().ok_or_else(|| fail("invalid_type"))?;
-        let number = raw.parse::<i64>().map_err(|_| fail("invalid_value"))?;
-        if raw != number.to_string() {
-            return Err(fail("invalid_value"));
+    fn integer_literal(&self, raw: &str) -> std::result::Result<i64, FieldError> {
+        // Reject a sign on zero, leading zeros and '+' without allocating
+        // another string. The parser checks remaining digits and overflow.
+        let invalid = || FieldError::new(self.name, "invalid_value");
+        match raw.as_bytes() {
+            b"0" => Ok(0),
+            [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => raw.parse().map_err(|_| invalid()),
+            _ => Err(invalid()),
         }
-        Ok(number)
     }
 
     fn validate_integer(&self, number: i64) -> std::result::Result<(), FieldError> {
