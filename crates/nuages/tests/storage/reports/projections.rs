@@ -1,0 +1,69 @@
+use super::*;
+use nuages::data::measure_queries;
+
+pub(super) async fn exercise(tx: &mut Transaction, visible: &Query<Talk>) -> Result<()> {
+    let ordered = visible.clone().asc(|c| c.title);
+    let selected = ordered.project_with(|c| (c.title, c.rating, c.title.length().named("letters")));
+    let preview = selected.preview_stream(tx)?;
+    assert_eq!(preview.bind_count, 2); // visibility and organization
+    assert!(preview.sql.contains("letters") && !preview.sql.contains("cost"));
+    let (rows, stats) = measure_queries(selected.all(tx)).await;
+    let rows = rows?;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 4));
+    assert_eq!(
+        rows,
+        [
+            ("Late".to_owned(), None, 4),
+            ("Quartet".to_owned(), Some(4), 7),
+            ("Swing".to_owned(), Some(5), 5),
+            ("Waltz".to_owned(), Some(5), 5),
+        ]
+    );
+    let key = CursorKey::generate()?;
+    let first = selected.cursor_page(tx, &key, None, 2).await?;
+    assert_eq!(first.items, rows[..2]);
+    let next = selected
+        .cursor_page(tx, &key, first.next.as_deref(), 2)
+        .await?;
+    assert_eq!(next.items, rows[2..]);
+    assert_eq!(
+        ordered.project(Talk::ID).all(tx).await?,
+        tx.keys(&ordered).await?
+    );
+
+    let ratings = visible.project_with(|c| c.rating);
+    let top = ratings
+        .distinct()
+        .order_by(Talk::RATING.desc().nulls_first())
+        .limit(2);
+    let (values, stats) = measure_queries(top.all(tx)).await;
+    assert_eq!(values?, [None, Some(5)]);
+    assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    let union = ratings
+        .union_all(ratings)
+        .order_by(Talk::RATING.desc())
+        .limit(5);
+    let (values, stats) = measure_queries(union.all(tx)).await;
+    assert_eq!(values?, [Some(5), Some(5), Some(5), Some(5), Some(4)]);
+    assert_eq!((stats.statements, stats.rows_returned), (1, 5));
+
+    // Even a zero limit or a denied branch must validate before dispatch.
+    let (_, stats) = measure_queries(async {
+        assert!(matches!(
+            visible.project_with(|c| c.cost).limit(0).all(tx).await,
+            Err(Error::Forbidden)
+        ));
+        let hidden = Pending::query();
+        assert!(matches!(
+            visible
+                .project_with(|c| c.event)
+                .union(hidden.project(Pending::EVENT))
+                .all(tx)
+                .await,
+            Err(Error::Forbidden)
+        ));
+    })
+    .await;
+    assert_eq!(stats.statements, 0);
+    Ok(())
+}

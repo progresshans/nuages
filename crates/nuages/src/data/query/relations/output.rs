@@ -91,6 +91,17 @@ impl Outputs {
         Ok(self)
     }
 
+    async fn collect<M: Model, S: Projected<M>>(
+        self,
+        tx: &mut Transaction,
+    ) -> Result<Vec<S::Output>> {
+        self.sql
+            .collect_rows(tx.connection_mut(), |row| {
+                S::decode(&Row(row), &mut self.names.iter())
+            })
+            .await
+    }
+
     async fn page<M: Model, S: Projected<M>>(
         self,
         tx: &mut Transaction,
@@ -414,6 +425,14 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         self.read(tx, number, size, &Options::default()).await
     }
 
+    /// Collect typed values in query order without loading full models.
+    /// Use [Self::stream] when the result may not fit in memory.
+    pub async fn all(&self, tx: &mut Transaction) -> Result<Vec<S::Output>> {
+        self.plan(tx, &Options::default(), None)?
+            .collect::<M, S>(tx)
+            .await
+    }
+
     /// Decode only the selected values, awaiting each visitor before advancing.
     /// Cancellation and visitor errors follow [Transaction::stream].
     pub async fn stream<F: Future<Output = Result<()>>>(
@@ -514,6 +533,14 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
 }
 
 impl<M: Model, S: Projected<M>> ProjectionRows<'_, M, S> {
+    /// Collect the ordered projection with any distinct clause and limit applied in SQL.
+    pub async fn all(&self, tx: &mut Transaction) -> Result<Vec<S::Output>> {
+        self.projection
+            .plan(tx, &self.options, None)?
+            .collect::<M, S>(tx)
+            .await
+    }
+
     /// Stream the ordered, optionally distinct result with its total cap.
     pub async fn stream<F: Future<Output = Result<()>>>(
         &self,

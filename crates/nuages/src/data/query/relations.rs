@@ -6,7 +6,10 @@ use super::{
     Column, Dialect, Field, Kind, Model, Page, Query, RecordKey, Relation, Row, SortDirection, Sql,
     Store, batch::GROUP_BINDS, bind_key, db, decode_page, ident, paging, registered,
 };
-use crate::{Error, Result, data::Transaction};
+use crate::{
+    Error, Result,
+    data::{HasColumns, Transaction},
+};
 
 mod eager;
 mod filters;
@@ -59,6 +62,19 @@ impl<M: Model> Query<M> {
             query: self,
             selection,
         }
+    }
+
+    /// Build a [Self::project] selection once from this model's typed columns.
+    /// The projection borrows the current query, including its filters and order.
+    /// For example, `products.project_with(|p| (p.id, p.price)).all(tx).await?`.
+    pub fn project_with<S: Projected<M>>(
+        &self,
+        selection: impl FnOnce(&M::Columns) -> S,
+    ) -> Projection<'_, M, S>
+    where
+        M: HasColumns,
+    {
+        self.project(selection(M::cols()))
     }
 }
 
