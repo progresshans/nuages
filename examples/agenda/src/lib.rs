@@ -170,7 +170,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
     // Keep the guest program identical for editors and anonymous visitors.
     let guide = Resource::<Event>::new()
         .name("agenda.program")
-        .schema::<Program>()
+        .read_as::<Program>()
         .narrow(published)
         .view(
             Route::list("program_json", "/api/guide/{slug}/", program_json)

@@ -2,9 +2,27 @@
 
 [Board](../examples/board/src)는 `nuages new`로 만드는 기본 앱이다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [Press](#다른-크레이트의-모델에-프로젝트-정책-적용하기)는 Board의 모델에 다른 정책과 화면을 연결하고, [Shop](#7-주문과-재고를-함께-저장할-때)은 여러 모델을 한 명령에서 처리한다. 현재 지원 범위는 [로드맵](ROADMAP.md)을 참고한다.
 
+## 작업에 맞는 선언 고르기
+
+[Board](../examples/board/src/lib.rs)에서 글을 작성하고 수정하려면 `Article`에 저장할 열과 공개할 필드를 정하고, `Policy`로 작성자와 편집자가 할 수 있는 일을 구분한다. 이 모델의 `Resource`에 `pages`, `api`, `admin`을 붙이면 일반 화면과 JSON API, 관리자에서 같은 규칙을 적용한다. 기본 CRUD에 별도 폼이나 전송 구조체를 작성할 필요는 없다.
+
+| 필요한 동작 | 먼저 쓸 API | 사용 예 |
+| --- | --- | --- |
+| 한 모델을 저장하고 편집한다 | `#[derive(Model)]`과 `#[schema(fields(...))]`로 저장 타입과 입출력 범위를 정하고, `App::mount`로 `Resource`를 등록한다. | [게시글과 승인 권한](#3-일반-모델과-게시글) |
+| 같은 데이터에서 읽기 전용 목록을 만든다 | `schema!`로 공개할 필드를 고르고 `.read_as::<Card>()`를 적용한다. 행 조건은 `.narrow(...)`로 더한다. | [게시한 글의 카드](#스키마가-더-필요할-때) |
+| 한 화면에서 이름, 표시나 쓰기 조건을 바꾼다 | `.with_schema(Schema::new()...)`에 `FieldOptions`와 생성·수정별 추가 입력을 지정한다. | [생성할 때만 초대 코드 받기](MODELS.md#등록과-수정에서-다른-입력-받기) |
+| HTML과 JSON에 같은 신청 절차를 제공한다 | `Form`에 필요한 입력만 고른다. 독립된 화면은 `FormView`에, 직접 만든 JSON 명령은 `Route::post` 등에 연결한다. | [Shop의 여러 상품 주문](../examples/shop/src/routes/checkout.rs) |
+| 여러 모델을 묶거나 별도 JSON 형식을 제공한다 | `dto` 기능을 켜고 `Route::get_typed`·`post_typed`에 핸들러를 등록한다. 요청과 응답 타입으로 OpenAPI를 만들고 실제 전송값도 검사한다. | [지출 확인 요청과 응답](WEB.md#요청과-응답-타입으로-json-경로-선언하기) |
+
+직접 조회할 때는 **누구의 권한으로 읽는지**를 먼저 정한다.
+
+- 리소스 목록은 `view.objects()`로 읽는다. 독립적으로 보고서를 만들 수 있는 리소스라면 트랜잭션에서도 `tx.resource::<M>(name)?`로 읽는다. 두 곳에서 같은 함수를 호출하려면 [`impl ReadScope<M>`](#화면과-명령에서-같은-보고서-쓰기)를 인자로 받는다. 행마다 필드를 숨기거나 중첩 객체를 보여 주면 `.page(n)`으로 등록된 표현을 유지한다.
+- `App::model`로 등록한 저장 전용 모델은 [`Query<M>`](MODELS.md#모델에서-조건과-정렬-선택하기)를 사용한다. 예를 들어 [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 직원 자격을 확인한 뒤 `Inquiry::query()`로 시작한다. 모델을 리소스로 등록하거나 필수 감사를 지정하면 직접 조회할 수 없다.
+- 고정된 열을 Rust 구조체로 받으려면 [`projection!`](#보이는-열을-구조체로-읽기)로 모델에서 타입을 가져온다. 타입을 직접 쓰거나 여러 모델이 같은 결과를 쓰면 [`#[derive(FromQuery)]`](MODELS.md#이름-있는-조회-결과와-관계)를 선택한다. 두 선언 모두 `page_as`에서 사용한다. 접근 권한은 조회 경로가 결정한다.
+
 ## 읽기와 재시도 이름 선택
 
-- `Resource::read_as::<Card>()`는 허용된 열 일부만 내보내는 읽기 전용 마운트를 만든다. 생성·수정 폼의 입력과 표시 설정은 `with_schema(Schema::new()...)`로 지정한다. 이전의 `schema::<Card>()`도 같은 읽기 투영을 만든다. [Board의 카드](../examples/board/src/lib.rs)
+- 새 코드에는 `.read_as::<Card>()`를 권장한다. 이전의 `.schema::<Card>()`도 같은 메서드를 호출한다. [Supply의 이전 버전](../examples/supply/tests/restock/rename.rs)처럼 기존 이름을 써도 필드와 읽기 전용 동작은 유지된다. 이 이름을 바꾸는 데 DB 이전은 필요 없다.
 - [주문 트랜잭션](../examples/shop/src/routes/checkout.rs)의 `TransactionRetry::max_retries(2)`는 최초 실행 후 최대 두 번 더 허용한다. [알림](../examples/shop/src/delivery.rs)의 `TaskRetry::max_attempts(2, first, ceiling)`는 최초 실행을 포함해 총 두 번까지다. 각각 기존 `nuages::Retry::new`와 `nuages::tasks::Retry::new`의 횟수와 실패 처리 규칙을 유지한다.
 
 ## 1. 기본 앱
@@ -568,7 +586,8 @@ fn press() -> App {
 | 모델 한 건의 기본 생성·수정과 조회 | `#[schema(fields(...))]`와 `Resource`. 이름·표시·입력만 바꾸면 `FieldOptions`나 `with_schema`를 쓴다. |
 | HTML과 JSON에서 한 업무를 제출 | [`Form`과 `FormView`](MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기). 추가 입력·확인값·선택지를 같은 곳에서 검사한다. |
 | 직접 작성한 JSON 명령에서 모델 필드를 재사용 | `Route::post` 또는 `patch`에 `Form`을 그대로 전달한다. `ctx.input()`에서 정리된 입력을 받는다. |
-| 주문 항목 배열, 여러 모델을 합친 요청이나 계산한 보고서 | `dto::request`와 `dto::response`에 앱의 전송 구조체를 지정한다. 이미 사용하는 수동 JSON Schema 함수도 그대로 쓸 수 있다. |
+| 여러 모델을 합친 요청이나 계산한 보고서 | [타입이 있는 JSON 경로](WEB.md#요청과-응답-타입으로-json-경로-선언하기)에서 입력과 반환 타입을 선언한다. 항목과 페이지 정보만 있으면 `Page<T>`를 돌려준다. 합계나 별도 응답 키가 필요하면 기존 보고서 구조체를 쓴다. |
+| 입력은 폼으로 검사하고 결과는 구조체로 반환 | [Shop 주문](../examples/shop/src/routes/checkout.rs)처럼 `Route::post`에 `Form`과 `dto::response::<Receipt>`를 조합한다. `dto::request`와 직접 작성한 JSON Schema 함수도 사용할 수 있다. |
 
 ### 공백 제거와 요청 명세
 
@@ -599,7 +618,7 @@ schemars = "1"
 한 구조체가 양방향으로 쓰일 때도 입력·출력의 필드 이름과 필수 여부가 다를 수 있다. 아래 코드는 일정 입력을 확인하는 경로다. 앱의 경로 등록에 `.route(preview_route())`를 추가한다.
 
 ```rust
-use nuages::{dto, prelude::*};
+use nuages::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -613,15 +632,10 @@ struct Schedule {
 }
 
 pub fn preview_route() -> Route {
-    Route::post(
+    Route::post_typed(
         "schedule.preview",
         "/api/schedule/preview/",
-        dto::request::<Schedule>,
-        dto::response::<Schedule>,
-        |mut ctx| async move {
-            let schedule: Schedule = ctx.input()?;
-            ctx.json(schedule)
-        },
+        |_ctx, schedule: Schedule| async move { Ok(schedule) },
     )
 }
 ```
@@ -633,7 +647,7 @@ pub fn preview_route() -> Route {
 - `new`에는 `i64`·`u64` 등 `i128`로 변환할 수 있는 정수를 넣는다. 더 큰 값은 정규 십진 문자열을 `parse`하거나 역직렬화한다. 부호·공백·선행 0과 JSON 숫자는 허용하지 않는다. 누락된 집계는 `Option<Count>`로 표현하면 값 없음과 0을 구별할 수 있다. 음수도 유효한 증감량에는 기존 부호 있는 형식을 유지한다.
 - 문자열로 받는 양의 `i64`는 `#[schemars(with = "nuages::dto::PositiveI64")]`로 선언한다. [주문 수량](../examples/shop/src/orders.rs)이 여기에 해당한다. 같은 범위를 적용할 수 없는 큰 집계에는 `PositiveInteger` 또는 `NonNegativeInteger`를 쓴다. 두 표기는 각각 양수와 0 이상의 정규 십진 문자열로, 64비트 저장 한도를 추가하지 않는다.
 - 요청은 객체로 감싼다. `{"lines":[...]}` 같은 중첩 배열과 최상위 배열 응답을 사용할 수 있다. 요청 명세의 최상위 타입으로 배열만 지정하면 앱 구성 단계에서 오류가 난다.
-- `Route::post`의 입력 선언과 `ctx.input::<T>()`는 같은 타입을 선택한다. 수동 선언과 Rust 처리기 사이의 타입 일치를 컴파일러가 전부 확인할 수는 없다. [오류 경로와 응답 검사](WEB.md#p27-입력-오류와-스키마-참조) 및 [변경 안내](UPGRADING.md#p27-모델-폼과-api)를 참고한다.
+- 위 `post_typed`에서는 변환된 입력을 두 번째 인자로 받는다. 일반 `Route::post`에 `dto::request::<T>`를 직접 지정한다면 핸들러의 `ctx.input::<T>()`에도 같은 타입을 사용한다. 수동 선언과 Rust 처리기 사이의 타입 일치를 컴파일러가 전부 확인할 수는 없다. [오류 경로와 응답 검사](WEB.md#p27-입력-오류와-스키마-참조) 및 [변경 안내](UPGRADING.md#p27-모델-폼과-api)를 참고한다.
 
 ## 5. ORM, 자동 처리와 직접 작성한 뷰
 
@@ -745,17 +759,10 @@ let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
 
 #### 보이는 열을 구조체로 읽기
 
-[Supply의 재고 CSV](../examples/supply/src/inventory.rs)처럼 고정된 필드를 원하면 로컬 열만 선택하는 `FromQuery` 구조체를 쓴다. 앱이 반환받은 구조체의 필드 이름을 바꿔도 원본 모델의 열로 접근 허용 여부를 확인한다.
+[Supply의 재고 CSV](../examples/supply/src/inventory.rs)는 직원에게 허용된 상품 열 다섯 개를 선택한다. `projection!`이 열의 Rust 타입을 가져와 `FromQuery`를 구현한 구조체를 만든다. 품번은 앱에서 정의한 `Sku` 타입을 유지한다.
 
 ```rust
-#[derive(FromQuery)]
-#[from_query(Product)]
-struct StockLine {
-    id: Key<Product>,
-    #[from_query(column = name)]
-    label: String,
-    on_hand: i64,
-}
+projection!(StockLine for Product { id, sku, name, on_hand, reorder_at });
 
 async fn stock_lines(mut products: impl ReadScope<Product>, page: u32)
     -> Result<Page<StockLine>>
@@ -764,7 +771,9 @@ async fn stock_lines(mut products: impl ReadScope<Product>, page: u32)
 }
 ```
 
-`scope.page_as::<StockLine>(page)`는 등록된 페이지 크기, 호출자의 조건과 정렬을 따른다. [직접 저장소 조회](MODELS.md#이름-있는-조회-결과와-관계)의 `query.page_as::<StockLine>(&mut tx, page, size)`와 같은 구조체를 사용할 수 있다. 리소스나 사용자에게 허용하지 않은 열은 거부한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
+`scope.page_as::<StockLine>(page)`는 등록된 페이지 크기, 호출자의 조건과 정렬을 따른다. 재고 열이 빠진 공개 카탈로그로 같은 함수를 호출하면 거부된다. `name as label`처럼 구조체의 필드 이름을 바꿔도 원본 열의 권한을 검사한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
+
+[직접 조회](MODELS.md#이름-있는-조회-결과와-관계)의 `query.page_as::<Message>(&mut tx, page, size)`는 트랜잭션과 페이지 크기를 앱이 전달한다. 이 경로는 참여하는 모든 모델에 직접 접근할 수 있을 때만 쓴다. [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 `Message`에 `Serialize`와 `JsonSchema`도 구현해 같은 `Page<Message>`를 HTML과 JSON에 사용한다. 별도의 응답 구조체로 같은 필드를 다시 선언할 필요가 없다.
 
 ### 직접 작성한 목록에서 페이지 사용하기
 

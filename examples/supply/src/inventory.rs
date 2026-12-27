@@ -94,7 +94,7 @@ schema!(ProductCard for Product, fields(id, sku, name), read_only);
 pub(super) fn names() -> Resource<Product> {
     Resource::new()
         .name("catalog.names")
-        .schema::<ProductName>()
+        .read_as::<ProductName>()
         .order_by(Product::NAME.asc())
         .view(
             Route::list(
@@ -120,7 +120,7 @@ async fn search(view: ListView<Product>) -> Result<Response> {
 // Purchase responses and the public catalog show the same product details.
 // A staff member opening either view still sees only this projection.
 pub(super) fn card() -> Resource<Product> {
-    Resource::new().schema::<ProductCard>()
+    Resource::new().read_as::<ProductCard>()
 }
 
 pub(super) fn catalog() -> Resource<Product> {

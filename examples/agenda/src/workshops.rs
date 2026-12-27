@@ -86,11 +86,11 @@ pub(super) fn register(app: App) -> App {
     // Computation receives only the already filtered wire representation.
     let directory = Resource::<Workshop>::new()
         .name("agenda.directory")
-        .schema::<Directory>()
+        .read_as::<Directory>()
         .nested(
             Workshop::SPEAKER,
             Resource::<Speaker>::new()
-                .schema::<PublicName>()
+                .read_as::<PublicName>()
                 .narrow(|_| Speaker::LISTED.eq(true)),
         )
         .with_schema(
