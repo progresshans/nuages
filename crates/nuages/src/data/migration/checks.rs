@@ -160,7 +160,15 @@ impl CheckExpr {
             } => {
                 let left = column(name)?.kind;
                 let right = match right {
-                    CheckValue::Column(other) => column(other)?.kind,
+                    CheckValue::Column(other) => {
+                        if column(name)?.native != column(other)?.native {
+                            return Err(Error::Schema(format!(
+                                "CHECK on {}.{name} mixes native and encoded columns",
+                                table.name
+                            )));
+                        }
+                        column(other)?.kind
+                    }
                     CheckValue::Integer(_) => Kind::Integer,
                     CheckValue::Bool(_) => Kind::Bool,
                 };
@@ -199,6 +207,14 @@ impl CheckExpr {
     }
 
     pub(super) fn sql(&self) -> String {
+        self.render(None)
+    }
+
+    pub(super) fn sql_for(&self, table: &Table, dialect: crate::db::Dialect) -> String {
+        self.render((dialect == crate::db::Dialect::Postgres).then_some(table))
+    }
+
+    fn render(&self, postgres: Option<&Table>) -> String {
         match self {
             Self::Compare {
                 column,
@@ -208,6 +224,12 @@ impl CheckExpr {
                 let right = match right {
                     CheckValue::Column(other) => ident(other),
                     CheckValue::Integer(n) => n.to_string(),
+                    CheckValue::Bool(value)
+                        if postgres
+                            .is_some_and(|table| table.column(column).is_ok_and(|f| f.native)) =>
+                    {
+                        value.to_string()
+                    }
                     CheckValue::Bool(value) => i64::from(*value).to_string(),
                 };
                 format!("({} {} {right})", ident(column), relation.sql())
@@ -224,7 +246,11 @@ impl CheckExpr {
                 };
                 format!(
                     "({})",
-                    terms.iter().map(Self::sql).collect::<Vec<_>>().join(op)
+                    terms
+                        .iter()
+                        .map(|t| t.render(postgres))
+                        .collect::<Vec<_>>()
+                        .join(op)
                 )
             }
         }
@@ -234,11 +260,11 @@ impl CheckExpr {
         check_name(&table.name, &self.sql())
     }
 
-    pub(super) fn declaration(&self, table: &Table) -> String {
+    pub(super) fn declaration(&self, table: &Table, dialect: crate::db::Dialect) -> String {
         format!(
             "CONSTRAINT {} CHECK {}",
             ident(&self.name(table)),
-            self.sql()
+            self.sql_for(table, dialect)
         )
     }
 }
@@ -258,7 +284,9 @@ impl Table {
     }
 
     pub(super) fn check_sql(&self) -> impl Iterator<Item = String> + '_ {
-        self.checks.iter().map(|expr| expr.declaration(self))
+        self.checks
+            .iter()
+            .map(|expr| expr.declaration(self, crate::db::Dialect::Sqlite))
     }
 
     pub(super) fn check_change(&self, model: &str, before: &Self) -> Change {

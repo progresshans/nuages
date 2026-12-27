@@ -98,6 +98,12 @@ impl Table {
             if old == new {
                 continue;
             }
+            if old.name == new.name && old.native != new.native {
+                return Err(Error::Schema(format!(
+                    "{model}.{}: changing physical storage in place requires a new column and an explicit data migration",
+                    old.name
+                )));
+            }
             let mut changed = old.clone();
             changed.unique = new.unique;
             if &changed != new {
@@ -184,7 +190,7 @@ impl ConstraintProbe {
         }
         let mut label = format!("{}({})", table.name, key.columns.join(", "));
         if let Some(predicate) = &key.predicate {
-            let sql = predicate.sql();
+            let sql = predicate.sql_for(table, dialect);
             label.push_str(&format!(" WHERE {sql}"));
             present.push(sql);
         }
@@ -201,8 +207,8 @@ impl ConstraintProbe {
         })
     }
 
-    fn check(table: &Table, expr: &CheckExpr) -> Result<Self> {
-        Self::condition(table, &expr.name(table), &expr.sql())
+    fn check(table: &Table, expr: &CheckExpr, dialect: Dialect) -> Result<Self> {
+        Self::condition(table, &expr.name(table), &expr.sql_for(table, dialect))
     }
 
     pub(super) fn condition(table: &Table, name: &str, condition: &str) -> Result<Self> {
@@ -292,7 +298,11 @@ impl Migration {
                 }
             } else if let Change::AlterChecks { model, add, remove } = operation {
                 for expr in if reverse { remove } else { add } {
-                    checks.push(ConstraintProbe::check(&self.after.models[model], expr)?);
+                    checks.push(ConstraintProbe::check(
+                        &self.after.models[model],
+                        expr,
+                        dialect,
+                    )?);
                 }
             } else if let Change::Transform { model, edits } = operation {
                 let table = &self.after.models[model];

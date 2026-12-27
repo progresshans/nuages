@@ -327,7 +327,11 @@ impl<M: Model, S: Selection<M>, K: Selection<M>, W: WindowFunctions<M>> WindowRo
             .collect::<Vec<_>>();
         let keys = relations::select::<M, K>(self.partition, 0, "part")?;
         let items = relations::select::<M, S>(self.projection.selection, 0, "item")?;
-        let mut sql = db::query(format!("SELECT {}, {}", keys.sql, items.sql));
+        let mut sql = db::query(format!(
+            "SELECT {}, {}",
+            keys.sql(dialect),
+            items.sql(dialect)
+        ));
         let aliases = {
             let mut list = WindowSql {
                 query: &query,

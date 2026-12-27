@@ -374,6 +374,7 @@ struct Column {
     min: Option<i64>,
     unique: bool,
     multiline: bool,
+    native: bool,
     from_actor: bool,
     default: Option<Lit>,
     on_delete: Option<Ident>,
@@ -398,6 +399,7 @@ impl Column {
                     "min" => col.min = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?),
                     "unique" => col.unique = true,
                     "multiline" => col.multiline = true,
+                    "native" => col.native = true,
                     "from_actor" => col.from_actor = true,
                     "private" => col.private = true,
                     "default" => col.default = Some(meta.value()?.parse()?),
@@ -415,7 +417,7 @@ impl Column {
                         col.on_delete = Some(action);
                     }
                     other => return Err(meta.error(format!(
-                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `unique`, `multiline`, `from_actor`, `private`, `default` and `on_delete`"
+                        "unsupported column option `{other}`. Choose from `label`, `max_len`, `min`, `unique`, `multiline`, `native`, `from_actor`, `private`, `default` and `on_delete`"
                     ))),
                 }
                 Ok(())
@@ -624,6 +626,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             min,
             unique,
             multiline,
+            native,
             from_actor,
             default,
             on_delete,
@@ -721,6 +724,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         checks.push(quote_spanned! {ty.span()=>
             const _: () = {
                 assert!(#is_id == #store::KIND.is_key(), "id must be the only Key<Self> or UuidKey<Self>");
+                assert!(!#native || #store::KIND.supports_native(), "native requires a supported storage type");
                 assert!(!#text_options || matches!(#store::KIND,#rt::Kind::Text), "max_len and multiline require text");
                 assert!(!#has_min || matches!(#store::KIND,#rt::Kind::Integer), "min requires an integer field");
                 assert!(!#is_scope || (#store::KIND.is_ref() && !#store::NULLABLE && !#from_actor), "scope requires a non-null reference supplied by the transaction");
@@ -737,6 +741,7 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         descriptors.push(quote! {
             {
                 let mut __nuages_field = #rt::Field::new(#key, #column, #store::KIND);
+                __nuages_field.native = #native;
                 __nuages_field.nullable = #store::NULLABLE;
                 __nuages_field.unique = #unique;
                 __nuages_field.default = #boolean;

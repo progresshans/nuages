@@ -2,7 +2,7 @@
 //! a raw Transaction on which it could bypass conversion or perform DDL.
 use super::{Existing, ExistingComparison};
 use crate::{
-    Date, Error, Result, UtcDateTime,
+    Error, Result,
     data::{Column, Field, Kind, Model, Page, Query, QueryPlan, Row, catalog, decimal, query},
     db::{Conn, Dialect, Statement},
 };
@@ -295,55 +295,17 @@ impl Adapter {
     fn convert(self, dialect: Dialect, value: &str) -> Result<String> {
         use Adapter::*;
         use Dialect::*;
-        Ok(match (dialect, self) {
-            (Postgres, Flag) => format!("CAST({value} AS INTEGER)"),
-            (Postgres, Uuid) => format!("CAST({value} AS TEXT) COLLATE \"C\""),
-            (Postgres, Date) => format!("({value} - DATE '1970-01-01')"),
-            (Postgres, Time | Instant | NaiveUtc) => {
-                format!("CAST(EXTRACT(EPOCH FROM {value}) * 1000000 AS BIGINT)")
-            }
-            (Postgres, Json) => format!("CAST({value} AS TEXT)"),
-            (MySql, Flag) => format!("CAST({value} AS SIGNED)"),
-            // MySQL 8.4 TIME_TO_SEC drops the fractional part. A fixed
-            // anchor preserves microseconds and the sign of negative times,
-            // which the ordinary LocalTime decoder rejects as out of range.
-            (MySql, Time) => format!(
-                "CAST(TIMESTAMPDIFF(MICROSECOND, TIMESTAMP '2000-01-01 00:00:00', ADDTIME(TIMESTAMP '2000-01-01 00:00:00', {value})) AS SIGNED)"
-            ),
-            (MySql, Date) => mysql_temporal(value, false),
-            (MySql, Instant | NaiveUtc) => mysql_temporal(value, true),
-            (MySql, Json) => format!("CAST({value} AS CHAR CHARACTER SET utf8mb4)"),
-            (Postgres | MySql, Decimal(_, scale)) => {
-                let ty = if dialect == Postgres {
-                    "BIGINT"
-                } else {
-                    "SIGNED"
-                };
-                let units = 10_i64.pow(u32::from(scale));
-                format!("CAST({value} * {units} AS {ty})")
-            }
+        let kind = match (dialect, self) {
+            (Postgres, Uuid) => return Ok(format!("CAST({value} AS TEXT) COLLATE \"C\"")),
+            (Postgres, Json) => return Ok(format!("CAST({value} AS TEXT)")),
+            (MySql, Json) => return Ok(format!("CAST({value} AS CHAR CHARACTER SET utf8mb4)")),
+            (Postgres | MySql, Flag) => Kind::Bool,
+            (Postgres | MySql, Date) => Kind::Date,
+            (Postgres | MySql, Time) => Kind::LocalTime,
+            (Postgres | MySql, Instant | NaiveUtc) => Kind::UtcDateTime,
+            (Postgres | MySql, Decimal(precision, scale)) => Kind::Decimal { precision, scale },
             _ => return Err(Error::Invalid("unsupported native projection")),
-        })
+        };
+        Ok(crate::data::native::read(dialect, kind, value))
     }
-}
-
-// Historical MySQL tables may contain incomplete or impossible dates.
-// A failed DATEDIFF must never masquerade as a real SQL NULL. Check the
-// round trip before emitting units, and use an out-of-range value to
-// reject invalid rows in the normal Date/UtcDateTime decoder.
-fn mysql_temporal(value: &str, instant: bool) -> String {
-    let (unit, epoch, minimum) = if instant {
-        (
-            "MICROSECOND",
-            "TIMESTAMP '1970-01-01 00:00:00'",
-            UtcDateTime::MIN_RAW,
-        )
-    } else {
-        ("DAY", "DATE '1970-01-01'", Date::MIN_RAW)
-    };
-    let delta = format!("TIMESTAMPDIFF({unit}, {epoch}, {value})");
-    format!(
-        "CAST(CASE WHEN {value} IS NULL THEN NULL WHEN TIMESTAMPADD({unit}, {delta}, {epoch}) = {value} THEN {delta} ELSE {} END AS SIGNED)",
-        minimum - 1
-    )
 }

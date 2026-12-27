@@ -42,7 +42,11 @@ pub(super) fn steps(
         }
     }
     for rule in &new.checks {
-        checks.push((rule.name(old), rule.name(new), rule.declaration(new)));
+        checks.push((
+            rule.name(old),
+            rule.name(new),
+            rule.declaration(new, dialect),
+        ));
     }
     let names = |key: &str| (constraint(&old.name, key), constraint(&new.name, key));
     for c in &new.columns {

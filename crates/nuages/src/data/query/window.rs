@@ -78,7 +78,8 @@ impl Transaction {
         let dialect = conn.dialect();
         let mut sql = db::query(format!(
             "SELECT * FROM (SELECT {}, {}, q0.id AS \"$rid\", ",
-            p.sql, items.sql
+            p.sql(dialect),
+            items.sql(dialect)
         ));
         query.write_rank(&mut sql, dialect, window.ranking, &cols.join(", "))?;
         sql.push(format!(" AS \"$position\" FROM {} AS q0", ident(M::TABLE)));

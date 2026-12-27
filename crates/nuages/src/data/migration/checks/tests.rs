@@ -255,7 +255,7 @@ async fn reject_weaker_rule(pool: &Pool, m: &Migrations) -> Result<()> {
     drop().execute(pool).await?;
     db::query(format!(
         "ALTER TABLE ck_stock ADD {}",
-        check.declaration(table)
+        check.declaration(table, pool.dialect())
     ))
     .execute(pool)
     .await?;

@@ -68,27 +68,53 @@ impl HistoricalValue {
         Ok(())
     }
 
-    pub(super) fn bind(&self, sql: &mut Statement, column: &Column) -> Result<()> {
-        self.validate(column)?;
-        // PostgreSQL needs the correct parameter type even when it is NULL.
-        match self {
-            Self::Null if matches!(column.kind, Kind::Text | Kind::UuidRef | Kind::Document) => {
-                sql.push_bind(None::<String>)
-            }
-            Self::Null => sql.push_bind(None::<i64>),
-            Self::Key(ObjectId::Integer(key)) => sql.push_bind(key.get()),
-            Self::Key(ObjectId::Uuid(key)) => sql.push_bind(key.to_string()),
-            Self::Text(s) => sql.push_bind(s),
-            Self::Integer(n) => sql.push_bind(*n),
-            Self::Bool(b) => sql.push_bind(*b),
-            Self::Date(d) => sql.push_bind(d.raw()),
-            Self::LocalTime(t) => sql.push_bind(t.raw()),
-            Self::UtcDateTime(t) => sql.push_bind(t.raw()),
-            Self::Decimal { scaled, .. } => sql.push_bind(*scaled),
-            Self::Document(doc) => sql.push_bind(doc.to_string()),
-            Self::Revision(version) => sql.push_bind(version.get()),
-        };
+    pub(super) fn validate_storage(
+        &self,
+        driver: crate::db::Dialect,
+        column: &Column,
+    ) -> Result<()> {
+        if column.native {
+            let raw = match self {
+                Self::Date(d) => d.raw(),
+                Self::UtcDateTime(d) => d.raw(),
+                _ => return Ok(()),
+            };
+            crate::data::native::validate_raw(driver, column.kind, raw)?;
+        }
         Ok(())
+    }
+
+    pub(super) fn bind(
+        &self,
+        sql: &mut Statement,
+        driver: crate::db::Dialect,
+        column: &Column,
+    ) -> Result<()> {
+        self.validate(column)?;
+        self.validate_storage(driver, column)?;
+        crate::data::native::store(sql, driver, column.kind, column.native, |sql| {
+            // PostgreSQL needs the correct parameter type even when it is NULL.
+            match self {
+                Self::Null
+                    if matches!(column.kind, Kind::Text | Kind::UuidRef | Kind::Document) =>
+                {
+                    sql.push_bind(None::<String>)
+                }
+                Self::Null => sql.push_bind(None::<i64>),
+                Self::Key(ObjectId::Integer(key)) => sql.push_bind(key.get()),
+                Self::Key(ObjectId::Uuid(key)) => sql.push_bind(key.to_string()),
+                Self::Text(s) => sql.push_bind(s),
+                Self::Integer(n) => sql.push_bind(*n),
+                Self::Bool(b) => sql.push_bind(*b),
+                Self::Date(d) => sql.push_bind(d.raw()),
+                Self::LocalTime(t) => sql.push_bind(t.raw()),
+                Self::UtcDateTime(t) => sql.push_bind(t.raw()),
+                Self::Decimal { scaled, .. } => sql.push_bind(*scaled),
+                Self::Document(doc) => sql.push_bind(doc.to_string()),
+                Self::Revision(version) => sql.push_bind(version.get()),
+            };
+            Ok(())
+        })
     }
 
     pub(super) fn read(row: &Row, position: usize, column: &Column) -> Result<Self> {

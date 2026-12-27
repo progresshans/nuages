@@ -29,11 +29,12 @@ impl Pair {
     }
 }
 
-fn comparisons(sql: &mut Sql, level: usize, pairs: &[Pair]) {
+fn comparisons(sql: &mut Sql, dialect: Dialect, level: usize, pairs: &[Pair]) {
     for pair in pairs {
-        sql.push(format!("q{}.{}", level + 1, ident(pair.inner.column)))
+        sql.push(pair.inner.expression(dialect, level + 1))
             .push(pair.op.sql())
-            .push(format!("q{level}.{} AND ", ident(pair.outer.column)));
+            .push(pair.outer.expression(dialect, level))
+            .push(" AND ");
     }
 }
 
@@ -66,6 +67,7 @@ impl Link {
     pub(super) fn open(
         &self,
         sql: &mut Sql,
+        dialect: Dialect,
         level: usize,
         table: &str,
         child: &Expr,
@@ -76,9 +78,9 @@ impl Link {
         } = &self.kind
         {
             sql.push(format!(
-                "q{level}.{} IN (SELECT q{next}.{}",
-                ident(pair.outer.column),
-                ident(pair.inner.column)
+                "{} IN (SELECT {}",
+                pair.outer.expression(dialect, level),
+                pair.inner.expression(dialect, next)
             ));
         } else {
             sql.push("EXISTS (SELECT 1");
@@ -97,7 +99,7 @@ impl Link {
             }
             LinkKind::Select { pairs, .. } => {
                 child.check_subquery(Some(self.read))?;
-                comparisons(sql, level, pairs);
+                comparisons(sql, dialect, level, pairs);
             }
         }
         Ok(())
@@ -325,7 +327,7 @@ impl<P: Model, C: Model, T: Store> ScalarSubquery<'_, P, C, T> {
         sql.push(" FROM ")
             .push(ident(C::TABLE))
             .push(" AS q1 WHERE ");
-        comparisons(sql, 0, &self.source.pairs);
+        comparisons(sql, dialect, 0, &self.source.pairs);
         child.conditions(sql, dialect, 1)?;
         sql.push(" ORDER BY ");
         child.order_terms(sql, dialect, 1)?;

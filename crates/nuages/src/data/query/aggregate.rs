@@ -192,7 +192,7 @@ impl<M: Model> Term<M> {
         match &input.source {
             Source::Column(column) => {
                 (column.check)(column.field)?;
-                sql.push(format!("q{level}.{}", ident(column.field.column)));
+                sql.push(column.field.expression(dialect, level));
             }
             Source::Expression(node, kind) => node.render_read::<M>(sql, dialect, level, *kind)?,
         }

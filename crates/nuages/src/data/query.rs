@@ -712,8 +712,15 @@ pub(super) fn bind_key(sql: &mut Sql, key: ObjectId) {
     };
 }
 
-fn bind(sql: &mut Sql, field: &Field, value: &Scalar) -> Result<()> {
-    bind_value(sql, field.kind, field.name, value)
+fn bind(sql: &mut Sql, dialect: Dialect, field: &Field, value: &Scalar) -> Result<()> {
+    if field.native
+        && let Scalar::Integer(raw) = value
+    {
+        super::native::validate_raw(dialect, field.kind, *raw)?;
+    }
+    super::native::store(sql, dialect, field.kind, field.native, |sql| {
+        bind_value(sql, field.kind, field.name, value)
+    })
 }
 
 fn bind_value(sql: &mut Sql, kind: Kind, name: &'static str, value: &Scalar) -> Result<()> {
@@ -760,7 +767,7 @@ fn predicate(
         }
         Expr::Eq(field, value) => {
             sql.push(col(field)).push(" = ");
-            bind(sql, field, value)?;
+            bind(sql, dialect, field, value)?;
         }
         Expr::In(_, values) if values.is_empty() => {
             sql.push("1 = 0");
@@ -771,18 +778,26 @@ fn predicate(
                 if i > 0 {
                     sql.push(",");
                 }
-                bind(sql, field, value)?;
+                bind(sql, dialect, field, value)?;
             }
             sql.push(")");
         }
         Expr::Computed(test) => test.render(sql, dialect, level)?,
         Expr::Compare(field, op, value) => {
-            sql.push(col(field)).push(op.sql());
-            match value {
-                Operand::Column(other) => {
-                    sql.push(col(other));
+            if let Operand::Column(other) = value
+                && field.native != other.native
+            {
+                sql.push(field.expression(dialect, level))
+                    .push(op.sql())
+                    .push(other.expression(dialect, level));
+            } else {
+                sql.push(col(field)).push(op.sql());
+                match value {
+                    Operand::Column(other) => {
+                        sql.push(col(other));
+                    }
+                    Operand::Value(scalar) => bind(sql, dialect, field, scalar)?,
                 }
-                Operand::Value(scalar) => bind(sql, field, scalar)?,
             }
         }
         Expr::IContains(field, value) => {
@@ -821,7 +836,7 @@ fn predicate(
             ..
         } => {
             let next = level + 1;
-            link.open(sql, level, table, child)?;
+            link.open(sql, dialect, level, table, child)?;
             if let Some((field, key)) = restriction(organization)? {
                 sql.push(format!("q{next}.{} = ", ident(field.column)));
                 bind_key(sql, key);
@@ -946,13 +961,13 @@ fn prepare_insert<M: Model>(
 // Keep the prepared statement's result columns stable while another
 // deployment adds an optional field. RETURNING * changes shape even
 // for an old application whose input and decoder have not changed.
-fn returning<M: Model>(sql: &mut Sql) {
+fn returning<M: Model>(sql: &mut Sql, dialect: Dialect) {
     sql.push(" RETURNING ");
     for (i, field) in M::FIELDS.iter().enumerate() {
         if i != 0 {
             sql.push(",");
         }
-        sql.push(ident(field.column));
+        sql.push(field.projected(dialect, ""));
     }
 }
 
@@ -984,7 +999,7 @@ pub(super) async fn insert_scoped<M: Model>(
             if i > 0 {
                 sql.push(",");
             }
-            bind(&mut sql, value.0, value.1.literal()?)?;
+            bind(&mut sql, conn.dialect(), value.0, value.1.literal()?)?;
         }
         sql.push(")");
     }
@@ -1001,7 +1016,7 @@ pub(super) async fn insert_scoped<M: Model>(
         };
         return read_written::<M>(conn, id, organization).await;
     }
-    returning::<M>(&mut sql);
+    returning::<M>(&mut sql, conn.dialect());
     M::decode(&Row(sql.fetch_one(conn).await?))
 }
 
@@ -1218,7 +1233,7 @@ impl<M: Model> Query<M> {
         });
         sql.push(
             fields
-                .map(|f| format!("q0.{}", ident(f.column)))
+                .map(|f| f.projected(dialect, "q0."))
                 .collect::<Vec<_>>()
                 .join(","),
         );
@@ -1475,7 +1490,7 @@ impl<M: Model> Query<M> {
         let mut count = 0i64;
         // A count has no ordering requirement. Decode rows one at a time
         // so the result only includes values the row policy discloses.
-        self.select(conn.dialect(), "SELECT q0.*")?
+        self.row_selection(conn.dialect(), M::FIELDS.iter(), &[], None)?
             .stream(
                 conn,
                 |row| M::decode(&Row(row)),
@@ -1583,7 +1598,7 @@ impl<M: Model> Query<M> {
                 _ => Err(Error::Storage),
             };
         }
-        returning::<M>(&mut sql);
+        returning::<M>(&mut sql, conn.dialect());
         match sql.fetch_optional(&mut *conn).await? {
             Some(row) => M::decode(&Row(row)),
             None => self.missing(conn, id, expected).await,

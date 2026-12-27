@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 pub struct HistoricalField<'a> {
     pub name: &'a str,
     pub kind: Kind,
+    pub native: bool,
     pub nullable: bool,
     /// Uniqueness of this column alone, including the primary key.
     pub unique: bool,
@@ -111,6 +112,7 @@ impl<'conn> Historical<'conn> {
         Ok(HistoricalField {
             name: &c.name,
             kind: c.kind,
+            native: c.native,
             nullable: c.nullable,
             unique: c.kind.is_key()
                 || c.unique
@@ -155,10 +157,14 @@ impl<'conn> Historical<'conn> {
             return Err(Error::Invalid("historical page size"));
         }
         let table = self.model(label)?;
-        let mut sql = select(table);
+        let mut sql = select(table, self.connection.dialect());
         if let Some(id) = after {
             sql.push(" WHERE \"id\" > ");
-            HistoricalValue::Key(id).bind(&mut sql, table.column("id")?)?;
+            HistoricalValue::Key(id).bind(
+                &mut sql,
+                self.connection.dialect(),
+                table.column("id")?,
+            )?;
         }
         sql.push(" ORDER BY \"id\" LIMIT ")
             .push_bind(i64::from(limit));
@@ -185,7 +191,7 @@ impl<'conn> Historical<'conn> {
     ) -> Result<Option<HistoricalRow>> {
         let table = self.model(label)?;
         let field = table.column(column)?;
-        let mut sql = select(table);
+        let mut sql = select(table, self.connection.dialect());
         sql.push(" WHERE ").push(ident(&field.name));
         match value {
             HistoricalValue::Null if field.nullable => {
@@ -194,7 +200,7 @@ impl<'conn> Historical<'conn> {
             HistoricalValue::Document(_) => return Err(Error::Invalid("JSON document comparison")),
             _ => {
                 sql.push(" = ");
-                value.bind(&mut sql, field)?;
+                value.bind(&mut sql, self.connection.dialect(), field)?;
             }
         }
         sql.push(" LIMIT 2");
@@ -250,7 +256,7 @@ impl<'conn> Historical<'conn> {
                 if i > 0 {
                     sql.push(",");
                 }
-                value.bind(&mut sql, field)?;
+                value.bind(&mut sql, self.connection.dialect(), field)?;
             }
             sql.push(")");
         }
@@ -286,10 +292,10 @@ impl<'conn> Historical<'conn> {
                 sql.push(",");
             }
             sql.push(ident(&field.name)).push(" = ");
-            value.bind(&mut sql, field)?;
+            value.bind(&mut sql, self.connection.dialect(), field)?;
         }
         sql.push(" WHERE \"id\" = ");
-        HistoricalValue::Key(id).bind(&mut sql, table.column("id")?)?;
+        HistoricalValue::Key(id).bind(&mut sql, self.connection.dialect(), table.column("id")?)?;
         match sql.execute(&mut self.connection).await?.rows_affected() {
             1 => Ok(()),
             0 => Err(Error::NotFound),
@@ -298,13 +304,13 @@ impl<'conn> Historical<'conn> {
     }
 }
 
-fn select(table: &Table) -> Statement {
+fn select(table: &Table, dialect: Dialect) -> Statement {
     let mut sql = db::query("SELECT ");
     sql.push(
         table
             .columns
             .iter()
-            .map(|c| ident(&c.name))
+            .map(|c| c.read_sql(dialect))
             .collect::<Vec<_>>()
             .join(","),
     )

@@ -7,6 +7,7 @@ mod identity;
 pub(crate) mod measurement;
 mod migration;
 mod named;
+mod native;
 mod query;
 mod rows;
 #[cfg(all(test, feature = "sqlite"))]
@@ -205,6 +206,9 @@ pub struct Field {
     pub name: &'static str,
     pub column: &'static str,
     pub kind: Kind,
+    /// Use a native server column for this logical type. SQLite always
+    /// uses its existing exact representation.
+    pub native: bool,
     pub nullable: bool,
     pub unique: bool,
     pub default: Option<bool>,
@@ -229,6 +233,14 @@ impl Kind {
     }
     pub const fn is_ref(self) -> bool {
         matches!(self, Self::Ref | Self::UuidRef)
+    }
+
+    /// Physical storage explicitly supported by the server schema and SQL compilers.
+    pub const fn supports_native(self) -> bool {
+        matches!(
+            self,
+            Self::Bool | Self::Date | Self::LocalTime | Self::UtcDateTime | Self::Decimal { .. }
+        )
     }
 
     /// Inclusive storage bounds for values encoded as signed integers.
@@ -262,6 +274,7 @@ impl Field {
             name,
             column,
             kind,
+            native: false,
             nullable: false,
             unique: false,
             default: None,

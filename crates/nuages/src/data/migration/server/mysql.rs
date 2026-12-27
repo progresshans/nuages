@@ -368,6 +368,7 @@ fn legacy_counter_proof_and_uuid_proof_cannot_be_interchanged() -> Result<()> {
             column: Column {
                 name: "units".into(),
                 kind: Kind::Integer,
+                native: false,
                 nullable: false,
                 unique: false,
                 default: None,
@@ -444,6 +445,10 @@ fn check_matches(column: &Column, expr: &str) -> bool {
     // Names alone cannot certify a change after an implicit commit.
     let col = format!("`{}`", column.name);
     match column.kind {
+        Kind::Date | Kind::UtcDateTime if column.native => expr == format!("(year({col}) >= 1000)"),
+        Kind::LocalTime if column.native => {
+            expr == format!("(cast({col} as decimal(13,6)) between 0 and 235959.999999)")
+        }
         Kind::Bool => expr == format!("({col} in (0,1))"),
         Kind::Integer => column.min.is_some_and(|n| {
             expr == format!("({col} >= {n})")
@@ -595,6 +600,7 @@ impl Step {
         let mut column_found = false;
         let mut constraint_found = false;
         let needs_check = match expected.kind {
+            Kind::Decimal { .. } if expected.native => false,
             Kind::Document => false,
             Kind::Integer => expected.min.is_some(),
             _ => true,
@@ -609,6 +615,15 @@ impl Step {
             if f.kind == "column" && f.name == name {
                 let meta: serde_json::Value = serde_json::from_str(&f.detail)?;
                 let storage = match expected.kind {
+                    Kind::Bool if expected.native => meta[0] == "tinyint(1)" && meta[4].is_null(),
+                    Kind::Date if expected.native => meta[0] == "date" && meta[4].is_null(),
+                    Kind::LocalTime if expected.native => meta[0] == "time(6)" && meta[4].is_null(),
+                    Kind::UtcDateTime if expected.native => {
+                        meta[0] == "datetime(6)" && meta[4].is_null()
+                    }
+                    Kind::Decimal { precision, scale } if expected.native => {
+                        meta[0] == format!("decimal({precision},{scale})") && meta[4].is_null()
+                    }
                     Kind::Text | Kind::Document => {
                         meta[0] == "longtext" && meta[4] == "utf8mb4_0900_bin"
                     }

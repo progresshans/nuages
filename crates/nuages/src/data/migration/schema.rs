@@ -111,6 +111,8 @@ pub(super) struct Table {
 pub(super) struct Column {
     pub name: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native: bool,
     pub nullable: bool,
     pub unique: bool,
     pub default: Option<bool>,
@@ -124,6 +126,15 @@ pub(super) struct Column {
 }
 
 impl Column {
+    pub(super) fn read_sql(&self, dialect: crate::db::Dialect) -> String {
+        let col = ident(&self.name);
+        if self.native {
+            super::super::native::read(dialect, self.kind, &col)
+        } else {
+            col
+        }
+    }
+
     fn sqlite_sql(&self, composite: bool) -> Result<String> {
         let name = ident(&self.name);
         let mut sql = match self.kind {
@@ -293,6 +304,7 @@ impl Table {
             columns.push(Column {
                 name: field.column.into(),
                 kind: field.kind,
+                native: field.native,
                 nullable: field.nullable,
                 unique: field.unique,
                 default: field.default,
@@ -368,6 +380,12 @@ impl Table {
         }
         for column in &self.columns {
             column.validate_default(&self.name)?;
+            if column.native && !column.kind.supports_native() {
+                return Err(Error::Schema(format!(
+                    "unsupported native type on {}.{}",
+                    self.name, column.name
+                )));
+            }
             if column.kind.is_ref() != column.target.is_some()
                 || column.kind.is_ref() != column.on_delete.is_some()
             {
@@ -423,6 +441,13 @@ impl Table {
     }
 
     pub fn index_sql(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.index_sql_for(crate::db::Dialect::Sqlite)
+    }
+
+    pub(super) fn index_sql_for(
+        &self,
+        dialect: crate::db::Dialect,
+    ) -> impl Iterator<Item = (String, String)> + '_ {
         self.indexes
             .iter()
             .map(|key| {
@@ -435,7 +460,11 @@ impl Table {
                 );
                 (name, sql)
             })
-            .chain(self.conditional_unique.iter().map(|key| key.create(self)))
+            .chain(
+                self.conditional_unique
+                    .iter()
+                    .map(move |key| key.create(self, dialect)),
+            )
     }
 
     pub(super) fn key_name(&self, kind: &str, columns: &[String]) -> String {

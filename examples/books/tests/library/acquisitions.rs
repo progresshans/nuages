@@ -1,0 +1,61 @@
+use super::*;
+
+// Upgrade the same library used by the ordinary fresh-install scenario.
+// Its first book already has an editor, publisher and lending history.
+pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> {
+    const PATH: &str = "/api/staff/acquisitions/";
+    let install = project(books_app::with_acquisitions(), root, database)?;
+    install.migrations().make()?.unwrap();
+    install.migration_command("apply").await?;
+    let app = install.start().await?;
+    let clerk = app.test_user("purchaser").await?;
+    app.auth()?
+        .provision_staff(clerk.id(), "acquisitions", "library.manage")
+        .await?;
+    let mut staff = clerk.login().await?;
+    let data = json!({
+        "book_id": "1",
+        "purchased_on":"2024-02-29",
+        "delivery_slot":"16:10:00.123456",
+        "price":"42.10",
+        "paid":false
+    });
+    let item = staff
+        .post_json(PATH, data.clone())
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(item["book"]["id"], "1");
+    assert_eq!(item["price"], "42.10");
+    assert_eq!(item["delivery_slot"], "16:10:00.123456");
+    assert_eq!(item["purchased_on"], "2024-02-29");
+    assert!(item["received_at"].is_null());
+    let key = item["id"].as_str().unwrap();
+    let detail = format!("{PATH}{key}/");
+    let updated = staff
+        .patch_json(
+            &detail,
+            json!({"version":1,"paid":true,"received_at":"2024-03-01T01:01:00.000001+09:00"}),
+        )
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(updated["received_at"], "2024-02-29T16:01:00.000001Z");
+    assert_eq!(updated["paid"], true);
+    let mut member = app.test_user("shelfreader").await?.login().await?;
+    member.post_json(PATH, data).await?.expect_status(403);
+    member.get(&detail).await?.expect_status(404);
+    #[cfg(feature = "html")]
+    staff.get("/admin/acquisitions/").await?.expect_status(200);
+    app.close().await;
+    install.migration_command("apply").await?;
+    let app = install.start().await?;
+    assert_eq!(
+        app.audit("library.acquisitions", key.parse().unwrap())
+            .await?
+            .len(),
+        2
+    );
+    app.close().await;
+    Ok(())
+}

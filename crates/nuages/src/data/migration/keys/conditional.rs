@@ -25,14 +25,18 @@ impl ConditionalKey {
         name(table, &self.columns, &self.predicate)
     }
 
-    pub(in crate::data::migration) fn create(&self, table: &Table) -> (String, String) {
+    pub(in crate::data::migration) fn create(
+        &self,
+        table: &Table,
+        dialect: crate::db::Dialect,
+    ) -> (String, String) {
         let index = self.name(table);
         let sql = format!(
             "CREATE UNIQUE INDEX {} ON {} ({}) WHERE {}",
             ident(&index),
             ident(&table.name),
             column_list(&self.columns),
-            self.predicate.sql()
+            self.predicate.sql_for(table, dialect)
         );
         (index, sql)
     }

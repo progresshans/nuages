@@ -194,15 +194,43 @@ tuple!(A:0,B:1,C:2,D:3,E:4,F:5);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7);
 
-pub(super) struct Selected<T> {
-    pub(super) sql: String,
+// A joined query is assembled before it has a connection. Retain the
+// fields until the SQL dialect is known, including for nested projections.
+#[derive(Clone)]
+struct SelectedFields {
+    level: usize,
+    fields: Vec<&'static Field>,
     aliases: Vec<String>,
+}
+
+impl SelectedFields {
+    fn sql(&self, dialect: Dialect) -> String {
+        self.fields
+            .iter()
+            .zip(&self.aliases)
+            .map(|(field, alias)| {
+                format!(
+                    "{} AS {}",
+                    field.expression(dialect, self.level),
+                    ident(alias)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+pub(super) struct Selected<T> {
+    fields: SelectedFields,
     decode: fn(&Row, &mut Iter<'_, String>) -> Result<T>,
 }
 
 impl<T> Selected<T> {
+    pub(super) fn sql(&self, dialect: Dialect) -> String {
+        self.fields.sql(dialect)
+    }
     pub(super) fn read(&self, row: &Row) -> Result<T> {
-        (self.decode)(row, &mut self.aliases.iter())
+        (self.decode)(row, &mut self.fields.aliases.iter())
     }
 }
 
@@ -216,15 +244,12 @@ pub(super) fn select<M: Model, S: Selection<M>>(
     let mut fields = Vec::new();
     selection.fields(&mut fields)?;
     let aliases: Vec<_> = (0..fields.len()).map(|i| format!("${prefix}{i}")).collect();
-    let sql = fields
-        .iter()
-        .zip(&aliases)
-        .map(|(field, alias)| format!("q{level}.{} AS {}", ident(field.column), ident(alias)))
-        .collect::<Vec<_>>()
-        .join(", ");
     Ok(Selected {
-        sql,
-        aliases,
+        fields: SelectedFields {
+            level,
+            fields,
+            aliases,
+        },
         decode: S::decode,
     })
 }
@@ -363,7 +388,7 @@ impl Transaction {
         let build = || -> Result<Sql> {
             let mut sql = db::query(format!(
                 "SELECT q2.id AS \"$parent\", {} FROM {} AS q0",
-                selected.sql,
+                selected.sql(dialect),
                 ident(C::TABLE)
             ));
             let source = if let Some((links, to)) = &through {
