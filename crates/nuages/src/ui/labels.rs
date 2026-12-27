@@ -487,6 +487,10 @@ fn text(key: &str, english: bool) -> &str {
             "This change conflicts with related data.",
         ),
         "duplicate" => ("이미 사용 중인 값입니다.", "This value is already in use."),
+        "duplicate_profile" => (
+            "이미 사용 중인 프로필 값이 있습니다. 다른 값을 입력하세요.",
+            "A profile value is already in use. Choose a different value.",
+        ),
         "stale_version" => (
             "글이 변경되었습니다. 최신 내용을 확인하세요.",
             "The post has changed. Check the latest version.",

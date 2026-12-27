@@ -734,7 +734,43 @@ impl Operation {
             fields.insert("factor".into(),json!({"type":"string","format":"password","writeOnly":true,
                "description":"Staff must supply a fresh authenticator code or one unused recovery code."}));
         }
-        json!({"type":"object","additionalProperties":false,"properties":fields,"required":required})
+        let credentials = || {
+            json!({"type":"object","additionalProperties":false,
+            "properties":fields,"required":required})
+        };
+        let Some(profile) = accounts.profile_form().filter(|_| {
+            matches!(self, Self::Signup)
+                || matches!(self, Self::EmailConfirm)
+                    && accounts.email_login()
+                    && accounts.signup_enabled()
+        }) else {
+            return credentials();
+        };
+        // An email proof determines the allowed inputs. A change to an
+        // existing address can never write profile fields. The schemas
+        // overlap when every profile field is optional, so use anyOf.
+        let change = matches!(self, Self::EmailConfirm).then(credentials);
+        if change.is_some() {
+            fields.insert("password".into(), password_field(1));
+            if !required.iter().any(|field| field == "password") {
+                required.push("password".into());
+            }
+        }
+        let mut extra = Vec::new();
+        profile.properties(&mut fields, &mut extra);
+        required.extend(extra.into_iter().map(str::to_owned));
+        let mut signup = json!({"type":"object","additionalProperties":false,
+            "properties":fields,"required":required});
+        if let Some(mut change) = change {
+            signup["title"] = "Confirm a new account".into();
+            change["title"] = "Confirm an address change".into();
+            json!({
+                "anyOf":[signup, change],
+                "description":"Use the signup fields only with a new-account verification token. A change to an existing account accepts credentials only."
+            })
+        } else {
+            signup
+        }
     }
 
     fn responses(&self, accounts: Option<&Accounts>) -> Value {

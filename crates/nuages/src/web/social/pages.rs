@@ -1,6 +1,6 @@
 //! Auth views disclose only fields the current step needs. Failed form posts
 //! may redisplay public input, never a submitted key, password or old ticket.
-use super::{Action, Context, Error, Kind, Response, Result, flow, input, view};
+use super::{Action, Context, Error, Kind, Response, Result, account, flow, input, view};
 use crate::{auth::social::Pending, web::response};
 use serde_json::{Value, json};
 
@@ -78,17 +78,14 @@ pub(super) async fn confirmation(
     let mut values = json!({});
     match pending.action {
         Action::Signup => {
-            let form = ctx.auth()?.config().social_form().ok_or(Error::NotFound)?;
-            data["fields"] = Value::Array(form.widgets(None).collect());
+            let config = ctx.auth()?.config();
+            let admission = config.social_form().ok_or(Error::NotFound)?;
+            data["fields"] = account::signup_fields(
+                std::iter::once(admission).chain(config.profile_form()),
+                error.map(|_| &ctx.data),
+                &mut values,
+            );
             if error.is_some() {
-                for item in &form.fields {
-                    let key = item.field.name;
-                    if item.field.readable
-                        && let Some(value) = ctx.data.get(key)
-                    {
-                        values[key] = value.clone();
-                    }
-                }
                 values["username"] = json!(ctx.data.get("username").and_then(Value::as_str));
             }
         }
@@ -105,10 +102,6 @@ pub(super) async fn confirmation(
     } else {
         json!(pending)
     };
-    data["errors"] = match error {
-        Some(Error::Duplicate) => response::fields(&Error::field("username", "duplicate"), ctx.ko),
-        Some(err) => response::fields(err, ctx.ko),
-        None => json!([]),
-    };
+    data["errors"] = account::form_errors(ctx, error);
     ctx.render(kind.template(), data, error.map_or(200, Error::status))
 }
