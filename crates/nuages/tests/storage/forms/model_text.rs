@@ -229,7 +229,12 @@ async fn stored_values_and_exact_lookups_agree_before_and_after_a_resource_is_mo
     let resource = Resource::<Item>::new()
         .api("/api/items/")
         .pages("/items/")
-        .admin(Admin::at("/admin/items/"))
+        .filter_by(Item::CODE)
+        .admin(
+            Admin::at("/admin/items/")
+                .column(Item::CODE)
+                .search_exact_if(Item::CODE.storage(), Actor::is_staff),
+        )
         .with_schema(Schema::new().field(Item::CODE, FieldOptions::new().alias("sku")))
         .on_create(|v| async move {
             assert_eq!(v.input().text("sku")?, "CC3");
@@ -278,6 +283,32 @@ async fn stored_values_and_exact_lookups_agree_before_and_after_a_resource_is_mo
     let first = client.get(item).await?.expect_status(200).json()?;
     assert_eq!(first["sku"], "AA1");
     assert!(first.get("secret").is_none());
+    let listed = client
+        .get("/api/items/?sku=+aa1+")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(listed["items"], json!([first]));
+    client.get("/api/items/?sku=%21").await?.expect_status(400);
+    let empty = client
+        .get("/api/items/?sku:blank=empty")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(empty["items"], json!([]));
+    #[cfg(feature = "html")]
+    for (q, expected) in [("AA1", true), ("aa1", false), ("!", false)] {
+        let page = client
+            .get(&format!("/admin/items/?q={q}"))
+            .await?
+            .expect_status(200);
+        assert_eq!(
+            page.text()?
+                .replace("&#x2f;", "/")
+                .contains("href=\"/admin/items/1/\""),
+            expected
+        );
+    }
     let updated = client
         .patch_json(item, json!({"version":1,"sku":" Dd4 ","alternate":null}))
         .await?

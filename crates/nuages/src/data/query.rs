@@ -452,10 +452,9 @@ impl<M: Model> Filter<M> {
             ),
             (Kind::Text, Json::String(s)) if !s.contains('\0') => {
                 if let Some(rule) = M::text_rule(field.name) {
-                    Scalar::Text(
-                        rule.prepare(s)
-                            .map_err(|code| Error::field(field.name, code))?,
-                    )
+                    // Query controls use a 400 response. A model name can
+                    // differ from the caller's public filter key.
+                    Scalar::Text(rule.prepare(s).map_err(|_| Error::Invalid(field.name))?)
                 } else {
                     Scalar::Text(s)
                 }
@@ -465,11 +464,23 @@ impl<M: Model> Filter<M> {
         Ok(Self::new(Expr::Eq(field, literal)))
     }
 
-    pub fn contains(field: &Field, text: &str) -> Result<Self> {
+    fn text_field(field: &Field, text: &str) -> Result<&'static Field> {
         let field = registered::<M>(field)?;
         if field.kind != Kind::Text || text.contains('\0') {
             return Err(Error::Invalid(field.name));
         }
+        Ok(field)
+    }
+
+    // Admin literal search must agree with its post-query row mask recheck.
+    // The explicit blank selector also refers to a stored empty string.
+    pub(crate) fn exact_text(field: &Field, text: &str) -> Result<Self> {
+        let field = Self::text_field(field, text)?;
+        Ok(Self::new(Expr::Eq(field, Scalar::Text(text.to_owned()))))
+    }
+
+    pub fn contains(field: &Field, text: &str) -> Result<Self> {
+        let field = Self::text_field(field, text)?;
         Ok(Self::new(Expr::Contains(field, text.to_owned())))
     }
 }

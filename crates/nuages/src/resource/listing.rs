@@ -546,7 +546,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                     if let Some(value) = filter_value(values, field, name, blank.is_some(), raw)? {
                         inputs.required.push(field);
-                        filters.push(Filter::eq(field, value)?);
+                        filters.push(if blank.is_some() && value == "" {
+                            Filter::exact_text(field, "")?
+                        } else {
+                            Filter::eq(field, value)?
+                        });
                     }
                 }
             }
