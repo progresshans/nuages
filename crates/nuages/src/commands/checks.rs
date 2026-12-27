@@ -84,12 +84,15 @@ pub(super) fn run(mut app: App, args: &[&str]) -> Result<()> {
         && !issues.iter().any(Check::is_error)
         && let Some(project) = project
     {
-        engine = Some(project.check_engine());
+        engine = Some(project.database_dialect().name());
         database = match execute(project.check_database()) {
             Ok(()) => "passed",
             Err(_) => {
-                issues.push(Check::error("nuages.database.verify", "Unable to verify the installed schema.",
-                    "Check connectivity, migrations check, and migrations status before planning recovery."));
+                issues.push(Check::error(
+                    "nuages.database.verify",
+                    "Unable to verify the installed schema.",
+                    "Check connectivity and run nuages migrations constraints --verify for details.",
+                ));
                 "failed"
             }
         };

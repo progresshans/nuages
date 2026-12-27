@@ -52,7 +52,7 @@ nuages check --deploy --format json
 nuages check --database
 ```
 
-기본 검사는 여러 독립 오류와 선언 위치, 조치 방법을 함께 표시한다. `--deploy`는 수신 주소·공개 출처·계정 메일·종료 설정과 배포 전용 앱 검사를 더한다. 두 명령 모두 DB가 필요하지 않다. `--database`를 추가하면 선언 검사가 성공한 뒤 선택한 DB의 설치 이력을 변경 없이 확인한다. `migrations check`의 로컬 파일 검사와 함께 쓸 수 있다.
+기본 검사는 여러 독립 오류와 선언 위치, 조치 방법을 함께 표시한다. `--deploy`는 수신 주소·공개 출처·계정 메일·종료 설정과 배포 전용 앱 검사를 더한다. 두 명령 모두 DB가 필요하지 않다. `--database`를 추가하면 선언 검사가 성공한 뒤 선택한 DB의 설치 이력과 키·인덱스를 변경 없이 확인한다. `migrations check`는 로컬 이력 파일을 검사한다. 설치된 DB의 상세 결과가 필요하면 `nuages migrations constraints --verify`를 쓴다.
 
 `--format json`은 표준 출력에 `ok`, `database`, `engine`과 `issues`를 포함한 보고서 한 건을 쓴다. 경고만 있으면 성공하고, 오류가 있으면 실패 코드로 종료한다. [보고서의 범위와 모듈별 검사 추가](../../docs/OPERATIONS.md#앱-선언과-배포-설정-검사)
 

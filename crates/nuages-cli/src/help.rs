@@ -303,7 +303,7 @@ fn reference(command: &str, action: &str) -> Option<&'static str> {
             "nuages check [--deploy] [--database] [--format human|json]\n\n\
 Validate application and module declarations without opening a database.\n\
 --deploy also checks listener, public origin, mail and shutdown settings.\n\
---database reads installed migrations on the selected database. No writes.\n\
+--database verifies installed migrations and declared indexes without writing.\n\
 --format json writes one report to stdout. Errors return a non-zero status."
         }
         "describe" => {

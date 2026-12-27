@@ -44,6 +44,14 @@ pub(crate) enum Dialect {
 }
 
 impl Dialect {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
+            Self::MySql => "mysql",
+        }
+    }
+
     pub(crate) fn now(self) -> &'static str {
         match self {
             Self::Sqlite => "unixepoch()",

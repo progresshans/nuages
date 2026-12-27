@@ -1,7 +1,6 @@
 //! Operator diagnostics contain fixed guidance and declaration identifiers.
 //! Never serialize the underlying error, URL, field value or full source path.
 use super::{App, Error, PathBuf, Project, Registration, Result, Uri};
-use crate::db::Dialect;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -319,20 +318,10 @@ impl App {
 }
 
 impl Project {
-    /// Verify installed managed migrations without applying DDL or starting
-    /// authentication, workers, the HTTP server or any application command.
+    /// Verify installed migrations and declared keys without applying DDL
+    /// or starting the HTTP server, workers or any application command.
+    /// Use [Self::verified_constraints] to also retain the checked plan.
     pub async fn check_database(&self) -> Result<()> {
-        let pool = self.catalog_pool().await?;
-        let result = pool.migrate(self.migrations(), "check").await;
-        pool.close().await;
-        result.map(drop)
-    }
-
-    pub(crate) fn check_engine(&self) -> &'static str {
-        match self.database.dialect() {
-            Dialect::Sqlite => "sqlite",
-            Dialect::Postgres => "postgres",
-            Dialect::MySql => "mysql",
-        }
+        self.verified_constraints().await.map(drop)
     }
 }

@@ -473,6 +473,13 @@ fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -> Resu
         false,
     )?;
     assert_eq!(pending["database"], "failed");
+    assert!(pending["issues"].as_array().unwrap().iter().any(|issue| {
+        issue["code"] == "nuages.database.verify"
+            && issue["hint"]
+                .as_str()
+                .unwrap()
+                .contains("migrations constraints --verify")
+    }));
     assert_eq!(other.metadata()?.len(), 0);
     assert!(
         cli(&["migrations", "check"])

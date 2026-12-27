@@ -20,7 +20,7 @@
 | `nuages check` | 독립적인 등록 실패, 설정, 경로·작업 ID 충돌, 앱과 모듈이 추가한 문제. `NUAGES_ORIGIN`은 반영하고 `DATABASE_URL`과 `NUAGES_BIND`는 읽지 않는다. |
 | `nuages check --deploy` | 수신 주소 형식과 적용할 공개 출처를 확인한다. 루프백 HTTP, 로컬 계정 메일, 종료 기한 미설정은 점검할 경고다. 리스너를 열거나 메일을 전송하지 않는다. |
 | `nuages migrations check` | 저장 선언과 로컬 이력 파일을 대조한다. 설치한 DB는 검사하지 않는다. |
-| `nuages check --database` | `DATABASE_URL`이 있으면 그 대상, 없으면 앱에 설정한 DB에서 관리 이력을 읽는다. 미적용 이력이나 잘못된 설치는 오류다. 파일 생성·이력 등록·DDL 적용은 하지 않는다. 서버 DB에서 검사를 위한 연결과 잠금은 사용할 수 있다. |
+| `nuages check --database` | `DATABASE_URL`이 있으면 그 대상, 없으면 앱에 설정한 DB에서 관리 이력과 모델의 키·인덱스를 확인한다. 미적용 이력이나 잘못된 설치는 오류다. 파일 생성·이력 등록·DDL 적용은 하지 않는다. 서버 DB에서 검사를 위한 연결과 잠금은 사용할 수 있다. |
 
 두 선택을 함께 쓰면 선언과 배포 설정에 오류가 없을 때만 DB에 연결한다. 경고는 작업을 중단하지 않는다. 예를 들어 배포 환경에서 `nuages check --deploy --database --format json`을 실행하면 표준 출력에 JSON 한 건을 쓴다. 오류가 있으면 종료 코드도 실패다. 빌드 실패나 앱이 명령 처리 전에 종료한 경우 결과 문서가 없을 수 있으므로 종료 코드와 문서를 함께 본다.
 
@@ -50,7 +50,7 @@ let site = App::new("Store").module("reports", |app| reports(app, false));
 
 `Check::error`는 앱 구성과 시작도 막는다. `deploy_only`를 붙인 검사는 `check --deploy`에서만 효력을 갖는다. 코드에는 모듈별 이름을 쓰고 `nuages.`는 프레임워크에 남겨 둔다. 설명과 조치에는 로그에 공개해도 되는 고정 문구만 쓴다. [Agenda](../examples/agenda/src/main.rs)는 목록용 설정이 잘못되면 기동을 거부하고, 생략하면 해당 경로만 끄고 배포 점검에서 경고한다.
 
-Rust에서 선언 문제는 `app.diagnostics(root)`로 조회한다. 앱을 소비하므로 그 뒤 실제로 실행할 때는 같은 등록 함수로 다시 구성한다. 유효한 프로젝트는 `project.check_database().await?`로 DB만 별도 검사할 수 있다. 이 호출은 앱의 DB 설정을 사용하며 자체적으로 환경 변수를 읽지 않는다. [오류 합산과 위치 검사](../crates/nuages/tests/storage/routes/diagnostics.rs) · [DB 파일 보존과 명령 예제](../examples/agenda/tests/agenda.rs)
+Rust에서 선언 문제는 `app.diagnostics(root)`로 조회한다. 앱을 소비하므로 그 뒤 실제로 실행할 때는 같은 등록 함수로 다시 구성한다. 유효한 프로젝트는 `project.check_database().await?`로 DB만 별도 검사할 수 있다. 이 호출은 앱의 DB 설정을 사용하며 자체적으로 환경 변수를 읽지 않는다. `nuages.database.verify`가 나오면 연결을 확인하고 `nuages migrations constraints --verify`로 [키와 인덱스의 상세 결과](../crates/nuages/src/data/migration/constraints.rs)를 살핀다. [오류 합산과 위치 검사](../crates/nuages/tests/storage/routes/diagnostics.rs) · [DB 파일 보존과 명령 예제](../examples/agenda/tests/agenda.rs)
 
 ### 신뢰하는 프록시
 
