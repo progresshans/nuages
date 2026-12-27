@@ -31,7 +31,7 @@ def plan(paths):
         scalar = src + "spec.rs" in paths
         forms = module(src + "forms", src + "route/form_view",
                        src + "resource/bind", src + "resource/schema")
-        if scalar or module(src + "dto", tests + "dto"):
+        if scalar or module(src + "dto", src + "spec/references", tests + "dto"):
             filters += ("dto::",)
             features.add("nuages/dto")
         if scalar or forms or src + "route.rs" in paths or module(
