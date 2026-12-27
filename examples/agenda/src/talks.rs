@@ -265,9 +265,8 @@ async fn directory(ctx: Context, key: Arc<CursorKey>) -> Result<Response> {
     let track = ctx.query::<&str>("track")?;
     let admitted = ctx.query::<bool>("admitted")?;
     let talks = directory_query(ctx.path_key::<Event>("event")?, track, admitted)?;
-    let t = Talk::cols();
     let page = talks
-        .project((t.id, t.title, t.price_usd, t.track, t.capacity, t.remaining))
+        .project_with(|t| (t.id, t.title, t.price_usd, t.track, t.capacity, t.remaining))
         .cursor_page(&mut cmd, &key, ctx.query("after")?, PAGE_SIZE)
         .await?;
     cmd.commit().await?;

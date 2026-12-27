@@ -83,7 +83,7 @@ def measure(binaries, sizes, repeat, skip_collect=False):
     for app, exe in binaries.items():
         modes = ["stream", "project", "cursor"]
         if not skip_collect:
-            modes.insert(0, "all")
+            modes[:0] = ["all", "project-all"]
         if app == "supply":
             modes.append("window")
         for n in sizes:
@@ -108,7 +108,7 @@ def main():
     parser.add_argument("--release", action="store_true",
                         help="measure optimized readers instead of the fast verify profile")
     parser.add_argument("--skip-collect", action="store_true",
-                        help="omit tx.all when materializing the full data set would be expensive")
+                        help="omit collected model and projection vectors")
     args = parser.parse_args()
     if sys.platform not in ("darwin", "linux"):
         parser.error("peak RSS is supported on macOS and Linux")

@@ -86,6 +86,11 @@ async fn read(app: &Application, n: i64, mode: &str) -> Result<()> {
                 checked.visit(row.id, row.delta, row.balance);
             }
         }
+        "project-all" => {
+            for (id, delta, stock) in projection.all(&mut tx).await? {
+                checked.visit(id, delta, stock);
+            }
+        }
         "stream" => {
             let count = tx
                 .stream(&query, |row| {
