@@ -83,7 +83,13 @@ fn site(icon: &'static [u8]) -> App {
 #[tokio::test]
 async fn a_bundle_preserves_relative_urls_without_versioning_unrelated_apps() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let project = site(b"door").project(root.path())?;
+    let project = site(b"door")
+        .middleware(
+            Middleware::new(|_| async { Ok(()) }).on_response(|request, _, headers| {
+                headers.set("X-App-Trace", request.request_id())
+            }),
+        )
+        .project(root.path())?;
     let css = project.asset_url("venue/css/site.css")?;
     let image = project.asset_url("venue/icons/door.png")?;
     let press = project.asset_url("press/css/site.css")?;
@@ -107,6 +113,7 @@ async fn a_bundle_preserves_relative_urls_without_versioning_unrelated_apps() ->
     assert!(html.text()?.contains(&css));
     assert!(html.text()?.replace("&#x2f;", "/").contains(&image));
     assert_eq!(html.header("cache-control"), Some("private, no-store"));
+    assert_eq!(html.header("x-app-trace"), html.header("x-request-id"));
     let style = client.get(&css).await?.expect_status(200);
     assert_eq!(style.bytes(), STYLE);
     assert_eq!(
@@ -114,6 +121,7 @@ async fn a_bundle_preserves_relative_urls_without_versioning_unrelated_apps() ->
         Some("text/css; charset=utf-8")
     );
     assert!(style.header("cache-control").unwrap().contains("immutable"));
+    assert!(style.header("x-app-trace").is_none());
     assert!(style.header("set-cookie").is_none());
     let head = client
         .raw("HEAD", &image, &[], &[])

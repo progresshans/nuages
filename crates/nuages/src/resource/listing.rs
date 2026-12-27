@@ -47,58 +47,55 @@ impl<M> Settings<M> {
     }
 }
 
+// Both builders expose inherent methods so callers need no extra trait import.
+// Each writes to its own settings. Inheritance is decided by controls().
+macro_rules! list_columns {
+    () => {
+        /// Add a text column to `q`. Any visible match qualifies. On an admin,
+        /// the first search declaration replaces the inherited search columns.
+        pub fn search(mut self, text: Column<M, impl Ordered<Bound = String>>) -> Self {
+            self.listing.search.push(Search::contains(text.field()));
+            self
+        }
+
+        /// Add an exact-match list filter under the public column name.
+        /// All supplied filters must match. The first admin filter declaration
+        /// replaces inherited filters and does not affect the public API.
+        pub fn filter_by<T>(mut self, column: Column<M, T>) -> Self {
+            self.listing.add_filter(column.field(), None);
+            self
+        }
+
+        /// Choose a query key without changing the JSON or form field name.
+        pub fn filter_by_as<T>(mut self, column: Column<M, T>, key: &'static str) -> Self {
+            self.listing.add_filter(column.field(), Some(key));
+            self
+        }
+
+        /// Allow `sort=name` or `sort=-name` to replace the list's default order.
+        /// The first admin declaration replaces the inherited sortable columns.
+        pub fn sortable<T>(mut self, column: Column<M, T>) -> Self {
+            self.listing.sortable.push(column.field());
+            self
+        }
+    };
+}
+
 impl<M, Site> Resource<M, Site> {
-    /// Add a text column to `q`. Any visible match qualifies, including
-    /// matches in optional text columns.
-    pub fn search(mut self, text: Column<M, impl Ordered<Bound = String>>) -> Self {
-        self.listing.search.push(Search::contains(text.field()));
-        self
-    }
-
-    /// Add an exact-match list filter under the public column name.
-    /// All supplied filters must match.
-    pub fn filter_by<T>(mut self, column: Column<M, T>) -> Self {
-        self.listing.add_filter(column.field(), None);
-        self
-    }
-
-    /// Use a different query key without changing JSON or form field names.
-    pub fn filter_by_as<T>(mut self, column: Column<M, T>, key: &'static str) -> Self {
-        self.listing.add_filter(column.field(), Some(key));
-        self
-    }
-
-    /// Allow `sort=name` or `sort=-name` to replace the list's default order.
-    pub fn sortable<T>(mut self, column: Column<M, T>) -> Self {
-        self.listing.sortable.push(column.field());
-        self
-    }
+    list_columns!();
 }
 
 impl<M> Admin<M> {
-    /// Search the listed text columns with one literal substring, matching
-    /// any readable value. The first declaration replaces the resource default.
-    pub fn search(mut self, text: Column<M, impl Ordered<Bound = String>>) -> Self {
-        self.listing.search.push(Search::contains(text.field()));
-        self
+    list_columns!();
+
+    /// Short form of [Self::filter_by] for existing admin declarations.
+    pub fn filter<T>(self, column: Column<M, T>) -> Self {
+        self.filter_by(column)
     }
-    /// Add an equality filter using the field's public name. The first
-    /// declaration replaces the resource's default filters.
-    pub fn filter<T>(mut self, column: Column<M, T>) -> Self {
-        self.listing.add_filter(column.field(), None);
-        self
-    }
-    /// Add an equality filter using a query key independent of the column's
-    /// name, label or JSON representation.
-    pub fn filter_as<T>(mut self, column: Column<M, T>, key: &'static str) -> Self {
-        self.listing.add_filter(column.field(), Some(key));
-        self
-    }
-    /// Set the admin list's own sortable columns instead of inheriting
-    /// the resource's set.
-    pub fn sortable<T>(mut self, column: Column<M, T>) -> Self {
-        self.listing.sortable.push(column.field());
-        self
+
+    /// Short form of [Self::filter_by_as] for existing admin declarations.
+    pub fn filter_as<T>(self, column: Column<M, T>, key: &'static str) -> Self {
+        self.filter_by_as(column, key)
     }
 }
 

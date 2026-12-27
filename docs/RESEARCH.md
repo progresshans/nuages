@@ -1,6 +1,28 @@
 # Nuages 설계 근거와 확인 범위
 
-[현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P18 재검토](#p18-소비-앱과-django-비교)는 다음 개발의 근거다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
+[현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P30 재검토](#p30-이후-django와-공개-api-재검토)와 [P18 비교](#p18-소비-앱과-django-비교)는 각 시점의 앱 개발 과정을 다룬다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
+
+## P30 이후 Django와 공개 API 재검토
+
+2026-12-27 UTC에 [P30 통합본](https://github.com/progresshans/nuages/tree/970dd77cd384d5ec42695a7f5debdf1d7f5d0ffd)과 [Django 6.1.4](https://docs.djangoproject.com/en/6.1/releases/6.1.4/)를 비교했다. 모델을 중심으로 화면·관리·API를 연결하고 저장 실패를 처리하는 일은 Nuages의 다섯 소비 앱에서 검증할 수 있다. Django의 확장 생태계, 장기간의 이전 경험, 제3자 백엔드와 지원 정책에 해당하는 근거는 쌓아야 한다. 지원하는 기능의 개수만으로 성숙도나 전체 동등성 비율을 산정하지 않는다.
+
+### 실행해 본 차이
+
+Django 6.1.4를 별도 경로에 설치해 CPython 3.13과 메모리 SQLite에서 아래 흐름을 실행했다. Nuages는 공개 API를 쓰는 테스트와 실제 앱의 측정값을 썼다. HTTP 처리 범위가 다른 두 실행의 시간과 총 쿼리 수로 속도 순위를 매기지 않았다.
+
+| 개발 상황 | Django 6.1.4에서 관찰한 동작 | Nuages에서 바꾼 것과 한계 |
+| --- | --- | --- |
+| 명찰을 가입 때 또는 나중에 입력 | [ModelForm](https://docs.djangoproject.com/en/6.1/topics/forms/modelforms/)의 문자열에 앞뒤 공백을 붙이면 제거되고 전각 공백만 입력하면 실패했다. [일대일 프로필](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/#extending-the-existing-user-model)은 사용자를 생성해도 따로 작성해야 했다. `transaction.atomic()`에서 명찰 중복을 발생시키자 기존 계정과 명찰 각 한 건만 남았다. | `signup_profile`이 프로필 생성 시점을 결정한다. 가입만 다듬고 나중에 편집할 때 공백을 허용하던 Agenda에 같은 필드 정책을 적용했다. [사용자명·메일·소셜과 기존 계정](RELEASE.md#p30-가입과-직원-권한)에서 생성·연결·복구를 나눴다. |
+| 행을 비우고 다시 정렬하거나 삭제 | [FormSet](https://docs.djangoproject.com/en/6.1/topics/forms/formsets/)은 관리 필드가 없으면 유효하지 않았다. 세 행을 선언하고 첫 행에 줄바꿈, 셋째 행에 제목을 보내니 정렬된 폼 한 건이 남았다. [inlineformset_factory](https://docs.djangoproject.com/en/6.1/topics/forms/modelforms/#inline-formsets)로 기존 자식 한 건을 지우고 한 건을 변경했다. | Nuages는 HTML의 행 주소로 원래 위치를 식별한다. 반복 입력에 줄바꿈만 있는 빈 행을 실수로 검사하던 동작을 [일반 폼](../crates/nuages/tests/storage/forms/formset.rs)과 [인라인](../crates/nuages/tests/storage/inline/controls.rs)에서 고쳤다. 자동 순서 열·다단계 관계 편집은 제공하지 않는다. |
+| 한 건만 읽거나 관계가 있는 목록 표시 | [first()](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#first)는 LIMIT 1 한 번으로 결과를 주며 없으면 None을 반환했다. 발표마다 직접 행사 이름을 읽었을 때 1건과 6건에서 SQL 2회와 7회, `select_related`를 쓰면 각 1회였다. | [첫 행 읽기](../crates/nuages/tests/storage/resource_reads/first.rs)는 선택한 열과 권한을 보존한다. 관계 값이 NULL이면 조회 한 번, 관련 행이 필요하면 두 번이었다. [Agenda](RELEASE.md#p29-관리자-화면과-권한)의 인증과 권한을 포함한 목록은 1건과 6건 모두 조회 4회였다. 행별 정책으로 제외되는 행이 많으면 후보 평가가 계속 발생할 수 있다. |
+| 관리자 화면에서 역할과 관계 사용 | [ModelAdmin](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/)의 `get_readonly_fields`를 요청에 맞춰 바꾸고 `search_fields`로 행사명까지 검색해 세 건을 확인했다. | 공통 목록·계산 열·[별도 심사 화면](WEB.md#기존-목록으로-별도-관리-화면-만들기)·직원별 메뉴·선택기와 이력을 조합한다. 조건 필터의 대상은 선택한 로컬 스칼라다. 임의 관계 검색, 시작부터 끝까지 폼 클래스를 바꾸는 확장은 Django가 더 넓다. |
+
+### 실제 앱에서 반복되는 작업과 남은 차이
+
+- **ORM과 이전** · [Django QuerySet](https://docs.djangoproject.com/en/6.1/ref/models/querysets/)은 지연 평가와 연쇄 조회를 제공한다. Nuages는 타입이 있는 열과 명시적인 명령·읽기 시점을 사용한다. [P26 기준](ORM_PERFORMANCE.md) 이후에도 장기간 누적된 이력의 수동 보정과 운영 중 잠금의 검증 폭은 한정돼 있다. [Django의 이력 압축](https://docs.djangoproject.com/en/6.1/topics/migrations/#squashing-migrations)과 비교할 때 부분 적용 상태, 다른 분기와 압축 범위의 전제부터 확인한다. Shop의 기존 행 채움은 여전히 Rust `Upgrade`를 사용하므로 P33에서 CLI 통합을 다룬다.
+- **인증과 권한** · [Django의 기본 권한과 그룹](https://docs.djangoproject.com/en/6.1/topics/auth/default/#permissions-and-authorization)에 대응하는 직원별 CRUD·그룹 권한과 행별 정책은 [Supply](../examples/supply/tests/restock/rights.rs)에서 편집과 이력에 적용했다. 권한 변경으로 세션이 무효화되는 경우와 새로 로그인한 직원의 권한 부족은 구분한다. 조직도나 특정 업무 결재 구조를 프레임워크 계약으로 고정하지 않는다.
+- **선언과 표시** · 일반 리소스와 관리자의 필터를 `filter_by`·`filter_by_as`로 통일하고 기존 관리자 호출도 유지했다. `Input::alias`로 모델에서 가져온 길이·방향을 보존하고 가입 등록 검사는 폼의 타입 정보를 직접 읽는다. DTO는 여러 모델의 계산 결과와 독립 응답에 남긴다. [번역](https://docs.djangoproject.com/en/6.1/topics/i18n/translation/)의 추출·타 언어 검수와 사용자 정의 화면 전체의 품질은 앱별 추가 작업이다.
+- **웹과 운영** · [미들웨어](https://docs.djangoproject.com/en/6.1/topics/http/middleware/), [테스트 도구](https://docs.djangoproject.com/en/6.1/topics/testing/tools/), [관리 명령](https://docs.djangoproject.com/en/6.1/ref/django-admin/)에서 사용자 코드를 얼마나 줄일 수 있는지 P31~P33에서 확인한다. [Django Tasks](https://docs.djangoproject.com/en/6.1/topics/tasks/)의 실행은 별도 처리기가 필요하다. Nuages의 DB 작업 큐도 외부 전달 성공을 저장 커밋만으로 단정하지 않는다. 독립 설치와 기존 앱·파일·DB·작업 복원은 [P34](ROADMAP.md#p34-통합-검증과-릴리스-판단)에서 같은 후보로 점검한다.
 
 ## P22 데이터베이스별 값 처리
 

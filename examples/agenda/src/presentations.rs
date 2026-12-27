@@ -76,7 +76,7 @@ pub(super) fn resource() -> Resource<Presentation> {
                 .column(Presentation::STATUS)
                 .search(Presentation::TITLE)
                 .search(Presentation::SPEAKER)
-                .filter(Presentation::STATUS)
+                .filter_by(Presentation::STATUS)
                 .sortable(Presentation::TITLE)
                 .history()
                 .relation(

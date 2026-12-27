@@ -70,8 +70,8 @@ pub(crate) fn request_id() -> String {
     hex::encode(id)
 }
 
-fn log_response(response: &Response, id: &str, route: &str, status: u16, elapsed_us: u64) {
-    let extensions = response.0.extensions();
+fn log_response(response: &HttpResponse, id: &str, route: &str, status: u16, elapsed_us: u64) {
+    let extensions = response.extensions();
     let failures = extensions.get::<log::Batch>();
     let outcome = if failures.is_some() {
         "batch_errors"
@@ -128,15 +128,37 @@ fn finish(mut response: Response, id: &str, language: &'static str) -> HttpRespo
     response.0
 }
 
+// Keep the chain outside the cancellable operation. A shutdown can replace
+// the work with an error response, while a dropped client future has no
+// response to finish. Interrupted work retains its own metrics classification.
+struct Outcome<'a> {
+    response: Response,
+    language: &'static str,
+    observation: Option<crate::operations::Observation<'a>>,
+}
+
+impl Outcome<'_> {
+    fn complete(self, chain: Chain<'_>, id: &str, route: &str) -> HttpResponse {
+        let mut response = finish(self.response, id, self.language);
+        chain.finish(&mut response, self.language);
+        if let Some(observation) = self.observation {
+            let status = response.status().as_u16();
+            let elapsed_us = observation.finish(status);
+            log_response(&response, id, route, status, elapsed_us);
+        }
+        response
+    }
+}
+
 // Stop requests that arrive on still-open connections after draining
 // starts. Admitted handlers may use the whole grace period. A dropped
 // write may have committed even if we can still send a response.
-async fn during_shutdown(
+async fn during_shutdown<'a>(
     state: &Runtime,
     id: &str,
     safe: bool,
-    work: std::pin::Pin<&mut impl Future<Output = HttpResponse>>,
-) -> HttpResponse {
+    work: std::pin::Pin<&mut impl Future<Output = Outcome<'a>>>,
+) -> Outcome<'a> {
     let error = if state.metrics.draining() {
         Error::Unavailable
     } else if let Some(abort) = &state.abort_http {
@@ -152,7 +174,11 @@ async fn during_shutdown(
         return work.await;
     };
     tracing::warn!(request_id = %id, code = error.code(), "request stopped during shutdown");
-    finish(problem(&error, id, true, None), id, "ko")
+    Outcome {
+        response: problem(&error, id, true, None),
+        language: "ko",
+        observation: None,
+    }
 }
 
 pub(super) async fn other(
@@ -163,19 +189,23 @@ pub(super) async fn other(
 ) -> HttpResponse {
     let id = request_id();
     let safe = req.method().is_safe();
-    let work = std::pin::pin!(other_active(&state, req, allow, options, &id));
-    during_shutdown(&state, &id, safe, work).await
+    let mut chain = Chain::new(&state.middleware, req.method(), None, &id);
+    let outcome = {
+        let work = std::pin::pin!(other_active(&state, req, allow, options, &id, &mut chain));
+        during_shutdown(&state, &id, safe, work).await
+    };
+    outcome.complete(chain, &id, "fallback")
 }
 
-async fn other_active(
-    state: &Arc<Runtime>,
+async fn other_active<'a>(
+    state: &'a Arc<Runtime>,
     req: Request,
     allow: Option<Arc<str>>,
     options: Option<Preflight>,
     id: &str,
-) -> HttpResponse {
+    chain: &mut Chain<'_>,
+) -> Outcome<'a> {
     let observation = state.metrics.start();
-    let mut chain = Chain::new(&state.middleware, req.method(), None, id);
     let admitted = match check_host(&req, state) {
         Ok(()) => chain.enter().await,
         Err(error) => Err(error),
@@ -214,10 +244,11 @@ async fn other_active(
     {
         res.0.headers_mut().insert(header::ALLOW, value);
     }
-    chain.finish(status, None);
-    let elapsed_us = observation.finish(status);
-    log_response(&res, id, "fallback", status, elapsed_us);
-    finish(res, id, "ko")
+    Outcome {
+        response: res,
+        language: "ko",
+        observation: Some(observation),
+    }
 }
 
 pub(super) async fn handle(
@@ -228,17 +259,22 @@ pub(super) async fn handle(
 ) -> HttpResponse {
     let id = request_id();
     let safe = req.method().is_safe();
-    let work = std::pin::pin!(handle_active(&state, ep, limiter, req, &id));
-    during_shutdown(&state, &id, safe, work).await
+    let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep), &id);
+    let outcome = {
+        let work = std::pin::pin!(handle_active(&state, &ep, limiter, req, &id, &mut chain));
+        during_shutdown(&state, &id, safe, work).await
+    };
+    outcome.complete(chain, &id, &ep.name)
 }
 
-async fn handle_active(
-    state: &Arc<Runtime>,
-    ep: Arc<Endpoint>,
+async fn handle_active<'a>(
+    state: &'a Arc<Runtime>,
+    ep: &Arc<Endpoint>,
     limiter: Option<Arc<Limiter>>,
     req: Request,
     id: &str,
-) -> HttpResponse {
+    chain: &mut Chain<'_>,
+) -> Outcome<'a> {
     let observation = state.metrics.start();
     let mut language = "ko";
     let method = req.method().clone();
@@ -254,8 +290,10 @@ async fn handle_active(
             credential: None,
             query: input::Fields::new(),
             data: input::Fields::new(),
+            guest_submission: None,
             path: "/".into(),
             id: id.to_owned(),
+            data_scope: Default::default(),
             form: true,
             read_only: true,
             ko: lang,
@@ -274,19 +312,19 @@ async fn handle_active(
             Some(state.locales.selected(language)),
         )
     };
-    let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep), id);
     let mut grant = None;
     let prepared = async {
         check_host(&req, state)?;
         // Resolve a grant even for a guard error, but report origin errors
         // through the ordinary language and credential validation path.
-        let origin = if ep.api_token() {
+        let origin = if ep.api_token() || ep.webhook().is_some() {
             // These endpoints are exclusively for non-browser clients.
-            // Never downgrade a missing or bad bearer token to a cookie.
+            // A webhook cannot fall back to a bearer token either.
             let headers = req.headers();
             if headers.contains_key(header::ORIGIN)
                 || headers.contains_key(header::COOKIE)
                 || headers.contains_key("x-csrf-token")
+                || (ep.webhook().is_some() && headers.contains_key(header::AUTHORIZATION))
             {
                 Err(Error::Forbidden)
             } else {
@@ -299,15 +337,16 @@ async fn handle_active(
                 .map(|value| grant = value)
         };
         chain.enter().await?;
-        let prepared = prepare(state, &ep, req, id, &mut language, origin).await?;
+        let prepared = prepare(state, ep, req, id, &mut language, origin).await?;
         if let Some(limiter) = limiter {
-            limiter.admit(prepared.0.require_user()?.id)?;
+            limiter.admit(&prepared.0)?;
         }
         Ok::<_, Error>(prepared)
     }
     .await;
     let mut result = match prepared {
         Ok((mut ctx, fresh, lang)) => {
+            ctx.data_scope = chain.data();
             let form = ctx.form;
             let mut response = match guarded(async {
                 // A form can call an application validator. Run it after
@@ -356,11 +395,11 @@ async fn handle_active(
         );
     }
     state.cors.finish(&ep.name, grant, result.0.headers_mut());
-    let status = result.0.status().as_u16();
-    chain.finish(status, Some(language));
-    let elapsed_us = observation.finish(status);
-    log_response(&result, id, &ep.name, status, elapsed_us);
-    finish(result, id, language)
+    Outcome {
+        response: result,
+        language,
+        observation: Some(observation),
+    }
 }
 
 // Axum decodes route captures. Reject malformed escapes before extraction
@@ -387,6 +426,9 @@ async fn prepare(
     origin: Result<()>,
 ) -> Result<(Context, Option<String>, bool)> {
     let service = ep.service();
+    if ep.webhook().is_some() && req.uri().query().is_some() {
+        return Err(Error::Invalid("unexpected webhook query"));
+    }
     let mut query = input::encoded_with(req.uri().query().unwrap_or("").as_bytes(), |name| {
         service.is_some_and(|c| c.repeated(name))
     })?;
@@ -413,7 +455,11 @@ async fn prepare(
     let form = ep.format == Format::Html;
     origin?;
     let mut fresh = None;
-    let credential = if ep.api_token() {
+    let credential = if ep.webhook().is_some() {
+        // Verification takes place on the original bytes in read(). No
+        // browser principal or session is loaded for this operation.
+        None
+    } else if ep.api_token() {
         let auth = state.auth.as_ref().ok_or(Error::LoginRequired)?;
         let (_, secret) = single(req.headers(), "authorization")?
             .and_then(|header| header.split_once(' '))
@@ -425,7 +471,9 @@ async fn prepare(
     } else if let Some(auth) = &state.auth
         && ep.format != Format::Static
     {
-        if auth.config().api_tokens_enabled() && req.headers().contains_key(header::AUTHORIZATION) {
+        if (auth.config().api_tokens_enabled() || service.is_some_and(|c| c.guest.is_some()))
+            && req.headers().contains_key(header::AUTHORIZATION)
+        {
             return Err(Error::Forbidden);
         }
         let raw_cookie = cookie(req.headers(), auth::cookie_name(state.secure))?;
@@ -480,8 +528,10 @@ async fn prepare(
         credential,
         query,
         data: input::Fields::new(),
+        guest_submission: None,
         path: parts.uri.path().to_owned(),
         id: id.to_owned(),
+        data_scope: Default::default(),
         form,
         read_only: !mutation,
         ko: korean(language),
@@ -492,7 +542,9 @@ async fn prepare(
         files: None,
     };
     if let Some(contract) = service {
-        if !contract.public {
+        if contract.guest.is_some() {
+            ctx.session()?;
+        } else if !contract.public && contract.webhook.is_none() {
             ctx.require_user()?;
         }
         if ctx
@@ -575,13 +627,34 @@ async fn read(ctx: &mut Context, ep: &Endpoint, req: Request, body_limit: usize)
     {
         return Err(Error::UnsupportedMedia);
     }
-    let bytes = to_bytes(req.into_body(), body_limit).await.map_err(|e| {
+    let (parts, body) = req.into_parts();
+    let proof = if let Some(hook) = ep.webhook() {
+        if parts.headers.contains_key(header::CONTENT_ENCODING) {
+            return Err(Error::UnsupportedMedia);
+        }
+        let mut fields = Vec::with_capacity(hook.headers.len());
+        for &name in hook.headers {
+            let value = single(&parts.headers, name)?
+                .filter(|value| !value.trim().is_empty())
+                .ok_or(Error::Forbidden)?;
+            fields.push((name, value));
+        }
+        Some((hook, fields))
+    } else {
+        None
+    };
+    let bytes = to_bytes(body, body_limit).await.map_err(|e| {
         if e.source().is_some_and(|s| s.is::<LengthLimitError>()) {
             Error::BodyLimit
         } else {
             Error::Invalid("body interrupted")
         }
     })?;
+    if let Some((hook, fields)) = proof {
+        // The verifier is application code. Give it the same panic
+        // boundary as a view, before even checking JSON syntax.
+        guarded(async { hook.verify(&fields, &bytes) }).await?;
+    }
     ctx.data = match kind {
         BodyKind::Json => input::json(&bytes)?,
         BodyKind::Form => input::encoded_with(&bytes, |name| ep.repeated.contains(name))?,

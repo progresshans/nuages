@@ -167,6 +167,19 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 
 데모 데이터 설치는 조직과 그 안의 회원·분류·상품별 고유 키에 `get_or_create`를 사용한다. 재실행해도 기존 재고, 가격과 권한은 유지된다.
 
+## 배송사 알림과 재전송
+
+[배송 예제](src/delivery.rs)는 한 조직의 모의 배송사 `demo-carrier`를 연결한다. `GET /api/organizations/{org}/orders/{id}/deliveries/`에서 구매자 본인이 알림을 읽는다. 표시는 작업자가 게시한 최신 순이다. 늦게 도착한 알림도 그대로 남으므로 현재 배송 상태를 계산하는 기능으로 사용하지 않는다.
+
+1. 기존 앱이면 서버와 작업자 모두 같은 소스로 `migrations make`, `migrations plan`, `migrations apply`를 진행한다. 배송 이벤트·구매자 알림 테이블과 DB 작업 큐를 추가한다. 수신을 끈 프로세스도 같은 모델·작업을 사용한다.
+2. 개발용 `demo` 조직에 구매·승인 역할이 없는 전용 운영 계정을 준비한다. 이 계정에는 직원 자격과 `shop.delivery` 권한이 필요하다. 다른 업무와 공유하지 않는 시험 DB에서만 `manage staff carrier shop.delivery`를 사용할 수 있다. 이 명령은 `editors` 그룹 전체에 권한을 준다. 실제 앱은 필요한 사용자만 속한 별도 그룹을 지정한다. `seed-carrier carrier`로 기존 조직에 가입시키고 출력한 조직과 운영자 ID를 확인한다. 기존 역할을 부여하거나 되살리지 않는다.
+3. 수신 서버에만 `SHOP_CARRIER_ORG`, `SHOP_CARRIER_USER`와 개발용 32바이트 키의 64자리 16진 문자열 `SHOP_CARRIER_KEY`를 설정한다. 세 값이 모두 없으면 수신 경로를 등록하지 않으며 일부만 설정하면 시작이 실패한다. 이 값은 브라우저·저장소·터미널 출력에 남기지 않는다.
+4. `POST /hooks/carrier/`에 `Content-Type: application/json`, `X-Shop-Timestamp`(Unix 초), `X-Shop-Signature`를 보낸다. 본문은 `{"event_id":"parcel-458","order_id":"7","status":"shipped"}`처럼 작성한다. `status`는 `shipped` 또는 `delivered`다. 서명 대상은 `v1.demo-carrier.{조직 ID}.{시각}.`의 ASCII 바이트에 전송할 원문 바이트를 그대로 붙인 값이다. [RustCrypto HMAC](https://docs.rs/hmac/0.13.0/hmac/)으로 HMAC-SHA256을 검증한다. 서명은 16진수다. 이 예제의 시각 허용 오차는 300초다. 재시도할 때는 같은 이벤트 ID를 유지하고 새 시각과 원문으로 다시 서명한다.
+5. 짧은 상태 알림을 받는 앱이므로 본문은 8,192바이트, 읽기는 4초, 처리 명령은 5초로 정했다. `X-App-Carrier-Ms`에는 [미들웨어](../../docs/WEB.md#앱-미들웨어와-경로별-예산)가 측정한 응답 준비 시간을 넣는다. 204는 이벤트와 후속 작업이 DB에 있음을 뜻한다. 같은 ID에 다른 주문이나 상태를 보내면 409다.
+6. `tasks run`으로 준비된 작업을 처리한다. 회원이나 권한이 회수되면 중단한다. 다시 보낸 알림은 기존 접수만 확인한다. 원인을 해결한 뒤 `tasks list`와 `tasks history <id>`로 확인하고 `tasks replay <id> <generation>`을 선택한다. 이 작업은 로컬 DB에서 이벤트당 한 번만 게시한다. [외부 전달 결과를 알 수 없는 경우](../../docs/TASKS.md#운영자-복구)는 별도 절차를 따른다.
+
+[통합 검사](tests/commerce/delivery.rs)는 서명과 원문, 시각, 동시 중복, 저장 후 재시작과 권한 회수·회복을 실제로 확인한다. 특정 배송사의 상용 프로토콜과 호환된다고 가정하지 않는다.
+
 ## 검사
 
 [동시 주문 검사](tests/commerce/concurrency.rs)는 구매자 두 명이 각각 두 세션에서 마지막 한 개를 주문한다. 네 HTTP 요청 중 새 주문 한 건과 동일한 영수증 한 건이 성공한다. 다른 구매자의 두 요청은 재고 부족으로 끝난다. 재고와 주문 항목, 감사와 알림도 DB에서 대조한다.

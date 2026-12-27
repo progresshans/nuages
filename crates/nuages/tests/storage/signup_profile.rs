@@ -9,6 +9,7 @@ struct Profile {
     id: Key<Self>,
     #[column(from_actor, unique, on_delete=Restrict)]
     owner: Ref<User>,
+    #[column(label = "Badge name", max_len = 12)]
     nickname: String,
     years: Option<i64>,
     version: Revision,
@@ -41,7 +42,7 @@ const PROFILES: &str = "members.profiles";
 
 fn fields() -> Form {
     Form::new()
-        .field(Input::text("badge").trim().required())
+        .field(Input::for_create(Profile::NICKNAME).alias("badge").trim())
         .field(Input::for_create(Profile::YEARS).json_u32())
 }
 
@@ -59,6 +60,40 @@ fn accounts() -> Accounts {
 }
 
 #[test]
+fn alias_changes_the_wire_name_without_weakening_model_rules() -> Result<()> {
+    let form = fields();
+    let spec = form.schema()?;
+    let badge = &spec["properties"]["badge"];
+    assert_eq!(badge["title"], "Badge name");
+    assert_eq!(badge["maxLength"], 12);
+    assert_eq!(spec["required"], json!(["badge"]));
+    assert!(spec["properties"].get("nickname").is_none());
+    let values = form.encoded(b"badge=+Jo+")?;
+    assert_eq!(values.text("badge")?, "Jo");
+    assert!(values.get("nickname").is_none());
+    let Err(Error::Validation(errors)) = form.json(br#"{"badge":"1234567890123"}"#) else {
+        panic!("the aliased input must retain its length limit")
+    };
+    assert_eq!(errors[0].path, ["badge"]);
+    assert_eq!(errors[0].code, "too_long");
+    let patch = Form::new().field(Input::for_update(Profile::NICKNAME).alias("badge"));
+    assert!(patch.json(b"{}")?.get("badge").is_none());
+    for invalid in [
+        Input::for_create(Profile::NICKNAME)
+            .alias("badge")
+            .max_len(13),
+        Input::for_create(Profile::OWNER).alias("badge"),
+        Input::for_create(Profile::NICKNAME).alias("bad.name"),
+    ] {
+        assert!(matches!(
+            Form::new().field(invalid).schema(),
+            Err(Error::Schema(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn validate_typed_owner_and_public_input_names_at_registration() -> Result<()> {
     let root = tempfile::tempdir()?;
     let site = |accounts| App::new("Club").accounts(accounts).api_only();
@@ -68,6 +103,18 @@ fn validate_typed_owner_and_public_input_names_at_registration() -> Result<()> {
             .signup_profile::<Profile>(PROFILES, form)
     };
     site(accounts()).mount(profiles()).project(root.path())?;
+    // Stored inputs stay distinct from confirmation and collection controls.
+    for invalid in [
+        fields().field(Input::text("verify").confirms("badge")),
+        Form::new().field(
+            Input::for_create(Profile::NICKNAME)
+                .alias("badge")
+                .repeated(),
+        ),
+        fields().field(Input::text("nickname").alias("badge")),
+    ] {
+        assert!(matches!(signup(invalid).validate(), Err(Error::Schema(_))));
+    }
     for invalid in [
         site(accounts()),
         site(accounts()).mount(profiles().read_only()),
@@ -83,9 +130,9 @@ fn validate_typed_owner_and_public_input_names_at_registration() -> Result<()> {
             Form::new().field(Input::boolean("badge").required()),
         ))
         .mount(profiles()),
-        site(signup(
-            Form::new().field(Input::text("badge").secret().required()),
-        ))
+        site(signup(Form::new().field(
+            Input::for_create(Profile::NICKNAME).alias("badge").secret(),
+        )))
         .mount(profiles()),
         site(
             Accounts::username()

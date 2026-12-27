@@ -38,7 +38,7 @@ let catalog = Resource::<Item>::new()
     .api("/api/items/")
     .search(Item::TITLE)
     .filter_by_as(Item::PAGE, "has_page")
-    .admin(Admin::at("/staff/items/").filter_as(Item::PAGE, "printed"));
+    .admin(Admin::at("/staff/items/").filter_by_as(Item::PAGE, "printed"));
 
 let url = ctx.url_for_query(
     "catalog.items_list",
@@ -47,7 +47,7 @@ let url = ctx.url_for_query(
 )?;
 ```
 
-`page`가 모델의 불리언 열이어도 입력 필드와 응답 이름은 유지한다. 위 필터의 조회 키는 일반 화면·API에서 `has_page`, 관리자에서 `printed`다. OpenAPI의 `page`는 여전히 페이지 번호이고 `has_page`는 불리언이다. 필터 키만 바꾸려면 `filter_by_as`나 `Admin::filter_as`를 쓴다. 별도의 키를 지정하지 않으면 스키마의 공개 이름을 따른다.
+`page`가 모델의 불리언 열이어도 입력 필드와 응답 이름은 유지한다. 위 필터의 조회 키는 일반 화면·API에서 `has_page`, 관리자에서 `printed`다. OpenAPI의 `page`는 여전히 페이지 번호이고 `has_page`는 불리언이다. 일반 리소스와 관리자 모두 `filter_by`, `filter_by_as`로 선언한다. 기존 `Admin::filter`와 `Admin::filter_as`도 같은 동작을 유지한다. 별도의 키를 지정하지 않으면 스키마의 공개 이름을 따른다.
 
 - 목록 조회 키의 중복과 충돌은 HTML·관리자·API 각각에 실제로 쓰이는 설정으로 등록할 때 검사한다. `page`와 `lang`은 공통, `q`는 검색을 켰을 때, `sort`는 정렬 선택을 켰을 때, `result`는 관리자에서 예약된다. 필터 키는 영문자·숫자·밑줄·하이픈으로 구성한다.
 - 역방향 링크는 등록된 목록의 페이지·언어·검색·필터·정렬 인자를 요청과 같은 방식으로 검사하고 한 번 인코딩한다. 반복 키나 다른 목록의 전용 필터는 거부한다. 링크를 만들 때 DB를 조회하거나 사용자 권한을 부여하지 않는다. 실제 요청에서 로그인과 접근 가능한 열·행을 다시 확인한다. [목록과 링크의 왕복](../crates/nuages/tests/storage/routes.rs)
@@ -601,13 +601,13 @@ let events = Resource::<Event>::new()
 
 #### 관리 목록의 검색과 정렬
 
-[관리 목록](../crates/nuages/src/resource/listing.rs)의 `search`, `filter`·`filter_as`, `sortable`은 호출할 때마다 열을 추가한다. 각각 관리자에 설정하지 않은 항목은 [리소스 설정](#여러-열에서-검색하고-정렬하기)을 따른다. 예를 들어 관리자가 `sortable`만 지정하면 선택 정렬 열만 교체하고 검색·필터는 그대로 사용한다. 관리 목록 설정은 일반 목록과 JSON API의 허용 입력을 바꾸지 않는다.
+[관리 목록](../crates/nuages/src/resource/listing.rs)의 `search`, `filter_by`·`filter_by_as`, `sortable`은 호출할 때마다 열을 추가한다. 각각 관리자에 설정하지 않은 항목은 [리소스 설정](#여러-열에서-검색하고-정렬하기)을 따른다. 예를 들어 관리자가 `sortable`만 지정하면 선택 정렬 열만 교체하고 검색·필터는 그대로 사용한다. 관리 목록 설정은 일반 목록과 JSON API의 허용 입력을 바꾸지 않는다.
 
 ```rust
 let desk = Admin::at("/admin/events/")
     .column(Event::TITLE).column(Event::ROOM).column(Event::SEATS)
     .search(Event::TITLE).search(Event::ROOM)
-    .filter(Event::APPROVED).filter(Event::SEATS)
+    .filter_by(Event::APPROVED).filter_by(Event::SEATS)
     .sortable(Event::TITLE).sortable(Event::SEATS);
 let events = Resource::<Event>::new().api("/api/events/").admin(desk);
 ```

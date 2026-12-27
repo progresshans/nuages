@@ -1,4 +1,5 @@
 mod columns;
+mod first;
 mod measurement;
 
 use nuages::prelude::*;
@@ -48,8 +49,10 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         .desc(|i| i.title);
     assert_eq!(selection.count().await?, 1);
     assert!(selection.exists().await?);
+    assert_eq!(selection.first().await?.unwrap()["title"], "In store");
     let unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));
     assert!(!unavailable.exists().await?);
+    assert!(unavailable.first().await?.is_none());
     assert_eq!(unavailable.count().await?, 0);
     let page = selection.page(view.page()?).await?;
     if let Some(item) = page.items.first() {
@@ -208,6 +211,11 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         visible
     );
     assert!(visible["items"][0].get("stock").is_none());
+    // A hidden output field is omitted, while a hidden predicate or
+    // ordering input excludes that row from matching in the first place.
+    let (first, stats) = nuages::data::measure_queries(tx.resource::<Item>(items)?.first()).await;
+    assert_eq!(first?, Some(visible["items"][0].clone()));
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
     assert!(matches!(
         tx.resource::<Item>(items)?.get(ids[2]).await,
         Err(Error::NotFound)
@@ -247,8 +255,12 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert!(ordered.exists().await?);
     // Now the first matching row hides stock, so the second is required.
     assert_eq!(ROW_CHECKS.load(Ordering::Relaxed), 2);
+    ROW_CHECKS.store(0, Ordering::Relaxed);
+    assert_eq!(ordered.first().await?, Some(viewed["items"][0].clone()));
+    assert_eq!(ROW_CHECKS.load(Ordering::Relaxed), 2);
     let mut branch = ordered.refine(Item::TITLE.eq("Private stock".into()));
     assert!(!branch.exists().await?);
+    assert!(branch.first().await?.is_none());
     assert_eq!(branch.count().await?, 0);
     assert!(branch.page(1).await?.items.is_empty());
     assert!(matches!(branch.get(ids[1]).await, Err(Error::NotFound)));
@@ -274,6 +286,13 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         tx.resource::<Item>(cards)?
             .order_by(Item::STOCK.asc())
             .exists()
+            .await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        tx.resource::<Item>(cards)?
+            .order_by(Item::STOCK.asc())
+            .first()
             .await,
         Err(Error::Forbidden)
     ));
