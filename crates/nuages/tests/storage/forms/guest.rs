@@ -93,6 +93,7 @@ async fn a_delayed_guest_insert_rechecks_a_revoked_browser_inside_the_write() ->
 
     #[derive(Model)]
     #[model(name = "desk.Submission", table = "desk_submission")]
+    #[schema(fields(id, body))]
     struct Submission {
         id: Key<Self>,
         #[column(unique, max_len = 64)]
