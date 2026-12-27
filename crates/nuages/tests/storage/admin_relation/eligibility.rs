@@ -2,6 +2,8 @@
 //! assign does not override organization membership or target visibility.
 use super::*;
 
+pub(super) const IMPORT: Action = Action::named("choice.import");
+
 fn eligible(actor: &Actor) -> Filter<Event> {
     if actor.can("choice.all") {
         Filter::all()
@@ -17,6 +19,14 @@ async fn assignments_follow_the_current_actor_and_the_current_target() -> Result
         .membership(Event::OFFICE, Member::ACCOUNT, Member::ACTIVE, role)
         .api("/api/{org}/events/");
     let desk = proposals()
+        .action(IMPORT, "import", |row| {
+            let event = row
+                .code
+                .as_deref()
+                .ok_or(Error::Invalid("missing import"))?
+                .parse()?;
+            Ok(vec![Proposal::EVENT.set(Some(event))])
+        })
         .relation_for(
             Proposal::EVENT,
             Resource::<Event>::new().schema::<Picker>().page_size(1),
@@ -79,6 +89,33 @@ async fn assignments_follow_the_current_actor_and_the_current_target() -> Result
             .await?
             .expect_status(422);
     }
+    // An application-defined transition derives a key from the existing
+    // record. A rejected import must roll back the new key and revision.
+    let imported = teammate
+        .post_json(&api, json!({"title":"Import","code":draft}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    let imported_id = imported["id"].as_str().unwrap();
+    let detail = format!("{api}{imported_id}/");
+    let action = format!("{detail}import/");
+    teammate
+        .post_json(&action, json!({"version":1}))
+        .await?
+        .expect_status(409);
+    assert_eq!(teammate.get(&detail).await?.json()?, imported);
+    assert_eq!(
+        site.audit("choice.proposals", imported_id.parse().unwrap())
+            .await?
+            .len(),
+        1
+    );
+    let assigned = owner
+        .post_json(&action, json!({"version":1}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(assigned["session"], draft);
     let made = owner
         .post_json(&api, json!({"title":"Talk","session":draft}))
         .await?

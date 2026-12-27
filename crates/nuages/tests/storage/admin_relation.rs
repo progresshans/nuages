@@ -99,8 +99,8 @@ impl Policy for Proposal {
     fn can_create(actor: &Actor) -> bool {
         manager(actor)
     }
-    fn allows(&self, _: &Actor, action: Action) -> bool {
-        action == Action::Edit
+    fn allows(&self, actor: &Actor, action: Action) -> bool {
+        action == Action::Edit || (action == eligibility::IMPORT && manager(actor))
     }
     const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
         if row.title == "Locked" {

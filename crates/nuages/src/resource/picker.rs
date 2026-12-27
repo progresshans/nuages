@@ -218,6 +218,33 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
+    /// A named action can compute an assignment from the locked record or
+    /// from a SQL expression. Check the resulting key before audit, events
+    /// and commit. Do not expose the chosen column or target in the error.
+    pub(super) async fn check_action_choices(
+        &self,
+        conn: &mut Conn,
+        actor: &Actor,
+        fields: &[&Field],
+        updated: &M,
+    ) -> Result<()> {
+        for picker in self.pickers().filter(|p| fields.contains(&p.field)) {
+            let value = updated.value(picker.field);
+            if value.is_null() {
+                continue;
+            }
+            let id = serde_json::from_value(value).map_err(|_| Error::Storage)?;
+            if !picker
+                .choices
+                .accepts(conn, actor, id, target::Check::Assign)
+                .await?
+            {
+                return Err(Error::Constraint);
+            }
+        }
+        Ok(())
+    }
+
     // Like nested reads, load all current targets of one column together.
     // A selector and nested projection cannot share a column.
     pub(super) async fn expand_pickers(
