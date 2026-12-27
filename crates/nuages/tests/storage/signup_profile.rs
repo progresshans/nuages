@@ -65,7 +65,7 @@ fn alias_changes_the_wire_name_without_weakening_model_rules() -> Result<()> {
     let spec = form.schema()?;
     let badge = &spec["properties"]["badge"];
     assert_eq!(badge["title"], "Badge name");
-    assert_eq!(badge["maxLength"], 12);
+    assert_eq!(badge["else"]["maxLength"], 12);
     assert_eq!(spec["required"], json!(["badge"]));
     assert!(spec["properties"].get("nickname").is_none());
     let values = form.encoded(b"badge=+Jo+")?;

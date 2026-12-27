@@ -70,6 +70,44 @@ fn conflicts_point_to_both_application_callers_after_namespace_resolution() {
 }
 
 #[test]
+fn overrides_cannot_duplicate_an_operation_or_silently_miss_its_target() {
+    let first = line!() + 1;
+    let app = App::new("Sites").mount(items("catalog.items").api("/a/").operation_prefix("books"));
+    let second = line!() + 1;
+    let app = app.route(route("books_list", "/b/"));
+    check(
+        app,
+        &[first, second],
+        &["operationId", "books_list", "/a/", "/b/"],
+    );
+
+    let resource = || items("catalog.items").api("/a/");
+    let first = line!() + 1;
+    let app = App::new("Sites").mount(resource().operation_id("detail", "bookDetails"));
+    let second = line!() + 1;
+    let app = app.mount(
+        items("other.items")
+            .api("/b/")
+            .operation_id("list", "bookDetails"),
+    );
+    check(app, &[first, second], &["bookDetails", "/a/{id}/", "/b/"]);
+
+    for invalid in [
+        resource().operation_prefix(""),
+        resource().operation_prefix("shop..items"),
+        resource().operation_id("list", "bad name"),
+        resource().operation_id("create", "createPost"),
+        resource()
+            .operation_id("list", "first")
+            .operation_id("list", "second"),
+    ] {
+        let call = line!() + 1;
+        let app = App::new("Sites").mount(invalid);
+        check(app, &[call], &["catalog.items", "operation"]);
+    }
+}
+
+#[test]
 fn declaration_errors_identify_the_operation_model_or_form_and_bad_field() {
     let broken = route("bad_route", "/missing//segment/");
     let site = line!() + 1;

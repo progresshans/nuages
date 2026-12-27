@@ -16,6 +16,7 @@ pub use inline::ChildWrites;
 mod list_edit;
 mod listing;
 mod nested;
+mod operation_ids;
 mod organization;
 mod permission;
 pub use permission::Permission;
@@ -335,6 +336,7 @@ struct Operation<M> {
 pub struct Resource<M, Site = ()> {
     _site: PhantomData<fn() -> Site>,
     name: &'static str,
+    operation_ids: operation_ids::Ids,
     pages: Option<String>,
     api: Option<String>,
     admin: Option<Admin<M>>,
@@ -375,6 +377,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Self {
             _site: PhantomData,
             name: M::NAME,
+            operation_ids: Default::default(),
             pages: None,
             api: None,
             admin: None,
@@ -558,12 +561,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if embedded && !self.attachments.is_empty() {
             return Err(fail("nested projections cannot register file attachments"));
         }
-        if self.name.split('.').any(str::is_empty)
-            || !self
-                .name
-                .bytes()
-                .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
-        {
+        if !operation_ids::valid_name(self.name) {
             return Err(fail("invalid resource name"));
         }
         self.validate_schema()?;
@@ -602,6 +600,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 || self.admin.is_some()
                 || self.pages.is_some()
                 || self.api.is_some()
+                || self.operation_ids.configured()
                 || !self.views.is_empty()
                 || !self.listing.is_empty()
                 || !self.order.is_empty()
@@ -744,6 +743,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         registry.resource_origins.insert(self.name, registry.origin);
         let views = std::mem::take(&mut self.views);
+        let operation_ids = std::mem::take(&mut self.operation_ids);
         registry.requires_accounts |= !self.read_only || self.admin.is_some();
         let resource = Arc::new(self);
         registry
@@ -776,9 +776,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         registry.sites.register(&resource)?;
         resource.register_admin_pages(registry)?;
         resource.register_routes(registry)?;
-        for ep in &mut registry.endpoints[first..] {
+        let generated = &mut registry.endpoints[first..];
+        for ep in generated.iter_mut() {
             ep.namespace = resource.namespace();
         }
+        operation_ids.assign(resource.name, resource.prefix(), generated)?;
         Ok(resource)
     }
 }

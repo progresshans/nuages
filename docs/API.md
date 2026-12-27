@@ -54,6 +54,7 @@ schema!(ArticleCard for Article, fields(id, title, author), read_only);
 pub fn app() -> App {
     let posts = Resource::<Article>::new()
         .name("board.articles")
+        .operation_prefix("articles")
         .api("/api/articles/")
         .list_view("mine", "/api/mine/", views::mine)
         .search(Article::TITLE)
@@ -80,6 +81,7 @@ pub fn app() -> App {
 
     let cards = Resource::<Article>::new()
         .name("board.cards")
+        .operation_prefix("cards")
         .schema::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
         .api("/api/cards/");
@@ -101,6 +103,24 @@ pub fn app() -> App {
 [실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. `.article_layout()`은 게시판용 표시 방식을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
+
+### 공개 작업 ID
+
+OpenAPI의 `operationId`로 SDK의 메서드를 찾는 앱이 있다. 이제 자동 생성하는 작업은 리소스 전체 이름과 작업을 `_`로 연결한다. `desk.posts`의 목록은 `desk.posts_list`다. `reader.posts`를 별도로 마운트하거나 등록 순서를 바꿔도 기존 식별자를 유지한다. 직접 등록한 `Route`, `list_view` 등은 개발자가 지정한 이름을 쓴다. [경로 별칭](WEB.md#리소스의-이름-공간과-api-버전)은 계속 URL을 만들 때 쓸 수 있다.
+
+**이전 앱을 갱신할 때**는 갱신 전 `nuages describe`에서 경로·메서드별 공개 ID를 확인한다. 이전 버전은 작업의 짧은 이름이 유일하면 그 이름을 내보냈다. [Board](../examples/board/src/lib.rs)처럼 `.operation_prefix("articles")`를 지정하면 `articles_list`, `articles_detail`, `articles_publish` 등 기존 접두사를 보존한다. 이름 공간이 없는 리소스와 이미 전체 이름만 사용한 리소스는 설정을 추가할 필요가 없다.
+
+```rust
+// 기존 앱에서 목록과 상세만 다른 리소스와 이름이 겹쳤던 경우
+let posts = Resource::<Post>::new()
+    .name("desk.posts")
+    .api("/api/posts/")
+    .operation_prefix("posts")
+    .operation_id("list", "desk.posts_list")
+    .operation_id("detail", "desk.posts_detail");
+```
+
+이 경우 쓰기는 `posts_create`, `posts_update`, `posts_delete`를 유지한다. `operation_id`에는 생성되는 작업의 접미사나 등록한 작업의 URL 슬러그를 준다. 목록에 없는 작업, 같은 작업의 중복 지정, 두 작업에 같은 공개 ID를 부여한 경우 `nuages check`에서 오류를 낸다. 이름에는 영문자·숫자·`_`·`-`를 쓰고 `.`로 비어 있지 않은 단위를 나눌 수 있다. 공개 ID를 지정해도 경로 이름, CORS 설정이나 URL은 바뀌지 않는다. [구현](../crates/nuages/src/resource/operation_ids.rs) · [확인 예](../crates/nuages/tests/storage/routes.rs)
 
 ### 재사용 모듈을 두 앱에 추가하기
 
@@ -535,6 +555,21 @@ fn press() -> App {
 | HTML과 JSON에서 한 업무를 제출 | [`Form`과 `FormView`](MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기). 추가 입력·확인값·선택지를 같은 곳에서 검사한다. |
 | 직접 작성한 JSON 명령에서 모델 필드를 재사용 | `Route::post` 또는 `patch`에 `Form`을 그대로 전달한다. `ctx.input()`에서 정리된 입력을 받는다. |
 | 주문 항목 배열, 여러 모델을 합친 요청이나 계산한 보고서 | `dto::request`와 `dto::response`에 앱의 전송 구조체를 지정한다. 이미 사용하는 수동 JSON Schema 함수도 그대로 쓸 수 있다. |
+
+### 공백 제거와 요청 명세
+
+`Input::trim()`이나 `FieldOptions::trim()`을 선택한 JSON 입력은 Rust의 `str::trim`으로 양끝 공백을 제거한 값에 최대 길이·패턴·고정 선택지 검사를 적용한다. 별도 옵션이 없는 일반 텍스트와 비밀번호는 그대로 둔다. 누락·`null`·빈 문자열의 구분과 응답 스키마도 유지한다.
+
+예를 들어 `Input::text("title").trim().max_len(32).required()`로 정한 제목은 양끝에 공백이 있는 한글 32자를 받아 32자로 저장할 수 있다. OpenAPI 3.1 요청 속성의 `x-trim: true`가 이 순서를 표시한다. 자료형, NUL 금지와 비어 있지 않아야 하는 문자열의 공백 검사는 원문에도 적용한다. `if`는 양끝 공백을 찾고, `else`는 이미 정리된 입력에 `maxLength` 등 표준 제약을 적용한다.
+
+| 원문 | 원문만 표준 검사 | 정리한 뒤 재검사 및 서버 |
+|---|---|---|
+| 전각 공백만 | 거부 | 거부 |
+| 한글 32자와 양끝 공백 | 허용 | 허용 |
+| 한글 33자 | 거부 | 거부 |
+| 한글 33자와 양끝 공백 | 허용 | 거부 |
+
+범용 검증기는 공백 제거를 실행하지 않는다. `x-trim`을 지원하는 클라이언트는 원문 검사 후 정리된 문자열에 같은 제약을 다시 적용한다. 동적 선택지, 권한과 업무 규칙의 최종 판정은 서버가 한다. [표준 검사와 폼 비교](../crates/nuages/tests/storage/forms/contracts.rs) · [브라우저의 전송 전 검사](../examples/react/wire.test.js)
 
 ### 전송 구조체에서 요청과 응답 만들기
 

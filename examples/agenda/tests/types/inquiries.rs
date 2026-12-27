@@ -23,7 +23,9 @@ async fn invalid(app: &Application) -> Result<()> {
     assert_eq!(submit["x-rate-limit"]["scope"], "session");
     assert_eq!(submit["security"], json!([{"session":[]}]));
     let fields = &submit["requestBody"]["content"]["application/json"]["schema"]["properties"];
-    assert_eq!(fields["message"]["maxLength"], 2000);
+    assert_eq!(fields["message"]["else"]["maxLength"], 2000);
+    assert_eq!(fields["subject"]["else"]["maxLength"], 120);
+    assert_eq!(fields["contact"]["else"]["maxLength"], 160);
     assert!(fields.get("submission").is_none() && fields.get("received_at").is_none());
 
     let csrf = visitor.csrf().await?;
