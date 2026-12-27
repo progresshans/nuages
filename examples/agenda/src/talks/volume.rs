@@ -68,8 +68,7 @@ async fn read(app: &Application, rows: i64, mode: &str) -> Result<u64> {
         .ok_or(Error::Forbidden)?;
     let mut tx = management(app.snapshot_for(staff).await?)?;
     let query = directory_query(Key::new(1)?, None, None)?;
-    let t = Talk::cols();
-    let narrow = query.project((t.id, t.price_usd));
+    let narrow = query.project_with(|t| (t.id, t.price_usd));
     let mut n = 0_i64;
     let mut checksum = 0_u64;
     let mut observe = |id: Key<Talk>, price: Usd| {
@@ -82,6 +81,11 @@ async fn read(app: &Application, rows: i64, mode: &str) -> Result<u64> {
         "all" => {
             for talk in tx.all(&query).await? {
                 observe(talk.id, talk.price_usd);
+            }
+        }
+        "project-all" => {
+            for (id, price) in narrow.all(&mut tx).await? {
+                observe(id, price);
             }
         }
         "stream" => {
