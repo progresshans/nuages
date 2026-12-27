@@ -437,7 +437,7 @@ let app = App::new("Library")
 
 ### P12 조직별 관리자
 
-일반 리소스의 `search`는 마지막 설정을 쓴다. 관리 화면은 검색·필터·정렬 열과 여러 작업을 따로 지정한다. [회원 자격을 등록한 자동 리소스](SECURITY.md#조직별-자동-리소스)와 [별도 주문 서비스](SECURITY.md#조직과-주문) 양쪽에서 조직을 선택할 수 있다.
+일반 리소스의 `search`를 여러 번 호출하면 볼 수 있는 검색 열 중 하나 이상에서 일치할 때 표시한다. 관리 화면은 검색·필터·정렬 열과 여러 작업을 따로 지정한다. [회원 자격을 등록한 자동 리소스](SECURITY.md#조직별-자동-리소스)와 [별도 주문 서비스](SECURITY.md#조직과-주문) 양쪽에서 조직을 선택할 수 있다.
 
 #### 여러 작업과 실패 단위
 
@@ -477,6 +477,35 @@ let desk = Resource::<Request>::new()
 - [진입 검사](../crates/nuages/src/resource/admin_page.rs)가 핸들러 호출 전에 직원 자격, `Policy::can_admin`과 등록한 조직의 현재 소속을 확인한다. `ListView::get`, `objects().page`, `objects().count`는 같은 읽기 스냅샷에서 행 범위를 유지한다. `get`과 목록의 각 항목에는 해당 사용자가 그 행에서 읽을 수 있는 관리자 열만 응답 이름으로 넣는다. 열을 생략하면 일반 관리자와 같이 읽을 수 있는 모델 열을 사용한다. 계산값과 편집 링크는 자동 추가하지 않는다.
 - 화면 이름은 한 경로 조각으로 쓰는 ASCII 영숫자와 `-`, `_`만 허용한다. 위 다운로드의 경로 이름은 `admin_front_page_download`다. 조직이 있는 주소를 `url_for_query`로 만들 때는 현재 `org`를 넘긴다. `page`와 `lang`만 받으며 자동 목록의 검색 조건을 상속하지 않는다. 추가 필터와 별도 집계의 공개 범위는 핸들러가 정한다.
 - 읽기 전용 관리자에서도 허용한다. POST 경로를 만들지 않고 API 전용 앱과 OpenAPI에서는 제외한다. JSON 파일 이름은 영숫자·`-`·`_`로 된 ASCII 기본 이름과 `.json` 확장자를 합해 최대 255바이트다. [화면과 파일 예제](../crates/nuages/tests/storage/admin/pages.rs), [조직별 권한 검사](../crates/nuages/tests/storage/organization_routes.rs)
+
+#### 관리자 열과 직원별 메뉴
+
+[Supply의 재고 관리](../examples/supply/src/inventory.rs)는 상품명 검색을 공통으로 제공하고 운영자에게만 품번 일치와 발주 기준 필터를 추가한다. 재고와 발주 기준은 같은 행에 있는 두 열이다.
+
+```rust
+let desk = Admin::at("/admin/inventory/")
+    .column(Product::NAME)
+    .column(Product::SKU)
+    .column(Product::ON_HAND)
+    .column(Product::REORDER_AT)
+    .computed_text("shortage", "부족 수량", &["on_hand", "reorder_at"], shortage)
+    .search(Product::NAME)
+    .search_exact_if(Product::SKU, manager)
+    .condition_if("low", "발주 기준 이하", low_stock(), manager);
+```
+
+- `computed_text`의 함수는 명시한 열을 담은 `&serde_json::Value`에서 `Option<String>`을 계산한다. 열 이름은 공개 별칭을 쓴다. 요청에서 숨겨진 열을 필요로 하면 계산 열도 표시하지 않는다. 행별로 값이 가려지거나 NULL이면 그 칸만 비운다. 계산 열은 자동 입력·정렬·API·CSV에 포함되지 않는다. Supply는 같은 함수를 명시적으로 CSV에도 적용한다.
+- `condition`은 이름과 표시 문구, 현재 모델의 필터를 받는다. `condition_if`와 `search_exact_if`는 여기에 `fn(&Actor) -> bool` 형태의 직원 조건을 적용한다. `?low=true`는 조건을, `?low=false`는 SQL의 NOT 조건을 적용한다. 비교 결과가 NULL인 행은 둘 다 통과하지 않는다. 일반 필터와 함께 쓸 때는 모든 조건을 만족해야 한다. 숨긴 열을 검색이나 집계에 사용하지 않도록 조건의 피연산자와 행 권한도 확인한다.
+- `Policy::fields`에서 `deny_update`한 열이 원래 수정 가능한 관리 열이면 저장된 값을 읽기 전용으로 표시한다. 숨긴 열은 제외한다. 다시 제출한 값은 쓰기 경로에서 독립적으로 검사한다. [직원별 사례](../examples/supply/tests/restock/desk.rs)
+- `admin_page_for("pending", "승인 대기 발주", manager, handler)`처럼 추가 조건을 지정하면 홈과 목록에 보이는 메뉴, 직접 요청에서 같은 조건을 확인한다. 이 조건은 모델·조직 권한을 넓힐 수 없다.
+
+#### 기존 목록으로 별도 관리 화면 만들기
+
+[Agenda 심사 화면](../examples/agenda/src/review.html)은 `admin_list_page_for`로 두 번째 목록 템플릿을 등록한다. 별도 직원 조건이 없으면 `admin_list_page`를 쓴다. `admin_page`로 만든 개별 보고서와 달리 이 화면은 원래 목록의 범위·검색·정렬·페이지 이동과 행별 권한을 적용한다.
+
+- `urls.admin`은 기본 목록, `urls.listing`은 현재 화면이다. `admin_filters.html`과 `ui.pager()`를 재사용할 수 있다. 등록한 관계 선택기는 허용된 추가의 `urls.pickers`와 수정의 `row.links.pickers`에서 공개 별칭으로 찾는다. `row.links.history`가 있을 때만 이력 링크를 그린다.
+- 기본 목록과 상세는 [공통 레코드](MODELS.md#데이터와-화면-조작을-구분하는-템플릿)를 쓴다. `ui.record_actions(row.key, row.revision, row.actions)`가 허용된 작업과 CSRF 입력을 표시한다. 데이터에 같은 이름의 열이 있어도 제출 주소로 사용하지 않는다.
+- 기본 문구는 `t`, 열은 `field_label`을 사용한다. `label_or("admin.catalog.Book", "Books")`는 번역이 없으면 주어진 이름을 쓴다. 기본 관리 홈과 모델 목록·이력에서는 `admin.<등록한 리소스 이름>`을 찾는다. 별도 앱 문구에 번역이 반드시 필요하다면 `i18n`의 `tr`을 쓴다. 표시용 문자열은 자동 이스케이프하고 이동 주소는 `local_url`로 검사한다.
 
 #### 관리자 목록에서 여러 행 수정하기
 

@@ -1,6 +1,12 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p28-반복-입력과-자식-저장) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p29-관리자-화면과-권한) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P29 관리자 화면과 권한
+
+- [Supply 관리 업무](../examples/supply/tests/restock/desk.rs)와 [Agenda 발표 심사](../examples/agenda/tests/types/presentations.rs)를 SQLite, PostgreSQL 17, MySQL 8.4에서 실행했다. 발주 승인 일부 실패와 재고 목록 편집의 전체 취소를 구분하고, 직접 변경·읽기 전용 표시·발주 이력·심사 후 재편집을 확인했다.
+- SQLite의 [계산 열 검사](../crates/nuages/tests/storage/admin/computed.rs)는 1행과 4행에서 각각 조회 3회였다. 실제 Agenda 심사 목록은 발표 신청 한 건과 여러 행사에 속한 여섯 건에서 각각 조회 4회였다. 세션 갱신 쓰기와 구분해 `measure_queries`의 `fetches`를 비교했다. 이 측정은 해당 화면에 행별 추가 조회가 없음을 확인하며 다른 앱의 조회 비용을 보장하지 않는다.
+- 템플릿 교체 후 예전 이미지 첨부 컨트롤의 표시 문제를 수정했다. UI 단위 검사 17개와 관리자·목록·인라인·번역 관련 저장소 검사 32개가 통과했다. [전환 안내](UPGRADING.md#p29-관리자-화면과-권한)
 
 ## P28 반복 입력과 자식 저장
 
