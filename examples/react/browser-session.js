@@ -1,0 +1,95 @@
+import { connectGenerated, OutcomeUnknown, SessionChanged } from "./wire.js";
+
+export class Pending extends Error {}
+
+// Board and Shop share a browser session protocol. A separate adapter owns
+// each connection, its request locks and its epoch. No React dependency.
+export async function browserSession(name, bind, operations, send) {
+  let csrf;
+  let userId;
+  let epoch = 0;
+  const pending = new Set();
+  const client = await connectGenerated(name, bind, operations, send, () => csrf);
+
+  async function once(target, action) {
+    if (pending.has(target)) throw new Pending();
+    pending.add(target);
+    try {
+      return await action();
+    } finally {
+      pending.delete(target);
+    }
+  }
+
+  function invalidate() {
+    epoch++;
+    csrf = undefined;
+    userId = undefined;
+  }
+
+  async function current(action) {
+    const started = epoch;
+    try {
+      const result = await action();
+      if (started !== epoch) throw new SessionChanged();
+      return result;
+    } catch (error) {
+      if (started !== epoch) throw new SessionChanged();
+      if (error.status === 401 || error.code === "csrf_failed") invalidate();
+      throw error;
+    }
+  }
+
+  // A session transition invalidates both successful and failed reads already
+  // in progress. Login and logout share a lock through the subsequent GET.
+  function account(change) {
+    return once("session", async () => {
+      epoch++;
+      let expected;
+      if (change) {
+        try {
+          const result = await current(change);
+          // Login returns the new session. Logout returns 204. A different
+          // account on the follow-up GET must never inherit this screen.
+          expected = result?.user?.id ?? null;
+        } catch (error) {
+          if (error instanceof OutcomeUnknown || error.status >= 500) invalidate();
+          throw error;
+        }
+      }
+      csrf = undefined;
+      userId = undefined;
+      const state = await current(client.session);
+      if (!state.csrf || (change && expected !== (state.user?.id ?? null))) throw new SessionChanged();
+      csrf = state.csrf;
+      userId = state.user?.id;
+      return state.user;
+    });
+  }
+
+  function read(action) {
+    if (!csrf || pending.has("session")) throw new SessionChanged();
+    return current(action);
+  }
+
+  const accountApi = {
+    invalidate,
+    session: () => account(),
+    async checkSession() {
+      if (!csrf || pending.has("session")) return;
+      const started = epoch;
+      const latest = await client.session().catch(error => {
+        if (started === epoch) throw error;
+      });
+      // A background check started before a login must not reset the new user.
+      if (started !== epoch) return;
+      if (latest.csrf !== csrf) {
+        invalidate();
+        throw new SessionChanged();
+      }
+    },
+    login: (username, password) => account(() => client.login({ username, password })),
+    logout: () => account(client.logout),
+  };
+  return { client, once, read, account: accountApi, userId: () => userId };
+}
