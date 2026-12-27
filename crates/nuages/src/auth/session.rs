@@ -1,3 +1,6 @@
+mod values;
+pub use values::SessionKey;
+
 use subtle::ConstantTimeEq;
 
 use super::{

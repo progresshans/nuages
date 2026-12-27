@@ -18,6 +18,7 @@ pub use data::{
 pub use error::{Error, FieldError, Result};
 
 pub mod auth;
+pub use auth::SessionKey;
 #[cfg(feature = "cache")]
 mod cache;
 mod effects;
@@ -75,7 +76,7 @@ pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
 pub mod prelude {
-    pub use crate::auth::{Accounts, Actor};
+    pub use crate::auth::{Accounts, Actor, SessionKey};
     pub use crate::data::OnConflict;
     pub use crate::data::{
         Assignment, Average, Backfill, BackfillPlan, BackfillProgress, BackfillResume,

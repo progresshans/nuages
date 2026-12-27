@@ -174,6 +174,19 @@ pub(crate) fn module_ddl(engine: Dialect, module: &str, source: &str) -> Result<
                 None,
             );
         }
+        "session_values" if source.trim() == crate::auth::SESSION_VALUE_SCHEMA.trim() => {
+            table(
+                "nuages_session_value",
+                format!(
+                    "selector {binary} NOT NULL,
+                     slot {binary} NOT NULL,
+                     value_json {text} NOT NULL,
+                     PRIMARY KEY (selector, slot),
+                     FOREIGN KEY (selector) REFERENCES nuages_session(selector) ON DELETE CASCADE"
+                ),
+                None,
+            );
+        }
         "api_tokens" if source.trim() == crate::auth::TOKEN_SCHEMA.trim() => {
             table(
                 "nuages_api_token",

@@ -1,5 +1,7 @@
 //! A site opts into email login after staff, grants, sessions and links
 //! have already been issued. The same scenario runs on every query backend.
+#[cfg(feature = "sqlite")]
+mod preferences;
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod profile;
 #[cfg(feature = "sqlite")]

@@ -80,6 +80,8 @@ pub enum Error {
     UnsupportedLock,
     #[error("the commit result is unknown; check the operation before retrying")]
     CommitUnknown,
+    #[error("application session value cannot be encoded or decoded")]
+    SessionValue,
     #[error("storage error")]
     Storage,
     #[error("internal error")]
