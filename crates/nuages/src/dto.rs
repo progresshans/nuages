@@ -16,6 +16,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
+mod count;
+pub use count::{Count, PositiveCount};
 mod routes;
 pub use routes::{Acceptance, Creation};
 

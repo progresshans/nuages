@@ -74,8 +74,7 @@ pub struct Review {
 #[derive(Serialize, schemars::JsonSchema)]
 pub struct Queue {
     pub items: Vec<Review>,
-    #[schemars(with = "dto::NonNegativeInteger")]
-    pub pending_count: String,
+    pub pending_count: dto::Count,
     pub page: u32,
     pub has_next: bool,
 }
@@ -89,10 +88,8 @@ pub struct BuyerTotals {
 pub struct BuyerTotal {
     pub currency: String,
     pub buyer_id: Key<User>,
-    #[schemars(with = "dto::PositiveInteger")]
-    pub orders: String,
-    #[schemars(with = "dto::NonNegativeInteger")]
-    pub total_minor: String,
+    pub orders: dto::PositiveCount,
+    pub total_minor: dto::Count,
 }
 
 async fn approved_orders(cmd: &mut Command, org: Key<Organization>) -> Result<Query<Purchase>> {
@@ -108,8 +105,7 @@ pub struct MonthlySales {
     pub month: String,
     pub time_zone: String,
     /// All undated approvals in this organization, outside every month's totals.
-    #[schemars(with = "dto::NonNegativeInteger")]
-    pub undated_orders: String,
+    pub undated_orders: dto::Count,
     pub items: Vec<Total>,
 }
 
@@ -125,12 +121,12 @@ pub async fn monthly_sales(
     let at = Purchase::APPROVED_AT;
     let selected = approved.refine(at.in_local_month(first, time_zone)?);
     let items = totals_by_currency(&mut cmd, &selected).await?;
-    let undated = cmd.count(&approved.filter(at.is_null())).await?;
+    let undated_orders = dto::Count::new(cmd.count(&approved.filter(at.is_null())).await?)?;
     cmd.commit().await?;
     Ok(MonthlySales {
         month: month.to_owned(),
         time_zone: time_zone.to_owned(),
-        undated_orders: undated.to_string(),
+        undated_orders,
         items,
     })
 }
@@ -152,8 +148,8 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
             Ok(BuyerTotal {
                 currency,
                 buyer_id: buyer.id(),
-                orders: orders.to_string(),
-                total_minor: amount.ok_or(Error::Storage)?.to_string(),
+                orders: dto::PositiveCount::new(orders)?,
+                total_minor: dto::Count::new(amount.ok_or(Error::Storage)?)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -164,7 +160,7 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
 pub async fn pending(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Queue> {
     let reviewer = Reviewer::check(&mut cmd, org).await?;
     let query = Query::new(Purchase::APPROVED_BY.is_null()).order_by(Purchase::ID.asc());
-    let count = cmd.count(&query).await?;
+    let pending_count = dto::Count::new(cmd.count(&query).await?)?;
     let rows = cmd.page(&query, page, PAGE_SIZE).await?;
     let items = rows
         .items
@@ -174,7 +170,7 @@ pub async fn pending(mut cmd: Command, org: Key<Organization>, page: u32) -> Res
     cmd.commit().await?;
     Ok(Queue {
         items,
-        pending_count: count.to_string(),
+        pending_count,
         page,
         has_next: rows.has_next,
     })

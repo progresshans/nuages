@@ -86,6 +86,60 @@ fn declared_request_and_response_follow_both_serde_contracts() -> Result<()> {
 }
 
 #[test]
+fn checked_counts_keep_string_contracts_and_reject_noncanonical_input() -> Result<()> {
+    use dto::{Count, PositiveCount};
+    let count = dto::response::<Count>();
+    let positive = dto::response::<PositiveCount>();
+    assert_eq!(count, dto::response::<dto::NonNegativeInteger>());
+    assert_eq!(positive, dto::response::<dto::PositiveInteger>());
+    assert_eq!(count, dto::request::<Count>());
+    assert_eq!(positive, dto::request::<PositiveCount>());
+    let zero_or_more = jsonschema::draft202012::new(&count).unwrap();
+    let one_or_more = jsonschema::draft202012::new(&positive).unwrap();
+    let wide = "9".repeat(80);
+    for raw in ["1", "9007199254740993", &wide] {
+        let wire = json!(raw);
+        assert!(zero_or_more.is_valid(&wire) && one_or_more.is_valid(&wire));
+        assert_eq!(json!(raw.parse::<Count>()?), wire);
+        assert_eq!(
+            json!(serde_json::from_value::<PositiveCount>(wire.clone())?),
+            wire
+        );
+    }
+    assert_eq!(Count::new(u64::MAX)?.as_str(), "18446744073709551615");
+    assert_eq!(
+        PositiveCount::new(i64::MAX)?.as_str(),
+        "9223372036854775807"
+    );
+    assert_eq!(json!(Count::new(0)?), "0");
+    assert!(Count::new(-1).is_err());
+    assert!(PositiveCount::new(-1).is_err());
+    assert!(PositiveCount::new(0).is_err());
+    assert!(serde_json::from_value::<PositiveCount>(json!("0")).is_err());
+    assert!(zero_or_more.is_valid(&json!("0")) && !one_or_more.is_valid(&json!("0")));
+    let absent: Option<Count> = serde_json::from_value(Value::Null)?;
+    assert_eq!(json!(absent), Value::Null);
+    for wire in [
+        json!(""),
+        json!("01"),
+        json!("-0"),
+        json!("-1"),
+        json!("+1"),
+        json!("1.0"),
+        json!(" 1"),
+        json!("１"),
+        json!(1),
+        json!(false),
+        Value::Null,
+    ] {
+        assert!(!zero_or_more.is_valid(&wire) && !one_or_more.is_valid(&wire));
+        assert!(serde_json::from_value::<Count>(wire.clone()).is_err());
+        assert!(serde_json::from_value::<PositiveCount>(wire).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn scalar_contracts_keep_wire_formats_and_wide_counts() {
     let accepted = |schema: Value, value: Value| {
         jsonschema::draft202012::new(&schema)
