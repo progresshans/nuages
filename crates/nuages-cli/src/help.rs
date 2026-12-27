@@ -30,6 +30,7 @@ and nuages help troubleshooting. Use nuages --version to inspect this CLI.";
 
 const RUN: &str = "\
 nuages run [--no-workers]
+nuages run --expanded-from N --through CHECKSUM
 
 Run the application's default Cargo binary from the directory with Cargo.toml.
 --no-workers disables automatic notification delivery, scheduling and task
@@ -233,6 +234,9 @@ fn migrations(action: &str) -> Option<&'static str> {
         "make" => MAKE,
         "check" => {
             "nuages migrations check\n\nCompare current declarations with the migration files without opening a database."
+        }
+        "rollout" => {
+            "nuages migrations rollout --from N\n\nCompare a checked local history prefix to this app. No database is opened. Verify the source against migrations status. Only nullable scalar additions can enable run --expanded-from N --through CHECKSUM on a previous binary supplied with the complete newer migration files. This disables automatic workers and still requires the installed tip to match."
         }
         "constraints" => {
             "nuages migrations constraints [--verify]\n\nShow the model constraint plan for the configured database as JSON. Add --verify to inspect the existing database and require current, matching migrations without applying changes."

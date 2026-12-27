@@ -19,6 +19,7 @@ mod merge;
 mod modules;
 mod preflight;
 mod removal;
+mod rollout;
 mod schema;
 mod squash;
 mod target;
@@ -29,6 +30,7 @@ pub use backfill::{
 };
 pub use checks::{CheckExpr, CheckOp, CheckValue};
 pub use preflight::{ColumnChange, MigrationChange, MigrationPreview};
+pub use rollout::{Rollout, RolloutStage, RolloutStep};
 pub use upgrade::Upgrade;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod server;
@@ -154,6 +156,7 @@ pub struct Migrations {
     programs: Vec<DataMigration>,
     target: Option<usize>,
     prefer_squash: bool,
+    expansion: Option<(usize, String)>,
 }
 
 impl Migrations {
@@ -165,6 +168,7 @@ impl Migrations {
             programs: Vec::new(),
             target: None,
             prefer_squash: false,
+            expansion: None,
         }
     }
 
@@ -307,6 +311,9 @@ impl Migrations {
     }
 
     fn ready(&self) -> Result<History> {
+        if let Some((from, checksum)) = &self.expansion {
+            return self.expanded_history(*from, checksum);
+        }
         let (history, _, steps) = self.pending()?;
         if !steps.is_empty() {
             return Err(preflight::unrecorded(&history, &steps));

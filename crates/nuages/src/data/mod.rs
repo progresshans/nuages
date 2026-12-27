@@ -38,7 +38,7 @@ pub(crate) use migration::catalog;
 pub use migration::{
     Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
     ColumnChange, ConstraintPlan, ForeignConstraint, MigrationChange, MigrationPreview, Migrations,
-    ModelConstraints, Upgrade,
+    ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};

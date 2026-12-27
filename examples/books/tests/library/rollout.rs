@@ -1,0 +1,122 @@
+//! Two application releases share a disposable installation while a shelf
+//! note is added. The old writer knows neither the column nor its value.
+use super::{isolated, project};
+use nuages::{data::RolloutStage, prelude::*};
+
+#[derive(Model)]
+#[model(name = "library.Shelf", table = "library_shelf")]
+struct Before {
+    id: Key<Self>,
+    title: String,
+}
+
+#[derive(Model)]
+#[model(name = "library.Shelf", table = "library_shelf")]
+struct During {
+    id: Key<Self>,
+    title: String,
+    note: Option<String>,
+}
+
+#[derive(Model)]
+#[model(name = "library.Shelf", table = "library_shelf")]
+struct After {
+    id: Key<Self>,
+    title: String,
+    note: Option<String>,
+    #[column(default = false)]
+    confirmed: bool,
+}
+
+async fn exercise(database: Option<&str>) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let prev = project(App::new("Before").model::<Before>(), root.path(), database)?;
+    prev.migrations().make()?.unwrap();
+    prev.migration_command("apply").await?;
+    let live = prev.start().await?;
+    let mut tx = live.transaction().await?;
+    let old = tx.insert(vec![Before::TITLE.set("Rust".into())]).await?;
+    tx.commit().await?;
+    let expanded = project(App::new("During").model::<During>(), root.path(), database)?;
+    expanded.migrations().make()?.unwrap();
+    let plan = expanded.migrations().rollout_from(1)?;
+    assert!(plan.allows_old_http);
+    assert_eq!(plan.through, 2);
+    assert_eq!(plan.steps[0].stage, RolloutStage::Expand);
+    assert!(!expanded.migrations().rollout_from(0)?.allows_old_http);
+    assert!(!expanded.migrations().rollout_from(2)?.allows_old_http);
+    assert!(expanded.migrations().rollout_from(3).is_err());
+    let tip = plan.through_checksum.unwrap();
+    assert!(prev.start_during_expansion(1, &tip).await.is_err());
+    expanded.migration_command("apply").await?;
+    assert!(prev.start().await.is_err());
+    assert!(
+        prev.start_during_expansion(1, &"0".repeat(64))
+            .await
+            .is_err()
+    );
+    assert!(expanded.start_during_expansion(1, &tip).await.is_err());
+    let new = expanded.start().await?;
+    let mut tx = new.transaction().await?;
+    let id = Key::<During>::new(old.id.get())?;
+    assert_eq!(tx.get(&During::query(), id).await?.note, None);
+    tx.update(
+        &During::query(),
+        id,
+        None,
+        vec![During::NOTE.set(Some("A-7".into()))],
+    )
+    .await?;
+    tx.commit().await?;
+    let mut tx = live.transaction().await?;
+    let row = tx
+        .update(
+            &Before::query(),
+            old.id,
+            None,
+            vec![Before::TITLE.set("Rust 2".into())],
+        )
+        .await?;
+    assert_eq!(row.title, "Rust 2");
+    tx.commit().await?;
+    live.close().await;
+    let restarted = prev.start_during_expansion(1, &tip).await?;
+    let mut tx = restarted.transaction().await?;
+    tx.insert(vec![Before::TITLE.set("Go".into())]).await?;
+    tx.commit().await?;
+    restarted.close().await;
+    let mut tx = new.transaction().await?;
+    let rows = tx.all(&During::query().asc(|s| s.id)).await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Rust 2");
+    assert_eq!(rows[0].note.as_deref(), Some("A-7"));
+    assert!(rows[1].note.is_none());
+    tx.commit().await?;
+    new.close().await;
+    let later = project(App::new("After").model::<After>(), root.path(), database)?;
+    later.migrations().make()?.unwrap();
+    let changed = later.migrations().rollout_from(1)?;
+    assert!(!changed.allows_old_http);
+    assert_eq!(changed.steps[1].stage, RolloutStage::Coordinate);
+    later.migration_command("apply").await?;
+    assert!(prev.start_during_expansion(1, &tip).await.is_err());
+    assert!(
+        prev.start_during_expansion(1, &changed.through_checksum.unwrap())
+            .await
+            .is_err()
+    );
+    later.check_database().await?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn optional_shelf_note_allows_only_the_pinned_expansion() -> Result<()> {
+    exercise(None).await
+}
+
+#[tokio::test]
+#[ignore = "run once per disposable server database"]
+async fn shelf_rollout_on_isolated_database() -> Result<()> {
+    exercise(Some(&isolated::database_url()?)).await
+}
