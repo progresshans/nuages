@@ -329,31 +329,52 @@ impl Auth {
         })
     }
 
-    pub(crate) async fn email_token_passwordless(
+    pub(crate) async fn email_token_kind(
         &self,
         secret: &str,
         session: &Session,
         origin: &str,
-    ) -> Result<bool> {
-        self.proof(secret, Some((session, origin))).await?;
-        Ok(secret.starts_with("s-"))
+    ) -> Result<(bool, bool)> {
+        let proof = self.proof(secret, Some((session, origin))).await?;
+        Ok((secret.starts_with("s-"), proof.id.is_none()))
     }
 
     /// Consume one ownership proof. This never signs in the browser. A
     /// successful address change revokes all sessions and reset links.
     pub async fn confirm_email(&self, token: &str, password: &str) -> Result<()> {
-        self.confirm_email_for(token, Some(password), None)
+        self.confirm_email_for(token, Some(password), None, None)
             .await
             .map(drop)
     }
 
-    pub(crate) async fn confirm_email_for(
+    pub(crate) async fn confirm_email_profile_for(
         &self,
         token: &str,
         password: Option<&str>,
         browser: Option<(&Session, &str)>,
+        ctx: &crate::Context,
+        fields: &crate::input::Fields,
+    ) -> Result<i64> {
+        self.confirm_email_for(token, password, browser, Some((ctx, fields)))
+            .await
+    }
+
+    async fn confirm_email_for(
+        &self,
+        token: &str,
+        password: Option<&str>,
+        browser: Option<(&Session, &str)>,
+        input: Option<(&crate::Context, &crate::input::Fields)>,
     ) -> Result<i64> {
         let proof = self.proof(token, browser).await?;
+        let profile = if proof.id.is_none() {
+            self.prepare_profile(input)?
+        } else {
+            if input.is_some_and(|(_, fields)| !fields.is_empty()) {
+                return Err(Error::Invalid("unexpected profile on address change"));
+            }
+            None
+        };
         let bound = token.starts_with("s-");
         self.attempt("confirm-address", token).await?;
         let replacement = match (bound, password) {
@@ -391,24 +412,29 @@ impl Auth {
             return Err(invalid_link());
         }
         let result = async {
-            let id = if let Some(id) = proof.id {
-                id
+            let (id, new_actor) = if let Some(id) = proof.id {
+                (id, None)
             } else {
                 self.config
                     .check_password(password.ok_or_else(invalid_link)?, None)?;
                 let username = proof.username.ok_or(Error::Storage)?;
                 let hash = replacement.unwrap_or(proof.hash);
-                self.insert_user(&mut tx, username, hash, "signup")
-                    .await?
-                    .id
+                let actor = self.insert_user(&mut tx, username, hash, "signup").await?;
+                (actor.id, Some(actor))
             };
             let event = self.bind_verified(&mut tx, id, &proof.address).await?;
-            Ok((id, event))
+            Ok((id, new_actor, event))
         }
         .await;
         match result {
-            Ok((id, event)) => {
-                tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+            Ok((id, new_actor, event)) => {
+                // A profile collision must leave the proof usable. Only a
+                // duplicate account or email can invalidate it below.
+                if let Some(actor) = new_actor {
+                    super::profile::finish(tx, &actor, profile).await?;
+                } else {
+                    tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+                }
                 if let Some(event) = event {
                     event.committed();
                 }

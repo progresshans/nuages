@@ -1,6 +1,12 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p29-관리자-화면과-권한) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p30-가입과-직원-권한) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P30 가입과 직원 권한
+
+- [Agenda](../examples/agenda/tests/types/profile_signup.rs)와 [Supply](../examples/supply/tests/restock/rights.rs)에서 SQLite·PostgreSQL 17·MySQL 8.4로 이전 프로필과 계정 권한, 새 가입, 소유자 제한, 권한 변경 전 열린 화면과 감사 이력을 점검했다. HTML을 끈 SQLite Agenda에서도 같은 가입 설정을 사용했다.
+- 별도 P27 SQLite 앱을 `signup-profile`이 켜진 Agenda 실행 파일로 전환했다. 추가 DDL은 없었다. 기존 프로필 유지, 프로필이 없는 기존 계정의 첫 작성, 필수 명찰 누락과 수정 후 생성 및 재제출(422·201·409), 타인 조회 404, 프로세스 재시작 뒤 한 행 유지를 실제 HTTP에서 확인했다.
+- [프로필 저장 실패](../crates/nuages/tests/storage/signup_profile.rs), [이메일 확인 충돌](../crates/nuages/tests/storage/login/profile.rs), 소셜 가입과 기존 로그인·연결 및 복구 검사는 로컬 시험 계정과 모의 제공자로 수행했다. [OIDC 가입과 연결](../crates/nuages/src/auth/social/oidc_tests/enrollment.rs)은 두 격리 서버 DB에서도 실행했다. 실제 외부 계정과 메일 발송은 사용하지 않았다.
 
 ## P29 관리자 화면과 권한
 

@@ -475,6 +475,9 @@ impl App {
             if let Some(form) = self.accounts.as_ref().and_then(Accounts::social_form) {
                 reg.detail_templates.extend(form.templates());
             }
+            if let Some(form) = self.accounts.as_ref().and_then(Accounts::profile_form) {
+                reg.detail_templates.extend(form.templates());
+            }
             for name in &reg.detail_templates {
                 templates.check(name)?;
             }
@@ -487,7 +490,6 @@ impl App {
         for program in self.data_migrations {
             migrations = migrations.data_migration(program);
         }
-        let storage = &mut reg.access.direct;
         for m in reg.models.values() {
             if m.policy_site.is_none() && !m.audit {
                 #[cfg(feature = "images")]
@@ -502,7 +504,7 @@ impl App {
                         m.rust_name, field.name
                     )));
                 }
-                storage.insert(m.rust_type);
+                reg.access.direct.insert(m.rust_type);
             } else if m.fields.iter().any(|f| {
                 matches!(
                     f.on_delete,
@@ -512,9 +514,11 @@ impl App {
                 return Err(Error::Schema("a mounted or audited child must use Restrict until cascades can run its policy".into()));
             }
         }
+        let storage = &reg.access.direct;
         self.accounts = self.accounts.map(|a| a.for_web(html, &public_origin));
         if let Some(accounts) = &mut self.accounts {
             accounts.validate()?;
+            accounts.check_profile_resource(&reg.access)?;
             for plan in &reg.memberships {
                 if !storage.contains(&plan.root)
                     || !storage.contains(&plan.member)

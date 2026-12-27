@@ -15,6 +15,14 @@ Board의 계정 서비스는 SQLite, PostgreSQL 17, MySQL 8.4 InnoDB에 같은 �
 
 SQLite는 기존 `NOCASE` 열을 유지한다. [PostgreSQL](../crates/nuages/src/auth/schema_postgres.sql)과 [MySQL](../crates/nuages/src/auth/schema_mysql.sql)에서는 사용자명·이메일의 원문을 보존하고, ASCII 대문자만 소문자로 바꾼 값의 SHA-256 조회 키에 고유 제약을 둔다. 긴 이름을 인덱스 길이에 맞추어 자르지 않는다. 사용자명 조회 시 찾은 원문도 다시 비교한다. 그룹명과 권한명은 대소문자를 구분한다. 직접 SQL로 계정 행을 바꾸면 조회 키와 세션 회수 규칙이 어긋날 수 있으므로 [계정 서비스](../crates/nuages/src/auth/accounts.rs)를 사용한다.
 
+### 가입 프로필의 소유자와 재시도
+
+[가입과 함께 저장할 리소스](API.md#신규-가입과-프로필을-함께-저장하기)에는 조직 범위가 없어야 한다. 고유하고 NULL을 허용하지 않는 `from_actor` 계정 참조가 하나 필요하다. 소유자나 다른 관계 키, 비밀번호와 확인 티켓은 추가 가입 필드로 선언할 수 없다. 계정·프로필·별도 가입 조건에 같은 이름을 중복 선언하지 않는다. 필수 생성 입력이 비거나 등록한 리소스 이름과 타입이 다르면 앱을 시작할 수 없다.
+
+- 신규 계정의 권한으로 생성 가능한지 검사한다. 프로필 행, 필수 감사와 가입 시 사용한 메일 확인 또는 소셜 연결 정보는 같은 트랜잭션에 있다. 저장 실패와 계정 중복을 구분하고 확인 절차가 유효할 때만 다시 제출한다. [이메일과 사용자명 검사](../crates/nuages/tests/storage/login/profile.rs) · [소셜 검사](../crates/nuages/src/auth/github/tests/enrollment/profile.rs)
+- 가입 프로필 설정 시 추가 입력이 없는 `Auth::signup`과 신규 가입용 `Auth::confirm_email`로는 완료할 수 없다. 공개 가입 경로를 사용한다. 관리 작업의 `create_user`는 신뢰하는 별도 계정 생성 경로다. 기존 사용자, 관리 작업으로 생성한 계정과 외부 계정을 연결할 때의 프로필 보충은 앱에서 처리한다.
+- [Supply의 권한 전환 검사](../examples/supply/tests/restock/rights.rs)는 개인 권한을 회수해도 그룹이 허용한 작업이 남을 수 있음을 보여 준다. 권한이 바뀌면 새 세션에서 유효한 권한을 확인한다. 이전 화면의 제출, 조회와 변경 이력은 각각 다시 판정한다.
+
 ### UUID 계정 식별자
 
 로그인 자격 증명을 저장하는 내부 계정과 앱이 참조하는 계정 키를 분리할 수 있다. [사용 예제](../crates/nuages/tests/storage/account_identity.rs)의 `Person`은 별도 테이블, `KEY_KIND = Kind::UuidKey`와 공개 열 `id`, `username`을 선언하는 `Entity`다. 처음부터 UUID를 쓰면 `Accounts::username().uuid_identity::<Person>()`을 선택하고 작성자를 `UuidRef<Person>`으로 선언한다.

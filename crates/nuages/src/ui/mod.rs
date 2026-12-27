@@ -308,6 +308,16 @@ fn bind_form(context: &Value) -> Result<Value> {
             form["confirmation_required"] != false,
             form["email_login"] == true,
         )?;
+        if matches!(form["kind"].as_str(), Some("signup" | "email_confirm"))
+            && let Some(Value::Array(inputs)) = form
+                .as_object_mut()
+                .and_then(|map| map.remove("signup_inputs"))
+        {
+            form["fields"]
+                .as_array_mut()
+                .ok_or(Error::Internal)?
+                .extend(inputs);
+        }
         if form["passwordless"] == true
             && matches!(
                 form["kind"].as_str(),

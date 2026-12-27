@@ -168,6 +168,35 @@ let drafts = total - posted;
 
 [이메일 로그인](SECURITY.md#확인된-이메일로-로그인하기)을 선택한 앱은 가입 처리 직후 202를 반환한다. 주소 확인 전에는 계정을 발급하지 않는다. `/api/auth/login/`과 복구 요청의 식별자는 `email`이다. 기본 사용자명 방식과 각 모드의 OpenAPI 입력을 구분한다.
 
+### 신규 가입과 프로필을 함께 저장하기
+
+[Agenda](../examples/agenda/src/profile.rs)는 기본적으로 가입 후 프로필을 작성한다. 가입할 때 명찰 이름을 받아야 하는 앱은 일반 폼으로 입력을 선택하고 등록한 프로필 리소스를 연결한다.
+
+```rust
+let signup = Form::new()
+    .field(Input::for_create(Profile::BADGE_NAME).trim().non_blank())
+    .field(Input::for_create(Profile::INTRODUCTION));
+let accounts = Accounts::username()
+    .signup()
+    .password_confirmation()
+    .signup_profile::<Profile>("agenda.profiles", signup);
+
+let app = App::new("Agenda")
+    .accounts(accounts)
+    .mount(Resource::<Profile>::new().name("agenda.profiles").api("/api/profiles/"));
+```
+
+`Profile` 모델에는 계정을 가리키는 필수 고유 참조 `#[column(from_actor, unique, on_delete = Restrict)]`가 있다. 소유자는 새 계정으로 고정된다. 폼 필드에는 리소스의 입력 이름을 사용한다. 리소스의 생성 정책과 저장 규칙, 감사와 후속 작업도 적용한다. 기본 가입·로그인 응답에 프로필 필드를 추가하지 않는다.
+
+| 흐름 | 프로필 값을 받는 시점 |
+| --- | --- |
+| 사용자명과 비밀번호 | `/api/auth/signup/` 요청에서 `badge_name` 등을 사용자명과 같은 JSON 객체에 넣는다. HTML에서도 같은 항목을 입력한다. |
+| 이메일 확인 후 가입 | 처음에는 가입 메일만 요청한다. 확인 단계에서 프로필을 받으므로 대기 중인 프로필 데이터가 남지 않는다. 기존 계정의 이메일 변경에는 프로필을 보낼 수 없다. |
+| 소셜 신규 가입 | `action=signup`으로 확정할 때 받는다. `social_signup_form`의 약관·초대 조건은 검증만 하고 프로필에는 저장하지 않는다. |
+| 이미 존재하는 계정 | 재로그인, 기존 계정 연결과 복구로 프로필을 새로 만들거나 덮어쓰지 않는다. 해당 사용자가 별도 편집 경로에서 필요한 값을 입력한다. |
+
+프로필 생성이 실패하면 계정과 같은 요청의 변경을 모두 취소한다. 프로필 고유 값 충돌은 `409 duplicate_profile`로 알린다. 유효 기간 안이면 같은 확인을 다시 시도할 수 있다. 커밋 결과 불명은 저장 여부를 먼저 확인한다. [등록·재시도 조건](SECURITY.md#가입-프로필의-소유자와-재시도) · [Agenda 예제](../examples/agenda/README.md#내-프로필)
+
 ### 로그인한 계정의 표시와 프로필
 
 ```rust
