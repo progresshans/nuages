@@ -1207,8 +1207,19 @@ impl<M: Model> Query<M> {
         joins: &[(&Field, &str)],
         admit: impl Fn(&M) -> Option<A>,
     ) -> Result<Page<(Joined<M>, A)>> {
-        let (items, has_next) = self
-            .permitted_window(conn, paging(number, size)?, joins, admit)
+        let mut items = Vec::new();
+        let has_next = self
+            .permitted_window(
+                conn,
+                paging(number, size)?,
+                joins,
+                admit,
+                |row, decision| {
+                    if items.len() < size as usize {
+                        items.push((row, decision));
+                    }
+                },
+            )
             .await?;
         Ok(Page {
             items,
@@ -1217,34 +1228,50 @@ impl<M: Model> Query<M> {
         })
     }
 
+    pub(crate) async fn permitted_first<A>(
+        &self,
+        conn: &mut Conn,
+        joins: &[(&Field, &str)],
+        admit: impl Fn(&M) -> Option<A>,
+    ) -> Result<Option<(Joined<M>, A)>> {
+        let mut first = None;
+        self.permitted_window(conn, (1, 0), joins, admit, |row, decision| {
+            first = Some((row, decision));
+        })
+        .await?;
+        Ok(first)
+    }
+
     pub(crate) async fn permitted_exists(
         &self,
         conn: &mut Conn,
         allows: impl Fn(&M) -> bool,
     ) -> Result<bool> {
-        // Ask only for the first visible row. A page of size one would
-        // look for a second match even when the rest of the set is hidden.
-        let (_, found) = self
-            .permitted_window(conn, (1, 0), &[], |row| allows(row).then_some(()))
-            .await?;
-        Ok(found)
+        self.permitted_window(
+            conn,
+            (1, 0),
+            &[],
+            |row| allows(row).then_some(()),
+            |_, _| {},
+        )
+        .await
     }
 
-    // Both consumers need the last visible match only as a boolean.
-    // Keep the preceding matches for a page, or none at all for exists.
+    // A page asks for one additional visible match as lookahead. first and
+    // exists stop at the first permitted row. Each caller chooses what to
+    // retain, while ordering, policy decisions and scan bounds stay shared.
     async fn permitted_window<A>(
         &self,
         conn: &mut Conn,
         (width, mut skip): (i64, i64),
         joins: &[(&Field, &str)],
         admit: impl Fn(&M) -> Option<A>,
-    ) -> Result<(Vec<(Joined<M>, A)>, bool)> {
-        let retain = (width - 1) as usize;
+        mut collect: impl FnMut(Joined<M>, A),
+    ) -> Result<bool> {
+        let mut needed = width;
         let mut offset = 0i64;
         let mut remaining = width.saturating_add(skip);
         let mut take = remaining;
-        let mut items = Vec::new();
-        let mut has_next = false;
         // Include any previous pages in the first window. When rows are
         // hidden, read additional windows rather than materializing all
         // matches or exposing the raw row count as the next-page marker.
@@ -1255,20 +1282,21 @@ impl<M: Model> Query<M> {
                     conn,
                     |raw| decode_join::<M>(&Row(raw), joins),
                     |item| {
-                        if !has_next && let Some(decision) = admit(&item.0) {
+                        if needed > 0
+                            && let Some(decision) = admit(&item.0)
+                        {
                             if skip > 0 {
                                 skip -= 1;
-                            } else if items.len() < retain {
-                                items.push((item, decision));
                             } else {
-                                has_next = true;
+                                needed -= 1;
+                                collect(item, decision);
                             }
                         }
                         std::future::ready(Ok(()))
                     },
                 )
                 .await?;
-            if has_next || count < take as u64 {
+            if needed == 0 || count < take as u64 {
                 break;
             }
             offset = offset.checked_add(take).ok_or(Error::Invalid("page"))?;
@@ -1276,7 +1304,7 @@ impl<M: Model> Query<M> {
             // A run of hidden rows must still grow the window even if
             // earlier pages were full. Never infer visibility from the rate.
             let prior = remaining;
-            remaining = width.saturating_add(skip) - items.len() as i64;
+            remaining = needed.saturating_add(skip);
             let admitted = prior - remaining;
             let upper = take.saturating_mul(2);
             take = if admitted == 0 {
@@ -1286,7 +1314,7 @@ impl<M: Model> Query<M> {
                 estimate.clamp(width as u128, upper as u128) as i64
             };
         }
-        Ok((items, has_next))
+        Ok(needed == 0)
     }
 
     pub(crate) async fn permitted_count(
