@@ -230,7 +230,7 @@ impl Statement {
     pub(crate) async fn collect_rows<T: Send>(
         self,
         conn: &mut Conn,
-        decode: impl Fn(Row) -> crate::Result<T> + Send,
+        mut decode: impl FnMut(Row) -> crate::Result<T> + Send,
     ) -> crate::Result<Vec<T>> {
         let mut items = Ok(Vec::new());
         let mut append = |row| {
