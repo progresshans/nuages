@@ -133,6 +133,10 @@ P13의 [잠금 파일](https://github.com/progresshans/nuages/blob/568a35aa8762c
 - [패키지 도구](../dev/package)가 만드는 개별 `.crate`는 CLI와 파생 매크로 두 개다. CLI에서는 Board·Notes·재사용 모듈 템플릿의 포함 여부와 내용을 확인하고, 풀어 설치한 CLI에서도 생성한 파일을 확인한다.
 - `nuages new`의 `board`, `minimal`, `api`와 `nuages new-module`은 [생성 프로젝트](../crates/nuages-cli/src)의 `licenses/nuages/`에 `LICENSE-MIT`, `LICENSE-APACHE`, 템플릿별 `NOTICE.md`를 둔다. 해당 표기는 원본 템플릿에 적용된다. 앱 관리자는 추가 코드에 적용할 라이선스를 정하고, 함께 배포할 의존성의 고지는 해당 패키지의 조건에 맞춰 준비한다.
 
+## P58 후보의 의존성
+
+[검사한 아카이브](PACKAGING.md#p58-후보의-식별자)는 P50과 같은 작업 공간 잠금 파일을 사용한다. 2026-12-27 19:54 UTC에 [공개 레지스트리](https://crates.io/api/v1/crates/openidconnect)의 안정 버전 4.1.0과 [직접 의존성](https://crates.io/api/v1/crates/openidconnect/4.1.0/dependencies)의 `rsa ^0.9.2`를 다시 확인했다. 기존 [고정 소스](#openid-connect-의존성)와 레지스트리의 입력이 다르다. [임시 레지스트리](PACKAGING.md#로컬-레지스트리에서-새-앱-설치-검토)에서는 고정한 소스로만 동작을 확인했다. 발행 판단에는 대체할 레지스트리 버전과 원래 런타임 매니페스트로 다시 확인해야 한다.
+
 ## P50 후보의 의존성
 
 [검증한 소스](PACKAGING.md#p50-후보의-식별자)는 P42와 같은 작업 공간 잠금 파일을 쓴다. 소스 목록의 외부 항목 454개에 라이선스 선언이 있다. 453개는 레지스트리, `openidconnect`는 [고정 Git 커밋](https://github.com/ramosbugs/openidconnect-rs/commit/9edc936b331641cf3e4841bd192c9268ad70e004)이다. 독립 앱의 잠금 파일은 앱별로 보관한다.

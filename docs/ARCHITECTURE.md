@@ -11,6 +11,15 @@
 3. 웹은 명시한 성공 응답·페이지·입력과 직렬화 계약을 공유한다. 앱은 업무별 필드명과 동작을 선택한다. 공통 관리자는 허용된 동작만 표시하고 서버가 다시 검사한다. 앱 템플릿의 고유 단어를 새 모델의 예약어로 만들지 않는다.
 4. 등록 시점의 오류와 실행 환경의 준비 상태는 구별한다. 도구의 도움말, API 예제, 생성한 앱과 실제 실행 파일에서 같은 기본값을 사용한다. 한 책임을 분리할 때마다 새 패키지를 만들 필요는 없다.
 
+### P58에서 같은 결정을 공유하는 코드
+
+| 결정 | 책임과 한계 |
+| --- | --- |
+| 읽을 수 있는 결과인가 | [등록 진단](../crates/nuages/src/app/access.rs)은 모델별로 직접 접근과 이름이 있는 리소스를 구분한다. [공통 조회](../crates/nuages/src/resource/scope.rs)는 이미 선택한 요청이나 트랜잭션을 따라간다. [투영 매크로](../crates/nuages-derive/src/projection.rs)는 열 타입을 가져오고, 실제 노출 판정은 요청 시점까지 남겨 둔다. |
+| 물리 열을 어떻게 저장하는가 | [서버 표현](../crates/nuages/src/data/native.rs)은 비교값·읽기·저장의 타입을 맞춘다. 이력에 저장된 열의 표현으로 [이전 값](../crates/nuages/src/data/migration/historical.rs)을 해석한다. [구간 복사](../crates/nuages/src/data/migration/backfill/storage.rs)의 지문에 이력·변환식과 논리 타입을 넣는다. 런타임의 Rust 타입 식별자는 프로세스 사이에 전달하지 않는다. |
+| 어떤 변경을 적용하는가 | [이력 검토](../crates/nuages/src/data/migration/merge/review.rs)는 부모와 병합할 파일을 대조한다. [이전 영향](../crates/nuages/src/data/migration/rollout/impact.rs)은 엔진별 계획에서 잠금과 복사 가능성을 표시한다. DB와 대조하고 적용하는 단계는 운영자의 별도 명령이다. |
+| 화면과 전송의 계약은 무엇인가 | [경로 선언](../crates/nuages/src/route.rs)은 응답 상태와 전송 형식을 선택한다. [표시 역할](../crates/nuages/src/resource/presentation.rs)과 [템플릿 필터](../crates/nuages/src/ui/filters.rs)는 앱마다 등록한다. 브라우저별 선호는 [등록한 세션 키](../crates/nuages/src/auth/session/values.rs)에 저장한다. |
+
 ## 앱의 실제 진입점
 
 [Cargo 작업 공간](../Cargo.toml)은 프레임워크·derive·CLI와 [Board](../examples/board/src)·[Shop](../examples/shop/src)·[Agenda](../examples/agenda/src)를 관리한다. [라이브러리](../crates/nuages/src/lib.rs)가 사용자 API를 내보내고, [derive](../crates/nuages-derive/src/lib.rs)가 모델과 타입이 있는 열을 만든다. [CLI](../crates/nuages-cli/src/main.rs)는 [Board](../examples/board/src/lib.rs)를 새 프로젝트에 복사한다. 나머지 명령은 해당 프로젝트의 실행 파일로 전달해 앱 등록과 설정을 공유한다.
