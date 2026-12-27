@@ -427,6 +427,24 @@ nuages migrations plan
 - [게시판](../examples/board/src/lib.rs)의 계정·세션·권한·감사·글과 선택한 이미지·알림 모듈은 한 이력에 들어간다. 여러 리소스에서 같은 모델을 사용해도 테이블은 한 번 만든다. 새 모듈을 추가할 수 있다. 이미 기록된 SQL을 임의로 변경하거나 제거할 수 없다. [작업 모듈](#작업-모듈의-저장-버전)은 검토한 버전 전환만 지원한다. 계정 테이블 이름도 첫 설치 전에 정한다.
 - [서버 SQL 생성기](../crates/nuages/src/data/migration/server/plan.rs)는 참조 대상 테이블을 만든 뒤 모델의 외래키를 별도 제약으로 추가한다. PostgreSQL의 모델 문자열은 `COLLATE "C"`, MySQL은 `utf8mb4_0900_bin`을 사용한다. [정렬과 후행 공백](https://dev.mysql.com/doc/refman/8.4/en/charset-unicode-sets.html)
 
+### 선언한 제약과 설치된 제약 확인하기
+
+[Books](../examples/books/README.md)처럼 기존 자료를 유지하는 앱은 변경 전에 선언을 검토하고 적용 후 같은 항목을 대조한다. 두 명령 모두 JSON을 출력한다.
+
+```sh
+nuages migrations constraints
+nuages migrations constraints --verify
+```
+
+- `Project::constraint_plan()`은 설정된 엔진과 모델에서 [제약 목록](../crates/nuages/src/data/migration/constraints.rs)을 만든다. DB에 접속하거나 마이그레이션 파일을 생성하지 않는다. `verified: false`는 설치 여부를 조사하지 않았다는 뜻이다.
+- `Project::verified_constraints().await`는 기존 DB를 열어 키의 열 순서·전체 인덱스 여부·유일성을 대조하고, 앱 시작에 쓰는 이력과 스키마 검사를 통과해야 `verified: true`로 반환한다. 필수 파일, 적용 단계, 저장된 카탈로그 지문과 현재 구조가 일치해야 한다. 누락된 인덱스나 유일 키는 테이블과 열을 알려준다. 승인되지 않은 DB 쓰기나 DDL을 실행하지 않는다. 기존 SQLite 파일이 없으면 새로 만들지 않고 실패한다.
+- 목록은 앱 모델의 물리 테이블과 열, 필수 값, 최대 길이·최솟값, 단일·복합 고유 키, 인덱스, 참조 열과 삭제 규칙, 이름 있는 검사식을 다룬다. 조직 참조는 양쪽의 조직 열을 포함한다. 모듈의 내부 테이블과 모든 타입 검사를 목록에 풀어 쓰지 않는다. 동시 DDL이 진행 중이면 확인을 마치고 다시 검사한다. 앱에서 실행하는 사용자 검증기의 정확성이나 과거 데이터 전체를 인증하지 않는다.
+- 현재 세 엔진에 이식하는 모델 선언은 조건 없는 고유 키를 지원한다. [SQLite](https://www.sqlite.org/partialindex.html)와 [PostgreSQL](https://www.postgresql.org/docs/17/indexes-partial.html)의 `engine_supports_partial_index`는 참이지만 `model_supports_partial_index`는 거짓이다. [MySQL의 일반 인덱스 구문](https://dev.mysql.com/doc/refman/8.4/en/create-index.html)에는 부분 인덱스의 `WHERE`가 없다. 임의의 조건부 유일성을 자동으로 보조 열이나 앱 검사로 바꾸지 않는다. 모델의 전체 유일 키가 필요할 때 부분 인덱스로 대신할 수 없다.
+
+예를 들어 취소한 예약을 제외하고 좌석이 유일해야 한다면, 활성 좌석을 별도 테이블에서 고유 키로 관리하고 취소와 해제를 같은 트랜잭션으로 처리할 수 있다. 기존 테이블 구조를 유지해야 한다면 대상 DB에서 보장되는 제약과 데이터 이전을 따로 설계한다. 앱의 사전 중복 검사만으로 동시 쓰기를 막을 수 있다고 간주하지 않는다.
+
+**이력이 갈라졌을 때.** 적용한 순서가 다르거나 파일 내용이 바뀌었거나 서버용 DDL이 달라진 경우를 구분한다. 체크섬 차이는 저장된 값과 로컬 값의 앞 12자리로 어느 배포본을 찾아야 할지 안내한다. 비교에는 전체 체크섬을 사용한다. 형식이 잘못된 이력 값은 출력하지 않는다. 그 DB에 배포했던 코드와 이력을 복원하고 [그 이력을 기준으로 다른 분기를 병합](#이력-분기와-순서를-보존하는-병합)한다. 적용 이력이나 기존 파일을 새 값으로 덮어쓰지 않는다.
+
 ### 조직별 복합 제약
 
 [상품 모델](../examples/shop/src/models.rs)의 `scope = organization`, `unique(organization, code)`, `index(organization, category)`에는 Rust 필드명을 순서대로 적는다. 마이그레이션은 참조 필드를 실제 저장 열로 해석하고 세 DB에서 다음 규칙을 적용한다.
