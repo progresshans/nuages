@@ -19,6 +19,7 @@ pub use mfa::{RecoveryCodes, StaffEnrollment};
 #[cfg(any(feature = "mfa", feature = "postgres", feature = "mysql"))]
 pub(crate) const STAFF_MFA_SCHEMA: &str = include_str!("mfa.sql");
 mod password;
+mod profile;
 mod recovery;
 mod session;
 #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
@@ -62,6 +63,7 @@ pub struct Accounts {
     staff_factor: Option<Arc<mfa::Settings>>,
     identity: Option<identity::Identity>,
     signup: bool,
+    profile: Option<profile::Profile>,
     confirm: bool,
     email_login: bool,
     headless: bool,
@@ -99,6 +101,7 @@ impl Accounts {
             staff_factor: None,
             identity: None,
             signup: false,
+            profile: None,
             confirm: false,
             email_login: false,
             headless: false,
@@ -272,6 +275,7 @@ impl Accounts {
         }
         #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
         self.validate_social()?;
+        self.validate_profile()?;
         if let Some(tokens) = &self.tokens {
             tokens.validate()?;
         }
