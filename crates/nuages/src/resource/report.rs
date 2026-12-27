@@ -304,19 +304,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         Ok(())
     }
 
-    // Both a single lookup and a positional batch can confirm a key.
-    // This is independent of using a hidden key internally to join a row.
-    fn require_key(&self) -> Result<()> {
-        Self::require_scalar(
-            self.resource,
-            &M::fields(self.actor),
-            self.columns.as_deref(),
-            M::field("id")?,
-        )
-    }
-
     pub(super) async fn get(&self, db: &mut Conn, id: M::Id) -> Result<Value> {
-        self.require_key()?;
         self.resource
             .projected_get(
                 db,
@@ -334,7 +322,8 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         db: &mut Conn,
         ids: &[M::Id],
     ) -> Result<Vec<Option<Value>>> {
-        self.require_key()?;
+        self.resource
+            .require_lookup_key(self.actor, self.columns.as_deref())?;
         let mut last = HashMap::new();
         let mut keys = Vec::new();
         for (position, &id) in ids.iter().enumerate() {

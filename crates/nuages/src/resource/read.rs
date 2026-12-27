@@ -134,6 +134,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         out
     }
 
+    // Keyed projections and positional batches require the caller to
+    // see the key. Internal joins use a separate selection path.
+    pub(super) fn require_lookup_key(
+        &self,
+        actor: Option<&Actor>,
+        columns: Option<&[&Field]>,
+    ) -> Result<()> {
+        let key = M::field("id")?;
+        if !self.projects(key, &M::fields(actor), columns) {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     pub(super) async fn projected_get(
         &self,
         conn: &mut Conn,
@@ -143,6 +157,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         id: M::Id,
         columns: Option<&[&Field]>,
     ) -> Result<Value> {
+        self.require_lookup_key(actor, columns)?;
         if let Some(selection) = self.read_columns(actor, columns) {
             return Ok(self.selected_value(selection.get(conn, query, id).await?, columns));
         }
@@ -410,12 +425,35 @@ impl<M: Policy<Site>, Site: 'static> ListView<M, Site> {
 
     /// Look up a fully authorized, already projected item at most once per request.
     pub async fn get(&mut self, id: M::Id) -> Result<&Value> {
-        let key = id.object_id();
-        if !self.items.contains_key(&key) {
-            let item = self.objects().get(id).await?;
-            self.items.insert(key, item);
-        }
-        self.items.get(&key).ok_or(Error::Internal)
+        let actor = self.ctx.actor();
+        let entry = self.items.entry(id.object_id());
+        let result = match entry {
+            std::collections::hash_map::Entry::Occupied(hit) => hit.into_mut(),
+            std::collections::hash_map::Entry::Vacant(miss) => {
+                let resource = &self.resource;
+                let columns = self.admin_columns.as_deref();
+                let item = read_on(
+                    &self.ctx,
+                    self.member.as_deref(),
+                    !resource.nested.is_empty() || resource.has_pickers(),
+                    async |db| {
+                        resource
+                            .projected_get(
+                                db,
+                                actor,
+                                &resource.query(actor)?,
+                                &Inputs::default(),
+                                id,
+                                columns,
+                            )
+                            .await
+                    },
+                )
+                .await?;
+                miss.insert(item)
+            }
+        };
+        Ok(result)
     }
     pub fn objects(&self) -> Objects<'_, M, Site> {
         Objects {
