@@ -1,5 +1,6 @@
 //! OpenAPI is produced from the routes installed by the app. The path prefix
 //! does not decide the transport, request fields or authentication policy.
+mod references;
 #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
 mod social;
 #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]
@@ -119,6 +120,7 @@ pub(crate) fn document(
         }
         let mut description = operation.describe(route, accounts, languages)?;
         if let Some(service) = route.service() {
+            references::embed(&mut description, &route.path, &method);
             service
                 .lifecycle
                 .describe(&mut description, &components["responses"])?;

@@ -2,7 +2,7 @@
 //! conversion and field errors. Selecting a field grants no storage access.
 mod control;
 pub(crate) use control::Control;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crate::{
     Error, FieldError, Result,
@@ -65,6 +65,9 @@ impl Values {
             .ok_or_else(|| Error::field(name, "required"))
     }
     pub fn integer(&self, name: &str) -> Result<i64> {
+        if let Some(value) = self.get(name).and_then(Value::as_i64) {
+            return Ok(value);
+        }
         self.text(name)?
             .parse()
             .map_err(|_| Error::field(name, "invalid_value"))
@@ -74,6 +77,14 @@ impl Values {
             .and_then(Value::as_bool)
             .ok_or_else(|| Error::field(name, "required"))
     }
+}
+
+// Keep the application-provided pattern and the validator together when a
+// Form is shared by JSON and HTML routes. Invalid declarations surface when
+// validating the form, before the first request.
+struct Pattern {
+    source: &'static str,
+    validator: Option<jsonschema::Validator>,
 }
 
 /// One input to a form or a resource operation. An optional input may be
@@ -86,6 +97,10 @@ pub struct Input {
     pub(crate) field: Field,
     required: bool,
     trim: bool,
+    non_blank: bool,
+    pattern: Option<Arc<Pattern>>,
+    json_u32: bool,
+    non_negative: bool,
     confirm: Option<&'static str>,
 }
 impl Input {
@@ -117,6 +132,10 @@ impl Input {
             },
             required: false,
             trim: false,
+            non_blank: false,
+            pattern: None,
+            json_u32: false,
+            non_negative: false,
             confirm: None,
         }
     }
@@ -227,6 +246,32 @@ impl Input {
         self.trim = true;
         self
     }
+    /// Require a supplied string to contain a non-whitespace character.
+    /// Preserve the original value unless [Self::trim] is also selected.
+    pub fn non_blank(mut self) -> Self {
+        self.non_blank = true;
+        self
+    }
+    /// Set a JSON Schema pattern for text. Matching occurs after trimming
+    /// when requested. Use ^ and $ to match the whole value.
+    pub fn pattern(mut self, source: &'static str) -> Self {
+        let validator = jsonschema::draft202012::new(&json!({"pattern":source})).ok();
+        self.pattern = Some(Arc::new(Pattern { source, validator }));
+        self
+    }
+    /// Accept a JSON integer in the u32 range, retaining any stricter model
+    /// minimum. HTML uses canonical decimal digits. Both paths produce a
+    /// number for typed deserialization and [Values::integer].
+    pub fn json_u32(mut self) -> Self {
+        self.json_u32 = true;
+        self
+    }
+    /// Restrict an exact decimal input to zero or greater. Precision and
+    /// scale still come from its declaration and the value stays a string.
+    pub fn non_negative(mut self) -> Self {
+        self.non_negative = true;
+        self
+    }
     pub fn max_len(mut self, max: usize) -> Self {
         self.field.max_len = Some(max);
         self
@@ -244,6 +289,12 @@ impl Input {
     fn validate(&self) -> Result<()> {
         let f = &self.field;
         self.control.validate(f, self.trim)?;
+        if self.pattern.as_ref().is_some_and(|p| p.validator.is_none()) {
+            return Err(Error::Schema(format!(
+                "{}: invalid JSON Schema pattern",
+                f.name
+            )));
+        }
         if self.repeated
             && (!f.readable
                 || f.nullable
@@ -278,13 +329,33 @@ impl Input {
             || f.label.trim().is_empty()
             || f.max_len == Some(0)
             || (f.min.is_some() && f.kind != Kind::Integer)
-            || ((self.trim || f.multiline || f.max_len.is_some() || !f.readable)
+            || (self.json_u32
+                && (f.kind != Kind::Integer || f.min.is_some_and(|n| n > i64::from(u32::MAX))))
+            || (self.non_negative && !matches!(f.kind, Kind::Decimal { .. }))
+            || ((self.trim
+                || self.non_blank
+                || self.pattern.is_some()
+                || f.multiline
+                || f.max_len.is_some()
+                || !f.readable)
                 && f.kind != Kind::Text)
             || (!f.readable && (self.trim || f.multiline || f.nullable))
             || (matches!(f.kind, Kind::Decimal { .. }) && f.kind.encoded_range().is_err())
         {
             return Err(Error::Schema(format!(
                 "invalid form options for {}",
+                f.name
+            )));
+        }
+        if (self.json_u32 || self.non_blank || self.pattern.is_some())
+            && self.control.choices.is_some_and(|choices| {
+                choices
+                    .iter()
+                    .any(|(value, _)| self.clean(&json!(value), true).is_err())
+            })
+        {
+            return Err(Error::Schema(format!(
+                "{}: choice violates input rules",
                 f.name
             )));
         }
@@ -306,15 +377,39 @@ impl Input {
                 value = bind::form_bool(f, &value)?;
             }
         }
+        if self.json_u32 && !value.is_null() {
+            if !html {
+                let Value::Number(number) = value else {
+                    return Err(FieldError::new(f.name, "invalid_type"));
+                };
+                value = Value::String(number.to_string());
+            }
+            let number = u32::try_from(f.parse_integer(&value)?).map_err(|_| invalid())?;
+            return Ok(number.into());
+        }
         let decoded = bind::decode(f, &value)?;
         if decoded.is_null() {
             return Ok(decoded);
+        }
+        if self.non_blank && decoded.as_str().is_some_and(|s| s.trim().is_empty()) {
+            return Err(invalid());
+        }
+        if let Some(pattern) = &self.pattern
+            && !pattern
+                .validator
+                .as_ref()
+                .is_some_and(|v| v.is_valid(&decoded))
+        {
+            return Err(invalid());
         }
         if matches!(
             f.kind,
             Kind::Date | Kind::LocalTime | Kind::UtcDateTime | Kind::Decimal { .. }
         ) {
-            crate::data::scalar(f, decoded.clone()).map_err(|_| invalid())?;
+            let scalar = crate::data::scalar(f, decoded.clone()).map_err(|_| invalid())?;
+            if self.non_negative && matches!(scalar, crate::data::Scalar::Integer(n) if n < 0) {
+                return Err(FieldError::new(f.name, "too_small"));
+            }
         }
         Ok(decoded)
     }
@@ -502,8 +597,8 @@ impl Form {
         html: bool,
         actor: Option<&Actor>,
     ) -> Result<Values> {
-        if fields.keys().any(|n| !self.accepts(n)) {
-            return Err(Error::field("", "invalid_input"));
+        if let Some(name) = fields.keys().find(|n| !self.accepts(n)) {
+            return Err(Error::field(name, "unknown_field"));
         }
         let mut errors = vec![];
         let mut values = Values::default();
@@ -555,7 +650,33 @@ impl Form {
     pub(crate) fn properties(&self, properties: &mut Fields, required: &mut Vec<&'static str>) {
         for i in &self.fields {
             let f = &i.field;
-            let mut schema = spec::field_type(f, false);
+            let mut schema = if i.json_u32 {
+                let mut schema = json!({"type":"integer", "format":"uint32", "title":f.label,
+                    "minimum":f.min.unwrap_or(0).max(0), "maximum":u32::MAX});
+                if f.nullable {
+                    schema["type"] = json!(["integer", "null"]);
+                }
+                schema
+            } else {
+                spec::field_type(f, false)
+            };
+            if i.non_negative {
+                // Stronger than the default exclusion of negative zero.
+                schema["not"] = json!({"type":"string", "pattern":"^-"});
+            }
+            if let Some(pattern) = &i.pattern {
+                schema["pattern"] = pattern.source.into();
+            }
+            if i.non_blank {
+                // ECMA-262 whitespace excludes U+0085 and includes U+FEFF.
+                // Rust's str::trim uses the opposite classification for both.
+                const NON_BLANK: &str = r"[^\s\u0085]|\uFEFF";
+                if i.pattern.is_some() {
+                    schema["allOf"] = json!([{"pattern":NON_BLANK}]);
+                } else {
+                    schema["pattern"] = NON_BLANK.into();
+                }
+            }
             if i.trim {
                 schema["x-trim"] = true.into();
             }
@@ -563,6 +684,15 @@ impl Form {
                 schema["x-confirms"] = other.into();
             }
             i.control.describe(&mut schema, f.nullable);
+            if i.json_u32
+                && let Some(Value::Array(options)) = schema.get_mut("enum")
+            {
+                for option in options {
+                    if let Some(n) = option.as_str().and_then(|s| s.parse::<u32>().ok()) {
+                        *option = n.into();
+                    }
+                }
+            }
             if i.repeated {
                 schema = json!({"type":"array","title":f.label,"items":schema});
                 if i.required {
