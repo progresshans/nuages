@@ -24,7 +24,7 @@ pub struct PlaceOrder {
 #[serde(deny_unknown_fields)]
 pub struct RequestedLine {
     pub product_id: Key<Product>,
-    #[schemars(with = "dto::PositiveInteger")]
+    #[schemars(with = "dto::PositiveI64")]
     pub quantity: String,
 }
 
@@ -46,7 +46,7 @@ pub struct ReceiptLine {
     pub name: String,
     #[schemars(with = "dto::NonNegativeInteger")]
     pub unit_price_minor: String,
-    #[schemars(with = "dto::PositiveInteger")]
+    #[schemars(with = "dto::PositiveI64")]
     pub quantity: String,
     #[schemars(with = "dto::NonNegativeInteger")]
     pub subtotal_minor: String,

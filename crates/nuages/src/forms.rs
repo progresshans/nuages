@@ -261,7 +261,8 @@ impl Input {
     }
     /// Accept a JSON integer in the u32 range, retaining any stricter model
     /// minimum. HTML uses canonical decimal digits. Both paths produce a
-    /// number for typed deserialization and [Values::integer].
+    /// number for typed deserialization and [Values::integer]. As with
+    /// Serde u32, JSON must use integer notation, not 1.0 or 1e0.
     pub fn json_u32(mut self) -> Self {
         self.json_u32 = true;
         self
@@ -652,6 +653,7 @@ impl Form {
             let f = &i.field;
             let mut schema = if i.json_u32 {
                 let mut schema = json!({"type":"integer", "format":"uint32", "title":f.label,
+                    "x-integer-token":true,
                     "minimum":f.min.unwrap_or(0).max(0), "maximum":u32::MAX});
                 if f.nullable {
                     schema["type"] = json!(["integer", "null"]);
@@ -660,6 +662,12 @@ impl Form {
             } else {
                 spec::field_type(f, false)
             };
+            if f.kind == Kind::Text {
+                // The common text binder also rejects embedded NULs.
+                // Keep null valid on nullable inputs and compose with a
+                // user pattern or the form's non-blank requirement.
+                schema["not"] = json!({"type":"string","pattern":r"\u0000"});
+            }
             if i.non_negative {
                 // Stronger than the default exclusion of negative zero.
                 schema["not"] = json!({"type":"string", "pattern":"^-"});
