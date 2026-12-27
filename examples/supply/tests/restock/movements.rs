@@ -306,6 +306,7 @@ async fn exercise(database: Option<String>) -> Result<()> {
     pages(&mut staff).await?;
     concurrent_stock(&app, &mut manager, owner.id, &mut staff).await?;
     super::desk::exercise(&app, &mut manager, &mut staff).await?;
+    super::rights::exercise(&app, &mut manager).await?;
     staff
         .patch_json(ITEM, json!({"version":24,"on_hand":"0"}))
         .await?

@@ -34,6 +34,20 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 
 기존 Agenda를 갱신할 때는 앞 절의 `migrations make`, `migrations plan`, `migrations apply`를 사용해 앱의 `agenda_profile` 테이블을 추가한다. 인증 테이블과 기존 계정은 유지하며 이용자가 처음 프로필을 제출할 때 행을 만든다.
 
+### 회원가입 때 명찰도 받기
+
+기본 실행에서는 사용자 이름과 비밀번호, 비밀번호 확인만 받는다. 새 참가자가 가입할 때 바로 명찰을 만들려면 `examples/agenda`에서 기존 서버를 종료하고 다음처럼 실행한다. 이미 `agenda_profile` 테이블이 있는 DB에 이 옵션을 켜거나 끌 때는 새 마이그레이션이 필요 없다.
+
+```sh
+NUAGES_BIND=127.0.0.1:18788 cargo run --locked --features signup-profile -- run
+```
+
+[회원가입](http://127.0.0.1:18788/auth/signup/)에 **명찰 이름**과 **자기소개**가 추가된다. `POST /api/auth/signup/`에서도 기존 `username`, `password`, `password_confirm`과 같은 수준에 `"badge_name":"Ari", "introduction":null`을 넣는다. 명찰 이름은 앞뒤 공백을 제거한 뒤 한 글자 이상 48자 이하여야 한다. 자기소개는 생략하거나 문자열 또는 `null`을 보낸다. 명찰을 보내지 않던 클라이언트는 이 옵션을 켜기 전에 가입 요청을 갱신한다.
+
+계정과 프로필을 함께 저장한다. 입력 오류가 나면 같은 사용자 이름으로 다시 가입할 수 있다. 이미 가입된 이름은 409로 거절하며 기존 프로필과 권한은 그대로다. 가입 후 별도로 로그인하고 [내 프로필](http://127.0.0.1:18788/profile/)에서 등록한 명찰을 확인한다. 프로필이 없는 기존 계정은 계속 처음 방문할 때 작성할 수 있다. 가입·로그인·세션의 계정 응답에는 명찰과 자기소개가 들어가지 않는다.
+
+[실행 파일](src/main.rs)은 `signup-profile`을 켰을 때만 [가입 설정](src/profile.rs)을 적용한다. Rust에서는 `agenda::app().accounts(agenda::accounts_with_profile())`을 사용한다. API 전용은 `--no-default-features --features sqlite,signup-profile`, 첨부와 메일은 `--features delivery,signup-profile`을 선택한다. [기존 DB 전환 검사](tests/types/profile_signup.rs)에서 기존 프로필과 직원 권한, 새 가입의 입력 오류와 재시도, 다른 사용자의 접근 거부를 확인한다.
+
 ## 앱 명령 확인하기
 
 `examples/agenda`에서 설치한 CLI의 `nuages app --help` 또는 `cargo run --locked -- app --help`로 앱에 등록한 명령을 확인한다. 도움말에는 인자 이름과 명령 설명만 나온다. 실제 작업은 해당 계정과 워크숍을 준비한 뒤 실행한다.

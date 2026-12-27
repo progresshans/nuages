@@ -234,6 +234,29 @@ impl Auth {
         password: &str,
         password_confirm: &str,
     ) -> Result<Actor> {
+        self.signup_inner(username, password, password_confirm, None)
+            .await
+    }
+
+    pub(crate) async fn signup_for(
+        &self,
+        username: &str,
+        password: &str,
+        password_confirm: &str,
+        ctx: &crate::Context,
+        fields: &crate::input::Fields,
+    ) -> Result<Actor> {
+        self.signup_inner(username, password, password_confirm, Some((ctx, fields)))
+            .await
+    }
+
+    async fn signup_inner(
+        &self,
+        username: &str,
+        password: &str,
+        password_confirm: &str,
+        input: Option<(&crate::Context, &crate::input::Fields)>,
+    ) -> Result<Actor> {
         if !self.config.signup_enabled() || self.config.email_login() {
             return Err(Error::Forbidden);
         }
@@ -241,14 +264,16 @@ impl Auth {
             .config
             .confirmation_required()
             .then_some(password_confirm);
-        self.create(username, password, confirmation, "signup")
+        let profile = self.prepare_profile(input)?;
+        self.create(username, password, confirmation, "signup", profile)
             .await
     }
 
     /// Provision an ordinary account from a trusted local command, including
     /// in installations where public signup is disabled.
     pub async fn create_user(&self, username: &str, password: &str) -> Result<Actor> {
-        self.create(username, password, None, "user.created").await
+        self.create(username, password, None, "user.created", None)
+            .await
     }
 
     async fn create(
@@ -257,6 +282,7 @@ impl Auth {
         password: &str,
         confirmation: Option<&str>,
         action: &'static str,
+        profile: Option<super::profile::Submission<'_>>,
     ) -> Result<Actor> {
         let username = (self.config.identifier)(username);
         if !valid_name(&username) || (self.config.email_login() && username.contains('@')) {
@@ -266,7 +292,7 @@ impl Auth {
         let hash = self.passwords.hash(password).await?;
         let mut tx = self.pool.begin_write().await?;
         let actor = self.insert_user(&mut tx, username, hash, action).await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        super::profile::finish(tx, &actor, profile).await?;
         Ok(actor)
     }
 
