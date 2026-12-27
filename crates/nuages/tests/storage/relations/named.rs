@@ -109,5 +109,15 @@ pub(super) async fn program(
         assert_queries(0, Speaker::query().page_as::<Restricted>(tx, 1, 5)).await,
         Err(Error::Forbidden)
     ));
+    #[derive(FromQuery)]
+    #[from_query(Review)]
+    struct Protected {
+        #[from_query(column = id)]
+        _id: Key<Review>,
+    }
+    assert!(matches!(
+        assert_queries(0, Review::query().page_as::<Protected>(tx, 1, 5)).await,
+        Err(Error::Forbidden)
+    ));
     Ok(())
 }

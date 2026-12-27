@@ -151,9 +151,13 @@ pub(super) async fn check(
     assert_eq!(items[0]["id"], fixture.notebook.to_string());
     assert_eq!(items[0]["category"]["name"], "Notebooks");
     assert_eq!(items[0]["tags"].as_array().unwrap().len(), 2);
+    assert_eq!(items[0]["tags"][0]["name"], "Stationery");
+    assert_eq!(items[0]["tags"][1]["name"], "Paper");
+    assert_ne!(items[0]["tags"][0]["id"], tag.id.to_string());
     assert_eq!(items[1]["id"], fixture.pen.to_string());
     assert!(items[1]["category"].is_null());
     assert_eq!(items[1]["tags"].as_array().unwrap().len(), 1);
+    assert_eq!(items[1]["tags"][0], items[0]["tags"][0]);
     let last = buyer
         .get(&format!("{products}?page=2"))
         .await?
