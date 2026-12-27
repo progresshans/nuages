@@ -1,3 +1,5 @@
+#[path = "restock/desk.rs"]
+mod desk;
 #[path = "../../desk-kit/tests/support/history.rs"]
 mod desk_history;
 #[path = "../../../crates/nuages/tests/support/isolated.rs"]
@@ -120,8 +122,8 @@ async fn inventory(client: &mut Client) -> Result<()> {
         Some("attachment; filename=\"restock.csv\"")
     );
     let data = csv.text()?;
-    assert!(data.contains("상품명"));
-    assert!(data.contains("\"1\",\"P-10\",\"Pencil\",\"3\",\"3\""));
+    assert!(data.contains("상품명") && data.contains("부족 수량"));
+    assert!(data.contains("\"1\",\"P-10\",\"Pencil\",\"3\",\"3\",\"0\""));
     assert!(!data.contains("Notebook"));
     assert!(html.contains("/admin/inventory/1/change/"));
     let file = client.get(EXPORT).await?.expect_status(200);

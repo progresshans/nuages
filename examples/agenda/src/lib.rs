@@ -175,7 +175,10 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
         );
     let app = app.accounts(Accounts::username().signup().password_confirmation());
     #[cfg(feature = "html")]
-    let app = app.template("guide.html", include_str!("guide.html"));
+    let app = app
+        .admin_site("/admin/")
+        .template("guide.html", include_str!("guide.html"))
+        .template_in("agenda", "review.html", include_str!("review.html"));
     #[cfg(feature = "html")]
     let guide = guide.view(
         Route::list_page("program", "/guide/{slug}/", program)

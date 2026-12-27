@@ -313,6 +313,10 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
     #[cfg(not(feature = "html"))]
     {
         guest.get("/guide/jazz/").await?.expect_status(404);
+        c.get("/admin/").await?.expect_status(404);
+        c.get("/admin/presentations/pages/review/")
+            .await?
+            .expect_status(404);
         // The submissions resource remains mounted without the inline admin.
         c.get("/admin/presentations/").await?.expect_status(404);
         let created = c

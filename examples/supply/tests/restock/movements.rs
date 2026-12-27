@@ -9,7 +9,7 @@ async fn history(client: &mut Client) -> Result<Value> {
     client.get(HISTORY).await?.expect_status(200).json()
 }
 
-async fn changes(manager: &mut Client) -> Result<()> {
+async fn changes(app: &nuages::Application, manager: &mut Client) -> Result<()> {
     for sku in ["A", "B"] {
         manager
             .post_json(
@@ -45,6 +45,8 @@ async fn changes(manager: &mut Client) -> Result<()> {
         .expect_status(409);
     let result = history(manager).await?;
     assert_eq!(result["on_hand"], "12");
+    assert_eq!(app.audit("inventory.items", 1).await?.len(), 2);
+    assert_eq!(app.audit("inventory.items", 2).await?.len(), 1);
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
     manager
         .post_form(
@@ -287,7 +289,7 @@ async fn exercise(database: Option<String>) -> Result<()> {
         .await?;
     let mut manager = login(&app, "keeper", &password).await?;
     app.client().get(HISTORY).await?.expect_status(401);
-    changes(&mut manager).await?;
+    changes(&app, &mut manager).await?;
     manager
         .get("/api/inventory/9999/movements/")
         .await?
@@ -303,6 +305,7 @@ async fn exercise(database: Option<String>) -> Result<()> {
     let mut staff = reader.login().await?;
     pages(&mut staff).await?;
     concurrent_stock(&app, &mut manager, owner.id, &mut staff).await?;
+    super::desk::exercise(&app, &mut manager, &mut staff).await?;
     staff
         .patch_json(ITEM, json!({"version":24,"on_hand":"0"}))
         .await?

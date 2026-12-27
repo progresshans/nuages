@@ -19,7 +19,7 @@
       <details class="removal">
         <summary>{{ t("files_remove") }}<span class="sr-only"> <bdi>{{ file.name }}</bdi></span></summary>
         <form method="post" action="{{ file.remove|local_url }}">
-          {{ ui.csrf_input(article.version) }}
+          {{ ui.csrf_input(revision) }}
           <button type="submit" class="button danger small">{{ t("files_confirm") }}<span class="sr-only"> <bdi>{{ file.name }}</bdi></span></button>
         </form>
       </details>
@@ -30,7 +30,7 @@
   {% endif %}
   {% if attachments.upload %}
   <form class="fields" method="post" enctype="multipart/form-data" action="{{ attachments.upload|local_url }}">
-    {{ ui.csrf_input(article.version) }}
+    {{ ui.csrf_input(revision) }}
     <p>{{ t("files_replace") }}</p>
     {% for field in attachments.inputs %}
     <div class="field">
