@@ -20,6 +20,7 @@ use supply::{app as desk_app, without_desk};
 const EXPORT: &str = "/admin/inventory/pages/low/?page=1";
 const THRESHOLDS: &str = "/admin/inventory/pages/thresholds/?page=1";
 const CSV: &str = "/admin/inventory/pages/low-csv/?page=1";
+const SCAN: &str = "/api/stock-check/?id=2&id=1&id=999&id=2";
 const QUEUE: &str = "/admin/purchases/?status=pending";
 
 async fn login(app: &Application, user: &str, password: &str) -> Result<Client> {
@@ -113,6 +114,14 @@ async fn inventory(client: &mut Client) -> Result<()> {
         )
         .await?
         .expect_status(201);
+    let scan = client.get(SCAN).await?.expect_status(200).json()?;
+    let notebook = json!({"id":"2","sku":"N-10","on_hand":"4"});
+    let pencil = json!({"id":"1","sku":"P-10","on_hand":"3"});
+    assert_eq!(scan["items"], json!([notebook, pencil, null, notebook]));
+    client
+        .get("/api/stock-check/?id=0")
+        .await?
+        .expect_status(400);
     let screen = client.get("/staff/").await?.expect_status(200);
     let html = screen.text()?.replace("&#x2f;", "/");
     assert!(html.contains("Pencil") && !html.contains("Notebook"));
@@ -384,6 +393,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
         .provision_staff(buyer.id, "buyers", "supply.manage")
         .await?;
     let mut staff = login(&app, "buyer", &password).await?;
+    app.client().get(SCAN).await?.expect_status(401);
     inventory(&mut staff).await?;
     purchase(&app, &mut staff).await?;
 
@@ -450,6 +460,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     clerk.get("/admin/purchases/").await?.expect_status(403);
     clerk.get(CSV).await?.expect_status(200);
     clerk.get(THRESHOLDS).await?.expect_status(200);
+    clerk.get(SCAN).await?.expect_status(200);
     clerk
         .patch_json("/api/inventory/1/", json!({"version":2,"on_hand":"18"}))
         .await?
@@ -495,6 +506,7 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
         EXPORT,
         CSV,
         THRESHOLDS,
+        SCAN,
     ] {
         former.get(path).await?.expect_status(403);
     }

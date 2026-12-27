@@ -783,18 +783,28 @@ pub(super) async fn exercise(app: &Application) -> Result<Offices> {
     user.post_json(&links(a), json!({"story":outside}))
         .await?
         .expect_status(409);
-    user.post_json(&links(a), json!({"story":id}))
+    let local_feature = user
+        .post_json(&links(a), json!({"story":id}))
         .await?
-        .expect_status(201);
-    peer.post_json(&links(b), json!({"story":outside}))
+        .expect_status(201)
+        .json()?;
+    let remote_feature = peer
+        .post_json(&links(b), json!({"story":outside}))
         .await?
-        .expect_status(201);
+        .expect_status(201)
+        .json()?;
     // A report must select a membership and must not group on a nested
     // foreign key even if the underlying column is model-readable.
     let headlines_report = ResourceHandle::<Feature>::new("district.headlines");
     let mut cmd = app.command(me).await?;
     let mut features = headlines_report.read(&mut cmd)?.in_organization(a);
     assert_eq!(features.aggregate(Feature::ID.count()).await?, 1);
+    let first = local_feature["id"].as_str().unwrap().parse()?;
+    let other = remote_feature["id"].as_str().unwrap().parse()?;
+    let rows = features.get_many(&[first, other, first]).await?;
+    assert_eq!(rows[0].as_ref(), Some(&features.get(first).await?));
+    assert_eq!(rows[0], rows[2]);
+    assert!(rows[1].is_none());
     assert!(matches!(
         features.grouped(Feature::STORY, Feature::ID.count()).await,
         Err(Error::Forbidden)

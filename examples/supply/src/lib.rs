@@ -2,6 +2,7 @@
 mod inventory;
 mod purchasing;
 mod restock;
+mod stock_check;
 
 use nuages::prelude::*;
 
@@ -44,6 +45,7 @@ fn build(share_report: bool) -> App {
         .mount(inventory::names())
         .mount(inventory::stock())
         .mount(purchasing::orders())
+        .route(stock_check::route())
         .template("admin.html", include_str!("admin.html"))
         .template("restock.html", include_str!("restock.html"))
         .route(
