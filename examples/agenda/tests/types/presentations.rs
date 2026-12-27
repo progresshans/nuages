@@ -211,10 +211,13 @@ async fn inline(
             ("inline.talks.1.speaker", "Kim"),
         ]
     };
-    editor
+    let conflict = editor
         .post_form(&edit, &draft("1"))
         .await?
         .expect_status(409);
+    let html = conflict.text()?;
+    assert!(html.contains("Closing panel"));
+    assert!(html.contains(r#"name="inline.talks.1.version" value="1""#));
     assert_eq!(editor.get(&parent).await?.json()?, before);
     assert_eq!(editor.get(&a).await?.json()?, left);
     assert_eq!(editor.get(&b).await?.json()?, right);

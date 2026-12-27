@@ -51,7 +51,7 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 | --- | --- |
 | `/events/`, `/api/events/` | 방문자는 승인된 항목을 읽는다. 직원 중 `agenda.view` 또는 `agenda.manage` 권한이 있으면 모든 일정과 승인 상태를 읽는다. `agenda.manage`가 있는 직원만 내부 메모를 보고 작성·수정·삭제할 수 있다. |
 | `/admin/events/` | 조회 직원과 편집자가 목록·상세·변경 이력과 미결정 행사 JSON을 본다. 편집자가 행사명 일괄 수정과 한 행사의 발표 신청 편집을 맡는다. |
-| `/presentations/`, `/api/presentations/`, `/admin/presentations/` | 같은 직원이 [발표 신청](src/presentations.rs)을 검토한다. 편집자만 신청을 등록하고 심사 대기 중인 발표를 수정·승인·반려할 수 있다. |
+| `/presentations/`, `/api/presentations/`, `/admin/presentations/` | 같은 직원이 [발표 신청](src/presentations.rs)을 검토한다. 편집자만 신청을 등록하고 심사 대기 중인 발표를 수정·삭제·승인·반려할 수 있다. |
 | `/guide/{slug}/`, `/api/guide/{slug}/` | 모든 방문자에게 같은 승인 범위와 조회 스키마를 제공한다. 공개 JSON에는 ID·행사명·장소·좌석 수만 담는다. 선택 검색어 `q`와 양의 페이지 번호 `page`를 받는다. |
 | `/performances/`, `/api/performances/`, `/admin/performances/` | 편집자가 행사에 [공연](src/performances.rs)을 등록한다. 행사 ID, 공연일 `2028-02-29`, 현지 입장 시각 `17:50`을 입력하고 선택 시작 일시에는 `2028-02-29T18:30:00+09:00`처럼 오프셋을 붙인다. 응답은 UTC다. `fee_usd`는 티켓당 USD 요금 조정이다. `-1.50`은 1달러 50센트 할인이다. [좌석 배치](../../docs/DATABASES.md#json-문서와-없는-값) 폼에는 `{"row":"A"}`, API에는 `"seating":{"value":{"row":"A"}}`를 사용한다. |
 | `/reservations/`, `/api/reservations/`, `/admin/reservations/` | 편집자가 좌석을 예약하고 개별 또는 일괄 확정한다. 확정된 예약은 수정하거나 삭제할 수 없다. |
@@ -79,6 +79,28 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 5. 조회 권한을 확인하려면 별도 브라우저에서 새 계정 `reviewer`를 만들고, 운영자 터미널의 `examples/agenda`에서 `cargo run --locked -- viewer reviewer`를 실행한다. 이 명령은 계정별로 새 그룹을 만들어 `agenda.view`와 직원 자격을 준다. 기존 직원이나 이미 행사 권한을 가진 계정에는 적용하지 않는다. 다시 로그인하면 행사와 발표의 이력, [승인 대기 행사 JSON](http://127.0.0.1:18788/admin/events/pages/pending/)을 볼 수 있다. 내려받기는 페이지 단위이고 내부 메모는 빠진다. 직접 수정 주소로 접근하거나 JSON으로 변경을 요청해도 거절된다.
 
 발표 신청은 `pending`에서 `approved` 또는 `rejected`로 한 번만 바뀐다. JSON에서는 `POST /api/presentations/{id}/approve/` 또는 `POST /api/presentations/{id}/reject/`에 `{"version":1}`처럼 최신 버전을 보낸다. [공통 검사](tests/types/presentations.rs)에서 충돌·권한·감사와 알림을 확인한다. 심사 결과가 공개 일정이나 [배지 입장 접수](#발표-입장과-행사별-보고서)를 자동으로 변경하지 않는다.
+
+### 행사와 발표 신청을 함께 저장하기
+
+[행사 등록](http://127.0.0.1:18788/events/new/)과 수정 화면에서도 관리자와 같은 발표 신청 폼을 사용한다. [행사 리소스](src/lib.rs)에 발표 신청의 생성·수정·삭제를 선언하고 새 신청 자리 두 개를 표시한다. 빈 자리는 저장되지 않는다. 편집자는 심사 대기 중인 신청만 수정하거나 삭제할 수 있다. [별도 신청 화면과 API](src/presentations.rs)에도 같은 규칙을 적용한다.
+
+편집자로 로그인한 클라이언트는 같은 출처에서 `GET /api/session/`으로 받은 `csrf`를 `X-CSRF-Token` 헤더에 넣는다. `POST /api/events/`에는 행사 필드와 `talks` 배열을 함께 보낸다. 새 신청에는 제목과 발표자만 쓴다. 아래는 기존 행사의 장소를 바꾸면서 신청 하나를 취소하고, 다른 신청의 발표자를 고치고, 신청 하나를 추가하는 `PATCH /api/events/{id}/` 예시다. 행사와 발표 신청의 ID·버전은 각각 `/api/events/`와 `/api/presentations/`에서 확인한다.
+
+```json
+{
+  "version": 1,
+  "room": "B",
+  "talks": [
+    {"id": "7", "version": 1, "delete": true},
+    {"id": "8", "version": 2, "speaker": "Kim"},
+    {"title": "Studio finale", "speaker": "Han"}
+  ]
+}
+```
+
+배열에서 빠진 신청은 유지된다. 신청에 `event`나 `status`를 보내지 않는다. 서버가 행사와 연결하고 심사 결과는 승인·반려 동작으로만 바꾼다. 여기서 `talks`는 심사할 신청이며 [입장 접수용 발표](#발표-입장과-행사별-보고서)와 별개다.
+
+두 번째 신청의 발표자 이름이 80자를 넘으면 JSON의 오류 경로는 `["talks", "1", "speaker"]`이고 폼에서는 같은 행을 고쳐 다시 저장할 수 있다. 다른 행사의 신청 키는 404, 오래된 버전은 409다. [일반 폼과 JSON의 저장 검사](tests/types/event_submissions.rs)는 실패 시 행사와 모든 신청, 감사 이력이 그대로인지 확인한다. 저장에 성공하면 같은 요청에서 바뀐 기록은 요청 ID를 공유한다.
 
 ## 좌석 하나를 예약하고 확인하기
 
