@@ -4,6 +4,7 @@ mod calendar;
 mod decimal;
 pub(crate) mod document;
 mod identity;
+pub(crate) mod measurement;
 mod migration;
 mod query;
 mod rows;
@@ -26,6 +27,7 @@ pub use decimal::{Decimal, Rounding};
 pub use document::{JsonDocument, JsonField, JsonPatch, JsonPath};
 pub(crate) use identity::{AccountRef, Relation};
 pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
+pub use measurement::{QueryStats, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
     Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
