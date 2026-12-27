@@ -56,6 +56,8 @@ def plan(paths):
         if module(src + "web/middleware", src + "web/dispatch", src + "web/response",
                   tests + "http_contract/middleware"):
             filters += ("http_contract::middleware::",)
+        if module(src + "route/webhook", src + "web/dispatch", tests + "webhook"):
+            filters += ("webhook::",)
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         targets.append(("board", "flows", ("discussion::", "policy::")))
