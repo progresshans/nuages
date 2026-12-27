@@ -388,9 +388,17 @@ Route::get("build", "/build/", build_schema, |ctx| async move {
 .header("If-None-Match")
 ```
 
-문자열 이름만 쓰면 선택 항목이다. 값은 인쇄 가능한 ASCII 한 줄이며 빈 값도 제출로 본다. 같은 이름의 여러 줄, 필수 헤더 누락, 길이 초과는 Host 확인 뒤 미들웨어 진입 전에 400으로 거절한다. 쉼표로 구분된 한 줄은 그대로 전달한다. OpenAPI에 헤더의 필수 여부와 길이를 표시한다. `If-None-Match`나 `Idempotency-Key`에 따른 동작과 교차 출처 전송 허용은 앱이 별도로 정한다.
+문자열 이름만 쓰면 선택 항목이다. 값은 인쇄 가능한 ASCII 한 줄이며 빈 값도 제출로 본다. 같은 이름의 여러 줄, 필수 헤더 누락, 길이 초과는 Host 확인 뒤 미들웨어 진입 전에 400으로 거절한다. 쉼표로 구분된 한 줄은 그대로 전달한다. OpenAPI에 헤더의 필수 여부와 길이를 표시한다. 수동 헤더 선언에서는 `If-None-Match`나 `Idempotency-Key`에 따른 동작과 교차 출처 전송 허용을 앱이 별도로 정한다.
 
 인증·쿠키·CSRF·Host·Origin·전송 제어 등 예약된 이름은 등록할 수 없다. 서명 웹훅은 기존 전용 헤더 선언을 쓴다. `RequestInfo`의 디버그 출력은 값을 숨긴다. 앱 고유의 비밀 헤더도 이 목록에 넣지 않고, 미들웨어에서는 인증 전 입력을 권한 근거로 쓰지 않는다. [헤더 선언과 요청 검사](../crates/nuages/tests/storage/http_contract/middleware/headers.rs)
+
+#### 변경되지 않은 JSON 응답 확인하기
+
+[Shop의 주문 진행 상태](../examples/shop/src/routes/checkout.rs)처럼 같은 값을 자주 확인하는 `Route::get` 또는 `Route::get_typed`에 `.conditional()`을 선택할 수 있다. GET과 HEAD 모두 먼저 인증, 권한, 핸들러와 성공 응답 검사를 수행한다. 200의 실제 JSON 바이트로 약한 `ETag`를 만든다. 이전 값과 현재 값이 같을 때 본문 전송량을 줄이지만 DB 조회 횟수는 그대로다.
+
+- `If-None-Match`에 이전 태그를 보내면 [약한 비교](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)를 적용한다. 목록 중 하나가 일치하거나 값이 `*`이면 승인된 200 응답을 본문 없는 304로 바꾼다. 값이 다르거나 문법이 잘못되면 200을 유지한다. 현재 보이지 않는 행은 기존 권한 결과를 반환한다.
+- 304의 `Content-Length`는 같은 [200 응답이 가졌을 바이트 수](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)다. 기본 `Cache-Control: private, no-store`를 유지한다. 브라우저가 응답을 저장하고 재검증할 것이라고 가정하지 않는다. 새 본문이 필요하면 조건 없이 다시 조회한다.
+- 자동 처리를 선택하면 같은 요청 헤더를 `.header(...)`로 등록하지 않는다. 핸들러에서 `ETag`를 덮어쓰지 않는다. 교차 출처 앱은 해당 경로와 출처의 CORS 허용 헤더에 `If-None-Match`를 추가해야 태그를 읽고 전송할 수 있다. [실행 사례](../crates/nuages/tests/storage/http_contract/middleware/conditional.rs)
 
 #### 요청 상태와 응답 헤더
 
