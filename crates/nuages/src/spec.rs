@@ -362,6 +362,35 @@ pub(crate) fn field_type(field: &Field, read: bool) -> Value {
     result
 }
 
+// ECMAScript \s omits NEL and includes BOM. Use Rust's White_Space set
+// explicitly for edges so a standard validator cannot reject padded input
+// that the binder accepts. A trimmed value always enters the else branch.
+const WHITE_SPACE: &str =
+    r"\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000";
+pub(crate) const NON_BLANK: &str = r"[^\s\u0085]|\uFEFF";
+
+pub(crate) fn normalized_text(schema: &mut Value, trim: bool) {
+    if !trim {
+        return;
+    }
+    schema["x-trim"] = true.into();
+    let mut canonical = Map::new();
+    for key in ["maxLength", "pattern", "enum"] {
+        if let Some(value) = schema.as_object_mut().and_then(|raw| raw.remove(key)) {
+            canonical.insert(key.into(), value);
+        }
+    }
+    if !canonical.is_empty() {
+        schema["if"] = json!({"pattern":format!("^[{WHITE_SPACE}]|[{WHITE_SPACE}]$")});
+        schema["else"] = canonical.into();
+    }
+    // Both the padded and canonical spelling must contain a non-space
+    // character whenever the text binder requires a nonempty result.
+    if schema["minLength"] == 1 {
+        schema["pattern"] = NON_BLANK.into();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Shape<'a> {
     Read,
@@ -466,9 +495,7 @@ fn record_inner(fields: &Fields, shape: Shape<'_>, parent: Option<&str>) -> Valu
         }
         if shape != Shape::Read {
             options.control.describe(&mut schema, f.nullable);
-        }
-        if shape != Shape::Read && options.trims() {
-            schema["x-trim"] = true.into();
+            normalized_text(&mut schema, options.trims());
         }
         properties.insert(name.into(), schema);
         // A policy can omit readable keys, even nullable ones. Only fields

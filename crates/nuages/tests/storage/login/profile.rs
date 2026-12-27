@@ -72,7 +72,7 @@ async fn username_signup_binds_once_and_returns_only_the_account() -> Result<()>
         .expect_status(200)
         .json()?;
     let signup = input(&spec, SIGNUP);
-    assert_eq!(signup["properties"]["alias"]["maxLength"], 16);
+    assert_eq!(signup["properties"]["alias"]["else"]["maxLength"], 16);
     assert_eq!(signup["properties"]["private_note"]["writeOnly"], true);
     assert!(input(&spec, LOGIN)["properties"].get("alias").is_none());
     let schema = jsonschema::draft202012::new(signup).unwrap();

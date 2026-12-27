@@ -55,6 +55,10 @@ function requireContract(condition, name, title = "Nuages") {
 export const keyPattern = "^[1-9][0-9]*$";
 export const amountPattern = "^(0|[1-9][0-9]*)$";
 export const nonBlankPattern = "[^\\s\\u0085]|\\uFEFF";
+// Match the framework's condition as literal data. An arbitrary regular
+// expression or branch from a server must never reach the browser validator.
+const spaces = String.raw`\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000`;
+export const paddedPattern = "^[" + spaces + "]|[" + spaces + "]$";
 export const maxKey = "9223372036854775807";
 
 // Recognize the exact decimal overflow condition emitted by Nuages. This
@@ -90,6 +94,31 @@ function schema(source, location, input = false) {
   requireContract(record(source), location);
   const result = {};
   const kinds = [source.type].flat();
+  if (Object.hasOwn(source, "if") || Object.hasOwn(source, "else")) {
+    const { if: condition, else: canonical, ...raw } = source;
+    check(input && raw["x-trim"] === true && kinds.includes("string") &&
+      record(condition) && Object.keys(condition).length === 1 && condition.pattern === paddedPattern, "if");
+    check(record(canonical) && Object.keys(canonical).length > 0 &&
+      Object.keys(canonical).every(name => ["enum", "maxLength", "pattern"].includes(name)), "else");
+    if (Object.hasOwn(canonical, "enum")) {
+      check(Array.isArray(canonical.enum) &&
+        canonical.enum.every(value => typeof value === "string" || (value === null && kinds.includes("null"))),
+        "else.enum");
+    }
+    // Older generated clients already trim before a length check. Preserve
+    // that descriptor when it is equivalent, including Agenda's forms.
+    if (Object.keys(canonical).length === 1 && Object.hasOwn(canonical, "maxLength") &&
+        !Object.hasOwn(raw, "maxLength") && !Object.hasOwn(raw, "enum") &&
+        (raw.pattern === undefined || raw.pattern === nonBlankPattern)) {
+      return schema({ ...raw, maxLength: canonical.maxLength }, location, input);
+    }
+    const contract = schema(raw, location, input);
+    const rule = schema({ type: "string", ...canonical }, location + ".else", input);
+    delete rule.type;
+    contract.if = { pattern: paddedPattern };
+    contract.else = rule;
+    return contract;
+  }
   for (const key of Object.keys(source).sort()) {
     const value = source[key];
     switch (key) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { operations as board } from "./board.generated.js";
 import { clientSchema } from "./fixture.js";
-import { amountPattern, nonBlankPattern, select } from "./openapi.js";
+import { amountPattern, nonBlankPattern, paddedPattern, select } from "./openapi.js";
 import { connectGenerated, InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./wire.js";
 
 const session = { ...board.session, access: "public" };
@@ -149,6 +149,49 @@ test("guest inquiries require session CSRF and follow Rust whitespace rules", as
   assert.deepEqual(await invoke("inquiry", { body }), { received: true });
   await invoke("inquiry", { body: { subject: "\uFEFF", message: "Question" } });
   assert.deepEqual(writes, [body, { subject: "\uFEFF", message: "Question" }]);
+});
+
+test("padded input checks the post-trim rule and keeps the original spelling on the wire", async () => {
+  const doc = agenda();
+  const fields = doc.paths["/api/inquiries/"].post.requestBody.content["application/json"].schema.properties;
+  const canonical = { ...text, "x-trim": true, if: { pattern: paddedPattern }, else: { maxLength: 10 } };
+  fields.subject = canonical;
+  assert.deepEqual(select(doc, "agenda"), select(agenda(), "agenda"));
+  fields.message = { ...canonical, maxLength: 8, else: { enum: ["Q", "OK"], maxLength: 2 } };
+  const writes = [];
+  const invoke = await connect("agenda", doc, (_, init) => {
+    writes.push(JSON.parse(init.body));
+    return Response.json({ received: true });
+  });
+  const body = { subject: " \u0085" + "🌻".repeat(10) + "\u3000", message: " OK " };
+  await invoke("inquiry", { body });
+  for (const [field, value] of [["subject", " " + "🌻".repeat(11) + " "], ["subject", "  "],
+    ["message", " NO "], ["message", "       OK "], ["message", "Q\0"]]) {
+    await assert.rejects(invoke("inquiry", { body: { ...body, [field]: value } }),
+      error => error instanceof InvalidInput && error.path[0] === field);
+  }
+  assert.deepEqual(writes, [body]);
+});
+
+test("conditional validation recognizes only the supported trim contract", () => {
+  for (const change of [
+    field => { field.if.pattern = ".*"; },
+    field => { field.if.title = "different"; },
+    field => { delete field["x-trim"]; },
+    field => { delete field.if; },
+    field => { delete field.else; },
+    field => { field.else.maxLength = -1; },
+    field => { field.else.enum = [0]; },
+    field => { field.else.minItems = 1; },
+    field => { field.else.pattern = ".*"; },
+    field => { field.then = {}; },
+  ]) {
+    const doc = agenda();
+    const fields = doc.paths["/api/inquiries/"].post.requestBody.content["application/json"].schema.properties;
+    fields.subject = { ...text, "x-trim": true, if: { pattern: paddedPattern }, else: { maxLength: 10 } };
+    change(fields.subject);
+    assert.throws(() => select(doc, "agenda"), /subject/);
+  }
 });
 
 test("contract drift identifies the operation and nested field without selecting server-only hooks", () => {
