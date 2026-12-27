@@ -1,5 +1,5 @@
 use super::{
-    inventory::{Product, STOCK, inventory_editor, inventory_reader, low_stock},
+    inventory::{Product, STOCK, inventory_editor, inventory_reader, low_stock, shortage},
     manager,
     purchasing::{ORDERS, Purchase},
 };
@@ -45,7 +45,7 @@ pub(super) async fn desk(ctx: Context, share_report: bool) -> Result<Response> {
                 "inventory.admin_items_detail"
             };
             let edit = ctx.url_for(destination, &[("id", id)])?;
-            Ok(json!({"product":product, "edit":edit}))
+            Ok(json!({"product":product, "edit":edit, "shortage":shortage(&product)}))
         })
         .collect::<Result<Vec<_>>>()?;
     ctx.template(
