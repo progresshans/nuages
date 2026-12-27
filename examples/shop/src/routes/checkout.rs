@@ -55,11 +55,14 @@ pub(crate) fn requests(app: App) -> App {
         "/api/organizations/{org}/order-requests/",
         request_order,
     ))
-    .route(Route::get_typed(
-        "shop.order_progress",
-        "/api/organizations/{org}/order-requests/{id}/",
-        progress,
-    ))
+    .route(
+        Route::get_typed(
+            "shop.order_progress",
+            "/api/organizations/{org}/order-requests/{id}/",
+            progress,
+        )
+        .conditional(),
+    )
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]

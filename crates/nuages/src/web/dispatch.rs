@@ -337,6 +337,10 @@ async fn handle_active<'a>(
                 .check(&state.origin, &ep.name, req.method(), req.headers())
                 .map(|value| grant = value)
         };
+        let condition = ep
+            .service()
+            .filter(|c| c.conditional)
+            .map(|_| super::conditional::Condition::capture(req.headers()));
         let headers = RequestHeaders::capture(ep, req.headers())?;
         chain.enter(&headers).await?;
         let mut prepared = prepare(state, ep, req, id, &mut language, origin).await?;
@@ -344,11 +348,11 @@ async fn handle_active<'a>(
         if let Some(limiter) = limiter {
             limiter.admit(&prepared.0)?;
         }
-        Ok::<_, Error>(prepared)
+        Ok::<_, Error>((prepared, condition))
     }
     .await;
     let mut result = match prepared {
-        Ok((mut ctx, fresh, lang)) => {
+        Ok(((mut ctx, fresh, lang), condition)) => {
             ctx.data_scope = chain.data();
             let form = ctx.form;
             let mut response = match guarded(async {
@@ -360,6 +364,9 @@ async fn handle_active<'a>(
                 let response = (ep.handler)(ctx).await?;
                 if let Some(contract) = ep.service() {
                     contract.check_response(&response)?;
+                }
+                if let Some(condition) = condition {
+                    return condition.apply(response).await;
                 }
                 Ok(response)
             })
@@ -397,7 +404,7 @@ async fn handle_active<'a>(
             HeaderValue::from_static("Bearer realm=\"Nuages\""),
         );
     }
-    state.cors.finish(&ep.name, grant, result.0.headers_mut());
+    state.cors.finish(ep, grant, result.0.headers_mut());
     Outcome {
         response: result,
         language,

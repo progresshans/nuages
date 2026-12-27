@@ -878,6 +878,13 @@ impl Operation {
                     Output::Image => return Self::Image.responses(accounts),
                 };
                 let mut responses = success("200", schema);
+                if api.conditional {
+                    let etag = json!({"required":true,"schema":{"type":"string"}});
+                    responses["200"]["headers"]["ETag"] = etag.clone();
+                    responses["304"] = json!({
+                        "description":"Not modified", "headers":{"ETag":etag}
+                    });
+                }
                 if let Some(status) = api.additional_success() {
                     let code = status.as_str();
                     responses[code] = responses["200"].clone();
@@ -1010,6 +1017,14 @@ impl Operation {
         match self {
             Self::Service(api) => {
                 params.extend(api.query.iter().map(service_query));
+                if api.conditional {
+                    params.push(parameter(
+                        "If-None-Match",
+                        "header",
+                        false,
+                        json!({"type":"string"}),
+                    ));
+                }
                 for header in &api.headers {
                     let mut schema = json!({"type":"string","pattern":"^[ -~]*$"});
                     if let Some(limit) = header.max_len {
