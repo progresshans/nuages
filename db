@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local development only. The framework itself does not depend on Python."""
+"""Isolated development and candidate databases. No application runtime dependency."""
 import json
 import os
 import re
@@ -29,6 +29,8 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
            [--board] [--shop] [--books] [--supply] [--desk] [--migrations] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]  필요한 검사만 선택
            --migrations=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash|merge|baseline  해당 작업만 격리 실행
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
+./db candidate servers           후보의 PostgreSQL·MySQL 검사만 한 번 빌드해 실행
+./db candidate full              전체 작업 공간과 문서 예제, 같은 실행 파일로 서버 DB와 복원 검사
 ./db rehearse sqlite [pg mysql]   임시 앱의 비가역 변경 전 백업을 별도 DB에 복원
 ./db stop   pg [mysql ...]        지정한 DB만 종료하고 데이터 보존
 ./db stop   all                   이 프로젝트의 DB만 모두 종료
@@ -41,7 +43,11 @@ def compose(*args, **options):
     project = PROJECT.read_text().strip()
     if not re.fullmatch(r"rwf-[0-9a-f]{12}", project):
         raise SystemExit("잘못된 로컬 프로젝트 식별자입니다.")
-    return sp.run(["docker", "--context", "orbstack", "compose",
+    # Keep local state tied to OrbStack. Hosted candidates use only the
+    # disposable Ubuntu runner's local daemon and a fresh project name.
+    context = "default" if (os.environ.get("GITHUB_ACTIONS") == "true"
+                            and sys.platform == "linux") else "orbstack"
+    return sp.run(["docker", "--context", context, "compose",
                    "--env-file", os.devnull, "-p", project,
                    "-f", str(ROOT / "dev/compose.yaml"), *args],
                   check=True, text=True, **options)
@@ -170,7 +176,7 @@ def build_slot():
         yield
 
 
-def build_tests(names, selected, extra_features=()):
+def build_tests(names, selected, extra_features=(), *, workspace=False):
     """One Cargo invocation for every selected driver and test target."""
     engines = {n: "pg" if n.startswith("pg") else "mysql" if n.startswith("mysql")
                else "sqlite" for n in names}
@@ -195,20 +201,34 @@ def build_tests(names, selected, extra_features=()):
         args.extend(["--lib"] if kind == "lib" else [f"--{kind}", name])
     if features:
         args.extend(["--features", ",".join(sorted(features))])
+    if workspace:
+        # Cargo emits the test executable paths before build-finished.
+        # Let Cargo run every ordinary test and doctest, including binaries
+        # outside the server selection. Reuse this invocation's paths only.
+        args = ["cargo", "test", "--workspace", "--all-features", "--locked",
+                "--profile", "verify", "--no-fail-fast", "--message-format=json-render-diagnostics"]
     env = os.environ.copy()
     if env.get("GITHUB_ACTIONS") != "true":
         env.setdefault("CARGO_BUILD_JOBS", "2")
     with build_slot():
-        data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, check=True, env=env)
+        data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, env=env)
     binaries = {}
     built = reused = 0
+    finished = False
     for line in data.stdout.splitlines():
+        if finished:
+            print(line)
+            continue
         item = json.loads(line)
-        if item.get("reason") == "compiler-artifact":
-            if item["fresh"]:
-                reused += 1
-            else:
-                built += 1
+        if item.get("reason") == "build-finished":
+            finished = True
+            continue
+        if item.get("reason") != "compiler-artifact":
+            continue
+        if item["fresh"]:
+            reused += 1
+        else:
+            built += 1
         if item.get("executable") and item.get("profile", {}).get("test"):
             # --lib also asks Cargo for the other selected packages' library
             # harnesses. Agenda's library and integration test share a name.
@@ -216,6 +236,9 @@ def build_tests(names, selected, extra_features=()):
             for key, (kind, name) in targets.items():
                 if target["name"] == name and kind in target["kind"]:
                     binaries[key] = item["executable"]
+    data.check_returncode()
+    if not finished:
+        raise SystemExit("Cargo 빌드 종료 기록이 없습니다.")
     print(f"Cargo targets built={built} reused={reused}", file=sys.stderr, flush=True)
     missing = targets.keys() - binaries.keys()
     if missing:
@@ -250,7 +273,7 @@ WHERE n.id=1 AND n.version=2 AND a.revision=n.version AND u.username='notice_ope
         raise SystemExit(f"{name} Desk Kit 확인 기록 또는 이전 이력 불일치")
 
 
-def verify(names):
+def verify(names, *, candidate=None):
     """Compile one set of product tests and run each on disposable databases."""
     choices = {"--board": ("board", "flows", "portability::"),
                "--shop": ("shop", "commerce", "shop_on_isolated_database"),
@@ -321,11 +344,20 @@ def verify(names):
     # shared GitHub scenario twice. Each history gets a fresh database.
     selected.extend(("nuages", "nuages" if suite.startswith("auth::") else "storage", suite)
                     for suite in account_suites)
+    extra_cases = {}
+    if candidate:
+        extra_cases = {
+            "backfill_process::kill_and_resume": ("nuages", "storage", "restart-backfill"),
+            "rollout::shelf_rollout_on_isolated_database": ("books", "library", "rollout"),
+            "desk::grants::model_grants_on_isolated_database": ("supply", "restock", "rename-grants"),
+        }
+        selected.extend((package, binary, group)
+                        for group, (package, binary, _) in extra_cases.items())
     selected = selected or default
     names = list(dict.fromkeys(n for n in names if n not in choices and n not in ("--accounts", "--social", "--desk")))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
         raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--desk] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash|merge|baseline]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
-    engines, binaries = build_tests(names, selected, extra)
+    engines, binaries = build_tests(names, selected, extra, workspace=candidate == "full")
 
     def passed(name, binary, result):
         print(f"[{name} {binary}]\n{result.stdout.rstrip()}", flush=True)
@@ -358,16 +390,26 @@ def verify(names):
             if group in desk:
                 command.append("--exact")
                 label = desk[group]
+            if group in extra_cases:
+                command.append("--exact")
+                label = extra_cases[group][2]
             # Compare the compact and historical installation paths on
             # separate databases using the same compiled migration runner.
             for variant in (("squash", "squash-legacy") if scope == "squash" else (scope,)):
                 with isolated(name) as (url, target, password), ExitStack() as extra_db:
                     env = {**os.environ, "DATABASE_URL": url, "NUAGES_TEST_ENGINE": engine,
                            "NUAGES_TEST_MIGRATIONS": variant}
+                    private = [password]
                     if variant == "baseline":
-                        env["NUAGES_TEST_BASELINE_REFERENCE_URL"] = extra_db.enter_context(isolated(name))[0]
+                        reference, _, reference_password = extra_db.enter_context(isolated(name))
+                        env["NUAGES_TEST_BASELINE_REFERENCE_URL"] = reference
+                        private.append(reference_password)
                     result = sp.run(command, cwd=ROOT, text=True, stdout=sp.PIPE,
                                     stderr=sp.STDOUT, env=env)
+                    # A driver diagnostic can contain a connection string.
+                    for value in private:
+                        if value:
+                            result.stdout = result.stdout.replace(value, "[redacted]")
                     if not passed(name, label if variant == scope else f"migrations={variant}", result):
                         return False
                     if group in desk:
@@ -376,7 +418,18 @@ def verify(names):
 
     with ThreadPoolExecutor(max_workers=len(names)) as workers:
         results = list(workers.map(run_one, names))
-    return 0 if all(results) else 1
+    if not all(results):
+        return 1
+    if candidate == "full":
+        with isolated("sqlite") as (url, _, _):
+            result = sp.run([binaries["storage"], "--ignored", "--exact",
+                             "backfill_process::kill_and_resume"], cwd=ROOT, text=True,
+                            env={**os.environ, "NUAGES_TEST_ENGINE": "sqlite", "DATABASE_URL": url},
+                            stdout=sp.PIPE, stderr=sp.STDOUT)
+            if not passed("sqlite", "restart-backfill", result):
+                return 1
+        return rehearse(["sqlite", *names], built=(engines, binaries))
+    return 0
 
 
 @contextmanager
@@ -486,12 +539,16 @@ def drill(name, engine, command, root):
                 stage("check-source", source, original)
 
 
-def rehearse(names):
+def rehearse(names, *, built=None):
     names = list(dict.fromkeys(names))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
         raise SystemExit("사용법  ./db rehearse sqlite [pg mysql ...]")
     test = "restore::rehearse"
-    engines, binaries = build_tests(names, [("nuages", "storage", test)], ["nuages/images", "nuages/files"])
+    if built is None:
+        engines, binaries = build_tests(names, [("nuages", "storage", test)], ["nuages/images", "nuages/files"])
+    else:
+        engines, binaries = built
+        engines = {**engines, "sqlite": "sqlite"}
     command = [binaries["storage"], "--ignored", "--exact", test]
     for name in names:
         with tempfile.TemporaryDirectory(prefix="nuages-rehearse-") as tmp:
@@ -510,6 +567,16 @@ def main(args):
     names = [ALIASES.get(n, n) for n in names]
     if action == "verify":
         return verify(names)
+    if action == "candidate":
+        if names not in (["servers"], ["full"]):
+            raise SystemExit("사용법  ./db candidate servers|full")
+        groups = ["pg17", "mysql84", "--board", "--shop", "--supply", "--books",
+                  "--desk", "--types", "--queries", "--tasks", "--migrations=identity",
+                  "--migrations=keys", "--migrations=foreign", "--migrations=inspect",
+                  "--accounts", "--social"]
+        if names == ["full"]:
+            groups += ["--cache", "--files", "--migrations=merge"]
+        return verify(groups, candidate=names[0])
     if action == "rehearse":
         return rehearse(names)
     if action == "test" and names == ["sqlite"]:
