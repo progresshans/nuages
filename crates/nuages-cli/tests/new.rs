@@ -7,12 +7,8 @@ fn cli(cwd: &Path) -> Command {
     command
 }
 
-#[test]
-fn creates_a_standalone_project_with_a_relative_dependency() {
-    let tmp = tempdir().unwrap();
-    // Exercise relocation from outside the checkout, including when these
-    // tests are run against the unpacked CLI without its original workspace.
-    let source = tmp.path().join("relocated");
+fn checkout(parent: &Path) -> std::path::PathBuf {
+    let source = parent.join("relocated");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("Cargo.toml"), "[workspace]\n").unwrap();
     for name in ["nuages", "nuages-derive"] {
@@ -25,6 +21,15 @@ fn creates_a_standalone_project_with_a_relative_dependency() {
         .unwrap();
         fs::write(package.join("src/lib.rs"), "").unwrap();
     }
+    source
+}
+
+#[test]
+fn creates_a_standalone_project_with_a_relative_dependency() {
+    let tmp = tempdir().unwrap();
+    // Exercise relocation from outside the checkout, including when these
+    // tests are run against the unpacked CLI without its original workspace.
+    let source = checkout(tmp.path());
     let result = cli(tmp.path())
         .env("NUAGES_SOURCE", "relocated")
         .args(["new", "apps/my-board"])
@@ -37,6 +42,7 @@ fn creates_a_standalone_project_with_a_relative_dependency() {
     );
     let dir = tmp.path().join("apps/my-board");
     let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"template = "board""#));
     let dependency = manifest
         .split("path = \"")
         .nth(1)
@@ -60,6 +66,116 @@ fn creates_a_standalone_project_with_a_relative_dependency() {
             .unwrap()
             .contains(".local/")
     );
+}
+
+#[test]
+fn notes_starters_select_only_their_own_features_and_work_offline() {
+    let tmp = tempdir().unwrap();
+    let local = checkout(tmp.path());
+    let commit = "abcdef1234567890abcdef1234567890abcdef12";
+    for template in ["minimal", "api"] {
+        let project = format!("notes-{template}");
+        let result = cli(tmp.path())
+            .env("NUAGES_SOURCE", &local)
+            .args(["new", "--template", template, &project])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let dir = tmp.path().join(&project);
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("default-features = false"));
+        assert_eq!(manifest.contains("html"), template == "minimal");
+        assert!(!manifest.contains("images"));
+        assert!(dir.join("licenses/nuages/NOTICE.md").is_file());
+        assert!(dir.join("migrations").is_dir());
+        // Cargo reads the generated package and targets without resolving
+        // Nuages dependencies or compiling a second application.
+        let metadata = Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--offline",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            metadata.status.success(),
+            "{}",
+            String::from_utf8_lossy(&metadata.stderr)
+        );
+        let json = String::from_utf8(metadata.stdout).unwrap();
+        assert!(json.contains(&format!(r#""default_run":"{project}""#)));
+        assert!(json.contains(&format!(r#""template":"{template}""#)));
+
+        let pinned = format!("pinned-{template}");
+        let result = cli(tmp.path())
+            .env("PATH", tmp.path())
+            .args(["new", &pinned, "--rev", commit, "--template", template])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let pin = tmp.path().join(pinned);
+        let pinned_manifest = fs::read_to_string(pin.join("Cargo.toml")).unwrap();
+        assert!(pinned_manifest.contains(commit) && !pinned_manifest.contains("path ="));
+        for file in ["src/lib.rs", "src/main.rs"] {
+            assert_eq!(
+                fs::read(dir.join(file)).unwrap(),
+                fs::read(pin.join(file)).unwrap()
+            );
+        }
+
+        let existing = dir.join("src/lib.rs");
+        fs::write(&existing, "keep local edits").unwrap();
+        let retry = cli(tmp.path())
+            .env("NUAGES_SOURCE", &local)
+            .args(["new", &project, "--template", "board"])
+            .output()
+            .unwrap();
+        assert!(!retry.status.success());
+        assert_eq!(fs::read_to_string(existing).unwrap(), "keep local edits");
+    }
+}
+
+#[test]
+fn template_errors_and_help_have_no_filesystem_side_effects() {
+    let tmp = tempdir().unwrap();
+    for args in [
+        &["new", "missing/site", "--template"][..],
+        &["new", "missing/site", "--template", "unknown"],
+        &[
+            "new",
+            "missing/site",
+            "--template",
+            "api",
+            "--template",
+            "board",
+        ],
+        &["new", "--template", "minimal"],
+        &["new", "missing/site", "--other", "api"],
+        &["new", "missing/site", "--rev", "bad", "--template", "api"],
+    ] {
+        let result = cli(tmp.path()).args(args).output().unwrap();
+        assert!(!result.status.success(), "{args:?}");
+    }
+    let help = cli(tmp.path())
+        .env("PATH", tmp.path())
+        .args(["new", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--template"));
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
 #[test]
