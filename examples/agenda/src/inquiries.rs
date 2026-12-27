@@ -55,19 +55,23 @@ pub(super) fn register(app: App) -> App {
         .api("/api/inquiries/");
     #[cfg(feature = "html")]
     let (app, submit) = (
-        app.template_in("agenda", "received.html", include_str!("received.html"))
-            .template_in("agenda", "inbox.html", include_str!("inbox.html"))
-            .route(
-                Route::page(
-                    "inquiry.received",
-                    "/inquiries/received/",
-                    |ctx| async move {
-                        ctx.template("agenda/received.html", ctx.url_for("page_inquiry", &[])?)
-                    },
-                )
-                .public(),
+        app.template_filter("agenda_received", |at: UtcDateTime| {
+            let (date, time) = at.to_local("Asia/Seoul")?;
+            Ok(format!("{date} {time} KST"))
+        })
+        .template_in("agenda", "received.html", include_str!("received.html"))
+        .template_in("agenda", "inbox.html", include_str!("inbox.html"))
+        .route(
+            Route::page(
+                "inquiry.received",
+                "/inquiries/received/",
+                |ctx| async move {
+                    ctx.template("agenda/received.html", ctx.url_for("page_inquiry", &[])?)
+                },
             )
-            .route(Route::page("inquiry.inbox", "/staff/inquiries/", inbox_html).paged()),
+            .public(),
+        )
+        .route(Route::page("inquiry.inbox", "/staff/inquiries/", inbox_html).paged()),
         submit.page("/inquiries/", "운영진에게 문의"),
     );
     app.commands().model::<Inquiry>().form(submit).route(
