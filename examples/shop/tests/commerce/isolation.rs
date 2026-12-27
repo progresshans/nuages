@@ -1,5 +1,5 @@
-use nuages::{Client, prelude::*};
-use shop_app::models::*;
+use nuages::{Client, data::assert_queries, prelude::*};
+use shop_app::{catalog::ProductView, models::*};
 
 use super::{Fixture, product};
 
@@ -12,6 +12,10 @@ pub(super) async fn check(
     let mut tx = app.transaction().await?;
     // No implicit global access, even through a related subquery.
     let all = Query::<Product>::new(Filter::all());
+    assert!(matches!(
+        assert_queries(0, all.page_as::<ProductView>(&mut tx, 1, 20)).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(tx.all(&all).await, Err(Error::Forbidden)));
     let with_products = Query::new(Filter::related(Product::ORGANIZATION, Filter::all()));
     assert!(matches!(
@@ -133,9 +137,15 @@ pub(super) async fn check(
         tx.insert::<Product>(product(&format!("PAGE-{index}"), 1, 10, "KRW"))
             .await?;
     }
+    // One ordered product/category read and one batch of tags, independent
+    // of the number of products on this page. The other org stays hidden.
+    let named = assert_queries(2, all.page_as::<ProductView>(&mut tx, 1, 20)).await?;
+    assert!(named.has_next);
+    assert!(named.items[2].category.is_none() && named.items[2].tags.is_empty());
     tx.commit().await?;
     let page = buyer.get(&products).await?.expect_status(200).json()?;
     let items = page["items"].as_array().unwrap();
+    assert_eq!(page["items"], serde_json::to_value(named.items)?);
     assert_eq!(items.len(), 20);
     assert_eq!(page["has_next"], true);
     assert_eq!(items[0]["id"], fixture.notebook.to_string());

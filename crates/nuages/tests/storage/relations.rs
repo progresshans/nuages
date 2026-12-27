@@ -1,5 +1,6 @@
 //! Relation fixtures share the storage runner's real application and database.
 mod eager;
+mod named;
 use nuages::prelude::*;
 use std::{
     path::Path,
@@ -127,6 +128,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     let mut tx = app.transaction().await?;
     let a = tx.insert(vec![Team::NAME.set("A".into())]).await?.id;
     let b = tx.insert(vec![Team::NAME.set("B".into())]).await?.id;
+    named::without_scope(&mut tx, &shows).await?;
     assert!(matches!(
         tx.join_page(projected, Show::LEAD, names, 1, 3).await,
         Err(Error::Forbidden)
@@ -175,6 +177,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     .await?;
 
     eager::staff(&mut tx).await?;
+    named::program(&mut tx, &shows, [first, second, third, last]).await?;
     eager::program(
         &mut tx,
         &shows,

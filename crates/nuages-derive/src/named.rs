@@ -1,0 +1,281 @@
+//! Compile a result struct to the same typed projections, joins and
+//! prefetches a caller can construct explicitly. Do not generate SQL.
+use super::{option_name, runtime};
+use proc_macro2::TokenStream as Tokens;
+use quote::{format_ident, quote};
+use std::collections::BTreeSet;
+use syn::{
+    Data, DeriveInput, Error, Fields, GenericArgument, Ident, Path, PathArguments, Result, Token,
+    Type, parenthesized, punctuated::Punctuated,
+};
+
+struct Through {
+    model: Path,
+    parent: Ident,
+    child: Ident,
+}
+
+#[derive(Default)]
+struct Options {
+    column: Option<Ident>,
+    display: bool,
+    one: Option<Path>,
+    many: Option<Path>,
+    via: Option<Ident>,
+    through: Option<Through>,
+    query: Option<Path>,
+    links: Option<Path>,
+}
+
+impl Options {
+    fn parse(field: &syn::Field) -> Result<Self> {
+        let mut options = Self::default();
+        let mut seen = BTreeSet::new();
+        for attr in field
+            .attrs
+            .iter()
+            .filter(|a| a.path().is_ident("from_query"))
+        {
+            attr.parse_nested_meta(|meta| {
+                match option_name(&meta, &mut seen)?.as_str() {
+                    "column" => options.column = Some(meta.value()?.parse()?),
+                    "display" => options.display = true,
+                    "one" => options.one = Some(meta.value()?.parse()?),
+                    "many" => options.many = Some(meta.value()?.parse()?),
+                    "via" => options.via = Some(meta.value()?.parse()?),
+                    "query" => options.query = Some(meta.value()?.parse()?),
+                    "links" => options.links = Some(meta.value()?.parse()?),
+                    "through" => {
+                        let args;
+                        parenthesized!(args in meta.input);
+                        let model = args.parse()?;
+                        args.parse::<Token![,]>()?;
+                        let parent = args.parse()?;
+                        args.parse::<Token![,]>()?;
+                        let child = args.parse()?;
+                        if !args.is_empty() {
+                            return Err(args.error("expected through(Link, parent, child)"));
+                        }
+                        options.through = Some(Through {
+                            model,
+                            parent,
+                            child,
+                        });
+                    }
+                    _ => return Err(meta.error("unknown projection option")),
+                }
+                Ok(())
+            })?;
+        }
+        let fail = |message| Error::new_spanned(field, message);
+        if options.one.is_some() && options.many.is_some() {
+            return Err(fail("choose one or many for a relation"));
+        }
+        if options.many.is_some() {
+            if options.column.is_some() || options.via.is_some() == options.through.is_some() {
+                return Err(fail(
+                    "many needs via = parent or through(Link, parent, child)",
+                ));
+            }
+        } else if options.via.is_some() || options.through.is_some() {
+            return Err(fail("via and through require many"));
+        }
+        if options.links.is_some() && options.through.is_none() {
+            return Err(fail("links requires through"));
+        }
+        if options.one.is_some() || options.many.is_some() {
+            if options.display {
+                return Err(fail("display requires a scalar field"));
+            }
+        } else if options.query.is_some() {
+            return Err(fail("query requires one or many"));
+        }
+        Ok(options)
+    }
+}
+
+fn child_type<'a>(ty: &'a Type, wrapper: &str) -> Result<&'a Type> {
+    if let Type::Path(path) = ty
+        && let Some(segment) = path.path.segments.last()
+        && segment.ident == wrapper
+        && let PathArguments::AngleBracketed(args) = &segment.arguments
+        && args.args.len() == 1
+        && let Some(GenericArgument::Type(inner)) = args.args.first()
+    {
+        return Ok(inner);
+    }
+    Err(Error::new_spanned(
+        ty,
+        format!("expected {wrapper}<RelatedView>"),
+    ))
+}
+
+// The underlying Selection supports tuples of up to eight elements, including
+// other tuples. Keep wider named structs on the same single SELECT.
+fn tuple(values: &[Tokens]) -> Tokens {
+    if values.len() <= 8 {
+        return quote!((#(#values,)*));
+    }
+    let (head, rest) = values.split_at(7);
+    let tail = tuple(rest);
+    quote!((#(#head,)* #tail))
+}
+
+fn query(rt: &Tokens, model: &Path, factory: &Option<Path>) -> Tokens {
+    match factory {
+        Some(path) => quote!(#path()),
+        None => quote!(<#model as #rt::Model>::query()),
+    }
+}
+
+pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
+    let name = &input.ident;
+    let Data::Struct(data) = &input.data else {
+        return Err(Error::new_spanned(
+            name,
+            "FromQuery requires a named struct",
+        ));
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(Error::new_spanned(name, "FromQuery requires named fields"));
+    };
+    if !input.generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            input.generics,
+            "use a concrete projection type",
+        ));
+    }
+    let mut models = Vec::new();
+    for attr in input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("from_query"))
+    {
+        models.extend(attr.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)?);
+    }
+    if models.is_empty() {
+        return Err(Error::new_spanned(
+            name,
+            "declare a source with #[from_query(Model)]",
+        ));
+    }
+    let rt = runtime(None)?;
+    let mut columns = Vec::new();
+    let mut bindings = Vec::new();
+    let mut outputs = Vec::new();
+    let mut setup = Tokens::new();
+    let mut joins = Tokens::new();
+    let mut batches = Tokens::new();
+    let mut joined = Vec::new();
+    let mut fetched = Vec::new();
+
+    for (i, field) in fields.named.iter().enumerate() {
+        let output = field.ident.as_ref().expect("named field");
+        let binding = format_ident!("__nuages_value_{i}");
+        let opts = Options::parse(field)?;
+        let column = opts.column.as_ref().unwrap_or(output);
+        let Some(target) = opts.one.as_ref().or(opts.many.as_ref()) else {
+            columns.push(quote!(__nuages_parent.#column));
+            bindings.push(quote!(#binding));
+            outputs.push(if opts.display {
+                quote!(#output: ::std::string::ToString::to_string(&#binding))
+            } else {
+                quote!(#output: #binding)
+            });
+            continue;
+        };
+        let wrapper = if opts.one.is_some() { "Option" } else { "Vec" };
+        let view = child_type(&field.ty, wrapper)?;
+        let fields = format_ident!("__nuages_fields_{i}");
+        let targets = format_ident!("__nuages_query_{i}");
+        let source = query(&rt, target, &opts.query);
+        setup.extend(quote! {
+            let #targets: #rt::Query<#target> = #source;
+            let #fields = <#view as #rt::FlatProjection<#target>>::__fields();
+        });
+        let projection = quote!(#targets.project(#fields.columns));
+        if opts.one.is_some() {
+            joins.extend(quote!(.select_related(__nuages_parent.#column, #projection)?));
+            joined.push(binding.clone());
+            outputs.push(quote!(#output: #binding.map(#fields.build)));
+        } else {
+            if let Some(Through {
+                model,
+                parent,
+                child,
+            }) = &opts.through
+            {
+                let links = format_ident!("__nuages_links_{i}");
+                let link_query = query(&rt, model, &opts.links);
+                setup.extend(quote! { let #links: #rt::Query<#model> = #link_query; });
+                batches.extend(quote! {
+                    .prefetch_through(
+                        &#links, <#model as #rt::Model>::cols().#parent,
+                        <#model as #rt::Model>::cols().#child, #projection
+                    ).await?
+                });
+            } else {
+                let via = opts.via.as_ref().expect("checked collection");
+                batches.extend(quote! {
+                    .prefetch(<#target as #rt::Model>::cols().#via, #projection).await?
+                });
+            }
+            fetched.push(binding.clone());
+            outputs.push(quote!(#output: #binding.into_iter().map(#fields.build).collect()));
+        }
+    }
+    if columns.is_empty() {
+        return Err(Error::new_spanned(
+            name,
+            "select at least one column on the source model",
+        ));
+    }
+    let columns = tuple(&columns);
+    let mut pattern = tuple(&bindings);
+    for binding in joined.iter().chain(&fetched) {
+        pattern = quote!((#pattern, #binding));
+    }
+    let load = if fetched.is_empty() {
+        quote!(.page(__nuages_tx, __nuages_number, __nuages_size).await?)
+    } else {
+        quote!(.load_page(__nuages_tx, __nuages_number, __nuages_size).await? #batches .into_page())
+    };
+    let mut out = Tokens::new();
+    for model in models {
+        let parent = quote!(let __nuages_parent = <#model as #rt::Model>::cols(););
+        let build = quote!(|#pattern| Self { #(#outputs,)* });
+        let body = if joined.is_empty() && fetched.is_empty() {
+            out.extend(quote! {
+                impl #rt::FlatProjection<#model> for #name {
+                    fn __fields() -> #rt::ProjectionFields<#model, Self, impl #rt::Selection<#model>> {
+                        #parent
+                        #rt::ProjectionFields::<#model, Self, _>::new(#columns, #build)
+                    }
+                }
+            });
+            quote! {
+                let fields = <Self as #rt::FlatProjection<#model>>::__fields();
+                let rows = __nuages_query.project(fields.columns) #load;
+                ::core::result::Result::Ok(rows.map(fields.build))
+            }
+        } else {
+            quote! {
+                #parent
+                #setup
+                let rows = __nuages_query.project(#columns) #joins #load;
+                ::core::result::Result::Ok(rows.map(#build))
+            }
+        };
+        out.extend(quote! {
+            impl #rt::FromQuery<#model> for #name {
+                async fn __page(
+                    __nuages_query: &#rt::Query<#model>, __nuages_tx: &mut #rt::Transaction,
+                    __nuages_number: u32, __nuages_size: u32,
+                ) -> #rt::Result<#rt::Page<Self>> {
+                    #body
+                }
+            }
+        });
+    }
+    Ok(out)
+}
