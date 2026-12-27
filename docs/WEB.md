@@ -569,6 +569,26 @@ HTTPS와 루프백 HTTP만 허용한다. 브라우저의 OPTIONS 사전 요청�
 
 공개 API의 버전별 지원 기간은 앱이 정한다. [HTTP 검사](../crates/nuages/tests/storage/http_contract.rs)에서 권한 오류·충돌·호출 제한과 버전 헤더를 명세에 대조한다. 직접 작성한 JSON 서비스에 [성공 응답 검사](#직접-작성한-json-경로의-계약)를 적용한다. 범용 SDK는 발행하지 않는다. [Board용 생성기](../examples/react/generate.js)는 명세에서 해당 클라이언트의 여섯 작업을 선택한다. 동적 권한에 따라 응답 필드가 생략될 수 있다.
 
+### 앱에서 템플릿 필터 만들기
+
+[Agenda 문의함](../examples/agenda/src/inquiries.rs)은 저장된 접수 시각과 JSON 응답을 UTC로 유지하고, 담당자가 보는 화면에서만 서울 시각으로 바꾼다. 앱이나 `App::module`의 설치 함수에서 한 값을 변환하는 동기 함수를 등록한다.
+
+```rust
+let app = app.template_filter("agenda_received", |at: UtcDateTime| {
+    let (date, time) = at.to_local("Asia/Seoul")?;
+    Ok(format!("{date} {time} KST"))
+});
+```
+
+```html
+<time datetime="{{ item.received_at }}">{{ item.received_at|agenda_received }}</time>
+```
+
+- 입력 타입은 `serde::de::DeserializeOwned`, 성공 결과는 `serde::Serialize`를 구현한다. 필터는 `nuages::Result`를 반환한다. 권한에 맞게 준비한 데이터에서 표시만 변환한다. DB 접근, 외부 전송과 쓰기는 요청 처리 단계에서 마친다.
+- 결과는 일반 데이터로 전달하며 HTML 자동 이스케이프를 유지한다. URL을 렌더링할 때는 마지막에 `local_url`을 적용한다. 입력 누락, 타입 불일치와 필터 오류는 응답에 내부 값과 오류 내용을 포함하지 않고 500으로 처리한다. 명시적인 null은 `Option<T>`로 받을 수 있다.
+- 이름은 영문자나 밑줄로 시작하고 영문자·숫자·밑줄만 쓴다. 각 모듈의 이름을 앞에 붙이면 같은 앱에서 충돌을 줄일 수 있다. 내장 필터, `nuages_` 계열과 `local_url`·`local_date` 같은 프레임워크 이름은 예약돼 있다. `nuages check`는 잘못된 이름, 예약어, 중복을 구분하며 중복이면 두 등록 위치를 알려 준다.
+- 앱마다 별도 필터를 구성한다. HTML 경로가 없는 앱과 `api_only()`는 템플릿과 필터를 불러오지 않는다. [필터와 진단 검사](../crates/nuages/tests/storage/routes/filters.rs)
+
 ### 모델별 관리 작업과 표시
 
 일반 HTML 목록과 상세 화면은 현재 사용자에게 공개한 값 중 비어 있지 않은 첫 문자열 필드를 제목으로 사용한다. 본문에서는 그 필드만 한 번 생략한다. 문자열 필드가 없으면 `#`와 객체 키를 제목으로 사용하며, 같은 값을 가진 외래키도 이름과 함께 표시한다. [표시 항목 만들기](../crates/nuages/src/resource/http.rs)

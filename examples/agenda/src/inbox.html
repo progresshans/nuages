@@ -10,7 +10,7 @@
 {% for item in page.items %}
 <article class="reader">
   <header>
-    <p class="byline">#{{ item.id }} · <time datetime="{{ item.received_at }}">{{ item.received_at }}</time></p>
+    <p class="byline">#{{ item.id }} · <time datetime="{{ item.received_at }}">{{ item.received_at|agenda_received }}</time></p>
     <h2 dir="auto">{{ item.subject }}</h2>
     {% if item.contact %}
     <p class="byline">{{ "Contact provided by sender" if en else "작성자가 남긴 연락처" }} · <bdi>{{ item.contact }}</bdi></p>

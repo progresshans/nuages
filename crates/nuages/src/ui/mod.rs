@@ -1,6 +1,8 @@
 //! HTML receives only the fields and named URLs authorized for this request.
 //! Templates are application code. Neither their names nor their source come
 //! from the HTTP request, and rendering never reads the filesystem.
+mod filters;
+pub(crate) use filters::Filter;
 mod inline;
 mod labels;
 #[cfg(any(feature = "github", feature = "google", feature = "microsoft"))]

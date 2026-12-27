@@ -140,10 +140,9 @@ pub(super) async fn exercise(
     assert_eq!(rows[0]["message"], QUESTION);
     assert!(rows[0]["contact"].is_null());
     assert!(rows[0].get("submission").is_none());
-    rows[0]["received_at"]
-        .as_str()
-        .unwrap()
-        .parse::<UtcDateTime>()?;
+    let received = rows[0]["received_at"].as_str().unwrap();
+    let instant = received.parse::<UtcDateTime>()?;
+    assert_eq!(instant.to_string(), received);
 
     // Changing the question creates another message. The contact is private
     // and is rendered as text, never as an automatically trusted link.
@@ -194,6 +193,10 @@ pub(super) async fn exercise(
         let html = inbox.text()?;
         assert!(html.contains("Jazz &lt;trio&gt;") && html.contains("Lee &lt;desk&gt;"));
         assert!(!html.contains("Lee <desk>"));
+        let (date, time) = instant.to_local("Asia/Seoul")?;
+        assert!(html.contains(&format!(
+            r#"<time datetime="{received}">{date} {time} KST</time>"#
+        )));
     }
     // A distinct guest and the newly signed-in browser can independently
     // ask the same question. Neither can read the other submissions.
