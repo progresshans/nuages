@@ -219,6 +219,14 @@ impl Database {
                 if config.get_socket().is_some() {
                     return Err(Error::Invalid("use a PostgreSQL TLS host"));
                 }
+                // A migration may change a result column or bind type on
+                // another connection. Closing just the DDL session leaves
+                // old prepared plans on the other migration pool members.
+                // Keep statement caching unchanged in application pools.
+                let config = match mode {
+                    Open::Apply | Open::Adopt => config.statement_cache_capacity(0),
+                    _ => config,
+                };
                 let pool=PgPoolOptions::new().max_connections(limit).acquire_timeout(Duration::from_secs(10))
                     .after_connect(|c,_|Box::pin(async move{
                         sqlx::raw_sql("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL READ COMMITTED; SET TIME ZONE 'UTC'; SET search_path TO public;").execute(&mut *c).await?;
