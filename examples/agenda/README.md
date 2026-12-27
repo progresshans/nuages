@@ -32,6 +32,8 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 
 [프로필 모델](src/profile.rs)은 한 사용자당 하나의 프로필을 허용하고 사용자 참조는 현재 계정에서만 채운다. API에서 `/api/profiles/`에 `{"badge_name":"Ari","introduction":"재즈를 좋아합니다"}`를 POST하고 응답의 ID와 버전으로 수정한다. 다른 사용자의 프로필 ID를 알아도 내용을 읽거나 바꿀 수 없다. [계정 표시 설정](../../docs/API.md#로그인한-계정의-표시와-프로필)
 
+가입할 때나 나중에 프로필을 등록·수정할 때 모두 명찰 이름의 앞뒤 공백을 제거한 뒤 1~48자인지 검사한다. 웹 화면과 JSON API에 같은 규칙이 적용된다. 자기소개의 공백은 유지한다. 저장된 값은 읽기만 할 때 바뀌지 않으며 입력 오류가 나면 기존 프로필과 버전이 유지된다.
+
 기존 Agenda를 갱신할 때는 앞 절의 `migrations make`, `migrations plan`, `migrations apply`를 사용해 앱의 `agenda_profile` 테이블을 추가한다. 인증 테이블과 기존 계정은 유지하며 이용자가 처음 프로필을 제출할 때 행을 만든다.
 
 ### 회원가입 때 명찰도 받기
@@ -42,7 +44,7 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked -- run
 NUAGES_BIND=127.0.0.1:18788 cargo run --locked --features signup-profile -- run
 ```
 
-[회원가입](http://127.0.0.1:18788/auth/signup/)에 **명찰 이름**과 **자기소개**가 추가된다. `POST /api/auth/signup/`에서도 기존 `username`, `password`, `password_confirm`과 같은 수준에 `"badge_name":"Ari", "introduction":null`을 넣는다. 명찰 이름은 앞뒤 공백을 제거한 뒤 한 글자 이상 48자 이하여야 한다. 자기소개는 생략하거나 문자열 또는 `null`을 보낸다. 명찰을 보내지 않던 클라이언트는 이 옵션을 켜기 전에 가입 요청을 갱신한다.
+[회원가입](http://127.0.0.1:18788/auth/signup/)에 **명찰 이름**과 **자기소개**가 추가된다. `POST /api/auth/signup/`에서도 기존 `username`, `password`, `password_confirm`과 같은 수준에 `"badge_name":"Ari", "introduction":null`을 넣는다. 자기소개는 생략하거나 문자열 또는 `null`을 보낸다. 명찰을 보내지 않던 클라이언트는 이 옵션을 켜기 전에 가입 요청을 갱신한다.
 
 계정과 프로필을 함께 저장한다. 입력 오류가 나면 같은 사용자 이름으로 다시 가입할 수 있다. 이미 가입된 이름은 409로 거절하며 기존 프로필과 권한은 그대로다. 가입 후 별도로 로그인하고 [내 프로필](http://127.0.0.1:18788/profile/)에서 등록한 명찰을 확인한다. 프로필이 없는 기존 계정은 계속 처음 방문할 때 작성할 수 있다. 가입·로그인·세션의 계정 응답에는 명찰과 자기소개가 들어가지 않는다.
 

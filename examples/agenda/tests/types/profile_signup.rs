@@ -50,14 +50,17 @@ pub(super) async fn before(
         .post_json(SIGNUP, credentials("returning", password))
         .await?
         .expect_status(201);
-    planner
+    let profile = planner
         .post_json(
             PROFILES,
-            json!({"badge_name":"Crew","introduction":"Existing private bio"}),
+            json!({"badge_name":"  Crew  ","introduction":"  Existing private bio  "}),
         )
         .await?
         .expect_status(201)
-        .json()
+        .json()?;
+    assert_eq!(profile["badge_name"], "Crew");
+    assert_eq!(profile["introduction"], "  Existing private bio  ");
+    Ok(profile)
 }
 
 async fn returning(app: &Application, password: &str, existing: &Value) -> Result<Client> {
@@ -81,8 +84,16 @@ async fn returning(app: &Application, password: &str, existing: &Value) -> Resul
             .header("location"),
         Some("/profiles/new/")
     );
+    old.post_json(PROFILES, json!({"badge_name":"　\t  "}))
+        .await?
+        .expect_status(422);
+    #[cfg(feature = "html")]
+    old.post_form("/profiles/new/", &[("badge_name", "  ")])
+        .await?
+        .expect_status(422);
+    assert_eq!(old.get(PROFILES).await?.json()?["items"], json!([]));
     let created = old
-        .post_json(PROFILES, json!({"badge_name":"Visitor"}))
+        .post_json(PROFILES, json!({"badge_name":"  Visitor  "}))
         .await?
         .expect_status(201)
         .json()?;
@@ -141,6 +152,35 @@ async fn form(app: &Application, password: &str) -> Result<()> {
             .header("location"),
         Some(edit.as_str())
     );
+    let path = format!("{PROFILES}{}/", saved["id"].as_str().unwrap());
+    let invalid = member
+        .post_form(
+            &edit,
+            &[
+                ("version", "1"),
+                ("badge_name", "  "),
+                ("introduction", "not saved"),
+            ],
+        )
+        .await?
+        .expect_status(422);
+    assert!(invalid.text()?.contains(r#"data-path="badge_name""#));
+    assert_eq!(&member.get(&path).await?.json()?, saved);
+    let badge = "가".repeat(48);
+    member
+        .post_form(
+            &edit,
+            &[
+                ("version", "1"),
+                ("badge_name", &format!("  {badge}  ")),
+                ("introduction", "Jazz <ensemble>"),
+            ],
+        )
+        .await?
+        .expect_status(303);
+    let updated = member.get(&path).await?.expect_status(200).json()?;
+    assert_eq!(updated["badge_name"], badge);
+    assert_eq!(updated["version"], 2);
     Ok(())
 }
 
@@ -157,6 +197,12 @@ pub(super) async fn exercise(app: &Application, password: &str, existing: Value)
     let fields = &request["properties"];
     assert_eq!(fields["badge_name"]["maxLength"], 48);
     assert_eq!(fields["badge_name"]["x-trim"], true);
+    for (url, method) in [(PROFILES, "post"), ("/api/profiles/{id}/", "patch")] {
+        let badge = &spec["paths"][url][method]["requestBody"]["content"]["application/json"]["schema"]
+            ["properties"]["badge_name"];
+        assert_eq!(badge["x-trim"], true);
+        assert_eq!(badge["maxLength"], 48);
+    }
     assert_eq!(fields["introduction"]["type"], json!(["string", "null"]));
     assert!(fields.get("owner").is_none());
     assert!(
@@ -220,11 +266,22 @@ pub(super) async fn exercise(app: &Application, password: &str, existing: Value)
         .patch_json(&path, json!({"version":1,"badge_name":"Other"}))
         .await?
         .expect_status(404);
+    for invalid in ["  ".to_string(), "가".repeat(49)] {
+        let error = member
+            .patch_json(&path, json!({"version":1,"badge_name":invalid}))
+            .await?
+            .expect_status(422)
+            .json()?;
+        assert_eq!(error["errors"][0]["path"], json!(["badge_name"]));
+    }
+    assert_eq!(&member.get(&path).await?.json()?, profile);
     let corrected = member
-        .patch_json(&path, json!({"version":1,"badge_name":"Mina K."}))
+        .patch_json(&path, json!({"version":1,"badge_name":"  Mina K.  "}))
         .await?
         .expect_status(200)
         .json()?;
+    assert_eq!(corrected["badge_name"], "Mina K.");
+    assert_eq!(corrected["version"], 2);
     member
         .patch_json(&path, json!({"version":1,"badge_name":"Old form"}))
         .await?
