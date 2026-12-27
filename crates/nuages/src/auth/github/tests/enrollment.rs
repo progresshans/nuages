@@ -2,6 +2,8 @@
 //! verification can bind a mailbox in email-login mode.
 use super::*;
 
+mod profile;
+
 async fn begin(server: &Mock, c: &mut Client) -> Result<Value> {
     let path = authorize(server, c, "login").await?;
     callback(c, &path, PENDING).await?;
