@@ -33,7 +33,8 @@ async fn collecting_rows_drains_an_invalid_result_without_losing_the_snapshot() 
     sqlx::query("CREATE TABLE stock_part(id INTEGER PRIMARY KEY, code INTEGER NOT NULL UNIQUE)")
         .execute(&mut db)
         .await?;
-    sqlx::query("INSERT INTO stock_part(id, code) VALUES (1, 1), (-2, 2), (3, 3)")
+    sqlx::query("WITH RECURSIVE series(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM series WHERE n<777)
+                INSERT INTO stock_part(id, code) SELECT CASE WHEN n=312 THEN -n ELSE n END, n FROM series")
         .execute(&mut db)
         .await?;
     db.close().await?;
@@ -44,11 +45,14 @@ async fn collecting_rows_drains_an_invalid_result_without_losing_the_snapshot() 
             let parts = Part::query().asc(|c| c.code);
             let (bad, stats) = measure_queries(tx.all(&parts)).await;
             assert!(bad.is_err());
-            counts(stats, 1, 3, 0);
-            let (last, stats) = measure_queries(tx.all(&parts.offset(2))).await;
+            counts(stats, 1, 777, 0);
+            let (last, stats) = measure_queries(tx.all(&parts.offset(312))).await;
             let last = last?;
-            counts(stats, 1, 1, 0);
-            assert_eq!((last.len(), last[0].id.get(), last[0].code), (1, 3, 3));
+            counts(stats, 1, 465, 0);
+            assert_eq!(last.len(), 465);
+            for (i, row) in (313..=777).zip(last) {
+                assert_eq!((row.id.get(), row.code), (i, i));
+            }
             Ok(())
         })
         .await
