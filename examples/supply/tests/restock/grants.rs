@@ -118,7 +118,7 @@ async fn exercise(url: Option<&str>) -> Result<()> {
         .migrations()
         .make_with(&[Upgrade::rename_model::<Notice>(Bulletin::NAME)])?
         .unwrap();
-    let current = project(supply::app())?;
+    let current = project(supply::configured_app()?)?;
     let third = current.migrations().make()?.unwrap();
     let files = [first, second, third];
     let contents = || {
@@ -233,7 +233,7 @@ async fn exercise(url: Option<&str>) -> Result<()> {
         current
             .migrations()
             .branch_to(fresh.path().join("migrations"), None)?;
-        let clean = supply::app().project(fresh.path())?;
+        let clean = supply::configured_app()?.project(fresh.path())?;
         clean.migration_squashed("apply").await?;
         assert!(
             clean
