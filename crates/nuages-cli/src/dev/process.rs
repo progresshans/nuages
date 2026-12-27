@@ -33,6 +33,11 @@ impl Group {
         if !self.reaped {
             match kill_process_group(self.id, signal) {
                 Ok(()) | Err(Errno::SRCH) => (),
+                // Darwin can return EPERM when the group has no live
+                // members but its exited leader is still waitable. Never
+                // suppress a permission failure for a running supervisor.
+                #[cfg(target_os = "macos")]
+                Err(Errno::PERM) if self.exited()? => (),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -41,18 +46,25 @@ impl Group {
 
     // Leave the group's leader waitable until all surviving children have
     // been signalled. Its process-group ID cannot be reused in the meantime.
-    pub fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
+    fn exited(&self) -> io::Result<bool> {
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        match waitid(WaitId::Pid(self.id), options) {
-            Ok(None) | Err(Errno::INTR) => Ok(None),
-            Ok(Some(_)) => {
-                self.signal(Signal::KILL)?;
-                let status = self.child.wait()?;
-                self.reaped = true;
-                Ok(Some(status))
+        loop {
+            match waitid(WaitId::Pid(self.id), options) {
+                Ok(status) => return Ok(status.is_some()),
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => Err(error.into()),
         }
+    }
+
+    pub fn poll(&mut self) -> io::Result<Option<ExitStatus>> {
+        if !self.exited()? {
+            return Ok(None);
+        }
+        self.signal(Signal::KILL)?;
+        let status = self.child.wait()?;
+        self.reaped = true;
+        Ok(Some(status))
     }
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
