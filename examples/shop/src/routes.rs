@@ -43,29 +43,20 @@ pub fn register(app: App) -> App {
         purchase,
     ))
     .route(
-        Route::get(
+        Route::get_typed(
             "shop.spending",
             "/api/organizations/{org}/spending/",
-            dto::response::<spending::Report>,
             |ctx| async move {
-                let report =
-                    spending::report(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?)
-                        .await?;
-                ctx.json(report)
+                spending::report(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await
             },
         )
         .paged(),
     )
-    .route(Route::post(
+    .route(Route::post_typed(
         "shop.acknowledge",
         "/api/organizations/{org}/spending/acknowledge/",
-        dto::request::<spending::Selection>,
-        dto::response::<spending::Acknowledgement>,
-        |mut ctx| async move {
-            let input = ctx.input()?;
-            let result =
-                spending::acknowledge(ctx.command().await?, ctx.path_key("org")?, input).await?;
-            ctx.json(result)
+        |ctx, input: spending::Selection| async move {
+            spending::acknowledge(ctx.command().await?, ctx.path_key("org")?, input).await
         },
     ))
     .route(Route::image(

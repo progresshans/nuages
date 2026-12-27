@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use super::{
     BodyKind, Context, Credential, Endpoint, Format, Response,
     cors::Preflight,
-    middleware::{Chain, guarded},
+    middleware::{Chain, RequestHeaders, guarded},
     rate::Limiter,
     response::problem,
 };
@@ -207,7 +207,7 @@ async fn other_active<'a>(
 ) -> Outcome<'a> {
     let observation = state.metrics.start();
     let admitted = match check_host(&req, state) {
-        Ok(()) => chain.enter().await,
+        Ok(()) => chain.enter(&RequestHeaders::default()).await,
         Err(error) => Err(error),
     };
     let mut res = if let Err(e) = admitted {
@@ -294,6 +294,7 @@ async fn handle_active<'a>(
             path: "/".into(),
             id: id.to_owned(),
             data_scope: Default::default(),
+            headers: RequestHeaders::default(),
             form: true,
             read_only: true,
             ko: lang,
@@ -336,8 +337,10 @@ async fn handle_active<'a>(
                 .check(&state.origin, &ep.name, req.method(), req.headers())
                 .map(|value| grant = value)
         };
-        chain.enter().await?;
-        let prepared = prepare(state, ep, req, id, &mut language, origin).await?;
+        let headers = RequestHeaders::capture(ep, req.headers())?;
+        chain.enter(&headers).await?;
+        let mut prepared = prepare(state, ep, req, id, &mut language, origin).await?;
+        prepared.0.headers = headers;
         if let Some(limiter) = limiter {
             limiter.admit(&prepared.0)?;
         }
@@ -532,6 +535,7 @@ async fn prepare(
         path: parts.uri.path().to_owned(),
         id: id.to_owned(),
         data_scope: Default::default(),
+        headers: RequestHeaders::default(),
         form,
         read_only: !mutation,
         ko: korean(language),

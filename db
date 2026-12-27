@@ -152,6 +152,24 @@ def test(name, command):
     print(f"{name} 생성·열 추가·기존 값·롤백 확인 완료")
 
 
+@contextmanager
+def build_slot():
+    # Coordinate the expensive compiler/linker phase across linked worktrees.
+    # Do not share their writable targets. The descriptor closes on failure.
+    if os.name != "posix" or os.environ.get("GITHUB_ACTIONS") == "true":
+        yield
+        return
+    import fcntl
+    shared = STATE
+    if (ROOT / ".git").exists() and shutil.which("git"):
+        path = sp.check_output(["git", "rev-parse", "--git-common-dir"], cwd=ROOT, text=True)
+        shared = ROOT / path.strip()
+    shared.mkdir(parents=True, exist_ok=True)
+    with (shared / "nuages-verify.lock").open("a") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        yield
+
+
 def build_tests(names, selected, extra_features=()):
     """One Cargo invocation for every selected driver and test target."""
     engines = {n: "pg" if n.startswith("pg") else "mysql" if n.startswith("mysql")
@@ -177,10 +195,20 @@ def build_tests(names, selected, extra_features=()):
         args.extend(["--lib"] if kind == "lib" else [f"--{kind}", name])
     if features:
         args.extend(["--features", ",".join(sorted(features))])
-    data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, check=True)
+    env = os.environ.copy()
+    if env.get("GITHUB_ACTIONS") != "true":
+        env.setdefault("CARGO_BUILD_JOBS", "2")
+    with build_slot():
+        data = sp.run(args, cwd=ROOT, text=True, stdout=sp.PIPE, check=True, env=env)
     binaries = {}
+    built = reused = 0
     for line in data.stdout.splitlines():
         item = json.loads(line)
+        if item.get("reason") == "compiler-artifact":
+            if item["fresh"]:
+                reused += 1
+            else:
+                built += 1
         if item.get("executable") and item.get("profile", {}).get("test"):
             # --lib also asks Cargo for the other selected packages' library
             # harnesses. Agenda's library and integration test share a name.
@@ -188,6 +216,7 @@ def build_tests(names, selected, extra_features=()):
             for key, (kind, name) in targets.items():
                 if target["name"] == name and kind in target["kind"]:
                     binaries[key] = item["executable"]
+    print(f"Cargo targets built={built} reused={reused}", file=sys.stderr, flush=True)
     missing = targets.keys() - binaries.keys()
     if missing:
         raise SystemExit("선택한 검사 실행 파일이 없습니다. " + ", ".join(sorted(missing)))

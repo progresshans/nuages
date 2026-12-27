@@ -2,6 +2,7 @@ use super::*;
 use crate::App;
 use std::path::Path;
 
+mod native;
 mod types;
 
 pub(in crate::data::migration) async fn exercise(
@@ -123,6 +124,7 @@ pub(in crate::data::migration) async fn exercise(
         assert!(rows[0].try_get::<i64>(3).is_err());
     }
     types::exercise(pool, &project).await?;
+    native::exercise(pool, &project).await?;
     super::existing::tests::exercise(pool, base, root, &project).await
 }
 

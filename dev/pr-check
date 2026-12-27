@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Small PR feedback using the repository's SQLite harnesses. Run from the root."""
 import os
-import re
 import runpy
 import subprocess as sp
 import sys
@@ -22,7 +21,7 @@ def plan(paths):
         if touches("crates/nuages/src/commands"):
             filters += ("commands::tests::",)
         targets.append(("nuages", "nuages", filters))
-    if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/"):
+    if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/", "dev/verify"):
         filters = ("query_flow::on_local_sqlite", "resource_reads::")
         src = "crates/nuages/src/"
         tests = "crates/nuages/tests/storage/"
@@ -39,6 +38,8 @@ def plan(paths):
             filters += ("json_contracts::",)
         if scalar or forms or module(tests + "forms"):
             filters += ("forms::",)
+        if module(src + "tasks", tests + "tasks"):
+            filters += ("tasks::on_local_sqlite",)
         if module(src + "resource/inline", src + "resource/children",
                   src + "ui/inline", tests + "inline") or touches(
                 src + "ui/form.html", src + "ui/admin_inlines.html"):
@@ -64,6 +65,8 @@ def plan(paths):
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/"):
         board = ("discussion::", "policy::")
+        if touches("examples/board/tests/flows/reuse"):
+            board += ("reuse::",)
         if touches("examples/board/tests/flows/contract"):
             board += ("contract::api_only_serves_its_description_and_omits_html_routes",)
         targets.append(("board", "flows", board))
@@ -118,18 +121,7 @@ def main(base):
     # The default features of all selected apps already include SQLite.
     # No server credentials, new build matrix or second Cargo invocation.
     print("Selected:", ", ".join(t for _, t, _ in targets), flush=True)
-    _, binaries = runpy.run_path("db")["build_tests"]([], targets, features)
-    for package, target, filters in targets:
-        print(f"Running {package}/{target}", flush=True)
-        result = sp.run([binaries[target], *filters], text=True,
-                        stdout=sp.PIPE, stderr=sp.STDOUT)
-        print(result.stdout, flush=True)
-        if result.returncode or not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
-            raise SystemExit(f"{target} failed or selected no tests")
-        for pattern in filters:
-            if not any(pattern in line and line.endswith(" ... ok")
-                       for line in result.stdout.splitlines() if line.startswith("test ")):
-                raise SystemExit(f"{target}: no passing test matched {pattern}")
+    runpy.run_path("dev/verify")["run"](targets, features)
 
 
 if __name__ == "__main__":

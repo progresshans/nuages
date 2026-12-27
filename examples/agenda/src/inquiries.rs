@@ -33,7 +33,8 @@ struct Receipt {
     received: bool,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize, JsonSchema, FromQuery)]
+#[from_query(Inquiry)]
 struct Message {
     id: Key<Inquiry>,
     subject: String,
@@ -121,22 +122,12 @@ async fn inbox(ctx: &Context) -> Result<Page<Message>> {
     if !editor(cmd.actor()) {
         return Err(Error::Forbidden);
     }
-    let f = Inquiry::cols();
     let rows = Inquiry::query()
-        .order_by(f.id.desc())
-        .project((f.id, f.subject, f.message, f.contact, f.received_at))
-        .page(&mut cmd, ctx.page()?, 20)
+        .desc(|i| i.id)
+        .page_as::<Message>(&mut cmd, ctx.page()?, 20)
         .await?;
     cmd.commit().await?;
-    Ok(
-        rows.map(|(id, subject, message, contact, received_at)| Message {
-            id,
-            subject,
-            message,
-            contact,
-            received_at,
-        }),
-    )
+    Ok(rows)
 }
 
 async fn inbox_json(ctx: Context) -> Result<Response> {

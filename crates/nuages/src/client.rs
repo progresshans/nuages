@@ -350,18 +350,17 @@ impl crate::Application {
         username: &str,
         grants: &[crate::Permission],
     ) -> Result<TestUser<'_>> {
-        if !M::STAFF_PERMISSIONS
-            || !self
-                .state
-                .storage
-                .resources
-                .values()
-                .any(|resource| resource.is::<crate::Resource<M>>())
-        {
-            return Err(Error::Invalid(
-                "test_staff requires a mounted model with staff permissions",
-            ));
-        }
+        self.test_staff_for::<M, ()>(username, grants).await
+    }
+
+    /// Create a test staff account using the host's mounted policy for a
+    /// shared model. Check the policy before creating the account.
+    pub async fn test_staff_for<M: crate::Policy<Site>, Site: 'static>(
+        &self,
+        username: &str,
+        grants: &[crate::Permission],
+    ) -> Result<TestUser<'_>> {
+        self.auth()?.check_staff_policy::<M, Site>()?;
         self.fixture_user(username, Some((M::NAME, grants))).await
     }
 
