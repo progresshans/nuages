@@ -597,6 +597,11 @@ def main(args):
         if names != ["servers"]:
             groups += ["--cache", "--files", "--migrations=merge", "--migrations=backfill",
                        "--migrations=columns"]
+        if names == ["release"]:
+            # Complete the independent history paths on the same harness.
+            # The two squash entry points require different starting ledgers.
+            groups += ["--migrations=baseline", "--migrations=targets", "--migrations=squash",
+                       "--migrations=modules", "--migrations=checks", "--migrations=data"]
         return verify(groups, candidate=names[0])
     if action == "rehearse":
         return rehearse(names)
