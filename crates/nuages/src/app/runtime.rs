@@ -13,6 +13,10 @@ use axum::Router;
 use serde_json::Value;
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
+// Preserve the original app target for both the CLI allowlist and host
+// subscribers. Moving lifetime management to this module must not retag it.
+const APP_TARGET: &str = "nuages::app";
+
 impl Project {
     pub async fn start(&self) -> Result<Application> {
         self.start_checked(&self.migrations).await
@@ -334,7 +338,7 @@ impl Application {
         let start = std::time::Instant::now();
         state.metrics.drain();
         stop.send_replace(true);
-        tracing::info!(action, outcome = "draining", "shutdown requested");
+        tracing::info!(target: APP_TARGET, action, outcome = "draining", "shutdown requested");
         let result = if let Some(grace) = state.shutdown_timeout {
             match tokio::time::timeout(grace.saturating_sub(start.elapsed()), lifetime).await {
                 Ok(result) => result,
@@ -349,12 +353,14 @@ impl Application {
         let elapsed_us = start.elapsed().as_micros() as u64;
         match &result {
             Ok(()) => tracing::info!(
+                target: APP_TARGET,
                 action,
                 outcome = "drained",
                 elapsed_us,
                 "shutdown completed"
             ),
             Err(error) => tracing::warn!(
+                target: APP_TARGET,
                 action,
                 outcome = "failed",
                 elapsed_us,
@@ -404,7 +410,7 @@ async fn deliver_pending(jobs: Jobs, mut done: tokio::sync::watch::Receiver<bool
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {
-                    tracing::warn!(code = error.code(), "notification delivery deferred");
+                    tracing::warn!(target: APP_TARGET, code = error.code(), "notification delivery deferred");
                     break;
                 }
             }
