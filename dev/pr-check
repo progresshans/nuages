@@ -21,7 +21,11 @@ def plan(paths):
         filters = ("data::migration::",)
         if touches("crates/nuages/src/commands"):
             filters += ("commands::tests::",)
+        if "crates/nuages/src/data/tests.rs" in paths:
+            filters += ("data::tests::",)
         targets.append(("nuages", "nuages", filters))
+    elif "crates/nuages/src/data/tests.rs" in paths:
+        targets.append(("nuages", "nuages", ("data::tests::",)))
     if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/", "dev/verify"):
         filters = ("query_flow::on_local_sqlite", "resource_reads::")
         src = "crates/nuages/src/"
@@ -42,6 +46,8 @@ def plan(paths):
             filters += ("json_contracts::",)
         if scalar or forms or module(tests + "forms"):
             filters += ("forms::",)
+        if module(src + "data/current", src + "data/execute", tests + "query_flow/current"):
+            filters += ("query_flow::current::",)
         if module(src + "tasks", tests + "tasks"):
             filters += ("tasks::on_local_sqlite",)
         if module(src + "resource/inline", src + "resource/children",

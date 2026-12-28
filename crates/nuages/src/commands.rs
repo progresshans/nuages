@@ -829,7 +829,7 @@ fn operator(app: App, args: &[&str], custom: Option<extensions::Handler>) -> Res
         let project = app.for_cli(PathBuf::from(".local/mail")).project(".")?;
         let application = project.start().await?;
         let result = match custom {
-            Some(run) => run(&application, args).await,
+            Some(run) => application.scope(run(&application, args)).await,
             None if args == ["tasks", "worker"] => {
                 return application
                     .worker_with_shutdown(crate::app::shutdown())

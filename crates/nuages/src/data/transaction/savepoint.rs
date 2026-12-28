@@ -6,14 +6,18 @@ use super::{Error, Result, Transaction};
 // the transaction without borrowing its connection during the user's work.
 struct Pending<'a, Owner> {
     owner: &'a mut Owner,
-    transaction: fn(&mut Owner) -> &mut Transaction,
+    transaction: fn(&mut Owner) -> Result<&mut Transaction>,
     finished: bool,
 }
 
 impl<Owner> Drop for Pending<'_, Owner> {
     fn drop(&mut self) {
         if !self.finished {
-            let tx = (self.transaction)(self.owner);
+            // An implicit inner future owns the connection while running.
+            // Dropping it with an empty outer slot already aborts the unit.
+            let Ok(tx) = (self.transaction)(self.owner) else {
+                return;
+            };
             tx.rollback_only = true;
             // A dropped savepoint may have been suspended in application
             // work with no driver flight to release the stopped lease.
@@ -38,15 +42,15 @@ impl Transaction {
         &mut self,
         work: impl AsyncFnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        Self::savepoint_for(self, |tx| tx, work).await
+        Self::savepoint_for(self, |tx| Ok(tx), work).await
     }
 
     pub(crate) async fn savepoint_for<Owner, T>(
         owner: &mut Owner,
-        transaction: fn(&mut Owner) -> &mut Self,
+        transaction: fn(&mut Owner) -> Result<&mut Self>,
         work: impl AsyncFnOnce(&mut Owner) -> Result<T>,
     ) -> Result<T> {
-        let tx = transaction(owner);
+        let tx = transaction(owner)?;
         tx.check_ready()?;
         let deadline = tx.inner.deadline()?.cloned();
         let depth = tx
@@ -67,7 +71,7 @@ impl Transaction {
             transaction,
             finished: false,
         };
-        transaction(pending.owner).inner.savepoint(depth).await?;
+        transaction(pending.owner)?.inner.savepoint(depth).await?;
         let outcome = {
             let operation = work(&mut *pending.owner);
             match deadline {
@@ -75,7 +79,7 @@ impl Transaction {
                 None => Ok(operation.await),
             }
         };
-        let tx = transaction(pending.owner);
+        let tx = transaction(pending.owner)?;
         let mut result = outcome.map_err(|stop| Error::from(tx.inner.interrupt(stop)))?;
         tx.inner.check_deadline()?;
 
