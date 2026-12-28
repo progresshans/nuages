@@ -22,7 +22,7 @@ impl<T> Page<T> {
         self.items.pop().ok_or(crate::Error::NotFound)
     }
 
-    pub(in crate::data) fn exact_range(items: Vec<T>) -> Self {
+    pub(crate) fn exact_range(items: Vec<T>) -> Self {
         Self {
             items,
             page: 1,

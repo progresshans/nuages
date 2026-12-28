@@ -104,6 +104,22 @@ async fn totals_for(source: impl ReadScope<Item>) -> Result<Vec<(String, (i64, O
         .await
 }
 
+async fn highest_categories(
+    source: impl ReadScope<Item>,
+    number: u32,
+) -> Result<Page<(String, Option<i64>)>> {
+    let c = Item::cols();
+    let total = c.units.sum();
+    source
+        .stocked()
+        .group_by(c.category)
+        .having(c.id.count().gt(1))
+        .annotate(total)
+        .order_by(total.desc())
+        .page(number)
+        .await
+}
+
 async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(String, i64)>> {
     source
         .filter_with(|c| c.units.gt(0))
@@ -146,6 +162,9 @@ async fn report(view: ListView<Item>) -> Result<Response> {
             .items,
         [("B".into(), (2, Some(11)))]
     );
+    let totals = assert_queries(1, highest_categories(view.objects(), page)).await?;
+    assert_eq!(totals.items, [("A".into(), Some(5))]);
+    assert!(!totals.has_next);
     let rows = items.page(page).await?;
     let id = rows.items[0]["id"].as_str().unwrap().parse()?;
     let batch = items.get_many(&[id, id]).await?;
@@ -214,7 +233,24 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
             .await?,
         totals()
     );
-    tx.commit().await
+    tx.commit().await?;
+    // Reuse the same annotated selection for all groups and a bounded
+    // page. The unlisted ten-unit item must not affect the result.
+    let total = c.units.sum();
+    let groups = query
+        .group_by(c.category)
+        .annotate((c.id.count(), total))
+        .having(total.gt(4))
+        .order_by(total.desc());
+    let all = assert_queries(1, app.scope(groups.all())).await?;
+    assert_eq!(
+        all,
+        [("B".into(), (2, Some(11))), ("A".into(), (2, Some(5)))]
+    );
+    let first = assert_queries(1, app.scope(groups.page(1, 1))).await?;
+    assert_eq!(first.items, all[..1]);
+    assert!(first.has_next);
+    Ok(())
 }
 
 pub(crate) async fn exercise(app: &Application) -> Result<()> {
@@ -235,6 +271,49 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     let (groups, stats) = measure_queries(totals_for(STOCK.read(&mut tx)?)).await;
     assert_eq!(groups?, totals());
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    let first = assert_queries(1, highest_categories(STOCK.read(&mut tx)?, 1)).await?;
+    assert_eq!(first.items, [("B".into(), Some(11))]);
+    assert!(first.has_next);
+    let top = STOCK
+        .read(&mut tx)?
+        .stocked()
+        .group_by((c.category, c.units))
+        .annotate(c.id.count())
+        .order_by(c.units.sum().desc())
+        .top_per(c.category, 1);
+    let best = assert_queries(1, top.all()).await?;
+    assert_eq!(best, [(("A".into(), 3), 1), (("B".into(), 7), 1)]);
+
+    // A private value can change membership or position even if it is
+    // never selected. All branches and conditional metrics are checked.
+    let forbidden = STOCK
+        .read(&mut tx)?
+        .group_by(c.category)
+        .annotate(c.id.count())
+        .having(c.units.sum().gte(0).or(c.price.sum().gt(100)));
+    assert!(matches!(
+        assert_queries(0, forbidden.all()).await,
+        Err(Error::Forbidden)
+    ));
+    let denied = STOCK
+        .read(&mut tx)?
+        .group_by(c.category)
+        .order_by(c.id.count().filter(c.note.eq("public".into())).desc())
+        .annotate(c.units.sum());
+    assert!(matches!(
+        assert_queries(0, denied.page(1)).await,
+        Err(Error::Forbidden)
+    ));
+    let labels = tx
+        .resource::<Item>("stock.labels")?
+        .group_by(c.category)
+        .annotate(c.id.count())
+        .having(c.units.sum().is_not_null());
+    assert!(matches!(
+        assert_queries(0, labels.all()).await,
+        Err(Error::Forbidden)
+    ));
+
     // The caller's descending order is primary. The helper's ID order
     // can break ties but must not replace it.
     assert_eq!(

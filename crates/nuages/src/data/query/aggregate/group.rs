@@ -40,14 +40,14 @@ impl<M> std::ops::Not for Having<M> {
     }
 }
 impl<M: Model> Having<M> {
-    fn columns(&self, columns: &mut BTreeSet<&'static str>) -> Result<()> {
+    fn visit_terms(&self, visit: &mut impl FnMut(&Term<M>) -> Result<()>) -> Result<()> {
         match &self.0 {
-            Condition::Test(term, ..) | Condition::Null(term, ..) => term.columns(columns),
+            Condition::Test(term, ..) | Condition::Null(term, ..) => visit(term),
             Condition::And(left, right) | Condition::Or(left, right) => {
-                left.columns(columns)?;
-                right.columns(columns)
+                left.visit_terms(visit)?;
+                right.visit_terms(visit)
             }
-            Condition::Not(inner) => inner.columns(columns),
+            Condition::Not(inner) => inner.visit_terms(visit),
         }
     }
 
@@ -160,11 +160,18 @@ impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, Option<T>, I>
     }
 }
 
-/// Grouped rows can be ordered by measures or selected group keys, with
-/// NULL last by default. Remaining group keys break ties in selection order.
-pub struct Grouped<'a, M, K> {
-    query: &'a Query<M>,
-    keys: K,
+/// A grouped storage query with the measures still to be chosen.
+/// Existing explicit transactions can pass it to [Transaction::grouped].
+pub type Grouped<'a, M, K> = Groups<M, K, &'a Query<M>>;
+
+/// Grouping over a query or a mounted resource. Choose the output measures
+/// with [Self::annotate] and then read all groups or one page. Remaining
+/// group keys break ties in selection order. NULLs sort last by default.
+#[must_use]
+pub struct Groups<M, K, Q, A = ()> {
+    query: Q,
+    pub(crate) measures: A,
+    pub(crate) keys: K,
     having: Vec<Having<M>>,
     order: Vec<MeasureOrder<M>>,
     limit: Option<u32>,
@@ -174,8 +181,15 @@ pub struct Grouped<'a, M, K> {
 impl<M: Model> Query<M> {
     /// A column, model-local expression or tuple at the desired result grain.
     pub fn group_by<K: Projected<M>>(&self, keys: K) -> Grouped<'_, M, K> {
-        Grouped {
-            query: self,
+        Groups::new(self, keys)
+    }
+}
+
+impl<M: Model, K: Projected<M>, Q> Groups<M, K, Q> {
+    pub(crate) fn new(query: Q, keys: K) -> Self {
+        Self {
+            query,
+            measures: (),
             keys,
             having: vec![],
             order: vec![],
@@ -183,9 +197,40 @@ impl<M: Model> Query<M> {
             partition: None,
         }
     }
+
+    /// Select a measure or tuple of measures without executing the query.
+    /// Conditions and sort expressions can be added on either side.
+    pub fn annotate<A: Measures<M>>(self, measures: A) -> Groups<M, K, Q, A> {
+        Groups {
+            query: self.query,
+            keys: self.keys,
+            measures,
+            having: self.having,
+            order: self.order,
+            limit: self.limit,
+            partition: self.partition,
+        }
+    }
 }
 
-impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
+impl<M: Model, K: Projected<M>, Q, A> Groups<M, K, Q, A> {
+    // A resource executes on its own connection. Only the remaining group
+    // expressions can be passed to the already authorized selection.
+    pub(crate) fn split(self) -> (Q, Groups<M, K, (), A>) {
+        (
+            self.query,
+            Groups {
+                query: (),
+                keys: self.keys,
+                measures: self.measures,
+                having: self.having,
+                order: self.order,
+                limit: self.limit,
+                partition: self.partition,
+            },
+        )
+    }
+
     /// Repeated HAVING clauses are ANDed. Use .or() within a clause.
     pub fn having(mut self, condition: Having<M>) -> Self {
         self.having.push(condition);
@@ -261,11 +306,32 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         Ok(outer)
     }
 
-    fn compile<A: Measures<M>>(
+    // The same traversal covers output-independent dependencies for
+    // computed group keys and for resource visibility checks.
+    fn visit_modifiers(&self, mut visit: impl FnMut(&Term<M>) -> Result<()>) -> Result<()> {
+        for condition in &self.having {
+            condition.visit_terms(&mut visit)?;
+        }
+        for MeasureOrder(order) in &self.order {
+            if let Sort::Metric(term, _) = order {
+                visit(term)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_modifiers(
+        &self,
+        mut check: impl FnMut(&'static crate::data::Field) -> Result<()>,
+    ) -> Result<()> {
+        self.visit_modifiers(|term| term.visit_local(&mut check))
+    }
+
+    fn compile<B: Measures<M>>(
         &self,
         query: &Query<M>,
         dialect: Dialect,
-        bound: &BoundMeasures<'_, M, A>,
+        bound: &BoundMeasures<'_, M, B>,
         window: Option<(i64, i64)>,
     ) -> Result<GroupQuery> {
         let (keys, input) = relations::group_keys::<M, K>(&self.keys, dialect)?;
@@ -289,14 +355,7 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
             for term in &bound.terms {
                 term.columns(&mut columns)?;
             }
-            for condition in &self.having {
-                condition.columns(&mut columns)?;
-            }
-            for MeasureOrder(order) in &self.order {
-                if let Sort::Metric(term, _) = order {
-                    term.columns(&mut columns)?;
-                }
-            }
+            self.visit_modifiers(|term| term.columns(&mut columns))?;
             for column in columns {
                 sql.push(", q0.").push(ident(column));
             }
@@ -466,7 +525,9 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         let plan = self.compile(self.query, dialect, bound, None)?;
         relations::batch_width(dialect, plan.sql.bind_count())
     }
+}
 
+impl<M: Model, K: Projected<M>, Q, Output> Groups<M, K, Q, Output> {
     pub(crate) async fn read_on<A: Measures<M>>(
         &self,
         query: &Query<M>,
@@ -478,17 +539,14 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
             key_names,
             names,
         } = self.compile(query, conn.dialect(), bound, None)?;
-        sql.fetch_all(conn)
-            .await?
-            .into_iter()
-            .map(|row| {
-                let row = Row(row);
-                Ok((
-                    K::decode(&row, &mut key_names.iter())?,
-                    bound.measures.decode(&row, &mut names.iter())?,
-                ))
-            })
-            .collect()
+        sql.collect_rows(conn, |row| {
+            let row = Row(row);
+            Ok((
+                K::decode(&row, &mut key_names.iter())?,
+                bound.measures.decode(&row, &mut names.iter())?,
+            ))
+        })
+        .await
     }
 
     pub(crate) async fn page_on<A: Measures<M>>(
@@ -511,5 +569,37 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
                 bound.measures.decode(row, &mut names.iter())?,
             ))
         })
+    }
+}
+
+impl<M: Model, K: Projected<M>, A: Measures<M>> Groups<M, K, &Query<M>, A> {
+    /// Reduce the complete selection on the active app or transaction.
+    pub async fn all(&self) -> Result<Vec<(K::Output, A::Output)>> {
+        crate::data::current::access(crate::db::TxMode::Snapshot, async |tx| {
+            let query = tx.prepare(self.query)?;
+            self.read_on(
+                &query,
+                tx.connection_mut(),
+                &BoundMeasures::new(&self.measures),
+            )
+            .await
+        })
+        .await
+    }
+
+    /// Read a page of groups after HAVING, ranking and the overall cap.
+    pub async fn page(&self, number: u32, size: u32) -> Result<Page<(K::Output, A::Output)>> {
+        crate::data::current::access(crate::db::TxMode::Snapshot, async |tx| {
+            let query = tx.prepare(self.query)?;
+            self.page_on(
+                &query,
+                tx.connection_mut(),
+                BoundMeasures::new(&self.measures),
+                number,
+                size,
+            )
+            .await
+        })
+        .await
     }
 }

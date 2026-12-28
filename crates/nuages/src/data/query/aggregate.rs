@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, marker::PhantomData, slice::Iter};
 mod average;
 mod group;
 pub use average::Average;
-pub use group::{Grouped, Having, MeasureOrder};
+pub use group::{Grouped, Groups, Having, MeasureOrder};
 
 mod sealed {
     pub trait Measures {}

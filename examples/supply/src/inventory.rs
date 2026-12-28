@@ -233,12 +233,13 @@ pub(super) fn stock() -> Resource<Product> {
             )
         })
         .admin_page("thresholds", "발주 기준별 재고 집계", |view| async move {
+            let p = Product::cols();
             let groups = view
                 .objects()
                 .low_inventory()
-                .grouped_page_with(view.page()?, |p| {
-                    (p.reorder_at, (p.id.count(), p.on_hand.sum()))
-                })
+                .group_by(p.reorder_at)
+                .annotate((p.id.count(), p.on_hand.sum()))
+                .page(view.page()?)
                 .await?;
             let totals = groups.map(|(threshold, (items, units))| {
                 serde_json::json!({
