@@ -1,6 +1,43 @@
 # Nuages 설계 근거와 확인 범위
 
-[현재 제품 범위](ROADMAP.md)와 실험을 구분한다. [P30 재검토](#p30-이후-django와-공개-api-재검토)와 [P18 비교](#p18-소비-앱과-django-비교)는 각 시점의 앱 개발 과정을 다룬다. P5와 [P14 소비 앱 검토](#p14-소비-앱으로-확인한-조합-문제)는 각 시점의 비교다. [P15 결과](RELEASE.md#p15-소비-앱과-공개-api)는 수정한 소비 경로를 다룬다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
+[현재 제품 범위](ROADMAP.md#지금) · [리팩토링 결정](DECISIONS.md#전면-리팩토링의-제품-결정) · [비밀번호 방식 비교](#비밀번호-저장-방식을-고른-근거) · [P66 이전의 비교](#p58-이후-조회와-변경을-직접-비교한-결과)
+
+단계별 비교는 해당 소스와 실험 조건에서 확인한 기록이다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
+
+## P66 소비 앱에서 남은 반복
+
+2026-12-28에 [P66 최종 소스](https://github.com/progresshans/nuages/tree/fb9386c329134f5552d056664216dbf681c9c240)와 Django 6.1.4를 비교했다. 기본 CRUD는 모델에서 바로 시작할 수 있다. 이제 개발 비용이 커지는 곳은 **같은 데이터를 다른 권한·반환 타입으로 읽거나 여러 업무를 한 화면에 조합하는 시점**이다. [변경할 호출](API.md#전면-리팩토링에서-검토할-호출)과 [검증할 앱](ROADMAP.md#구현과-소비-앱-전환)을 연결한다.
+
+| 업무 | 확인한 차이 | 리팩토링에서 비교할 동작 |
+| --- | --- | --- |
+| 재고표와 내보내기 | [Supply 화면](../examples/supply/src/restock.rs)은 JSON의 ID를 꺼내고 [부족 수량 계산](../examples/supply/src/inventory.rs)은 문자열을 정수로 다시 읽는다. 같은 앱의 CSV는 `StockLine`을 쓴다. | 고정 열은 계산이 끝날 때까지 타입을 보존한다. 권한에 따라 열이 사라지는 결과는 별도 표현을 유지한다. |
+| 조건을 이어 붙인 뒤 결과 선택 | [QuerySet](../crates/nuages/src/data/scope.rs)은 `Query`와 같은 계획이고 `QueryScope`에서 조건과 정렬을 공유한다. [Selected](../crates/nuages/src/data/execute.rs)는 단건과 페이지를, [ReadScope](../crates/nuages/src/resource/scope.rs)는 권한이 있는 고정 열의 `page_as` 등을 제공한다. | [Django의 집계 이후 조건 조합](https://docs.djangoproject.com/en/6.1/topics/db/aggregation/)처럼 선택 후에도 동일한 조건과 정렬을 쓴다. Nuages의 `all().await`는 실제로 읽는다. 암묵적인 결과 캐시는 추가하지 않는다. |
+| 관리자 추가와 읽기 | [등록 규칙](../crates/nuages/src/app/access.rs)상 리소스·필수 감사로 직접 접근이 달라진다. [Orchard 비용표](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)는 권한을 확인한 스냅샷을 직접 종료한다. | 기존 앱에 영향을 줄 때 다른 진입점을 안내한다. 단순 조회는 자동 종료하고 같은 시점의 재고·집계처럼 묶어야 하는 읽기는 보존한다. |
+| 다단계 관계 | [Django](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#select-related)는 여러 단계의 경로를 연결한다. [Shop 태그](../examples/shop/src/catalog.rs)는 중간 열과 양쪽 조회를 넘긴다. [이름 있는 결과](MODELS.md#이름-있는-조회-결과와-관계)의 관계는 한 단계다. | 반복적인 관계 지정은 줄이되 추가 속성·삭제 규칙과 요청별 대상 조건은 앱이 지정한다. 쿼리 수와 부모별 결과를 함께 확인한다. |
+| 주문·문의 입력 | [Shop의 폼](../examples/shop/src/routes/checkout.rs), [주문 DTO와 명령](../examples/shop/src/orders.rs)에서 양수 수량을 세 곳에서 표현한다. [Agenda](../examples/agenda/src/inquiries.rs)는 모델 열과 폼을 재사용하지만 값 추출에는 이름을 다시 쓴다. | 타입·제약·변환은 공유하고 직접 호출에서도 유효성을 검사한다. [ModelForm의 필드 선택](https://docs.djangoproject.com/en/6.1/topics/forms/modelforms/#selecting-the-fields-to-use)과 [DRF의 별도 직렬화](https://www.django-rest-framework.org/api-guide/serializers/#modelserializer)를 구별한다. |
+| 관리자와 API | [Django 관리자](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/)는 관계 선택·폼·목록을 따로 확장한다. [DRF 목록](https://www.django-rest-framework.org/api-guide/permissions/#limitations-of-object-level-permissions)은 각 객체의 권한을 자동 검사하지 않는다. | 기본 직원 CRUD·이력을 유지하고 행·필드 가림을 HTML·JSON·검색·집계에 동일하게 적용한다. [검색 실험](LOAD.md#검색과-커서)에서 SQL로 표현한 경우에만 수신 행이 4,573개에서 21개로 줄었다. |
+| 오래된 DB와 새 앱 | [Django의 앱별 이력과 압축](https://docs.djangoproject.com/en/6.1/topics/migrations/)에 비해 P66에서는 [앱별 이력 전환 후](DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기) 일부 기능의 조합이 제한된다. | Orchard는 프레임워크만 올렸을 때, 새 앱이 추가 변경을 기록했을 때, 별도 복원본에 쓸 때를 구별한다. 처음 사용하는 사람의 경험은 새 프로젝트로 따로 평가한다. |
+
+Board·Agenda·Books·Shop·Supply·Desk Kit과 `dev/orchard/v0.6/orchard`의 `src/**/*.rs`에서 `ctx.snapshot().await?`는 14개 파일에 24회, 단일 변수 뒤의 `.commit().await`는 23개 파일에 44회 나타났다. 정적 문자열 집계에는 쓰기와 의도적으로 분리한 읽기도 포함된다. 이 숫자를 삭제 목표로 삼지 않는다.
+
+비동기 `atomic`과 세이브포인트, DB 작업 큐와 워커, HTML·API·관리자의 권한 공유는 유지한다. [Django의 비동기 트랜잭션 제약](https://docs.djangoproject.com/en/6.1/topics/async/)과 [Tasks 실행기의 범위](https://docs.djangoproject.com/en/6.1/topics/tasks/)도 비교에 포함했다. [테스트 DB](https://docs.djangoproject.com/en/6.1/topics/testing/overview/), 장기 호환과 사용자 문서, 실제 외부 연동과 장애 경험은 독립 앱 한 번의 성공으로 판단하기 어렵다.
+
+## 비밀번호 저장 방식을 고른 근거
+
+**비교 기준은 신규 계정 저장, 기존 계정 검증, 설치 조건, 서버 자원이다.** 2026-12-28 기준으로 프레임워크 기본값, 선택형 모듈과 공식 예제를 구분했다. 아래 사례를 시장 점유율로 해석하지 않는다.
+
+| 생태계와 근거 | 확인한 선택과 적용할 점 |
+| --- | --- |
+| [Django 6.1](https://docs.djangoproject.com/en/6.1/topics/auth/passwords/) · [ASP.NET Core Identity V3](https://github.com/dotnet/aspnetcore/blob/v11.0.0/src/Identity/Extensions.Core/src/PasswordHasher.cs) | 각각 PBKDF2-SHA256과 SHA512 기반이다. Django는 Argon2에 외부 패키지가 필요하다. 기존 저장 형식에 따라 검증기를 선택하고 갱신하는 방식을 참고한다. |
+| [Laravel](https://laravel.com/docs/13.x/hashing) · [Rails 인증 생성기](https://guides.rubyonrails.org/security.html) · [Spring Security](https://docs.spring.io/spring-security/reference/features/authentication/password-storage.html) | 신규 저장에 bcrypt를 쓴다. Laravel의 드라이버 선택과 Spring의 신규 저장·기존 검증 분리를 참고한다. bcrypt의 일반적인 72바이트 입력 제약은 긴 다국어 비밀번호에 영향을 준다. |
+| [Goravel 1.19 설정](https://github.com/goravel/goravel/blob/v1.19.x/config/hashing.go) · [스타터 키트 안내](https://www.goravel.dev/security/hashing.html) | 확인한 설정 파일은 bcrypt를 지정하고 스타터 키트 문서는 Argon2id를 안내한다. Nuages도 기본 계정 설정과 CLI가 생성한 프로젝트를 각각 실행해 결과를 대조한다. |
+| [AdonisJS](https://docs.adonisjs.com/guides/security/hashing) · [Better Auth](https://better-auth.com/docs/authentication/email-password) · [Werkzeug](https://github.com/pallets/werkzeug/blob/3.1.3/src/werkzeug/security.py) | scrypt를 기본 제공한다. Node.js 내장 지원 등 설치 비용이 선택에 영향을 준다. scrypt도 메모리 비용을 사용하므로 저메모리 목적만으로 추가하지 않는다. |
+| [Loco](https://github.com/loco-rs/loco/blob/master/src/hash.rs) · [Cot](https://github.com/cot-rs/cot/blob/master/cot/src/auth.rs) · [Reinhardt Auth](https://docs.rs/crate/reinhardt-auth/0.3.25) · [FastAPI 안내](https://fastapi.tiangolo.com/tutorial/security/oauth2-jwt/) | Rust의 세 사례는 Argon2id를 쓴다. FastAPI의 선택은 공식 튜토리얼의 예다. [RustCrypto password-auth](https://docs.rs/password-auth/latest/password_auth/)처럼 여러 저장 형식을 읽을 수 있어도 앱의 신규 저장 선택, 계산 예산과 계정 전환은 별도 문제다. |
+| [Keycloak 운영 정책](https://www.keycloak.org/docs/latest/server_admin/index.html) · [기본 파라미터](https://www.keycloak.org/server/all-provider-config#_password_hashing) | 일반 배포에서 Argon2id 7 MiB·5회·병렬도 1, FIPS 환경에서 PBKDF2-SHA512를 기본으로 쓴다. 실행 병렬도는 별도로 관리한다. [업그레이드 기록](https://www.keycloak.org/docs/latest/upgrading/index.html)은 CPU와 메모리, 전환 중 추가 DB 작업을 함께 다룬다. |
+
+먼저 Python Cryptography와 OpenSSL의 단건 연산에서 CPU 시간과 메모리의 차이를 확인했다. 최종 판단에는 [Nuages의 실제 Rust HTTP 비교](LOAD.md#로그인-해시-선택-실험)를 사용했다. [OWASP가 제시한 구성](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id) 중 7 MiB·5회는 기존 19 MiB·2회보다 시험 서버의 총 CPU 시간과 최대 메모리를 줄였다. PBKDF2는 상주 메모리가 가장 작아 선택 방식으로 남긴다. [확정한 정책과 미결 사항](SECURITY.md#비밀번호-저장-정책-전환)
+
+P66의 비밀번호 설정에서 `attempt_limit`을 0으로 만들면 설정 검사가 실패한다. [시도 기록](../crates/nuages/src/auth/mod.rs)을 공유하는 호출 지점 12곳은 로그인 외에 복구, 이메일, MFA 설정과 소셜 계정 처리에도 쓰인다. 작업별 카운터는 구분되지만 한도 설정은 공통이다. 로그인 실패 정책을 분리할 때 다른 인증 절차의 보호는 보존한다. [Django의 기본 인증 백엔드](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/)와 [새 프로젝트 검증기 설정](https://docs.djangoproject.com/en/6.1/topics/auth/passwords/#password-validation)에서 기본 제공과 앱 선택을 구분하는 방식을 참고했다.
 
 ## P66에서 다시 본 프레임워크 선택 기준
 
