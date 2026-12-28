@@ -9,8 +9,8 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, Field, Filter, Measures, Model, ObjectId, Page, Query, ReadColumns, RecordKey,
-        Relation, SelectedRow, Selection as Columns, Store,
+        Column, CursorKey, CursorPage, Field, Filter, Measures, Model, ObjectId, Page, Query,
+        ReadColumns, RecordKey, Relation, SelectedRow, Selection as Columns, Store,
     },
     web::Context,
 };
@@ -618,6 +618,18 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
 
     pub async fn page(&self, page: u32) -> Result<Page<Value>> {
         self.read(async |selected, db| selected.page(db, page).await)
+            .await
+    }
+
+    /// Read a forward page with the same scope and projection as [Self::page].
+    /// Sort values and the tie-breaking key are visible in the signed token.
+    /// See [crate::ResourceQuery::cursor_page].
+    pub async fn cursor_page(
+        &self,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> Result<CursorPage<Value>> {
+        self.read(async |selected, db| selected.cursor_page(db, key, after).await)
             .await
     }
 

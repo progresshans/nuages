@@ -256,6 +256,16 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     assert_eq!(n, 4);
     assert_eq!(values, [2, 3, 7, 4]);
 
+    // Carry the visible tie-breaker through a narrowed SQL projection.
+    // The first two values of the primary sort column are identical.
+    let key = CursorKey::generate()?;
+    let mut sorted = items.refine(Filter::all()).order_by(c.category.asc());
+    let first = ReadScope::cursor_page(&mut sorted, &key, None).await?;
+    assert_eq!(first.items[0]["id"], ids[0].to_string());
+    assert!(first.items[0].get("price").is_none());
+    let next = sorted.cursor_page(&key, first.next.as_deref()).await?;
+    assert_eq!(next.items[0]["id"], ids[1].to_string());
+
     // The mount's page size is one. Four independent IDs still use one
     // statement, and duplicates do not inflate reads or lose their slots.
     let (empty, stats) = measure_queries(items.get_many(&[])).await;

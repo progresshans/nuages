@@ -794,6 +794,22 @@ view.template("recent.html", serde_json::json!({
 
 `page_links`는 유지할 경로 인자와 검색 조건만 받는다. 원하는 페이지 하나는 `page_url(n, name, path, query)`으로 만든다. 페이지 번호는 한 곳에서 넣으므로 조회 인자에 `page`를 중복해서 전달하지 않는다. [재고 목록과 내려받기](../examples/supply/src/restock.rs) · [권한과 페이지 검증](../crates/nuages/tests/storage/resource_reads.rs)
 
+### 권한이 적용된 목록을 커서로 이어 읽기
+
+[Board 댓글 피드](../examples/board/examples/discussion/comments.rs)는 `Route::cursor_list`로 경로를 선언한다. 선택 인자 `after`와 응답의 `items`, `next`를 OpenAPI와 런타임 검증에 함께 등록한다. 기존 번호 기반 화면은 별도의 `Route::list`로 유지한다.
+
+```rust
+let replies = view.objects()
+    .for_parent(Comment::POST, view.path_key::<Article>("id")?)?;
+let page = replies.cursor_page(&key, view.query("after")?).await?;
+view.json(page)
+```
+
+- 첫 요청에는 `after`를 생략한다. 다음 요청에는 직전 응답의 `next`를 그대로 전달한다. `next: null`이면 마지막 페이지다. `Objects`, `ResourceQuery`, `impl ReadScope<M>` 모두 같은 `cursor_page(&key, after)`와 리소스의 `page_size`를 쓴다.
+- [커서 키 관리](MODELS.md#커서로-다음-페이지-읽기)는 저장소 직접 조회와 같다. 리소스는 등록 이름과 조회 주체도 서명에 포함한다. 조건·정렬·조직·부모·주체가 바뀌면 첫 화면부터 다시 읽는다. 다음 페이지에서도 현재 접근 범위와 출력 규칙을 적용한다.
+- 토큰을 받은 사람은 정렬값을 볼 수 있다. 자동으로 붙는 기본 키까지 모두 공개된 로컬 스칼라 열이어야 한다. 정렬 열의 행별 가림과 임의의 `ROW_ACCESS`는 거절한다. `ROW_ACCESS`는 기본 키까지 숨길 수 있어 모든 행에서 공개되는 정렬값을 보장할 수 없다. 해당 목록에는 번호 페이지를 사용하거나 가림 대상을 `FIELD_MASKS`로 좁힌다.
+- 그 밖의 열에 가림 콜백이 있으면 필요한 만큼 다음 후보 묶음을 읽는다. 실제로 보이는 다음 행을 확인한 경우에만 마지막 표시 행의 위치를 돌려준다. [커서와 번호 페이지의 200번째 결과 비교](../crates/nuages/tests/storage/listing/cursor.rs)는 앞선 199개 커서를 순서대로 따라간 후 200번째 조회만 따로 측정한다.
+
 ### 등록된 모델로 공개 안내 만들기
 
 [Agenda 앱](../examples/agenda/src/lib.rs)은 `Resource::view`로 `Route::list`와 `Route::list_page`를 등록한다. 두 핸들러 모두 `ListView<Event>`를 받는다. `ctx.param("slug")?`와 `ctx.query::<&str>("q")?`를 읽어 `ctx.objects()`에 조건을 추가한다. [공개 경로 선언](WEB.md#p6-공개-경로와-입력-선언)은 로그인 필요 여부만 바꾸며 행·필드 조건을 제거하지 않는다.
