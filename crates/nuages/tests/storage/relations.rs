@@ -118,17 +118,24 @@ fn appearance(
     ]
 }
 
-pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
-    let shows = Query::new(Show::OPEN.eq(true)).order_by(Show::PRIORITY.asc());
-    let speakers = Query::new(Speaker::LISTED.eq(true)).order_by(Speaker::NAME.asc());
-    let lineup = Query::new(Appearance::ACTIVE.eq(true));
-    let tickets = Query::new(Ticket::VALID.eq(true)).order_by(Ticket::SEAT.desc());
+struct Schedule {
+    team: UuidKey<Team>,
+    other_team: UuidKey<Team>,
+    host: UuidKey<Speaker>,
+    hidden: UuidKey<Speaker>,
+    ids: [Key<Show>; 4],
+}
+
+async fn seed_schedule(
+    tx: &mut Transaction,
+    shows: &Query<Show>,
+    speakers: &Query<Speaker>,
+) -> Result<Schedule> {
     let projected = shows.project((Show::ID, Show::NAME));
     let names = speakers.project(Speaker::NAME);
-    let mut tx = app.transaction().await?;
     let a = tx.insert(vec![Team::NAME.set("A".into())]).await?.id;
     let b = tx.insert(vec![Team::NAME.set("B".into())]).await?.id;
-    named::without_scope(&mut tx, &shows).await?;
+    named::without_scope(tx, shows).await?;
     assert!(matches!(
         tx.join_page(projected, Show::LEAD, names, 1, 3).await,
         Err(Error::Forbidden)
@@ -176,18 +183,27 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     ])
     .await?;
 
-    eager::staff(&mut tx).await?;
-    named::program(&mut tx, &shows, [first, second, third, last]).await?;
-    eager::program(
-        &mut tx,
-        &shows,
-        &speakers,
-        &lineup,
-        &tickets,
-        [first, second, third, last],
-    )
-    .await?;
+    Ok(Schedule {
+        team: a,
+        other_team: b,
+        host,
+        hidden,
+        ids: [first, second, third, last],
+    })
+}
 
+async fn explicit_reads(
+    tx: &mut Transaction,
+    schedule: &Schedule,
+    shows: &Query<Show>,
+    speakers: &Query<Speaker>,
+    lineup: &Query<Appearance>,
+    tickets: &Query<Ticket>,
+) -> Result<()> {
+    let [first, second, third, last] = schedule.ids;
+    let (host, hidden) = (schedule.host, schedule.hidden);
+    let projected = shows.project((Show::ID, Show::NAME));
+    let names = speakers.project(Speaker::NAME);
     let page = tx.join_page(projected, Show::LEAD, names, 1, 3).await?;
     assert!(page.has_next);
     assert_eq!(
@@ -202,27 +218,24 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     assert!(!end.has_next);
     assert_eq!(end.items, [((last, "Closing".to_owned()), Some(None))]);
     let ids: Vec<_> = page.items.iter().map(|((id, _), _)| *id).collect();
-    assert_eq!(
-        shows.project(Show::ID).page(&mut tx, 1, 3).await?.items,
-        ids
-    );
-    let references = shows.project(Show::LEAD).page(&mut tx, 1, 3).await?;
+    assert_eq!(shows.project(Show::ID).page(tx, 1, 3).await?.items, ids);
+    let references = shows.project(Show::LEAD).page(tx, 1, 3).await?;
     assert_eq!(
         references.items,
         [Some(UuidRef::new(host)), Some(UuidRef::new(hidden)), None]
     );
 
     let seats = tx
-        .prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT))
+        .prefetch(shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT))
         .await?;
     assert_eq!(seats[&first], [3, 1]);
     assert_eq!(seats[&second], [4]);
     assert_eq!(seats.len(), 2);
     let acts = tx
         .prefetch_through(
-            &shows,
+            shows,
             &ids,
-            &lineup,
+            lineup,
             Appearance::SHOW,
             Appearance::SPEAKER,
             names,
@@ -233,7 +246,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     let by_slot = lineup.clone().order_by(Appearance::SLOT.asc());
     let ordered = tx
         .prefetch_through(
-            &shows,
+            shows,
             &ids,
             &by_slot,
             Appearance::SHOW,
@@ -242,7 +255,7 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
         )
         .await?;
     assert_eq!(ordered[&first], [None, Some("Kim".to_owned())]);
-    assert_eq!(tx.count(&shows).await?, 4);
+    assert_eq!(tx.count(shows).await?, 4);
 
     // Reverse direction uses a UUID parent and an integer through model.
     // Only shows that still have an admitted ticket qualify.
@@ -251,9 +264,9 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
         .filter(Filter::related(Ticket::SHOW, Ticket::VALID.eq(true)));
     let by_speaker = tx
         .prefetch_through(
-            &speakers,
+            speakers,
             &[host, hidden, host],
-            &lineup,
+            lineup,
             Appearance::SPEAKER,
             Appearance::SHOW,
             reserved.project(Show::ID),
@@ -263,10 +276,10 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     assert_eq!(by_speaker[&host], [first, last]);
 
     // A list of previously visible IDs is not authority to read the related rows.
-    tx.update(&shows, first, None, vec![Show::OPEN.set(false)])
+    tx.update(shows, first, None, vec![Show::OPEN.set(false)])
         .await?;
     let remaining = tx
-        .prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT))
+        .prefetch(shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT))
         .await?;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[&second], [4]);
@@ -292,18 +305,18 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 
     // A protected model cannot be used as a target or an indirect probe.
     assert!(matches!(
-        speakers.project(Speaker::NOTES).page(&mut tx, 1, 2).await,
+        speakers.project(Speaker::NOTES).page(tx, 1, 2).await,
         Err(Error::Forbidden)
     ));
     let forged = Column::<Speaker, bool>::__new(Speaker::NAME.field());
     assert!(matches!(
-        speakers.project(forged).page(&mut tx, 1, 2).await,
+        speakers.project(forged).page(tx, 1, 2).await,
         Err(Error::Invalid(_))
     ));
     let reviews = Query::<Review>::new(Filter::all());
     assert!(matches!(
         tx.prefetch(
-            &speakers,
+            speakers,
             &[host],
             Review::SPEAKER,
             reviews.project(Review::ID)
@@ -322,14 +335,14 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
         .project(Appearance::SLOT)
         .select_related(Appearance::SPEAKER, probe.project(Speaker::ID))?;
     assert!(matches!(
-        nuages::data::assert_queries(0, tx.prefetch(&shows, &[], Appearance::SHOW, indirect)).await,
+        nuages::data::assert_queries(0, tx.prefetch(shows, &[], Appearance::SHOW, indirect)).await,
         Err(Error::Forbidden)
     ));
     assert!(matches!(
         tx.prefetch_through(
             &probe,
             &[],
-            &lineup,
+            lineup,
             Appearance::SPEAKER,
             Appearance::SHOW,
             projected
@@ -337,10 +350,28 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
         .await,
         Err(Error::Forbidden)
     ));
+    Ok(())
+}
+
+pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
+    let shows = Query::new(Show::OPEN.eq(true)).order_by(Show::PRIORITY.asc());
+    let speakers = Query::new(Speaker::LISTED.eq(true)).order_by(Speaker::NAME.asc());
+    let lineup = Query::new(Appearance::ACTIVE.eq(true));
+    let tickets = Query::new(Ticket::VALID.eq(true)).order_by(Ticket::SEAT.desc());
+    let projected = shows.project((Show::ID, Show::NAME));
+    let names = speakers.project(Speaker::NAME);
+    let mut tx = app.transaction().await?;
+    let schedule = seed_schedule(&mut tx, &shows, &speakers).await?;
+    let [first, second, ..] = schedule.ids;
+    eager::staff(&mut tx).await?;
+    named::program(&mut tx, &shows, schedule.ids).await?;
+    eager::program(&mut tx, &shows, &speakers, &lineup, &tickets, schedule.ids).await?;
+
+    explicit_reads(&mut tx, &schedule, &shows, &speakers, &lineup, &tickets).await?;
     tx.commit().await?;
 
     let mut tx = app.transaction().await?;
-    tx.scope(b)?;
+    tx.scope(schedule.other_team)?;
     let local = tx.insert(show("Team B", None, None)).await?.id;
     tx.insert(ticket(Some(local), 7, true)).await?;
     let child = tx
@@ -362,8 +393,8 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     tx.commit().await?;
 
     let mut tx = app.transaction().await?;
-    tx.scope(a)?;
-    check_batches(&mut tx, host).await?;
+    tx.scope(schedule.team)?;
+    check_batches(&mut tx, schedule.host).await?;
     // The revocation case closed the first show. Reopen it so this
     // separate cardinality check really sees two in-scope matches.
     tx.update(&Show::query(), first, None, vec![Show::OPEN.set(true)])

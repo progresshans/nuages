@@ -198,18 +198,32 @@ impl Context {
 impl Command {
     /// Use this already authenticated command, preserving actor, selected
     /// membership and read-only mode. Commit on success, roll back on error.
-    pub async fn run<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        independent()?;
-        run(Box::new(Unit::Service(self)), work).await
+    pub fn run<T>(self, work: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+        run_explicit(Unit::Service(self), work)
     }
 }
 
 impl Transaction {
     /// Use this transaction for model operations, with its existing scope
     /// and deadline. Commit on success, roll back on error.
-    pub async fn run<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
+    pub fn run<T>(self, work: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+        run_explicit(Unit::Storage(self), work)
+    }
+}
+
+// A caller may pass a whole workflow with several joined reads. Pin it
+// before building the outer future so run, lend and the task-local scope
+// transfer only its handle. As with Application::scope, admission remains
+// deferred until the future is polled.
+fn run_explicit<T>(
+    unit: Unit,
+    work: impl Future<Output = Result<T>>,
+) -> impl Future<Output = Result<T>> {
+    let unit = Box::new(unit);
+    let work = Box::pin(work);
+    async move {
         independent()?;
-        run(Box::new(Unit::Storage(self)), work).await
+        run(unit, work).await
     }
 }
 
