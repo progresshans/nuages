@@ -1,6 +1,6 @@
 //! App-wide admission and completion hooks. They cannot consume a body,
 //! bypass authentication, or turn a committed operation into a retry.
-use crate::{Error, Result};
+use crate::{Error, Result, app::Admitted};
 use axum::http::{HeaderName, HeaderValue, Method};
 use futures_util::FutureExt;
 use std::{
@@ -252,6 +252,9 @@ pub(super) async fn guarded<T>(operation: impl Future<Output = Result<T>>) -> Re
 
 pub(super) struct Chain<'a> {
     layers: &'a [Middleware],
+    // The outer chain owns admission until response or cancellation hooks
+    // finish. Transferring the resulting body does not hold this permit.
+    slot: Option<Admitted<'a>>,
     entered: usize,
     request: Option<RequestInfo>,
 }
@@ -265,6 +268,7 @@ impl<'a> Chain<'a> {
     ) -> Self {
         Self {
             layers,
+            slot: None,
             entered: 0,
             request: (!layers.is_empty()).then(|| RequestInfo {
                 method: method.clone(),
@@ -278,7 +282,12 @@ impl<'a> Chain<'a> {
         }
     }
 
-    pub async fn enter(&mut self, headers: &RequestHeaders) -> Result<()> {
+    pub fn admitted(&self) -> bool {
+        self.slot.is_some()
+    }
+
+    pub async fn enter(&mut self, slot: Admitted<'a>, headers: &RequestHeaders) -> Result<()> {
+        self.slot = Some(slot);
         if let Some(request) = &mut self.request {
             request.headers = headers.clone();
             for layer in self.layers {

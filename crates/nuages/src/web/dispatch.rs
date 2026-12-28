@@ -138,6 +138,24 @@ struct Outcome<'a> {
 }
 
 impl Outcome<'_> {
+    fn stopped(id: &str, safe: bool, admitted: bool) -> Self {
+        // Even a POST cannot have committed before its first application
+        // hook. Retain the conservative outcome once admission succeeded.
+        let error = if !admitted {
+            Error::Unavailable
+        } else if safe {
+            Error::Cancelled
+        } else {
+            Error::CommitUnknown
+        };
+        tracing::warn!(request_id = %id, code = error.code(), "request stopped during shutdown");
+        Self {
+            response: problem(&error, id, true, None),
+            language: "ko",
+            observation: None,
+        }
+    }
+
     fn complete(self, chain: Chain<'_>, id: &str, route: &str) -> HttpResponse {
         let mut response = finish(self.response, id, self.language);
         chain.finish(&mut response, self.language);
@@ -155,30 +173,21 @@ impl Outcome<'_> {
 // write may have committed even if we can still send a response.
 async fn during_shutdown<'a>(
     state: &Runtime,
-    id: &str,
-    safe: bool,
     work: std::pin::Pin<&mut impl Future<Output = Outcome<'a>>>,
-) -> Outcome<'a> {
+) -> Option<Outcome<'a>> {
+    if state.metrics.draining() {
+        return None;
+    }
     let work = state.admission.scope(work);
-    let error = if state.metrics.draining() {
-        Error::Unavailable
-    } else if let Some(abort) = &state.abort_http {
+    if let Some(abort) = &state.abort_http {
         let mut cancelled = abort.subscribe();
         tokio::select! {
             biased;
-            _ = cancelled.wait_for(|v| *v) => {
-                if safe { Error::Cancelled } else { Error::CommitUnknown }
-            }
-            response = work => return response,
+            _ = cancelled.wait_for(|v| *v) => None,
+            response = work => Some(response),
         }
     } else {
-        return work.await;
-    };
-    tracing::warn!(request_id = %id, code = error.code(), "request stopped during shutdown");
-    Outcome {
-        response: problem(&error, id, true, None),
-        language: "ko",
-        observation: None,
+        Some(work.await)
     }
 }
 
@@ -193,9 +202,11 @@ pub(super) async fn other(
     let mut chain = Chain::new(&state.middleware, req.method(), None, &id);
     let outcome = {
         let work = std::pin::pin!(other_active(&state, req, allow, options, &id, &mut chain));
-        during_shutdown(&state, &id, safe, work).await
+        during_shutdown(&state, work).await
     };
-    outcome.complete(chain, &id, "fallback")
+    outcome
+        .unwrap_or_else(|| Outcome::stopped(&id, safe, chain.admitted()))
+        .complete(chain, &id, "fallback")
 }
 
 async fn other_active<'a>(
@@ -204,20 +215,17 @@ async fn other_active<'a>(
     allow: Option<Arc<str>>,
     options: Option<Preflight>,
     id: &str,
-    chain: &mut Chain<'_>,
+    chain: &mut Chain<'a>,
 ) -> Outcome<'a> {
     let observation = state.metrics.start();
-    // Keep the permit through the handler. Dropping an in-flight future
-    // releases it even when the caller disconnects.
     let host = check_host(&req, state);
     let method = req.method().clone();
-    let mut _slot = None;
     let admitted = async {
         // The streaming body remains with the outer future. Only the
         // checked host result and HTTP method are needed across this wait.
         host?;
-        _slot = Some(state.admission.enter(&method, &state.metrics).await?);
-        chain.enter(&RequestHeaders::default()).await
+        let slot = state.admission.enter(&method, &state.metrics).await?;
+        chain.enter(slot, &RequestHeaders::default()).await
     }
     .await;
     let mut res = if let Err(e) = admitted {
@@ -272,9 +280,11 @@ pub(super) async fn handle(
     let mut chain = Chain::new(&state.middleware, req.method(), Some(&ep), &id);
     let outcome = {
         let work = std::pin::pin!(handle_active(&state, &ep, limiter, req, &id, &mut chain));
-        during_shutdown(&state, &id, safe, work).await
+        during_shutdown(&state, work).await
     };
-    outcome.complete(chain, &id, &ep.name)
+    outcome
+        .unwrap_or_else(|| Outcome::stopped(&id, safe, chain.admitted()))
+        .complete(chain, &id, &ep.name)
 }
 
 async fn handle_active<'a>(
@@ -283,7 +293,7 @@ async fn handle_active<'a>(
     limiter: Option<Arc<Limiter>>,
     req: Request,
     id: &str,
-    chain: &mut Chain<'_>,
+    chain: &mut Chain<'a>,
 ) -> Outcome<'a> {
     let observation = state.metrics.start();
     let mut language = "ko";
@@ -326,9 +336,6 @@ async fn handle_active<'a>(
         )
     };
     let mut grant = None;
-    // Keep the permit through the handler. Dropping an in-flight future
-    // releases it even when the caller disconnects.
-    let mut _slot = None;
     let prepared = async {
         check_host(&req, state)?;
         // Resolve a grant even for a guard error, but report origin errors
@@ -357,8 +364,8 @@ async fn handle_active<'a>(
             .filter(|c| c.conditional)
             .map(|_| super::conditional::Condition::capture(req.headers()));
         let headers = RequestHeaders::capture(ep, req.headers())?;
-        _slot = Some(state.admission.enter(&method, &state.metrics).await?);
-        chain.enter(&headers).await?;
+        let slot = state.admission.enter(&method, &state.metrics).await?;
+        chain.enter(slot, &headers).await?;
         let mut prepared = prepare(state, ep, req, id, &mut language, origin).await?;
         prepared.0.headers = headers;
         if let Some(limiter) = limiter {

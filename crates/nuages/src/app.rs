@@ -22,7 +22,9 @@ use std::collections::HashMap;
 mod access;
 mod admission;
 pub use admission::RequestSnapshot;
-pub(crate) use admission::{Admission, AdmissionSettings, RequestCounters, request_deadline};
+pub(crate) use admission::{
+    Admission, AdmissionSettings, Admitted, RequestCounters, request_deadline,
+};
 mod assembly;
 mod checks;
 mod grants;

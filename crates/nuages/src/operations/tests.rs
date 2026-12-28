@@ -224,6 +224,49 @@ async fn an_interrupted_external_attempt_requires_reconciliation_after_restart()
 }
 
 #[tokio::test]
+async fn forced_shutdown_distinguishes_a_queued_post_from_admitted_work() -> Result<()> {
+    // Trigger the same watch as the end of the shutdown grace period,
+    // only once one request has entered a hook and the next is waiting.
+    let app = App::new("Shutdown")
+        .accounts(crate::auth::Accounts::username())
+        .request_capacity(1, 1)
+        .shutdown_timeout(WATCHDOG)
+        .middleware(crate::Middleware::new(|_| std::future::pending()))
+        .test()
+        .await?;
+    let mut first = app.client();
+    let mut second = app.client();
+    let metrics = app.metrics();
+    let stop = async {
+        while metrics.request_snapshot().waiting != 1 {
+            tokio::task::yield_now().await;
+        }
+        app.state.abort_http.as_ref().unwrap().send_replace(true);
+    };
+    let (active, waiting, ()) = timeout(WATCHDOG, async {
+        tokio::join!(biased;
+            first.raw("POST", "/api/auth/login/", &[], &[]),
+            second.raw("POST", "/api/auth/login/", &[], &[]),
+            stop,
+        )
+    })
+    .await
+    .map_err(|_| Error::Timeout)?;
+    assert_eq!(active?.expect_status(500).json()?["code"], "commit_unknown");
+    assert_eq!(waiting?.expect_status(503).json()?["code"], "unavailable");
+    let final_counts = metrics.request_snapshot();
+    assert_eq!(
+        (
+            final_counts.active,
+            final_counts.waiting,
+            final_counts.cancelled
+        ),
+        (0, 0, 1)
+    );
+    app.close().await
+}
+
+#[tokio::test]
 async fn real_http_shutdown_drains_or_cancels_pending_handlers_and_closes_the_pool() -> Result<()> {
     let dir = tempfile::tempdir()?;
     assert!(
