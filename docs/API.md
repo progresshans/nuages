@@ -205,7 +205,7 @@ let app = App::new("Directory")
 
 ### 운영자 명의의 읽기 전용 보고서
 
-신뢰하는 관리 명령이 한 계정으로 여러 수치를 읽을 때 `App::commands()`를 켜고 [Desk Kit](../examples/desk-kit/src/lib.rs)처럼 같은 읽기 시점을 사용한다.
+신뢰하는 관리 명령이 한 계정으로 여러 수치를 읽을 때는 [Desk Kit](../examples/desk-kit/src/lib.rs)처럼 같은 읽기 시점을 사용한다.
 
 ```rust
 let operator = app.auth()?.find_user(username).await?
@@ -1264,7 +1264,7 @@ assert_eq!(assert_queries(1, notices.count()).await?, 1);
 report.commit().await?;
 ```
 
-`App::commands()`를 활성화한 앱에서 `TestUser::snapshot()`은 생성한 계정의 공개 키와 모델을 사용해 `Application::snapshot_for`를 호출한다. [정수·UUID 계정](../crates/nuages/tests/storage/login/test_app.rs) 모두 새 보고서를 열 때마다 활성 상태와 부여된 권한을 확인한다. 권한 회수 후에는 새 보고서로 결과를 대조한다.
+계정을 등록한 앱에서 `TestUser::snapshot()`은 생성한 계정의 공개 키와 모델을 사용해 `Application::snapshot_for`를 호출한다. [정수·UUID 계정](../crates/nuages/tests/storage/login/test_app.rs) 모두 새 보고서를 열 때마다 활성 상태와 부여된 권한을 확인한다. 권한 회수 후에는 새 보고서로 결과를 대조한다.
 
 기존 이름으로 생성하면 실패하고 기존 사용자의 직원 여부를 바꾸지 않는다. 권한 저장 중 오류로 롤백하면 새 계정과 부분 권한을 남기지 않는다. 다른 모델의 직접 권한은 `Auth::set_model_permissions`로 설정하고 조직 소속과 앱별 그룹은 직접 준비한다. 앱이 직원 자격 자체에 부여한 권한도 그대로 적용된다. 이미 만든 프로젝트와 DB 설정을 그대로 사용하므로 실서비스나 개발 데이터가 든 DB에는 이 설정을 실행하지 않는다. [실패와 복구 검사](../crates/nuages/tests/storage/admin/staff.rs)
 

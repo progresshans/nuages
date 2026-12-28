@@ -178,7 +178,8 @@ impl Application {
 }
 
 impl Context {
-    /// Read one authenticated report, then release its snapshot. Grants,
+    /// Read one authenticated report, then release its snapshot. Available
+    /// with accounts even if [crate::App::commands] is disabled. Grants,
     /// membership checks and every query on the supplied command share the
     /// same view. Use the command directly, including for named resources.
     /// This is read-only even in a POST handler and never retries the closure.

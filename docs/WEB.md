@@ -382,6 +382,8 @@ pub fn app() -> App {
 
 ### 서비스 명령의 읽기와 쓰기
 
+계정을 등록하면 인증된 요청에서 `ctx.read`, `ctx.snapshot()`과 기한이 있는 `ctx.snapshot_with`를 쓸 수 있다. POST에서도 이 보고서로는 저장하거나 변경 이력을 추가할 수 없다. 요청마다 현재 자격과 권한을 다시 읽는다. 신뢰하는 관리 도구의 `app.snapshot_for`도 같은 규칙을 따른다.
+
 앱에서 `App::commands()`를 켜면 핸들러가 `ctx.command().await?`로 현재 인증 수단에 연결된 명령을 시작할 수 있다. 이미지 명령을 등록해도 이 기능이 켜진다. [요청 처리기](../crates/nuages/src/web/dispatch.rs)가 HTTP 메서드로 읽기 전용 여부를 결정한다. [명령](../crates/nuages/src/service.rs)은 트랜잭션을 시작한 뒤 세션 또는 API 토큰과 계정 권한을 다시 확인한다.
 
 | 요청 | 명령에서 가능한 작업 | Shop의 권한 확인 |

@@ -11,8 +11,8 @@ pub(super) fn install(app: App) -> App {
 fn topics() -> Resource<Topic> {
     Resource::new()
         .name("desk.topics")
-        .api("/api/topics/")
-        .admin(Admin::at("/admin/topics/").label("Topics"))
+        .default_api()
+        .admin(Admin::default().label("Topics"))
 }
 
 fn topic_picker() -> RelationView<Topic> {
@@ -23,9 +23,9 @@ fn questions() -> Resource<Question> {
     QUESTIONS
         .builder()
         .nested(Question::TOPIC, topic_picker())
-        .api("/api/questions/")
-        .pages("/questions/")
-        .admin(Admin::at("/admin/questions/").label("Questions"))
+        .default_api()
+        .default_pages()
+        .admin(Admin::default().label("Questions"))
         .order_by(Question::ID.desc())
         .notify_on_create()
 }

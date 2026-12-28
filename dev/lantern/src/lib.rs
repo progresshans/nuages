@@ -14,7 +14,6 @@ fn accounts() -> Accounts {
 pub fn app() -> App {
     App::new("Lantern")
         .accounts(accounts())
-        .commands()
         .admin_site("/admin/")
         .module("desk", desk::install)
 }

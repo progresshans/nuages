@@ -81,7 +81,12 @@ impl Runtime {
         mode: TxMode,
         deadline: Option<&Deadline>,
     ) -> Result<Command> {
-        if !self.commands {
+        // An explicit report needs the authenticated reader, never a write
+        // command, audit ledger or task worker. Leave ordinary service
+        // commands (including those from GET) and task execution opt-in.
+        let report = mode == TxMode::Snapshot
+            && matches!(&source, CommandSource::Request(_) | CommandSource::Local(_));
+        if !self.commands && !report {
             return Err(Error::Schema(
                 "enable App::commands for a service operation".into(),
             ));
@@ -151,7 +156,8 @@ impl Application {
         Ok(tx)
     }
 
-    /// Open a read-only report for a trusted local operator. A typed
+    /// Open a read-only report for a trusted local operator. An account
+    /// configuration is sufficient, even without [crate::App::commands]. A typed
     /// `Key<M>` or `UuidKey<M>` selects an active account. Its grants and
     /// the data are read from the same snapshot. Authorize the report with
     /// [Command::actor] and use [Transaction::resource] for mounted models.
