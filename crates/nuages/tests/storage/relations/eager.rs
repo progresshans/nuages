@@ -96,9 +96,7 @@ pub(super) async fn staff(tx: &mut Transaction) -> Result<()> {
     assert_eq!(end.items, [(((c, None), Some("Alice".into())), None)]);
     assert!(!end.has_next);
     // A non-null name still has a missing value on a LEFT JOIN.
-    let missing_first = active
-        .clone()
-        .reorder_by(Employee::NAME.asc().nulls_first());
+    let missing_first = active.clone().order_by(Employee::NAME.asc().nulls_first());
     let page = team
         .project(Employee::ID)
         .select_related(Employee::SUPERVISOR, missing_first.project(Employee::NAME))?

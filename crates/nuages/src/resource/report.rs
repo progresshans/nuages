@@ -119,14 +119,6 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         }
     }
 
-    /// The first explicit term replaces the resource default. Subsequent
-    /// terms break ties. Every selected term must be visible on each match.
-    #[must_use]
-    pub fn order_by(mut self, order: Order<M>) -> Self {
-        self.order.push(order);
-        self
-    }
-
     /// Select a candidate for a scoped resource. Its registered membership
     /// check still runs on this connection and cannot switch an active scope.
     pub fn in_organization(mut self, key: impl ToString) -> Self {

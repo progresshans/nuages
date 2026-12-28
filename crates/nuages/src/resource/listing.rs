@@ -448,7 +448,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !access.permits(term.field()) {
                 return Err(Error::Forbidden);
             }
-            query = query.order_by(term);
+            query = query.then_by(term);
         }
         query.for_organization(actor.and_then(Actor::selected_organization))
     }

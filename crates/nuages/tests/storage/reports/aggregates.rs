@@ -273,8 +273,8 @@ async fn computed_keys(
     let groups = visible
         .group_by((Talk::EVENT, band.clone()))
         .having(n.gte(1))
-        .order_by(n.desc())
-        .order_by(band.asc())
+        .order_by(band.desc())
+        .order_by((n.desc(), band.asc()))
         .top_per(Talk::EVENT, 1);
     let preview = tx.preview_grouped(&groups, &n)?;
     assert!(!preview.sql.contains("premium") && !preview.sql.contains("standard"));
@@ -296,7 +296,7 @@ async fn computed_keys(
         .group_by((Talk::EVENT, score.clone()))
         .having(total.gt(Usd::from_scaled(3)?))
         .order_by(Talk::TITLE.min().asc())
-        .order_by(Talk::EVENT.desc());
+        .then_by(Talk::EVENT.desc());
     let selected = n.filter(Talk::RATING.is_not_null());
     assert_eq!(
         tx.grouped(groups, selected).await?,

@@ -49,11 +49,8 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         row(Some(3), "먼저"),
     ])
     .await?;
-    let feed = |k| {
-        Query::new(Entry::GROUP.eq(k))
-            .order_by(Entry::WEIGHT.desc())
-            .order_by(Entry::LABEL.asc())
-    };
+    let feed =
+        |k| Query::new(Entry::GROUP.eq(k)).order_by((Entry::WEIGHT.desc(), Entry::LABEL.asc()));
     let query = feed(1);
     let expected = tx.keys(&query).await?;
     let partial = projected::check(&mut tx, &query, &key, &expected).await?;
