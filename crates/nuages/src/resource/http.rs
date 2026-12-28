@@ -980,7 +980,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         if self.has_pickers() {
             let db = read.as_mut().ok_or(Error::Internal)?.connection();
-            self.picker_fields(ctx, db, &mut layout, row.is_some())
+            self.picker_fields(ctx, db, &mut layout, row.as_ref())
                 .await?;
         }
         if inline {

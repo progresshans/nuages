@@ -281,7 +281,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             // A write-only control starts blank. A missing control also means
             // keep, even for a non-null boolean rendered by an older form.
             // Access checks above still apply to every submitted key.
-            if form && !create && !field.readable && submitted.is_none_or(|v| v == "") {
+            if form && !create && !picker && !field.readable && submitted.is_none_or(|v| v == "") {
                 if options.required(false) || extra.is_some_and(|form| form.confirms(name)) {
                     errors.push(FieldError::new(name, "required"));
                 }

@@ -9,7 +9,7 @@ use crate::{
     db::Conn,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 mod form;
 mod target;
@@ -17,19 +17,21 @@ mod target;
 pub(super) struct Picker {
     field: &'static Field,
     valid: bool,
+    nested: bool,
     choices: Box<dyn target::Choices>,
 }
 
 impl Picker {
     fn new<M: Model, T: Policy<Site>, Site: 'static>(
         via: Column<M, impl Relation<T> + Store + 'static>,
-        choices: Resource<T, Site>,
+        choices: Arc<Resource<T, Site>>,
         label: Column<T, impl Ordered<Bound = String>>,
         eligible: Option<fn(&Actor) -> Filter<T>>,
     ) -> Self {
         Self {
             field: via.field(),
             valid: via.references::<T>(),
+            nested: false,
             choices: Box::new(target::Source {
                 resource: choices,
                 label: label.field(),
@@ -53,7 +55,8 @@ impl<M: Model> Admin<M> {
         choices: Resource<T, Site>,
         label: Column<T, impl Ordered<Bound = String>>,
     ) -> Self {
-        self.pickers.push(Picker::new(via, choices, label, None));
+        self.pickers
+            .push(Picker::new(via, Arc::new(choices), label, None));
         self
     }
 }
@@ -68,8 +71,30 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         choices: Resource<T, ChildSite>,
         label: Column<T, impl Ordered<Bound = String>>,
     ) -> Self {
-        self.pickers.push(Picker::new(via, choices, label, None));
+        self.pickers
+            .push(Picker::new(via, Arc::new(choices), label, None));
         self
+    }
+
+    /// Return a nested object and offer searchable choices for its scalar
+    /// input key. The same target instance owns read scope, field access,
+    /// label visibility, search and locked assignment checks. Its read
+    /// schema must include a public key and text label.
+    ///
+    /// The form uses the nested input name (for example `press_id`).
+    /// A blank optional choice clears the link. Omitting it on PATCH or
+    /// choosing "keep" in an edit form preserves the current relationship.
+    pub fn nested_with_picker<T: Policy<ChildSite>, ChildSite: 'static>(
+        mut self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        child: Resource<T, ChildSite>,
+        label: Column<T, impl Ordered<Bound = String>>,
+    ) -> Self {
+        let child = Arc::new(child);
+        let mut picker = Picker::new(via, child.clone(), label, None);
+        picker.nested = true;
+        self.pickers.push(picker);
+        self.nested_shared(via, child)
     }
 
     /// Restrict new assignments further without hiding readable historical
@@ -85,7 +110,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         eligible: fn(&Actor) -> Filter<T>,
     ) -> Self {
         self.pickers
-            .push(Picker::new(via, choices, label, Some(eligible)));
+            .push(Picker::new(via, Arc::new(choices), label, Some(eligible)));
         self
     }
 
@@ -117,7 +142,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 || field.from_actor
                 || !field.related.is_empty()
                 || M::SCOPE == Some(field.name)
-                || self.is_nested(field)
+                || self.is_nested(field) != picker.nested
                 || self.order.iter().any(|order| order.field() == field)
                 || matches!(
                     self.rules.name(field),
@@ -125,11 +150,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 )
             {
                 return Err(Error::Schema(format!(
-                    "{}.{}: choose a distinct readable reference without nested projection or key ordering",
+                    "{}.{}: choose a distinct readable reference without separate nested projection or key ordering",
                     self.name, field.name
                 )));
             }
-            picker.choices.register(registry, parent)?;
+            picker.choices.register(registry, parent, picker.nested)?;
         }
         Ok(())
     }
@@ -190,11 +215,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: &Actor,
         bound: &Bound<M>,
     ) -> Result<()> {
-        for (field, picker) in self
-            .pickers()
-            .map(|p| (p.field, Some(p)))
-            .chain(self.nested.iter().map(|n| (n.via, None)))
-        {
+        for (field, picker) in self.pickers().map(|p| (p.field, Some(p))).chain(
+            self.nested
+                .iter()
+                .filter(|n| !self.has_picker(n.via))
+                .map(|n| (n.via, None)),
+        ) {
             let name = self.input_name(field);
             let Some(value) = bound.input.get(name) else {
                 continue;
@@ -245,15 +271,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 
-    // Like nested reads, load all current targets of one column together.
-    // A selector and nested projection cannot share a column.
+    // Nested projections already read their permitted target objects in
+    // batches. Only scalar relationships need a separate set of labels.
     pub(super) async fn expand_pickers(
         &self,
         conn: &mut Conn,
         actor: Option<&Actor>,
         items: &mut [Visible<M>],
     ) -> Result<()> {
-        for picker in self.pickers() {
+        for picker in self.pickers().filter(|p| !p.nested) {
             let field = picker.field;
             let mut ids = BTreeSet::new();
             let mut owners = Vec::new();
@@ -292,7 +318,7 @@ impl<M: Model> Visible<M> {
         M: Policy<Site>,
     {
         let mut output = self.select(resource, columns);
-        for picker in resource.pickers() {
+        for picker in resource.pickers().filter(|p| !p.nested) {
             let name = resource.rules.name(picker.field);
             if let Some(value) = output.get_mut(name)
                 && let Some(label) = self.nested.get(picker.field.name)

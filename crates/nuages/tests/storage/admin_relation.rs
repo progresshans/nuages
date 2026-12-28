@@ -180,6 +180,17 @@ fn selectors_require_an_explicit_unambiguous_target() -> Result<()> {
             .admin(pick()),
         proposals().admin(pick()).order_by(Proposal::EVENT.asc()),
         proposals().admin(pick()).nested(Proposal::EVENT, choices()),
+        proposals().nested_with_picker(
+            Proposal::EVENT,
+            Resource::<Event>::new().read_as::<NoKey>(),
+            Event::TITLE,
+        ),
+        proposals()
+            .nested_with_picker(Proposal::EVENT, choices(), Event::TITLE)
+            .nested(Proposal::EVENT, choices()),
+        proposals()
+            .nested_with_picker(Proposal::EVENT, choices(), Event::TITLE)
+            .admin(pick()),
     ] {
         let site = App::new("Office").accounts(Accounts::username()).mount(bad);
         assert!(matches!(site.project(dir.path()), Err(Error::Schema(_))));

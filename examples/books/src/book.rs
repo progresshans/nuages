@@ -106,7 +106,7 @@ pub(crate) fn mount(app: App) -> App {
     let books = Resource::<Book>::new()
         .name("library.books")
         .api("/api/books/")
-        .nested(b.press, press::card())
+        .nested_with_picker(b.press, press::card(), Publisher::NAME)
         .view(Route::list("library.mine", "/api/my-books/", mine))
         .search(b.title)
         .filter_by(b.is_public)

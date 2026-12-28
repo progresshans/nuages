@@ -300,7 +300,19 @@ let orders = Resource::<Order>::new()
 
 - **이름** · 쓰기 가능한 중첩 참조의 기본 입력 이름은 `<필드명>_id`다. `Schema::new().field(Order::PRODUCT, FieldOptions::new().relation_key("sku_id").alias("item"))`을 `.with_schema(...)`로 적용하면 입력은 `sku_id`, 출력은 `item`이다. HTML과 API, 입력 오류, OpenAPI가 같은 이름을 쓴다. 중첩하지 않은 참조의 기존 이름은 유지한다.
 - **권한** · 부모가 쓸 수 있는 키만 받는다. 저장 트랜잭션에서 대상의 조회 조건과 조직 범위를 적용해 행을 잠그고 대상 ID와 선택된 필드의 가시성을 확인한다. 대상이 없거나 접근할 수 없으면 키 필드에 같은 `invalid_value` 오류가 생긴다. 기존 연결을 읽을 때도 항상 현재 권한으로 다시 조회한다.
-- **수정** · JSON PATCH에서 키를 생략하면 기존 연결을 유지하고 선택 관계에 `null`을 보내면 연결을 해제한다. 일반 HTML 편집 폼은 기존 키를 채우지 않으며 빈 입력으로 기존 값을 유지한다. `required_on_update`이면 새 입력이 필요하다. 같은 참조에 관리자 선택기와 중첩 응답을 동시에 등록하지 않는다.
+- **수정** · JSON PATCH에서 키를 생략하면 기존 연결을 유지하고 선택 관계에 `null`을 보내면 연결을 해제한다. 일반 HTML 편집 폼은 기존 키를 채우지 않으며 빈 입력으로 기존 값을 유지한다. `required_on_update`이면 새 입력이 필요하다. 같은 참조에 서로 다른 선택기와 중첩 응답을 따로 등록하면 거절한다.
+
+[Books의 도서 편집](../examples/books/src/book.rs)처럼 관계를 객체로 읽고 편집할 때는 이름으로 검색하려면 하나의 대상을 공유한다.
+
+```rust
+schema!(PressCard for Publisher, fields(id, name), read_only);
+let books = Resource::<Book>::new()
+    .nested_with_picker(Book::PRESS, Resource::new().read_as::<PressCard>(), Publisher::NAME);
+```
+
+- 응답과 상세 템플릿은 `press` 객체를 유지한다. 목록에서는 같은 대상을 읽어 둔 결과를 사용하고, 검색 후보는 폼에서만 조회한다.
+- 검색과 저장에는 권한이 있는 ID와 비어 있지 않은 표시 이름이 모두 필요하다. 수정 폼은 현재 선택이 검색 결과에 없어도 권한을 다시 확인한 뒤 표시한다. 선택기에서 기존 값 유지를 고르면 관계를 보존하고, 선택 가능한 빈 항목은 연결을 해제한다.
+- 편집 URL의 `?pick=press_id`, 검색·버전 확인과 제출은 동일한 입력 이름을 사용한다. 사용자 지정 `relation_key`를 선택하면 그 이름으로 바뀐다. [직원과 일반 독자의 편집 검사](../examples/books/tests/library/picker.rs)
 
 [실행 예제](../crates/nuages/tests/storage/admin_relation/assignments.rs)는 필수 행사와 선택 행사, 다른 조직의 행사 및 공개가 중단된 연결을 함께 다룬다. 입력과 응답 구분은 기존 외래키의 저장 표현이나 이력을 바꾸지 않는다.
 
