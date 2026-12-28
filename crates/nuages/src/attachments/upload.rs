@@ -8,11 +8,10 @@ use axum::{
 use futures_util::{StreamExt, stream};
 use sha2::{Digest, Sha256};
 use std::task::Poll;
-use tokio::sync::OwnedSemaphorePermit;
 
 use super::{
     Files, Record,
-    transfer::{Buffer, Payload, Validation},
+    transfer::{Buffer, Payload, Permit, Validation},
 };
 use crate::{
     Error, Result,
@@ -24,7 +23,7 @@ use crate::{
 pub(crate) struct Uploads {
     pub records: Vec<Record>,
     pub data: Vec<Payload>,
-    pub(super) _permit: OwnedSemaphorePermit,
+    pub(super) permit: Permit,
 }
 
 impl Uploads {
@@ -94,11 +93,7 @@ impl Files {
         let mut files = Uploads {
             records: vec![],
             data: vec![],
-            _permit: self
-                .capacity
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| Error::Unavailable)?,
+            permit: self.acquire()?,
         };
         let mut parts = multipart::open(request.map(paced), registration.payload).await?;
         let mut fields = Fields::new();
@@ -160,12 +155,12 @@ impl Files {
             }
             *count += 1;
             let mut remaining = limit.max_bytes;
-            let mut buffer = Buffer::new(memory);
+            let mut buffer = Buffer::new(memory, &files.permit);
             let mut hash = Sha256::new();
             while let Some(chunk) = part.chunk().await.map_err(parse_error)? {
                 remaining = remaining.checked_sub(chunk.len()).ok_or(Error::BodyLimit)?;
                 hash.update(&chunk);
-                buffer.append(&chunk).await?;
+                buffer.append(chunk).await?;
             }
             let size = limit.max_bytes - remaining;
             if size == 0 {

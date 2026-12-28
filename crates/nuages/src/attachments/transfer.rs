@@ -1,5 +1,6 @@
 //! Keep one request's retained payload bounded. Only the application
 //! declares document sizes. A larger body spills to an anonymous file.
+use axum::body::Bytes;
 use futures_util::{
     Stream, StreamExt, TryStreamExt,
     stream::{self, BoxStream},
@@ -7,17 +8,33 @@ use futures_util::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, BufReader, Cursor, Read, Seek, Write},
+    io::{self, BufReader, Read, Seek, Write},
+    sync::Arc,
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::OwnedSemaphorePermit,
-};
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::Record;
 use crate::{Error, Result};
 
 pub(super) const BLOCK: usize = 64 * 1024;
+
+// One admission per transfer, including its detached work. Dropping a
+// JoinHandle cannot cancel an already-running filesystem operation.
+pub(super) type Permit = Arc<OwnedSemaphorePermit>;
+
+pub(super) async fn disk_io<T: Send + 'static>(
+    permit: &Permit,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T> {
+    let held = permit.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = held;
+        work()
+    })
+    .await
+    .map_err(|_| Error::Internal)?
+    .map_err(|_| Error::Unavailable)
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Validation {
@@ -87,31 +104,26 @@ impl Payload {
             Self::Disk(mut file) => io::copy(&mut file, target),
         }
     }
-
-    fn reader(self) -> Reader {
-        match self {
-            Self::Memory(bytes) => Box::new(Cursor::new(bytes)),
-            Self::Disk(file) => Box::new(tokio::fs::File::from_std(file)),
-        }
-    }
 }
 
 pub(super) struct Buffer {
     limit: usize,
     bytes: Vec<u8>,
-    disk: Option<tokio::fs::File>,
+    disk: Option<File>,
+    permit: Permit,
 }
 
 impl Buffer {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn new(limit: usize, permit: &Permit) -> Self {
         Self {
             limit,
             bytes: Vec::new(),
             disk: None,
+            permit: permit.clone(),
         }
     }
 
-    pub(super) async fn append(&mut self, chunk: &[u8]) -> Result<()> {
+    pub(super) async fn append(&mut self, chunk: Bytes) -> Result<()> {
         if self.disk.is_none() {
             let len = self
                 .bytes
@@ -127,52 +139,51 @@ impl Buffer {
                         .try_reserve_exact(target - self.bytes.len())
                         .map_err(|_| Error::Unavailable)?;
                 }
-                self.bytes.extend_from_slice(chunk);
+                self.bytes.extend_from_slice(&chunk);
                 return Ok(());
             }
-            let bytes = std::mem::take(&mut self.bytes);
-            let file = tokio::task::spawn_blocking(move || {
-                let mut file = tempfile::tempfile()?;
-                file.write_all(&bytes)?;
-                Ok::<_, io::Error>(file)
-            })
-            .await
-            .map_err(|_| Error::Internal)?
-            .map_err(|_| Error::Unavailable)?;
-            let mut file = tokio::fs::File::from_std(file);
-            file.set_max_buf_size(BLOCK);
-            self.disk = Some(file);
         }
-        self.disk
-            .as_mut()
-            .ok_or(Error::Internal)?
-            .write_all(chunk)
-            .await
-            .map_err(|_| Error::Unavailable)
+        // Keep the permit with the actual write, including the initial
+        // spill. Passing an owned frame avoids another payload copy.
+        let bytes = std::mem::take(&mut self.bytes);
+        let disk = self.disk.take();
+        self.disk = Some(
+            disk_io(&self.permit, move || {
+                let mut file = match disk {
+                    Some(file) => file,
+                    None => tempfile::tempfile()?,
+                };
+                file.write_all(&bytes)?;
+                file.write_all(&chunk)?;
+                Ok(file)
+            })
+            .await?,
+        );
+        Ok(())
     }
 
     pub(super) async fn finish(self) -> Result<Payload> {
         let Some(mut file) = self.disk else {
             return Ok(Payload::Memory(self.bytes));
         };
-        file.flush().await.map_err(|_| Error::Unavailable)?;
-        file.rewind().await.map_err(|_| Error::Unavailable)?;
-        Ok(Payload::Disk(file.into_std().await))
+        disk_io(&self.permit, move || {
+            file.rewind()?;
+            Ok(Payload::Disk(file))
+        })
+        .await
     }
 }
 
-type Reader = Box<dyn AsyncRead + Send + Unpin>;
-
 pub(super) struct Chunks {
-    source: Reader,
-    proofs: Option<Reader>,
+    source: Payload,
+    proofs: Option<tempfile::SpooledTempFile>,
     remaining: usize,
 }
 
 impl Chunks {
     pub(super) fn new(source: Payload, size: usize) -> Self {
         Self {
-            source: source.reader(),
+            source,
             proofs: None,
             remaining: size,
         }
@@ -182,13 +193,18 @@ impl Chunks {
     /// Keep its open descriptor instead of copying it to another large
     /// temporary file. Authenticate each block again before releasing it
     /// so in-place changes after the first pass cannot leak changed bytes.
-    pub(super) async fn local(mut file: File, record: &Record, threshold: usize) -> Result<Self> {
+    pub(super) async fn local(
+        mut file: File,
+        record: &Record,
+        threshold: usize,
+        permit: &Permit,
+    ) -> Result<Self> {
         let remaining = usize::try_from(record.size).map_err(|_| Error::Storage)?;
         let expected = record.digest;
         // Dropping a spawn_blocking JoinHandle does not stop its worker.
         // A disconnected request should not finish hashing a huge object.
         let (cancelled, live) = tokio::sync::oneshot::channel::<()>();
-        let (file, proofs) = tokio::task::spawn_blocking(move || {
+        let (file, proofs) = disk_io(permit, move || {
             let mut proofs = tempfile::spooled_tempfile(threshold);
             let mut digest = Sha256::new();
             let mut bytes = vec![0; BLOCK.min(remaining)];
@@ -208,55 +224,69 @@ impl Chunks {
             }
             file.rewind()?;
             proofs.rewind()?;
-            Ok((file, proofs.into_inner()))
+            Ok((file, proofs))
         })
-        .await
-        .map_err(|_| Error::Internal)?
-        .map_err(|_| Error::Unavailable)?;
+        .await?;
         drop(live);
-        let proofs: Reader = match proofs {
-            tempfile::SpooledData::InMemory(cursor) => Box::new(cursor),
-            tempfile::SpooledData::OnDisk(file) => Box::new(tokio::fs::File::from_std(file)),
-        };
         Ok(Self {
-            source: Payload::Disk(file).reader(),
+            source: Payload::Disk(file),
             proofs: Some(proofs),
             remaining,
         })
     }
 
+    fn next_block(mut self) -> io::Result<(Self, Vec<u8>)> {
+        let size = BLOCK.min(self.remaining);
+        let bytes = match &mut self.source {
+            Payload::Memory(bytes) => {
+                let start = bytes
+                    .len()
+                    .checked_sub(self.remaining)
+                    .ok_or_else(|| io::Error::other("short attachment read"))?;
+                if size == bytes.len() {
+                    std::mem::take(bytes)
+                } else {
+                    bytes[start..start + size].to_vec()
+                }
+            }
+            Payload::Disk(file) => {
+                let mut bytes = vec![0; size];
+                file.read_exact(&mut bytes)?;
+                if let Some(proofs) = &mut self.proofs {
+                    let mut expected = [0; 32];
+                    proofs.read_exact(&mut expected)?;
+                    if Sha256::digest(&bytes)[..] != expected {
+                        return Err(io::Error::other("attachment changed"));
+                    }
+                }
+                bytes
+            }
+        };
+        self.remaining -= size;
+        Ok((self, bytes))
+    }
+
     pub(super) fn stream(
         self,
-        permit: Option<OwnedSemaphorePermit>,
+        permit: Permit,
     ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
-        stream::try_unfold((self, permit), |(mut reader, permit)| async move {
+        stream::try_unfold((self, permit), |(reader, permit)| async move {
             if reader.remaining == 0 {
                 return Ok(None);
             }
-            let mut bytes = vec![0; BLOCK.min(reader.remaining)];
-            reader
-                .source
-                .read_exact(&mut bytes)
-                .await
-                .map_err(|_| Error::Unavailable)?;
-            if let Some(proofs) = &mut reader.proofs {
-                let mut expected = [0; 32];
-                proofs
-                    .read_exact(&mut expected)
-                    .await
-                    .map_err(|_| Error::Unavailable)?;
-                if Sha256::digest(&bytes)[..] != expected {
-                    return Err(Error::Unavailable);
-                }
-            }
-            reader.remaining -= bytes.len();
+            let (reader, bytes) = if matches!(reader.source, Payload::Disk(_)) {
+                disk_io(&permit, move || reader.next_block()).await?
+            } else {
+                reader.next_block().map_err(|_| Error::Unavailable)?
+            };
             Ok(Some((bytes, (reader, permit))))
         })
     }
 }
 
-/// A single verified, authorized attachment. Dropping it closes the file
-/// and releases the transfer permit. It does not retain a DB connection.
+/// A single verified, authorized attachment. Dropping it stops further
+/// reads. Any in-flight block releases its permit when its I/O finishes.
+/// It does not retain a DB connection.
 pub struct AttachmentStream {
     pub id: String,
     pub slot: String,
@@ -266,13 +296,13 @@ pub struct AttachmentStream {
 }
 
 impl AttachmentStream {
-    pub(super) fn new(file: &Record, chunks: Chunks, permit: OwnedSemaphorePermit) -> Self {
+    pub(super) fn new(file: &Record, chunks: Chunks, permit: Permit) -> Self {
         Self {
             id: file.id.clone(),
             slot: file.slot.clone(),
             name: file.name.clone(),
             size: file.size as u64,
-            chunks: chunks.stream(Some(permit)).boxed(),
+            chunks: chunks.stream(permit).boxed(),
         }
     }
 

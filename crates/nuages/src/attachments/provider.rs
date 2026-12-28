@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Record,
-    transfer::{Buffer, Chunks, Payload},
+    transfer::{Buffer, Chunks, Payload, Permit, disk_io},
 };
 #[cfg(feature = "s3")]
 mod remote;
@@ -203,6 +203,54 @@ pub(super) enum Store {
 const OWNER: object_store::Attribute =
     object_store::Attribute::Metadata(std::borrow::Cow::Borrowed("nuages-id"));
 
+fn created(result: object_store::Result<()>) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(object_store::Error::AlreadyExists { .. }) => Err(Error::Duplicate),
+        Err(_) => Err(Error::Unavailable),
+    }
+}
+
+pub(super) async fn create_local(
+    store: &LocalFileSystem,
+    file: &Record,
+    permit: &Permit,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<u64> + Send + 'static,
+) -> Result<()> {
+    let key = file.key;
+    let path = objects::location(&key)?;
+    let scratch = objects::pending(&key);
+    let local = store
+        .path_to_filesystem(&scratch)
+        .map_err(|_| Error::Unavailable)?;
+    let size = file.size as u64;
+    // The worker owns admission while copying and syncing. The resulting
+    // lock and permit move together into the conditional publication task.
+    let publication = permit.clone();
+    let locked = disk_io(permit, move || {
+        let mut pending = objects::start_write(&local, &key, size)?;
+        if write(&mut pending)? != size {
+            return Err(io::Error::other("short attachment write"));
+        }
+        pending.set_len(size)?;
+        pending.sync_all()?;
+        Ok((pending, publication))
+    })
+    .await?;
+    let store = store.clone();
+    let result = tokio::spawn(async move {
+        let result = store.copy_if_not_exists(&scratch, &path).await;
+        if matches!(result, Err(object_store::Error::AlreadyExists { .. })) {
+            let _ = store.delete(&scratch).await;
+        }
+        drop(locked);
+        result
+    })
+    .await
+    .map_err(|_| Error::Internal)?;
+    created(result)
+}
+
 impl Store {
     pub(super) fn namespace(&self) -> &str {
         match self {
@@ -235,64 +283,40 @@ impl Store {
 
     /// A reported collision leaves a different owner's object in place.
     /// Its key must also be excluded from subsequent reconciliation.
-    pub(super) async fn create(&self, file: &Record, bytes: impl Into<Payload>) -> Result<()> {
+    pub(super) async fn create(
+        &self,
+        file: &Record,
+        bytes: impl Into<Payload>,
+        permit: &Permit,
+    ) -> Result<()> {
         let payload = bytes.into();
-        let path = objects::location(&file.key)?;
-        let result = match self {
+        match self {
             Self::Local(store, _) => {
-                let key = file.key;
-                let scratch = objects::pending(&key);
-                let local = store
-                    .path_to_filesystem(&scratch)
-                    .map_err(|_| Error::Unavailable)?;
-                let size = file.size as u64;
-                let locked = tokio::task::spawn_blocking(move || {
-                    let mut pending = objects::start_write(&local, &key, size)?;
-                    if payload.write_to(&mut pending)? != size {
-                        return Err(io::Error::other("short attachment write"));
-                    }
-                    pending.set_len(size)?;
-                    pending.sync_all()?;
-                    Ok::<_, io::Error>(pending)
+                create_local(store, file, permit, move |pending| {
+                    payload.write_to(pending)
                 })
-                .await
-                .map_err(|_| Error::Internal)?
-                .map_err(|_| Error::Unavailable)?;
-                // Keep the scratch hard link until the DB acknowledges the
-                // publication. Even if our request is dropped, hold its lock
-                // until the underlying blocking filesystem operation ends.
-                let store = store.clone();
-                tokio::spawn(async move {
-                    let result = store.copy_if_not_exists(&scratch, &path).await;
-                    if matches!(result, Err(object_store::Error::AlreadyExists { .. })) {
-                        let _ = store.delete(&scratch).await;
-                    }
-                    drop(locked);
-                    result
-                })
-                .await
-                .map_err(|_| Error::Internal)?
+                .await?;
             }
             #[cfg(feature = "s3")]
-            Self::S3(s3, _) => match payload {
-                Payload::Memory(bytes) => {
-                    let mut options = object_store::PutOptions::from(object_store::PutMode::Create);
-                    options.attributes.insert(OWNER, file.id.clone().into());
-                    s3.client
-                        .put_opts(&path, bytes.into(), options)
-                        .await
-                        .map(|_| ())
+            Self::S3(s3, _) => {
+                let path = objects::location(&file.key)?;
+                match payload {
+                    Payload::Memory(bytes) => {
+                        let mut options =
+                            object_store::PutOptions::from(object_store::PutMode::Create);
+                        options.attributes.insert(OWNER, file.id.clone().into());
+                        created(
+                            s3.client
+                                .put_opts(&path, bytes.into(), options)
+                                .await
+                                .map(|_| ()),
+                        )?;
+                    }
+                    data @ Payload::Disk(_) => {
+                        s3.put_stream(&path, file, data, permit).await?;
+                    }
                 }
-                data @ Payload::Disk(_) => {
-                    s3.put_stream(&path, file, data).await?;
-                    Ok(())
-                }
-            },
-        };
-        match result {
-            Ok(()) => (),
-            Err(object_store::Error::AlreadyExists { .. }) => return Err(Error::Duplicate),
-            Err(_) => return Err(Error::Unavailable),
+            }
         }
         // Verify that remote storage really made the declared bytes and
         // identity visible before replacing any existing attachment.
@@ -349,7 +373,7 @@ impl Store {
                 .ok_or(Error::Unavailable)?;
             digest.update(&chunk);
             if let Some(buffer) = &mut buffer {
-                buffer.append(&chunk).await?;
+                buffer.append(chunk).await?;
             }
         }
         if remaining != 0 || digest.finalize()[..] != file.digest {
@@ -366,9 +390,9 @@ impl Store {
         Ok(true)
     }
 
-    pub(super) async fn read(&self, file: &Record) -> Result<Vec<u8>> {
+    pub(super) async fn read(&self, file: &Record, permit: &Permit) -> Result<Vec<u8>> {
         let result = self.fetch(file).await?.ok_or(Error::Unavailable)?;
-        let mut buffer = Buffer::new(usize::MAX);
+        let mut buffer = Buffer::new(usize::MAX, permit);
         Self::consume(file, result, Some(&mut buffer)).await?;
         match buffer.finish().await? {
             Payload::Memory(bytes) => Ok(bytes),
@@ -376,7 +400,12 @@ impl Store {
         }
     }
 
-    pub(super) async fn chunks(&self, file: &Record, threshold: usize) -> Result<Chunks> {
+    pub(super) async fn chunks(
+        &self,
+        file: &Record,
+        threshold: usize,
+        permit: &Permit,
+    ) -> Result<Chunks> {
         let result = self.fetch(file).await?.ok_or(Error::Unavailable)?;
         let size = file.size as usize;
         #[cfg(not(target_arch = "wasm32"))]
@@ -384,9 +413,9 @@ impl Store {
             let object_store::GetResultPayload::File(handle, _) = result.payload else {
                 return Err(Error::Unavailable);
             };
-            return Chunks::local(handle, file, threshold).await;
+            return Chunks::local(handle, file, threshold, permit).await;
         }
-        let mut buffer = Buffer::new(threshold);
+        let mut buffer = Buffer::new(threshold, permit);
         Self::consume(file, result, Some(&mut buffer)).await?;
         Ok(Chunks::new(buffer.finish().await?, size))
     }

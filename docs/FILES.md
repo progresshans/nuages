@@ -137,7 +137,8 @@ HTTP 다운로드와 `Application::attachment_stream_for`는 전체 길이와 SH
 
 - 큰 로컬 객체는 검증한 파일 핸들을 유지한다. 첫 검사에서 64 KiB당 지문 32바이트를 남기고 응답의 각 조각을 다시 비교한다. 다른 프로세스가 내용을 바꿔도 일치하지 않는 조각은 내보내지 않는다. 파일 크기만큼 임시 디스크에 다시 쓰는 대신 두 번 읽는 비용이 든다. 지문 목록도 같은 메모리 기준을 넘으면 임시 파일을 쓴다.
 - 큰 외부 객체는 소유 표식을 확인하고 한 번의 GET으로 수신한 뒤 익명 임시 파일에서 응답한다. 전송 중 저장소 장애나 변조를 성공한 짧은 응답으로 처리하지 않는다.
-- 전송이 끝나거나 연결을 끊으면 파일과 동시 처리 자리를 반납한다. 서버는 응답을 보내는 동안 DB 연결을 보유하지 않는다. `attachment_for`와 `attachments_for`는 메일처럼 원본 바이트가 필요한 작업을 위해 전체 파일을 반환한다.
+- 요청과 그 요청의 파일 작업이 동시 처리 자리 하나를 공유한다. 응답을 끝까지 읽거나 중간에 닫으면 다음 조각을 읽지 않는다. 진행 중인 임시 파일 쓰기·검증·로컬 복사·동기화·조건부 게시 등은 요청 취소 후에도 작업이 끝날 때까지 자리를 유지한다. 취소된 요청의 파일이 이미 예약됐으면 기존 만료·정리 규칙을 적용한다. [취소와 정리 검사](../crates/nuages/src/attachments/tests.rs)는 실제 파일을 잠근 상태에서 요청을 끊고 쓰기 완료 전후의 처리 자리와 만료 후 회수를 확인한다.
+- 서버는 응답을 보내는 동안 DB 연결을 보유하지 않는다. `attachment_for`와 `attachments_for`는 메일처럼 원본 바이트가 필요한 작업을 위해 전체 파일을 반환한다.
 
 ```rust
 let mut file = app.attachment_stream_for(account_id, reference, file_id).await?;
@@ -148,7 +149,21 @@ while let Some(chunk) = file.next_chunk().await? {
 
 위 예시의 `destination`은 `tokio::io::AsyncWriteExt`로 쓰는 대상이다. 응답을 직접 구성할 때는 `Response::stream_attachment("export.bin", file.into_chunks())?`로 조각을 전달할 수 있다. 앱이 파일명과 전달 대상을 결정하며 저장소 키는 노출하지 않는다.
 
-[대용량 비교](../crates/nuages/src/client/attachments.rs)는 4 MiB 문서 두 개를 같은 생성기로 보낸다. 전체 보관 설정과 128 KiB 설정에서 수신 직후 남은 원본 버퍼, 단건 전체 조회와 스트리밍의 조각 크기, 수신·게시·조회·재시작 시간을 분리한다. 원본 버퍼와 조각의 크기는 프로세스 최대 상주 메모리나 물리 디스크 쓰기량을 뜻하지 않는다. 실제 라우터에서 전송 중단, 한 개뿐인 DB 연결과 동시 전송 자리의 반환도 확인한다.
+### 첨부 전송 측정값 읽기
+
+[대용량 비교](../crates/nuages/src/client/attachments.rs)는 같은 구현에 전체 보관 설정과 128 KiB 설정을 차례로 적용한다. 4 MiB 문서 두 개를 하나의 요청으로 생성하고 SQLite와 로컬 저장소를 쓴다. `NUAGES_FILES_TRANSFER`의 시간 단위는 마이크로초다.
+
+| 출력 | 측정 범위 |
+| --- | --- |
+| `retained_buffer_bytes`, `retained_spill_bytes` | 수신 직후 원본 바이트를 가진 벡터들의 할당 용량 합계다. 임시 파일로 옮긴 문서는 0으로 센다. |
+| `receive_buffer_us`, `receive_spill_us` | 각 설정에서 multipart 수신 함수를 한 번 호출한다. 조각 생성·파싱·지문 계산과 필요할 때 임시 파일 쓰기를 포함한다. |
+| `router_upload_us` | 128 KiB 설정에서 실제 라우터 요청부터 권한과 내용 검사, 수신·게시·DB 반영, 응답 JSON 해석까지 잰다. 게시만의 비용은 따로 재지 않는다. |
+| `collected_bytes`, `largest_chunk_bytes` | 한 문서의 전체 반환 길이와 스트림 사용자가 받은 가장 큰 조각의 길이다. |
+| `collect_us` | `attachment_for`가 전체 문서를 반환할 때까지 잰다. 호출자의 내용 대조와 지문 계산은 이후에 한다. |
+| `verify_us`, `stream_total_us` | 두 값 모두 `attachment_stream_for` 호출부터 시작한다. 첫 값은 권한 재검사와 객체 검증을 거쳐 스트림을 얻을 때까지다. 전체 시간에는 끝까지 읽고 호출자가 각 조각을 해시에 넣는 비용도 포함한다. |
+| `restart_us` | 같은 프로세스에서 기존 앱을 닫은 뒤 `Project::start`로 다시 여는 시간이다. |
+
+버퍼와 조각의 크기만으로 프로세스 최대 상주 메모리나 물리 디스크 쓰기량을 알 수 없다. 전체 읽기와 스트리밍은 호출자가 수행하는 작업과 실행 시점이 다르므로 시간 비율을 성능 개선율로 해석하지 않는다. 별도로 실제 라우터에서 전송 중단, 한 개뿐인 DB 연결과 동시 전송 자리의 반환도 확인한다.
 
 ```sh
 cargo test --locked -p nuages --lib --features files attachments:: -- --nocapture
