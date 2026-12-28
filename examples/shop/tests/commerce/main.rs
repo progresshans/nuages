@@ -158,7 +158,12 @@ async fn exercise(database: Option<&str>) -> Result<()> {
         for name in ["seed", "seed-approver", "seed-carrier"] {
             assert!(help.contains(&format!("app {name} <username>")));
         }
-        assert!(!run(&["app", "seed"])?.status.success());
+        let incomplete = run(&["app", "seed"])?;
+        assert!(!incomplete.status.success() && incomplete.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&incomplete.stderr).contains("app seed <username>"));
+        let missing = run(&["app", "seed", "missing-operator"])?;
+        assert!(!missing.status.success() && missing.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&missing.stderr).contains("missing-operator"));
         // Repeating setup must preserve the membership, stock and previous receipt.
         for args in [&["app", "seed", "buyer"][..], &["seed", "buyer"]] {
             let output = run(args)?;

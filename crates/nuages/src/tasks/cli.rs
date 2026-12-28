@@ -1,5 +1,9 @@
+//! Parse local operator commands before starting a project. The queue
+//! remains responsible for leases, generation checks and durable effects.
 use super::{Resolution, State, TaskQuery, Tasks};
 use crate::{Error, Result, UuidKey};
+use serde_json::json;
+use std::io::Write;
 
 const PAGE_SIZE: u32 = 20;
 pub(crate) const LIST_HELP: &str = "\
@@ -44,63 +48,45 @@ fn filters<'a>(args: &[&'a str]) -> Result<(TaskQuery<'a>, u32)> {
     Ok((query, size.unwrap_or(PAGE_SIZE)))
 }
 
-impl Tasks {
-    pub(crate) async fn manage(&self, args: &[&str]) -> Result<()> {
-        if !self.0.tasks.enabled() {
-            return Err(Error::Schema("no task handlers registered".into()));
-        }
-        match args {
-            ["backlog"] => {
-                println!("{}", serde_json::to_string(&self.backlog().await?)?);
-            }
-            ["run"] => {
-                let scheduled = self.schedule_due().await?;
-                let mut processed = 0_u64;
-                while self.run_one().await? {
-                    processed += 1;
+pub(crate) struct TaskCommand<'a>(Action<'a>);
+
+enum Action<'a> {
+    Backlog,
+    Run,
+    List,
+    Page(TaskQuery<'a>, u32),
+    History(String),
+    Change {
+        id: String,
+        generation: i64,
+        operation: Change,
+    },
+}
+
+enum Change {
+    Stop,
+    Replay,
+    Resolve(Resolution),
+}
+
+impl<'a> TaskCommand<'a> {
+    pub(crate) fn parse(args: &[&'a str]) -> Result<Self> {
+        let action = match args {
+            ["backlog"] => Action::Backlog,
+            ["run"] => Action::Run,
+            ["list"] => Action::List,
+            ["list", options @ ..] => {
+                let (query, size) = filters(options)?;
+                if size == 0 {
+                    return Err(Error::Invalid("use a positive task page size"));
                 }
-                println!(
-                    "Scheduled {scheduled} task(s). Processed {processed} attempt(s) or recoveries."
-                );
+                let _ = query.position()?;
+                Action::Page(query, size)
             }
-            ["list"] => {
-                // Preserve the original JSON Lines fields.
-                self.visit_summaries(|record| {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "id": record.id, "generation": record.generation,
-                            "name": record.name, "version": record.version,
-                            "state": record.state, "attempts": record.attempts,
-                            "ready_at": record.ready_at, "request_id": record.request_id,
-                        })
-                    );
-                })
-                .await?;
-            }
-            ["list", args @ ..] => {
-                let (query, size) = filters(args)?;
-                let page = self.page(query, size).await?;
-                println!(
-                    "{}",
-                    serde_json::json!({"items":page.items,"next":page.next})
-                );
-            }
-            ["history", id] => {
-                let id = id.parse::<UuidKey<()>>()?.to_string();
-                self.get(&id).await?;
-                for change in self.history(&id).await? {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "state": change.state.label(), "reason": change.reason, "at": change.changed_at,
-                        })
-                    );
-                }
-            }
-            [operation @ ("stop" | "replay"), id, generation]
+            ["history", id] => Action::History(id.parse::<UuidKey<()>>()?.to_string()),
+            [op @ ("stop" | "replay"), id, generation]
             | [
-                operation @ "resolve",
+                op @ "resolve",
                 id,
                 generation,
                 "delivered" | "not-delivered",
@@ -108,26 +94,102 @@ impl Tasks {
                 let id = id.parse::<UuidKey<()>>()?.to_string();
                 let generation = generation
                     .parse::<i64>()
-                    .map_err(|_| Error::Invalid("task generation"))?;
-                let record = self.get(&id).await?;
+                    .ok()
+                    .filter(|n| *n >= 0)
+                    .ok_or(Error::Invalid("expected the generation from tasks list"))?;
+                let operation = match *op {
+                    "stop" => Change::Stop,
+                    "replay" => Change::Replay,
+                    _ if args.last() == Some(&"delivered") => {
+                        Change::Resolve(Resolution::Delivered)
+                    }
+                    _ => Change::Resolve(Resolution::NotDelivered),
+                };
+                Action::Change {
+                    id,
+                    generation,
+                    operation,
+                }
+            }
+            ["resolve", ..] => {
+                return Err(Error::Invalid(
+                    "use tasks resolve <id> <generation> delivered|not-delivered after checking the provider receipt",
+                ));
+            }
+            _ => return Err(Error::Invalid("unknown tasks command. See tasks --help")),
+        };
+        Ok(Self(action))
+    }
+
+    /// Unfiltered listings stream one row at a time to the caller's writer.
+    /// Never print a task payload or copy the whole queue into a report.
+    pub(crate) async fn run(self, tasks: &Tasks, mut output: impl Write) -> Result<()> {
+        if !tasks.0.tasks.enabled() {
+            return Err(Error::Schema("no task handlers registered".into()));
+        }
+        match self.0 {
+            Action::Backlog => writeln!(
+                output,
+                "{}",
+                serde_json::to_string(&tasks.backlog().await?)?
+            )?,
+            Action::Run => {
+                let scheduled = tasks.schedule_due().await?;
+                let mut processed = 0_u64;
+                while tasks.run_one().await? {
+                    processed += 1;
+                }
+                writeln!(
+                    output,
+                    "Scheduled {scheduled} task(s). Processed {processed} attempt(s) or recoveries."
+                )?;
+            }
+            Action::List => {
+                tasks
+                    .visit_summaries(|record| {
+                        let line = json!({
+                            "id": record.id, "generation": record.generation,
+                            "name": record.name, "version": record.version,
+                            "state": record.state, "attempts": record.attempts,
+                            "ready_at": record.ready_at, "request_id": record.request_id,
+                        });
+                        writeln!(output, "{line}")?;
+                        Ok(())
+                    })
+                    .await?;
+            }
+            Action::Page(query, size) => {
+                let page = tasks.page(query, size).await?;
+                writeln!(output, "{}", json!({"items":page.items,"next":page.next}))?;
+            }
+            Action::History(id) => {
+                tasks.get(&id).await?;
+                for change in tasks.history(&id).await? {
+                    writeln!(
+                        output,
+                        "{}",
+                        json!({
+                            "state":change.state.label(),"reason":change.reason,"at":change.changed_at,
+                        })
+                    )?;
+                }
+            }
+            Action::Change {
+                id,
+                generation,
+                operation,
+            } => {
+                let record = tasks.get(&id).await?;
                 if record.generation != generation {
                     return Err(Error::StaleVersion);
                 }
-                match *operation {
-                    "stop" => self.stop(&record).await?,
-                    "replay" => self.replay(&record).await?,
-                    _ => {
-                        let verified = if args[3] == "delivered" {
-                            Resolution::Delivered
-                        } else {
-                            Resolution::NotDelivered
-                        };
-                        self.resolve(&record, verified).await?;
-                    }
+                match operation {
+                    Change::Stop => tasks.stop(&record).await?,
+                    Change::Replay => tasks.replay(&record).await?,
+                    Change::Resolve(receipt) => tasks.resolve(&record, receipt).await?,
                 }
-                println!("Task state updated.");
+                writeln!(output, "Task state updated.")?;
             }
-            _ => return Err(Error::Invalid("unknown tasks command. See --help")),
         }
         Ok(())
     }

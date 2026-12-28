@@ -16,7 +16,7 @@ use crate::{App, Application, Date, Error, ObjectId, Result, UtcDateTime, app::R
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-pub(crate) use cli::LIST_HELP;
+pub(crate) use cli::{LIST_HELP, TaskCommand};
 pub(crate) use context::ResourceReader;
 pub use context::TaskContext;
 pub use listing::{TaskQuery, TaskSummary};
