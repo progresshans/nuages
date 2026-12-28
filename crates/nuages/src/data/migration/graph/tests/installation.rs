@@ -267,3 +267,134 @@ async fn selective_unapply_preserves_later_unrelated_data_and_ledger() -> Result
     pool.close().await;
     Ok(())
 }
+
+// Cover a numbered schema and an app index with one installation. Later
+// additions deliberately change the global order, but must not change the
+// original checkpoint or the identities used by named inverses.
+pub(in crate::data::migration) async fn exercise_squashed(
+    pool: &Pool,
+    base: &impl Fn() -> App,
+    path: &Path,
+) -> Result<()> {
+    use crate::data::MigrationId;
+    base()
+        .model::<Order>()
+        .model::<Report>()
+        .project(path)?
+        .migrations()
+        .make()?
+        .unwrap();
+    let project = base()
+        .model::<IndexedOrder>()
+        .model::<Report>()
+        .project(path)?;
+    let files = project.migrations();
+    files
+        .make_app(&AppMigration::new("orders", "index"))?
+        .unwrap();
+    let index = "orders.index".parse::<MigrationId>()?;
+    let checkpoint = files.squash(index.clone())?;
+    let first = fs::read_to_string(&checkpoint)?;
+    let plan = project.migration_squashed("plan").await?;
+    assert!(
+        plan.contains("Squashed installation through 000002"),
+        "{plan}"
+    );
+    #[cfg(feature = "mysql")]
+    if let Pool::MySql(p, _) = pool {
+        super::super::super::server::tests::interrupt_squash(p, files).await?;
+        let status = project.migration_command("status").await?;
+        assert!(status.contains("observed=1/"), "{status}");
+        project.migration_command("apply").await?;
+    } else {
+        project.migration_squashed("apply").await?;
+    }
+    #[cfg(not(feature = "mysql"))]
+    project.migration_squashed("apply").await?;
+    let initial = ledger(pool).await?;
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].0, 2);
+    db::query("INSERT INTO graph_order(amount) VALUES (100)")
+        .execute(pool)
+        .await?;
+    db::query("INSERT INTO graph_report(serial) VALUES (700)")
+        .execute(pool)
+        .await?;
+    let next = base()
+        .model::<IndexedOrder>()
+        .model::<UniqueReport>()
+        .model::<Archive>()
+        .project(path)?;
+    let files = next.migrations();
+    files
+        .make_app(&AppMigration::new("archive", "batch"))?
+        .unwrap();
+    files
+        .make_app(&AppMigration::new("reports", "unique").depends_on("orders", "index"))?
+        .unwrap();
+    assert_eq!(files.preview_squash(index)?, first);
+    files.squash([
+        "reports.unique".parse::<MigrationId>()?,
+        "archive.batch".parse()?,
+    ])?;
+    let plan = next.migration_app("plan", "reports", "unique").await?;
+    assert!(
+        plan.contains("reports.unique")
+            && !plan.contains("archive.batch")
+            && !plan.contains("orders.index"),
+        "{plan}"
+    );
+    next.migration_app("apply", "reports", "unique").await?;
+    let applied = ledger(pool).await?;
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[0], initial[0]);
+    let error = next
+        .migration_app("revert", "orders", "index")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("squashed"), "{error}");
+    assert_eq!(ledger(pool).await?, applied);
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if pool.dialect() != Dialect::Sqlite {
+        let selection = files.named_target("reports", "unique", true)?;
+        super::super::super::server::tests::interrupt_app_undo(pool, &selection).await?;
+    }
+    next.migration_app("revert", "reports", "unique").await?;
+    let reversed = ledger(pool).await?;
+    assert_eq!(reversed.len(), 3);
+    assert_eq!(reversed[..2], applied);
+    next.migration_command("apply").await?;
+    pool.migrate(files, "check").await?;
+    let final_rows = ledger(pool).await?;
+    assert_eq!(final_rows.len(), 5);
+    assert_eq!(final_rows[..3], reversed);
+    let values: (i64, i64) =
+        db::query_as("SELECT amount,serial FROM graph_order CROSS JOIN graph_report")
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(values, (100, 700));
+    assert!(
+        db::query("INSERT INTO graph_report(serial) VALUES (700)")
+            .execute(pool)
+            .await
+            .is_err()
+    );
+    fs::remove_file(&checkpoint)?;
+    assert!(next.migration_command("status").await.is_err());
+    fs::write(checkpoint, first)?;
+    next.start().await?.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn named_squash_stays_pinned_across_selective_apply_and_undo() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::create_dir(root.path().join(".local"))?;
+    let pool = db::Database::sqlite()
+        .connect(root.path(), 2, db::Open::Apply)
+        .await?;
+    exercise_squashed(&pool, &|| App::new("App squash"), root.path()).await?;
+    pool.close().await;
+    Ok(())
+}

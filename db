@@ -412,7 +412,11 @@ def verify(names, *, candidate=None):
                 label = extra_cases[group][2]
             # Compare the compact and historical installation paths on
             # separate databases using the same compiled migration runner.
-            for variant in (("squash", "squash-legacy") if scope == "squash" else (scope,)):
+            variants = {
+                "squash": ("squash", "squash-legacy"),
+                "graph": ("graph", "graph-squash"),
+            }
+            for variant in variants.get(scope, (scope,)):
                 with isolated(name) as (url, target, password), ExitStack() as extra_db:
                     env = {**os.environ, "DATABASE_URL": url, "NUAGES_TEST_ENGINE": engine,
                            "NUAGES_TEST_MIGRATIONS": variant}

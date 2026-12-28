@@ -222,6 +222,9 @@ pub(super) struct Source {
     order: Vec<MigrationId>,
     request: Option<NamedTarget>,
     events: Vec<Event>,
+    // App nodes covered by the first immutable squash row still satisfy
+    // dependencies but have no individual events to display or reverse.
+    compact_end: usize,
 }
 
 impl Migrations {
@@ -277,6 +280,7 @@ impl Migrations {
             source.compile(&mut history, &|h, f| self.resolve_program(h, &f.operations))?;
             history.graph = Some(Box::new(source));
         }
+        history.read_squashes(&self.path, self.prefer_squash)?;
         Ok((history, through))
     }
 }

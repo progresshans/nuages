@@ -74,6 +74,9 @@ impl Source {
     }
 
     pub(in crate::data::migration) fn event(&self, position: usize) -> Option<&Event> {
+        if position <= self.compact_end {
+            return None;
+        }
         self.events.get(position.checked_sub(self.base + 1)?)
     }
 
@@ -129,7 +132,9 @@ impl Source {
                         )));
                     }
                 }
-                inverses.insert(inverse_checksum(index, &checksum), id.clone());
+                if index > self.compact_end {
+                    inverses.insert(inverse_checksum(index, &checksum), id.clone());
+                }
                 events.push(event(id, None));
             } else if let Some(id) = inverses.remove(&checksum) {
                 let original = active.remove(&id).ok_or(Error::Internal)?;
@@ -162,6 +167,14 @@ impl Source {
                     .filter(|(id, _)| selected.contains(*id))
                     .map(|(id, position)| (*position, id.clone()))
                     .collect();
+                if let Some((_, id)) = remove
+                    .iter()
+                    .find(|(position, _)| *position <= self.compact_end)
+                {
+                    return Err(Error::Schema(format!(
+                        "cannot unapply {id} across the squashed installation. Restore an earlier backup"
+                    )));
+                }
                 remove.sort_unstable();
                 for (position, id) in remove.into_iter().rev() {
                     events.push(event(&id, Some(position)));

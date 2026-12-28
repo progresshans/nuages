@@ -225,7 +225,6 @@ impl Migrations {
             ..History::default()
         };
         if !self.path.try_exists()? {
-            history.read_squashes(&self.path, self.prefer_squash)?;
             return Ok(history);
         }
         let mut files = Vec::new();
@@ -309,7 +308,6 @@ impl Migrations {
                 .entries
                 .push((entry, hex::encode(Sha256::digest(bytes))));
         }
-        history.read_squashes(&self.path, self.prefer_squash)?;
         Ok(history)
     }
 

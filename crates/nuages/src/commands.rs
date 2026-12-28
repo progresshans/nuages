@@ -53,7 +53,7 @@ Run with cargo run -- <command> in the project root.
       Append inverse events for the named migration and installed dependents.
   migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
       Apply through N, or undo the reversible steps after N (default one)
-  migrations squash <through> [--write]
+  migrations squash N|app.name[,app.name...] [--write]
       Review or write a replacement for empty installs. Keep the original files
   migrations plan --squashed | apply --squashed
       Use the latest reviewed prefix on a new installation
@@ -662,12 +662,7 @@ pub(crate) fn run(app: App) -> Result<()> {
             }
         }
         ["migrations", "squash", id] | ["migrations", "squash", id, "--write"] => {
-            if !id.bytes().all(|c| c.is_ascii_digit()) {
-                return Err(Error::Invalid("squash endpoint"));
-            }
-            let through = id
-                .parse::<usize>()
-                .map_err(|_| Error::Invalid("squash endpoint"))?;
+            let through = id.parse::<crate::data::MigrationPoint>()?;
             let project = app.project(".")?;
             if args.len() == 3 {
                 print!("{}", project.migrations().preview_squash(through)?);

@@ -358,13 +358,63 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-async fn fresh(database: Option<&str>) -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let site = project(books_app::app(), root.path(), database)?;
+fn app_history(root: &Path, database: Option<&str>) -> Result<Project> {
+    let site = project(books_app::app(), root, database)?;
     let files = site.migrations();
     files.make_app(&AppMigration::new("nuages", "services"))?;
     files.make_app(&AppMigration::new("board", "articles"))?;
     files.make_app(&AppMigration::new("library", "catalog"))?;
+    Ok(site)
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn compact_catalog_keeps_board_independent_and_supports_later_acquisitions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let site = app_history(root.path(), None)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_books"))
+        .current_dir(root.path())
+        .env_remove("BOOKS_MIGRATION_STAGE")
+        .env_remove("NUAGES_ORIGIN")
+        .env_remove("DATABASE_URL")
+        .args(["migrations", "squash", "library.catalog"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let preview: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        preview["apps"],
+        json!([
+            {"app":"nuages","name":"services"}, {"app":"library","name":"catalog"}
+        ])
+    );
+    let manifest = site
+        .migrations()
+        .squash("library.catalog".parse::<MigrationId>()?)?;
+    assert_eq!(fs::read(&manifest)?, output.stdout);
+    let plan = site.migration_squashed("plan").await?;
+    assert!(
+        plan.contains("Squashed installation through 000002") && plan.contains("board.articles"),
+        "{plan}"
+    );
+    site.migration_squashed("apply").await?;
+    let status = site.migration_command("status").await?;
+    assert!(
+        status.contains("000002 applied")
+            && status.contains("000003 applied")
+            && status.contains("board.articles"),
+        "{status}"
+    );
+    use_library(&site, root.path(), None).await?;
+    acquisitions::exercise(root.path(), None).await
+}
+
+async fn fresh(database: Option<&str>) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let site = app_history(root.path(), database)?;
     site.migration_command("check").await?;
     // The library needs the account table. The host's articles are
     // independent, even though they sort before library on a fresh install.

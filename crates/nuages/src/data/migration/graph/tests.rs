@@ -347,7 +347,7 @@ async fn installed_order_survives_new_earlier_app_and_a_renamed_column() -> Resu
 
 mod installation;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-pub(in crate::data::migration) use installation::exercise;
+pub(in crate::data::migration) use installation::{exercise, exercise_squashed};
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
@@ -407,5 +407,67 @@ async fn app_events_keep_a_compact_prefix_and_pin_each_inverse_to_its_own_instal
         .await?;
     assert_eq!(name, "source");
     db.close().await?;
+    Ok(())
+}
+
+#[test]
+fn squash_covers_only_prerequisites_and_validates_each_original_file() -> Result<()> {
+    let dir = tempdir()?;
+    let files = Migrations::new(dir.path())
+        .model::<Tag>()
+        .model::<Line>()
+        .model::<Alert>()
+        .data_migration(
+            DataMigration::new("orders.copy", 1, &["orders.Line"], |_| {
+                Box::pin(async { Ok(()) })
+            })
+            .skip_on_empty(),
+        )
+        .data_migration(DataMigration::new(
+            "orders.seed",
+            1,
+            &["orders.Line"],
+            |_| Box::pin(async { Ok(()) }),
+        ));
+    for spec in [
+        AppMigration::new("catalog", "initial"),
+        AppMigration::new("orders", "line"),
+        AppMigration::new("alerts", "notice"),
+        AppMigration::new("orders", "copy").data("orders.copy", 1),
+        AppMigration::new("orders", "seed").data("orders.seed", 1),
+    ] {
+        files.make_app(&spec)?.unwrap();
+    }
+    assert!(files.squash("orders.seed".parse::<MigrationId>()?).is_err());
+    let end = "orders.copy".parse::<MigrationId>()?;
+    let preview = files.preview_squash(end.clone())?;
+    let mut value: serde_json::Value = serde_json::from_str(&preview)?;
+    assert_eq!(value["format"], 2);
+    assert_eq!(value["through"], 3);
+    assert_eq!(
+        value["apps"],
+        serde_json::json!([
+            {"app":"catalog","name":"initial"}, {"app":"orders","name":"line"}, {"app":"orders","name":"copy"}
+        ])
+    );
+    assert_eq!(value["skipped_on_empty"][0]["name"], "orders.copy");
+    assert!(!preview.contains("graph_alert"));
+    let manifest = files.squash(end)?;
+    assert_eq!(fs::read_to_string(&manifest)?, preview);
+    files.check_history()?;
+    value["apps"].as_array_mut().unwrap().swap(0, 1);
+    fs::write(&manifest, serde_json::to_vec_pretty(&value)?)?;
+    let message = files.check_history().unwrap_err().to_string();
+    assert!(message.contains("dependency order"), "{message}");
+    fs::write(manifest, preview)?;
+    // Amend an otherwise valid leaf. No dependent file pins its checksum.
+    let leaf = dir.path().join("apps/orders/copy.json");
+    fs::remove_file(dir.path().join("apps/orders/seed.json"))?;
+    files.check_history()?;
+    let mut changed = fs::read(&leaf)?;
+    changed.push(b' ');
+    fs::write(leaf, changed)?;
+    let message = files.check_history().unwrap_err().to_string();
+    assert!(message.contains("invalid squash"), "{message}");
     Ok(())
 }
