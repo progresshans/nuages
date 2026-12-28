@@ -4,6 +4,41 @@
 
 단계별 비교는 해당 소스와 실험 조건에서 확인한 기록이다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
 
+## 독립 앱 Lantern과 Django 비교
+
+2026-12-28, 같은 Mac에서 [별도 생성한 Nuages 앱](FIRST_APP.md)과 Django 6.1.4 앱을 각각 실행했다. Nuages는 [소스](https://github.com/progresshans/nuages/tree/436ce136c91f2850478eb1b1f3b559f8fa4e6b19)의 공개 API와 새 최소 템플릿을 썼다. Django는 Python 3.13.1에서 기본 세션·인증·관리자, ModelForm과 직접 작성한 JSON 뷰를 썼다. DRF, 외부 메일, 외부 큐는 사용하지 않았다. 두 쪽 모두 별개 SQLite와 로컬 수신함을 썼다.
+
+### 무엇을 실제로 만들었나
+
+두 회원이 자신이 등록한 문의만 읽는다. 세션에서 소유자를 정하고 주제는 생성할 때만 고른다. 담당자는 글을 검토하고 수정 이력을 확인한다. 등록 시 영속 알림을 남긴다. 빈 제목과 CSRF 없는 요청, 타인 조회, 읽기 전용 직원의 수정과 오래된 버전의 재저장을 확인했다. JSON·회원 폼·직원 화면에서 버전 충돌은 모두 409였다. 21개의 문의를 두 페이지로 확인했고, 중단 뒤 첫 처리에서 알림 21건이 전달되고 두 번째에는 0건이었다.
+
+- [Nuages 앱](../dev/lantern/src/lib.rs)은 직접 작성한 라이브러리 한 파일 96줄과 생성된 진입점 3줄이다. 화면은 기본 HTML이다. `topic(create_only)`와 `nested_with_picker`를 합치고, 사용자와 직원이 쓰는 같은 모델에 `scope`와 `allows`를 둔다. 저장에 쓰는 `topic_id`와 응답의 `topic`을 별도 DTO 두 개로 만들지 않았다. 알림은 `notify_on_create`를 사용한다.
+- 비교 앱은 Django의 모델·폼·관리자·뷰·URL·작업자 6개 파일 341줄, 부트스트랩과 설정 56줄, HTML 39줄이다. 생성·수정 폼에 공통인 `subject`와 `body`를 각 폼에서 고른다. JSON 출력과 관리자 목록은 별도로 선택하고 공개 응답에서 작성자를 제외한다. 조건부 갱신과 영속 사건·수신함을 앱이 구현한다.
+- 물리적 줄 수에는 빈 줄과 주석이 포함된다. 테스트·환경·생성 이력은 제외했다. 독립적으로 만든 두 구현에서 한쪽에 기본 화면과 알림 처리가 있고 다른 쪽에는 앱용 템플릿과 전달 명령이 있다. 이 차이를 일반적인 개발 생산성 비율로 바꿀 수 없다. Django에는 정교한 화면·관리자 설정을 확장할 여지가 있고 Nuages도 전용 화면을 추가하면 작성량이 늘어난다.
+
+### 읽기와 쓰기의 비용
+
+[시나리오별 수치](reference/lantern-queries.csv) · [Nuages의 요청 검사](../dev/lantern/tests/ownership.rs) · [집계 범위](../crates/nuages/src/data/measurement.rs)
+
+| SQLite에서 실행한 작업 | Nuages 문장 수 | Django 문장 수 | 해석 |
+| --- | ---: | ---: | --- |
+| 회원 JSON·HTML 목록 또는 상세 | 3 | 3 | 1건·20건 동일. 목록은 다음 행 한 건을 더 요청해 다음 페이지 유무를 정한다. |
+| 직원 JSON 목록 또는 상세 | 3 | 5 | 이 Django 앱은 직접 권한과 그룹 권한을 각각 읽었다. |
+| 인증 준비 후 목록 데이터만 | 2 | 1 | Nuages는 접근 정책이 있는 주제를 모아서 따로 읽고 Django는 `select_related("topic")`으로 조인했다. |
+| 관리자 목록, 21건 보유 | 4 | 7 | 양쪽의 전체 건수 표시와 작성자 정보가 다르다. |
+| 회원 JSON 생성 | 8 | 6 | Django 원시 기록 8개에서 BEGIN·COMMIT을 제외했다. |
+| 회원 JSON 수정 | 7 | 4 | Django의 조건부 UPDATE와 Nuages의 강제 감사·검증을 포함한 경로가 다르다. |
+
+Nuages는 드라이버의 직접 트랜잭션 제어를 세지 않는다. `fetches`는 RETURNING을 포함해 결과를 요청한 명령이다. Django는 `CaptureQueriesContext`에서 실제 문장을 구분했다. SQL 수만으로 처리 시간이나 행당 비용을 판단하지 않는다. Django 비교 앱에 소유자·ID 인덱스가 있고 이 Nuages 최소 앱에는 해당 인덱스를 별도 선언하지 않았다. 대규모 환경은 실제 분포에 맞춰 인덱스와 계획을 다시 봐야 한다.
+
+**남은 차이**는 선택 조건이 단순한 to-one 조회에서의 왕복과 편집 후 대기 시간이다. 열 가림이나 관계의 독립 권한이 필요하면 부모 행이 사라지거나 비공개 값이 섞이지 않아야 한다. 20건에서도 조회 2회가 유지되므로 단순히 1회에 맞추려고 검사를 제거하지 않는다.
+
+### 수정하고 다시 실행하기
+
+표시 문구를 바꾸면서 세 번 측정했다. Nuages는 외부 프로젝트의 `verify` 프로필(디버그 정보·증분 빌드 끔), 잠금 고정·오프라인에서 앱 라이브러리와 실행 파일만 다시 빌드했다. 3.30·1.74·1.90초, 중앙값 1.90초였다. 이미 빌드한 뒤 실행한 `check` 중앙값은 0.92초였다. 그 다음 프로세스를 띄워 루프백에서 가입 폼을 읽는 데 37ms가 걸렸다.
+
+Django 앱은 모듈을 변경하고 새 프로세스에서 `manage.py check`를 실행하는 데 중앙값 179ms, 별도 프로세스에서 초기화 후 내부 테스트 클라이언트로 가입 폼을 확인하는 데 199ms였다. Rust 컴파일과 Python 재로딩, 실제 HTTP와 내부 라우터의 경계가 서로 다르다. 두 수치를 나눠 배수를 내거나 개발 서버의 파일 감시 지연으로 해석하지 않는다.
+
 ## P66 소비 앱에서 남은 반복
 
 2026-12-28에 [P66 최종 소스](https://github.com/progresshans/nuages/tree/fb9386c329134f5552d056664216dbf681c9c240)와 Django 6.1.4를 비교했다. 기본 CRUD는 모델에서 바로 시작할 수 있다. 이제 개발 비용이 커지는 곳은 **같은 데이터를 다른 권한·반환 타입으로 읽거나 여러 업무를 한 화면에 조합하는 시점**이다. [변경할 호출](API.md#전면-리팩토링에서-검토할-호출)과 [검증할 앱](ROADMAP.md#구현과-소비-앱-전환)을 연결한다.
@@ -37,7 +72,7 @@ Board·Agenda·Books·Shop·Supply·Desk Kit과 `dev/orchard/v0.6/orchard`의 `s
 
 먼저 Python Cryptography와 OpenSSL의 단건 연산에서 CPU 시간과 메모리의 차이를 확인했다. 최종 판단에는 [Nuages의 실제 Rust HTTP 비교](LOAD.md#로그인-해시-선택-실험)를 사용했다. [OWASP가 제시한 구성](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id) 중 7 MiB·5회는 기존 19 MiB·2회보다 시험 서버의 총 CPU 시간과 최대 메모리를 줄였다. PBKDF2는 상주 메모리가 가장 작아 선택 방식으로 남긴다. [확정한 정책과 미결 사항](SECURITY.md#비밀번호-저장-정책-전환)
 
-P66의 비밀번호 설정에서 `attempt_limit`을 0으로 만들면 설정 검사가 실패한다. [시도 기록](../crates/nuages/src/auth/mod.rs)을 공유하는 호출 지점 12곳은 로그인 외에 복구, 이메일, MFA 설정과 소셜 계정 처리에도 쓰인다. 작업별 카운터는 구분되지만 한도 설정은 공통이다. 로그인 실패 정책을 분리할 때 다른 인증 절차의 보호는 보존한다. [Django의 기본 인증 백엔드](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/)와 [새 프로젝트 검증기 설정](https://docs.djangoproject.com/en/6.1/topics/auth/passwords/#password-validation)에서 기본 제공과 앱 선택을 구분하는 방식을 참고했다.
+P66의 비밀번호 설정에서 `attempt_limit`을 0으로 만들면 설정 검사가 실패한다. [당시 시도 기록](https://github.com/progresshans/nuages/blob/fb9386c329134f5552d056664216dbf681c9c240/crates/nuages/src/auth/mod.rs)을 공유하는 호출 지점 12곳은 로그인 외에 복구, 이메일, MFA 설정과 소셜 계정 처리에도 쓰인다. 작업별 카운터는 구분되지만 한도 설정은 공통이다. 로그인 실패 정책을 분리할 때 다른 인증 절차의 보호는 보존한다. [Django의 기본 인증 백엔드](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/)와 [새 프로젝트 검증기 설정](https://docs.djangoproject.com/en/6.1/topics/auth/passwords/#password-validation)에서 기본 제공과 앱 선택을 구분하는 방식을 참고했다.
 
 ## P66에서 다시 본 프레임워크 선택 기준
 
