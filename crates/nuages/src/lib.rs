@@ -8,6 +8,7 @@ compile_error!("Select a Nuages database feature: sqlite, postgres, or mysql.");
 extern crate self as nuages;
 mod db;
 mod deadline;
+pub use data::atomic;
 pub use deadline::Deadline;
 pub mod error;
 pub use data::{
@@ -76,6 +77,7 @@ pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
 pub mod prelude {
+    pub use crate::atomic;
     pub use crate::auth::{Accounts, Actor, SessionKey};
     pub use crate::data::{AppMigration, MigrationGraph, MigrationId, MigrationNode, OnConflict};
     pub use crate::data::{

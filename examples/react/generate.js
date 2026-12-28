@@ -29,8 +29,10 @@ function javascript(client, title, operations) {
       fields.push(`    ${key}: ${encoded},`);
     }
     descriptors.push(`  ${name}: {\n${fields.join("\n")}\n  },`);
-    const signature = [...args, "query = {}"].join(", ");
-    const inputs = [...args, "query"].join(", ");
+    const params = [...args, "query"];
+    if (operation.conditional) params.push("headers");
+    const signature = params.map(key => args.includes(key) ? key : key + " = {}").join(", ");
+    const inputs = params.join(", ");
     methods.push(`    ${name}: (${signature}) => call("${name}", { ${inputs} }),`);
   }
   return [

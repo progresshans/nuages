@@ -47,12 +47,13 @@ pub async fn list(
     page: u32,
 ) -> Result<Page<ProductView>> {
     membership(&mut cmd, org).await?;
-    let products = Product::query().asc(|p| p.id);
-    let rows = products
-        .page_as::<ProductView>(&mut cmd, page, PAGE_SIZE)
-        .await?;
-    cmd.commit().await?;
-    Ok(rows)
+    cmd.run(
+        Product::query()
+            .asc(|p| p.id)
+            .select::<ProductView>()
+            .page(page, PAGE_SIZE),
+    )
+    .await
 }
 
 pub async fn get(
@@ -61,15 +62,7 @@ pub async fn get(
     id: Key<Product>,
 ) -> Result<ProductView> {
     membership(&mut cmd, org).await?;
-    let products = Product::filter(|p| p.id.eq(id));
-    let view = products
-        .page_as::<ProductView>(&mut cmd, 1, 1)
-        .await?
-        .items
-        .pop()
-        .ok_or(Error::NotFound)?;
-    cmd.commit().await?;
-    Ok(view)
+    cmd.run(Product::select::<ProductView>().get(id)).await
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

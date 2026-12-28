@@ -19,9 +19,15 @@ export function clientSchema(client, operations, relocate = path => path) {
         parameters.push({ name, in: "header", required: true, schema: { type: "string" } });
       }
     }
+    if (contract.conditional) {
+      parameters.push({ name: "If-None-Match", in: "header", required: false, schema: { type: "string" } });
+    }
     const responses = { 409: { $ref: "#/components/responses/Problem" } };
     for (const [status, shape] of Object.entries(contract.responses)) {
       responses[status] = shape ? json(shape) : { description: "No content" };
+      if (contract.conditional) {
+        responses[status].headers = { ETag: { required: true, schema: { type: "string" } } };
+      }
     }
     const operation = {
       operationId: methods[name].id ?? name, parameters, responses,

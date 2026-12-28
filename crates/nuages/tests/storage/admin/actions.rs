@@ -13,7 +13,6 @@ fn queue() -> Resource<Request> {
                 .action_label_for(REOPEN, "Review again")
                 .action(ACCEPT)
                 .atomic_bulk_action(ACCEPT)
-                .action_label("Old wording")
                 .action(REOPEN)
                 .bulk_action(REOPEN)
                 .action_label_for(ACCEPT, "Admit"),
@@ -80,7 +79,7 @@ async fn selection_failure_rolls_back_data_history_and_notifications_only_for_at
         .text()?
         .replace("&#x2f;", "/");
     assert!(html.contains("Admit") && html.contains("/office/1/accept/"));
-    assert!(!html.contains("Old wording"));
+    assert!(html.contains("/office/accept-selected/"));
     assert!(!html.contains("Review again") && !html.contains("/reopen-selected/"));
     let stale = [("selected", "2:2"), ("selected", "1:1")];
     let url = "/office/accept-selected/";

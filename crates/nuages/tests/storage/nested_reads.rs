@@ -176,18 +176,18 @@ pub(super) fn register(app: App, published: bool) -> App {
                 ))
             },
         ))
-        .nested(Talk::SPEAKER, speakers().schema::<NameOnly>());
+        .nested(Talk::SPEAKER, speakers().read_as::<NameOnly>());
     #[cfg(feature = "html")]
     let talks = talks
         .pages("/schedule/")
         .admin(Admin::at("/directory/").column(Talk::SPEAKER));
     let badges = Resource::<Talk>::new()
         .name("directory.Badges")
-        .schema::<Card>()
+        .read_as::<Card>()
         .nested(
             Talk::SPEAKER,
             speakers()
-                .schema::<Badge>()
+                .read_as::<Badge>()
                 .with_schema(
                     Schema::new().computed_text("contact", "Contact", &["phone"], |row| {
                         Some(format!("Phone {}", row["phone"].as_str()?))
@@ -195,7 +195,7 @@ pub(super) fn register(app: App, published: bool) -> App {
                 )
                 .nested(
                     Speaker::OFFICE,
-                    Resource::<Office>::new().schema::<Location>().with_schema(
+                    Resource::<Office>::new().read_as::<Location>().with_schema(
                         Schema::new()
                             .field(Office::CAPACITY, FieldOptions::new().alias("seats"))
                             .computed_text("welcome", "Welcome", &["host"], |row| {
@@ -224,28 +224,30 @@ pub(super) fn register(app: App, published: bool) -> App {
             .uuid("speaker")
             .public(),
         )
-        .list_view("talk_cards", "/cards/", |ctx| async move {
-            ctx.json(ctx.objects().page(ctx.page()?).await?)
-        });
+        .view(Route::list(
+            "talk_cards",
+            "/cards/",
+            |ctx: ListView<Talk>| async move { ctx.json(ctx.objects().page(ctx.page()?).await?) },
+        ));
     let titles = Resource::<Talk>::new()
         .name("directory.Titles")
-        .schema::<Title>()
-        .nested(Talk::SPEAKER, speakers().schema::<NameOnly>())
+        .read_as::<Title>()
+        .nested(Talk::SPEAKER, speakers().read_as::<NameOnly>())
         .api("/titles/");
     let program = Resource::<Talk>::new()
         .name("directory.Program")
         .read_only()
-        .nested(Talk::SPEAKER, speakers().schema::<PublicKey>())
+        .nested(Talk::SPEAKER, speakers().read_as::<PublicKey>())
         .api("/program/");
     let notes = Resource::<Note>::new()
         .read_only()
-        .nested(Note::TALK, Resource::<Talk>::new().schema::<Title>())
+        .nested(Note::TALK, Resource::<Talk>::new().read_as::<Title>())
         .api("/notes/")
         .view(Route::list("directory.preview", "/note-preview/{id}/", batches::preview).public());
     let labels = Resource::<Note>::new()
         .name("directory.LabelNotes")
         .read_only()
-        .nested(Note::TALK, Resource::<Talk>::new().schema::<TalkLabel>())
+        .nested(Note::TALK, Resource::<Talk>::new().read_as::<TalkLabel>())
         .api("/label-notes/");
     app.mount(talks)
         .mount(badges)
@@ -267,7 +269,7 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
             .project(root.path())
     };
     let talks = || Resource::<Talk>::new().api("/talks/");
-    let names = || speakers().schema::<NameOnly>();
+    let names = || speakers().read_as::<NameOnly>();
     let raw = project(talks().read_only())?.describe();
     assert_eq!(
         output(&raw["paths"], "/talks/{id}/")["speaker"]["format"],
@@ -276,7 +278,7 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
     project(talks().nested(Talk::SPEAKER, names()))?;
     for invalid in [
         talks()
-            .schema::<Title>()
+            .read_as::<Title>()
             .with_schema(Schema::new().computed_text("listing", "Listing", &["speaker"], |_| None)),
         talks()
             .nested(Talk::SPEAKER, names())
@@ -299,7 +301,7 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
     // authorize assigning an existing office by a client-supplied key.
     let writable = Resource::<Speaker>::new().api("/people/").nested(
         Speaker::OFFICE,
-        Resource::<Office>::new().schema::<Location>(),
+        Resource::<Office>::new().read_as::<Location>(),
     );
     assert!(matches!(
         App::new("Directory")
@@ -734,7 +736,7 @@ fn an_implicit_nested_key_cannot_assign_a_second_reference() -> Result<()> {
                 Resource::<Pair>::new()
                     .api("/pairs/")
                     .with_schema(schema)
-                    .nested(Pair::SPEAKER, speakers().schema::<NameOnly>()),
+                    .nested(Pair::SPEAKER, speakers().read_as::<NameOnly>()),
             )
             .project(root.path())
     };

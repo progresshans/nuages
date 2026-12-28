@@ -89,17 +89,17 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     assert_eq!(
         all.clone()
             .filter(Tag::NAME.eq("café".into()))
-            .count(&mut db)
+            .count_on(&mut db)
             .await?,
         1
     );
-    assert_eq!(all.count(&mut db).await?, 5);
+    assert_eq!(all.count_on(&mut db).await?, 5);
     assert!(matches!(
-        all.one(&mut db).await,
+        all.one_on(&mut db).await,
         Err(Error::MultipleObjects)
     ));
     let updated = all
-        .update(
+        .update_on(
             &mut db,
             Key::new(highest)?,
             None,
@@ -107,11 +107,11 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
         )
         .await?;
     assert_eq!(updated.name, "new");
-    for old in all.clone().filter(!Tag::ID.eq(id)).keys(&mut db).await? {
-        all.delete(&mut db, old, None).await?;
+    for old in all.clone().filter(!Tag::ID.eq(id)).keys_on(&mut db).await? {
+        all.delete_on(&mut db, old, None).await?;
     }
     assert!(matches!(
-        all.get(&mut db, updated.id).await,
+        all.get_on(&mut db, updated.id).await,
         Err(Error::NotFound)
     ));
     drop(db);
@@ -124,7 +124,7 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     assert!(!plan.contains("DROP TABLE"));
     assert_eq!(next.apply(db.sqlite()).await?, 1);
     let tags = Query::<v2::Tag>::new(Filter::all());
-    let kept = tags.one(&mut db).await?;
+    let kept = tags.one_on(&mut db).await?;
     assert_eq!(
         (kept.id.get(), &kept.name, kept.slug),
         (id.get(), &text, None)
@@ -133,10 +133,10 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
         slug: Change::Set(Some("slug".into())),
         ..Default::default()
     };
-    tags.update(&mut db, kept.id, None, patch.into_assignments())
+    tags.update_on(&mut db, kept.id, None, patch.into_assignments())
         .await?;
     assert_eq!(
-        tags.get(&mut db, kept.id).await?.slug.as_deref(),
+        tags.get_on(&mut db, kept.id).await?.slug.as_deref(),
         Some("slug")
     );
     let new = insert::<v2::Tag>(&mut db, vec![v2::Tag::NAME.set("fresh".into())]).await?;
@@ -185,7 +185,7 @@ async fn history_tampering_drift_and_unsupported_changes_stop_without_data_loss(
     ));
     assert_eq!(
         Query::<v2::Tag>::new(Filter::all())
-            .get(&mut db, saved.id)
+            .get_on(&mut db, saved.id)
             .await?
             .name,
         "safe"
@@ -313,7 +313,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
     assert_eq!(draft.value(Article::AUTHOR.field()), json!("1"));
     let all = Query::new(Filter::all());
     let approved = all
-        .update(
+        .update_on(
             &mut db,
             public.id,
             Some(public.version),
@@ -325,16 +325,16 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         .await?;
     assert_eq!(approved.version.get(), 2);
     assert!(matches!(
-        all.update(&mut db, public.id, Some(public.version), vec![])
+        all.update_on(&mut db, public.id, Some(public.version), vec![])
             .await,
         Err(Error::StaleVersion)
     ));
     let touched = all
-        .update(&mut db, public.id, Some(approved.version), vec![])
+        .update_on(&mut db, public.id, Some(approved.version), vec![])
         .await?;
     assert_eq!(touched.version.get(), 3);
     assert!(matches!(
-        all.delete(&mut db, public.id, None).await,
+        all.delete_on(&mut db, public.id, None).await,
         Err(Error::Invalid(_))
     ));
     let scope = Article::PUBLISHED
@@ -362,14 +362,14 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
             .await
             .is_err()
     );
-    assert_eq!(visible.page(&mut db, 2, 1).await?.items[0].id, draft.id);
+    assert_eq!(visible.page_on(&mut db, 2, 1).await?.items[0].id, draft.id);
     assert!(matches!(
-        visible.get(&mut db, hidden.id).await,
+        visible.get_on(&mut db, hidden.id).await,
         Err(Error::NotFound)
     ));
     assert!(matches!(
         visible
-            .update(&mut db, hidden.id, Some(hidden.version), vec![])
+            .update_on(&mut db, hidden.id, Some(hidden.version), vec![])
             .await,
         Err(Error::NotFound)
     ));
@@ -378,15 +378,15 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         visible
             .clone()
             .filter(drafts.clone())
-            .count(&mut db)
+            .count_on(&mut db)
             .await?,
         1
     );
     let parents = Query::<Author>::new(Filter::related(Article::AUTHOR, scope.clone().and(drafts)));
-    assert_eq!(parents.keys(&mut db).await?, vec![a]);
+    assert_eq!(parents.keys_on(&mut db).await?, vec![a]);
     assert_eq!(
         Query::<Author>::new(Filter::related(Article::AUTHOR, scope))
-            .keys(&mut db)
+            .keys_on(&mut db)
             .await?,
         vec![a, b]
     );
@@ -394,7 +394,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         visible
             .clone()
             .filter(Article::TITLE.contains("%_"))
-            .one(&mut db)
+            .one_on(&mut db)
             .await?
             .id,
         draft.id
@@ -403,21 +403,21 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         !visible
             .clone()
             .filter(Filter::contains(Article::TITLE.field(), "' OR 1=1 --")?)
-            .exists(&mut db)
+            .exists_on(&mut db)
             .await?
     );
     assert!(
         !visible
             .clone()
             .filter(Article::ID.is_in([]))
-            .exists(&mut db)
+            .exists_on(&mut db)
             .await?
     );
     assert_eq!(
         visible
             .clone()
             .filter(Article::REVIEW_NOTE.is_null())
-            .count(&mut db)
+            .count_on(&mut db)
             .await?,
         2
     );
@@ -425,7 +425,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         visible
             .clone()
             .filter(!Article::REVIEW_NOTE.eq(Some("x".into())))
-            .count(&mut db)
+            .count_on(&mut db)
             .await?,
         0
     );
@@ -433,7 +433,7 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         !visible
             .clone()
             .filter(Article::TITLE.contains("draft"))
-            .exists(&mut db)
+            .exists_on(&mut db)
             .await?
     );
     for invalid in [
@@ -441,13 +441,13 @@ async fn scoped_joins_subqueries_filters_and_versioned_mutations() -> Result<()>
         Article::TITLE.eq("a\0b".to_owned()),
     ] {
         assert!(matches!(
-            visible.clone().filter(invalid).count(&mut db).await,
+            visible.clone().filter(invalid).count_on(&mut db).await,
             Err(Error::Invalid("title"))
         ));
     }
-    assert_eq!(visible.first(&mut db).await?.unwrap().id, public.id);
+    assert_eq!(visible.first_on(&mut db).await?.unwrap().id, public.id);
     assert!(!approved.title.is_empty());
-    assert_eq!(visible.count(&mut db).await?, 2);
+    assert_eq!(visible.count_on(&mut db).await?, 2);
     Ok(())
 }
 
@@ -508,7 +508,7 @@ async fn managed_tables_reject_modified_behavior_and_broken_account_references()
     history.check(db.sqlite()).await?;
     assert_eq!(
         Query::<Article>::new(Filter::all())
-            .one(&mut db)
+            .one_on(&mut db)
             .await?
             .author
             .id()

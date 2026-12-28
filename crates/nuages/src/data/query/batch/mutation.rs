@@ -204,7 +204,7 @@ impl<M: Model> Query<M> {
                 // Drivers can omit rows removed by FK actions in this or
                 // an earlier chunk. Only accept a short count if none of
                 // the previously locked keys remain.
-                let mut check = target.select(conn.dialect(), "SELECT 1")?;
+                let mut check = target.select_sql(conn.dialect(), "SELECT 1")?;
                 restrict_keys(&mut check, conn.dialect(), M::field("id")?, batch);
                 check.push(" LIMIT 1");
                 if check.fetch_optional(&mut *conn).await?.is_some() {

@@ -120,10 +120,25 @@ async fn read_pages_do_not_grant_edits_or_expose_unselected_columns() -> Result<
                 .read_only()
                 .list_template("desk/digest.html"),
         );
-    let app=start(dir.path(), App::new("Clinic")
-        .template_in("desk","card.html","{{ article.display_fields|length }}:{{ article.display_fields[0].value }}{{ article.note }}")
-        .template_in("desk","digest.html","{{ items|length }} {{ items[0].edit_url }}")
-        .mount(requests()).mount(directory).mount(other).admin_site("/admin/")).await?;
+    let app = start(
+        dir.path(),
+        App::new("Clinic")
+            .template_in(
+                "desk",
+                "card.html",
+                "{{ fields|length }}:{{ fields[0].value }}{{ record.note }}",
+            )
+            .template_in(
+                "desk",
+                "digest.html",
+                "{{ records|length }} {{ records[0].links.edit }}",
+            )
+            .mount(requests())
+            .mount(directory)
+            .mount(other)
+            .admin_site("/admin/"),
+    )
+    .await?;
     let mut editor = sign_in(&app, "editor", true).await?;
     let mut visitor = sign_in(&app, "observer", false).await?;
     app.client().get("/admin/").await?.expect_status(401);
@@ -258,6 +273,7 @@ async fn history_is_currently_authorized_and_uses_only_visible_change_names() ->
     );
     let page = visitor.get(history).await?.expect_status(200);
     let text = page.text()?;
+    assert!(text.replace("&#x2f;", "/").contains(r#"href="/office/1/""#));
     assert!(text.contains(changed.header("x-request-id").unwrap()));
     assert!(!text.contains(created.header("x-request-id").unwrap()));
     assert!(!text.contains(">note<"));

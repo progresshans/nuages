@@ -95,10 +95,13 @@ async fn process(ctx: TaskContext) -> Outcome {
     let TaskInput::Command { object, model, .. } = ctx.input() else {
         return Outcome::Stop;
     };
+    let id = UuidKey::<Company>::from_object_id(*object).unwrap();
+    if Company::get(id).await.is_err() {
+        return Outcome::Stop;
+    }
     let Ok(mut command) = ctx.command().await else {
         return Outcome::Stop;
     };
-    let id = UuidKey::<Company>::from_object_id(*object).unwrap();
     if model == Company::NAME
         && Some(command.request_id()) == ctx.request_id()
         && command
@@ -144,6 +147,7 @@ fn definition(url: Option<&str>, process_key: TaskKey) -> Result<App> {
         .task(Task::idempotent(process_key, RETRY, process))
         .task(Task::idempotent(SCOPED, RETRY, |ctx| async move {
             if matches!(ctx.command().await, Err(Error::Forbidden))
+                && matches!(Company::count().await, Err(Error::Forbidden))
                 && let Ok((command, member)) = ctx
                     .member_command::<Company, Member, User>(Member::ACCOUNT, Member::ACTIVE)
                     .await
@@ -161,6 +165,7 @@ fn definition(url: Option<&str>, process_key: TaskKey) -> Result<App> {
         }))
         .task(Task::idempotent(DAILY, RETRY, |ctx| async move {
             if matches!(ctx.command().await, Err(Error::Forbidden))
+                && Company::count().await.is_ok()
                 && let Ok(tx) = ctx.transaction().await
                 && tx.rollback().await.is_ok()
             {

@@ -410,7 +410,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                             .retire(tx.connection_mut(), M::TABLE, &id.to_string(), None)
                             .await?;
                     }
-                    query.delete(tx.connection_mut(), id, version).await?;
+                    query.delete_on(tx.connection_mut(), id, version).await?;
                     (id, "delete", vec![], version, true, false)
                 } else {
                     let (action_name, submitted, updated, notify) = if mutation.is_edit() {
@@ -498,7 +498,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         };
                         let submitted = values.iter().map(|v| v.field()).collect::<Vec<_>>();
                         let updated = query
-                            .update(tx.connection_mut(), id, version, values)
+                            .update_on(tx.connection_mut(), id, version, values)
                             .await?;
                         if !submitted.is_empty() && self.has_pickers() {
                             self.check_action_choices(

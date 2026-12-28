@@ -107,7 +107,7 @@ pub(crate) fn mount(app: App) -> App {
         .name("library.books")
         .api("/api/books/")
         .nested(b.press, press::card())
-        .list_view("library.mine", "/api/my-books/", mine)
+        .view(Route::list("library.mine", "/api/my-books/", mine))
         .search(b.title)
         .filter_by(b.is_public)
         .order_by(b.id.desc());

@@ -161,7 +161,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 // and expected version are checked again at the write boundary.
                 {
                     let mut read = super::organization::Read::open(&ctx, member).await?;
-                    let row = self.query(Some(actor))?.get(read.connection(), id).await?;
+                    let row = self
+                        .query(Some(actor))?
+                        .get_on(read.connection(), id)
+                        .await?;
                     if !row.allows(actor, Action::Edit) {
                         return Err(Error::Forbidden);
                     }
@@ -203,7 +206,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 };
                 let row = self
                     .query(ctx.actor())?
-                    .get(tx.connection_mut(), id)
+                    .get_on(tx.connection_mut(), id)
                     .await?;
                 let file = media
                     .current(tx.connection_mut(), M::TABLE, id.object_id())

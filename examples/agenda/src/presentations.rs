@@ -96,10 +96,10 @@ pub(super) fn resource() -> Resource<Presentation> {
                 .history()
                 .action(APPROVE)
                 .bulk_action(APPROVE)
-                .action_label("승인")
+                .action_label_for(APPROVE, "승인")
                 .action(REJECT)
                 .atomic_bulk_action(REJECT)
-                .action_label("반려"),
+                .action_label_for(REJECT, "반려"),
         )
         .admin_list_page_for("review", "발표 심사", schedule_staff, "agenda/review.html");
     submissions

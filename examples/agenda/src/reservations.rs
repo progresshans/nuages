@@ -109,7 +109,7 @@ pub(super) fn resource() -> Resource<Reservation> {
             .column(Reservation::CONFIRMED)
             .action(CONFIRM)
             .bulk_action(CONFIRM)
-            .action_label("예약 확정"),
+            .action_label_for(CONFIRM, "예약 확정"),
     );
     bookings
 }

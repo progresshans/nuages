@@ -172,7 +172,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                         query
                             .clone()
                             .filter(key.is_in(chunk.iter().copied()))
-                            .all(db)
+                            .all_on(db)
                             .await?,
                     );
                 }
@@ -183,7 +183,7 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
                     .max_rows
                     .unwrap_or(usize::MAX)
                     .min(r.size as usize);
-                let page = query.page(db, 1, limit as u32).await?;
+                let page = query.page_on(db, 1, limit as u32).await?;
                 more = page.has_next;
                 page.items
             };

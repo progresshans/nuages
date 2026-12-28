@@ -203,10 +203,10 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     assert_eq!(end.items, [((last, "Closing".to_owned()), Some(None))]);
     let ids: Vec<_> = page.items.iter().map(|((id, _), _)| *id).collect();
     assert_eq!(
-        tx.project_page(shows.project(Show::ID), 1, 3).await?.items,
+        shows.project(Show::ID).page(&mut tx, 1, 3).await?.items,
         ids
     );
-    let references = tx.project_page(shows.project(Show::LEAD), 1, 3).await?;
+    let references = shows.project(Show::LEAD).page(&mut tx, 1, 3).await?;
     assert_eq!(
         references.items,
         [Some(UuidRef::new(host)), Some(UuidRef::new(hidden)), None]
@@ -292,13 +292,12 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 
     // A protected model cannot be used as a target or an indirect probe.
     assert!(matches!(
-        tx.project_page(speakers.project(Speaker::NOTES), 1, 2)
-            .await,
+        speakers.project(Speaker::NOTES).page(&mut tx, 1, 2).await,
         Err(Error::Forbidden)
     ));
     let forged = Column::<Speaker, bool>::__new(Speaker::NAME.field());
     assert!(matches!(
-        tx.project_page(speakers.project(forged), 1, 2).await,
+        speakers.project(forged).page(&mut tx, 1, 2).await,
         Err(Error::Invalid(_))
     ));
     let reviews = Query::<Review>::new(Filter::all());

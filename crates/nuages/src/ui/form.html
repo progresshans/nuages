@@ -105,6 +105,6 @@
   {% elif account and kind != 'login' and urls.login %}
   <p class="switch"><a href="{{ urls.login|local_url }}">{{ t("back_login") }}</a></p>
   {% endif %}
-  {% if record is defined or article %}{% include "cover.html" %}{% endif %}
+  {% if record is defined %}{% include "cover.html" %}{% endif %}
 </div>
 {% endblock %}

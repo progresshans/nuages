@@ -78,7 +78,7 @@ mod books;
 
 [books.rs](books.rs)의 `mount`는 `App`을 받아 다음 순서로 등록한 뒤 갱신된 앱을 돌려준다.
 
-1. `Resource::<Book>::new()`에 `.name("library.books")`, `.api("/api/books/")`, `.list_view("library.mine", "/api/my-books/", mine)`를 연결한다.
+1. `Resource::<Book>::new()`에 `.name("library.books")`, `.api("/api/books/")`, `.view(Route::list("library.mine", "/api/my-books/", mine))`를 연결한다.
 2. `html` 기능이 켜져 있으면 `.pages("/books/")`, `.detail_template("library/detail.html")`과 선택한 관리자 설정을 붙인다.
 3. 같은 기능 조건에서 `app.template("library/detail.html", include_str!("../templates/library/detail.html"))`로 [상세 템플릿](detail.html)을 등록한다. `include_str!`의 상대 경로는 `src/books.rs`를 기준으로 계산한다.
 4. `app.mount(books)`로 한 번만 등록한다. `App::model::<Book>()`을 추가할 필요가 없다.

@@ -1,0 +1,259 @@
+//! The active application is a property of a polled future, not a global
+//! pool or a thread. The connection is chosen only at evaluation time.
+use super::Transaction;
+use crate::{
+    Application, Command, Context, Error, Result, app::Runtime, db::TxMode, service::CommandSource,
+    web::Credential,
+};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+tokio::task_local! {
+    static CURRENT: Frame;
+}
+
+#[derive(Clone)]
+pub(crate) enum Frame {
+    Local(Arc<Runtime>),
+    Request(Arc<Request>),
+    Task(Arc<Runtime>, i64, Arc<str>),
+    Restricted,
+    Active(Arc<Mutex<Slot>>),
+}
+
+pub(crate) struct Request {
+    runtime: Arc<Runtime>,
+    credential: Credential,
+    id: String,
+    read_only: bool,
+}
+
+type Slot = Option<Box<Unit>>;
+pub(crate) enum Unit {
+    Storage(Transaction),
+    Service(Command),
+}
+
+impl Unit {
+    fn tx(&mut self) -> &mut Transaction {
+        match self {
+            Self::Storage(tx) => tx,
+            Self::Service(cmd) => cmd,
+        }
+    }
+
+    async fn finish<T>(self: Box<Self>, result: Result<T>) -> Result<T> {
+        match result {
+            Ok(value) => {
+                match *self {
+                    Self::Storage(tx) => tx.commit().await?,
+                    Self::Service(cmd) => cmd.commit().await?,
+                }
+                Ok(value)
+            }
+            Err(error) => {
+                let rollback = match *self {
+                    Self::Storage(tx) => tx.rollback().await,
+                    Self::Service(cmd) => cmd.rollback().await,
+                };
+                // Preserve the operation's error when the abort is confirmed.
+                rollback?;
+                Err(error)
+            }
+        }
+    }
+}
+
+fn current() -> Result<Frame> {
+    CURRENT.try_with(Clone::clone).map_err(|_| {
+        Error::Schema("no current application: run this future in Application::scope".into())
+    })
+}
+
+fn independent() -> Result<()> {
+    if matches!(current(), Ok(Frame::Active(_))) {
+        return Err(Error::Schema("cannot replace an active transaction".into()));
+    }
+    Ok(())
+}
+
+fn busy() -> Error {
+    Error::Schema("an atomic block owns one connection; await each operation in sequence".into())
+}
+
+impl Frame {
+    pub(crate) fn request(ctx: &Context) -> Self {
+        if ctx.state.commands
+            && ctx.actor().is_some()
+            && let Some(credential) = &ctx.credential
+        {
+            return Self::Request(Arc::new(Request {
+                runtime: ctx.state.clone(),
+                credential: credential.clone(),
+                id: ctx.id.clone(),
+                read_only: ctx.read_only,
+            }));
+        }
+        Self::Restricted
+    }
+
+    pub(crate) fn bind<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
+        CURRENT.scope(self, future)
+    }
+
+    async fn begin(self, mode: TxMode) -> Result<Box<Unit>> {
+        let unit = match self {
+            // No application code runs before the first statement. It pins
+            // the read view itself, so a separate SELECT 1 is unnecessary.
+            Self::Local(runtime) => Unit::Storage(runtime.transaction_for(mode, None).await?),
+            Self::Request(request) => {
+                let mode = if request.read_only {
+                    TxMode::Snapshot
+                } else {
+                    mode
+                };
+                Unit::Service(
+                    request
+                        .runtime
+                        .command(
+                            CommandSource::Request(&request.credential),
+                            request.id.clone(),
+                            mode,
+                            None,
+                        )
+                        .await?,
+                )
+            }
+            Self::Task(runtime, actor, id) => Unit::Service(
+                runtime
+                    .command(
+                        CommandSource::Task(actor),
+                        id.to_string(),
+                        TxMode::Write,
+                        None,
+                    )
+                    .await?,
+            ),
+            Self::Restricted => return Err(Error::Forbidden),
+            Self::Active(_) => return Err(busy()),
+        };
+        Ok(Box::new(unit))
+    }
+}
+
+/// Trusted, explicitly selected application. Network and job handlers get
+/// their restricted execution context from dispatch, never from a global.
+impl Application {
+    /// Evaluate model operations against this application. This also selects
+    /// the database when using more than one independently configured app.
+    /// Each terminal operation gets its own transaction unless wrapped in
+    /// [atomic]. Spawned tasks must explicitly choose their own application.
+    pub fn scope<T>(
+        &self,
+        work: impl Future<Output = Result<T>>,
+    ) -> impl Future<Output = Result<T>> {
+        let frame = Frame::Local(self.state.clone());
+        let work = Box::pin(work);
+        async move {
+            independent()?;
+            frame.bind(work).await
+        }
+    }
+}
+
+impl Command {
+    /// Use this already authenticated command, preserving actor, selected
+    /// membership and read-only mode. Commit on success, roll back on error.
+    pub async fn run<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        independent()?;
+        run(Box::new(Unit::Service(self)), work).await
+    }
+}
+
+impl Transaction {
+    /// Use this transaction for model operations, with its existing scope
+    /// and deadline. Commit on success, roll back on error.
+    pub async fn run<T>(self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        independent()?;
+        run(Box::new(Unit::Storage(self)), work).await
+    }
+}
+
+// A cancelled statement in a retained atomic block can have an unknown
+// result. Do not allow later work or the outer commit to treat it as a no-op.
+struct InFlight<'a> {
+    tx: &'a mut Transaction,
+    done: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.tx.rollback_only = true;
+        }
+    }
+}
+
+pub(super) async fn access<T>(
+    mode: TxMode,
+    work: impl AsyncFnOnce(&mut Transaction) -> Result<T>,
+) -> Result<T> {
+    let frame = current()?;
+    if let Frame::Active(unit) = frame {
+        let mut guard = unit.try_lock().map_err(|_| busy())?;
+        let tx = guard.as_mut().ok_or(Error::Storage)?.tx();
+        tx.check_ready()?;
+        if mode == TxMode::Write {
+            tx.require_write()?;
+        }
+        let mut operation = InFlight { tx, done: false };
+        let result = work(operation.tx).await;
+        operation.done = true;
+        return result;
+    }
+    let mut unit = Box::pin(frame.begin(mode)).await?;
+    let result = work(unit.tx()).await;
+    Box::pin(unit.finish(result)).await
+}
+
+fn transaction(slot: &mut Slot) -> Result<&mut Transaction> {
+    slot.as_deref_mut().map(Unit::tx).ok_or(Error::Storage)
+}
+
+// Move, rather than borrow, the unit while polling the inner future. If it
+// is cancelled, the outer slot stays empty and can never commit. A child
+// holding a guard cannot be mistaken for a completed operation.
+async fn lend<T>(slot: &mut Slot, work: impl Future<Output = Result<T>>) -> Result<T> {
+    let unit = Arc::new(Mutex::new(slot.take()));
+    let result = Frame::Active(unit.clone()).bind(work).await;
+    *slot = unit.try_lock().map_err(|_| busy())?.take();
+    transaction(slot)?;
+    result
+}
+
+async fn run<T>(unit: Box<Unit>, work: impl Future<Output = Result<T>>) -> Result<T> {
+    let mut slot = Some(unit);
+    let result = lend(&mut slot, work).await;
+    Box::pin(slot.ok_or(Error::Storage)?.finish(result)).await
+}
+
+/// Execute a group of operations in the current application as one unit.
+/// Nested blocks use a real database savepoint. Returning an error rolls
+/// back the block. Cancellation inside a savepoint aborts the outer unit.
+/// This never retries an application future or starts independent tasks.
+pub fn atomic<T>(work: impl Future<Output = Result<T>>) -> impl Future<Output = Result<T>> {
+    // Bound the layout of nested blocks. In particular, do not duplicate
+    // user futures in the savepoint and root branches of every caller.
+    let work = Box::pin(work);
+    Box::pin(async move {
+        let frame = current()?;
+        if let Frame::Active(unit) = frame {
+            let mut slot = unit.try_lock().map_err(|_| busy())?;
+            return Transaction::savepoint_for(&mut *slot, transaction, async |slot| {
+                lend(slot, work).await
+            })
+            .await;
+        }
+        run(frame.begin(TxMode::Write).await?, work).await
+    })
+}
