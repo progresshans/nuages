@@ -209,10 +209,14 @@ async fn other_active<'a>(
     let observation = state.metrics.start();
     // Keep the permit through the handler. Dropping an in-flight future
     // releases it even when the caller disconnects.
+    let host = check_host(&req, state);
+    let method = req.method().clone();
     let mut _slot = None;
     let admitted = async {
-        check_host(&req, state)?;
-        _slot = Some(state.admission.enter(req.method(), &state.metrics).await?);
+        // The streaming body remains with the outer future. Only the
+        // checked host result and HTTP method are needed across this wait.
+        host?;
+        _slot = Some(state.admission.enter(&method, &state.metrics).await?);
         chain.enter(&RequestHeaders::default()).await
     }
     .await;
