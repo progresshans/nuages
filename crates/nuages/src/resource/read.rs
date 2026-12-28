@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use super::{Order, mask, report::Selection};
 use crate::db::Conn;
@@ -507,10 +510,8 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         via: Column<M, impl Relation<T> + Store + 'static>,
         id: impl RecordKey<T>,
     ) -> Result<Self> {
-        if !via.references::<T>() || !self.view.resource.is_nested(via.field()) {
-            return Err(Error::Invalid("expected a nested parent reference"));
-        }
-        self.parents.push((via.field(), id.object_id()));
+        let field = self.view.resource.parent_column::<T>(via)?;
+        self.parents.push((field, id.object_id()));
         Ok(self)
     }
 
@@ -593,6 +594,34 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     pub async fn get_many(&self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
         read_on(self.view, self.view.member.as_deref(), true, async |db| {
             self.prepare(db).await?.get_many(db, ids).await
+        })
+        .await
+    }
+
+    /// Get one preview per nested parent on this request's snapshot.
+    /// See [crate::ResourceQuery::prefetch].
+    pub async fn prefetch<T: Model>(
+        &self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        parents: &[T::Id],
+        size: u32,
+    ) -> Result<HashMap<T::Id, Page<Value>>> {
+        self.read(async |selection, db| selection.prefetch::<T>(db, via, parents, size).await)
+            .await
+    }
+
+    /// Group this request's permitted rows by visible nested parent.
+    /// See [crate::ResourceQuery::aggregate_for].
+    pub async fn aggregate_for<T: Model, A: Measures<M>>(
+        &self,
+        via: Column<M, impl Relation<T> + Store + Send + 'static>,
+        parents: &[T::Id],
+        measures: A,
+    ) -> Result<HashMap<T::Id, Option<A::Output>>> {
+        self.read(async |selection, db| {
+            selection
+                .aggregate_for::<T, A>(db, via, parents, measures)
+                .await
         })
         .await
     }
