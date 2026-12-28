@@ -190,9 +190,10 @@ pub trait Policy<Site = ()>: Model {
     /// Writes recheck under lock. This rule may affect every list input.
     const ROW_ACCESS: Option<RowAccess<Self>> = None;
 
-    /// Hide individual columns with `Self::NOTE.hide_if(|row, _| row.closed)`.
-    /// SQL can still page on unaffected fields. When [Self::ROW_ACCESS] is
-    /// also set, its conservative input checks remain in force.
+    /// Use `Self::NOTE.hide_when(Self::CLOSED)` for a local boolean or
+    /// [Column::hide_if] for arbitrary Rust logic. The former can participate
+    /// in SQL filters and searches. When [Self::ROW_ACCESS] is also set,
+    /// its conservative input checks remain in force.
     const FIELD_MASKS: &'static [FieldMask<Self>] = &[];
 
     fn can_create(actor: &Actor) -> bool {

@@ -120,14 +120,12 @@ struct Criteria<'a, M> {
 }
 
 impl Inputs<'_> {
-    pub(super) fn requiring(required: Fields) -> Self {
-        Self {
-            required,
-            search: None,
+    // Reports, narrowed views and per-parent previews can add required
+    // inputs after preparing the query. Bind their guards at the same time.
+    pub(super) fn require<M: Policy<Site>, Site>(&mut self, query: &mut Query<M>, fields: Fields) {
+        if let Some(guard) = super::mask::visibility::<M, Site>(&fields) {
+            *query = query.refine(guard);
         }
-    }
-
-    pub(super) fn require(&mut self, fields: Fields) {
         self.required.extend(fields);
     }
 
@@ -143,7 +141,7 @@ impl Inputs<'_> {
                     .iter()
                     .flat_map(|(_, columns)| columns.iter().map(|s| s.field)),
             )
-            .any(super::mask::affects::<M, Site>)
+            .any(super::mask::needs_row::<M, Site>)
             .then_some(rule)
     }
 
@@ -520,9 +518,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         return Err(Error::Forbidden);
                     }
                     if !raw.is_empty() {
-                        let mut predicate = fields[0].filter(raw)?;
+                        let mut predicate = fields[0].filter::<M, Site>(raw)?;
                         for search in &fields[1..] {
-                            predicate = predicate.or(search.filter(raw)?);
+                            predicate = predicate.or(search.filter::<M, Site>(raw)?);
                         }
                         filters.push(predicate);
                         inputs.search = Some((raw, fields));
@@ -560,6 +558,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     }
                 }
             }
+        }
+        if let Some(guard) = super::mask::visibility::<M, Site>(&inputs.required) {
+            filters.push(guard);
         }
         Ok(Criteria {
             order,

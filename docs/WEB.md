@@ -82,7 +82,7 @@ let catalog = Resource::<Product>::new()
 
 ### 검색과 무관한 열만 행마다 숨기기
 
-[Press의 게시글](../examples/board/tests/flows/reuse.rs)은 제목 검색을 열어 두고 게시한 글의 검토 메모를 숨긴다. `Policy`에서 제한할 열마다 `hide_if`를 선언한다.
+제목만 검색하는 목록에서 게시한 글의 검토 메모를 숨기려면 `Policy`에서 제한할 열에 `hide_if`를 선언할 수 있다.
 
 ```rust
 const FIELD_MASKS: &'static [FieldMask<Self>] = &[
@@ -93,6 +93,20 @@ const FIELD_MASKS: &'static [FieldMask<Self>] = &[
 함수의 인자는 모델과 `Option<&Actor>`다. 참을 반환하면 그 열을 응답과 해당 행의 수정 입력에서 제외한다. 다른 열이나 사용자별 제한은 바꿀 수 없다. 같은 열에 여러 조건을 두면 하나만 참이어도 숨긴다. 결과를 여러 곳에서 재사용하므로 함수는 외부 상태를 변경하지 않아야 한다. 생성 전에는 대상 행이 없으므로 생성 제한은 `fields`나 `can_create` 등에 지정한다.
 
 검색·필터·요청 정렬의 어떤 열도 숨길 수 없다면 DB가 페이지를 선택하고 응답에 담는 행에만 규칙을 적용한다. 메모도 검색하면 메모가 숨겨진 행에서는 다른 공개 열의 일치를 확인한다. 이 판단을 마친 뒤에만 행을 페이지와 `has_next`에 포함한다. `ROW_ACCESS`를 함께 쓰면 모든 입력 열을 가릴 수 있다고 본다. [입력 판정](../crates/nuages/src/resource/listing.rs) · [전체 규칙과 열별 규칙의 페이지 비교](../crates/nuages/tests/storage/listing.rs)
+
+### 검색 열의 공개 여부를 SQL로 판단하기
+
+[Press의 게시글](../examples/board/tests/flows/reuse.rs)에서는 제목과 검토 메모를 함께 검색한다. 게시 여부처럼 같은 모델의 필수 `bool` 열로 가림을 결정할 수 있다면 다음과 같이 선언한다.
+
+```rust
+const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+    Self::REVIEW_NOTE.hide_when(Self::PUBLISHED),
+];
+```
+
+`hide_when`은 참일 때 숨기고 `visible_when`은 참일 때만 허용한다. 계정 제한과 다른 가림 규칙도 모두 적용한다. 두 열의 검색 조건은 `제목 일치 OR (메모 일치 AND 미게시)`다. 게시한 글은 제목으로 찾을 수 있지만 메모 내용으로는 찾을 수 없다. 응답과 기존 행의 수정 입력에도 같은 선언을 쓴다.
+
+정확한 일치 필터와 요청 정렬은 해당 열이 보이는 행만 포함한다. 입력에 추가 Rust 판정이 필요하지 않으면 DB가 페이지와 다음 행, 건수와 존재 여부를 계산한다. [같은 4,800건을 조회하는 검사](../crates/nuages/tests/storage/listing.rs)는 200페이지의 공개 ID와 순서를 비교하고 한 번의 SQL로 20건과 다음 행만 전송하는지 확인한다. DB 내부에서 검사한 행 수와 앱이 받은 행 수는 다르다.
 
 ### 게시판의 기본 경로
 

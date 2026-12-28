@@ -2,7 +2,7 @@
 //! same declarations. Checking a named link validates only its shape.
 use super::{
     Actor, Admin, Column, Context, Error, Field, FieldAccess, Fields, Filter, Model, Ordered,
-    Result,
+    Policy, Result,
 };
 
 type Permit = fn(&Actor) -> bool;
@@ -31,12 +31,18 @@ impl Search {
         access.permits(self.field) && permitted(request, self.permit)
     }
 
-    pub(super) fn filter<M: Model>(&self, value: &str) -> Result<Filter<M>> {
-        if self.exact {
-            Filter::exact_text(self.field, value)
+    pub(super) fn filter<M: Policy<Site>, Site>(&self, value: &str) -> Result<Filter<M>> {
+        let matches = if self.exact {
+            Filter::exact_text(self.field, value)?
         } else {
-            Filter::contains(self.field, value)
-        }
+            Filter::contains(self.field, value)?
+        };
+        Ok(
+            match crate::resource::mask::visibility::<M, Site>(&[self.field]) {
+                Some(guard) => matches.and(guard),
+                None => matches,
+            },
+        )
     }
 
     pub(super) fn matches(&self, value: &str, needle: &str) -> bool {

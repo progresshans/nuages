@@ -287,12 +287,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if base.no_aggregate.contains(flag.name) {
                 return Ok(());
             }
-            let query = self
+            let mut query = self
                 .query(ctx.actor())?
                 .filter(Filter::eq(flag, json!(false))?);
+            if let Some(guard) = super::mask::visibility::<M, Site>(&[flag]) {
+                query = query.filter(guard);
+            }
             // present_listing only returns actor-visible filters.
             let count = if let Some(rule) =
-                super::mask::rule::<M, Site>().filter(|_| super::mask::affects::<M, Site>(flag))
+                super::mask::rule::<M, Site>().filter(|_| super::mask::needs_row::<M, Site>(flag))
             {
                 query
                     .permitted_count(db, |row| {

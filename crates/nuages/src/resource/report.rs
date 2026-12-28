@@ -10,6 +10,7 @@ use crate::{
 use serde_json::Value;
 use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 
+mod cursor;
 mod prefetch;
 mod typed;
 
@@ -220,13 +221,16 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
                 Self::require_scalar(resource, &allowed, columns.as_deref(), f)?;
             }
         }
+        let mut query = resource
+            .query_with_order(actor, order)?
+            .filter(filter.clone());
+        let mut inputs = Inputs::default();
+        inputs.require::<M, Site>(&mut query, fields);
         Ok(Self {
             resource,
             actor,
-            query: resource
-                .query_with_order(actor, order)?
-                .filter(filter.clone()),
-            inputs: Inputs::requiring(fields),
+            query,
+            inputs,
             columns,
         })
     }
@@ -260,7 +264,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
                 return Err(Error::Forbidden);
             }
         }
-        self.inputs.require(fields);
+        self.inputs.require::<M, Site>(&mut self.query, fields);
         self.query = self.query.refine(condition.clone());
         Ok(())
     }
@@ -272,7 +276,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
         {
             return Err(Error::Forbidden);
         }
-        self.inputs.require(vec![via]);
+        self.inputs.require::<M, Site>(&mut self.query, vec![via]);
         Ok(())
     }
 

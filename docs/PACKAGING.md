@@ -1,5 +1,7 @@
 # 개발판 패키지 만들기와 설치
 
+[수동 후보](../.github/workflows/candidate.yml)의 `packages`는 Ubuntu의 새 작업 공간에서 잠긴 의존성을 받고 아래 패키지 생성·해시 검사와 격리된 설치를 수행한다. `release`도 이 작업을 병렬로 실행한다. PR마다 설치하거나 Mac에서 이 전체 빌드를 반복할 필요는 없다. 저장소 읽기 권한만 사용하고 발행하지 않는다.
+
 개발판은 전체 커밋 ID로 구분한다. [설치할 소스 선택](../crates/nuages-cli/README.md#nuages-소스-선택) · [버전 정책](SUPPORT.md) · [기존 앱 이전](UPGRADING.md)
 
 ## 로컬 레지스트리에서 새 앱 설치 검토
