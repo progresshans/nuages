@@ -13,7 +13,7 @@ use crate::{
     Error, Result,
     app::Registry,
     auth::Actor,
-    data::{Column, Field, ObjectId, Query, RecordKey, Relation, Store},
+    data::{Column, Field, Model, ObjectId, Query, RecordKey, Relation, Store},
     db::Conn,
     spec::Fields,
 };
@@ -26,6 +26,12 @@ pub(super) struct Nested {
 
 type Batch = BTreeMap<ObjectId, Value>;
 type Read<'a, T = Batch> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum KeyUse {
+    Read,
+    Aggregate,
+}
 
 // Different columns may target different models and policy sites. Erase
 // those types only after checking the typed relation at registration.
@@ -43,12 +49,13 @@ trait Child: Send + Sync {
         id: ObjectId,
         locked: bool,
     ) -> Read<'a, bool>;
-    fn visible_key<'a>(
+    fn visible_keys<'a>(
         &'a self,
         conn: &'a mut Conn,
         actor: Option<&'a Actor>,
-        id: ObjectId,
-    ) -> Read<'a, bool>;
+        ids: &'a [ObjectId],
+        usage: KeyUse,
+    ) -> Read<'a, Vec<ObjectId>>;
     fn projected_key(&self, actor: Option<&Actor>) -> Result<Option<&'static str>>;
     fn contract(&self) -> Fields;
     fn read<'a>(
@@ -97,30 +104,59 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
         })
     }
 
-    fn visible_key<'a>(
+    fn visible_keys<'a>(
         &'a self,
         conn: &'a mut Conn,
         actor: Option<&'a Actor>,
-        id: ObjectId,
-    ) -> Read<'a, bool> {
+        ids: &'a [ObjectId],
+        usage: KeyUse,
+    ) -> Read<'a, Vec<ObjectId>> {
         Box::pin(async move {
-            if self.projected_key(actor)?.is_none() {
-                return Ok(false);
+            if ids.is_empty() || self.projected_key(actor)?.is_none() {
+                return Ok(Vec::new());
             }
             let key = M::field("id")?;
-            let id = M::Id::from_object_id(id)?;
-            let query = self.target_query(actor)?;
-            if !super::mask::affects::<M, Site>(key) {
-                return query
-                    .filter(Column::<M, M::Id>::__new(key).eq(id))
-                    .exists_on(conn)
-                    .await;
+            let access = M::fields(actor);
+            if usage == KeyUse::Aggregate && access.no_aggregate.contains(key.name) {
+                return Err(Error::Forbidden);
             }
-            match query.get_on(conn, id).await {
-                Ok(row) => Ok(Self::access(actor, Some(&row)).permits(key)),
-                Err(Error::NotFound) => Ok(false),
-                Err(error) => Err(error),
+            let mut query = self.target_query(actor)?;
+            if let Some(guard) = super::mask::visibility::<M, Site>(&[key]) {
+                query = query.filter(guard);
             }
+            let rule =
+                super::mask::rule::<M, Site>().filter(|_| super::mask::needs_row::<M, Site>(key));
+            let mut visible = Vec::new();
+            for batch in ids.chunks(query.key_capacity(conn.dialect(), 0)?) {
+                let keys = batch
+                    .iter()
+                    .copied()
+                    .map(M::Id::from_object_id)
+                    .collect::<Result<Vec<_>>>()?;
+                let selected = query.refine(Column::<M, M::Id>::__new(key).is_in(keys));
+                if let Some(rule) = rule {
+                    selected
+                        .inspect_rows(conn, |row| {
+                            let fields = access.with_row(&row, actor, rule);
+                            if fields.permits(key)
+                                && (usage == KeyUse::Read
+                                    || !fields.no_aggregate.contains(key.name))
+                            {
+                                visible.push(row.id().object_id());
+                            }
+                        })
+                        .await?;
+                } else {
+                    visible.extend(
+                        selected
+                            .keys_on(conn)
+                            .await?
+                            .into_iter()
+                            .map(|id| id.object_id()),
+                    );
+                }
+            }
+            Ok(visible)
         })
     }
 
@@ -329,6 +365,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
     }
 
+    pub(super) fn parent_column<T: Model>(
+        &self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+    ) -> Result<&'static Field> {
+        if !via.references::<T>() || !self.is_nested(via.field()) {
+            return Err(Error::Invalid("expected a nested parent reference"));
+        }
+        Ok(via.field())
+    }
+
     pub(super) async fn parent_key_visible(
         &self,
         db: &mut Conn,
@@ -336,7 +382,23 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         via: &Field,
         id: ObjectId,
     ) -> Result<bool> {
-        self.parent(via)?.visible_key(db, actor, id).await
+        Ok(!self
+            .parent(via)?
+            .visible_keys(db, actor, &[id], KeyUse::Read)
+            .await?
+            .is_empty())
+    }
+
+    pub(super) async fn aggregate_parent_keys(
+        &self,
+        db: &mut Conn,
+        actor: Option<&Actor>,
+        via: &Field,
+        keys: &[ObjectId],
+    ) -> Result<Vec<ObjectId>> {
+        self.parent(via)?
+            .visible_keys(db, actor, keys, KeyUse::Aggregate)
+            .await
     }
 
     fn parent(&self, via: &Field) -> Result<&dyn Child> {

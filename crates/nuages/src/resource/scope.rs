@@ -4,11 +4,12 @@ use super::{Objects, Policy, ResourceQuery};
 use crate::{
     Result,
     data::{
-        CursorKey, CursorPage, Filter, FlatProjection, FromQuery, HasColumns, Measures, Model,
-        Page, QueryScope, QuerySource, Selection,
+        Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery, HasColumns, Measures,
+        Model, Page, QueryScope, QuerySource, Relation, Selection, Store,
     },
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
 mod sealed {
     pub trait Source {}
@@ -70,6 +71,23 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
         key: &CursorKey,
         after: Option<&str>,
     ) -> impl Future<Output = Result<CursorPage<Value>>> + Send;
+
+    /// Read the first projected page per visible nested parent.
+    fn prefetch<T: Model>(
+        &mut self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        parents: &[T::Id],
+        size: u32,
+    ) -> impl Future<Output = Result<HashMap<T::Id, Page<Value>>>> + Send;
+
+    /// Reduce visible child rows per parent on this source's connection.
+    /// Missing, inaccessible and empty groups share the same `None` result.
+    fn aggregate_for<T: Model, A: Measures<M>>(
+        &mut self,
+        via: Column<M, impl Relation<T> + Store + Send + 'static>,
+        parents: &[T::Id],
+        measures: A,
+    ) -> impl Future<Output = Result<HashMap<T::Id, Option<A::Output>>>> + Send;
 
     /// Read only the selected scalar columns.
     fn project_page<S: Selection<M>>(
@@ -217,6 +235,22 @@ macro_rules! source {
                 after: Option<&str>,
             ) -> Result<CursorPage<Value>> {
                 $source::cursor_page(self, key, after).await
+            }
+            async fn prefetch<T: Model>(
+                &mut self,
+                via: Column<M, impl Relation<T> + Store + 'static>,
+                parents: &[T::Id],
+                size: u32,
+            ) -> Result<HashMap<T::Id, Page<Value>>> {
+                $source::prefetch::<T>(self, via, parents, size).await
+            }
+            async fn aggregate_for<T: Model, A: Measures<M>>(
+                &mut self,
+                via: Column<M, impl Relation<T> + Store + Send + 'static>,
+                parents: &[T::Id],
+                measures: A,
+            ) -> Result<HashMap<T::Id, Option<A::Output>>> {
+                $source::aggregate_for::<T, A>(self, via, parents, measures).await
             }
             async fn project_page<S: Selection<M>>(
                 &mut self,

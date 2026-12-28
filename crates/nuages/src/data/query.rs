@@ -1497,21 +1497,33 @@ impl<M: Model> Query<M> {
         allows: impl Fn(&M) -> bool,
     ) -> Result<i64> {
         let mut count = 0i64;
-        // A count has no ordering requirement. Decode rows one at a time
-        // so the result only includes values the row policy discloses.
+        self.inspect_rows(conn, |row| {
+            if allows(&row) {
+                count += 1;
+            }
+        })
+        .await?;
+        Ok(count)
+    }
+
+    // Counts and parent visibility checks do not require display order.
+    // Keep one complete row for a Rust callback, even for wide models.
+    pub(crate) async fn inspect_rows(
+        &self,
+        conn: &mut Conn,
+        mut inspect: impl FnMut(M),
+    ) -> Result<()> {
         self.row_selection(conn.dialect(), M::FIELDS.iter(), &[], None)?
             .stream(
                 conn,
                 |row| M::decode(&Row(row)),
                 |row| {
-                    if allows(&row) {
-                        count += 1;
-                    }
+                    inspect(row);
                     std::future::ready(Ok(()))
                 },
             )
             .await?;
-        Ok(count)
+        Ok(())
     }
 
     pub(super) fn page_sql(
