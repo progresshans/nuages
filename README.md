@@ -179,7 +179,9 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 ## 계정과 운영
 
-새 계정의 기본 저장 방식은 Argon2id 7 MiB·5회다. 19 MiB·2회와 PBKDF2-HMAC-SHA256도 선택할 수 있다. P66 앱은 [기존 계정을 읽는 버전부터 전환](docs/UPGRADING.md#p66-앱을-현행-개발판으로-옮기기)한다. [인증 설정](docs/SECURITY.md#비밀번호-저장-정책-전환) · [로그인 비용](docs/LOAD.md#개발판의-로그인-비용) · [작업과 종료](docs/RUNTIME.md) · [복구](docs/RECOVERY.md)
+새 계정의 기본 저장 방식은 Argon2id 7 MiB·5회다. 19 MiB·2회와 PBKDF2-HMAC-SHA256도 선택할 수 있다. P66 앱은 [기존 계정을 읽는 버전부터 전환](docs/UPGRADING.md#p66-앱을-현행-개발판으로-옮기기)한다. [인증 설정](docs/SECURITY.md#비밀번호-저장-정책-전환) · [로그인 비용](docs/LOAD.md#로그인-수용량-변경-전후) · [작업과 종료](docs/RUNTIME.md) · [복구](docs/RECOVERY.md)
+
+`nuages check --deploy`로 이 서버에서 사용할 [계산 동시성·대기·메모리](docs/OPERATIONS.md#비밀번호-계산-수용량-확인하기)를 확인한다. [계정별 실패 제한](docs/SECURITY.md#로그인-실패와-서버-과부하)과 [서버의 계산 수용량](docs/SECURITY.md#계산과-대기-용량-고르기)은 따로 설정한다. 기존 개발판에서 `attempt_limit`을 썼다면 [이전 방법](docs/UPGRADING.md#로그인-실패-제한과-용량-설정-옮기기)을 확인한다.
 
 [Lantern](docs/FIRST_APP.md)은 개인 문의와 담당 직원의 수정 이력을 처음부터 만든다. [Orchard](dev/orchard/README.md)는 기존 접수·부품·계정과 대기 작업을 보존하며 새 버전으로 옮긴다. [앱별 이력](docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기) · [서버 DB의 날짜와 금액](docs/NATIVE_STORAGE.md)
 

@@ -8,7 +8,7 @@
 
 원격 후보의 `apps`는 [독립 설치 도구](../dev/standalone.py)를 두 환경에서 실행한다. `release`도 같은 경로를 포함한다.
 
-- macOS에서는 저장소 밖에 새 디렉터리를 만들고 소스와 CLI 아카이브의 지문을 확인한다. 잠금 파일을 포함한 CLI 패키지를 설치한다. 소스의 `minimal`·`board`와 고정 Git의 `api`·`new-module`을 생성한다. 별도로 새 `minimal`의 두 파일을 바꿔 [Lantern](FIRST_APP.md)을 실행한다. 같은 이름으로 생성이 거부되는지, 실제 잠금 파일이 선택한 소스를 쓰는지 확인한다.
+- macOS에서는 저장소 밖에 새 디렉터리를 만들고 소스와 CLI 아카이브의 지문을 확인한다. 잠금 파일을 포함한 CLI 패키지를 설치한다. 소스의 `minimal`·`board`와 고정 Git의 `api`·`new-module`을 생성한다. 별도로 새 `minimal`에 모델·모듈·진입 라이브러리와 테스트 네 파일을 적용해 [Lantern](FIRST_APP.md)을 실행한다. 같은 이름으로 생성이 거부되는지, 실제 잠금 파일이 선택한 소스를 쓰는지 확인한다.
 - Linux에서는 이미 기동한 격리 서버를 재사용하고 API 앱을 PostgreSQL 전용과 MySQL 전용으로 각각 빌드한다. 드라이버 트리와 실제 접속을 함께 확인한다. 다른 서버나 SQLite 드라이버를 함께 켜지 않는다.
 - 생성한 메모 앱에서 이력 생성·적용·재적용과 DB 진단을 확인한다. 실제 HTTP 프로세스 두 번으로 가입과 로그인, 다른 계정의 접근 거절, 수정과 오래된 버전 충돌, 정상 종료와 재시작 후 검색을 확인한다. Board는 빌드와 등록한 경로를 확인한다.
 
@@ -25,6 +25,17 @@ python3 dev/registry-check "$bundle"
 `bundle`은 현재 커밋에서 `dev/package`로 만든 신뢰하는 새 경로다. [검사](../dev/registry-check)는 이번 실행을 위한 임시 Cargo 홈에서 CLI와 매크로 아카이브의 출처와 파일 내용을 확인한다. 독립 CLI를 설치한 뒤 `new --registry rehearsal`로 세 템플릿의 잠금 파일에서 런타임과 매크로의 버전·출처·체크섬을 대조한다. API 앱에 `new-module`로 만든 모듈을 연결해 빌드하고 경로 등록과 초기 DB 적용 및 재적용을 확인한다. 끝나면 임시 산출물을 정리한다.
 
 이때만 런타임 복사본에서 매크로와 고정 Git 의존성이 임시 레지스트리를 가리키게 한다. OpenID Connect는 검토한 Git 커밋을 그대로 묶는다. 같은 이름과 버전을 가진 crates.io 의존성으로 대체하지 않는다. 검사 도구는 발행이나 사용자 Cargo 설정 변경을 수행하지 않는다. 실제 발행 전에는 레지스트리 의존성 결정, 소유 권한 확인, 원래 매니페스트의 설치와 고지 검토가 추가로 필요하다.
+
+## 로그인과 앱 구성 변경 소스
+
+[검증 소스 190f2a0c](https://github.com/progresshans/nuages/tree/190f2a0cde8a36f24b589f64cdd02a634bc7b153)에서 `python3 -B dev/package <새-폴더>`로 생성하고 `shasum -a 256 -c SHA256SUMS`로 대조했다. [격리 레지스트리 검사](https://github.com/progresshans/nuages/actions/runs/52339659755/job/161879446288)의 CLI와 매크로 지문이 일치했다. 이 검사는 대체한 OIDC 출처와 임시 레지스트리를 쓴다. 공개 발행은 보류한다.
+
+| 파일 | 로컬 SHA-256 |
+| --- | --- |
+| `nuages-0.1.0-dev-190f2a0cde8a-source.tar.gz` | `782251c6efd43746af0697f83f97ea48953070320ff84269c76f3d19db97de4b` |
+| `nuages-cli-0.1.0-dev.crate` | `950e2a87fd906c08732224c52a708da94ba2e50feca51bfcf8282f0b060207db` |
+| `nuages-derive-0.1.0-dev.crate` | `38a165579fb27f7cb798a7209523c6f7916f86776d972075d18f6ea33f455860` |
+| `source.json` | `ddb1ba3edd8b67cddb3cdbc5e971816dd7287ceb938ac62819391b5bf91ab895` |
 
 ## 전면 리팩토링 개발판 소스
 

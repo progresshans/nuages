@@ -2,6 +2,22 @@
 
 **개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p66-앱을-현행-개발판으로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
 
+## 로그인과 앱 구성 통합 검증
+
+**[소스 190f2a0c](https://github.com/progresshans/nuages/tree/190f2a0cde8a36f24b589f64cdd02a634bc7b153)**에서 계정 처리와 소비 앱을 함께 검증했다. [통합 실행](https://github.com/progresshans/nuages/actions/runs/52339659755)은 2026-12-28 UTC에 15분 39초 동안 5개 작업이 모두 통과했다. 변경 전은 [c4bf372e](https://github.com/progresshans/nuages/tree/c4bf372ee30cc1a2181d1beb3dd3bf6d10222f89)다. 아래 수치와 CSV를 추가한 문서는 이 실행의 입력에 포함되지 않는다.
+
+| 검사 | 결과와 범위 |
+| --- | --- |
+| [작업 공간과 서버 DB](https://github.com/progresshans/nuages/actions/runs/52339659755/job/161879446804) | Linux x86_64, Rust 1.95.0, 전체 기능의 `verify` 빌드 3분 42초. 일반 619개와 문서 예제 30개가 통과했다. 기본 실행에서 제외한 39개는 이 수에 합산하지 않았다. PostgreSQL·MySQL 각각 41개 경로와 SQLite 재개, 시험 제공자 5개, 서버 드라이버별 API 앱의 생성·권한·충돌·재시작을 별도로 확인했다. |
+| [서버 DB의 Agenda 로그인](reference/login-server-checks.csv) | SQLite, PostgreSQL 17.12와 MySQL 8.4.13에서 동시 2명과 12명 각각 24건이 모두 성공했다. 비최적화 러너의 동시 12명 성공 p95는 각각 1.641초, 1.643초, 1.650초다. 1,000건 비교는 아래 별도 환경에서 실행했다. |
+| [Agenda 최적화 빌드](LOAD.md#로그인-수용량-변경-전후) | Mac의 SQLite에서 1,000건씩 기본값을 바꿔 각 6회 비교했다. 이전 863/6,000건, 변경 후 6,000/6,000건이 성공했다. 실제 루프백 서버도 1,000건씩 3회 별도로 대조했다. 고정 작업자 대조군, 명시적 과부하, 메모리 비용과 작은 작업자 수의 한계를 함께 남겼다. |
+| [독립 앱 설치](https://github.com/progresshans/nuages/actions/runs/52339659755/job/161879446992) | macOS에서 새 minimal, Lantern, 공용 모듈이 있는 API 앱과 Board를 설치해 각 소유권 검사를 실행했다. 모듈로 나눈 Lantern의 경로 8개, 타인 조회 404, 오래된 수정 409, 알림 1건과 재시작을 확인했다. |
+| [기존 Orchard 이전](https://github.com/progresshans/nuages/actions/runs/52339659755/job/161879446818) | SQLite 3.45.1, PostgreSQL 17.12, MySQL 8.4.13에서 기존 28개 HTTP 작업의 계약, 이력 8개, 세션 2개를 보존했다. 적용을 잠금으로 막은 뒤 1회 적용, 재시도 시 0회를 확인했다. 복귀 호환 버전과 혼합 비밀번호를 확인하고 별도 복원본에 쓴 뒤 원본을 대조했다. |
+| [명세와 클라이언트](https://github.com/progresshans/nuages/actions/runs/52339659755/job/161879446780) | 실제 명세 5개의 선택형 생성물 대조, Node 검사 53개, TypeScript 검사, Vite 빌드와 Rust 문서 링크 검사가 통과했다. 클라이언트는 서버가 제공한 429·503 재시도 헤더를 전달한다. |
+| [설치 원본](PACKAGING.md#로그인과-앱-구성-변경-소스) | 소스 묶음, CLI·매크로 지문과 임시 레지스트리 설치를 대조했다. 공개 발행과 운영 배포는 실행하지 않았다. |
+
+기존 앱은 [계정 설정 이전](UPGRADING.md#로그인-실패-제한과-용량-설정-옮기기), [배포 도구](OPERATIONS.md#비밀번호-계산-수용량-확인하기)와 [운영 지원 경계](SUPPORT.md#현행-개발판에서-평가할-범위)를 확인한다. 새 주소와 읽기 기능은 기존 API 계약을 점검한 후 선택한다. TLS·프록시·장기 혼합 트래픽과 다중 호스트의 용량은 서비스별로 확인한다. [공개 OIDC 출처](DEPENDENCIES.md#현재-소스에서-다시-확인한-의존성)와 정식 지원 기간은 여전히 발행 전 조건이다.
+
 ## 전면 리팩토링 통합 검증
 
 **2026-12-28 UTC · 소스 기반 평가용 개발판**. [검증 커밋 `b72c8dca96d58dba5eb39964427e0395cc57b7a7`](https://github.com/progresshans/nuages/tree/b72c8dca96d58dba5eb39964427e0395cc57b7a7)에서 [병렬 작업 다섯 개](https://github.com/progresshans/nuages/actions/runs/52306959327)가 모두 통과했다. 실행 시작부터 완료까지 20분 22초였다. 뒤에 합친 문서와 측정 표는 아래 실행의 입력에 포함되지 않는다.
