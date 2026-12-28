@@ -392,6 +392,18 @@ fn bind_form(context: &Value) -> Result<Value> {
             let metadata = field.as_object_mut().ok_or(Error::Internal)?;
             metadata.remove("blank_name");
             metadata.remove("blank_mode");
+            // Only an opted-in resource intake control can be repeated,
+            // from this rejected submission. Never fall back to initial.
+            if !secret
+                && !account
+                && metadata.remove("redisplay_input") == Some(Value::Bool(true))
+                && context["errors"]
+                    .as_array()
+                    .is_some_and(|errors| !errors.is_empty())
+                && let Some(Value::String(value)) = submitted.and_then(|data| data.get(&name))
+            {
+                safe_values.insert(name, Value::String(value.clone()));
+            }
             continue;
         }
 

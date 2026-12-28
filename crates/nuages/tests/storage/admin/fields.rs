@@ -174,12 +174,13 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
 async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -> Result<()> {
     #[derive(Model)]
     #[model(name = "service.Repair", table = "service_repair")]
-    #[schema(fields(id, title, tag, visit, code, masked(write_only), version))]
+    #[schema(fields(id, title, tag, note, visit, code, masked(write_only), version))]
     struct Repair {
         id: Key<Self>,
         #[column(max_len = 8)]
         title: String,
         tag: Option<String>,
+        note: Option<String>,
         visit: Option<Date>,
         code: Option<String>,
         masked: Option<String>,
@@ -189,6 +190,7 @@ async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -
         const STAFF_PERMISSIONS: bool = true;
     }
     let intake = FieldOptions::new().omit_from_response();
+    let redisplay = FieldOptions::new().redisplay_input();
     let app = App::new("Repairs")
         .accounts(Accounts::username())
         .mount(
@@ -198,13 +200,14 @@ async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -
                 .pages("/repairs/")
                 .with_schema(
                     Schema::new()
-                        .field(Repair::TAG, intake)
-                        .field(Repair::VISIT, intake)
+                        .field(Repair::NOTE, intake)
+                        .field(Repair::TAG, redisplay)
+                        .field(Repair::VISIT, redisplay)
                         .field(
                             Repair::CODE,
-                            FieldOptions::new().write_only().omit_from_response(),
+                            FieldOptions::new().write_only().redisplay_input(),
                         )
-                        .field(Repair::MASKED, intake),
+                        .field(Repair::MASKED, redisplay),
                 )
                 .admin(
                     Admin::at("/repairs-admin/").fieldset("Schedule", (Repair::TAG, Repair::VISIT)),
@@ -237,7 +240,8 @@ async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -
             "/repairs-admin/add/",
             &[
                 ("title", "too long for this field"),
-                ("tag", "TAG-09"),
+                ("tag", "TAG-09<safe>"),
+                ("note", "omitted-note"),
                 ("visit", "2032-02-29"),
                 ("code", "hidden-one"),
                 ("masked", "hidden-two"),
@@ -247,7 +251,9 @@ async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -
         .expect_status(422);
     let html = bad.text()?;
     assert!(html.contains("too long for this field"));
-    for omitted in ["TAG-09", "2032-02-29", "hidden-one", "hidden-two"] {
+    assert!(html.contains("TAG-09&lt;safe&gt;") && !html.contains("<safe>"));
+    assert!(html.contains(r#"value="2032-02-29""#));
+    for omitted in ["omitted-note", "hidden-one", "hidden-two"] {
         assert!(!html.contains(omitted));
     }
     let row=client.post_json("/api/repairs/", serde_json::json!({"title":"Fix","tag":"TAG-09","visit":"2032-02-29","code":"hidden-one","masked":"hidden-two"})).await?.expect_status(201).json()?;
@@ -258,5 +264,20 @@ async fn ordinary_intake_uses_text_and_date_controls_without_exposing_values() -
         .expect_status(200);
     let html = edit.text()?;
     assert!(!html.contains("TAG-09") && !html.contains("2032-02-29"));
+    let rejected = client
+        .post_form(
+            "/repairs/new/",
+            &[
+                ("title", "still too long"),
+                ("tag", "correct-this"),
+                ("code", "secret-again"),
+                ("masked", "model-hidden"),
+            ],
+        )
+        .await?
+        .expect_status(422);
+    let html = rejected.text()?;
+    assert!(html.contains("correct-this"));
+    assert!(!html.contains("secret-again") && !html.contains("model-hidden"));
     app.close().await
 }
