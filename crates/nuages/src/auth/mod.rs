@@ -5,6 +5,7 @@
 //! trusted local commands, never for binding arbitrary public request fields.
 
 mod accounts;
+mod attempts;
 pub(crate) use accounts::direct::manager as permission_manager;
 mod credentials;
 mod email;
@@ -76,6 +77,7 @@ pub struct Accounts {
     idle: u32,
     absolute: u32,
     reset_ttl: u32,
+    login_limit: attempts::LoginLimit,
     attempts: u32,
     window: u32,
     mailbox: Option<MailboxConfig>,
@@ -114,6 +116,7 @@ impl Accounts {
             idle: 30 * 60,
             absolute: 12 * 60 * 60,
             reset_ttl: 15 * 60,
+            login_limit: attempts::LoginLimit::Default,
             attempts: 10,
             window: 5 * 60,
             mailbox: None,
@@ -190,15 +193,6 @@ impl Accounts {
         self
     }
 
-    /// Count attempts per canonical username and per operation, including
-    /// unknown accounts and successful attempts, across all processes.
-    #[must_use]
-    pub fn attempt_limit(mut self, attempts: u32, seconds: u32) -> Self {
-        self.attempts = attempts;
-        self.window = seconds;
-        self
-    }
-
     /// Use the same mailer for signup, address changes, social verification
     /// and password recovery. External submissions run once after commit.
     /// Set the trusted public origin and any API-only frontend URLs on the app.
@@ -257,8 +251,7 @@ impl Accounts {
         self
     }
 
-    /// Validate settings without starting a runtime, opening the mailbox or
-    /// acquiring a database connection.
+    /// Whether local staff sign-ins require a second factor.
     pub fn staff_mfa_enabled(&self) -> bool {
         #[cfg(feature = "mfa")]
         {
@@ -270,6 +263,8 @@ impl Accounts {
         }
     }
 
+    /// Validate settings without starting a runtime, opening the mailbox or
+    /// acquiring a database connection.
     pub fn validate(&self) -> Result<()> {
         #[cfg(feature = "mfa")]
         if let Some(staff) = &self.staff_factor {
@@ -287,6 +282,7 @@ impl Accounts {
             || self.idle == 0
             || self.idle > self.absolute
             || self.reset_ttl == 0
+            || !self.login_limit.valid()
             || self.attempts == 0
             || self.window == 0
         {
@@ -557,63 +553,6 @@ impl Auth {
 
     pub(crate) fn principal_sql_name(&self) -> &str {
         self.users.name()
-    }
-
-    /// Reserve and lock a per-subject row before checking the budget. MySQL
-    /// can report a matched row even when an upsert made no change. Only the
-    /// locked count and clock decide whether this attempt is allowed.
-    async fn attempt(&self, action: &'static str, username: &str) -> Result<()> {
-        let key = digest(action, &username.to_ascii_lowercase());
-        let dialect = self.pool.dialect();
-        let mut tx = self.pool.begin_write().await?;
-        db::query(format!(
-            "DELETE FROM nuages_attempt WHERE retry_at <= {}",
-            dialect.now()
-        ))
-        .execute(&mut *tx)
-        .await?;
-        let reserve = match dialect {
-            Dialect::MySql => {
-                "INSERT INTO nuages_attempt (subject, attempts, retry_at)
-                VALUES (?, 0, 0) ON DUPLICATE KEY UPDATE subject = subject"
-            }
-            Dialect::Postgres => {
-                // Hold the existing row through the following clock read,
-                // even if a concurrent cleanup crosses the expiry boundary.
-                "INSERT INTO nuages_attempt (subject, attempts, retry_at)
-                VALUES (?, 0, 0) ON CONFLICT(subject) DO UPDATE SET subject = EXCLUDED.subject"
-            }
-            Dialect::Sqlite => {
-                "INSERT INTO nuages_attempt (subject, attempts, retry_at)
-                VALUES (?, 0, 0) ON CONFLICT(subject) DO NOTHING"
-            }
-        };
-        db::query(reserve)
-            .bind(key.as_slice())
-            .execute(&mut *tx)
-            .await?;
-        let (count, end, now) = db::query_as::<(i64, i64, i64)>(format!(
-            "SELECT attempts, retry_at, {} FROM nuages_attempt WHERE subject = ?{}",
-            dialect.now(),
-            dialect.for_update(),
-        ))
-        .bind(key.as_slice())
-        .fetch_one(&mut *tx)
-        .await?;
-        let (next, deadline) = if now >= end {
-            (1, now + i64::from(self.config.window))
-        } else if count >= i64::from(self.config.attempts) {
-            return Err(Error::RateLimited((end - now) as u64));
-        } else {
-            (count + 1, end)
-        };
-        db::query("UPDATE nuages_attempt SET attempts = ?, retry_at = ? WHERE subject = ?")
-            .bind(next)
-            .bind(deadline)
-            .bind(key.as_slice())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
 }
 
