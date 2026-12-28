@@ -11,14 +11,21 @@ pub mod spending;
 use nuages::prelude::*;
 use std::time::Duration;
 
+fn accounts() -> Accounts {
+    Accounts::username().signup().password_confirmation()
+}
+
 pub fn app() -> App {
-    let app = App::new("Shop")
-        .accounts(Accounts::username().signup().password_confirmation())
+    App::new("Shop")
+        .accounts(accounts())
         .commands()
         .audit_scopes()
         .health_checks("/ops/", Duration::from_secs(2))
-        .command_images::<models::Purchase>(ImageOptions::default());
-    commands::register(delivery::register(routes::register(models::register(app))))
+        .command_images::<models::Purchase>(ImageOptions::default())
+        .module("shop.models", models::register)
+        .module("shop.routes", routes::register)
+        .module("shop.delivery", delivery::register)
+        .module("shop.commands", commands::register)
 }
 
 /// Add the lightweight submission and progress endpoints. The ordinary

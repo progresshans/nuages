@@ -197,7 +197,7 @@ def install(work, bundle):
         generate(cli, work, ["new", kind, "--template", template, *selection], selected)
         app = work/kind
         if kind == "lantern":
-            for file in ("src/lib.rs", "tests/ownership.rs"):
+            for file in ("src/lib.rs", "src/models.rs", "src/desk.rs", "tests/ownership.rs"):
                 (app / file).write_bytes((ROOT / "dev/lantern" / file).read_bytes())
         if git:
             generate(cli, work, ["new-module", "visits", *selection], selected)

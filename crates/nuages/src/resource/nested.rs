@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::{Policy, Resource, listing::Inputs, read::Visible};
+use super::{Policy, RelationView, Resource, listing::Inputs, read::Visible};
 use crate::{
     Error, Result,
     app::Registry,
@@ -294,19 +294,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// level explicitly. For writable references only the scalar key
     /// (`<field>_id` by default) is accepted, checked against the child
     /// scope and id visibility. No child routes or writes are installed.
+    /// Pass a plain resource for an id input or apply [`Resource::picker`]
+    /// to the child for a searchable choice with the same access rules.
     pub fn nested<T: Policy<ChildSite>, ChildSite: 'static>(
-        self,
-        via: Column<M, impl Relation<T> + Store + 'static>,
-        child: Resource<T, ChildSite>,
-    ) -> Self {
-        self.nested_shared(via, Arc::new(child))
-    }
-
-    pub(super) fn nested_shared<T: Policy<ChildSite>, ChildSite: 'static>(
         mut self,
         via: Column<M, impl Relation<T> + Store + 'static>,
-        child: Arc<Resource<T, ChildSite>>,
+        child: impl Into<RelationView<T, ChildSite>>,
     ) -> Self {
+        let child = child.into().bind(via, &mut self.pickers);
         self.nested.push(Nested {
             via: via.field(),
             valid: via.references::<T>(),
