@@ -41,6 +41,13 @@ pub(super) const COMMON: &[(&str, &str)] = &[
 ];
 
 const BOARD: &[(&str, &str)] = &[
+    (
+        "tests/ownership.rs",
+        concat!(
+            "#![cfg(feature = \"sqlite\")]\n\nuse board_app::app;\n\nconst LIST: &str = \"/api/articles/\";\n\n",
+            include_str!("../templates/ownership.rs")
+        ),
+    ),
     ("src/main.rs", include_str!("../templates/board/main.rs")),
     ("src/lib.rs", include_str!("../templates/board/lib.rs")),
     (
@@ -53,15 +60,17 @@ const BOARD: &[(&str, &str)] = &[
         "\
 # Nuages Board template
 
-The original generated Rust source files come from the
+The generated application source comes from the
 Board example in [Nuages](https://github.com/progresshans/nuages) (examples/board).
-The example is available under MIT OR Apache-2.0. The corresponding license
-texts are included here. This notice covers the Nuages template only.
+The Board example and Nuages ownership test are available under
+MIT OR Apache-2.0. The corresponding license texts are included here.
+This notice covers the Nuages template only.
 ",
     ),
     (
         "README.md",
-        "\
+        concat!(
+            "\
 # Board
 
 See Cargo.toml for the Nuages source. If it uses a relative path, keep the
@@ -99,6 +108,8 @@ credentials and CA files out of version control.
 
 The original Board template comes with [Nuages notices](licenses/nuages/NOTICE.md).
 ",
+            include_str!("../templates/testing.md")
+        ),
     ),
 ];
 
@@ -151,7 +162,8 @@ impl Template {
                 ),
                 concat!(
                     include_str!("../templates/notes/README.md"),
-                    include_str!("../templates/notes/html.md")
+                    include_str!("../templates/notes/html.md"),
+                    include_str!("../templates/testing.md")
                 ),
             ),
             Self::Api => (
@@ -162,11 +174,16 @@ impl Template {
                 ),
                 concat!(
                     include_str!("../templates/notes/README.md"),
-                    include_str!("../templates/notes/api.md")
+                    include_str!("../templates/notes/api.md"),
+                    include_str!("../templates/testing.md")
                 ),
             ),
         };
         files.extend([
+            ("tests/ownership.rs", concat!(
+                "#![cfg(feature = \"sqlite\")]\n\nuse notes_app::app;\n\nconst LIST: &str = \"/api/notes/\";\n\n",
+                include_str!("../templates/ownership.rs")
+            )),
             ("src/main.rs", include_str!("../templates/notes/main.rs")),
             ("src/lib.rs", source),
             ("README.md", readme),
@@ -352,6 +369,16 @@ fn manifest(name: &str, dependency: &str, target: Target<'_>) -> String {
         Target::Application(_) => format!("default-run = \"{name}\"\n"),
         Target::Module(_) => String::new(),
     };
+    let tests = match target {
+        Target::Application(_) => {
+            r#"
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
+"#
+        }
+        Target::Module(_) => "",
+    };
     let (template, library, defaults, extra, features) = match target {
         Target::Application(Template::Board) => (
             "board",
@@ -402,7 +429,7 @@ mysql = ["nuages/mysql"]
 {extra}
 [dependencies]
 nuages = {{ {dependency}, default-features = false{features} }}
-
+{tests}
 [profile.dev]
 debug = "line-tables-only"
 "#,
