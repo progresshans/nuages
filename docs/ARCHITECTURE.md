@@ -21,6 +21,18 @@
 
 [번역 키](WEB.md#필드와-안내-문구-번역하기)는 리소스와 독립 폼을 등록할 때 정한다. 표시 언어는 각 요청에서 고른다. 기본 화면, API의 필드 오류와 [누락 보고서](WEB.md#누락된-번역-확인하기)는 같은 언어·키 우선순위를 따른다. 표시 문구를 바꾸어도 저장 데이터, 제출 값과 OpenAPI의 계약은 유지한다.
 
+### 조회에서 실제로 공유하는 부분
+
+| 역할 | 소유 코드 | 호출자가 지켜야 할 조건 |
+| --- | --- | --- |
+| 조합 | [QueryScope](../crates/nuages/src/data/scope.rs)와 [queryset 매크로](../crates/nuages-derive/src/queryset.rs) | 같은 타입의 조회에 필터와 순서만 더한다. 모델의 기본 조회를 임의로 제한하거나 기존 공개 범위를 초기화하지 않는다. |
+| 직접 실행 | [모델의 실행 메서드](../crates/nuages/src/data/execute.rs)와 [실행 문맥](../crates/nuages/src/data/current.rs) | 호출할 때 앱을 선택한다. 세이브포인트가 끝나기 전에 취소되면 바깥 커밋도 차단한다. |
+| 리소스 | [ReadScope](../crates/nuages/src/resource/scope.rs), [공통 조회](../crates/nuages/src/resource/report.rs), [필드 가림](../crates/nuages/src/resource/mask.rs) | 사용자와 조직, 게시 조건과 공개 열을 다시 확인한다. 응답의 모양이나 서비스 접근 정책을 직접 저장과 합치지 않는다. |
+| 관계·커서 | [관계별 일괄 처리](../crates/nuages/src/resource/report/prefetch.rs)와 [이어 읽기](../crates/nuages/src/resource/report/cursor.rs) | 공개 여부를 확인한 부모 키를 사용한다. 보이지 않는 부모와 접근할 수 없는 자식의 데이터로 합계를 드러내지 않는다. |
+| 앱별 변경 | [그래프](../crates/nuages/src/data/migration/graph/mod.rs)와 [설치별 적용 순서](../crates/nuages/src/data/migration/graph/journal.rs) | 검토용 논리 순서를 설치한 DB의 물리 순번으로 취급하지 않는다. 보상 기록도 지문과 참조 대상을 확인한다. |
+
+정렬·조건·권한·형식에 대한 판단은 SQLx를 교체해도 같은 의미로 유지해야 한다. 측정은 실제 앱의 데이터와 같은 결과를 받는 경우에만 비교한다. SQLite와 서버 DB의 DDL·트랜잭션·잠금 의미가 다른 부분은 각 DB 실행기에서 처리한다.
+
 ## P51 이후 확장 경계
 
 [조사 결과](RESEARCH.md#p50-이후-앱-코드와-운영-비용)에서 출발한 설계다. 모델 설명자와 열의 저장 방식, 등록된 읽기 범위, 응답 형식은 서로 다른 결정이다.
