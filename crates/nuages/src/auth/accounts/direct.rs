@@ -158,7 +158,7 @@ impl Auth {
         password: &str,
         model: &str,
         grants: &[Permission],
-    ) -> Result<(i64, crate::ObjectId)> {
+    ) -> Result<(i64, crate::auth::AccountKey)> {
         let changes = model_changes(model, grants)?;
         let (mut tx, actor) = self
             .stage_user(username, password, None, "user.created")
@@ -170,7 +170,7 @@ impl Auth {
         if let Some(event) = promotion {
             event.committed();
         }
-        Ok((actor.id, actor.public_id()))
+        Ok((actor.id, actor.account_key()))
     }
 
     pub(crate) async fn staff_grants(&self, ctx: &Context, id: i64) -> Result<Grants> {

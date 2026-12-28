@@ -25,6 +25,12 @@ pub struct AccountKey {
     id: ObjectId,
 }
 
+impl AccountKey {
+    pub(crate) fn public_id(self) -> ObjectId {
+        self.id
+    }
+}
+
 impl<M: Entity> From<Key<M>> for AccountKey {
     fn from(key: Key<M>) -> Self {
         Self {
@@ -323,6 +329,14 @@ impl Identity {
 }
 
 impl Actor {
+    // Capture identity only. A future command always reloads live grants.
+    pub(crate) fn account_key(&self) -> AccountKey {
+        AccountKey {
+            model: self.model,
+            id: self.public_id,
+        }
+    }
+
     /// Authenticated application identity. Serialized as a decimal string
     /// for integer accounts and a canonical UUID for UUID accounts.
     pub fn public_id(&self) -> ObjectId {

@@ -445,7 +445,7 @@ async fn mounting_the_notice_admin_explains_and_enforces_the_new_read_path() -> 
     let staff = app
         .test_staff::<Notice>("notice-reader", &[Permission::View])
         .await?;
-    let mut report = app.snapshot_for(Key::<User>::new(staff.id())?).await?;
+    let mut report = staff.snapshot().await?;
     let visible = report
         .resource::<Notice>(warning.reports()[0])?
         .get(entry.id)
@@ -484,5 +484,103 @@ fn invalid_account_settings_identify_the_failing_component_without_opening_the_d
         Err(Error::Invalid("invalid account limits"))
     ));
     assert!(dir.path().read_dir()?.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reader_recovers_after_restart_and_the_worker_delivers_only_ready_digests() -> Result<()>
+{
+    use nuages::{
+        data::assert_queries,
+        mail::{Mail, Mailer},
+        prelude::*,
+        tasks::{Outcome, State, Task, TaskInput, TaskKey},
+    };
+    use std::time::Duration;
+
+    const DIGEST: TaskKey = TaskKey::new("board.digest", 1);
+    let inbox = Mailer::local();
+    let delivery = inbox.clone();
+    let retry = TaskRetry::max_attempts(2, Duration::from_secs(10), Duration::from_secs(20));
+    let digest = Task::external(DIGEST, retry, move |ctx| {
+        let mailer = delivery.clone();
+        async move {
+            let TaskInput::Job { reference, .. } = ctx.input() else {
+                return Outcome::Stop;
+            };
+            if reference == "uncertain" {
+                return Outcome::Unknown;
+            }
+            let mail = Mail::new("desk@example.test", "Board", "Check pending articles")
+                .unwrap()
+                .delivery_id(ctx.id())
+                .unwrap();
+            mailer.send(mail).await.unwrap();
+            Outcome::Done
+        }
+    });
+    let app = board_app::app()
+        .accounts(Accounts::email().local_mailbox().reset_url("/reset/"))
+        .commands()
+        .task(digest)
+        .test()
+        .await?;
+    let db = app.database_path().to_owned();
+    let email = "reader@example.test";
+    let owner = app.test_verified_user("reader", email).await?;
+    let mut reader = owner.login().await?;
+    let row = draft(&mut reader, "Review tomorrow").await?;
+    let mut report = owner.snapshot().await?;
+    let mut mine = report.resource::<board_app::Article>("board.articles")?;
+    assert_eq!(assert_queries(1, mine.count()).await?, 1);
+    report.commit().await?;
+    reader
+        .post_json("/api/auth/password/reset/", json!({"email":email}))
+        .await?
+        .expect_status(204);
+    let messages = app.take_account_mail()?;
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].to == email && !messages[0].is_verification());
+    drop(reader);
+
+    let receipt = app.tasks().enqueue(DIGEST, "today").await?;
+    let unknown = app.tasks().enqueue(DIGEST, "uncertain").await?;
+    let later = app
+        .tasks()
+        .enqueue_at(DIGEST, "later", "2099-06-01T12:00:00Z".parse()?)
+        .await?;
+    let app = app.restart().await?;
+    assert_eq!(app.database_path(), db);
+    assert!(inbox.take().is_none() && app.take_account_mail()?.is_empty());
+    assert_eq!(app.run_ready_tasks(0).await?, 0);
+    assert_eq!(app.run_ready_tasks(1).await?, 1);
+    assert_eq!(app.tasks().backlog().await?.due, 1);
+    assert_eq!(app.run_ready_tasks(3).await?, 1);
+    assert_eq!(app.tasks().get(&receipt).await?.state, State::Done);
+    assert_eq!(app.tasks().get(&unknown).await?.state, State::Unknown);
+    assert_eq!(app.tasks().get(&later).await?.attempts, 0);
+    assert_eq!(app.run_ready_tasks(1).await?, 0);
+    assert_eq!(inbox.take().unwrap().id(), Some(receipt.as_str()));
+    assert!(inbox.take().is_none());
+
+    let pw = UuidKey::<()>::new_v4()?.to_string();
+    let mut fresh = app.client();
+    fresh
+        .post_json(
+            "/api/auth/password/confirm/",
+            json!({
+                "token":messages[0].token, "password":pw, "password_confirm":pw,
+            }),
+        )
+        .await?
+        .expect_status(204);
+    fresh
+        .post_json("/api/auth/login/", json!({"email":email,"password":pw}))
+        .await?
+        .expect_status(200);
+    let drafts = fresh.get("/api/mine/").await?.expect_status(200).json()?;
+    assert_eq!(drafts["items"][0]["id"], row["id"]);
+    app.close().await?;
+    assert!(!db.exists());
     Ok(())
 }

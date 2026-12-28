@@ -1188,7 +1188,7 @@ async fn reader() -> nuages::Result<()> {
 
 - `app.user(name)`은 새 계정을 만든 후 실제 로그인한 클라이언트를 반환한다. `app.staff::<M>(name, grants)`는 아래의 직원 권한 부여와 로그인을 한 번에 처리한다. ID가 필요하거나 같은 사용자로 여러 번 로그인하려면 `test_user` 또는 `test_staff`를 사용한다. [Board의 두 세션](../examples/board/tests/flows/policy.rs)
 - 이미지와 로컬 파일은 임시 프로젝트에 저장하며 메모리 캐시는 빈 상태에서 시작한다. 계정 메일은 `Accounts::local_mailbox()`나 `Mailer::local()`로 받는다. 직접 넘긴 `Mailer::local()`의 복제본은 하나의 받은편지함을 공유한다. 디렉터리·외부 계정 메일, 소셜 로그인 제공자, S3와 Redis가 설정되면 시작을 거부한다. 앱 코드가 직접 호출하는 외부 서비스는 따로 격리한다.
-- 테스트에서 직접 연 `database_path()`의 SQLite 연결과 트랜잭션을 마친 뒤 `app.close().await?`로 앱을 종료하고 임시 디렉터리 삭제 결과를 확인한다. 이전 버전에서 업그레이드하거나 같은 DB로 재시작하는 검사는 별도 테스트 디렉터리에서 `Project`를 직접 구성한다. [DB 격리와 계정 권한 검사](../crates/nuages/tests/storage/login/test_app.rs)
+- 테스트에서 직접 연 `database_path()`의 SQLite 연결과 트랜잭션을 마친 뒤 `app.close().await?`로 앱을 종료하고 임시 디렉터리 삭제 결과를 확인한다. 선언을 바꾸지 않는 재시작은 `app.restart().await?`로 처리한다. 이전 버전에서 업그레이드하는 검사는 별도 디렉터리에서 `Project`를 직접 구성한다. [DB 격리와 계정 권한 검사](../crates/nuages/tests/storage/login/test_app.rs)
 
 일반 `Application`에도 계정을 만드는 도구가 있다. 실제로 DB를 변경하므로 격리한 테스트 DB에서만 사용한다. Board의 게시 권한을 로그인 전에 부여하려면 다음처럼 쓴다.
 
@@ -1199,7 +1199,41 @@ let mut client = editor.login().await?;
 let response = client.get("/admin/articles/").await?.expect_status(200);
 ```
 
-`test_user`는 실제 사용자 이름 계정을 만들며 기존 사용자를 덮어쓰거나 권한을 자동으로 부여하지 않는다. `id()`는 테스트 설정용 로컬 번호, `public_id()`는 앱의 정수 또는 UUID 키다. `login()`은 매번 새 클라이언트에서 일반 세션과 CSRF를 거쳐 로그인한다. 비밀번호를 반환하거나 인증 검사를 건너뛰지 않는다. 이메일 로그인과 다중 인증, 정확한 거부 사유를 확인할 때는 전용 절차와 `app.client()`를 사용한다. [Agenda의 사용자 흐름](../examples/agenda/tests/agenda.rs)
+`test_user`는 실제 사용자 이름 계정을 만들며 기존 사용자를 덮어쓰거나 권한을 자동으로 부여하지 않는다. `id()`는 테스트 설정용 로컬 번호, `public_id()`는 앱의 정수 또는 UUID 키다. `login()`은 매번 새 클라이언트에서 일반 세션과 CSRF를 거쳐 로그인한다. 비밀번호를 반환하거나 인증 검사를 건너뛰지 않는다. 이미 확인된 주소가 있으면 [이메일 계정 준비](#이메일-계정과-복구-메일-테스트)를 쓴다. 실제 주소 확인과 다중 인증, 정확한 거부 사유를 확인할 때는 전용 절차와 `app.client()`를 사용한다. [Agenda의 사용자 흐름](../examples/agenda/tests/agenda.rs)
+
+### 이메일 계정과 복구 메일 테스트
+
+[Board의 복구와 작업 처리 검사](../examples/board/tests/flows/policy.rs)에서는 임시 DB의 계정으로 글을 작성하고 앱을 재시작한 뒤, 이전에 받은 복구 메일로 비밀번호를 바꾸고 같은 글을 다시 읽는다.
+
+```rust
+use nuages::prelude::*;
+
+let app = board_app::app()
+    .accounts(Accounts::email().local_mailbox().reset_url("/reset/"))
+    .test().await?;
+let address = "reader@example.test";
+let reader = app.test_verified_user("reader", address).await?;
+let mut client = reader.login().await?;
+client.post_json("/api/auth/password/reset/", serde_json::json!({"email":address}))
+    .await?.expect_status(204);
+let mail = app.take_account_mail()?;
+assert_eq!(mail.len(), 1);
+assert!(mail[0].to == address && !mail[0].is_verification());
+drop(client);
+
+let app = app.restart().await?;
+assert!(app.take_account_mail()?.is_empty());
+let password = UuidKey::<()>::new_v4()?.to_string();
+app.client().post_json("/api/auth/password/confirm/", serde_json::json!({
+    "token": mail[0].token, "password":password, "password_confirm":password,
+})).await?.expect_status(204);
+app.close().await?;
+```
+
+- `test_verified_user`는 [격리된 테스트 앱](../crates/nuages/src/client/users.rs)에서만 제공한다. 새 계정과 이미 확인한 주소를 한 번에 저장하므로 주소가 중복되면 새 사용자도 남지 않는다. 로그인에는 앱이 선택한 사용자명 또는 이메일을 쓴다. 주소 소유 여부를 확인하는 절차 자체를 검사하려면 일반 가입 요청을 보낸다.
+- `take_account_mail()`은 해당 앱의 개발용 메일함에 쌓인 계정 메일을 발송 순서대로 꺼낸다. 메일 발송이 꺼져 있거나 `Accounts::local_mailbox()`를 사용하지 않으면 오류다. 별도로 만든 `Mailer::local()`은 해당 전송기의 `take()`로 확인한다. 본문과 토큰을 기록하지 않는다.
+- `restart()`는 이전 앱을 닫고 같은 임시 DB·파일·선언으로 다시 시작한다. 새 이력을 만들거나 적용하지 않는다. 기존 트랜잭션과 외부 연결은 먼저 닫고 새 클라이언트를 만든다. 프로세스 메모리에만 있던 계정 메일은 재시작 전에 꺼낸다.
+- `app.run_ready_tasks(3).await?`는 현재 실행할 수 있는 작업을 최대 세 번 처리한다. 스케줄러를 돌리거나 다음 재시도를 기다리지 않는다. 만료된 작업 회수와 실패도 처리 수에 포함된다. `app.tasks().get(&receipt).await?.state`와 `app.tasks().backlog().await?`로 전달 여부와 남은 작업을 따로 확인한다. 앱의 실제 작업 코드를 실행하므로 외부 전송기는 테스트용으로 교체한다.
 
 ### 직원별 권한과 거절된 변경 확인
 
@@ -1226,13 +1260,15 @@ viewer.patch_json(&url, json!({"version":1, "body":"Changed"}))
 assert_eq!(desk.get(&url).await?.json()?, saved);
 assert_eq!(app.audit(NOTICES, id.get()).await?.len(), 1);
 
-// 기본 정수 계정 키를 쓰는 이 앱의 조회 스냅샷을 먼저 연다.
-let mut report = app.snapshot_for(Key::<User>::new(reader.id())?).await?;
+// 계정과 권한을 다시 읽는 비용은 아래의 SQL 횟수에서 제외한다.
+let mut report = reader.snapshot().await?;
 let mut notices = report.resource::<Notice>(NOTICES)?
     .filter(Notice::PUBLISHED & Notice::ID.eq(id));
 assert_eq!(assert_queries(1, notices.count()).await?, 1);
 report.commit().await?;
 ```
+
+`App::commands()`를 활성화한 앱에서 `TestUser::snapshot()`은 생성한 계정의 공개 키와 모델을 사용해 `Application::snapshot_for`를 호출한다. [정수·UUID 계정](../crates/nuages/tests/storage/login/test_app.rs) 모두 새 보고서를 열 때마다 활성 상태와 부여된 권한을 확인한다. 권한 회수 후에는 새 보고서로 결과를 대조한다.
 
 기존 이름으로 생성하면 실패하고 기존 사용자의 직원 여부를 바꾸지 않는다. 권한 저장 중 오류로 롤백하면 새 계정과 부분 권한을 남기지 않는다. 다른 모델의 직접 권한은 `Auth::set_model_permissions`로 설정하고 조직 소속과 앱별 그룹은 직접 준비한다. 앱이 직원 자격 자체에 부여한 권한도 그대로 적용된다. 이미 만든 프로젝트와 DB 설정을 그대로 사용하므로 실서비스나 개발 데이터가 든 DB에는 이 설정을 실행하지 않는다. [실패와 복구 검사](../crates/nuages/tests/storage/admin/staff.rs)
 

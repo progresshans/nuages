@@ -100,12 +100,15 @@ async fn persistent_or_external_account_mail_requires_an_explicit_test_setup() -
         .accounts(Accounts::username().local_mailbox().reset_url("/reset/"))
         .test()
         .await?;
-    let reader = app.test_user("reader").await?;
-    app.auth()?
-        .set_verified_email(reader.id(), "reader@example.test")
+    let reader = app
+        .test_verified_user("reader", "reader@example.test")
         .await?;
+    reader.login().await?;
     app.auth()?.request_reset("reader").await?;
-    assert!(app.auth()?.take_mail().is_some());
+    let mail = app.take_account_mail()?;
+    assert_eq!(mail.len(), 1);
+    assert!(mail[0].to == "reader@example.test");
+    assert!(app.take_account_mail()?.is_empty());
     app.close().await
 }
 
@@ -139,4 +142,66 @@ async fn external_storage_and_caches_are_refused_before_start() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn verified_accounts_are_atomic_and_reports_recheck_uuid_grants() -> Result<()> {
+    let app = App::new("Desk")
+        .accounts(Accounts::email().uuid_identity::<Person>())
+        .commands()
+        .mount(
+            Resource::<Notice>::new()
+                .name("desk.notices")
+                .api("/notices/"),
+        )
+        .test()
+        .await?;
+    let owner = app
+        .test_verified_user("reader", " Reader@Example.test ")
+        .await?;
+    assert!(matches!(owner.public_id(), ObjectId::Uuid(_)));
+    assert!(matches!(
+        app.test_verified_user("duplicate", "reader@example.test")
+            .await,
+        Err(Error::Duplicate)
+    ));
+    assert!(matches!(
+        app.auth()?.find_user("duplicate").await,
+        Err(Error::NotFound)
+    ));
+    assert!(
+        app.test_verified_user("invalid", "bad address")
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        app.auth()?.find_user("invalid").await,
+        Err(Error::NotFound)
+    ));
+    assert!(app.take_account_mail().is_err());
+    let auth = app.auth()?;
+    auth.set_staff(owner.id(), true).await?;
+    auth.set_model_permissions::<Notice>(owner.id(), &[Permission::View])
+        .await?;
+    let mut client = owner.login().await?;
+    let body = client
+        .get("/api/session/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(body["user"]["id"], owner.public_id().to_string());
+    let report = owner.snapshot().await?;
+    assert!(report.actor().can_model::<Notice>(Permission::View));
+    assert_eq!(report.actor().public_id(), owner.public_id());
+    report.commit().await?;
+
+    auth.set_model_permissions::<Notice>(owner.id(), &[])
+        .await?;
+    let report = owner.snapshot().await?;
+    assert!(!report.actor().can_model::<Notice>(Permission::View));
+    report.commit().await?;
+    auth.set_active(owner.id(), false).await?;
+    assert!(owner.snapshot().await.is_err());
+    assert!(owner.login().await.is_err());
+    app.close().await
 }
