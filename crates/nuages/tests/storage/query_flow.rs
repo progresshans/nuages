@@ -16,6 +16,7 @@ use super::snapshot;
 use super::through;
 use nuages::prelude::*;
 
+mod current;
 #[cfg(feature = "html")]
 #[path = "permissions.rs"]
 mod permissions;
@@ -60,7 +61,7 @@ fn run(url: Option<String>) -> Result<()> {
         };
         let app = relations::register(app);
         let app = through::register(app);
-        let app = unique::register(app);
+        let app = unique::register(app).model::<current::Offer>();
         let app = reports::register(app);
         let app = reports::resource::register(app, published);
         let app = seek::register(app);
@@ -97,6 +98,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| relations::exercise(&app, root.path()))?;
     steps.run(|| through::exercise(&app))?;
     steps.run(|| unique::exercise(&app))?;
+    steps.run(|| current::exercise(&app))?;
     let (offers, memos) = steps.run(|| listing::exercise(&app))?;
     steps.run(|| nested_reads::exercise(&app, &directory))?;
     steps.run(|| reports::exercise(&app, engine))?;

@@ -1,6 +1,11 @@
 //! Typed storage for application services. Request permissions and audit records
 //! belong to the service that owns the transaction, never to a SQL column.
 mod calendar;
+pub(crate) mod current;
+pub use current::atomic;
+pub use nuages_derive::atomic;
+mod execute;
+pub use execute::Selected;
 mod decimal;
 pub(crate) mod document;
 mod identity;
@@ -520,6 +525,71 @@ pub trait Model: Entity + Sized {
         P: Into<Filter<Self>>,
     {
         Self::query().filter_with(predicate)
+    }
+
+    /// Start with an explicit ordering, replacing any previous ordering
+    /// when the same method is called again on the query.
+    fn order_by(order: impl OrderTerms<Order<Self>>) -> Query<Self> {
+        Self::query().order_by(order)
+    }
+
+    /// Update one matching row, checking the revision for versioned models.
+    fn update(
+        id: Self::Id,
+        expected: Option<Revision>,
+        values: impl Into<Vec<Assignment<Self>>>,
+    ) -> impl Future<Output = Result<Self>> + Send {
+        let values = values.into();
+        async move { Self::query().update(id, expected, values).await }
+    }
+
+    /// Delete one matching row, checking the revision for versioned models.
+    fn delete(id: Self::Id, expected: Option<Revision>) -> impl Future<Output = Result<()>> + Send {
+        async move { Self::query().delete(id, expected).await }
+    }
+
+    /// Read a registered storage model by primary key in the current application.
+    fn get(id: Self::Id) -> impl Future<Output = Result<Self>> + Send {
+        async move { Self::query().get(id).await }
+    }
+
+    /// Read the entire model. Prefer a page, limit or stream for large tables.
+    fn all() -> impl Future<Output = Result<Vec<Self>>> + Send {
+        async { Self::query().all().await }
+    }
+
+    fn count() -> impl Future<Output = Result<i64>> + Send {
+        async { Self::query().count().await }
+    }
+
+    fn exists() -> impl Future<Output = Result<bool>> + Send {
+        async { Self::query().exists().await }
+    }
+
+    fn first() -> impl Future<Output = Result<Option<Self>>> + Send {
+        async { Self::query().first().await }
+    }
+
+    fn page(number: u32, size: u32) -> impl Future<Output = Result<Page<Self>>> + Send {
+        async move { Self::query().page(number, size).await }
+    }
+
+    /// Select a named projection, including explicitly requested relations.
+    fn select<V: FromQuery<Self>>() -> Selected<Self, V> {
+        Self::query().select()
+    }
+
+    /// Insert using the same assignment checks as [Transaction::insert].
+    fn create(
+        values: impl Into<Vec<Assignment<Self>>>,
+    ) -> impl Future<Output = Result<Self>> + Send {
+        let values = values.into();
+        async move {
+            current::access(crate::db::TxMode::Write, async move |tx| {
+                tx.insert(values).await
+            })
+            .await
+        }
     }
 
     fn field(name: &str) -> Result<&'static Field> {

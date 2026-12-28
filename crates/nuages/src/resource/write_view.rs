@@ -142,7 +142,7 @@ async fn apply<M: Model>(
     match target {
         Some((query, id, version)) => {
             query
-                .update(tx.connection_mut(), id, version, changes)
+                .update_on(tx.connection_mut(), id, version, changes)
                 .await
         }
         None => tx.insert_resource(changes).await,

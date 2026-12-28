@@ -4,6 +4,43 @@ Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 
 
 **현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 중간 모델을 통한 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
 
+## 모델에서 조회하고 실행하기
+
+저장 전용 모델에서는 평소 연결을 넘기지 않는다. 아래는 `Product`가 등록된 앱의 예다. 모델의 `filter`나 `order_by`에서 시작하거나, 기존 조건을 보존하려면 그 조회에 이어서 쓴다. 모델 상수와 `cols()`도 사용할 수 있다.
+
+```rust
+let product = Product::get(id).await?;
+let active = Product::filter(|p| p.is_active & p.stock.gt(0));
+let offers = active.clone().desc(|p| p.price).limit(20).all().await?;
+let card = active.select::<ProductView>().get(id).await?;
+```
+
+조건을 만들 때는 연결을 열지 않는다. 각 실행은 현재 앱과 권한을 다시 확인하며 결과를 암묵적으로 캐시하지 않는다. `get`은 필터를 보존하고 없으면 `NotFound`를 반환한다. `first`는 빈 결과를 허용하고 `one`은 둘 이상이면 `MultipleObjects`를 반환한다. `select`는 `FromQuery`의 열과 관계를 같은 스냅샷에서 읽는다. 전체 목록 대신 범위가 필요하면 `limit`이나 `page`를 사용한다. 전체 건수와 다음 페이지의 존재 여부를 구분한다.
+
+### 현재 앱과 트랜잭션 고르기
+
+| 호출 위치 | 실행 문맥 |
+| --- | --- |
+| 앱 관리 명령, 독립 작업과 예약 작업 | 앱의 저장 전용 모델. 작업을 새로 생성하면 부모의 열린 연결과 권한을 물려받지 않는다. |
+| 인증된 요청 | 서비스 작업을 허용한 `App::commands()`에서 자격을 다시 확인한다. 읽기 전용 요청은 쓸 수 없다. 비회원 페이지와 등록한 리소스는 해당 뷰 또는 허용된 리소스 조회를 사용한다. |
+| 사용자 명령에서 생성한 작업 | 원래 계정을 다시 확인한다. 조직이나 리소스가 지정된 작업은 기존 작업 API에서 멤버십과 정책을 다시 확인해야 한다. |
+| 테스트, 별도의 호출자 | `app.scope(Product::get(id)).await?`처럼 선택한다. 앱 두 개로 서로 다른 DB를 사용할 때도 호출할 앱을 고른다. 실행 문맥이 없으면 오류를 반환한다. |
+| 이미 권한·조직을 확인한 서비스 | `cmd.run(Product::select::<ProductView>().get(id)).await?`처럼 실행한다. [Shop](../examples/shop/src/catalog.rs)은 조직 회원을 확인한 같은 명령을 소비한다. 명시적으로 시작한 저장 트랜잭션도 `tx.run(...)`으로 마칠 수 있다. |
+
+한 번의 실행은 성공할 때 자동으로 확정된다. 하나의 호출이 여러 SQL을 사용해도 한 단위다. 여러 호출의 성공과 실패를 묶을 때는 `atomic`을 사용한다.
+
+```rust
+let saved = atomic(async {
+    let item = Product::create([Product::TITLE.set(title)]).await?;
+    Stock::create([Stock::PRODUCT.set(Ref::new(item.id))]).await?;
+    Ok(item)
+}).await?;
+```
+
+위 예는 제목과 상품 참조 외의 열에 기본값이 있는 간단한 모델을 가정한다. 함수 전체가 한 단위라면 `#[atomic]`을 `async fn`에 붙이고 `nuages::Result`를 반환한다. 중첩 호출은 같은 연결의 세이브포인트다. 안쪽 오류를 처리하면 안쪽만 되돌리고 계속할 수 있다. 바깥 실패는 안쪽에서 성공한 변경도 취소한다. 진행 중인 작업을 취소하거나 연결이 불확실해진 경우에는 바깥 단위를 계속 쓰지 않는다. 한 연결에서 작업은 순서대로 기다린다. 트랜잭션을 공유하는 병렬 연산은 거절할 수 있다. 다른 앱의 트랜잭션으로 교체하거나 사용자 함수를 자동 재시도하지 않는다.
+
+직접 조회에는 모델 등록·필수 범위·감사 제약이 똑같이 적용된다. 앱의 업무 권한은 계속 앱이 판단한다. 회원 자격과 변경, 감사, 재시도와 잠금이 한데 필요한 경우 기존 명시적 명령을 쓴다. 리소스에 등록한 모델은 `Product::all()`로 정책을 우회할 수 없다. [중첩과 취소 검사](../crates/nuages/tests/storage/query_flow/current.rs) · [작업자](../crates/nuages/tests/storage/tasks.rs)
+
 ## 모델 선언 오류를 고칠 때
 
 앱 루트에서 `nuages check`를 실행하면 먼저 Cargo가 선언을 컴파일한다. [도서 예제](../examples/books/README.md)의 `#[column(max_length = 120)]`처럼 지원하지 않는 옵션을 쓰면 해당 이름을 가리키고 `max_len` 등 가능한 이름을 보여 준다. 이 경우 `#[column(max_len = 120)]`으로 고친다.

@@ -628,7 +628,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             .ok_or(Error::Forbidden)?;
         let actor = ctx.require_user()?;
         let db = tx.connection_mut();
-        let row = self.query(Some(actor))?.get(db, id).await?;
+        let row = self.query(Some(actor))?.get_on(db, id).await?;
         if !row.can_view_history(actor) {
             return Err(Error::Forbidden);
         }

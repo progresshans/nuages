@@ -326,7 +326,7 @@ impl Command {
     ) -> Result<T> {
         #[cfg(feature = "images")]
         let keep = self.attachments.len();
-        let result = Transaction::savepoint_for(self, |cmd| &mut cmd.tx, work).await;
+        let result = Transaction::savepoint_for(self, |cmd| Ok(&mut cmd.tx), work).await;
         #[cfg(feature = "images")]
         if result.is_err() {
             self.attachments.truncate(keep);

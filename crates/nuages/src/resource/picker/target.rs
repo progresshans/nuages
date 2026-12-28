@@ -150,7 +150,7 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 .collect::<Result<Vec<_>>>()?;
             for batch in keys.chunks(width) {
                 let selected = query.clone().filter(key.is_in(batch.iter().copied()));
-                for row in selected.all(db).await? {
+                for row in selected.all_on(db).await? {
                     if let Some(label) = caption(&row) {
                         labels.insert(row.id().object_id(), label);
                     }

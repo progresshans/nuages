@@ -113,10 +113,10 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
             if !super::mask::affects::<M, Site>(key) {
                 return query
                     .filter(Column::<M, M::Id>::__new(key).eq(id))
-                    .exists(conn)
+                    .exists_on(conn)
                     .await;
             }
-            match query.get(conn, id).await {
+            match query.get_on(conn, id).await {
                 Ok(row) => Ok(Self::access(actor, Some(&row)).permits(key)),
                 Err(Error::NotFound) => Ok(false),
                 Err(error) => Err(error),
@@ -244,7 +244,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let found = if locked {
             query.get_for_update(conn, key).await
         } else {
-            query.get(conn, key).await
+            query.get_on(conn, key).await
         };
         match found {
             Ok(row) => Ok(Some(row)),

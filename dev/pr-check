@@ -42,6 +42,8 @@ def plan(paths):
             filters += ("json_contracts::",)
         if scalar or forms or module(tests + "forms"):
             filters += ("forms::",)
+        if module(src + "data/current", src + "data/execute", tests + "query_flow/current"):
+            filters += ("query_flow::current::",)
         if module(src + "tasks", tests + "tasks"):
             filters += ("tasks::on_local_sqlite",)
         if module(src + "resource/inline", src + "resource/children",
