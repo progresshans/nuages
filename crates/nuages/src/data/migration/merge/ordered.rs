@@ -22,6 +22,7 @@ impl Migrations {
         let destination = destination.as_ref();
         let history = self.history()?;
         let end = through.unwrap_or(history.entries.len());
+        history.numbered_target(end)?;
         if end == 0 || end > history.entries.len() {
             return Err(Error::Schema(
                 "a branch needs an existing migration number".into(),

@@ -379,6 +379,8 @@ impl Plan {
             }
             if let Some((program, _)) = &batch.data {
                 text.push_str(&program.preview(reverse));
+            } else if batch.join {
+                text.push_str("-- Join app migration branches without changing tables.\n");
             } else if batch.steps.is_empty() {
                 text.push_str("-- Record the model label without changing the physical table.\n");
             }

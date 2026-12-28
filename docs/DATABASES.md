@@ -300,7 +300,45 @@ COMMIT 요청 후 연결을 잃으면 `commit_unknown`과 추적 가능한 작�
 | `nuages migrations plan --reverse` | 마지막으로 적용한 파일 하나의 역연산과 중복 가능성을 검토한다. 역연산이 없으면 중단한다. |
 | `nuages migrations revert` | 마지막으로 적용한 가역 파일 하나를 되돌리고 이전 구조를 확인한다. 파일은 보존하고 DB에서는 다시 `pending`으로 표시한다. |
 
-SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태를 확인한다. 최초 파일 DB는 `apply`로 준비한다. 서버 DB는 접속할 DB와 DDL 권한이 있는 계정이 필요하다. 서버 시작이나 요청 처리 중에는 마이그레이션을 자동 적용하지 않는다. 중요한 데이터가 있으면 적용 전에 복원 가능한 백업을 준비한다. 역적용은 [가역으로 기록한 인덱스·고유 제약·검사식 변경](#p8-기존-테이블-변경)과 역방향 함수를 등록한 데이터 이전에서만 명시적으로 실행한다.
+SQLite 파일이 없을 때 `plan`과 `status`는 메모리 SQLite로 빈 상태를 확인한다. 최초 파일 DB는 `apply`로 준비한다. 서버 DB는 접속할 DB와 DDL 권한이 있는 계정이 필요하다. 서버 시작이나 요청 처리 중에는 마이그레이션을 자동 적용하지 않는다. 중요한 데이터가 있으면 적용 전에 복원 가능한 백업을 준비한다. 역적용은 [가역으로 기록한 인덱스·고유 제약·검사식 변경](#p8-기존-테이블-변경)과 역방향 함수를 등록한 데이터 이전, 테이블 변경이 없는 앱 이력 병합에서 명시적으로 실행한다.
+
+### 앱별 의존성과 기존 이력 이어 쓰기
+
+작은 앱은 기존 `migrations make`를 그대로 사용한다. 여러 앱이 각자 변경을 기록하려면 `--app`과 `--name`을 지정한다. `library.Book`의 소유자는 `library`이고 점 없는 모델은 `app`, 계정·작업 큐 같은 프레임워크 모듈은 `nuages`에 속한다. 앱과 변경 이름은 영문자·숫자·밑줄로 짓는다. 이름 앞의 숫자는 읽기 위한 관례다. 실제 순서는 의존성으로 정한다.
+
+기존 설치에서는 먼저 `migrations check`와 `migrations status`로 원래 이력과 설치 상태를 확인한다. 그 상태의 번호 파일과 압축 명세를 보존한 채 첫 앱 변경을 만든다. 빈 프로젝트에서도 같은 방법을 쓸 수 있다. 다음 예시는 계정 모듈, 책, 예약을 처음 등록하며 예약은 책을 참조하고 계정 초기화도 필요하다.
+
+```sh
+nuages migrations make --app nuages --name 0001_accounts
+nuages migrations make --app library --name 0001_books
+nuages migrations make --app orders --name 0001_reservations --depends nuages.0001_accounts --dry-run
+nuages migrations make --app orders --name 0001_reservations --depends nuages.0001_accounts
+nuages migrations graph
+nuages migrations graph --target orders.0001_reservations
+nuages migrations graph --reverse --target library.0001_books
+nuages migrations check
+nuages migrations plan
+nuages migrations apply
+```
+
+- 새 파일은 `migrations/apps/<앱>/<이름>.json`에 둔다. 번호 이력의 마지막 지문과 부모별 지문, 바뀐 모델·모듈의 이전 및 이후 상태, 연산을 기록한다. 다른 앱의 미기록 변경은 포함하지 않는다. 이 파일과 이전 원본을 모두 커밋한다.
+- 같은 앱의 직전 변경, 외래키의 테이블 생성, 데이터 이전의 입력 모델과 `DataMigration::requires`가 지정한 선행 작업을 자동 연결한다. 추가 순서는 `--depends`를 반복한다. 등록된 앱 모듈의 초기화 순서와 DB의 변경 순서는 따로 관리한다. 상호 참조로 함께 생성할 수 없는 두 앱은 먼저 테이블을 기록하고 뒤에 참조를 추가한다.
+- `graph`는 DB 연결 없이 번호 이력 끝점과 앱별 마지막 변경, 변경 요약을 보여 준다. `--target`은 지정한 작업까지 필요한 선행 작업을 보여 주고 `--reverse --target`은 해당 작업에 의존하는 후속 작업부터 그 작업까지 나열한다. 실제 설치 여부와 가역성은 DB 계획에서 다시 확인한다.
+- 두 브랜치가 같은 앱의 서로 다른 모델을 편집했다면 양쪽 파일과 모델을 합친 뒤 `nuages migrations make --app library --name 0004_join --join --dry-run`으로 검토한다. `--dry-run`을 빼면 독립적인 마지막 작업들을 잇는 파일을 만든다. 병합 자체는 테이블을 바꾸지 않으며 적용 기록만 되돌릴 수 있다. 같은 모델에 대한 순서 없는 변경, 부모 누락·순환, 변경된 지문은 중단 사유다. 이미 적용한 파일을 고치거나 적용 기록을 수동 편집하지 않는다.
+- 앱마다 번호를 다시 부여하지 않는다. 각 DB의 `nuages_migrations`에 이미 있는 파일 지문 순서를 검증하고 미설치 작업만 뒤에 붙인다. 새 설치는 의존성을 만족하는 작업 중 앱·이름 순으로 고른다. DB마다 같은 파일의 설치 번호가 달라질 수 있다. MySQL의 중단된 작업도 원래 지문을 유지하고 실제 DDL과 대조한다.
+- 앱 이력을 시작하면 번호 파일 추가와 번호 기반 분기·병합, 앱 구간의 번호 목표·압축, `rollout --from`과 구버전 확장 실행을 지원하지 않는다. 기존 번호 구간의 목표와 압축 명세는 유지한다. 기존의 명시적 열 변경이나 `--data`는 해당 앱의 `make` 옵션과 함께 사용한다. 여러 앱이 소유한 저장 정의를 한 파일에서 바꾸지 않는다.
+
+코드에서는 같은 변경을 [앱 마이그레이션 API](../crates/nuages/src/data/migration/graph/mod.rs)로 기록한다.
+
+```rust
+let files = project.migrations();
+let change = AppMigration::new("orders", "0001_reservations")
+    .depends_on("nuages", "0001_accounts");
+let preview = files.preview_app(&change)?;
+let path = files.make_app(&change)?;
+let graph = files.graph()?;
+let steps = graph.plan("orders", "0001_reservations", false)?;
+```
 
 ### 목표 버전까지 적용하거나 되돌리기
 
@@ -583,7 +621,7 @@ project.migrations().make_with(&[
 
 ### 파일과 적용 기록
 
-[이력 파일](../crates/nuages/src/data/migration/mod.rs)은 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. 새 테이블·모듈과 선택 열 추가는 v2, 이름·값·단위·길이·정밀도·NULL 허용·기본값·참조의 명시적 변경은 v3, 기존 모델의 인덱스·고유 제약 변경은 v4, 모델 검사식 변경은 v5, 모델·테이블 이름 변경은 v6, 등록한 사용자 정의 데이터 이전과 내장 열 변환은 v7, 명시적 열·테이블 삭제는 v8로 기록한다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 모든 형식에서 저장 상태와 명시한 지시로 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
+[번호 이력 파일](../crates/nuages/src/data/migration/mod.rs)은 번호, 선행 번호와 지문, 변경 전후의 저장 상태, 순서가 있는 변경 연산과 역방향 지원 여부를 담는다. 새 테이블·모듈과 선택 열 추가는 v2, 이름·값·단위·길이·정밀도·NULL 허용·기본값·참조의 명시적 변경은 v3, 기존 모델의 인덱스·고유 제약 변경은 v4, 모델 검사식 변경은 v5, 모델·테이블 이름 변경은 v6, 등록한 사용자 정의 데이터 이전과 내장 열 변환은 v7, 명시적 열·테이블 삭제는 v8로 기록한다. [P0의 v1 파일](../crates/nuages/src/data/migration/tests.rs)은 당시 SQLite SQL까지 검증해 읽고 원본 지문을 유지한다. 모든 형식에서 저장 상태와 명시한 지시로 변경을 다시 계산한다. 조직 기준·복합 키·인덱스·정수 하한은 사용하는 모델의 스냅샷에만 포함한다. 이 속성이 없는 기존 이력은 같은 SQL로 재생한다. 서버용 SQL은 모델 정의와 [등록된 모듈의 DB별 정의](../crates/nuages/src/db/ddl.rs)에서 생성한다. 파일에 저장한 임의 SQL을 다른 방언으로 치환해 실행하지 않는다.
 
 각 DB의 `nuages_migrations`에는 번호·파일 지문·상태·완료한 단계 수·적용 시각을 기록한다. 서버 DB에서는 대상별 실행 SQL과 실제 카탈로그의 지문도 보관한다. 이력 검사에는 열·기본값·인덱스·제약 등 저장 동작을 바꾸는 정의를 포함한다. 행 수나 현재 시퀀스 값은 기록 지문에 포함하지 않는다.
 

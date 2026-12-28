@@ -61,6 +61,8 @@ impl Migrations {
         let mut incoming = Self::new(source);
         incoming.programs.clone_from(&self.programs);
         let incoming = incoming.history()?;
+        local.numbered_only()?;
+        incoming.numbered_only()?;
         let common = local
             .entries
             .iter()

@@ -1147,12 +1147,14 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
         current = catalog(conn, plan).await?;
     }
     for (i, &batch) in pending.iter().enumerate() {
-        if let Some((program, schema)) = &batch.data {
-            // Only bound DML is available to a data handler. There is no
-            // implicit DDL commit, so its history row shares the transaction.
+        if batch.join || batch.data.is_some() {
+            // A join has no DDL. A callback can issue only bound DML.
+            // Both can journal their complete effect in one transaction.
             let mut tx = conn.begin().await?;
-            let db = super::super::Historical::mysql(&mut tx, schema, &program.models);
-            program.run(db, reverse).await?;
+            if let Some((program, schema)) = &batch.data {
+                let db = super::super::Historical::mysql(&mut tx, schema, &program.models);
+                program.run(db, reverse).await?;
+            }
             if reverse {
                 let removed = sqlx::query(
                     "DELETE FROM nuages_migrations WHERE id=? AND checksum=? AND status='applied'",
@@ -1162,7 +1164,10 @@ async fn apply(conn: &mut MySqlConnection, plan: &Plan, reverse: bool) -> Result
                 .execute(&mut *tx)
                 .await?;
                 if removed.rows_affected() != 1 {
-                    return Err(mismatch(batch.id, "journal changed during data revert"));
+                    return Err(mismatch(
+                        batch.id,
+                        "journal changed during migration revert",
+                    ));
                 }
             } else {
                 record_applied(&mut tx, batch, &current).await?;

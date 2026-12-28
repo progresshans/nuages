@@ -81,6 +81,7 @@ impl History {
     }
 
     fn manifest(&self, through: usize) -> Result<String> {
+        self.numbered_target(through)?;
         if through < 2 || through > self.entries.len() {
             return Err(Error::Schema(format!(
                 "a squash needs at least two existing migrations, latest is {}",
