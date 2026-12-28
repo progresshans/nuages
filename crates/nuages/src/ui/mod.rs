@@ -172,8 +172,9 @@ impl Renderer {
             }
             "admin_edit_list.html" => {
                 let mut list = context.clone();
+                let rejected = has_errors(context);
                 for row in list["rows"].as_array_mut().ok_or(Error::Internal)? {
-                    *row = bind_form(row)?;
+                    *row = bind_controls(row, rejected || has_errors(row))?;
                 }
                 form = list;
                 &form
@@ -307,6 +308,23 @@ fn tristate(value: &Value) -> Value {
 /// Bind only declared inputs. An empty field list is explicit, never a
 /// request to restore default fields. A submitted checkbox may be absent.
 fn bind_form(context: &Value) -> Result<Value> {
+    let rejected = has_errors(context)
+        || context["inlines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|group| group["rows"].as_array().into_iter().flatten())
+            .any(has_errors);
+    bind_controls(context, rejected)
+}
+
+fn has_errors(context: &Value) -> bool {
+    context["errors"]
+        .as_array()
+        .is_some_and(|errors| !errors.is_empty())
+}
+
+fn bind_controls(context: &Value, rejected: bool) -> Result<Value> {
     let mut form = context.clone();
     if form.get("fields").is_none() {
         form["fields"] = account_fields(
@@ -396,6 +414,16 @@ fn bind_form(context: &Value) -> Result<Value> {
             let metadata = field.as_object_mut().ok_or(Error::Internal)?;
             metadata.remove("blank_name");
             metadata.remove("blank_mode");
+            // Only an opted-in resource intake control can be repeated,
+            // from this rejected submission. Never fall back to initial.
+            if !secret
+                && !account
+                && metadata.remove("redisplay_input") == Some(Value::Bool(true))
+                && rejected
+                && let Some(Value::String(value)) = submitted.and_then(|data| data.get(&name))
+            {
+                safe_values.insert(name, Value::String(value.clone()));
+            }
             continue;
         }
 
@@ -443,7 +471,7 @@ fn bind_form(context: &Value) -> Result<Value> {
     // This also applies when the project replaces fields.html.
     form["values"] = Value::Object(safe_values);
     if form.get("inlines").is_some_and(|groups| !groups.is_null()) {
-        inline::bind(&mut form)?;
+        inline::bind(&mut form, rejected)?;
     }
     Ok(form)
 }

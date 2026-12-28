@@ -105,3 +105,35 @@ fn child_data_is_sanitized_before_overrides_and_unavailable_rows_are_absent() ->
     assert!(!html.contains("private-"));
     Ok(())
 }
+
+#[test]
+fn nested_rejection_redisplays_only_the_matching_rows_own_intake() -> Result<()> {
+    let mut context = draft();
+    let intake = json!({"name":"tag","widget":"text","write_only":true,
+        "redisplay_input":true,"initial":"private-database"});
+    context["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(intake.clone());
+    context["values"]["tag"] = "parent input".into();
+    let rows = context["inlines"][0]["rows"].as_array_mut().unwrap();
+    for row in rows.iter_mut() {
+        row["fields"].as_array_mut().unwrap().push(intake.clone());
+    }
+    rows[0]["values"]["tag"] = "line input".into();
+    let rejected = bind_form(&context)?;
+    assert_eq!(rejected["values"]["tag"], "parent input");
+    assert_eq!(
+        rejected["inlines"][0]["rows"][0]["values"]["tag"],
+        "line input"
+    );
+    assert!(rejected["inlines"][0]["rows"][1]["values"]["tag"].is_null());
+    assert!(!rejected.to_string().contains("private-"));
+    context["inlines"][0]["rows"][0]["errors"] = json!([]);
+    context["errors"] = json!([{"path":["title"],"code":"required"}]);
+    assert_eq!(
+        bind_form(&context)?["inlines"][0]["rows"][0]["values"]["tag"],
+        "line input"
+    );
+    Ok(())
+}

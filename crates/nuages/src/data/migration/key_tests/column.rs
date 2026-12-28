@@ -356,7 +356,21 @@ fn column_keys_do_not_change_relations_or_infer_other_field_edits() -> Result<()
 }
 
 #[cfg(feature = "postgres")]
-async fn colliding_names(pool: &Pool, base: &Migrations) -> Result<Migrations> {
+pub(in crate::data::migration) async fn colliding_names(
+    pool: &Pool,
+    base: &Migrations,
+) -> Result<Migrations> {
+    let named = base.ready()?.graph.is_some();
+    let record = |files: &Migrations, name: &str| -> Result<()> {
+        if named {
+            files
+                .make_app(&crate::data::AppMigration::new("payment", name))?
+                .unwrap();
+        } else {
+            files.make()?.unwrap();
+        }
+        Ok(())
+    };
     // PostgreSQL truncates the same prefix, then picks a suffix. The later
     // column got the first name, so column order cannot recreate this state.
     #[derive(Model)]
@@ -414,10 +428,10 @@ async fn colliding_names(pool: &Pool, base: &Migrations) -> Result<Migrations> {
         legacy_billing_account_identifier_for_reservation_owner: i64,
     }
     let old = copy(base).model::<Later>().model::<Plain>();
-    old.make()?;
+    record(&old, "initial")?;
     pool.migrate(&old, "apply").await?;
     let both = copy(base).model::<Both>().model::<Plain>();
-    both.make()?;
+    record(&both, "both")?;
     pool.migrate(&both, "apply").await?;
     let names = || {
         db::query_as::<(String, String)>(
@@ -431,12 +445,17 @@ async fn colliding_names(pool: &Pool, base: &Migrations) -> Result<Migrations> {
     assert_eq!(original.len(), 2);
     assert_ne!(original[0].1, original[1].1);
     let neither = copy(base).model::<Neither>().model::<Transferred>();
-    neither.make()?;
+    record(&neither, "transfer")?;
     pool.migrate(&neither, "apply").await?;
     assert!(names().fetch_all(pool).await?.is_empty());
     let reused:String=db::query_scalar("SELECT conname::text FROM pg_constraint WHERE conrelid='billing_invoice_reservations_long_target'::regclass AND contype='u'").fetch_one(pool).await?;
     assert!(original.iter().any(|(_, name)| *name == reused));
-    pool.migrate(&neither, "revert").await?;
+    if named {
+        let (undo, _) = neither.named_target("payment", "transfer", true)?;
+        pool.migrate(&undo, "revert").await?;
+    } else {
+        pool.migrate(&neither, "revert").await?;
+    }
     assert_eq!(names().fetch_all(pool).await?, original);
     pool.migrate(&neither, "check")
         .await

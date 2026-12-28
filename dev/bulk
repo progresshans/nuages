@@ -77,9 +77,7 @@ def run(exe, app, root, rows, mode):
     return matches[0][1], rss, round(elapsed_ms, 3)
 
 
-def measure(binaries, sizes, repeat, skip_collect=False):
-    writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["app", "rows", "mode", "round", "id_sum", "peak_rss_bytes", "wall_ms"])
+def samples(binaries, sizes, repeat, skip_collect=False):
     for app, exe in binaries.items():
         modes = ["stream", "project", "cursor"]
         if not skip_collect:
@@ -96,8 +94,15 @@ def measure(binaries, sizes, repeat, skip_collect=False):
                     first = trial % len(modes)
                     for mode in modes[first:] + modes[:first]:
                         result = run(exe, app, root, n, mode)
-                        writer.writerow([app, n, mode, trial + 1, *result])
-                        sys.stdout.flush()
+                        yield app, n, mode, trial + 1, *result
+
+
+def measure(binaries, sizes, repeat, skip_collect=False):
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["app", "rows", "mode", "round", "id_sum", "peak_rss_bytes", "wall_ms"])
+    for row in samples(binaries, sizes, repeat, skip_collect):
+        writer.writerow(row)
+        sys.stdout.flush()
 
 
 def main():

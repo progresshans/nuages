@@ -429,6 +429,11 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "initial":initial, "nullable":f.nullable && !confirmed, "write_only":!f.readable,
                     "required":required, "keep_if_blank":hidden_edit && !required,
                 });
+                // Only editable controls survive the actor/row checks above.
+                // Never attach a stored initial or a hidden model field.
+                if !confirmed && options.may_redisplay(model, name) {
+                    field["redisplay_input"] = true.into();
+                }
                 if f.literal_default.is_some() && f.readable {
                     field["defaulted"] = true.into();
                 }

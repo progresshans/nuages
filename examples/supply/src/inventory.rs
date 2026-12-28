@@ -168,7 +168,10 @@ pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
 
 // Columns shared with the inventory admin. Each is checked against the
 // caller before the report maps the page into spreadsheet cells.
-projection!(StockLine for Product { id, sku, name, on_hand, reorder_at });
+projection! {
+    #[projection(read)]
+    StockLine for Product { name, id, sku, on_hand, reorder_at }
+}
 
 pub(super) fn stock() -> Resource<Product> {
     STOCK
@@ -194,11 +197,7 @@ pub(super) fn stock() -> Resource<Product> {
             Admin::at("/admin/inventory/")
                 .group("Supply")
                 .label("재고 관리")
-                .column(Product::NAME)
-                .column(Product::ID)
-                .column(Product::SKU)
-                .column(Product::ON_HAND)
-                .column(Product::REORDER_AT)
+                .columns::<StockLine>()
                 .computed_text(
                     "shortage",
                     "부족 수량",

@@ -1,0 +1,187 @@
+"""Manual release measurements from the workspace's existing verify binaries."""
+import json
+import os
+from pathlib import Path
+import resource
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("incomplete workload evidence")
+
+
+def count(value):
+    require(type(value) is int and value >= 0)
+    return value
+
+
+def table(header, rows):
+    lines = [" | ".join(header), " | ".join("---" for _ in header)]
+    lines.extend(" | ".join(map(str, row)) for row in rows)
+    return "\n".join(lines)
+
+
+def report(title, text):
+    section = f"### {title}\n\n{text}\n\n"
+    print(section, flush=True)
+    if path := os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as output:
+            output.write(section)
+
+
+def listing(engine, lines):
+    expected = {(p, m) for p in ("callback", "sql") for m in ("search", "page", "cursor")}
+    results = []
+    for line in lines:
+        data = json.loads(line)
+        key = data["policy"], data["mode"]
+        require(data["engine"] == engine and key in expected)
+        expected.remove(key)
+        require(data["page"] == 200 and data["items"] == 20 and data["has_next"] is True)
+        n, sql, rows, actor, calls, median, p95 = (count(data[field]) for field in
+            ("n", "statements", "rows", "actor_fields", "callbacks", "median_ns", "p95_ns"))
+        require(n == 21 and sql > 0 and rows >= 21 and actor > 0)
+        if key[0] == "sql":
+            require((sql, rows, calls) == (1, 21, 0))
+        else:
+            require(0 < calls <= rows)
+        results.append([*key, n, sql, rows, actor, calls, f"{median/1e6:.3f}", f"{p95/1e6:.3f}"])
+    require(not expected)
+    return table(["Policy", "Read", "N", "SQL", "Rows", "Actor", "Callbacks", "p50 ms", "p95 ms"], results)
+
+
+def directory(engine, lines):
+    require(len(lines) == 1)
+    data = json.loads(lines[0])
+    require(data["engine"] == engine and data["talks"] == 8192 and data["samples"] == 41)
+    nodes = data["plan"]["nodes"]
+    require(isinstance(nodes, list) and nodes)
+    cursor, request = data["cursor"], data["request"]
+    require(cursor["statements"] == 1 and cursor["rows"] == data["page_size"] + 1)
+    require(data["page_size"] == 20)
+    metrics = [count(request[field]) for field in ("statements", "fetches", "rows", "bytes")]
+    parts = [(shape, part, count(data[shape][part]["median_ns"]), count(data[shape][part]["p95_ns"]))
+             for shape in ("model", "projection") for part in ("fetch", "summary", "json")]
+    return (f"Cursor 1 SQL / 21 rows. Plan nodes {len(nodes)}, indexed "
+            f"{sum(bool(node.get('index')) for node in nodes)}. "
+            f"Request SQL/fetches/rows/bytes {'/'.join(map(str, metrics))}.\n\n" +
+            table(["Shape", "Phase", "p50 ns", "p95 ns"], parts))
+
+
+def agenda(engine, lines):
+    expected = {(case, width) for case in ("guide", "report", "reserve", "login") for width in (2, 12)}
+    results = []
+    for line in lines:
+        data = json.loads(line)
+        key = data["operation"], count(data["concurrency"])
+        require(data["engine"] == engine and data["pool"] == 4 and key in expected)
+        expected.remove(key)
+        n, conflicts, errors, rejected, queries, attempts, waited = (count(data[field]) for field in
+            ("n", "conflicts", "errors", "password_rejections", "sqlx_queries", "db_acquires", "db_wait_us"))
+        require(n == (24 if key[0] == "login" else 120) and attempts > 0 and queries > 0)
+        require(not data["db_failures"] and not data["db_cancelled"])
+        require(conflicts == (60 if key[0] == "reserve" else 0))
+        require(errors == rejected < n and (not rejected or key == ("login", 12)))
+        timing = data["latency_us"]
+        results.append([*key, n, conflicts, rejected, count(timing["p50"]), count(timing["p95"]),
+                        queries, f"{waited/attempts:.1f}"])
+    require(not expected)
+    return table(["Request", "Width", "N", "409", "503", "p50 µs", "p95 µs", "SQLx", "Mean wait µs"], results)
+
+
+def shop(engine, lines):
+    expected = {(case, n) for case in ("place", "replay", "list") for n in (1, 20)}
+    expected.update((case, 20) for case in ("spending_by_order", "spending_batched"))
+    results = []
+    for line in lines:
+        data = dict(field.split("=", 1) for field in line.split())
+        key = data["operation"], int(data["size"])
+        require(data["engine"] == engine and key in expected and int(data["n"]) == 9)
+        expected.remove(key)
+        values = [count(int(data[field])) for field in ("statements_median", "fetches_median",
+                  "returned_median", "affected_median", "bytes_median", "latency_median_us")]
+        require(values[0] >= values[1] > 0)
+        results.append([*key, *values])
+    require(not expected)
+    return table(["Request", "Size", "SQL", "Fetches", "Rows", "Changed", "Bytes", "p50 µs"], results)
+
+
+CASES = [
+    ("storage", "listing::profile::page_200", "NUAGES_LISTING", listing, "Offers page 200"),
+    ("agenda-lib", "talks::volume::directory::profile", "NUAGES_DIRECTORY", directory, "Agenda directory"),
+    ("agenda", "load::concurrent_agenda", "agenda_load", agenda, "Agenda concurrency"),
+    ("commerce", "workload::order_and_replay_by_basket_size", "shop", shop, "Shop medians"),
+]
+
+
+def run_case(binary, case, marker, engine, url, parse):
+    # Rust's sqlite isolation guard and Python's helper must agree on the
+    # system temporary root. Do not inherit application or provider settings.
+    env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TMPDIR": tempfile.gettempdir(),
+           "DATABASE_URL": url, "NUAGES_TEST_ENGINE": engine}
+    print(f"Running {case} ({engine})", flush=True)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    started = time.monotonic()
+    result = subprocess.run([binary, "--ignored", "--exact", case, "--nocapture", "--test-threads=1",
+                             "--format=pretty", "--color=never"], cwd=ROOT, env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, errors="replace")
+    elapsed = time.monotonic() - started
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
+    # libtest can return zero for a missing name. With --nocapture the first
+    # measurement can share a line with the test name. Never echo raw output.
+    if result.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in result.stdout:
+        raise RuntimeError(f"{engine} {case}: expected one passing ignored test, exit {result.returncode}")
+    try:
+        lines = result.stdout.replace(f"test {case} ... ", "\n", 1).splitlines()
+        metrics = parse(engine, [s[len(marker)+1:] for s in lines if s.startswith(marker + " ")])
+    except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
+        raise RuntimeError(f"{engine} {case}: incomplete or invalid metrics") from None
+    return f"Test process wall {elapsed:.2f}s, CPU {cpu:.2f}s.\n\n{metrics}"
+
+
+def bulk(binaries):
+    # The bulk fixtures deliberately require a private SQLite file and a
+    # fresh reader process per mode. Keep their existing checksum/RSS checks.
+    tools = runpy.run_path(str(ROOT / "dev/bulk"))
+    apps = {app: binaries[f"{app}-lib"] for app in ("agenda", "supply")}
+    sizes = [10000, 100000]
+    expected = {(app, n, mode) for app in apps for n in sizes
+                for mode in ("all", "project-all", "stream", "project", "cursor")}
+    expected.update(("supply", n, "window") for n in sizes)
+    rows = []
+    try:
+        for app, n, mode, trial, checksum, rss, ms in tools["samples"](apps, sizes, 1):
+            require(trial == 1 and (app, n, mode) in expected)
+            expected.remove((app, n, mode))
+            rows.append((app, n, mode, int(checksum), f"{rss / 2**20:.2f}", ms))
+    except (SystemExit, ValueError):
+        raise RuntimeError("SQLite bulk reader failed or returned incomplete metrics") from None
+    if expected:
+        raise RuntimeError("incomplete SQLite bulk measurements")
+    return table(["App", "Rows", "Mode", "ID sum", "Peak MiB", "Process ms"], rows)
+
+
+def verify(binaries, engines, isolated):
+    if (sys.platform != "linux" or os.getenv("GITHUB_ACTIONS") != "true" or
+            os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" or os.getenv("SCOPE") != "release"):
+        raise RuntimeError("workloads require a dispatched Linux release candidate")
+    if engines != {"pg17": "pg", "mysql84": "mysql"}:
+        raise RuntimeError("expected the two release database servers")
+    # Keep concurrent load inside the application. Cross-engine measurements
+    # do not contend for the same runner's CPUs or password queue.
+    for name, engine in {"sqlite": "sqlite", **engines}.items():
+        for target, case, marker, parse, title in CASES:
+            with isolated(name) as (url, _, _):
+                metrics = run_case(binaries[target], case, marker, engine, url, parse)
+            report(f"{name} · {title} · verify", metrics)
+        if name == "sqlite":
+            report("sqlite · bulk readers · verify", bulk(binaries))

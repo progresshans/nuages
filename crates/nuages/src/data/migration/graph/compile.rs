@@ -125,6 +125,52 @@ impl File {
             reversible: self.join || reversible.is_some(),
             program,
         };
+        Self::prepare(entry)
+    }
+
+    pub(super) fn inverse(&self, history: &History, position: usize) -> Result<Migration> {
+        let (original, _) = history.entries.get(position - 1).ok_or(Error::Internal)?;
+        if !original.reversible {
+            return Err(Error::Schema(format!(
+                "app migration {} is irreversible. Restore a verified backup before rolling back this change",
+                self.id
+            )));
+        }
+        let mut after = history.latest.clone();
+        // Only restore the affected storage definitions. A later unrelated
+        // report table or index must survive with its original journal row.
+        patch(&mut after.models, &self.after.models, &self.before.models)?;
+        patch(
+            &mut after.modules,
+            &self.after.modules,
+            &self.before.modules,
+        )?;
+        after.catalog()?;
+        let program = original
+            .program
+            .as_ref()
+            .map(DataMigration::inverse_binding)
+            .transpose()?;
+        let operations = match &program {
+            Some(program) => vec![program.operation()],
+            None => after.changes_from(&history.latest)?,
+        };
+        Self::prepare(Migration {
+            version: original.version,
+            id: history.entries.len() + 1,
+            parent: history.previous(),
+            before: history.latest.clone(),
+            after,
+            operations,
+            statements: Vec::new(),
+            #[cfg(feature = "sqlite")]
+            script: Vec::new(),
+            reversible: false,
+            program,
+        })
+    }
+
+    fn prepare(entry: Migration) -> Result<Migration> {
         entry.check_for_write()?;
         #[cfg(feature = "sqlite")]
         let entry = {

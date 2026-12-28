@@ -272,13 +272,13 @@ fn migrations(action: &str) -> Option<&'static str> {
             "nuages migrations status\n\nCompare the selected database's installed migrations with local history.\nUse nuages migrations plan to review pending steps."
         }
         "plan" => {
-            "nuages migrations plan [--target N]\nnuages migrations plan --reverse [--target N]\nnuages migrations plan --squashed\n\nPreview forward or reverse steps for the selected database. Use --squashed\nonly for an empty installation with a reviewed replacement history."
+            "nuages migrations plan [--target N|app.name]\nnuages migrations plan --unapply app.name\nnuages migrations plan --reverse [--target N]\nnuages migrations plan --squashed\n\nPreview forward or reverse steps for the selected database. Use --squashed\nonly for an empty installation with a reviewed replacement history."
         }
         "apply" => {
-            "nuages migrations apply [--target N]\nnuages migrations apply --squashed\n\nApply migrations through N or all pending migrations. Review nuages migrations\nplan first. Use --squashed only for a fresh installation."
+            "nuages migrations apply [--target N|app.name]\nnuages migrations apply --squashed\n\nApply through N, a named app change and its prerequisites, or all pending migrations. Review nuages migrations\nplan first. Use --squashed only for a fresh installation."
         }
         "revert" => {
-            "nuages migrations revert [--target N]\n\nUndo one reversible step by default or return to N. Back up the database\nand review nuages migrations plan --reverse before reverting."
+            "nuages migrations revert [--target N]\nnuages migrations revert --unapply app.name\n\nUse --unapply to undo that node and its installed dependents while preserving unrelated work. Review migrations plan --unapply app.name first.\n\nUndo one reversible step by default or return to N. Back up the database\nand review nuages migrations plan --reverse before reverting."
         }
         "baseline" => {
             "nuages migrations baseline [--write]\n\nCompare existing tables with migration 1. Only --write registers it. Server\ndatabases need a trusted NUAGES_BASELINE_REFERENCE_URL."

@@ -1291,6 +1291,19 @@ impl Project {
         self.run_migrations(name, &migrations, latest).await
     }
 
+    /// Apply an app node with its missing prerequisites, or unapply it and
+    /// its installed dependents. The reverse target is inclusive. Reversible
+    /// operations append checked inverse events, preserving unrelated work.
+    pub async fn migration_app(&self, command: &str, app: &str, name: &str) -> Result<String> {
+        let undo = match command {
+            "apply" | "plan" => false,
+            "revert" | "plan-reverse" => true,
+            _ => return Err(Error::Invalid("app migration command")),
+        };
+        let (migrations, latest) = self.migrations.named_target(app, name, undo)?;
+        self.run_migrations(command, &migrations, latest).await
+    }
+
     async fn run_migrations(
         &self,
         name: &str,
