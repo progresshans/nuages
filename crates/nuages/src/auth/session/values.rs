@@ -104,8 +104,7 @@ impl Context {
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
-        text.map(|value| serde_json::from_str(&value).map_err(|_| Error::SessionValue))
-            .transpose()
+        decode(text)
     }
 
     /// Replace one preference in an independent transaction. Safe methods
@@ -121,20 +120,58 @@ impl Context {
             return Err(Error::Forbidden);
         }
         let text = serde_json::to_string(value).map_err(|_| Error::SessionValue)?;
-        self.write_preference(slot, Some(text)).await
+        self.change_preference(slot, false, |_| Ok((Some(text), ())))
+            .await
     }
 
     /// Remove a preference even if its old JSON cannot be deserialized.
     /// Like [Self::session_set], this commits independently of business data.
     pub async fn session_remove<T: 'static>(&self, key: SessionKey<T>) -> Result<()> {
         let slot = self.preference_slot(key)?;
+        self.change_preference(slot, false, |_| Ok((None, ())))
+            .await
+    }
+
+    /// Read, change and save a typed browser preference under one session
+    /// lock. The synchronous callback runs once after rechecking the session.
+    /// Returning an error leaves the old value intact. Use only for short
+    /// calculations; never perform external work under this lock.
+    pub async fn session_update<T: Serialize + DeserializeOwned + 'static>(
+        &self,
+        key: SessionKey<T>,
+        change: impl FnOnce(Option<T>) -> Result<T>,
+    ) -> Result<T> {
+        let slot = self.preference_slot(key)?;
+        self.change_preference(slot, true, |text| {
+            let updated = change(decode(text)?)?;
+            let value = serde_json::to_string(&updated).map_err(|_| Error::SessionValue)?;
+            Ok((Some(value), updated))
+        })
+        .await
+    }
+
+    /// Remove and return the previous value as a single session change.
+    /// A competing take sees absence, unless another write intervenes.
+    /// Incompatible JSON is retained so the caller can recover explicitly.
+    /// Not a delivery guarantee: a response can be lost after commit.
+    pub async fn session_take<T: DeserializeOwned + 'static>(
+        &self,
+        key: SessionKey<T>,
+    ) -> Result<Option<T>> {
+        let slot = self.preference_slot(key)?;
+        self.change_preference(slot, true, |text| Ok((None, decode(text)?)))
+            .await
+    }
+
+    async fn change_preference<R>(
+        &self,
+        slot: [u8; 32],
+        read: bool,
+        change: impl FnOnce(Option<String>) -> Result<(Option<String>, R)>,
+    ) -> Result<R> {
         if self.read_only {
             return Err(Error::Forbidden);
         }
-        self.write_preference(slot, None).await
-    }
-
-    async fn write_preference(&self, slot: [u8; 32], text: Option<String>) -> Result<()> {
         let auth = self.auth()?;
         let session = self.session()?;
         let mut tx = auth.pool.begin_write().await?;
@@ -142,6 +179,19 @@ impl Context {
         // actor_on locks the user, then session, before any preference rows.
         auth.actor_on(&mut tx, session).await?;
         let selector = auth.selector(session.token());
+        let previous = if read {
+            db::query_scalar::<String>(format!(
+                "SELECT value_json FROM nuages_session_value WHERE selector = ? AND slot = ?{}",
+                tx.dialect().for_update()
+            ))
+            .bind(selector.as_slice())
+            .bind(slot.as_slice())
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            None
+        };
+        let (text, result) = change(previous)?;
         if let Some(value) = text {
             let mysql = tx.dialect() == Dialect::MySql;
             let sql = if mysql {
@@ -166,6 +216,12 @@ impl Context {
                 .execute(&mut *tx)
                 .await?;
         }
-        tx.commit().await.map_err(|_| Error::CommitUnknown)
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        Ok(result)
     }
+}
+
+fn decode<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>> {
+    text.map(|value| serde_json::from_str(&value).map_err(|_| Error::SessionValue))
+        .transpose()
 }
