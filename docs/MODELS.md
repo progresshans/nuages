@@ -1431,6 +1431,22 @@ let groups = tx.grouped(
 
 #### 조건부 집계와 상위 그룹
 
+`group_by`로 묶을 열을 정하고 `annotate`로 반환할 지표를 선택한다. `having`과 `order_by`는 지표를 선택하기 전후 모두 쓸 수 있다. [Shop의 통화별 상위 구매자](../examples/shop/src/approval.rs)는 회원 권한을 확인한 명령에서 조회를 마친다.
+
+```rust
+let p = Purchase::cols();
+let total = p.total_minor.sum().named("total");
+let groups = approved.group_by((p.currency, p.buyer))
+    .annotate((p.id.count(), total))
+    .order_by(total.desc())
+    .top_per(p.currency, 10);
+let buyers = cmd.run(groups.all()).await?;
+```
+
+[Supply의 관리자 집계](../examples/supply/src/inventory.rs)도 같은 순서를 사용한다. `view.objects().low_inventory().group_by(p.reorder_at).annotate((p.id.count(), p.on_hand.sum())).page(number)`는 공개된 기준 수량별로 상품 수와 재고를 구한다. 등록한 페이지 크기를 사용하며 기존 행 범위와 열 권한을 보존한다. 직접 접근하는 저장 모델은 `page(number, size)`를 사용한다.
+
+리소스에서는 반환 지표 외에 `having` 안의 모든 조건 분기와 정렬에만 쓰는 지표까지 검사한다. 노출하지 않은 열과 집계를 금지한 열은 결과에서 빠져도 그룹의 포함 여부나 순서에 영향을 줄 수 있기 때문이다. [페이지·순위와 접근 거부 검사](../crates/nuages/tests/storage/reports/resource.rs)
+
 [조건부 보고서](../crates/nuages/tests/storage/reports/aggregates.rs)는 같은 행사 안에서 평점별로 묶고 각 그룹의 총액 순으로 조회한다. `filter`는 해당 지표에만 적용한다. 조건에 맞는 행이 없는 그룹도 남으며 해당 건수는 0이고 합계는 `None`이다.
 
 ```rust

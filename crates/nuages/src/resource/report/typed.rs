@@ -4,8 +4,8 @@ use super::{Field, Policy, ResourceQuery, Selection};
 use crate::{
     Error, Result,
     data::{
-        BoundMeasures, CursorKey, CursorPage, Measures, Model, Page, Projection, ProjectionSpan,
-        ProjectionWindow, Selection as Columns,
+        BoundMeasures, CursorKey, CursorPage, Groups, Measures, Model, Page, Projection,
+        ProjectionSpan, ProjectionWindow, Selection as Columns,
     },
     db::Conn,
 };
@@ -49,13 +49,9 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
 
     pub(super) fn bind<'a, A: Measures<M>>(
         &self,
-        keys: &[&'static Field],
         measures: &'a A,
     ) -> Result<BoundMeasures<'a, M, A>> {
         let check = self.check_fields(true)?;
-        for &key in keys {
-            check(key)?;
-        }
         let bound = BoundMeasures::new(measures);
         bound.visit_fields(check)?;
         Ok(bound)
@@ -114,34 +110,34 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         db: &mut Conn,
         measures: A,
     ) -> Result<A::Output> {
-        self.query.reduce(db, self.bind(&[], &measures)?).await
+        self.query.reduce(db, self.bind(&measures)?).await
     }
 
-    pub(in crate::resource) async fn grouped<K: Columns<M>, A: Measures<M>>(
+    pub(in crate::resource) async fn groups<K: Columns<M>, A: Measures<M>>(
         &self,
         db: &mut Conn,
-        keys: K,
-        measures: A,
-    ) -> Result<Vec<(K::Output, A::Output)>> {
-        let bound = self.bind(&fields(keys)?, &measures)?;
-        self.query
-            .group_by(keys)
-            .read_on(&self.query, db, &bound)
-            .await
-    }
-
-    pub(in crate::resource) async fn grouped_page<K: Columns<M>, A: Measures<M>>(
-        &self,
-        db: &mut Conn,
-        keys: K,
-        measures: A,
-        page: u32,
+        group: Groups<M, K, (), A>,
+        page: Option<u32>,
     ) -> Result<Page<(K::Output, A::Output)>> {
-        let bound = self.bind(&fields(keys)?, &measures)?;
-        self.query
-            .group_by(keys)
-            .page_on(&self.query, db, bound, page, self.resource.size)
-            .await
+        let check = self.check_fields(true)?;
+        for field in fields(group.keys)? {
+            check(field)?;
+        }
+        let bound = BoundMeasures::new(&group.measures);
+        bound.visit_fields(&check)?;
+        // Every predicate and ordering metric participates in a result,
+        // even when it does not appear in the output tuple.
+        group.check_modifiers(check)?;
+        match page {
+            Some(number) => {
+                group
+                    .page_on(&self.query, db, bound, number, self.resource.size)
+                    .await
+            }
+            None => Ok(Page::exact_range(
+                group.read_on(&self.query, db, &bound).await?,
+            )),
+        }
     }
 }
 
@@ -196,6 +192,15 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         selected.aggregate(db, measures).await
     }
 
+    pub(in crate::resource) async fn groups<K: Columns<M>, A: Measures<M>>(
+        &mut self,
+        group: Groups<M, K, (), A>,
+        page: Option<u32>,
+    ) -> Result<Page<(K::Output, A::Output)>> {
+        let (db, selected) = self.prepare().await?;
+        selected.groups(db, group, page).await
+    }
+
     /// Reduce all matching rows in SQL, ordered by the typed local group
     /// keys. Uses the same permission checks as [Self::aggregate].
     pub async fn grouped<K: Columns<M>, A: Measures<M>>(
@@ -203,8 +208,10 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         keys: K,
         measures: A,
     ) -> Result<Vec<(K::Output, A::Output)>> {
-        let (db, selected) = self.prepare().await?;
-        selected.grouped(db, keys, measures).await
+        Ok(self
+            .groups(Groups::new((), keys).annotate(measures), None)
+            .await?
+            .items)
     }
 
     /// Page groups after aggregation, using the resource's page size.
@@ -214,7 +221,7 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         measures: A,
         page: u32,
     ) -> Result<Page<(K::Output, A::Output)>> {
-        let (db, selected) = self.prepare().await?;
-        selected.grouped_page(db, keys, measures, page).await
+        self.groups(Groups::new((), keys).annotate(measures), Some(page))
+            .await
     }
 }

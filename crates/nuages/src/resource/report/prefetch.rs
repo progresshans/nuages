@@ -148,7 +148,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         }
         // The grouping edge has its own authorization above. Ordinary
         // metric inputs still pass through the scalar aggregate checks.
-        let bound = self.bind(&[], &measures)?;
+        let bound = self.bind(&measures)?;
         let mut totals = parents
             .iter()
             .map(|&id| (id, None))

@@ -13,7 +13,7 @@ pub use window::{
 };
 mod aggregate;
 pub(crate) use aggregate::BoundMeasures;
-pub use aggregate::{Average, Grouped, Having, Measure, MeasureOrder, Measures, Summable};
+pub use aggregate::{Average, Grouped, Groups, Having, Measure, MeasureOrder, Measures, Summable};
 mod relations;
 pub use relations::{JoinedQuery, KeyedPage, ManyToMany, Projection, RelatedPage, Selection};
 pub use relations::{Projected, ProjectionOrder, ProjectionRows, SetQuery};

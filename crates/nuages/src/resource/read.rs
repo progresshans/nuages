@@ -12,8 +12,8 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, CursorKey, CursorPage, Field, Filter, KeyedPage, Measures, Model, ObjectId, Page,
-        ProjectionWindow, Query, ReadColumns, RecordKey, Relation, SelectedRow,
+        Column, CursorKey, CursorPage, Field, Filter, Groups, KeyedPage, Measures, Model, ObjectId,
+        Page, ProjectionWindow, Query, ReadColumns, RecordKey, Relation, SelectedRow,
         Selection as Columns, Store,
     },
     web::Context,
@@ -598,14 +598,25 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             .await
     }
 
+    pub(super) async fn groups<K: Columns<M>, A: Measures<M>>(
+        &self,
+        group: Groups<M, K, (), A>,
+        page: Option<u32>,
+    ) -> Result<Page<(K::Output, A::Output)>> {
+        self.read(async |selected, db| selected.groups(db, group, page).await)
+            .await
+    }
+
     /// Return all groups ordered by their visible key columns.
     pub async fn grouped<K: Columns<M>, A: Measures<M>>(
         &self,
         keys: K,
         measures: A,
     ) -> Result<Vec<(K::Output, A::Output)>> {
-        self.read(async |selected, db| selected.grouped(db, keys, measures).await)
-            .await
+        Ok(self
+            .groups(Groups::new((), keys).annotate(measures), None)
+            .await?
+            .items)
     }
 
     /// Paginate groups after reduction, using the view's page size.
@@ -615,7 +626,7 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         measures: A,
         page: u32,
     ) -> Result<Page<(K::Output, A::Output)>> {
-        self.read(async |selected, db| selected.grouped_page(db, keys, measures, page).await)
+        self.groups(Groups::new((), keys).annotate(measures), Some(page))
             .await
     }
 

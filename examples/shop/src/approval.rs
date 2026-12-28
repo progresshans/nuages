@@ -139,9 +139,10 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
     let total = p.total_minor.sum().named("total");
     let groups = approved
         .group_by((p.currency, p.buyer))
+        .annotate((p.id.count(), total))
         .order_by(total.desc())
         .top_per(p.currency, 10);
-    let rows = cmd.grouped(groups, (p.id.count(), total)).await?;
+    let rows = cmd.run(groups.all()).await?;
     let items = rows
         .into_iter()
         .map(|((currency, buyer), (orders, amount))| {
@@ -153,7 +154,6 @@ pub async fn top_buyers(mut cmd: Command, org: Key<Organization>) -> Result<Buye
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    cmd.commit().await?;
     Ok(BuyerTotals { items })
 }
 

@@ -5,8 +5,8 @@ use crate::{
     Result,
     data::{
         BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
-        HasColumns, KeyedPage, Measures, Model, Page, ProjectionWindow, QueryScope, QuerySource,
-        Relation, Selected, Selection, Store,
+        Groups, HasColumns, KeyedPage, Measures, Model, Page, ProjectionWindow, QueryScope,
+        QuerySource, Relation, Selected, Selection, Store,
     },
 };
 use serde_json::Value;
@@ -177,6 +177,20 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
         measures: A,
     ) -> impl Future<Output = Result<A::Output>> + Send;
 
+    /// Build an ordered report over visible keys. An aggregate used in
+    /// HAVING or sorting needs the same access as a returned measure.
+    /// The resource retains its row filters, organization and page size.
+    fn group_by<K: Selection<M>>(self, keys: K) -> Groups<M, K, Self> {
+        Groups::new(self, keys)
+    }
+
+    #[doc(hidden)]
+    fn __groups<K: Selection<M>, A: Measures<M>>(
+        &mut self,
+        group: Groups<M, K, (), A>,
+        number: Option<u32>,
+    ) -> impl Future<Output = Result<Page<(K::Output, A::Output)>>> + Send;
+
     /// Return all groups in the typed keys' order.
     fn grouped<K: Selection<M>, A: Measures<M>>(
         &mut self,
@@ -319,6 +333,20 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>>
     }
 }
 
+impl<M: Model, K: Selection<M>, Q: ReadScope<M>, A: Measures<M>> Groups<M, K, Q, A> {
+    /// Reduce the authorized selection in one grouped query.
+    pub async fn all(self) -> Result<Vec<(K::Output, A::Output)>> {
+        let (mut source, groups) = self.split();
+        Ok(source.__groups(groups, None).await?.items)
+    }
+
+    /// Limit the final groups to the resource's configured page size.
+    pub async fn page(self, number: u32) -> Result<Page<(K::Output, A::Output)>> {
+        let (mut source, groups) = self.split();
+        source.__groups(groups, Some(number)).await
+    }
+}
+
 // Do not reconstruct a Selection here. Each source owns its own snapshot,
 // parent checks and membership refresh, then uses the same typed reader.
 macro_rules! source {
@@ -400,6 +428,13 @@ macro_rules! source {
             }
             async fn aggregate<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
                 $source::aggregate(self, measures).await
+            }
+            async fn __groups<K: Selection<M>, A: Measures<M>>(
+                &mut self,
+                group: Groups<M, K, (), A>,
+                number: Option<u32>,
+            ) -> Result<Page<(K::Output, A::Output)>> {
+                $source::groups(self, group, number).await
             }
             async fn grouped<K: Selection<M>, A: Measures<M>>(
                 &mut self,
