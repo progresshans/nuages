@@ -44,6 +44,13 @@ nuages run
 
 `manage rights`는 `Policy::STAFF_PERMISSIONS`를 켜고 전역 관리자에 등록한 모델에 사용한다. [Supply 예제](../../examples/supply/README.md#여러-직원에게-다른-역할-맡기기)에서는 가입한 계정에 `nuages manage staff clerk`로 직원 자격을 주고 `nuages manage rights clerk supply.Product view`로 재고 조회 권한을 부여한다. [개인 서재](../../examples/books/README.md#5-담당자-화면을-선택한-경우)는 등록자와 담당자에 따라 접근이 달라져 별도의 `library.manage` 권한을 사용한다. [개별 권한 설정](../../docs/SECURITY.md#직원별-권한을-지정하는-방법)
 
+## 명령이 실패했을 때
+
+- 인자 오류부터 고친다. 예를 들어 앱 변경을 되돌릴 때는 `nuages migrations plan --unapply library.joined`로 검토한다. `revert --target N`은 번호 파일 N을 남기는 별도의 복귀 방식이다. 인자 형식과 파일만 확인하는 명령에는 DB 접속 정보가 필요 없다.
+- `nuages migrations check`로 현재 선언과 파일이 일치하는지 검사하고, `nuages migrations status --json`으로 실제 적용 위치와 중단 단계를 확인한다. `recovery`가 있으면 쓰기를 멈추고 백업과 같은 배포 파일을 확인한다. `plan`과 `resume`은 중단된 한 작업을 가리킨다. 복구 후 원래 대상의 계획을 다시 확인한다.
+- JSON 출력과 진단은 별도로 받는다. `nuages check --format json > checks.json`이 실패하더라도 보고서에 수정할 항목이 있을 수 있다. 명령의 종료 상태와 보고서를 함께 확인한다.
+- 수신 주소가 이미 사용 중이면 기존 서버를 종료하거나 `NUAGES_BIND`를 비어 있는 주소와 포트로 변경한다. 다른 공개 주소를 사용하는 경우 `NUAGES_ORIGIN`도 확인한다.
+
 ## 검사 결과 읽기
 
 `nuages check --help`는 프로젝트 밖에서도 동작한다. 앱 디렉터리에서 필요한 검사만 선택한다.

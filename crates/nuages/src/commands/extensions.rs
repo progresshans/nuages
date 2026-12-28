@@ -1,7 +1,7 @@
 //! Explicit app installation and trusted local commands. The dispatcher
 //! consumes a command before constructing the project. HTTP workers do not
 //! need the command table or its closures.
-use super::{App, Application, Error, Result};
+use super::{App, Application, Error, Output, Result};
 use crate::Check;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -260,27 +260,28 @@ impl Extensions {
         self.commands.contains_key(name)
     }
 
-    pub(super) fn help(&self) {
+    pub(super) fn help(&self, output: &mut Output) {
         if self.commands.is_empty() {
-            println!("No application commands registered.");
+            output.push("No application commands registered.");
             return;
         }
-        println!("Application commands:");
+        output.push("Application commands:");
         for (name, command) in &self.commands {
-            println!("  {}    {}", command.usage(name), command.summary);
+            output.push(format!("  {}    {}", command.usage(name), command.summary));
         }
     }
 }
 
-pub(super) fn run(mut app: App, args: &[&str]) -> Result<()> {
+pub(super) fn run(mut app: App, args: &[&str]) -> Result<Output> {
     if let Some(error) = app.failure.take() {
         return Err(error);
     }
     let table = &mut app.registry.extensions;
     let (name, values) = match args {
         [] | ["--help" | "-h" | "help"] => {
-            table.help();
-            return Ok(());
+            let mut output = Output::default();
+            table.help(&mut output);
+            return Ok(output);
         }
         [name, rest @ ..] => (*name, rest),
     };
@@ -288,12 +289,16 @@ pub(super) fn run(mut app: App, args: &[&str]) -> Result<()> {
         "unknown application command. See app --help",
     ))?;
     if matches!(values, ["--help" | "-h"]) {
-        println!("{}\n{}", command.usage(name), command.summary);
-        return Ok(());
+        return Ok(Output::line(format!(
+            "{}\n{}",
+            command.usage(name),
+            command.summary
+        )));
     }
     if values.len() != command.params.len() || values.iter().any(|s| matches!(*s, "-h" | "--help"))
     {
         return Err(Error::Schema(format!("usage: {}", command.usage(name))));
     }
-    super::operator(super::with_database(app)?, values, Some(command.run))
+    super::operator::run(super::with_database(app)?, values, Some(command.run))?;
+    Ok(Output::default())
 }
