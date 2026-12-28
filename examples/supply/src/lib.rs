@@ -22,7 +22,7 @@ fn managers_only<M>(actor: Option<&Actor>) -> Filter<M> {
 /// different store can pass it here without changing the report handler.
 #[cfg(feature = "report-cache")]
 pub fn cached_app(cache: Cache) -> App {
-    desk_kit::install(build(true))
+    with_desk(build(true))
         .cache(cache)
         .invalidate_cache_on::<inventory::Product>(restock::REPORT)
         .invalidate_cache_on::<purchasing::Purchase>(restock::REPORT)
@@ -39,7 +39,13 @@ pub fn configured_app() -> Result<App> {
 }
 
 pub fn app() -> App {
-    desk_kit::install(without_desk())
+    with_desk(without_desk())
+}
+
+fn with_desk(app: App) -> App {
+    #[cfg(feature = "french")]
+    let app = app.locale(desk_kit::french_locale());
+    desk_kit::install(app)
 }
 
 /// Inventory and purchasing before optional staff modules are installed.

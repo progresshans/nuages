@@ -1,7 +1,9 @@
 //! One optional language pack used by both host applications.
 use nuages::Locale;
 
-pub(super) fn translations() -> Locale {
+/// The host decides whether to register this catalog. Cargo can enable
+/// a dependency's features on behalf of another application in the build.
+pub fn translations() -> Locale {
     Locale::new("fr", "Français")
         .message("admin_home", "Administration")
         .message("admin_sections", "Rubriques")
