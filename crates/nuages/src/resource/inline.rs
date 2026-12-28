@@ -212,7 +212,7 @@ fn plan<M: Model, C: Policy<S>, S: 'static>(
             return Err(fail("delete is reserved for child removal"));
         }
         // A child declaration need not expose any direct write endpoint.
-        child.child_only = child.admin.is_none() && child.pages.is_none() && child.api.is_none();
+        child.child_only = !child.has_collection();
         let resource = child.install_shared(registry)?;
         Ok(Box::new(child::Children {
             name,

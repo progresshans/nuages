@@ -1,4 +1,5 @@
 //! Service routes and named links, including links to a mounted resource.
+mod defaults;
 mod diagnostics;
 mod filters;
 

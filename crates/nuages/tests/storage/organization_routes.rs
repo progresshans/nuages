@@ -320,6 +320,9 @@ fn every_entry_point_requires_the_declared_organization_key() -> Result<()> {
     };
     project(stories().api(API))?;
     for invalid in [
+        stories().default_api(),
+        stories().api(API).default_pages(),
+        stories().api(API).default_admin(),
         stories().api("/stories/"),
         stories().api("/places/{org}/{org}/"),
         stories().api("/places/{org}-stories/"),
