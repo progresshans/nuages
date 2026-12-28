@@ -252,3 +252,29 @@ test("contract drift identifies the operation and nested field without selecting
     assert.throws(() => select(changed, "agenda"), /inquiry/);
   }
 });
+
+test("nullable text can treat blanks as null without rewriting the posted value", async () => {
+  const doc = agenda();
+  const fields = doc.paths["/api/inquiries/"].post.requestBody.content["application/json"].schema.properties;
+  const contact = {
+    type: ["string", "null"], "x-trim": true, "x-empty-as-null": true,
+    maxLength: 5, if: { pattern: paddedPattern }, else: { enum: ["Seoul"] },
+  };
+  fields.contact = contact;
+  const methods = { ask: "inquiry" };
+  const operations = select(doc, methods);
+  const writes = [];
+  const post = await connectGenerated(methods, call => call, operations, (url, opts) => {
+    if (url === "/openapi.json") return Response.json(doc);
+    writes.push(JSON.parse(opts.body));
+    return Response.json({ received: true });
+  }, () => "session");
+  const body = { subject: "Trip", message: "When?", contact: "  " };
+  await post("ask", { body });
+  assert.deepEqual(writes, [body]);
+  for (const value of [" ".repeat(6), "Rome"]) {
+    await assert.rejects(post("ask", { body: { ...body, contact: value } }), InvalidInput);
+  }
+  fields.contact = { type: "string", "x-empty-as-null": true };
+  assert.throws(() => select(doc, methods), /x-empty-as-null/);
+});

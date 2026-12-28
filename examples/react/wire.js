@@ -41,6 +41,12 @@ function invalid(value, rule, path = []) {
   const type = value === null ? "null" : Array.isArray(value) ? "array" :
     Number.isSafeInteger(value) ? "integer" : typeof value;
   if (![rule.type].flat().includes(type)) return path;
+  if (type === "string" && rule["x-empty-as-null"] &&
+      (rule["x-trim"] ? trimText(value) : value) === "") {
+    // A separate raw limit is checked before conversion on the server.
+    if ((rule.else || rule["x-custom-normalization"]) && [...value].length > rule.maxLength) return path;
+    return invalid(null, rule, path);
+  }
   if (type === "string" && rule["x-trim"] && !rule["x-custom-normalization"]) {
     // Preserve the original request for the server to bind. A conditional
     // schema may also impose a separate outer limit on the raw spelling.
@@ -197,8 +203,11 @@ function compatible(live, saved) {
 
 export async function connectGenerated(client, bind, operations, send, token = () => undefined) {
   const live = select(await request(send, "/openapi.json", "GET"), client);
+  if (Object.keys(live).length !== Object.keys(operations).length) {
+    throw new Error(`Regenerate the ${profile(client).title} client: operation selection`);
+  }
   for (const [name, saved] of Object.entries(operations)) {
-    if (!compatible(live[name], saved)) {
+    if (!Object.hasOwn(live, name) || !compatible(live[name], saved)) {
       throw new Error(`Regenerate the ${profile(client).title} client: ${name}`);
     }
   }

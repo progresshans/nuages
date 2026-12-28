@@ -185,3 +185,57 @@ test("conditional reads accept Chromium's empty 304 stream but reject a payload"
   await assert.rejects(check(), /Unexpected 304/);
   assert.equal(cancelled, true);
 });
+
+test("operation IDs alone select request and status shapes for a new consumer", async () => {
+  const routes = { send: "shop.request_order", watch: "shop.order_progress" };
+  const doc = schema();
+  const pair = generatePair(doc, routes);
+  const { nuages, operations: selected } = await import("data:text/javascript," + encodeURIComponent(pair.javascript));
+  assert.deepEqual(selected, { send: operations.submit, watch: operations.progress });
+  assert.match(pair.types, /export interface NuagesClient/);
+  assert.match(pair.types, /202:/);
+  assert.match(pair.types, /304:/);
+  const replies = [Response.json(doc), Response.json(submission, { status: 202 }), progress(), unchanged()];
+  const calls = [];
+  const client = await connectGenerated(routes, nuages, selected, (url, init) => {
+    calls.push({ url, ...init });
+    return replies.shift();
+  }, () => session.csrf);
+  assert.deepEqual(await client.send(org, intent.body), { status: 202, body: submission });
+  assert.equal((await client.watch(org, id)).headers.ETag, tag);
+  assert.equal((await client.watch(org, id, {}, { "If-None-Match": tag })).status, 304);
+  assert.equal(calls[1].method, "POST");
+  assert.equal(calls[1].headers["X-CSRF-Token"], session.csrf);
+  assert.equal(calls[2].url, submission.status_url);
+  assert.equal(calls[3].headers["If-None-Match"], tag);
+  assert.equal(replies.length, 0);
+  for (const invalid of [{}, { watch: routes.send, second: routes.send },
+      { "not a method": routes.watch }, { then: routes.watch }, { constructor: routes.watch }]) {
+    assert.throws(() => generatePair(doc, invalid), /selection/);
+  }
+  const other = schema();
+  const submit = other.paths[operations.submit.path].post;
+  submit.responses[201] = submit.responses[202];
+  assert.throws(() => generatePair(other, routes), /responses/);
+  delete submit.responses[201];
+  delete submit.responses[202];
+  await assert.rejects(connectGenerated(routes, nuages, selected, () => Response.json(other)), /Regenerate/);
+});
+
+test("a model create operation may return a visible record or no representation", async () => {
+  const doc = schema();
+  const op = doc.paths[operations.submit.path].post;
+  op.operationId = "receipts.create";
+  op.responses[201] = op.responses[202];
+  op.responses[204] = { description: "Not visible" };
+  delete op.responses[200];
+  delete op.responses[202];
+  const routes = { create: "receipts.create" };
+  const pair = generatePair(doc, routes);
+  const { nuages, operations: selected } = await import("data:text/javascript," + encodeURIComponent(pair.javascript));
+  assert.match(pair.types, /204: undefined/);
+  const replies = [Response.json(doc), Response.json(submission, { status: 201 }), new Response(null, { status: 204 })];
+  const client = await connectGenerated(routes, nuages, selected, () => replies.shift(), () => session.csrf);
+  assert.deepEqual(await client.create(org, intent.body), submission);
+  assert.equal(await client.create(org, intent.body), undefined);
+});
