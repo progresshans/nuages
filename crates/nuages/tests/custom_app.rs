@@ -95,7 +95,7 @@ fn app(accounts: Accounts) -> App {
                 .column(Entry::NAME)
                 .action(RESOLVE)
                 .bulk_action(RESOLVE)
-                .action_label("Resolve note"),
+                .action_label_for(RESOLVE, "Resolve note"),
         );
     App::new("Notebook")
         .connections(1)
@@ -111,8 +111,8 @@ fn app(accounts: Accounts) -> App {
             Resource::<Entry>::new()
                 .name("notes.names")
                 .api("/names/")
-                .schema::<NameOnly>()
-                .list_view("summary", "/summary/", summary),
+                .read_as::<NameOnly>()
+                .view(Route::list("summary", "/summary/", summary)),
         )
 }
 

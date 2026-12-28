@@ -1,0 +1,144 @@
+use nuages::{data::assert_queries, prelude::*};
+
+#[derive(Model)]
+#[model(name = "store.Offer", table = "store_offer")]
+pub(super) struct Offer {
+    id: UuidKey<Self>,
+    code: String,
+    stock: i64,
+}
+
+projection!(OfferCard for Offer { id, code });
+
+async fn offer(code: &str) -> Result<Offer> {
+    Offer::create([Offer::CODE.set(code.to_owned()), Offer::STOCK.set(3)]).await
+}
+
+#[atomic]
+async fn add_and_fail() -> Result<()> {
+    offer("cancelled").await?;
+    Err(Error::Conflict("cancel"))
+}
+
+async fn interrupted() -> Result<()> {
+    // The nested future holds a completed write but hasn't released its savepoint.
+    let (ready, received) = tokio::sync::oneshot::channel();
+    tokio::select! {
+        outcome = atomic(async {
+            offer("interrupted").await?;
+            let _ = ready.send(());
+            std::future::pending::<Result<()>>().await
+        }) => outcome?,
+        _ = received => {}
+    }
+    assert!(matches!(Offer::count().await, Err(Error::Storage)));
+    Ok(())
+}
+
+pub(super) async fn exercise(app: &Application) -> Result<()> {
+    let available = Offer::filter(|o| o.stock.gt(0)).desc(|o| o.code);
+    assert!(matches!(available.count().await, Err(Error::Schema(_))));
+    let id = app
+        .scope(async {
+            assert!(!Offer::exists().await?);
+            let first = offer("first").await?;
+            let failed = add_and_fail().await;
+            assert!(matches!(failed, Err(Error::Conflict("cancel"))));
+            // Autocommit of the earlier write survived the failed block.
+            assert_eq!(assert_queries(1, Offer::count()).await?, 1);
+            assert_eq!(Offer::get(first.id).await?.stock, 3);
+            assert_eq!(available.one().await?.id, first.id);
+            let visible = available.clone().select::<OfferCard>();
+            assert_eq!(
+                assert_queries(1, visible.get(first.id)).await?.code,
+                "first"
+            );
+            assert_eq!(visible.first().await?.unwrap().id, first.id);
+            let absent = Offer::select::<OfferCard>().filter(|o| o.stock.gt(50));
+            assert!(matches!(absent.get(first.id).await, Err(Error::NotFound)));
+            atomic(async {
+                offer("second").await?;
+                assert!(matches!(
+                    add_and_fail().await,
+                    Err(Error::Conflict("cancel"))
+                ));
+                assert_eq!(available.count().await?, 2);
+                assert!(matches!(visible.one().await, Err(Error::MultipleObjects)));
+                let inner = atomic(offer("third")).await?;
+                assert_eq!(available.clone().limit(1).all().await?[0].id, inner.id);
+                assert_eq!(available.aggregate(Offer::STOCK.sum()).await?, Some(9));
+                assert!(matches!(
+                    app.scope(Offer::get(first.id)).await,
+                    Err(Error::Schema(_))
+                ));
+                assert!(
+                    tokio::spawn(async { matches!(Offer::first().await, Err(Error::Schema(_))) })
+                        .await
+                        .unwrap()
+                );
+                Ok(())
+            })
+            .await?;
+            assert_eq!(visible.page(1, 2).await?.next_number(), Some(2));
+            assert_eq!(available.keys().await?.len(), 3);
+            let failed: Result<()> = atomic(async {
+                atomic(offer("undo")).await?;
+                Err(Error::Conflict("outer"))
+            })
+            .await;
+            assert!(matches!(failed, Err(Error::Conflict("outer"))));
+            let abort = atomic(async {
+                offer("discarded").await?;
+                interrupted().await
+            })
+            .await;
+            assert!(matches!(abort, Err(Error::Storage)));
+            assert_eq!(Offer::count().await?, 3);
+            let updated = available
+                .update(first.id, None, [Offer::STOCK.set(0)])
+                .await?;
+            assert_eq!(updated.stock, 0);
+            assert_eq!(available.all().await?.len(), 2);
+            assert!(matches!(
+                available.get(first.id).await,
+                Err(Error::NotFound)
+            ));
+            let first_page = Offer::order_by(Offer::CODE.asc())
+                .cursor_page(&CursorKey::new([9; 32]), None, 1)
+                .await?;
+            assert!(first_page.next.is_some());
+            assert_eq!(first_page.items[0].id, first.id);
+            Offer::delete(first.id, None).await?;
+            assert_eq!(Offer::all().await?.len(), 2);
+            Ok(first.id)
+        })
+        .await?;
+    assert!(matches!(Offer::get(id).await, Err(Error::Schema(_))));
+    let snapshot = app.snapshot().await?;
+    assert!(matches!(
+        snapshot.run(offer("readonly")).await,
+        Err(Error::Forbidden)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn interleaved_applications_do_not_change_a_query() -> Result<()> {
+    let left = App::new("Left").model::<Offer>().test().await?;
+    let right = App::new("Right").model::<Offer>().test().await?;
+    let query = Offer::filter(|o| o.stock.gt(0));
+    let (one, none) = tokio::join!(
+        left.scope(async {
+            offer("local").await?;
+            query.count().await
+        }),
+        right.scope(async {
+            tokio::task::yield_now().await;
+            query.count().await
+        })
+    );
+    assert_eq!((one?, none?), (1, 0));
+    assert_eq!(right.scope(query.count()).await?, 0);
+    Ok(())
+}

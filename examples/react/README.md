@@ -57,6 +57,28 @@ NUAGES_BACKEND=http://127.0.0.1:18789 npm run dev
 
 결과를 모르는 주문은 다시 조회하거나 같은 번호·같은 항목으로만 재시도한다. 자동 재전송은 하지 않는다. 미확정 주문은 현재 탭 메모리에만 있다. 탭을 닫거나 사용자를 바꾸기 전에 주문 번호와 내역을 확인한다. [세션과 주문 호출](shop-api.js) · [화면](shop.jsx)
 
+### 주문 승인 상태 확인하기
+
+기존 Shop 서버를 중지한 뒤 같은 프로젝트 디렉터리에서 `NUAGES_ORIGIN=http://127.0.0.1:5173 cargo run --locked --example order_requests -- run`을 실행한다. [승인 상태 화면](http://127.0.0.1:5173/shop.html?tracking=1&lang=ko)에서 상품을 담고 주문한다. `tracking=1`이 있는 화면만 [선택형 클라이언트](orderRequests.generated.js)를 불러온다. 기본 Shop에는 신청 경로가 없으므로 이 화면은 연결을 중단한다. 기본 화면에서는 계속 기존 영수증을 받는다.
+
+1. 신규 접수는 202, 같은 주문의 재전송은 200과 기존 접수 번호를 반환한다. 이때 주문이 승인됐는지는 아직 알 수 없다.
+2. [주문 데스크](shop-api.js)가 조직과 접수 번호로 상태를 조회한다. 신청 응답의 URL을 직접 따라가지 않는다. **승인 상태 새로고침**을 누르면 직전에 받은 `ETag`를 `If-None-Match`로 보낸다.
+3. 변경이 없으면 304와 같은 태그를 받고 마지막 승인 상태를 표시한다. 승인 후에는 새 본문과 태그를 200으로 받는다. 계정·세션 전환 시 저장한 상태와 진행 중이던 조회를 폐기한다. 같은 세션에서도 조직·주문·언어가 다르면 전에 받은 태그를 보내지 않는다. 탭 메모리에 최근 응답 한 건만 유지한다.
+
+직접 호출하는 [TypeScript 코드](typecheck.ts)에서는 응답 상태로 본문 유무를 구분한다. 아래 예제의 `client`는 로그인한 세션의 `connectGenerated("orderRequests", orderRequests, operations, fetch, csrf)` 결과다. `csrf`는 현재 세션의 토큰을 반환하는 함수다.
+
+```ts
+const submission = await client.submit(org, input);
+const id = submission.body.id;
+const first = await client.progress(org, id);
+if (first.status === 200) {
+  const checked = await client.progress(org, id, {}, { "If-None-Match": first.headers.ETag });
+  const current = checked.status === 304 ? first.body : checked.body;
+}
+```
+
+저수준 호출은 304의 `body`에 `undefined`를 돌려준다. 이전 본문 재사용은 서버가 같은 태그를 확인하고 조회 주체와 조건이 유지될 때만 한다. [계정 변경과 응답 순서 검사](order-requests.test.js)
+
 ## OpenAPI에서 클라이언트 생성하기
 
 [생성기](generate.js)는 [Board의 실제 경로와 스키마](../../crates/nuages/src/spec.rs)에서 이 화면이 호출하는 여섯 작업만 고른다. `--client supply`는 Supply 목록 두 개를 선택한다. `shop`은 조직 경로 인자와 주문을, `agenda`는 비회원 문의를 지원한다. 브라우저에 노출하지 않는 서명 웹훅과 미선택 작업은 생성 범위에서 제외한다. 새 앱을 추가할 때는 [작업 선언](openapi.js)에 앱에서 사용할 별칭과 서버 작업 이름, 메서드, 예상 버전을 지정한다. 요청·응답 유형과 제약, 경로·조회 인자, 메서드와 성공 상태별 처리를 생성한다. 원본 명세를 별도로 복사해 관리할 필요가 없다. 저장소의 생성물이 있으므로 기본 빌드에는 실행 중인 서버가 필요 없다.
@@ -69,6 +91,7 @@ cargo run --locked --quiet -p board -- describe | npm run --silent generate
 cargo run --locked --quiet -p supply -- describe | npm run --silent check:api -- --client supply
 cargo run --locked --quiet -p supply -- describe | npm run --silent generate -- --client supply
 cargo run --locked --quiet -p shop -- describe | npm run --silent check:api -- --client shop
+cargo run --locked --quiet -p shop --example order_requests -- describe | npm run --silent check:api -- --client orderRequests
 cargo run --locked --quiet -p agenda -- describe | npm run --silent check:api -- --client agenda
 npm run check:types
 ```
@@ -118,4 +141,4 @@ const receipt = await client.inquiry(data);
 
 ## 검사와 배포
 
-`npm test`는 Node.js의 테스트 실행기로 [생성물과 계약 변경](generate.test.js), [세션 전환, 중복 요청과 충돌](api.test.js)을 검사한다. 예시 응답을 사용하므로 실제 앱과의 일치는 `check:api`와 실행 중인 Board에서 확인한다. `npm run check:types`는 네 클라이언트의 엄격 타입 검사를 수행한다. `npm run build`는 `dist/index.html`, `dist/supply.html`, `dist/shop.html`과 관련 자산을 만든다. 정적 파일과 해당 앱의 API·명세를 같은 출처에서 제공한다. 함께 생성한 `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.md`, `VITE-LICENSE.md`도 포함한다. 빌드 뒤에는 Vite나 Node.js 서버가 필요 없다. Nuages 기본 HTML과 관리자, API 서버도 이 예제 없이 실행된다.
+`npm test`는 Node.js의 테스트 실행기로 [생성물과 계약 변경](generate.test.js), [세션 전환, 중복 요청과 충돌](api.test.js)을 검사한다. 예시 응답을 사용하므로 실제 앱과의 일치는 `check:api`와 실행 중인 앱에서 확인한다. `npm run check:types`는 네 기본 클라이언트와 Shop의 선택형 주문 신청 클라이언트를 함께 검사한다. `npm run build`는 `dist/index.html`, `dist/supply.html`, `dist/shop.html`과 관련 자산을 만든다. 정적 파일과 해당 앱의 API·명세를 같은 출처에서 제공한다. 함께 생성한 `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.md`, `VITE-LICENSE.md`도 포함한다. 빌드 뒤에는 Vite나 Node.js 서버가 필요 없다. Nuages 기본 HTML과 관리자, API 서버도 이 예제 없이 실행된다.

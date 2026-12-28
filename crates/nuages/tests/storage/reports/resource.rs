@@ -32,7 +32,10 @@ impl Policy for Item {
 }
 
 const STOCK: ResourceHandle<Item> = ResourceHandle::new("stock.items");
-schema!(Labels for Item, fields(id, category), read_only);
+projection! {
+    #[projection(read)]
+    Labels for Item { id, category }
+}
 
 #[derive(FromQuery, Debug, PartialEq)]
 #[from_query(Item)]
@@ -147,7 +150,7 @@ pub(crate) fn register(app: App, published: bool) -> App {
     .mount(
         Resource::<Item>::new()
             .name("stock.labels")
-            .schema::<Labels>()
+            .read_as::<Labels>()
             .narrow(|_| Item::CATEGORY.eq("B".into()))
             .api("/stock-labels/"),
     )
@@ -402,6 +405,17 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     .await;
     result?;
     assert_eq!(stats.statements, 0);
+    let labels = tx
+        .resource::<Item>("stock.labels")?
+        .page_as::<Labels>(1)
+        .await?;
+    assert_eq!(labels.items.len(), 3);
+    assert!(
+        labels
+            .items
+            .iter()
+            .all(|label| label.category == "B" && label.id.get() > 0)
+    );
     assert_eq!(
         tx.resource::<Item>("stock.labels")?
             .grouped(c.category, c.id.count())

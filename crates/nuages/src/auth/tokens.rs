@@ -107,12 +107,14 @@ impl IssuedToken {
     }
 }
 
+#[derive(Clone)]
 struct Proof {
     selector: [u8; 32],
     verifier: [u8; 32],
     operation: [u8; 32],
 }
 
+#[derive(Clone)]
 pub(crate) struct TokenAccess {
     proof: Proof,
     pub(crate) actor: Actor,

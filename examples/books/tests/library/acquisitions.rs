@@ -5,8 +5,24 @@ use super::*;
 pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> {
     const PATH: &str = "/api/staff/acquisitions/";
     let install = project(books_app::with_acquisitions(), root, database)?;
-    install.migrations().make()?.unwrap();
-    install.migration_command("apply").await?;
+    // Shipment is this library's first UUID owner. Its required audit
+    // mapping is framework storage, outside the library's model delta.
+    let files = install.migrations();
+    files
+        .make_app(&AppMigration::new("nuages", "shipment_identity"))?
+        .unwrap();
+    files
+        .make_app(
+            &AppMigration::new("library", "acquisitions").depends_on("nuages", "shipment_identity"),
+        )?
+        .unwrap();
+    let plan = install
+        .migration_app("plan", "library", "acquisitions")
+        .await?;
+    assert!(plan.contains("nuages.shipment_identity") && plan.contains("library.acquisitions"));
+    install
+        .migration_app("apply", "library", "acquisitions")
+        .await?;
     let app = install.start().await?;
     let clerk = app.test_user("purchaser").await?;
     app.auth()?

@@ -97,10 +97,15 @@ pub fn app() -> App {
     let posts = Resource::<Article>::new()
         .name("board.articles")
         .api("/api/articles/")
-        .list_view("mine", "/api/mine/", views::mine)
+        .view(Route::list("mine", "/api/mine/", views::mine))
         .action(PUBLISH, "publish", publish)
         .pages("/articles/")
-        .article_layout()
+        .editorial(
+            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+                .byline(Article::AUTHOR)
+                .aside(Article::REVIEW_NOTE)
+                .publication(Article::PUBLISHED, PUBLISH),
+        )
         .admin(Admin::at("/admin/articles/").action(PUBLISH));
 
     App::new("Board")

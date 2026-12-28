@@ -28,6 +28,19 @@ let app = desk_kit::notices(host).modules([desk_kit::acknowledgments()]);
 
 각 호스트에서 `migrations make --dry-run`으로 `desk.Acknowledgment` 테이블 추가를 확인한 후 `migrations make`, `migrations plan`, `migrations apply`를 실행한다. 한 호스트의 이력 파일을 다른 호스트로 복사하지 않는다. 기존 공지의 과거 열람을 추정해 읽음으로 표시하지 않는다.
 
+### 호스트와 공용 앱의 변경을 분리하기
+
+[기존 게시판에 토론과 공지를 추가하는 예제](../board/tests/flows/discussion.rs)는 원래 이력에 `board.discussion`과 `desk.notices`를 따로 기록한다. 공지부터 적용하고 게시판 변경이 대기 중인지 확인한 뒤 나머지를 설치한다. [Supply 재고 앱](../supply/tests/restock/movements.rs)은 `nuages.services`, `desk.notices`, `supply.inventory`를 나눈다. 읽음 확인의 계정 참조로 공지 설치에 계정 모듈이 포함된다.
+
+```sh
+nuages migrations make --app desk --name notices
+nuages migrations graph --target desk.notices
+nuages migrations plan --target desk.notices
+nuages migrations apply --target desk.notices
+```
+
+호스트의 기존 번호 이력 또는 앱별 이력에 계정과 호스트 모델이 먼저 기록돼 있어야 한다. 전체 앱을 시작하기 전에 남은 계획을 검토하고 `nuages migrations apply`로 설치한다. [앱별 의존성](../../docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)
+
 ### 두 앱의 이전과 압축 설치 확인
 
 저장소 루트에서 `./db verify sqlite pg mysql --desk`를 실행하면 [Board 댓글 앱](../board/tests/flows/discussion.rs)과 [Supply](../supply/tests/restock.rs)가 같은 [설치 검사](tests/support/history.rs)를 사용한다. 필요한 드라이버만 고를 수 있다. 예를 들어 `./db verify sqlite --desk`는 서버를 실행하지 않고 확인할 수 있다.

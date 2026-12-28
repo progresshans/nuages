@@ -36,6 +36,12 @@ pub fn derive_from_query(input: TokenStream) -> TokenStream {
 /// Attributes such as `#[derive(serde::Serialize)]` may precede the name.
 /// For an explicitly typed relation, use the same `#[from_query(...)]`
 /// field attribute and `Option<View>` or `Vec<View>` as with `FromQuery`.
+///
+/// For an explicit list of readable local scalar fields, add
+/// `#[projection(read)]` to use it with `Resource::read_as` and
+/// `Admin::columns`. Add `#[projection(dto)]` with feature `dto` to
+/// serialize a response using the model codecs and generate its schema.
+/// These options can be combined as `#[projection(read, dto)]`.
 #[proc_macro]
 pub fn projection(input: TokenStream) -> TokenStream {
     parse_macro_input!(input as shorthand::Projection)
@@ -1067,4 +1073,26 @@ struct Tag {
             );
         }
     }
+}
+
+/// Run this async function inside a transaction, or a nested savepoint.
+/// The function must return a Nuages result.
+#[proc_macro_attribute]
+pub fn atomic(args: TokenStream, item: TokenStream) -> TokenStream {
+    let mut function = parse_macro_input!(item as syn::ItemFn);
+    if !args.is_empty() || function.sig.asyncness.is_none() {
+        return Error::new(
+            function.sig.ident.span(),
+            "use #[atomic] on an async function returning nuages::Result",
+        )
+        .into_compile_error()
+        .into();
+    }
+    let path = match runtime(None) {
+        Ok(path) => path,
+        Err(error) => return error.into_compile_error().into(),
+    };
+    let block = &function.block;
+    function.block = Box::new(syn::parse_quote!({ #path::atomic(async move #block).await }));
+    quote!(#function).into()
 }

@@ -4,6 +4,43 @@ Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 
 
 **현재 구현**은 [SQLite·PostgreSQL·MySQL](DATABASES.md)에서 동작한다. [게시글 선언](../examples/board/src/articles.rs)과 [저장 전용 Tag](../crates/nuages/tests/storage/tag_app.rs)가 같은 `#[derive(Model)]`을 사용한다. [Shop](../examples/shop/src/models.rs)은 중간 모델을 통한 다중 태그와 조직별 복합 열 제약을 사용한다. 임의의 사용자 정의 저장 타입은 후속 설계다.
 
+## 모델에서 조회하고 실행하기
+
+저장 전용 모델에서는 평소 연결을 넘기지 않는다. 아래는 `Product`가 등록된 앱의 예다. 모델의 `filter`나 `order_by`에서 시작하거나, 기존 조건을 보존하려면 그 조회에 이어서 쓴다. 모델 상수와 `cols()`도 사용할 수 있다.
+
+```rust
+let product = Product::get(id).await?;
+let active = Product::filter(|p| p.is_active & p.stock.gt(0));
+let offers = active.clone().desc(|p| p.price).limit(20).all().await?;
+let card = active.select::<ProductView>().get(id).await?;
+```
+
+조건을 만들 때는 연결을 열지 않는다. 각 실행은 현재 앱과 권한을 다시 확인하며 결과를 암묵적으로 캐시하지 않는다. `get`은 필터를 보존하고 없으면 `NotFound`를 반환한다. `first`는 빈 결과를 허용하고 `one`은 둘 이상이면 `MultipleObjects`를 반환한다. `select`는 `FromQuery`의 열과 관계를 같은 스냅샷에서 읽는다. 전체 목록 대신 범위가 필요하면 `limit`이나 `page`를 사용한다. 전체 건수와 다음 페이지의 존재 여부를 구분한다.
+
+### 현재 앱과 트랜잭션 고르기
+
+| 호출 위치 | 실행 문맥 |
+| --- | --- |
+| 앱 관리 명령, 독립 작업과 예약 작업 | 앱의 저장 전용 모델. 작업을 새로 생성하면 부모의 열린 연결과 권한을 물려받지 않는다. |
+| 인증된 요청 | 서비스 작업을 허용한 `App::commands()`에서 자격을 다시 확인한다. 읽기 전용 요청은 쓸 수 없다. 비회원 페이지와 등록한 리소스는 해당 뷰 또는 허용된 리소스 조회를 사용한다. |
+| 사용자 명령에서 생성한 작업 | 원래 계정을 다시 확인한다. 조직이나 리소스가 지정된 작업은 기존 작업 API에서 멤버십과 정책을 다시 확인해야 한다. |
+| 테스트, 별도의 호출자 | `app.scope(Product::get(id)).await?`처럼 선택한다. 앱 두 개로 서로 다른 DB를 사용할 때도 호출할 앱을 고른다. 실행 문맥이 없으면 오류를 반환한다. |
+| 이미 권한·조직을 확인한 서비스 | `cmd.run(Product::select::<ProductView>().get(id)).await?`처럼 실행한다. [Shop](../examples/shop/src/catalog.rs)은 조직 회원을 확인한 같은 명령을 소비한다. 명시적으로 시작한 저장 트랜잭션도 `tx.run(...)`으로 마칠 수 있다. |
+
+한 번의 실행은 성공할 때 자동으로 확정된다. 하나의 호출이 여러 SQL을 사용해도 한 단위다. 여러 호출의 성공과 실패를 묶을 때는 `atomic`을 사용한다.
+
+```rust
+let saved = atomic(async {
+    let item = Product::create([Product::TITLE.set(title)]).await?;
+    Stock::create([Stock::PRODUCT.set(Ref::new(item.id))]).await?;
+    Ok(item)
+}).await?;
+```
+
+위 예는 제목과 상품 참조 외의 열에 기본값이 있는 간단한 모델을 가정한다. 함수 전체가 한 단위라면 `#[atomic]`을 `async fn`에 붙이고 `nuages::Result`를 반환한다. 중첩 호출은 같은 연결의 세이브포인트다. 안쪽 오류를 처리하면 안쪽만 되돌리고 계속할 수 있다. 바깥 실패는 안쪽에서 성공한 변경도 취소한다. 진행 중인 작업을 취소하거나 연결이 불확실해진 경우에는 바깥 단위를 계속 쓰지 않는다. 한 연결에서 작업은 순서대로 기다린다. 트랜잭션을 공유하는 병렬 연산은 거절할 수 있다. 다른 앱의 트랜잭션으로 교체하거나 사용자 함수를 자동 재시도하지 않는다.
+
+직접 조회에는 모델 등록·필수 범위·감사 제약이 똑같이 적용된다. 앱의 업무 권한은 계속 앱이 판단한다. 회원 자격과 변경, 감사, 재시도와 잠금이 한데 필요한 경우 기존 명시적 명령을 쓴다. 리소스에 등록한 모델은 `Product::all()`로 정책을 우회할 수 없다. [중첩과 취소 검사](../crates/nuages/tests/storage/query_flow/current.rs) · [작업자](../crates/nuages/tests/storage/tasks.rs)
+
 ## 모델 선언 오류를 고칠 때
 
 앱 루트에서 `nuages check`를 실행하면 먼저 Cargo가 선언을 컴파일한다. [도서 예제](../examples/books/README.md)의 `#[column(max_length = 120)]`처럼 지원하지 않는 옵션을 쓰면 해당 이름을 가리키고 `max_len` 등 가능한 이름을 보여 준다. 이 경우 `#[column(max_len = 120)]`으로 고친다.
@@ -289,7 +326,7 @@ let orders = Resource::<Order>::new()
 | `read_only_fields` | 관리 수정 폼에서 현재 권한상 변경이 제한된 표시 열. `fields`는 제출 가능한 입력이다. |
 | `media.cover` | 등록된 대표 이미지의 표시 정보. 교체와 삭제 주소는 `links.cover`와 `links.cover_delete`에 있다. |
 
-기존 템플릿의 `article`과 `items`는 유지한다. 새 템플릿은 `article.title`을 `record.title`로, `article.edit_url`을 `links.edit`으로 옮길 수 있다. 일반 열이나 별칭에 `cover`, `detail_url`, `action_url` 같은 이름을 써도 해당 데이터는 `record` 안에서만 그 이름을 갖는다. 예를 들어 `record.cover`는 사용자가 작성한 값일 수 있으므로 이미지 주소로 쓰지 않는다. [같은 이름을 쓴 데이터와 조작 링크의 분리](../crates/nuages/tests/storage/contracts.rs)를 확인할 수 있다. `id`, `version`, `csrf`, `selected` 등 식별·전송 규칙은 유지한다.
+자동 HTML 화면은 제목을 `record.title`에서, 수정 주소를 `links.edit`에서 읽는다. [이전 템플릿 변경](UPGRADING.md#p59-리소스와-화면-이전)에는 DB 변경이 필요 없다. 일반 열이나 별칭에 `cover`, `detail_url`, `action_url` 같은 이름을 써도 해당 데이터는 `record` 안에서만 그 이름을 갖는다. 예를 들어 `record.cover`는 사용자가 작성한 값일 수 있으므로 이미지 주소로 쓰지 않는다. [같은 이름을 쓴 데이터와 조작 링크의 분리](../crates/nuages/tests/storage/contracts.rs)를 확인할 수 있다. `id`, `version`, `csrf`, `selected` 등 식별·전송 규칙은 유지한다.
 
 ### 모델 필드를 폼과 직접 만든 API에서 재사용하기
 
@@ -1113,6 +1150,17 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 - `prefetch`의 결과는 부모 키를 기준으로 묶은 목록이다. 보이는 자식이 없는 키는 결과 맵에서 빠진다. 부모 조건을 다시 검사하므로 다른 조직의 키를 섞거나 페이지 조회 후 접근 권한이 바뀌어도 범위를 넓히지 않는다.
 - `prefetch_through`는 중간 모델의 필터와 정렬도 적용한다. 다중 관계마다 별도 목록을 얻으며 페이지를 증식시키지 않는다. 키를 중복 제거하고 기존 필터의 바인딩 수를 반영해 나눈다. [혼합 키와 조회 횟수 검사](../crates/nuages/tests/storage/relations.rs)는 1개, 20개, 905개의 부모를 읽는다.
 
+#### 공통 열 선택과 권한
+
+[`projection!`의 선택 옵션](API.md#리소스와-응답이-열을-공유할-때)은 읽을 열을 직접 열거한다. 자동 리소스의 `read_as`, 구조체를 반환하는 `page_as`, 관리자가 표시할 `columns`는 같은 모델 열을 참조한다. 각 호출에서 필요한 기능만 선택하며, 입력 폼과 수정 가능한 필드는 모델·스키마·권한에 따라 결정한다.
+
+| 상황 | 호출과 처리 |
+| --- | --- |
+| 고정된 공개 필드 | `#[projection(read)]`를 선언하고 `.read_as::<Card>()`로 리소스를 읽기 전용으로 만든다. 관리 화면만 고를 때는 `.columns::<Card>()`를 사용한다. |
+| 직원별 열 또는 행별 권한 | `page_as::<Card>()`는 현재 리소스와 직원에게 허용된 고정 열만 조회한다. 행마다 달라지는 열이나 중첩 객체, 선택기와 문서 열은 리소스의 `page`로 읽는다. [제한 검증](../crates/nuages/tests/storage/reports/resource.rs) |
+| 자동 HTML 입력 배치 | `Card::columns()`를 `field_order`나 `fieldset`에 전달한다. 이때는 모든 열이 해당 폼에서 수정 가능한 입력이어야 한다. 키·읽기 전용 열까지 포함한 목록은 표시용으로 두고 입력 열은 따로 고른다. |
+| 타입으로 고정한 JSON 응답 | `#[projection(dto)]`는 저장 열의 변환과 공개 스키마를 따른다. 선택한 속성은 모두 포함하며, SQL NULL은 JSON `null`로 나타낸다. 선택 문서의 JSON null은 `{"value":null}`로 구별한다. 입력용 역직렬화는 생성하지 않는다. |
+
 #### 이름 있는 조회 결과와 관계
 
 조회할 수 있는 범위에 따라 두 가지 호출법이 있다.
@@ -1255,7 +1303,7 @@ let first = top.page(&mut tx, 1, 5).await?;
 let second = top.page(&mut tx, 2, 5).await?;
 ```
 
-- `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 기본 조회는 `tx.project_page(lines.project(net), 1, 5)`처럼 호출해도 된다. 계산식은 저장 열을 추가하지 않는다.
+- `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 페이지를 읽을 때는 `lines.project(net).page(&mut tx, 1, 5).await?`를 호출한다. 계산식은 저장 열을 추가하지 않는다.
 - `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
 - `project`는 원래 조회의 정렬을 물려받는다. 결과에서 `order_by`를 쓰면 원래 정렬까지 교체하고, `then_by`를 쓰면 원래 정렬 뒤에 동점 기준을 더한다. 두 경우 모두 원본 조회는 그대로다. 일반 조회에서는 마지막 동률을 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
 - 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. [그룹 키](#계산식으로-그룹-나누기)에는 계산식을 사용할 수 있다. 관계 조인의 참조와 `top_per`의 구분 기준에는 실제 모델 열을 지정한다.

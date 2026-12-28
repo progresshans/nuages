@@ -52,7 +52,7 @@
           <button class="quiet" type="submit">{{ t("logout") }}</button>
         </form>
         {% endif %}
-        {% if urls.new and kind != 'new' and section != 'admin' and (section != 'list' or items or q or prev_url) %}
+        {% if urls.new and kind != 'new' and section != 'admin' and (section != 'list' or records or q or prev_url) %}
         <a class="button" href="{{ urls.new|local_url }}">{{ ui.icon("pen") }}{{ t("new") }}</a>
         {% endif %}
       {% else %}

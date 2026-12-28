@@ -158,6 +158,21 @@ async fn report(ctx: Context, gate: Arc<Gate>) -> Result<Response> {
         // command borrows a connection and establishes its own read view.
         gate.pause().await;
     }
+    if mode == Some("model") {
+        let actor = ctx.require_user()?;
+        let id = ctx.path_key::<Room>("room")?;
+        let room = Room::get(id).await?;
+        if !actor.can(VIEW) || actor.key_for::<User>() != Some(room.owner.id()) {
+            return Err(Error::Forbidden);
+        }
+        assert!(matches!(
+            Room::query().delete(id, None).await,
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(Notice::count().await, Err(Error::Forbidden)));
+        assert!(matches!(Visit::count().await, Err(Error::Forbidden)));
+        return ctx.json(json!({"remaining":room.remaining}));
+    }
     let budget = if mode == Some("expired") {
         Deadline::after(Duration::ZERO)?
     } else {
@@ -309,6 +324,13 @@ pub(super) async fn exercise(app: &Application, gate: Arc<Gate>, sqlite: bool) -
         .get(&format!("/snapshots/{other}/"))
         .await?
         .expect_status(403);
+    let implicit = format!("{path}?mode=model");
+    app.client().get(&implicit).await?.expect_status(401);
+    visitor.get(&implicit).await?.expect_status(403);
+    assert_eq!(
+        client.get(&implicit).await?.expect_status(200).json()?,
+        json!({"remaining":4})
+    );
     client.post_json(&path, json!({})).await?.expect_status(200);
     assert!(app.audit(Room::NAME, room.get()).await?.is_empty());
 

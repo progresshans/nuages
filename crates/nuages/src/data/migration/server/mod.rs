@@ -250,6 +250,21 @@ impl Plan {
     }
 
     fn pending(&self, state: &State, reverse: bool) -> Result<Vec<&Batch>> {
+        if state.running
+            && !state.reversing
+            && let Some(event) = &self.batches[state.applied].app
+            && !event.selected
+        {
+            let command = if event.undo_of.is_some() {
+                "revert --unapply"
+            } else {
+                "apply --target"
+            };
+            return Err(Error::Schema(format!(
+                "finish the interrupted app migration with migrations {command} {}",
+                event.id
+            )));
+        }
         if state.running && state.reversing != reverse {
             return Err(Error::Schema(if state.reversing {
                 "interrupted reverse migration, resume with migrations revert".into()
@@ -303,17 +318,28 @@ impl Plan {
 
     fn status(&self, state: &State) -> String {
         let mut text = String::new();
+        let last = self.batches[..state.applied]
+            .last()
+            .map_or(0, |batch| batch.id as usize);
         for (i, batch) in self.batches.iter().enumerate() {
             if i == 0 && batch.id > 1 {
                 text.push_str(&super::squash::notice(batch.id as usize));
             }
             let status = if i < state.applied {
-                "applied".into()
+                batch
+                    .app
+                    .as_ref()
+                    .map_or("applied", |event| event.status(last))
+                    .into()
             } else if i == state.applied && state.running {
                 let (status, command) = if state.reversing {
-                    ("reverting", "revert")
+                    ("reverting", "revert".to_owned())
+                } else if let Some(event) = &batch.app
+                    && event.undo_of.is_some()
+                {
+                    ("unapplying", format!("revert --unapply {}", event.id))
                 } else {
-                    ("applying", "apply")
+                    ("applying", "apply".to_owned())
                 };
                 format!(
                     "{status} (recorded={}, observed={}/{}, run {command} to resume)",
@@ -324,7 +350,15 @@ impl Plan {
             } else {
                 "pending".into()
             };
-            text.push_str(&format!("{:06} {status} {}\n", batch.id, batch.checksum));
+            let label = batch
+                .app
+                .as_ref()
+                .map(|event| format!(" {event}"))
+                .unwrap_or_default();
+            text.push_str(&format!(
+                "{:06} {status} {}{label}\n",
+                batch.id, batch.checksum
+            ));
         }
         text
     }
@@ -363,6 +397,9 @@ impl Plan {
             } else {
                 "reversible"
             };
+            if let Some(event) = &batch.app {
+                text.push_str(&format!("-- App migration {event}\n"));
+            }
             text.push_str(&format!("-- {:06} {mode}\n", batch.id));
             for check in batch.checks(reverse) {
                 text.push_str(&check.preview());

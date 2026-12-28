@@ -1,7 +1,7 @@
 //! A child row uses the same field binder as a standalone form. Keep its
 //! input names local until rendering so the secret and blank rules still
 //! recognize them. Never pass the submitted map to an override unchanged.
-use super::{Error, Result, Value, bind_form, json};
+use super::{Error, Result, Value, bind_controls, json};
 
 // New rows are opt-in. Even a defaulted checkbox must start blank. The
 // server checks required values once the user supplies data for this row.
@@ -26,7 +26,7 @@ fn blank_fields(fields: &mut [Value], english: bool) {
     }
 }
 
-pub(super) fn bind(form: &mut Value) -> Result<()> {
+pub(super) fn bind(form: &mut Value, rejected: bool) -> Result<()> {
     let language = form["lang"].clone();
     let mut summary = Vec::new();
     for group in form["inlines"].as_array_mut().ok_or(Error::Internal)? {
@@ -66,7 +66,7 @@ pub(super) fn bind(form: &mut Value) -> Result<()> {
                     language == "en",
                 );
             }
-            let mut safe = bind_form(&local)?;
+            let mut safe = bind_controls(&local, rejected)?;
             safe["index"] = index.into();
             safe["number"] = number.into();
             safe["anchor"] = anchor.clone().into();

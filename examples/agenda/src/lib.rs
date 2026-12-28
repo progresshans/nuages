@@ -112,7 +112,12 @@ impl Policy for Event {
     }
 }
 
-schema!(Program for Event, fields(id, title, room, seats), read_only);
+// The same reviewed fields define the read-only route and the typed
+// response. Optional seat counts remain decimal strings or JSON null.
+projection! {
+    #[projection(read, dto)]
+    Program for Event { id, title, room, seats }
+}
 
 pub fn app() -> App {
     configure(
@@ -209,14 +214,14 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
         .module("agenda.profile", profile::register)
 }
 
-async fn schedule(ctx: &ListView<Event>) -> Result<Page<serde_json::Value>> {
+async fn schedule(ctx: &ListView<Event>) -> Result<Page<Program>> {
     let mut rows = ctx
         .objects()
         .narrow(Event::TRACK.eq(ctx.param("slug")?.to_owned()));
     if let Some(term) = ctx.query::<&str>("q")?.filter(|s| !s.is_empty()) {
         rows = rows.filter(Event::TITLE.contains(term));
     }
-    rows.page(ctx.page()?).await
+    rows.page_as::<Program>(ctx.page()?).await
 }
 
 async fn program_json(ctx: ListView<Event>) -> Result<Response> {

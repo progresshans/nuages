@@ -78,7 +78,7 @@ mod books;
 
 [books.rs](books.rs)의 `mount`는 `App`을 받아 다음 순서로 등록한 뒤 갱신된 앱을 돌려준다.
 
-1. `Resource::<Book>::new()`에 `.name("library.books")`, `.api("/api/books/")`, `.list_view("library.mine", "/api/my-books/", mine)`를 연결한다.
+1. `Resource::<Book>::new()`에 `.name("library.books")`, `.api("/api/books/")`, `.view(Route::list("library.mine", "/api/my-books/", mine))`를 연결한다.
 2. `html` 기능이 켜져 있으면 `.pages("/books/")`, `.detail_template("library/detail.html")`과 선택한 관리자 설정을 붙인다.
 3. 같은 기능 조건에서 `app.template("library/detail.html", include_str!("../templates/library/detail.html"))`로 [상세 템플릿](detail.html)을 등록한다. `include_str!`의 상대 경로는 `src/books.rs`를 기준으로 계산한다.
 4. `app.mount(books)`로 한 번만 등록한다. `App::model::<Book>()`을 추가할 필요가 없다.
@@ -117,6 +117,23 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 ```
 
 `status`에서 모든 이력이 `applied`로 표시되는지 확인한다. 앱의 `Cargo.lock`, 모델과 `migrations/`를 함께 버전 관리한다. 기본 기능에서는 HTML과 API를 모두 사용할 수 있다. 브라우저에서 [가입](http://127.0.0.1:18787/auth/signup/) 후 [로그인](http://127.0.0.1:18787/auth/login/)한다. Board의 홈은 기존 게시판으로 연결되므로 [도서 목록](http://127.0.0.1:18787/books/)으로 직접 이동한다.
+
+### 게시판과 서재 이력을 나눠 설치하기
+
+[Books의 전체 실행 예제](tests/library.rs)를 빈 DB에서 앱별 이력으로 설치할 때는 위의 번호 이력 생성 대신 다음 명령을 쓴다. 이미 번호 파일이 있으면 그 파일은 유지하고 새 변경부터 앱별로 기록한다. 아래의 번호 기반 분기와 압축 실습은 별도의 프로젝트 디렉터리에서 진행한다.
+
+```sh
+nuages migrations make --app nuages --name services
+nuages migrations make --app board --name articles
+nuages migrations make --app library --name catalog
+nuages migrations graph --target library.catalog
+nuages migrations plan --target library.catalog
+nuages migrations apply --target library.catalog
+nuages migrations status
+nuages migrations apply
+```
+
+책 소유자의 외래키로 계정 테이블이 먼저 준비된다. 서재만 적용한 뒤에는 게시판이 미설치 상태이며 마지막 `apply`로 전체 앱을 준비한다. [구입 대장 추가](tests/library/acquisitions.rs)와 [기존 가격을 유지하는 저장 전환](tests/library/quotes.rs)은 서재의 이전 작업에 이어진다. [앱별 이력과 복구](../../docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)
 
 ## 3. 한 권을 등록하고 다른 계정에서 읽기
 
@@ -452,6 +469,7 @@ NUAGES_BIND=127.0.0.1:18787 "$PREFERENCES" run
 
 - 로그인 후 `GET /api/reading-preferences/`를 호출하면 기본값은 `{"public_only":false,"books":"/api/books/"}`다.
 - 같은 출처와 CSRF 값을 사용해 `POST /api/reading-preferences/`에 `{"public_only":true}`를 보낸다. 응답의 `books` 주소를 열면 공개 도서만 조회한다. 기존 계정별 도서 정책과 직원 메모 제한을 유지한다.
+- `POST /api/reading-preferences/toggle/`에 빈 객체를 보내면 현재 설정을 전환한다. 같은 브라우저의 두 탭에서 동시에 전환하면 두 변경을 순차 적용해 처음 값으로 돌아온다.
 - `DELETE /api/reading-preferences/`를 호출하면 현재 브라우저의 선택만 초기화한다. 앱 재시작 후에도 유효한 세션의 설정은 유지된다. 로그아웃하고 새로 로그인하면 기본값으로 시작한다.
 
 이력을 만든 뒤에는 설정 예제로 실행한다. 저장 모듈을 선언하지 않는 원래 실행 파일로 최신 이력을 관리하지 않는다. [기존 서재 전환과 여러 브라우저 확인](tests/library/preferences.rs)

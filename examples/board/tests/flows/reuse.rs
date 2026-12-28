@@ -56,14 +56,19 @@ fn press() -> App {
         .search(Article::TITLE)
         .search(Article::REVIEW_NOTE)
         .filter_by(Article::PUBLISHED)
-        .list_view("press.released", "/released/", released)
+        .view(Route::list("press.released", "/released/", released))
         .action(RELEASE, "release", |_| {
             Ok(vec![Article::PUBLISHED.set(true)])
         });
     #[cfg(feature = "html")]
     let articles = articles
         .pages("/news/")
-        .article_layout()
+        .editorial(
+            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+                .byline(Article::AUTHOR)
+                .aside(Article::REVIEW_NOTE)
+                .publication(Article::PUBLISHED, RELEASE),
+        )
         .admin(Admin::at("/review/"))
         .detail_template("press/detail.html");
 
@@ -82,8 +87,8 @@ fn press() -> App {
         .template(
             "press/detail.html",
             r#"{% extends "base.html" %}
-{% block main %}<article>Press · {{ article.title }}</article>
-{% if article.author is defined or article.review_note is defined %}unexpected field{% endif %}
+{% block main %}<article>Press · {{ record.title }}</article>
+{% if record.author is defined or record.review_note is defined %}unexpected field{% endif %}
 {% endblock %}"#,
         )
 }

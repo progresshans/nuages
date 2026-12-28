@@ -49,7 +49,7 @@ let url = ctx.url_for_query(
 )?;
 ```
 
-`page`가 모델의 불리언 열이어도 입력 필드와 응답 이름은 유지한다. 위 필터의 조회 키는 일반 화면·API에서 `has_page`, 관리자에서 `printed`다. OpenAPI의 `page`는 여전히 페이지 번호이고 `has_page`는 불리언이다. 일반 리소스와 관리자 모두 `filter_by`, `filter_by_as`로 선언한다. 기존 `Admin::filter`와 `Admin::filter_as`도 같은 동작을 유지한다. 별도의 키를 지정하지 않으면 스키마의 공개 이름을 따른다.
+`page`가 모델의 불리언 열이어도 입력 필드와 응답 이름은 유지한다. 위 필터의 조회 키는 일반 화면·API에서 `has_page`, 관리자에서 `printed`다. OpenAPI의 `page`는 여전히 페이지 번호이고 `has_page`는 불리언이다. 일반 리소스와 관리자 모두 `filter_by`, `filter_by_as`로 선언한다. 별도의 키를 지정하지 않으면 스키마의 공개 이름을 따른다.
 
 - 목록 조회 키의 중복과 충돌은 HTML·관리자·API 각각에 실제로 쓰이는 설정으로 등록할 때 검사한다. `page`와 `lang`은 공통, `q`는 검색을 켰을 때, `sort`는 정렬 선택을 켰을 때, `result`는 관리자에서 예약된다. 필터 키는 영문자·숫자·밑줄·하이픈으로 구성한다.
 - 역방향 링크는 등록된 목록의 페이지·언어·검색·필터·정렬 인자를 요청과 같은 방식으로 검사하고 한 번 인코딩한다. 반복 키나 다른 목록의 전용 필터는 거부한다. 링크를 만들 때 DB를 조회하거나 사용자 권한을 부여하지 않는다. 실제 요청에서 로그인과 접근 가능한 열·행을 다시 확인한다. [목록과 링크의 왕복](../crates/nuages/tests/storage/routes.rs)
@@ -288,6 +288,8 @@ struct Mark(String);
 
 수리 접수의 장비 번호나 방문 희망일은 작성자가 입력 중에 확인해야 한다. 기존 앱이 허용하는 응답 키를 유지하려고 이 필드를 현재 리소스의 출력에서 뺄 때 `FieldOptions::new().omit_from_response()`를 지정한다. 일반 텍스트에는 텍스트 입력을, 날짜에는 달력 입력을 사용한다. 공개 화면과 관리자 모두 저장값을 미리 채우거나 오류 화면에 입력값을 돌려보내지 않는다. API 입력에는 `writeOnly`가 유지된다.
 
+입력 오류가 있을 때 작성한 내용을 유지하려면 일반 항목에 `FieldOptions::new().redisplay_input()`을 지정한다. 이 옵션도 응답에서 해당 열을 뺀다. 오류 화면에서만 현재 제출한 문자열을 HTML 이스케이프해 사용한다. 예를 들어 장비 번호와 방문일을 다시 입력하지 않고 잘못된 제목만 고칠 수 있다. 수정 화면에서는 기존 저장값이나 기본값을 노출하지 않는다. 권한으로 숨긴 필드와 참조 키, 비밀번호 확인, 불리언·문서 입력에는 적용하지 않는다. 앱이 다루는 별도의 비밀값은 반드시 `write_only()`로 선언한다.
+
 비밀번호 등 비밀 입력에는 여전히 `write_only()`를 사용한다. 원래 모델이 읽기를 금지했거나 명시적으로 비밀 입력을 지정했다면 `omit_from_response`로도 가림을 풀 수 없다. [일반·관리자 폼과 저장 후 응답 검사](../crates/nuages/tests/storage/admin/fields.rs)
 
 ### P27 입력 오류와 스키마 참조
@@ -434,6 +436,7 @@ Route::get("build", "/build/", build_schema, |ctx| async move {
 
 - `If-None-Match`에 이전 태그를 보내면 [약한 비교](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)를 적용한다. 목록 중 하나가 일치하거나 값이 `*`이면 승인된 200 응답을 본문 없는 304로 바꾼다. 값이 다르거나 문법이 잘못되면 200을 유지한다. 현재 보이지 않는 행은 기존 권한 결과를 반환한다.
 - 304의 `Content-Length`는 같은 [200 응답이 가졌을 바이트 수](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)다. 기본 `Cache-Control: private, no-store`를 유지한다. 브라우저가 응답을 저장하고 재검증할 것이라고 가정하지 않는다. 새 본문이 필요하면 조건 없이 다시 조회한다.
+- [Shop의 선택형 주문 클라이언트](../examples/react/README.md#주문-승인-상태-확인하기)는 이전 응답에서 받은 태그 하나만 보낸다. 200과 304에서 `ETag`를 확인하고 304 본문은 파싱하지 않는다. 세션과 조회 조건이 유지될 때에만 탭에서 기억한 승인 상태를 재사용한다.
 - 자동 처리를 선택하면 같은 요청 헤더를 `.header(...)`로 등록하지 않는다. 핸들러에서 `ETag`를 덮어쓰지 않는다. 교차 출처 앱은 해당 경로와 출처의 CORS 허용 헤더에 `If-None-Match`를 추가해야 태그를 읽고 전송할 수 있다. [실행 사례](../crates/nuages/tests/storage/http_contract/middleware/conditional.rs)
 
 #### 브라우저별 화면 설정 저장하기
@@ -458,7 +461,7 @@ ctx.session_remove(PUBLIC_ONLY).await?;
 
 - **등록과 이전**. 계정 설정이 필요하다. 앱 안에서 이름이 겹치면 시작 전에 거절한다. 첫 키를 등록하면 `session_values` 모듈이 추가된다. 앱의 `migrations make`, `plan`, `apply`로 적용한다. 기존 계정 테이블과 이력은 유지한다. 추가 키마다 새 테이블이 생기지 않는다. 적용한 모듈을 제거하는 작업은 별도로 검토한다.
 - **수명**. 쿠키 값이나 세션 ID를 앱에 전달하지 않는다. 같은 계정의 다른 로그인, 로그인 전 방문자와 API 토큰은 이 설정을 공유하지 않는다. 로그아웃이나 권한 회수로 세션이 삭제되면 연결된 값도 삭제된다. 만료 시점부터 읽을 수 없고 만료된 세션을 정리할 때 저장값이 함께 사라진다. [계정과 브라우저 세션](SECURITY.md#브라우저-세션과-요청)
-- **저장 경계**. 각 호출은 세션을 다시 검사하는 독립된 짧은 DB 작업이다. 업무 트랜잭션이나 연결을 점유한 조회를 마친 뒤 호출한다. 같은 키에 대한 동시 변경은 마지막 커밋이 남는다. 여러 요청의 조회·수정, 주문 데이터와 설정 변경을 함께 커밋해야 한다면 별도 업무 모델과 명령을 사용한다.
+- **저장 경계**. 각 호출은 세션을 다시 검사하는 독립된 짧은 DB 작업이다. 업무 트랜잭션이나 연결을 점유한 조회를 마친 뒤 호출한다. `session_set`은 마지막 커밋이 남는다. [Books의 선택 전환](../examples/books/examples/preferences/app.rs)처럼 같은 세션에서 값을 읽고 수정할 때는 `ctx.session_update(PUBLIC_ONLY, |previous| Ok(!previous.unwrap_or(false))).await?`로 묶는다. 잠금 안에서 이전 값을 확인하고 짧은 계산만 한다. `session_take`는 한 요청이 기존 값을 읽고 지우면 다른 요청에는 남은 값이 없다. 읽은 뒤 응답이 유실될 수 있으므로 작업 전달에는 쓰지 않는다. 두 호출 모두 쓰기가 허용된 요청에서만 사용할 수 있고 해석 오류가 나면 원래 값을 유지한다. 여러 요청의 조회·수정, 주문 데이터와 설정 변경을 함께 커밋해야 한다면 별도 업무 모델과 명령을 사용한다.
 - **형식과 범위**. 값은 DB에 JSON으로 저장한다. 반환값 `None`은 저장값이 없다는 뜻이고 `SessionKey<Option<T>>`에 저장한 JSON null은 `Some(None)`이다. 형식이 바뀌면 새 이름을 쓰거나 `Error::SessionValue`를 처리하고 명시적인 변경 요청에서 기존 키를 제거한다. 비밀값·권한·조직 소속은 저장하지 않는다. 앱이 적절한 입력 크기와 유효 범위를 정한다. 설정값으로 화면을 바꿔도 데이터 접근 권한은 매 요청에서 검사한다.
 
 #### 요청 상태와 응답 헤더
@@ -654,7 +657,7 @@ let posts = posts.pages("/articles/").editorial(reader);
 - `byline`에는 `username`을 읽도록 선언한 계정 참조를 지정한다. `aside`는 상세 화면에 표시할 문자열 열이다. 템플릿은 각 역할의 별칭으로 이미 권한을 확인한 응답 값을 읽는다. 필드가 가려졌을 때 원본 모델에서 값을 다시 가져오지 않는다.
 - `publication`은 불리언 열과 등록한 작업을 연결한다. URL 조각을 바꿔도 작업이 같으면 게시 문구와 기본 `published` 결과를 유지한다. 관리자에서 작업 이름을 직접 설정하면 해당 이름과 일반 완료 표시를 사용한다. 필터로도 선언한 상태 열은 관리자에게 보이는 초안만 센다. 상태 열의 집계를 허용하지 않은 직원에게는 초안 합계를 표시하지 않는다.
 - 여러 필터가 있을 때 일반 관리자의 기본 불리언은 선언 순서로 선택한다. 게시물 화면이 명시적으로 선택한 상태 열만 게시 의미를 갖는다. 중복된 역할 열이나 읽기 불가 열, 미등록 게시 작업은 앱 등록 단계에서 거부한다. [별칭과 직원별 화면 검증](../crates/nuages/tests/storage/admin/editorial.rs)
-- 기존 `.article_layout()`은 `title`, `content`와 기존 게시판 이름을 사용하는 앱용으로 유지한다. 템플릿의 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`처럼 이름이 같은 데이터 열의 값을 폼 제출 주소로 해석하지 않는다.
+- 일반 필드 이름과 작업 경로만으로 게시 상태를 추론하지 않는다. 템플릿의 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`처럼 이름이 같은 데이터 열의 값을 폼 제출 주소로 해석하지 않는다.
 
 ### 여러 모델을 묶는 관리 홈
 
@@ -689,7 +692,7 @@ let app = App::new("Library")
 
 `Resource::action`을 반복해 서로 다른 동작 이름과 URL을 등록한다. API가 있으면 각 `POST {id}/{slug}/`가 별도 문서와 같은 버전 검사를 갖는다. 관리자에서 허용할 단건은 `Admin::action`, 선택 처리는 아래 둘 중 하나로 등록한다. `notify`도 동작마다 선택한다.
 
-`action_label_for(APPROVE, "승인")`은 선언 순서와 관계없이 `APPROVE`의 단건·선택 버튼과 처리 결과에 적용된다. 표시명만 지정해도 작업이 등록되거나 허용되지는 않는다. 관리자에 등록하지 않은 작업, 빈 표시명, 같은 작업에 서로 다른 명시적 표시명을 주면 등록에 실패한다. 기존 `action_label("승인")`은 직전에 등록한 작업을 따르며, 같은 작업에 `action_label_for`가 있으면 명시적 표시명이 우선한다.
+`action_label_for(APPROVE, "승인")`은 선언 순서와 관계없이 `APPROVE`의 단건·선택 버튼과 처리 결과에 적용된다. 표시명만 지정해도 작업이 등록되거나 허용되지는 않는다. 관리자에 등록하지 않은 작업, 빈 표시명, 같은 작업에 서로 다른 명시적 표시명을 주면 등록에 실패한다.
 
 - `bulk_action`은 각 항목을 독립적으로 커밋한다. 다른 항목이 거절되거나 오래돼도 성공한 행과 그 감사·알림은 남는다.
 - `atomic_bulk_action`은 같은 요청의 항목을 키 순서로 잠그고 한 번에 커밋한다. 실패한 행은 해당 코드, 함께 취소된 행은 `rolled_back`을 표시한다. 커밋 결과가 불명확하면 성공이나 취소로 단정하지 않는다.
@@ -697,6 +700,8 @@ let app = App::new("Library")
 두 방식 모두 `POST {slug}-selected/`에 같은 이름의 `selected=id:version`을 반복한다. 중복 키는 쓰기 전에 거절한다. 버튼은 현재 행에서 허용하는 작업만 표시하며 제출 시점의 회원 자격, 개체와 권한을 다시 읽는다. 숨긴 행의 거절과 없는 행의 오류는 구분하지 않는다. [두 모드의 변경·감사·알림 검사](../crates/nuages/tests/storage/admin/actions.rs)
 
 #### 등록·수정 폼의 순서와 묶음
+
+[Agenda의 공연 관리자](../examples/agenda/src/performances.rs)는 `#[projection(read)]`로 선언한 `Schedule`의 공연일·입장 시각·시작 일시·요금을 `.columns::<Schedule>()`로 목록에 표시한다. 등록 폼에서는 행사를 먼저 고르고 `.fieldset("일정과 요금", Schedule::columns())`로 같은 순서를 적용한다. [입력 가능 여부 검사](../crates/nuages/tests/storage/admin/fields.rs)는 등록과 수정에서 각각 적용한다. [공통 열의 적용 범위](MODELS.md#공통-열-선택과-권한)
 
 [Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 등록할 때 상품과 수량을 먼저 받고 공급처를 따로 묶는다. 수정할 때는 기존 상품을 유지하며 공급처와 수량을 한 묶음으로 표시한다.
 
@@ -734,7 +739,7 @@ Admin::at("/office/")
 
 #### 조회 전용 관리자
 
-[조회 권한 예제](../crates/nuages/tests/storage/admin.rs)는 `Admin::at("/office/").column(Request::TITLE)`로 목록과 `/office/{id}/` 상세를 제공한다. 둘 다 직원 자격, `Policy::can_admin`, 현재 행 범위와 필드 정책을 확인한다. `.list_template("desk/list.html")`과 `.detail_template("desk/card.html")`로 화면을 각각 교체할 수 있다. [상세 화면의 `record`와 `fields`](MODELS.md#데이터와-화면-조작을-구분하는-템플릿), 기존 `article.display_fields`는 허용한 관리자 열로 제한한다.
+[조회 권한 예제](../crates/nuages/tests/storage/admin.rs)는 `Admin::at("/office/").column(Request::TITLE)`로 목록과 `/office/{id}/` 상세를 제공한다. 둘 다 직원 자격, `Policy::can_admin`, 현재 행 범위와 필드 정책을 확인한다. `.list_template("desk/list.html")`과 `.detail_template("desk/card.html")`로 화면을 각각 교체할 수 있다. [상세 화면의 `record`와 `fields`](MODELS.md#데이터와-화면-조작을-구분하는-템플릿)는 허용한 관리자 열로 제한한다.
 
 - `Admin::read_only()`는 해당 관리자에 조회 경로만 설치한다. `Resource::read_only()`나 이름 있는 읽기 스키마를 사용하면 관리자도 조회만 허용한다.
 - 같은 화면을 직원들이 공유할 때는 `Policy::can_manage`에서 관리자 변경 권한만 더 좁힌다. 이 권한이 없으면 주소를 직접 입력하거나 폼을 다시 보내도 저장할 수 없다. 자동 페이지와 JSON의 변경도 막으려면 공통 `can_create`와 `allows`에 같은 업무 규칙을 적용한다.

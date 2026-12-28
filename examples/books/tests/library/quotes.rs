@@ -13,7 +13,10 @@ async fn operator(app: &Application, name: &str) -> Result<Client> {
 
 pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> {
     let old = project(Stage::Portable.app(), root, database)?;
-    let original = old.migrations().make()?.unwrap();
+    let original = old
+        .migrations()
+        .make_app(&AppMigration::new("library", "quotes"))?
+        .unwrap();
     let bytes = fs::read(&original)?;
     old.migration_command("apply").await?;
     let app = old.start().await?;
@@ -28,7 +31,10 @@ pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> 
     app.close().await;
 
     let bridge = project(Stage::Both.app(), root, database)?;
-    bridge.migrations().make()?.unwrap();
+    bridge
+        .migrations()
+        .make_app(&AppMigration::new("library", "quote_bridge"))?
+        .unwrap();
     bridge.migration_command("apply").await?;
     let app = bridge.start().await?;
     let mut writer = operator(&app, "buyer2").await?;
@@ -63,7 +69,7 @@ pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> 
     let current = project(Stage::Native.app(), root, database)?;
     current
         .migrations()
-        .make_with(&[require_prices()])?
+        .make_app(&AppMigration::new("library", "native_quotes").upgrade(require_prices()))?
         .unwrap();
     current.migration_command("apply").await?;
     current.migration_command("apply").await?;

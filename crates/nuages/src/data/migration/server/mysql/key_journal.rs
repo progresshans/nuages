@@ -123,7 +123,14 @@ pub(in crate::data::migration::server) async fn begin(
         .execute(&mut *tx)
         .await?
     } else {
-        if let Some(expected) = reprinted_hash(current, stable_minimum)? {
+        // Only a physical rollback needs a normalized predecessor digest.
+        // A named inverse is an immutable event and preserves prior receipts.
+        if batch
+            .app
+            .as_ref()
+            .is_none_or(|event| event.undo_of.is_none())
+            && let Some(expected) = reprinted_hash(current, stable_minimum)?
+        {
             let previous = sqlx::query(
                 "UPDATE nuages_migrations SET catalog_checksum=?
                 WHERE id=? AND status='applied' AND catalog_checksum=?",

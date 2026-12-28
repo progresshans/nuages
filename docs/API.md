@@ -9,7 +9,7 @@
 | 필요한 동작 | 먼저 쓸 API | 사용 예 |
 | --- | --- | --- |
 | 한 모델을 저장하고 편집한다 | `#[derive(Model)]`과 `#[schema(fields(...))]`로 저장 타입과 입출력 범위를 정하고, `App::mount`로 `Resource`를 등록한다. | [게시글과 승인 권한](#3-일반-모델과-게시글) |
-| 같은 데이터에서 읽기 전용 목록을 만든다 | `schema!`로 공개할 필드를 고르고 `.read_as::<Card>()`를 적용한다. 행 조건은 `.narrow(...)`로 더한다. | [게시한 글의 카드](#스키마가-더-필요할-때) |
+| 같은 데이터에서 읽기 전용 목록을 만든다 | 응답만 선언하면 `schema!`, Rust 구조체도 공유하면 [`projection!`](#리소스와-응답이-열을-공유할-때)로 고르고 `.read_as::<Card>()`를 적용한다. 행 조건은 `.narrow(...)`로 더한다. | [게시한 글의 카드](#스키마가-더-필요할-때) |
 | 한 화면에서 이름, 표시나 쓰기 조건을 바꾼다 | `.with_schema(Schema::new()...)`에 `FieldOptions`와 생성·수정별 추가 입력을 지정한다. | [생성할 때만 초대 코드 받기](MODELS.md#등록과-수정에서-다른-입력-받기) |
 | HTML과 JSON에 같은 신청 절차를 제공한다 | `Form`에 필요한 입력만 고른다. 독립된 화면은 `FormView`에, 직접 만든 JSON 명령은 `Route::post` 등에 연결한다. | [Shop의 여러 상품 주문](../examples/shop/src/routes/checkout.rs) |
 | 여러 모델을 묶거나 별도 JSON 형식을 제공한다 | `dto` 기능을 켜고 `Route::get_typed`·`post_typed`에 핸들러를 등록한다. 요청과 응답 타입으로 OpenAPI를 만들고 실제 전송값도 검사한다. | [지출 확인 요청과 응답](WEB.md#요청과-응답-타입으로-json-경로-선언하기) |
@@ -22,7 +22,7 @@
 
 ## 읽기와 재시도 이름 선택
 
-- 새 코드에는 `.read_as::<Card>()`를 권장한다. 이전의 `.schema::<Card>()`도 같은 메서드를 호출한다. [Supply의 이전 버전](../examples/supply/tests/restock/rename.rs)처럼 기존 이름을 써도 필드와 읽기 전용 동작은 유지된다. 이 이름을 바꾸는 데 DB 이전은 필요 없다.
+- 읽기 전용 응답 필드는 [Supply](../examples/supply/tests/restock/rename.rs)처럼 `.read_as::<Card>()`로 고른다. 입력과 표시 규칙은 `.with_schema(...)`로 지정한다. [이전 호출을 옮기는 방법](UPGRADING.md#p59-리소스와-화면-이전)을 참고한다.
 - [주문 트랜잭션](../examples/shop/src/routes/checkout.rs)의 `TransactionRetry::max_retries(2)`는 최초 실행 후 최대 두 번 더 허용한다. [알림](../examples/shop/src/delivery.rs)의 `TaskRetry::max_attempts(2, first, ceiling)`는 최초 실행을 포함해 총 두 번까지다. 각각 기존 `nuages::Retry::new`와 `nuages::tasks::Retry::new`의 횟수와 실패 처리 규칙을 유지한다.
 
 ## 1. 기본 앱
@@ -79,7 +79,7 @@ pub fn app() -> App {
         .name("board.articles")
         .operation_prefix("articles")
         .api("/api/articles/")
-        .list_view("mine", "/api/mine/", views::mine)
+        .view(Route::list("mine", "/api/mine/", views::mine))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
         .order_by(Article::ID.desc())
@@ -137,7 +137,7 @@ pub fn app() -> App {
 
 ### 공개 작업 ID
 
-OpenAPI의 `operationId`로 SDK의 메서드를 찾는 앱이 있다. 이제 자동 생성하는 작업은 리소스 전체 이름과 작업을 `_`로 연결한다. `desk.posts`의 목록은 `desk.posts_list`다. `reader.posts`를 별도로 마운트하거나 등록 순서를 바꿔도 기존 식별자를 유지한다. 직접 등록한 `Route`, `list_view` 등은 개발자가 지정한 이름을 쓴다. [경로 별칭](WEB.md#리소스의-이름-공간과-api-버전)은 계속 URL을 만들 때 쓸 수 있다.
+OpenAPI의 `operationId`로 SDK의 메서드를 찾는 앱이 있다. 이제 자동 생성하는 작업은 리소스 전체 이름과 작업을 `_`로 연결한다. `desk.posts`의 목록은 `desk.posts_list`다. `reader.posts`를 별도로 마운트하거나 등록 순서를 바꿔도 기존 식별자를 유지한다. 직접 등록한 `Route::list` 등의 경로는 개발자가 지정한 이름을 쓴다. [경로 별칭](WEB.md#리소스의-이름-공간과-api-버전)은 계속 URL을 만들 때 쓸 수 있다.
 
 **이전 앱을 갱신할 때**는 갱신 전 `nuages describe`에서 경로·메서드별 공개 ID를 확인한다. 이전 버전은 작업의 짧은 이름이 유일하면 그 이름을 내보냈다. [Board](../examples/board/src/lib.rs)처럼 `.operation_prefix("articles")`를 지정하면 `articles_list`, `articles_detail`, `articles_publish` 등 기존 접두사를 보존한다. 이름 공간이 없는 리소스와 이미 전체 이름만 사용한 리소스는 설정을 추가할 필요가 없다.
 
@@ -537,7 +537,7 @@ fn press() -> App {
         .api("/stories/")
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
-        .list_view("press.released", "/released/", released)
+        .view(Route::list("press.released", "/released/", released))
         .action(RELEASE, "release", |_| {
             Ok(vec![Article::PUBLISHED.set(true)])
         });
@@ -560,7 +560,7 @@ fn press() -> App {
         .template(
             "press/detail.html",
             r#"{% extends "base.html" %}
-{% block main %}<article>Press · {{ article.title }}</article>
+{% block main %}<article>Press · {{ record.title }}</article>
 {% endblock %}"#,
         )
 }
@@ -673,7 +673,7 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 }
 ```
 
-[직접 만든 뷰](../examples/board/src/views.rs)에는 등록한 리소스의 `ListView<Article>`이 전달된다. `list_view`는 로그인한 사용자의 GET 요청을 받는다. `ctx.objects()`는 등록한 정책과 추가 제한을 적용하고, 위 코드는 여기에 작성자 조건을 더한다. `page`와 `ctx.get`이 허용된 필드만 골라 반환한다. `ctx.json`은 인자로 받은 값을 직렬화하므로 직접 만든 응답에는 앱이 허용한 정보만 넣어야 한다. 같은 대상을 `ctx.get`으로 다시 읽을 때는 해당 요청에서만 결과를 재사용한다.
+[직접 만든 뷰](../examples/board/src/views.rs)에는 등록한 리소스의 `ListView<Article>`이 전달된다. `Route::list`는 기본적으로 로그인한 사용자의 GET 요청을 받는다. `ctx.objects()`는 등록한 정책과 추가 제한을 적용하고, 위 코드는 여기에 작성자 조건을 더한다. `page`와 `ctx.get`이 허용된 필드만 골라 반환한다. `ctx.json`은 인자로 받은 값을 직렬화하므로 직접 만든 응답에는 앱이 허용한 정보만 넣어야 한다. 같은 대상을 `ctx.get`으로 다시 읽을 때는 해당 요청에서만 결과를 재사용한다.
 
 입력용 타입, `Filter::related`와 [열 선택·JOIN·묶음 조회](MODELS.md#관계별-읽기와-페이지), 저장 전용 트랜잭션은 [모델과 쿼리](MODELS.md) 및 [Tag 예제](../crates/nuages/tests/storage/tag_app.rs)를 참고한다. 웹에 등록했거나 필수 감사가 있는 모델은 저장 전용 트랜잭션의 대상에서 제외한다.
 
@@ -783,7 +783,10 @@ let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
 [Supply의 재고 CSV](../examples/supply/src/inventory.rs)는 직원에게 허용된 상품 열 다섯 개를 선택한다. `projection!`이 열의 Rust 타입을 가져와 `FromQuery`를 구현한 구조체를 만든다. 품번은 앱에서 정의한 `Sku` 타입을 유지한다.
 
 ```rust
-projection!(StockLine for Product { id, sku, name, on_hand, reorder_at });
+projection! {
+    #[projection(read)]
+    StockLine for Product { name, id, sku, on_hand, reorder_at }
+}
 
 async fn stock_lines(mut products: impl ReadScope<Product>, page: u32)
     -> Result<Page<StockLine>>
@@ -792,9 +795,31 @@ async fn stock_lines(mut products: impl ReadScope<Product>, page: u32)
 }
 ```
 
-`scope.page_as::<StockLine>(page)`는 등록된 페이지 크기, 호출자의 조건과 정렬을 따른다. 재고 열이 빠진 공개 카탈로그로 같은 함수를 호출하면 거부된다. `name as label`처럼 구조체의 필드 이름을 바꿔도 원본 열의 권한을 검사한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
+`scope.page_as::<StockLine>(page)`는 등록된 페이지 크기, 호출자의 조건과 정렬을 따른다. 재고 열이 빠진 공개 카탈로그로 같은 함수를 호출하면 거부된다. 별칭이 필요한 일반 `projection!`에서 `name as label`로 결과 이름을 바꿔도 원본 열의 권한을 검사한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
 
 [직접 조회](MODELS.md#이름-있는-조회-결과와-관계)의 `query.page_as::<Message>(&mut tx, page, size)`는 트랜잭션과 페이지 크기를 앱이 전달한다. 이 경로는 참여하는 모든 모델에 직접 접근할 수 있을 때만 쓴다. [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 `Message`에 `Serialize`와 `JsonSchema`도 구현해 같은 `Page<Message>`를 HTML과 JSON에 사용한다. 별도의 응답 구조체로 같은 필드를 다시 선언할 필요가 없다.
+
+#### 리소스와 응답이 열을 공유할 때
+
+[Agenda의 공개 안내](../examples/agenda/src/lib.rs)는 같은 행사에서 허용한 네 필드를 읽기 전용 리소스와 Rust 응답에 사용한다. `dto` 기능을 켠 앱에서 다음처럼 작성한다.
+
+```rust
+projection! {
+    #[projection(read, dto)]
+    Program for Event { id, title, room, seats }
+}
+
+let guide = Resource::<Event>::new().read_as::<Program>().narrow(published);
+
+async fn schedule(mut rows: impl ReadScope<Event>, page: u32) -> Result<Page<Program>> {
+    rows.page_as::<Program>(page).await
+}
+```
+
+- `read`를 선택하면 `read_as::<Program>()`과 [관리자 열·배치](WEB.md#등록수정-폼의-순서와-묶음)에 사용할 수 있다. 이 선언만으로 리소스나 경로를 만들지 않는다. 일반 모델에 다른 열을 추가해도 네 필드만 선택한다.
+- `dto`를 선택하면 응답용 `Serialize`와 `JsonSchema`를 생성한다. 두 트레이트를 다시 derive할 필요가 없다. Rust의 `Option<i64>`는 유지하면서 JSON의 좌석 수는 `"9007199254740993"` 또는 `null`이 된다. 금액은 소수 자릿수를 보존한다. [큰 수와 빈 값 대조](../crates/nuages/tests/storage/resource_reads/columns.rs)
+- 각 옵션은 따로 쓸 수 있다. `read`만 쓰는 [Supply](../examples/supply/src/inventory.rs)는 `dto` 의존성 없이 `Admin::at("/admin/inventory/").columns::<StockLine>()`과 CSV에서 열을 공유한다. `dto`만 선택하면 직접 작성한 응답을 만들 수 있고 리소스의 읽기 스키마는 생성하지 않는다.
+- 이 조합은 모델이 공개한 로컬 필드 이름을 그대로 사용한다. 관계·별칭·`display` 변환은 [개별 선언](MODELS.md#이름-있는-조회-결과와-관계)으로 분리한다. `cfg`는 선언 전체에 적용한다. 리소스에만 지정한 별칭·계산 필드와 사용자의 행별 가림은 리소스의 `page`를 사용한다. [읽기 제한](MODELS.md#공통-열-선택과-권한)을 그대로 적용한다.
 
 ### 직접 작성한 목록에서 페이지 사용하기
 

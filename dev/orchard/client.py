@@ -55,7 +55,7 @@ def check(store, binary, expected=True):
 
 
 @contextmanager
-def serve(store, binary, *, expansion=None, workers=False):
+def serve(store, binary, *, expansion=None, workers=False, probes=True):
     args = [binary, "run"]
     if expansion:
         start, tip = expansion
@@ -73,8 +73,9 @@ def serve(store, binary, *, expansion=None, workers=False):
             address = re.search(r" listening on (http://127\.0\.0\.1:[0-9]+)$", line)
             assert address, "expected a loopback-only Orchard instance"
             base = address.group(1)
-            Browser(base).request("/ops/live/", status=204)
-            Browser(base).request("/ops/ready/", status=204)
+            if probes:
+                Browser(base).request("/ops/live/", status=204)
+                Browser(base).request("/ops/ready/", status=204)
             yield base
         finally:
             if proc.poll() is None:

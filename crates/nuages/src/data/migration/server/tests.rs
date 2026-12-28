@@ -257,6 +257,9 @@ async fn focused(database: Database, group: &str) -> Result<()> {
             })
             .await?
         }
+        "graph" => {
+            phase(|| super::super::graph::tests::exercise(&pool, &base, root.path())).await?
+        }
         "targets" => {
             phase(|| super::super::target::tests::exercise(&pool, &base, root.path())).await?
         }
@@ -1049,6 +1052,43 @@ pub(in crate::data::migration) async fn interrupt_keys(
     }
     let plan = Plan::compile(m.ready()?, pool.dialect())?;
     let batch = plan.batches.last().unwrap();
+    interrupt_key_step(pool, &plan, batch, reverse).await?;
+    if pool.dialect() == Dialect::MySql {
+        let status = pool.migrate(m, "status").await?;
+        let total = batch.steps(reverse).len();
+        assert!(status.contains(&format!("observed=1/{total}")), "{status}");
+        assert!(
+            pool.migrate(m, if reverse { "apply" } else { "revert" })
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+pub(in crate::data::migration) async fn interrupt_app_undo(
+    pool: &Pool,
+    selected: &super::Migrations,
+) -> Result<()> {
+    let rows: Vec<(i64, String)> =
+        crate::db::query_as("SELECT id,checksum FROM nuages_migrations ORDER BY id")
+            .fetch_all(pool)
+            .await?;
+    let next = rows.len();
+    let plan = Plan::compile(selected.ready()?.bind_apps(rows)?, pool.dialect())?;
+    let batch = &plan.batches[next];
+    assert!(batch.app.as_ref().is_some_and(|e| e.undo_of.is_some()));
+    interrupt_key_step(pool, &plan, batch, false).await
+}
+
+async fn interrupt_key_step(
+    pool: &Pool,
+    plan: &Plan,
+    batch: &super::plan::Batch,
+    reverse: bool,
+) -> Result<()> {
+    #[cfg(not(feature = "mysql"))]
+    let _ = plan;
     let first = &batch.steps(reverse)[0];
     match pool {
         #[cfg(feature = "sqlite")]
@@ -1065,19 +1105,11 @@ pub(in crate::data::migration) async fn interrupt_keys(
         Pool::MySql(p, _) => {
             let mut conn = p.acquire().await?;
             conn.close_on_drop();
-            let current = super::mysql::catalog(&mut conn, &plan).await?;
+            let current = super::mysql::catalog(&mut conn, plan).await?;
             super::mysql::key_journal::begin(&mut conn, batch, reverse, &current).await?;
             super::mysql::execute_step(&mut conn, first, &current, &current.hash()?, batch.id, 0)
                 .await?;
             drop(conn);
-            let status = pool.migrate(m, "status").await?;
-            let total = batch.steps(reverse).len();
-            assert!(status.contains(&format!("observed=1/{total}")), "{status}");
-            assert!(
-                pool.migrate(m, if reverse { "apply" } else { "revert" })
-                    .await
-                    .is_err()
-            );
         }
     }
     Ok(())
