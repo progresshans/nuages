@@ -2,6 +2,8 @@
 
 [기본 Board](src/lib.rs)는 글 작성·편집·게시와 대표 이미지를 제공한다. [새 앱 만들기](../../README.md)에서 CLI로 생성하는 게시판과 같은 소스를 쓴다. [댓글 앱](examples/discussion/comments.rs)은 이 게시판에 모델과 화면을 추가하는 선택 예제다. 기존 글과 계정, [React 예제](../react/README.md)가 사용하는 API는 유지한다. 새로 생성한 프로젝트에는 댓글이 자동으로 설치되지 않는다.
 
+[앱 구성](../../docs/API.md#게시판-구성)에서 `posts()`는 HTML과 게시 승인·관리자를, `cards()`는 게시 글의 읽기 전용 API를 등록한다. 기본 경로는 리소스 이름의 마지막 부분으로 정한다. 카드의 URL은 `/api/cards/`이고 [내 글](src/views.rs)은 직접 지정한 `/api/mine/`이다.
+
 ## 댓글 앱 시작하기
 
 저장소 루트에서 SQLite 예제용으로 별도 디렉터리를 만든다. 다른 앱의 `DATABASE_URL`이나 `NUAGES_ORIGIN`이 설정되어 있다면 이 터미널에서 먼저 해제한다.

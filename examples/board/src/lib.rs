@@ -9,10 +9,24 @@ use nuages::prelude::*;
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
 
 pub fn app() -> App {
-    let posts = Resource::<Article>::new()
+    let app = App::new("Board");
+    #[cfg(feature = "html")]
+    let app = app.admin_site("/admin/");
+    app.accounts(accounts()).mount(posts()).mount(cards())
+}
+
+fn accounts() -> Accounts {
+    Accounts::username()
+        .signup()
+        .password_confirmation()
+        .local_mailbox()
+}
+
+fn posts() -> Resource<Article> {
+    let posts = Resource::new()
         .name("board.articles")
         .operation_prefix("articles")
-        .api("/api/articles/")
+        .default_api()
         .view(Route::list("mine", "/api/mine/", views::mine))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
@@ -23,43 +37,39 @@ pub fn app() -> App {
 
     #[cfg(feature = "html")]
     let posts = posts
-        .pages("/articles/")
-        .editorial(
-            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
-                .byline(Article::AUTHOR)
-                .aside(Article::REVIEW_NOTE)
-                .publication(Article::PUBLISHED, PUBLISH),
-        )
-        .admin(
-            Admin::at("/admin/articles/")
-                .group("Board")
-                .history_with_names()
-                .column(Article::TITLE)
-                .column(Article::AUTHOR)
-                .column(Article::PUBLISHED)
-                .action(PUBLISH)
-                .bulk_action(PUBLISH),
-        );
-
+        .default_pages()
+        .editorial(post_layout())
+        .admin(post_admin());
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
+    posts
+}
 
-    let cards = Resource::<Article>::new()
+fn cards() -> Resource<Article> {
+    Resource::new()
         .name("board.cards")
         .operation_prefix("cards")
         .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
-        .api("/api/cards/");
+        .default_api()
+}
 
-    let app = App::new("Board");
-    #[cfg(feature = "html")]
-    let app = app.admin_site("/admin/");
-    app.accounts(
-        Accounts::username()
-            .signup()
-            .password_confirmation()
-            .local_mailbox(),
-    )
-    .mount(posts)
-    .mount(cards)
+#[cfg(feature = "html")]
+fn post_layout() -> nuages::Editorial<Article> {
+    nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+        .byline(Article::AUTHOR)
+        .aside(Article::REVIEW_NOTE)
+        .publication(Article::PUBLISHED, PUBLISH)
+}
+
+#[cfg(feature = "html")]
+fn post_admin() -> Admin<Article> {
+    Admin::default()
+        .group("Board")
+        .history_with_names()
+        .column(Article::TITLE)
+        .column(Article::AUTHOR)
+        .column(Article::PUBLISHED)
+        .action(PUBLISH)
+        .bulk_action(PUBLISH)
 }

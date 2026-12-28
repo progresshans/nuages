@@ -6,7 +6,7 @@
 
 ## 작업에 맞는 선언 고르기
 
-[Board](../examples/board/src/lib.rs)에서 글을 작성하고 수정하려면 `Article`에 저장할 열과 공개할 필드를 정하고, `Policy`로 작성자와 편집자가 할 수 있는 일을 구분한다. 이 모델의 `Resource`에 `pages`, `api`, `admin`을 붙이면 일반 화면과 JSON API, 관리자에서 같은 규칙을 적용한다. 기본 CRUD에 별도 폼이나 전송 구조체를 작성할 필요는 없다.
+[Board](../examples/board/src/lib.rs)에서 글을 작성하고 수정하려면 `Article`에 저장할 열과 공개할 필드를 정하고, `Policy`로 작성자와 편집자가 할 수 있는 일을 구분한다. 이 모델의 `Resource`에 `default_pages()`, `default_api()`, `admin(...)`을 붙이면 일반 화면과 JSON API, 관리자에서 같은 규칙을 적용한다. 기본 CRUD에 별도 폼이나 전송 구조체를 작성할 필요는 없다.
 
 | 필요한 동작 | 먼저 쓸 API | 사용 예 |
 | --- | --- | --- |
@@ -80,10 +80,24 @@ use nuages::prelude::*;
 schema!(ArticleCard for Article, fields(id, title, author), read_only);
 
 pub fn app() -> App {
-    let posts = Resource::<Article>::new()
+    let app = App::new("Board");
+    #[cfg(feature = "html")]
+    let app = app.admin_site("/admin/");
+    app.accounts(accounts()).mount(posts()).mount(cards())
+}
+
+fn accounts() -> Accounts {
+    Accounts::username()
+        .signup()
+        .password_confirmation()
+        .local_mailbox()
+}
+
+fn posts() -> Resource<Article> {
+    let posts = Resource::new()
         .name("board.articles")
         .operation_prefix("articles")
-        .api("/api/articles/")
+        .default_api()
         .view(Route::list("mine", "/api/mine/", views::mine))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
@@ -94,49 +108,54 @@ pub fn app() -> App {
 
     #[cfg(feature = "html")]
     let posts = posts
-        .pages("/articles/")
-        .editorial(
-            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
-                .byline(Article::AUTHOR)
-                .aside(Article::REVIEW_NOTE)
-                .publication(Article::PUBLISHED, PUBLISH),
-        )
-        .admin(
-            Admin::at("/admin/articles/")
-                .group("Board")
-                .history_with_names()
-                .column(Article::TITLE)
-                .column(Article::AUTHOR)
-                .column(Article::PUBLISHED)
-                .action(PUBLISH)
-                .bulk_action(PUBLISH),
-        );
-
+        .default_pages()
+        .editorial(post_layout())
+        .admin(post_admin());
     #[cfg(feature = "images")]
     let posts = posts.cover(ImageOptions::default());
+    posts
+}
 
-    let cards = Resource::<Article>::new()
+fn cards() -> Resource<Article> {
+    Resource::new()
         .name("board.cards")
         .operation_prefix("cards")
         .read_as::<ArticleCard>()
         .narrow(|_| Article::PUBLISHED.eq(true))
-        .api("/api/cards/");
+        .default_api()
+}
 
-    let app = App::new("Board");
-    #[cfg(feature = "html")]
-    let app = app.admin_site("/admin/");
-    app.accounts(
-        Accounts::username()
-            .signup()
-            .password_confirmation()
-            .local_mailbox(),
-    )
-    .mount(posts)
-    .mount(cards)
+#[cfg(feature = "html")]
+fn post_layout() -> nuages::Editorial<Article> {
+    nuages::Editorial::new(Article::TITLE, Article::CONTENT)
+        .byline(Article::AUTHOR)
+        .aside(Article::REVIEW_NOTE)
+        .publication(Article::PUBLISHED, PUBLISH)
+}
+
+#[cfg(feature = "html")]
+fn post_admin() -> Admin<Article> {
+    Admin::default()
+        .group("Board")
+        .history_with_names()
+        .column(Article::TITLE)
+        .column(Article::AUTHOR)
+        .column(Article::PUBLISHED)
+        .action(PUBLISH)
+        .bulk_action(PUBLISH)
 }
 ```
 
-[실제 등록 코드](../examples/board/src/lib.rs)에서 `posts`는 폼과 JSON을 함께 제공한다. `cards`는 공개 글의 일부 필드만 보여 준다. [`Editorial`](WEB.md#게시물의-표시-역할-선택하기)로 제목·본문·작성자·검토 메모와 게시 동작을 선택한다. 다른 모델의 기본 HTML은 선언한 필드와 열을 사용한다. `Admin`에는 표시할 열, 개별 작업과 일괄 작업을 선택한다.
+[등록 코드](../examples/board/src/lib.rs)의 `app()`에서 계정과 두 리소스를 연결한다. `posts()`는 글 작성과 게시 승인을 처리하고 `cards()`는 게시된 글의 일부 필드만 보여 준다. 두 리소스 모두 [Article의 권한 규칙](../examples/board/src/articles.rs)을 적용한다.
+
+| 리소스 이름 | JSON | HTML | 관리자 |
+| --- | --- | --- | --- |
+| `board.articles` | `/api/articles/` | `/articles/` | `/admin/articles/` |
+| `board.cards` | `/api/cards/` | 미등록 | 미등록 |
+
+`default_api()`, `default_pages()`, `Admin::default()`는 각각 등록한 이름의 마지막 부분으로 경로를 만든다. 직접 작성한 [내 글](../examples/board/src/views.rs)은 `/api/mine/`을 그대로 쓴다. `operation_prefix`는 경로와 별개로 기존 클라이언트의 [작업 ID](#공개-작업-id)를 유지한다.
+
+`post_layout()`에서 [게시물의 표시 역할](WEB.md#게시물의-표시-역할-선택하기)을 정하고 `post_admin()`에서 관리자 열, 이력, 개별 작업과 일괄 작업을 선택한다. 같은 앱의 다른 모델은 각자의 기본 HTML이나 별도 화면을 쓸 수 있다.
 
 `app().api_only()`는 화면과 관리 경로를 닫고 같은 저장 이력과 API를 쓴다. HTML과 이미지 의존성까지 빼려면 새 프로젝트에서 첫 이력 생성부터 일관되게 `cargo run --no-default-features --features sqlite -- migrations make`처럼 실행한다. 기존 이미지 테이블을 삭제해 기능 구성을 맞추지 않는다. 전용 클라이언트는 [React 예제](../examples/react/README.md)를 참고한다.
 
