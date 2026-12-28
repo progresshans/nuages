@@ -285,7 +285,8 @@ async fn password_activity_is_observable_and_independent_across_app_instances() 
         .accounts(
             Accounts::username()
                 .password_memory_budget_mib(19)
-                .password_max_wait(std::time::Duration::from_secs(5)),
+                .password_queue_capacity(17)
+                .password_max_wait(std::time::Duration::from_secs(2)),
         )
         .test()
         .await?;
@@ -297,8 +298,8 @@ async fn password_activity_is_observable_and_independent_across_app_instances() 
     let observer = auth.clone();
     let start = observer.password_snapshot();
     assert_eq!(start.workers, 1);
-    assert_eq!(start.max_wait, std::time::Duration::from_secs(5));
-    assert!(start.queue_capacity >= 11);
+    assert_eq!(start.max_wait, std::time::Duration::from_secs(2));
+    assert_eq!(start.queue_capacity, 17);
     let pw = UuidKey::<()>::new_v4()?.to_string();
     auth.create_user("operator", &pw).await?;
     let mut visitor = app.client();
