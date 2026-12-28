@@ -51,7 +51,7 @@ async fn profiles(project: &Project, engine: &str) -> Result<Vec<String>> {
     })
 }
 
-async fn login(app: &Application, name: &str, password: &str) -> Result<Duration> {
+pub(super) async fn login(app: &Application, name: &str, password: &str) -> Result<Duration> {
     let mut guest = app.client();
     let previous = guest.csrf().await?;
     let credentials = json!({"username":name, "password":password});

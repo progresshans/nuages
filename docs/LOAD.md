@@ -1,6 +1,6 @@
 # 목록·보고서 조회 비용과 Agenda 동시 부하
 
-[현행 로그인 검사](#기존-계정-전환과-과부하-후-복구) · [비밀번호 저장 방식과 로그인 503](#로그인-해시-선택-실험) · [P66 후보의 세 DB 측정](#p66에서-측정한-조회와-동시성)
+[현행 로그인 검사](#기존-계정-전환과-과부하-후-복구) · [최적화 빌드 비교](#현행-빌드에서-로그인-설정-비교하기) · [비밀번호 저장 방식과 로그인 503](#로그인-해시-선택-실험) · [P66 후보의 세 DB 측정](#p66에서-측정한-조회와-동시성)
 
 [P34 동시 요청과 보고서](#p34-동시-요청과-보고서) · [P26 SQL 횟수·실행 계획·메모리·빌드 비용](ORM_PERFORMANCE.md) · [P23 대량 조회](#p23-대량-조회와-메모리) · [P21 통화별 상위 구매자](#p21-통화별-상위-구매자) · [P20 관계 조회와 연결 추가](#p20-관계-조회와-연결-추가) · [P17 검색 페이지 비교](#p17-검색-페이지-비교) · [Shop 지출 보고서](#shop-지출-보고서의-조회-비용) · [P14 동시 부하](#p14-측정-결과)
 
@@ -121,6 +121,40 @@ macOS 27.3.1, M3 Pro 11코어, 18 GiB, Rust 1.100.1, Agenda, SQLx 0.9.1, SQLite 
 - 서로 다른 계정이 각각 한 번씩 루프백 TCP의 기존 연결에서 `POST /api/auth/login/`을 호출했다. 같은 인원과 회차에서는 계정 순서를 고정하고 방식별 실행 순서를 교차했다. 전체 시간은 첫 전송부터 마지막 본문 수신까지이며 p95는 개별 응답 시간의 95백분위수다. `primary`의 전송 구간은 0.44~6.90ms였고 각 회차의 처리 중 요청 최고치는 목표 인원에 도달했다.
 - 시도 기록·계정 조회·검증·세션 교체를 포함했다. 계정 일치, 교체한 세션과 CSRF, 로그인 후 세션 조회를 대조하고 종료 후 DB의 사용자·세션·시도 수와 무결성을 확인했다. CSV는 계정·인증 정보가 없는 회차 통계다. `argon7`·`argon19`는 메모리 MiB, `pb600`·`pb1500`은 반복 횟수의 천 단위를 나타낸다. `queued`는 추가 대기 상한, `peak_queue`는 관측한 대기 최고치, `wait_p95_ms`는 계산 작업자의 시작을 기다린 시간이다.
 - [P66의 Linux verify 검사](#p66에서-측정한-조회와-동시성)와 다른 실험이다. 개발판에 이 실행 파일을 포함하지 않았다. 실행 파일 SHA-256은 `4bebf969f5c48723348b6ff8bcf3b337c165625d77768cf8240ddea9748e7717`이다. 같은 컴퓨터의 다른 부하는 고정하지 않았다. 이 수치를 지속 처리량, TLS·외부망, 서버 DB, 복수 인스턴스나 실제 Django의 처리량으로 환산하지 않는다.
+
+## 현행 빌드에서 로그인 설정 비교하기
+
+[선택 실행하는 검사](../examples/agenda/tests/types/load/comparison.rs)는 실제 Agenda 앱과 격리된 SQLite 파일에서 동작한다. 메모리 안에서 라우터를 호출하며 TCP와 TLS는 거치지 않는다. 위의 P66 실험과 실행 경계가 다르므로 같은 실행 파일에서 얻은 값끼리 비교한다. 일반 PR이나 기존 부하 검사에서 자동 실행하지 않는다.
+
+```sh
+# 해당 소스와 기능 조합으로 만든 Agenda 테스트 실행 파일이 있으면 bin에 그 경로를 지정한다.
+bin=$(
+  cargo test --release --locked -p agenda --test agenda --no-run --message-format=json-render-diagnostics |
+  python3 -c '
+import json, sys
+paths = [m["executable"] for m in map(json.loads, sys.stdin)
+         if m.get("executable") and m["target"]["name"] == "agenda"
+         and "test" in m["target"]["kind"]]
+if len(paths) != 1:
+    raise SystemExit("Expected one Agenda integration test binary")
+print(paths[0])'
+)
+for profile in default argon7 argon19 pbkdf2
+do
+  NUAGES_TEST_ENGINE=sqlite NUAGES_LOGIN_PROFILE="$profile"     "$bin" --ignored --exact load::comparison::product_logins --nocapture --test-threads=1 || exit 1
+done
+```
+
+| `NUAGES_LOGIN_PROFILE` | 동시 요청 수 | 계산 설정 |
+| --- | --- | --- |
+| `default` | 12, 100 | 앱의 기본 7 MiB, 작업자 자동 선택과 기본 대기열·기한을 유지한다. 용량으로 인한 503은 따로 센다. |
+| `argon7`, `argon19`, `pbkdf2` | 100, 500, 1,000 | 각각 7 MiB·5회, 19 MiB·2회, PBKDF2-HMAC-SHA256 60만 회다. 모두 계산 4건·추가 대기 1,024건·시작 기한 300초로 맞추고 전원 성공을 확인한다. |
+
+모든 조합은 Tokio 실행 스레드 4개, DB 풀 4개를 쓴다. 한 번에 한 규모만 확인하려면 `NUAGES_LOGIN_WIDTH`를 `12`, `100`, `500`, `1000` 중 하나로 지정한다. 긴 기한과 대기량은 비교용이다. 기본 수용량의 자동 조정은 한 프로세스 안에서 일어나며 여러 프로세스의 메모리를 합산하지 않는다.
+
+실행할 가장 큰 묶음만큼 새 사용자를 한 번 만들고 DB에서 지정한 방식의 계정 수를 대조한다. 별도 16명으로 예열한다. 각 묶음에서 서로 다른 이용자가 익명 세션과 CSRF를 준비한 뒤 동시에 로그인한다. `agenda_login_begin`과 `agenda_login_end` 사이에 프로세스 CPU·RSS를 별도로 표본 수집할 수 있다. 프로세스 전체 CPU에는 초기 계정 생성과 사후 검사 비용도 포함된다.
+
+`agenda_login` 결과는 세션의 사용자·새 CSRF, 거절된 브라우저의 비회원 상태, DB 대여 실패·취소, 용량 거절 횟수를 확인한 후에 출력한다. 거절된 계정이 있으면 그중 한 명, 모두 성공하면 첫 계정으로 재로그인한다. `elapsed_us`는 첫 전송부터 마지막 완료까지, `launch_us`는 첫 전송과 마지막 전송의 시작 시각 차이다. `sampled_running`·`sampled_queued`는 5ms 주기와 응답 완료 시 표본으로 관측한 최고치로 실제 순간 최댓값보다 작을 수 있다. 프로필별로 실행된 검사 한 건의 최종 성공 여부도 함께 확인한다.
 
 ## 수동 배포 후보의 부하 측정
 

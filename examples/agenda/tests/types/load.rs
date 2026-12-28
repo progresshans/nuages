@@ -17,6 +17,8 @@ use tracing_subscriber::prelude::*;
 
 use super::isolated;
 
+#[path = "load/comparison.rs"]
+mod comparison;
 #[path = "load/login.rs"]
 mod login;
 
