@@ -56,6 +56,7 @@ fn creates_a_standalone_project_with_a_relative_dependency() {
         source.join("crates/nuages").canonicalize().unwrap()
     );
     assert!(dir.join("src/main.rs").is_file());
+    assert!(dir.join("tests/ownership.rs").is_file());
     assert!(dir.join("migrations").is_dir());
     assert!(dir.join("licenses/nuages/LICENSE-MIT").is_file());
     assert!(dir.join("licenses/nuages/LICENSE-APACHE").is_file());
@@ -112,6 +113,7 @@ fn notes_starters_select_only_their_own_features_and_work_offline() {
         );
         let json = String::from_utf8(metadata.stdout).unwrap();
         assert!(json.contains(&format!(r#""default_run":"{project}""#)));
+        assert!(json.contains(r#""name":"ownership""#));
         assert!(json.contains(&format!(r#""template":"{template}""#)));
 
         let pinned = format!("pinned-{template}");
@@ -128,7 +130,7 @@ fn notes_starters_select_only_their_own_features_and_work_offline() {
         let pin = tmp.path().join(pinned);
         let pinned_manifest = fs::read_to_string(pin.join("Cargo.toml")).unwrap();
         assert!(pinned_manifest.contains(commit) && !pinned_manifest.contains("path ="));
-        for file in ["src/lib.rs", "src/main.rs"] {
+        for file in ["src/lib.rs", "src/main.rs", "tests/ownership.rs"] {
             assert_eq!(
                 fs::read(dir.join(file)).unwrap(),
                 fs::read(pin.join(file)).unwrap()

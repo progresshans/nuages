@@ -7,6 +7,7 @@ cargo install --path crates/nuages-cli --locked --root "$PWD/.local/cli"
 export PATH="$PWD/.local/cli/bin:$PATH"
 nuages new ../my-board
 cd ../my-board
+cargo test --test ownership
 nuages check
 nuages migrations make --dry-run
 nuages migrations make
@@ -17,6 +18,10 @@ nuages run
 ```
 
 `nuages new`는 기존 경로를 덮어쓰지 않는다. 템플릿과 두 라이선스 원문은 CLI에 포함된다. 생성 후 의존성을 해석한 앱의 `Cargo.lock`과 마이그레이션을 함께 보관한다.
+
+모든 시작 앱의 `tests/ownership.rs`는 임시 SQLite에서 서로 다른 두 사용자의 접근 범위와 이전 버전으로 수정할 때의 충돌을 확인한다. 별도 서버와 초기 이력 파일 없이 `cargo test --test ownership`으로 실행한다. 실제 DB 업그레이드는 대표 데이터가 있는 복원본에서 별도로 확인한다.
+
+생성한 앱의 `README.md`에 기본 로그인 실패 제한과 설정 방법이 있다. 앱이나 외부 서비스에서 비밀번호 로그인을 제한할 때는 모든 진입점을 보호하는지 확인한 뒤에만 `.external_login_limit()`을 선택한다.
 
 ## 시작 앱 선택하기
 

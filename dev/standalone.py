@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import subprocess as sp
@@ -26,19 +27,34 @@ def generate(cli, home, args, env):
     assert again.returncode > 0 and original == path.read_bytes()
 
 
-def build(app, env, features=()):
+def build(app, env, features=(), *, starter_test=False):
     started = time.monotonic()
-    output = sp.check_output(["cargo", "build", "--locked", "--message-format=json-render-diagnostics",
+    # Cargo builds the application binary alongside an integration test.
+    # Select both executables from this one invocation, including for Git
+    # and bundled sources that use the same template with different paths.
+    action = ["test", "--test", "ownership", "--no-run"] if starter_test else ["build"]
+    output = sp.check_output(["cargo", *action, "--locked", "--message-format=json-render-diagnostics",
                               *features], cwd=app, env=env, text=True)
     artifacts = [json.loads(row) for row in output.splitlines()]
     assert artifacts[-1] == {"reason": "build-finished", "success": True}
     artifacts = [msg for msg in artifacts if msg["reason"] == "compiler-artifact"]
-    [executable] = [msg["executable"] for msg in artifacts if msg.get("executable")
-                    and msg["target"]["name"] == app.name]
+
+    def executable(kind, name):
+        [path] = [Path(msg["executable"]) for msg in artifacts if msg.get("executable")
+                  and kind in msg["target"]["kind"] and msg["target"]["name"] == name]
+        assert path.is_file() and os.access(path, os.X_OK), (kind, name)
+        return path
+
+    binary = executable("bin", app.name)
     reused = sum(1 for msg in artifacts if msg["fresh"])
     report = dict(seconds=round(time.monotonic()-started, 3), built=len(artifacts)-reused,
-                  reused=reused, sha256=hashlib.sha256(Path(executable).read_bytes()).hexdigest())
-    return Path(executable), report
+                  reused=reused, sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+    if starter_test:
+        test = executable("test", "ownership")
+        result = sp.run([test], cwd=app, env=env, text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
+        assert not result.returncode and re.search(r"test result: ok\. [1-9]\d* passed", result.stdout), result.stdout
+        report["ownership_test"] = "passed"
+    return binary, report
 
 
 def exercise(store, binary, *, html=False, visits=False):
@@ -146,7 +162,7 @@ def install(work, bundle):
                 'fn main() -> nuages::Result<()> { notes_app::app().module("visits", visits::install).run() }\n')
         sp.run(["cargo", "generate-lockfile"], cwd=app, env=env, check=True)
         source_kind(app, revision if git else None)
-        binary, costs = build(app, env)
+        binary, costs = build(app, env, starter_test=True)
         store = Store(app, "sqlite")
         if kind == "board":
             paths = json.loads(command(store, binary, "describe"))["paths"]
