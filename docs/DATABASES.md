@@ -340,6 +340,27 @@ let graph = files.graph()?;
 let steps = graph.plan("orders", "0001_reservations", false)?;
 ```
 
+### 설치한 앱의 일부만 적용하거나 되돌리기
+
+`migrations graph`는 파일로 만든 계획이다. 실제 DB에서는 설치한 작업을 건너뛰고 지정한 변경에 필요한 작업만 실행한다. 주문 인덱스(`orders.index`)에 주문 데이터 이전(`orders.adjust`)이 이어지고 배송 제약(`shipping.guard`)이 두 작업을 필요로 한다고 하자. 이때 별개로 추가한 보고서 제약(`reports.unique`)은 주문을 되돌릴 때 그대로 남는다.
+
+```sh
+nuages migrations plan --target shipping.guard
+nuages migrations apply --target shipping.guard
+nuages migrations apply --target reports.unique
+nuages migrations plan --unapply orders.index
+nuages migrations revert --unapply orders.index
+nuages migrations status
+```
+
+- `--target shipping.guard`는 배송 제약을 **포함해서 설치**한다. `--unapply orders.index`는 배송 제약, 주문 데이터 이전, 주문 인덱스 순으로 **지정한 변경까지 취소**한다. 취소할 작업 중 하나라도 역연산이 없으면 시작 전에 거부한다. 아직 설치하지 않은 작업은 취소 대상에서 제외한다.
+- 코드에서는 `project.migration_app("apply", "shipping", "guard").await?`와 `project.migration_app("revert", "orders", "index").await?`를 사용한다. 계획 조회에는 각각 `"plan"`, `"plan-reverse"`를 전달한다.
+- [적용 기록](../crates/nuages/src/data/migration/graph/journal.rs)에 원본 위치와 파일 지문을 연결한 역연산을 별도 행으로 추가한다. 기존 파일, 기존 기록의 위치와 지문, 후속 보고서의 데이터와 제약은 보존한다. `status`에서 취소된 원래 행은 `unapplied`, 역연산은 `applied … unapply`, 다시 설치할 작업은 `pending`으로 보인다. 같은 취소를 반복해도 역연산을 두 번 실행하지 않는다.
+- 취소 후 원래 상태로 가려면 해당 변경을 `apply --target`으로 다시 적용한다. 역연산 기록 자체는 일반 `revert`로 삭제할 수 없다. 전체 최신 상태로 돌아갈 때는 `migrations plan`, `migrations apply`, `check --database` 순서로 검토한다. 필요한 다른 앱이 미설치 상태면 최신 앱의 시작 검사가 실패한다.
+- 쓰기와 워커를 멈추고 복원 가능한 백업을 확인한다. SQLite와 PostgreSQL은 적용 묶음을 한 트랜잭션에서 실행한다. MySQL은 완료한 단계를 유지하고 중단된 DDL의 실제 결과를 확인한다. 중간 실패 시 `status`와 같은 방향의 계획을 확인한 뒤 원인만 해결하고 **원래 명령을 다시 실행**한다. 다른 앱을 먼저 적용해 중단된 작업을 건너뛸 수 없다.
+
+[세 DB 공통 검증](../crates/nuages/src/data/migration/graph/tests/installation.rs)은 기존 주문·배송·보고서 행과 모든 기존 이력 행을 대조한다. 잘못된 배송 데이터와 DB 작업 중단, 수정 후 재개, 역연산 중 독립적인 보고서 제약 유지와 재적용을 확인하는 경로는 `./db verify sqlite pg mysql --migrations=graph`다.
+
 ### 목표 버전까지 적용하거나 되돌리기
 
 `--target N`에서 N은 **작업을 마쳤을 때 적용된 마지막 파일 번호**다. 이력 파일의 형식 버전이나 남은 작업 수와 구분한다. 예를 들어 `000004.json`까지 설치한 DB를 `000002.json` 시점으로 되돌리려면 4번과 3번에 모두 역연산이 있어야 한다.

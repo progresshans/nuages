@@ -28,7 +28,7 @@ HELP = """./db up     pg [mysql ...]        지정한 DB만 시작하고 연결 
 ./db test   pg [-- 명령 인자...]   임시 DB에서 기본 검사 또는 지정한 명령 실행
 ./db verify pg [mysql ...]        verify 프로필로 한 번 빌드해 격리 DB 비교
            [--board] [--shop] [--books] [--supply] [--desk] [--migrations] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]  필요한 검사만 선택
-           --migrations=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash|merge|baseline  해당 작업만 격리 실행
+           --migrations=keys|foreign|checks|columns|identity|data|backfill|modules|targets|graph|inspect|squash|merge|baseline  해당 작업만 격리 실행
            [--workload]           주문 품목 수에 따른 쿼리와 지연 측정
 ./db candidate servers           후보의 PostgreSQL·MySQL 검사만 한 번 빌드해 실행
 ./db candidate full              전체 작업 공간과 문서 예제, 같은 실행 파일로 서버 DB와 복원 검사
@@ -301,6 +301,7 @@ def verify(names, *, candidate=None):
         "inspect": ("catalog::tests::",),
         "baseline": ("baseline::tests::",),
         "targets": ("target::tests::",),
+        "graph": ("graph::tests::",),
         "squash": ("squash::tests::",),
         "modules": ("module_tests::",),
         "keys": ("key_tests::", "server::mysql_keys::"),
@@ -363,7 +364,7 @@ def verify(names, *, candidate=None):
     selected = selected or default
     names = list(dict.fromkeys(n for n in names if n not in choices and n not in ("--accounts", "--social", "--desk")))
     if not names or not set(names).issubset((*SERVERS, "sqlite")):
-        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--desk] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|inspect|squash|merge|baseline]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
+        raise SystemExit("사용법  ./db verify sqlite [pg mysql ...] [--board] [--shop] [--books] [--supply] [--desk] [--migrations[=keys|foreign|checks|columns|identity|data|backfill|modules|targets|graph|inspect|squash|merge|baseline]] [--types] [--queries] [--accounts] [--social] [--tasks] [--files] [--cache]")
     full = candidate in ("full", "release")
     targets = selected
     if candidate == "release":
@@ -602,6 +603,7 @@ def main(args):
         groups = ["pg17", "mysql84", "--board", "--shop", "--supply", "--books",
                   "--desk", "--types", "--queries", "--tasks", "--migrations=identity",
                   "--migrations=keys", "--migrations=foreign", "--migrations=inspect",
+                  "--migrations=graph",
                   "--accounts", "--social"]
         if names != ["servers"]:
             groups += ["--cache", "--files", "--migrations=merge", "--migrations=backfill",
