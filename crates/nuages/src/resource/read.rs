@@ -378,6 +378,9 @@ async fn read_on<T>(
     read: impl AsyncFnOnce(&mut Conn) -> Result<T>,
 ) -> Result<T> {
     if let Some(snapshot) = member {
+        // This snapshot was established separately during route admission.
+        // Switching back inside an atomic model operation would lose its view.
+        crate::data::current::independent()?;
         let mut tx = snapshot.lock().await;
         read(tx.connection_mut()).await
     } else if snapshot {
