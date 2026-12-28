@@ -31,10 +31,10 @@ pub struct Expense {
     pub acknowledged: bool,
 }
 
-pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Report> {
-    let member = membership(&mut cmd, org).await?;
+pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Result<Report> {
+    let member = membership(cmd, org).await?;
     let orders = Purchase::owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
-    let totals = totals_by_currency(&mut cmd, &orders).await?;
+    let totals = totals_by_currency(cmd, &orders).await?;
     let ranked = cmd
         .ranked_page(
             orders
@@ -100,7 +100,6 @@ pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Resu
             });
         }
     }
-    cmd.commit().await?;
     Ok(Report {
         totals,
         items,

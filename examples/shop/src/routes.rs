@@ -36,7 +36,8 @@ pub fn register(app: App) -> App {
             "shop.spending",
             "/api/organizations/{org}/spending/",
             |ctx| async move {
-                spending::report(ctx.snapshot().await?, ctx.path_key("org")?, ctx.page()?).await
+                ctx.read(async |db| spending::report(db, ctx.path_key("org")?, ctx.page()?).await)
+                    .await
             },
         )
         .paged(),

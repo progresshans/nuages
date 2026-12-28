@@ -18,6 +18,9 @@ pub(crate) enum Frame {
     Request(Arc<Request>),
     Task(Arc<Runtime>, i64, Arc<str>),
     Restricted,
+    // A report borrows its command directly. Neither ambient model calls
+    // nor another lease may escape the authenticated snapshot.
+    BorrowedRead,
     Active(Arc<Mutex<Slot>>),
 }
 
@@ -74,7 +77,7 @@ fn current() -> Result<Frame> {
 /// the current unit, or wait for a pool slot held by the same future.
 pub(crate) fn active() -> bool {
     CURRENT
-        .try_with(|frame| matches!(frame, Frame::Active(_)))
+        .try_with(|frame| matches!(frame, Frame::Active(_) | Frame::BorrowedRead))
         .unwrap_or(false)
 }
 
@@ -143,6 +146,11 @@ impl Frame {
                     .await?,
             ),
             Self::Restricted => return Err(Error::Forbidden),
+            Self::BorrowedRead => {
+                return Err(Error::Schema(
+                    "use the supplied command inside Context::read".into(),
+                ));
+            }
             Self::Active(_) => return Err(busy()),
         };
         Ok(Box::new(unit))
@@ -166,6 +174,24 @@ impl Application {
             independent()?;
             frame.bind(work).await
         }
+    }
+}
+
+impl Context {
+    /// Read one authenticated report, then release its snapshot. Grants,
+    /// membership checks and every query on the supplied command share the
+    /// same view. Use the command directly, including for named resources.
+    /// This is read-only even in a POST handler and never retries the closure.
+    /// For manual transaction lifetime or deadlines use [Self::snapshot_with].
+    pub async fn read<T>(&self, work: impl AsyncFnOnce(&mut Command) -> Result<T>) -> Result<T> {
+        independent()?;
+        let mut cmd = self.snapshot().await?;
+        let token = cmd.connection_mut().transaction_token()?;
+        let value = Frame::BorrowedRead.bind(Box::pin(work(&mut cmd))).await;
+        if !token.ptr_eq(&cmd.connection_mut().transaction_token()?) {
+            return Err(Error::Storage);
+        }
+        Box::new(Unit::Service(cmd)).finish(value).await
     }
 }
 

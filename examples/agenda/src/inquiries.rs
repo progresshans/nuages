@@ -107,16 +107,16 @@ async fn receive(ctx: Context, values: Values) -> Result<Response> {
 }
 
 async fn inbox(ctx: &Context) -> Result<Page<Message>> {
-    let mut cmd = ctx.snapshot().await?;
-    if !editor(cmd.actor()) {
-        return Err(Error::Forbidden);
-    }
-    let rows = Inquiry::query()
-        .desc(|i| i.id)
-        .page_as::<Message>(&mut cmd, ctx.page()?, 20)
-        .await?;
-    cmd.commit().await?;
-    Ok(rows)
+    ctx.read(async |db| {
+        if !editor(db.actor()) {
+            return Err(Error::Forbidden);
+        }
+        Inquiry::query()
+            .desc(|i| i.id)
+            .page_as::<Message>(db, ctx.page()?, 20)
+            .await
+    })
+    .await
 }
 
 #[cfg(feature = "html")]

@@ -102,23 +102,30 @@ pub(super) fn register(app: App) -> (App, Arc<Gate>) {
         || json!({"type":"object"}),
         || json!({"type":"boolean"}),
         |ctx| async move {
-            let mut cmd = ctx.snapshot().await?;
-            let room = authorize(&ctx, &mut cmd).await?;
-            assert!(cmd.is_read_only());
-            assert!(matches!(
-                cmd.lock(&Query::<Room>::new(Filter::all()), room.id).await,
-                Err(Error::Forbidden)
-            ));
-            assert!(matches!(
-                cmd.insert(vec![Visit::PRESENT.set(true)]).await,
-                Err(Error::Forbidden)
-            ));
-            assert!(matches!(
-                cmd.record(room.id, "visit", &[], 1, true).await,
-                Err(Error::Forbidden)
-            ));
-            assert!(matches!(cmd.after_commit(|| {}), Err(Error::Forbidden)));
-            cmd.commit().await?;
+            // An error must close the first lease before another read can start.
+            let stopped: Result<()> = ctx.read(async |_| Err(Error::Forbidden)).await;
+            assert!(matches!(stopped, Err(Error::Forbidden)));
+            ctx.read(async |cmd| {
+                let room = authorize(&ctx, cmd).await?;
+                assert!(cmd.is_read_only());
+                assert!(matches!(ctx.snapshot().await, Err(Error::Schema(_))));
+                assert!(matches!(Room::count().await, Err(Error::Schema(_))));
+                assert!(matches!(
+                    cmd.lock(&Query::<Room>::new(Filter::all()), room.id).await,
+                    Err(Error::Forbidden)
+                ));
+                assert!(matches!(
+                    cmd.insert(vec![Visit::PRESENT.set(true)]).await,
+                    Err(Error::Forbidden)
+                ));
+                assert!(matches!(
+                    cmd.record(room.id, "visit", &[], 1, true).await,
+                    Err(Error::Forbidden)
+                ));
+                assert!(matches!(cmd.after_commit(|| {}), Err(Error::Forbidden)));
+                Ok(())
+            })
+            .await?;
             ctx.json(true)
         },
     );
