@@ -145,10 +145,63 @@ async fn external_storage_and_caches_are_refused_before_start() -> Result<()> {
 }
 
 #[tokio::test]
+async fn authenticated_reports_do_not_require_or_enable_service_writes() -> Result<()> {
+    let report = Route::post(
+        "desk.preview",
+        "/preview/",
+        || json!({"type":"object"}),
+        || json!({"type":"boolean"}),
+        |ctx| async move {
+            let visible = ctx
+                .read(async |db| {
+                    assert!(db.is_read_only());
+                    assert!(matches!(db.after_commit(|| {}), Err(Error::Forbidden)));
+                    assert!(matches!(
+                        db.record(Key::<Notice>::new(1)?, "preview", &[], 1, false)
+                            .await,
+                        Err(Error::Forbidden)
+                    ));
+                    Ok(db.actor().can_model::<Notice>(Permission::View))
+                })
+                .await?;
+            assert!(matches!(ctx.command().await, Err(Error::Schema(_))));
+            ctx.json(visible)
+        },
+    );
+    let site = App::new("Reports")
+        .accounts(Accounts::username())
+        .mount(Resource::<Notice>::new().name("desk.notices").default_api())
+        .route(report)
+        .test()
+        .await?;
+    site.client()
+        .post_json("/preview/", json!({}))
+        .await?
+        .expect_status(401);
+    let user = site.test_user("operator").await?;
+    let id = Key::<User>::new(user.id())?;
+    assert!(matches!(site.command(id).await, Err(Error::Schema(_))));
+    site.auth()?.set_staff(user.id(), true).await?;
+    site.auth()?
+        .set_model_permissions::<Notice>(user.id(), &[Permission::View])
+        .await?;
+    let mut logged_in = user.login().await?;
+    let answer = logged_in.post_json("/preview/", json!({})).await?;
+    assert_eq!(answer.expect_status(200).json()?, true);
+    let mut snapshot = user.snapshot().await?;
+    assert!(snapshot.is_read_only());
+    assert_eq!(
+        snapshot.resource::<Notice>("desk.notices")?.count().await?,
+        0
+    );
+    snapshot.commit().await?;
+    site.close().await
+}
+
+#[tokio::test]
 async fn verified_accounts_are_atomic_and_reports_recheck_uuid_grants() -> Result<()> {
     let app = App::new("Desk")
         .accounts(Accounts::email().uuid_identity::<Person>())
-        .commands()
         .mount(
             Resource::<Notice>::new()
                 .name("desk.notices")

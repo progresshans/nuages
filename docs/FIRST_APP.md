@@ -28,7 +28,7 @@ cargo test --test ownership -- --nocapture
 
 ## 2. 입력, 조회, 권한을 한 번씩 정하기
 
-[앱 진입점](../dev/lantern/src/lib.rs)에서 계정과 관리자 사이트를 준비하고 문의 모듈을 한 번 설치한다. `commands()`는 로그인한 회원의 권한으로 여러 모델을 함께 다루는 명령과 보고서 조회를 활성화한다.
+[앱 진입점](../dev/lantern/src/lib.rs)에서 계정과 관리자 사이트를 준비하고 문의 모듈을 한 번 설치한다. 회원별 보고서는 계정 설정만으로 `ctx.read` 또는 `snapshot`을 사용할 수 있다. 별도 서비스 쓰기 명령을 추가할 때 `App::commands()`를 켠다.
 
 ```rust
 fn accounts() -> Accounts {
@@ -38,7 +38,6 @@ fn accounts() -> Accounts {
 pub fn app() -> App {
     App::new("Lantern")
         .accounts(accounts())
-        .commands()
         .admin_site("/admin/")
         .module("desk", desk::install)
 }
@@ -61,8 +60,8 @@ pub(super) fn install(app: App) -> App {
 fn topics() -> Resource<Topic> {
     Resource::new()
         .name("desk.topics")
-        .api("/api/topics/")
-        .admin(Admin::at("/admin/topics/").label("Topics"))
+        .default_api()
+        .admin(Admin::default().label("Topics"))
 }
 
 fn topic_picker() -> RelationView<Topic> {
@@ -73,13 +72,15 @@ fn questions() -> Resource<Question> {
     QUESTIONS
         .builder()
         .nested(Question::TOPIC, topic_picker())
-        .api("/api/questions/")
-        .pages("/questions/")
-        .admin(Admin::at("/admin/questions/").label("Questions"))
+        .default_api()
+        .default_pages()
+        .admin(Admin::default().label("Questions"))
         .order_by(Question::ID.desc())
         .notify_on_create()
 }
 ```
+
+`desk.questions`의 마지막 이름이 `questions`이므로 위 호출은 `/api/questions/`, `/questions/`와 `/admin/questions/`를 만든다. 주제에는 일반 페이지를 등록하지 않았다. 이름과 다른 경로가 필요하면 `.api("/v2/inquiries/")`처럼 명시한다. [주소 선택과 중복 검사](WEB.md)
 
 `nested`에 읽기 리소스를 넘기면 응답에 주제를 포함한다. 여기에 `picker(Topic::NAME)`를 붙이면 이름으로 검색해 선택할 수 있다. 같은 설정을 여러 참조에서 사용하려면 `topic_picker()`를 호출하거나 반환한 선언을 복제한다. 각 참조에서 현재 사용자의 접근 범위를 다시 확인한다. 기존 `nested_with_picker` 호출도 같은 경로를 사용한다. 목록은 기본값인 페이지당 20건을 쓴다.
 

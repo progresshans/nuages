@@ -126,7 +126,7 @@ impl TestUser<'_> {
     /// Open a read-only report using the fixture's public account key,
     /// including UUID identities. [crate::Application::snapshot_for] checks
     /// current account status and grants again for every new report.
-    /// The application must enable [crate::App::commands].
+    /// This report does not enable or require [crate::App::commands].
     pub async fn snapshot(&self) -> Result<crate::Command> {
         self.app.snapshot_for(self.account).await
     }
