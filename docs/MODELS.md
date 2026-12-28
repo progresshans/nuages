@@ -1152,7 +1152,7 @@ let tickets = Query::new(Ticket::VALID.eq(true)).order_by(Ticket::SEAT.asc());
 let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT)).await?;
 ```
 
-- `project_page`는 지정한 열로 한 페이지를 읽는다. `join_page`는 자식 조건을 LEFT JOIN의 ON에 넣는다. 참조가 비어 있거나 조건을 통과한 대상이 없으면 `None`이다. 대상은 있지만 선택한 열이 NULL이면 `Some(None)`이다.
+- 직접 조회에서는 `shows.project(Show::ID).page(&mut tx, 1, 20)`으로 지정한 열의 한 페이지를 읽는다. [권한이 적용된 조회](#권한을-적용한-열-선택과-집계)는 `scope.project_page(Show::ID, 1)`을 사용한다. `join_page`는 자식 조건을 LEFT JOIN의 ON에 넣는다. 참조가 비어 있거나 조건을 통과한 대상이 없으면 `None`이다. 대상은 있지만 선택한 열이 NULL이면 `Some(None)`이다.
 - `prefetch`의 결과는 부모 키를 기준으로 묶은 목록이다. 보이는 자식이 없는 키는 결과 맵에서 빠진다. 부모 조건을 다시 검사하므로 다른 조직의 키를 섞거나 페이지 조회 후 접근 권한이 바뀌어도 범위를 넓히지 않는다.
 - `prefetch_through`는 중간 모델의 필터와 정렬도 적용한다. 다중 관계마다 별도 목록을 얻으며 페이지를 증식시키지 않는다. 키를 중복 제거하고 기존 필터의 바인딩 수를 반영해 나눈다. [혼합 키와 조회 횟수 검사](../crates/nuages/tests/storage/relations.rs)는 1개, 20개, 905개의 부모를 읽는다.
 

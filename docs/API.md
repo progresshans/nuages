@@ -40,6 +40,9 @@
 | 저장 변경 미리보기 | `nuages migrations make --dry-run` | [다음 파일의 연산](DATABASES.md#기록-전에-변경-내용-미리-보기)을 JSON으로 출력한다. 새 파일이 없으면 `null`이다. |
 | 선언과 이력 비교 | `nuages migrations check` | [로컬 이력과 저장 선언](DATABASES.md#선언과-이력의-차이만-확인하기)이 다르면 실패한다. DB의 설치 상태는 확인하지 않는다. |
 | 변경 기록 | `nuages migrations make` | 모델과 기록된 저장 상태에 차이가 있으면 `migrations/`에 JSON 이력을 추가한다. |
+| 앱별 변경 기록 | `nuages migrations make --app supplies --name 0001_stock --depends orchard.0007_open_visits` | [기존 순번 위에 앱별 노드](DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)를 기록한다. 번호 이력의 분기·압축 명령을 앱별 파일에 그대로 쓰지 않는다. |
+| 앱별 실행 대상 검토 | `nuages migrations graph --target supplies.0001_stock` | 선행 변경을 확인한다. 실제 DB에 대해서는 `migrations plan --target supplies.0001_stock`을 쓴다. |
+| 목표 앱까지 실행 | `nuages migrations apply --target supplies.0001_stock` | [이력과 부분 복귀](DATABASES.md#설치한-앱의-일부만-적용하거나-되돌리기)에서 이름을 지정한 경우와 번호를 지정한 경우의 차이를 확인한다. |
 | 손실이 있는 변경 | `nuages migrations make --dry-run --drop-column library.Book publisher` | [기존 열이나 테이블 제거](DATABASES.md#열과-테이블을-명시적으로-제거하기)를 명시한다. 백업과 실제 데이터 대사를 먼저 마친다. |
 | 목표 파일까지 이동 | `nuages migrations apply --target 3`, `nuages migrations revert --target 1` | [실행할 번호의 범위](DATABASES.md#목표-버전까지-적용하거나-되돌리기)를 각각 정방향·역방향으로 선택한다. |
 | 온라인 데이터 이전 | `nuages migrations backfill plan`, `step`, [`resume`](DATABASES.md#체크포인트로-구간-복사-재개하기), `status` | [선택 열 복사](DATABASES.md#온라인-구간별-복사와-대사)와 [두 열의 합·곱](DATABASES.md#두-열로-금액-계산하기)을 구간별로 적용한 뒤 대사한다. |
@@ -860,7 +863,7 @@ view.json(page)
 
 [Agenda 앱](../examples/agenda/src/lib.rs)은 `Resource::view`로 `Route::list`와 `Route::list_page`를 등록한다. 두 핸들러 모두 `ListView<Event>`를 받는다. `ctx.param("slug")?`와 `ctx.query::<&str>("q")?`를 읽어 `ctx.objects()`에 조건을 추가한다. [공개 경로 선언](WEB.md#p6-공개-경로와-입력-선언)은 로그인 필요 여부만 바꾸며 행·필드 조건을 제거하지 않는다.
 
-직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 `schema!(Program for Event, fields(id, title, room, seats), read_only)`와 `narrow`로 승인된 항목의 네 필드만 제공한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
+직원용 편집과 방문자용 프로그램은 같은 모델을 쓴다. 프로그램은 [`#[projection(read, dto)]`를 붙인 Program](#리소스와-응답이-열을-공유할-때)의 네 열을 `read_as::<Program>()`과 `page_as::<Program>()`에서 함께 쓴다. `narrow`로 승인된 항목을 제한한다. 로그인한 편집자가 공개 안내를 봐도 내부 메모는 없다. 별도 자동 목록·상세 주소를 등록하지 않는다. [실행 방법](../examples/agenda/README.md)
 
 ### 행사와 발표 신청 함께 저장하기
 

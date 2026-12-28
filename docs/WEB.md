@@ -773,13 +773,10 @@ let desk = Resource::<Request>::new()
 
 ```rust
 let desk = Admin::at("/admin/inventory/")
-    .column(Product::NAME)
-    .column(Product::SKU)
-    .column(Product::ON_HAND)
-    .column(Product::REORDER_AT)
+    .columns::<StockLine>()
     .computed_text("shortage", "부족 수량", &["on_hand", "reorder_at"], shortage)
     .search(Product::NAME)
-    .search_exact_if(Product::SKU, manager)
+    .search_exact_if(Product::SKU.storage(), manager)
     .condition_if("low", "발주 기준 이하", low_stock(), manager);
 ```
 
