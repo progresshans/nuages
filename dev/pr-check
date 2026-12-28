@@ -17,6 +17,13 @@ def plan(paths):
 
     targets = []
     features = set()
+    localized_rows = module(
+        "crates/nuages/src/i18n/fields", "crates/nuages/src/ui/inline",
+        "crates/nuages/src/resource/inline", "crates/nuages/src/forms/formset",
+        "crates/nuages/tests/storage/inline", "crates/nuages/tests/storage/forms/formset",
+        "examples/agenda/src/presentations", "examples/agenda/tests/types/presentations",
+        "examples/agenda/tests/types/event_submissions",
+    ) or touches("crates/nuages/src/ui/parts.html", "crates/nuages/src/ui/admin_inlines.html")
     library = []
     credentials = module("crates/nuages/src/auth/password", "crates/nuages/src/auth/mod",
                          "crates/nuages/src/auth/session", "crates/nuages/src/auth/credentials",
@@ -67,15 +74,15 @@ def plan(paths):
             filters += ("json_contracts::",)
         if scalar or forms or module(tests + "forms"):
             filters += ("forms::",)
+        elif localized_rows:
+            filters += ("forms::formset::",)
         if module(src + "data/current", src + "data/execute", tests + "query_flow/current"):
             filters += ("query_flow::current::",)
         if file_io:
             filters += ("attachments::local_documents",)
         if module(src + "tasks", tests + "tasks"):
             filters += ("tasks::on_local_sqlite",)
-        if module(src + "resource/inline", src + "resource/children",
-                  src + "ui/inline", tests + "inline") or touches(
-                src + "ui/form.html", src + "ui/admin_inlines.html"):
+        if localized_rows or module(src + "resource/children") or touches(src + "ui/form.html"):
             filters += ("inline::",)
         if module(src + "resource/admin_page", src + "resource/presentation",
                   src + "resource/admin_fields", src + "resource/actions",
@@ -135,6 +142,10 @@ def plan(paths):
                    "examples/shop/tests/commerce/checkout"):
             features.add("shop/html")
     agenda = ("portable::", "guide_and_api_only_") if touches("examples/agenda/") else ()
+    if localized_rows:
+        features.add("agenda/translations")
+        if not agenda:
+            agenda = ("portable::model_values_on_sqlite",)
     if module("examples/agenda/tests/types/load"):
         agenda += ("load::login::on_local_sqlite",)
     if module("examples/agenda/tests/agenda", "crates/nuages/src/commands/checks"):

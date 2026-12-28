@@ -202,13 +202,7 @@ pub(super) fn localized_problem(
     let detail = field_messages(error, |issue| {
         #[cfg(feature = "i18n")]
         if let Some(locale) = locale {
-            let field = issue
-                .path
-                .get(2)
-                .or_else(|| issue.path.first())
-                .map(String::as_str);
-            let scope = scope.map(|source| source.for_path(&issue.path));
-            let key = crate::i18n::Key::error(scope, field, issue.code);
+            let key = crate::i18n::Key::for_issue(scope, issue);
             if let Some(message) = locale.translated(&key) {
                 return Some(message);
             }

@@ -160,14 +160,45 @@ async fn inline(
     let mut invalid = inputs.clone();
     invalid.pop();
     invalid.push(("inline.talks.1.speaker", &too_long));
-    let failure = editor.post_form(&edit, &invalid).await?.expect_status(422);
+    let failure = editor
+        .post_form(&format!("{edit}?lang=en"), &invalid)
+        .await?
+        .expect_status(422);
     assert!(
         failure
             .text()?
             .contains(r#"data-path="inline.talks.1.speaker""#)
     );
     assert!(failure.text()?.contains("Meeting: opening"));
-    let create = editor.post_form(&edit, &inputs).await?.expect_status(303);
+    assert!(
+        failure
+            .text()?
+            .contains(r##"href="#field-inline.talks.1.speaker""##)
+    );
+    #[cfg(feature = "translations")]
+    {
+        let html = failure.text()?;
+        assert_eq!(html.matches("Use a shorter speaker name.").count(), 2);
+        let title = "x".repeat(121);
+        let mut duplicate = inputs.clone();
+        duplicate
+            .iter_mut()
+            .find(|(name, _)| *name == "inline.talks.1.title")
+            .unwrap()
+            .1 = &title;
+        let failed = editor
+            .post_form(&edit, &duplicate)
+            .await?
+            .expect_status(422);
+        let html = failed.text()?;
+        assert!(html.contains(r#"data-path="inline.talks.1.title""#));
+        assert_eq!(html.matches("Use a shorter presentation title.").count(), 2);
+        assert!(!html.contains("Use a shorter event title."));
+    }
+    let create = editor
+        .post_form(&format!("{edit}?lang=ko"), &inputs)
+        .await?
+        .expect_status(303);
     let saved = editor.get("/api/presentations/?q=Meeting").await?.json()?;
     let rows = saved["items"].as_array().unwrap();
     assert_eq!(rows.len(), 2);

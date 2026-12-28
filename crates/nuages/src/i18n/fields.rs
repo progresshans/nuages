@@ -13,18 +13,6 @@ pub(crate) struct Scope {
     pub children: BTreeMap<&'static str, &'static str>,
 }
 
-impl Scope {
-    pub(crate) fn for_path(&self, path: &[String]) -> &'static str {
-        if let [group, index, _, ..] = path
-            && index.parse::<usize>().is_ok()
-            && let Some(child) = self.children.get(group.as_str())
-        {
-            return *child;
-        }
-        self.name
-    }
-}
-
 /// An application's declared message or plural and the catalog entry that
 /// supplies it. A missing entry can still have a plain label or a built-in
 /// translation at render time.
@@ -66,6 +54,22 @@ impl Key {
 
     pub(crate) fn choice(scope: Option<&str>, field: &str, value: &str) -> Self {
         Self::scoped("choice", scope, &format!("{field}.{value}"))
+    }
+
+    /// Only declared row groups own the segment after a row index. The rest
+    /// of a path (e.g. a choice index or document key) identifies the error,
+    /// but must not select a different field's message.
+    pub(crate) fn for_issue(scope: Option<&Scope>, issue: &crate::FieldError) -> Self {
+        let path = issue.path.as_slice();
+        let (owner, local) = if let (Some(source), [group, index, rest @ ..]) = (scope, path)
+            && let Some(child) = source.children.get(group.as_str())
+            && crate::forms::row_index(index).is_some()
+        {
+            (Some(*child), rest)
+        } else {
+            (scope.map(|s| s.name), path)
+        };
+        Self::error(owner, local.first().map(String::as_str), issue.code)
     }
 
     pub(crate) fn error(scope: Option<&str>, field: Option<&str>, code: &str) -> Self {

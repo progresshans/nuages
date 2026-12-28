@@ -31,9 +31,7 @@ impl FormRow {
 }
 
 fn locate(group: &str, index: usize, mut error: FieldError) -> FieldError {
-    error
-        .path
-        .splice(..0, [group.to_owned(), index.to_string()]);
+    error.prepend_row(group, index);
     error
 }
 
@@ -264,17 +262,21 @@ impl FormSet {
 pub(super) fn parts(key: &str) -> Option<(&str, usize, &str)> {
     let (name, path) = key.split_once('.')?;
     let (slot, field) = path.split_once('.')?;
-    if slot.is_empty()
-        || (slot.starts_with('0') && slot != "0")
-        || !slot.as_bytes()[0].is_ascii_digit()
-        || field.is_empty()
-        || field.contains('.')
-    {
+    if field.is_empty() || field.contains('.') {
+        return None;
+    }
+    Some((name, row_index(slot)?, field))
+}
+
+// The wire position is zero-based. Its one-based row label must fit too.
+// Do not normalize a malformed slot into another row's error or translation.
+pub(crate) fn row_index(slot: &str) -> Option<usize> {
+    if (slot.starts_with('0') && slot != "0") || !slot.as_bytes().first()?.is_ascii_digit() {
         return None;
     }
     let index = slot.parse::<usize>().ok()?;
     index.checked_add(1)?;
-    Some((name, index, field))
+    Some(index)
 }
 
 impl Form {
@@ -317,7 +319,7 @@ impl Form {
                 for issue in issues.iter_mut() {
                     if let [group, position, ..] = issue.path.as_mut_slice()
                         && group == set.name
-                        && let Ok(compact) = position.parse::<usize>()
+                        && let Some(compact) = row_index(position)
                         && let Some(index) = slots.get(compact)
                     {
                         *position = index.to_string();
@@ -345,7 +347,7 @@ impl Form {
             if let Some(errors) = layout["errors"].as_array_mut() {
                 errors.retain_mut(|error| {
                     if error["path"][0] == set.name
-                        && let Some(index) = error["path"][1].as_str().and_then(|s| s.parse().ok())
+                        && let Some(index) = error["path"][1].as_str().and_then(row_index)
                         && slots.contains_key(&index)
                         && let Some(path) = error["path"].as_array_mut()
                     {

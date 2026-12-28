@@ -124,9 +124,11 @@
 {% endif %}
 {% endmacro %}
 
-{% macro message(problem) -%}
-{% set field = problem.path[2] if problem.path and problem.path|length > 2 else (problem.path[0] if problem.path else none) %}
-{% set translated = error_message(problem.code, field, problem.translation_scope|default(none)) if error_message is defined else none %}
+{% macro message(problem, resolved=false) -%}
+{# Bound form errors are local to their controls. Full problem responses
+   have already resolved the group's scope and field in the server. #}
+{% set field = problem.path[0] if problem.path else none %}
+{% set translated = error_message(problem.code, field, problem.translation_scope|default(none)) if error_message is defined and not resolved else none %}
 {% if translated %}{{ translated }}
 {% elif not problem.message and problem.code == 'too_small' and problem.params and problem.params.min is defined %}
   {% if lang == 'en' %}Enter a value of at least {{ problem.params.min }}.{% else %}{{ problem.params.min }} 이상의 값을 입력하세요.{% endif %}
@@ -153,14 +155,14 @@
   {% endif %}
 {% endmacro %}
 
-{% macro problems(inputs=[]) %}
+{% macro problems(inputs=[], resolved=false) %}
 {% if errors %}
 <div class="errors" role="alert" tabindex="-1" autofocus>
   <h2>{{ (error_message("validation_failed") if error_message is defined else none) or t("validation_failed") }}</h2>
   <ul>
   {% for error in errors %}
     <li data-code="{{ error.code }}" data-path="{{ error.path|join('.') if error.path else '' }}">
-      {{ problem_link(error, inputs) }}
+      {% if resolved %}{{ message(error, true) }}{% else %}{{ problem_link(error, inputs) }}{% endif %}
     </li>
   {% endfor %}
   </ul>
