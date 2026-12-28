@@ -4,6 +4,31 @@
 
 단계별 비교는 해당 소스와 실험 조건에서 확인한 기록이다. 번호가 붙은 1~8절은 구현 전 연구다. 별도 예제와 과거 실험 조합을 일상 CI에서 반복하지 않는다.
 
+## 리팩토링 후 Django와 비교한 운영 기본값과 앱 작성 비용
+
+비교 대상은 [Django 6.1.4](https://github.com/django/django/tree/6.1.4)와 [리팩토링 직후 Nuages](https://github.com/progresshans/nuages/tree/c4bf372ee30cc1a2181d1beb3dd3bf6d10222f89)다. 아래는 당시 관측이고 이후 선택은 [제품 결정](DECISIONS.md#로그인과-앱-구성의-기본값)에 정리한다.
+
+### 로그인 요청이 몰릴 때
+
+- [Django ModelBackend](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/#specifying-authentication-backends)는 자체 실패 횟수 제한을 제공하지 않는다. 웹 서버나 앱에서 맡을 수 있다. 배포 형식에 따라 요청이 별도로 대기하거나 거절된다. 예를 들어 [Uvicorn의 동시 요청 한도](https://uvicorn.dev/settings/#resource-limits)는 선택 옵션이다. 같은 장비에서 Django를 부하 측정한 결과는 없다.
+- [Nuages 기준 실행](reference/refactor-candidate-logins.csv)의 1,000건은 서로 다른 합성 계정의 로그인 요청이 약 1.45 ms 안에 출발한 묶음이다. 기본 수용량에서 140건이 성공하고 860건이 계산 진입 전에 거절됐다. 대기 기한 초과와 DB 대여 실패는 없었다. 성공한 요청의 p95가 459 ms여도 전체 사용자의 14%만 성공했다. 500건도 136건만 성공했다.
+- 작업자 4개를 유지하고 대기 1,024건과 시작 기한 300초를 함께 지정했을 때는 1,000명이 성공했다. 성공 p95는 2.88초였다. 두 변수를 동시에 바꾼 실험으로 어느 하나의 효과를 단정할 수 없다. 기본 대기 32건의 근거인 작업당 약 57 ms는 당시 PBKDF2 관측이다. 기본 Argon2id 7 MiB에서는 같은 후보의 건당 평균 계산이 약 12 ms였다. [이전 프로필 비교](LOAD.md#개발판의-로그인-비용)
+- 같은 두 실행의 DB 대여 시도는 2,140회와 3,000회였다. 로그인 전 세션과 계정을 읽고, 성공 시 자격을 재확인해 쓰므로 거절률만큼 DB 부하가 줄지는 않는다. 실제 SQL 횟수와 대여 횟수는 다르다. 후속 비교에서는 정상 응답과 거절의 지연, 계산·대기, CPU와 메모리, DB 실패 및 후속 로그인까지 분리한다.
+- [Tokio의 공용 blocking 풀](https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html#method.max_blocking_threads)은 기본 512개까지 스레드를 만들고 대기 작업을 별도로 제한하지 않는다. 파일과 이미지도 이 풀을 쓴다. 동시 계산을 모두 넘기면 7 MiB 작업 512개의 명목 합계만 3.5 GiB다. 실제 RSS로 관측한 수치는 아니다. [CPU 연산의 동시 실행 관리](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)를 유지한다.
+
+### 공개 API와 실제 앱
+
+| 개발자가 하는 일 | 잘 작동하는 부분 | 다음에 확인할 차이 |
+| --- | --- | --- |
+| 모델에서 화면·API·관리자 만들기 | [Lantern](#독립-앱-lantern과-django-비교)의 필드와 권한을 재사용한다. | 같은 단어로 이름·주소 세 곳을 반복한다. 루트 함수에 관계 입력과 화면 옵션까지 섞이고 [Shop의 기존 등록](https://github.com/progresshans/nuages/blob/c4bf372ee30cc1a2181d1beb3dd3bf6d10222f89/examples/shop/src/lib.rs#L14-L22)은 호출이 네 번 중첩된다. |
+| 조건과 결과 조합 | 모델과 리소스가 정렬 교체와 이름 있는 조건을 공유한다. [Shop](reference/refactor-orders.csv)은 20건 지출표를 6문장으로 읽는다. | 저장용 조회와 권한 조회에서 필터·페이지·전체 읽기 조건이 다르다. 단일 참조는 권한을 보존하면서 [Django의 단일 JOIN](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#select-related)처럼 왕복을 줄일 여지가 있다. 동적 숨김과 임의 행 판정은 별도로 측정한다. |
+| 모델 변경과 이전 | 앱 간 이력, 병합, 재개, MySQL 부분 실패 복구를 지원한다. | [자동 감지](DATABASES.md#자동-감지-범위)는 필수 열, 이름·타입 변경에 명시적 지시가 필요하다. [Django 연산](https://docs.djangoproject.com/en/6.1/ref/migration-operations/)을 참고해 검토 가능한 후보와 실제 잠금 영향을 먼저 보여 준다. |
+| 입력·권한·감사 | 기본 CRUD를 구성할 때 별도 전송 타입이 필요 없다. | 폼·DTO·OpenAPI에서 생략, 빈 값, NULL, 금액을 같은 의미로 다룬다. 회원 소유권과 직원별 CRUD가 만나는 경우를 예제로 확인한다. 일반 서비스용 결재 규칙은 앱에 둔다. |
+| 사용자 정의 화면과 API | 직원 편집·이력, 중첩 입력과 명세 생성이 가능하다. | [Django 관리자](https://docs.djangoproject.com/en/6.1/ref/contrib/admin/)의 폼·목록 확장과 비교한다. 서버에서 지원하는 여러 경로 인자·UUID와 선택형 클라이언트의 지원 차이, 재시도 정보 손실을 줄인다. |
+| 개발·운영 | 임시 SQLite 앱, 재시작, 격리 서버 검증과 이전 앱 복구 근거가 있다. | [Django의 테스트 DB](https://docs.djangoproject.com/en/6.1/topics/testing/overview/#the-test-database)처럼 서버 DB도 앱에서 쉽게 검증하고, 공용 모듈 감시와 정적 파일 수정 피드백을 개선할 여지가 있다. 장기 운영과 여러 호스트의 복구는 별도 검증이 필요하다. |
+
+이 비교에서 Django 앱에는 실제 수신자와 알림 본문을 기록하는 전달 명령이 있다. Nuages의 기본 로컬 알림은 사건 ID·리소스·대상·동작·버전을 기록한다. 반대로 일반 회원 수정의 감사 범위와 직원의 추가 권한 적용 화면은 Nuages 쪽이 넓다. 아래의 초기 코드량과 SQL 표는 당시 구현으로 한정한다. 이후 예제를 모듈로 나눠도 이전 줄 수를 새 구현의 수치로 사용하지 않는다.
+
 ## 독립 앱 Lantern과 Django 비교
 
 2026-12-28, 같은 Mac에서 [별도 생성한 Nuages 앱](FIRST_APP.md)과 Django 6.1.4 앱을 각각 실행했다. Nuages는 [소스](https://github.com/progresshans/nuages/tree/436ce136c91f2850478eb1b1f3b559f8fa4e6b19)의 공개 API와 새 최소 템플릿을 썼다. Django는 Python 3.13.1에서 기본 세션·인증·관리자, ModelForm과 직접 작성한 JSON 뷰를 썼다. DRF, 외부 메일, 외부 큐는 사용하지 않았다. 두 쪽 모두 별개 SQLite와 로컬 수신함을 썼다.
@@ -12,7 +37,7 @@
 
 두 회원이 자신이 등록한 문의만 읽는다. 세션에서 소유자를 정하고 주제는 생성할 때만 고른다. 담당자는 글을 검토하고 수정 이력을 확인한다. 등록 시 영속 알림을 남긴다. 빈 제목과 CSRF 없는 요청, 타인 조회, 읽기 전용 직원의 수정과 오래된 버전의 재저장을 확인했다. JSON·회원 폼·직원 화면에서 버전 충돌은 모두 409였다. 21개의 문의를 두 페이지로 확인했고, 중단 뒤 첫 처리에서 알림 21건이 전달되고 두 번째에는 0건이었다.
 
-- [Nuages 앱](../dev/lantern/src/lib.rs)은 직접 작성한 라이브러리 한 파일 104줄과 생성된 진입점 3줄이다. 초기 96줄 예시에서 담당자에게 지정한 추가·수정 권한을 모든 화면에서 유지하는 분기를 더했다. 추가 전후의 SQL 집계는 같았다. 화면은 기본 HTML이다. `topic(create_only)`와 `nested_with_picker`를 합치고, 사용자와 직원이 쓰는 같은 모델에 `scope`와 `allows`를 둔다. 저장에 쓰는 `topic_id`와 응답의 `topic`을 별도 DTO 두 개로 만들지 않았다. 알림은 `notify_on_create`를 사용한다.
+- [비교 당시 Nuages 앱](https://github.com/progresshans/nuages/blob/c4bf372ee30cc1a2181d1beb3dd3bf6d10222f89/dev/lantern/src/lib.rs)은 직접 작성한 라이브러리 한 파일 104줄과 생성된 진입점 3줄이다. 초기 96줄 예시에서 담당자에게 지정한 추가·수정 권한을 모든 화면에서 유지하는 분기를 더했다. 추가 전후의 SQL 집계는 같았다. 화면은 기본 HTML이다. `topic(create_only)`와 `nested_with_picker`를 합치고, 사용자와 직원이 쓰는 같은 모델에 `scope`와 `allows`를 둔다. 저장에 쓰는 `topic_id`와 응답의 `topic`을 별도 DTO 두 개로 만들지 않았다. 알림은 `notify_on_create`를 사용한다.
 - 비교 앱은 Django의 모델·폼·관리자·뷰·URL·작업자 6개 파일 341줄, 부트스트랩과 설정 56줄, HTML 39줄이다. 생성·수정 폼에 공통인 `subject`와 `body`를 각 폼에서 고른다. JSON 출력과 관리자 목록은 별도로 선택하고 공개 응답에서 작성자를 제외한다. 조건부 갱신과 영속 사건·수신함을 앱이 구현한다.
 - 물리적 줄 수에는 빈 줄과 주석이 포함된다. 테스트·환경·생성 이력은 제외했다. 독립적으로 만든 두 구현에서 한쪽에 기본 화면과 알림 처리가 있고 다른 쪽에는 앱용 템플릿과 전달 명령이 있다. 이 차이를 일반적인 개발 생산성 비율로 바꿀 수 없다. Django에는 정교한 화면·관리자 설정을 확장할 여지가 있고 Nuages도 전용 화면을 추가하면 작성량이 늘어난다.
 
