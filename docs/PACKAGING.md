@@ -4,6 +4,16 @@
 
 개발판은 전체 커밋 ID로 구분한다. [설치할 소스 선택](../crates/nuages-cli/README.md#nuages-소스-선택) · [버전 정책](SUPPORT.md) · [기존 앱 이전](UPGRADING.md)
 
+## 새 프로젝트에서 시작하기
+
+원격 후보의 `apps`는 [독립 설치 도구](../dev/standalone.py)를 두 환경에서 실행한다. `release`도 같은 경로를 포함한다.
+
+- macOS에서는 저장소 밖에 새 디렉터리를 만들고 소스와 CLI 아카이브의 지문을 확인한다. 잠금 파일을 포함한 CLI 패키지를 설치한다. 소스의 `minimal`·`board`와 고정 Git의 `api`·`new-module`을 생성한다. 같은 이름으로 생성이 거부되는지, 실제 잠금 파일이 선택한 소스를 쓰는지 확인한다.
+- Linux에서는 이미 기동한 격리 서버를 재사용하고 API 앱을 PostgreSQL 전용과 MySQL 전용으로 각각 빌드한다. 드라이버 트리와 실제 접속을 함께 확인한다. 다른 서버나 SQLite 드라이버를 함께 켜지 않는다.
+- 생성한 메모 앱에서 이력 생성·적용·재적용과 DB 진단을 확인한다. 실제 HTTP 프로세스 두 번으로 가입과 로그인, 다른 계정의 접근 거절, 수정과 오래된 버전 충돌, 정상 종료와 재시작 후 검색을 확인한다. Board는 빌드와 등록한 경로를 확인한다.
+
+세 환경의 의존성 소스가 다르므로 결과를 구분한다. 별도의 레지스트리 시뮬레이션을 공개 패키지 설치 성공으로 표시하지 않는다. Git 앱을 이전할 때는 의존성 변경을 검토하고 앱의 새 잠금 파일을 함께 저장한다.
+
 ## 로컬 레지스트리에서 새 앱 설치 검토
 
 개발용 릴리스 담당자가 [소스 묶음](#유지관리자가-로컬-후보-만들기)을 만든 소스에서만 실행한다. Cargo의 [대체 레지스트리](https://doc.rust-lang.org/cargo/reference/registries.html)와 [로컬 레지스트리](https://doc.rust-lang.org/cargo/reference/source-replacement.html#local-registry-sources)를 이용한다. 외부 Rust 의존성을 한 번 준비한 뒤 아래 작업은 오프라인이다.
