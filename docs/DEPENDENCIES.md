@@ -4,6 +4,16 @@
 
 [공개 공지와 대조한 이력](#검사-범위와-갱신-방법)은 P5의 잠금 버전 기준이다. P34 후보에 대해 여기서 확인한 범위는 소스의 의존성 변경과 고지 파일이다.
 
+## 현재 소스에서 다시 확인한 의존성
+
+2026-12-28에 [잠금 파일](../Cargo.lock)과 `cargo metadata --locked --all-features`, 아래 공개 공지를 대조했다. 이 항목은 전환에 영향을 주는 패키지를 다시 확인한 결과다. 전체 공급망의 새 감사나 과거 라이선스 목록의 갱신을 뜻하지 않는다.
+
+- `ring 0.17.14`가 PBKDF2를 위해 런타임의 직접 의존성에 추가됐다. [Orchard 전환](../dev/orchard/check.py)에서는 이미 고정한 같은 버전을 재사용한다. 각 앱의 잠금 파일은 독립적으로 해결된다. 원래의 버전과 출처가 불필요하게 바뀌지 않았는지 확인한다.
+- `chrono 0.4.46`에는 [유지보수 중단 공지](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)가 있다. 영향 경로는 첨부와 이미지에 쓰는 `object_store`, GitHub 로그인에 쓰는 [oauth2 5.0.0](https://docs.rs/crate/oauth2/5.0.0/source/Cargo.toml), Google·Microsoft 로그인에 쓰는 [고정 openidconnect](https://github.com/ramosbugs/openidconnect-rs/blob/9edc936b331641cf3e4841bd192c9268ad70e004/Cargo.toml)와 그 OAuth 의존성이다. 해당 기능을 사용하는 앱은 업스트림의 전환 계획과 의존성 변경을 추적한다. 유지보수 중단 공지와 특정 보안 결함의 수정 버전은 별도로 판단한다.
+- [공개 OIDC 4.1.0의 의존성](https://docs.rs/crate/openidconnect/4.1.0/source/Cargo.toml)은 여전히 `rsa ^0.9.2`다. [공식 릴리스 요청](https://github.com/ramosbugs/openidconnect-rs/issues/269)을 추적한다. 현행 고정 커밋과 같은 수정 범위를 포함한 레지스트리 버전이 나오면 최소 버전부터 다시 결정한다. [Cargo의 여러 출처 규칙](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#multiple-locations)에 따라 Git 의존성에 현재 공개 버전을 붙이면 발행본은 다른 소스를 선택하게 된다.
+
+따라서 개발판은 당분간 검토한 소스나 Git 커밋으로 설치한다. 선택 기능이라도 발행할 매니페스트에 남는 의존성을 확인한다. 전환 때는 기존 잠금 파일과 새로 해결한 잠금 파일에서 모두 Git 재지정 없이 의도한 출처와 최소 버전이 선택되는지 검사한다. Google과 Microsoft의 시험 제공자, 재배포 고지와 실제 원본 패키지 설치도 다시 확인한다. [격리 레지스트리 실습](PACKAGING.md#로컬-레지스트리에서-새-앱-설치-검토)은 런타임 복사본의 출처를 임시로 바꾼다.
+
 ## 이미지와 일반 첨부를 사용할 때
 
 `nuages/images` → `object_store 0.14.3` (`fs`) → `chrono 0.4.46`이 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)에 해당한다. 당시 대조한 공지에는 수정 버전이 없었다. P13의 `nuages/files`와 `nuages/s3`도 같은 `object_store`를 사용한다. 이미지나 일반 첨부 저장소를 배포할 때는 `object_store`의 의존성 변경과 유지보수되는 대체 경로를 다시 확인한다.
