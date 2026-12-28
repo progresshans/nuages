@@ -231,8 +231,22 @@ fn joins_independent_heads_and_rejects_overlapping_branches() -> Result<()> {
         .make_app(&AppMigration::new("catalog", "right"))?
         .unwrap();
     let second = left.path().join("apps/catalog/right.json");
-    fs::copy(label, &second)?;
     let joined = tags.model::<Label>();
+    let review = joined.review_app_merge(right.path())?;
+    assert_eq!(review.joins["catalog"], ["left", "right"]);
+    assert!(!second.exists());
+    let right_bytes = fs::read(&label)?;
+    fs::write(&label, [&right_bytes[..], b" "].concat())?;
+    assert!(
+        joined
+            .merge_apps_reviewed(right.path(), &review.fingerprint)
+            .is_err()
+    );
+    assert!(!second.exists());
+    fs::write(&label, &right_bytes)?;
+    let written = joined.merge_apps_reviewed(right.path(), &review.fingerprint)?;
+    assert_eq!(written, [second.clone()]);
+    assert_eq!(fs::read(second)?, right_bytes);
     assert_eq!(joined.graph()?.heads["catalog"], ["left", "right"]);
     assert!(joined.check_history().is_err());
     let spec = AppMigration::new("catalog", "merge").join();
@@ -248,6 +262,8 @@ fn joins_independent_heads_and_rejects_overlapping_branches() -> Result<()> {
         .model::<Extended>()
         .make_app(&AppMigration::new("catalog", "other"))?
         .unwrap();
+    assert!(joined.review_app_merge(conflict.path()).is_err());
+    assert!(!left.path().join("apps/catalog/other.json").exists());
     fs::copy(overlap, left.path().join("apps/catalog/other.json"))?;
     assert!(
         joined
@@ -469,5 +485,75 @@ fn squash_covers_only_prerequisites_and_validates_each_original_file() -> Result
     fs::write(leaf, changed)?;
     let message = files.check_history().unwrap_err().to_string();
     assert!(message.contains("invalid squash"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn branch_coverage_uses_identities_and_merge_retains_deployed_manifests() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("main");
+    fs::create_dir(&path)?;
+    legacy(&path)?;
+    let files = Migrations::new(&path)
+        .model::<Tag>()
+        .model::<Line>()
+        .model::<Alert>();
+    files.make_app(&AppMigration::new("orders", "line"))?;
+    files.make_app(&AppMigration::new("alerts", "notice"))?;
+    let order = "orders.line".parse::<MigrationId>()?;
+    let alert = "alerts.notice".parse::<MigrationId>()?;
+    let first = files.squash(order.clone())?;
+    let original = fs::read(&first)?;
+    let compact = root.path().join("orders");
+    let sparse = root.path().join("alerts");
+    assert_eq!(files.branch_at(&compact, order)?, 2);
+    assert_eq!(files.branch_at(&sparse, alert.clone())?, 2);
+    assert!(!sparse.join("squash").exists());
+    assert!(!sparse.join("apps/orders").exists());
+    assert_eq!(fs::read(compact.join("squash/000002.json"))?, original);
+    let alerts = Migrations::new(&sparse).model::<Tag>().model::<Alert>();
+    alerts.check_history()?;
+    let conflicting = alerts.squash(alert)?;
+    let joined = alerts.model::<Line>();
+    let message = joined.review_app_merge(&compact).unwrap_err().to_string();
+    assert!(message.contains("conflicting squash"), "{message}");
+    assert!(!sparse.join("apps/orders").exists());
+    fs::remove_file(conflicting)?;
+    let review = joined.review_app_merge(&compact)?;
+    assert_eq!(review.squashes[0].id, 2);
+    assert!(review.joins.is_empty());
+    // Simulate a previous attempt getting through just the app file.
+    fs::create_dir(sparse.join("apps/orders"))?;
+    fs::copy(
+        compact.join("apps/orders/line.json"),
+        sparse.join("apps/orders/line.json"),
+    )?;
+    assert!(
+        joined
+            .merge_apps_reviewed(&compact, &review.fingerprint)
+            .is_err()
+    );
+    let rest = joined.review_app_merge(&compact)?;
+    assert!(rest.incoming.is_empty());
+    assert_eq!(rest.squashes.len(), 1);
+    joined.merge_apps_reviewed(&compact, &rest.fingerprint)?;
+    joined.check_history()?;
+    assert_eq!(fs::read(sparse.join("squash/000002.json"))?, original);
+    let full = root.path().join("copy");
+    assert_eq!(joined.branch_to(&full, None)?, 3);
+    Migrations::new(full)
+        .model::<Tag>()
+        .model::<Line>()
+        .model::<Alert>()
+        .check_history()?;
+    let blank = root.path().join("empty");
+    assert!(
+        Migrations::new(&blank)
+            .model::<Line>()
+            .model::<Tag>()
+            .review_app_merge(&compact)
+            .is_err()
+    );
+    assert!(!blank.exists());
     Ok(())
 }

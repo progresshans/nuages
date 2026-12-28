@@ -2,7 +2,9 @@
 //! journal positions, preserving every database's already installed order.
 mod author;
 mod boundary;
+mod branches;
 pub use boundary::MigrationPoint;
+pub use branches::AppMergeReview;
 mod compile;
 mod journal;
 pub(super) use journal::{Event, NamedTarget};

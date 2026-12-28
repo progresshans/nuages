@@ -98,6 +98,17 @@ impl History {
             .map(|(&id, item)| (id, item.checksum.as_str()))
     }
 
+    /// Logical lengths can coincide for independent app branches. Check
+    /// the actual covered IDs before copying a manifest to a partial branch.
+    pub(super) fn branch_squashes(&self, end: usize) -> impl Iterator<Item = (usize, &str)> {
+        let covered: BTreeSet<_> = self.graph.iter().flat_map(|g| g.covered(end)).collect();
+        self.replacements
+            .reviewed
+            .range(..=end)
+            .filter(move |(_, item)| item.apps.iter().all(|id| covered.contains(id)))
+            .map(|(&id, item)| (id, item.checksum.as_str()))
+    }
+
     fn manifest(&self, through: usize, apps: &[MigrationId]) -> Result<String> {
         if through < 2 || through > self.entries.len() {
             return Err(Error::Schema(format!(

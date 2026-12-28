@@ -57,8 +57,10 @@ Run with cargo run -- <command> in the project root.
       Review or write a replacement for empty installs. Keep the original files
   migrations plan --squashed | apply --squashed
       Use the latest reviewed prefix on a new installation
-  migrations branch <new-directory> [--at N]
-      Copy an exact history prefix and its applicable squash manifests
+  migrations branch <new-directory> [--at N|app.name[,app.name...]]
+      Copy an exact selection, prerequisites and applicable squash manifests
+  migrations merge <incoming-migrations> --apps [--write --reviewed SHA256]
+      Review or import app files, then join independent heads with make --join
   migrations merge <incoming-migrations> [--ordered] [--write]
   migrations merge <incoming-migrations> --ordered --json
   migrations merge <incoming-migrations> --ordered --write --reviewed SHA256
@@ -586,22 +588,22 @@ pub(crate) fn run(app: App) -> Result<()> {
         | ["migrations", "branch", destination, "--at", _]
             if !destination.starts_with('-') =>
         {
-            let through = args
-                .get(4)
-                .map(|number| {
-                    if !number.bytes().all(|c| c.is_ascii_digit()) {
-                        return Err(Error::Invalid("branch point"));
-                    }
-                    number
-                        .parse::<usize>()
-                        .map_err(|_| Error::Invalid("branch point"))
-                })
-                .transpose()?;
-            let end = app
-                .project(".")?
-                .migrations()
-                .branch_to(destination, through)?;
-            println!("Branched migrations through {end:06} into {destination}");
+            let project = app.project(".")?;
+            let files = project.migrations();
+            let count = match args.get(4) {
+                Some(point) => {
+                    files.branch_at(destination, point.parse::<crate::data::MigrationPoint>()?)?
+                }
+                None => files.branch_to(destination, None)?,
+            };
+            println!("Copied {count} migrations into {destination}");
+        }
+        ["migrations", "merge", source, "--apps"]
+        | ["migrations", "merge", source, "--apps", "--json"]
+            if !source.starts_with('-') =>
+        {
+            let review = app.project(".")?.migrations().review_app_merge(source)?;
+            println!("{}", serde_json::to_string_pretty(&review)?);
         }
         ["migrations", "merge", source, "--ordered", "--json"] if !source.starts_with('-') => {
             let review = app.project(".")?.migrations().review_merge(source)?;
@@ -614,15 +616,18 @@ pub(crate) fn run(app: App) -> Result<()> {
             "migrations",
             "merge",
             source,
-            "--ordered",
+            mode @ ("--ordered" | "--apps"),
             "--write",
             "--reviewed",
             fingerprint,
         ] if !source.starts_with('-') => {
-            let files = app
-                .project(".")?
-                .migrations()
-                .merge_reviewed(source, fingerprint)?;
+            let project = app.project(".")?;
+            let migrations = project.migrations();
+            let files = if *mode == "--apps" {
+                migrations.merge_apps_reviewed(source, fingerprint)?
+            } else {
+                migrations.merge_reviewed(source, fingerprint)?
+            };
             if files.is_empty() {
                 println!("No missing changes.");
             }

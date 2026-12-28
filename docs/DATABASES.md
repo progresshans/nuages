@@ -326,7 +326,7 @@ nuages migrations apply
 - `graph`는 DB 연결 없이 번호 이력 끝점과 앱별 마지막 변경, 변경 요약을 보여 준다. `--target`은 지정한 작업까지 필요한 선행 작업을 보여 주고 `--reverse --target`은 해당 작업에 의존하는 후속 작업부터 그 작업까지 나열한다. 실제 설치 여부와 가역성은 DB 계획에서 다시 확인한다.
 - 두 브랜치가 같은 앱의 서로 다른 모델을 편집했다면 양쪽 파일과 모델을 합친 뒤 `nuages migrations make --app library --name 0004_join --join --dry-run`으로 검토한다. `--dry-run`을 빼면 독립적인 마지막 작업들을 잇는 파일을 만든다. 병합 자체는 테이블을 바꾸지 않으며 적용 기록만 되돌릴 수 있다. 같은 모델에 대한 순서 없는 변경, 부모 누락·순환, 변경된 지문은 중단 사유다. 이미 적용한 파일을 고치거나 적용 기록을 수동 편집하지 않는다.
 - 앱마다 번호를 다시 부여하지 않는다. 각 DB의 `nuages_migrations`에 이미 있는 파일 지문 순서를 검증하고 미설치 작업만 뒤에 붙인다. 새 설치는 의존성을 만족하는 작업 중 앱·이름 순으로 고른다. DB마다 같은 파일의 설치 번호가 달라질 수 있다. MySQL의 중단된 작업도 원래 지문을 유지하고 실제 DDL과 대조한다.
-- 앱 이력을 시작하면 번호 파일 추가와 번호 기반 분기·병합, 앱 구간의 번호 목표를 지원하지 않는다. 앱 구간은 이름으로 [압축 범위를 선택](#빈-db에-압축-이력-적용하기)한다. 구버전 병행은 [기준 이력을 지정](#앱별-이력을-기준으로-이전-앱-검토하기)한다. 기존 번호 구간의 목표와 압축 명세는 유지한다. 기존의 명시적 열 변경이나 `--data`는 해당 앱의 `make` 옵션과 함께 사용한다. 여러 앱이 소유한 저장 정의를 한 파일에서 바꾸지 않는다.
+- 앱 이력을 시작하면 번호 파일 추가와 번호 기반 병합, 앱 구간의 번호 목표를 지원하지 않는다. [앱별 분기와 병합](#앱별-변경을-분기하고-병합하기)을 사용한다. 앱 구간은 이름으로 [압축 범위를 선택](#빈-db에-압축-이력-적용하기)한다. 구버전 병행은 [기준 이력을 지정](#앱별-이력을-기준으로-이전-앱-검토하기)한다. 기존 번호 구간의 목표와 압축 명세는 유지한다. 기존의 명시적 열 변경이나 `--data`는 해당 앱의 `make` 옵션과 함께 사용한다. 여러 앱이 소유한 저장 정의를 한 파일에서 바꾸지 않는다.
 
 코드에서는 같은 변경을 [앱 마이그레이션 API](../crates/nuages/src/data/migration/graph/mod.rs)로 기록한다.
 
@@ -338,6 +338,41 @@ let preview = files.preview_app(&change)?;
 let path = files.make_app(&change)?;
 let graph = files.graph()?;
 let steps = graph.plan("orders", "0001_reservations", false)?;
+```
+
+### 앱별 변경을 분기하고 병합하기
+
+[Books의 저자·대출 분기](../examples/books/tests/library/branches.rs)는 같은 서지 목록에서 시작한다. 대출 쪽은 별도의 빈 디렉터리를 상위 경로로 준비한다. 다음 명령은 `library.catalog`와 그 선행 파일, 기존 번호 파일을 복사한다. 독립적인 `board.articles`는 포함되지 않는다.
+
+```sh
+nuages migrations branch ../loans/migrations --at library.catalog
+```
+
+- `--at`을 생략하면 모든 파일을, 여러 앱 이름을 쉼표로 나열하면 각 이름부터 필요한 원본을 합쳐 복사한다. 원본 전체가 포함된 압축 명세만 복사한다. 새 디렉터리에는 앱 코드와 DB를 복사하지 않는다.
+- 원래 디렉터리에서 저자 모델을 추가하고 `nuages migrations make --app library --name authors`를 실행한다. 다른 디렉터리에서는 대출 모델을 추가해 `nuages migrations make --app library --name loans`를 실행한다.
+- 두 기능을 모두 등록한 앱으로 돌아와 아래 순서로 진행한다. 첫 명령의 JSON에서 가져올 파일과 지문, `squashes`와 `joins`를 검토한 후 해당 보고서의 `fingerprint`를 `REVIEWED`에 넣는다.
+
+```sh
+nuages migrations merge ../loans/migrations --apps
+nuages migrations merge ../loans/migrations --apps --write --reviewed "$REVIEWED"
+nuages migrations make --app library --name joined --join --dry-run
+nuages migrations make --app library --name joined --join
+nuages migrations check
+nuages migrations plan --target library.joined
+nuages migrations apply --target library.joined
+```
+
+양쪽 번호 이력 전체가 동일해야 한다. 같은 이름의 앱 파일 또는 같은 번호의 압축 명세가 서로 다르거나 두 모델 정의가 충돌하면 쓰기 전에 중단한다. 합친 모델과 콜백을 등록한 다음 원본을 확인한다. 양쪽 DB에 이미 들어 있는 서로 다른 업무 데이터를 이 명령으로 합칠 수는 없다.
+
+`--apps`는 원본 파일의 바이트와 의존 관계를 유지한다. 복사 중 일부 파일만 기록됐다면 미리보기를 다시 실행해 남은 파일을 검토한다. 같은 앱에서 두 갈래가 이어지는 경우 보고서의 `joins`에 표시된 앱마다 별도 병합 파일을 작성한다. [Supply의 Desk Kit 설치](../examples/supply/tests/restock/movements.rs)처럼 서로 다른 앱을 가져와 마지막 변경이 앱별로 하나씩이면 이 단계는 생략한다.
+
+```rust
+let point = "library.catalog".parse::<MigrationId>()?;
+files.branch_at(&destination, point)?;
+// 두 분기에서 독립적인 파일을 기록하고 합친 모델을 등록한 뒤
+let review = files.review_app_merge(&destination)?;
+// 검토한 결과와 같은 입력에 한해 파일을 복사한다.
+files.merge_apps_reviewed(&destination, &review.fingerprint)?;
 ```
 
 ### 앱별 이력을 기준으로 이전 앱 검토하기
@@ -1049,6 +1084,8 @@ MySQL에서 외래키 열 이름을 바꾼 뒤 예전 열 이름을 다시 써�
 두 작업을 앱에 등록하는 순서는 자유롭다. 등록 시 누락된 선행 작업, 버전 불일치와 순환 참조를 검사한다. 문제가 있으면 중단한다. `make --data`와 미리보기, 기존 이력 재생에서는 선행 파일의 존재와 순서도 확인한다. 업무 코드는 버전과 함께 보존한다. 의존성 검사는 기존 v7 파일을 수정하거나 선행 작업을 암묵적으로 실행하지 않는다. 설치 함수 자체의 의존성은 [`AppModule::requires`](ARCHITECTURE.md#p25-기존-db와-앱-의존성)를 사용한다.
 
 ### 이력 분기와 순서를 보존하는 병합
+
+아래는 번호 파일만 있는 프로젝트의 예시다. 앱 파일을 사용 중이면 [앱별 병합](#앱별-변경을-분기하고-병합하기)을 선택한다.
 
 [Books](../examples/books/README.md#기존-db-유지와-이력-병합)에서 출판사 전환까지 같은 이력을 공유한 두 사람이 저자와 대출을 나눠 개발하는 경우를 보자. 분기하려는 디렉터리의 상위 경로는 준비돼 있어야 한다. 기존 이력과 다른 경로를 골라 새 디렉터리를 생성한다.
 
