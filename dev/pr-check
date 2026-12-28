@@ -18,6 +18,13 @@ def plan(paths):
     targets = []
     features = set()
     library = []
+    credentials = module("crates/nuages/src/auth/password", "crates/nuages/src/auth/mod",
+                         "crates/nuages/src/auth/session", "crates/nuages/src/auth/credentials",
+                         "crates/nuages/src/auth/attempts", "crates/nuages/src/auth/tests/password_profiles")
+    if credentials:
+        library.append("auth::password::")
+        if Path("crates/nuages/src/auth/tests/password_profiles.rs").is_file():
+            library.append("auth::tests::password_profiles::")
     if touches("crates/nuages/src/data/migration/", "crates/nuages/src/commands"):
         library.append("data::migration::")
     if touches("crates/nuages/src/commands"):
@@ -88,9 +95,11 @@ def plan(paths):
         if module(src + "auth/profile", src + "auth/accounts", src + "auth/email",
                   src + "web/account", src + "app/testing", tests + "login", tests + "signup_profile"):
             filters += ("login::", "signup_profile::")
+        elif credentials:
+            filters += ("login::",)
         if module(src + "auth/identity", tests + "account_identity"):
             filters += ("account_identity::fresh",)
-        elif assembly or module(src + "auth/session", src + "auth/mod") or src + "auth/schema.sql" in paths:
+        elif "login::" not in filters and (assembly or src + "auth/schema.sql" in paths):
             filters += ("login::preferences::",)
         if module(src + "web/middleware", src + "web/dispatch", src + "web/response",
                   src + "web/conditional", tests + "http_contract/middleware"):
@@ -159,6 +168,15 @@ def check_tools(paths):
         path = Path(name)
         if name == "dev/pr-check":
             # Exercise routing without paying for the selected builds.
+            auth = "crates/nuages/src/auth/"
+            for path_set in ([auth + "password.rs"], [auth + "password/budget.rs"],
+                             [auth + "session.rs", auth + "mod.rs", auth + "email.rs"]):
+                checks, enabled = plan(path_set)
+                by_target = {target: filters for _, target, filters in checks}
+                if (len(checks) != 2 or enabled
+                        or "auth::password::" not in by_target.get("nuages", ())
+                        or "login::" not in by_target.get("storage", ())):
+                    raise SystemExit(f"wrong password and session coverage for {path_set}")
             routes = [
                 ("crates/nuages-cli/src/main.rs", {"new", "nuages-cli", "module"}),
                 ("crates/nuages/src/data/migration/app.rs", {"nuages", "storage"}),
