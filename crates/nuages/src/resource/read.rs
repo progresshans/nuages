@@ -514,12 +514,6 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         Ok(self)
     }
 
-    #[must_use]
-    pub fn order_by(mut self, order: Order<M>) -> Self {
-        self.order.push(order);
-        self
-    }
-
     fn snapshot(&self) -> bool {
         let resource = &self.view.resource;
         mask::rule::<M, Site>().is_some() || !resource.nested.is_empty() || resource.has_pickers()

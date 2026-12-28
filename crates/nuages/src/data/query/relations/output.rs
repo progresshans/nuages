@@ -161,6 +161,15 @@ impl Outputs {
     }
 
     fn order<M: Model>(&mut self, query: Option<&Query<M>>, options: &Options<M>) -> Result<()> {
+        self.sql.push(" ORDER BY ");
+        let inherited = query.filter(|_| options.inherit_order);
+        if !options.distinct && options.order.is_empty() {
+            if let Some(source) = inherited {
+                return source.order_terms(&mut self.sql, self.dialect, 0);
+            }
+            Query::<M>::implicit_order(&mut self.sql, 0);
+            return Ok(());
+        }
         let mut terms = Vec::new();
         let mut seen = vec![false; self.names.len()];
         let mut add = |index: usize, direction| {
@@ -169,21 +178,37 @@ impl Outputs {
                 seen[index] = true;
             }
         };
-        for order in &options.order {
-            add(self.position(&order.key)?, order.direction);
-        }
         if options.distinct {
-            for term in query.into_iter().flat_map(|q| &q.order) {
+            // A distinct result has no hidden source columns.
+            for term in inherited.into_iter().flat_map(|q| &q.order) {
                 add(
                     self.position(&SortKey::Column(term.field()))?,
                     term.direction(),
                 );
             }
+        }
+        for order in &options.order {
+            add(self.position(&order.key)?, order.direction);
+        }
+        if options.distinct {
             for i in 0..self.names.len() {
                 add(i, SortDirection::ASC);
             }
         }
-        self.sql.push(" ORDER BY ");
+        if terms
+            .iter()
+            .any(|(i, _)| self.slots[*i].kind == Kind::Document)
+        {
+            return Err(Error::Invalid("JSON document ordering"));
+        }
+        if !options.distinct
+            && let Some(source) = inherited
+            && source.explicit_order(&mut self.sql, self.dialect, 0)?
+        {
+            // A source key already resolved all ties. Otherwise the new
+            // terms go between the source order and its implicit key.
+            return Ok(());
+        }
         let mut separated = false;
         for (index, direction) in terms {
             if separated {
@@ -191,19 +216,17 @@ impl Outputs {
             }
             separated = true;
             let slot = &self.slots[index];
-            if slot.kind == Kind::Document {
-                return Err(Error::Invalid("JSON document ordering"));
-            }
             let column = ident(&self.names[index]);
             direction.column(&mut self.sql, self.dialect, &column, slot.nullable)?;
+            if !options.distinct && slot.column.is_some_and(|field| field.kind.is_key()) {
+                return Ok(());
+            }
         }
         if !options.distinct {
             if separated {
                 self.sql.push(", ");
             }
-            query
-                .ok_or(Error::Internal)?
-                .order_terms(&mut self.sql, self.dialect, 0)?;
+            Query::<M>::implicit_order(&mut self.sql, 0);
         }
         Ok(())
     }
@@ -380,6 +403,7 @@ impl<M, T> ValueExpr<M, T> {
 
 struct Options<M> {
     distinct: bool,
+    inherit_order: bool,
     order: Vec<ProjectionOrder<M>>,
     limit: Option<u32>,
 }
@@ -388,6 +412,7 @@ impl<M> Default for Options<M> {
     fn default() -> Self {
         Self {
             distinct: false,
+            inherit_order: true,
             order: vec![],
             limit: None,
         }
@@ -410,9 +435,30 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
     pub fn distinct(self) -> ProjectionRows<'q, M, S> {
         self.rows().distinct()
     }
-    pub fn order_by(self, order: impl Into<ProjectionOrder<M>>) -> ProjectionRows<'q, M, S> {
+    /// Replace the source order with selected columns or named results.
+    #[must_use]
+    pub fn order_by(
+        self,
+        order: impl crate::data::OrderTerms<ProjectionOrder<M>>,
+    ) -> ProjectionRows<'q, M, S> {
         self.rows().order_by(order)
     }
+    /// Break ties in the source order with selected columns or named results.
+    #[must_use]
+    pub fn then_by(
+        self,
+        order: impl crate::data::OrderTerms<ProjectionOrder<M>>,
+    ) -> ProjectionRows<'q, M, S> {
+        self.rows().then_by(order)
+    }
+    /// Drop the source order without altering the borrowed query.
+    #[must_use]
+    pub fn clear_ordering(self) -> ProjectionRows<'q, M, S> {
+        self.rows().clear_ordering()
+    }
+
+    crate::data::sort_selectors!(pub for M => ProjectionRows<'q, M, S>);
+
     pub fn limit(self, count: u32) -> ProjectionRows<'q, M, S> {
         self.rows().limit(count)
     }
@@ -609,12 +655,9 @@ impl<M: Model, S: Projected<M>> ProjectionRows<'_, M, S> {
         self.options.distinct = true;
         self
     }
-    /// Result terms come first, then the query's order, then deterministic ties.
-    #[must_use]
-    pub fn order_by(mut self, order: impl Into<ProjectionOrder<M>>) -> Self {
-        self.options.order.push(order.into());
-        self
-    }
+    crate::data::order_methods!(ProjectionOrder<M>, options);
+    crate::data::sort_selectors!(pub for M => Self);
+
     /// Total result cap, including earlier pages.
     #[must_use]
     pub fn limit(mut self, count: u32) -> Self {

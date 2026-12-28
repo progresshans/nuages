@@ -565,8 +565,10 @@ async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
 | 첫 조건으로 시작 | `Product::filter(\|p\| p.is_active)` |
 | 기존 조건에 추가 | `query.filter_with(\|p\| p.stock.gt(minimum))` 또는 `query.filter(Product::STOCK.gt(minimum))` |
 | 원본을 보존하며 분기 | `query.refine(Product::STOCK.gt(minimum))` |
-| 정렬 기준 추가 | `query.desc(\|p\| p.price).asc(\|p\| p.id)` |
-| 기존 정렬 기준 교체 | `query.reorder_by(Product::STOCK.desc())` |
+| 가격이 높은 순으로 교체 | `query.desc(\|p\| p.price)` 또는 `query.order_by(Product::PRICE.desc())` |
+| 가격이 같으면 재고가 적은 순으로 | `query.desc(\|p\| p.price).then_asc(\|p\| p.stock)` |
+| 위 순서를 한 번에 지정 | `query.order_by((Product::PRICE.desc(), Product::STOCK.asc()))` |
+| 명시한 정렬 지우기 | `query.clear_ordering()` |
 
 같은 열을 여러 곳에서 쓰면 `cols()`로 한 번만 가져온다. 다음 코드는 위와 같은 조건과 정렬을 만든다. [Shop의 구매자 집계](API.md#통화별로-상위-구매자-조회하기)도 이 방식으로 여러 그룹과 합계를 구성한다.
 
@@ -580,7 +582,8 @@ let rows = tx.all(&query.limit(20)).await?;
 
 - `p.stock`과 `Product::STOCK`은 같은 타입의 열이다. 상수·열 묶음·클로저는 한 조회 안에서 섞어 쓸 수 있다. 이미 만든 쿼리에서 `.filter(...)`는 조건을, `.filter_with(...)`는 열에서 조건을 만드는 클로저를 받는다.
 - `bool` 열은 위 필터에서 그대로 쓰면 `.eq(true)`, `!p.is_active`는 `.eq(false)`다. 조건을 합칠 때는 `&`, `|`와 괄호를 쓴다. `Option<bool>`은 `.eq(Some(true))`, `.eq(Some(false))`, `.is_null()`로 구분한다. `refine`이나 집계의 조건처럼 `Filter`를 직접 받는 곳에서는 명시적 비교를 쓴다.
-- `asc`, `desc`, `order_by`를 이어 쓰면 앞선 기준이 같을 때 다음 기준을 쓴다. 일반 모델 조회는 기본 키가 빠져 있으면 마지막에 기본 키 오름차순을 추가한다. 이미 키로 순서를 정했다면 이후 기준은 결과에 영향을 주지 않는다.
+- `order_by`, `asc`, `desc`는 매번 이전 정렬을 교체한다. 동점 기준은 `then_by`, `then_asc`, `then_desc`로 추가한다. 열을 직접 지정할 때는 한 항목 또는 튜플을 넘긴다. 조건과 권한은 어느 경우에도 바뀌지 않는다.
+- 일반 모델 조회는 기본 키가 빠져 있으면 마지막에 기본 키 오름차순을 추가한다. 이미 키로 순서를 정했다면 이후 기준은 결과에 영향을 주지 않는다.
 - [목록과 보고서](API.md#5-orm-자동-처리와-직접-작성한-뷰)에서는 `ctx.objects()`나 `tx.resource::<M>(...)?`에서 이어서 `filter_with`와 정렬을 쓴다. 이 경로의 필드 공개 정책과 행별 제한은 그대로다. `Model::filter`로 다시 시작하면 원래 조회에 붙은 조건을 물려받지 않는다.
 
 ### 정해진 행 수와 페이지 구분하기
@@ -627,7 +630,7 @@ let page = tx.page(&query, 1, 10).await?;
 
 ### 조회 분기와 SQL 미리보기
 
-`Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`와 `order_by`는 현재 계획을 이어서 만들고, `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
+`Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`는 조건을 추가하고 `order_by`는 정렬을 교체한다. `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
 
 ```rust
 let all = Tag::query().order_by(Tag::ID.desc());
@@ -915,7 +918,7 @@ let changed = tx.patch_json(
 let s = Showing::cols();
 let query = Showing::query()
     .order_by(s.starts_at.asc().nulls_first())
-    .order_by(s.id.asc());
+    .then_by(s.id.asc());
 ```
 
 `nulls_first()`와 `nulls_last()`는 오름차순·내림차순과 독립적이다. 기본은 양방향 모두 NULL 마지막이다. 모델 열, 선택한 계산식, 집계 정렬과 관계 조회에도 적용한다. 순위나 그룹별 상위 결과에서 구간 키 자체에 정렬을 지정했다면 구간 간 순서에도 반영한다. 커서를 사용할 때는 같은 순서와 NULL 위치를 유지한다. [정렬과 커서](../crates/nuages/tests/storage/seek/ordering.rs)
@@ -1221,7 +1224,7 @@ let second = top.page(&mut tx, 2, 5).await?;
 
 - `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 기본 조회는 `tx.project_page(lines.project(net), 1, 5)`처럼 호출해도 된다. 계산식은 저장 열을 추가하지 않는다.
 - `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
-- 결과의 정렬 항목을 먼저 적용한 뒤 원래 조회 순서를 따른다. 동률은 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
+- `project`는 원래 조회의 정렬을 물려받는다. 결과에서 `order_by`를 쓰면 원래 정렬까지 교체하고, `then_by`를 쓰면 원래 정렬 뒤에 동점 기준을 더한다. 두 경우 모두 원본 조회는 그대로다. 일반 조회에서는 마지막 동률을 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
 - 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. [그룹 키](#계산식으로-그룹-나누기)에는 계산식을 사용할 수 있다. 관계 조인의 참조와 `top_per`의 구분 기준에는 실제 모델 열을 지정한다.
 
 ```rust
@@ -1337,8 +1340,7 @@ let band = ValueExpr::when(
 let count = Talk::ID.count();
 let groups = talks.group_by((Talk::EVENT, band.clone()))
     .having(count.gte(1))
-    .order_by(count.desc())
-    .order_by(band.asc())
+    .order_by((count.desc(), band.asc()))
     .top_per(Talk::EVENT, 1);
 let rows = tx.grouped(groups, count).await?;
 ```

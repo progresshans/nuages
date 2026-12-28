@@ -119,8 +119,7 @@ fn directory() -> Resource<Session> {
         .filter_by(Session::FEE)
         .sortable(Session::TITLE)
         .sortable(Session::SEATS)
-        .order_by(Session::APPROVED.desc())
-        .order_by(Session::TITLE.asc())
+        .order_by((Session::APPROVED.desc(), Session::TITLE.asc()))
 }
 
 pub(super) fn register(app: App) -> App {
@@ -162,6 +161,10 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
             Err(Error::Schema(_))
         ));
     }
+    // Replacing the default may reuse a column. Appending it is invalid.
+    site()
+        .mount(directory().desc(|s| s.title))
+        .project(root.path())?;
     for invalid in [
         directory().search(Session::TITLE),
         directory().filter_by(Session::HOST),
@@ -170,10 +173,10 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
         directory().filter_by_as(Session::LIVE, "capacity"),
         directory().filter_by_as(Session::LIVE, "sort"),
         directory().sortable(Session::TITLE),
-        directory().order_by(Session::TITLE.desc()),
+        directory().then_by(Session::TITLE.desc()),
         directory()
             .order_by(Session::ID.asc())
-            .order_by(Session::DAY.asc()),
+            .then_by(Session::DAY.asc()),
     ] {
         assert!(matches!(
             site().mount(invalid).project(root.path()),
@@ -346,7 +349,7 @@ pub(super) async fn exercise(
         .resource::<Session>("district.directory")?
         .in_organization(a)
         .order_by(Session::TITLE.asc())
-        .order_by(Session::SEATS.asc());
+        .then_by(Session::SEATS.asc());
     DECISIONS.store(0, Relaxed);
     assert!(selected.exists().await?);
     assert_eq!(DECISIONS.load(Relaxed), 1);

@@ -71,15 +71,14 @@ let catalog = Resource::<Product>::new()
     .filter_by(Product::SKU)
     .sortable(Product::NAME)
     .sortable(Product::SKU)
-    .order_by(Product::NAME.asc())
-    .order_by(Product::SKU.asc());
+    .order_by((Product::NAME.asc(), Product::SKU.asc()));
 ```
 
 - `?q=P-10&sku=P-10`은 이름과 품번 중 한 곳 이상에 `P-10`이 있고 품번이 정확히 `P-10`인 상품을 찾는다. 선택 문자열도 검색할 수 있다. 여러 필터를 보내면 모두 일치해야 한다. 입력값과 빈 값은 [관리 목록과 같은 규칙](#관리-목록의-검색과-정렬)을 따른다.
-- 기본 순서는 상품명, 같은 상품명 안에서는 품번 오름차순이다. `order_by`를 생략하면 기본 키 내림차순이다. 지정한 열이 모두 같고 기본 키를 명시하지 않았을 때는 기본 키 오름차순으로 순서를 고정한다. 고정 정렬에는 해당 사용자에게 공개하는 열을 사용한다.
+- 기본 순서는 상품명, 같은 상품명 안에서는 품번 오름차순이다. 정렬을 지정하지 않으면 기본 키 내림차순이다. 지정한 열이 모두 같고 기본 키를 명시하지 않았을 때는 기본 키 오름차순으로 순서를 고정한다. 고정 정렬에는 해당 사용자에게 공개하는 열을 사용한다.
 - `?sort=-sku`는 기본 순서를 품번 내림차순으로 교체한다. 한 요청에서 `sortable`로 허용한 한 열을 선택한다. 필터 전용 별칭과 정렬 이름은 독립적이다. 예를 들어 재고 API에서 `threshold=3&sort=-reorder_at`을 쓴다. 허용하지 않은 이름은 400, 계정에게 숨긴 열을 직접 지정하면 403이다. 행마다 감춘 검색·필터·선택 정렬 값은 [페이지를 정할 때](SECURITY.md#읽기와-쓰기-권한을-따로-제한하기) 제외한다.
 - 관리자는 검색·필터·선택 정렬을 각각 상속하거나 교체한다. [OpenAPI](../crates/nuages/src/spec.rs)는 일반 API에서 쓸 수 있는 필터와 빈 값 선택, 정렬 이름을 설명한다. `Route::list`처럼 앱이 직접 만든 목록에서는 계속 앱이 선언한 조회 인자만 받는다.
-- P19부터 `Resource`의 `search`, `filter_by`·`filter_by_as`, `order_by`는 호출한 순서대로 열을 추가한다. 예전처럼 마지막 열만 쓰려면 앞선 호출을 지운다. 같은 용도로 열을 거듭 지정하거나 기본 키 뒤에 다른 정렬 기준을 붙이면 앱을 등록할 때 오류를 돌려준다. [등록과 세 DB의 목록 검사](../crates/nuages/tests/storage/admin_listing.rs)
+- `Resource`의 `search`와 `filter_by`·`filter_by_as`는 호출한 순서대로 열을 추가한다. 기본 정렬은 `order_by`로 교체하고 `then_by`로 동점 기준을 추가한다. 같은 용도로 열을 거듭 지정하거나 기본 키 뒤에 다른 정렬 기준을 붙이면 앱을 등록할 때 오류를 돌려준다. [등록과 세 DB의 목록 검사](../crates/nuages/tests/storage/admin_listing.rs)
 
 ### 검색과 무관한 열만 행마다 숨기기
 

@@ -139,8 +139,7 @@ pub(super) fn catalog() -> Resource<Product> {
         .filter_by(Product::SKU)
         .sortable(Product::NAME)
         .sortable(Product::SKU)
-        .order_by(Product::NAME.asc())
-        .order_by(Product::SKU.asc())
+        .order_by((Product::NAME.asc(), Product::SKU.asc()))
 }
 
 fn low_stock() -> Filter<Product> {

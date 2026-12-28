@@ -120,7 +120,7 @@ Django 6.1.4를 별도 경로에 설치해 CPython 3.13과 메모리 SQLite에�
 
 [Rust의 비교 연산](https://doc.rust-lang.org/std/cmp/trait.PartialOrd.html#method.gt)은 `bool`을 돌려준다. DB에서 평가할 조건은 `gt(0)`처럼 만들고 `&`, `|`, `!`로 조합한다. 호출할 때마다 별도 문법을 해석하는 쿼리 매크로는 도입하지 않았다.
 
-[Django의 정렬](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#order-by)과 [Diesel의 정렬](https://docs.rs/diesel/latest/diesel/query_dsl/trait.QueryDsl.html#method.then_order_by)은 `order_by`를 다시 쓰면 이전 정렬을 교체한다. Nuages에서 이를 그대로 적용하면 기존 목록의 첫 기준과 페이지 경계가 달라진다. 기존 누적 순서를 지키고, 교체할 때만 `reorder_by`를 명시한다. 상위 n개만 필요하면 `limit(n)`, 다음 페이지의 유무도 필요하면 `page`를 사용한다.
+[Django의 정렬](https://docs.djangoproject.com/en/6.1/ref/models/querysets/#order-by)과 [Diesel의 정렬](https://docs.rs/diesel/latest/diesel/query_dsl/trait.QueryDsl.html#method.then_order_by)은 `order_by`를 다시 쓰면 이전 정렬을 교체한다. P58까지 Nuages는 이전 기준을 누적했다. 공용 조회에 기본 정렬이 있으면 호출자가 요청한 정렬이 동점에만 적용되고, 먼저 고유 키로 정렬한 경우에는 효과가 없었다. P60부터 `order_by`는 정렬을 교체하고 `then_by`는 추가한다. 기존 목록의 첫 기준과 페이지 경계를 유지하는 [전환 방법](UPGRADING.md#p60-정렬-호출-옮기기)을 제공한다. 상위 n개만 필요하면 `limit(n)`, 다음 페이지의 유무도 필요하면 `page`를 사용한다.
 
 이 비교는 API의 사용성과 의미를 다룬다. [동일 SQL과 결과 비교](../crates/nuages/tests/storage/resource_reads.rs)는 이 예제의 동등성을 확인한다. 프레임워크 사이의 성능 순위나 IDE별 자동완성은 측정하지 않았다.
 

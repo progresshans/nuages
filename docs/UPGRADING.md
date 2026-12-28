@@ -1,5 +1,20 @@
 # Nuages 개발 버전 설치와 업그레이드
 
+## P60 정렬 호출 옮기기
+
+P58까지 사용하던 단일 정렬은 유지한다. **여러 번 지정한 정렬은 컴파일이 성공해도 결과 순서가 달라질 수 있다.** 저장 구조와 이력은 바뀌지 않는다.
+
+| 기존 의도 | P60 작성법 |
+| --- | --- |
+| 이름순, 동점은 품번순 | `query.order_by((p.name.asc(), p.sku.asc()))` 또는 `query.asc(\|p\| p.name).then_asc(\|p\| p.sku)` |
+| 기존 정렬을 가격순으로 교체 | `query.order_by(p.price.desc())` 또는 `query.desc(\|p\| p.price)` |
+| 호출자가 고른 정렬 뒤에 동점 기준 추가 | `query.then_by(p.id.desc())` 또는 `query.then_desc(\|p\| p.id)` |
+| 명시적 정렬을 지우고 기본값 복원 | `query.clear_ordering()` |
+
+1. 모델, 리소스 등록, 요청·트랜잭션 보고서, 그룹, 선택 결과와 집합에서 `order_by`, `asc`, `desc`를 거듭 쓰는 곳을 찾는다. 기존 순서를 유지하려면 두 번째부터 `then_by`, `then_asc`, `then_desc`로 바꾼다. [Supply 상품 목록](../examples/supply/src/inventory.rs)처럼 고정 순서는 튜플이 간결하다.
+2. [공용 보고서](../crates/nuages/tests/storage/reports/resource.rs)에서 호출자의 정렬을 유지할 때는 첫 호출부터 `then_by`를 쓴다. `project` 뒤에서 새로 `order_by`를 호출하면 원래 조회의 정렬도 교체된다. 결과 정렬 뒤에 원래 기준까지 유지하려면 필요한 열을 선택하고 그 순서대로 명시한다.
+3. 동일한 값과 NULL을 포함한 페이지 경계, 집계의 동점과 목록에서 가린 열을 확인한다. 최종 정렬이 바뀌면 기존 커서로 이어 읽을 수 없으므로 첫 페이지에서 다시 시작한다. [커서·순위 검사](../crates/nuages/tests/storage/seek/ordering.rs)
+
 ## P50 앱을 P58로 옮기기
 
 [Orchard](../dev/orchard/README.md)처럼 **프레임워크 버전과 앱 버전을 따로 움직인다.** 이전 앱으로 백업을 읽고 쓸 수 있는지 먼저 확인한다. CLI, 런타임과 매크로에 같은 소스 묶음이나 Git 커밋을 지정한다. 이전 실행 파일과 원본 이력, 앱의 잠금 파일은 보관한다. 서로 다른 소스와 같은 버전 번호를 갖는 빌드는 [경로를 분리](LOCAL_DEVELOPMENT.md#같은-소스에서-검사를-묶는-방법)한다.
@@ -364,12 +379,12 @@ P36에서 Rust 타입만 감싸도 기존 값이 새 검증을 통과하지 못�
 
 ## P21 이후 ORM 공개 API
 
-기존 `Product::query().filter(Product::STOCK.gt(0))`와 `order_by` 호출을 유지할 수 있다. 새 표기만 도입하는 앱에는 모델 변경이나 데이터 이전이 필요 없다. [작성 예제](MODELS.md#모델에서-조건과-정렬-선택하기)
+기존 `Product::query().filter(Product::STOCK.gt(0))`와 단일 `order_by` 호출을 유지할 수 있다. 새 표기만 도입하는 앱에는 모델 변경이나 데이터 이전이 필요 없다. [작성 예제](MODELS.md#모델에서-조건과-정렬-선택하기)
 
 - `use nuages::prelude::*` 또는 `use nuages::data::Model`로 시작한다. `#[derive(Model)]`이 열 묶음을 만든다. 손으로 구현한 기존 모델에는 새 필수 항목이 없다. 앱이 이미 같은 이름의 함수를 정의했다면 `<Product as Model>::cols()` 또는 `<Product as Model>::filter(...)`로 선택한다.
 - 기존 조건을 유지할 때는 `query.filter_with(|p| ...)`를 쓴다. `Product::filter`는 새 조회를 시작한다. 기존 목록이나 보고서를 다시 시작하면 호출자가 앞에서 설정한 조건을 잃을 수 있다.
 - 필터와 `&`·`|`는 이제 필수 불리언 열도 받는다. 예전에 직접 변환하던 `query.filter(value.into())`에서 변환 대상이 모호하면 `query.filter(value)`로 전달하거나 먼저 `let condition: Filter<Product> = value.into();`로 타입을 지정한다.
-- `order_by`는 이전 기준 뒤에 추가한다. 이전 정렬을 없애려면 `reorder_by`를 쓴다. [행 범위](MODELS.md#정해진-행-수와-페이지-구분하기)를 쓸 때는 `Query<M>`에 먼저 조건과 정렬을 추가하고 마지막에 `limit`이나 `offset`을 호출한다. 결과를 반환하는 함수의 타입은 `nuages::data::BoundedRows<M>`이다.
+- 정렬을 여러 번 지정했다면 [P60 정렬 전환](#p60-정렬-호출-옮기기)을 확인한다. [행 범위](MODELS.md#정해진-행-수와-페이지-구분하기)를 쓸 때는 `Query<M>`에 먼저 조건과 정렬을 추가하고 마지막에 `limit`이나 `offset`을 호출한다. 결과를 반환하는 함수의 타입은 `nuages::data::BoundedRows<M>`이다.
 
 ## P21 표현식과 데이터 이전
 
@@ -407,7 +422,7 @@ nuages migrations plan
 
 조회 API와 명령 선택은 저장 이력을 바꾸지 않는다. 다음 경우에는 앱 코드를 함께 수정한다.
 
-1. [목록 설정](WEB.md#여러-열에서-검색하고-정렬하기)에서 반복한 `Resource::search`, `filter_by`·`filter_by_as`, `order_by`는 이제 누적된다. 교체를 의도했다면 마지막 설정만 남긴다. 같은 역할의 열 중복과 기본 키 뒤의 무효 정렬은 등록 오류다. 관리자 전용 설정과 별도로 일반 API의 검색·필터·정렬 가능 열을 검토한다.
+1. [목록 설정](WEB.md#여러-열에서-검색하고-정렬하기)에서 반복한 `Resource::search`, `filter_by`·`filter_by_as`는 누적된다. 기본 정렬은 [P60 규칙](#p60-정렬-호출-옮기기)을 따른다. 같은 역할의 열 중복과 기본 키 뒤의 무효 정렬은 등록 오류다. 관리자 전용 설정과 별도로 일반 API의 검색·필터·정렬 가능 열을 검토한다.
 2. 운영자가 한 시점의 통계를 읽는 명령은 [사용자별 스냅샷](API.md#운영자-명의의-읽기-전용-보고서)을 사용한다. 기존 쓰기 명령은 유지한다. 조직별 보고서는 해당 조직의 권한을 계속 확인한다.
 3. [이름 변경](DATABASES.md#일반-열-이름-변경)은 이전 열이 있는 앱에서만 지정한다. `migrations make --dry-run --rename app.Model old new`의 결과와 데이터 의미를 확인하고 같은 명시적 변경으로 파일을 한 번 만든다. 새 파일을 포함한 버전으로 `migrations check`, 대상 DB에서 `status`·`plan` 후 `apply`를 실행한다. v3 열 변환은 자동 역적용할 수 없다. 변경 전 백업·복원과 이전 실행 파일의 호환 시점을 준비한다. 기존 원본 파일을 편집하지 않는다.
 
