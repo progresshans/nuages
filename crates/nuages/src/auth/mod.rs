@@ -77,9 +77,8 @@ pub struct Accounts {
     idle: u32,
     absolute: u32,
     reset_ttl: u32,
-    login_limit: attempts::LoginLimit,
-    attempts: u32,
-    window: u32,
+    local_login_limit: Option<attempts::Window>,
+    action_limit: attempts::Window,
     mailbox: Option<MailboxConfig>,
     mail_capacity: u16,
     origin: String,
@@ -116,9 +115,8 @@ impl Accounts {
             idle: 30 * 60,
             absolute: 12 * 60 * 60,
             reset_ttl: 15 * 60,
-            login_limit: attempts::LoginLimit::Default,
-            attempts: 10,
-            window: 5 * 60,
+            local_login_limit: Some(attempts::Window::DEFAULT),
+            action_limit: attempts::Window::DEFAULT,
             mailbox: None,
             mail_capacity: 16,
             origin: String::new(),
@@ -282,9 +280,8 @@ impl Accounts {
             || self.idle == 0
             || self.idle > self.absolute
             || self.reset_ttl == 0
-            || !self.login_limit.valid()
-            || self.attempts == 0
-            || self.window == 0
+            || self.local_login_limit.is_some_and(|limit| !limit.valid())
+            || !self.action_limit.valid()
         {
             return Err(Error::Invalid("invalid account limits"));
         }

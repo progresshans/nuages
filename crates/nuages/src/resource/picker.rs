@@ -14,6 +14,49 @@ use std::{collections::BTreeSet, sync::Arc};
 mod form;
 mod target;
 
+/// A nested resource's read projection, optionally paired with its picker label.
+///
+/// Return this from a helper such as `topic_picker()` and pass it to
+/// [`Resource::nested`]. Clones share the target declaration. The enclosing
+/// reference, organization and actor are resolved separately for each use.
+pub struct RelationView<T, Site = ()> {
+    resource: Arc<Resource<T, Site>>,
+    label: Option<&'static Field>,
+}
+
+impl<T, Site> From<Resource<T, Site>> for RelationView<T, Site> {
+    fn from(resource: Resource<T, Site>) -> Self {
+        Self {
+            resource: Arc::new(resource),
+            label: None,
+        }
+    }
+}
+
+impl<T, Site> Clone for RelationView<T, Site> {
+    fn clone(&self) -> Self {
+        Self {
+            resource: self.resource.clone(),
+            label: self.label,
+        }
+    }
+}
+
+impl<T: Policy<Site>, Site: 'static> RelationView<T, Site> {
+    pub(super) fn bind<M: Model>(
+        self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        pickers: &mut Vec<Picker>,
+    ) -> Arc<Resource<T, Site>> {
+        if let Some(label) = self.label {
+            let mut picker = Picker::new(via, self.resource.clone(), label, None);
+            picker.nested = true;
+            pickers.push(picker);
+        }
+        self.resource
+    }
+}
+
 pub(super) struct Picker {
     field: &'static Field,
     valid: bool,
@@ -25,7 +68,7 @@ impl Picker {
     fn new<M: Model, T: Policy<Site>, Site: 'static>(
         via: Column<M, impl Relation<T> + Store + 'static>,
         choices: Arc<Resource<T, Site>>,
-        label: Column<T, impl Ordered<Bound = String>>,
+        label: &'static Field,
         eligible: Option<fn(&Actor) -> Filter<T>>,
     ) -> Self {
         Self {
@@ -34,7 +77,7 @@ impl Picker {
             nested: false,
             choices: Box::new(target::Source {
                 resource: choices,
-                label: label.field(),
+                label,
                 eligible,
             }),
         }
@@ -56,7 +99,7 @@ impl<M: Model> Admin<M> {
         label: Column<T, impl Ordered<Bound = String>>,
     ) -> Self {
         self.pickers
-            .push(Picker::new(via, Arc::new(choices), label, None));
+            .push(Picker::new(via, Arc::new(choices), label.field(), None));
         self
     }
 }
@@ -72,8 +115,18 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         label: Column<T, impl Ordered<Bound = String>>,
     ) -> Self {
         self.pickers
-            .push(Picker::new(via, Arc::new(choices), label, None));
+            .push(Picker::new(via, Arc::new(choices), label.field(), None));
         self
+    }
+
+    /// Pair this projection with a text label for [`Resource::nested`].
+    /// The target must expose both its key and the label. Selection,
+    /// assignment and nested reads share this same resource's policy.
+    pub fn picker(self, label: Column<M, impl Ordered<Bound = String>>) -> RelationView<M, Site> {
+        RelationView {
+            resource: Arc::new(self),
+            label: Some(label.field()),
+        }
     }
 
     /// Return a nested object and offer searchable choices for its scalar
@@ -85,16 +138,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// A blank optional choice clears the link. Omitting it on PATCH or
     /// choosing "keep" in an edit form preserves the current relationship.
     pub fn nested_with_picker<T: Policy<ChildSite>, ChildSite: 'static>(
-        mut self,
+        self,
         via: Column<M, impl Relation<T> + Store + 'static>,
         child: Resource<T, ChildSite>,
         label: Column<T, impl Ordered<Bound = String>>,
     ) -> Self {
-        let child = Arc::new(child);
-        let mut picker = Picker::new(via, child.clone(), label, None);
-        picker.nested = true;
-        self.pickers.push(picker);
-        self.nested_shared(via, child)
+        self.nested(via, child.picker(label))
     }
 
     /// Restrict new assignments further without hiding readable historical
@@ -109,8 +158,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         label: Column<T, impl Ordered<Bound = String>>,
         eligible: fn(&Actor) -> Filter<T>,
     ) -> Self {
-        self.pickers
-            .push(Picker::new(via, Arc::new(choices), label, Some(eligible)));
+        self.pickers.push(Picker::new(
+            via,
+            Arc::new(choices),
+            label.field(),
+            Some(eligible),
+        ));
         self
     }
 

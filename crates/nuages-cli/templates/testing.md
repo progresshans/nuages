@@ -18,8 +18,9 @@ the checked-in files and `nuages check --database` to verify an installation.
 By default, local password login allows ten failed attempts per identifier
 in a five-minute window. Successful sign-ins do not consume or reset this
 budget. To change the window, add `.login_failure_limit(5, 300)` to the
-`Accounts` builder in `src/lib.rs`. If you set only `.attempt_limit(...)`,
-it counts every login attempt, including successful sign-ins.
+`Accounts` builder. Use `.account_action_limit(3, 300)` to set a separate
+limit for operations such as password reset requests and email verification.
+Each operation has its own counter.
 
 Only choose `.external_login_limit()` if your app or gateway enforces
 equivalent protection on every password login path. `nuages check --deploy`

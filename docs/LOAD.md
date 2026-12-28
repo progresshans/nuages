@@ -224,7 +224,19 @@ done
 | `NUAGES_LOGIN_PROFILE` | 동시 요청 수 | 계산 설정 |
 | --- | --- | --- |
 | `default` | 12, 100 | 앱의 기본 7 MiB, 작업자 자동 선택과 기본 대기열·기한을 유지한다. 용량으로 인한 503은 따로 센다. |
+| `capacity` | 12, 100 | 7 MiB·5회와 같은 라우터에서 계산 작업자 수, 추가 대기 수와 계산 시작 기한만 지정한다. 거절도 측정한다. |
 | `argon7`, `argon19`, `pbkdf2` | 100, 500, 1,000 | 각각 7 MiB·5회, 19 MiB·2회, PBKDF2-HMAC-SHA256 60만 회다. 모두 계산 4건·추가 대기 1,024건·시작 기한 300초로 맞추고 전원 성공을 확인한다. |
+
+같은 실행 파일에서 대기 자리 수만 바꾸는 예다. 작업자 수와 기한은 양수, 추가 대기는 0 이상이어야 한다. 아래 환경 변수 세 개는 `capacity`에서만 읽는다. 기존 기본값은 작업자 4개를 고른 기기에서 첫 조합과 같다. 결과의 `password`에서 실제 설정과 포화·기한 초과를 구분한다.
+
+```sh
+for queued in 128 256 512 1024
+do
+  NUAGES_TEST_ENGINE=sqlite NUAGES_LOGIN_PROFILE=capacity NUAGES_LOGIN_WIDTH=1000 \
+  NUAGES_LOGIN_WORKERS=4 NUAGES_LOGIN_QUEUE="$queued" NUAGES_LOGIN_WAIT_SECONDS=3 \
+    "$bin" --ignored --exact load::comparison::product_logins --nocapture --test-threads=1 || exit 1
+done
+```
 
 모든 조합은 Tokio 실행 스레드 4개, DB 풀 4개를 쓴다. 한 번에 한 규모만 확인하려면 `NUAGES_LOGIN_WIDTH`를 `12`, `100`, `500`, `1000` 중 하나로 지정한다. 긴 기한과 대기량은 비교용이다. 기본 수용량의 자동 조정은 한 프로세스 안에서 일어나며 여러 프로세스의 메모리를 합산하지 않는다.
 

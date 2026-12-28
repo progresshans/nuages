@@ -3,40 +3,53 @@
 use super::{Accounts, Actor, Auth, Conn, Dialect, Error, Pool, Result, db, digest};
 
 #[derive(Clone, Copy)]
-pub(super) enum LoginLimit {
-    Default,
-    AllAttempts,
-    Failures(u32, u32),
-    External,
+pub(super) struct Window {
+    max: u32,
+    seconds: u32,
 }
 
-impl LoginLimit {
+impl Window {
+    pub(super) const DEFAULT: Self = Self {
+        max: 10,
+        seconds: 5 * 60,
+    };
+
     pub(super) fn valid(self) -> bool {
-        !matches!(self, Self::Failures(0, _) | Self::Failures(_, 0))
+        self.max > 0 && self.seconds > 0
+    }
+
+    fn budget(self, action: &'static str, subject: &str) -> Budget {
+        Budget {
+            key: digest(action, &subject.to_ascii_lowercase()),
+            window: self,
+        }
     }
 }
 
 impl Accounts {
-    /// Count all attempts per operation and normalized subject, including
-    /// unknown accounts. Explicitly setting this retains the legacy login
-    /// behavior (including successful and rejected attempts), unless a
-    /// login-specific policy is also set, in either order.
+    /// Limit attempts per account operation and normalized subject, including
+    /// reset requests and verification links. Defaults to 10 in 300 seconds.
+    /// When password throttling is delegated, this also protects local staff
+    /// factors. Use [Self::login_failure_limit] for password sign-ins.
     #[must_use]
-    pub fn attempt_limit(mut self, attempts: u32, seconds: u32) -> Self {
-        self.attempts = attempts;
-        self.window = seconds;
-        if matches!(self.login_limit, LoginLimit::Default) {
-            self.login_limit = LoginLimit::AllAttempts;
-        }
+    pub fn account_action_limit(mut self, attempts: u32, seconds: u32) -> Self {
+        self.action_limit = Window {
+            max: attempts,
+            seconds,
+        };
         self
     }
 
     /// Count failed local sign-ins, including unknown accounts and invalid
     /// factors, across processes. A success neither spends nor resets a
-    /// window. Other operations retain their separate attempt budgets.
+    /// window. Defaults to 10 failures in 300 seconds, independently of
+    /// [Self::account_action_limit].
     #[must_use]
     pub fn login_failure_limit(mut self, failures: u32, seconds: u32) -> Self {
-        self.login_limit = LoginLimit::Failures(failures, seconds);
+        self.local_login_limit = Some(Window {
+            max: failures,
+            seconds,
+        });
         self
     }
 
@@ -45,55 +58,43 @@ impl Accounts {
     /// factor protection, recovery limits or password compute limits.
     #[must_use]
     pub fn external_login_limit(mut self) -> Self {
-        self.login_limit = LoginLimit::External;
+        self.local_login_limit = None;
         self
     }
 
     pub(crate) fn delegates_login_limit(&self) -> bool {
-        matches!(self.login_limit, LoginLimit::External)
+        self.local_login_limit.is_none()
     }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Budget {
     key: [u8; 32],
-    max: u32,
-    seconds: u32,
+    window: Window,
 }
 
 impl Auth {
-    fn budget(&self, action: &'static str, subject: &str) -> Budget {
-        Budget {
-            key: digest(action, &subject.to_ascii_lowercase()),
-            max: self.config.attempts,
-            seconds: self.config.window,
-        }
-    }
-
     pub(super) async fn attempt(&self, action: &'static str, subject: &str) -> Result<()> {
-        self.budget(action, subject).record(&self.pool).await
+        self.config
+            .action_limit
+            .budget(action, subject)
+            .record(&self.pool)
+            .await
     }
 
-    pub(super) async fn begin_login(&self, name: &str) -> Result<Option<Budget>> {
-        let budget = self.budget("login", name);
-        match self.config.login_limit {
-            LoginLimit::Default => Ok(Some(budget)),
-            LoginLimit::Failures(max, seconds) => Ok(Some(Budget {
-                max,
-                seconds,
-                ..budget
-            })),
-            LoginLimit::AllAttempts => {
-                budget.record(&self.pool).await?;
-                Ok(None)
-            }
-            LoginLimit::External => Ok(None),
-        }
+    pub(super) fn login_failure_budget(&self, name: &str) -> Option<Budget> {
+        self.config
+            .local_login_limit
+            .map(|limit| limit.budget("login", name))
     }
 
     pub(super) fn staff_factor_budget(&self, user: &Actor) -> Option<Budget> {
         (self.config.delegates_login_limit() && self.config.staff_mfa_enabled() && user.is_staff())
-            .then(|| self.budget("login-factor", &user.id.to_string()))
+            .then(|| {
+                self.config
+                    .action_limit
+                    .budget("login-factor", &user.id.to_string())
+            })
     }
 }
 
@@ -116,7 +117,7 @@ impl Budget {
         .await?;
         if let Some((count, end, now)) = state
             && now < end
-            && count >= i64::from(self.max)
+            && count >= i64::from(self.window.max)
         {
             return Err(Error::RateLimited((end - now) as u64));
         }
@@ -163,7 +164,7 @@ impl Budget {
             .await?;
         let (count, end, now) = self.read(conn, true).await?.ok_or(Error::Storage)?;
         let (next, deadline) = if now >= end {
-            (1, now + i64::from(self.seconds))
+            (1, now + i64::from(self.window.seconds))
         } else {
             (count + 1, end)
         };

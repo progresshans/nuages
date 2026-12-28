@@ -305,7 +305,7 @@ async fn rejected_claims_never_offer_a_link_or_allow_callback_reuse() -> Result<
         let server = Mock::new(provider).await?;
         let app = start(
             dir.path(),
-            server.enable(Accounts::username().attempt_limit(30, 300)),
+            server.enable(Accounts::username().account_action_limit(30, 300)),
             None,
             false,
         )

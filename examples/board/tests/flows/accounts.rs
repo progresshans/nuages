@@ -213,7 +213,8 @@ async fn disabled_signup_has_no_route_and_throttling_returns_retry_after() -> Re
             Accounts::username()
                 .local_mailbox()
                 .reset_url("/frontend/confirm/")
-                .attempt_limit(1, 120),
+                .account_action_limit(1, 120)
+                .login_failure_limit(2, 120),
         )
         .api_only()
         .project(root.path())?;
@@ -235,6 +236,11 @@ async fn disabled_signup_has_no_route_and_throttling_returns_retry_after() -> Re
         .post_json(RESET, json!({"username":"ABSENT"}))
         .await?
         .expect_status(204);
+    // The reset budget is spent, but the second password failure is still allowed.
+    browser
+        .post_json(LOGIN, attempt.clone())
+        .await?
+        .expect_status(422);
     for (path, body) in [(LOGIN, attempt), (RESET, json!({"username":"absent"}))] {
         let limited = browser.post_json(path, body).await?.expect_status(429);
         assert_eq!(limited.json()?["code"], "rate_limited");
