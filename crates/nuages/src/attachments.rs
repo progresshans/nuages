@@ -17,7 +17,7 @@ use crate::{Application, Error, Result, app::Runtime, auth::Actor, db::Pool};
 pub(crate) use ledger::{Batch, Record};
 pub use provider::FileStorage;
 pub use transfer::AttachmentStream;
-use transfer::Validation;
+use transfer::{Permit, Validation};
 pub(crate) use upload::Uploads;
 
 pub(crate) const SCHEMA: &str = include_str!("attachments/schema.sql");
@@ -225,31 +225,35 @@ pub(crate) struct Files {
 }
 
 impl Files {
+    fn acquire(&self) -> Result<Permit> {
+        self.capacity
+            .clone()
+            .try_acquire_owned()
+            .map(Arc::new)
+            .map_err(|_| Error::Unavailable)
+    }
+
     pub(crate) async fn stream(&self, records: &[Record]) -> Result<AttachmentStream> {
         let [file] = records else {
             return Err(Error::NotFound);
         };
-        let permit = self
-            .capacity
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Error::Unavailable)?;
-        let chunks = self.store.chunks(file, self.memory_threshold).await?;
+        let permit = self.acquire()?;
+        let chunks = self
+            .store
+            .chunks(file, self.memory_threshold, &permit)
+            .await?;
         Ok(AttachmentStream::new(file, chunks, permit))
     }
 
     pub(crate) async fn load(&self, records: &[Record]) -> Result<Vec<AttachedFile>> {
-        let _permit = self
-            .capacity
-            .try_acquire()
-            .map_err(|_| Error::Unavailable)?;
+        let permit = self.acquire()?;
         let mut output = Vec::new();
         for file in records {
             output.push(AttachedFile {
                 id: file.id.clone(),
                 slot: file.slot.clone(),
                 name: file.name.clone(),
-                bytes: self.store.read(file).await?,
+                bytes: self.store.read(file, &permit).await?,
             });
         }
         Ok(output)

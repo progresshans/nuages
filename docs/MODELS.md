@@ -6,9 +6,11 @@ Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 
 
 ## 모델에서 조회하고 실행하기
 
-저장 전용 모델에서는 평소 연결을 넘기지 않는다. 아래는 `Product`가 등록된 앱의 예다. 모델의 `filter`나 `order_by`에서 시작하거나, 기존 조건을 보존하려면 그 조회에 이어서 쓴다. 모델 상수와 `cols()`도 사용할 수 있다.
+저장 전용 모델에서는 평소 연결을 넘기지 않는다. 아래는 [판매 여부·가격·재고가 있는 Product](#모델에서-조건과-정렬-선택하기)를 등록한 앱의 예다. 모델의 `filter`나 `order_by`에서 시작하거나, 기존 조건을 보존하려면 그 조회에 이어서 쓴다. 모델 상수와 `cols()`도 사용할 수 있다.
 
 ```rust
+projection!(ProductView for Product { id, stock, price });
+
 let product = Product::get(id).await?;
 let active = Product::filter(|p| p.is_active & p.stock.gt(0));
 let offers = active.clone().desc(|p| p.price).limit(20).all().await?;
@@ -697,7 +699,7 @@ let budget_card = cards.refine(Product::PRICE.lt(100)).first().await?;
 
 - 메서드는 같은 공개 범위로 선언하고 `self`를 받아 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
 - 본문에서 `self.filter`, `self.filter_with`, `self.order_by`, `self.then_by`와 정렬 클로저를 조합한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
-- [Shop 상품 목록](../examples/shop/src/catalog.rs)처럼 `select::<ProductView>()` 뒤에도 이름 붙인 조건과 정렬을 이어 쓸 수 있다. 조건과 정렬은 결과 구조체에 없는 원본 열도 사용할 수 있다. `filter(|p| …)`와 `filter_with(|p| …)`는 같은 열 선택을 사용한다. 기존 필터 식은 `refine(조건)`으로 분기한다. `clone()`은 데이터나 연결을 복사하지 않으며 결과 타입이 `Clone`일 필요도 없다.
+- [Shop 상품 목록](../examples/shop/src/catalog.rs)처럼 `select::<ProductView>()` 뒤에도 이름 붙인 조건과 정렬을 이어 쓸 수 있다. 조건과 정렬은 결과 구조체에 없는 원본 열도 사용할 수 있다. 조회에 이어서 쓸 때는 선택 전후 모두 `filter(Product::STOCK.gt(0))` 또는 `filter_with(|p| p.stock.gt(0))`을 사용한다. 모델에서 시작하는 클로저는 `Product::filter(|p| …)`로 쓴다. 기존 조회를 유지하면서 조건을 더할 때는 `refine(조건)`으로 분기한다. `clone()`은 데이터나 연결을 복사하지 않으며 결과 타입이 `Clone`일 필요도 없다.
 - 관계를 포함한 결과에서 `one()`은 부모를 최대 두 행 확인한다. 여러 부모가 일치하면 자식 목록을 가져오기 전에 `MultipleObjects`를 반환한다. 한 부모가 일치하면 별도 건수 조회 없이 해당 관계를 읽는다. `first()`와 `page(1, 1)`는 여러 건이 일치해도 첫 행의 관계를 읽는다. [같은 조회에서 SQL 횟수와 결과 비교](../crates/nuages/tests/storage/relations/named.rs)
 - 등록 리소스에서는 `view.objects().available()` 또는 `report.resource::<Product>("catalog.items")?.available()`처럼 기존 조회에 붙인다. 메서드는 호출한 조회의 권한, 부모, 조직, 필터를 유지한다. 예제의 `is_active`와 `stock`이 이 리소스에서 허용된 열이어야 한다. [Supply](../examples/supply/src/inventory.rs)는 이 방식으로 관리자 목록과 보고서에 같은 재고 조건을 적용한다.
 - `Product::available()`은 저장 모델에서 새 조회를 시작한다. 이름을 붙여도 직접 조회 권한이 생기지 않는다. [범위 검사](../crates/nuages/tests/storage/reports/resource.rs)는 같은 메서드를 조건이 다른 직접 조회, 화면, 트랜잭션, 제한된 공개 열에서 호출해 결과를 대조한다.
@@ -1152,7 +1154,7 @@ let tickets = Query::new(Ticket::VALID.eq(true)).order_by(Ticket::SEAT.asc());
 let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT)).await?;
 ```
 
-- `project_page`는 지정한 열로 한 페이지를 읽는다. `join_page`는 자식 조건을 LEFT JOIN의 ON에 넣는다. 참조가 비어 있거나 조건을 통과한 대상이 없으면 `None`이다. 대상은 있지만 선택한 열이 NULL이면 `Some(None)`이다.
+- 직접 조회에서는 `shows.project(Show::ID).page(&mut tx, 1, 20)`으로 지정한 열의 한 페이지를 읽는다. [권한이 적용된 조회](#권한을-적용한-열-선택과-집계)는 `scope.project_page(Show::ID, 1)`을 사용한다. `join_page`는 자식 조건을 LEFT JOIN의 ON에 넣는다. 참조가 비어 있거나 조건을 통과한 대상이 없으면 `None`이다. 대상은 있지만 선택한 열이 NULL이면 `Some(None)`이다.
 - `prefetch`의 결과는 부모 키를 기준으로 묶은 목록이다. 보이는 자식이 없는 키는 결과 맵에서 빠진다. 부모 조건을 다시 검사하므로 다른 조직의 키를 섞거나 페이지 조회 후 접근 권한이 바뀌어도 범위를 넓히지 않는다.
 - `prefetch_through`는 중간 모델의 필터와 정렬도 적용한다. 다중 관계마다 별도 목록을 얻으며 페이지를 증식시키지 않는다. 키를 중복 제거하고 기존 필터의 바인딩 수를 반영해 나눈다. [혼합 키와 조회 횟수 검사](../crates/nuages/tests/storage/relations.rs)는 1개, 20개, 905개의 부모를 읽는다.
 

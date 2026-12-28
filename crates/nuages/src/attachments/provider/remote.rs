@@ -1,7 +1,7 @@
 //! Large objects use a single signed conditional PUT. The public multipart
 //! completion API overwrites existing objects and cannot replace this guard.
 //! The credential provider and request signing stay with object_store.
-use super::{Chunks, Payload, Record};
+use super::{Chunks, Payload, Permit, Record};
 use crate::{Error, Result};
 use axum::http::{Method, Request, StatusCode, header};
 use futures_util::TryStreamExt;
@@ -40,7 +40,13 @@ impl S3 {
         })
     }
 
-    pub(super) async fn put_stream(&self, path: &Path, file: &Record, data: Payload) -> Result<()> {
+    pub(super) async fn put_stream(
+        &self,
+        path: &Path,
+        file: &Record,
+        data: Payload,
+        permit: &Permit,
+    ) -> Result<()> {
         // The path is the framework's generated hexadecimal key. Neither a
         // user filename nor a signature appears in the URL.
         let url = format!("{}/{path}", self.bucket_url);
@@ -69,7 +75,7 @@ impl S3 {
             }
         }
         let body = Chunks::new(data, file.size as usize)
-            .stream(None)
+            .stream(permit.clone())
             .map_err(|_| std::io::Error::other("attachment read interrupted"));
         let response = self
             .upload

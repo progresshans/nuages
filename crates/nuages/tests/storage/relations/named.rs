@@ -83,7 +83,7 @@ pub(super) async fn selected(
     assert_eq!((row.id, row.panel.len(), row.seats.len()), (opening, 2, 2));
     // No preliminary count: the parent and the two child sets suffice.
     assert_eq!((stats.statements, stats.rows_returned), (3, 5));
-    let missing = programs.clone().filter(|s| s.id.eq(other_team));
+    let missing = programs.clone().filter(Show::ID.eq(other_team));
     assert!(matches!(
         assert_queries(1, missing.one()).await,
         Err(Error::NotFound)
