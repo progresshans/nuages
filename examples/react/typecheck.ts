@@ -5,6 +5,8 @@ import type { Conflict, PermissionDenied, Output as BoardOutput } from "./board.
 import { supply, operations as supplyOps } from "./supply.generated.js";
 import { shop, operations as shopOps } from "./shop.generated.js";
 import type { Access, Input, Output, Path, Query, Responses, ShopClient } from "./shop.generated.js";
+import { orderRequests, operations as requestOps } from "./orderRequests.generated.js";
+import type { RequestHeaders, ResponseHeaders } from "./orderRequests.generated.js";
 import { agenda, operations as agendaOps } from "./agenda.generated.js";
 import type { Access as AgendaAccess } from "./agenda.generated.js";
 import { connectGenerated, InvalidInput, Problem, type Send } from "./wire.js";
@@ -79,6 +81,31 @@ export async function checkClients(send: Send, csrf: () => string | undefined) {
   await store.orders();
   // @ts-expect-error Only a numeric page is supported.
   await store.products(path.org, { page: "1" });
+
+  const tracking = await connectGenerated("orderRequests", orderRequests, requestOps, send, csrf);
+  const submission = await tracking.submit(path.org, input);
+  const accepted: 200 | 202 = submission.status;
+  const monitor: string = submission.body.status_url;
+  const progress = await tracking.progress(path.org, submission.body.id);
+  const tag: ResponseHeaders<"progress"> = progress.headers;
+  const headers: RequestHeaders<"progress"> = { "If-None-Match": tag.ETag };
+  const checked = await tracking.progress(path.org, submission.body.id, { lang: "en" }, headers);
+  if (checked.status === 304) {
+    const noBody: undefined = checked.body;
+    // @ts-expect-error A 304 carries no JSON representation.
+    checked.body.approved;
+  } else {
+    const modified: 200 = checked.status;
+    const approved: boolean = checked.body.approved;
+  }
+  // @ts-expect-error A normal receipt client has no tracking operations.
+  await store.progress(path.org, "1");
+  // @ts-expect-error The generated method only accepts the declared condition.
+  await tracking.progress(path.org, "1", {}, { "X-Other": "value" });
+  // @ts-expect-error The validator is a header, never a query parameter.
+  await tracking.progress(path.org, "1", { "If-None-Match": tag.ETag });
+  // @ts-expect-error An acceptance is distinct from a creation receipt.
+  const created: 201 = submission.status;
 
   const inquiries = await connectGenerated("agenda", agenda, agendaOps, send, csrf);
   const guest: AgendaAccess<"inquiry"> = agendaOps.inquiry.access;

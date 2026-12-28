@@ -4,7 +4,7 @@ export class Pending extends Error {}
 
 // Board and Shop share a browser session protocol. A separate adapter owns
 // each connection, its request locks and its epoch. No React dependency.
-export async function browserSession(name, bind, operations, send) {
+export async function browserSession(name, bind, operations, send, onSessionChange = () => {}) {
   let csrf;
   let userId;
   let epoch = 0;
@@ -21,8 +21,13 @@ export async function browserSession(name, bind, operations, send) {
     }
   }
 
-  function invalidate() {
+  function advance() {
     epoch++;
+    onSessionChange();
+  }
+
+  function invalidate() {
+    advance();
     csrf = undefined;
     userId = undefined;
   }
@@ -44,7 +49,7 @@ export async function browserSession(name, bind, operations, send) {
   // in progress. Login and logout share a lock through the subsequent GET.
   function account(change) {
     return once("session", async () => {
-      epoch++;
+      advance();
       let expected;
       if (change) {
         try {
@@ -83,7 +88,7 @@ export async function browserSession(name, bind, operations, send) {
       });
       // A background check started before a login must not reset the new user.
       if (started !== epoch) return;
-      if (latest.csrf !== csrf) {
+      if (latest.csrf !== csrf || latest.user?.id !== userId) {
         invalidate();
         throw new SessionChanged();
       }
