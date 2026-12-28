@@ -1,5 +1,20 @@
 # Nuages 개발 버전 설치와 업그레이드
 
+## P59 리소스와 화면 이전
+
+P58까지 같은 동작을 제공하던 다음 호출을 한 가지 표기로 정리했다. 앱의 Rust 소스와 자동 화면을 덮어쓴 템플릿을 함께 확인한다. 이 변경에는 DB 이전이 필요 없다.
+
+| 이전 호출 | 현재 호출 |
+| --- | --- |
+| `resource.schema::<Card>()` | `resource.read_as::<Card>()`로 응답을 선택하고 쓰기를 끈다. `schema!` 선언과 `.with_schema(...)`는 그대로 사용한다. |
+| `admin.filter(column)`, `admin.filter_as(column, key)` | 리소스와 마찬가지로 `admin.filter_by(column)`, `admin.filter_by_as(column, key)`를 쓴다. 쿼리의 조건과 집계에는 계속 `.filter(...)`를 쓴다. |
+| `admin.action_label(label)` | `admin.action_label_for(action, label)`로 작업을 직접 지정한다. 단건과 선택 작업에 같은 이름이 적용된다. |
+| `resource.list_view(name, path, f)` | `resource.view(Route::list(name, path, f))`로 등록한다. 기존 경로 이름, 인증 기본값과 응답 범위를 유지한다. |
+| `tx.project_page(query.project(cols), n, size)` | `query.project(cols).page(&mut tx, n, size)`를 쓴다. 리소스의 `scope.project_page(cols, n)`은 등록한 페이지 크기와 권한을 함께 적용하므로 유지한다. |
+| `resource.article_layout()` | [게시 화면](WEB.md#게시물의-표시-역할-선택하기)에서 `resource.editorial(nuages::Editorial::new(M::TITLE, M::CONTENT))`로 열을 고른다. 작성자, 메모와 게시 작업은 해당 역할이 있을 때만 명시한다. |
+
+자동 HTML의 상세와 목록에는 [공개 데이터와 서버 조작을 분리한 값](MODELS.md#데이터와-화면-조작을-구분하는-템플릿)만 제공한다. 이전 상세의 `article.title`은 `record.title`, `article.edit_url`은 `links.edit`, 대표 이미지와 버전은 `media.cover`와 `revision`으로 교체한다. 목록은 `{% for row in records %}`에서 `row.record`, `row.links`, `row.fields`와 `row.actions`를 읽는다. JSON의 `items`와 앱이 직접 제공한 `page.items`는 바뀌지 않는다. [Agenda 상세](../examples/agenda/src/workshops/workshop.html)와 [Board 토론](../examples/board/examples/discussion/detail.html)이 이 경로를 사용한다.
+
 ## P60 정렬 호출 옮기기
 
 P58까지 사용하던 단일 정렬은 유지한다. **여러 번 지정한 정렬은 컴파일이 성공해도 결과 순서가 달라질 수 있다.** 저장 구조와 이력은 바뀌지 않는다.
@@ -36,7 +51,7 @@ P58까지 사용하던 단일 정렬은 유지한다. **여러 번 지정한 정
 
 | 바꾸려는 부분 | 코드와 데이터에 미치는 영향 |
 | --- | --- |
-| 조회와 응답 | 모델 상수, `cols()`와 클로저를 유지한다. `.schema::<T>()`는 계속 동작한다. 새 읽기 전용 화면은 [`.read_as::<T>()`](API.md#작업에-맞는-선언-고르기)로 선언한다. 고정 열에만 [`projection!`](API.md#보이는-열을-구조체로-읽기)을 사용한다. 행마다 다른 가림은 기존 동적 응답으로 유지한다. |
+| 조회와 응답 | 모델 상수, `cols()`와 클로저를 유지한다. [P59 이후](#p59-리소스와-화면-이전) 읽기 전용 화면은 [`.read_as::<T>()`](API.md#작업에-맞는-선언-고르기)로 선언한다. 고정 열에만 [`projection!`](API.md#보이는-열을-구조체로-읽기)을 사용한다. 행마다 다른 가림은 기존 동적 응답으로 유지한다. |
 | 목록·집계·주문 상태 | 기존 `items`, `page`, `has_next`가 맞는 경로만 [`Page<T>`](WEB.md#목록을-페이지-타입으로-반환하기)로 옮긴다. 집계 필드가 문자열이면 `Count`의 JSON과 명세를 대조한다. 기존 HTTP 응답에 202나 304를 일괄 적용하지 않는다. 클라이언트의 상태 처리와 비어 있는 304 본문을 확인한 뒤 선택한다. |
 | 관리자와 템플릿 | 필드 구성을 바꾸어도 수정 권한과 서버 입력 검사는 필요하다. 지정한 제목·본문·동작을 사용하는 [게시 화면](WEB.md#게시물의-표시-역할-선택하기)은 기존 화면과 함께 확인한다. [사용자 필터](WEB.md#앱에서-템플릿-필터-만들기)는 해당 앱에 등록한다. |
 | 브라우저별 설정 | 첫 [`SessionKey`](WEB.md#브라우저별-화면-설정-저장하기)는 저장 모듈을 추가하므로 이력을 작성해 적용한다. 값 형식이 달라지면 버전이 다른 키로 전환하거나 이전 값을 지운다. 로그인마다 값이 다르고 로그아웃하면 사라진다. |
@@ -327,7 +342,7 @@ P36에서 Rust 타입만 감싸도 기존 값이 새 검증을 통과하지 못�
 
 ## P29 관리자 화면과 권한
 
-- 기본 템플릿은 `records`와 `record`, `links`, `actions`, `revision`을 사용한다. 기존 앱의 `items`와 `article`도 유지한다. 예를 들어 `item.edit_url`은 `row.links.edit`으로, `item.display_fields`는 `row.fields`로 옮긴다. 선택 동작에는 `row.key`를 쓴다. [예제](WEB.md#기존-목록으로-별도-관리-화면-만들기)
+- 기본 템플릿은 `records`와 `record`, `links`, `actions`, `revision`을 사용한다. 이전 템플릿은 [P59 이전 절차](#p59-리소스와-화면-이전)에 맞춰 갱신한다. 예를 들어 `item.edit_url`은 `row.links.edit`으로, `item.display_fields`는 `row.fields`로 옮긴다. 선택 동작에는 `row.key`를 쓴다. [예제](WEB.md#기존-목록으로-별도-관리-화면-만들기)
 - 기본 목록을 바꾸는 `list_template`은 그대로 쓸 수 있다. 별도 메뉴가 필요할 때만 `admin_list_page` 또는 `admin_list_page_for`를 추가한다. 변경할 수 없는 표시 열은 저장한 값으로 보인다. 직접 제출과 내려받기의 권한도 확인한다.
 - Supply 재고 CSV에 부족 수량이 추가됐다. 위치 기반 파서를 사용한다면 헤더와 열 개수를 확인한다. 운영자만 발주 기준을 수정할 수 있다. Agenda의 심사 목록은 기존 발표 신청을 사용한다. 두 앱에 이 단계만을 위한 DDL은 없다.
 
@@ -479,7 +494,7 @@ nuages migrations plan
 전역 관리 홈의 `permissions/`와 쓰기 가능 관리자 상세의 `delete/`가 기존 주소와 겹치지 않는지 `check`로 확인한다. [직원별 권한과 기존 그룹의 구분](SECURITY.md#직원별-권한을-지정하는-방법)에 따라 개인 설정용 접두사 `@nuages/staff/`와 기존 `editors` 그룹의 사용처를 검토한다.
 
 - 기본 Board는 기존 글과 계정으로 관리 홈과 이력을 제공한다. [댓글 예제](../examples/board/README.md)와 [Supply](../examples/supply/README.md)는 `desk_notice`, [Agenda](../examples/agenda/README.md)는 `agenda_profile`을 추가한다. 각 앱의 작업 디렉터리에서 `migrations make`, `migrations plan`으로 해당 앱의 변경만 검토한 뒤 `migrations apply`를 실행한다. 프레임워크를 갱신하는 모든 프로젝트에 이 예제 테이블이 설치되는 것은 아니다.
-- 상세 템플릿에서 표시 데이터는 `record`, 동작 주소는 `links`, 항목 목록은 `records`를 사용한다. 기존 `article`과 `items`도 유지한다. [표시 데이터 이전](MODELS.md#데이터와-화면-조작을-구분하는-템플릿) · [도서 상세 예제](../examples/books/detail.html)
+- 상세 템플릿에서 표시 데이터는 `record`, 동작 주소는 `links`, 항목 목록은 `records`를 사용한다. [표시 데이터 이전](MODELS.md#데이터와-화면-조작을-구분하는-템플릿) · [도서 상세 예제](../examples/books/detail.html)
 - 새 앱 명령은 [모듈](API.md#모듈과-관리-명령)에 등록한다. 기존 Agenda의 `invite`, `viewer`는 바로 호출할 수도 있다. `csv`는 필요할 때만 켠다. [React 생성물](../examples/react/README.md#openapi에서-클라이언트-생성하기)을 갱신할 때는 배포할 언어 구성과 노출 필드를 확인한다.
 
 ## P15 화면을 추가하는 앱

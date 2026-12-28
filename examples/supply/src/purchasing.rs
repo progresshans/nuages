@@ -104,7 +104,7 @@ pub(super) fn orders() -> Resource<Purchase> {
                 .column(Purchase::QUANTITY)
                 .column(Purchase::REQUESTER)
                 .column(Purchase::STATUS)
-                .filter(Purchase::STATUS)
+                .filter_by(Purchase::STATUS)
                 .add_fields(|f| {
                     f.fieldset("품목과 수량", (Purchase::PRODUCT, Purchase::QUANTITY))
                         .fieldset("거래처", Purchase::SUPPLIER)

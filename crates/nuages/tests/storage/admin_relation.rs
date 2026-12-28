@@ -114,7 +114,7 @@ schema!(NoKey for Event, fields(title), read_only);
 
 fn choices() -> Resource<Event> {
     Resource::new()
-        .schema::<Picker>()
+        .read_as::<Picker>()
         .narrow(|_| Event::LISTED.eq(true))
         .page_size(1)
 }
@@ -171,7 +171,7 @@ fn selectors_require_an_explicit_unambiguous_target() -> Result<()> {
         )),
         proposals().admin(desk().relation(
             Proposal::EVENT,
-            Resource::<Event>::new().schema::<NoKey>(),
+            Resource::<Event>::new().read_as::<NoKey>(),
             Event::TITLE,
         )),
         proposals().admin(pick().relation(Proposal::EVENT, choices(), Event::TITLE)),

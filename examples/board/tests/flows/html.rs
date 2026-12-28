@@ -223,7 +223,7 @@ async fn writer_draft_editor_approval_and_public_html_share_a_record() -> Result
 
     // Check the context passed to project code, independently of which
     // authorized fields the built-in template chooses to display.
-    let override_html = "{% extends 'base.html' %}{% block main %}Custom {{ article.title }}{% if article.review_note is defined %}private-key-present{% endif %}{% endblock %}";
+    let override_html = "{% extends 'base.html' %}{% block main %}Custom {{ record.title }}{% if record.review_note is defined %}private-key-present{% endif %}{% endblock %}";
     let reopened = board_app::app()
         .template("detail.html", override_html)
         .project(root.path())?
