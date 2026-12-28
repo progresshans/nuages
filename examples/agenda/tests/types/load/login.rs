@@ -12,7 +12,7 @@ use tokio::{sync::oneshot, task::spawn_blocking};
 pub(super) fn activity(before: PasswordSnapshot, after: PasswordSnapshot) -> Value {
     json!({
         "workers":after.workers, "queue_capacity":after.queue_capacity,
-        "max_wait_ms":after.max_wait.as_millis(), "running":after.running,"queued":after.queued,
+        "max_wait_ms":after.max_wait.map(|delay| delay.as_millis()), "running":after.running,"queued":after.queued,
         "completed":after.completed-before.completed, "rejected":after.rejected-before.rejected,
         "timed_out":after.timed_out-before.timed_out, "cancelled":after.cancelled-before.cancelled,
         "wait_us":after.wait_us-before.wait_us, "compute_us":after.compute_us-before.compute_us
