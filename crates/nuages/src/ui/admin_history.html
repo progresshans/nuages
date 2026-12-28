@@ -4,7 +4,7 @@
 {% block main %}
 <header class="page-head">
   <h1>{{ t("history") }}</h1>
-  <a class="back" href="{{ detail_url|local_url }}">{{ ui.icon("back") }}{{ label_or("admin." ~ resource_name, model_label) }} <bdi>#{{ object_id }}</bdi></a>
+  <a class="back" href="{{ links.detail|local_url }}">{{ ui.icon("back") }}{{ label_or("admin." ~ resource_name, model_label) }} <bdi>#{{ object_id }}</bdi></a>
 </header>
 <ol class="audit-events">
 {% for event in events %}

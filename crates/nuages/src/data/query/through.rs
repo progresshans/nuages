@@ -39,12 +39,12 @@ impl<M: Model> Query<M> {
         // A parent or target predicate can reference another scoped model.
         // Validate its scope even for an empty set.
         if keys.is_empty() {
-            self.select(dialect, "SELECT q0.id")?;
+            self.select_sql(dialect, "SELECT q0.id")?;
             return Ok(());
         }
         let mut remaining = keys;
         while !remaining.is_empty() {
-            let mut sql = self.select(dialect, "SELECT q0.id")?;
+            let mut sql = self.select_sql(dialect, "SELECT q0.id")?;
             let width = batch_width(dialect, sql.bind_count())?.min(remaining.len());
             let (batch, next) = remaining.split_at(width);
             restrict_keys(&mut sql, dialect, M::field("id")?, batch);

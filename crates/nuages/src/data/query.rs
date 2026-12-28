@@ -650,7 +650,7 @@ impl<M: Model> Query<M> {
         Ok(false)
     }
 
-    fn select(&self, dialect: Dialect, projection: &'static str) -> Result<Sql> {
+    fn select_sql(&self, dialect: Dialect, projection: &'static str) -> Result<Sql> {
         let mut sql = db::query(projection);
         sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
         self.predicates(&mut sql, dialect)?;
@@ -658,10 +658,10 @@ impl<M: Model> Query<M> {
     }
 
     pub(super) fn count_sql(&self, dialect: Dialect) -> Result<Sql> {
-        self.select(dialect, "SELECT COUNT(*)")
+        self.select_sql(dialect, "SELECT COUNT(*)")
     }
 
-    pub(crate) async fn count(&self, conn: &mut Conn) -> Result<i64> {
+    pub(crate) async fn count_on(&self, conn: &mut Conn) -> Result<i64> {
         Ok(self
             .count_sql(conn.dialect())?
             .scalar::<i64>()
@@ -669,14 +669,14 @@ impl<M: Model> Query<M> {
             .await?)
     }
 
-    pub(crate) async fn exists(&self, conn: &mut Conn) -> Result<bool> {
-        let mut sql = self.select(conn.dialect(), "SELECT 1")?;
+    pub(crate) async fn exists_on(&self, conn: &mut Conn) -> Result<bool> {
+        let mut sql = self.select_sql(conn.dialect(), "SELECT 1")?;
         sql.push(" LIMIT 1");
         Ok(sql.fetch_optional(conn).await?.is_some())
     }
 
-    pub(crate) async fn keys(&self, conn: &mut Conn) -> Result<Vec<M::Id>> {
-        let mut sql = self.select(conn.dialect(), "SELECT q0.id")?;
+    pub(crate) async fn keys_on(&self, conn: &mut Conn) -> Result<Vec<M::Id>> {
+        let mut sql = self.select_sql(conn.dialect(), "SELECT q0.id")?;
         self.order(&mut sql, conn.dialect())?;
         sql.collect_rows(conn, |row| M::Id::read(&Row(row), "id"))
             .await
@@ -1289,7 +1289,7 @@ impl<M: Model> Query<M> {
         Ok(())
     }
 
-    pub(crate) async fn get(&self, conn: &mut Conn, id: M::Id) -> Result<M> {
+    pub(crate) async fn get_on(&self, conn: &mut Conn, id: M::Id) -> Result<M> {
         let sql = self.rows(conn.dialect(), &[], Some(id), None)?;
         M::decode(&Row(sql.fetch_one(conn).await?))
     }
@@ -1312,7 +1312,7 @@ impl<M: Model> Query<M> {
         decode_join(&Row(sql.fetch_one(conn).await?), joins)
     }
 
-    pub(crate) async fn one(&self, conn: &mut Conn) -> Result<M> {
+    pub(crate) async fn one_on(&self, conn: &mut Conn) -> Result<M> {
         self.single(conn, false).await
     }
 
@@ -1328,7 +1328,7 @@ impl<M: Model> Query<M> {
         M::decode(&Row(rows.pop().ok_or(Error::NotFound)?))
     }
 
-    pub(crate) async fn first(&self, conn: &mut Conn) -> Result<Option<M>> {
+    pub(crate) async fn first_on(&self, conn: &mut Conn) -> Result<Option<M>> {
         self.rows(conn.dialect(), &[], None, Some((1, 0)))?
             .fetch_optional(conn)
             .await?
@@ -1342,7 +1342,7 @@ impl<M: Model> Query<M> {
         Ok(sql)
     }
 
-    pub(crate) async fn all(&self, conn: &mut Conn) -> Result<Vec<M>> {
+    pub(crate) async fn all_on(&self, conn: &mut Conn) -> Result<Vec<M>> {
         self.read_all(conn, Bounds::default()).await
     }
 
@@ -1352,7 +1352,7 @@ impl<M: Model> Query<M> {
             .await
     }
 
-    pub(crate) async fn page(&self, conn: &mut Conn, number: u32, size: u32) -> Result<Page<M>> {
+    pub(crate) async fn page_on(&self, conn: &mut Conn, number: u32, size: u32) -> Result<Page<M>> {
         self.read_page(conn, number, size, &[], M::decode).await
     }
 
@@ -1497,21 +1497,33 @@ impl<M: Model> Query<M> {
         allows: impl Fn(&M) -> bool,
     ) -> Result<i64> {
         let mut count = 0i64;
-        // A count has no ordering requirement. Decode rows one at a time
-        // so the result only includes values the row policy discloses.
+        self.inspect_rows(conn, |row| {
+            if allows(&row) {
+                count += 1;
+            }
+        })
+        .await?;
+        Ok(count)
+    }
+
+    // Counts and parent visibility checks do not require display order.
+    // Keep one complete row for a Rust callback, even for wide models.
+    pub(crate) async fn inspect_rows(
+        &self,
+        conn: &mut Conn,
+        mut inspect: impl FnMut(M),
+    ) -> Result<()> {
         self.row_selection(conn.dialect(), M::FIELDS.iter(), &[], None)?
             .stream(
                 conn,
                 |row| M::decode(&Row(row)),
                 |row| {
-                    if allows(&row) {
-                        count += 1;
-                    }
+                    inspect(row);
                     std::future::ready(Ok(()))
                 },
             )
             .await?;
-        Ok(count)
+        Ok(())
     }
 
     pub(super) fn page_sql(
@@ -1577,7 +1589,7 @@ impl<M: Model> Query<M> {
         Err(Error::NotFound)
     }
 
-    pub(crate) async fn update(
+    pub(crate) async fn update_on(
         &self,
         conn: &mut Conn,
         id: M::Id,
@@ -1614,7 +1626,7 @@ impl<M: Model> Query<M> {
         }
     }
 
-    pub(crate) async fn delete(
+    pub(crate) async fn delete_on(
         &self,
         conn: &mut Conn,
         id: M::Id,

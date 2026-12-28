@@ -95,6 +95,7 @@ export function declarations(document, client, profile, operations) {
   const definitions = [];
   const methods = [];
   const descriptors = [];
+  const conditional = [];
 
   for (const [name, operation] of Object.entries(operations)) {
     const key = literal(name);
@@ -116,6 +117,10 @@ export function declarations(document, client, profile, operations) {
     const input = operation.body ? types.render(operation.body, `${location}.requestBody`) : "never";
     if (operation.body) args.push(`body: Input<${key}>`);
     args.push(`query?: Query<${key}>`);
+    if (operation.conditional) {
+      conditional.push(key);
+      args.push(`headers?: RequestHeaders<${key}>`);
+    }
     const responses = Object.entries(operation.responses).map(([status, schema]) =>
       `${status}: ${schema ? types.render(schema, `${location}.responses.${status}`) : "undefined"}`);
     definitions.push(
@@ -131,7 +136,8 @@ export function declarations(document, client, profile, operations) {
     );
     const auth = operation.access ? ` & { readonly access: ${literal(access)} }` : "";
     const status = operation.withStatus ? " & { readonly withStatus: true }" : "";
-    descriptors.push(`  readonly ${key}: Descriptor<${literal(operation.method)}, ${literal(operation.path)}, keyof Responses<${key}>>${auth}${status};`);
+    const revalidate = operation.conditional ? " & { readonly conditional: true }" : "";
+    descriptors.push(`  readonly ${key}: Descriptor<${literal(operation.method)}, ${literal(operation.path)}, keyof Responses<${key}>>${auth}${status}${revalidate};`);
     methods.push(`  ${key}(${args.join(", ")}): Promise<Output<${key}>>;`);
   }
 
@@ -151,8 +157,15 @@ export function declarations(document, client, profile, operations) {
     'export type Query<K extends Operation> = Definitions[K]["query"];',
     'export type Input<K extends Operation> = Definitions[K]["input"];',
     'export type Responses<K extends Operation> = Definitions[K]["responses"];',
+    ...(conditional.length ? [
+      `type Conditional = ${union(conditional)};`,
+      'export type RequestHeaders<K extends Operation> = K extends Conditional ? { "If-None-Match"?: string } : never;',
+      'export type ResponseHeaders<K extends Operation> = K extends Conditional ? { ETag: string } : never;',
+    ] : []),
     'export type Output<K extends Operation> = K extends Operation ? Definitions[K]["withStatus"] extends true',
-    '  ? { [S in keyof Responses<K>]: { status: S; body: Responses<K>[S] } }[keyof Responses<K>]',
+    '  ? { [S in keyof Responses<K>]: { status: S; body: Responses<K>[S] }' +
+      (conditional.length ? ' & (K extends Conditional ? { headers: ResponseHeaders<K> } : {})' : '') +
+      ' }[keyof Responses<K>]',
     '  : Responses<K>[keyof Responses<K>] : never;',
     'export type Failure<K extends Operation, S extends number = number> =',
     '  [Extract<Definitions[K]["errors"], S>] extends [never] ? never : Problem<Extract<Definitions[K]["errors"], S>>;',
@@ -161,6 +174,7 @@ export function declarations(document, client, profile, operations) {
     "",
     "export type Request<K extends Operation> = { query: Query<K> }",
     "  & ([Path<K>] extends [never] ? {} : Path<K>)",
+    ...(conditional.length ? ["  & (K extends Conditional ? { headers: RequestHeaders<K> } : {})"] : []),
     "  & ([Input<K>] extends [never] ? {} : { body: Input<K> });",
     "export type Call = <K extends Operation>(name: K, request: Request<K>) => Promise<Output<K>>;",
     "",

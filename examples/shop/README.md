@@ -4,6 +4,8 @@ Shop은 Nuages의 [모델](src/models.rs), [상품 조회](src/catalog.rs), [주
 
 [상태 확인](../../docs/OPERATIONS.md#상태-확인과-경보)을 위해 `GET /ops/live/`와 `GET /ops/ready/`도 등록한다. 앱 내부에서 DB 연결과 응답을 확인할 준비 상태 기한은 이 예제에서 2초다. 서버가 준비되면 두 경로 모두 본문 없이 204를 돌려준다.
 
+[카탈로그](src/catalog.rs)에서 상품 한 건은 `cmd.run(Product::select::<ProductView>().get(id))`로 읽는다. 조직 회원을 확인한 명령 안에서 상품·분류·태그를 읽으며 다른 조직의 키로 범위를 바꿀 수 없다. [모델 조회](../../docs/MODELS.md#모델에서-조회하고-실행하기)
+
 ## 로컬에서 주문 한 건 만들기
 
 저장소 루트에서 다음 명령을 실행한다. 기본 DB는 `examples/shop/.local/nuages.sqlite3`이다. 별도 서버를 선택할 때는 [DB 설정](../../docs/LOCAL_DEVELOPMENT.md)을 참고하고, 서버와 관리 명령에 같은 Cargo 기능과 `DATABASE_URL`을 사용한다.
@@ -17,6 +19,8 @@ cargo run -- run
 ```
 
 기존 Shop DB도 위의 마이그레이션 단계를 실행한다. `App::audit_scopes()`가 추가하는 조직 감사 테이블은 과거 행을 고쳐 쓰지 않는다. 이전 감사는 `AuditScope::Legacy`로 읽고, 새 주문 감사에는 조직 테이블과 키가 함께 남는다.
+
+세 가지 초기화 명령은 [앱 관리 명령](src/commands.rs)으로 등록한다. `cargo run -- app --help`로 인자를 확인한다. 다른 앱과 같이 `app seed buyer`로 호출하거나 기존 실행 파일의 단축형 `seed buyer`를 쓸 수 있다. 운영 기록은 표준 오류, 결과 JSON은 표준 출력으로 나뉜다. 배송 웹훅 환경 변수는 초기화 명령에서도 세 값을 함께 설정하거나 모두 비워 둔다.
 
 서버를 실행한 상태에서 새 터미널로 `examples/shop`에 들어간다. 다음 Python 3 예제는 새 개발 계정 `buyer`를 가입시키고, 같은 디렉터리에서 `cargo run -- seed buyer`를 호출한다. 비밀번호는 15자 이상 입력한다. 이미 가입한 계정을 쓰려면 가입을 호출하는 한 줄을 건너뛴다.
 
@@ -152,6 +156,8 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 ## 구매자가 승인 진행 상태만 확인하기
 
 기본 Shop에는 두 경로가 없다. 기존 앱 등록을 `shop_app::with_order_requests()`로 바꾸거나 `examples/shop`에서 기존 Shop 서버 대신 `cargo run --locked --example order_requests -- run`을 실행한다. 기본 Shop과 같은 프로젝트 디렉터리와 DB를 사용한다. 별도 마이그레이션은 필요 없다.
+
+[React 주문 화면](../react/README.md#주문-승인-상태-확인하기)의 `tracking=1` 설정과 [선택형 TypeScript 클라이언트](../react/orderRequests.generated.d.ts)를 이 서버에 연결할 수 있다. 기본 주문 화면과 `shop` 클라이언트의 영수증 계약은 유지된다.
 
 `POST /api/organizations/{org}/order-requests/`에 기존 주문과 같은 `idempotency_key`와 `lines`를 보낸다. 새 신청은 기존 주문 명령이 재고를 차감하고 승인 대기 주문을 커밋한 뒤 `202`와 접수증을 돌려준다. 이미지를 받지 않는다.
 

@@ -96,10 +96,26 @@ function invalid(value, rule, path = []) {
   }
 }
 
-async function request(send, path, method, csrf, body, operation) {
+// A conditional client sends one previously observed entity tag. No
+// wildcard, arbitrary request header or caller-provided URL is needed.
+function entityTag(value) {
+  return typeof value === "string" && /^(?:W\/)?"[\x21\x23-\x7e]*"$/.test(value);
+}
+
+function condition(headers) {
+  if (!headers || typeof headers !== "object" || Array.isArray(headers) ||
+      Object.keys(headers).some(key => key !== "If-None-Match")) throw new InvalidInput("headers");
+  if (!Object.hasOwn(headers, "If-None-Match")) return;
+  const tag = headers["If-None-Match"];
+  if (!entityTag(tag)) throw new InvalidInput("headers", ["If-None-Match"]);
+  return tag;
+}
+
+async function request(send, path, method, csrf, body, operation, previous) {
   const responses = operation?.responses;
   const write = method !== "GET";
   const headers = { Accept: "application/json, application/problem+json" };
+  if (previous !== undefined) headers["If-None-Match"] = previous;
   if (write) {
     if (typeof csrf !== "string" || !/^[\x21-\x7e]+$/.test(csrf)) throw new SessionChanged();
     headers["X-CSRF-Token"] = csrf;
@@ -113,6 +129,19 @@ async function request(send, path, method, csrf, body, operation) {
     for (const [name, value] of Object.entries(operation?.headers ?? {})) {
       if (response.headers.get(name) !== value) throw new Error(`Unexpected ${name} header`);
     }
+    let tag;
+    if (operation?.conditional && (response.status === 200 || response.status === 304)) {
+      tag = response.headers.get("ETag");
+      if (!entityTag(tag)) throw new Error("Expected an ETag");
+    }
+    // Fetch reports 304 as !ok. It carries no JSON, including on a hit.
+    if (response.status === 304) {
+      if (!operation?.conditional || !previous || response.body !== null ||
+          tag.replace(/^W\//, "") !== previous.replace(/^W\//, "")) {
+        throw new Error("Unexpected 304 response");
+      }
+      return { status: 304, headers: { ETag: tag }, body: undefined };
+    }
     if (!response.ok) {
       const detail = await response.json();
       if (typeof detail?.code !== "string" || (detail.status !== undefined && detail.status !== response.status)) {
@@ -124,6 +153,7 @@ async function request(send, path, method, csrf, body, operation) {
     if (response.status === 204) return;
     const result = await response.json();
     if (responses && invalid(result, responses[response.status])) throw new Error("Unexpected response shape");
+    if (operation?.conditional) return { status: response.status, headers: { ETag: tag }, body: result };
     return operation?.withStatus ? { status: response.status, body: result } : result;
   } catch (error) {
     // The server may have committed even if the response was lost or malformed.
@@ -151,7 +181,7 @@ export async function connectGenerated(client, bind, operations, send, token = (
       throw new Error(`Regenerate the ${profile(client).title} client: ${name}`);
     }
   }
-  return bind(async (name, { org, id, body, query = {} }) => {
+  return bind(async (name, { org, id, body, query = {}, headers = {} }) => {
     const operation = live[name];
     let path = operation.path;
     for (const [key, value] of [["org", org], ["id", id]]) {
@@ -172,6 +202,7 @@ export async function connectGenerated(client, bind, operations, send, token = (
       params.set(key, value);
     }
     if (params.size) path += "?" + params;
-    return request(send, path, operation.method, token(), body, operation);
+    const previous = operation.conditional ? condition(headers) : undefined;
+    return request(send, path, operation.method, token(), body, operation, previous);
   });
 }

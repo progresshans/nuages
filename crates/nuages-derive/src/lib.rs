@@ -1074,3 +1074,25 @@ struct Tag {
         }
     }
 }
+
+/// Run this async function inside a transaction, or a nested savepoint.
+/// The function must return a Nuages result.
+#[proc_macro_attribute]
+pub fn atomic(args: TokenStream, item: TokenStream) -> TokenStream {
+    let mut function = parse_macro_input!(item as syn::ItemFn);
+    if !args.is_empty() || function.sig.asyncness.is_none() {
+        return Error::new(
+            function.sig.ident.span(),
+            "use #[atomic] on an async function returning nuages::Result",
+        )
+        .into_compile_error()
+        .into();
+    }
+    let path = match runtime(None) {
+        Ok(path) => path,
+        Err(error) => return error.into_compile_error().into(),
+    };
+    let block = &function.block;
+    function.block = Box::new(syn::parse_quote!({ #path::atomic(async move #block).await }));
+    quote!(#function).into()
+}

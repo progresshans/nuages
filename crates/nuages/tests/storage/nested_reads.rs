@@ -92,10 +92,13 @@ impl Policy for Talk {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
-    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, _, fields| {
+    const ROW_ACCESS: Option<RowAccess<Self>> = Some(|row, actor, fields| {
         if row.title == "Redacted" {
             fields.hide(Self::SPEAKER);
             fields.hide(Self::REVIEWER);
+        }
+        if row.title == "Closing" && actor.is_some_and(|reader| !reader.is_staff()) {
+            fields.hide(Self::ID);
         }
     });
     fn can_admin(actor: &Actor) -> bool {
@@ -108,12 +111,13 @@ impl Policy for Talk {
 
 #[derive(Model)]
 #[model(name = "directory.Note", table = "dir_note")]
-#[schema(fields(id, talk, body, author(fields(username))))]
+#[schema(fields(id, talk, body, listed, author(fields(username))))]
 struct Note {
     id: Key<Self>,
     #[column(on_delete=Restrict)]
     talk: Ref<Talk>,
     body: String,
+    listed: bool,
     #[column(from_actor, on_delete=Restrict)]
     author: Ref<User>,
 }
@@ -122,8 +126,19 @@ impl Policy for Note {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
-    const FIELD_MASKS: &'static [FieldMask<Self>] =
-        &[Self::AUTHOR.hide_if(|row, actor| actor.is_none() && row.body == "two")];
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        if actor.is_none() {
+            fields.deny_aggregate(Self::BODY);
+        } else if actor.is_some_and(Actor::is_staff) {
+            fields.deny_aggregate(Self::TALK);
+        }
+        fields
+    }
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+        Self::AUTHOR.hide_if(|row, actor| actor.is_none() && row.body == "two"),
+        Self::TALK.visible_when(Self::LISTED),
+    ];
 }
 
 schema!(PublicKey for Speaker, fields(id,name), read_only);
@@ -132,6 +147,7 @@ schema!(Badge for Speaker, fields(name,phone,office,editor), read_only);
 schema!(Location for Office, fields(label,capacity,host,backup), read_only);
 schema!(Card for Talk, fields(id,speaker), read_only);
 schema!(Title for Talk, fields(id,title), read_only);
+schema!(TalkLabel for Talk, fields(title), read_only);
 
 fn speakers() -> Resource<Speaker> {
     Resource::new().narrow(|_| Speaker::LISTED.eq(true))
@@ -226,12 +242,19 @@ pub(super) fn register(app: App, published: bool) -> App {
     let notes = Resource::<Note>::new()
         .read_only()
         .nested(Note::TALK, Resource::<Talk>::new().read_as::<Title>())
-        .api("/notes/");
+        .api("/notes/")
+        .view(Route::list("directory.preview", "/note-preview/{id}/", batches::preview).public());
+    let labels = Resource::<Note>::new()
+        .name("directory.LabelNotes")
+        .read_only()
+        .nested(Note::TALK, Resource::<Talk>::new().read_as::<TalkLabel>())
+        .api("/label-notes/");
     app.mount(talks)
         .mount(badges)
         .mount(titles)
         .mount(program)
         .mount(notes)
+        .mount(labels)
 }
 
 #[test]
@@ -358,6 +381,7 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
         vec![
             Note::TALK.set(Ref::new(key)),
             Note::BODY.set(text.into()),
+            Note::LISTED.set(text != "withheld"),
             Note::AUTHOR.set(Ref::new(requester)),
         ]
     };
@@ -365,6 +389,7 @@ pub(super) async fn seed(app: &Application) -> Result<Directory> {
         note(first, "one"),
         note(second, "two"),
         note(first, "three"),
+        note(first, "withheld"),
     ])
     .await?;
     tx.commit().await?;
@@ -527,8 +552,11 @@ async fn previews(app: &Application, data: &Directory) -> Result<()> {
     staff.commit().await
 }
 
+mod batches;
+
 pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> {
     previews(app, data).await?;
+    batches::exercise(app, data).await?;
     let mut tx = app.transaction().await?;
     assert!(matches!(
         tx.get(&Query::<Speaker>::new(Filter::all()), data.speaker)

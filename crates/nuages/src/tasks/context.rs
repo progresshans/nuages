@@ -50,6 +50,25 @@ impl TaskContext {
         }
     }
 
+    pub(super) fn frame(&self) -> crate::data::current::Frame {
+        use crate::data::current::Frame;
+        match (&self.input, &self.request) {
+            (TaskInput::Job { .. } | TaskInput::Schedule { .. }, _) => {
+                Frame::Local(self.runtime.clone())
+            }
+            (TaskInput::Command { .. }, Some(request)) if self.organization().is_none() => {
+                Frame::Task(
+                    self.runtime.clone(),
+                    request.actor,
+                    request.request_id.as_str().into(),
+                )
+            }
+            // Resource work and organization-scoped commands must re-establish
+            // their policy or membership with the explicit task API.
+            _ => Frame::Restricted,
+        }
+    }
+
     pub(crate) fn runtime(&self) -> &Arc<Runtime> {
         &self.runtime
     }

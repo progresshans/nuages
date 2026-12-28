@@ -382,7 +382,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
 
     pub(super) async fn count(&self, db: &mut Conn) -> Result<i64> {
         let Some(rule) = self.inputs.row_rule::<M, Site>() else {
-            return self.query.count(db).await;
+            return self.query.count_on(db).await;
         };
         let base = M::fields(self.actor);
         self.query
@@ -395,7 +395,7 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
 
     pub(super) async fn exists(&self, db: &mut Conn) -> Result<bool> {
         let Some(rule) = self.inputs.row_rule::<M, Site>() else {
-            return self.query.exists(db).await;
+            return self.query.exists_on(db).await;
         };
         let base = M::fields(self.actor);
         self.query

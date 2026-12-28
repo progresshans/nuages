@@ -54,9 +54,13 @@ impl<M: Model> Query<M> {
     // A related resource adds an IN list and two bound paging arguments
     // after applying its own policy. Reserve room for those existing binds.
     pub(crate) fn page_key_capacity(&self, dialect: Dialect) -> Result<usize> {
+        self.key_capacity(dialect, 2)
+    }
+
+    pub(crate) fn key_capacity(&self, dialect: Dialect, extra: usize) -> Result<usize> {
         let mut sql = db::query("");
         self.predicates(&mut sql, dialect)?;
-        batch_width(dialect, sql.bind_count() + 2)
+        batch_width(dialect, sql.bind_count() + extra)
     }
 
     /// Select typed values without loading a full model. Private, write-only

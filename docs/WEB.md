@@ -434,6 +434,7 @@ Route::get("build", "/build/", build_schema, |ctx| async move {
 
 - `If-None-Match`에 이전 태그를 보내면 [약한 비교](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2)를 적용한다. 목록 중 하나가 일치하거나 값이 `*`이면 승인된 200 응답을 본문 없는 304로 바꾼다. 값이 다르거나 문법이 잘못되면 200을 유지한다. 현재 보이지 않는 행은 기존 권한 결과를 반환한다.
 - 304의 `Content-Length`는 같은 [200 응답이 가졌을 바이트 수](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)다. 기본 `Cache-Control: private, no-store`를 유지한다. 브라우저가 응답을 저장하고 재검증할 것이라고 가정하지 않는다. 새 본문이 필요하면 조건 없이 다시 조회한다.
+- [Shop의 선택형 주문 클라이언트](../examples/react/README.md#주문-승인-상태-확인하기)는 이전 응답에서 받은 태그 하나만 보낸다. 200과 304에서 `ETag`를 확인하고 304 본문은 파싱하지 않는다. 세션과 조회 조건이 유지될 때에만 탭에서 기억한 승인 상태를 재사용한다.
 - 자동 처리를 선택하면 같은 요청 헤더를 `.header(...)`로 등록하지 않는다. 핸들러에서 `ETag`를 덮어쓰지 않는다. 교차 출처 앱은 해당 경로와 출처의 CORS 허용 헤더에 `If-None-Match`를 추가해야 태그를 읽고 전송할 수 있다. [실행 사례](../crates/nuages/tests/storage/http_contract/middleware/conditional.rs)
 
 #### 브라우저별 화면 설정 저장하기

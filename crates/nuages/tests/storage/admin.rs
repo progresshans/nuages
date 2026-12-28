@@ -273,6 +273,7 @@ async fn history_is_currently_authorized_and_uses_only_visible_change_names() ->
     );
     let page = visitor.get(history).await?.expect_status(200);
     let text = page.text()?;
+    assert!(text.replace("&#x2f;", "/").contains(r#"href="/office/1/""#));
     assert!(text.contains(changed.header("x-request-id").unwrap()));
     assert!(!text.contains(created.header("x-request-id").unwrap()));
     assert!(!text.contains(">note<"));
