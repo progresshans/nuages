@@ -287,3 +287,68 @@ async fn installed_order_survives_new_earlier_app_and_a_renamed_column() -> Resu
     fresh.close().await?;
     Ok(())
 }
+
+mod installation;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+pub(in crate::data::migration) use installation::exercise;
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn app_events_keep_a_compact_prefix_and_pin_each_inverse_to_its_own_installation()
+-> Result<()> {
+    use sqlx::{Connection, SqliteConnection};
+
+    #[derive(Model)]
+    #[model(name = "catalog.Tag", table = "catalog_tag", index(slug))]
+    struct Searchable {
+        id: Key<Self>,
+        #[column(max_len = 60, unique)]
+        name: String,
+        slug: Option<String>,
+        note: Option<String>,
+    }
+
+    let dir = tempdir()?;
+    legacy(dir.path())?;
+    let prefix = Migrations::new(dir.path()).model::<Extended>();
+    prefix.make()?;
+    prefix.squash(2)?;
+    let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+    assert_eq!(prefix.squashed().apply(&mut db).await?, 1);
+    let indexed = Migrations::new(dir.path()).model::<Searchable>();
+    indexed.make_app(&AppMigration::new("catalog", "search"))?;
+    let (undo, _) = indexed.named_target("catalog", "search", true)?;
+    let mut empty = SqliteConnection::connect("sqlite::memory:").await?;
+    assert_eq!(undo.apply(&mut empty).await?, 0);
+    empty.close().await?;
+    sqlx::query("INSERT INTO catalog_tag(name,slug) VALUES ('source','slug')")
+        .execute(&mut db)
+        .await?;
+    assert_eq!(indexed.apply(&mut db).await?, 1);
+    assert_eq!(undo.apply(&mut db).await?, 1);
+    assert_eq!(indexed.apply(&mut db).await?, 1);
+    indexed.check(&mut db).await?;
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id,checksum FROM nuages_migrations ORDER BY id")
+            .fetch_all(&mut db)
+            .await?;
+    assert_eq!(
+        rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+        [2, 3, 4, 5]
+    );
+    assert_eq!(rows[1].1, rows[3].1);
+    let mut stale = rows.clone();
+    stale.push((6, rows[2].1.clone()));
+    assert!(indexed.ready()?.bind_apps(stale).is_err());
+    assert_eq!(undo.apply(&mut db).await?, 1);
+    let latest: String = sqlx::query_scalar("SELECT checksum FROM nuages_migrations WHERE id=6")
+        .fetch_one(&mut db)
+        .await?;
+    assert_ne!(rows[2].1, latest);
+    let name: String = sqlx::query_scalar("SELECT name FROM catalog_tag WHERE slug='slug'")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(name, "source");
+    db.close().await?;
+    Ok(())
+}

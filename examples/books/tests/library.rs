@@ -361,8 +361,18 @@ async fn exercise(database: Option<&str>) -> Result<()> {
 async fn fresh(database: Option<&str>) -> Result<()> {
     let root = tempfile::tempdir()?;
     let site = project(books_app::app(), root.path(), database)?;
-    site.migrations().make()?;
+    let files = site.migrations();
+    files.make_app(&AppMigration::new("nuages", "services"))?;
+    files.make_app(&AppMigration::new("board", "articles"))?;
+    files.make_app(&AppMigration::new("library", "catalog"))?;
     site.migration_command("check").await?;
+    // The library needs the account table. The host's articles are
+    // independent, even though they sort before library on a fresh install.
+    let plan = site.migration_app("plan", "library", "catalog").await?;
+    assert!(plan.contains("nuages.services") && plan.contains("library.catalog"));
+    assert!(!plan.contains("board.articles"));
+    site.migration_app("apply", "library", "catalog").await?;
+    assert!(site.start().await.is_err());
     site.migration_command("apply").await?;
     use_library(&site, root.path(), database).await?;
     acquisitions::exercise(root.path(), database).await?;

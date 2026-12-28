@@ -7,7 +7,7 @@ mod desk_history;
 mod receipts;
 
 use comments::{app as desk_app, without_desk};
-use nuages::{Application, Client, Result, UuidKey};
+use nuages::{Application, Client, Result, UuidKey, data::AppMigration};
 use serde_json::json;
 
 async fn login(app: &Application, name: &str, password: &str) -> Result<Client> {
@@ -300,7 +300,16 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
             assert_eq!(current, &expected, "{path}");
         }
     }
-    extended.migrations().make()?;
+    let files = extended.migrations();
+    files.make_app(&AppMigration::new("board", "discussion"))?;
+    files.make_app(&AppMigration::new("desk", "notices"))?;
+    extended.migration_app("apply", "desk", "notices").await?;
+    let waiting = extended.migration_command("status").await?;
+    assert!(
+        waiting
+            .lines()
+            .any(|row| row.contains("pending") && row.contains("board.discussion"))
+    );
     extended.migration_command("apply").await?;
     let app = extended.start().await?;
     let mut writer = login(&app, "writer", &password).await?;

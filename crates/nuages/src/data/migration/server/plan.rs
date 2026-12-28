@@ -48,6 +48,7 @@ pub(super) struct Batch {
     pub checksum: String,
     pub ddl_checksum: String,
     pub join: bool,
+    pub app: Option<super::super::graph::Event>,
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
     pub owners: Vec<super::super::identity::OwnerMove>,
@@ -59,6 +60,13 @@ pub(super) struct Batch {
 
 impl Batch {
     pub fn reversible(&self) -> bool {
+        if self
+            .app
+            .as_ref()
+            .is_some_and(|event| event.undo_of.is_some())
+        {
+            return false;
+        }
         self.join
             || !self.inverse.is_empty()
             || self
@@ -158,6 +166,12 @@ impl Plan {
         let mut origins = super::mysql_keys::IndexOrigins::default();
         let mut names_installed = false;
         for (entry, checksum) in history.entries {
+            let app = history
+                .graph
+                .as_ref()
+                .and_then(|graph| graph.event(entry.id))
+                .cloned();
+            let undo_of = app.as_ref().and_then(|event| event.undo_of);
             let schema = &entry.after;
             let mut steps = Vec::new();
             let mut foreign_keys = Vec::new();
@@ -222,7 +236,7 @@ impl Plan {
                     Change::AlterKeys { model, add, remove } => {
                         let before = &entry.before.models[model];
                         let after = &entry.after.models[model];
-                        if dialect == Dialect::Postgres && !restoring_names {
+                        if dialect == Dialect::Postgres && !restoring_names && undo_of.is_none() {
                             for key in remove {
                                 if key.inline_column(before, after)?.is_some() {
                                     restoring_names = true;
@@ -237,7 +251,9 @@ impl Plan {
                             after,
                             add,
                             remove,
-                            KeyDirection::Apply(entry.id),
+                            // A compensating event must restore the original
+                            // server-assigned name saved at the applied ID.
+                            undo_of.map_or(KeyDirection::Apply(entry.id), KeyDirection::Revert),
                         )?);
                         undo_keys.push(key_steps(
                             dialect,
@@ -549,6 +565,7 @@ impl Plan {
                 checksum,
                 ddl_checksum,
                 join: entry.operations.is_empty(),
+                app,
                 minimum_checks,
                 steps,
                 inverse,

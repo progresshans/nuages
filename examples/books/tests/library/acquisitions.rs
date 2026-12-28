@@ -5,8 +5,13 @@ use super::*;
 pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> {
     const PATH: &str = "/api/staff/acquisitions/";
     let install = project(books_app::with_acquisitions(), root, database)?;
-    install.migrations().make()?.unwrap();
-    install.migration_command("apply").await?;
+    install
+        .migrations()
+        .make_app(&AppMigration::new("library", "acquisitions"))?
+        .unwrap();
+    install
+        .migration_app("apply", "library", "acquisitions")
+        .await?;
     let app = install.start().await?;
     let clerk = app.test_user("purchaser").await?;
     app.auth()?

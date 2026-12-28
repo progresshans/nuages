@@ -160,6 +160,7 @@ pub struct Migrations {
     models: Vec<(&'static str, TableFactory)>,
     programs: Vec<DataMigration>,
     target: Option<usize>,
+    app_target: Option<graph::NamedTarget>,
     prefer_squash: bool,
     expansion: Option<(usize, String)>,
 }
@@ -172,6 +173,7 @@ impl Migrations {
             models: Vec::new(),
             programs: Vec::new(),
             target: None,
+            app_target: None,
             prefer_squash: false,
             expansion: None,
         }

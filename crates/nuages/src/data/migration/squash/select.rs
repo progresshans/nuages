@@ -4,11 +4,8 @@
 use super::{History, Result};
 
 impl History {
-    fn installed_apps(self, mut rows: Vec<(i64, String)>) -> Result<Self> {
+    fn installed_apps(self, rows: Vec<(i64, String)>) -> Result<Self> {
         let first = rows.first().map(|row| row.0);
-        if let Some(graph) = &self.graph {
-            rows.retain(|(id, _)| *id > graph.base as i64);
-        }
         self.bind_apps(rows)?.select(first)
     }
 
