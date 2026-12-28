@@ -322,8 +322,8 @@ fn generic_field_names_and_action_slugs_are_not_translation_keys() -> Result<()>
         "records":[], "csrf":"csrf-value", "kind":"change", "action":"/catalog/2/edit/",
         "fields":[{"name":"publish","widget":"checkbox"}],
         "errors":[{"path":["publish"],"code":"invalid_value"}],
-        "article":{"id":"2","version":3, "display_label":"Sample",
-            "action_url":"/catalog/2/resolve/", "cover_url":"/catalog/2/cover/"}
+        "record":{"id":"2"}, "revision":3, "caption":"Sample",
+        "links":{"cover":"/catalog/2/cover/"}, "media":{}, "actions":[]
     });
     let list = renderer.render("list.html", &view)?;
     assert!(list.contains(r#"name="publish""#));

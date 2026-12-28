@@ -128,7 +128,9 @@ pub(super) async fn exercise(app: &Application, event: UuidKey<Event>) -> Result
     let parsed = Line::CAPTION.expr().try_integer();
     let numeric = parsed.clone().or_else(Line::DISCOUNT).coalesce(-1);
     assert_eq!(
-        tx.project_page(lines.project((numeric, parsed.as_text())), 1, 4)
+        lines
+            .project((numeric, parsed.as_text()))
+            .page(&mut tx, 1, 4)
             .await?
             .items,
         [

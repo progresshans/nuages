@@ -13,7 +13,7 @@ pub fn app() -> App {
         .name("board.articles")
         .operation_prefix("articles")
         .api("/api/articles/")
-        .list_view("mine", "/api/mine/", views::mine)
+        .view(Route::list("mine", "/api/mine/", views::mine))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
         .order_by(Article::ID.desc())

@@ -29,7 +29,7 @@ async fn assignments_follow_the_current_actor_and_the_current_target() -> Result
         })
         .relation_for(
             Proposal::EVENT,
-            Resource::<Event>::new().schema::<Picker>().page_size(1),
+            Resource::<Event>::new().read_as::<Picker>().page_size(1),
             Event::TITLE,
             eligible,
         )

@@ -87,7 +87,7 @@ fn legacy() -> App {
             resource()
                 .name("catalog.items")
                 .api("/api/catalog/")
-                .schema::<EarlierCard>(),
+                .read_as::<EarlierCard>(),
         )
         .mount(
             resource()
@@ -99,7 +99,10 @@ fn legacy() -> App {
             Resource::new()
                 .name("purchasing.items")
                 .api("/api/purchases/")
-                .nested(EarlierPurchase::PRODUCT, resource().schema::<EarlierCard>()),
+                .nested(
+                    EarlierPurchase::PRODUCT,
+                    resource().read_as::<EarlierCard>(),
+                ),
         )
 }
 

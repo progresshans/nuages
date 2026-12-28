@@ -38,7 +38,7 @@ fn desk() -> Resource<Request> {
                 .column(Request::TITLE)
                 .column(Request::NOTE)
                 .search(Request::TITLE)
-                .filter(Request::TITLE)
+                .filter_by(Request::TITLE)
                 .sortable(Request::TITLE),
         )
         .page_size(1)

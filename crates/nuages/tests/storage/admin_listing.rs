@@ -131,11 +131,11 @@ pub(super) fn register(app: App) -> App {
         .list_edit(Session::SEATS)
         .search(Session::TITLE)
         .search(Session::ROOM)
-        .filter(Session::APPROVED)
-        .filter(Session::DAY)
-        .filter(Session::FEE)
-        .filter(Session::ROOM)
-        .filter(Session::SEATS)
+        .filter_by(Session::APPROVED)
+        .filter_by(Session::DAY)
+        .filter_by(Session::FEE)
+        .filter_by(Session::ROOM)
+        .filter_by(Session::SEATS)
         .sortable(Session::TITLE)
         .sortable(Session::SEATS)
         .sortable(Session::ROOM);
@@ -149,8 +149,8 @@ fn invalid_admin_controls_fail_at_registration() -> Result<()> {
     register(site()).project(root.path())?;
     for invalid in [
         Admin::at(ADMIN).search(Session::ROOM).search(Session::ROOM),
-        Admin::at(ADMIN).filter(Session::INTERNAL),
-        Admin::at(ADMIN).filter(Session::HOST),
+        Admin::at(ADMIN).filter_by(Session::INTERNAL),
+        Admin::at(ADMIN).filter_by(Session::HOST),
         Admin::at(ADMIN).sortable(Session::DATA),
         Admin::at(ADMIN).list_edit(Session::DATA),
         Admin::at(ADMIN).list_edit(Session::HOST),

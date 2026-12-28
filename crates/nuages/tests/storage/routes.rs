@@ -621,7 +621,7 @@ fn reserved_and_duplicate_filter_keys_fail_before_creating_a_form_or_api() -> Re
         list().api("/api/"),
         list().pages("/items/"),
         list().admin(Admin::at("/admin/")),
-        list().admin(Admin::at("/admin/").filter_as(Item::PAGE, "result")),
+        list().admin(Admin::at("/admin/").filter_by_as(Item::PAGE, "result")),
         list().api("/api/").filter_by_as(Item::PAGE, "lang"),
         list()
             .pages("/items/")
@@ -629,12 +629,12 @@ fn reserved_and_duplicate_filter_keys_fail_before_creating_a_form_or_api() -> Re
             .filter_by_as(Item::PAGE, "q"),
         list().admin(
             Admin::at("/admin/")
-                .filter_as(Item::TITLE, "published")
-                .filter_as(Item::PAGE, "published"),
+                .filter_by_as(Item::TITLE, "published")
+                .filter_by_as(Item::PAGE, "published"),
         ),
         list().admin(
             Admin::at("/admin/")
-                .filter_as(Item::PAGE, "sort")
+                .filter_by_as(Item::PAGE, "sort")
                 .sortable(Item::TITLE),
         ),
     ] {

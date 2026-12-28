@@ -308,16 +308,6 @@ async fn page<M: Model, T>(
 }
 
 impl Transaction {
-    /// Page over a selection with the query's ordering and a unique key tie-breaker.
-    pub async fn project_page<M: Model, S: Projected<M>>(
-        &mut self,
-        source: Projection<'_, M, S>,
-        number: u32,
-        size: u32,
-    ) -> Result<Page<S::Output>> {
-        source.page(self, number, size).await
-    }
-
     /// Read a page of parents and at most one matching target per parent.
     /// A null FK or an excluded target yields `None`. A visible target whose
     /// selected value is NULL yields `Some(None)`. Select the parent's FK
