@@ -21,7 +21,7 @@ use crate::{
 pub(super) struct Nested {
     pub(super) via: &'static Field,
     valid: bool,
-    child: Box<dyn Child>,
+    child: Arc<dyn Child>,
 }
 
 type Batch = BTreeMap<ObjectId, Value>;
@@ -295,14 +295,22 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     /// (`<field>_id` by default) is accepted, checked against the child
     /// scope and id visibility. No child routes or writes are installed.
     pub fn nested<T: Policy<ChildSite>, ChildSite: 'static>(
-        mut self,
+        self,
         via: Column<M, impl Relation<T> + Store + 'static>,
         child: Resource<T, ChildSite>,
+    ) -> Self {
+        self.nested_shared(via, Arc::new(child))
+    }
+
+    pub(super) fn nested_shared<T: Policy<ChildSite>, ChildSite: 'static>(
+        mut self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        child: Arc<Resource<T, ChildSite>>,
     ) -> Self {
         self.nested.push(Nested {
             via: via.field(),
             valid: via.references::<T>(),
-            child: Box::new(child),
+            child,
         });
         self
     }

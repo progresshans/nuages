@@ -16,16 +16,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         ctx: &Context,
         db: &mut Conn,
         layout: &mut Value,
-        edit: bool,
+        row: Option<&M>,
     ) -> Result<()> {
         let actor = ctx.require_user()?;
+        let edit = row.is_some();
         let mut fields = layout["fields"].take();
         let controls = fields.as_array_mut().ok_or(Error::Internal)?;
         let requested = ctx.query.get("pick").and_then(Value::as_str);
         if let Some(name) = requested {
             // Use exactly the controls permitted by the parent row's current
             // write policy, including its create-only and edit-only inputs.
-            if !self.pickers().any(|p| self.rules.name(p.field) == name)
+            if !self.pickers().any(|p| self.input_name(p.field) == name)
                 || !controls.iter().any(|f| f["name"] == name)
             {
                 return Err(Error::Forbidden);
@@ -38,7 +39,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let mut submitted = layout.get_mut("values").and_then(Value::as_object_mut);
         for picker in self.pickers() {
-            let name = self.rules.name(picker.field);
+            let name = self.input_name(picker.field);
             let Some(field) = controls.iter_mut().find(|f| f["name"] == name) else {
                 continue;
             };
@@ -56,7 +57,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 return Err(Error::Invalid("relation search"));
             }
             let attempted = submitted.as_ref().and_then(|values| values.get(name));
-            let raw = attempted.unwrap_or(&field["initial"]).as_str();
+            // An ordinary nested key is write-only. Read the candidate only
+            // after locating an editable control. Never copy the stored FK
+            // into the template before the target policy has approved it.
+            let current = row.map(|item| item.value(picker.field));
+            let raw = attempted
+                .or(current.as_ref())
+                .unwrap_or(&field["initial"])
+                .as_str();
             let selected = raw.and_then(|value| value.parse::<ObjectId>().ok());
             let page = picker
                 .choices
@@ -80,6 +88,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 values.insert(name.into(), safe.clone());
             }
             field["initial"] = safe;
+            field["write_only"] = false.into();
+            field["keep_if_blank"] = false.into();
             field["widget"] = "select".into();
             field["options"] = page
                 .items

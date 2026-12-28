@@ -4,6 +4,9 @@ mod acquisitions;
 mod branches;
 #[path = "../../../crates/nuages/tests/support/isolated.rs"]
 mod isolated;
+#[cfg(feature = "html")]
+#[path = "library/picker.rs"]
+mod picker;
 #[path = "library/preferences.rs"]
 mod preferences;
 #[path = "../examples/publisher_text/app.rs"]
@@ -196,6 +199,14 @@ async fn verify(app: &Application, password: &str, saved: Value, credit: &Value)
     let press = &public["press"];
     assert_eq!(press["name"], "Day's Press");
     assert_eq!(press.as_object().unwrap().len(), 2);
+    // A nested choice uses the same object already loaded for the list.
+    // It must not issue another lookup just to fetch the publisher name.
+    let (catalog, stats) = nuages::data::measure_queries(guest.get("/api/books/")).await;
+    assert_eq!(
+        catalog?.expect_status(200).json()?["items"][0]["press"],
+        *press
+    );
+    assert_eq!(stats.fetches, 2);
     assert!(public.get("publisher").is_none() && public.get("staff_note").is_none());
     guest.get("/api/books/2/").await?.expect_status(404);
     assert_eq!(
@@ -320,6 +331,7 @@ async fn verify(app: &Application, password: &str, saved: Value, credit: &Value)
         reader.get("/admin/books/").await?.expect_status(403);
         staff.get("/admin/books/").await?.expect_status(200);
         staff.get("/admin/publishers/").await?.expect_status(200);
+        picker::check(&mut guest, &mut outsider, &mut staff, &own, hidden).await?;
     }
     reading::authors(app, &mut staff, &mut outsider, credit).await?;
     reading::loans(app, &mut staff, reader, outsider).await

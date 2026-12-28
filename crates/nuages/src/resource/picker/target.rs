@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     pin::Pin,
+    sync::Arc,
 };
 
 type Read<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
@@ -20,7 +21,12 @@ pub(super) enum Check {
 }
 
 pub(super) trait Choices: Send + Sync {
-    fn register(&self, registry: &mut Registry, parent: Option<&'static str>) -> Result<()>;
+    fn register(
+        &self,
+        registry: &mut Registry,
+        parent: Option<&'static str>,
+        nested: bool,
+    ) -> Result<()>;
     fn accepts<'a>(
         &'a self,
         db: &'a mut Conn,
@@ -45,7 +51,7 @@ pub(super) trait Choices: Send + Sync {
 }
 
 pub(super) struct Source<T, Site> {
-    pub resource: Resource<T, Site>,
+    pub resource: Arc<Resource<T, Site>>,
     pub label: &'static Field,
     pub eligible: Option<fn(&Actor) -> Filter<T>>,
 }
@@ -106,7 +112,12 @@ impl<T: Policy<Site>, Site: 'static> Source<T, Site> {
 }
 
 impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
-    fn register(&self, registry: &mut Registry, parent: Option<&'static str>) -> Result<()> {
+    fn register(
+        &self,
+        registry: &mut Registry,
+        parent: Option<&'static str>,
+        nested: bool,
+    ) -> Result<()> {
         if !T::field(self.label.name).is_ok_and(|field| field == self.label)
             || self.label.kind != Kind::Text
             || !self.resource.readable(T::field("id")?)
@@ -117,7 +128,13 @@ impl<T: Policy<Site>, Site: 'static> Choices for Source<T, Site> {
                 T::NAME
             )));
         }
-        self.resource.register_models(registry, true, parent)
+        // A shared target is registered once by the nested edge, including
+        // its writable-reference and inherited organization checks.
+        if nested {
+            Ok(())
+        } else {
+            self.resource.register_models(registry, true, parent)
+        }
     }
 
     fn accepts<'a>(
