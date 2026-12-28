@@ -46,11 +46,18 @@ pub trait RecordKey<M: Model>:
     + Sync
     + 'static
 {
+    /// Required foreign key pointing to this key's model.
+    type Reference: Relation<M> + Store + Send + Sync + 'static;
+    fn reference(self) -> Self::Reference;
     fn object_id(self) -> ObjectId;
     fn from_object_id(id: ObjectId) -> Result<Self>;
 }
 
 impl<M: Model<Id = Key<M>>> RecordKey<M> for Key<M> {
+    type Reference = Ref<M>;
+    fn reference(self) -> Self::Reference {
+        Ref::new(self)
+    }
     fn object_id(self) -> ObjectId {
         self.into()
     }
@@ -64,6 +71,10 @@ impl<M: Model<Id = Key<M>>> RecordKey<M> for Key<M> {
 }
 
 impl<M: Model<Id = UuidKey<M>>> RecordKey<M> for UuidKey<M> {
+    type Reference = UuidRef<M>;
+    fn reference(self) -> Self::Reference {
+        UuidRef::new(self)
+    }
     fn object_id(self) -> ObjectId {
         self.into()
     }

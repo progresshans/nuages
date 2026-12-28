@@ -9,10 +9,13 @@ use syn::{
     Type, parenthesized, punctuated::Punctuated,
 };
 
-struct Through {
-    model: Path,
-    parent: Ident,
-    child: Ident,
+enum Through {
+    Fields {
+        model: Path,
+        parent: Ident,
+        child: Ident,
+    },
+    Relation(Path),
 }
 
 #[derive(Default)]
@@ -45,6 +48,9 @@ impl Options {
                     "via" => options.via = Some(meta.value()?.parse()?),
                     "query" => options.query = Some(meta.value()?.parse()?),
                     "links" => options.links = Some(meta.value()?.parse()?),
+                    "through" if meta.input.peek(Token![=]) => {
+                        options.through = Some(Through::Relation(meta.value()?.parse()?));
+                    }
                     "through" => {
                         let args;
                         parenthesized!(args in meta.input);
@@ -56,7 +62,7 @@ impl Options {
                         if !args.is_empty() {
                             return Err(args.error("expected through(Link, parent, child)"));
                         }
-                        options.through = Some(Through {
+                        options.through = Some(Through::Fields {
                             model,
                             parent,
                             child,
@@ -74,7 +80,7 @@ impl Options {
         if options.many.is_some() {
             if options.column.is_some() || options.via.is_some() == options.through.is_some() {
                 return Err(fail(
-                    "many needs via = parent or through(Link, parent, child)",
+                    "many needs via = parent, through = Model::RELATION or through(Link, parent, child)",
                 ));
             }
         } else if options.via.is_some() || options.through.is_some() {
@@ -199,7 +205,17 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
             joined.push(binding.clone());
             outputs.push(quote!(#output: #binding.map(#fields.build)));
         } else {
-            if let Some(Through {
+            if let Some(Through::Relation(relation)) = &opts.through {
+                let links = format_ident!("__nuages_links_{i}");
+                let link_query = match &opts.links {
+                    Some(factory) => quote!(#factory()),
+                    None => quote!(#relation.links()),
+                };
+                setup.extend(quote! { let #links = #link_query; });
+                batches.extend(quote! {
+                    .prefetch_many(#relation, &#links, #projection).await?
+                });
+            } else if let Some(Through::Fields {
                 model,
                 parent,
                 child,

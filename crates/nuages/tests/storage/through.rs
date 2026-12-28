@@ -1,6 +1,9 @@
 //! Inventory tags use scoped integer links in Shop. This fixture covers
 //! directed self-links, UUID endpoints and rollback after a partial edit.
-use nuages::{data::RelationChanges, prelude::*};
+use nuages::{
+    data::{ManyToMany, RelationChanges},
+    prelude::*,
+};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Model)]
@@ -55,6 +58,22 @@ struct Log {
     target: UuidRef<Person>,
 }
 
+const FRIENDS: ManyToMany<Person, Follow, Person> = ManyToMany::new(Follow::SOURCE, Follow::TARGET);
+const CONSENTS: ManyToMany<Person, Consent, Person> =
+    ManyToMany::new(Consent::SOURCE, Consent::TARGET);
+
+projection! { Name for Person { id } }
+projection! {
+    Profile for Person {
+        id,
+        #[from_query(many = Person, through = FRIENDS, query = active_members)]
+        friends: Vec<Name>,
+    }
+}
+fn active_members() -> Query<Person> {
+    Person::filter(|p| p.active)
+}
+
 pub(super) fn register(app: App) -> App {
     app.model::<Person>()
         .model::<Follow>()
@@ -79,7 +98,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     let later = tx.insert(member(false)).await?.id;
     let third = tx.insert(member(true)).await?.id;
 
-    let mut friends = tx.through(&people, author, Follow::SOURCE, Follow::TARGET, &people)?;
+    let mut friends = FRIENDS.edit(&mut tx, author)?;
     assert_eq!(
         friends.add(&[first, first, later]).await?,
         RelationChanges {
@@ -89,7 +108,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     );
     assert_eq!(friends.add(&[first]).await?, RelationChanges::default());
     assert_eq!(friends.remove(&[third]).await?, RelationChanges::default());
-    let own = Follow::query().filter(Follow::SOURCE.belongs_to(author));
+    let own = FRIENDS.links_for(author)?;
     let retained = own.refine(Follow::TARGET.belongs_to(first));
     let original = tx.one(&retained).await?.id;
     // Direction matters even though both columns reference the same table.
@@ -100,9 +119,24 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
 
     let mut snapshot = app.snapshot().await?;
     assert!(matches!(
-        snapshot.through(&people, author, Follow::SOURCE, Follow::TARGET, &people),
+        FRIENDS.edit(&mut snapshot, author),
         Err(Error::Forbidden)
     ));
+    let visible = people.refine(FRIENDS.matching_in(&own, &active_members())?);
+    assert_eq!(snapshot.keys(&visible).await?, [author]);
+    assert_eq!(
+        snapshot
+            .count(&people.refine(FRIENDS.matching(&people)?))
+            .await?,
+        2
+    );
+    let profiles =
+        nuages::data::assert_queries(2, visible.page_as::<Profile>(&mut snapshot, 1, 5)).await?;
+    assert_eq!(profiles.items.len(), 1);
+    let profile = &profiles.items[0];
+    assert_eq!(profile.id, author);
+    assert_eq!(profile.friends.len(), 1);
+    assert_eq!(profile.friends[0].id, first);
     snapshot.commit().await?;
 
     let mut tx = app.transaction().await?;
@@ -111,7 +145,7 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
-        tx.through(&people, author, Consent::SOURCE, Consent::TARGET, &people),
+        CONSENTS.edit(&mut tx, author),
         Err(Error::Invalid(_))
     ));
     assert!(matches!(
@@ -123,8 +157,8 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
     // Replacing a subset must never silently drop the currently hidden edge.
     let result = tx
         .savepoint(async |inner| {
-            inner
-                .through(&people, author, Follow::SOURCE, Follow::TARGET, &active)?
+            FRIENDS
+                .edit_filtered(inner, &people, author, &active)?
                 .replace(&[first, third])
                 .await
         })

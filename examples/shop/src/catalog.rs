@@ -2,7 +2,7 @@
 use nuages::{dto, prelude::*};
 use serde::Serialize;
 
-use crate::models::{Category, Membership, Organization, Product, ProductTag, Tag};
+use crate::models::{Category, Membership, Organization, Product, Tag};
 
 pub(crate) const PAGE_SIZE: u32 = 20;
 
@@ -30,7 +30,7 @@ pub struct ProductView {
     pub stock: String,
     #[from_query(one = Category)]
     pub category: Option<NamedRef>,
-    #[from_query(many = Tag, through(ProductTag, product, tag))]
+    #[from_query(many = Tag, through = Product::TAGS)]
     pub tags: Vec<NamedRef>,
 }
 
@@ -125,15 +125,10 @@ pub async fn seed(app: &Application, username: &str) -> Result<Seed> {
             )
             .await?;
         if created {
-            cmd.through(
-                &Product::query(),
-                product.id,
-                ProductTag::PRODUCT,
-                ProductTag::TAG,
-                &Tag::query(),
-            )?
-            .add(&tags[..tag_count])
-            .await?;
+            Product::TAGS
+                .edit(&mut cmd, product.id)?
+                .add(&tags[..tag_count])
+                .await?;
         }
         product_ids.push(product.id);
     }

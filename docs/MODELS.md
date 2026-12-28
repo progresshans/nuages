@@ -1171,6 +1171,44 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 | 자동 HTML 입력 배치 | `Card::columns()`를 `field_order`나 `fieldset`에 전달한다. 이때는 모든 열이 해당 폼에서 수정 가능한 입력이어야 한다. 키·읽기 전용 열까지 포함한 목록은 표시용으로 두고 입력 열은 따로 고른다. |
 | 타입으로 고정한 JSON 응답 | `#[projection(dto)]`는 저장 열의 변환과 공개 스키마를 따른다. 선택한 속성은 모두 포함하며, SQL NULL은 JSON `null`로 나타낸다. 선택 문서의 JSON null은 `{"value":null}`로 구별한다. 입력용 역직렬화는 생성하지 않는다. |
 
+#### 같은 다대다 관계 읽고 변경하기
+
+[Shop](../examples/shop/src/models.rs)은 상품과 태그를 잇는 두 필수 참조를 한 곳에서 지정한다. `ManyToMany`는 기존 중간 모델을 사용하며 새 테이블을 만들지 않는다. 정수와 UUID 참조는 각 모델의 키 타입으로 결정한다.
+
+```rust
+use nuages::data::ManyToMany;
+
+impl Product {
+    pub const TAGS: ManyToMany<Product, ProductTag, Tag> =
+        ManyToMany::new(ProductTag::PRODUCT, ProductTag::TAG);
+}
+
+Product::TAGS.edit(&mut cmd, product.id)?.add(&tags).await?;
+let named = Tag::filter(|t| t.name.eq("Paper".into()));
+let products = Product::query().filter(Product::TAGS.matching(&named)?);
+```
+
+- [상품 카드](../examples/shop/src/catalog.rs)의 `#[from_query(many = Tag, through = Product::TAGS)]`는 페이지에 포함된 상품의 태그만 묶어 읽는다. `query`와 `links`로 대상과 연결에 각각 조건을 붙일 수 있다. 직접 조합하는 `through(ProductTag, product, tag)`도 지원한다.
+- `edit`은 현재 트랜잭션의 조직 범위를 유지한다. 상품이나 태그에 추가 조건이 있으면 `edit_filtered(tx, &products, id, &tags)`를 사용한다. 교체할 때 기존 대상도 확인하며, 중간 모델에 별도 업무 값이나 필수 감사가 있으면 집합 단위 쓰기를 거절한다. [UUID와 교체 실패 검사](../crates/nuages/tests/storage/through.rs)
+- `links_for(id)`는 연결 행 자체의 조회를 만든다. 부모 리소스의 조회 권한은 호출자가 확인해야 한다. [Books](../examples/books/src/authors.rs)는 같은 스냅샷에서 책의 공개 여부를 먼저 확인하고 저자와 연결 키를 함께 조회한다. 연결별 감사와 삭제는 앱 명령이 담당한다.
+
+#### 리소스 페이지에 자식과 집계 연결하기
+
+[Board의 토론 목록](../examples/board/examples/discussion/tags.rs)은 공개 글에서 최신 댓글 두 개와 전체 댓글 수, 게시글 태그와 그 이름을 가져온다. `load_page`는 JSON 별칭을 역으로 해석할 필요 없이 조회 시점의 공개 키를 보존한다.
+
+```rust
+let posts = report.resource::<Article>("board.cards")?
+    .desc(|p| p.id).load_page(number).await?;
+let comments = report.resource::<Comment>("board.comments")?.desc(|c| c.id);
+let threads = posts.prefetch_with(comments, Comment::POST, 2, Comment::ID.count()).await?;
+let tags = report.resource::<ArticleTag>("board.article_tags")?;
+let result = threads.prefetch(tags, ArticleTag::POST, 5).await?.into_page();
+```
+
+페이지 순서와 다음 페이지 여부는 그대로 유지한다. 모든 부모의 키가 공개돼야 `load_page`를 쓸 수 있다. 키가 가려질 수 있는 일반 화면에는 `page`를 사용한다. 자식 리소스에도 부모를 `nested`로 등록해야 한다. 각 자식 범위는 중첩 부모의 공개 여부와 계정·조직별 권한을 다시 확인한다. 같은 시점의 결과가 필요하면 예시처럼 동일한 스냅샷을 사용한다.
+
+`prefetch_with`의 집계 대상은 미리보기보다 큰 전체 자식 범위다. 자식이 없거나 중첩 부모가 숨겨졌으면 빈 페이지와 `None`을 돌려준다. 보이는 그룹에서 집계 값만 SQL NULL인 경우는 `Some(None)`이다. [페이지별 SQL 수와 숨긴 키 검사](../crates/nuages/tests/storage/nested_reads/batches.rs)
+
 #### 이름 있는 조회 결과와 관계
 
 `select::<T>()`는 원래 조회에 결과 타입을 붙인다. 선택 전후에 같은 조건과 정렬을 쓸 수 있다. `order_by`는 명시한 정렬을 교체하고 `then_by`는 동률을 가르는 기준을 추가한다. `refine`으로 범위를 좁힌 뒤에도 원래 조회를 다시 사용할 수 있다.

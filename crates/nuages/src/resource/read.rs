@@ -12,7 +12,7 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, CursorKey, CursorPage, Field, Filter, Measures, Model, ObjectId, Page,
+        Column, CursorKey, CursorPage, Field, Filter, KeyedPage, Measures, Model, ObjectId, Page,
         ProjectionWindow, Query, ReadColumns, RecordKey, Relation, SelectedRow,
         Selection as Columns, Store,
     },
@@ -552,6 +552,13 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
             async |db| operation(self.prepare(db).await?, db).await,
         )
         .await
+    }
+
+    /// Return an ordered page with authorized keys for batched child reads.
+    /// All parent keys, including individually masked ones, must be visible.
+    pub async fn load_page(&self, number: u32) -> Result<KeyedPage<M, Value>> {
+        self.read(async |selected, db| selected.load_page(db, number).await)
+            .await
     }
 
     /// Read visible scalar columns using the view's order and page size.
