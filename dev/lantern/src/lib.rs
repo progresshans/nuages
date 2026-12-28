@@ -31,7 +31,7 @@ pub struct Question {
     pub id: Key<Self>,
     #[column(from_actor, on_delete = Restrict)]
     owner: Ref<User>,
-    #[column(on_delete = Restrict)]
+    #[column(label = "Topic", on_delete = Restrict)]
     pub topic: Ref<Topic>,
     #[column(label = "Subject", max_len = 120)]
     pub subject: String,
@@ -45,7 +45,7 @@ impl Policy for Question {
 
     fn scope(actor: Option<&Actor>) -> Filter<Self> {
         match actor {
-            Some(a) if a.can_model::<Self>(Permission::View) => Filter::all(),
+            Some(a) if Self::can_admin(a) => Filter::all(),
             Some(a) => a
                 .key_for::<User>()
                 .map_or_else(Filter::none, |id| Self::OWNER.belongs_to(id)),
@@ -54,13 +54,21 @@ impl Policy for Question {
     }
 
     fn can_create(actor: &Actor) -> bool {
-        actor.key_for::<User>().is_some()
+        // Desk operators use their assigned CRUD grants on every surface.
+        if Self::can_admin(actor) {
+            actor.can_model::<Self>(Permission::Add)
+        } else {
+            actor.key_for::<User>().is_some()
+        }
     }
 
     fn allows(&self, actor: &Actor, action: Action) -> bool {
         action == Action::Edit
-            && (actor.key_for::<User>() == Some(self.owner.id())
-                || actor.can_model::<Self>(Permission::Change))
+            && if Self::can_admin(actor) {
+                actor.can_model::<Self>(Permission::Change)
+            } else {
+                actor.key_for::<User>() == Some(self.owner.id())
+            }
     }
 }
 

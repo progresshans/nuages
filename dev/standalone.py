@@ -159,7 +159,11 @@ def lantern(store, binary):
         saved = desk.json(path, patch, method="PATCH")
         assert saved["version"] == 2
         owner.request(path, patch, 409, "PATCH")
-        assert "operator" in desk.request(f'/admin/questions/{created["id"]}/history/')
+        desk.request("/admin/questions/add/", status=403)
+        history = desk.request(f'/admin/questions/{created["id"]}/history/')
+        for action, user in (("create", owner), ("edit", desk)):
+            event = history.split(f'<li data-action="{action}">', 1)[1].split("</li>", 1)[0]
+            assert f'<bdi>#{user.identity["id"]}</bdi>' in event
     for n in (1, 0):
         assert f"{n} notification" in command(store, binary, "jobs")
     with serve(store, binary, probes=False) as base:
