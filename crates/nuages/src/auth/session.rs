@@ -354,7 +354,7 @@ impl Auth {
         factor: &str,
     ) -> Result<Session> {
         let name = self.login_name(identifier);
-        let failures = self.begin_login(&name).await?;
+        let failures = self.login_failure_budget(&name);
         let row = {
             let mut conn = self.pool.acquire().await?;
             if let Some(budget) = failures {

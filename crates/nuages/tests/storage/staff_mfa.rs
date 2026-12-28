@@ -51,7 +51,8 @@ async fn exercise(url: Option<String>) -> Result<()> {
 
     let project = site(
         Accounts::username()
-            .attempt_limit(40, 60)
+            .login_failure_limit(40, 60)
+            .account_action_limit(40, 60)
             .staff_mfa("Desk", [71; 32], 900),
     )?;
     project.migrations().make()?;
