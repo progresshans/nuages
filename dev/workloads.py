@@ -113,6 +113,21 @@ def shop(engine, lines):
     return table(["Request", "Size", "SQL", "Fetches", "Rows", "Changed", "Bytes", "p50 µs"], results)
 
 
+def transfers(engine, lines):
+    require(engine == "sqlite" and len(lines) == 1)
+    columns = ("input_bytes", "retained_buffer_bytes", "retained_spill_bytes", "threshold",
+               "receive_buffer_us", "receive_spill_us", "router_upload_us", "collected_bytes",
+               "largest_chunk_bytes", "collect_us", "verify_us", "stream_total_us", "restart_us")
+    entries = [word.split("=", 1) for word in lines[0].split()]
+    measures = {key: count(int(value)) for key, value in entries}
+    require(len(entries) == len(measures) == len(columns))
+    require(measures["input_bytes"] == 2 * measures["collected_bytes"] > 0)
+    require(measures["retained_buffer_bytes"] >= measures["input_bytes"])
+    require(measures["retained_spill_bytes"] <= measures["threshold"])
+    require(0 < measures["largest_chunk_bytes"] <= measures["threshold"])
+    return table(["Transfer metric", "Value"], [[k, measures[k]] for k in columns])
+
+
 CASES = [
     ("storage", "listing::profile::page_200", "NUAGES_LISTING", listing, "Offers page 200"),
     ("agenda-lib", "talks::volume::directory::profile", "NUAGES_DIRECTORY", directory, "Agenda directory"),
@@ -121,7 +136,7 @@ CASES = [
 ]
 
 
-def run_case(binary, case, marker, engine, url, parse):
+def run_case(binary, case, marker, engine, url, parse, *, manual=True):
     # Rust's sqlite isolation guard and Python's helper must agree on the
     # system temporary root. Do not inherit application or provider settings.
     env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TMPDIR": tempfile.gettempdir(),
@@ -129,7 +144,8 @@ def run_case(binary, case, marker, engine, url, parse):
     print(f"Running {case} ({engine})", flush=True)
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    result = subprocess.run([binary, "--ignored", "--exact", case, "--nocapture", "--test-threads=1",
+    mode = ["--ignored"] if manual else []
+    result = subprocess.run([binary, *mode, "--exact", case, "--nocapture", "--test-threads=1",
                              "--format=pretty", "--color=never"], cwd=ROOT, env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, errors="replace")
@@ -139,7 +155,7 @@ def run_case(binary, case, marker, engine, url, parse):
     # libtest can return zero for a missing name. With --nocapture the first
     # measurement can share a line with the test name. Never echo raw output.
     if result.returncode or "test result: ok. 1 passed; 0 failed; 0 ignored;" not in result.stdout:
-        raise RuntimeError(f"{engine} {case}: expected one passing ignored test, exit {result.returncode}")
+        raise RuntimeError(f"{engine} {case}: expected one passing measurement, exit {result.returncode}")
     try:
         lines = result.stdout.replace(f"test {case} ... ", "\n", 1).splitlines()
         metrics = parse(engine, [s[len(marker)+1:] for s in lines if s.startswith(marker + " ")])
@@ -185,3 +201,9 @@ def verify(binaries, engines, isolated):
             report(f"{name} · {title} · verify", metrics)
         if name == "sqlite":
             report("sqlite · bulk readers · verify", bulk(binaries))
+            # Unit output is captured in the ordinary workspace run. Rerun
+            # this one fixture from the same binary for numeric observations.
+            case = "client::attachments::large_documents_bound_buffering_release_disconnected_streams_and_survive_restart"
+            metrics = run_case(binaries["nuages"], case, "NUAGES_FILES_TRANSFER",
+                               "sqlite", "", transfers, manual=False)
+            report("sqlite · upload buffers and response chunks · verify", metrics)
