@@ -89,7 +89,11 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
                     },
                 ),
         );
-    let app = start(root.path(), App::new("Clinic").mount(site)).await?;
+    let cards = Resource::<Request>::new()
+        .name("clinic.cards")
+        .read_as::<Card>()
+        .api("/api/cards/");
+    let app = start(root.path(), App::new("Clinic").mount(site).mount(cards)).await?;
     let mut editor = sign_in(&app, "editor", true).await?;
     let add = "/office/add/";
     let initial = editor.get(add).await?.expect_status(200);
@@ -119,6 +123,18 @@ async fn visible_controls_keep_aliases_errors_and_privacy_on_add_and_change() ->
         .post_form(add, &[("subject", "Visit"), ("note", "original secret")])
         .await?
         .expect_status(303);
+    // The writable admin uses a wire alias. The same saved row on the
+    // separate read-only mount exposes only the two declared Card fields.
+    let expected = Card {
+        id: Key::<Request>::new(1)?,
+        title: "Visit".into(),
+    };
+    let card = editor
+        .get("/api/cards/1/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(card, json!({"id": expected.id, "title": expected.title}));
     let change = "/office/1/change/";
     let errors = editor
         .post_form(
