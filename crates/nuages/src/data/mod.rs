@@ -10,6 +10,7 @@ mod named;
 mod native;
 mod query;
 mod rows;
+mod scope;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 mod text_rule;
@@ -52,6 +53,7 @@ pub use migration::{
 pub use named::FromQuery;
 #[doc(hidden)]
 pub use named::{FlatProjection, ProjectionFields, ProjectionSlot};
+pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 pub use query::JsonLookup;
 pub use query::{
@@ -64,6 +66,8 @@ pub(crate) use query::{BoundMeasures, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use query::{ScalarSubquery, Subquery};
 pub use rows::{BoundedRows, ModelRows};
+pub use scope::{QueryScope, QuerySet};
+pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};
 

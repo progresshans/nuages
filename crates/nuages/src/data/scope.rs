@@ -1,0 +1,105 @@
+//! Shared query composition. Executing a read is deliberately not part of
+//! this interface: a resource keeps its own projection and authorization.
+
+use super::{Filter, Model, Order, OrderTerms, Query};
+
+/// A reusable, typed query plan. [Query] is the same type. Building the
+/// plan never acquires a connection or caches result rows.
+///
+/// `#[queryset(ModelName)]` defines an extension trait and model entry
+/// points. Import the trait to chain its methods outside this module.
+///
+/// ```
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product { id: Key<Self>, active: bool, stock: i64 }
+///
+/// #[queryset(Product)]
+/// impl ProductQueries {
+///     pub fn available(self) -> Self {
+///         self.filter_with(|p| p.active & p.stock.gt(0))
+///     }
+///
+///     pub fn scarce(self, maximum: i64) -> Self {
+///         self.available().filter_with(|p| p.stock.lte(maximum))
+///     }
+/// }
+///
+/// let all: QuerySet<Product> = Product::available();
+/// let selected = Product::filter(|p| p.stock.lt(10)).available();
+/// let limited = Product::scarce(2).desc(|p| p.stock);
+/// ```
+///
+/// A named query must work on the caller's source. It cannot replace
+/// a resource or an already filtered branch with a new storage query.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "shop.Product", table = "product")]
+/// struct Product { id: Key<Self> }
+/// #[queryset(Product)]
+/// impl ProductQueries {
+///     pub fn unrestricted(self) -> Self { Product::query() }
+/// }
+/// ```
+pub type QuerySet<M> = Query<M>;
+
+// This module is private. Only the three framework receivers can participate.
+pub trait Source<M> {}
+
+/// The operations a named query can use on a [QuerySet], [crate::Objects]
+/// or [crate::ResourceQuery]. Every operation consumes and returns the same
+/// source. For resource reads, visible columns are checked at execution.
+/// [crate::ReadScope] adds the operations that require a bound resource.
+pub trait QueryScope<M: Model>: Source<M> + Sized {
+    /// Add a condition to the existing scope.
+    #[must_use]
+    fn filter(self, condition: impl Into<Filter<M>>) -> Self;
+
+    /// Replace explicit sort keys, keeping the source's predicates.
+    #[must_use]
+    fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self;
+
+    /// Break ties with one or more additional keys.
+    #[must_use]
+    fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self;
+
+    /// Restore the receiver's default order.
+    #[must_use]
+    fn clear_ordering(self) -> Self;
+
+    crate::data::column_selectors!(for M);
+}
+
+// Call each concrete receiver's own methods, never construct a Query from
+// another source. The receiver retains its resource, actor and connection.
+macro_rules! scope_methods {
+    ($model:ident) => {
+        fn filter(self, condition: impl Into<$crate::data::Filter<$model>>) -> Self {
+            Self::filter(self, condition)
+        }
+        fn order_by(
+            self,
+            order: impl $crate::data::OrderTerms<$crate::data::Order<$model>>,
+        ) -> Self {
+            Self::order_by(self, order)
+        }
+        fn then_by(
+            self,
+            order: impl $crate::data::OrderTerms<$crate::data::Order<$model>>,
+        ) -> Self {
+            Self::then_by(self, order)
+        }
+        fn clear_ordering(self) -> Self {
+            Self::clear_ordering(self)
+        }
+    };
+}
+pub(crate) use scope_methods;
+
+impl<M: Model> Source<M> for Query<M> {}
+impl<M: Model> QueryScope<M> for Query<M> {
+    scope_methods!(M);
+}
