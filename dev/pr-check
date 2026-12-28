@@ -36,6 +36,11 @@ def plan(paths):
         library.append("data::migration::")
     if touches("crates/nuages/src/commands"):
         library.append("commands::tests::")
+    # Exercise actual emitted metadata against the CLI filter. Runtime
+    # refactors can change tracing's implicit target without changing a log call.
+    if "crates/nuages/src/commands.rs" in paths or module(
+            "crates/nuages/src/app/runtime", "crates/nuages/src/operations/log"):
+        library.append("operations::log::tests::")
     if module("crates/nuages/src/db/connection"):
         library.append("db::connection::deadline_tests::")
     if "crates/nuages/src/data/tests.rs" in paths:
