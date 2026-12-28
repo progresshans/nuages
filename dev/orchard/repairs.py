@@ -77,7 +77,10 @@ def migrate(store, new, before):
     command(store, new, "migrations", "plan", "--target", STOCK)
     check(store, new, expected=False)
     with store.block_migration(index=True) as blocker:
-        expected = ("migration 7, step 1 failed .*database code 55P03" if store.engine == "pg"
+        # The reversible index path takes SHARE ROW EXCLUSIVE before
+        # issuing DDL. 55P03 at this stage is mapped to LockBusy. By
+        # contrast the earlier ADD COLUMN in rehearse.py fails inside DDL.
+        expected = (r"\bLockBusy\b" if store.engine == "pg"
                     else r"unavailable|database is locked|lockbusy|lock_busy|lock is busy|lock timeout")
         command(store, new, "migrations", "apply", "--target", STOCK, failure=expected)
     assert store.state() == before, "blocked graph upgrade changed the installed prefix"
