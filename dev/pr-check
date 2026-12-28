@@ -22,6 +22,8 @@ def plan(paths):
         library.append("data::migration::")
     if touches("crates/nuages/src/commands"):
         library.append("commands::tests::")
+    if module("crates/nuages/src/db/connection"):
+        library.append("db::connection::deadline_tests::")
     if "crates/nuages/src/data/tests.rs" in paths:
         library.append("data::tests::")
     if "crates/nuages/src/ui/inline/tests.rs" in paths:
