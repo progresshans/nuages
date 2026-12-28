@@ -435,7 +435,12 @@ async fn rolls_back_a_failed_rewrite_and_preserves_an_empty_tables_sequence() ->
             .await?,
         "existing"
     );
-    assert!(next.status(&mut conn).await?.contains("000002 pending"));
+    assert!(
+        next.status(&mut conn)
+            .await?
+            .to_string()
+            .contains("000002 pending")
+    );
     sqlx::raw_sql("DROP VIEW external_report; DELETE FROM upgrade_purchase;")
         .execute(&mut conn)
         .await?;

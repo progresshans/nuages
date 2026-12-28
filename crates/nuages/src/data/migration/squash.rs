@@ -26,6 +26,7 @@ struct Replacement {
 pub(super) struct Replacements {
     reviewed: BTreeMap<usize, Replacement>,
     prefer: bool,
+    pub(super) installed_apps: Vec<MigrationId>,
     // Names from the replaced prefix must stay in drift checks even if the
     // compact DDL never creates the retired tables.
     pub(super) retired: BTreeSet<String>,

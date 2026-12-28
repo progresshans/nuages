@@ -40,6 +40,7 @@ pub(super) struct Plan {
     pub dialect: Dialect,
     pub batches: Vec<Batch>,
     pub target: Option<usize>,
+    pub squashed_apps: Vec<super::super::MigrationId>,
     pub tables: BTreeSet<String>,
 }
 
@@ -577,6 +578,7 @@ impl Plan {
             dialect,
             batches,
             target: history.target,
+            squashed_apps: history.replacements.installed_apps,
             tables,
         })
     }

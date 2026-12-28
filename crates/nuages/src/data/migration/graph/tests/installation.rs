@@ -2,7 +2,9 @@
 //! reporting change must survive a targeted reverse through other apps.
 use crate::{
     App, Error, Result,
-    data::{AppMigration, DataMigration, Historical, HistoricalValue, Key, Model, Ref},
+    data::{
+        AppMigration, DataMigration, Historical, HistoricalValue, Key, MigrationState, Model, Ref,
+    },
     db::{self, Dialect, Pool},
 };
 use std::{fs, path::Path};
@@ -189,7 +191,13 @@ pub(in crate::data::migration) async fn exercise(
                 status.contains("unapplying") && status.contains("observed=1/"),
                 "{status}"
             );
-            assert!(reopened.migration_command("apply").await.is_err());
+            let error = reopened.migration_command("apply").await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("migrations revert --unapply shipping.guard"),
+                "{error}"
+            );
         }
     }
     reopened.migration_app("revert", "orders", "index").await?;
@@ -303,9 +311,15 @@ pub(in crate::data::migration) async fn exercise_squashed(
     #[cfg(feature = "mysql")]
     if let Pool::MySql(p, _) = pool {
         super::super::super::server::tests::interrupt_squash(p, files).await?;
-        let status = project.migration_command("status").await?;
-        assert!(status.contains("observed=1/"), "{status}");
-        project.migration_command("apply").await?;
+        let status = project.migration_status().await?;
+        let compact = &status.entries[0];
+        assert_eq!(compact.state, MigrationState::Applying);
+        let retry = compact.recovery.as_ref().unwrap();
+        assert_eq!((retry.recorded, retry.observed), (0, 1));
+        assert_eq!(retry.plan, "migrations plan --target orders.index");
+        assert_eq!(retry.resume, "migrations apply --target orders.index");
+        project.migration_app("plan", "orders", "index").await?;
+        project.migration_app("apply", "orders", "index").await?;
     } else {
         project.migration_squashed("apply").await?;
     }
@@ -348,6 +362,16 @@ pub(in crate::data::migration) async fn exercise_squashed(
     let applied = ledger(pool).await?;
     assert_eq!(applied.len(), 2);
     assert_eq!(applied[0], initial[0]);
+    let report = next.migration_status().await?;
+    assert_eq!(report.squashed_through, Some(2));
+    assert_eq!(report.squashed_apps.len(), 1);
+    assert_eq!(report.squashed_apps[0].to_string(), "orders.index");
+    assert_eq!(report.entries[1].state, MigrationState::Applied);
+    assert_eq!(report.entries[2].state, MigrationState::Pending);
+    assert_eq!(
+        report.entries[2].app.as_ref().unwrap().to_string(),
+        "archive.batch"
+    );
     let error = next
         .migration_app("revert", "orders", "index")
         .await
@@ -359,7 +383,23 @@ pub(in crate::data::migration) async fn exercise_squashed(
         let selection = files.named_target("reports", "unique", true)?;
         super::super::super::server::tests::interrupt_app_undo(pool, &selection).await?;
     }
+    if pool.dialect() == Dialect::MySql {
+        let report = next.migration_status().await?;
+        let inverse = &report.entries[2];
+        assert_eq!(inverse.state, MigrationState::Unapplying);
+        assert_eq!(inverse.undo_of, Some(3));
+        let retry = inverse.recovery.as_ref().unwrap();
+        assert_eq!(retry.plan, "migrations plan --unapply reports.unique");
+        assert_eq!(retry.resume, "migrations revert --unapply reports.unique");
+        next.migration_app("plan-reverse", "reports", "unique")
+            .await?;
+    }
     next.migration_app("revert", "reports", "unique").await?;
+    let report = next.migration_status().await?;
+    assert_eq!(report.entries[1].state, MigrationState::Unapplied);
+    assert_eq!(report.entries[2].state, MigrationState::Applied);
+    assert_eq!(report.entries[2].undo_of, Some(report.entries[1].id));
+    assert!(report.entries.iter().all(|entry| entry.recovery.is_none()));
     let reversed = ledger(pool).await?;
     assert_eq!(reversed.len(), 3);
     assert_eq!(reversed[..2], applied);

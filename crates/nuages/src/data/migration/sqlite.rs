@@ -631,29 +631,24 @@ impl Migrations {
         Ok((history, applied?))
     }
 
-    pub(crate) async fn status(&self, conn: &mut SqliteConnection) -> Result<String> {
+    pub(crate) async fn status(
+        &self,
+        conn: &mut SqliteConnection,
+    ) -> Result<super::MigrationStatus> {
         let (history, applied) = self.inspect(conn).await?;
-        let mut output = String::new();
-        let last = history.entries[..applied]
-            .last()
-            .map_or(0, |(entry, _)| entry.id);
-        for (index, (entry, checksum)) in history.entries.into_iter().enumerate() {
-            if index == 0 && entry.id > 1 {
-                output.push_str(&super::squash::notice(entry.id));
-            }
-            let event = history
-                .graph
-                .as_ref()
-                .and_then(|graph| graph.event(entry.id));
-            let state = if index < applied {
-                event.map_or("applied", |event| event.status(last))
-            } else {
-                "pending"
-            };
-            let label = event.map(|event| format!(" {event}")).unwrap_or_default();
-            output.push_str(&format!("{:06} {state} {checksum}{label}\n", entry.id));
-        }
-        Ok(output)
+        let graph = history.graph;
+        Ok(super::MigrationStatus::checked(
+            history.entries.into_iter().map(|(entry, checksum)| {
+                let event = graph
+                    .as_ref()
+                    .and_then(|source| source.event(entry.id))
+                    .cloned();
+                (entry.id, checksum, event)
+            }),
+            applied,
+            None,
+            history.replacements.installed_apps,
+        ))
     }
 
     pub(crate) async fn plan(&self, conn: &mut SqliteConnection) -> Result<(String, bool)> {

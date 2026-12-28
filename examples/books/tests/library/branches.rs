@@ -172,6 +172,24 @@ async fn join_author_and_loan_apps_via_the_books_cli() -> Result<()> {
     for row in deployed.lines().filter(|row| row.contains(" applied ")) {
         assert!(status.lines().any(|current| current == row), "{status}");
     }
+    let check = || -> Result<Value> { Ok(serde_json::from_slice(&cli(&["status", "--json"])?)?) };
+    let before = check()?;
+    assert_eq!(
+        before,
+        serde_json::to_value(site.migration_status().await?)?
+    );
+    let joined = before["entries"].as_array().unwrap().last().unwrap();
+    assert_eq!(joined["app"], json!({"app":"library","name":"joined"}));
+    assert_eq!(joined["state"], "applied");
+    // The join can be undone without undoing either data-bearing branch.
+    cli(&["plan", "--unapply", "library.joined"])?;
+    cli(&["revert", "--unapply", "library.joined"])?;
+    let after = check()?;
+    let entries = after["entries"].as_array().unwrap();
+    assert_eq!(entries[entries.len() - 3]["state"], "unapplied");
+    assert_eq!(entries[entries.len() - 2]["undo_of"], joined["id"]);
+    assert_eq!(entries[entries.len() - 1]["state"], "pending");
+    cli(&["apply", "--target", "library.joined"])?;
     let app = site.start().await?;
     let mut reader = app.test_user("reader").await?.login().await?;
     assert_eq!(reader.get(AUTHORS).await?.json()?["items"], json!([credit]));

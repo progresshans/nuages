@@ -395,6 +395,27 @@ let plan = project.rollout_impact(source.clone())?;
 - 앱 이력이 있으면 `through_checksum`은 출발 경계와 전체 파일의 지문을 묶는다. 독립 변경을 추가하면 마지막 파일이 같아도 새 검토가 필요하다. 번호 파일만 있는 프로젝트에서 기존 마지막 파일 지문을 사용하는 방식은 유지한다.
 - 이전 모델로 HTTP를 병행하려면 [선택 열 추가 절차](RECOVERY.md#선택-열-추가-중-이전-앱-재기동)를 따른다. `allows_old_http`가 참인 계획을 검토하고 새 이력을 끝까지 적용한 후, **같은 앱 이력 기능을 지원하는 이전 모델 실행 파일**에 새 이력을 모두 제공하여 `nuages run --expanded-from staff.desk,catalog.cases --through "$TIP"`으로 시작한다. `TIP`은 해당 계획의 `through_checksum`이다. 이전 선언이 출발 스키마와 일치하고, 전체 DB와 설치 이력이 끝 상태와 일치해야 한다. 자동 작업자는 켜지지 않는다. 데이터 이전, 필수 열 변경이나 작업자 호환성을 이 옵션으로 넘기지 않는다.
 
+### 실제 설치와 중단 위치 확인하기
+
+`nuages migrations status`와 `nuages migrations status --json`은 지정한 DB의 이력과 실제 스키마를 대조한다. [Rust에서 확인](../crates/nuages/src/data/migration/status.rs)할 때도 같은 검사와 보고서를 사용한다. 이력 지문이나 실제 스키마가 일치하지 않으면 검사를 중단한다. 상태 조회로 작업을 재개하거나 이력 파일을 고치지 않는다.
+
+```rust
+use nuages::data::MigrationState;
+let status = project.migration_status().await?;
+for item in status.entries {
+    if let Some(retry) = item.recovery {
+        println!("{} / {}", retry.plan, retry.resume);
+    } else if item.state == MigrationState::Pending {
+        println!("{} {:?}", item.id, item.app);
+    }
+}
+```
+
+- `entries`는 현재 설치의 순서다. 앱 파일은 `app`의 `app`과 `name`을 사용한다. 아직 적용하지 않은 행의 `id`는 이번 계획의 위치라서 다음에 다른 앱을 먼저 설치하면 달라질 수 있다. `undo_of`는 역연산이 가리키는 기존 위치다.
+- `squashed_through`는 압축 명세가 대체한 원본 개수이고 `squashed_apps`는 그중 앱 변경의 목록이다. 별도 행이 없더라도 첫 기록이 `applied`이면 이 변경들은 선행 조건을 충족한다. 계정 키 전환을 사용하는 앱은 `identity`도 확인한다.
+- MySQL 작업이 중단됐다면 `recovery`의 `recorded`는 기록된 단계 수, `observed`는 실제 DB에서 확인한 단계 수, `steps`는 이 작업의 전체 DDL 단계 수다. `observed`가 마지막 단계여도 완료 기록이 필요할 수 있다. 쓰기를 중지하고 원래 파일과 백업을 확인한 뒤 `plan` 명령으로 내용을 검토하고 `resume` 명령으로 **중단된 변경만** 마무리한다. 예를 들어 `migrations plan --unapply reports.unique`와 `migrations revert --unapply reports.unique` 순서다. 이후에 원래 요청했던 대상의 계획을 다시 확인한다. 다른 앱의 미적용 파일까지 모두 실행하는 결정을 상태 조회에 맡기지 않는다.
+- SQLite와 PostgreSQL의 트랜잭션이 취소됐다면 해당 요청에 대한 진행 행이 남지 않는다. 원인이 해결된 뒤 같은 대상을 다시 계획한다. [Books CLI의 상태 대조와 선택 복귀](../examples/books/tests/library/branches.rs) · [압축과 역연산 중단 후 재개](../crates/nuages/src/data/migration/graph/tests/installation.rs)
+
 ### 설치한 앱의 일부만 적용하거나 되돌리기
 
 `migrations graph`는 파일로 만든 계획이다. 실제 DB에서는 설치한 작업을 건너뛰고 지정한 변경에 필요한 작업만 실행한다. 주문 인덱스(`orders.index`)에 주문 데이터 이전(`orders.adjust`)이 이어지고 배송 제약(`shipping.guard`)이 두 작업을 필요로 한다고 하자. 이때 별개로 추가한 보고서 제약(`reports.unique`)은 주문을 되돌릴 때 그대로 남는다.

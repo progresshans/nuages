@@ -18,7 +18,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-use super::{HISTORY, Migrations};
+use super::{HISTORY, MigrationRecovery, MigrationState, Migrations};
 use crate::{Error, Result, db::Dialect};
 #[cfg(feature = "mysql")]
 use plan::Step;
@@ -249,28 +249,69 @@ impl Plan {
         Ok(state)
     }
 
+    // Aborting the wrong request and rendering status must point at the
+    // same resumable operation. A forward retry targets only this batch.
+    fn interruption(&self, state: &State) -> (MigrationState, MigrationRecovery) {
+        let batch = &self.batches[state.applied];
+        let (phase, plan, resume) = if state.reversing {
+            (
+                MigrationState::Reverting,
+                "plan --reverse".to_owned(),
+                "revert".to_owned(),
+            )
+        } else if let Some(event) = &batch.app
+            && event.undo_of.is_some()
+        {
+            (
+                MigrationState::Unapplying,
+                format!("plan --unapply {}", event.id),
+                format!("revert --unapply {}", event.id),
+            )
+        } else {
+            // For a compact first batch any covered app requests the whole
+            // checkpoint. Its journal position is never a numbered target.
+            let target = batch
+                .app
+                .as_ref()
+                .map(|e| &e.id)
+                .or_else(|| self.squashed_apps.last())
+                .map_or_else(|| batch.id.to_string(), ToString::to_string);
+            (
+                MigrationState::Applying,
+                format!("plan --target {target}"),
+                format!("apply --target {target}"),
+            )
+        };
+        (
+            phase,
+            MigrationRecovery {
+                recorded: state.recorded,
+                observed: state.observed,
+                steps: batch.steps(state.reversing).len(),
+                plan: format!("migrations {plan}"),
+                resume: format!("migrations {resume}"),
+            },
+        )
+    }
+
+    fn interrupted(&self, state: &State) -> Error {
+        let (_, retry) = self.interruption(state);
+        Error::Schema(format!(
+            "interrupted migration. Review {} and resume with {}",
+            retry.plan, retry.resume
+        ))
+    }
+
     fn pending(&self, state: &State, reverse: bool) -> Result<Vec<&Batch>> {
         if state.running
-            && !state.reversing
-            && let Some(event) = &self.batches[state.applied].app
-            && !event.selected
+            && (state.reversing != reverse
+                || (!state.reversing
+                    && self.batches[state.applied]
+                        .app
+                        .as_ref()
+                        .is_some_and(|event| !event.selected)))
         {
-            let command = if event.undo_of.is_some() {
-                "revert --unapply"
-            } else {
-                "apply --target"
-            };
-            return Err(Error::Schema(format!(
-                "finish the interrupted app migration with migrations {command} {}",
-                event.id
-            )));
-        }
-        if state.running && state.reversing != reverse {
-            return Err(Error::Schema(if state.reversing {
-                "interrupted reverse migration, resume with migrations revert".into()
-            } else {
-                "interrupted forward migration, finish migrations apply first".into()
-            }));
+            return Err(self.interrupted(state));
         }
         // An interrupted reverse still owns its journal row. The target
         // must include finishing that transition before crossing another.
@@ -278,9 +319,7 @@ impl Plan {
         let first = self.batches.first().map_or(1, |batch| batch.id as usize);
         let range = super::squash::steps(first, current, self.batches.len(), self.target, reverse)?;
         if state.running && range.is_empty() {
-            return Err(Error::Schema(
-                "finish the interrupted migration before stopping at this target".into(),
-            ));
+            return Err(self.interrupted(state));
         }
         let mut batches = self.batches[range].iter().collect::<Vec<_>>();
         if reverse {
@@ -311,64 +350,27 @@ impl Plan {
     }
 
     fn check(&self, state: &State) -> Result<()> {
-        if state.reversing {
-            return Err(Error::Schema(
-                "interrupted reverse migration, run migrations revert".into(),
-            ));
+        if state.running {
+            return Err(self.interrupted(state));
         }
         if state.applied != self.batches.len() {
             return Err(Error::Schema(
-                "pending or interrupted migrations, run migrations plan and apply".into(),
+                "pending migrations, run migrations plan and apply".into(),
             ));
         }
         Ok(())
     }
 
-    fn status(&self, state: &State) -> String {
-        let mut text = String::new();
-        let last = self.batches[..state.applied]
-            .last()
-            .map_or(0, |batch| batch.id as usize);
-        for (i, batch) in self.batches.iter().enumerate() {
-            if i == 0 && batch.id > 1 {
-                text.push_str(&super::squash::notice(batch.id as usize));
-            }
-            let status = if i < state.applied {
-                batch
-                    .app
-                    .as_ref()
-                    .map_or("applied", |event| event.status(last))
-                    .into()
-            } else if i == state.applied && state.running {
-                let (status, command) = if state.reversing {
-                    ("reverting", "revert".to_owned())
-                } else if let Some(event) = &batch.app
-                    && event.undo_of.is_some()
-                {
-                    ("unapplying", format!("revert --unapply {}", event.id))
-                } else {
-                    ("applying", "apply".to_owned())
-                };
-                format!(
-                    "{status} (recorded={}, observed={}/{}, run {command} to resume)",
-                    state.recorded,
-                    state.observed,
-                    batch.steps(state.reversing).len()
-                )
-            } else {
-                "pending".into()
-            };
-            let label = batch
-                .app
-                .as_ref()
-                .map(|event| format!(" {event}"))
-                .unwrap_or_default();
-            text.push_str(&format!(
-                "{:06} {status} {}{label}\n",
-                batch.id, batch.checksum
-            ));
-        }
-        text
+    fn status(self, state: &State) -> super::MigrationStatus {
+        let interrupted = state.running.then(|| self.interruption(state));
+        super::MigrationStatus::checked(
+            self.batches
+                .into_iter()
+                .map(|batch| (batch.id as usize, batch.checksum, batch.app)),
+            state.applied,
+            interrupted,
+            self.squashed_apps,
+        )
     }
 
     fn plan(&self, state: &State, reverse: bool) -> Result<String> {

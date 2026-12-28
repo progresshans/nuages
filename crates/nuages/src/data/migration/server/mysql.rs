@@ -971,7 +971,10 @@ impl Migrations {
         let (plan, state) = self.inspect_mysql(conn).await?;
         plan.check(&state)
     }
-    pub(crate) async fn status_mysql(&self, conn: &mut MySqlConnection) -> Result<String> {
+    pub(crate) async fn status_mysql(
+        &self,
+        conn: &mut MySqlConnection,
+    ) -> Result<super::super::MigrationStatus> {
         let (plan, state) = self.inspect_mysql(conn).await?;
         Ok(plan.status(&state))
     }

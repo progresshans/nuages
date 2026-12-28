@@ -223,7 +223,10 @@ impl Migrations {
         let (plan, state) = self.inspect_pg(conn, None).await?;
         plan.check(&state)
     }
-    pub(crate) async fn status_pg(&self, conn: &mut PgConnection) -> Result<String> {
+    pub(crate) async fn status_pg(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<super::super::MigrationStatus> {
         let (plan, state) = self.inspect_pg(conn, None).await?;
         Ok(plan.status(&state))
     }

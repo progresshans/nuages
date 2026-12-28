@@ -1242,6 +1242,24 @@ impl Project {
         Ok(())
     }
 
+    /// Inspect the configured database with the normal migration journal
+    /// and catalog checks. Does not apply, undo or resume any work.
+    pub async fn migration_status(&self) -> Result<crate::data::MigrationStatus> {
+        let pool = self.connect(Open::Inspect).await?;
+        let result = async {
+            let mut report = pool.migration_status(&self.migrations).await?;
+            if let Some(accounts) = &self.accounts
+                && accounts.identity_plan().is_some()
+            {
+                report.identity = Some(accounts.identity_status(&pool).await?);
+            }
+            Ok(report)
+        }
+        .await;
+        pool.close().await;
+        result
+    }
+
     pub async fn migration_command(&self, name: &str) -> Result<String> {
         if name == "check" {
             self.migrations.check_history()?;
@@ -1261,10 +1279,10 @@ impl Project {
                 })
                 .unwrap_or_else(|| "No changes.".into()));
         }
-        if !matches!(
-            name,
-            "plan" | "plan-reverse" | "apply" | "revert" | "status"
-        ) {
+        if name == "status" {
+            return Ok(self.migration_status().await?.to_string());
+        }
+        if !matches!(name, "plan" | "plan-reverse" | "apply" | "revert") {
             return Err(Error::Invalid("migration command"));
         }
         self.run_migrations(name, &self.migrations).await
@@ -1323,16 +1341,13 @@ impl Project {
             let (mut result, complete) = pool.migrate_with_tip(migrations, name).await?;
             // The driver has verified the actual journal and released its
             // migration lock. Identity reconciliation owns a separate unit.
-            if (complete || name == "status")
+            if complete
                 && let Some(accounts) = &self.accounts
                 && let Some(plan) = accounts.identity_plan()
             {
                 match name {
                     "apply" => self.account_identities(&pool, true).await?,
                     "plan" => result.push_str(&format!("\n-- {plan}\n")),
-                    "status" => {
-                        result.push_str(&format!("\n{}\n", accounts.identity_status(&pool).await?))
-                    }
                     _ => {}
                 }
             }

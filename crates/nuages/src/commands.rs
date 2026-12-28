@@ -51,7 +51,9 @@ Run with cargo run -- <command> in the project root.
       Install the named migration and missing prerequisites.
   migrations plan|revert --unapply app.name
       Append inverse events for the named migration and installed dependents.
-  migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
+  migrations status [--json]
+      Inspect installed and pending migrations, squash coverage and interrupted DDL
+  migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N]
       Apply through N, or undo the reversible steps after N (default one)
   migrations squash N|app.name[,app.name...] [--write]
       Review or write a replacement for empty installs. Keep the original files
@@ -486,6 +488,7 @@ pub(crate) fn run(app: App) -> Result<()> {
     let app = if matches!(
         args.as_slice(),
         ["migrations", "apply" | "plan" | "revert" | "status"]
+            | ["migrations", "status", "--json"]
             | ["migrations", "baseline"]
             | ["migrations", "baseline", "--write"]
             | ["migrations", "plan", "--reverse"]
@@ -723,6 +726,14 @@ pub(crate) fn run(app: App) -> Result<()> {
                     project.baseline(reference.as_ref()).await?
                 };
                 println!("{report}");
+                Ok(())
+            });
+        }
+        ["migrations", "status", "--json"] => {
+            let project = app.project(".")?;
+            return execute(async {
+                let report = project.migration_status().await?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
                 Ok(())
             });
         }

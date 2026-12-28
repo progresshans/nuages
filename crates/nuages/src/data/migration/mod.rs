@@ -28,6 +28,8 @@ mod removal;
 mod rollout;
 mod schema;
 mod squash;
+mod status;
+pub use status::{MigrationRecord, MigrationRecovery, MigrationState, MigrationStatus};
 mod target;
 mod units;
 mod upgrade;
