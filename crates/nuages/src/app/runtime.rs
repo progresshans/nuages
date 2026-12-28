@@ -88,6 +88,7 @@ impl Project {
                 .definition
                 .shutdown_timeout
                 .map(|_| tokio::sync::watch::channel(false).0),
+            admission: self.request_admission().open(),
             metrics: pool.metrics().clone(),
             definition: self.definition.clone(),
             pool,
@@ -109,6 +110,7 @@ impl Project {
 
 pub(crate) struct Runtime {
     pub abort_http: Option<tokio::sync::watch::Sender<bool>>,
+    pub admission: super::Admission,
     pub metrics: crate::Metrics,
     receipts: std::sync::Mutex<HashMap<ReceiptKey, Receipt>>,
     definition: Arc<Definition>,

@@ -262,6 +262,14 @@ impl App {
                 "shutdown_timeout requires a positive, representable duration",
             ));
         }
+        if let Err(error) = self.admission.validate() {
+            issues.push(Check::error(
+                "nuages.app.request_admission",
+                "Invalid HTTP request admission settings.",
+                "Use a positive wait timeout and active count. Reserve fewer read slots than active slots. Keep the combined count within the platform capacity.",
+            ));
+            failure.get_or_insert(error);
+        }
         for (invalid, setting) in [
             (self.title.trim().is_empty(), "title"),
             (self.connections == 0, "connections"),
@@ -335,16 +343,20 @@ impl App {
                     "Review the process manager's grace period and App::shutdown_timeout.",
                 ));
             }
-            if self
-                .accounts
-                .as_ref()
-                .is_some_and(|accounts| accounts.delegates_login_limit())
-            {
-                issues.push(Check::warning(
-                    "nuages.deploy.login_limit",
-                    "Local password throttling is delegated.",
-                    "Verify equivalent protection for every login entry point or set Accounts::login_failure_limit.",
-                ));
+            if let Some(accounts) = &self.accounts {
+                if accounts.login_limit_unset() {
+                    issues.push(Check::warning(
+                        "nuages.deploy.login_limit_unset",
+                        "No password login failure limit is configured.",
+                        "Set Accounts::login_failure_limit or protect all sign-in paths and declare Accounts::external_login_limit.",
+                    ));
+                } else if accounts.delegates_login_limit() {
+                    issues.push(Check::warning(
+                        "nuages.deploy.login_limit",
+                        "Local password throttling is delegated.",
+                        "Verify equivalent protection for every login entry point or set Accounts::login_failure_limit.",
+                    ));
+                }
             }
             if self
                 .accounts

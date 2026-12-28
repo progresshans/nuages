@@ -141,6 +141,7 @@ impl App {
                 storage: Arc::new(reg.access),
                 body_limit: self.body_limit,
                 read_timeout: self.read_timeout,
+                admission: self.admission,
                 shutdown_timeout: self.shutdown_timeout,
                 origin: public_origin,
                 host: authority.as_str().to_owned(),

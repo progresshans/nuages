@@ -20,6 +20,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 mod access;
+mod admission;
+pub use admission::RequestSnapshot;
+pub(crate) use admission::{Admission, AdmissionSettings, RequestCounters, request_deadline};
 mod assembly;
 mod checks;
 mod grants;
@@ -163,6 +166,7 @@ pub struct App {
     api_only: bool,
     body_limit: usize,
     read_timeout: Duration,
+    admission: AdmissionSettings,
     shutdown_timeout: Option<Duration>,
     connections: u32,
     database: Database,
@@ -190,6 +194,7 @@ impl App {
             api_only: false,
             body_limit: 2 * 1024 * 1024,
             read_timeout: Duration::from_secs(30),
+            admission: AdmissionSettings::default(),
             shutdown_timeout: None,
             connections: 4,
             database: Database::default(),
@@ -469,6 +474,7 @@ pub(crate) struct Definition {
     pub home: Option<String>,
     pub body_limit: usize,
     pub read_timeout: Duration,
+    admission: AdmissionSettings,
     shutdown_timeout: Option<Duration>,
     pub origin: String,
     pub host: String,

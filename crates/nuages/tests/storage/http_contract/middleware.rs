@@ -1,4 +1,5 @@
 //! The same hooks surround matched handlers, early rejections and fallbacks.
+mod admission;
 mod conditional;
 mod headers;
 mod lifecycle;
