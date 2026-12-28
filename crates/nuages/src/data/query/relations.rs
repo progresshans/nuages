@@ -13,8 +13,10 @@ use crate::{
 
 mod eager;
 mod filters;
+mod many;
+pub use many::ManyToMany;
 mod output;
-pub use eager::{JoinedQuery, RelatedPage};
+pub use eager::{JoinedQuery, KeyedPage, RelatedPage};
 pub(super) use output::{GroupKey, group_keys};
 pub use output::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 

@@ -16,6 +16,42 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     let missing = Key::<Talk>::new(9999)?;
     let ids = [data.second, data.first, missing, data.first];
     let mut tx = app.snapshot().await?;
+    // Parent keys and the child's registered parent both participate. Sharing
+    // one snapshot does not eliminate either visibility check.
+    let parents = tx
+        .resource::<Talk>("directory.Titles")?
+        .asc(|t| t.id)
+        .load_page(1)
+        .await?;
+    assert_eq!(&parents.keys()[..2], &[data.first, data.second]);
+    let source = tx.resource::<Note>(Note::NAME)?.desc(|n| n.id);
+    let (batch, stats) =
+        measure_queries(parents.prefetch_with(source, Note::TALK, 1, Note::ID.count())).await;
+    let batch = batch?.into_page();
+    // One child window and one nested parent fetch, followed by the
+    // aggregate's parent visibility and reduction. No per-talk statements.
+    assert_eq!(stats.statements, 4);
+    let (id, (talk, (replies, count))) = &batch.items[0];
+    assert_eq!(*id, data.first);
+    assert_eq!(talk["title"], "Opening");
+    assert_eq!(*count, Some(2));
+    assert!(replies.has_next);
+    assert_eq!(replies.items[0]["body"], "three");
+    let (_, (_, (replies, count))) = &batch.items[1];
+    assert_eq!(*count, Some(1));
+    assert!(replies.items[0].get("author").is_none());
+    let (_, (_, (replies, count))) = &batch.items[2];
+    assert!(replies.items.is_empty() && count.is_none());
+    let none = tx
+        .resource::<Talk>("directory.Titles")?
+        .filter(Filter::none())
+        .load_page(1)
+        .await?;
+    let (empty, stats) =
+        measure_queries(none.prefetch(tx.resource::<Note>(Note::NAME)?, Note::TALK, 1)).await;
+    assert!(empty?.into_page().items.is_empty());
+    assert_eq!(stats.statements, 0);
+
     let mut notes = tx.resource::<Note>(Note::NAME)?;
     let measures = (
         Note::ID.count(),
@@ -68,6 +104,11 @@ pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> 
     tx.commit().await?;
 
     let mut reviewer = app.snapshot_for(data.reviewer).await?;
+    let mut closing = reviewer
+        .resource::<Talk>("directory.Titles")?
+        .filter(Talk::TITLE.eq("Closing".into()));
+    assert!(closing.page(1).await?.items[0].get("id").is_none());
+    assert!(matches!(closing.load_page(1).await, Err(Error::Forbidden)));
     let mut notes = reviewer.resource::<Note>(Note::NAME)?;
     let counts = notes
         .aggregate_for(Note::TALK, &ids, Note::BODY.count())

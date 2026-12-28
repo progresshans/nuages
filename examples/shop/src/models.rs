@@ -84,6 +84,11 @@ pub struct ProductTag {
     pub tag: Ref<Tag>,
 }
 
+impl Product {
+    pub const TAGS: nuages::data::ManyToMany<Product, ProductTag, Tag> =
+        nuages::data::ManyToMany::new(ProductTag::PRODUCT, ProductTag::TAG);
+}
+
 #[derive(Model)]
 #[model(name = "shop.Purchase", table = "shop_purchase", scope = organization,
         unique(organization, buyer, key_hash), index(organization, buyer, id))]

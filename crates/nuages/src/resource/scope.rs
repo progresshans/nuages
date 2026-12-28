@@ -5,8 +5,8 @@ use crate::{
     Result,
     data::{
         BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
-        HasColumns, Measures, Model, Page, ProjectionWindow, QueryScope, QuerySource, Relation,
-        Selected, Selection, Store,
+        HasColumns, KeyedPage, Measures, Model, Page, ProjectionWindow, QueryScope, QuerySource,
+        Relation, Selected, Selection, Store,
     },
 };
 use serde_json::Value;
@@ -64,6 +64,14 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
 
     /// Read a page of projected JSON, including per-record field policies.
     fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<Value>>> + Send;
+
+    /// Retain each public parent key for batched [KeyedPage::prefetch] or
+    /// [KeyedPage::prefetch_with]. An omitted or individually masked parent
+    /// key forbids this operation. Ordinary projected pages remain available.
+    fn load_page(
+        &mut self,
+        number: u32,
+    ) -> impl Future<Output = Result<KeyedPage<M, Value>>> + Send;
 
     /// Continue from a signed position. Every sort key, including the
     /// primary key, must have row-independent visibility.
@@ -341,6 +349,9 @@ macro_rules! source {
             }
             async fn page(&mut self, number: u32) -> Result<Page<Value>> {
                 $source::page(self, number).await
+            }
+            async fn load_page(&mut self, number: u32) -> Result<KeyedPage<M, Value>> {
+                $source::load_page(self, number).await
             }
             async fn cursor_page(
                 &mut self,

@@ -247,8 +247,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
 pub struct RelatedPage<'t, 'q, M: Model, V> {
     tx: &'t mut Transaction,
     query: &'q Query<M>,
-    keys: Vec<M::Id>,
-    rows: Page<V>,
+    parents: KeyedPage<M, V>,
 }
 
 impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
@@ -256,45 +255,31 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
     // as lookahead. Do not fetch collections for a rejected selection.
     #[doc(hidden)]
     pub fn __check_cardinality(self, require_one: bool) -> Result<Self> {
-        if require_one && (self.rows.has_next || self.rows.items.len() > 1) {
+        if require_one && (self.parents.rows.has_next || self.parents.rows.items.len() > 1) {
             return Err(Error::MultipleObjects);
         }
         Ok(self)
     }
 
     fn new(tx: &'t mut Transaction, query: &'q Query<M>, rows: Page<(M::Id, V)>) -> Self {
-        let mut keys = Vec::with_capacity(rows.items.len());
-        let rows = rows.map(|(key, item)| {
-            keys.push(key);
-            item
-        });
         Self {
             tx,
             query,
-            keys,
-            rows,
+            parents: KeyedPage::new(rows),
         }
     }
 
-    fn attach<T>(self, mut by_key: HashMap<M::Id, Vec<T>>) -> RelatedPage<'t, 'q, M, (V, Vec<T>)> {
-        let items = self
-            .rows
-            .items
-            .into_iter()
-            .zip(&self.keys)
-            .map(|(row, key)| (row, by_key.remove(key).unwrap_or_default()))
-            .collect();
-        let rows = Page {
-            items,
-            page: self.rows.page,
-            has_next: self.rows.has_next,
-        };
-        RelatedPage {
+    fn attach<T>(
+        self,
+        mut by_key: HashMap<M::Id, Vec<T>>,
+    ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<T>)>> {
+        Ok(RelatedPage {
             tx: self.tx,
             query: self.query,
-            keys: self.keys,
-            rows,
-        }
+            parents: self
+                .parents
+                .attach(|id| Ok(by_key.remove(&id).unwrap_or_default()))?,
+        })
     }
 
     /// Attach children matching the supplied query. An empty relation is
@@ -306,9 +291,9 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
     ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<S::Output>)>> {
         let rows = self
             .tx
-            .prefetch(self.query, &self.keys, via, children)
+            .prefetch(self.query, self.parents.keys(), via, children)
             .await?;
-        Ok(self.attach(rows))
+        self.attach(rows)
     }
 
     /// Attach targets of the visible link rows. Link and target predicates,
@@ -322,12 +307,62 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
     ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<S::Output>)>> {
         let rows = self
             .tx
-            .prefetch_through(self.query, &self.keys, links, from, to, targets)
+            .prefetch_through(self.query, self.parents.keys(), links, from, to, targets)
             .await?;
-        Ok(self.attach(rows))
+        self.attach(rows)
     }
 
     pub fn into_page(self) -> Page<V> {
-        self.rows
+        self.parents.rows
+    }
+}
+
+/// One ordered parent page with its typed keys retained for batched reads.
+/// The page is detached from the connection. Pass child scopes from the same
+/// snapshot when all of the reads must agree. It grants no access by itself.
+#[must_use]
+pub struct KeyedPage<M: Model, V> {
+    keys: Vec<M::Id>,
+    rows: Page<V>,
+}
+
+impl<M: Model, V> KeyedPage<M, V> {
+    pub(crate) fn new(rows: Page<(M::Id, V)>) -> Self {
+        let mut keys = Vec::with_capacity(rows.items.len());
+        let rows = rows.map(|(key, item)| {
+            keys.push(key);
+            item
+        });
+        Self { keys, rows }
+    }
+
+    /// Only the IDs on this page, excluding the lookahead.
+    pub fn keys(&self) -> &[M::Id] {
+        &self.keys
+    }
+
+    // Keep the exact page, key order and lookahead through each attachment.
+    pub(crate) fn attach<T>(
+        self,
+        mut related: impl FnMut(M::Id) -> Result<T>,
+    ) -> Result<KeyedPage<M, (V, T)>> {
+        let mut keys = self.keys.iter().copied();
+        let rows = self.rows.try_map(|row| {
+            let id = keys.next().ok_or(Error::Storage)?;
+            Ok::<_, Error>((row, related(id)?))
+        })?;
+        Ok(KeyedPage {
+            keys: self.keys,
+            rows,
+        })
+    }
+
+    /// Finish the batch. Each public key remains paired with its own item.
+    pub fn into_page(self) -> Page<(M::Id, V)> {
+        Page {
+            page: self.rows.page,
+            has_next: self.rows.has_next,
+            items: self.keys.into_iter().zip(self.rows.items).collect(),
+        }
     }
 }

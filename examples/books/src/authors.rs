@@ -37,6 +37,20 @@ struct Credit {
     author: Ref<Author>,
 }
 
+// The mounted Book is authorized separately. Keep each credit's identity and
+// its explicit audit trail even though the association has just two keys.
+const CREDITS: nuages::data::ManyToMany<Book, Credit, Author> =
+    nuages::data::ManyToMany::new(Credit::BOOK, Credit::AUTHOR);
+
+projection!(Byline for Author { id, name });
+projection! {
+    CreditLine for Credit {
+        id,
+        #[from_query(one = Author)]
+        author: Option<Byline>,
+    }
+}
+
 const AUTHORS: &str = "/api/books/{id}/authors/";
 
 pub(super) fn register(app: App) -> App {
@@ -83,22 +97,13 @@ async fn list(ctx: Context) -> Result<Response> {
     let id = ctx.path_key::<Book>("id")?;
     let mut read = ctx.snapshot().await?;
     Book::require_visible(&mut read, id, Filter::all()).await?;
-    let rows = Credit::filter(|c| c.book.belongs_to(id))
-        .asc(|c| c.id)
-        .project(Credit::ID)
-        .select_related(
-            Credit::AUTHOR,
-            Author::query().project((Author::ID, Author::NAME)),
-        )?
-        .page(&mut read, ctx.page()?, 20)
-        .await?;
-    let mut items = Vec::with_capacity(rows.items.len());
-    for (id, author) in rows.items {
-        let (key, name) = author.ok_or(Error::Storage)?;
-        items.push(credit(id, key, &name));
-    }
-    read.commit().await?;
-    ctx.json(json!({"items":items,"page":rows.page,"has_next":rows.has_next}))
+    let authors = CREDITS.links_for(id)?.asc(|c| c.id).select::<CreditLine>();
+    let rows = read.run(authors.page(ctx.page()?, 20)).await?;
+    let items = rows.try_map(|row| {
+        let author = row.author.ok_or(Error::Storage)?;
+        Ok::<_, Error>(credit(row.id, author.id, &author.name))
+    })?;
+    ctx.json(items)
 }
 
 async fn manage(cmd: &mut Command, book: Key<Book>) -> Result<()> {
@@ -153,7 +158,7 @@ async fn detach(ctx: Context) -> Result<()> {
     let book = ctx.path_key::<Book>("id")?;
     manage(&mut cmd, book).await?;
     let key = ctx.path_key::<Credit>("credit")?;
-    let credits = Credit::filter(|c| c.book.belongs_to(book));
+    let credits = CREDITS.links_for(book)?;
     cmd.lock(&credits, key).await?;
     // Record while the credit still exists. The delete shares its commit.
     cmd.record(key, "detach", &["book", "author"], 2, false)

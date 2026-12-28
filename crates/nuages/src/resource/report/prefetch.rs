@@ -5,13 +5,20 @@ use std::{collections::HashMap, sync::Arc};
 use super::{ResourceQuery, Selection};
 use crate::{
     Error, Result,
-    data::{Column, Field, Measures, Model, ObjectId, Page, RecordKey, Relation, Store},
+    data::{Column, Field, KeyedPage, Measures, Model, ObjectId, Page, RecordKey, Relation, Store},
     db::Conn,
-    resource::{Policy, read::Visible},
+    resource::{Policy, ReadScope, read::Visible},
 };
 use serde_json::Value;
 
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
+    /// Return an ordered page with authorized keys for batched child reads.
+    /// All parent keys, including individually masked ones, must be visible.
+    pub async fn load_page(&mut self, number: u32) -> Result<KeyedPage<M, Value>> {
+        let (db, selection) = self.prepare().await?;
+        selection.load_page(db, number).await
+    }
+
     /// Read the first `size` projected matches per parent in batches. The
     /// reference must be registered with [crate::Resource::nested]. Hidden
     /// parents, omitted IDs and missing rows all give an empty first page.
@@ -45,6 +52,35 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
+    pub(in crate::resource) async fn load_page(
+        &self,
+        db: &mut Conn,
+        number: u32,
+    ) -> Result<KeyedPage<M, Value>> {
+        let columns = self.columns.as_deref();
+        self.resource.require_lookup_key(self.actor, columns)?;
+        if let Some(selection) = self.resource.read_columns(self.actor, columns) {
+            let rows = selection
+                .page(db, &self.query, number, self.resource.size)
+                .await?;
+            return Ok(KeyedPage::new(
+                rows.map(|row| (row.key, self.resource.selected_value(row, columns))),
+            ));
+        }
+        let key = M::field("id")?;
+        let rows = self
+            .resource
+            .listed(db, self.actor, &self.query, &self.inputs, number)
+            .await?;
+        let keyed = rows.try_map(|row| {
+            if !row.access.permits(key) {
+                return Err(Error::Forbidden);
+            }
+            Ok((row.row.id(), row.select(self.resource, columns)))
+        })?;
+        Ok(KeyedPage::new(keyed))
+    }
+
     pub(in crate::resource) async fn prefetch<T: Model>(
         mut self,
         db: &mut Conn,
@@ -181,5 +217,40 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
             .await?;
         self.resource.expand(db, self.actor, &mut rows).await?;
         Ok(rows)
+    }
+}
+
+impl<M: Model, V> KeyedPage<M, V> {
+    /// Attach a bounded child page per visible parent, including any nested
+    /// resources of the child. The source must register a nested reference
+    /// back to this model. It independently checks each key's visibility.
+    pub async fn prefetch<C: Model>(
+        self,
+        mut children: impl ReadScope<C>,
+        via: Column<C, impl Relation<M> + Store + 'static>,
+        size: u32,
+    ) -> Result<KeyedPage<M, (V, Page<Value>)>> {
+        let mut pages = children.prefetch(via, self.keys(), size).await?;
+        self.attach(|id| pages.remove(&id).ok_or(Error::Storage))
+    }
+
+    /// Pair previews with a reduction over all matching children, not just
+    /// the preview. An invisible or empty group has no aggregate. A visible
+    /// group with a SQL NULL result retains its own optional output.
+    pub async fn prefetch_with<C: Model, A: Measures<C>>(
+        self,
+        mut children: impl ReadScope<C>,
+        via: Column<C, impl Relation<M> + Store + Send + 'static>,
+        size: u32,
+        measures: A,
+    ) -> Result<KeyedPage<M, (V, (Page<Value>, Option<A::Output>))>> {
+        let mut pages = children.prefetch(via, self.keys(), size).await?;
+        let mut totals = children.aggregate_for(via, self.keys(), measures).await?;
+        self.attach(|id| {
+            Ok((
+                pages.remove(&id).ok_or(Error::Storage)?,
+                totals.remove(&id).ok_or(Error::Storage)?,
+            ))
+        })
     }
 }

@@ -126,48 +126,35 @@ async fn digest(ctx: Context) -> Result<Response> {
     let articles = report
         .resource::<Article>("board.cards")?
         .order_by(Article::ID.desc())
-        .page(number)
+        .load_page(number)
         .await?;
-    let ids = articles
-        .items
-        .iter()
-        .map(|row| {
-            row["id"]
-                .as_str()
-                .ok_or(Error::Internal)?
-                .parse::<Key<Article>>()
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let mut comments = report
+    let comments = report
         .resource::<Comment>("board.comments")?
         .order_by(Comment::ID.desc());
-    let replies = comments.prefetch(Comment::POST, &ids, 2).await?;
-    let totals = comments
-        .aggregate_for(Comment::POST, &ids, Comment::ID.count())
+    let articles = articles
+        .prefetch_with(comments, Comment::POST, 2, Comment::ID.count())
         .await?;
     let tags = report
         .resource::<ArticleTag>("board.article_tags")?
-        .order_by(ArticleTag::ID.asc())
-        .prefetch(ArticleTag::POST, &ids, 5)
-        .await?;
+        .order_by(ArticleTag::ID.asc());
+    let articles = articles
+        .prefetch(tags, ArticleTag::POST, 5)
+        .await?
+        .into_page();
     report.commit().await?;
 
     let links = ctx.page_links(&articles, "discussion.digest", &[], &[])?;
-    let items = articles
-        .items
-        .into_iter()
-        .zip(ids)
-        .map(|(article, id)| {
-            let key = id.to_string();
-            let path = [("id", key.as_str())];
-            Ok(json!({
-                "article":article, "comments":replies[&id], "comment_count":totals[&id].unwrap_or(0), "tags":tags[&id],
-                "post":ctx.url_for("board.page_articles_detail", &path)?,
-                "thread":ctx.url_for("discussion.thread", &path)?,
-                "all_tags":ctx.url_for("discussion.tags", &path)?,
-            }))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut items = Vec::with_capacity(articles.items.len());
+    for (id, ((article, (replies, total)), tags)) in articles.items {
+        let key = id.to_string();
+        let path = [("id", key.as_str())];
+        items.push(json!({
+            "article":article, "comments":replies, "comment_count":total.unwrap_or(0), "tags":tags,
+            "post":ctx.url_for("board.page_articles_detail", &path)?,
+            "thread":ctx.url_for("discussion.thread", &path)?,
+            "all_tags":ctx.url_for("discussion.tags", &path)?,
+        }));
+    }
     ctx.template(
         "digest.html",
         json!({
