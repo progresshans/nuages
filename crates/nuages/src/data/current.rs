@@ -72,14 +72,15 @@ fn current() -> Result<Frame> {
 
 /// An explicit connection request cannot silently commit independently of
 /// the current unit, or wait for a pool slot held by the same future.
-pub(crate) fn independent() -> Result<()> {
-    if CURRENT
+pub(crate) fn active() -> bool {
+    CURRENT
         .try_with(|frame| matches!(frame, Frame::Active(_)))
         .unwrap_or(false)
-    {
-        return Err(Error::Schema(
-            "cannot open a second connection inside atomic or run; use model operations on the current connection".into()
-        ));
+}
+
+pub(crate) fn independent() -> Result<()> {
+    if active() {
+        return Err(Error::Schema(crate::db::NestedLease.to_string()));
     }
     Ok(())
 }

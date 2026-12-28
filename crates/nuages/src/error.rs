@@ -139,6 +139,9 @@ impl From<sqlx::Error> for Error {
             return reason;
         }
         match &err {
+            sqlx::Error::Configuration(error) if error.is::<crate::db::NestedLease>() => {
+                Self::Schema(crate::db::NestedLease.to_string())
+            }
             sqlx::Error::RowNotFound => Self::NotFound,
             sqlx::Error::PoolClosed | sqlx::Error::PoolTimedOut => Self::Unavailable,
             // Numeric overflow in an aggregate, expression or write.

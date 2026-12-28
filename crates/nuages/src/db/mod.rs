@@ -76,3 +76,18 @@ impl Dialect {
         }
     }
 }
+
+/// Internal marker carried through driver-level query paths. The public
+/// error never incorporates the driver's own configuration or credentials.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "cannot open a second connection inside atomic or run; use model operations on the current connection"
+)]
+pub(crate) struct NestedLease;
+
+fn check_lease() -> std::result::Result<(), sqlx::Error> {
+    if crate::data::current::active() {
+        return Err(sqlx::Error::Configuration(Box::new(NestedLease)));
+    }
+    Ok(())
+}

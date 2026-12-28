@@ -846,8 +846,8 @@ impl Pool {
             Self::MySql(_, _) => Dialect::MySql,
         }
     }
-    pub(crate) async fn acquire(&self) -> Result<Conn> {
-        crate::data::current::independent()?;
+    pub(crate) async fn acquire(&self) -> SqlResult<Conn> {
+        super::check_lease()?;
         Ok(match self {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(p, metrics) => Conn::Sqlite(Lease::Connection(
@@ -863,15 +863,19 @@ impl Pool {
             )),
         })
     }
-    pub(crate) async fn begin(&self) -> Result<Tx> {
+    pub(crate) async fn begin(&self) -> SqlResult<Tx> {
         self.begin_with(TxMode::Read, None).await
     }
-    pub(crate) async fn begin_write(&self) -> Result<Tx> {
+    pub(crate) async fn begin_write(&self) -> SqlResult<Tx> {
         self.begin_with(TxMode::Write, None).await
     }
 
-    pub(crate) async fn begin_with(&self, mode: TxMode, deadline: Option<&Deadline>) -> Result<Tx> {
-        crate::data::current::independent()?;
+    pub(crate) async fn begin_with(
+        &self,
+        mode: TxMode,
+        deadline: Option<&Deadline>,
+    ) -> SqlResult<Tx> {
+        super::check_lease()?;
         let acquire = async {
             Ok::<_, sqlx::Error>(match self {
                 #[cfg(feature = "sqlite")]

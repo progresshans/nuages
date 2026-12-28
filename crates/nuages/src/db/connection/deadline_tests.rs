@@ -18,7 +18,7 @@ async fn open(size: u32) -> Result<(tempfile::TempDir, Pool)> {
     Ok((root, pool))
 }
 
-fn stopped<T>(result: std::result::Result<T, impl Into<Error>>) -> Error {
+fn stopped<T>(result: SqlResult<T>) -> Error {
     match result {
         Ok(_) => panic!("operation completed despite cancellation"),
         Err(e) => e.into(),
