@@ -138,6 +138,40 @@ async fn exercise(database: Option<&str>) -> Result<()> {
     let operator = phase(|| delivery::seed(&app, fixture.org)).await?;
     app.close().await;
 
+    #[cfg(feature = "sqlite")]
+    if database.is_none() {
+        use std::process::Command;
+        let run = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_shop"))
+                .current_dir(root.path())
+                .args(args)
+                .env_remove("DATABASE_URL")
+                .env_remove("NUAGES_ORIGIN")
+                .env_remove("SHOP_CARRIER_ORG")
+                .env_remove("SHOP_CARRIER_USER")
+                .env_remove("SHOP_CARRIER_KEY")
+                .output()
+        };
+        let help = run(&["app", "--help"])?;
+        assert!(help.status.success());
+        let help = String::from_utf8_lossy(&help.stdout);
+        for name in ["seed", "seed-approver", "seed-carrier"] {
+            assert!(help.contains(&format!("app {name} <username>")));
+        }
+        assert!(!run(&["app", "seed"])?.status.success());
+        // Repeating setup must preserve the membership, stock and previous receipt.
+        for args in [&["app", "seed", "buyer"][..], &["seed", "buyer"]] {
+            let output = run(args)?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let buyer: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(buyer["organization_id"], serde_json::json!(fixture.org));
+        }
+    }
+
     // Replay the durable receipt after the original response and process
     // are gone. A price change and later orders must not alter the result.
     let definition = shop_app::delivery::with_carrier(

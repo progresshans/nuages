@@ -728,6 +728,27 @@ for id in &ids {
 - `Resource::nested`로 등록한 참조와 읽을 수 있는 부모 ID가 필요하다. 참조를 제외한 자식 스키마나 허용하지 않은 필터·정렬은 거부한다. 부모가 없거나 부모의 범위·출력 규칙으로 ID가 보이지 않으면 그 키의 페이지는 비어 있다. 자식의 행별 규칙이 참조를 숨긴 경우에도 해당 행을 표시 수나 다음 페이지 판정에 포함하지 않는다.
 - [묶음 조회](../crates/nuages/src/resource/report/prefetch.rs)는 중복 키를 합치고 각 키의 첫 페이지를 반환한다. 크기는 양수로 정한다. 앱은 원래 부모 페이지 순서대로 결과를 결합한다. 키를 SQL 매개변수 한도에 맞춰 나누고 관계별로 조회한다. 일반적인 경우 SQL 창 함수로 부모마다 한 행을 더 읽는다. Rust 행 규칙을 먼저 적용해야 할 때는 조건에 맞는 행을 순서대로 스트리밍하며 부모별 표시 범위와 확인용 한 행만 보관한다. 이 경우 DB에서 읽는 행 수는 더 많을 수 있다.
 
+### 부모별 미리보기와 전체 통계
+
+[Board의 토론 화면](../examples/board/examples/discussion/tags.rs)은 글마다 최근 댓글 두 개와 보이는 댓글 수를 함께 보여 준다.
+
+```rust
+let mut comments = report.resource::<Comment>("board.comments")?
+    .order_by(Comment::ID.desc());
+let previews = comments.prefetch(Comment::POST, &ids, 2).await?;
+let counts = comments.aggregate_for(Comment::POST, &ids, Comment::ID.count()).await?;
+for id in &ids {
+    let newest = &previews[id].items;
+    let total = counts[id].unwrap_or(0);
+}
+```
+
+`Objects`, `ResourceQuery`와 `impl ReadScope<M>` 모두 두 연산을 지원한다. 미리보기와 통계는 각각 현재 필터와 권한을 유지한다. 같은 읽기 시점이 필요하면 위 예제처럼 같은 스냅샷에서 두 번 호출한다. 일반 뷰에서 별도로 실행한 두 연산은 서로 다른 시점일 수 있다.
+
+- `aggregate_for`는 등록한 중첩 관계의 부모 키를 권한에 따라 묶음 확인하고 SQL에서 부모별로 집계한다. 지표 하나 또는 지표 튜플을 받는다. 같은 부모 키를 반복해도 그룹은 하나다.
+- 부모가 없거나 키가 보이지 않거나 조건에 맞는 자식이 없으면 미리보기는 빈 페이지, 집계는 `None`이다. 자식이 있지만 지표만 NULL인 그룹은 `Some(None)`으로 구분할 수 있다.
+- 부모 키와 자식의 참조 열에 대한 집계 제한, 지표 및 지표 안의 조건에 대한 공개·집계 제한을 지킨다. 자식의 검색 조건이나 참조를 Rust 콜백으로 판정해야 하면 집계를 거절한다. 이때 `prefetch`는 보이는 자식만 골라 미리보기를 만든다. [권한과 SQL 횟수 검사](../crates/nuages/tests/storage/nested_reads/batches.rs)
+
 ### 화면과 명령에서 같은 보고서 쓰기
 
 [Desk Kit의 공지 현황](../examples/desk-kit/src/lib.rs)은 관리자 페이지와 관리 명령에서 전체·게시·초안 건수를 함께 표시한다. 보고서에는 조회할 수 있는 범위가 이미 정해진 `impl ReadScope<Notice>`를 넘긴다.
