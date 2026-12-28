@@ -1156,7 +1156,7 @@ HTML을 켠 앱에서 `posts.detail_template("article.html")`을 선택하고 `a
 
 ## 9. 실제 사용자 흐름을 확인하는 코드
 
-`nuages new`로 생성한 Board에서 `cargo add --dev tokio@1 --features macros,rt`로 테스트 런타임을 준비한다. 다음 코드를 `tests/reader.rs`에 저장하고 `cargo test --test reader`를 실행한다. `nuages help testing`에는 공개 목록의 SQL 횟수를 세는 예시도 있다.
+`nuages new`로 생성한 Board에는 테스트 런타임과 `tests/ownership.rs`가 들어 있다. `cargo test --test ownership`으로 기존 예제를 실행한다. 아래 코드를 추가로 확인하려면 `tests/reader.rs`에 저장하고 `cargo test --test reader`를 실행한다. `nuages help testing`에는 공개 목록의 SQL 횟수를 세는 예시도 있다.
 
 ```rust
 #[cfg(feature = "sqlite")]
