@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run pinned Orchard applications, compatible readers and independent upgrades."""
 import argparse
+from contextlib import contextmanager
 import io
 import json
 import os
@@ -16,6 +17,13 @@ BASE = "4244ba81652acfc84429de2ea001197af87b52d3"
 PREVIOUS = "0739850f6add23b4ef46013508f06d4286f271b8"
 P66 = "fb9386c329134f5552d056664216dbf681c9c240"
 READER = "9c9153b02291991332e3dd732f13cf18a1af4992"
+
+# Rebuild the historical runtimes separately, then build the candidate once
+# for the bridge. Only the two application targets change after that.
+HISTORICAL = {"v0.4": 4, "installed": 5, "p66": 6, "reader": 6}
+CANDIDATE = {"bridge": 4, "v0.5": 5, "v0.6": 6, "v0.7": 7}
+STAGES = {**HISTORICAL, **CANDIDATE}
+SHARED = {"nuages", "nuages_derive", "requests_log"}
 
 
 def extract(repo, revision, dest):
@@ -50,68 +58,129 @@ def reader_lock(app):
     path.write_text(text[:start] + package.replace(' "rustix",', ' "ring",\n "rustix",') + text[end:])
 
 
+def contents(root):
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
 def materialize(work, source, previous, p58, history):
     """Pin each installed source independently and reuse a single candidate runtime."""
     for repo, rev, stage in ((previous, BASE, "v0.4"), (p58, PREVIOUS, "installed"),
                              (history, P66, "p66"), (history, READER, "reader"),
-                             (ROOT, source, "v0.5")):
+                             (ROOT, source, "candidate")):
         extract(repo, rev, work / stage / "nuages")
     released = work / "installed/nuages/dev/orchard"
-    current = work / "v0.5/nuages"
-    case = current / "dev/orchard"
     pinned = work / "p66/nuages/dev/orchard"
+    case = work / "candidate/nuages/dev/orchard"
     for path in case.glob("*.py"):
         shutil.copyfile(path, work / path.name)
-    for stage in ("bridge", "v0.6", "v0.7"):
-        (work / stage).mkdir()
-        (work / stage / "nuages").symlink_to(current, target_is_directory=True)
-    for stage, minor in (("v0.4", 4), ("bridge", 4), ("installed", 5), ("v0.5", 5)):
-        overlay(released, work / stage, minor)
-    for stage in ("p66", "reader", "v0.6"):
-        overlay(pinned, work / stage, 6)
-    overlay(case, work / "v0.7", 7)
-    for stage in ("bridge", "v0.5", "reader", "v0.6", "v0.7"):
+    overlays = {4: released, 5: released, 6: pinned, 7: case}
+    for stage, minor in STAGES.items():
+        overlay(overlays[minor], work / stage, minor)
+
+    # Before adapting the direct ring edge in the temporary lockfiles, compare
+    # whole apps, including files present on only one side of an upgrade.
+    for original, stage in (("v0.4", "bridge"), ("installed", "v0.5"),
+                            ("p66", "reader"), ("p66", "v0.6")):
+        if contents(work / original / "orchard") != contents(work / stage / "orchard"):
+            raise SystemExit(f"Unexpected source delta in {stage}")
+    for stage in ("reader", *CANDIDATE):
         reader_lock(work / stage / "orchard")
-    for stage in ("reader", "v0.6"):
-        for path in (work / "p66/orchard").rglob("*"):
-            if path.is_file() and path.name != "Cargo.lock":
-                assert path.read_bytes() == (work / stage / path.relative_to(work / "p66")).read_bytes()
+
+    # A symlink per workspace still gives Cargo different path package IDs.
+    # Share this module only after checking all its source and manifest bytes.
+    shared = work / "candidate/requests-log"
+    shutil.copytree(work / "bridge/requests-log", shared)
+    module = contents(shared)
+    for stage in CANDIDATE:
+        if contents(work / stage / "requests-log") != module:
+            raise SystemExit(f"Review requests-log changes before sharing the module in {stage}")
 
 
-def build(work, stage, servers):
-    # One private, sequential target rather than duplicating every dependency
-    # tree. Preserve the executable before building another version. Clean
-    # package artifacts with identical names/versions, never user caches.
-    target = work / "build"
-    app = work / stage / "orchard"
-    env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL="0",
-               CARGO_PROFILE_DEV_DEBUG="0")
-    env.pop("CARGO_BUILD_BUILD_DIR", None)
-    same_runtime = stage in ("v0.5", "v0.6", "v0.7")
-    if stage != "v0.4":
-        packages = ["-p", "requests-log", "-p", "orchard"]
-        if not same_runtime:
-            packages.extend(["-p", "nuages", "-p", "nuages-derive"])
-        subprocess.run(["cargo", "clean", "--locked", "--profile", "dev", *packages],
-                       cwd=app, env=env, check=True)
-    command = ["cargo", "build", "--locked", "--message-format=json-render-diagnostics"]
-    if servers:
-        command.extend(["--features", "postgres,mysql"])
-    results = subprocess.check_output(command, cwd=app, env=env, text=True)
-    built, fresh = [], []
+@contextmanager
+def build_input(work, stage):
+    original = work / stage / "orchard"
+    if stage in HISTORICAL:
+        yield original
+        return
+    # Keep every dependency and workspace path stable. Start with a fresh
+    # application tree so deleted files cannot leak between overlays. The
+    # installed projects and the copies used by the DB rehearsals stay put.
+    app = work / "candidate/orchard"
+    shutil.copytree(original, app)
+    try:
+        yield app
+    finally:
+        shutil.rmtree(app)
+
+
+def artifacts(results, app, stage, shared):
+    """Check actual Cargo identities and freshness before saving the executable."""
+    manifests = {
+        "orchard": app / "Cargo.toml",
+        "notes_app": app / "Cargo.toml",
+        "requests_log": app.parent / "requests-log/Cargo.toml",
+        "nuages": app.parent / "nuages/crates/nuages/Cargo.toml",
+        "nuages_derive": app.parent / "nuages/crates/nuages-derive/Cargo.toml",
+    }
+    local = {}
+    built = fresh = 0
     for line in results.splitlines():
         msg = json.loads(line)
-        if msg.get("reason") == "compiler-artifact":
-            (fresh if msg["fresh"] else built).append(msg["target"]["name"])
-    expected = {"requests_log", "orchard", "notes_app"}
-    if not same_runtime:
-        expected.update(("nuages", "nuages_derive"))
-    if not expected.issubset(built):
-        raise SystemExit(f"Missing build evidence for {stage}: {expected.difference(built)}")
-    print(f"Orchard {stage}: built={len(built)}, reused={len(fresh)}", flush=True)
-    binary = work / stage / "service"
-    shutil.copy2(target / "debug/orchard", binary)
-    return binary
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        if msg["fresh"]:
+            fresh += 1
+        else:
+            built += 1
+        name = msg["target"]["name"]
+        if name in manifests:
+            if name in local or Path(msg["manifest_path"]) != manifests[name]:
+                raise SystemExit(f"Unexpected or duplicate {name} source in {stage}")
+            local[name] = msg
+    if local.keys() != manifests.keys():
+        raise SystemExit(f"Missing build evidence for {stage}: {sorted(manifests.keys() - local.keys())}")
+    version = f"0.{STAGES[stage]}.0"
+    for name in ("orchard", "notes_app"):
+        if not local[name]["package_id"].endswith((f"#{version}", f"#orchard@{version}")):
+            raise SystemExit(f"Unexpected {name} version for {stage}")
+    reused = {name for name, msg in local.items() if msg["fresh"]}
+    expected = SHARED if stage in CANDIDATE and stage != "bridge" else set()
+    if reused != expected:
+        raise SystemExit(f"{stage}: expected fresh {sorted(expected)}, got {sorted(reused)}")
+    dependencies = {name: (local[name]["package_id"], sorted(local[name]["features"]),
+                           sorted(local[name]["filenames"])) for name in SHARED}
+    if stage == "bridge":
+        shared.update(dependencies)
+    elif stage in CANDIDATE and shared != dependencies:
+        raise SystemExit(f"Candidate dependency identity changed in {stage}")
+    print(f"Orchard {stage}: built={built}, reused={fresh}, app={version}, "
+          f"local built={sorted(local.keys() - reused)}, local fresh={sorted(reused)}", flush=True)
+    return Path(local["orchard"]["executable"])
+
+
+def build(work, stage, servers, shared):
+    target = work / "build"
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_BUILD_DIR=str(target),
+               CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0")
+    with build_input(work, stage) as app:
+        if stage != "v0.4":
+            # Isolate same-version historical packages. Within the candidate
+            # builds only remove the previous application artifacts.
+            packages = ["-p", "orchard"]
+            if stage in HISTORICAL or stage == "bridge":
+                packages.extend(["-p", "requests-log", "-p", "nuages", "-p", "nuages-derive"])
+            subprocess.run(["cargo", "clean", "--locked", "--profile", "dev", *packages],
+                           cwd=app, env=env, check=True)
+        command = ["cargo", "build", "--locked", "--message-format=json-render-diagnostics"]
+        if servers:
+            command.extend(["--features", "postgres,mysql"])
+        results = subprocess.check_output(command, cwd=app, env=env, text=True)
+        executable = artifacts(results, app, stage, shared)
+        if executable != target / "debug/orchard":
+            raise SystemExit(f"Unexpected executable location in {stage}")
+        binary = work / stage / "service"
+        shutil.copy2(executable, binary)
+        return binary
 
 
 def main():
@@ -128,8 +197,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nuages-orchard-") as temp:
         root = Path(temp).resolve()
         materialize(root, sha, args.previous, args.p58, args.history)
-        binaries = {stage: build(root, stage, args.servers)
-                    for stage in ("v0.4", "installed", "p66", "reader", "bridge", "v0.5", "v0.6", "v0.7")}
+        shared = {}
+        binaries = {stage: build(root, stage, args.servers, shared) for stage in STAGES}
         for engine in (("sqlite", "pg", "mysql") if args.servers else ("sqlite",)):
             subprocess.run([sys.executable, "-B", root / "rehearse.py", engine,
                             "--old-bin", binaries["v0.4"], "--bridge-bin", binaries["bridge"],
