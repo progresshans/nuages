@@ -522,7 +522,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .collect::<Vec<_>>();
             if admin {
                 let config = self.admin.as_ref().ok_or(Error::Internal)?;
-                fields.extend(config.computed_fields(&record));
+                fields.extend(config.computed_fields(&self.rules, &record, model));
             } else {
                 fields.extend(self.rules.computed_texts().filter_map(|(name, label)| {
                     record

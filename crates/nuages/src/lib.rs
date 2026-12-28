@@ -72,7 +72,7 @@ pub use resource::{
     Policy, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema,
     WriteView,
 };
-pub use resource::{AdminFields, ChildWrites};
+pub use resource::{AdminFields, ChildWrites, DisplayInputs};
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };

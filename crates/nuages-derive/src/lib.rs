@@ -857,6 +857,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     let patch = format_ident!("{}Patch", model);
     let handle_set = format_ident!("__Nuages{}Columns", model);
     let slots = shorthand::slots(&rt, model, &handle_set, &readable_types);
+    let cells = readable_types.iter().map(|(ident, ty, _)| {
+        quote!(stringify!(#ident) => Some((::core::any::TypeId::of::<#ty>(), |row| &row.#ident)))
+    });
     Ok(quote! {
         #(#checks)*
         impl #rt::Entity for #model {
@@ -898,6 +901,9 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             #slots
             impl #rt::HasColumns for #model {
                 type Columns = #handle_set;
+                fn __cell(name: &str) -> Option<(::core::any::TypeId, fn(&Self) -> &dyn ::core::any::Any)> {
+                    match name { #(#cells,)* _ => None }
+                }
                 fn column_set() -> &'static Self::Columns {
                     static SET: #handle_set = #handle_set { #(#handle_values),* };
                     &SET

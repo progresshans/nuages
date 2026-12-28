@@ -774,13 +774,16 @@ let desk = Resource::<Request>::new()
 ```rust
 let desk = Admin::at("/admin/inventory/")
     .columns::<StockLine>()
-    .computed_text("shortage", "부족 수량", &["on_hand", "reorder_at"], shortage)
+    .display("shortage", "부족 수량", (Product::ON_HAND, Product::REORDER_AT),
+             |(count, threshold)| Some(deficit(count, threshold)))
     .search(Product::NAME)
     .search_exact_if(Product::SKU.storage(), manager)
     .condition_if("low", "발주 기준 이하", low_stock(), manager);
 ```
 
-- `computed_text`의 함수는 명시한 열을 담은 `&serde_json::Value`에서 `Option<String>`을 계산한다. 열 이름은 공개 별칭을 쓴다. 요청에서 숨겨진 열을 필요로 하면 계산 열도 표시하지 않는다. 행별로 값이 가려지거나 NULL이면 그 칸만 비운다. 계산 열은 자동 입력·정렬·API·CSV에 포함되지 않는다. Supply는 같은 함수를 명시적으로 CSV에도 적용한다.
+- `display`는 모델의 선택 가능한 스칼라 열 또는 튜플을 받는다. 함수에는 허용된 열의 실제 Rust 값만 복제해서 넘긴다. Supply는 HTML·재고표·CSV에서 같은 `deficit(i64, i64)`를 사용한다. JSON 숫자 문자열을 다시 해석하거나 행마다 DB를 읽을 필요가 없다.
+- 관계 선택기의 표시명, 문서나 변환된 응답 값이 필요하면 `computed_text`에 공개 별칭을 지정한다. 이때 함수는 지정한 필드만 담긴 `&serde_json::Value`를 받는다. 관계 키가 보이는 것으로 간주하지 않는다.
+- 두 방식 모두 `Option<String>`을 반환한다. 숨김 열이 필요하면 제목까지 생략하고 행별 숨김이나 NULL에는 함수를 호출하지 않는다. 입력·정렬·공개 API·CSV에 자동으로 추가되지 않는다. [가려진 행과 조회 수 검사](../crates/nuages/tests/storage/admin/computed.rs)
 - `condition`은 이름과 표시 문구, 현재 모델의 필터를 받는다. `condition_if`와 `search_exact_if`는 여기에 `fn(&Actor) -> bool` 형태의 직원 조건을 적용한다. `?low=true`는 조건을, `?low=false`는 SQL의 NOT 조건을 적용한다. 비교 결과가 NULL인 행은 둘 다 통과하지 않는다. 일반 필터와 함께 쓸 때는 모든 조건을 만족해야 한다. 숨긴 열을 검색이나 집계에 사용하지 않도록 조건의 피연산자와 행 권한도 확인한다.
 - `Policy::fields`에서 `deny_update`한 열이 원래 수정 가능한 관리 열이면 저장된 값을 읽기 전용으로 표시한다. 숨긴 열은 제외한다. 다시 제출한 값은 쓰기 경로에서 독립적으로 검사한다. [직원별 사례](../examples/supply/tests/restock/desk.rs)
 - `admin_page_for("pending", "승인 대기 발주", manager, handler)`처럼 추가 조건을 지정하면 홈과 목록에 보이는 메뉴, 직접 요청에서 같은 조건을 확인한다. 이 조건은 모델·조직 권한을 넓힐 수 없다.

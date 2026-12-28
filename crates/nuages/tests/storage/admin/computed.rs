@@ -8,6 +8,12 @@ fn queue() -> Admin<Request> {
         .column(Request::TITLE)
         .column(Request::NOTE)
         .column(Request::ACCEPTED)
+        .display(
+            "summary",
+            "Dispatch",
+            (Request::TITLE, Request::NOTE),
+            |(title, note)| Some(format!("Check <{title} / {}>", note?)),
+        )
         .computed_text(
             "work_card",
             "Desk summary",
@@ -40,6 +46,14 @@ fn resource(admin: Admin<Request>) -> Resource<Request> {
 fn declaration_requires_distinct_names_and_selected_readable_dependencies() -> Result<()> {
     let dir = tempfile::tempdir()?;
     for invalid in [
+        queue().display("hidden_id", "Not selected", Request::ID, |_| None),
+        queue().display("caption", "Already used", Request::NOTE, |_| None),
+        queue().display(
+            "twice",
+            "Repeated",
+            (Request::TITLE, Request::TITLE),
+            |_| None,
+        ),
         queue().computed_text("work_card", "Another", &["note"], |_| None),
         queue().computed_text("title", "Logical name", &["note"], |_| None),
         queue().computed_text("headline", "Wire name", &["note"], |_| None),
@@ -84,7 +98,7 @@ async fn list_and_detail_share_authorized_escaped_cells_without_row_queries() ->
         .expect_status(201)
         .json()?;
     assert_eq!(first["caption"], "Public One");
-    assert!(first.get("work_card").is_none());
+    assert!(first.get("work_card").is_none() && first.get("summary").is_none());
     let (one, base) = measure_queries(editor.get("/queue/")).await;
     assert!(
         one?.expect_status(200)
@@ -106,6 +120,8 @@ async fn list_and_detail_share_authorized_escaped_cells_without_row_queries() ->
     let html = page.text()?;
     assert!(html.contains("Desk summary") && html.contains("Desk &lt;Four: incoming&gt;"));
     assert_eq!(html.matches("Desk &lt;").count(), 2);
+    assert_eq!(html.matches("Check &lt;").count(), 2);
+    assert!(html.contains("Dispatch") && html.contains("Check &lt;Four"));
     assert!(!html.contains("sealed") && !html.contains("Public One"));
     // A clock tick may add a session UPDATE. Compare result-producing SQL.
     assert!(base.fetches > 0 && full.rows_returned > base.rows_returned);
@@ -119,10 +135,12 @@ async fn list_and_detail_share_authorized_escaped_cells_without_row_queries() ->
     );
     for path in ["/queue/2/", "/queue/3/"] {
         let detail = editor.get(path).await?.expect_status(200);
+        assert!(!detail.text()?.contains("Dispatch"));
         assert!(!detail.text()?.contains("Desk summary") && !detail.text()?.contains("sealed"));
     }
     for path in ["/queue/", "/queue/1/"] {
         let page = observer.get(path).await?.expect_status(200);
+        assert!(!page.text()?.contains("Dispatch"));
         assert!(!page.text()?.contains("Desk summary") && !page.text()?.contains("receipt"));
         #[cfg(feature = "i18n")]
         {

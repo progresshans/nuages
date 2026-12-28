@@ -8,6 +8,7 @@ mod admin_page;
 pub(crate) mod bind;
 mod command;
 mod computed;
+pub use computed::DisplayInputs;
 #[cfg(feature = "images")]
 mod covers;
 #[cfg(feature = "files")]
@@ -231,7 +232,7 @@ pub struct Admin<M> {
     history_names: bool,
     list: &'static str,
     columns: Vec<&'static Field>,
-    computed: Vec<computed::ComputedText>,
+    computed: Vec<computed::ComputedText<M>>,
     list_edit: Vec<&'static Field>,
     form_layouts: admin_fields::Layouts<M>,
     inline_plans: Vec<inline::Plan>,

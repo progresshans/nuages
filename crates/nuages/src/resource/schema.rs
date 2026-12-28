@@ -242,12 +242,9 @@ impl<M> Schema<M> {
         inputs: &'static [&'static str],
         compute: fn(&Value) -> Option<String>,
     ) -> Self {
-        self.rules.computed.push(ComputedText {
-            name,
-            label,
-            inputs,
-            compute,
-        });
+        self.rules
+            .computed
+            .push(ComputedText::wire(name, label, inputs, compute));
         self
     }
     pub fn create_inputs(mut self, form: Form) -> Self {
@@ -292,7 +289,7 @@ impl Rules {
 
     pub(super) fn compute(&self, projected: &mut Value) {
         for text in &self.computed {
-            if let Some(value) = text.evaluate(projected) {
+            if let Some(value) = text.evaluate(self, projected, &()) {
                 projected[text.name] = Value::String(value);
             }
         }
@@ -421,39 +418,45 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 ));
             }
         }
-        let mut validate_text = |text: &ComputedText, columns: &[&Field]| {
-            if !output_name(text.name) || !names.insert(text.name) || text.label.trim().is_empty() {
-                return Err(invalid(
-                    text.name,
-                    "needs a distinct output name and nonempty label",
-                ));
-            }
-            // Only actual projected columns can be inputs. This excludes
-            // computed siblings, write-only extras and unselected columns.
-            let mut seen = BTreeSet::new();
-            if text.inputs.is_empty()
-                || text.inputs.iter().any(|&source| {
-                    !seen.insert(source)
-                        || !M::FIELDS.iter().any(|f| {
-                            self.readable(f)
-                                && rules.name(f) == source
-                                && (columns.is_empty() || columns.contains(&f))
-                        })
-                })
-            {
-                return Err(invalid(
-                    text.name,
-                    "needs distinct selected, readable fields by their response names",
-                ));
-            }
-            Ok(())
-        };
+        let mut validate_text =
+            |name: &'static str, label: &str, inputs: Vec<&str>, columns: &[&Field]| {
+                if !output_name(name) || !names.insert(name) || label.trim().is_empty() {
+                    return Err(invalid(
+                        name,
+                        "needs a distinct output name and nonempty label",
+                    ));
+                }
+                // Only actual projected columns can be inputs. This excludes
+                // computed siblings, write-only extras and unselected columns.
+                let mut seen = BTreeSet::new();
+                if inputs.is_empty()
+                    || inputs.iter().any(|&source| {
+                        !seen.insert(source)
+                            || !M::FIELDS.iter().any(|f| {
+                                self.readable(f)
+                                    && rules.name(f) == source
+                                    && (columns.is_empty() || columns.contains(&f))
+                            })
+                    })
+                {
+                    return Err(invalid(
+                        name,
+                        "needs distinct selected, readable fields by their response names",
+                    ));
+                }
+                Ok(())
+            };
         for text in &rules.computed {
-            validate_text(text, &[])?;
+            validate_text(text.name, text.label, text.inputs(rules).collect(), &[])?;
         }
         if let Some(admin) = &self.admin {
             for text in &admin.computed {
-                validate_text(text, &admin.columns)?;
+                validate_text(
+                    text.name,
+                    text.label,
+                    text.inputs(rules).collect(),
+                    &admin.columns,
+                )?;
             }
         }
         for create in [true, false] {
