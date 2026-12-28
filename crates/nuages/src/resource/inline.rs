@@ -122,6 +122,8 @@ impl From<Error> for Issue {
 
 pub(super) trait Group: Send + Sync {
     fn name(&self) -> &'static str;
+    #[cfg(feature = "i18n")]
+    fn resource_name(&self) -> &'static str;
     fn admin_only(&self) -> bool;
     fn writes(&self) -> ChildWrites;
     fn contract(&self) -> crate::spec::Children;

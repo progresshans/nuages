@@ -40,8 +40,10 @@
     <ul>
       {% for entry in inline_issues %}
       <li data-code="{{ entry.issue.code }}" data-path="{{ entry.path }}">
-        <a href="#{{ entry.anchor }}">{{ entry.group }} · {{ t("inline_row") }} {{ entry.number }}{% if entry.field %} · {{ entry.field }}{% endif %}</a>
+        {% with translation_scope = entry.issue.translation_scope or translation_scope, generic = true %}
+        <a href="#{{ entry.anchor }}">{{ entry.group }} · {{ t("inline_row") }} {{ entry.number }}{% if entry.field_name %} · {{ field_label(entry.field_name, entry.field) }}{% endif %}</a>
         {{ ui.message(entry.issue) }}
+        {% endwith %}
       </li>
       {% endfor %}
     </ul>

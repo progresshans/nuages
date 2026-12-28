@@ -6,6 +6,25 @@ use super::{Catalog, Localizer};
 use crate::{Error, Result, forms::Control};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One registration owns the scope of each of its inline groups.
+/// Wire paths use group names, which can differ from resource names.
+pub(crate) struct Scope {
+    pub name: &'static str,
+    pub children: BTreeMap<&'static str, &'static str>,
+}
+
+impl Scope {
+    pub(crate) fn for_path(&self, path: &[String]) -> &'static str {
+        if let [group, index, _, ..] = path
+            && index.parse::<usize>().is_ok()
+            && let Some(child) = self.children.get(group.as_str())
+        {
+            return *child;
+        }
+        self.name
+    }
+}
+
 /// An application's declared message or plural and the catalog entry that
 /// supplies it. A missing entry can still have a plain label or a built-in
 /// translation at render time.

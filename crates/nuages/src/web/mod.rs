@@ -234,8 +234,8 @@ impl Context {
         let layout = social::layout(self, layout);
         let mut layout = layout;
         #[cfg(feature = "i18n")]
-        if let Some(scope) = self.endpoint.translation_scope {
-            layout["translation_scope"] = scope.into();
+        if let Some(scope) = &self.endpoint.translation_scope {
+            layout["translation_scope"] = scope.name.into();
         }
         self.language_links(&mut layout, keep);
         layout

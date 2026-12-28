@@ -41,6 +41,7 @@ pub(super) fn bind(form: &mut Value, rejected: bool) -> Result<()> {
         } else {
             "inline."
         };
+        let scope = group["translation_scope"].clone();
         let mut has_new = false;
         let rows = group["rows"].as_array_mut().ok_or(Error::Internal)?;
         rows.retain(|row| {
@@ -123,9 +124,14 @@ pub(super) fn bind(form: &mut Value, rejected: bool) -> Result<()> {
                         }
                     }
                 }
+                // This error also appears outside the child's template block
+                // in the top-level summary. Keep the server-selected scope.
+                if scope.is_string() {
+                    issue["translation_scope"] = scope.clone();
+                }
                 summary.push(json!({
                     "path":path, "anchor":target, "group":label, "number":number,
-                    "field":field.map(|f| &f["label"]), "issue":issue,
+                    "field":field.map(|f| &f["label"]), "field_name":field.map(|f| &f["name"]), "issue":issue,
                 }));
                 errors.push(issue);
             }

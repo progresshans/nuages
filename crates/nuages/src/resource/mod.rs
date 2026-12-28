@@ -793,8 +793,15 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         #[cfg(feature = "i18n")]
         {
             resource.translation_keys(&mut registry.translations);
+            let scope = Arc::new(crate::i18n::Scope {
+                name: resource.name,
+                children: resource
+                    .inlines(false)
+                    .map(|group| (group.name(), group.resource_name()))
+                    .collect(),
+            });
             for endpoint in &mut registry.endpoints[translated..] {
-                endpoint.translation_scope = Some(resource.name);
+                endpoint.translation_scope = Some(scope.clone());
             }
         }
         let generated = &mut registry.endpoints[first..];

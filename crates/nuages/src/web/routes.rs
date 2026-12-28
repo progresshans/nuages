@@ -54,7 +54,7 @@ pub(crate) struct Endpoint {
     pub name: String,
     pub namespace: Option<&'static str>,
     #[cfg(feature = "i18n")]
-    pub translation_scope: Option<&'static str>,
+    pub translation_scope: Option<Arc<crate::i18n::Scope>>,
     // Generated resources choose their public ID before short URL aliases
     // are resolved. An explicit service already has its own stable name.
     pub operation_id: Option<String>,

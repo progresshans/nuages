@@ -180,8 +180,12 @@ impl FormView {
             }
             this.form
                 .translation_keys(this.name, &mut registry.translations);
+            let scope = Arc::new(crate::i18n::Scope {
+                name: this.name,
+                children: Default::default(),
+            });
             for endpoint in &mut registry.endpoints[first..] {
-                endpoint.translation_scope = Some(this.name);
+                endpoint.translation_scope = Some(scope.clone());
             }
         }
         Ok(())

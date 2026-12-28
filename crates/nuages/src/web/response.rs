@@ -182,7 +182,7 @@ pub(crate) fn problem(error: &Error, id: &str, ko: bool, html: Option<&Context>)
         #[cfg(feature = "i18n")]
         html.map(Context::locale),
         #[cfg(feature = "i18n")]
-        html.and_then(|ctx| ctx.endpoint.translation_scope),
+        html.and_then(|ctx| ctx.endpoint.translation_scope.as_deref()),
     )
 }
 
@@ -192,7 +192,7 @@ pub(super) fn localized_problem(
     ko: bool,
     html: Option<&Context>,
     #[cfg(feature = "i18n")] locale: Option<crate::Localizer<'_>>,
-    #[cfg(feature = "i18n")] scope: Option<&str>,
+    #[cfg(feature = "i18n")] scope: Option<&crate::i18n::Scope>,
 ) -> Response {
     let status = error.status();
     let code = error.code();
@@ -207,6 +207,7 @@ pub(super) fn localized_problem(
                 .get(2)
                 .or_else(|| issue.path.first())
                 .map(String::as_str);
+            let scope = scope.map(|source| source.for_path(&issue.path));
             let key = crate::i18n::Key::error(scope, field, issue.code);
             if let Some(message) = locale.translated(&key) {
                 return Some(message);

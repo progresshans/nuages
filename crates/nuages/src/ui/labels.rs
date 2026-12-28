@@ -621,8 +621,11 @@ pub(super) fn install(env: &mut minijinja::Environment<'static>, catalog: crate:
     );
     env.add_function(
         "error_message",
-        move |state: &State<'_, '_>, code: &str, field: Option<&str>| {
-            localized(&catalog, state, |scope| Key::error(scope, field, code)).map(str::to_owned)
+        move |state: &State<'_, '_>, code: &str, field: Option<&str>, child: Option<&str>| {
+            localized(&catalog, state, |scope| {
+                Key::error(child.or(scope), field, code)
+            })
+            .map(str::to_owned)
         },
     );
 }

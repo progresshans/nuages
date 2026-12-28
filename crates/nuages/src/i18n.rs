@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 
 mod fields;
 pub use fields::TranslationStatus;
-pub(crate) use fields::{Inventory, Key};
+pub(crate) use fields::{Inventory, Key, Scope};
 #[cfg(feature = "html")]
 mod templates;
 
