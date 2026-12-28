@@ -53,6 +53,8 @@ pub(crate) struct Endpoint {
     pub method: Method,
     pub name: String,
     pub namespace: Option<&'static str>,
+    #[cfg(feature = "i18n")]
+    pub translation_scope: Option<&'static str>,
     // Generated resources choose their public ID before short URL aliases
     // are resolved. An explicit service already has its own stable name.
     pub operation_id: Option<String>,
@@ -159,6 +161,8 @@ impl Endpoint {
             method,
             name: name.into(),
             namespace: None,
+            #[cfg(feature = "i18n")]
+            translation_scope: None,
             operation_id: None,
             list_query: None,
             resource_key: None,

@@ -113,6 +113,8 @@ pub(crate) struct ModelAccess {
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    #[cfg(feature = "i18n")]
+    pub translations: crate::i18n::Inventory,
     pub profile: web::Profile,
     pub extensions: crate::commands::Extensions,
     pub origin: Registration,
@@ -901,6 +903,8 @@ impl App {
             &reg.catalog.languages,
         )?;
         let project = Project {
+            #[cfg(feature = "i18n")]
+            translations: reg.translations,
             root,
             migrations,
             models: reg.models,
@@ -1001,6 +1005,8 @@ impl Definition {
 }
 
 pub struct Project {
+    #[cfg(feature = "i18n")]
+    translations: crate::i18n::Inventory,
     root: PathBuf,
     models: BTreeMap<&'static str, ModelPlan>,
     accounts: Option<Accounts>,
@@ -1032,6 +1038,15 @@ fn private_dir(path: &Path) -> Result<()> {
 }
 
 impl Project {
+    /// Resolve declared resource and form fields and keys registered by any
+    /// application locale. No database reads, template execution or dynamic
+    /// choices are needed. A missing catalog entry leaves plain text and
+    /// built-in defaults available. This does not parse Rust or HTML source.
+    #[cfg(feature = "i18n")]
+    pub fn translation_report(&self, tag: &str) -> Result<Vec<crate::TranslationStatus>> {
+        self.translations.report(&self.definition.locales, tag)
+    }
+
     /// Look up an asset without starting a server or opening a database.
     pub fn asset_url(&self, name: &str) -> Result<String> {
         self.definition.asset_url(name)

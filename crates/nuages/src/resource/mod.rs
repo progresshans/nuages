@@ -754,6 +754,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if self.accepts_reports() {
             registry.report_for::<M>(self.name)?;
         }
+        #[cfg(feature = "i18n")]
+        let translated = registry.endpoints.len();
         let views = std::mem::take(&mut self.views);
         let operation_ids = std::mem::take(&mut self.operation_ids);
         registry.requires_accounts |= !self.read_only || self.admin.is_some();
@@ -788,6 +790,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         registry.sites.register(&resource)?;
         resource.register_admin_pages(registry)?;
         resource.register_routes(registry)?;
+        #[cfg(feature = "i18n")]
+        {
+            resource.translation_keys(&mut registry.translations);
+            for endpoint in &mut registry.endpoints[translated..] {
+                endpoint.translation_scope = Some(resource.name);
+            }
+        }
         let generated = &mut registry.endpoints[first..];
         for ep in generated.iter_mut() {
             ep.namespace = resource.namespace();

@@ -192,3 +192,44 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(())
     }
 }
+
+#[cfg(feature = "i18n")]
+impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
+    pub(super) fn translation_keys(&self, keys: &mut crate::i18n::Inventory) {
+        if self.admin.is_some() {
+            keys.heading("admin", self.name);
+        }
+        for field in M::FIELDS {
+            if self.readable(field) {
+                keys.label(self.name, self.rules.name(field));
+            }
+            let options = self.rules.options(field);
+            if self.read_only || !(options.writable(field, true) || options.writable(field, false))
+            {
+                continue;
+            }
+            let input = options.descriptor(field, false, self.is_nested(field));
+            let required = options.required(true)
+                || options.required(false)
+                || (options.writable(field, true) && input.required_on_create());
+            keys.input(
+                self.name,
+                self.input_name(field),
+                options.control,
+                required,
+                input.max_len.is_some(),
+            );
+        }
+        for (name, _) in self.rules.computed_texts() {
+            keys.label(self.name, name);
+        }
+        if !self.read_only {
+            for form in [self.rules.inputs(true), self.rules.inputs(false)]
+                .into_iter()
+                .flatten()
+            {
+                form.translation_keys(self.name, keys);
+            }
+        }
+    }
+}

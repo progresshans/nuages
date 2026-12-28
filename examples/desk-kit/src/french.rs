@@ -39,6 +39,13 @@ pub(super) fn translations() -> Locale {
         .message("history", "Historique")
         .message("search", "Rechercher")
         .message("clear", "Effacer les filtres")
+        .message("admin.desk.notices", "Annonces du personnel")
+        .message("field.desk.notices.title", "Titre de l’annonce")
+        .message(
+            "help.desk.notices.published",
+            "Les annonces publiées restent réservées au personnel autorisé.",
+        )
+        .message("error.desk.notices.title.required", "Indiquez un titre.")
         .message("field.title", "Titre")
         .message("field.body", "Texte")
         .message("field.published", "Publication")

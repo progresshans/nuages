@@ -137,8 +137,7 @@ async fn overview(view: ListView<Notice>) -> Result<Response> {
             "total":total, "published":published, "drafts":drafts,
             "all_url":view.url_for(list, &[])?,
             "published_url":view.url_for_query(list, &[], &[("published", "true")])?,
-            "drafts_url":view.url_for_query(list, &[], &[("published", "false")])?,
-            "french":cfg!(feature = "french") && view.language() == "fr"
+            "drafts_url":view.url_for_query(list, &[], &[("published", "false")])?
         }),
     )
 }

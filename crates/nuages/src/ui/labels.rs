@@ -591,18 +591,52 @@ pub(super) fn install(env: &mut minijinja::Environment<'static>, catalog: crate:
                 .to_owned()
         },
     );
+    use crate::i18n::Key;
     let fields = catalog.clone();
     env.add_function(
         "field_label",
         move |state: &State<'_, '_>, name: &str, label: Option<&str>| {
-            fields
-                .current(state)
-                .lookup(&format!("field.{name}"))
+            localized(&fields, state, |scope| Key::scoped("field", scope, name))
                 .map(str::to_owned)
                 .unwrap_or_else(|| field_label(state, name, label))
         },
     );
-    env.add_function("error_message", move |state: &State<'_, '_>, code: &str| {
-        catalog.current(state).error(code).map(str::to_owned)
-    });
+    let help = catalog.clone();
+    env.add_function(
+        "field_help",
+        move |state: &State<'_, '_>, name: &str, fallback: &str| {
+            localized(&help, state, |scope| Key::scoped("help", scope, name))
+                .unwrap_or(fallback)
+                .to_owned()
+        },
+    );
+    let choices = catalog.clone();
+    env.add_function(
+        "choice_label",
+        move |state: &State<'_, '_>, name: &str, value: &str, fallback: &str| {
+            localized(&choices, state, |scope| Key::choice(scope, name, value))
+                .unwrap_or(fallback)
+                .to_owned()
+        },
+    );
+    env.add_function(
+        "error_message",
+        move |state: &State<'_, '_>, code: &str, field: Option<&str>| {
+            localized(&catalog, state, |scope| Key::error(scope, field, code)).map(str::to_owned)
+        },
+    );
+}
+
+#[cfg(feature = "i18n")]
+fn localized<'a>(
+    catalog: &'a crate::i18n::Catalog,
+    state: &State<'_, '_>,
+    key: impl FnOnce(Option<&str>) -> crate::i18n::Key,
+) -> Option<&'a str> {
+    let scope = state
+        .lookup("translation_scope")
+        .or_else(|| state.lookup("resource_name"));
+    catalog
+        .current(state)
+        .translated(&key(scope.as_ref().and_then(|value| value.as_str())))
 }

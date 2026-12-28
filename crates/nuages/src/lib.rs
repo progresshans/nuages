@@ -35,7 +35,7 @@ pub use db::{Database, LockMode};
 pub use effects::{AuditEntry, AuditScope, Jobs, Notification};
 pub use forms::{Form, FormRow, FormSet, Input, Values};
 #[cfg(feature = "i18n")]
-pub use i18n::{Locale, Localizer};
+pub use i18n::{Locale, Localizer, TranslationStatus};
 pub use route::{FormView, JsonInput, Webhook, WebhookRequest};
 mod app;
 #[cfg(feature = "files")]

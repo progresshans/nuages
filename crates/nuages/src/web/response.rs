@@ -149,10 +149,13 @@ fn title(error: &Error, ko: bool) -> &'static str {
 }
 
 pub(crate) fn fields(err: &Error, ko: bool) -> Value {
-    field_messages(err, |code| auth::message(code, ko))
+    field_messages(err, |issue| auth::message(issue.code, ko))
 }
 
-fn field_messages<'a>(err: &Error, translate: impl Fn(&str) -> Option<&'a str>) -> Value {
+fn field_messages<'a>(
+    err: &Error,
+    translate: impl Fn(&crate::FieldError) -> Option<&'a str>,
+) -> Value {
     let Error::Validation(problems) = err else {
         return json!([]);
     };
@@ -161,7 +164,7 @@ fn field_messages<'a>(err: &Error, translate: impl Fn(&str) -> Option<&'a str>) 
             .iter()
             .map(|f| {
                 let mut value = json!(f);
-                if let Some(message) = translate(f.code) {
+                if let Some(message) = translate(f) {
                     value["message"] = message.into();
                 }
                 value
@@ -178,6 +181,8 @@ pub(crate) fn problem(error: &Error, id: &str, ko: bool, html: Option<&Context>)
         html,
         #[cfg(feature = "i18n")]
         html.map(Context::locale),
+        #[cfg(feature = "i18n")]
+        html.and_then(|ctx| ctx.endpoint.translation_scope),
     )
 }
 
@@ -187,18 +192,27 @@ pub(super) fn localized_problem(
     ko: bool,
     html: Option<&Context>,
     #[cfg(feature = "i18n")] locale: Option<crate::Localizer<'_>>,
+    #[cfg(feature = "i18n")] scope: Option<&str>,
 ) -> Response {
     let status = error.status();
     let code = error.code();
     let message = title(error, ko);
     #[cfg(feature = "i18n")]
     let message = locale.and_then(|l| l.error(code)).unwrap_or(message);
-    let detail = field_messages(error, |key| {
+    let detail = field_messages(error, |issue| {
         #[cfg(feature = "i18n")]
-        if let Some(message) = locale.and_then(|l| l.error(key)) {
-            return Some(message);
+        if let Some(locale) = locale {
+            let field = issue
+                .path
+                .get(2)
+                .or_else(|| issue.path.first())
+                .map(String::as_str);
+            let key = crate::i18n::Key::error(scope, field, issue.code);
+            if let Some(message) = locale.translated(&key) {
+                return Some(message);
+            }
         }
-        auth::message(key, ko)
+        auth::message(issue.code, ko)
     });
     let render = html.and_then(|ctx| {
         let mut data = ctx.base();

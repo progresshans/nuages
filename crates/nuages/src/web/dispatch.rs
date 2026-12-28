@@ -311,6 +311,8 @@ async fn handle_active<'a>(
             context.as_ref(),
             #[cfg(feature = "i18n")]
             Some(state.locales.selected(language)),
+            #[cfg(feature = "i18n")]
+            ep.translation_scope,
         )
     };
     let mut grant = None;
