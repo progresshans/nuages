@@ -62,6 +62,35 @@ async fn members_submit_and_staff_review_without_overwriting_newer_changes() -> 
     let mut reader = site
         .staff::<Question>("viewer", &[Permission::View])
         .await?;
+    let owner_id = owner.get("/api/session/").await?.json()?["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let desk_id = desk.get("/api/session/").await?.json()?["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(owner_id, desk_id);
+    for actor in [&mut reader, &mut desk] {
+        let index = actor.get("/admin/questions/").await?.expect_status(200);
+        assert!(!index.text()?.contains(r#"href="add/""#));
+        actor.get("/admin/questions/add/").await?.expect_status(403);
+        actor
+            .post_form(
+                "/admin/questions/add/",
+                &[
+                    ("topic_id", &topic),
+                    ("subject", "Denied"),
+                    ("body", "Denied"),
+                ],
+            )
+            .await?
+            .expect_status(403);
+        actor
+            .post_json(LIST, ask(&topic, 0))
+            .await?
+            .expect_status(403);
+    }
     assert!(
         owner
             .get("/questions/new/")
@@ -172,14 +201,24 @@ async fn members_submit_and_staff_review_without_overwriting_newer_changes() -> 
         .get("/admin/questions/1/history/")
         .await?
         .expect_status(200);
-    assert!(history.text()?.contains("moderator"));
     let events = site.audit("desk.questions", 1).await?;
     assert_eq!(events.len(), 2);
-    assert!(
-        events
-            .iter()
-            .any(|e| e.action == "edit" && e.version == Some(2))
-    );
+    for (action, version, actor) in [("create", 1, owner_id), ("edit", 2, desk_id)] {
+        let event = events.iter().find(|e| e.action == action).unwrap();
+        assert_eq!(event.actor_id, actor);
+        assert_eq!(event.version, Some(version));
+        let entry = history
+            .text()?
+            .split_once(&format!(r#"<li data-action="{action}">"#))
+            .unwrap()
+            .1
+            .split_once("</li>")
+            .unwrap()
+            .0;
+        assert!(entry.contains(&format!("<bdi>#{actor}</bdi>")));
+        assert!(entry.contains(&event.request_id));
+        assert!(entry.contains(r#"data-field="subject""#));
+    }
     let jobs = site.jobs().unwrap();
     assert!(jobs.notifications().await?.is_empty());
     drop((owner, peer, desk, reader, jobs));
