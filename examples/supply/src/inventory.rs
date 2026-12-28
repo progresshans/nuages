@@ -159,12 +159,6 @@ fn deficit(count: i64, threshold: i64) -> String {
     threshold.saturating_sub(count).max(0).to_string()
 }
 
-// The generic admin cell only receives values visible on this page.
-fn shortage(item: &serde_json::Value) -> Option<String> {
-    let count = |key: &str| item.get(key)?.as_str()?.parse::<i64>().ok();
-    Some(deficit(count("on_hand")?, count("reorder_at")?))
-}
-
 // Columns shared with the inventory admin. Each is checked against the
 // caller before the report maps the page into spreadsheet cells.
 projection! {
@@ -204,11 +198,11 @@ pub(super) fn stock() -> Resource<Product> {
                 .group("Supply")
                 .label("재고 관리")
                 .columns::<StockLine>()
-                .computed_text(
+                .display(
                     "shortage",
                     "부족 수량",
-                    &["on_hand", "reorder_at"],
-                    shortage,
+                    (Product::ON_HAND, Product::REORDER_AT),
+                    |(count, threshold)| Some(deficit(count, threshold)),
                 )
                 .search(Product::NAME)
                 .search_exact_if(Product::SKU.storage(), manager)

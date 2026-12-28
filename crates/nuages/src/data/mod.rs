@@ -422,6 +422,12 @@ pub trait HasColumns: Model {
     type Columns: 'static;
     #[doc(hidden)]
     fn column_set() -> &'static Self::Columns;
+
+    /// Local, selectable fields only. Used to compile typed admin cells.
+    #[doc(hidden)]
+    fn __cell(_name: &str) -> Option<(std::any::TypeId, fn(&Self) -> &dyn std::any::Any)> {
+        None
+    }
 }
 
 /// Derive on a struct with an `id: Key<Self>` or `id: UuidKey<Self>`.
