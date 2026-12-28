@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Model)]
 #[model(name = "catalog.Offer", table = "list_offer")]
-#[schema(fields(id, title, enabled, note, memo))]
+#[schema(fields(id, title, enabled, note, memo, memo_public))]
 struct Offer {
     id: Key<Self>,
     title: String,
     enabled: bool,
     note: String,
     memo: String,
+    memo_public: bool,
     published: bool,
     archived: bool,
 }
@@ -37,8 +38,20 @@ impl Policy for Offer {
 // as an unrestricted mask. It cannot give the planner a narrower guarantee.
 pub(super) enum Masks {
     Columns,
+    Flags,
     Full,
 }
+struct Flags;
+impl Policy<Flags> for Offer {
+    fn scope(actor: Option<&Actor>) -> Filter<Self> {
+        <Self as Policy>::scope(actor)
+    }
+    fn fields(actor: Option<&Actor>) -> FieldAccess<Self> {
+        <Self as Policy>::fields(actor)
+    }
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[Self::MEMO.visible_when(Self::MEMO_PUBLIC)];
+}
+
 struct Full;
 impl Policy<Full> for Offer {
     fn scope(actor: Option<&Actor>) -> Filter<Self> {
@@ -73,6 +86,7 @@ pub(super) fn register(app: App, published: bool, masks: Masks) -> App {
     }
     match masks {
         Masks::Columns => mount::<()>(app),
+        Masks::Flags => mount::<Flags>(app),
         Masks::Full => mount::<Full>(app),
     }
 }
@@ -91,6 +105,16 @@ where
             .page_size(20)
             .search(Offer::TITLE)
             .filter_by(Offer::ENABLED),
+    )
+    .mount(
+        Resource::<Offer, Site>::new()
+            .name("catalog.feedback")
+            .api("/offer-feedback/")
+            .read_only()
+            .narrow(|_| Offer::ARCHIVED.eq(false))
+            .page_size(20)
+            .search(Offer::TITLE)
+            .search(Offer::MEMO),
     )
     .mount(
         Resource::<Offer, Site>::new()
@@ -119,6 +143,7 @@ pub(super) async fn seed(app: &Application) -> Result<()> {
             Offer::ARCHIVED.set(index == 1),
             Offer::NOTE.set("internal".into()),
             Offer::MEMO.set("review".into()),
+            Offer::MEMO_PUBLIC.set((index + 1) % 8 != 0),
         ]
     });
     tx.insert_many(entries.collect()).await?;
@@ -142,7 +167,72 @@ pub(super) async fn compare_full_mask(app: &Application, expected: Value) -> Res
     Ok(())
 }
 
-pub(super) async fn exercise(app: &Application) -> Result<Value> {
+// A match is possible only on a conditionally hidden column. Count both
+// SQL calls and transferred rows, then compare the complete ordered page.
+async fn memo_search(app: &Application, statements: u64, rows: u64, checks: u64) -> Result<Value> {
+    let mut client = app.client();
+    CHECKS.store(0, Relaxed);
+    let (reply, stats) = measure_queries(client.get("/offer-feedback/?q=review&page=200")).await;
+    let page = reply?.expect_status(200).json()?;
+    assert_eq!((stats.statements, stats.rows_returned), (statements, rows));
+    assert_eq!(CHECKS.swap(0, Relaxed), checks);
+    let ids = (3..=4802)
+        .rev()
+        .filter(|id| id % 8 != 0)
+        .skip(3980)
+        .take(20);
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    for (row, id) in items.iter().zip(ids) {
+        assert_eq!(row["id"], id.to_string());
+        assert_eq!(row["memo"], "review");
+    }
+    assert_eq!(page["has_next"], true);
+    Ok(page)
+}
+
+pub(super) async fn compare_flags(app: &Application, expected: Value) -> Result<()> {
+    assert_eq!(memo_search(app, 1, 21, 0).await?, expected);
+    // Suppressing the memo does not suppress a separate match on title.
+    let mut client = app.client();
+    let page = client
+        .get("/offer-preview/?q=prod&page=2")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(page["items"][0]["title"], "prod-0007");
+    assert!(page["items"][0].get("memo").is_none());
+    for query in ["q=review", "memo=review", "sort=memo"] {
+        let page = client
+            .get(&format!("/offer-preview/?{query}"))
+            .await?
+            .expect_status(200)
+            .json()?;
+        assert_eq!(page["items"].as_array().unwrap().len(), 5);
+        assert_eq!(page["has_next"], false);
+    }
+    let mut tx = app.snapshot().await?;
+    let mut visible = tx
+        .resource_for::<Offer, Flags>("catalog.feedback")?
+        .filter(Offer::MEMO.eq("review".into()));
+    let (count, stats) = measure_queries(visible.count()).await;
+    assert_eq!(
+        (count?, stats.statements, stats.rows_returned),
+        (4200, 1, 1)
+    );
+    assert_eq!(visible.aggregate(Offer::ID.count()).await?, 4200);
+    assert_eq!(visible.page(200).await?.into_json(), expected);
+    let mut hidden = visible.refine(Offer::TITLE.eq("prod-0007".into()));
+    assert!(!hidden.exists().await?);
+    assert!(hidden.first().await?.is_none());
+    assert!(matches!(
+        visible.project_page(Offer::MEMO, 1).await,
+        Err(Error::Invalid(_))
+    ));
+    tx.commit().await
+}
+
+pub(super) async fn exercise(app: &Application) -> Result<(Value, Value)> {
     let mut client = app.client();
     let mut tx = app.snapshot().await?;
     let name = "catalog.offers";
@@ -209,7 +299,7 @@ pub(super) async fn exercise(app: &Application) -> Result<Value> {
     assert_eq!(empty, json!({"items":[], "has_next":false,"page":241}));
     assert_eq!(RETURNED.load(Relaxed), 0);
     affected_columns(app).await?;
-    Ok(via_report)
+    Ok((via_report, memo_search(app, 2, 4573, 4573).await?))
 }
 
 async fn affected_columns(app: &Application) -> Result<()> {

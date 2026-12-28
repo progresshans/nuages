@@ -512,7 +512,7 @@ report.commit().await?;
 - `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
 - `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
-- [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. `Policy::FIELD_MASKS`만 쓰면 요청한 필터·정렬, 선택 열, 그룹 키, 지표와 지표 내부 조건이 가림 대상에서 벗어날 때 허용한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 [일반 목록과 건수](../crates/nuages/tests/storage/listing.rs)는 보이는 값으로 판정한다.
+- [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. `Policy::FIELD_MASKS`만 쓰면 요청한 필터·정렬에 [SQL로 판단하는 가림](WEB.md#검색-열의-공개-여부를-sql로-판단하기)을 적용할 수 있다. Rust 콜백이 필요한 입력이나 가림 대상인 선택 열·그룹 키·지표·지표 내부 조건은 거부한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 [일반 목록과 건수](../crates/nuages/tests/storage/listing.rs)는 보이는 값으로 판정한다.
 
 ### 여러 키를 한 번에 조회하기
 
