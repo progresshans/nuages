@@ -156,6 +156,20 @@ def check_tools(paths):
             compile(path.read_bytes(), name, "exec")
             if name in ("dev/registry-check", "dev/package", "dev/standalone.py", "dev/orchard/check.py"):
                 sp.run([sys.executable, "-B", name, "--help"], check=True, stdout=sp.DEVNULL)
+        elif name.startswith("dev/orchard/v") and path.is_file() and path.suffix in (
+                ".rs", ".toml", ".lock", ".json"):
+            # These standalone applications are outside the workspace and
+            # require older revisions or a materialized overlay. Compiling
+            # the workspace library would not check any of those sources.
+            if path.suffix == ".rs":
+                sp.run(["rustfmt", "--edition", "2024", "--config", "skip_children=true",
+                        "--check", path], check=True)
+            elif path.suffix == ".json":
+                import json
+                json.loads(path.read_text())
+            else:
+                import tomllib
+                tomllib.loads(path.read_text())
         elif name in (".github/workflows/pr.yml", ".github/workflows/candidate.yml") and path.is_file():
             # Parse as YAML, including scripts as data. GitHub validates job syntax.
             sp.run(["ruby", "-ryaml", "-e",

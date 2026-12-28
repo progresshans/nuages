@@ -1,0 +1,137 @@
+{
+  "format": 1,
+  "id": {
+    "app": "supplies",
+    "name": "0001_stock"
+  },
+  "prefix": {
+    "id": 6,
+    "checksum": "cf62d59c83842c64033df72ca9c779c7fd1f5a2bf54cd3ddf8996bb18c86fbf8"
+  },
+  "dependencies": [
+    {
+      "id": {
+        "app": "orchard",
+        "name": "0007_open_visits"
+      },
+      "checksum": "e5ce9f1a49f29ead442f855bb80145f6ffa46f1e532422786b82d62848fd6559"
+    }
+  ],
+  "before": {
+    "modules": {},
+    "models": {}
+  },
+  "after": {
+    "modules": {},
+    "models": {
+      "supplies.Part": {
+        "name": "supplies_part",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "code",
+            "kind": "Text",
+            "nullable": false,
+            "unique": true,
+            "default": null,
+            "max_len": 40,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "stock",
+            "kind": "Integer",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "min": 0,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          }
+        ]
+      },
+      "supplies.Reservation": {
+        "name": "supplies_reservation",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "part_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "supplies_part",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "reference",
+            "kind": "Text",
+            "nullable": false,
+            "unique": true,
+            "default": null,
+            "max_len": 64,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "quantity",
+            "kind": "Integer",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "min": 1,
+            "target": null,
+            "on_delete": null
+          }
+        ],
+        "indexes": [
+          [
+            "part_id"
+          ]
+        ]
+      }
+    }
+  },
+  "operations": [
+    {
+      "op": "create_table",
+      "model": "supplies.Part"
+    },
+    {
+      "op": "create_table",
+      "model": "supplies.Reservation"
+    }
+  ],
+  "join": false
+}
