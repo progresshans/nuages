@@ -165,19 +165,27 @@ impl Plan {
         #[cfg(feature = "mysql")]
         let mut origins = super::mysql_keys::IndexOrigins::default();
         let mut names_installed = false;
-        for (entry, checksum) in history.entries {
+        for (mut entry, checksum) in history.entries {
             let app = history
                 .graph
                 .as_ref()
                 .and_then(|graph| graph.event(entry.id))
                 .cloned();
             let undo_of = app.as_ref().and_then(|event| event.undo_of);
+            let moves_names =
+                dialect == Dialect::Postgres && moves_inline_names(&entry, undo_of.is_some())?;
+            if moves_names && undo_of.is_some() {
+                // The inverse is journaled as a forward event. Free names
+                // reused by later tables before restoring earlier ones, as
+                // on a physical rollback. Keep drops before adds per table.
+                entry.operations.reverse();
+            }
+            let restoring_names = moves_names && undo_of.is_none();
             let schema = &entry.after;
             let mut steps = Vec::new();
             let mut foreign_keys = Vec::new();
             let mut inverse = Vec::new();
             let mut undo_keys = Vec::new();
-            let mut restoring_names = false;
             for op in &entry.operations {
                 match op {
                     Change::Data { .. } => continue,
@@ -236,14 +244,6 @@ impl Plan {
                     Change::AlterKeys { model, add, remove } => {
                         let before = &entry.before.models[model];
                         let after = &entry.after.models[model];
-                        if dialect == Dialect::Postgres && !restoring_names && undo_of.is_none() {
-                            for key in remove {
-                                if key.inline_column(before, after)?.is_some() {
-                                    restoring_names = true;
-                                    break;
-                                }
-                            }
-                        }
                         steps.extend(key_steps(
                             dialect,
                             schema,
@@ -1283,6 +1283,23 @@ fn transform(
         }
     }
     Ok(())
+}
+
+fn moves_inline_names(entry: &super::super::Migration, undo: bool) -> Result<bool> {
+    for op in &entry.operations {
+        if let Change::AlterKeys { model, add, remove } = op {
+            // A recorded removal becomes an addition in a compensating event.
+            for key in if undo { add } else { remove } {
+                if key
+                    .inline_column(&entry.before.models[model], &entry.after.models[model])?
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 // PostgreSQL assigns inline constraints names, truncating or suffixing

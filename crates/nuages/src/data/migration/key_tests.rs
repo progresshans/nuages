@@ -1,6 +1,8 @@
 //! A live event catalog with bookings. The same history is exercised on the
 //! local SQLite app and in the existing isolated server test.
 mod column;
+#[cfg(feature = "postgres")]
+pub(super) use column::colliding_names;
 pub(super) mod conditional;
 pub(super) mod uuid;
 

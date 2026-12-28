@@ -246,6 +246,12 @@ pub(in crate::data::migration) async fn exercise(
     assert_eq!(fs::read(original)?, bytes);
     let app = reopened.start().await?;
     app.close().await;
+    #[cfg(feature = "postgres")]
+    if pool.dialect() == Dialect::Postgres {
+        // Repeat the real truncated-name collision through the independent
+        // journal and verify the original key names, not just uniqueness.
+        super::super::super::key_tests::colliding_names(pool, files).await?;
+    }
     Ok(())
 }
 
