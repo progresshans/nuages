@@ -1,6 +1,9 @@
 //! Review a transition from a known history prefix. Older binaries can
 //! opt in only to checked, nullable scalar additions, at one pinned tip.
-use super::{Change, Error, History, Migration, MigrationPreview, Migrations, Result};
+use super::{
+    Change, Error, History, Migration, MigrationId, MigrationPoint, MigrationPreview, Migrations,
+    Result,
+};
 use crate::db::Dialect;
 use serde::Serialize;
 
@@ -26,6 +29,10 @@ pub enum RolloutStage {
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct RolloutStep {
+    /// App identity when the step is part of a graph. Preview positions
+    /// belong to this report and can differ from the installed journal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_migration: Option<MigrationId>,
     pub stage: RolloutStage,
     pub checksum: String,
     pub migration: MigrationPreview,
@@ -40,9 +47,15 @@ pub struct RolloutStep {
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct Rollout {
+    /// Logical length including the numbered prefix.
     pub from: usize,
+    /// The caller's app frontier. Empty for numeric sources.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub from_apps: Vec<MigrationId>,
     pub from_checksum: Option<String>,
     pub through: usize,
+    /// For a graph, this binds the source boundary and every file.
+    /// For a numbered history, this is the final file checksum as before.
     pub through_checksum: Option<String>,
     pub allows_old_http: bool,
     pub steps: Vec<RolloutStep>,
@@ -102,24 +115,29 @@ impl Migration {
 }
 
 impl Migrations {
-    /// Plan the recorded migrations after `from`. Zero describes a new
-    /// installation, which can never authorize an old process.
-    pub fn rollout_from(&self, from: usize) -> Result<Rollout> {
-        self.rollout_for(from, None)
+    /// Plan the recorded migrations after a numbered prefix, one app
+    /// migration or an array of app migrations with all their dependencies.
+    /// Zero describes a new installation and cannot authorize an old process.
+    pub fn rollout_from(&self, from: impl Into<MigrationPoint>) -> Result<Rollout> {
+        self.rollout_for(from.into(), None)
     }
 
-    pub(crate) fn rollout_for(&self, from: usize, dialect: Option<Dialect>) -> Result<Rollout> {
-        let history = self.ready()?;
-        history.numbered_only()?;
+    pub(crate) fn rollout_for(
+        &self,
+        point: MigrationPoint,
+        dialect: Option<Dialect>,
+    ) -> Result<Rollout> {
+        let (history, from) = self.ready_at(&point)?;
         let through = history.entries.len();
-        if from > through {
-            return Err(Error::Invalid("rollout starts after the last migration"));
-        }
         let mut plan = Rollout {
             from,
+            from_apps: match point {
+                MigrationPoint::Number(_) => Vec::new(),
+                MigrationPoint::Apps(frontier) => frontier,
+            },
             through,
-            from_checksum: from.checked_sub(1).map(|i| history.entries[i].1.clone()),
-            through_checksum: history.entries.last().map(|v| v.1.clone()),
+            from_checksum: history.window_checksum(0, from),
+            through_checksum: history.window_checksum(from, through),
             allows_old_http: from > 0 && from < through,
             steps: Vec::new(),
             engine: dialect.map(Dialect::name),
@@ -128,6 +146,7 @@ impl Migrations {
             let stage = entry.rollout_stage()?;
             plan.allows_old_http &= stage == RolloutStage::Expand;
             plan.steps.push(RolloutStep {
+                app_migration: history.app_id(entry.id).cloned(),
                 stage,
                 checksum: checksum.clone(),
                 migration: entry.as_preview()?,
@@ -154,10 +173,13 @@ impl Migrations {
 
     // Only Project's startup check receives this copy. Never change the
     // migration handle used for apply/revert, normal startup or diagnostics.
-    pub(crate) fn expanded(&self, from: usize, checksum: &str) -> Result<Self> {
-        if from == 0 || checksum.len() != 64 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
+    pub(crate) fn expanded(&self, from: MigrationPoint, checksum: &str) -> Result<Self> {
+        if matches!(from, MigrationPoint::Number(0))
+            || checksum.len() != 64
+            || !checksum.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err(Error::Invalid(
-                "expected a nonzero source migration and full expansion checksum",
+                "expected a nonempty source and full expansion checksum",
             ));
         }
         let mut copy = self.clone();
@@ -165,12 +187,18 @@ impl Migrations {
         Ok(copy)
     }
 
-    pub(super) fn expanded_history(&self, from: usize, checksum: &str) -> Result<History> {
-        let history = self.history()?;
-        history.numbered_only()?;
+    pub(super) fn expanded_history(
+        &self,
+        point: &MigrationPoint,
+        checksum: &str,
+    ) -> Result<History> {
+        let (history, from) = self.history_at(point, true)?;
         if from == 0
             || from >= history.entries.len()
-            || history.entries.last().is_none_or(|e| e.1 != checksum)
+            || history
+                .window_checksum(from, history.entries.len())
+                .as_deref()
+                != Some(checksum)
         {
             return Err(Error::Schema(
                 "migration window or expansion checksum does not match local history".into(),

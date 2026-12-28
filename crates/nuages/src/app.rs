@@ -1083,10 +1083,13 @@ impl Project {
     /// Compile a checked local history for the configured engine and review
     /// the changes after `from`. Never connects, runs data handlers or checks
     /// installed state. Compare the prefix with migration status before use.
-    pub fn rollout_impact(&self, from: usize) -> Result<crate::data::Rollout> {
+    pub fn rollout_impact(
+        &self,
+        from: impl Into<crate::data::MigrationPoint>,
+    ) -> Result<crate::data::Rollout> {
         self.database.validate()?;
         self.migrations
-            .rollout_for(from, Some(self.database_dialect()))
+            .rollout_for(from.into(), Some(self.database_dialect()))
     }
 
     pub(crate) fn backfill_model(&self, name: &str) -> Result<(TypeId, bool, &'static [Field])> {
@@ -1345,16 +1348,16 @@ impl Project {
     }
 
     /// Run a previous model revision after optional scalar columns were added.
-    /// Supply the complete newer history, the previous revision number and the
+    /// Supply the complete newer history, the reviewed source point and the
     /// exact target checksum from [Migrations::rollout_from]. The installed
     /// database must match the new tip. Automatic workers remain stopped.
     /// HTTP writes can still run, so review business compatibility separately.
     pub async fn start_during_expansion(
         &self,
-        from: usize,
+        from: impl Into<crate::data::MigrationPoint>,
         through_checksum: &str,
     ) -> Result<Application> {
-        let expanded = self.migrations.expanded(from, through_checksum)?;
+        let expanded = self.migrations.expanded(from.into(), through_checksum)?;
         Ok(self.start_checked(&expanded).await?.without_workers())
     }
 

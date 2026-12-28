@@ -81,22 +81,7 @@ impl Source {
         let Some(request) = &self.request else {
             return BTreeSet::new();
         };
-        let mut selected = BTreeSet::from([request.id.clone()]);
-        if request.undo {
-            for id in &self.order {
-                if self.files[id]
-                    .file
-                    .dependencies
-                    .iter()
-                    .any(|p| selected.contains(&p.id))
-                {
-                    selected.insert(id.clone());
-                }
-            }
-        } else {
-            selected.extend(self.ancestors(&request.id));
-        }
-        selected
+        self.select(BTreeSet::from([request.id.clone()]), request.undo)
     }
 
     /// Fold the exact installed prefix, including an interrupted MySQL row.

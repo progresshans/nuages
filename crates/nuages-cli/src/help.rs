@@ -32,7 +32,7 @@ and nuages help troubleshooting. Use nuages --version to inspect this CLI.";
 
 const RUN: &str = "\
 nuages run [--no-workers]
-nuages run --expanded-from N --through CHECKSUM
+nuages run --expanded-from N|app.name[,app.name...] --through CHECKSUM
 
 Run the application's default Cargo binary from the directory with Cargo.toml.
 --no-workers disables automatic notification delivery, scheduling and task
@@ -69,7 +69,7 @@ nuages migrations <command> [options]
   constraints [--verify] Report model keys, references, checks and index support as JSON
   status                 Compare installed and recorded migrations
   plan                   Review pending database steps
-  rollout --from N [--impact]  Inspect a transition and optional engine risks offline
+  rollout --from N|app.name[,app.name...] [--impact]  Inspect a transition and optional engine risks offline
   apply                  Apply the reviewed steps
   revert                 Undo a reversible migration
   baseline               Compare an existing database with migration 1
@@ -263,7 +263,7 @@ fn migrations(action: &str) -> Option<&'static str> {
             "nuages migrations check\n\nCompare current declarations with the migration files without opening a database."
         }
         "rollout" => {
-            "nuages migrations rollout --from N [--impact]\n\nCompare a checked local history prefix to this app. No database is opened. --impact validates DATABASE_URL and compiles the configured plan to show affected tables, lock and copy risks, and worker coordination. No durations or online guarantees. Verify the source against migrations status. Only nullable scalar additions can enable run --expanded-from N --through CHECKSUM on a previous binary supplied with the complete newer migration files. This disables automatic workers and still requires the installed tip to match."
+            "nuages migrations rollout --from N|app.name[,app.name...] [--impact]\n\nCompare a numbered prefix or a set of app migrations and their dependencies to this app. No database is opened. --impact validates DATABASE_URL and compiles the configured plan to show affected tables, lock and copy risks, and worker coordination. No durations or online guarantees. Verify the source against migrations status. Only nullable scalar additions can enable run --expanded-from SOURCE --through CHECKSUM on a previous binary supplied with the complete newer migration files. This disables automatic workers and still requires the installed tip to match."
         }
         "constraints" => {
             "nuages migrations constraints [--verify]\n\nShow the model constraint plan for the configured database as JSON. Add --verify to inspect the existing database and require current, matching migrations without applying changes."

@@ -2,7 +2,7 @@
 //! note is added. The old writer knows neither the column nor its value.
 use super::{isolated, project};
 use nuages::{
-    data::{MigrationRisk, RolloutStage},
+    data::{MigrationPoint, MigrationRisk, RolloutStage},
     prelude::*,
 };
 
@@ -136,6 +136,124 @@ async fn exercise(database: Option<&str>) -> Result<()> {
             .is_err()
     );
     later.check_database().await?;
+    graph_expansion(root.path(), database).await
+}
+
+#[derive(Model)]
+#[model(name = "staff.Counter", table = "staff_counter")]
+struct Counter {
+    id: Key<Self>,
+    label: String,
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Bookcase", table = "catalog_bookcase")]
+struct Bookcase {
+    id: Key<Self>,
+    code: String,
+}
+
+#[derive(Model)]
+#[model(name = "catalog.Bookcase", table = "catalog_bookcase")]
+struct Annotated {
+    id: Key<Self>,
+    code: String,
+    location: Option<String>,
+}
+
+// The staffed library adds an independent catalog after the staff records
+// are installed. A fresh installation would order the two apps differently.
+async fn graph_expansion(root: &std::path::Path, database: Option<&str>) -> Result<()> {
+    let library = || App::new("Library").model::<After>().model::<Counter>();
+    let staff = project(library(), root, database)?;
+    staff
+        .migrations()
+        .make_app(&AppMigration::new("staff", "desk"))?
+        .unwrap();
+    staff.migration_command("apply").await?;
+    let old = project(library().model::<Bookcase>(), root, database)?;
+    old.migrations()
+        .make_app(&AppMigration::new("catalog", "cases"))?
+        .unwrap();
+    old.migration_command("apply").await?;
+    let old_app = old.start().await?;
+    let mut tx = old_app.transaction().await?;
+    let row = tx.insert(vec![Bookcase::CODE.set("A1".to_owned())]).await?;
+    tx.commit().await?;
+    old_app.close().await;
+
+    let new = project(library().model::<Annotated>(), root, database)?;
+    new.migrations()
+        .make_app(&AppMigration::new("catalog", "notes"))?
+        .unwrap();
+    let start = "staff.desk,catalog.cases".parse::<MigrationPoint>()?;
+    let plan = new.rollout_impact(start.clone())?;
+    assert_eq!(plan.from, 5);
+    assert_eq!(plan.through, 6);
+    assert!(plan.allows_old_http);
+    assert_eq!(
+        plan.steps[0].app_migration.as_ref().unwrap().to_string(),
+        "catalog.notes"
+    );
+    assert!(
+        plan.steps[0]
+            .impact
+            .as_ref()
+            .unwrap()
+            .tables
+            .contains("catalog_bookcase")
+    );
+    let tip = plan.through_checksum.unwrap();
+    let other_order = "catalog.cases,staff.desk".parse::<MigrationPoint>()?;
+    assert_eq!(
+        new.migrations()
+            .rollout_from(other_order)?
+            .through_checksum
+            .unwrap(),
+        tip
+    );
+    let incomplete = "catalog.cases".parse::<MigrationId>()?;
+    assert!(
+        !new.migrations()
+            .rollout_from(incomplete.clone())?
+            .allows_old_http
+    );
+    assert!(
+        old.start_during_expansion(start.clone(), &tip)
+            .await
+            .is_err()
+    );
+    new.migration_app("apply", "catalog", "notes").await?;
+    assert!(old.start_during_expansion(incomplete, &tip).await.is_err());
+    let current = new.start().await?;
+    let key = Key::<Annotated>::new(row.id.get())?;
+    let mut tx = current.transaction().await?;
+    tx.update(
+        &Annotated::query(),
+        key,
+        None,
+        vec![Annotated::LOCATION.set(Some("North".into()))],
+    )
+    .await?;
+    tx.commit().await?;
+    let previous = old.start_during_expansion(start, &tip).await?;
+    let mut tx = previous.transaction().await?;
+    tx.update(
+        &Bookcase::query(),
+        row.id,
+        None,
+        vec![Bookcase::CODE.set("A2".to_owned())],
+    )
+    .await?;
+    tx.commit().await?;
+    previous.close().await;
+    let mut tx = current.transaction().await?;
+    let row = tx.get(&Annotated::query(), key).await?;
+    assert_eq!(row.code, "A2");
+    assert_eq!(row.location.as_deref(), Some("North"));
+    tx.commit().await?;
+    current.close().await;
+    new.check_database().await?;
     Ok(())
 }
 
