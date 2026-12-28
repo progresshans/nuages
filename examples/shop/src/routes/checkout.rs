@@ -13,7 +13,7 @@ fn order_input() -> Form {
                 .label("상품 ID")
                 .required(),
         )
-        .field(Input::for_create(Line::QUANTITY));
+        .field(Input::for_value(Line::QUANTITY).required());
     Form::new()
         .field(Input::text("idempotency_key").label("주문 요청 번호")
             .help("새 주문마다 다른 번호를 쓰세요. 같은 주문을 다시 보낼 때는 같은 번호를 사용하세요.")

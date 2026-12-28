@@ -98,13 +98,21 @@ struct Pattern {
     validator: Option<jsonschema::Validator>,
 }
 
+#[derive(Clone, Copy)]
+enum InputUse {
+    Create,
+    Update,
+    // A standalone argument borrows constraints, never a write grant.
+    Argument { selectable: bool },
+}
+
 /// One input to a form or a resource operation. An optional input may be
 /// omitted. Use `nullable` to also allow an explicit null.
 #[derive(Clone)]
 pub struct Input {
     control: Control,
     repeated: bool,
-    source: Option<(&'static Field, bool)>,
+    source: Option<(&'static Field, InputUse)>,
     text_rule: Option<TextRule>,
     pub(crate) field: Field,
     required: bool,
@@ -142,26 +150,36 @@ impl Input {
     /// Copy one declared scalar create input, including its label, limits,
     /// nullability and whether omission is allowed. No default is disclosed.
     pub fn for_create<M: Model, T>(column: Column<M, T>) -> Self {
-        Self::from_column::<M>(column.field(), true)
+        Self::from_column::<M>(column.field(), InputUse::Create)
     }
 
     /// Copy a scalar update input. Omission is allowed unless required() is
     /// added. A missing value remains distinct from an explicit null.
     pub fn for_update<M: Model, T>(column: Column<M, T>) -> Self {
-        Self::from_column::<M>(column.field(), false)
+        Self::from_column::<M>(column.field(), InputUse::Update)
     }
 
-    fn from_column<M: Model>(source: &'static Field, create: bool) -> Self {
+    /// Borrow a selectable scalar's label, conversion and limits for an
+    /// independent command argument, including on storage-only models.
+    /// No field becomes writable. Opt into presence with [Self::required].
+    pub fn for_value<M: Model, T>(column: Column<M, T>) -> Self {
+        let source = column.field();
+        let selectable = M::COLUMNS.contains(&source.column)
+            && M::field(source.name).is_ok_and(|actual| actual == source);
+        Self::from_column::<M>(source, InputUse::Argument { selectable })
+    }
+
+    fn from_column<M: Model>(source: &'static Field, usage: InputUse) -> Self {
         let mut input = Self::new(source.name, source.kind);
-        input.source = Some((source, create));
+        input.source = Some((source, usage));
         input.text_rule = M::text_rule(source.name);
-        input.required = create && source.required_on_create();
+        input.required = matches!(usage, InputUse::Create) && source.required_on_create();
         input.field.label = source.label;
         input.field.multiline = source.multiline;
         input.field.max_len = source.max_len;
         input.field.min = source.min;
         input.field.nullable = source.nullable;
-        input.field.readable = source.readable;
+        input.field.readable = source.readable || matches!(usage, InputUse::Argument { .. });
         input
     }
 
@@ -360,8 +378,12 @@ impl Input {
                 f.name
             )));
         }
-        if let Some((source, create)) = self.source {
-            let allowed = if create { source.create } else { source.update };
+        if let Some((source, usage)) = self.source {
+            let allowed = match usage {
+                InputUse::Create => source.create,
+                InputUse::Update => source.update,
+                InputUse::Argument { selectable } => selectable,
+            };
             if !allowed
                 || source.from_actor
                 || source.kind.is_ref()

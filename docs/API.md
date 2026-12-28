@@ -1009,7 +1009,7 @@ pub struct Product {
 }
 ```
 
-[주문 폼](../examples/shop/src/routes/checkout.rs)의 `Input::for_create(Line::QUANTITY)`는 모델의 양수 제약과 레이블을 읽는다. 같은 폼으로 HTML, JSON, 이미지 첨부의 `data`와 승인 요청을 검증한다. HTTP를 거치지 않는 명령에서도 `Line::QUANTITY.parse_integer`로 직접 입력과 합산을 확인한다.
+[주문 폼](../examples/shop/src/routes/checkout.rs)의 `Input::for_value(Line::QUANTITY).required()`는 저장 모델의 양수 제약과 레이블을 읽는다. 이 입력은 업무 명령의 인자다. 리소스의 쓰기 허용 필드나 기존 보고서의 선택 가능 열을 바꾸지 않는다. 같은 폼으로 HTML, JSON, 이미지 첨부의 `data`와 승인 요청을 검증한다. HTTP를 거치지 않는 명령에서도 `Line::QUANTITY.parse_integer`로 직접 입력과 합산을 확인한다.
 
 `dto`를 켜고 `Route::create_with(name, path, form, handler)` 또는 `Route::accept_with(name, path, form, handler)`를 쓰면 폼이 요청 명세를 정하고 핸들러는 정리된 값을 `Deserialize` 타입으로 받는다. 입력 DTO에 `JsonSchema`나 같은 길이·숫자 범위를 다시 선언할 필요가 없다. `Creation`과 `Acceptance`의 신규 응답은 201과 202, 재전송은 모두 200이다. 자체 입력 스키마가 필요한 경우에는 폼 자리에 스키마 함수를 넘길 수 있다. 폼이 없는 DTO 전용 경로는 `create_typed`와 `accept_typed`를 쓴다.
 

@@ -114,7 +114,6 @@ pub struct Purchase {
 #[derive(Model)]
 #[model(name = "shop.Line", table = "shop_line", scope = organization,
         unique(organization, purchase, product), index(organization, product))]
-#[schema(fields(quantity(create_only)))]
 pub struct Line {
     pub id: Key<Line>,
     #[column(on_delete = Restrict)]
