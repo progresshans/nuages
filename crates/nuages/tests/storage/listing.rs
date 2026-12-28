@@ -2,6 +2,7 @@
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod criteria;
 mod cursor;
+mod profile;
 
 use nuages::{data::measure_queries, prelude::*};
 use serde_json::{Value, json};
@@ -27,6 +28,7 @@ impl Policy for Offer {
     }
 
     fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
+        ACTOR_FIELDS.fetch_add(1, Relaxed);
         let mut fields = FieldAccess::schema();
         fields.hide(Self::NOTE);
         fields
@@ -69,6 +71,7 @@ impl Policy<Full> for Offer {
 }
 
 static CHECKS: AtomicU64 = AtomicU64::new(0);
+static ACTOR_FIELDS: AtomicU64 = AtomicU64::new(0);
 
 fn hide_memo(row: &Offer, _: Option<&Actor>) -> bool {
     CHECKS.fetch_add(1, Relaxed);
