@@ -17,6 +17,9 @@ use tracing_subscriber::prelude::*;
 
 use super::isolated;
 
+#[path = "load/login.rs"]
+mod login;
+
 const POOL: u32 = 4;
 const PEAK: usize = 12;
 const LOGIN: &str = "/api/auth/login/";
@@ -218,6 +221,12 @@ fn latency<'a>(samples: impl Iterator<Item = &'a Observation>) -> Value {
     json!({"p50":at(50),"p95":at(95),"p99":at(99)})
 }
 
+fn check_guide(body: &Value, expected: &[Value]) -> Result<()> {
+    let rows = body["items"].as_array().ok_or(Error::Storage)?;
+    assert!(rows.len() == expected.len() && expected.iter().all(|event| rows.contains(event)));
+    Ok(())
+}
+
 // Each successful reservation must be present exactly once with its own audit.
 type Receipts = BTreeMap<String, (String, String)>;
 
@@ -235,13 +244,7 @@ impl Fixture {
             let body = r.json()?;
             let i = sample.index;
             match (case, r.status()) {
-                (Case::Guide, 200) => {
-                    let rows = body["items"].as_array().ok_or(Error::Storage)?;
-                    assert!(
-                        rows.len() == self.guide.len()
-                            && self.guide.iter().all(|event| rows.contains(event))
-                    );
-                }
+                (Case::Guide, 200) => check_guide(&body, &self.guide)?,
                 (Case::Report, 200) => {
                     assert_eq!(body["attendees"], 2);
                     assert_eq!(body["admissions"], 8);
@@ -354,7 +357,7 @@ impl Run<'_> {
 
         let metrics = self.app.metrics();
         let auth = self.app.auth()?;
-        let rejected = auth.password_capacity_rejections();
+        let credentials = auth.password_snapshot();
         let before = metrics.snapshot();
         let prior = metrics.database_snapshot();
         let initial = self.queries.load(Ordering::Relaxed);
@@ -365,7 +368,9 @@ impl Run<'_> {
         let queries = self.queries.load(Ordering::Relaxed) - initial;
         let pool = metrics.database_snapshot();
         let after = metrics.snapshot();
-        let rejections = auth.password_capacity_rejections() - rejected;
+        let activity = auth.password_snapshot();
+        let rejections =
+            activity.rejected - credentials.rejected + (activity.timed_out - credentials.timed_out);
 
         assert_eq!(samples.len(), n);
         let mut statuses = BTreeMap::new();
@@ -380,6 +385,12 @@ impl Run<'_> {
             0
         };
         let errors = n - successes - conflicts;
+        let computations = if case == Case::Login { successes } else { 0 };
+        assert_eq!(
+            activity.completed - credentials.completed,
+            computations as u64
+        );
+        assert_eq!(activity.cancelled, credentials.cancelled);
         let failed = pool.failures - prior.failures;
         let cancelled = pool.cancelled - prior.cancelled;
         println!(
@@ -388,6 +399,8 @@ impl Run<'_> {
                 "engine":self.engine,"pool":POOL,"concurrency":width,"operation":name,"n":n,
                 "statuses":statuses,"conflicts":conflicts,"errors":errors,
                 "password_rejections":rejections,
+                "password":login::activity(credentials, activity),
+                "rejection_latency_us":latency(samples.iter().filter(|s| s.response.status() == 503)),
                 "error_pct":100.0*errors as f64/n as f64,
                 "latency_us": latency(samples.iter()),
                 "success_latency_us": latency(samples.iter().filter(|s| matches!(s.response.status(), 200 | 201))),
@@ -413,14 +426,10 @@ impl Run<'_> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "run alone on a private database, see docs/LOAD.md"]
 async fn concurrent_agenda() -> Result<()> {
-    let mut definition = agenda::app();
     let selected = env::var("NUAGES_TEST_ENGINE");
     let engine = match selected.as_deref() {
         Err(env::VarError::NotPresent) | Ok("sqlite") => "sqlite",
-        Ok(engine @ ("pg" | "mysql")) => {
-            definition = definition.database_url(&isolated::database_url()?);
-            engine
-        }
+        Ok(engine @ ("pg" | "mysql")) => engine,
         _ => {
             return Err(Error::Invalid(
                 "select sqlite, pg or mysql for the workload",
@@ -433,7 +442,7 @@ async fn concurrent_agenda() -> Result<()> {
     )
     .expect("run the workload alone");
     let root = tempfile::tempdir()?;
-    let project = definition.connections(POOL).project(root.path())?;
+    let project = definition(engine)?.project(root.path())?;
     project.migration_command("make").await?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -451,5 +460,16 @@ async fn concurrent_agenda() -> Result<()> {
     }
     fixture.reconcile(&app, run.receipts).await?;
     app.close().await;
-    Ok(())
+    login::exercise(root.path(), engine, &fixture.guide).await
+}
+
+fn definition(engine: &str) -> Result<App> {
+    let app = agenda::app().connections(POOL);
+    match engine {
+        "sqlite" => Ok(app),
+        "pg" | "mysql" => Ok(app.database_url(&isolated::database_url()?)),
+        _ => Err(Error::Invalid(
+            "select sqlite, pg or mysql for the workload",
+        )),
+    }
 }

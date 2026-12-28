@@ -75,25 +75,96 @@ def directory(engine, lines):
             table(["Shape", "Phase", "p50 ns", "p95 ns"], parts))
 
 
+def percentiles(record):
+    values = [count(record[key]) for key in ("p50", "p95", "p99")]
+    require(values == sorted(values))
+    return values
+
+
+def password_activity(data, completed, rejected, cancelled=0):
+    activity = data["password"]
+    for field in ("workers", "queue_capacity", "max_wait_ms", "running", "queued", "completed",
+                  "rejected", "timed_out", "cancelled", "wait_us", "compute_us"):
+        count(activity[field])
+    require(activity["workers"] > 0 and activity["max_wait_ms"] > 0)
+    require(activity["completed"] == completed and activity["cancelled"] == cancelled)
+    require(activity["rejected"] + activity["timed_out"] == rejected)
+    require(activity["running"] == 0)
+    if completed:
+        require(activity["compute_us"] > 0)
+    return activity
+
+
+def agenda_login_exercises(transition, overload):
+    require(transition["initial"] == ["legacy", "optional", "compact"])
+    require(transition["migrated"] == ["compact", "optional", "compact"])
+    require(transition["recovered"] == ["compact", "legacy", "compact"])
+    times = [count(duration) for duration in transition["login_us"]]
+    require(len(times) == 3 and min(times) > 0)
+    mixed_read = count(transition["guide_us"])
+    require(password_activity(transition, 3, 0)["queued"] == 0)
+    require(count(overload["concurrency"]) == 12 and count(overload["queued"]) == 1)
+    require(count(overload["throttled"]) == 1 and count(overload["unavailable"]) == 11)
+    require(count(overload["guides"]) == 2)
+    activity = password_activity(overload, 1, 11, cancelled=1)
+    require(activity["workers"] == 1 and activity["queue_capacity"] == 0 and
+            activity["timed_out"] == 0 and activity["queued"] == 0)
+    rejected = percentiles(overload["rejection_latency_us"])
+    guide = percentiles(overload["guide_latency_us"])
+    retry = count(overload["retry_us"])
+    return (f"Mixed sign-ins (one per profile, µs): 19→7 MiB {times[0]}, PBKDF2 {times[1]}, "
+            f"7 MiB {times[2]}, public read {mixed_read}. Checked stored profiles before and after migration, "
+            "reader-compatible rollback, session continuity and password reset.\n\n"
+            f"One slot held before dispatch. 1 × 429, 11 × 503 (p95 {rejected[1]} µs), "
+            f"2 public reads (p95 {guide[1]} µs). After cancellation, login 200 in {retry} µs.")
+
+
 def agenda(engine, lines):
     expected = {(case, width) for case in ("guide", "report", "reserve", "login") for width in (2, 12)}
-    results = []
+    results, logins, exercises = [], [], {}
     for line in lines:
         data = json.loads(line)
-        key = data["operation"], count(data["concurrency"])
-        require(data["engine"] == engine and data["pool"] == 4 and key in expected)
+        operation = data["operation"]
+        require(data["engine"] == engine and count(data["pool"]) == 4)
+        if operation in ("transition", "overload"):
+            require(operation not in exercises)
+            exercises[operation] = data
+            continue
+        key = operation, count(data["concurrency"])
+        require(key in expected)
         expected.remove(key)
         n, conflicts, errors, rejected, queries, attempts, waited = (count(data[field]) for field in
             ("n", "conflicts", "errors", "password_rejections", "sqlx_queries", "db_acquires", "db_wait_us"))
-        require(n == (24 if key[0] == "login" else 120) and attempts > 0 and queries > 0)
-        require(not data["db_failures"] and not data["db_cancelled"])
-        require(conflicts == (60 if key[0] == "reserve" else 0))
+        require(n == (24 if operation == "login" else 120) and attempts > 0 and queries > 0)
+        require(count(data["db_failures"]) == count(data["db_cancelled"]) == 0)
+        require(conflicts == (60 if operation == "reserve" else 0))
         require(errors == rejected < n and (not rejected or key == ("login", 12)))
-        timing = data["latency_us"]
-        results.append([*key, n, conflicts, rejected, count(timing["p50"]), count(timing["p95"]),
-                        queries, f"{waited/attempts:.1f}"])
-    require(not expected)
-    return table(["Request", "Width", "N", "409", "503", "p50 µs", "p95 µs", "SQLx", "Mean wait µs"], results)
+        successes = n - errors - conflicts
+        statuses = {code: count(number) for code, number in data["statuses"].items()}
+        wanted = {"201" if operation == "reserve" else "200": successes}
+        if conflicts:
+            wanted["409"] = conflicts
+        if rejected:
+            wanted["503"] = rejected
+        require(statuses == wanted)
+        timing = percentiles(data["latency_us"])
+        success = percentiles(data["success_latency_us"])
+        refusal = data["rejection_latency_us"]
+        require((refusal is None) == (rejected == 0))
+        activity = password_activity(data, successes if operation == "login" else 0, rejected)
+        results.append([*key, n, conflicts, rejected, *timing[:2], queries, f"{waited/attempts:.1f}"])
+        if operation == "login":
+            logins.append([key[1], activity["workers"], activity["queue_capacity"], successes, *success,
+                           activity["rejected"], activity["timed_out"],
+                           percentiles(refusal)[1] if rejected else "–",
+                           f"{activity['wait_us']/successes:.1f}", f"{activity['compute_us']/successes:.1f}"])
+    require(not expected and len(exercises) == 2)
+    return "\n\n".join([
+        table(["Request", "Width", "N", "409", "503", "p50 µs", "p95 µs", "SQLx", "Mean DB wait µs"], results),
+        table(["Logins", "Workers", "Queue", "200", "Success p50 µs", "Success p95 µs", "Success p99 µs",
+               "Full", "Expired", "503 p95 µs", "Mean wait µs", "Mean compute µs"], logins),
+        agenda_login_exercises(exercises["transition"], exercises["overload"]),
+    ])
 
 
 def shop(engine, lines):

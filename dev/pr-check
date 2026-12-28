@@ -132,6 +132,8 @@ def plan(paths):
                    "examples/shop/tests/commerce/checkout"):
             features.add("shop/html")
     agenda = ("portable::", "guide_and_api_only_") if touches("examples/agenda/") else ()
+    if module("examples/agenda/tests/types/load"):
+        agenda += ("load::login::on_local_sqlite",)
     if module("examples/agenda/tests/agenda", "crates/nuages/src/commands/checks"):
         agenda += ("checks_distinguish_offline_deploy_and_read_only_database_inspection",)
     if module("examples/agenda/src/delivery", "examples/agenda/tests/delivery"):
