@@ -79,7 +79,8 @@ impl Tasks {
             return Ok(true);
         }
         let ctx = TaskContext::new(self.0.clone(), task.key, &record, entry.request);
-        let call = AssertUnwindSafe(async { (task.handler)(ctx).await }).catch_unwind();
+        let call =
+            AssertUnwindSafe(ctx.frame().bind(async { (task.handler)(ctx).await })).catch_unwind();
         let (outcome, reason) = match tokio::time::timeout_at(deadline, call).await {
             Ok(Ok(outcome)) => (outcome, "handler"),
             Ok(Err(_)) => (task.interrupted(), "panic"),

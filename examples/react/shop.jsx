@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Language } from "./shop-language.js";
-import { connectShop } from "./shop-api.js";
+import { connectOrderRequests, connectShop } from "./shop-api.js";
 import { estimate, lineIssue, money, orderIntent, positive, stepQuantity } from "./checkout.js";
 import { InvalidInput, OutcomeUnknown, Problem, SessionChanged } from "./wire.js";
 import { useRequest, useSessionWatch } from "./react-client.js";
@@ -170,6 +170,30 @@ function History({ api, org, reset }) {
   </section>;
 }
 
+function Approval({ api, org, id, reset, replayed }) {
+  const lang = useContext(Language);
+  const t = useText();
+  const load = useCallback(() => api.progress(org, id, lang), [api, org, id, lang]);
+  const { data, loading, error, reload } = useRequest(load);
+  useEffect(() => {
+    if (signedOut(error)) reset(error);
+  }, [error, reset]);
+  return <>
+    <p className="accepted">{replayed ?
+      t("기존 주문을 찾았습니다.", "Retrieved the original order.") :
+      t("승인을 요청했습니다.", "Order submitted for approval.")}</p>
+    <Notice error={error} />
+    <p role="status">
+      {loading ? t("승인 상태 확인 중…", "Checking approval…") :
+        data && (data.approved ? t("승인 완료", "Approved") : t("승인 대기 중", "Awaiting approval"))}
+      {data?.status === 304 && t(" · 변경 없음", " · No change")}
+    </p>
+    <button type="button" onClick={reload} disabled={loading}>
+      {t("승인 상태 새로고침", "Refresh approval status")}
+    </button>
+  </>;
+}
+
 function CartLine({ row, index, issue, change, remove, locked }) {
   const t = useText();
   const { quantity, product } = row;
@@ -221,7 +245,8 @@ function Checkout({ api, user, org, switchOrg, reset, onBusy, onDirty }) {
   const conflict = order?.error?.code === "idempotency_conflict";
   const frozen = waiting || receipt || order?.unknown || conflict;
   const dirty = !receipt && rows.length > 0;
-  const cannotPlace = waiting || conflict || !rows.length || (!order?.intent && (total.mixed || total.minor == null));
+  const tracking = Boolean(receipt && api.progress);
+  const cannotPlace = tracking || waiting || conflict || !rows.length || (!order?.intent && (total.mixed || total.minor == null));
 
   useEffect(() => {
     onDirty(dirty);
@@ -300,11 +325,13 @@ function Checkout({ api, user, org, switchOrg, reset, onBusy, onDirty }) {
         add={product => edit([...rows, { key: nextKey.current++, product, quantity: "1" }])} />
       <form id="order" className="order" onSubmit={submit} noValidate>
         <div className="section-heading">
-          <h2>{receipt ? t("영수증", "Receipt") : t("담은 상품", "Your order")}</h2>
+          <h2>{tracking ? t("주문 상태", "Order status") :
+            receipt ? t("영수증", "Receipt") : t("담은 상품", "Your order")}</h2>
           <small>{receipt ? "#" + receipt.id : t("조직", "Org") + " #" + org}</small>
         </div>
         <Notice error={order?.error} unknown={order?.unknown} />
-        {receipt ? <>
+        {tracking ? <Approval api={api} org={org} id={receipt.id} reset={reset}
+          replayed={order.result.status === 200} /> : receipt ? <>
           <p role="status" className="accepted">{order.result.status === 201 ?
             t("주문이 접수되었습니다.", "Order received.") :
             t("기존 주문의 영수증입니다.", "Retrieved the original receipt.")}</p>
@@ -329,7 +356,7 @@ function Checkout({ api, user, org, switchOrg, reset, onBusy, onDirty }) {
           <code>{order.intent.body.idempotency_key}</code></small>}
         {(order?.unknown || conflict) && !history &&
           <button type="button" onClick={() => setHistory(true)}>{t("주문 내역 확인", "Check order history")}</button>}
-        {!conflict && <button type="submit" className={receipt ? "" : "primary"}
+        {!conflict && !tracking && <button type="submit" className={receipt ? "" : "primary"}
           disabled={cannotPlace}>
           {waiting ? t("확인 중…", "Checking…") : receipt ? t("영수증 다시 받기", "Retrieve receipt again") :
             order?.intent ? t("같은 요청 번호로 다시 시도", "Retry the same order") : t("주문하기", "Place order")}
@@ -344,6 +371,7 @@ function Checkout({ api, user, org, switchOrg, reset, onBusy, onDirty }) {
 }
 
 const params = new URLSearchParams(location.search);
+const connect = params.get("tracking") === "1" ? connectOrderRequests : connectShop;
 const initialLanguage = ["ko", "en"].includes(params.get("lang")) ? params.get("lang") :
   (navigator.language.startsWith("ko") ? "ko" : "en");
 
@@ -376,7 +404,7 @@ export default function Shop() {
     setBusy(true);
     setError(null);
     try {
-      const client = api ?? await connectShop();
+      const client = api ?? await connect();
       const user = await (change ? change() : client.session());
       if (active.current !== request) return;
       if (change) notify();

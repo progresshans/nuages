@@ -274,7 +274,9 @@ impl Transaction {
     }
 
     pub async fn get<M: Model>(&mut self, query: &Query<M>, id: impl RecordKey<M>) -> Result<M> {
-        self.prepare(query)?.get(&mut self.inner, id.into()).await
+        self.prepare(query)?
+            .get_on(&mut self.inner, id.into())
+            .await
     }
 
     /// Read a matching row while retaining the write lock until this
@@ -358,11 +360,11 @@ impl Transaction {
     }
 
     pub async fn one<M: Model>(&mut self, query: &Query<M>) -> Result<M> {
-        self.prepare(query)?.one(&mut self.inner).await
+        self.prepare(query)?.one_on(&mut self.inner).await
     }
 
     pub async fn first<M: Model>(&mut self, query: &Query<M>) -> Result<Option<M>> {
-        self.prepare(query)?.first(&mut self.inner).await
+        self.prepare(query)?.first_on(&mut self.inner).await
     }
 
     fn all_statement<M: Model>(&mut self, query: &impl ModelRows<M>) -> Result<Statement> {
@@ -472,20 +474,20 @@ impl Transaction {
         size: u32,
     ) -> Result<Page<M>> {
         self.prepare(query)?
-            .page(&mut self.inner, number, size)
+            .page_on(&mut self.inner, number, size)
             .await
     }
 
     pub async fn keys<M: Model>(&mut self, query: &Query<M>) -> Result<Vec<M::Id>> {
-        self.prepare(query)?.keys(&mut self.inner).await
+        self.prepare(query)?.keys_on(&mut self.inner).await
     }
 
     pub async fn count<M: Model>(&mut self, query: &Query<M>) -> Result<i64> {
-        self.prepare(query)?.count(&mut self.inner).await
+        self.prepare(query)?.count_on(&mut self.inner).await
     }
 
     pub async fn exists<M: Model>(&mut self, query: &Query<M>) -> Result<bool> {
-        self.prepare(query)?.exists(&mut self.inner).await
+        self.prepare(query)?.exists_on(&mut self.inner).await
     }
 
     /// Apply one scoped SQL UPDATE and return the matching row count.
@@ -523,7 +525,7 @@ impl Transaction {
         #[cfg(feature = "cache")]
         self.cache_changed::<M>();
         query
-            .update(&mut self.inner, id.into(), expected, values)
+            .update_on(&mut self.inner, id.into(), expected, values)
             .await
     }
 
@@ -543,7 +545,7 @@ impl Transaction {
             // A caller can cancel or catch an error between the two writes.
             // Never let it commit a deletion with the attachment still live.
             self.rollback_only = true;
-            let result = query.delete(&mut self.inner, id, expected).await;
+            let result = query.delete_on(&mut self.inner, id, expected).await;
             if result.is_ok() {
                 media
                     .detach(&mut self.inner, M::TABLE, id.object_id())
@@ -552,7 +554,7 @@ impl Transaction {
             self.rollback_only = false;
             return result;
         }
-        query.delete(&mut self.inner, id, expected).await
+        query.delete_on(&mut self.inner, id, expected).await
     }
 
     /// An unrecovered database abort cannot count as a successful commit,

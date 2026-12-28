@@ -304,7 +304,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     })
                     .await?
             } else {
-                query.count(db).await?
+                query.count_on(db).await?
             };
             layout["draft_count"] = count.into();
         }

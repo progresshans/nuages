@@ -149,7 +149,7 @@ impl<M: Policy<Site>, Site: 'static> Child for Resource<M, Site> {
                 } else {
                     visible.extend(
                         selected
-                            .keys(conn)
+                            .keys_on(conn)
                             .await?
                             .into_iter()
                             .map(|id| id.object_id()),
@@ -280,7 +280,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let found = if locked {
             query.get_for_update(conn, key).await
         } else {
-            query.get(conn, key).await
+            query.get_on(conn, key).await
         };
         match found {
             Ok(row) => Ok(Some(row)),

@@ -41,6 +41,7 @@ pub(crate) use routes::{BodyKind, Catalog, Endpoint, Format, Handler, router, va
 #[derive(Clone)]
 pub(crate) struct VersionedAsset;
 
+#[derive(Clone)]
 pub(crate) enum Credential {
     Session(Session),
     Token(TokenAccess),

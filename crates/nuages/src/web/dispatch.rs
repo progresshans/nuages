@@ -361,7 +361,8 @@ async fn handle_active<'a>(
                 if let Some(contract) = ep.service() {
                     contract.bind_input(&mut ctx)?;
                 }
-                let response = (ep.handler)(ctx).await?;
+                let frame = crate::data::current::Frame::request(&ctx);
+                let response = frame.bind(async { (ep.handler)(ctx).await }).await?;
                 if let Some(contract) = ep.service() {
                     contract.check_response(&response)?;
                 }
