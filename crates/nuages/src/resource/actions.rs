@@ -96,18 +96,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .chain(&bulk)
                 .map(|a| a.name())
                 .collect::<BTreeSet<_>>();
-            for (&target, &label) in &admin.labels {
-                if label.trim().is_empty()
-                    || (target.is_empty() && assigned.len() != 1)
-                    || (!target.is_empty() && !assigned.contains(target))
-                {
-                    return Err(fail(
-                        "an action label needs text and a registered admin operation",
-                    ));
-                }
-            }
             let mut named = BTreeMap::new();
-            for &(action, label) in &admin.named_labels {
+            for &(action, label) in &admin.labels {
                 let target = action.name();
                 if label.trim().is_empty() || !assigned.contains(target) {
                     return Err(fail(
@@ -130,16 +120,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     fn label(&self, op: &Operation<M>) -> Option<&'static str> {
         let admin = self.admin.as_ref()?;
         admin
-            .named_labels
+            .labels
             .iter()
             .find_map(|&(action, label)| (action == op.action).then_some(label))
-            .or_else(|| {
-                admin
-                    .labels
-                    .get(op.action.name())
-                    .or_else(|| admin.labels.get(""))
-                    .copied()
-            })
     }
 
     pub(super) fn action_label(&self, op: &Operation<M>) -> &'static str {

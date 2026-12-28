@@ -239,9 +239,7 @@ pub struct Admin<M> {
     pickers: Vec<picker::Picker>,
     actions: Vec<Action>,
     bulk: Vec<actions::Batch>,
-    last_action: Option<Action>,
-    labels: std::collections::BTreeMap<&'static str, &'static str>,
-    named_labels: Vec<(Action, &'static str)>,
+    labels: Vec<(Action, &'static str)>,
     _model: PhantomData<fn() -> M>,
 }
 
@@ -265,9 +263,7 @@ impl<M> Admin<M> {
             pickers: vec![],
             actions: vec![],
             bulk: vec![],
-            last_action: None,
-            labels: Default::default(),
-            named_labels: vec![],
+            labels: vec![],
             _model: PhantomData,
         }
     }
@@ -308,23 +304,12 @@ impl<M> Admin<M> {
     }
     pub fn action(mut self, a: Action) -> Self {
         self.actions.push(a);
-        self.last_action = Some(a);
-        self
-    }
-    /// Legacy shorthand for the most recently registered single or bulk
-    /// transition. Prefer [Self::action_label_for] for independent declarations.
-    pub fn action_label(mut self, label: &'static str) -> Self {
-        self.labels.insert(
-            self.last_action.map(Action::name).unwrap_or_default(),
-            label,
-        );
         self
     }
     /// Label a single and/or batch transition by identity, independent of
-    /// registration order. This takes precedence over [Self::action_label].
-    /// It does not register or grant the action.
+    /// registration order. This does not register or grant the action.
     pub fn action_label_for(mut self, action: Action, label: &'static str) -> Self {
-        self.named_labels.push((action, label));
+        self.labels.push((action, label));
         self
     }
     pub fn bulk_action(mut self, a: Action) -> Self {
@@ -332,7 +317,6 @@ impl<M> Admin<M> {
             action: a,
             atomic: false,
         });
-        self.last_action = Some(a);
         self
     }
     /// Apply a selection as a single unit. A failed record cancels all
@@ -342,7 +326,6 @@ impl<M> Admin<M> {
             action,
             atomic: true,
         });
-        self.last_action = Some(action);
         self
     }
 }

@@ -8,6 +8,7 @@ P58까지 같은 동작을 제공하던 다음 호출을 한 가지 표기로 �
 | --- | --- |
 | `resource.schema::<Card>()` | `resource.read_as::<Card>()`로 응답을 선택하고 쓰기를 끈다. `schema!` 선언과 `.with_schema(...)`는 그대로 사용한다. |
 | `admin.filter(column)`, `admin.filter_as(column, key)` | 리소스와 마찬가지로 `admin.filter_by(column)`, `admin.filter_by_as(column, key)`를 쓴다. 쿼리의 조건과 집계에는 계속 `.filter(...)`를 쓴다. |
+| `admin.action_label(label)` | `admin.action_label_for(action, label)`로 작업을 직접 지정한다. 단건과 선택 작업에 같은 이름이 적용된다. |
 | `resource.list_view(name, path, f)` | `resource.view(Route::list(name, path, f))`로 등록한다. 기존 경로 이름, 인증 기본값과 응답 범위를 유지한다. |
 | `tx.project_page(query.project(cols), n, size)` | `query.project(cols).page(&mut tx, n, size)`를 쓴다. 리소스의 `scope.project_page(cols, n)`은 등록한 페이지 크기와 권한을 함께 적용하므로 유지한다. |
 | `resource.article_layout()` | [게시 화면](WEB.md#게시물의-표시-역할-선택하기)에서 `resource.editorial(nuages::Editorial::new(M::TITLE, M::CONTENT))`로 열을 고른다. 작성자, 메모와 게시 작업은 해당 역할이 있을 때만 명시한다. |

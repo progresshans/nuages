@@ -95,7 +95,7 @@ fn app(accounts: Accounts) -> App {
                 .column(Entry::NAME)
                 .action(RESOLVE)
                 .bulk_action(RESOLVE)
-                .action_label("Resolve note"),
+                .action_label_for(RESOLVE, "Resolve note"),
         );
     App::new("Notebook")
         .connections(1)
