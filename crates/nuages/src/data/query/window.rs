@@ -155,6 +155,15 @@ impl<M: Model> Query<M> {
         Ok(())
     }
 
+    // Both ranked previews and aggregate groups use this typed edge's
+    // already authorized parent keys on the original scoped query.
+    pub(crate) fn for_parent_keys(&self, via: &'static Field, keys: &[ObjectId]) -> Self {
+        self.refine(Filter::new(Expr::In(
+            via,
+            keys.iter().copied().map(ObjectId::scalar).collect(),
+        )))
+    }
+
     // A mounted resource can project only fully authorized rows. If a Rust
     // row rule controls eligibility, stream ordered candidates and let that
     // rule choose each group's first page before discarding its lookahead.
@@ -168,10 +177,7 @@ impl<M: Model> Query<M> {
         mut visit: impl FnMut(Joined<M>) -> Result<()>,
     ) -> Result<()> {
         let dialect = conn.dialect();
-        let query = self.refine(Filter::new(Expr::In(
-            via,
-            keys.iter().copied().map(ObjectId::scalar).collect(),
-        )));
+        let query = self.for_parent_keys(via, keys);
         let mut sql = query.row_selection(dialect, M::FIELDS.iter(), joins, size.map(|_| via))?;
         if let Some(size) = size {
             sql.push(r#") AS ranked WHERE "$position" <= "#)

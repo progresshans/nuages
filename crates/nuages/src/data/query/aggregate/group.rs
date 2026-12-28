@@ -426,7 +426,11 @@ impl Transaction {
     ) -> Result<Vec<(K::Output, A::Output)>> {
         let query = self.prepare(group.query)?;
         group
-            .read_on(&query, self.connection_mut(), BoundMeasures::new(&measures))
+            .read_on(
+                &query,
+                self.connection_mut(),
+                &BoundMeasures::new(&measures),
+            )
             .await
     }
 
@@ -452,17 +456,28 @@ impl Transaction {
 }
 
 impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
+    /// Reserve the parameters of the actual reduction, including values in
+    /// conditional measures, before adding a batch of parent keys.
+    pub(crate) fn parent_batch_width<A: Measures<M>>(
+        &self,
+        dialect: Dialect,
+        bound: &BoundMeasures<'_, M, A>,
+    ) -> Result<usize> {
+        let plan = self.compile(self.query, dialect, bound, None)?;
+        relations::batch_width(dialect, plan.sql.bind_count())
+    }
+
     pub(crate) async fn read_on<A: Measures<M>>(
         &self,
         query: &Query<M>,
         conn: &mut db::Conn,
-        bound: BoundMeasures<'_, M, A>,
+        bound: &BoundMeasures<'_, M, A>,
     ) -> Result<Vec<(K::Output, A::Output)>> {
         let GroupQuery {
             sql,
             key_names,
             names,
-        } = self.compile(query, conn.dialect(), &bound, None)?;
+        } = self.compile(query, conn.dialect(), bound, None)?;
         sql.fetch_all(conn)
             .await?
             .into_iter()

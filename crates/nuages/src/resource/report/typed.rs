@@ -44,7 +44,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         Ok(self.query.project(columns))
     }
 
-    fn bind<'a, A: Measures<M>>(
+    pub(super) fn bind<'a, A: Measures<M>>(
         &self,
         keys: &[&'static Field],
         measures: &'a A,
@@ -86,7 +86,7 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         let bound = self.bind(&fields(keys)?, &measures)?;
         self.query
             .group_by(keys)
-            .read_on(&self.query, db, bound)
+            .read_on(&self.query, db, &bound)
             .await
     }
 
