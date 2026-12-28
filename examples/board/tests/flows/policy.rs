@@ -521,6 +521,7 @@ async fn a_reader_recovers_after_restart_and_the_worker_delivers_only_ready_dige
     });
     let app = board_app::app()
         .accounts(Accounts::email().local_mailbox().reset_url("/reset/"))
+        .commands()
         .task(digest)
         .test()
         .await?;

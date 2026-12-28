@@ -148,6 +148,7 @@ async fn external_storage_and_caches_are_refused_before_start() -> Result<()> {
 async fn verified_accounts_are_atomic_and_reports_recheck_uuid_grants() -> Result<()> {
     let app = App::new("Desk")
         .accounts(Accounts::email().uuid_identity::<Person>())
+        .commands()
         .mount(
             Resource::<Notice>::new()
                 .name("desk.notices")
