@@ -11,6 +11,7 @@ on:
           - full
           - servers
           - release
+          - release-workspace
           - orchard
           - packages
           - apps
@@ -27,11 +28,15 @@ concurrency:
 
 jobs:
   workspace:
-    if: inputs.scope == 'full' || inputs.scope == 'release' || inputs.scope == 'servers' || inputs.scope == 'apps'
+    if: >-
+      inputs.scope == 'full' || inputs.scope == 'release' || inputs.scope == 'release-workspace' ||
+      inputs.scope == 'servers' || inputs.scope == 'apps'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      SCOPE: ${{ inputs.scope }}
+      # A workspace-only retry must keep the exact release driver, provider
+      # and workload coverage. Only the other independent jobs are omitted.
+      SCOPE: ${{ inputs.scope == 'release-workspace' && 'release' || inputs.scope }}
       RWF_PG17_PORT: "25433"
       RWF_MYSQL84_PORT: "23306"
     steps:
@@ -57,7 +62,7 @@ jobs:
         if: inputs.scope != 'apps'
         run: ./db candidate "$SCOPE"
       - name: Initialize an API project using each server driver alone
-        if: inputs.scope == 'release' || inputs.scope == 'apps'
+        if: inputs.scope == 'release' || inputs.scope == 'release-workspace' || inputs.scope == 'apps'
         run: |
           if [ "$SCOPE" = apps ]; then
             cargo build --locked --profile verify -p nuages-cli

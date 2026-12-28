@@ -6,6 +6,8 @@
 
 ## 수동 배포 후보의 부하 측정
 
+작업 공간만 다시 확인할 때는 `release-workspace`를 사용할 수 있다. 선택한 Linux 작업 내부에서는 아래의 `release`와 같은 코드를 실행한다. 독립 앱이나 다른 설치 조합의 결과는 추가되지 않는다.
+
 GitHub Actions에서 직접 시작한 `release` 후보만 [업무별 측정](../dev/workloads.py)을 실행한다. [DB 도구](../db)가 전체 작업 공간의 `verify` 실행 파일을 한 번 만들고, Agenda의 라이브러리와 같은 이름의 통합 테스트를 구분해 사용한다. 부하 측정을 위해 Cargo를 다시 호출하지 않는다. PR과 `servers`, `full` 실행에는 이 묶음을 추가하지 않는다.
 
 SQLite, PostgreSQL 17, MySQL 8.4 순서로 작업마다 새 격리 DB를 사용한다. 업무 내부의 동시 요청은 유지하되 DB 간 측정은 겹치지 않는다. 다음 결과를 Actions 로그와 단계 요약에 남긴다.
