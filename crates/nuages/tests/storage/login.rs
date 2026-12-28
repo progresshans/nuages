@@ -277,3 +277,49 @@ async fn html_verification_uses_one_live_hidden_token_and_no_login_fallback() ->
     app.close().await;
     Ok(())
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn password_activity_is_observable_and_independent_across_app_instances() -> Result<()> {
+    let app = App::new("Desk")
+        .accounts(
+            Accounts::username()
+                .password_memory_budget_mib(19)
+                .password_max_wait(std::time::Duration::from_secs(5)),
+        )
+        .test()
+        .await?;
+    let other = App::new("Other")
+        .accounts(Accounts::username().password_capacity(2, 0))
+        .test()
+        .await?;
+    let auth = app.auth()?;
+    let observer = auth.clone();
+    let start = observer.password_snapshot();
+    assert_eq!(start.workers, 1);
+    assert_eq!(start.max_wait, std::time::Duration::from_secs(5));
+    assert!(start.queue_capacity >= 11);
+    let pw = UuidKey::<()>::new_v4()?.to_string();
+    auth.create_user("operator", &pw).await?;
+    let mut visitor = app.client();
+    visitor
+        .post_json(LOGIN, json!({"username":"operator","password":pw}))
+        .await?
+        .expect_status(200);
+    let after = observer.password_snapshot();
+    assert_eq!(after.completed - start.completed, 2);
+    assert_eq!((after.running, after.queued, after.cancelled), (0, 0, 0));
+    assert!(after.compute_us > start.compute_us);
+    assert_eq!(auth.password_capacity_rejections(), 0);
+    let separate = other.auth()?.password_snapshot();
+    assert_eq!(
+        (
+            separate.workers,
+            separate.queue_capacity,
+            separate.completed
+        ),
+        (2, 0, 0)
+    );
+    app.close().await?;
+    other.close().await
+}
