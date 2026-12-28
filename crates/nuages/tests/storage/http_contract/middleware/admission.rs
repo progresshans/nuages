@@ -240,3 +240,52 @@ fn invalid_capacity_and_reserves_are_rejected_offline() -> Result<()> {
         .project(root.path())?;
     Ok(())
 }
+
+#[tokio::test]
+async fn response_and_cancel_hooks_run_before_the_seat_is_released() -> Result<()> {
+    use std::sync::{Mutex, OnceLock};
+    let metrics = Arc::new(OnceLock::<nuages::Metrics>::new());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = {
+        let metrics = metrics.clone();
+        let seen = seen.clone();
+        move |phase: &'static str| {
+            let active = metrics.get().unwrap().request_snapshot().active;
+            seen.lock().unwrap().push((phase, active));
+        }
+    };
+    let headers = record.clone();
+    let after = record.clone();
+    let hooks = Middleware::new(|_| async { Ok(()) })
+        .on_response(move |_, _, _| {
+            headers("headers");
+            Ok(())
+        })
+        .after(move |_, _| after("after"))
+        .on_cancel(move |_| record("cancel"));
+    let gate = Arc::new(Gate::default());
+    let app = gate
+        .service(&Trace::default())
+        .middleware(hooks)
+        .request_capacity(1, 0)
+        .test()
+        .await?;
+    assert!(metrics.set(app.metrics()).is_ok());
+    let mut client = app.client();
+    for (path, status) in [("/public/", 200), ("/missing/", 404)] {
+        client.get(path).await?.expect_status(status);
+        assert_eq!(
+            std::mem::take(&mut *seen.lock().unwrap()),
+            [("headers", 1), ("after", 1)]
+        );
+        assert_eq!(app.metrics().request_snapshot().active, 0);
+    }
+
+    let report = tokio::spawn(async move { client.get("/report/").await });
+    bounded(gate.entered.notified()).await;
+    report.abort();
+    assert!(bounded(report).await.unwrap_err().is_cancelled());
+    assert_eq!(*seen.lock().unwrap(), [("cancel", 1)]);
+    assert_eq!(app.metrics().request_snapshot().active, 0);
+    app.close().await
+}

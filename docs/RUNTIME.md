@@ -94,6 +94,6 @@ let definition = definition.shutdown_timeout(Duration::from_secs(20));
 기본 운영자 로그의 `action`은 HTTP 서버에서 `server_shutdown`, 전용 워커에서 `worker_shutdown`이다. 종료 신호를 받으면 `outcome=draining`을 기록하고, 정리가 끝나면 `outcome=drained`와 종료 절차의 `elapsed_us`를 남긴다. 실패 시에는 `outcome=failed`, `elapsed_us`와 오류 코드가 남는다. 기한을 넘기면 `code=shutdown_timeout`이다. 시작 기록만 있고 끝 기록이 없다면 프로세스 관리자의 강제 종료 여부도 확인한다. 정상 종료가 모든 대기 작업의 완료를 뜻하지는 않는다.
 
 1. 신호를 받으면 `draining`이 켜지고 HTTP 새 연결과 새 작업 선점을 중단한다. 처리 도중이던 요청에서 나중에 커밋된 작업은 다음 실행기가 처리한다. 이미 수락한 요청·알림·진행 중인 워커·계정 메일과 풀 종료가 같은 대기 시간을 공유한다.
-2. 시간이 다 되면 `Error::ShutdownTimeout`(`shutdown_timeout`)을 반환한다. 진행 중인 비동기 작업을 중단하고 새 DB 대여를 막는다. 응답을 아직 보낼 수 있으면 중단된 읽기에는 408, 변경 요청에는 `commit_unknown`을 반환한다. 연결이 끊긴 쓰기는 요청 ID와 감사·버전·작업 이력으로 먼저 확인한다.
+2. 시간이 다 되면 `Error::ShutdownTimeout`(`shutdown_timeout`)을 반환한다. 진행 중인 비동기 작업을 중단하고 새 DB 대여를 막는다. 응답을 아직 보낼 수 있으면 수용 대기 중이던 요청에는 메서드와 관계없이 503을 보낸다. 이미 진입한 읽기에는 408, 변경 요청에는 `commit_unknown`을 반환한다. 연결이 끊긴 쓰기는 요청 ID와 감사·버전·작업 이력으로 먼저 확인한다.
 3. 처리 중이던 외부 작업은 선점이 만료되기 전까지 `running`일 수 있다. 다음 워커는 만료된 `Task::external`을 `unknown`으로 옮겨 중복 발송을 막는다. [전달 기록 대조](TASKS.md#운영자-복구) 후에만 처리 결과를 확정한다. `Task::idempotent`는 같은 ID로 재처리해도 안전하다는 등록 계약에 따라 복구한다.
 4. 강제 종료는 이미 보낸 메일을 회수하거나 커밋한 내용을 취소하지 않는다. 애플리케이션이 별도로 생성한 스레드·하위 작업, 반환하지 않은 연결, 중단 지점이 없는 동기 코드는 이 시간으로 강제 종료할 수 없다. 외부 프로세스 관리자의 종료 정책과 백업·복구 절차도 함께 설정한다.
