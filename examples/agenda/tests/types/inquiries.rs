@@ -33,6 +33,7 @@ async fn invalid(app: &Application) -> Result<()> {
     assert_eq!(fields["message"]["else"]["maxLength"], 2000);
     assert_eq!(fields["subject"]["else"]["maxLength"], 120);
     assert_eq!(fields["contact"]["else"]["maxLength"], 160);
+    assert_eq!(fields["contact"]["x-empty-as-null"], true);
     assert!(fields.get("submission").is_none() && fields.get("received_at").is_none());
 
     let csrf = visitor.csrf().await?;
@@ -170,7 +171,7 @@ pub(super) async fn exercise(
         )
         .await?
         .expect_status(200);
-    let same = json!({"subject":SUBJECT,"message":QUESTION});
+    let same = json!({"subject":SUBJECT,"message":QUESTION,"contact":"   "});
     let stale = tab.post_json(API, same.clone()).await?.expect_status(403);
     assert!(stale.header("set-cookie").is_none());
     browser.get(INBOX).await?.expect_status(403);
@@ -211,6 +212,11 @@ pub(super) async fn exercise(
     assert_eq!(
         rows.iter().filter(|row| row["message"] == QUESTION).count(),
         3
+    );
+    assert!(
+        rows.iter()
+            .filter(|r| r["message"] == QUESTION)
+            .all(|r| r["contact"].is_null())
     );
     assert_eq!(rows[2]["contact"], "Lee <desk>");
     Ok(saved)

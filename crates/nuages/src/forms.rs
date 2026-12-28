@@ -2,6 +2,7 @@
 //! conversion and field errors. Selecting a field grants no storage access.
 mod control;
 mod formset;
+mod model;
 pub(crate) use control::Control;
 pub use formset::{FormRow, FormSet};
 use std::{collections::BTreeSet, sync::Arc};
@@ -51,7 +52,7 @@ impl Repeated {
 /// Validated external input names. Kept out of Debug and Serialize so a
 /// password or invitation cannot be accidentally echoed as an entire record.
 #[derive(Default)]
-pub struct Values(pub(crate) Fields);
+pub struct Values(pub(crate) Fields, model::Bindings);
 
 impl Values {
     /// Consume the cleaned inputs, including arrays of form rows. JSON
@@ -100,8 +101,8 @@ struct Pattern {
 
 #[derive(Clone, Copy)]
 enum InputUse {
-    Create,
-    Update,
+    Create(std::any::TypeId),
+    Update(std::any::TypeId),
     // A standalone argument borrows constraints, never a write grant.
     Argument { selectable: bool },
 }
@@ -117,6 +118,7 @@ pub struct Input {
     pub(crate) field: Field,
     required: bool,
     trim: bool,
+    empty_as_null: bool,
     non_blank: bool,
     pattern: Option<Arc<Pattern>>,
     json_u32: bool,
@@ -139,6 +141,7 @@ impl Input {
             },
             required: false,
             trim: false,
+            empty_as_null: false,
             non_blank: false,
             pattern: None,
             json_u32: false,
@@ -150,13 +153,19 @@ impl Input {
     /// Copy one declared scalar create input, including its label, limits,
     /// nullability and whether omission is allowed. No default is disclosed.
     pub fn for_create<M: Model, T>(column: Column<M, T>) -> Self {
-        Self::from_column::<M>(column.field(), InputUse::Create)
+        Self::from_column::<M>(
+            column.field(),
+            InputUse::Create(std::any::TypeId::of::<M>()),
+        )
     }
 
     /// Copy a scalar update input. Omission is allowed unless required() is
     /// added. A missing value remains distinct from an explicit null.
     pub fn for_update<M: Model, T>(column: Column<M, T>) -> Self {
-        Self::from_column::<M>(column.field(), InputUse::Update)
+        Self::from_column::<M>(
+            column.field(),
+            InputUse::Update(std::any::TypeId::of::<M>()),
+        )
     }
 
     /// Borrow a selectable scalar's label, conversion and limits for an
@@ -173,7 +182,7 @@ impl Input {
         let mut input = Self::new(source.name, source.kind);
         input.source = Some((source, usage));
         input.text_rule = M::text_rule(source.name);
-        input.required = matches!(usage, InputUse::Create) && source.required_on_create();
+        input.required = matches!(usage, InputUse::Create(_)) && source.required_on_create();
         input.field.label = source.label;
         input.field.multiline = source.multiline;
         input.field.max_len = source.max_len;
@@ -312,6 +321,12 @@ impl Input {
         self.trim = true;
         self
     }
+    /// For nullable text, treat an empty JSON string like a blank HTML
+    /// control. Applied after trimming. Omission still means no assignment.
+    pub fn empty_as_null(mut self) -> Self {
+        self.empty_as_null = true;
+        self
+    }
     /// Require a supplied string to contain a non-whitespace character.
     /// Preserve the original value unless [Self::trim] is also selected.
     pub fn non_blank(mut self) -> Self {
@@ -380,8 +395,8 @@ impl Input {
         }
         if let Some((source, usage)) = self.source {
             let allowed = match usage {
-                InputUse::Create => source.create,
-                InputUse::Update => source.update,
+                InputUse::Create(_) => source.create,
+                InputUse::Update(_) => source.update,
                 InputUse::Argument { selectable } => selectable,
             };
             if !allowed
@@ -402,6 +417,11 @@ impl Input {
             }
         }
         if !valid_name(f.name)
+            || (self.empty_as_null
+                && (!f.nullable
+                    || f.kind != Kind::Text
+                    || self.non_blank
+                    || self.pattern.is_some()))
             || f.label.trim().is_empty()
             || f.max_len == Some(0)
             || (f.min.is_some() && f.kind != Kind::Integer)
@@ -442,6 +462,9 @@ impl Input {
         let f = &self.field;
         let invalid = || FieldError::new(f.name, "invalid_value");
         let mut value = bind::prepare(f, value, self.trim, self.text_rule)?.into_owned();
+        if self.empty_as_null && value == "" {
+            value = Value::Null;
+        }
         if html {
             if f.nullable && value == "" {
                 value = Value::Null;
@@ -498,6 +521,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 #[derive(Default, Clone)]
 pub struct Form {
     pub(crate) fields: Vec<Input>,
+    bindings: model::Bindings,
     formsets: Vec<FormSet>,
     checks: Vec<fn(&Values) -> Result<()>>,
 }
@@ -507,6 +531,7 @@ impl Form {
         Self::default()
     }
     pub fn field(mut self, input: Input) -> Self {
+        self.bindings.register(&input);
         self.fields.push(input);
         self
     }
@@ -671,6 +696,7 @@ impl Form {
         }
     }
     pub(crate) fn finish(&self, mut values: Values) -> Result<Values> {
+        values.1 = self.bindings.clone();
         for input in &self.fields {
             if let Some(other) = input.confirm {
                 let field = input.field.name;
@@ -684,6 +710,9 @@ impl Form {
             check(&values)?;
         }
         Ok(values)
+    }
+    pub(crate) fn validated_values(&self, fields: Fields) -> Values {
+        Values(fields, self.bindings.clone())
     }
     pub(crate) fn bind(
         &self,
@@ -829,6 +858,9 @@ impl Form {
             }
             i.control.describe(&mut schema, f.nullable);
             spec::normalized_text(&mut schema, i.trim, i.text_rule);
+            if i.empty_as_null {
+                schema["x-empty-as-null"] = true.into();
+            }
             if i.non_blank {
                 let target = if schema["x-custom-normalization"] == true {
                     &mut schema["x-normalized-schema"]

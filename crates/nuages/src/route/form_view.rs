@@ -135,7 +135,7 @@ impl FormView {
                 this.output,
                 move |mut ctx| {
                     // The JSON route has already applied the form exactly once.
-                    let values = Values(std::mem::take(&mut ctx.data));
+                    let values = action.form.validated_values(std::mem::take(&mut ctx.data));
                     let action = action.clone();
                     async move { action.invoke(ctx, values).await }
                 },

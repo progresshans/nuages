@@ -890,6 +890,19 @@ view.json(page)
 
 [독립 폼](MODELS.md#모델-없는-입력-폼)은 `FormView`에 페이지와 JSON 주소를 붙여 한 핸들러로 처리한다. 새 테이블을 만들 필요가 없다. `Form::schema()`를 통해 JSON 요청 명세를 만들고, 반환할 필드는 핸들러가 출력 명세와 함께 명시한다. HTML을 사용하지 않는 앱은 `.api(...)`만 지정하거나 `App::api_only()`로 모든 페이지를 닫을 수 있다.
 
+[Agenda 문의](../examples/agenda/src/inquiries.rs)는 폼에 명시한 생성용 모델 열을 한 번만 적는다.
+
+```rust
+let mut fields = values.create_assignments::<Inquiry>()?;
+fields.push(Inquiry::RECEIVED_AT.set(UtcDateTime::now()?));
+ctx.insert_once(Inquiry::SUBMISSION, fields).await?;
+```
+
+- `Input::for_create`와 `Input::for_update`의 원래 모델과 용도가 각각 `create_assignments`, `update_assignments`의 범위다. 별칭은 원래 열로 연결한다. 보낸 두 값이 같은 열을 가리키거나 해당 모델·용도의 선언 자체가 없으면 오류다.
+- 같은 이름의 별도 입력, `for_value`, 비밀·확인·반복 입력은 대입하지 않는다. 생략한 값은 대입 목록에 없고 명시한 `null`은 남는다. nullable 텍스트에 `.trim().empty_as_null()`을 선택하면 JSON 공백과 HTML 빈칸을 모두 NULL로 처리한다.
+- 이 메서드는 DB를 열지 않는다. 서버 시각, 작성자, 권한 검사와 변경 충돌 처리는 저장 경로가 맡는다. 일반 CRUD라면 [리소스](MODELS.md#p10-스키마-확장)의 입력과 권한 검사를 그대로 사용한다.
+
+
 ### 재고 이동과 입장 여부
 
 | 사용 사례 | 요청과 동작 |

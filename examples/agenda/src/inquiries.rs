@@ -45,6 +45,7 @@ pub(super) fn register(app: App) -> App {
         .field(
             Input::for_create(Inquiry::CONTACT)
                 .trim()
+                .empty_as_null()
                 .help("답변이 필요할 때만 연락처를 적으세요."),
         );
     // Allow for percent-encoded UTF-8 on the HTML form as well as JSON.
@@ -83,22 +84,10 @@ pub(super) fn register(app: App) -> App {
 }
 
 async fn receive(ctx: Context, values: Values) -> Result<Response> {
-    let contact = values
-        .get("contact")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let mut fields = values.create_assignments::<Inquiry>()?;
+    fields.push(Inquiry::RECEIVED_AT.set(UtcDateTime::now()?));
     // The retry identity covers the validated inputs, not the server's time.
-    ctx.insert_once(
-        Inquiry::SUBMISSION,
-        vec![
-            Inquiry::SUBJECT.set(values.text("subject")?.to_owned()),
-            Inquiry::MESSAGE.set(values.text("message")?.to_owned()),
-            Inquiry::CONTACT.set(contact),
-            Inquiry::RECEIVED_AT.set(UtcDateTime::now()?),
-        ],
-    )
-    .await?;
+    ctx.insert_once(Inquiry::SUBMISSION, fields).await?;
     #[cfg(feature = "html")]
     if ctx.is_form() {
         return Response::redirect(&ctx.url_for("inquiry.received", &[])?);
