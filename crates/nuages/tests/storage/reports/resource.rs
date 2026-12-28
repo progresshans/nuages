@@ -253,10 +253,9 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn exercise(app: &Application) -> Result<()> {
+async fn grouped_reads(tx: &mut Transaction) -> Result<()> {
     let c = Item::cols();
     let metrics = (c.id.count(), c.units.sum());
-    let mut tx = app.snapshot().await?;
     assert!(matches!(
         tx.grouped(Item::query().group_by(c.category), metrics)
             .await,
@@ -267,15 +266,15 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     let (raw, stats) = measure_queries(tx.count(&Item::stocked())).await;
     assert!(matches!(raw, Err(Error::Forbidden)));
     assert_eq!(stats.statements, 0);
-    assert_eq!(STOCK.read(&mut tx)?.stocked_in("A").count().await?, 2);
-    let (groups, stats) = measure_queries(totals_for(STOCK.read(&mut tx)?)).await;
+    assert_eq!(STOCK.read(tx)?.stocked_in("A").count().await?, 2);
+    let (groups, stats) = measure_queries(totals_for(STOCK.read(tx)?)).await;
     assert_eq!(groups?, totals());
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
-    let first = assert_queries(1, highest_categories(STOCK.read(&mut tx)?, 1)).await?;
+    let first = assert_queries(1, highest_categories(STOCK.read(tx)?, 1)).await?;
     assert_eq!(first.items, [("B".into(), Some(11))]);
     assert!(first.has_next);
     let top = STOCK
-        .read(&mut tx)?
+        .read(tx)?
         .stocked()
         .group_by((c.category, c.units))
         .annotate(c.id.count())
@@ -287,7 +286,7 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     // A private value can change membership or position even if it is
     // never selected. All branches and conditional metrics are checked.
     let forbidden = STOCK
-        .read(&mut tx)?
+        .read(tx)?
         .group_by(c.category)
         .annotate(c.id.count())
         .having(c.units.sum().gte(0).or(c.price.sum().gt(100)));
@@ -296,7 +295,7 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
         Err(Error::Forbidden)
     ));
     let denied = STOCK
-        .read(&mut tx)?
+        .read(tx)?
         .group_by(c.category)
         .order_by(c.id.count().filter(c.note.eq("public".into())).desc())
         .annotate(c.units.sum());
@@ -314,22 +313,24 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
         Err(Error::Forbidden)
     ));
 
+    Ok(())
+}
+
+async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
+    let c = Item::cols();
+    let metrics = (c.id.count(), c.units.sum());
     // The caller's descending order is primary. The helper's ID order
     // can break ties but must not replace it.
     assert_eq!(
-        stock_page(STOCK.read(&mut tx)?.desc(|c| c.units), 1)
+        stock_page(STOCK.read(tx)?.desc(|c| c.units), 1)
             .await?
             .items,
         [("B".into(), 7)]
     );
     // Clearing restores the resource's own ordering, without broadening the filter.
-    let mut reset = STOCK
-        .read(&mut tx)?
-        .stocked()
-        .desc(|i| i.units)
-        .clear_ordering();
+    let mut reset = STOCK.read(tx)?.stocked().desc(|i| i.units).clear_ordering();
     assert_eq!(reset.project_page(c.units, 1).await?.items, [2]);
-    let mut items = STOCK.read(&mut tx)?.stocked();
+    let mut items = STOCK.read(tx)?.stocked();
     let branch = items.refine(c.category.eq("B".into())).desc(|c| c.units);
     let last = visible_page(branch, 2).await?;
     assert_eq!(
@@ -440,10 +441,16 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     assert_eq!(wide[0], wide[2001]);
     assert!(wide[1..2001].iter().all(Option::is_none));
 
+    Ok(())
+}
+
+async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
+    let c = Item::cols();
+    let metrics = (c.id.count(), c.units.sum());
     // A safe column cannot launder a hidden condition, CASE dependency,
     // omitted schema field or actor-hidden grouping key.
     let (result, stats) = measure_queries(async {
-        let mut items = STOCK.read(&mut tx)?.stocked();
+        let mut items = STOCK.read(tx)?.stocked();
         assert!(matches!(
             items.grouped(c.price, metrics).await,
             Err(Error::Forbidden)
@@ -523,9 +530,19 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
         [("B".into(), 3)]
     );
     assert_eq!(
-        STOCK.read(&mut tx)?.project_page(c.note, 1).await?.items,
+        STOCK.read(tx)?.project_page(c.note, 1).await?.items,
         ["public"]
     );
+    Ok(())
+}
+
+// Keep the same read view for all three checks. Each phase owns only
+// its own query futures and returns before the HTTP report starts.
+pub(crate) async fn exercise(app: &Application) -> Result<()> {
+    let mut tx = app.snapshot().await?;
+    grouped_reads(&mut tx).await?;
+    ordered_reads(&mut tx).await?;
+    restricted_reads(&mut tx).await?;
     tx.commit().await?;
 
     let http = app
