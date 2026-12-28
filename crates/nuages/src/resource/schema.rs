@@ -20,6 +20,7 @@ pub struct FieldOptions {
     multiline: bool,
     no_read: bool,
     omit_response: bool,
+    redisplay_input: bool,
     no_create: bool,
     no_update: bool,
     require_create: bool,
@@ -107,6 +108,39 @@ impl FieldOptions {
     pub fn omit_from_response(mut self) -> Self {
         self.omit_response = true;
         self
+    }
+
+    /// Keep this non-secret intake value out of responses, but let the
+    /// user correct their own submitted text on a failed HTML form. The
+    /// stored value is never supplied, including on an edit form.
+    /// Does not relax a write-only field, credential, reference or policy.
+    #[must_use]
+    pub fn redisplay_input(mut self) -> Self {
+        self.omit_response = true;
+        self.redisplay_input = true;
+        self
+    }
+
+    pub(super) fn may_redisplay(self, field: &Field, name: &str) -> bool {
+        let reserved = |key: &str| {
+            matches!(
+                key,
+                "password"
+                    | "password_confirm"
+                    | "token"
+                    | "csrf"
+                    | "factor"
+                    | "current_password"
+                    | "new_password"
+                    | "recovery_code"
+                    | "otp"
+            )
+        };
+        self.redisplay_input
+            && self.plain_entry(field)
+            && !reserved(field.name)
+            && !reserved(name)
+            && !matches!(field.kind, Kind::Bool | Kind::Document)
     }
 
     pub(super) fn plain_entry(self, field: &Field) -> bool {

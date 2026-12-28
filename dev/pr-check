@@ -17,15 +17,17 @@ def plan(paths):
 
     targets = []
     features = set()
+    library = []
     if touches("crates/nuages/src/data/migration/", "crates/nuages/src/commands"):
-        filters = ("data::migration::",)
-        if touches("crates/nuages/src/commands"):
-            filters += ("commands::tests::",)
-        if "crates/nuages/src/data/tests.rs" in paths:
-            filters += ("data::tests::",)
-        targets.append(("nuages", "nuages", filters))
-    elif "crates/nuages/src/data/tests.rs" in paths:
-        targets.append(("nuages", "nuages", ("data::tests::",)))
+        library.append("data::migration::")
+    if touches("crates/nuages/src/commands"):
+        library.append("commands::tests::")
+    if "crates/nuages/src/data/tests.rs" in paths:
+        library.append("data::tests::")
+    if "crates/nuages/src/ui/inline/tests.rs" in paths:
+        library.append("ui::inline::tests::")
+    if library:
+        targets.append(("nuages", "nuages", tuple(library)))
     if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/", "dev/verify"):
         filters = ("query_flow::on_local_sqlite", "resource_reads::")
         src = "crates/nuages/src/"
