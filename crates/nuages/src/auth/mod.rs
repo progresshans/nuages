@@ -78,7 +78,7 @@ pub struct Accounts {
     idle: u32,
     absolute: u32,
     reset_ttl: u32,
-    local_login_limit: Option<attempts::Window>,
+    login_limit: attempts::LoginLimit,
     action_limit: attempts::Window,
     mailbox: Option<MailboxConfig>,
     mail_capacity: u16,
@@ -98,6 +98,8 @@ impl Default for Accounts {
 
 impl Accounts {
     /// Start with local account provisioning only. Only ASCII letter case is folded. All other characters compare literally after normalization.
+    /// Before deployment select [Self::login_failure_limit] or provide
+    /// equivalent protection and declare [Self::external_login_limit].
     pub fn username() -> Self {
         Self {
             model: UserModel::of::<crate::User>(),
@@ -116,7 +118,7 @@ impl Accounts {
             idle: 30 * 60,
             absolute: 12 * 60 * 60,
             reset_ttl: 15 * 60,
-            local_login_limit: Some(attempts::Window::DEFAULT),
+            login_limit: attempts::LoginLimit::Unset,
             action_limit: attempts::Window::DEFAULT,
             mailbox: None,
             mail_capacity: 16,
@@ -281,7 +283,10 @@ impl Accounts {
             || self.idle == 0
             || self.idle > self.absolute
             || self.reset_ttl == 0
-            || self.local_login_limit.is_some_and(|limit| !limit.valid())
+            || self
+                .login_limit
+                .window()
+                .is_some_and(|limit| !limit.valid())
             || !self.action_limit.valid()
         {
             return Err(Error::Invalid("invalid account limits"));

@@ -21,7 +21,7 @@ nuages run
 
 모든 시작 앱의 `tests/ownership.rs`는 임시 SQLite에서 서로 다른 두 사용자의 접근 범위와 이전 버전으로 수정할 때의 충돌을 확인한다. 별도 서버와 초기 이력 파일 없이 `cargo test --test ownership`으로 실행한다. 실제 DB 업그레이드는 대표 데이터가 있는 복원본에서 별도로 확인한다.
 
-생성한 앱의 `README.md`에 기본 로그인 실패 제한과 설정 방법이 있다. 앱이나 외부 서비스에서 비밀번호 로그인을 제한할 때는 모든 진입점을 보호하는지 확인한 뒤에만 `.external_login_limit()`을 선택한다.
+일반 로그인 실패 횟수 제한은 선택 사항이다. Board 템플릿은 `.login_failure_limit(10, 300)`을 지정한다. 생성한 앱의 `README.md`와 `nuages check --deploy`에서 설정을 확인한다. 앱이나 외부 서비스에서 비밀번호 로그인을 제한할 때는 모든 진입점을 보호하는지 확인한 뒤에만 `.external_login_limit()`을 선택한다.
 
 ## 시작 앱 선택하기
 

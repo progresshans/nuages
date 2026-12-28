@@ -1,7 +1,7 @@
 use super::super::*;
 
 #[test]
-fn delegated_limits_require_a_deployment_check_and_local_windows_must_be_nonzero() -> Result<()> {
+fn deployment_distinguishes_unset_local_and_delegated_limits() -> Result<()> {
     for (max, seconds) in [(0, 120), (1, 0)] {
         assert!(
             Accounts::username()
@@ -11,25 +11,97 @@ fn delegated_limits_require_a_deployment_check_and_local_windows_must_be_nonzero
         );
     }
     let dir = tempfile::tempdir()?;
-    let warned = |accounts: Accounts, deploy| {
-        crate::App::new("Desk")
-            .accounts(accounts)
-            .inspect_settings(dir.path().to_owned(), deploy)
+    let warnings = |app: crate::App, deploy| {
+        app.inspect_settings(dir.path().to_owned(), deploy)
             .0
-            .iter()
-            .any(|check| check.code() == "nuages.deploy.login_limit" && !check.is_error())
+            .into_iter()
+            .filter(|check| {
+                !check.is_error() && check.code().starts_with("nuages.deploy.login_limit")
+            })
+            .map(|check| check.code())
+            .collect::<Vec<_>>()
     };
-    let external = Accounts::username().external_login_limit();
-    assert!(!warned(external.clone(), false));
-    assert!(warned(external.clone(), true));
-    assert!(!warned(external.login_failure_limit(1, 300), true));
-    assert!(!warned(Accounts::username(), true));
+    let app = |accounts| crate::App::new("Desk").accounts(accounts);
+    assert!(warnings(crate::App::new("Without accounts"), true).is_empty());
+    for unset in [Accounts::default(), Accounts::username(), Accounts::email()] {
+        assert!(warnings(app(unset.clone()), false).is_empty());
+        assert_eq!(
+            warnings(app(unset.clone()), true),
+            ["nuages.deploy.login_limit_unset"]
+        );
+        let local = unset.login_failure_limit(3, 120);
+        assert!(warnings(app(local.clone()), true).is_empty());
+        let external = local.external_login_limit();
+        assert!(warnings(app(external.clone()), false).is_empty());
+        assert_eq!(
+            warnings(app(external.clone()), true),
+            ["nuages.deploy.login_limit"]
+        );
+        assert!(warnings(app(external.login_failure_limit(1, 300)), true).is_empty());
+    }
     Ok(())
 }
 
 #[tokio::test]
-async fn default_uses_the_existing_window_but_success_neither_spends_nor_resets_it() -> Result<()> {
-    let (_dir, auth) = fixture(Accounts::username()).await?;
+async fn password_failures_without_opt_in_do_not_create_or_consume_a_budget() -> Result<()> {
+    for (settings, name, field, code) in [
+        (
+            Accounts::default(),
+            "reader",
+            "username",
+            "invalid_credentials",
+        ),
+        (
+            Accounts::email(),
+            "reader@example.test",
+            "email",
+            "invalid_email_credentials",
+        ),
+    ] {
+        let (_dir, auth) = fixture(settings.account_action_limit(1, 120)).await?;
+        let guest = auth.session(None).await?;
+        check_field(auth.login(&guest, name, "wrong").await, field, code);
+        let key = digest("login", name);
+        let count = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT coalesce(sum(attempts),0) FROM nuages_attempt WHERE subject=?",
+            )
+            .bind(key.as_slice())
+            .fetch_one(auth.pool.sqlite())
+        };
+        assert_eq!(count().await?, 0);
+
+        // A rolling deployment may still have a full window left by a
+        // service that opts in. An unset service must leave it untouched.
+        sqlx::query(
+            "INSERT INTO nuages_attempt (subject,attempts,retry_at) VALUES (?,10,unixepoch()+300)",
+        )
+        .bind(key.as_slice())
+        .execute(auth.pool.sqlite())
+        .await?;
+        let pw = token()?;
+        let reader = auth.create_user("reader", &pw).await?;
+        if auth.config().email_login() {
+            auth.set_verified_email(reader.id, name).await?;
+        }
+        check_field(auth.login(&guest, name, "wrong").await, field, code);
+        auth.login(&guest, name, &pw).await?;
+        assert_eq!(count().await?, 10);
+        let local = Auth::new(
+            auth.pool.clone(),
+            auth.config().clone().login_failure_limit(10, 300),
+        )?;
+        assert!(matches!(
+            local.login(&local.session(None).await?, name, &pw).await,
+            Err(Error::RateLimited(1..=300))
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_failure_limit_preserves_existing_windows_without_charging_success() -> Result<()> {
+    let (_dir, auth) = fixture(Accounts::username().login_failure_limit(10, 300)).await?;
     let pw = token()?;
     auth.create_user("reader", &pw).await?;
     let guest = auth.session(None).await?;
@@ -45,7 +117,9 @@ async fn default_uses_the_existing_window_but_success_neither_spends_nor_resets_
     // Explicit defaults and a tighter recovery budget both leave the
     // existing login window at nine failures.
     for settings in [
-        Accounts::username().account_action_limit(1, 120),
+        Accounts::username()
+            .account_action_limit(1, 120)
+            .login_failure_limit(10, 300),
         Accounts::username()
             .login_failure_limit(10, 300)
             .account_action_limit(10, 300),

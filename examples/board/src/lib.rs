@@ -19,6 +19,7 @@ fn accounts() -> Accounts {
     Accounts::username()
         .signup()
         .password_confirmation()
+        .login_failure_limit(10, 300)
         .local_mailbox()
 }
 

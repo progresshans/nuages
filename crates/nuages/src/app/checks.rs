@@ -335,16 +335,20 @@ impl App {
                     "Review the process manager's grace period and App::shutdown_timeout.",
                 ));
             }
-            if self
-                .accounts
-                .as_ref()
-                .is_some_and(|accounts| accounts.delegates_login_limit())
-            {
-                issues.push(Check::warning(
-                    "nuages.deploy.login_limit",
-                    "Local password throttling is delegated.",
-                    "Verify equivalent protection for every login entry point or set Accounts::login_failure_limit.",
-                ));
+            if let Some(accounts) = &self.accounts {
+                if accounts.login_limit_unset() {
+                    issues.push(Check::warning(
+                        "nuages.deploy.login_limit_unset",
+                        "No password login failure limit is configured.",
+                        "Set Accounts::login_failure_limit or protect all sign-in paths and declare Accounts::external_login_limit.",
+                    ));
+                } else if accounts.delegates_login_limit() {
+                    issues.push(Check::warning(
+                        "nuages.deploy.login_limit",
+                        "Local password throttling is delegated.",
+                        "Verify equivalent protection for every login entry point or set Accounts::login_failure_limit.",
+                    ));
+                }
             }
             if self
                 .accounts
