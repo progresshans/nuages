@@ -168,12 +168,27 @@ def check_tools(paths):
     return remaining
 
 
-def main(base):
+def main(base, preview=False):
+    # A parallel feature may have merged while this branch was under review.
+    # Only consider the feature side, including when a local caller passes
+    # today's origin/main instead of the actual parent of a CI merge.
+    base = sp.check_output(["git", "merge-base", base, "HEAD"], text=True).strip()
     sp.run(["git", "diff", "--check", base, "HEAD"], check=True)
     names = sp.check_output(["git", "diff", "--name-only", "-z", "--no-renames", base, "HEAD"])
     paths = [p for p in map(os.fsdecode, names.split(b"\0")) if p and not documentation(p)]
     if not paths:
         print("Documentation change. No Rust build selected.")
+        return
+    if preview:
+        print("Common base:", base)
+        print("Inputs:", *sorted(paths), sep="\n")
+        targets, features = plan(paths)
+        for package, target, filters in targets:
+            print(f"{package}/{target}", *filters)
+        if features:
+            print("Features:", *sorted(features))
+        if not targets:
+            print("No test harness. Known tools use their own checks. Unknown files fall back to cargo check.")
         return
     paths = check_tools(paths)
     if any(p.startswith("examples/react/") for p in paths):
@@ -199,4 +214,9 @@ def main(base):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    import argparse
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("base", help="branch or commit for the merge base")
+    cli.add_argument("--plan", action="store_true", help="show changed inputs and test harnesses without building")
+    options = cli.parse_args()
+    main(options.base, options.plan)
