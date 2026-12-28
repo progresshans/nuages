@@ -138,10 +138,12 @@ async fn digest(ctx: Context) -> Result<Response> {
                 .parse::<Key<Article>>()
         })
         .collect::<Result<Vec<_>>>()?;
-    let replies = report
+    let mut comments = report
         .resource::<Comment>("board.comments")?
-        .order_by(Comment::ID.desc())
-        .prefetch(Comment::POST, &ids, 2)
+        .order_by(Comment::ID.desc());
+    let replies = comments.prefetch(Comment::POST, &ids, 2).await?;
+    let totals = comments
+        .aggregate_for(Comment::POST, &ids, Comment::ID.count())
         .await?;
     let tags = report
         .resource::<ArticleTag>("board.article_tags")?
@@ -159,7 +161,7 @@ async fn digest(ctx: Context) -> Result<Response> {
             let key = id.to_string();
             let path = [("id", key.as_str())];
             Ok(json!({
-                "article":article, "comments":replies[&id], "tags":tags[&id],
+                "article":article, "comments":replies[&id], "comment_count":totals[&id].unwrap_or(0), "tags":tags[&id],
                 "post":ctx.url_for("board.page_articles_detail", &path)?,
                 "thread":ctx.url_for("discussion.thread", &path)?,
                 "all_tags":ctx.url_for("discussion.tags", &path)?,

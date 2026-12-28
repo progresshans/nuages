@@ -125,8 +125,16 @@ async fn moderate(app: &Application, writer: &mut Client, editor: &mut Client) -
     let digest = "/discussions/";
     guest.get(digest).await?.expect_status(401);
     for (client, should_see) in [(&mut *writer, false), (&mut *editor, true)] {
-        let page = client.get(digest).await?.expect_status(200);
+        let page = client
+            .get("/discussions/?lang=en")
+            .await?
+            .expect_status(200);
         assert_eq!(page.text()?.contains("Edited &lt;reply&gt;"), should_see);
+        assert!(page.text()?.contains(if should_see {
+            "View thread (1)"
+        } else {
+            "View thread (0)"
+        }));
         assert!(!page.text()?.contains("staff only"));
     }
     let hidden = editor
@@ -240,7 +248,9 @@ async fn digest(app: &Application, writer: &mut Client, editor: &mut Client) -> 
     let (second, first) = text.split_once("First story").unwrap();
     assert!(second.contains("Separate reply") && !second.contains("Newest"));
     assert!(first.find("Newest").unwrap() < first.find("Middle").unwrap());
-    assert!(first.contains("All comments"));
+    assert!(first.contains("All comments (3)"));
+    assert!(second.contains("View thread (1)"));
+    assert!(second.contains("View thread (0)"));
     let empty = writer.get("/discussions/?page=2").await?.expect_status(200);
     assert!(!empty.text()?.contains("First story") && !empty.text()?.contains("#Rust"));
     let unlink = "/api/article-tags/1/?version=1";
