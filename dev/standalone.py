@@ -130,6 +130,44 @@ def drivers(work, cli):
         print("Independent driver", feature, json.dumps(dict(result, build=costs)), flush=True)
 
 
+def lantern(store, binary):
+    """Follow the published tutorial as a real, separately installed app."""
+    paths = json.loads(command(store, binary, "describe"))["paths"]
+    assert NOTES not in paths
+    schema = paths["/api/questions/"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert set(schema["required"]) == {"topic_id", "subject", "body"}
+    command(store, binary, "migrations", "make")
+    command(store, binary, "migrations", "check")
+    assert "Applied 1 migration" in command(store, binary, "migrations", "apply")
+    command(store, binary, "check", "--database")
+    with serve(store, binary, probes=False) as base:
+        for name in ("author", "operator", "peer"):
+            Browser(base, name, True)
+    command(store, binary, "manage", "staff", "operator")
+    for model, grants in (("desk.Topic", "view,add"), ("desk.Question", "view,change")):
+        command(store, binary, "manage", "rights", "operator", model, grants)
+    with serve(store, binary, probes=False) as base:
+        desk, owner, peer = [Browser(base, name) for name in ("operator", "author", "peer")]
+        topic = desk.json("/api/topics/", {"name": "Lighting"}, 201)
+        assert "Lighting" in owner.request("/questions/new/")
+        data = {"topic_id": topic["id"], "subject": "Light", "body": "Which socket fits?"}
+        created = owner.json("/api/questions/", data, 201)
+        assert created["topic"] == {"id": topic["id"], "name": "Lighting"}
+        path = f'/api/questions/{created["id"]}/'
+        peer.request(path, status=404)
+        patch = {"subject": "Revised", "version": 1}
+        saved = desk.json(path, patch, method="PATCH")
+        assert saved["version"] == 2
+        owner.request(path, patch, 409, "PATCH")
+        assert "operator" in desk.request(f'/admin/questions/{created["id"]}/history/')
+    for n in (1, 0):
+        assert f"{n} notification" in command(store, binary, "jobs")
+    with serve(store, binary, probes=False) as base:
+        owner.resume(base)
+        assert owner.json(path) == saved
+    return dict(paths=len(paths), stale=409, private=404, delivered=1, restarted=True)
+
+
 def install(work, bundle):
     revision = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     assert json.loads((bundle / "source.json").read_text())["git"] == revision
@@ -147,12 +185,16 @@ def install(work, bundle):
     sp.run(["cargo", "install", "--locked", "--debug", "--path", work / package.stem,
             "--root", tools], cwd=work, env=env, check=True)
     cli = tools/"bin/nuages"
-    for kind in ("minimal", "api", "board"):
+    for kind in ("minimal", "lantern", "api", "board"):
         git = kind == "api"
         selection = ["--rev", revision] if git else []
         selected = env if git else dict(env, NUAGES_SOURCE=str(source))
-        generate(cli, work, ["new", kind, "--template", kind, *selection], selected)
+        template = "minimal" if kind == "lantern" else kind
+        generate(cli, work, ["new", kind, "--template", template, *selection], selected)
         app = work/kind
+        if kind == "lantern":
+            for file in ("src/lib.rs", "tests/ownership.rs"):
+                (app / file).write_bytes((ROOT / "dev/lantern" / file).read_bytes())
         if git:
             generate(cli, work, ["new-module", "visits", *selection], selected)
             manifest = app/"Cargo.toml"
@@ -168,6 +210,8 @@ def install(work, bundle):
             paths = json.loads(command(store, binary, "describe"))["paths"]
             assert "/api/articles/" in paths
             result = dict(paths=len(paths))
+        elif kind == "lantern":
+            result = lantern(store, binary)
         else:
             result = exercise(store, binary, html=not git, visits=git)
         result.update(template=kind, source="git" if git else "bundle", revision=revision,
