@@ -356,7 +356,7 @@ impl Transaction {
     /// Fetch the selected children of these parent keys in bounded batches.
     /// The parent query is reapplied in each statement. Only parents with
     /// visible matches appear, in a map whose lists follow the child order.
-    pub async fn prefetch<'c, M: Model, C: Model, S: BatchProjection<'c, C>>(
+    pub async fn prefetch<M: Model, C: Model, S: BatchProjection<C>>(
         &mut self,
         parents: &Query<M>,
         ids: &[M::Id],
@@ -372,7 +372,7 @@ impl Transaction {
     /// Every visible link contributes one matching target. Use a unique key on
     /// the pair for set membership. Explicit link ordering precedes target
     /// ordering. No link can duplicate the parent page.
-    pub async fn prefetch_through<'c, M: Model, L: Model, C: Model, S: BatchProjection<'c, C>>(
+    pub async fn prefetch_through<M: Model, L: Model, C: Model, S: BatchProjection<C>>(
         &mut self,
         parents: &Query<M>,
         ids: &[M::Id],
@@ -387,7 +387,7 @@ impl Transaction {
             .await
     }
 
-    async fn related_rows<'c, M: Model, C: Model, L: Model, S: BatchProjection<'c, C>>(
+    async fn related_rows<M: Model, C: Model, L: Model, S: BatchProjection<C>>(
         &mut self,
         parents: &Query<M>,
         ids: &[M::Id],

@@ -313,7 +313,7 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
 
     /// Attach children matching the supplied query. An empty relation is
     /// an empty vector even when other parents on the page have children.
-    pub async fn prefetch<'c, C: Model, S: BatchProjection<'c, C>>(
+    pub async fn prefetch<C: Model, S: BatchProjection<C>>(
         self,
         via: Column<C, impl Relation<M> + Store + 'static>,
         children: S,
@@ -327,7 +327,7 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
 
     /// Attach targets of the visible link rows. Link and target predicates,
     /// order, organization and parameter limits follow Transaction::prefetch_through.
-    pub async fn prefetch_through<'c, L: Model, C: Model, S: BatchProjection<'c, C>>(
+    pub async fn prefetch_through<L: Model, C: Model, S: BatchProjection<C>>(
         self,
         links: &Query<L>,
         from: Column<L, impl Relation<M> + Store + 'static>,

@@ -102,7 +102,7 @@ impl<P: Model, L: Model, T: Model> ManyToMany<P, L, T> {
 
 impl<'t, 'q, P: Model, V> RelatedPage<'t, 'q, P, V> {
     /// Batch the targets of a reusable declaration for the current page.
-    pub async fn prefetch_many<'c, L: Model, T: Model, S: BatchProjection<'c, T>>(
+    pub async fn prefetch_many<L: Model, T: Model, S: BatchProjection<T>>(
         self,
         relation: ManyToMany<P, L, T>,
         links: &Query<L>,
