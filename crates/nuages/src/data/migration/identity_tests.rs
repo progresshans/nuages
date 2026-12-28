@@ -377,3 +377,59 @@ async fn identity_moves_keep_rows_recover_and_replay_from_the_original_files() -
     }
     Ok(())
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn grant_rename_uses_the_installed_app_position_and_tip() -> Result<()> {
+    use super::AppMigration;
+
+    #[derive(Model)]
+    #[model(name = "alerts.Notice", table = "id_alert")]
+    struct Alert {
+        id: Key<Self>,
+    }
+
+    let dir = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join(".local"))?;
+    let pool = db::Database::sqlite()
+        .connect(dir.path(), 1, db::Open::Apply)
+        .await?;
+    let path = dir.path().join("migrations");
+    history::<Old, OldSale>(&path).make()?;
+    let renamed = history::<Labeled, LabeledSale>(&path);
+    renamed.make_app(
+        &AppMigration::new("stock", "rename").upgrade(Upgrade::rename_model::<Labeled>(Old::NAME)),
+    )?;
+    pool.migrate(&renamed, "apply").await?;
+
+    let current = renamed.model::<Alert>();
+    current.make_app(&AppMigration::new("alerts", "initial"))?;
+    assert_eq!(
+        current.ready()?.grant_rename(Old::NAME, Labeled::NAME)?.0,
+        3
+    );
+    let mut pending = pool.begin().await?;
+    assert!(
+        current
+            .grant_rename_record(&mut pending, Old::NAME, Labeled::NAME, false)
+            .await
+            .is_err()
+    );
+    pending.rollback().await?;
+    pool.migrate(&current, "apply").await?;
+    pool.migrate(&current, "check").await?;
+    for apply in [false, true] {
+        let mut tx = if apply {
+            pool.begin_write().await?
+        } else {
+            pool.begin().await?
+        };
+        let position = current
+            .grant_rename_record(&mut tx, Old::NAME, Labeled::NAME, apply)
+            .await?;
+        assert_eq!(position, 2);
+        tx.rollback().await?;
+    }
+    pool.close().await;
+    Ok(())
+}
