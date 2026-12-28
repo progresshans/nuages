@@ -335,11 +335,15 @@ gh workflow run candidate.yml --ref my-feature -f scope=servers
 gh workflow run candidate.yml --ref main -f scope=release
 gh workflow run candidate.yml --ref my-feature -f scope=release-workspace
 gh workflow run candidate.yml --ref my-feature -f scope=orchard
+gh workflow run candidate.yml --ref my-feature -f scope=apps
+gh workflow run candidate.yml --ref my-feature -f scope=packages
+gh workflow run candidate.yml --ref my-feature -f scope=interfaces
 ```
 
 - **full**은 최소 Rust 버전으로 일반 테스트·문서 예제와 서버 DB 검사를 한 번에 준비한다. Cargo의 같은 실행이 보고한 테스트 실행 파일을 이어서 사용한다. 파일·캐시·이력 병합·구간별 백필·열 변경과 SQLite·PostgreSQL·MySQL의 Gallery 백업 복원도 확인한다. SMTP·S3·Redis와 장시간 부하는 해당 환경이 필요할 때 별도로 확인한다.
-- **orchard**는 [독립 수리 접수 앱](../dev/orchard/README.md)을 별도의 러너에서 세 DB로 이전·복원한다. 고정한 P50과 대상 커밋에서만 소스를 준비하고 동일한 외부 의존성을 재사용한다. **release**에도 이 독립 작업을 포함한다.
-- **release**는 full에 더해 같은 빌드에서 [선택형 공급자 검사](PROVIDER_TESTS.md)를 실행한다. 이전 DB 기준점, 적용 대상, 새 설치와 이전 이력에서 시작하는 압축, 공용 모듈, 검사 제약과 데이터 프로그램도 같은 마이그레이션 실행 파일로 확인한다. 각 경로는 독립 DB를 사용하며 기준점 대조는 별도의 참조 DB도 만든다. 설치 경쟁에서 최종 변형 감지까지 하나의 DB에 이어 쓰는 장기 시나리오는 필요할 때 `./db verify pg mysql --migrations`로 선택한다. SMTP는 실제 메일을 보내지 않고 같은 러너에서 수신한다. 임시 캐시와 객체 저장소는 러너에서만 생성한다. 배포·패키지 발행 단계가 없고 사용자의 외부 서비스 계정을 요구하지 않는다.
+- **orchard**는 [독립 수리 접수 앱](../dev/orchard/README.md)을 별도의 러너에서 세 DB로 이전·복원한다. 고정한 P50·P58과 대상 커밋에서 소스를 준비하고 동일한 외부 의존성을 재사용한다. **release**에도 이 독립 작업을 포함한다.
+- **apps**는 macOS 소스·Git 설치와 Linux 단일 서버 드라이버 앱을, **packages**는 Linux 패키지와 사설 레지스트리 실습을 확인한다. **interfaces**는 기본 앱의 다섯 명세와 JS·TypeScript·Vite 및 Rust 문서 링크를 확인한다.
+- **release**는 위 독립 검사와 [업무별 부하](LOAD.md#p66에서-측정한-조회와-동시성)를 포함한다. full에 더해 같은 빌드에서 [선택형 공급자 검사](PROVIDER_TESTS.md)를 실행한다. 이전 DB 기준점, 적용 대상, 새 설치와 이전 이력에서 시작하는 압축, 공용 모듈, 검사 제약과 데이터 프로그램도 같은 마이그레이션 실행 파일로 확인한다. 각 경로는 독립 DB를 사용하며 기준점 대조는 별도의 참조 DB도 만든다. 설치 경쟁에서 최종 변형 감지까지 하나의 DB에 이어 쓰는 장기 시나리오는 필요할 때 `./db verify pg mysql --migrations`로 선택한다. SMTP는 실제 메일을 보내지 않고 같은 러너에서 수신한다. 임시 캐시와 객체 저장소는 러너에서만 생성한다. 배포·패키지 발행 단계가 없고 사용자의 외부 서비스 계정을 요구하지 않는다.
 - **release-workspace**는 `release`의 Linux 작업 공간만 다시 실행한다. 전체 기능, 최소 Rust, 세 DB, 공급자·복원·부하, 각 서버 드라이버 전용 앱을 그대로 확인한다. 독립 패키지, macOS 설치, 클라이언트와 Orchard 작업은 실행하지 않는다. 별도 작업의 결과를 참조할 때는 소스와 차이를 명시한다. 런타임이나 해당 소비자 입력이 바뀌었다면 바뀐 대상을 새로 검사한다. 별도 작업이 실행되지 않은 리비전을 전체 통과로 표시하지 않는다.
 - **servers**는 전체 작업 공간 검사 없이 stable Rust로 PostgreSQL 17과 MySQL 8.4의 공통 검사만 실행한다. Board·Shop·Agenda·Books·Supply, Desk Kit 업그레이드와 압축, 쿼리·작업, 키·외래키·기존 열·이름 변경, 계정과 시험용 소셜 인증을 포함한다. 입력마다 다른 임시 DB와 계정을 쓰며 두 서버는 같은 실행 파일을 공유한다. 이전 앱과 새 열 공존, 권한 이전 및 백필 도중 프로세스 중단·재개도 검사한다.
 - Ubuntu의 일회용 러너에서는 기본 Docker 데몬에 임시 프로젝트를 만들고 종료 시 두 서비스를 멈춘다. 개발용 볼륨과 인증 파일을 업로드하지 않는다. 서버 인증서와 임시 비밀번호는 해당 실행에서 준비하고 실제 서비스 주소나 자격 증명을 받지 않는다.

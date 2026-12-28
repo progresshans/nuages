@@ -1,0 +1,4 @@
+source,engine,version,operations,obstacle,before,partial,after,preserved_on_failure,resume,reapplied,stock,reserved,reservations,delivered,restored_rows,restored_id,original_unchanged
+29cf0945c7595afa8d891ede0469893fb46a715d,sqlite,3.45.1,28,sqlite writer,6,7,8,True,1,0,1,11,2,1,3,3,True
+29cf0945c7595afa8d891ede0469893fb46a715d,pg,17.12,28,postgres table lock,6,7,8,True,1,0,1,11,2,1,3,3,True
+29cf0945c7595afa8d891ede0469893fb46a715d,mysql,8.4.13,28,mysql migration lock,6,7,8,True,1,0,1,11,2,1,3,3,True

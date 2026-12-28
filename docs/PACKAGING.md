@@ -26,6 +26,31 @@ python3 dev/registry-check "$bundle"
 
 이때만 런타임 복사본에서 매크로와 고정 Git 의존성이 임시 레지스트리를 가리키게 한다. OpenID Connect는 검토한 Git 커밋을 그대로 묶는다. 같은 이름과 버전을 가진 crates.io 의존성으로 대체하지 않는다. 검사 도구는 발행이나 사용자 Cargo 설정 변경을 수행하지 않는다. 실제 발행 전에는 레지스트리 의존성 결정, 소유 권한 확인, 원래 매니페스트의 설치와 고지 검토가 추가로 필요하다.
 
+## P66 개발판 패키지
+
+입력 소스는 [`29cf0945c7595afa8d891ede0469893fb46a715d`](https://github.com/progresshans/nuages/tree/29cf0945c7595afa8d891ede0469893fb46a715d)다. 명령 `python3 dev/package`가 만든 소스 내 885개 파일을 같은 커밋의 Git 아카이브와 비교했다. 템플릿·라이선스 링크는 대상의 바이트로 기록했다. 외부 Rust 패키지 454개의 잠금 정보와 라이선스 선언을 `source.json`에 담았다.
+
+| 로컬 평가 파일 | SHA-256 |
+| --- | --- |
+| `nuages-0.1.0-dev-29cf0945c759-source.tar.gz` | `5310bdfc6630dd0f327d284543083600b915d22a4e964a4337b03f79859d5587` |
+| `nuages-cli-0.1.0-dev.crate` | `2dae6035b304e70b8a2852fc942b39784e45df6dd921e835b088b978304a3222` |
+| `nuages-derive-0.1.0-dev.crate` | `233f346a73102f0f0d69fd3cb37771dcfcc57f7594345295e5a85b96986de312` |
+| `source.json` | `5412100321da3fcef5dfb80e31318801fe734529ee8966088522054424e8988b` |
+
+[macOS ARM64 자동 설치](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565438574)는 새 디렉터리에 CLI 아카이브를 설치하고 템플릿 세 종류와 모듈을 생성했다. [Linux의 드라이버별 설치](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565439249)는 API 앱에서 각 드라이버 하나만 활성화했다. 시간은 잠금 파일 생성 후 Cargo 빌드 호출만 측정한 값이다. 의존성이 있는 후속 빌드와 초기 빌드의 차이를 엔진 성능으로 해석하지 않는다.
+
+| 경로 | HTTP 경로 수 | 빌드 초 | 빌드 / 재사용 |
+| --- | ---: | ---: | ---: |
+| macOS 소스 기본 HTML 앱 | 6 | 74.37 | 219 / 11 |
+| macOS 고정 Git API와 공용 모듈 | 8 | 28.94 | 5 / 224 |
+| macOS 소스 Board | 15 | 56.61 | 79 / 190 |
+| Linux PostgreSQL 단독 API | 6 | 52.85 | 245 / 0 |
+| Linux MySQL 단독 API | 6 | 24.34 | 18 / 215 |
+
+메모 앱은 이력 초기 적용 1건과 재적용 0건, 가입, 로그인, 생성 201, 타 계정 상세 404, 오래된 수정 409, 정상 종료 후 재시작과 검색을 확인했다. HTML·API 경로 차이도 검사했다. Board 템플릿은 생성·빌드·경로 검사를 했다.
+
+[격리 레지스트리](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565439056)에서 CLI와 매크로의 지문이 이 표와 같았다. 세 템플릿의 의존성을 해석하고 `api`와 `visits` 모듈을 연결해 경로 8개와 최초 적용·재적용을 확인했다. Git으로 고정한 OpenID Connect 입력은 같은 커밋을 이 임시 레지스트리에만 적재했다. 실제 crates.io 업로드나 공개 버전 선택은 하지 않았다. [발행 전에 확인할 사항](RELEASE.md#발행하기-전에-남은-결정)
+
 ## P58 후보의 식별자
 
 [커밋 `0739850f6add23b4ef46013508f06d4286f271b8`](https://github.com/progresshans/nuages/tree/0739850f6add23b4ef46013508f06d4286f271b8)에서 `python3 dev/package`로 만든 평가용 산출물이다. 소스 아카이브의 파일 843개를 Git과 대조했다. 심볼릭 링크 10개는 참조 대상의 내용으로 보관한다. `source.json`은 외부 의존성 454건을 기록하며 작업 공간의 `Cargo.lock` SHA-256은 `9c409487a43dac6b6586157b49b86af8954ef02d62e07d92f2997d411c0dc726`이다. 다른 소스나 도구 버전에서 만든 파일을 한 후보에 섞지 않는다.
