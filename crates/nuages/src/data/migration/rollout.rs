@@ -110,6 +110,7 @@ impl Migrations {
 
     pub(crate) fn rollout_for(&self, from: usize, dialect: Option<Dialect>) -> Result<Rollout> {
         let history = self.ready()?;
+        history.numbered_only()?;
         let through = history.entries.len();
         if from > through {
             return Err(Error::Invalid("rollout starts after the last migration"));
@@ -166,6 +167,7 @@ impl Migrations {
 
     pub(super) fn expanded_history(&self, from: usize, checksum: &str) -> Result<History> {
         let history = self.history()?;
+        history.numbered_only()?;
         if from == 0
             || from >= history.entries.len()
             || history.entries.last().is_none_or(|e| e.1 != checksum)

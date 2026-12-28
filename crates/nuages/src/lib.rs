@@ -79,7 +79,7 @@ pub use web::{
 pub mod prelude {
     pub use crate::atomic;
     pub use crate::auth::{Accounts, Actor, SessionKey};
-    pub use crate::data::OnConflict;
+    pub use crate::data::{AppMigration, MigrationGraph, MigrationId, MigrationNode, OnConflict};
     pub use crate::data::{
         Assignment, Average, Backfill, BackfillPlan, BackfillProgress, BackfillResume,
         BackfillStatus, BackfillStep, Change, Column, ColumnChange, Compare, CursorKey, CursorPage,
@@ -92,6 +92,7 @@ pub mod prelude {
         DataMigration, DataStep, Historical, HistoricalField, HistoricalRow, HistoricalValue,
     };
     pub use crate::data::{FromQuery, Lookup, ModelField, projection};
+    pub use crate::data::{QueryScope, QuerySet, queryset};
     pub use crate::{
         Action, Admin, App, Application, AuditScope, Command, Context, Database, Date, Deadline,
         Decimal, FieldAccess, FieldMask, JsonDocument, JsonPatch, JsonPath, ListView, LocalTime,

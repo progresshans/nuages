@@ -1,6 +1,7 @@
 //! A multi-organization catalog, ordering API and optional checkout and approval pages.
 pub mod approval;
 pub mod catalog;
+mod commands;
 pub mod delivery;
 pub mod models;
 pub mod orders;
@@ -17,7 +18,7 @@ pub fn app() -> App {
         .audit_scopes()
         .health_checks("/ops/", Duration::from_secs(2))
         .command_images::<models::Purchase>(ImageOptions::default());
-    delivery::register(routes::register(models::register(app)))
+    commands::register(delivery::register(routes::register(models::register(app))))
 }
 
 /// Add the lightweight submission and progress endpoints. The ordinary

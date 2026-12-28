@@ -2,6 +2,7 @@
 mod check;
 mod named;
 mod projection;
+mod queryset;
 mod shorthand;
 
 use proc_macro::TokenStream;
@@ -41,6 +42,24 @@ pub fn projection(input: TokenStream) -> TokenStream {
         .expand()
         .unwrap_or_else(Error::into_compile_error)
         .into()
+}
+
+/// Declare reusable filtering and ordering methods for a model.
+///
+/// Place `#[queryset(Product)]` on `impl ProductQueries { ... }`. The
+/// identifier names a generated extension trait. Import that trait to
+/// chain methods on existing queries, requests and resource reports.
+/// The model also receives a static entry point for each method.
+/// All methods must share one visibility and take `self` by value,
+/// returning `Self`. See `nuages::data::QuerySet` for a complete example.
+#[proc_macro_attribute]
+pub fn queryset(model: TokenStream, input: TokenStream) -> TokenStream {
+    queryset::expand(
+        parse_macro_input!(model as Path),
+        parse_macro_input!(input as syn::ItemImpl),
+    )
+    .unwrap_or_else(Error::into_compile_error)
+    .into()
 }
 
 /// Give an application's scalar newtype the storage, input and wire

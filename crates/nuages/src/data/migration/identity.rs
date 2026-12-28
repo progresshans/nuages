@@ -115,10 +115,33 @@ impl super::Migrations {
         to: &str,
         apply: bool,
     ) -> Result<usize> {
-        let history = self.ready()?;
+        let mut history = self.ready()?;
+        let lock = if apply { db.dialect().for_update() } else { "" };
+        if let Some(graph) = &history.graph {
+            // The logical order of independent apps can differ from their
+            // deployed order. Pin this transaction's actual app suffix before
+            // resolving either the rename position or the current tip.
+            let installed = crate::db::query_as::<(i64, String, String)>(format!(
+                "SELECT id, checksum, status FROM nuages_migrations
+                 WHERE id > ? ORDER BY id{lock}"
+            ))
+            .bind(graph.base as i64)
+            .fetch_all(&mut *db)
+            .await?;
+            if installed.iter().any(|(_, _, status)| status != "applied") {
+                return Err(Error::Schema(
+                    "finish app migrations before moving grants".into(),
+                ));
+            }
+            history = history.bind_apps(
+                installed
+                    .into_iter()
+                    .map(|(id, sum, _)| (id, sum))
+                    .collect(),
+            )?;
+        }
         let (id, checksum) = history.grant_rename(from, to)?;
         let tip = history.previous().ok_or(Error::Internal)?;
-        let lock = if apply { db.dialect().for_update() } else { "" };
         let rows = crate::db::query_as::<(i64, String, String)>(format!(
             "SELECT id, checksum, status FROM nuages_migrations
              WHERE id = ? OR id >= ? ORDER BY id{lock}"

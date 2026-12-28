@@ -26,6 +26,10 @@ Run with cargo run -- <command> in the project root.
   migrations baseline [--write]
       Verify existing tables against migration 1. Register only with --write
       Server databases need a trusted NUAGES_BASELINE_REFERENCE_URL
+  migrations graph | migrations graph [--reverse] --target app.name
+      Show app dependencies or one node with prerequisites or reverse dependents offline.
+  migrations make [--dry-run] --app APP --name NAME [--depends app.name]... [--join]
+      Record a change for one app. Use nuages for framework storage and --join to merge heads.
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   migrations make [--dry-run] --fill <app.Model> <field> <JSON literal> ...
       Fill a new required field on existing rows using a string, boolean or signed integer.
@@ -170,10 +174,30 @@ fn operator_log() {
 
 fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Result<String> {
     let mut dry_run = false;
+    let mut app = None;
+    let mut node = None;
+    let mut dependencies = Vec::new();
+    let mut join = false;
     let mut data = None;
     let mut edits = Vec::new();
     while !args.is_empty() {
         match args {
+            ["--app", value, rest @ ..] if app.is_none() => {
+                app = Some(*value);
+                args = rest;
+            }
+            ["--name", value, rest @ ..] if node.is_none() => {
+                node = Some(*value);
+                args = rest;
+            }
+            ["--depends", value, rest @ ..] => {
+                dependencies.push(value.parse::<crate::data::MigrationId>()?);
+                args = rest;
+            }
+            ["--join", rest @ ..] if !join => {
+                join = true;
+                args = rest;
+            }
             ["--dry-run", rest @ ..] if !dry_run => {
                 dry_run = true;
                 args = rest;
@@ -261,6 +285,35 @@ fn make_migration(migrations: &crate::data::Migrations, mut args: &[&str]) -> Re
         return Err(Error::Invalid(
             "record data changes separately from schema changes",
         ));
+    }
+    if app.is_some() || node.is_some() || join || !dependencies.is_empty() {
+        let (Some(app), Some(name)) = (app, node) else {
+            return Err(Error::Invalid(
+                "expected --app APP --name NAME for app migrations",
+            ));
+        };
+        let mut spec = crate::data::AppMigration::new(app, name);
+        for dependency in dependencies {
+            spec = spec.depends_on(&dependency.app, &dependency.name);
+        }
+        for edit in edits {
+            spec = spec.upgrade(edit);
+        }
+        if let Some((name, version)) = data {
+            spec = spec.data(name, version);
+        }
+        if join {
+            spec = spec.join();
+        }
+        if dry_run {
+            return Ok(serde_json::to_string_pretty(
+                &migrations.preview_app(&spec)?,
+            )?);
+        }
+        return Ok(match migrations.make_app(&spec)? {
+            Some(path) => format!("Created {}", path.display()),
+            None => "No storage changes.".into(),
+        });
     }
     if dry_run {
         let preview = match data {
@@ -447,7 +500,11 @@ pub(crate) fn run(app: App) -> Result<()> {
     match args.as_slice() {
         ["-h" | "--help" | "help"]
         | [_, "--help" | "-h"]
-        | ["migrations", "make" | "rename-grants", "--help" | "-h"] => {
+        | [
+            "migrations",
+            "make" | "graph" | "rename-grants",
+            "--help" | "-h",
+        ] => {
             println!("{HELP}");
             app.registry.extensions.help();
         }
@@ -665,6 +722,25 @@ pub(crate) fn run(app: App) -> Result<()> {
                 println!("{report}");
                 Ok(())
             });
+        }
+        ["migrations", "graph"] => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&app.project(".")?.migrations().graph()?)?
+            );
+        }
+        ["migrations", "graph", "--target", id]
+        | ["migrations", "graph", "--reverse", "--target", id] => {
+            let id = id.parse::<crate::data::MigrationId>()?;
+            let graph = app.project(".")?.migrations().graph()?;
+            let reverse = args.len() == 5;
+            let plan = graph.plan(&id.app, &id.name, reverse)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "prefix": graph.prefix, "reverse": reverse, "nodes": plan
+                }))?
+            );
         }
         ["migrations", "make", options @ ..] => {
             let project = app.project(".")?;
@@ -887,6 +963,51 @@ mod tests {
             assert!(matches!(failure, Err(Error::Schema(s)) if s.contains(message)));
         }
         assert_eq!(log.borrow().len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn cli_app_migration_preview_and_publication_share_prerequisites() -> Result<()> {
+        #[derive(Model)]
+        #[model(name = "desk.Notice", table = "desk_notice")]
+        struct Notice {
+            id: Key<Self>,
+            title: String,
+        }
+        let root = tempfile::tempdir()?;
+        let files = Migrations::new(root.path())
+            .module("receipts", "CREATE TABLE receipts (id INTEGER PRIMARY KEY)")
+            .model::<Notice>();
+        let framework = ["--name", "storage", "--app", "nuages"];
+        for invalid in [
+            &["--app", "desk"][..],
+            &["--name", "initial"],
+            &["--join"],
+            &["--depends", "nuages.storage"],
+            &["--app", "../desk", "--name", "initial"],
+        ] {
+            assert!(make_migration(&files, invalid).is_err());
+        }
+        make_migration(&files, &framework)?;
+        let options = [
+            "--app",
+            "desk",
+            "--name",
+            "initial",
+            "--depends",
+            "nuages.storage",
+            "--dry-run",
+        ];
+        let preview = make_migration(&files, &options)?;
+        assert!(!root.path().join("apps/desk").exists());
+        make_migration(&files, &options[..6])?;
+        files.check_history()?;
+        let graph = files.graph()?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&preview)?,
+            serde_json::to_value(&graph.nodes[1])?
+        );
+        assert_eq!(graph.nodes[1].dependencies, [graph.nodes[0].id.clone()]);
         Ok(())
     }
 

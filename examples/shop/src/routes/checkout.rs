@@ -103,7 +103,7 @@ async fn progress(ctx: Context) -> Result<Progress> {
     let mut cmd = ctx.snapshot().await?;
     let member = catalog::membership(&mut cmd, ctx.path_key("org")?).await?;
     let purchase = cmd
-        .get(&orders::owned_by(member.user), ctx.path_key("id")?)
+        .get(&Purchase::owned_by(member.user), ctx.path_key("id")?)
         .await?;
     cmd.commit().await?;
     Ok(Progress {

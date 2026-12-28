@@ -15,6 +15,7 @@ mod named;
 mod native;
 mod query;
 mod rows;
+mod scope;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;
 mod text_rule;
@@ -43,10 +44,11 @@ pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use measurement::{QueryStats, assert_queries, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
-    Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
-    BranchPoint, BranchStep, ColumnChange, ConditionalUnique, ConstraintPlan, ForeignConstraint,
-    MergeReview, MigrationChange, MigrationImpact, MigrationPreview, MigrationRisk, Migrations,
-    ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
+    AppMigration, Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus,
+    BackfillStep, BranchPoint, BranchStep, ColumnChange, ConditionalUnique, ConstraintPlan,
+    ForeignConstraint, MergeReview, MigrationChange, MigrationGraph, MigrationId, MigrationImpact,
+    MigrationNode, MigrationPreview, MigrationRisk, Migrations, ModelConstraints, Rollout,
+    RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};
@@ -56,6 +58,7 @@ pub use migration::{
 pub use named::FromQuery;
 #[doc(hidden)]
 pub use named::{FlatProjection, ProjectionFields, ProjectionSlot};
+pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 pub use query::JsonLookup;
 pub use query::{
@@ -68,6 +71,8 @@ pub(crate) use query::{BoundMeasures, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use query::{ScalarSubquery, Subquery};
 pub use rows::{BoundedRows, ModelRows};
+pub use scope::{QueryScope, QuerySet};
+pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
 pub use types::{Change, Key, Ref, Revision};
 

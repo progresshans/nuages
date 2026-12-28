@@ -47,6 +47,7 @@ pub(super) struct Batch {
     pub id: i64,
     pub checksum: String,
     pub ddl_checksum: String,
+    pub join: bool,
     pub minimum_checks: Vec<MinimumCheck>,
     pub steps: Vec<Step>,
     pub owners: Vec<super::super::identity::OwnerMove>,
@@ -58,7 +59,8 @@ pub(super) struct Batch {
 
 impl Batch {
     pub fn reversible(&self) -> bool {
-        !self.inverse.is_empty()
+        self.join
+            || !self.inverse.is_empty()
             || self
                 .data
                 .as_ref()
@@ -546,6 +548,7 @@ impl Plan {
                 id: entry.id as i64,
                 checksum,
                 ddl_checksum,
+                join: entry.operations.is_empty(),
                 minimum_checks,
                 steps,
                 inverse,

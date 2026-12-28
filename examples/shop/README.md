@@ -20,6 +20,8 @@ cargo run -- run
 
 기존 Shop DB도 위의 마이그레이션 단계를 실행한다. `App::audit_scopes()`가 추가하는 조직 감사 테이블은 과거 행을 고쳐 쓰지 않는다. 이전 감사는 `AuditScope::Legacy`로 읽고, 새 주문 감사에는 조직 테이블과 키가 함께 남는다.
 
+세 가지 초기화 명령은 [앱 관리 명령](src/commands.rs)으로 등록한다. `cargo run -- app --help`로 인자를 확인한다. 다른 앱과 같이 `app seed buyer`로 호출하거나 기존 실행 파일의 단축형 `seed buyer`를 쓸 수 있다. 운영 기록은 표준 오류, 결과 JSON은 표준 출력으로 나뉜다. 배송 웹훅 환경 변수는 초기화 명령에서도 세 값을 함께 설정하거나 모두 비워 둔다.
+
 서버를 실행한 상태에서 새 터미널로 `examples/shop`에 들어간다. 다음 Python 3 예제는 새 개발 계정 `buyer`를 가입시키고, 같은 디렉터리에서 `cargo run -- seed buyer`를 호출한다. 비밀번호는 15자 이상 입력한다. 이미 가입한 계정을 쓰려면 가입을 호출하는 한 줄을 건너뛴다.
 
 ```python
@@ -97,7 +99,7 @@ print(post(root + "spending/acknowledge/", {"order_ids": [receipt["id"]]}))
 
 목록은 페이지마다 20건과 다음 페이지 유무를 반환한다. [카탈로그](src/catalog.rs)의 목록과 상세는 [같은 관계 조회](../../docs/MODELS.md#한-페이지에-관계를-연결하기)를 쓴다. 상품과 선택 분류를 한 번에 읽은 다음 그 페이지의 상품 키로 중간 모델을 거쳐 태그를 묶어 읽는다. 분류가 없으면 `null`, 태그가 없으면 `[]`를 반환한다. 주문 항목도 해당 주문 페이지의 키로 묶어 조회한다. 같은 조직 안에서 상품 코드는 고유해야 한다. 분류·태그·주문 항목의 조직 일치는 복합 외래키로도 검사한다. 색인에 쓰는 상품 코드·분류명·태그명·조직 슬러그에는 이 예제에서 128자 상한을 두었다. 전체 값을 복합 색인에 넣을 수 있도록 [모델 선언](src/models.rs)에서 조정한다.
 
-[상품 상세](src/catalog.rs)는 회원 자격을 확인한 뒤 `Product::filter(|p| p.id.eq(id))`로 상품을 고른다. 목록과 상세가 함께 쓰는 `project`에서는 `let p = Product::cols();`로 상품 열을 가져와 `p.price_minor`와 `p.stock`을 선택하고 `p.category`로 분류를 연결한다. 분류 이름은 기존 `Category::NAME`으로 가져온다. [주문](src/orders.rs)처럼 구매자 조건이 이미 있는 조회에는 `owned_by(member.user).filter_with(...)`로 요청 키 조건을 더한다.
+[상품 상세](src/catalog.rs)는 회원 자격을 확인한 뒤 `Product::filter(|p| p.id.eq(id))`로 상품을 고른다. 목록과 상세가 함께 쓰는 `project`에서는 `let p = Product::cols();`로 상품 열을 가져와 `p.price_minor`와 `p.stock`을 선택하고 `p.category`로 분류를 연결한다. 분류 이름은 기존 `Category::NAME`으로 가져온다. [주문](src/orders.rs)은 `#[queryset(Purchase)]`로 구매자 조건을 한 번 정의한다. `Purchase::owned_by(member.user).filter_with(...)`로 요청 키 조건을 더한다. [지출 확인](src/spending.rs)은 `PurchaseQueries`를 가져와 구매자와 요청한 주문 ID를 제한한 뒤 `.unacknowledged()`로 확인 전 주문만 갱신한다. 조직과 회원 자격은 먼저 확인한다.
 
 ## 개인 지출 보고서
 

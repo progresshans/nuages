@@ -9,7 +9,7 @@ pub use crate::orders::Total;
 use crate::{
     catalog::{NamedRef, PAGE_SIZE, membership},
     models::{Line, Organization, Product, Purchase},
-    orders::{owned_by, totals_by_currency},
+    orders::{PurchaseQueries, totals_by_currency},
 };
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -33,7 +33,7 @@ pub struct Expense {
 
 pub async fn report(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Report> {
     let member = membership(&mut cmd, org).await?;
-    let orders = owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
+    let orders = Purchase::owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
     let totals = totals_by_currency(&mut cmd, &orders).await?;
     let ranked = cmd
         .ranked_page(
@@ -132,13 +132,9 @@ pub async fn acknowledge(
     if selection.order_ids.is_empty() || selection.order_ids.len() > PAGE_SIZE as usize {
         return Err(Error::field("order_ids", "select_one_page"));
     }
-    let unchecked = owned_by(member.user)
+    let unchecked = Purchase::owned_by(member.user)
         .filter(Purchase::ID.is_in(selection.order_ids))
-        .filter(
-            Purchase::BUYER_ACKNOWLEDGED
-                .is_null()
-                .or(Purchase::BUYER_ACKNOWLEDGED.eq(Some(false))),
-        );
+        .unacknowledged();
     let updated = cmd
         .update_where(
             &unchecked,
