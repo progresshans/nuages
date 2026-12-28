@@ -366,7 +366,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     disposition,
                     "application/octet-stream",
                     file.into_chunks(),
-                );
+                )?;
                 response
                     .0
                     .headers_mut()
