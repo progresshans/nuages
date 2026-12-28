@@ -159,6 +159,7 @@ async fn during_shutdown<'a>(
     safe: bool,
     work: std::pin::Pin<&mut impl Future<Output = Outcome<'a>>>,
 ) -> Outcome<'a> {
+    let work = state.admission.scope(work);
     let error = if state.metrics.draining() {
         Error::Unavailable
     } else if let Some(abort) = &state.abort_http {
@@ -206,10 +207,15 @@ async fn other_active<'a>(
     chain: &mut Chain<'_>,
 ) -> Outcome<'a> {
     let observation = state.metrics.start();
-    let admitted = match check_host(&req, state) {
-        Ok(()) => chain.enter(&RequestHeaders::default()).await,
-        Err(error) => Err(error),
-    };
+    // Keep the permit through the handler. Dropping an in-flight future
+    // releases it even when the caller disconnects.
+    let mut _slot = None;
+    let admitted = async {
+        check_host(&req, state)?;
+        _slot = Some(state.admission.enter(req.method(), &state.metrics).await?);
+        chain.enter(&RequestHeaders::default()).await
+    }
+    .await;
     let mut res = if let Err(e) = admitted {
         problem(&e, id, true, None)
     } else if let Some(operations) = &options {
@@ -316,6 +322,9 @@ async fn handle_active<'a>(
         )
     };
     let mut grant = None;
+    // Keep the permit through the handler. Dropping an in-flight future
+    // releases it even when the caller disconnects.
+    let mut _slot = None;
     let prepared = async {
         check_host(&req, state)?;
         // Resolve a grant even for a guard error, but report origin errors
@@ -344,6 +353,7 @@ async fn handle_active<'a>(
             .filter(|c| c.conditional)
             .map(|_| super::conditional::Condition::capture(req.headers()));
         let headers = RequestHeaders::capture(ep, req.headers())?;
+        _slot = Some(state.admission.enter(&method, &state.metrics).await?);
         chain.enter(&headers).await?;
         let mut prepared = prepare(state, ep, req, id, &mut language, origin).await?;
         prepared.0.headers = headers;

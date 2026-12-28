@@ -26,11 +26,29 @@ impl Window {
     }
 }
 
+// Both unset and delegated policies skip password counters. Only explicit
+// delegation means the application has chosen where those limits live.
+#[derive(Clone, Copy)]
+pub(super) enum LoginLimit {
+    Unset,
+    Local(Window),
+    External,
+}
+
+impl LoginLimit {
+    pub(super) fn window(self) -> Option<Window> {
+        match self {
+            Self::Local(window) => Some(window),
+            Self::Unset | Self::External => None,
+        }
+    }
+}
+
 impl Accounts {
     /// Limit attempts per account operation and normalized subject, including
     /// reset requests and verification links. Defaults to 10 in 300 seconds.
-    /// When password throttling is delegated, this also protects local staff
-    /// factors. Use [Self::login_failure_limit] for password sign-ins.
+    /// This also protects local staff factors when login failure counting
+    /// is unset or delegated. It never enables a password failure limit.
     #[must_use]
     pub fn account_action_limit(mut self, attempts: u32, seconds: u32) -> Self {
         self.action_limit = Window {
@@ -40,13 +58,13 @@ impl Accounts {
         self
     }
 
-    /// Count failed local sign-ins, including unknown accounts and invalid
-    /// factors, across processes. A success neither spends nor resets a
-    /// window. Defaults to 10 failures in 300 seconds, independently of
-    /// [Self::account_action_limit].
+    /// Opt in to a shared database window for failed local sign-ins,
+    /// including unknown accounts and invalid factors. A success neither
+    /// spends nor resets the window. Both parameters must be positive.
+    /// The last login policy wins, independently of [Self::account_action_limit].
     #[must_use]
     pub fn login_failure_limit(mut self, failures: u32, seconds: u32) -> Self {
-        self.local_login_limit = Some(Window {
+        self.login_limit = LoginLimit::Local(Window {
             max: failures,
             seconds,
         });
@@ -58,12 +76,16 @@ impl Accounts {
     /// factor protection, recovery limits or password compute limits.
     #[must_use]
     pub fn external_login_limit(mut self) -> Self {
-        self.local_login_limit = None;
+        self.login_limit = LoginLimit::External;
         self
     }
 
     pub(crate) fn delegates_login_limit(&self) -> bool {
-        self.local_login_limit.is_none()
+        matches!(self.login_limit, LoginLimit::External)
+    }
+
+    pub(crate) fn login_limit_unset(&self) -> bool {
+        matches!(self.login_limit, LoginLimit::Unset)
     }
 }
 
@@ -84,17 +106,20 @@ impl Auth {
 
     pub(super) fn login_failure_budget(&self, name: &str) -> Option<Budget> {
         self.config
-            .local_login_limit
+            .login_limit
+            .window()
             .map(|limit| limit.budget("login", name))
     }
 
     pub(super) fn staff_factor_budget(&self, user: &Actor) -> Option<Budget> {
-        (self.config.delegates_login_limit() && self.config.staff_mfa_enabled() && user.is_staff())
-            .then(|| {
-                self.config
-                    .action_limit
-                    .budget("login-factor", &user.id.to_string())
-            })
+        (self.config.login_limit.window().is_none()
+            && self.config.staff_mfa_enabled()
+            && user.is_staff())
+        .then(|| {
+            self.config
+                .action_limit
+                .budget("login-factor", &user.id.to_string())
+        })
     }
 }
 
