@@ -388,11 +388,14 @@ impl Auth {
     /// Local provisioning only. The caller must have already verified address
     /// ownership independently. No public request can nominate a recipient.
     pub async fn set_verified_email(&self, id: i64, email: &str) -> Result<()> {
+        let address = self.provisioned_email(email)?;
+        self.account_change(id, Change::VerifiedEmail(Some(&address)))
+            .await
+    }
+
+    fn provisioned_email<'a>(&self, email: &'a str) -> Result<std::borrow::Cow<'a, str>> {
         if self.config.email_login() {
-            let email = super::email::canonical(email)?;
-            return self
-                .account_change(id, Change::VerifiedEmail(Some(&email)))
-                .await;
+            return Ok(super::email::canonical(email)?.into());
         }
         let Some((local, domain)) = email.split_once('@') else {
             return Err(Error::field("email", "invalid_email"));
@@ -407,8 +410,29 @@ impl Auth {
         {
             return Err(Error::field("email", "invalid_email"));
         }
-        self.account_change(id, Change::VerifiedEmail(Some(email)))
-            .await
+        Ok(email.into())
+    }
+
+    // Only TestApp exposes this operation. Start with a fresh insert and
+    // use the normal address validation, uniqueness, audit and revocation
+    // paths in that same transaction.
+    #[cfg(feature = "sqlite")]
+    pub(crate) async fn create_test_verified(
+        &self,
+        username: &str,
+        password: &str,
+        email: &str,
+    ) -> Result<(i64, super::AccountKey)> {
+        let address = self.provisioned_email(email)?;
+        let (mut tx, actor) = self
+            .stage_user(username, password, None, "user.created")
+            .await?;
+        let event = self.bind_verified(&mut tx, actor.id, &address).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        if let Some(event) = event {
+            event.committed();
+        }
+        Ok((actor.id, actor.account_key()))
     }
 
     pub async fn clear_verified_email(&self, id: i64) -> Result<()> {

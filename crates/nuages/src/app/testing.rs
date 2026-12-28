@@ -1,5 +1,5 @@
 //! Disposable current-schema fixtures, without the CLI's environment loading.
-use super::{App, Application, Database, Error, Path, PathBuf, Result};
+use super::{App, Application, Database, Error, Path, PathBuf, Project, Result};
 use crate::{Permission, client::Client, resource::Policy};
 
 /// A real running application backed by a private temporary SQLite project.
@@ -9,6 +9,7 @@ use crate::{Permission, client::Client, resource::Policy};
 #[must_use = "keep the fixture alive until all clients have finished"]
 pub struct TestApp {
     application: Application,
+    project: Project,
     database: PathBuf,
     root: tempfile::TempDir,
 }
@@ -61,6 +62,7 @@ impl App {
         project.migration_command("apply").await?;
         Ok(TestApp {
             application: project.start().await?,
+            project,
             database,
             root,
         })
@@ -93,6 +95,42 @@ impl TestApp {
     /// external connections and outstanding transactions before closing.
     pub fn database_path(&self) -> &Path {
         &self.database
+    }
+
+    /// Close this application and reopen its existing database and files
+    /// with the same project. No migrations are generated or applied.
+    /// Finish outstanding transactions and drop earlier clients first.
+    /// Read in-process account mail before restarting. A local Mailer
+    /// explicitly supplied by the test still owns its shared inbox.
+    pub async fn restart(self) -> Result<Self> {
+        self.application.close().await;
+        Ok(Self {
+            application: self.project.start().await?,
+            project: self.project,
+            database: self.database,
+            root: self.root,
+        })
+    }
+
+    /// Drain only the isolated [crate::auth::Accounts::local_mailbox] in
+    /// delivery order. A disabled or differently configured delivery
+    /// channel is an error, so an empty result actually means no messages.
+    pub fn take_account_mail(&self) -> Result<Vec<crate::auth::ResetMail>> {
+        self.auth()?.drain_test_mail()
+    }
+
+    /// Run at most `limit` due worker steps, including recovery of expired
+    /// claims. Never polls the scheduler or waits for a future retry.
+    /// The count includes unsuccessful attempts. Inspect [crate::tasks::Tasks::get]
+    /// or [crate::tasks::Tasks::backlog] to check the delivery outcome.
+    /// Only use in tests with safe handlers and test doubles.
+    pub async fn run_ready_tasks(&self, limit: usize) -> Result<usize> {
+        let queue = self.tasks();
+        let mut steps = 0;
+        while steps < limit && queue.run_one().await? {
+            steps += 1;
+        }
+        Ok(steps)
     }
 
     /// Drain the application, close its pool and remove its private tree.

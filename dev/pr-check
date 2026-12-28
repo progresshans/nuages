@@ -94,7 +94,8 @@ def plan(paths):
                   tests + "listing", tests + "list_edit") or touches(src + "ui/list_filters.html"):
             filters += ("listing::", "list_edit::")
         if module(src + "auth/profile", src + "auth/accounts", src + "auth/email",
-                  src + "web/account", src + "app/testing", tests + "login", tests + "signup_profile"):
+                  src + "auth/recovery", src + "client/users", src + "web/account",
+                  src + "app/testing", tests + "login", tests + "signup_profile"):
             filters += ("login::", "signup_profile::")
         elif credentials:
             filters += ("login::",)

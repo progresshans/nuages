@@ -14,6 +14,9 @@ use tower::ServiceExt;
 
 use crate::{Error, Result, auth};
 
+mod users;
+pub use users::TestUser;
+
 /// Clone a browser to exercise concurrent requests from the same session.
 /// Each copy starts with the same cookies and CSRF value. Subsequent cookie
 /// changes apply only to the client that received the response.
@@ -318,114 +321,6 @@ impl Client {
             }
         }
         Ok(())
-    }
-}
-
-/// A new username account in the running test application's database.
-/// Creating a fixture is a real write, and login sends a real request.
-/// The generated password is never exposed through Debug or serialization.
-pub struct TestUser<'app> {
-    app: &'app crate::Application,
-    id: i64,
-    public_id: crate::ObjectId,
-    username: String,
-    password: String,
-}
-
-impl crate::Application {
-    /// Create a basic account for use in an isolated test database. No
-    /// credentials, groups or permissions from existing accounts are reused.
-    /// Email-only and multifactor scenarios should exercise their own flows.
-    pub async fn test_user(&self, username: &str) -> Result<TestUser<'_>> {
-        self.fixture_user(username, None).await
-    }
-
-    /// Create a new staff account with direct grants for one mounted model
-    /// in an isolated test database. Nonempty grants must include
-    /// [crate::Permission::View]. No shared group or existing user is changed.
-    /// Account creation, promotion, grants and their audit entries commit
-    /// together. Login and organization membership remain explicit.
-    pub async fn test_staff<M: crate::Policy>(
-        &self,
-        username: &str,
-        grants: &[crate::Permission],
-    ) -> Result<TestUser<'_>> {
-        self.test_staff_for::<M, ()>(username, grants).await
-    }
-
-    /// Create a test staff account using the host's mounted policy for a
-    /// shared model. Check the policy before creating the account.
-    pub async fn test_staff_for<M: crate::Policy<Site>, Site: 'static>(
-        &self,
-        username: &str,
-        grants: &[crate::Permission],
-    ) -> Result<TestUser<'_>> {
-        self.auth()?.check_staff_policy::<M, Site>()?;
-        self.fixture_user(username, Some((M::NAME, grants))).await
-    }
-
-    async fn fixture_user(
-        &self,
-        username: &str,
-        staff: Option<(&str, &[crate::Permission])>,
-    ) -> Result<TestUser<'_>> {
-        let auth = self.auth()?;
-        if auth.config().email_login() {
-            return Err(Error::Invalid(if staff.is_some() {
-                "test_staff requires username login"
-            } else {
-                "test_user requires username login"
-            }));
-        }
-        let mut password = crate::UuidKey::<()>::new_v4()?.to_string();
-        let minimum = auth.config().minimum_password_chars();
-        password
-            .try_reserve(minimum.saturating_sub(password.len()))
-            .map_err(|_| Error::Invalid("test password length"))?;
-        while password.len() < minimum {
-            password.push_str(&crate::UuidKey::<()>::new_v4()?.to_string());
-        }
-        let (id, public_id) = if let Some((model, grants)) = staff {
-            auth.create_test_staff(username, &password, model, grants)
-                .await?
-        } else {
-            let actor = auth.create_user(username, &password).await?;
-            (actor.id, actor.public_id())
-        };
-        Ok(TestUser {
-            app: self,
-            id,
-            public_id,
-            username: username.to_owned(),
-            password,
-        })
-    }
-}
-
-impl TestUser<'_> {
-    /// Local account ID for explicit test setup, e.g. Auth::provision_staff.
-    pub fn id(&self) -> i64 {
-        self.id
-    }
-
-    pub fn public_id(&self) -> crate::ObjectId {
-        self.public_id
-    }
-
-    /// Return a fresh browser signed in through the regular session and
-    /// CSRF endpoints. Never fabricate session cookies or skip a login check.
-    pub async fn login(&self) -> Result<Client> {
-        let mut client = self.app.client();
-        let result = client
-            .post_json(
-                "/api/auth/login/",
-                serde_json::json!({"username":self.username,"password":self.password}),
-            )
-            .await?;
-        if result.status() != 200 || result.json()?["user"]["id"] != self.public_id.to_string() {
-            return Err(Error::LoginRequired);
-        }
-        Ok(client)
     }
 }
 

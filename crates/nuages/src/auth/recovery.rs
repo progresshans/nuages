@@ -411,6 +411,17 @@ impl Auth {
             .pop_front()
     }
 
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn drain_test_mail(&self) -> Result<Vec<ResetMail>> {
+        let Some(Mailbox::Memory(queue)) = &self.mailbox else {
+            return Err(Error::Invalid(
+                "test account mail requires an enabled Accounts::local_mailbox",
+            ));
+        };
+        let mut queue = queue.lock().map_err(|_| Error::Internal)?;
+        Ok(queue.drain(..).collect())
+    }
+
     /// Always return the same public outcome for unknown, suspended and
     /// unverified accounts. This never accepts an override recipient.
     pub async fn request_reset(&self, identifier: &str) -> Result<()> {
