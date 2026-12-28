@@ -1,32 +1,38 @@
 //! A page joins only to-one relations. Collections are attached after the
 //! parent slice has been chosen and before the caller releases the transaction.
 use super::{
-    Column, Field, Model, Page, Projection, Query, Relation, Row, Selection, SortDirection, Sql,
-    Store, Transaction, db, ident, page, reference, registered, select, selected,
+    BatchProjection, Column, Field, Model, Page, Projection, Query, Relation, Row, Selection,
+    SortDirection, Sql, Store, Transaction, db, ident, page, reference, registered, select,
+    selected,
 };
 use crate::{Error, Result, data::ProjectionWindow};
 use std::collections::HashMap;
 
-type AddJoin<'q> = dyn Fn(&mut Transaction, &mut Sql) -> Result<()> + Send + Sync + 'q;
+type AddJoin = dyn Fn(&mut Transaction, &mut Sql) -> Result<()> + Send + Sync;
 type Read<T> = dyn Fn(&Row) -> Result<T> + Send + Sync;
 
-/// A typed projection with one or more to-one joins. This plan borrows
-/// queries, never a connection, and can be used on multiple transactions.
+/// A typed projection with to-one joins. The plan borrows its root query
+/// and retains each target's conditions, never a database connection.
 pub struct JoinedQuery<'q, M, V> {
-    source: &'q Query<M>,
+    pub(super) source: &'q Query<M>,
     columns: Vec<super::SelectedFields>,
-    joins: Vec<Box<AddJoin<'q>>>,
-    order: Vec<(usize, &'static Field, SortDirection)>,
-    decode: Box<Read<V>>,
+    joins: Vec<Box<AddJoin>>,
+    pub(super) order: Vec<(usize, &'static Field, SortDirection)>,
+    pub(super) decode: Box<Read<V>>,
 }
 
 impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
+    #[doc(hidden)]
+    pub fn __joined(self) -> Result<JoinedQuery<'q, M, S::Output>> {
+        JoinedQuery::new(self)
+    }
+
     /// Select one optional target per source. Chain for multiple references
     /// on the same model. Target filters belong to ON, not the parent WHERE.
     pub fn select_related<T: Model, U: Selection<T>>(
         self,
         via: Column<M, impl Relation<T> + Store + 'static>,
-        targets: Projection<'q, T, U>,
+        targets: Projection<'_, T, U>,
     ) -> Result<JoinedQuery<'q, M, (S::Output, Option<U::Output>)>> {
         JoinedQuery::new(self)?.select_related(via, targets)
     }
@@ -35,7 +41,7 @@ impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
     pub fn select_reverse<T: Model, U: Selection<T>>(
         self,
         via: Column<T, impl Relation<M> + Store + 'static>,
-        targets: Projection<'q, T, U>,
+        targets: Projection<'_, T, U>,
     ) -> Result<JoinedQuery<'q, M, (S::Output, Option<U::Output>)>> {
         JoinedQuery::new(self)?.select_reverse(via, targets)
     }
@@ -85,7 +91,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     pub fn select_related<T: Model, U: Selection<T>>(
         self,
         via: Column<M, impl Relation<T> + Store + 'static>,
-        targets: Projection<'q, T, U>,
+        targets: Projection<'_, T, U>,
     ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
         self.forward(via, targets, true)
     }
@@ -93,7 +99,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     pub(super) fn forward<T: Model, U: Selection<T>>(
         self,
         via: Column<M, impl Relation<T> + Store + 'static>,
-        targets: Projection<'q, T, U>,
+        targets: Projection<'_, T, U>,
         ordered: bool,
     ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
         let field = reference::<M, T>(via)?;
@@ -106,7 +112,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
     pub fn select_reverse<T: Model, U: Selection<T>>(
         self,
         via: Column<T, impl Relation<M> + Store + 'static>,
-        targets: Projection<'q, T, U>,
+        targets: Projection<'_, T, U>,
     ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
         let field = reference::<T, M>(via)?;
         if !field.unique
@@ -123,12 +129,12 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
 
     fn join<T: Model, U: Selection<T>>(
         mut self,
-        targets: Projection<'q, T, U>,
+        targets: Projection<'_, T, U>,
         on: String,
         ordered: bool,
     ) -> Result<JoinedQuery<'q, M, (V, Option<U::Output>)>> {
         let level = self.joins.len() + 1;
-        let query = targets.query;
+        let query = Query::clone(targets.query);
         if ordered {
             for term in &query.order {
                 let field = registered::<T>(term.field())?;
@@ -145,7 +151,7 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         let present = format!("$present{level}");
         self.columns.push(fields.fields.clone());
         self.joins.push(Box::new(move |tx, sql| {
-            let target = tx.prepare(query)?;
+            let target = tx.prepare(&query)?;
             sql.push(format!(
                 " LEFT JOIN {} AS q{level} ON {on} AND ",
                 ident(T::TABLE)
@@ -167,14 +173,25 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         })
     }
 
-    async fn read<R: Send>(
-        &self,
-        tx: &mut Transaction,
-        window: ProjectionWindow,
-        key: &str,
-        decode: impl Fn(&Row) -> Result<R> + Send,
-    ) -> Result<Page<R>> {
-        let source = tx.prepare(self.source)?;
+    #[doc(hidden)]
+    pub fn __map<T: Send + 'static>(
+        self,
+        build: impl Fn(V) -> T + Send + Sync + 'static,
+    ) -> JoinedQuery<'q, M, T> {
+        JoinedQuery {
+            source: self.source,
+            columns: self.columns,
+            joins: self.joins,
+            order: self.order,
+            decode: Box::new(move |row| Ok(build((self.decode)(row)?))),
+        }
+    }
+
+    pub(super) fn next_alias(&self) -> usize {
+        self.joins.len() + 1
+    }
+
+    pub(super) fn select_sql(&self, tx: &mut Transaction, key: &str) -> Result<Sql> {
         let dialect = tx.connection_mut().dialect();
         let mut sql = db::query(format!("SELECT {key}"));
         for fields in &self.columns {
@@ -194,6 +211,18 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         for join in &self.joins {
             join(tx, &mut sql)?;
         }
+        Ok(sql)
+    }
+
+    async fn read<R: Send>(
+        &self,
+        tx: &mut Transaction,
+        window: ProjectionWindow,
+        key: &str,
+        decode: impl Fn(&Row) -> Result<R> + Send,
+    ) -> Result<Page<R>> {
+        let source = tx.prepare(self.source)?;
+        let sql = self.select_sql(tx, key)?;
         page(tx, &source, sql, &self.order, window, decode).await
     }
 
@@ -284,10 +313,10 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
 
     /// Attach children matching the supplied query. An empty relation is
     /// an empty vector even when other parents on the page have children.
-    pub async fn prefetch<C: Model, S: Selection<C>>(
+    pub async fn prefetch<C: Model, S: BatchProjection<C>>(
         self,
         via: Column<C, impl Relation<M> + Store + 'static>,
-        children: Projection<'_, C, S>,
+        children: S,
     ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<S::Output>)>> {
         let rows = self
             .tx
@@ -298,12 +327,12 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
 
     /// Attach targets of the visible link rows. Link and target predicates,
     /// order, organization and parameter limits follow Transaction::prefetch_through.
-    pub async fn prefetch_through<L: Model, C: Model, S: Selection<C>>(
+    pub async fn prefetch_through<L: Model, C: Model, S: BatchProjection<C>>(
         self,
         links: &Query<L>,
         from: Column<L, impl Relation<M> + Store + 'static>,
         to: Column<L, impl Relation<C> + Store + 'static>,
-        targets: Projection<'_, C, S>,
+        targets: S,
     ) -> Result<RelatedPage<'t, 'q, M, (V, Vec<S::Output>)>> {
         let rows = self
             .tx

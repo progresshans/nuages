@@ -43,6 +43,38 @@ projection! {
     }
 }
 
+projection! {
+    Slot for Appearance {
+        slot,
+        #[from_query(one = Speaker, query = listed)]
+        speaker: Option<Person>,
+    }
+}
+
+projection! {
+    Lineup for Show {
+        id,
+        #[from_query(many = Appearance, via = show, query = lineup)]
+        appearances: Vec<Slot>,
+    }
+}
+
+projection! {
+    Meeting for Show {
+        id,
+        #[from_query(one = Speaker, query = listed)]
+        lead: Option<Person>,
+    }
+}
+
+projection! {
+    Schedule for Speaker {
+        name,
+        #[from_query(many = Show, through(Appearance, speaker, show), links = lineup)]
+        shows: Vec<Meeting>,
+    }
+}
+
 #[queryset(Show)]
 impl ShowQueries {
     fn open_shows(self) -> Self {
@@ -128,6 +160,41 @@ pub(super) async fn program(
     shows: &Query<Show>,
     ids: [Key<Show>; 4],
 ) -> Result<()> {
+    // A joined child keeps its payload even if the optional target was
+    // filtered out. A real target with a NULL name remains distinguishable.
+    let (lineups, stats) = measure_queries(shows.page_as::<Lineup>(tx, 1, 3)).await;
+    let lineups = lineups?;
+    assert_eq!((stats.statements, stats.rows_returned), (2, 7));
+    assert!(lineups.has_next);
+    assert_eq!(lineups.items[0].id, ids[0]);
+    let acts = &lineups.items[0].appearances;
+    assert_eq!(acts.len(), 3);
+    assert_eq!(acts[0].slot, Some(1));
+    assert_eq!(acts[0].speaker, Some(Person { name: None }));
+    assert_eq!(
+        acts[1].speaker.as_ref().unwrap().name.as_deref(),
+        Some("Kim")
+    );
+    assert!(acts[2].speaker.is_none());
+    assert!(lineups.items[1].appearances.is_empty());
+    assert!(lineups.items[2].appearances.is_empty());
+
+    // Also reserve aliases correctly when a link table and a joined
+    // child both reference the original parent type.
+    let host = Speaker::filter(|s| s.name.eq(Some("Kim".to_owned())));
+    let agenda = assert_queries(2, host.page_as::<Schedule>(tx, 1, 3)).await?;
+    assert_eq!(agenda.items.len(), 1);
+    assert_eq!(agenda.items[0].name.as_deref(), Some("Kim"));
+    let shows_for_host = &agenda.items[0].shows;
+    assert_eq!(shows_for_host.len(), 2);
+    assert_eq!(shows_for_host[0].id, ids[0]);
+    assert_eq!(
+        shows_for_host[0].lead.as_ref().unwrap().name.as_deref(),
+        Some("Kim")
+    );
+    assert_eq!(shows_for_host[1].id, ids[3]);
+    assert_eq!(shows_for_host[1].lead, Some(Person { name: None }));
+
     let (result, stats) = measure_queries(shows.page_as::<Program>(tx, 1, 3)).await;
     let page = result?;
     assert!(page.has_next && page.page == 1);

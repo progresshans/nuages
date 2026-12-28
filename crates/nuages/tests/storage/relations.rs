@@ -318,6 +318,13 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
             .await,
         Err(Error::Forbidden)
     ));
+    let indirect = lineup
+        .project(Appearance::SLOT)
+        .select_related(Appearance::SPEAKER, probe.project(Speaker::ID))?;
+    assert!(matches!(
+        nuages::data::assert_queries(0, tx.prefetch(&shows, &[], Appearance::SHOW, indirect)).await,
+        Err(Error::Forbidden)
+    ));
     assert!(matches!(
         tx.prefetch_through(
             &probe,
@@ -477,6 +484,16 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
             .await?
             .into_page();
         eager_counts.push(CALLS.load(Ordering::Relaxed));
+
+        let joined = links
+            .project(Appearance::ACTIVE)
+            .select_related(Appearance::SPEAKER, speakers.project(Speaker::NAME))?;
+        let (schedule, stats) =
+            nuages::data::measure_queries(tx.prefetch(&shows, keys, Appearance::SHOW, joined))
+                .await;
+        let schedule = schedule?;
+        assert_eq!(stats.statements, if size == N { 2 } else { 1 });
+        assert_eq!(stats.rows_returned, size as u64);
         assert_eq!(loaded.items.len(), size);
         assert_eq!(loaded.has_next, page.has_next);
         for (i, id) in keys.iter().enumerate() {
@@ -485,6 +502,7 @@ async fn check_batches(tx: &mut Transaction, host: UuidKey<Speaker>) -> Result<(
             assert_eq!(show, &page.items[i]);
             assert_eq!(seats_for_show, &seats[id]);
             assert_eq!(names_for_show, &names[id]);
+            assert_eq!(schedule[id], [(true, Some(Some("Kim".to_owned())))]);
             assert_eq!(seats[id], [i as i64]);
             assert_eq!(names[id], [Some("Kim".to_owned())]);
         }

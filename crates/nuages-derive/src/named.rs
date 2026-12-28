@@ -195,16 +195,16 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
         let fields = format_ident!("__nuages_fields_{i}");
         let targets = format_ident!("__nuages_query_{i}");
         let source = query(&rt, target, &opts.query);
-        setup.extend(quote! {
-            let #targets: #rt::Query<#target> = #source;
-            let #fields = <#view as #rt::FlatProjection<#target>>::__fields();
-        });
-        let projection = quote!(#targets.project(#fields.columns));
+        setup.extend(quote! { let #targets: #rt::Query<#target> = #source; });
         if opts.one.is_some() {
-            joins.extend(quote!(.select_related(__nuages_parent.#column, #projection)?));
+            setup.extend(quote! {
+                let #fields = <#view as #rt::FlatProjection<#target>>::__fields();
+            });
+            joins.extend(quote!(.select_related(__nuages_parent.#column, #targets.project(#fields.columns))?));
             joined.push(binding.clone());
             outputs.push(quote!(#output: #binding.map(#fields.build)));
         } else {
+            let projection = quote!(&#targets.select::<#view>());
             if let Some(Through::Relation(relation)) = &opts.through {
                 let links = format_ident!("__nuages_links_{i}");
                 let link_query = match &opts.links {
@@ -237,7 +237,7 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
                 });
             }
             fetched.push(binding.clone());
-            outputs.push(quote!(#output: #binding.into_iter().map(#fields.build).collect()));
+            outputs.push(quote!(#output: #binding));
         }
     }
     if columns.is_empty() {
@@ -264,6 +264,19 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
     for model in models {
         let parent = quote!(let __nuages_parent = <#model as #rt::Model>::cols(););
         let build = quote!(|#pattern| Self { #(#outputs,)* });
+        if fetched.is_empty() {
+            out.extend(quote! {
+                impl #rt::BatchResult<#model> for #name {
+                    fn __joined(__nuages_query: &#rt::Query<#model>)
+                        -> #rt::Result<#rt::JoinedQuery<'_, #model, Self>> {
+                        #parent
+                        #setup
+                        let plan = __nuages_query.project(#columns).__joined()? #joins;
+                        ::core::result::Result::Ok(plan.__map(move #build))
+                    }
+                }
+            });
+        }
         let body = if joined.is_empty() && fetched.is_empty() {
             out.extend(quote! {
                 impl #rt::FlatProjection<#model> for #name {
@@ -277,6 +290,11 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
                 let fields = <Self as #rt::FlatProjection<#model>>::__fields();
                 let rows = __nuages_query.project(fields.columns) #load;
                 ::core::result::Result::Ok(rows.map(fields.build))
+            }
+        } else if fetched.is_empty() {
+            quote! {
+                <Self as #rt::BatchResult<#model>>::__joined(__nuages_query)?
+                    .__window(__nuages_tx, __nuages_window).await
             }
         } else {
             quote! {

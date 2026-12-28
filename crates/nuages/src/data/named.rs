@@ -104,8 +104,9 @@ pub trait ProjectionSlot<const SLOT: usize> {
 /// A field of type `Option<Label>` with `#[from_query(one = Category)]`
 /// joins the matching reference. A `Vec<Label>` can use
 /// `#[from_query(many = Tag, through(ProductTag, product, tag))]` or
-/// `#[from_query(many = Comment, via = item)]`. The child derives
-/// `FromQuery` with scalar fields only. Pass a query factory with
+/// `#[from_query(many = Comment, via = item)]`. A collection child can
+/// include local columns and to-one joins to scalar projections. Batch
+/// additional collections separately. Pass a query factory with
 /// `query = visible_tags` and optionally `links = active_links` to retain
 /// explicit filters and order. Each factory returns a typed [Query].
 ///
@@ -145,6 +146,17 @@ impl<M: Model> Query<M> {
     ) -> Result<Page<V>> {
         V::__page(self, tx, ProjectionWindow::page(number, size), false).await
     }
+}
+
+/// Generated for named child rows whose optional references can be
+/// resolved in one SELECT. Collections are batched separately.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be read as one child row of `{M}`",
+    note = "select scalar fields and to-one references; batch further collections separately"
+)]
+pub trait BatchResult<M: Model>: FromQuery<M> {
+    fn __joined(source: &Query<M>) -> Result<super::JoinedQuery<'_, M, Self>>;
 }
 
 // A relation target contributes a sealed selection and a pure conversion.

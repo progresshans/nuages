@@ -7,7 +7,7 @@ use crate::models::{Category, Membership, Organization, Product, Tag};
 pub(crate) const PAGE_SIZE: u32 = 20;
 
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema, FromQuery)]
-#[from_query(Category, Tag)]
+#[from_query(Category, Tag, Product)]
 pub struct NamedRef {
     #[schemars(with = "dto::PositiveInteger")]
     #[from_query(display)]
