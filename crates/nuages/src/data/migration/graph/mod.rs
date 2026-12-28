@@ -1,6 +1,8 @@
 //! Files are immutable app-local deltas. Only the runtime assigns numeric
 //! journal positions, preserving every database's already installed order.
 mod author;
+mod boundary;
+pub use boundary::MigrationPoint;
 mod compile;
 mod journal;
 pub(super) use journal::{Event, NamedTarget};
@@ -148,25 +150,16 @@ impl MigrationGraph {
     /// describes dependencies only. It does not inspect installed state.
     pub fn plan(&self, app: &str, name: &str, reverse: bool) -> Result<Vec<&MigrationNode>> {
         let target = MigrationId::new(app, name);
-        let mut included = BTreeSet::new();
-        // The manifest is already topologically sorted.
-        if reverse {
-            for node in &self.nodes {
-                if node.id == target || node.dependencies.iter().any(|d| included.contains(d)) {
-                    included.insert(&node.id);
-                }
-            }
-        } else {
-            for node in self.nodes.iter().rev() {
-                if node.id == target || included.contains(&node.id) {
-                    included.insert(&node.id);
-                    included.extend(&node.dependencies);
-                }
-            }
-        }
-        if !included.contains(&target) {
+        if !self.nodes.iter().any(|n| n.id == target) {
             return Err(Error::Schema(format!("unknown app migration {target}")));
         }
+        let included = boundary::closure(
+            self.nodes
+                .iter()
+                .map(|node| (&node.id, node.dependencies.iter())),
+            BTreeSet::from([target]),
+            reverse,
+        );
         let mut plan: Vec<_> = self
             .nodes
             .iter()
@@ -261,8 +254,18 @@ impl Migrations {
     }
 
     fn graph_history(&self, require_join: bool) -> Result<History> {
+        self.history_at(&MigrationPoint::Number(0), require_join)
+            .map(|(history, _)| history)
+    }
+
+    pub(super) fn history_at(
+        &self,
+        point: &MigrationPoint,
+        require_join: bool,
+    ) -> Result<(History, usize)> {
         let mut history = self.numbered()?;
         let mut source = Source::read(&self.path, &history)?;
+        let through = source.arrange(point)?;
         if let Some(target) = &self.app_target {
             source.require_target(target)?;
             source.request = Some(target.clone());
@@ -274,7 +277,7 @@ impl Migrations {
             source.compile(&mut history, &|h, f| self.resolve_program(h, &f.operations))?;
             history.graph = Some(Box::new(source));
         }
-        Ok(history)
+        Ok((history, through))
     }
 }
 

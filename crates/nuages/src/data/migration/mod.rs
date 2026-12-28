@@ -15,7 +15,7 @@ pub use data_step::{DataMigration, DataStep};
 pub use historical::{Historical, HistoricalField, HistoricalRow, HistoricalValue};
 mod foreign;
 mod graph;
-pub use graph::{AppMigration, MigrationGraph, MigrationId, MigrationNode};
+pub use graph::{AppMigration, MigrationGraph, MigrationId, MigrationNode, MigrationPoint};
 mod identity;
 mod keys;
 mod merge;
@@ -162,7 +162,7 @@ pub struct Migrations {
     target: Option<usize>,
     app_target: Option<graph::NamedTarget>,
     prefer_squash: bool,
-    expansion: Option<(usize, String)>,
+    expansion: Option<(MigrationPoint, String)>,
 }
 
 impl Migrations {
@@ -313,23 +313,28 @@ impl Migrations {
         Ok(history)
     }
 
-    fn pending(&self) -> Result<(History, Schema, Vec<Change>)> {
+    fn pending(&self, history: &History) -> Result<(Schema, Vec<Change>)> {
         let mut current = self.schema()?;
-        let history = self.history()?;
         current.align(&history.latest);
         let steps = current.changes_from(&history.latest)?;
-        Ok((history, current, steps))
+        Ok((current, steps))
     }
 
     fn ready(&self) -> Result<History> {
         if let Some((from, checksum)) = &self.expansion {
-            return self.expanded_history(*from, checksum);
+            return self.expanded_history(from, checksum);
         }
-        let (history, _, steps) = self.pending()?;
+        self.ready_at(&MigrationPoint::Number(0))
+            .map(|(history, _)| history)
+    }
+
+    fn ready_at(&self, point: &MigrationPoint) -> Result<(History, usize)> {
+        let (history, through) = self.history_at(point, true)?;
+        let (_, steps) = self.pending(&history)?;
         if !steps.is_empty() {
             return Err(preflight::unrecorded(&history, &steps));
         }
-        Ok(history)
+        Ok((history, through))
     }
 
     pub fn make(&self) -> Result<Option<PathBuf>> {
@@ -345,13 +350,13 @@ impl Migrations {
     }
 
     fn draft(&self, upgrades: &[Upgrade]) -> Result<Option<Migration>> {
-        let (history, after, operations) = if upgrades.is_empty() {
-            self.pending()?
+        let history = self.history()?;
+        let (after, operations) = if upgrades.is_empty() {
+            self.pending(&history)?
         } else {
-            let history = self.history()?;
             let mut after = self.schema()?;
             let changes = upgrade::requested(&history.latest, &mut after, upgrades)?;
-            (history, after, changes)
+            (after, changes)
         };
         if operations.is_empty() {
             return Ok(None);

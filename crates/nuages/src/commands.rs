@@ -45,7 +45,7 @@ Run with cargo run -- <command> in the project root.
       Review and back up before applying an irreversible removal
   migrations make [--dry-run] --data <registered_name> <version>
       Preview the next file as JSON without writing (--dry-run), or record changes
-  migrations rollout --from N [--impact]
+  migrations rollout --from N|app.name[,app.name...] [--impact]
       Review the expansion window. --impact compiles for DATABASE_URL without connecting.
   migrations plan|apply --target app.name
       Install the named migration and missing prerequisites.
@@ -88,7 +88,7 @@ Run with cargo run -- <command> in the project root.
   tasks resolve <id> <generation> delivered|not-delivered
       Resolve only after checking the provider's receipt for the task ID.
   cleanup    Remove eligible unused attachments.
-  run --expanded-from N --through CHECKSUM
+  run --expanded-from N|app.name[,app.name...] --through CHECKSUM
       Verify an earlier HTTP app against a pinned nullable expansion. No automatic workers.
   run [--no-workers]    Start the HTTP server. By default, also process queued work.
       --no-workers skips automatic notifications, scheduling and task processing
@@ -529,9 +529,7 @@ pub(crate) fn run(app: App) -> Result<()> {
         }
         ["migrations", "rollout", "--from", from]
         | ["migrations", "rollout", "--from", from, "--impact"] => {
-            let from = from
-                .parse::<usize>()
-                .map_err(|_| Error::Invalid("expected source migration number"))?;
+            let from = from.parse::<crate::data::MigrationPoint>()?;
             let plan = if args.len() == 5 {
                 with_database(app)?.project(".")?.rollout_impact(from)?
             } else {
@@ -819,9 +817,7 @@ pub(crate) fn run(app: App) -> Result<()> {
                 let project = app.listener_origin(listener.local_addr()?).project(".")?;
                 let server = match args.as_slice() {
                     ["run", "--expanded-from", from, "--through", tip] => {
-                        let from = from
-                            .parse::<usize>()
-                            .map_err(|_| Error::Invalid("expected source migration number"))?;
+                        let from = from.parse::<crate::data::MigrationPoint>()?;
                         project.start_during_expansion(from, tip).await?
                     }
                     _ if no_workers => project.start().await?.without_workers(),

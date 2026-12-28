@@ -119,6 +119,63 @@ fn graph_follows_references_programs_and_explicit_edges_without_unrelated_apps()
 }
 
 #[test]
+fn graph_rollout_binds_every_source_file_and_validates_only_numbered_positions() -> Result<()> {
+    use super::MigrationPoint;
+    let dir = tempdir()?;
+    legacy(dir.path())?;
+    let original = Migrations::new(dir.path()).model::<Tag>();
+    let expanded = Migrations::new(dir.path()).model::<Extended>();
+    let add = expanded
+        .make_app(&AppMigration::new("catalog", "fields"))?
+        .unwrap();
+    let plan = expanded.rollout_from(1)?;
+    assert!(plan.allows_old_http);
+    assert_eq!(
+        plan.steps[0].app_migration.as_ref().unwrap().to_string(),
+        "catalog.fields"
+    );
+    let checksum = plan.through_checksum.unwrap();
+    original.expanded_history(&MigrationPoint::Number(1), &checksum)?;
+    // The endpoint is now an app. A valid logical position is not an app identity.
+    assert!(expanded.rollout_from(2).is_err());
+    let fields = "catalog.fields".parse::<MigrationId>()?;
+    assert!(expanded.rollout_from(fields.clone())?.steps.is_empty());
+    assert!(expanded.rollout_from([fields.clone(), fields]).is_err());
+    assert!(
+        expanded
+            .rollout_from("none.here".parse::<MigrationId>()?)
+            .is_err()
+    );
+    for invalid in ["", "app.", "app.a,", "1,app.a", ",app.a", "dir/one.two"] {
+        assert!(invalid.parse::<MigrationPoint>().is_err());
+    }
+
+    let next = expanded.model::<Alert>();
+    let alert = next
+        .make_app(&AppMigration::new("alerts", "notice"))?
+        .unwrap();
+    let old = original.model::<Alert>();
+    let start = "alerts.notice".parse::<MigrationPoint>()?;
+    let plan = next.rollout_from(start.clone())?;
+    assert!(plan.allows_old_http);
+    let pin = plan.through_checksum.unwrap();
+    assert_ne!(pin, checksum);
+    assert_ne!(pin, next.rollout_from(1)?.through_checksum.unwrap());
+    let last = fs::read(&add)?;
+    old.expanded_history(&start, &pin)?;
+    // The final app file is byte-identical. Altering an independent source
+    // must still invalidate the reviewed pin.
+    let mut bytes = fs::read(&alert)?;
+    bytes.push(b' ');
+    fs::write(alert, bytes)?;
+    assert_eq!(fs::read(add)?, last);
+    let replacement = next.rollout_from(start.clone())?.through_checksum.unwrap();
+    assert_ne!(pin, replacement);
+    assert!(old.expanded_history(&start, &pin).is_err());
+    Ok(())
+}
+
+#[test]
 fn missing_cyclic_or_checksum_changed_edges_are_reported_before_replay() -> Result<()> {
     let dir = tempdir()?;
     let storage = Migrations::new(dir.path()).model::<Tag>().model::<Line>();

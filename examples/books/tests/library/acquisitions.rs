@@ -16,6 +16,17 @@ pub(super) async fn exercise(root: &Path, database: Option<&str>) -> Result<()> 
             &AppMigration::new("library", "acquisitions").depends_on("nuages", "shipment_identity"),
         )?
         .unwrap();
+    let source = "library.acquisitions".parse::<MigrationId>()?;
+    // The library head includes account/UUID dependencies. Only the
+    // independent Board app is absent from this logical source.
+    let rollout = files.rollout_from(source.clone())?;
+    assert_eq!(rollout.steps.len(), 1);
+    assert_eq!(
+        rollout.steps[0].app_migration.as_ref().unwrap().to_string(),
+        "board.articles"
+    );
+    let board = "board.articles".parse::<MigrationId>()?;
+    assert!(files.rollout_from([source, board])?.steps.is_empty());
     let plan = install
         .migration_app("plan", "library", "acquisitions")
         .await?;

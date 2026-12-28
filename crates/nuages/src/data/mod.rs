@@ -50,8 +50,8 @@ pub use migration::{
     AppMigration, Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus,
     BackfillStep, BranchPoint, BranchStep, ColumnChange, ConditionalUnique, ConstraintPlan,
     ForeignConstraint, MergeReview, MigrationChange, MigrationGraph, MigrationId, MigrationImpact,
-    MigrationNode, MigrationPreview, MigrationRisk, Migrations, ModelConstraints, Rollout,
-    RolloutStage, RolloutStep, Upgrade,
+    MigrationNode, MigrationPoint, MigrationPreview, MigrationRisk, Migrations, ModelConstraints,
+    Rollout, RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};

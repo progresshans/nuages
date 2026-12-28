@@ -326,7 +326,7 @@ nuages migrations apply
 - `graph`는 DB 연결 없이 번호 이력 끝점과 앱별 마지막 변경, 변경 요약을 보여 준다. `--target`은 지정한 작업까지 필요한 선행 작업을 보여 주고 `--reverse --target`은 해당 작업에 의존하는 후속 작업부터 그 작업까지 나열한다. 실제 설치 여부와 가역성은 DB 계획에서 다시 확인한다.
 - 두 브랜치가 같은 앱의 서로 다른 모델을 편집했다면 양쪽 파일과 모델을 합친 뒤 `nuages migrations make --app library --name 0004_join --join --dry-run`으로 검토한다. `--dry-run`을 빼면 독립적인 마지막 작업들을 잇는 파일을 만든다. 병합 자체는 테이블을 바꾸지 않으며 적용 기록만 되돌릴 수 있다. 같은 모델에 대한 순서 없는 변경, 부모 누락·순환, 변경된 지문은 중단 사유다. 이미 적용한 파일을 고치거나 적용 기록을 수동 편집하지 않는다.
 - 앱마다 번호를 다시 부여하지 않는다. 각 DB의 `nuages_migrations`에 이미 있는 파일 지문 순서를 검증하고 미설치 작업만 뒤에 붙인다. 새 설치는 의존성을 만족하는 작업 중 앱·이름 순으로 고른다. DB마다 같은 파일의 설치 번호가 달라질 수 있다. MySQL의 중단된 작업도 원래 지문을 유지하고 실제 DDL과 대조한다.
-- 앱 이력을 시작하면 번호 파일 추가와 번호 기반 분기·병합, 앱 구간의 번호 목표·압축, `rollout --from`과 구버전 확장 실행을 지원하지 않는다. 기존 번호 구간의 목표와 압축 명세는 유지한다. 기존의 명시적 열 변경이나 `--data`는 해당 앱의 `make` 옵션과 함께 사용한다. 여러 앱이 소유한 저장 정의를 한 파일에서 바꾸지 않는다.
+- 앱 이력을 시작하면 번호 파일 추가와 번호 기반 분기·병합, 앱 구간의 번호 목표·압축을 지원하지 않는다. 구버전 병행은 [기준 이력을 지정](#앱별-이력을-기준으로-이전-앱-검토하기)한다. 기존 번호 구간의 목표와 압축 명세는 유지한다. 기존의 명시적 열 변경이나 `--data`는 해당 앱의 `make` 옵션과 함께 사용한다. 여러 앱이 소유한 저장 정의를 한 파일에서 바꾸지 않는다.
 
 코드에서는 같은 변경을 [앱 마이그레이션 API](../crates/nuages/src/data/migration/graph/mod.rs)로 기록한다.
 
@@ -339,6 +339,26 @@ let path = files.make_app(&change)?;
 let graph = files.graph()?;
 let steps = graph.plan("orders", "0001_reservations", false)?;
 ```
+
+### 앱별 이력을 기준으로 이전 앱 검토하기
+
+[Books 서가](../examples/books/tests/library/rollout.rs)에서 서가 번호 파일 뒤에 `staff.desk`와 독립 변경 `catalog.cases`를 설치했다. 새 앱에서 책장 위치를 선택 열로 추가한다. 두 앱의 기존 위치를 모두 지정해야 추가된 열만 검토할 수 있다.
+
+```sh
+nuages migrations rollout --from staff.desk,catalog.cases --impact
+nuages migrations status
+```
+
+```rust
+use nuages::data::MigrationPoint;
+let source = "staff.desk,catalog.cases".parse::<MigrationPoint>()?;
+let plan = project.rollout_impact(source.clone())?;
+```
+
+- 번호는 처음부터 이어지는 번호 파일까지만 지정한다. 앱 이름은 해당 변경과 모든 선행 작업, 번호 파일 전체를 가리킨다. 서로 독립적인 변경은 쉼표로 나열한다. 명령의 입력 순서나 DB마다 다른 설치 순번에 의존하지 않는다. Rust에서도 같은 위치를 `migrations().rollout_from`과 `start_during_expansion`에 쓴다.
+- `from_apps`는 입력한 앱별 기준점이다. 이후 단계의 `app_migration`은 이름으로 대조한다. `from`, `through`와 보고서의 단계 번호는 이 계획에서의 논리 위치다. 실제 적용한 작업 집합을 `status`로 별도 확인한다. `--impact`는 DB 연결 없이 해당 엔진의 DDL과 위험을 검토한다.
+- 앱 이력이 있으면 `through_checksum`은 출발 경계와 전체 파일의 지문을 묶는다. 독립 변경을 추가하면 마지막 파일이 같아도 새 검토가 필요하다. 번호 파일만 있는 프로젝트에서 기존 마지막 파일 지문을 사용하는 방식은 유지한다.
+- 이전 모델로 HTTP를 병행하려면 [선택 열 추가 절차](RECOVERY.md#선택-열-추가-중-이전-앱-재기동)를 따른다. `allows_old_http`가 참인 계획을 검토하고 새 이력을 끝까지 적용한 후, **같은 앱 이력 기능을 지원하는 이전 모델 실행 파일**에 새 이력을 모두 제공하여 `nuages run --expanded-from staff.desk,catalog.cases --through "$TIP"`으로 시작한다. `TIP`은 해당 계획의 `through_checksum`이다. 이전 선언이 출발 스키마와 일치하고, 전체 DB와 설치 이력이 끝 상태와 일치해야 한다. 자동 작업자는 켜지지 않는다. 데이터 이전, 필수 열 변경이나 작업자 호환성을 이 옵션으로 넘기지 않는다.
 
 ### 설치한 앱의 일부만 적용하거나 되돌리기
 
