@@ -67,17 +67,20 @@ impl Loan {
 
 async fn availability(ctx: Context) -> Result<Response> {
     let book = ctx.path_key::<Book>("id")?;
-    let mut read = ctx.snapshot().await?;
-    let item = read.resource::<Book>("library.books")?.get(book).await?;
-    let active = Loan::filter(|l| l.book.belongs_to(book).and(l.active.eq(Some(true))));
-    let current = read.first(&active).await?;
-    let available = item["is_public"] == true && current.is_none();
-    let loan = current
-        .filter(|row| {
-            librarian(read.actor()) || Some(row.reader.id()) == read.actor().key_for::<User>()
+    let (available, loan) = ctx
+        .read(async move |db| {
+            let item = db.resource::<Book>("library.books")?.get(book).await?;
+            let active = Loan::filter(|l| l.book.belongs_to(book).and(l.active.eq(Some(true))));
+            let current = db.first(&active).await?;
+            let available = item["is_public"] == true && current.is_none();
+            let loan = current
+                .filter(|row| {
+                    librarian(db.actor()) || Some(row.reader.id()) == db.actor().key_for::<User>()
+                })
+                .map(|row| row.receipt());
+            Ok((available, loan))
         })
-        .map(|row| row.receipt());
-    read.commit().await?;
+        .await?;
     ctx.json(json!({"available":available,"loan":loan}))
 }
 
