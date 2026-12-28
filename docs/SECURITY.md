@@ -6,7 +6,7 @@ Board의 계정 서비스는 SQLite, PostgreSQL 17, MySQL 8.4 InnoDB에 같은 �
 
 ## 계정과 식별자
 
-[Board의 설정](../examples/board/src/lib.rs)은 `Accounts::username().signup().password_confirmation().local_mailbox()`다. `Accounts::username()`만 등록하면 공개 가입은 꺼져 있다. 이 예의 로컬 가입 응답에는 문자열 `id`와 `username`만 보내며, 가입 성공 후 별도로 로그인한다. [소셜 가입](#신규-가입과-같은-이메일의-계정-연결)은 제공자 인증과 최종 승인을 거쳐 새 세션을 발급한다. 두 가입 방식 모두 직원 자격이나 권한 필드가 섞이면 요청 전체를 거부한다.
+[Board의 설정](../examples/board/src/lib.rs)은 `Accounts::username().signup().password_confirmation().login_failure_limit(10, 300).local_mailbox()`다. `Accounts::username()`만 등록하면 공개 가입은 꺼져 있다. 이 예의 로컬 가입 응답에는 문자열 `id`와 `username`만 보내며, 가입 성공 후 별도로 로그인한다. [소셜 가입](#신규-가입과-같은-이메일의-계정-연결)은 제공자 인증과 최종 승인을 거쳐 새 세션을 발급한다. 두 가입 방식 모두 직원 자격이나 권한 필드가 섞이면 요청 전체를 거부한다.
 
 - 기본 계정은 `User`와 `nuages_user`다. 첫 마이그레이션 전에 [계정 타입과 테이블](../crates/nuages/src/auth/model.rs)을 바꾸려면 앱의 `Member`에 `Entity`를 구현하고 `Accounts::username().user_model::<Member>()`를 등록한다. 작성자 관계도 `Ref<Member>`로 선언한다. `Actor::key_for::<Member>()`는 실제 등록한 Rust 타입에만 키를 반환한다.
 - `user_model`은 내부 계정 타입과 테이블 이름을 바꾼다. 인증 저장소에는 공통으로 양의 정수 키와 사용자명이 남는다. 앱에 공개할 키는 [UUID로 선택](#uuid-계정-식별자)할 수 있다. `Entity::COLUMNS`에는 `id`와 `username`만 선언하며 추가 프로필은 별도 관계로 둔다. 테이블 이름은 ASCII 식별자로 검증하고 예약된 이름을 거부한다. 값은 SQL 매개변수로 전달한다.
@@ -185,18 +185,19 @@ let accounts = Accounts::username()
 
 ### 로그인 실패와 서버 과부하
 
-[실패 제한](../crates/nuages/src/auth/attempts.rs)은 같은 DB의 프로세스들이 공유한다. [비밀번호 계산 한도](../crates/nuages/src/auth/password/capacity.rs)는 각 `Auth`와 그 복제본이 공유한다.
+일반 비밀번호의 [실패 횟수 제한](../crates/nuages/src/auth/attempts.rs)은 **앱이 선택한다**. `Accounts::username()`, `Accounts::email()`과 `Accounts::default()` 모두 설정을 생략할 수 있다. 배포 전에 모든 로그인 경로를 보호할 위치를 정하고 `nuages check --deploy`에서 확인한다. [Board](../examples/board/src/lib.rs)는 로컬 제한을 명시하고 [Agenda](../examples/agenda/src/profile.rs)는 기본 동작을 사용한다.
 
 | 앱 설정 | 로컬 로그인 처리 |
 | --- | --- |
-| 기본 또는 `login_failure_limit(10, 300)` | 정규화한 식별자별로 첫 실패부터 300초간 실패 10건을 허용한다. 없는 계정·잘못된 비밀번호·인증기나 복구 코드 실패를 포함한다. 성공해도 누적된 실패가 늘거나 지워지지 않는다. 용량 거절과 서버 오류도 실패로 세지 않는다. |
-| `external_login_limit()` | 앱이나 앞단 서비스가 비밀번호 실패를 제한한다. 직접 호출을 포함한 모든 로그인 경로에 동등한 보호를 적용해야 한다. `check --deploy`는 `nuages.deploy.login_limit` 경고로 적용 여부를 확인하도록 안내한다. 직원 인증기·복구 코드 실패는 로컬 계정별로 계속 제한한다. |
+| 생략 | 일반 비밀번호 실패를 세지 않고 기존 로그인 횟수도 조회하거나 갱신하지 않는다. `nuages.deploy.login_limit_unset` 배포 경고가 나온다. |
+| `login_failure_limit(10, 300)` | 같은 DB를 쓰는 프로세스가 정규화한 식별자별로 첫 실패부터 300초간 실패 10건을 허용한다. 없는 계정·잘못된 비밀번호·인증기나 복구 코드 실패를 포함한다. 성공해도 누적된 실패가 늘거나 지워지지 않는다. 용량 거절과 서버 오류도 실패로 세지 않는다. |
+| `external_login_limit()` | 앱이나 앞단 서비스가 직접 호출을 포함한 모든 로그인 경로에서 동등한 보호를 제공한다고 선언한다. 일반 비밀번호 실패를 로컬에서 세지 않는다. `nuages.deploy.login_limit` 경고는 외부 설정 확인을 안내한다. |
 
-로그인 전용 설정을 여러 번 지정하면 마지막 선택을 쓴다. `account_action_limit(횟수, 초)`는 복구 요청·링크 확인·메일·소셜 가입과 연결·직원 인증기 등록 등 계정 작업의 한도를 정한다. 작업마다 별도로 시도를 세며 기본값은 각 300초간 10회다. 비밀번호 실패 제한을 외부에 위임한 경우 직원 인증기·복구 코드 실패에도 이 설정을 사용한다. IP별 제한은 제공하지 않는다.
+로그인 전용 설정을 여러 번 지정하면 마지막 선택을 쓴다. `account_action_limit(횟수, 초)`는 복구 요청·링크 확인·메일·소셜 가입과 연결·직원 인증기 등록 등 계정 작업의 한도를 정한다. 작업마다 별도로 시도를 세며 기본값은 각 300초간 10회다. 로그인 제한을 생략하거나 외부에 위임해도 직원 인증기·복구 코드의 실패를 로컬 계정별로 제한하며 이때 위 계정 작업 한도를 사용한다. IP별 제한은 제공하지 않는다.
 
-예를 들어 `Accounts::username().account_action_limit(3, 300)`은 비밀번호 로그인 실패 한도를 기본 10회로 유지한다. 로그인도 바꾸려면 `.login_failure_limit(5, 300)`을 추가한다. 두 설정은 순서가 바뀌어도 서로 영향을 주지 않는다. 횟수와 초는 양수여야 한다. [Board의 로그인·복구 흐름](../examples/board/tests/flows/accounts.rs) · [기존 설정 이전](UPGRADING.md#비밀번호-저장-방식의-전환-계획)
+예를 들어 `Accounts::username().account_action_limit(3, 300)`은 일반 비밀번호 실패 횟수를 세지 않는다. 로그인 실패도 제한하려면 `.login_failure_limit(5, 300)`을 추가한다. 두 설정은 순서가 바뀌어도 서로 영향을 주지 않는다. 횟수와 초는 양수여야 한다. [Board의 로그인·복구 흐름](../examples/board/tests/flows/accounts.rs) · [기존 설정 이전](UPGRADING.md#로그인-실패-제한과-용량-설정-옮기기)
 
-[동시 실패 검사](../crates/nuages/src/auth/tests/password_profiles/failures.rs)와 같이 기존 창을 만료 시각까지 유지한다. 계산 전에 횟수를 읽고, 잘못된 인증 정보는 DB 잠금 아래 시각과 횟수를 다시 확인해 기록한다. 이미 시작한 계산이 겹칠 수 있으므로 세션 발급 전에도 제한을 재검사한다. 한도를 소진하면 [429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)와 남은 초를 나타내는 `Retry-After`를 보낸다. [인증 실패 제한 지침](https://pages.nist.gov/800-63-4/sp800-63b.html#throttle)
+로컬 제한을 켜면 [동시 실패 검사](../crates/nuages/src/auth/tests/password_profiles/failures.rs)와 같이 기존 창을 만료 시각까지 유지한다. 계산 전에 횟수를 읽고, 잘못된 인증 정보는 DB 잠금 아래 시각과 횟수를 다시 확인해 기록한다. 이미 시작한 계산이 겹칠 수 있으므로 세션 발급 전에도 제한을 재검사한다. 한도를 소진하면 [429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)와 남은 초를 나타내는 `Retry-After`를 보낸다. [인증 실패 제한 지침](https://pages.nist.gov/800-63-4/sp800-63b.html#throttle)
 
 #### 계산과 대기 용량 고르기
 

@@ -208,10 +208,12 @@ and send the current CSRF token and matching Origin to /api/auth/login/.
 Keep passwords out of shell arguments. Use the configured recovery flow
 at /auth/password/reset/ when available.
 
-By default, ten failed local sign-ins per identifier are allowed in five
-minutes. Choose Accounts::login_failure_limit to adjust the window. Honor
-Retry-After on HTTP 429. For HTTP 503, compare Auth::password_snapshot()
-with database connection failures before changing limits.
+Password failure counting is opt-in. Board uses Accounts::login_failure_limit
+for ten failures per identifier in five minutes. If all password login paths
+are protected elsewhere, declare Accounts::external_login_limit. Review
+nuages check --deploy before serving requests. Honor Retry-After on HTTP 429.
+For HTTP 503, compare Auth::password_snapshot() with database connection
+failures before changing limits.
 
 Use nuages manage staff --help for staff access.
 Use nuages manage verify --help after verifying address ownership.";

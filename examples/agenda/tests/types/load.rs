@@ -214,7 +214,11 @@ impl Fixture {
 }
 
 fn latency<'a>(samples: impl Iterator<Item = &'a Observation>) -> Value {
-    let mut values: Vec<_> = samples.map(|o| o.elapsed.as_micros()).collect();
+    duration_percentiles(samples.map(|o| o.elapsed))
+}
+
+fn duration_percentiles(samples: impl Iterator<Item = Duration>) -> Value {
+    let mut values: Vec<_> = samples.map(|d| d.as_micros()).collect();
     if values.is_empty() {
         return Value::Null;
     }
