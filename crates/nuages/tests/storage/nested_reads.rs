@@ -287,6 +287,7 @@ fn embedded_projection_is_explicit_and_unambiguous() -> Result<()> {
             ),
         talks().nested(Talk::SPEAKER, speakers().read_only()),
         talks().nested(Talk::SPEAKER, names().api("/people/")),
+        talks().nested(Talk::SPEAKER, names().default_api()),
         talks()
             .nested(Talk::SPEAKER, names())
             .nested(Talk::SPEAKER, names()),

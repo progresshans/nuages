@@ -35,7 +35,9 @@ impl Policy for Profile {
     }
 }
 
-pub(super) fn accounts() -> Accounts {
+/// Agenda's standard account policy, before optional badge collection.
+/// Customize this value when changing capacity or storage settings.
+pub fn accounts() -> Accounts {
     Accounts::username().signup().password_confirmation()
 }
 

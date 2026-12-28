@@ -17,35 +17,57 @@ use tokio::{
 // During a migration, each slot must still accommodate an old credential.
 // Verification and rehashing use the same slot sequentially.
 pub(super) const MIB_PER_JOB: u32 = 19;
-const AUTO_MAX_WORKERS: u16 = 4;
-// A burst of 32 jobs per worker was about two seconds at 57 ms per
-// PBKDF2 operation in the Agenda comparison. The independent wait deadline
-// still applies on slower CPUs and when Tokio's blocking pool is busy.
-const AUTO_BACKLOG_PER_WORKER: u16 = 32;
+
+// One finite backlog per Auth, independent of the number of CPU permits.
+// The Agenda release sweep admitted a burst of 1,000 with this queue;
+// 512 refused almost half. Slow hosts can still hit the start deadline.
+// Neither value bounds total HTTP latency or the memory of queued callers.
+const DEFAULT_QUEUE: u16 = 1024;
+const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 pub(in crate::auth) struct Limits {
-    slots: Option<(u16, u16)>,
+    workers: Option<u16>,
+    queued: u16,
     budget_mib: Option<u32>,
     pub(super) max_wait: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            slots: None,
+            workers: None,
+            queued: DEFAULT_QUEUE,
             budget_mib: None,
-            max_wait: Duration::from_secs(3),
+            max_wait: DEFAULT_MAX_WAIT,
         }
     }
 }
 
 impl Accounts {
-    /// Override active and additional waiting capacity per Auth instance.
-    /// Clones use the same limits. Setting the waiting capacity to zero
-    /// still admits requests while an active slot is available.
+    /// Set both simultaneous jobs and additional waiting places for this
+    /// Auth and all its clones. Later setters replace only their own values.
     #[must_use]
-    pub fn password_capacity(mut self, workers: u16, queued: u16) -> Self {
-        self.password_limits.slots = Some((workers, queued));
+    pub fn password_capacity(self, workers: u16, queued: u16) -> Self {
+        self.password_workers(workers)
+            .password_queue_capacity(queued)
+    }
+
+    /// Limit concurrent password calculations without changing the backlog.
+    /// By default, leave one CPU per eight available for other work.
+    /// An explicit positive count can override that estimate, but must still
+    /// fit any configured [Self::password_memory_budget_mib].
+    #[must_use]
+    pub fn password_workers(mut self, workers: u16) -> Self {
+        self.password_limits.workers = Some(workers);
+        self
+    }
+
+    /// Set the additional waiting places without overriding automatic CPU
+    /// selection. The default is 1,024 across all password operations.
+    /// Zero admits a job only when an active place is available.
+    #[must_use]
+    pub fn password_queue_capacity(mut self, queued: u16) -> Self {
+        self.password_limits.queued = queued;
         self
     }
 
@@ -59,7 +81,7 @@ impl Accounts {
         self
     }
 
-    /// Maximum time a password job may wait to start. Defaults to three
+    /// Maximum time a password job may wait to start. Defaults to five
     /// seconds. In-flight calculations keep their slots until they finish.
     #[must_use]
     pub fn password_max_wait(mut self, delay: Duration) -> Self {
@@ -80,19 +102,19 @@ impl Limits {
         let allowed = self
             .budget_mib
             .map_or(u32::from(u16::MAX), |mib| mib / MIB_PER_JOB);
-        let (workers, queued) = self.slots.unwrap_or_else(|| {
-            let n = cpus
-                .max(1)
-                .min(usize::from(AUTO_MAX_WORKERS))
-                .min(allowed as usize) as u16;
-            (n, n * AUTO_BACKLOG_PER_WORKER)
+        // This is a concurrency estimate, not a reservation of specific CPUs.
+        // Saturate before narrowing, even with an unusually large user budget.
+        let workers = self.workers.unwrap_or_else(|| {
+            let automatic = (cpus - cpus / 8).max(1);
+            let automatic = u16::try_from(automatic).unwrap_or(u16::MAX);
+            u32::from(automatic).min(allowed) as u16
         });
         if workers == 0 || u32::from(workers) > allowed {
             return Err(Error::Invalid(
                 "password workers must fit the configured memory budget (19 MiB per job)",
             ));
         }
-        Ok((workers, queued))
+        Ok((workers, self.queued))
     }
 }
 
@@ -294,7 +316,13 @@ mod tests {
         let (single, backlog) = base.password_limits.resolve_for(1)?;
         assert_eq!(single, 1);
         assert!(single + backlog >= 12);
-        assert_eq!(base.password_limits.resolve_for(12)?.0, 4);
+        assert_eq!(base.password_limits.resolve_for(0)?, (1, backlog));
+        assert_eq!(base.password_limits.resolve_for(2)?, (2, backlog));
+        assert_eq!(base.password_limits.resolve_for(4)?, (4, backlog));
+        assert_eq!(base.password_limits.resolve_for(12)?, (11, backlog));
+        assert_eq!(base.password_limits.resolve_for(32)?, (28, backlog));
+        let huge = base.clone().password_memory_budget_mib(u32::MAX);
+        assert_eq!(huge.password_limits.resolve_for(usize::MAX)?.0, u16::MAX);
         let small = base.clone().password_memory_budget_mib(38);
         assert_eq!(small.password_limits.resolve_for(8)?.0, 2);
         assert_eq!(small.password_limits.resolve_for(1)?.0, 1);
@@ -323,6 +351,25 @@ mod tests {
                 .resolve_for(1)?,
             (8, 0)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn workers_and_queue_can_be_selected_independently() -> Result<()> {
+        let auto = Accounts::username().password_queue_capacity(0);
+        assert_eq!(auto.password_limits.resolve_for(11)?, (10, 0));
+        let small = auto
+            .password_memory_budget_mib(38)
+            .password_queue_capacity(9);
+        assert_eq!(small.password_limits.resolve_for(11)?, (2, 9));
+        assert!(small.clone().password_workers(3).validate().is_err());
+        assert!(small.clone().password_workers(0).validate().is_err());
+        let fixed = small.password_capacity(2, 8).password_workers(1);
+        assert_eq!(fixed.password_limits.resolve_for(11)?, (1, 8));
+        let changed = fixed.password_queue_capacity(u16::MAX);
+        assert_eq!(changed.password_limits.resolve_for(2)?, (1, u16::MAX));
+        let explicit = changed.password_capacity(2, 0);
+        assert_eq!(explicit.password_limits.resolve_for(1)?, (2, 0));
         Ok(())
     }
 

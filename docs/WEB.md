@@ -14,6 +14,33 @@ Nuages 앱은 한 리소스에 `pages`, `api`, `admin`을 선택해 등록한다
 - `Context::url_for`는 등록한 이름과 인자로 URL을 만든다. 이름이 없거나 인자가 부족하면 진단한다. 기본 템플릿에는 허용된 작업의 주소만 전달한다. 별도 하위 경로 배포는 후속 범위다.
 - 끝 슬래시까지 등록한 경로와 일치해야 한다. 예를 들어 Board에서 `/api/articles/`는 목록이고 `/api/articles`는 404다.
 
+### 리소스 이름에서 기본 주소 만들기
+
+같은 주소 조각을 여러 번 적을 필요가 없다. [Books의 도서 등록](../examples/books/src/book.rs)은 리소스 이름 `library.books`에서 주소를 만든다. HTML, JSON과 관리자 화면은 각각 필요한 것만 선택한다.
+
+```rust
+let books = Resource::<Book>::new()
+    .name("library.books")
+    .default_api()
+    .default_pages()
+    .default_admin();
+
+let app = App::new("Library")
+    .accounts(Accounts::username())
+    .mount(books);
+```
+
+| 선택한 기능 | 생성되는 목록 주소 | 별도 주소를 쓸 때 |
+| --- | --- | --- |
+| `default_api()` | `/api/books/` | `api("/v2/catalog/")` |
+| `default_pages()` | `/books/` | `pages("/catalog/")` |
+| `default_admin()` | `/admin/books/` | `admin(Admin::at("/staff/catalog/"))` |
+
+- 기본 주소에서 열이나 제목만 바꾸려면 `default_admin()` 대신 `admin(Admin::default().label("도서").column(Book::TITLE))`를 쓴다. 각 기능의 **마지막 호출이 그 설정 전체를 교체**한다. `admin_site("/staff/")`는 관리자 목차의 주소를 정하며, 개별 화면 주소를 바꾸지 않는다.
+- 마운트할 때 마지막으로 지정한 리소스 이름의 끝 조각을 그대로 쓴다. 주소 선택 뒤에 `name`을 호출해도 결과가 같다. 이름을 생략하면 모델 이름을 사용한다. `library.Book`이라면 `/api/Book/`이 된다. 대소문자와 복수형을 자동 변환하지 않는다.
+- 이름의 각 조각은 영문자, 숫자, `_`, `-`로 구성하고 점으로 구분한다. `library.books`와 `archive.books`는 경로 이름은 다르지만 기본 API 주소가 같다. 충돌하면 `nuages check`에서 두 선언을 확인한 뒤 한쪽에 별도 주소를 지정한다. 조직 범위를 적용하는 경로는 `{org}`를 포함한 주소를 직접 지정한다.
+- [명시적 주소와 같은 검사](../crates/nuages/tests/storage/routes/defaults.rs)를 거친다. 관리자 인증·권한과 행·필드 정책은 그대로 유지된다. `api_only()`에서는 기본 HTML과 관리자 화면도 제외된다.
+
 ### 리소스의 이름 공간과 API 버전
 
 `Resource::name`에서 마지막 점 앞의 이름은 생성 경로의 이름 공간이다. 아래 두 목록은 같은 모델과 접근 정책을 사용하고 공개 경로와 응답을 별도로 설정할 수 있다. 다른 모델을 각각 `catalog.items`, `purchasing.items`로 등록해도 같은 규칙이 적용된다.
