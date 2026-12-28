@@ -31,6 +31,7 @@ pub(crate) enum Output {
     Json(JsonBody),
     Empty,
     List(Fields),
+    Cursor(Fields),
     Download(&'static str),
     Html,
     #[cfg(feature = "images")]
@@ -330,6 +331,23 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
         )
         .paged()
     }
+    /// A resource list with an optional `after` token. Return a serialized
+    /// [crate::data::CursorPage] using [crate::Objects::cursor_page].
+    pub fn cursor_list<F, Fut>(name: &'static str, path: &str, f: F) -> Self
+    where
+        F: Fn(crate::ListView<M, Site>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response>> + Send + 'static,
+    {
+        Self::view(
+            name,
+            path,
+            Method::GET,
+            None,
+            Output::Cursor(Fields::new(M::FIELDS)),
+            f,
+        )
+        .query("after")
+    }
     /// Bind an HTML guide to the same policy and projection as a JSON list.
     pub fn list_page<F, Fut>(name: &str, path: &str, f: F) -> Self
     where
@@ -344,7 +362,7 @@ impl<M: crate::Policy<Site>, Site: 'static> Route<crate::ListView<M, Site>> {
         projection: Fields,
         organization: Option<PathKind>,
     ) -> Result<()> {
-        if let Output::List(fields) = &mut self.contract.output {
+        if let Output::List(fields) | Output::Cursor(fields) = &mut self.contract.output {
             *fields = projection;
         }
         let Some(kind) = organization else {

@@ -4,8 +4,8 @@ use super::{Objects, Policy, ResourceQuery};
 use crate::{
     Result,
     data::{
-        Filter, FlatProjection, FromQuery, HasColumns, Measures, Model, Order, OrderTerms, Page,
-        Selection,
+        CursorKey, CursorPage, Filter, FlatProjection, FromQuery, HasColumns, Measures, Model,
+        Order, OrderTerms, Page, Selection,
     },
 };
 use serde_json::Value;
@@ -80,6 +80,14 @@ pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
 
     /// Read a page of projected JSON, including per-record field policies.
     fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<Value>>> + Send;
+
+    /// Continue from a signed position. Every sort key, including the
+    /// primary key, must have row-independent visibility.
+    fn cursor_page(
+        &mut self,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> impl Future<Output = Result<CursorPage<Value>>> + Send;
 
     /// Read only the selected scalar columns.
     fn project_page<S: Selection<M>>(
@@ -228,6 +236,13 @@ macro_rules! source {
             }
             async fn page(&mut self, number: u32) -> Result<Page<Value>> {
                 $source::page(self, number).await
+            }
+            async fn cursor_page(
+                &mut self,
+                key: &CursorKey,
+                after: Option<&str>,
+            ) -> Result<CursorPage<Value>> {
+                $source::cursor_page(self, key, after).await
             }
             async fn project_page<S: Selection<M>>(
                 &mut self,
