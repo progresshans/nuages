@@ -345,8 +345,11 @@ impl Project {
             ));
         }
         let pool = self.backfill_pool().await?;
-        let result = async {
-            let mut tx = history.begin_backfill(&pool, write).await?;
+        // Status, resume and mutation can compose several of these operations.
+        // Bound the suspended state per chunk, not per row. Dropping the
+        // caller still drops the in-flight transaction and its migration lock.
+        let result = Box::pin(async {
+            let mut tx = Box::pin(history.begin_backfill(&pool, write)).await?;
             let result = work(&mut tx).await;
             if write && result.is_ok() {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
@@ -354,7 +357,7 @@ impl Project {
                 tx.rollback().await?;
             }
             result
-        }
+        })
         .await;
         pool.close().await;
         result

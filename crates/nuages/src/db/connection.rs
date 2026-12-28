@@ -983,32 +983,38 @@ impl Pool {
     ) -> Result<(String, bool)> {
         macro_rules! apply {
             ($p:expr,$apply:ident,$status:ident,$plan:ident,$check:ident,$revert:ident,$reverse:ident) => {{
-                let mut c = $p.acquire().await?;
-                if self.dialect() == Dialect::MySql || matches!(command, "apply" | "revert") {
-                    // A cancelled SQLite rewrite may still have foreign keys
-                    // disabled. MySQL's advisory lock lives for the session.
-                    c.close_on_drop();
-                }
-                match command {
-                    "apply" => {
-                        let (count, complete) = m.$apply(&mut c).await?;
-                        Ok((format!("Applied {count} migration(s)."), complete))
+                // Keep the largest driver-specific plan, check or apply
+                // future out of every caller, including application startup.
+                // This owns the same lease and never spawns a separate task.
+                Box::pin(async {
+                    let mut c = $p.acquire().await?;
+                    if self.dialect() == Dialect::MySql || matches!(command, "apply" | "revert") {
+                        // A cancelled SQLite rewrite may still have foreign keys
+                        // disabled. MySQL's advisory lock lives for the session.
+                        c.close_on_drop();
                     }
-                    "revert" if m.app_unapply() => {
-                        let (count, _) = m.$apply(&mut c).await?;
-                        Ok((format!("Unapplied {count} app migration(s)."), false))
+                    match command {
+                        "apply" => {
+                            let (count, complete) = m.$apply(&mut c).await?;
+                            Ok((format!("Applied {count} migration(s)."), complete))
+                        }
+                        "revert" if m.app_unapply() => {
+                            let (count, _) = m.$apply(&mut c).await?;
+                            Ok((format!("Unapplied {count} app migration(s)."), false))
+                        }
+                        "plan-reverse" if m.app_unapply() => Ok((m.$plan(&mut c).await?.0, false)),
+                        "revert" => Ok((
+                            format!("Reverted {} migration(s).", m.$revert(&mut c).await?),
+                            false,
+                        )),
+                        "plan-reverse" => Ok((m.$reverse(&mut c).await?, false)),
+                        "plan" => m.$plan(&mut c).await,
+                        "status" => Ok((m.$status(&mut c).await?, false)),
+                        "check" => m.$check(&mut c).await.map(|()| (String::new(), false)),
+                        _ => Err(Error::Invalid("migration command")),
                     }
-                    "plan-reverse" if m.app_unapply() => Ok((m.$plan(&mut c).await?.0, false)),
-                    "revert" => Ok((
-                        format!("Reverted {} migration(s).", m.$revert(&mut c).await?),
-                        false,
-                    )),
-                    "plan-reverse" => Ok((m.$reverse(&mut c).await?, false)),
-                    "plan" => m.$plan(&mut c).await,
-                    "status" => Ok((m.$status(&mut c).await?, false)),
-                    "check" => m.$check(&mut c).await.map(|()| (String::new(), false)),
-                    _ => Err(Error::Invalid("migration command")),
-                }
+                })
+                .await
             }};
         }
         match self {

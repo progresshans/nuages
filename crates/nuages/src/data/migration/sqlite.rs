@@ -753,9 +753,9 @@ impl Migrations {
         let count = if path.rebuilding() {
             // SQLite ignores foreign_keys changes inside a transaction.
             tx.rollback().await?;
-            Self::relock(&history, conn, &path).await?
+            Box::pin(Self::relock(&history, conn, &path)).await?
         } else {
-            let result = Self::execute(&history, &mut tx, false, &path).await;
+            let result = Box::pin(Self::execute(&history, &mut tx, false, &path)).await;
             Self::finish(tx, result).await?
         };
         Ok((count, path.to == history.entries.len()))
