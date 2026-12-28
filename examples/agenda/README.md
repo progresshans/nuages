@@ -79,6 +79,8 @@ NUAGES_TEST_ENGINE=sqlite NUAGES_LOGIN_PROFILE=default NUAGES_LOGIN_WIDTH=2000 N
 
 - `NUAGES_LOGIN_WIDTH`로 12, 100, 500, 1000, 2000, 3000 중 하나를 선택한다. `default`는 앱의 실제 설정이다. [설정별 비교](../../docs/LOAD.md#현행-빌드에서-로그인-설정-비교하기)의 `capacity`는 명시한 설정을 사용한다. 비용 비교용 `argon7`, `argon19`, `pbkdf2`는 가장 큰 요청 묶음만큼 대기 공간을 확보한다(최소 1,024개).
 - `NUAGES_LOGIN_MIXED=1`일 때만 `/api/guide/jazz/`를 추가로 요청한다. 승인 여부와 분야가 다른 행사 24개를 만든 뒤 응답마다 공개 대상 8개만 포함하는지 대조한다. `agenda_login`의 `guide.quiet`은 로그인 전, `guide.mixed`는 로그인 출발과 함께 시작한 5초 구간이다. 두 구간 모두 20 ms 간격으로 250건을 예약한다. 앞선 응답이 늦어져도 후속 요청을 생략하지 않는다.
+
+같은 실행 파일에서 `NUAGES_LOGIN_PROFILE=no_reserve`로 지정하면 다른 조건은 유지하면서 읽기 예약만 0으로 바꾼다. `admission`은 애플리케이션 입구의 처리 수와 거절 사유, 최대 실행·대기 수 표본을 보여 준다. 로그인만 측정할 때도 서버 대기와 `password`의 CPU 작업 대기를 분리한다. `argon7`·`argon19`·`pbkdf2` 비교는 프로필별 완료 시간을 재기 위해 서버와 계산 기한을 함께 300초로 늘린다. 운영 기본값과 별개다.
 - `guide.overlap`은 첫 로그인 시작부터 마지막 로그인 완료 전까지 실제로 출발한 조회만 집계한다. 로그인 거절로 이 구간이 짧아지면 표본 수도 줄어든다. 전체 구간의 지연과 겹친 구간의 `n`, `successes`, `errors`, `statuses`를 함께 본다.
 - 각 구간의 `latency_us`는 예약 시각부터 응답 완료까지, `success_latency_us`는 그중 성공한 조회만, `router_us`는 실제 출발부터 응답까지, `lag_us`는 출발 지연이다. 모두 마이크로초 단위 p50·p95·p99다. 표본이 없으면 지연을 `null`로 표시한다. 외부 CPU·RSS 측정 표식은 로그인 묶음만 감싸고, DB 대여 수에는 로그인과 `mixed` 조회가 모두 포함된다. 조용한 구간과 사후 세션 검사는 제외한다.
 

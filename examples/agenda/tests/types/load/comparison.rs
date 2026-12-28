@@ -46,12 +46,13 @@ impl Plan {
         let (name, profile) = match env::var("NUAGES_LOGIN_PROFILE").as_deref() {
             Ok("default") => ("default", None),
             Ok("capacity") => ("capacity", None),
+            Ok("no_reserve") => ("no_reserve", None),
             Ok("argon7") => ("argon7", Some(Argon2id7MiB)),
             Ok("argon19") => ("argon19", Some(Argon2id19MiB)),
             Ok("pbkdf2") => ("pbkdf2", Some(Pbkdf2Sha256)),
             _ => {
                 return Err(Error::Invalid(
-                    "select NUAGES_LOGIN_PROFILE=default, capacity, argon7, argon19 or pbkdf2",
+                    "select NUAGES_LOGIN_PROFILE=default, capacity, no_reserve, argon7, argon19 or pbkdf2",
                 ));
             }
         };
@@ -87,8 +88,10 @@ impl Plan {
         // comparisons, admit an entire burst and keep CPU/queue limits equal.
         let app = match profile {
             None if name == "capacity" => app.accounts(capacity()?),
+            None if name == "no_reserve" => app.request_read_reserve(0),
             None => app,
-            Some(p) => app.accounts(
+            // A profile comparison must not inherit a shorter HTTP budget.
+            Some(p) => app.request_wait_timeout(Duration::from_secs(300)).accounts(
                 agenda::accounts()
                     .password_profile(p)
                     .password_capacity(4, paired_queue)
@@ -307,6 +310,9 @@ async fn measure(
     let auth = app.auth()?;
     let before = auth.password_snapshot();
     let prior = metrics.database_snapshot();
+    let prior_admission = metrics.request_snapshot();
+    let mut peak_active = 0;
+    let mut peak_waiting = 0;
     let old = metrics.snapshot();
     let mut peak_running = 0;
     let mut peak_queued = 0;
@@ -326,6 +332,9 @@ async fn measure(
                 }
                 _ = sample.tick() => {}
             }
+            let http = metrics.request_snapshot();
+            peak_active = peak_active.max(http.active);
+            peak_waiting = peak_waiting.max(http.waiting);
             let live = auth.password_snapshot();
             peak_running = peak_running.max(live.running);
             peak_queued = peak_queued.max(live.queued);
@@ -344,6 +353,13 @@ async fn measure(
     };
     // Issue the first GET before draining already completed logins.
     let (mixed, ()) = tokio::try_join!(biased; reads, logins)?;
+    let admission = metrics.request_snapshot();
+    assert_eq!((admission.active, admission.waiting), (0, 0));
+    assert_eq!(admission.cancelled, prior_admission.cancelled);
+    let full = admission.rejected - prior_admission.rejected;
+    let expired = admission.timed_out - prior_admission.timed_out;
+    let admitted = admission.admitted - prior_admission.admitted;
+    assert_eq!(admitted + full + expired, (width + mixed.len()) as u64);
     let after = auth.password_snapshot();
     let pool = metrics.database_snapshot();
     assert_eq!(
@@ -383,13 +399,15 @@ async fn measure(
     let successes = width - rejected;
     assert!(successes > 0);
     assert_eq!(after.completed - before.completed, successes as u64);
+    let guide_refused = mixed.iter().filter(|p| p.response.status() == 503).count();
+    let password_refused = after.rejected - before.rejected + (after.timed_out - before.timed_out);
     assert_eq!(
-        after.rejected - before.rejected + (after.timed_out - before.timed_out),
-        rejected as u64
+        password_refused + full + expired,
+        (rejected + guide_refused) as u64
     );
     assert_eq!(after.cancelled, before.cancelled);
     assert_eq!((after.running, after.queued), (0, 0));
-    if !matches!(profile, "default" | "capacity") {
+    if matches!(profile, "argon7" | "argon19" | "pbkdf2") {
         assert_eq!(rejected, 0, "paired comparison requires all sign-ins");
     }
     let next = &users[refused().next().map_or(0, |s| s.index)];
@@ -402,6 +420,9 @@ async fn measure(
         "success_latency_us":latency(samples().filter(|s| s.response.status()==200)),
         "rejection_latency_us":latency(refused()),"recovery_us":retry.as_micros(),
         "sampled_running":peak_running,"sampled_queued":peak_queued,
+        "admission":{"admitted":admitted,"rejected":full,"timed_out":expired,
+            "wait_us":admission.wait_us-prior_admission.wait_us,
+            "sampled_active":peak_active,"sampled_waiting":peak_waiting},
         "password":login::activity(before,after),
         "db_acquires":pool.attempts-prior.attempts,"db_wait_us":pool.wait_us-prior.wait_us,
         "db_failures":pool.failures-prior.failures,"db_cancelled":pool.cancelled-prior.cancelled,
