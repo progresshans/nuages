@@ -66,7 +66,7 @@ impl Upgrade {
         }
     }
 
-    /// Convert a restricted Ref<Legacy> into UuidRef<Public> on the same
+    /// Convert a restricted `Ref<Legacy>` into `UuidRef<Public>` on the same
     /// logical field. First deploy and apply Accounts::prepare_uuid_identity.
     /// Pause writers for this migration. Declare every affected field together
     /// and keep all other storage and key definitions unchanged.

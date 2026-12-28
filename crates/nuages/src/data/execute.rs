@@ -1,9 +1,8 @@
 //! Model terminals compose the same Query used by explicit transactions.
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
-    Assignment, BoundedRows, Column, CursorKey, CursorPage, Filter, FromQuery, HasColumns,
-    Measures, Model, Order, OrderTerms, Page, Query, QueryScope, QuerySource, Result, Revision,
-    current::access,
+    Assignment, BoundedRows, Column, CursorKey, CursorPage, Filter, FromQuery, Measures, Model,
+    Order, OrderTerms, Page, Query, QueryScope, QuerySource, Result, Revision, current::access,
 };
 use crate::{
     Error,
@@ -137,15 +136,6 @@ impl<M: Model, V: FromQuery<M>> QueryScope<M> for Selected<M, V> {
 }
 
 impl<M: Model, V: FromQuery<M>> Selected<M, V> {
-    /// Closure shorthand for [QueryScope::filter_with].
-    pub fn filter<P>(self, predicate: impl FnOnce(&M::Columns) -> P) -> Self
-    where
-        M: HasColumns,
-        P: Into<Filter<M>>,
-    {
-        self.filter_with(predicate)
-    }
-
     /// Add a typed predicate on a reusable branch without cloning any rows.
     pub fn refine(&self, condition: impl Into<Filter<M>>) -> Self {
         self.query.refine(condition.into()).select()

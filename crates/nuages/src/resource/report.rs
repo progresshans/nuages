@@ -67,7 +67,7 @@ impl Transaction {
         self.resource_for::<M, ()>(name)
     }
 
-    /// Select the application's marker when it implements Policy<Site>.
+    /// Select the application's marker when it implements `Policy<Site>`.
     pub fn resource_for<M: Policy<Site>, Site: 'static>(
         &mut self,
         name: &str,
