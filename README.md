@@ -12,57 +12,13 @@ Nuages는 Django의 모델 중심 개발 방식에서 영감을 받은 **Rust �
 
 **개발 버전** · Rust와 SQLite로 게시판을 바로 시작할 수 있다. PostgreSQL과 MySQL은 [Cargo 기능으로 선택](docs/LOCAL_DEVELOPMENT.md#서버-db를-사용하는-앱)한다. 운영 서비스에 적용하기 전 API와 변경 이력 형식이 달라질 수 있다.
 
-[Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [직접 모델과 화면 추가](examples/books/README.md) · [검증한 환경](docs/RELEASE.md#p66-통합-후보와-배포-판단) · [공개 API](docs/API.md) · [전면 리팩토링 로드맵](docs/ROADMAP.md#전면-리팩토링) · [로컬 개발](docs/LOCAL_DEVELOPMENT.md) · [License](#license)
-
-[개발판 패키지 만들기와 설치](docs/PACKAGING.md) · [기존 앱 업그레이드](docs/UPGRADING.md#p58-앱을-p66으로-옮기기) · [작업 적체와 종료 처리](docs/RUNTIME.md) · [세 DB 복원 훈련](docs/RECOVERY.md#p66-앱별-변경과-기존-서비스-복구) · [동시 부하 측정](docs/LOAD.md#p66에서-측정한-조회와-동시성)
-
-**로컬 계정** · [P66의 비밀번호 처리](docs/SECURITY.md#비밀번호와-시도-제한)는 Argon2id 19 MiB·2회다. [로그인 비교 실험](docs/LOAD.md#로그인-해시-선택-실험)을 거쳐 다음 버전에 [7 MiB·5회 기본값과 19 MiB·PBKDF2 선택 지원](docs/SECURITY.md#비밀번호-저장-정책-전환)을 도입하기로 했다.
-
-**독립 앱으로 확인하기** · [수리 접수 앱 Orchard](dev/orchard/README.md) · [조회와 폼 선택](docs/API.md#작업에-맞는-선언-고르기) · [서버 DB의 날짜와 금액](docs/NATIVE_STORAGE.md) · [이전 전 영향 확인](docs/RECOVERY.md#배포-전에-대상-db의-작업-확인)
-
-**기존 앱에 기능 추가** · [관계를 이름으로 읽기](docs/MODELS.md#이름-있는-조회-결과와-관계) · [화면과 관리 명령의 공통 조회](docs/API.md#화면과-명령에서-같은-보고서-쓰기) · [타입으로 JSON 경로 선언](docs/WEB.md#요청과-응답-타입으로-json-경로-선언하기) · [관리자 화면 구성](docs/WEB.md#모델별-관리-작업과-표시) · [테스트 앱 시작](docs/API.md#테스트-계정과-브라우저-준비) · [빌드 중복 줄이기](docs/LOCAL_DEVELOPMENT.md#같은-소스에서-검사를-묶는-방법)
-
-**기존 서비스 확장** · [권한이 적용된 재고 집계](docs/MODELS.md#권한을-적용한-열-선택과-집계) · [품번 입력과 저장](docs/WEB.md#모델-문자열의-입력과-저장) · [기존 API 이름 유지](docs/API.md#공개-작업-id) · [외부 테이블 일부만 읽기](docs/EXISTING_DATABASES.md#외부-테이블의-일부-열만-읽기) · [배포 전 진단](docs/OPERATIONS.md#앱-선언과-배포-설정-검사)
-
-**폼과 API** · [여러 행 입력](docs/MODELS.md#여러-행을-받는-formset) · [부모·자식 편집](docs/WEB.md#일반-폼과-api의-자식-저장) · [모델의 입력 규칙 재사용](docs/MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기) · [요청과 응답 구조체](docs/API.md#p27-폼과-api-선언-선택하기) · [오류 위치와 OpenAPI](docs/WEB.md#p27-입력-오류와-스키마-참조) · [P27~P34 개발 계획](docs/ROADMAP.md#p27부터-p34까지-풀스택-개발)
-
-**ORM** · [선택 열을 벡터로 받기](docs/MODELS.md#필요한-열을-벡터로-받기) · [SQL 횟수와 실행 계획](docs/MODELS.md#sql-실행-횟수와-계획-확인하기) · [앱별 메모리와 빌드 비용](docs/ORM_PERFORMANCE.md) · [데이터 API 안정화 범위](docs/SUPPORT.md#p26-데이터-api-안정화-범위)
-
-**기존 프로젝트** · [기존 DB에서 모델 생성과 조회](docs/EXISTING_DATABASES.md) · [분기와 병합](docs/DATABASES.md#이력-분기와-순서를-보존하는-병합) · [새 설치 압축](docs/DATABASES.md#빈-db에-압축-이력-적용하기) · [Books 저자와 대출](examples/books/README.md#9-저자와-대출을-분리해서-추가하기) · [공용 모듈](examples/desk-kit/README.md#기존-공지에-읽음-확인-추가하기)
-
-**모델 조회** · [조건과 정렬을 클로저로 작성하기](docs/MODELS.md#모델에서-조건과-정렬-선택하기) · [지정한 행 수만 읽기](docs/MODELS.md#정해진-행-수와-페이지-구분하기) · [현재 사용자의 목록 좁히기](docs/API.md#5-orm-자동-처리와-직접-작성한-뷰)
-
-**쓰기와 동시성** · [고유 키와 일괄 변경](docs/MODELS.md#고유-키로-생성과-갱신-구분하기) · [잠금과 재시도](docs/DATABASES.md#행-잠금과-재시도) · [목표 버전 이동](docs/DATABASES.md#목표-버전까지-적용하거나-되돌리기) · [주문·재고 경합 결과](docs/RELEASE.md#실제-http-서버의-동시-쓰기)
-
-**대량 조회와 이전** · [서브쿼리·윈도·집합](docs/MODELS.md#대량-조회와-sql-조합) · [Supply 재고 이동](examples/supply/README.md#상품별-재고-이동-읽기) · [Agenda 접수대](examples/agenda/README.md#접수대에서-다음-발표-찾기) · [100만 행까지 읽기](docs/LOAD.md#p23-대량-조회와-메모리) · [백필 중단과 재개](docs/RECOVERY.md#p23-구간-복사-중단과-재개)
-
-**값과 DB 함수** · [현지 날짜로 공연 조회](examples/agenda/README.md#현지-날짜로-공연-찾기) · [승인 월별 매출](examples/shop/README.md#승인-시각-기준-월별-매출) · [문자열·금액·JSON 경로](docs/MODELS.md#값과-db-함수) · [기존 데이터 변환과 복구](docs/RECOVERY.md#p22-범위-검사와-값-변환-복구)
-
-**계산과 집계** · [계산 열과 정렬](docs/MODELS.md#한-행에서-값을-계산하고-결과별로-정렬하기) · [조건부 집계](docs/MODELS.md#조건부-집계와-상위-그룹) · [Shop 통화별 상위 구매자](docs/API.md#통화별로-상위-구매자-조회하기) · [과거 모델로 데이터 이전](docs/DATABASES.md#과거-모델로-데이터-옮기기) · [Books 출판사 분리](examples/books/README.md#8-실행-예제에서-출판사-연결하기)
-
-**관계와 기존 데이터** · [상품과 태그를 함께 조회](docs/MODELS.md#한-페이지에-관계를-연결하기) · [게시글별 댓글과 태그](examples/board/README.md#토론-모아보기의-조회-방식) · [관계 추가·제거·교체](docs/API.md#중간-모델로-관계-집합-바꾸기) · [기존 발주를 유지하며 품번 변경](examples/supply/README.md#기존-상품의-고유-품번-옮기기) · [모델과 테이블 이름 변경](docs/DATABASES.md#모델과-테이블-이름-변경)
-
-**조회와 변경 미리보기** · [조회 조건 재사용과 SQL 확인](docs/MODELS.md#조회-분기와-sql-미리보기) · [검색과 정렬](docs/WEB.md#여러-열에서-검색하고-정렬하기) · [페이지와 링크](docs/API.md#직접-작성한-목록에서-페이지-사용하기) · [이력 파일 작성 전 비교](docs/DATABASES.md#기록-전에-변경-내용-미리-보기)
-
-**직원 권한과 변경 이력** · [기본 CRUD 설정](docs/API.md#직원-전용-crud로-시작하기)으로 조회·추가·수정·삭제를 따로 허용하고 [관리 홈](docs/WEB.md#여러-모델을-묶는-관리-홈)에서 업무별 화면을 연결한다. [Desk Kit](examples/desk-kit/README.md)는 Board 댓글 앱과 Supply가 공유하는 직원 공지 예제다. 같은 모듈이 관리자와 JSON API, 공지 현황, 프랑스어 번역과 집계 명령을 등록한다.
-
-**같은 모델을 여러 화면에서 사용하기** · [폼과 API에 모델 필드 재사용](docs/MODELS.md#모델-필드를-폼과-직접-만든-api에서-재사용하기) · [관계의 ID 입력과 중첩 응답](docs/MODELS.md#관계-키를-입력하고-중첩-객체로-읽기) · [이름 있는 경로와 목록 필터](docs/WEB.md#자동-목록의-링크와-필터-이름) · [권한을 적용한 보고서 조회](docs/API.md#등록한-리소스를-보고서에서-읽기)
-
-**게시판에 댓글 추가하기** · [Discussion 실행 안내](examples/board/README.md)에서는 기본 Board를 가져와 게시된 글에 대한 댓글, 검색, 내 댓글 수정과 관리자 숨김·복원을 추가한다. 기존 앱과 CLI가 생성하는 게시판은 그대로 사용할 수 있다.
-
-**공개 상품부터 발주까지** · [Supply 실행 안내](examples/supply/README.md)에서 상품을 등록하고 재고가 기준 이하인 상품을 확인한 뒤 발주를 신청한다. [직원용 현황](examples/supply/src/restock.rs)은 페이지와 건수를 같은 시점에 읽고 [상품](examples/supply/src/inventory.rs)은 공개 카탈로그와 내부 재고 화면을 분리한다. 재고 기준과 승인 규칙은 이 SQLite 예제에만 있다.
-
-**행사 등록부터 예약 확정까지** · [Agenda](examples/agenda/README.md)에서 편집자가 공연을 등록하고 좌석을 예약하고 티켓을 발급한다. 같은 [예약 모델](examples/agenda/src/reservations.rs)에서 일반 폼, JSON API, 관리 화면, 권한과 감사를 연결한다. 비회원은 [공개 안내](docs/WEB.md#p6-공개-경로와-입력-선언)를 볼 수 있다. [날짜·금액·JSON·UUID](docs/DATABASES.md#p7-타입별-왕복과-호환) · [기존 테이블 변경과 복구](docs/DATABASES.md#p8-기존-테이블-변경)
-
-**예약을 확정하고 안내문 보내기** · [Agenda의 첨부와 확정 메일](examples/agenda/README.md#첨부와-확정-메일)에서는 수령 안내와 직원용 기록을 구분한다. 예약 확정과 함께 발송 요청을 저장하고 워커가 담당자의 현재 권한을 확인해 안내문만 보낸다. 로컬에서 시작하고 SMTP와 S3 호환 저장소를 따로 선택할 수 있다.
-
-**기존 서비스를 이전하기** · `nuages migrations check`로 DB 연결 없이 선언과 변경 파일을 비교한다. [Agenda 전환 연습](docs/RECOVERY.md#p18-agenda-실행-파일-교체와-복귀)은 예약을 유지한 채 열을 추가하고 중단된 이전을 재개한다. [운영자용 작업 조회](docs/TASKS.md#상태와-요청별-작업-조회)로 발송 상태를 확인한다.
-
-**두 접수대와 한 자리** · [발표 입장과 보고서](examples/agenda/README.md#발표-입장과-행사별-보고서)에서는 두 직원이 같은 발표의 마지막 자리를 접수해도 한 건만 확정된다. 같은 배지는 기존 영수증을 돌려준다. 보고서는 고유 참석자 수, 매출과 트랙별 가격 순위를 한 시점에서 읽는다. [실제 핸들러](examples/agenda/src/talks.rs) · [ORM 사용법](docs/MODELS.md#p9-복합-조회와-집계) · [저장점과 읽기 전용 스냅샷](docs/DATABASES.md#p9-트랜잭션과-취소)
+[첫 앱 실행](#run-your-first-app) · [문의 서비스 만들기](docs/FIRST_APP.md) · [공개 API](docs/API.md) · [설치](docs/PACKAGING.md) · [기존 앱 이전](docs/UPGRADING.md) · [지원 범위](docs/SUPPORT.md) · [검증 결과](docs/RELEASE.md) · [License](#license)
 
 ## Run your first app
 
-개발에는 최신 stable Rust와 Cargo를 권장한다. 최소 지원 버전은 1.95다. 이 저장소 루트에서 실행한다. [CLI 설치 안내](crates/nuages-cli/README.md) · [기존 앱 업그레이드](docs/UPGRADING.md) 새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
+개발에는 최신 stable Rust와 Cargo를 권장한다. 최소 지원 버전은 1.95다. 이 저장소 루트에서 실행한다. [CLI 설치 안내](crates/nuages-cli/README.md) · [기존 앱 업그레이드](docs/UPGRADING.md)
+
+새 앱은 예제 코드와 로컬 Nuages를 참조하는 `Cargo.toml`을 받는다. `../my-board`에는 아직 없는 디렉터리를 지정한다.
 
 ```sh
 cargo build --locked -p nuages-cli
@@ -213,18 +169,26 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 
 조회 경로만 바꿨다면 `./db verify pg mysql --queries`, 기존 인덱스 변경은 `./db verify mysql --migrations=keys`처럼 [검사 대상을 선택](docs/LOCAL_DEVELOPMENT.md#마이그레이션-검사-선택)한다. 필요한 묶음을 한 명령에 넣으면 같은 Cargo 실행에서 준비한다. 비가역 변경에 대비한 [별도 DB 복원 연습](docs/OPERATIONS.md#이전-버전으로-복원하는-연습)은 `./db rehearse sqlite`부터 실행할 수 있다.
 
+## 계정과 운영
+
+새 계정의 기본 저장 방식은 Argon2id 7 MiB·5회다. 19 MiB·2회와 PBKDF2-HMAC-SHA256도 선택할 수 있다. P66 앱은 [기존 계정을 읽는 버전부터 전환](docs/UPGRADING.md#p66-앱을-현행-개발판으로-옮기기)한다. [인증 설정](docs/SECURITY.md#비밀번호-저장-정책-전환) · [로그인 비용](docs/LOAD.md#개발판의-로그인-비용) · [작업과 종료](docs/RUNTIME.md) · [복구](docs/RECOVERY.md)
+
+[Lantern](docs/FIRST_APP.md)은 개인 문의와 담당 직원의 수정 이력을 처음부터 만든다. [Orchard](dev/orchard/README.md)는 기존 접수·부품·계정과 대기 작업을 보존하며 새 버전으로 옮긴다. [앱별 이력](docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기) · [서버 DB의 날짜와 금액](docs/NATIVE_STORAGE.md)
+
 ## 어디서 시작할까
 
 | 목적 | 읽을 문서 |
 | --- | --- |
+| 앱에서 시작하기 | [Board](examples/board) · [Shop](examples/shop/README.md) · [Agenda](examples/agenda/README.md) · [Books](examples/books/README.md) · [Supply](examples/supply/README.md) |
+| 한 모델을 폼·API·관리자로 연결하기 | [튜토리얼](docs/FIRST_APP.md) · [업무별 선언 고르기](docs/API.md#작업에-맞는-선언-고르기) · [키가 있는 링크](docs/WEB.md#같은-키로-링크와-조회-경로를-정의하기) |
 | 지원 환경과 후보 검토 결과 | [버전과 호환성](docs/SUPPORT.md) · [배포 검토](docs/RELEASE.md) · [기동과 복구](docs/OPERATIONS.md) |
 | 보안 문제와 의존성 | [비공개 제보 안내](SECURITY.md) · [의존성 공지와 라이선스](docs/DEPENDENCIES.md) |
 | 현재 범위와 범용 풀스택의 완성 기준 | [제품 결정](docs/DECISIONS.md) |
 | 개발 준비와 서버 DB 선택, 테스트 명령 | [로컬 개발 환경](docs/LOCAL_DEVELOPMENT.md) |
 | ORM 조회와 성능 | [읽기 전용 열 선택](docs/MODELS.md#저장-모델과-조회-결과) · [검색 200페이지 전후 비교](docs/LOAD.md#p17-검색-페이지-비교) |
 | 기존 앱의 설정·DB·API 전환 | [업그레이드](docs/UPGRADING.md) |
-| 다음 개발 세션의 출발점 | [구현 순서와 완료 기준](docs/ROADMAP.md) · [AI 병렬 분담](docs/DELIVERY.md#p6부터-나누는-작업) |
-| Django와 비교한 지원 범위 | [행사·예약 사례와 업무별 차이](docs/RESEARCH.md#django와-비교한-업무) |
+| 다음 개발 세션의 출발점 | [구현 순서와 완료 기준](docs/ROADMAP.md) · [AI 병렬 분담](docs/DELIVERY.md#전면-리팩토링의-병렬-개발) |
+| Django와 비교한 지원 범위 | [독립 앱의 SQL과 개발 비용](docs/RESEARCH.md#독립-앱-lantern과-django-비교) · [행사와 예약](docs/RESEARCH.md#django와-비교한-업무) |
 | 생성한 앱에 모델과 화면 추가 | [도서 목록·개인 서재·관리자 실습](examples/books/README.md) |
 | 사용자 코드와 패키지 경계 | [공개 API](docs/API.md) · [아키텍처](docs/ARCHITECTURE.md) |
 | 모델·ORM·스키마·폼 | [모델과 데이터 표현](docs/MODELS.md) |
@@ -236,6 +200,51 @@ MySQL 8.4는 `pg` 대신 `mysql`을 사용한다. 둘 다 필요하면 `./db up 
 | 인증·권한·조직·감사 | [접근 제어와 무결성](docs/SECURITY.md) |
 | 병렬 작업, 변경별 검사와 CI 비용 | [개발과 CI](docs/DELIVERY.md) |
 | 이전 실험 결과, 한계와 원자료 | [연구 근거](docs/RESEARCH.md) |
+
+<details>
+<summary>기능별 코드와 실험 찾아보기</summary>
+
+**기존 앱에 기능 추가** · [관계를 이름으로 읽기](docs/MODELS.md#이름-있는-조회-결과와-관계) · [화면과 관리 명령의 공통 조회](docs/API.md#화면과-명령에서-같은-보고서-쓰기) · [타입으로 JSON 경로 선언](docs/WEB.md#요청과-응답-타입으로-json-경로-선언하기) · [관리자 화면 구성](docs/WEB.md#모델별-관리-작업과-표시) · [테스트 앱 시작](docs/API.md#테스트-계정과-브라우저-준비) · [빌드 중복 줄이기](docs/LOCAL_DEVELOPMENT.md#같은-소스에서-검사를-묶는-방법)
+
+**기존 서비스 확장** · [권한이 적용된 재고 집계](docs/MODELS.md#권한을-적용한-열-선택과-집계) · [품번 입력과 저장](docs/WEB.md#모델-문자열의-입력과-저장) · [기존 API 이름 유지](docs/API.md#공개-작업-id) · [외부 테이블 일부만 읽기](docs/EXISTING_DATABASES.md#외부-테이블의-일부-열만-읽기) · [배포 전 진단](docs/OPERATIONS.md#앱-선언과-배포-설정-검사)
+
+**폼과 API** · [여러 행 입력](docs/MODELS.md#여러-행을-받는-formset) · [부모·자식 편집](docs/WEB.md#일반-폼과-api의-자식-저장) · [모델의 입력 규칙 재사용](docs/MODELS.md#p27-모델의-입력-규칙을-폼에서-좁히기) · [요청과 응답 구조체](docs/API.md#p27-폼과-api-선언-선택하기) · [오류 위치와 OpenAPI](docs/WEB.md#p27-입력-오류와-스키마-참조) · [P27~P34 개발 계획](docs/ROADMAP.md#p27부터-p34까지-풀스택-개발)
+
+**ORM** · [선택 열을 벡터로 받기](docs/MODELS.md#필요한-열을-벡터로-받기) · [SQL 횟수와 실행 계획](docs/MODELS.md#sql-실행-횟수와-계획-확인하기) · [앱별 메모리와 빌드 비용](docs/ORM_PERFORMANCE.md) · [데이터 API 안정화 범위](docs/SUPPORT.md#p26-데이터-api-안정화-범위)
+
+**기존 프로젝트** · [기존 DB에서 모델 생성과 조회](docs/EXISTING_DATABASES.md) · [분기와 병합](docs/DATABASES.md#이력-분기와-순서를-보존하는-병합) · [새 설치 압축](docs/DATABASES.md#빈-db에-압축-이력-적용하기) · [Books 저자와 대출](examples/books/README.md#9-저자와-대출을-분리해서-추가하기) · [공용 모듈](examples/desk-kit/README.md#기존-공지에-읽음-확인-추가하기)
+
+**모델 조회** · [조건과 정렬을 클로저로 작성하기](docs/MODELS.md#모델에서-조건과-정렬-선택하기) · [지정한 행 수만 읽기](docs/MODELS.md#정해진-행-수와-페이지-구분하기) · [현재 사용자의 목록 좁히기](docs/API.md#5-orm-자동-처리와-직접-작성한-뷰)
+
+**쓰기와 동시성** · [고유 키와 일괄 변경](docs/MODELS.md#고유-키로-생성과-갱신-구분하기) · [잠금과 재시도](docs/DATABASES.md#행-잠금과-재시도) · [목표 버전 이동](docs/DATABASES.md#목표-버전까지-적용하거나-되돌리기) · [주문·재고 경합 결과](docs/RELEASE.md#실제-http-서버의-동시-쓰기)
+
+**대량 조회와 이전** · [서브쿼리·윈도·집합](docs/MODELS.md#대량-조회와-sql-조합) · [Supply 재고 이동](examples/supply/README.md#상품별-재고-이동-읽기) · [Agenda 접수대](examples/agenda/README.md#접수대에서-다음-발표-찾기) · [100만 행까지 읽기](docs/LOAD.md#p23-대량-조회와-메모리) · [백필 중단과 재개](docs/RECOVERY.md#p23-구간-복사-중단과-재개)
+
+**값과 DB 함수** · [현지 날짜로 공연 조회](examples/agenda/README.md#현지-날짜로-공연-찾기) · [승인 월별 매출](examples/shop/README.md#승인-시각-기준-월별-매출) · [문자열·금액·JSON 경로](docs/MODELS.md#값과-db-함수) · [기존 데이터 변환과 복구](docs/RECOVERY.md#p22-범위-검사와-값-변환-복구)
+
+**계산과 집계** · [계산 열과 정렬](docs/MODELS.md#한-행에서-값을-계산하고-결과별로-정렬하기) · [조건부 집계](docs/MODELS.md#조건부-집계와-상위-그룹) · [Shop 통화별 상위 구매자](docs/API.md#통화별로-상위-구매자-조회하기) · [과거 모델로 데이터 이전](docs/DATABASES.md#과거-모델로-데이터-옮기기) · [Books 출판사 분리](examples/books/README.md#8-실행-예제에서-출판사-연결하기)
+
+**관계와 기존 데이터** · [상품과 태그를 함께 조회](docs/MODELS.md#한-페이지에-관계를-연결하기) · [게시글별 댓글과 태그](examples/board/README.md#토론-모아보기의-조회-방식) · [관계 추가·제거·교체](docs/API.md#중간-모델로-관계-집합-바꾸기) · [기존 발주를 유지하며 품번 변경](examples/supply/README.md#기존-상품의-고유-품번-옮기기) · [모델과 테이블 이름 변경](docs/DATABASES.md#모델과-테이블-이름-변경)
+
+**조회와 변경 미리보기** · [조회 조건 재사용과 SQL 확인](docs/MODELS.md#조회-분기와-sql-미리보기) · [검색과 정렬](docs/WEB.md#여러-열에서-검색하고-정렬하기) · [페이지와 링크](docs/API.md#직접-작성한-목록에서-페이지-사용하기) · [이력 파일 작성 전 비교](docs/DATABASES.md#기록-전에-변경-내용-미리-보기)
+
+**직원 권한과 변경 이력** · [기본 CRUD 설정](docs/API.md#직원-전용-crud로-시작하기)으로 조회·추가·수정·삭제를 따로 허용하고 [관리 홈](docs/WEB.md#여러-모델을-묶는-관리-홈)에서 업무별 화면을 연결한다. [Desk Kit](examples/desk-kit/README.md)는 Board 댓글 앱과 Supply가 공유하는 직원 공지 예제다. 같은 모듈이 관리자와 JSON API, 공지 현황, 프랑스어 번역과 집계 명령을 등록한다.
+
+**같은 모델을 여러 화면에서 사용하기** · [폼과 API에 모델 필드 재사용](docs/MODELS.md#모델-필드를-폼과-직접-만든-api에서-재사용하기) · [관계의 ID 입력과 중첩 응답](docs/MODELS.md#관계-키를-입력하고-중첩-객체로-읽기) · [이름 있는 경로와 목록 필터](docs/WEB.md#자동-목록의-링크와-필터-이름) · [권한을 적용한 보고서 조회](docs/API.md#등록한-리소스를-보고서에서-읽기)
+
+**게시판에 댓글 추가하기** · [Discussion 실행 안내](examples/board/README.md)에서는 기본 Board를 가져와 게시된 글에 대한 댓글, 검색, 내 댓글 수정과 관리자 숨김·복원을 추가한다. 기존 앱과 CLI가 생성하는 게시판은 그대로 사용할 수 있다.
+
+**공개 상품부터 발주까지** · [Supply 실행 안내](examples/supply/README.md)에서 상품을 등록하고 재고가 기준 이하인 상품을 확인한 뒤 발주를 신청한다. [직원용 현황](examples/supply/src/restock.rs)은 페이지와 건수를 같은 시점에 읽고 [상품](examples/supply/src/inventory.rs)은 공개 카탈로그와 내부 재고 화면을 분리한다. 재고 기준과 승인 규칙은 이 SQLite 예제에만 있다.
+
+**행사 등록부터 예약 확정까지** · [Agenda](examples/agenda/README.md)에서 편집자가 공연을 등록하고 좌석을 예약하고 티켓을 발급한다. 같은 [예약 모델](examples/agenda/src/reservations.rs)에서 일반 폼, JSON API, 관리 화면, 권한과 감사를 연결한다. 비회원은 [공개 안내](docs/WEB.md#p6-공개-경로와-입력-선언)를 볼 수 있다. [날짜·금액·JSON·UUID](docs/DATABASES.md#p7-타입별-왕복과-호환) · [기존 테이블 변경과 복구](docs/DATABASES.md#p8-기존-테이블-변경)
+
+**예약을 확정하고 안내문 보내기** · [Agenda의 첨부와 확정 메일](examples/agenda/README.md#첨부와-확정-메일)에서는 수령 안내와 직원용 기록을 구분한다. 예약 확정과 함께 발송 요청을 저장하고 워커가 담당자의 현재 권한을 확인해 안내문만 보낸다. 로컬에서 시작하고 SMTP와 S3 호환 저장소를 따로 선택할 수 있다.
+
+**기존 서비스를 이전하기** · `nuages migrations check`로 DB 연결 없이 선언과 변경 파일을 비교한다. [Agenda 전환 연습](docs/RECOVERY.md#p18-agenda-실행-파일-교체와-복귀)은 예약을 유지한 채 열을 추가하고 중단된 이전을 재개한다. [운영자용 작업 조회](docs/TASKS.md#상태와-요청별-작업-조회)로 발송 상태를 확인한다.
+
+**두 접수대와 한 자리** · [발표 입장과 보고서](examples/agenda/README.md#발표-입장과-행사별-보고서)에서는 두 직원이 같은 발표의 마지막 자리를 접수해도 한 건만 확정된다. 같은 배지는 기존 영수증을 돌려준다. 보고서는 고유 참석자 수, 매출과 트랙별 가격 순위를 한 시점에서 읽는다. [실제 핸들러](examples/agenda/src/talks.rs) · [ORM 사용법](docs/MODELS.md#p9-복합-조회와-집계) · [저장점과 읽기 전용 스냅샷](docs/DATABASES.md#p9-트랜잭션과-취소)
+
+</details>
 
 ## 개발 원칙
 

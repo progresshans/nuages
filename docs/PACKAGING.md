@@ -8,7 +8,7 @@
 
 원격 후보의 `apps`는 [독립 설치 도구](../dev/standalone.py)를 두 환경에서 실행한다. `release`도 같은 경로를 포함한다.
 
-- macOS에서는 저장소 밖에 새 디렉터리를 만들고 소스와 CLI 아카이브의 지문을 확인한다. 잠금 파일을 포함한 CLI 패키지를 설치한다. 소스의 `minimal`·`board`와 고정 Git의 `api`·`new-module`을 생성한다. 같은 이름으로 생성이 거부되는지, 실제 잠금 파일이 선택한 소스를 쓰는지 확인한다.
+- macOS에서는 저장소 밖에 새 디렉터리를 만들고 소스와 CLI 아카이브의 지문을 확인한다. 잠금 파일을 포함한 CLI 패키지를 설치한다. 소스의 `minimal`·`board`와 고정 Git의 `api`·`new-module`을 생성한다. 별도로 새 `minimal`의 두 파일을 바꿔 [Lantern](FIRST_APP.md)을 실행한다. 같은 이름으로 생성이 거부되는지, 실제 잠금 파일이 선택한 소스를 쓰는지 확인한다.
 - Linux에서는 이미 기동한 격리 서버를 재사용하고 API 앱을 PostgreSQL 전용과 MySQL 전용으로 각각 빌드한다. 드라이버 트리와 실제 접속을 함께 확인한다. 다른 서버나 SQLite 드라이버를 함께 켜지 않는다.
 - 생성한 메모 앱에서 이력 생성·적용·재적용과 DB 진단을 확인한다. 실제 HTTP 프로세스 두 번으로 가입과 로그인, 다른 계정의 접근 거절, 수정과 오래된 버전 충돌, 정상 종료와 재시작 후 검색을 확인한다. Board는 빌드와 등록한 경로를 확인한다.
 
@@ -25,6 +25,30 @@ python3 dev/registry-check "$bundle"
 `bundle`은 현재 커밋에서 `dev/package`로 만든 신뢰하는 새 경로다. [검사](../dev/registry-check)는 이번 실행을 위한 임시 Cargo 홈에서 CLI와 매크로 아카이브의 출처와 파일 내용을 확인한다. 독립 CLI를 설치한 뒤 `new --registry rehearsal`로 세 템플릿의 잠금 파일에서 런타임과 매크로의 버전·출처·체크섬을 대조한다. API 앱에 `new-module`로 만든 모듈을 연결해 빌드하고 경로 등록과 초기 DB 적용 및 재적용을 확인한다. 끝나면 임시 산출물을 정리한다.
 
 이때만 런타임 복사본에서 매크로와 고정 Git 의존성이 임시 레지스트리를 가리키게 한다. OpenID Connect는 검토한 Git 커밋을 그대로 묶는다. 같은 이름과 버전을 가진 crates.io 의존성으로 대체하지 않는다. 검사 도구는 발행이나 사용자 Cargo 설정 변경을 수행하지 않는다. 실제 발행 전에는 레지스트리 의존성 결정, 소유 권한 확인, 원래 매니페스트의 설치와 고지 검토가 추가로 필요하다.
+
+## 전면 리팩토링 개발판 소스
+
+[검증 커밋](https://github.com/progresshans/nuages/tree/b72c8dca96d58dba5eb39964427e0395cc57b7a7)을 체크아웃하고 `python3 -B dev/package <새-폴더>`로 만든 파일이다. 출력 폴더에서 `shasum -a 256 -c SHA256SUMS`로 묶음을 확인한다. 아래 지문은 이 소스 기준이다. 후속 문서 변경을 포함한 커밋으로 다시 묶으면 소스 지문이 달라진다.
+
+| 로컬에서 만든 평가 파일 | SHA-256 |
+| --- | --- |
+| `nuages-0.1.0-dev-b72c8dca96d5-source.tar.gz` | `5b7a062000f4281dbf3f8d0eb050a5c643b336da8d1a43856eaa4b00413effd7` |
+| `nuages-cli-0.1.0-dev.crate` | `39134130823bb5089f08df99c26ccfea2337e79696565d2ee02c5c504b5f98b0` |
+| `nuages-derive-0.1.0-dev.crate` | `174fa2ace0e82ed4ee2ab9401078ae00fec2d8d551754e1a4877cd0535ef4dbf` |
+| `source.json` | `1b46f7a9eac15d12436198320cc5ab33a91b31749671c50dccd3c7f7c6bd7ef2` |
+
+[원격 패키지 검사](https://github.com/progresshans/nuages/actions/runs/52306959327/job/161767659968)에서 각 파일의 내부 지문을 검증했다. 로그에 공개된 CLI와 매크로의 지문도 로컬 파일과 일치했다. `source.json`은 잠금 파일의 외부 Rust 패키지 454개를 기록한다. [임시 레지스트리](#로컬-레지스트리에서-새-앱-설치-검토)는 실제 발행본과 소스 지정이 다르다.
+
+[macOS의 독립 설치](https://github.com/progresshans/nuages/actions/runs/52306959327/job/161767659484)는 CLI로 새 앱을 만들고, 실행 파일과 소유권 테스트를 함께 빌드한 다음 테스트가 실제 한 건 이상 통과했는지 확인했다.
+
+| 프로젝트 | 입력 | 신규 / 재사용한 산출물 | 빌드 시간(초) |
+| --- | --- | ---: | ---: |
+| minimal | bundle | 223 / 11 | 66.861 |
+| lantern | bundle | 3 / 231 | 4.474 |
+| api | git | 6 / 227 | 31.797 |
+| board | bundle | 81 / 192 | 63.851 |
+
+새 환경에서 최소 앱을 먼저 빌드했다. 그 다음 같은 런타임과 기능을 쓰는 Lantern에서는 세 항목만 컴파일했다. 설치 순서와 기존 의존성에 영향을 받으므로 앱 간 성능 순위로 해석하지 않는다.
 
 ## P66 개발판 패키지
 
