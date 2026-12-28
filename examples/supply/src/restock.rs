@@ -34,20 +34,17 @@ pub(super) async fn desk(ctx: Context, share_report: bool) -> Result<Response> {
     report.commit().await?;
 
     let links = ctx.page_links(&stock, "supply.restock", &[], &[])?;
-    let items = stock
-        .items
-        .into_iter()
-        .map(|product| {
-            let id = product.id.to_string();
-            let destination = if can_edit {
-                "inventory.admin_items_edit"
-            } else {
-                "inventory.admin_items_detail"
-            };
-            let edit = ctx.url_for(destination, &[("id", &id)])?;
-            Ok(json!({"product":product, "edit":edit, "shortage":product.shortage()}))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let destination = if can_edit {
+        "inventory.admin_items_edit"
+    } else {
+        "inventory.admin_items_detail"
+    };
+    let mut items = Vec::with_capacity(stock.items.len());
+    for product in stock.items {
+        let id = product.id.to_string();
+        let edit = ctx.url_for(destination, &[("id", &id)])?;
+        items.push(json!({"product":product, "edit":edit, "shortage":product.shortage()}));
+    }
     ctx.template(
         "restock.html",
         json!({

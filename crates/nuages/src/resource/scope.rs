@@ -245,8 +245,8 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
     }
 
     /// Return the resource's registered page size and retain its lookahead.
-    pub async fn page(&mut self, number: u32) -> Result<Page<V>> {
-        self.query.page_as::<V>(number).await
+    pub fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<V>>> + Send {
+        self.query.page_as::<V>(number)
     }
 
     /// Return the first visible match without fetching a whole page.

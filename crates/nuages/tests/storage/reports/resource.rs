@@ -74,6 +74,7 @@ async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Pa
     let (values, stats) = measure_queries(range.all()).await;
     assert_eq!(values?, page.items);
     assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+    drop(range);
     let hidden = items.select::<Hidden>();
     assert!(matches!(
         assert_queries(0, hidden.limit(1).all()).await,
