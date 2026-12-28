@@ -1,18 +1,18 @@
 //! Local operator checks. Parse all flags before reading optional settings
 //! and never include error chains or the raw environment in either format.
-use super::{App, Error, Result, bind_address, execute, option};
+use super::{App, Error, Output, Result, bind_address, execute, option};
 use crate::{Check, Database, Project};
 use serde_json::json;
 
 #[derive(Default)]
-struct Options {
+pub(super) struct Options {
     json: bool,
     deploy: bool,
     database: bool,
 }
 
 impl Options {
-    fn parse(mut args: &[&str]) -> Result<Self> {
+    pub(super) fn parse(mut args: &[&str]) -> Result<Self> {
         let mut flags = Self::default();
         let mut format = false;
         while !args.is_empty() {
@@ -101,8 +101,7 @@ async fn verify_database(project: &Project) -> Option<Check> {
     }
 }
 
-pub(super) fn run(mut app: App, args: &[&str]) -> Result<()> {
-    let options = Options::parse(args)?;
+pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
     let mut issues = Vec::new();
     match option("NUAGES_ORIGIN") {
         Ok(Some(value)) => app = app.origin(&value),
@@ -158,36 +157,34 @@ pub(super) fn run(mut app: App, args: &[&str]) -> Result<()> {
         };
     }
     let ok = !issues.iter().any(Check::is_error);
-    if options.json {
+    let mut output = if options.json {
         let binary = std::env::current_exe().ok();
         let binary = binary
             .as_deref()
             .and_then(|path| path.file_name()?.to_str());
-        println!(
-            "{}",
-            json!({
-                "version": 1, "nuages": env!("CARGO_PKG_VERSION"), "binary": binary,
-                "ok": ok, "deploy": options.deploy, "database": database, "engine": engine,
-                "issues": issues,
-            })
-        );
+        Output::line(json!({
+            "version": 1, "nuages": env!("CARGO_PKG_VERSION"), "binary": binary,
+            "ok": ok, "deploy": options.deploy, "database": database, "engine": engine,
+            "issues": issues,
+        }))
     } else {
+        let mut output = Output::default();
         for issue in issues {
-            eprintln!("{issue}");
+            output.diagnostic(issue);
         }
         if options.database {
-            println!(
+            output.push(format!(
                 "Database check ({}) {database}.",
                 engine.unwrap_or("no connection")
-            );
+            ));
         }
         if ok {
-            println!("Application checks passed.");
+            output.push("Application checks passed.");
         }
+        output
+    };
+    if !ok {
+        output = output.failed(Error::Invalid("application checks failed"));
     }
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::Invalid("application checks failed"))
-    }
+    Ok(output)
 }
