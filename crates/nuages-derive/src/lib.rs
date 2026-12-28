@@ -3,6 +3,7 @@ mod check;
 mod named;
 mod projection;
 mod queryset;
+mod route;
 mod shorthand;
 
 use proc_macro::TokenStream;
@@ -14,6 +15,14 @@ use syn::{
     Data, DeriveInput, Error, Fields, Ident, Lit, LitInt, LitStr, Path, Result, Type,
     parse_macro_input, spanned::Spanned,
 };
+
+/// Bind named integer or UUID path parameters to a typed link and handler.
+#[proc_macro_derive(RouteParams)]
+pub fn derive_route_params(input: TokenStream) -> TokenStream {
+    route::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
 
 #[proc_macro_derive(Model, attributes(model, column, schema))]
 pub fn derive_model(input: TokenStream) -> TokenStream {
@@ -196,18 +205,23 @@ pub fn schema(input: TokenStream) -> TokenStream {
 }
 
 fn runtime(path: Option<Path>) -> Result<Tokens> {
+    let root = framework(path)?;
+    Ok(quote!(#root::data))
+}
+
+fn framework(path: Option<Path>) -> Result<Tokens> {
     if let Some(path) = path {
-        return Ok(quote!(#path::data));
+        return Ok(quote!(#path));
     }
     match crate_name("nuages").map_err(|e| Error::new(Span::call_site(), e))? {
         FoundCrate::Name(name) => {
             let dep = format_ident!("{}", name);
-            Ok(quote!(::#dep::data))
+            Ok(quote!(::#dep))
         }
         // Cargo identifies the package, not the target. A doctest or
         // example has its own crate root. The runtime also aliases itself
         // as nuages, so one absolute path works in all of these targets.
-        FoundCrate::Itself => Ok(quote!(::nuages::data)),
+        FoundCrate::Itself => Ok(quote!(::nuages)),
     }
 }
 

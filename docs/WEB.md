@@ -394,6 +394,30 @@ pub fn app() -> App {
 
 `methods.html`과 `recover.html`도 앱에서 교체할 수 있다. [가입·최초 비밀번호·키 복구](../crates/nuages/src/auth/github/tests/pages.rs)와 [메일 확인·기존 계정 로그인](../crates/nuages/src/auth/github/tests/mail_pages.rs) 검사는 실제 화면에서 제출 주소와 CSRF 값을 읽어 사용한다. 오류가 났을 때 비밀번호·키·비공개 추가 입력을 다시 채우지 않는다.
 
+### 같은 키로 링크와 조회 경로를 정의하기
+
+[Shop 승인 상태와 영수증](../examples/shop/src/routes/checkout.rs)처럼 같은 키를 여러 주소에서 읽고 쓰면 구조체에 모은다. 간단한 한 경로는 기존 `Route`와 `ctx.url_for`를 써도 된다.
+
+```rust
+#[derive(RouteParams)]
+struct OrderKeys {
+    org: Key<Organization>,
+    id: Key<Purchase>,
+}
+
+const PROGRESS: NamedRoute<OrderKeys> = NamedRoute::new(
+    "shop.order_progress",
+    "/api/organizations/{org}/order-requests/{id}/",
+);
+
+let app = app.route(PROGRESS.get_typed(progress).conditional());
+let link = PROGRESS.url(&ctx, &OrderKeys { org, id })?;
+```
+
+`progress(ctx: Context, keys: OrderKeys)`에서 `keys.org`와 `keys.id`는 해당 모델의 키다. 정수와 UUID는 `Key<M>`와 `UuidKey<M>`로 구분한다. 등록 시 중괄호 안 이름과 구조체 이름을 대조한다. 필드 순서는 무관하다. [이름·타입과 URL 검사](../crates/nuages/tests/storage/routes.rs)는 요청, 역방향 URL과 OpenAPI에 같은 제약이 적용되는지 확인한다.
+
+`get`은 직접 응답을 만드는 JSON 조회, `get_typed`는 DTO 응답, `page`는 HTML 조회에 사용한다. `url_with`는 대상 경로의 쿼리 규칙을 검사한다. 링크만 만들 때 조회나 사용자 권한 검사를 대신하지 않는다. 본문이 있는 쓰기, 슬러그, 임의 문자열은 기존 경로 선언을 사용한다.
+
 ## 2. 요청 수명
 
 1. 경로와 메서드를 결정하고 요청 ID를 발급한다. 허용된 Host를 확인한다.

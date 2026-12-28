@@ -15,6 +15,8 @@ pub use form_view::FormView;
 mod lifecycle;
 mod webhook;
 pub use webhook::{Webhook, WebhookRequest};
+mod named;
+pub use named::{NamedRoute, RouteKey, RouteParams};
 mod params;
 pub use params::{HeaderParam, QueryParam};
 pub(crate) use params::{PathKind, QueryKind};
@@ -58,6 +60,7 @@ pub(crate) struct Contract {
     pub query: Vec<QueryParam>,
     pub headers: Vec<HeaderParam>,
     path: Vec<(&'static str, PathKind)>,
+    typed_keys: Option<usize>,
     pub input: Option<JsonBody>,
     pub output: Output,
     pub lifecycle: lifecycle::Lifecycle,
@@ -142,6 +145,7 @@ impl<V: 'static> Route<V> {
                 rate_limit: None,
                 paged: false,
                 conditional: false,
+                typed_keys: None,
                 post_success: PostSuccess::Standard,
             },
         }
