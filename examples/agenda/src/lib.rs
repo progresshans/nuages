@@ -1,10 +1,11 @@
 //! Event editing and a public schedule. Only the editor sees internal notes.
-use nuages::ChildWrites;
 use nuages::prelude::*;
 #[cfg(feature = "delivery")]
 mod delivery;
 #[cfg(feature = "delivery")]
 pub use delivery::app_with_mailer;
+#[cfg(feature = "html")]
+mod event_admin;
 mod inquiries;
 mod performances;
 mod presentations;
@@ -14,10 +15,49 @@ mod talks;
 mod workshops;
 pub use performances::Performance;
 pub use presentations::Presentation;
-pub use profile::accounts_with_profile;
+pub use profile::{accounts, accounts_with_profile};
 pub use reservations::{Reservation, Ticket};
 pub use talks::talk_directory;
 pub use workshops::issue_invite;
+
+/// Build Agenda with [`accounts`]. The delivery variant uses the same
+/// schedule and booking resources with extra attachment slots and a task.
+pub fn app() -> App {
+    configure(
+        App::new("Agenda"),
+        event_resource(),
+        reservations::resource(),
+    )
+}
+
+fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>) -> App {
+    #[cfg(feature = "translations")]
+    let app = app.locale(presentations::english());
+    let app = app.accounts(accounts());
+    #[cfg(feature = "html")]
+    let app = app
+        .admin_site("/admin/")
+        .template("guide.html", include_str!("guide.html"))
+        .template_in("agenda", "review.html", include_str!("review.html"));
+
+    app.module("agenda.schedule", |app| install_schedule(app, events))
+        .mount(performances::resource())
+        .mount(bookings)
+        .mount(reservations::tickets())
+        .module("agenda.talks", talks::register)
+        .module("agenda.inquiries", inquiries::register)
+        .module("agenda.workshops", workshops::register)
+        .module("agenda.profile", profile::register)
+}
+
+fn install_schedule(app: App, events: Resource<Event>) -> App {
+    app.mount(events).mount(guest_program()).management(
+        "viewer",
+        &["username"],
+        "Grant schedule viewing to an existing non-staff user",
+        async |app, args| grant_viewer(app, args[0]).await,
+    )
+}
 
 #[derive(Model)]
 #[model(name = "agenda.Event", table = "agenda_event", audit = Required)]
@@ -119,18 +159,9 @@ projection! {
     Program for Event { id, title, room, seats }
 }
 
-pub fn app() -> App {
-    configure(
-        App::new("Agenda"),
-        Resource::new(),
-        reservations::resource(),
-    )
-}
-
-fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>) -> App {
-    #[cfg(feature = "translations")]
-    let app = app.locale(presentations::english());
-    let events = events
+fn event_resource() -> Resource<Event> {
+    let writes = ChildWrites::new().create().update().delete().extra(2);
+    let events = Resource::new()
         .name("agenda.events")
         .api("/api/events/")
         .search(Event::TITLE)
@@ -138,42 +169,14 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
             "talks",
             Presentation::EVENT,
             presentations::resource(),
-            ChildWrites::new().create().update().delete().extra(2),
+            writes,
         );
     #[cfg(feature = "html")]
-    let events = events
-        .pages("/events/")
-        .admin(
-            Admin::at("/admin/events/")
-                .label("행사 관리")
-                .column(Event::TITLE)
-                .column(Event::ROOM)
-                .column(Event::TRACK)
-                .column(Event::SEATS)
-                .column(Event::APPROVED)
-                .search(Event::TITLE)
-                .search(Event::ROOM)
-                .filter_by(Event::TRACK)
-                .filter_by(Event::SEATS)
-                .filter_by(Event::APPROVED)
-                .sortable(Event::TITLE)
-                .sortable(Event::ROOM)
-                .sortable(Event::SEATS)
-                .history()
-                .list_edit(Event::TITLE),
-        )
-        .admin_page_for("inquiries", "문의함", editor, |view| async move {
-            Response::redirect(&view.page_url(view.page()?, "inquiry.inbox", &[], &[])?)
-        })
-        .admin_page("pending", "승인 대기 행사 JSON", |view| async move {
-            let pending = view
-                .objects()
-                .filter(Event::APPROVED.is_null())
-                .page(view.page()?)
-                .await?;
-            Response::json_attachment("pending-events.json", pending)
-        });
+    let events = event_admin::attach(events.pages("/events/"));
+    events
+}
 
+fn guest_program() -> Resource<Event> {
     // Keep the guest program identical for editors and anonymous visitors.
     let guide = Resource::<Event>::new()
         .name("agenda.program")
@@ -185,12 +188,6 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
                 .slug("slug")
                 .query("q"),
         );
-    let app = app.accounts(profile::accounts());
-    #[cfg(feature = "html")]
-    let app = app
-        .admin_site("/admin/")
-        .template("guide.html", include_str!("guide.html"))
-        .template_in("agenda", "review.html", include_str!("review.html"));
     #[cfg(feature = "html")]
     let guide = guide.view(
         Route::list_page("program", "/guide/{slug}/", program)
@@ -198,22 +195,7 @@ fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>)
             .slug("slug")
             .query("q"),
     );
-    let app = app
-        .module("agenda.schedule", |app| {
-            app.mount(events).mount(guide).management(
-                "viewer",
-                &["username"],
-                "Grant schedule viewing to an existing non-staff user",
-                async |app, args| grant_viewer(app, args[0]).await,
-            )
-        })
-        .mount(performances::resource())
-        .mount(bookings)
-        .mount(reservations::tickets());
-    app.module("agenda.talks", talks::register)
-        .module("agenda.inquiries", inquiries::register)
-        .module("agenda.workshops", workshops::register)
-        .module("agenda.profile", profile::register)
+    guide
 }
 
 async fn schedule(ctx: &ListView<Event>) -> Result<Page<Program>> {
