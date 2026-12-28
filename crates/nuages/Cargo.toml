@@ -14,7 +14,7 @@ csv = ["dep:csv"]
 cache = ["dep:hashlink"]
 redis = ["cache", "dep:redis", "dep:rustls"]
 files = ["dep:object_store", "axum/multipart"]
-s3 = ["files", "object_store/aws"]
+s3 = ["files", "object_store/aws", "dep:reqwest"]
 smtp = ["dep:lettre"]
 i18n = ["dep:icu_locale_core", "dep:icu_datetime", "dep:icu_decimal", "dep:icu_plurals", "dep:icu_provider"]
 github = ["dep:oauth2"]
@@ -80,6 +80,7 @@ tempfile.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls", "stream"] }
 object_store = { version = "0.14.3", default-features = false, features = ["fs"], optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

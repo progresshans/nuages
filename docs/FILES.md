@@ -115,9 +115,9 @@ API 변경 요청에는 세션, Origin, `X-CSRF-Token`이 필요하다. `.pages(
 
 ### 용량과 공급자 선택
 
-- 예제의 한도는 신청서 2개에 각각 1 MiB, 포스터 1개에 2 MiB다. [수신 처리기](../crates/nuages/src/attachments/upload.rs)는 실제 받은 바이트와 개수를 검사한다. 요청 한도는 등록한 개수와 크기의 곱을 합한 값에 multipart 헤더·폼용 64 KiB를 더한다. 용량 초과는 413, 개수 초과·빈 파일·잘못된 이름은 422다. 파일명은 경로 문자와 유니코드 줄·문단 구분 문자를 포함하지 않는 UTF-8 255바이트 이내로 받는다. 원본을 변환하지 않으며 MIME이나 확장자로 형식을 보증하지 않는다. 앱이 형식을 제한하려면 `.validate(...)`에서 실제 바이트를 검사한다.
-- 소형 문서용으로 한 요청의 파일을 메모리에 모은다. `FileStorage::local().max_concurrent(4).staging_ttl_secs(3600)`이 기본값이다. 동시에 처리하는 업로드와 다운로드 수를 제한하며 포화 시 503이다. 이 수치는 프로세스 전체 메모리 한도가 아니다. 수신 시간은 `App::read_timeout`으로 정한다. 중단된 쓰기를 회수하는 유예 시간은 저장소의 최장 전송 지연을 감안해 정한다.
-- 기본 저장소는 `.local/files/objects/`이다. 로컬 쓰기는 임시 파일을 잠그고 조건부 하드 링크를 만든다. DB에 저장 성공을 기록할 때까지 임시 링크도 유지한다. `s3` 기능에서는 `app.file_storage(FileStorage::s3(endpoint, bucket, region, access_key, secret_key)?)`로 [S3 호환 저장소](../crates/nuages/src/attachments/provider.rs)를 선택한다. HTTPS를 사용하며 시험용 루프백 IP에서만 HTTP를 허용한다. 전용 비공개 버킷과 경로 방식 주소, 조건부 PUT, 사용자 메타데이터 보존, 단일 객체 GET·DELETE가 필요하다. PUT 후 다시 읽어 소유 표식과 내용을 검사한다. 자동 데이터 이전, 공개 서명 URL, 분할 전송 재개는 제공하지 않는다.
+- 예제의 한도는 신청서 2개에 각각 1 MiB, 포스터 1개에 2 MiB다. [수신 처리기](../crates/nuages/src/attachments/upload.rs)는 실제 받은 바이트와 개수를 검사한다. 요청 한도는 등록한 개수와 크기의 곱을 합한 값에 multipart 헤더·폼용 64 KiB를 더한다. 용량 초과는 413, 개수 초과·빈 파일·잘못된 이름은 422다. 파일명은 경로 문자와 유니코드 줄·문단 구분 문자를 포함하지 않는 UTF-8 255바이트 이내로 받는다. 원본을 변환하지 않으며 MIME이나 확장자로 형식을 보증하지 않는다. 앱이 형식을 제한하려면 `.validate_reader(...)`로 내용을 읽어 검사하거나 작은 파일에 `.validate(...)`를 사용한다.
+- `FileStorage::local().memory_threshold_bytes(256 * 1024).max_concurrent(4).staging_ttl_secs(3600)`이 기본값이다. 요청 하나에서 모든 문서가 **합쳐서** 메모리에 보관할 수 있는 원본 버퍼를 정한다. 남은 예산을 넘긴 문서는 익명 임시 파일을 사용하고 0은 항상 임시 파일을 선택한다. 업로드와 다운로드의 동시 처리 자리가 없으면 503이다. 이 설정은 파일 허용 크기나 프로세스 전체 메모리 상한을 정하지 않는다. 수신 시간은 `App::read_timeout`으로 정한다. 중단된 쓰기를 회수하는 유예 시간은 저장소의 최장 전송 지연을 감안해 정한다.
+- 기본 저장소는 `.local/files/objects/`이다. 로컬 쓰기는 임시 파일을 잠그고 조건부 하드 링크를 만든다. DB에 저장 성공을 기록할 때까지 임시 링크도 유지한다. `s3` 기능에서는 `app.file_storage(FileStorage::s3(endpoint, bucket, region, access_key, secret_key)?)`로 [S3 호환 저장소](../crates/nuages/src/attachments/provider.rs)를 선택한다. HTTPS를 사용하며 시험용 루프백 IP에서만 HTTP를 허용한다. 전용 비공개 버킷과 경로 방식 주소, 조건부 PUT, 사용자 메타데이터 보존, 단일 객체 GET·DELETE가 필요하다. 메모리에 남은 작은 파일은 기존 조건부 PUT을 쓴다. 임시 파일은 [동일한 저장소의 요청 서명](../crates/nuages/src/attachments/provider/remote.rs)으로 길이·원본 지문·소유 표식과 `If-None-Match: *`를 지정해 한 번의 PUT으로 전송한다. 리디렉션과 자동 재시도를 끄고 자격 증명이나 서명을 URL에 넣지 않는다. 두 경로 모두 PUT 후 다시 읽어 소유 표식과 내용을 검사한다. 자동 데이터 이전, 공개 서명 URL, 분할 전송 재개는 제공하지 않는다.
 
 전송 직전과 처리 기한을 연장할 때마다 모든 파일의 유효한 예약을 확인한다. 하나라도 만료되면 다음 파일을 보내지 않는다. 전송 전 만료된 예약은 DB에서만 지운다. **전송 결과가 불명확하면** 만료 후에도 객체가 없다는 이유로 기록을 지우지 않는다. 파일명은 제거하고 다음 `cleanup`에서 늦게 도착한 객체의 소유권을 대조한다. S3는 객체 메타데이터, Unix 로컬은 잠근 임시 파일과 같은 파일인지 확인한다. 확인할 수 없으면 자동 삭제하지 않으므로 늦은 전송이 없을 때도 기록이 남을 수 있다.
 
@@ -126,6 +126,33 @@ API 변경 요청에는 세션, Origin, `X-CSRF-Token`이 필요하다. `.pages(
 [라우터·권한·교체 검사](../crates/nuages/tests/storage/attachments.rs)와 [생성 충돌 검사](../crates/nuages/src/attachments/tests.rs)의 S3 경로는 별도 실행한다. 루프백 시험 서버와 전용 버킷에 `NUAGES_TEST_S3_ENDPOINT`, `NUAGES_TEST_S3_BUCKET`, `NUAGES_TEST_S3_ACCESS_KEY`, `NUAGES_TEST_S3_SECRET_KEY`를 지정한다. 시험 리전은 `us-east-1`이다. 호환 서버 결과를 다른 공급자의 보증으로 확대하지 않는다.
 
 [후속 작업](TASKS.md)에서 `ctx.attachments("instructions").await?`를 호출하면 해당 작업을 만든 리소스·레코드·버전과 현재 사용자의 접근 권한으로 그 항목만 읽는다. 새 버전의 파일로 바꿔 보내거나 원래의 권한을 가정하지 않는다. 서버 DB의 저장 동작은 `./db verify pg mysql --files`로 선택한다.
+
+### 큰 첨부를 읽고 검증하기
+
+[수신과 다운로드](../crates/nuages/src/attachments/transfer.rs)는 한 문서를 여러 조각으로 처리한다. 요청 본문을 읽을 때는 파일별 크기와 개수를 계속 검사한다. 문서 하나가 메모리 기준을 넘으면 그 문서의 원본만 임시 파일로 옮긴다. 마지막 핸들이 닫히면 운영체제가 임시 파일을 회수한다. 로컬에 게시할 때는 DB에 먼저 예약한 잠금 파일로 복사한 뒤 기존 조건부 연결과 실패 복구 절차를 사용한다. 큰 업로드에서는 수신용 임시 파일과 게시용 파일이 동시에 존재할 수 있다. 동시 요청 수에 맞춰 임시 볼륨 용량과 열린 파일 수를 계획한다. 임시 디렉터리가 메모리 파일 시스템인 환경은 그 비용도 확인한다.
+
+문서 내용 검사는 행 권한과 기대 버전을 확인한 뒤 DB 연결을 놓고 수행한다. `.validate_reader(...)`는 처음부터 읽을 수 있는 `std::io::BufRead`를 넘긴다. 검사기가 앞부분만 읽어도 게시 직전에 파일 전체를 다시 읽을 수 있다. `.validate(...)`는 기존대로 한 파일의 전체 바이트가 필요하며 두 검사를 모두 등록하면 둘 다 통과해야 한다. [Agenda](../examples/agenda/src/delivery.rs)는 64 KiB를 기준으로 정하고 확정 안내문의 UTF-8과 제어 문자를 줄 단위로 확인한다.
+
+HTTP 다운로드와 `Application::attachment_stream_for`는 전체 길이와 SHA-256이 일치한 뒤 계정·조직·소유 행·버전·파일 접근을 다시 확인한다. 첫 바이트가 나오기 전에 전체 읽기가 한 번 필요하다. 응답 중에 매 조각마다 DB에 재접속하지 않는다. 전송을 시작한 뒤 권한이 바뀌면 이미 승인한 응답을 회수할 수 없다.
+
+- 큰 로컬 객체는 검증한 파일 핸들을 유지한다. 첫 검사에서 64 KiB당 지문 32바이트를 남기고 응답의 각 조각을 다시 비교한다. 다른 프로세스가 내용을 바꿔도 일치하지 않는 조각은 내보내지 않는다. 파일 크기만큼 임시 디스크에 다시 쓰는 대신 두 번 읽는 비용이 든다. 지문 목록도 같은 메모리 기준을 넘으면 임시 파일을 쓴다.
+- 큰 외부 객체는 소유 표식을 확인하고 한 번의 GET으로 수신한 뒤 익명 임시 파일에서 응답한다. 전송 중 저장소 장애나 변조를 성공한 짧은 응답으로 처리하지 않는다.
+- 전송이 끝나거나 연결을 끊으면 파일과 동시 처리 자리를 반납한다. 서버는 응답을 보내는 동안 DB 연결을 보유하지 않는다. `attachment_for`와 `attachments_for`는 메일처럼 원본 바이트가 필요한 작업을 위해 전체 파일을 반환한다.
+
+```rust
+let mut file = app.attachment_stream_for(account_id, reference, file_id).await?;
+while let Some(chunk) = file.next_chunk().await? {
+    destination.write_all(&chunk).await?;
+}
+```
+
+위 예시의 `destination`은 `tokio::io::AsyncWriteExt`로 쓰는 대상이다. 응답을 직접 구성할 때는 `Response::stream_attachment("export.bin", file.into_chunks())?`로 조각을 전달할 수 있다. 앱이 파일명과 전달 대상을 결정하며 저장소 키는 노출하지 않는다.
+
+[대용량 비교](../crates/nuages/src/client/attachments.rs)는 4 MiB 문서 두 개를 같은 생성기로 보낸다. 전체 보관 설정과 128 KiB 설정에서 수신 직후 남은 원본 버퍼, 단건 전체 조회와 스트리밍의 조각 크기, 수신·게시·조회·재시작 시간을 분리한다. 원본 버퍼와 조각의 크기는 프로세스 최대 상주 메모리나 물리 디스크 쓰기량을 뜻하지 않는다. 실제 라우터에서 전송 중단, 한 개뿐인 DB 연결과 동시 전송 자리의 반환도 확인한다.
+
+```sh
+cargo test --locked -p nuages --lib --features files attachments:: -- --nocapture
+```
 
 ### 로컬 저장소를 다른 경로로 옮기기
 

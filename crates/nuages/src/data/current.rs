@@ -70,9 +70,17 @@ fn current() -> Result<Frame> {
     })
 }
 
-fn independent() -> Result<()> {
-    if matches!(current(), Ok(Frame::Active(_))) {
-        return Err(Error::Schema("cannot replace an active transaction".into()));
+/// An explicit connection request cannot silently commit independently of
+/// the current unit, or wait for a pool slot held by the same future.
+pub(crate) fn active() -> bool {
+    CURRENT
+        .try_with(|frame| matches!(frame, Frame::Active(_)))
+        .unwrap_or(false)
+}
+
+pub(crate) fn independent() -> Result<()> {
+    if active() {
+        return Err(Error::Schema(crate::db::NestedLease.to_string()));
     }
     Ok(())
 }

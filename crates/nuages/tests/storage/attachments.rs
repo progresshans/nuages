@@ -156,7 +156,8 @@ async fn s3_documents() -> Result<()> {
         &get("NUAGES_TEST_S3_ACCESS_KEY")?,
         &get("NUAGES_TEST_S3_SECRET_KEY")?,
     )?;
-    exercise(None, storage, false).await
+    // Exercise both the small conditional PUT and the streamed PUT.
+    exercise(None, storage.memory_threshold_bytes(6), false).await
 }
 
 async fn exercise(url: Option<String>, storage: FileStorage, local: bool) -> Result<()> {
@@ -302,6 +303,15 @@ async fn exercise(url: Option<String>, storage: FileStorage, local: bool) -> Res
             .await,
         Err(Error::NotFound)
     ));
+    let mut stream = app
+        .attachment_stream_for(peer.id, reference, &files[1].id)
+        .await?;
+    assert_eq!(stream.size, 6);
+    assert_eq!(
+        stream.next_chunk().await?.as_deref(),
+        Some(b"form B".as_slice())
+    );
+    assert!(stream.next_chunk().await?.is_none());
     assert_eq!(
         app.attachment_for(peer.id, reference, &files[0].id)
             .await?
@@ -327,6 +337,11 @@ async fn exercise(url: Option<String>, storage: FileStorage, local: bool) -> Res
     editor.get(private_url).await?.expect_status(200);
     assert!(matches!(
         app.attachments_for(peer.id, reference).await,
+        Err(Error::StaleVersion)
+    ));
+    assert!(matches!(
+        app.attachment_stream_for(peer.id, reference, &files[0].id)
+            .await,
         Err(Error::StaleVersion)
     ));
 
@@ -355,6 +370,11 @@ async fn exercise(url: Option<String>, storage: FileStorage, local: bool) -> Res
     };
     assert!(matches!(
         app.attachments_for(peer.id, latest).await,
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        app.attachment_stream_for(peer.id, latest, &files[0].id)
+            .await,
         Err(Error::NotFound)
     ));
     auth.set_active(peer.id, false).await?;

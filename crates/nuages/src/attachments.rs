@@ -2,6 +2,7 @@
 //! resource. Neither storage credentials nor object keys are application data.
 mod ledger;
 mod provider;
+mod transfer;
 mod upload;
 
 use futures_util::future::BoxFuture;
@@ -15,6 +16,8 @@ use tokio::sync::Semaphore;
 use crate::{Application, Error, Result, app::Runtime, auth::Actor, db::Pool};
 pub(crate) use ledger::{Batch, Record};
 pub use provider::FileStorage;
+pub use transfer::AttachmentStream;
+use transfer::Validation;
 pub(crate) use upload::Uploads;
 
 pub(crate) const SCHEMA: &str = include_str!("attachments/schema.sql");
@@ -27,7 +30,7 @@ pub struct Attachment<M> {
     pub(crate) label: &'static str,
     pub(crate) read: fn(&M, Option<&Actor>) -> bool,
     write: fn(&M, &Actor) -> bool,
-    pub(crate) validate: Option<fn(&str, &[u8]) -> Result<()>>,
+    pub(crate) validation: Validation,
 }
 
 impl<M> Attachment<M> {
@@ -48,7 +51,7 @@ impl<M> Attachment<M> {
             label: slot,
             read,
             write: |_, _| true,
-            validate: None,
+            validation: Validation::default(),
         }
     }
 
@@ -64,9 +67,22 @@ impl<M> Attachment<M> {
     }
 
     /// Optional application check on the filename and original bytes.
+    /// This materializes one complete document, even if it spilled to
+    /// disk. For a bounded-memory check, use [Self::validate_reader].
     /// Never trust the client-supplied MIME type or filename as proof of type.
     pub fn validate(mut self, check: fn(&str, &[u8]) -> Result<()>) -> Self {
-        self.validate = Some(check);
+        self.validation.whole = Some(check);
+        self
+    }
+
+    /// Validate a document after permissions and the submitted revision
+    /// have passed. The reader starts at byte zero and need not be drained.
+    /// Both checks run if [Self::validate] is also configured.
+    pub fn validate_reader(
+        mut self,
+        check: fn(&str, &mut dyn std::io::BufRead) -> Result<()>,
+    ) -> Self {
+        self.validation.read = Some(check);
         self
     }
 
@@ -110,6 +126,13 @@ pub(crate) trait Reader: Send + Sync {
         reference: AttachmentRef<'a>,
         file_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<AttachedFile>>>;
+    fn stream<'a>(
+        &'a self,
+        state: &'a Runtime,
+        account_id: i64,
+        reference: AttachmentRef<'a>,
+        file_id: &'a str,
+    ) -> BoxFuture<'a, Result<AttachmentStream>>;
 }
 
 #[derive(Clone)]
@@ -187,6 +210,7 @@ impl Config {
             registrations: self.resources.clone(),
             capacity: Arc::new(Semaphore::new(usize::from(self.options.max_concurrent))),
             ttl: i64::from(self.options.staging_ttl_secs),
+            memory_threshold: self.options.memory_threshold,
         }))
     }
 }
@@ -197,9 +221,23 @@ pub(crate) struct Files {
     registrations: HashMap<&'static str, Registration>,
     capacity: Arc<Semaphore>,
     ttl: i64,
+    memory_threshold: usize,
 }
 
 impl Files {
+    pub(crate) async fn stream(&self, records: &[Record]) -> Result<AttachmentStream> {
+        let [file] = records else {
+            return Err(Error::NotFound);
+        };
+        let permit = self
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Unavailable)?;
+        let chunks = self.store.chunks(file, self.memory_threshold).await?;
+        Ok(AttachmentStream::new(file, chunks, permit))
+    }
+
     pub(crate) async fn load(&self, records: &[Record]) -> Result<Vec<AttachedFile>> {
         let _permit = self
             .capacity
@@ -251,6 +289,21 @@ impl Application {
         reference: AttachmentRef<'_>,
     ) -> Result<Vec<AttachedFile>> {
         self.state.attachments_for(account_id, reference).await
+    }
+
+    /// Open one expected file without collecting its body. The same
+    /// account, membership, resource, slot and revision checks as
+    /// [Self::attachment_for] run before and after storage verification.
+    pub async fn attachment_stream_for(
+        &self,
+        account_id: i64,
+        reference: AttachmentRef<'_>,
+        file_id: &str,
+    ) -> Result<AttachmentStream> {
+        self.state
+            .file_reader(reference.resource)?
+            .stream(&self.state, account_id, reference, file_id)
+            .await
     }
 
     /// Resolve one expected file. Never substitutes a newer replacement.
