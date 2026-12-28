@@ -205,7 +205,8 @@ def build_tests(names, selected, extra_features=(), *, workspace=False):
             features.add(f"{package}/{driver}")
     # The framework library and CLI binary are both named 'nuages'. Keep
     # target kind in the selector when one invocation checks both packages.
-    harness = {"nuages": ("lib", "nuages"), "nuages-cli": ("bin", "nuages")}
+    harness = {"nuages": ("lib", "nuages"), "nuages-cli": ("bin", "nuages"),
+               "agenda-lib": ("lib", "agenda"), "supply-lib": ("lib", "supply")}
     targets = {name: harness.get(name, ("test", name)) for _, name, _ in selected}
     for kind, name in targets.values():
         args.extend(["--lib"] if kind == "lib" else [f"--{kind}", name])
@@ -366,9 +367,12 @@ def verify(names, *, candidate=None):
     full = candidate in ("full", "release")
     targets = selected
     if candidate == "release":
-        # Cargo builds Agenda delivery for the all-features workspace. Only
-        # the provider pass selects that binary, never the DB suite loop.
-        targets = [*selected, ("agenda", "delivery", "isolated_smtp_confirmation")]
+        # Select existing workspace artifacts by kind. In particular,
+        # Agenda has both a library and an integration test named agenda.
+        # These manual harnesses never enter the ordinary DB suite loop.
+        targets = [*selected, ("agenda", "delivery", "isolated_smtp_confirmation"),
+                   ("agenda", "agenda-lib", "talks::volume::"),
+                   ("supply", "supply-lib", "inventory::movements::volume::")]
     engines, binaries = build_tests(names, targets, extra, workspace=full)
 
     def passed(name, binary, result):
@@ -447,6 +451,7 @@ def verify(names, *, candidate=None):
         rehearse(["sqlite", *names], built=(engines, binaries))
         if candidate == "release":
             runpy.run_path(str(ROOT / "dev/providers.py"))["verify"](binaries)
+            runpy.run_path(str(ROOT / "dev/workloads.py"))["verify"](binaries, engines, isolated)
     return 0
 
 
