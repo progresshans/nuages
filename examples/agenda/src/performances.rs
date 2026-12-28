@@ -26,7 +26,7 @@ pub struct Performance {
 
 #[cfg(feature = "html")]
 projection! {
-    #[projection(read)]
+    #[projection(read, dto)]
     Schedule for Performance { day, doors_at, starts_at, fee_usd }
 }
 
@@ -74,14 +74,20 @@ pub(super) fn resource() -> Resource<Performance> {
         )
         .order_by(Performance::DAY.asc());
     #[cfg(feature = "html")]
-    let shows = shows.pages("/performances/").admin(
-        Admin::at("/admin/performances/")
-            .columns::<Schedule>()
-            .add_fields(|inputs| {
-                inputs
-                    .field_order(Performance::EVENT)
-                    .fieldset("일정과 요금", Schedule::columns())
-            }),
-    );
+    let shows = shows
+        .pages("/performances/")
+        .admin(
+            Admin::at("/admin/performances/")
+                .columns::<Schedule>()
+                .add_fields(|inputs| {
+                    inputs
+                        .field_order(Performance::EVENT)
+                        .fieldset("일정과 요금", Schedule::columns())
+                }),
+        )
+        .admin_page("schedule", "일정 내려받기", |view| async move {
+            let page = view.objects().page_as::<Schedule>(view.page()?).await?;
+            Response::json_attachment("schedule.json", page)
+        });
     shows
 }

@@ -282,3 +282,8 @@ NUAGES_BIND=127.0.0.1:18788 cargo run --locked --no-default-features --features 
 ```
 
 [사용자 흐름 검사](tests/agenda.rs)는 임시 SQLite 파일과 실제 앱 라우터를 사용한다. 기본 화면은 `cargo test --locked -p agenda --test agenda`, API 전용 구성은 `cargo test --locked -p agenda --no-default-features --features sqlite --test agenda`로 확인한다.
+
+
+### 관리자가 보는 회차 일정
+
+공연을 관리할 수 있는 직원은 `/admin/performances/pages/schedule/`에서 현재 권한으로 볼 수 있는 회차 한 페이지를 `schedule.json`으로 내려받는다. `?page=2`로 다음 페이지를 요청할 수 있다. [일정 선언](src/performances.rs)의 공연일, 현지 입장 시간, 확정된 시작 시각과 달러 요금 조정만 사용한다. 좌석 배치와 내부 키는 내려받기에 넣지 않는다. 등록 화면의 행사 선택은 이와 별도다.
