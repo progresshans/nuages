@@ -10,6 +10,7 @@ use crate::{
 use serde_json::Value;
 use std::{collections::HashMap, marker::PhantomData, sync::Arc};
 
+mod cursor;
 mod prefetch;
 mod typed;
 

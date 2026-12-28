@@ -231,8 +231,14 @@ impl Contract {
         // A handwritten list can return any Response, even though its
         // public shape comes from the mounted projection. Compile that
         // exact contract once and reuse the ordinary JSON response check.
-        if let Output::List(fields) = &self.output {
-            self.output = Output::Json(JsonBody::declared(|| crate::spec::page(fields)));
+        match &self.output {
+            Output::List(fields) => {
+                self.output = Output::Json(JsonBody::declared(|| crate::spec::page(fields)));
+            }
+            Output::Cursor(fields) => {
+                self.output = Output::Json(JsonBody::declared(|| crate::spec::cursor_page(fields)));
+            }
+            _ => {}
         }
         if let Output::Json(output) = &mut self.output {
             output.compile(name, "response")?;
