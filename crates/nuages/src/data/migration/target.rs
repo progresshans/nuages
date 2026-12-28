@@ -4,7 +4,7 @@ use super::{Error, Migrations, Result};
 use std::ops::Range;
 
 impl Migrations {
-    pub(crate) fn through(&self, version: usize) -> Result<(Self, bool)> {
+    pub(crate) fn through(&self, version: usize) -> Result<Self> {
         let history = self.history()?;
         history.numbered_target(version)?;
         let count = history.entries.len();
@@ -13,7 +13,7 @@ impl Migrations {
         }
         let mut selected = self.clone();
         selected.target = Some(version);
-        Ok((selected, version == count))
+        Ok(selected)
     }
 }
 

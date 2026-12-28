@@ -40,18 +40,13 @@ impl fmt::Display for Event {
 }
 
 impl Migrations {
-    pub(crate) fn named_target(&self, app: &str, name: &str, undo: bool) -> Result<(Self, bool)> {
+    pub(crate) fn named_target(&self, app: &str, name: &str, undo: bool) -> Result<Self> {
         let id = MigrationId::new(app, name);
         id.validate()?;
         let mut selected = self.clone();
-        selected.app_target = Some(NamedTarget {
-            id: id.clone(),
-            undo,
-        });
-        let history = selected.history()?;
-        let graph = history.graph.ok_or(Error::Internal)?;
-        let latest = !undo && graph.ancestors(&id).len() + 1 == graph.order.len();
-        Ok((selected, latest))
+        selected.app_target = Some(NamedTarget { id, undo });
+        selected.history()?;
+        Ok(selected)
     }
 
     /// Named inverses run as forward, journaled events. The ordinary

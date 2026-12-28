@@ -451,7 +451,7 @@ pub(in crate::data::migration) async fn colliding_names(
     let reused:String=db::query_scalar("SELECT conname::text FROM pg_constraint WHERE conrelid='billing_invoice_reservations_long_target'::regclass AND contype='u'").fetch_one(pool).await?;
     assert!(original.iter().any(|(_, name)| *name == reused));
     if named {
-        let (undo, _) = neither.named_target("payment", "transfer", true)?;
+        let undo = neither.named_target("payment", "transfer", true)?;
         pool.migrate(&undo, "revert").await?;
     } else {
         pool.migrate(&neither, "revert").await?;

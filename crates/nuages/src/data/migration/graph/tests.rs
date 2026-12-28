@@ -317,7 +317,7 @@ async fn app_events_keep_a_compact_prefix_and_pin_each_inverse_to_its_own_instal
     assert_eq!(prefix.squashed().apply(&mut db).await?, 1);
     let indexed = Migrations::new(dir.path()).model::<Searchable>();
     indexed.make_app(&AppMigration::new("catalog", "search"))?;
-    let (undo, _) = indexed.named_target("catalog", "search", true)?;
+    let undo = indexed.named_target("catalog", "search", true)?;
     let mut empty = SqliteConnection::connect("sqlite::memory:").await?;
     assert_eq!(undo.apply(&mut empty).await?, 0);
     empty.close().await?;

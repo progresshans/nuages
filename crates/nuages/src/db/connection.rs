@@ -969,9 +969,18 @@ impl Pool {
         }
     }
 
-    /// Never lend a migration session (including advisory locks or altered
-    /// session settings) to a request after a failed or cancelled command.
     pub(crate) async fn migrate(&self, m: &Migrations, command: &str) -> Result<String> {
+        Ok(self.migrate_with_tip(m, command).await?.0)
+    }
+
+    /// A forward plan or successful apply reports whether its validated
+    /// installation order reaches the complete schema. Never lend a
+    /// cancelled migration session back to a request.
+    pub(crate) async fn migrate_with_tip(
+        &self,
+        m: &Migrations,
+        command: &str,
+    ) -> Result<(String, bool)> {
         macro_rules! apply {
             ($p:expr,$apply:ident,$status:ident,$plan:ident,$check:ident,$revert:ident,$reverse:ident) => {{
                 let mut c = $p.acquire().await?;
@@ -981,27 +990,32 @@ impl Pool {
                     c.close_on_drop();
                 }
                 match command {
-                    "apply" => Ok(format!("Applied {} migration(s).", m.$apply(&mut c).await?)),
-                    "revert" if m.app_unapply() => Ok(format!(
-                        "Unapplied {} app migration(s).",
-                        m.$apply(&mut c).await?
+                    "apply" => {
+                        let (count, complete) = m.$apply(&mut c).await?;
+                        Ok((format!("Applied {count} migration(s)."), complete))
+                    }
+                    "revert" if m.app_unapply() => {
+                        let (count, _) = m.$apply(&mut c).await?;
+                        Ok((format!("Unapplied {count} app migration(s)."), false))
+                    }
+                    "plan-reverse" if m.app_unapply() => Ok((m.$plan(&mut c).await?.0, false)),
+                    "revert" => Ok((
+                        format!("Reverted {} migration(s).", m.$revert(&mut c).await?),
+                        false,
                     )),
-                    "plan-reverse" if m.app_unapply() => m.$plan(&mut c).await,
-                    "revert" => Ok(format!(
-                        "Reverted {} migration(s).",
-                        m.$revert(&mut c).await?
-                    )),
-                    "plan-reverse" => m.$reverse(&mut c).await,
+                    "plan-reverse" => Ok((m.$reverse(&mut c).await?, false)),
                     "plan" => m.$plan(&mut c).await,
-                    "status" => m.$status(&mut c).await,
-                    "check" => m.$check(&mut c).await.map(|()| String::new()),
+                    "status" => Ok((m.$status(&mut c).await?, false)),
+                    "check" => m.$check(&mut c).await.map(|()| (String::new(), false)),
                     _ => Err(Error::Invalid("migration command")),
                 }
             }};
         }
         match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(p, _) => apply!(p, apply, status, plan, check, revert, plan_reverse),
+            Self::Sqlite(p, _) => {
+                apply!(p, apply_sqlite, status, plan, check, revert, plan_reverse)
+            }
             #[cfg(feature = "postgres")]
             Self::Postgres(p, _) => apply!(
                 p,

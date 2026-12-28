@@ -227,21 +227,21 @@ impl Migrations {
         let (plan, state) = self.inspect_pg(conn, None).await?;
         Ok(plan.status(&state))
     }
-    pub(crate) async fn plan_pg(&self, conn: &mut PgConnection) -> Result<String> {
+    pub(crate) async fn plan_pg(&self, conn: &mut PgConnection) -> Result<(String, bool)> {
         let (plan, state) = self.inspect_pg(conn, Some(false)).await?;
-        plan.plan(&state, false)
+        Ok((plan.plan(&state, false)?, plan.reaches_tip()))
     }
     pub(crate) async fn plan_reverse_pg(&self, conn: &mut PgConnection) -> Result<String> {
         let (plan, state) = self.inspect_pg(conn, Some(true)).await?;
         plan.plan(&state, true)
     }
-    pub(crate) async fn apply_pg(&self, conn: &mut PgConnection) -> Result<usize> {
+    pub(crate) async fn apply_pg(&self, conn: &mut PgConnection) -> Result<(usize, bool)> {
         self.run_pg(conn, false).await
     }
     pub(crate) async fn revert_pg(&self, conn: &mut PgConnection) -> Result<usize> {
-        self.run_pg(conn, true).await
+        Ok(self.run_pg(conn, true).await?.0)
     }
-    async fn run_pg(&self, conn: &mut PgConnection, reverse: bool) -> Result<usize> {
+    async fn run_pg(&self, conn: &mut PgConnection, reverse: bool) -> Result<(usize, bool)> {
         let history = self.ready()?;
         let mut tx = conn.begin().await?;
         lock(&mut tx, true).await?;
@@ -250,7 +250,7 @@ impl Migrations {
         match result {
             Ok(count) => {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-                Ok(count)
+                Ok((count, !reverse && plan.reaches_tip()))
             }
             Err(err) => {
                 tx.rollback().await?;
