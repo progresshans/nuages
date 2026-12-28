@@ -13,8 +13,10 @@ projection!(ProductView for Product { id, stock, price });
 
 let product = Product::get(id).await?;
 let active = Product::filter(|p| p.is_active & p.stock.gt(0));
-let offers = active.clone().desc(|p| p.price).limit(20).all().await?;
-let card = active.select::<ProductView>().get(id).await?;
+let products = active.clone().desc(|p| p.price).limit(20).all().await?;
+let cards = active.select::<ProductView>().desc(|p| p.price);
+let offers = cards.clone().limit(20).all().await?;
+let card = cards.get(id).await?;
 ```
 
 조건을 만들 때는 연결을 열지 않는다. 각 실행은 현재 앱과 권한을 다시 확인하며 결과를 암묵적으로 캐시하지 않는다. `get`은 필터를 보존하고 없으면 `NotFound`를 반환한다. `first`는 빈 결과를 허용하고 `one`은 둘 이상이면 `MultipleObjects`를 반환한다. `select`는 `FromQuery`의 열과 관계를 같은 스냅샷에서 읽는다. 전체 목록 대신 범위가 필요하면 `limit`이나 `page`를 사용한다. 전체 건수와 다음 페이지의 존재 여부를 구분한다.
@@ -1171,12 +1173,19 @@ let seats = tx.prefetch(&shows, &ids, Ticket::SHOW, tickets.project(Ticket::SEAT
 
 #### 이름 있는 조회 결과와 관계
 
-조회할 수 있는 범위에 따라 두 가지 호출법이 있다.
+`select::<T>()`는 원래 조회에 결과 타입을 붙인다. 선택 전후에 같은 조건과 정렬을 쓸 수 있다. `order_by`는 명시한 정렬을 교체하고 `then_by`는 동률을 가르는 기준을 추가한다. `refine`으로 범위를 좁힌 뒤에도 원래 조회를 다시 사용할 수 있다.
+
+[Supply의 재고 CSV](../examples/supply/src/inventory.rs)는 `view.objects().select::<StockLine>().low_inventory().page(number)`를, [재고 화면](../examples/supply/src/restock.rs)은 `STOCK.read(report)?.low_inventory().select::<StockLine>().page(number)`를 사용한다. 둘 다 같은 재고 수량을 `i64`로 읽어 부족분을 계산한다. 권한과 연결은 각각 호출한 화면과 보고서에서 가져온다.
 
 | 조회 경로 | 호출 | 선택할 수 있는 값 |
 | --- | --- | --- |
-| 리소스의 `ReadScope` | [`scope.page_as::<StockLine>(number)`](API.md#보이는-열을-구조체로-읽기) | 현재 리소스와 사용자가 읽을 수 있는 고정된 로컬 열. 행별 생략이나 중첩 응답이 필요하면 `scope.page(number)`를 쓴다. |
-| 직접 접근이 가능한 모델의 `Query` | `query.page_as::<Message>(&mut tx, number, size)` | 모델의 일반 열과 명시한 관계. 관계를 포함할 때는 연결 모델과 대상도 직접 읽을 수 있어야 한다. |
+| 리소스의 `ReadScope` | [`scope.select::<StockLine>().page(number)`](API.md#보이는-열을-구조체로-읽기) | 현재 리소스와 사용자가 읽을 수 있는 고정된 로컬 열. 행별 생략이나 중첩 응답이 필요하면 `scope.page(number)`를 쓴다. |
+| 직접 접근이 가능한 모델의 `Query` | `query.select::<Message>().page(number, size)` | 모델의 일반 열과 명시한 관계. 관계를 포함할 때는 연결 모델과 대상도 직접 읽을 수 있어야 한다. |
+
+- `select::<T>().first()`는 한 행만 읽고 `one()`은 중복을 확인한다. `get(id)`는 기존 조건을 유지한다. 리소스에서 키를 조회하려면 해당 키에도 접근할 수 있어야 한다.
+- `select::<T>().offset(10).limit(20).all()`은 요청한 범위만 가져온다. 관계가 있는 저장 모델은 부모에 먼저 범위를 적용한 뒤 선택된 부모의 자식만 읽는다. 저장 모델은 `all()`로 전체를 읽을 수 있다. 리소스에서는 등록한 페이지 크기 이하의 `limit`을 명시해야 한다.
+- 로컬 열만 선택한 결과는 `cursor_page(&key, after, size)`로 이어 읽는다. 리소스에서는 `cursor_page(&key, after)`가 등록한 페이지 크기를 사용한다. 결과 구조체에서 빠진 정렬 열과 기본 키도 읽기 권한을 확인한다. 정렬이나 리소스가 달라지면 이전 커서를 거절한다.
+- 기존 리소스의 `scope.page_as::<StockLine>(number)`와 트랜잭션의 `query.page_as::<Message>(&mut tx, number, size)`도 같은 페이지 실행 경로를 사용한다.
 
 모델 열의 타입을 그대로 사용할 때는 `projection!`에서 열을 선택한다. 아래 예시의 `id`는 `Key<Inquiry>`, `contact`는 `Option<String>`이다. `as`는 결과 필드 이름만 바꾼다. 모델에 열을 추가해도 응답 범위는 늘어나지 않는다.
 

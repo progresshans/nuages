@@ -2,7 +2,7 @@
 //! coerce a limited query back to an unlimited write or aggregate target.
 use super::{Model, Query};
 use crate::db::{Dialect, Statement};
-use std::ops::Deref;
+use std::{marker::PhantomData, ops::Deref};
 
 /// A read-only range over a model query. Use [super::Transaction::all],
 /// [super::Transaction::stream] or [super::Transaction::preview_all].
@@ -15,16 +15,18 @@ use std::ops::Deref;
 /// }
 /// ```
 #[must_use]
-pub struct BoundedRows<M> {
-    query: Query<M>,
-    bounds: Bounds,
+pub struct BoundedRows<M, Q = Query<M>> {
+    pub(crate) query: Q,
+    pub(crate) bounds: Bounds,
+    marker: PhantomData<fn() -> M>,
 }
 
-impl<M> Clone for BoundedRows<M> {
+impl<M, Q: Clone> Clone for BoundedRows<M, Q> {
     fn clone(&self) -> Self {
         Self {
             query: self.query.clone(),
             bounds: self.bounds,
+            marker: PhantomData,
         }
     }
 }
@@ -41,11 +43,12 @@ impl<M: Model> Query<M> {
     }
 }
 
-impl<M> BoundedRows<M> {
-    fn new(query: Query<M>) -> Self {
+impl<M, Q> BoundedRows<M, Q> {
+    pub(crate) fn new(query: Q) -> Self {
         Self {
             query,
             bounds: Bounds::default(),
+            marker: PhantomData,
         }
     }
 
@@ -63,9 +66,31 @@ impl<M> BoundedRows<M> {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Bounds {
-    limit: Option<u32>,
-    offset: Option<u32>,
+pub(crate) struct Bounds {
+    pub(crate) limit: Option<u32>,
+    pub(crate) offset: Option<u32>,
+}
+
+/// Internal read request for derived results. Only numbered pages need
+/// one additional row. A range, including an unbounded one, is exact.
+#[derive(Clone, Copy)]
+#[doc(hidden)]
+pub struct ProjectionWindow(pub(crate) ProjectionSpan);
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectionSpan {
+    Page(u32, u32),
+    Rows(Bounds),
+}
+
+impl ProjectionWindow {
+    pub(crate) fn page(number: u32, size: u32) -> Self {
+        Self(ProjectionSpan::Page(number, size))
+    }
+
+    pub(crate) fn rows(bounds: Bounds) -> Self {
+        Self(ProjectionSpan::Rows(bounds))
+    }
 }
 
 impl Bounds {

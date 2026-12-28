@@ -17,6 +17,7 @@ french = ["desk-kit/french"]
 [dependencies]
 desk-kit = { path = "../desk-kit", default-features = false, features = ["html"] }
 nuages = { workspace = true, features = ["html", "csv"] }
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]

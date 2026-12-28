@@ -93,12 +93,10 @@ impl Outputs {
 
     async fn collect<M: Model, S: Projected<M>>(
         self,
-        tx: &mut Transaction,
+        conn: &mut db::Conn,
     ) -> Result<Vec<S::Output>> {
         self.sql
-            .collect_rows(tx.connection_mut(), |row| {
-                S::decode(&Row(row), &mut self.names.iter())
-            })
+            .collect_rows(conn, |row| S::decode(&Row(row), &mut self.names.iter()))
             .await
     }
 
@@ -475,7 +473,7 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
     /// Use [Self::stream] when the result may not fit in memory.
     pub async fn all(&self, tx: &mut Transaction) -> Result<Vec<S::Output>> {
         self.plan(tx, &Options::default(), None)?
-            .collect::<M, S>(tx)
+            .collect::<M, S>(tx.connection_mut())
             .await
     }
 
@@ -534,14 +532,46 @@ impl<'q, M: Model, S: Projected<M>> Projection<'q, M, S> {
         number: u32,
         size: u32,
     ) -> Result<Page<S::Output>> {
-        self.plan_on(
-            self.query,
-            conn.dialect(),
-            &Options::default(),
-            Some(paging(number, size)?),
-        )?
-        .page::<M, S>(conn, number, size)
-        .await
+        self.window_on(self.query, conn, ProjectionWindow::page(number, size))
+            .await
+    }
+
+    #[doc(hidden)]
+    pub async fn __window(
+        &self,
+        tx: &mut Transaction,
+        window: ProjectionWindow,
+    ) -> Result<Page<S::Output>> {
+        let query = tx.prepare(self.query)?;
+        self.window_on(&query, tx.connection_mut(), window).await
+    }
+
+    pub(crate) async fn window_on(
+        &self,
+        query: &Query<M>,
+        conn: &mut db::Conn,
+        window: ProjectionWindow,
+    ) -> Result<Page<S::Output>> {
+        let dialect = conn.dialect();
+        match window.0 {
+            ProjectionSpan::Page(number, size) => {
+                self.plan_on(
+                    query,
+                    dialect,
+                    &Options::default(),
+                    Some(paging(number, size)?),
+                )?
+                .page::<M, S>(conn, number, size)
+                .await
+            }
+            ProjectionSpan::Rows(bounds) => {
+                let mut out = self.plan_on(query, dialect, &Options::default(), None)?;
+                bounds.apply(&mut out.sql, dialect);
+                out.check_binds()?;
+                let items = out.collect::<M, S>(conn).await?;
+                Ok(Page::exact_range(items))
+            }
+        }
     }
 
     pub(crate) async fn stream_on<F: Future<Output = Result<()>>>(
@@ -620,7 +650,7 @@ impl<M: Model, S: Projected<M>> ProjectionRows<'_, M, S> {
     pub async fn all(&self, tx: &mut Transaction) -> Result<Vec<S::Output>> {
         self.projection
             .plan(tx, &self.options, None)?
-            .collect::<M, S>(tx)
+            .collect::<M, S>(tx.connection_mut())
             .await
     }
 

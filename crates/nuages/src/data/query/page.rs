@@ -15,6 +15,21 @@ pub struct Page<T> {
 }
 
 impl<T> Page<T> {
+    pub(crate) fn exactly_one(mut self) -> crate::Result<T> {
+        if self.has_next || self.items.len() > 1 {
+            return Err(crate::Error::MultipleObjects);
+        }
+        self.items.pop().ok_or(crate::Error::NotFound)
+    }
+
+    pub(in crate::data) fn exact_range(items: Vec<T>) -> Self {
+        Self {
+            items,
+            page: 1,
+            has_next: false,
+        }
+    }
+
     pub fn previous_number(&self) -> Option<u32> {
         (self.page > 1).then(|| self.page - 1)
     }

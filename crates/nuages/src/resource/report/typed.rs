@@ -3,7 +3,10 @@
 use super::{Field, Policy, ResourceQuery, Selection};
 use crate::{
     Error, Result,
-    data::{BoundMeasures, Measures, Model, Page, Projection, Selection as Columns},
+    data::{
+        BoundMeasures, CursorKey, CursorPage, Measures, Model, Page, Projection, ProjectionSpan,
+        ProjectionWindow, Selection as Columns,
+    },
     db::Conn,
 };
 
@@ -69,6 +72,43 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
             .await
     }
 
+    pub(in crate::resource) async fn project_window<S: Columns<M>>(
+        &self,
+        conn: &mut Conn,
+        columns: S,
+        window: ProjectionWindow,
+    ) -> Result<Page<S::Output>> {
+        let projection = self.project(columns)?;
+        let size = match window.0 {
+            ProjectionSpan::Page(_, size) => size,
+            ProjectionSpan::Rows(bounds) => bounds
+                .limit
+                .ok_or(Error::Invalid("set a limit for resource rows"))?,
+        };
+        if size > self.resource.size {
+            return Err(Error::Invalid("limit exceeds resource page size"));
+        }
+        projection.window_on(&self.query, conn, window).await
+    }
+
+    pub(in crate::resource) async fn project_cursor<S: Columns<M>>(
+        &self,
+        conn: &mut Conn,
+        columns: S,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> Result<CursorPage<S::Output>> {
+        let projection = self.project(columns)?;
+        let cursor = self.query.resource_cursor(
+            key,
+            after,
+            self.resource.size,
+            (self.resource.name, self.actor.map(|actor| actor.id)),
+            self.check_fields(false)?,
+        )?;
+        cursor.typed(conn, projection).await
+    }
+
     pub(in crate::resource) async fn aggregate<A: Measures<M>>(
         &self,
         db: &mut Conn,
@@ -115,6 +155,25 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
     ) -> Result<Page<S::Output>> {
         let (db, selected) = self.prepare().await?;
         selected.project_page(db, columns, page).await
+    }
+
+    pub(in crate::resource) async fn project_window<S: Columns<M>>(
+        &mut self,
+        columns: S,
+        window: ProjectionWindow,
+    ) -> Result<Page<S::Output>> {
+        let (db, selected) = self.prepare().await?;
+        selected.project_window(db, columns, window).await
+    }
+
+    pub(in crate::resource) async fn project_cursor<S: Columns<M>>(
+        &mut self,
+        columns: S,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> Result<CursorPage<S::Output>> {
+        let (db, selected) = self.prepare().await?;
+        selected.project_cursor(db, columns, key, after).await
     }
 
     /// Visit only the selected local columns, in order, on this transaction.

@@ -80,6 +80,24 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             })
             .await?;
             assert_eq!(visible.page(1, 2).await?.next_number(), Some(2));
+            let cards = assert_queries(1, visible.all()).await?;
+            assert_eq!(
+                cards.iter().map(|c| c.code.as_str()).collect::<Vec<_>>(),
+                ["third", "second", "first"]
+            );
+            let limited = visible.clone().offset(1).limit(1);
+            let (middle, stats) = nuages::data::measure_queries(limited.all()).await;
+            assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+            assert_eq!(middle?[0].code, "second");
+            assert_eq!(limited.clone().offset(2).all().await?[0].id, first.id);
+            assert!(limited.limit(0).all().await?.is_empty());
+            assert_eq!(visible.clone().offset(2).all().await?.len(), 1);
+            let key = CursorKey::new([5; 32]);
+            let start = visible.cursor_page(&key, None, 2).await?;
+            assert_eq!(start.items[1].code, "second");
+            let last = visible.cursor_page(&key, start.next.as_deref(), 2).await?;
+            assert_eq!(last.items[0].id, first.id);
+            assert!(last.next.is_none());
             assert_eq!(available.keys().await?.len(), 3);
             let failed: Result<()> = atomic(async {
                 atomic(offer("undo")).await?;

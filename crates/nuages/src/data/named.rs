@@ -1,4 +1,4 @@
-use super::{Model, Page, Projected, Query, Result, Selection, Transaction};
+use super::{Model, Page, Projected, ProjectionWindow, Query, Result, Selection, Transaction};
 use std::marker::PhantomData;
 
 /// Internal type selector for `projection!`. A slot is local to its generated
@@ -127,8 +127,7 @@ pub trait FromQuery<M: Model>: Send + Sized + 'static {
     fn __page(
         query: &Query<M>,
         tx: &mut Transaction,
-        number: u32,
-        size: u32,
+        window: ProjectionWindow,
         require_one: bool,
     ) -> impl Future<Output = Result<Page<Self>>> + Send;
 }
@@ -144,7 +143,7 @@ impl<M: Model> Query<M> {
         number: u32,
         size: u32,
     ) -> Result<Page<V>> {
-        V::__page(self, tx, number, size, false).await
+        V::__page(self, tx, ProjectionWindow::page(number, size), false).await
     }
 }
 

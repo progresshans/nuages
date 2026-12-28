@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    data::{HasColumns, Transaction},
+    data::{HasColumns, ProjectionSpan, ProjectionWindow, Transaction},
 };
 
 mod eager;
@@ -277,16 +277,14 @@ pub(super) fn batch_width(dialect: Dialect, reserved: usize) -> Result<usize> {
     Ok(width)
 }
 
-async fn page<M: Model, T>(
+async fn page<M: Model, T: Send>(
     tx: &mut Transaction,
     query: &Query<M>,
     mut sql: Sql,
     relation_order: &[(usize, &'static Field, SortDirection)],
-    number: u32,
-    size: u32,
-    decode: impl Fn(&Row) -> Result<T>,
+    window: ProjectionWindow,
+    decode: impl Fn(&Row) -> Result<T> + Send,
 ) -> Result<Page<T>> {
-    let (limit, offset) = paging(number, size)?;
     let conn = tx.connection_mut();
     let dialect = conn.dialect();
     query.predicates(&mut sql, dialect)?;
@@ -297,14 +295,29 @@ async fn page<M: Model, T>(
         sql.push(", ");
     }
     query.order_terms(&mut sql, dialect, 0)?;
-    sql.push(" LIMIT ")
-        .push_bind(limit)
-        .push(" OFFSET ")
-        .push_bind(offset);
+    let numbered = match window.0 {
+        ProjectionSpan::Page(number, size) => {
+            let (limit, offset) = paging(number, size)?;
+            sql.push(" LIMIT ")
+                .push_bind(limit)
+                .push(" OFFSET ")
+                .push_bind(offset);
+            Some((number, size))
+        }
+        ProjectionSpan::Rows(bounds) => {
+            bounds.apply(&mut sql, dialect);
+            None
+        }
+    };
     if sql.bind_count() > bind_limit(dialect) {
         return Err(Error::Invalid("query parameter limit"));
     }
-    decode_page(sql.fetch_all(conn).await?, number, size, decode)
+    if let Some((number, size)) = numbered {
+        decode_page(sql.fetch_all(conn).await?, number, size, decode)
+    } else {
+        let items = sql.collect_rows(conn, move |row| decode(&Row(row))).await?;
+        Ok(Page::exact_range(items))
+    }
 }
 
 impl Transaction {

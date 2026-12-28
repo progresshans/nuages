@@ -2,8 +2,8 @@
 //! can advance the internal scan, never the caller's continuation.
 use super::super::{Conn, Joined, ReadColumns, SelectedRow, decode_join};
 use super::{
-    CursorKey, CursorPage, Dialect, Error, Field, Json, Mac, Model, Query, Result, Row, Sort, Sql,
-    decode, encode, order, scalar, signer, window,
+    CursorKey, CursorPage, Dialect, Error, Field, Json, Mac, Model, Projection, Query, Result, Row,
+    Signer, Sort, Sql, decode, encode, order, scalar, signer, window,
 };
 
 pub(crate) struct ResourceCursor<'a, M> {
@@ -41,6 +41,39 @@ impl<M: Model> Query<M> {
 }
 
 impl<M: Model> ResourceCursor<'_, M> {
+    fn signer(&self, sql: &Sql) -> Result<Signer> {
+        let mut mac = signer(self.key, self.query, sql, &self.fields)?;
+        mac.update(b"nuages/resource/v1");
+        mac.update(&serde_json::to_vec(&self.scope)?);
+        Ok(mac)
+    }
+
+    // The caller has checked both the selected columns and every key used
+    // by the cursor, including keys absent from the returned Rust type.
+    pub(crate) async fn typed<S: crate::data::Selection<M>>(
+        &self,
+        conn: &mut Conn,
+        projection: Projection<'_, M, S>,
+    ) -> Result<CursorPage<S::Output>> {
+        let dialect = conn.dialect();
+        let mut columns =
+            projection.cursor_columns(self.query, dialect, self.fields.iter().map(|(f, _)| *f))?;
+        let mac = self.signer(&columns.sql)?;
+        let after = self
+            .after
+            .map(|token| decode(mac.clone(), &self.fields, token))
+            .transpose()?;
+        window(
+            self.query,
+            &self.fields,
+            &mut columns.sql,
+            dialect,
+            after.as_deref(),
+            self.size,
+        )?;
+        columns.read::<M, S>(conn, mac, self.size).await
+    }
+
     pub(crate) async fn projected(
         &self,
         conn: &mut Conn,
@@ -93,9 +126,7 @@ impl<M: Model> ResourceCursor<'_, M> {
     ) -> Result<CursorPage<(T, A)>> {
         let dialect = conn.dialect();
         let mut sql = select(dialect)?;
-        let mut mac = signer(self.key, self.query, &sql, &self.fields)?;
-        mac.update(b"nuages/resource/v1");
-        mac.update(&serde_json::to_vec(&self.scope)?);
+        let mac = self.signer(&sql)?;
         let mut after = self
             .after
             .map(|token| decode(mac.clone(), &self.fields, token))

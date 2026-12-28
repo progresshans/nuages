@@ -4,7 +4,7 @@ use super::{
     Column, Field, Model, Page, Projection, Query, Relation, Row, Selection, SortDirection, Sql,
     Store, Transaction, db, ident, page, reference, registered, select, selected,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, data::ProjectionWindow};
 use std::collections::HashMap;
 
 type AddJoin<'q> = dyn Fn(&mut Transaction, &mut Sql) -> Result<()> + Send + Sync + 'q;
@@ -48,11 +48,21 @@ impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
         number: u32,
         size: u32,
     ) -> Result<RelatedPage<'t, 'q, M, S::Output>> {
+        self.__load_window(tx, ProjectionWindow::page(number, size))
+            .await
+    }
+
+    #[doc(hidden)]
+    pub async fn __load_window<'t>(
+        self,
+        tx: &'t mut Transaction,
+        window: ProjectionWindow,
+    ) -> Result<RelatedPage<'t, 'q, M, S::Output>> {
         let key = Column::<M, M::Id>::__new(M::field("id")?);
         let rows = self
             .query
             .project((key, self.selection))
-            .page(tx, number, size)
+            .__window(tx, window)
             .await?;
         Ok(RelatedPage::new(tx, self.query, rows))
     }
@@ -157,13 +167,12 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         })
     }
 
-    async fn read<R>(
+    async fn read<R: Send>(
         &self,
         tx: &mut Transaction,
-        number: u32,
-        size: u32,
+        window: ProjectionWindow,
         key: &str,
-        decode: impl Fn(&Row) -> Result<R>,
+        decode: impl Fn(&Row) -> Result<R> + Send,
     ) -> Result<Page<R>> {
         let source = tx.prepare(self.source)?;
         let dialect = tx.connection_mut().dialect();
@@ -185,12 +194,22 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         for join in &self.joins {
             join(tx, &mut sql)?;
         }
-        page(tx, &source, sql, &self.order, number, size, decode).await
+        page(tx, &source, sql, &self.order, window, decode).await
     }
 
     /// Execute only the joined page, without loading collections.
     pub async fn page(&self, tx: &mut Transaction, number: u32, size: u32) -> Result<Page<V>> {
-        self.read(tx, number, size, "", &self.decode).await
+        self.__window(tx, ProjectionWindow::page(number, size))
+            .await
+    }
+
+    #[doc(hidden)]
+    pub async fn __window(
+        &self,
+        tx: &mut Transaction,
+        window: ProjectionWindow,
+    ) -> Result<Page<V>> {
+        self.read(tx, window, "", &self.decode).await
     }
 
     /// Load a joined page and retain just the keys needed to batch any
@@ -201,10 +220,20 @@ impl<'q, M: Model, V: Send + 'static> JoinedQuery<'q, M, V> {
         number: u32,
         size: u32,
     ) -> Result<RelatedPage<'t, 'q, M, V>> {
+        self.__load_window(tx, ProjectionWindow::page(number, size))
+            .await
+    }
+
+    #[doc(hidden)]
+    pub async fn __load_window<'t>(
+        &self,
+        tx: &'t mut Transaction,
+        window: ProjectionWindow,
+    ) -> Result<RelatedPage<'t, 'q, M, V>> {
         let key = selected(Column::<M, M::Id>::__new(M::field("id")?))?;
         let column = format!("q0.{} AS \"$parent\", ", ident(key.column));
         let rows = self
-            .read(tx, number, size, &column, |row| {
+            .read(tx, window, &column, |row| {
                 Ok((M::Id::read(row, "$parent")?, (self.decode)(row)?))
             })
             .await?;

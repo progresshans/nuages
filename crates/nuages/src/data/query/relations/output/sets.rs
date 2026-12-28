@@ -203,7 +203,9 @@ impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
 
     /// Collect the final ordered rows after the database combines the projections.
     pub async fn all(&self, tx: &mut Transaction) -> Result<Vec<S::Output>> {
-        self.plan(tx, None)?.collect::<M, S>(tx).await
+        self.plan(tx, None)?
+            .collect::<M, S>(tx.connection_mut())
+            .await
     }
 
     /// Stream the final ordered result without collecting a client-side set.
