@@ -79,7 +79,7 @@ async fn signup_validates_and_rolls_back_on_required_audit_failure() -> Result<(
     let stored: String = sqlx::query_scalar("SELECT password_hash FROM nuages_user")
         .fetch_one(auth.pool.sqlite())
         .await?;
-    assert!(stored.starts_with("$argon2id$") && !stored.contains(&password));
+    assert!(stored.starts_with("$argon2id$v=19$m=7168,t=5,p=1$") && !stored.contains(&password));
     assert!(matches!(
         auth.create_user("WRITER", &password).await,
         Err(Error::Duplicate)
