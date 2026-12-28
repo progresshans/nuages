@@ -29,6 +29,7 @@ pub struct DataMigration {
 #[derive(Clone)]
 enum Program {
     Handler(DataStep),
+    Inverse(DataStep),
     Convert(Conversion),
 }
 
@@ -124,13 +125,23 @@ impl DataMigration {
         self.backward.is_some()
     }
 
+    // A named undo is a new, forward journal event. Bind the reviewed
+    // reverse callback and never execute an automatic conversion backwards.
+    pub(super) fn inverse_binding(&self) -> Result<Self> {
+        Ok(Self {
+            forward: Program::Inverse(self.backward.ok_or(Error::Internal)?),
+            backward: None,
+            ..self.clone()
+        })
+    }
+
     pub(super) fn operation(&self) -> Change {
         Change::Data {
             name: self.name.clone(),
             version: self.version,
             models: self.models.clone(),
             conversion: match &self.forward {
-                Program::Handler(_) => None,
+                Program::Handler(_) | Program::Inverse(_) => None,
                 Program::Convert(columns) => Some(columns.clone()),
             },
             source_hash: self.source_hash.clone(),
@@ -151,7 +162,11 @@ impl DataMigration {
                 self.name, self.version, self.models[0], pair.from, pair.to
             );
         }
-        let action = if reverse { "Reverse" } else { "Run" };
+        let action = if reverse || matches!(self.forward, Program::Inverse(_)) {
+            "Reverse"
+        } else {
+            "Run"
+        };
         format!(
             "{prefix}-- {action} data migration {} v{} using historical models {}. Stop writers first.\n",
             self.name,
@@ -178,7 +193,7 @@ impl DataMigration {
             return step(db).await;
         }
         match &self.forward {
-            Program::Handler(step) => step(db).await,
+            Program::Handler(step) | Program::Inverse(step) => step(db).await,
             Program::Convert(pair) => pair.scan(&mut db, &self.models[0], true).await,
         }
     }

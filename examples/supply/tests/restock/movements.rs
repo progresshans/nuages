@@ -1,4 +1,5 @@
 use super::{Client, Result, UuidKey, isolated, json, login};
+use nuages::data::AppMigration;
 use serde_json::Value;
 
 const ITEM: &str = "/api/inventory/1/";
@@ -289,7 +290,15 @@ async fn exercise(database: Option<String>) -> Result<()> {
         site = site.database_url(&url);
     }
     let project = site.project(root.path())?;
-    project.migrations().make()?;
+    let files = project.migrations();
+    files.make_app(&AppMigration::new("nuages", "services"))?;
+    files.make_app(&AppMigration::new("desk", "notices"))?;
+    files.make_app(&AppMigration::new("supply", "inventory"))?;
+    let plan = project.migration_app("plan", "desk", "notices").await?;
+    assert!(plan.contains("nuages.services") && !plan.contains("supply.inventory"));
+    project
+        .migration_app("apply", "supply", "inventory")
+        .await?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
     let password = UuidKey::<()>::new_v4()?.to_string();

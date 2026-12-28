@@ -2,9 +2,11 @@
 //! journal positions, preserving every database's already installed order.
 mod author;
 mod compile;
+mod journal;
+pub(super) use journal::{Event, NamedTarget};
 mod order;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{
     BranchPoint, Change, Error, History, Migration, MigrationChange, Migrations, Previous, Result,
@@ -225,6 +227,8 @@ pub(super) struct Source {
     pub(super) base: usize,
     files: BTreeMap<MigrationId, Stored>,
     order: Vec<MigrationId>,
+    request: Option<NamedTarget>,
+    events: Vec<Event>,
 }
 
 impl Migrations {
@@ -258,7 +262,11 @@ impl Migrations {
 
     fn graph_history(&self, require_join: bool) -> Result<History> {
         let mut history = self.numbered()?;
-        let source = Source::read(&self.path, &history)?;
+        let mut source = Source::read(&self.path, &history)?;
+        if let Some(target) = &self.app_target {
+            source.require_target(target)?;
+            source.request = Some(target.clone());
+        }
         if !source.files.is_empty() {
             if require_join {
                 source.require_joined()?;

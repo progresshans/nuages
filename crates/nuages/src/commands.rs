@@ -47,6 +47,10 @@ Run with cargo run -- <command> in the project root.
       Preview the next file as JSON without writing (--dry-run), or record changes
   migrations rollout --from N [--impact]
       Review the expansion window. --impact compiles for DATABASE_URL without connecting.
+  migrations plan|apply --target app.name
+      Install the named migration and missing prerequisites.
+  migrations plan|revert --unapply app.name
+      Append inverse events for the named migration and installed dependents.
   migrations plan [--reverse] [--target N] | apply [--target N] | revert [--target N] | status
       Apply through N, or undo the reversible steps after N (default one)
   migrations squash <through> [--write]
@@ -485,6 +489,7 @@ pub(crate) fn run(app: App) -> Result<()> {
             | ["migrations", "plan", "--reverse"]
             | ["migrations", "plan" | "apply", "--squashed"]
             | ["migrations", "plan" | "apply" | "revert", "--target", _]
+            | ["migrations", "plan" | "revert", "--unapply", _]
             | ["migrations", "plan", "--reverse", "--target", _]
             | ["migrations", "backfill", "status" | "step" | "resume", ..]
             | ["migrations", "rename-grants", _, _]
@@ -745,6 +750,27 @@ pub(crate) fn run(app: App) -> Result<()> {
         ["migrations", "make", options @ ..] => {
             let project = app.project(".")?;
             println!("{}", make_migration(project.migrations(), options)?);
+        }
+        ["migrations", "plan" | "apply", "--target", id]
+        | ["migrations", "plan" | "revert", "--unapply", id]
+            if id.contains('.') || args[2] == "--unapply" =>
+        {
+            let target = id.parse::<crate::data::MigrationId>()?;
+            let command = if args[1] == "plan" && args[2] == "--unapply" {
+                "plan-reverse"
+            } else {
+                args[1]
+            };
+            let project = app.project(".")?;
+            return execute(async {
+                println!(
+                    "{}",
+                    project
+                        .migration_app(command, &target.app, &target.name)
+                        .await?
+                );
+                Ok(())
+            });
         }
         ["migrations", "plan" | "apply" | "revert", "--target", id]
         | ["migrations", "plan", "--reverse", "--target", id] => {
