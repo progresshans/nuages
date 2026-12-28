@@ -1,6 +1,8 @@
 //! SQLite applies every pending change and completion record atomically.
 mod baseline;
 mod references;
+#[cfg(test)]
+mod serialization;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
@@ -721,18 +723,46 @@ impl Migrations {
     }
 
     async fn run(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<usize> {
-        let history = self.ready()?.for_sqlite(conn).await?;
-        // Only rewrites and reversals need an initial read before taking the
-        // write lock. The actual installed version is rechecked under it.
-        let prepared = if reverse || history.entries.iter().any(|(m, _)| m.rebuilds()) {
-            let mut read = conn.begin().await?;
-            let count = history.applied(&mut read, false).await?;
-            read.rollback().await?;
-            Some(history.path(count, reverse)?)
-        } else {
-            None
+        if reverse {
+            // A physical revert must still target the tip the caller saw,
+            // even when another writer is already reverting that tip.
+            let (history, count) = self.inspect(conn).await?;
+            let path = history.path(count, true)?;
+            return Self::relock(&history, conn, &path).await;
+        }
+
+        // Validate disk sources before acquiring the writer. Bind app names
+        // to installed positions only under that lock. This includes named
+        // unapply, which appends inverse events in the forward direction.
+        let checked = self.ready()?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+        let history = match checked.for_sqlite(&mut tx).await {
+            Ok(history) => history,
+            Err(err) => return Self::finish(tx, Err(err)).await,
         };
-        let rebuild = prepared.as_ref().is_some_and(PathPlan::rebuilding);
+        let path = match history
+            .applied(&mut tx, false)
+            .await
+            .and_then(|count| history.path(count, false))
+        {
+            Ok(path) => path,
+            Err(err) => return Self::finish(tx, Err(err)).await,
+        };
+        if path.rebuilding() {
+            // SQLite ignores foreign_keys changes inside a transaction.
+            tx.rollback().await?;
+            return Self::relock(&history, conn, &path).await;
+        }
+        let result = Self::execute(&history, &mut tx, false, &path).await;
+        Self::finish(tx, result).await
+    }
+
+    async fn relock(
+        history: &History,
+        conn: &mut SqliteConnection,
+        path: &PathPlan<'_>,
+    ) -> Result<usize> {
+        let rebuild = path.rebuilding();
         if rebuild {
             // DROP TABLE with foreign_keys enabled performs implicit child
             // actions. This dedicated connection is discarded on cancellation.
@@ -740,7 +770,7 @@ impl Migrations {
                 .execute(&mut *conn)
                 .await?;
         }
-        let result = Self::transaction(&history, conn, rebuild, prepared.as_ref()).await;
+        let result = Self::resume(history, conn, rebuild, path).await;
         if rebuild {
             sqlx::query("PRAGMA foreign_keys=ON")
                 .execute(&mut *conn)
@@ -749,14 +779,31 @@ impl Migrations {
         result
     }
 
-    async fn transaction(
+    async fn resume(
         history: &History,
         conn: &mut SqliteConnection,
         rebuild: bool,
-        prepared: Option<&PathPlan<'_>>,
+        path: &PathPlan<'_>,
     ) -> Result<usize> {
         let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
-        match Self::execute(history, &mut tx, rebuild, prepared).await {
+        // applied() rechecks the exact checksums, completion records and
+        // physical schema. A shorter valid prefix is still a different
+        // schedule: never fill it back up to an old stop.
+        let result = match history.applied(&mut tx, rebuild).await {
+            Ok(count) if count == path.from => Self::execute(history, &mut tx, rebuild, path).await,
+            Ok(_) => Err(Error::Schema(
+                "migration state changed while waiting for the SQLite writer. Review migrations status and retry the original command".into(),
+            )),
+            Err(err) => Err(err),
+        };
+        Self::finish(tx, result).await
+    }
+
+    async fn finish(
+        tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+        result: Result<usize>,
+    ) -> Result<usize> {
+        match result {
             Ok(count) => {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
                 Ok(count)
@@ -772,28 +819,10 @@ impl Migrations {
         history: &History,
         conn: &mut SqliteConnection,
         rebuild: bool,
-        prepared: Option<&PathPlan<'_>>,
+        path: &PathPlan<'_>,
     ) -> Result<usize> {
-        let applied = history.applied(conn, rebuild).await?;
-        let current;
-        let path = match prepared {
-            Some(path) if path.from == applied => path,
-            Some(path) if path.reverse => {
-                return Err(Error::Schema(
-                    "migration state changed while waiting to revert".into(),
-                ));
-            }
-            _ => {
-                current = history.path(applied, false)?;
-                if !rebuild && current.rebuilding() {
-                    return Err(Error::Schema(
-                        "migration state changed while waiting to apply".into(),
-                    ));
-                }
-                &current
-            }
-        };
-        let reverse = path.to < applied;
+        let applied = path.from;
+        let reverse = path.reverse;
         if path.to == applied {
             return Ok(0);
         }

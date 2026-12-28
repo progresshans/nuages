@@ -358,6 +358,7 @@ nuages migrations status
 - [적용 기록](../crates/nuages/src/data/migration/graph/journal.rs)에 원본 위치와 파일 지문을 연결한 역연산을 별도 행으로 추가한다. 기존 파일, 기존 기록의 위치와 지문, 후속 보고서의 데이터와 제약은 보존한다. `status`에서 취소된 원래 행은 `unapplied`, 역연산은 `applied … unapply`, 다시 설치할 작업은 `pending`으로 보인다. 같은 취소를 반복해도 역연산을 두 번 실행하지 않는다.
 - 취소 후 원래 상태로 가려면 해당 변경을 `apply --target`으로 다시 적용한다. 역연산 기록 자체는 일반 `revert`로 삭제할 수 없다. 전체 최신 상태로 돌아갈 때는 `migrations plan`, `migrations apply`, `check --database` 순서로 검토한다. 필요한 다른 앱이 미설치 상태면 최신 앱의 시작 검사가 실패한다.
 - 쓰기와 워커를 멈추고 복원 가능한 백업을 확인한다. SQLite와 PostgreSQL은 적용 묶음을 한 트랜잭션에서 실행한다. MySQL은 완료한 단계를 유지하고 중단된 DDL의 실제 결과를 확인한다. 중간 실패 시 `status`와 같은 방향의 계획을 확인한 뒤 원인만 해결하고 **원래 명령을 다시 실행**한다. 다른 앱을 먼저 적용해 중단된 작업을 건너뛸 수 없다.
+- SQLite는 쓰기 잠금을 얻은 뒤 앱 이름과 실제 설치 순서를 대조한다. 테이블을 다시 만드는 경우 외래키 검사 설정을 바꾸기 위해 잠금을 잠시 해제한다. 그사이에 설치 이력이 늘거나 줄면 [이전 계획을 중단한다](../crates/nuages/src/data/migration/sqlite/serialization.rs). `migrations status`와 원래 대상의 계획을 다시 확인한 뒤 같은 이름으로 재시도한다. 예전 설치 번호를 맞추려고 다른 앱의 작업을 다시 실행하지 않는다.
 
 [세 DB 공통 검증](../crates/nuages/src/data/migration/graph/tests/installation.rs)은 기존 주문·배송·보고서 행과 모든 기존 이력 행을 대조한다. 잘못된 배송 데이터와 DB 작업 중단, 수정 후 재개, 역연산 중 독립적인 보고서 제약 유지와 재적용을 확인하는 경로는 `./db verify sqlite pg mysql --migrations=graph`다.
 
