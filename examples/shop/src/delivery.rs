@@ -3,7 +3,6 @@
 use crate::{
     catalog::{self, PAGE_SIZE},
     models::{Membership, Organization, Purchase},
-    orders,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use nuages::{
@@ -308,7 +307,7 @@ async fn history(ctx: Context) -> Result<Page<Notice>> {
     let mut cmd = ctx.snapshot().await?;
     let member = catalog::membership(&mut cmd, ctx.path_key("org")?).await?;
     let order = cmd
-        .get(&orders::owned_by(member.user), ctx.path_key("id")?)
+        .get(&Purchase::owned_by(member.user), ctx.path_key("id")?)
         .await?;
     let notices = DeliveryNotice::filter(|r| r.purchase.belongs_to(order.id)).desc(|r| r.id);
     let rows = cmd.page(&notices, ctx.page()?, PAGE_SIZE).await?;

@@ -93,8 +93,15 @@ impl PlaceOrder {
     }
 }
 
-pub(crate) fn owned_by(buyer: Ref<User>) -> Query<Purchase> {
-    Query::new(Purchase::BUYER.eq(buyer))
+#[queryset(Purchase)]
+impl PurchaseQueries {
+    pub(crate) fn owned_by(self, buyer: Ref<User>) -> Self {
+        self.filter_with(|p| p.buyer.eq(buyer))
+    }
+
+    pub(crate) fn unacknowledged(self) -> Self {
+        self.filter_with(|p| p.buyer_acknowledged.is_null() | p.buyer_acknowledged.eq(Some(false)))
+    }
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -108,7 +115,7 @@ pub struct Total {
 /// multiple products counts once, and equal amounts count separately.
 pub(crate) async fn totals_by_currency(
     cmd: &mut Command,
-    orders: &Query<Purchase>,
+    orders: &QuerySet<Purchase>,
 ) -> Result<Vec<Total>> {
     let p = Purchase::cols();
     cmd.grouped(
@@ -170,7 +177,8 @@ pub(crate) async fn reserve(
     let intent = input.normalize(image.as_ref())?;
     // The membership lock serializes requests by this buyer in this org.
     // The unique constraint independently protects the persisted receipt.
-    let previous = owned_by(member.user).filter_with(|p| p.key_hash.eq(intent.key_hash.clone()));
+    let previous =
+        Purchase::owned_by(member.user).filter_with(|p| p.key_hash.eq(intent.key_hash.clone()));
     if let Some(order) = cmd.first(&previous).await? {
         if order.request_hash != intent.request_hash {
             return Err(Error::Conflict("idempotency_conflict"));
@@ -320,7 +328,7 @@ async fn read_receipt(cmd: &mut Command, order: Purchase) -> Result<Receipt> {
 
 pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) -> Result<Receipt> {
     let member = membership(&mut cmd, org).await?;
-    let order = cmd.get(&owned_by(member.user), id).await?;
+    let order = cmd.get(&Purchase::owned_by(member.user), id).await?;
     let receipt = read_receipt(&mut cmd, order).await?;
     cmd.commit().await?;
     Ok(receipt)
@@ -328,7 +336,7 @@ pub async fn get(mut cmd: Command, org: Key<Organization>, id: Key<Purchase>) ->
 
 pub async fn list(mut cmd: Command, org: Key<Organization>, page: u32) -> Result<Page<Receipt>> {
     let member = membership(&mut cmd, org).await?;
-    let query = owned_by(member.user).desc(|p| p.id);
+    let query = Purchase::owned_by(member.user).desc(|p| p.id);
     let purchases = cmd.page(&query, page, PAGE_SIZE).await?;
     let mut grouped = HashMap::<Key<Purchase>, Vec<Line>>::new();
     if !purchases.items.is_empty() {
@@ -353,7 +361,7 @@ pub async fn image(
     thumbnail: bool,
 ) -> Result<(Vec<u8>, &'static str)> {
     let member = membership(&mut cmd, org).await?;
-    let order = cmd.get(&owned_by(member.user), id).await?;
+    let order = cmd.get(&Purchase::owned_by(member.user), id).await?;
     if !order.has_image {
         return Err(Error::NotFound);
     }

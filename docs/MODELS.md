@@ -628,6 +628,37 @@ let page = tx.page(&query, 1, 10).await?;
 - `page`는 범위·필터를 적용한 뒤 유일한 보조 정렬 키를 더한다. 기본은 한 행을 더 읽어 다음 페이지 유무를 얻는다. 전체 건수는 요청 시에만 조회한다. 깊은 페이지에는 [커서 조회](#커서로-다음-페이지-읽기)를 사용할 수 있다.
 - 게시판은 작성자 이름을 JOIN으로 함께 읽고 권한 범위 안의 초안 수를 집계한다. 작성자별로 보이는 글이 있는지 확인하는 EXISTS는 [ORM 테스트](../crates/nuages/src/data/tests.rs)에 있다.
 
+### 자주 쓰는 조회에 이름 붙이기
+
+한 번만 쓰는 조건은 그대로 `Product::filter(...)`로 시작한다. 여러 곳에서 반복하는 조건에는 직접 이름을 붙일 수 있다. 아래 예에서 `available()`은 앱이 선택한 조건이다. 모든 상품을 조회할 때는 생략한다.
+
+```rust
+use nuages::prelude::*;
+
+#[queryset(Product)]
+impl ProductQueries {
+    pub fn available(self) -> Self {
+        self.filter_with(|p| p.is_active & p.stock.gt(0))
+    }
+
+    pub fn scarce(self, maximum: i64) -> Self {
+        self.available().filter_with(|p| p.stock.lte(maximum))
+    }
+}
+
+let all: QuerySet<Product> = Product::query();
+let ready = Product::available();
+let low = Product::scarce(3).asc(|p| p.stock);
+let budget = Product::filter(|p| p.price.lt(100)).available();
+```
+
+`QuerySet<Product>`와 기존 `Query<Product>`는 같은 타입이다. 매크로가 `ProductQueries`라는 확장 트레이트와 모델에서 바로 호출하는 함수를 만든다. 다른 모듈에서 `.available()`처럼 이어 쓰려면 그 모듈에 `use crate::catalog::ProductQueries;`처럼 정의한 트레이트를 가져온다. `Product::available()`에는 모델만 있으면 된다.
+
+- 메서드는 같은 공개 범위로 선언하고 `self`를 받아 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
+- 본문에서 `self.filter`, `self.filter_with`, `self.order_by`, `self.then_by`와 정렬 클로저를 조합한다. DB 접근과 결과 선택은 호출자가 조합을 끝낸 뒤 수행한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
+- 등록 리소스에서는 `view.objects().available()` 또는 `report.resource::<Product>("catalog.items")?.available()`처럼 기존 조회에 붙인다. 메서드는 호출한 조회의 권한, 부모, 조직, 필터를 유지한다. 예제의 `is_active`와 `stock`이 이 리소스에서 허용된 열이어야 한다. [Supply](../examples/supply/src/inventory.rs)는 이 방식으로 관리자 목록과 보고서에 같은 재고 조건을 적용한다.
+- `Product::available()`은 저장 모델에서 새 조회를 시작한다. 이름을 붙여도 직접 조회 권한이 생기지 않는다. [범위 검사](../crates/nuages/tests/storage/reports/resource.rs)는 같은 메서드를 조건이 다른 직접 조회, 화면, 트랜잭션, 제한된 공개 열에서 호출해 결과를 대조한다.
+
 ### 조회 분기와 SQL 미리보기
 
 `Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`는 조건을 추가하고 `order_by`는 정렬을 교체한다. `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
