@@ -166,3 +166,22 @@ test("an invalid acceptance does not trigger a new write or a request to a recei
   await api.progress(org, body.id);
   assert.equal(paths[2], submission.status_url);
 });
+
+
+test("conditional reads accept Chromium's empty 304 stream but reject a payload", async () => {
+  let cancelled = false;
+  const replies = [
+    new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(0)); controller.close(); } }),
+    new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([1])); },
+      cancel() { cancelled = true; },
+    }),
+  ];
+  const client = await connectGenerated("orderRequests", orderRequests, operations, path =>
+    path === "/openapi.json" ? Response.json(schema()) :
+      { status: 304, ok: false, body: replies.shift(), headers: new Headers({ ETag: tag }) });
+  const check = () => client.progress(org, id, {}, { "If-None-Match": tag });
+  assert.deepEqual(await check(), { status: 304, headers: { ETag: tag }, body: undefined });
+  await assert.rejects(check(), /Unexpected 304/);
+  assert.equal(cancelled, true);
+});

@@ -111,6 +111,26 @@ function condition(headers) {
   return tag;
 }
 
+// Chromium can expose an empty ReadableStream for an HTTP 304 even
+// though new Response(null, { status: 304 }) has no body. Check actual
+// bytes, without retaining an unexpected payload or parsing it as JSON.
+async function emptyBody(body) {
+  if (body === null) return true;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return true;
+      if (value.byteLength) {
+        await reader.cancel();
+        return false;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function request(send, path, method, csrf, body, operation, previous) {
   const responses = operation?.responses;
   const write = method !== "GET";
@@ -136,8 +156,9 @@ async function request(send, path, method, csrf, body, operation, previous) {
     }
     // Fetch reports 304 as !ok. It carries no JSON, including on a hit.
     if (response.status === 304) {
-      if (!operation?.conditional || !previous || response.body !== null ||
-          tag.replace(/^W\//, "") !== previous.replace(/^W\//, "")) {
+      if (!operation?.conditional || !previous ||
+          tag.replace(/^W\//, "") !== previous.replace(/^W\//, "") ||
+          !(await emptyBody(response.body))) {
         throw new Error("Unexpected 304 response");
       }
       return { status: 304, headers: { ETag: tag }, body: undefined };
