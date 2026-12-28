@@ -815,3 +815,73 @@ async fn namespaced_html_and_admin_filters_round_trip_independent_query_keys() -
     app.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn named_keys_bind_by_name_and_share_constraints_with_links_and_openapi() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "festival.Pass", table = "festival_pass")]
+    struct Pass {
+        id: UuidKey<Self>,
+    }
+
+    #[derive(Model)]
+    #[model(name = "festival.Room", table = "festival_room")]
+    struct Room {
+        id: Key<Self>,
+    }
+
+    #[derive(RouteParams)]
+    struct Door {
+        ticket: UuidKey<Pass>,
+        room: Key<Room>,
+    }
+
+    const ENTRY: NamedRoute<Door> = NamedRoute::new("door", "/rooms/{room}/{ticket}/");
+
+    for pattern in ["/rooms/{room}/", "/{other}/{room}/{ticket}/"] {
+        let route = NamedRoute::<Door>::new("bad", pattern).get(
+            || json!({"type":"string"}),
+            |ctx, keys| async move { ctx.json(keys.room) },
+        );
+        let dir = tempdir()?;
+        assert!(App::new("Desk").route(route).project(dir.path()).is_err());
+    }
+    let route = ENTRY
+        .get(
+            || json!({"type":"string"}),
+            |ctx, keys| async move {
+                assert!(ENTRY.url_with(&ctx, &keys, &[("page", "0")]).is_err());
+                ctx.json(ENTRY.url_with(&ctx, &keys, &[("page", "2")])?)
+            },
+        )
+        .public()
+        .paged();
+    let (_dir, app) = start(App::new("Desk").route(route)).await?;
+    let mut visitor = app.client();
+    let id = "ed05a5ef-746c-44d8-a02c-2b312a1a214b";
+    let url = format!("/rooms/9007199254740997/{id}/");
+    assert_eq!(
+        visitor.get(&url).await?.expect_status(200).json()?,
+        json!(format!("{url}?page=2"))
+    );
+    visitor
+        .get(&format!("/rooms/9007199254740997/{}/", id.to_uppercase()))
+        .await?
+        .expect_status(404);
+    visitor
+        .get(&format!("/rooms/0/{id}/"))
+        .await?
+        .expect_status(404);
+    let spec = visitor
+        .get("/openapi.json")
+        .await?
+        .expect_status(200)
+        .json()?;
+    let params = spec["paths"]["/rooms/{room}/{ticket}/"]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    let key = |name: &str| &params.iter().find(|p| p["name"] == name).unwrap()["schema"];
+    assert_eq!(key("ticket")["format"], "uuid");
+    assert_eq!(key("room")["pattern"], "^[1-9][0-9]*$");
+    Ok(())
+}

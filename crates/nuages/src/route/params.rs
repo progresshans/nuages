@@ -225,6 +225,14 @@ impl Contract {
                 )));
             }
         }
+        if let Some(count) = self.typed_keys
+            && (count != seen.len()
+                || count != path.split('/').filter(|s| s.starts_with('{')).count())
+        {
+            return Err(Error::Schema(format!(
+                "{path}: declare exactly one RouteParams field per path key"
+            )));
+        }
         seen.clear();
         for q in &self.query {
             if matches!(q.name, "lang" | "page")

@@ -56,7 +56,10 @@ mod resource;
 mod route;
 mod service;
 mod spec;
-pub use route::{HeaderParam, QueryParam, Route};
+pub use nuages_derive::RouteParams;
+#[doc(hidden)]
+pub use route::RouteKey;
+pub use route::{HeaderParam, NamedRoute, QueryParam, Route, RouteParams};
 #[cfg(feature = "images")]
 pub use service::StagedImage;
 pub use service::{Command, Retry, Retry as TransactionRetry};
@@ -100,7 +103,7 @@ pub mod prelude {
         Resource, ResourceHandle, Response, ResponseHeaders, Retry, Rounding, Route, RowAccess,
         User, UtcDateTime,
     };
-    pub use crate::{AppModule, Check, HeaderParam};
+    pub use crate::{AppModule, Check, HeaderParam, NamedRoute, RouteParams};
     #[cfg(feature = "files")]
     pub use crate::{AttachedFile, Attachment, AttachmentRef, AttachmentStream, FileStorage};
     #[cfg(feature = "cache")]

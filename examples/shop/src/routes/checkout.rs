@@ -1,7 +1,7 @@
 //! One input contract for the browser, JSON and the data part of image uploads.
 use crate::{
     catalog,
-    models::{Line, Purchase},
+    models::{Line, Organization, Purchase},
     orders::{self, PlaceOrder, Receipt},
 };
 use nuages::{dto, prelude::*};
@@ -52,6 +52,26 @@ pub(super) fn register(app: App) -> App {
     )
 }
 
+#[derive(RouteParams)]
+struct OrderKeys {
+    org: Key<Organization>,
+    id: Key<Purchase>,
+}
+
+impl From<&Receipt> for OrderKeys {
+    fn from(receipt: &Receipt) -> Self {
+        Self {
+            org: receipt.organization_id,
+            id: receipt.id,
+        }
+    }
+}
+
+const PROGRESS: NamedRoute<OrderKeys> = NamedRoute::new(
+    "shop.order_progress",
+    "/api/organizations/{org}/order-requests/{id}/",
+);
+
 pub(crate) fn requests(app: App) -> App {
     app.route(Route::accept_with(
         "shop.request_order",
@@ -59,14 +79,7 @@ pub(crate) fn requests(app: App) -> App {
         order_input(),
         request_order,
     ))
-    .route(
-        Route::get_typed(
-            "shop.order_progress",
-            "/api/organizations/{org}/order-requests/{id}/",
-            progress,
-        )
-        .conditional(),
-    )
+    .route(PROGRESS.get_typed(progress).conditional())
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -88,13 +101,7 @@ async fn request_order(ctx: Context, input: PlaceOrder) -> Result<dto::Acceptanc
     let (receipt, created) = reserve(&ctx, input).await?;
     let submission = Submission {
         id: receipt.id,
-        status_url: ctx.url_for(
-            "shop.order_progress",
-            &[
-                ("org", &receipt.organization_id.to_string()),
-                ("id", &receipt.id.to_string()),
-            ],
-        )?,
+        status_url: PROGRESS.url(&ctx, &OrderKeys::from(&receipt))?,
     };
     Ok(if created {
         dto::Acceptance::Accepted(submission)
@@ -103,17 +110,16 @@ async fn request_order(ctx: Context, input: PlaceOrder) -> Result<dto::Acceptanc
     })
 }
 
-async fn progress(ctx: Context) -> Result<Progress> {
-    let mut cmd = ctx.snapshot().await?;
-    let member = catalog::membership(&mut cmd, ctx.path_key("org")?).await?;
-    let purchase = cmd
-        .get(&Purchase::owned_by(member.user), ctx.path_key("id")?)
-        .await?;
-    cmd.commit().await?;
-    Ok(Progress {
-        id: purchase.id,
-        approved: purchase.approved_by.is_some(),
+async fn progress(ctx: Context, keys: OrderKeys) -> Result<Progress> {
+    ctx.read(async |db| {
+        let member = catalog::membership(db, keys.org).await?;
+        let purchase = db.get(&Purchase::owned_by(member.user), keys.id).await?;
+        Ok(Progress {
+            id: purchase.id,
+            approved: purchase.approved_by.is_some(),
+        })
     })
+    .await
 }
 
 // The command combines duplicate items and checks the sum, inventory and
@@ -141,37 +147,25 @@ async fn image(mut ctx: Context) -> Result<Response> {
 mod html {
     use super::*;
 
+    const RECEIPT: NamedRoute<OrderKeys> =
+        NamedRoute::new("shop.receipt", "/organizations/{org}/orders/{id}/");
+
     pub(super) fn pages(app: App, form: Form) -> App {
         app.form(
             FormView::new("shop.checkout", form, dto::response::<Receipt>, submit)
                 .page("/organizations/{org}/orders/new/", "상품 주문"),
         )
         .template("receipt.html", include_str!("receipt.html"))
-        .route(Route::page(
-            "shop.receipt",
-            "/organizations/{org}/orders/{id}/",
-            detail,
-        ))
+        .route(RECEIPT.page(detail))
     }
 
     async fn submit(ctx: Context, values: Values) -> Result<Response> {
         let (receipt, _) = reserve(&ctx, values.into_typed()?).await?;
-        Response::redirect(&ctx.url_for(
-            "shop.receipt",
-            &[
-                ("org", &receipt.organization_id.to_string()),
-                ("id", &receipt.id.to_string()),
-            ],
-        )?)
+        Response::redirect(&RECEIPT.url(&ctx, &OrderKeys::from(&receipt))?)
     }
 
-    async fn detail(ctx: Context) -> Result<Response> {
-        let receipt = orders::get(
-            ctx.snapshot().await?,
-            ctx.path_key("org")?,
-            ctx.path_key("id")?,
-        )
-        .await?;
+    async fn detail(ctx: Context, keys: OrderKeys) -> Result<Response> {
+        let receipt = orders::get(ctx.snapshot().await?, keys.org, keys.id).await?;
         ctx.template("receipt.html", receipt)
     }
 }
