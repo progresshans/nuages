@@ -174,7 +174,13 @@ async function request(send, path, method, csrf, body, operation, previous) {
       if (typeof detail?.code !== "string" || (detail.status !== undefined && detail.status !== response.status)) {
         throw new Error("Unexpected problem response");
       }
-      throw new Problem(response.status, detail);
+      const problem = new Problem(response.status, detail);
+      if (response.status === 429 || response.status === 503) {
+        // Preserve both delay-seconds and HTTP dates. The caller decides when to retry.
+        const retry = response.headers.get("Retry-After");
+        if (retry) problem.retry_after = retry;
+      }
+      throw problem;
     }
     if (responses && !Object.hasOwn(responses, response.status)) throw new Error("Unexpected HTTP status");
     if (response.status === 204) return;

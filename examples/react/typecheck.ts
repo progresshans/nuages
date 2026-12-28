@@ -1,7 +1,7 @@
 // Compile without emitting JS. Each rejected example must keep producing a
 // diagnostic or TypeScript reports an unused @ts-expect-error directive.
 import { board, operations as boardOps } from "./board.generated.js";
-import type { Conflict, PermissionDenied, Output as BoardOutput } from "./board.generated.js";
+import type { Conflict, Failure, PermissionDenied, Output as BoardOutput } from "./board.generated.js";
 import { supply, operations as supplyOps } from "./supply.generated.js";
 import { shop, operations as shopOps } from "./shop.generated.js";
 import type { Access, Input, Output, Path, Query, Responses, ShopClient } from "./shop.generated.js";
@@ -116,6 +116,10 @@ export async function checkClients(send: Send, csrf: () => string | undefined) {
   // @ts-expect-error A guest operation does not become a public read.
   const notPublic: AgendaAccess<"inquiry"> = "public";
 
+  const busy: Failure<"login", 429 | 503> = new Problem(429, { code: "rate_limited" });
+  const retry: string | undefined = busy.retry_after;
+  // @ts-expect-error A Retry-After header may be an HTTP date or absent.
+  const seconds: number = busy.retry_after;
   const conflict: Conflict<"articles_update"> = new Problem(409, { code: "stale_version" });
   const denied: PermissionDenied<"articles_update"> = new Problem(403, { code: "forbidden" });
   const field = new Problem(422, { code: "validation_failed", errors: [
