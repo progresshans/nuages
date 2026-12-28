@@ -105,9 +105,7 @@ impl Issue {
     pub(super) fn into_error(mut self) -> Error {
         if let (Some((group, index)), Error::Validation(errors)) = (self.row, &mut self.error) {
             for error in errors {
-                error
-                    .path
-                    .splice(0..0, [group.to_owned(), index.to_string()]);
+                error.prepend_row(group, index);
             }
         }
         self.error
@@ -350,10 +348,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .find(|g| g.name() == group)
                 .ok_or(Error::Forbidden)?;
             let (slot, field) = path.split_once('.').ok_or(Error::Invalid("inline field"))?;
-            let index = slot
-                .parse::<usize>()
-                .map_err(|_| Error::Invalid("inline index"))?;
-            if slot != index.to_string() || field.is_empty() || field.contains('.') {
+            let index = crate::forms::row_index(slot).ok_or(Error::Invalid("inline index"))?;
+            if field.is_empty() || field.contains('.') {
                 return Err(Error::Invalid("inline input"));
             }
             groups

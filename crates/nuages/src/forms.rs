@@ -4,6 +4,7 @@ mod control;
 mod formset;
 mod model;
 pub(crate) use control::Control;
+pub(crate) use formset::row_index;
 pub use formset::{FormRow, FormSet};
 use std::{collections::BTreeSet, sync::Arc};
 

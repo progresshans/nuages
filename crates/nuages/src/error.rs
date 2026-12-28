@@ -25,6 +25,10 @@ impl FieldError {
         }
     }
 
+    pub(crate) fn prepend_row(&mut self, group: &str, index: usize) {
+        self.path.splice(..0, [group.to_owned(), index.to_string()]);
+    }
+
     pub fn with_params(mut self, params: Value) -> Self {
         self.params = params;
         self

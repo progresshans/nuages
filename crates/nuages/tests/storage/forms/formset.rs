@@ -271,6 +271,22 @@ async fn browser_and_api_map_business_errors_without_replaying_secrets() -> Resu
                 issue.path.extend(["0".into(), "product".into()]);
                 return Err(Error::Validation(vec![issue]));
             }
+            #[cfg(feature = "i18n")]
+            if lines["lines"][0]["product"] == "9" {
+                let issue = |path: &[&str], code| {
+                    let mut error = FieldError::new("", code);
+                    error.path = path.iter().map(|s| (*s).to_owned()).collect();
+                    error
+                };
+                return Err(Error::Validation(vec![
+                    issue(&["lines", "0", "product", "0", "units"], "stock_changed"),
+                    issue(&["reference", "0", "product"], "stock_changed"),
+                    issue(&["other", "0", "product"], "stock_changed"),
+                    issue(&["lines", "00", "product"], "stock_changed"),
+                    issue(&["lines", "0"], "stock_changed"),
+                    issue(&["lines", "0", "product"], "unknown_field"),
+                ]));
+            }
             if ctx.is_form() {
                 Response::redirect("/cart/")
             } else {
@@ -280,10 +296,30 @@ async fn browser_and_api_map_business_errors_without_replaying_secrets() -> Resu
     )
     .page("/cart/", "Checkout")
     .api("/api/cart/");
-    let project = App::new("Shop")
-        .accounts(Accounts::username())
-        .form(view)
-        .project(root.path())?;
+    let site = App::new("Shop").accounts(Accounts::username()).form(view);
+    #[cfg(feature = "i18n")]
+    let site = site.locale(
+        Locale::new("en", "English")
+            .message("error.stock_changed", "Review the order.")
+            .message("error.unknown_field", "Unknown input.")
+            .message(
+                "error.cart.checkout.product.unknown_field",
+                "Wrong field-specific message.",
+            )
+            .message(
+                "error.cart.checkout.product.stock_changed",
+                "Choose a replacement.",
+            )
+            .message(
+                "error.cart.checkout.units.stock_changed",
+                "Check the quantity.",
+            )
+            .message(
+                "error.cart.checkout.reference.stock_changed",
+                "Check the reference.",
+            ),
+    );
+    let project = site.project(root.path())?;
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -330,6 +366,41 @@ async fn browser_and_api_map_business_errors_without_replaying_secrets() -> Resu
         .expect_status(422)
         .json()?;
     assert_eq!(api["errors"][0]["path"], json!(["lines", "0", "product"]));
+    #[cfg(feature = "i18n")]
+    {
+        let payload = json!({"lines":[{"product":"9","units":1}]});
+        let detail = c
+            .post_json("/api/cart/?lang=en", payload)
+            .await?
+            .expect_status(422)
+            .json()?;
+        let issues = detail["errors"].as_array().unwrap();
+        assert_eq!(
+            issues[0]["path"],
+            json!(["lines", "0", "product", "0", "units"])
+        );
+        assert_eq!(issues[0]["message"], "Choose a replacement.");
+        assert_eq!(issues[1]["message"], "Check the reference.");
+        for issue in &issues[2..5] {
+            assert_eq!(issue["message"], "Review the order.");
+        }
+        assert_eq!(issues[5]["message"], "Unknown input.");
+        let response = c
+            .post_form(
+                "/cart/?lang=en",
+                &[("lines.2.product", "9"), ("lines.2.units", "1")],
+            )
+            .await?
+            .expect_status(422);
+        let html = response.text()?;
+        assert!(html.contains(r#"data-path="lines.2.product.0.units""#));
+        assert!(html.contains(r##"href="#field-lines.2.product""##));
+        assert_eq!(html.matches("Choose a replacement.").count(), 2);
+        assert!(
+            !html.contains("Check the quantity.")
+                && !html.contains("Wrong field-specific message.")
+        );
+    }
     c.post_form(
         "/cart/",
         &[("lines.2.product", "8"), ("lines.2.units", "1")],

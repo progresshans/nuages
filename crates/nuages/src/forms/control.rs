@@ -133,6 +133,14 @@ impl Control {
 
 #[cfg(feature = "i18n")]
 impl super::Form {
+    // A standalone formset shares the enclosing form's message scope.
+    pub(crate) fn translation_rows(
+        &self,
+        scope: &'static str,
+    ) -> std::collections::BTreeMap<&'static str, &'static str> {
+        self.formsets.iter().map(|set| (set.name, scope)).collect()
+    }
+
     pub(crate) fn translation_keys(&self, scope: &str, keys: &mut crate::i18n::Inventory) {
         for input in &self.fields {
             keys.input(

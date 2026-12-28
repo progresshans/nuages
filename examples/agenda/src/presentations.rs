@@ -61,6 +61,35 @@ fn accepting(actor: &Actor) -> Filter<Event> {
     }
 }
 
+#[cfg(feature = "translations")]
+pub(super) fn english() -> nuages::Locale {
+    nuages::Locale::new("en", "English")
+        .message("admin.agenda.events", "Events")
+        .message("admin.agenda.presentations", "Presentation proposals")
+        .message("field.agenda.events.title", "Event title")
+        .message("field.agenda.events.track", "Track code")
+        .message("field.agenda.events.room", "Room")
+        .message("field.agenda.events.seats", "Seats")
+        .message("field.agenda.events.note", "Internal note")
+        .message("field.agenda.events.approved", "Approved")
+        .message("field.agenda.presentations.title", "Presentation title")
+        .message("field.agenda.presentations.speaker", "Speaker")
+        .message("field.agenda.presentations.event", "Event")
+        .message("field.agenda.presentations.status", "Review status")
+        .message(
+            "error.agenda.events.title.too_long",
+            "Use a shorter event title.",
+        )
+        .message(
+            "error.agenda.presentations.title.too_long",
+            "Use a shorter presentation title.",
+        )
+        .message(
+            "error.agenda.presentations.speaker.too_long",
+            "Use a shorter speaker name.",
+        )
+}
+
 pub(super) fn resource() -> Resource<Presentation> {
     let submissions = Resource::new()
         .name("agenda.presentations")

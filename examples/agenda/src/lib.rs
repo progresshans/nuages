@@ -128,6 +128,8 @@ pub fn app() -> App {
 }
 
 fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>) -> App {
+    #[cfg(feature = "translations")]
+    let app = app.locale(presentations::english());
     let events = events
         .name("agenda.events")
         .api("/api/events/")

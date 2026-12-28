@@ -108,11 +108,27 @@ pub(super) async fn exercise(app: &Application, c: &mut Client, other: &str) -> 
     let mut invalid = draft.clone();
     invalid["talks"][1]["speaker"] = "x".repeat(81).into();
     let issue = c
-        .patch_json(&api, invalid)
+        .patch_json(&format!("{api}?lang=en"), invalid)
         .await?
         .expect_status(422)
         .json()?;
     assert_eq!(issue["errors"][0]["path"], json!(["talks", "1", "speaker"]));
+    #[cfg(feature = "translations")]
+    {
+        assert_eq!(issue["errors"][0]["message"], "Use a shorter speaker name.");
+        let mut invalid = draft.clone();
+        invalid["talks"][1]["title"] = "x".repeat(121).into();
+        let issue = c
+            .patch_json(&format!("{api}?lang=en"), invalid)
+            .await?
+            .expect_status(422)
+            .json()?;
+        assert_eq!(issue["errors"][0]["path"], json!(["talks", "1", "title"]));
+        assert_eq!(
+            issue["errors"][0]["message"],
+            "Use a shorter presentation title."
+        );
+    }
     assert_eq!(c.get(&api).await?.json()?, parent);
     assert_eq!(c.get(ROSTER).await?.json()?, before);
     history(app, request, &original).await?;
@@ -231,11 +247,21 @@ async fn form(
         ]
     };
     let failure = c
-        .post_form(&edit, &draft(finale, "Studio finale", too_long.as_str()))
+        .post_form(
+            &format!("{edit}?lang=en"),
+            &draft(finale, "Studio finale", too_long.as_str()),
+        )
         .await?
         .expect_status(422);
     let html = failure.text()?;
     assert!(html.contains(r#"data-path="inline.talks.1.speaker""#));
+    assert!(html.contains(r##"href="#field-inline.talks.1.speaker""##));
+    #[cfg(feature = "translations")]
+    {
+        assert!(html.contains("Presentation proposals"));
+        assert!(html.contains("Event title") && html.contains("Presentation title"));
+        assert_eq!(html.matches("Use a shorter speaker name.").count(), 2);
+    }
     assert!(html.contains("Studio &lt;encore&gt;") && !html.contains("Studio <encore>"));
     assert!(
         html.split("<input")
@@ -244,7 +270,10 @@ async fn form(
     );
     let other = submission(&roster, "Studio guest")["id"].as_str().unwrap();
     let foreign = c
-        .post_form(&edit, &draft(other, "Unrelated draft", "Shin"))
+        .post_form(
+            &format!("{edit}?lang=ko"),
+            &draft(other, "Unrelated draft", "Shin"),
+        )
         .await?
         .expect_status(404);
     let html = foreign.text()?;

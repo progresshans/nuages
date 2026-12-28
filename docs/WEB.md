@@ -1045,6 +1045,8 @@ fn french() -> Locale {
 각 언어 안에서 구체적인 키부터 찾는다. 예를 들어 `fr-CA`의 공통 필드 문구가 `fr`의 리소스별 문구보다 먼저 적용된다. 등록된 언어 어디에도 없으면 선언한 레이블·도움말·선택지 문구 또는 기존 내장 문구를 쓴다. 입력 이름이 공개 별칭으로 바뀌면 해당 화면의 이름을 사용한다.
 
 - [인라인 편집](../crates/nuages/tests/storage/inline.rs)은 자식 리소스의 등록 이름을 쓴다. 예를 들어 `lines` 그룹의 자식이 `packing.cartons`라면 부모와 같은 이름의 `title`도 `field.packing.cartons.title`에서 찾는다. 행의 오류와 상단 요약, JSON의 `["lines", "0", "title"]` 오류는 자식의 같은 번역을 사용한다.
+- [Agenda](../examples/agenda/src/presentations.rs)는 `talks`를 `agenda.presentations`에 연결한다. `["talks", "1", "speaker"]`의 두 번째 발표자 오류를 HTML의 `inline.talks.1.speaker`와 같은 문구로 보여 준다. 독립 `FormSet`의 행은 부모 폼의 번역을 공유한다.
+- [오류 경로](../crates/nuages/tests/storage/forms/formset.rs)는 등록한 그룹과 올바른 행 번호가 있을 때만 그 뒤의 필드로 번역을 찾는다. 하위 배열 위치와 문서 키는 오류 경로에 남는다. `00`과 `+1` 같은 잘못된 위치를 다른 행에 붙이지 않는다. `unknown_field`에는 임의의 제출 필드명을 사용하지 않고 공통 오류 문구를 쓴다.
 - 기본 화면과 직접 만든 템플릿에는 `field_label(name, label)`, `field_help(name, help)`, `choice_label(name, value, label)`이 있다. 직접 만든 문구에는 `label_or("desk.summary", "공지 현황")`처럼 대체할 텍스트를 지정할 수 있다.
 - 정적 `choices`만 선택값을 번역 키에 사용한다. `choices_for`와 관계 선택기는 제공된 표시명을 유지한다. 폼 제출 값, 오류의 경로·코드·매개변수, OpenAPI의 제목·설명·허용값은 바뀌지 않는다. 같은 필드의 HTML 오류와 API 문제 응답에는 같은 문구를 쓴다. [통합 검사](../crates/nuages/tests/storage/i18n.rs)
 
