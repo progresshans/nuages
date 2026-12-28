@@ -206,7 +206,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         .mount(
             Resource::<Item>::new()
                 .name("catalog.cards")
-                .schema::<Card>()
+                .read_as::<Card>()
                 .narrow(|_| Item::TITLE.eq("In store".into()))
                 .api("/cards/"),
         )

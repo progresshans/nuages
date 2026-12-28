@@ -49,8 +49,10 @@ impl<'q, M: Model, S: Selection<M>> Projection<'q, M, S> {
         size: u32,
     ) -> Result<RelatedPage<'t, 'q, M, S::Output>> {
         let key = Column::<M, M::Id>::__new(M::field("id")?);
-        let rows = tx
-            .project_page(self.query.project((key, self.selection)), number, size)
+        let rows = self
+            .query
+            .project((key, self.selection))
+            .page(tx, number, size)
             .await?;
         Ok(RelatedPage::new(tx, self.query, rows))
     }

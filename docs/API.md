@@ -22,7 +22,7 @@
 
 ## 읽기와 재시도 이름 선택
 
-- 새 코드에는 `.read_as::<Card>()`를 권장한다. 이전의 `.schema::<Card>()`도 같은 메서드를 호출한다. [Supply의 이전 버전](../examples/supply/tests/restock/rename.rs)처럼 기존 이름을 써도 필드와 읽기 전용 동작은 유지된다. 이 이름을 바꾸는 데 DB 이전은 필요 없다.
+- 읽기 전용 응답 필드는 [Supply](../examples/supply/tests/restock/rename.rs)처럼 `.read_as::<Card>()`로 고른다. 입력과 표시 규칙은 `.with_schema(...)`로 지정한다. [이전 호출을 옮기는 방법](UPGRADING.md#p59-리소스와-화면-이전)을 참고한다.
 - [주문 트랜잭션](../examples/shop/src/routes/checkout.rs)의 `TransactionRetry::max_retries(2)`는 최초 실행 후 최대 두 번 더 허용한다. [알림](../examples/shop/src/delivery.rs)의 `TaskRetry::max_attempts(2, first, ceiling)`는 최초 실행을 포함해 총 두 번까지다. 각각 기존 `nuages::Retry::new`와 `nuages::tasks::Retry::new`의 횟수와 실패 처리 규칙을 유지한다.
 
 ## 1. 기본 앱
@@ -79,7 +79,7 @@ pub fn app() -> App {
         .name("board.articles")
         .operation_prefix("articles")
         .api("/api/articles/")
-        .list_view("mine", "/api/mine/", views::mine)
+        .view(Route::list("mine", "/api/mine/", views::mine))
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
         .order_by(Article::ID.desc())
@@ -137,7 +137,7 @@ pub fn app() -> App {
 
 ### 공개 작업 ID
 
-OpenAPI의 `operationId`로 SDK의 메서드를 찾는 앱이 있다. 이제 자동 생성하는 작업은 리소스 전체 이름과 작업을 `_`로 연결한다. `desk.posts`의 목록은 `desk.posts_list`다. `reader.posts`를 별도로 마운트하거나 등록 순서를 바꿔도 기존 식별자를 유지한다. 직접 등록한 `Route`, `list_view` 등은 개발자가 지정한 이름을 쓴다. [경로 별칭](WEB.md#리소스의-이름-공간과-api-버전)은 계속 URL을 만들 때 쓸 수 있다.
+OpenAPI의 `operationId`로 SDK의 메서드를 찾는 앱이 있다. 이제 자동 생성하는 작업은 리소스 전체 이름과 작업을 `_`로 연결한다. `desk.posts`의 목록은 `desk.posts_list`다. `reader.posts`를 별도로 마운트하거나 등록 순서를 바꿔도 기존 식별자를 유지한다. 직접 등록한 `Route::list` 등의 경로는 개발자가 지정한 이름을 쓴다. [경로 별칭](WEB.md#리소스의-이름-공간과-api-버전)은 계속 URL을 만들 때 쓸 수 있다.
 
 **이전 앱을 갱신할 때**는 갱신 전 `nuages describe`에서 경로·메서드별 공개 ID를 확인한다. 이전 버전은 작업의 짧은 이름이 유일하면 그 이름을 내보냈다. [Board](../examples/board/src/lib.rs)처럼 `.operation_prefix("articles")`를 지정하면 `articles_list`, `articles_detail`, `articles_publish` 등 기존 접두사를 보존한다. 이름 공간이 없는 리소스와 이미 전체 이름만 사용한 리소스는 설정을 추가할 필요가 없다.
 
@@ -537,7 +537,7 @@ fn press() -> App {
         .api("/stories/")
         .search(Article::TITLE)
         .filter_by(Article::PUBLISHED)
-        .list_view("press.released", "/released/", released)
+        .view(Route::list("press.released", "/released/", released))
         .action(RELEASE, "release", |_| {
             Ok(vec![Article::PUBLISHED.set(true)])
         });
@@ -560,7 +560,7 @@ fn press() -> App {
         .template(
             "press/detail.html",
             r#"{% extends "base.html" %}
-{% block main %}<article>Press · {{ article.title }}</article>
+{% block main %}<article>Press · {{ record.title }}</article>
 {% endblock %}"#,
         )
 }
@@ -673,7 +673,7 @@ pub async fn mine(ctx: ListView<Article>) -> Result<Response> {
 }
 ```
 
-[직접 만든 뷰](../examples/board/src/views.rs)에는 등록한 리소스의 `ListView<Article>`이 전달된다. `list_view`는 로그인한 사용자의 GET 요청을 받는다. `ctx.objects()`는 등록한 정책과 추가 제한을 적용하고, 위 코드는 여기에 작성자 조건을 더한다. `page`와 `ctx.get`이 허용된 필드만 골라 반환한다. `ctx.json`은 인자로 받은 값을 직렬화하므로 직접 만든 응답에는 앱이 허용한 정보만 넣어야 한다. 같은 대상을 `ctx.get`으로 다시 읽을 때는 해당 요청에서만 결과를 재사용한다.
+[직접 만든 뷰](../examples/board/src/views.rs)에는 등록한 리소스의 `ListView<Article>`이 전달된다. `Route::list`는 기본적으로 로그인한 사용자의 GET 요청을 받는다. `ctx.objects()`는 등록한 정책과 추가 제한을 적용하고, 위 코드는 여기에 작성자 조건을 더한다. `page`와 `ctx.get`이 허용된 필드만 골라 반환한다. `ctx.json`은 인자로 받은 값을 직렬화하므로 직접 만든 응답에는 앱이 허용한 정보만 넣어야 한다. 같은 대상을 `ctx.get`으로 다시 읽을 때는 해당 요청에서만 결과를 재사용한다.
 
 입력용 타입, `Filter::related`와 [열 선택·JOIN·묶음 조회](MODELS.md#관계별-읽기와-페이지), 저장 전용 트랜잭션은 [모델과 쿼리](MODELS.md) 및 [Tag 예제](../crates/nuages/tests/storage/tag_app.rs)를 참고한다. 웹에 등록했거나 필수 감사가 있는 모델은 저장 전용 트랜잭션의 대상에서 제외한다.
 

@@ -30,7 +30,7 @@ impl Policy for Enrollment {
 pub(super) fn resource() -> Resource<Enrollment> {
     let card = || {
         Resource::<Event>::new()
-            .schema::<NoKey>()
+            .read_as::<NoKey>()
             .narrow(|_| Event::LISTED.eq(true))
     };
     Resource::<Enrollment>::new()

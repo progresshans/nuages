@@ -462,16 +462,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     crate::data::order_methods!(Order<M>);
     crate::data::sort_selectors!(pub for M => Self);
 
-    /// Register an authenticated JSON list view on this resource. The schema,
-    /// scope, projection and page size all come from the same declaration.
-    pub fn list_view<F, Fut>(self, name: &'static str, path: &str, handler: F) -> Self
-    where
-        F: Fn(ListView<M, Site>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<crate::Response>> + Send + 'static,
-    {
-        self.view(crate::Route::list(name, path, handler))
-    }
-
     /// Mount a read-only service handler with the current resource's policy
     /// and projection. The view can narrow the scope, never replace it.
     pub fn view(mut self, route: crate::Route<ListView<M, Site>>) -> Self {
@@ -485,11 +475,6 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     pub fn detail_template(mut self, name: &'static str) -> Self {
         self.detail = name;
         self
-    }
-    /// Original spelling of [Self::read_as]. For input rules and display
-    /// options on an editable resource, use [Self::with_schema].
-    pub fn schema<S: ReadSchema<M>>(self) -> Self {
-        self.read_as::<S>()
     }
     /// Select a named response projection and disable writes on this mount.
     /// The policy and per-field restrictions still apply to the selected fields.

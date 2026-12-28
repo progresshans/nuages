@@ -87,16 +87,6 @@ impl<M, Site> Resource<M, Site> {
 
 impl<M> Admin<M> {
     list_columns!();
-
-    /// Short form of [Self::filter_by] for existing admin declarations.
-    pub fn filter<T>(self, column: Column<M, T>) -> Self {
-        self.filter_by(column)
-    }
-
-    /// Short form of [Self::filter_by_as] for existing admin declarations.
-    pub fn filter_as<T>(self, column: Column<M, T>, key: &'static str) -> Self {
-        self.filter_by_as(column, key)
-    }
 }
 
 struct Controls<'a, M> {

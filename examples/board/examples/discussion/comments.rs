@@ -119,7 +119,7 @@ pub fn without_desk() -> App {
                     .column(Comment::POST)
                     .column(Comment::AUTHOR)
                     .column(Comment::HIDDEN)
-                    .filter(Comment::HIDDEN)
+                    .filter_by(Comment::HIDDEN)
                     .action(HIDE)
                     .action_label("숨기기")
                     .action(RESTORE)

@@ -49,7 +49,7 @@ let url = ctx.url_for_query(
 )?;
 ```
 
-`page`가 모델의 불리언 열이어도 입력 필드와 응답 이름은 유지한다. 위 필터의 조회 키는 일반 화면·API에서 `has_page`, 관리자에서 `printed`다. OpenAPI의 `page`는 여전히 페이지 번호이고 `has_page`는 불리언이다. 일반 리소스와 관리자 모두 `filter_by`, `filter_by_as`로 선언한다. 기존 `Admin::filter`와 `Admin::filter_as`도 같은 동작을 유지한다. 별도의 키를 지정하지 않으면 스키마의 공개 이름을 따른다.
+`page`가 모델의 불리언 열이어도 입력 필드와 응답 이름은 유지한다. 위 필터의 조회 키는 일반 화면·API에서 `has_page`, 관리자에서 `printed`다. OpenAPI의 `page`는 여전히 페이지 번호이고 `has_page`는 불리언이다. 일반 리소스와 관리자 모두 `filter_by`, `filter_by_as`로 선언한다. 별도의 키를 지정하지 않으면 스키마의 공개 이름을 따른다.
 
 - 목록 조회 키의 중복과 충돌은 HTML·관리자·API 각각에 실제로 쓰이는 설정으로 등록할 때 검사한다. `page`와 `lang`은 공통, `q`는 검색을 켰을 때, `sort`는 정렬 선택을 켰을 때, `result`는 관리자에서 예약된다. 필터 키는 영문자·숫자·밑줄·하이픈으로 구성한다.
 - 역방향 링크는 등록된 목록의 페이지·언어·검색·필터·정렬 인자를 요청과 같은 방식으로 검사하고 한 번 인코딩한다. 반복 키나 다른 목록의 전용 필터는 거부한다. 링크를 만들 때 DB를 조회하거나 사용자 권한을 부여하지 않는다. 실제 요청에서 로그인과 접근 가능한 열·행을 다시 확인한다. [목록과 링크의 왕복](../crates/nuages/tests/storage/routes.rs)
@@ -654,7 +654,7 @@ let posts = posts.pages("/articles/").editorial(reader);
 - `byline`에는 `username`을 읽도록 선언한 계정 참조를 지정한다. `aside`는 상세 화면에 표시할 문자열 열이다. 템플릿은 각 역할의 별칭으로 이미 권한을 확인한 응답 값을 읽는다. 필드가 가려졌을 때 원본 모델에서 값을 다시 가져오지 않는다.
 - `publication`은 불리언 열과 등록한 작업을 연결한다. URL 조각을 바꿔도 작업이 같으면 게시 문구와 기본 `published` 결과를 유지한다. 관리자에서 작업 이름을 직접 설정하면 해당 이름과 일반 완료 표시를 사용한다. 필터로도 선언한 상태 열은 관리자에게 보이는 초안만 센다. 상태 열의 집계를 허용하지 않은 직원에게는 초안 합계를 표시하지 않는다.
 - 여러 필터가 있을 때 일반 관리자의 기본 불리언은 선언 순서로 선택한다. 게시물 화면이 명시적으로 선택한 상태 열만 게시 의미를 갖는다. 중복된 역할 열이나 읽기 불가 열, 미등록 게시 작업은 앱 등록 단계에서 거부한다. [별칭과 직원별 화면 검증](../crates/nuages/tests/storage/admin/editorial.rs)
-- 기존 `.article_layout()`은 `title`, `content`와 기존 게시판 이름을 사용하는 앱용으로 유지한다. 템플릿의 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`처럼 이름이 같은 데이터 열의 값을 폼 제출 주소로 해석하지 않는다.
+- 일반 필드 이름과 작업 경로만으로 게시 상태를 추론하지 않는다. 템플릿의 작업·수정·삭제 주소는 서버가 권한 확인 후 생성한다. `action_url`처럼 이름이 같은 데이터 열의 값을 폼 제출 주소로 해석하지 않는다.
 
 ### 여러 모델을 묶는 관리 홈
 
@@ -734,7 +734,7 @@ Admin::at("/office/")
 
 #### 조회 전용 관리자
 
-[조회 권한 예제](../crates/nuages/tests/storage/admin.rs)는 `Admin::at("/office/").column(Request::TITLE)`로 목록과 `/office/{id}/` 상세를 제공한다. 둘 다 직원 자격, `Policy::can_admin`, 현재 행 범위와 필드 정책을 확인한다. `.list_template("desk/list.html")`과 `.detail_template("desk/card.html")`로 화면을 각각 교체할 수 있다. [상세 화면의 `record`와 `fields`](MODELS.md#데이터와-화면-조작을-구분하는-템플릿), 기존 `article.display_fields`는 허용한 관리자 열로 제한한다.
+[조회 권한 예제](../crates/nuages/tests/storage/admin.rs)는 `Admin::at("/office/").column(Request::TITLE)`로 목록과 `/office/{id}/` 상세를 제공한다. 둘 다 직원 자격, `Policy::can_admin`, 현재 행 범위와 필드 정책을 확인한다. `.list_template("desk/list.html")`과 `.detail_template("desk/card.html")`로 화면을 각각 교체할 수 있다. [상세 화면의 `record`와 `fields`](MODELS.md#데이터와-화면-조작을-구분하는-템플릿)는 허용한 관리자 열로 제한한다.
 
 - `Admin::read_only()`는 해당 관리자에 조회 경로만 설치한다. `Resource::read_only()`나 이름 있는 읽기 스키마를 사용하면 관리자도 조회만 허용한다.
 - 같은 화면을 직원들이 공유할 때는 `Policy::can_manage`에서 관리자 변경 권한만 더 좁힌다. 이 권한이 없으면 주소를 직접 입력하거나 폼을 다시 보내도 저장할 수 없다. 자동 페이지와 JSON의 변경도 막으려면 공통 `can_create`와 `allows`에 같은 업무 규칙을 적용한다.

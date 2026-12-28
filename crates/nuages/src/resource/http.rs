@@ -480,14 +480,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         item: &super::read::Visible<M>,
         admin: bool,
         selected: &[&crate::data::Field],
-    ) -> Result<super::presentation::Row> {
+    ) -> Result<Value> {
         let model = &item.row;
-        // The projection applies row masks, picker visibility and admin
-        // columns before either the legacy or the structured view is built.
+        // Only the projection supplies record fields. Keep them nested even
+        // when their names collide with server-generated links or actions.
         let record = item.html(self, admin.then_some(selected));
         let mut out = self.row_controls(ctx, item, admin)?;
         if let Some(title) = self.presentation.caption(&record, admin, &self.rules) {
-            out["display_label"] = title;
+            out["caption"] = title;
         } else {
             // A wire string can be a key, date or document. Use only
             // readable text for the caption, then skip just that one field.
@@ -529,15 +529,16 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                         .get(name)
                         .map(|value| json!({"name":name,"label":label,"value":value}))
                 }));
-                out["display_label"] = if caption == "id" {
+                out["caption"] = if caption == "id" {
                     json!(format!("#{}", model.id()))
                 } else {
                     record[caption].clone()
                 };
             }
-            out["display_fields"] = fields.into();
+            out["fields"] = fields.into();
         }
-        Ok(super::presentation::Row::new(record, out, admin))
+        out["record"] = record;
+        Ok(out)
     }
 
     fn row_controls(
@@ -548,46 +549,45 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Result<Value> {
         let model = &item.row;
         let id = Some(model.id().object_id());
-        let mut out = if admin {
-            json!({"id":model.id()})
-        } else {
-            json!({})
-        };
+        let mut out = json!({"links":{}, "media":{}, "actions":[], "fields":[]});
+        if admin {
+            out["key"] = json!(model.id());
+        }
         if let Some(f) = Self::revision()
             && self.includes(f)
             && item.access.permits(f)
         {
-            out["version"] = json!(model.revision());
+            out["revision"] = json!(model.revision());
         }
         if admin {
-            out["detail_url"] = self.link(ctx, "admin", "detail", id)?.into();
+            out["links"]["detail"] = self.link(ctx, "admin", "detail", id)?.into();
             if self.admin.as_ref().is_some_and(|a| a.history)
                 && ctx
                     .actor()
                     .is_some_and(|actor| model.can_view_history(actor))
             {
-                out["history_url"] = self.link(ctx, "admin", "history", id)?.into();
+                out["links"]["history"] = self.link(ctx, "admin", "history", id)?.into();
             }
             if !self.manages(ctx.actor()) {
                 return Ok(out);
             }
         } else if self.pages.is_some() {
-            out["detail_url"] = self.link(ctx, "page", "detail", id)?.into();
+            out["links"]["detail"] = self.link(ctx, "page", "detail", id)?.into();
         }
         let Some(actor) = ctx.actor().filter(|_| !self.read_only) else {
             return Ok(out);
         };
         if model.allows(actor, Action::Edit) {
-            out["edit_url"] = self
+            out["links"]["edit"] = self
                 .link(ctx, if admin { "admin" } else { "page" }, "edit", id)?
                 .into();
             if self.has_cover() && self.pages.is_some() {
-                out["cover_url"] = self.link(ctx, "page", "cover", id)?.into();
-                out["cover_delete_url"] = self.link(ctx, "page", "cover_delete", id)?.into();
+                out["links"]["cover"] = self.link(ctx, "page", "cover", id)?.into();
+                out["links"]["cover_delete"] = self.link(ctx, "page", "cover_delete", id)?.into();
             }
         }
         if (admin || self.pages.is_some()) && model.allows(actor, Action::Delete) {
-            out["delete_url"] = self
+            out["links"]["delete"] = self
                 .link(ctx, if admin { "admin" } else { "page" }, "delete", id)?
                 .into();
         }
@@ -595,14 +595,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(out)
     }
 
-    async fn show(
+    async fn present_detail(
         &self,
         ctx: &Context,
         db: &mut crate::db::Conn,
         item: &super::read::Visible<M>,
         admin: bool,
-    ) -> Result<super::presentation::Row> {
-        let out = self.present_row(ctx, item, admin, &self.columns(ctx.actor(), admin))?;
+        layout: &mut Value,
+    ) -> Result<()> {
+        let Value::Object(row) =
+            self.present_row(ctx, item, admin, &self.columns(ctx.actor(), admin))?
+        else {
+            return Err(Error::Internal);
+        };
+        layout.as_object_mut().ok_or(Error::Internal)?.extend(row);
         #[cfg(feature = "images")]
         if self.has_cover()
             && let Some(file) = self
@@ -610,14 +616,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 .current(&mut *db, M::TABLE, item.row.id().object_id())
                 .await?
         {
-            let mut out = out;
-            out.controls["cover"] =
+            layout["media"]["cover"] =
                 self.cover_metadata(ctx, item.row.id().object_id(), &file, item.row.revision())?;
-            return Ok(out);
         }
         #[cfg(not(feature = "images"))]
         let _ = db;
-        Ok(out)
+        Ok(())
     }
 
     async fn history(&self, ctx: &mut Context, id: M::Id) -> Result<Response> {
@@ -688,7 +692,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         tx.rollback().await?;
         let mut layout = self.layout(ctx)?;
-        layout["detail_url"] = self
+        layout["links"]["detail"] = self
             .link(ctx, "admin", "detail", Some(id.object_id()))?
             .into();
         layout["object_id"] = id.object_id().to_string().into();
@@ -716,7 +720,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let db = read.connection();
         let row = self.one(db, ctx.actor(), id).await?;
         let mut layout = self.layout(ctx)?;
-        self.show(ctx, db, &row, true).await?.detail(&mut layout);
+        self.present_detail(ctx, db, &row, true, &mut layout)
+            .await?;
         drop(read);
         ctx.render(cfg.detail, layout, 200)
     }
@@ -748,7 +753,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         }
         let row = self.one(db, ctx.actor(), id).await?;
         let mut layout = self.layout(ctx)?;
-        self.show(ctx, db, &row, false).await?.detail(&mut layout);
+        self.present_detail(ctx, db, &row, false, &mut layout)
+            .await?;
         #[cfg(feature = "files")]
         if with_files {
             layout["attachments"] = self.file_controls(ctx, db, &row.row).await?;
@@ -825,28 +831,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         {
             layout["urls"]["list_edit"] = self.listing_link(ctx, "list_edit")?.into();
         }
-        let mut items = Vec::with_capacity(rows.items.len());
         let mut records = Vec::with_capacity(rows.items.len());
         for item in rows.items {
-            let out = self.present_row(ctx, &item, admin, &columns)?;
+            let mut row = self.present_row(ctx, &item, admin, &columns)?;
             #[cfg(feature = "images")]
-            let out = if let Some(file) = covers.get(&item.row.id().object_id()) {
-                let mut out = out;
-                out.controls["cover"] =
+            if let Some(file) = covers.get(&item.row.id().object_id()) {
+                row["media"]["cover"] =
                     self.cover_metadata(ctx, item.row.id().object_id(), file, item.row.revision())?;
-                out
-            } else {
-                out
-            };
-            let (legacy, mut row) = out.split();
+            }
             if admin && self.has_pickers() {
                 row["links"]["pickers"] =
                     self.picker_links(row["links"]["edit"].as_str(), &item.access, false);
             }
-            items.push(legacy);
             records.push(row);
         }
-        layout["items"] = items.into();
         layout["records"] = records.into();
         layout["page"] = page.into();
         if admin && let Some(flag) = flag {
@@ -930,9 +928,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             if !visible.row.allows(actor, Action::Edit) {
                 return Err(Error::Forbidden);
             }
-            self.show(ctx, db, &visible, admin)
-                .await?
-                .detail(&mut layout);
+            self.present_detail(ctx, db, &visible, admin, &mut layout)
+                .await?;
             if admin {
                 // A visible column can become read-only for one staff role
                 // or row. Never reuse untrusted submitted values here.

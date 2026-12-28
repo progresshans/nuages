@@ -71,13 +71,16 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     let cards = Resource::<Entry>::new()
         .name("index.cards")
         .api("/cards/")
-        .schema::<Card>()
+        .read_as::<Card>()
         .with_schema(Schema::new().field(Entry::TITLE, FieldOptions::new().alias("caption")))
         .order_by(Entry::POSITION.asc().nulls_last());
     let details = Resource::<Entry>::new()
         .api("/details/")
         .read_only()
-        .nested(Entry::SECTION, Resource::<Section>::new().schema::<Label>());
+        .nested(
+            Entry::SECTION,
+            Resource::<Section>::new().read_as::<Label>(),
+        );
     let project = App::new("Index")
         .mount(cards)
         .mount(details)

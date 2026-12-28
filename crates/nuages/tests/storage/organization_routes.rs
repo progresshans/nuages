@@ -291,7 +291,7 @@ pub(super) fn register(app: App) -> App {
                 .api("/api/places/{org}/headlines/")
                 .nested(
                     Feature::STORY,
-                    Resource::<Story>::new().schema::<Headline>(),
+                    Resource::<Story>::new().read_as::<Headline>(),
                 ),
         )
         .route(

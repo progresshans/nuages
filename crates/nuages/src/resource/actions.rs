@@ -183,10 +183,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                 options.push(json!({"url":url,"label":self.action_label(op),"publishing":self.publishing(op)}));
             }
         }
-        if let Some(first) = options.first() {
-            out["action_url"] = first["url"].clone();
-            out["action_options"] = options.into();
-        }
+        out["actions"] = options.into();
         Ok(())
     }
 
