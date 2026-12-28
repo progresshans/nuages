@@ -72,32 +72,51 @@ impl Projection {
             fields,
         } = self;
         let rt = super::runtime(None)?;
-        let names = fields.iter().map(|field| {
-            let key = field.to_string();
-            let handle = format_ident!("{}", key.to_ascii_uppercase(), span = field.span());
-            let bytes = key.as_bytes();
-            let invalid = format!("unknown or non-readable projection field `{key}`");
-            // Resolve through the typed handle, not a second spelling of the
-            // descriptor. Check exact case since handles are uppercased.
-            quote_spanned! {field.span()=>
-                {
-                    let descriptor = #rt::Column::<#model, _>::field(<#model>::#handle);
-                    assert!(
-                        descriptor.readable && matches!(descriptor.name.as_bytes(), [#(#bytes),*]),
-                        #invalid
-                    );
-                    descriptor.name
-                }
-            }
-        });
+        let selected = fields
+            .iter()
+            .map(|field| descriptor(&rt, &model, field, false))
+            .collect::<Vec<_>>();
+        let schema = read_schema(&rt, &name, &model, &selected);
         Ok(quote! {
             #visibility struct #name;
-            impl #rt::ReadSchema<#model> for #name {
-                const FIELDS: &'static [&'static str] = &[#(#names),*];
-            }
-            // Validate even if the resource has not been mounted yet.
-            const _: &[&str] = <#name as #rt::ReadSchema<#model>>::FIELDS;
+            #schema
         })
+    }
+}
+
+// Both declaration forms resolve through the typed handle and validate
+// exact case. A flat DTO must never silently turn a relation into a raw ID.
+pub(super) fn descriptor(rt: &TokenStream, model: &Path, field: &Ident, flat: bool) -> TokenStream {
+    let key = field.to_string();
+    let handle = format_ident!("{}", key.to_ascii_uppercase(), span = field.span());
+    let bytes = key.as_bytes();
+    let invalid = format!("unknown or non-readable projection field `{key}`");
+    let scalar = format!("shared projection field `{key}` must be a local scalar");
+    quote_spanned! {field.span()=>
+        {
+            let descriptor = #rt::Column::<#model, _>::field(<#model>::#handle);
+            assert!(
+                descriptor.readable && matches!(descriptor.name.as_bytes(), [#(#bytes),*]),
+                #invalid
+            );
+            assert!(!#flat || !descriptor.kind.is_ref(), #scalar);
+            descriptor
+        }
+    }
+}
+
+pub(super) fn read_schema(
+    rt: &TokenStream,
+    name: &Ident,
+    model: &Path,
+    selected: &[TokenStream],
+) -> TokenStream {
+    quote! {
+        impl #rt::ReadSchema<#model> for #name {
+            const FIELDS: &'static [&'static str] = &[#((#selected).name),*];
+        }
+        // Validate even if the resource has not been mounted yet.
+        const _: &[&str] = <#name as #rt::ReadSchema<#model>>::FIELDS;
     }
 }
 

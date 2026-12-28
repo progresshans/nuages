@@ -110,3 +110,72 @@ fn inferred_slots_preserve_uuid_nullable_and_domain_types() {
     assert_eq!(card.id, id);
     assert_eq!(card.available, Some(Units(3)));
 }
+
+#[cfg(feature = "dto")]
+#[test]
+fn response_projection_uses_model_codecs_and_requires_nullable_members() -> cloud::Result<()> {
+    use cloud::{Decimal, JsonDocument, data::ReadSchema, dto};
+    use serde_json::json;
+
+    #[derive(Model)]
+    #[model(name = "catalog.Line", table = "catalog_line", crate = "cloud")]
+    #[schema(fields(id, units, price, note, extra, internal))]
+    struct Line {
+        id: Key<Self>,
+        units: Option<Units>,
+        price: Decimal<18, 2>,
+        note: Option<String>,
+        extra: Option<JsonDocument>,
+        internal: bool,
+    }
+
+    cloud::data::projection! {
+        #[projection(read, dto)]
+        Card for Line { id, units, price, note, extra }
+    }
+    // A DTO-only declaration can be used for a custom route without
+    // opting it into a resource's read schema.
+    cloud::data::projection! {
+        #[projection(dto)]
+        Price for Line { price }
+    }
+
+    let price = Decimal::<18, 2>::from_scaled(1230)?;
+    let id = Key::<Line>::new(9_007_199_254_740_993)?;
+    let mut row = Card {
+        id,
+        units: Some(Units(i64::MIN)),
+        price,
+        note: None,
+        extra: Some(JsonDocument::from_value(json!(null))?),
+    };
+    assert_eq!(
+        serde_json::to_value(&row).unwrap(),
+        json!({
+            "id":"9007199254740993", "units":"-9223372036854775808",
+            "price":"12.30", "note":null, "extra":{"value":null}
+        })
+    );
+    row.units = None;
+    row.extra = None;
+    let wire = serde_json::to_value(&row).unwrap();
+    assert_eq!(wire.get("units"), Some(&json!(null)));
+    assert_eq!(wire.get("extra"), Some(&json!(null)));
+    assert_eq!(
+        serde_json::to_value(Price { price }).unwrap(),
+        json!({"price":"12.30"})
+    );
+
+    let schema = dto::response::<Card>();
+    assert_eq!(Card::FIELDS, ["id", "units", "price", "note", "extra"]);
+    assert_eq!(schema["required"], json!(Card::FIELDS));
+    assert_eq!(schema["additionalProperties"], false);
+    let fields = &schema["properties"];
+    assert_eq!(fields["units"]["type"], json!(["string", "null"]));
+    assert_eq!(fields["units"]["format"], "int64-decimal");
+    assert_eq!(fields["price"]["x-scale"], 2);
+    assert_eq!(fields["note"]["type"], json!(["string", "null"]));
+    assert_eq!(fields["extra"]["type"], json!(["object", "null"]));
+    assert!(fields.get("internal").is_none());
+    Ok(())
+}

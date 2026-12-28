@@ -1,11 +1,21 @@
 use super::*;
 
+projection! {
+    #[projection(read)]
+    Card for Request { id, title }
+}
+
 #[test]
 fn sections_must_select_distinct_model_inputs() -> Result<()> {
     let root = tempfile::tempdir()?;
     for invalid in [
         Admin::at("/staff/").fieldset("  ", Request::TITLE),
         Admin::at("/staff/").fieldset("System", Request::ID),
+        // A read projection can display an ID. Reusing it on an edit
+        // form must still reject the immutable field.
+        Admin::at("/staff/")
+            .columns::<Card>()
+            .change_fields(|f| f.field_order(Card::columns())),
         Admin::at("/staff/")
             .field_order(Request::TITLE)
             .fieldset("More", (Request::ACCEPTED, Request::TITLE)),

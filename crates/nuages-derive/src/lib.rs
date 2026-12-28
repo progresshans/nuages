@@ -36,6 +36,12 @@ pub fn derive_from_query(input: TokenStream) -> TokenStream {
 /// Attributes such as `#[derive(serde::Serialize)]` may precede the name.
 /// For an explicitly typed relation, use the same `#[from_query(...)]`
 /// field attribute and `Option<View>` or `Vec<View>` as with `FromQuery`.
+///
+/// For an explicit list of readable local scalar fields, add
+/// `#[projection(read)]` to use it with `Resource::read_as` and
+/// `Admin::columns`. Add `#[projection(dto)]` with feature `dto` to
+/// serialize a response using the model codecs and generate its schema.
+/// These options can be combined as `#[projection(read, dto)]`.
 #[proc_macro]
 pub fn projection(input: TokenStream) -> TokenStream {
     parse_macro_input!(input as shorthand::Projection)
