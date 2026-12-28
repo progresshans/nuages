@@ -371,3 +371,118 @@ async fn two_sessions_cannot_overwrite_the_same_revision() -> Result<()> {
     a.get(&url).await?.expect_status(404);
     app.close().await
 }
+
+// A host may have used the module's model for local reports before adding
+// its protected API and admin. The old direct query must no longer run.
+#[tokio::test]
+async fn mounting_the_notice_admin_explains_and_enforces_the_new_read_path() -> Result<()> {
+    use desk_kit::{NOTICES, Notice};
+    use nuages::prelude::*;
+
+    let dir = tempfile::tempdir()?;
+    let host = || board_app::app().model::<Notice>();
+    let first = host().project(dir.path())?;
+    assert!(first.has_direct_access::<Notice>());
+    assert!(first.diagnostics().is_empty());
+    let mounted = || desk_kit::notices(host());
+    let site = mounted().project(dir.path())?;
+    assert!(!site.has_direct_access::<Notice>());
+    assert_eq!(
+        serde_json::to_value(site.diagnostics())?,
+        serde_json::to_value(mounted().diagnostics(dir.path()))?
+    );
+    let plan = &site.access_plan()[Notice::NAME];
+    assert!(plan.audit_required && plan.staff_permissions && !plan.direct);
+    let warning = site
+        .diagnostics()
+        .iter()
+        .find(|c| c.code() == "nuages.model.restricted")
+        .unwrap();
+    assert!(!warning.is_error());
+    assert_eq!(warning.reports(), &[NOTICES]);
+    assert_eq!(warning.reports(), plan.reports.as_slice());
+    let note = serde_json::to_value(warning)?;
+    assert_eq!(note["subject"], "desk.Notice");
+    assert_eq!(note["location"]["file"], "policy.rs");
+    assert_eq!(note["related"]["file"], "lib.rs");
+    assert!(!warning.to_string().contains(env!("CARGO_MANIFEST_DIR")));
+    // Registration order does not change the origin or the available read.
+    let reversed = desk_kit::notices(board_app::app())
+        .model::<Notice>()
+        .project(dir.path())?;
+    let note = reversed
+        .diagnostics()
+        .iter()
+        .find(|c| c.code() == "nuages.model.restricted")
+        .unwrap();
+    assert_eq!(note.reports(), &[NOTICES]);
+    assert_eq!(serde_json::to_value(note)?["location"]["file"], "policy.rs");
+    assert!(dir.path().read_dir()?.next().is_none());
+
+    first.migrations().make()?;
+    first.migration_command("apply").await?;
+    let old = first.start().await?;
+    let mut tx = old.transaction().await?;
+    let entry = tx
+        .insert(vec![
+            Notice::TITLE.set("Schedule".into()),
+            Notice::BODY.set("Check the rota".into()),
+            Notice::PUBLISHED.set(true),
+        ])
+        .await?;
+    tx.commit().await?;
+    old.close().await;
+
+    site.migrations().make()?;
+    site.migration_command("apply").await?;
+    let app = site.start().await?;
+    let mut plain = app.transaction().await?;
+    assert!(matches!(
+        plain.count(&Notice::query()).await,
+        Err(Error::Forbidden)
+    ));
+    plain.rollback().await?;
+    let staff = app
+        .test_staff::<Notice>("notice-reader", &[Permission::View])
+        .await?;
+    let mut report = app.snapshot_for(Key::<User>::new(staff.id())?).await?;
+    let visible = report
+        .resource::<Notice>(warning.reports()[0])?
+        .get(entry.id)
+        .await?;
+    assert_eq!(visible["title"], "Schedule");
+    report.commit().await?;
+    let mut reader = staff.login().await?;
+    reader.get("/api/notices/").await?.expect_status(200);
+    #[cfg(feature = "html")]
+    reader.get("/admin/notices/").await?.expect_status(200);
+    let public = app
+        .client()
+        .get("/api/notices/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(public["items"], json!([]));
+    app.close().await;
+    Ok(())
+}
+
+#[test]
+fn invalid_account_settings_identify_the_failing_component_without_opening_the_database()
+-> Result<()> {
+    use nuages::auth::Accounts;
+    let dir = tempfile::tempdir()?;
+    let invalid = || board_app::app().accounts(Accounts::username().login_failure_limit(0, 300));
+    let issues = invalid().diagnostics(dir.path());
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.is_error() && issue.code() == "nuages.accounts.settings")
+    );
+    assert!(matches!(
+        invalid().project(dir.path()),
+        Err(Error::Invalid("invalid account limits"))
+    ));
+    assert!(dir.path().read_dir()?.next().is_none());
+    Ok(())
+}

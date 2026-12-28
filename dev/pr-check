@@ -49,7 +49,8 @@ def plan(paths):
         tests = "crates/nuages/tests/storage/"
         # App assembly installs both session storage and template filters.
         # Select the small subgroups unless their parent suite already runs.
-        assembly = src + "app.rs" in paths
+        assembly = module(src + "app/registration", src + "app/assembly",
+                          src + "app/runtime", src + "app/checks") or src + "app.rs" in paths
         # The scalar schema lives in spec.rs. Unrelated spec submodules,
         # such as optional identity providers, do not need the DTO feature.
         scalar = src + "spec.rs" in paths
@@ -113,6 +114,8 @@ def plan(paths):
             filters += ("routes::", "http_contract::cors::")
         elif assembly or module(src + "ui/filters", src + "ui/mod"):
             filters += ("routes::filters::",)
+            if assembly:
+                filters += ("routes::diagnostics::",)
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/") or module("crates/nuages/src/app/access"):
         board = ("discussion::", "policy::")

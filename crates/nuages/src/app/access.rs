@@ -108,22 +108,29 @@ impl Project {
 
     pub(super) fn access_notes(&self, issues: &mut Vec<Check>) {
         for (&name, m) in &self.models {
-            if m.explicit_model && !self.definition.storage.direct.contains(&m.rust_type) {
-                let hint = if m.reports.is_empty() {
-                    "No independent report is registered. Use an authorized command or mount a named resource."
-                } else {
-                    "Run nuages schema access for report names. Use an authorized command for writes."
-                };
-                issues.push(
-                    Check::warning(
-                        "nuages.model.restricted",
-                        "The model is mounted or audited.",
-                        hint,
-                    )
-                    .subject(name)
-                    .at(m.origin),
-                );
+            let Some(declared) = m.explicit_model else {
+                continue;
+            };
+            if self.definition.storage.direct.contains(&m.rust_type) {
+                continue;
             }
+            let hint = if m.reports.is_empty() {
+                "Use an authorized command or mount a named resource."
+            } else {
+                "Select a report with transaction.resource for reads and an authorized command for writes."
+            };
+            let mut note = Check::warning(
+                "nuages.model.restricted",
+                "Direct model access is disabled by a resource or required audit.",
+                hint,
+            )
+            .subject(name)
+            .at(declared)
+            .named_reports(m.reports.iter().copied());
+            if let Some((_, mounted)) = m.policy_site {
+                note = note.related(mounted);
+            }
+            issues.push(note);
         }
     }
 }

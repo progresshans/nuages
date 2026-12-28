@@ -1,0 +1,128 @@
+//! Preserve the caller of each declaration, even if a model is first
+//! discovered through a relationship or has several mounted resources.
+use super::{
+    App, Check, Error, MembershipPlan, Migrations, Model, ModelPlan, Registration, Registry,
+    Result, TypeId,
+};
+use crate::resource::{Policy, Resource};
+
+impl Registry {
+    pub(crate) fn membership<Root: Model, Member: Model, Account: crate::data::Entity>(
+        &mut self,
+    ) -> Result<()> {
+        self.requires_accounts = true;
+        self.model::<Root>()?;
+        self.model::<Member>()?;
+        self.memberships.push(MembershipPlan {
+            root: TypeId::of::<Root>(),
+            member: TypeId::of::<Member>(),
+            account: TypeId::of::<Account>(),
+            name: Member::NAME,
+        });
+        Ok(())
+    }
+    pub(crate) fn require_audit_scopes(&mut self) {
+        self.audit_scopes = true;
+    }
+
+    pub(crate) fn mount<M: Policy<Site>, Site: 'static>(&mut self) -> Result<()> {
+        self.model::<M>()?;
+        let model = self.models.get_mut(M::NAME).ok_or(Error::Internal)?;
+        let site = TypeId::of::<Site>();
+        if model.policy_site.is_some_and(|(active, _)| active != site) {
+            return Err(Error::Schema(format!(
+                "{} cannot use different policy sites within one application",
+                M::NAME
+            )));
+        }
+        model.policy_site.get_or_insert((site, self.origin));
+        model.staff_permissions = M::STAFF_PERMISSIONS;
+        model.audit |= M::STAFF_PERMISSIONS;
+        Ok(())
+    }
+    pub(crate) fn model<M: Model>(&mut self) -> Result<()> {
+        if let Some(old) = self.models.get(M::NAME) {
+            if old.rust_type != TypeId::of::<M>() {
+                return Err(Error::Schema(format!(
+                    "duplicate model {} first registered at {}",
+                    M::NAME,
+                    old.origin
+                )));
+            }
+            return Ok(());
+        }
+        self.models.insert(
+            M::NAME,
+            ModelPlan {
+                origin: self.origin,
+                rust_type: TypeId::of::<M>(),
+                rust_name: M::RUST_NAME,
+                projectable: M::COLUMNS,
+                policy_site: None,
+                staff_permissions: false,
+                explicit_model: None,
+                reports: Default::default(),
+                fields: M::FIELDS,
+                account_reference: M::account_reference,
+                register: Migrations::model::<M>,
+                audit: M::AUDIT_REQUIRED,
+            },
+        );
+        Ok(())
+    }
+}
+
+impl App {
+    #[track_caller]
+    pub(super) fn register(
+        mut self,
+        kind: &str,
+        name: &str,
+        bind: impl FnOnce(&mut Registry) -> Result<()>,
+    ) -> Self {
+        let origin = Registration::caller();
+        let start = self.registry.endpoints.len();
+        self.registry.origin = origin;
+        let result = bind(&mut self.registry);
+        self.registry.origin = Registration::default();
+        match result {
+            Ok(()) => {
+                // An app mount may create multiple routes, including inline
+                // children. Keep the site with the endpoint through api_only.
+                for endpoint in &mut self.registry.endpoints[start..] {
+                    endpoint.origin = origin;
+                }
+            }
+            Err(err) => {
+                self.registry.endpoints.truncate(start);
+                self.reject(
+                    origin.explain(err, kind, name),
+                    Check::declaration(kind, name),
+                );
+            }
+        }
+        self
+    }
+
+    #[track_caller]
+    pub fn model<M: Model>(self) -> Self {
+        self.register("model", M::NAME, |registry| {
+            registry.model::<M>()?;
+            if let Some(model) = registry.models.get_mut(M::NAME) {
+                model.explicit_model.get_or_insert(registry.origin);
+            }
+            Ok(())
+        })
+    }
+    #[track_caller]
+    pub fn mount<M: Policy<Site>, Site: 'static>(self, resource: Resource<M, Site>) -> Self {
+        self.register("model", M::NAME, |registry| {
+            let previous = registry.requires_accounts;
+            resource.install(registry)?;
+            if !previous && registry.requires_accounts {
+                registry.account_model = Some((M::NAME, registry.origin));
+            }
+            Ok(())
+        })
+    }
+}
