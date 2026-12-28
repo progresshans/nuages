@@ -2,7 +2,7 @@
 
 [Board](../examples/board/src)는 `nuages new`로 만드는 기본 앱이다. SQLite로 시작하거나 [서버 DB](DATABASES.md)를 선택한다. [Press](#다른-크레이트의-모델에-프로젝트-정책-적용하기)는 Board의 모델에 다른 정책과 화면을 연결하고, [Shop](#7-주문과-재고를-함께-저장할-때)은 여러 모델을 한 명령에서 처리한다. 현재 지원 범위는 [로드맵](ROADMAP.md)을 참고한다.
 
-이 문서의 사용법은 P66 기준이다. 아직 구현하지 않은 문법은 끝의 [전면 리팩토링 검토](#전면-리팩토링에서-검토할-호출)에 모았다.
+처음에는 [작업에 맞는 선언](#작업에-맞는-선언-고르기)과 [모델 조회 예제](MODELS.md#모델에서-조회하고-실행하기)를 본다. 기존 앱을 옮길 때는 [P66과 현재 호출 비교](#전면-리팩토링에서-검토할-호출)에서 그대로 쓸 수 있는 호출과 새로 조합할 수 있는 호출을 확인한다.
 
 ## 작업에 맞는 선언 고르기
 
@@ -20,7 +20,7 @@
 
 - 리소스 목록은 `view.objects()`로 읽는다. 독립적으로 보고서를 만들 수 있는 리소스라면 트랜잭션에서도 `tx.resource::<M>(name)?`로 읽는다. 두 곳에서 같은 함수를 호출하려면 [`impl ReadScope<M>`](#화면과-명령에서-같은-보고서-쓰기)를 인자로 받는다. 행마다 필드를 숨기거나 중첩 객체를 보여 주면 `.page(n)`으로 등록된 표현을 유지한다.
 - `App::model`로 등록한 저장 전용 모델은 [`Query<M>`](MODELS.md#모델에서-조건과-정렬-선택하기)를 사용한다. 예를 들어 [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 직원 자격을 확인한 뒤 `Inquiry::query()`로 시작한다. 모델을 리소스로 등록하거나 필수 감사를 지정하면 직접 조회할 수 없다.
-- 고정된 열을 Rust 구조체로 받으려면 [`projection!`](#보이는-열을-구조체로-읽기)로 모델에서 타입을 가져온다. 타입을 직접 쓰거나 여러 모델이 같은 결과를 쓰면 [`#[derive(FromQuery)]`](MODELS.md#이름-있는-조회-결과와-관계)를 선택한다. 두 선언 모두 `page_as`에서 사용한다. 접근 권한은 조회 경로가 결정한다.
+- 고정된 열을 Rust 구조체로 받으려면 [`projection!`](#보이는-열을-구조체로-읽기)로 모델에서 타입을 가져온다. 타입을 직접 쓰거나 여러 모델이 같은 결과를 쓰면 [`#[derive(FromQuery)]`](MODELS.md#이름-있는-조회-결과와-관계)를 선택한다. 두 선언 모두 `select::<T>()` 뒤에 조건·정렬을 붙이고 결과를 읽을 수 있다. 저장 조회는 `page(n, size)`, 등록한 리소스는 `page(n)`으로 실행한다. 리소스가 허용하는 고정 열과 동적 표현의 차이는 [조회 경로별 선택](MODELS.md#이름-있는-조회-결과와-관계)에서 확인한다.
 
 ## 읽기와 재시도 이름 선택
 
@@ -223,7 +223,7 @@ let drafts = total - posted;
 
 `snapshot_for`는 등록한 계정 타입의 `Key<M>` 또는 `UuidKey<M>`를 받는다. 활성 상태·공개 키와 권한을 같은 연결에서 확인한다. 기한이 있으면 `snapshot_for_with(key, &deadline)`을 쓴다. 보고서에 필요한 추가 권한은 앱에서 확인한다. 같은 보고서 안에서는 조회를 시작한 시점의 값이 보인다. 다음 실행은 권한과 데이터를 다시 읽는다. [두 조회 사이의 변경](../crates/nuages/tests/storage/snapshot.rs) · [UUID 계정](../crates/nuages/tests/storage/account_identity.rs)
 
-사용자가 보낸 계정 ID로 이 경로를 열지 않는다. HTTP에서는 현재 요청에 연결된 `ctx.snapshot()`, 로그인 계정 없는 로컬 조회는 `app.snapshot()`, 쓰기 작업은 `command`를 사용한다.
+사용자가 보낸 계정 ID로 이 경로를 열지 않는다. HTTP에서는 현재 요청에 연결된 `ctx.read(async |db| …)`로 읽는다. 수동으로 종료할 때는 `ctx.snapshot()`을 사용한다. 로그인 계정 없는 로컬 조회에는 `app.snapshot()`, 쓰기 작업에는 `command`를 사용한다.
 
 ## 2. 회원가입
 
@@ -433,6 +433,7 @@ fn app() -> App {
 
 ### 공개 게시판의 업무 규칙
 
+[Board](../examples/board/src/articles.rs)는 게시를 앱 작업으로 정의한다. `board.publish`가 있으면 글을 검토하고 API에서 게시할 수 있다. 관리자와 변경 이력을 보려면 직원 자격도 필요하다. 같은 앱의 공지에는 모델별 CRUD 권한을 따로 부여한다. [게시 정책 검사](../examples/board/tests/flows/policy.rs) · [공지 권한 검사](../examples/board/tests/flows/discussion.rs)
 
 ```rust
 pub const PUBLISH: Action = Action::named("board.publish");
@@ -696,59 +697,56 @@ let total = items.count().await?;
 let first = items.first().await?;
 tx.commit().await?;
 
-// 사용자의 권한을 확인하고 같은 시점의 재고를 읽는 서비스.
 // App::commands()와 계정을 등록한 앱의 인증된 핸들러 안에서 실행한다.
-let mut report = ctx.snapshot().await?;
-let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
-let mut items = report.resource::<Item>("inventory.items")?
-    .filter(low)
-    .order_by(Item::STOCK.asc())
-    .then_by(Item::ID.asc());
-let urgent = items.refine(Item::STOCK.eq(0)).exists().await?;
-let count = items.count().await?;
-let first = items.page(1).await?;
+let (urgent, count, first) = ctx.read(async |db| {
+    let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
+    let mut items = db.resource::<Item>("inventory.items")?
+        .filter(low)
+        .order_by(Item::STOCK.asc())
+        .then_by(Item::ID.asc());
+    let urgent = items.refine(Item::STOCK.eq(0)).exists().await?;
+    let count = items.count().await?;
+    Ok((urgent, count, items.page(1).await?))
+}).await?;
 let next = first.next_number();
-report.commit().await?;
 ```
 
 - `get(id)`는 필터까지 일치하는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수, `exists()`는 보이는 결과가 있는지를 반환한다. 페이지의 각 행은 권한이 적용된 값이다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
 - `ResourceQuery`는 트랜잭션을 가변으로 빌린다. 같은 조건으로 여러 번 읽을 때는 `let mut`에 담는다. `refine`은 부모를 잠시 빌려 조건을 추가하고 끝나면 부모를 다시 쓸 수 있다. 조회마다 같은 트랜잭션의 범위를 확인한다. 결과를 캐시하거나 다른 조직으로 바꾸지 않는다.
 - `order_by`는 호출할 때마다 정렬을 교체한다. `then_by`는 현재 명시한 기준 뒤에 동점 기준을 덧붙인다. 명시한 기준이 없으면 두 메서드 모두 새 정렬을 시작한다. `clear_ordering()`으로 등록된 기본 순서를 복원한다. 필터와 명시한 정렬 열은 공개된 열이어야 하며, 추가 정렬 열을 특정 행에서 가리면 그 행은 건수와 페이지에서도 제외한다. HTTP에서 요청자가 지정하는 `sort`는 관리자와 일반 목록에 각각 선언한 허용 목록을 따른다.
-- 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 페이지와 집계에서 그 행을 함께 제외한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
+- 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 동적 페이지와 건수 계산에서 해당 행을 제외한다. 사용자가 볼 수 있는 열을 행마다 Rust 코드로 판단해야 한다면 고정된 타입의 집계는 거절한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
 - [기존 저장소를 API와 함께 쓰는 사례](../crates/nuages/tests/storage/resource_reads.rs)는 이력 변경 없이 옮긴다. 앱이 받는 요청과 로컬 조회의 주체 구분은 [서비스 권한](SECURITY.md#서비스의-읽기와-쓰기)을 따른다.
 
-[Board 토론 모아보기](../examples/board/examples/discussion/tags.rs)처럼 여러 글의 댓글을 미리 보려면 부모 페이지에서 얻은 키로 자식 리소스의 `prefetch`를 호출한다. 같은 스냅샷에서 댓글 외에 다른 관계도 독립적으로 읽을 수 있다.
+부모 키를 이미 가지고 있다면 `comments.prefetch(Comment::POST, &ids, 2).await?`로 글마다 최근 댓글 두 개와 다음 댓글이 있는지 확인한다. `aggregate_for`로는 같은 조건에서 전체 개수를 읽을 수 있다. 부모 목록을 이제 읽는 경우에는 [아래 예시](#부모별-미리보기와-전체-통계)처럼 `load_page`로 키를 함께 보관한다.
 
-```rust
-// ids는 게시글 카드에서 모은 Vec<Key<Article>>다.
-let replies = report.resource::<Comment>("board.comments")?
-    .order_by(Comment::ID.desc())
-    .prefetch(Comment::POST, &ids, 2)
-    .await?;
-for id in &ids {
-    let preview = &replies[id]; // Page<Value>, 이 글의 최근 댓글 두 개와 has_next
-}
-```
-
-- `Resource::nested`로 등록한 참조와 읽을 수 있는 부모 ID가 필요하다. 참조를 제외한 자식 스키마나 허용하지 않은 필터·정렬은 거부한다. 부모가 없거나 부모의 범위·출력 규칙으로 ID가 보이지 않으면 그 키의 페이지는 비어 있다. 자식의 행별 규칙이 참조를 숨긴 경우에도 해당 행을 표시 수나 다음 페이지 판정에 포함하지 않는다.
-- [묶음 조회](../crates/nuages/src/resource/report/prefetch.rs)는 중복 키를 합치고 각 키의 첫 페이지를 반환한다. 크기는 양수로 정한다. 앱은 원래 부모 페이지 순서대로 결과를 결합한다. 키를 SQL 매개변수 한도에 맞춰 나누고 관계별로 조회한다. 일반적인 경우 SQL 창 함수로 부모마다 한 행을 더 읽는다. Rust 행 규칙을 먼저 적용해야 할 때는 조건에 맞는 행을 순서대로 스트리밍하며 부모별 표시 범위와 확인용 한 행만 보관한다. 이 경우 DB에서 읽는 행 수는 더 많을 수 있다.
+- `Resource::nested` 또는 [`nested_with_picker`](MODELS.md#관계-키를-입력하고-중첩-객체로-읽기)로 등록한 부모 참조가 필요하다. 참조를 제외한 자식 스키마나 허용하지 않은 필터·정렬은 거부한다. 없는 부모와 가려진 부모는 같은 빈 결과를 갖는다. 자식의 행별 규칙이 참조를 숨기면 해당 행을 표시 수나 다음 페이지 판정에 포함하지 않는다.
+- [묶음 조회](../crates/nuages/src/resource/report/prefetch.rs)는 중복 키를 합치고 각 키의 첫 페이지를 반환한다. 크기는 양수로 정한다. 키를 SQL 매개변수 한도에 맞춰 나누고 관계별로 조회한다. 일반적인 경우 SQL 창 함수로 부모마다 한 행을 더 읽는다. Rust 행 규칙을 먼저 적용해야 할 때는 조건에 맞는 행을 순서대로 읽으며 부모별 표시 범위와 확인용 한 행만 보관한다. 이때 DB에서 읽는 행 수는 더 많을 수 있다.
 
 ### 부모별 미리보기와 전체 통계
 
-[Board의 토론 화면](../examples/board/examples/discussion/tags.rs)은 글마다 최근 댓글 두 개와 보이는 댓글 수를 함께 보여 준다.
+[Board의 토론 화면](../examples/board/examples/discussion/tags.rs)은 글마다 최근 댓글 두 개와 보이는 댓글 수, 태그를 함께 표시한다. 아래는 그중 댓글 부분이다.
 
 ```rust
-let mut comments = report.resource::<Comment>("board.comments")?
-    .order_by(Comment::ID.desc());
-let previews = comments.prefetch(Comment::POST, &ids, 2).await?;
-let counts = comments.aggregate_for(Comment::POST, &ids, Comment::ID.count()).await?;
-for id in &ids {
-    let newest = &previews[id].items;
-    let total = counts[id].unwrap_or(0);
+let mut report = ctx.snapshot().await?;
+let posts = report.resource::<Article>("board.cards")?
+    .desc(|a| a.id).load_page(ctx.page()?).await?;
+let comments = report.resource::<Comment>("board.comments")?
+    .desc(|c| c.id);
+let threads = posts
+    .prefetch_with(comments, Comment::POST, 2, Comment::ID.count())
+    .await?
+    .into_page();
+report.commit().await?;
+
+for (id, (article, (preview, count))) in threads.items {
+    let newest = preview.items;
+    let total = count.unwrap_or(0);
 }
 ```
 
-`Objects`, `ResourceQuery`와 `impl ReadScope<M>` 모두 두 연산을 지원한다. 미리보기와 통계는 각각 현재 필터와 권한을 유지한다. 같은 읽기 시점이 필요하면 위 예제처럼 같은 스냅샷에서 두 번 호출한다. 일반 뷰에서 별도로 실행한 두 연산은 서로 다른 시점일 수 있다.
+`load_page`는 현재 페이지에 표시할 부모의 `Key<M>` 또는 `UuidKey<M>`를 보관한다. 부모의 키를 공개할 수 없으면 거절한다. 키가 없어도 되는 일반 목록에는 `page`를 쓴다. `prefetch_with`는 미리보기와 전체 통계를 각각 계산해 원래 행에 붙인다. 두 계산이 한 SQL로 합쳐지지는 않는다. [태그도 함께 읽는 예](MODELS.md#리소스-페이지에-자식과-집계-연결하기)처럼 `into_page` 전에 다른 묶음을 이어 붙일 수 있다.
+
+`Objects`, `ResourceQuery`와 `impl ReadScope<M>`에서 같은 연산을 사용한다. 키와 결과만 보관한 페이지에는 연결이나 권한이 없다. 모든 결과를 한 시점에 맞춰야 할 때는 같은 스냅샷에서 각 리소스를 연다.
 
 - `aggregate_for`는 등록한 중첩 관계의 부모 키를 권한에 따라 묶음 확인하고 SQL에서 부모별로 집계한다. 지표 하나 또는 지표 튜플을 받는다. 같은 부모 키를 반복해도 그룹은 하나다.
 - 부모가 없거나 키가 보이지 않거나 조건에 맞는 자식이 없으면 미리보기는 빈 페이지, 집계는 `None`이다. 자식이 있지만 지표만 NULL인 그룹은 `Some(None)`으로 구분할 수 있다.
@@ -793,16 +791,16 @@ projection! {
     StockLine for Product { name, id, sku, on_hand, reorder_at }
 }
 
-async fn stock_lines(mut products: impl ReadScope<Product>, page: u32)
+async fn stock_lines(products: impl ReadScope<Product>, page: u32)
     -> Result<Page<StockLine>>
 {
-    products.page_as::<StockLine>(page).await
+    products.select::<StockLine>().low_inventory().page(page).await
 }
 ```
 
-`scope.page_as::<StockLine>(page)`는 등록된 페이지 크기, 호출자의 조건과 정렬을 따른다. 재고 열이 빠진 공개 카탈로그로 같은 함수를 호출하면 거부된다. 별칭이 필요한 일반 `projection!`에서 `name as label`로 결과 이름을 바꿔도 원본 열의 권한을 검사한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
+`low_inventory()`는 [Supply에서 선언한 조건](../examples/supply/src/inventory.rs)이다. 이 예제는 `ProductQueries`를 가져온 모듈에서 사용한다. 등록한 페이지 크기와 기존 조건·정렬을 유지하며 `low_inventory().select::<StockLine>()` 순서로도 쓸 수 있다. 기존 `scope.page_as::<StockLine>(page)`는 이미 구성한 범위를 빌려 바로 실행한다. 재고 열이 빠진 공개 카탈로그로 같은 함수를 호출하면 거부된다. 별칭이 필요한 일반 `projection!`에서 `name as label`로 결과 이름을 바꿔도 원본 열의 권한을 검사한다. 행에 따라 보이지 않는 필드와 중첩 관계는 `scope.page(page)`로 읽어 열 생략과 null의 차이를 유지한다.
 
-[직접 조회](MODELS.md#이름-있는-조회-결과와-관계)의 `query.page_as::<Message>(&mut tx, page, size)`는 트랜잭션과 페이지 크기를 앱이 전달한다. 이 경로는 참여하는 모든 모델에 직접 접근할 수 있을 때만 쓴다. [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 `Message`에 `Serialize`와 `JsonSchema`도 구현해 같은 `Page<Message>`를 HTML과 JSON에 사용한다. 별도의 응답 구조체로 같은 필드를 다시 선언할 필요가 없다.
+[직접 조회](MODELS.md#이름-있는-조회-결과와-관계)에서는 `query.select::<Message>().page(page, size)`로 읽는다. 트랜잭션을 직접 전달할 때는 `query.page_as::<Message>(&mut tx, page, size)`를 사용한다. 이 경로는 참여하는 모든 모델에 직접 접근할 수 있을 때만 쓴다. [Agenda 문의함](../examples/agenda/src/inquiries.rs)은 `Message`에 `Serialize`와 `JsonSchema`도 구현해 같은 `Page<Message>`를 HTML과 JSON에 사용한다. 별도의 응답 구조체로 같은 필드를 다시 선언할 필요가 없다.
 
 #### 리소스와 응답이 열을 공유할 때
 
@@ -1072,14 +1070,15 @@ Shop의 `items`에는 `currency`, `orders`, `total_minor`가 있다. 합계는 �
 [Shop 승인 보고서](../examples/shop/src/approval.rs)의 `GET /api/organizations/{org}/approvals/top-buyers/`는 선택한 조직의 활성 승인 담당자만 호출할 수 있다. [경로](../examples/shop/src/routes/approvals.rs)가 읽기 스냅샷을 시작한다. 같은 스냅샷에서 `Reviewer::check`가 회원과 조직을 결정한 뒤 집계한다.
 
 ```rust
+let approved = approved_orders(&mut cmd, org).await?;
 let p = Purchase::cols();
-let approved = Purchase::query().filter(p.approved_by.is_not_null());
 let total = p.total_minor.sum().named("total");
 let groups = approved
     .group_by((p.currency, p.buyer))
+    .annotate((p.id.count(), total))
     .order_by(total.desc())
     .top_per(p.currency, 10);
-let rows = cmd.grouped(groups, (p.id.count(), total)).await?;
+let rows = cmd.run(groups.all()).await?;
 ```
 
 예를 들어 원화로 5,000원짜리 주문 두 건을 승인했다면 응답의 해당 구매자 항목은 다음과 같다.
@@ -1095,15 +1094,12 @@ let rows = cmd.grouped(groups, (p.id.count(), total)).await?;
 [Shop의 상품과 태그](../examples/shop/src/catalog.rs)는 `ProductTag`에 조직·상품·태그 조합의 고유 제약을 선언한다. 다음은 업무 권한과 조직을 확인한 쓰기 명령에서 현재 상품의 태그를 교체하는 예다.
 
 ```rust
-let mut tags = cmd.through(
-    &Product::query(), product_id,
-    ProductTag::PRODUCT, ProductTag::TAG,
-    &Tag::query(),
-)?;
+let mut tags = Product::TAGS.edit(&mut cmd, product_id)?;
 let changes = tags.replace(&selected_tag_ids).await?;
 cmd.commit().await?;
 ```
 
+- [`Product::TAGS`](../examples/shop/src/models.rs)는 `ManyToMany<Product, ProductTag, Tag>`로 두 참조를 지정한다. 상품 카드의 `#[from_query(many = Tag, through = Product::TAGS)]`도 같은 선언을 쓴다. 양쪽 조회에 추가 조건이 있으면 `Product::TAGS.edit_filtered(&mut cmd, &products, product_id, &tags)`를 사용한다. 기존 `cmd.through(…)`도 같은 검사를 수행한다.
 - `add(&ids)`는 빠진 관계를 추가하고 `remove(&ids)`는 지정한 관계만 해제한다. `replace(&ids)`는 전달한 집합과의 차이만 적용한다. 빈 집합으로 교체하면 모두 해제한다. 같은 키의 중복은 한 번으로 센다. 유지한 관계의 행 ID는 보존하며 `changes.added`와 `changes.removed`는 실제 변경 건수다.
 - 세 모델 모두 직접 접근 가능한 저장 모델이어야 한다. 조직의 선택·회원 자격과 앱의 권한 검사는 호출자가 맡는다. 부모와 대상 쿼리에 업무 조건을 넣을 수 있다. 부모를 잠그고 요청한 대상 키를 묶어서 확인한다. 대상이 사라졌거나 범위 밖이면 `Error::NotFound`다. 교체할 때는 이미 연결된 대상도 확인하므로 제한된 조회가 보이지 않는 관계를 지우지 않는다.
 - 중간 모델에는 기본 키와 선택한 조직 범위 외에 필수 참조 두 개만 두고 두 참조와 조직을 포함하는 고유 키를 선언한다. 같은 모델 사이의 방향 있는 관계도 두 참조로 구분한다. 수량·역할 등 추가 데이터가 있거나 필수 감사·첨부 처리가 필요한 중간 모델은 해당 업무 명령으로 다룬다.
@@ -1291,14 +1287,16 @@ report.commit().await?;
 
 ## 전면 리팩토링에서 검토할 호출
 
-**다음 표는 사용성 목표다.** 호출 이름과 조합은 앱에서 타입 추론·자동완성·진단을 확인한 뒤 정한다. [현재 실행 가능한 조회](MODELS.md#모델에서-조회하고-실행하기) · [공통화 범위](ARCHITECTURE.md#조회-계획에서-응답까지)
+[P66 당시 구현](https://github.com/progresshans/nuages/tree/fb9386c329134f5552d056664216dbf681c9c240)에서 시작한 앱은 기존 조회를 계속 사용할 수 있다. 새로 작성하는 보고서는 실행할 위치와 반환할 타입을 먼저 고른다. [모델과 조회](MODELS.md#모델에서-조회하고-실행하기) · [입력과 실행의 책임](ARCHITECTURE.md#조회-계획에서-응답까지)
 
-| 앱에서 하는 일 | P66에서 쓰는 경로 | 목표 |
+| 앱에서 하는 일 | P66에서 쓰던 경로 | 현재 호출과 적용 범위 |
 | --- | --- | --- |
-| 단건과 사용자 조건 | `Product::get(id)`, `Product::filter(…)`, `#[queryset(Product)]` | 현재 모델 진입점을 유지한다. `available()`은 앱이 정의한 조건이 필요한 곳에서만 호출한다. 상수·`cols()`·클로저로 만든 조건과 정렬의 의미를 일치시킨다. |
-| 고정된 열로 목록 읽기 | 저장 조회의 `select::<T>().page(n, size)`, 리소스의 `page_as::<T>(n)`, 명시적인 `project(…).all(&mut tx)` | 결과 타입을 선택한 뒤 조건·정렬·범위·실행을 이어 쓴다. `select::<T>().limit(20).all()` 같은 조합을 검토한다. 리소스에서는 등록한 최대 크기와 허용한 열을 지킨다. |
-| 권한이 있는 비용표 | [Orchard](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)의 `COSTS.read(&mut snapshot)`과 `view.objects()` | 단순 읽기에서 수동 종료를 줄인다. 여러 합계와 페이지를 한 시점에 읽어야 하는 경우는 같은 읽기 범위에서 주체와 조직을 보존한다. |
-| 다대다 관계 변경 | [Shop](../examples/shop/src/catalog.rs)의 `cmd.through(…)`에 양쪽 모델과 중간 열을 전달한다. | 관계 선언에서 양쪽 키를 얻는다. 추가 필드가 필요한 중간 모델과 직접 쿼리는 명시할 수 있다. 관계 필드에 접근하는 것만으로는 SQL을 실행하지 않는다. |
-| 앱의 비밀번호 설정 | `Accounts::username()`으로 시작한다. P66에서는 해시 방식을 선택할 수 없다. | 기본값은 7 MiB·5회로 바꾸고 필요할 때 저장 방식을 지정한다. 실패 제한과 계산 용량은 따로 설정한다. [선택 항목](SECURITY.md#비밀번호-저장-정책-전환) |
+| 단건과 사용자 조건 | `Product::get(id)`, `Product::filter(…)`, `#[queryset(Product)]` | 같은 호출을 유지한다. `available()`은 앱에서 정의한 조건이 필요한 곳에서만 사용한다. [조건과 정렬](MODELS.md#자주-쓰는-조회에-이름-붙이기) |
+| 고정된 열로 목록 읽기 | 저장 조회의 `select::<T>().page(n, size)`, 리소스의 `page_as::<T>(n)` | 두 경로 모두 `select::<T>().limit(20).all()`을 지원한다. 리소스는 허용된 로컬 열과 등록된 페이지 크기 이내의 명시적 상한이 필요하다. [목록·커서](MODELS.md#이름-있는-조회-결과와-관계) |
+| 권한이 있는 비용표 | [Orchard 0.6](../dev/orchard/v0.6/orchard/src/tickets/costs.rs)의 `COSTS.read(&mut snapshot)`과 명시적 종료 | [Orchard 0.7](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)은 `ctx.read(…)`에서 받은 명령으로 같은 관리 전용 리소스를 조회한다. |
+| 다대다 관계 변경 | `cmd.through(…)`에 양쪽 조회와 두 참조를 전달 | [Shop](../examples/shop/src/catalog.rs)은 `Product::TAGS`를 카드와 `.edit(&mut cmd, id)?.add(&tags)`에 공유한다. 별도 업무 값이나 필수 감사가 있는 연결은 [직접 명령](MODELS.md#같은-다대다-관계-읽고-변경하기)에서 바꾼다. |
+| 집계 후 조건과 정렬 | `tx.grouped(groups, measures)` | `group_by(keys).annotate(measures).having(condition).order_by(order)` 뒤에 `all()` 또는 `page(…)`를 쓴다. [관리 화면과 저장 조회](MODELS.md#조건부-집계와-상위-그룹)에 같은 그룹 연산을 적용한다. |
+| 관계 편집 | 키 입력과 중첩 응답에는 `nested`, 선택기에는 `relation` | [Books](../examples/books/src/book.rs)는 `nested_with_picker`로 하나의 출판사 조회를 중첩 응답과 검색·선택에 공유한다. |
+| 앱의 비밀번호 설정 | `Accounts::username()`으로 시작하고 저장 방식은 고정 | 기본 Argon2id는 7 MiB·5회다. `password_profile`로 다른 방식을 선택한다. [실패 제한과 계산 용량](SECURITY.md#로그인-실패와-서버-과부하)은 따로 설정한다. 기존 계정에는 [전환 순서](SECURITY.md#비밀번호-저장-정책-전환)를 적용한다. |
 
 고정된 열을 읽는 선언, 응답에서 보여 줄 필드, 입력으로 수정할 수 있는 필드를 구분한다. 모델에 없는 `password_confirm`, 응답의 중첩 작성자, 등록 전용 필드는 각 용도에서만 정한다. 일반적인 CRUD에는 별도의 Form과 DTO를 모두 작성하도록 요구하지 않는다.

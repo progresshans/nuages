@@ -21,6 +21,18 @@ let card = cards.get(id).await?;
 
 조건을 만들 때는 연결을 열지 않는다. 각 실행은 현재 앱과 권한을 다시 확인하며 결과를 암묵적으로 캐시하지 않는다. `get`은 필터를 보존하고 없으면 `NotFound`를 반환한다. `first`는 빈 결과를 허용하고 `one`은 둘 이상이면 `MultipleObjects`를 반환한다. `select`는 `FromQuery`의 열과 관계를 같은 스냅샷에서 읽는다. 전체 목록 대신 범위가 필요하면 `limit`이나 `page`를 사용한다. 전체 건수와 다음 페이지의 존재 여부를 구분한다.
 
+### 조회 경로 고르기
+
+| 필요한 결과 | 시작할 조회 | 실행 예 |
+| --- | --- | --- |
+| 직접 읽을 수 있는 저장 모델 | `Product::filter(…)` | `.first().await?`, `.get(id).await?`, `.limit(20).all().await?` |
+| 고정 열과 단일·다중 관계 | `Product::select::<ProductView>()` | `.page(1, 20).await?`로 부모를 먼저 정하고 [자식을 묶어 읽는다](#한-페이지에-관계를-연결하기). |
+| 사용자마다 보이는 열이 다른 목록 | `view.objects()` 또는 `db.resource::<Product>(name)?` | `.page(1).await?`가 공개된 JSON과 행별 필드 생략을 보존한다. |
+| 직원 보고서의 고정 열 | `STOCK.read(db)?.select::<StockLine>()` | `.page(1).await?` 또는 등록된 크기 안에서 `.limit(10).all().await?`로 읽는다. [고정 열의 조건](#권한을-적용한-열-선택과-집계) |
+| 그룹과 지표 | 조건을 정한 조회의 `.group_by(keys).annotate(metrics)` | [결과 정렬과 조건](#조건부-집계와-상위-그룹)을 더한 뒤 `.all().await?` 또는 `.page(…)`로 읽는다. |
+
+`QuerySet<M>`은 `Query<M>`의 다른 이름이다. `select::<T>()`를 호출해도 조회를 처음부터 만들지 않는다. [이름 붙인 조건](#자주-쓰는-조회에-이름-붙이기)은 저장 조회와 권한이 있는 조회 모두에서 필요한 경우에만 붙인다. 기존 필터와 권한은 유지된다.
+
 ### 현재 앱과 트랜잭션 고르기
 
 | 호출 위치 | 실행 문맥 |
@@ -30,6 +42,8 @@ let card = cards.get(id).await?;
 | 사용자 명령에서 생성한 작업 | 원래 계정을 다시 확인한다. 조직이나 리소스가 지정된 작업은 기존 작업 API에서 멤버십과 정책을 다시 확인해야 한다. |
 | 테스트, 별도의 호출자 | `app.scope(Product::get(id)).await?`처럼 선택한다. 앱 두 개로 서로 다른 DB를 사용할 때도 호출할 앱을 고른다. 실행 문맥이 없으면 오류를 반환한다. |
 | 이미 권한·조직을 확인한 서비스 | `cmd.run(Product::select::<ProductView>().get(id)).await?`처럼 실행한다. [Shop](../examples/shop/src/catalog.rs)은 조직 회원을 확인한 같은 명령을 소비한다. 명시적으로 시작한 저장 트랜잭션도 `tx.run(...)`으로 마칠 수 있다. |
+
+[Orchard 비용표](../dev/orchard/v0.7/orchard/src/tickets/costs.rs)와 [Shop 지출 보고서](../examples/shop/src/routes.rs)는 `ctx.read`에서 받은 `&mut Command`로 읽는다. 이 함수 안에서는 `db.resource::<M>(…)`, `db.prefetch(…)`처럼 받은 명령을 사용한다. 새 연결을 열거나 현재 앱에서 자체적으로 연결을 찾는 `Product::get(id)` 같은 호출은 거절한다. 콜백이 끝나면 스냅샷도 종료된다. 기한이나 종료 시점을 직접 지정할 때는 `ctx.snapshot_with(…)` 또는 `ctx.snapshot()`을 사용한다.
 
 한 번의 실행은 성공할 때 자동으로 확정된다. 하나의 호출이 여러 SQL을 사용해도 한 단위다. 여러 호출의 성공과 실패를 묶을 때는 `atomic`을 사용한다.
 
@@ -547,24 +561,27 @@ fn low_stock() -> Filter<Product> {
     Product::ON_HAND.compare_column(Compare::Lte, Product::REORDER_AT)
 }
 
-// 요청을 보낸 직원을 확인해 연 스냅샷 안에서 읽는다.
-let mut report = ctx.snapshot().await?;
-let mut products = STOCK.read(&mut report)?.filter(low_stock());
-let p = Product::cols();
-let (count, empty) = products
-    .aggregate((p.id.count(), p.id.count().filter(p.on_hand.eq(0))))
-    .await?;
-let rows = products.project_page((p.id, p.name, p.on_hand), 1).await?;
-let by_threshold = products
-    .grouped_page(p.reorder_at, (p.id.count(), p.on_hand.sum()), 1)
-    .await?;
-report.commit().await?;
+let (counts, rows, by_threshold) = ctx.read(async |db| {
+    let mut products = STOCK.read(db)?.filter(low_stock());
+    let p = Product::cols();
+    let counts = products
+        .aggregate((p.id.count(), p.id.count().filter(p.on_hand.eq(0))))
+        .await?;
+    let rows = products.project_page((p.id, p.name, p.on_hand), 1).await?;
+    let groups = products
+        .group_by(p.reorder_at)
+        .annotate((p.id.count(), p.on_hand.sum()))
+        .page(1)
+        .await?;
+    Ok((counts, rows, groups))
+}).await?;
 ```
 
 [핸들](../crates/nuages/src/resource/report.rs)은 이름과 타입만 보관한다. 실행하는 앱에 그 이름이 없으면 `NotFound`, 등록한 모델이나 정책 타입이 다르면 `Forbidden`이다. 별도 정책 표식은 `ResourceHandle<Product, Site>`로 지정한다. 일반 트랜잭션은 익명이고 명령은 해당 트랜잭션에서 확인한 사용자를 쓴다. 조직 리소스는 `in_organization`이나 현재 범위로 멤버십을 확인한다. 다른 앱이나 다음 명령으로 사용자 판정을 넘기지 않는다.
 
 - [직접 작성한 목록](../crates/nuages/src/resource/read.rs)의 `view.objects()`는 `Objects`를, [등록된 조회](../crates/nuages/src/resource/report.rs)의 `STOCK.read(&mut report)?`는 `ResourceQuery`를 반환한다. [`impl ReadScope<Product>`](API.md#화면과-명령에서-같은-보고서-쓰기)를 받는 함수에서 양쪽에 같은 `filter`, `filter_with`, `refine`과 열 선택·집계를 적용할 수 있다. 범위, 추가 조건, 관리자에서 선택한 열, 접근 가능한 부모 조건을 유지한다. 원본 모델의 저장 권한은 추가되지 않는다.
 - `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
+- 예제의 세 실행은 같은 스냅샷에서 각자 SQL을 실행한다. `group_by`는 전달받은 리소스 조회를 사용한다. 이후에도 원본을 사용하려면 먼저 `products.refine(조건)`으로 분기한다. [정렬과 상위 그룹](#조건부-집계와-상위-그룹)에서 지표를 기준으로 결과를 줄이는 방법을 볼 수 있다.
 - `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
 - [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. `Policy::FIELD_MASKS`만 쓰면 요청한 필터·정렬에 [SQL로 판단하는 가림](WEB.md#검색-열의-공개-여부를-sql로-판단하기)을 적용할 수 있다. Rust 콜백이 필요한 입력이나 가림 대상인 선택 열·그룹 키·지표·지표 내부 조건은 거부한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 [일반 목록과 건수](../crates/nuages/tests/storage/listing.rs)는 보이는 값으로 판정한다.
@@ -1232,9 +1249,9 @@ let result = threads.prefetch(tags, ArticleTag::POST, 5).await?.into_page();
 | 리소스의 `ReadScope` | [`scope.select::<StockLine>().page(number)`](API.md#보이는-열을-구조체로-읽기) | 현재 리소스와 사용자가 읽을 수 있는 고정된 로컬 열. 행별 생략이나 중첩 응답이 필요하면 `scope.page(number)`를 쓴다. |
 | 직접 접근이 가능한 모델의 `Query` | `query.select::<Message>().page(number, size)` | 모델의 일반 열과 명시한 관계. 관계를 포함할 때는 연결 모델과 대상도 직접 읽을 수 있어야 한다. |
 
-- `select::<T>().first()`는 한 행만 읽고 `one()`은 중복을 확인한다. `get(id)`는 기존 조건을 유지한다. 리소스에서 키를 조회하려면 해당 키에도 접근할 수 있어야 한다.
-- `select::<T>().offset(10).limit(20).all()`은 요청한 범위만 가져온다. 관계가 있는 저장 모델은 부모에 먼저 범위를 적용한 뒤 선택된 부모의 자식만 읽는다. 저장 모델은 `all()`로 전체를 읽을 수 있다. 리소스에서는 등록한 페이지 크기 이하의 `limit`을 명시해야 한다.
-- 로컬 열만 선택한 결과는 `cursor_page(&key, after, size)`로 이어 읽는다. 리소스에서는 `cursor_page(&key, after)`가 등록한 페이지 크기를 사용한다. 결과 구조체에서 빠진 정렬 열과 기본 키도 읽기 권한을 확인한다. 정렬이나 리소스가 달라지면 이전 커서를 거절한다.
+- `select::<T>().first()`는 부모를 최대 한 행 읽고 `one()`은 최대 두 행으로 중복을 확인한다. [관계가 있는 결과](../crates/nuages/tests/storage/relations/named.rs)에서 `one()`은 여러 부모가 일치하면 자식 조회를 시작하지 않는다. `get(id)`는 기존 조건을 유지한다. 리소스에서 키를 조회하려면 해당 키에도 접근할 수 있어야 한다.
+- `select::<T>().offset(10).limit(20).all()`은 요청한 부모 범위만 가져온다. `page(…)`는 다음 페이지 여부를 확인하려고 부모를 한 행 더 읽을 수 있다. 관계가 있는 저장 모델은 부모에 먼저 범위를 적용한 뒤 선택된 부모의 자식만 읽는다. 저장 모델은 `all()`로 전체를 읽을 수 있다. 리소스에서는 등록한 페이지 크기 이하의 `limit`을 명시해야 한다.
+- 로컬 열만 고정한 결과는 `cursor_page(&key, after, size)`로 이어 읽는다. 리소스에서는 `cursor_page(&key, after)`가 등록한 페이지 크기를 사용한다. 결과 구조체에서 빠진 정렬 열과 기본 키도 읽기 권한을 확인한다. 정렬이나 리소스가 달라지면 이전 커서를 거절한다. [정렬 열을 생략한 결과와 다른 리소스로 이동한 커서](../crates/nuages/tests/storage/resource_reads/first.rs)
 - 기존 리소스의 `scope.page_as::<StockLine>(number)`와 트랜잭션의 `query.page_as::<Message>(&mut tx, number, size)`도 같은 페이지 실행 경로를 사용한다.
 
 모델 열의 타입을 그대로 사용할 때는 `projection!`에서 열을 선택한다. 아래 예시의 `id`는 `Key<Inquiry>`, `contact`는 `Option<String>`이다. `as`는 결과 필드 이름만 바꾼다. 모델에 열을 추가해도 응답 범위는 늘어나지 않는다.
@@ -1353,7 +1370,7 @@ let lines = Line::select::<SpendingLine>().asc(|line| line.product);
 let purchases = cmd.prefetch(&orders, &ids, Line::PURCHASE, &lines).await?;
 ```
 
-저장 모델의 `prefetch`와 `prefetch_through`는 이름 붙인 결과의 참조나 `select_related`로 만든 계획도 받을 수 있다. 자식의 조인과 필터에 쓰이는 매개변수를 제외하고 남은 범위에서 부모 키를 나눈다. [단일·다대다 경로와 NULL 검사](../crates/nuages/tests/storage/relations/named.rs) · [1·20·905개 부모의 SQL 수](../crates/nuages/tests/storage/relations.rs)
+저장 모델의 `prefetch`와 `prefetch_through`는 이름 붙인 결과의 참조나 `select_related`로 만든 계획도 받을 수 있다. 주문 항목마다 상품을 조회하지 않고 한 묶음의 SQL에서 상품을 LEFT JOIN한다. 상품이 대상 조건에서 빠지면 항목의 수량은 유지되고 `product`는 `None`이다. 직접 전달한 키만으로는 접근할 수 없다. 부모와 자식, 중간 모델과 추가 조인 대상의 직접 조회 권한과 조직 조건을 각각 확인한다. 자식의 조인과 필터에 쓰이는 매개변수를 제외하고 남은 범위에서 부모 키를 나눈다. [단일·다대다 경로와 NULL 검사](../crates/nuages/tests/storage/relations/named.rs) · [1·20·905개 부모의 SQL 수](../crates/nuages/tests/storage/relations.rs)
 
 #### 부모를 한 번만 세는 관계 조건
 

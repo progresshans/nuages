@@ -893,10 +893,21 @@ let submissions = Resource::<Presentation>::new()
 - 앱이 등록한 `action`에서 관계 키를 계산해 넣을 수도 있다. 이 경우 명령이 실제 저장한 대상도 커밋 전에 같은 조건으로 확인한다. 허용되지 않는 대상이면 409로 거절하고 키·버전 변경과 감사 기록을 남기지 않는다.
 - 마감된 부모의 기존 자식은 여전히 권한에 따라 편집할 수 있다. 새 자식은 부모 변경까지 반영한 상태에서 확인한다. 부모를 마감하면서 새 자식을 추가하면 전체 변경과 감사가 함께 취소된다. [두 직원의 조직별 권한과 후보 변경](../crates/nuages/tests/storage/admin_relation/eligibility.rs) · [Agenda의 같은 요청 안에서 마감과 신청](../examples/agenda/tests/types/presentations.rs)
 
-조직별 등록은 [검증된 부모의 회원 자격](SECURITY.md#조직별-자동-리소스)을 상속한다. 후보의 행 범위와 추가 조건, 키·표시 열 권한도 확인한다. 다른 조직의 행, 표시 열이 비었거나 숨겨진 행, 키가 비공개인 행은 선택지와 페이지 수 계산에서 제외한다. 같은 열에 중첩 응답이나 원래 키 정렬을 함께 지정할 수 없다.
+조직별 등록은 [검증된 부모의 회원 자격](SECURITY.md#조직별-자동-리소스)을 상속한다. 후보의 행 범위와 추가 조건, 키·표시 열 권한도 확인한다. 다른 조직의 행, 표시 열이 비었거나 숨겨진 행, 키가 비공개인 행은 선택지와 페이지 수 계산에서 제외한다. 선택기에 연결한 원래 키를 그대로 정렬 기준으로 사용할 수 없다. 같은 열에 대해 `nested`와 `relation`을 별도로 등록하면 서로 다른 공개 규칙이 생길 수 있어 거절한다.
+
+[Books 출판사 선택](../examples/books/src/book.rs)처럼 중첩 응답과 선택기가 모두 필요하면 `nested_with_picker`로 한 번 지정한다.
+
+```rust
+let books = Resource::<Book>::new()
+    .name("library.books")
+    .api("/api/books/")
+    .nested_with_picker(Book::PRESS, press::card(), Publisher::NAME);
+```
+
+[출판사 카드](../examples/books/src/press.rs)는 키와 이름을 공개한다. 목록과 상세 템플릿은 `press` 객체를 받고, 폼과 JSON은 `press_id`를 입력받는다. 관리자 수정 화면의 `?pick=press_id&q=Press`와 검색 버튼은 같은 입력 이름을 사용한다. [독자와 사서를 비교한 검사](../examples/books/tests/library/picker.rs)는 다른 사용자의 비공개 도서에만 연결된 출판사를 독자가 검색하거나 저장할 수 없는지 확인한다. 기존 선택은 현재 권한으로 볼 수 있을 때만 다시 표시한다. 목록의 중첩 객체를 이미 읽은 경우 표시 이름 조회를 반복하지 않는다.
 
 - [관리 폼과 일반 폼](../crates/nuages/src/resource/picker/form.rs)은 선택지를 이름순으로 보여 준다. 결과가 많으면 검색과 페이지 이동을 제공한다. 예를 들어 `session`이 참조 열의 별칭이면 추가 화면의 `?pick=session&q=Jazz&page=2`는 두 번째 후보 페이지를 연다. 화면의 검색·페이지 버튼은 기존 폼을 CSRF와 함께 POST한다. 저장하지 않고 입력과 기대 버전을 유지하며, 비밀 입력은 다시 표시하지 않는다.
-- **같은 리소스의 일반 페이지와 JSON API에도 제한이 적용된다.** 현재 볼 수 있는 대상의 키만 JSON에 표시한다. 관리 화면과 일반 화면은 허용된 이름을 표시한다. 기존 대상이 숨겨진 경우 관련 없는 값을 수정할 수 있다. 폼의 `keep` 또는 PATCH에서 참조 키 생략은 기존 관계를 유지한다. 선택 참조에 빈 값이나 JSON `null`을 명시하면 연결을 해제한다.
+- **같은 리소스의 일반 페이지와 JSON API에도 제한이 적용된다.** `relation`과 `relation_for`는 현재 볼 수 있는 대상의 키만 JSON에 표시한다. 관리 화면과 일반 화면은 허용된 이름을 표시한다. `nested_with_picker`는 중첩 스키마에서 각 사용자에게 허용된 필드만 내보낸다. 기존 대상이 숨겨진 경우 관련 없는 값을 수정할 수 있다. 폼의 `keep` 또는 PATCH에서 참조 키 생략은 기존 관계를 유지한다. 선택 참조에 빈 값이나 JSON `null`을 명시하면 연결을 해제한다.
 - 생성과 수정은 대상 행을 같은 트랜잭션에서 다시 잠그고 확인한다. [검증 예제](../crates/nuages/tests/storage/admin_relation.rs)에서 권한이 사라진 키와 존재하지 않는 키는 모두 422로 거부되고 함께 보낸 제목도 저장되지 않는다. `api_only()`로 화면을 끈 뒤에도 리소스에 선언한 선택 규칙은 남는다.
 
 | 관리 기능 | [행사 앱에서 확인하는 동작](../examples/agenda/tests/types/presentations.rs) |
