@@ -189,7 +189,7 @@ class Store:
             src.backup(dst)
 
     @contextmanager
-    def block_migration(self):
+    def block_migration(self, *, index=False):
         # Keep the database-specific lock for the entire failed CLI call.
         with self.connection(write=True) as (db, cur):
             if self.engine == "sqlite":
@@ -208,7 +208,10 @@ class Store:
                 cur.execute(sql.SQL("ALTER DATABASE {} SET lock_timeout = '1s'").format(name))
                 db.commit()
                 try:
-                    cur.execute("LOCK TABLE orchard_ticket IN ACCESS SHARE MODE")
+                    # CREATE INDEX can coexist with readers, but not this
+                    # writer. Keep the original reader for ALTER TABLE.
+                    cur.execute("LOCK TABLE orchard_ticket IN ROW EXCLUSIVE MODE" if index
+                                else "LOCK TABLE orchard_ticket IN ACCESS SHARE MODE")
                     yield "postgres table lock"
                 finally:
                     db.rollback()

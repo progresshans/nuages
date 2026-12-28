@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Orchard 0.4 on P50 and P58, then upgrade to Orchard 0.5 on P58."""
+"""Exercise Orchard 0.4 on P50 and the candidate, then upgrade to Orchard 0.5."""
 import argparse
 from collections import Counter
 from copy import deepcopy
@@ -38,7 +38,7 @@ def digest(file):
 
 
 def fingerprints(executables):
-    stages = ("p50_v04", "p58_v04", "p58_v05")
+    stages = ("p50_v04", "candidate_v04", "candidate_v05")
     return {stage: digest(binary) for stage, binary in zip(stages, executables)}
 
 
@@ -487,7 +487,7 @@ def run(args, scratch):
     engine, checkout = args.engine, args.checkout
     with instance(scratch, "live", engine, checkout) as live:
         prepare(live, OLD, old)
-        # P50 and P58 can read the original history. Only the latter
+        # P50 and the candidate can read the original history. Only the latter
         # exposes registration diagnostics and requires explicit groups.
         for binary in (old, bridge):
             baseline = json.loads(command(live, binary, "migrations", "rollout",
@@ -565,8 +565,8 @@ def main():
     parser.add_argument("engine", choices=["sqlite", "pg", "mysql"])
     parser.add_argument("--checkout", type=Path, help="trusted checkout owning the running local DB helper")
     parser.add_argument("--old-bin", type=Path, required=True, help="original Orchard 0.4 with P50")
-    parser.add_argument("--bridge-bin", type=Path, required=True, help="unchanged Orchard 0.4 rebuilt with P58")
-    parser.add_argument("--new-bin", type=Path, required=True, help="Orchard 0.5 with P58")
+    parser.add_argument("--bridge-bin", type=Path, required=True, help="unchanged Orchard 0.4 rebuilt with the candidate")
+    parser.add_argument("--new-bin", type=Path, required=True, help="Orchard 0.5 with the candidate")
     parser.add_argument("--report", type=Path, help="new JSON result file")
     args = parser.parse_args()
     if args.engine != "sqlite":
