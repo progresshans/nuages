@@ -54,15 +54,18 @@ async fn collision(storage: FileStorage) -> Result<()> {
         registrations: Default::default(),
         capacity: Arc::new(Semaphore::new(1)),
         ttl: 60,
+        memory_threshold: storage.memory_threshold,
     };
     files.check_namespace().await?;
     let other = record(random()?)?;
     files.store.create(&other, b"same".to_vec()).await?;
     files.store.acknowledged(&other).await?;
     let attempt = record(random()?)?;
+    let mut disk = transfer::Buffer::new(0);
+    disk.append(b"same").await?;
     let uploads = Uploads {
         records: vec![attempt.clone(), record(other.key)?],
-        data: vec![b"same".to_vec(); 2],
+        data: vec![b"same".to_vec().into(), disk.finish().await?],
         _permit: files.capacity.clone().try_acquire_owned().unwrap(),
     };
     let result = files.stage("bookings", "42", uploads).await;
@@ -77,7 +80,38 @@ async fn collision(storage: FileStorage) -> Result<()> {
     assert_eq!(count, 0);
     assert!(matches!(first, Err(Error::Unavailable)));
     assert_eq!(existing?, b"same");
+    streamed_roundtrip(&files).await?;
     interrupted(&files).await
+}
+
+// The same large transfer runs against the local and S3 providers.
+// Neither the publisher nor the receiver can use the small-body branch.
+async fn streamed_roundtrip(files: &Files) -> Result<()> {
+    use super::transfer::{BLOCK, Buffer};
+    let mut payload = Buffer::new(0);
+    let mut hash = Sha256::new();
+    for index in 0..5 {
+        let chunk = vec![index; BLOCK];
+        payload.append(&chunk).await?;
+        hash.update(&chunk);
+    }
+    let mut file = record(random()?)?;
+    file.size = (5 * BLOCK) as i64;
+    file.digest = hash.finalize().into();
+    files.store.create(&file, payload.finish().await?).await?;
+    files.store.acknowledged(&file).await?;
+    let mut stream = files.stream(std::slice::from_ref(&file)).await?;
+    let mut hash = Sha256::new();
+    let mut total = 0;
+    while let Some(chunk) = stream.next_chunk().await? {
+        assert!(chunk.len() <= BLOCK);
+        total += chunk.len();
+        hash.update(chunk);
+    }
+    assert_eq!(total as i64, file.size);
+    assert_eq!(hash.finalize()[..], file.digest);
+    assert!(files.store.remove(&file, false).await?);
+    Ok(())
 }
 
 /// Model a paused writer without relying on wall-clock timing. Drive the
@@ -135,6 +169,45 @@ async fn interrupted(files: &Files) -> Result<()> {
     assert_eq!(files.cleanup(None).await?, 0);
     assert!(matches!(
         files.store.read(&late).await,
+        Err(Error::Unavailable)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_local_read_rejects_in_place_changes_before_exposing_a_later_block() -> Result<()>
+{
+    use super::transfer::{BLOCK, Buffer};
+    use futures_util::TryStreamExt;
+    use std::io::{Seek, SeekFrom, Write};
+
+    let root = tempfile::tempdir()?;
+    let store = FileStorage::local().open(root.path())?;
+    let mut file = record(random()?)?;
+    let bytes = vec![b'x'; 2 * BLOCK + 11];
+    file.size = bytes.len() as i64;
+    file.digest = Sha256::digest(&bytes).into();
+    let mut buffer = Buffer::new(BLOCK);
+    for chunk in bytes.chunks(BLOCK) {
+        buffer.append(chunk).await?;
+    }
+    store.create(&file, buffer.finish().await?).await?;
+    store.acknowledged(&file).await?;
+    let stream = store.chunks(&file, 0).await?.stream(None);
+    tokio::pin!(stream);
+    assert_eq!(stream.try_next().await?.unwrap(), bytes[..BLOCK]);
+    let path = root.path().join("objects").join(hex::encode(file.key));
+    let mut changed = std::fs::File::options().write(true).open(path)?;
+    changed.seek(SeekFrom::Start(BLOCK as u64))?;
+    changed.write_all(b"y")?;
+    drop(changed);
+    assert!(matches!(stream.try_next().await, Err(Error::Unavailable)));
+    assert!(matches!(
+        store.chunks(&file, 0).await,
+        Err(Error::Unavailable)
+    ));
+    assert!(matches!(
+        store.remove(&file, false).await,
         Err(Error::Unavailable)
     ));
     Ok(())

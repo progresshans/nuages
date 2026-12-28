@@ -40,7 +40,7 @@ mod app;
 #[cfg(feature = "files")]
 mod attachments;
 #[cfg(feature = "files")]
-pub use attachments::{AttachedFile, Attachment, AttachmentRef, FileStorage};
+pub use attachments::{AttachedFile, Attachment, AttachmentRef, AttachmentStream, FileStorage};
 #[cfg(feature = "html")]
 mod assets;
 mod client;
@@ -100,7 +100,7 @@ pub mod prelude {
     };
     pub use crate::{AppModule, Check, HeaderParam};
     #[cfg(feature = "files")]
-    pub use crate::{AttachedFile, Attachment, AttachmentRef, FileStorage};
+    pub use crate::{AttachedFile, Attachment, AttachmentRef, AttachmentStream, FileStorage};
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
     pub use crate::{ChildWrites, TaskRetry, TransactionRetry};
