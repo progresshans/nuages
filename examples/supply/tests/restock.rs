@@ -445,6 +445,12 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
     #[cfg(not(feature = "report-cache"))]
     let site = supply::app();
     let project = site.project(root.path())?;
+    #[cfg(feature = "french")]
+    assert!(
+        project.translation_report("fr")?.iter().any(|entry| {
+            entry.key == "help.desk.notices.published" && entry.locale == Some("fr")
+        })
+    );
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -543,7 +549,9 @@ async fn catalog_restock_and_purchasing_follow_the_current_grant() -> Result<()>
             .await?
             .expect_status(200);
         let html = editor.text()?;
-        assert!(html.contains("Enregistrer") && html.contains("Titre"));
+        assert!(html.contains("Enregistrer") && html.contains("Titre de l’annonce"));
+        assert!(html.contains("Les annonces publiées restent réservées au personnel autorisé."));
+        assert!(!html.contains("게시한 공지도"));
         let summary = clerk
             .get("/admin/notices/pages/summary/?lang=fr")
             .await?

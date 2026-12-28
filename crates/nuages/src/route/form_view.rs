@@ -123,6 +123,8 @@ impl FormView {
         if self.api.is_none() {
             self.form.validate_standalone()?;
         }
+        #[cfg(feature = "i18n")]
+        let first = registry.endpoints.len();
         let this = Arc::new(self);
         if let Some(path) = this.api {
             let action = this.clone();
@@ -171,13 +173,35 @@ impl FormView {
             this.submission_route(html)
                 .bind(registry, std::convert::identity)?;
         }
+        #[cfg(feature = "i18n")]
+        {
+            if this.page_title.is_some() {
+                registry.translations.heading("form", this.name);
+            }
+            this.form
+                .translation_keys(this.name, &mut registry.translations);
+            let scope = Arc::new(crate::i18n::Scope {
+                name: this.name,
+                children: Default::default(),
+            });
+            for endpoint in &mut registry.endpoints[first..] {
+                endpoint.translation_scope = Some(scope.clone());
+            }
+        }
         Ok(())
     }
 
     fn layout(&self, ctx: &Context) -> Value {
         let mut layout = ctx.base();
         layout["kind"] = "standalone".into();
-        layout["heading"] = json!(self.page_title);
+        let heading = self.page_title;
+        #[cfg(feature = "i18n")]
+        let heading = heading.map(|label| {
+            ctx.locale()
+                .lookup(&format!("form.{}", self.name))
+                .unwrap_or(label)
+        });
+        layout["heading"] = json!(heading);
         layout["action"] = ctx.path.clone().into();
         layout["fields"] = self.form.widgets(ctx.actor()).collect::<Vec<_>>().into();
         layout

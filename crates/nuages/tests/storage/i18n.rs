@@ -47,6 +47,17 @@ async fn negotiation_preserves_wire_values_and_knows_the_display_timezone() -> R
         }))
     }).public());
     let site = app.project(root.path())?;
+    let report = site.translation_report("fr")?;
+    assert!(
+        report
+            .iter()
+            .any(|r| r.key == "remaining" && r.plural && r.locale == Some("fr"))
+    );
+    assert!(
+        report
+            .iter()
+            .any(|r| r.key == "common" && !r.plural && r.locale == Some("en"))
+    );
     site.migrations().make()?;
     site.migration_command("apply").await?;
     let app = site.start().await?;
@@ -174,7 +185,33 @@ async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<
             actor.is_staff()
         }
     }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CHOICES: AtomicUsize = AtomicUsize::new(0);
+    let form = Form::new()
+        .field(
+            Input::text("title")
+                .label("Book format")
+                .help("Submission method")
+                .required()
+                .choices(&[("mail", "By post"), ("desk", "In person")]),
+        )
+        .field(
+            Input::text("branch")
+                .label("Library branch")
+                .choices_for(|_| {
+                    CHOICES.fetch_add(1, Ordering::Relaxed);
+                    vec![("private".into(), "Branch <1>".into())]
+                }),
+        );
+    let wire = form.schema()?;
     let fr = Locale::new("fr", "Français")
+        .message("form.returns", "Retours")
+        .message("help.catalog.Book.title", "Au plus cinq caractères.")
+        .message("field.returns.title", "Dépôt")
+        .message("help.returns.title", "Méthode <publique>")
+        .message("choice.returns.title.mail", "Par <courrier>")
+        .message("choice.branch.private", "Do not translate dynamic records")
+        .message("error.returns.title.invalid_value", "Mode <inconnu>")
         .message("save", "Enregistrer")
         .message("new", "Nouveau livre")
         .message("admin", "Bibliothèque")
@@ -187,7 +224,21 @@ async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<
     let project = App::new("Books")
         .accounts(Accounts::username())
         .locale(fr)
-        .locale(Locale::new("fr-CA", "Français canadien").message("new", "Nouvel ouvrage"))
+        .locale(
+            Locale::new("fr-CA", "Français canadien")
+                .message("new", "Nouvel ouvrage")
+                .message("field.catalog.Book.title", "Titre canadien"),
+        )
+        .form(
+            FormView::new(
+                "returns",
+                form,
+                || json!({"type":"object"}),
+                |ctx, values| async move { ctx.json(json!({"title": values.text("title")?})) },
+            )
+            .page("/returns/", "Returns")
+            .api("/api/returns/"),
+        )
         .template("start.html", r#"{{ tr("save") }} · {{ t("save") }}"#)
         .route(
             Route::page("start", "/start/", |ctx| async move {
@@ -199,9 +250,36 @@ async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<
             Resource::<Book>::new()
                 .pages("/books/")
                 .api("/api/books/")
+                .with_schema(Schema::new().field(
+                    Book::TITLE,
+                    FieldOptions::new().help("Up to five characters."),
+                ))
                 .admin(Admin::at("/admin/books/").label("Books")),
         )
         .project(root.path())?;
+    let report = project.translation_report("fr-CA")?;
+    let item = |key: &str| report.iter().find(|row| row.key == key).unwrap();
+    assert_eq!(item("field.catalog.Book.title").locale, Some("fr-CA"));
+    assert_eq!(item("choice.returns.title.mail").locale, Some("fr"));
+    assert_eq!(item("choice.returns.title.desk").locale, None);
+    assert_eq!(
+        item("error.catalog.Book.title.too_long")
+            .resolved_key
+            .as_deref(),
+        Some("error.too_long")
+    );
+    assert!(
+        !report
+            .iter()
+            .any(|row| row.key.starts_with("choice.returns.branch."))
+    );
+    assert!(project.translation_report("missing").is_err());
+    assert_eq!(CHOICES.load(Ordering::Relaxed), 0);
+    let spec = project.describe();
+    assert_eq!(
+        spec["paths"]["/api/returns/"]["post"]["requestBody"]["content"]["application/json"]["schema"],
+        wire
+    );
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -218,15 +296,50 @@ async fn app_and_admin_share_buttons_labels_and_validation_messages() -> Result<
         .expect_status(200);
     let start = browser.get("/start/?lang=fr-CA").await?.expect_status(200);
     assert!(start.text()?.contains("Enregistrer · Enregistrer"));
-    for (url, heading) in [
-        ("/books/new/?lang=fr-CA", "Nouvel ouvrage"),
-        ("/admin/books/add/?lang=fr", "Ajouter"),
+    for (url, heading, label) in [
+        ("/books/new/?lang=fr-CA", "Nouvel ouvrage", "Titre canadien"),
+        (
+            "/admin/books/add/?lang=fr",
+            "Ajouter",
+            "Titre &lt;court&gt;",
+        ),
     ] {
         let response = browser.get(url).await?.expect_status(200);
         let text = response.text()?;
         assert!(text.contains(heading) && text.contains("Enregistrer"));
-        assert!(text.contains("Titre &lt;court&gt;"));
+        assert!(text.contains(label) && text.contains("Au plus cinq caractères."));
     }
+    let form = browser
+        .get("/returns/?lang=fr-CA")
+        .await?
+        .expect_status(200);
+    let text = form.text()?;
+    assert!(text.contains("Retours") && text.contains("Dépôt"));
+    assert!(text.contains("Méthode &lt;publique&gt;"));
+    assert!(text.contains(r#"value="mail">Par &lt;courrier&gt;"#));
+    assert!(text.contains(r#"value="desk">In person"#));
+    assert!(text.contains("Branch &lt;1&gt;") && text.contains("Library branch"));
+    assert!(!text.contains("Do not translate dynamic records"));
+    let plain = browser.get("/returns/?lang=en").await?.expect_status(200);
+    assert!(plain.text()?.contains("Book format") && plain.text()?.contains("Submission method"));
+    let invalid = browser
+        .post_form("/returns/?lang=fr", &[("title", "other")])
+        .await?
+        .expect_status(422);
+    assert!(invalid.text()?.contains("Mode &lt;inconnu&gt;"));
+    let problem = browser
+        .post_json("/api/returns/?lang=fr", json!({"title":"other"}))
+        .await?
+        .expect_status(422)
+        .json()?;
+    assert_eq!(problem["errors"][0]["code"], "invalid_value");
+    assert_eq!(problem["errors"][0]["message"], "Mode <inconnu>");
+    let response = browser
+        .post_json("/api/returns/?lang=fr", json!({"title":"mail"}))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(response, json!({"title":"mail"}));
     assert!(
         browser
             .get("/admin/books/?lang=fr")

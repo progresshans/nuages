@@ -10,6 +10,9 @@ use icu_locale_core::Locale as Identifier;
 use icu_plurals::{PluralCategory, PluralRules};
 use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 
+mod fields;
+pub use fields::TranslationStatus;
+pub(crate) use fields::{Inventory, Key, Scope};
 #[cfg(feature = "html")]
 mod templates;
 
@@ -201,12 +204,18 @@ impl<'a> Localizer<'a> {
     }
 
     pub(crate) fn lookup_or(self, key: &str, alternate: Option<&str>) -> Option<&'a str> {
-        self.languages().find_map(|lang| {
-            let texts = &lang.texts.messages;
-            texts
-                .get(key)
-                .or_else(|| alternate.and_then(|alt| texts.get(alt)))
-                .map(String::as_str)
+        self.resolve([Some(key), alternate, None])
+            .map(|(_, _, text)| text)
+    }
+
+    // Always exhaust the candidate keys in this language before trying
+    // its parent. Diagnostics use the same result as the renderer.
+    fn resolve(self, keys: [Option<&str>; 3]) -> Option<(&'static str, &'a str, &'a str)> {
+        self.languages().find_map(|language| {
+            keys.into_iter().flatten().find_map(|key| {
+                let (matched, value) = language.texts.messages.get_key_value(key)?;
+                Some((language.texts.tag, matched.as_str(), value.as_str()))
+            })
         })
     }
 

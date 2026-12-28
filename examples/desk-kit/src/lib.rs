@@ -7,6 +7,8 @@ pub use acknowledgment::ACKNOWLEDGMENTS;
 
 #[cfg(feature = "french")]
 mod french;
+#[cfg(feature = "french")]
+pub use french::translations as french_locale;
 
 pub const NOTICES: &str = "desk.notices";
 
@@ -51,8 +53,6 @@ fn notice_module() -> AppModule {
             "Count staff notices visible to an existing operator",
             async |app, args| summary(app, args[0]).await,
         );
-        #[cfg(feature = "french")]
-        let app = app.locale(french::translations());
         let body = FieldOptions::new().trim();
         #[cfg(feature = "html")]
         let body = body.widget("desk/body.html");
@@ -137,8 +137,7 @@ async fn overview(view: ListView<Notice>) -> Result<Response> {
             "total":total, "published":published, "drafts":drafts,
             "all_url":view.url_for(list, &[])?,
             "published_url":view.url_for_query(list, &[], &[("published", "true")])?,
-            "drafts_url":view.url_for_query(list, &[], &[("published", "false")])?,
-            "french":cfg!(feature = "french") && view.language() == "fr"
+            "drafts_url":view.url_for_query(list, &[], &[("published", "false")])?
         }),
     )
 }

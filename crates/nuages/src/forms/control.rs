@@ -99,6 +99,10 @@ impl Control {
         }
         if let Some(pairs) = self.options(actor) {
             field["widget"] = "select".into();
+            #[cfg(feature = "i18n")]
+            if self.choices.is_some() {
+                field["static_choices"] = true.into();
+            }
             field["options"] = pairs
                 .into_iter()
                 .map(|(value, label)| json!({"value":value,"label":label}))
@@ -123,6 +127,24 @@ impl Control {
         // Never call a request-specific provider when generating public docs.
         if self.provider.is_some() {
             schema["x-dynamic-choices"] = true.into();
+        }
+    }
+}
+
+#[cfg(feature = "i18n")]
+impl super::Form {
+    pub(crate) fn translation_keys(&self, scope: &str, keys: &mut crate::i18n::Inventory) {
+        for input in &self.fields {
+            keys.input(
+                scope,
+                input.field.name,
+                input.control,
+                input.required,
+                input.field.max_len.is_some(),
+            );
+        }
+        for set in &self.formsets {
+            set.row.translation_keys(scope, keys);
         }
     }
 }

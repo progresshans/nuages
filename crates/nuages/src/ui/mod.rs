@@ -119,6 +119,10 @@ impl Renderer {
         env.set_lstrip_blocks(true);
         env.add_function("t", labels::translate);
         env.add_function("field_label", labels::field_label);
+        env.add_function("field_help", |_: &str, fallback: &str| fallback.to_owned());
+        env.add_function("choice_label", |_: &str, _: &str, fallback: &str| {
+            fallback.to_owned()
+        });
         env.add_function("label_or", |_: &str, fallback: &str| fallback.to_owned());
         env.add_filter("local_url", local_url);
         env.set_path_join_callback(|name, parent| {

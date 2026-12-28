@@ -357,7 +357,11 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
     let mut tx = app.transaction().await?;
     tx.scope(a)?;
     check_batches(&mut tx, host).await?;
-    tx.commit().await
+    // The revocation case closed the first show. Reopen it so this
+    // separate cardinality check really sees two in-scope matches.
+    tx.update(&Show::query(), first, None, vec![Show::OPEN.set(true)])
+        .await?;
+    tx.run(named::selected(first, second, local)).await
 }
 
 // SQLite emits query events on its worker thread. Count only this fixture's

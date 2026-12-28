@@ -48,6 +48,9 @@ def plan(paths):
         scalar = src + "spec.rs" in paths
         forms = module(src + "forms", src + "route/form_view",
                        src + "resource/bind", src + "resource/schema")
+        if module(src + "i18n", tests + "i18n"):
+            features.add("nuages/i18n")
+            filters += ("i18n::",)
         if scalar or module(src + "dto", src + "spec/references", tests + "dto"):
             filters += ("dto::",)
             features.add("nuages/dto")
@@ -127,6 +130,8 @@ def plan(paths):
         targets.append(("agenda", "agenda", agenda))
     if touches("examples/supply/", "examples/desk-kit/"):
         targets.append(("supply", "restock", ()))
+        if touches("examples/desk-kit/src/french.rs") or module("crates/nuages/src/i18n"):
+            features.add("supply/french")
         if touches("examples/supply/src/main.rs", "examples/supply/src/lib.rs",
                    "examples/supply/tests/restock/grants.rs"):
             features.add("supply/report-cache")
@@ -161,7 +166,7 @@ def check_tools(paths):
                 selected = {target for _, target, _ in plan([changed])[0]}
                 if not required <= selected:
                     raise SystemExit(f"missing PR coverage for {changed}: {required - selected}")
-        elif name in ("dev/registry-check", "dev/package", "dev/standalone.py", "dev/providers.py") or (
+        elif name in ("dev/registry-check", "dev/package", "dev/standalone.py", "dev/providers.py", "dev/workloads.py") or (
                 name.startswith("dev/orchard/") and path.suffix == ".py"):
             if not path.is_file():
                 remaining.append(name)

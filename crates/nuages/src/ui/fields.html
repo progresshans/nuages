@@ -40,7 +40,7 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
     <option value=""{% if field.required %} disabled{% endif %}{% if not value %} selected{% endif %}>{{ t('empty_value' if field.nullable else 'choose_option') }}</option>
     {% endif %}
     {% for option in field.options %}
-    <option value="{{ option.value }}"{% if (field.multiple and value and option.value in value) or option.value == value %} selected{% endif %}>{{ option.label }}</option>
+    <option value="{{ option.value }}"{% if (field.multiple and value and option.value in value) or option.value == value %} selected{% endif %}>{{ choice_label(name, option.value, option.label) if field.static_choices and not field.picker else option.label }}</option>
     {% endfor %}
   </select>
   {% if field.picker %}{% include "picker.html" %}{% endif %}
@@ -54,7 +54,7 @@ id="{{ id }}" name="{{ input_name }}"{% if field.placeholder %} placeholder="{{ 
   {% if issues or field.help or password_help or keep_help or choice_help %}
   <div id="{{ id }}-info">
     {% if choice_help %}<span class="help">{{ t("choice_unavailable") }}</span>{% endif %}
-    {% if field.help %}<span class="help">{{ field.help }}</span>
+    {% if field.help %}<span class="help">{{ field_help(name, field.help) }}</span>
     {% elif password_help %}
     <span class="help">{% if lang == 'en' %}Use at least {{ min_password }} characters.{% else %}{{ min_password }}자 이상 입력하세요.{% endif %}</span>
     {% endif %}

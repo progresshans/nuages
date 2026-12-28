@@ -1005,6 +1005,43 @@ fn french() -> Locale {
 - `ctx.locale().mail("receipt", "reader@example.test")?`는 같은 언어의 제목과 본문을 묶어 일반 텍스트 [Mail](MAIL.md)을 만든다. 앱이 명시적으로 보낸다. 계정 메일 전용 `reset`과 `verify`는 이 호출에 쓰지 않는다.
 - 인증 HTTP 요청의 비밀번호 재설정은 `mail.reset`, 주소 확인은 `mail.verify` 아래에 `subject`와 `body`를 함께 지정한다. 제목은 한 줄이며 링크를 넣을 수 없다. 본문에는 `{link}` 한 개만 별도 줄에 둔다. 실제 수신자와 일회용 URL은 인증 모듈이 정한다. 해당 번역이 없거나 요청 없이 인증 서비스를 직접 호출하면 기존 영어 문구를 사용한다. 언어를 바꿔도 확인 절차와 전송 시점은 같다.
 
+#### 필드와 안내 문구 번역하기
+
+폼과 관리자에 같은 이름의 필드가 있어도 등록한 리소스 이름이나 `FormView::new`의 첫 인자로 구분한다. 예를 들어 [Desk Kit](../examples/desk-kit/src/french.rs)의 `desk.notices`를 장착한 Supply와 Board는 각자 같은 프랑스어 공지를 표시한다.
+
+| 표시 대상 | 우선 찾는 키 | 공통 키 |
+| --- | --- | --- |
+| 관리 목록 제목 | `admin.desk.notices` | 등록한 관리자 제목 |
+| 독립 폼 제목 | `form.returns` | 등록한 폼 제목 |
+| 필드 이름 | `field.desk.notices.title` | `field.title` |
+| 선언한 도움말 | `help.desk.notices.published` | `help.published` |
+| 고정 선택지의 표시명 | `choice.returns.method.mail` | `choice.method.mail` |
+| 필드 오류 | `error.returns.method.invalid_value` | `error.method.invalid_value`, `error.invalid_value` |
+
+각 언어 안에서 구체적인 키부터 찾는다. 예를 들어 `fr-CA`의 공통 필드 문구가 `fr`의 리소스별 문구보다 먼저 적용된다. 등록된 언어 어디에도 없으면 선언한 레이블·도움말·선택지 문구 또는 기존 내장 문구를 쓴다. 입력 이름이 공개 별칭으로 바뀌면 해당 화면의 이름을 사용한다.
+
+- [인라인 편집](../crates/nuages/tests/storage/inline.rs)은 자식 리소스의 등록 이름을 쓴다. 예를 들어 `lines` 그룹의 자식이 `packing.cartons`라면 부모와 같은 이름의 `title`도 `field.packing.cartons.title`에서 찾는다. 행의 오류와 상단 요약, JSON의 `["lines", "0", "title"]` 오류는 자식의 같은 번역을 사용한다.
+- 기본 화면과 직접 만든 템플릿에는 `field_label(name, label)`, `field_help(name, help)`, `choice_label(name, value, label)`이 있다. 직접 만든 문구에는 `label_or("desk.summary", "공지 현황")`처럼 대체할 텍스트를 지정할 수 있다.
+- 정적 `choices`만 선택값을 번역 키에 사용한다. `choices_for`와 관계 선택기는 제공된 표시명을 유지한다. 폼 제출 값, 오류의 경로·코드·매개변수, OpenAPI의 제목·설명·허용값은 바뀌지 않는다. 같은 필드의 HTML 오류와 API 문제 응답에는 같은 문구를 쓴다. [통합 검사](../crates/nuages/tests/storage/i18n.rs)
+
+#### 누락된 번역 확인하기
+
+`i18n` 기능이 있는 앱에서 `project`를 구성한 직후 확인할 수 있다. [조회 코드](../crates/nuages/src/i18n/fields.rs)는 DB에 접속하거나 사용자별 선택지를 호출하지 않는다.
+
+```rust
+for entry in project.translation_report("fr-CA")? {
+    match entry.locale {
+        None => println!("missing {}", entry.key),
+        Some(tag) if tag != "fr-CA" => println!("{} uses {}", entry.key, tag),
+        _ => {}
+    }
+}
+```
+
+- `key`는 대상 키, `resolved_key`와 `locale`은 실제로 찾은 키와 언어다. `plural`은 복수형 여부다. 등록하지 않은 언어를 요청하면 오류가 난다. 카탈로그에 없는 항목도 기본 문구가 있어 화면이 동작할 수 있다.
+- 등록된 리소스와 독립 폼의 필드, 도움말, 고정 선택값, 선언으로 확인할 수 있는 필수·최대 길이·선택 오류와 언어별로 등록한 문구·복수형을 모은다. Rust나 템플릿 소스를 파싱하지 않는다. 어느 언어에도 등록하지 않은 임의의 `tr(...)` 키와 동적으로 만드는 코드까지 찾지는 못한다.
+- 이 목록에는 관리용 필드 이름도 들어간다. 앱 개발이나 운영 점검에 사용하며 공개 응답으로 내보내지 않는다.
+
 #### 클라이언트와 화면 확장
 
 - 표시 언어에 따라 권한, 오류 코드·경로, API의 날짜·금액 형식이나 저장값이 달라지지 않는다. 시간대 없는 날짜와 실제 발생 시각을 구별한다.

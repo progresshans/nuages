@@ -46,11 +46,11 @@ use super::{Filter, Model, Order, OrderTerms, Query};
 /// ```
 pub type QuerySet<M> = Query<M>;
 
-// This module is private. Only the three framework receivers can participate.
+// This module is private. Only framework receivers can participate.
 pub trait Source<M> {}
 
-/// The operations a named query can use on a [QuerySet], [crate::Objects]
-/// or [crate::ResourceQuery]. Every operation consumes and returns the same
+/// The operations a named query can use on a [QuerySet], [super::Selected],
+/// [crate::Objects] or [crate::ResourceQuery]. Every operation returns the same
 /// source. For resource reads, visible columns are checked at execution.
 /// [crate::ReadScope] adds the operations that require a bound resource.
 pub trait QueryScope<M: Model>: Source<M> + Sized {
