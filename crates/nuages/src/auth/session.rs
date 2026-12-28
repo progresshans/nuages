@@ -376,7 +376,7 @@ impl Auth {
         };
         let replacement = self
             .passwords
-            .verify(password, hash)
+            .verify(password, hash.clone(), true)
             .await
             .map_err(|err| match err {
                 Error::Validation(_) => invalid(),
@@ -387,16 +387,22 @@ impl Auth {
         }
 
         let mut tx = self.pool.begin_write().await?;
-        // A reset, suspension or privilege change during hashing invalidates
-        // this authentication attempt. Do not promote a stale browser session.
-        if self.lock_active(&mut tx, id).await? != Some(version)
+        // Validate the actual hash as well as the account generation. Rehashes
+        // keep existing sessions and therefore do not bump auth_version.
+        if !self
+            .lock_login_credential(&mut tx, id, version, hash.as_deref().ok_or_else(invalid)?)
+            .await?
             || (self.config.email_login()
                 && self.login_id(&mut tx, &name, false).await? != Some(id))
         {
             return Err(invalid());
         }
+        let user = self.actor_by_id(&mut tx, id).await?;
+        let event = self
+            .authorize_password_session(&mut tx, session, &user, factor)
+            .await?;
         if let Some(hash) = replacement {
-            db::query(
+            let written = db::query(
                 self.users
                     .sql("UPDATE nuages_user SET password_hash = ? WHERE id = ?"),
             )
@@ -404,38 +410,74 @@ impl Auth {
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            if written.rows_affected() != 1 {
+                return Err(Error::Storage);
+            }
         }
-        let user = self.actor_by_id(&mut tx, id).await?;
+        let session = self.issue_login(&mut tx, session, user).await?;
+        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+        if let Some(event) = event {
+            event.committed();
+        }
+        Ok(session)
+    }
+
+    pub(super) async fn lock_login_credential(
+        &self,
+        conn: &mut Conn,
+        id: i64,
+        version: i64,
+        expected: &str,
+    ) -> Result<bool> {
+        let current = db::query_scalar::<String>(format!(
+            "SELECT password_hash FROM {} WHERE id = ? AND active = 1 AND auth_version = ?{}",
+            self.users.name(),
+            conn.dialect().for_update()
+        ))
+        .bind(id)
+        .bind(version)
+        .fetch_optional(conn)
+        .await?;
+        Ok(current.is_some_and(|h| bool::from(expected.as_bytes().ct_eq(h.as_bytes()))))
+    }
+
+    async fn authorize_password_session(
+        &self,
+        conn: &mut Conn,
+        session: &Session,
+        user: &Actor,
+        factor: &str,
+    ) -> Result<Option<super::accounts::SecurityChange>> {
         #[cfg(feature = "mfa")]
         if self.config.staff_mfa_enabled() && user.is_staff() {
-            let recovered = self.verify_staff(&mut tx, id, factor).await?;
-            self.consume_session(&mut tx, session).await?;
-            let event = if recovered {
-                self.invalidate(&mut tx, id).await?;
-                Some(
-                    super::accounts::audit(&mut tx, Some(id), None, None, "staff.factor_recovered")
-                        .await?,
-                )
+            let recovered = self.verify_staff(conn, user.id, factor).await?;
+            self.consume_session(conn, session).await?;
+            return if recovered {
+                self.invalidate(conn, user.id).await?;
+                super::accounts::audit(conn, Some(user.id), None, None, "staff.factor_recovered")
+                    .await
+                    .map(Some)
             } else {
-                None
+                Ok(None)
             };
-            let session = self.issue_login(&mut tx, session, user).await?;
-            tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-            if let Some(event) = event {
-                event.committed();
-            }
-            return Ok(session);
         }
+        #[cfg(not(feature = "mfa"))]
+        let _ = user;
         if !factor.is_empty() {
             return Err(Error::field("factor", "invalid_factor"));
         }
-        let session = self.rotate_session(&mut tx, session, user).await?;
-        tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-        Ok(session)
+        self.consume_session(conn, session).await?;
+        Ok(None)
     }
 
     /// The caller has locked the account and verified its generation and
     /// admission policy. Consume the previous browser credential exactly once.
+    #[cfg(any(
+        all(test, feature = "sqlite"),
+        feature = "github",
+        feature = "google",
+        feature = "microsoft"
+    ))]
     pub(super) async fn rotate_session(
         &self,
         conn: &mut Conn,
@@ -489,7 +531,7 @@ impl Auth {
         .fetch_optional(&self.pool)
         .await?;
         self.passwords
-            .verify(password, hash)
+            .verify(password, hash, false)
             .await
             .map_err(|e| match e {
                 Error::Validation(_) => Error::field("password", "invalid_current_password"),

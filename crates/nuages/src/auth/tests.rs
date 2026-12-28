@@ -7,6 +7,7 @@ use super::*;
 
 mod api_tokens;
 mod email_login;
+mod password_profiles;
 #[cfg(feature = "mfa")]
 mod staff_mfa;
 

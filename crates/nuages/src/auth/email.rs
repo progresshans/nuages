@@ -380,7 +380,7 @@ impl Auth {
         let replacement = match (bound, password) {
             (false, Some(password)) => self
                 .passwords
-                .verify(password, Some(proof.hash.clone()))
+                .verify(password, Some(proof.hash.clone()), proof.id.is_none())
                 .await
                 .map_err(|err| match err {
                     Error::Validation(_) => Error::field("password", "invalid_current_password"),

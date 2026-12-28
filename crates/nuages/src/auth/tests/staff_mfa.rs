@@ -6,14 +6,23 @@ use totp_rs::Totp;
 async fn enrollment_and_recovery_only_take_effect_after_the_audit_commits() -> Result<()> {
     let root = tempfile::tempdir()?;
     let site = App::new("Desk")
-        .accounts(Accounts::username().staff_mfa("Desk", random_bytes()?, 600))
+        .accounts(
+            Accounts::username()
+                .password_profile(PasswordProfile::Argon2id7MiB)
+                .rehash_from(PasswordProfile::Argon2id19MiB)
+                .staff_mfa("Desk", random_bytes()?, 600),
+        )
         .project(root.path())?;
     site.migrations().make()?;
     site.migration_command("apply").await?;
     let app = site.start().await?;
     let auth = app.auth()?;
     let pw = token()?;
-    let id = auth.create_user("staff", &pw).await?.id;
+    let original_writer = Auth::new(
+        auth.pool.clone(),
+        Accounts::username().password_profile(PasswordProfile::Argon2id19MiB),
+    )?;
+    let id = original_writer.create_user("staff", &pw).await?.id;
     auth.set_staff(id, true).await?;
     let stale = auth.begin_staff_mfa(id).await?;
     let device = Totp::from_url(stale.provisioning_uri()?).map_err(|_| Error::Internal)?;
@@ -36,6 +45,21 @@ async fn enrollment_and_recovery_only_take_effect_after_the_audit_commits() -> R
     assert!(!ciphertext.windows(secret.len()).any(|v| v == secret));
     let session = auth.session(None).await?;
     let code = &recovery.codes()[0];
+    let stored = || {
+        sqlx::query_scalar::<_, String>("SELECT password_hash FROM nuages_user WHERE id=?")
+            .bind(id)
+            .fetch_one(db)
+    };
+    assert!(
+        auth.login_with_factor(&session, "staff", &pw, "")
+            .await
+            .is_err()
+    );
+    assert!(
+        stored()
+            .await?
+            .starts_with("$argon2id$v=19$m=19456,t=2,p=1$")
+    );
     sqlx::query("CREATE TRIGGER reject_change BEFORE INSERT ON nuages_account_audit BEGIN SELECT RAISE(ABORT, 'intended'); END").execute(db).await?;
     assert!(
         auth.login_with_factor(&session, "staff", &pw, code)
@@ -50,6 +74,11 @@ async fn enrollment_and_recovery_only_take_effect_after_the_audit_commits() -> R
         .execute(db)
         .await?;
     let logged_in = auth.login_with_factor(&session, "staff", &pw, code).await?;
+    assert!(
+        stored()
+            .await?
+            .starts_with("$argon2id$v=19$m=7168,t=5,p=1$")
+    );
     assert!(auth.existing_session(session.token()).await?.is_none());
     let left: i64 =
         sqlx::query_scalar("SELECT expires_at - unixepoch() FROM nuages_session WHERE user_id=?")
