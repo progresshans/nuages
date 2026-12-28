@@ -29,7 +29,7 @@ fn capacity() -> Result<Accounts> {
     let workers = number("NUAGES_LOGIN_WORKERS")?;
     let queued = number("NUAGES_LOGIN_QUEUE")?;
     let seconds = number("NUAGES_LOGIN_WAIT_SECONDS")?;
-    Ok(Accounts::default()
+    Ok(agenda::accounts()
         .password_capacity(workers, queued)
         .password_max_wait(Duration::from_secs(seconds.into())))
 }
@@ -80,7 +80,7 @@ impl Plan {
             None if name == "capacity" => app.accounts(capacity()?),
             None => app,
             Some(p) => app.accounts(
-                Accounts::default()
+                agenda::accounts()
                     .password_profile(p)
                     .password_capacity(4, 1024)
                     .password_max_wait(Duration::from_secs(300)),
