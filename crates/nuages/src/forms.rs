@@ -773,7 +773,14 @@ impl Form {
     pub(crate) fn properties(&self, properties: &mut Fields, required: &mut Vec<&'static str>) {
         for i in &self.fields {
             let f = &i.field;
-            let mut schema = if i.positive_i64 {
+            // A model can supply the same exact bound as positive_i64.
+            // Preserve it on the wire even when the handler uses a String.
+            let mut schema = if i.positive_i64
+                || (i.source.is_some()
+                    && !i.json_u32
+                    && f.kind == Kind::Integer
+                    && f.min == Some(1))
+            {
                 let mut schema = spec::scalar_type(Kind::Key, false);
                 schema["title"] = f.label.into();
                 if f.nullable {

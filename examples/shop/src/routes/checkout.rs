@@ -1,41 +1,44 @@
 //! One input contract for the browser, JSON and the data part of image uploads.
 use crate::{
     catalog,
-    models::Purchase,
+    models::{Line, Purchase},
     orders::{self, PlaceOrder, Receipt},
 };
 use nuages::{dto, prelude::*};
 
-pub(super) fn register(app: App) -> App {
+fn order_input() -> Form {
     let line = Form::new()
         .field(
             Input::positive_i64("product_id")
                 .label("상품 ID")
                 .required(),
         )
-        .field(Input::positive_i64("quantity").label("수량").required());
-    let form = Form::new()
+        .field(Input::for_create(Line::QUANTITY));
+    Form::new()
         .field(Input::text("idempotency_key").label("주문 요청 번호")
             .help("새 주문마다 다른 번호를 쓰세요. 같은 주문을 다시 보낼 때는 같은 번호를 사용하세요.")
             .non_blank().required())
-        .formset(FormSet::new("lines", line).label("주문 상품").min_rows(1).extra(3));
+        .formset(FormSet::new("lines", line).label("주문 상품").min_rows(1).extra(3))
+}
+
+pub(super) fn register(app: App) -> App {
+    let form = order_input();
 
     #[cfg(feature = "html")]
     let app = html::pages(app, form.clone());
-    app.route(
-        Route::post(
-            "shop.place",
-            "/api/organizations/{org}/orders/",
-            form.clone(),
-            dto::response::<Receipt>,
-            |mut ctx| async move {
-                let input = ctx.input()?;
-                let (receipt, created) = reserve(&ctx, input).await?;
-                Response::json(if created { 201 } else { 200 }, receipt)
-            },
-        )
-        .created(),
-    )
+    app.route(Route::create_with(
+        "shop.place",
+        "/api/organizations/{org}/orders/",
+        form.clone(),
+        |ctx, input| async move {
+            let (receipt, created) = reserve(&ctx, input).await?;
+            Ok(if created {
+                dto::Creation::Created(receipt)
+            } else {
+                dto::Creation::Replayed(receipt)
+            })
+        },
+    ))
     .route(
         Route::post(
             "shop.place_with_image",
@@ -50,9 +53,10 @@ pub(super) fn register(app: App) -> App {
 }
 
 pub(crate) fn requests(app: App) -> App {
-    app.route(Route::accept_typed(
+    app.route(Route::accept_with(
         "shop.request_order",
         "/api/organizations/{org}/order-requests/",
+        order_input(),
         request_order,
     ))
     .route(

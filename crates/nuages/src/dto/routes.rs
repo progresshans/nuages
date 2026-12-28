@@ -44,7 +44,7 @@ macro_rules! typed_write {
 }
 
 macro_rules! typed_submission {
-    ($name:ident, $declare:ident, $result:ident, $first:ident, $status:literal, $doc:literal) => {
+    ($name:ident, $with:ident, $declare:ident, $result:ident, $first:ident, $status:literal, $doc:literal) => {
         #[doc = $doc]
         pub fn $name<I, O, F, Fut>(name: &str, path: &str, handler: F) -> Self
         where
@@ -53,7 +53,20 @@ macro_rules! typed_submission {
             F: Fn(Context, I) -> Fut + Send + Sync + 'static,
             Fut: Future<Output = Result<$result<O>>> + Send + 'static,
         {
-            Self::post(name, path, request::<I>, response::<O>, move |mut ctx| {
+            Self::$with(name, path, request::<I>, handler)
+        }
+
+        #[doc = concat!("Like [Self::", stringify!($name), "], using a [crate::Form] or explicit schema as the sole input contract. The handler receives the deserialized cleaned input. No input JsonSchema implementation is needed.")]
+        pub fn $with<I, O, F, Fut>(
+            name: &str, path: &str, input: impl Into<crate::JsonInput>, handler: F,
+        ) -> Self
+        where
+            I: DeserializeOwned + 'static,
+            O: Serialize + JsonSchema + 'static,
+            F: Fn(Context, I) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<$result<O>>> + Send + 'static,
+        {
+            Self::post(name, path, input, response::<O>, move |mut ctx| {
                 let work = ctx.input::<I>().map(|input| handler(ctx, input));
                 async move {
                     match work?.await? {
@@ -99,6 +112,7 @@ impl Route {
 
     typed_submission!(
         create_typed,
+        create_with,
         created,
         Creation,
         Created,
@@ -107,6 +121,7 @@ impl Route {
     );
     typed_submission!(
         accept_typed,
+        accept_with,
         accepted,
         Acceptance,
         Accepted,

@@ -114,6 +114,7 @@ pub struct Purchase {
 #[derive(Model)]
 #[model(name = "shop.Line", table = "shop_line", scope = organization,
         unique(organization, purchase, product), index(organization, product))]
+#[schema(fields(quantity(create_only)))]
 pub struct Line {
     pub id: Key<Line>,
     #[column(on_delete = Restrict)]
@@ -130,7 +131,7 @@ pub struct Line {
     pub currency: String,
     #[column(min = 0)]
     pub unit_price_minor: i64,
-    #[column(min = 1)]
+    #[column(label = "수량", min = 1)]
     pub quantity: i64,
 }
 

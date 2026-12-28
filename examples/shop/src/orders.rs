@@ -11,20 +11,17 @@ use crate::{
     models::{Line, Membership, Organization, Product, Purchase},
 };
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaceOrder {
-    #[schemars(length(min = 1))]
     pub idempotency_key: String,
-    #[schemars(length(min = 1))]
     pub lines: Vec<RequestedLine>,
 }
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestedLine {
     pub product_id: Key<Product>,
-    #[schemars(with = "dto::PositiveI64")]
     pub quantity: String,
 }
 

@@ -75,6 +75,10 @@ async fn contracts(buyer: &mut Client) -> Result<()> {
         "string"
     );
     let order = &checkout["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(
+        order,
+        &request["requestBody"]["content"]["application/json"]["schema"]
+    );
     let upload = &paths["/api/organizations/{org}/orders/with-image/"]["post"]["requestBody"]["content"]
         ["multipart/form-data"]["schema"]["properties"]["data"];
     assert_eq!(order, upload);
@@ -189,6 +193,12 @@ pub(super) async fn check(
     bad_line["lines"][1]["quantity"] = json!(1);
     for response in [
         buyer.post_json(&path, bad_line.clone()).await?,
+        buyer
+            .post_json(
+                &format!("/api/organizations/{}/order-requests/", f.org),
+                bad_line.clone(),
+            )
+            .await?,
         upload(buyer, &with_image, &bad_line, &photo).await?,
     ] {
         let error = &response.expect_status(422).json()?["errors"][0];
