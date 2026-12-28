@@ -673,6 +673,42 @@ fn migration_syntax_selects_settings_once_and_keeps_private_values_out_of_errors
 }
 
 #[test]
+fn deploy_reports_server_admission_without_requiring_accounts() -> Result<()> {
+    let report = |app: App| -> Result<serde_json::Value> {
+        let args = ["check", "--deploy", "--format", "json"];
+        let request = parse::Command::parse(&args, &app.registry.extensions)?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        request.run(app)?.write(&mut stdout, &mut stderr)?;
+        assert!(stderr.is_empty());
+        Ok(serde_json::from_slice(&stdout)?)
+    };
+    let catalog = || App::new("Catalog");
+    let plain = report(catalog())?;
+    assert_eq!(
+        plain["request_admission"].get("active"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(plain.get("password_capacity").is_none());
+
+    let constrained = report(
+        catalog()
+            .request_capacity(5, 9)
+            .request_read_reserve(1)
+            .request_wait_timeout(std::time::Duration::new(2, 30)),
+    )?;
+    assert_eq!(
+        constrained["request_admission"],
+        serde_json::json!({
+            "active": 5, "queued": 9, "read_reserve": 1,
+            "wait_timeout": {"secs": 2, "nanos": 30},
+        })
+    );
+    assert!(constrained.get("password_capacity").is_none());
+    Ok(())
+}
+
+#[test]
 fn deployment_capacity_covers_mixed_credentials_without_exposing_account_settings() -> Result<()> {
     let root = tempfile::tempdir()?;
     let site = || App::new("Catalog");

@@ -133,12 +133,15 @@ pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
     }
     let (declarations, project) = app.inspect_settings(".".into(), options.deploy);
     issues.extend(declarations);
-    let password_capacity = if options.deploy
+    let (request_admission, password_capacity) = if options.deploy
         && let Some(project) = &project
     {
-        project.password_capacity()?
+        (
+            Some(project.request_admission()),
+            project.password_capacity()?,
+        )
     } else {
-        None
+        (None, None)
     };
     let mut engine = None;
     let mut database = if options.database {
@@ -174,6 +177,9 @@ pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
             "ok": ok, "deploy": options.deploy, "database": database, "engine": engine,
             "issues": issues,
         });
+        if let Some(admission) = request_admission {
+            report["request_admission"] = json!(admission);
+        }
         if let Some(capacity) = password_capacity {
             report["password_capacity"] = json!(capacity);
         }
@@ -182,6 +188,15 @@ pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
         let mut output = Output::default();
         for issue in issues {
             output.diagnostic(issue);
+        }
+        if let Some(admission) = request_admission {
+            let active = admission
+                .active
+                .map_or_else(|| "unset".to_owned(), |n| n.to_string());
+            output.push(format!(
+                "HTTP request admission (active={active}, queued={}, read_reserve={}, wait_timeout={:?}).",
+                admission.queued, admission.read_reserve, admission.wait_timeout,
+            ));
         }
         if let Some(capacity) = password_capacity {
             let queue = capacity
