@@ -48,9 +48,8 @@ pub async fn list(
 ) -> Result<Page<ProductView>> {
     membership(&mut cmd, org).await?;
     cmd.run(
-        Product::query()
+        Product::select::<ProductView>()
             .asc(|p| p.id)
-            .select::<ProductView>()
             .page(page, PAGE_SIZE),
     )
     .await

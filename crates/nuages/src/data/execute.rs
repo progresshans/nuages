@@ -2,7 +2,8 @@
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
     Assignment, BoundedRows, Column, CursorKey, CursorPage, Filter, FromQuery, HasColumns,
-    Measures, Model, Page, Query, Result, Revision, current::access,
+    Measures, Model, Order, OrderTerms, Page, Query, QueryScope, QuerySource, Result, Revision,
+    current::access,
 };
 use crate::{
     Error,
@@ -97,27 +98,62 @@ impl<M: Model> BoundedRows<M> {
     }
 }
 
-/// A typed projection over an unevaluated storage query. The parent and
-/// related rows share one snapshot. Use [crate::ReadScope] for mounted data.
+/// A typed projection over an unevaluated storage query. [QueryScope] and
+/// named queries continue to refer to the source model after selection.
+/// Use [crate::ReadScope] for mounted data.
 #[must_use]
 pub struct Selected<M, V> {
     query: Query<M>,
     marker: PhantomData<fn() -> V>,
 }
 
+impl<M, V> Clone for Selected<M, V> {
+    fn clone(&self) -> Self {
+        Self {
+            query: self.query.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<M: Model, V: FromQuery<M>> QuerySource<M> for Selected<M, V> {}
+
+impl<M: Model, V: FromQuery<M>> QueryScope<M> for Selected<M, V> {
+    fn filter(self, condition: impl Into<Filter<M>>) -> Self {
+        self.query.filter(condition).select()
+    }
+
+    fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self {
+        self.query.order_by(order).select()
+    }
+
+    fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self {
+        self.query.then_by(order).select()
+    }
+
+    fn clear_ordering(self) -> Self {
+        self.query.clear_ordering().select()
+    }
+}
+
 impl<M: Model, V: FromQuery<M>> Selected<M, V> {
-    pub fn filter<P>(mut self, predicate: impl FnOnce(&M::Columns) -> P) -> Self
+    /// Closure shorthand for [QueryScope::filter_with].
+    pub fn filter<P>(self, predicate: impl FnOnce(&M::Columns) -> P) -> Self
     where
         M: HasColumns,
         P: Into<Filter<M>>,
     {
-        self.query = self.query.filter_with(predicate);
-        self
+        self.filter_with(predicate)
+    }
+
+    /// Add a typed predicate on a reusable branch without cloning any rows.
+    pub fn refine(&self, condition: impl Into<Filter<M>>) -> Self {
+        self.query.refine(condition.into()).select()
     }
 
     pub async fn page(&self, number: u32, size: u32) -> Result<Page<V>> {
         access(Snapshot, async |tx| {
-            V::__page(&self.query, tx, number, size).await
+            V::__page(&self.query, tx, number, size, false).await
         })
         .await
     }
@@ -126,20 +162,21 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     pub async fn get(&self, id: M::Id) -> Result<V> {
         let id_column = Column::<M, M::Id>::__new(M::field("id")?);
         let query = self.query.refine(id_column.eq(id));
-        let result = access(Snapshot, async |tx| V::__page(&query, tx, 1, 1).await).await?;
-        single(result)
+        single(&query).await
     }
 
     pub async fn first(&self) -> Result<Option<V>> {
         Ok(self.page(1, 1).await?.items.into_iter().next())
     }
 
+    /// Require one parent. Detect a duplicate before loading collections.
     pub async fn one(&self) -> Result<V> {
-        single(self.page(1, 1).await?)
+        single(&self.query).await
     }
 }
 
-fn single<V>(mut page: Page<V>) -> Result<V> {
+async fn single<M: Model, V: FromQuery<M>>(query: &Query<M>) -> Result<V> {
+    let mut page = access(Snapshot, async |tx| V::__page(query, tx, 1, 1, true).await).await?;
     if page.has_next || page.items.len() > 1 {
         return Err(Error::MultipleObjects);
     }

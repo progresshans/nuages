@@ -238,7 +238,11 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
     let load = if fetched.is_empty() {
         quote!(.page(__nuages_tx, __nuages_number, __nuages_size).await?)
     } else {
-        quote!(.load_page(__nuages_tx, __nuages_number, __nuages_size).await? #batches .into_page())
+        quote!(
+            .load_page(__nuages_tx, __nuages_number, __nuages_size).await?
+            .__check_cardinality(__nuages_require_one)?
+            #batches .into_page()
+        )
     };
     let mut out = Tokens::new();
     for model in models {
@@ -270,7 +274,7 @@ pub(super) fn expand(input: DeriveInput) -> Result<Tokens> {
             impl #rt::FromQuery<#model> for #name {
                 async fn __page(
                     __nuages_query: &#rt::Query<#model>, __nuages_tx: &mut #rt::Transaction,
-                    __nuages_number: u32, __nuages_size: u32,
+                    __nuages_number: u32, __nuages_size: u32, __nuages_require_one: bool,
                 ) -> #rt::Result<#rt::Page<Self>> {
                     #body
                 }
