@@ -1,0 +1,311 @@
+{
+  "format": 1,
+  "id": {
+    "app": "orchard",
+    "name": "0007_open_visits"
+  },
+  "prefix": {
+    "id": 6,
+    "checksum": "cf62d59c83842c64033df72ca9c779c7fd1f5a2bf54cd3ddf8996bb18c86fbf8"
+  },
+  "dependencies": [],
+  "before": {
+    "modules": {},
+    "models": {
+      "orchard.Ticket": {
+        "name": "orchard_ticket",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "subject",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 120,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "location",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 80,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "details",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "status",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "text": "open"
+            },
+            "max_len": 16,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "priority",
+            "kind": "Integer",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "integer": 2
+            },
+            "max_len": null,
+            "min": 1,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "asset_tag",
+            "kind": "Text",
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": 32,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "follow_up",
+            "kind": "Date",
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "estimated_cost",
+            "kind": {
+              "Decimal": {
+                "precision": 12,
+                "scale": 2
+              }
+            },
+            "native": true,
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          }
+        ],
+        "indexes": [
+          [
+            "owner_id",
+            "status"
+          ]
+        ]
+      }
+    }
+  },
+  "after": {
+    "modules": {},
+    "models": {
+      "orchard.Ticket": {
+        "name": "orchard_ticket",
+        "columns": [
+          {
+            "name": "id",
+            "kind": "Key",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "owner_id",
+            "kind": "Ref",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": "nuages_user",
+            "on_delete": "Restrict"
+          },
+          {
+            "name": "subject",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 120,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "location",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": 80,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "details",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "status",
+            "kind": "Text",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "text": "open"
+            },
+            "max_len": 16,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "version",
+            "kind": "Revision",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "priority",
+            "kind": "Integer",
+            "nullable": false,
+            "unique": false,
+            "default": null,
+            "literal_default": {
+              "integer": 2
+            },
+            "max_len": null,
+            "min": 1,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "asset_tag",
+            "kind": "Text",
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": 32,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "follow_up",
+            "kind": "Date",
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          },
+          {
+            "name": "estimated_cost",
+            "kind": {
+              "Decimal": {
+                "precision": 12,
+                "scale": 2
+              }
+            },
+            "native": true,
+            "nullable": true,
+            "unique": false,
+            "default": null,
+            "max_len": null,
+            "target": null,
+            "on_delete": null
+          }
+        ],
+        "indexes": [
+          [
+            "owner_id",
+            "status"
+          ],
+          [
+            "status",
+            "follow_up"
+          ]
+        ]
+      }
+    }
+  },
+  "operations": [
+    {
+      "op": "alter_keys",
+      "model": "orchard.Ticket",
+      "add": [
+        {
+          "unique": false,
+          "columns": [
+            "status",
+            "follow_up"
+          ]
+        }
+      ],
+      "remove": []
+    }
+  ],
+  "join": false
+}
