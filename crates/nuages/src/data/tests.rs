@@ -51,7 +51,8 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     let mut db = Conn::from(SqliteConnection::connect_with(&opts).await?);
     let first = Migrations::new(dir.path()).model::<Tag>();
     assert!(first.make()?.is_some());
-    assert!(first.plan(db.sqlite()).await?.contains("AUTOINCREMENT"));
+    let (create_plan, complete) = first.plan(db.sqlite()).await?;
+    assert!(complete && create_plan.contains("AUTOINCREMENT"));
     assert!(first.status(db.sqlite()).await?.contains("pending"));
     assert_eq!(first.apply(db.sqlite()).await?, 1);
     assert_eq!(first.apply(db.sqlite()).await?, 0);
@@ -119,8 +120,8 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     let mut db = Conn::from(SqliteConnection::connect_with(&opts).await?);
     let next = Migrations::new(dir.path()).model::<v2::Tag>();
     assert!(next.make()?.is_some());
-    let plan = next.plan(db.sqlite()).await?;
-    assert!(plan.contains("ADD COLUMN"));
+    let (plan, complete) = next.plan(db.sqlite()).await?;
+    assert!(complete && plan.contains("ADD COLUMN"));
     assert!(!plan.contains("DROP TABLE"));
     assert_eq!(next.apply(db.sqlite()).await?, 1);
     let tags = Query::<v2::Tag>::new(Filter::all());
