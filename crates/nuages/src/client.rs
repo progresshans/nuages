@@ -553,3 +553,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "sqlite", feature = "files"))]
+#[path = "client/attachments.rs"]
+mod attachments;

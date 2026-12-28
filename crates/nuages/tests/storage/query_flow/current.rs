@@ -83,6 +83,14 @@ pub(super) async fn exercise(app: &Application) -> Result<()> {
             assert_eq!(available.keys().await?.len(), 3);
             let failed: Result<()> = atomic(async {
                 atomic(offer("undo")).await?;
+                assert!(matches!(app.transaction().await, Err(Error::Schema(_))));
+                assert!(matches!(app.snapshot().await, Err(Error::Schema(_))));
+                assert!(matches!(
+                    app.auth()?.find_user("nobody").await,
+                    Err(Error::Schema(_))
+                ));
+                // The rejected operation did not poison the one actual unit.
+                assert_eq!(Offer::count().await?, 4);
                 Err(Error::Conflict("outer"))
             })
             .await;

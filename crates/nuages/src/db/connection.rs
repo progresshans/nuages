@@ -847,6 +847,7 @@ impl Pool {
         }
     }
     pub(crate) async fn acquire(&self) -> SqlResult<Conn> {
+        super::check_lease()?;
         Ok(match self {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(p, metrics) => Conn::Sqlite(Lease::Connection(
@@ -874,6 +875,7 @@ impl Pool {
         mode: TxMode,
         deadline: Option<&Deadline>,
     ) -> SqlResult<Tx> {
+        super::check_lease()?;
         let acquire = async {
             Ok::<_, sqlx::Error>(match self {
                 #[cfg(feature = "sqlite")]

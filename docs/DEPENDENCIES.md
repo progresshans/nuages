@@ -61,7 +61,7 @@ Google과 Microsoft는 같은 `openidconnect`와 `oauth2 5.0.0`을 공유한다.
 
 | 선택 기능 | 추가 또는 재사용한 구현과 고지 |
 | --- | --- |
-| `files`, `s3` | 기존 `object_store 0.14.3`의 로컬·AWS 기능. S3 경로는 `reqwest 0.13.5`(MIT OR Apache-2.0)를 사용한다. 소셜 로그인 경로의 0.12 계열을 유지한다. |
+| `files`, `s3` | 기존 `object_store 0.14.3`의 로컬·AWS 기능. S3 경로는 `reqwest 0.13.5`(MIT OR Apache-2.0)를 사용한다. 큰 첨부의 조건부 PUT은 `object_store`의 서명과 원래 고정된 `reqwest`의 rustls·stream 기능을 직접 사용한다. `s3`를 선택할 때만 이 직접 의존성을 켠다. 소셜 로그인 경로의 0.12 계열을 유지한다. |
 | `smtp` | `lettre 0.11.26`(MIT)로 MIME과 SMTP를 처리한다. 테스트에서 `quoted_printable 0.5.2`(0BSD)로 수신 내용을 해석한다. |
 | `cache`, `redis` | 메모리 캐시는 기존 `hashlink`를 재사용한다. 외부 연결에는 `redis 1.8.5`(BSD-3-Clause)를 선택한다. |
 | `i18n` | `icu_datetime`, `icu_decimal`, `icu_plurals` 2.4.0(Unicode-3.0)과 로케일 데이터를 사용한다. 재배포 시 포함된 데이터의 고지도 확인한다. |
