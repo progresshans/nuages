@@ -225,6 +225,7 @@ pub trait Policy<Site = ()>: Model {
 pub struct Admin<M> {
     group: Option<&'static str>,
     base: String,
+    base_from_name: bool,
     label: Option<&'static str>,
     read_only: bool,
     detail: &'static str,
@@ -244,11 +245,14 @@ pub struct Admin<M> {
     _model: PhantomData<fn() -> M>,
 }
 
-impl<M> Admin<M> {
-    pub fn at(base: &str) -> Self {
+/// Use `/admin/<name>/` when mounted, even if the admin directory
+/// has a different URL. Use [Admin::at] for an explicit path.
+impl<M> Default for Admin<M> {
+    fn default() -> Self {
         Self {
             group: None,
-            base: base.to_owned(),
+            base: String::new(),
+            base_from_name: true,
             label: None,
             read_only: false,
             detail: "admin_detail.html",
@@ -266,6 +270,16 @@ impl<M> Admin<M> {
             bulk: vec![],
             labels: vec![],
             _model: PhantomData,
+        }
+    }
+}
+
+impl<M> Admin<M> {
+    pub fn at(base: &str) -> Self {
+        Self {
+            base: base.to_owned(),
+            base_from_name: false,
+            ..Self::default()
         }
     }
     /// Title for this admin list and its inline section. A labeled child
@@ -348,7 +362,9 @@ pub struct Resource<M, Site = ()> {
     name: &'static str,
     operation_ids: operation_ids::Ids,
     pages: Option<String>,
+    pages_from_name: bool,
     api: Option<String>,
+    api_from_name: bool,
     admin: Option<Admin<M>>,
     pickers: Vec<picker::Picker>,
     child_plans: Vec<inline::Plan>,
@@ -390,7 +406,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             name: M::NAME,
             operation_ids: Default::default(),
             pages: None,
+            pages_from_name: false,
             api: None,
+            api_from_name: false,
             admin: None,
             pickers: vec![],
             child_plans: vec![],
@@ -426,13 +444,35 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.name = name;
         self
     }
+    /// Serve HTML at `/<name>/`. The last part of the final dotted
+    /// resource name is used as written, with no pluralization.
+    pub fn default_pages(mut self) -> Self {
+        self.pages_from_name = true;
+        self.pages = None;
+        self
+    }
+    /// Serve JSON at `/api/<name>/`. Like [Self::default_pages], this
+    /// uses the final resource name. Explicit [Self::api] and this
+    /// setting replace each other. Use `api` for organization paths.
+    pub fn default_api(mut self) -> Self {
+        self.api_from_name = true;
+        self.api = None;
+        self
+    }
+    /// Serve the default staff UI at `/admin/<name>/`. To customize
+    /// that UI, use `.admin(Admin::default().label("Books"))`.
+    pub fn default_admin(self) -> Self {
+        self.admin(Admin::default())
+    }
     /// Set or replace the HTML base path.
     pub fn pages(mut self, base: &str) -> Self {
+        self.pages_from_name = false;
         self.pages = Some(base.to_owned());
         self
     }
     /// Set or replace the JSON base path. This does not add another mount.
     pub fn api(mut self, base: &str) -> Self {
+        self.api_from_name = false;
         self.api = Some(base.to_owned());
         self
     }
@@ -565,7 +605,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             return Err(fail("nested projections cannot register file attachments"));
         }
         if !operation_ids::valid_name(self.name) {
-            return Err(fail("invalid resource name"));
+            return Err(fail(
+                "invalid resource name: use nonempty dot-separated parts containing ASCII letters, digits, '_' or '-'",
+            ));
         }
         self.validate_schema()?;
         self.validate_order()?;
@@ -601,9 +643,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         if embedded {
             if self.projection.is_none()
                 || !self.child_plans.is_empty()
-                || self.admin.is_some()
-                || self.pages.is_some()
-                || self.api.is_some()
+                || self.has_collection()
                 || self.operation_ids.configured()
                 || !self.views.is_empty()
                 || !self.listing.is_empty()
@@ -613,11 +653,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     "nested reads require an explicit schema and no routes or list settings",
                 ));
             }
-        } else if !self.child_only
-            && self.pages.is_none()
-            && self.api.is_none()
-            && self.admin.is_none()
-        {
+        } else if !self.child_only && !self.has_collection() {
             if self.views.is_empty() {
                 return Err(fail("register a page, API, admin path or read-only view"));
             }
@@ -705,8 +741,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
 
     // A handler-only view may impose additional rules. Never expose it as
     // an independent transaction report, even in offline operator guidance.
-    fn accepts_reports(&self) -> bool {
-        self.api.is_some() || self.pages.is_some() || self.admin.is_some()
+    fn has_collection(&self) -> bool {
+        self.api_from_name
+            || self.pages_from_name
+            || self.api.is_some()
+            || self.pages.is_some()
+            || self.admin.is_some()
     }
 
     pub(crate) fn install(self, registry: &mut Registry) -> Result<()> {
@@ -714,6 +754,20 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     }
 
     fn install_shared(mut self, registry: &mut Registry) -> Result<Arc<Self>> {
+        // Resolve once, before the same validation and route generation
+        // used for explicit paths. Child mounts also pass through here.
+        let name = self.prefix();
+        if self.pages_from_name {
+            self.pages = Some(format!("/{name}/"));
+        }
+        if self.api_from_name {
+            self.api = Some(format!("/api/{name}/"));
+        }
+        if let Some(admin) = &mut self.admin
+            && admin.base_from_name
+        {
+            admin.base = format!("/admin/{name}/");
+        }
         self.register_models(registry, false, None)?;
         // Choose the first application page before installing a nested
         // child's routes. A global login cannot select an organization.
@@ -752,7 +806,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
             )));
         }
         registry.resource_origins.insert(self.name, registry.origin);
-        if self.accepts_reports() {
+        if self.has_collection() {
             registry.report_for::<M>(self.name)?;
         }
         #[cfg(feature = "i18n")]

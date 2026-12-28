@@ -105,7 +105,7 @@ pub(crate) fn mount(app: App) -> App {
     let b = Book::cols();
     let books = Resource::<Book>::new()
         .name("library.books")
-        .api("/api/books/")
+        .default_api()
         .nested_with_picker(b.press, press::card(), Publisher::NAME)
         .view(Route::list("library.mine", "/api/my-books/", mine))
         .search(b.title)
@@ -114,10 +114,10 @@ pub(crate) fn mount(app: App) -> App {
 
     #[cfg(feature = "html")]
     let books = books
-        .pages("/books/")
+        .default_pages()
         .detail_template("library/detail.html")
         .admin(
-            Admin::at("/admin/books/")
+            Admin::default()
                 .column(b.title)
                 .column(b.press)
                 .column(b.owner)
