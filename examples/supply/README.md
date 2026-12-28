@@ -112,7 +112,7 @@ Content-Type: application/json
 
 [직원별 화면과 저장 검사](tests/restock/desk.rs)는 [재고 이동 검사](tests/restock/movements.rs)와 같은 DB에서 실행된다. 저장소 루트에서 `cargo test --locked -p supply --test restock movements::supply_on_project_sqlite`로 SQLite 흐름을 확인한다.
 
-기존 설치에는 공지 테이블을 추가한다. 앱을 전환하기 전에 `migrations make`, `migrations plan`, `migrations apply` 순서로 확인한다. 프랑스어 예제는 빌드 때 `--features french`를 추가한다.
+기존 설치에는 공지 테이블을 추가한다. 앱을 전환하기 전에 `migrations make`, `migrations plan`, `migrations apply` 순서로 확인한다. 프랑스어 예제는 빌드 때 `--features french`를 추가한다. 공지 등록 권한이 있는 직원은 `/admin/notices/add/?lang=fr`에서 공지 제목과 게시 안내를 확인할 수 있다. [Desk Kit의 문구](../desk-kit/README.md#공용-프랑스어-문구)와 [앱의 점검 예제](tests/restock.rs)를 참고한다.
 
 ### 개인 권한과 그룹 권한 회수하기
 

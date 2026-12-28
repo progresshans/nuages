@@ -20,7 +20,7 @@
     {% if not issue.path %}<p class="invalid">{{ ui.message(issue) }}</p>{% endif %}
     {% endfor %}
     <div class="inline-inputs">
-      {% with fields = row.fields, values = row.values, errors = row.errors, kind = row.kind, generic = true, field_prefix = row.anchor ~ '.' %}
+      {% with fields = row.fields, values = row.values, errors = row.errors, kind = row.kind, generic = true, translation_scope = group.translation_scope or translation_scope, field_prefix = row.anchor ~ '.' %}
       {% include "fields.html" %}
       {% endwith %}
     </div>

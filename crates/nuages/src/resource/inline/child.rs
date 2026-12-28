@@ -247,6 +247,13 @@ impl<M: Policy<Site>, Site: 'static> Children<M, Site> {
             .and_then(|admin| admin.label)
             .unwrap_or(self.name);
         let mut group = json!({"name":self.name,"label":label,"rows":forms});
+        #[cfg(feature = "i18n")]
+        {
+            group["translation_scope"] = r.name.into();
+            if let Some(title) = ctx.locale().lookup(&format!("admin.{}", r.name)) {
+                group["label"] = title.into();
+            }
+        }
         if more && (admin || r.pages.is_some()) {
             let area = if admin { "admin" } else { "page" };
             group["more_url"] = r.link(ctx, area, "list", None)?.into();
@@ -421,6 +428,10 @@ impl<M: Policy<Site>, Site: 'static> Group for Children<M, Site> {
 
     fn name(&self) -> &'static str {
         self.name
+    }
+    #[cfg(feature = "i18n")]
+    fn resource_name(&self) -> &'static str {
+        self.resource.name
     }
     fn list_link<'a>(
         &'a self,

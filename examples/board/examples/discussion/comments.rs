@@ -80,7 +80,10 @@ fn topic() -> Resource<Article> {
 }
 
 pub fn app() -> App {
-    desk_kit::install(without_desk())
+    let app = without_desk();
+    #[cfg(feature = "french")]
+    let app = app.locale(desk_kit::french_locale());
+    desk_kit::install(app)
 }
 
 /// Keep the existing numbered discussion and add a forward-only feed.

@@ -131,4 +131,12 @@ cd .local/supply
 
 ## 공용 프랑스어 문구
 
-`desk-kit/french`를 선택하고 `/admin/notices/pages/summary/?lang=fr`을 열면 [같은 번역 팩](src/french.rs)이 두 앱의 현황 화면과 기본 버튼·필드·오류·비밀번호 재설정 메일에 적용된다. 직접 지정한 한국어 그룹 이름과 별도 도움말 등 일부 문구는 유지된다. 같은 앱에 `fr`을 두 번 등록하지 않는다.
+`desk-kit/french`는 언어 팩을 빌드한다. 실제 등록은 [Supply](../supply/src/lib.rs)와 [Board 토론](../board/examples/discussion/comments.rs)이 각각 앱의 `french` 기능으로 선택한다. 한 번에 두 앱을 빌드해도 한 앱의 선택이 다른 앱의 OpenAPI 언어 목록을 바꾸지 않는다.
+
+```rust
+#[cfg(feature = "french")]
+let app = app.locale(desk_kit::french_locale());
+let app = desk_kit::install(app);
+```
+
+`/admin/notices/pages/summary/?lang=fr`을 열면 [같은 번역 팩](src/french.rs)이 두 앱의 현황 화면과 기본 버튼·필드·오류·비밀번호 재설정 메일에 적용된다. 공지 제목에는 `field.desk.notices.title`, 게시 안내에는 `help.desk.notices.published`가 적용된다. [현황 템플릿](src/summary.html)은 `label_or`로 현재 언어의 문구와 기본 문구를 선택한다. 그룹 이름처럼 별도로 번역하지 않은 텍스트는 유지한다. [누락과 상속 확인](../../docs/WEB.md#누락된-번역-확인하기)에는 `project.translation_report("fr")?`를 쓴다. 같은 앱에 `fr`을 두 번 등록하지 않는다.

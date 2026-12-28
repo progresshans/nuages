@@ -1,8 +1,8 @@
 {% set picker = field.picker %}
 {% if picker.q or picker.prev or picker.next %}
-<div class="picker" role="group" aria-label="{{ field.label }} · {{ t('find_option') }}">
+<div class="picker" role="group" aria-label="{{ label }} · {{ t('find_option') }}">
   <div class="picker-search">
-    <label class="sr-only" for="{{ id }}-query">{{ field.label }} · {{ t("find_option") }}</label>
+    <label class="sr-only" for="{{ id }}-query">{{ label }} · {{ t("find_option") }}</label>
     <input id="{{ id }}-query" type="search" name="{{ picker.name }}" value="{{ picker.q }}" placeholder="{{ t('find_option') }}" dir="auto">
     <button class="button small secondary" type="submit" formnovalidate formaction="{{ picker.search|local_url }}">{{ t("search") }}</button>
   </div>

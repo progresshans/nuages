@@ -328,3 +328,99 @@ fn a_child_must_be_managed_and_versioned() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "i18n")]
+#[tokio::test]
+async fn inline_fields_and_validation_use_the_child_resource_not_the_group_or_parent() -> Result<()>
+{
+    let child = Resource::<Line>::new()
+        .name("packing.cartons")
+        .admin(Admin::at("/admin/lines/").label("Cartons"))
+        .with_schema(
+            Schema::new().field(
+                Line::TITLE,
+                FieldOptions::new()
+                    .help("Child help")
+                    .choices(&[("box", "Child option")]),
+            ),
+        );
+    let parent = Resource::<Batch>::new()
+        .name("packing.batches")
+        .api(BATCHES)
+        .pages("/batches/")
+        .admin(Admin::at("/admin/batches/"))
+        .with_schema(
+            Schema::new().field(
+                Batch::TITLE,
+                FieldOptions::new()
+                    .help("Parent help")
+                    .choices(&[("box", "Parent option")]),
+            ),
+        )
+        .children("lines", Line::BATCH, child, ChildWrites::new().create());
+    let locale = Locale::new("fr", "Français")
+        .message("field.packing.batches.title", "Nom du lot")
+        .message("help.packing.batches.title", "Aide du lot")
+        .message("choice.packing.batches.title.box", "Option du lot")
+        .message("error.packing.batches.title.invalid_value", "Lot invalide")
+        .message("field.packing.cartons.title", "Nom du carton")
+        .message("help.packing.cartons.title", "Aide du carton")
+        .message("choice.packing.cartons.title.box", "Option du carton")
+        .message(
+            "error.packing.cartons.title.invalid_value",
+            "Carton invalide",
+        );
+    let root = tempfile::tempdir()?;
+    let project = App::new("Packing")
+        .accounts(Accounts::username())
+        .locale(locale)
+        .mount(parent)
+        .project(root.path())?;
+    let keys = project.translation_report("fr")?;
+    assert!(
+        keys.iter()
+            .any(|key| key.key == "field.packing.cartons.title" && key.locale == Some("fr"))
+    );
+    project.migrations().make()?;
+    project.migration_command("apply").await?;
+    let app = project.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let user = app.auth()?.create_user("operator", &password).await?;
+    app.auth()?
+        .provision_staff(user.id, "packers", MANAGE)
+        .await?;
+    let mut client = login(&app, &password).await?;
+    for path in ["/batches/new/?lang=fr", "/admin/batches/add/?lang=fr"] {
+        let response = client.get(path).await?.expect_status(200);
+        let (parent, child) = response.text()?.split_once(r#"id="inline-lines""#).unwrap();
+        for prefix in ["Nom", "Aide", "Option"] {
+            assert!(parent.contains(&format!("{prefix} du lot")));
+            assert!(child.contains(&format!("{prefix} du carton")));
+            assert!(!child.contains(&format!("{prefix} du lot")));
+        }
+    }
+
+    let form = [("title", "box"), ("inline.lines.0.title", "bad")];
+    let rejected = client
+        .post_form("/admin/batches/add/?lang=fr", &form)
+        .await?
+        .expect_status(422);
+    let html = rejected.text()?;
+    // The inline control and the top-level summary must agree.
+    assert_eq!(html.matches("Carton invalide").count(), 2);
+    assert!(html.matches("Nom du carton").count() >= 2);
+    assert!(!html.contains("Lot invalide"));
+    assert!(html.contains(r##"href="#field-inline.lines.0.title""##));
+
+    let payload = json!({"title":"box","lines":[{"title":"bad"}]});
+    let problem = client
+        .post_json("/api/batches/?lang=fr", payload)
+        .await?
+        .expect_status(422)
+        .json()?;
+    assert_eq!(problem["errors"][0]["path"], json!(["lines", "0", "title"]));
+    assert_eq!(problem["errors"][0]["message"], "Carton invalide");
+    assert_eq!(read(&mut client, BATCHES).await?["items"], json!([]));
+    app.close().await;
+    Ok(())
+}
