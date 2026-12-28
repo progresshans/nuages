@@ -10,7 +10,7 @@ async fn enrollment_and_recovery_only_take_effect_after_the_audit_commits() -> R
             Accounts::username()
                 .password_profile(PasswordProfile::Argon2id7MiB)
                 .rehash_from(PasswordProfile::Argon2id19MiB)
-                .attempt_limit(2, 120)
+                .account_action_limit(2, 120)
                 .external_login_limit()
                 .staff_mfa("Desk", random_bytes()?, 600),
         )

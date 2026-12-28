@@ -227,7 +227,13 @@ async fn session_rotation_and_live_group_revocation() -> Result<()> {
 
 #[tokio::test]
 async fn shared_attempt_budget_does_not_distinguish_missing_accounts() -> Result<()> {
-    let (_dir, auth) = fixture(Accounts::default().local_mailbox().attempt_limit(1, 120)).await?;
+    let (_dir, auth) = fixture(
+        Accounts::default()
+            .local_mailbox()
+            .login_failure_limit(1, 120)
+            .account_action_limit(1, 120),
+    )
+    .await?;
     let other = Auth::new(auth.pool.clone(), auth.config().clone())?;
     auth.create_user("known", &token()?).await?;
     let anon = auth.session(None).await?;
@@ -619,7 +625,10 @@ fn recovery_configuration_is_pure_and_rejects_unsafe_links() -> Result<()> {
     for config in [
         Accounts::default().min_password_chars(0),
         Accounts::default().password_capacity(0, 8),
-        Accounts::default().attempt_limit(0, 60),
+        Accounts::default().account_action_limit(0, 60),
+        Accounts::default()
+            .external_login_limit()
+            .account_action_limit(1, 0),
         Accounts::default().reset_lifetime(0),
     ] {
         assert!(config.validate().is_err());

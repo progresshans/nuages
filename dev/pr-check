@@ -132,6 +132,8 @@ def plan(paths):
         targets.append(("nuages", "storage", filters))
     if touches("examples/board/", "examples/desk-kit/") or module("crates/nuages/src/app/access"):
         board = ("discussion::", "policy::")
+        if module("examples/board/tests/flows/accounts"):
+            board += ("accounts::",)
         if touches("examples/board/tests/flows/reuse"):
             board += ("reuse::",)
         if touches("examples/board/tests/flows/contract") or module("crates/nuages/src/app/access"):

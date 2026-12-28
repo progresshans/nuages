@@ -42,6 +42,19 @@ async fn default_uses_the_existing_window_but_success_neither_spends_nor_resets_
     .execute(auth.pool.sqlite())
     .await?;
     auth.login(&guest, " READER ", &pw).await?;
+    // Explicit defaults and a tighter recovery budget both leave the
+    // existing login window at nine failures.
+    for settings in [
+        Accounts::username().account_action_limit(1, 120),
+        Accounts::username()
+            .login_failure_limit(10, 300)
+            .account_action_limit(10, 300),
+    ] {
+        let other = Auth::new(auth.pool.clone(), settings)?;
+        other
+            .login(&other.session(None).await?, "reader", &pw)
+            .await?;
+    }
     let next = auth.session(None).await?;
     check_field(
         auth.login(&next, "reader", "wrong").await,
@@ -92,26 +105,17 @@ async fn parallel_failures_debit_one_shared_normalized_budget_across_services() 
 }
 
 #[tokio::test]
-async fn login_policy_is_independent_of_recovery_and_explicit_all_attempts_are_preserved()
--> Result<()> {
-    let (_dir, legacy) = fixture(Accounts::username().attempt_limit(1, 120)).await?;
-    let pw = token()?;
-    legacy.create_user("reader", &pw).await?;
-    legacy
-        .login(&legacy.session(None).await?, "reader", &pw)
-        .await?;
-    let guest = legacy.session(None).await?;
-    assert!(matches!(
-        legacy.login(&guest, "reader", &pw).await,
-        Err(Error::RateLimited(_))
-    ));
-    let external = Auth::new(
-        legacy.pool.clone(),
+async fn delegating_login_preserves_recovery_limits() -> Result<()> {
+    let (_dir, external) = fixture(
         Accounts::username()
             .external_login_limit()
-            .attempt_limit(1, 120)
+            .account_action_limit(1, 120)
             .local_mailbox(),
-    )?;
+    )
+    .await?;
+    let pw = token()?;
+    external.create_user("reader", &pw).await?;
+    let guest = external.session(None).await?;
     for _ in 0..2 {
         check_field(
             external.login(&guest, "reader", "wrong").await,
@@ -120,6 +124,14 @@ async fn login_policy_is_independent_of_recovery_and_explicit_all_attempts_are_p
         );
     }
     external.login(&guest, "reader", &pw).await?;
+    let local = Auth::new(
+        external.pool.clone(),
+        Accounts::username().login_failure_limit(1, 120),
+    )?;
+    // No local login debit was recorded during delegation.
+    local
+        .login(&local.session(None).await?, "reader", &pw)
+        .await?;
     external.request_reset("reader").await?;
     assert!(matches!(
         external.request_reset("READER").await,

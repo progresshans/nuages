@@ -330,7 +330,7 @@ async fn login_failure_limits_apply_to_all_clients_without_spending_successes() 
     let app = App::new("Desk")
         .accounts(
             Accounts::username()
-                .attempt_limit(1, 120)
+                .account_action_limit(1, 120)
                 .login_failure_limit(1, 300),
         )
         .test()

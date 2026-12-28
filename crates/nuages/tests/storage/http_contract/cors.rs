@@ -51,7 +51,7 @@ fn app() -> App {
         .cors(FRONT, &["openapi", "session", "count"], &[])
         .cors(FRONT, &["login", "book"], HEADERS)
         .cors(BOARD, &["count"], &[])
-        .accounts(Accounts::username().attempt_limit(2, 120))
+        .accounts(Accounts::username().login_failure_limit(1, 120))
         .commands()
         .model::<Reservation>()
         .route(count)
@@ -303,8 +303,17 @@ async fn preflight_and_rejections_do_not_spend_the_callers_business_quota() -> R
         .expect_status(400);
     no_grant(&untrusted);
     let mut partner = login(&app, "guest", &password).await?;
-    // Successful logins also count toward the separate credential budget.
-    app.client()
+    // Neither successful sign-in spent the credential budget. Exhausting it
+    // does not consume the independent business quota of either session.
+    let mut visitor = app.client();
+    visitor
+        .post_json(
+            "/api/auth/login/",
+            json!({"username":"guest","password":"wrong"}),
+        )
+        .await?
+        .expect_status(422);
+    visitor
         .post_json(
             "/api/auth/login/",
             json!({"username":"guest","password":password}),
