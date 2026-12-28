@@ -18,29 +18,12 @@ use tokio::{
 // Verification and rehashing use the same slot sequentially.
 pub(super) const MIB_PER_JOB: u32 = 19;
 
-// One finite backlog per Auth, independent of the number of CPU permits.
-// The Agenda release sweep admitted a burst of 1,000 with this queue;
-// 512 refused almost half. Slow hosts can still hit the start deadline.
-// Neither value bounds total HTTP latency or the memory of queued callers.
-const DEFAULT_QUEUE: u16 = 1024;
-const DEFAULT_MAX_WAIT: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(in crate::auth) struct Limits {
     workers: Option<u16>,
-    queued: u16,
+    queued: Option<u16>,
     budget_mib: Option<u32>,
-    pub(super) max_wait: Duration,
-}
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            workers: None,
-            queued: DEFAULT_QUEUE,
-            budget_mib: None,
-            max_wait: DEFAULT_MAX_WAIT,
-        }
-    }
+    pub(super) max_wait: Option<Duration>,
 }
 
 impl Accounts {
@@ -62,12 +45,13 @@ impl Accounts {
         self
     }
 
-    /// Set the additional waiting places without overriding automatic CPU
-    /// selection. The default is 1,024 across all password operations.
-    /// Zero admits a job only when an active place is available.
+    /// Set an optional cap on additional waiting jobs for this Auth and
+    /// its clones. HTTP requests already share server admission. Leave
+    /// this unset for no extra queue cap, or set zero to reject immediately
+    /// when all computation slots are occupied.
     #[must_use]
     pub fn password_queue_capacity(mut self, queued: u16) -> Self {
-        self.password_limits.queued = queued;
+        self.password_limits.queued = Some(queued);
         self
     }
 
@@ -81,22 +65,27 @@ impl Accounts {
         self
     }
 
-    /// Maximum time a password job may wait to start. Defaults to five
-    /// seconds. In-flight calculations keep their slots until they finish.
+    /// Optionally shorten the time a job may wait to start. An HTTP job
+    /// always respects the original request deadline. A caller outside a
+    /// request has no start deadline unless one is specified here. Already
+    /// running calculations keep their slots until they finish.
     #[must_use]
     pub fn password_max_wait(mut self, delay: Duration) -> Self {
-        self.password_limits.max_wait = delay;
+        self.password_limits.max_wait = Some(delay);
         self
     }
 }
 
 impl Limits {
-    pub(in crate::auth) fn resolve(self) -> Result<(u16, u16)> {
+    pub(in crate::auth) fn resolve(self) -> Result<(u16, Option<u16>)> {
         let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
         self.resolve_for(cpus)
     }
-    fn resolve_for(self, cpus: usize) -> Result<(u16, u16)> {
-        if self.max_wait.is_zero() || Instant::now().checked_add(self.max_wait).is_none() {
+    fn resolve_for(self, cpus: usize) -> Result<(u16, Option<u16>)> {
+        if self
+            .max_wait
+            .is_some_and(|limit| limit.is_zero() || Instant::now().checked_add(limit).is_none())
+        {
             return Err(Error::Invalid("invalid password wait time"));
         }
         let allowed = self
@@ -125,8 +114,11 @@ impl Limits {
 #[non_exhaustive]
 pub struct PasswordSnapshot {
     pub workers: u16,
-    pub queue_capacity: u16,
-    pub max_wait: Duration,
+    /// Extra Auth-specific waiting places, if configured. Some(0) rejects
+    /// immediately on saturation. None leaves admission to the caller.
+    pub queue_capacity: Option<u16>,
+    /// Auth-specific start wait. The server may have less time remaining.
+    pub max_wait: Option<Duration>,
     pub running: u64,
     /// Jobs awaiting a permit or a blocking thread. Includes abandoned
     /// submissions until the runtime drains them without doing any work.
@@ -160,9 +152,9 @@ struct Counters {
 #[derive(Clone)]
 pub(super) struct Executor {
     workers: u16,
-    queue_capacity: u16,
-    max_wait: Duration,
-    capacity: Arc<Semaphore>,
+    queue_capacity: Option<u16>,
+    max_wait: Option<Duration>,
+    capacity: Option<Arc<Semaphore>>,
     available: Arc<Semaphore>,
     counts: Arc<Counters>,
 }
@@ -174,9 +166,8 @@ impl Executor {
             workers,
             queue_capacity,
             max_wait: limits.max_wait,
-            capacity: Arc::new(Semaphore::new(
-                usize::from(workers) + usize::from(queue_capacity),
-            )),
+            capacity: queue_capacity
+                .map(|extra| Arc::new(Semaphore::new(usize::from(workers) + usize::from(extra)))),
             available: Arc::new(Semaphore::new(usize::from(workers))),
             counts: Arc::default(),
         })
@@ -203,27 +194,30 @@ impl Executor {
         work: F,
     ) -> Result<T> {
         let since = Instant::now();
-        let deadline = since
-            .checked_add(self.max_wait)
-            .ok_or(Error::Invalid("invalid password wait time"))?;
-        let slot = self.capacity.clone().try_acquire_owned().map_err(|_| {
-            self.counts.rejected.fetch_add(1, Relaxed);
-            Error::Unavailable
-        })?;
         let mut pending = Pending {
             counts: &self.counts,
+            deadline: start_deadline(since, crate::app::request_deadline(), self.max_wait)?,
             handled: false,
         };
+        pending.check()?;
+        // Absent an explicit override, HTTP admission already owns a slot.
+        // Direct callers wait asynchronously for the same bounded CPU pool.
+        let slot = self
+            .capacity
+            .as_ref()
+            .map(|slots| slots.clone().try_acquire_owned())
+            .transpose()
+            .map_err(|_| pending.reject())?;
         let queued = Queued::new(&self.counts);
-        let worker = timeout_at(deadline, self.available.clone().acquire_owned())
-            .await
-            .map_err(|_| pending.timeout())?
+        let worker = pending
+            .wait(self.available.clone().acquire_owned())
+            .await?
             .map_err(|_| Error::Unavailable)?;
 
         // Tokio can queue a blocking job even after the client times out
-        // or disconnects. Bound those submissions too. The task owns both
-        // permits through completion, but never has the password unless a
-        // live caller hands it over after a thread is ready.
+        // or disconnects. Keep CPU and any explicit admission permits with
+        // the physical task, handing over the password only once the thread
+        // is ready and the waiting caller still has time to start.
         let (ready, thread) = oneshot::channel();
         let task = spawn_blocking(move || {
             let _permits = (worker, slot);
@@ -232,13 +226,7 @@ impl Executor {
             let (work, _active) = go.blocking_recv().map_err(|_| Error::Cancelled)?;
             work()
         });
-        let (start, queued) = timeout_at(deadline, thread)
-            .await
-            .map_err(|_| pending.timeout())?
-            .map_err(|_| Error::Internal)?;
-        if Instant::now() >= deadline {
-            return Err(pending.timeout());
-        }
+        let (start, queued) = pending.wait(thread).await?.map_err(|_| Error::Internal)?;
         pending.handled = true;
         drop(queued);
         let started = Instant::now();
@@ -270,9 +258,48 @@ impl Drop for Queued {
 
 struct Pending<'a> {
     counts: &'a Counters,
+    deadline: Option<Instant>,
     handled: bool,
 }
+
+fn start_deadline(
+    since: Instant,
+    request: Option<Instant>,
+    local: Option<Duration>,
+) -> Result<Option<Instant>> {
+    let Some(limit) = local else {
+        return Ok(request);
+    };
+    let end = since
+        .checked_add(limit)
+        .ok_or(Error::Invalid("invalid password wait time"))?;
+    Ok(Some(request.map_or(end, |d| d.min(end))))
+}
+
 impl Pending<'_> {
+    // A ready future can win timeout_at even when its deadline has just
+    // elapsed. Check again before submitting a job or handing over its input.
+    async fn wait<T>(&mut self, work: impl Future<Output = T>) -> Result<T> {
+        let Some(deadline) = self.deadline else {
+            return Ok(work.await);
+        };
+        let value = timeout_at(deadline, work)
+            .await
+            .map_err(|_| self.timeout())?;
+        self.check()?;
+        Ok(value)
+    }
+    fn check(&mut self) -> Result<()> {
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(self.timeout());
+        }
+        Ok(())
+    }
+    fn reject(&mut self) -> Error {
+        self.handled = true;
+        self.counts.rejected.fetch_add(1, Relaxed);
+        Error::Unavailable
+    }
     fn timeout(&mut self) -> Error {
         self.handled = true;
         self.counts.timed_out.fetch_add(1, Relaxed);
@@ -315,7 +342,8 @@ mod tests {
         let base = Accounts::username();
         let (single, backlog) = base.password_limits.resolve_for(1)?;
         assert_eq!(single, 1);
-        assert!(single + backlog >= 12);
+        assert!(backlog.is_none());
+        assert!(base.password_limits.max_wait.is_none());
         assert_eq!(base.password_limits.resolve_for(0)?, (1, backlog));
         assert_eq!(base.password_limits.resolve_for(2)?, (2, backlog));
         assert_eq!(base.password_limits.resolve_for(4)?, (4, backlog));
@@ -349,7 +377,7 @@ mod tests {
             base.password_capacity(8, 0)
                 .password_limits
                 .resolve_for(1)?,
-            (8, 0)
+            (8, Some(0))
         );
         Ok(())
     }
@@ -357,19 +385,87 @@ mod tests {
     #[test]
     fn workers_and_queue_can_be_selected_independently() -> Result<()> {
         let auto = Accounts::username().password_queue_capacity(0);
-        assert_eq!(auto.password_limits.resolve_for(11)?, (10, 0));
+        assert_eq!(auto.password_limits.resolve_for(11)?, (10, Some(0)));
         let small = auto
             .password_memory_budget_mib(38)
             .password_queue_capacity(9);
-        assert_eq!(small.password_limits.resolve_for(11)?, (2, 9));
+        assert_eq!(small.password_limits.resolve_for(11)?, (2, Some(9)));
         assert!(small.clone().password_workers(3).validate().is_err());
         assert!(small.clone().password_workers(0).validate().is_err());
         let fixed = small.password_capacity(2, 8).password_workers(1);
-        assert_eq!(fixed.password_limits.resolve_for(11)?, (1, 8));
+        assert_eq!(fixed.password_limits.resolve_for(11)?, (1, Some(8)));
         let changed = fixed.password_queue_capacity(u16::MAX);
-        assert_eq!(changed.password_limits.resolve_for(2)?, (1, u16::MAX));
+        assert_eq!(changed.password_limits.resolve_for(2)?, (1, Some(u16::MAX)));
         let explicit = changed.password_capacity(2, 0);
-        assert_eq!(explicit.password_limits.resolve_for(1)?, (2, 0));
+        assert_eq!(explicit.password_limits.resolve_for(1)?, (2, Some(0)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn default_waiters_share_cpu_without_a_second_admission_limit() -> Result<()> {
+        use std::task::{Context, Waker};
+
+        let executor = Executor::new(Accounts::username().password_workers(1).password_limits)?;
+        let snapshot = executor.snapshot();
+        assert_eq!((snapshot.queue_capacity, snapshot.max_wait), (None, None));
+        let held = executor.available.clone().try_acquire_owned().unwrap();
+
+        // Poll each waiter exactly once. No password calculation, timer or
+        // scheduler timing is needed to exceed the former 1,024-place queue.
+        let mut waiters = Vec::new();
+        {
+            let mut cx = Context::from_waker(Waker::noop());
+            for _ in 0..1025 {
+                let mut work = Box::pin(executor.run(|| Ok(())));
+                assert!(work.as_mut().poll(&mut cx).is_pending());
+                waiters.push(work);
+            }
+        }
+        let snapshot = executor.snapshot();
+        assert_eq!(
+            (snapshot.queued, snapshot.rejected, snapshot.running),
+            (1025, 0, 0)
+        );
+        drop(waiters);
+        let snapshot = executor.snapshot();
+        assert_eq!(
+            (snapshot.queued, snapshot.cancelled, snapshot.timed_out),
+            (0, 1025, 0)
+        );
+        drop(held);
+        executor.run(|| Ok(())).await?;
+        assert_eq!(executor.snapshot().completed, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn request_and_local_start_deadlines_can_only_shorten_each_other() -> Result<()> {
+        let since = Instant::now();
+        let local = Duration::from_secs(30);
+        let request = since + Duration::from_secs(10);
+        let later = since + Duration::from_secs(60);
+        let deadline = |req, limit| start_deadline(since, req, limit).unwrap();
+        assert_eq!(deadline(None, None), None);
+        assert_eq!(deadline(Some(request), None), Some(request));
+        assert_eq!(deadline(None, Some(local)), Some(since + local));
+        assert_eq!(deadline(Some(request), Some(local)), Some(request));
+        assert_eq!(deadline(Some(later), Some(local)), Some(since + local));
+
+        // An already elapsed request gets no fresh budget even if its permit
+        // or thread has become ready by the time this task is polled.
+        let expired = Counters::default();
+        let mut pending = Pending {
+            counts: &expired,
+            deadline: start_deadline(since, Some(since), Some(local))?,
+            handled: false,
+        };
+        assert!(matches!(
+            pending.wait(std::future::ready(())).await,
+            Err(Error::Unavailable)
+        ));
+        drop(pending);
+        assert_eq!(expired.timed_out.load(Relaxed), 1);
+        assert_eq!(expired.cancelled.load(Relaxed), 0);
         Ok(())
     }
 
@@ -452,7 +548,7 @@ mod tests {
             ),
             (0, 0, 1, 0, 0)
         );
-        assert_eq!(executor.capacity.available_permits(), 2);
+        assert_eq!(executor.capacity.as_ref().unwrap().available_permits(), 2);
         Ok(())
     }
 
@@ -476,6 +572,7 @@ mod tests {
             .executor
             .capacity
             .clone()
+            .unwrap()
             .try_acquire_owned()
             .unwrap();
         assert!(matches!(
@@ -536,7 +633,7 @@ mod tests {
             assert!(abandoned.await.unwrap_err().is_cancelled());
             assert_eq!(executor.snapshot().cancelled, 1);
             assert_eq!(executor.available.available_permits(), 0);
-            assert_eq!(executor.capacity.available_permits(), 0);
+            assert_eq!(executor.capacity.as_ref().unwrap().available_permits(), 0);
             assert!(matches!(
                 executor.run(|| Ok(())).await,
                 Err(Error::Unavailable)
@@ -549,7 +646,7 @@ mod tests {
             assert!(!executed.load(Relaxed));
             assert_eq!(executor.snapshot().queued, 0);
             assert_eq!(executor.available.available_permits(), 2);
-            assert_eq!(executor.capacity.available_permits(), 2);
+            assert_eq!(executor.capacity.as_ref().unwrap().available_permits(), 2);
         });
     }
 }

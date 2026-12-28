@@ -298,8 +298,8 @@ async fn password_activity_is_observable_and_independent_across_app_instances() 
     let observer = auth.clone();
     let start = observer.password_snapshot();
     assert_eq!(start.workers, 1);
-    assert_eq!(start.max_wait, std::time::Duration::from_secs(2));
-    assert_eq!(start.queue_capacity, 17);
+    assert_eq!(start.max_wait, Some(std::time::Duration::from_secs(2)));
+    assert_eq!(start.queue_capacity, Some(17));
     let pw = UuidKey::<()>::new_v4()?.to_string();
     auth.create_user("operator", &pw).await?;
     let mut visitor = app.client();
@@ -317,9 +317,10 @@ async fn password_activity_is_observable_and_independent_across_app_instances() 
         (
             separate.workers,
             separate.queue_capacity,
+            separate.max_wait,
             separate.completed
         ),
-        (2, 0, 0)
+        (2, Some(0), None, 0)
     );
     app.close().await?;
     other.close().await

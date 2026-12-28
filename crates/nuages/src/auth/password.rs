@@ -14,8 +14,8 @@ pub(super) use storage::{PasswordPolicy, enabled};
 #[derive(serde::Serialize)]
 pub(crate) struct PasswordCapacity {
     pub workers: u16,
-    pub queue_capacity: u16,
-    pub max_wait: std::time::Duration,
+    pub queue_capacity: Option<u16>,
+    pub max_wait: Option<std::time::Duration>,
     pub peak_argon2_mib: u32,
 }
 
