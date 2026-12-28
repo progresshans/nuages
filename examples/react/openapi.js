@@ -1,6 +1,13 @@
 // Only these app-owned aliases become JavaScript identifiers. A server can
 // describe a new URL or shape, never add an operation to the application.
 const session = { method: "GET", access: "public" };
+const desk = {
+  session,
+  login: { method: "POST", body: ["username", "password"], access: "session" },
+  logout: { method: "POST", success: "204", access: "session" },
+  products: { method: "GET", id: "shop.products", org: true, paged: true, access: "session" },
+  orders: { method: "GET", id: "shop.orders", org: true, paged: true, access: "session" },
+};
 const clients = {
   board: {
     title: "Board",
@@ -16,14 +23,24 @@ const clients = {
   shop: {
     title: "Shop",
     methods: {
-      session,
-      login: { method: "POST", body: ["username", "password"], access: "session" },
-      logout: { method: "POST", success: "204", access: "session" },
-      products: { method: "GET", id: "shop.products", org: true, paged: true, access: "session" },
-      orders: { method: "GET", id: "shop.orders", org: true, paged: true, access: "session" },
+      ...desk,
       place: {
         method: "POST", id: "shop.place", org: true, body: ["idempotency_key", "lines"],
-        access: "session", conflict: true, withStatus: true,
+        access: "session", conflict: true, additionalSuccess: "201",
+      },
+    },
+  },
+  orderRequests: {
+    title: "OrderRequests",
+    methods: {
+      ...desk,
+      submit: {
+        method: "POST", id: "shop.request_order", org: true, body: ["idempotency_key", "lines"],
+        access: "session", conflict: true, additionalSuccess: "202",
+      },
+      progress: {
+        method: "GET", id: "shop.order_progress", org: true, key: true,
+        access: "session", conditional: true,
       },
     },
   },
@@ -306,7 +323,15 @@ function operation(name, method, path, source, definition, title) {
   }
   const contract = { method, path };
   if (access) contract.access = access;
-  if (definition.withStatus) contract.withStatus = true;
+  if (definition.additionalSuccess || definition.conditional) contract.withStatus = true;
+  if (definition.conditional) {
+    const param = params.get("If-None-Match");
+    ok(!write && param?.in === "header" && param.required === false &&
+      param.schema?.type === "string" && Object.keys(param.schema).length === 1,
+      "parameters.If-None-Match");
+    params.delete("If-None-Match");
+    contract.conditional = true;
+  }
   lifecycle(source, definition, contract, ok);
   for (const property of [...(org ? ["org"] : []), ...(key ? ["id"] : [])]) {
     const param = params.get(property);
@@ -342,9 +367,17 @@ function operation(name, method, path, source, definition, title) {
       const field = reply.headers?.[header];
       ok(field?.required === true && field.schema?.type === "string" && field.schema.const === value, where + "." + header);
     }
-    if (status === "200" || (status === "201" && definition.withStatus)) {
+    if (definition.conditional && (status === "200" || status === "304")) {
+      const etag = reply.headers?.ETag;
+      ok(etag?.required === true && etag.schema?.type === "string" &&
+        Object.keys(etag.schema).length === 1, where + ".ETag");
+    }
+    if (status === "200" || status === definition.additionalSuccess) {
       ok(definition.success !== "204", where);
       contract.responses[status] = schema(reply.content?.["application/json"]?.schema, id + "." + where);
+    } else if (status === "304" && definition.conditional) {
+      ok(!Object.hasOwn(reply, "content"), where);
+      contract.responses[status] = null;
     } else if (status === "204") {
       ok(!reply.content && (definition.success === "204" || name === "articles_update"), where);
       contract.responses[status] = null;
@@ -357,7 +390,8 @@ function operation(name, method, path, source, definition, title) {
     }
   }
   ok(Object.hasOwn(contract.responses, definition.success ?? "200"), "responses");
-  if (definition.withStatus) ok(Object.hasOwn(contract.responses, "201"), "responses.201");
+  const extra = definition.conditional ? "304" : definition.additionalSuccess;
+  if (extra) ok(Object.hasOwn(contract.responses, extra), "responses." + extra);
   if (definition.conflict) ok(source.responses["409"], "responses.409");
   return contract;
 }

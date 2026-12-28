@@ -155,6 +155,8 @@ GET /api/organizations/{org}/approvals/monthly-sales/?month=2024-03&time_zone=Am
 
 기본 Shop에는 두 경로가 없다. 기존 앱 등록을 `shop_app::with_order_requests()`로 바꾸거나 `examples/shop`에서 기존 Shop 서버 대신 `cargo run --locked --example order_requests -- run`을 실행한다. 기본 Shop과 같은 프로젝트 디렉터리와 DB를 사용한다. 별도 마이그레이션은 필요 없다.
 
+[React 주문 화면](../react/README.md#주문-승인-상태-확인하기)의 `tracking=1` 설정과 [선택형 TypeScript 클라이언트](../react/orderRequests.generated.d.ts)를 이 서버에 연결할 수 있다. 기본 주문 화면과 `shop` 클라이언트의 영수증 계약은 유지된다.
+
 `POST /api/organizations/{org}/order-requests/`에 기존 주문과 같은 `idempotency_key`와 `lines`를 보낸다. 새 신청은 기존 주문 명령이 재고를 차감하고 승인 대기 주문을 커밋한 뒤 `202`와 접수증을 돌려준다. 이미지를 받지 않는다.
 
 ```json

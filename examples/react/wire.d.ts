@@ -37,6 +37,7 @@ export interface Descriptor<Method extends string, Path extends string, Status e
   readonly headers?: Readonly<Record<string, string>>;
   readonly access?: "public" | "session" | "guest";
   readonly withStatus?: boolean;
+  readonly conditional?: boolean;
   readonly id?: object;
   readonly org?: object;
   readonly body?: object;
