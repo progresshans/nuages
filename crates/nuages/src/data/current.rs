@@ -70,9 +70,16 @@ fn current() -> Result<Frame> {
     })
 }
 
-fn independent() -> Result<()> {
-    if matches!(current(), Ok(Frame::Active(_))) {
-        return Err(Error::Schema("cannot replace an active transaction".into()));
+/// An explicit connection request cannot silently commit independently of
+/// the current unit, or wait for a pool slot held by the same future.
+pub(crate) fn independent() -> Result<()> {
+    if CURRENT
+        .try_with(|frame| matches!(frame, Frame::Active(_)))
+        .unwrap_or(false)
+    {
+        return Err(Error::Schema(
+            "cannot open a second connection inside atomic or run; use model operations on the current connection".into()
+        ));
     }
     Ok(())
 }

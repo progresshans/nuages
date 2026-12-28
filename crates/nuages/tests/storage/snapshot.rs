@@ -161,7 +161,12 @@ async fn report(ctx: Context, gate: Arc<Gate>) -> Result<Response> {
     if mode == Some("model") {
         let actor = ctx.require_user()?;
         let id = ctx.path_key::<Room>("room")?;
-        let room = Room::get(id).await?;
+        let room = atomic(async {
+            assert!(matches!(ctx.command().await, Err(Error::Schema(_))));
+            assert!(matches!(ctx.snapshot().await, Err(Error::Schema(_))));
+            Room::get(id).await
+        })
+        .await?;
         if !actor.can(VIEW) || actor.key_for::<User>() != Some(room.owner.id()) {
             return Err(Error::Forbidden);
         }

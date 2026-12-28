@@ -26,6 +26,8 @@ def plan(paths):
         library.append("data::tests::")
     if "crates/nuages/src/ui/inline/tests.rs" in paths:
         library.append("ui::inline::tests::")
+    if module("crates/nuages/src/db/connection/deadline_tests"):
+        library.append("db::connection::deadline_tests::")
     if library:
         targets.append(("nuages", "nuages", tuple(library)))
     if touches("crates/nuages/", "crates/nuages-derive/", "Cargo.", "db", "dev/db/", "dev/verify"):
