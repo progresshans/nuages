@@ -1,6 +1,6 @@
 //! Route arguments once, before reading settings, binding a socket or
 //! choosing an installation. Do not echo values from the argument vector.
-use super::{Extensions, checks, migrations};
+use super::{Extensions, checks, migrations, operator::Operator};
 use crate::{Error, ObjectId, Result, data::MigrationPoint};
 
 pub(super) enum Server<'a> {
@@ -21,7 +21,7 @@ pub(super) enum Command<'a> {
     Inspect { tables: &'a [&'a str], json: bool },
     PreviewDelete(&'a str, ObjectId),
     Migrations(migrations::Request<'a>),
-    Operator(&'a [&'a str]),
+    Operator(Operator<'a>),
     Extension(&'a [&'a str]),
     Serve(Server<'a>),
 }
@@ -73,23 +73,7 @@ impl<'a> Command<'a> {
                     "use run [--no-workers] or run --expanded-from SOURCE --through CHECKSUM",
                 ));
             }
-            ["manage", "staff", _]
-            | ["manage", "staff", _, "--group", _, "--grant", _]
-            | ["manage", "rights", _, _, _]
-            | ["manage", "verify", _, _]
-            | ["manage", "mfa", _]
-            | ["jobs" | "cleanup"]
-            | ["tasks", ..] => Self::Operator(args),
-            ["manage", "staff", ..] => {
-                return Err(Error::Invalid(
-                    "use manage staff <user> for staff status, manage rights for personal model grants, or manage staff <user> --group <group> --grant <permission> for the entire group",
-                ));
-            }
-            ["manage", ..] => {
-                return Err(Error::Invalid(
-                    "choose manage staff, rights, verify or mfa. See manage --help",
-                ));
-            }
+            ["manage" | "tasks" | "jobs" | "cleanup", ..] => Self::Operator(Operator::parse(args)?),
             _ => {
                 return Err(Error::Invalid(
                     "unknown command or missing argument. See --help",

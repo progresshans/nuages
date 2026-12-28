@@ -8,7 +8,7 @@ use std::{
     pin::Pin,
 };
 
-type Work<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+type Work<'a> = Pin<Box<dyn Future<Output = Result<Output>> + 'a>>;
 
 pub(super) type Handler =
     Box<dyn for<'a> FnOnce(&'a Application, &'a [&'a str]) -> Work<'a> + Send + Sync>;
@@ -151,7 +151,7 @@ impl App {
     /// for an account, use [Application::command] and check its actor.
     #[track_caller]
     pub fn management<F>(
-        mut self,
+        self,
         name: &'static str,
         params: &'static [&'static str],
         summary: &'static str,
@@ -160,6 +160,53 @@ impl App {
     where
         F: AsyncFnOnce(&Application, &[&str]) -> Result<()> + Send + Sync + 'static,
     {
+        self.register_management(
+            name,
+            params,
+            summary,
+            Box::new(move |app, args| {
+                Box::pin(async move {
+                    handler(app, args).await?;
+                    Ok(Output::default())
+                })
+            }),
+        )
+    }
+
+    /// Register a local command that returns one serializable result. The
+    /// CLI writes it to stdout as JSON after the handler succeeds. Do not
+    /// return credentials or other private values. Use [Self::management]
+    /// for a command that manages its own interactive or streaming output.
+    #[track_caller]
+    pub fn management_json<F, T>(
+        self,
+        name: &'static str,
+        params: &'static [&'static str],
+        summary: &'static str,
+        handler: F,
+    ) -> Self
+    where
+        F: AsyncFnOnce(&Application, &[&str]) -> Result<T> + Send + Sync + 'static,
+        T: serde::Serialize + 'static,
+    {
+        self.register_management(
+            name,
+            params,
+            summary,
+            Box::new(move |app, args| {
+                Box::pin(async move { Output::json(handler(app, args).await?) })
+            }),
+        )
+    }
+
+    #[track_caller]
+    fn register_management(
+        mut self,
+        name: &'static str,
+        params: &'static [&'static str],
+        summary: &'static str,
+        run: Handler,
+    ) -> Self {
         let mut seen = BTreeSet::new();
         if !identifier(name)
             || matches!(
@@ -215,7 +262,7 @@ impl App {
             Command {
                 params,
                 summary,
-                run: Box::new(move |app, args| Box::pin(async move { handler(app, args).await })),
+                run,
             },
         );
         self
@@ -299,6 +346,5 @@ pub(super) fn run(mut app: App, args: &[&str]) -> Result<Output> {
     {
         return Err(Error::Schema(format!("usage: {}", command.usage(name))));
     }
-    super::operator::run(super::with_database(app)?, values, Some(command.run))?;
-    Ok(Output::default())
+    super::operator::Operator::Custom(command.run, values).run(app)
 }

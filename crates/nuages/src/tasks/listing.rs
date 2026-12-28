@@ -123,7 +123,7 @@ impl<'a> TaskQuery<'a> {
         )
     }
 
-    fn position(&self) -> Result<Option<(i64, &'a str)>> {
+    pub(super) fn position(&self) -> Result<Option<(i64, &'a str)>> {
         if self.request_id.is_some_and(|id| !valid_request(id)) {
             return Err(Error::Invalid("task request ID"));
         }
@@ -172,13 +172,15 @@ fn summaries(dialect: Dialect) -> db::Statement {
 impl Tasks {
     // The original JSON Lines command reads a single result set even when
     // producers keep adding work. Stream it without loading all inputs.
-    pub(super) async fn visit_summaries(&self, mut emit: impl FnMut(TaskSummary)) -> Result<()> {
+    pub(super) async fn visit_summaries(
+        &self,
+        mut emit: impl FnMut(TaskSummary) -> Result<()>,
+    ) -> Result<()> {
         let mut conn = self.0.pool.acquire().await?;
         let mut sql = summaries(conn.dialect());
         sql.push(" ORDER BY created_at,id");
         sql.stream(&mut conn, TaskSummary::read, |record| {
-            emit(record);
-            std::future::ready(Ok(()))
+            std::future::ready(emit(record))
         })
         .await?;
         Ok(())

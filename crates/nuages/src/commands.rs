@@ -170,10 +170,7 @@ impl Command<'_> {
             }
             Self::Migrations(request) => request.run(app),
             Self::Extension(values) => extensions::run(app, values),
-            Self::Operator(args) => {
-                operator::run(with_database(app)?, args, None)?;
-                Ok(Output::default())
-            }
+            Self::Operator(operation) => operation.run(app),
             Self::Serve(mode) => {
                 mode.serve(app)?;
                 Ok(Output::default())

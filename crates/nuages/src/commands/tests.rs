@@ -694,3 +694,72 @@ fn json_check_delivers_one_report_before_returning_failure() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn invalid_operator_arguments_are_rejected_before_project_startup() {
+    for args in [
+        &["tasks", "resolve", "private-argument", "1"][..],
+        &["tasks", "list", "--after", "private-argument"],
+        &["tasks", "list", "--limit", "0"],
+        &["tasks", "list", "--request-id", "private-argument"],
+        &[
+            "manage",
+            "rights",
+            "private-argument",
+            "book.Item",
+            "view,view",
+        ],
+        &["manage", "rights", "private-argument", "--manager", "true"],
+        &["manage", "staff", "private-argument", "owners"],
+    ] {
+        let error = parse::Command::parse(args, &Extensions::default())
+            .err()
+            .unwrap();
+        assert!(!error.to_string().contains("private-argument"));
+    }
+    let action =
+        operator::Operator::parse(&["manage", "rights", "clerk", "book.Item", "view,change"])
+            .unwrap();
+    assert!(
+        matches!(action, operator::Operator::Local(operator::Local::Rights{grants,..}) if grants == [Permission::View,Permission::Change])
+    );
+}
+
+#[tokio::test]
+async fn task_list_streams_metadata_and_propagates_a_closed_writer() -> Result<()> {
+    use crate::tasks::{Missed, Outcome, Retry, Schedule, Task, TaskCommand, TaskKey};
+    use std::time::Duration;
+    let key = TaskKey::new("collect", 1);
+    let retry = Retry::new(3, Duration::from_secs(20), Duration::from_secs(30));
+    let daily = Schedule::daily("morning", key, "UTC", "00:00".parse()?, Missed::Latest)
+        .starting("2000-01-01".parse()?);
+    let app = App::new("Operator")
+        .api_only()
+        .task(Task::idempotent(key, retry, |_| async { Outcome::Done }))
+        .schedule(daily)
+        .test()
+        .await?;
+    let tasks = app.tasks();
+    assert_eq!(tasks.schedule_due().await?, 1);
+    let mut stdout = Vec::new();
+    TaskCommand::parse(&["list"])?
+        .run(&tasks, &mut stdout)
+        .await?;
+    let entry: serde_json::Value = serde_json::from_slice(&stdout)?;
+    assert_eq!(entry["name"], "collect");
+    assert!(entry.get("payload").is_none());
+    let mut closed: &mut [u8] = &mut [];
+    assert!(matches!(
+        TaskCommand::parse(&["list"])?
+            .run(&tasks, &mut closed)
+            .await,
+        Err(Error::Io(_))
+    ));
+    stdout.clear();
+    TaskCommand::parse(&["list", "--limit", "1"])?
+        .run(&tasks, &mut stdout)
+        .await?;
+    let page: serde_json::Value = serde_json::from_slice(&stdout)?;
+    assert_eq!(page["items"][0]["id"], entry["id"]);
+    app.close().await
+}

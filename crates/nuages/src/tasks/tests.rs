@@ -122,12 +122,21 @@ async fn interrupted_work_is_recovered_only_under_its_registered_contract() -> R
         if external {
             assert_eq!(recovered.state, State::Unknown);
             assert_eq!(tasks.backlog().await?.unknown, 1);
-            assert!(tasks.manage(&["replay", id, "2"]).await.is_err());
+            assert!(
+                TaskCommand::parse(&["replay", id, "2"])?
+                    .run(&tasks, std::io::sink())
+                    .await
+                    .is_err()
+            );
             assert!(matches!(
-                tasks.manage(&["resolve", id, "1", "delivered"]).await,
+                TaskCommand::parse(&["resolve", id, "1", "delivered"])?
+                    .run(&tasks, std::io::sink())
+                    .await,
                 Err(Error::StaleVersion)
             ));
-            tasks.manage(&["resolve", id, "2", "delivered"]).await?;
+            TaskCommand::parse(&["resolve", id, "2", "delivered"])?
+                .run(&tasks, std::io::sink())
+                .await?;
             assert_eq!(tasks.get(id).await?.state, State::Done);
         } else {
             assert_eq!(recovered.state, State::Queued);

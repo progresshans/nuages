@@ -35,34 +35,18 @@ pub(crate) fn install(endpoints: &mut Vec<Endpoint>, base: &str) {
 }
 
 impl Application {
-    pub(crate) async fn manage_rights(&self, user: &str, model: &str, value: &str) -> Result<()> {
+    pub(crate) async fn manage_rights(
+        &self,
+        user: &str,
+        model: &str,
+        grants: &[Permission],
+    ) -> Result<()> {
         let auth = self.auth()?;
         let account = auth.find_user(user).await?;
-        if model == "--manager" {
-            let enabled = match value {
-                "on" => true,
-                "off" => false,
-                _ => return Err(Error::Invalid("choose on or off")),
-            };
-            return auth.set_permission_manager(account.id, enabled).await;
-        }
         if !self.state.staff_models.contains_key(model) {
             return Err(Error::Invalid("unknown staff model"));
         }
-        let mut grants = Vec::new();
-        if value != "none" {
-            for name in value.split(',') {
-                let permission = Permission::ALL
-                    .into_iter()
-                    .find(|p| p.name() == name)
-                    .ok_or(Error::Invalid("choose view,add,change,delete or none"))?;
-                if grants.contains(&permission) {
-                    return Err(Error::Invalid("duplicate permission"));
-                }
-                grants.push(permission);
-            }
-        }
-        auth.assign_model(account.id, model, &grants, None).await
+        auth.assign_model(account.id, model, grants, None).await
     }
 }
 
