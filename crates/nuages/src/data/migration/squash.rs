@@ -5,7 +5,9 @@ mod select;
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::{Change, Error, History, Migration, Migrations, Result, Schema};
+use super::{
+    Change, Error, History, Migration, MigrationId, MigrationPoint, Migrations, Result, Schema,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,9 +17,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+struct Replacement {
+    checksum: String,
+    apps: Vec<MigrationId>,
+}
+
 #[derive(Default)]
 pub(super) struct Replacements {
-    checksums: BTreeMap<usize, String>,
+    reviewed: BTreeMap<usize, Replacement>,
     prefer: bool,
     // Names from the replaced prefix must stay in drift checks even if the
     // compact DDL never creates the retired tables.
@@ -37,6 +44,8 @@ struct Skipped<'a> {
 struct Manifest<'a> {
     format: u32,
     through: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apps: Option<&'a [MigrationId]>,
     replaces: Vec<&'a str>,
     skipped_on_empty: Vec<Skipped<'a>>,
     create: Vec<Change>,
@@ -44,17 +53,26 @@ struct Manifest<'a> {
 
 impl Migrations {
     /// Return the exact JSON to review before [Self::squash]. The prefix is
-    /// inclusive, from migration 1 through the specified migration ID.
-    /// No database connection is made and no files are written.
-    pub fn preview_squash(&self, through: usize) -> Result<String> {
-        self.ready()?.manifest(through)
+    /// inclusive. A named endpoint covers the numbered prefix, the
+    /// requested app changes and their prerequisites. No database access.
+    pub fn preview_squash(&self, through: impl Into<MigrationPoint>) -> Result<String> {
+        self.squash_contents(through.into()).map(|(_, text)| text)
+    }
+
+    fn squash_contents(&self, point: MigrationPoint) -> Result<(usize, String)> {
+        let (history, through) = self.ready_at(&point)?;
+        let apps = history
+            .graph
+            .as_ref()
+            .map_or(&[][..], |source| source.covered(through));
+        Ok((through, history.manifest(through, apps)?))
     }
 
     /// Add a reviewed empty-install path without replacing the original
     /// migrations. Keep the originals, their callbacks and this manifest
     /// in source control. An existing file is never overwritten.
-    pub fn squash(&self, through: usize) -> Result<PathBuf> {
-        let contents = self.preview_squash(through)?;
+    pub fn squash(&self, through: impl Into<MigrationPoint>) -> Result<PathBuf> {
+        let (through, contents) = self.squash_contents(through.into())?;
         let dir = self.path.join("squash");
         fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{through:06}.json"));
@@ -75,37 +93,49 @@ impl Migrations {
 impl History {
     pub(super) fn squashes(&self) -> impl DoubleEndedIterator<Item = (usize, &str)> {
         self.replacements
-            .checksums
+            .reviewed
             .iter()
-            .map(|(&id, digest)| (id, digest.as_str()))
+            .map(|(&id, item)| (id, item.checksum.as_str()))
     }
 
-    fn manifest(&self, through: usize) -> Result<String> {
-        self.numbered_target(through)?;
+    fn manifest(&self, through: usize, apps: &[MigrationId]) -> Result<String> {
         if through < 2 || through > self.entries.len() {
             return Err(Error::Schema(format!(
                 "a squash needs at least two existing migrations, latest is {}",
                 self.entries.len()
             )));
         }
+        let (indexes, endpoint) = if apps.is_empty() {
+            self.numbered_target(through)?;
+            (
+                (0..through).collect::<Vec<_>>(),
+                self.entries[through - 1].0.after.clone(),
+            )
+        } else {
+            self.graph
+                .as_ref()
+                .ok_or_else(|| Error::Schema("missing app migration files for squash".into()))?
+                .checkpoint(through, apps, self)?
+        };
         let mut skipped_on_empty = Vec::new();
-        let prefix = &self.entries[..through];
-        for (entry, _) in prefix {
+        let mut replaces = Vec::with_capacity(through);
+        for (index, slot) in indexes.into_iter().enumerate() {
+            let (entry, checksum) = &self.entries[slot];
+            replaces.push(checksum.as_str());
             if let [Change::Data { name, version, .. }] = entry.operations.as_slice() {
                 if !entry.program.as_ref().is_some_and(|p| p.skip_empty) {
                     return Err(Error::Schema(format!(
                         "cannot squash migration {:06} ({name} v{version}). Keep seeds outside the prefix. Mark only existing-row transformations with skip_on_empty()",
-                        entry.id
+                        index + 1
                     )));
                 }
                 skipped_on_empty.push(Skipped {
-                    id: entry.id,
+                    id: index + 1,
                     name,
                     version: *version,
                 });
             }
         }
-        let endpoint = &prefix[through - 1].0.after;
         let create = endpoint.changes_from(&Schema::default())?;
         if create.is_empty() {
             return Err(Error::Schema(
@@ -113,9 +143,10 @@ impl History {
             ));
         }
         let manifest = Manifest {
-            format: 1,
+            format: if apps.is_empty() { 1 } else { 2 },
             through,
-            replaces: prefix.iter().map(|(_, digest)| digest.as_str()).collect(),
+            apps: (!apps.is_empty()).then_some(apps),
+            replaces,
             skipped_on_empty,
             create,
         };
@@ -154,46 +185,36 @@ impl History {
                     return Err(invalid());
                 }
                 let bytes = fs::read(path.as_path())?;
-                if self.manifest(through)?.as_bytes() != bytes {
+                // Only coverage comes from disk. Recreate the exact bytes
+                // including CREATE operations and every inspected digest.
+                #[derive(serde::Deserialize)]
+                struct Coverage {
+                    #[serde(default)]
+                    apps: Vec<MigrationId>,
+                }
+                let Coverage { apps } = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                if self.manifest(through, &apps)?.as_bytes() != bytes {
                     return Err(invalid());
                 }
-                self.replacements
-                    .checksums
-                    .insert(through, hex::encode(Sha256::digest(bytes)));
+                self.replacements.reviewed.insert(
+                    through,
+                    Replacement {
+                        checksum: hex::encode(Sha256::digest(bytes)),
+                        apps,
+                    },
+                );
             }
         }
-        if prefer && self.replacements.checksums.is_empty() {
+        if prefer && self.replacements.reviewed.is_empty() {
             return Err(Error::Schema(
-                "no reviewed squash. Run migrations squash <through> and review it before --write"
+                "no reviewed squash. Run migrations squash N|app.name and review it before --write"
                     .into(),
             ));
         }
         Ok(())
     }
 
-    fn select(mut self, first: Option<i64>) -> Result<Self> {
-        // The first recorded ID also selects the original plan after an
-        // interrupted MySQL install. A newer manifest must never supersede it.
-        let through = match first {
-            Some(1) if self.replacements.prefer => {
-                return Err(Error::Schema(
-                    "this database uses the original history. Use ordinary migrations apply".into(),
-                ));
-            }
-            Some(1) => return Ok(self),
-            Some(id) => {
-                usize::try_from(id).map_err(|_| Error::Schema("invalid migration ID".into()))?
-            }
-            None if !self.replacements.prefer => return Ok(self),
-            None => self.squashes().next_back().ok_or(Error::Internal)?.0,
-        };
-        let checksum = self
-            .replacements
-            .checksums
-            .remove(&through)
-            .ok_or_else(|| {
-                Error::Schema(format!("missing reviewed squash ending at {through:06}"))
-            })?;
+    fn compact(mut self, through: usize, checksum: String) -> Result<Self> {
         let after = self.entries[through - 1].0.after.clone();
         for (entry, _) in self.entries.drain(..through) {
             for op in &entry.operations {

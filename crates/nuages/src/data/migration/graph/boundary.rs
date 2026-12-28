@@ -1,6 +1,6 @@
 //! A stable source for offline inspection and deployment. No database's
 //! installation positions are needed to identify an app frontier.
-use super::{BTreeSet, Error, History, MigrationId, Result, Source};
+use super::{BTreeMap, BTreeSet, Error, History, MigrationId, Result, Schema, Source};
 use std::str::FromStr;
 
 /// A numbered prefix or a set of app migrations with all of their parents.
@@ -143,5 +143,85 @@ impl History {
             digest.update(checksum.as_bytes());
         }
         Some(hex::encode(digest.finalize()))
+    }
+}
+
+// A named squash binds the selected dependency closure, even when an
+// independent application subsequently sorts ahead of the installed one.
+impl Source {
+    pub(in crate::data::migration) fn covered(&self, through: usize) -> &[MigrationId] {
+        &self.order[..through.saturating_sub(self.base)]
+    }
+
+    /// Replay only the included sparse deltas. Another branch's table may
+    /// occur anywhere in the current full snapshots and must not leak into
+    /// the compact CREATE statements. Never evaluate a data program here.
+    pub(in crate::data::migration) fn checkpoint(
+        &self,
+        through: usize,
+        apps: &[MigrationId],
+        history: &History,
+    ) -> Result<(Vec<usize>, Schema)> {
+        if self.base + apps.len() != through {
+            return Err(Error::Schema(
+                "squash coverage does not match its endpoint".into(),
+            ));
+        }
+        let mut schema = self
+            .base
+            .checked_sub(1)
+            .map(|index| history.entries[index].0.after.clone())
+            .unwrap_or_default();
+        let positions: BTreeMap<_, _> = self
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id, self.base + i))
+            .collect();
+        let mut indexes: Vec<usize> = (0..self.base).collect();
+        let mut included = BTreeSet::new();
+        for id in apps {
+            id.validate()?;
+            let &index = positions
+                .get(id)
+                .ok_or_else(|| Error::Schema(format!("missing app migration {id} in squash")))?;
+            let file = &self.files[id].file;
+            if file
+                .dependencies
+                .iter()
+                .any(|dep| !included.contains(&dep.id))
+                || !included.insert(id)
+            {
+                return Err(Error::Schema(format!(
+                    "invalid dependency order at {id} in squash"
+                )));
+            }
+            file.apply_delta(&mut schema)?;
+            indexes.push(index);
+        }
+        schema.catalog()?;
+        Ok((indexes, schema))
+    }
+
+    /// Materialize virtual forward rows to reuse the normal active-set and
+    /// dependency checks. They are never sent to a database. The compact
+    /// entry itself remains the only item in the execution plan.
+    pub(in crate::data::migration) fn install_checkpoint(
+        &mut self,
+        through: usize,
+        apps: &[MigrationId],
+        rows: &mut Vec<(i64, String)>,
+    ) {
+        self.compact_end = through;
+        let skip = usize::from(!rows.is_empty());
+        rows.splice(
+            ..skip,
+            apps.iter().enumerate().map(|(index, id)| {
+                (
+                    (self.base + index + 1) as i64,
+                    self.files[id].checksum.clone(),
+                )
+            }),
+        );
     }
 }

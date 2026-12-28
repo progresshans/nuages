@@ -67,6 +67,16 @@ impl File {
             .map(|old| &old.name)
     }
 
+    pub(super) fn apply_delta(&self, after: &mut super::Schema) -> Result<()> {
+        patch(&mut after.models, &self.before.models, &self.after.models)?;
+        patch(
+            &mut after.modules,
+            &self.before.modules,
+            &self.after.modules,
+        )?;
+        Ok(())
+    }
+
     pub(super) fn replay(
         &self,
         history: &History,
@@ -83,12 +93,7 @@ impl File {
         }
         let before = &history.latest;
         let mut after = before.clone();
-        patch(&mut after.models, &self.before.models, &self.after.models)?;
-        patch(
-            &mut after.modules,
-            &self.before.modules,
-            &self.after.modules,
-        )?;
+        self.apply_delta(&mut after)?;
         after.catalog()?;
         let changes = &self.operations;
         let reversible = changes.first().and_then(Change::reversible_version);

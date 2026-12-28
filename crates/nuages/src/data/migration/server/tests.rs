@@ -260,6 +260,10 @@ async fn focused(database: Database, group: &str) -> Result<()> {
         "graph" => {
             phase(|| super::super::graph::tests::exercise(&pool, &base, root.path())).await?
         }
+        "graph-squash" => {
+            phase(|| super::super::graph::tests::exercise_squashed(&pool, &base, root.path()))
+                .await?
+        }
         "targets" => {
             phase(|| super::super::target::tests::exercise(&pool, &base, root.path())).await?
         }
@@ -1075,7 +1079,7 @@ pub(in crate::data::migration) async fn interrupt_app_undo(
             .fetch_all(pool)
             .await?;
     let next = rows.len();
-    let plan = Plan::compile(selected.ready()?.bind_apps(rows)?, pool.dialect())?;
+    let plan = Plan::compile(selected.ready()?.installed(rows)?, pool.dialect())?;
     let batch = &plan.batches[next];
     assert!(batch.app.as_ref().is_some_and(|e| e.undo_of.is_some()));
     interrupt_key_step(pool, &plan, batch, false).await
