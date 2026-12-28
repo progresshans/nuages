@@ -312,6 +312,7 @@ impl Migrations {
 
 pub(super) fn unrecorded(history: &History, steps: &[Change]) -> Error {
     let base = match history.entries.last() {
+        Some(_) if history.graph.is_some() => "after the recorded app migrations".into(),
         Some((entry, _)) => format!("after {:06}.json", entry.id),
         None => "with no migration files".into(),
     };
@@ -333,7 +334,12 @@ pub(super) fn unrecorded(history: &History, steps: &[Change]) -> Error {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let command = if history.graph.is_some() {
+        "migrations make --app APP --name NAME"
+    } else {
+        "migrations make"
+    };
     Error::Schema(format!(
-        "unrecorded storage changes {base}: {changes}. Review the declarations and run migrations make"
+        "unrecorded storage changes {base}: {changes}. Review the declarations and run {command}"
     ))
 }

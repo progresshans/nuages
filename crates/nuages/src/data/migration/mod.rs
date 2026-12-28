@@ -1,4 +1,4 @@
-//! One append-only logical history. Engines compile their own DDL from the
+//! A numbered prefix and optional app graph. Engines compile DDL from the
 //! recorded storage states. Files cannot supply executable server SQL.
 mod account;
 mod backfill;
@@ -14,6 +14,8 @@ mod historical;
 pub use data_step::{DataMigration, DataStep};
 pub use historical::{Historical, HistoricalField, HistoricalRow, HistoricalValue};
 mod foreign;
+mod graph;
+pub use graph::{AppMigration, MigrationGraph, MigrationId, MigrationNode};
 mod identity;
 mod keys;
 mod merge;
@@ -118,6 +120,7 @@ struct Previous {
 struct History {
     entries: Vec<(Migration, String)>,
     replacements: squash::Replacements,
+    graph: Option<Box<graph::Source>>,
     latest: Schema,
     target: Option<usize>,
 }
@@ -213,7 +216,7 @@ impl Migrations {
         self.schema().map(drop)
     }
 
-    fn history(&self) -> Result<History> {
+    fn numbered(&self) -> Result<History> {
         self.validate_programs()?;
         let mut history = History {
             target: self.target,
@@ -351,6 +354,7 @@ impl Migrations {
         if operations.is_empty() {
             return Ok(None);
         }
+        history.numbered_only()?;
         let id = history.entries.len() + 1;
         let reversible = operations[0].reversible_version();
         Ok(Some(Migration {

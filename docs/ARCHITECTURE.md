@@ -252,6 +252,7 @@ OIDC는 OAuth 클라이언트를 내부적으로 공유한다. ID 토큰을 검�
 
 - [모델 생성기](../crates/nuages-derive/src/lib.rs)는 기존 열 상수에서 모델별 열 묶음을 한 번 만든다. `Model::cols()`는 `HasColumns`를 구현한 모델에서 공유 참조를 반환한다. Rust 이름, DB 열 이름, 리소스의 공개 이름을 구분한다. 새 스키마나 이전 이력을 만들지 않는다.
 - [열 선택 클로저](../crates/nuages/src/data/selectors.rs)는 호출한 빌더의 `filter`, `order_by`, `then_by`로 연결한다. `OrderTerms`는 단일 키와 튜플을 같은 정렬 목록에 순서대로 넣는다. 교체는 이전 목록을 비우고, 추가는 명시한 키 다음에 붙인다. 최종 정렬이 정해진 뒤에만 동점을 해소하는 기본 키를 적용한다. 같은 `Filter<M>`과 `Order<M>`을 만들고 클로저를 보관하지 않는다. 사용자별 조회를 새 직접 쿼리로 바꾸거나 클로저에서 SQL을 생성하지 않는다. 조건을 추가해도 모델 쿼리의 타입은 `Query<M>`으로 유지한다.
+- [사용자 정의 조회](../crates/nuages-derive/src/queryset.rs)는 `QuerySet<M>`과 직접 조회의 기존 이름 `Query<M>`에 같은 타입을 사용한다. [QueryScope](../crates/nuages/src/data/scope.rs)는 필터와 정렬을 조합하며, 리소스의 [ReadScope](../crates/nuages/src/resource/scope.rs)는 요청·트랜잭션의 권한으로 실행한다. 이름이 있는 조회의 본문은 세 구현에서 한 번만 정의한다. 입력과 반환 타입이 같은 `Self`이므로 리소스를 원시 쿼리로 교체할 수 없다. 모델에서 호출하면 새 저장 계획을 만들며 실행할 때 기존 접근 정책을 적용한다.
 - [행 범위](../crates/nuages/src/data/rows.rs)는 정렬한 모델 조회를 읽기 전용 `BoundedRows<M>`으로 감싼다. 트랜잭션은 원래 조회의 접근권과 관계·조직을 확인하고 방언에 맞게 제한과 시작 위치를 적용한다. 제한이 사라진 채 전체 범위를 수정하지 않도록 쓰기용 쿼리로 자동 변환하지 않는다. 미리보기와 일반 읽기·스트리밍은 같은 SQL을 사용한다.
 
 ### P22 값의 변환과 함수 확장

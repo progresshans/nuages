@@ -5,7 +5,7 @@ use crate::{
     Result,
     data::{
         Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery, HasColumns, Measures,
-        Model, Order, OrderTerms, Page, Relation, Selection, Store,
+        Model, Page, QueryScope, QuerySource, Relation, Selection, Store,
     },
 };
 use serde_json::Value;
@@ -35,29 +35,11 @@ mod sealed {
 /// and admin columns) remain in effect. Typed operations reject masked
 /// inputs or results. Use [Self::page] for row-specific JSON output.
 /// A shared function does not turn separate reads into a snapshot.
-pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
-    /// Add a condition on visible local columns.
-    #[must_use]
-    fn filter(self, condition: impl Into<Filter<M>>) -> Self;
-
+pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     /// Read a filtered branch, leaving this scope reusable. The branch
     /// keeps the same connection or request and all prior restrictions.
     #[must_use]
     fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_;
-
-    /// Replace the explicit order. Every selected key must be visible.
-    #[must_use]
-    fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self;
-
-    /// Break ties with one or more additional visible keys.
-    #[must_use]
-    fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self;
-
-    /// Restore this resource's registered default order.
-    #[must_use]
-    fn clear_ordering(self) -> Self;
-
-    crate::data::column_selectors!(for M);
 
     /// A projected row by its model key. Missing and individually hidden
     /// keys return NotFound. A projection that excludes the key is forbidden.
@@ -221,21 +203,13 @@ pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
 macro_rules! source {
     ($source:ident) => {
         impl<M: Policy<Site>, Site: 'static> sealed::Source for $source<'_, M, Site> {}
+        impl<M: Policy<Site>, Site: 'static> QuerySource<M> for $source<'_, M, Site> {}
+        impl<M: Policy<Site>, Site: 'static> QueryScope<M> for $source<'_, M, Site> {
+            crate::data::scope_methods!(M);
+        }
         impl<M: Policy<Site>, Site: 'static> ReadScope<M> for $source<'_, M, Site> {
-            fn filter(self, condition: impl Into<Filter<M>>) -> Self {
-                $source::filter(self, condition)
-            }
             fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_ {
                 $source::refine(self, condition)
-            }
-            fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-                $source::order_by(self, order)
-            }
-            fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-                $source::then_by(self, order)
-            }
-            fn clear_ordering(self) -> Self {
-                $source::clear_ordering(self)
             }
             async fn get(&mut self, id: M::Id) -> Result<Value> {
                 $source::get(self, id).await
