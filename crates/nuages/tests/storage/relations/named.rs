@@ -43,6 +43,59 @@ projection! {
     }
 }
 
+#[queryset(Show)]
+impl ShowQueries {
+    fn open_shows(self) -> Self {
+        self.filter(Show::OPEN.eq(true))
+    }
+}
+
+pub(super) async fn selected(
+    opening: Key<Show>,
+    preview: Key<Show>,
+    other_team: Key<Show>,
+) -> Result<()> {
+    // Carry a filter from before select, then compose a named query and
+    // order on source columns absent from the result type.
+    let programs = Show::filter(|s| {
+        s.name
+            .is_in(["Opening", "Preview", "Team B"].map(str::to_owned))
+    })
+    .select::<Program>()
+    .open_shows()
+    .asc(|s| s.priority)
+    .then_desc(|s| s.id);
+    let (ambiguous, stats) = measure_queries(programs.one()).await;
+    assert!(matches!(ambiguous, Err(Error::MultipleObjects)));
+    assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+
+    // A normal first/page still loads both child sets for its chosen row.
+    let first = assert_queries(3, programs.first()).await?.unwrap();
+    assert_eq!(first.id, preview);
+    assert_eq!(first.seats[0].number, "4");
+    let page = programs.clone().clear_ordering().page(1, 1).await?;
+    assert!(page.has_next);
+    assert_eq!(page.items[0].id, opening);
+
+    let only = programs.refine(Show::ID.eq(opening));
+    let (row, stats) = measure_queries(only.one()).await;
+    let row = row?;
+    assert_eq!((row.id, row.panel.len(), row.seats.len()), (opening, 2, 2));
+    // No preliminary count: the parent and the two child sets suffice.
+    assert_eq!((stats.statements, stats.rows_returned), (3, 5));
+    let missing = programs.clone().filter(|s| s.id.eq(other_team));
+    assert!(matches!(
+        assert_queries(1, missing.one()).await,
+        Err(Error::NotFound)
+    ));
+    let row = programs
+        .filter_with(|s| s.id.eq(opening))
+        .get(opening)
+        .await?;
+    assert_eq!(row.id, opening);
+    Ok(())
+}
+
 pub(super) async fn without_scope(tx: &mut Transaction, shows: &Query<Show>) -> Result<()> {
     assert!(matches!(
         assert_queries(0, shows.page_as::<Program>(tx, 1, 3)).await,

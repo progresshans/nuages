@@ -223,6 +223,16 @@ pub struct RelatedPage<'t, 'q, M: Model, V> {
 }
 
 impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
+    // A size-one parent query already includes the second matching row
+    // as lookahead. Do not fetch collections for a rejected selection.
+    #[doc(hidden)]
+    pub fn __check_cardinality(self, require_one: bool) -> Result<Self> {
+        if require_one && (self.rows.has_next || self.rows.items.len() > 1) {
+            return Err(Error::MultipleObjects);
+        }
+        Ok(self)
+    }
+
     fn new(tx: &'t mut Transaction, query: &'q Query<M>, rows: Page<(M::Id, V)>) -> Self {
         let mut keys = Vec::with_capacity(rows.items.len());
         let rows = rows.map(|(key, item)| {

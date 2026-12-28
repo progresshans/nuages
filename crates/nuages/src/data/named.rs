@@ -129,6 +129,7 @@ pub trait FromQuery<M: Model>: Send + Sized + 'static {
         tx: &mut Transaction,
         number: u32,
         size: u32,
+        require_one: bool,
     ) -> impl Future<Output = Result<Page<Self>>> + Send;
 }
 
@@ -143,7 +144,7 @@ impl<M: Model> Query<M> {
         number: u32,
         size: u32,
     ) -> Result<Page<V>> {
-        V::__page(self, tx, number, size).await
+        V::__page(self, tx, number, size, false).await
     }
 }
 
