@@ -208,14 +208,19 @@ and send the current CSRF token and matching Origin to /api/auth/login/.
 Keep passwords out of shell arguments. Use the configured recovery flow
 at /auth/password/reset/ when available.
 
+By default, ten failed local sign-ins per identifier are allowed in five
+minutes. Choose Accounts::login_failure_limit to adjust the window. Honor
+Retry-After on HTTP 429. For HTTP 503, compare Auth::password_snapshot()
+with database connection failures before changing limits.
+
 Use nuages manage staff --help for staff access.
 Use nuages manage verify --help after verifying address ownership.";
 
 const TESTING: &str = r#"Testing a generated application
 
-For a new Board project, run cargo add --dev tokio@1 --features macros,rt
-and save this in tests/reader.rs. Run cargo test --test reader.
-For Notes use notes_app::app() and /api/notes/.
+Start with cargo test --test ownership in a new project.
+For a query count in Board, save this as tests/reader.rs and run
+cargo test --test reader. For Notes use notes_app::app() and /api/notes/.
 
   #[cfg(feature = "sqlite")]
   #[tokio::test]
@@ -232,9 +237,12 @@ Each TestApp builds the current schema in a temporary SQLite project.
 It never opens the configured database or starts a listener. Use app.client()
 for a guest, app.test_user("reader") for explicit setup before login and
 app.staff::<M>(name, grants) for a model with staff permissions enabled.
-Use normal sign-in for email and MFA. Use in-memory account mail and local
-storage. Isolate external services called by your own handlers separately.
-For migration history and restart tests, use an explicit test Project."#;
+Use app.test_verified_user(name, address) for a preverified test address.
+Check ownership verification and MFA through the actual sign-in paths.
+Read local account mail with app.take_account_mail() before app.restart().
+Use app.run_ready_tasks(limit) to process due work. Use test doubles for
+external services called by application code.
+Use an explicit test Project to exercise different migration histories."#;
 
 const TROUBLESHOOTING: &str = "\
 Troubleshooting

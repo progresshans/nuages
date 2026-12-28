@@ -5,21 +5,23 @@
 ```rust
 let metrics = app.metrics();
 let tasks = app.tasks();
+let auth = app.auth()?.clone(); // Accounts를 등록한 앱
 // 위의 핸들은 HTTP 서버에 app을 넘긴 뒤에도 사용할 수 있다.
 let requests = metrics.snapshot();
 let database = metrics.database_snapshot();
 let cleanup = metrics.cleanup_snapshot();
 let queue = tasks.backlog().await?;
+let passwords = auth.password_snapshot();
 let delivery = mailer.snapshot(); // 앱에 연결하기 전에 복제한 Mailer
 ```
 
-기존 HTTP 요청용 `metrics.snapshot()`은 이전과 같은 필드만 반환한다. DB와 정리 작업은 독립적으로 읽는다. 이 세 통계와 `mailer.snapshot()`은 프로세스의 원자 카운터만 읽는다. 동시 처리 중에는 각 값의 관측 시점이 조금 다를 수 있다. `pending`은 현재 진행 중인 수다. 누적값은 같은 인스턴스의 두 시점 차이로 읽는다. 재시작 후에는 새 기준을 잡는다. 지연과 오류에 대한 경보 기준은 평소 부하와 앱의 응답 목표로 정한다.
+기존 HTTP 요청용 `metrics.snapshot()`은 이전과 같은 필드만 반환한다. DB와 정리 작업은 독립적으로 읽는다. 이 세 통계와 `mailer.snapshot()`, `auth.password_snapshot()`은 프로세스의 원자 카운터만 읽는다. 동시 처리 중에는 각 값의 관측 시점이 조금 다를 수 있다. `pending`은 현재 진행 중인 수다. 누적값은 같은 인스턴스의 두 시점 차이로 읽는다. 재시작 후에는 새 기준을 잡는다. 지연과 오류에 대한 경보 기준은 평소 부하와 앱의 응답 목표로 정한다.
 
 | 현상 | 확인할 값 | 조치 |
 | --- | --- | --- |
 | 목록·로그인 등 여러 업무가 함께 느려짐 | `database`의 `pending`·`wait_us`·`failures`·`cancelled` | 연결 대여 실패와 호출자의 기한 만료를 구분한다. 오래 연결을 점유한 트랜잭션과 DB 지연을 함께 살핀다. |
-| 로그인 429가 증가함 | 응답의 `Retry-After`와 [현재 시도 제한](SECURITY.md#비밀번호와-시도-제한) | P66은 작업·식별자별로 성공과 서버 용량 거절도 시도에 포함한다. 로그인 실패 건수로 해석하지 않는다. |
-| 로그인 집중 시 503이 증가함 | `app.auth()?.password_capacity_rejections()`의 증가량과 같은 구간의 DB 대여 실패·취소 | 이 수치는 같은 인증 서비스를 쓰는 비밀번호 계산의 수용 거절 누계다. 전체 503과 비교할 때 가입·복구 등의 부하도 확인한다. [기본 설정과 대기량 비교](LOAD.md#로그인-해시-선택-실험) · [후속 정책](SECURITY.md#로그인-실패와-서버-과부하) |
+| 로그인 429가 증가함 | 응답의 `Retry-After`와 [실패 제한 설정](SECURITY.md#로그인-실패와-서버-과부하) | 기본값은 식별자별 실패 10건과 창 300초다. 명시한 `attempt_limit`만 쓰는지, 로그인 전용 설정이 있는지, 외부 서비스가 제한을 집행하는지 확인한다. |
+| 로그인 집중 시 503이 증가함 | 같은 구간의 `passwords.rejected`·`timed_out` 증가량과 DB 대여 실패·취소 | 계산 자리가 꽉 찬 경우와 대기 기한을 넘긴 경우를 구분한다. 검증·가입·변경·복구가 같은 계산 한도를 쓰므로 전체 503을 모두 로그인 거절로 해석하지 않는다. [포화와 복구 검사](LOAD.md#기존-계정-전환과-과부하-후-복구) |
 | 워커가 처리할 일이 늘어남 | `queue.due`·`oldest_due_secs`·`expired` | 실행할 수 있는 작업 버전과 워커 상태를 확인한다. 미래에 예약된 건까지 적체로 세지 않는다. |
 | 전달 결과를 확인해야 함 | `queue.unknown`·`stopped`, `delivery.unknown`·`timeouts` | 작업 ID로 공급자 수락 기록을 대조한다. [운영자 복구](TASKS.md#운영자-복구) 전에 외부 전송을 반복하지 않는다. |
 | 파일 교체 후 저장소 정리가 지연됨 | `cleanup`의 `failures`·`cancelled` | 저장소 연결과 객체 소유 표식을 대조하고 [정리 절차](FILES.md#용량과-공급자-선택)를 실행한다. 이미 커밋된 소유 레코드는 유지한다. |
@@ -32,6 +34,21 @@ let delivery = mailer.snapshot(); // 앱에 연결하기 전에 복제한 Mailer
 - [메일](MAIL.md)의 통계는 `Mailer`와 그 복제본이 공유한다. `accepted`는 다음 서버의 수락 또는 로컬 보관이다. `temporary`·`permanent`·`unknown`은 제출 결과다. 전송기의 `timeouts`는 이 중 일시 실패 또는 결과 미확정에 포함된다. 호출자가 더 이른 기한에 중단하면 `activity.cancelled`에 반영된다. 어느 경우에도 전달 여부를 추측해 계정 링크를 다시 보내지 않는다.
 
 [외부 모니터용 적체 명령](OPERATIONS.md#작업-적체를-외부에서-확인하기)은 활성화된 DB 작업 통계를 한 번 조회한다. 별도 프로세스에서 현재 서버의 HTTP·풀·메일 통계를 조회하는 용도로는 사용할 수 없다.
+
+## 비밀번호 계산과 대기 시간
+
+[계산 지표](../crates/nuages/src/auth/password/capacity.rs)는 한 `Auth`와 그 복제본에서 공유한다. 같은 DB를 쓰더라도 별도로 시작한 앱마다 새 카운터가 생긴다. 요청·사용자·저장 방식별 분류는 담지 않는다.
+
+| 항목 | 의미 |
+| --- | --- |
+| `workers`, `queue_capacity`, `max_wait` | 동시에 계산할 수 있는 수, 추가로 받을 수 있는 요청 수, 계산 시작까지 기다릴 수 있는 시간이다. |
+| `running`, `queued` | 측정 순간의 계산 중·대기 중 작업 수다. Tokio의 작업 스레드 배정을 기다리는 요청도 대기에 포함한다. 요청이 취소돼도 이미 제출한 대기 작업은 런타임이 회수할 때까지 자리를 보유한다. |
+| `completed`, `wait_us`, `compute_us` | 끝난 계산 수와 그 작업들의 누적 대기·계산 시간이다. 틀린 비밀번호 검사도 계산 수에 포함한다. 검증과 함께 실행한 해시 갱신은 한 작업이다. |
+| `rejected`, `timed_out`, `cancelled` | 자리가 없어 진입하지 못한 수, 진입한 뒤 시작 기한을 넘긴 수, 계산 시작 전 취소된 수다. `auth.password_capacity_rejections()`는 앞의 두 수를 합산한다. |
+
+두 측정 시점 사이에 `completed`가 증가했다면 `wait_us`와 `compute_us`의 증가량을 각각 완료 수 증가량으로 나눈다. 이 평균에는 요청 본문 처리, DB 조회·잠금과 세션 쓰기가 포함되지 않는다. [Agenda의 측정](LOAD.md#결과-읽기)처럼 성공 응답의 지연과 거절 응답의 지연을 분리한다.
+
+대기만 길어질 때는 작업자 수와 CPU·메모리 여유, 다른 차단 작업과의 경합을 확인한다. 대기열을 늘리면 거절이 늦어져 사용자 대기가 길어질 수 있다. 계산 자체가 느려지면 빌드 최적화와 최근 계정 이전 정책을 먼저 점검한다. [수용량 설정](SECURITY.md#로그인-실패와-서버-과부하)에서 이전 계정 한 건당 19 MiB까지 사용할 수 있다는 점도 고려한다.
 
 ## 자동 작업자 없이 HTTP 실행하기
 
