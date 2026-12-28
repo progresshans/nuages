@@ -1,7 +1,10 @@
 //! Layout is applied to already authorized parent controls. The schema,
 //! input binder and row policies remain the only sources of editable fields.
 use super::{Actor, Admin, Field, Model, Policy, Resource};
-use crate::{Error, Result, data::Selection};
+use crate::{
+    Error, Result,
+    data::{FlatProjection, ReadSchema, Selection},
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,6 +90,14 @@ impl<M> Layouts<M> {
 }
 
 impl<M: Model> Admin<M> {
+    /// Append the display columns of a flat read projection, in declaration
+    /// order. Existing visibility checks still apply to every field. This
+    /// does not change add/change controls or grant write access.
+    pub fn columns<P: ReadSchema<M> + FlatProjection<M>>(mut self) -> Self {
+        P::columns().declared_fields(&mut self.columns);
+        self
+    }
+
     /// Set the default order when no conditional or operation layout applies.
     pub fn field_order(mut self, columns: impl Selection<M>) -> Self {
         self.form_layouts.shared = self.form_layouts.shared.field_order(columns);

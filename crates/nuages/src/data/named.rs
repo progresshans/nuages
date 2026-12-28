@@ -24,6 +24,50 @@ pub trait ProjectionSlot<const SLOT: usize> {
 /// # }
 /// ```
 ///
+/// Opt into reusing the same readable fields on a resource and in the
+/// admin. Field order does not grant a caller access to an input.
+///
+/// ```
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// #[schema(fields(id, name, note))]
+/// struct Item { id: Key<Self>, name: String, note: Option<String> }
+/// projection! {
+///     #[projection(read)]
+///     Card for Item { name, note }
+/// }
+/// let _admin = Admin::<Item>::at("/admin/items/")
+///     .columns::<Card>()
+///     .add_fields(|fields| fields.field_order(Card::columns()));
+/// assert_eq!(Card::FIELDS, ["name", "note"]);
+/// ```
+///
+/// A shared projection cannot silently expose a foreign key or replace
+/// the public name with an alias. Use a separate result for such shapes.
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// #[schema(fields(id, name))]
+/// struct Item { id: Key<Self>, name: String }
+/// projection!(#[projection(read)] Card for Item { name as title });
+/// ```
+///
+/// ```compile_fail
+/// use nuages::prelude::*;
+/// #[derive(Model)]
+/// #[model(name = "store.Item", table = "item")]
+/// #[schema(fields(id, owner(fields(username))))]
+/// struct Item {
+///     id: Key<Self>,
+///     #[column(on_delete = Restrict)]
+///     owner: Ref<User>,
+/// }
+/// projection!(#[projection(read)] Card for Item { owner });
+/// ```
+///
 /// A private column has no inferred result slot.
 /// ```compile_fail
 /// use nuages::prelude::*;

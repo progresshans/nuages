@@ -701,6 +701,8 @@ let app = App::new("Library")
 
 #### 등록·수정 폼의 순서와 묶음
 
+[Agenda의 공연 관리자](../examples/agenda/src/performances.rs)는 `#[projection(read)]`로 선언한 `Schedule`의 공연일·입장 시각·시작 일시·요금을 `.columns::<Schedule>()`로 목록에 표시한다. 등록 폼에서는 행사를 먼저 고르고 `.fieldset("일정과 요금", Schedule::columns())`로 같은 순서를 적용한다. [입력 가능 여부 검사](../crates/nuages/tests/storage/admin/fields.rs)는 등록과 수정에서 각각 적용한다. [공통 열의 적용 범위](MODELS.md#공통-열-선택과-권한)
+
 [Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 등록할 때 상품과 수량을 먼저 받고 공급처를 따로 묶는다. 수정할 때는 기존 상품을 유지하며 공급처와 수량을 한 묶음으로 표시한다.
 
 ```rust
