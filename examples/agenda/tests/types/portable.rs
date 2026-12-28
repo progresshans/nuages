@@ -128,6 +128,21 @@ async fn calendar(app: &Application, client: &mut Client, event: &str) -> Result
         assert_eq!(current["starts_at"], "2027-05-02T23:30:00Z");
         assert_eq!(current["doors_at"], "08:00:00.000001");
         assert_eq!(current["fee_usd"], "-1.50");
+        let path = "/admin/performances/pages/schedule/";
+        assert_ne!(guest.get(path).await?.status(), 200);
+        let download = client.get(path).await?.expect_status(200);
+        assert!(
+            download
+                .header("content-disposition")
+                .unwrap()
+                .contains("schedule.json")
+        );
+        let values = download.json()?;
+        let item = json!({
+            "day": current["day"], "doors_at": current["doors_at"],
+            "starts_at": current["starts_at"], "fee_usd": current["fee_usd"],
+        });
+        assert!(values["items"].as_array().unwrap().contains(&item));
     }
     Ok(())
 }
