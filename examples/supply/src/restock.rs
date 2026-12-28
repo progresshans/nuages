@@ -1,5 +1,5 @@
 use super::{
-    inventory::{STOCK, inventory_editor, inventory_reader, low_inventory, shortage},
+    inventory::{ProductQueries, STOCK, inventory_editor, inventory_reader, shortage},
     manager,
     purchasing::{ORDERS, Purchase, pending_queue},
 };
@@ -70,7 +70,7 @@ async fn summary(
     report: &mut Command,
     page: u32,
 ) -> Result<((i64, i64), Page<Value>, Option<i64>)> {
-    let mut products = low_inventory(STOCK.read(report)?);
+    let mut products = STOCK.read(report)?.low_inventory();
     let counts = products
         .aggregate_with(|c| (c.id.count(), c.id.count().filter(c.on_hand.eq(0))))
         .await?;

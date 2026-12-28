@@ -30,6 +30,12 @@ P58까지 사용하던 단일 정렬은 유지한다. **여러 번 지정한 정
 2. [공용 보고서](../crates/nuages/tests/storage/reports/resource.rs)에서 호출자의 정렬을 유지할 때는 첫 호출부터 `then_by`를 쓴다. `project` 뒤에서 새로 `order_by`를 호출하면 원래 조회의 정렬도 교체된다. 결과 정렬 뒤에 원래 기준까지 유지하려면 필요한 열을 선택하고 그 순서대로 명시한다.
 3. 동일한 값과 NULL을 포함한 페이지 경계, 집계의 동점과 목록에서 가린 열을 확인한다. 최종 정렬이 바뀌면 기존 커서로 이어 읽을 수 없으므로 첫 페이지에서 다시 시작한다. [커서·순위 검사](../crates/nuages/tests/storage/seek/ordering.rs)
 
+## P60 공통 조회와 앱 메서드
+
+기존 `Query<M>` 코드와 직접 작성한 조회 함수는 유지할 수 있다. 새 코드에서는 같은 타입의 `QuerySet<M>`과 [이름을 붙인 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)를 선택한다. 스키마와 데이터는 바뀌지 않는다.
+
+`ReadScope<M>`를 받는 함수의 `scope.filter(...)`와 정렬 호출은 그대로 사용한다. 트레이트 이름을 명시해 `ReadScope::filter(scope, condition)`처럼 호출했다면 공통 조합을 담당하는 `QueryScope::filter(scope, condition)`로 옮긴다. `QueryScope`는 `nuages::prelude`에 포함된다. 기존 조회에서 필터와 정렬을 이어갈 때는 앱의 확장 트레이트도 가져온다.
+
 ## P50 앱을 P58로 옮기기
 
 [Orchard](../dev/orchard/README.md)처럼 **프레임워크 버전과 앱 버전을 따로 움직인다.** 이전 앱으로 백업을 읽고 쓸 수 있는지 먼저 확인한다. CLI, 런타임과 매크로에 같은 소스 묶음이나 Git 커밋을 지정한다. 이전 실행 파일과 원본 이력, 앱의 잠금 파일은 보관한다. 서로 다른 소스와 같은 버전 번호를 갖는 빌드는 [경로를 분리](LOCAL_DEVELOPMENT.md#같은-소스에서-검사를-묶는-방법)한다.

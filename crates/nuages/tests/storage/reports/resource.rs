@@ -59,15 +59,23 @@ async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Pa
     Ok(page)
 }
 
-fn stocked() -> Filter<Item> {
-    Item::UNITS.gt(0)
+#[queryset(Item)]
+impl ItemQueries {
+    fn stocked(self) -> Self {
+        self.filter_with(|c| c.units.gt(0))
+    }
+
+    fn stocked_in(self, category: &str) -> Self {
+        self.stocked()
+            .filter_with(|c| c.category.eq(category.into()))
+    }
 }
 
 // Do not select a fresh resource here. The caller may have narrowed the
 // fields or rows, or already opened an authenticated snapshot.
 async fn totals_for(source: impl ReadScope<Item>) -> Result<Vec<(String, (i64, Option<i64>))>> {
     source
-        .filter(stocked())
+        .stocked()
         .grouped_with(|c| (c.category, (c.id.count(), c.units.sum())))
         .await
 }
@@ -81,7 +89,7 @@ async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(S
 }
 
 async fn report(view: ListView<Item>) -> Result<Response> {
-    let mut items = view.objects().filter(stocked());
+    let mut items = view.objects().stocked();
     let page = view.page()?;
     let named = visible_page(items.refine(Filter::all()), page).await?;
     assert_eq!(
@@ -170,7 +178,13 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
         ])
         .await?;
     }
-    let query = Item::query().filter(Item::scope(None)).filter(stocked());
+    // Before mounting the resource, the model entry point sees all
+    // matching rows. A pre-existing filter must survive both named calls.
+    let all: QuerySet<Item> = Item::stocked_in("A");
+    assert_eq!(tx.count(&all).await?, 3);
+    let none = Item::filter(|c| c.category.eq("B".into())).stocked_in("A");
+    assert!(!tx.exists(&none).await?);
+    let query = Item::query().filter(Item::scope(None)).stocked();
     assert_eq!(
         tx.grouped(query.group_by(c.category), (c.id.count(), c.units.sum()))
             .await?,
@@ -188,6 +202,12 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
             .await,
         Err(Error::Forbidden)
     ));
+    // The same named entry point cannot grant raw storage access. Bound
+    // scopes keep the live-row predicate and reject out-of-schema filters.
+    let (raw, stats) = measure_queries(tx.count(&Item::stocked())).await;
+    assert!(matches!(raw, Err(Error::Forbidden)));
+    assert_eq!(stats.statements, 0);
+    assert_eq!(STOCK.read(&mut tx)?.stocked_in("A").count().await?, 2);
     let (groups, stats) = measure_queries(totals_for(STOCK.read(&mut tx)?)).await;
     assert_eq!(groups?, totals());
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
@@ -202,11 +222,11 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     // Clearing restores the resource's own ordering, without broadening the filter.
     let mut reset = STOCK
         .read(&mut tx)?
-        .filter(stocked())
+        .stocked()
         .desc(|i| i.units)
         .clear_ordering();
     assert_eq!(reset.project_page(c.units, 1).await?.items, [2]);
-    let mut items = STOCK.read(&mut tx)?.filter(stocked());
+    let mut items = STOCK.read(&mut tx)?.stocked();
     let branch = items.refine(c.category.eq("B".into())).desc(|c| c.units);
     let last = visible_page(branch, 2).await?;
     assert_eq!(
@@ -320,7 +340,7 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
     // A safe column cannot launder a hidden condition, CASE dependency,
     // omitted schema field or actor-hidden grouping key.
     let (result, stats) = measure_queries(async {
-        let mut items = STOCK.read(&mut tx)?.filter(stocked());
+        let mut items = STOCK.read(&mut tx)?.stocked();
         assert!(matches!(
             items.grouped(c.price, metrics).await,
             Err(Error::Forbidden)

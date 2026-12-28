@@ -754,7 +754,7 @@ let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
 - `let mut subset = notices.refine(Notice::PUBLISHED.eq(false));`처럼 현재 조건을 좁혀 읽고 나면 다시 원래 범위를 사용할 수 있다. 분기를 쓰는 동안 원본을 함께 사용할 수 없다. 반복한 조회를 같은 시점으로 고정하려면 호출자가 스냅샷을 연다.
 - [Supply의 승인 대기 발주](../examples/supply/src/purchasing.rs)는 `pending_queue(orders)`에서 현재 범위에 대기 조건을 추가해 건수와 조건을 적용한 조회를 함께 반환한다. 재고 현황은 건수만 사용하고 관리자 내려받기는 같은 스냅샷에서 공급처별로 묶는다. 관리자에 표시하지 않는 열은 사용하지 않는다.
 - `ReadScope`는 `nuages::prelude::*`에 포함된다. `Objects`와 `ResourceQuery`에 모두 `project_page_with(page, |p| (p.id, p.name))`, `aggregate_with(|p| p.on_hand.sum())`, `grouped_with(|p| (p.reorder_at, p.id.count()))`, `grouped_page_with(page, |p| (p.reorder_at, p.id.count()))`를 쓸 수 있다. 선택 함수는 열 구성을 정할 때 한 번 실행한다. 기존 열 상수와 `project_page`, `aggregate`, `grouped`, `grouped_page`도 그대로 쓴다.
-- [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 `fn low_inventory<S: ReadScope<Product>>(stock: S) -> S`에서 `stock.filter(low_stock())`를 반환한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
+- [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 [이름을 붙인 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)를 쓸 수 있다. `ProductQueries`를 가져오면 `view.objects().low_inventory()`와 `STOCK.read(report)?.low_inventory()`가 같은 재고 기준을 사용한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
 - 요청의 부모·관리자 열, 기존 조건, 사용자의 권한과 조직, 호출자의 연결을 유지한다. 일반 화면의 여러 독립 호출에는 공통 스냅샷이 생기지 않는다. [접근할 수 없는 열](../crates/nuages/tests/storage/reports/resource.rs)이나 [행마다 가릴 수 있는 값](../crates/nuages/tests/storage/resource_reads.rs)을 타입이 고정된 결과로 읽을 수 없다. 행별로 달라지는 출력은 `page`로 받는다.
 
 #### 보이는 열을 구조체로 읽기
