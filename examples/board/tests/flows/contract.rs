@@ -131,27 +131,33 @@ fn response<'a>(operation: &'a Value, status: &str) -> &'a Value {
     &operation["responses"][status]["content"]["application/json"]["schema"]
 }
 
+fn assert_board_operations(paths: &Value) {
+    for (path, method, name) in [
+        ("/api/articles/", "get", "articles_list"),
+        ("/api/articles/", "post", "articles_create"),
+        ("/api/articles/{id}/", "get", "articles_detail"),
+        ("/api/articles/{id}/", "patch", "articles_update"),
+        ("/api/articles/{id}/", "delete", "articles_delete"),
+        ("/api/articles/{id}/publish/", "post", "articles_publish"),
+        ("/api/mine/", "get", "mine"),
+        ("/api/cards/", "get", "cards_list"),
+        ("/api/cards/{id}/", "get", "cards_detail"),
+    ] {
+        assert_eq!(paths[path][method]["operationId"], name, "{method} {path}");
+    }
+    assert!(paths["/api/cards/"].get("post").is_none());
+}
+
 #[test]
 fn input_output_and_revision_contracts_follow_the_registered_board() -> Result<()> {
     let root = tempdir()?;
     let api = board_app::app().project(root.path())?.describe();
     let paths = &api["paths"];
+    assert_board_operations(paths);
     let posts = &paths["/api/articles/"];
     let detail = &paths["/api/articles/{id}/"];
     let action = &paths["/api/articles/{id}/publish/"]["post"];
     let list = &posts["get"];
-    for (operation, name) in [
-        (list, "articles_list"),
-        (&posts["post"], "articles_create"),
-        (&detail["get"], "articles_detail"),
-        (&detail["patch"], "articles_update"),
-        (&detail["delete"], "articles_delete"),
-        (action, "articles_publish"),
-        (&paths["/api/mine/"]["get"], "mine"),
-        (&paths["/api/cards/"]["get"], "cards_list"),
-    ] {
-        assert_eq!(operation["operationId"], name);
-    }
     for name in ["q", "page", "published"] {
         assert!(has_parameter(list, "query", name));
     }
@@ -267,10 +273,7 @@ async fn api_only_serves_its_description_and_omits_html_routes() -> Result<()> {
         .expect_status(200)
         .json()?;
     assert_eq!(spec, project.describe());
-    assert_eq!(
-        spec["paths"]["/api/articles/"]["get"]["operationId"],
-        "articles_list"
-    );
+    assert_board_operations(&spec["paths"]);
     assert_eq!(
         spec["paths"]["/api/v2/articles/"]["get"]["operationId"],
         "v2.articles_list"

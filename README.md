@@ -42,33 +42,41 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 
 ## Start with a model. Build the whole app.
 
-[Article](examples/board/src/articles.rs)의 필드와 권한 규칙을 [앱](examples/board/src/lib.rs)에 연결한다. 다음은 전체 등록 코드에서 검색·이미지·알림 등의 선택 기능을 생략한 예다.
+[Board 앱](examples/board/src/lib.rs)은 [Article](examples/board/src/articles.rs) 하나로 글 작성 화면과 공개 카드 목록을 만든다. 먼저 계정과 두 리소스를 등록한다.
 
 ```rust
-mod articles;
-mod views;
-
-use articles::{Article, PUBLISH, publish};
-use nuages::prelude::*;
-
 pub fn app() -> App {
-    let posts = Resource::<Article>::new()
-        .name("board.articles")
-        .api("/api/articles/")
-        .view(Route::list("mine", "/api/mine/", views::mine))
-        .action(PUBLISH, "publish", publish)
-        .pages("/articles/")
-        .editorial(
-            nuages::Editorial::new(Article::TITLE, Article::CONTENT)
-                .byline(Article::AUTHOR)
-                .aside(Article::REVIEW_NOTE)
-                .publication(Article::PUBLISHED, PUBLISH),
-        )
-        .admin(Admin::at("/admin/articles/").action(PUBLISH));
+    let app = App::new("Board");
+    #[cfg(feature = "html")]
+    let app = app.admin_site("/admin/");
+    app.accounts(accounts()).mount(posts()).mount(cards())
+}
+```
 
-    App::new("Board")
-        .accounts(Accounts::username().signup().password_confirmation())
-        .mount(posts)
+글은 `board.articles`라는 이름에서 `/api/articles/`, `/articles/`, `/admin/articles/` 경로를 만든다. [전체 예제](docs/API.md#게시판-구성)에서 계정 설정, 읽기 전용 카드, 화면 배치와 관리자 동작을 각각 함수로 정의한다.
+
+```rust
+fn posts() -> Resource<Article> {
+    let posts = Resource::new()
+        .name("board.articles")
+        .operation_prefix("articles")
+        .default_api()
+        .view(Route::list("mine", "/api/mine/", views::mine))
+        .search(Article::TITLE)
+        .filter_by(Article::PUBLISHED)
+        .order_by(Article::ID.desc())
+        .page_size(10)
+        .action(PUBLISH, "publish", publish)
+        .notify(PUBLISH);
+
+    #[cfg(feature = "html")]
+    let posts = posts
+        .default_pages()
+        .editorial(post_layout())
+        .admin(post_admin());
+    #[cfg(feature = "images")]
+    let posts = posts.cover(ImageOptions::default());
+    posts
 }
 ```
 
