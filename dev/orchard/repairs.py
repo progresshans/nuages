@@ -27,9 +27,9 @@ def compare(store, binaries):
     return len(original)
 
 
-def existing(store, old, bridge):
-    prepare(store, PREVIOUS, old)
-    assert "Applied 6 migration" in command(store, old, "migrations", "apply")
+def existing(store, old, bridge, migrations=PREVIOUS, count=6):
+    prepare(store, migrations, old)
+    assert f"Applied {count} migration" in command(store, old, "migrations", "apply")
     check(store, old)
     with serve(store, old) as url:
         author, peer, _, _ = (Browser(url, name, True) for name in PASSWORDS)
@@ -48,7 +48,7 @@ def existing(store, old, bridge):
         desk = Browser(url, "operator")
         assert desk.json(path(2) + "resolve/", {"version": 1})["status"] == "resolved"
     before = store.state()
-    assert len(before["history"]) == 6 and len(before["tickets"]) == 2
+    assert len(before["history"]) == count and len(before["tickets"]) == 2
     assert before["costs"] == [(1, "175.20"), (2, "0.00")]
     assert len(before["events"]) == 1 and before["events"][0][-1] is None
     assert not before["delivered"]
