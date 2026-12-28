@@ -8,21 +8,36 @@ pub(super) async fn deep_page(app: &Application, expected: &Value) -> Result<()>
     let mut offers = tx
         .resource_for::<Offer, Flags>("catalog.feedback")?
         .filter(Offer::MEMO.eq("review".into()));
-    // Walk the real continuations. Only page 200 is measured. This is a
-    // forward read, not a random jump with an offset or a synthetic token.
-    let mut next = None;
-    for _ in 1..200 {
-        let page = offers.cursor_page(&key, next.as_deref()).await?;
-        assert_eq!(page.items.len(), 20);
-        assert!(page.next.is_some());
-        next = page.next;
-    }
-    let (last, stats) = measure_queries(offers.cursor_page(&key, next.as_deref())).await;
+    let next = position(&mut offers, &key).await?;
+    let (last, stats) = measure_queries(offers.cursor_page(&key, Some(&next))).await;
     let last = last?;
     assert_eq!((stats.statements, stats.rows_returned), (1, 21));
     assert_eq!(last.items, expected["items"].as_array().unwrap().as_slice());
     assert!(last.next.is_some());
     tx.commit().await
+}
+
+// Walk the real continuations before measuring page 200. The published
+// scope starts at ID 3, and every eighth memo is hidden.
+pub(super) async fn position<Site: 'static>(
+    offers: &mut nuages::ResourceQuery<'_, Offer, Site>,
+    key: &CursorKey,
+) -> Result<String>
+where
+    Offer: Policy<Site>,
+{
+    let mut ids = (3..=4802).rev().filter(|id| id % 8 != 0);
+    let mut next = None;
+    for _ in 1..200 {
+        let page = offers.cursor_page(key, next.as_deref()).await?;
+        assert_eq!(page.items.len(), 20);
+        for row in page.items {
+            assert_eq!(row["id"], ids.next().unwrap().to_string());
+        }
+        assert!(page.next.is_some());
+        next = page.next;
+    }
+    next.ok_or(Error::Internal)
 }
 
 pub(super) async fn callbacks(app: &Application) -> Result<()> {
