@@ -98,13 +98,34 @@ class Browser:
     def __init__(self, base, name=None, signup=False):
         self.base = base
         self.opener = build_opener(ProxyHandler({}), HTTPCookieProcessor(), LocalOnly())
+        self.identity = None
         if name is not None:
-            self.csrf = self.json("/api/session/")["csrf"]
+            anonymous = self.json("/api/session/")
+            assert anonymous["user"] is None
+            self.csrf = anonymous["csrf"]
+            assert isinstance(self.csrf, str) and self.csrf
             fields = {"username": name, "password": PASSWORDS[name]}
             if signup:
-                self.json("/api/auth/signup/", {**fields, "password_confirm": PASSWORDS[name]}, 201)
-            self.json("/api/auth/login/", fields)
-            self.csrf = self.json("/api/session/")["csrf"]
+                created = self.json("/api/auth/signup/", {**fields, "password_confirm": PASSWORDS[name]}, 201)
+            signed_in = self.json("/api/auth/login/", fields)
+            user = signed_in["user"]
+            assert user["username"] == name and isinstance(user["id"], str) and user["id"]
+            self.identity = {"id": user["id"], "username": name}
+            assert user == self.identity and (not signup or created == self.identity)
+            assert signed_in["csrf"] != self.csrf
+            self.resume(base)
+            assert self.csrf == signed_in["csrf"]
+
+    def resume(self, base):
+        # The same browser follows a restart of this isolated service. Its
+        # cookie jar stays private. Never export or construct cookie values.
+        assert self.identity is not None
+        assert re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+", base)
+        self.base = base
+        session = self.json("/api/session/")
+        assert session["user"] == self.identity
+        self.csrf = session["csrf"]
+        assert isinstance(self.csrf, str) and self.csrf
 
     def request(self, path, data=None, status=200, method="POST", form=False):
         req = Request(self.base + path)

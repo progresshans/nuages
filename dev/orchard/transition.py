@@ -1,5 +1,6 @@
 """P66 → reader → unchanged application → migrated Orchard. Synthetic databases only."""
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import secrets
@@ -25,21 +26,33 @@ def profiles(store):
         return {name: int(size) for name, size in cur.fetchall()}
 
 
-def add_account(store, current, reader):
+def verify_browsers(url, author, customer, location):
+    author.resume(url)
+    customer.resume(url)
+    assert author.identity["id"] != customer.identity["id"]
+    assert author.json(path(1))["location"] == location
+    customer.request(path(1), status=404)
+    assert not customer.json(TICKETS)["items"]
+    customer.request(COSTS, status=403)
+
+
+@contextmanager
+def mixed_accounts(store, current, reader, author):
     PASSWORDS["new_owner"] = secrets.token_urlsafe(24)
     try:
         with serve(store, current) as url:
             customer = Browser(url, "new_owner", True)
-            assert not customer.json(TICKETS)["items"]
-            customer.request(COSTS, status=403)
+            verify_browsers(url, author, customer, "Room 4")
         expected = {name: (7 if name == "new_owner" else 19) for name in PASSWORDS}
         assert profiles(store) == expected
         # Back out to the compatible reader before adding new DDL. Do not
         # use the original P66 binary for a DB that already has new hashes.
         with serve(store, reader) as url:
-            assert not Browser(url, "new_owner").json(TICKETS)["items"]
-            assert Browser(url, "author").json(path(1))["location"] == "Room 4"
+            verify_browsers(url, author, customer, "Room 4")
+            assert Browser(url, "new_owner").identity == customer.identity
+            assert Browser(url, "author").identity == author.identity
         assert profiles(store) == expected
+        yield customer
     finally:
         del PASSWORDS["new_owner"]
 
@@ -84,6 +97,9 @@ def run(temp, engine, checkout, programs):
         assert compare(live, [old, unchanged, new]) == count
         installed = existing(live, old, reader, INSTALLED, 8)
         stock(live, old)
+        # Keep the ordinary browser that signs in before the writer change.
+        with serve(live, old) as url:
+            author = Browser(url, "author")
         ledger = inventory(live)
         before = live.state()
         assert installed["history"] == before["history"]
@@ -92,13 +108,23 @@ def run(temp, engine, checkout, programs):
         assert "Applied 0 migration" in command(live, unchanged, "migrations", "apply")
         check(live, unchanged)
         with serve(live, unchanged) as url:
+            author.resume(url)
             cost_report(Browser(url, "operator"), dict(before["costs"]))
             Browser(url, "peer").request(path(1), status=404)
         assert live.state() == before and inventory(live) == ledger
-        add_account(live, unchanged, reader)
-        blocker, checksum = advance(live, new)
+        with mixed_accounts(live, unchanged, reader, author) as customer:
+            blocker, checksum = advance(live, new)
+            with serve(live, new) as url:
+                verify_browsers(url, author, customer, "Room 4")
+                assert Browser(url, "new_owner").identity == customer.identity
         upgraded = operate(live, new)
         assert profiles(live) == dict.fromkeys((*PASSWORDS, "new_owner"), 7)
+        user_ids = {name: str(key) for key, name, *_ in upgraded["users"]}
+        for browser in (author, customer):
+            assert user_ids[browser.identity["username"]] == browser.identity["id"]
+        # A successful rehash must leave the author's original session alive.
+        with serve(live, new) as url:
+            verify_browsers(url, author, customer, "Studio")
         assert inventory(live) == ledger
         assert upgraded["history"][:-1] == before["history"]
         assert upgraded["audit"][:len(before["audit"])] == before["audit"]
@@ -120,7 +146,7 @@ def run(temp, engine, checkout, programs):
                     preserved_history=8, checksum=checksum, blocked_by=blocker,
                     pending_unchanged=True, resumed_steps=[1, 0], irreversible_refused=True,
                     installed_accounts=len(before["users"]), compatible_rollback=True,
-                    mixed_profiles=True, compact_accounts=len(upgraded["users"]),
+                    mixed_profiles=True, retained_sessions=2, compact_accounts=len(upgraded["users"]),
                     audit=len(upgraded["audit"]), delivered=1, reservations=len(ledger[1]),
                     restored_write_id=created["id"], original_unchanged=True)
 
