@@ -14,33 +14,74 @@ nuages new ../lantern --template minimal
 cd ../lantern
 ```
 
-이 작업은 새 디렉터리만 만든다. `Cargo.toml`은 설치한 체크아웃을 가리킨다. 앱의 패키지는 `lantern`이고 최소 템플릿의 라이브러리 이름은 `notes_app`이다. 아래 두 파일을 **방금 만든 앱에만** 적용한다. [앱 전체](../dev/lantern/src/lib.rs)와 [실행 검사](../dev/lantern/tests/ownership.rs)를 열어 단계별로 작성해도 된다.
+이 작업은 새 디렉터리만 만든다. `Cargo.toml`은 설치한 체크아웃을 가리킨다. 앱의 패키지는 `lantern`이고 최소 템플릿의 라이브러리 이름은 `notes_app`이다. 아래 파일을 **방금 만든 앱에만** 적용한다. 생성된 `src/main.rs`는 그대로 쓴다. [앱 구성](../dev/lantern/src/lib.rs), [모델과 정책](../dev/lantern/src/models.rs), [리소스 등록](../dev/lantern/src/desk.rs), [실행 검사](../dev/lantern/tests/ownership.rs)를 참고해 단계별로 작성해도 된다.
 
 ```sh
-cp "$NUAGES_SOURCE/dev/lantern/src/lib.rs" src/lib.rs
+cp "$NUAGES_SOURCE/dev/lantern/src/lib.rs" src/
+cp "$NUAGES_SOURCE/dev/lantern/src/models.rs" src/
+cp "$NUAGES_SOURCE/dev/lantern/src/desk.rs" src/
 cp "$NUAGES_SOURCE/dev/lantern/tests/ownership.rs" tests/ownership.rs
 cargo test --test ownership -- --nocapture
 ```
 
-소스 패키지에 예시 폴더가 없으면 같은 리비전의 저장소에서 위 두 링크를 사용한다. 처음 생성한 개인 노트 앱의 이력이 남아 있는 프로젝트를 예제로 덮어쓰지 않는다.
+소스 패키지에 예시 폴더가 없으면 같은 리비전의 저장소에서 위 링크를 사용한다. 처음 생성한 개인 노트 앱의 이력이 남아 있는 프로젝트를 예제로 덮어쓰지 않는다.
 
 ## 2. 입력, 조회, 권한을 한 번씩 정하기
 
-[모델과 정책](../dev/lantern/src/lib.rs)에서 `Topic`과 `Question`을 분리한다. 질문에 주제의 이름을 복사하지 않는다. `owner`는 세션에서 넣고 `version`은 서버가 다음 값으로 올린다. `topic(create_only)`는 생성할 때만 주제를 선택하도록 한다. `on_delete = Restrict`는 사용 중인 계정이나 주제를 지우지 못하게 한다.
+[앱 진입점](../dev/lantern/src/lib.rs)에서 계정과 관리자 사이트를 준비하고 문의 모듈을 한 번 설치한다. `commands()`는 로그인한 회원의 권한으로 여러 모델을 함께 다루는 명령과 보고서 조회를 활성화한다.
+
+```rust
+fn accounts() -> Accounts {
+    Accounts::username().signup().password_confirmation()
+}
+
+pub fn app() -> App {
+    App::new("Lantern")
+        .accounts(accounts())
+        .commands()
+        .admin_site("/admin/")
+        .module("desk", desk::install)
+}
+```
+
+`module`은 설치할 이름과 함수를 받는다. URL과 작업 이름은 각 리소스에서 정한다. 작은 앱은 한 파일에 함수를 나눠 써도 된다. 기능이 늘어나면 [Shop](../examples/shop/src/lib.rs)처럼 필요한 순서로 모듈을 더한다.
+
+[모델과 정책](../dev/lantern/src/models.rs)에서 `Topic`과 `Question`을 분리한다. 질문에 주제의 이름을 복사하지 않는다. `owner`는 세션에서 넣고 `version`은 서버가 다음 값으로 올린다. `topic(create_only)`는 생성할 때만 주제를 선택하도록 한다. `on_delete = Restrict`는 사용 중인 계정이나 주제를 지우지 못하게 한다.
+
+[desk.rs](../dev/lantern/src/desk.rs)의 `install`은 먼저 주제를 등록한 뒤 문의를 등록한다. `topics()`는 주제 자체를 관리하는 리소스를 만든다. `topic_picker()`는 문의와 함께 보여 줄 키와 이름만 선택한다.
 
 ```rust
 schema!(TopicName for Topic, fields(id, name), read_only);
 pub const QUESTIONS: ResourceHandle<Question> = ResourceHandle::new("desk.questions");
 
-let questions = QUESTIONS.builder()
-    .nested_with_picker(Question::TOPIC, Resource::new().read_as::<TopicName>(), Topic::NAME)
-    .api("/api/questions/")
-    .pages("/questions/")
-    .admin(Admin::at("/admin/questions/").label("Questions"))
-    .order_by(Question::ID.desc())
-    .page_size(20)
-    .notify_on_create();
+pub(super) fn install(app: App) -> App {
+    app.mount(topics()).mount(questions())
+}
+
+fn topics() -> Resource<Topic> {
+    Resource::new()
+        .name("desk.topics")
+        .api("/api/topics/")
+        .admin(Admin::at("/admin/topics/").label("Topics"))
+}
+
+fn topic_picker() -> RelationView<Topic> {
+    Resource::new().read_as::<TopicName>().picker(Topic::NAME)
+}
+
+fn questions() -> Resource<Question> {
+    QUESTIONS
+        .builder()
+        .nested(Question::TOPIC, topic_picker())
+        .api("/api/questions/")
+        .pages("/questions/")
+        .admin(Admin::at("/admin/questions/").label("Questions"))
+        .order_by(Question::ID.desc())
+        .notify_on_create()
+}
 ```
+
+`nested`에 읽기 리소스를 넘기면 응답에 주제를 포함한다. 여기에 `picker(Topic::NAME)`를 붙이면 이름으로 검색해 선택할 수 있다. 같은 설정을 여러 참조에서 사용하려면 `topic_picker()`를 호출하거나 반환한 선언을 복제한다. 각 참조에서 현재 사용자의 접근 범위를 다시 확인한다. 기존 `nested_with_picker` 호출도 같은 경로를 사용한다. 목록은 기본값인 페이지당 20건을 쓴다.
 
 등록 폼과 API는 `topic_id`를 받고 응답에는 `topic` 객체를 담는다. 폼에서 이름으로 주제를 고를 때와 저장할 때 같은 대상 정책을 적용한다. [필드 선택과 관계](MODELS.md#발표자를-중첩해서-조회하기)에 자세한 규칙이 있다.
 

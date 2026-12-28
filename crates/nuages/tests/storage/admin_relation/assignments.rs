@@ -33,6 +33,12 @@ pub(super) fn resource() -> Resource<Enrollment> {
             .read_as::<NoKey>()
             .narrow(|_| Event::LISTED.eq(true))
     };
+    enrollments()
+        .nested(Enrollment::EVENT, card())
+        .nested(Enrollment::BACKUP, card())
+}
+
+fn enrollments() -> Resource<Enrollment> {
     Resource::<Enrollment>::new()
         .membership(Enrollment::OFFICE, Member::ACCOUNT, Member::ACTIVE, role)
         .api("/api/{org}/enrollments/")
@@ -45,8 +51,60 @@ pub(super) fn resource() -> Resource<Enrollment> {
                     FieldOptions::new().relation_key("second_choice"),
                 ),
         )
-        .nested(Enrollment::EVENT, card())
-        .nested(Enrollment::BACKUP, card())
+}
+
+#[tokio::test]
+async fn shared_picker_keeps_independent_keys_and_rechecks_eligibility() -> Result<()> {
+    let events = Resource::<Event>::new()
+        .membership(Event::OFFICE, Member::ACCOUNT, Member::ACTIVE, role)
+        .api("/api/{org}/events/");
+    let picker = choices().picker(Event::TITLE);
+    let enrollments = enrollments()
+        .nested(Enrollment::EVENT, picker.clone())
+        .nested(Enrollment::BACKUP, picker);
+    let site = App::new("Office")
+        .accounts(Accounts::username())
+        .mount(events)
+        .mount(enrollments)
+        .test()
+        .await?;
+    let host = site.test_user("host").await?;
+    let (org, _) = office(&site, Key::new(host.id())?, "A").await?;
+    let mut c = host.login().await?;
+    let first = event(&mut c, org, "Alpha", true).await?;
+    let second = event(&mut c, org, "Beta", true).await?;
+    let form = c
+        .get(&format!(
+            "/enrollments/{org}/new/?pick=second_choice&q=Beta"
+        ))
+        .await?
+        .expect_status(200);
+    let html = form.text()?;
+    assert!(html.contains(r#"name="event_id:q""#) && html.contains(&first));
+    assert!(html.contains(r#"name="second_choice:q""#) && html.contains(&second));
+
+    let path = format!("/api/{org}/enrollments/");
+    let input = json!({"event_id":first, "second_choice":second});
+    let created = c
+        .post_json(&path, input.clone())
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(created["session"], json!({"id":first, "title":"Alpha"}));
+    assert_eq!(created["backup"], json!({"id":second, "title":"Beta"}));
+    c.patch_json(
+        &format!("/api/{org}/events/{second}/"),
+        json!({"listed":false, "version":1}),
+    )
+    .await?
+    .expect_status(200);
+    let denied = c.post_json(&path, input).await?.expect_status(422).json()?;
+    assert_eq!(denied["errors"][0]["path"], json!(["second_choice"]));
+    let rows = c.get(&path).await?.expect_status(200).json()?;
+    assert_eq!(rows["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["items"][0]["session"], created["session"]);
+    assert_eq!(rows["items"][0]["backup"], Value::Null);
+    site.close().await
 }
 
 pub(super) async fn exercise(

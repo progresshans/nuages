@@ -75,7 +75,7 @@ pub use resource::{
     Policy, ReadScope, Resource, ResourceHandle, ResourceQuery, RowAccess, Saved, Schema,
     WriteView,
 };
-pub use resource::{AdminFields, ChildWrites, DisplayInputs};
+pub use resource::{AdminFields, ChildWrites, DisplayInputs, RelationView};
 pub use web::{
     AccountDisplay, Context, Middleware, PageLinks, RequestInfo, Response, ResponseHeaders,
 };
@@ -108,7 +108,7 @@ pub mod prelude {
     pub use crate::{AttachedFile, Attachment, AttachmentRef, AttachmentStream, FileStorage};
     #[cfg(feature = "cache")]
     pub use crate::{Cache, CacheKey};
-    pub use crate::{ChildWrites, TaskRetry, TransactionRetry};
+    pub use crate::{ChildWrites, RelationView, TaskRetry, TransactionRetry};
     pub use crate::{
         Error, FieldError, FieldOptions, Form, FormRow, FormSet, FormView, Input, Result, Saved,
         Schema, Values, WriteView,

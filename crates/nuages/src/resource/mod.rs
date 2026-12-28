@@ -26,6 +26,7 @@ mod organization;
 mod permission;
 pub use permission::Permission;
 mod picker;
+pub use picker::RelationView;
 mod presentation;
 pub use presentation::Editorial;
 mod read;
