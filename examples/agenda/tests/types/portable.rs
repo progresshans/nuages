@@ -502,6 +502,92 @@ async fn exercise(url: Option<String>) -> Result<()> {
 }
 
 #[tokio::test]
+async fn public_guide_keeps_a_place_while_writes_and_logins_share_capacity() -> Result<()> {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    // With two places and one reserved for reads a single ordinary POST
+    // can fill the write side. Park the handler without sleeping or taking
+    // a database lease. No request may wait in this fixture.
+    #[derive(Default)]
+    struct Gate {
+        entered: Notify,
+        resume: Notify,
+    }
+    impl Gate {
+        async fn pause(self: Arc<Self>, ctx: Context) -> Result<Response> {
+            self.entered.notify_one();
+            self.resume.notified().await;
+            ctx.json(true)
+        }
+    }
+    let gate = Arc::new(Gate::default());
+    let handler = gate.clone();
+    let pause = Route::post(
+        "agenda.pause",
+        "/api/pause/",
+        || json!({"type":"object"}),
+        || json!({"type":"boolean"}),
+        move |ctx| handler.clone().pause(ctx),
+    );
+    let site = agenda::app()
+        .request_capacity(2, 0)
+        .request_read_reserve(1)
+        .route(pause)
+        .test()
+        .await?;
+    let mut host = site.user("host").await?;
+    let mut reader = site.client();
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let auth = site.auth()?;
+    auth.create_user("reader", &password).await?;
+    let credentials = json!({"username":"reader","password":password});
+    let csrf = reader.csrf().await?;
+    let computations = auth.password_snapshot().completed;
+    let mut parked = std::pin::pin!(host.post_json("/api/pause/", json!({})));
+    tokio::select! {
+        _ = gate.entered.notified() => {}
+        _ = &mut parked => panic!("POST completed before reaching the gate"),
+    }
+
+    let login = "/api/auth/login/";
+    reader
+        .post_json(login, credentials.clone())
+        .await?
+        .expect_status(503);
+    assert_eq!(auth.password_snapshot().completed, computations);
+    let guest = reader
+        .get("/api/session/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert!(guest["user"].is_null());
+    assert_eq!(guest["csrf"], csrf);
+    let guide = reader
+        .get("/api/guide/jazz/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(guide["items"], json!([]));
+    #[cfg(feature = "html")]
+    {
+        let page = reader.get("/guide/jazz/").await?.expect_status(200);
+        assert!(page.text()?.contains("jazz"));
+    }
+
+    gate.resume.notify_one();
+    parked.await?.expect_status(200);
+    let signed = reader
+        .post_json(login, credentials)
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(signed["user"]["username"], "reader");
+    assert_ne!(signed["csrf"], csrf);
+    site.close().await
+}
+
+#[tokio::test]
 async fn model_values_on_sqlite() -> Result<()> {
     exercise(None).await
 }

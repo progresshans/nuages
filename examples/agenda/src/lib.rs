@@ -1,5 +1,6 @@
 //! Event editing and a public schedule. Only the editor sees internal notes.
 use nuages::prelude::*;
+use std::time::Duration;
 #[cfg(feature = "delivery")]
 mod delivery;
 #[cfg(feature = "delivery")]
@@ -33,7 +34,13 @@ pub fn app() -> App {
 fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>) -> App {
     #[cfg(feature = "translations")]
     let app = app.locale(presentations::english());
-    let app = app.accounts(accounts());
+    // Keep the public guide available during short bursts at the doors.
+    // The read reserve is part of the active request limit.
+    let app = app
+        .accounts(accounts())
+        .request_capacity(64, 4096)
+        .request_read_reserve(8)
+        .request_wait_timeout(Duration::from_secs(15));
     #[cfg(feature = "html")]
     let app = app
         .admin_site("/admin/")

@@ -678,6 +678,17 @@ fn deployment_capacity_covers_mixed_credentials_without_exposing_account_setting
     let site = || App::new("Catalog");
     assert!(site().project(root.path())?.password_capacity()?.is_none());
 
+    let inherited = site()
+        .accounts(Accounts::username().password_workers(3))
+        .project(root.path())?;
+    assert_eq!(
+        serde_json::to_value(inherited.password_capacity()?)?,
+        serde_json::json!({
+            "workers": 3, "queue_capacity": null, "max_wait": null,
+            "peak_argon2_mib": 57,
+        })
+    );
+
     // The write profile does not change the readers enabled during an upgrade.
     let accounts = Accounts::username()
         .password_profile(PasswordProfile::Pbkdf2Sha256)

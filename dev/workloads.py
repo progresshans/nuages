@@ -83,10 +83,14 @@ def percentiles(record):
 
 def password_activity(data, completed, rejected, cancelled=0):
     activity = data["password"]
-    for field in ("workers", "queue_capacity", "max_wait_ms", "running", "queued", "completed",
-                  "rejected", "timed_out", "cancelled", "wait_us", "compute_us"):
+    for field in ("workers", "running", "queued", "completed", "rejected", "timed_out",
+                  "cancelled", "wait_us", "compute_us"):
         count(activity[field])
-    require(activity["workers"] > 0 and activity["max_wait_ms"] > 0)
+    require(activity["workers"] > 0)
+    if activity["queue_capacity"] is not None:
+        count(activity["queue_capacity"])
+    if activity["max_wait_ms"] is not None:
+        require(count(activity["max_wait_ms"]) > 0)
     require(activity["completed"] == completed and activity["cancelled"] == cancelled)
     require(activity["rejected"] + activity["timed_out"] == rejected)
     require(activity["running"] == 0)
@@ -108,7 +112,8 @@ def agenda_login_exercises(transition, overload):
     require(count(overload["guides"]) == 2)
     activity = password_activity(overload, 1, 11, cancelled=1)
     require(activity["workers"] == 1 and activity["queue_capacity"] == 0 and
-            activity["timed_out"] == 0 and activity["queued"] == 0)
+            activity["max_wait_ms"] == 60000 and activity["timed_out"] == 0 and
+            activity["queued"] == 0)
     rejected = percentiles(overload["rejection_latency_us"])
     guide = percentiles(overload["guide_latency_us"])
     retry = count(overload["retry_us"])
@@ -154,7 +159,8 @@ def agenda(engine, lines):
         activity = password_activity(data, successes if operation == "login" else 0, rejected)
         results.append([*key, n, conflicts, rejected, *timing[:2], queries, f"{waited/attempts:.1f}"])
         if operation == "login":
-            logins.append([key[1], activity["workers"], activity["queue_capacity"], successes, *success,
+            queue = activity["queue_capacity"]
+            logins.append([key[1], activity["workers"], queue if queue is not None else "unset", successes, *success,
                            activity["rejected"], activity["timed_out"],
                            percentiles(refusal)[1] if rejected else "–",
                            f"{activity['wait_us']/successes:.1f}", f"{activity['compute_us']/successes:.1f}"])
