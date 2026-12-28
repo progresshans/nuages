@@ -8,7 +8,7 @@ Apple Silicon Mac에서 SQLite와 [격리된 PostgreSQL 17·MySQL 8.4](LOCAL_DEV
 
 ## 1. 연결과 기능 선택
 
-[`Project::start()`](../crates/nuages/src/app.rs)는 기존 DB와 이력을 점검한 뒤 앱을 시작한다. DB가 없거나 적용할 변경이 남아 있으면 중단한다. 파일 연결은 WAL, 외래키 검사와 잠금 대기 5초를 사용한다. 연결 풀의 기본 상한은 4개이며 `App::connections(n)`으로 바꾼다. 앱을 직접 실행한 경우 `app.close().await`로 풀을 닫는다.
+[`Project::start()`](../crates/nuages/src/app/runtime.rs)는 기존 DB와 이력을 점검한 뒤 앱을 시작한다. DB가 없거나 적용할 변경이 남아 있으면 중단한다. 파일 연결은 WAL, 외래키 검사와 잠금 대기 5초를 사용한다. 연결 풀의 기본 상한은 4개이며 `App::connections(n)`으로 바꾼다. 앱을 직접 실행한 경우 `app.close().await`로 풀을 닫는다.
 
 [DB 선택](../crates/nuages/src/db/connection.rs)은 앱 단위다. `App::database_url`, 또는 `Database::from_url`을 거쳐 `App::database`에 전달한다. CLI의 `DATABASE_URL`은 명시된 경우 앱 설정보다 우선한다. `Project::database_path()`는 SQLite에서 파일 경로, 서버에서 `None`을 돌려준다. SQLx 연결 옵션과 풀은 앱 내부에서 관리한다.
 

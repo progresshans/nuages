@@ -12,7 +12,7 @@ enum Severity {
 
 /// A local application check. Give a module's diagnostics a stable prefix,
 /// e.g. `billing.currency`. Messages and hints must be safe to log.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Check {
     code: &'static str,
     severity: Severity,
@@ -26,6 +26,8 @@ pub struct Check {
     location: Option<Registration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     related: Option<Registration>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reports: Vec<&'static str>,
     #[serde(skip)]
     deploy_only: bool,
 }
@@ -42,6 +44,7 @@ impl Check {
             subject: None,
             location: None,
             related: None,
+            reports: Vec::new(),
             deploy_only: false,
         }
     }
@@ -66,6 +69,17 @@ impl Check {
     }
     pub fn is_error(&self) -> bool {
         self.severity == Severity::Error
+    }
+
+    /// Named reads available when a mounted resource precludes direct
+    /// storage access. Their ordinary per-request policies still apply.
+    pub fn reports(&self) -> &[&'static str] {
+        &self.reports
+    }
+
+    pub(super) fn named_reports(mut self, names: impl Iterator<Item = &'static str>) -> Self {
+        self.reports = names.filter(|name| identifier(name)).collect();
+        self
     }
 
     pub(crate) fn subject(mut self, name: &str) -> Self {
@@ -169,7 +183,11 @@ impl fmt::Display for Check {
         if let Some(related) = self.related {
             write!(f, " (also at {related})")?;
         }
-        write!(f, " {} {}", self.message, self.hint)
+        write!(f, " {} {}", self.message, self.hint)?;
+        if !self.reports.is_empty() {
+            write!(f, " Available reports include {}.", self.reports.join(", "))?;
+        }
+        Ok(())
     }
 }
 
@@ -273,17 +291,40 @@ impl App {
         failure.map_or(origin, Err)
     }
 
+    /// Resolve all declarations without a database connection. The returned
+    /// [Project] keeps warnings for use before a migration or server start.
+    pub fn project(self, root: impl Into<PathBuf>) -> Result<Project> {
+        self.prepare(root.into(), false).map_err(|(error, _)| error)
+    }
+
     /// Evaluate declarations without a DB connection, server or environment
     /// overrides. The command also offers deployment and live database checks.
     pub fn diagnostics(self, root: impl Into<PathBuf>) -> Vec<Check> {
-        self.inspect_settings(root.into(), false).0
+        match self.prepare(root.into(), false) {
+            Ok(project) => project.diagnostics,
+            Err((_, issues)) => issues,
+        }
     }
 
     pub(crate) fn inspect_settings(
-        mut self,
+        self,
         root: PathBuf,
         deploy: bool,
     ) -> (Vec<Check>, Option<Project>) {
+        match self.prepare(root, deploy) {
+            Ok(project) => (project.diagnostics.clone(), Some(project)),
+            Err((_, issues)) => (issues, None),
+        }
+    }
+
+    // Normal startup, CLI inspection and offline tests share one resolution.
+    // Preserve the typed failure for callers of App::project, while the CLI
+    // and diagnostics receive only sanitized operator-facing checks.
+    fn prepare(
+        mut self,
+        root: PathBuf,
+        deploy: bool,
+    ) -> std::result::Result<Project, (Error, Vec<Check>)> {
         let mut issues = std::mem::take(&mut self.diagnostics);
         issues.retain(|issue| deploy || !issue.deploy_only);
         if deploy {
@@ -320,7 +361,7 @@ impl App {
         let before = issues.len();
         let registration_failure = self.failure.is_some();
         match self.assemble(root, &mut issues) {
-            Ok(project) => {
+            Ok(mut project) => {
                 if deploy && !project.definition.secure {
                     issues.push(Check::warning(
                         "nuages.deploy.https",
@@ -329,20 +370,27 @@ impl App {
                     ));
                 }
                 project.access_notes(&mut issues);
-                (issues, Some(project))
+                project.diagnostics = issues;
+                Ok(project)
             }
-            Err(_) => {
-                if !registration_failure && issues.len() == before {
+            Err(err) => {
+                if !registration_failure && !issues[before..].iter().any(Check::is_error) {
                     issues.push(Check::error("nuages.project.inconsistent", "The declarations cannot build a project.",
                         "Inspect App::project locally for the failing cross-declaration dependency."));
                 }
-                (issues, None)
+                Err((err, issues))
             }
         }
     }
 }
 
 impl Project {
+    /// Warnings from the same offline assembly that produced this project.
+    /// Includes neither live database checks nor opt-in deployment checks.
+    pub fn diagnostics(&self) -> &[Check] {
+        &self.diagnostics
+    }
+
     /// Verify installed migrations and declared keys without applying DDL
     /// or starting the HTTP server, workers or any application command.
     /// Use [Self::verified_constraints] to also retain the checked plan.

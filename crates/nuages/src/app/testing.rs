@@ -1,6 +1,6 @@
 //! Disposable current-schema fixtures, without the CLI's environment loading.
-use super::{App, Application, Client, Database, Error, Path, PathBuf, Policy, Result};
-use crate::Permission;
+use super::{App, Application, Database, Error, Path, PathBuf, Result};
+use crate::{Permission, client::Client, resource::Policy};
 
 /// A real running application backed by a private temporary SQLite project.
 /// Borrows as [Application] for `client()`, `test_user()`, `test_staff()`,
