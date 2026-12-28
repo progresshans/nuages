@@ -20,6 +20,7 @@ pub use mfa::{RecoveryCodes, StaffEnrollment};
 #[cfg(any(feature = "mfa", feature = "postgres", feature = "mysql"))]
 pub(crate) const STAFF_MFA_SCHEMA: &str = include_str!("mfa.sql");
 mod password;
+pub(crate) use password::PasswordCapacity;
 pub use password::{PasswordProfile, PasswordSnapshot};
 mod profile;
 mod recovery;

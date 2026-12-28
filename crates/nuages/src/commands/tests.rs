@@ -673,6 +673,31 @@ fn migration_syntax_selects_settings_once_and_keeps_private_values_out_of_errors
 }
 
 #[test]
+fn deployment_capacity_covers_mixed_credentials_without_exposing_account_settings() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let site = || App::new("Catalog");
+    assert!(site().project(root.path())?.password_capacity()?.is_none());
+
+    // The write profile does not change the readers enabled during an upgrade.
+    let accounts = Accounts::username()
+        .password_profile(PasswordProfile::Pbkdf2Sha256)
+        .password_memory_budget_mib(64)
+        .password_capacity(2, 0)
+        .password_max_wait(std::time::Duration::new(1, 25));
+    let project = site().accounts(accounts).project(root.path())?;
+    assert_eq!(
+        serde_json::to_value(project.password_capacity()?)?,
+        serde_json::json!({
+            "workers": 2, "queue_capacity": 0,
+            "max_wait": {"secs": 1, "nanos": 25},
+            "peak_argon2_mib": 38,
+        })
+    );
+    assert!(root.path().read_dir()?.next().is_none());
+    Ok(())
+}
+
+#[test]
 fn json_check_delivers_one_report_before_returning_failure() -> Result<()> {
     let invalid =
         App::new("Invalid").management("migrations", &[], "Reserved", async |_, _| Ok(()));

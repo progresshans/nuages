@@ -133,6 +133,13 @@ pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
     }
     let (declarations, project) = app.inspect_settings(".".into(), options.deploy);
     issues.extend(declarations);
+    let password_capacity = if options.deploy
+        && let Some(project) = &project
+    {
+        project.password_capacity()?
+    } else {
+        None
+    };
     let mut engine = None;
     let mut database = if options.database {
         "skipped"
@@ -162,15 +169,25 @@ pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
         let binary = binary
             .as_deref()
             .and_then(|path| path.file_name()?.to_str());
-        Output::line(json!({
+        let mut report = json!({
             "version": 1, "nuages": env!("CARGO_PKG_VERSION"), "binary": binary,
             "ok": ok, "deploy": options.deploy, "database": database, "engine": engine,
             "issues": issues,
-        }))
+        });
+        if let Some(capacity) = password_capacity {
+            report["password_capacity"] = json!(capacity);
+        }
+        Output::line(report)
     } else {
         let mut output = Output::default();
         for issue in issues {
             output.diagnostic(issue);
+        }
+        if let Some(capacity) = password_capacity {
+            output.push(format!(
+                "Password capacity per Auth (workers={}, queue_capacity={}, max_wait={:?}, nominal peak Argon2 memory={} MiB).",
+                capacity.workers, capacity.queue_capacity, capacity.max_wait, capacity.peak_argon2_mib,
+            ));
         }
         if options.database {
             output.push(format!(

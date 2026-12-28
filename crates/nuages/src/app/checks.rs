@@ -385,6 +385,13 @@ impl App {
 }
 
 impl Project {
+    pub(crate) fn password_capacity(&self) -> Result<Option<crate::auth::PasswordCapacity>> {
+        self.accounts
+            .as_ref()
+            .map(crate::auth::Accounts::effective_password_capacity)
+            .transpose()
+    }
+
     /// Warnings from the same offline assembly that produced this project.
     /// Includes neither live database checks nor opt-in deployment checks.
     pub fn diagnostics(&self) -> &[Check] {
