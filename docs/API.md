@@ -650,7 +650,7 @@ pub fn preview_route() -> Route {
 - `Key<M>`·`Ref<M>`·`UuidKey<M>`·`UuidRef<M>`·`ObjectId`·`Revision`·`Date`·`LocalTime`·`UtcDateTime`·`Decimal<P, S>`는 [기본 스칼라 명세](../crates/nuages/src/dto.rs)를 사용한다. 직접 선언한 DTO의 `Ref<M>`는 양의 정수 문자열, `UuidRef<M>`는 UUID 문자열로 키만 전달한다. 대상 모델을 조회하거나 권한을 부여하지 않는다. 등록한 리소스의 중첩 응답과 필드 정책은 그대로 유지한다. 날짜 형식 표시만으로 실제 달력 값까지 검증되지는 않는다.
 - 집계 결과를 문자열로 보내려면 응답 필드의 타입을 `nuages::dto::Count` 또는 `nuages::dto::PositiveCount`로 선언한다. `Count::new(updated)?`는 0 이상을, `PositiveCount::new(rank)?`는 1 이상을 검사한다. 두 타입 모두 JSON 문자열로 직렬화되고 기존 문자열 스키마를 유지한다. `"9007199254740993"`처럼 큰 정수도 자릿수가 보존된다. [Shop의 지출 보고서](../examples/shop/src/spending.rs)와 [승인 집계](../examples/shop/src/approval.rs)에서는 별도 `#[schemars(with = ...)]` 없이 이 타입을 쓴다.
 - `new`에는 `i64`·`u64` 등 `i128`로 변환할 수 있는 정수를 넣는다. 더 큰 값은 정규 십진 문자열을 `parse`하거나 역직렬화한다. 부호·공백·선행 0과 JSON 숫자는 허용하지 않는다. 누락된 집계는 `Option<Count>`로 표현하면 값 없음과 0을 구별할 수 있다. 음수도 유효한 증감량에는 기존 부호 있는 형식을 유지한다.
-- 문자열로 받는 양의 `i64`는 `#[schemars(with = "nuages::dto::PositiveI64")]`로 선언한다. [주문 수량](../examples/shop/src/orders.rs)이 여기에 해당한다. 같은 범위를 적용할 수 없는 큰 집계에는 `PositiveInteger` 또는 `NonNegativeInteger`를 쓴다. 두 표기는 각각 양수와 0 이상의 정규 십진 문자열로, 64비트 저장 한도를 추가하지 않는다.
+- 양의 `i64`를 문자열로 보내는 응답에는 `#[schemars(with = "nuages::dto::PositiveI64")]`를 쓸 수 있다. [주문 영수증](../examples/shop/src/orders.rs)이 여기에 해당한다. 범위가 더 큰 집계에는 `PositiveInteger` 또는 `NonNegativeInteger`를 쓴다. 두 표기는 각각 양수와 0 이상의 정규 십진 문자열로, 64비트 저장 한도를 추가하지 않는다.
 - 요청은 객체로 감싼다. `{"lines":[...]}` 같은 중첩 배열과 최상위 배열 응답을 사용할 수 있다. 요청 명세의 최상위 타입으로 배열만 지정하면 앱 구성 단계에서 오류가 난다.
 - 위 `post_typed`에서는 변환된 입력을 두 번째 인자로 받는다. 일반 `Route::post`에 `dto::request::<T>`를 직접 지정한다면 핸들러의 `ctx.input::<T>()`에도 같은 타입을 사용한다. 수동 선언과 Rust 처리기 사이의 타입 일치를 컴파일러가 전부 확인할 수는 없다. [오류 경로와 응답 검사](WEB.md#p27-입력-오류와-스키마-참조) 및 [변경 안내](UPGRADING.md#p27-모델-폼과-api)를 참고한다.
 
@@ -1009,7 +1009,9 @@ pub struct Product {
 }
 ```
 
-[주문 폼과 라우팅](../examples/shop/src/routes/checkout.rs)에서 `Route::post`로 JSON을 받고, `.with_image()`를 붙인 경로는 multipart 안의 `data`와 `file`을 받는다. `ctx.input::<PlaceOrder>()`는 같은 타입을 읽는다. DB에 연결하기 전 경로와 입출력 타입에서 OpenAPI를 만든다. Shop과 Agenda는 [`nuages/dto`](#전송-구조체에서-요청과-응답-만들기)를 선택하고 공통 생성기를 사용한다.
+[주문 폼](../examples/shop/src/routes/checkout.rs)의 `Input::for_value(Line::QUANTITY).required()`는 저장 모델의 양수 제약과 레이블을 읽는다. 이 입력은 업무 명령의 인자다. 리소스의 쓰기 허용 필드나 기존 보고서의 선택 가능 열을 바꾸지 않는다. 같은 폼으로 HTML, JSON, 이미지 첨부의 `data`와 승인 요청을 검증한다. HTTP를 거치지 않는 명령에서도 `Line::QUANTITY.parse_integer`로 직접 입력과 합산을 확인한다.
+
+`dto`를 켜고 `Route::create_with(name, path, form, handler)` 또는 `Route::accept_with(name, path, form, handler)`를 쓰면 폼이 요청 명세를 정하고 핸들러는 정리된 값을 `Deserialize` 타입으로 받는다. 입력 DTO에 `JsonSchema`나 같은 길이·숫자 범위를 다시 선언할 필요가 없다. `Creation`과 `Acceptance`의 신규 응답은 201과 202, 재전송은 모두 200이다. 자체 입력 스키마가 필요한 경우에는 폼 자리에 스키마 함수를 넘길 수 있다. 폼이 없는 DTO 전용 경로는 `create_typed`와 `accept_typed`를 쓴다.
 
 ### 조회와 주문의 권한 경계
 

@@ -130,7 +130,7 @@ pub struct Line {
     pub currency: String,
     #[column(min = 0)]
     pub unit_price_minor: i64,
-    #[column(min = 1)]
+    #[column(label = "수량", min = 1)]
     pub quantity: i64,
 }
 

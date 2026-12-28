@@ -26,6 +26,57 @@ fn talk() -> Form {
 }
 
 #[test]
+fn model_quantity_and_wire_schema_share_the_positive_integer_range() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "test.Stock", table = "stock")]
+    struct Stock {
+        id: Key<Self>,
+        #[column(min = 1)]
+        seats: i64,
+        #[column(private)]
+        cost: i64,
+    }
+    let arg = Form::new().field(Input::for_value(Stock::SEATS).required());
+    assert!(arg.json(br#"{"seats":"2"}"#).is_ok());
+    assert!(arg.encoded(b"seats=0").is_err());
+    assert!(
+        Form::new()
+            .field(Input::for_create(Stock::SEATS))
+            .schema()
+            .is_err()
+    );
+    for denied in [
+        Input::for_value(Stock::COST),
+        Input::for_value(Stock::ID),
+        Input::for_value(Stock::SEATS).min(0),
+    ] {
+        assert!(Form::new().field(denied).schema().is_err());
+    }
+    let form = Form::new().field(Input::for_create(Talk::CAPACITY).alias("seats"));
+    let spec = form.schema()?;
+    let standard = jsonschema::draft202012::new(&spec).unwrap();
+    assert_eq!(spec["required"], json!(["seats"]));
+    for (raw, valid) in [
+        ("1", true),
+        ("9223372036854775807", true),
+        ("0", false),
+        ("-1", false),
+        ("+1", false),
+        ("01", false),
+        ("9223372036854775808", false),
+    ] {
+        let request = json!({"seats":raw});
+        assert_eq!(standard.is_valid(&request), valid, "{raw}");
+        assert_eq!(form.json(&serde_json::to_vec(&request)?).is_ok(), valid);
+        assert_eq!(
+            form.encoded(format!("seats={raw}").as_bytes()).is_ok(),
+            valid
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_standard_validator_accepts_every_valid_spelling_of_trimmed_text() -> Result<()> {
     let form = Form::new().field(Input::text("title").trim().max_len(32).required());
     let spec = form.schema()?;
