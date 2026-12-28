@@ -53,7 +53,10 @@ async fn tag_upgrade_preserves_data_and_allocated_keys() -> Result<()> {
     assert!(first.make()?.is_some());
     let (create_plan, complete) = first.plan(db.sqlite()).await?;
     assert!(complete && create_plan.contains("AUTOINCREMENT"));
-    assert!(first.status(db.sqlite()).await?.contains("pending"));
+    assert_eq!(
+        first.status(db.sqlite()).await?.entries[0].state,
+        crate::data::MigrationState::Pending
+    );
     assert_eq!(first.apply(db.sqlite()).await?, 1);
     assert_eq!(first.apply(db.sqlite()).await?, 0);
     assert!(!Tag::NAME.field().readable);
