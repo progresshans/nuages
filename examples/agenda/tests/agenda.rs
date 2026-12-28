@@ -443,9 +443,11 @@ async fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -
     assert!(plain.get("password_capacity").is_none());
     let capacity = &deploy["password_capacity"];
     assert!(capacity["workers"].as_u64().unwrap() > 0);
-    assert!(capacity["queue_capacity"].is_u64());
-    let wait: std::time::Duration = serde_json::from_value(capacity["max_wait"].clone())?;
-    assert!(!wait.is_zero());
+    assert_eq!(
+        capacity.get("queue_capacity"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(capacity.get("max_wait"), Some(&serde_json::Value::Null));
     assert!(capacity["peak_argon2_mib"].as_u64().unwrap() > 0);
     let issues = deploy["issues"].as_array().unwrap();
     for code in ["nuages.deploy.https", "agenda.directory.disabled"] {
@@ -489,7 +491,10 @@ async fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -
     }
     let human = cli(&["check", "--deploy"]).output()?;
     assert!(human.status.success());
-    assert!(String::from_utf8_lossy(&human.stdout).contains("Password capacity per Auth"));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("Password capacity per Auth"));
+    assert!(text.contains("queue_capacity=unset"));
+    assert!(text.contains("max_wait=unset"));
     assert!(String::from_utf8_lossy(&human.stderr).contains("agenda.directory.disabled"));
     let database = ["check", "--format", "json", "--database"];
     let reason = |result: &serde_json::Value, detail: &str| {

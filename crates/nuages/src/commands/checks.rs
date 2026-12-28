@@ -184,9 +184,15 @@ pub(super) fn run(mut app: App, options: Options) -> Result<Output> {
             output.diagnostic(issue);
         }
         if let Some(capacity) = password_capacity {
+            let queue = capacity
+                .queue_capacity
+                .map_or_else(|| "unset".to_owned(), |n| n.to_string());
+            let wait = capacity
+                .max_wait
+                .map_or_else(|| "unset".to_owned(), |d| format!("{d:?}"));
             output.push(format!(
-                "Password capacity per Auth (workers={}, queue_capacity={}, max_wait={:?}, nominal peak Argon2 memory={} MiB).",
-                capacity.workers, capacity.queue_capacity, capacity.max_wait, capacity.peak_argon2_mib,
+                "Password capacity per Auth (workers={}, queue_capacity={queue}, max_wait={wait}, nominal peak Argon2 memory={} MiB).",
+                capacity.workers, capacity.peak_argon2_mib,
             ));
         }
         if options.database {
