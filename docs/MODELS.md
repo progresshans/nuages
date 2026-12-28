@@ -6,9 +6,11 @@ Nuages의 [게시판 예시](API.md#작업에-맞는-선언-고르기)에서는 
 
 ## 모델에서 조회하고 실행하기
 
-저장 전용 모델에서는 평소 연결을 넘기지 않는다. 아래는 `Product`가 등록된 앱의 예다. 모델의 `filter`나 `order_by`에서 시작하거나, 기존 조건을 보존하려면 그 조회에 이어서 쓴다. 모델 상수와 `cols()`도 사용할 수 있다.
+저장 전용 모델에서는 평소 연결을 넘기지 않는다. 아래는 [판매 여부·가격·재고가 있는 Product](#모델에서-조건과-정렬-선택하기)를 등록한 앱의 예다. 모델의 `filter`나 `order_by`에서 시작하거나, 기존 조건을 보존하려면 그 조회에 이어서 쓴다. 모델 상수와 `cols()`도 사용할 수 있다.
 
 ```rust
+projection!(ProductView for Product { id, stock, price });
+
 let product = Product::get(id).await?;
 let active = Product::filter(|p| p.is_active & p.stock.gt(0));
 let offers = active.clone().desc(|p| p.price).limit(20).all().await?;
