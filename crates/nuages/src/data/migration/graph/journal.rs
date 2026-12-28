@@ -21,12 +21,8 @@ pub(in crate::data::migration) struct Event {
 }
 
 impl Event {
-    pub(in crate::data::migration) fn status(&self, last_applied: usize) -> &'static str {
-        if self.undone_by.is_some_and(|id| id <= last_applied) {
-            "unapplied"
-        } else {
-            "applied"
-        }
+    pub(in crate::data::migration) fn is_unapplied(&self, last_applied: usize) -> bool {
+        self.undone_by.is_some_and(|id| id <= last_applied)
     }
 }
 

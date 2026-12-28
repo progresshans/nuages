@@ -40,6 +40,7 @@ impl History {
                 .as_mut()
                 .ok_or(Error::Internal)?
                 .install_checkpoint(through, &apps, &mut rows);
+            self.replacements.installed_apps = apps;
         }
         self.bind_apps(rows)?.compact(through, checksum)
     }

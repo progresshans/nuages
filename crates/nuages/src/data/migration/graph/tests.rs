@@ -341,7 +341,12 @@ async fn installed_order_survives_new_earlier_app_and_a_renamed_column() -> Resu
             .upgrade(Upgrade::rename::<Renamed>("amount", "units")),
     )?;
     assert_eq!(next.graph()?.nodes[0].id.app, "alerts");
-    assert!(next.status(&mut db).await?.starts_with(&applied));
+    assert!(
+        next.status(&mut db)
+            .await?
+            .entries
+            .starts_with(&applied.entries)
+    );
     assert_eq!(next.apply(&mut db).await?, 2);
     assert_eq!(next.apply(&mut db).await?, 0);
     assert_eq!(

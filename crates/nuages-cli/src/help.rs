@@ -269,7 +269,7 @@ fn migrations(action: &str) -> Option<&'static str> {
             "nuages migrations constraints [--verify]\n\nShow the model constraint plan for the configured database as JSON. Add --verify to inspect the existing database and require current, matching migrations without applying changes."
         }
         "status" => {
-            "nuages migrations status\n\nCompare the selected database's installed migrations with local history.\nUse nuages migrations plan to review pending steps."
+            "nuages migrations status [--json]\n\nCompare the selected database's installed migrations with local history.\nUse --json for app identities, squash coverage and recovery commands.\nReview migrations plan before changes. After resuming an interrupted step,\ncheck the original target for any remaining work."
         }
         "plan" => {
             "nuages migrations plan [--target N|app.name]\nnuages migrations plan --unapply app.name\nnuages migrations plan --reverse [--target N]\nnuages migrations plan --squashed\n\nPreview forward or reverse steps for the selected database. Use --squashed\nonly for an empty installation with a reviewed replacement history."

@@ -969,7 +969,35 @@ impl Pool {
         }
     }
 
+    pub(crate) async fn migration_status(
+        &self,
+        m: &Migrations,
+    ) -> Result<crate::data::MigrationStatus> {
+        // Keep each driver's inspection future off the caller's stack.
+        match self {
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(pool, _) => {
+                let mut c = pool.acquire().await?;
+                Box::pin(m.status(&mut c)).await
+            }
+            #[cfg(feature = "postgres")]
+            Self::Postgres(pool, _) => {
+                let mut c = pool.acquire().await?;
+                Box::pin(m.status_pg(&mut c)).await
+            }
+            #[cfg(feature = "mysql")]
+            Self::MySql(pool, _) => {
+                let mut c = pool.acquire().await?;
+                c.close_on_drop();
+                Box::pin(m.status_mysql(&mut c)).await
+            }
+        }
+    }
+
     pub(crate) async fn migrate(&self, m: &Migrations, command: &str) -> Result<String> {
+        if command == "status" {
+            return Ok(Box::pin(self.migration_status(m)).await?.to_string());
+        }
         Ok(self.migrate_with_tip(m, command).await?.0)
     }
 
@@ -982,7 +1010,7 @@ impl Pool {
         command: &str,
     ) -> Result<(String, bool)> {
         macro_rules! apply {
-            ($p:expr,$apply:ident,$status:ident,$plan:ident,$check:ident,$revert:ident,$reverse:ident) => {{
+            ($p:expr,$apply:ident,$plan:ident,$check:ident,$revert:ident,$reverse:ident) => {{
                 // Keep the largest driver-specific plan, check or apply
                 // future out of every caller, including application startup.
                 // This owns the same lease and never spawns a separate task.
@@ -1009,7 +1037,6 @@ impl Pool {
                         )),
                         "plan-reverse" => Ok((m.$reverse(&mut c).await?, false)),
                         "plan" => m.$plan(&mut c).await,
-                        "status" => Ok((m.$status(&mut c).await?, false)),
                         "check" => m.$check(&mut c).await.map(|()| (String::new(), false)),
                         _ => Err(Error::Invalid("migration command")),
                     }
@@ -1020,23 +1047,16 @@ impl Pool {
         match self {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(p, _) => {
-                apply!(p, apply_sqlite, status, plan, check, revert, plan_reverse)
+                apply!(p, apply_sqlite, plan, check, revert, plan_reverse)
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres(p, _) => apply!(
-                p,
-                apply_pg,
-                status_pg,
-                plan_pg,
-                check_pg,
-                revert_pg,
-                plan_reverse_pg
-            ),
+            Self::Postgres(p, _) => {
+                apply!(p, apply_pg, plan_pg, check_pg, revert_pg, plan_reverse_pg)
+            }
             #[cfg(feature = "mysql")]
             Self::MySql(p, _) => apply!(
                 p,
                 apply_mysql,
-                status_mysql,
                 plan_mysql,
                 check_mysql,
                 revert_mysql,

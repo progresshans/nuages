@@ -1058,7 +1058,23 @@ pub(in crate::data::migration) async fn interrupt_keys(
     let batch = plan.batches.last().unwrap();
     interrupt_key_step(pool, &plan, batch, reverse).await?;
     if pool.dialect() == Dialect::MySql {
-        let status = pool.migrate(m, "status").await?;
+        let report = pool.migration_status(m).await?;
+        let status = report.to_string();
+        let retry = report
+            .entries
+            .iter()
+            .find_map(|entry| entry.recovery.as_ref())
+            .unwrap();
+        if reverse {
+            assert_eq!(retry.plan, "migrations plan --reverse");
+            assert_eq!(retry.resume, "migrations revert");
+        } else {
+            assert_eq!(retry.plan, format!("migrations plan --target {}", batch.id));
+            assert_eq!(
+                retry.resume,
+                format!("migrations apply --target {}", batch.id)
+            );
+        }
         let total = batch.steps(reverse).len();
         assert!(status.contains(&format!("observed=1/{total}")), "{status}");
         assert!(
