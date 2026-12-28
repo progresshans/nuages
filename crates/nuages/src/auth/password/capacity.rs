@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, oneshot},
+    sync::{Semaphore, oneshot},
     task::spawn_blocking,
     time::{Instant, timeout_at},
 };
@@ -106,7 +106,8 @@ pub struct PasswordSnapshot {
     pub queue_capacity: u16,
     pub max_wait: Duration,
     pub running: u64,
-    /// Jobs awaiting a permit or a blocking thread.
+    /// Jobs awaiting a permit or a blocking thread. Includes abandoned
+    /// submissions until the runtime drains them without doing any work.
     pub queued: u64,
     /// Finished calculations, including invalid credentials.
     pub completed: u64,
@@ -187,24 +188,29 @@ impl Executor {
             self.counts.rejected.fetch_add(1, Relaxed);
             Error::Unavailable
         })?;
-        let mut pending = Pending::new(&self.counts);
+        let mut pending = Pending {
+            counts: &self.counts,
+            handled: false,
+        };
+        let queued = Queued::new(&self.counts);
         let worker = timeout_at(deadline, self.available.clone().acquire_owned())
             .await
             .map_err(|_| pending.timeout())?
             .map_err(|_| Error::Unavailable)?;
 
-        // A blocking task may wait in Tokio's own queue. Don't give it the
-        // password or permits until a thread is actually ready to work. On
-        // timeout/cancellation the pending sender disappears and the thread
-        // never receives work, even if it runs hours later.
+        // Tokio can queue a blocking job even after the client times out
+        // or disconnects. Bound those submissions too. The task owns both
+        // permits through completion, but never has the password unless a
+        // live caller hands it over after a thread is ready.
         let (ready, thread) = oneshot::channel();
         let task = spawn_blocking(move || {
+            let _permits = (worker, slot);
             let (start, go) = oneshot::channel::<(F, Active)>();
-            ready.send(start).map_err(|_| Error::Cancelled)?;
+            ready.send((start, queued)).map_err(|_| Error::Cancelled)?;
             let (work, _active) = go.blocking_recv().map_err(|_| Error::Cancelled)?;
             work()
         });
-        let start = timeout_at(deadline, thread)
+        let (start, queued) = timeout_at(deadline, thread)
             .await
             .map_err(|_| pending.timeout())?
             .map_err(|_| Error::Internal)?;
@@ -212,33 +218,39 @@ impl Executor {
             return Err(pending.timeout());
         }
         pending.handled = true;
-        drop(pending);
+        drop(queued);
         let started = Instant::now();
         self.counts.running.fetch_add(1, Relaxed);
         let active = Active {
             counts: self.counts.clone(),
             wait: started - since,
             started,
-            _permits: (worker, slot),
         };
         start.send((work, active)).map_err(|_| Error::Internal)?;
         task.await.map_err(|_| Error::Internal)?
     }
 }
 
-// Dropping the future before dispatch releases both permits synchronously.
+// Queue occupancy follows physical submissions, whereas the deadline
+// and cancellation counters follow client futures.
+struct Queued(Arc<Counters>);
+impl Queued {
+    fn new(counts: &Arc<Counters>) -> Self {
+        counts.queued.fetch_add(1, Relaxed);
+        Self(counts.clone())
+    }
+}
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.0.queued.fetch_sub(1, Relaxed);
+    }
+}
+
 struct Pending<'a> {
     counts: &'a Counters,
     handled: bool,
 }
-impl<'a> Pending<'a> {
-    fn new(counts: &'a Counters) -> Self {
-        counts.queued.fetch_add(1, Relaxed);
-        Self {
-            counts,
-            handled: false,
-        }
-    }
+impl Pending<'_> {
     fn timeout(&mut self) -> Error {
         self.handled = true;
         self.counts.timed_out.fetch_add(1, Relaxed);
@@ -247,7 +259,6 @@ impl<'a> Pending<'a> {
 }
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        self.counts.queued.fetch_sub(1, Relaxed);
         if !self.handled {
             self.counts.cancelled.fetch_add(1, Relaxed);
         }
@@ -258,7 +269,6 @@ struct Active {
     counts: Arc<Counters>,
     wait: Duration,
     started: Instant,
-    _permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
 }
 impl Drop for Active {
     fn drop(&mut self) {
@@ -409,8 +419,8 @@ mod tests {
         rt.block_on(async {
             let executor = Executor::new(
                 Accounts::username()
-                    .password_capacity(1, 0)
-                    .password_max_wait(Duration::from_millis(20))
+                    .password_capacity(2, 0)
+                    .password_max_wait(Duration::from_millis(50))
                     .password_limits,
             )
             .unwrap();
@@ -438,14 +448,29 @@ mod tests {
                     snapshot.timed_out,
                     snapshot.cancelled
                 ),
-                (0, 0, 1, 0)
+                (0, 1, 1, 0)
             );
-            assert_eq!(executor.available.available_permits(), 1);
-            assert_eq!(executor.capacity.available_permits(), 1);
+            let clone = executor.clone();
+            let abandoned = tokio::spawn(async move { clone.run(|| Ok(())).await });
+            until(|| executor.snapshot().queued == 2).await;
+            abandoned.abort();
+            assert!(abandoned.await.unwrap_err().is_cancelled());
+            assert_eq!(executor.snapshot().cancelled, 1);
+            assert_eq!(executor.available.available_permits(), 0);
+            assert_eq!(executor.capacity.available_permits(), 0);
+            assert!(matches!(
+                executor.run(|| Ok(())).await,
+                Err(Error::Unavailable)
+            ));
+            assert_eq!(executor.snapshot().rejected, 1);
+            assert_eq!(executor.snapshot().queued, 2);
             finish.send(()).unwrap();
             blocker.await.unwrap();
             spawn_blocking(|| ()).await.unwrap();
             assert!(!executed.load(Relaxed));
+            assert_eq!(executor.snapshot().queued, 0);
+            assert_eq!(executor.available.available_permits(), 2);
+            assert_eq!(executor.capacity.available_permits(), 2);
         });
     }
 }
