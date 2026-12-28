@@ -17,6 +17,23 @@ struct Plan {
     widths: Vec<usize>,
 }
 
+// Explicit experiment inputs are read only for the capacity profile. Never
+// let an exported tuning option silently change a default measurement.
+fn capacity() -> Result<Accounts> {
+    fn number(key: &'static str) -> Result<u16> {
+        env::var(key)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or(Error::Invalid(key))
+    }
+    let workers = number("NUAGES_LOGIN_WORKERS")?;
+    let queued = number("NUAGES_LOGIN_QUEUE")?;
+    let seconds = number("NUAGES_LOGIN_WAIT_SECONDS")?;
+    Ok(Accounts::default()
+        .password_capacity(workers, queued)
+        .password_max_wait(Duration::from_secs(seconds.into())))
+}
+
 impl Plan {
     fn select() -> Result<Self> {
         use PasswordProfile::{Argon2id7MiB, Argon2id19MiB, Pbkdf2Sha256};
@@ -27,12 +44,13 @@ impl Plan {
         }
         let (name, profile) = match env::var("NUAGES_LOGIN_PROFILE").as_deref() {
             Ok("default") => ("default", None),
+            Ok("capacity") => ("capacity", None),
             Ok("argon7") => ("argon7", Some(Argon2id7MiB)),
             Ok("argon19") => ("argon19", Some(Argon2id19MiB)),
             Ok("pbkdf2") => ("pbkdf2", Some(Pbkdf2Sha256)),
             _ => {
                 return Err(Error::Invalid(
-                    "select NUAGES_LOGIN_PROFILE=default, argon7, argon19 or pbkdf2",
+                    "select NUAGES_LOGIN_PROFILE=default, capacity, argon7, argon19 or pbkdf2",
                 ));
             }
         };
@@ -59,6 +77,7 @@ impl Plan {
         // The unmodified app exercises the production defaults. In paired
         // comparisons, admit an entire burst and keep CPU/queue limits equal.
         let app = match profile {
+            None if name == "capacity" => app.accounts(capacity()?),
             None => app,
             Some(p) => app.accounts(
                 Accounts::default()
@@ -257,7 +276,7 @@ async fn measure(app: &TestApp, profile: &str, users: &[UserInput]) -> Result<()
     );
     assert_eq!(after.cancelled, before.cancelled);
     assert_eq!((after.running, after.queued), (0, 0));
-    if profile != "default" {
+    if !matches!(profile, "default" | "capacity") {
         assert_eq!(rejected, 0, "paired comparison requires all sign-ins");
     }
     let next = &users[refused().next().map_or(0, |s| s.index)];
