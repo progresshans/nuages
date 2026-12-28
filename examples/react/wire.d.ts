@@ -45,7 +45,7 @@ export interface Descriptor<Method extends string, Path extends string, Status e
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>;
 export function connectGenerated<Call, Client>(
-  client: string,
+  client: string | Readonly<Record<keyof Client, string>>,
   bind: (call: Call) => Client,
   operations: Readonly<Record<keyof Client, Descriptor<string, string, number>>>,
   send: Send,

@@ -17,7 +17,7 @@ const clients = {
       logout: { method: "POST", success: "204" },
       articles_list: { method: "GET", paged: true },
       articles_detail: { method: "GET", key: true },
-      articles_update: { method: "PATCH", key: true, body: ["version"], conflict: true },
+      articles_update: { emptyWhenHidden: true, method: "PATCH", key: true, body: ["version"], conflict: true },
     },
   },
   shop: {
@@ -60,7 +60,23 @@ const clients = {
   },
 };
 
+// An application can name only the methods it calls. HTTP details come
+// from describe/OpenAPI. Named example profiles additionally pin the
+// business assumptions their screens rely on (e.g. approval is asynchronous).
 export function profile(client) {
+  if (record(client)) {
+    const entries = Object.entries(client);
+    const ids = new Set();
+    requireContract(entries.length > 0, "operation selection");
+    const methods = entries.map(([name, id]) => {
+      requireContract(/^[A-Za-z][A-Za-z0-9_]*$/.test(name) &&
+        !Object.hasOwn(Object.prototype, name) && name !== "then" &&
+        typeof id === "string" && id.length > 0 && !ids.has(id), "operation selection");
+      ids.add(id);
+      return [name, { id, infer: true }];
+    });
+    return { title: "Nuages", methods: Object.fromEntries(methods) };
+  }
   requireContract(typeof client === "string" && Object.hasOwn(clients, client), "client");
   return clients[client];
 }
@@ -211,6 +227,10 @@ function schema(source, location, input = false) {
         check(kinds.includes("string") && [keyPattern, amountPattern, nonBlankPattern].includes(value), key);
         result.pattern = value;
         break;
+      case "x-empty-as-null":
+        check(input && kinds.includes("string") && kinds.includes("null") && value === true, key);
+        result[key] = value;
+        break;
       case "x-trim": case "x-custom-normalization": case "x-custom-validation":
         check(input && kinds.includes("string") && value === true, key);
         result[key] = value;
@@ -278,7 +298,33 @@ function lifecycle(source, definition, contract, ok) {
   if (Object.keys(headers).length) contract.headers = headers;
 }
 
+function inferred(method, path, op, id) {
+  const ok = (condition, field) => requireContract(condition, id + "." + field);
+  ok(["GET", "POST", "PATCH", "PUT", "DELETE"].includes(method), "method");
+  ok(record(op.responses), "responses");
+  const has = status => Object.hasOwn(op.responses, status);
+  const conditional = has(304);
+  const extra = [201, 202].filter(has);
+  ok(!conditional || method === "GET", "responses.304");
+  ok(extra.length === 0 || (method === "POST" && extra.length === 1), "responses");
+  const primary = has(200) ? "200" : (extra.length ? String(extra[0]) : "204");
+  ok(!has(204) || (!conditional && !has(202) && !(has(200) && has(201)) &&
+    (primary === "204" || method !== "GET")), "responses.204");
+  ok(!op.requestBody || !["GET", "DELETE"].includes(method), "requestBody");
+  const guest = op["x-guest"] === true;
+  const anonymous = Array.isArray(op.security) && op.security.some(rule => record(rule) && !Object.keys(rule).length);
+  ok(!guest || method === "POST", "security");
+  return {
+    id, method, key: path.includes("{id}"), org: path.includes("{org}"),
+    access: guest ? "guest" : (anonymous ? "public" : "session"),
+    body: op.requestBody ? [] : undefined,
+    success: primary, emptyWhenHidden: has(204) && primary !== "204",
+    conditional, additionalSuccess: has(200) && extra.length ? String(extra[0]) : undefined,
+  };
+}
+
 function operation(name, method, path, source, definition, title) {
+  if (definition.infer) definition = inferred(method, path, source, definition.id);
   const write = method !== "GET";
   const { key = false, org = false, body, access } = definition;
   const id = definition.id ?? name;
@@ -372,14 +418,15 @@ function operation(name, method, path, source, definition, title) {
       ok(etag?.required === true && etag.schema?.type === "string" &&
         Object.keys(etag.schema).length === 1, where + ".ETag");
     }
-    if (status === "200" || status === definition.additionalSuccess) {
+    if (status === "200" || status === definition.additionalSuccess ||
+        (status !== "204" && status === definition.success)) {
       ok(definition.success !== "204", where);
       contract.responses[status] = schema(reply.content?.["application/json"]?.schema, id + "." + where);
     } else if (status === "304" && definition.conditional) {
       ok(!Object.hasOwn(reply, "content"), where);
       contract.responses[status] = null;
     } else if (status === "204") {
-      ok(!reply.content && (definition.success === "204" || name === "articles_update"), where);
+      ok(!reply.content && (definition.success === "204" || definition.emptyWhenHidden), where);
       contract.responses[status] = null;
     } else {
       ok(/^[45]\d\d$/.test(status), where);

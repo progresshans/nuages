@@ -106,6 +106,32 @@ Board는 [공개 작업 ID](../../docs/API.md#공개-작업-id)를 기존 `artic
 
 저장소의 생성물은 기본 언어 설정으로 만들었다. `--check`는 지원 언어 목록까지 포함한 정확한 파일 비교다. `--features french`로 추가 언어를 등록하면 기본 생성물과 달라진다. [실행 시 검사](wire.js)는 기존 언어가 유지되는 확장을 허용하며 실제 서버의 `lang` 목록과 경로를 사용한다. 기존 언어가 사라지거나 작업 버전·응답 모양이 달라지면 요청을 보내기 전에 중단한다.
 
+## 새 앱에서 작업 ID만 골라 쓰기
+
+기본 관리자·HTML·API 서버에는 Node.js와 React가 필요 없다. 선택형 브라우저 클라이언트를 만들 때는 서버의 `describe` 결과와 호출할 작업의 ID만 준비한다. 예를 들어 Shop의 승인 요청과 진행 상태 조회만 분리할 수 있다.
+
+```js
+import { generatePair } from "./generate.js";
+
+const routes = { send: "shop.request_order", watch: "shop.order_progress" };
+const { javascript, types } = generatePair(document, routes);
+```
+
+생성한 JS와 타입을 같은 이름으로 `wire.js`·`wire.d.ts` 옆에 두고, 브라우저에서 같은 `routes`를 공유한다.
+
+```js
+import { nuages, operations } from "./orders.generated.js";
+import { connectGenerated } from "./wire.js";
+
+const client = await connectGenerated(routes, nuages, operations, fetch, () => session.csrf);
+const receipt = await client.send(org, order);
+const progress = await client.watch(org, receipt.body.id);
+```
+
+메서드 이름은 앱이 정한다. 경로, ID, 인자 순서, 본문, 인증 형태와 성공 상태는 서버 명세에서 읽는다. `202`는 처리 접수, `200`은 이 명령의 재전송 결과다. 조회에서 이전 ETag를 보내고 `304`를 받으면 본문을 읽지 않는다. [실행 예와 계약 변경 검사](order-requests.test.js)를 참고한다.
+
+지원 범위는 기존 예제와 같은 세션 기반 동일 출처 JSON, 양의 정수 `org`·`id` 경로와 단일 선택 쿼리 값이다. 지원하지 않는 스키마나 여러 개의 추가 성공 상태는 생성을 중단한다. 기존 이름 기반 프로필은 화면이 전제하는 필수 입력·상태·버전을 추가로 고정한다. 잘못된 선언은 생성할 때, 배포된 명세 변경은 연결할 때 확인한다.
+
 ## 타입스크립트와 비회원 문의
 
 브라우저에서 요청하는 함수는 `*.generated.js`에 있고 대응하는 타입은 `*.generated.d.ts`에 있다. [생성기](generate.js)는 두 결과를 모두 계산한 뒤 교체한다. 지원하지 않는 스키마는 작업과 필드 위치를 표시하고 중지한다. 교체 중 일반 파일 오류가 발생하면 이전 파일로 복구한다. 프로세스를 강제로 종료한 경우에는 `--check`로 다시 대조한다.

@@ -57,9 +57,10 @@ function javascript(client, title, operations) {
 export function generatePair(document, client = "board") {
   const definition = profile(client);
   const operations = select(document, client);
+  const binding = typeof client === "string" ? client : "nuages";
   return {
-    javascript: javascript(client, definition.title, operations),
-    types: declarations(document, client, definition, operations),
+    javascript: javascript(binding, definition.title, operations),
+    types: declarations(document, binding, definition, operations),
   };
 }
 
@@ -70,6 +71,7 @@ export function generate(document, client = "board") {
 // Stage and back up both files next to their destinations. Each rename is
 // atomic. Roll back earlier renames on a later I/O failure.
 export function update(document, client, directory, check = false) {
+  if (typeof client !== "string") throw new Error("Use generatePair for an application selection");
   const pair = generatePair(document, client);
   const files = [["js", pair.javascript], ["d.ts", pair.types]].map(([ext, source]) => {
     const name = client + ".generated." + ext;
