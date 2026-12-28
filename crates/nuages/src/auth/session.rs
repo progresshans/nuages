@@ -344,8 +344,8 @@ impl Auth {
     }
 
     /// Sign in locally, optionally supplying the staff authenticator or
-    /// one-time recovery code. Local factors remain protected even if
-    /// password throttling is delegated to an external service.
+    /// one-time recovery code. Local factors remain protected even when
+    /// password failure counting is unset or delegated.
     pub async fn login_with_factor(
         &self,
         session: &Session,
