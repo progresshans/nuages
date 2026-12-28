@@ -327,6 +327,8 @@ impl Migration {
         output.push_str(&format!("-- {:06} {direction}\n", self.id));
         if let Some(program) = &self.program {
             output.push_str(&program.preview(reverse));
+        } else if self.operations.is_empty() {
+            output.push_str("-- Join app migration branches without changing tables.\n");
         } else if self.script.is_empty() {
             output.push_str("-- Record the model label without changing the physical table.\n");
         }

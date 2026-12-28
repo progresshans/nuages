@@ -1,15 +1,23 @@
-//! Read only a candidate ID here. The normal engine inspector still verifies
+//! Read candidate positions here. The normal engine inspector still verifies
 //! the complete journal, DDL, live catalog and constraints before execution.
-//! Projects without a manifest do not issue any extra queries.
+//! A numbered history without a manifest issues no extra queries.
 use super::{History, Result};
 
 impl History {
+    fn installed_apps(self, mut rows: Vec<(i64, String)>) -> Result<Self> {
+        let first = rows.first().map(|row| row.0);
+        if let Some(graph) = &self.graph {
+            rows.retain(|(id, _)| *id > graph.base as i64);
+        }
+        self.bind_apps(rows)?.select(first)
+    }
+
     #[cfg(feature = "sqlite")]
     pub(in crate::data::migration) async fn for_sqlite(
         self,
         conn: &mut sqlx::SqliteConnection,
     ) -> Result<Self> {
-        if self.replacements.checksums.is_empty() {
+        if self.replacements.checksums.is_empty() && self.graph.is_none() {
             return Ok(self);
         }
         let exists: bool = sqlx::query_scalar(
@@ -18,6 +26,16 @@ impl History {
         )
         .fetch_one(&mut *conn)
         .await?;
+        if self.graph.is_some() {
+            let rows = if exists {
+                sqlx::query_as("SELECT id, checksum FROM main.nuages_migrations ORDER BY id")
+                    .fetch_all(conn)
+                    .await?
+            } else {
+                Vec::new()
+            };
+            return self.installed_apps(rows);
+        }
         let first = if exists {
             sqlx::query_scalar("SELECT id FROM main.nuages_migrations ORDER BY id LIMIT 1")
                 .fetch_optional(conn)
@@ -33,7 +51,7 @@ impl History {
         self,
         conn: &mut sqlx::PgConnection,
     ) -> Result<Self> {
-        if self.replacements.checksums.is_empty() {
+        if self.replacements.checksums.is_empty() && self.graph.is_none() {
             return Ok(self);
         }
         let exists: bool = sqlx::query_scalar(
@@ -43,6 +61,16 @@ impl History {
         )
         .fetch_one(&mut *conn)
         .await?;
+        if self.graph.is_some() {
+            let rows = if exists {
+                sqlx::query_as("SELECT id, checksum FROM nuages_migrations ORDER BY id")
+                    .fetch_all(conn)
+                    .await?
+            } else {
+                Vec::new()
+            };
+            return self.installed_apps(rows);
+        }
         let first = if exists {
             sqlx::query_scalar("SELECT id FROM nuages_migrations ORDER BY id LIMIT 1")
                 .fetch_optional(conn)
@@ -58,7 +86,7 @@ impl History {
         self,
         conn: &mut sqlx::MySqlConnection,
     ) -> Result<Self> {
-        if self.replacements.checksums.is_empty() {
+        if self.replacements.checksums.is_empty() && self.graph.is_none() {
             return Ok(self);
         }
         let exists: i64 = sqlx::query_scalar(
@@ -68,6 +96,16 @@ impl History {
         )
         .fetch_one(&mut *conn)
         .await?;
+        if self.graph.is_some() {
+            let rows = if exists != 0 {
+                sqlx::query_as("SELECT id, checksum FROM nuages_migrations ORDER BY id")
+                    .fetch_all(conn)
+                    .await?
+            } else {
+                Vec::new()
+            };
+            return self.installed_apps(rows);
+        }
         let first = if exists != 0 {
             sqlx::query_scalar("SELECT id FROM nuages_migrations ORDER BY id LIMIT 1")
                 .fetch_optional(conn)

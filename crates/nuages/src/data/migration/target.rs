@@ -5,7 +5,9 @@ use std::ops::Range;
 
 impl Migrations {
     pub(crate) fn through(&self, version: usize) -> Result<(Self, bool)> {
-        let count = self.history()?.entries.len();
+        let history = self.history()?;
+        history.numbered_target(version)?;
+        let count = history.entries.len();
         if version > count {
             return Err(unknown(version, count));
         }
