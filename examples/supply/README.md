@@ -165,11 +165,13 @@ fn inventory_editor(actor: &Actor) -> bool {
 
 ## 재고 현황 내려받기
 
-[상품 조회](src/inventory.rs)의 `ProductQueries`는 현재 수량이 발주 기준 이하인 상품을 고르는 `low_inventory()`를 제공한다. [재고 현황](src/restock.rs)은 `STOCK.read(report)?.low_inventory()`, 관리 화면의 JSON·CSV와 기준별 집계는 `view.objects().low_inventory()`를 사용한다. [같은 조건을 조합](../../docs/MODELS.md#자주-쓰는-조회에-이름-붙이기)해도 요청마다 이미 정해진 직원 권한과 공개 열은 유지된다.
+[상품 조회](src/inventory.rs)의 `ProductQueries`는 현재 수량이 발주 기준 이하인 상품을 고르는 `low_inventory()`를 제공한다. [재고 현황](src/restock.rs)은 `STOCK.read(report)?.low_inventory()`, 관리 화면의 JSON과 기준별 집계는 `view.objects().low_inventory()`, CSV는 `view.objects().select::<StockLine>().low_inventory()`를 사용한다. [같은 조건을 조합](../../docs/MODELS.md#자주-쓰는-조회에-이름-붙이기)해도 요청마다 이미 정해진 직원 권한과 공개 열은 유지된다.
 
 [직원용 재고 현황](http://127.0.0.1:18789/staff/)에서 현재 페이지의 부족 상품을 JSON이나 CSV로 내려받는다. [관리자에 등록한 두 경로](src/inventory.rs)는 같은 직원 권한과 재고 조건을 확인한다. `/admin/inventory/pages/low-csv/?page=1`은 첫 페이지의 UTF-8 CSV다. CSV는 상품 ID·품번·상품명·현재 수량·발주 기준 수량 뒤에 부족 수량을 마지막 열로 추가한다. 재고가 충분하면 열 이름만 남는다. JSON 내려받기는 기존 다섯 항목을 그대로 제공한다.
 
-[재고 열 선언](src/inventory.rs)은 `#[projection(read)]`를 사용한다. 관리 목록의 `.columns::<StockLine>()`과 CSV의 `.page_as::<StockLine>(...)`이 같은 다섯 열을 읽는다. CSV에서 표시할 순서와 부족 수량 계산은 앱에서 선택한다. 공개 카탈로그의 열과 재고 수정 권한은 별도로 지정한다.
+[재고 열 선언](src/inventory.rs)의 `#[projection(read)]`가 관리자 `.columns::<StockLine>()`과 화면·CSV의 `select::<StockLine>()`에 다섯 열을 제공한다. 직원 화면과 CSV는 `StockLine::shortage`로 계산한다. 관리자 `.display(…)`도 같은 계산 함수에 허용된 수량과 기준을 정수로 전달한다. 필요한 열이 숨겨진 경우 관리자 계산 칸은 생략하고, 해당 열이 반드시 필요한 구조체 조회는 거절한다. 공개 카탈로그와 재고 수정 권한은 별도로 지정한다.
+
+발주 기준별 집계는 `group_by(p.reorder_at).annotate((p.id.count(), p.on_hand.sum())).page(number)`로 읽는다. 원본 재고를 페이지별로 합치지 않고 DB에서 그룹을 만든 뒤 그 결과를 페이지로 나눈다. [권한과 집계](../../docs/MODELS.md#권한을-적용한-열-선택과-집계)
 
 직원용 CSV는 스프레드시트가 수식으로 해석할 수 있는 선행 부호가 있으면 셀 앞에 탭을 넣는다. 이 처리는 모든 프로그램의 재저장·재열기 동작까지 보장하지 않는다. 원문이나 숫자 문자열을 그대로 다시 처리하려면 JSON을 사용한다. [프레임워크의 응답과 전송 범위](../../docs/WEB.md#응답-헤더와-내려받기)
 
