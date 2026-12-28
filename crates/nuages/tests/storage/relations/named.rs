@@ -77,6 +77,25 @@ pub(super) async fn selected(
     assert!(page.has_next);
     assert_eq!(page.items[0].id, opening);
 
+    // Bounds are applied before the prefetch and never count child rows.
+    let (subset, stats) = measure_queries(programs.clone().limit(1).offset(1).all()).await;
+    let subset = subset?;
+    assert_eq!(subset.len(), 1);
+    assert_eq!(subset[0].id, opening);
+    assert_eq!(subset[0].panel.len(), 2);
+    assert_eq!(subset[0].seats[0].number, "3");
+    assert_eq!((stats.statements, stats.rows_returned), (3, 5));
+    assert!(
+        assert_queries(1, programs.clone().limit(0).all())
+            .await?
+            .is_empty()
+    );
+    let all = assert_queries(3, programs.all()).await?;
+    assert_eq!(
+        all.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [preview, opening]
+    );
+
     let only = programs.refine(Show::ID.eq(opening));
     let (row, stats) = measure_queries(only.one()).await;
     let row = row?;

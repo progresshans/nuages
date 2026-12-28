@@ -4,8 +4,9 @@ use super::{Objects, Policy, ResourceQuery};
 use crate::{
     Result,
     data::{
-        Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery, HasColumns, Measures,
-        Model, Page, QueryScope, QuerySource, Relation, Selection, Store,
+        BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery,
+        HasColumns, Measures, Model, Page, ProjectionWindow, QueryScope, QuerySource, Relation,
+        Selected, Selection, Store,
     },
 };
 use serde_json::Value;
@@ -95,6 +96,40 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
         columns: S,
         number: u32,
     ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
+
+    /// Select a fixed, visible result while preserving this source's authorization,
+    /// parent scope, organization, and ordering. Continue with a named filter,
+    /// a numbered or cursor page, a single row, or a range up to the page size.
+    ///
+    /// ```no_run
+    /// use nuages::prelude::*;
+    /// #[derive(Model)]
+    /// #[model(name = "catalog.Item", table = "catalog_item")]
+    /// #[schema(fields(id, name))]
+    /// struct Item { id: Key<Self>, name: String }
+    /// projection!(Card for Item { name });
+    /// async fn cards(items: impl ReadScope<Item>) -> Result<Page<Card>> {
+    ///     items.select::<Card>().asc(|i| i.name).page(1).await
+    /// }
+    /// ```
+    fn select<V: FromQuery<M> + FlatProjection<M>>(self) -> Selected<M, V, Self> {
+        Selected::new(self)
+    }
+
+    #[doc(hidden)]
+    fn __project_window<S: Selection<M>>(
+        &mut self,
+        columns: S,
+        window: ProjectionWindow,
+    ) -> impl Future<Output = Result<Page<S::Output>>> + Send;
+
+    #[doc(hidden)]
+    fn __project_cursor<S: Selection<M>>(
+        &mut self,
+        columns: S,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> impl Future<Output = Result<CursorPage<S::Output>>> + Send;
 
     /// Select named, visible scalar columns and keep the resource page size.
     /// Use a [`FromQuery`](trait@FromQuery) struct without joined or prefetched relations.
@@ -198,6 +233,84 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     }
 }
 
+// These terminals only accept scalar fields and never call FromQuery::__page,
+// which would need a raw transaction and would bypass the caller's projection.
+impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M, V, Q> {
+    /// Narrow a borrowed branch, preserving the source for subsequent reads.
+    pub fn refine(
+        &mut self,
+        condition: impl Into<Filter<M>>,
+    ) -> Selected<M, V, impl ReadScope<M> + '_> {
+        self.query.refine(condition.into()).select::<V>()
+    }
+
+    /// Return the resource's registered page size and retain its lookahead.
+    pub async fn page(&mut self, number: u32) -> Result<Page<V>> {
+        self.query.page_as::<V>(number).await
+    }
+
+    /// Return the first visible match without fetching a whole page.
+    pub async fn first(&mut self) -> Result<Option<V>> {
+        let bounds = Bounds {
+            limit: Some(1),
+            offset: None,
+        };
+        Ok(self
+            .window(ProjectionWindow::rows(bounds))
+            .await?
+            .items
+            .pop())
+    }
+
+    /// A typed single read still requires visibility of the key.
+    pub async fn get(&mut self, id: M::Id) -> Result<V> {
+        let id_column = Column::<M, M::Id>::__new(M::field("id")?);
+        self.refine(id_column.eq(id)).one().await
+    }
+
+    /// Require one matching record and detect duplicates at the SQL boundary.
+    pub async fn one(&mut self) -> Result<V> {
+        self.window(ProjectionWindow::page(1, 1))
+            .await?
+            .exactly_one()
+    }
+
+    async fn window(&mut self, window: ProjectionWindow) -> Result<Page<V>> {
+        let fields = V::__fields();
+        let page = self.query.__project_window(fields.columns, window).await?;
+        Ok(page.map(fields.build))
+    }
+
+    /// Continue in this mount's order. The sort keys must be visible,
+    /// even when the result struct does not include them.
+    pub async fn cursor_page(
+        &mut self,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> Result<CursorPage<V>> {
+        let fields = V::__fields();
+        let page = self
+            .query
+            .__project_cursor(fields.columns, key, after)
+            .await?;
+        Ok(page.map(fields.build))
+    }
+}
+
+impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>>
+    BoundedRows<M, Selected<M, V, Q>>
+{
+    /// An explicit limit up to the resource page size is required. A larger
+    /// range is rejected rather than silently truncating a report.
+    pub async fn all(&mut self) -> Result<Vec<V>> {
+        Ok(self
+            .query
+            .window(ProjectionWindow::rows(self.bounds))
+            .await?
+            .items)
+    }
+}
+
 // Do not reconstruct a Selection here. Each source owns its own snapshot,
 // parent checks and membership refresh, then uses the same typed reader.
 macro_rules! source {
@@ -258,6 +371,21 @@ macro_rules! source {
                 number: u32,
             ) -> Result<Page<S::Output>> {
                 $source::project_page(self, columns, number).await
+            }
+            async fn __project_window<S: Selection<M>>(
+                &mut self,
+                columns: S,
+                window: ProjectionWindow,
+            ) -> Result<Page<S::Output>> {
+                $source::project_window(self, columns, window).await
+            }
+            async fn __project_cursor<S: Selection<M>>(
+                &mut self,
+                columns: S,
+                key: &CursorKey,
+                after: Option<&str>,
+            ) -> Result<CursorPage<S::Output>> {
+                $source::project_cursor(self, columns, key, after).await
             }
             async fn aggregate<A: Measures<M>>(&mut self, measures: A) -> Result<A::Output> {
                 $source::aggregate(self, measures).await

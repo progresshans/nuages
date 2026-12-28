@@ -7,9 +7,9 @@ pub(super) const STOCK: ResourceHandle<Product> = ResourceHandle::new("inventory
 
 // Treat surrounding whitespace from a scanner or paste as input noise.
 // Case and internal punctuation remain part of the shop's identifier.
-#[derive(ModelField)]
+#[derive(ModelField, serde::Serialize, serde::Deserialize)]
 #[model_field(trim, validate = Sku::validate)]
-struct Sku(String);
+pub(super) struct Sku(String);
 
 impl Sku {
     fn validate(value: &str) -> std::result::Result<(), &'static str> {
@@ -159,9 +159,8 @@ fn deficit(count: i64, threshold: i64) -> String {
     threshold.saturating_sub(count).max(0).to_string()
 }
 
-// Compute from already visible values, including in the CSV and stock
-// report. Equality still qualifies for the low-stock list with zero deficit.
-pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
+// The generic admin cell only receives values visible on this page.
+fn shortage(item: &serde_json::Value) -> Option<String> {
     let count = |key: &str| item.get(key)?.as_str()?.parse::<i64>().ok();
     Some(deficit(count("on_hand")?, count("reorder_at")?))
 }
@@ -170,7 +169,14 @@ pub(super) fn shortage(item: &serde_json::Value) -> Option<String> {
 // caller before the report maps the page into spreadsheet cells.
 projection! {
     #[projection(read)]
-    StockLine for Product { name, id, sku, on_hand, reorder_at }
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub(super) StockLine for Product { name, id, sku, on_hand, reorder_at }
+}
+
+impl StockLine {
+    pub(super) fn shortage(&self) -> String {
+        deficit(self.on_hand, self.reorder_at)
+    }
 }
 
 pub(super) fn stock() -> Resource<Product> {
@@ -246,8 +252,9 @@ pub(super) fn stock() -> Resource<Product> {
         .admin_page("low-csv", "재고 부족 CSV", |view| async move {
             let stock = view
                 .objects()
+                .select::<StockLine>()
                 .low_inventory()
-                .page_as::<StockLine>(view.page()?)
+                .page(view.page()?)
                 .await?;
             // Stream only the projected page. A slow reader does not keep
             // the membership check or its database snapshot open.
@@ -258,7 +265,7 @@ pub(super) fn stock() -> Resource<Product> {
                     spreadsheet_text(&line.name),
                     line.on_hand.to_string(),
                     line.reorder_at.to_string(),
-                    deficit(line.on_hand, line.reorder_at),
+                    line.shortage(),
                 ]
             });
             Response::csv_attachment(

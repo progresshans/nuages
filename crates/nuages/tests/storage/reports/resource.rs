@@ -59,6 +59,26 @@ async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Pa
     let (result, sql) = measure_queries(items.page_as::<Hidden>(number)).await;
     assert!(matches!(result, Err(Error::Forbidden)));
     assert_eq!(sql.statements, 0);
+    let typed = items
+        .refine(Filter::all())
+        .select::<Entry>()
+        .stocked()
+        .page(number)
+        .await?;
+    assert_eq!(typed, page);
+    let mut range = items
+        .refine(Filter::all())
+        .select::<Entry>()
+        .offset(number - 1)
+        .limit(1);
+    let (values, stats) = measure_queries(range.all()).await;
+    assert_eq!(values?, page.items);
+    assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+    let hidden = items.select::<Hidden>();
+    assert!(matches!(
+        assert_queries(0, hidden.limit(1).all()).await,
+        Err(Error::Forbidden)
+    ));
     Ok(page)
 }
 

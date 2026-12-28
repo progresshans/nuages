@@ -1,10 +1,10 @@
 use super::{
-    inventory::{ProductQueries, STOCK, inventory_editor, inventory_reader, shortage},
+    inventory::{ProductQueries, STOCK, StockLine, inventory_editor, inventory_reader},
     manager,
     purchasing::{ORDERS, Purchase, pending_queue},
 };
 use nuages::prelude::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[cfg(feature = "report-cache")]
 pub(super) const REPORT: &str = "supply.restock";
@@ -20,7 +20,7 @@ pub(super) async fn desk(ctx: Context, share_report: bool) -> Result<Response> {
     let ((count, empty), stock, pending) = match share_report {
         #[cfg(feature = "report-cache")]
         true => {
-            let key = CacheKey::new(REPORT, 2)
+            let key = CacheKey::new(REPORT, 3)
                 .vary(manager(report.actor()))?
                 .shared(std::time::Duration::from_secs(60))?;
             report
@@ -38,14 +38,14 @@ pub(super) async fn desk(ctx: Context, share_report: bool) -> Result<Response> {
         .items
         .into_iter()
         .map(|product| {
-            let id = product["id"].as_str().ok_or(Error::Internal)?;
+            let id = product.id.to_string();
             let destination = if can_edit {
                 "inventory.admin_items_edit"
             } else {
                 "inventory.admin_items_detail"
             };
-            let edit = ctx.url_for(destination, &[("id", id)])?;
-            Ok(json!({"product":product, "edit":edit, "shortage":shortage(&product)}))
+            let edit = ctx.url_for(destination, &[("id", &id)])?;
+            Ok(json!({"product":product, "edit":edit, "shortage":product.shortage()}))
         })
         .collect::<Result<Vec<_>>>()?;
     ctx.template(
@@ -69,12 +69,12 @@ pub(super) async fn desk(ctx: Context, share_report: bool) -> Result<Response> {
 async fn summary(
     report: &mut Command,
     page: u32,
-) -> Result<((i64, i64), Page<Value>, Option<i64>)> {
+) -> Result<((i64, i64), Page<StockLine>, Option<i64>)> {
     let mut products = STOCK.read(report)?.low_inventory();
     let counts = products
         .aggregate_with(|c| (c.id.count(), c.id.count().filter(c.on_hand.eq(0))))
         .await?;
-    let stock = products.page(page).await?;
+    let stock = products.select::<StockLine>().page(page).await?;
     let pending = if manager(report.actor()) {
         let (total, _) = pending_queue(report.resource::<Purchase>(ORDERS)?).await?;
         Some(total)

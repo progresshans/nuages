@@ -64,6 +64,13 @@ async fn masked_page(
         selection.page_as::<StockValue>(number).await,
         Err(Error::Invalid(_))
     ));
+    let mut fixed = selection.refine(Filter::all()).select::<StockValue>();
+    assert!(matches!(fixed.first().await, Err(Error::Invalid(_))));
+    assert!(matches!(
+        fixed.cursor_page(&CursorKey::new([3; 32]), None).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(fixed.limit(0).all().await, Err(Error::Invalid(_))));
     assert_eq!(selection.count().await?, 1);
     assert!(selection.exists().await?);
     assert_eq!(selection.first().await?.unwrap()["title"], "In store");

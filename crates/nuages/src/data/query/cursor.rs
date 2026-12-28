@@ -347,15 +347,26 @@ impl<M: Model, S: Projected<M>> Projection<'_, M, S> {
         size: u32,
     ) -> Result<CursorPage<S::Output>> {
         let (columns, mac) = self.cursor_plan(tx, key, after, size)?;
-        let rows = columns.sql.fetch_all(tx.connection_mut()).await?;
+        columns.read::<M, S>(tx.connection_mut(), mac, size).await
+    }
+}
+
+impl CursorColumns {
+    async fn read<M: Model, S: Projected<M>>(
+        self,
+        conn: &mut crate::db::Conn,
+        mac: Signer,
+        size: u32,
+    ) -> Result<CursorPage<S::Output>> {
+        let rows = self.sql.fetch_all(conn).await?;
         let more = rows.len() > size as usize;
         let mut items = Vec::with_capacity(rows.len().min(size as usize));
         let mut next = None;
         for raw in rows.into_iter().take(size as usize) {
             let row = Row(raw);
-            items.push(S::decode(&row, &mut columns.names.iter())?);
+            items.push(S::decode(&row, &mut self.names.iter())?);
             if more && items.len() == size as usize {
-                let values = columns
+                let values = self
                     .readers
                     .iter()
                     .map(|(read, name)| read(&row, name))

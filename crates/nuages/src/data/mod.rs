@@ -73,7 +73,10 @@ pub use query::{
 pub(crate) use query::{BoundMeasures, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use query::{ScalarSubquery, Subquery};
+#[doc(hidden)]
+pub use rows::ProjectionWindow;
 pub use rows::{BoundedRows, ModelRows};
+pub(crate) use rows::{Bounds, ProjectionSpan};
 pub use scope::{QueryScope, QuerySet};
 pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};

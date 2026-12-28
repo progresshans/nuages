@@ -12,8 +12,9 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, CursorKey, CursorPage, Field, Filter, Measures, Model, ObjectId, Page, Query,
-        ReadColumns, RecordKey, Relation, SelectedRow, Selection as Columns, Store,
+        Column, CursorKey, CursorPage, Field, Filter, Measures, Model, ObjectId, Page,
+        ProjectionWindow, Query, ReadColumns, RecordKey, Relation, SelectedRow,
+        Selection as Columns, Store,
     },
     web::Context,
 };
@@ -561,6 +562,25 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         page: u32,
     ) -> Result<Page<S::Output>> {
         self.read(async |selected, db| selected.project_page(db, columns, page).await)
+            .await
+    }
+
+    pub(super) async fn project_window<S: Columns<M>>(
+        &self,
+        columns: S,
+        window: ProjectionWindow,
+    ) -> Result<Page<S::Output>> {
+        self.read(async |selected, db| selected.project_window(db, columns, window).await)
+            .await
+    }
+
+    pub(super) async fn project_cursor<S: Columns<M>>(
+        &self,
+        columns: S,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> Result<CursorPage<S::Output>> {
+        self.read(async |selected, db| selected.project_cursor(db, columns, key, after).await)
             .await
     }
 

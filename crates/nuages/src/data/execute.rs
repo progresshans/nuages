@@ -1,13 +1,11 @@
 //! Model terminals compose the same Query used by explicit transactions.
 //! A reusable query never stores the selected app, identity or a database row.
 use super::{
-    Assignment, BoundedRows, Column, CursorKey, CursorPage, Filter, FromQuery, Measures, Model,
-    Order, OrderTerms, Page, Query, QueryScope, QuerySource, Result, Revision, current::access,
+    Assignment, BoundedRows, Bounds, Column, CursorKey, CursorPage, Filter, FlatProjection,
+    FromQuery, Measures, Model, Order, OrderTerms, Page, ProjectionWindow, Query, QueryScope,
+    QuerySource, Result, Revision, current::access,
 };
-use crate::{
-    Error,
-    db::TxMode::{Snapshot, Write},
-};
+use crate::db::TxMode::{Snapshot, Write};
 use std::marker::PhantomData;
 
 impl<M: Model> Query<M> {
@@ -64,10 +62,7 @@ impl<M: Model> Query<M> {
 
     /// Keep this query's predicates and ordering when choosing a named result.
     pub fn select<V: FromQuery<M>>(self) -> Selected<M, V> {
-        Selected {
-            query: self,
-            marker: PhantomData,
-        }
+        Selected::new(self)
     }
 
     /// Change one matching row. Pass its revision on versioned models.
@@ -97,41 +92,63 @@ impl<M: Model> BoundedRows<M> {
     }
 }
 
-/// A typed projection over an unevaluated storage query. [QueryScope] and
-/// named queries continue to refer to the source model after selection.
-/// Use [crate::ReadScope] for mounted data.
+/// A named result over a storage query or an already authorized [crate::ReadScope].
+/// Both share query composition, including custom methods. The original source
+/// determines which reads are permitted and which connection they use.
 #[must_use]
-pub struct Selected<M, V> {
-    query: Query<M>,
-    marker: PhantomData<fn() -> V>,
+pub struct Selected<M, V, Q = Query<M>> {
+    pub(crate) query: Q,
+    marker: PhantomData<fn() -> (M, V)>,
 }
 
-impl<M, V> Clone for Selected<M, V> {
+impl<M, V, Q: Clone> Clone for Selected<M, V, Q> {
     fn clone(&self) -> Self {
+        Self::new(self.query.clone())
+    }
+}
+
+impl<M, V, Q> Selected<M, V, Q> {
+    pub(crate) fn new(query: Q) -> Self {
         Self {
-            query: self.query.clone(),
+            query,
             marker: PhantomData,
         }
     }
+
+    /// Cap the ordered rows before decoding or prefetching. Mounted
+    /// resources reject limits larger than their configured page size.
+    pub fn limit(self, count: u32) -> BoundedRows<M, Self> {
+        BoundedRows::new(self).limit(count)
+    }
+
+    /// Skip ordered parents, retaining the selection. Resources also
+    /// require an explicit limit before collecting the range.
+    pub fn offset(self, count: u32) -> BoundedRows<M, Self> {
+        BoundedRows::new(self).offset(count)
+    }
 }
 
-impl<M: Model, V: FromQuery<M>> QuerySource<M> for Selected<M, V> {}
+impl<M: Model, V, Q: QueryScope<M>> QuerySource<M> for Selected<M, V, Q> {}
 
-impl<M: Model, V: FromQuery<M>> QueryScope<M> for Selected<M, V> {
+impl<M: Model, V, Q: QueryScope<M>> QueryScope<M> for Selected<M, V, Q> {
     fn filter(self, condition: impl Into<Filter<M>>) -> Self {
-        self.query.filter(condition).select()
+        Self::new(self.query.filter(condition))
     }
-
     fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-        self.query.order_by(order).select()
+        Self::new(self.query.order_by(order))
     }
-
     fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self {
-        self.query.then_by(order).select()
+        Self::new(self.query.then_by(order))
     }
-
     fn clear_ordering(self) -> Self {
-        self.query.clear_ordering().select()
+        Self::new(self.query.clear_ordering())
+    }
+}
+
+impl<M: Model, V: FromQuery<M>> BoundedRows<M, Selected<M, V>> {
+    /// Fetch the requested parent range with no extra lookahead row.
+    pub async fn all(&self) -> Result<Vec<V>> {
+        self.query.rows(self.bounds).await
     }
 }
 
@@ -141,9 +158,45 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
         self.query.refine(condition.into()).select()
     }
 
+    async fn rows(&self, bounds: Bounds) -> Result<Vec<V>> {
+        let result = access(Snapshot, async |tx| {
+            V::__page(&self.query, tx, ProjectionWindow::rows(bounds), false).await
+        })
+        .await?;
+        Ok(result.items)
+    }
+
+    /// Collect every match on a storage-only model. Limit large selections.
+    pub async fn all(&self) -> Result<Vec<V>> {
+        self.rows(Bounds::default()).await
+    }
+
     pub async fn page(&self, number: u32, size: u32) -> Result<Page<V>> {
         access(Snapshot, async |tx| {
-            V::__page(&self.query, tx, number, size, false).await
+            self.query.page_as::<V>(tx, number, size).await
+        })
+        .await
+    }
+
+    /// A cursor over scalar columns, including any extra ordering keys
+    /// in the SQL selection only, never in the result type.
+    pub async fn cursor_page(
+        &self,
+        key: &CursorKey,
+        after: Option<&str>,
+        size: u32,
+    ) -> Result<CursorPage<V>>
+    where
+        V: FlatProjection<M>,
+    {
+        access(Snapshot, async |tx| {
+            let fields = V::__fields();
+            let page = self
+                .query
+                .project(fields.columns)
+                .cursor_page(tx, key, after, size)
+                .await?;
+            Ok(page.map(fields.build))
         })
         .await
     }
@@ -156,7 +209,13 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
     }
 
     pub async fn first(&self) -> Result<Option<V>> {
-        Ok(self.page(1, 1).await?.items.into_iter().next())
+        Ok(self
+            .rows(Bounds {
+                limit: Some(1),
+                offset: None,
+            })
+            .await?
+            .pop())
     }
 
     /// Require one parent. Detect a duplicate before loading collections.
@@ -166,9 +225,9 @@ impl<M: Model, V: FromQuery<M>> Selected<M, V> {
 }
 
 async fn single<M: Model, V: FromQuery<M>>(query: &Query<M>) -> Result<V> {
-    let mut page = access(Snapshot, async |tx| V::__page(query, tx, 1, 1, true).await).await?;
-    if page.has_next || page.items.len() > 1 {
-        return Err(Error::MultipleObjects);
-    }
-    page.items.pop().ok_or(Error::NotFound)
+    let page = access(Snapshot, async |tx| {
+        V::__page(query, tx, ProjectionWindow::page(1, 1), true).await
+    })
+    .await?;
+    page.exactly_one()
 }
