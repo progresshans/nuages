@@ -24,6 +24,12 @@ pub struct Performance {
     pub seating: Option<JsonDocument>,
 }
 
+#[cfg(feature = "html")]
+projection! {
+    #[projection(read)]
+    Schedule for Performance { day, doors_at, starts_at, fee_usd }
+}
+
 impl Policy for Performance {
     fn scope(actor: Option<&Actor>) -> Filter<Self> {
         editor_scope(actor)
@@ -70,10 +76,12 @@ pub(super) fn resource() -> Resource<Performance> {
     #[cfg(feature = "html")]
     let shows = shows.pages("/performances/").admin(
         Admin::at("/admin/performances/")
-            .column(Performance::DAY)
-            .column(Performance::DOORS_AT)
-            .column(Performance::STARTS_AT)
-            .column(Performance::FEE_USD),
+            .columns::<Schedule>()
+            .add_fields(|inputs| {
+                inputs
+                    .field_order(Performance::EVENT)
+                    .fieldset("일정과 요금", Schedule::columns())
+            }),
     );
     shows
 }

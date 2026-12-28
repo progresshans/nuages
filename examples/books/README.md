@@ -118,6 +118,23 @@ NUAGES_BIND=127.0.0.1:18787 nuages run
 
 `status`에서 모든 이력이 `applied`로 표시되는지 확인한다. 앱의 `Cargo.lock`, 모델과 `migrations/`를 함께 버전 관리한다. 기본 기능에서는 HTML과 API를 모두 사용할 수 있다. 브라우저에서 [가입](http://127.0.0.1:18787/auth/signup/) 후 [로그인](http://127.0.0.1:18787/auth/login/)한다. Board의 홈은 기존 게시판으로 연결되므로 [도서 목록](http://127.0.0.1:18787/books/)으로 직접 이동한다.
 
+### 게시판과 서재 이력을 나눠 설치하기
+
+[Books의 전체 실행 예제](tests/library.rs)를 빈 DB에서 앱별 이력으로 설치할 때는 위의 번호 이력 생성 대신 다음 명령을 쓴다. 이미 번호 파일이 있으면 그 파일은 유지하고 새 변경부터 앱별로 기록한다. 아래의 번호 기반 분기와 압축 실습은 별도의 프로젝트 디렉터리에서 진행한다.
+
+```sh
+nuages migrations make --app nuages --name services
+nuages migrations make --app board --name articles
+nuages migrations make --app library --name catalog
+nuages migrations graph --target library.catalog
+nuages migrations plan --target library.catalog
+nuages migrations apply --target library.catalog
+nuages migrations status
+nuages migrations apply
+```
+
+책 소유자의 외래키로 계정 테이블이 먼저 준비된다. 서재만 적용한 뒤에는 게시판이 미설치 상태이며 마지막 `apply`로 전체 앱을 준비한다. [구입 대장 추가](tests/library/acquisitions.rs)와 [기존 가격을 유지하는 저장 전환](tests/library/quotes.rs)은 서재의 이전 작업에 이어진다. [앱별 이력과 복구](../../docs/DATABASES.md#앱별-의존성과-기존-이력-이어-쓰기)
+
 ## 3. 한 권을 등록하고 다른 계정에서 읽기
 
 1. `reader1`로 로그인해 [새 책 등록 폼](http://127.0.0.1:18787/books/new/)에서 제목에 `<em>봄</em> & 여름`, 출간일에 `2024-02-29`를 입력한다. 공개는 선택하지 않는다.

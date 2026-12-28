@@ -211,7 +211,8 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
         c.post_json(
             "/api/events/",
             json!({
-                "title":title,"track":track,"room":"A","approved":approved,"note":"staff only"
+                "title":title,"track":track,"room":"A","approved":approved,"note":"staff only",
+                "seats":(title == "recording").then_some("9007199254740993")
             }),
         )
         .await?
@@ -224,6 +225,18 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
         json!([{"title":"live & <blue>","id":"1","room":"A","seats":null}])
     );
     assert_eq!(c.get(api).await?.json()?, list);
+    // A typed guide must preserve values a JavaScript number would round.
+    let recording = guest
+        .get("/api/guide/jazz/?q=recording")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(
+        recording["items"],
+        json!([{
+            "title":"recording", "id":"5", "room":"A", "seats":"9007199254740993"
+        }])
+    );
     assert_eq!(c.get("/api/events/2/").await?.status(), 200);
     // The assignment rule is attached to the resource, even without an
     // installed admin screen. A declined and an unknown event look alike.
@@ -269,7 +282,8 @@ async fn guide_and_api_only_serve_the_approved_projection() -> Result<()> {
     let props = schema["properties"]["items"]["items"]["properties"]
         .as_object()
         .unwrap();
-    assert!(props.contains_key("seats"));
+    assert_eq!(props["seats"]["type"], json!(["string", "null"]));
+    assert_eq!(props["seats"]["format"], "int64-decimal");
     assert!(!props.contains_key("note") && !props.contains_key("approved"));
     #[cfg(feature = "html")]
     {

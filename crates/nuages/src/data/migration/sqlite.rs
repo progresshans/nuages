@@ -632,16 +632,24 @@ impl Migrations {
     pub(crate) async fn status(&self, conn: &mut SqliteConnection) -> Result<String> {
         let (history, applied) = self.inspect(conn).await?;
         let mut output = String::new();
+        let last = history.entries[..applied]
+            .last()
+            .map_or(0, |(entry, _)| entry.id);
         for (index, (entry, checksum)) in history.entries.into_iter().enumerate() {
             if index == 0 && entry.id > 1 {
                 output.push_str(&super::squash::notice(entry.id));
             }
+            let event = history
+                .graph
+                .as_ref()
+                .and_then(|graph| graph.event(entry.id));
             let state = if index < applied {
-                "applied"
+                event.map_or("applied", |event| event.status(last))
             } else {
                 "pending"
             };
-            output.push_str(&format!("{:06} {state} {checksum}\n", entry.id));
+            let label = event.map(|event| format!(" {event}")).unwrap_or_default();
+            output.push_str(&format!("{:06} {state} {checksum}{label}\n", entry.id));
         }
         Ok(output)
     }
@@ -682,6 +690,13 @@ impl Migrations {
             output.push_str(&format!("{CREATE_HISTORY};\n"));
         }
         for entry in path.steps() {
+            if let Some(event) = history
+                .graph
+                .as_ref()
+                .and_then(|graph| graph.event(entry.id))
+            {
+                output.push_str(&format!("-- App migration {event}\n"));
+            }
             entry.preview(&mut output, reverse)?;
         }
         Ok(output)

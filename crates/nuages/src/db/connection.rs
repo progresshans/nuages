@@ -980,6 +980,11 @@ impl Pool {
                 }
                 match command {
                     "apply" => Ok(format!("Applied {} migration(s).", m.$apply(&mut c).await?)),
+                    "revert" if m.app_unapply() => Ok(format!(
+                        "Unapplied {} app migration(s).",
+                        m.$apply(&mut c).await?
+                    )),
+                    "plan-reverse" if m.app_unapply() => m.$plan(&mut c).await,
                     "revert" => Ok(format!(
                         "Reverted {} migration(s).",
                         m.$revert(&mut c).await?

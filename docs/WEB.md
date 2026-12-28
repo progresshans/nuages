@@ -288,6 +288,8 @@ struct Mark(String);
 
 수리 접수의 장비 번호나 방문 희망일은 작성자가 입력 중에 확인해야 한다. 기존 앱이 허용하는 응답 키를 유지하려고 이 필드를 현재 리소스의 출력에서 뺄 때 `FieldOptions::new().omit_from_response()`를 지정한다. 일반 텍스트에는 텍스트 입력을, 날짜에는 달력 입력을 사용한다. 공개 화면과 관리자 모두 저장값을 미리 채우거나 오류 화면에 입력값을 돌려보내지 않는다. API 입력에는 `writeOnly`가 유지된다.
 
+입력 오류가 있을 때 작성한 내용을 유지하려면 일반 항목에 `FieldOptions::new().redisplay_input()`을 지정한다. 이 옵션도 응답에서 해당 열을 뺀다. 오류 화면에서만 현재 제출한 문자열을 HTML 이스케이프해 사용한다. 예를 들어 장비 번호와 방문일을 다시 입력하지 않고 잘못된 제목만 고칠 수 있다. 수정 화면에서는 기존 저장값이나 기본값을 노출하지 않는다. 권한으로 숨긴 필드와 참조 키, 비밀번호 확인, 불리언·문서 입력에는 적용하지 않는다. 앱이 다루는 별도의 비밀값은 반드시 `write_only()`로 선언한다.
+
 비밀번호 등 비밀 입력에는 여전히 `write_only()`를 사용한다. 원래 모델이 읽기를 금지했거나 명시적으로 비밀 입력을 지정했다면 `omit_from_response`로도 가림을 풀 수 없다. [일반·관리자 폼과 저장 후 응답 검사](../crates/nuages/tests/storage/admin/fields.rs)
 
 ### P27 입력 오류와 스키마 참조
@@ -698,6 +700,8 @@ let app = App::new("Library")
 두 방식 모두 `POST {slug}-selected/`에 같은 이름의 `selected=id:version`을 반복한다. 중복 키는 쓰기 전에 거절한다. 버튼은 현재 행에서 허용하는 작업만 표시하며 제출 시점의 회원 자격, 개체와 권한을 다시 읽는다. 숨긴 행의 거절과 없는 행의 오류는 구분하지 않는다. [두 모드의 변경·감사·알림 검사](../crates/nuages/tests/storage/admin/actions.rs)
 
 #### 등록·수정 폼의 순서와 묶음
+
+[Agenda의 공연 관리자](../examples/agenda/src/performances.rs)는 `#[projection(read)]`로 선언한 `Schedule`의 공연일·입장 시각·시작 일시·요금을 `.columns::<Schedule>()`로 목록에 표시한다. 등록 폼에서는 행사를 먼저 고르고 `.fieldset("일정과 요금", Schedule::columns())`로 같은 순서를 적용한다. [입력 가능 여부 검사](../crates/nuages/tests/storage/admin/fields.rs)는 등록과 수정에서 각각 적용한다. [공통 열의 적용 범위](MODELS.md#공통-열-선택과-권한)
 
 [Supply의 발주 관리자](../examples/supply/src/purchasing.rs)는 등록할 때 상품과 수량을 먼저 받고 공급처를 따로 묶는다. 수정할 때는 기존 상품을 유지하며 공급처와 수량을 한 묶음으로 표시한다.
 
