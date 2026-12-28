@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Select the workspace, server checks, independent app, or both with providers
+        description: Choose an individual check or release for the combined rehearsal
         type: choice
         default: full
         options:
@@ -12,6 +12,7 @@ on:
           - servers
           - release
           - orchard
+          - packages
 
 permissions:
   contents: read
@@ -24,7 +25,7 @@ concurrency:
 
 jobs:
   workspace:
-    if: inputs.scope != 'orchard'
+    if: inputs.scope == 'full' || inputs.scope == 'release' || inputs.scope == 'servers'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -86,3 +87,22 @@ jobs:
       - name: Stop the isolated servers
         if: always()
         run: ./db stop pg mysql
+
+  packages:
+    if: inputs.scope == 'packages' || inputs.scope == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch the locked inputs for offline staging
+        run: |
+          git rev-parse HEAD
+          rustc -vV
+          cargo fetch --locked
+      - name: Verify the source, CLI and macro archives and rehearse a local registry
+        run: |
+          python3 -B dev/package "$RUNNER_TEMP/bundle"
+          (cd "$RUNNER_TEMP/bundle" && sha256sum --check SHA256SUMS)
+          python3 -B dev/registry-check "$RUNNER_TEMP/bundle"

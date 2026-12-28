@@ -97,7 +97,7 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| relations::exercise(&app, root.path()))?;
     steps.run(|| through::exercise(&app))?;
     steps.run(|| unique::exercise(&app))?;
-    let offers = steps.run(|| listing::exercise(&app))?;
+    let (offers, memos) = steps.run(|| listing::exercise(&app))?;
     steps.run(|| nested_reads::exercise(&app, &directory))?;
     steps.run(|| reports::exercise(&app, engine))?;
     steps.run(|| reports::resource::exercise(&app))?;
@@ -106,7 +106,13 @@ fn run(url: Option<String>) -> Result<()> {
     steps.run(|| snapshot::exercise(&app, snapshot_gate, project.database_path().is_some()))?;
     steps.run(|| audit_scope::exercise(&app, &prior))?;
     steps.run(|| app.close());
-    let reopened = steps.run(|| project.start())?;
+    // Reuse the same rows and restart to compare the flag-based policy.
+    let flagged = configured(true, listing::Masks::Flags)
+        .0
+        .audit_scopes()
+        .project(root.path())?;
+    let reopened = steps.run(|| flagged.start())?;
+    steps.run(|| listing::compare_flags(&reopened, memos))?;
     steps.run(|| audit_scope::verify(&reopened, &prior))?;
     #[cfg(feature = "html")]
     steps.run(|| permissions::exercise(&reopened))?;

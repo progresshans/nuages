@@ -4,10 +4,12 @@ use super::{Objects, Policy, ResourceQuery};
 use crate::{
     Result,
     data::{
-        Filter, FlatProjection, FromQuery, HasColumns, Measures, Model, Order, Page, Selection,
+        Column, CursorKey, CursorPage, Filter, FlatProjection, FromQuery, HasColumns, Measures,
+        Model, Page, QueryScope, QuerySource, Relation, Selection, Store,
     },
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
 mod sealed {
     pub trait Source {}
@@ -33,21 +35,11 @@ mod sealed {
 /// and admin columns) remain in effect. Typed operations reject masked
 /// inputs or results. Use [Self::page] for row-specific JSON output.
 /// A shared function does not turn separate reads into a snapshot.
-pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
-    /// Add a condition on visible local columns.
-    #[must_use]
-    fn filter(self, condition: impl Into<Filter<M>>) -> Self;
-
+pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     /// Read a filtered branch, leaving this scope reusable. The branch
     /// keeps the same connection or request and all prior restrictions.
     #[must_use]
     fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_;
-
-    /// Append a visible sort key with the source's usual ordering rules.
-    #[must_use]
-    fn order_by(self, order: Order<M>) -> Self;
-
-    crate::data::column_selectors!(for M);
 
     /// A projected row by its model key. Missing and individually hidden
     /// keys return NotFound. A projection that excludes the key is forbidden.
@@ -71,6 +63,31 @@ pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
 
     /// Read a page of projected JSON, including per-record field policies.
     fn page(&mut self, number: u32) -> impl Future<Output = Result<Page<Value>>> + Send;
+
+    /// Continue from a signed position. Every sort key, including the
+    /// primary key, must have row-independent visibility.
+    fn cursor_page(
+        &mut self,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> impl Future<Output = Result<CursorPage<Value>>> + Send;
+
+    /// Read the first projected page per visible nested parent.
+    fn prefetch<T: Model>(
+        &mut self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        parents: &[T::Id],
+        size: u32,
+    ) -> impl Future<Output = Result<HashMap<T::Id, Page<Value>>>> + Send;
+
+    /// Reduce visible child rows per parent on this source's connection.
+    /// Missing, inaccessible and empty groups share the same `None` result.
+    fn aggregate_for<T: Model, A: Measures<M>>(
+        &mut self,
+        via: Column<M, impl Relation<T> + Store + Send + 'static>,
+        parents: &[T::Id],
+        measures: A,
+    ) -> impl Future<Output = Result<HashMap<T::Id, Option<A::Output>>>> + Send;
 
     /// Read only the selected scalar columns.
     fn project_page<S: Selection<M>>(
@@ -186,15 +203,13 @@ pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
 macro_rules! source {
     ($source:ident) => {
         impl<M: Policy<Site>, Site: 'static> sealed::Source for $source<'_, M, Site> {}
+        impl<M: Policy<Site>, Site: 'static> QuerySource<M> for $source<'_, M, Site> {}
+        impl<M: Policy<Site>, Site: 'static> QueryScope<M> for $source<'_, M, Site> {
+            crate::data::scope_methods!(M);
+        }
         impl<M: Policy<Site>, Site: 'static> ReadScope<M> for $source<'_, M, Site> {
-            fn filter(self, condition: impl Into<Filter<M>>) -> Self {
-                $source::filter(self, condition)
-            }
             fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_ {
                 $source::refine(self, condition)
-            }
-            fn order_by(self, order: Order<M>) -> Self {
-                $source::order_by(self, order)
             }
             async fn get(&mut self, id: M::Id) -> Result<Value> {
                 $source::get(self, id).await
@@ -213,6 +228,29 @@ macro_rules! source {
             }
             async fn page(&mut self, number: u32) -> Result<Page<Value>> {
                 $source::page(self, number).await
+            }
+            async fn cursor_page(
+                &mut self,
+                key: &CursorKey,
+                after: Option<&str>,
+            ) -> Result<CursorPage<Value>> {
+                $source::cursor_page(self, key, after).await
+            }
+            async fn prefetch<T: Model>(
+                &mut self,
+                via: Column<M, impl Relation<T> + Store + 'static>,
+                parents: &[T::Id],
+                size: u32,
+            ) -> Result<HashMap<T::Id, Page<Value>>> {
+                $source::prefetch::<T>(self, via, parents, size).await
+            }
+            async fn aggregate_for<T: Model, A: Measures<M>>(
+                &mut self,
+                via: Column<M, impl Relation<T> + Store + Send + 'static>,
+                parents: &[T::Id],
+                measures: A,
+            ) -> Result<HashMap<T::Id, Option<A::Output>>> {
+                $source::aggregate_for::<T, A>(self, via, parents, measures).await
             }
             async fn project_page<S: Selection<M>>(
                 &mut self,

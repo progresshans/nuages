@@ -190,9 +190,10 @@ pub trait Policy<Site = ()>: Model {
     /// Writes recheck under lock. This rule may affect every list input.
     const ROW_ACCESS: Option<RowAccess<Self>> = None;
 
-    /// Hide individual columns with `Self::NOTE.hide_if(|row, _| row.closed)`.
-    /// SQL can still page on unaffected fields. When [Self::ROW_ACCESS] is
-    /// also set, its conservative input checks remain in force.
+    /// Use `Self::NOTE.hide_when(Self::CLOSED)` for a local boolean or
+    /// [Column::hide_if] for arbitrary Rust logic. The former can participate
+    /// in SQL filters and searches. When [Self::ROW_ACCESS] is also set,
+    /// its conservative input checks remain in force.
     const FIELD_MASKS: &'static [FieldMask<Self>] = &[];
 
     fn can_create(actor: &Actor) -> bool {
@@ -355,6 +356,9 @@ struct Operation<M> {
     apply: Transition<M>,
 }
 
+/// A mounted model and its public views. With no explicit sort, lists use
+/// descending primary keys. Explicit orders use ascending keys to break ties
+/// unless the order already contains a key.
 pub struct Resource<M, Site = ()> {
     _site: PhantomData<fn() -> Site>,
     name: &'static str,
@@ -454,12 +458,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.admin = Some(admin);
         self
     }
-    /// Append a term to the default list ordering. Unless explicitly ordered,
-    /// the primary key breaks ties ascending. No terms means descending key.
-    pub fn order_by(mut self, order: Order<M>) -> Self {
-        self.order.push(order);
-        self
-    }
+
+    crate::data::order_methods!(Order<M>);
+    crate::data::sort_selectors!(pub for M => Self);
+
     /// Register an authenticated JSON list view on this resource. The schema,
     /// scope, projection and page size all come from the same declaration.
     pub fn list_view<F, Fut>(self, name: &'static str, path: &str, handler: F) -> Self

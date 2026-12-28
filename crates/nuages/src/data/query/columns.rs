@@ -51,7 +51,15 @@ impl<M: Model> ReadColumns<M> {
         std::iter::once(self.key.field()).chain(self.fields.iter().map(|&(field, _)| field))
     }
 
-    fn decode(&self, row: &Row) -> Result<SelectedRow<M>> {
+    pub(super) fn cursor_selection(
+        &self,
+        query: &Query<M>,
+        dialect: super::Dialect,
+    ) -> Result<super::Sql> {
+        query.row_selection(dialect, self.columns(), &self.joins, None)
+    }
+
+    pub(super) fn decode(&self, row: &Row) -> Result<SelectedRow<M>> {
         let id = M::Id::read(row, self.key.field().column)?;
         let mut fields = Vec::with_capacity(self.fields.len() + usize::from(self.show_key));
         if self.show_key {

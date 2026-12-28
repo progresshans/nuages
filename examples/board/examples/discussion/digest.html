@@ -19,7 +19,7 @@
     </p>
     {% endfor %}
     <a href="{{ row.thread|local_url }}">
-      {% if row.comments.has_next %}{{ 'All comments' if en else '전체 댓글' }}{% else %}{{ 'View thread' if en else '댓글 보기' }}{% endif %}
+      {% if row.comments.has_next %}{{ 'All comments' if en else '전체 댓글' }}{% else %}{{ 'View thread' if en else '댓글 보기' }}{% endif %} ({{ row.comment_count }})
     </a>
   </div>
 </article>

@@ -23,7 +23,7 @@ impl Policy<MySite> for Article {
     }
 
     const FIELD_MASKS: &'static [FieldMask<Self>] = &[
-        Self::REVIEW_NOTE.hide_if(|row, _| row.published),
+        Self::REVIEW_NOTE.hide_when(Self::PUBLISHED),
         Self::PUBLISHED.hide_if(|row, _| row.title == "Sky draft"),
     ];
 
@@ -54,6 +54,7 @@ fn press() -> App {
         .name("press.stories")
         .api("/stories/")
         .search(Article::TITLE)
+        .search(Article::REVIEW_NOTE)
         .filter_by(Article::PUBLISHED)
         .list_view("press.released", "/released/", released)
         .action(RELEASE, "release", |_| {
@@ -119,6 +120,13 @@ async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() 
     let id = draft["id"].as_str().unwrap();
     let detail = format!("/stories/{id}/");
     assert_eq!(draft["review_note"], "private marker");
+    assert_eq!(
+        desk.get("/stories/?q=marker")
+            .await?
+            .expect_status(200)
+            .json()?["items"],
+        json!([draft])
+    );
     assert!(draft.get("author").is_none());
     // Board's default policy allows authors to edit their own drafts. The
     // press site only allows the explicit release action, even for staff.
@@ -158,6 +166,15 @@ async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() 
         .json()?;
     assert_eq!(public["published"], true);
     assert!(public.get("review_note").is_none() && public.get("author").is_none());
+    // The memo remains in storage. It can no longer match a public search.
+    assert_eq!(
+        reader
+            .get("/stories/?q=marker")
+            .await?
+            .expect_status(200)
+            .json()?["items"],
+        json!([])
+    );
     assert_eq!(
         reader.get(&detail).await?.expect_status(200).json()?,
         public

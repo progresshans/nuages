@@ -139,8 +139,7 @@ pub(super) fn catalog() -> Resource<Product> {
         .filter_by(Product::SKU)
         .sortable(Product::NAME)
         .sortable(Product::SKU)
-        .order_by(Product::NAME.asc())
-        .order_by(Product::SKU.asc())
+        .order_by((Product::NAME.asc(), Product::SKU.asc()))
 }
 
 fn low_stock() -> Filter<Product> {
@@ -149,8 +148,11 @@ fn low_stock() -> Filter<Product> {
 
 // Keep the caller's authenticated resource, order and page size. This
 // selection powers the stock desk, grouped report and both exports.
-pub(super) fn low_inventory<S: ReadScope<Product>>(stock: S) -> S {
-    stock.filter(low_stock())
+#[queryset(Product)]
+impl ProductQueries {
+    pub(super) fn low_inventory(self) -> Self {
+        self.filter(low_stock())
+    }
 }
 
 fn deficit(count: i64, threshold: i64) -> String {
@@ -222,11 +224,13 @@ pub(super) fn stock() -> Resource<Product> {
         .admin_page("low", "재고 부족 목록 내려받기", |view| async move {
             Response::json_attachment(
                 "restock.json",
-                low_inventory(view.objects()).page(view.page()?).await?,
+                view.objects().low_inventory().page(view.page()?).await?,
             )
         })
         .admin_page("thresholds", "발주 기준별 재고 집계", |view| async move {
-            let groups = low_inventory(view.objects())
+            let groups = view
+                .objects()
+                .low_inventory()
                 .grouped_page_with(view.page()?, |p| {
                     (p.reorder_at, (p.id.count(), p.on_hand.sum()))
                 })
@@ -241,7 +245,9 @@ pub(super) fn stock() -> Resource<Product> {
             Response::json_attachment("thresholds.json", totals)
         })
         .admin_page("low-csv", "재고 부족 CSV", |view| async move {
-            let stock = low_inventory(view.objects())
+            let stock = view
+                .objects()
+                .low_inventory()
                 .page_as::<StockLine>(view.page()?)
                 .await?;
             // Stream only the projected page. A slow reader does not keep

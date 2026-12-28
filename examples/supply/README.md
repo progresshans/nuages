@@ -163,6 +163,8 @@ fn inventory_editor(actor: &Actor) -> bool {
 
 ## 재고 현황 내려받기
 
+[상품 조회](src/inventory.rs)의 `ProductQueries`는 현재 수량이 발주 기준 이하인 상품을 고르는 `low_inventory()`를 제공한다. [재고 현황](src/restock.rs)은 `STOCK.read(report)?.low_inventory()`, 관리 화면의 JSON·CSV와 기준별 집계는 `view.objects().low_inventory()`를 사용한다. [같은 조건을 조합](../../docs/MODELS.md#자주-쓰는-조회에-이름-붙이기)해도 요청마다 이미 정해진 직원 권한과 공개 열은 유지된다.
+
 [직원용 재고 현황](http://127.0.0.1:18789/staff/)에서 현재 페이지의 부족 상품을 JSON이나 CSV로 내려받는다. [관리자에 등록한 두 경로](src/inventory.rs)는 같은 직원 권한과 재고 조건을 확인한다. `/admin/inventory/pages/low-csv/?page=1`은 첫 페이지의 UTF-8 CSV다. CSV는 상품 ID·품번·상품명·현재 수량·발주 기준 수량 뒤에 부족 수량을 마지막 열로 추가한다. 재고가 충분하면 열 이름만 남는다. JSON 내려받기는 기존 다섯 항목을 그대로 제공한다.
 
 직원용 CSV는 스프레드시트가 수식으로 해석할 수 있는 선행 부호가 있으면 셀 앞에 탭을 넣는다. 이 처리는 모든 프로그램의 재저장·재열기 동작까지 보장하지 않는다. 원문이나 숫자 문자열을 그대로 다시 처리하려면 JSON을 사용한다. [프레임워크의 응답과 전송 범위](../../docs/WEB.md#응답-헤더와-내려받기)

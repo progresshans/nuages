@@ -125,8 +125,16 @@ async fn moderate(app: &Application, writer: &mut Client, editor: &mut Client) -
     let digest = "/discussions/";
     guest.get(digest).await?.expect_status(401);
     for (client, should_see) in [(&mut *writer, false), (&mut *editor, true)] {
-        let page = client.get(digest).await?.expect_status(200);
+        let page = client
+            .get("/discussions/?lang=en")
+            .await?
+            .expect_status(200);
         assert_eq!(page.text()?.contains("Edited &lt;reply&gt;"), should_see);
+        assert!(page.text()?.contains(if should_see {
+            "View thread (1)"
+        } else {
+            "View thread (0)"
+        }));
         assert!(!page.text()?.contains("staff only"));
     }
     let hidden = editor
@@ -240,7 +248,9 @@ async fn digest(app: &Application, writer: &mut Client, editor: &mut Client) -> 
     let (second, first) = text.split_once("First story").unwrap();
     assert!(second.contains("Separate reply") && !second.contains("Newest"));
     assert!(first.find("Newest").unwrap() < first.find("Middle").unwrap());
-    assert!(first.contains("All comments"));
+    assert!(first.contains("All comments (3)"));
+    assert!(second.contains("View thread (1)"));
+    assert!(second.contains("View thread (0)"));
     let empty = writer.get("/discussions/?page=2").await?.expect_status(200);
     assert!(!empty.text()?.contains("First story") && !empty.text()?.contains("#Rust"));
     let unlink = "/api/article-tags/1/?version=1";
@@ -250,6 +260,45 @@ async fn digest(app: &Application, writer: &mut Client, editor: &mut Client) -> 
     assert_eq!(after.text()?.matches("#Rust").count(), 1);
     assert_eq!(app.audit("board.article_tags", 1).await?.len(), 2);
     assert_eq!(app.audit("board.tags", 1).await?.len(), 1);
+    Ok(())
+}
+
+async fn feed(app: &Application, writer: &mut Client, editor: &mut Client) -> Result<()> {
+    let path = "/api/articles/1/comments/feed/";
+    let first = writer.get(path).await?.expect_status(200).json()?;
+    let rows = first["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "3");
+    assert_eq!(rows[1]["id"], "2");
+    assert!(rows[0].get("hidden").is_none());
+    assert_eq!(rows[0]["author"]["username"], "writer");
+    assert_eq!(rows[0]["post"], json!({"id":"1","title":"First story"}));
+    let token = first["next"].as_str().unwrap();
+    let after = format!("{path}?after={token}");
+    let last = writer.get(&after).await?.expect_status(200).json()?;
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert_eq!(last["items"][0]["id"], "1");
+    assert!(last["next"].is_null());
+    // Anonymous readers share the writer's SQL scope, but not the token.
+    app.client().get(&after).await?.expect_status(400);
+    writer
+        .get(&format!("/api/articles/2/comments/feed/?after={token}"))
+        .await?
+        .expect_status(400);
+    writer
+        .get(&format!("{path}?page=2"))
+        .await?
+        .expect_status(400);
+
+    // Replaying a valid position must observe changes in moderation.
+    editor
+        .post_json("/api/comments/1/hide/", json!({"version":4}))
+        .await?
+        .expect_status(200);
+    assert_eq!(
+        writer.get(&after).await?.expect_status(200).json()?,
+        json!({"items": [], "next": null})
+    );
     Ok(())
 }
 
@@ -278,8 +327,20 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
     original.close().await;
 
     // The optional French pack extends the language enum of existing paths.
-    let extended = comments::app().project(root.path())?;
+    let extended =
+        comments::with_feed(nuages::data::CursorKey::generate()?).project(root.path())?;
     let after = extended.describe();
+    let feed_route = &after["paths"]["/api/articles/{id}/comments/feed/"]["get"];
+    let params = feed_route["parameters"].as_array().unwrap();
+    assert!(params.iter().any(|p| p["name"] == "after"));
+    assert!(!params.iter().any(|p| p["name"] == "page"));
+    let schema = &feed_route["responses"]["200"]["content"]["application/json"]["schema"];
+    assert!(schema["properties"].get("next").is_some());
+    assert!(
+        schema["properties"]["items"]["items"]["properties"]
+            .get("hidden")
+            .is_none()
+    );
     for (path, operation) in base.describe()["paths"].as_object().unwrap() {
         let current = &after["paths"][path];
         #[cfg(not(feature = "french"))]
@@ -317,6 +378,7 @@ async fn extend_an_existing_board_with_moderated_comments() -> Result<()> {
     add_thread(&mut writer, &mut editor).await?;
     moderate(&app, &mut writer, &mut editor).await?;
     digest(&app, &mut writer, &mut editor).await?;
+    feed(&app, &mut writer, &mut editor).await?;
     // Editorial permissions do not implicitly grant access to a new module.
     editor.get("/admin/notices/").await?.expect_status(403);
     let id = app.auth()?.find_user("editor").await?.id;

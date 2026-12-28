@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use super::{Order, mask, report::Selection};
 use crate::db::Conn;
@@ -9,8 +12,8 @@ use crate::{
     Error, Result,
     auth::Actor,
     data::{
-        Column, Field, Filter, Measures, Model, ObjectId, Page, Query, ReadColumns, RecordKey,
-        Relation, SelectedRow, Selection as Columns, Store,
+        Column, CursorKey, CursorPage, Field, Filter, Measures, Model, ObjectId, Page, Query,
+        ReadColumns, RecordKey, Relation, SelectedRow, Selection as Columns, Store,
     },
     web::Context,
 };
@@ -507,17 +510,9 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         via: Column<M, impl Relation<T> + Store + 'static>,
         id: impl RecordKey<T>,
     ) -> Result<Self> {
-        if !via.references::<T>() || !self.view.resource.is_nested(via.field()) {
-            return Err(Error::Invalid("expected a nested parent reference"));
-        }
-        self.parents.push((via.field(), id.object_id()));
+        let field = self.view.resource.parent_column::<T>(via)?;
+        self.parents.push((field, id.object_id()));
         Ok(self)
-    }
-
-    #[must_use]
-    pub fn order_by(mut self, order: Order<M>) -> Self {
-        self.order.push(order);
-        self
     }
 
     fn snapshot(&self) -> bool {
@@ -603,6 +598,34 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
         .await
     }
 
+    /// Get one preview per nested parent on this request's snapshot.
+    /// See [crate::ResourceQuery::prefetch].
+    pub async fn prefetch<T: Model>(
+        &self,
+        via: Column<M, impl Relation<T> + Store + 'static>,
+        parents: &[T::Id],
+        size: u32,
+    ) -> Result<HashMap<T::Id, Page<Value>>> {
+        self.read(async |selection, db| selection.prefetch::<T>(db, via, parents, size).await)
+            .await
+    }
+
+    /// Group this request's permitted rows by visible nested parent.
+    /// See [crate::ResourceQuery::aggregate_for].
+    pub async fn aggregate_for<T: Model, A: Measures<M>>(
+        &self,
+        via: Column<M, impl Relation<T> + Store + Send + 'static>,
+        parents: &[T::Id],
+        measures: A,
+    ) -> Result<HashMap<T::Id, Option<A::Output>>> {
+        self.read(async |selection, db| {
+            selection
+                .aggregate_for::<T, A>(db, via, parents, measures)
+                .await
+        })
+        .await
+    }
+
     /// Unlike the request's cached ListView::get, this checks all added predicates.
     pub async fn get(&self, id: M::Id) -> Result<Value> {
         self.read(async |selected, db| selected.get(db, id).await)
@@ -618,6 +641,18 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
 
     pub async fn page(&self, page: u32) -> Result<Page<Value>> {
         self.read(async |selected, db| selected.page(db, page).await)
+            .await
+    }
+
+    /// Read a forward page with the same scope and projection as [Self::page].
+    /// Sort values and the tie-breaking key are visible in the signed token.
+    /// See [crate::ResourceQuery::cursor_page].
+    pub async fn cursor_page(
+        &self,
+        key: &CursorKey,
+        after: Option<&str>,
+    ) -> Result<CursorPage<Value>> {
+        self.read(async |selected, db| selected.cursor_page(db, key, after).await)
             .await
     }
 

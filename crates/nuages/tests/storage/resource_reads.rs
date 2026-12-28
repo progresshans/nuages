@@ -91,7 +91,7 @@ async fn stock_view(view: ListView<Item>) -> Result<Response> {
         .objects()
         .filter_with(|i| i.listed)
         .asc(|i| i.stock)
-        .desc(|i| i.title);
+        .then_desc(|i| i.title);
     // A SQL aggregate or typed projection must not skip the dynamic mask.
     assert!(matches!(
         stock_total(selection.refine(Filter::all())).await,
@@ -119,22 +119,23 @@ async fn typed_reads(tx: &mut Transaction, ids: &[Key<Item>]) -> Result<()> {
     let old = Item::query()
         .filter(Item::LISTED.eq(true) & Item::STOCK.gt(0))
         .order_by(Item::STOCK.asc())
-        .order_by(Item::ID.desc());
+        .then_by(Item::ID.desc());
     let named = Item::query()
         .filter(item.listed & item.stock.gt(0))
-        .order_by(item.stock.asc())
-        .order_by(item.id.desc());
+        .order_by((item.stock.asc(), item.id.desc()));
     let minimum = 0;
     let short = Item::filter(|i| i.listed & i.stock.gt(minimum))
         .asc(|i| i.stock)
-        .desc(|i| i.id);
+        .then_desc(|i| i.id);
     let preview = tx.preview_all(&old)?;
     assert_eq!(preview, tx.preview_all(&named)?);
     assert_eq!(preview, tx.preview_all(&short)?);
     for query in [old, named, short.clone()] {
         assert_eq!(tx.keys(&query).await?, [ids[1], ids[0]]);
     }
-    let ordered = short.reorder_by(item.id.asc());
+    let reset = short.clone().clear_ordering();
+    assert_eq!(tx.keys(&reset).await?, [ids[0], ids[1]]);
+    let ordered = short.order_by(item.id.asc());
     assert_eq!(tx.keys(&ordered).await?, [ids[0], ids[1]]);
 
     // Combining a closure with an existing predicate must preserve that predicate.
@@ -320,7 +321,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert!(
         tx.resource::<Item>(items)?
             .order_by(Item::STOCK.asc())
-            .order_by(Item::TITLE.asc())
+            .then_by(Item::TITLE.asc())
             .exists()
             .await?
     );
@@ -329,7 +330,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         .resource::<Item>(items)?
         .filter_with(|i| i.stock.gt(0))
         .asc(|i| i.stock)
-        .desc(|i| i.title);
+        .then_desc(|i| i.title);
     assert_eq!(
         masked_page(ordered.refine(Filter::all()), 1)
             .await?
@@ -355,7 +356,7 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
     assert!(matches!(
         tx.resource::<Item>(items)?
             .order_by(Item::ID.asc())
-            .order_by(Item::TITLE.desc())
+            .then_by(Item::TITLE.desc())
             .page(1)
             .await,
         Err(Error::Invalid(_))

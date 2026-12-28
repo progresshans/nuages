@@ -540,13 +540,6 @@ impl<M: Entity> Query<M> {
     }
     crate::data::column_selectors!(M);
 
-    /// Append a sort key. Use [Self::reorder_by] to replace previous keys.
-    #[must_use]
-    pub fn order_by(mut self, order: Order<M>) -> Self {
-        self.order.push(order);
-        self
-    }
-
     // Even an EXISTS nested under OR or NOT can reveal protected rows.
     pub(super) fn permits_relations(&self, storage: &HashSet<TypeId>) -> bool {
         self.all_relations(|model, _| storage.contains(&model))
@@ -619,9 +612,13 @@ impl<M: Model> Query<M> {
 
     fn order_terms(&self, sql: &mut Sql, dialect: Dialect, level: usize) -> Result<()> {
         if !self.explicit_order(sql, dialect, level)? {
-            sql.push(format!("q{level}.id ASC"));
+            Self::implicit_order(sql, level);
         }
         Ok(())
+    }
+
+    fn implicit_order(sql: &mut Sql, level: usize) {
+        sql.push(format!("q{level}.id ASC"));
     }
 
     // An explicit primary key makes all following order terms redundant.
@@ -1500,21 +1497,33 @@ impl<M: Model> Query<M> {
         allows: impl Fn(&M) -> bool,
     ) -> Result<i64> {
         let mut count = 0i64;
-        // A count has no ordering requirement. Decode rows one at a time
-        // so the result only includes values the row policy discloses.
+        self.inspect_rows(conn, |row| {
+            if allows(&row) {
+                count += 1;
+            }
+        })
+        .await?;
+        Ok(count)
+    }
+
+    // Counts and parent visibility checks do not require display order.
+    // Keep one complete row for a Rust callback, even for wide models.
+    pub(crate) async fn inspect_rows(
+        &self,
+        conn: &mut Conn,
+        mut inspect: impl FnMut(M),
+    ) -> Result<()> {
         self.row_selection(conn.dialect(), M::FIELDS.iter(), &[], None)?
             .stream(
                 conn,
                 |row| M::decode(&Row(row)),
                 |row| {
-                    if allows(&row) {
-                        count += 1;
-                    }
+                    inspect(row);
                     std::future::ready(Ok(()))
                 },
             )
             .await?;
-        Ok(count)
+        Ok(())
     }
 
     pub(super) fn page_sql(

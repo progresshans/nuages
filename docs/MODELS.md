@@ -512,7 +512,7 @@ report.commit().await?;
 - `project_page(columns, number)`는 조회 순서와 리소스 페이지 크기에 맞춰 실제 열의 Rust 값이나 튜플을 돌려준다. `ResourceQuery::stream(columns, visit)`은 선택한 열을 순서대로 읽고 방문자 처리를 기다린다. 이때 연결을 점유하므로 오래 걸리는 외부 I/O는 피한다. 이름 변경이나 계산 필드가 적용된 JSON은 기존 `page`를 사용한다.
 - `aggregate`는 조건에 맞는 전체 행을 한 번에 줄인다. `grouped(keys, measures)`는 그룹 키 순서로 모든 그룹을 돌려주고 `grouped_page`는 집계가 끝난 뒤 그룹 단위로 자른다. 그룹은 하나의 열 또는 열 튜플이다. 수량 합계는 값이 하나도 없으면 `None`이다. SQL 한 번으로 처리하는 [예제](../crates/nuages/tests/storage/reports/resource.rs)에서는 상품 6개 중 비공개와 재고 0인 상품을 제외하고 두 그룹의 합계 5개와 11개를 읽는다. 조직 및 부모 확인은 별도 조회가 필요할 수 있다.
 - 열과 그룹 키는 해당 화면에 공개한 로컬 스칼라만 허용한다. 지표의 식, 조건 분기, 필터가 참조하는 열도 모두 확인한다. `Policy::fields`에서 `fields.deny_aggregate(Product::SKU)`를 지정하면 품번은 볼 수 있어도 그룹 키·지표·지표 내부 조건으로 사용할 수 없다. 일반 필터와 건수 조회까지 제한해야 하는 민감한 열은 `hide`를 사용한다.
-- [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. `Policy::FIELD_MASKS`만 쓰면 요청한 필터·정렬, 선택 열, 그룹 키, 지표와 지표 내부 조건이 가림 대상에서 벗어날 때 허용한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 [일반 목록과 건수](../crates/nuages/tests/storage/listing.rs)는 보이는 값으로 판정한다.
+- [행별 가림](../crates/nuages/tests/storage/resource_reads.rs)이 있는 `Policy::ROW_ACCESS`에서는 타입을 고정한 위 연산을 `Error::Invalid`로 거절한다. `Policy::FIELD_MASKS`만 쓰면 요청한 필터·정렬에 [SQL로 판단하는 가림](WEB.md#검색-열의-공개-여부를-sql로-판단하기)을 적용할 수 있다. Rust 콜백이 필요한 입력이나 가림 대상인 선택 열·그룹 키·지표·지표 내부 조건은 거부한다. 숨김을 SQL NULL로 간주하거나 앱에서 전체 모델을 읽어 자동 합산하지 않는다. 행별 판단이 필요한 [일반 목록과 건수](../crates/nuages/tests/storage/listing.rs)는 보이는 값으로 판정한다.
 
 ### 여러 키를 한 번에 조회하기
 
@@ -565,8 +565,10 @@ async fn available(tx: &mut Transaction) -> Result<Vec<Product>> {
 | 첫 조건으로 시작 | `Product::filter(\|p\| p.is_active)` |
 | 기존 조건에 추가 | `query.filter_with(\|p\| p.stock.gt(minimum))` 또는 `query.filter(Product::STOCK.gt(minimum))` |
 | 원본을 보존하며 분기 | `query.refine(Product::STOCK.gt(minimum))` |
-| 정렬 기준 추가 | `query.desc(\|p\| p.price).asc(\|p\| p.id)` |
-| 기존 정렬 기준 교체 | `query.reorder_by(Product::STOCK.desc())` |
+| 가격이 높은 순으로 교체 | `query.desc(\|p\| p.price)` 또는 `query.order_by(Product::PRICE.desc())` |
+| 가격이 같으면 재고가 적은 순으로 | `query.desc(\|p\| p.price).then_asc(\|p\| p.stock)` |
+| 위 순서를 한 번에 지정 | `query.order_by((Product::PRICE.desc(), Product::STOCK.asc()))` |
+| 명시한 정렬 지우기 | `query.clear_ordering()` |
 
 같은 열을 여러 곳에서 쓰면 `cols()`로 한 번만 가져온다. 다음 코드는 위와 같은 조건과 정렬을 만든다. [Shop의 구매자 집계](API.md#통화별로-상위-구매자-조회하기)도 이 방식으로 여러 그룹과 합계를 구성한다.
 
@@ -580,7 +582,8 @@ let rows = tx.all(&query.limit(20)).await?;
 
 - `p.stock`과 `Product::STOCK`은 같은 타입의 열이다. 상수·열 묶음·클로저는 한 조회 안에서 섞어 쓸 수 있다. 이미 만든 쿼리에서 `.filter(...)`는 조건을, `.filter_with(...)`는 열에서 조건을 만드는 클로저를 받는다.
 - `bool` 열은 위 필터에서 그대로 쓰면 `.eq(true)`, `!p.is_active`는 `.eq(false)`다. 조건을 합칠 때는 `&`, `|`와 괄호를 쓴다. `Option<bool>`은 `.eq(Some(true))`, `.eq(Some(false))`, `.is_null()`로 구분한다. `refine`이나 집계의 조건처럼 `Filter`를 직접 받는 곳에서는 명시적 비교를 쓴다.
-- `asc`, `desc`, `order_by`를 이어 쓰면 앞선 기준이 같을 때 다음 기준을 쓴다. 일반 모델 조회는 기본 키가 빠져 있으면 마지막에 기본 키 오름차순을 추가한다. 이미 키로 순서를 정했다면 이후 기준은 결과에 영향을 주지 않는다.
+- `order_by`, `asc`, `desc`는 매번 이전 정렬을 교체한다. 동점 기준은 `then_by`, `then_asc`, `then_desc`로 추가한다. 열을 직접 지정할 때는 한 항목 또는 튜플을 넘긴다. 조건과 권한은 어느 경우에도 바뀌지 않는다.
+- 일반 모델 조회는 기본 키가 빠져 있으면 마지막에 기본 키 오름차순을 추가한다. 이미 키로 순서를 정했다면 이후 기준은 결과에 영향을 주지 않는다.
 - [목록과 보고서](API.md#5-orm-자동-처리와-직접-작성한-뷰)에서는 `ctx.objects()`나 `tx.resource::<M>(...)?`에서 이어서 `filter_with`와 정렬을 쓴다. 이 경로의 필드 공개 정책과 행별 제한은 그대로다. `Model::filter`로 다시 시작하면 원래 조회에 붙은 조건을 물려받지 않는다.
 
 ### 정해진 행 수와 페이지 구분하기
@@ -625,9 +628,40 @@ let page = tx.page(&query, 1, 10).await?;
 - `page`는 범위·필터를 적용한 뒤 유일한 보조 정렬 키를 더한다. 기본은 한 행을 더 읽어 다음 페이지 유무를 얻는다. 전체 건수는 요청 시에만 조회한다. 깊은 페이지에는 [커서 조회](#커서로-다음-페이지-읽기)를 사용할 수 있다.
 - 게시판은 작성자 이름을 JOIN으로 함께 읽고 권한 범위 안의 초안 수를 집계한다. 작성자별로 보이는 글이 있는지 확인하는 EXISTS는 [ORM 테스트](../crates/nuages/src/data/tests.rs)에 있다.
 
+### 자주 쓰는 조회에 이름 붙이기
+
+한 번만 쓰는 조건은 그대로 `Product::filter(...)`로 시작한다. 여러 곳에서 반복하는 조건에는 직접 이름을 붙일 수 있다. 아래 예에서 `available()`은 앱이 선택한 조건이다. 모든 상품을 조회할 때는 생략한다.
+
+```rust
+use nuages::prelude::*;
+
+#[queryset(Product)]
+impl ProductQueries {
+    pub fn available(self) -> Self {
+        self.filter_with(|p| p.is_active & p.stock.gt(0))
+    }
+
+    pub fn scarce(self, maximum: i64) -> Self {
+        self.available().filter_with(|p| p.stock.lte(maximum))
+    }
+}
+
+let all: QuerySet<Product> = Product::query();
+let ready = Product::available();
+let low = Product::scarce(3).asc(|p| p.stock);
+let budget = Product::filter(|p| p.price.lt(100)).available();
+```
+
+`QuerySet<Product>`와 기존 `Query<Product>`는 같은 타입이다. 매크로가 `ProductQueries`라는 확장 트레이트와 모델에서 바로 호출하는 함수를 만든다. 다른 모듈에서 `.available()`처럼 이어 쓰려면 그 모듈에 `use crate::catalog::ProductQueries;`처럼 정의한 트레이트를 가져온다. `Product::available()`에는 모델만 있으면 된다.
+
+- 메서드는 같은 공개 범위로 선언하고 `self`를 받아 `Self`를 돌려준다. 다른 공개 범위가 필요하면 이름이 다른 블록으로 분리한다. 추가 인자는 `maximum: i64`처럼 이름과 타입을 지정한다. 메서드에 타입 매개변수나 `where`를 붙이지 않는다.
+- 본문에서 `self.filter`, `self.filter_with`, `self.order_by`, `self.then_by`와 정렬 클로저를 조합한다. DB 접근과 결과 선택은 호출자가 조합을 끝낸 뒤 수행한다. [Shop 주문](../examples/shop/src/orders.rs)의 `Purchase::owned_by(member.user)`는 수신한 조직과 회원 자격을 확인한 뒤 사용한다.
+- 등록 리소스에서는 `view.objects().available()` 또는 `report.resource::<Product>("catalog.items")?.available()`처럼 기존 조회에 붙인다. 메서드는 호출한 조회의 권한, 부모, 조직, 필터를 유지한다. 예제의 `is_active`와 `stock`이 이 리소스에서 허용된 열이어야 한다. [Supply](../examples/supply/src/inventory.rs)는 이 방식으로 관리자 목록과 보고서에 같은 재고 조건을 적용한다.
+- `Product::available()`은 저장 모델에서 새 조회를 시작한다. 이름을 붙여도 직접 조회 권한이 생기지 않는다. [범위 검사](../crates/nuages/tests/storage/reports/resource.rs)는 같은 메서드를 조건이 다른 직접 조회, 화면, 트랜잭션, 제한된 공개 열에서 호출해 결과를 대조한다.
+
 ### 조회 분기와 SQL 미리보기
 
-`Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`와 `order_by`는 현재 계획을 이어서 만들고, `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
+`Model::query()`는 저장 모델에서 `Query::new(Filter::all())`로 시작한다. `filter`는 조건을 추가하고 `order_by`는 정렬을 교체한다. `refine`은 기존 조건과 정렬을 유지한 새 계획을 돌려준다. 조건 노드를 공유하며 결과 행과 연결은 저장하지 않는다. [Shop 지출 보고서](../examples/shop/src/spending.rs)처럼 원본의 합계와 페이지에 포함된 주문만의 관계 조회를 나눌 때 유용하다.
 
 ```rust
 let all = Tag::query().order_by(Tag::ID.desc());
@@ -915,7 +949,7 @@ let changed = tx.patch_json(
 let s = Showing::cols();
 let query = Showing::query()
     .order_by(s.starts_at.asc().nulls_first())
-    .order_by(s.id.asc());
+    .then_by(s.id.asc());
 ```
 
 `nulls_first()`와 `nulls_last()`는 오름차순·내림차순과 독립적이다. 기본은 양방향 모두 NULL 마지막이다. 모델 열, 선택한 계산식, 집계 정렬과 관계 조회에도 적용한다. 순위나 그룹별 상위 결과에서 구간 키 자체에 정렬을 지정했다면 구간 간 순서에도 반영한다. 커서를 사용할 때는 같은 순서와 NULL 위치를 유지한다. [정렬과 커서](../crates/nuages/tests/storage/seek/ordering.rs)
@@ -1056,6 +1090,8 @@ if let Some(after) = first.next.as_deref() {
 [커서](../crates/nuages/src/data/query/cursor.rs)는 실제 필터·바인딩 값, 모델, 정렬 순서와 조직을 포함해 HMAC으로 인증한다. 이 키는 인가를 대신하지 않는다. 매번 호출자의 현재 권한으로 쿼리를 다시 만들고 조직을 확인한다. 변경된 조건에 예전 커서를 보내면 `Error::Invalid("cursor")`다. `CursorKey::new`에는 앱이 별도로 관리하는 32바이트 비밀을 사용한다. `CursorKey::generate()?`로 실행 시 준비한 키는 해당 인스턴스에서만 유효하다.
 
 토큰의 경계값은 암호화하지 않는다. 비공개 열이나 JSON 문서로 커서를 만들 수 없다. 클라이언트에게 정렬값을 보여 줄 수 없는 경우 서버 내부에서 커서를 보관한다. [경계 행 삭제와 삽입 검사](../crates/nuages/tests/storage/seek.rs)처럼 앞쪽 행의 위치가 달라져도 마지막 값에서 계속한다. 읽는 도중 정렬값 자체가 바뀌는 경우까지 고정하는 스냅샷은 아니다.
+
+[등록된 리소스의 커서](API.md#권한이-적용된-목록을-커서로-이어-읽기)는 `view.objects().cursor_page(&key, after)` 또는 `tx.resource::<M>(name)?.cursor_page(&key, after)`로 읽는다. 자동 기본 키와 요청 정렬 모두 모델·출력 스키마·계정에 공개돼 있어야 한다. 정렬값이 행마다 숨겨질 수 있으면 번호 페이지를 사용한다.
 
 #### 관계별 읽기와 페이지
 
@@ -1221,7 +1257,7 @@ let second = top.page(&mut tx, 2, 5).await?;
 
 - `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 기본 조회는 `tx.project_page(lines.project(net), 1, 5)`처럼 호출해도 된다. 계산식은 저장 열을 추가하지 않는다.
 - `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
-- 결과의 정렬 항목을 먼저 적용한 뒤 원래 조회 순서를 따른다. 동률은 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
+- `project`는 원래 조회의 정렬을 물려받는다. 결과에서 `order_by`를 쓰면 원래 정렬까지 교체하고, `then_by`를 쓰면 원래 정렬 뒤에 동점 기준을 더한다. 두 경우 모두 원본 조회는 그대로다. 일반 조회에서는 마지막 동률을 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
 - 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. [그룹 키](#계산식으로-그룹-나누기)에는 계산식을 사용할 수 있다. 관계 조인의 참조와 `top_per`의 구분 기준에는 실제 모델 열을 지정한다.
 
 ```rust
@@ -1337,8 +1373,7 @@ let band = ValueExpr::when(
 let count = Talk::ID.count();
 let groups = talks.group_by((Talk::EVENT, band.clone()))
     .having(count.gte(1))
-    .order_by(count.desc())
-    .order_by(band.asc())
+    .order_by((count.desc(), band.asc()))
     .top_per(Talk::EVENT, 1);
 let rows = tx.grouped(groups, count).await?;
 ```

@@ -1,0 +1,104 @@
+//! The nested edge is the authority for both previews and grouped counts.
+use super::{Directory, Note, Talk};
+use nuages::{data::measure_queries, prelude::*};
+
+pub(super) async fn preview(view: ListView<Note>) -> Result<Response> {
+    let id = view.path_key::<Talk>("id")?;
+    let mut notes = view.objects().for_parent(Note::TALK, id)?;
+    let mut pages = ReadScope::prefetch(&mut notes, Note::TALK, &[id], 1).await?;
+    let totals = ReadScope::aggregate_for(&mut notes, Note::TALK, &[id], Note::ID.count()).await?;
+    let page = pages.remove(&id).unwrap();
+    assert_eq!(page.has_next, totals[&id].unwrap_or(0) > 1);
+    view.json(page)
+}
+
+pub(super) async fn exercise(app: &Application, data: &Directory) -> Result<()> {
+    let missing = Key::<Talk>::new(9999)?;
+    let ids = [data.second, data.first, missing, data.first];
+    let mut tx = app.snapshot().await?;
+    let mut notes = tx.resource::<Note>(Note::NAME)?;
+    let measures = (
+        Note::ID.count(),
+        Note::ID.count().filter(Note::ID.eq(Key::new(1)?)),
+    );
+    let (counts, stats) = measure_queries(notes.aggregate_for(Note::TALK, &ids, measures)).await;
+    let counts = counts?;
+    assert_eq!((stats.statements, stats.rows_returned), (2, 4));
+    assert_eq!(counts.len(), 3);
+    // The fourth note is readable but its relation is hidden. Do not
+    // contribute it to either the first talk or the conditional measure.
+    assert_eq!(counts[&data.first], Some((2, 1)));
+    assert_eq!(counts[&data.second], Some((1, 0)));
+    assert_eq!(counts[&missing], None);
+
+    let mut selected = notes.refine(Note::BODY.eq("three".into()));
+    let counts = selected
+        .aggregate_for(Note::TALK, &ids, Note::ID.count())
+        .await?;
+    assert_eq!(counts[&data.first], Some(1));
+    assert_eq!(counts[&data.second], None);
+    let restricted = Note::ID.count().filter(Note::BODY.eq("three".into()));
+    let (denied, stats) = measure_queries(notes.aggregate_for(Note::TALK, &ids, restricted)).await;
+    assert!(matches!(denied, Err(Error::Forbidden)));
+    assert_eq!(stats.statements, 0);
+
+    // Cross one key batch boundary. Only the two existing, permitted
+    // parent keys are needed in the child GROUP BY query.
+    let mut many = (10000..10901)
+        .map(Key::<Talk>::new)
+        .collect::<Result<Vec<_>>>()?;
+    many.extend(ids);
+    let (counts, stats) =
+        measure_queries(notes.aggregate_for(Note::TALK, &many, Note::ID.count())).await;
+    assert_eq!(counts?[&data.first], Some(2));
+    assert_eq!((stats.statements, stats.rows_returned), (3, 4));
+    let mut labels = tx.resource::<Note>("directory.LabelNotes")?;
+    let (empty, stats) =
+        measure_queries(labels.aggregate_for(Note::TALK, &ids, Note::ID.count())).await;
+    assert!(empty?.values().all(Option::is_none));
+    assert_eq!(stats.statements, 0);
+    // The child policy might hide arbitrary metric inputs. Never group
+    // raw identifiers in place of those projected identities.
+    assert!(matches!(
+        tx.resource::<Talk>("directory.Program")?
+            .aggregate_for(Talk::SPEAKER, &[data.speaker], Talk::ID.count())
+            .await,
+        Err(Error::Invalid(_))
+    ));
+    tx.commit().await?;
+
+    let mut reviewer = app.snapshot_for(data.reviewer).await?;
+    let mut notes = reviewer.resource::<Note>(Note::NAME)?;
+    let counts = notes
+        .aggregate_for(Note::TALK, &ids, Note::BODY.count())
+        .await?;
+    let pages = notes.prefetch(Note::TALK, &ids, 1).await?;
+    assert_eq!(counts[&data.first], Some(2));
+    assert!(pages[&data.first].has_next);
+    for id in [data.second, missing] {
+        assert!(pages[&id].items.is_empty());
+        assert_eq!(counts[&id], None);
+    }
+    reviewer.commit().await?;
+
+    let mut staff = app.snapshot_for(data.requester).await?;
+    let mut notes = staff.resource::<Note>(Note::NAME)?;
+    assert!(matches!(
+        notes
+            .aggregate_for(Note::TALK, &ids, Note::ID.count())
+            .await,
+        Err(Error::Forbidden)
+    ));
+    assert!(notes.prefetch(Note::TALK, &ids, 1).await?[&data.first].has_next);
+    staff.commit().await?;
+
+    let preview = app
+        .client()
+        .get(&format!("/note-preview/{}/", data.first))
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(preview["items"][0]["body"], "three");
+    assert_eq!(preview["has_next"], true);
+    Ok(())
+}

@@ -160,6 +160,8 @@ impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, Option<T>, I>
     }
 }
 
+/// Grouped rows can be ordered by measures or selected group keys, with
+/// NULL last by default. Remaining group keys break ties in selection order.
 pub struct Grouped<'a, M, K> {
     query: &'a Query<M>,
     keys: K,
@@ -190,12 +192,8 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         self
     }
 
-    /// Order by a metric or selected key, with NULL last by default. Any remaining
-    /// group keys are final tie-breakers in projection order.
-    pub fn order_by(mut self, order: impl Into<MeasureOrder<M>>) -> Self {
-        self.order.push(order.into());
-        self
-    }
+    crate::data::order_methods!(MeasureOrder<M>);
+    crate::data::sort_selectors!(pub for M => Self);
 
     /// Cap the entire result before taking pages, including across partitions.
     pub fn limit(mut self, limit: u32) -> Self {
@@ -428,7 +426,11 @@ impl Transaction {
     ) -> Result<Vec<(K::Output, A::Output)>> {
         let query = self.prepare(group.query)?;
         group
-            .read_on(&query, self.connection_mut(), BoundMeasures::new(&measures))
+            .read_on(
+                &query,
+                self.connection_mut(),
+                &BoundMeasures::new(&measures),
+            )
             .await
     }
 
@@ -454,17 +456,28 @@ impl Transaction {
 }
 
 impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
+    /// Reserve the parameters of the actual reduction, including values in
+    /// conditional measures, before adding a batch of parent keys.
+    pub(crate) fn parent_batch_width<A: Measures<M>>(
+        &self,
+        dialect: Dialect,
+        bound: &BoundMeasures<'_, M, A>,
+    ) -> Result<usize> {
+        let plan = self.compile(self.query, dialect, bound, None)?;
+        relations::batch_width(dialect, plan.sql.bind_count())
+    }
+
     pub(crate) async fn read_on<A: Measures<M>>(
         &self,
         query: &Query<M>,
         conn: &mut db::Conn,
-        bound: BoundMeasures<'_, M, A>,
+        bound: &BoundMeasures<'_, M, A>,
     ) -> Result<Vec<(K::Output, A::Output)>> {
         let GroupQuery {
             sql,
             key_names,
             names,
-        } = self.compile(query, conn.dialect(), &bound, None)?;
+        } = self.compile(query, conn.dialect(), bound, None)?;
         sql.fetch_all(conn)
             .await?
             .into_iter()

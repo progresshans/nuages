@@ -698,7 +698,7 @@ let low = Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
 let mut items = report.resource::<Item>("inventory.items")?
     .filter(low)
     .order_by(Item::STOCK.asc())
-    .order_by(Item::ID.asc());
+    .then_by(Item::ID.asc());
 let urgent = items.refine(Item::STOCK.eq(0)).exists().await?;
 let count = items.count().await?;
 let first = items.page(1).await?;
@@ -708,7 +708,7 @@ report.commit().await?;
 
 - `get(id)`는 필터까지 일치하는 상세 JSON, `page(n)`는 `Page<serde_json::Value>`, `count()`는 허용된 행 수, `exists()`는 보이는 결과가 있는지를 반환한다. 페이지의 각 행은 권한이 적용된 값이다. 원본 모델이나 임의 열을 반환하지 않는다. 별도 정책 표식은 `resource_for::<Item, MySite>(name)`으로 지정한다.
 - `ResourceQuery`는 트랜잭션을 가변으로 빌린다. 같은 조건으로 여러 번 읽을 때는 `let mut`에 담는다. `refine`은 부모를 잠시 빌려 조건을 추가하고 끝나면 부모를 다시 쓸 수 있다. 조회마다 같은 트랜잭션의 범위를 확인한다. 결과를 캐시하거나 다른 조직으로 바꾸지 않는다.
-- `order_by`는 첫 호출로 등록한 기본 정렬을 대신하고 이후 항목을 순서대로 추가한다. 필터와 명시한 정렬 열은 공개된 열이어야 하며, 추가 정렬 열을 특정 행에서 가리면 그 행은 건수와 페이지에서도 제외한다. HTTP에서 요청자가 지정하는 `sort`는 관리자와 일반 목록에 각각 선언한 허용 목록을 따른다.
+- `order_by`는 호출할 때마다 정렬을 교체한다. `then_by`는 현재 명시한 기준 뒤에 동점 기준을 덧붙인다. 명시한 기준이 없으면 두 메서드 모두 새 정렬을 시작한다. `clear_ordering()`으로 등록된 기본 순서를 복원한다. 필터와 명시한 정렬 열은 공개된 열이어야 하며, 추가 정렬 열을 특정 행에서 가리면 그 행은 건수와 페이지에서도 제외한다. HTTP에서 요청자가 지정하는 `sort`는 관리자와 일반 목록에 각각 선언한 허용 목록을 따른다.
 - 조건은 리소스에 이미 있는 `scope`와 `narrow`에 추가된다. 같은 모델의 공개 열끼리 비교할 수 있다. 숨긴 열·중첩 대상·선택기·관계 서브쿼리는 보고서의 추가 조건으로 쓸 수 없다. 행별 권한으로 필터 열을 볼 수 없으면 페이지와 집계에서 그 행을 함께 제외한다. 비공개 업무 조건은 앱이 등록 단계에서 정한다.
 - [기존 저장소를 API와 함께 쓰는 사례](../crates/nuages/tests/storage/resource_reads.rs)는 이력 변경 없이 옮긴다. 앱이 받는 요청과 로컬 조회의 주체 구분은 [서비스 권한](SECURITY.md#서비스의-읽기와-쓰기)을 따른다.
 
@@ -727,6 +727,27 @@ for id in &ids {
 
 - `Resource::nested`로 등록한 참조와 읽을 수 있는 부모 ID가 필요하다. 참조를 제외한 자식 스키마나 허용하지 않은 필터·정렬은 거부한다. 부모가 없거나 부모의 범위·출력 규칙으로 ID가 보이지 않으면 그 키의 페이지는 비어 있다. 자식의 행별 규칙이 참조를 숨긴 경우에도 해당 행을 표시 수나 다음 페이지 판정에 포함하지 않는다.
 - [묶음 조회](../crates/nuages/src/resource/report/prefetch.rs)는 중복 키를 합치고 각 키의 첫 페이지를 반환한다. 크기는 양수로 정한다. 앱은 원래 부모 페이지 순서대로 결과를 결합한다. 키를 SQL 매개변수 한도에 맞춰 나누고 관계별로 조회한다. 일반적인 경우 SQL 창 함수로 부모마다 한 행을 더 읽는다. Rust 행 규칙을 먼저 적용해야 할 때는 조건에 맞는 행을 순서대로 스트리밍하며 부모별 표시 범위와 확인용 한 행만 보관한다. 이 경우 DB에서 읽는 행 수는 더 많을 수 있다.
+
+### 부모별 미리보기와 전체 통계
+
+[Board의 토론 화면](../examples/board/examples/discussion/tags.rs)은 글마다 최근 댓글 두 개와 보이는 댓글 수를 함께 보여 준다.
+
+```rust
+let mut comments = report.resource::<Comment>("board.comments")?
+    .order_by(Comment::ID.desc());
+let previews = comments.prefetch(Comment::POST, &ids, 2).await?;
+let counts = comments.aggregate_for(Comment::POST, &ids, Comment::ID.count()).await?;
+for id in &ids {
+    let newest = &previews[id].items;
+    let total = counts[id].unwrap_or(0);
+}
+```
+
+`Objects`, `ResourceQuery`와 `impl ReadScope<M>` 모두 두 연산을 지원한다. 미리보기와 통계는 각각 현재 필터와 권한을 유지한다. 같은 읽기 시점이 필요하면 위 예제처럼 같은 스냅샷에서 두 번 호출한다. 일반 뷰에서 별도로 실행한 두 연산은 서로 다른 시점일 수 있다.
+
+- `aggregate_for`는 등록한 중첩 관계의 부모 키를 권한에 따라 묶음 확인하고 SQL에서 부모별로 집계한다. 지표 하나 또는 지표 튜플을 받는다. 같은 부모 키를 반복해도 그룹은 하나다.
+- 부모가 없거나 키가 보이지 않거나 조건에 맞는 자식이 없으면 미리보기는 빈 페이지, 집계는 `None`이다. 자식이 있지만 지표만 NULL인 그룹은 `Some(None)`으로 구분할 수 있다.
+- 부모 키와 자식의 참조 열에 대한 집계 제한, 지표 및 지표 안의 조건에 대한 공개·집계 제한을 지킨다. 자식의 검색 조건이나 참조를 Rust 콜백으로 판정해야 하면 집계를 거절한다. 이때 `prefetch`는 보이는 자식만 골라 미리보기를 만든다. [권한과 SQL 횟수 검사](../crates/nuages/tests/storage/nested_reads/batches.rs)
 
 ### 화면과 명령에서 같은 보고서 쓰기
 
@@ -754,7 +775,7 @@ let totals = counts(report.resource::<Notice>(NOTICES)?).await?;
 - `let mut subset = notices.refine(Notice::PUBLISHED.eq(false));`처럼 현재 조건을 좁혀 읽고 나면 다시 원래 범위를 사용할 수 있다. 분기를 쓰는 동안 원본을 함께 사용할 수 없다. 반복한 조회를 같은 시점으로 고정하려면 호출자가 스냅샷을 연다.
 - [Supply의 승인 대기 발주](../examples/supply/src/purchasing.rs)는 `pending_queue(orders)`에서 현재 범위에 대기 조건을 추가해 건수와 조건을 적용한 조회를 함께 반환한다. 재고 현황은 건수만 사용하고 관리자 내려받기는 같은 스냅샷에서 공급처별로 묶는다. 관리자에 표시하지 않는 열은 사용하지 않는다.
 - `ReadScope`는 `nuages::prelude::*`에 포함된다. `Objects`와 `ResourceQuery`에 모두 `project_page_with(page, |p| (p.id, p.name))`, `aggregate_with(|p| p.on_hand.sum())`, `grouped_with(|p| (p.reorder_at, p.id.count()))`, `grouped_page_with(page, |p| (p.reorder_at, p.id.count()))`를 쓸 수 있다. 선택 함수는 열 구성을 정할 때 한 번 실행한다. 기존 열 상수와 `project_page`, `aggregate`, `grouped`, `grouped_page`도 그대로 쓴다.
-- [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 `fn low_inventory<S: ReadScope<Product>>(stock: S) -> S`에서 `stock.filter(low_stock())`를 반환한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
+- [Supply 재고 목록](../examples/supply/src/inventory.rs)처럼 조건만 공유할 때는 [이름을 붙인 조회](MODELS.md#자주-쓰는-조회에-이름-붙이기)를 쓸 수 있다. `ProductQueries`를 가져오면 `view.objects().low_inventory()`와 `STOCK.read(report)?.low_inventory()`가 같은 재고 기준을 사용한다. 호출자는 반환된 조회에 정렬과 열 선택을 더하거나 [같은 스냅샷에서 집계 후 페이지를 읽는다](../examples/supply/src/restock.rs).
 - 요청의 부모·관리자 열, 기존 조건, 사용자의 권한과 조직, 호출자의 연결을 유지한다. 일반 화면의 여러 독립 호출에는 공통 스냅샷이 생기지 않는다. [접근할 수 없는 열](../crates/nuages/tests/storage/reports/resource.rs)이나 [행마다 가릴 수 있는 값](../crates/nuages/tests/storage/resource_reads.rs)을 타입이 고정된 결과로 읽을 수 없다. 행별로 달라지는 출력은 `page`로 받는다.
 
 #### 보이는 열을 구조체로 읽기
@@ -793,6 +814,22 @@ view.template("recent.html", serde_json::json!({
 ```
 
 `page_links`는 유지할 경로 인자와 검색 조건만 받는다. 원하는 페이지 하나는 `page_url(n, name, path, query)`으로 만든다. 페이지 번호는 한 곳에서 넣으므로 조회 인자에 `page`를 중복해서 전달하지 않는다. [재고 목록과 내려받기](../examples/supply/src/restock.rs) · [권한과 페이지 검증](../crates/nuages/tests/storage/resource_reads.rs)
+
+### 권한이 적용된 목록을 커서로 이어 읽기
+
+[Board 댓글 피드](../examples/board/examples/discussion/comments.rs)는 `Route::cursor_list`로 경로를 선언한다. 선택 인자 `after`와 응답의 `items`, `next`를 OpenAPI와 런타임 검증에 함께 등록한다. 기존 번호 기반 화면은 별도의 `Route::list`로 유지한다.
+
+```rust
+let replies = view.objects()
+    .for_parent(Comment::POST, view.path_key::<Article>("id")?)?;
+let page = replies.cursor_page(&key, view.query("after")?).await?;
+view.json(page)
+```
+
+- 첫 요청에는 `after`를 생략한다. 다음 요청에는 직전 응답의 `next`를 그대로 전달한다. `next: null`이면 마지막 페이지다. `Objects`, `ResourceQuery`, `impl ReadScope<M>` 모두 같은 `cursor_page(&key, after)`와 리소스의 `page_size`를 쓴다.
+- [커서 키 관리](MODELS.md#커서로-다음-페이지-읽기)는 저장소 직접 조회와 같다. 리소스는 등록 이름과 조회 주체도 서명에 포함한다. 조건·정렬·조직·부모·주체가 바뀌면 첫 화면부터 다시 읽는다. 다음 페이지에서도 현재 접근 범위와 출력 규칙을 적용한다.
+- 토큰을 받은 사람은 정렬값을 볼 수 있다. 자동으로 붙는 기본 키까지 모두 공개된 로컬 스칼라 열이어야 한다. 정렬 열의 행별 가림과 임의의 `ROW_ACCESS`는 거절한다. `ROW_ACCESS`는 기본 키까지 숨길 수 있어 모든 행에서 공개되는 정렬값을 보장할 수 없다. 해당 목록에는 번호 페이지를 사용하거나 가림 대상을 `FIELD_MASKS`로 좁힌다.
+- 그 밖의 열에 가림 콜백이 있으면 필요한 만큼 다음 후보 묶음을 읽는다. 실제로 보이는 다음 행을 확인한 경우에만 마지막 표시 행의 위치를 돌려준다. [커서와 번호 페이지의 200번째 결과 비교](../crates/nuages/tests/storage/listing/cursor.rs)는 앞선 199개 커서를 순서대로 따라간 후 200번째 조회만 따로 측정한다.
 
 ### 등록된 모델로 공개 안내 만들기
 

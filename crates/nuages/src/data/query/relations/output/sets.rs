@@ -109,11 +109,8 @@ combine!(
 );
 
 impl<M: Model, S: Projected<M>> SetQuery<'_, M, S> {
-    /// Append a result order using a column or named expression selected first.
-    pub fn order_by(mut self, order: impl Into<ProjectionOrder<M>>) -> Self {
-        self.options.order.push(order.into());
-        self
-    }
+    crate::data::order_methods!(ProjectionOrder<M>, options);
+    crate::data::sort_selectors!(pub for M => Self);
 
     /// Cap the final combined result across all pages.
     pub fn limit(mut self, count: u32) -> Self {

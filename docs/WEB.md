@@ -71,19 +71,18 @@ let catalog = Resource::<Product>::new()
     .filter_by(Product::SKU)
     .sortable(Product::NAME)
     .sortable(Product::SKU)
-    .order_by(Product::NAME.asc())
-    .order_by(Product::SKU.asc());
+    .order_by((Product::NAME.asc(), Product::SKU.asc()));
 ```
 
 - `?q=P-10&sku=P-10`은 이름과 품번 중 한 곳 이상에 `P-10`이 있고 품번이 정확히 `P-10`인 상품을 찾는다. 선택 문자열도 검색할 수 있다. 여러 필터를 보내면 모두 일치해야 한다. 입력값과 빈 값은 [관리 목록과 같은 규칙](#관리-목록의-검색과-정렬)을 따른다.
-- 기본 순서는 상품명, 같은 상품명 안에서는 품번 오름차순이다. `order_by`를 생략하면 기본 키 내림차순이다. 지정한 열이 모두 같고 기본 키를 명시하지 않았을 때는 기본 키 오름차순으로 순서를 고정한다. 고정 정렬에는 해당 사용자에게 공개하는 열을 사용한다.
+- 기본 순서는 상품명, 같은 상품명 안에서는 품번 오름차순이다. 정렬을 지정하지 않으면 기본 키 내림차순이다. 지정한 열이 모두 같고 기본 키를 명시하지 않았을 때는 기본 키 오름차순으로 순서를 고정한다. 고정 정렬에는 해당 사용자에게 공개하는 열을 사용한다.
 - `?sort=-sku`는 기본 순서를 품번 내림차순으로 교체한다. 한 요청에서 `sortable`로 허용한 한 열을 선택한다. 필터 전용 별칭과 정렬 이름은 독립적이다. 예를 들어 재고 API에서 `threshold=3&sort=-reorder_at`을 쓴다. 허용하지 않은 이름은 400, 계정에게 숨긴 열을 직접 지정하면 403이다. 행마다 감춘 검색·필터·선택 정렬 값은 [페이지를 정할 때](SECURITY.md#읽기와-쓰기-권한을-따로-제한하기) 제외한다.
 - 관리자는 검색·필터·선택 정렬을 각각 상속하거나 교체한다. [OpenAPI](../crates/nuages/src/spec.rs)는 일반 API에서 쓸 수 있는 필터와 빈 값 선택, 정렬 이름을 설명한다. `Route::list`처럼 앱이 직접 만든 목록에서는 계속 앱이 선언한 조회 인자만 받는다.
-- P19부터 `Resource`의 `search`, `filter_by`·`filter_by_as`, `order_by`는 호출한 순서대로 열을 추가한다. 예전처럼 마지막 열만 쓰려면 앞선 호출을 지운다. 같은 용도로 열을 거듭 지정하거나 기본 키 뒤에 다른 정렬 기준을 붙이면 앱을 등록할 때 오류를 돌려준다. [등록과 세 DB의 목록 검사](../crates/nuages/tests/storage/admin_listing.rs)
+- `Resource`의 `search`와 `filter_by`·`filter_by_as`는 호출한 순서대로 열을 추가한다. 기본 정렬은 `order_by`로 교체하고 `then_by`로 동점 기준을 추가한다. 같은 용도로 열을 거듭 지정하거나 기본 키 뒤에 다른 정렬 기준을 붙이면 앱을 등록할 때 오류를 돌려준다. [등록과 세 DB의 목록 검사](../crates/nuages/tests/storage/admin_listing.rs)
 
 ### 검색과 무관한 열만 행마다 숨기기
 
-[Press의 게시글](../examples/board/tests/flows/reuse.rs)은 제목 검색을 열어 두고 게시한 글의 검토 메모를 숨긴다. `Policy`에서 제한할 열마다 `hide_if`를 선언한다.
+제목만 검색하는 목록에서 게시한 글의 검토 메모를 숨기려면 `Policy`에서 제한할 열에 `hide_if`를 선언할 수 있다.
 
 ```rust
 const FIELD_MASKS: &'static [FieldMask<Self>] = &[
@@ -94,6 +93,20 @@ const FIELD_MASKS: &'static [FieldMask<Self>] = &[
 함수의 인자는 모델과 `Option<&Actor>`다. 참을 반환하면 그 열을 응답과 해당 행의 수정 입력에서 제외한다. 다른 열이나 사용자별 제한은 바꿀 수 없다. 같은 열에 여러 조건을 두면 하나만 참이어도 숨긴다. 결과를 여러 곳에서 재사용하므로 함수는 외부 상태를 변경하지 않아야 한다. 생성 전에는 대상 행이 없으므로 생성 제한은 `fields`나 `can_create` 등에 지정한다.
 
 검색·필터·요청 정렬의 어떤 열도 숨길 수 없다면 DB가 페이지를 선택하고 응답에 담는 행에만 규칙을 적용한다. 메모도 검색하면 메모가 숨겨진 행에서는 다른 공개 열의 일치를 확인한다. 이 판단을 마친 뒤에만 행을 페이지와 `has_next`에 포함한다. `ROW_ACCESS`를 함께 쓰면 모든 입력 열을 가릴 수 있다고 본다. [입력 판정](../crates/nuages/src/resource/listing.rs) · [전체 규칙과 열별 규칙의 페이지 비교](../crates/nuages/tests/storage/listing.rs)
+
+### 검색 열의 공개 여부를 SQL로 판단하기
+
+[Press의 게시글](../examples/board/tests/flows/reuse.rs)에서는 제목과 검토 메모를 함께 검색한다. 게시 여부처럼 같은 모델의 필수 `bool` 열로 가림을 결정할 수 있다면 다음과 같이 선언한다.
+
+```rust
+const FIELD_MASKS: &'static [FieldMask<Self>] = &[
+    Self::REVIEW_NOTE.hide_when(Self::PUBLISHED),
+];
+```
+
+`hide_when`은 참일 때 숨기고 `visible_when`은 참일 때만 허용한다. 계정 제한과 다른 가림 규칙도 모두 적용한다. 두 열의 검색 조건은 `제목 일치 OR (메모 일치 AND 미게시)`다. 게시한 글은 제목으로 찾을 수 있지만 메모 내용으로는 찾을 수 없다. 응답과 기존 행의 수정 입력에도 같은 선언을 쓴다.
+
+정확한 일치 필터와 요청 정렬은 해당 열이 보이는 행만 포함한다. 입력에 추가 Rust 판정이 필요하지 않으면 DB가 페이지와 다음 행, 건수와 존재 여부를 계산한다. [같은 4,800건을 조회하는 검사](../crates/nuages/tests/storage/listing.rs)는 200페이지의 공개 ID와 순서를 비교하고 한 번의 SQL로 20건과 다음 행만 전송하는지 확인한다. DB 내부에서 검사한 행 수와 앱이 받은 행 수는 다르다.
 
 ### 게시판의 기본 경로
 
