@@ -17,6 +17,18 @@ pub fn app() -> App {
             response,
             save,
         ))
+        .route(Route::post(
+            "library.toggle_preference",
+            "/api/reading-preferences/toggle/",
+            || json!({"type":"object","additionalProperties":false,"properties":{}}),
+            response,
+            |ctx| async move {
+                let public = ctx
+                    .session_update(PUBLIC_ONLY, |old| Ok(!old.unwrap_or(false)))
+                    .await?;
+                preference(&ctx, public)
+            },
+        ))
         .route(Route::delete(
             "library.reset_preference",
             PATH,

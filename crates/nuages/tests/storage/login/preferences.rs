@@ -62,6 +62,29 @@ async fn browser_values_follow_logout_expiry_and_revocation_after_admission() ->
         .route(Route::delete("clear", "/value/", |ctx| async move {
             ctx.session_remove(KEY).await
         }))
+        .route(Route::post(
+            "take",
+            "/take/",
+            empty,
+            flag,
+            |ctx| async move { ctx.json(ctx.session_take(KEY).await? == Some(None)) },
+        ))
+        .route(Route::post(
+            "unchanged",
+            "/unchanged/",
+            empty,
+            flag,
+            |ctx| async move {
+                let change = ctx.session_update(KEY, |_| Err(Error::Forbidden)).await;
+                ctx.json(matches!(change, Err(Error::Forbidden)))
+            },
+        ))
+        .route(Route::get(
+            "invalid_take",
+            "/take/",
+            flag,
+            |ctx| async move { ctx.json(ctx.session_take(KEY).await?.is_some()) },
+        ))
         .route(Route::get("unsafe_save", "/unsafe/", flag, save))
         .route(Route::get("token", "/token/", flag, present).api_token())
         .route(Route::get(
@@ -103,6 +126,34 @@ async fn browser_values_follow_logout_expiry_and_revocation_after_admission() ->
         second.get("/value/").await?.expect_status(200).json()?,
         false
     );
+    first.get("/take/").await?.expect_status(403);
+    assert_eq!(
+        first
+            .post_json("/unchanged/", json!({}))
+            .await?
+            .expect_status(200)
+            .json()?,
+        true
+    );
+    let mut tab = first.clone();
+    let (one, two) = tokio::join!(
+        first.post_json("/take/", json!({})),
+        tab.post_json("/take/", json!({}))
+    );
+    let (one, two) = (
+        one?.expect_status(200).json()?,
+        two?.expect_status(200).json()?,
+    );
+    assert!(matches!(
+        (one.as_bool(), two.as_bool()),
+        (Some(true), Some(false)) | (Some(false), Some(true))
+    ));
+    assert_eq!(count(&mut db).await?, 0);
+    first
+        .post_json("/value/", json!({}))
+        .await?
+        .expect_status(200);
+
     // A service token for this exact account cannot select a browser session.
     let token = app
         .auth()?
@@ -123,6 +174,11 @@ async fn browser_values_follow_logout_expiry_and_revocation_after_admission() ->
     sqlx::query("UPDATE nuages_session_value SET value_json='42'")
         .execute(&mut db)
         .await?;
+    first
+        .post_json("/take/", json!({}))
+        .await?
+        .expect_status(500);
+    assert_eq!(count(&mut db).await?, 1);
     first.get("/value/").await?.expect_status(500);
     first.delete("/value/").await?.expect_status(204);
     assert_eq!(count(&mut db).await?, 0);

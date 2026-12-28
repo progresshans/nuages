@@ -452,6 +452,7 @@ NUAGES_BIND=127.0.0.1:18787 "$PREFERENCES" run
 
 - 로그인 후 `GET /api/reading-preferences/`를 호출하면 기본값은 `{"public_only":false,"books":"/api/books/"}`다.
 - 같은 출처와 CSRF 값을 사용해 `POST /api/reading-preferences/`에 `{"public_only":true}`를 보낸다. 응답의 `books` 주소를 열면 공개 도서만 조회한다. 기존 계정별 도서 정책과 직원 메모 제한을 유지한다.
+- `POST /api/reading-preferences/toggle/`에 빈 객체를 보내면 현재 설정을 전환한다. 같은 브라우저의 두 탭에서 동시에 전환하면 두 변경을 순차 적용해 처음 값으로 돌아온다.
 - `DELETE /api/reading-preferences/`를 호출하면 현재 브라우저의 선택만 초기화한다. 앱 재시작 후에도 유효한 세션의 설정은 유지된다. 로그아웃하고 새로 로그인하면 기본값으로 시작한다.
 
 이력을 만든 뒤에는 설정 예제로 실행한다. 저장 모듈을 선언하지 않는 원래 실행 파일로 최신 이력을 관리하지 않는다. [기존 서재 전환과 여러 브라우저 확인](tests/library/preferences.rs)

@@ -53,6 +53,18 @@ pub(super) async fn exercise(root: &Path, db: Option<&str>, password: &str) -> R
         filtered,
         json!({"public_only":true,"books":"/api/books/?is_public=true"})
     );
+    // Both requests use the same browser and the same DB key. A pair
+    // of separate get/set operations could lose one of these changes.
+    let mut tab = first.clone();
+    let toggle = "/api/reading-preferences/toggle/";
+    let (a, b) = tokio::join!(
+        first.post_json(toggle, json!({})),
+        tab.post_json(toggle, json!({}))
+    );
+    let a = a?.expect_status(200).json()?;
+    let b = b?.expect_status(200).json()?;
+    assert!((a == filtered && b == original) || (b == filtered && a == original));
+    assert_eq!(first.get(PATH).await?.expect_status(200).json()?, filtered);
     let page = first
         .get(filtered["books"].as_str().unwrap())
         .await?
