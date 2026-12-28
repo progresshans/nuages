@@ -23,7 +23,7 @@ pub struct DataMigration {
     forward: Program,
     backward: Option<DataStep>,
     pub(super) skip_empty: bool,
-    requires: BTreeSet<(String, u32)>,
+    pub(super) requires: BTreeSet<(String, u32)>,
 }
 
 #[derive(Clone)]
@@ -124,7 +124,7 @@ impl DataMigration {
         self.backward.is_some()
     }
 
-    fn operation(&self) -> Change {
+    pub(super) fn operation(&self) -> Change {
         Change::Data {
             name: self.name.clone(),
             version: self.version,
@@ -283,7 +283,7 @@ impl Migrations {
         Ok(())
     }
 
-    fn program(&self, name: &str, version: u32) -> Result<&DataMigration> {
+    pub(super) fn program(&self, name: &str, version: u32) -> Result<&DataMigration> {
         self.programs.iter().find(|m| m.name == name && m.version == version)
             .ok_or_else(|| Error::Schema(format!("register the original data migration {name} v{version} before reading this history")))
     }
@@ -311,6 +311,7 @@ impl Migrations {
 
     fn draft_data(&self, name: &str, version: u32) -> Result<Option<Migration>> {
         let history = self.ready()?;
+        history.numbered_only()?;
         let program = self.program(name, version)?;
         if history.contains_program(name, version) {
             return Ok(None);

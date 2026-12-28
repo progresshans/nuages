@@ -38,10 +38,11 @@ pub use identity::{ObjectId, RecordKey, UuidKey, UuidRef};
 pub use measurement::{QueryStats, assert_queries, measure_queries};
 pub(crate) use migration::catalog;
 pub use migration::{
-    Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus, BackfillStep,
-    BranchPoint, BranchStep, ColumnChange, ConditionalUnique, ConstraintPlan, ForeignConstraint,
-    MergeReview, MigrationChange, MigrationImpact, MigrationPreview, MigrationRisk, Migrations,
-    ModelConstraints, Rollout, RolloutStage, RolloutStep, Upgrade,
+    AppMigration, Backfill, BackfillPlan, BackfillProgress, BackfillResume, BackfillStatus,
+    BackfillStep, BranchPoint, BranchStep, ColumnChange, ConditionalUnique, ConstraintPlan,
+    ForeignConstraint, MergeReview, MigrationChange, MigrationGraph, MigrationId, MigrationImpact,
+    MigrationNode, MigrationPreview, MigrationRisk, Migrations, ModelConstraints, Rollout,
+    RolloutStage, RolloutStep, Upgrade,
 };
 #[doc(hidden)]
 pub use migration::{CheckExpr, CheckOp, CheckValue};

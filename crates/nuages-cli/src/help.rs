@@ -65,6 +65,7 @@ nuages migrations <command> [options]
 
   check                  Compare declarations and local migration files offline
   make [--dry-run]       Record a migration or preview its contents
+  graph                  Show app dependencies and offline target plans
   constraints [--verify] Report model keys, references, checks and index support as JSON
   status                 Compare installed and recorded migrations
   plan                   Review pending database steps
@@ -82,6 +83,12 @@ Use nuages migrations <command> --help for each command's arguments.";
 
 const MAKE: &str = r#"nuages migrations make [--dry-run] [schema changes ...]
 nuages migrations make [--dry-run] --data <registered_name> <positive_version>
+nuages migrations make [--dry-run] --app APP --name NAME [--depends app.name]... [--join]
+
+Select one app by model label prefix. Record referenced apps first. Use the
+nuages app for framework modules. Local heads and foreign keys imply edges.
+Use --join alone to join independent heads of the selected app. Keep numbered
+files unchanged once an app migration is recorded.
 
 Run --dry-run first to preview the next migration as JSON without writing
 files or opening the database. Omit it to record the migration. Record a
@@ -249,6 +256,9 @@ fn migrations(action: &str) -> Option<&'static str> {
     Some(match action {
         "" => MIGRATIONS,
         "make" => MAKE,
+        "graph" => {
+            "nuages migrations graph\nnuages migrations graph [--reverse] --target app.name\n\nShow the numbered prefix, app migrations and heads as JSON without a database. A target includes its prerequisites, or all dependents with --reverse. Use migrations plan to check the actual installed state and reversibility."
+        }
         "check" => {
             "nuages migrations check\n\nCompare current declarations with the migration files without opening a database."
         }

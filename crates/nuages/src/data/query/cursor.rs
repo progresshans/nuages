@@ -12,6 +12,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 
+mod resource;
+
 /// An application-managed secret for authenticating pagination positions.
 /// Share it across replicas and keep it separate from other credentials.
 /// Tokens reveal the public sort values. They do not authorize a read.
@@ -31,10 +33,24 @@ impl CursorKey {
     }
 }
 
+/// One forward page. A missing position means the selection is exhausted.
+#[derive(serde::Serialize)]
 pub struct CursorPage<M> {
     pub items: Vec<M>,
     pub next: Option<String>,
 }
+
+impl<T> CursorPage<T> {
+    /// Map projected rows while retaining the original continuation.
+    #[must_use]
+    pub fn map<U>(self, f: impl FnMut(T) -> U) -> CursorPage<U> {
+        CursorPage {
+            items: self.items.into_iter().map(f).collect(),
+            next: self.next,
+        }
+    }
+}
+
 type Signer = Hmac<Sha256>;
 const INVALID: Error = Error::Invalid("cursor");
 type Sort = (&'static Field, SortDirection);
@@ -183,17 +199,31 @@ fn position<M: Model>(
     size: u32,
 ) -> Result<Signer> {
     let mac = signer(key, query, sql, fields)?;
-    if let Some(token) = after {
-        let values = decode(mac.clone(), fields, token)?;
+    let values = after
+        .map(|token| decode(mac.clone(), fields, token))
+        .transpose()?;
+    window(query, fields, sql, dialect, values.as_deref(), size)?;
+    Ok(mac)
+}
+
+fn window<M: Model>(
+    query: &Query<M>,
+    fields: &[Sort],
+    sql: &mut Sql,
+    dialect: Dialect,
+    values: Option<&[Scalar]>,
+    size: u32,
+) -> Result<()> {
+    if let Some(values) = values {
         sql.push(" AND ");
-        seek(sql, dialect, fields, &values)?;
+        seek(sql, dialect, fields, values)?;
     }
     query.order(sql, dialect)?;
     sql.push(" LIMIT ").push_bind(i64::from(size) + 1);
     if sql.bind_count() > bind_limit(dialect) {
         return Err(Error::Invalid("query parameter limit"));
     }
-    Ok(mac)
+    Ok(())
 }
 
 impl Transaction {

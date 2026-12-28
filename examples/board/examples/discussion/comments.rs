@@ -69,6 +69,7 @@ impl Policy for Comment {
 }
 
 schema!(Topic for Article, fields(id, title), read_only);
+schema!(Reply for Comment, fields(id, post, author, body), read_only);
 
 fn topic() -> Resource<Article> {
     // Publication is one-way in Board. Only published posts can start a
@@ -80,6 +81,37 @@ fn topic() -> Resource<Article> {
 
 pub fn app() -> App {
     desk_kit::install(without_desk())
+}
+
+/// Keep the existing numbered discussion and add a forward-only feed.
+/// A deployment can supply one stable key to all its replicas.
+pub fn with_feed(key: CursorKey) -> App {
+    let key = std::sync::Arc::new(key);
+    app().mount(
+        Resource::<Comment>::new()
+            .name("board.comment_feed")
+            .read_as::<Reply>()
+            .nested(Comment::POST, topic())
+            .page_size(2)
+            .view(
+                Route::cursor_list(
+                    "discussion.feed",
+                    "/api/articles/{id}/comments/feed/",
+                    move |view: ListView<Comment>| {
+                        let key = key.clone();
+                        async move {
+                            let page = view
+                                .objects()
+                                .for_parent(Comment::POST, view.path_key::<Article>("id")?)?
+                                .cursor_page(&key, view.query("after")?)
+                                .await?;
+                            view.json(page)
+                        }
+                    },
+                )
+                .public(),
+            ),
+    )
 }
 
 /// The same discussion host can run its original notice-only migration.

@@ -616,6 +616,16 @@ pub(crate) fn page(fields: &Fields) -> Value {
     page_of(record(fields, Shape::Read))
 }
 
+pub(crate) fn cursor_page(fields: &Fields) -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["items","next"],
+        "properties":{
+            "items":{"type":"array","items":record(fields, Shape::Read)},
+            "next":{"type":["string","null"]}
+        }
+    })
+}
+
 pub(crate) fn page_of(item: Value) -> Value {
     json!({
         "type":"object","additionalProperties":false,"required":["items","page","has_next"],
@@ -872,6 +882,7 @@ impl Operation {
                     Output::Json(body) => body.document().clone(),
                     Output::Empty => return json!({"204":{"description":"No content"}}),
                     Output::List(fields) => page(fields),
+                    Output::Cursor(fields) => cursor_page(fields),
                     Output::Download(mime) => {
                         return json!({"200":{"description":"Download","content":{
                             (*mime):{"schema":{"type":"string","format":"binary"}}

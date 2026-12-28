@@ -1,6 +1,7 @@
 // Exercise page 200 on the three real drivers without a timing threshold.
 #[cfg(all(feature = "sqlite", feature = "html"))]
 mod criteria;
+mod cursor;
 
 use nuages::{data::measure_queries, prelude::*};
 use serde_json::{Value, json};
@@ -164,7 +165,7 @@ async fn title_search(app: &Application, rows: u64, calls: u64) -> Result<Value>
 
 pub(super) async fn compare_full_mask(app: &Application, expected: Value) -> Result<()> {
     assert_eq!(title_search(app, 4001, 4001).await?, expected);
-    Ok(())
+    cursor::opaque_mask(app).await
 }
 
 // A match is possible only on a conditionally hidden column. Count both
@@ -193,6 +194,7 @@ async fn memo_search(app: &Application, statements: u64, rows: u64, checks: u64)
 
 pub(super) async fn compare_flags(app: &Application, expected: Value) -> Result<()> {
     assert_eq!(memo_search(app, 1, 21, 0).await?, expected);
+    cursor::deep_page(app, &expected).await?;
     // Suppressing the memo does not suppress a separate match on title.
     let mut client = app.client();
     let page = client
@@ -299,6 +301,7 @@ pub(super) async fn exercise(app: &Application) -> Result<(Value, Value)> {
     assert_eq!(empty, json!({"items":[], "has_next":false,"page":241}));
     assert_eq!(RETURNED.load(Relaxed), 0);
     affected_columns(app).await?;
+    cursor::callbacks(app).await?;
     Ok((via_report, memo_search(app, 2, 4573, 4573).await?))
 }
 
