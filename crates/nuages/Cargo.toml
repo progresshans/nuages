@@ -21,7 +21,7 @@ github = ["dep:oauth2"]
 oidc = ["dep:openidconnect", "dep:rsa"]
 google = ["oidc", "dep:base64"]
 microsoft = ["oidc", "dep:base64"]
-mfa = ["dep:totp-rs", "dep:ring", "dep:zeroize"]
+mfa = ["dep:totp-rs", "dep:zeroize"]
 default = ["sqlite", "html"]
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres", "sqlx/tls-rustls-ring-webpki"]
@@ -49,7 +49,7 @@ openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "
 rsa = { version = "0.10", optional = true, features = ["pkcs1v15"] }
 oauth2 = { version = "5", optional = true, default-features = false, features = ["reqwest","rustls-tls"] }
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "zeroize"], optional = true }
-ring = { version = "0.17", optional = true }
+ring = "0.17.14"
 zeroize = { version = "1", optional = true }
 nuages-derive.workspace = true
 serde = { version = "1", features = ["derive"] }

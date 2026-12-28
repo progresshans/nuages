@@ -19,6 +19,7 @@ pub use mfa::{RecoveryCodes, StaffEnrollment};
 #[cfg(any(feature = "mfa", feature = "postgres", feature = "mysql"))]
 pub(crate) const STAFF_MFA_SCHEMA: &str = include_str!("mfa.sql");
 mod password;
+pub use password::PasswordProfile;
 mod profile;
 mod recovery;
 mod session;
@@ -70,6 +71,7 @@ pub struct Accounts {
     headless: bool,
     identifier: fn(&str) -> String,
     min_password: usize,
+    password_policy: password::PasswordPolicy,
     hash_workers: u16,
     hash_queue: u16,
     idle: u32,
@@ -108,6 +110,7 @@ impl Accounts {
             headless: false,
             identifier: |name| name.trim().to_owned(),
             min_password: 15,
+            password_policy: password::PasswordPolicy::default(),
             hash_workers: 2,
             hash_queue: 8,
             idle: 30 * 60,
@@ -175,7 +178,8 @@ impl Accounts {
         self
     }
 
-    /// Per Auth instance, including clones. Each current hash uses 19 MiB.
+    /// Per Auth instance, including clones. Allow for 19 MiB per active job
+    /// while reading mixed credentials even if the new writer uses less.
     #[must_use]
     pub fn password_capacity(mut self, workers: u16, queued: u16) -> Self {
         self.hash_workers = workers;
@@ -503,7 +507,7 @@ impl Auth {
             #[cfg(feature = "mfa")]
             enrollment_owner: Arc::new(()),
             pool,
-            passwords: Passwords::new(config.hash_workers, config.hash_queue),
+            passwords: Passwords::new(&config),
             mailbox: config
                 .mailbox
                 .as_ref()

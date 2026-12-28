@@ -21,7 +21,12 @@ const CHECK: &str = "https://client.example.test/verify";
 pub(super) async fn exercise(definition: impl Fn() -> App, root: &Path) -> Result<()> {
     let password = UuidKey::<()>::new_v4()?.to_string();
     let legacy = definition()
-        .accounts(Accounts::username().local_mailbox().reset_url("/recovery"))
+        .accounts(
+            Accounts::username()
+                .password_profile(PasswordProfile::Argon2id19MiB)
+                .local_mailbox()
+                .reset_url("/recovery"),
+        )
         .api_only()
         .project(root)?;
     let app = legacy.start().await?;
@@ -39,6 +44,8 @@ pub(super) async fn exercise(definition: impl Fn() -> App, root: &Path) -> Resul
     app.close().await;
 
     let accounts = Accounts::email()
+        .password_profile(PasswordProfile::Argon2id7MiB)
+        .rehash_from(PasswordProfile::Argon2id19MiB)
         .signup()
         .password_confirmation()
         .local_mailbox()

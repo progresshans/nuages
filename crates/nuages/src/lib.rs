@@ -78,7 +78,7 @@ pub use web::{
 };
 pub mod prelude {
     pub use crate::atomic;
-    pub use crate::auth::{Accounts, Actor, SessionKey};
+    pub use crate::auth::{Accounts, Actor, PasswordProfile, SessionKey};
     pub use crate::data::{AppMigration, MigrationGraph, MigrationId, MigrationNode, OnConflict};
     pub use crate::data::{
         Assignment, Average, Backfill, BackfillPlan, BackfillProgress, BackfillResume,
