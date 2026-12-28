@@ -409,6 +409,38 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn overloaded_login_does_not_spend_a_failure() -> Result<()> {
+        let app = crate::App::new("Desk")
+            .accounts(
+                Accounts::username()
+                    .login_failure_limit(1, 120)
+                    .password_capacity(1, 0),
+            )
+            .test()
+            .await?;
+        let auth = app.auth()?;
+        let pw = crate::auth::token()?;
+        auth.create_user("reader", &pw).await?;
+        let guest = auth.session(None).await?;
+        let slot = auth
+            .passwords
+            .executor
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .unwrap();
+        assert!(matches!(
+            auth.login(&guest, "reader", &pw).await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(auth.password_capacity_rejections(), 1);
+        drop(slot);
+        auth.login(&guest, "reader", &pw).await?;
+        app.close().await
+    }
+
     #[test]
     fn deadline_includes_the_runtime_blocking_queue() {
         let rt = tokio::runtime::Builder::new_current_thread()

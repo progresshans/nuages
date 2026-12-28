@@ -323,3 +323,41 @@ async fn password_activity_is_observable_and_independent_across_app_instances() 
     app.close().await?;
     other.close().await
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn login_failure_limits_apply_to_all_clients_without_spending_successes() -> Result<()> {
+    let app = App::new("Desk")
+        .accounts(
+            Accounts::username()
+                .attempt_limit(1, 120)
+                .login_failure_limit(1, 300),
+        )
+        .test()
+        .await?;
+    let pw = UuidKey::<()>::new_v4()?.to_string();
+    app.auth()?.create_user("reader", &pw).await?;
+    let credentials = json!({"username":"reader","password":pw});
+    for _ in 0..2 {
+        app.client()
+            .post_json(LOGIN, credentials.clone())
+            .await?
+            .expect_status(200);
+    }
+    app.client()
+        .post_json(LOGIN, json!({"username":"READer","password":"wrong"}))
+        .await?
+        .expect_status(422);
+    let denied = app
+        .client()
+        .post_json(LOGIN, credentials)
+        .await?
+        .expect_status(429);
+    let seconds = denied
+        .header("retry-after")
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert!((1..=300).contains(&seconds));
+    app.close().await
+}

@@ -161,3 +161,5 @@ async fn reset_and_first_password_follow_the_writer_including_passwordless_accou
     auth.login(&guest, "owner", &pw).await?;
     Ok(())
 }
+
+mod failures;

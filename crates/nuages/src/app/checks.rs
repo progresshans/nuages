@@ -297,6 +297,17 @@ impl App {
             if self
                 .accounts
                 .as_ref()
+                .is_some_and(|accounts| accounts.delegates_login_limit())
+            {
+                issues.push(Check::warning(
+                    "nuages.deploy.login_limit",
+                    "Local password throttling is delegated.",
+                    "Verify equivalent protection for every login entry point or set Accounts::login_failure_limit.",
+                ));
+            }
+            if self
+                .accounts
+                .as_ref()
                 .is_some_and(|accounts| accounts.local_delivery())
             {
                 issues.push(Check::warning(

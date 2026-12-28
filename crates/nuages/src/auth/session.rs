@@ -344,7 +344,8 @@ impl Auth {
     }
 
     /// Sign in locally, optionally supplying the staff authenticator or
-    /// one-time recovery code. The existing attempt budget covers both.
+    /// one-time recovery code. Local factors remain protected even if
+    /// password throttling is delegated to an external service.
     pub async fn login_with_factor(
         &self,
         session: &Session,
@@ -353,9 +354,12 @@ impl Auth {
         factor: &str,
     ) -> Result<Session> {
         let name = self.login_name(identifier);
-        self.attempt("login", &name).await?;
+        let failures = self.begin_login(&name).await?;
         let row = {
             let mut conn = self.pool.acquire().await?;
+            if let Some(budget) = failures {
+                budget.check(&mut conn, false).await?;
+            }
             let id = self.login_id(&mut conn, &name, false).await?;
             db::query_as::<(i64, i64, bool, String)>(self.users.sql(
                 "SELECT id, auth_version, active, password_hash FROM nuages_user WHERE id = ?",
@@ -374,17 +378,16 @@ impl Auth {
                 invalid_credentials()
             }
         };
-        let replacement = self
-            .passwords
-            .verify(password, hash.clone(), true)
-            .await
-            .map_err(|err| match err {
-                Error::Validation(_) => invalid(),
-                other => other,
-            })?;
-        if !active {
-            return Err(invalid());
-        }
+        let replacement = match self.passwords.verify(password, hash.clone(), true).await {
+            Ok(replacement) if active => replacement,
+            Ok(_) | Err(Error::Validation(_)) => {
+                if let Some(budget) = failures {
+                    budget.record(&self.pool).await?;
+                }
+                return Err(invalid());
+            }
+            Err(err) => return Err(err),
+        };
 
         let mut tx = self.pool.begin_write().await?;
         // Validate the actual hash as well as the account generation. Rehashes
@@ -398,9 +401,38 @@ impl Auth {
             return Err(invalid());
         }
         let user = self.actor_by_id(&mut tx, id).await?;
-        let event = self
-            .authorize_password_session(&mut tx, session, &user, factor)
-            .await?;
+        let failures = failures.or_else(|| self.staff_factor_budget(&user));
+        if let Some(budget) = failures {
+            budget.check(&mut tx, true).await?;
+        }
+        let factor = self.password_factor(&mut tx, &user, factor).await;
+        let recovered = match (factor, failures) {
+            (Err(err @ Error::Validation(_)), Some(budget)) => {
+                // Rejected factors do not mutate the device. Settle the
+                // failure under the same account lock before another
+                // request can test a code. No session has been consumed.
+                budget.record_on(&mut tx).await?;
+                tx.commit().await.map_err(|_| Error::CommitUnknown)?;
+                return Err(err);
+            }
+            (result, _) => result?,
+        };
+        self.consume_session(&mut tx, session).await?;
+        let event = if recovered {
+            self.invalidate(&mut tx, user.id).await?;
+            Some(
+                super::accounts::audit(
+                    &mut tx,
+                    Some(user.id),
+                    None,
+                    None,
+                    "staff.factor_recovered",
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         if let Some(hash) = replacement {
             let written = db::query(
                 self.users
@@ -441,33 +473,17 @@ impl Auth {
         Ok(current.is_some_and(|h| bool::from(expected.as_bytes().ct_eq(h.as_bytes()))))
     }
 
-    async fn authorize_password_session(
-        &self,
-        conn: &mut Conn,
-        session: &Session,
-        user: &Actor,
-        factor: &str,
-    ) -> Result<Option<super::accounts::SecurityChange>> {
+    async fn password_factor(&self, conn: &mut Conn, user: &Actor, factor: &str) -> Result<bool> {
         #[cfg(feature = "mfa")]
         if self.config.staff_mfa_enabled() && user.is_staff() {
-            let recovered = self.verify_staff(conn, user.id, factor).await?;
-            self.consume_session(conn, session).await?;
-            return if recovered {
-                self.invalidate(conn, user.id).await?;
-                super::accounts::audit(conn, Some(user.id), None, None, "staff.factor_recovered")
-                    .await
-                    .map(Some)
-            } else {
-                Ok(None)
-            };
+            return self.verify_staff(conn, user.id, factor).await;
         }
         #[cfg(not(feature = "mfa"))]
-        let _ = user;
+        let _ = (conn, user);
         if !factor.is_empty() {
             return Err(Error::field("factor", "invalid_factor"));
         }
-        self.consume_session(conn, session).await?;
-        Ok(None)
+        Ok(false)
     }
 
     /// The caller has locked the account and verified its generation and

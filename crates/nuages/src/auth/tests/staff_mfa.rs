@@ -10,6 +10,8 @@ async fn enrollment_and_recovery_only_take_effect_after_the_audit_commits() -> R
             Accounts::username()
                 .password_profile(PasswordProfile::Argon2id7MiB)
                 .rehash_from(PasswordProfile::Argon2id19MiB)
+                .attempt_limit(2, 120)
+                .external_login_limit()
                 .staff_mfa("Desk", random_bytes()?, 600),
         )
         .project(root.path())?;
@@ -50,11 +52,24 @@ async fn enrollment_and_recovery_only_take_effect_after_the_audit_commits() -> R
             .bind(id)
             .fetch_one(db)
     };
-    assert!(
-        auth.login_with_factor(&session, "staff", &pw, "")
-            .await
-            .is_err()
-    );
+    for invalid in ["", "expired"] {
+        check_field(
+            auth.login_with_factor(&session, "staff", &pw, invalid)
+                .await,
+            "factor",
+            "invalid_factor",
+        );
+    }
+    // An external password gate cannot remove the local second-factor
+    // budget. A denied recovery code must still work after expiry.
+    assert!(matches!(
+        auth.login_with_factor(&session, "staff", &pw, code).await,
+        Err(Error::RateLimited(1..=120))
+    ));
+    sqlx::query("UPDATE nuages_attempt SET retry_at=unixepoch() WHERE subject=?")
+        .bind(digest("login-factor", &id.to_string()).as_slice())
+        .execute(db)
+        .await?;
     assert!(
         stored()
             .await?
