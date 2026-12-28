@@ -14,6 +14,7 @@ on:
           - orchard
           - packages
           - apps
+          - interfaces
 
 permissions:
   contents: read
@@ -133,3 +134,41 @@ jobs:
           cargo fetch --locked
           python3 -B dev/package "$RUNNER_TEMP/bundle"
           python3 -B dev/standalone.py --bundle "$RUNNER_TEMP/bundle"
+
+  interfaces:
+    if: inputs.scope == 'interfaces' || inputs.scope == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build default application descriptions together
+        run: |
+          git rev-parse HEAD
+          rustc -vV
+          cargo build --locked --profile verify -p board -p shop -p agenda -p supply --bins --example order_requests
+      - name: Check five selected client contracts and the browser build
+        working-directory: examples/react
+        shell: bash
+        run: |
+          set -eu -o pipefail
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          for app in board shop agenda supply orderRequests; do
+            binary="$app"
+            if [ "$app" = orderRequests ]; then binary=examples/order_requests; fi
+            "../../target/verify/$binary" describe > "$RUNNER_TEMP/$app.json"
+            node generate.js --check --client "$app" "$RUNNER_TEMP/$app.json"
+            echo "Client $app verified"
+            sha256sum "$RUNNER_TEMP/$app.json" "$app.generated.js" "$app.generated.d.ts"
+          done
+          npm test
+          npm run check:types
+          npm run build
+      - name: Check Rust API documentation links
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links
+        run: cargo doc --locked --profile verify --no-deps -p nuages -p nuages-derive --all-features

@@ -161,7 +161,7 @@ def check_tools(paths):
                 selected = {target for _, target, _ in plan([changed])[0]}
                 if not required <= selected:
                     raise SystemExit(f"missing PR coverage for {changed}: {required - selected}")
-        elif name in ("dev/registry-check", "dev/package", "dev/standalone.py", "dev/providers.py") or (
+        elif name in ("dev/registry-check", "dev/package", "dev/standalone.py", "dev/providers.py", "dev/workloads.py") or (
                 name.startswith("dev/orchard/") and path.suffix == ".py"):
             if not path.is_file():
                 remaining.append(name)
