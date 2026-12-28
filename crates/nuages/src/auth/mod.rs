@@ -19,7 +19,7 @@ pub use mfa::{RecoveryCodes, StaffEnrollment};
 #[cfg(any(feature = "mfa", feature = "postgres", feature = "mysql"))]
 pub(crate) const STAFF_MFA_SCHEMA: &str = include_str!("mfa.sql");
 mod password;
-pub use password::PasswordProfile;
+pub use password::{PasswordProfile, PasswordSnapshot};
 mod profile;
 mod recovery;
 mod session;
@@ -72,8 +72,7 @@ pub struct Accounts {
     identifier: fn(&str) -> String,
     min_password: usize,
     password_policy: password::PasswordPolicy,
-    hash_workers: u16,
-    hash_queue: u16,
+    password_limits: password::Limits,
     idle: u32,
     absolute: u32,
     reset_ttl: u32,
@@ -111,8 +110,7 @@ impl Accounts {
             identifier: |name| name.trim().to_owned(),
             min_password: 15,
             password_policy: password::PasswordPolicy::default(),
-            hash_workers: 2,
-            hash_queue: 8,
+            password_limits: password::Limits::default(),
             idle: 30 * 60,
             absolute: 12 * 60 * 60,
             reset_ttl: 15 * 60,
@@ -175,15 +173,6 @@ impl Accounts {
     #[must_use]
     pub fn min_password_chars(mut self, min: usize) -> Self {
         self.min_password = min;
-        self
-    }
-
-    /// Per Auth instance, including clones. Allow for 19 MiB per active job
-    /// while reading mixed credentials even if the new writer uses less.
-    #[must_use]
-    pub fn password_capacity(mut self, workers: u16, queued: u16) -> Self {
-        self.hash_workers = workers;
-        self.hash_queue = queued;
         self
     }
 
@@ -292,8 +281,8 @@ impl Accounts {
         if let Some(tokens) = &self.tokens {
             tokens.validate()?;
         }
+        self.password_limits.resolve()?;
         if self.min_password == 0
-            || self.hash_workers == 0
             || self.mail_capacity == 0
             || self.idle == 0
             || self.idle > self.absolute
@@ -507,7 +496,7 @@ impl Auth {
             #[cfg(feature = "mfa")]
             enrollment_owner: Arc::new(()),
             pool,
-            passwords: Passwords::new(&config),
+            passwords: Passwords::new(&config)?,
             mailbox: config
                 .mailbox
                 .as_ref()

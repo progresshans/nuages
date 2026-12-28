@@ -11,8 +11,7 @@ use ring::pbkdf2::{self, PBKDF2_HMAC_SHA256};
 
 use super::{Accounts, Error, NO_PASSWORD, Result, invalid_credentials, random_bytes};
 
-// Keep the previous write profile during the reader rollout. These values
-// remain independent of the selected writer, including on rollback.
+// Preserve the P66 limits independently of the new writer, including on rollback.
 const LEGACY_MEMORY_KIB: u32 = 19 * 1024;
 const LEGACY_PASSES: u32 = 2;
 const COMPACT_MEMORY_KIB: u32 = 7 * 1024;
@@ -32,9 +31,9 @@ const PBKDF2_ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 #[non_exhaustive]
 pub enum PasswordProfile {
     /// Argon2id v19, 7 MiB of memory, five passes, one lane.
+    #[default]
     Argon2id7MiB,
     /// Argon2id v19, 19 MiB of memory, two passes, one lane.
-    #[default]
     Argon2id19MiB,
     /// PBKDF2-HMAC-SHA256, 600,000 iterations and 32 output bytes.
     /// This uses a PHC string. Django imports require separate conversion support.

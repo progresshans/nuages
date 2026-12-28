@@ -1,0 +1,476 @@
+//! One budget for hashing, verification and rehashing across clones of this Auth.
+use super::{Accounts, Error, Result};
+use serde::Serialize;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{Semaphore, oneshot},
+    task::spawn_blocking,
+    time::{Instant, timeout_at},
+};
+
+// During a migration, each slot must still accommodate an old credential.
+// Verification and rehashing use the same slot sequentially.
+const MIB_PER_JOB: u32 = 19;
+const AUTO_MAX_WORKERS: u16 = 4;
+// A burst of 32 jobs per worker was about two seconds at 57 ms per
+// PBKDF2 operation in the Agenda comparison. The independent wait deadline
+// still applies on slower CPUs and when Tokio's blocking pool is busy.
+const AUTO_BACKLOG_PER_WORKER: u16 = 32;
+
+#[derive(Clone, Copy)]
+pub(in crate::auth) struct Limits {
+    slots: Option<(u16, u16)>,
+    budget_mib: Option<u32>,
+    max_wait: Duration,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            slots: None,
+            budget_mib: None,
+            max_wait: Duration::from_secs(3),
+        }
+    }
+}
+
+impl Accounts {
+    /// Override active and additional waiting capacity per Auth instance.
+    /// Clones use the same limits. Setting the waiting capacity to zero
+    /// still admits requests while an active slot is available.
+    #[must_use]
+    pub fn password_capacity(mut self, workers: u16, queued: u16) -> Self {
+        self.password_limits.slots = Some((workers, queued));
+        self
+    }
+
+    /// Bound the sum of Argon2 memory settings across active password jobs.
+    /// Allow at least 19 MiB for any supported local credential. This excludes
+    /// the HTTP server, allocator overhead, queued requests and other services.
+    /// An explicit worker count that does not fit fails validation.
+    #[must_use]
+    pub fn password_memory_budget_mib(mut self, mib: u32) -> Self {
+        self.password_limits.budget_mib = Some(mib);
+        self
+    }
+
+    /// Maximum time a password job may wait to start. Defaults to three
+    /// seconds. In-flight calculations keep their slots until they finish.
+    #[must_use]
+    pub fn password_max_wait(mut self, delay: Duration) -> Self {
+        self.password_limits.max_wait = delay;
+        self
+    }
+}
+
+impl Limits {
+    pub(in crate::auth) fn resolve(self) -> Result<(u16, u16)> {
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        self.resolve_for(cpus)
+    }
+    fn resolve_for(self, cpus: usize) -> Result<(u16, u16)> {
+        if self.max_wait.is_zero() || Instant::now().checked_add(self.max_wait).is_none() {
+            return Err(Error::Invalid("invalid password wait time"));
+        }
+        let allowed = self
+            .budget_mib
+            .map_or(u32::from(u16::MAX), |mib| mib / MIB_PER_JOB);
+        let (workers, queued) = self.slots.unwrap_or_else(|| {
+            let n = cpus
+                .max(1)
+                .min(usize::from(AUTO_MAX_WORKERS))
+                .min(allowed as usize) as u16;
+            (n, n * AUTO_BACKLOG_PER_WORKER)
+        });
+        if workers == 0 || u32::from(workers) > allowed {
+            return Err(Error::Invalid(
+                "password workers must fit the configured memory budget (19 MiB per job)",
+            ));
+        }
+        Ok((workers, queued))
+    }
+}
+
+/// Password service activity for one application. Limit values are constant,
+/// running/queued are gauges and all other counters accumulate until restart.
+/// No account, algorithm or request identifiers are collected.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[non_exhaustive]
+pub struct PasswordSnapshot {
+    pub workers: u16,
+    pub queue_capacity: u16,
+    pub max_wait: Duration,
+    pub running: u64,
+    /// Jobs awaiting a permit or a blocking thread. Includes abandoned
+    /// submissions until the runtime drains them without doing any work.
+    pub queued: u64,
+    /// Finished calculations, including invalid credentials.
+    pub completed: u64,
+    /// Refused before entering the queue because all slots were occupied.
+    pub rejected: u64,
+    /// Admitted but unable to begin before the deadline.
+    pub timed_out: u64,
+    /// Cancelled before computation started.
+    pub cancelled: u64,
+    /// Total wait in microseconds of completed jobs.
+    pub wait_us: u64,
+    /// Total computation time of completed jobs, including rehash work.
+    pub compute_us: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    running: AtomicU64,
+    queued: AtomicU64,
+    completed: AtomicU64,
+    rejected: AtomicU64,
+    timed_out: AtomicU64,
+    cancelled: AtomicU64,
+    wait_us: AtomicU64,
+    compute_us: AtomicU64,
+}
+
+#[derive(Clone)]
+pub(super) struct Executor {
+    workers: u16,
+    queue_capacity: u16,
+    max_wait: Duration,
+    capacity: Arc<Semaphore>,
+    available: Arc<Semaphore>,
+    counts: Arc<Counters>,
+}
+
+impl Executor {
+    pub(super) fn new(limits: Limits) -> Result<Self> {
+        let (workers, queue_capacity) = limits.resolve()?;
+        Ok(Self {
+            workers,
+            queue_capacity,
+            max_wait: limits.max_wait,
+            capacity: Arc::new(Semaphore::new(
+                usize::from(workers) + usize::from(queue_capacity),
+            )),
+            available: Arc::new(Semaphore::new(usize::from(workers))),
+            counts: Arc::default(),
+        })
+    }
+    pub(super) fn snapshot(&self) -> PasswordSnapshot {
+        let c = &self.counts;
+        PasswordSnapshot {
+            workers: self.workers,
+            queue_capacity: self.queue_capacity,
+            max_wait: self.max_wait,
+            running: c.running.load(Relaxed),
+            queued: c.queued.load(Relaxed),
+            completed: c.completed.load(Relaxed),
+            rejected: c.rejected.load(Relaxed),
+            timed_out: c.timed_out.load(Relaxed),
+            cancelled: c.cancelled.load(Relaxed),
+            wait_us: c.wait_us.load(Relaxed),
+            compute_us: c.compute_us.load(Relaxed),
+        }
+    }
+
+    pub(super) async fn run<T: Send + 'static, F: FnOnce() -> Result<T> + Send + 'static>(
+        &self,
+        work: F,
+    ) -> Result<T> {
+        let since = Instant::now();
+        let deadline = since
+            .checked_add(self.max_wait)
+            .ok_or(Error::Invalid("invalid password wait time"))?;
+        let slot = self.capacity.clone().try_acquire_owned().map_err(|_| {
+            self.counts.rejected.fetch_add(1, Relaxed);
+            Error::Unavailable
+        })?;
+        let mut pending = Pending {
+            counts: &self.counts,
+            handled: false,
+        };
+        let queued = Queued::new(&self.counts);
+        let worker = timeout_at(deadline, self.available.clone().acquire_owned())
+            .await
+            .map_err(|_| pending.timeout())?
+            .map_err(|_| Error::Unavailable)?;
+
+        // Tokio can queue a blocking job even after the client times out
+        // or disconnects. Bound those submissions too. The task owns both
+        // permits through completion, but never has the password unless a
+        // live caller hands it over after a thread is ready.
+        let (ready, thread) = oneshot::channel();
+        let task = spawn_blocking(move || {
+            let _permits = (worker, slot);
+            let (start, go) = oneshot::channel::<(F, Active)>();
+            ready.send((start, queued)).map_err(|_| Error::Cancelled)?;
+            let (work, _active) = go.blocking_recv().map_err(|_| Error::Cancelled)?;
+            work()
+        });
+        let (start, queued) = timeout_at(deadline, thread)
+            .await
+            .map_err(|_| pending.timeout())?
+            .map_err(|_| Error::Internal)?;
+        if Instant::now() >= deadline {
+            return Err(pending.timeout());
+        }
+        pending.handled = true;
+        drop(queued);
+        let started = Instant::now();
+        self.counts.running.fetch_add(1, Relaxed);
+        let active = Active {
+            counts: self.counts.clone(),
+            wait: started - since,
+            started,
+        };
+        start.send((work, active)).map_err(|_| Error::Internal)?;
+        task.await.map_err(|_| Error::Internal)?
+    }
+}
+
+// Queue occupancy follows physical submissions, whereas the deadline
+// and cancellation counters follow client futures.
+struct Queued(Arc<Counters>);
+impl Queued {
+    fn new(counts: &Arc<Counters>) -> Self {
+        counts.queued.fetch_add(1, Relaxed);
+        Self(counts.clone())
+    }
+}
+impl Drop for Queued {
+    fn drop(&mut self) {
+        self.0.queued.fetch_sub(1, Relaxed);
+    }
+}
+
+struct Pending<'a> {
+    counts: &'a Counters,
+    handled: bool,
+}
+impl Pending<'_> {
+    fn timeout(&mut self) -> Error {
+        self.handled = true;
+        self.counts.timed_out.fetch_add(1, Relaxed);
+        Error::Unavailable
+    }
+}
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if !self.handled {
+            self.counts.cancelled.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+struct Active {
+    counts: Arc<Counters>,
+    wait: Duration,
+    started: Instant,
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.counts
+            .wait_us
+            .fetch_add(self.wait.as_micros() as u64, Relaxed);
+        self.counts
+            .compute_us
+            .fetch_add(self.started.elapsed().as_micros() as u64, Relaxed);
+        self.counts.completed.fetch_add(1, Relaxed);
+        self.counts.running.fetch_sub(1, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::timeout;
+
+    #[test]
+    fn automatic_slots_are_bounded_by_cpu_and_mixed_credential_memory() -> Result<()> {
+        let base = Accounts::username();
+        let (single, backlog) = base.password_limits.resolve_for(1)?;
+        assert_eq!(single, 1);
+        assert!(single + backlog >= 12);
+        assert_eq!(base.password_limits.resolve_for(12)?.0, 4);
+        let small = base.clone().password_memory_budget_mib(38);
+        assert_eq!(small.password_limits.resolve_for(8)?.0, 2);
+        assert_eq!(small.password_limits.resolve_for(1)?.0, 1);
+        assert!(small.password_capacity(3, 1).validate().is_err());
+        assert!(
+            base.clone()
+                .password_memory_budget_mib(18)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            base.clone()
+                .password_max_wait(Duration::ZERO)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            base.clone()
+                .password_max_wait(Duration::MAX)
+                .validate()
+                .is_err()
+        );
+        assert_eq!(
+            base.password_capacity(8, 0)
+                .password_limits
+                .resolve_for(1)?,
+            (8, 0)
+        );
+        Ok(())
+    }
+
+    async fn until(mut predicate: impl FnMut() -> bool) {
+        timeout(Duration::from_secs(5), async {
+            while !predicate() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker made progress");
+    }
+
+    #[tokio::test]
+    async fn queued_and_running_cancellations_have_distinct_permit_lifetimes() -> Result<()> {
+        let executor = Executor::new(Accounts::username().password_capacity(1, 1).password_limits)?;
+        let observer = executor.clone();
+        let (started, signal) = oneshot::channel();
+        let (finish, wait) = oneshot::channel::<()>();
+        let busy = tokio::spawn(async move {
+            executor
+                .run(move || {
+                    let _ = started.send(());
+                    let _ = wait.blocking_recv();
+                    Ok(())
+                })
+                .await
+        });
+        signal.await.unwrap();
+        busy.abort();
+        assert!(busy.await.unwrap_err().is_cancelled());
+        assert_eq!(observer.snapshot().running, 1);
+        let held = observer.clone();
+        let pending = tokio::spawn(async move { held.run(|| Ok(())).await });
+        until(|| observer.snapshot().queued == 1).await;
+        assert!(matches!(
+            observer.run(|| Ok(())).await,
+            Err(Error::Unavailable)
+        ));
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+        let state = observer.snapshot();
+        assert_eq!(
+            (state.running, state.queued, state.cancelled, state.rejected),
+            (1, 0, 1, 1)
+        );
+        finish.send(()).unwrap();
+        until(|| observer.snapshot().running == 0).await;
+        let failed: Result<()> = observer.run(|| Err(Error::Storage)).await;
+        assert!(matches!(failed, Err(Error::Storage)));
+        let state = observer.snapshot();
+        assert_eq!(
+            (state.completed, state.rejected, state.timed_out),
+            (2, 1, 0)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deadline_and_full_admission_do_not_double_count() -> Result<()> {
+        let executor = Executor::new(
+            Accounts::username()
+                .password_capacity(1, 1)
+                .password_max_wait(Duration::from_millis(10))
+                .password_limits,
+        )?;
+        let _busy = executor.available.clone().try_acquire_owned().unwrap();
+        assert!(matches!(
+            executor.run(|| Ok(())).await,
+            Err(Error::Unavailable)
+        ));
+        let snapshot = executor.snapshot();
+        assert_eq!(
+            (
+                snapshot.queued,
+                snapshot.running,
+                snapshot.timed_out,
+                snapshot.rejected,
+                snapshot.cancelled
+            ),
+            (0, 0, 1, 0, 0)
+        );
+        assert_eq!(executor.capacity.available_permits(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn deadline_includes_the_runtime_blocking_queue() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let executor = Executor::new(
+                Accounts::username()
+                    .password_capacity(2, 0)
+                    .password_max_wait(Duration::from_millis(50))
+                    .password_limits,
+            )
+            .unwrap();
+            let (ready, rx) = oneshot::channel();
+            let (finish, wait) = oneshot::channel::<()>();
+            let blocker = spawn_blocking(move || {
+                let _ = ready.send(());
+                let _ = wait.blocking_recv();
+            });
+            rx.await.unwrap();
+            let executed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let marker = executed.clone();
+            let result = executor
+                .run(move || {
+                    marker.store(true, Relaxed);
+                    Ok(())
+                })
+                .await;
+            assert!(matches!(result, Err(Error::Unavailable)));
+            let snapshot = executor.snapshot();
+            assert_eq!(
+                (
+                    snapshot.running,
+                    snapshot.queued,
+                    snapshot.timed_out,
+                    snapshot.cancelled
+                ),
+                (0, 1, 1, 0)
+            );
+            let clone = executor.clone();
+            let abandoned = tokio::spawn(async move { clone.run(|| Ok(())).await });
+            until(|| executor.snapshot().queued == 2).await;
+            abandoned.abort();
+            assert!(abandoned.await.unwrap_err().is_cancelled());
+            assert_eq!(executor.snapshot().cancelled, 1);
+            assert_eq!(executor.available.available_permits(), 0);
+            assert_eq!(executor.capacity.available_permits(), 0);
+            assert!(matches!(
+                executor.run(|| Ok(())).await,
+                Err(Error::Unavailable)
+            ));
+            assert_eq!(executor.snapshot().rejected, 1);
+            assert_eq!(executor.snapshot().queued, 2);
+            finish.send(()).unwrap();
+            blocker.await.unwrap();
+            spawn_blocking(|| ()).await.unwrap();
+            assert!(!executed.load(Relaxed));
+            assert_eq!(executor.snapshot().queued, 0);
+            assert_eq!(executor.available.available_permits(), 2);
+            assert_eq!(executor.capacity.available_permits(), 2);
+        });
+    }
+}
