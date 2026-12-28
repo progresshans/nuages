@@ -26,6 +26,66 @@ fn talk() -> Form {
 }
 
 #[test]
+fn model_assignments_follow_the_selected_source_and_operation() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "schedule.Part", table = "schedule_part")]
+    #[schema(fields(id, title))]
+    struct Part {
+        id: Key<Self>,
+        title: Option<String>,
+    }
+
+    let form = Form::new()
+        .field(Input::for_create(Talk::TITLE).alias("caption").trim())
+        .field(
+            Input::for_update(Part::TITLE)
+                .alias("part")
+                .trim()
+                .empty_as_null(),
+        )
+        .field(Input::for_value(Talk::CAPACITY))
+        .field(Input::text("track"))
+        .field(Input::text("note").secret());
+    let json = br#"{"caption":"  Music ","part":"  ","capacity":"5","track":"x","note":"x"}"#;
+    let html = b"caption=++Music+&part=++&capacity=5&track=x&note=x";
+    for values in [form.json(json)?, form.encoded(html)?] {
+        assert_eq!(values.text("caption")?, "Music");
+        assert_eq!(values.get("part"), Some(&Value::Null));
+        let fields = values.create_assignments::<Talk>()?;
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].field().name, "title");
+    }
+    assert!(form.json(json)?.create_assignments::<Part>().is_err());
+    assert!(form.json(json)?.update_assignments::<Talk>().is_err());
+    assert_eq!(form.json(json)?.update_assignments::<Part>()?.len(), 1);
+    assert!(
+        form.encoded(b"caption=Hi")?
+            .update_assignments::<Part>()?
+            .is_empty()
+    );
+    assert_eq!(
+        form.schema()?["properties"]["part"]["x-empty-as-null"],
+        true
+    );
+    assert!(
+        Form::new()
+            .field(Input::text("name").empty_as_null())
+            .schema()
+            .is_err()
+    );
+    let duplicate = form.field(Input::for_create(Talk::TITLE).alias("duplicate"));
+    assert!(
+        duplicate
+            .encoded(b"caption=first&duplicate=second")?
+            .create_assignments::<Talk>()
+            .is_err()
+    );
+    let dto = talk().json(br#"{"title":"Solo","track":"B","price":"3.50","capacity":21}"#)?;
+    assert_eq!(dto.create_assignments::<Talk>()?.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn model_quantity_and_wire_schema_share_the_positive_integer_range() -> Result<()> {
     #[derive(Model)]
     #[model(name = "test.Stock", table = "stock")]
