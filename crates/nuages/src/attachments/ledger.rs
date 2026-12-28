@@ -175,12 +175,13 @@ impl Files {
         batch: &Batch,
         file: &Record,
         bytes: impl Into<super::transfer::Payload>,
+        permit: &super::transfer::Permit,
     ) -> Result<()> {
         let interval = Duration::from_millis(self.ttl as u64 * 500);
         let mut heartbeat = tokio::time::Instant::now() + interval;
         self.renew(batch, Some(file)).await?;
         let result = {
-            let write = self.store.create(file, bytes);
+            let write = self.store.create(file, bytes, permit);
             tokio::pin!(write);
             loop {
                 tokio::select! {
@@ -220,7 +221,7 @@ impl Files {
     pub(crate) async fn stage(&self, table: &str, owner: &str, uploads: Uploads) -> Result<Batch> {
         let batch = self.reserve(table, owner, uploads.records).await?;
         for (file, bytes) in batch.records.iter().zip(uploads.data) {
-            if let Err(error) = self.publish(&batch, file, bytes).await {
+            if let Err(error) = self.publish(&batch, file, bytes, &uploads.permit).await {
                 self.abort(&batch, table, owner).await;
                 return Err(error);
             }
