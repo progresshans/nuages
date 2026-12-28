@@ -41,6 +41,12 @@ def plan(paths):
     if "crates/nuages/src/commands.rs" in paths or module(
             "crates/nuages/src/app/runtime", "crates/nuages/src/operations/log"):
         library.append("operations::log::tests::")
+    # Exercise forced shutdown at both sides of HTTP admission. Use the
+    # same library and storage binaries as the rest of the selected tests.
+    admission = module("crates/nuages/src/app/admission")
+    if admission or module("crates/nuages/src/operations/tests",
+                           "crates/nuages/src/web/dispatch", "crates/nuages/src/web/middleware"):
+        library.append("operations::tests::forced_shutdown_distinguishes_a_queued_post_from_admitted_work")
     if module("crates/nuages/src/db/connection"):
         library.append("db::connection::deadline_tests::")
     if "crates/nuages/src/data/tests.rs" in paths:
@@ -115,7 +121,7 @@ def plan(paths):
             filters += ("account_identity::fresh",)
         elif "login::" not in filters and (assembly or src + "auth/schema.sql" in paths):
             filters += ("login::preferences::",)
-        if module(src + "web/middleware", src + "web/dispatch", src + "web/response",
+        if admission or module(src + "web/middleware", src + "web/dispatch", src + "web/response",
                   src + "web/conditional", tests + "http_contract/middleware"):
             filters += ("http_contract::middleware::",)
         elif scalar or src + "route.rs" in paths or module(src + "web/cors"):
