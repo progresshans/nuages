@@ -49,6 +49,30 @@ test("the document selects URLs and login rotates the token before editing", asy
   assert.ok(calls.every(call => call.credentials === "same-origin" && call.redirect === "error"));
 });
 
+test("login problems carry Retry-After only for 429 and 503 and never replay credentials", async () => {
+  const date = "Wed, 21 Oct 2037 07:28:00 GMT";
+  for (const [status, header, expected] of [
+    [429, "0", "0"], [503, date, date], [503, null, undefined], [409, "15", undefined],
+  ]) {
+    const calls = [];
+    const api = await connect((url, init) => {
+      if (url === "/openapi.json") return Response.json(schema());
+      if (url === "/v1/session/") return Response.json({ user: null, csrf: "guest" });
+      calls.push([init.method, url]);
+      const headers = header === null ? {} : { "Retry-After": header };
+      return Response.json({ code: "busy", status, retry_after: "99" }, { status, headers });
+    });
+    await api.session();
+    await assert.rejects(api.login("reader", "example"), error => {
+      assert.ok(error instanceof Problem);
+      assert.equal(error.status, status);
+      assert.equal(error.retry_after, expected);
+      return true;
+    });
+    assert.deepEqual(calls, [["POST", "/v1/login/"]]);
+  }
+});
+
 test("a missing or off-origin login operation fails before accepting credentials", async () => {
   const invalid = schema();
   const login = invalid.paths["/v1/login/"];
@@ -138,10 +162,13 @@ test("reject a second save to the same post until the first settles, without blo
 test("uncertain writes are never replayed and server conflicts remain distinct", async () => {
   const replies = [
     () => { throw new TypeError("lost connection"); },
+    () => Response.json({ status: 503 }, { status: 503, headers: { "Retry-After": "3" } }),
     () => Response.json({ code: "commit_unknown" }, { status: 500 }),
     () => Response.json({ ...base, version: 2 }),
   ];
   const api = await signedIn(() => replies.shift()());
+  await assert.rejects(api.update(base, { content: "After" }), OutcomeUnknown);
+  assert.equal(replies.length, 3);
   await assert.rejects(api.update(base, { content: "After" }), OutcomeUnknown);
   assert.equal(replies.length, 2);
   await assert.rejects(api.update(base, { content: "After" }), err =>

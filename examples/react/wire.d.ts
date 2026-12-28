@@ -21,6 +21,8 @@ export class Problem<Status extends number = number> extends Error {
   readonly code: string;
   readonly errors: FieldError[];
   readonly request_id?: string;
+  /** Retry-After header on 429 or 503, as delay-seconds or an HTTP date. */
+  readonly retry_after?: string;
 }
 export class SessionChanged extends Error {}
 export class OutcomeUnknown extends Error {}
