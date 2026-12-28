@@ -31,7 +31,27 @@ pub(super) async fn exercise(tx: &mut Transaction, visible: &Query<Talk>) -> Res
         tx.keys(&ordered).await?
     );
 
-    let ratings = visible.project_with(|c| c.rating);
+    // A projection inherits explicit keys, not the source's implicit ID.
+    let by_rating = visible.clone().desc(|c| c.rating);
+    let titles = by_rating.project(Talk::TITLE);
+    assert_eq!(
+        titles.then_asc(|c| c.title).all(tx).await?,
+        ["Swing", "Waltz", "Quartet", "Late"]
+    );
+    assert_eq!(
+        titles.asc(|c| c.title).all(tx).await?,
+        ["Late", "Quartet", "Swing", "Waltz"]
+    );
+    // Inherited title isn't part of the distinct tuple. Replacing the
+    // order must discard it, but appending must retain the validation.
+    let ratings = ordered.project_with(|c| c.rating);
+    assert!(
+        ratings
+            .distinct()
+            .then_desc(|c| c.rating)
+            .preview_stream(tx)
+            .is_err()
+    );
     let top = ratings
         .distinct()
         .order_by(Talk::RATING.desc().nulls_first())
@@ -41,6 +61,7 @@ pub(super) async fn exercise(tx: &mut Transaction, visible: &Query<Talk>) -> Res
     assert_eq!((stats.statements, stats.rows_returned), (1, 2));
     let union = ratings
         .union_all(ratings)
+        .asc(|c| c.rating)
         .order_by(Talk::RATING.desc())
         .limit(5);
     let (values, stats) = measure_queries(union.all(tx)).await;

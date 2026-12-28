@@ -18,7 +18,8 @@ mod types;
 
 mod selectors;
 mod sql;
-pub(crate) use selectors::column_selectors;
+pub use selectors::OrderTerms;
+pub(crate) use selectors::{column_selectors, order_methods, sort_selectors};
 pub use sql::{ReadSql, SqlParam, SqlRow};
 
 pub use crate::db::{PlanNode, QueryPlan};

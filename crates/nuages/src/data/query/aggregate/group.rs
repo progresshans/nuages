@@ -160,6 +160,8 @@ impl<M, T: Ordered, I: Clone + Into<AggregateInput<M>>> Measure<M, Option<T>, I>
     }
 }
 
+/// Grouped rows can be ordered by measures or selected group keys, with
+/// NULL last by default. Remaining group keys break ties in selection order.
 pub struct Grouped<'a, M, K> {
     query: &'a Query<M>,
     keys: K,
@@ -190,12 +192,8 @@ impl<M: Model, K: Projected<M>> Grouped<'_, M, K> {
         self
     }
 
-    /// Order by a metric or selected key, with NULL last by default. Any remaining
-    /// group keys are final tie-breakers in projection order.
-    pub fn order_by(mut self, order: impl Into<MeasureOrder<M>>) -> Self {
-        self.order.push(order.into());
-        self
-    }
+    crate::data::order_methods!(MeasureOrder<M>);
+    crate::data::sort_selectors!(pub for M => Self);
 
     /// Cap the entire result before taking pages, including across partitions.
     pub fn limit(mut self, limit: u32) -> Self {

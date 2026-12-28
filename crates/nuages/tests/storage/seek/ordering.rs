@@ -7,7 +7,7 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     for order in [Entry::LABEL.asc(), Entry::LABEL.desc()] {
         let query = Entry::query()
             .order_by(order)
-            .order_by(Entry::WEIGHT.desc().nulls_first());
+            .then_by(Entry::WEIGHT.desc().nulls_first());
         let expected = tx.keys(&query).await?;
         let mut actual = Vec::new();
         let mut after = None;
@@ -27,11 +27,12 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     }
     let entries = Query::new(Entry::GROUP.eq(1));
     let weight = Entry::WEIGHT.desc().nulls_first();
-    let first = entries.clone().order_by(weight).asc(|e| e.label);
+    let first = entries.clone().order_by(weight).then_asc(|e| e.label);
     let last = entries
         .clone()
+        .desc(|e| e.id)
         .order_by(weight.nulls_last())
-        .asc(|e| e.label);
+        .then_asc(|e| e.label);
     let rows = tx.all(&first).await?;
     assert_eq!(
         rows.iter().map(|row| row.weight).collect::<Vec<_>>(),
@@ -53,7 +54,7 @@ pub(super) async fn exercise(tx: &mut Transaction, key: &CursorKey, old: &str) -
     }
 
     let expected = [None, Some(3), Some(1)];
-    let direct = entries.clone().order_by(weight);
+    let direct = entries.clone().desc(|e| e.id).order_by(weight);
     let distinct = direct
         .project(Entry::WEIGHT)
         .distinct()

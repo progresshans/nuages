@@ -5,7 +5,7 @@ use crate::{
     Result,
     data::{
         CursorKey, CursorPage, Filter, FlatProjection, FromQuery, HasColumns, Measures, Model,
-        Order, Page, Selection,
+        Order, OrderTerms, Page, Selection,
     },
 };
 use serde_json::Value;
@@ -44,9 +44,17 @@ pub trait ReadScope<M: Model>: sealed::Source + Sized + Send {
     #[must_use]
     fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_;
 
-    /// Append a visible sort key with the source's usual ordering rules.
+    /// Replace the explicit order. Every selected key must be visible.
     #[must_use]
-    fn order_by(self, order: Order<M>) -> Self;
+    fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self;
+
+    /// Break ties with one or more additional visible keys.
+    #[must_use]
+    fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self;
+
+    /// Restore this resource's registered default order.
+    #[must_use]
+    fn clear_ordering(self) -> Self;
 
     crate::data::column_selectors!(for M);
 
@@ -202,8 +210,14 @@ macro_rules! source {
             fn refine(&mut self, condition: Filter<M>) -> impl ReadScope<M> + '_ {
                 $source::refine(self, condition)
             }
-            fn order_by(self, order: Order<M>) -> Self {
+            fn order_by(self, order: impl OrderTerms<Order<M>>) -> Self {
                 $source::order_by(self, order)
+            }
+            fn then_by(self, order: impl OrderTerms<Order<M>>) -> Self {
+                $source::then_by(self, order)
+            }
+            fn clear_ordering(self) -> Self {
+                $source::clear_ordering(self)
             }
             async fn get(&mut self, id: M::Id) -> Result<Value> {
                 $source::get(self, id).await

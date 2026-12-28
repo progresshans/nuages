@@ -356,6 +356,9 @@ struct Operation<M> {
     apply: Transition<M>,
 }
 
+/// A mounted model and its public views. With no explicit sort, lists use
+/// descending primary keys. Explicit orders use ascending keys to break ties
+/// unless the order already contains a key.
 pub struct Resource<M, Site = ()> {
     _site: PhantomData<fn() -> Site>,
     name: &'static str,
@@ -455,12 +458,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         self.admin = Some(admin);
         self
     }
-    /// Append a term to the default list ordering. Unless explicitly ordered,
-    /// the primary key breaks ties ascending. No terms means descending key.
-    pub fn order_by(mut self, order: Order<M>) -> Self {
-        self.order.push(order);
-        self
-    }
+
+    crate::data::order_methods!(Order<M>);
+    crate::data::sort_selectors!(pub for M => Self);
+
     /// Register an authenticated JSON list view on this resource. The schema,
     /// scope, projection and page size all come from the same declaration.
     pub fn list_view<F, Fut>(self, name: &'static str, path: &str, handler: F) -> Self

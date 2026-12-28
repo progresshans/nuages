@@ -75,7 +75,7 @@ async fn totals_for(source: impl ReadScope<Item>) -> Result<Vec<(String, (i64, O
 async fn stock_page(source: impl ReadScope<Item>, number: u32) -> Result<Page<(String, i64)>> {
     source
         .filter_with(|c| c.units.gt(0))
-        .asc(|c| c.id)
+        .then_asc(|c| c.id)
         .project_page_with(number, |c| (c.category, c.units))
         .await
 }
@@ -199,6 +199,13 @@ pub(crate) async fn exercise(app: &Application) -> Result<()> {
             .items,
         [("B".into(), 7)]
     );
+    // Clearing restores the resource's own ordering, without broadening the filter.
+    let mut reset = STOCK
+        .read(&mut tx)?
+        .filter(stocked())
+        .desc(|i| i.units)
+        .clear_ordering();
+    assert_eq!(reset.project_page(c.units, 1).await?.items, [2]);
     let mut items = STOCK.read(&mut tx)?.filter(stocked());
     let branch = items.refine(c.category.eq("B".into())).desc(|c| c.units);
     let last = visible_page(branch, 2).await?;
