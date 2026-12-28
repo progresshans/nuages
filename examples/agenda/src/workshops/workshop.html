@@ -1,20 +1,20 @@
 {% extends "detail.html" %}
 {% set en = lang == 'en' %}
-{% block title %}{{ article.summary or article.title }}{% endblock %}
+{% block title %}{{ record.summary or record.title }}{% endblock %}
 {% block content %}
 <dl class="attributes">
   <div>
     <dt>{{ 'Workshop ID' if en else '워크숍 ID' }}</dt>
-    <dd>{{ article.id }}</dd>
+    <dd>{{ record.id }}</dd>
   </div>
   <div>
     <dt>{{ 'Date' if en else '진행일' }}</dt>
-    <dd><time datetime="{{ article.day }}">{{ article.day }}</time></dd>
+    <dd><time datetime="{{ record.day }}">{{ record.day }}</time></dd>
   </div>
-  {% if article.speaker %}
+  {% if record.speaker %}
   <div>
     <dt>{{ 'Speaker' if en else '발표자' }}</dt>
-    <dd><bdi>{{ article.speaker.name }}</bdi></dd>
+    <dd><bdi>{{ record.speaker.name }}</bdi></dd>
   </div>
   {% endif %}
 </dl>

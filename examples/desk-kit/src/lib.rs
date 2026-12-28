@@ -88,7 +88,7 @@ fn notice_module() -> AppModule {
                     .column(Notice::PUBLISHED)
                     .search(Notice::TITLE)
                     .search(Notice::BODY)
-                    .filter(Notice::PUBLISHED)
+                    .filter_by(Notice::PUBLISHED)
                     .sortable(Notice::TITLE),
             )
             .admin_page("summary", "공지 현황", overview);

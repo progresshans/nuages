@@ -326,7 +326,7 @@ let orders = Resource::<Order>::new()
 | `read_only_fields` | 관리 수정 폼에서 현재 권한상 변경이 제한된 표시 열. `fields`는 제출 가능한 입력이다. |
 | `media.cover` | 등록된 대표 이미지의 표시 정보. 교체와 삭제 주소는 `links.cover`와 `links.cover_delete`에 있다. |
 
-기존 템플릿의 `article`과 `items`는 유지한다. 새 템플릿은 `article.title`을 `record.title`로, `article.edit_url`을 `links.edit`으로 옮길 수 있다. 일반 열이나 별칭에 `cover`, `detail_url`, `action_url` 같은 이름을 써도 해당 데이터는 `record` 안에서만 그 이름을 갖는다. 예를 들어 `record.cover`는 사용자가 작성한 값일 수 있으므로 이미지 주소로 쓰지 않는다. [같은 이름을 쓴 데이터와 조작 링크의 분리](../crates/nuages/tests/storage/contracts.rs)를 확인할 수 있다. `id`, `version`, `csrf`, `selected` 등 식별·전송 규칙은 유지한다.
+자동 HTML 화면은 제목을 `record.title`에서, 수정 주소를 `links.edit`에서 읽는다. [이전 템플릿 변경](UPGRADING.md#p59-리소스와-화면-이전)에는 DB 변경이 필요 없다. 일반 열이나 별칭에 `cover`, `detail_url`, `action_url` 같은 이름을 써도 해당 데이터는 `record` 안에서만 그 이름을 갖는다. 예를 들어 `record.cover`는 사용자가 작성한 값일 수 있으므로 이미지 주소로 쓰지 않는다. [같은 이름을 쓴 데이터와 조작 링크의 분리](../crates/nuages/tests/storage/contracts.rs)를 확인할 수 있다. `id`, `version`, `csrf`, `selected` 등 식별·전송 규칙은 유지한다.
 
 ### 모델 필드를 폼과 직접 만든 API에서 재사용하기
 
@@ -1292,7 +1292,7 @@ let first = top.page(&mut tx, 1, 5).await?;
 let second = top.page(&mut tx, 2, 5).await?;
 ```
 
-- `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 기본 조회는 `tx.project_page(lines.project(net), 1, 5)`처럼 호출해도 된다. 계산식은 저장 열을 추가하지 않는다.
+- `project`에 열과 계산식을 섞으면 입력 순서와 타입을 유지한 튜플을 받는다. 위 결과는 `Page<(String, i64)>`다. 페이지를 읽을 때는 `lines.project(net).page(&mut tx, 1, 5).await?`를 호출한다. 계산식은 저장 열을 추가하지 않는다.
 - `named`에는 영문자·숫자·밑줄로 구성한 1~63바이트 이름을 쓴다. PostgreSQL의 기본 식별자 한도를 넘겨 잘리거나 대소문자만 다른 이름이 충돌하지 않도록 모델 필드·저장 열·같은 결과의 다른 별칭과 비교한다. 정렬할 계산식에는 별칭을 주고 그 별칭을 선택에 포함한다. 필터와 대입에는 원래 식을 사용한다.
 - `project`는 원래 조회의 정렬을 물려받는다. 결과에서 `order_by`를 쓰면 원래 정렬까지 교체하고, `then_by`를 쓰면 원래 정렬 뒤에 동점 기준을 더한다. 두 경우 모두 원본 조회는 그대로다. 일반 조회에서는 마지막 동률을 기본 키로 결정한다. `distinct()`는 **선택한 값만으로** 중복을 제거하므로 모든 정렬 열이 결과에 있어야 한다. 이때 동률은 남은 결과 열을 선택 순서대로 오름차순 비교해 결정한다. 명시한 NULL 위치가 없으면 마지막에 둔다. `limit`은 페이지를 모두 합한 상한이다. 10번째에서 끝나면 그 다음 원본 행이 있어도 두 번째 페이지의 `has_next`는 거짓이다.
 - 직접 조회할 수 있는 모델과 열만 사용한다. `CASE`의 조건·양쪽 분기와 변환 전의 열도 검사한다. [리소스 조회](API.md#등록한-리소스를-보고서에서-읽기)의 필터에 계산식을 쓰면 해당 입력 열의 행별 가림 규칙까지 적용한다. [그룹 키](#계산식으로-그룹-나누기)에는 계산식을 사용할 수 있다. 관계 조인의 참조와 `top_per`의 구분 기준에는 실제 모델 열을 지정한다.

@@ -193,7 +193,7 @@ fn app() -> App {
         .mount(Resource::<Entry>::new().api("/items/"))
         .mount(Resource::<Entry>::new()
             .name("catalog.titles")
-            .schema::<Title>()
+            .read_as::<Title>()
             .view(Route::list("bad_page", "/bad-page/", |view: ListView<Entry>| async move {
                 view.json(json!({"items":[], "page":1}))
             }).public())

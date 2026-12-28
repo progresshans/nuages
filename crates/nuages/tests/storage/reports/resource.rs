@@ -147,7 +147,7 @@ pub(crate) fn register(app: App, published: bool) -> App {
     .mount(
         Resource::<Item>::new()
             .name("stock.labels")
-            .schema::<Labels>()
+            .read_as::<Labels>()
             .narrow(|_| Item::CATEGORY.eq("B".into()))
             .api("/stock-labels/"),
     )

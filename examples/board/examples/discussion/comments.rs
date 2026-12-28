@@ -151,11 +151,11 @@ pub fn without_desk() -> App {
                     .column(Comment::POST)
                     .column(Comment::AUTHOR)
                     .column(Comment::HIDDEN)
-                    .filter(Comment::HIDDEN)
+                    .filter_by(Comment::HIDDEN)
                     .action(HIDE)
-                    .action_label("숨기기")
+                    .action_label_for(HIDE, "숨기기")
                     .action(RESTORE)
-                    .action_label("복원")
+                    .action_label_for(RESTORE, "복원")
                     .history_with_names(),
             ),
     );
