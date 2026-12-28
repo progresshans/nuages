@@ -15,7 +15,9 @@ pub use data_step::{DataMigration, DataStep};
 pub use historical::{Historical, HistoricalField, HistoricalRow, HistoricalValue};
 mod foreign;
 mod graph;
-pub use graph::{AppMigration, MigrationGraph, MigrationId, MigrationNode, MigrationPoint};
+pub use graph::{
+    AppMergeReview, AppMigration, MigrationGraph, MigrationId, MigrationNode, MigrationPoint,
+};
 mod identity;
 mod keys;
 mod merge;

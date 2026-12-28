@@ -5,85 +5,9 @@ use super::{
     reversible,
 };
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 impl Migrations {
-    /// Copy a validated prefix (and its usable squash manifests) into a
-    /// new directory for independent work. Never copy a DB or app secrets.
-    pub fn branch_to(
-        &self,
-        destination: impl AsRef<Path>,
-        through: Option<usize>,
-    ) -> Result<usize> {
-        let destination = destination.as_ref();
-        let history = self.history()?;
-        let end = through.unwrap_or(history.entries.len());
-        history.numbered_target(end)?;
-        if end == 0 || end > history.entries.len() {
-            return Err(Error::Schema(
-                "a branch needs an existing migration number".into(),
-            ));
-        }
-        let source = self.path.canonicalize()?;
-        let parent = destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .canonicalize()?;
-        if parent.starts_with(&source) {
-            return Err(Error::Schema(
-                "place the new branch outside the original migrations directory".into(),
-            ));
-        }
-        // Stage all bytes and validate their digests before exposing the
-        // destination. Never follow a symlink or replace an existing file.
-        let stage = tempfile::tempdir_in(&parent)?;
-        let copy = |relative: &str, checksum: &str| -> Result<()> {
-            let path = self.path.join(relative);
-            if !path.symlink_metadata()?.is_file() {
-                return Err(Error::Schema(format!(
-                    "branch source {relative} must be a regular file"
-                )));
-            }
-            let bytes = fs::read(&path)?;
-            if hex::encode(Sha256::digest(&bytes)) != checksum {
-                return Err(Error::Schema(format!(
-                    "branch source {relative} changed during copy"
-                )));
-            }
-            let mut f = fs::File::create_new(stage.path().join(relative))?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            Ok(())
-        };
-        for (entry, digest) in &history.entries[..end] {
-            copy(&format!("{:06}.json", entry.id), digest)?;
-        }
-        for (id, digest) in history.squashes().filter(|&(id, _)| id <= end) {
-            fs::create_dir_all(stage.path().join("squash"))?;
-            copy(&format!("squash/{id:06}.json"), digest)?;
-        }
-        fs::create_dir(destination)?;
-        for entry in fs::read_dir(stage.path())? {
-            let entry = entry?;
-            let dst = destination.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                fs::create_dir(&dst)?;
-                for manifest in fs::read_dir(entry.path())? {
-                    let manifest = manifest?;
-                    fs::hard_link(manifest.path(), dst.join(manifest.file_name()))?;
-                }
-            } else {
-                fs::hard_link(entry.path(), dst)?;
-            }
-        }
-        Ok(end)
-    }
-
     /// Preview a sequence of additions and independent key/CHECK steps.
     /// Rebase on the installed side, retaining the incoming file boundaries.
     pub fn preview_ordered_merge(&self, source: impl AsRef<Path>) -> Result<String> {

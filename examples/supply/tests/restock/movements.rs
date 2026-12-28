@@ -1,5 +1,5 @@
 use super::{Client, Result, UuidKey, isolated, json, login};
-use nuages::data::AppMigration;
+use nuages::data::{AppMigration, MigrationId};
 use serde_json::Value;
 
 const ITEM: &str = "/api/inventory/1/";
@@ -292,8 +292,23 @@ async fn exercise(database: Option<String>) -> Result<()> {
     let project = site.project(root.path())?;
     let files = project.migrations();
     files.make_app(&AppMigration::new("nuages", "services"))?;
-    files.make_app(&AppMigration::new("desk", "notices"))?;
     files.make_app(&AppMigration::new("supply", "inventory"))?;
+    // Desk Kit is authored from shared account storage on a separate
+    // branch. The host can import its files before installing either app.
+    let desk = tempfile::tempdir()?;
+    let source = desk.path().join("migrations");
+    files.branch_at(&source, "nuages.services".parse::<MigrationId>()?)?;
+    let incoming = supply::app().project(desk.path())?;
+    let notice = incoming
+        .migrations()
+        .make_app(&AppMigration::new("desk", "notices"))?
+        .unwrap();
+    let review = files.review_app_merge(&source)?;
+    assert!(review.joins.is_empty());
+    assert_eq!(review.incoming.len(), 1);
+    assert_eq!(review.incoming[0].id.to_string(), "desk.notices");
+    let imported = files.merge_apps_reviewed(&source, &review.fingerprint)?;
+    assert_eq!(std::fs::read(&imported[0])?, std::fs::read(notice)?);
     let plan = project.migration_app("plan", "desk", "notices").await?;
     assert!(plan.contains("nuages.services") && !plan.contains("supply.inventory"));
     project

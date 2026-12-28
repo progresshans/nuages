@@ -93,3 +93,94 @@ pub(super) async fn record_branches(
     assert_eq!(fs::read_to_string(manifest)?, files.preview_squash(7)?);
     Ok((combined, credit))
 }
+
+// Preserve one deployed branch and its actual credit. Only the common
+// catalog, without the host's article tables, is needed by the loan author.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn join_author_and_loan_apps_via_the_books_cli() -> Result<()> {
+    use nuages::data::AppMigration;
+    let root = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let source = other.path().join("migrations");
+    let dir = source.to_str().unwrap();
+    let cli = |args: &[&str]| -> Result<Vec<u8>> {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_books"))
+            .current_dir(root.path())
+            .env_remove("BOOKS_MIGRATION_STAGE")
+            .env_remove("NUAGES_ORIGIN")
+            .env_remove("DATABASE_URL")
+            .arg("migrations")
+            .args(args)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(out.stdout)
+    };
+    let catalog = books_app::catalog().project(root.path())?;
+    for (app, name) in [
+        ("nuages", "services"),
+        ("library", "catalog"),
+        ("board", "articles"),
+    ] {
+        catalog
+            .migrations()
+            .make_app(&AppMigration::new(app, name))?;
+    }
+    cli(&["branch", dir, "--at", "library.catalog"])?;
+    assert!(!source.join("apps/board").exists());
+    let remote = books_app::with_loans().project(other.path())?;
+    let loan = remote
+        .migrations()
+        .make_app(&AppMigration::new("library", "loans"))?
+        .unwrap();
+    let authors = books_app::with_authors().project(root.path())?;
+    authors
+        .migrations()
+        .make_app(&AppMigration::new("library", "authors"))?;
+    authors.migration_command("apply").await?;
+    let deployed = authors.migration_command("status").await?;
+    let app = authors.start().await?;
+    let clerk = app.test_user("clerk").await?;
+    app.auth()?
+        .provision_staff(clerk.id(), "staff", "library.manage")
+        .await?;
+    let mut staff = clerk.login().await?;
+    staff
+        .post_json("/api/books/", json!({"title":"Shared", "is_public":true}))
+        .await?
+        .expect_status(201);
+    let credit = attach(&mut staff, AUTHORS, "branch", 201).await?;
+    app.close().await;
+
+    let review: Value = serde_json::from_slice(&cli(&["merge", dir, "--apps"])?)?;
+    assert_eq!(review["joins"]["library"], json!(["authors", "loans"]));
+    let fingerprint = review["fingerprint"].as_str().unwrap();
+    cli(&["merge", dir, "--apps", "--write", "--reviewed", fingerprint])?;
+    assert_eq!(
+        fs::read(loan)?,
+        fs::read(root.path().join("migrations/apps/library/loans.json"))?
+    );
+    let site = books_app::app().project(root.path())?;
+    assert!(site.migration_command("check").await.is_err());
+    cli(&["make", "--app", "library", "--name", "joined", "--join"])?;
+    site.migration_app("apply", "library", "joined").await?;
+    let status = site.migration_command("status").await?;
+    for row in deployed.lines().filter(|row| row.contains(" applied ")) {
+        assert!(status.lines().any(|current| current == row), "{status}");
+    }
+    let app = site.start().await?;
+    let mut reader = app.test_user("reader").await?.login().await?;
+    assert_eq!(reader.get(AUTHORS).await?.json()?["items"], json!([credit]));
+    let receipt = reader
+        .post_json(LOANS, json!({}))
+        .await?
+        .expect_status(201)
+        .json()?;
+    assert_eq!(receipt["book_id"], "1");
+    app.close().await;
+    Ok(())
+}
