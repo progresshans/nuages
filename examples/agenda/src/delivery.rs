@@ -1,6 +1,6 @@
 //! Staff send a copy of their own confirmation to their verified address.
 //! The holder's name and reservation preferences are never recipient data.
-use super::{Event, Reservation, configure, editor, reservations};
+use super::{Event, Reservation, configure, editor, event_resource, reservations};
 use nuages::{
     mail::{Attachment as MailAttachment, DeliveryError, Mail, Mailer},
     prelude::*,
@@ -16,7 +16,7 @@ const KIB: usize = 1024;
 /// confirmation task to the ordinary Agenda application. Keep a clone of a
 /// local mailer to inspect its inbox, or supply a configured transport.
 pub fn app_with_mailer(mailer: Mailer) -> App {
-    let events = Resource::<Event>::new()
+    let events = event_resource()
         .attachment(
             Attachment::new("poster", 1, 512 * KIB, |event: &Event, actor| {
                 event.approved == Some(true) || actor.is_some_and(editor)
