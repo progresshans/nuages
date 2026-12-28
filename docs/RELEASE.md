@@ -1,6 +1,38 @@
 # Nuages 0.1.0-dev 배포 검토
 
-**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p50-앱을-p58로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+**개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p58-앱을-p66으로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
+
+## P66 통합 후보와 배포 판단
+
+**2026-12-28 UTC · 평가용 개발판 `0.1.0-dev`** · [통합 실행](https://github.com/progresshans/nuages/actions/runs/52245791196) · [설치 파일의 지문](PACKAGING.md#p66-개발판-패키지) · [이전 안내](UPGRADING.md#p58-앱을-p66으로-옮기기) · [지원 경계](SUPPORT.md#p66을-평가할-때의-지원-경계)
+
+다섯 작업의 입력은 모두 [`29cf0945c759`](https://github.com/progresshans/nuages/tree/29cf0945c7595afa8d891ede0469893fb46a715d)다. [제품 머지](https://github.com/progresshans/nuages/tree/b252e74691801c87226062bd46f150e1f14e6de6)의 트리는 시험한 후보와 같다. 검증 내용을 남기는 후속 문서에는 다른 커밋 ID가 부여된다. 공개 발행과 실제 서비스 배포는 하지 않았다.
+
+### 통과한 범위
+
+| 작업 | 결과 |
+| --- | --- |
+| [최소 Rust와 서버 DB](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565439249) | Rust 1.95.0, Linux x86_64에서 전체 기능을 켜고 잠금 파일을 고정했다. 작업 공간 빌드는 3분 29초였고 일반 580개, 문서 예제 27개가 통과했다. 별도 환경이 필요한 기본 제외 38개는 모두 해당 실행에서 다시 확인했다. |
+| [엔진별 시나리오](reference/p66-cases.csv) | PostgreSQL 17.12와 MySQL 8.4.13 각각 40경로에 SQLite 프로세스 중단·재개를 더했다. 하위 프로세스가 같은 이름으로 재실행된 로그는 한 경로로 센다. 세 DB의 Gallery 복원과 다섯 공급자 검사, 14개 부하 측정 묶음은 따로 확인했다. |
+| [외부 앱 설치](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565438574) | macOS ARM64에서 Rust 1.101.0으로 패키지 CLI, 소스와 고정 Git 앱·모듈을 확인했다. Linux는 API 전용 앱을 각 서버 드라이버 하나만 켜고 생성·충돌·재시작까지 실행했다. |
+| [패키지 연습](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565439056) | 로컬 레지스트리에 한정해 패키지와 버전을 대조했다. 입력된 템플릿 세 종류에서 잠금 파일을 만들고 독립 API와 모듈의 이력을 적용했다. |
+| [HTTP 계약과 문서](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565439067) | 실제 앱 다섯 조합의 JS와 TypeScript 생성물, Node 테스트 49개와 타입 검사, Vite 번들, 전체 기능의 Rust 공개 문서 링크를 확인했다. |
+| [실제 소비 앱](https://github.com/progresshans/nuages/actions/runs/52245791196/job/161565439398) | 이전 두 소스와 후보에서 총 다섯 실행 파일을 사용했다. 0.5의 28개 작업을 0.6까지 유지하고 [잠금 실패·재개·복원 후 쓰기](RECOVERY.md#p66-앱별-변경과-기존-서비스-복구)를 확인했다. |
+
+### 병합 전에 바로잡은 동작
+
+- [순번이 다른 DB의 권한 이름 변경](https://github.com/progresshans/nuages/pull/422), [PostgreSQL 제약 이름 복원](https://github.com/progresshans/nuages/pull/429), [SQLite 잠금 사이의 이력 변경](https://github.com/progresshans/nuages/pull/445), [마지막 독립 작업과 계정 UUID 대사](https://github.com/progresshans/nuages/pull/450)를 확인했다.
+- [감사 이력의 상세 링크](https://github.com/progresshans/nuages/pull/427)와 [인라인의 오류 재표시](https://github.com/progresshans/nuages/pull/430), [자식 번역과 언어 등록](https://github.com/progresshans/nuages/pull/439), [취소된 파일 작업의 처리 자리](https://github.com/progresshans/nuages/pull/448)를 실제 사용 경로에 맞췄다.
+- [현재 앱의 트랜잭션](https://github.com/progresshans/nuages/pull/440) 안에서 별도 연결이 열리는 경로를 차단했다. [단건 결과 중복](https://github.com/progresshans/nuages/pull/441)은 자식 컬렉션을 읽기 전에 거절한다. [최소 Rust에서의 스택 초과](https://github.com/progresshans/nuages/pull/452)는 스택 크기와 기존 검사를 그대로 유지하고 엔진별 실행기와 백필 구간의 대기 상태를 분리했다.
+- [이전 통합 빌드](https://github.com/progresshans/nuages/actions/runs/52244213548)에서 실패했던 백필 검사가 후보에서 통과했다. macOS의 동일한 SQLite 앱과 Rust 1.100.1로 별도 측정한 재개 `Future`의 호출 전 크기는 3,952바이트에서 2,664바이트가 됐다. 실제 스택의 최대 사용량과 별개다.
+
+### 브라우저와 운영 한계
+
+Chrome 159에서 [Shop 주문 진행](https://github.com/progresshans/nuages/pull/436)의 202·200·304·승인 후 200을 확인했다. 304 본문이 0바이트 스트림으로 노출될 때도 기존 응답을 재사용한다. 브라우저 실험에는 [선택형 서버](https://github.com/progresshans/nuages/tree/d387e1da7b0a8f8933c49ee1f03b6416f7d09e91)와 [수정한 화면](https://github.com/progresshans/nuages/tree/e3913e10dc86440f850e4871b114243df85c538c)을 사용했다. 후보의 `examples/react` 파일이 이 실험과 동일한지 별도로 대조했다.
+
+macOS의 독립 Orchard 0.6에서 음수 금액을 거절한 422 뒤 입력 보존, 저장 시 비공개 값 생략, 다른 창의 최신 수정을 보존한 409, 비용 조회 403과 담당자 200을 확인했다. 390px에서 입력·비용·이력 화면이 가로로 넘치지 않았다. [이전 시험본](https://github.com/progresshans/nuages/tree/c1d5d82137925a811316216056417dbf5eb643cc)으로 저장한 DB를 후보에서 다시 열고, 두 프로세스가 마지막 부품 한 개를 예약했을 때 한 건만 확정됐다. 브라우저에서 긴급 지정과 처리를 완료한 뒤 생성부터 완료까지 감사 4건, 작업자 전달 1건과 재실행 0건을 확인했다. 예제에는 브라우저가 자동으로 요청한 `/favicon.ico`가 없어 404가 기록됐다.
+
+[성능과 거절률](LOAD.md#p66에서-측정한-조회와-동시성)은 격리된 기본 검증 빌드의 결과다. 로그인 동시성 12에서 엔진별 4건의 503이 있었다. 실서비스 처리량이나 상위 1% 성능을 입증하지 않는다. 실제 메일 수신자·외부 객체 저장소·OAuth 제공자와의 운영 계약, 장기 부하와 다중 서버 중단은 여기서 확인하지 않았다. [공개 발행 전 결정](#발행하기-전에-남은-결정)이 남아 있다.
 
 ## P58 독립 앱과 배포 판단
 

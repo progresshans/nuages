@@ -1,0 +1,5 @@
+source,engine,rows,matched,declared_index,used,node,operation,table,index,estimated_rows
+29cf0945c7595afa8d891ede0469893fb46a715d,mysql,4097,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,1,ref,q0,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,1
+29cf0945c7595afa8d891ede0469893fb46a715d,postgres,4097,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,1,Aggregate,,,1
+29cf0945c7595afa8d891ede0469893fb46a715d,postgres,4097,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,2,Bitmap Heap Scan,archive_pickup,,17
+29cf0945c7595afa8d891ede0469893fb46a715d,postgres,4097,1,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,True,3,Bitmap Index Scan,,nuages_ix_a66ce7af7cdbb766ab2808aa51b03f0a,17
