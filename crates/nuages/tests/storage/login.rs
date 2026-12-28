@@ -363,3 +363,76 @@ async fn login_failure_limits_apply_to_all_clients_without_spending_successes() 
     assert!((1..=300).contains(&seconds));
     app.close().await
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn password_wait_inherits_the_original_http_budget_and_releases_the_request() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    // Consume the first request's budget before the handler reaches the
+    // password executor. Even a much longer local timeout must not reset it.
+    let first = AtomicBool::new(true);
+    let delay_login_once = Middleware::new(move |request| {
+        let delay = request.route_pattern() == Some(LOGIN) && first.swap(false, Ordering::Relaxed);
+        async move {
+            if delay {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+            Ok(())
+        }
+    });
+    let app = App::new("Desk")
+        .request_capacity(1, 0)
+        .request_wait_timeout(Duration::from_millis(300))
+        .accounts(
+            Accounts::username()
+                .login_failure_limit(1, 60)
+                .password_max_wait(Duration::from_secs(60)),
+        )
+        .middleware(delay_login_once)
+        .test()
+        .await?;
+    let auth = app.auth()?;
+    let pw = UuidKey::<()>::new_v4()?.to_string();
+    auth.create_user("reader", &pw).await?;
+    let credentials = json!({"username":"reader","password":pw});
+    let mut client = app.client();
+    let csrf = client.csrf().await?;
+    let before = auth.password_snapshot();
+    assert!(before.queue_capacity.is_none());
+    let response = client
+        .post_json(LOGIN, credentials.clone())
+        .await?
+        .expect_status(503);
+    assert_eq!(response.json()?["code"], "unavailable");
+    let after = auth.password_snapshot();
+    assert_eq!(after.completed, before.completed);
+    assert_eq!(after.timed_out, before.timed_out + 1);
+    assert_eq!((after.running, after.queued), (0, 0));
+    let requests = app.metrics().request_snapshot();
+    assert_eq!(
+        (
+            requests.active,
+            requests.waiting,
+            requests.rejected,
+            requests.timed_out
+        ),
+        (0, 0, 0, 0)
+    );
+    let guest = client
+        .get("/api/session/")
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert!(guest["user"].is_null());
+    assert_eq!(guest["csrf"], csrf);
+    let signed = client
+        .post_json(LOGIN, credentials)
+        .await?
+        .expect_status(200)
+        .json()?;
+    assert_eq!(signed["user"]["username"], "reader");
+    assert_ne!(signed["csrf"], csrf);
+    app.close().await
+}
