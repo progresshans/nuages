@@ -15,6 +15,7 @@ struct Plan {
     app: App,
     prefix: &'static str,
     widths: Vec<usize>,
+    mixed: bool,
 }
 
 // Explicit experiment inputs are read only for the capacity profile. Never
@@ -56,16 +57,21 @@ impl Plan {
         };
         let widths = match env::var("NUAGES_LOGIN_WIDTH") {
             Ok(value) => match value.parse::<usize>() {
-                Ok(width @ (12 | 100 | 500 | 1000)) => vec![width],
+                Ok(width @ (12 | 100 | 500 | 1000 | 2000 | 3000)) => vec![width],
                 _ => {
                     return Err(Error::Invalid(
-                        "select NUAGES_LOGIN_WIDTH=12, 100, 500 or 1000",
+                        "select NUAGES_LOGIN_WIDTH=12, 100, 500, 1000, 2000 or 3000",
                     ));
                 }
             },
             Err(env::VarError::NotPresent) if profile.is_some() => PAIRED_WIDTHS.to_vec(),
             Err(env::VarError::NotPresent) => DEFAULT_WIDTHS.to_vec(),
             Err(_) => return Err(Error::Invalid("invalid login width")),
+        };
+        let mixed = match env::var("NUAGES_LOGIN_MIXED").as_deref() {
+            Ok("1") => true,
+            Err(env::VarError::NotPresent) | Ok("0") => false,
+            _ => return Err(Error::Invalid("select NUAGES_LOGIN_MIXED=0 or 1")),
         };
         let prefix = match profile {
             None | Some(Argon2id7MiB) => "$argon2id$v=19$m=7168,t=5,p=1$%",
@@ -74,6 +80,9 @@ impl Plan {
             _ => return Err(Error::Invalid("unsupported password profile")),
         };
         let app = definition("sqlite")?;
+        let paired_queue = widths.iter().copied().max().unwrap_or_default().max(1024);
+        let paired_queue =
+            u16::try_from(paired_queue).map_err(|_| Error::Invalid("invalid paired width"))?;
         // The unmodified app exercises the production defaults. In paired
         // comparisons, admit an entire burst and keep CPU/queue limits equal.
         let app = match profile {
@@ -82,7 +91,7 @@ impl Plan {
             Some(p) => app.accounts(
                 agenda::accounts()
                     .password_profile(p)
-                    .password_capacity(4, 1024)
+                    .password_capacity(4, paired_queue)
                     .password_max_wait(Duration::from_secs(300)),
             ),
         };
@@ -91,6 +100,7 @@ impl Plan {
             app,
             prefix,
             widths,
+            mixed,
         })
     }
 }
@@ -178,7 +188,76 @@ impl Attempt {
     }
 }
 
-async fn measure(app: &TestApp, profile: &str, users: &[UserInput]) -> Result<()> {
+// Fixed arrivals rather than a sleep after each response. A slow guide or
+// an early login refusal must not remove samples from the comparison.
+const GUIDE_INTERVAL: Duration = Duration::from_millis(20);
+const GUIDE_COUNT: u32 = 250;
+
+struct Probe {
+    due: Instant,
+    start: Instant,
+    end: Instant,
+    response: TestResponse,
+}
+
+async fn guides(client: &Client, epoch: Instant, expected: &[Value]) -> Result<Vec<Probe>> {
+    let mut pending = JoinSet::new();
+    for tick in 0..GUIDE_COUNT {
+        let due = epoch + GUIDE_INTERVAL * tick;
+        if tick > 0 {
+            tokio::time::sleep_until(due.into()).await;
+        }
+        let mut guest = client.clone();
+        pending.spawn(async move {
+            let start = Instant::now();
+            let response = guest.get(GUIDE).await?;
+            Ok::<_, Error>(Probe {
+                due,
+                start,
+                end: Instant::now(),
+                response,
+            })
+        });
+    }
+    let mut samples = Vec::with_capacity(GUIDE_COUNT as usize);
+    while let Some(outcome) = pending.join_next().await {
+        let sample = outcome.map_err(|_| Error::Internal)??;
+        let response = &sample.response;
+        match response.status() {
+            200 => check_guide(&response.json()?, expected)?,
+            503 => assert_eq!(response.json()?["code"], "unavailable"),
+            408 => assert_eq!(response.json()?["code"], "request_timeout"),
+            status => panic!("unexpected guide status {status}"),
+        }
+        samples.push(sample);
+    }
+    assert_eq!(samples.len(), GUIDE_COUNT as usize);
+    Ok(samples)
+}
+
+fn guide_metrics<'a>(probes: impl Iterator<Item = &'a Probe>) -> Value {
+    let samples: Vec<_> = probes.collect();
+    let mut statuses = BTreeMap::<u16, usize>::new();
+    for p in &samples {
+        *statuses.entry(p.response.status()).or_default() += 1;
+    }
+    let ok = statuses.get(&200).copied().unwrap_or(0);
+    let valid = samples.iter().filter(|p| p.response.status() == 200);
+    json!({
+        "n": samples.len(), "successes": ok, "errors": samples.len() - ok, "statuses": statuses,
+        "latency_us": duration_percentiles(samples.iter().map(|p| p.end - p.due)),
+        "success_latency_us": duration_percentiles(valid.map(|p| p.end - p.due)),
+        "router_us": duration_percentiles(samples.iter().map(|p| p.end - p.start)),
+        "lag_us": duration_percentiles(samples.iter().map(|p| p.start - p.due)),
+    })
+}
+
+async fn measure(
+    app: &TestApp,
+    profile: &str,
+    users: &[UserInput],
+    guide: Option<&[Value]>,
+) -> Result<()> {
     let width = users.len();
     let gate = Arc::new(Barrier::new(width + 1));
     let mut requests = JoinSet::new();
@@ -206,10 +285,27 @@ async fn measure(app: &TestApp, profile: &str, users: &[UserInput]) -> Result<()
         });
     }
 
+    let metrics = app.metrics();
+    let mut guest = app.client();
+    let quiet = if let Some(expected) = guide {
+        check_guide(
+            &guest.get(GUIDE).await?.expect_status(200).json()?,
+            expected,
+        )?;
+        let before = metrics.snapshot();
+        let samples = guides(&guest, Instant::now(), expected).await?;
+        assert_eq!(
+            metrics.snapshot().responses - before.responses,
+            u64::from(GUIDE_COUNT)
+        );
+        assert!(samples.iter().all(|p| p.response.status() == 200));
+        guide_metrics(samples.iter())
+    } else {
+        Value::Null
+    };
     let mut attempts = Vec::with_capacity(width);
     let auth = app.auth()?;
     let before = auth.password_snapshot();
-    let metrics = app.metrics();
     let prior = metrics.database_snapshot();
     let old = metrics.snapshot();
     let mut peak_running = 0;
@@ -219,24 +315,41 @@ async fn measure(app: &TestApp, profile: &str, users: &[UserInput]) -> Result<()
     let phase = json!({"profile":profile,"width":width,"pid":std::process::id()});
     println!("\nagenda_login_begin {phase}");
     std::io::stdout().flush()?;
+    let epoch = Instant::now();
     gate.wait().await;
-    while !requests.is_empty() {
-        tokio::select! {
-            result = requests.join_next() => {
-                let result = result.ok_or(Error::Internal)?;
-                attempts.push(result.map_err(|_| Error::Internal)??);
+    let logins = async {
+        while !requests.is_empty() {
+            tokio::select! {
+                result = requests.join_next() => {
+                    let result = result.ok_or(Error::Internal)?;
+                    attempts.push(result.map_err(|_| Error::Internal)??);
+                }
+                _ = sample.tick() => {}
             }
-            _ = sample.tick() => {}
+            let live = auth.password_snapshot();
+            peak_running = peak_running.max(live.running);
+            peak_queued = peak_queued.max(live.queued);
         }
-        let live = auth.password_snapshot();
-        peak_running = peak_running.max(live.running);
-        peak_queued = peak_queued.max(live.queued);
-    }
-    println!("agenda_login_end {phase}");
-    std::io::stdout().flush()?;
+        // Keep the CPU/RSS window tied to the login wave, even if guide
+        // sampling continues after the final login has returned.
+        println!("agenda_login_end {phase}");
+        std::io::stdout().flush()?;
+        Ok::<_, Error>(())
+    };
+    let reads = async {
+        match guide {
+            Some(expected) => guides(&guest, epoch, expected).await,
+            None => Ok(Vec::new()),
+        }
+    };
+    // Issue the first GET before draining already completed logins.
+    let (mixed, ()) = tokio::try_join!(biased; reads, logins)?;
     let after = auth.password_snapshot();
     let pool = metrics.database_snapshot();
-    assert_eq!(metrics.snapshot().responses - old.responses, width as u64);
+    assert_eq!(
+        metrics.snapshot().responses - old.responses,
+        (width + mixed.len()) as u64
+    );
     assert_eq!(
         (pool.failures, pool.cancelled),
         (prior.failures, prior.cancelled)
@@ -281,21 +394,28 @@ async fn measure(app: &TestApp, profile: &str, users: &[UserInput]) -> Result<()
     }
     let next = &users[refused().next().map_or(0, |s| s.index)];
     let retry = login::login(app, &next.name, &next.password).await?;
-    println!(
-        "agenda_login {}",
-        json!({
-            "profile":profile,"width":width,"engine":"sqlite","pool":POOL,
-            "successes":successes,"unavailable":rejected,"elapsed_us":elapsed.as_micros(),
-            "launch_us":(last-start).as_micros(),
-            "successes_per_sec":successes as f64/elapsed.as_secs_f64(),
-            "success_latency_us":latency(samples().filter(|s| s.response.status()==200)),
-            "rejection_latency_us":latency(refused()),"recovery_us":retry.as_micros(),
-            "sampled_running":peak_running,"sampled_queued":peak_queued,
-            "password":login::activity(before,after),
-            "db_acquires":pool.attempts-prior.attempts,"db_wait_us":pool.wait_us-prior.wait_us,
-            "db_failures":pool.failures-prior.failures,"db_cancelled":pool.cancelled-prior.cancelled,
-        })
-    );
+    let mut report = json!({
+        "profile":profile,"width":width,"engine":"sqlite","pool":POOL,
+        "successes":successes,"unavailable":rejected,"elapsed_us":elapsed.as_micros(),
+        "launch_us":(last-start).as_micros(),
+        "successes_per_sec":successes as f64/elapsed.as_secs_f64(),
+        "success_latency_us":latency(samples().filter(|s| s.response.status()==200)),
+        "rejection_latency_us":latency(refused()),"recovery_us":retry.as_micros(),
+        "sampled_running":peak_running,"sampled_queued":peak_queued,
+        "password":login::activity(before,after),
+        "db_acquires":pool.attempts-prior.attempts,"db_wait_us":pool.wait_us-prior.wait_us,
+        "db_failures":pool.failures-prior.failures,"db_cancelled":pool.cancelled-prior.cancelled,
+    });
+    if guide.is_some() {
+        report["guide"] = json!({
+            "interval_ms": GUIDE_INTERVAL.as_millis(),
+            "window_ms": (GUIDE_INTERVAL * GUIDE_COUNT).as_millis(),
+            "quiet": quiet,
+            "mixed": guide_metrics(mixed.iter()),
+            "overlap": guide_metrics(mixed.iter().filter(|p| p.start >= start && p.start < end)),
+        });
+    }
+    println!("agenda_login {report}");
     Ok(())
 }
 
@@ -309,8 +429,13 @@ async fn product_logins() -> Result<()> {
     for user in &users[n..] {
         login::login(&app, &user.name, &user.password).await?;
     }
+    let guide = if plan.mixed {
+        Some(Fixture::seed(&app).await?.guide)
+    } else {
+        None
+    };
     for width in plan.widths {
-        measure(&app, plan.name, &users[..width]).await?;
+        measure(&app, plan.name, &users[..width], guide.as_deref()).await?;
     }
     app.close().await
 }
