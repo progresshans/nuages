@@ -10,6 +10,8 @@
 
 ### 로그인 요청이 몰릴 때
 
+[이후 실측](LOAD.md#로그인-수용량-변경-전후)은 이전·변경 기본값을 교차 실행하고 작업자 수를 맞춘 대조군과 실제 HTTP도 따로 확인했다. 로그인 수용량이 늘면서 한꺼번에 처리할 수 있는 수와 사용 CPU 시간이 함께 증가했다. 아래 수치는 변경 필요성을 처음 확인한 기준 실행이다.
+
 - [Django ModelBackend](https://docs.djangoproject.com/en/6.1/topics/auth/customizing/#specifying-authentication-backends)는 자체 실패 횟수 제한을 제공하지 않는다. 웹 서버나 앱에서 맡을 수 있다. 배포 형식에 따라 요청이 별도로 대기하거나 거절된다. 예를 들어 [Uvicorn의 동시 요청 한도](https://uvicorn.dev/settings/#resource-limits)는 선택 옵션이다. 같은 장비에서 Django를 부하 측정한 결과는 없다.
 - [Nuages 기준 실행](reference/refactor-candidate-logins.csv)의 1,000건은 서로 다른 합성 계정의 로그인 요청이 약 1.45 ms 안에 출발한 묶음이다. 기본 수용량에서 140건이 성공하고 860건이 계산 진입 전에 거절됐다. 대기 기한 초과와 DB 대여 실패는 없었다. 성공한 요청의 p95가 459 ms여도 전체 사용자의 14%만 성공했다. 500건도 136건만 성공했다.
 - 작업자 4개를 유지하고 대기 1,024건과 시작 기한 300초를 함께 지정했을 때는 1,000명이 성공했다. 성공 p95는 2.88초였다. 두 변수를 동시에 바꾼 실험으로 어느 하나의 효과를 단정할 수 없다. 기본 대기 32건의 근거인 작업당 약 57 ms는 당시 PBKDF2 관측이다. 기본 Argon2id 7 MiB에서는 같은 후보의 건당 평균 계산이 약 12 ms였다. [이전 프로필 비교](LOAD.md#개발판의-로그인-비용)
@@ -28,6 +30,12 @@
 | 개발·운영 | 임시 SQLite 앱, 재시작, 격리 서버 검증과 이전 앱 복구 근거가 있다. | [Django의 테스트 DB](https://docs.djangoproject.com/en/6.1/topics/testing/overview/#the-test-database)처럼 서버 DB도 앱에서 쉽게 검증하고, 공용 모듈 감시와 정적 파일 수정 피드백을 개선할 여지가 있다. 장기 운영과 여러 호스트의 복구는 별도 검증이 필요하다. |
 
 이 비교에서 Django 앱에는 실제 수신자와 알림 본문을 기록하는 전달 명령이 있다. Nuages의 기본 로컬 알림은 사건 ID·리소스·대상·동작·버전을 기록한다. 반대로 일반 회원 수정의 감사 범위와 직원의 추가 권한 적용 화면은 Nuages 쪽이 넓다. 아래의 초기 코드량과 SQL 표는 당시 구현으로 한정한다. 이후 예제를 모듈로 나눠도 이전 줄 수를 새 구현의 수치로 사용하지 않는다.
+
+### 앱 등록을 나눈 뒤
+
+[이전 Lantern](https://github.com/progresshans/nuages/blob/c4bf372ee30cc1a2181d1beb3dd3bf6d10222f89/dev/lantern/src/lib.rs)과 [분리한 앱](../dev/lantern/src/lib.rs)을 비교했다. `app()`은 선언부터 닫는 중괄호까지 27줄에서 6줄이 됐고 최대 들여쓰기는 공백 20개에서 8개로 줄었다. 라이브러리 전체는 104줄에서 세 파일 121줄로 늘었다. 루트에서 사이트와 설치 순서를 읽고 [문의 모듈](../dev/lantern/src/desk.rs)에서 경로와 선택기를, [모델](../dev/lantern/src/models.rs)에서 소유자·직원 권한을 고친다. 일반 API·HTML·관리자와 관계 선택은 같은 규칙을 사용한다.
+
+[Board](../examples/board/src/lib.rs)의 `app()`도 같은 기준에서 55줄에서 6줄이 됐다. [Shop](../examples/shop/src/lib.rs)은 9줄에서 12줄이 됐지만 네 겹의 호출을 설치 순서대로 나열했다. [Agenda](../examples/agenda/src/lib.rs)에서는 기본 앱의 계정 설정을 측정에도 사용한다. 변경 전후의 물리적 줄 수는 위치를 이해하기 위한 기록이다. 이를 자동 검사의 기준이나 생산성 점수로 사용하지 않는다.
 
 ## 독립 앱 Lantern과 Django 비교
 
