@@ -51,6 +51,7 @@ pub mod data;
 #[cfg(feature = "dto")]
 pub mod dto;
 mod operations;
+pub use app::RequestSnapshot;
 pub use operations::{ActivitySnapshot, Metrics, Snapshot};
 mod resource;
 mod route;
