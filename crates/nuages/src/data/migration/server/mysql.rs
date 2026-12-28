@@ -975,13 +975,17 @@ impl Migrations {
         let (plan, state) = self.inspect_mysql(conn).await?;
         Ok(plan.status(&state))
     }
-    pub(crate) async fn plan_mysql(&self, conn: &mut MySqlConnection) -> Result<String> {
+    pub(crate) async fn plan_mysql(&self, conn: &mut MySqlConnection) -> Result<(String, bool)> {
         self.preview_mysql(conn, false).await
     }
     pub(crate) async fn plan_reverse_mysql(&self, conn: &mut MySqlConnection) -> Result<String> {
-        self.preview_mysql(conn, true).await
+        Ok(self.preview_mysql(conn, true).await?.0)
     }
-    async fn preview_mysql(&self, conn: &mut MySqlConnection, reverse: bool) -> Result<String> {
+    async fn preview_mysql(
+        &self,
+        conn: &mut MySqlConnection,
+        reverse: bool,
+    ) -> Result<(String, bool)> {
         let history = self.ready()?;
         acquire(conn).await?;
         let result = async {
@@ -998,23 +1002,24 @@ impl Migrations {
                     program.check_rows(db).await?;
                 }
             }
-            plan.plan(&state, reverse)
+            Ok((plan.plan(&state, reverse)?, !reverse && plan.reaches_tip()))
         }
         .await;
         release(conn, result).await
     }
-    pub(crate) async fn apply_mysql(&self, conn: &mut MySqlConnection) -> Result<usize> {
+    pub(crate) async fn apply_mysql(&self, conn: &mut MySqlConnection) -> Result<(usize, bool)> {
         self.run_mysql(conn, false).await
     }
     pub(crate) async fn revert_mysql(&self, conn: &mut MySqlConnection) -> Result<usize> {
-        self.run_mysql(conn, true).await
+        Ok(self.run_mysql(conn, true).await?.0)
     }
-    async fn run_mysql(&self, conn: &mut MySqlConnection, reverse: bool) -> Result<usize> {
+    async fn run_mysql(&self, conn: &mut MySqlConnection, reverse: bool) -> Result<(usize, bool)> {
         let history = self.ready()?;
         acquire(conn).await?;
         let result = async {
             let plan = Plan::compile(history.for_mysql(conn).await?, Dialect::MySql)?;
-            apply(conn, &plan, reverse).await
+            let count = apply(conn, &plan, reverse).await?;
+            Ok((count, !reverse && plan.reaches_tip()))
         }
         .await;
         release(conn, result).await

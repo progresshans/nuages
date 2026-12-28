@@ -181,7 +181,7 @@ pub(in crate::data::migration) async fn exercise(
 
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     if pool.dialect() != Dialect::Sqlite {
-        let (selection, _) = files.named_target("orders", "index", true)?;
+        let selection = files.named_target("orders", "index", true)?;
         super::super::super::server::tests::interrupt_app_undo(pool, &selection).await?;
         if pool.dialect() == Dialect::MySql {
             let status = reopened.migration_command("status").await?;

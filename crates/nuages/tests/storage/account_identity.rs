@@ -71,6 +71,20 @@ struct Mention {
     person: Option<UuidRef<Person>>,
 }
 
+#[derive(Model)]
+#[model(name = "reports.Batch", table = "identity_report_batch")]
+struct Batch {
+    id: Key<Self>,
+    total: i64,
+}
+
+#[derive(Model)]
+#[model(name = "archive.Entry", table = "identity_archive_entry")]
+struct Entry {
+    id: Key<Self>,
+    label: String,
+}
+
 fn accounts() -> Accounts {
     Accounts::username()
         .user_model::<Login>()
@@ -130,6 +144,17 @@ fn site(url: Option<&str>) -> App {
 
 async fn fresh_install(url: Option<String>) -> Result<()> {
     let dir = tempfile::tempdir()?;
+    // The directory already has one login, but no public UUIDs or app
+    // references. Installing the desk must backfill that login too.
+    let original = directory(url.as_deref(), accounts()).project(dir.path())?;
+    original.migrations().make()?;
+    original.migration_command("apply").await?;
+    let app = original.start().await?;
+    let password = UuidKey::<()>::new_v4()?.to_string();
+    let existing = app.auth()?.create_user("manager", &password).await?;
+    assert!(existing.key_for::<Login>().is_some());
+    app.close().await;
+
     let project = site(url.as_deref()).project(dir.path())?;
     let spec = project.describe();
     let props = |path: &str, method: &str, status: &str| {
@@ -148,10 +173,36 @@ async fn fresh_install(url: Option<String>) -> Result<()> {
         "uuid"
     );
     project.migrations().make()?;
-    project.migration_command("apply").await?;
+    // Install two independent apps in the opposite order to a fresh plan.
+    // The numbered prefix contains the UUID tables. Neither named target
+    // requires the other, but the second completes the installed schema.
+    let project = site(url.as_deref())
+        .model::<Batch>()
+        .model::<Entry>()
+        .project(dir.path())?;
+    let files = project.migrations();
+    files.make_app(&AppMigration::new("reports", "batch"))?;
+    files.make_app(&AppMigration::new("archive", "entry"))?;
+    let first = project.migration_app("plan", "reports", "batch").await?;
+    assert!(!first.contains("Verify UUID account references"));
+    project.migration_app("apply", "reports", "batch").await?;
+    let last = project.migration_app("plan", "archive", "entry").await?;
+    assert!(last.contains("Verify UUID account references"));
+    let status = project.migration_command("status").await?;
+    assert!(status.contains("UUID identity preparation pending"));
+    project.migration_app("apply", "archive", "entry").await?;
+    let status = project.migration_command("status").await?;
+    assert!(status.contains("UUID identities active"));
+    // A retry after a committed schema and an interrupted identity step
+    // still needs reconciliation, even with no DDL left to run.
+    let retry = project.migration_app("plan", "archive", "entry").await?;
+    assert!(retry.contains("Verify UUID account references"));
+    // Startup and the first signup must work without an extra full apply.
     let app = project.start().await?;
+    let manager = app.auth()?.find_user("manager").await?;
+    assert_eq!(manager.id, existing.id);
+    let public = manager.uuid_key_for::<Person>().unwrap();
     let mut client = app.client();
-    let password = UuidKey::<()>::new_v4()?.to_string();
     let credentials = json!({"username":"reporter","password":password});
     let signup = client
         .post_json("/api/auth/signup/", credentials.clone())
@@ -159,6 +210,7 @@ async fn fresh_install(url: Option<String>) -> Result<()> {
         .expect_status(201)
         .json()?;
     let id = UuidKey::<Person>::from_str(signup["id"].as_str().unwrap())?;
+    assert_ne!(id, public);
     assert_eq!(&id.to_string()[14..15], "4");
     let auth = app.auth()?;
     let actor = auth.find_user("reporter").await?;
@@ -252,6 +304,8 @@ async fn fresh_install(url: Option<String>) -> Result<()> {
     app.close().await;
     project.migration_command("apply").await?;
     let app = project.start().await?;
+    let manager = app.auth()?.find_user("manager").await?;
+    assert_eq!(manager.uuid_key_for::<Person>(), Some(public));
     let mut cmd = app.command_uuid(id).await?;
     let member = cmd.membership(team, Access::USER, Access::ENABLED).await?;
     assert_eq!(member.user.id(), id);

@@ -87,9 +87,9 @@ async fn named_rewrite_never_replays_an_unrelated_change_after_a_writer_handoff(
     latest
         .make_app(&AppMigration::new("stock", "adjust").data("stock.adjust", 1))?
         .unwrap();
-    let (stock, _) = latest.named_target("stock", "adjust", false)?;
-    let (guard, _) = latest.named_target("work", "guard", false)?;
-    let (undo, _) = latest.named_target("work", "guard", true)?;
+    let stock = latest.named_target("stock", "adjust", false)?;
+    let guard = latest.named_target("work", "guard", false)?;
+    let undo = latest.named_target("work", "guard", true)?;
 
     // A shorter, still-valid prefix used to cause an unrelated data
     // callback to run again to fill the old target position.

@@ -656,21 +656,26 @@ impl Migrations {
         Ok(output)
     }
 
-    pub(crate) async fn plan(&self, conn: &mut SqliteConnection) -> Result<String> {
+    pub(crate) async fn plan(&self, conn: &mut SqliteConnection) -> Result<(String, bool)> {
         self.preview_sqlite(conn, false).await
     }
 
     pub(crate) async fn plan_reverse(&self, conn: &mut SqliteConnection) -> Result<String> {
-        self.preview_sqlite(conn, true).await
+        Ok(self.preview_sqlite(conn, true).await?.0)
     }
 
-    async fn preview_sqlite(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<String> {
+    async fn preview_sqlite(
+        &self,
+        conn: &mut SqliteConnection,
+        reverse: bool,
+    ) -> Result<(String, bool)> {
         let (history, applied) = self.inspect(conn).await?;
         let mut output =
             String::from("SQLite BEGIN IMMEDIATE (one writer). Back up before applying.\n");
         let path = history.path(applied, reverse)?;
+        let complete = !reverse && path.to == history.entries.len();
         let Some(first) = path.steps().next() else {
-            return Ok("No pending migrations.".into());
+            return Ok(("No pending migrations.".into(), complete));
         };
         if let Some((entry, _)) = history.entries.first()
             && entry.id > 1
@@ -701,7 +706,7 @@ impl Migrations {
             }
             entry.preview(&mut output, reverse)?;
         }
-        Ok(output)
+        Ok((output, complete))
     }
 
     pub(crate) async fn check(&self, conn: &mut SqliteConnection) -> Result<()> {
@@ -714,23 +719,20 @@ impl Migrations {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn apply(&self, conn: &mut SqliteConnection) -> Result<usize> {
-        self.run(conn, false).await
+        Ok(self.apply_sqlite(conn).await?.0)
     }
 
     pub(crate) async fn revert(&self, conn: &mut SqliteConnection) -> Result<usize> {
-        self.run(conn, true).await
+        // A physical revert must still target the tip the caller saw,
+        // even when another writer is already reverting that tip.
+        let (history, count) = self.inspect(conn).await?;
+        let path = history.path(count, true)?;
+        Self::relock(&history, conn, &path).await
     }
 
-    async fn run(&self, conn: &mut SqliteConnection, reverse: bool) -> Result<usize> {
-        if reverse {
-            // A physical revert must still target the tip the caller saw,
-            // even when another writer is already reverting that tip.
-            let (history, count) = self.inspect(conn).await?;
-            let path = history.path(count, true)?;
-            return Self::relock(&history, conn, &path).await;
-        }
-
+    pub(crate) async fn apply_sqlite(&self, conn: &mut SqliteConnection) -> Result<(usize, bool)> {
         // Validate disk sources before acquiring the writer. Bind app names
         // to installed positions only under that lock. This includes named
         // unapply, which appends inverse events in the forward direction.
@@ -748,13 +750,15 @@ impl Migrations {
             Ok(path) => path,
             Err(err) => return Self::finish(tx, Err(err)).await,
         };
-        if path.rebuilding() {
+        let count = if path.rebuilding() {
             // SQLite ignores foreign_keys changes inside a transaction.
             tx.rollback().await?;
-            return Self::relock(&history, conn, &path).await;
-        }
-        let result = Self::execute(&history, &mut tx, false, &path).await;
-        Self::finish(tx, result).await
+            Self::relock(&history, conn, &path).await?
+        } else {
+            let result = Self::execute(&history, &mut tx, false, &path).await;
+            Self::finish(tx, result).await?
+        };
+        Ok((count, path.to == history.entries.len()))
     }
 
     async fn relock(
@@ -799,14 +803,11 @@ impl Migrations {
         Self::finish(tx, result).await
     }
 
-    async fn finish(
-        tx: sqlx::Transaction<'_, sqlx::Sqlite>,
-        result: Result<usize>,
-    ) -> Result<usize> {
+    async fn finish<T>(tx: sqlx::Transaction<'_, sqlx::Sqlite>, result: Result<T>) -> Result<T> {
         match result {
-            Ok(count) => {
+            Ok(value) => {
                 tx.commit().await.map_err(|_| Error::CommitUnknown)?;
-                Ok(count)
+                Ok(value)
             }
             Err(err) => {
                 tx.rollback().await?;

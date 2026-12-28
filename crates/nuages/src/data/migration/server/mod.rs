@@ -302,6 +302,14 @@ impl Plan {
         self.batches.partition_point(|step| step.id <= batch.id)
     }
 
+    // Compare logical journal IDs after the installed prefix, inverses
+    // and remaining independent app steps have been bound. A squashed
+    // first batch can stand for multiple IDs.
+    fn reaches_tip(&self) -> bool {
+        self.target
+            .is_none_or(|stop| stop == self.batches.last().map_or(0, |batch| batch.id as usize))
+    }
+
     fn check(&self, state: &State) -> Result<()> {
         if state.reversing {
             return Err(Error::Schema(

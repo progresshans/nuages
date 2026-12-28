@@ -355,6 +355,7 @@ nuages migrations status
 
 - `--target shipping.guard`는 배송 제약을 **포함해서 설치**한다. `--unapply orders.index`는 배송 제약, 주문 데이터 이전, 주문 인덱스 순으로 **지정한 변경까지 취소**한다. 취소할 작업 중 하나라도 역연산이 없으면 시작 전에 거부한다. 아직 설치하지 않은 작업은 취소 대상에서 제외한다.
 - 코드에서는 `project.migration_app("apply", "shipping", "guard").await?`와 `project.migration_app("revert", "orders", "index").await?`를 사용한다. 계획 조회에는 각각 `"plan"`, `"plan-reverse"`를 전달한다.
+- UUID 계정 준비나 활성화를 설정한 경우 [실제 설치 기록](../crates/nuages/tests/storage/account_identity.rs)과 대상 작업을 합쳐 모든 앱이 최신 상태에 도달하는지 확인한다. 앞의 예에서 보고서 제약만 남았다면 `plan --target reports.unique`에 계정 전환이 표시되고, `apply --target reports.unique`가 스키마 커밋 후 별도 트랜잭션에서 전환을 실행한다. 다른 앱에 미설치 작업이 남아 있으면 계정을 변경하지 않는다. 전환 도중 중단되면 `status`에서 UUID 상태를 확인하고 같은 대상의 `apply`를 다시 실행한다.
 - [적용 기록](../crates/nuages/src/data/migration/graph/journal.rs)에 원본 위치와 파일 지문을 연결한 역연산을 별도 행으로 추가한다. 기존 파일, 기존 기록의 위치와 지문, 후속 보고서의 데이터와 제약은 보존한다. `status`에서 취소된 원래 행은 `unapplied`, 역연산은 `applied … unapply`, 다시 설치할 작업은 `pending`으로 보인다. 같은 취소를 반복해도 역연산을 두 번 실행하지 않는다.
 - 취소 후 원래 상태로 가려면 해당 변경을 `apply --target`으로 다시 적용한다. 역연산 기록 자체는 일반 `revert`로 삭제할 수 없다. 전체 최신 상태로 돌아갈 때는 `migrations plan`, `migrations apply`, `check --database` 순서로 검토한다. 필요한 다른 앱이 미설치 상태면 최신 앱의 시작 검사가 실패한다.
 - 쓰기와 워커를 멈추고 복원 가능한 백업을 확인한다. SQLite와 PostgreSQL은 적용 묶음을 한 트랜잭션에서 실행한다. MySQL은 완료한 단계를 유지하고 중단된 DDL의 실제 결과를 확인한다. 중간 실패 시 `status`와 같은 방향의 계획을 확인한 뒤 원인만 해결하고 **원래 명령을 다시 실행**한다. 다른 앱을 먼저 적용해 중단된 작업을 건너뛸 수 없다.

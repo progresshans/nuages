@@ -1264,7 +1264,7 @@ impl Project {
         ) {
             return Err(Error::Invalid("migration command"));
         }
-        self.run_migrations(name, &self.migrations, true).await
+        self.run_migrations(name, &self.migrations).await
     }
 
     /// Preview or apply a reviewed empty-install squash and its remaining
@@ -1274,8 +1274,7 @@ impl Project {
         if !matches!(name, "plan" | "apply") {
             return Err(Error::Invalid("squashed migration command"));
         }
-        self.run_migrations(name, &self.migrations.squashed(), true)
-            .await
+        self.run_migrations(name, &self.migrations.squashed()).await
     }
 
     /// Run or preview only the range up to a numbered migration, retaining
@@ -1287,8 +1286,8 @@ impl Project {
         if !matches!(name, "apply" | "plan" | "revert" | "plan-reverse") {
             return Err(Error::Invalid("migration target command"));
         }
-        let (migrations, latest) = self.migrations.through(target)?;
-        self.run_migrations(name, &migrations, latest).await
+        let migrations = self.migrations.through(target)?;
+        self.run_migrations(name, &migrations).await
     }
 
     /// Apply an app node with its missing prerequisites, or unapply it and
@@ -1300,16 +1299,11 @@ impl Project {
             "revert" | "plan-reverse" => true,
             _ => return Err(Error::Invalid("app migration command")),
         };
-        let (migrations, latest) = self.migrations.named_target(app, name, undo)?;
-        self.run_migrations(command, &migrations, latest).await
+        let migrations = self.migrations.named_target(app, name, undo)?;
+        self.run_migrations(command, &migrations).await
     }
 
-    async fn run_migrations(
-        &self,
-        name: &str,
-        migrations: &Migrations,
-        latest: bool,
-    ) -> Result<String> {
+    async fn run_migrations(&self, name: &str, migrations: &Migrations) -> Result<String> {
         let mode = if name == "apply" {
             Open::Apply
         } else {
@@ -1323,10 +1317,10 @@ impl Project {
             {
                 accounts.check_staff_transition(&pool).await?;
             }
-            let mut result = pool.migrate(migrations, name).await?;
-            // Only the latest schema is guaranteed to contain the identity
-            // tables required by the current application's account setup.
-            if latest
+            let (mut result, complete) = pool.migrate_with_tip(migrations, name).await?;
+            // The driver has verified the actual journal and released its
+            // migration lock. Identity reconciliation owns a separate unit.
+            if (complete || name == "status")
                 && let Some(accounts) = &self.accounts
                 && let Some(plan) = accounts.identity_plan()
             {
