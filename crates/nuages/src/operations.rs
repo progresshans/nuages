@@ -25,6 +25,7 @@ pub struct Metrics(Arc<Counters>);
 
 #[derive(Default)]
 struct Counters {
+    requests: crate::app::RequestCounters,
     database: Activity,
     cleanup: Activity,
     active: AtomicU64,
@@ -149,6 +150,9 @@ impl Metrics {
     /// Cleanup passes for images and documents, including deferred cleanup.
     pub fn cleanup_snapshot(&self) -> ActivitySnapshot {
         self.0.cleanup.snapshot()
+    }
+    pub(crate) fn requests(&self) -> &crate::app::RequestCounters {
+        &self.0.requests
     }
     pub(crate) fn database(&self) -> &Activity {
         &self.0.database

@@ -262,6 +262,14 @@ impl App {
                 "shutdown_timeout requires a positive, representable duration",
             ));
         }
+        if let Err(error) = self.admission.validate() {
+            issues.push(Check::error(
+                "nuages.app.request_admission",
+                "Invalid HTTP request admission settings.",
+                "Use a positive wait timeout and active count. Reserve fewer read slots than active slots. Keep the combined count within the platform capacity.",
+            ));
+            failure.get_or_insert(error);
+        }
         for (invalid, setting) in [
             (self.title.trim().is_empty(), "title"),
             (self.connections == 0, "connections"),
