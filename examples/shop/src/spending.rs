@@ -1,7 +1,5 @@
 //! A buyer's spending by currency. The receipt is historical, while product
 //! links point to the current catalog for a possible repeat purchase.
-use std::collections::HashMap;
-
 use nuages::{dto, prelude::*};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +29,16 @@ pub struct Expense {
     pub acknowledged: bool,
 }
 
+// Quantities belong to the receipt. The optional product comes from the
+// current organization-scoped catalog, never the historical line name.
+projection! {
+    SpendingLine for Line {
+        quantity,
+        #[from_query(one = Product)]
+        product: Option<NamedRef>,
+    }
+}
+
 pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Result<Report> {
     let member = membership(cmd, org).await?;
     let orders = Purchase::owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
@@ -52,49 +60,30 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
     let ids: Vec<_> = ranked.items.iter().map(|row| row.value.0).collect();
     let mut items = Vec::with_capacity(ids.len());
     if !ids.is_empty() {
-        // Limit the independent line totals and product links to this page.
-        // Reapply ownership on both queries and preserve the window's order.
-        let selected = orders.refine(Purchase::ID.is_in(ids.iter().copied()));
-        let lines = Line::query();
-        let mut units: HashMap<_, _> = cmd
-            .annotate_page(
-                selected.project(Purchase::ID),
-                lines.related_measure(Line::PURCHASE, Line::QUANTITY.sum()),
-                1,
-                PAGE_SIZE,
-            )
-            .await?
-            .items
-            .into_iter()
-            .collect();
-        let catalog = Product::query().order_by(Product::ID.asc());
-        let mut links = cmd
-            .prefetch_through(
-                &orders,
-                &ids,
-                &lines,
-                Line::PURCHASE,
-                Line::PRODUCT,
-                catalog.project((Product::ID, Product::NAME)),
-            )
-            .await?;
+        // Read each line's quantity and current product in the same query.
+        // The purchase scope is reapplied to the selected page's keys.
+        let lines = Line::select::<SpendingLine>().asc(|line| line.product);
+        let mut purchases = cmd.prefetch(&orders, &ids, Line::PURCHASE, &lines).await?;
         for row in ranked.items {
             let (id, amount, acknowledged) = row.value;
-            let products = links
-                .remove(&id)
-                .ok_or(Error::Storage)?
-                .into_iter()
-                .map(|(key, name)| NamedRef {
-                    id: key.to_string(),
-                    name,
-                })
-                .collect();
+            let lines = purchases.remove(&id).ok_or(Error::Storage)?;
+            let mut units = 0_i64;
+            let mut products = Vec::with_capacity(lines.len());
+            for line in lines {
+                units = units.checked_add(line.quantity).ok_or(Error::Constraint)?;
+                if let Some(product) = line.product {
+                    products.push(product);
+                }
+            }
+            if products.is_empty() {
+                return Err(Error::Storage);
+            }
             items.push(Expense {
                 id,
                 currency: row.partition,
                 rank: dto::PositiveCount::new(row.rank)?,
                 total_minor: dto::Count::new(amount)?,
-                units: dto::PositiveCount::new(units.remove(&id).flatten().ok_or(Error::Storage)?)?,
+                units: dto::PositiveCount::new(units)?,
                 products,
                 acknowledged: acknowledged.unwrap_or(false),
             });

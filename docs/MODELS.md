@@ -1299,7 +1299,7 @@ struct Tagged {
 }
 ```
 
-이 방법은 한 개 이상의 부모 열과 한 단계의 관계에 쓴다. 각 관계의 결과 타입은 일반 열만 선택해야 한다. 요청별 값이나 별도로 만든 대상 쿼리를 전달하려면 기존 `project`, `select_related`, `prefetch`, `prefetch_through`를 직접 조합한다. 직접 읽을 수 없는 모델과 비공개 열은 이 경로로도 읽지 못한다. 권한을 적용하는 리소스에는 기존 보호된 조회 API를 사용한다. [NULL·필터·정렬·빈 페이지와 SQL 횟수 검사](../crates/nuages/tests/storage/relations/named.rs)
+부모 열을 하나 이상 선택한다. `many`의 결과 타입은 자식의 일반 열과 `one` 관계를 함께 선언할 수 있다. 예를 들어 행사별 출연 순서와 공개된 발표자 이름은 출연 목록 SQL 하나로 읽는다. 발표자가 숨겨지면 출연 기록은 남고 발표자만 `None`이다. `one`의 대상은 일반 열만 선택한다. 컬렉션 아래에 다른 컬렉션이 필요한 경우에는 해당 키를 모아 별도 묶음으로 읽는다. 요청별 값이나 별도로 만든 대상 쿼리를 전달하려면 `project`, `select_related`, `prefetch`, `prefetch_through`를 직접 조합한다. 직접 읽을 수 없는 모델과 비공개 열은 이 경로로도 읽지 못한다. 권한을 적용하는 리소스에는 기존 보호된 조회 API를 사용한다. [NULL·필터·정렬·빈 페이지와 SQL 횟수 검사](../crates/nuages/tests/storage/relations/named.rs)
 
 #### 한 페이지에 관계를 연결하기
 
@@ -1325,6 +1325,23 @@ for ((name, category), tag_names) in rows.items {
 - 필터에 맞는 대상이 없어도 부모는 남고 그 대상은 `None`이다. 대상이 명시한 정렬 열은 연결 순서대로 먼저 사용하고 지정이 없으면 NULL을 뒤에 둔다. 그다음 부모 쿼리의 순서와 기본 키로 동점을 푼다. 기존 `tx.join_page`는 계속 부모 순서만 적용한다. 단일 관계만 읽을 때는 결합한 계획에 `.page(&mut tx, 번호, 크기).await?`를 호출한다.
 - `load_page`는 직접 선택한 열이나 결합한 계획으로 한 페이지를 읽는다. 묶음 조회에는 부모 키를 사용하므로 공개 선택 가능한 기본 키가 필요하다. `prefetch(자식의_부모열, 자식_열선택)` 또는 `prefetch_through`를 이어서 호출하면 각각 현재 결과와 정렬된 자식 목록을 묶는다. 대상이 없으면 빈 벡터다. 관계마다 부모 조건과 조직 제한을 다시 확인하고 바인딩 한도에 맞춰 키를 나눈다. `into_page()`는 추가 I/O 없이 번호, 순서와 다음 페이지 여부를 보존한다.
 - 이 API는 직접 저장이 허용된 모델에 쓴다. 여러 SQL에서 같은 시점의 데이터를 보려면 [읽기 스냅샷](DATABASES.md#p9-트랜잭션과-취소)을 사용한다. [세 DB용 검사](../crates/nuages/tests/storage/relations.rs)는 1·20·905개 부모의 관계 결과와 쿼리 수를 기존 명시적 방법과 비교한다.
+
+[Shop 지출 보고서](../examples/shop/src/spending.rs)는 순위를 계산해 얻은 주문 키로 주문 항목의 수량과 현재 상품 정보를 함께 읽는다. `orders`의 구매자와 조직 조건은 각 묶음에서 다시 검사한다.
+
+```rust
+projection! {
+    SpendingLine for Line {
+        quantity,
+        #[from_query(one = Product)]
+        product: Option<NamedRef>,
+    }
+}
+
+let lines = Line::select::<SpendingLine>().asc(|line| line.product);
+let purchases = cmd.prefetch(&orders, &ids, Line::PURCHASE, &lines).await?;
+```
+
+저장 모델의 `prefetch`와 `prefetch_through`는 이름 붙인 결과의 참조나 `select_related`로 만든 계획도 받을 수 있다. 자식의 조인과 필터에 쓰이는 매개변수를 제외하고 남은 범위에서 부모 키를 나눈다. [단일·다대다 경로와 NULL 검사](../crates/nuages/tests/storage/relations/named.rs) · [1·20·905개 부모의 SQL 수](../crates/nuages/tests/storage/relations.rs)
 
 #### 부모를 한 번만 세는 관계 조건
 

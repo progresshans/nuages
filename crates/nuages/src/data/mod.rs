@@ -60,16 +60,16 @@ pub use migration::{
 };
 pub use named::FromQuery;
 #[doc(hidden)]
-pub use named::{FlatProjection, ProjectionFields, ProjectionSlot};
+pub use named::{BatchResult, FlatProjection, ProjectionFields, ProjectionSlot};
 pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
-pub use query::JsonLookup;
 pub use query::{
     Annotations, Assignment, Average, Column, Compare, Correlated, CursorKey, CursorPage, Filter,
     Grouped, Having, JoinedQuery, KeyedPage, ManyToMany, Measure, MeasureOrder, Measures, Order,
     Ordered, Page, Projection, Query, Ranked, Ranking, RelatedPage, Rows, Selection, Summable,
     ValueExpr, Window, WindowExpr, WindowFunctions, WindowRow, WindowRows,
 };
+pub use query::{BatchProjection, JsonLookup};
 pub(crate) use query::{BoundMeasures, ReadColumns, SelectedRow, scalar};
 pub use query::{Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use query::{ScalarSubquery, Subquery};

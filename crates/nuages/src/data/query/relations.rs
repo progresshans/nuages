@@ -11,6 +11,8 @@ use crate::{
     data::{HasColumns, ProjectionSpan, ProjectionWindow, Transaction},
 };
 
+mod batch;
+pub use batch::BatchProjection;
 mod eager;
 mod filters;
 mod many;
@@ -279,6 +281,20 @@ pub(super) fn batch_width(dialect: Dialect, reserved: usize) -> Result<usize> {
     Ok(width)
 }
 
+fn joined_order<M: Model>(
+    sql: &mut Sql,
+    dialect: Dialect,
+    relation_order: &[(usize, &'static Field, SortDirection)],
+    query: &Query<M>,
+) -> Result<()> {
+    for &(level, field, direction) in relation_order {
+        // Even a required column can be absent after a LEFT JOIN.
+        super::order_term(sql, dialect, level, field, direction, true)?;
+        sql.push(", ");
+    }
+    query.order_terms(sql, dialect, 0)
+}
+
 async fn page<M: Model, T: Send>(
     tx: &mut Transaction,
     query: &Query<M>,
@@ -291,12 +307,7 @@ async fn page<M: Model, T: Send>(
     let dialect = conn.dialect();
     query.predicates(&mut sql, dialect)?;
     sql.push(" ORDER BY ");
-    for &(level, field, direction) in relation_order {
-        // Even a required column can be absent after a LEFT JOIN.
-        super::order_term(&mut sql, dialect, level, field, direction, true)?;
-        sql.push(", ");
-    }
-    query.order_terms(&mut sql, dialect, 0)?;
+    joined_order(&mut sql, dialect, relation_order, query)?;
     let numbered = match window.0 {
         ProjectionSpan::Page(number, size) => {
             let (limit, offset) = paging(number, size)?;
@@ -345,12 +356,12 @@ impl Transaction {
     /// Fetch the selected children of these parent keys in bounded batches.
     /// The parent query is reapplied in each statement. Only parents with
     /// visible matches appear, in a map whose lists follow the child order.
-    pub async fn prefetch<M: Model, C: Model, S: Selection<C>>(
+    pub async fn prefetch<'c, M: Model, C: Model, S: BatchProjection<'c, C>>(
         &mut self,
         parents: &Query<M>,
         ids: &[M::Id],
         via: Column<C, impl Relation<M> + Store + 'static>,
-        children: Projection<'_, C, S>,
+        children: S,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
         let field = reference::<C, M>(via)?;
         self.related_rows::<M, C, C, S>(parents, ids, field, None, children)
@@ -361,14 +372,14 @@ impl Transaction {
     /// Every visible link contributes one matching target. Use a unique key on
     /// the pair for set membership. Explicit link ordering precedes target
     /// ordering. No link can duplicate the parent page.
-    pub async fn prefetch_through<M: Model, L: Model, C: Model, S: Selection<C>>(
+    pub async fn prefetch_through<'c, M: Model, L: Model, C: Model, S: BatchProjection<'c, C>>(
         &mut self,
         parents: &Query<M>,
         ids: &[M::Id],
         links: &Query<L>,
         from: Column<L, impl Relation<M> + Store + 'static>,
         to: Column<L, impl Relation<C> + Store + 'static>,
-        children: Projection<'_, C, S>,
+        children: S,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
         let from = reference::<L, M>(from)?;
         let to = reference::<L, C>(to)?;
@@ -376,55 +387,55 @@ impl Transaction {
             .await
     }
 
-    async fn related_rows<M: Model, C: Model, L: Model, S: Selection<C>>(
+    async fn related_rows<'c, M: Model, C: Model, L: Model, S: BatchProjection<'c, C>>(
         &mut self,
         parents: &Query<M>,
         ids: &[M::Id],
         via: &Field,
         through: Option<(&Query<L>, &Field)>,
-        children: Projection<'_, C, S>,
+        children: S,
     ) -> Result<HashMap<M::Id, Vec<S::Output>>> {
         let parents = self.prepare(parents)?;
-        let targets = self.prepare(children.query)?;
+        let children = children.__joined()?;
+        let targets = self.prepare(children.source)?;
         let through = through
             .map(|(query, to)| self.prepare(query).map(|query| (query, to)))
             .transpose()?;
         // The grouping key is itself a returned value.
         selected(Column::<M, M::Id>::__new(M::field("id")?))?;
-        let selected = select::<C, S>(children.selection, 0, "r")?;
-        let conn = self.connection_mut();
-        let dialect = conn.dialect();
-        let build = || -> Result<Sql> {
-            let mut sql = db::query(format!(
-                "SELECT q2.id AS \"$parent\", {} FROM {} AS q0",
-                selected.sql(dialect),
-                ident(C::TABLE)
-            ));
+        let dialect = self.connection_mut().dialect();
+        // The child's own joins occupy q1..qN. Reserve distinct aliases
+        // for the optional link and the authorized parent.
+        let link_level = children.next_alias();
+        let parent_level = link_level + usize::from(through.is_some());
+        let build = |tx: &mut Transaction| -> Result<Sql> {
+            let key = format!("q{parent_level}.id AS \"$parent\", ");
+            let mut sql = children.select_sql(tx, &key)?;
             let source = if let Some((links, to)) = &through {
                 sql.push(format!(
-                    " JOIN {} AS q1 ON q1.{} = q0.id AND ",
+                    " JOIN {} AS q{link_level} ON q{link_level}.{} = q0.id AND ",
                     ident(L::TABLE),
                     ident(to.column)
                 ));
-                links.conditions(&mut sql, dialect, 1)?;
-                1
+                links.conditions(&mut sql, dialect, link_level)?;
+                link_level
             } else {
                 0
             };
             sql.push(format!(
-                " JOIN {} AS q2 ON q2.id = q{source}.{} AND ",
+                " JOIN {} AS q{parent_level} ON q{parent_level}.id = q{source}.{} AND ",
                 ident(M::TABLE),
                 ident(via.column)
             ));
-            parents.conditions(&mut sql, dialect, 2)?;
+            parents.conditions(&mut sql, dialect, parent_level)?;
             targets.predicates(&mut sql, dialect)?;
-            sql.push(" AND q2.id IN (");
+            sql.push(format!(" AND q{parent_level}.id IN ("));
             Ok(sql)
         };
 
         // Compile the scopes even on an empty page. Unauthorized nested
         // predicates must fail before any shortcut based on the input keys.
-        let mut sql = build()?;
+        let mut sql = build(self)?;
         let mut grouped = HashMap::<M::Id, Vec<S::Output>>::new();
         if ids.is_empty() {
             return Ok(grouped);
@@ -442,24 +453,28 @@ impl Transaction {
                 bind_key(&mut sql, key.object_id(), dialect, M::field("id")?.native);
             }
             sql.push(")");
+            sql.push(" ORDER BY ");
             if let Some((links, _)) = &through {
-                sql.push(" ORDER BY ");
-                if !links.explicit_order(&mut sql, dialect, 1)? {
-                    targets.order_terms(&mut sql, dialect, 0)?;
-                    sql.push(", q1.id ASC");
+                if !links.explicit_order(&mut sql, dialect, link_level)? {
+                    joined_order(&mut sql, dialect, &children.order, &targets)?;
+                    sql.push(format!(", q{link_level}.id ASC"));
                 }
             } else {
-                targets.order(&mut sql, dialect)?;
+                joined_order(&mut sql, dialect, &children.order, &targets)?;
             }
-            for row in sql.fetch_all(&mut *conn).await? {
-                let row = Row(row);
-                let id = M::Id::read(&row, "$parent")?;
-                grouped.entry(id).or_default().push(selected.read(&row)?);
+            let rows = sql
+                .collect_rows(self.connection_mut(), |row| {
+                    let row = Row(row);
+                    Ok((M::Id::read(&row, "$parent")?, (children.decode)(&row)?))
+                })
+                .await?;
+            for (id, value) in rows {
+                grouped.entry(id).or_default().push(value);
             }
             if batches.peek().is_none() {
                 break;
             }
-            sql = build()?;
+            sql = build(self)?;
         }
         Ok(grouped)
     }

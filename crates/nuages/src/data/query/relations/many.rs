@@ -1,7 +1,7 @@
 //! Declare a directional link once. Reading still uses the registered query
 //! planner and editing still uses the transactional through-table checks.
 use super::{
-    Column, Model, Projection, Query, RecordKey, RelatedPage, Selection, Transaction, reference,
+    BatchProjection, Column, Model, Query, RecordKey, RelatedPage, Transaction, reference,
 };
 use crate::{
     Result,
@@ -102,11 +102,11 @@ impl<P: Model, L: Model, T: Model> ManyToMany<P, L, T> {
 
 impl<'t, 'q, P: Model, V> RelatedPage<'t, 'q, P, V> {
     /// Batch the targets of a reusable declaration for the current page.
-    pub async fn prefetch_many<L: Model, T: Model, S: Selection<T>>(
+    pub async fn prefetch_many<'c, L: Model, T: Model, S: BatchProjection<'c, T>>(
         self,
         relation: ManyToMany<P, L, T>,
         links: &Query<L>,
-        targets: Projection<'_, T, S>,
+        targets: S,
     ) -> Result<RelatedPage<'t, 'q, P, (V, Vec<S::Output>)>> {
         self.prefetch_through(links, relation.from, relation.to, targets)
             .await
