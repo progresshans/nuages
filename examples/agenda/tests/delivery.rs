@@ -108,7 +108,9 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
     let mut viewer = login(&site.app, "viewer", &site.password).await?;
     let detail = format!("/api/events/{}/", site.event);
     let files = format!("{detail}files/");
-    let poster = b"Jazz night - Hall A";
+    // Exceed Agenda's spill threshold while staying inside this slot's
+    // configured upload size. The mixed request also has private documents.
+    let poster = b"Jazz night - Hall A\n".repeat(6401);
     let saved = site
         .author
         .upload_files(
@@ -117,7 +119,7 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
             &[
                 ("applications", "request-a.txt", b"private A"),
                 ("applications", "request-b.txt", b"private B"),
-                ("poster", "poster.txt", poster),
+                ("poster", "poster.txt", poster.as_slice()),
             ],
         )
         .await?
@@ -126,6 +128,34 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
     let public = url(&saved, "poster.txt");
     let private = url(&saved, "request-a.txt");
     assert_eq!(saved["version"], 2);
+    let poster_id = saved["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["slot"] == "poster")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let reference = AttachmentRef {
+        resource: "agenda.events",
+        owner: &site.event,
+        version: 2,
+        slot: "poster",
+        organization: None,
+    };
+    let mut source = site
+        .app
+        .attachment_stream_for(site.editor_id, reference, poster_id)
+        .await?;
+    let mut length = 0;
+    let mut parts = 0;
+    while let Some(chunk) = source.next_chunk().await? {
+        assert_eq!(chunk, poster[length..length + chunk.len()]);
+        length += chunk.len();
+        parts += 1;
+    }
+    assert_eq!(length, poster.len());
+    assert!(parts > 1);
     assert_eq!(
         site.editor.get(private).await?.expect_status(200).bytes(),
         b"private A"
@@ -138,11 +168,20 @@ async fn event_visibility_and_document_slot_both_limit_downloads() -> Result<()>
         .patch_json(&detail, json!({"version":2, "approved":true}))
         .await?
         .expect_status(200);
+    assert!(matches!(
+        site.app
+            .attachment_stream_for(site.editor_id, reference, poster_id)
+            .await,
+        Err(Error::StaleVersion)
+    ));
     for user in [&mut viewer, &mut guest] {
         let visible = user.get(&files).await?.expect_status(200).json()?;
         assert_eq!(visible["files"].as_array().unwrap().len(), 1);
         assert_eq!(url(&visible, "poster.txt"), public);
-        assert_eq!(user.get(public).await?.expect_status(200).bytes(), poster);
+        assert_eq!(
+            user.get(public).await?.expect_status(200).bytes(),
+            poster.as_slice()
+        );
         user.get(private).await?.expect_status(404);
     }
     #[cfg(feature = "html")]

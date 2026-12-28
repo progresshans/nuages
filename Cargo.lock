@@ -2310,6 +2310,7 @@ dependencies = [
  "quoted_printable",
  "rand 0.8.8",
  "redis",
+ "reqwest 0.13.5",
  "ring",
  "rsa",
  "rustix",

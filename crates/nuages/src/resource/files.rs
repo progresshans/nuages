@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use super::{Action, Policy, Resource, bind, command::Mutation};
 use crate::{
-    AttachedFile, Attachment, AttachmentRef, Error, Result,
+    AttachedFile, Attachment, AttachmentRef, AttachmentStream, Error, Result,
     app::{Registry, Runtime},
-    attachments::{Batch, Reader, Record},
+    attachments::{Batch, Files, Reader, Record},
     auth::{Actor, Session},
     data::{RecordKey, Revision},
     db::{Conn, TxMode},
@@ -50,6 +50,18 @@ struct Selection<'a> {
     file: Option<&'a str>,
 }
 
+impl<'a> Selection<'a> {
+    fn job(account: i64, reference: AttachmentRef<'a>, file: Option<&'a str>) -> Self {
+        Self {
+            recipient: Recipient::Job(account),
+            org: reference.organization,
+            slot: Some(reference.slot),
+            version: Some(reference.version),
+            file,
+        }
+    }
+}
+
 impl<M: Policy<Site>, Site: 'static> Reader for Resource<M, Site> {
     fn read<'a>(
         &'a self,
@@ -63,13 +75,27 @@ impl<M: Policy<Site>, Site: 'static> Reader for Resource<M, Site> {
             self.download(
                 state,
                 owner,
-                Selection {
-                    recipient: Recipient::Job(account_id),
-                    org: reference.organization,
-                    slot: Some(reference.slot),
-                    version: Some(reference.version),
-                    file: file_id,
-                },
+                Selection::job(account_id, reference, file_id),
+                |files, records| Box::pin(files.load(records)),
+            )
+            .await
+        })
+    }
+
+    fn stream<'a>(
+        &'a self,
+        state: &'a Runtime,
+        account_id: i64,
+        reference: AttachmentRef<'a>,
+        file_id: &'a str,
+    ) -> BoxFuture<'a, Result<AttachmentStream>> {
+        Box::pin(async move {
+            let owner = reference.owner.parse().map_err(|_| Error::NotFound)?;
+            self.download(
+                state,
+                owner,
+                Selection::job(account_id, reference, Some(file_id)),
+                |files, records| Box::pin(files.stream(records)),
             )
             .await
         })
@@ -263,16 +289,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok((revision, records))
     }
 
-    async fn download(
+    async fn download<T>(
         &self,
         state: &Runtime,
         id: M::Id,
         request: Selection<'_>,
-    ) -> Result<Vec<AttachedFile>> {
+        read: for<'a> fn(&'a Files, &'a [Record]) -> BoxFuture<'a, Result<T>>,
+    ) -> Result<T> {
         let before = self.selection(state, id, request).await?;
         // No database connection is held across provider I/O. Re-check
         // permissions even if an old object disappeared during the read.
-        let bytes = state.files()?.load(&before.1).await;
+        let bytes = read(state.files()?, &before.1).await;
         if self.selection(state, id, request).await? != before {
             return Err(Error::NotFound);
         }
@@ -325,20 +352,25 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     return self.files_response(&ctx, id, version, &files);
                 }
                 let file = self
-                    .download(&ctx.state, id, selection)
-                    .await?
-                    .pop()
-                    .ok_or(Error::NotFound)?;
+                    .download(&ctx.state, id, selection, |files, records| {
+                        Box::pin(files.stream(records))
+                    })
+                    .await?;
                 let name = utf8_percent_encode(&file.name, NON_ALPHANUMERIC);
                 let disposition = HeaderValue::from_str(&format!(
                     "attachment; filename=\"download.bin\"; filename*=UTF-8''{name}"
                 ))
                 .map_err(|_| Error::Storage)?;
-                let mut response = Response::bytes(file.bytes, "application/octet-stream");
+                let size = HeaderValue::from(file.size);
+                let mut response = Response::attachment(
+                    disposition,
+                    "application/octet-stream",
+                    file.into_chunks(),
+                )?;
                 response
                     .0
                     .headers_mut()
-                    .insert(header::CONTENT_DISPOSITION, disposition);
+                    .insert(header::CONTENT_LENGTH, size);
                 return Ok(response);
             }
             Route::Remove => {
@@ -367,28 +399,13 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     if !slot.writable(&row, actor) {
                         return Err(Error::Forbidden);
                     }
-                    checks.push(slot.validate);
+                    checks.push(slot.validation);
                 }
                 if bind::expected(&ctx.data, true, Some("version"))? != Some(revision) {
                     return Err(Error::StaleVersion);
                 }
                 tx.rollback().await?;
-                let uploads = if checks.iter().any(Option::is_some) {
-                    tokio::task::spawn_blocking(move || {
-                        for ((file, data), check) in
-                            uploads.records.iter().zip(&uploads.data).zip(checks)
-                        {
-                            if let Some(validate) = check {
-                                validate(&file.name, data)?;
-                            }
-                        }
-                        Ok::<_, Error>(uploads)
-                    })
-                    .await
-                    .map_err(|_| Error::Internal)??
-                } else {
-                    uploads
-                };
+                let uploads = uploads.validate(checks).await?;
                 let files = ctx.state.files()?;
                 let batch = files.stage(M::TABLE, &owner, uploads).await?;
                 let changed = match self

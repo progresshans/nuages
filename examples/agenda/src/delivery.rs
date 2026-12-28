@@ -35,7 +35,7 @@ pub fn app_with_mailer(mailer: Mailer) -> App {
                 actor.is_some_and(editor)
             })
             .label("수령 안내 · 확정 메일에 첨부할 UTF-8 텍스트")
-            .validate(instruction),
+            .validate_reader(instruction),
         )
         .attachment(
             Attachment::new("records", 2, 256 * KIB, |_, actor| {
@@ -49,22 +49,44 @@ pub fn app_with_mailer(mailer: Mailer) -> App {
         let mailer = mailer.clone();
         async move { send_confirmation(ctx, &mailer).await }
     });
-    configure(App::new("Agenda").task(task), events, bookings)
+    // The small email instructions can stay in memory while larger
+    // posters and internal records spill to private temporary files.
+    let app = App::new("Agenda")
+        .file_storage(FileStorage::local().memory_threshold_bytes(64 * KIB))
+        .task(task);
+    configure(app, events, bookings)
 }
 
 // Only send short plain-text pickup instructions. A filename or declared
 // browser MIME type alone does not establish that this is text.
-fn instruction(name: &str, bytes: &[u8]) -> Result<()> {
-    if name.to_ascii_lowercase().ends_with(".txt")
-        && let Ok(text) = std::str::from_utf8(bytes)
-        && !text.trim().is_empty()
-        && !text
+fn instruction(name: &str, input: &mut dyn std::io::BufRead) -> Result<()> {
+    if !name.to_ascii_lowercase().ends_with(".txt") {
+        return Err(Error::UnsupportedMedia);
+    }
+    let mut text = String::new();
+    let mut nonempty = false;
+    loop {
+        text.clear();
+        match input.read_line(&mut text) {
+            Ok(0) => break,
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(Error::UnsupportedMedia);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if text
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
-        return Ok(());
+        {
+            return Err(Error::UnsupportedMedia);
+        }
+        nonempty |= !text.trim().is_empty();
     }
-    Err(Error::UnsupportedMedia)
+    if !nonempty {
+        return Err(Error::UnsupportedMedia);
+    }
+    Ok(())
 }
 
 async fn message(ctx: &TaskContext) -> Result<Mail> {
@@ -102,7 +124,7 @@ async fn message(ctx: &TaskContext) -> Result<Mail> {
     );
     let mut mail = Mail::new(address, "Agenda 예약 확정 안내", text)?.delivery_id(ctx.id())?;
     for file in files {
-        instruction(&file.name, &file.bytes)?;
+        instruction(&file.name, &mut file.bytes.as_slice())?;
         mail = mail.attach(MailAttachment::new(file.name, "text/plain", file.bytes)?);
     }
     Ok(mail)
