@@ -37,7 +37,7 @@ impl Response {
         Self::attachment(disposition(name, None)?, "application/octet-stream", chunks)
     }
 
-    fn attachment(
+    pub(crate) fn attachment(
         filename: HeaderValue,
         mime: &'static str,
         chunks: impl Stream<Item = Result<Vec<u8>>> + Send + 'static,

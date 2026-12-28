@@ -170,7 +170,12 @@ impl Files {
         tx.commit().await.map_err(|_| Error::CommitUnknown)
     }
 
-    pub(super) async fn publish(&self, batch: &Batch, file: &Record, bytes: Vec<u8>) -> Result<()> {
+    pub(super) async fn publish(
+        &self,
+        batch: &Batch,
+        file: &Record,
+        bytes: impl Into<super::transfer::Payload>,
+    ) -> Result<()> {
         let interval = Duration::from_millis(self.ttl as u64 * 500);
         let mut heartbeat = tokio::time::Instant::now() + interval;
         self.renew(batch, Some(file)).await?;

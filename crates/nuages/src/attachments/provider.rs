@@ -7,7 +7,12 @@ use futures_util::TryStreamExt;
 use object_store::{ObjectStore, ObjectStoreExt, local::LocalFileSystem};
 use sha2::{Digest, Sha256};
 
-use super::Record;
+use super::{
+    Record,
+    transfer::{Buffer, Chunks, Payload},
+};
+#[cfg(feature = "s3")]
+mod remote;
 use crate::{Error, Result, objects};
 
 /// Application-wide document storage. The default is a private local
@@ -15,6 +20,7 @@ use crate::{Error, Result, objects};
 pub struct FileStorage {
     pub(super) staging_ttl_secs: u32,
     pub(super) max_concurrent: u16,
+    pub(super) memory_threshold: usize,
     #[cfg(feature = "s3")]
     remote: Option<Remote>,
 }
@@ -24,6 +30,7 @@ impl Default for FileStorage {
         Self {
             staging_ttl_secs: 3600,
             max_concurrent: 4,
+            memory_threshold: 256 * 1024,
             #[cfg(feature = "s3")]
             remote: None,
         }
@@ -102,6 +109,14 @@ impl FileStorage {
         self
     }
 
+    /// In-memory payload allowance per upload request and per streamed
+    /// download. Larger data uses temporary storage. Zero always spills.
+    /// This does not change an attachment slot's accepted size or count.
+    pub fn memory_threshold_bytes(mut self, bytes: usize) -> Self {
+        self.memory_threshold = bytes;
+        self
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.max_concurrent == 0 || self.staging_ttl_secs == 0 {
             return Err(Error::Schema(
@@ -132,7 +147,7 @@ impl FileStorage {
                 .map_err(|_| Error::Schema("could not configure S3 attachments".into()))?;
             let namespace = format!("{}/{}", config.endpoint, config.bucket);
             return Ok(Store::S3(
-                Box::new(client),
+                Box::new(remote::S3::new(client, &namespace, &config.region)?),
                 hex::encode(Sha256::digest(namespace.as_bytes())),
             ));
         }
@@ -181,7 +196,7 @@ struct Remote {
 pub(super) enum Store {
     Local(LocalFileSystem, String),
     #[cfg(feature = "s3")]
-    S3(Box<object_store::aws::AmazonS3>, String),
+    S3(Box<remote::S3>, String),
 }
 
 #[cfg(feature = "s3")]
@@ -214,13 +229,14 @@ impl Store {
         match self {
             Self::Local(local, _) => local,
             #[cfg(feature = "s3")]
-            Self::S3(s3, _) => s3.as_ref(),
+            Self::S3(s3, _) => &s3.client,
         }
     }
 
     /// A reported collision leaves a different owner's object in place.
     /// Its key must also be excluded from subsequent reconciliation.
-    pub(super) async fn create(&self, file: &Record, bytes: Vec<u8>) -> Result<()> {
+    pub(super) async fn create(&self, file: &Record, bytes: impl Into<Payload>) -> Result<()> {
+        let payload = bytes.into();
         let path = objects::location(&file.key)?;
         let result = match self {
             Self::Local(store, _) => {
@@ -229,10 +245,12 @@ impl Store {
                 let local = store
                     .path_to_filesystem(&scratch)
                     .map_err(|_| Error::Unavailable)?;
+                let size = file.size as u64;
                 let locked = tokio::task::spawn_blocking(move || {
-                    let size = bytes.len() as u64;
                     let mut pending = objects::start_write(&local, &key, size)?;
-                    pending.write_all(&bytes)?;
+                    if payload.write_to(&mut pending)? != size {
+                        return Err(io::Error::other("short attachment write"));
+                    }
                     pending.set_len(size)?;
                     pending.sync_all()?;
                     Ok::<_, io::Error>(pending)
@@ -256,11 +274,20 @@ impl Store {
                 .map_err(|_| Error::Internal)?
             }
             #[cfg(feature = "s3")]
-            Self::S3(s3, _) => {
-                let mut options = object_store::PutOptions::from(object_store::PutMode::Create);
-                options.attributes.insert(OWNER, file.id.clone().into());
-                s3.put_opts(&path, bytes.into(), options).await.map(|_| ())
-            }
+            Self::S3(s3, _) => match payload {
+                Payload::Memory(bytes) => {
+                    let mut options = object_store::PutOptions::from(object_store::PutMode::Create);
+                    options.attributes.insert(OWNER, file.id.clone().into());
+                    s3.client
+                        .put_opts(&path, bytes.into(), options)
+                        .await
+                        .map(|_| ())
+                }
+                data @ Payload::Disk(_) => {
+                    s3.put_stream(&path, file, data).await?;
+                    Ok(())
+                }
+            },
         };
         match result {
             Ok(()) => (),
@@ -270,15 +297,13 @@ impl Store {
         // Verify that remote storage really made the declared bytes and
         // identity visible before replacing any existing attachment.
         #[cfg(feature = "s3")]
-        if self.is_remote() && self.contents(file, false).await?.is_none() {
+        if self.is_remote() && !self.verified(file).await? {
             return Err(Error::Unavailable);
         }
         Ok(())
     }
 
-    /// Stream and verify both downloads and cleanup. A cleanup pass never
-    /// buffers a full document and never deletes a mismatched object.
-    async fn contents(&self, file: &Record, collect: bool) -> Result<Option<Vec<u8>>> {
+    async fn fetch(&self, file: &Record) -> Result<Option<object_store::GetResult>> {
         let path = objects::location(&file.key)?;
         if let Some(store) = self.local() {
             let local = store
@@ -301,30 +326,69 @@ impl Store {
         {
             return Err(Error::Unavailable);
         }
-        let mut remaining = usize::try_from(file.size).map_err(|_| Error::Storage)?;
-        if remaining == 0 || result.meta.size != remaining as u64 {
+        let size = usize::try_from(file.size).map_err(|_| Error::Storage)?;
+        if size == 0 || result.meta.size != size as u64 || result.range != (0..size as u64) {
             return Err(Error::Unavailable);
         }
+        Ok(Some(result))
+    }
+
+    // Verify the whole object before exposing it. Cleanup and post-PUT
+    // verification use the same checks, without retaining any payload.
+    async fn consume(
+        file: &Record,
+        result: object_store::GetResult,
+        mut buffer: Option<&mut Buffer>,
+    ) -> Result<()> {
+        let mut remaining = file.size as usize;
         let mut stream = result.into_stream();
         let mut digest = Sha256::new();
-        let mut data = Vec::new();
         while let Some(chunk) = stream.try_next().await.map_err(|_| Error::Unavailable)? {
             remaining = remaining
                 .checked_sub(chunk.len())
                 .ok_or(Error::Unavailable)?;
             digest.update(&chunk);
-            if collect {
-                data.extend_from_slice(&chunk);
+            if let Some(buffer) = &mut buffer {
+                buffer.append(&chunk).await?;
             }
         }
         if remaining != 0 || digest.finalize()[..] != file.digest {
             return Err(Error::Unavailable);
         }
-        Ok(Some(data))
+        Ok(())
+    }
+
+    async fn verified(&self, file: &Record) -> Result<bool> {
+        let Some(result) = self.fetch(file).await? else {
+            return Ok(false);
+        };
+        Self::consume(file, result, None).await?;
+        Ok(true)
     }
 
     pub(super) async fn read(&self, file: &Record) -> Result<Vec<u8>> {
-        self.contents(file, true).await?.ok_or(Error::Unavailable)
+        let result = self.fetch(file).await?.ok_or(Error::Unavailable)?;
+        let mut buffer = Buffer::new(usize::MAX);
+        Self::consume(file, result, Some(&mut buffer)).await?;
+        match buffer.finish().await? {
+            Payload::Memory(bytes) => Ok(bytes),
+            Payload::Disk(_) => Err(Error::Internal),
+        }
+    }
+
+    pub(super) async fn chunks(&self, file: &Record, threshold: usize) -> Result<Chunks> {
+        let result = self.fetch(file).await?.ok_or(Error::Unavailable)?;
+        let size = file.size as usize;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.local().is_some() && size > threshold {
+            let object_store::GetResultPayload::File(handle, _) = result.payload else {
+                return Err(Error::Unavailable);
+            };
+            return Chunks::local(handle, file, threshold).await;
+        }
+        let mut buffer = Buffer::new(threshold);
+        Self::consume(file, result, Some(&mut buffer)).await?;
+        Ok(Chunks::new(buffer.finish().await?, size))
     }
 
     pub(super) async fn acknowledged(&self, file: &Record) -> Result<()> {
@@ -364,7 +428,7 @@ impl Store {
                 return Ok(false);
             }
         }
-        let found = self.contents(file, false).await?.is_some();
+        let found = self.verified(file).await?;
         if found {
             match self.client().delete(&objects::location(&file.key)?).await {
                 Ok(()) | Err(object_store::Error::NotFound { .. }) => (),
