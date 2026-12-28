@@ -9,6 +9,16 @@ pub use capacity::PasswordSnapshot;
 pub use storage::PasswordProfile;
 pub(super) use storage::{PasswordPolicy, enabled};
 
+/// Effective per-Auth allocation on this host. A queued request does not
+/// allocate an Argon2 workspace. Readers may still use the largest profile.
+#[derive(serde::Serialize)]
+pub(crate) struct PasswordCapacity {
+    pub workers: u16,
+    pub queue_capacity: u16,
+    pub max_wait: std::time::Duration,
+    pub peak_argon2_mib: u32,
+}
+
 #[derive(Clone)]
 pub(super) struct Passwords {
     policy: PasswordPolicy,
@@ -63,6 +73,16 @@ pub(super) fn invalid_credentials() -> Error {
 }
 
 impl Accounts {
+    pub(crate) fn effective_password_capacity(&self) -> Result<PasswordCapacity> {
+        let (workers, queue_capacity) = self.password_limits.resolve()?;
+        Ok(PasswordCapacity {
+            workers,
+            queue_capacity,
+            max_wait: self.password_limits.max_wait,
+            peak_argon2_mib: u32::from(workers) * capacity::MIB_PER_JOB,
+        })
+    }
+
     pub(super) fn check_password(&self, password: &str, confirmation: Option<&str>) -> Result<()> {
         let mut errors = Vec::new();
         if password.chars().count() < self.min_password {

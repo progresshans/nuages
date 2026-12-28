@@ -16,7 +16,7 @@ use tokio::{
 
 // During a migration, each slot must still accommodate an old credential.
 // Verification and rehashing use the same slot sequentially.
-const MIB_PER_JOB: u32 = 19;
+pub(super) const MIB_PER_JOB: u32 = 19;
 const AUTO_MAX_WORKERS: u16 = 4;
 // A burst of 32 jobs per worker was about two seconds at 57 ms per
 // PBKDF2 operation in the Agenda comparison. The independent wait deadline
@@ -27,7 +27,7 @@ const AUTO_BACKLOG_PER_WORKER: u16 = 32;
 pub(in crate::auth) struct Limits {
     slots: Option<(u16, u16)>,
     budget_mib: Option<u32>,
-    max_wait: Duration,
+    pub(super) max_wait: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
