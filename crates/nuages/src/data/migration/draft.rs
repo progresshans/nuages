@@ -156,6 +156,15 @@ impl MigrationDraft {
         {
             steps.push(Change::AddModule { name: name.clone() });
         }
+        // A new label may still refer to an existing table. Check the old
+        // catalog's shared namespace (including module objects and indexes)
+        // even when the new column shape prevents an exact rename match.
+        let recorded: BTreeSet<_> = before
+            .catalog()?
+            .into_keys()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        let occupied = |table: &Table| recorded.contains(&table.name.to_ascii_lowercase());
         let mut possible_models = BTreeSet::new();
         let mut moves = BTreeSet::new();
         for (model, old) in &before.models {
@@ -172,6 +181,7 @@ impl MigrationDraft {
                 // associate a removed model with a pre-existing destination.
                 if (model == to
                     || (!after.models.contains_key(model) && !before.models.contains_key(to)))
+                    && (old.name == new.name || !occupied(new))
                     && model_candidate(before, after, model, to)
                 {
                     possible_models.insert(to);
@@ -194,7 +204,16 @@ impl MigrationDraft {
         }
         for (model, new) in &after.models {
             let Some(old) = before.models.get(model) else {
-                if !possible_models.contains(model) {
+                if possible_models.contains(model) {
+                    continue;
+                }
+                if occupied(new) {
+                    decisions.push(manual(
+                        model,
+                        None,
+                        "the table name is already in use in the recorded schema. Review the existing object and stage any other changes separately",
+                    ));
+                } else {
                     steps.push(Change::CreateTable {
                         model: model.clone(),
                     });
@@ -401,13 +420,20 @@ fn review_columns(
         if excluded.contains(&col.name) {
             continue;
         }
-        if let Ok(change) = after.addition(model, new, col) {
+        if old
+            .columns
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(&col.name))
+        {
+            excluded.insert(col.name.clone());
+            decisions.push(manual(
+                model,
+                Some(col),
+                "the column name differs only in case from a recorded column. Use an intermediate name for a rename",
+            ));
+        } else if let Ok(change) = after.addition(model, new, col) {
             steps.push(change);
         } else if let Some(kind) = upgrade::fill_kind(new, col)
-            && !old
-                .columns
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&col.name))
             && !new.conditional_uses(&col.name)
             && !new.checks.iter().any(|check| check.uses(&col.name))
         {
