@@ -997,3 +997,91 @@ fn blocked_review_keeps_independent_key_changes_in_text_and_json() -> Result<()>
     assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn review_lists_each_module_and_distinguishes_defaults_without_showing_literals() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "desk.Task", table = "desk_task")]
+    struct Before {
+        id: Key<Self>,
+        rank: i64,
+    }
+    #[derive(Model)]
+    #[model(name = "desk.Task", table = "desk_task")]
+    struct After {
+        id: Key<Self>,
+        #[column(default = 91827364)]
+        rank: i64,
+        #[column(default = "private-note")]
+        note: Option<String>,
+        #[column(default = "private-state")]
+        state: String,
+    }
+    let root = tempfile::tempdir()?;
+    let first = Migrations::new(root.path())
+        .module(
+            "retired",
+            "CREATE TABLE old_internal (id INTEGER PRIMARY KEY)",
+        )
+        .module(
+            "ledger",
+            "CREATE TABLE ledger_internal (id INTEGER PRIMARY KEY)",
+        )
+        .model::<Before>()
+        .make()?
+        .unwrap();
+    let original = std::fs::read(&first)?;
+    let next = Migrations::new(root.path())
+        .module(
+            "ledger",
+            "CREATE TABLE ledger_internal (id INTEGER PRIMARY KEY, note TEXT)",
+        )
+        .module(
+            "added",
+            "CREATE TABLE new_internal (id INTEGER PRIMARY KEY)",
+        )
+        .model::<After>();
+    let text = make_migration(&next, &["--dry-run", "--review"])?;
+    let json = make_migration(&next, &["--dry-run", "--review", "--json"])?;
+    for output in [&text, &json] {
+        for hidden in [
+            "CREATE TABLE",
+            "_internal",
+            "private-note",
+            "private-state",
+            "91827364",
+        ] {
+            assert!(
+                !output.contains(hidden),
+                "review exposed an SQL or default value"
+            );
+        }
+    }
+    let data: serde_json::Value = serde_json::from_str(&json)?;
+    assert_eq!(
+        data["automatic"],
+        serde_json::json!([{"op":"add_module","name":"added"}])
+    );
+    let decisions = data["decisions"].as_array().unwrap();
+    for (name, removed) in [("ledger", false), ("retired", true)] {
+        assert!(text.contains(&format!("module {name}:")));
+        assert!(
+            decisions
+                .contains(&serde_json::json!({"op":"manual_module","name":name,"removed":removed}))
+        );
+    }
+    for field in ["rank", "note"] {
+        assert!(decisions.iter().any(|d| d["op"] == "manual"
+            && d["field"] == field
+            && d["reason"].as_str().unwrap().contains("future inserts")));
+    }
+    assert!(
+        decisions
+            .iter()
+            .any(|d| d["op"] == "fill" && d["field"] == "state" && d["has_default"] == true)
+    );
+    assert!(next.make().is_err());
+    assert_eq!(std::fs::read(&first)?, original);
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}

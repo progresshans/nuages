@@ -271,10 +271,10 @@ impl ConstraintProbe {
     }
 }
 
-impl Migration {
-    pub(super) fn check_key_declarations(&self) -> Result<()> {
-        for (name, table) in &self.after.models {
-            let old = self.before.models.get(name);
+impl super::Schema {
+    pub(super) fn check_changed_keys(&self, before: &Self) -> Result<()> {
+        for (name, table) in &self.models {
+            let old = before.models.get(name);
             if old != Some(table) {
                 if let Some(old) = old {
                     old.reject_overlapping_keys()?;
@@ -283,6 +283,12 @@ impl Migration {
             }
         }
         Ok(())
+    }
+}
+
+impl Migration {
+    pub(super) fn check_key_declarations(&self) -> Result<()> {
+        self.after.check_changed_keys(&self.before)
     }
 
     pub(super) fn checks(&self, dialect: Dialect, reverse: bool) -> Result<Vec<ConstraintProbe>> {
