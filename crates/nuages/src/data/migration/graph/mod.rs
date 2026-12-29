@@ -98,6 +98,12 @@ impl AppMigration {
         }
     }
 
+    // Command output can reproduce an already validated request without
+    // exposing fill literals, data arguments or inferred graph edges.
+    pub(crate) fn requested_scope(&self) -> (&MigrationId, impl Iterator<Item = &MigrationId>) {
+        (&self.id, self.dependencies.iter())
+    }
+
     /// Also require a recorded migration, e.g. a seed from another app.
     pub fn depends_on(mut self, app: &str, name: &str) -> Self {
         self.dependencies.insert(MigrationId::new(app, name));

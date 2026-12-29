@@ -210,16 +210,6 @@ impl<'a> Make<'a> {
     }
 
     pub(in crate::commands) fn run(self, migrations: &Migrations) -> Result<String> {
-        let automatic = self.review.is_none() && self.data.is_none() && self.edits.is_empty();
-        match self.execute(migrations) {
-            Err(Error::Schema(reason)) if automatic => Err(Error::Schema(format!(
-                "{reason}. For valid history, inspect pending decisions with migrations make --dry-run --review"
-            ))),
-            result => result,
-        }
-    }
-
-    fn execute(self, migrations: &Migrations) -> Result<String> {
         let Self {
             review,
             app,
@@ -235,7 +225,7 @@ impl<'a> Make<'a> {
             return if json {
                 Ok(serde_json::to_string_pretty(&draft)?)
             } else {
-                Ok(super::review::render(&draft, app.is_some()))
+                Ok(super::review::render(&draft, app.as_ref()))
             };
         }
         let edits = edits
@@ -249,26 +239,34 @@ impl<'a> Make<'a> {
             if let Some((name, version)) = data {
                 spec = spec.data(name, version);
             }
+            let hint = |error| super::review::suggest(migrations, Some(&spec), error);
             if dry_run {
                 return Ok(serde_json::to_string_pretty(
-                    &migrations.preview_app(&spec)?,
+                    &migrations.preview_app(&spec).map_err(hint)?,
                 )?);
             }
-            return Ok(match migrations.make_app(&spec)? {
+            return Ok(match migrations.make_app(&spec).map_err(hint)? {
                 Some(path) => format!("Created {}", path.display()),
                 None => "No storage changes.".into(),
             });
         }
+        let hint = |error| {
+            if data.is_none() && edits.is_empty() {
+                super::review::suggest(migrations, None, error)
+            } else {
+                error
+            }
+        };
         if dry_run {
             let preview = match data {
                 Some((name, version)) => migrations.preview_data(name, version)?,
-                None => migrations.preview_with(&edits)?,
+                None => migrations.preview_with(&edits).map_err(hint)?,
             };
             return Ok(serde_json::to_string_pretty(&preview)?);
         }
         let created = match data {
             Some((name, version)) => migrations.make_data(name, version)?,
-            None => migrations.make_with(&edits)?,
+            None => migrations.make_with(&edits).map_err(hint)?,
         };
         Ok(match created {
             Some(file) => format!("Created {}", file.display()),

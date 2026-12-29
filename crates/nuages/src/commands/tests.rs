@@ -916,6 +916,37 @@ fn review_preserves_app_ownership_and_widen_uses_the_explicit_writer() -> Result
         .is_err()
     );
     let scope = &review[..4];
+    // Copy the suggested command into the same CLI. Without the app
+    // identifiers this would enter the numbered-only reader.
+    let target = [scope, &["--depends", "desk.initial"]].concat();
+    for suffix in [&[][..], &["--dry-run"]] {
+        let error = make_migration(&next, &[&target[..], suffix].concat()).unwrap_err();
+        let Error::Schema(reason) = error else {
+            panic!("expected a schema decision")
+        };
+        let (_, flags) = reason
+            .rsplit_once("nuages migrations make ")
+            .expect("review hint");
+        let args: Vec<_> = flags.split_whitespace().collect();
+        assert!(args.ends_with(&target));
+        let review = make_migration(&next, &args)?;
+        assert!(review.contains("--widen desk.Note title"));
+        let preview = review
+            .lines()
+            .find_map(|s| s.strip_prefix("Next: nuages migrations make "))
+            .unwrap();
+        let mut args: Vec<_> = preview.split_whitespace().collect();
+        assert!(args.ends_with(&target));
+        args.extend(["--widen", "desk.Note", "title"]);
+        let planned: serde_json::Value = serde_json::from_str(&make_migration(&next, &args)?)?;
+        assert!(!planned.is_null());
+    }
+    for invalid in [&["--depends", "other.missing"][..], &["--join"]] {
+        let message = make_migration(&next, &[scope, invalid].concat())
+            .unwrap_err()
+            .to_string();
+        assert!(!message.contains("--review"));
+    }
     for options in [
         &["--dry-run", "--review", "--widen", Longer::NAME, "title"][..],
         &["--widen", "Note", "title"],
@@ -978,6 +1009,11 @@ fn blocked_review_keeps_independent_key_changes_in_text_and_json() -> Result<()>
     let root = tempfile::tempdir()?;
     Migrations::new(root.path()).model::<Before>().make()?;
     let next = Migrations::new(root.path()).model::<After>();
+    let blocked = make_migration(&next, &[]).unwrap_err();
+    let Error::Schema(reason) = blocked else {
+        panic!("expected a schema decision")
+    };
+    assert!(reason.ends_with("nuages migrations make --dry-run --review"));
     let text = make_migration(&next, &["--dry-run", "--review"])?;
     let json: serde_json::Value = serde_json::from_str(&make_migration(
         &next,
