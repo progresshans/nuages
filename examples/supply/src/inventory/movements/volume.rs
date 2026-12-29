@@ -4,7 +4,7 @@ use super::*;
 #[cfg(target_os = "linux")]
 #[path = "../../../../../dev/bulk_rss.rs"]
 mod rss;
-use std::{env, fs, future::ready, io::ErrorKind, path::PathBuf};
+use std::{env, fs, future::ready, io::ErrorKind, path::PathBuf, time::Instant};
 
 fn balance(i: i64) -> i64 {
     [0, 5, 3, 4][(i % 4) as usize]
@@ -78,6 +78,7 @@ async fn read(app: &Application, n: i64, mode: &str) -> Result<()> {
     let m = Movement::cols();
     let projection = query.project((m.id, m.delta, m.balance));
     let mut tx = app.snapshot().await?;
+    let acquired = Instant::now();
     let mut checked = Checked::default();
     match mode {
         "all" => {
@@ -167,9 +168,13 @@ async fn read(app: &Application, n: i64, mode: &str) -> Result<()> {
         _ => return Err(Error::Invalid("NUAGES_BULK_MODE")),
     }
     tx.commit().await?;
+    let snapshot_ns = acquired.elapsed().as_nanos();
     assert_eq!(checked.rows, n);
     assert_eq!(checked.checksum, i128::from(n) * i128::from(n + 1) / 2);
-    println!("NUAGES_BULK rows={n} checksum={}", checked.checksum);
+    println!(
+        "NUAGES_BULK rows={n} checksum={} snapshot_ns={snapshot_ns}",
+        checked.checksum
+    );
     Ok(())
 }
 
