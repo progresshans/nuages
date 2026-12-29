@@ -1,5 +1,6 @@
 //! Run alone. Driver events include the SQLite worker and transaction control.
 //! Use the scoped statement counts for comparing application queries instead.
+mod bulk;
 mod spending;
 
 use std::{
@@ -158,7 +159,10 @@ async fn list(
 #[tokio::test]
 #[ignore = "run alone with --ignored workload:: --nocapture"]
 async fn order_and_replay_by_basket_size() -> Result<()> {
-    let mut definition = shop_app::app().route(spending::reference()).connections(1);
+    let mut definition = shop_app::app()
+        .model::<bulk::ImportItem>()
+        .route(spending::reference())
+        .connections(1);
     let selected = env::var("NUAGES_TEST_ENGINE");
     let engine = match selected.as_deref() {
         Err(env::VarError::NotPresent) | Ok("sqlite") => "sqlite",
@@ -284,6 +288,7 @@ async fn order_and_replay_by_basket_size() -> Result<()> {
     );
     tx.commit().await?;
     spending::compare(&counter, engine, &mut buyer, &f, &orders).await?;
+    super::phase(|| bulk::compare(&app, &f, engine)).await?;
     app.close().await;
 
     for ((size, created), replayed) in [1, PRODUCTS].into_iter().zip(creates).zip(replays) {

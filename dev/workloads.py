@@ -176,18 +176,57 @@ def agenda(engine, lines):
 def shop(engine, lines):
     expected = {(case, n) for case in ("place", "replay", "list") for n in (1, 20)}
     expected.update((case, 20) for case in ("spending_by_order", "spending_batched"))
-    results = []
+    modes = ("bulk_ignore", "bulk_update")
+    batches = {(mode, n) for mode in modes for n in (0, 1, 10, 20)}
+    recovery = set(modes)
+    results, writes, rejected = [], [], []
     for line in lines:
-        data = dict(field.split("=", 1) for field in line.split())
-        key = data["operation"], int(data["size"])
-        require(data["engine"] == engine and key in expected and int(data["n"]) == 9)
+        entries = [field.split("=", 1) for field in line.split()]
+        data = dict(entries)
+        require(len(data) == len(entries) and data["engine"] == engine)
+        op, size, n = data["operation"], int(data["size"]), int(data["n"])
+        if op == "bulk_rollback":
+            mode = data["mode"]
+            require(mode in recovery and data["error"] == "duplicate" and size == 3 and n == 1)
+            recovery.remove(mode)
+            sql, restored, committed, elapsed = (count(int(data[k])) for k in
+                ("statements", "restored", "committed", "latency_us"))
+            require(sql > 0 and restored == 2 and committed == 3)
+            rejected.append([mode, size, sql, restored, committed, elapsed])
+            continue
+        require(n == 9)
+        if op in modes:
+            conflicts = count(int(data["conflicts"]))
+            require(size == 20 and (op, conflicts) in batches)
+            batches.remove((op, conflicts))
+            inserted, updated, ignored = (count(int(data[k])) for k in ("inserted", "updated", "ignored"))
+            require(inserted == size - conflicts and updated + ignored == conflicts)
+            require(updated == (conflicts if op == "bulk_update" else 0))
+            low, sql, high, fetches, rows, affected, elapsed = (count(int(data[k])) for k in
+                ("statements_min", "statements_median", "statements_max", "fetches_median",
+                 "returned_median", "affected_median", "latency_median_us"))
+            # An INSERT without RETURNING may have zero fetches. Affected
+            # rows describe driver work, independently of the verified result.
+            require(0 < low <= sql <= high and fetches <= sql)
+            writes.append([op, f"{conflicts}/{size}", n, inserted, updated, ignored,
+                           f"{low}/{sql}/{high}", fetches, rows, affected, elapsed])
+            continue
+        key = op, size
+        require(key in expected)
         expected.remove(key)
         values = [count(int(data[field])) for field in ("statements_median", "fetches_median",
                   "returned_median", "affected_median", "bytes_median", "latency_median_us")]
         require(values[0] >= values[1] > 0)
         results.append([*key, *values])
-    require(not expected)
-    return table(["Request", "Size", "SQL", "Fetches", "Rows", "Changed", "Bytes", "p50 µs"], results)
+    require(not expected and not batches and not recovery)
+    return "\n\n".join([
+        table(["Request", "Size", "SQL", "Fetches", "Rows", "Changed", "Bytes", "p50 µs"], results),
+        "Product batches. Stored results were verified before each sample was rolled back.",
+        table(["Mode", "Conflicts", "N", "Inserted", "Updated", "Ignored", "SQL min/p50/max",
+               "Fetches", "Returned", "Affected", "p50 µs"], writes),
+        "Independent unique key rejected. The surrounding transaction committed after both failures.",
+        table(["Mode", "Batch", "SQL", "Restored rows", "After commit", "µs"], rejected),
+    ])
 
 
 def transfers(engine, lines):
