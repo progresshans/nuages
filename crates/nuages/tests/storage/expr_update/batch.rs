@@ -250,16 +250,23 @@ async fn self_reference(app: &Application) -> Result<()> {
     );
     let ids = tx.keys(&selected).await?;
     assert_eq!(ids.len(), 322);
+    let edits = || {
+        ids.iter()
+            .map(|&key| (key, None, vec![Folder::ACTIVE.set(false)]))
+            .collect()
+    };
+    // The final key falls outside this filter in a later update chunk.
+    // Catching the error must restore every earlier change in the batch.
+    let earlier = Folder::filter(|f| f.id.lt(parent));
+    let failed = tx
+        .savepoint(async |inner| inner.update_many(&earlier, edits()).await)
+        .await;
+    assert!(matches!(failed, Err(Error::NotFound)));
     assert_eq!(
-        tx.update_many(
-            &selected,
-            ids.into_iter()
-                .map(|key| (key, None, vec![Folder::ACTIVE.set(false)]))
-                .collect()
-        )
-        .await?,
-        322
+        tx.keys(&selected.refine(Folder::ACTIVE.eq(true))).await?,
+        ids
     );
+    assert_eq!(tx.update_many(&selected, edits()).await?, 322);
     assert!(!tx.get(&Folder::query(), parent).await?.active);
     tx.rollback().await
 }

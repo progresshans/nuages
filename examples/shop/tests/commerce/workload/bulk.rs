@@ -244,9 +244,9 @@ async fn check_other_key(app: &Application, f: &Fixture, engine: &str) -> Result
         assert!(existing.len() == 2 && preserved(&existing));
         attempts.push((mode, stats.statements, existing.len(), micros));
     }
-    // The outer transaction must still commit work on both sides of the
-    // rejected calls, including on PostgreSQL after a statement error.
-    let last = tx.insert(row(5, 55, 8)).await?;
+    // Reuse both unique keys from the rolled-back insert with a different stock count.
+    // The outer transaction must still be committable after either error.
+    let last = tx.insert(row(3, 33, 8)).await?;
     tx.commit().await?;
     let mut tx = f.tx(app).await?;
     let committed = tx.all(&items).await?;
@@ -254,8 +254,8 @@ async fn check_other_key(app: &Application, f: &Fixture, engine: &str) -> Result
     assert!(
         committed[2].id == last.id
             && committed[2].organization == first.organization
-            && committed[2].code == 5
-            && committed[2].supplier_code == 55
+            && committed[2].code == 3
+            && committed[2].supplier_code == 33
             && committed[2].stock == 8
     );
     tx.rollback().await?;

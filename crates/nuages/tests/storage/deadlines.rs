@@ -111,14 +111,35 @@ pub(super) async fn exercise(app: &Application, _root: &Path) -> Result<()> {
 
     let mut interrupted = app.transaction().await?;
     interrupted.scope(local)?;
+    // A failed visitor must keep its error while invalidating the lease.
+    // A partially consumed stream cannot confirm an earlier write.
+    interrupted.insert(vec![Item::NUMBER.set(4)]).await?;
+    let mut visited = Vec::new();
     let result = items()
         .project(Item::NUMBER)
-        .stream(&mut interrupted, |_| {
-            std::future::ready(Err(Error::Invalid("visitor")))
+        .stream(&mut interrupted, |number| {
+            visited.push(number);
+            std::future::ready(if visited.len() == 2 {
+                Err(Error::Invalid("visitor"))
+            } else {
+                Ok(())
+            })
         })
         .await;
     assert!(matches!(result, Err(Error::Invalid("visitor"))));
-    assert!(interrupted.commit().await.is_err());
+    assert_eq!(visited, [4, 3]);
+    assert!(matches!(
+        interrupted.count(&items()).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(interrupted.commit().await, Err(Error::Cancelled)));
+    let mut fresh = app.snapshot().await?;
+    fresh.scope(local)?;
+    assert_eq!(
+        items().project(Item::NUMBER).all(&mut fresh).await?,
+        [3, 2, 1]
+    );
+    fresh.commit().await?;
 
     let mut client = app.client();
     let path = format!("/deadline/{local}/");
