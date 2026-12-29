@@ -1,5 +1,7 @@
 //! Offline inspection uses the same alignment, replay and diff as apply.
-use super::{Change, Error, History, Migration, Migrations, Result, Upgrade, upgrade::Edit};
+use super::{
+    Change, Error, History, Migration, Migrations, Result, Schema, Upgrade, upgrade::Edit,
+};
 use serde::Serialize;
 
 /// The next logical migration. No module SQL, defaults or fill values are
@@ -130,9 +132,24 @@ impl Migration {
         // Include the writer's guard against overlapping keys and unreadable
         // deeply nested CHECK expressions. The bytes never leave this process.
         self.check_for_write()?;
+        Ok(MigrationPreview {
+            id: self.id,
+            version: self.version,
+            reversible: self.reversible,
+            changes: MigrationChange::describe(&self.before, &self.after, &self.operations)?,
+        })
+    }
+}
+
+impl MigrationChange {
+    pub(super) fn describe(
+        before: &Schema,
+        after: &Schema,
+        operations: &[Change],
+    ) -> Result<Vec<Self>> {
         use MigrationChange as Summary;
         let mut changes = Vec::new();
-        for op in self.operations.iter().cloned() {
+        for op in operations.iter().cloned() {
             match op {
                 Change::Data {
                     name,
@@ -170,18 +187,18 @@ impl Migration {
                 }
                 Change::RenameModel { from, to } => {
                     changes.push(Summary::RenameModel {
-                        from_table: self.before.models[&from].name.clone(),
-                        to_table: self.after.models[&to].name.clone(),
+                        from_table: before.models[&from].name.clone(),
+                        to_table: after.models[&to].name.clone(),
                         from,
                         to,
                     });
                 }
                 Change::DropTable { model } => {
-                    let table = self.before.models[&model].name.clone();
+                    let table = before.models[&model].name.clone();
                     changes.push(Summary::DropTable { model, table });
                 }
                 Change::DropColumn { model, column } => {
-                    let table = self.before.models[&model].name.clone();
+                    let table = before.models[&model].name.clone();
                     changes.push(Summary::DropColumn {
                         model,
                         table,
@@ -189,7 +206,7 @@ impl Migration {
                     });
                 }
                 Change::CreateTable { model } => {
-                    let table = self.after.models[&model].name.clone();
+                    let table = after.models[&model].name.clone();
                     changes.push(Summary::CreateTable { model, table });
                 }
                 Change::AddColumn { model, column } => {
@@ -217,7 +234,7 @@ impl Migration {
                     }
                 }
                 Change::AlterChecks { model, add, remove } => {
-                    let table = &self.after.models[&model];
+                    let table = &after.models[&model];
                     for (add, checks) in [(false, remove), (true, add)] {
                         for check in checks {
                             changes.push(Summary::AlterCheck {
@@ -251,8 +268,8 @@ impl Migration {
                             | Edit::FillInteger { .. } => change(ColumnChange::Fill),
                             Edit::AccountUuid { .. } => change(ColumnChange::AccountUuid),
                             Edit::ForeignKey { ref column } => {
-                                let old = self.before.models[&model].column(column)?;
-                                let new = self.after.models[&model].column(column)?;
+                                let old = before.models[&model].column(column)?;
+                                let new = after.models[&model].column(column)?;
                                 match (&old.target, &new.target) {
                                     (Some(from), Some(to)) => Summary::RetargetForeignKey {
                                         model: model.clone(),
@@ -278,12 +295,7 @@ impl Migration {
                 }
             }
         }
-        Ok(MigrationPreview {
-            id: self.id,
-            version: self.version,
-            reversible: self.reversible,
-            changes,
-        })
+        Ok(changes)
     }
 }
 

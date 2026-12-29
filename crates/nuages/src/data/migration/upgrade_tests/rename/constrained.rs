@@ -102,6 +102,23 @@ fn a_rename_cannot_reorder_keys_or_silently_retarget_a_relation() -> Result<()> 
     use crate::data::migration::upgrade;
     let root = tempfile::tempdir()?;
     let base = || Migrations::new(root.path());
+    tables::<Original>(base()).make()?;
+    let review = tables::<Item>(base()).review_draft()?;
+    assert!(review.blocker.is_some() && review.automatic.is_empty());
+    assert_eq!(
+        review.decisions,
+        [
+            ("code", "sku"),
+            ("label", "title"),
+            ("location", "rack"),
+            ("batch", "shipment"),
+        ]
+        .map(|(from, to)| crate::data::MigrationDecision::RenameColumn {
+            model: Item::NAME.into(),
+            from: from.into(),
+            to: to.into(),
+        })
+    );
     let old = tables::<Original>(base()).schema()?;
     let mut new = tables::<Item>(base()).schema()?;
     let ops = upgrade::requested(&old, &mut new, &edits())?;

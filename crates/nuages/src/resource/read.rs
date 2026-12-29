@@ -280,19 +280,56 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         id: M::Id,
         lookup: Option<&Inputs<'_>>,
     ) -> Result<Visible<M>> {
-        let pair = query.get_with(conn, id, &self.username_joins()).await?;
-        let access = Self::access(actor, Some(&pair.0));
-        // An explicit match on a masked ID reveals the association even
-        // when the projected payload itself omits the key.
+        let joined = if lookup.is_some() {
+            self.joined_rows(conn, actor, query, Some(id), 1).await?
+        } else {
+            None
+        };
+        let expand = joined.is_none();
+        let mut item = if let Some(page) = joined {
+            page.exactly_one()?
+        } else {
+            let pair = query.get_with(conn, id, &self.username_joins()).await?;
+            let access = Self::access(actor, Some(&pair.0));
+            Visible::new(pair, Arc::new(access))
+        };
+        // Matching a hidden ID would disclose the association.
         if let Some(inputs) = lookup
-            && (!access.permits(M::field("id")?) || !inputs.permits(&pair.0, &access))
+            && (!item.access.permits(M::field("id")?) || !inputs.permits(&item.row, &item.access))
         {
             return Err(Error::NotFound);
         }
-        let mut item = Visible::new(pair, Arc::new(access));
-        self.expand(conn, actor, std::slice::from_mut(&mut item))
-            .await?;
+        if expand {
+            self.expand(conn, actor, std::slice::from_mut(&mut item))
+                .await?;
+        }
         Ok(item)
+    }
+
+    async fn joined_rows(
+        &self,
+        conn: &mut Conn,
+        actor: Option<&Actor>,
+        query: &Query<M>,
+        id: Option<M::Id>,
+        number: u32,
+    ) -> Result<Option<Rows<M>>> {
+        let Some((leaf, access)) = self.joined_leaf(actor) else {
+            return Ok(None);
+        };
+        let access = Arc::new(access);
+        let rows = leaf
+            .read(conn, query, &self.username_joins(), id, number, self.size)
+            .await?;
+        Ok(rows.map(|page| {
+            page.map(|(pair, child)| {
+                let mut item = Visible::new(pair, access.clone());
+                if let Some(value) = child {
+                    item.nested.insert(leaf.via.name, value);
+                }
+                item
+            })
+        }))
     }
 
     pub(super) async fn rows(
@@ -302,6 +339,9 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         query: &Query<M>,
         page: u32,
     ) -> Result<Rows<M>> {
+        if let Some(rows) = self.joined_rows(conn, actor, query, None, page).await? {
+            return Ok(rows);
+        }
         let mut rows = self.raw_rows(conn, actor, query, page, self.size).await?;
         self.expand(conn, actor, &mut rows.items).await?;
         Ok(rows)

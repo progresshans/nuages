@@ -35,11 +35,12 @@ pub async fn seed_carrier(app: &Application, username: &str) -> Result<serde_jso
         .lock_one(&Organization::filter(|o| o.slug.eq("demo".into())))
         .await?;
     cmd.scope(org.id)?;
-    let (member, _) = cmd
-        .get_or_create([Membership::USER.set(Ref::new(user))], [])
-        .await?;
-    check_operator(&member)?;
-    cmd.commit().await?;
+    cmd.run(async {
+        let (member, _) =
+            Membership::get_or_create([Membership::USER.set(Ref::new(user))], []).await?;
+        check_operator(&member)
+    })
+    .await?;
     Ok(serde_json::json!({"organization_id": org.id, "operator_id": user}))
 }
 

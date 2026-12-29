@@ -208,14 +208,14 @@ async fn verify(app: &Application, password: &str, saved: Value, credit: &Value)
     let press = &public["press"];
     assert_eq!(press["name"], "Day's Press");
     assert_eq!(press.as_object().unwrap().len(), 2);
-    // A nested choice uses the same object already loaded for the list.
-    // It must not issue another lookup just to fetch the publisher name.
+    // Project the owner and the policy-scoped publisher in the same
+    // statement. The publisher picker must reuse that projected object.
     let (catalog, stats) = nuages::data::measure_queries(guest.get("/api/books/")).await;
     assert_eq!(
         catalog?.expect_status(200).json()?["items"][0]["press"],
         *press
     );
-    assert_eq!(stats.fetches, 2);
+    assert_eq!(stats.fetches, 1);
     assert!(public.get("publisher").is_none() && public.get("staff_note").is_none());
     guest.get("/api/books/2/").await?.expect_status(404);
     assert_eq!(
