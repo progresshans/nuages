@@ -344,6 +344,20 @@ async fn affected_columns(app: &Application) -> Result<()> {
         ["prod-0007"]
     );
     assert_eq!(last.aggregate(Offer::ID.count()).await?, 1);
+    // Excluding a nonmatch must still require visibility of the input.
+    let mut excluded = last
+        .refine(Filter::all())
+        .exclude_with(|o| o.memo.eq("different".into()));
+    assert_eq!(excluded.count().await?, 0);
+    assert!(matches!(excluded.get(id).await, Err(Error::NotFound)));
+    drop(excluded);
+    assert!(matches!(
+        last.refine(Filter::all())
+            .exclude(Offer::NOTE.eq("other".into()))
+            .count()
+            .await,
+        Err(Error::Forbidden)
+    ));
     let restricted = || Offer::MEMO.eq("review".into());
     {
         let mut hidden = last.refine(restricted());

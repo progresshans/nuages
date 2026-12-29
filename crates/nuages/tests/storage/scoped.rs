@@ -109,6 +109,8 @@ async fn scope_is_mandatory_for_reads_writes_and_nested_exists() -> Result<()> {
             .or(!Item::SKU.eq("missing".into())),
     );
     assert_eq!(tx.count(&disjunction).await?, 2);
+    let exclude_other = Item::exclude(|c| c.owner.belongs_to(b));
+    assert_eq!(tx.keys(&exclude_other).await?, [local.id, second.id]);
     let selected = disjunction.filter(Item::ID.is_in([local.id, foreign.id, second.id]));
     assert_eq!(tx.keys(&selected).await?, [local.id, second.id]);
     let first = tx.page(&selected, 1, 1).await?;

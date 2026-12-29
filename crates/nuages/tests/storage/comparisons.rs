@@ -57,6 +57,35 @@ pub(super) async fn exercise(app: &Application, _: &std::path::Path) -> Result<(
         .filter(Session::REMAINING.between(1, 5))
         .filter(Session::REMAINING.compare_column(Compare::Lt, Session::CAPACITY));
     assert_eq!(tx.one(&open).await?.remaining, 3);
+    // Ratings are NULL, zero and five. SQL NOT preserves unknown, whereas
+    // excluding a match keeps a row with a missing rating.
+    let five = Session::RATING.eq(Some(5));
+    assert_eq!(tx.count(&base.clone().filter(!five.clone())).await?, 1);
+    assert_eq!(tx.count(&base.clone().exclude(five.clone())).await?, 2);
+    assert_eq!(tx.count(&Session::exclude(|s| s.rating.gt(0))).await?, 2);
+    assert_eq!(
+        tx.count(&Session::exclude_with(|s| s.rating.is_null()))
+            .await?,
+        2
+    );
+    let scoped = Session::filter_with(|s| s.remaining.gt(0));
+    assert_eq!(
+        tx.one(&scoped.exclude_with(|s| s.rating.gt(0)))
+            .await?
+            .remaining,
+        3
+    );
+    let combined = base
+        .clone()
+        .exclude(five.clone() | Session::REMAINING.eq(0));
+    assert_eq!(tx.one(&combined).await?.remaining, 3);
+    assert_eq!(
+        tx.count(&base.clone().exclude(five & Session::REMAINING.eq(0)))
+            .await?,
+        3
+    );
+    assert_eq!(tx.count(&base.clone().exclude(Filter::all())).await?, 0);
+    assert_eq!(tx.count(&base.clone().exclude(Filter::none())).await?, 3);
     let range = Session::STARTS
         .gte(a)
         .and(Session::STARTS.lt(b))

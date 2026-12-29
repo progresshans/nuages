@@ -143,6 +143,10 @@ async fn direct_storage_rejects_unregistered_mounted_and_audited_types_even_in_s
         Err(Error::Forbidden)
     ));
     let probe = Filter::related(Link::TAG, Filter::related(Mounted::LINK, Filter::all()));
+    assert!(matches!(
+        tx.exists(&Tag::query().exclude(probe.clone())).await,
+        Err(Error::Forbidden)
+    ));
     let nested = Query::<Tag>::new(Filter::all()).filter(Filter::none().or(!probe));
     assert!(matches!(tx.exists(&nested).await, Err(Error::Forbidden)));
     tx.rollback().await?;

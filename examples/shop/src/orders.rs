@@ -97,7 +97,8 @@ impl PurchaseQueries {
     }
 
     pub(crate) fn unacknowledged(self) -> Self {
-        self.filter_with(|p| p.buyer_acknowledged.is_null() | p.buyer_acknowledged.eq(Some(false)))
+        // NULL on older purchases and explicit false both mean pending.
+        self.exclude_with(|p| p.buyer_acknowledged.eq(Some(true)))
     }
 }
 

@@ -21,6 +21,12 @@ let card = cards.get(id).await?;
 
 조건을 만들 때는 연결을 열지 않는다. 각 실행은 현재 앱과 권한을 다시 확인하며 결과를 암묵적으로 캐시하지 않는다. `get`은 필터를 보존하고 없으면 `NotFound`를 반환한다. `first`는 빈 결과를 허용하고 `one`은 둘 이상이면 `MultipleObjects`를 반환한다. `select`는 `FromQuery`의 열과 관계를 같은 스냅샷에서 읽는다. 전체 목록 대신 범위가 필요하면 `limit`이나 `page`를 사용한다. 전체 건수와 다음 페이지의 존재 여부를 구분한다.
 
+### 같은 열 조건과 제외 조건
+
+모델과 이미 시작한 조회 모두 `filter_with(|p| …)`와 `exclude_with(|p| …)`를 지원한다. 모델에서 시작할 때는 `Product::filter(|p| …)`와 `Product::exclude(|p| …)`도 쓴다. 조립해 둔 식은 `query.filter(condition)` 또는 `query.exclude(condition)`으로 전달한다. `#[queryset]`으로 정의한 조건도 기존 사용자와 부모 범위에 이어서 적용된다.
+
+[Shop의 구매 확인](../examples/shop/src/orders.rs)은 `exclude_with(|p| p.buyer_acknowledged.eq(Some(true)))`로 확인된 주문만 뺀다. 이전 주문의 NULL과 명시한 false가 모두 남는다. SQL의 `!` 연산은 기존 동작을 유지하므로 `!column.eq(Some(true))`는 NULL을 남기지 않는다. 제외 조건이 AND나 OR이면 전체 식을 한 번 판정한다. 사용자·조직·필드 가림은 그 밖에서 계속 적용된다.
+
 ### 조회 경로 고르기
 
 | 필요한 결과 | 시작할 조회 | 실행 예 |
