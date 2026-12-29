@@ -147,6 +147,13 @@ fn preview_reports_reversible_indexes_and_rejects_unpublishable_history() -> Res
     assert!(!dir.exists());
 
     Migrations::new(&dir).model::<Tag>().make()?;
+    // An additional module blocks the full diff before the writer can
+    // validate the duplicate unique declaration. Review must reject it too.
+    let mixed = invalid.module(
+        "extras",
+        "CREATE TABLE extra_storage (id INTEGER PRIMARY KEY)",
+    );
+    assert!(mixed.review_draft().is_err());
     let indexed = Migrations::new(&dir).model::<Indexed>();
     let preview = indexed.preview()?.unwrap();
     assert!(preview.reversible);

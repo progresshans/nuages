@@ -1,7 +1,7 @@
 //! This integration crate owns neither Article nor the Policy trait.
 //! A local marker chooses the rules of this site without wrapping Article.
 use board_app::Article;
-use nuages::prelude::*;
+use nuages::{data::assert_queries, prelude::*};
 use serde_json::json;
 
 struct MySite;
@@ -93,10 +93,69 @@ fn press() -> App {
         )
 }
 
+projection!(Headline for Article { title as caption });
+projection!(Byline for Article { author as _writer });
+
+async fn named_reports(
+    mut report: Command,
+    draft: Key<Article>,
+    published: Key<Article>,
+) -> Result<()> {
+    let ids = [draft, published, draft, Key::new(i64::MAX)?];
+    assert!(matches!(
+        assert_queries(0, report.get_many(&Article::query(), &ids)).await,
+        Err(Error::Forbidden)
+    ));
+    // Board's default policy cannot substitute for the host's policy.
+    assert!(matches!(
+        report.resource::<Article>("press.stories"),
+        Err(Error::Forbidden)
+    ));
+    let reporter = report.actor().key_for::<User>().unwrap();
+    let mut stories = report.resource_for::<Article, MySite>("press.stories")?;
+    assert_eq!(stories.count().await?, 2);
+    let mut hidden = stories.refine(Filter::all()).select::<Byline>();
+    assert!(matches!(
+        assert_queries(0, hidden.get_many(&ids)).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        assert_queries(0, stories.aggregate_with(|a| a.author.count())).await,
+        Err(Error::Forbidden)
+    ));
+    let by_reporter = Article::AUTHOR.belongs_to(reporter).expr().coalesce(false);
+    let mut filtered = stories.refine(Filter::all()).exclude(by_reporter.eq(true));
+    assert!(matches!(
+        assert_queries(0, filtered.count()).await,
+        Err(Error::Forbidden)
+    ));
+    // NULL is a non-match for exclude, while the published row's hidden
+    // input must still be removed before counting or looking up a key.
+    let mut unmarked = stories.exclude_with(|a| a.review_note.eq(Some("other".into())));
+    assert_eq!(unmarked.aggregate(Article::ID.count()).await?, 1);
+    assert_eq!(unmarked.one().await?["id"], json!(draft));
+    let rows = unmarked.select::<Headline>().get_many(&ids).await?;
+    assert_eq!(rows[0].as_ref().unwrap().caption, "Sky draft");
+    assert!(rows[1].is_none() && rows[2].is_some() && rows[3].is_none());
+    let mut archive = report.resource_for::<Article, MySite>("press.archive")?;
+    assert_eq!(archive.count().await?, 1);
+    let rows = archive.get_many(&ids).await?;
+    assert_eq!(rows[1].as_ref().unwrap()["id"], json!(published));
+    assert!(rows[0].is_none() && rows[2].is_none() && rows[3].is_none());
+    report.commit().await
+}
+
 #[tokio::test]
 async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() -> Result<()> {
     let root = tempfile::Builder::new().rand_bytes(24).tempdir()?;
-    let project = press().project(root.path())?;
+    let project = press().model::<Article>().project(root.path())?;
+    let warning = project
+        .diagnostics()
+        .iter()
+        .find(|check| check.code() == "nuages.model.restricted")
+        .unwrap();
+    assert_eq!(warning.reports(), &["press.archive", "press.stories"]);
+    assert!(warning.to_string().contains("transaction.resource_for"));
     project.migrations().make()?;
     project.migration_command("apply").await?;
     let app = project.start().await?;
@@ -138,9 +197,12 @@ async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() 
     desk.patch_json(&detail, json!({"version":1,"content":"change"}))
         .await?
         .expect_status(403);
-    desk.post_json("/stories/", create("Sky draft"))
+    let remaining = desk
+        .post_json("/stories/", json!({"title":"Sky draft","content":"Story"}))
         .await?
-        .expect_status(201);
+        .expect_status(201)
+        .json()?;
+    assert_eq!(remaining.get("review_note"), Some(&serde_json::Value::Null));
     // Two drafts exist. Only the status of the first is visible, so
     // neither the boolean filter nor the admin count may include the other.
     assert_eq!(
@@ -171,6 +233,12 @@ async fn the_project_policy_applies_to_templates_json_custom_views_and_writes() 
         .json()?;
     assert_eq!(public["published"], true);
     assert!(public.get("review_note").is_none() && public.get("author").is_none());
+    named_reports(
+        app.snapshot_for(user.key_for::<User>().unwrap()).await?,
+        remaining["id"].as_str().unwrap().parse()?,
+        id.parse()?,
+    )
+    .await?;
     // The memo remains in storage. It can no longer match a public search.
     assert_eq!(
         reader
