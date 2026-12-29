@@ -446,12 +446,13 @@ async fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -
     let active = admission.get("active").unwrap();
     let queued = admission["queued"].as_u64().unwrap();
     let reserve = admission["read_reserve"].as_u64().unwrap();
+    let writes = admission["write_reserve"].as_u64().unwrap();
     let wait: std::time::Duration = serde_json::from_value(admission["wait_timeout"].clone())?;
     assert!(!wait.is_zero());
     if active.is_null() {
-        assert_eq!((queued, reserve), (0, 0));
+        assert_eq!((queued, reserve, writes), (0, 0, 0));
     } else {
-        assert!(reserve < active.as_u64().unwrap());
+        assert!(reserve + writes < active.as_u64().unwrap());
     }
     let capacity = &deploy["password_capacity"];
     assert!(capacity["workers"].as_u64().unwrap() > 0);
@@ -509,7 +510,7 @@ async fn checks_distinguish_offline_deploy_and_read_only_database_inspection() -
         .as_u64()
         .map_or_else(|| "unset".to_owned(), |n| n.to_string());
     assert!(text.contains(&format!(
-        "HTTP request admission (active={active}, queued={queued}, read_reserve={reserve}, wait_timeout={wait:?})"
+        "HTTP request admission (active={active}, queued={queued}, read_reserve={reserve}, write_reserve={writes}, wait_timeout={wait:?})"
     )));
     assert!(text.contains("Password capacity per Auth"));
     assert!(text.contains("queue_capacity=unset"));
