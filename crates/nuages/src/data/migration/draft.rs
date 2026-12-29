@@ -121,7 +121,7 @@ impl MigrationDraft {
     // Only a comparison of two already validated snapshots can get here.
     // Preserve the planner's diagnostic even for changes we cannot classify.
     pub(super) fn blocked(before: &Schema, after: &Schema, error: Error) -> Result<Self> {
-        let Error::Schema(reason) = error else {
+        let Error::Schema(mut reason) = error else {
             return Err(error);
         };
         let mut decisions = Vec::new();
@@ -197,13 +197,23 @@ impl MigrationDraft {
                     col.target.clone_from(&target.target);
                 }
             }
-            if let Ok(Some(change)) = new.key_change(model, &mapped) {
-                steps.push(change);
+            match review_keys(model, &mapped, new) {
+                Ok(Some(change)) => steps.push(change),
+                Ok(None) => {}
+                Err(Error::Schema(why)) => decisions.push(manual(model, None, &why)),
+                Err(error) => return Err(error),
             }
             if mapped.checks != new.checks {
                 steps.push(new.check_change(model, &mapped));
             }
             review_columns(model, &mapped, new, after, &mut decisions, &mut steps);
+        }
+        if !decisions.is_empty()
+            && steps
+                .iter()
+                .any(|change| matches!(change, Change::AlterKeys { .. }))
+        {
+            reason.push_str(". Record key changes separately from explicit upgrades");
         }
         Ok(Self {
             automatic: MigrationChange::describe(before, after, &steps)?,
@@ -211,6 +221,45 @@ impl MigrationDraft {
             blocker: Some(reason),
         })
     }
+}
+
+// The ordinary differ stops at the first incompatible column. Compare keys
+// on the surviving storage columns separately so e.g. widening a title does
+// not hide a new unique slug. Keys involving a rename stay with its candidate.
+fn review_keys(model: &str, old: &Table, new: &Table) -> Result<Option<Change>> {
+    if let Ok(change) = new.key_change(model, old) {
+        return Ok(change);
+    }
+    let mut excluded: BTreeSet<_> = new.columns.iter().map(|c| c.name.as_str()).collect();
+    for col in &old.columns {
+        let stable = new
+            .columns
+            .iter()
+            .find(|c| c.name == col.name)
+            .is_some_and(|after| {
+                let mut projected = col.clone();
+                projected.unique = after.unique;
+                &projected == after
+            });
+        if stable {
+            excluded.remove(col.name.as_str());
+        } else {
+            excluded.insert(col.name.as_str());
+        }
+    }
+    let (mut before, mut after) = (old.clone(), new.clone());
+    for table in [&mut before, &mut after] {
+        table
+            .columns
+            .retain(|col| !excluded.contains(col.name.as_str()));
+        for keys in [&mut table.indexes, &mut table.unique] {
+            keys.retain(|key| key.iter().all(|name| !excluded.contains(name.as_str())));
+        }
+        table
+            .conditional_unique
+            .retain(|key| !excluded.iter().any(|name| key.uses(name)));
+    }
+    after.key_change(model, &before)
 }
 
 fn model_candidate(before: &Schema, after: &Schema, from: &str, to: &str) -> bool {

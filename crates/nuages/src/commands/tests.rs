@@ -951,3 +951,49 @@ fn review_preserves_app_ownership_and_widen_uses_the_explicit_writer() -> Result
     assert!(!root.path().join("apps/other").exists());
     Ok(())
 }
+
+#[test]
+fn blocked_review_keeps_independent_key_changes_in_text_and_json() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "desk.Note", table = "note")]
+    struct Before {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+        #[column(max_len = 40)]
+        slug: String,
+        code: i64,
+    }
+    #[derive(Model)]
+    #[model(name = "desk.Note", table = "note", unique(slug))]
+    struct After {
+        id: Key<Self>,
+        #[column(max_len = 160)]
+        title: String,
+        #[column(max_len = 40)]
+        slug: String,
+        #[column(unique)]
+        code: i64,
+    }
+    let root = tempfile::tempdir()?;
+    Migrations::new(root.path()).model::<Before>().make()?;
+    let next = Migrations::new(root.path()).model::<After>();
+    let text = make_migration(&next, &["--dry-run", "--review"])?;
+    let json: serde_json::Value = serde_json::from_str(&make_migration(
+        &next,
+        &["--dry-run", "--review", "--json"],
+    )?)?;
+    assert!(text.contains("--widen desk.Note title") && text.contains("separately"));
+    assert_eq!(json["decisions"][0]["op"], "widen");
+    assert!(json["blocker"].as_str().unwrap().contains("separately"));
+    let changes = json["automatic"].as_array().unwrap();
+    for field in ["slug", "code"] {
+        assert!(text.contains(&format!("add unique key on desk.Note({field})")));
+        assert!(changes.contains(&serde_json::json!({
+            "op":"alter_key", "model":"desk.Note", "columns":[field], "unique":true, "add":true,
+        })));
+    }
+    assert!(next.make_with(&[Upgrade::widen::<After>("title")]).is_err());
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
