@@ -78,6 +78,9 @@ pub enum MigrationDecision {
         /// Applies only to future inserts. The literal is never exposed.
         has_default: bool,
     },
+    /// The registered module was removed or its replacement has no known
+    /// version transition. Never include the SQL from either declaration.
+    ManualModule { name: String, removed: bool },
     /// This review cannot infer a specific upgrade. Preserve the source
     /// and review the changes and their data requirements explicitly.
     Manual {
@@ -124,18 +127,34 @@ impl MigrationDraft {
         let Error::Schema(mut reason) = error else {
             return Err(error);
         };
+        // A blocked comparison cannot reach the writer's validation.
+        // Never advertise conflicting key declarations as automatic work.
+        after.check_changed_keys(before)?;
         let mut decisions = Vec::new();
         let mut steps = Vec::new();
-        for (name, module) in &after.modules {
-            match before.modules.get(name) {
-                None => steps.push(Change::AddModule { name: name.clone() }),
-                Some(old) if old != module => {
-                    if let Ok(change) = module.transition(name, old) {
-                        steps.push(change);
-                    }
-                }
+        for (name, old) in &before.modules {
+            match after.modules.get(name) {
+                None => decisions.push(MigrationDecision::ManualModule {
+                    name: name.clone(),
+                    removed: true,
+                }),
+                Some(module) if old != module => match module.transition(name, old) {
+                    Ok(change) => steps.push(change),
+                    Err(Error::Schema(_)) => decisions.push(MigrationDecision::ManualModule {
+                        name: name.clone(),
+                        removed: false,
+                    }),
+                    Err(error) => return Err(error),
+                },
                 _ => {}
             }
+        }
+        for name in after
+            .modules
+            .keys()
+            .filter(|name| !before.modules.contains_key(*name))
+        {
+            steps.push(Change::AddModule { name: name.clone() });
         }
         let mut possible_models = BTreeSet::new();
         let mut moves = BTreeSet::new();
@@ -197,7 +216,8 @@ impl MigrationDraft {
                     col.target.clone_from(&target.target);
                 }
             }
-            match review_keys(model, &mapped, new) {
+            let excluded = review_columns(model, &mapped, new, after, &mut decisions, &mut steps);
+            match review_keys(model, &mapped, new, &excluded) {
                 Ok(Some(change)) => steps.push(change),
                 Ok(None) => {}
                 Err(Error::Schema(why)) => decisions.push(manual(model, None, &why)),
@@ -206,14 +226,16 @@ impl MigrationDraft {
             if mapped.checks != new.checks {
                 steps.push(new.check_change(model, &mapped));
             }
-            review_columns(model, &mapped, new, after, &mut decisions, &mut steps);
         }
         if !decisions.is_empty()
-            && steps
-                .iter()
-                .any(|change| matches!(change, Change::AlterKeys { .. }))
+            && steps.iter().any(|change| {
+                matches!(
+                    change,
+                    Change::AlterKeys { .. } | Change::AlterChecks { .. }
+                )
+            })
         {
-            reason.push_str(". Record key changes separately from explicit upgrades");
+            reason.push_str(". Record key and CHECK changes separately from explicit upgrades");
         }
         Ok(Self {
             automatic: MigrationChange::describe(before, after, &steps)?,
@@ -223,37 +245,31 @@ impl MigrationDraft {
     }
 }
 
-// The ordinary differ stops at the first incompatible column. Compare keys
-// on the surviving storage columns separately so e.g. widening a title does
-// not hide a new unique slug. Keys involving a rename stay with its candidate.
-fn review_keys(model: &str, old: &Table, new: &Table) -> Result<Option<Change>> {
-    if let Ok(change) = new.key_change(model, old) {
-        return Ok(change);
-    }
-    let mut excluded: BTreeSet<_> = new.columns.iter().map(|c| c.name.as_str()).collect();
-    for col in &old.columns {
-        let stable = new
-            .columns
-            .iter()
-            .find(|c| c.name == col.name)
-            .is_some_and(|after| {
-                let mut projected = col.clone();
-                projected.unique = after.unique;
-                &projected == after
-            });
-        if stable {
-            excluded.remove(col.name.as_str());
-        } else {
-            excluded.insert(col.name.as_str());
-        }
+// Compare the key declarations as a separate stage. Use the destination
+// columns on both sides, retaining the old inline uniqueness flags. This
+// keeps an index on a new or altered column visible without proposing that
+// a rename should drop and recreate its keys.
+fn review_keys(
+    model: &str,
+    old: &Table,
+    new: &Table,
+    excluded: &BTreeSet<String>,
+) -> Result<Option<Change>> {
+    if old.scope != new.scope {
+        return Err(Error::Schema(
+            "review scope and its dependent keys together".into(),
+        ));
     }
     let (mut before, mut after) = (old.clone(), new.clone());
+    before.columns.clone_from(&after.columns);
+    for col in &mut before.columns {
+        if !excluded.contains(&col.name) {
+            col.unique = old.columns.iter().any(|c| c.name == col.name && c.unique);
+        }
+    }
     for table in [&mut before, &mut after] {
-        table
-            .columns
-            .retain(|col| !excluded.contains(col.name.as_str()));
         for keys in [&mut table.indexes, &mut table.unique] {
-            keys.retain(|key| key.iter().all(|name| !excluded.contains(name.as_str())));
+            keys.retain(|key| key.iter().all(|name| !excluded.contains(name)));
         }
         table
             .conditional_unique
@@ -303,13 +319,13 @@ fn review_columns(
     after: &Schema,
     decisions: &mut Vec<MigrationDecision>,
     steps: &mut Vec<Change>,
-) {
+) -> BTreeSet<String> {
     let added: Vec<_> = new
         .columns
         .iter()
         .filter(|col| !old.columns.iter().any(|c| c.name == col.name))
         .collect();
-    let mut possible = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
     for col in &old.columns {
         if let Some(target) = new.columns.iter().find(|c| c.name == col.name) {
             if col == target {
@@ -339,15 +355,23 @@ fn review_columns(
                 let mut unique = col.clone();
                 unique.unique = target.unique;
                 if &unique != target {
-                    decisions.push(manual(
-                        model,
-                        Some(col),
-                        "review changed storage rules and migrate existing values separately",
-                    ));
+                    let reason = if col.default != target.default
+                        || col.literal_default != target.literal_default
+                    {
+                        "review column changes and defaults separately. A default applies to future inserts only"
+                    } else if col.max_len != target.max_len {
+                        "change the length limit separately, without indexes, unique keys or CHECK constraints on this field"
+                    } else {
+                        "review changed storage rules and migrate existing values separately"
+                    };
+                    decisions.push(manual(model, Some(col), reason));
                 }
             }
             continue;
         }
+        // Missing fields and candidate destinations must not produce
+        // independent key removals or additions before the operator decides.
+        excluded.insert(col.name.clone());
         let count = decisions.len();
         for target in &added {
             let edit = Edit::Rename {
@@ -357,7 +381,7 @@ fn review_columns(
             if let Ok(mapped) = upgrade::candidate(model, old, new, edit)
                 && matching_keys(&mapped, new, &target.name)
             {
-                possible.insert(&target.name);
+                excluded.insert(target.name.clone());
                 decisions.push(MigrationDecision::RenameColumn {
                     model: model.into(),
                     from: field_name(col).into(),
@@ -374,7 +398,7 @@ fn review_columns(
         }
     }
     for col in added {
-        if possible.contains(&col.name) {
+        if excluded.contains(&col.name) {
             continue;
         }
         if let Ok(change) = after.addition(model, new, col) {
@@ -396,13 +420,16 @@ fn review_columns(
                 has_default: col.default.is_some() || col.literal_default.is_some(),
             });
         } else {
-            decisions.push(manual(
-                model,
-                Some(col),
-                "stage the new column, reconcile values and enforce its constraints separately",
-            ));
+            let reason = if col.nullable && (col.default.is_some() || col.literal_default.is_some())
+            {
+                "add the nullable column without a default, then record the default for future inserts separately"
+            } else {
+                "stage the new column, reconcile values and enforce its constraints separately"
+            };
+            decisions.push(manual(model, Some(col), reason));
         }
     }
+    excluded
 }
 
 // Another member of a composite key may also be changing its name.

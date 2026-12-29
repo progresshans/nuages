@@ -42,11 +42,13 @@ pub(super) fn render(draft: &MigrationDraft, app: bool) -> String {
         };
         lines.push(format!("Automatic: {label}"));
     }
-    if !draft.decisions.is_empty() {
-        lines.push(
-            "Review each option. Rename candidates are alternatives, never selected automatically."
-                .into(),
-        );
+    if draft.decisions.iter().any(|decision| {
+        matches!(
+            decision,
+            MigrationDecision::RenameModel { .. } | MigrationDecision::RenameColumn { .. }
+        )
+    }) {
+        lines.push("Review each possible rename. No candidate is selected automatically.".into());
     }
     for decision in &draft.decisions {
         let line = match decision {
@@ -89,6 +91,12 @@ pub(super) fn render(draft: &MigrationDraft, app: bool) -> String {
                     note.push_str(", declared default applies to future inserts");
                 }
                 format!("--fill {model} {field} <{}>  ({note})", kind.literal())
+            }
+            MigrationDecision::ManualModule { name, removed } => {
+                let change = if *removed { "removal" } else { "replacement" };
+                format!(
+                    "module {name}: preserve its recorded definition and review the {change} separately"
+                )
             }
             MigrationDecision::Manual {
                 model,
