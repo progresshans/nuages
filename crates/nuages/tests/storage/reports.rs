@@ -368,6 +368,7 @@ pub(super) async fn exercise(app: &Application, engine: &str) -> Result<()> {
         .is_err()
     );
     tx.commit().await?;
+    aggregates::current(app, team).await?;
     subqueries::writes(app, team, &visible).await?;
     let mut tx = app.transaction().await?;
     tx.scope(other)?;
