@@ -595,6 +595,7 @@ fn press() -> App {
 - `Resource::<Article, MySite>`와 직접 작성한 `ListView<Article, MySite>`는 Press 정책을 사용한다. `press.release` 권한을 가진 사용자는 초안을 생성하고 `POST /stories/{id}/release/`로 게시할 수 있다. 일반 수정과 삭제는 작성자에게도 허용하지 않는다. 다른 사용자는 게시된 글만 읽을 수 있다.
 - `fields`는 작성자 정보를 항상 숨긴다. `FIELD_MASKS`는 게시된 글의 검토 메모와 예제의 특정 초안에서 게시 상태를 숨긴다. `/stories/?q=Sky`는 제목으로 페이지를 정하고, `/stories/?published=false`는 상태가 보이는 초안만 센다. HTML 상세 화면 `/news/{id}/`와 JSON `/stories/{id}/`에는 같은 제한이 적용된다. `detail_template`으로 선택한 이름에 `App::template`으로 프로젝트의 HTML을 등록한다.
 - `narrow`를 여러 번 호출하면 정책의 조회 범위와 각 조건을 모두 AND로 묶는다. 따라서 `/archive/`에는 게시 권한이 있는 사용자에게도 제목에 `Sky`가 들어간 게시글만 보인다. `read_only()`는 이 리소스의 쓰기 경로를 만들지 않는다.
+- `App::model::<Article>()`도 명시하면 `nuages.model.restricted` 진단에서 사용할 수 있는 보고서 이름과 정책 타입을 지정하는 호출을 안내한다. Press에서는 `tx.resource_for::<Article, MySite>("press.stories")?`로 조회한다. `tx.resource::<Article>("press.stories")`는 Board의 기본 정책을 선택하므로 `Forbidden`을 반환한다.
 
 정책을 선택할 때는 컴파일 오류와 앱 구성 오류를 구분한다.
 
