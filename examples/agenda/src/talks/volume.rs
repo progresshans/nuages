@@ -3,7 +3,7 @@
 use super::*;
 use nuages::Application;
 use serde_json::json;
-use std::{env, future::ready, path::PathBuf};
+use std::{env, future::ready, path::PathBuf, time::Instant};
 mod directory;
 #[cfg(target_os = "linux")]
 #[path = "../../../../dev/bulk_rss.rs"]
@@ -59,14 +59,16 @@ async fn seed(app: &Application, rows: i64) -> Result<nuages::Client> {
     Ok(client)
 }
 
-async fn read(app: &Application, rows: i64, mode: &str) -> Result<u64> {
+async fn read(app: &Application, rows: i64, mode: &str) -> Result<(u64, u128)> {
     let staff = app
         .auth()?
         .find_user(STAFF)
         .await?
         .key_for::<User>()
         .ok_or(Error::Forbidden)?;
-    let mut tx = management(app.snapshot_for(staff).await?)?;
+    let snapshot = app.snapshot_for(staff).await?;
+    let acquired = Instant::now();
+    let mut tx = management(snapshot)?;
     let query = directory_query(Key::new(1)?, None, None)?;
     let narrow = query.project_with(|t| (t.id, t.price_usd));
     let mut n = 0_i64;
@@ -127,7 +129,7 @@ async fn read(app: &Application, rows: i64, mode: &str) -> Result<u64> {
     }
     assert_eq!(n, rows);
     tx.commit().await?;
-    Ok(checksum)
+    Ok((checksum, acquired.elapsed().as_nanos()))
 }
 
 #[tokio::test]
@@ -157,8 +159,8 @@ async fn measure() -> Result<()> {
     let app = project.start().await?;
     let result = read(&app, i64::from(rows), &mode).await;
     app.close().await;
-    let checksum = result?;
-    println!("NUAGES_BULK rows={rows} checksum={checksum}");
+    let (checksum, snapshot_ns) = result?;
+    println!("NUAGES_BULK rows={rows} checksum={checksum} snapshot_ns={snapshot_ns}");
     #[cfg(target_os = "linux")]
     rss::report()?;
     Ok(())

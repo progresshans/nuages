@@ -5,7 +5,6 @@ import csv
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -38,6 +37,30 @@ def build(apps, profile="verify"):
     return binaries
 
 
+def reader_metrics(log, rows, rss):
+    # With --nocapture the first marker may follow libtest's case name.
+    # Never include the child's raw diagnostics or row values in errors.
+    fields = {}
+    for line in log.splitlines():
+        _, marker, payload = line.partition("NUAGES_BULK ")
+        if not marker:
+            continue
+        for item in payload.split():
+            key, _, value = item.partition("=")
+            if key in fields or not value.isascii() or not value.isdecimal():
+                raise SystemExit("Invalid or duplicate SQLite reader metric")
+            fields[key] = value
+    if rss is None:
+        rss = int(fields.pop("peak_rss_bytes", "0"))
+    if rss <= 0:
+        raise SystemExit("Missing peak RSS for the reader process")
+    if set(fields) != {"rows", "checksum", "snapshot_ns"}:
+        raise SystemExit("Incomplete SQLite reader metrics")
+    if fields["rows"] != str(rows) or fields["checksum"] != str(rows * (rows + 1) // 2):
+        raise SystemExit("Invalid SQLite reader count or checksum")
+    return fields["checksum"], rss, round(int(fields["snapshot_ns"]) / 1e6, 3)
+
+
 def run(exe, app, root, rows, mode):
     env = {key: value for key, value in os.environ.items()
            if key != "DATABASE_URL" and not key.startswith("NUAGES_")}
@@ -47,8 +70,12 @@ def run(exe, app, root, rows, mode):
     # launcher's pre-exec high water mark, so use the reader's own VmHWM.
     with tempfile.TemporaryFile() as output:
         start = time.monotonic_ns()
-        with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output,
-                              stderr=subprocess.STDOUT) as child:
+        try:
+            reader = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output,
+                                      stderr=subprocess.STDOUT)
+        except OSError:
+            raise SystemExit(f"{app} {mode} reader could not start") from None
+        with reader as child:
             try:
                 _, status, usage = os.wait4(child.pid, 0)
                 child.returncode = os.waitstatus_to_exitcode(status)
@@ -59,22 +86,12 @@ def run(exe, app, root, rows, mode):
         output.seek(0)
         log = output.read().decode(errors="replace")
     if child.returncode or "test result: ok. 1 passed;" not in log:
-        raise SystemExit(f"{app} {mode} failed\n{log}")
+        raise SystemExit(f"{app} {mode} expected one passing test, exit {child.returncode}")
     if mode == "seed":
         return
-    matches = re.findall(r"NUAGES_BULK rows=(\d+) checksum=(\d+)", log)
-    if matches != [(str(rows), str(rows * (rows + 1) // 2))]:
-        raise SystemExit(f"{app} {mode} returned an invalid count or checksum\n{log}")
-    if sys.platform == "darwin":
-        rss = usage.ru_maxrss
-    else:
-        peaks = re.findall(r"NUAGES_BULK peak_rss_bytes=(\d+)", log)
-        if len(peaks) != 1:
-            raise SystemExit("Missing unique post-exec Linux peak RSS")
-        rss = int(peaks[0])
-    if rss <= 0:
-        raise SystemExit("Missing peak RSS for the reader process")
-    return matches[0][1], rss, round(elapsed_ms, 3)
+    peak = usage.ru_maxrss if sys.platform == "darwin" else None
+    checksum, rss, snapshot_ms = reader_metrics(log, rows, peak)
+    return checksum, rss, round(elapsed_ms, 3), snapshot_ms
 
 
 def samples(binaries, sizes, repeat, skip_collect=False):
@@ -99,7 +116,7 @@ def samples(binaries, sizes, repeat, skip_collect=False):
 
 def measure(binaries, sizes, repeat, skip_collect=False):
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["app", "rows", "mode", "round", "id_sum", "peak_rss_bytes", "wall_ms"])
+    writer.writerow(["app", "rows", "mode", "round", "id_sum", "peak_rss_bytes", "wall_ms", "snapshot_ms"])
     for row in samples(binaries, sizes, repeat, skip_collect):
         writer.writerow(row)
         sys.stdout.flush()

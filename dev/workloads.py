@@ -293,15 +293,15 @@ def bulk(binaries):
     expected.update(("supply", n, "window") for n in sizes)
     rows = []
     try:
-        for app, n, mode, trial, checksum, rss, ms in tools["samples"](apps, sizes, 1):
+        for app, n, mode, trial, checksum, rss, ms, snapshot_ms in tools["samples"](apps, sizes, 1):
             require(trial == 1 and (app, n, mode) in expected)
             expected.remove((app, n, mode))
-            rows.append((app, n, mode, int(checksum), f"{rss / 2**20:.2f}", ms))
+            rows.append((app, n, mode, int(checksum), f"{rss / 2**20:.2f}", ms, snapshot_ms))
     except (SystemExit, ValueError):
         raise RuntimeError("SQLite bulk reader failed or returned incomplete metrics") from None
     if expected:
         raise RuntimeError("incomplete SQLite bulk measurements")
-    return table(["App", "Rows", "Mode", "ID sum", "Peak MiB", "Process ms"], rows)
+    return table(["App", "Rows", "Mode", "ID sum", "Peak MiB", "Process ms", "Snapshot ms"], rows)
 
 
 def verify(binaries, engines, isolated):
