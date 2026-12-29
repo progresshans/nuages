@@ -43,6 +43,12 @@ where
 pub(super) async fn callbacks(app: &Application) -> Result<()> {
     let key = CursorKey::generate()?;
     let mut tx = app.snapshot().await?;
+    // This registration uses callbacks. The same model and name do not
+    // authorize reading through the flag-based policy used on reopen.
+    assert!(matches!(
+        tx.resource_for::<Offer, Flags>("catalog.feedback"),
+        Err(Error::Forbidden)
+    ));
     let mut offers = tx
         .resource::<Offer>("catalog.feedback")?
         .filter(Offer::MEMO.eq("review".into()));
@@ -71,6 +77,14 @@ pub(super) async fn callbacks(app: &Application) -> Result<()> {
         ));
     })
     .await;
+    assert_eq!(stats.statements, 0);
+    // Keep the model, policy, filters and sort identical but switch mounts.
+    let mut other = tx
+        .resource::<Offer>("catalog.offers")?
+        .filter(Offer::MEMO.eq("review".into()))
+        .order_by(Offer::ID.desc());
+    let (result, stats) = measure_queries(other.cursor_page(&key, Some(token))).await;
+    assert!(matches!(result, Err(Error::Invalid("cursor"))));
     assert_eq!(stats.statements, 0);
     for order in [Offer::MEMO.desc(), Offer::NOTE.asc()] {
         let mut sorted = tx.resource::<Offer>("catalog.feedback")?.order_by(order);
