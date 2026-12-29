@@ -61,7 +61,9 @@ pub use migration::{
 };
 pub use named::FromQuery;
 #[doc(hidden)]
-pub use named::{BatchResult, FlatProjection, ProjectionFields, ProjectionSlot};
+pub use named::{BatchResult, FlatProjection, ProjectionDefault, ProjectionFields, ProjectionSlot};
+#[doc(hidden)]
+pub use nuages_derive::__NuagesProjection;
 pub use nuages_derive::queryset;
 pub use nuages_derive::{FromQuery, Model, ModelField, projection, schema};
 pub use query::{
@@ -77,7 +79,7 @@ pub use query::{ScalarSubquery, Subquery};
 #[doc(hidden)]
 pub use rows::ProjectionWindow;
 pub use rows::{BoundedRows, ModelRows};
-pub(crate) use rows::{Bounds, ProjectionSpan};
+pub(crate) use rows::{Bounds, ProjectionSpan, keyed_rows};
 pub use scope::{QueryScope, QuerySet};
 pub(crate) use scope::{Source as QuerySource, scope_methods};
 pub use transaction::{OnConflict, RelationChanges, SqlPreview, Through, Transaction};
@@ -606,6 +608,12 @@ pub trait Model: Entity + Sized {
     /// Read a registered storage model by primary key in the current application.
     fn get(id: Self::Id) -> impl Future<Output = Result<Self>> + Send {
         async move { Self::query().get(id).await }
+    }
+
+    /// Look up a batch of keys in input order. Repeats keep their positions
+    /// and missing keys yield `None`. See [Query::get_many] for filtered reads.
+    fn get_many(ids: &[Self::Id]) -> impl Future<Output = Result<Vec<Option<Self>>>> + Send {
+        async move { Self::query().get_many(ids).await }
     }
 
     /// Read the entire model. Prefer a page, limit or stream for large tables.

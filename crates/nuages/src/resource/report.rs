@@ -4,11 +4,11 @@ use super::{Field, Filter, Order, Policy, Query, Resource, listing::Inputs};
 use crate::{
     Error, Result,
     auth::Actor,
-    data::{Page, RecordKey, Transaction},
+    data::{Page, RecordKey, Transaction, keyed_rows},
     db::Conn,
 };
 use serde_json::Value;
-use std::{collections::HashMap, marker::PhantomData, sync::Arc};
+use std::{marker::PhantomData, sync::Arc};
 
 mod cursor;
 mod prefetch;
@@ -169,6 +169,13 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         selected.get_many(db, ids).await
     }
 
+    /// Require exactly one visible match. An empty selection yields
+    /// [Error::NotFound] and a second match yields [Error::MultipleObjects].
+    pub async fn one(&mut self) -> Result<Value> {
+        let (db, selected) = self.prepare().await?;
+        selected.one(db).await
+    }
+
     /// Return the first projected record allowed by the current scope,
     /// predicates and ordering. A selection without matches returns None.
     pub async fn first(&mut self) -> Result<Option<Value>> {
@@ -320,14 +327,8 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
     ) -> Result<Vec<Option<Value>>> {
         self.resource
             .require_lookup_key(self.actor, self.columns.as_deref())?;
-        let mut last = HashMap::new();
-        let mut keys = Vec::new();
-        for (position, &id) in ids.iter().enumerate() {
-            if last.insert(id, position).is_none() {
-                keys.push(id);
-            }
-        }
-        let mut values = self
+        let (keys, mut results) = keyed_rows(ids);
+        let values = self
             .resource
             .read_keys(
                 db,
@@ -340,29 +341,30 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
                 },
             )
             .await?;
-        // Move each unique value on its last occurrence. Only duplicates
-        // need a deep copy of their nested projection.
-        Ok(ids
-            .iter()
-            .enumerate()
-            .map(|(position, &id)| {
-                if last.get(&id) == Some(&position) {
-                    values.remove(&id.object_id())
-                } else {
-                    values.get(&id.object_id()).cloned()
-                }
-            })
-            .collect())
+        for (id, value) in values {
+            // Only duplicates need a deep copy of their nested projection.
+            results.insert(M::Id::from_object_id(id)?, value, |v| Ok(v.clone()))?;
+        }
+        Ok(results.items)
+    }
+
+    pub(super) async fn one(&self, db: &mut Conn) -> Result<Value> {
+        self.single(db, true).await?.ok_or(Error::NotFound)
     }
 
     pub(super) async fn first(&self, db: &mut Conn) -> Result<Option<Value>> {
+        self.single(db, false).await
+    }
+
+    async fn single(&self, db: &mut Conn, require_one: bool) -> Result<Option<Value>> {
         self.resource
-            .projected_first(
+            .projected_single(
                 db,
                 self.actor,
                 &self.query,
                 &self.inputs,
                 self.columns.as_deref(),
+                require_one,
             )
             .await
     }

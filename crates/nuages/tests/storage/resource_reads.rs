@@ -68,6 +68,10 @@ async fn masked_page(
     let mut fixed = selection.refine(Filter::all()).select::<StockValue>();
     assert!(matches!(fixed.first().await, Err(Error::Invalid(_))));
     assert!(matches!(
+        fixed.get_many(&[Key::new(1)?]).await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
         fixed.cursor_page(&CursorKey::new([3; 32]), None).await,
         Err(Error::Invalid(_))
     ));
@@ -75,6 +79,7 @@ async fn masked_page(
     assert_eq!(selection.count().await?, 1);
     assert!(selection.exists().await?);
     assert_eq!(selection.first().await?.unwrap()["title"], "In store");
+    assert_eq!(selection.one().await?["title"], "In store");
     let page = selection.page(number).await?;
     let item = &page.items[0];
     let id = item["id"].as_str().unwrap().parse()?;
@@ -82,6 +87,7 @@ async fn masked_page(
         let mut unavailable = selection.refine(Item::TITLE.eq("Private stock".into()));
         assert!(!unavailable.exists().await?);
         assert!(unavailable.first().await?.is_none());
+        assert!(matches!(unavailable.one().await, Err(Error::NotFound)));
         assert_eq!(unavailable.count().await?, 0);
         assert!(matches!(unavailable.get(id).await, Err(Error::NotFound)));
         assert_eq!(unavailable.get_many(&[id]).await?, [None]);

@@ -9,6 +9,7 @@ use serde_json::json;
 struct Section {
     id: Key<Self>,
     name: String,
+    published: bool,
 }
 
 #[derive(Model)]
@@ -26,6 +27,7 @@ impl Policy for Section {
     fn scope(_: Option<&Actor>) -> Filter<Self> {
         Filter::all()
     }
+    const FIELD_MASKS: &'static [FieldMask<Self>] = &[Self::ID.visible_when(Self::PUBLISHED)];
 }
 
 impl Policy for Entry {
@@ -34,16 +36,39 @@ impl Policy for Entry {
     }
 }
 
+// A mounted schema must declare its id. An actor may still be denied
+// that field, including when a requested output omits it.
+#[derive(Model)]
+#[model(name = "index.Tag", table = "index_tag")]
+#[schema(fields(id, label))]
+struct Tag {
+    id: Key<Self>,
+    label: String,
+}
+
+impl Policy for Tag {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        fields.hide(Self::ID);
+        fields
+    }
+}
+
+projection!(TagLabel for Tag { label });
 projection!(Title for Entry { title });
 
 schema!(Card for Entry, fields(id, title, position), read_only);
-schema!(Label for Section, fields(name), read_only);
+projection!(#[projection(read)] Label for Section { name });
 
 #[tokio::test]
 async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let initial = App::new("Index")
         .model::<Section>()
+        .model::<Tag>()
         .model::<Entry>()
         .project(dir.path())?;
     initial.migrations().make()?;
@@ -51,7 +76,16 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     let app = initial.start().await?;
     let mut write = app.transaction().await?;
     let shelf = write
-        .insert(vec![Section::NAME.set("Poetry".into())])
+        .insert(vec![
+            Section::NAME.set("Poetry".into()),
+            Section::PUBLISHED.set(true),
+        ])
+        .await?;
+    let private = write
+        .insert(vec![
+            Section::NAME.set("Archive".into()),
+            Section::PUBLISHED.set(false),
+        ])
         .await?;
     let draft = write
         .insert(vec![
@@ -87,6 +121,19 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     let project = App::new("Index")
         .mount(cards)
         .mount(details)
+        .mount(
+            Resource::<Section>::new()
+                .name("index.public")
+                .api("/public/")
+                .read_only()
+                .page_size(1),
+        )
+        .mount(
+            Resource::<Tag>::new()
+                .name("index.labels")
+                .read_only()
+                .api("/labels/"),
+        )
         .project(dir.path())?;
     let app = project.start().await?;
     let mut read = app.snapshot().await?;
@@ -98,6 +145,41 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
 
     let key = CursorKey::new([7; 32]);
+    {
+        // A typed result need not return the key, but a positional match
+        // must obey the same key visibility as the JSON lookup.
+        let ids = [private.id, shelf.id, Key::new(999)?, shelf.id];
+        let mut public = read.resource::<Section>("index.public")?;
+        let projected = public.get_many(&ids).await?;
+        let mut labels = public.select::<Label>();
+        let (scan, stats) = measure_queries(labels.get_many(&ids)).await;
+        let results = scan?;
+        let scan = results
+            .iter()
+            .map(|v| v.as_ref().map(|row| row.name.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(scan, [None, Some("Poetry"), None, Some("Poetry")]);
+        assert_eq!((stats.statements, stats.rows_returned), (1, 1));
+        for (slot, value) in scan.iter().zip(projected) {
+            assert_eq!(
+                slot.as_deref(),
+                value.as_ref().map(|v| v["name"].as_str().unwrap())
+            );
+        }
+        assert!(matches!(labels.get(private.id).await, Err(Error::NotFound)));
+        assert!(matches!(
+            labels.cursor_page(&key, None).await,
+            Err(Error::Invalid(_))
+        ));
+        let mut no_keys = read.resource::<Tag>("index.labels")?.select::<TagLabel>();
+        let (blocked, stats) = measure_queries(no_keys.get_many(&[])).await;
+        assert!(matches!(blocked, Err(Error::Forbidden)));
+        assert_eq!(stats.statements, 0);
+        assert!(matches!(
+            no_keys.cursor_page(&key, None).await,
+            Err(Error::Forbidden)
+        ));
+    }
     let mut titles = read.resource::<Entry>("index.cards")?.select::<Title>();
     let (first, stats) = measure_queries(titles.first()).await;
     assert_eq!(first?.unwrap().title, "Selected");
@@ -144,6 +226,13 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     let mut ordered = read
         .resource::<Entry>(Entry::NAME)?
         .order_by(Entry::POSITION.desc().nulls_first());
+    let (duplicate, stats) = measure_queries(ordered.one()).await;
+    assert!(matches!(duplicate, Err(Error::MultipleObjects)));
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 2));
+    let (single, stats) =
+        measure_queries(ordered.refine(Entry::POSITION.is_not_null()).one()).await;
+    assert_eq!(single?["section"], json!({"name":"Poetry"}));
+    assert_eq!((stats.fetches, stats.rows_returned), (2, 2));
     let (row, stats) = measure_queries(ordered.first()).await;
     assert_eq!(
         row?,

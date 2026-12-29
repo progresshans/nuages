@@ -83,6 +83,17 @@ async fn visible_page(mut items: impl ReadScope<Item>, number: u32) -> Result<Pa
     Ok(page)
 }
 
+async fn lookup(mut items: impl ReadScope<Item>, id: Key<Item>) -> Result<()> {
+    let mut branch = items.refine(Item::ID.eq(id));
+    let single = branch.one().await?;
+    assert_eq!(single, branch.get(id).await?);
+    let mut fixed = branch.select::<Entry>();
+    let batch = fixed.get_many(&[id, id]).await?;
+    assert_eq!(batch[0], Some(fixed.one().await?));
+    assert_eq!(batch[0], batch[1]);
+    Ok(())
+}
+
 #[queryset(Item)]
 impl ItemQueries {
     fn stocked(self) -> Self {
@@ -167,6 +178,7 @@ async fn report(view: ListView<Item>) -> Result<Response> {
     assert!(!totals.has_next);
     let rows = items.page(page).await?;
     let id = rows.items[0]["id"].as_str().unwrap().parse()?;
+    lookup(view.objects().stocked(), id).await?;
     let batch = items.get_many(&[id, id]).await?;
     assert_eq!(batch[0].as_ref(), Some(&rows.items[0]));
     assert_eq!(batch[0], batch[1]);
@@ -203,6 +215,7 @@ fn totals() -> Vec<(String, (i64, Option<i64>))> {
 pub(crate) async fn seed(app: &Application) -> Result<()> {
     let mut tx = app.transaction().await?;
     let c = Item::cols();
+    let mut ids = Vec::new();
     for (category, units, live) in [
         ("A", 2, true),
         ("A", 3, true),
@@ -211,15 +224,17 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
         ("B", 7, true),
         ("B", 4, true),
     ] {
-        tx.insert(vec![
-            c.category.set(category.into()),
-            c.units.set(units),
-            c.reserve.set(None),
-            c.price.set(99),
-            c.note.set("public".into()),
-            c.live.set(live),
-        ])
-        .await?;
+        let item = tx
+            .insert(vec![
+                c.category.set(category.into()),
+                c.units.set(units),
+                c.reserve.set(None),
+                c.price.set(99),
+                c.note.set("public".into()),
+                c.live.set(live),
+            ])
+            .await?;
+        ids.push(item.id);
     }
     // Before mounting the resource, the model entry point sees all
     // matching rows. A pre-existing filter must survive both named calls.
@@ -234,6 +249,7 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
         totals()
     );
     tx.commit().await?;
+    storage_batches(app, &ids).await?;
     // Reuse the same annotated selection for all groups and a bounded
     // page. The unlisted ten-unit item must not affect the result.
     let total = c.units.sum();
@@ -250,6 +266,46 @@ pub(crate) async fn seed(app: &Application) -> Result<()> {
     let first = assert_queries(1, app.scope(groups.page(1, 1))).await?;
     assert_eq!(first.items, all[..1]);
     assert!(first.has_next);
+    Ok(())
+}
+
+async fn storage_batches(app: &Application, ids: &[Key<Item>]) -> Result<()> {
+    // Non-Clone model and result. The scan order disagrees with the query
+    // order, and the fixed output intentionally omits the key.
+    let request = [ids[1], ids[2], ids[3], ids[0], ids[1], Key::new(9900)?];
+    let source = Item::stocked().filter(Item::scope(None)).asc(|c| c.units);
+    let (batch, stats) = measure_queries(app.scope(source.get_many(&request))).await;
+    let units = batch?
+        .into_iter()
+        .map(|v| v.map(|item| item.units))
+        .collect::<Vec<_>>();
+    assert_eq!(units, [Some(3), None, None, Some(2), Some(3), None]);
+    assert_eq!((stats.statements, stats.rows_returned), (1, 2));
+    let fixed = source.select::<Entry>();
+    let selected = assert_queries(1, app.scope(fixed.get_many(&request))).await?;
+    assert_eq!(selected[0], selected[4]);
+    assert_eq!(selected[0].as_ref().unwrap().section, "A");
+    assert_eq!(selected[3].as_ref().unwrap().reserve, None);
+    let shown = selected
+        .into_iter()
+        .map(|v| v.map(|row| row.units))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shown,
+        units
+            .into_iter()
+            .map(|n| n.map(|v| v.to_string()))
+            .collect::<Vec<_>>()
+    );
+    let direct = app.scope(Item::get_many(&request)).await?;
+    assert_eq!(direct[1].as_ref().unwrap().units, 10);
+    assert_eq!(direct[2].as_ref().unwrap().units, 0);
+    assert!(direct[5].is_none());
+    assert!(
+        assert_queries(0, app.scope(fixed.get_many(&[])))
+            .await?
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -407,6 +463,20 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     let batch = batch?;
     assert_eq!((stats.statements, stats.rows_returned), (1, 4));
     assert_eq!(batch.len(), request.len());
+    lookup(items.refine(Filter::all()), ids[0]).await?;
+    let mut fixed = items.refine(Filter::all()).select::<Entry>();
+    let (typed, stats) = measure_queries(fixed.get_many(&request)).await;
+    assert_eq!((stats.statements, stats.rows_returned), (1, 4));
+    let typed = typed?;
+    assert_eq!(typed.len(), request.len());
+    for (entry, json) in typed.iter().zip(&batch) {
+        assert_eq!(
+            entry.as_ref().map(|row| row.units.as_str()),
+            json.as_ref().map(|row| row["units"].as_str().unwrap())
+        );
+    }
+    assert!(matches!(fixed.one().await, Err(Error::MultipleObjects)));
+    drop(fixed);
     let (serial, stats) = measure_queries(async {
         for (&id, row) in request.iter().zip(&batch) {
             match items.get(id).await {
@@ -440,6 +510,13 @@ async fn ordered_reads(tx: &mut Transaction) -> Result<()> {
     assert_eq!(wide[0], batch[1]);
     assert_eq!(wide[0], wide[2001]);
     assert!(wide[1..2001].iter().all(Option::is_none));
+    let (wide, stats) = measure_queries(items.select::<Entry>().get_many(&many)).await;
+    let wide = wide?;
+    assert!((2..=4).contains(&stats.statements));
+    assert_eq!(stats.rows_returned, 1);
+    assert_eq!(wide[0], typed[1]);
+    assert_eq!(wide[0], wide[2001]);
+    assert!(wide[1..2001].iter().all(Option::is_none));
 
     Ok(())
 }
@@ -451,6 +528,14 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
     // omitted schema field or actor-hidden grouping key.
     let (result, stats) = measure_queries(async {
         let mut items = STOCK.read(tx)?.stocked();
+        assert!(matches!(
+            items
+                .refine(Filter::all())
+                .select::<Hidden>()
+                .get_many(&[])
+                .await,
+            Err(Error::Forbidden)
+        ));
         assert!(matches!(
             items.grouped(c.price, metrics).await,
             Err(Error::Forbidden)
@@ -539,6 +624,11 @@ async fn restricted_reads(tx: &mut Transaction) -> Result<()> {
 // Keep the same read view for all three checks. Each phase owns only
 // its own query futures and returns before the HTTP report starts.
 pub(crate) async fn exercise(app: &Application) -> Result<()> {
+    // A mounted model cannot recover storage access through an empty batch.
+    assert!(matches!(
+        assert_queries(0, app.scope(Item::select::<Entry>().get_many(&[]))).await,
+        Err(Error::Forbidden)
+    ));
     let mut tx = app.snapshot().await?;
     grouped_reads(&mut tx).await?;
     ordered_reads(&mut tx).await?;

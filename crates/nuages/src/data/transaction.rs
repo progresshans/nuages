@@ -279,6 +279,18 @@ impl Transaction {
             .await
     }
 
+    /// Fetch one position per requested key on this transaction. Missing and
+    /// filtered rows yield `None`. Use a snapshot for a stable view across batches.
+    pub async fn get_many<M: Model>(
+        &mut self,
+        query: &Query<M>,
+        ids: &[M::Id],
+    ) -> Result<Vec<Option<M>>> {
+        self.prepare(query)?
+            .get_many_on(&mut self.inner, ids, M::FIELDS.iter(), M::decode)
+            .await
+    }
+
     /// Read a matching row while retaining the write lock until this
     /// transaction ends. SQLite already reserved the writer at begin.
     pub async fn lock<M: Model>(&mut self, query: &Query<M>, id: impl RecordKey<M>) -> Result<M> {

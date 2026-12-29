@@ -43,30 +43,21 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
     let member = membership(cmd, org).await?;
     let orders = Purchase::owned_by(member.user).order_by(Purchase::TOTAL_MINOR.desc());
     let totals = totals_by_currency(cmd, &orders).await?;
-    let ranked = cmd
-        .ranked_page(
-            orders
-                .project((
-                    Purchase::ID,
-                    Purchase::TOTAL_MINOR,
-                    Purchase::BUYER_ACKNOWLEDGED,
-                ))
-                .partition_by(Purchase::CURRENCY, Ranking::Rank),
-            page,
-            PAGE_SIZE,
-        )
-        .await?;
-
-    let ids: Vec<_> = ranked.items.iter().map(|row| row.value.0).collect();
-    let mut items = Vec::with_capacity(ids.len());
-    if !ids.is_empty() {
-        // Read each line's quantity and current product in the same query.
-        // The purchase scope is reapplied to the selected page's keys.
-        let lines = Line::select::<SpendingLine>().asc(|line| line.product);
-        let mut purchases = cmd.prefetch(&orders, &ids, Line::PURCHASE, &lines).await?;
-        for row in ranked.items {
+    let lines = Line::select::<SpendingLine>().asc(|line| line.product);
+    let expenses = orders
+        .project((
+            Purchase::ID,
+            Purchase::TOTAL_MINOR,
+            Purchase::BUYER_ACKNOWLEDGED,
+        ))
+        .partition_by(Purchase::CURRENCY, Ranking::Rank)
+        .load_page(cmd, page, PAGE_SIZE)
+        .await?
+        .prefetch(Line::PURCHASE, &lines)
+        .await?
+        .into_page()
+        .try_map(|(row, lines)| {
             let (id, amount, acknowledged) = row.value;
-            let lines = purchases.remove(&id).ok_or(Error::Storage)?;
             let mut units = 0_i64;
             let mut products = Vec::with_capacity(lines.len());
             for line in lines {
@@ -78,7 +69,7 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
             if products.is_empty() {
                 return Err(Error::Storage);
             }
-            items.push(Expense {
+            Ok(Expense {
                 id,
                 currency: row.partition,
                 rank: dto::PositiveCount::new(row.rank)?,
@@ -86,14 +77,13 @@ pub async fn report(cmd: &mut Command, org: Key<Organization>, page: u32) -> Res
                 units: dto::PositiveCount::new(units)?,
                 products,
                 acknowledged: acknowledged.unwrap_or(false),
-            });
-        }
-    }
+            })
+        })?;
     Ok(Report {
         totals,
-        items,
-        page,
-        has_next: ranked.has_next,
+        items: expenses.items,
+        page: expenses.page,
+        has_next: expenses.has_next,
     })
 }
 

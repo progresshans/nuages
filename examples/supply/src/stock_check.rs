@@ -4,6 +4,12 @@ use super::inventory::{Product, STOCK, inventory_reader};
 use nuages::prelude::*;
 use serde_json::{Value, json};
 
+// Preserve the scanner's public wire format independently of new inventory columns.
+projection! {
+    #[derive(serde::Serialize)]
+    Scan for Product { id, sku, #[from_query(display)] on_hand }
+}
+
 pub(super) fn route() -> Route {
     Route::get("supply.stock_check", "/api/stock-check/", schema, check)
         .query(QueryParam::text("id").required().repeated())
@@ -17,16 +23,12 @@ async fn check(ctx: Context) -> Result<Response> {
     if !inventory_reader(report.actor()) {
         return Err(Error::Forbidden);
     }
-    let mut rows = STOCK.read(&mut report)?.get_many(&ids).await?;
+    let rows = STOCK
+        .read(&mut report)?
+        .select::<Scan>()
+        .get_many(&ids)
+        .await?;
     report.commit().await?;
-    for row in rows.iter_mut().flatten() {
-        // Keep the scanner's output stable if inventory gains more fields.
-        let fields = row.as_object_mut().ok_or(Error::Internal)?;
-        fields.retain(|key, _| matches!(key.as_str(), "id" | "sku" | "on_hand"));
-        if fields.len() != 3 {
-            return Err(Error::Forbidden);
-        }
-    }
     ctx.json(json!({"items":rows}))
 }
 

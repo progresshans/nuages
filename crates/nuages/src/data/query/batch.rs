@@ -10,6 +10,35 @@ mod mutation;
 pub(in crate::data) const GROUP_BINDS: usize = 900;
 
 impl<M: Model> Query<M> {
+    // Read only the requested fields plus the key used to restore positions.
+    // Each repeated position gets a fresh decode of the same borrowed row.
+    // Neither models nor the fields of a projection need to implement Clone.
+    pub(crate) async fn get_many_on<V: Send>(
+        &self,
+        conn: &mut Conn,
+        ids: &[M::Id],
+        fields: impl Iterator<Item = &'static Field> + Clone + Send,
+        decode: impl Fn(&Row) -> Result<V> + Sync,
+    ) -> Result<Vec<Option<V>>> {
+        let dialect = conn.dialect();
+        let width = self.key_capacity(dialect, 0)?;
+        let key = M::field("id")?;
+        let column = Column::<M, M::Id>::__new(key);
+        let extra = (!fields.clone().any(|field| field == key)).then_some(key);
+        let (keys, mut results) = crate::data::keyed_rows(ids);
+        for batch in keys.chunks(width) {
+            let query = self.refine(column.is_in(batch.iter().copied()));
+            let sql = query.row_selection(dialect, fields.clone().chain(extra), &[], None)?;
+            sql.collect_rows(conn, |raw| {
+                let row = Row(raw);
+                let id = M::Id::read(&row, key.column)?;
+                results.insert(id, decode(&row)?, |_| decode(&row))
+            })
+            .await?;
+        }
+        Ok(results.items)
+    }
+
     pub(in crate::data) async fn lock_many(
         &self,
         conn: &mut Conn,
@@ -57,6 +86,27 @@ impl<M: Model> Query<M> {
             .map(|(id, value)| (id, None, [column.set(value)]))
             .collect();
         self.update_many(conn, rows).await
+    }
+}
+
+impl<M: Model, S: Selection<M>> Projection<'_, M, S> {
+    pub(crate) async fn get_many_on<V: Send>(
+        self,
+        conn: &mut Conn,
+        ids: &[M::Id],
+        build: fn(S::Output) -> V,
+    ) -> Result<Vec<Option<V>>> {
+        let mut columns = Vec::new();
+        self.selection.fields(&mut columns)?;
+        let names = columns
+            .iter()
+            .map(|f| f.column.to_owned())
+            .collect::<Vec<_>>();
+        self.query
+            .get_many_on(conn, ids, columns.iter().copied(), |row| {
+                Ok(build(S::decode(row, &mut names.iter())?))
+            })
+            .await
     }
 }
 
