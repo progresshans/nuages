@@ -135,6 +135,27 @@ macro_rules! column_selectors {
             self.filter(predicate($model::cols()))
         }
 
+        /// Remove matching rows. Unknown (SQL NULL) is a non-match.
+        /// The predicate cannot undo the input's scope or field restrictions.
+        #[must_use]
+        $vis fn exclude(self, condition: impl Into<$crate::data::Filter<$model>>) -> Self {
+            let condition: $crate::data::Filter<$model> = condition.into();
+            self.filter(condition.non_matches())
+        }
+
+        /// Build an exclusion once using this model's typed columns.
+        #[must_use]
+        $vis fn exclude_with<P>(
+            self,
+            predicate: impl FnOnce(&<$model as $crate::data::HasColumns>::Columns) -> P,
+        ) -> Self
+        where
+            $model: $crate::data::HasColumns,
+            P: Into<$crate::data::Filter<$model>>,
+        {
+            self.exclude(predicate($model::cols()))
+        }
+
         $crate::data::sort_selectors!($vis for $model => Self);
     };
 }

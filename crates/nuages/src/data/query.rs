@@ -345,6 +345,7 @@ enum Expr {
     And(Arc<Expr>, Arc<Expr>),
     Or(Arc<Expr>, Arc<Expr>),
     Not(Arc<Expr>),
+    Exclude(Arc<Expr>),
     Related {
         model: TypeId,
         table: &'static str,
@@ -364,7 +365,7 @@ impl Expr {
                 a.visit_local(field)?;
                 b.visit_local(field)
             }
-            Self::Not(inner) => inner.visit_local(field),
+            Self::Not(inner) | Self::Exclude(inner) => inner.visit_local(field),
             Self::Related { .. } => Err(Error::Forbidden),
             Self::Computed(test) => test.visit_local(field),
             Self::Compare(left, _, Operand::Column(right)) => {
@@ -406,6 +407,12 @@ impl<M> Filter<M> {
     }
     pub fn or(self, other: Self) -> Self {
         Self::new(Expr::Or(self.0, other.0))
+    }
+
+    // Exclude only matching rows. Unlike SQL NOT, an unknown predicate
+    // does not match and therefore leaves the row in the result.
+    pub(crate) fn non_matches(self) -> Self {
+        Self::new(Expr::Exclude(self.0))
     }
 
     /// Keep each parent once if any child in the supplied scope exists.
@@ -555,7 +562,7 @@ impl<M: Entity> Query<M> {
                     ..
                 } => permits(*model, table) && allowed(predicate, permits),
                 Expr::And(a, b) | Expr::Or(a, b) => allowed(a, permits) && allowed(b, permits),
-                Expr::Not(child) => allowed(child, permits),
+                Expr::Not(child) | Expr::Exclude(child) => allowed(child, permits),
                 Expr::Computed(test) => test.visit_local(&mut |_| Ok(())).is_ok(),
                 Expr::Constant(_)
                 | Expr::Eq(..)
@@ -836,6 +843,12 @@ fn predicate(
         Expr::Not(child) => {
             sql.push("NOT ");
             predicate(sql, dialect, organization, child, level)?;
+        }
+        Expr::Exclude(child) => {
+            // Test the full predicate once, including NULL operands in AND/OR.
+            // Tenant, parent and visibility guards are outside this node.
+            predicate(sql, dialect, organization, child, level)?;
+            sql.push(" IS NOT TRUE");
         }
         Expr::Related {
             table,
