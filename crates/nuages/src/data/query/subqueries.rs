@@ -117,7 +117,7 @@ impl Expr {
                 a.check_subquery(read)?;
                 b.check_subquery(read)
             }
-            Self::Not(expr) => expr.check_subquery(read),
+            Self::Not(expr) | Self::Exclude(expr) => expr.check_subquery(read),
             Self::Related {
                 link, predicate, ..
             } => match &link.kind {

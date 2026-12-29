@@ -4,7 +4,7 @@
 
 use super::{Error, Path, Result, Tokens, Type, quote, runtime};
 use quote::ToTokens;
-use syn::{FnArg, ImplItem, ImplItemFn, ItemImpl, Pat, ReturnType};
+use syn::{FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, Pat, ReturnType, ext::IdentExt};
 
 pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
     let Type::Path(path) = &*block.self_ty else {
@@ -50,11 +50,20 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
         }
 
         let attrs = &method.attrs;
+        let signature = &method.sig;
+        let function = &signature.ident;
+        if let Some(error) = name_error(function) {
+            // Let rustc evaluate the same feature gates as the original method.
+            let gates = attrs
+                .iter()
+                .filter(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"));
+            let diagnostic = error.into_compile_error();
+            methods.extend(quote! { #(#gates)* #diagnostic });
+            continue;
+        }
         let must_use = (!attrs.iter().any(|attr| attr.path().is_ident("must_use")))
             .then(|| quote!(#[must_use]));
-        let signature = &method.sig;
         let body = &method.block;
-        let function = &signature.ident;
         let mut inputs = Vec::new();
         let mut arguments = Vec::new();
         for argument in signature.inputs.iter().skip(1) {
@@ -109,6 +118,38 @@ pub(super) fn expand(model: Path, block: ItemImpl) -> Result<Tokens> {
     })
 }
 
+// A starter can hide a Model function. On QueryScope receivers a by-value
+// extension can win over a borrowed method (including Clone), or be ambiguous
+// on a generic source. List one owner per name, including the operations
+// shared by Selected and Query. Query::new has no receiver and cannot collide.
+// Check existing #[queryset] declarations when adding a new operation here.
+fn name_error(ident: &Ident) -> Option<Error> {
+    let name = ident.unraw().to_string();
+    let owner = match name.as_str() {
+        "query" | "cols" | "create" | "get_or_create" | "update_or_create" | "field"
+        | "assignment" | "id" | "revision" | "value" => "Model",
+        "filter" | "filter_with" | "exclude" | "exclude_with" | "order_by" | "then_by"
+        | "clear_ordering" | "asc" | "desc" | "then_asc" | "then_desc" => "QueryScope",
+        "refine" | "get" | "one" | "first" | "all" | "count" | "exists" | "keys" | "page"
+        | "page_as" | "cursor_page" | "limit" | "offset" | "select" | "project"
+        | "project_with" | "aggregate" | "group_by" | "subquery" | "related" | "referenced_by"
+        | "related_count" | "related_first" | "related_measure" | "update" | "delete" => "Query",
+        "get_many" | "load_page" | "prefetch" | "project_page" | "project_page_with"
+        | "aggregate_for" | "aggregate_with" | "grouped" | "grouped_with" | "grouped_page"
+        | "grouped_page_with" => "ReadScope",
+        "narrow" | "for_parent" => "Objects",
+        "in_organization" | "stream" => "ResourceQuery",
+        "clone" => "Clone",
+        _ => return None,
+    };
+    Some(Error::new_spanned(
+        ident,
+        format!(
+            "queryset method `{name}` is reserved for `{owner}::{name}`. Try a distinct name such as `with_{name}`"
+        ),
+    ))
+}
+
 fn method(item: &ImplItem) -> Result<&ImplItemFn> {
     let ImplItem::Fn(method) = item else {
         return Err(Error::new_spanned(item, "a queryset contains only methods"));
@@ -151,6 +192,54 @@ fn method(item: &ImplItem) -> Result<&ImplItemFn> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identify_conflicts_at_the_declaration_and_suggest_a_usable_name() {
+        for name in [
+            "count",
+            "r#count",
+            "query",
+            "cols",
+            "get",
+            "filter",
+            "filter_with",
+            "one",
+            "page",
+            "get_many",
+            "select",
+            "order_by",
+            "refine",
+            "stream",
+            "narrow",
+            "clone",
+        ] {
+            let source = format!("pub fn {name}(self) -> Self {{ self }}");
+            let item: ImplItemFn = syn::parse_str(&source).unwrap();
+            let error = name_error(&item.sig.ident).unwrap();
+            assert_eq!(error.span().start().column, source.find(name).unwrap());
+            assert_eq!(error.span().end().column, source.find('(').unwrap());
+            let name = name.trim_start_matches("r#");
+            let suggestion = format!("with_{name}");
+            assert!(error.to_string().contains(&format!("::{name}")));
+            assert!(error.to_string().contains(&suggestion));
+            assert!(name_error(&syn::parse_str(&suggestion).unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn allow_distinct_names_and_operations_on_unrelated_receivers() {
+        for name in [
+            "stocked",
+            "by_count",
+            "counted",
+            "new",
+            "distinct",
+            "insert_many",
+            "r#type",
+        ] {
+            assert!(name_error(&syn::parse_str(name).unwrap()).is_none());
+        }
+    }
 
     #[test]
     fn reject_methods_that_cannot_return_the_original_source() {

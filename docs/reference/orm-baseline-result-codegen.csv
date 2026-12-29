@@ -1,0 +1,19 @@
+definition,call,codegen
+projection,page_map,error: reached the recursion limit while instantiating `<*const Card as std::fmt::Pointer>::fmt`
+projection,page_try_map,error: reached the recursion limit while instantiating `<*const Card as std::fmt::Pointer>::fmt`
+projection,cursor_map,error: reached the recursion limit while instantiating `<*const Card as std::fmt::Pointer>::fmt`
+projection,explicit_loop,OK
+projection,for_each,OK
+projection,collect_result,error: reached the recursion limit while instantiating `<*const Card as std::fmt::Pointer>::fmt`
+projection,collect_other,error: reached the recursion limit while instantiating `<*const Card as std::fmt::Pointer>::fmt`
+projection,borrowed_copy,OK
+projection,into_vec,error: reached the recursion limit while instantiating `<*const Card as std::fmt::Pointer>::fmt`
+derive,page_map,OK
+derive,page_try_map,OK
+derive,cursor_map,OK
+derive,explicit_loop,OK
+derive,for_each,OK
+derive,collect_result,OK
+derive,collect_other,OK
+derive,borrowed_copy,OK
+derive,into_vec,OK

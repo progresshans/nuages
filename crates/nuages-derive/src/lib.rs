@@ -78,7 +78,10 @@ pub fn projection(input: TokenStream) -> TokenStream {
 /// chain methods on existing queries, requests and resource reports.
 /// The model also receives a static entry point for each method.
 /// All methods must share one visibility and take `self` by value,
-/// returning `Self`. See `nuages::data::QuerySet` for a complete example.
+/// returning `Self`. Choose a name distinct from built-in model and query
+/// methods, such as `with_count` instead of `count`. A free function like
+/// `fn count<Q: QueryScope<Product>>(source: Q) -> Q` can keep the original name.
+/// See `nuages::data::QuerySet` for examples.
 #[proc_macro_attribute]
 pub fn queryset(model: TokenStream, input: TokenStream) -> TokenStream {
     queryset::expand(

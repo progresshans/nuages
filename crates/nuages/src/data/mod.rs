@@ -556,6 +556,34 @@ pub trait Model: Entity + Sized {
         Self::query().filter_with(predicate)
     }
 
+    /// Build a typed filter using the same spelling as any query scope.
+    fn filter_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    where
+        Self: HasColumns,
+        P: Into<Filter<Self>>,
+    {
+        Self::filter(predicate)
+    }
+
+    /// Start with rows for which the supplied condition is false or unknown.
+    /// `!predicate` still follows SQL NOT and leaves an unknown value unknown.
+    fn exclude<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    where
+        Self: HasColumns,
+        P: Into<Filter<Self>>,
+    {
+        Self::query().exclude_with(predicate)
+    }
+
+    /// Use the same closure syntax on the model and in a longer chain.
+    fn exclude_with<P>(predicate: impl FnOnce(&<Self as HasColumns>::Columns) -> P) -> Query<Self>
+    where
+        Self: HasColumns,
+        P: Into<Filter<Self>>,
+    {
+        Self::exclude(predicate)
+    }
+
     /// Start with an explicit ordering, replacing any previous ordering
     /// when the same method is called again on the query.
     fn order_by(order: impl OrderTerms<Order<Self>>) -> Query<Self> {
