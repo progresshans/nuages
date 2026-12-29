@@ -34,12 +34,13 @@ pub fn app() -> App {
 fn configure(app: App, events: Resource<Event>, bookings: Resource<Reservation>) -> App {
     #[cfg(feature = "translations")]
     let app = app.locale(presentations::english());
-    // Keep the public guide available during short bursts at the doors.
-    // The read reserve is part of the active request limit.
+    // Leave room for the guide and other operations such as reservations
+    // during a burst of sign-ins. Both reserves fit inside the active limit.
     let app = app
         .accounts(accounts())
         .request_capacity(64, 4096)
         .request_read_reserve(8)
+        .request_write_reserve(8)
         .request_wait_timeout(Duration::from_secs(15));
     #[cfg(feature = "html")]
     let app = app

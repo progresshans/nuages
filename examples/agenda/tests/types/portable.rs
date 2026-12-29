@@ -533,6 +533,7 @@ async fn public_guide_keeps_a_place_while_writes_and_logins_share_capacity() -> 
     let site = agenda::app()
         .request_capacity(2, 0)
         .request_read_reserve(1)
+        .request_write_reserve(0)
         .route(pause)
         .test()
         .await?;

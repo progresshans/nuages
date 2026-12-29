@@ -46,13 +46,14 @@ impl Plan {
         let (name, profile) = match env::var("NUAGES_LOGIN_PROFILE").as_deref() {
             Ok("default") => ("default", None),
             Ok("capacity") => ("capacity", None),
+            Ok("reads_only") => ("reads_only", None),
             Ok("no_reserve") => ("no_reserve", None),
             Ok("argon7") => ("argon7", Some(Argon2id7MiB)),
             Ok("argon19") => ("argon19", Some(Argon2id19MiB)),
             Ok("pbkdf2") => ("pbkdf2", Some(Pbkdf2Sha256)),
             _ => {
                 return Err(Error::Invalid(
-                    "select NUAGES_LOGIN_PROFILE=default, capacity, no_reserve, argon7, argon19 or pbkdf2",
+                    "select NUAGES_LOGIN_PROFILE=default, capacity, reads_only, no_reserve, argon7, argon19 or pbkdf2",
                 ));
             }
         };
@@ -88,7 +89,8 @@ impl Plan {
         // comparisons, admit an entire burst and keep CPU/queue limits equal.
         let app = match profile {
             None if name == "capacity" => app.accounts(capacity()?),
-            None if name == "no_reserve" => app.request_read_reserve(0),
+            None if name == "reads_only" => app.request_write_reserve(0),
+            None if name == "no_reserve" => app.request_read_reserve(0).request_write_reserve(0),
             None => app,
             // A profile comparison must not inherit a shorter HTTP budget.
             Some(p) => app.request_wait_timeout(Duration::from_secs(300)).accounts(
