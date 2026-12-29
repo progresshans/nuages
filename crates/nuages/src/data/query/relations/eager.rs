@@ -290,7 +290,11 @@ impl<'t, 'q, M: Model, V> RelatedPage<'t, 'q, M, V> {
         Ok(self)
     }
 
-    fn new(tx: &'t mut Transaction, query: &'q Query<M>, rows: Page<(M::Id, V)>) -> Self {
+    pub(in crate::data::query) fn new(
+        tx: &'t mut Transaction,
+        query: &'q Query<M>,
+        rows: Page<(M::Id, V)>,
+    ) -> Self {
         Self {
             tx,
             query,
