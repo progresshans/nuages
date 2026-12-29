@@ -2,9 +2,31 @@
 
 **개발판을 소스 묶음과 Git으로 설치할 수 있다.** 공개 레지스트리 발행과 운영 지원 선언은 보류한다. [설치와 파일 확인](PACKAGING.md) · [기존 앱 이전](UPGRADING.md#p66-앱을-현행-개발판으로-옮기기) · [지원과 호환성](SUPPORT.md) · [보안 제보](../SECURITY.md)
 
+## ORM과 마이그레이션 통합 검사
+
+**[e4d01029](https://github.com/progresshans/nuages/tree/e4d01029edde83111df147d4a00024ef5b67fe19)의 ORM과 마이그레이션을 확인했다.** [검수표 34개](ORM_CHECKLIST.md#검증-결과) · [기존 앱 이전](UPGRADING.md#orm과-마이그레이션-변경-적용하기) · [실행 비용](ORM_PERFORMANCE.md#권한-조회와-묶음-쓰기-실측) · [PR별 CI와 검토](reference/orm-pr.csv)
+
+| 소스와 실행 | 확인한 범위 |
+| --- | --- |
+| [e0bbda53](https://github.com/progresshans/nuages/tree/e0bbda53426cafc86d30afbe184fd34cd7bdaa8b) · [첫 워크스페이스](https://github.com/progresshans/nuages/actions/runs/52443309111/job/162231441051) | Rust 1.95.0에서 일반 644개와 문서 예제 33개가 통과했다. SQLite와 각 서버에서 통합 검사를 실행하고 MySQL 갱신 비용을 확인했다. |
+| [e4d01029](https://github.com/progresshans/nuages/tree/e4d01029edde83111df147d4a00024ef5b67fe19) · [수정 후 워크스페이스](https://github.com/progresshans/nuages/actions/runs/52446320877/job/162241310215) | Linux x86_64, Rust 1.95.0, 전체 Cargo 기능과 `verify` 프로필에서 일반 648개와 문서 예제 33개가 통과했다. PostgreSQL 17.12와 MySQL 8.4.13에서 [각 41개 경로](reference/orm-server-cases.csv)를 실행했다. 두 드라이버를 각각 단독으로 사용하는 생성 앱에서도 이력 적용·권한·버전 충돌·재시작을 확인했다. |
+| [e4d01029](https://github.com/progresshans/nuages/tree/e4d01029edde83111df147d4a00024ef5b67fe19) · [별도 실행 구분](reference/orm-manual-selection.csv) | 기본 실행에서 제외된 39개를 통과 수에 합산하지 않았다. 격리 DB 26개, 시험용 제공자 5개, 복원 1개, 부하·대량 읽기 6개를 따로 실행했다. 최적화한 로그인 알고리즘 전용 비교 1개는 이번에 실행하지 않았다. |
+| [e4d01029](https://github.com/progresshans/nuages/tree/e4d01029edde83111df147d4a00024ef5b67fe19) · [외부 소비자](RESEARCH.md#조회와-변경-초안의-재검증) | macOS Apple Silicon, Rust 1.100.1. 바이너리 15개, 호출식 569개, 공개 경로와 서명, 명명 충돌, 187개 SQLite 결과를 대조했다. 조직이 없는 사용자가 관련 행을 조회할 때 실제 참조와 NULL인 참조를 구분한 회귀 검사도 실행했다. |
+| [e0bbda53](https://github.com/progresshans/nuages/tree/e0bbda53426cafc86d30afbe184fd34cd7bdaa8b) · [독립 앱](https://github.com/progresshans/nuages/actions/runs/52443309111/job/162231441090) | macOS Apple Silicon, Rust 1.101.0. 소스 묶음으로 minimal·Lantern·Board를 설치하고 고정 Git 커밋으로 API와 별도 모듈을 생성했다. 네 앱의 권한 검사가 통과했다. Lantern에서 비공개 접근 404와 충돌 409, 전달 1건과 재시작을 확인했다. |
+| [e0bbda53](https://github.com/progresshans/nuages/tree/e0bbda53426cafc86d30afbe184fd34cd7bdaa8b) · [Orchard 이전과 복원](https://github.com/progresshans/nuages/actions/runs/52443309111/job/162231440918) | SQLite 3.45.1, PostgreSQL 17.12, MySQL 8.4.13. 업그레이드 중 잠금 실패 시 원본을 보존했다. [재개 및 복원](reference/orm-recovery.csv)에서 각 구간의 재실행은 0건, 기존 이력 8개의 지문과 세션 두 개는 유지됐다. 복사한 DB에 새 글을 쓴 뒤 원본이 그대로인지 대조했다. |
+| [e0bbda53](https://github.com/progresshans/nuages/tree/e0bbda53426cafc86d30afbe184fd34cd7bdaa8b) · [설치 묶음](https://github.com/progresshans/nuages/actions/runs/52443309111/job/162231444832)과 [인터페이스](https://github.com/progresshans/nuages/actions/runs/52443309111/job/162231440634) | 격리한 로컬 레지스트리에만 패키지를 올려 CLI와 앱을 설치했다. 클라이언트 5종과 JavaScript 테스트 53개, 타입·브라우저 빌드·Rust 문서 링크를 확인했다. |
+
+### 첫 측정 뒤 수정한 부분
+
+- [앱별 이전 안내](https://github.com/progresshans/nuages/pull/539)는 검토 명령을 다시 실행할 수 있도록 앱 이름·작업 이름·명시한 선행 이력을 유지한다. [점유된 물리 이름](https://github.com/progresshans/nuages/pull/540)은 새로 만들 테이블이나 열로 제안하지 않는다. 기존 테이블의 단순한 모델명 변경은 계속 검토 후보로 제시한다.
+- [지연된 자식 권한 검사](https://github.com/progresshans/nuages/pull/541)는 참조가 비었을 때 불필요한 자식의 조직 조건으로 부모를 거절하던 문제를 고쳤다. [첫 소비 앱의 구현](https://github.com/progresshans/nuages/tree/72b0cd6598480b659776b59b815fa9c0c7c3bebd)에서 `Forbidden`을 재현한 뒤, 같은 검사로 누락·NULL·실제 권한 오류를 구별했다.
+- [MySQL 충돌 처리](https://github.com/progresshans/nuages/pull/542)는 조건이 맞으면 현재 조직의 키만 잠그고 일괄 처리한다. 복수 고유 제약 등 행별 확인이 필요한 상황과 새 행 삽입 중의 추가 충돌은 따로 처리한다.
+
+[두 번째 실행](https://github.com/progresshans/nuages/actions/runs/52446320877)은 `release-workspace`만 선택했다. 독립 앱, Orchard 전체 전환, 패키지 및 클라이언트 생성은 위 첫 소스에서의 결과다. 이번 검증은 격리된 설치의 동작과 비용을 다룬다. 정식 발행, 실제 운영 트래픽과 장기 장애 복구는 포함하지 않는다.
+
 ## 서버 요청 관리와 로그인 정책
 
-**[최종 실행 소스 5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f)**. [계정별 실패 제한](SECURITY.md#로그인-실패와-서버-과부하)을 선택하고 [서비스 전체 대기](RUNTIME.md#서버-전체의-요청-수용량)를 조정할 수 있다. 이전 개발판에서 설정을 생략했다면 [이전 안내](UPGRADING.md#서버-요청-관리로-이전하기)를 먼저 확인한다. 소스와 실행한 검사를 다음과 같이 구분한다.
+**[로그인 변경 검증 소스 5f115c68](https://github.com/progresshans/nuages/tree/5f115c68716d233d3b7357c149bd293fefe7e26f)**. [계정별 실패 제한](SECURITY.md#로그인-실패와-서버-과부하)을 선택하고 [서비스 전체 대기](RUNTIME.md#서버-전체의-요청-수용량)를 조정할 수 있다. 이전 개발판에서 설정을 생략했다면 [이전 안내](UPGRADING.md#서버-요청-관리로-이전하기)를 먼저 확인한다. 소스와 실행한 검사를 다음과 같이 구분한다.
 
 | 소스와 검사 | 확인한 범위 |
 | --- | --- |

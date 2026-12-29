@@ -1,0 +1,31 @@
+case,level,outcome,detail
+shadow52.rs,compile_fail,expected diagnostic,queryset method `count` is reserved for `Query::count`. Try a distinct name such as `with_count`
+shadow53.rs,compile_fail,expected diagnostic,queryset method `count` is reserved for `Query::count`. Try a distinct name such as `with_count`
+shadow54.rs,compile_fail,expected diagnostic,queryset method `count` is reserved for `Query::count`. Try a distinct name such as `with_count`
+map_projection_into_explicit.rs,codegen-0,built,consumer code only
+map_projection_into_int.rs,codegen-0,built,consumer code only
+map_projection_into_loop.rs,codegen-0,built,consumer code only
+map_projection_into_string.rs,codegen-0,built,consumer code only
+map_projection_into_tuple.rs,codegen-0,built,consumer code only
+map_projection_iter_string.rs,codegen-0,built,consumer code only
+page_projection_borrowed_copy.rs,codegen-0,built,consumer code only
+page_projection_collect_other.rs,codegen-0,built,consumer code only
+page_projection_collect_result.rs,codegen-0,built,consumer code only
+page_projection_cursor_map.rs,codegen-0,built,consumer code only
+page_projection_explicit_loop.rs,codegen-0,built,consumer code only
+page_projection_for_each.rs,codegen-0,built,consumer code only
+page_projection_into_vec.rs,codegen-0,built,consumer code only
+page_projection_page_map.rs,codegen-0,built,consumer code only
+page_projection_page_try_map.rs,codegen-0,built,consumer code only
+representation_alias.rs,codegen-0,built,consumer code only
+representation_debug.rs,codegen-0,built,consumer code only
+representation_display.rs,codegen-0,built,consumer code only
+representation_display_and_name.rs,codegen-0,built,consumer code only
+representation_dto.rs,codegen-0,built,consumer code only
+representation_just_name.rs,codegen-0,built,consumer code only
+representation_named_macro.rs,codegen-0,built,consumer code only
+representation_public.rs,codegen-0,built,consumer code only
+representation_shared.rs,codegen-0,built,consumer code only
+real.rs,codegen-3,built,consumer code only
+page_macro.rs,codegen-3,built,consumer code only
+inferred.rs,codegen-3,built,consumer code only
