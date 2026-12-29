@@ -2,8 +2,8 @@
 //! Keep the typed key for grouping embedded rows, independently of whether
 //! the response exposes it. Never construct a model with missing fields.
 use super::{
-    BTreeMap, Column, Conn, Field, Json, Model, Page, Query, Result, Row, Store, decode_page,
-    decode_relations, paging,
+    BTreeMap, Column, Conn, Dialect, Field, Joined, Json, Model, Page, Query, Result, Row, Sql,
+    Store, decode_join, decode_page, decode_relations, ident, paging, relations::bind_limit,
 };
 use crate::data::ColumnReader;
 
@@ -60,13 +60,21 @@ impl<M: Model> ReadColumns<M> {
     }
 
     pub(super) fn decode(&self, row: &Row) -> Result<SelectedRow<M>> {
-        let id = M::Id::read(row, self.key.field().column)?;
+        self.decode_as(row, None)
+    }
+
+    fn decode_as(&self, row: &Row, aliases: Option<&[String]>) -> Result<SelectedRow<M>> {
+        let id = M::Id::read(
+            row,
+            aliases.map_or(self.key.field().column, |names| &names[0]),
+        )?;
         let mut fields = Vec::with_capacity(self.fields.len() + usize::from(self.show_key));
         if self.show_key {
             fields.push((self.key.field(), id.json()));
         }
-        for &(field, read) in &self.fields {
-            fields.push((field, read(row, field.column)?));
+        for (index, &(field, read)) in self.fields.iter().enumerate() {
+            let column = aliases.map_or(field.column, |names| &names[index + 1]);
+            fields.push((field, read(row, column)?));
         }
         Ok(SelectedRow {
             key: id,
@@ -121,5 +129,105 @@ impl<M: Model> ReadColumns<M> {
         decode_page(sql.fetch_all(conn).await?, number, size, |row| {
             self.decode(row)
         })
+    }
+}
+
+// The schema and visibility query are bound to the child model before
+// erasing its type. SQL aliases never collide with physical model columns.
+type Condition = dyn Fn(&mut Sql, Dialect) -> Result<()> + Send + Sync;
+type LeafDecoder<'a> = dyn Fn(&Row) -> Result<Option<Json>> + Send + Sync + 'a;
+
+pub(crate) struct JoinedLeaf<'a> {
+    pub(crate) via: &'static Field,
+    columns: Vec<(&'static Field, String)>,
+    condition: Box<Condition>,
+    decode: Box<LeafDecoder<'a>>,
+}
+
+impl<M: Model> ReadColumns<M> {
+    pub(crate) fn join<'a>(
+        self,
+        via: &'static Field,
+        target: Query<M>,
+        render: impl Fn(SelectedRow<M>) -> Json + Send + Sync + 'a,
+    ) -> Option<JoinedLeaf<'a>> {
+        if !self.joins.is_empty() || via.target != Some(M::TABLE) {
+            return None;
+        }
+        let names: Vec<_> = self
+            .columns()
+            .enumerate()
+            .map(|(i, _)| format!("$nested{i}"))
+            .collect();
+        let columns = self.columns().zip(names.iter().cloned()).collect();
+        Some(JoinedLeaf {
+            via,
+            columns,
+            condition: Box::new(move |sql, dialect| {
+                sql.push(" LEFT JOIN ")
+                    .push(ident(M::TABLE))
+                    .push(" AS q1 ON q1.id = q0.")
+                    .push(ident(via.column))
+                    .push(" AND (");
+                target.conditions(sql, dialect, 1)?;
+                sql.push(")");
+                Ok(())
+            }),
+            decode: Box::new(move |row| {
+                // The physical child key is the presence bit even if hidden.
+                if row.0.is_null(names[0].as_str())? {
+                    return Ok(None);
+                }
+                let value = render(self.decode_as(row, Some(&names))?);
+                Ok(value
+                    .as_object()
+                    .is_some_and(|o| !o.is_empty())
+                    .then_some(value))
+            }),
+        })
+    }
+}
+
+impl JoinedLeaf<'_> {
+    pub(super) fn project(&self, sql: &mut Sql, dialect: Dialect) {
+        for (field, name) in &self.columns {
+            sql.push(", ")
+                .push(field.expression(dialect, 1))
+                .push(" AS ")
+                .push(ident(name));
+        }
+    }
+
+    pub(super) fn join(&self, sql: &mut Sql, dialect: Dialect) -> Result<()> {
+        (self.condition)(sql, dialect)
+    }
+
+    // Decline the optimization before I/O when two independently valid
+    // predicates exceed the parameter budget of a combined statement.
+    pub(crate) async fn read<M: Model>(
+        &self,
+        conn: &mut Conn,
+        query: &Query<M>,
+        joins: &[(&Field, &str)],
+        id: Option<M::Id>,
+        number: u32,
+        size: u32,
+    ) -> Result<Option<Page<(Joined<M>, Option<Json>)>>> {
+        let dialect = conn.dialect();
+        let limit = if id.is_none() {
+            Some(paging(number, size)?)
+        } else {
+            None
+        };
+        let sql =
+            query.select_including(dialect, M::FIELDS.iter(), joins, id, limit, Some(self))?;
+        if sql.bind_count() > bind_limit(dialect) {
+            return Ok(None);
+        }
+        let rows = sql.fetch_all(conn).await?;
+        decode_page(rows, number, size, |row| {
+            Ok((decode_join(row, joins)?, (self.decode)(row)?))
+        })
+        .map(Some)
     }
 }

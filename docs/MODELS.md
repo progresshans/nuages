@@ -848,7 +848,7 @@ pub async fn inspect_items(tx: &mut Transaction) -> Result<()> {
 
 ### 고유 키로 생성과 갱신 구분하기
 
-조회와 저장을 분리하면 두 요청이 모두 행이 없다고 판단할 수 있다. [고유 키 연산](../crates/nuages/src/data/transaction/unique.rs)은 모델에 선언한 고유 제약을 사용한다. 아래 코드는 `use nuages::prelude::*;`로 시작한다. 앱에 등록한 저장 전용 모델과 쓰기 트랜잭션 `tx`를 사용한다. 조직, 접근 정책과 감사가 필요한 리소스는 기존 서비스와 [쓰기 처리기](API.md#p10-자동-처리를-교체하는-경계)를 거친다.
+조회와 저장을 분리하면 두 요청이 모두 행이 없다고 판단할 수 있다. [고유 키 연산](../crates/nuages/src/data/transaction/unique.rs)은 모델에 선언한 고유 제약을 사용한다. 아래 코드는 `use nuages::prelude::*;`로 시작하고 앱에 등록한 저장 전용 모델을 사용한다. 접근 정책과 감사가 필요한 리소스는 기존 서비스와 [쓰기 처리기](API.md#p10-자동-처리를-교체하는-경계)를 거친다.
 
 ```rust
 #[derive(Model)]
@@ -870,14 +870,22 @@ struct Count {
 }
 ```
 
+[현재 앱](#현재-앱과-트랜잭션-고르기)에서 모델 이름으로 호출하면 각 작업이 자체 쓰기 트랜잭션을 사용한다. 이미 열린 `atomic`, `tx.run`, `cmd.run` 안에서는 같은 연결과 조직 범위를 유지한다. 기존 행도 잠그므로 읽기 전용 스냅샷에서는 두 메서드 모두 거절한다.
+
 ```rust
 let b = Bin::cols();
-let (bin, created) = tx.get_or_create(
+let (bin, created) = Bin::get_or_create(
     [b.code.set("A".into())], [b.units.set(12)],
 ).await?;
-let (other, inserted) = tx.update_or_create(
+let (other, inserted) = Bin::update_or_create(
     [b.code.set("B".into())], [b.units.set(8)],
 ).await?;
+```
+
+[Shop 배송 담당자 등록](../examples/shop/src/delivery.rs)은 조직을 선택한 명령의 `cmd.run`에서 회원을 찾거나 생성하고, 권한 검사까지 성공해야 확정한다. 재시도 콜백처럼 쓰기 트랜잭션 `tx`를 빌려 쓰는 경우에는 `tx.get_or_create(key, defaults)`와 `tx.update_or_create(key, values)`를 호출한다. 다음은 같은 트랜잭션에서 여러 행을 삽입하는 예다.
+
+```rust
+let b = Bin::cols();
 let inserted_rows = tx.insert_many_on_conflict(
     vec![
         vec![b.code.set("A".into()), b.units.set(15)],
@@ -1226,6 +1234,12 @@ let products = Product::query().filter(Product::TAGS.matching(&named)?);
 - [상품 카드](../examples/shop/src/catalog.rs)의 `#[from_query(many = Tag, through = Product::TAGS)]`는 페이지에 포함된 상품의 태그만 묶어 읽는다. `query`와 `links`로 대상과 연결에 각각 조건을 붙일 수 있다. 직접 조합하는 `through(ProductTag, product, tag)`도 지원한다.
 - `edit`은 현재 트랜잭션의 조직 범위를 유지한다. 상품이나 태그에 추가 조건이 있으면 `edit_filtered(tx, &products, id, &tags)`를 사용한다. 교체할 때 기존 대상도 확인하며, 중간 모델에 별도 업무 값이나 필수 감사가 있으면 집합 단위 쓰기를 거절한다. [UUID와 교체 실패 검사](../crates/nuages/tests/storage/through.rs)
 - `links_for(id)`는 연결 행 자체의 조회를 만든다. 부모 리소스의 조회 권한은 호출자가 확인해야 한다. [Books](../examples/books/src/authors.rs)는 같은 스냅샷에서 책의 공개 여부를 먼저 확인하고 저자와 연결 키를 함께 조회한다. 연결별 감사와 삭제는 앱 명령이 담당한다.
+
+#### 참조 객체를 한 번에 읽는 경우
+
+[Books의 출판사](../examples/books/tests/library.rs)와 [Lantern의 주제](../dev/lantern/tests/ownership.rs)처럼 한 참조가 좁은 읽기 전용 스키마로 끝나면 단건 키 조회와 번호 페이지가 그 값을 함께 읽을 수 있다. 자식의 계정·조직·추가 조건은 LEFT JOIN의 ON에 적용한다. 부모의 정렬과 다음 페이지 여부는 달라지지 않는다. 참조가 비었거나 대상이 보이지 않으면 중첩 값은 null이다. 보이는 대상의 일부 값만 null인 경우에는 객체를 유지한다.
+
+행별 가림, 더 깊은 관계, 별도 선택기나 합친 SQL의 매개변수 한도가 걸리면 기존 묶음 조회를 사용한다. 커서와 복수 키 조회, 쓰기 후 응답도 별도 경로다. 요청 안에서 필요한 스냅샷과 권한 검사는 그대로 유지한다. [단건과 묶음 결과 비교](../crates/nuages/tests/storage/resource_reads/leaf.rs)
 
 #### 리소스 페이지에 자식과 집계 연결하기
 

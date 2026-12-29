@@ -7,6 +7,7 @@ use crate::{
 pub(in crate::commands) struct Make<'a> {
     app: Option<AppMigration>,
     dry_run: bool,
+    review: Option<bool>,
     data: Option<(&'a str, u32)>,
     edits: Vec<Edit<'a>>,
 }
@@ -16,6 +17,7 @@ enum Edit<'a> {
     RenameModel(&'a str, &'a str),
     ForeignKey(&'a str, &'a str),
     Fill(&'a str, &'a str, &'a str),
+    Widen(&'a str, &'a str),
     Nullability(&'a str, &'a str, bool),
     DropColumn(&'a str, &'a str),
     DropTable(&'a str),
@@ -27,6 +29,7 @@ impl Edit<'_> {
             Self::Rename(model, from, to) => files.rename(model, from, to),
             Self::RenameModel(from, to) => files.rename_model(from, to),
             Self::ForeignKey(model, column) => files.foreign_key(model, column),
+            Self::Widen(model, field) => files.widen(model, field),
             Self::Fill(model, field, value) => files.fill(model, field, value),
             Self::Nullability(model, field, nullable) => files.nullability(model, field, nullable),
             Self::DropColumn(model, field) => files.drop_column(model, field),
@@ -38,6 +41,8 @@ impl Edit<'_> {
 impl<'a> Make<'a> {
     pub(in crate::commands) fn parse(mut args: &[&'a str]) -> Result<Self> {
         let mut dry_run = false;
+        let mut review = false;
+        let mut json = false;
         let mut app = None;
         let mut node = None;
         let mut dependencies = Vec::new();
@@ -64,6 +69,22 @@ impl<'a> Make<'a> {
                 }
                 ["--dry-run", rest @ ..] if !dry_run => {
                     dry_run = true;
+                    args = rest;
+                }
+                ["--review", rest @ ..] if !review => {
+                    review = true;
+                    args = rest;
+                }
+                ["--json", rest @ ..] if !json => {
+                    json = true;
+                    args = rest;
+                }
+                ["--widen", model, field, rest @ ..]
+                    if ![model, field]
+                        .iter()
+                        .any(|s| s.is_empty() || s.starts_with('-')) =>
+                {
+                    edits.push(Edit::Widen(model, field));
                     args = rest;
                 }
                 ["--data", name, version, rest @ ..]
@@ -144,10 +165,17 @@ impl<'a> Make<'a> {
                 }
                 _ => {
                     return Err(Error::Invalid(
-                        "expected migrations make [--dry-run] [--rename <app.Model> <from> <to> ... | --fill <app.Model> <field> <JSON literal> | --nullability <app.Model> <field> required|optional | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --drop-column <app.Model> <old_field> | --drop-table <old.Model> | --data <name> <version>]",
+                        "expected migrations make --dry-run --review [--json] or migrations make [--dry-run] [--widen <app.Model> <field> | --rename <app.Model> <from> <to> ... | --fill <app.Model> <field> <JSON literal> | --nullability <app.Model> <field> required|optional | --foreign-key <app.Model> <physical_column> | --rename-model <old.Model> <new.Model> | --drop-column <app.Model> <old_field> | --drop-table <old.Model> | --data <name> <version>]",
                     ));
                 }
             }
+        }
+        if (json && !review)
+            || (review && (!dry_run || join || data.is_some() || !edits.is_empty()))
+        {
+            return Err(Error::Invalid(
+                "use --dry-run --review [--json] before specifying upgrades, data or a join",
+            ));
         }
         if data.is_some() && !edits.is_empty() {
             return Err(Error::Invalid(
@@ -173,6 +201,7 @@ impl<'a> Make<'a> {
             None
         };
         Ok(Self {
+            review: review.then_some(json),
             app,
             dry_run,
             data,
@@ -181,12 +210,34 @@ impl<'a> Make<'a> {
     }
 
     pub(in crate::commands) fn run(self, migrations: &Migrations) -> Result<String> {
+        let automatic = self.review.is_none() && self.data.is_none() && self.edits.is_empty();
+        match self.execute(migrations) {
+            Err(Error::Schema(reason)) if automatic => Err(Error::Schema(format!(
+                "{reason}. For valid history, inspect pending decisions with migrations make --dry-run --review"
+            ))),
+            result => result,
+        }
+    }
+
+    fn execute(self, migrations: &Migrations) -> Result<String> {
         let Self {
+            review,
             app,
             dry_run,
             data,
             edits,
         } = self;
+        if let Some(json) = review {
+            let draft = match &app {
+                Some(spec) => migrations.review_app_draft(spec)?,
+                None => migrations.review_draft()?,
+            };
+            return if json {
+                Ok(serde_json::to_string_pretty(&draft)?)
+            } else {
+                Ok(super::review::render(&draft, app.is_some()))
+            };
+        }
         let edits = edits
             .into_iter()
             .map(|edit| edit.resolve(migrations))

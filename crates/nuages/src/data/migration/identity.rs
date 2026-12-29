@@ -4,7 +4,7 @@
 use super::{Change, Schema};
 use crate::{Error, Result};
 
-fn project(before: &Schema, after: &Schema, from: &str, to: &str) -> Result<Schema> {
+pub(super) fn project(before: &Schema, after: &Schema, from: &str, to: &str) -> Result<Schema> {
     let mut expected = before.clone();
     let mut table = expected
         .models

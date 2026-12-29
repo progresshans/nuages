@@ -19,6 +19,10 @@ Run with cargo run -- <command> in the project root.
       Show app dependencies or one node with prerequisites or reverse dependents offline.
   migrations make [--dry-run] --app APP --name NAME [--depends app.name]... [--join]
       Record a change for one app. Use nuages for framework storage and --join to merge heads.
+  migrations make --dry-run --review [--json] [--app APP --name NAME]
+      List automatic changes and decisions without writing files or choosing data values.
+  migrations make [--dry-run] --widen <app.Model> <field>
+      Increase or remove the text length limit in the new declaration.
   migrations make [--dry-run] [--rename <app.Model> <from> <to>]...
   migrations make [--dry-run] --fill <app.Model> <field> <JSON literal> ...
       Fill a new required field on existing rows using a string, boolean or signed integer.

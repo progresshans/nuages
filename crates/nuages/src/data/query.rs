@@ -18,7 +18,7 @@ mod relations;
 pub use relations::{BatchProjection, Projected, ProjectionOrder, ProjectionRows, SetQuery};
 pub use relations::{JoinedQuery, KeyedPage, ManyToMany, Projection, RelatedPage, Selection};
 mod columns;
-pub(crate) use columns::{ReadColumns, SelectedRow};
+pub(crate) use columns::{JoinedLeaf, ReadColumns, SelectedRow};
 
 use std::{
     any::TypeId,
@@ -1174,16 +1174,31 @@ impl<M: Model> Query<M> {
         id: Option<M::Id>,
         limit: Option<(i64, i64)>,
     ) -> Result<Sql> {
+        self.select_including(dialect, fields, joins, id, limit, None)
+    }
+
+    fn select_including(
+        &self,
+        dialect: Dialect,
+        fields: impl Iterator<Item = &'static Field>,
+        joins: &[(&Field, &str)],
+        id: Option<M::Id>,
+        limit: Option<(i64, i64)>,
+        leaf: Option<&JoinedLeaf<'_>>,
+    ) -> Result<Sql> {
+        let mut sql = self.row_projection(dialect, fields, joins, None)?;
+        if let Some(leaf) = leaf {
+            leaf.project(&mut sql, dialect);
+        }
         if dialect == Dialect::MySql
             && id.is_none()
             && let Some((count, offset)) = limit
-            && !joins.is_empty()
+            && (!joins.is_empty() || leaf.is_some())
             && self.all_relations(|_, _| false)
         {
             // These joins only project fields through a single FK to the
             // target key. Neither filtering nor ordering depends on the
             // joined alias. Page narrow keys before fetching wide columns.
-            let mut sql = self.row_projection(dialect, fields, joins, None)?;
             sql.push(" FROM (SELECT q0.id FROM ")
                 .push(ident(M::TABLE))
                 .push(" AS q0");
@@ -1208,10 +1223,13 @@ impl<M: Model> Query<M> {
                 .push(ident(M::TABLE))
                 .push(" AS q0 ON q0.id = page_keys.id");
             Self::projection_joins(&mut sql, joins)?;
+            if let Some(leaf) = leaf {
+                leaf.join(&mut sql, dialect)?;
+            }
             self.order(&mut sql, dialect)?;
             return Ok(sql);
         }
-        let mut sql = self.row_selection(dialect, fields, joins, None)?;
+        self.row_source(&mut sql, dialect, joins, leaf)?;
         if let Some(id) = id {
             sql.push(" AND q0.id = ");
             bind_key(&mut sql, id.object_id(), dialect, M::field("id")?.native);
@@ -1235,10 +1253,23 @@ impl<M: Model> Query<M> {
         partition: Option<&Field>,
     ) -> Result<Sql> {
         let mut sql = self.row_projection(dialect, fields, joins, partition)?;
-        sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
-        Self::projection_joins(&mut sql, joins)?;
-        self.predicates(&mut sql, dialect)?;
+        self.row_source(&mut sql, dialect, joins, None)?;
         Ok(sql)
+    }
+
+    fn row_source(
+        &self,
+        sql: &mut Sql,
+        dialect: Dialect,
+        joins: &[(&Field, &str)],
+        leaf: Option<&JoinedLeaf<'_>>,
+    ) -> Result<()> {
+        sql.push(" FROM ").push(ident(M::TABLE)).push(" AS q0");
+        Self::projection_joins(sql, joins)?;
+        if let Some(leaf) = leaf {
+            leaf.join(sql, dialect)?;
+        }
+        self.predicates(sql, dialect)
     }
 
     fn row_projection(

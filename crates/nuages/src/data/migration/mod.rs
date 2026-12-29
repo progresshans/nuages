@@ -10,6 +10,8 @@ pub use constraints::{ConditionalUnique, ConstraintPlan, ForeignConstraint, Mode
 mod data_step;
 mod defaults;
 mod deletion;
+mod draft;
+pub use draft::{FillKind, MigrationDecision, MigrationDraft};
 mod historical;
 pub use data_step::{DataMigration, DataStep};
 pub use historical::{Historical, HistoricalField, HistoricalRow, HistoricalValue};
@@ -360,6 +362,15 @@ impl Migrations {
             let changes = upgrade::requested(&history.latest, &mut after, upgrades)?;
             (after, changes)
         };
+        Self::numbered_draft(history, after, operations, !upgrades.is_empty())
+    }
+
+    fn numbered_draft(
+        history: History,
+        after: Schema,
+        operations: Vec<Change>,
+        explicit: bool,
+    ) -> Result<Option<Migration>> {
         if operations.is_empty() {
             return Ok(None);
         }
@@ -370,7 +381,7 @@ impl Migrations {
             version: match &operations[0] {
                 Change::RenameModel { .. } => 6,
                 Change::DropColumn { .. } | Change::DropTable { .. } => 8,
-                _ => reversible.unwrap_or(if upgrades.is_empty() { 2 } else { 3 }),
+                _ => reversible.unwrap_or(if explicit { 3 } else { 2 }),
             },
             id,
             parent: history.previous(),
