@@ -1,14 +1,16 @@
 # Nuages 개발 버전 설치와 업그레이드
 
+[현재 서버 요청 설정으로 이전](#서버-요청-관리로-이전하기) · [이전 기본값을 명시하는 방법](#로그인-실패-제한과-용량-설정-옮기기)
+
 [P66에서 현행 개발판으로 이전](#p66-앱을-현행-개발판으로-옮기기) · [이전의 P58에서 P66](#p58-앱을-p66으로-옮기기) · [비밀번호 저장 방식 전환](#비밀번호-저장-방식의-전환-계획)
 
 ## 서버 요청 관리로 이전하기
 
 [1040209e](https://github.com/progresshans/nuages/tree/1040209ec7b1caac039433923657e74525928b5e)에서 업데이트할 때는 **기존 앱이 생략했던 로그인 실패 제한**부터 확인한다. 앱이나 앞단에서 외부에 공개되는 모든 비밀번호 로그인 경로를 보호한다. 기존 동작을 유지한다면 업그레이드 전에 계정 선언에 `.login_failure_limit(10, 300)`을 명시한다. 자세한 내용은 [로그인 설정 이전](#로그인-실패-제한과-용량-설정-옮기기)에서 확인한다.
 
-1. `App::request_capacity(active, queued)`로 앱 전체의 실행 수와 추가 대기 수를 정하거나 앞단에서 진입 수를 제한한다. `request_read_reserve(n)`은 총 실행 수에 포함된다. 각 서버 프로세스의 DB 풀과 CPU·메모리를 따로 고려한다.
+1. `App::request_capacity(active, queued)`로 앱 전체의 실행 수와 추가 대기 수를 정하거나 앞단에서 진입 수를 제한한다. GET·HEAD에 남기는 `request_read_reserve(n)`과 다른 쓰기에 남기는 `request_write_reserve(n)`은 총 실행 수에 포함된다. 두 값의 합은 실행 수보다 작아야 한다. 각 서버 프로세스의 DB 풀과 CPU·메모리를 따로 고려한다.
 2. `App::request_wait_timeout`은 서버의 공통 대기 기한이다. 별도 `password_max_wait`를 더 길게 설정해도 현재 요청의 남은 시간은 늘어나지 않는다. 이미 시작한 계산과 쓰기가 끝나는 시간, 본문을 읽는 제한, 앞단의 응답 제한은 다르다.
-3. 관측 코드의 `PasswordSnapshot.queue_capacity`와 `max_wait`를 각각 `Option<u16>`, `Option<Duration>`으로 읽는다. JSON에서 `null`과 대기 0개를 구분한다. `check --deploy`에서 실제 적용된 설정과 경고를 보고 [운영 지표](RUNTIME.md#서버-전체의-요청-수용량)에서 거절 위치를 찾는다.
+3. 관측 코드의 `PasswordSnapshot.queue_capacity`와 `max_wait`를 각각 `Option<u16>`, `Option<Duration>`으로 읽는다. JSON에서 `null`과 대기 0개를 구분한다. 엄격한 JSON 디코더가 있으면 배포 보고서의 `request_admission`과 그 안의 `read_reserve`, `write_reserve`도 허용한다. `check --deploy`에서 실제 적용된 설정과 경고를 보고 [운영 지표](RUNTIME.md#서버-전체의-요청-수용량)에서 거절 위치를 찾는다.
 4. 롤링 업데이트 중 예전 인스턴스는 이전의 로컬 기본값을 계속 적용한다. 정책을 바꾸려면 모든 인스턴스와 외부 제한의 적용 순서를 맞춘다. 새 로그인과 기존 세션, 제한 만료, 다른 계정의 로그인과 일반 API 지연을 함께 확인한다. 저장 형식이나 테이블을 변경할 필요는 없다.
 
 ## 리팩토링 직후 개발판에서 이전하기
