@@ -311,10 +311,8 @@ async fn history(ctx: Context) -> Result<Page<Notice>> {
         .get(&Purchase::owned_by(member.user), ctx.path_key("id")?)
         .await?;
     let notices = DeliveryNotice::filter(|r| r.purchase.belongs_to(order.id)).desc(|r| r.id);
-    let rows = cmd.page(&notices, ctx.page()?, PAGE_SIZE).await?;
-    cmd.commit().await?;
-    Ok(rows.map(|row| Notice {
-        id: row.id,
-        status: row.status,
-    }))
+    let rows = cmd
+        .run(notices.project_page_with(ctx.page()?, PAGE_SIZE, |n| (n.id, n.status)))
+        .await?;
+    Ok(rows.map(|(id, status)| Notice { id, status }))
 }

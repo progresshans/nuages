@@ -21,6 +21,17 @@ pub(super) async fn check(tx: &mut Transaction, entries: &Query<Entry>) -> Resul
         [Some(1)]
     );
     assert_eq!(left.difference(right).page(tx, 1, 8).await?.items, [None]);
+    // NULL matches NULL for set membership. Repeated NULLs produce one
+    // result row, which counts as present even though its value is absent.
+    let missing = entries.refine(e.weight.is_null());
+    let nulls = left.intersection(missing.project(e.weight));
+    assert_eq!(nulls.all(tx).await?, [None]);
+    assert_eq!(nulls.count(tx).await?, 1);
+    assert!(nulls.exists(tx).await?);
+    let capped = nulls.limit(0);
+    assert_eq!(capped.count(tx).await?, 0);
+    assert!(!capped.exists(tx).await?);
+    assert!(capped.page(tx, 1, 1).await?.items.is_empty());
     let combined = left.union_all(right).order_by(e.weight.desc()).limit(7);
     assert_eq!(combined.count(tx).await?, 7);
     assert!(combined.exists(tx).await?);
