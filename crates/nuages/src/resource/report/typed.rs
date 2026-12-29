@@ -4,8 +4,8 @@ use super::{Field, Policy, ResourceQuery, Selection};
 use crate::{
     Error, Result,
     data::{
-        BoundMeasures, CursorKey, CursorPage, Groups, Measures, Model, Page, Projection,
-        ProjectionSpan, ProjectionWindow, Selection as Columns,
+        BoundMeasures, CursorKey, CursorPage, FlatProjection, FromQuery, Groups, Measures, Model,
+        Page, Projection, ProjectionSpan, ProjectionWindow, Selection as Columns,
     },
     db::Conn,
 };
@@ -65,6 +65,23 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
     ) -> Result<Page<S::Output>> {
         self.project(columns)?
             .page_on(db, page, self.resource.size)
+            .await
+    }
+
+    pub(in crate::resource) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
+        mut self,
+        db: &mut Conn,
+        ids: &[M::Id],
+    ) -> Result<Vec<Option<V>>> {
+        // Even an omitted key is an input. Apply its visibility guards as
+        // for a filtered get before checking the fixed projection's fields.
+        self.resource
+            .require_lookup_key(self.actor, self.columns.as_deref())?;
+        self.inputs
+            .require::<M, Site>(&mut self.query, vec![M::field("id")?]);
+        let fields = V::__fields();
+        self.project(fields.columns)?
+            .get_many_on(db, ids, fields.build)
             .await
     }
 
@@ -142,6 +159,14 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
 }
 
 impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
+    pub(in crate::resource) async fn project_many<V: FromQuery<M> + FlatProjection<M>>(
+        &mut self,
+        ids: &[M::Id],
+    ) -> Result<Vec<Option<V>>> {
+        let (db, selected) = self.prepare().await?;
+        selected.project_many(db, ids).await
+    }
+
     /// A page of visible scalar columns in the current order. Typed
     /// reads require row-independent access to all participating columns.
     pub async fn project_page<S: Columns<M>>(

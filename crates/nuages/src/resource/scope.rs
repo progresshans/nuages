@@ -53,6 +53,10 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
         ids: &[M::Id],
     ) -> impl Future<Output = Result<Vec<Option<Value>>>> + Send;
 
+    /// Require exactly one visible projection. Detect duplicates before
+    /// loading related collections or expanding nested references.
+    fn one(&mut self) -> impl Future<Output = Result<Value>> + Send;
+
     /// The first visible projection in the current order, if any.
     fn first(&mut self) -> impl Future<Output = Result<Option<Value>>> + Send;
 
@@ -123,6 +127,12 @@ pub trait ReadScope<M: Model>: sealed::Source + QueryScope<M> + Send {
     fn select<V: FromQuery<M> + FlatProjection<M>>(self) -> Selected<M, V, Self> {
         Selected::new(self)
     }
+
+    #[doc(hidden)]
+    fn __project_many<V: FromQuery<M> + FlatProjection<M>>(
+        &mut self,
+        ids: &[M::Id],
+    ) -> impl Future<Output = Result<Vec<Option<V>>>> + Send;
 
     #[doc(hidden)]
     fn __project_window<S: Selection<M>>(
@@ -290,6 +300,14 @@ impl<M: Model, V: FromQuery<M> + FlatProjection<M>, Q: ReadScope<M>> Selected<M,
         self.refine(id_column.eq(id)).one().await
     }
 
+    /// Return one position per supplied key, with `None` for missing or
+    /// filtered records. As with [ReadScope::get_many], the mount must expose
+    /// the key even if the fixed result omits it. Explicit key batches are
+    /// independent of the page size. Row-dependent output masks require JSON.
+    pub async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<V>>> {
+        self.query.__project_many::<V>(ids).await
+    }
+
     /// Require one matching record and detect duplicates at the SQL boundary.
     pub async fn one(&mut self) -> Result<V> {
         self.window(ProjectionWindow::page(1, 1))
@@ -365,6 +383,15 @@ macro_rules! source {
             }
             async fn get_many(&mut self, ids: &[M::Id]) -> Result<Vec<Option<Value>>> {
                 $source::get_many(self, ids).await
+            }
+            async fn __project_many<V: FromQuery<M> + FlatProjection<M>>(
+                &mut self,
+                ids: &[M::Id],
+            ) -> Result<Vec<Option<V>>> {
+                $source::project_many(self, ids).await
+            }
+            async fn one(&mut self) -> Result<Value> {
+                $source::one(self).await
             }
             async fn first(&mut self) -> Result<Option<Value>> {
                 $source::first(self).await
