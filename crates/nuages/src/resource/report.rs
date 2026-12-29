@@ -183,6 +183,11 @@ impl<M: Policy<Site>, Site: 'static> ResourceQuery<'_, M, Site> {
         selected.first(db).await
     }
 
+    pub(super) async fn visible_rows(&mut self, bounds: crate::data::Bounds) -> Result<Vec<Value>> {
+        let (db, selected) = self.prepare().await?;
+        selected.visible_rows(db, bounds).await
+    }
+
     /// Read a numbered page without consuming the selection.
     pub async fn page(&mut self, number: u32) -> Result<Page<Value>> {
         let (db, selected) = self.prepare().await?;
@@ -369,14 +374,36 @@ impl<'a, M: Policy<Site>, Site: 'static> Selection<'a, M, Site> {
             .await
     }
 
+    pub(super) async fn visible_rows(
+        &self,
+        db: &mut Conn,
+        bounds: crate::data::Bounds,
+    ) -> Result<Vec<Value>> {
+        let size = bounds.resource_limit(self.resource.size)?;
+        let window = crate::data::ListWindow::exact(size, bounds.offset.unwrap_or(0));
+        Ok(self.visible_window(db, window).await?.items)
+    }
+
     pub(super) async fn page(&self, db: &mut Conn, number: u32) -> Result<Page<Value>> {
+        self.visible_window(
+            db,
+            crate::data::ListWindow::page(number, self.resource.size)?,
+        )
+        .await
+    }
+
+    async fn visible_window(
+        &self,
+        db: &mut Conn,
+        window: crate::data::ListWindow,
+    ) -> Result<Page<Value>> {
         self.resource
             .projected_page(
                 db,
                 self.actor,
                 &self.query,
                 &self.inputs,
-                number,
+                window,
                 self.columns.as_deref(),
             )
             .await

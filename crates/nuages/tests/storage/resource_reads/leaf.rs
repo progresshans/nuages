@@ -117,6 +117,13 @@ async fn join_preserves_missing_hidden_and_nullable_targets_across_pages() -> Re
             assert_eq!(row.get("label"), Some(label));
         }
     }
+    let (exact, stats) =
+        measure_queries(entries.refine(Filter::all()).offset(3).limit(2).all()).await;
+    let exact = exact?;
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 2));
+    assert_eq!(exact[0]["title"], "d");
+    assert_eq!(exact[0].get("label"), Some(&Value::Null));
+    assert_eq!(exact[1].get("label"), Some(&visible));
     let batch = entries.get_many(&ids).await?;
     assert!(batch[2].is_none());
     for (id, expected) in ids.into_iter().zip(batch) {

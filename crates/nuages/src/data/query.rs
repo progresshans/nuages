@@ -494,6 +494,7 @@ impl<M: Model> Filter<M> {
 }
 
 mod page;
+pub(crate) use page::ListWindow;
 pub use page::Page;
 
 /// The mandatory scope is always ANDed with subsequent predicates. The
@@ -1403,12 +1404,16 @@ impl<M: Model> Query<M> {
     pub(crate) async fn page_with(
         &self,
         conn: &mut Conn,
-        number: u32,
-        size: u32,
+        window: ListWindow,
         joins: &[(&Field, &str)],
     ) -> Result<Page<Joined<M>>> {
-        self.read_page(conn, number, size, joins, |row| decode_join(row, joins))
-            .await
+        let sql = self.rows(conn.dialect(), joins, None, Some(window.fetch))?;
+        decode_page(
+            sql.fetch_all(conn).await?,
+            window.number,
+            window.size,
+            |row| decode_join(row, joins),
+        )
     }
 
     // A field that is readable for this actor can still be suppressed by
@@ -1420,29 +1425,22 @@ impl<M: Model> Query<M> {
     pub(crate) async fn permitted_page<A>(
         &self,
         conn: &mut Conn,
-        number: u32,
-        size: u32,
+        window: ListWindow,
         joins: &[(&Field, &str)],
         admit: impl Fn(&M) -> Option<A>,
     ) -> Result<Page<(Joined<M>, A)>> {
         let mut items = Vec::new();
         let has_next = self
-            .permitted_window(
-                conn,
-                paging(number, size)?,
-                joins,
-                admit,
-                |row, decision| {
-                    if items.len() < size as usize {
-                        items.push((row, decision));
-                    }
-                },
-            )
+            .permitted_window(conn, window.fetch, joins, admit, |row, decision| {
+                if items.len() < window.size as usize {
+                    items.push((row, decision));
+                }
+            })
             .await?;
         Ok(Page {
             items,
-            page: number,
-            has_next,
+            page: window.number,
+            has_next: has_next && window.fetch.0 > i64::from(window.size),
         })
     }
 

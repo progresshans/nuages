@@ -81,6 +81,26 @@ async fn masked_page(
     assert_eq!(selection.first().await?.unwrap()["title"], "In store");
     assert_eq!(selection.one().await?["title"], "In store");
     let page = selection.page(number).await?;
+    // A hidden sort input may remove the first physical match. Offsets
+    // count visible rows in both the request and transaction entry points.
+    let rows = selection
+        .refine(Filter::all())
+        .offset(7)
+        .limit(2)
+        .limit(1)
+        .offset(0)
+        .all()
+        .await?;
+    assert_eq!(rows, page.items);
+    assert!(
+        selection
+            .refine(Filter::all())
+            .offset(1)
+            .limit(1)
+            .all()
+            .await?
+            .is_empty()
+    );
     let item = &page.items[0];
     let id = item["id"].as_str().unwrap().parse()?;
     {
@@ -316,6 +336,54 @@ async fn an_existing_report_can_move_to_a_named_projection_without_changing_stor
         tx.resource::<Item>(items)?.get(ids[2]).await,
         Err(Error::NotFound)
     ));
+    // With no row-dependent sort input SQL can skip the first row.
+    let (plain, stats) =
+        nuages::data::measure_queries(tx.resource::<Item>(items)?.limit(1).offset(1).all()).await;
+    assert_eq!(plain?, [viewed["items"][0].clone()]);
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 1));
+
+    // The title is an explicit input to an arbitrary Rust policy. Both
+    // candidates must be checked to skip the first visible row. Masked
+    // output columns are omitted from the second one.
+    let mut range = tx
+        .resource::<Item>(items)?
+        .order_by(Item::TITLE.asc())
+        .limit(1)
+        .offset(1);
+    let (selected, stats) = nuages::data::measure_queries(range.all()).await;
+    let selected = selected?;
+    assert_eq!((stats.fetches, stats.rows_returned), (1, 2));
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0]["title"], "Private stock");
+    assert!(selected[0].get("id").is_none() && selected[0].get("stock").is_none());
+    assert_eq!(selected, range.all().await?);
+    drop(range);
+    let (empty, stats) = nuages::data::measure_queries(async {
+        assert!(matches!(
+            tx.resource::<Item>(items)?.limit(2).all().await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            tx.resource::<Item>(items)?.offset(0).all().await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            tx.resource::<Item>(items)?
+                .in_organization(7)
+                .limit(0)
+                .all()
+                .await,
+            Err(Error::Forbidden)
+        ));
+        tx.resource::<Item>(items)?
+            .limit(0)
+            .offset(u32::MAX)
+            .all()
+            .await
+    })
+    .await;
+    assert!(empty?.is_empty());
+    assert_eq!(stats.statements, 0);
     let low = || Item::STOCK.compare_column(Compare::Lt, Item::TARGET);
     assert_eq!(tx.resource::<Item>(items)?.filter(low()).count().await?, 1);
     let first = tx.resource::<Item>(items)?.filter(low()).page(1).await?;

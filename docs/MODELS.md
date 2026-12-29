@@ -613,6 +613,14 @@ report.commit().await?;
 - [직렬 조회와 대조](../crates/nuages/tests/storage/reports/resource.rs)한 예시에서 서로 다른 상품 4건, 중복 1건과 없는 키 1건은 `get`을 각각 호출하면 SQL 6회·반환 5행, `get_many`로는 SQL 1회·반환 4행이다. 조직·부모 확인이나 [중첩 읽기](../crates/nuages/tests/storage/nested_reads.rs)의 추가 조회는 별도로 센다.
 - 여러 SQL의 결과가 같은 시점을 반영해야 하면 스냅샷을 사용한다. `view.objects()`에서는 해당 요청의 스냅샷을 사용한다. SQL 묶음 크기와 별개로 모든 결과를 메모리에 보관하므로 긴 전체 목록은 페이지나 `stream`으로 읽는다.
 
+#### 권한이 적용된 정확한 범위
+
+목록의 다음 페이지 유무가 필요하면 `items.page(1).await?`를 사용한다. 이미 표시할 범위가 정해졌다면 `items.offset(5).limit(3).all().await?`로 앞의 다섯 행을 건너뛰고 세 행까지 받는다. `ctx.objects()`와 트랜잭션의 리소스 조회에서 모두 쓸 수 있다. `ReadScope`는 프렐류드에 들어 있다.
+
+- 동적 JSON과 고정 결과 모두 명시적인 `limit`이 필요하고 등록된 페이지 크기를 초과할 수 없다. `limit`과 `offset`을 다시 지정하면 마지막 값이 앞의 값을 대체한다. `limit(0)`은 빈 결과를 요청하며 접근 검사를 생략하는 방법이 아니다.
+- 행마다 조건에 필요한 필드가 가려질 수 있으면 노출 가능한 결과를 기준으로 건너뛴다. DB에서 검사할 수 없는 정책은 실제로 더 많은 행을 읽을 수 있다. [행별 가림과 두 실행 경로](../crates/nuages/tests/storage/resource_reads.rs)
+- 정확한 범위는 다음 페이지 존재 여부를 알아내기 위한 행을 요청하지 않는다. 조건과 정렬은 범위를 지정하기 전에 정한다. 범위를 선택한 뒤 그 제한을 무시하고 쓰기나 전체 행 수 조회로 돌아갈 수 없다. [관계 값이 있는 범위](../crates/nuages/tests/storage/resource_reads/leaf.rs)
+
 ### 모델에서 조건과 정렬 선택하기
 
 저장 전용 모델을 등록했다면 `use nuages::prelude::*`로 시작한다. 다음은 판매 여부와 재고를 따로 저장하는 상품 예다. 실제 [Shop 상품](../examples/shop/src/models.rs)은 가격을 통화별 최소 단위인 `price_minor`에 저장하고 판매 여부 필드는 두지 않는다.

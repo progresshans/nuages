@@ -2,8 +2,8 @@
 //! Keep the typed key for grouping embedded rows, independently of whether
 //! the response exposes it. Never construct a model with missing fields.
 use super::{
-    BTreeMap, Column, Conn, Dialect, Field, Joined, Json, Model, Page, Query, Result, Row, Sql,
-    Store, decode_join, decode_page, decode_relations, ident, paging, relations::bind_limit,
+    BTreeMap, Column, Conn, Dialect, Field, Joined, Json, ListWindow, Model, Page, Query, Result,
+    Row, Sql, Store, decode_join, decode_page, decode_relations, ident, relations::bind_limit,
 };
 use crate::data::ColumnReader;
 
@@ -116,19 +116,21 @@ impl<M: Model> ReadColumns<M> {
         &self,
         conn: &mut Conn,
         query: &Query<M>,
-        number: u32,
-        size: u32,
+        window: ListWindow,
     ) -> Result<Page<SelectedRow<M>>> {
         let sql = query.select_rows(
             conn.dialect(),
             self.columns(),
             &self.joins,
             None,
-            Some(paging(number, size)?),
+            Some(window.fetch),
         )?;
-        decode_page(sql.fetch_all(conn).await?, number, size, |row| {
-            self.decode(row)
-        })
+        decode_page(
+            sql.fetch_all(conn).await?,
+            window.number,
+            window.size,
+            |row| self.decode(row),
+        )
     }
 }
 
@@ -210,12 +212,11 @@ impl JoinedLeaf<'_> {
         query: &Query<M>,
         joins: &[(&Field, &str)],
         id: Option<M::Id>,
-        number: u32,
-        size: u32,
+        window: ListWindow,
     ) -> Result<Option<Page<(Joined<M>, Option<Json>)>>> {
         let dialect = conn.dialect();
         let limit = if id.is_none() {
-            Some(paging(number, size)?)
+            Some(window.fetch)
         } else {
             None
         };
@@ -225,7 +226,7 @@ impl JoinedLeaf<'_> {
             return Ok(None);
         }
         let rows = sql.fetch_all(conn).await?;
-        decode_page(rows, number, size, |row| {
+        decode_page(rows, window.number, window.size, |row| {
             Ok((decode_join(row, joins)?, (self.decode)(row)?))
         })
         .map(Some)

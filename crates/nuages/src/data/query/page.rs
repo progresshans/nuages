@@ -2,6 +2,33 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+// A numbered page fetches one extra visible record. An exact resource
+// range shares the same predicates and decoders but has no lookahead.
+#[derive(Clone, Copy)]
+pub(crate) struct ListWindow {
+    pub number: u32,
+    pub size: u32,
+    pub fetch: (i64, i64),
+}
+
+impl ListWindow {
+    pub(crate) fn page(number: u32, size: u32) -> crate::Result<Self> {
+        Ok(Self {
+            number,
+            size,
+            fetch: super::paging(number, size)?,
+        })
+    }
+
+    pub(crate) fn exact(size: u32, offset: u32) -> Self {
+        Self {
+            number: 1,
+            size,
+            fetch: (i64::from(size), i64::from(offset)),
+        }
+    }
+}
+
 /// A one-based page. Getting a page does not issue a separate COUNT query.
 /// With resources the items are already projected for the caller; missing
 /// keys and explicit nulls have distinct meanings. With the `dto` feature,

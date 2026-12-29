@@ -13,8 +13,8 @@ use crate::{
     auth::Actor,
     data::{
         Column, CursorKey, CursorPage, Field, Filter, FlatProjection, FromQuery, Groups, KeyedPage,
-        Measures, Model, ObjectId, Page, ProjectionWindow, Query, ReadColumns, RecordKey, Relation,
-        SelectedRow, Selection as Columns, Store,
+        ListWindow, Measures, Model, ObjectId, Page, ProjectionWindow, Query, ReadColumns,
+        RecordKey, Relation, SelectedRow, Selection as Columns, Store,
     },
     web::Context,
 };
@@ -182,7 +182,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
     ) -> Result<Option<Value>> {
         if let Some(selection) = self.read_columns(actor, columns) {
             let row = if require_one {
-                Some(selection.page(conn, query, 1, 1).await?.exactly_one()?)
+                Some(
+                    selection
+                        .page(conn, query, ListWindow::page(1, 1)?)
+                        .await?
+                        .exactly_one()?,
+                )
             } else {
                 selection.first(conn, query).await?
             };
@@ -214,7 +219,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         let matched = if require_one {
             Some(
                 query
-                    .permitted_page(conn, 1, 1, &joins, admit)
+                    .permitted_page(conn, ListWindow::page(1, 1)?, &joins, admit)
                     .await?
                     .exactly_one()?,
             )
@@ -236,14 +241,17 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: Option<&Actor>,
         query: &Query<M>,
         inputs: &Inputs<'_>,
-        page: u32,
+        window: ListWindow,
         columns: Option<&[&Field]>,
     ) -> Result<Page<Value>> {
+        if window.size == 0 {
+            return Ok(Page::exact_range(Vec::new()));
+        }
         if let Some(selection) = self.read_columns(actor, columns) {
-            let rows = selection.page(conn, query, page, self.size).await?;
+            let rows = selection.page(conn, query, window).await?;
             return Ok(rows.map(|row| self.selected_value(row, columns)));
         }
-        let rows = self.listed(conn, actor, query, inputs, page).await?;
+        let rows = self.listed(conn, actor, query, inputs, window).await?;
         Ok(rows.map(|row| row.select(self, columns)))
     }
 
@@ -294,7 +302,8 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         lookup: Option<&Inputs<'_>>,
     ) -> Result<Visible<M>> {
         let joined = if lookup.is_some() {
-            self.joined_rows(conn, actor, query, Some(id), 1).await?
+            self.joined_rows(conn, actor, query, Some(id), ListWindow::exact(1, 0))
+                .await?
         } else {
             None
         };
@@ -325,14 +334,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: Option<&Actor>,
         query: &Query<M>,
         id: Option<M::Id>,
-        number: u32,
+        window: ListWindow,
     ) -> Result<Option<Rows<M>>> {
         let Some((leaf, access)) = self.joined_leaf(actor) else {
             return Ok(None);
         };
         let access = Arc::new(access);
         let rows = leaf
-            .read(conn, query, &self.username_joins(), id, number, self.size)
+            .read(conn, query, &self.username_joins(), id, window)
             .await?;
         Ok(rows.map(|page| {
             page.map(|(pair, child)| {
@@ -350,12 +359,12 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         conn: &mut Conn,
         actor: Option<&Actor>,
         query: &Query<M>,
-        page: u32,
+        window: ListWindow,
     ) -> Result<Rows<M>> {
-        if let Some(rows) = self.joined_rows(conn, actor, query, None, page).await? {
+        if let Some(rows) = self.joined_rows(conn, actor, query, None, window).await? {
             return Ok(rows);
         }
-        let mut rows = self.raw_rows(conn, actor, query, page, self.size).await?;
+        let mut rows = self.raw_rows(conn, actor, query, window).await?;
         self.expand(conn, actor, &mut rows.items).await?;
         Ok(rows)
     }
@@ -365,11 +374,10 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         conn: &mut Conn,
         actor: Option<&Actor>,
         query: &Query<M>,
-        page: u32,
-        size: u32,
+        window: ListWindow,
     ) -> Result<Rows<M>> {
         let result = query
-            .page_with(conn, page, size, &self.username_joins())
+            .page_with(conn, window, &self.username_joins())
             .await?;
         let shared = Arc::new(M::fields(actor));
         Ok(Rows {
@@ -384,7 +392,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
                     Visible::new(pair, access)
                 })
                 .collect(),
-            page,
+            page: window.number,
             has_next: result.has_next,
         })
     }
@@ -395,14 +403,14 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         actor: Option<&Actor>,
         query: &Query<M>,
         inputs: &Inputs<'_>,
-        page: u32,
+        window: ListWindow,
     ) -> Result<Rows<M>> {
         let Some(rule) = inputs.row_rule::<M, Site>() else {
-            return self.rows(db, actor, query, page).await;
+            return self.rows(db, actor, query, window).await;
         };
         let base = M::fields(actor);
         let result = query
-            .permitted_page(db, page, self.size, &self.username_joins(), |row| {
+            .permitted_page(db, window, &self.username_joins(), |row| {
                 let fields = base.with_row(row, actor, rule);
                 inputs.permits(row, &fields).then_some(fields)
             })
@@ -416,7 +424,7 @@ impl<M: Policy<Site>, Site: 'static> Resource<M, Site> {
         Ok(Rows {
             items,
             has_next: result.has_next,
-            page,
+            page: window.number,
         })
     }
 }
@@ -746,6 +754,11 @@ impl<M: Policy<Site>, Site: 'static> Objects<'_, M, Site> {
     /// Filtering, row access and parent restrictions match [Self::page].
     pub async fn first(&self) -> Result<Option<Value>> {
         self.read(async |selected, db| selected.first(db).await)
+            .await
+    }
+
+    pub(super) async fn visible_rows(&self, bounds: crate::data::Bounds) -> Result<Vec<Value>> {
+        self.read(async |selected, db| selected.visible_rows(db, bounds).await)
             .await
     }
 

@@ -92,14 +92,14 @@ impl<M: Policy<Site>, Site: 'static> Selection<'_, M, Site> {
         window: ProjectionWindow,
     ) -> Result<Page<S::Output>> {
         let projection = self.project(columns)?;
-        let size = match window.0 {
-            ProjectionSpan::Page(_, size) => size,
-            ProjectionSpan::Rows(bounds) => bounds
-                .limit
-                .ok_or(Error::Invalid("set a limit for resource rows"))?,
-        };
-        if size > self.resource.size {
-            return Err(Error::Invalid("limit exceeds resource page size"));
+        match window.0 {
+            ProjectionSpan::Page(_, size) if size > self.resource.size => {
+                return Err(Error::Invalid("limit exceeds resource page size"));
+            }
+            ProjectionSpan::Rows(bounds) => {
+                bounds.resource_limit(self.resource.size)?;
+            }
+            _ => {}
         }
         projection.window_on(&self.query, conn, window).await
     }
