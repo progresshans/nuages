@@ -36,6 +36,28 @@ impl Policy for Entry {
     }
 }
 
+// A mounted schema must declare its id. An actor may still be denied
+// that field, including when a requested output omits it.
+#[derive(Model)]
+#[model(name = "index.Tag", table = "index_tag")]
+#[schema(fields(id, label))]
+struct Tag {
+    id: Key<Self>,
+    label: String,
+}
+
+impl Policy for Tag {
+    fn scope(_: Option<&Actor>) -> Filter<Self> {
+        Filter::all()
+    }
+    fn fields(_: Option<&Actor>) -> FieldAccess<Self> {
+        let mut fields = FieldAccess::schema();
+        fields.hide(Self::ID);
+        fields
+    }
+}
+
+projection!(TagLabel for Tag { label });
 projection!(Title for Entry { title });
 
 schema!(Card for Entry, fields(id, title, position), read_only);
@@ -46,6 +68,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
     let dir = tempfile::tempdir()?;
     let initial = App::new("Index")
         .model::<Section>()
+        .model::<Tag>()
         .model::<Entry>()
         .project(dir.path())?;
     initial.migrations().make()?;
@@ -106,9 +129,9 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
                 .page_size(1),
         )
         .mount(
-            Resource::<Section>::new()
+            Resource::<Tag>::new()
                 .name("index.labels")
-                .read_as::<Label>()
+                .read_only()
                 .api("/labels/"),
         )
         .project(dir.path())?;
@@ -148,7 +171,7 @@ async fn first_preserves_aliases_and_null_order_without_relation_lookahead() -> 
             labels.cursor_page(&key, None).await,
             Err(Error::Invalid(_))
         ));
-        let mut no_keys = read.resource::<Section>("index.labels")?.select::<Label>();
+        let mut no_keys = read.resource::<Tag>("index.labels")?.select::<TagLabel>();
         let (blocked, stats) = measure_queries(no_keys.get_many(&[])).await;
         assert!(matches!(blocked, Err(Error::Forbidden)));
         assert_eq!(stats.statements, 0);
