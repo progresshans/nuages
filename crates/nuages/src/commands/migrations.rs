@@ -3,6 +3,7 @@
 //! to own the actual database action, including validation and recovery.
 pub(super) mod backfill;
 mod make;
+mod review;
 pub(super) use make::Make;
 
 use super::{App, Error, Output, Result, execute, option, with_database};

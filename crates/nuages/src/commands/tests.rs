@@ -225,6 +225,16 @@ fn fill_cli_shares_typed_history_and_keeps_literals_out_of_diagnostics() -> Resu
     let model = After::NAME;
     let literal = r#""기존 \"상품\"""#;
     let marker = "기존";
+    let review = make_migration(&next, &["--dry-run", "--review"])?;
+    assert!(review.contains("--fill store.Item label <JSON string>"));
+    assert!(review.contains("--fill store.Item quantity <signed 64-bit integer>"));
+    assert!(review.contains("--fill store.Item checked <true or false>"));
+    assert!(review.contains("existing rows only") && review.contains("future inserts"));
+    let json = make_migration(&next, &["--dry-run", "--review", "--json"])?;
+    assert_eq!(json, serde_json::to_string_pretty(&next.review_draft()?)?);
+    for output in [&json, &review] {
+        assert!(!output.contains("future-default") && !output.contains("42"));
+    }
     let failure = |args: &[&str]| {
         let error = make_migration(&next, args).unwrap_err().to_string();
         assert!(!error.contains(marker) && !error.contains("future-default"));
@@ -235,7 +245,13 @@ fn fill_cli_shares_typed_history_and_keeps_literals_out_of_diagnostics() -> Resu
     assert!(failure(&["--fill", model, "labelled", literal]).contains("store.Item.labelled"));
     assert!(failure(&["--fill", model, "label", literal]).contains("--fill store.Item quantity"));
     for invalid in [
-        &["--fill", model, "label"][..],
+        &["--review"][..],
+        &["--json"],
+        &["--review", "--json"],
+        &["--review", "--dry-run", "--review"],
+        &["--review", "--dry-run", "--data", "app.prepare", "1"],
+        &["--review", "--dry-run", "--fill", model, "label", literal],
+        &["--fill", model, "label"],
         &["--fill", model, "label", "--dry-run"],
         &["--fill", model, "code", literal],
         &["--fill", model, "checked", literal],
@@ -463,6 +479,9 @@ fn model_rename_cli_previews_the_logical_and_physical_mapping() -> Result<()> {
         .model::<Item>()
         .make()?;
     let current = crate::data::Migrations::new(path.path()).model::<Product>();
+    let review = make_migration(&current, &["--dry-run", "--review"])?;
+    assert!(review.contains("--rename-model catalog.Item catalog.Product"));
+    assert!(review.contains("catalog_item to products"));
     let args = [
         "--rename-model",
         "catalog.Item",
@@ -836,4 +855,145 @@ async fn task_list_streams_metadata_and_propagates_a_closed_writer() -> Result<(
     let page: serde_json::Value = serde_json::from_slice(&stdout)?;
     assert_eq!(page["items"][0]["id"], entry["id"]);
     app.close().await
+}
+
+#[test]
+fn review_preserves_app_ownership_and_widen_uses_the_explicit_writer() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "desk.Note", table = "desk_note")]
+    struct Short {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+    }
+    #[derive(Model)]
+    #[model(name = "desk.Note", table = "desk_note")]
+    struct Longer {
+        id: Key<Self>,
+        title: String,
+    }
+    #[derive(Model)]
+    #[model(name = "other.Note", table = "other_note")]
+    struct Other {
+        id: Key<Self>,
+    }
+    let root = tempfile::tempdir()?;
+    let base = || Migrations::new(root.path());
+    let first = base()
+        .model::<Short>()
+        .make_app(&AppMigration::new("desk", "initial"))?
+        .unwrap();
+    let bytes = std::fs::read(&first)?;
+    let next = base().model::<Longer>().model::<Other>();
+    let review = ["--app", "desk", "--name", "longer", "--dry-run", "--review"];
+    let human = make_migration(&next, &review)?;
+    assert!(human.contains("--widen desk.Note title") && human.contains("80 to unlimited"));
+    assert!(!human.contains("other.Note"));
+    let mut args = review.to_vec();
+    args.push("--json");
+    let json: serde_json::Value = serde_json::from_str(&make_migration(&next, &args)?)?;
+    assert_eq!(
+        json["decisions"],
+        serde_json::json!([
+            { "op": "widen", "model": "desk.Note", "field": "title", "from": 80, "to": null }
+        ])
+    );
+    assert!(json["blocker"].is_string());
+    assert_eq!(json["automatic"], serde_json::json!([]));
+    assert!(next.review_draft().is_err());
+    assert!(
+        next.review_app_draft(&AppMigration::new("desk", "longer").depends_on("other", "missing"))
+            .is_err()
+    );
+    assert!(
+        next.review_app_draft(&AppMigration::new("desk", "initial"))
+            .is_err()
+    );
+    assert!(
+        next.review_app_draft(
+            &AppMigration::new("desk", "longer").upgrade(Upgrade::widen::<Longer>("title"))
+        )
+        .is_err()
+    );
+    let scope = &review[..4];
+    for options in [
+        &["--dry-run", "--review", "--widen", Longer::NAME, "title"][..],
+        &["--widen", "Note", "title"],
+        &["--widen", Longer::NAME, "missing"],
+        &["--widen", Longer::NAME, "--dry-run"],
+        &[
+            "--widen",
+            Longer::NAME,
+            "title",
+            "--widen",
+            Longer::NAME,
+            "title",
+        ],
+    ] {
+        assert!(make_migration(&next, &[scope, options].concat()).is_err());
+    }
+    let flags = ["--widen", Longer::NAME, "title", "--dry-run"];
+    let preview = make_migration(&next, &[scope, &flags].concat())?;
+    let spec = AppMigration::new("desk", "longer").upgrade(Upgrade::widen::<Longer>("title"));
+    assert_eq!(
+        preview,
+        serde_json::to_string_pretty(&next.preview_app(&spec)?)?
+    );
+    assert_eq!(std::fs::read_dir(first.parent().unwrap())?.count(), 1);
+    make_migration(&next, &[scope, &flags[..3]].concat())?;
+    assert_eq!(std::fs::read(first)?, bytes);
+    assert_eq!(next.graph()?.nodes.len(), 2);
+    let sibling = AppMigration::new("other", "initial");
+    assert_eq!(
+        next.review_app_draft(&sibling)?.automatic,
+        next.preview_app(&sibling)?.unwrap().changes
+    );
+    assert!(!root.path().join("apps/other").exists());
+    Ok(())
+}
+
+#[test]
+fn blocked_review_keeps_independent_key_changes_in_text_and_json() -> Result<()> {
+    #[derive(Model)]
+    #[model(name = "desk.Note", table = "note")]
+    struct Before {
+        id: Key<Self>,
+        #[column(max_len = 80)]
+        title: String,
+        #[column(max_len = 40)]
+        slug: String,
+        code: i64,
+    }
+    #[derive(Model)]
+    #[model(name = "desk.Note", table = "note", unique(slug))]
+    struct After {
+        id: Key<Self>,
+        #[column(max_len = 160)]
+        title: String,
+        #[column(max_len = 40)]
+        slug: String,
+        #[column(unique)]
+        code: i64,
+    }
+    let root = tempfile::tempdir()?;
+    Migrations::new(root.path()).model::<Before>().make()?;
+    let next = Migrations::new(root.path()).model::<After>();
+    let text = make_migration(&next, &["--dry-run", "--review"])?;
+    let json: serde_json::Value = serde_json::from_str(&make_migration(
+        &next,
+        &["--dry-run", "--review", "--json"],
+    )?)?;
+    assert!(text.contains("--widen desk.Note title") && text.contains("separately"));
+    assert_eq!(json["decisions"][0]["op"], "widen");
+    assert!(json["blocker"].as_str().unwrap().contains("separately"));
+    let changes = json["automatic"].as_array().unwrap();
+    for field in ["slug", "code"] {
+        assert!(text.contains(&format!("add unique key on desk.Note({field})")));
+        assert!(changes.contains(&serde_json::json!({
+            "op":"alter_key", "model":"desk.Note", "columns":[field], "unique":true, "add":true,
+        })));
+    }
+    assert!(next.make_with(&[Upgrade::widen::<After>("title")]).is_err());
+    assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+    Ok(())
 }
